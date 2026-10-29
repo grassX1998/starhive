@@ -36,6 +36,18 @@
       "types": "./lib/tasks/index.d.ts",
       "default": "./lib/tasks/index.js"
     },
+    "./agents": {
+      "types": "./lib/agents/index.d.ts",
+      "default": "./lib/agents/index.js"
+    },
+    "./todo": {
+      "types": "./lib/todo/index.d.ts",
+      "default": "./lib/todo/index.js"
+    },
+    "./mainagent": {
+      "types": "./lib/mainagent/index.d.ts",
+      "default": "./lib/mainagent/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

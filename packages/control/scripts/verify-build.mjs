@@ -13,6 +13,9 @@ const entries = {
   transport: { path: '../lib/transport/index.js', name: 'starhive-transport' },
   devices: { path: '../lib/devices/index.js', name: 'starhive-devices' },
   tasks: { path: '../lib/tasks/index.js', name: 'starhive-tasks' },
+  agents: { path: '../lib/agents/index.js', name: 'starhive-agents' },
+  todo: { path: '../lib/todo/index.js', name: 'starhive-todo' },
+  mainagent: { path: '../lib/mainagent/index.js', name: 'starhive-mainagent' },
 }
 
 for (const [label, expected] of Object.entries(entries)) {
