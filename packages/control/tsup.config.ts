@@ -9,7 +9,9 @@ export default defineConfig({
   entry: {
     'core/store/index': 'src/core/store/index.ts',
     'core/policy/index': 'src/core/policy/index.ts',
+    'core/dshkit/index': 'src/core/dshkit/index.ts',
     'transport/index': 'src/transport/index.ts',
+    'devices/index': 'src/devices/index.ts',
   },
   format: ['esm'],
   target: 'node22',
