@@ -29,3 +29,4 @@
 | 2026-10-29 | docs/09-主agent指挥接口.md | 完成 | 补需求#1 缺失的工具面：8 个 `starhive_*` 工具（nodes_list/agents_list/conversation_open/task_dispatch/task_status/task_cancel/todo_propose/transcript_read）+ 权限/幂等/审计/循环防护/三类错误语义；核实 DSH `defineTool` + `ctx.tools.register`；同步 14 §2.1（测试设备改 ivo-wsl）、10 文档地图、06 WP6；docs-check 增至 10 组（OQ 完整性、工具表一致性） |
 | 2026-10-29 | docs/README.md（规划索引） | 完成 | 按角色阅读路径、19 篇文档状态表、关键决策快照、阶段0 状态、需用户决定项、自检命令、事实纪律；修 contracts 测试的 `.ts` 导入（tsc TS5097） |
 | 2026-10-29 | transcript 解码配方实测 | 完成 | `session.v4.jsonl.zstd` 为串联 zstd 帧；`zlib.zstdDecompressSync` 只解首帧，按 magic 切帧逐帧解码可得全部事件（实测 9 帧/24 事件）；系统 `zstd` CLI 亦可 → 写入 `06` §7.1，供 A3/A9 与离线排查 |
+| 2026-10-29 | 收尾一致性修订 | 完成 | 14 的 RV-2/RV-3「待验证」改为已闭环（产物形态、斜杠模型 ID）；04 顶部加执行结果注记（保留原文） |
