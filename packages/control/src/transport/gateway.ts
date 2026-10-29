@@ -1,18 +1,22 @@
 /**
  * control-side transport gateway (docs/21 §1.1, §4.2).
  *
- * Responsibilities in M0:
+ * Responsibilities in M1:
  *   - a dedicated WS listener with a Bearer-token handshake;
  *   - envelope validation via `parseEnvelope` (invalid → structured reject,
  *     connection stays open) and an in-memory device registry fed by
- *     `device.register` / `device.heartbeat`;
- *   - at-least-once outbound delivery: consume `starhive.store`'s outbox, send
- *     to the device's live socket, wait for its `transport.ack`, then mark the
- *     row done. Offline devices and ack timeouts leave the row pending.
+ *     `device.register` / `device.heartbeat`, surfaced as `onDeviceSeen` events;
+ *   - inbound business envelopes persisted to the control inbox **before** the
+ *     ack (duplicate messageId → `duplicate: true`, never dispatched twice),
+ *     with handlers registered via `onInbound`;
+ *   - at-least-once outbound delivery: consume this plugin's
+ *     `transport.envelope` topic from `starhive.store`'s outbox, send to the
+ *     device's live socket, wait for its `transport.ack`, then mark the row
+ *     done. Offline devices and ack timeouts leave the row pending.
  *
  * An ack here is **delivery evidence only** (accepted ≠ done, docs/21 §4.2):
- * business completion is a `task.receipt` handled by the tasks domain (M1).
- * Not in M0: devices persistence, provisioning, reconcile cursors, tty relay.
+ * business completion is a `task.receipt` handled by the tasks domain.
+ * Not in M1: provisioning, reconcile cursors, tty relay.
  *
  * @module @starhive/control/transport/gateway
  */
@@ -23,7 +27,9 @@ import {
   parseEnvelope,
   type DeviceId,
   type Envelope,
+  type EnvelopeOfType,
   type EnvelopeRejection,
+  type EnvelopeType,
 } from '@starhive/contracts'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 import type { OutboxDrainResult, OutboxEvent, StoreService } from '../core/store/index.js'
@@ -32,6 +38,7 @@ import {
   type Config,
   type ResolvedTransportConfig,
 } from './config.js'
+import { TransportInbox } from './inbox.js'
 import {
   extractMessageId,
   isTransportControlFrame,
@@ -74,6 +81,43 @@ export interface TransportGatewayOptions extends Config {
   readonly store: StoreService
   logger?: TransportLogger
 }
+
+/** A device sighting derived from a register or heartbeat (devices persistence). */
+export interface DeviceSeenEvent {
+  readonly type: 'device.seen'
+  readonly deviceId: DeviceId
+  readonly capabilities: Record<string, unknown>
+  readonly lastSeenAt: string
+  readonly connectionId: number
+}
+
+/** A newer connection took over an already-registered deviceId. */
+export interface DeviceSupersededEvent {
+  readonly type: 'device.superseded'
+  readonly deviceId: DeviceId
+  /** The connection that is now authoritative for the device. */
+  readonly connectionId: number
+  readonly previousConnectionId: number
+  readonly lastSeenAt: string
+}
+
+export type DeviceEvent = DeviceSeenEvent | DeviceSupersededEvent
+export type DeviceEventListener = (event: DeviceEvent) => void
+
+/** Envelope types with business meaning; register/heartbeat stay ephemeral. */
+export type InboundEnvelopeType = Exclude<
+  EnvelopeType,
+  'device.register' | 'device.heartbeat'
+>
+
+/** Handler for one inbound business envelope type. */
+export type InboundHandler<T extends InboundEnvelopeType = InboundEnvelopeType> = (
+  envelope: EnvelopeOfType<T>,
+) => void | Promise<void>
+
+type AnyInboundHandler = (envelope: Envelope) => void | Promise<void>
+
+type InboundEnvelope = Extract<Envelope, { type: InboundEnvelopeType }>
 
 interface AckWaiter {
   readonly connectionId: number
@@ -126,9 +170,12 @@ export class TransportGateway {
   readonly config: ResolvedTransportConfig
 
   readonly #logger: TransportLogger
+  readonly #inbox: TransportInbox
   readonly #connections = new Map<number, DeviceConnection>()
   readonly #byDevice = new Map<DeviceId, DeviceConnection>()
   readonly #waiters = new Map<string, AckWaiter>()
+  readonly #deviceListeners = new Set<DeviceEventListener>()
+  readonly #inboundHandlers = new Map<InboundEnvelopeType, Set<AnyInboundHandler>>()
 
   #wss: WebSocketServer | null = null
   #drainTimer: ReturnType<typeof setInterval> | null = null
@@ -140,6 +187,7 @@ export class TransportGateway {
     this.store = options.store
     this.config = resolveTransportConfig(options)
     this.#logger = options.logger ?? NOOP_LOGGER
+    this.#inbox = new TransportInbox(options.store)
   }
 
   // -------------------------------------------------------------------------
@@ -246,6 +294,48 @@ export class TransportGateway {
   }
 
   // -------------------------------------------------------------------------
+  // subscriptions
+  // -------------------------------------------------------------------------
+
+  /**
+   * Subscribe to device liveness events (docs/21 §1.1 devices dependency).
+   *
+   * A `device.seen` event is emitted on every authoritative register and
+   * heartbeat; a `device.superseded` event precedes the `device.seen` of a
+   * register that took over an already-connected deviceId. Returns an
+   * unsubscribe function.
+   */
+  onDeviceSeen(listener: DeviceEventListener): () => void {
+    this.#deviceListeners.add(listener)
+    return () => {
+      this.#deviceListeners.delete(listener)
+    }
+  }
+
+  /**
+   * Register a handler for inbound business envelopes.
+   *
+   * The envelope is already durable in the control inbox when the handler runs,
+   * and the transport ack has been sent. A duplicate messageId is acked with
+   * `duplicate: true` and is never dispatched again; handler failures mark the
+   * inbox row `failed` (delivery itself stays acked). Returns an unsubscribe
+   * function.
+   */
+  onInbound<T extends InboundEnvelopeType>(
+    type: T,
+    handler: InboundHandler<T>,
+  ): () => void {
+    const wrapped = handler as AnyInboundHandler
+    const set = this.#inboundHandlers.get(type) ?? new Set<AnyInboundHandler>()
+    set.add(wrapped)
+    this.#inboundHandlers.set(type, set)
+    return () => {
+      set.delete(wrapped)
+      if (set.size === 0) this.#inboundHandlers.delete(type)
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // outbound
   // -------------------------------------------------------------------------
 
@@ -269,9 +359,11 @@ export class TransportGateway {
   }
 
   /**
-   * Deliver pending outbox rows once. Each row is either marked done (device
-   * acked) or left pending (offline, timeout, rejection) with an incremented
-   * attempt count. Concurrent calls are coalesced.
+   * Deliver pending outbox rows once. Only this plugin's `transport.envelope`
+   * topic is consumed; other domains' rows are left untouched (no throw, no
+   * attempt growth). Each row is either marked done (device acked) or left
+   * pending (offline, timeout, rejection) with an incremented attempt count.
+   * Concurrent calls are coalesced.
    */
   async drain(): Promise<OutboxDrainResult | undefined> {
     if (this.#stopped || this.#draining) return undefined
@@ -279,6 +371,7 @@ export class TransportGateway {
     try {
       return await this.store.outbox.drain((event) => this.deliver(event), {
         limit: this.config.drainBatchSize,
+        topic: TRANSPORT_OUTBOX_TOPIC,
       })
     } catch (error) {
       this.#logger.warn('[starhive-transport] outbox drain failed', error)
@@ -290,7 +383,7 @@ export class TransportGateway {
 
   private async deliver(event: OutboxEvent): Promise<void> {
     if (event.topic !== TRANSPORT_OUTBOX_TOPIC) {
-      // Never mark a foreign domain's row done; throwing leaves it pending.
+      // Defensive invariant: the topic filter above should make this unreachable.
       throw new Error(`starhive-transport cannot drain outbox topic "${event.topic}"`)
     }
     const { deviceId, envelope } = parseOutboxPayload(event.payload)
@@ -384,20 +477,52 @@ export class TransportGateway {
     const envelope = result.envelope
     connection.lastSeenAt = nowIso()
 
-    switch (envelope.type) {
-      case 'device.register':
-        this.handleRegister(connection, envelope.payload)
-        break
-      case 'device.heartbeat':
-        this.handleHeartbeat(connection, envelope.payload.deviceId)
-        break
-      default:
-        // M0 has no business consumer on the control side yet; the transport
-        // ack only confirms receipt, not business completion.
-        break
+    if (envelope.type === 'device.register') {
+      this.handleRegister(connection, envelope.payload)
+      this.sendAck(connection.socket, envelope.messageId, false)
+      return
+    }
+    if (envelope.type === 'device.heartbeat') {
+      this.handleHeartbeat(connection, envelope.payload.deviceId)
+      this.sendAck(connection.socket, envelope.messageId, false)
+      return
     }
 
-    this.sendAck(connection.socket, envelope.messageId, false)
+    // Business envelope: inbox-first durability, then ack (docs/21 §4.2). The
+    // `duplicate` flag mirrors node-core; a duplicate is never dispatched again.
+    const inserted = this.#inbox.insert(envelope)
+    this.sendAck(connection.socket, envelope.messageId, !inserted)
+    if (!inserted) {
+      this.#logger.info('[starhive-transport] duplicate inbound message ignored', {
+        messageId: envelope.messageId,
+        type: envelope.type,
+      })
+      return
+    }
+    this.dispatchInbound(envelope)
+  }
+
+  private dispatchInbound(envelope: InboundEnvelope): void {
+    const handlers = this.#inboundHandlers.get(envelope.type)
+    if (handlers === undefined || handlers.size === 0) return
+    void this.runInboundHandlers(envelope, [...handlers])
+  }
+
+  private async runInboundHandlers(
+    envelope: InboundEnvelope,
+    handlers: readonly AnyInboundHandler[],
+  ): Promise<void> {
+    try {
+      for (const handler of handlers) await handler(envelope)
+      this.#inbox.markProcessed(envelope.messageId)
+    } catch (error) {
+      this.#inbox.markFailed(envelope.messageId)
+      this.#logger.error('[starhive-transport] inbound handler failed', {
+        messageId: envelope.messageId,
+        type: envelope.type,
+        error,
+      })
+    }
   }
 
   private handleControlFrame(
@@ -437,7 +562,26 @@ export class TransportGateway {
     connection.deviceId = payload.deviceId
     connection.capabilities = payload.capabilities
     connection.lastSeenAt = nowIso()
+    // Latest register wins: the registry always points at the newest connection.
     this.#byDevice.set(payload.deviceId, connection)
+
+    if (existing !== undefined && existing !== connection) {
+      this.emitDeviceEvent({
+        type: 'device.superseded',
+        deviceId: payload.deviceId,
+        connectionId: connection.connectionId,
+        previousConnectionId: existing.connectionId,
+        lastSeenAt: connection.lastSeenAt,
+      })
+    }
+    this.emitDeviceEvent({
+      type: 'device.seen',
+      deviceId: payload.deviceId,
+      capabilities: payload.capabilities,
+      lastSeenAt: connection.lastSeenAt,
+      connectionId: connection.connectionId,
+    })
+
     this.#logger.info('[starhive-transport] device registered', {
       deviceId: payload.deviceId,
       connectionId: connection.connectionId,
@@ -457,11 +601,30 @@ export class TransportGateway {
       return
     }
     if (registered !== connection) {
+      // A superseded connection must not refresh the device's liveness.
       this.#logger.warn('[starhive-transport] heartbeat from a superseded connection', {
         deviceId,
         connectionId: connection.connectionId,
         authoritativeConnectionId: registered.connectionId,
       })
+      return
+    }
+    this.emitDeviceEvent({
+      type: 'device.seen',
+      deviceId,
+      capabilities: connection.capabilities,
+      lastSeenAt: connection.lastSeenAt,
+      connectionId: connection.connectionId,
+    })
+  }
+
+  private emitDeviceEvent(event: DeviceEvent): void {
+    for (const listener of [...this.#deviceListeners]) {
+      try {
+        listener(event)
+      } catch (error) {
+        this.#logger.error('[starhive-transport] device event listener failed', error)
+      }
     }
   }
 

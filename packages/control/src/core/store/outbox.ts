@@ -29,6 +29,12 @@ export interface OutboxDrainResult {
 export interface OutboxDrainOptions {
   /** Maximum rows examined per pass; failures are retried on a later pass. */
   readonly limit?: number
+  /**
+   * Only consume rows for this topic. Other domains' pending rows are neither
+   * selected nor counted as failures, so independent consumers cannot grow each
+   * other's attempt counts.
+   */
+  readonly topic?: string
 }
 
 /**
@@ -44,6 +50,7 @@ export class Outbox {
   readonly #tx: TransactionManager
   readonly #insert: PreparedStatement
   readonly #selectPending: PreparedStatement
+  readonly #selectPendingByTopic: PreparedStatement
   readonly #markDone: PreparedStatement
   readonly #markFailed: PreparedStatement
 
@@ -57,6 +64,13 @@ export class Outbox {
       SELECT id, topic, payload, attempts
       FROM outbox
       WHERE status = 'pending'
+      ORDER BY id
+      LIMIT ?
+    `)
+    this.#selectPendingByTopic = db.prepare(`
+      SELECT id, topic, payload, attempts
+      FROM outbox
+      WHERE status = 'pending' AND topic = ?
       ORDER BY id
       LIMIT ?
     `)
@@ -88,6 +102,10 @@ export class Outbox {
   /**
    * Deliver pending rows in id order. Each row is attempted at most once per
    * pass; failed rows stay pending and are retried by a later call.
+   *
+   * With `topic`, only that topic's rows are examined: a plugin sharing the
+   * table (e.g. transport) never throws on, retries, or marks another domain's
+   * rows.
    */
   async drain(
     handler: (event: OutboxEvent) => void | Promise<void>,
@@ -100,8 +118,16 @@ export class Outbox {
     if (!Number.isInteger(limit) || limit <= 0) {
       throw new Error('outbox.drain() limit must be a positive integer')
     }
+    const topic = options.topic
+    if (topic !== undefined && topic.length === 0) {
+      throw new Error('outbox.drain() topic must not be empty')
+    }
 
-    const rows = this.#selectPending.all(limit) as Row[]
+    const rows = (
+      topic === undefined
+        ? this.#selectPending.all(limit)
+        : this.#selectPendingByTopic.all(topic, limit)
+    ) as Row[]
     let sent = 0
     let failed = 0
 

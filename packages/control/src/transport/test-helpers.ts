@@ -47,6 +47,47 @@ export function makeHeartbeatEnvelope(
   }) as EnvelopeOfType<'device.heartbeat'>
 }
 
+/** Minimal `event.batch`: one projected event on one stream. */
+export function makeEventBatchEnvelope(
+  streamId = 'ses_teststream',
+): EnvelopeOfType<'event.batch'> {
+  return envelopeSchema.parse({
+    v: ENVELOPE_VERSION,
+    type: 'event.batch',
+    messageId: newMessageId(),
+    correlationId: newCorrelationId(),
+    sentAt: new Date().toISOString(),
+    payload: {
+      events: [
+        {
+          streamId,
+          epoch: 0,
+          seq: 0,
+          type: 'turn.end',
+          occurredAt: new Date().toISOString(),
+          data: { reason: 'completed' },
+        },
+      ],
+    },
+  }) as EnvelopeOfType<'event.batch'>
+}
+
+/** Minimal `task.receipt` carrying a `started` evidence fact. */
+export function makeReceiptEnvelope(): EnvelopeOfType<'task.receipt'> {
+  return envelopeSchema.parse({
+    v: ENVELOPE_VERSION,
+    type: 'task.receipt',
+    messageId: newMessageId(),
+    correlationId: newCorrelationId(),
+    sentAt: new Date().toISOString(),
+    payload: {
+      taskId: newTaskId(),
+      attemptId: newAttemptId(),
+      evidence: { kind: 'started' },
+    },
+  }) as EnvelopeOfType<'task.receipt'>
+}
+
 export function makeDispatchEnvelope(
   overrides: Record<string, unknown> = {},
 ): EnvelopeOfType<'task.dispatch'> {

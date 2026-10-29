@@ -2,10 +2,11 @@
  * `starhive-transport` — control's node-facing WS gateway (docs/21 §1.1).
  *
  * Every control plugin talks to nodes through this service; nobody else opens
- * a WS connection. M0 scope: handshake auth, envelope validation, in-memory
- * device registry, outbox → send → ack delivery. Devices persistence,
- * provisioning, reconcile cursors (M1) and the tty relay channel (M3) land in
- * this plugin later.
+ * a WS connection. M1 scope: handshake auth, envelope validation, device
+ * registry plus `onDeviceSeen` events, node-visible outbox delivery filtered by
+ * topic, inbox-first persistence of inbound business envelopes with
+ * `onInbound` dispatch, and duplicate acking. Provisioning, reconcile cursors
+ * and the tty relay channel (M3) land in this plugin later.
  *
  * @module @starhive/control/transport
  */
@@ -66,4 +67,5 @@ declare module '@deepseek-ai/cordis' {
 
 export * from './config.js'
 export * from './gateway.js'
+export * from './inbox.js'
 export * from './protocol.js'
