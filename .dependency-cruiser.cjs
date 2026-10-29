@@ -30,9 +30,9 @@ const CONTROL_DOMAINS = {
   tasks: ['core/store', 'core/policy', 'transport', 'agents'],
   scenarios: ['core/store'],
   flow: ['core/store', 'tasks', 'todo', 'core/policy'],
-  review: ['flow', 'todo'],
+  review: ['core/store', 'flow', 'todo'],
   todo: ['core/store', 'tasks'],
-  memory: ['core/store', 'flow', 'tasks'],
+  memory: ['core/store', 'flow', 'tasks', 'todo'],
   vaultsvc: ['core/store', 'core/policy'],
   mainagent: ['tasks', 'agents', 'devices', 'todo'],
 }

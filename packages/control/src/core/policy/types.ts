@@ -17,7 +17,7 @@ import type {
  * Actions the rule table knows about. Anything else is denied as unknown,
  * which is what makes `authorize()` fail-closed.
  *
- * `vault.use` is still an M1 interface placeholder; its row denies.
+ * `vault.use` is a real M4 row: web user allowed, other principals denied.
  */
 export const POLICY_ACTIONS = [
   'task.submit',

@@ -59,4 +59,8 @@ export * from './scenario.js'
 export * from './flow.js'
 export * from './todo.js'
 export * from './tty.js'
+export * from './vault.js'
 export * from './envelope.js'
+// M4: review configuration/result and memory fact/index/candidate contracts.
+export * from './review.js'
+export * from './memory.js'

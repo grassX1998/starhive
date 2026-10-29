@@ -9,7 +9,8 @@
  * (`view`/`input`/`createShell`/`terminate`). `view`/`input` default-allow the
  * single-user web principal; `createShell`/`terminate` additionally require
  * explicit target parameters. A configured device allowlist limits every
- * segment. `vault.use` stays an M1 placeholder and denies.
+ * segment. M4 replaces the `vault.use` placeholder: the web user may use vault
+ * capabilities, every other principal is denied and audited.
  *
  * @module @starhive/control/core/policy/rules
  */
@@ -233,12 +234,19 @@ function cancelTask(context: RuleContext): RuleOutcome {
   )
 }
 
-function notImplemented(action: string): (context: RuleContext) => RuleOutcome {
-  return () =>
-    deny(
-      'POLICY_NOT_IMPLEMENTED',
-      `${action} is an M1 interface placeholder; no authorization decision is available yet`,
-    )
+/**
+ * `vault.use` (M4): the single-user deployment lets the web user request
+ * capabilities; every other principal is denied. The vault broker still
+ * re-checks Grant state/attempt independently (docs/16 §2.2 L2/L3).
+ */
+function vaultUse(context: RuleContext): RuleOutcome {
+  if (context.principal.kind === 'web_user') {
+    return allow('web user may use vault capabilities')
+  }
+  return deny(
+    'POLICY_PRINCIPAL_NOT_PERMITTED',
+    `${context.principal.kind} may not use vault capabilities`,
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -406,8 +414,8 @@ export const POLICY_RULES: readonly PolicyRule[] = [
   {
     action: 'vault.use',
     entry: '*',
-    description: 'vault capability use (M1 placeholder)',
-    evaluate: notImplemented('vault.use'),
+    description: 'vault capability use: web user allowed, other principals denied',
+    evaluate: vaultUse,
   },
 ]
 

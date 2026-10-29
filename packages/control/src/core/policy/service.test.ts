@@ -286,11 +286,16 @@ describe('fail-closed authorization', () => {
     expect(decision.code).toBe('POLICY_MALFORMED_SCOPE')
   })
 
-  it('keeps vault as a denying M1 placeholder', () => {
+  it('allows vault.use for the web user and denies other principals', () => {
     const { service } = makeService()
     const decision = service.authorize(webUser, 'vault.use', {})
-    expect(decision.allowed).toBe(false)
-    expect(decision.code).toBe('POLICY_NOT_IMPLEMENTED')
+    expect(decision.allowed).toBe(true)
+    expect(decision.code).toBeUndefined()
+
+    const agent = { kind: 'agent', agentId: newAgentId() } as const
+    const denied = service.authorize(agent, 'vault.use', {})
+    expect(denied.allowed).toBe(false)
+    expect(denied.code).toBe('POLICY_PRINCIPAL_NOT_PERMITTED')
   })
 
   it('allows tty view/input for the single web user with an explicit device', () => {

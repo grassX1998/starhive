@@ -40,10 +40,13 @@ import type { PolicyService } from '../core/policy/index.js'
 import type { StoreService } from '../core/store/index.js'
 import type { DeviceService } from '../devices/index.js'
 import type { FlowService } from '../flow/index.js'
+import type { MemoryService } from '../memory/index.js'
+import type { ReviewService } from '../review/index.js'
 import type { ScenarioService } from '../scenarios/index.js'
 import type { TaskService } from '../tasks/index.js'
 import type { TodoService } from '../todo/index.js'
 import type { TransportGateway } from '../transport/index.js'
+import type { VaultService } from '../vaultsvc/index.js'
 import {
   createStarhiveApiHandler,
   type StarhiveApiHandler,
@@ -66,6 +69,9 @@ export const inject = [
   'starhive.scenarios',
   'starhive.todo',
   'starhive.flow',
+  'starhive.review',
+  'starhive.memory',
+  'starhive.vault',
   'starhive.transport',
 ]
 
@@ -195,6 +201,9 @@ export function apply(ctx: Context, config: Config): void {
   const scenarios = get<ScenarioService>(ctx, 'starhive.scenarios')
   const todo = get<TodoService>(ctx, 'starhive.todo')
   const flow = get<FlowService>(ctx, 'starhive.flow')
+  const review = get<ReviewService>(ctx, 'starhive.review')
+  const memory = get<MemoryService>(ctx, 'starhive.memory')
+  const vault = get<VaultService>(ctx, 'starhive.vault')
   const store = get<StoreService>(ctx, 'starhive.store')
   const transport = get<TransportGateway>(ctx, 'starhive.transport')
 
@@ -207,7 +216,7 @@ export function apply(ctx: Context, config: Config): void {
     agents,
   })
   const handler = createStarhiveApiHandler(
-    { devices: deviceService, agents, tasks, scenarios, todo, flow, store, dshkit, tty },
+    { devices: deviceService, agents, tasks, scenarios, todo, flow, review, memory, vault, store, dshkit, tty },
     { principal },
   )
 

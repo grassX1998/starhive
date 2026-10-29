@@ -1,0 +1,35 @@
+{
+  "name": "@starhive/vault",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "starhive 域4：独立 vault broker 的 B′ 本地实现（scrypt 派生 KEK + AEAD 静态加密 + 内存驻留）",
+  "license": "MIT",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib"
+  ],
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --dts --clean --sourcemap --out-dir lib",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "clean": "rm -rf lib"
+  },
+  "dependencies": {
+    "@starhive/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsup": "^8.5.0",
+    "typescript": "~5.9.3",
+    "vitest": "^3.2.4"
+  }
+}

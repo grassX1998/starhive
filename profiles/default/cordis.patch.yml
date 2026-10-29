@@ -102,6 +102,36 @@
       config:
         webUserId: web
 
+    # M4: review is a FlowDefinition(kind=review) plus result parsing and
+    # Todo dedupe (review:<target>:<window>). The timer ingests finished Runs;
+    # until the transcript output source lands, unread output is `不可评估`.
+    - id: starhive-review
+      name: '@starhive/control/review'
+      config:
+        tickIntervalMs: 30000
+
+    # M4: file-authoritative memory facts + rebuildable MEMORY.md index +
+    # candidate queue + archive watermarks. The maintenance definition is the
+    # periodic backfill trigger (LLM extraction wiring point, P1).
+    - id: starhive-memory
+      name: '@starhive/control/memory'
+      config:
+        maintenanceAgentDefId: agt_starhive_local
+        maintenanceDeviceId: dev_starhive_desktop
+        maintenanceSchedule:
+          kind: interval
+          intervalMs: 86400000
+          catchUp: skip
+
+    # M4: in-process B′ vault broker (scrypt KEK + AEAD at STARHIVE_HOME/vault/
+    # store.enc). Grants are attempt-bound; a locked vault queues credential-
+    # requiring Tasks (wait) or fails them (fail), never silently downgrades.
+    - id: starhive-vaultsvc
+      name: '@starhive/control/vaultsvc'
+      config:
+        lockPolicy: wait
+        readProbeIntervalMs: 5000
+
     # M2: scenario/project organization; only depends on store, seeds the four
     # initial scenarios (docs/00 #3) idempotently at apply.
     - id: starhive-scenarios

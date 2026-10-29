@@ -27,9 +27,15 @@ import {
   flowRunIdSchema,
   flowRunStatusSchema,
   flowTriggerSchema,
+  memoryCandidateStatusSchema,
+  memoryFactStatusSchema,
+  memoryIdSchema,
+  memoryKindSchema,
+  memoryScopeSchema,
   projectIdSchema,
   requestKeySchema,
   resourceIdSchema,
+  reviewConfigSchema,
   scenarioIdSchema,
   stepDefSchema,
   taskDeliverySchema,
@@ -44,6 +50,11 @@ import {
   ttyBase64Schema,
   ttyInputKeySchema,
   ttyStreamIdSchema,
+  vaultIssueInputSchema,
+  vaultProxyInputSchema,
+  vaultPutInputSchema,
+  vaultRevokeInputSchema,
+  vaultUnlockInputSchema,
   type Principal,
   type RequestKey,
 } from '@starhive/contracts'
@@ -51,10 +62,13 @@ import type { AgentsService } from '../agents/index.js'
 import type { DeviceService } from '../devices/index.js'
 import type { DshKitService } from '../core/dshkit/index.js'
 import type { FlowService } from '../flow/index.js'
+import type { MemoryService } from '../memory/index.js'
+import type { ReviewService } from '../review/index.js'
 import type { StoreService } from '../core/store/index.js'
 import type { ScenarioService } from '../scenarios/index.js'
 import type { TaskListFilter, TaskService } from '../tasks/index.js'
 import type { TodoService } from '../todo/index.js'
+import type { VaultService } from '../vaultsvc/index.js'
 import type { TtyApiService } from './tty.js'
 
 /** Endpoint names; the web client mirrors this union in `src/api/client.ts`. */
@@ -109,8 +123,25 @@ export interface StarhiveApiDeps {
     | 'listTriggers'
     | 'fireTrigger'
   >
+  readonly review?: Pick<ReviewService, 'configure' | 'list' | 'listResults'>
+  readonly memory?: Pick<
+    MemoryService,
+    | 'listFacts'
+    | 'getFact'
+    | 'confirmCandidate'
+    | 'rejectCandidate'
+    | 'supersedeFact'
+    | 'rebuildIndex'
+    | 'listCandidates'
+    | 'extractFromArchive'
+    | 'listWatermarks'
+  >
   readonly store: Pick<StoreService, 'listAudit'>
   readonly dshkit: Pick<DshKitService, 'readTranscript'>
+  readonly vault: Pick<
+    VaultService,
+    'unlock' | 'lock' | 'status' | 'put' | 'list' | 'issue' | 'revoke' | 'useProxy'
+  >
   readonly tty?: TtyApiService
 }
 
@@ -439,6 +470,68 @@ const flowTriggerFireSchema = z
   })
   .strict()
 
+const reviewConfigureSchema = z
+  .object({
+    reviewId: flowIdSchema.optional(),
+    name: z.string().min(1).max(200).optional(),
+    config: reviewConfigSchema,
+  })
+  .strict()
+
+const reviewResultsSchema = z
+  .object({
+    definitionId: flowIdSchema.optional(),
+    limit: z.number().int().positive().max(500).optional(),
+  })
+  .strict()
+
+const memoryFactListSchema = z
+  .object({
+    scope: memoryScopeSchema.optional(),
+    kind: memoryKindSchema.optional(),
+    status: memoryFactStatusSchema.optional(),
+    limit: z.number().int().positive().max(500).optional(),
+  })
+  .strict()
+
+const memoryFactGetSchema = z
+  .object({
+    factId: memoryIdSchema,
+  })
+  .strict()
+
+const memoryCandidateDecideSchema = z
+  .object({
+    candidateId: z.string().min(1),
+  })
+  .strict()
+
+const memorySupersedeSchema = z
+  .object({
+    factId: memoryIdSchema,
+    content: z.string().min(1).max(16 * 1024),
+  })
+  .strict()
+
+const memoryQueueListSchema = z
+  .object({
+    status: memoryCandidateStatusSchema.optional(),
+    conversationId: conversationIdSchema.optional(),
+    limit: z.number().int().positive().max(500).optional(),
+  })
+  .strict()
+
+const memoryExtractSchema = z
+  .object({
+    conversationId: conversationIdSchema,
+    fromSeq: z.number().int().nonnegative().optional(),
+    toSeq: z.number().int().nonnegative().optional(),
+    scope: memoryScopeSchema.optional(),
+    scopeId: z.string().min(1).max(200).optional(),
+    kind: memoryKindSchema.optional(),
+  })
+  .strict()
+
 interface TranscriptCursor {
   readonly v: 1
   readonly conversationId: string
@@ -532,6 +625,20 @@ function requireTty(deps: StarhiveApiDeps): TtyApiService {
     throw new ApiError('not_configured', 'tty surface is not mounted')
   }
   return deps.tty
+}
+
+function requireReview(deps: StarhiveApiDeps): NonNullable<StarhiveApiDeps['review']> {
+  if (deps.review === undefined) {
+    throw new ApiError('not_configured', 'review surface is not mounted')
+  }
+  return deps.review
+}
+
+function requireMemory(deps: StarhiveApiDeps): NonNullable<StarhiveApiDeps['memory']> {
+  if (deps.memory === undefined) {
+    throw new ApiError('not_configured', 'memory surface is not mounted')
+  }
+  return deps.memory
 }
 
 function failureFrom(error: unknown): StarhiveApiFailure {  if (error instanceof ApiError) {
@@ -889,6 +996,112 @@ export function createStarhiveApiHandler(
       return deps.flow.fireTrigger(input.triggerId)
     },
 
+    'review/configure': (payload) => {
+      const input = parse(reviewConfigureSchema, payload, 'review/configure')
+      return requireReview(deps).configure({
+        ...(input.reviewId === undefined ? {} : { flowId: input.reviewId }),
+        ...(input.name === undefined ? {} : { name: input.name }),
+        config: input.config,
+      })
+    },
+
+    'review/list': (payload) => {
+      parse(emptySchema, payload ?? {}, 'review/list')
+      return requireReview(deps).list()
+    },
+
+    'review/results': (payload) => {
+      const input = parse(reviewResultsSchema, payload ?? {}, 'review/results')
+      return requireReview(deps).listResults(
+        input.definitionId === undefined && input.limit === undefined
+          ? {}
+          : {
+              ...(input.definitionId === undefined ? {} : { definitionId: input.definitionId }),
+              ...(input.limit === undefined ? {} : { limit: input.limit }),
+            },
+      )
+    },
+
+    'memory/facts/list': (payload) => {
+      const input = parse(memoryFactListSchema, payload ?? {}, 'memory/facts/list')
+      return requireMemory(deps).listFacts(
+        input.scope === undefined &&
+          input.kind === undefined &&
+          input.status === undefined &&
+          input.limit === undefined
+          ? {}
+          : {
+              ...(input.scope === undefined ? {} : { scope: input.scope }),
+              ...(input.kind === undefined ? {} : { kind: input.kind }),
+              ...(input.status === undefined ? {} : { status: input.status }),
+              ...(input.limit === undefined ? {} : { limit: input.limit }),
+            },
+      )
+    },
+
+    'memory/facts/get': (payload) => {
+      const input = parse(memoryFactGetSchema, payload, 'memory/facts/get')
+      const fact = requireMemory(deps).getFact(input.factId)
+      if (fact === undefined) {
+        throw new ApiError('not_found', 'memory fact does not exist', { factId: input.factId })
+      }
+      return fact
+    },
+
+    'memory/facts/confirm': (payload) => {
+      const input = parse(memoryCandidateDecideSchema, payload, 'memory/facts/confirm')
+      return requireMemory(deps).confirmCandidate(input.candidateId, 'web_user')
+    },
+
+    'memory/facts/reject': (payload) => {
+      const input = parse(memoryCandidateDecideSchema, payload, 'memory/facts/reject')
+      return requireMemory(deps).rejectCandidate(input.candidateId, 'web_user')
+    },
+
+    'memory/facts/supersede': (payload) => {
+      const input = parse(memorySupersedeSchema, payload, 'memory/facts/supersede')
+      return requireMemory(deps).supersedeFact(input.factId, { content: input.content })
+    },
+
+    'memory/index/rebuild': (payload) => {
+      parse(emptySchema, payload ?? {}, 'memory/index/rebuild')
+      return requireMemory(deps).rebuildIndex()
+    },
+
+    'memory/queue/list': (payload) => {
+      const input = parse(memoryQueueListSchema, payload ?? {}, 'memory/queue/list')
+      return requireMemory(deps).listCandidates(
+        input.status === undefined &&
+          input.conversationId === undefined &&
+          input.limit === undefined
+          ? {}
+          : {
+              ...(input.status === undefined ? {} : { status: input.status }),
+              ...(input.conversationId === undefined
+                ? {}
+                : { conversationId: input.conversationId }),
+              ...(input.limit === undefined ? {} : { limit: input.limit }),
+            },
+      )
+    },
+
+    'memory/extract': (payload) => {
+      const input = parse(memoryExtractSchema, payload, 'memory/extract')
+      return requireMemory(deps).extractFromArchive({
+        conversationId: input.conversationId,
+        ...(input.fromSeq === undefined ? {} : { fromSeq: input.fromSeq }),
+        ...(input.toSeq === undefined ? {} : { toSeq: input.toSeq }),
+        ...(input.scope === undefined ? {} : { scope: input.scope }),
+        ...(input.scopeId === undefined ? {} : { scopeId: input.scopeId }),
+        ...(input.kind === undefined ? {} : { kind: input.kind }),
+      })
+    },
+
+    'memory/watermarks': (payload) => {
+      parse(emptySchema, payload ?? {}, 'memory/watermarks')
+      return requireMemory(deps).listWatermarks()
+    },
+
     'tty/sessions': (payload) => {
       const input = parse(ttySessionsSchema, payload ?? {}, 'tty/sessions')
       return requireTty(deps).sessions(input, principal)
@@ -917,6 +1130,48 @@ export function createStarhiveApiHandler(
     'tty/stream': (payload) => {
       const input = parse(ttyStreamSchema, payload, 'tty/stream')
       return requireTty(deps).stream(input, principal)
+    },
+
+    'vault/unlock': (payload) => {
+      const input = parse(vaultUnlockInputSchema, payload, 'vault/unlock')
+      const resume = deps.vault.unlock(input.passphrase)
+      return { unlocked: true, ...resume }
+    },
+
+    'vault/lock': (payload) => {
+      parse(emptySchema, payload ?? {}, 'vault/lock')
+      deps.vault.lock()
+      return { unlocked: false }
+    },
+
+    'vault/status': (payload) => {
+      parse(emptySchema, payload ?? {}, 'vault/status')
+      return deps.vault.status()
+    },
+
+    'vault/put': (payload) => {
+      const input = parse(vaultPutInputSchema, payload, 'vault/put')
+      return deps.vault.put(principal, input)
+    },
+
+    'vault/list': (payload) => {
+      parse(emptySchema, payload ?? {}, 'vault/list')
+      return { credentials: deps.vault.list(principal) }
+    },
+
+    'vault/issue': (payload) => {
+      const input = parse(vaultIssueInputSchema, payload, 'vault/issue')
+      return deps.vault.issue(principal, input)
+    },
+
+    'vault/revoke': (payload) => {
+      const input = parse(vaultRevokeInputSchema, payload, 'vault/revoke')
+      return deps.vault.revoke(principal, input.grantId, input.reason)
+    },
+
+    'vault/proxy': async (payload) => {
+      const input = parse(vaultProxyInputSchema, payload, 'vault/proxy')
+      return deps.vault.useProxy(principal, input)
     },
 
     'transcript/read': async (payload, signal) => {

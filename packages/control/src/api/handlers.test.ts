@@ -605,3 +605,104 @@ describe('resource, delete and audit endpoints (M2 web surface)', () => {
     if (!result.ok) expect(result.error.code).toBe('not_configured')
   })
 })
+
+describe('M4 review/memory endpoints', () => {
+  it('forwards review/configure and validates the nested review config', async () => {
+    const configure = vi.fn((_input: Record<string, unknown>) => ({
+      definition: { id: 'flw_review', kind: 'review', version: 'v1' },
+      config: { definitionId: 'flw_review', definitionVersion: 'v1' },
+    }))
+    const api = handler({
+      review: { configure, list: () => [], listResults: () => [] },
+    })
+    const result = await api(
+      'review/configure',
+      {
+        name: 'weekly',
+        config: {
+          targets: [{ kind: 'project', projectId: PROJECT }],
+          expertAgentDefId: AGENT,
+          expertDeviceId: DEVICE,
+          evidenceSources: ['logs:/var/log/starhive'],
+          schedule: { kind: 'interval', intervalMs: 60_000, catchUp: 'skip' },
+        },
+      },
+      new AbortController().signal,
+      {},
+    )
+    expect(result.ok).toBe(true)
+    expect(configure).toHaveBeenCalledTimes(1)
+    const input = configure.mock.calls[0]?.[0] as Record<string, unknown>
+    expect(input.name).toBe('weekly')
+    expect((input.config as Record<string, unknown>).expertAgentDefId).toBe(AGENT)
+  })
+
+  it('rejects an invalid review config before calling the domain', async () => {
+    const configure = vi.fn()
+    const api = handler({ review: { configure, list: () => [], listResults: () => [] } })
+    const result = await api(
+      'review/configure',
+      { config: { targets: [], expertAgentDefId: AGENT, expertDeviceId: DEVICE, schedule: { kind: 'manual' } } },
+      new AbortController().signal,
+      {},
+    )
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe('invalid_request')
+    expect(configure).not.toHaveBeenCalled()
+  })
+
+  it('forwards memory/facts/list filters and memory/queue/list status', async () => {
+    const listFacts = vi.fn(() => [])
+    const listCandidates = vi.fn(() => [])
+    const api = handler({
+      memory: {
+        listFacts,
+        listCandidates,
+        getFact: () => undefined,
+        confirmCandidate: vi.fn(),
+        rejectCandidate: vi.fn(),
+        supersedeFact: vi.fn(),
+        rebuildIndex: vi.fn(),
+        extractFromArchive: vi.fn(),
+        listWatermarks: () => [],
+      },
+    })
+    const facts = await api(
+      'memory/facts/list',
+      { scope: 'project', status: 'confirmed' },
+      new AbortController().signal,
+      {},
+    )
+    expect(facts.ok).toBe(true)
+    expect(listFacts).toHaveBeenCalledWith({ scope: 'project', status: 'confirmed' })
+
+    const queue = await api(
+      'memory/queue/list',
+      { status: 'pending', limit: 10 },
+      new AbortController().signal,
+      {},
+    )
+    expect(queue.ok).toBe(true)
+    expect(listCandidates).toHaveBeenCalledWith({ status: 'pending', limit: 10 })
+  })
+
+  it('reports missing review/memory surfaces as not_configured', async () => {
+    const review = await handler({ review: undefined })(
+      'review/list',
+      {},
+      new AbortController().signal,
+      {},
+    )
+    expect(review.ok).toBe(false)
+    if (!review.ok) expect(review.error.code).toBe('not_configured')
+
+    const memory = await handler({ memory: undefined })(
+      'memory/watermarks',
+      {},
+      new AbortController().signal,
+      {},
+    )
+    expect(memory.ok).toBe(false)
+    if (!memory.ok) expect(memory.error.code).toBe('not_configured')
+  })
+})
