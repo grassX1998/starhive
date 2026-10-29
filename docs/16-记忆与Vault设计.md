@@ -141,7 +141,7 @@ approval: {level: auto, by: system, at: 2026-10-21T09:12:30+08:00}
 ```mermaid
 flowchart TD
     A[触发: 归档事件 / 周期扫描 / 手动整理] --> B{取得稳定水位?}
-    B -- 否: 仍有活动 turn/subagent/job/schedule --> B1[延后, 记 deferReason]
+    B -->|否：仍有活动 turn/subagent/job/schedule| B1[延后, 记 deferReason]
     B -- 是 --> C[读取只读快照<br/>记录 sessionRevision + eventRange]
     C --> D[脱敏与噪声过滤<br/>凭证/密钥/临时路径/重复刷屏]
     D --> E[候选提取<br/>LLM 提取 + 确定性校验]
