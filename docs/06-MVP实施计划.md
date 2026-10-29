@@ -79,7 +79,7 @@ graph LR
 | 投影 | 架构视图只读投影可从 event 重建（`pnpm starhive rebuild-projections`） | P9 |
 | 时间 | 一律 UTC ISO8601 字符串存储 | 跨机一致性 |
 
-**待验证**：`node:sqlite` 在并发写下的锁行为（node-vault 与 control 不同库，同库只有单写者，风险低）；SQLite `VACUUM INTO` 在实验 API 下的可用性 → WP2 首日验证并记录。
+**已验证（2026-10-29，Node v22.22.0 / SQLite 3.50.4）**：`node:sqlite` 的 `PRAGMA journal_mode=WAL`、`INSERT OR IGNORE` 去重（重复行 `changes:0`）、`VACUUM INTO '<path>'` 备份与备份库可读均实测通过（`/tmp/opencode/sq2*.db`）。仍待观察：并发写下的 `SQLITE_BUSY` 处理（WP2 用单写者 + `busy_timeout` + 重试兜底）；实验 API 标记（`--no-warnings` 可静音，生产代码不静音、只在启动日志记一次）。
 
 ## 5. 跨进程协议（WP1 展开，`contracts`）
 
