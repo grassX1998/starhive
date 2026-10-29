@@ -1,0 +1,7 @@
+# M1 tty pre-experiment patch layer (one-off).
+#
+# Keeps the stock ui-layout root (no @starhive/web shadow) and only adds the
+# experiment plugin, which injects a keyed main panel plus shell.overlay topbar.
+- insert:
+    - id: m1-exp-tty
+      name: '@starhive/m1-exp-tty'

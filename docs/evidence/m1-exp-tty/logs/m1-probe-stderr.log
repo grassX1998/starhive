@@ -1,0 +1,15 @@
+  ok   experiment panel selected
+  ok   upper region present
+  ok   stock conversation.content embedded in upper
+  ok   stock conversation composer embedded
+  ok   lower terminal region present
+  ok   xterm + bridge open
+  ok   xterm rendered in lower
+  ok   terminal shows hello-tty echo and output
+  ok   no xterm/bridge errors reported by client
+  ok   bridge received typed input
+  ok   bridge stream identity
+  ok   reconnect via reset+snapshot restores terminal
+  ok   no data-slot-error
+  ok   no failed-plugins boot card
+  ok   no page console errors

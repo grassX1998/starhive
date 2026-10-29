@@ -1,0 +1,11 @@
+ok   captureAlignment
+ok   sendKeysEcho
+ok   literalQuoting
+ok   escaping
+ok   splitDecoding
+ok   terminatorPairing
+ok   reattachNoReplay
+ok   snapshotHasHistory
+ok   killNotification
+ok   backpressureObserved
+ok   historyBoundObserved

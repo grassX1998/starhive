@@ -1,0 +1,19 @@
+{
+  "name": "@starhive/m1-exp-tty",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "M1 experiment only: same-screen stock conversation (upper) + xterm.js wired to a tmux control-mode bridge (lower). Not a product package.",
+  "main": "index.js",
+  "exports": {
+    ".": { "default": "./index.js" },
+    "./client": { "default": "./client.js" },
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  }
+}

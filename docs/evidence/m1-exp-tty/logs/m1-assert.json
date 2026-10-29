@@ -1,0 +1,129 @@
+{
+  "pass": true,
+  "url": "http://127.0.0.1:3083/?m1exp=starhive&m1bridge=http%3A%2F%2F127.0.0.1%3A3099",
+  "inputPath": "keyboard",
+  "helloCount": 2,
+  "beforeTextTail": [
+    "m1exp$",
+    "",
+    "",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "terminalTextTail": [
+    "m1exp$echo hello-tty",
+    "hello-tty",
+    "m1exp$ ",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "bridgeHealth": {
+    "ready": true,
+    "streamId": "tty:$0:%0",
+    "generation": 1,
+    "frameCount": 19,
+    "snapshots": 2,
+    "inputCommands": 15,
+    "inputBytes": 14,
+    "maxBufferedAmount": 0,
+    "outputBytes": 78,
+    "parserCounts": {
+      "output": 19,
+      "extendedOutput": 0,
+      "notifications": 6,
+      "commands": 21,
+      "errors": 0,
+      "bytes": 78
+    }
+  },
+  "clientStats": {
+    "status": "open",
+    "ready": true,
+    "streamId": "tty:$0:%0",
+    "generation": 1,
+    "frameCount": 18,
+    "snapshotCount": 3,
+    "connectCount": 2,
+    "errors": [],
+    "textLength": 42
+  },
+  "checks": [
+    {
+      "name": "experiment panel selected",
+      "ok": true
+    },
+    {
+      "name": "upper region present",
+      "ok": true
+    },
+    {
+      "name": "stock conversation.content embedded in upper",
+      "ok": true
+    },
+    {
+      "name": "stock conversation composer embedded",
+      "ok": true
+    },
+    {
+      "name": "lower terminal region present",
+      "ok": true
+    },
+    {
+      "name": "xterm + bridge open",
+      "ok": true
+    },
+    {
+      "name": "xterm rendered in lower",
+      "ok": true
+    },
+    {
+      "name": "terminal shows hello-tty echo and output",
+      "ok": true,
+      "helloCount": 2,
+      "inputPath": "keyboard"
+    },
+    {
+      "name": "no xterm/bridge errors reported by client",
+      "ok": true
+    },
+    {
+      "name": "bridge received typed input",
+      "ok": true,
+      "inputCommands": 15,
+      "inputBytes": 14,
+      "frames": 19,
+      "maxBufferedAmount": 0
+    },
+    {
+      "name": "bridge stream identity",
+      "ok": true,
+      "streamId": "tty:$0:%0",
+      "generation": 1,
+      "paneId": "%0"
+    },
+    {
+      "name": "reconnect via reset+snapshot restores terminal",
+      "ok": true,
+      "snapshotsBefore": 2,
+      "snapshotsAfter": 3,
+      "connectCount": 2
+    },
+    {
+      "name": "no data-slot-error",
+      "ok": true
+    },
+    {
+      "name": "no failed-plugins boot card",
+      "ok": true
+    },
+    {
+      "name": "no page console errors",
+      "ok": true,
+      "consoleErrors": []
+    }
+  ]
+}
