@@ -48,3 +48,5 @@
 | 2026-10-29 | M2-A：contracts（Scenario/Project DTO + Todo 状态机守卫，294 测试）；scenarios 域（四场景幂等种子/CRUD/Resource 薄表）；todo decide/dispatchTodo（INV-2 spy 钉死）；api 13 端点；profile 挂载 | 完成 | accepted→dismissed 承载需求#8；链接单向存 Todo 侧 |
 | 2026-10-29 | M2-B：web-todo（七类主体分组/行内派发/任务详情+审计追溯）/web-scn 视图；api 补 5 端点（audit/list 收口 core-store）；M2 验收 61 断言 + web 断言 45 项 | 完成 | 需求 #3/#6/#8 达成 |
 | 2026-10-29 | **M2 门禁全绿**：604 测试 / m1 验收回归 0 / m2 验收 0 / lint / docs:check | 完成 | 自动通过；开 M3（跨机与 Flow） |
+| 2026-10-30 | M3：flow 域（快照冻结/编排/触发器）；tty node 侧（agentd 对账+白名单桥）；跨机线（ivo-wsl 部署在线+A2 幂等+reconcile 闭环 18 断言）；tty control 侧+web-term（relay 优先级/权限四段/真 xterm 117KB gzip，21 断言） | 完成 | 需求 #4 达成；限制：tty/sessions 为投影（node 绑定上报 P1）、control 游标进程内 |
+| 2026-10-30 | **M3 门禁全绿**：760 测试 / m1+m2+m3 验收全 0 / lint / docs:check | 完成 | 自动通过；开 M4（Review/Memory/Vault） |
