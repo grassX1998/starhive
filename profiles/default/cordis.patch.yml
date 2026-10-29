@@ -28,3 +28,24 @@
 - insert:
     - id: starhive-web
       name: '@starhive/web'
+
+# RV-3: magpie (Anthropic Messages 兼容网关). `apiKeyEnv` is a credential
+# reference name, never the secret; the value resolves from the launch
+# environment (MAGPIE_KEY). Provider and model stay separate fields, so a
+# slash-containing model id (`group/main`) is passed through verbatim.
+- id: llm-pi-ai
+  config:
+    providers:
+      magpie:
+        displayName: Magpie
+        api: anthropic-messages
+        baseURL: http://10.156.217.223:3425
+        apiKeyEnv: MAGPIE_KEY
+        models:
+          - id: group/main
+          - id: group/flash
+          - id: group/debugger
+- id: agent-default-model
+  config:
+    provider: magpie
+    model: group/main
