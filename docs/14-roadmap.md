@@ -65,8 +65,8 @@ graph LR
 |---|---|---|---|
 | 1 | 单用户 Web 工作台，指定五区布局 | `web/shell` | #12、#6 |
 | 2 | 主 agent 与原生 DSH 子 agent 对话（直接 + 中转两条入口） | `control/agents`、`control/tasks`、`web/shell` | #1 |
-| 3 | 当前机 + 一台测试设备接入（glu-research 候选，注意其未装 opencode，需确认 DSH 可装） | `control/devices`、`node` | #2 |
-| 4 | 主 agent 派单、任务与事件可见 | `control/tasks`、`web/architecture` 部分 | #1 |
+| 3 | 当前机 + 一台测试设备接入（**ivo-wsl 首选**：Node v22.22.0 已装、免密 SSH；glu-research 备选需先装 Node） | `control/devices`、`node` | #2 |
+| 4 | 主 agent 派单、任务与事件可见（工具面见 `09-主agent指挥接口.md`） | `control/tasks`、`web/architecture` 部分 | #1 |
 | 5 | 四个初始 Scenario | `control/scenarios` | #3 |
 | 6 | Todo：手动创建、附 prompt、派发、取消、验收 | `control/todo` | #8、#6 |
 | 7 | 一个简单 Flow（含至少一个非 LLM 步骤） | `control/flow` | #4 |

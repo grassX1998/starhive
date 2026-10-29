@@ -94,7 +94,7 @@ ok.push('section references')
 
 // 3. provenance section — required for the architecture set + this round's
 // deliverables; seed notes (01/02) and task books (03/04) predate the rule.
-const needsProvenance = /^(05|06|1[0-6])-/
+const needsProvenance = /^(05|06|07|09|1[0-6])-/
 for (const f of files.filter((x) => needsProvenance.test(x))) {
   if (!/^##.*来源与依据/m.test(text.get(f))) fail(`${f}: missing "来源与依据" section`)
 }
@@ -142,6 +142,32 @@ for (let i = 1; i <= 12; i++) {
   if (!new RegExp(`\\|\\s*\\*\\*?${a}\\b|\\b${a}\\b`).test(r06)) fail(`06: acceptance ${a} not mapped`)
 }
 ok.push('A1..A12 mapped in 06')
+
+// 8. open questions: unique ids, contiguous, each has a default recommendation
+const r15 = text.get('15-开放问题.md') ?? ''
+const oqSections = [...r15.matchAll(/^## (OQ-\d+)\b/gm)].map((m) => m[1])
+const oqDup = oqSections.filter((id, i) => oqSections.indexOf(id) !== i)
+if (oqDup.length) fail(`15: duplicate OQ sections ${[...new Set(oqDup)].join(',')}`)
+const oqNums = oqSections.map((x) => Number(x.slice(3))).sort((a, b) => a - b)
+oqNums.forEach((n, i) => { if (n !== i + 1) fail(`15: OQ numbering gap at OQ-${n} (expected OQ-${i + 1})`) })
+for (const id of oqSections) {
+  const body = r15.split(new RegExp(`^## ${id}\\b`, 'm'))[1]?.split(/^## /m)[0] ?? ''
+  if (!body.includes('默认建议')) fail(`15: ${id} has no 默认建议`)
+  const options = (body.match(/^\|\s*(?:\*\*)?[A-Z]′?(?:\(|（|\s*\|)/gm) ?? []).length
+  if (options < 2) fail(`15: ${id} has fewer than 2 options`)
+}
+ok.push('open questions')
+
+// 9. tool surface: unique names
+const r09 = text.get('09-主agent指挥接口.md') ?? ''
+const toolRows = [...r09.matchAll(/^\|\s*\d+\s*\|\s*`(starhive_[a-z_]+)`/gm)].map((m) => m[1])
+if (toolRows.length !== 8) fail(`09: tool table should have 8 rows, found ${toolRows.length}`)
+if (new Set(toolRows).size !== toolRows.length) fail('09: duplicate tool names in table')
+for (const t of toolRows) {
+  if (!r09.includes('`' + t + '`')) fail(`09: tool ${t} not referenced outside the table`)
+}
+ok.push(`tool surface (${toolRows.length})`)
+ok.push('tool surface')
 
 // report
 if (verbose) for (const o of ok) console.log(`PASS  ${o}`)

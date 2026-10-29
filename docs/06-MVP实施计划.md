@@ -30,7 +30,7 @@
 | WP3 | kernel/policy | `kernel/src/policy` | WP1、WP2 | M | 身份、资源授权判定、Grant 生命周期接口（不含密钥） |
 | WP4 | control/devices + node 注册 | `control/src/devices`、`node/src`、`scripts/provision-node.sh` | WP1–3 | M | ed25519 设备身份、注册/心跳/能力上报、在线状态；**免 root 的 node 引导脚本**（ivo-wsl 已装 Node 可直接跑；glu-research 需引导，见 05 §0.5） |
 | WP5 | control/agents 与会话映射 | `control/src/agents` | WP2、WP3、RV-4 | L | AgentDefinition 版本化、AgentInstance、Conversation、SessionRef（sessionId + eventCursor） |
-| WP6 | control/tasks + node 派单 | `control/src/tasks`、`node/src` | WP4、WP5、RV-5 | L | 消息箱、至少一次投递、`messageId` 去重、回执、租约/围栏、blocked/failed 语义 |
+| WP6 | control/tasks + node 派单 | `control/src/tasks`、`node/src` | WP4、WP5、RV-5 | L | 消息箱、至少一次投递、`messageId` 去重、回执、租约/围栏、blocked/failed 语义；**主 agent 工具面按 `09-主agent指挥接口.md` 实现（8 个 `starhive_*` 工具 + 循环防护）** |
 | WP7 | control/todo | `control/src/todo` | WP6 | M | 决策态、promptDraft、派发、取消 ≠ 终止（INV-2）、主体区分 |
 | WP8 | control/scenarios + projects | `control/src/scenarios` | WP2 | S | 四个初始 Scenario、Project、Resource 组织、场景级 roadmap 目标 |
 | WP9 | control/flow | `control/src/flow` | WP6、WP7 | L | 定义版本化、Run/StepAttempt 状态机、6 类步骤执行器、重启恢复、重试/超时/预算 |
