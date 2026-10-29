@@ -24,14 +24,20 @@
  */
 import type { IncomingMessage } from 'node:http'
 import {
+  ENVELOPE_VERSION,
   deviceIdSchema,
   envelopeSchema,
+  newCorrelationId,
+  newMessageId,
   parseEnvelope,
   type DeviceId,
   type Envelope,
   type EnvelopeOfType,
   type EnvelopeRejection,
   type EnvelopeType,
+  type EventGap,
+  type ReconcileRequestPayload,
+  type ReconcileResponsePayload,
 } from '@starhive/contracts'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 import type { OutboxDrainResult, OutboxEvent, StoreService } from '../core/store/index.js'
@@ -46,6 +52,10 @@ import {
   isTransportControlFrame,
   type TransportControlFrame,
 } from './protocol.js'
+import {
+  ReconcileTracker,
+  type TrackedCursorView,
+} from './reconcile.js'
 
 /** Outbox topic owned by this plugin. */
 export const TRANSPORT_OUTBOX_TOPIC = 'transport.envelope'
@@ -197,6 +207,13 @@ function parseOutboxPayload(payload: unknown): TransportOutboxPayload {
   return { deviceId: deviceId.data, envelope: envelope.data }
 }
 
+/** `sync.reconcile` is a request when it asks for ranges. */
+function isReconcileRequest(
+  payload: ReconcileRequestPayload | ReconcileResponsePayload,
+): payload is ReconcileRequestPayload {
+  return 'streams' in payload
+}
+
 /**
  * The single owner of control's node-facing WS connections.
  *
@@ -209,6 +226,7 @@ export class TransportGateway {
 
   readonly #logger: TransportLogger
   readonly #inbox: TransportInbox
+  readonly #reconcile = new ReconcileTracker()
   readonly #connections = new Map<number, DeviceConnection>()
   readonly #byDevice = new Map<DeviceId, DeviceConnection>()
   readonly #waiters = new Map<string, AckWaiter>()
@@ -413,6 +431,58 @@ export class TransportGateway {
     return rowId
   }
 
+  // -------------------------------------------------------------------------
+  // reconcile (docs/21 §4.2)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Ask a connected device to re-read every tracked stream from its cursor.
+   *
+   * Called automatically when a device registers on a new connection. Returns
+   * the outbox row id, or `undefined` when reconcile is disabled, the device
+   * has no tracked streams, or it is offline.
+   */
+  requestReconcile(deviceId: string): number | undefined {
+    if (!this.config.reconcileEnabled) return undefined
+    const device = deviceIdSchema.safeParse(deviceId)
+    if (!device.success) return undefined
+    const connection = this.#byDevice.get(device.data)
+    if (connection === undefined || connection.socket.readyState !== WebSocket.OPEN) {
+      return undefined
+    }
+    const streams = this.#reconcile.pendingRequests(device.data)
+    if (streams.length === 0) return undefined
+
+    const envelope = envelopeSchema.parse({
+      v: ENVELOPE_VERSION,
+      type: 'sync.reconcile',
+      messageId: newMessageId(),
+      correlationId: newCorrelationId(),
+      sentAt: nowIso(),
+      payload: {
+        streams,
+        maxEvents: this.config.reconcileMaxEvents,
+      },
+    }) as EnvelopeOfType<'sync.reconcile'>
+    this.#logger.info('[starhive-transport] reconcile requested', {
+      deviceId: device.data,
+      streams: streams.length,
+    })
+    return this.sendToDevice(device.data, envelope)
+  }
+
+  /** Last durably received cursor per stream for one device (diagnostics). */
+  getReconcileCursors(deviceId: string): TrackedCursorView[] {
+    const device = deviceIdSchema.safeParse(deviceId)
+    return device.success ? this.#reconcile.listCursors(device.data) : []
+  }
+
+  /** Explicit holes reported by reconcile for one device (diagnostics). */
+  getReconcileGaps(deviceId: string): EventGap[] {
+    const device = deviceIdSchema.safeParse(deviceId)
+    return device.success ? this.#reconcile.getGaps(device.data) : []
+  }
+
   /**
    * Deliver pending outbox rows once. Only this plugin's `transport.envelope`
    * topic is consumed; other domains' rows are left untouched (no throw, no
@@ -578,7 +648,60 @@ export class TransportGateway {
       })
       return
     }
+
+    if (connection.deviceId !== undefined) {
+      if (envelope.type === 'event.batch') {
+        this.#reconcile.noteEventBatch(connection.deviceId, envelope.payload)
+      } else if (envelope.type === 'sync.reconcile') {
+        this.handleReconcileResponse(connection.deviceId, envelope)
+      }
+    }
     this.dispatchInbound(envelope)
+  }
+
+  private handleReconcileResponse(
+    deviceId: DeviceId,
+    envelope: EnvelopeOfType<'sync.reconcile'>,
+  ): void {
+    if (isReconcileRequest(envelope.payload)) return
+    const events = this.#reconcile.applyResponse(deviceId, envelope.payload)
+    if (envelope.payload.gaps !== undefined && envelope.payload.gaps.length > 0) {
+      this.#logger.warn('[starhive-transport] reconcile reported gaps', {
+        deviceId,
+        gaps: envelope.payload.gaps,
+      })
+    }
+    if (events.length === 0) return
+
+    // Feed the backfilled events through the existing event.batch projection
+    // chain. The reconcile response itself is already durable in the inbox, so
+    // this synthetic envelope is not persisted a second time.
+    const synthetic = envelopeSchema.parse({
+      v: ENVELOPE_VERSION,
+      type: 'event.batch',
+      messageId: `reconcile:${envelope.messageId}`,
+      correlationId: envelope.correlationId,
+      sentAt: nowIso(),
+      payload: { events },
+    }) as EnvelopeOfType<'event.batch'>
+    this.dispatchSyntheticEventBatch(synthetic)
+  }
+
+  private dispatchSyntheticEventBatch(envelope: EnvelopeOfType<'event.batch'>): void {
+    const handlers = this.#inboundHandlers.get('event.batch')
+    if (handlers === undefined || handlers.size === 0) return
+    void (async () => {
+      for (const handler of [...handlers]) {
+        try {
+          await handler(envelope)
+        } catch (error) {
+          this.#logger.error('[starhive-transport] reconciled event handler failed', {
+            messageId: envelope.messageId,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }
+    })()
   }
 
   private dispatchInbound(envelope: InboundEnvelope): void {
@@ -662,6 +785,12 @@ export class TransportGateway {
       lastSeenAt: connection.lastSeenAt,
       connectionId: connection.connectionId,
     })
+
+    // A register on a new connection is the reconnect signal: backfill every
+    // stream this device was projecting before the disconnect.
+    if (this.#reconcile.noteConnection(payload.deviceId, connection.connectionId)) {
+      this.requestReconcile(payload.deviceId)
+    }
 
     this.#logger.info('[starhive-transport] device registered', {
       deviceId: payload.deviceId,

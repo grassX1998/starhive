@@ -58,8 +58,8 @@ if (execMod.name !== 'starhive-node-exec') {
 const execStore = new execMod.ExecStore({ path: ':memory:' })
 const execMigrations = execStore.appliedMigrations()
 execStore.close()
-if (execMigrations.length !== 1) {
-  throw new Error(`expected one migration in the built exec store, got ${execMigrations.length}`)
+if (execMigrations.length !== 2) {
+  throw new Error(`expected two migrations in the built exec store, got ${execMigrations.length}`)
 }
 
 // node-agentd is a separate plugin entry; it owns agentd.db (bindings + isolation).

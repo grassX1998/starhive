@@ -14,6 +14,7 @@ export const DEFAULT_TRANSPORT_PATH = '/node'
 export const DEFAULT_ACK_TIMEOUT_MS = 10_000
 export const DEFAULT_DRAIN_INTERVAL_MS = 250
 export const DEFAULT_DRAIN_BATCH_SIZE = 100
+export const DEFAULT_RECONCILE_MAX_EVENTS = 500
 
 /** plugin config surface (`Config` in the Cordis plugin). */
 export interface Config {
@@ -31,6 +32,10 @@ export interface Config {
   drainIntervalMs?: number
   /** Maximum outbox rows examined per drain pass. */
   drainBatchSize?: number
+  /** Enable reconcile requests when a device (re)registers. */
+  reconcileEnabled?: boolean
+  /** Upper bound of events requested per `sync.reconcile` call. */
+  reconcileMaxEvents?: number
 }
 
 /** Schemastery validator for {@link Config}. */
@@ -42,6 +47,8 @@ export const Config: Schema<Config> = Schema.object({
   ackTimeoutMs: Schema.natural().min(1).default(DEFAULT_ACK_TIMEOUT_MS),
   drainIntervalMs: Schema.natural().default(DEFAULT_DRAIN_INTERVAL_MS),
   drainBatchSize: Schema.natural().min(1).default(DEFAULT_DRAIN_BATCH_SIZE),
+  reconcileEnabled: Schema.boolean().default(true),
+  reconcileMaxEvents: Schema.natural().min(1).default(DEFAULT_RECONCILE_MAX_EVENTS),
 })
 
 /** Fully resolved runtime config (defaults + normalized path). */
@@ -53,6 +60,8 @@ export interface ResolvedTransportConfig {
   ackTimeoutMs: number
   drainIntervalMs: number
   drainBatchSize: number
+  reconcileEnabled: boolean
+  reconcileMaxEvents: number
 }
 
 /** Fill defaults and normalize the path to either `''` or a leading slash. */
@@ -66,5 +75,7 @@ export function resolveTransportConfig(options: Config = {}): ResolvedTransportC
     ackTimeoutMs: options.ackTimeoutMs ?? DEFAULT_ACK_TIMEOUT_MS,
     drainIntervalMs: options.drainIntervalMs ?? DEFAULT_DRAIN_INTERVAL_MS,
     drainBatchSize: options.drainBatchSize ?? DEFAULT_DRAIN_BATCH_SIZE,
+    reconcileEnabled: options.reconcileEnabled ?? true,
+    reconcileMaxEvents: options.reconcileMaxEvents ?? DEFAULT_RECONCILE_MAX_EVENTS,
   }
 }

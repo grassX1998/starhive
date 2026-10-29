@@ -21,7 +21,13 @@ import {
   type Envelope,
   type EnvelopeOfType,
   type EnvelopeType,
+  type ReconcileResponsePayload,
 } from '@starhive/contracts'
+import {
+  isReconcileRequest,
+  unavailableResponse,
+  type ReconcileSource,
+} from './reconcile.js'
 import {
   resolveNodeCoreConfig,
   type NodeCoreConfigOptions,
@@ -68,6 +74,7 @@ export class NodeCore {
   private started = false
   private flushing = false
   private currentState: NodeCoreConnectionState = 'idle'
+  private reconcileSource: ReconcileSource | undefined
 
   constructor(options: NodeCoreConfigOptions) {
     this.config = resolveNodeCoreConfig(options)
@@ -76,6 +83,9 @@ export class NodeCore {
       path: this.config.databasePath,
       logger: this.logger,
     })
+    // The wire side of reconcile lives here; the durable event source belongs
+    // to the plugin that owns the stream (node-exec).
+    this.on('sync.reconcile', (envelope) => this.handleReconcile(envelope))
   }
 
   get state(): NodeCoreConnectionState {
@@ -143,6 +153,58 @@ export class NodeCore {
     return () => {
       this.stateListeners.delete(listener)
     }
+  }
+
+  /**
+   * Register the durable event source used to answer `sync.reconcile` requests.
+   *
+   * Replacing a source returns the previous one via the dispose callback (the
+   * caller can restore it). Without a source node-core answers with gaps.
+   */
+  setReconcileSource(source: ReconcileSource): () => void {
+    const previous = this.reconcileSource
+    this.reconcileSource = source
+    return () => {
+      if (this.reconcileSource === source) this.reconcileSource = previous
+    }
+  }
+
+  /** Answer one `sync.reconcile` request with a durable, contiguous range. */
+  private async handleReconcile(
+    envelope: EnvelopeOfType<'sync.reconcile'>,
+  ): Promise<void> {
+    const payload = envelope.payload
+    if (!isReconcileRequest(payload)) {
+      // A response addressed back to us carries no action.
+      this.logger.info('[starhive-node-core] reconcile response observed', {
+        messageId: envelope.messageId,
+        correlationId: envelope.correlationId,
+      })
+      return
+    }
+
+    let response: ReconcileResponsePayload
+    try {
+      response =
+        this.reconcileSource === undefined
+          ? unavailableResponse(payload, 'reconcile_source_unavailable')
+          : await this.reconcileSource(payload)
+    } catch (error) {
+      this.logger.error('[starhive-node-core] reconcile source failed', {
+        messageId: envelope.messageId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      response = unavailableResponse(payload, 'reconcile_source_failed')
+    }
+
+    // The response identity is derived from the request so a re-delivered
+    // request (same messageId) produces the same outbox row, not a second one.
+    this.send({
+      type: 'sync.reconcile',
+      messageId: `reconcile:${envelope.messageId}`,
+      correlationId: envelope.messageId,
+      payload: response,
+    })
   }
 
   /**

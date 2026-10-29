@@ -22,7 +22,11 @@ import {
   projectedEventSchema,
   streamCursorSchema,
   type EnvelopeOfType,
+  type EventGap,
   type ReceiptEvidence,
+  type ReconcileRequestPayload,
+  type ReconcileResponsePayload,
+  type ReconcileStreamCursor,
   type StreamCursor,
 } from '@starhive/contracts'
 import { CommandRunner } from './command-runner.js'
@@ -184,7 +188,101 @@ export class NodeExecService {
       ),
       this.core.on('task.cancel', (envelope) => this.handleCancel(envelope.payload)),
     )
+    if (this.core.setReconcileSource !== undefined) {
+      this.unsubscribers.push(
+        this.core.setReconcileSource((request) => this.reconcile(request)),
+      )
+    }
     this.recover()
+  }
+
+  /**
+   * Answer `sync.reconcile` from the durable projected-event ledger.
+   *
+   * Only contiguous events starting at `fromSeq` are returned. When the ledger
+   * cannot supply the requested start (unknown stream, pruned history, or an
+   * internal hole), the range is reported as a gap instead of being skipped.
+   */
+  reconcile(request: ReconcileRequestPayload): ReconcileResponsePayload {
+    const events: ReconcileResponsePayload['events'] = []
+    const nextCursors: ReconcileStreamCursor[] = []
+    const gaps: EventGap[] = []
+    let remaining = request.maxEvents
+
+    for (const stream of request.streams) {
+      const cursor = this.store.getStreamCursor(stream.streamId)
+      const epoch = this.store.latestStreamEpoch(stream.streamId)
+      const available = this.store.listStreamEvents(
+        stream.streamId,
+        stream.fromSeq,
+        remaining,
+        epoch,
+      )
+      const beforeGaps = gaps.length
+      let lastSeq = Math.max(0, stream.fromSeq - 1)
+
+      if (available.length === 0) {
+        if (cursor !== undefined && cursor.seq >= stream.fromSeq) {
+          gaps.push({
+            streamId: stream.streamId,
+            fromSeq: stream.fromSeq,
+            toSeq: cursor.seq,
+            reason: 'source_unavailable',
+          })
+        } else if (cursor === undefined) {
+          gaps.push({
+            streamId: stream.streamId,
+            fromSeq: stream.fromSeq,
+            toSeq: stream.fromSeq,
+            reason: 'stream_unknown',
+          })
+        }
+      } else {
+        const first = available[0]
+        if (first !== undefined && first.seq > stream.fromSeq) {
+          gaps.push({
+            streamId: stream.streamId,
+            fromSeq: stream.fromSeq,
+            toSeq: first.seq - 1,
+            reason: 'source_unavailable',
+          })
+        }
+
+        let expected = first?.seq ?? stream.fromSeq
+        for (const event of available) {
+          if (event.seq !== expected) {
+            gaps.push({
+              streamId: stream.streamId,
+              fromSeq: expected,
+              toSeq: event.seq - 1,
+              reason: 'ledger_gap',
+            })
+            expected = event.seq
+          }
+          events.push(event)
+          lastSeq = event.seq
+          expected = event.seq + 1
+          remaining -= 1
+          if (remaining <= 0) break
+        }
+      }
+
+      // A gap means the cursor must not claim continuity past the hole: resume
+      // from the caller's previous position instead of advancing.
+      nextCursors.push({
+        streamId: stream.streamId,
+        cursor: encodeEventCursor(
+          stream.streamId,
+          gaps.length > beforeGaps ? Math.max(0, stream.fromSeq - 1) : lastSeq,
+        ),
+      })
+    }
+
+    return {
+      events,
+      nextCursors,
+      ...(gaps.length === 0 ? {} : { gaps }),
+    }
   }
 
   /**
@@ -836,6 +934,9 @@ export class NodeExecService {
       }
       const lastSeq = expected - 1
       const events = page.events.map((event) => projectEvent(streamId, epoch, event))
+      // Durable source first: reconcile may need this range even if the live
+      // event.batch below never reaches control.
+      this.store.appendStreamEvents(events)
       this.core.send({
         type: 'event.batch',
         messageId: `events:${taskId}:${attemptId}:${offset}-${lastSeq}`,

@@ -1,0 +1,65 @@
+{
+  "generatedAt": "2026-10-29T15:56:33.072Z",
+  "status": "PASS",
+  "assertions": [
+    {
+      "name": "R1 live event.batch projected",
+      "pass": true,
+      "detail": "projected seq 0..3"
+    },
+    {
+      "name": "R1 control cursor matches the last live event",
+      "pass": true,
+      "detail": "[{\"streamId\":\"mock-session-1\",\"seq\":3,\"epoch\":0}]"
+    },
+    {
+      "name": "R2 reconcile backfilled the disconnected range",
+      "pass": true,
+      "detail": "projection=7 issues=[]"
+    },
+    {
+      "name": "R2 control cursor advanced to the reconciled tail",
+      "pass": true,
+      "detail": "[{\"streamId\":\"mock-session-1\",\"seq\":6,\"epoch\":0}]"
+    },
+    {
+      "name": "R3 source unavailable is reported as an explicit gap",
+      "pass": true,
+      "detail": "{\"streamId\":\"mock-session-1\",\"fromSeq\":7,\"toSeq\":10,\"reason\":\"source_unavailable\"}"
+    },
+    {
+      "name": "R4 unknown stream returns an explicit gap",
+      "pass": true,
+      "detail": "[{\"streamId\":\"ses_never_seen\",\"fromSeq\":3,\"toSeq\":3,\"reason\":\"stream_unknown\"}]"
+    }
+  ],
+  "projection": {
+    "mock-session-1": 7
+  },
+  "cursors": [
+    {
+      "streamId": "mock-session-1",
+      "seq": 6,
+      "epoch": 0
+    },
+    {
+      "streamId": "ses_never_seen",
+      "seq": 2,
+      "epoch": 0
+    }
+  ],
+  "gaps": [
+    {
+      "streamId": "mock-session-1",
+      "fromSeq": 7,
+      "toSeq": 10,
+      "reason": "source_unavailable"
+    },
+    {
+      "streamId": "ses_never_seen",
+      "fromSeq": 3,
+      "toSeq": 3,
+      "reason": "stream_unknown"
+    }
+  ]
+}

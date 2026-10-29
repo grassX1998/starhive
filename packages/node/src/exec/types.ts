@@ -21,6 +21,8 @@ import type {
   EnvelopeOfType,
   EnvelopeType,
   ReceiptEvidence,
+  ReconcileRequestPayload,
+  ReconcileResponsePayload,
   TaskId,
 } from '@starhive/contracts'
 import type { EnvelopeDraft } from '../core/protocol.js'
@@ -60,6 +62,13 @@ export interface ExecCore {
   on<T extends EnvelopeType>(
     type: T,
     handler: (envelope: EnvelopeOfType<T>) => void | Promise<void>,
+  ): () => void
+  /**
+   * Optional durable-source hook: when present, node-exec registers its event
+   * ledger so node-core can answer `sync.reconcile` without knowing storage.
+   */
+  setReconcileSource?(
+    source: (request: ReconcileRequestPayload) => ReconcileResponsePayload | Promise<ReconcileResponsePayload>,
   ): () => void
 }
 

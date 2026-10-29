@@ -1,0 +1,7 @@
+PASS B2 first submit creates a Task
+PASS B2 retry with the same requestKey reuses the Task
+PASS B2 command task succeeded remotely
+PASS B2 remote workdir has exactly one attempt trace: marker lines=1
+PASS B2 remote ledger holds one receipt per kind: [{"kind":"result","c":1},{"kind":"started","c":1}]
+PASS B2 control inbox holds one receipt per kind: ["started","result"]
+PASS B2 delivery was acked (not merely sent)

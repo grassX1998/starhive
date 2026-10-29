@@ -1,0 +1,25 @@
+{
+  "devices": [
+    {
+      "id": "dev_controlhost",
+      "name": "control",
+      "capabilities": {},
+      "online": false
+    },
+    {
+      "id": "dev_ivowsl",
+      "name": "dev_ivowsl",
+      "capabilities": {},
+      "lastSeenAt": "2026-10-29T15:58:44.732Z",
+      "online": true
+    }
+  ],
+  "gateway": [
+    {
+      "deviceId": "dev_ivowsl",
+      "connectionId": 1,
+      "lastSeenAt": "2026-10-29T15:58:44.732Z",
+      "capabilities": {}
+    }
+  ]
+}

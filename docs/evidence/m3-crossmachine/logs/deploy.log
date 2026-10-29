@@ -1,0 +1,208 @@
+[deploy] building contracts + node
+$ tsup src/index.ts --format esm --dts --clean --sourcemap --out-dir lib
+CLI Building entry: src/index.ts
+CLI Using tsconfig: tsconfig.json
+CLI tsup v8.5.1
+CLI Target: es2022
+CLI Cleaning output folder
+ESM Build start
+ESM lib/index.js     38.65 KB
+ESM lib/index.js.map 100.10 KB
+ESM ⚡️ Build success in 17ms
+DTS Build start
+DTS ⚡️ Build success in 1261ms
+DTS lib/index.d.ts 208.02 KB
+$ tsup && node scripts/smoke-build.mjs
+CLI Building entry: {"core/index":"src/core/index.ts","exec/index":"src/exec/index.ts","agentd/index":"src/agentd/index.ts","tty/index":"src/tty/index.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI tsup v8.5.1
+CLI Using tsup config: /home/grasszhang/workspace/projects/starhive/packages/node/tsup.config.ts
+CLI Target: node22
+CLI Cleaning output folder
+ESM Build start
+ESM lib/chunk-A4YXTZK3.js     35.18 KB
+ESM lib/tty/index.js          36.48 KB
+ESM lib/agentd/index.js       23.66 KB
+ESM lib/core/index.js         150.84 KB
+ESM lib/exec/index.js         60.32 KB
+ESM lib/chunk-A4YXTZK3.js.map 69.45 KB
+ESM lib/agentd/index.js.map   45.14 KB
+ESM lib/core/index.js.map     255.42 KB
+ESM lib/tty/index.js.map      77.39 KB
+ESM lib/exec/index.js.map     123.79 KB
+ESM ⚡️ Build success in 28ms
+DTS Build start
+DTS ⚡️ Build success in 2034ms
+DTS lib/agentd/index.d.ts      9.81 KB
+DTS lib/core/index.d.ts        11.69 KB
+DTS lib/exec/index.d.ts        22.18 KB
+DTS lib/tty/index.d.ts         12.51 KB
+DTS lib/protocol-B2_S6tH_.d.ts 2.33 KB
+[starhive-node build smoke] imported /home/grasszhang/workspace/projects/starhive/packages/node/lib/core/index.js + /home/grasszhang/workspace/projects/starhive/packages/node/lib/exec/index.js + /home/grasszhang/workspace/projects/starhive/packages/node/lib/agentd/index.js + /home/grasszhang/workspace/projects/starhive/packages/node/lib/tty/index.js; node:sqlite intact; migrations=1/2/1
+(node:1727563) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+added 5 packages in 2s
+[deploy] deployed to grass@10.156.217.191:/home/grass/starhive
+total 136
+drwxrwxr-x 6 grass grass  4096 Oct 29 23:49 .
+drwxrwxr-x 6 grass grass  4096 Oct 29 23:50 ..
+drwxrwxr-x 2 grass grass  4096 Oct 29 23:49 agentd
+-rw-rw-r-- 1 grass grass 36025 Oct 29 23:49 chunk-A4YXTZK3.js
+5.8M	node_modules
+[start] pid 851033
+[status] running pid 851033
+[stop] SIGTERM  851033
+[deploy] building contracts + node
+$ tsup src/index.ts --format esm --dts --clean --sourcemap --out-dir lib
+CLI Building entry: src/index.ts
+CLI Using tsconfig: tsconfig.json
+CLI tsup v8.5.1
+CLI Target: es2022
+CLI Cleaning output folder
+ESM Build start
+ESM lib/index.js     38.65 KB
+ESM lib/index.js.map 100.10 KB
+ESM ⚡️ Build success in 17ms
+DTS Build start
+DTS ⚡️ Build success in 1235ms
+DTS lib/index.d.ts 208.02 KB
+$ tsup && node scripts/smoke-build.mjs
+CLI Building entry: {"core/index":"src/core/index.ts","exec/index":"src/exec/index.ts","agentd/index":"src/agentd/index.ts","tty/index":"src/tty/index.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI tsup v8.5.1
+CLI Using tsup config: /home/grasszhang/workspace/projects/starhive/packages/node/tsup.config.ts
+CLI Target: node22
+CLI Cleaning output folder
+ESM Build start
+ESM lib/exec/index.js         60.32 KB
+ESM lib/agentd/index.js       23.66 KB
+ESM lib/tty/index.js          36.48 KB
+ESM lib/chunk-A4YXTZK3.js     35.18 KB
+ESM lib/core/index.js         150.84 KB
+ESM lib/agentd/index.js.map   45.14 KB
+ESM lib/exec/index.js.map     123.79 KB
+ESM lib/chunk-A4YXTZK3.js.map 69.45 KB
+ESM lib/tty/index.js.map      77.39 KB
+ESM lib/core/index.js.map     255.42 KB
+ESM ⚡️ Build success in 27ms
+DTS Build start
+DTS ⚡️ Build success in 2047ms
+DTS lib/agentd/index.d.ts      9.81 KB
+DTS lib/core/index.d.ts        11.69 KB
+DTS lib/exec/index.d.ts        22.18 KB
+DTS lib/tty/index.d.ts         12.51 KB
+DTS lib/protocol-B2_S6tH_.d.ts 2.33 KB
+[starhive-node build smoke] imported /home/grasszhang/workspace/projects/starhive/packages/node/lib/core/index.js + /home/grasszhang/workspace/projects/starhive/packages/node/lib/exec/index.js + /home/grasszhang/workspace/projects/starhive/packages/node/lib/agentd/index.js + /home/grasszhang/workspace/projects/starhive/packages/node/lib/tty/index.js; node:sqlite intact; migrations=1/2/1
+(node:1728016) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+up to date in 221ms
+[deploy] deployed to grass@10.156.217.191:/home/grass/starhive
+total 136
+drwxrwxr-x 6 grass grass  4096 Oct 29 23:51 .
+drwxrwxr-x 6 grass grass  4096 Oct 29 23:50 ..
+drwxrwxr-x 2 grass grass  4096 Oct 29 23:51 agentd
+-rw-rw-r-- 1 grass grass 36025 Oct 29 23:51 chunk-A4YXTZK3.js
+5.8M	node_modules
+[start] pid 851792
+[stop] SIGTERM  851792
+[start] pid 852476
+[stop] SIGTERM  852476
+[start] pid 852874
+[stop] SIGTERM  852874
+2026-10-29T15:53:49.058Z seeded events {"streamId":"mock-session-1","from":4,"count":3,"epoch":0}
+(node:853283) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+[start] pid 853367
+[stop] SIGTERM  853367
+2026-10-29T15:53:52.493Z wiped stream {"streamId":"mock-session-1"}
+(node:853487) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+[start] pid 853526
+[stop] SIGTERM  853526
+[stop] no pid file
+[deploy] building contracts + node
+$ tsup src/index.ts --format esm --dts --clean --sourcemap --out-dir lib
+CLI Building entry: src/index.ts
+CLI Using tsconfig: tsconfig.json
+CLI tsup v8.5.1
+CLI Target: es2022
+CLI Cleaning output folder
+ESM Build start
+ESM lib/index.js     38.65 KB
+ESM lib/index.js.map 100.10 KB
+ESM ⚡️ Build success in 17ms
+DTS Build start
+DTS ⚡️ Build success in 1255ms
+DTS lib/index.d.ts 208.02 KB
+$ tsup && node scripts/smoke-build.mjs
+CLI Building entry: {"core/index":"src/core/index.ts","exec/index":"src/exec/index.ts","agentd/index":"src/agentd/index.ts","tty/index":"src/tty/index.ts"}
+CLI Using tsconfig: tsconfig.json
+CLI tsup v8.5.1
+CLI Using tsup config: /home/grasszhang/workspace/projects/starhive/packages/node/tsup.config.ts
+CLI Target: node22
+CLI Cleaning output folder
+ESM Build start
+ESM lib/agentd/index.js       23.66 KB
+ESM lib/tty/index.js          36.48 KB
+ESM lib/exec/index.js         60.20 KB
+ESM lib/chunk-A4YXTZK3.js     35.18 KB
+ESM lib/core/index.js         150.84 KB
+ESM lib/agentd/index.js.map   45.14 KB
+ESM lib/tty/index.js.map      77.39 KB
+ESM lib/chunk-A4YXTZK3.js.map 69.45 KB
+ESM lib/exec/index.js.map     123.73 KB
+ESM lib/core/index.js.map     255.42 KB
+ESM ⚡️ Build success in 26ms
+DTS Build start
+DTS ⚡️ Build success in 2039ms
+DTS lib/agentd/index.d.ts      9.81 KB
+DTS lib/core/index.d.ts        11.69 KB
+DTS lib/exec/index.d.ts        22.18 KB
+DTS lib/tty/index.d.ts         12.51 KB
+DTS lib/protocol-B2_S6tH_.d.ts 2.33 KB
+[starhive-node build smoke] imported /home/grasszhang/workspace/projects/starhive/packages/node/lib/core/index.js + /home/grasszhang/workspace/projects/starhive/packages/node/lib/exec/index.js + /home/grasszhang/workspace/projects/starhive/packages/node/lib/agentd/index.js + /home/grasszhang/workspace/projects/starhive/packages/node/lib/tty/index.js; node:sqlite intact; migrations=1/2/1
+(node:1732349) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+up to date in 592ms
+[deploy] deployed to grass@10.156.217.191:/home/grass/starhive
+total 136
+drwxrwxr-x 6 grass grass  4096 Oct 29 23:56 .
+drwxrwxr-x 6 grass grass  4096 Oct 29 23:54 ..
+drwxrwxr-x 2 grass grass  4096 Oct 29 23:56 agentd
+-rw-rw-r-- 1 grass grass 36025 Oct 29 23:56 chunk-A4YXTZK3.js
+5.8M	node_modules
+[start] pid 855059
+[stop] SIGTERM  855059
+2026-10-29T15:57:35.770Z seeded events {"streamId":"mock-session-1","from":4,"count":3,"epoch":0}
+(node:855488) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+[start] pid 855563
+[stop] SIGTERM  855563
+2026-10-29T15:57:39.188Z wiped stream {"streamId":"mock-session-1"}
+(node:855682) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+[start] pid 855720
+[stop] SIGTERM  855720
+[start] pid 856272
+[stop] SIGTERM  856272
+2026-10-29T15:59:18.203Z seeded events {"streamId":"mock-session-1","from":4,"count":3,"epoch":0}
+(node:856681) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+[start] pid 856788
+[stop] SIGTERM  856788
+2026-10-29T15:59:21.971Z wiped stream {"streamId":"mock-session-1"}
+(node:856914) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+[start] pid 856988
+[stop] SIGTERM  856988
+[status] not running
+[deploy] ssh attempt 1 failed
+[status] not running
+[deploy] ssh attempt 2 failed
+[status] not running
+[deploy] ssh attempt 3 failed
+[status] not running
+{"cursors":[],"events":[]}

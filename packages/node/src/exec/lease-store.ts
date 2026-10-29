@@ -17,8 +17,10 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
+  projectedEventSchema,
   receiptEvidenceSchema,
   type AttemptId,
+  type ProjectedEvent,
   type ReceiptEvidence,
   type TaskId,
 } from '@starhive/contracts'
@@ -124,6 +126,26 @@ const MIGRATIONS: readonly { version: number; name: string; up: readonly string[
        )`,
     ],
   },
+  {
+    version: 2,
+    name: 'exec-stream-events',
+    up: [
+      // Durable projection used by sync.reconcile. The live `event.batch`
+      // outbox can be lost ("sent" is not an ack); this ledger is the source
+      // that lets a reconnecting control re-read a contiguous range.
+      `CREATE TABLE IF NOT EXISTS exec_stream_events (
+         stream_id   TEXT NOT NULL,
+         epoch       INTEGER NOT NULL,
+         seq         INTEGER NOT NULL,
+         type        TEXT NOT NULL,
+         occurred_at TEXT NOT NULL,
+         data        TEXT NOT NULL,
+         PRIMARY KEY (stream_id, epoch, seq)
+       )`,
+      `CREATE INDEX IF NOT EXISTS exec_stream_events_seq_idx
+         ON exec_stream_events (stream_id, epoch, seq)`,
+    ],
+  },
 ]
 
 /** Deterministic receipt identity: one wire message per (task, attempt, kind). */
@@ -170,8 +192,24 @@ function rowToLease(row: Record<string, unknown>): LeaseRow {
   }
 }
 
-function rowToReceipt(row: Record<string, unknown>): ReceiptRow {
-  const evidence = receiptEvidenceSchema.safeParse(JSON.parse(String(row.evidence)))
+function rowToProjectedEvent(row: Record<string, unknown>): ProjectedEvent {
+  let data: unknown
+  try {
+    data = JSON.parse(String(row.data))
+  } catch {
+    data = {}
+  }
+  return projectedEventSchema.parse({
+    streamId: String(row.stream_id),
+    epoch: toNumber(row.epoch),
+    seq: toNumber(row.seq),
+    type: String(row.type),
+    occurredAt: String(row.occurred_at),
+    data: typeof data === 'object' && data !== null && !Array.isArray(data) ? data : {},
+  })
+}
+
+function rowToReceipt(row: Record<string, unknown>): ReceiptRow {  const evidence = receiptEvidenceSchema.safeParse(JSON.parse(String(row.evidence)))
   if (!evidence.success) {
     throw new ExecError('invalid_dispatch', `stored receipt evidence is invalid: ${String(row.task_id)}`)
   }
@@ -557,6 +595,76 @@ export class ExecStore {
                                               updated_at = excluded.updated_at`,
       )
       .run(streamId, epoch, seq, nowIso())
+  }
+
+  // -------------------------------------------------------------------------
+  // projected events (sync.reconcile source)
+  // -------------------------------------------------------------------------
+
+  /** Persist projected events before they are sent; re-insertion is a no-op. */
+  appendStreamEvents(events: readonly ProjectedEvent[]): void {
+    if (events.length === 0) return
+    const statement = this.db.prepare(
+      `INSERT OR IGNORE INTO exec_stream_events
+         (stream_id, epoch, seq, type, occurred_at, data)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    this.db.exec('BEGIN')
+    try {
+      for (const event of events) {
+        statement.run(
+          event.streamId,
+          event.epoch,
+          event.seq,
+          event.type,
+          event.occurredAt,
+          JSON.stringify(event.data),
+        )
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  /** Epoch most recently recorded for a stream (the cursor winner if present). */
+  latestStreamEpoch(streamId: string): number | undefined {
+    const cursor = this.getStreamCursor(streamId)
+    if (cursor !== undefined) return cursor.epoch
+    const row = this.db
+      .prepare('SELECT MAX(epoch) AS epoch FROM exec_stream_events WHERE stream_id = ?')
+      .get(streamId)
+    return row?.epoch == null ? undefined : toNumber(row.epoch)
+  }
+
+  /** Candidate range from `fromSeq`, ordered by sequence. */
+  listStreamEvents(
+    streamId: string,
+    fromSeq: number,
+    limit: number,
+    epoch?: number,
+  ): ProjectedEvent[] {
+    if (limit <= 0) return []
+    const rows =
+      epoch === undefined
+        ? this.db
+            .prepare(
+              `SELECT stream_id, epoch, seq, type, occurred_at, data
+                 FROM exec_stream_events
+                WHERE stream_id = ? AND seq >= ?
+                ORDER BY epoch, seq LIMIT ?`,
+            )
+            .all(streamId, fromSeq, limit)
+        : this.db
+            .prepare(
+              `SELECT stream_id, epoch, seq, type, occurred_at, data
+                 FROM exec_stream_events
+                WHERE stream_id = ? AND epoch = ? AND seq >= ?
+                ORDER BY seq LIMIT ?`,
+            )
+            .all(streamId, epoch, fromSeq, limit)
+    return rows.map((row) => rowToProjectedEvent(row))
   }
 
   close(): void {

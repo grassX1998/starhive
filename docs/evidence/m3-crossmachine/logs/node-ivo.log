@@ -1,0 +1,89 @@
+2026-10-29T15:50:16.602Z starting node {"deviceId":"dev_ivowsl","controlUrl":"ws://10.156.217.13:8790/node","home":"/home/grass/starhive/node/data","driverMode":"mock"}
+2026-10-29T15:50:16.648Z [starhive-node-exec] applied lease migration {"version":1,"name":"exec-lease-receipts"}
+2026-10-29T15:50:16.650Z [starhive-node-exec] applied lease migration {"version":2,"name":"exec-stream-events"}
+2026-10-29T15:50:16.650Z connection state {"state":"connecting"}
+(node:851033) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+2026-10-29T15:50:16.658Z connection state {"state":"closed"}
+2026-10-29T15:50:17.877Z connection state {"state":"connecting"}
+2026-10-29T15:50:17.884Z connection state {"state":"closed"}
+2026-10-29T15:50:19.119Z connection state {"state":"connecting"}
+2026-10-29T15:50:19.126Z connection state {"state":"closed"}
+2026-10-29T15:50:20.285Z connection state {"state":"connecting"}
+2026-10-29T15:50:20.291Z connection state {"state":"closed"}
+2026-10-29T15:50:20.354Z shutting down {"signal":"SIGTERM"}
+2026-10-29T15:51:11.423Z starting node {"deviceId":"dev_ivowsl","controlUrl":"ws://10.156.217.13:8790/node","home":"/home/grass/starhive/node/data","driverMode":"mock"}
+2026-10-29T15:51:11.435Z connection state {"state":"connecting"}
+(node:851792) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+2026-10-29T15:51:12.421Z connection state {"state":"open"}
+2026-10-29T15:51:47.253Z shutting down {"signal":"SIGTERM"}
+2026-10-29T15:51:47.257Z connection state {"state":"closed"}
+2026-10-29T15:52:28.779Z starting node {"deviceId":"dev_ivowsl","controlUrl":"ws://10.156.217.13:8790/node","home":"/home/grass/starhive/node/data","driverMode":"mock"}
+2026-10-29T15:52:28.790Z connection state {"state":"connecting"}
+(node:852476) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+2026-10-29T15:52:29.775Z connection state {"state":"open"}
+2026-10-29T15:53:01.001Z shutting down {"signal":"SIGTERM"}
+2026-10-29T15:53:01.005Z connection state {"state":"closed"}
+2026-10-29T15:53:14.676Z starting node {"deviceId":"dev_ivowsl","controlUrl":"ws://10.156.217.13:8790/node","home":"/home/grass/starhive/node/data","driverMode":"mock"}
+2026-10-29T15:53:14.689Z connection state {"state":"connecting"}
+(node:852874) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+2026-10-29T15:53:15.653Z connection state {"state":"open"}
+2026-10-29T15:53:48.269Z shutting down {"signal":"SIGTERM"}
+2026-10-29T15:53:48.273Z connection state {"state":"closed"}
+2026-10-29T15:53:49.955Z starting node {"deviceId":"dev_ivowsl","controlUrl":"ws://10.156.217.13:8790/node","home":"/home/grass/starhive/node/data","driverMode":"mock"}
+2026-10-29T15:53:49.967Z connection state {"state":"connecting"}
+(node:853367) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+2026-10-29T15:53:50.949Z connection state {"state":"open"}
+2026-10-29T15:53:51.723Z shutting down {"signal":"SIGTERM"}
+2026-10-29T15:53:51.724Z connection state {"state":"closed"}
+2026-10-29T15:53:52.959Z starting node {"deviceId":"dev_ivowsl","controlUrl":"ws://10.156.217.13:8790/node","home":"/home/grass/starhive/node/data","driverMode":"mock"}
+2026-10-29T15:53:52.971Z connection state {"state":"connecting"}
+(node:853526) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+2026-10-29T15:53:53.951Z connection state {"state":"open"}
+2026-10-29T15:53:55.024Z shutting down {"signal":"SIGTERM"}
+2026-10-29T15:53:55.025Z connection state {"state":"closed"}
+2026-10-29T15:57:01.528Z starting node {"deviceId":"dev_ivowsl","controlUrl":"ws://10.156.217.13:8790/node","home":"/home/grass/starhive/node/data","driverMode":"mock"}
+2026-10-29T15:57:01.539Z connection state {"state":"connecting"}
+(node:855059) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+2026-10-29T15:57:02.524Z connection state {"state":"open"}
+2026-10-29T15:57:35.004Z shutting down {"signal":"SIGTERM"}
+2026-10-29T15:57:35.010Z connection state {"state":"closed"}
+2026-10-29T15:57:36.645Z starting node {"deviceId":"dev_ivowsl","controlUrl":"ws://10.156.217.13:8790/node","home":"/home/grass/starhive/node/data","driverMode":"mock"}
+2026-10-29T15:57:36.656Z connection state {"state":"connecting"}
+(node:855563) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+2026-10-29T15:57:37.640Z connection state {"state":"open"}
+2026-10-29T15:57:38.415Z shutting down {"signal":"SIGTERM"}
+2026-10-29T15:57:38.416Z connection state {"state":"closed"}
+2026-10-29T15:57:39.649Z starting node {"deviceId":"dev_ivowsl","controlUrl":"ws://10.156.217.13:8790/node","home":"/home/grass/starhive/node/data","driverMode":"mock"}
+2026-10-29T15:57:39.660Z connection state {"state":"connecting"}
+(node:855720) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+2026-10-29T15:57:40.646Z connection state {"state":"open"}
+2026-10-29T15:57:41.784Z shutting down {"signal":"SIGTERM"}
+2026-10-29T15:57:41.785Z connection state {"state":"closed"}
+2026-10-29T15:58:44.199Z starting node {"deviceId":"dev_ivowsl","controlUrl":"ws://10.156.217.13:8790/node","home":"/home/grass/starhive/node/data","driverMode":"mock"}
+2026-10-29T15:58:44.230Z connection state {"state":"connecting"}
+(node:856272) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+2026-10-29T15:58:44.847Z connection state {"state":"open"}
+2026-10-29T15:59:17.408Z shutting down {"signal":"SIGTERM"}
+2026-10-29T15:59:17.412Z connection state {"state":"closed"}
+2026-10-29T15:59:19.427Z starting node {"deviceId":"dev_ivowsl","controlUrl":"ws://10.156.217.13:8790/node","home":"/home/grass/starhive/node/data","driverMode":"mock"}
+2026-10-29T15:59:19.439Z connection state {"state":"connecting"}
+(node:856788) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+2026-10-29T15:59:20.420Z connection state {"state":"open"}
+2026-10-29T15:59:21.198Z shutting down {"signal":"SIGTERM"}
+2026-10-29T15:59:21.199Z connection state {"state":"closed"}
+2026-10-29T15:59:22.770Z starting node {"deviceId":"dev_ivowsl","controlUrl":"ws://10.156.217.13:8790/node","home":"/home/grass/starhive/node/data","driverMode":"mock"}
+2026-10-29T15:59:22.782Z connection state {"state":"connecting"}
+(node:856988) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+2026-10-29T15:59:23.768Z connection state {"state":"open"}

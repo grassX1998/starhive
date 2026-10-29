@@ -1,0 +1,3 @@
+1. {"phase":"live","controlCursor":3,"nodeLedger":{"events":{"count":4,"min_seq":0,"max_seq":3},"cursor":{"epoch":0,"seq":3}}}
+2. {"phase":"backfill","controlCursorBefore":3,"controlCursorAfter":6,"seededFrom":4,"nodeLedger":{"events":{"count":7,"min_seq":0,"max_seq":6},"cursor":{"epoch":0,"seq":3}},"gaps":[]}
+3. {"phase":"gap","gap":{"streamId":"mock-session-1","fromSeq":7,"toSeq":7,"reason":"stream_unknown"},"nodeLedger":{"events":{"count":0,"min_seq":null,"max_seq":null},"cursor":null}}

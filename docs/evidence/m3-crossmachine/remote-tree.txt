@@ -1,0 +1,26 @@
+./logs/node.log
+./node.env
+./node/data/exec.db
+./node/data/node.db
+./node/lib/agentd/index.d.ts
+./node/lib/agentd/index.js
+./node/lib/agentd/index.js.map
+./node/lib/chunk-A4YXTZK3.js
+./node/lib/chunk-A4YXTZK3.js.map
+./node/lib/core/index.d.ts
+./node/lib/core/index.js
+./node/lib/core/index.js.map
+./node/lib/exec/index.d.ts
+./node/lib/exec/index.js
+./node/lib/exec/index.js.map
+./node/lib/protocol-B2_S6tH_.d.ts
+./node/lib/tty/index.d.ts
+./node/lib/tty/index.js
+./node/lib/tty/index.js.map
+./node/package.json
+./package-lock.json
+./package.json
+./scripts/m3-node-bootstrap.mjs
+---
+1.6M	node
+5.8M	node_modules
