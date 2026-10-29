@@ -46,10 +46,11 @@
 
 | 项 | 状态 |
 |---|---|
-| **M0 基座** | **完成（待用户过门禁）**：前置实验双 pass / contracts 第一批（187 测试）/ core-store（20）/ node-core（18）/ transport 网关（11，端到端闭环）/ web R1（58 断言）/ lint 边界（selftest 20/20） |
-| M0 门禁验证 | lint 0 · typecheck 0 · 236 测试 · docs:check 10 组 · build 0 |
-| demo | `pnpm build && dsh --profile default --port 3081 --host 127.0.0.1 --no-open`（五 tab + 上下分区壳；断言复跑 `bash docs/evidence/m0-web-r1/run.sh 3081`） |
-| M1 单机指挥闭环 | 未开始（M0 过门禁后启动） |
+| **M0 基座** | **完成并通过门禁** |
+| **M1 单机指挥闭环** | **完成（门禁自动通过）**：九域+api+web 接线；验收 17 探针（重启不丢/requestKey 三态/取消三场景/崩溃→uncertain→resolution/agent 消息全链/回链/离线排队）+ rv3 回归 + RV-4 12/12 + tty 实验 + web 40 断言；全仓 527 测试 |
+| demo | `pnpm build && dsh --profile default --port 3081 --host 127.0.0.1 --no-open`（主对话 `#/` / 子对话 `#/conv` / 管理 `#/admin`）；验收复跑 `node scripts/m1-acceptance.mjs`；web 断言 `bash docs/evidence/m1-web/run.sh` |
+| M2 待办与场景 | 进行中（Todo 状态机/Scenario/Project/主体视图/追溯） |
+| M3 跨机与 Flow / M4 Review·Memory·Vault | 未开始 |
 
 ## 5. 自检
 

@@ -38,3 +38,9 @@
 | 2026-10-29 | M0：web R1 迁移 + 客户端双插件（shell/icons 子插件形态）+ rv2 断言改造（58 项全过，证据 m0-web-r1/） | 完成 | `2463757`；平台约束：同包多 Loader source 抛错→单文件双注册 |
 | 2026-10-29 | M0：lint 边界 D-1..D-5 机械强制（depcruise 权威 + eslint 快速层 + selftest 20/20 证明规则生效） | 完成 | 实测否决 eslint-plugin-boundaries（symlink 解析失效）；D-5 域登记元规则为遗留项 |
 | 2026-10-29 | **M0 门禁全绿**：lint 0 / selftest 20/20 / typecheck 0 / 236 测试 / docs:check 10 组 / build 0 | 完成 | 遗留项见 M0 报告；待用户过门禁后开 M1 |
+| 2026-10-29 | **M0 门禁：用户批准**（含指示：夜间后续门禁自动通过，真分叉挂起晨报） | 通过 | — |
+| 2026-10-29 | M1：contracts 增量（回执证据联合/事件游标/五 DTO，270 测试）；core-policy（35）；transport 三增强（+9）；devices（8）；dshkit+RV-4 12/12（26）；tasks 核心（54）；node-exec（24）；agents/mainagent/todo（34）；dispatch input 落 wire 三包连锁 | 完成 | 各项独立提交；RV-4 发现 resume 追加 end-seed 边界、归档不冻结日志（README 留证） |
+| 2026-10-29 | M1：有界 tty 实验三目标全 pass（control mode 10 门禁/xterm 15 断言/同屏截图）；21 §4.4 按实测修正（无 %pane-add、不补发→重置+快照、xterm 6 形态） | 完成 | M3 tty 完整交付的依据 |
+| 2026-10-29 | M1：验收装配 5/6+D3/D4 缺陷留证 → 修复（started 带 nativeSessionId + conversationId 冻结 + SessionLinker 回链；离线可排队）→ 复跑 **17 探针全 PASS + rv3 5/5** | 完成 | 验收脚本 scripts/m1-acceptance.mjs 可复跑 |
+| 2026-10-29 | M1：web 接真数据（DSH 连接 RPC 取证：rpc.handle 锚点缺陷→HostConnectionFetch；api 薄桥 13 端点；双对话入口 #/ 与 #/conv；AdminView；profile 十插件）+ 双入口恢复修复 | 完成 | web 断言 40 项；WS 推送投影与 transcript 自动续读留 M2 |
+| 2026-10-29 | **M1 门禁全绿**：typecheck 0 / 527 测试 / lint 0 / docs:check / 验收 17 探针 | 完成 | 按用户夜间指示自动通过；需求 #1 单机指挥闭环达成 |
