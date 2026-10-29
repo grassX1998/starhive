@@ -12,6 +12,10 @@
       "types": "./lib/core/index.d.ts",
       "default": "./lib/core/index.js"
     },
+    "./exec": {
+      "types": "./lib/exec/index.d.ts",
+      "default": "./lib/exec/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

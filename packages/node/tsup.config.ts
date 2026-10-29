@@ -6,7 +6,10 @@ import { defineConfig } from 'tsup'
  */
 export default defineConfig([
   {
-    entry: { 'core/index': 'src/core/index.ts' },
+    entry: {
+      'core/index': 'src/core/index.ts',
+      'exec/index': 'src/exec/index.ts',
+    },
     format: ['esm'],
     platform: 'node',
     target: 'node22',
