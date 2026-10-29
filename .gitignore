@@ -5,3 +5,4 @@ node_modules/
 profiles/*/.plugin-manager/
 packages/*/lib/
 packages/*/dist/
+!docs/evidence/**
