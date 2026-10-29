@@ -50,3 +50,6 @@
 | 2026-10-29 | **M2 门禁全绿**：604 测试 / m1 验收回归 0 / m2 验收 0 / lint / docs:check | 完成 | 自动通过；开 M3（跨机与 Flow） |
 | 2026-10-30 | M3：flow 域（快照冻结/编排/触发器）；tty node 侧（agentd 对账+白名单桥）；跨机线（ivo-wsl 部署在线+A2 幂等+reconcile 闭环 18 断言）；tty control 侧+web-term（relay 优先级/权限四段/真 xterm 117KB gzip，21 断言） | 完成 | 需求 #4 达成；限制：tty/sessions 为投影（node 绑定上报 P1）、control 游标进程内 |
 | 2026-10-30 | **M3 门禁全绿**：760 测试 / m1+m2+m3 验收全 0 / lint / docs:check | 完成 | 自动通过；开 M4（Review/Memory/Vault） |
+| 2026-10-30 | M4：review+memory 域（周期去重/水位语义/冲突不覆盖）+ vault B′ 全量（+56 测试） | 完成 | review 真实 LLM 输出读取与 memory LLM 提取为 P1（规则版+接缝已交付） |
+| 2026-10-30 | M4 收官：69 验收断言（A3 解码硬失败/凭证不进 transcript/A10 Grant 边界/恢复演练不盲重放/review+memory e2e/vault 锁定）+ web 管理三块 20 断言，零产品缺陷 | 完成 | 需求 #2/#7/#10/#11 达成 |
+| 2026-10-30 | **M4 门禁全绿 = MVP 完成**：830 测试 / m1..m4 验收全 0 / lint / docs:check | 完成 | 13 条需求全部落地（映射见 21 §8 来源）；P1 清单见 README |

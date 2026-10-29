@@ -51,7 +51,13 @@
 | demo | `pnpm build && dsh --profile default --port 3081 --host 127.0.0.1 --no-open`（主对话 `#/` / 子对话 `#/conv` / 管理 `#/admin`）；验收复跑 `node scripts/m1-acceptance.mjs`；web 断言 `bash docs/evidence/m1-web/run.sh` |
 | **M2 待办与场景** | **完成（门禁自动通过）**：Todo 状态机（INV-2 双向验收）/七类主体分组/Scenario 四场景+Project/追溯（任务详情+审计）；604 测试 |
 | **M3 跨机与 Flow** | **完成（门禁自动通过）**：flow 快照+触发器；tty 全链（node+control+web-term）；ivo-wsl 真实部署+A2 幂等+reconcile；760 测试 |
-| M4 Review/Memory/Vault | 进行中 |
+| **M4 Review/Memory/Vault** | **完成（门禁自动通过）= MVP 完成**：review 周期+去重 / memory 管线+水位 / vault B′+锁定+代理；69+20 断言 |
+
+### MVP 状态（2026-10-30 晨）
+
+13 条需求全部落地；五门禁（M0–M4）全录于 PROGRESS。验收复跑：`node scripts/m1-acceptance.mjs` … `m4-acceptance.mjs`；demo：`pnpm build && dsh --profile default --port 3081 --host 127.0.0.1 --no-open`。
+
+**P1 遗留清单**：review LLM 输出源接线 / memory LLM 提取 / node env 注入（vault low 模式收口）/ vault-broker 独立进程（OQ-11 升级）/ tty sessions 节点绑定上报 / 浏览器 WS 推送（现为轮询）/ transport 游标持久化 / flowRun principal+Grant 收紧 / 完整 cron 库 / 冲突键跨 supersede 治理。
 
 ## 5. 自检
 
