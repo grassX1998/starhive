@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import Schema from '@deepseek-ai/schemastery'
-import * as plugin from './index.ts'
+import * as plugin from './index.js'
 
 /**
  * Contract test for the RV-1 plugin surface (`docs/04-任务书-技术验证.md` §RV-1).
