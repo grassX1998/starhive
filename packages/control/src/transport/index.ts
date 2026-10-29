@@ -1,0 +1,69 @@
+/**
+ * `starhive-transport` — control's node-facing WS gateway (docs/21 §1.1).
+ *
+ * Every control plugin talks to nodes through this service; nobody else opens
+ * a WS connection. M0 scope: handshake auth, envelope validation, in-memory
+ * device registry, outbox → send → ack delivery. Devices persistence,
+ * provisioning, reconcile cursors (M1) and the tty relay channel (M3) land in
+ * this plugin later.
+ *
+ * @module @starhive/control/transport
+ */
+import type { Context } from '@deepseek-ai/cordis'
+import { SERVICE_NAME as STORE_SERVICE } from '../core/store/index.js'
+import { Config, type Config as ConfigShape } from './config.js'
+import { TransportGateway, type TransportLogger } from './gateway.js'
+
+/** Cordis plugin name used by loader diagnostics and profile rows. */
+export const name = 'starhive-transport'
+
+/** Transport is a pure consumer of the single-writer store. */
+export const inject = [STORE_SERVICE]
+
+/** Service exposed to sibling control plugins. */
+export const provide = 'starhive.transport'
+
+export { Config }
+
+function cordisLogger(ctx: Context): TransportLogger {
+  return {
+    info: (message, meta) => ctx.logger.info(message, meta),
+    warn: (message, meta) => ctx.logger.warn(message, meta),
+    error: (message, meta) => ctx.logger.error(message, meta),
+  }
+}
+
+/**
+ * Plugin entry: bind the WS listener, expose it as `starhive.transport`, and
+ * stop the gateway when the owning fiber unloads. Pending outbox rows survive
+ * a stop and are retried on the next start.
+ */
+export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
+  const store = ctx.get(STORE_SERVICE)
+  if (store === undefined) {
+    throw new Error(`starhive-transport requires the "${STORE_SERVICE}" service`)
+  }
+
+  const gateway = new TransportGateway({ ...config, store, logger: cordisLogger(ctx) })
+  await gateway.start()
+  try {
+    ctx.provide(provide, gateway)
+    ctx.effect(() => () => gateway.stop())
+  } catch (error) {
+    await gateway.stop()
+    throw error
+  }
+}
+
+/** Object-plugin form for `ctx.plugin()` / tests (named exports remain the loader surface). */
+export const plugin = { name, inject, provide, Config, apply }
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    'starhive.transport': TransportGateway
+  }
+}
+
+export * from './config.js'
+export * from './gateway.js'
+export * from './protocol.js'

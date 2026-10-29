@@ -16,6 +16,10 @@
       "types": "./lib/core/store/index.d.ts",
       "default": "./lib/core/store/index.js"
     },
+    "./transport": {
+      "types": "./lib/transport/index.d.ts",
+      "default": "./lib/transport/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -29,13 +33,16 @@
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "3.18.6-alpha.1",
-    "@starhive/contracts": "workspace:*"
+    "@starhive/contracts": "workspace:*",
+    "ws": "^8.22.0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.0.6-alpha.1"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.0.6-alpha.1",
+    "@starhive/node": "workspace:*",
+    "@types/ws": "^8.5.13",
     "tsup": "^8.5.0",
     "typescript": "~5.9.3",
     "vitest": "^3.2.4"

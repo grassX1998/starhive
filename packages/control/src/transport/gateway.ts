@@ -1,0 +1,518 @@
+/**
+ * control-side transport gateway (docs/21 §1.1, §4.2).
+ *
+ * Responsibilities in M0:
+ *   - a dedicated WS listener with a Bearer-token handshake;
+ *   - envelope validation via `parseEnvelope` (invalid → structured reject,
+ *     connection stays open) and an in-memory device registry fed by
+ *     `device.register` / `device.heartbeat`;
+ *   - at-least-once outbound delivery: consume `starhive.store`'s outbox, send
+ *     to the device's live socket, wait for its `transport.ack`, then mark the
+ *     row done. Offline devices and ack timeouts leave the row pending.
+ *
+ * An ack here is **delivery evidence only** (accepted ≠ done, docs/21 §4.2):
+ * business completion is a `task.receipt` handled by the tasks domain (M1).
+ * Not in M0: devices persistence, provisioning, reconcile cursors, tty relay.
+ *
+ * @module @starhive/control/transport/gateway
+ */
+import type { IncomingMessage } from 'node:http'
+import {
+  deviceIdSchema,
+  envelopeSchema,
+  parseEnvelope,
+  type DeviceId,
+  type Envelope,
+  type EnvelopeRejection,
+} from '@starhive/contracts'
+import { WebSocket, WebSocketServer, type RawData } from 'ws'
+import type { OutboxDrainResult, OutboxEvent, StoreService } from '../core/store/index.js'
+import {
+  resolveTransportConfig,
+  type Config,
+  type ResolvedTransportConfig,
+} from './config.js'
+import {
+  extractMessageId,
+  isTransportControlFrame,
+  type TransportControlFrame,
+} from './protocol.js'
+
+/** Outbox topic owned by this plugin. */
+export const TRANSPORT_OUTBOX_TOPIC = 'transport.envelope'
+
+/** Payload persisted in the shared outbox for one outbound envelope. */
+export interface TransportOutboxPayload {
+  readonly deviceId: DeviceId
+  readonly envelope: Envelope
+}
+
+/** Minimal logger surface so tests can stay silent and the plugin bridges Cordis. */
+export interface TransportLogger {
+  info(message: string, meta?: unknown): void
+  warn(message: string, meta?: unknown): void
+  error(message: string, meta?: unknown): void
+}
+
+const NOOP_LOGGER: TransportLogger = {
+  info: () => {},
+  warn: () => {},
+  error: () => {},
+}
+
+/** One accepted WS connection; `deviceId` is bound by `device.register`. */
+export interface DeviceConnection {
+  readonly connectionId: number
+  readonly socket: WebSocket
+  readonly connectedAt: string
+  deviceId?: DeviceId
+  lastSeenAt: string
+  capabilities: Record<string, unknown>
+}
+
+export interface TransportGatewayOptions extends Config {
+  readonly store: StoreService
+  logger?: TransportLogger
+}
+
+interface AckWaiter {
+  readonly connectionId: number
+  settle(acknowledged: boolean): void
+}
+
+function nowIso(): string {
+  return new Date().toISOString()
+}
+
+function rawDataToString(data: RawData): string {
+  if (typeof data === 'string') return data
+  if (Array.isArray(data)) return Buffer.concat(data).toString('utf8')
+  if (Buffer.isBuffer(data)) return data.toString('utf8')
+  return Buffer.from(data).toString('utf8')
+}
+
+function parseJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw) as unknown
+  } catch {
+    return undefined
+  }
+}
+
+function parseOutboxPayload(payload: unknown): TransportOutboxPayload {
+  if (typeof payload !== 'object' || payload === null) {
+    throw new Error('transport outbox payload must be an object')
+  }
+  const record = payload as Record<string, unknown>
+  const deviceId = deviceIdSchema.safeParse(record.deviceId)
+  if (!deviceId.success) {
+    throw new Error('transport outbox payload has an invalid deviceId')
+  }
+  const envelope = envelopeSchema.safeParse(record.envelope)
+  if (!envelope.success) {
+    throw new Error('transport outbox payload has an invalid envelope')
+  }
+  return { deviceId: deviceId.data, envelope: envelope.data }
+}
+
+/**
+ * The single owner of control's node-facing WS connections.
+ *
+ * The JSON envelope is the only cross-process contract; the registry and its
+ * `lastSeenAt` are process-local until the devices domain persists them (M1).
+ */
+export class TransportGateway {
+  readonly store: StoreService
+  readonly config: ResolvedTransportConfig
+
+  readonly #logger: TransportLogger
+  readonly #connections = new Map<number, DeviceConnection>()
+  readonly #byDevice = new Map<DeviceId, DeviceConnection>()
+  readonly #waiters = new Map<string, AckWaiter>()
+
+  #wss: WebSocketServer | null = null
+  #drainTimer: ReturnType<typeof setInterval> | null = null
+  #nextConnectionId = 1
+  #draining = false
+  #stopped = false
+
+  constructor(options: TransportGatewayOptions) {
+    this.store = options.store
+    this.config = resolveTransportConfig(options)
+    this.#logger = options.logger ?? NOOP_LOGGER
+  }
+
+  // -------------------------------------------------------------------------
+  // lifecycle
+  // -------------------------------------------------------------------------
+
+  /** Bind the listener (idempotent), then start the outbox retry timer. */
+  async start(): Promise<void> {
+    if (this.#wss !== null) return
+    this.#stopped = false
+
+    const wss = new WebSocketServer({
+      host: this.config.host,
+      port: this.config.port,
+      ...(this.config.path.length > 0 ? { path: this.config.path } : {}),
+      verifyClient: (info: {
+        origin: string
+        secure: boolean
+        req: IncomingMessage
+      }) => this.isAuthorized(info.req.headers.authorization),
+    })
+    this.#wss = wss
+    wss.on('connection', (socket) => this.handleConnection(socket))
+    wss.on('error', (error) => this.#logger.error('[starhive-transport] server error', error))
+
+    await new Promise<void>((resolve, reject) => {
+      const onListening = (): void => {
+        wss.off('error', onError)
+        resolve()
+      }
+      const onError = (error: Error): void => {
+        wss.off('listening', onListening)
+        reject(error)
+      }
+      wss.once('listening', onListening)
+      wss.once('error', onError)
+    }).catch(async (error: unknown) => {
+      await this.stop()
+      throw error
+    })
+
+    if (this.config.drainIntervalMs > 0) {
+      this.#drainTimer = setInterval(() => {
+        void this.drain()
+      }, this.config.drainIntervalMs)
+      this.#drainTimer.unref?.()
+    }
+
+    // Retry anything a previous process left pending.
+    void this.drain()
+  }
+
+  /** Close sockets and the listener; pending deliveries stay in the outbox. */
+  async stop(): Promise<void> {
+    if (this.#stopped) return
+    this.#stopped = true
+
+    if (this.#drainTimer !== null) {
+      clearInterval(this.#drainTimer)
+      this.#drainTimer = null
+    }
+
+    for (const waiter of [...this.#waiters.values()]) waiter.settle(false)
+
+    const wss = this.#wss
+    this.#wss = null
+    if (wss !== null) {
+      for (const connection of this.#connections.values()) {
+        connection.socket.terminate()
+      }
+      this.#connections.clear()
+      this.#byDevice.clear()
+      await new Promise<void>((resolve) => {
+        wss.close(() => resolve())
+      })
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // diagnostics
+  // -------------------------------------------------------------------------
+
+  /** Bound port (resolved after `start()`); useful with `port: 0` in tests. */
+  get port(): number | undefined {
+    const address = this.#wss?.address()
+    return typeof address === 'object' && address !== null ? address.port : undefined
+  }
+
+  /** `ws://host:port/path` of the live listener. */
+  get url(): string {
+    const port = this.port
+    if (port === undefined) throw new Error('transport gateway is not listening')
+    return `ws://${this.config.host}:${port}${this.config.path}`
+  }
+
+  /** Current registry snapshot (one entry per registered device). */
+  listDevices(): DeviceConnection[] {
+    return [...this.#byDevice.values()]
+  }
+
+  /** Registry lookup used by tests and by future domains via `TransportService`. */
+  getDevice(deviceId: string): DeviceConnection | undefined {
+    return this.#byDevice.get(deviceId as DeviceId)
+  }
+
+  // -------------------------------------------------------------------------
+  // outbound
+  // -------------------------------------------------------------------------
+
+  /**
+   * Persist an outbound envelope in the shared outbox (one transaction) and
+   * kick the drain loop. Returns the outbox row id.
+   *
+   * Delivery is attempted immediately when the device is connected; otherwise
+   * the row stays pending until a later drain pass (or a reconnect).
+   */
+  sendToDevice(deviceId: string, envelope: Envelope): number {
+    const target = parseOutboxPayload({ deviceId, envelope })
+    const rowId = this.store.withTx(() =>
+      this.store.outbox.append({
+        topic: TRANSPORT_OUTBOX_TOPIC,
+        payload: target,
+      }),
+    )
+    void this.drain()
+    return rowId
+  }
+
+  /**
+   * Deliver pending outbox rows once. Each row is either marked done (device
+   * acked) or left pending (offline, timeout, rejection) with an incremented
+   * attempt count. Concurrent calls are coalesced.
+   */
+  async drain(): Promise<OutboxDrainResult | undefined> {
+    if (this.#stopped || this.#draining) return undefined
+    this.#draining = true
+    try {
+      return await this.store.outbox.drain((event) => this.deliver(event), {
+        limit: this.config.drainBatchSize,
+      })
+    } catch (error) {
+      this.#logger.warn('[starhive-transport] outbox drain failed', error)
+      return undefined
+    } finally {
+      this.#draining = false
+    }
+  }
+
+  private async deliver(event: OutboxEvent): Promise<void> {
+    if (event.topic !== TRANSPORT_OUTBOX_TOPIC) {
+      // Never mark a foreign domain's row done; throwing leaves it pending.
+      throw new Error(`starhive-transport cannot drain outbox topic "${event.topic}"`)
+    }
+    const { deviceId, envelope } = parseOutboxPayload(event.payload)
+    const connection = this.#byDevice.get(deviceId)
+    if (connection === undefined || connection.socket.readyState !== WebSocket.OPEN) {
+      throw new Error(`device ${deviceId} is not connected`)
+    }
+    const acknowledged = await this.awaitAck(connection, envelope)
+    if (!acknowledged) {
+      throw new Error(
+        `device ${deviceId} did not acknowledge ${envelope.messageId} within ${this.config.ackTimeoutMs}ms`,
+      )
+    }
+  }
+
+  private awaitAck(connection: DeviceConnection, envelope: Envelope): Promise<boolean> {
+    const key = `${connection.connectionId}:${envelope.messageId}`
+    return new Promise<boolean>((resolve) => {
+      let settled = false
+      const settle = (acknowledged: boolean): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        if (this.#waiters.get(key)?.settle === settle) this.#waiters.delete(key)
+        resolve(acknowledged)
+      }
+      const timer = setTimeout(() => settle(false), this.config.ackTimeoutMs)
+      timer.unref?.()
+      this.#waiters.set(key, { connectionId: connection.connectionId, settle })
+
+      try {
+        connection.socket.send(JSON.stringify(envelope), (error) => {
+          if (error !== undefined && error !== null) settle(false)
+        })
+      } catch (error) {
+        this.#logger.warn('[starhive-transport] socket send failed', error)
+        settle(false)
+      }
+    })
+  }
+
+  // -------------------------------------------------------------------------
+  // inbound
+  // -------------------------------------------------------------------------
+
+  private isAuthorized(header: string | string[] | undefined): boolean {
+    const value = Array.isArray(header) ? header[0] : header
+    if (typeof value !== 'string') return false
+    const match = /^Bearer\s+(.+)$/i.exec(value.trim())
+    if (match === null) return false
+    const token = match[1]
+    return token !== undefined && this.config.tokens.includes(token)
+  }
+
+  private handleConnection(socket: WebSocket): void {
+    const connection: DeviceConnection = {
+      connectionId: this.#nextConnectionId++,
+      socket,
+      connectedAt: nowIso(),
+      lastSeenAt: nowIso(),
+      capabilities: {},
+    }
+    this.#connections.set(connection.connectionId, connection)
+
+    socket.on('message', (data) => this.handleRawFrame(connection, data))
+    socket.on('close', () => this.handleClose(connection))
+    socket.on('error', (error) => {
+      this.#logger.warn('[starhive-transport] websocket error', error)
+    })
+    this.#logger.info('[starhive-transport] connection accepted', {
+      connectionId: connection.connectionId,
+    })
+  }
+
+  private handleRawFrame(connection: DeviceConnection, data: RawData): void {
+    const raw = parseJson(rawDataToString(data))
+
+    // The node emits transport frames in reply to our own control frames
+    // (e.g. it parses an ack as an invalid envelope); never feed those back.
+    if (isTransportControlFrame(raw)) {
+      this.handleControlFrame(connection, raw)
+      return
+    }
+
+    const result = parseEnvelope(raw)
+    if (!result.ok) {
+      this.sendReject(connection.socket, result, extractMessageId(raw))
+      return
+    }
+
+    const envelope = result.envelope
+    connection.lastSeenAt = nowIso()
+
+    switch (envelope.type) {
+      case 'device.register':
+        this.handleRegister(connection, envelope.payload)
+        break
+      case 'device.heartbeat':
+        this.handleHeartbeat(connection, envelope.payload.deviceId)
+        break
+      default:
+        // M0 has no business consumer on the control side yet; the transport
+        // ack only confirms receipt, not business completion.
+        break
+    }
+
+    this.sendAck(connection.socket, envelope.messageId, false)
+  }
+
+  private handleControlFrame(
+    connection: DeviceConnection,
+    frame: TransportControlFrame,
+  ): void {
+    if (frame.kind === 'transport.ack') {
+      this.#waiters.get(`${connection.connectionId}:${frame.messageId}`)?.settle(true)
+      return
+    }
+
+    // A reject for an in-flight delivery fails this attempt (row stays pending).
+    const waiter = this.#waiters.get(`${connection.connectionId}:${frame.messageId ?? ''}`)
+    if (waiter !== undefined) {
+      waiter.settle(false)
+      return
+    }
+    // Not ours (e.g. the node rejecting our transport.ack); ignore silently.
+    this.#logger.info('[starhive-transport] ignored control frame', {
+      connectionId: connection.connectionId,
+      kind: frame.kind,
+    })
+  }
+
+  private handleRegister(
+    connection: DeviceConnection,
+    payload: { deviceId: DeviceId; capabilities: Record<string, unknown> },
+  ): void {
+    const existing = this.#byDevice.get(payload.deviceId)
+    if (existing !== undefined && existing !== connection) {
+      this.#logger.warn('[starhive-transport] device re-registered on a new connection', {
+        deviceId: payload.deviceId,
+        previousConnectionId: existing.connectionId,
+        connectionId: connection.connectionId,
+      })
+    }
+    connection.deviceId = payload.deviceId
+    connection.capabilities = payload.capabilities
+    connection.lastSeenAt = nowIso()
+    this.#byDevice.set(payload.deviceId, connection)
+    this.#logger.info('[starhive-transport] device registered', {
+      deviceId: payload.deviceId,
+      connectionId: connection.connectionId,
+    })
+    // The device may have pending work queued while it was offline.
+    void this.drain()
+  }
+
+  private handleHeartbeat(connection: DeviceConnection, deviceId: DeviceId): void {
+    connection.lastSeenAt = nowIso()
+    const registered = this.#byDevice.get(deviceId)
+    if (registered === undefined) {
+      this.#logger.warn('[starhive-transport] heartbeat before register', {
+        deviceId,
+        connectionId: connection.connectionId,
+      })
+      return
+    }
+    if (registered !== connection) {
+      this.#logger.warn('[starhive-transport] heartbeat from a superseded connection', {
+        deviceId,
+        connectionId: connection.connectionId,
+        authoritativeConnectionId: registered.connectionId,
+      })
+    }
+  }
+
+  private handleClose(connection: DeviceConnection): void {
+    this.#connections.delete(connection.connectionId)
+    if (
+      connection.deviceId !== undefined &&
+      this.#byDevice.get(connection.deviceId) === connection
+    ) {
+      this.#byDevice.delete(connection.deviceId)
+    }
+    for (const [key, waiter] of [...this.#waiters]) {
+      if (waiter.connectionId === connection.connectionId) waiter.settle(false)
+    }
+    this.#logger.info('[starhive-transport] connection closed', {
+      connectionId: connection.connectionId,
+      deviceId: connection.deviceId,
+    })
+  }
+
+  private sendAck(socket: WebSocket, messageId: string, duplicate: boolean): void {
+    this.sendControl(socket, {
+      kind: 'transport.ack',
+      messageId,
+      at: nowIso(),
+      duplicate,
+    })
+  }
+
+  private sendReject(
+    socket: WebSocket,
+    error: EnvelopeRejection,
+    messageId: string | undefined,
+  ): void {
+    this.sendControl(socket, {
+      kind: 'transport.reject',
+      at: nowIso(),
+      ...(messageId === undefined ? {} : { messageId }),
+      error,
+    })
+  }
+
+  private sendControl(socket: WebSocket, frame: TransportControlFrame): void {
+    if (socket.readyState !== WebSocket.OPEN) {
+      this.#logger.warn('[starhive-transport] control frame dropped (socket not open)', frame)
+      return
+    }
+    try {
+      socket.send(JSON.stringify(frame))
+    } catch (error) {
+      this.#logger.warn('[starhive-transport] control frame send failed', error)
+    }
+  }
+}

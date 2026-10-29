@@ -1,0 +1,70 @@
+/**
+ * transport gateway configuration (docs/21 §1.1).
+ *
+ * The gateway listens on its own WS port (separate from DSH's HTTP server).
+ * M0 authentication is a static token list; provisioning (M3) will replace it.
+ *
+ * @module @starhive/control/transport/config
+ */
+import Schema from '@deepseek-ai/schemastery'
+
+export const DEFAULT_TRANSPORT_HOST = '127.0.0.1'
+export const DEFAULT_TRANSPORT_PORT = 8787
+export const DEFAULT_TRANSPORT_PATH = '/node'
+export const DEFAULT_ACK_TIMEOUT_MS = 10_000
+export const DEFAULT_DRAIN_INTERVAL_MS = 250
+export const DEFAULT_DRAIN_BATCH_SIZE = 100
+
+/** plugin config surface (`Config` in the Cordis plugin). */
+export interface Config {
+  /** Listen address; defaults to loopback. */
+  host?: string
+  /** Listen port; `0` requests an ephemeral port (tests). */
+  port?: number
+  /** WS path accepted by the server; empty string accepts any path. */
+  path?: string
+  /** M0 static provisioning tokens accepted as `Authorization: Bearer <token>`. */
+  tokens?: string[]
+  /** How long a delivery waits for the node's `transport.ack`. */
+  ackTimeoutMs?: number
+  /** Outbox retry cadence; `0` disables the timer (tests drive `drain()` manually). */
+  drainIntervalMs?: number
+  /** Maximum outbox rows examined per drain pass. */
+  drainBatchSize?: number
+}
+
+/** Schemastery validator for {@link Config}. */
+export const Config: Schema<Config> = Schema.object({
+  host: Schema.string().default(DEFAULT_TRANSPORT_HOST),
+  port: Schema.natural().max(65_535).default(DEFAULT_TRANSPORT_PORT),
+  path: Schema.string().default(DEFAULT_TRANSPORT_PATH),
+  tokens: Schema.array(Schema.string()).default([]),
+  ackTimeoutMs: Schema.natural().min(1).default(DEFAULT_ACK_TIMEOUT_MS),
+  drainIntervalMs: Schema.natural().default(DEFAULT_DRAIN_INTERVAL_MS),
+  drainBatchSize: Schema.natural().min(1).default(DEFAULT_DRAIN_BATCH_SIZE),
+})
+
+/** Fully resolved runtime config (defaults + normalized path). */
+export interface ResolvedTransportConfig {
+  host: string
+  port: number
+  path: string
+  tokens: readonly string[]
+  ackTimeoutMs: number
+  drainIntervalMs: number
+  drainBatchSize: number
+}
+
+/** Fill defaults and normalize the path to either `''` or a leading slash. */
+export function resolveTransportConfig(options: Config = {}): ResolvedTransportConfig {
+  const path = options.path ?? DEFAULT_TRANSPORT_PATH
+  return {
+    host: options.host ?? DEFAULT_TRANSPORT_HOST,
+    port: options.port ?? DEFAULT_TRANSPORT_PORT,
+    path: path.length === 0 || path === '/' ? '' : path.startsWith('/') ? path : `/${path}`,
+    tokens: options.tokens ?? [],
+    ackTimeoutMs: options.ackTimeoutMs ?? DEFAULT_ACK_TIMEOUT_MS,
+    drainIntervalMs: options.drainIntervalMs ?? DEFAULT_DRAIN_INTERVAL_MS,
+    drainBatchSize: options.drainBatchSize ?? DEFAULT_DRAIN_BATCH_SIZE,
+  }
+}

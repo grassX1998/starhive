@@ -218,10 +218,19 @@ importers:
       '@starhive/contracts':
         specifier: workspace:*
         version: link:../contracts
+      ws:
+        specifier: ^8.22.0
+        version: 8.22.0
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: 4.0.6-alpha.1
         version: 4.0.6-alpha.1(@deepseek-ai/cordis-plugin-include@1.0.11-alpha.1)(@deepseek-ai/cordis-plugin-loader@1.0.7-alpha.1)
+      '@starhive/node':
+        specifier: workspace:*
+        version: link:../node
+      '@types/ws':
+        specifier: ^8.5.13
+        version: 8.18.2
       tsup:
         specifier: ^8.5.0
         version: 8.5.1(postcss@8.5.32)(typescript@5.9.3)(yaml@2.9.1)

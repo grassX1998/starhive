@@ -6,9 +6,19 @@
  * tsup.config.ts pins the behaviour; this check keeps the built entry honest
  * because the unit tests exercise src/, not lib/.
  */
-const entry = new URL('../lib/core/store/index.js', import.meta.url)
-const mod = await import(entry.href)
-if (mod.name !== 'starhive-core-store' || typeof mod.apply !== 'function') {
-  console.error('[starhive-control] built entry is not a usable Cordis plugin:', entry.href)
-  process.exit(1)
+const entries = {
+  core: { path: '../lib/core/store/index.js', name: 'starhive-core-store' },
+  transport: { path: '../lib/transport/index.js', name: 'starhive-transport' },
+}
+
+for (const [label, expected] of Object.entries(entries)) {
+  const entry = new URL(expected.path, import.meta.url)
+  const mod = await import(entry.href)
+  if (mod.name !== expected.name || typeof mod.apply !== 'function') {
+    console.error(
+      `[starhive-control] built ${label} entry is not a usable Cordis plugin:`,
+      entry.href,
+    )
+    process.exit(1)
+  }
 }
