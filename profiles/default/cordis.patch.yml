@@ -9,3 +9,22 @@
 - insert:
     - id: starhive-contracts
       name: '@starhive/contracts'
+
+# RV-2: the five-zone shell *replaces* the stock root layout at render time.
+# `ui-layout` owns a single-slot "root" registration (declaring
+# sidebar/main/rightbar/shell.bottom/shell.overlay/shell.leading) and also
+# provides ctx.layout + panelInfo/theme/shortcut wiring that 24 stock client
+# plugins inject.
+#
+# Mechanism (verified from DSH 0.2.2-alpha.2 SlotCore):
+#   - single-slot election renders the LOWEST `priority`; equal priorities throw
+#     ("single slot \"root\" already has a registration ... register at a
+#     different priority to shadow it (lowest renders)");
+#   - RootOutlet renders entriesOfSlot('root')[0].
+# @starhive/web therefore registers root at priority -1 and shadows the stock
+# frame, while ui-layout keeps running and serving its dependents.
+# Disabling ui-layout was tried and rejected: its 24 dependents stay pending and
+# the boot audit replaces the app with a "Failed to load plugins" card.
+- insert:
+    - id: starhive-web
+      name: '@starhive/web'

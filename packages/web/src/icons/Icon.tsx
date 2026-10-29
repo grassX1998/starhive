@@ -1,0 +1,66 @@
+import type { ComponentType, ReactNode } from 'react'
+import {
+  IconSearchOutlineRegular,
+  IconGoalOutlineRegular,
+  IconPlanOutlineRegular,
+  IconChevronDownOutlineRegular,
+} from '@deepseek-ai/dsh-client-ui-primitives'
+
+export interface IconProps {
+  id: string
+  size?: number
+  title?: string
+  className?: string
+}
+
+// A closed, trusted SVG registry: no markup strings or business dependencies.
+const registry: Readonly<Record<string, ReactNode>> = {
+  chat: <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 3V6a2 2 0 0 1 2-2Zm2 5h10M7 13h6" />,
+  scenario: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>,
+  flow: <><rect x="3" y="3" width="6" height="6" rx="1.5" /><rect x="15" y="15" width="6" height="6" rx="1.5" /><path d="M9 6h6a3 3 0 0 1 3 3v6M6 9v9h5m-3-3 3 3-3 3" /></>,
+  architecture: <><rect x="9" y="3" width="6" height="5" rx="1" /><rect x="2" y="16" width="6" height="5" rx="1" /><rect x="16" y="16" width="6" height="5" rx="1" /><path d="M12 8v4M5 16v-4h14v4" /></>,
+  manage: <><path d="M4 6h16M4 12h16M4 18h16" /><circle cx="8" cy="6" r="2" fill="var(--sh-panel, currentColor)" /><circle cx="16" cy="12" r="2" fill="var(--sh-panel, currentColor)" /><circle cx="10" cy="18" r="2" fill="var(--sh-panel, currentColor)" /></>,
+  todo: <><rect x="4" y="3" width="16" height="18" rx="2" /><path d="m8 9 2 2 5-5M8 16h8" /></>,
+  status: <><circle cx="12" cy="12" r="9" /><path d="m8 12 3 3 5-6" /></>,
+  device: <><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8m-4-4v4" /></>,
+  shield: <path d="m12 2 8 3v6c0 5-8 11-8 11S4 16 4 11V5l8-3Zm-4 9 3 3 5-6" />,
+  terminal: <><path d="m5 6 5 6-5 6m8 0h6" /></>,
+  agent: <><rect x="4" y="6" width="16" height="14" rx="4" /><path d="M12 2v4M8 11v2m8-2v2m-8 4h8M1 11v4m22-4v4" /></>,
+  plus: <path d="M12 5v14M5 12h14" />,
+  star: <path d="m12 2 2.8 7.2L22 12l-7.2 2.8L12 22l-2.8-7.2L2 12l7.2-2.8L12 2Z" />,
+}
+
+const nativeIcons: Readonly<Record<string, ComponentType<{ size?: number; className?: string }>>> = {
+  search: IconSearchOutlineRegular,
+  goal: IconGoalOutlineRegular,
+  plan: IconPlanOutlineRegular,
+  'chevron-down': IconChevronDownOutlineRegular,
+}
+
+/** The single icon entry point. Own SVGs → native DSH sprite → visible fallback. */
+export function Icon({ id, size = 18, title, className }: IconProps) {
+  if (Object.prototype.hasOwnProperty.call(registry, id)) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className={className} data-starhive-icon={id} role={title ? 'img' : undefined} aria-label={title} aria-hidden={title ? undefined : true} focusable="false">
+        {title && <title>{title}</title>}
+        {registry[id]}
+      </svg>
+    )
+  }
+  const NativeIcon = Object.prototype.hasOwnProperty.call(nativeIcons, id) ? nativeIcons[id] : undefined
+  if (NativeIcon) {
+    return (
+      <span className={className} data-native-icon={id} role={title ? 'img' : undefined} aria-label={title} aria-hidden={title ? undefined : true} style={{ display: 'inline-flex', width: size, height: size, flexShrink: 0 }}>
+        <NativeIcon size={size} />
+      </span>
+    )
+  }
+  const fallbackTitle = title ?? `缺失图标：${id}`
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className={className} data-icon-missing={id} role="img" aria-label={fallbackTitle} focusable="false">
+      <title>{fallbackTitle}</title>
+      <rect x="4" y="4" width="16" height="16" rx="2" />
+      <path d="M9 9h6v3l-3 2m0 2v1" />
+    </svg>
+  )
+}
