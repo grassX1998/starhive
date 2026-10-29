@@ -2,7 +2,7 @@
 
 【域15–17】`starhive-web-shell`（R1 注入布局、hash 路由、顶栏）+ `starhive-web-icons`（图标单一入口），合包发布为 `@starhive/web`（`docs/12-插件拆分.md` §1.1；v2 运行时见 `docs/21-插件与模块机制.md` §1.3）。
 
-状态：**M0 R1 接线 + 占位视图**。保留 stock `ui-layout` 与 stock conversation，只注入 starhive 面板与顶栏；无业务数据接线、无 xterm/tmux、无左右栏注入（RV-10-c 未验）。
+状态：**M1 web 真数据接线**。R1 布局保留；docs/21 §4.4 的两个对话入口各有路由：`#/` 主对话（stock conversation 全屏直调本机会话）与 `#/conv` 子对话（starhive 面板 `web-conv`：嵌入 stock `conversation.content` factory + control 受理 composer），顶栏提供「主对话 / 子对话」双入口切换。「管理」是设备/任务/Todo 的真实投影。场景 / Flow / 架构仍为 M2 占位；下区终端仍占位（M3）
 
 ## 客户端产物：一个 bundle，两个 lazy-CJS 注册
 
@@ -29,15 +29,48 @@ DSH 的 client bundle 以**包名**寻址（一个包一个 `exports["./client"]
 
 ## hash 路由（自建，无路由库）
 
-| tab | hash | 面板 |
+| tab / 入口 | hash | 面板 |
 |---|---|---|
-| 对话 | `#/` | stock conversation（`selectPanel(null)`） |
-| 场景 | `#/scn` | starhive + 场景占位 |
-| Flow | `#/flow` | starhive + Flow 占位 |
-| 架构 | `#/arch` | starhive + 只读架构占位 |
-| 管理 | `#/admin` | starhive + 管理占位 |
+| 对话 · 主对话（默认） | `#/` | stock conversation（`selectPanel(null)`，直调本机会话） |
+| 对话 · 子对话 | `#/conv` | starhive + `web-conv`（M1 真数据；嵌入 stock conversation.content） |
+| 场景 | `#/scn` | starhive + 场景占位（M2） |
+| Flow | `#/flow` | starhive + Flow 占位（M2） |
+| 架构 | `#/arch` | starhive + 只读架构占位（M2） |
+| 管理 | `#/admin` | starhive + `web-admin`（M1 真数据） |
 
-点 tab 改 hash；`hashchange` 回到同一 store，再驱动 tab 高亮与 `selectPanel`。空/未知 hash 用 `history.replaceState` 归一到 `#/`。占位内容全部静态，M1/M2 才接数据（`src/shell/PlaceholderView.tsx` 标注了各视图的接线里程碑）。
+点 tab 改 hash；`hashchange` 回到同一 store，再驱动 tab 高亮与 `selectPanel`。`#/` 与 `#/conv` 同属「对话」tab：顶栏在该 tab 下显示「主对话 / 子对话」分段切换，两个按钮与两条路由双向同步；其余路径不显示该切换。空/未知 hash 用 `history.replaceState` 归一到 `#/`。场景 / Flow / 架构占位内容仍为静态，M2 接数据（`src/shell/PlaceholderView.tsx`）。
+
+## M1 真数据接线（命令 → control）
+
+### DSH 客户端服务机制取证
+
+DSH 0.2.2-alpha.2 没有「服务端注册客户端可调方法 + 客户端自动 proxy」的通用形态；可用的公开机制是 Connection 的 **RPC 通道 / Fetch 路由**：
+
+| 事实 | 源码 path:line |
+|---|---|
+| Host 通用 RPC 通道注册 `ctx.connection.rpc.handle(channel, handler)` | `@deepseek-ai/dsh-client-connection/lib/types/rpc.d.ts` `HostConnectionRpc.handle` |
+| Host 共享 `/api` 通道上的精确 Fetch 路由 `ctx.connection.fetch.register(route)` | 同文件 `HostConnectionFetch.register` |
+| 路由只允许 owner Peer（浏览器即 owner） | `dsh-client-connection/lib/index.js:824-836`（`peer.principal.kind !== "owner"` → 403） |
+| Client 调用 `ctx.connection.rpc.call(channel, endpoint, payload)` | `dsh-client-connection/lib/types/rpc.d.ts` `ClientConnectionRpc.call` |
+| 线上信封 `{type:'client-request',rpcId,method,payload}` / `{type:'server-response',rpcId,result}` | 同文件 `ClientRequest` / `ServerResponse` |
+| Browser Peer 只有 `{kind:'owner'}`，无 per-user 凭证 | `dsh-typert-protocol/lib/types/types.d.ts:363-391` |
+
+**实际采用**：control 的 `@starhive/control/api` 用 `HostConnectionFetch.register` 在 `/api/starhive` 注册精确 POST 路由；浏览器通过 `ctx.connection.rpc.call('/api', 'starhive', { endpoint, payload })` 调用。客户端不 import 服务端包，服务端参数用 contracts zod 校验。
+
+**为什么不用 `rpc.handle`**：DSH 6.4.4 的 `handle()` 在注册物理路由时通过**提供服务的 fiber** 解析 `webServer`（`ctx[symbols.shadow]` 锚点，`dsh-client-connection/lib/index.js:855-871`），外部插件即使自己 inject `webServer` 也会抛 `cannot get property "webServer" without inject`（M1 实测）。`fetch.register` 是同一 Connection 的公开兄弟机制，且不访问 `webServer`。
+
+**principal**：Connection 的浏览器 Peer 不携带 web 用户凭证，M1 在 `starhive-api` apply 时解析单个配置用户：配置 `webUserToken` 时走 `policy.authenticate('web_user', { token })`，否则直接使用 `webUserId`。多用户凭证不在 M1。
+
+### 视图接线
+
+- `web-conv`（`src/views/ConversationView.tsx`，路由 `#/conv`；`#/` 保持 stock 主对话）：视图内注明两种入口（子 agent 直接对话=统一受理链；主对话=stock 直调本机会话）。上区 `renderFactorySlot('conversation.content', { variant:'embedded', … })`（M0 实验准入的 factory；`views` 局部槽走 stock chat）。当前平台 Conversation 有原生 session 且在该 Host 的 sessions 目录中时，用 `sessions.retain(id, {source:'mainView'})` 绑定；否则 factory 显示空态。stock composer 被容器样式隐藏，提交由 starhive composer 负责：`conversations/open` + `tasks/submit(entry=direct)`。
+- `web-admin`（`src/views/AdminView.tsx`）：设备（在线态/能力）、Agent 定义、任务（status / delivery / cancelRequested / stalled / attempt）、`uncertain` 的人工 resolution（`tasks/resolve`）、Todo 提案；另有命令 launcher 走同一 `tasks/submit`（`command` 输入）。
+- `transcript/read` 的**复合游标**（conversation + native session + nextSeq，base64url）由 control 生成、前端原样回传。
+- **M1 投影策略 = 拉取 + 手动刷新**：管理页 mount 拉取并 5s 轮询，另有刷新按钮；视图不自行开连接。**WS 推送投影留 M2**（transport 事件 → 客户端 store），`transcript/read` 的增量续读同理。
+
+### 证据
+
+`docs/evidence/m1-web/`：`run.sh` 起 profile + mock node（transport WS 注册/ack/回执），再用 CDP 断言父会话提交、设备在线、命令任务到终态、`uncertain` 人工 resolution、Todo 投影；`logs/assert.json` 为逐项结果。
 
 ## 图标入口
 
@@ -58,14 +91,18 @@ src/
 ├── client-icons.ts      # @starhive/web-icons：Icon 导出 + 子插件 apply
 ├── client-context.ts    # 本包使用的 client ctx / slot / layout 类型切片
 ├── icons/Icon.tsx       # 唯一图标入口
+├── api/client.ts        # `/api/starhive` 命令面封装（Connection RPC caller）
+├── api/types.ts         # 视图使用的结构化 DTO（不 runtime import contracts）
+├── views/ConversationView.tsx  # web-conv：stock factory + control composer
+├── views/AdminView.tsx         # web-admin：设备/任务/Todo/命令 launcher
 ├── shell/AppShell.tsx   # TopBar / StarhivePanel / UpperRegion / LowerRegion
-├── shell/routes.ts      # 五条 hash 路由 + useSyncExternalStore 数据源
+├── shell/routes.ts      # 五 tab + `#/conv` 子路由 + useSyncExternalStore 数据源
 ├── shell/PlaceholderView.tsx
 ├── shell/ErrorBoundary.tsx
-└── styles.ts            # 顶栏/面板/占位/错误卡片样式（head 内注入一次）
+└── styles.ts            # 顶栏/面板/占位/错误卡片/视图样式（head 内注入一次）
 ```
 
-DOM 断言钩子：`data-starhive-topbar="r1"`、`data-starhive-tab="<id>"`、`data-starhive-panel="starhive"`、`data-starhive-view="scn|flow|arch|admin"`、`data-starhive-terminal="placeholder"`、`data-starhive-error="render"`、`data-starhive-icon`、`data-native-icon`。旧阴影 root 标记 `data-starhive-shell` 已移除。
+DOM 断言钩子：`data-starhive-topbar="r1"`、`data-starhive-tab="<id>"`、`data-starhive-panel="starhive"`、`data-starhive-view="conv|scn|flow|arch|admin"`、`data-starhive-embed`、`data-starhive-device`、`data-starhive-agent`、`data-starhive-task` / `data-task-status|delivery|attempt`、`data-starhive-todo`、`data-starhive-action`、`data-starhive-terminal="placeholder"`、`data-starhive-error="render"`、`data-starhive-icon`、`data-native-icon`。旧阴影 root 标记 `data-starhive-shell` 已移除。
 
 ## 验收
 
@@ -74,17 +111,18 @@ pnpm -F @starhive/web typecheck
 pnpm -F @starhive/web build
 pnpm typecheck
 
-dsh --profile default --port 3081 --host 127.0.0.1 --no-open   # 见 profiles/default
-node scripts/rv2-dom-assert.mjs "http://127.0.0.1:3081/?token=<printed>" \
-  --json docs/evidence/m0-web-r1/logs/assert.json \
-  --dom-dir docs/evidence/m0-web-r1/dom \
-  --shot-dir docs/evidence/m0-web-r1/shots
+pnpm build                                                  # control + web lib/
+bash docs/evidence/m1-web/run.sh 3091 8791                  # 起 profile + mock node + CDP
 ```
 
-断言覆盖：stock `root/sidebar/main/rightbar` 与 stock conversation 在位、顶栏五 tab、keyed panel 与下区终端、无残留阴影 root（DOM + bundle 文本）、五 tab / hash 双向切换、slot error 0、`?starhive-error=1` 可见错误卡片且 stock root 存活。证据：`docs/evidence/m0-web-r1/`（断言 JSON、DOM、截图、stderr）。
+M1 断言覆盖：`#/` 下 stock `main.conversation` 可见、`#/conv` 下 starhive 面板与嵌入 `conversation.content` 可见、主/子双入口双向切换、子对话 composer 走 `conversations/open` + `tasks/submit`、mock node 收到 dispatch、设备列表含本机且在线、命令任务到 `succeeded/acked/finished`、`uncertain` 人工 resolution 可点、Todo 提案渲染、控制台错误 0。证据：`docs/evidence/m1-web/`（断言 JSON、DOM、截图、stderr）。
 
-## M0 明确不做
+M0 布局回归仍可用 `node scripts/rv2-dom-assert.mjs`（`#/` 的主对话已恢复，M0 的 conversation 入口断言重新成立；M1 新增的 `#/conv` 不改变 stock root）。
 
-- `conversation.content` 嵌入（M1 `web-conv`）；上区目前只有占位。
-- 真实数据接线、xterm/tmux、左栏/右栏注入（RV-10-c 未验，保持 stock）。
+## M1 明确不做
+
+- 场景 / Flow / 架构管理页仍是占位（M2）。
+- WS 推送投影、增量 transcript 自动续读（M2）；M1 为拉取 + 手动/定时刷新。
+- 下区 xterm/tmux 终端（M3）；左右栏注入（RV-10-c 未验，保持 stock）。
+- 多用户凭证 / 登录态（M1 单配置 web 用户）。
 - 上区高度拖拽（P1）。

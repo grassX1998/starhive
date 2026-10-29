@@ -16,6 +16,7 @@ export default defineConfig({
     'agents/index': 'src/agents/index.ts',
     'todo/index': 'src/todo/index.ts',
     'mainagent/index': 'src/mainagent/index.ts',
+    'api/index': 'src/api/index.ts',
   },
   format: ['esm'],
   target: 'node22',

@@ -1,0 +1,525 @@
+/**
+ * `starhive-api` handler — the thin, typed RPC surface the web client calls.
+ *
+ * This module is an adapter only: it validates wire input with the contracts
+ * zod schemas, resolves the single M1 web principal, and forwards to the
+ * domain services. It contains no business rules of its own (docs/21 §1.3,
+ * §4.4).
+ *
+ * Transport facts (source evidence in `packages/web/README.md`):
+ *   - Host: `ctx.connection.rpc.handle(channel, handler)`
+ *     (`dsh-client-connection/lib/types/rpc.d.ts:150-171`);
+ *   - Client: `ctx.connection.rpc.call(channel, endpoint, payload)`
+ *     (`dsh-client-connection/lib/types/rpc.d.ts:255-283`);
+ *   - the request envelope is `{type:'client-request', rpcId, method, payload}`
+ *     and the response is `{type:'server-response', rpcId, result}`
+ *     (`dsh-client-connection/lib/types/rpc.d.ts:45-72`).
+ *
+ * @module @starhive/control/api/handlers
+ */
+import { createHash } from 'node:crypto'
+import { z } from 'zod'
+import {
+  agentIdSchema,
+  conversationIdSchema,
+  deviceIdSchema,
+  requestKeySchema,
+  taskDeliverySchema,
+  taskIdSchema,
+  taskKindSchema,
+  taskRuntimeSchema,
+  taskStatusSchema,
+  type Principal,
+  type RequestKey,
+} from '@starhive/contracts'
+import type { AgentsService } from '../agents/index.js'
+import type { DeviceService } from '../devices/index.js'
+import type { DshKitService } from '../core/dshkit/index.js'
+import type { TaskListFilter, TaskService } from '../tasks/index.js'
+import type { TodoService } from '../todo/index.js'
+
+/** Endpoint names; the web client mirrors this union in `src/api/client.ts`. */
+export const STARHIVE_API_CHANNEL = '/starhive'
+
+/** One RPC failure shape (matches ConnectionRpcFailure). */
+export interface StarhiveApiFailure {
+  readonly code: string
+  readonly message: string
+  readonly details: Record<string, unknown>
+}
+
+/** One RPC result shape (matches ConnectionRpcResult). */
+export type StarhiveApiResult =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: StarhiveApiFailure }
+
+/** Domain services the adapter reads; structural so tests can pass stubs. */
+export interface StarhiveApiDeps {
+  readonly devices: Pick<DeviceService, 'list'>
+  readonly agents: Pick<
+    AgentsService,
+    'listDefinitions' | 'listConversations' | 'getConversation' | 'getDefinition' | 'openConversation'
+  >
+  readonly tasks: Pick<TaskService, 'submit' | 'get' | 'list' | 'requestCancel' | 'resolve'>
+  readonly todo: Pick<TodoService, 'list' | 'propose'>
+  readonly dshkit: Pick<DshKitService, 'readTranscript'>
+}
+
+/** Options fixed when the plugin applies. */
+export interface StarhiveApiOptions {
+  /** The M1 single web user principal resolved by core-policy. */
+  readonly principal: Principal
+}
+
+/** Handler signature accepted by `connection.rpc.handle`. */
+export type StarhiveApiHandler = (
+  endpoint: string,
+  payload: unknown,
+  signal: AbortSignal,
+  peer: unknown,
+) => Promise<StarhiveApiResult>
+
+const emptySchema = z.object({}).strict()
+
+const agentsListSchema = z
+  .object({
+    deviceId: deviceIdSchema.optional(),
+  })
+  .strict()
+
+const conversationsOpenSchema = z
+  .object({
+    agentDefId: agentIdSchema,
+    deviceId: deviceIdSchema,
+    topicKey: z.string().min(1),
+    title: z.string().min(1).optional(),
+  })
+  .strict()
+
+const conversationsListSchema = z
+  .object({
+    agentDefId: agentIdSchema.optional(),
+    deviceId: deviceIdSchema.optional(),
+    activeOnly: z.boolean().optional(),
+  })
+  .strict()
+
+const conversationsGetSchema = z
+  .object({
+    conversationId: conversationIdSchema,
+  })
+  .strict()
+
+const commandSchema = z
+  .object({
+    command: z.string().min(1),
+    args: z.array(z.string()).optional(),
+    cwd: z.string().min(1).optional(),
+  })
+  .strict()
+
+const taskSubmitSchema = z
+  .object({
+    agentDefId: agentIdSchema,
+    version: z.string().min(1),
+    deviceId: deviceIdSchema,
+    kind: taskKindSchema.optional(),
+    prompt: z.string().min(1).max(64 * 1024),
+    /** Web draft submission id; the server derives the contracts requestKey. */
+    draftId: z.string().min(1),
+    command: commandSchema.optional(),
+  })
+  .strict()
+
+const taskGetSchema = z
+  .object({
+    taskId: taskIdSchema,
+  })
+  .strict()
+
+const taskListSchema = z
+  .object({
+    status: taskStatusSchema.optional(),
+    kind: taskKindSchema.optional(),
+    runtime: taskRuntimeSchema.optional(),
+    delivery: taskDeliverySchema.optional(),
+    stalled: z.boolean().optional(),
+    cancelRequested: z.boolean().optional(),
+    deviceId: deviceIdSchema.optional(),
+    limit: z.number().int().positive().max(500).optional(),
+  })
+  .strict()
+
+const taskCancelSchema = z
+  .object({
+    taskId: taskIdSchema,
+    reason: z.string().min(1).optional(),
+  })
+  .strict()
+
+const taskResolveSchema = z
+  .object({
+    taskId: taskIdSchema,
+    to: z.enum(['succeeded', 'failed', 'cancelled']),
+    by: z.enum(['human', 'verification']),
+    rationale: z.string().min(1),
+  })
+  .strict()
+
+const todoListSchema = emptySchema
+
+const todoProposeSchema = z
+  .object({
+    subject: z.string().min(1),
+    title: z.string().min(1),
+    body: z.string().min(1),
+    dedupKey: z.string().min(1),
+    proposedAt: z.string().datetime().optional(),
+  })
+  .strict()
+
+const transcriptReadSchema = z
+  .object({
+    conversationId: conversationIdSchema,
+    /** Opaque composite cursor returned by a previous page. */
+    cursor: z.string().min(1).optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+  })
+  .strict()
+
+interface TranscriptCursor {
+  readonly v: 1
+  readonly conversationId: string
+  readonly nativeSessionId: string
+  readonly nextSeq: number
+}
+
+function encodeCursor(cursor: TranscriptCursor): string {
+  return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url')
+}
+
+function decodeCursor(raw: string): TranscriptCursor {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'))
+  } catch {
+    throw new ApiError('invalid_cursor', 'transcript cursor is not decodable')
+  }
+  if (typeof parsed !== 'object' || parsed === null) {
+    throw new ApiError('invalid_cursor', 'transcript cursor is malformed')
+  }
+  const record = parsed as Record<string, unknown>
+  if (
+    record.v !== 1 ||
+    typeof record.conversationId !== 'string' ||
+    typeof record.nativeSessionId !== 'string' ||
+    typeof record.nextSeq !== 'number' ||
+    !Number.isInteger(record.nextSeq) ||
+    record.nextSeq < 0
+  ) {
+    throw new ApiError('invalid_cursor', 'transcript cursor has an unsupported shape')
+  }
+  return {
+    v: 1,
+    conversationId: record.conversationId,
+    nativeSessionId: record.nativeSessionId,
+    nextSeq: record.nextSeq,
+  }
+}
+
+/** Adapter-level failure with a stable machine-readable code. */
+export class ApiError extends Error {
+  readonly code: string
+  readonly details: Record<string, unknown>
+
+  constructor(code: string, message: string, details: Record<string, unknown> = {}) {
+    super(message)
+    this.name = 'ApiError'
+    this.code = code
+    this.details = details
+  }
+}
+
+function sha256(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex')
+}
+
+function parse<S extends z.ZodTypeAny>(schema: S, payload: unknown, endpoint: string): z.output<S> {
+  const result = schema.safeParse(payload)
+  if (!result.success) {
+    throw new ApiError('invalid_request', `invalid payload for ${endpoint}`, {
+      issues: result.error.issues,
+    })
+  }
+  return result.data
+}
+
+function requestKeyFor(
+  principal: Principal,
+  input: z.infer<typeof taskSubmitSchema>,
+): RequestKey {
+  const requestHash = sha256(
+    JSON.stringify({
+      agentDefId: input.agentDefId,
+      version: input.version,
+      deviceId: input.deviceId,
+      kind: input.kind ?? 'job',
+      prompt: input.prompt,
+      command: input.command ?? null,
+    }),
+  )
+  return requestKeySchema.parse({
+    key: input.draftId,
+    requestHash,
+    callerScope: `web_user:${principal.kind === 'web_user' ? principal.userId : 'web'}`,
+  })
+}
+
+function failureFrom(error: unknown): StarhiveApiFailure {
+  if (error instanceof ApiError) {
+    return { code: error.code, message: error.message, details: error.details }
+  }
+  if (typeof error === 'object' && error !== null) {
+    const record = error as Record<string, unknown>
+    if (typeof record.code === 'string' && record.code.length > 0) {
+      return {
+        code: record.code,
+        message: typeof record.message === 'string' ? record.message : record.code,
+        details:
+          typeof record.details === 'object' && record.details !== null
+            ? (record.details as Record<string, unknown>)
+            : {},
+      }
+    }
+  }
+  return {
+    code: 'internal',
+    message: error instanceof Error ? error.message : String(error),
+    details: {},
+  }
+}
+
+/**
+ * Build the endpoint dispatcher bound to the domain services and one principal.
+ * The returned function matches `ConnectionRpcHandler` so the plugin can hand
+ * it straight to `ctx.connection.rpc.handle`.
+ */
+export function createStarhiveApiHandler(
+  deps: StarhiveApiDeps,
+  options: StarhiveApiOptions,
+): StarhiveApiHandler {
+  const { principal } = options
+
+  const endpoints: Record<
+    string,
+    (payload: unknown, signal: AbortSignal) => unknown | Promise<unknown>
+  > = {
+    'devices/list': (payload) => {
+      parse(emptySchema, payload ?? {}, 'devices/list')
+      return deps.devices.list()
+    },
+
+    'agents/list': (payload) => {
+      const input = parse(agentsListSchema, payload ?? {}, 'agents/list')
+      return deps.agents.listDefinitions(
+        input.deviceId === undefined ? {} : { deviceId: input.deviceId },
+      )
+    },
+
+    'conversations/open': (payload) => {
+      const input = parse(conversationsOpenSchema, payload, 'conversations/open')
+      const definition = deps.agents.getDefinition(input.agentDefId)
+      if (definition === undefined) {
+        throw new ApiError('agent_not_found', 'AgentDefinition does not exist', {
+          agentDefId: input.agentDefId,
+        })
+      }
+      if (definition.deviceId !== input.deviceId) {
+        throw new ApiError('device_mismatch', 'AgentDefinition is not bound to this device', {
+          agentDefId: input.agentDefId,
+          expectedDeviceId: definition.deviceId,
+        })
+      }
+      return deps.agents.openConversation({
+        agentDefId: input.agentDefId,
+        deviceId: input.deviceId,
+        topicKey: input.topicKey,
+        ...(input.title === undefined ? {} : { title: input.title }),
+        origin: 'direct',
+      })
+    },
+
+    'conversations/list': (payload) => {
+      const input = parse(conversationsListSchema, payload ?? {}, 'conversations/list')
+      return deps.agents.listConversations({
+        ...(input.agentDefId === undefined ? {} : { agentDefId: input.agentDefId }),
+        ...(input.deviceId === undefined ? {} : { deviceId: input.deviceId }),
+        ...(input.activeOnly === undefined ? {} : { activeOnly: input.activeOnly }),
+      })
+    },
+
+    'conversations/get': (payload) => {
+      const input = parse(conversationsGetSchema, payload, 'conversations/get')
+      return deps.agents.getConversation(input.conversationId) ?? null
+    },
+
+    'tasks/submit': (payload) => {
+      const input = parse(taskSubmitSchema, payload, 'tasks/submit')
+      const definition = deps.agents.getDefinition(input.agentDefId, input.version)
+      if (definition === undefined) {
+        throw new ApiError('agent_not_found', 'AgentDefinition version does not exist', {
+          agentDefId: input.agentDefId,
+          version: input.version,
+        })
+      }
+      if (definition.deviceId !== input.deviceId) {
+        throw new ApiError('device_mismatch', 'AgentDefinition is not bound to this device', {
+          agentDefId: input.agentDefId,
+          expectedDeviceId: definition.deviceId,
+        })
+      }
+      return deps.tasks.submit({
+        entry: 'direct',
+        principal,
+        kind: input.kind ?? 'job',
+        runtime: definition.runtime,
+        dispatchTarget: {
+          agentDefId: input.agentDefId,
+          version: input.version,
+          deviceId: input.deviceId,
+        },
+        prompt: input.prompt,
+        ...(input.command === undefined ? {} : { command: input.command }),
+        requestKey: requestKeyFor(principal, input),
+      })
+    },
+
+    'tasks/get': (payload) => {
+      const input = parse(taskGetSchema, payload, 'tasks/get')
+      return deps.tasks.get(input.taskId) ?? null
+    },
+
+    'tasks/list': (payload) => {
+      const input = parse(taskListSchema, payload ?? {}, 'tasks/list')
+      const filter: TaskListFilter = {
+        ...(input.status === undefined ? {} : { status: input.status }),
+        ...(input.kind === undefined ? {} : { kind: input.kind }),
+        ...(input.runtime === undefined ? {} : { runtime: input.runtime }),
+        ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
+        ...(input.stalled === undefined ? {} : { stalled: input.stalled }),
+        ...(input.cancelRequested === undefined ? {} : { cancelRequested: input.cancelRequested }),
+        ...(input.deviceId === undefined ? {} : { deviceId: input.deviceId }),
+        ...(input.limit === undefined ? {} : { limit: input.limit }),
+      }
+      return deps.tasks.list(filter)
+    },
+
+    'tasks/cancel': (payload) => {
+      const input = parse(taskCancelSchema, payload, 'tasks/cancel')
+      return deps.tasks.requestCancel(
+        input.taskId,
+        principal,
+        ...(input.reason === undefined ? [] : [input.reason]),
+      )
+    },
+
+    'tasks/resolve': (payload) => {
+      const input = parse(taskResolveSchema, payload, 'tasks/resolve')
+      return deps.tasks.resolve(input.taskId, input.to, input.by, input.rationale, principal)
+    },
+
+    'todo/list': (payload) => {
+      parse(todoListSchema, payload ?? {}, 'todo/list')
+      return deps.todo.list()
+    },
+
+    'todo/propose': (payload) => {
+      const input = parse(todoProposeSchema, payload, 'todo/propose')
+      return deps.todo.propose({
+        subject: input.subject,
+        title: input.title,
+        body: input.body,
+        dedupKey: input.dedupKey,
+        ...(input.proposedAt === undefined ? {} : { proposedAt: input.proposedAt }),
+      })
+    },
+
+    'transcript/read': async (payload, signal) => {
+      const input = parse(transcriptReadSchema, payload, 'transcript/read')
+      const conversation = deps.agents.getConversation(input.conversationId)
+      if (conversation === undefined) {
+        throw new ApiError('not_found', 'conversation does not exist', {
+          conversationId: input.conversationId,
+        })
+      }
+      const activeIndex = conversation.activeSessionIndex
+      const ref = activeIndex === undefined ? undefined : conversation.sessionRefs[activeIndex]
+      if (ref === undefined) {
+        throw new ApiError('no_active_session', 'conversation has no active native session', {
+          conversationId: input.conversationId,
+        })
+      }
+
+      let fromSeq = 0
+      if (input.cursor !== undefined) {
+        const cursor = decodeCursor(input.cursor)
+        if (
+          cursor.conversationId !== input.conversationId ||
+          cursor.nativeSessionId !== ref.nativeSessionId
+        ) {
+          throw new ApiError('invalid_cursor', 'cursor belongs to another session')
+        }
+        fromSeq = cursor.nextSeq
+      }
+
+      const page = await deps.dshkit.readTranscript({
+        sessionId: ref.nativeSessionId,
+        fromSeq,
+        ...(input.limit === undefined ? {} : { limit: input.limit }),
+        signal,
+      })
+      const nextCursor = page.hasMore
+        ? encodeCursor({
+            v: 1,
+            conversationId: input.conversationId,
+            nativeSessionId: ref.nativeSessionId,
+            nextSeq: page.nextSeq,
+          })
+        : undefined
+      return {
+        sessionId: page.sessionId,
+        fromSeq: page.fromSeq,
+        nextSeq: page.nextSeq,
+        hasMore: page.hasMore,
+        events: page.events.map((event) => ({
+          streamId: `session:${ref.nativeSessionId}`,
+          epoch: activeIndex ?? 0,
+          seq: event.seq,
+          type: event.type,
+          occurredAt: new Date(event.time).toISOString(),
+          data: event.data,
+        })),
+        ...(nextCursor === undefined ? {} : { nextCursor }),
+      }
+    },
+  }
+
+  return async (endpoint, payload, signal) => {
+    const handler = endpoints[endpoint]
+    if (handler === undefined) {
+      return {
+        ok: false,
+        error: {
+          code: 'unknown_endpoint',
+          message: `unknown starhive endpoint: ${endpoint}`,
+          details: { endpoint },
+        },
+      }
+    }
+    try {
+      return { ok: true, value: await handler(payload, signal) }
+    } catch (error) {
+      return { ok: false, error: failureFrom(error) }
+    }
+  }
+}

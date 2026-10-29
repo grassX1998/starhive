@@ -5,6 +5,7 @@
   "dependencies": {
     "@deepseek-ai/dsh": "0.2.2-alpha.2",
     "@starhive/contracts": "link:../../packages/contracts",
+    "@starhive/control": "link:../../packages/control",
     "@starhive/web": "link:../../packages/web"
   },
   "dsh": {

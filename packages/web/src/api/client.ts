@@ -1,0 +1,134 @@
+/**
+ * Client-side wrapper over the control `starhive` RPC endpoint.
+ *
+ * The transport is DSH's public Connection RPC caller
+ * (`ctx.connection.rpc.call(channel, endpoint, payload)`); the Host owns the
+ * exact `/api/starhive` Fetch route (see `packages/web/README.md`). This module
+ * owns no transport details beyond unwrapping `{ ok, value | error }`.
+ *
+ * Pull + manual refresh is the M1 projection strategy; WS push projection is
+ * M2 (see `packages/web/README.md`).
+ */
+import type { ConnectionRpc } from '../client-context'
+import type {
+  AgentDefinitionView,
+  ConversationView,
+  DeviceView,
+  SubmitTaskInput,
+  TaskView,
+  TodoProposalView,
+  TranscriptPageView,
+} from './types'
+
+/** Connection channel and endpoint owned by `@starhive/control/api`. */
+export const STARHIVE_API_CHANNEL = '/api'
+export const STARHIVE_API_ENDPOINT = 'starhive'
+
+/** Stable client error carrying the server's machine-readable code. */
+export class StarhiveApiError extends Error {
+  readonly code: string
+  readonly details: Record<string, unknown>
+
+  constructor(code: string, message: string, details: Record<string, unknown> = {}) {
+    super(message)
+    this.name = 'StarhiveApiError'
+    this.code = code
+    this.details = details
+  }
+}
+
+export interface CancelResultView {
+  readonly accepted: boolean
+  readonly cancelRequested: boolean
+  readonly status: TaskView['task']['status']
+}
+
+export interface OpenConversationResultView {
+  readonly conversation: ConversationView
+  readonly created: boolean
+}
+
+export interface ProposeTodoResultView {
+  readonly todo: TodoProposalView
+  readonly created: boolean
+}
+
+export interface TaskListFilterView {
+  readonly status?: TaskView['task']['status']
+  readonly kind?: TaskView['task']['kind']
+  readonly delivery?: TaskView['task']['delivery']
+  readonly stalled?: boolean
+  readonly cancelRequested?: boolean
+  readonly deviceId?: string
+  readonly limit?: number
+}
+
+/** Typed command surface used by the M1 views. */
+export interface StarhiveApi {
+  devicesList(): Promise<readonly DeviceView[]>
+  agentsList(filter?: { deviceId?: string }): Promise<readonly AgentDefinitionView[]>
+  conversationsOpen(input: {
+    agentDefId: string
+    deviceId: string
+    topicKey: string
+    title?: string
+  }): Promise<OpenConversationResultView>
+  conversationsList(filter?: {
+    agentDefId?: string
+    deviceId?: string
+    activeOnly?: boolean
+  }): Promise<readonly ConversationView[]>
+  conversationsGet(conversationId: string): Promise<ConversationView | null>
+  tasksSubmit(input: SubmitTaskInput): Promise<{ created: boolean; task: TaskView }>
+  tasksGet(taskId: string): Promise<TaskView | null>
+  tasksList(filter?: TaskListFilterView): Promise<readonly TaskView[]>
+  tasksCancel(taskId: string, reason?: string): Promise<CancelResultView>
+  tasksResolve(input: {
+    taskId: string
+    to: 'succeeded' | 'failed' | 'cancelled'
+    by: 'human' | 'verification'
+    rationale: string
+  }): Promise<TaskView>
+  todoList(): Promise<readonly TodoProposalView[]>
+  todoPropose(input: {
+    subject: string
+    title: string
+    body: string
+    dedupKey: string
+  }): Promise<ProposeTodoResultView>
+  transcriptRead(input: {
+    conversationId: string
+    cursor?: string
+    limit?: number
+  }): Promise<TranscriptPageView>
+}
+
+function unwrap<T>(result: Awaited<ReturnType<ConnectionRpc['call']>>): T {
+  if (result.ok) return result.value as T
+  throw new StarhiveApiError(result.error.code, result.error.message, result.error.details)
+}
+
+/** Bind the typed surface to one Connection RPC caller. */
+export function createStarhiveApi(rpc: ConnectionRpc): StarhiveApi {
+  const call = async <T>(endpoint: string, payload: unknown = {}): Promise<T> =>
+    unwrap<T>(
+      await rpc.call(STARHIVE_API_CHANNEL, STARHIVE_API_ENDPOINT, { endpoint, payload }),
+    )
+
+  return {
+    devicesList: () => call('devices/list'),
+    agentsList: (filter = {}) => call('agents/list', filter),
+    conversationsOpen: (input) => call('conversations/open', input),
+    conversationsList: (filter = {}) => call('conversations/list', filter),
+    conversationsGet: (conversationId) => call('conversations/get', { conversationId }),
+    tasksSubmit: (input) => call('tasks/submit', input),
+    tasksGet: (taskId) => call('tasks/get', { taskId }),
+    tasksList: (filter = {}) => call('tasks/list', filter),
+    tasksCancel: (taskId, reason) =>
+      call('tasks/cancel', reason === undefined ? { taskId } : { taskId, reason }),
+    tasksResolve: (input) => call('tasks/resolve', input),
+    todoList: () => call('todo/list'),
+    todoPropose: (input) => call('todo/propose', input),
+    transcriptRead: (input) => call('transcript/read', input),
+  }
+}

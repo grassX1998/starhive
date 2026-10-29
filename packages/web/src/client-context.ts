@@ -53,7 +53,67 @@ export interface LayoutService {
 /** Props the renderer hands to slot occupants. */
 export interface SlotComponentProps {
   renderSlot(name: string, props?: Record<string, unknown>): ReactNode
+  /**
+   * Render a registered factory slot (e.g. the stock `conversation.content`).
+   * The optional `slots` map supplies the factory's local components.
+   */
+  renderFactorySlot(
+    name: string,
+    props: Record<string, unknown>,
+    options?: {
+      slots?: Record<string, ComponentType<any>>
+      fallback?: ReactNode
+    },
+  ): ReactNode
 }
+
+/** One logical RPC result from the Connection client. */
+export type ConnectionRpcResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | {
+      readonly ok: false
+      readonly error: {
+        readonly code: string
+        readonly message: string
+        readonly details: Record<string, unknown>
+      }
+    }
+
+/** Generic authenticated RPC channel caller (`ctx.connection.rpc`, DSH 6.4.4). */
+export interface ConnectionRpc {
+  call(
+    channel: string,
+    endpoint: string,
+    payload: unknown,
+    signal?: AbortSignal,
+  ): Promise<ConnectionRpcResult<unknown>>
+}
+
+/** The slice of `ctx.connection` this bundle uses. */
+export interface ConnectionService {
+  readonly rpc: ConnectionRpc
+}
+
+/** One Session catalog snapshot (`ctx.sessions.list`). */
+export interface SessionListSnapshot {
+  readonly ids: readonly string[]
+  readonly phase: string
+}
+
+/** Reference retained for a Session; release only once. */
+export interface SessionReference {
+  release(): void
+}
+
+/** The slice of the stock `sessions` service this bundle uses. */
+export interface SessionsService {
+  readonly list: {
+    getSnapshot(): SessionListSnapshot
+    subscribe(listener: () => void): () => void
+  }
+  retain(target: string, options: { source: string; signal?: AbortSignal }): SessionReference
+}
+
 
 /** Subset of the Cordis client context these plugins rely on. */
 export interface ClientContext {

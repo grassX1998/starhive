@@ -14,7 +14,14 @@
  * mounts it as a child plugin, keeping the icon entry free of shell imports.
  */
 import * as icons from '@starhive/web-icons'
-import type { ClientContext, LayoutService, SlotComponentProps } from './client-context'
+import type {
+  ClientContext,
+  ConnectionService,
+  LayoutService,
+  SessionsService,
+  SlotComponentProps,
+} from './client-context'
+import { createStarhiveApi } from './api/client'
 import { LowerRegion, StarhivePanel, TopBar, UpperRegion } from './shell/AppShell'
 import { StarhiveErrorBoundary } from './shell/ErrorBoundary'
 import { createRouteStore, panelForRoute } from './shell/routes'
@@ -22,7 +29,7 @@ import { shellStyles } from './styles'
 
 export const name = 'starhive-web-shell'
 
-export const inject: string[] = ['slots', 'layout']
+export const inject: string[] = ['slots', 'layout', 'sessions', 'connection']
 
 export function apply(ctx: ClientContext): void {
   console.info('[starhive-web-shell] client apply() start')
@@ -31,6 +38,16 @@ export function apply(ctx: ClientContext): void {
   // then mounted as a child fiber so its own lifecycle/inject apply.
   ctx.plugin(icons)
   console.info('[starhive-web-shell] mounted child plugin starhive-web-icons')
+
+  const connection = ctx.get('connection') as ConnectionService | undefined
+  if (connection === undefined) {
+    throw new Error('starhive-web-shell requires the stock "connection" service')
+  }
+  const sessions = ctx.get('sessions') as SessionsService | undefined
+  if (sessions === undefined) {
+    throw new Error('starhive-web-shell requires the stock "sessions" service')
+  }
+  const api = createStarhiveApi(connection.rpc)
 
   // Styles live on document.head, independent of any injected region: the
   // topbar boundary may replace the topbar with an error card.
@@ -72,7 +89,14 @@ export function apply(ctx: ClientContext): void {
   const MainPanelSeat = (props: SlotComponentProps) => (
     <StarhivePanel {...props} routeStore={routeStore} />
   )
-  const UpperSeat = () => <UpperRegion routeStore={routeStore} />
+  const UpperSeat = (props: SlotComponentProps) => (
+    <UpperRegion
+      routeStore={routeStore}
+      api={api}
+      sessions={sessions}
+      renderFactorySlot={props.renderFactorySlot}
+    />
+  )
   const LowerSeat = () => <LowerRegion />
   const TopBarSeat = () => (
     <StarhiveErrorBoundary scope="顶栏"><TopBar routeStore={routeStore} /></StarhiveErrorBoundary>

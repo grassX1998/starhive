@@ -16,6 +16,7 @@ const entries = {
   agents: { path: '../lib/agents/index.js', name: 'starhive-agents' },
   todo: { path: '../lib/todo/index.js', name: 'starhive-todo' },
   mainagent: { path: '../lib/mainagent/index.js', name: 'starhive-mainagent' },
+  api: { path: '../lib/api/index.js', name: 'starhive-api' },
 }
 
 for (const [label, expected] of Object.entries(entries)) {

@@ -230,6 +230,9 @@ importers:
       ws:
         specifier: ^8.22.0
         version: 8.22.0
+      zod:
+        specifier: ^3.25.0
+        version: 3.25.76
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: 4.0.6-alpha.1

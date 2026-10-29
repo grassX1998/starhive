@@ -1,0 +1,279 @@
+{
+  "pass": true,
+  "url": "http://127.0.0.1:3108/?token=LRV-Lqpim_CW2s0UAHdlHcX_-TE6jNqY0KczE0P18_A",
+  "transport": "ws://127.0.0.1:8808/node",
+  "checks": [
+    {
+      "name": "shell ready on main conversation (#/)",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "main route hash is #/",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "conversation tab current on main route",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "stock main conversation visible on #/",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "starhive panel absent on #/",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "main mode selected on #/",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-conv-mode=\"sub\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "sub conversation route shows starhive conv view",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "sub mode selected on #/conv",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "conversation tab still current on #/conv",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "embedded stock conversation.content factory",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "starhive composer present",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "conv view states the two entries",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "seeded agent offered in selector",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-conv-mode=\"main\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "sub → main route switch restores stock conversation",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "click [data-starhive-conv-mode=\"sub\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "main → sub route switch restores starhive conv view",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "set [data-starhive-conv-input]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-action=\"send-prompt\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "composer submits through conversations/tasks",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "mock node received the session dispatch",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "click [data-starhive-tab=\"admin\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "admin view mounted",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "self device listed and online",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "seeded agent listed",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "set [data-starhive-command]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "set [data-starhive-command-args]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-action=\"run-command\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "command task accepted",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "command task reached succeeded/acked/finished",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "set [data-starhive-command-args]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-action=\"run-command\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "uncertain task visible",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "manual resolution button clickable",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "uncertain task resolved to succeeded",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "todo propose through the RPC bridge",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "click [data-starhive-action=\"refresh\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "todo proposal rendered",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "console errors zero",
+      "ok": true,
+      "value": []
+    }
+  ],
+  "failed": [],
+  "mockNode": {
+    "dispatches": [
+      {
+        "taskId": "tsk_3f3d3fbd45714a82a9a7fcca84044074",
+        "attemptId": "att_d1713d8fcaf64fc2969d4dbc0c342cbe",
+        "kind": "job",
+        "runtime": "dsh",
+        "input": {
+          "mode": "session",
+          "prompt": "m1 conversation turn"
+        },
+        "prompt": "m1 conversation turn",
+        "receivedAt": "2026-10-29T14:38:46.611Z"
+      },
+      {
+        "taskId": "tsk_23441b9f50864371920b252bbdbf693c",
+        "attemptId": "att_2ab69972ec754e7d8d67cbcfa17845ba",
+        "kind": "job",
+        "runtime": "dsh",
+        "input": {
+          "mode": "command",
+          "command": "echo",
+          "args": [
+            "hello-m1"
+          ]
+        },
+        "prompt": "command: echo hello-m1",
+        "receivedAt": "2026-10-29T14:38:46.924Z"
+      },
+      {
+        "taskId": "tsk_be7764c810c44842a14b0ab0274e7488",
+        "attemptId": "att_d882087bf7eb45aeb4a72320e95e8346",
+        "kind": "job",
+        "runtime": "dsh",
+        "input": {
+          "mode": "command",
+          "command": "echo",
+          "args": [
+            "uncertain"
+          ]
+        },
+        "prompt": "command: echo uncertain",
+        "receivedAt": "2026-10-29T14:38:51.856Z"
+      }
+    ],
+    "acks": 7,
+    "receipts": [
+      {
+        "taskId": "tsk_3f3d3fbd45714a82a9a7fcca84044074",
+        "evidence": "result"
+      },
+      {
+        "taskId": "tsk_23441b9f50864371920b252bbdbf693c",
+        "evidence": "result"
+      },
+      {
+        "taskId": "tsk_be7764c810c44842a14b0ab0274e7488",
+        "evidence": "uncertainty"
+      }
+    ],
+    "errors": [],
+    "registeredAt": "2026-10-29T14:38:44.849Z"
+  },
+  "consoleErrors": [],
+  "starhiveConsole": [
+    "[starhive-web-shell] client apply() start",
+    "[starhive-web-shell] mounted child plugin starhive-web-icons",
+    "[starhive-web-shell] registered keyed main=starhive",
+    "[starhive-web-shell] registered shell.overlay topbar",
+    "[starhive-web-icons] client apply() active"
+  ]
+}

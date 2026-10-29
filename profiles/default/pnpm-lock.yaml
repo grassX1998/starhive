@@ -14,6 +14,9 @@ importers:
       '@starhive/contracts':
         specifier: link:../../packages/contracts
         version: link:../../packages/contracts
+      '@starhive/control':
+        specifier: link:../../packages/control
+        version: link:../../packages/control
       '@starhive/web':
         specifier: link:../../packages/web
         version: link:../../packages/web

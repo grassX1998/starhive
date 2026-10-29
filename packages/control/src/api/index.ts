@@ -1,0 +1,221 @@
+/**
+ * `starhive-api` — control's thin web-facing RPC bridge (M1).
+ *
+ * It registers one authenticated Connection Fetch route (`/api/starhive`)
+ * whose endpoints validate contracts input and forward to the domain services.
+ * It owns no state and no business rules; removing the plugin removes the whole
+ * web command surface (docs/21 §1.3).
+ *
+ * Transport shape (source evidence in `packages/web/README.md`):
+ *   - the browser calls `ctx.connection.rpc.call('/api', 'starhive', payload)`,
+ *     which POSTs `{type:'client-request', rpcId, method:'starhive', payload}`
+ *     to `/api/starhive`;
+ *   - this plugin owns that exact path through Connection's public
+ *     `HostConnectionFetch.register` (`dsh-client-connection/lib/types/rpc.d.ts`),
+ *     the same registry Connection composes under `/api`. Exact Fetch routes
+ *     admit only the owner Peer, which is the M1 browser principal.
+ *
+ * Why not `ctx.connection.rpc.handle(channel, handler)`? In DSH 6.4.4 that
+ * registry resolves `webServer` through the **providing service's** fiber
+ * (`ctx[symbols.shadow]` anchor), so an external plugin cannot register a
+ * channel even when it injects `webServer` itself. The exact Fetch route is the
+ * supported sibling mechanism and needs no `webServer` access.
+ *
+ * Principal note (M1): browser Peers carry `{ kind: 'owner' }` and no per-user
+ * token (`dsh-client-connection/lib/types/client/index.d.ts`,
+ * `dsh-typert-protocol/lib/types/types.d.ts:363-391`). The bridge therefore
+ * resolves one configured web user at apply time: with `webUserToken` it calls
+ * `policy.authenticate('web_user', { token })`; otherwise it uses the
+ * configured `webUserId` directly. Multi-user credentials are out of M1 scope.
+ *
+ * @module @starhive/control/api
+ */
+import { z } from 'zod'
+import type { Context } from '@deepseek-ai/cordis'
+import Schema from '@deepseek-ai/schemastery'
+import type { Principal } from '@starhive/contracts'
+import type { AgentsService } from '../agents/index.js'
+import type { DshKitService } from '../core/dshkit/index.js'
+import type { PolicyService } from '../core/policy/index.js'
+import type { DeviceService } from '../devices/index.js'
+import type { TaskService } from '../tasks/index.js'
+import type { TodoService } from '../todo/index.js'
+import {
+  createStarhiveApiHandler,
+  type StarhiveApiHandler,
+  type StarhiveApiResult,
+} from './handlers.js'
+
+/** Cordis plugin name used by loader diagnostics and profile rows. */
+export const name = 'starhive-api'
+
+/** The bridge activates only where the Connection host half is mounted. */
+export const inject = [
+  'connection',
+  'starhive.policy',
+  'starhive.dshkit',
+  'starhive.devices',
+  'starhive.tasks',
+  'starhive.agents',
+  'starhive.todo',
+]
+
+/** Exact Fetch route owned by this plugin below Connection's `/api` mount. */
+export const STARHIVE_API_PATH = '/api/starhive'
+
+/** Client envelope channel/endpoint (mirrors `src/api/client.ts`). */
+export const STARHIVE_API_CHANNEL = '/api'
+export const STARHIVE_API_ENDPOINT = 'starhive'
+
+/** Plugin config: the M1 single web-user principal. */
+export interface Config {
+  /** Principal userId used when no token is configured. */
+  webUserId?: string
+  /** Optional policy static token; when present it is authenticated at apply. */
+  webUserToken?: string
+}
+
+/** Schemastery validator for {@link Config}. */
+export const Config: Schema<Config> = Schema.object({
+  webUserId: Schema.string().default('web').description('M1 single web user id'),
+  webUserToken: Schema.string()
+    .required(false)
+    .description('policy static token; authenticates webUserId at apply time'),
+})
+
+/** Structural slice of the Host Connection service this plugin uses. */
+interface ConnectionHostLike {
+  readonly fetch: {
+    register(route: {
+      readonly path: string
+      readonly methods: readonly ('GET' | 'HEAD' | 'POST')[]
+      readonly requestBody: 'buffered' | 'streaming'
+      readonly fetch: (request: Request) => Promise<Response>
+    }): () => Promise<void>
+  }
+}
+
+/** The Connection client-request envelope this route consumes. */
+const clientRequestEnvelopeSchema = z.object({
+  type: z.literal('client-request'),
+  rpcId: z.string(),
+  method: z.string(),
+  payload: z.unknown(),
+})
+
+/** Inner payload selected by the web wrapper. */
+const apiCallSchema = z
+  .object({
+    endpoint: z.string().min(1),
+    payload: z.unknown().optional(),
+  })
+  .strict()
+
+function get<T>(ctx: Context, serviceName: string): T {
+  const service = ctx.get(serviceName) as T | undefined
+  if (service === undefined) {
+    throw new Error(`starhive-api requires the "${serviceName}" service`)
+  }
+  return service
+}
+
+/** Resolve the single M1 web principal (token path records a policy audit). */
+function resolvePrincipal(policy: PolicyService, config: Config): Principal {
+  const userId = config.webUserId ?? 'web'
+  if (config.webUserToken !== undefined) {
+    return policy.authenticate('web_user', { token: config.webUserToken })
+  }
+  return { kind: 'web_user', userId }
+}
+
+function serverResponse(rpcId: string, result: StarhiveApiResult): Response {
+  return Response.json({ type: 'server-response', rpcId, result })
+}
+
+/** Build the Fetch handler for one already-fixed dispatcher. */
+function createRouteFetch(handler: StarhiveApiHandler): (request: Request) => Promise<Response> {
+  return async (request) => {
+    let raw: unknown
+    try {
+      raw = await request.json()
+    } catch {
+      return Response.json(
+        { type: 'server-response', rpcId: '', result: { ok: false, error: { code: 'invalid_request', message: 'body is not JSON', details: {} } } },
+        { status: 400 },
+      )
+    }
+    const envelope = clientRequestEnvelopeSchema.safeParse(raw)
+    if (!envelope.success || envelope.data.method !== STARHIVE_API_ENDPOINT) {
+      return Response.json(
+        { type: 'server-response', rpcId: '', result: { ok: false, error: { code: 'invalid_request', message: 'invalid client-request envelope', details: {} } } },
+        { status: 400 },
+      )
+    }
+    const call = apiCallSchema.safeParse(envelope.data.payload)
+    if (!call.success) {
+      return serverResponse(envelope.data.rpcId, {
+        ok: false,
+        error: {
+          code: 'invalid_request',
+          message: 'invalid starhive call payload',
+          details: { issues: call.error.issues },
+        },
+      })
+    }
+    const result = await handler(
+      call.data.endpoint,
+      call.data.payload ?? {},
+      request.signal,
+      undefined,
+    )
+    return serverResponse(envelope.data.rpcId, result)
+  }
+}
+
+/**
+ * Plugin entry: resolve the principal once, then own the exact Fetch route.
+ * The registration is owned by this fiber and disappears on unload.
+ */
+export function apply(ctx: Context, config: Config): void {
+  const portal = get<ConnectionHostLike>(ctx, 'connection')
+  const policy = get<PolicyService>(ctx, 'starhive.policy')
+  const dshkit = get<DshKitService>(ctx, 'starhive.dshkit')
+  const devices = get<DeviceService>(ctx, 'starhive.devices')
+  const tasks = get<TaskService>(ctx, 'starhive.tasks')
+  const agents = get<AgentsService>(ctx, 'starhive.agents')
+  const todo = get<TodoService>(ctx, 'starhive.todo')
+
+  const principal = resolvePrincipal(policy, config)
+  const handler = createStarhiveApiHandler(
+    { devices, agents, tasks, todo, dshkit },
+    { principal },
+  )
+
+  const disposeRoute = portal.fetch.register({
+    path: STARHIVE_API_PATH,
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: createRouteFetch(handler),
+  })
+  // Registration is owned by the Connection service's fiber; also remove it
+  // when this bridge unloads so the command surface dies with the plugin.
+  ctx.effect(() => () => void disposeRoute(), 'starhive-api: /api/starhive route')
+
+  const line = `[starhive-api] registered ${STARHIVE_API_PATH} for ${String(principal.kind)}`
+  ctx.logger.info(line)
+  // Cordis' default logger exporter only buffers; mirror to stdout for boot
+  // evidence, like the contracts seat.
+  console.log(line)
+}
+
+/** Object-plugin form for `ctx.plugin()` / tests. */
+export const plugin = { name, inject, Config, apply }
+
+export { createStarhiveApiHandler } from './handlers.js'
+export type {
+  StarhiveApiDeps,
+  StarhiveApiFailure,
+  StarhiveApiHandler,
+  StarhiveApiOptions,
+  StarhiveApiResult,
+} from './handlers.js'
