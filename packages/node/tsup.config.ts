@@ -17,11 +17,11 @@ export default defineConfig([
     // tsup/esbuild strips the `node:` scheme by default; `node:sqlite` would
     // become the unresolvable bare specifier `sqlite` in the built artifact.
     removeNodeProtocol: false,
-    external: ['@deepseek-ai/cordis', '@starhive/contracts', 'ws'],
-    // `ws` (and other CJS deps) must stay external under ESM; if a future
-    // dependency is bundled and uses dynamic require, this banner supplies one.
+    external: ['@deepseek-ai/cordis', '@starhive/contracts'],
+    // `ws` is CommonJS and is bundled (devDependency); esbuild's ESM output
+    // needs a real `require` for its dynamic builtin calls.
     banner: {
-      js: "const require = (await import('node:module')).createRequire(import.meta.url);",
+      js: "import { createRequire as __starhiveCreateRequire } from 'node:module'; const require = __starhiveCreateRequire(import.meta.url);",
     },
   },
 ])
