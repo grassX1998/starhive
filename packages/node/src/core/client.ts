@@ -30,6 +30,7 @@ import {
 } from './config.js'
 import { NodeCoreError } from './errors.js'
 import {
+  isTransportControlFrame,
   serializeEnvelope,
   type EnvelopeDraft,
   type NodeRejection,
@@ -374,6 +375,11 @@ export class NodeCore {
       raw = undefined
     }
 
+    if (isTransportControlFrame(raw)) {
+      this.handleControlFrame(raw)
+      return
+    }
+
     const result = parseEnvelope(raw)
     if (!result.ok) {
       this.reject(result, extractMessageId(raw))
@@ -393,6 +399,26 @@ export class NodeCore {
     }
 
     this.dispatch(envelope)
+  }
+
+  /**
+   * Control→node frames acknowledge or reject node-originated envelopes
+   * (register/heartbeat, later business sends). M0 observes them only — send()
+   * does not await control acks, so there is nothing to resolve. They must not
+   * fall through to parseEnvelope: an ack frame is not an envelope, and
+   * treating it as one produced spurious transport.reject noise on the wire.
+   */
+  private handleControlFrame(frame: TransportControlFrame): void {
+    if (frame.kind === 'transport.ack') {
+      this.logger.info('[starhive-node-core] control ack observed', {
+        messageId: frame.messageId,
+      })
+      return
+    }
+    this.logger.warn('[starhive-node-core] control rejected node envelope', {
+      messageId: frame.messageId,
+      error: JSON.stringify(frame.error),
+    })
   }
 
   private dispatch(envelope: Envelope): void {

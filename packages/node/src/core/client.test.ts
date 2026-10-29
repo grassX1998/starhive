@@ -183,6 +183,42 @@ describe('node-core protocol contract', () => {
     expect(core.store.hasInbox(valid.messageId)).toBe(true)
   })
 
+  it('treats inbound control frames as observations, not invalid envelopes', async () => {
+    const core = await startCore()
+    const register = await server.waitForFrame(
+      (entry) => entry.frame.type === 'device.register',
+    )
+
+    // control acknowledging node's register — previously misread as a bad
+    // envelope and answered with a spurious transport.reject
+    server.send({
+      kind: 'transport.ack',
+      messageId: String(register.frame.messageId),
+      at: new Date().toISOString(),
+      duplicate: false,
+    })
+    server.send({
+      kind: 'transport.reject',
+      at: new Date().toISOString(),
+      messageId: newMessageId(),
+      error: { ok: false, code: 'invalid_payload' },
+    })
+
+    await sleep(100)
+    const rejects = server.frames.filter(
+      (entry) => entry.frame.kind === 'transport.reject',
+    )
+    expect(rejects).toHaveLength(0)
+    expect(core.state).toBe('open')
+
+    // normal traffic still flows after both control frames
+    core.on('task.dispatch', () => {})
+    const envelope = makeDispatchEnvelope()
+    server.send(wire(envelope))
+    await server.waitForFrame(ackFor(envelope.messageId))
+    expect(core.store.hasInbox(envelope.messageId)).toBe(true)
+  })
+
   it('rejects a valid envelope with no registered handler but stays connected', async () => {
     const core = await startCore()
 
