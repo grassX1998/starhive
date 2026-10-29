@@ -82,6 +82,62 @@ const server = http.createServer(async (req, res) => {
     return
   }
 
+  // RV-4/M1: successful streaming requests need Anthropic SSE frames; the
+  // pi-ai Anthropic adapter rejects a plain JSON body when stream=true.
+  if (body.stream === true) {
+    res.writeHead(200, {
+      'content-type': 'text/event-stream',
+      'cache-control': 'no-cache',
+      connection: 'keep-alive',
+    })
+    const frames = [
+      [
+        'message_start',
+        {
+          type: 'message_start',
+          message: {
+            id: 'msg_mock_ok',
+            type: 'message',
+            role: 'assistant',
+            model,
+            content: [],
+            stop_reason: null,
+            stop_sequence: null,
+            usage: { input_tokens: 1, output_tokens: 0 },
+          },
+        },
+      ],
+      [
+        'content_block_start',
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      ],
+      [
+        'content_block_delta',
+        {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'text_delta', text: 'mock ok' },
+        },
+      ],
+      ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+      [
+        'message_delta',
+        {
+          type: 'message_delta',
+          delta: { stop_reason: 'end_turn', stop_sequence: null },
+          usage: { output_tokens: 1 },
+        },
+      ],
+      ['message_stop', { type: 'message_stop' }],
+    ]
+    for (const [event, data] of frames) {
+      if (res.destroyed || res.writableEnded) return
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+    }
+    res.end()
+    return
+  }
+
   res.writeHead(200, { 'content-type': 'application/json' })
   res.end(
     JSON.stringify({

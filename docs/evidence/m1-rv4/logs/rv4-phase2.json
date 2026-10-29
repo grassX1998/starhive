@@ -1,0 +1,234 @@
+{
+  "pass": true,
+  "checks": [
+    {
+      "id": "rv4.plugin.loaded",
+      "pass": true,
+      "detail": "starhive.dshkit loaded"
+    },
+    {
+      "id": "rv4.resume",
+      "pass": true,
+      "detail": "resumed native sessionId=rv4-mvtkruzw-6q4drt"
+    },
+    {
+      "id": "R4-4.single-writer",
+      "pass": true,
+      "detail": "second open(write) refused=true name=SessionAlreadyOwnedError message=\"session \\\"rv4-mvtkruzw-6q4drt\\\" is already owned by an active write handle\""
+    },
+    {
+      "id": "R4-1.resume.prefix-preserved",
+      "pass": true,
+      "detail": "before=18 after=19 prefixHashEqual=true appended=[\"session/end-seed\"] contiguous=true"
+    },
+    {
+      "id": "R4-2.boundary.read",
+      "pass": true,
+      "detail": "fromSeq=19 returned=0 nextSeq=19"
+    },
+    {
+      "id": "R4-2.catchup.increments-only",
+      "pass": true,
+      "detail": "cursor=18 secondTurn=2/completed newEvents=10 firstSeq=19 toSeq=29"
+    },
+    {
+      "id": "R4-2.transcript.contiguous",
+      "pass": true,
+      "detail": "total=29 contiguous=true"
+    },
+    {
+      "id": "R4-3.archive.cold-read-prefix",
+      "pass": true,
+      "detail": "archivedEventSeq=28 events=29 prefixHash=04ffde3ae5cdd3f4… visible=true hashMatch=true readPath=sessionPersistence.open(read).read"
+    },
+    {
+      "id": "R4-3.archive.file-untouched",
+      "pass": true,
+      "detail": "path=/home/grasszhang/workspace/projects/starhive/docs/evidence/m1-rv4/runtime/dsh-home/sessions/--home-grasszhang-workspace-projects-starhive--/rv4-mvtkruzw-6q4drt/session.v4.jsonl.zstd size=6044->6044 sha=5f7aa86a4ab4e4bd… unchanged=true"
+    },
+    {
+      "id": "R4-3.archive.visible-id",
+      "pass": true,
+      "detail": "archivedSessionIds contains id=true alreadyBefore=false stopActivity=false"
+    },
+    {
+      "id": "R4-5.has-events-after-watermark",
+      "pass": true,
+      "detail": "hasEventsAfter(28)=false (archived prefix is the whole log)"
+    },
+    {
+      "id": "R4-cancel.aborted-observation",
+      "pass": true,
+      "detail": "observed=aborted reason=aborted promptEnd=aborted turn=1 elapsed=1007ms (<30000)"
+    }
+  ],
+  "sessionId": "rv4-mvtkruzw-6q4drt",
+  "resumedAt": "2026-10-29T13:24:37.408Z",
+  "beforeRestart": {
+    "eventCount": 18,
+    "lastEventSeq": 17,
+    "eventHash": "29aa2cbd4058faa8fc376a7fd2129e5bc6947354ae8615efab6169f62ed08103"
+  },
+  "afterRestart": {
+    "eventCount": 19,
+    "lastEventSeq": 18,
+    "eventHash": "c354645aa2065e38e81f574542aa71d11a86e924a4b86b41ba753809f945dcf7",
+    "prefixEventCount": 18,
+    "prefixHash": "29aa2cbd4058faa8fc376a7fd2129e5bc6947354ae8615efab6169f62ed08103",
+    "appendedEvents": [
+      "session/end-seed"
+    ]
+  },
+  "writeLeaseRefusal": {
+    "refused": true,
+    "name": "SessionAlreadyOwnedError",
+    "message": "session \"rv4-mvtkruzw-6q4drt\" is already owned by an active write handle"
+  },
+  "catchUp": {
+    "cursor": 18,
+    "returned": 10,
+    "pages": 1,
+    "firstSeq": 19,
+    "lastSeq": 28,
+    "secondTurn": {
+      "turn": 2,
+      "end": "completed"
+    }
+  },
+  "archive": {
+    "sessionId": "rv4-mvtkruzw-6q4drt",
+    "archivedAt": "2026-10-29T13:24:36.393Z",
+    "archivedEventSeq": 28,
+    "eventCount": 29,
+    "prefixHash": "04ffde3ae5cdd3f4c48573de8298629acc2540026c0e15c086a7fa46d6c6a31b",
+    "alreadyArchived": false,
+    "readAfterArchive": {
+      "readPath": "sessionPersistence.open(read).read",
+      "visible": true,
+      "eventCount": 29,
+      "lastEventSeq": 28,
+      "prefixHashMatches": true
+    },
+    "file": {
+      "path": "/home/grasszhang/workspace/projects/starhive/docs/evidence/m1-rv4/runtime/dsh-home/sessions/--home-grasszhang-workspace-projects-starhive--/rv4-mvtkruzw-6q4drt/session.v4.jsonl.zstd",
+      "before": {
+        "path": "/home/grasszhang/workspace/projects/starhive/docs/evidence/m1-rv4/runtime/dsh-home/sessions/--home-grasszhang-workspace-projects-starhive--/rv4-mvtkruzw-6q4drt/session.v4.jsonl.zstd",
+        "sizeBytes": 6044,
+        "mtimeMs": 1793280276375.8647,
+        "sha256": "5f7aa86a4ab4e4bdba85d46cc1bc6f59b5b6cbf005efb5ec8865941e0a1ff5c0"
+      },
+      "after": {
+        "path": "/home/grasszhang/workspace/projects/starhive/docs/evidence/m1-rv4/runtime/dsh-home/sessions/--home-grasszhang-workspace-projects-starhive--/rv4-mvtkruzw-6q4drt/session.v4.jsonl.zstd",
+        "sizeBytes": 6044,
+        "mtimeMs": 1793280276375.8647,
+        "sha256": "5f7aa86a4ab4e4bdba85d46cc1bc6f59b5b6cbf005efb5ec8865941e0a1ff5c0"
+      },
+      "unchanged": true
+    },
+    "statBefore": {
+      "sizeBytes": 6044,
+      "location": {
+        "kind": "jsonl",
+        "path": "/home/grasszhang/workspace/projects/starhive/docs/evidence/m1-rv4/runtime/dsh-home/sessions/--home-grasszhang-workspace-projects-starhive--/rv4-mvtkruzw-6q4drt/session.v4.jsonl.zstd"
+      }
+    },
+    "statAfter": {
+      "sizeBytes": 6044,
+      "location": {
+        "kind": "jsonl",
+        "path": "/home/grasszhang/workspace/projects/starhive/docs/evidence/m1-rv4/runtime/dsh-home/sessions/--home-grasszhang-workspace-projects-starhive--/rv4-mvtkruzw-6q4drt/session.v4.jsonl.zstd"
+      }
+    },
+    "hasEventsAfterWatermark": false
+  },
+  "cancel": {
+    "observation": {
+      "requested": true,
+      "observed": "aborted",
+      "turn": 1,
+      "reason": {
+        "kind": "aborted",
+        "reason": {
+          "kind": "user"
+        }
+      },
+      "elapsedMs": 3
+    },
+    "prompt": {
+      "turn": 1,
+      "end": "aborted",
+      "assistantText": null
+    },
+    "elapsedMs": 1010,
+    "turnEndReason": {
+      "kind": "aborted",
+      "reason": {
+        "kind": "user"
+      }
+    }
+  },
+  "fullEventCount": 29,
+  "fullEventHash": "04ffde3ae5cdd3f4c48573de8298629acc2540026c0e15c086a7fa46d6c6a31b",
+  "seqs": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28
+  ],
+  "types": [
+    "permission/preset",
+    "sandbox/mode",
+    "approval/policy",
+    "agent/inbox/spliced",
+    "turn/start",
+    "agent/inbox/spliced",
+    "step/start",
+    "system/message",
+    "user/message",
+    "user/message",
+    "request/header",
+    "request/context",
+    "session/title",
+    "session/title-llm-request",
+    "assistant/message",
+    "step/end",
+    "session/title",
+    "turn/end",
+    "session/end-seed",
+    "agent/inbox/spliced",
+    "turn/start",
+    "agent/inbox/spliced",
+    "step/start",
+    "user/message",
+    "user/message",
+    "request/header",
+    "assistant/message",
+    "step/end",
+    "turn/end"
+  ]
+}

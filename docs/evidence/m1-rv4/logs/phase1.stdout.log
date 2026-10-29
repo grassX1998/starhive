@@ -1,0 +1,7 @@
+dsh web: http://127.0.0.1:34505/?token=dxOKFTSCZSx2rzosn6mWqBnTKehHehqUVQyBdnNR0DE
+PASS rv4.plugin.loaded: starhive.dshkit loaded
+PASS rv4.create: sessionId=rv4-mvtkruzw-6q4drt cwd=/home/grasszhang/workspace/projects/starhive
+PASS rv4.prompt.phase1: requestId=rv4-phase1-request turn=1 end=completed assistant="mock ok"
+PASS rv4.events.phase1: events=18 contiguous=true lastType=turn/end
+PASS rv4.user-turn.phase1: userTurns=["RV-4 phase 1: reply with mock ok.","Current runtime context. This snapshot supersedes earlier runtime-context snapshots.\n\nCurrent working directory: \"/home/grasszhang/workspace/projects/starhive\".\n\nCurrent DSH file policy: workspace-write. Any available operation enforced by the DSH file sandbox may modify files under the session workspace: \"/home/grasszhang/workspace/projects/starhive\". Some platform temporary areas may also be writable.\n\nApproval prompts are enabled in this session: operations that require approval may ask through the configured answerers; without an available answerer, the request fails closed.\n\nCurrent DeepSeek Harness implementation checkout: \"/home/grasszhang/.local/lib/node_modules/@deepseek-ai/dsh/\".\n\nCurrent DeepSeek Harness Web GUI URL: \"http://127.0.0.1:34505\"."]
+rv4 phase1: PASS
