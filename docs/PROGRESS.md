@@ -44,3 +44,7 @@
 | 2026-10-29 | M1：验收装配 5/6+D3/D4 缺陷留证 → 修复（started 带 nativeSessionId + conversationId 冻结 + SessionLinker 回链；离线可排队）→ 复跑 **17 探针全 PASS + rv3 5/5** | 完成 | 验收脚本 scripts/m1-acceptance.mjs 可复跑 |
 | 2026-10-29 | M1：web 接真数据（DSH 连接 RPC 取证：rpc.handle 锚点缺陷→HostConnectionFetch；api 薄桥 13 端点；双对话入口 #/ 与 #/conv；AdminView；profile 十插件）+ 双入口恢复修复 | 完成 | web 断言 40 项；WS 推送投影与 transcript 自动续读留 M2 |
 | 2026-10-29 | **M1 门禁全绿**：typecheck 0 / 527 测试 / lint 0 / docs:check / 验收 17 探针 | 完成 | 按用户夜间指示自动通过；需求 #1 单机指挥闭环达成 |
+| 2026-10-29 | M2：投递观测闭环（onDelivered 两阶段事件 + delivery 三态 + stalled 语义修正） | 完成 | 21 §4.2 回填；M1 观测缺口闭合 |
+| 2026-10-29 | M2-A：contracts（Scenario/Project DTO + Todo 状态机守卫，294 测试）；scenarios 域（四场景幂等种子/CRUD/Resource 薄表）；todo decide/dispatchTodo（INV-2 spy 钉死）；api 13 端点；profile 挂载 | 完成 | accepted→dismissed 承载需求#8；链接单向存 Todo 侧 |
+| 2026-10-29 | M2-B：web-todo（七类主体分组/行内派发/任务详情+审计追溯）/web-scn 视图；api 补 5 端点（audit/list 收口 core-store）；M2 验收 61 断言 + web 断言 45 项 | 完成 | 需求 #3/#6/#8 达成 |
+| 2026-10-29 | **M2 门禁全绿**：604 测试 / m1 验收回归 0 / m2 验收 0 / lint / docs:check | 完成 | 自动通过；开 M3（跨机与 Flow） |

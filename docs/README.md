@@ -49,8 +49,9 @@
 | **M0 基座** | **完成并通过门禁** |
 | **M1 单机指挥闭环** | **完成（门禁自动通过）**：九域+api+web 接线；验收 17 探针（重启不丢/requestKey 三态/取消三场景/崩溃→uncertain→resolution/agent 消息全链/回链/离线排队）+ rv3 回归 + RV-4 12/12 + tty 实验 + web 40 断言；全仓 527 测试 |
 | demo | `pnpm build && dsh --profile default --port 3081 --host 127.0.0.1 --no-open`（主对话 `#/` / 子对话 `#/conv` / 管理 `#/admin`）；验收复跑 `node scripts/m1-acceptance.mjs`；web 断言 `bash docs/evidence/m1-web/run.sh` |
-| M2 待办与场景 | 进行中（Todo 状态机/Scenario/Project/主体视图/追溯） |
-| M3 跨机与 Flow / M4 Review·Memory·Vault | 未开始 |
+| **M2 待办与场景** | **完成（门禁自动通过）**：Todo 状态机（INV-2 双向验收）/七类主体分组/Scenario 四场景+Project/追溯（任务详情+审计）；604 测试 |
+| M3 跨机与 Flow | 进行中（flow 域/tty 完整交付/ivo-wsl 部署对账/A2） |
+| M4 Review/Memory/Vault | 未开始 |
 
 ## 5. 自检
 
