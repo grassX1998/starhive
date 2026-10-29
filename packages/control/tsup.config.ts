@@ -1,0 +1,21 @@
+import { defineConfig } from 'tsup'
+
+/**
+ * control 是多域合包：每个域一个 Cordis 插件入口。entry 用对象形式组织，
+ * 后续域（policy/transport/devices/...）各自追加一条即可，构建产物落到
+ * `lib/<域路径>/index.js`，与 package.json 的 exports 子路径对应。
+ */
+export default defineConfig({
+  entry: {
+    'core/store/index': 'src/core/store/index.ts',
+  },
+  format: ['esm'],
+  target: 'node22',
+  // tsup defaults to stripping `node:`; node:sqlite has no bare alias and the
+  // emitted import must stay `node:sqlite`.
+  removeNodeProtocol: false,
+  dts: true,
+  clean: true,
+  sourcemap: true,
+  outDir: 'lib',
+})

@@ -1,10 +1,15 @@
 # @starhive/node
 
-【域6】`starhive-node-runtime`：本机执行、进程监督、事件缓冲（`docs/12-插件拆分.md` §1.1、§3.1）。
+node 运行时（`docs/21-插件与模块机制.md` §1.2）：M0 仅含 `node-core` 骨架——出站 WS、信封校验、inbox 先持久化再 ack、messageId 去重、本地 SQLite；**不 import `@starhive/control` / `@starhive/vault` / `@starhive/web`**（D-2）。
 
-状态：**骨架占位，未实现**（RV-5 才验证派单/重连/去重）。
+## 目录与命令
 
-## 边界（硬规则，来自 12 文档 §2）
+```sh
+pnpm --filter @starhive/node typecheck
+pnpm --filter @starhive/node test
+pnpm --filter @starhive/node build
+```
 
-- 只消费 Task 消息，不 import `@starhive/control`；不做调度决策（`docs/10-总纲.md` §3）。
-- 依赖 `@starhive/contracts` 与 DSH 执行能力（DSH 版本随 profile 锁定）。
+- `src/core/`：Cordis 插件 `starhive-node-core`（`name` / `inject` / `Config` / `apply`），对外暴露 `NodeCore`、`NodeStore` 与传输控制帧类型。
+- 本地库路径：`$STARHIVE_NODE_HOME/node.db`，默认 `~/.local/share/starhive-node/node.db`。
+- 依赖规则：只依赖 `@starhive/contracts` + DSH（Cordis/Schemastery）；与 control 之间只有消息依赖。

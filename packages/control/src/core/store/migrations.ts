@@ -1,0 +1,146 @@
+import type { StoreDatabase } from './database.js'
+import { nowIso } from './util.js'
+
+/** Narrow surface handed to migrations: SQL statements, nothing else. */
+export interface MigrationExecutor {
+  exec(sql: string): void
+}
+
+/**
+ * One ordered schema migration.
+ *
+ * `id` is globally unique and conventionally prefixed with its owner
+ * (`core/...`, `tasks/...`) so independently registered repositories cannot
+ * collide on a numeric range.
+ */
+export interface Migration {
+  readonly id: string
+  up(db: MigrationExecutor): void
+}
+
+const MIGRATION_TABLE = 'schema_migrations'
+
+/** Create the migration ledger if this is a fresh database. */
+export function ensureMigrationTable(db: StoreDatabase): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ${MIGRATION_TABLE} (
+      id TEXT PRIMARY KEY,
+      applied_at TEXT NOT NULL
+    ) STRICT
+  `)
+}
+
+/**
+ * Apply every migration not yet recorded, each in its own transaction.
+ *
+ * A failing migration rolls back completely: neither its DDL/DML nor its ledger
+ * row survives. Re-running with the same list is a no-op (the idempotency
+ * promise in docs/21 §4.1).
+ */
+export function runMigrations(
+  db: StoreDatabase,
+  migrations: readonly Migration[],
+): string[] {
+  const seen = new Set<string>()
+  for (const migration of migrations) {
+    if (migration.id.length === 0) throw new Error('migration id must not be empty')
+    if (seen.has(migration.id)) throw new Error(`duplicate migration id: ${migration.id}`)
+    seen.add(migration.id)
+  }
+
+  const applied = new Set(
+    db
+      .prepare(`SELECT id FROM ${MIGRATION_TABLE}`)
+      .all()
+      .map((row) => String(row.id)),
+  )
+  const insertLedger = db.prepare(
+    `INSERT INTO ${MIGRATION_TABLE} (id, applied_at) VALUES (?, ?)`,
+  )
+  const appliedNow: string[] = []
+
+  for (const migration of migrations) {
+    if (applied.has(migration.id)) continue
+
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      migration.up({ exec: (sql) => db.exec(sql) })
+      insertLedger.run(migration.id, nowIso())
+      db.exec('COMMIT')
+      appliedNow.push(migration.id)
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        // The explicit ROLLBACK may already have happened implicitly.
+      }
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new Error(`migration "${migration.id}" failed: ${detail}`, { cause: error })
+    }
+  }
+
+  return appliedNow
+}
+
+/**
+ * Built-in schema owned by core-store itself.
+ *
+ * - `outbox` / `audit_log`: the two append-only streams committed together with
+ *   business writes (docs/21 §4.1).
+ * - `intent`: file-publish protocol state (pending → registered → cleared).
+ * - `file_registry`: committed (hash, size) for each published relative path.
+ * - `example_items`: placeholder business table proving repository registration
+ *   and transaction rollback without pulling a real domain into M0.
+ */
+export const BUILTIN_MIGRATIONS: readonly Migration[] = [
+  {
+    id: 'core/0001-initial',
+    up({ exec }) {
+      exec(`
+        CREATE TABLE outbox (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          topic TEXT NOT NULL,
+          payload TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'done')),
+          attempts INTEGER NOT NULL DEFAULT 0,
+          last_error TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        ) STRICT;
+
+        CREATE INDEX outbox_pending ON outbox (status, id);
+
+        CREATE TABLE audit_log (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          actor TEXT NOT NULL,
+          action TEXT NOT NULL,
+          subject TEXT NOT NULL,
+          detail TEXT,
+          created_at TEXT NOT NULL
+        ) STRICT;
+
+        CREATE TABLE intent (
+          id TEXT PRIMARY KEY,
+          rel_path TEXT NOT NULL,
+          tmp_path TEXT NOT NULL,
+          state TEXT NOT NULL CHECK (state IN ('pending', 'registered')),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        ) STRICT;
+
+        CREATE TABLE file_registry (
+          rel_path TEXT PRIMARY KEY,
+          hash TEXT NOT NULL,
+          size INTEGER NOT NULL,
+          registered_at TEXT NOT NULL
+        ) STRICT;
+
+        CREATE TABLE example_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          value TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        ) STRICT;
+      `)
+    },
+  },
+]
