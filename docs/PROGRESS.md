@@ -32,4 +32,9 @@
 | 2026-10-29 | 收尾一致性修订 | 完成 | 14 的 RV-2/RV-3「待验证」改为已闭环（产物形态、斜杠模型 ID）；04 顶部加执行结果注记（保留原文） |
 | 2026-10-29 | **v2 重梳**：三路 explorer 取证（实现近零/文档 16 处矛盾/代码设计脱节）→ 重新推导架构 → oracle 两轮评审（核心 2B+10M、新增机制 2B+6M+2N 全部修复）→ 用户四轮 review 定稿 | 完成 | 设计基线 = plan 文件；用户拍板：大胆重推、对话两入口、五门禁、OQ-3/7/8/9 默认、Project 恢复、tmux/tty+跨 agent 通信纳入 |
 | 2026-10-29 | docs/20-总纲v2.md + docs/21-插件与模块机制.md 落盘；v1 设计文档（06/07/09–16）冻结加注；.artifacts 证据迁入 docs/evidence/（4.2M）；索引重写指向 v2 | 完成 | M0 门禁起点；docs:check 需按 v2 文档集适配 |
-| 2026-10-29 | M0 开工：前置实验（R1 注入+布局准入）与 contracts 第一批（信封/ID/状态机类型+契约测试）并行派发 | 进行中 | 两项完成后续排 core-store / transport 骨架 / web R1 / lint |
+| 2026-10-29 | M0 开工：前置实验（R1 注入+布局准入）与 contracts 第一批（信封/ID/状态机类型+契约测试）并行派发 | 完成 | 实验双 pass（`3e997c6`）；contracts 187 测试（`42ad0ee`，后补 att_/flr_ 前缀至 16 类） |
+| 2026-10-29 | M0：core-store（三方原子事务/repository 受限句柄/文件发布协议，20 测试）与 node-core（inbox 先存后 ack/去重/重连，17→18 测试 + 构建 smoke） | 完成 | `b65ffcd`、`f32b850` |
+| 2026-10-29 | M0：control 侧 transport 网关（与 node-core 真实 WS 端到端闭环 11 测试；P3「投递≠完成」实证）+ node 入站控制帧观测修复 | 完成 | `f8548cb`、`a629616` |
+| 2026-10-29 | M0：web R1 迁移 + 客户端双插件（shell/icons 子插件形态）+ rv2 断言改造（58 项全过，证据 m0-web-r1/） | 完成 | `2463757`；平台约束：同包多 Loader source 抛错→单文件双注册 |
+| 2026-10-29 | M0：lint 边界 D-1..D-5 机械强制（depcruise 权威 + eslint 快速层 + selftest 20/20 证明规则生效） | 完成 | 实测否决 eslint-plugin-boundaries（symlink 解析失效）；D-5 域登记元规则为遗留项 |
+| 2026-10-29 | **M0 门禁全绿**：lint 0 / selftest 20/20 / typecheck 0 / 236 测试 / docs:check 10 组 / build 0 | 完成 | 遗留项见 M0 报告；待用户过门禁后开 M1 |

@@ -46,10 +46,10 @@
 
 | 项 | 状态 |
 |---|---|
-| M0 前置实验（R1 注入 + 布局准入） | 进行中（`evidence/m0-exp-r1-layout/`） |
-| M0 contracts 第一批（信封/ID/状态机类型） | 进行中 |
-| M0 其余（core-store / transport 骨架 / web R1 / lint） | 待前置任务完成后排期 |
-| M1–M4 | 未开始（每步过用户门禁） |
+| **M0 基座** | **完成（待用户过门禁）**：前置实验双 pass / contracts 第一批（187 测试）/ core-store（20）/ node-core（18）/ transport 网关（11，端到端闭环）/ web R1（58 断言）/ lint 边界（selftest 20/20） |
+| M0 门禁验证 | lint 0 · typecheck 0 · 236 测试 · docs:check 10 组 · build 0 |
+| demo | `pnpm build && dsh --profile default --port 3081 --host 127.0.0.1 --no-open`（五 tab + 上下分区壳；断言复跑 `bash docs/evidence/m0-web-r1/run.sh 3081`） |
+| M1 单机指挥闭环 | 未开始（M0 过门禁后启动） |
 
 ## 5. 自检
 
