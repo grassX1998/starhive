@@ -13,6 +13,8 @@
  *     `transport.envelope` topic from `starhive.store`'s outbox, send to the
  *     device's live socket, wait for its `transport.ack`, then mark the row
  *     done. Offline devices and ack timeouts leave the row pending.
+ *     `onDelivered` reports `sent`/`acked` progress so the tasks domain can
+ *     advance its own delivery state.
  *
  * An ack here is **delivery evidence only** (accepted ≠ done, docs/21 §4.2):
  * business completion is a `task.receipt` handled by the tasks domain.
@@ -104,6 +106,42 @@ export interface DeviceSupersededEvent {
 export type DeviceEvent = DeviceSeenEvent | DeviceSupersededEvent
 export type DeviceEventListener = (event: DeviceEvent) => void
 
+/** How the node acknowledged one outbound envelope. */
+export type DeliveryAckResult = 'ack' | 'duplicate_ack'
+
+/** Common fields of a delivery observation (docs/21 §4.2). */
+export interface DeliveryEventBase {
+  /** The shared-outbox row that carried this envelope. */
+  readonly outboxRowId: number
+  readonly deviceId: DeviceId
+  readonly envelopeType: EnvelopeType
+  readonly messageId: string
+  readonly at: string
+}
+
+/** The envelope was handed to a live socket; delivery is still unconfirmed. */
+export interface DeliverySentEvent extends DeliveryEventBase {
+  readonly phase: 'sent'
+}
+
+/** The node durably accepted the envelope and acked it. */
+export interface DeliveryAckedEvent extends DeliveryEventBase {
+  readonly phase: 'acked'
+  readonly result: DeliveryAckResult
+}
+
+/**
+ * Outbound delivery progress emitted by the drain loop.
+ *
+ * `sent` fires once per attempt, right before the frame hits the socket;
+ * `acked` fires only after the node's `transport.ack`. Failed attempts emit no
+ * `acked` event and leave the row pending for retry.
+ */
+export type DeliveryEvent = DeliverySentEvent | DeliveryAckedEvent
+export type DeliveryEventListener = (event: DeliveryEvent) => void
+
+type AckOutcome = DeliveryAckResult | null
+
 /** Envelope types with business meaning; register/heartbeat stay ephemeral. */
 export type InboundEnvelopeType = Exclude<
   EnvelopeType,
@@ -121,7 +159,7 @@ type InboundEnvelope = Extract<Envelope, { type: InboundEnvelopeType }>
 
 interface AckWaiter {
   readonly connectionId: number
-  settle(acknowledged: boolean): void
+  settle(outcome: AckOutcome): void
 }
 
 function nowIso(): string {
@@ -175,6 +213,7 @@ export class TransportGateway {
   readonly #byDevice = new Map<DeviceId, DeviceConnection>()
   readonly #waiters = new Map<string, AckWaiter>()
   readonly #deviceListeners = new Set<DeviceEventListener>()
+  readonly #deliveryListeners = new Set<DeliveryEventListener>()
   readonly #inboundHandlers = new Map<InboundEnvelopeType, Set<AnyInboundHandler>>()
 
   #wss: WebSocketServer | null = null
@@ -250,7 +289,7 @@ export class TransportGateway {
       this.#drainTimer = null
     }
 
-    for (const waiter of [...this.#waiters.values()]) waiter.settle(false)
+    for (const waiter of [...this.#waiters.values()]) waiter.settle(null)
 
     const wss = this.#wss
     this.#wss = null
@@ -309,6 +348,22 @@ export class TransportGateway {
     this.#deviceListeners.add(listener)
     return () => {
       this.#deviceListeners.delete(listener)
+    }
+  }
+
+  /**
+   * Subscribe to outbound delivery progress (docs/21 §4.2).
+   *
+   * Emits `sent` before an envelope is written to a live socket and `acked`
+   * after the node's `transport.ack` (with `duplicate_ack` when the node had
+   * already persisted that messageId). Offline devices, send failures, rejects
+   * and ack timeouts never emit `acked`; their rows stay pending for retry.
+   * Returns an unsubscribe function.
+   */
+  onDelivered(listener: DeliveryEventListener): () => void {
+    this.#deliveryListeners.add(listener)
+    return () => {
+      this.#deliveryListeners.delete(listener)
     }
   }
 
@@ -391,36 +446,60 @@ export class TransportGateway {
     if (connection === undefined || connection.socket.readyState !== WebSocket.OPEN) {
       throw new Error(`device ${deviceId} is not connected`)
     }
-    const acknowledged = await this.awaitAck(connection, envelope)
-    if (!acknowledged) {
+    const outcome = await this.awaitAck(connection, deviceId, event, envelope)
+    if (outcome === null) {
       throw new Error(
         `device ${deviceId} did not acknowledge ${envelope.messageId} within ${this.config.ackTimeoutMs}ms`,
       )
     }
+    this.emitDeliveryEvent({
+      phase: 'acked',
+      outboxRowId: event.id,
+      deviceId,
+      envelopeType: envelope.type,
+      messageId: envelope.messageId,
+      result: outcome,
+      at: nowIso(),
+    })
   }
 
-  private awaitAck(connection: DeviceConnection, envelope: Envelope): Promise<boolean> {
+  private awaitAck(
+    connection: DeviceConnection,
+    deviceId: DeviceId,
+    event: OutboxEvent,
+    envelope: Envelope,
+  ): Promise<AckOutcome> {
     const key = `${connection.connectionId}:${envelope.messageId}`
-    return new Promise<boolean>((resolve) => {
+    return new Promise<AckOutcome>((resolve) => {
       let settled = false
-      const settle = (acknowledged: boolean): void => {
+      const settle = (outcome: AckOutcome): void => {
         if (settled) return
         settled = true
         clearTimeout(timer)
         if (this.#waiters.get(key)?.settle === settle) this.#waiters.delete(key)
-        resolve(acknowledged)
+        resolve(outcome)
       }
-      const timer = setTimeout(() => settle(false), this.config.ackTimeoutMs)
+      const timer = setTimeout(() => settle(null), this.config.ackTimeoutMs)
       timer.unref?.()
       this.#waiters.set(key, { connectionId: connection.connectionId, settle })
 
+      // `sent` means "handed to a live socket", not "delivered": emit it before
+      // the write so the observation order is always sent → (maybe) acked.
+      this.emitDeliveryEvent({
+        phase: 'sent',
+        outboxRowId: event.id,
+        deviceId,
+        envelopeType: envelope.type,
+        messageId: envelope.messageId,
+        at: nowIso(),
+      })
       try {
         connection.socket.send(JSON.stringify(envelope), (error) => {
-          if (error !== undefined && error !== null) settle(false)
+          if (error !== undefined && error !== null) settle(null)
         })
       } catch (error) {
         this.#logger.warn('[starhive-transport] socket send failed', error)
-        settle(false)
+        settle(null)
       }
     })
   }
@@ -530,14 +609,16 @@ export class TransportGateway {
     frame: TransportControlFrame,
   ): void {
     if (frame.kind === 'transport.ack') {
-      this.#waiters.get(`${connection.connectionId}:${frame.messageId}`)?.settle(true)
+      this.#waiters
+        .get(`${connection.connectionId}:${frame.messageId}`)
+        ?.settle(frame.duplicate === true ? 'duplicate_ack' : 'ack')
       return
     }
 
     // A reject for an in-flight delivery fails this attempt (row stays pending).
     const waiter = this.#waiters.get(`${connection.connectionId}:${frame.messageId ?? ''}`)
     if (waiter !== undefined) {
-      waiter.settle(false)
+      waiter.settle(null)
       return
     }
     // Not ours (e.g. the node rejecting our transport.ack); ignore silently.
@@ -628,6 +709,16 @@ export class TransportGateway {
     }
   }
 
+  private emitDeliveryEvent(event: DeliveryEvent): void {
+    for (const listener of [...this.#deliveryListeners]) {
+      try {
+        listener(event)
+      } catch (error) {
+        this.#logger.error('[starhive-transport] delivery event listener failed', error)
+      }
+    }
+  }
+
   private handleClose(connection: DeviceConnection): void {
     this.#connections.delete(connection.connectionId)
     if (
@@ -637,7 +728,7 @@ export class TransportGateway {
       this.#byDevice.delete(connection.deviceId)
     }
     for (const [key, waiter] of [...this.#waiters]) {
-      if (waiter.connectionId === connection.connectionId) waiter.settle(false)
+      if (waiter.connectionId === connection.connectionId) waiter.settle(null)
     }
     this.#logger.info('[starhive-transport] connection closed', {
       connectionId: connection.connectionId,

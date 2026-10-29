@@ -99,6 +99,7 @@ describe('@starhive/control tasks plugin surface', () => {
 
     await disposers[0]?.()
     expect(transport.unsubscribes).toHaveLength(1)
+    expect(transport.deliveryUnsubscribes).toHaveLength(1)
     expect(transport.inbound()).toBeUndefined()
   })
 

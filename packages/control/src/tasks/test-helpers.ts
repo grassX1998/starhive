@@ -27,6 +27,7 @@ import {
   type RequestKey,
 } from '@starhive/contracts'
 import { StoreService } from '../core/store/index.js'
+import type { DeliveryEvent } from '../transport/index.js'
 import {
   TaskService,
   type TaskPolicy,
@@ -109,16 +110,22 @@ export interface FakeTransport extends TaskTransport {
   ): () => void
   readonly drains: number[]
   readonly unsubscribes: number[]
+  readonly deliveryUnsubscribes: number[]
   inbound(): InboundHandler | undefined
+  /** Push one transport delivery observation to the subscribed service. */
+  emitDelivery(event: DeliveryEvent): void
 }
 
 export function makeTransport(): FakeTransport {
   const drains: number[] = []
   const unsubscribes: number[] = []
+  const deliveryUnsubscribes: number[] = []
   let handler: InboundHandler | undefined
+  let deliveryListener: ((event: DeliveryEvent) => void) | undefined
   return {
     drains,
     unsubscribes,
+    deliveryUnsubscribes,
     drain() {
       drains.push(Date.now())
       return Promise.resolve({ sent: 0, failed: 0 })
@@ -130,8 +137,18 @@ export function makeTransport(): FakeTransport {
         handler = undefined
       }
     },
+    onDelivered(listener) {
+      deliveryListener = listener
+      return () => {
+        deliveryUnsubscribes.push(Date.now())
+        deliveryListener = undefined
+      }
+    },
     inbound() {
       return handler
+    },
+    emitDelivery(event) {
+      deliveryListener?.(event)
     },
   }
 }
@@ -168,6 +185,7 @@ export function makeService(
       : { targetResolver: options.targetResolver }),
   }
   const service = new TaskService(serviceOptions)
+  service.start()
   return { store, policy, transport, service, options: serviceOptions }
 }
 

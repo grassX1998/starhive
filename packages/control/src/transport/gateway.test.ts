@@ -10,7 +10,7 @@ import {
 import { WebSocket } from 'ws'
 import { rawRows } from '../core/store/test-helpers.js'
 import { StoreService } from '../core/store/service.js'
-import { TransportGateway } from './gateway.js'
+import { TransportGateway, type DeliveryEvent } from './gateway.js'
 import {
   makeDispatchEnvelope,
   makeHeartbeatEnvelope,
@@ -188,6 +188,153 @@ describe('transport gateway: handshake and envelope protocol', () => {
     )
 
     const row = outboxRows().find((entry) => entry.id === rowId)
+    expect(row?.status).toBe('pending')
+    expect(String(row?.last_error)).toContain('did not acknowledge')
+  })
+})
+
+describe('transport delivery observations', () => {
+  function dispatchFrame(messageId: string) {
+    return (frame: Record<string, unknown>): boolean =>
+      frame.type === 'task.dispatch' && frame.messageId === messageId
+  }
+
+  function ackFrame(messageId: string, duplicate: boolean) {
+    return {
+      kind: 'transport.ack',
+      messageId,
+      at: new Date().toISOString(),
+      duplicate,
+    }
+  }
+
+  it('emits sent then acked with the outbox row id, and stops after unsubscribe', async () => {
+    const client = await connectClient()
+    const register = makeRegisterEnvelope()
+    client.send(wire(register))
+    await client.waitFor(isAck(register.messageId))
+
+    const events: DeliveryEvent[] = []
+    const unsubscribe = gateway.onDelivered((event) => events.push(event))
+
+    const first = makeDispatchEnvelope()
+    const firstRowId = gateway.sendToDevice(TEST_DEVICE_ID, first)
+    await client.waitFor(dispatchFrame(first.messageId))
+    client.send(ackFrame(first.messageId, false))
+    await waitFor(
+      () => events.some((event) => event.phase === 'acked'),
+      3_000,
+      'first delivery ack observation',
+    )
+
+    expect(events.map((event) => event.phase)).toEqual(['sent', 'acked'])
+    expect(events[0]).toMatchObject({
+      phase: 'sent',
+      outboxRowId: firstRowId,
+      deviceId: TEST_DEVICE_ID,
+      envelopeType: 'task.dispatch',
+      messageId: first.messageId,
+    })
+    expect((events[0] as { result?: string }).result).toBeUndefined()
+    expect(events[1]).toMatchObject({
+      phase: 'acked',
+      outboxRowId: firstRowId,
+      deviceId: TEST_DEVICE_ID,
+      envelopeType: 'task.dispatch',
+      messageId: first.messageId,
+      result: 'ack',
+    })
+    expect(Number.isNaN(Date.parse(events[0]!.at))).toBe(false)
+
+    unsubscribe()
+    expect(unsubscribe).toBeTypeOf('function')
+
+    const second = makeDispatchEnvelope()
+    const secondRowId = gateway.sendToDevice(TEST_DEVICE_ID, second)
+    await client.waitFor(dispatchFrame(second.messageId))
+    client.send(ackFrame(second.messageId, true))
+    await waitFor(
+      () => outboxRows().find((row) => Number(row.id) === secondRowId)?.status === 'done',
+      3_000,
+      'second delivery after unsubscribe',
+    )
+    expect(events).toHaveLength(2)
+  })
+
+  it('reports a duplicate ack as result duplicate_ack', async () => {
+    const client = await connectClient()
+    const register = makeRegisterEnvelope()
+    client.send(wire(register))
+    await client.waitFor(isAck(register.messageId))
+
+    const events: DeliveryEvent[] = []
+    gateway.onDelivered((event) => events.push(event))
+
+    const envelope = makeDispatchEnvelope()
+    const rowId = gateway.sendToDevice(TEST_DEVICE_ID, envelope)
+    await client.waitFor(dispatchFrame(envelope.messageId))
+    client.send(ackFrame(envelope.messageId, true))
+    await waitFor(
+      () => events.some((event) => event.phase === 'acked'),
+      3_000,
+      'duplicate ack observation',
+    )
+
+    expect(events.at(-1)).toMatchObject({
+      phase: 'acked',
+      outboxRowId: rowId,
+      result: 'duplicate_ack',
+    })
+  })
+
+  it('emits no event at all when the device is offline', async () => {
+    const events: DeliveryEvent[] = []
+    gateway.onDelivered((event) => events.push(event))
+
+    // Nothing was handed to a socket, so no sent (and no acked) event.
+    const offline = makeDispatchEnvelope()
+    const offlineRowId = gateway.sendToDevice(TEST_DEVICE_ID, offline)
+    await waitFor(
+      () =>
+        Number(
+          outboxRows().find((row) => Number(row.id) === offlineRowId)?.attempts ?? 0,
+        ) >= 1,
+      3_000,
+      'offline delivery attempt',
+    )
+
+    expect(events).toEqual([])
+    expect(outboxRows().find((row) => Number(row.id) === offlineRowId)?.status).toBe(
+      'pending',
+    )
+  })
+
+  it('emits sent but no acked event when the ack times out', async () => {
+    const client = await connectClient()
+    const register = makeRegisterEnvelope()
+    client.send(wire(register))
+    await client.waitFor(isAck(register.messageId))
+
+    const events: DeliveryEvent[] = []
+    gateway.onDelivered((event) => events.push(event))
+
+    const envelope = makeDispatchEnvelope()
+    const rowId = gateway.sendToDevice(TEST_DEVICE_ID, envelope)
+    await client.waitFor(dispatchFrame(envelope.messageId))
+    await waitFor(
+      () =>
+        Number(outboxRows().find((row) => Number(row.id) === rowId)?.attempts ?? 0) >= 1,
+      3_000,
+      'ack timeout attempt',
+    )
+
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      phase: 'sent',
+      outboxRowId: rowId,
+      messageId: envelope.messageId,
+    })
+    const row = outboxRows().find((entry) => Number(entry.id) === rowId)
     expect(row?.status).toBe('pending')
     expect(String(row?.last_error)).toContain('did not acknowledge')
   })

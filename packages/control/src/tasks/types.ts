@@ -29,6 +29,7 @@ import type {
   TerminalTaskStatus,
 } from '@starhive/contracts'
 import type { Decision } from '../core/policy/index.js'
+import type { DeliveryEvent } from '../transport/index.js'
 
 /**
  * The four accepted call paths (docs/21 §4.4).
@@ -52,6 +53,11 @@ export interface TaskPolicy {
 /** Narrow transport surface tasks needs; the gateway owns sockets and acks. */
 export interface TaskTransport {
   drain(): Promise<unknown> | unknown
+  /**
+   * Outbound delivery observations (docs/21 §4.2). tasks matches them to the
+   * Task by outbox row id and advances `delivery`.
+   */
+  onDelivered(listener: (event: DeliveryEvent) => void): () => void
 }
 
 /** What the resolver receives when control freezes an execution target. */
@@ -174,6 +180,8 @@ export interface TaskView {
   readonly origin: TaskOrigin
   readonly executionSnapshot: ExecutionSnapshot
   readonly deadline?: string
+  /** Shared-outbox row carrying the dispatch envelope (delivery correlation). */
+  readonly outboxRowId?: number
   /** Current attempt and its fencing token. */
   readonly attempt: TaskAttemptView
   /** Every attempt recorded for this Task, oldest token first. */

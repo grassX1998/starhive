@@ -70,6 +70,17 @@ export const TASKS_MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    id: 'tasks/0002-dispatch-outbox-row',
+    up({ exec }) {
+      // Link the accepted Task to the transport outbox row carrying its
+      // dispatch envelope, so delivery observations can be matched by row id.
+      exec(`
+        ALTER TABLE ${TASKS_TABLE} ADD COLUMN outbox_row_id INTEGER;
+        CREATE INDEX tasks_outbox_row ON ${TASKS_TABLE} (outbox_row_id);
+      `)
+    },
+  },
 ]
 
 /**
@@ -86,13 +97,13 @@ export const TASKS_STATEMENTS = {
       attempt_id, attempt_token, caller_scope, request_key, request_hash,
       root_interaction_id, reply_to_task_id, dispatch_target_json,
       principal_json, origin_json, peer_policy_json, snapshot_json, prompt,
-      deadline, created_at, updated_at
+      deadline, outbox_row_id, created_at, updated_at
     ) VALUES (
       ?, ?, ?, 'queued', 'pending', 0, 0,
       ?, ?, ?, ?, ?,
       ?, ?, ?,
       ?, ?, ?, ?, ?,
-      ?, ?, ?
+      ?, ?, ?, ?
     )
   `,
   insert_attempt: `
@@ -104,6 +115,9 @@ export const TASKS_STATEMENTS = {
     SELECT * FROM ${TASKS_TABLE} WHERE caller_scope = ? AND request_key = ?
   `,
   get_task: `SELECT * FROM ${TASKS_TABLE} WHERE task_id = ?`,
+  find_by_outbox_row_id: `
+    SELECT * FROM ${TASKS_TABLE} WHERE outbox_row_id = ?
+  `,
   get_attempt: `SELECT * FROM ${TASK_ATTEMPTS_TABLE} WHERE attempt_id = ?`,
   list_attempts: `
     SELECT * FROM ${TASK_ATTEMPTS_TABLE} WHERE task_id = ? ORDER BY token
@@ -123,6 +137,21 @@ export const TASKS_STATEMENTS = {
     SET cancel_requested = 1, updated_at = ?
     WHERE task_id = ?
   `,
+  /** Delivery evidence from transport: pending → sent (idempotent). */
+  set_delivery_sent: `
+    UPDATE ${TASKS_TABLE}
+    SET delivery = 'sent', updated_at = ?
+    WHERE task_id = ? AND delivery = 'pending'
+  `,
+  /**
+   * Delivery evidence from transport: → acked (idempotent). `pending` is also
+   * accepted so a missed `sent` observation cannot strand the row.
+   */
+  set_delivery_acked: `
+    UPDATE ${TASKS_TABLE}
+    SET delivery = 'acked', updated_at = ?
+    WHERE task_id = ? AND delivery != 'acked'
+  `,
   set_stalled: `
     UPDATE ${TASKS_TABLE}
     SET stalled = 1, updated_at = ?
@@ -137,7 +166,7 @@ export const TASKS_STATEMENTS = {
     SELECT task_id, attempt_id, deadline FROM ${TASKS_TABLE}
     WHERE status = 'queued'
       AND stalled = 0
-      AND delivery != 'acked'
+      AND delivery = 'pending'
       AND deadline IS NOT NULL
       AND deadline <= ?
     ORDER BY created_at, task_id

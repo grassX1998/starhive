@@ -56,7 +56,7 @@ import {
 } from '@starhive/contracts'
 import { principalActor, type Decision } from '../core/policy/index.js'
 import type { RepositoryHandle, Row, StoreService } from '../core/store/index.js'
-import { TRANSPORT_OUTBOX_TOPIC, type TransportOutboxPayload } from '../transport/index.js'
+import { TRANSPORT_OUTBOX_TOPIC, type DeliveryEvent, type TransportOutboxPayload } from '../transport/index.js'
 import { TaskError } from './errors.js'
 import {
   TASKS_REPOSITORY,
@@ -329,6 +329,7 @@ export class TaskService {
   readonly #now: () => number
   #targetResolver: TargetResolver
   #sessionLinker: SessionLinker | undefined
+  #unsubscribeDelivery: (() => void) | undefined
 
   constructor(options: TaskServiceOptions) {
     this.store = options.store
@@ -354,6 +355,24 @@ export class TaskService {
    */
   setSessionLinker(linker: SessionLinker | undefined): void {
     this.#sessionLinker = linker
+  }
+
+  /**
+   * Subscribe to transport delivery observations (idempotent). Each event is
+   * matched to its Task by outbox row id and advances `delivery`; events for
+   * other domains' rows (e.g. `task.cancel`) are ignored.
+   */
+  start(): void {
+    if (this.#unsubscribeDelivery !== undefined) return
+    this.#unsubscribeDelivery = this.#transport.onDelivered((event) => {
+      this.#applyDelivery(event)
+    })
+  }
+
+  /** Unsubscribe from transport delivery observations. */
+  stop(): void {
+    this.#unsubscribeDelivery?.()
+    this.#unsubscribeDelivery = undefined
   }
 
   // -------------------------------------------------------------------------
@@ -445,6 +464,16 @@ export class TaskService {
         ).max_token ?? 0,
       ) + 1
 
+      // Append the dispatch row first so its id can be stored on the Task;
+      // delivery events are correlated back to this Task by that id.
+      const payload: TransportOutboxPayload = {
+        deviceId: resolvedTarget.deviceId,
+        envelope: this.#dispatchEnvelope(parsed, taskId, attemptId, now, resolvedTarget),
+      }
+      const outboxRowId = this.store.outbox.append({
+        topic: TRANSPORT_OUTBOX_TOPIC,
+        payload,
+      })
       this.#repo.run(
         'insert_task',
         taskId,
@@ -464,18 +493,11 @@ export class TaskService {
         JSON.stringify(snapshot),
         parsed.prompt,
         parsed.deadline ?? null,
+        outboxRowId,
         now,
         now,
       )
       this.#repo.run('insert_attempt', attemptId, taskId, token, now, now)
-      const payload: TransportOutboxPayload = {
-        deviceId: resolvedTarget.deviceId,
-        envelope: this.#dispatchEnvelope(parsed, taskId, attemptId, now, resolvedTarget),
-      }
-      this.store.outbox.append({
-        topic: TRANSPORT_OUTBOX_TOPIC,
-        payload,
-      })
       this.store.audit(principalActor(parsed.principal), 'task.submit', `task:${taskId}`, {
         entry: parsed.entry,
         policyEntry: parsed.policyEntry,
@@ -484,6 +506,7 @@ export class TaskService {
         deviceId: resolvedTarget.deviceId,
         attemptId,
         token,
+        outboxRowId,
       })
     })
 
@@ -726,6 +749,48 @@ export class TaskService {
     } catch {
       // Transport may be stopping; pending rows survive in the outbox.
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // delivery observations (transport → tasks)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Advance `delivery` from one transport observation (docs/21 §4.2).
+   *
+   * Correlation is by outbox row id, so rows belonging to another domain (e.g.
+   * a `task.cancel` envelope) are ignored. `sent` and `acked` are idempotent;
+   * an `acked` observation may also advance `pending` directly when the `sent`
+   * event was emitted before this service subscribed (plugin start ordering).
+   */
+  #applyDelivery(event: DeliveryEvent): void {
+    const row = this.#repo.get('find_by_outbox_row_id', event.outboxRowId)
+    if (row === undefined) return
+    const taskId = taskIdSchema.parse(str(row, 'task_id'))
+    if (event.deviceId !== this.#deviceId(row)) return
+
+    const at = this.#at()
+    this.store.withTx(() => {
+      const updated =
+        event.phase === 'sent'
+          ? this.#repo.run('set_delivery_sent', at, taskId)
+          : this.#repo.run('set_delivery_acked', at, taskId)
+      if (Number(updated.changes) !== 1) return
+
+      this.store.audit(
+        'transport:delivery',
+        event.phase === 'sent' ? 'task.delivery.sent' : 'task.delivery.acked',
+        `task:${taskId}`,
+        {
+          outboxRowId: event.outboxRowId,
+          deviceId: event.deviceId,
+          envelopeType: event.envelopeType,
+          messageId: event.messageId,
+          ...(event.phase === 'acked' ? { result: event.result } : {}),
+          attemptId: str(row, 'attempt_id'),
+        },
+      )
+    })
   }
 
   // -------------------------------------------------------------------------
@@ -1109,8 +1174,10 @@ export class TaskService {
   // -------------------------------------------------------------------------
 
   /**
-   * Mark queued Tasks whose dispatch deadline passed without a delivery ack.
-   * `stalled` is a fact flag; status is untouched (docs/21 §4.3, §5).
+   * Mark queued Tasks whose dispatch deadline passed while delivery is still
+   * `pending` (never handed to a live socket). A `sent`-but-unacked Task is
+   * held by the peer, not stalled (docs/21 §4.2, §4.3, §5). `stalled` is a
+   * fact flag; status is untouched.
    */
   sweepStalled(now = new Date(this.#now())): TaskId[] {
     if (!Number.isFinite(now.getTime())) {
@@ -1251,11 +1318,13 @@ export class TaskService {
     })
 
     const deadline = optionalStr(row, 'deadline')
+    const outboxRowId = row.outbox_row_id
     return {
       task,
       origin,
       executionSnapshot,
       ...(deadline === undefined ? {} : { deadline }),
+      ...(typeof outboxRowId === 'number' ? { outboxRowId } : {}),
       attempt: current,
       attempts,
     }

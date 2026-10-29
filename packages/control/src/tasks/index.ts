@@ -4,9 +4,9 @@
  *
  * The plugin injects the single-writer store, core-policy and transport. It
  * exposes `TaskService` as `starhive.tasks`, subscribes to inbound
- * `task.receipt` envelopes (the transport already persisted them inbox-first),
- * and forwards dispatch/cancel envelopes through transport's public outbox
- * contract.
+ * `task.receipt` envelopes (the transport already persisted them inbox-first)
+ * and to transport delivery observations (`onDelivered`), and forwards
+ * dispatch/cancel envelopes through transport's public outbox contract.
  *
  * @module @starhive/control/tasks
  */
@@ -58,15 +58,20 @@ export function apply(ctx: Context, _config: Config): void {
     policy,
     transport,
   })
+  service.start()
   const unsubscribe = transport.onInbound('task.receipt', (envelope) => {
     service.receiveReceipt(envelope.payload)
   })
 
   try {
     ctx.provide(provide, service)
-    ctx.effect(() => unsubscribe)
+    ctx.effect(() => () => {
+      unsubscribe()
+      service.stop()
+    })
   } catch (error) {
     unsubscribe()
+    service.stop()
     throw error
   }
 }
