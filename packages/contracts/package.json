@@ -20,10 +20,12 @@
   "scripts": {
     "build": "tsup src/index.ts --format esm --dts --clean --sourcemap --out-dir lib",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "clean": "rm -rf lib"
   },
   "dependencies": {
-    "@deepseek-ai/schemastery": "3.18.6-alpha.1"
+    "@deepseek-ai/schemastery": "3.18.6-alpha.1",
+    "zod": "3.25.76"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.0.6-alpha.1"

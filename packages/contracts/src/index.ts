@@ -43,3 +43,10 @@ export function apply(ctx: Context, _config: Config): void {
   ctx.logger.info(line)
   console.log(line)
 }
+
+// M0 contract surface (WP1): IDs, identifier hierarchy, Task state machine and
+// DTOs, cross-process envelopes. The plugin export above stays untouched.
+export * from './ids.js'
+export * from './identity.js'
+export * from './task.js'
+export * from './envelope.js'
