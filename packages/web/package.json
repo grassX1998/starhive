@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "starhive 域15–17：shell 五区布局 + icons 统一图标入口 + architecture 只读视图（RV-2 仅实现 shell/icons 空壳）",
+  "description": "starhive 域15–17：web-shell（R1 注入布局/hash 路由/顶栏）+ web-icons 单一图标入口；M0 占位视图",
   "license": "MIT",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -24,7 +24,9 @@
   "dsh": {
     "client": {
       "platform": "web",
-      "inject": []
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
     }
   },
   "scripts": {

@@ -1,12 +1,12 @@
 /**
- * Minimal client-context typings for the starhive web plugin.
+ * Minimal client-context typings for the starhive web plugins.
  *
  * DSH's `dsh-client-ui-slots` package is not installed as a separate package
- * (it is bundled into the shell baseline), so only the faces this plugin uses
+ * (it is bundled into the shell baseline), so only the faces these plugins use
  * are declared here. Shapes are taken from the installed client bundles of
- * `@deepseek-ai/dsh-client-ui-layout` / `-renderer` / `-goal` (DSH 0.2.2-alpha.2).
+ * `@deepseek-ai/dsh-client-ui-layout` / `-renderer` (DSH 0.2.2-alpha.2).
  */
-import type { ComponentType } from 'react'
+import type { ComponentType, ReactNode } from 'react'
 
 /** Slot kinds supported by the shell's slot core. */
 export type SlotKind = 'single' | 'list' | 'keyed' | 'chain'
@@ -23,19 +23,39 @@ export interface SlotRegistration {
   children?: Record<string, SlotChildDeclaration>
   /** Optional stable key for keyed/list slots. */
   key?: string
+  /** Stable id for list entries. */
+  id?: string
   /** Ordering hint for list/keyed slots. */
   order?: number
   /** Single-slot election: the lowest priority renders; equal priorities throw. */
   priority?: number
   locale?: string
+  /** Extra props injected into the registered component. */
+  inject?: () => Record<string, unknown>
 }
 
 export interface SlotsService {
   register(options: SlotRegistration, component: ComponentType<any>): () => void
-  renderSlot(name: string, props: Record<string, unknown>): unknown
+  /**
+   * Run `fn` once `name` is declared, and again after re-declaration. The
+   * callback may return a disposer or be a generator that yields registrations.
+   */
+  inject(name: string, fn: () => unknown): () => void
+  renderSlot(name: string, props?: Record<string, unknown>, opts?: { entryKey?: string }): ReactNode
 }
 
-/** Subset of the Cordis client context this plugin relies on. */
+/** Layout service provided by the stock `ui-layout` client plugin. */
+export interface LayoutService {
+  /** `null` selects the stock conversation; other values must be registered main keys. */
+  selectPanel(panelId: string | null): void
+}
+
+/** Props the renderer hands to slot occupants. */
+export interface SlotComponentProps {
+  renderSlot(name: string, props?: Record<string, unknown>): ReactNode
+}
+
+/** Subset of the Cordis client context these plugins rely on. */
 export interface ClientContext {
   slots: SlotsService
   logger: {
@@ -45,5 +65,7 @@ export interface ClientContext {
   }
   effect(fn: () => void | (() => void), label?: string): () => void
   get(name: string): unknown
+  /** Mount a child plugin (object plugin with `apply` / `inject`). */
+  plugin(plugin: unknown, config?: unknown): unknown
   [service: string]: unknown
 }

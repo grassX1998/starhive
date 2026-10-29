@@ -10,23 +10,17 @@
     - id: starhive-contracts
       name: '@starhive/contracts'
 
-# RV-2: the five-zone shell *replaces* the stock root layout at render time.
-# `ui-layout` owns a single-slot "root" registration (declaring
-# sidebar/main/rightbar/shell.bottom/shell.overlay/shell.leading) and also
-# provides ctx.layout + panelInfo/theme/shortcut wiring that 24 stock client
-# plugins inject.
-#
-# Mechanism (verified from DSH 0.2.2-alpha.2 SlotCore):
-#   - single-slot election renders the LOWEST `priority`; equal priorities throw
-#     ("single slot \"root\" already has a registration ... register at a
-#     different priority to shadow it (lowest renders)");
-#   - RootOutlet renders entriesOfSlot('root')[0].
-# @starhive/web therefore registers root at priority -1 and shadows the stock
-# frame, while ui-layout keeps running and serving its dependents.
-# Disabling ui-layout was tried and rejected: its 24 dependents stay pending and
-# the boot audit replaces the app with a "Failed to load plugins" card.
+# R1 wiring (M0): keep the stock `ui-layout` root. @starhive/web's client
+# bundle registers two lazy-CJS modules:
+#   - @starhive/web-icons  (icon entry, zero business dependencies)
+#   - @starhive/web        (shell: keyed main=starhive + shell.overlay topbar)
+# A DSH client bundle is addressed by its package name, so the shell module id
+# equals the package name; the shell materializes and mounts the icons module as
+# a child plugin. No `root` registration is made and no stock child slots are
+# redeclared (`sidebar/main/rightbar/shell.bottom/shell.overlay/shell.leading`
+# stay owned by ui-layout).
 - insert:
-    - id: starhive-web
+    - id: starhive-web-shell
       name: '@starhive/web'
 
 # RV-3: magpie (Anthropic Messages 兼容网关). `apiKeyEnv` is a credential
@@ -49,3 +43,7 @@
   config:
     provider: magpie
     model: group/main
+- id: ui-settings-general
+  name: "@deepseek-ai/dsh-client-ui-settings-general"
+  config:
+    welcomeNoticeVersion: 2026-09-28.1
