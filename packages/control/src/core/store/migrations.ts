@@ -143,4 +143,16 @@ export const BUILTIN_MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    id: 'core/0002-outbox-priority',
+    up({ exec }) {
+      // docs/21 §4.4: control messages (lease/cancel/receipt, tty input/control)
+      // must outrank bulk traffic; negative values stay legal for low-priority
+      // producers and ties preserve insertion order (`id`).
+      exec(`
+        ALTER TABLE outbox ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;
+        CREATE INDEX outbox_pending_priority ON outbox (status, priority DESC, id);
+      `)
+    },
+  },
 ]

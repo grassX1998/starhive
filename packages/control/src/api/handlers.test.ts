@@ -76,6 +76,14 @@ function deps(overrides: Partial<Record<keyof StarhiveApiDeps, unknown>> = {}): 
     },
     store: { listAudit: () => [] },
     dshkit: { readTranscript: vi.fn() },
+    tty: {
+      sessions: () => ({ devices: [], sessions: [] }),
+      attach: vi.fn(),
+      detach: vi.fn(),
+      input: vi.fn(),
+      terminate: vi.fn(),
+      stream: vi.fn(),
+    },
     flow: {
       publishDefinition: vi.fn(),
       getDefinition: () => undefined,
@@ -512,5 +520,88 @@ describe('resource, delete and audit endpoints (M2 web surface)', () => {
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.error.code).toBe('invalid_request')
     expect(publishDefinition).not.toHaveBeenCalled()
+  })
+
+  it('forwards the six tty endpoints with the resolved principal', async () => {
+    const sessions = vi.fn(() => ({ devices: [], sessions: [] }))
+    const attach = vi.fn(() => ({ attachId: 'att_1' }))
+    const detach = vi.fn(() => ({ detached: true }))
+    const input = vi.fn(() => ({ accepted: true }))
+    const terminate = vi.fn(() => ({ terminated: true }))
+    const stream = vi.fn(() => ({ attachId: 'att_1', frames: [], reset: false }))
+    const api = handler({
+      tty: { sessions, attach, detach, input, terminate, stream },
+    })
+    const signal = new AbortController().signal
+    const streamId = 'tty:$0:%0'
+
+    expect((await api('tty/sessions', { deviceId: DEVICE }, signal, {})).ok).toBe(true)
+    expect(sessions).toHaveBeenCalledWith({ deviceId: DEVICE }, PRINCIPAL)
+
+    expect(
+      (await api('tty/attach', { deviceId: DEVICE, streamId, mode: 'ops_shell' }, signal, {})).ok,
+    ).toBe(true)
+    expect(attach).toHaveBeenCalledWith(
+      { deviceId: DEVICE, streamId, mode: 'ops_shell' },
+      PRINCIPAL,
+    )
+
+    expect((await api('tty/detach', { attachId: 'att_1' }, signal, {})).ok).toBe(true)
+    expect(detach).toHaveBeenCalledWith({ attachId: 'att_1' }, PRINCIPAL)
+
+    expect(
+      (
+        await api(
+          'tty/input',
+          { attachId: 'att_1', op: 'key', key: 'Enter' },
+          signal,
+          {},
+        )
+      ).ok,
+    ).toBe(true)
+    expect(input).toHaveBeenCalledWith({ attachId: 'att_1', op: 'key', key: 'Enter' }, PRINCIPAL)
+
+    expect(
+      (await api('tty/terminate', { deviceId: DEVICE, streamId }, signal, {})).ok,
+    ).toBe(true)
+    expect(terminate).toHaveBeenCalledWith({ deviceId: DEVICE, streamId }, PRINCIPAL)
+
+    expect(
+      (await api('tty/stream', { attachId: 'att_1', cursor: 'abc' }, signal, {})).ok,
+    ).toBe(true)
+    expect(stream).toHaveBeenCalledWith({ attachId: 'att_1', cursor: 'abc' }, PRINCIPAL)
+  })
+
+  it('validates tty payloads before touching the tty surface', async () => {
+    const attach = vi.fn()
+    const api = handler({ tty: { ...deps().tty, attach } })
+    const signal = new AbortController().signal
+    for (const payload of [
+      { deviceId: DEVICE, streamId: 'not-a-stream' },
+      { deviceId: DEVICE },
+      { streamId: 'tty:$0:%0' },
+      { deviceId: DEVICE, streamId: 'tty:$0:%0', mode: 'root_shell' },
+    ]) {
+      const result = await api('tty/attach', payload, signal, {})
+      expect(result.ok).toBe(false)
+      if (!result.ok) expect(result.error.code).toBe('invalid_request')
+    }
+    expect(attach).not.toHaveBeenCalled()
+
+    const keyResult = await api(
+      'tty/input',
+      { attachId: 'att_1', op: 'key', key: 'run-shell' },
+      signal,
+      {},
+    )
+    expect(keyResult.ok).toBe(false)
+    if (!keyResult.ok) expect(keyResult.error.code).toBe('invalid_request')
+  })
+
+  it('reports a missing tty surface as not_configured', async () => {
+    const api = handler({ tty: undefined })
+    const result = await api('tty/sessions', {}, new AbortController().signal, {})
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe('not_configured')
   })
 })

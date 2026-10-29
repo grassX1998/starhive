@@ -1,8 +1,8 @@
 {
-  "runAt": "2026-10-29T15:10:08.352Z",
-  "durationMs": 433,
-  "gitHead": "33b52eb402de461a398c997a70824666987781e0",
-  "gitStatus": "M docs/evidence/m1-acceptance/logs/restart.log\n M docs/evidence/m1-acceptance/logs/run.log\n M docs/evidence/m1-acceptance/logs/rv3.log\n M docs/evidence/m1-acceptance/results.json\n M docs/evidence/m1-acceptance/summary.txt\n M packages/control/src/api/handlers.test.ts\n M packages/control/src/api/handlers.ts\n M packages/control/src/api/index.ts\n M packages/control/src/core/store/index.ts\n M packages/control/src/core/store/service.test.ts\n M packages/control/src/core/store/service.ts\n M packages/web/src/api/client.ts\n M packages/web/src/api/types.ts\n M packages/web/src/shell/AppShell.tsx\n M packages/web/src/shell/routes.ts\n M packages/web/src/styles.ts\n?? docs/evidence/m2-acceptance/\n?? docs/evidence/m2-web/\n?? packages/web/src/views/ScenarioView.tsx\n?? packages/web/src/views/TodoView.tsx\n?? scripts/m2-acceptance.mjs\n?? scripts/m2-web-assert.mjs",
+  "runAt": "2026-10-29T15:12:29.256Z",
+  "durationMs": 430,
+  "gitHead": "4a08d5c3e0b5c2400c5e68c890369c90dc2ba05c",
+  "gitStatus": "M docs/evidence/m1-acceptance/logs/restart.log\n M docs/evidence/m1-acceptance/logs/run.log\n M docs/evidence/m1-acceptance/logs/rv3.log\n M docs/evidence/m1-acceptance/results.json\n M docs/evidence/m1-acceptance/summary.txt",
   "nodeVersion": "v22.22.0",
   "assembly": {
     "controlPlugins": [
@@ -37,7 +37,7 @@
         {
           "name": "dispatch links the Task id back onto the Todo",
           "pass": true,
-          "detail": "[\"tsk_9c70232a5c7f412fb136f0ec216c74ad\"]"
+          "detail": "[\"tsk_a184bd10190c41fca342522390cf92f0\"]"
         },
         {
           "name": "task reached running through a started receipt",
@@ -77,7 +77,7 @@
         {
           "name": "dispatchedTaskIds survived the Todo decision",
           "pass": true,
-          "detail": "[\"tsk_9c70232a5c7f412fb136f0ec216c74ad\"]"
+          "detail": "[\"tsk_a184bd10190c41fca342522390cf92f0\"]"
         },
         {
           "name": "todo audit remains queryable (propose/decide/dispatch)",
@@ -102,7 +102,7 @@
         {
           "name": "Task cancel kept the back-link intact",
           "pass": true,
-          "detail": "[\"tsk_13cfd07662f241d4915281487aa7c413\"]"
+          "detail": "[\"tsk_7d12edcd5c1b43d889bf3c0138850652\"]"
         },
         {
           "name": "cancel completion audit recorded on the Task",
@@ -195,7 +195,7 @@
         {
           "name": "both Task ids are linked back in dispatch order",
           "pass": true,
-          "detail": "[\"tsk_2c9fbcb06af34c74a74165da81744f18\",\"tsk_bdb344e9e0994cd98d24876189a0f6fe\"]"
+          "detail": "[\"tsk_230f94fd31224744a50782a36d17574a\",\"tsk_f2ebaf8e705e4cf8b69d625f74ea1d83\"]"
         },
         {
           "name": "first Task carries its own prompt",
@@ -224,37 +224,37 @@
         {
           "name": "kind device holds its Todo",
           "pass": true,
-          "detail": "todo_a9a1678323df4d5ba0a51f12d3faebda"
+          "detail": "todo_06a8d7476cd24c77b5a91ce8f31942ac"
         },
         {
           "name": "kind agent holds its Todo",
           "pass": true,
-          "detail": "todo_f82ea3efa8864893b903351cfe80cc09"
+          "detail": "todo_6a8650b2c9ba459d81d0b8bced1fa17f"
         },
         {
           "name": "kind scenario holds its Todo",
           "pass": true,
-          "detail": "todo_41450c0c52184a8f98c820c46bbbe06e"
+          "detail": "todo_548645ebc27246c181187bdfdb93e0f2"
         },
         {
           "name": "kind project holds its Todo",
           "pass": true,
-          "detail": "todo_3365706e7d0446ffad3ccddaf87c383c"
+          "detail": "todo_7508fa81085d4fc780c99502f405eb48"
         },
         {
           "name": "kind roadmap holds its Todo",
           "pass": true,
-          "detail": "todo_5c0e86316e704fcd950f52a4803ec7b8"
+          "detail": "todo_53eb02bad3074b58810e5dfdf90b75ad"
         },
         {
           "name": "kind review holds its Todo",
           "pass": true,
-          "detail": "todo_66e0e7f53cbd492b91d07b737a49cde9"
+          "detail": "todo_3589937275dd4fb3b4ff2ba598a51078"
         },
         {
           "name": "kind system holds its Todo",
           "pass": true,
-          "detail": "todo_f80ace018f584e6cb7b893bc9199669f"
+          "detail": "todo_422b1cb63e3c4b26b32ebae877a0926d"
         },
         {
           "name": "all seven kinds have a non-empty group",
@@ -313,7 +313,7 @@
         {
           "name": "project create",
           "pass": true,
-          "detail": "{\"id\":\"prj_06f606c19d0f46f6861c73621c4181de\",\"name\":\"starhive\",\"repoPath\":\"/home/work/starhive\",\"scenarioId\":\"scn_work\"}"
+          "detail": "{\"id\":\"prj_a65dc011eacf492084a9c40cfaee6d85\",\"name\":\"starhive\",\"repoPath\":\"/home/work/starhive\",\"scenarioId\":\"scn_work\"}"
         },
         {
           "name": "project read by scenario",
@@ -323,7 +323,7 @@
         {
           "name": "scenario projectIds derived from the project",
           "pass": true,
-          "detail": "[\"prj_06f606c19d0f46f6861c73621c4181de\"]"
+          "detail": "[\"prj_a65dc011eacf492084a9c40cfaee6d85\"]"
         },
         {
           "name": "project update",
@@ -363,7 +363,7 @@
         {
           "name": "resource registration (thin M2 form)",
           "pass": true,
-          "detail": "res_a3af780886164f23b64052cc0ead61f0"
+          "detail": "res_d29a49057c424f9ba614fb7ebc2eee79"
         },
         {
           "name": "resource read back",

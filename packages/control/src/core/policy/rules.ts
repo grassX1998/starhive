@@ -1,10 +1,15 @@
 /**
- * Fail-closed authorization rule table (docs/21 §1.1 core-policy).
+ * Fail-closed authorization rule table (docs/21 §1.1 core-policy, §4.4 tty).
  *
  * Rules are data: one row per (action, entry) pair plus an evaluator. Anything
  * not matched by a row is denied, and an unknown action never falls through to
- * an allow. `tty.*` and `vault.use` rows exist only as M1 interface placeholders
- * and deny with `POLICY_NOT_IMPLEMENTED`.
+ * an allow.
+ *
+ * M3 replaces the tty placeholders with the four permission segments
+ * (`view`/`input`/`createShell`/`terminate`). `view`/`input` default-allow the
+ * single-user web principal; `createShell`/`terminate` additionally require
+ * explicit target parameters. A configured device allowlist limits every
+ * segment. `vault.use` stays an M1 placeholder and denies.
  *
  * @module @starhive/control/core/policy/rules
  */
@@ -17,6 +22,8 @@ export interface RuleContext {
   readonly principal: Principal
   readonly scope: unknown
   readonly peerPolicyFor: (agentId: AgentId) => PeerPolicy | undefined
+  /** Empty = no device allowlist; otherwise every tty segment is limited. */
+  readonly ttyDevices: readonly string[]
 }
 
 export interface RuleOutcome {
@@ -234,6 +241,115 @@ function notImplemented(action: string): (context: RuleContext) => RuleOutcome {
     )
 }
 
+// ---------------------------------------------------------------------------
+// tty segments (docs/21 §4.4)
+// ---------------------------------------------------------------------------
+
+interface TtyTarget {
+  readonly deviceId: string
+  readonly streamId?: string
+}
+
+type TtyTargetResult =
+  | { readonly ok: true; readonly target: TtyTarget }
+  | { readonly ok: false; readonly code: PolicyDenialCode; readonly reason: string }
+
+/** Parse the target parameters every tty segment requires. */
+function readTtyTarget(scope: unknown): TtyTargetResult {
+  const record = asRecord(scope)
+  if (record === undefined) {
+    return { ok: false, code: 'POLICY_MALFORMED_SCOPE', reason: 'tty scope must be an object' }
+  }
+  const deviceId = optionalString(record.deviceId)
+  const streamId = optionalString(record.streamId)
+  if (deviceId === null || streamId === null) {
+    return {
+      ok: false,
+      code: 'POLICY_MALFORMED_SCOPE',
+      reason: 'tty scope fields must be non-empty strings',
+    }
+  }
+  if (deviceId === undefined) {
+    return {
+      ok: false,
+      code: 'POLICY_MALFORMED_SCOPE',
+      reason: 'tty scope requires an explicit deviceId',
+    }
+  }
+  return {
+    ok: true,
+    target: streamId === undefined ? { deviceId } : { deviceId, streamId },
+  }
+}
+
+function humanTtyPrincipal(principal: Principal): boolean {
+  return principal.kind === 'web_user' || principal.kind === 'mainagent_session'
+}
+
+function ttyDeviceAllowed(context: RuleContext, deviceId: string): boolean {
+  return context.ttyDevices.length === 0 || context.ttyDevices.includes(deviceId)
+}
+
+/** `view` / `input`: the single-user M3 default is allow, bounded by the allowlist. */
+function observeTty(context: RuleContext, segment: 'view' | 'input'): RuleOutcome {
+  if (!humanTtyPrincipal(context.principal)) {
+    return deny(
+      'POLICY_PRINCIPAL_NOT_PERMITTED',
+      `${context.principal.kind} may not ${segment} a terminal stream`,
+    )
+  }
+  const parsed = readTtyTarget(context.scope)
+  if (!parsed.ok) return deny(parsed.code, parsed.reason)
+  if (!ttyDeviceAllowed(context, parsed.target.deviceId)) {
+    return deny(
+      'POLICY_TTY_DEVICE_NOT_ALLOWED',
+      `device ${parsed.target.deviceId} is outside the tty allowlist`,
+    )
+  }
+  return allow(`tty.${segment} allowed for ${context.principal.kind}`)
+}
+
+/** `createShell`: explicit deviceId, human principal, allowlist. */
+function createTtyShell(context: RuleContext): RuleOutcome {
+  if (!humanTtyPrincipal(context.principal)) {
+    return deny(
+      'POLICY_PRINCIPAL_NOT_PERMITTED',
+      `${context.principal.kind} may not create a shell`,
+    )
+  }
+  const parsed = readTtyTarget(context.scope)
+  if (!parsed.ok) return deny(parsed.code, parsed.reason)
+  if (!ttyDeviceAllowed(context, parsed.target.deviceId)) {
+    return deny(
+      'POLICY_TTY_DEVICE_NOT_ALLOWED',
+      `device ${parsed.target.deviceId} is outside the tty allowlist`,
+    )
+  }
+  return allow('shell creation allowed with an explicit device target')
+}
+
+/** `terminate`: deviceId + streamId are both mandatory; the api re-checks claim. */
+function terminateTty(context: RuleContext): RuleOutcome {
+  if (context.principal.kind !== 'web_user') {
+    return deny(
+      'POLICY_PRINCIPAL_NOT_PERMITTED',
+      'only a web user may terminate a terminal session',
+    )
+  }
+  const parsed = readTtyTarget(context.scope)
+  if (!parsed.ok) return deny(parsed.code, parsed.reason)
+  if (parsed.target.streamId === undefined) {
+    return deny('POLICY_MALFORMED_SCOPE', 'tty.terminate requires an explicit streamId')
+  }
+  if (!ttyDeviceAllowed(context, parsed.target.deviceId)) {
+    return deny(
+      'POLICY_TTY_DEVICE_NOT_ALLOWED',
+      `device ${parsed.target.deviceId} is outside the tty allowlist`,
+    )
+  }
+  return allow('terminate allowed for an explicitly targeted stream')
+}
+
 /**
  * The whole M1 rule set as data. Adding an action means adding rows here; no
  * code path can allow an action that has no row.
@@ -266,14 +382,26 @@ export const POLICY_RULES: readonly PolicyRule[] = [
   {
     action: 'tty.view',
     entry: '*',
-    description: 'tty view (M1 placeholder)',
-    evaluate: notImplemented('tty.view'),
+    description: 'observe a terminal stream (single-user M3 default allow, allowlist-bounded)',
+    evaluate: (context) => observeTty(context, 'view'),
   },
   {
     action: 'tty.input',
     entry: '*',
-    description: 'tty input (M1 placeholder)',
-    evaluate: notImplemented('tty.input'),
+    description: 'type into a terminal stream (single-user M3 default allow)',
+    evaluate: (context) => observeTty(context, 'input'),
+  },
+  {
+    action: 'tty.createShell',
+    entry: '*',
+    description: 'create/spawn an ops shell (explicit deviceId required)',
+    evaluate: createTtyShell,
+  },
+  {
+    action: 'tty.terminate',
+    entry: '*',
+    description: 'kill a terminal session (explicit deviceId + streamId required)',
+    evaluate: terminateTty,
   },
   {
     action: 'vault.use',

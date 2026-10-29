@@ -39,6 +39,13 @@ export function parseBaselineExternals(source) {
   return [...match[1].matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1])
 }
 
+/** Parse the BUNDLED_MODULES string-literal array (intentional in-bundle deps). */
+export function parseBundledModules(source) {
+  const match = /const\s+BUNDLED_MODULES\s*=\s*\[([\s\S]*?)\]/.exec(source)
+  if (!match) return []
+  return [...match[1].matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1])
+}
+
 /** Package names declared by the web manifest (incl. dsh.client.inject). */
 export function declaredNames(pkg) {
   const names = new Set()
@@ -85,9 +92,23 @@ export function registeredModuleIds(buildSource) {
 export function checkWebExternals({ pkg, buildSource, files }) {
   const violations = []
   const externals = parseBaselineExternals(buildSource)
+  const bundled = parseBundledModules(buildSource)
   const declared = declaredNames(pkg)
   const registered = registeredModuleIds(buildSource)
   const webManifest = 'packages/web/package.json'
+
+  // W-1b: intentionally bundled third-party modules must be declared, so the
+  // bundle stays reproducible and the dependency is visible to pnpm.
+  for (const moduleName of bundled) {
+    const packageName = packageNameOf(moduleName)
+    if (!declared.has(packageName)) {
+      violations.push({
+        rule: 'W-1b',
+        file: webManifest,
+        message: `bundled module ${moduleName} is not declared in package.json`,
+      })
+    }
+  }
 
   for (const external of externals) {
     if (external.endsWith('/*')) {
@@ -122,6 +143,7 @@ export function checkWebExternals({ pkg, buildSource, files }) {
   for (const { file, source } of files) {
     for (const spec of bareImports(source)) {
       if (registered.has(spec)) continue
+      if (bundled.some((moduleName) => matchesExternal(spec, moduleName))) continue
       if (externals.some((external) => matchesExternal(spec, external))) continue
       violations.push({
         rule: 'W-2',
@@ -145,6 +167,8 @@ function clientSourceFiles(root = WEB_DIR) {
         continue
       }
       if (!/\.(ts|tsx)$/.test(name) || name.endsWith('.d.ts')) continue
+      // Tests are not part of the client bundle; vitest imports are irrelevant.
+      if (/\.test\.(ts|tsx)$/.test(name)) continue
       // index.ts is the host-side seat, not part of the browser bundle.
       if (relative(srcDir, full) === 'index.ts') continue
       files.push({ file: relative(ROOT, full), source: readFileSync(full, 'utf8') })

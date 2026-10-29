@@ -74,6 +74,24 @@ describe('outbox drain semantics', () => {
     expect(outboxRows(store.dbPath).map((row) => row.attempts)).toEqual([1, 1])
   })
 
+  it('drains higher priority rows first, preserving insertion order within a band', async () => {
+    const store = openStore({ home: tempHome() })
+    store.withTx(() => {
+      store.outbox.append({ topic: 'bulk', payload: { n: 1 } })
+      store.outbox.append({ topic: 'control', payload: { n: 2 }, priority: 10 })
+      store.outbox.append({ topic: 'bulk', payload: { n: 3 } })
+      store.outbox.append({ topic: 'control', payload: { n: 4 }, priority: 10 })
+    })
+
+    const order: number[] = []
+    await store.outbox.drain((event) => {
+      order.push(Number((event.payload as { n: number }).n))
+      expect(event.priority).toBe(event.topic === 'control' ? 10 : 0)
+    })
+
+    expect(order).toEqual([2, 4, 1, 3])
+  })
+
   it('rejects appends outside a transaction and async withTx callbacks', () => {
     const store = openStore({ home: tempHome() })
     expect(() => store.outbox.append({ topic: 't', payload: {} })).toThrow(

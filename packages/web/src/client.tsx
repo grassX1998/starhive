@@ -97,7 +97,7 @@ export function apply(ctx: ClientContext): void {
       renderFactorySlot={props.renderFactorySlot}
     />
   )
-  const LowerSeat = () => <LowerRegion />
+  const LowerSeat = () => <LowerRegion api={api} />
   const TopBarSeat = () => (
     <StarhiveErrorBoundary scope="顶栏"><TopBar routeStore={routeStore} /></StarhiveErrorBoundary>
   )

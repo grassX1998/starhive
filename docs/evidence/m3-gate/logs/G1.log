@@ -1,0 +1,17 @@
+# G1 — flow start → command step → human_approval (Todo) → succeeded
+status: PASS
+PASS flow definition published with two steps :: flow_cd4b8fb880904312af4ad9e3929537f6
+PASS flow start returned a running Run :: running
+PASS command step succeeded via a real Task receipt :: {"stepIndex":0,"status":"succeeded","taskId":"tsk_bfceb56d7ac4402cb49374f250a2723a","startedAt":"2026-10-29T16:40:09.900Z","finishedAt":"2026-10-29T16:40:09.967Z"}
+PASS flow parked on the human approval step :: {"stepIndex":1,"status":"running","todoId":"todo_780c0e9cbe5a4621b808faa31425a4a9","startedAt":"2026-10-29T16:40:09.968Z"}
+PASS node received exactly one dispatched step Task :: [{"taskId":"tsk_bfceb56d7ac4402cb49374f250a2723a","kind":"job","runtime":"dsh"}]
+PASS approval Todo was proposed :: ["todo_780c0e9cbe5a4621b808faa31425a4a9"]
+PASS approval Todo carries the flow subject :: flow:flr_5c310fc0d6e247708f3e60422b161531:step:1
+PASS Todo accept is recorded :: accepted
+PASS flow run reached succeeded :: succeeded
+PASS both step attempts are succeeded :: [{"stepIndex":0,"status":"succeeded","taskId":"tsk_bfceb56d7ac4402cb49374f250a2723a","startedAt":"2026-10-29T16:40:09.900Z","finishedAt":"2026-10-29T16:40:09.967Z"},{"stepIndex":1,"status":"succeeded","todoId":"todo_780c0e9cbe5a4621b808faa31425a4a9","startedAt":"2026-10-29T16:40:09.968Z","finishedAt":"2026-10-29T16:40:09.997Z"}]
+PASS flow audit records flow.run.start :: flow.run.succeeded,flow.step.approved,flow.step.approval_requested,flow.step.succeeded,flow.step.task_dispatched,flow.run.start
+PASS flow audit records flow.step.task_dispatched :: flow.run.succeeded,flow.step.approved,flow.step.approval_requested,flow.step.succeeded,flow.step.task_dispatched,flow.run.start
+PASS flow audit records flow.step.approval_requested :: flow.run.succeeded,flow.step.approved,flow.step.approval_requested,flow.step.succeeded,flow.step.task_dispatched,flow.run.start
+PASS flow audit records flow.step.succeeded :: flow.run.succeeded,flow.step.approved,flow.step.approval_requested,flow.step.succeeded,flow.step.task_dispatched,flow.run.start
+PASS flow audit records flow.run.succeeded :: flow.run.succeeded,flow.step.approved,flow.step.approval_requested,flow.step.succeeded,flow.step.task_dispatched,flow.run.start

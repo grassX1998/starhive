@@ -72,8 +72,7 @@ export function makeEventBatchEnvelope(
   }) as EnvelopeOfType<'event.batch'>
 }
 
-/** Minimal `task.receipt` carrying a `started` evidence fact. */
-export function makeReceiptEnvelope(): EnvelopeOfType<'task.receipt'> {
+/** Minimal `task.receipt` carrying a `started` evidence fact. */export function makeReceiptEnvelope(): EnvelopeOfType<'task.receipt'> {
   return envelopeSchema.parse({
     v: ENVELOPE_VERSION,
     type: 'task.receipt',
@@ -113,6 +112,33 @@ export function makeDispatchEnvelope(
     ...overrides,
   }
   return envelopeSchema.parse(raw) as EnvelopeOfType<'task.dispatch'>
+}
+
+/** Minimal `tty.stream` batch: one output frame on `tty:$0:%0`. */
+export function makeTtyStreamEnvelope(
+  frames: Array<{ seq: number; text?: string; generation?: number }> = [{ seq: 1 }],
+  streamId = 'tty:$0:%0',
+): EnvelopeOfType<'tty.stream'> {
+  const parsedFrames = frames.map((frame) => ({
+    streamId,
+    generation: frame.generation ?? 1,
+    paneId: '%0',
+    seq: frame.seq,
+    kind: 'output' as const,
+    data: Buffer.from(frame.text ?? `frame-${frame.seq}`, 'utf8').toString('base64'),
+  }))
+  const last = parsedFrames[parsedFrames.length - 1] as (typeof parsedFrames)[number]
+  return envelopeSchema.parse({
+    v: ENVELOPE_VERSION,
+    type: 'tty.stream',
+    messageId: newMessageId(),
+    correlationId: newCorrelationId(),
+    sentAt: new Date().toISOString(),
+    payload: {
+      frames: parsedFrames,
+      cursor: { streamId, generation: last.generation, seq: last.seq },
+    },
+  }) as EnvelopeOfType<'tty.stream'>
 }
 
 /** Untyped JSON shape of an envelope (what actually travels on the wire). */

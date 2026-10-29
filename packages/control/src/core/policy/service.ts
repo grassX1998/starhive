@@ -55,6 +55,8 @@ export interface PolicyOptions {
   readonly now?: () => number
   /** Optional agents-domain adapter; without it agent auth fails closed. */
   readonly agentDefinitions?: AgentDefinitionProvider
+  /** Empty = every device; otherwise tty segments are limited to this list. */
+  readonly ttyDevices?: readonly string[]
 }
 
 type PolicyRepository = RepositoryHandle<typeof POLICY_STATEMENTS>
@@ -93,6 +95,7 @@ export class PolicyService {
   readonly #repo: PolicyRepository
   readonly #tokens: ReadonlyMap<string, string>
   readonly #now: () => number
+  readonly #ttyDevices: readonly string[]
   #agentDefinitions: AgentDefinitionProvider | undefined
 
   constructor(options: PolicyOptions) {
@@ -105,6 +108,7 @@ export class PolicyService {
       (options.tokens ?? []).map((entry) => [entry.token, entry.userId]),
     )
     this.#now = options.now ?? Date.now
+    this.#ttyDevices = [...(options.ttyDevices ?? [])]
     this.#agentDefinitions = options.agentDefinitions
   }
 
@@ -303,6 +307,7 @@ export class PolicyService {
       principal,
       scope,
       peerPolicyFor: (agentId) => this.#peerPolicyFor(agentId),
+      ttyDevices: this.#ttyDevices,
     })
     return {
       allowed: outcome.allowed,

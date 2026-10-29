@@ -1,0 +1,6 @@
+M3 acceptance 2026-10-29T16:40:09.795Z
+git cdfdfda608f08964dad30421681d1fae01417fdf (dirty)
+PASS: G1, G2, G3
+FAIL: -
+assertions: 23
+evidence: /home/grasszhang/workspace/projects/starhive/docs/evidence/m3-gate

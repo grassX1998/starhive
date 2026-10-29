@@ -18,7 +18,15 @@
  *
  * An ack here is **delivery evidence only** (accepted ≠ done, docs/21 §4.2):
  * business completion is a `task.receipt` handled by the tasks domain.
- * Not in M1: provisioning, reconcile cursors, tty relay.
+ *
+ * M3 adds the tty relay: inbound `tty.stream` batches are validated by the
+ * contracts parser, then handed opaquely to {@link TtyRelay} and acked. They do
+ * not enter the durable inbox (terminal bytes are high-volume and ephemeral),
+ * but a bounded messageId window keeps retransmits from duplicating frames.
+ * Terminal consumers must never be on the synchronous control path: push
+ * delivery is scheduled on the low-priority queue.
+ *
+ * Not here: provisioning tokens and tty permissions (core-policy owns those).
  *
  * @module @starhive/control/transport/gateway
  */
@@ -38,6 +46,8 @@ import {
   type EventGap,
   type ReconcileRequestPayload,
   type ReconcileResponsePayload,
+  type TtyStreamCursor,
+  type TtyStreamPayload,
 } from '@starhive/contracts'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 import type { OutboxDrainResult, OutboxEvent, StoreService } from '../core/store/index.js'
@@ -56,9 +66,21 @@ import {
   ReconcileTracker,
   type TrackedCursorView,
 } from './reconcile.js'
+import {
+  TtyRelay,
+  type TtyRelayListener,
+  type TtyRelayReadResult,
+  type TtyRelayStreamView,
+} from './tty-relay.js'
 
 /** Outbox topic owned by this plugin. */
 export const TRANSPORT_OUTBOX_TOPIC = 'transport.envelope'
+
+/**
+ * Outbox priority for control messages that steer a live terminal (docs/21
+ * §4.4: control messages outrank bulk traffic). Bulk task dispatch stays at 0.
+ */
+export const TRANSPORT_CONTROL_PRIORITY = 10
 
 /** Payload persisted in the shared outbox for one outbound envelope. */
 export interface TransportOutboxPayload {
@@ -92,6 +114,8 @@ export interface DeviceConnection {
 export interface TransportGatewayOptions extends Config {
   readonly store: StoreService
   logger?: TransportLogger
+  /** Test seam: override the low-priority tty relay scheduler. */
+  readonly ttyScheduleFlush?: (flush: () => void) => void
 }
 
 /** A device sighting derived from a register or heartbeat (devices persistence). */
@@ -152,10 +176,13 @@ export type DeliveryEventListener = (event: DeliveryEvent) => void
 
 type AckOutcome = DeliveryAckResult | null
 
-/** Envelope types with business meaning; register/heartbeat stay ephemeral. */
+/**
+ * Envelope types with business meaning; register/heartbeat stay ephemeral and
+ * `tty.stream` is relayed opaquely (it never reaches a domain handler).
+ */
 export type InboundEnvelopeType = Exclude<
   EnvelopeType,
-  'device.register' | 'device.heartbeat'
+  'device.register' | 'device.heartbeat' | 'tty.stream'
 >
 
 /** Handler for one inbound business envelope type. */
@@ -223,6 +250,8 @@ function isReconcileRequest(
 export class TransportGateway {
   readonly store: StoreService
   readonly config: ResolvedTransportConfig
+  /** Pull/push terminal relay; opaque to frame contents (docs/21 §4.4). */
+  readonly ttyRelay: TtyRelay
 
   readonly #logger: TransportLogger
   readonly #inbox: TransportInbox
@@ -233,6 +262,8 @@ export class TransportGateway {
   readonly #deviceListeners = new Set<DeviceEventListener>()
   readonly #deliveryListeners = new Set<DeliveryEventListener>()
   readonly #inboundHandlers = new Map<InboundEnvelopeType, Set<AnyInboundHandler>>()
+  /** Recent tty.stream messageIds; the stream is ephemeral, not inbox-persisted. */
+  readonly #recentTty = new Map<string, true>()
 
   #wss: WebSocketServer | null = null
   #drainTimer: ReturnType<typeof setInterval> | null = null
@@ -245,6 +276,13 @@ export class TransportGateway {
     this.config = resolveTransportConfig(options)
     this.#logger = options.logger ?? NOOP_LOGGER
     this.#inbox = new TransportInbox(options.store)
+    this.ttyRelay = new TtyRelay({
+      maxFramesPerStream: this.config.ttyBufferFrames,
+      maxPendingFrames: this.config.ttySubscriberBacklog,
+      ...(options.ttyScheduleFlush === undefined
+        ? {}
+        : { scheduleFlush: options.ttyScheduleFlush }),
+    })
   }
 
   // -------------------------------------------------------------------------
@@ -308,6 +346,7 @@ export class TransportGateway {
     }
 
     for (const waiter of [...this.#waiters.values()]) waiter.settle(null)
+    this.ttyRelay.clear()
 
     const wss = this.#wss
     this.#wss = null
@@ -416,19 +455,53 @@ export class TransportGateway {
    * Persist an outbound envelope in the shared outbox (one transaction) and
    * kick the drain loop. Returns the outbox row id.
    *
+   * `priority` is forwarded to the outbox; control messages that steer a live
+   * terminal use {@link TRANSPORT_CONTROL_PRIORITY} so they overtake bulk work.
    * Delivery is attempted immediately when the device is connected; otherwise
    * the row stays pending until a later drain pass (or a reconnect).
    */
-  sendToDevice(deviceId: string, envelope: Envelope): number {
+  sendToDevice(
+    deviceId: string,
+    envelope: Envelope,
+    options: { readonly priority?: number } = {},
+  ): number {
     const target = parseOutboxPayload({ deviceId, envelope })
     const rowId = this.store.withTx(() =>
       this.store.outbox.append({
         topic: TRANSPORT_OUTBOX_TOPIC,
         payload: target,
+        ...(options.priority === undefined ? {} : { priority: options.priority }),
       }),
     )
     void this.drain()
     return rowId
+  }
+
+  // -------------------------------------------------------------------------
+  // tty relay (docs/21 §4.4)
+  // -------------------------------------------------------------------------
+
+  /** Push subscription to one device stream; returns the unsubscribe handle. */
+  subscribeTty(
+    deviceId: string,
+    streamId: string,
+    listener: TtyRelayListener,
+  ): () => void {
+    return this.ttyRelay.subscribe(deviceId, streamId, listener)
+  }
+
+  /** Pull buffered frames after `cursor` (M3 browser polling). */
+  readTty(
+    deviceId: string,
+    streamId: string,
+    cursor?: TtyStreamCursor,
+  ): TtyRelayReadResult {
+    return this.ttyRelay.read(deviceId, streamId, cursor)
+  }
+
+  /** Known terminal streams (diagnostics / tty sessions projection). */
+  listTtyStreams(deviceId?: string): TtyRelayStreamView[] {
+    return this.ttyRelay.listStreams(deviceId)
   }
 
   // -------------------------------------------------------------------------
@@ -637,6 +710,14 @@ export class TransportGateway {
       return
     }
 
+    // Terminal output is ephemeral: relay it opaquely and ack without growing
+    // the durable inbox. A bounded messageId window keeps retransmits from
+    // duplicating frames (the node retries when an ack is lost).
+    if (envelope.type === 'tty.stream') {
+      this.handleTtyStream(connection, envelope)
+      return
+    }
+
     // Business envelope: inbox-first durability, then ack (docs/21 §4.2). The
     // `duplicate` flag mirrors node-core; a duplicate is never dispatched again.
     const inserted = this.#inbox.insert(envelope)
@@ -826,6 +907,58 @@ export class TransportGateway {
       lastSeenAt: connection.lastSeenAt,
       connectionId: connection.connectionId,
     })
+  }
+
+  private handleTtyStream(
+    connection: DeviceConnection,
+    envelope: EnvelopeOfType<'tty.stream'>,
+  ): void {
+    const deviceId = connection.deviceId
+    if (deviceId === undefined) {
+      this.#logger.warn('[starhive-transport] tty.stream before device.register', {
+        connectionId: connection.connectionId,
+        messageId: envelope.messageId,
+      })
+      // Acknowledge so the node does not retry forever; the frames are unusable
+      // until the connection is bound to a device.
+      this.sendAck(connection.socket, envelope.messageId, false)
+      return
+    }
+
+    const duplicate = this.#noteTtyMessage(envelope.messageId)
+    this.sendAck(connection.socket, envelope.messageId, duplicate)
+    if (duplicate) return
+
+    try {
+      const result = this.ttyRelay.ingest(deviceId, envelope.payload)
+      if (result.droppedFrames > 0) {
+        // Relay-side instrumentation: the buffer bound was hit, consumers will
+        // receive an explicit gap frame. Counted per stream and never silent.
+        this.#logger.warn('[starhive-transport] tty relay dropped frames', {
+          deviceId,
+          streamId: result.streamId,
+          droppedFrames: result.droppedFrames,
+        })
+      }
+    } catch (error) {
+      this.#logger.warn('[starhive-transport] tty relay ingest failed', {
+        deviceId,
+        streamId: envelope.payload.cursor.streamId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  /** `true` when this messageId was already relayed (bounded FIFO window). */
+  #noteTtyMessage(messageId: string): boolean {
+    if (this.#recentTty.has(messageId)) return true
+    this.#recentTty.set(messageId, true)
+    while (this.#recentTty.size > this.config.ttyDedupeSize) {
+      const oldest = this.#recentTty.keys().next()
+      if (oldest.done === true) break
+      this.#recentTty.delete(oldest.value)
+    }
+    return false
   }
 
   private emitDeviceEvent(event: DeviceEvent): void {

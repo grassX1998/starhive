@@ -1,9 +1,9 @@
-M2 acceptance 2026-10-29T15:10:08.352Z
-git head=33b52eb402de461a398c997a70824666987781e0 dirty=true
+M2 acceptance 2026-10-29T15:12:29.256Z
+git head=4a08d5c3e0b5c2400c5e68c890369c90dc2ba05c dirty=true
 build: lib output is newer than src; using it
 assembly: control plugins mounted (store/policy/transport/devices/tasks/agents/scenarios/todo/api); node-core + mock DSH driver active
 PASS todo.inv2 accept → accepted: accepted
-PASS todo.inv2 dispatch links the Task id back onto the Todo: ["tsk_9c70232a5c7f412fb136f0ec216c74ad"]
+PASS todo.inv2 dispatch links the Task id back onto the Todo: ["tsk_a184bd10190c41fca342522390cf92f0"]
 PASS todo.inv2 task reached running through a started receipt: running
 PASS todo.inv2 task delivery advanced beyond pending: acked
 PASS todo.inv2 accepted → dismissed is legal: dismissed
@@ -11,12 +11,12 @@ PASS todo.inv2 dismiss left the Task running (INV-2): running
 PASS todo.inv2 running turn has a node session to release
 PASS todo.inv2 Task advanced only on its own evidence
 PASS todo.inv2 Todo stayed dismissed after Task success: dismissed
-PASS todo.inv2 dispatchedTaskIds survived the Todo decision: ["tsk_9c70232a5c7f412fb136f0ec216c74ad"]
+PASS todo.inv2 dispatchedTaskIds survived the Todo decision: ["tsk_a184bd10190c41fca342522390cf92f0"]
 PASS todo.inv2 todo audit remains queryable (propose/decide/dispatch): todo.decide,todo.dispatch,todo.decide,todo.propose
 PASS todo.inv2 task audit visible through audit/list: 4 rows
 PASS todo.inv2 cancelRequested recorded on the Task: {"accepted":true,"cancelRequested":true,"status":"running"}
 PASS todo.inv2 Task cancel did not revert the Todo status: accepted
-PASS todo.inv2 Task cancel kept the back-link intact: ["tsk_13cfd07662f241d4915281487aa7c413"]
+PASS todo.inv2 Task cancel kept the back-link intact: ["tsk_7d12edcd5c1b43d889bf3c0138850652"]
 PASS todo.inv2 cancel completion audit recorded on the Task: task.receipt.applied,task.cancel.completed,task.cancel.requested,task.receipt.applied,task.delivery.sent,task.submit
 PASS todo.state-machine proposed → accepted: accepted
 PASS todo.state-machine accepted → dismissed: dismissed
@@ -31,17 +31,17 @@ PASS todo.state-machine unknown Todo is not found: todo_not_found
 PASS todo.state-machine dispatch requires an existing agent first: agent_not_found
 PASS todo.state-machine dispatch of a non-accepted Todo is refused: todo_not_accepted
 PASS todo.multi-task two dispatches create distinct Tasks
-PASS todo.multi-task both Task ids are linked back in dispatch order: ["tsk_2c9fbcb06af34c74a74165da81744f18","tsk_bdb344e9e0994cd98d24876189a0f6fe"]
+PASS todo.multi-task both Task ids are linked back in dispatch order: ["tsk_230f94fd31224744a50782a36d17574a","tsk_f2ebaf8e705e4cf8b69d625f74ea1d83"]
 PASS todo.multi-task first Task carries its own prompt: multi task one
 PASS todo.multi-task second Task carries its own prompt: multi task two
 PASS todo.subjects subject prefix infers roadmap when subjectKind is omitted: roadmap
-PASS todo.subjects kind device holds its Todo: todo_a9a1678323df4d5ba0a51f12d3faebda
-PASS todo.subjects kind agent holds its Todo: todo_f82ea3efa8864893b903351cfe80cc09
-PASS todo.subjects kind scenario holds its Todo: todo_41450c0c52184a8f98c820c46bbbe06e
-PASS todo.subjects kind project holds its Todo: todo_3365706e7d0446ffad3ccddaf87c383c
-PASS todo.subjects kind roadmap holds its Todo: todo_5c0e86316e704fcd950f52a4803ec7b8
-PASS todo.subjects kind review holds its Todo: todo_66e0e7f53cbd492b91d07b737a49cde9
-PASS todo.subjects kind system holds its Todo: todo_f80ace018f584e6cb7b893bc9199669f
+PASS todo.subjects kind device holds its Todo: todo_06a8d7476cd24c77b5a91ce8f31942ac
+PASS todo.subjects kind agent holds its Todo: todo_6a8650b2c9ba459d81d0b8bced1fa17f
+PASS todo.subjects kind scenario holds its Todo: todo_548645ebc27246c181187bdfdb93e0f2
+PASS todo.subjects kind project holds its Todo: todo_7508fa81085d4fc780c99502f405eb48
+PASS todo.subjects kind roadmap holds its Todo: todo_53eb02bad3074b58810e5dfdf90b75ad
+PASS todo.subjects kind review holds its Todo: todo_3589937275dd4fb3b4ff2ba598a51078
+PASS todo.subjects kind system holds its Todo: todo_422b1cb63e3c4b26b32ebae877a0926d
 PASS todo.subjects all seven kinds have a non-empty group
 PASS todo.subjects grouping is a partition (counts sum to list length)
 PASS todo.subjects todo/list filters by subject kind: 2 roadmap todos
@@ -51,9 +51,9 @@ PASS scenarios.crud seed scn_quant exists: scn_work,scn_quant,scn_nas,scn_agents
 PASS scenarios.crud seed scn_nas exists: scn_work,scn_quant,scn_nas,scn_agents
 PASS scenarios.crud seed scn_agents exists: scn_work,scn_quant,scn_nas,scn_agents
 PASS scenarios.crud four initial scenarios present (需求#3)
-PASS scenarios.crud project create: {"id":"prj_06f606c19d0f46f6861c73621c4181de","name":"starhive","repoPath":"/home/work/starhive","scenarioId":"scn_work"}
+PASS scenarios.crud project create: {"id":"prj_a65dc011eacf492084a9c40cfaee6d85","name":"starhive","repoPath":"/home/work/starhive","scenarioId":"scn_work"}
 PASS scenarios.crud project read by scenario
-PASS scenarios.crud scenario projectIds derived from the project: ["prj_06f606c19d0f46f6861c73621c4181de"]
+PASS scenarios.crud scenario projectIds derived from the project: ["prj_a65dc011eacf492084a9c40cfaee6d85"]
 PASS scenarios.crud project update: starhive-m2
 PASS scenarios.crud project update is read back
 PASS scenarios.crud deleting a scenario with projects is refused: scenario_has_projects
@@ -61,5 +61,5 @@ PASS scenarios.crud project delete
 PASS scenarios.crud project delete is read back
 PASS scenarios.crud scenario delete after projects are gone
 PASS scenarios.crud deleted scenario is absent
-PASS scenarios.crud resource registration (thin M2 form): res_a3af780886164f23b64052cc0ead61f0
+PASS scenarios.crud resource registration (thin M2 form): res_d29a49057c424f9ba614fb7ebc2eee79
 PASS scenarios.crud resource read back: 1 resources

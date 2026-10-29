@@ -14,16 +14,18 @@ import type {
 } from '@starhive/contracts'
 
 /**
- * Actions the M1 rule table knows about. Anything else is denied as unknown,
+ * Actions the rule table knows about. Anything else is denied as unknown,
  * which is what makes `authorize()` fail-closed.
  *
- * `tty.*` and `vault.use` are interface placeholders in M1; their rows deny.
+ * `vault.use` is still an M1 interface placeholder; its row denies.
  */
 export const POLICY_ACTIONS = [
   'task.submit',
   'task.cancel',
   'tty.view',
   'tty.input',
+  'tty.createShell',
+  'tty.terminate',
   'vault.use',
 ] as const
 
@@ -47,6 +49,7 @@ export type PolicyDenialCode =
   | 'POLICY_PEER_REPLYABLE_DATA'
   | 'POLICY_CANCEL_NOT_INITIATOR'
   | 'POLICY_DELEGATION_OUT_OF_SCOPE'
+  | 'POLICY_TTY_DEVICE_NOT_ALLOWED'
   | 'POLICY_NOT_IMPLEMENTED'
 
 /**

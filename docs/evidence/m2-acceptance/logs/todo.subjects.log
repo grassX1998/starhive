@@ -1,13 +1,13 @@
 # todo.subjects — seven subject kinds group correctly (with roadmap inference)
 status: PASS
 PASS subject prefix infers roadmap when subjectKind is omitted :: roadmap
-PASS kind device holds its Todo :: todo_a9a1678323df4d5ba0a51f12d3faebda
-PASS kind agent holds its Todo :: todo_f82ea3efa8864893b903351cfe80cc09
-PASS kind scenario holds its Todo :: todo_41450c0c52184a8f98c820c46bbbe06e
-PASS kind project holds its Todo :: todo_3365706e7d0446ffad3ccddaf87c383c
-PASS kind roadmap holds its Todo :: todo_5c0e86316e704fcd950f52a4803ec7b8
-PASS kind review holds its Todo :: todo_66e0e7f53cbd492b91d07b737a49cde9
-PASS kind system holds its Todo :: todo_f80ace018f584e6cb7b893bc9199669f
+PASS kind device holds its Todo :: todo_06a8d7476cd24c77b5a91ce8f31942ac
+PASS kind agent holds its Todo :: todo_6a8650b2c9ba459d81d0b8bced1fa17f
+PASS kind scenario holds its Todo :: todo_548645ebc27246c181187bdfdb93e0f2
+PASS kind project holds its Todo :: todo_7508fa81085d4fc780c99502f405eb48
+PASS kind roadmap holds its Todo :: todo_53eb02bad3074b58810e5dfdf90b75ad
+PASS kind review holds its Todo :: todo_3589937275dd4fb3b4ff2ba598a51078
+PASS kind system holds its Todo :: todo_422b1cb63e3c4b26b32ebae877a0926d
 PASS all seven kinds have a non-empty group
 PASS grouping is a partition (counts sum to list length)
 PASS todo/list filters by subject kind :: 2 roadmap todos

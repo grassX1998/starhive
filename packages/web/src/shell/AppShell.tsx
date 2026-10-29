@@ -5,6 +5,7 @@ import type { StarhiveApi } from '../api/client'
 import { AdminView } from '../views/AdminView'
 import { ConversationView } from '../views/ConversationView'
 import { ScenarioView } from '../views/ScenarioView'
+import { TerminalRegion } from '../views/TerminalRegion'
 import { TodoView } from '../views/TodoView'
 import { StarhiveErrorBoundary, throwIfDebugError } from './ErrorBoundary'
 import { PlaceholderView } from './PlaceholderView'
@@ -127,12 +128,7 @@ export function UpperRegion({
   return <PlaceholderView view={definition.view} />
 }
 
-/** Default occupant of `starhive.lower` (real xterm/tmux arrives in M3). */
-export function LowerRegion() {
-  return (
-    <div className="sh-terminal" data-starhive-terminal="placeholder">
-      <p className="sh-terminal-line"><span className="sh-terminal-prompt">$</span> starhive terminal (M3)</p>
-      <p className="sh-terminal-note">下区终端占位 · xterm / tmux 接线在 M1 有界 tty 实验后接入</p>
-    </div>
-  )
+/** Default occupant of `starhive.lower`: web-term (xterm over the tty relay). */
+export function LowerRegion({ api }: { api: StarhiveApi }) {
+  return <TerminalRegion api={api} />
 }

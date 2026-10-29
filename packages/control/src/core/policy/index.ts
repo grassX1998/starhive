@@ -28,6 +28,8 @@ export const provide = 'starhive.policy'
 /** Config surface: M1 web authentication is a static token map. */
 export interface Config {
   tokens?: StaticToken[]
+  /** Empty = every device; otherwise tty view/input/createShell/terminate are limited. */
+  ttyDevices?: string[]
 }
 
 /** Schemastery validator for {@link Config}. */
@@ -40,6 +42,9 @@ export const Config: Schema<Config> = Schema.object({
   )
     .default([])
     .description('static web token → user mapping (M1)'),
+  ttyDevices: Schema.array(Schema.string())
+    .default([])
+    .description('tty device allowlist (empty = all devices)'),
 })
 
 /**
@@ -51,7 +56,11 @@ export function apply(ctx: Context, config: Config): void {
   if (store === undefined) {
     throw new Error(`starhive-core-policy requires the "${STORE_SERVICE}" service`)
   }
-  const service = new PolicyService({ store, tokens: config.tokens ?? [] })
+  const service = new PolicyService({
+    store,
+    tokens: config.tokens ?? [],
+    ttyDevices: config.ttyDevices ?? [],
+  })
   ctx.provide(provide, service)
 }
 

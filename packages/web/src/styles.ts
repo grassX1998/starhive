@@ -47,7 +47,7 @@ export const shellStyles = `
 /* Main panel: fills the stock keyed main outlet; top padding clears the overlay strip. */
 .sh-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; padding-top: 48px; background: var(--sh-bg); }
 .sh-upper { flex: 1 1 65%; min-height: 0; overflow-y: auto; padding: 26px 32px 20px; background: var(--sh-panel); }
-.sh-lower { flex: 0 0 35%; min-height: 150px; min-width: 0; overflow: auto; border-top: 1px solid var(--sh-line); background: #0b1220; }
+.sh-lower { flex: 0 0 35%; min-height: 150px; min-width: 0; overflow: hidden; border-top: 1px solid var(--sh-line); background: #0b1220; }
 
 .sh-placeholder { max-width: 780px; margin: 0 auto; padding: 10px 0 24px; }
 .sh-placeholder-eyebrow { color: var(--sh-muted); font-size: 10px; letter-spacing: 1.4px; text-transform: uppercase; }
@@ -66,6 +66,27 @@ export const shellStyles = `
 .sh-terminal-line { margin: 0; }
 .sh-terminal-prompt { color: #4ade80; margin-right: 6px; }
 .sh-terminal-note { margin: 7px 0 0; color: #64748b; font-size: 10px; }
+
+/* M3 web-term: header controls + xterm viewport */
+.sh-term { display: flex; flex-direction: column; height: 100%; min-height: 0; color: #cbd5e1; }
+.sh-term-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 7px 10px; border-bottom: 1px solid #1e293b; background: #0f172a; font: 11px/1.4 'Avenir Next', 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+.sh-term-field { display: inline-flex; align-items: center; gap: 5px; color: #94a3b8; white-space: nowrap; }
+.sh-term-field--grow { flex: 1 1 220px; min-width: 140px; }
+.sh-term-field--grow input { flex: 1; min-width: 0; }
+.sh-term-bar select, .sh-term-bar input { height: 24px; padding: 0 6px; border: 1px solid #334155; border-radius: 4px; background: #111c2e; color: #e2e8f0; font: inherit; }
+.sh-term-bar button { height: 24px; padding: 0 10px; border: 1px solid #334155; border-radius: 4px; background: #1e293b; color: #cbd5e1; font: inherit; }
+.sh-term-bar button:hover:not(:disabled) { border-color: #38bdf8; color: #e0f2fe; }
+.sh-term-bar button:disabled { opacity: .45; cursor: not-allowed; }
+.sh-term-bar button[data-tty-terminate] { border-color: #7f1d1d; color: #fca5a5; }
+.sh-term-status { margin-left: auto; color: #64748b; white-space: nowrap; }
+.sh-term-status[data-tty-status-text]::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: #64748b; }
+.sh-term[data-tty-status="attached"] .sh-term-status[data-tty-status-text]::before { background: #22c55e; }
+.sh-term[data-tty-status="error"] .sh-term-status[data-tty-status-text]::before { background: #ef4444; }
+.sh-term-gap { padding: 2px 7px; border: 1px solid #78350f; border-radius: 4px; background: #451a03; color: #fbbf24; font-size: 10px; }
+.sh-term-screen { flex: 1 1 auto; min-height: 0; padding: 6px 8px; overflow: hidden; }
+.sh-term-screen .xterm { height: 100%; }
+.sh-term-screen .xterm-viewport { overflow-y: auto; background: transparent !important; }
+.sh-term-error { margin: 0; padding: 5px 10px; border-top: 1px solid #7f1d1d; background: #1f1013; color: #fca5a5; font: 11px/1.5 ui-monospace, 'SFMono-Regular', Consolas, Menlo, monospace; }
 
 .sh-error-card { position: fixed; z-index: 40; top: 72px; left: 50%; transform: translateX(-50%); width: min(560px, calc(100vw - 32px)); padding: 22px 24px; border: 1px solid var(--sh-line); border-radius: 12px; background: var(--sh-panel); box-shadow: 0 18px 50px #0f172a2e; }
 .sh-error-card h2 { margin: 10px 0 8px; font-size: 18px; }

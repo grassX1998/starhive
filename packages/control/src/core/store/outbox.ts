@@ -10,6 +10,11 @@ import { nowIso } from './util.js'
 export interface OutboxEventInput {
   readonly topic: string
   readonly payload: unknown
+  /**
+   * Higher values drain first (docs/21 §4.4: control messages outrank bulk
+   * terminal traffic). Defaults to `0`; ties keep insertion order.
+   */
+  readonly priority?: number
 }
 
 /** Event handed to a drain handler. */
@@ -17,6 +22,7 @@ export interface OutboxEvent {
   readonly id: number
   readonly topic: string
   readonly payload: unknown
+  readonly priority: number
   /** Attempts **before** this handler invocation. */
   readonly attempts: number
 }
@@ -57,21 +63,21 @@ export class Outbox {
   constructor(db: StoreDatabase, tx: TransactionManager) {
     this.#tx = tx
     this.#insert = db.prepare(`
-      INSERT INTO outbox (topic, payload, status, attempts, created_at, updated_at)
-      VALUES (?, ?, 'pending', 0, ?, ?)
+      INSERT INTO outbox (topic, payload, priority, status, attempts, created_at, updated_at)
+      VALUES (?, ?, ?, 'pending', 0, ?, ?)
     `)
     this.#selectPending = db.prepare(`
-      SELECT id, topic, payload, attempts
+      SELECT id, topic, payload, priority, attempts
       FROM outbox
       WHERE status = 'pending'
-      ORDER BY id
+      ORDER BY priority DESC, id
       LIMIT ?
     `)
     this.#selectPendingByTopic = db.prepare(`
-      SELECT id, topic, payload, attempts
+      SELECT id, topic, payload, priority, attempts
       FROM outbox
       WHERE status = 'pending' AND topic = ?
-      ORDER BY id
+      ORDER BY priority DESC, id
       LIMIT ?
     `)
     this.#markDone = db.prepare(`
@@ -90,12 +96,16 @@ export class Outbox {
   append(event: OutboxEventInput): number {
     this.#tx.requireActive('outbox.append()')
     if (event.topic.length === 0) throw new Error('outbox event topic must not be empty')
+    const priority = event.priority ?? 0
+    if (!Number.isInteger(priority)) {
+      throw new Error('outbox event priority must be an integer')
+    }
     const payload = JSON.stringify(event.payload)
     if (payload === undefined) {
       throw new Error('outbox event payload must be JSON-serializable')
     }
     const now = nowIso()
-    const result = this.#insert.run(event.topic, payload, now, now)
+    const result = this.#insert.run(event.topic, payload, priority, now, now)
     return Number(result.lastInsertRowid)
   }
 
@@ -136,6 +146,7 @@ export class Outbox {
         id: Number(row.id),
         topic: String(row.topic),
         payload: JSON.parse(String(row.payload)) as unknown,
+        priority: Number(row.priority ?? 0),
         attempts: Number(row.attempts),
       }
       try {

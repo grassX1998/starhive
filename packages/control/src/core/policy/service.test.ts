@@ -45,6 +45,7 @@ interface MakeServiceOptions {
   tokens?: StaticToken[]
   provider?: AgentDefinitionProvider
   now?: () => number
+  ttyDevices?: readonly string[]
 }
 
 function makeService(options: MakeServiceOptions = {}) {
@@ -54,6 +55,7 @@ function makeService(options: MakeServiceOptions = {}) {
     tokens: options.tokens,
     now: options.now,
     agentDefinitions: options.provider,
+    ttyDevices: options.ttyDevices,
   })
   return { store, service }
 }
@@ -284,13 +286,66 @@ describe('fail-closed authorization', () => {
     expect(decision.code).toBe('POLICY_MALFORMED_SCOPE')
   })
 
-  it('keeps tty and vault as denying M1 placeholders', () => {
+  it('keeps vault as a denying M1 placeholder', () => {
     const { service } = makeService()
-    for (const action of ['tty.view', 'tty.input', 'vault.use'] as const) {
-      const decision = service.authorize(webUser, action, {})
-      expect(decision.allowed).toBe(false)
-      expect(decision.code).toBe('POLICY_NOT_IMPLEMENTED')
+    const decision = service.authorize(webUser, 'vault.use', {})
+    expect(decision.allowed).toBe(false)
+    expect(decision.code).toBe('POLICY_NOT_IMPLEMENTED')
+  })
+
+  it('allows tty view/input for the single web user with an explicit device', () => {
+    const { service } = makeService()
+    const deviceId = newDeviceId()
+    for (const action of ['tty.view', 'tty.input'] as const) {
+      const decision = service.authorize(webUser, action, { deviceId })
+      expect(decision.allowed).toBe(true)
+      expect(decision.code).toBeUndefined()
     }
+    expect(service.authorize(webUser, 'tty.view', {}).code).toBe('POLICY_MALFORMED_SCOPE')
+  })
+
+  it('bounds every tty segment by the configured device allowlist', () => {
+    const allowed = newDeviceId()
+    const other = newDeviceId()
+    const { service } = makeService({ ttyDevices: [allowed] })
+    const scope = { deviceId: allowed, streamId: 'tty:$0:%0' }
+    expect(service.authorize(webUser, 'tty.view', scope).allowed).toBe(true)
+    expect(service.authorize(webUser, 'tty.input', scope).allowed).toBe(true)
+    expect(service.authorize(webUser, 'tty.createShell', { deviceId: allowed }).allowed).toBe(true)
+    expect(service.authorize(webUser, 'tty.terminate', scope).allowed).toBe(true)
+
+    for (const action of ['tty.view', 'tty.input', 'tty.createShell', 'tty.terminate'] as const) {
+      const decision = service.authorize(webUser, action, {
+        deviceId: other,
+        streamId: 'tty:$0:%0',
+      })
+      expect(decision.allowed).toBe(false)
+      expect(decision.code).toBe('POLICY_TTY_DEVICE_NOT_ALLOWED')
+    }
+  })
+
+  it('requires explicit target parameters for shell creation and termination', () => {
+    const { service } = makeService()
+    const deviceId = newDeviceId()
+    expect(service.authorize(webUser, 'tty.createShell', {}).code).toBe('POLICY_MALFORMED_SCOPE')
+    expect(
+      service.authorize(webUser, 'tty.terminate', { deviceId }).code,
+    ).toBe('POLICY_MALFORMED_SCOPE')
+    expect(
+      service.authorize(webUser, 'tty.terminate', { deviceId, streamId: 'tty:$0:%0' }).allowed,
+    ).toBe(true)
+  })
+
+  it('refuses tty segments to agent principals and terminate to non-web users', () => {
+    const agentId = newAgentId()
+    const deviceId = newDeviceId()
+    const { service } = makeService({ provider: makeProvider(agentId, deviceId) })
+    const agent = { kind: 'agent', agentId } as const
+    expect(service.authorize(agent, 'tty.view', { deviceId }).allowed).toBe(false)
+    expect(service.authorize(agent, 'tty.input', { deviceId }).allowed).toBe(false)
+    expect(service.authorize(agent, 'tty.terminate', { deviceId, streamId: 'tty:$0:%0' }).code).toBe(
+      'POLICY_PRINCIPAL_NOT_PERMITTED',
+    )
   })
 })
 

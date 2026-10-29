@@ -1,0 +1,26 @@
+M3 web-term assertion 2026-10-29T16:40:10.022Z
+assembly: control (store/policy/transport/devices/agents/api) + node (core/agentd/tty) mounted
+PASS agentd provisioned and claimed a real tmux session: {"instanceId":"inst_m3_web_tty","agentDefinitionId":"agt_797c49bff12b461f8a89b087e081bb50","definitionRevision":"v1","socket":"starhive-m3-web-tty-1764605","sessionName":"starhive-m3-web-tty-1764605","sessionId":"$0","paneId":"%0","generation":1,"state":"claimed","updatedAt":"2026-10-29T16:40:10.169Z"}
+tmux socket=starhive-m3-web-tty-1764605 session=starhive-m3-web-tty-1764605 $0:%0
+PASS T1 tty/sessions lists the device and its tty agent: [{"id":"dev_m3_webtty_node","name":"dev_m3_webtty_node","online":true,"ttyAgents":[{"agentDefId":"agt_797c49bff12b461f8a89b087e081bb50","name":"m3-web-tty agent","version":"v1"}]}]
+PASS T2 tty/attach returned an attachment handle: att_371fd5bcdfc9a27a
+PASS T2 attach produced the bounded snapshot: tty$
+PASS T2 tty/sessions now projects the observed stream as claimed/attached: [{"deviceId":"dev_m3_webtty_node","deviceName":"dev_m3_webtty_node","online":true,"streamId":"tty:$0:%0","paneId":"%0","generation":1,"lastSeq":1,"mode":"agent","attached":true,"claimed":true,"lastSeenAt":"2026-10-29T16:40:10.186Z"}]
+PASS T2 typed echo is visible in the relayed output: "echo hello-m3-web-tty\r\n\u001b[?2004l\rhello-m3-web-tty\r\n\u001b[?2004htty$ "
+PASS T3 device allowlist denies attach through policy: policy_denied
+PASS T3 terminate refuses a stream control has no claim on: stream_not_claimed
+PASS T4 detach released the attachment
+PASS T4 re-attach reset and took a fresh snapshot: tty$ echo hello-m3-web-tty
+hello-m3-web-tty
+tty$
+PASS T4 terminate accepted on the claimed stream
+PASS T4 terminate killed the real tmux session
+PASS T5 audit records policy.allow: tty.terminate,policy.allow,tty.attach,policy.allow,tty.detach,tty.terminate.deny,policy.allow,tty.attach.deny,policy.allow,policy.allow,tty.attach,policy.allow,device.seen,agent.definition.seed,device.self.register
+PASS T5 audit records tty.attach: tty.terminate,policy.allow,tty.attach,policy.allow,tty.detach,tty.terminate.deny,policy.allow,tty.attach.deny,policy.allow,policy.allow,tty.attach,policy.allow,device.seen,agent.definition.seed,device.self.register
+PASS T5 audit records tty.detach: tty.terminate,policy.allow,tty.attach,policy.allow,tty.detach,tty.terminate.deny,policy.allow,tty.attach.deny,policy.allow,policy.allow,tty.attach,policy.allow,device.seen,agent.definition.seed,device.self.register
+PASS T5 audit records tty.terminate: tty.terminate,policy.allow,tty.attach,policy.allow,tty.detach,tty.terminate.deny,policy.allow,tty.attach.deny,policy.allow,policy.allow,tty.attach,policy.allow,device.seen,agent.definition.seed,device.self.register
+PASS T5 audit records tty.attach.deny: tty.terminate,policy.allow,tty.attach,policy.allow,tty.detach,tty.terminate.deny,policy.allow,tty.attach.deny,policy.allow,policy.allow,tty.attach,policy.allow,device.seen,agent.definition.seed,device.self.register
+PASS T5 audit records tty.terminate.deny: tty.terminate,policy.allow,tty.attach,policy.allow,tty.detach,tty.terminate.deny,policy.allow,tty.attach.deny,policy.allow,policy.allow,tty.attach,policy.allow,device.seen,agent.definition.seed,device.self.register
+PASS T5 typed text never enters the audit stream
+PASS T6 relay overflow reports an explicit gap: {"fromSeq":1,"toSeq":2}
+PASS T6 relay still returns the surviving frames: 2,3,4

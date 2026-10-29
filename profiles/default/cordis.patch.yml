@@ -39,6 +39,9 @@
         tokens:
           - token: 'starhive-m1-web'
             userId: web
+        # M3 tty four segments: empty = every device. Add device ids here to
+        # limit view/input/createShell/terminate to specific nodes.
+        ttyDevices: []
 
     - id: starhive-dshkit
       name: '@starhive/control/core/dshkit'

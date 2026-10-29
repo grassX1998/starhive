@@ -24,6 +24,15 @@ import type {
   TodoStatus,
   TodoSubjectKind,
   TranscriptPageView,
+  TtyAttachModeView,
+  TtyAttachResultView,
+  TtyDetachResultView,
+  TtyInputKeyView,
+  TtyInputOpView,
+  TtyInputResultView,
+  TtySessionsView,
+  TtyStreamResultView,
+  TtyTerminateResultView,
 } from './types'
 
 /** Connection channel and endpoint owned by `@starhive/control/api`. */
@@ -179,7 +188,26 @@ export interface StarhiveApi {
     cursor?: string
     limit?: number
   }): Promise<TranscriptPageView>
+  ttySessions(filter?: { deviceId?: string }): Promise<TtySessionsView>
+  ttyAttach(input: {
+    deviceId: string
+    streamId: string
+    mode?: TtyAttachModeView
+    sessionGeneration?: number
+  }): Promise<TtyAttachResultView>
+  ttyDetach(attachId: string, force?: boolean): Promise<TtyDetachResultView>
+  ttyInput(attachId: string, op: TtyInputOpView): Promise<TtyInputResultView>
+  ttyTerminate(input: {
+    deviceId: string
+    streamId: string
+    generation?: number
+    reason?: string
+  }): Promise<TtyTerminateResultView>
+  ttyStream(attachId: string, cursor?: string): Promise<TtyStreamResultView>
 }
+
+/** Input op with an explicit key union at the call site. */
+export type TtyInputKey = TtyInputKeyView
 
 function unwrap<T>(result: Awaited<ReturnType<ConnectionRpc['call']>>): T {
   if (result.ok) return result.value as T
@@ -226,5 +254,13 @@ export function createStarhiveApi(rpc: ConnectionRpc): StarhiveApi {
     resourcesRegister: (input) => call('resources/register', input),
     auditList: (filter = {}) => call('audit/list', filter),
     transcriptRead: (input) => call('transcript/read', input),
+    ttySessions: (filter = {}) => call('tty/sessions', filter),
+    ttyAttach: (input) => call('tty/attach', input),
+    ttyDetach: (attachId, force) =>
+      call('tty/detach', force === undefined ? { attachId } : { attachId, force }),
+    ttyInput: (attachId, op) => call('tty/input', { attachId, ...op }),
+    ttyTerminate: (input) => call('tty/terminate', input),
+    ttyStream: (attachId, cursor) =>
+      call('tty/stream', cursor === undefined ? { attachId } : { attachId, cursor }),
   }
 }

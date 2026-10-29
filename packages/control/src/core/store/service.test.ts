@@ -27,13 +27,16 @@ describe('migrations', () => {
     const first = openStore({ home })
     expect(
       rawRows(first.dbPath, 'SELECT id FROM schema_migrations').map((row) => String(row.id)),
-    ).toEqual(['core/0001-initial'])
+    ).toEqual(['core/0001-initial', 'core/0002-outbox-priority'])
     first.close()
 
     const second = openStore({ home })
     const rows = rawRows(second.dbPath, 'SELECT id FROM schema_migrations')
-    expect(rows).toHaveLength(1)
-    expect(rows[0]?.id).toBe('core/0001-initial')
+    expect(rows).toHaveLength(2)
+    expect(rows.map((row) => row.id)).toEqual([
+      'core/0001-initial',
+      'core/0002-outbox-priority',
+    ])
     // Tables exist and are empty on a fresh database.
     expect(rawRows(second.dbPath, 'SELECT COUNT(*) AS n FROM outbox')[0]?.n).toBe(0)
     expect(rawRows(second.dbPath, 'SELECT COUNT(*) AS n FROM audit_log')[0]?.n).toBe(0)
@@ -60,13 +63,13 @@ describe('migrations', () => {
     const handle = first.registerRepository('demo', definition)
     handle.run('insert', 'hello')
     expect(handle.get('count')?.n).toBe(1)
-    expect(rawRows(first.dbPath, 'SELECT id FROM schema_migrations')).toHaveLength(2)
+    expect(rawRows(first.dbPath, 'SELECT id FROM schema_migrations')).toHaveLength(3)
     first.close()
 
     const second = openStore({ home })
     const again = second.registerRepository('demo', definition)
     expect(again.get('count')?.n).toBe(1)
-    expect(rawRows(second.dbPath, 'SELECT id FROM schema_migrations')).toHaveLength(2)
+    expect(rawRows(second.dbPath, 'SELECT id FROM schema_migrations')).toHaveLength(3)
   })
 
   it('rolls back a failing migration completely (no table, no ledger row)', () => {

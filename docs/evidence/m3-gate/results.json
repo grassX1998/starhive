@@ -1,0 +1,157 @@
+{
+  "runAt": "2026-10-29T16:40:09.795Z",
+  "durationMs": 906,
+  "gitHead": "cdfdfda608f08964dad30421681d1fae01417fdf",
+  "gitStatus": "M docs/evidence/m1-acceptance/logs/restart.log\n M docs/evidence/m1-acceptance/logs/run.log\n M docs/evidence/m1-acceptance/logs/rv3.log\n M docs/evidence/m1-acceptance/results.json\n M docs/evidence/m1-acceptance/summary.txt\n M docs/evidence/m2-acceptance/logs/run.log\n M docs/evidence/m2-acceptance/logs/scenarios.crud.log\n M docs/evidence/m2-acceptance/logs/todo.inv2.log\n M docs/evidence/m2-acceptance/logs/todo.multi-task.log\n M docs/evidence/m2-acceptance/logs/todo.subjects.log\n M docs/evidence/m2-acceptance/results.json\n M docs/evidence/m2-acceptance/summary.txt\n M packages/control/src/api/handlers.test.ts\n M packages/control/src/api/handlers.ts\n M packages/control/src/api/index.ts\n M packages/control/src/core/policy/index.ts\n M packages/control/src/core/policy/rules.ts\n M packages/control/src/core/policy/service.test.ts\n M packages/control/src/core/policy/service.ts\n M packages/control/src/core/policy/types.ts\n M packages/control/src/core/store/files.test.ts\n M packages/control/src/core/store/migrations.ts\n M packages/control/src/core/store/outbox.test.ts\n M packages/control/src/core/store/outbox.ts\n M packages/control/src/core/store/service.test.ts\n M packages/control/src/transport/config.ts\n M packages/control/src/transport/gateway.ts\n M packages/control/src/transport/index.ts\n M packages/control/src/transport/test-helpers.ts\n M packages/web/README.md\n M packages/web/build.client.mjs\n M packages/web/package.json\n M packages/web/src/api/client.ts\n M packages/web/src/api/types.ts\n M packages/web/src/client.tsx\n M packages/web/src/shell/AppShell.tsx\n M packages/web/src/styles.ts\n M pnpm-lock.yaml\n M profiles/default/cordis.patch.yml\n M scripts/check-web-externals.mjs\n?? docs/evidence/m3-gate/\n?? docs/evidence/m3-web-tty/\n?? packages/control/src/api/tty.test.ts\n?? packages/control/src/api/tty.ts\n?? packages/control/src/transport/tty-relay.gateway.test.ts\n?? packages/control/src/transport/tty-relay.test.ts\n?? packages/control/src/transport/tty-relay.ts\n?? packages/web/src/client-xterm.ts\n?? packages/web/src/types/xterm-css.d.ts\n?? packages/web/src/views/TerminalRegion.test.ts\n?? packages/web/src/views/TerminalRegion.tsx\n?? scripts/m3-acceptance.mjs\n?? scripts/m3-web-tty-assert.mjs",
+  "nodeVersion": "v22.22.0",
+  "items": [
+    {
+      "id": "G1",
+      "title": "flow start → command step → human_approval (Todo) → succeeded",
+      "status": "PASS",
+      "detail": "",
+      "assertions": [
+        {
+          "name": "flow definition published with two steps",
+          "pass": true,
+          "detail": "flow_cd4b8fb880904312af4ad9e3929537f6"
+        },
+        {
+          "name": "flow start returned a running Run",
+          "pass": true,
+          "detail": "running"
+        },
+        {
+          "name": "command step succeeded via a real Task receipt",
+          "pass": true,
+          "detail": "{\"stepIndex\":0,\"status\":\"succeeded\",\"taskId\":\"tsk_bfceb56d7ac4402cb49374f250a2723a\",\"startedAt\":\"2026-10-29T16:40:09.900Z\",\"finishedAt\":\"2026-10-29T16:40:09.967Z\"}"
+        },
+        {
+          "name": "flow parked on the human approval step",
+          "pass": true,
+          "detail": "{\"stepIndex\":1,\"status\":\"running\",\"todoId\":\"todo_780c0e9cbe5a4621b808faa31425a4a9\",\"startedAt\":\"2026-10-29T16:40:09.968Z\"}"
+        },
+        {
+          "name": "node received exactly one dispatched step Task",
+          "pass": true,
+          "detail": "[{\"taskId\":\"tsk_bfceb56d7ac4402cb49374f250a2723a\",\"kind\":\"job\",\"runtime\":\"dsh\"}]"
+        },
+        {
+          "name": "approval Todo was proposed",
+          "pass": true,
+          "detail": "[\"todo_780c0e9cbe5a4621b808faa31425a4a9\"]"
+        },
+        {
+          "name": "approval Todo carries the flow subject",
+          "pass": true,
+          "detail": "flow:flr_5c310fc0d6e247708f3e60422b161531:step:1"
+        },
+        {
+          "name": "Todo accept is recorded",
+          "pass": true,
+          "detail": "accepted"
+        },
+        {
+          "name": "flow run reached succeeded",
+          "pass": true,
+          "detail": "succeeded"
+        },
+        {
+          "name": "both step attempts are succeeded",
+          "pass": true,
+          "detail": "[{\"stepIndex\":0,\"status\":\"succeeded\",\"taskId\":\"tsk_bfceb56d7ac4402cb49374f250a2723a\",\"startedAt\":\"2026-10-29T16:40:09.900Z\",\"finishedAt\":\"2026-10-29T16:40:09.967Z\"},{\"stepIndex\":1,\"status\":\"succeeded\",\"todoId\":\"todo_780c0e9cbe5a4621b808faa31425a4a9\",\"startedAt\":\"2026-10-29T16:40:09.968Z\",\"finishedAt\":\"2026-10-29T16:40:09.997Z\"}]"
+        },
+        {
+          "name": "flow audit records flow.run.start",
+          "pass": true,
+          "detail": "flow.run.succeeded,flow.step.approved,flow.step.approval_requested,flow.step.succeeded,flow.step.task_dispatched,flow.run.start"
+        },
+        {
+          "name": "flow audit records flow.step.task_dispatched",
+          "pass": true,
+          "detail": "flow.run.succeeded,flow.step.approved,flow.step.approval_requested,flow.step.succeeded,flow.step.task_dispatched,flow.run.start"
+        },
+        {
+          "name": "flow audit records flow.step.approval_requested",
+          "pass": true,
+          "detail": "flow.run.succeeded,flow.step.approved,flow.step.approval_requested,flow.step.succeeded,flow.step.task_dispatched,flow.run.start"
+        },
+        {
+          "name": "flow audit records flow.step.succeeded",
+          "pass": true,
+          "detail": "flow.run.succeeded,flow.step.approved,flow.step.approval_requested,flow.step.succeeded,flow.step.task_dispatched,flow.run.start"
+        },
+        {
+          "name": "flow audit records flow.run.succeeded",
+          "pass": true,
+          "detail": "flow.run.succeeded,flow.step.approved,flow.step.approval_requested,flow.step.succeeded,flow.step.task_dispatched,flow.run.start"
+        }
+      ]
+    },
+    {
+      "id": "G2",
+      "title": "tty full chain through the real tmux assertion",
+      "status": "PASS",
+      "detail": "",
+      "assertions": [
+        {
+          "name": "web-tty assertion exits 0",
+          "pass": true,
+          "detail": "exit=0"
+        },
+        {
+          "name": "web-tty evidence file exists",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "web-tty evidence status PASS",
+          "pass": true,
+          "detail": "PASS"
+        },
+        {
+          "name": "web-tty assertions all pass",
+          "pass": true,
+          "detail": "{\"total\":21,\"pass\":21,\"fail\":0}"
+        }
+      ]
+    },
+    {
+      "id": "G3",
+      "title": "cross-machine evidence reference (m3-crossmachine)",
+      "status": "PASS",
+      "detail": "",
+      "assertions": [
+        {
+          "name": "m3-crossmachine results.json exists",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "m3-crossmachine status PASS",
+          "pass": true,
+          "detail": "PASS"
+        },
+        {
+          "name": "m3-crossmachine holds 18 passing assertions",
+          "pass": true,
+          "detail": "18 assertions"
+        },
+        {
+          "name": "cross-machine evidence was produced on a different host",
+          "pass": true,
+          "detail": "{\"host\":\"10.156.217.191\",\"port\":\"2222\",\"user\":\"grass\",\"home\":\"/home/grass/starhive\",\"device\":\"dev_ivowsl\"}"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "pass": [
+      "G1",
+      "G2",
+      "G3"
+    ],
+    "fail": [],
+    "assertions": 23
+  }
+}

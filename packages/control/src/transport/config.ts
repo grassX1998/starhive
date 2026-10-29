@@ -15,6 +15,9 @@ export const DEFAULT_ACK_TIMEOUT_MS = 10_000
 export const DEFAULT_DRAIN_INTERVAL_MS = 250
 export const DEFAULT_DRAIN_BATCH_SIZE = 100
 export const DEFAULT_RECONCILE_MAX_EVENTS = 500
+export const DEFAULT_TTY_BUFFER_FRAMES = 2_048
+export const DEFAULT_TTY_SUBSCRIBER_BACKLOG = 512
+export const DEFAULT_TTY_DEDUPE_SIZE = 1_024
 
 /** plugin config surface (`Config` in the Cordis plugin). */
 export interface Config {
@@ -36,6 +39,12 @@ export interface Config {
   reconcileEnabled?: boolean
   /** Upper bound of events requested per `sync.reconcile` call. */
   reconcileMaxEvents?: number
+  /** Retained `tty.stream` frames per stream (oldest dropped with a gap). */
+  ttyBufferFrames?: number
+  /** Per-subscriber tty backlog before frames are dropped with a gap. */
+  ttySubscriberBacklog?: number
+  /** In-memory duplicate window for inbound `tty.stream` messageIds. */
+  ttyDedupeSize?: number
 }
 
 /** Schemastery validator for {@link Config}. */
@@ -49,6 +58,9 @@ export const Config: Schema<Config> = Schema.object({
   drainBatchSize: Schema.natural().min(1).default(DEFAULT_DRAIN_BATCH_SIZE),
   reconcileEnabled: Schema.boolean().default(true),
   reconcileMaxEvents: Schema.natural().min(1).default(DEFAULT_RECONCILE_MAX_EVENTS),
+  ttyBufferFrames: Schema.natural().min(1).default(DEFAULT_TTY_BUFFER_FRAMES),
+  ttySubscriberBacklog: Schema.natural().min(1).default(DEFAULT_TTY_SUBSCRIBER_BACKLOG),
+  ttyDedupeSize: Schema.natural().min(1).default(DEFAULT_TTY_DEDUPE_SIZE),
 })
 
 /** Fully resolved runtime config (defaults + normalized path). */
@@ -62,6 +74,9 @@ export interface ResolvedTransportConfig {
   drainBatchSize: number
   reconcileEnabled: boolean
   reconcileMaxEvents: number
+  ttyBufferFrames: number
+  ttySubscriberBacklog: number
+  ttyDedupeSize: number
 }
 
 /** Fill defaults and normalize the path to either `''` or a leading slash. */
@@ -77,5 +92,9 @@ export function resolveTransportConfig(options: Config = {}): ResolvedTransportC
     drainBatchSize: options.drainBatchSize ?? DEFAULT_DRAIN_BATCH_SIZE,
     reconcileEnabled: options.reconcileEnabled ?? true,
     reconcileMaxEvents: options.reconcileMaxEvents ?? DEFAULT_RECONCILE_MAX_EVENTS,
+    ttyBufferFrames: options.ttyBufferFrames ?? DEFAULT_TTY_BUFFER_FRAMES,
+    ttySubscriberBacklog:
+      options.ttySubscriberBacklog ?? DEFAULT_TTY_SUBSCRIBER_BACKLOG,
+    ttyDedupeSize: options.ttyDedupeSize ?? DEFAULT_TTY_DEDUPE_SIZE,
   }
 }

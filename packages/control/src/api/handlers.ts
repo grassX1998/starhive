@@ -40,6 +40,10 @@ import {
   todoDecisionActionSchema,
   todoStatusSchema,
   todoSubjectKindSchema,
+  ttyAttachModeSchema,
+  ttyBase64Schema,
+  ttyInputKeySchema,
+  ttyStreamIdSchema,
   type Principal,
   type RequestKey,
 } from '@starhive/contracts'
@@ -51,6 +55,7 @@ import type { StoreService } from '../core/store/index.js'
 import type { ScenarioService } from '../scenarios/index.js'
 import type { TaskListFilter, TaskService } from '../tasks/index.js'
 import type { TodoService } from '../todo/index.js'
+import type { TtyApiService } from './tty.js'
 
 /** Endpoint names; the web client mirrors this union in `src/api/client.ts`. */
 export const STARHIVE_API_CHANNEL = '/starhive'
@@ -106,6 +111,7 @@ export interface StarhiveApiDeps {
   >
   readonly store: Pick<StoreService, 'listAudit'>
   readonly dshkit: Pick<DshKitService, 'readTranscript'>
+  readonly tty?: TtyApiService
 }
 
 /** Options fixed when the plugin applies. */
@@ -322,6 +328,57 @@ const transcriptReadSchema = z
   })
   .strict()
 
+const ttySessionsSchema = z
+  .object({
+    deviceId: deviceIdSchema.optional(),
+  })
+  .strict()
+
+const ttyAttachSchema = z
+  .object({
+    deviceId: deviceIdSchema,
+    streamId: ttyStreamIdSchema,
+    mode: ttyAttachModeSchema.optional(),
+    sessionGeneration: z.number().int().nonnegative().optional(),
+  })
+  .strict()
+
+const ttyDetachSchema = z
+  .object({
+    attachId: z.string().min(1),
+    force: z.boolean().optional(),
+  })
+  .strict()
+
+const ttyInputSchema = z
+  .object({
+    attachId: z.string().min(1),
+    op: z.enum(['input', 'key', 'resize', 'snapshot']),
+    data: ttyBase64Schema.optional(),
+    key: ttyInputKeySchema.optional(),
+    cols: z.number().int().min(1).max(1000).optional(),
+    rows: z.number().int().min(1).max(1000).optional(),
+    generation: z.number().int().nonnegative().optional(),
+    inputGeneration: z.number().int().nonnegative().optional(),
+  })
+  .strict()
+
+const ttyTerminateSchema = z
+  .object({
+    deviceId: deviceIdSchema,
+    streamId: ttyStreamIdSchema,
+    generation: z.number().int().nonnegative().optional(),
+    reason: z.string().min(1).optional(),
+  })
+  .strict()
+
+const ttyStreamSchema = z
+  .object({
+    attachId: z.string().min(1),
+    cursor: z.string().min(1).optional(),
+  })
+  .strict()
+
 const flowDefinitionPublishSchema = z
   .object({
     definitionId: flowIdSchema.optional(),
@@ -470,8 +527,14 @@ function requestKeyFor(
   })
 }
 
-function failureFrom(error: unknown): StarhiveApiFailure {
-  if (error instanceof ApiError) {
+function requireTty(deps: StarhiveApiDeps): TtyApiService {
+  if (deps.tty === undefined) {
+    throw new ApiError('not_configured', 'tty surface is not mounted')
+  }
+  return deps.tty
+}
+
+function failureFrom(error: unknown): StarhiveApiFailure {  if (error instanceof ApiError) {
     return { code: error.code, message: error.message, details: error.details }
   }
   if (typeof error === 'object' && error !== null) {
@@ -824,6 +887,36 @@ export function createStarhiveApiHandler(
     'flow/trigger/fire': (payload) => {
       const input = parse(flowTriggerFireSchema, payload, 'flow/trigger/fire')
       return deps.flow.fireTrigger(input.triggerId)
+    },
+
+    'tty/sessions': (payload) => {
+      const input = parse(ttySessionsSchema, payload ?? {}, 'tty/sessions')
+      return requireTty(deps).sessions(input, principal)
+    },
+
+    'tty/attach': (payload) => {
+      const input = parse(ttyAttachSchema, payload, 'tty/attach')
+      return requireTty(deps).attach(input, principal)
+    },
+
+    'tty/detach': (payload) => {
+      const input = parse(ttyDetachSchema, payload, 'tty/detach')
+      return requireTty(deps).detach(input, principal)
+    },
+
+    'tty/input': (payload) => {
+      const input = parse(ttyInputSchema, payload, 'tty/input')
+      return requireTty(deps).input(input, principal)
+    },
+
+    'tty/terminate': (payload) => {
+      const input = parse(ttyTerminateSchema, payload, 'tty/terminate')
+      return requireTty(deps).terminate(input, principal)
+    },
+
+    'tty/stream': (payload) => {
+      const input = parse(ttyStreamSchema, payload, 'tty/stream')
+      return requireTty(deps).stream(input, principal)
     },
 
     'transcript/read': async (payload, signal) => {

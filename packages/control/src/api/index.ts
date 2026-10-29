@@ -43,11 +43,13 @@ import type { FlowService } from '../flow/index.js'
 import type { ScenarioService } from '../scenarios/index.js'
 import type { TaskService } from '../tasks/index.js'
 import type { TodoService } from '../todo/index.js'
+import type { TransportGateway } from '../transport/index.js'
 import {
   createStarhiveApiHandler,
   type StarhiveApiHandler,
   type StarhiveApiResult,
 } from './handlers.js'
+import { TtyApiService } from './tty.js'
 
 /** Cordis plugin name used by loader diagnostics and profile rows. */
 export const name = 'starhive-api'
@@ -64,6 +66,7 @@ export const inject = [
   'starhive.scenarios',
   'starhive.todo',
   'starhive.flow',
+  'starhive.transport',
 ]
 
 /** Exact Fetch route owned by this plugin below Connection's `/api` mount. */
@@ -193,10 +196,18 @@ export function apply(ctx: Context, config: Config): void {
   const todo = get<TodoService>(ctx, 'starhive.todo')
   const flow = get<FlowService>(ctx, 'starhive.flow')
   const store = get<StoreService>(ctx, 'starhive.store')
+  const transport = get<TransportGateway>(ctx, 'starhive.transport')
 
   const principal = resolvePrincipal(policy, config)
+  const tty = new TtyApiService({
+    store,
+    policy,
+    transport,
+    devices: deviceService,
+    agents,
+  })
   const handler = createStarhiveApiHandler(
-    { devices: deviceService, agents, tasks, scenarios, todo, flow, store, dshkit },
+    { devices: deviceService, agents, tasks, scenarios, todo, flow, store, dshkit, tty },
     { principal },
   )
 
@@ -228,3 +239,22 @@ export type {
   StarhiveApiOptions,
   StarhiveApiResult,
 } from './handlers.js'
+export {
+  TtyApiError,
+  TtyApiService,
+  type TtyApiOptions,
+  type TtyAttachInput,
+  type TtyAttachResult,
+  type TtyDeviceView,
+  type TtyDetachInput,
+  type TtyDetachResult,
+  type TtyInputInput,
+  type TtyInputResult,
+  type TtySessionView,
+  type TtySessionsResult,
+  type TtyStreamInput,
+  type TtyStreamResult,
+  type TtyTerminateInput,
+  type TtyTerminateResult,
+  type TtyTransportPort,
+} from './tty.js'

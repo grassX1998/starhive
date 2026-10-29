@@ -1,7 +1,7 @@
 {
-  "runAt": "2026-10-29T14:40:19.492Z",
-  "durationMs": 28819,
-  "gitHead": "70cfee6d2c5f7b7c6ebeef9b62942680946e7a4e",
+  "runAt": "2026-10-29T15:12:01.441Z",
+  "durationMs": 27787,
+  "gitHead": "4a08d5c3e0b5c2400c5e68c890369c90dc2ba05c",
   "gitStatus": "D docs/evidence/m1-acceptance/logs/agent.message.log\n D docs/evidence/m1-acceptance/logs/backlink.runtime.log\n D docs/evidence/m1-acceptance/logs/backlink.static.log\n D docs/evidence/m1-acceptance/logs/build.log\n D docs/evidence/m1-acceptance/logs/cancel.before.control.log\n D docs/evidence/m1-acceptance/logs/cancel.command.control.log\n D docs/evidence/m1-acceptance/logs/cancel.race.log\n D docs/evidence/m1-acceptance/logs/contract.dispatch-input.log\n D docs/evidence/m1-acceptance/logs/crash.resolve.log\n D docs/evidence/m1-acceptance/logs/mailbox.offline.log\n D docs/evidence/m1-acceptance/logs/node.cancel.before.log\n D docs/evidence/m1-acceptance/logs/node.cancel.command.log\n D docs/evidence/m1-acceptance/logs/node.cancel.dsh.log\n D docs/evidence/m1-acceptance/logs/node.crash.recover.log\n D docs/evidence/m1-acceptance/logs/node.dsh.complete.log\n D docs/evidence/m1-acceptance/logs/requestKey.log\n D docs/evidence/m1-acceptance/logs/restart.log\n D docs/evidence/m1-acceptance/logs/run.log\n D docs/evidence/m1-acceptance/logs/rv3.log\n D docs/evidence/m1-acceptance/results.json\n D docs/evidence/m1-acceptance/summary.txt",
   "nodeVersion": "v22.22.0",
   "assembly": {
@@ -499,7 +499,7 @@
         {
           "name": "attempt survived with the same id/token",
           "pass": true,
-          "detail": "[{\"attemptId\":\"att_53cc2088f5b14b91ae44c35f4d9d3834\",\"taskId\":\"tsk_323e151ce9c94d028855e26d23745a0f\",\"token\":1,\"state\":\"started\",\"createdAt\":\"2026-10-29T14:40:21.186Z\",\"updatedAt\":\"2026-10-29T14:40:21.192Z\"}]"
+          "detail": "[{\"attemptId\":\"att_bf4874b2ef684fb3b399dd271ae19822\",\"taskId\":\"tsk_2d4a99d35d27435892599327fa598461\",\"token\":1,\"state\":\"started\",\"createdAt\":\"2026-10-29T15:12:03.127Z\",\"updatedAt\":\"2026-10-29T15:12:03.133Z\"}]"
         },
         {
           "name": "conversation record survived",
@@ -523,7 +523,7 @@
       "id": "rv3",
       "title": "RV-3 magpie regression (models/tools/5xx/cancel)",
       "status": "PASS",
-      "detail": "PASS rv3.tool.group/main: tool executes=1, session saw tool name=true, events=23, elapsed=9304ms, provider/model passed as separate fields | PASS rv3.tool.group/flash: tool executes=1, session saw tool name=true, events=23, elapsed=3170ms, provider/model passed as separate fields | PASS rv3.tool.group/debugger: tool executes=1, session saw tool name=true, events=23, elapsed=7502ms, provider/model passed as separate fields | PASS rv3.error.5xx: turnReason=error, code=SERVER, dshRetries=2/2 (maxRetries=2), upstreamAttempts=4 (含 Anthropic SDK 内部重试), message=500 {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"mock upstream 500 internal server error\"}} | PASS rv3.cancel: turnReason=aborted/user, elapsed=2007ms (<30000), newChildProcesses=0",
+      "detail": "PASS rv3.tool.group/main: tool executes=1, session saw tool name=true, events=23, elapsed=8130ms, provider/model passed as separate fields | PASS rv3.tool.group/flash: tool executes=1, session saw tool name=true, events=23, elapsed=4048ms, provider/model passed as separate fields | PASS rv3.tool.group/debugger: tool executes=1, session saw tool name=true, events=23, elapsed=6973ms, provider/model passed as separate fields | PASS rv3.error.5xx: turnReason=error, code=SERVER, dshRetries=2/2 (maxRetries=2), upstreamAttempts=4 (含 Anthropic SDK 内部重试), message=500 {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"mock upstream 500 internal server error\"}} | PASS rv3.cancel: turnReason=aborted/user, elapsed=2008ms (<30000), newChildProcesses=0",
       "assertions": [
         {
           "name": "rv3 exits 0",

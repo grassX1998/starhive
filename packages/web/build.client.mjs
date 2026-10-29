@@ -22,6 +22,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 
 const SHELL_ID = '@starhive/web'
 const ICONS_ID = '@starhive/web-icons'
+const TERM_ID = '@starhive/web-term-xterm'
 
 // Shell-provided baseline modules and React are resolved by the loader at
 // runtime; bundling them would duplicate React and break hooks.
@@ -35,6 +36,16 @@ const BASELINE_EXTERNALS = [
   '@tanstack/*',
 ]
 
+/**
+ * Intentionally bundled third-party modules (docs/21 §4.4 xterm form).
+ *
+ * They are compiled into the `@starhive/web-term-xterm` registration, whose
+ * factory only runs when the terminal panel first mounts. `check-web-externals`
+ * reads this list so the D-4 manifest check distinguishes "bundled on purpose"
+ * from "silently leaked into the browser bundle".
+ */
+const BUNDLED_MODULES = ['@xterm/xterm', '@xterm/addon-fit', '@xterm/xterm/css/xterm.css']
+
 const ENTRIES = [
   {
     id: ICONS_ID,
@@ -42,14 +53,22 @@ const ENTRIES = [
     external: BASELINE_EXTERNALS,
   },
   {
+    id: TERM_ID,
+    entry: 'src/client-xterm.ts',
+    external: BASELINE_EXTERNALS,
+    loader: { '.css': 'text' },
+    // xterm is ~120KB gzip; minify the lazy module so its cost stays bounded.
+    minify: true,
+  },
+  {
     id: SHELL_ID,
     entry: 'src/client.tsx',
-    external: [...BASELINE_EXTERNALS, ICONS_ID],
+    external: [...BASELINE_EXTERNALS, ICONS_ID, TERM_ID],
   },
 ]
 
 /** Compile one lazy-CJS module body and return its code + raw source map. */
-async function compile(entry, external) {
+async function compile(entry, external, loader, minify = false) {
   const result = await build({
     entryPoints: [entry],
     bundle: true,
@@ -59,22 +78,29 @@ async function compile(entry, external) {
     target: 'es2022',
     jsx: 'automatic',
     charset: 'utf8',
-    sourcemap: true,
+    // The lazy xterm module skips maps: xterm ships a ~1.9MB map that esbuild
+    // would otherwise inline (the terminal bundle would balloon to ~3MB).
+    sourcemap: !minify,
     logLevel: 'info',
     external,
+    minify,
+    ...(loader === undefined ? {} : { loader }),
   })
   const out = result.outputFiles.find((file) => !file.path.endsWith('.map'))
   const map = result.outputFiles.find((file) => file.path.endsWith('.map'))
   if (!out) throw new Error(`esbuild produced no JS output for ${entry}`)
-  return { code: out.text, map: map ? JSON.parse(map.text) : null }
+  // `write:false` + sourcemap bubbles dependency maps in as inline data URLs;
+  // strip them and keep the indexed section map assembled below instead.
+  const code = out.text.replace(/\n?\/\/# sourceMappingURL=data:[^\n]*/g, '')
+  return { code, map: map ? JSON.parse(map.text) : null }
 }
 
 const pieces = []
 const sections = []
 let output = '/** @starhive/web — lazy-CJS client bundle: starhive-web-icons + starhive-web-shell */\n'
 
-for (const { id, entry, external } of ENTRIES) {
-  const compiled = await compile(entry, external)
+for (const { id, entry, external, loader, minify } of ENTRIES) {
+  const compiled = await compile(entry, external, loader, minify === true)
   // The wrapper keeps the compiled body at column 0 so indexed source-map
   // sections line up without column adjustment.
   const prefix =
