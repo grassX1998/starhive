@@ -139,6 +139,19 @@ RV-2 用 `priority:-1` 阴影了 root；**后续源码复核证明这条路线�
 | A11 | 图标单一入口 | WP14 | `mvp-a11.mjs`：扫描除 `web/src/icons` 外的图标 import → 0 |
 | A12 | 取消 vs 终止分离 | WP7、WP9 | `mvp-a12.mjs`：取消 Todo 后运行中 Task 仍 running；终止 Task 后 Todo 可再派 |
 
+### 7.1 transcript 扫描配方（A3 / A9 / 离线排查共用）
+
+`session.v4.jsonl.zstd` 是**串联的 zstd 帧**（每批一帧，magic `28 B5 2F FD`）。实测：Node `zlib.zstdDecompressSync(buf)` **只解第一帧**（仅 header 行），必须按 magic 切帧后逐帧解码——实测该会话 9 帧 / 24 事件，事件 `type` 覆盖 `turn/start`、`user/message`、`request/context`、`llm/retry`、`turn/end` 等。
+
+```js
+const offs = []; for (let i = 0; i + 4 <= buf.length; i++)
+  if (buf[i] === 0x28 && buf[i+1] === 0xb5 && buf[i+2] === 0x2f && buf[i+3] === 0xfd) offs.push(i)
+for (let k = 0; k < offs.length; k++)
+  zlib.zstdDecompressSync(buf.subarray(offs[k], offs[k+1] ?? buf.length))
+```
+
+或直接用系统 `zstd -dc <file>`（本机已装）。**不要**把"解出第一帧"当成读完——A3 的 grep 与 A9 的提取都必须覆盖全部帧。
+
 ## 8. 与阶段0 的接口
 
 | RV | 被谁依赖 | 若失败的影响 |
