@@ -16,6 +16,10 @@
       "types": "./lib/core/store/index.d.ts",
       "default": "./lib/core/store/index.js"
     },
+    "./core/policy": {
+      "types": "./lib/core/policy/index.d.ts",
+      "default": "./lib/core/policy/index.js"
+    },
     "./transport": {
       "types": "./lib/transport/index.d.ts",
       "default": "./lib/transport/index.js"

@@ -8,6 +8,7 @@
  */
 const entries = {
   core: { path: '../lib/core/store/index.js', name: 'starhive-core-store' },
+  policy: { path: '../lib/core/policy/index.js', name: 'starhive-core-policy' },
   transport: { path: '../lib/transport/index.js', name: 'starhive-transport' },
 }
 

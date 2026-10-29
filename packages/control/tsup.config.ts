@@ -8,6 +8,7 @@ import { defineConfig } from 'tsup'
 export default defineConfig({
   entry: {
     'core/store/index': 'src/core/store/index.ts',
+    'core/policy/index': 'src/core/policy/index.ts',
     'transport/index': 'src/transport/index.ts',
   },
   format: ['esm'],
