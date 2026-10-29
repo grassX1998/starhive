@@ -295,7 +295,11 @@ describe('node-core protocol contract', () => {
 
     let conflict: unknown
     try {
-      core.send({ type: 'task.receipt', payload: { ...payload, receipt: 'failed' }, messageId })
+      core.send({
+        type: 'task.receipt',
+        payload: { ...payload, evidence: { kind: 'started' } },
+        messageId,
+      })
     } catch (error) {
       conflict = error
     }

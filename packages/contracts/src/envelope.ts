@@ -9,8 +9,8 @@
  * @module @starhive/contracts/envelope
  */
 import { z } from 'zod'
+import { eventBatchPayloadSchema, reconcilePayloadSchema } from './event.js'
 import {
-  artifactIdSchema,
   attemptIdSchema,
   deviceIdSchema,
   taskIdSchema,
@@ -19,6 +19,7 @@ import {
   correlationIdSchema,
   messageIdSchema,
 } from './identity.js'
+import { receiptEvidenceSchema } from './receipt.js'
 import {
   dispatchTargetSchema,
   taskKindSchema,
@@ -82,58 +83,18 @@ export const cancelPayloadSchema = z
   .strict()
 export type CancelPayload = z.infer<typeof cancelPayloadSchema>
 
-export const RECEIPT_KINDS = [
-  'started',
-  'succeeded',
-  'failed',
-  'cancelled',
-  'uncertain',
-] as const
-export type ReceiptKind = (typeof RECEIPT_KINDS)[number]
-
+/**
+ * `task.receipt` payload. The `evidence` union carries the execution fact;
+ * `taskId`/`attemptId` stay at the top level for correlation.
+ */
 export const receiptPayloadSchema = z
   .object({
     taskId: taskIdSchema,
     attemptId: attemptIdSchema,
-    receipt: z.enum(RECEIPT_KINDS),
-    result: z.record(z.string(), z.unknown()).optional(),
-    artifacts: z.array(artifactIdSchema).optional(),
+    evidence: receiptEvidenceSchema,
   })
   .strict()
 export type ReceiptPayload = z.infer<typeof receiptPayloadSchema>
-
-export const streamEventSchema = z
-  .object({
-    seq: z.number().int().nonnegative(),
-    kind: z.string().min(1),
-    at: z.string().datetime(),
-    payload: z.record(z.string(), z.unknown()).optional(),
-  })
-  .strict()
-
-export const eventsPayloadSchema = z
-  .object({
-    stream: z.string().min(1),
-    fromSeq: z.number().int().nonnegative(),
-    toSeq: z.number().int().nonnegative(),
-    events: z.array(streamEventSchema).min(1),
-  })
-  .strict()
-export type EventsPayload = z.infer<typeof eventsPayloadSchema>
-
-export const reconcileStreamSchema = z
-  .object({
-    stream: z.string().min(1),
-    lastContiguousSeq: z.number().int().nonnegative(),
-  })
-  .strict()
-
-export const reconcilePayloadSchema = z
-  .object({
-    streams: z.array(reconcileStreamSchema).min(1),
-  })
-  .strict()
-export type ReconcilePayload = z.infer<typeof reconcilePayloadSchema>
 
 /** Payload schema per envelope type; completeness is checked below. */
 export const messagePayloadSchemas = {
@@ -142,7 +103,7 @@ export const messagePayloadSchemas = {
   'task.dispatch': dispatchPayloadSchema,
   'task.cancel': cancelPayloadSchema,
   'task.receipt': receiptPayloadSchema,
-  'event.batch': eventsPayloadSchema,
+  'event.batch': eventBatchPayloadSchema,
   'sync.reconcile': reconcilePayloadSchema,
 } as const
 
@@ -178,7 +139,7 @@ export const envelopeSchema = z.discriminatedUnion('type', [
   envelopeSchemaFor('task.dispatch', dispatchPayloadSchema),
   envelopeSchemaFor('task.cancel', cancelPayloadSchema),
   envelopeSchemaFor('task.receipt', receiptPayloadSchema),
-  envelopeSchemaFor('event.batch', eventsPayloadSchema),
+  envelopeSchemaFor('event.batch', eventBatchPayloadSchema),
   envelopeSchemaFor('sync.reconcile', reconcilePayloadSchema),
 ])
 

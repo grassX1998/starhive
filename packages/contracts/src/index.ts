@@ -44,9 +44,16 @@ export function apply(ctx: Context, _config: Config): void {
   console.log(line)
 }
 
-// M0 contract surface (WP1): IDs, identifier hierarchy, Task state machine and
-// DTOs, cross-process envelopes. The plugin export above stays untouched.
+// M0/M1 contract surface: IDs, identifier hierarchy, Task state machine and
+// DTOs, receipt evidence, stream projection, entity DTOs, cross-process
+// envelopes. The plugin export above stays untouched.
 export * from './ids.js'
 export * from './identity.js'
 export * from './task.js'
+export * from './receipt.js'
+export * from './event.js'
+export * from './conversation.js'
+export * from './device.js'
+export * from './agentDefinition.js'
+export * from './todo.js'
 export * from './envelope.js'

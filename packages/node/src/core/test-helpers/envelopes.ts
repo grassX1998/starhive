@@ -71,7 +71,7 @@ export function makeReceiptEnvelope(
     payload: {
       taskId: newTaskId(),
       attemptId: newAttemptId(),
-      receipt: 'succeeded',
+      evidence: { kind: 'result', outcome: 'succeeded', artifacts: [] },
     },
     ...overrides,
   }

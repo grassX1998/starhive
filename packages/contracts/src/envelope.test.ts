@@ -41,20 +41,32 @@ const validPayloads: Record<EnvelopeType, Record<string, unknown>> = {
   'task.receipt': {
     taskId: newTaskId(),
     attemptId: newAttemptId(),
-    receipt: 'started',
-    artifacts: [newArtifactId()],
+    evidence: { kind: 'result', outcome: 'succeeded', artifacts: [newArtifactId()] },
   },
   'event.batch': {
-    stream: 'task:tsk_example',
-    fromSeq: 1,
-    toSeq: 2,
     events: [
-      { seq: 1, kind: 'turn/start', at: '2026-10-29T00:00:00.000Z' },
-      { seq: 2, kind: 'turn/end', at: '2026-10-29T00:00:01.000Z', payload: { reason: 'done' } },
+      {
+        streamId: 'sess_example',
+        epoch: 1,
+        seq: 1,
+        type: 'turn/start',
+        occurredAt: '2026-10-29T00:00:00.000Z',
+        data: {},
+      },
+      {
+        streamId: 'sess_example',
+        epoch: 1,
+        seq: 2,
+        type: 'turn/end',
+        occurredAt: '2026-10-29T00:00:01.000Z',
+        data: { reason: 'done' },
+      },
     ],
+    nextCursor: 'cursor:2',
   },
   'sync.reconcile': {
-    streams: [{ stream: 'task:tsk_example', lastContiguousSeq: 4 }],
+    streams: [{ streamId: 'sess_example', fromSeq: 4 }],
+    maxEvents: 100,
   },
 }
 
@@ -222,7 +234,7 @@ describe('invalid envelopes', () => {
       'device.heartbeat': 'deviceId',
       'task.dispatch': 'taskId',
       'task.cancel': 'taskId',
-      'task.receipt': 'receipt',
+      'task.receipt': 'evidence',
       'event.batch': 'events',
       'sync.reconcile': 'streams',
     }
