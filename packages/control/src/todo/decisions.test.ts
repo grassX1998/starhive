@@ -284,6 +284,26 @@ describe('todo subject grouping', () => {
 })
 
 describe('todo migration compatibility', () => {
+  it('notifies decision observers only after the transaction commits', () => {
+    const harness = makeService()
+    const seen: Array<{ todoId: string; action: TodoDecisionAction; observedFromDb: string }> = []
+    const unsubscribe = harness.service.onDecision((todo, action) => {
+      seen.push({
+        todoId: todo.id,
+        action,
+        observedFromDb: harness.service.get(todo.id)?.status ?? 'missing',
+      })
+    })
+
+    const todo = propose(harness).todo
+    harness.service.decide(todo.id, 'accept', WEB)
+    expect(seen).toEqual([{ todoId: todo.id, action: 'accept', observedFromDb: 'accepted' }])
+
+    unsubscribe()
+    harness.service.decide(todo.id, 'dismiss', WEB)
+    expect(seen).toHaveLength(1)
+  })
+
   it('defaults pre-M2 rows to proposed/system with no dispatched tasks', () => {
     const harness = makeService()
     // A legacy M1 insert writes only the proposal columns; 0002 must fill the

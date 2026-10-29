@@ -25,6 +25,12 @@ import {
   taskKindSchema,
   taskRuntimeSchema,
 } from './task.js'
+import {
+  ttyAttachRequestSchema,
+  ttyControlRequestSchema,
+  ttyInputRequestSchema,
+  ttyStreamPayloadSchema,
+} from './tty.js'
 
 /** Wire protocol version. Bump only with a deliberate compatibility decision. */
 export const ENVELOPE_VERSION = 1 as const
@@ -37,6 +43,10 @@ export const ENVELOPE_TYPES = [
   'task.receipt',
   'event.batch',
   'sync.reconcile',
+  'tty.attach',
+  'tty.input',
+  'tty.control',
+  'tty.stream',
 ] as const
 export type EnvelopeType = (typeof ENVELOPE_TYPES)[number]
 
@@ -139,6 +149,10 @@ export const messagePayloadSchemas = {
   'task.receipt': receiptPayloadSchema,
   'event.batch': eventBatchPayloadSchema,
   'sync.reconcile': reconcilePayloadSchema,
+  'tty.attach': ttyAttachRequestSchema,
+  'tty.input': ttyInputRequestSchema,
+  'tty.control': ttyControlRequestSchema,
+  'tty.stream': ttyStreamPayloadSchema,
 } as const
 
 // Compile-time completeness: every EnvelopeType must have exactly one schema.
@@ -175,6 +189,10 @@ export const envelopeSchema = z.discriminatedUnion('type', [
   envelopeSchemaFor('task.receipt', receiptPayloadSchema),
   envelopeSchemaFor('event.batch', eventBatchPayloadSchema),
   envelopeSchemaFor('sync.reconcile', reconcilePayloadSchema),
+  envelopeSchemaFor('tty.attach', ttyAttachRequestSchema),
+  envelopeSchemaFor('tty.input', ttyInputRequestSchema),
+  envelopeSchemaFor('tty.control', ttyControlRequestSchema),
+  envelopeSchemaFor('tty.stream', ttyStreamPayloadSchema),
 ])
 
 export type Envelope = z.infer<typeof envelopeSchema>

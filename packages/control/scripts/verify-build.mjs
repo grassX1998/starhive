@@ -15,6 +15,7 @@ const entries = {
   tasks: { path: '../lib/tasks/index.js', name: 'starhive-tasks' },
   agents: { path: '../lib/agents/index.js', name: 'starhive-agents' },
   scenarios: { path: '../lib/scenarios/index.js', name: 'starhive-scenarios' },
+  flow: { path: '../lib/flow/index.js', name: 'starhive-flow' },
   todo: { path: '../lib/todo/index.js', name: 'starhive-todo' },
   mainagent: { path: '../lib/mainagent/index.js', name: 'starhive-mainagent' },
   api: { path: '../lib/api/index.js', name: 'starhive-api' },

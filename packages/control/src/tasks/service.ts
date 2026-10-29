@@ -21,6 +21,7 @@ import {
   deviceIdSchema,
   dispatchTargetSchema,
   envelopeSchema,
+  flowRunIdSchema,
   isTerminalStatus,
   newAttemptId,
   newCorrelationId,
@@ -42,6 +43,7 @@ import {
   ENVELOPE_VERSION,
   type DispatchTarget,
   type EnvelopeOfType,
+  type FlowRunId,
   type PeerPolicy,
   type Principal,
   type ReceiptEvidence,
@@ -81,6 +83,7 @@ import {
   type TaskOrigin,
   type TaskPolicy,
   type TaskPolicyEntry,
+  type TaskTerminalListener,
   type TaskTransport,
   type TaskView,
 } from './types.js'
@@ -116,6 +119,7 @@ interface ParsedSubmit {
   readonly peerPolicy?: PeerPolicy
   readonly rootInteractionId: ReturnType<typeof newRootInteractionId>
   readonly replyToTaskId?: TaskOrigin['replyToTaskId']
+  readonly flowRunId?: FlowRunId
   readonly deadline?: string
   readonly policyScope: Record<string, unknown>
 }
@@ -330,6 +334,7 @@ export class TaskService {
   #targetResolver: TargetResolver
   #sessionLinker: SessionLinker | undefined
   #unsubscribeDelivery: (() => void) | undefined
+  readonly #terminalListeners = new Set<TaskTerminalListener>()
 
   constructor(options: TaskServiceOptions) {
     this.store = options.store
@@ -373,6 +378,32 @@ export class TaskService {
   stop(): void {
     this.#unsubscribeDelivery?.()
     this.#unsubscribeDelivery = undefined
+  }
+
+  /**
+   * Observe applied status transitions (docs/21 §3 flow orchestration).
+   *
+   * Notification happens only after the evidence transaction commits, so a
+   * listener may safely call back into services that open their own
+   * `store.withTx()`. Listener failures never roll back or alter Task state.
+   * Returns an idempotent unsubscribe function.
+   */
+  onTaskTerminal(listener: TaskTerminalListener): () => void {
+    this.#terminalListeners.add(listener)
+    return () => {
+      this.#terminalListeners.delete(listener)
+    }
+  }
+
+  #notifyTerminal(task: TaskView): void {
+    for (const listener of [...this.#terminalListeners]) {
+      try {
+        listener(task)
+      } catch {
+        // An observer must never break the Task state machine; the transition
+        // is already committed and observers can re-read via tasks.get().
+      }
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -436,6 +467,7 @@ export class TaskService {
       ...(parsed.replyToTaskId === undefined
         ? {}
         : { replyToTaskId: parsed.replyToTaskId }),
+      ...(parsed.flowRunId === undefined ? {} : { flowRunId: parsed.flowRunId }),
     }
     const snapshot: ExecutionSnapshot = {
       definitionVersion: parsed.dispatchTarget.version,
@@ -626,6 +658,15 @@ export class TaskService {
       replyToTaskId = parsed.data
     }
 
+    let flowRunId: FlowRunId | undefined
+    if (record.flowRunId !== undefined) {
+      const parsed = flowRunIdSchema.safeParse(record.flowRunId)
+      if (!parsed.success) {
+        throw new TaskError('invalid_request', 'flowRunId must be flr_*')
+      }
+      flowRunId = parsed.data
+    }
+
     let deadline: string | undefined
     if (record.deadline !== undefined) {
       if (typeof record.deadline !== 'string') {
@@ -661,6 +702,7 @@ export class TaskService {
       ...(peerPolicy === undefined ? {} : { peerPolicy }),
       rootInteractionId,
       ...(replyToTaskId === undefined ? {} : { replyToTaskId }),
+      ...(flowRunId === undefined ? {} : { flowRunId }),
       ...(deadline === undefined ? {} : { deadline }),
       policyScope,
     }
@@ -880,6 +922,9 @@ export class TaskService {
     })
 
     this.#linkStartedSession(taskId, evidence.data, result)
+    if (result.applied && result.task !== undefined) {
+      this.#notifyTerminal(result.task)
+    }
     return result
   }
 
@@ -1166,6 +1211,7 @@ export class TaskService {
     })
 
     if (!outcome.ok) throw outcome.error
+    this.#notifyTerminal(outcome.task)
     return outcome.task
   }
 

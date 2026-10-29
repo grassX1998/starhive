@@ -39,6 +39,7 @@ import type { DshKitService } from '../core/dshkit/index.js'
 import type { PolicyService } from '../core/policy/index.js'
 import type { StoreService } from '../core/store/index.js'
 import type { DeviceService } from '../devices/index.js'
+import type { FlowService } from '../flow/index.js'
 import type { ScenarioService } from '../scenarios/index.js'
 import type { TaskService } from '../tasks/index.js'
 import type { TodoService } from '../todo/index.js'
@@ -62,6 +63,7 @@ export const inject = [
   'starhive.agents',
   'starhive.scenarios',
   'starhive.todo',
+  'starhive.flow',
 ]
 
 /** Exact Fetch route owned by this plugin below Connection's `/api` mount. */
@@ -189,11 +191,12 @@ export function apply(ctx: Context, config: Config): void {
   const agents = get<AgentsService>(ctx, 'starhive.agents')
   const scenarios = get<ScenarioService>(ctx, 'starhive.scenarios')
   const todo = get<TodoService>(ctx, 'starhive.todo')
+  const flow = get<FlowService>(ctx, 'starhive.flow')
   const store = get<StoreService>(ctx, 'starhive.store')
 
   const principal = resolvePrincipal(policy, config)
   const handler = createStarhiveApiHandler(
-    { devices: deviceService, agents, tasks, scenarios, todo, store, dshkit },
+    { devices: deviceService, agents, tasks, scenarios, todo, flow, store, dshkit },
     { principal },
   )
 

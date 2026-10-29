@@ -117,6 +117,8 @@ export {
   type TaskOrigin,
   type TaskPolicy,
   type TaskPolicyEntry,
+  type TaskTerminalListener,
+  type TaskTerminalSource,
   type TaskTransport,
   type TaskView,
 } from './types.js'

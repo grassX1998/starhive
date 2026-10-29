@@ -24,10 +24,14 @@ import {
   conversationIdSchema,
   deviceIdSchema,
   flowIdSchema,
+  flowRunIdSchema,
+  flowRunStatusSchema,
+  flowTriggerSchema,
   projectIdSchema,
   requestKeySchema,
   resourceIdSchema,
   scenarioIdSchema,
+  stepDefSchema,
   taskDeliverySchema,
   taskIdSchema,
   taskKindSchema,
@@ -42,6 +46,7 @@ import {
 import type { AgentsService } from '../agents/index.js'
 import type { DeviceService } from '../devices/index.js'
 import type { DshKitService } from '../core/dshkit/index.js'
+import type { FlowService } from '../flow/index.js'
 import type { StoreService } from '../core/store/index.js'
 import type { ScenarioService } from '../scenarios/index.js'
 import type { TaskListFilter, TaskService } from '../tasks/index.js'
@@ -85,6 +90,19 @@ export interface StarhiveApiDeps {
   readonly todo: Pick<
     TodoService,
     'list' | 'get' | 'propose' | 'decide' | 'dispatchTodo'
+  >
+  readonly flow: Pick<
+    FlowService,
+    | 'publishDefinition'
+    | 'getDefinition'
+    | 'listDefinitions'
+    | 'listDefinitionVersions'
+    | 'deleteDefinition'
+    | 'start'
+    | 'getRun'
+    | 'listRuns'
+    | 'listTriggers'
+    | 'fireTrigger'
   >
   readonly store: Pick<StoreService, 'listAudit'>
   readonly dshkit: Pick<DshKitService, 'readTranscript'>
@@ -301,6 +319,66 @@ const transcriptReadSchema = z
     /** Opaque composite cursor returned by a previous page. */
     cursor: z.string().min(1).optional(),
     limit: z.number().int().min(1).max(200).optional(),
+  })
+  .strict()
+
+const flowDefinitionPublishSchema = z
+  .object({
+    definitionId: flowIdSchema.optional(),
+    name: z.string().min(1),
+    kind: z.enum(['automation', 'review', 'memory_maint']),
+    version: z.string().min(1).optional(),
+    stepDefs: z.array(stepDefSchema).min(1),
+    trigger: flowTriggerSchema.optional(),
+    scenarioIds: z.array(scenarioIdSchema).optional(),
+  })
+  .strict()
+
+const flowDefinitionGetSchema = z
+  .object({
+    definitionId: flowIdSchema,
+    version: z.string().min(1).optional(),
+  })
+  .strict()
+
+const flowDefinitionVersionsSchema = z
+  .object({
+    definitionId: flowIdSchema,
+  })
+  .strict()
+
+const flowDefinitionDeleteSchema = z
+  .object({
+    definitionId: flowIdSchema,
+    version: z.string().min(1).optional(),
+  })
+  .strict()
+
+const flowStartSchema = z
+  .object({
+    definitionId: flowIdSchema,
+    version: z.string().min(1).optional(),
+    inputs: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict()
+
+const flowRunGetSchema = z
+  .object({
+    runId: flowRunIdSchema,
+  })
+  .strict()
+
+const flowRunListSchema = z
+  .object({
+    definitionId: flowIdSchema.optional(),
+    status: flowRunStatusSchema.optional(),
+    limit: z.number().int().positive().max(500).optional(),
+  })
+  .strict()
+
+const flowTriggerFireSchema = z
+  .object({
+    triggerId: z.string().min(1),
   })
   .strict()
 
@@ -684,6 +762,68 @@ export function createStarhiveApiHandler(
         },
         principal,
       )
+    },
+
+    'flow/definitions/list': (payload) => {
+      parse(emptySchema, payload ?? {}, 'flow/definitions/list')
+      return deps.flow.listDefinitions()
+    },
+
+    'flow/definitions/get': (payload) => {
+      const input = parse(flowDefinitionGetSchema, payload, 'flow/definitions/get')
+      return deps.flow.getDefinition(input.definitionId, input.version) ?? null
+    },
+
+    'flow/definitions/versions': (payload) => {
+      const input = parse(flowDefinitionVersionsSchema, payload, 'flow/definitions/versions')
+      return deps.flow.listDefinitionVersions(input.definitionId)
+    },
+
+    'flow/definitions/publish': (payload) => {
+      const input = parse(flowDefinitionPublishSchema, payload, 'flow/definitions/publish')
+      return deps.flow.publishDefinition({
+        ...(input.definitionId === undefined ? {} : { id: input.definitionId }),
+        name: input.name,
+        kind: input.kind,
+        ...(input.version === undefined ? {} : { version: input.version }),
+        stepDefs: input.stepDefs,
+        ...(input.trigger === undefined ? {} : { trigger: input.trigger }),
+        ...(input.scenarioIds === undefined ? {} : { scenarioIds: input.scenarioIds }),
+      })
+    },
+
+    'flow/definitions/delete': (payload) => {
+      const input = parse(flowDefinitionDeleteSchema, payload, 'flow/definitions/delete')
+      return { deleted: deps.flow.deleteDefinition(input.definitionId, input.version) }
+    },
+
+    'flow/start': (payload) => {
+      const input = parse(flowStartSchema, payload, 'flow/start')
+      return deps.flow.start(input.definitionId, input.version, input.inputs ?? {})
+    },
+
+    'flow/runs/get': (payload) => {
+      const input = parse(flowRunGetSchema, payload, 'flow/runs/get')
+      return deps.flow.getRun(input.runId) ?? null
+    },
+
+    'flow/runs/list': (payload) => {
+      const input = parse(flowRunListSchema, payload ?? {}, 'flow/runs/list')
+      return deps.flow.listRuns({
+        ...(input.definitionId === undefined ? {} : { definitionId: input.definitionId }),
+        ...(input.status === undefined ? {} : { status: input.status }),
+        ...(input.limit === undefined ? {} : { limit: input.limit }),
+      })
+    },
+
+    'flow/triggers/list': (payload) => {
+      parse(emptySchema, payload ?? {}, 'flow/triggers/list')
+      return deps.flow.listTriggers()
+    },
+
+    'flow/trigger/fire': (payload) => {
+      const input = parse(flowTriggerFireSchema, payload, 'flow/trigger/fire')
+      return deps.flow.fireTrigger(input.triggerId)
     },
 
     'transcript/read': async (payload, signal) => {

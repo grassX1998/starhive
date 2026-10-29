@@ -88,6 +88,16 @@ export interface TodoListFilter {
 }
 
 /**
+ * Observation hook for domains that wait on a human decision (docs/21 §3
+ * flow `human_approval`). Invoked after the decision transaction commits, so a
+ * listener may open its own transaction (e.g. advancing a FlowRun).
+ */
+export type TodoDecisionListener = (
+  todo: TodoDto,
+  action: TodoDecisionAction,
+) => void
+
+/**
  * Dispatch input. `version`/`runtime` come from the resolved AgentDefinition:
  * the todo domain deliberately does not depend on the agents domain (docs/21
  * §1.1 whitelist), so the API adapter resolves the definition and passes the
@@ -151,6 +161,7 @@ export class TodoService {
   readonly #repo: TodoRepository
   readonly #tasks: TodoTaskDispatcher | undefined
   readonly #now: () => number
+  readonly #decisionListeners = new Set<TodoDecisionListener>()
 
   constructor(options: TodoServiceOptions) {
     this.store = options.store
@@ -231,7 +242,7 @@ export class TodoService {
       throw new TodoError('invalid_decision', 'promptSupplement must not be empty')
     }
 
-    return this.store.withTx(() => {
+    const decided = this.store.withTx(() => {
       const row = this.#repo.get('get_todo', todoId)
       if (row === undefined) {
         throw new TodoError('todo_not_found', 'Todo does not exist', { todoId })
@@ -275,6 +286,27 @@ export class TodoService {
       })
       return this.#view(this.#repo.get('get_todo', todoId) as Row)
     })
+
+    for (const listener of [...this.#decisionListeners]) {
+      try {
+        listener(decided, action)
+      } catch {
+        // The decision is already committed; an observer failure must not
+        // turn a successful human decision into an error for the caller.
+      }
+    }
+    return decided
+  }
+
+  /**
+   * Observe committed decisions (docs/21 §3 human_approval orchestration).
+   * Returns an idempotent unsubscribe function.
+   */
+  onDecision(listener: TodoDecisionListener): () => void {
+    this.#decisionListeners.add(listener)
+    return () => {
+      this.#decisionListeners.delete(listener)
+    }
   }
 
   /**

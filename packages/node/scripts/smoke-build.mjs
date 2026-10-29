@@ -62,7 +62,56 @@ if (execMigrations.length !== 1) {
   throw new Error(`expected one migration in the built exec store, got ${execMigrations.length}`)
 }
 
+// node-agentd is a separate plugin entry; it owns agentd.db (bindings + isolation).
+const agentdEntry = new URL('../lib/agentd/index.js', import.meta.url)
+const agentdMod = await import(pathToFileURL(agentdEntry.pathname).href)
+for (const exportName of [
+  'name',
+  'inject',
+  'provide',
+  'Config',
+  'apply',
+  'NodeAgentdService',
+  'AgentdStore',
+  'TmuxCli',
+]) {
+  if (!(exportName in agentdMod)) {
+    throw new Error(`agentd entry is missing export ${exportName}`)
+  }
+}
+if (agentdMod.name !== 'starhive-node-agentd') {
+  throw new Error(`unexpected agentd plugin name: ${agentdMod.name}`)
+}
+const agentdStore = new agentdMod.AgentdStore({ path: ':memory:' })
+const agentdMigrations = agentdStore.appliedMigrations()
+agentdStore.close()
+if (agentdMigrations.length !== 1) {
+  throw new Error(
+    `expected one migration in the built agentd store, got ${agentdMigrations.length}`,
+  )
+}
+
+// node-tty is the last separate plugin entry (parser + control bridge).
+const ttyEntry = new URL('../lib/tty/index.js', import.meta.url)
+const ttyMod = await import(pathToFileURL(ttyEntry.pathname).href)
+for (const exportName of [
+  'name',
+  'inject',
+  'provide',
+  'Config',
+  'apply',
+  'NodeTtyService',
+  'TmuxControlParser',
+  'TtyFrameQueue',
+]) {
+  if (!(exportName in ttyMod)) throw new Error(`tty entry is missing export ${exportName}`)
+}
+if (ttyMod.name !== 'starhive-node-tty') {
+  throw new Error(`unexpected tty plugin name: ${ttyMod.name}`)
+}
+
 console.log(
-  `[starhive-node build smoke] imported ${entry.pathname} + ${execEntry.pathname}; ` +
-    `node:sqlite intact; migrations=${migrations.length}/${execMigrations.length}`,
+  `[starhive-node build smoke] imported ${entry.pathname} + ${execEntry.pathname} + ` +
+    `${agentdEntry.pathname} + ${ttyEntry.pathname}; node:sqlite intact; ` +
+    `migrations=${migrations.length}/${execMigrations.length}/${agentdMigrations.length}`,
 )

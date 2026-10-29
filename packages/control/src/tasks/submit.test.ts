@@ -4,6 +4,7 @@ import {
   envelopeSchema,
   newAttemptId,
   newConversationId,
+  newFlowRunId,
   newTaskId,
   parseEnvelope,
   replyToTaskIdSchema,
@@ -409,6 +410,26 @@ describe('dispatch envelope shape', () => {
     const generated = createTask(service, { requestKey: requestKey('generated', HASH_A) })
     expect(generated.task.task.rootInteractionId.length).toBeGreaterThan(0)
     expect(generated.task.origin.replyToTaskId).toBeUndefined()
+  })
+
+  it('records flowRunId provenance and rejects a malformed one', () => {
+    const { service } = makeService()
+    const flowRunId = newFlowRunId()
+    const fromFlow = createTask(service, {
+      flowRunId,
+      requestKey: requestKey('from-flow', HASH_A),
+    })
+    expect(fromFlow.task.origin.flowRunId).toBe(flowRunId)
+    expect(fromFlow.task.origin.entry).toBe('direct')
+
+    expectTaskError(
+      () =>
+        createTask(service, {
+          flowRunId: newTaskId() as unknown as typeof flowRunId,
+          requestKey: requestKey('bad-flow', HASH_B),
+        }),
+      'invalid_request',
+    )
   })
 })
 

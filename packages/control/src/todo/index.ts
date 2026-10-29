@@ -57,6 +57,7 @@ export {
   type ProposeTodoInput,
   type ProposeTodoResult,
   type TodoDispatchResult,
+  type TodoDecisionListener,
   type TodoListFilter,
   type TodoServiceOptions,
   type TodoTaskDispatcher,

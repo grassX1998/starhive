@@ -9,6 +9,8 @@ export default defineConfig([
     entry: {
       'core/index': 'src/core/index.ts',
       'exec/index': 'src/exec/index.ts',
+      'agentd/index': 'src/agentd/index.ts',
+      'tty/index': 'src/tty/index.ts',
     },
     format: ['esm'],
     platform: 'node',

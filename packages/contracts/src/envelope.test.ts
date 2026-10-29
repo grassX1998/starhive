@@ -70,6 +70,37 @@ const validPayloads: Record<EnvelopeType, Record<string, unknown>> = {
     streams: [{ streamId: 'sess_example', fromSeq: 4 }],
     maxEvents: 100,
   },
+  'tty.attach': {
+    streamId: 'tty:$0:%0',
+    sessionGeneration: 1,
+    paneId: '%0',
+    mode: 'agent',
+  },
+  'tty.input': {
+    streamId: 'tty:$0:%0',
+    generation: 1,
+    inputGeneration: 0,
+    op: 'key',
+    key: 'Enter',
+  },
+  'tty.control': {
+    streamId: 'tty:$0:%0',
+    generation: 1,
+    action: 'detach',
+  },
+  'tty.stream': {
+    frames: [
+      {
+        streamId: 'tty:$0:%0',
+        generation: 1,
+        paneId: '%0',
+        seq: 1,
+        kind: 'exit',
+        reason: 'tmux %exit',
+      },
+    ],
+    cursor: { streamId: 'tty:$0:%0', generation: 1, seq: 1 },
+  },
 }
 
 function makeEnvelope(
@@ -314,6 +345,10 @@ describe('invalid envelopes', () => {
       'task.receipt': 'evidence',
       'event.batch': 'events',
       'sync.reconcile': 'streams',
+      'tty.attach': 'streamId',
+      'tty.input': 'streamId',
+      'tty.control': 'streamId',
+      'tty.stream': 'frames',
     }
     for (const type of ENVELOPE_TYPES) {
       const payload = { ...validPayloads[type] }

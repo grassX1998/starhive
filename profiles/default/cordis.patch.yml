@@ -92,6 +92,13 @@
     - id: starhive-todo
       name: '@starhive/control/todo'
 
+    # M3: FlowDefinition/Automation orchestration over tasks+todo, with
+    # persisted triggers and restart catch-up (docs/21 §1.1, §3.11).
+    - id: starhive-flow
+      name: '@starhive/control/flow'
+      config:
+        webUserId: web
+
     # M2: scenario/project organization; only depends on store, seeds the four
     # initial scenarios (docs/00 #3) idempotently at apply.
     - id: starhive-scenarios

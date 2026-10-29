@@ -16,6 +16,14 @@
       "types": "./lib/exec/index.d.ts",
       "default": "./lib/exec/index.js"
     },
+    "./agentd": {
+      "types": "./lib/agentd/index.d.ts",
+      "default": "./lib/agentd/index.js"
+    },
+    "./tty": {
+      "types": "./lib/tty/index.d.ts",
+      "default": "./lib/tty/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

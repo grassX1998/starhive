@@ -15,6 +15,7 @@ export default defineConfig({
     'tasks/index': 'src/tasks/index.ts',
     'agents/index': 'src/agents/index.ts',
     'scenarios/index': 'src/scenarios/index.ts',
+    'flow/index': 'src/flow/index.ts',
     'todo/index': 'src/todo/index.ts',
     'mainagent/index': 'src/mainagent/index.ts',
     'api/index': 'src/api/index.ts',

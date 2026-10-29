@@ -11,6 +11,7 @@ import {
   agentIdSchema,
   conversationIdSchema,
   deviceIdSchema,
+  flowIdSchema,
   projectIdSchema,
   scenarioIdSchema,
   type Principal,
@@ -75,6 +76,18 @@ function deps(overrides: Partial<Record<keyof StarhiveApiDeps, unknown>> = {}): 
     },
     store: { listAudit: () => [] },
     dshkit: { readTranscript: vi.fn() },
+    flow: {
+      publishDefinition: vi.fn(),
+      getDefinition: () => undefined,
+      listDefinitions: () => [],
+      listDefinitionVersions: () => [],
+      deleteDefinition: () => true,
+      start: vi.fn(),
+      getRun: () => undefined,
+      listRuns: () => [],
+      listTriggers: () => [],
+      fireTrigger: vi.fn(),
+    },
   }
   return { ...base, ...overrides } as unknown as StarhiveApiDeps
 }
@@ -447,5 +460,57 @@ describe('resource, delete and audit endpoints (M2 web surface)', () => {
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.error.code).toBe('invalid_request')
     expect(listAudit).not.toHaveBeenCalled()
+  })
+
+  it('forwards flow definition publish and start payloads', async () => {
+    const definitionId = flowIdSchema.parse('flow_api')
+    const publishDefinition = vi.fn(() => ({ id: definitionId }))
+    const start = vi.fn(() => ({ id: 'flr_api' }))
+    const api = handler({ flow: { ...deps().flow, publishDefinition, start } })
+
+    const published = await api(
+      'flow/definitions/publish',
+      {
+        name: 'nightly',
+        kind: 'automation',
+        stepDefs: [
+          {
+            kind: 'human_approval',
+            prompt: 'ok?',
+          },
+        ],
+      },
+      new AbortController().signal,
+      {},
+    )
+    expect(published.ok).toBe(true)
+    expect(publishDefinition).toHaveBeenCalledWith({
+      name: 'nightly',
+      kind: 'automation',
+      stepDefs: [{ kind: 'human_approval', prompt: 'ok?' }],
+    })
+
+    const started = await api(
+      'flow/start',
+      { definitionId, inputs: { repo: 'starhive' } },
+      new AbortController().signal,
+      {},
+    )
+    expect(started.ok).toBe(true)
+    expect(start).toHaveBeenCalledWith(definitionId, undefined, { repo: 'starhive' })
+  })
+
+  it('rejects malformed flow step definitions before calling the domain', async () => {
+    const publishDefinition = vi.fn()
+    const api = handler({ flow: { ...deps().flow, publishDefinition } })
+    const result = await api(
+      'flow/definitions/publish',
+      { name: 'bad', kind: 'automation', stepDefs: [{ kind: 'http' }] },
+      new AbortController().signal,
+      {},
+    )
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe('invalid_request')
+    expect(publishDefinition).not.toHaveBeenCalled()
   })
 })

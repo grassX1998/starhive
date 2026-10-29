@@ -13,6 +13,7 @@ import type {
   ConversationId,
   DeviceId,
   EnvelopeOfType,
+  FlowRunId,
   Principal,
   ReceiptEvidence,
   RequestKey,
@@ -121,6 +122,11 @@ export interface TaskOrigin {
   readonly policyEntry: TaskPolicyEntry
   readonly rootInteractionId: RootInteractionId
   readonly replyToTaskId?: ReplyToTaskId
+  /**
+   * FlowRun that produced this Task (docs/21 §3). M3 records it as provenance
+   * while the Task principal stays the initiating web user (policy unchanged).
+   */
+  readonly flowRunId?: FlowRunId
 }
 
 /** `submit()` input shared by direct/relay/tool_dispatch/agent_message. */
@@ -150,6 +156,12 @@ export interface SubmitInput {
   /** Control-derived causal root; generated when absent. */
   readonly rootInteractionId?: RootInteractionId
   readonly replyToTaskId?: ReplyToTaskId
+  /**
+   * FlowRun provenance for flow-originated steps. The flow domain keeps the web
+   * principal for authorization (policy has no flowRun rule in M3) and uses this
+   * field to correlate the Task back to its StepAttempt.
+   */
+  readonly flowRunId?: FlowRunId
   /** Dispatch ack deadline; expiry marks the Task `stalled` (never a status). */
   readonly deadline?: string
   /** Entry-specific policy scope (agent_message peer segments). */
@@ -234,3 +246,16 @@ export type ReceiptEnvelope = EnvelopeOfType<'task.receipt'>
 
 /** Terminal statuses accepted by manual resolution. */
 export type ResolveTo = TerminalTaskStatus
+
+/**
+ * Observation hook for domains that orchestrate around Task execution
+ * (docs/21 §3 flow). Listeners are invoked **after** the state-changing
+ * transaction commits, with the fresh view, for every applied evidence
+ * transition; flow ignores non-terminal transitions itself.
+ */
+export type TaskTerminalListener = (task: TaskView) => void
+
+/** Narrow port a downstream domain needs to observe terminal transitions. */
+export interface TaskTerminalSource {
+  onTaskTerminal(listener: TaskTerminalListener): () => void
+}

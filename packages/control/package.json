@@ -48,6 +48,10 @@
       "types": "./lib/todo/index.d.ts",
       "default": "./lib/todo/index.js"
     },
+    "./flow": {
+      "types": "./lib/flow/index.d.ts",
+      "default": "./lib/flow/index.js"
+    },
     "./mainagent": {
       "types": "./lib/mainagent/index.d.ts",
       "default": "./lib/mainagent/index.js"
