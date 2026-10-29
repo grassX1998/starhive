@@ -1,3 +1,7 @@
 .opencode/
 *.log
 node_modules/
+.artifacts/
+profiles/*/.plugin-manager/
+packages/*/lib/
+packages/*/dist/

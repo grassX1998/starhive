@@ -1,0 +1,18 @@
+{
+  "name": "dsh-profile-starhive",
+  "private": true,
+  "description": "starhive DSH profile — locks the verified DSH version and mounts starhive plugins",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.2-alpha.2",
+    "@starhive/contracts": "link:../../packages/contracts",
+    "@starhive/web": "link:../../packages/web"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app"
+      ]
+    }
+  }
+}

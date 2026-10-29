@@ -14,3 +14,4 @@
 | 2026-10-29 | docs/16-记忆与Vault设计.md | 完成 | Vault 后端选型见 OQ-10；OS 密钥设施形态【待验证】 |
 | 2026-10-29 | 全量交叉核对 | 完成 | 实体/插件/页面/路由命名一致；需求#1–#13 全部可追溯；7 篇均有「来源与依据」；无阻塞 |
 | 2026-10-29 | 用户拍板：OQ-4=A（所有 magpie 路由开放）、OQ-5=A（主机常驻） | 已记录 | 其余 OQ 按默认建议推进；OQ-4 影响：取消数据类别→路由白名单（14 §4 步骤3、12 policy 判定同步简化） |
+| 2026-10-29 | RV-1 DSH 锁版本 + `@starhive/contracts` 最小插件 | **pass** | 证据：`.artifacts/rv1-boot.log` 含 `[starhive-contracts] apply() called`；`dsh --profile default --port 3081` 正常监听；DSH `0.2.2-alpha.2` 同时锁在根 `package.json`、`profiles/default/package.json`、两包 `engines.dsh`。实现偏差：任务书的 `dsh --profile default web ...` 中 `web` 会被当作 app 参数（自定义 profile 的 app 由 bundles 决定），实际命令为 `dsh --profile default --port 3081 --host 127.0.0.1 --no-open`。 |

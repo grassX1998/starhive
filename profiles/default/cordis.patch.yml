@@ -1,0 +1,11 @@
+# starhive profile patch layer (applied after the bundle layers).
+#
+# Locked DSH version: 0.2.2-alpha.2 (root package.json, this profile's
+# dependency manifest, and each starhive package's engines.dsh).
+# Do not edit ~/.dsh/profiles/web.
+#
+# The profile manifest (package.json → dsh.profile.bundles) composes:
+#   @deepseek-ai/dsh-base → @deepseek-ai/dsh-web-app → this file.
+- insert:
+    - id: starhive-contracts
+      name: '@starhive/contracts'

@@ -1,0 +1,16 @@
+packages:
+  - .
+
+nodeLinker: hoisted
+autoInstallPeers: false
+
+# The profile pins @deepseek-ai/dsh for provenance. Its native deps are not
+# executed from here (the launcher resolves bundles from the installation
+# first), so their build scripts stay disabled.
+allowBuilds:
+  '@deepseek-ai/dsh-subprocess-local': false
+  '@google/genai': false
+  koffi: false
+  node-pty: false
+  protobufjs: false
+  esbuild: false
