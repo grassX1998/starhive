@@ -1,0 +1,77 @@
+M1 acceptance 2026-10-29T14:15:27.045Z
+git head=8a8c605d4e87daf8619ee165a7d845491ccfb607 dirty=true
+build: lib output is newer than src; using it
+assembly: control plugins mounted; primary+crash node-core connected; mock DSH drivers active
+PASS contract.dispatch-input submit returns a queued task: queued
+PASS contract.dispatch-input probe task completes through the real node
+FAIL mailbox.offline offline target resolves to a queueable target: AgentsError/device_offline: dispatch target device is not online
+DEFECT D4: Offline agent target cannot be queued; resolver fails closed with device_offline
+PARTIAL mailbox.offline: offline queue blocked by D4
+PASS mailbox.offline tasks queued+deadline→stalled works without the agents gate: status=queued stalled=true
+PASS backlink.static attachSession is defined
+FAIL backlink.static a production caller wires attachSession after execution: no non-test caller
+FAIL backlink.static task.receipt can carry the native session id: receipt payload is taskId/attemptId/evidence only
+DEFECT D3: new_session executions are never back-linked to their Conversation
+PASS node.dsh.complete started receipt emitted once
+PASS node.dsh.complete result succeeded receipt emitted: {"kind":"result","outcome":"succeeded","artifacts":[]}
+PASS node.dsh.complete driver prompt ran exactly once
+PASS node.dsh.complete lease is terminal succeeded
+PASS node.dsh.complete control transport inbox processed receipts
+PASS node.cancel.before cancel_before_execution receipt persisted: {"kind":"cancel_before_execution"}
+PASS node.cancel.before late dispatch did not prompt the driver
+PASS node.cancel.before lease stayed cancelled
+PASS node.cancel.before no second terminal receipt
+PASS node.cancel.dsh stop evidence is llm_turn_aborted: {"kind":"stop","source":"llm_turn_aborted"}
+PASS node.cancel.dsh lease is cancelled
+PASS node.cancel.dsh driver prompt/cancel called once
+PASS node.cancel.command stop evidence is process_exit: {"kind":"stop","source":"process_exit"}
+PASS node.cancel.command lease is cancelled
+PASS node.cancel.command termination was confirmed by a signal: {"mode":"command","exitCode":null,"signal":"SIGTERM"}
+PASS node.crash.recover recovery reports uncertainty: {"kind":"uncertainty"}
+PASS node.crash.recover prompt had been committed before the crash
+PASS node.crash.recover recovery did not re-inject the prompt
+PASS node.crash.recover duplicate dispatch after uncertainty did not run
+PASS node.crash.recover duplicate dispatch did not mint a second uncertainty receipt
+PASS cancel.before.control task accepted as queued
+PASS cancel.before.control cancelRequested fact set while queued
+PASS cancel.before.control control outbox holds the task.cancel envelope
+PASS cancel.before.control control reached cancelled before any dispatch
+PASS cancel.before.control late dispatch did not execute on the node
+PASS cancel.before.control node lease is cancelled
+PASS cancel.before.control control status stayed cancelled
+PASS cancel.before.control duplicate cancel-before receipt deduped by inbox: 1 receipt rows
+PASS cancel.before.control cancel-completed audit recorded
+PASS cancel.command.control control reached cancelled
+PASS cancel.command.control node emitted stop(process_exit): {"kind":"stop","source":"process_exit"}
+PASS cancel.command.control SIGTERM exit confirmed: {"mode":"command","exitCode":null,"signal":"SIGTERM","error":"command cancel"}
+PASS cancel.command.control cancel-completed audit recorded
+PASS requestKey first submit creates
+PASS requestKey second submit reuses the same Task
+PASS requestKey node executed exactly one turn
+PASS requestKey started receipt exactly once
+PASS requestKey result receipt exactly once
+PASS requestKey same key + different hash conflicts: requestKey was reused with a different request hash
+PASS cancel.race cancelRequested fact set
+PASS cancel.race success evidence applied while cancelRequested: applied
+PASS cancel.race cancel-failed audit recorded
+PASS agent.message message task reached succeeded
+PASS agent.message target executed one controlled turn
+PASS agent.message receipts delivered to control inbox: 2 receipts
+FAIL agent.message conversation sessionRefs were populated: sessionRefs=[]; node sessions=["mock-session-1","mock-session-2","mock-session-3","mock-session-4","mock-session-5","mock-session-6"]
+PASS backlink.runtime target session was created on the node: ["mock-session-1","mock-session-2","mock-session-3","mock-session-4","mock-session-5","mock-session-6"]
+FAIL backlink.runtime Conversation.sessionRefs contains the executed native session: sessionRefs=[] sessions=["mock-session-1","mock-session-2","mock-session-3","mock-session-4","mock-session-5","mock-session-6"]
+PASS backlink.runtime direct entry created a native session on the node: ["mock-session-7"]
+FAIL backlink.runtime direct entry Conversation.sessionRefs contains that native session: sessionRefs=[] newSessions=["mock-session-7"]
+PASS crash.resolve node recovery made the Task uncertain
+PASS crash.resolve recovery did not re-inject the prompt
+PASS crash.resolve human resolution reaches failed
+PASS crash.resolve resolution audit recorded
+PASS crash.resolve late evidence after resolution is ignored: late
+PASS restart task survived
+PASS restart status survived as running: running
+PASS restart attempt survived with the same id/token: [{"attemptId":"att_a2cfe0576b3748b5b1721ed9d81fb388","taskId":"tsk_ed1bda7ce1924a0ca83885dfef1880eb","token":1,"state":"started","createdAt":"2026-10-29T14:15:28.617Z","updatedAt":"2026-10-29T14:15:28.622Z"}]
+PASS restart conversation record survived
+PASS restart duplicate started receipt does not double-transition: illegal
+PASS restart submit audit rows survived
+PASS rv3 rv3 exits 0: exit=0
+PASS rv3 all rv3 assertions pass: pass=5 fail=0

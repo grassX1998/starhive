@@ -1,0 +1,6 @@
+# cancel.command.control — command running cancel through control → stop(process_exit) → cancelled
+status: PASS
+PASS control reached cancelled
+PASS node emitted stop(process_exit) :: {"kind":"stop","source":"process_exit"}
+PASS SIGTERM exit confirmed :: {"mode":"command","exitCode":null,"signal":"SIGTERM","error":"command cancel"}
+PASS cancel-completed audit recorded

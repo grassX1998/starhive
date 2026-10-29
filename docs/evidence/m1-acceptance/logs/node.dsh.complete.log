@@ -1,0 +1,7 @@
+# node.dsh.complete — node-exec dsh turn → started+result receipts over real WS
+status: PASS
+PASS started receipt emitted once
+PASS result succeeded receipt emitted :: {"kind":"result","outcome":"succeeded","artifacts":[]}
+PASS driver prompt ran exactly once
+PASS lease is terminal succeeded
+PASS control transport inbox processed receipts

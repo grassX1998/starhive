@@ -1,0 +1,11 @@
+# cancel.before.control — control queued cancel → cancel_before_execution → cancelled; late dispatch does not execute
+status: PASS
+PASS task accepted as queued
+PASS cancelRequested fact set while queued
+PASS control outbox holds the task.cancel envelope
+PASS control reached cancelled before any dispatch
+PASS late dispatch did not execute on the node
+PASS node lease is cancelled
+PASS control status stayed cancelled
+PASS duplicate cancel-before receipt deduped by inbox :: 1 receipt rows
+PASS cancel-completed audit recorded

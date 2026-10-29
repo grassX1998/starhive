@@ -1,0 +1,8 @@
+# restart — control restart keeps task/attempt/conversation; duplicate receipt does not double-transition
+status: PASS
+PASS task survived
+PASS status survived as running :: running
+PASS attempt survived with the same id/token :: [{"attemptId":"att_a2cfe0576b3748b5b1721ed9d81fb388","taskId":"tsk_ed1bda7ce1924a0ca83885dfef1880eb","token":1,"state":"started","createdAt":"2026-10-29T14:15:28.617Z","updatedAt":"2026-10-29T14:15:28.622Z"}]
+PASS conversation record survived
+PASS duplicate started receipt does not double-transition :: illegal
+PASS submit audit rows survived

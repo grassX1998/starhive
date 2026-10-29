@@ -1,0 +1,6 @@
+# node.cancel.before — cancel before execution; late dispatch does not run
+status: PASS
+PASS cancel_before_execution receipt persisted :: {"kind":"cancel_before_execution"}
+PASS late dispatch did not prompt the driver
+PASS lease stayed cancelled
+PASS no second terminal receipt

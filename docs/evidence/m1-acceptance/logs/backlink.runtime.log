@@ -1,0 +1,7 @@
+# backlink.runtime — execution nativeSessionId back-linked to Conversation
+status: BLOCKED
+detail: D3: no production path calls agents.attachSession and receipts carry no nativeSessionId.
+PASS target session was created on the node :: ["mock-session-1","mock-session-2","mock-session-3","mock-session-4","mock-session-5","mock-session-6"]
+FAIL Conversation.sessionRefs contains the executed native session :: sessionRefs=[] sessions=["mock-session-1","mock-session-2","mock-session-3","mock-session-4","mock-session-5","mock-session-6"]
+PASS direct entry created a native session on the node :: ["mock-session-7"]
+FAIL direct entry Conversation.sessionRefs contains that native session :: sessionRefs=[] newSessions=["mock-session-7"]
