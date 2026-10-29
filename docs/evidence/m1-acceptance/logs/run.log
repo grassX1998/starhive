@@ -1,17 +1,17 @@
-M1 acceptance 2026-10-29T14:15:27.045Z
-git head=8a8c605d4e87daf8619ee165a7d845491ccfb607 dirty=true
+M1 acceptance 2026-10-29T14:30:32.087Z
+git head=20718401080230024b04017fec1c6d5a80462672 dirty=true
 build: lib output is newer than src; using it
 assembly: control plugins mounted; primary+crash node-core connected; mock DSH drivers active
 PASS contract.dispatch-input submit returns a queued task: queued
 PASS contract.dispatch-input probe task completes through the real node
-FAIL mailbox.offline offline target resolves to a queueable target: AgentsError/device_offline: dispatch target device is not online
-DEFECT D4: Offline agent target cannot be queued; resolver fails closed with device_offline
-PARTIAL mailbox.offline: offline queue blocked by D4
-PASS mailbox.offline tasks queued+deadline→stalled works without the agents gate: status=queued stalled=true
+PASS mailbox.offline offline target resolves to a queueable target: {"kind":"new_session","deviceId":"dev_m1offline","sessionGeneration":"gen-new"}
+PASS mailbox.offline unknown device is still rejected
+PASS mailbox.offline offline message accepted as queued: queued
+PASS mailbox.offline expired deadline marks the queued task stalled: status=queued stalled=true
 PASS backlink.static attachSession is defined
-FAIL backlink.static a production caller wires attachSession after execution: no non-test caller
-FAIL backlink.static task.receipt can carry the native session id: receipt payload is taskId/attemptId/evidence only
-DEFECT D3: new_session executions are never back-linked to their Conversation
+PASS backlink.static tasks invokes a session linker after a started receipt
+PASS backlink.static agents wires attachSession as the session linker
+PASS backlink.static task.receipt started evidence carries nativeSessionId
 PASS node.dsh.complete started receipt emitted once
 PASS node.dsh.complete result succeeded receipt emitted: {"kind":"result","outcome":"succeeded","artifacts":[]}
 PASS node.dsh.complete driver prompt ran exactly once
@@ -57,11 +57,11 @@ PASS cancel.race cancel-failed audit recorded
 PASS agent.message message task reached succeeded
 PASS agent.message target executed one controlled turn
 PASS agent.message receipts delivered to control inbox: 2 receipts
-FAIL agent.message conversation sessionRefs were populated: sessionRefs=[]; node sessions=["mock-session-1","mock-session-2","mock-session-3","mock-session-4","mock-session-5","mock-session-6"]
+PASS agent.message conversation sessionRefs were populated: sessionRefs=[{"nodeId":"dev_m1primary","nativeSessionId":"mock-session-6"}]; node sessions=["mock-session-1","mock-session-2","mock-session-3","mock-session-4","mock-session-5","mock-session-6"]
 PASS backlink.runtime target session was created on the node: ["mock-session-1","mock-session-2","mock-session-3","mock-session-4","mock-session-5","mock-session-6"]
-FAIL backlink.runtime Conversation.sessionRefs contains the executed native session: sessionRefs=[] sessions=["mock-session-1","mock-session-2","mock-session-3","mock-session-4","mock-session-5","mock-session-6"]
+PASS backlink.runtime Conversation.sessionRefs contains the executed native session: sessionRefs=[{"nodeId":"dev_m1primary","nativeSessionId":"mock-session-6"}] sessions=["mock-session-1","mock-session-2","mock-session-3","mock-session-4","mock-session-5","mock-session-6"]
 PASS backlink.runtime direct entry created a native session on the node: ["mock-session-7"]
-FAIL backlink.runtime direct entry Conversation.sessionRefs contains that native session: sessionRefs=[] newSessions=["mock-session-7"]
+PASS backlink.runtime direct entry Conversation.sessionRefs contains that native session: sessionRefs=[{"nodeId":"dev_m1primary","nativeSessionId":"mock-session-7"}] newSessions=["mock-session-7"]
 PASS crash.resolve node recovery made the Task uncertain
 PASS crash.resolve recovery did not re-inject the prompt
 PASS crash.resolve human resolution reaches failed
@@ -69,7 +69,7 @@ PASS crash.resolve resolution audit recorded
 PASS crash.resolve late evidence after resolution is ignored: late
 PASS restart task survived
 PASS restart status survived as running: running
-PASS restart attempt survived with the same id/token: [{"attemptId":"att_a2cfe0576b3748b5b1721ed9d81fb388","taskId":"tsk_ed1bda7ce1924a0ca83885dfef1880eb","token":1,"state":"started","createdAt":"2026-10-29T14:15:28.617Z","updatedAt":"2026-10-29T14:15:28.622Z"}]
+PASS restart attempt survived with the same id/token: [{"attemptId":"att_229526a4d5674a308e06c8bedcaa1dda","taskId":"tsk_498969bd48b241a59c63f79fd8df4f67","token":1,"state":"started","createdAt":"2026-10-29T14:30:33.797Z","updatedAt":"2026-10-29T14:30:33.807Z"}]
 PASS restart conversation record survived
 PASS restart duplicate started receipt does not double-transition: illegal
 PASS restart submit audit rows survived

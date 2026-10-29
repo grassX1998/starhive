@@ -1,8 +1,8 @@
 {
-  "runAt": "2026-10-29T14:15:27.045Z",
-  "durationMs": 28036,
-  "gitHead": "8a8c605d4e87daf8619ee165a7d845491ccfb607",
-  "gitStatus": "M packages/control/package.json\n M packages/control/scripts/verify-build.mjs\n M packages/control/tsup.config.ts\n M packages/web/package.json\n M packages/web/src/client-context.ts\n M packages/web/src/client.tsx\n M packages/web/src/shell/AppShell.tsx\n M packages/web/src/shell/routes.ts\n M packages/web/src/styles.ts\n M pnpm-lock.yaml\n M profiles/default/cordis.patch.yml\n M profiles/default/package.json\n M profiles/default/pnpm-lock.yaml\n?? packages/control/src/api/\n?? packages/web/src/api/\n?? packages/web/src/views/\n?? scripts/m1-acceptance.mjs",
+  "runAt": "2026-10-29T14:30:32.087Z",
+  "durationMs": 27052,
+  "gitHead": "20718401080230024b04017fec1c6d5a80462672",
+  "gitStatus": "D docs/evidence/m1-acceptance/logs/agent.message.log\n D docs/evidence/m1-acceptance/logs/backlink.runtime.log\n D docs/evidence/m1-acceptance/logs/backlink.static.log\n D docs/evidence/m1-acceptance/logs/build.log\n D docs/evidence/m1-acceptance/logs/cancel.before.control.log\n D docs/evidence/m1-acceptance/logs/cancel.command.control.log\n D docs/evidence/m1-acceptance/logs/cancel.race.log\n D docs/evidence/m1-acceptance/logs/contract.dispatch-input.log\n D docs/evidence/m1-acceptance/logs/crash.resolve.log\n D docs/evidence/m1-acceptance/logs/mailbox.offline.log\n D docs/evidence/m1-acceptance/logs/node.cancel.before.log\n D docs/evidence/m1-acceptance/logs/node.cancel.command.log\n D docs/evidence/m1-acceptance/logs/node.cancel.dsh.log\n D docs/evidence/m1-acceptance/logs/node.crash.recover.log\n D docs/evidence/m1-acceptance/logs/node.dsh.complete.log\n D docs/evidence/m1-acceptance/logs/requestKey.log\n D docs/evidence/m1-acceptance/logs/restart.log\n D docs/evidence/m1-acceptance/logs/run.log\n D docs/evidence/m1-acceptance/logs/rv3.log\n D docs/evidence/m1-acceptance/results.json\n D docs/evidence/m1-acceptance/summary.txt\n M packages/contracts/src/receipt.test.ts\n M packages/contracts/src/receipt.ts\n M packages/control/README.md\n M packages/control/package.json\n M packages/control/scripts/verify-build.mjs\n M packages/control/src/agents/service.test.ts\n M packages/control/src/agents/service.ts\n M packages/control/src/agents/types.ts\n M packages/control/src/mainagent/tools.test.ts\n M packages/control/src/mainagent/tools.ts\n M packages/control/src/tasks/receipt.test.ts\n M packages/control/src/tasks/service.ts\n M packages/control/src/tasks/submit.test.ts\n M packages/control/src/tasks/types.ts\n M packages/control/tsup.config.ts\n M packages/node/src/exec/executor.test.ts\n M packages/node/src/exec/executor.ts\n M packages/node/src/exec/recovery.test.ts\n M packages/web/README.md\n M packages/web/package.json\n M packages/web/src/client-context.ts\n M packages/web/src/client.tsx\n M packages/web/src/shell/AppShell.tsx\n M packages/web/src/shell/routes.ts\n M packages/web/src/styles.ts\n M pnpm-lock.yaml\n M profiles/default/cordis.patch.yml\n M profiles/default/package.json\n M profiles/default/pnpm-lock.yaml\n M scripts/m1-acceptance.mjs\n?? docs/evidence/m1-web/\n?? packages/control/src/api/\n?? packages/web/src/api/\n?? packages/web/src/views/\n?? scripts/m1-web-assert.mjs",
   "nodeVersion": "v22.22.0",
   "assembly": {
     "controlPlugins": [
@@ -42,29 +42,37 @@
     {
       "id": "mailbox.offline",
       "title": "Offline target queues (queued+deadline→stalled)",
-      "status": "BLOCKED",
-      "detail": "agents.resolveTarget rejects offline devices, so §5 queued+deadline/stalled is unreachable.",
+      "status": "PASS",
+      "detail": "",
       "assertions": [
         {
           "name": "offline target resolves to a queueable target",
-          "pass": false,
-          "detail": "AgentsError/device_offline: dispatch target device is not online"
+          "pass": true,
+          "detail": "{\"kind\":\"new_session\",\"deviceId\":\"dev_m1offline\",\"sessionGeneration\":\"gen-new\"}"
         },
         {
-          "name": "tasks queued+deadline→stalled works without the agents gate",
+          "name": "unknown device is still rejected",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "offline message accepted as queued",
+          "pass": true,
+          "detail": "queued"
+        },
+        {
+          "name": "expired deadline marks the queued task stalled",
           "pass": true,
           "detail": "status=queued stalled=true"
         }
       ],
-      "limitations": [
-        "offline queue blocked by D4"
-      ]
+      "limitations": []
     },
     {
       "id": "backlink.static",
       "title": "nativeSessionId is back-linked to Conversation (static)",
-      "status": "BLOCKED",
-      "detail": "No production path calls agents.attachSession; receipts do not carry nativeSessionId.",
+      "status": "PASS",
+      "detail": "",
       "assertions": [
         {
           "name": "attachSession is defined",
@@ -72,14 +80,19 @@
           "detail": ""
         },
         {
-          "name": "a production caller wires attachSession after execution",
-          "pass": false,
-          "detail": "no non-test caller"
+          "name": "tasks invokes a session linker after a started receipt",
+          "pass": true,
+          "detail": ""
         },
         {
-          "name": "task.receipt can carry the native session id",
-          "pass": false,
-          "detail": "receipt payload is taskId/attemptId/evidence only"
+          "name": "agents wires attachSession as the session linker",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "task.receipt started evidence carries nativeSessionId",
+          "pass": true,
+          "detail": ""
         }
       ],
       "limitations": []
@@ -378,8 +391,8 @@
     {
       "id": "agent.message",
       "title": "agent A → task(kind=message) → B controlled turn → receipt",
-      "status": "BLOCKED",
-      "detail": "D3: execution completed but Conversation.sessionRefs stayed empty.",
+      "status": "PASS",
+      "detail": "",
       "assertions": [
         {
           "name": "message task reached succeeded",
@@ -398,8 +411,8 @@
         },
         {
           "name": "conversation sessionRefs were populated",
-          "pass": false,
-          "detail": "sessionRefs=[]; node sessions=[\"mock-session-1\",\"mock-session-2\",\"mock-session-3\",\"mock-session-4\",\"mock-session-5\",\"mock-session-6\"]"
+          "pass": true,
+          "detail": "sessionRefs=[{\"nodeId\":\"dev_m1primary\",\"nativeSessionId\":\"mock-session-6\"}]; node sessions=[\"mock-session-1\",\"mock-session-2\",\"mock-session-3\",\"mock-session-4\",\"mock-session-5\",\"mock-session-6\"]"
         }
       ],
       "limitations": []
@@ -407,8 +420,8 @@
     {
       "id": "backlink.runtime",
       "title": "execution nativeSessionId back-linked to Conversation",
-      "status": "BLOCKED",
-      "detail": "D3: no production path calls agents.attachSession and receipts carry no nativeSessionId.",
+      "status": "PASS",
+      "detail": "",
       "assertions": [
         {
           "name": "target session was created on the node",
@@ -417,8 +430,8 @@
         },
         {
           "name": "Conversation.sessionRefs contains the executed native session",
-          "pass": false,
-          "detail": "sessionRefs=[] sessions=[\"mock-session-1\",\"mock-session-2\",\"mock-session-3\",\"mock-session-4\",\"mock-session-5\",\"mock-session-6\"]"
+          "pass": true,
+          "detail": "sessionRefs=[{\"nodeId\":\"dev_m1primary\",\"nativeSessionId\":\"mock-session-6\"}] sessions=[\"mock-session-1\",\"mock-session-2\",\"mock-session-3\",\"mock-session-4\",\"mock-session-5\",\"mock-session-6\"]"
         },
         {
           "name": "direct entry created a native session on the node",
@@ -427,8 +440,8 @@
         },
         {
           "name": "direct entry Conversation.sessionRefs contains that native session",
-          "pass": false,
-          "detail": "sessionRefs=[] newSessions=[\"mock-session-7\"]"
+          "pass": true,
+          "detail": "sessionRefs=[{\"nodeId\":\"dev_m1primary\",\"nativeSessionId\":\"mock-session-7\"}] newSessions=[\"mock-session-7\"]"
         }
       ],
       "limitations": []
@@ -486,7 +499,7 @@
         {
           "name": "attempt survived with the same id/token",
           "pass": true,
-          "detail": "[{\"attemptId\":\"att_a2cfe0576b3748b5b1721ed9d81fb388\",\"taskId\":\"tsk_ed1bda7ce1924a0ca83885dfef1880eb\",\"token\":1,\"state\":\"started\",\"createdAt\":\"2026-10-29T14:15:28.617Z\",\"updatedAt\":\"2026-10-29T14:15:28.622Z\"}]"
+          "detail": "[{\"attemptId\":\"att_229526a4d5674a308e06c8bedcaa1dda\",\"taskId\":\"tsk_498969bd48b241a59c63f79fd8df4f67\",\"token\":1,\"state\":\"started\",\"createdAt\":\"2026-10-29T14:30:33.797Z\",\"updatedAt\":\"2026-10-29T14:30:33.807Z\"}]"
         },
         {
           "name": "conversation record survived",
@@ -510,7 +523,7 @@
       "id": "rv3",
       "title": "RV-3 magpie regression (models/tools/5xx/cancel)",
       "status": "PASS",
-      "detail": "PASS rv3.tool.group/main: tool executes=1, session saw tool name=true, events=23, elapsed=8647ms, provider/model passed as separate fields | PASS rv3.tool.group/flash: tool executes=1, session saw tool name=true, events=23, elapsed=3228ms, provider/model passed as separate fields | PASS rv3.tool.group/debugger: tool executes=1, session saw tool name=true, events=23, elapsed=7543ms, provider/model passed as separate fields | PASS rv3.error.5xx: turnReason=error, code=SERVER, dshRetries=2/2 (maxRetries=2), upstreamAttempts=4 (含 Anthropic SDK 内部重试), message=500 {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"mock upstream 500 internal server error\"}} | PASS rv3.cancel: turnReason=aborted/user, elapsed=2007ms (<30000), newChildProcesses=0",
+      "detail": "PASS rv3.tool.group/main: tool executes=1, session saw tool name=true, events=23, elapsed=9005ms, provider/model passed as separate fields | PASS rv3.tool.group/flash: tool executes=1, session saw tool name=true, events=24, elapsed=3455ms, provider/model passed as separate fields | PASS rv3.tool.group/debugger: tool executes=1, session saw tool name=true, events=24, elapsed=5654ms, provider/model passed as separate fields | PASS rv3.error.5xx: turnReason=error, code=SERVER, dshRetries=2/2 (maxRetries=2), upstreamAttempts=4 (含 Anthropic SDK 内部重试), message=500 {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"mock upstream 500 internal server error\"}} | PASS rv3.cancel: turnReason=aborted/user, elapsed=2007ms (<30000), newChildProcesses=0",
       "assertions": [
         {
           "name": "rv3 exits 0",
@@ -526,37 +539,13 @@
       "limitations": []
     }
   ],
-  "defects": [
-    {
-      "id": "D4",
-      "severity": "MAJOR",
-      "title": "Offline agent target cannot be queued; resolver fails closed with device_offline",
-      "repro": [
-        "agents.resolveTarget({kind:\"message\", runtime:\"dsh\", dispatchTarget:{deviceId:\"dev_offline\"}})",
-        "=> AgentsError device_offline"
-      ],
-      "evidence": "AgentsError: dispatch target device is not online\n    at AgentsService.resolveTarget (file:///home/grasszhang/workspace/projects/starhive/packages/control/lib/agents/index.js:573:13)\n    at probeOfflineQueue (file:///home/grasszhang/workspace/projects/starhive/scripts/m1-acceptance.mjs:560:37)\n    at main (file:///home/grasszhang/workspace/projects/starhive/scripts/m1-acceptance.mjs:1339:11)\n    at async file:///home/grasszhang/workspace/projects/starhive/scripts/m1-acceptance.mjs:1468:1",
-      "impact": "docs/21 §5 requires \"B 离线→queued+deadline，过期→stalled\"; submit throws instead, so the mailbox offline path and sweepStalled cannot be exercised.",
-      "suggestedFix": "Let agents.resolveTarget return a target for a known-but-offline device (transport already holds delivery pending), or add a tasks-level branch that stores queued+deadline when the resolver reports device_offline."
-    },
-    {
-      "id": "D3",
-      "severity": "MAJOR",
-      "title": "new_session executions are never back-linked to their Conversation",
-      "repro": [
-        "grep -rn \"attachSession(\" packages/*/src --include=*.ts",
-        "=> only the definition + its tests; no tasks/receipt/exec caller",
-        "task.receipt payload = {taskId, attemptId, evidence}; no session id field"
-      ],
-      "evidence": "attachSession callers: 0; receipt carries session id: false",
-      "impact": "docs/21 §4.4/§5 require Conversation↔native-session mapping; web-conv cannot render a session created by a direct dispatch because the Conversation keeps sessionRefs=[].",
-      "suggestedFix": "Add nativeSessionId to a receipt/event fact (or a dedicated session.attached envelope), have control map task→conversation and call agents.attachSession in the tasks/agents bridge; freeze conversationId in the execution snapshot at acceptance."
-    }
-  ],
+  "defects": [],
   "runtimeErrors": [],
   "summary": {
     "pass": [
       "contract.dispatch-input",
+      "mailbox.offline",
+      "backlink.static",
       "node.dsh.complete",
       "node.cancel.before",
       "node.cancel.dsh",
@@ -566,17 +555,14 @@
       "cancel.command.control",
       "requestKey",
       "cancel.race",
+      "agent.message",
+      "backlink.runtime",
       "crash.resolve",
       "restart",
       "rv3"
     ],
     "partial": [],
-    "blocked": [
-      "mailbox.offline",
-      "backlink.static",
-      "agent.message",
-      "backlink.runtime"
-    ],
+    "blocked": [],
     "fail": []
   }
 }

@@ -148,14 +148,21 @@ export class AgentsService implements AgentDefinitionProvider {
     if (this.#started) return
     this.seedDefinitions()
     this.#tasks.setTargetResolver((request) => this.resolveTarget(request))
+    this.#tasks.setSessionLinker((input) => {
+      this.attachSession(input.conversationId, {
+        nodeId: input.deviceId,
+        nativeSessionId: input.nativeSessionId,
+      })
+    })
     this.#policy.setAgentDefinitionProvider(this)
     this.#started = true
   }
 
-  /** Restore tasks' local default resolver; persisted rows stay. */
+  /** Restore tasks' local default resolver/linker; persisted rows stay. */
   stop(): void {
     if (!this.#started) return
     this.#tasks.setTargetResolver(fallbackResolver)
+    this.#tasks.setSessionLinker(undefined)
     this.#started = false
   }
 
@@ -463,9 +470,11 @@ export class AgentsService implements AgentDefinitionProvider {
    * Freeze the executable target at acceptance time (docs/21 §5).
    *
    * - `message` + `tty` is refused rather than degraded into send-keys.
-   * - An offline/unknown device is a structured `device_offline` rejection.
-   * - A conversation for `(agentDefId, deviceId)` with an active native session
-   *   binds to that session; otherwise the job opens a fresh session.
+   * - An unregistered device is refused; a known-but-offline device resolves to
+   *   a queueable target (transport keeps delivery pending until it reconnects).
+   * - A caller-selected conversation binds inside that conversation.
+   * - Otherwise a conversation for `(agentDefId, deviceId)` with an active
+   *   native session binds to that session; else the job opens a fresh session.
    *
    * M1's `sessionGeneration` is the session's position inside the conversation
    * (`gen-<n>`); a new session uses `gen-new`. The bridge/connection generation
@@ -481,24 +490,39 @@ export class AgentsService implements AgentDefinitionProvider {
     }
 
     const deviceId = request.dispatchTarget.deviceId
-    if (!this.#isDeviceOnline(deviceId)) {
-      throw new AgentsError('device_offline', 'dispatch target device is not online', {
+    if (!this.#devices.list().some((device) => device.id === deviceId)) {
+      throw new AgentsError('device_offline', 'dispatch target device is not registered', {
         deviceId,
       })
     }
 
-    const active = this.#activeConversation(request.dispatchTarget.agentDefId, deviceId)
-    if (active !== undefined && active.activeSessionIndex !== undefined) {
-      const index = active.activeSessionIndex
-      const ref = active.sessionRefs[index]
-      if (ref !== undefined) {
-        return {
-          kind: 'native_session',
-          deviceId,
-          nativeSessionId: ref.nativeSessionId,
-          sessionGeneration: `gen-${index + 1}`,
-        }
+    if (request.conversationId !== undefined) {
+      const conversation = this.getConversation(request.conversationId)
+      if (conversation === undefined) {
+        throw new AgentsError('conversation_not_found', 'conversation does not exist', {
+          conversationId: request.conversationId,
+        })
       }
+      if (
+        conversation.agentDefId !== request.dispatchTarget.agentDefId ||
+        conversation.deviceId !== deviceId
+      ) {
+        throw new AgentsError(
+          'device_mismatch',
+          'conversation does not belong to the dispatch target',
+          {
+            conversationId: request.conversationId,
+            expectedAgentDefId: request.dispatchTarget.agentDefId,
+            expectedDeviceId: deviceId,
+          },
+        )
+      }
+      return this.#targetForConversation(conversation, deviceId)
+    }
+
+    const active = this.#activeConversation(request.dispatchTarget.agentDefId, deviceId)
+    if (active !== undefined) {
+      return this.#targetForConversation(active, deviceId)
     }
 
     return {
@@ -508,8 +532,28 @@ export class AgentsService implements AgentDefinitionProvider {
     }
   }
 
-  #isDeviceOnline(deviceId: DeviceId): boolean {
-    return this.#devices.list().some((device) => device.id === deviceId && device.online)
+  /** Bind the conversation's active session, or open a fresh one in it. */
+  #targetForConversation(
+    conversation: ConversationRecord,
+    deviceId: DeviceId,
+  ): AgentResolvedTarget {
+    const activeIndex = conversation.activeSessionIndex
+    const ref = activeIndex === undefined ? undefined : conversation.sessionRefs[activeIndex]
+    if (activeIndex !== undefined && ref !== undefined) {
+      return {
+        kind: 'native_session',
+        deviceId,
+        nativeSessionId: ref.nativeSessionId,
+        sessionGeneration: `gen-${activeIndex + 1}`,
+        conversationId: conversation.id,
+      }
+    }
+    return {
+      kind: 'new_session',
+      deviceId,
+      sessionGeneration: 'gen-new',
+      conversationId: conversation.id,
+    }
   }
 
   #activeConversation(

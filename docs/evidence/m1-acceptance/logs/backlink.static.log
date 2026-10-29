@@ -1,6 +1,6 @@
 # backlink.static — nativeSessionId is back-linked to Conversation (static)
-status: BLOCKED
-detail: No production path calls agents.attachSession; receipts do not carry nativeSessionId.
+status: PASS
 PASS attachSession is defined
-FAIL a production caller wires attachSession after execution :: no non-test caller
-FAIL task.receipt can carry the native session id :: receipt payload is taskId/attemptId/evidence only
+PASS tasks invokes a session linker after a started receipt
+PASS agents wires attachSession as the session linker
+PASS task.receipt started evidence carries nativeSessionId

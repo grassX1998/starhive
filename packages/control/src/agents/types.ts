@@ -102,6 +102,8 @@ export interface AgentTargetResolutionRequest {
   readonly kind: TaskKind
   readonly runtime: TaskRuntime
   readonly dispatchTarget: DispatchTarget
+  /** Caller-selected Conversation; resolution then stays inside it. */
+  readonly conversationId?: string
 }
 
 /** Structural mirror of `tasks.ResolvedTarget`. */
@@ -110,6 +112,7 @@ export interface AgentResolvedTarget {
   readonly deviceId: DeviceId
   readonly sessionGeneration: string
   readonly nativeSessionId?: string
+  readonly conversationId?: string
 }
 
 /** Structural mirror of `TaskService.setTargetResolver`'s argument. */
@@ -117,9 +120,21 @@ export type AgentTargetResolver = (
   request: AgentTargetResolutionRequest,
 ) => AgentResolvedTarget
 
+/** Structural mirror of `tasks.SessionLinkInput`. */
+export interface AgentSessionLinkInput {
+  readonly taskId: TaskId
+  readonly conversationId: string
+  readonly nativeSessionId: string
+  readonly deviceId: DeviceId
+}
+
+/** Structural mirror of `tasks.SessionLinker`. */
+export type AgentSessionLinker = (input: AgentSessionLinkInput) => void
+
 /** The slice of `TaskService` the agents plugin wires at startup. */
 export interface AgentTaskTargets {
   setTargetResolver(resolver: AgentTargetResolver): void
+  setSessionLinker(linker: AgentSessionLinker | undefined): void
 }
 
 /** The slice of `PolicyService` the agents plugin wires at startup. */

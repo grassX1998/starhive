@@ -1,6 +1,6 @@
 # mailbox.offline — Offline target queues (queued+deadline→stalled)
-status: BLOCKED
-detail: agents.resolveTarget rejects offline devices, so §5 queued+deadline/stalled is unreachable.
-limitation: offline queue blocked by D4
-FAIL offline target resolves to a queueable target :: AgentsError/device_offline: dispatch target device is not online
-PASS tasks queued+deadline→stalled works without the agents gate :: status=queued stalled=true
+status: PASS
+PASS offline target resolves to a queueable target :: {"kind":"new_session","deviceId":"dev_m1offline","sessionGeneration":"gen-new"}
+PASS unknown device is still rejected
+PASS offline message accepted as queued :: queued
+PASS expired deadline marks the queued task stalled :: status=queued stalled=true

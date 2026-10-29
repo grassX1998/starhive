@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto'
 import {
   attemptIdSchema,
   canApplyReceipt,
+  conversationIdSchema,
   deviceIdSchema,
   dispatchTargetSchema,
   envelopeSchema,
@@ -45,6 +46,7 @@ import {
   type Principal,
   type ReceiptEvidence,
   type RequestKey,
+  type ConversationId,
   type TaskDto,
   type TaskId,
   type TaskKind,
@@ -68,6 +70,7 @@ import {
   type ReceiptInput,
   type ReceiptResult,
   type ResolvedTarget,
+  type SessionLinker,
   type SubmitInput,
   type SubmitResult,
   type TargetResolutionRequest,
@@ -95,6 +98,8 @@ export interface TaskServiceOptions {
   readonly now?: () => number
   /** agents-domain injection point; defaults to the M1 local resolver. */
   readonly targetResolver?: TargetResolver
+  /** agents-domain back-link port; unset until agents wires it. */
+  readonly sessionLinker?: SessionLinker
 }
 
 interface ParsedSubmit {
@@ -105,6 +110,7 @@ interface ParsedSubmit {
   readonly runtime: TaskRuntime
   readonly dispatchTarget: DispatchTarget
   readonly prompt: string
+  readonly conversationId?: ConversationId
   readonly command?: SubmitInput['command']
   readonly requestKey: RequestKey
   readonly peerPolicy?: PeerPolicy
@@ -171,6 +177,7 @@ function inputSnapshotHash(input: SubmitInput): string {
         deviceId: input.dispatchTarget.deviceId,
       },
       prompt: input.prompt,
+      conversationId: input.conversationId,
       command: input.command === undefined
         ? undefined
         : { command: input.command.command, args: input.command.args, cwd: input.command.cwd },
@@ -246,6 +253,18 @@ function parseResolvedTarget(
       'target resolver returned an empty sessionGeneration',
     )
   }
+  let conversationId: ConversationId | undefined
+  if (record?.conversationId !== undefined) {
+    const parsed = conversationIdSchema.safeParse(record.conversationId)
+    if (!parsed.success) {
+      throw new TaskError(
+        'invalid_request',
+        'target resolver returned an invalid conversationId',
+        { taskId: request.taskId },
+      )
+    }
+    conversationId = parsed.data
+  }
   if (record?.kind === 'native_session') {
     const nativeSessionId = record.nativeSessionId
     if (typeof nativeSessionId !== 'string' || nativeSessionId.length === 0) {
@@ -260,6 +279,7 @@ function parseResolvedTarget(
       deviceId: deviceId.data,
       sessionGeneration: generation,
       nativeSessionId,
+      ...(conversationId === undefined ? {} : { conversationId }),
     }
   }
   if (record?.kind !== 'new_session') {
@@ -280,6 +300,7 @@ function parseResolvedTarget(
     kind: 'new_session',
     deviceId: deviceId.data,
     sessionGeneration: generation,
+    ...(conversationId === undefined ? {} : { conversationId }),
   }
 }
 
@@ -307,6 +328,7 @@ export class TaskService {
   readonly #repo: TasksRepository
   readonly #now: () => number
   #targetResolver: TargetResolver
+  #sessionLinker: SessionLinker | undefined
 
   constructor(options: TaskServiceOptions) {
     this.store = options.store
@@ -314,6 +336,7 @@ export class TaskService {
     this.#transport = options.transport
     this.#now = options.now ?? Date.now
     this.#targetResolver = options.targetResolver ?? defaultTargetResolver
+    this.#sessionLinker = options.sessionLinker
     this.#repo = options.store.registerRepository(TASKS_REPOSITORY, {
       migrations: TASKS_MIGRATIONS,
       statements: TASKS_STATEMENTS,
@@ -323,6 +346,14 @@ export class TaskService {
   /** agents-domain wiring point; replaces the M1 local default resolver. */
   setTargetResolver(resolver: TargetResolver): void {
     this.#targetResolver = resolver
+  }
+
+  /**
+   * agents-domain back-link wiring. The linker is invoked after a `started`
+   * receipt carrying `nativeSessionId`; agents implementations are idempotent.
+   */
+  setSessionLinker(linker: SessionLinker | undefined): void {
+    this.#sessionLinker = linker
   }
 
   // -------------------------------------------------------------------------
@@ -366,11 +397,16 @@ export class TaskService {
       kind: parsed.kind,
       runtime: parsed.runtime,
       dispatchTarget: parsed.dispatchTarget,
+      ...(parsed.conversationId === undefined
+        ? {}
+        : { conversationId: parsed.conversationId }),
     }
     const resolvedTarget = parseResolvedTarget(
       resolutionRequest,
       this.#targetResolver(resolutionRequest),
     )
+    // Caller-selected Conversation wins over the resolver's binding.
+    const conversationId = parsed.conversationId ?? resolvedTarget.conversationId
 
     const now = this.#at()
     const attemptId = newAttemptId()
@@ -386,6 +422,7 @@ export class TaskService {
       definitionVersion: parsed.dispatchTarget.version,
       inputSnapshotHash: inputSnapshotHash(parsed),
       resolvedTarget,
+      ...(conversationId === undefined ? {} : { conversationId }),
       frozenAt: now,
     }
 
@@ -528,9 +565,20 @@ export class TaskService {
       }
     }
 
+    let conversationId: ConversationId | undefined
+    if (record.conversationId !== undefined) {
+      const parsed = conversationIdSchema.safeParse(record.conversationId)
+      if (!parsed.success) {
+        throw new TaskError(
+          'invalid_request',
+          'conversationId is not a valid ConversationId',
+        )
+      }
+      conversationId = parsed.data
+    }
+
     let peerPolicy: PeerPolicy | undefined
-    if (record.peerPolicy !== undefined) {
-      const parsed = peerPolicySchema.safeParse(record.peerPolicy)
+    if (record.peerPolicy !== undefined) {      const parsed = peerPolicySchema.safeParse(record.peerPolicy)
       if (!parsed.success) {
         throw new TaskError('invalid_request', 'peerPolicy is not valid')
       }
@@ -584,6 +632,7 @@ export class TaskService {
       runtime: runtime.data,
       dispatchTarget: dispatchTarget.data,
       prompt,
+      ...(conversationId === undefined ? {} : { conversationId }),
       ...(command === undefined ? {} : { command }),
       requestKey: requestKey.data,
       ...(peerPolicy === undefined ? {} : { peerPolicy }),
@@ -701,7 +750,7 @@ export class TaskService {
       throw new TaskError('invalid_request', 'receipt attemptId is not valid')
     }
 
-    return this.store.withTx(() => {
+    const result = this.store.withTx(() => {
       const row = this.#repo.get('get_task', taskId)
       if (row === undefined) {
         this.store.audit('node:receipt', 'task.receipt.unknown', `task:${taskId}`, {
@@ -764,6 +813,48 @@ export class TaskService {
         attemptId: attemptId.data,
       })
     })
+
+    this.#linkStartedSession(taskId, evidence.data, result)
+    return result
+  }
+
+  /**
+   * Back-link an executed native session to its frozen Conversation (docs/21
+   * §4.4). Runs outside the receipt transaction because the agents domain owns
+   * its own `store.withTx()`; duplicate started receipts are safe because the
+   * linker is idempotent per (conversation, nativeSessionId).
+   */
+  #linkStartedSession(
+    taskId: TaskId,
+    evidence: ReceiptEvidence,
+    result: ReceiptResult,
+  ): void {
+    if (
+      evidence.kind !== 'started' ||
+      evidence.nativeSessionId === undefined ||
+      result.task === undefined ||
+      result.outcome === 'stale_attempt'
+    ) {
+      return
+    }
+    const { conversationId, resolvedTarget } = result.task.executionSnapshot
+    if (conversationId === undefined || this.#sessionLinker === undefined) return
+    try {
+      this.#sessionLinker({
+        taskId,
+        conversationId,
+        nativeSessionId: evidence.nativeSessionId,
+        deviceId: resolvedTarget.deviceId,
+      })
+    } catch (error) {
+      this.store.withTx(() => {
+        this.store.audit('control:tasks', 'task.session.link_failed', `task:${taskId}`, {
+          conversationId,
+          nativeSessionId: evidence.nativeSessionId,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      })
+    }
   }
 
   /**

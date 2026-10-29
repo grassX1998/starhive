@@ -74,6 +74,10 @@ describe('node-exec dispatch (dsh)', () => {
       outcome: 'succeeded',
       artifacts: [],
     })
+    expect(receipts[0]?.payload.evidence).toEqual({
+      kind: 'started',
+      nativeSessionId: 'mock-session-1',
+    })
     expect(receipts[0]?.payload).toMatchObject({
       taskId: envelope.payload.taskId,
       attemptId: envelope.payload.attemptId,

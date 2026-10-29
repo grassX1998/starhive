@@ -195,6 +195,18 @@ export class NodeExecService {
     let recovered = 0
     for (const lease of this.store.listRecoverable()) {
       if (this.active.has(lease.taskId)) continue
+      // dsh mode defers `started` until the native session exists. A crash
+      // before that point must still let control observe queued→running before
+      // the terminal uncertainty; replay/insert the started fact first.
+      const started =
+        this.store.getReceipt(lease.taskId, 'started') ??
+        this.store.recordReceipt({
+          taskId: lease.taskId,
+          attemptId: lease.attemptId,
+          kind: 'started',
+          evidence: { kind: 'started' },
+        })
+      this.deliver(started)
       const claim = this.store.claimTerminal({
         taskId: lease.taskId,
         attemptId: lease.attemptId,
@@ -270,7 +282,10 @@ export class NodeExecService {
       return
     }
 
-    this.sendStarted(lease)
+    // dsh defers `started` until the driver session exists so the receipt can
+    // carry its nativeSessionId; command/unsupported modes have no session and
+    // report started before any side effect.
+    if (mode !== 'dsh') this.sendStarted(lease)
 
     if (!this.store.markRunning(payload.taskId, payload.attemptId)) {
       // Lost the lease to a cancel/claim between start and run.
@@ -341,7 +356,17 @@ export class NodeExecService {
   ): Promise<void> {
     const taskId = payload.taskId
     const attemptId = payload.attemptId
-    const workDir = this.workDirFor(taskId, attemptId)
+    let workDir: string
+    try {
+      workDir = this.workDirFor(taskId, attemptId)
+    } catch (error) {
+      this.sendStarted(lease)
+      this.claimTerminal(taskId, attemptId, { kind: 'uncertainty' }, {
+        mode: 'dsh',
+        error: error instanceof Error ? error.message : String(error),
+      })
+      return
+    }
     let session: DshSessionHandle
     try {
       session =
@@ -366,6 +391,7 @@ export class NodeExecService {
             })
     } catch (error) {
       execution.resolveSession?.(undefined)
+      this.sendStarted(lease)
       const message = error instanceof Error ? error.message : String(error)
       this.claimTerminal(
         taskId,
@@ -377,6 +403,9 @@ export class NodeExecService {
     }
     execution.session = session
     execution.resolveSession?.(session)
+    // The wire sees `started` only once a native session exists, so control can
+    // back-link it to the Conversation (docs/21 §4.4).
+    this.sendStarted(lease, session.sessionId)
 
     if (execution.cancelRequested) {
       // Cancelled during session setup: no prompt was injected, but the wire
@@ -712,12 +741,15 @@ export class NodeExecService {
   // receipts / events
   // -------------------------------------------------------------------------
 
-  private sendStarted(lease: LeaseRow): void {
+  private sendStarted(lease: LeaseRow, nativeSessionId?: string): void {
     const receipt = this.store.recordReceipt({
       taskId: lease.taskId,
       attemptId: lease.attemptId,
       kind: 'started',
-      evidence: { kind: 'started' },
+      evidence: {
+        kind: 'started',
+        ...(nativeSessionId === undefined ? {} : { nativeSessionId }),
+      },
     })
     this.deliver(receipt)
   }

@@ -36,8 +36,11 @@ describe('node-exec crash recovery', () => {
     service.start()
 
     const receipts = core.receipts(taskId)
-    expect(receipts).toHaveLength(1)
-    expect(receipts[0]?.payload.evidence).toEqual({ kind: 'uncertainty' })
+    expect(receipts.map((item) => item.payload.evidence.kind)).toEqual([
+      'started',
+      'uncertainty',
+    ])
+    expect(receipts[1]?.payload.evidence).toEqual({ kind: 'uncertainty' })
     expect(service.store.getLease(taskId)?.status).toBe('uncertain')
     expect(driver.counters.create).toBe(0)
     expect(driver.counters.prompt).toBe(0)
@@ -69,6 +72,7 @@ describe('node-exec crash recovery', () => {
 
     expect(driver.counters.create).toBe(0)
     expect(core.receipts(taskId).map((item) => item.payload.evidence.kind)).toEqual([
+      'started',
       'uncertainty',
     ])
   })

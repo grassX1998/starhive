@@ -3,6 +3,7 @@ import {
   agentIdSchema,
   envelopeSchema,
   newAttemptId,
+  newConversationId,
   newTaskId,
   parseEnvelope,
   replyToTaskIdSchema,
@@ -276,6 +277,73 @@ describe('execution snapshot and target resolution', () => {
   it('rejects a malformed resolver result without creating a Task', () => {
     const { store, service } = makeService({
       targetResolver: () => ({ kind: 'new_session', deviceId: 'nope' }) as never,
+    })
+
+    expectTaskError(() => createTask(service), 'invalid_request')
+    expect(taskCount(store.dbPath)).toBe(0)
+  })
+
+  it('freezes a caller conversationId and hands it to the resolver', () => {
+    const conversationId = newConversationId()
+    const seen: Array<string | undefined> = []
+    const { service } = makeService({
+      targetResolver: (request) => {
+        seen.push(request.conversationId)
+        return {
+          kind: 'new_session',
+          deviceId: request.dispatchTarget.deviceId,
+          sessionGeneration: 'gen-new',
+        }
+      },
+    })
+
+    const created = createTask(service, { conversationId })
+
+    expect(seen).toEqual([conversationId])
+    expect(created.task.executionSnapshot.conversationId).toBe(conversationId)
+  })
+
+  it('freezes the resolver conversationId, with the caller value winning', () => {
+    const resolvedConversation = newConversationId()
+    const callerConversation = newConversationId()
+    const { service } = makeService({
+      targetResolver: ({ dispatchTarget }) => ({
+        kind: 'new_session',
+        deviceId: dispatchTarget.deviceId,
+        sessionGeneration: 'gen-new',
+        conversationId: resolvedConversation,
+      }),
+    })
+
+    expect(createTask(service, { requestKey: requestKey('resolver-conv') }).task.executionSnapshot.conversationId).toBe(
+      resolvedConversation,
+    )
+    expect(
+      createTask(service, {
+        requestKey: requestKey('caller-conv'),
+        conversationId: callerConversation,
+      }).task.executionSnapshot.conversationId,
+    ).toBe(callerConversation)
+  })
+
+  it('rejects an invalid conversationId before creating a Task', () => {
+    const { store, service } = makeService()
+
+    expectTaskError(
+      () => createTask(service, { conversationId: 'not-a-conversation' as never }),
+      'invalid_request',
+    )
+    expect(taskCount(store.dbPath)).toBe(0)
+  })
+
+  it('rejects a resolver conversationId with the wrong prefix', () => {
+    const { store, service } = makeService({
+      targetResolver: ({ dispatchTarget }) => ({
+        kind: 'new_session',
+        deviceId: dispatchTarget.deviceId,
+        sessionGeneration: 'gen-new',
+        conversationId: 'tsk_not_a_conversation' as never,
+      }),
     })
 
     expectTaskError(() => createTask(service), 'invalid_request')

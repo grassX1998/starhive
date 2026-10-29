@@ -37,6 +37,12 @@ export type ResolutionBy = (typeof RESOLUTION_BY)[number]
 const startedEvidenceSchema = z
   .object({
     kind: z.literal('started'),
+    /**
+     * dsh mode: the native session created/resumed for this attempt. Optional
+     * because command execution has no session and a failed session setup still
+     * reports `started` before its failed result.
+     */
+    nativeSessionId: z.string().min(1).optional(),
   })
   .strict()
 

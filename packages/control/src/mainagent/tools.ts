@@ -385,6 +385,10 @@ const TASK_DISPATCH_PARAMETERS: ParameterMap = {
   deviceId: { type: 'string', required: true, description: 'target device (dev_*)' },
   prompt: { type: 'string', required: true, description: 'job prompt (max 64 KiB)' },
   deadline: { type: 'string', description: 'ISO deadline for dispatch ack' },
+  conversationId: {
+    type: 'string',
+    description: 'conversation id (cnv_*) the executed session is back-linked to',
+  },
 }
 
 const TASK_STATUS_PARAMETERS: ParameterMap = {
@@ -510,6 +514,9 @@ export function createMainagentTools(deps: MainagentDependencies): CompiledToolD
         const deviceId = parseDeviceId(requiredString(args, 'deviceId'))
         const prompt = requiredString(args, 'prompt')
         const deadline = optionalString(args, 'deadline')
+        const rawConversationId = optionalString(args, 'conversationId')
+        const conversationId =
+          rawConversationId === undefined ? undefined : parseConversationId(rawConversationId)
         const definition = lookupDefinition(deps.agents, agentDefId, version, deviceId)
 
         const identity = readExecution(exec)
@@ -528,6 +535,7 @@ export function createMainagentTools(deps: MainagentDependencies): CompiledToolD
           deviceId,
           prompt,
           deadline: deadline ?? null,
+          conversationId: conversationId ?? null,
         }
         const derived = deriveRequestKey(
           identity,
@@ -550,6 +558,7 @@ export function createMainagentTools(deps: MainagentDependencies): CompiledToolD
               ? {}
               : { replyToTaskId: causality.replyToTaskId }),
             ...(deadline === undefined ? {} : { deadline }),
+            ...(conversationId === undefined ? {} : { conversationId }),
           })
           return { ok: true, ...sendToolResult(submitted, derived, causality) }
         } catch (error) {

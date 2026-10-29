@@ -10,6 +10,7 @@
  * @module @starhive/control/tasks/types
  */
 import type {
+  ConversationId,
   DeviceId,
   EnvelopeOfType,
   Principal,
@@ -59,6 +60,8 @@ export interface TargetResolutionRequest {
   readonly kind: TaskKind
   readonly runtime: TaskRuntime
   readonly dispatchTarget: DispatchTarget
+  /** Caller-selected Conversation; the resolver binds inside it when present. */
+  readonly conversationId?: ConversationId
 }
 
 /**
@@ -71,6 +74,8 @@ export interface ResolvedTarget {
   readonly sessionGeneration: string
   /** Required when `kind === 'native_session'`. */
   readonly nativeSessionId?: string
+  /** Conversation the target belongs to (native-session binding or caller-selected). */
+  readonly conversationId?: ConversationId
 }
 
 /**
@@ -80,11 +85,27 @@ export interface ResolvedTarget {
  */
 export type TargetResolver = (request: TargetResolutionRequest) => ResolvedTarget
 
+/** Evidence handed to the agents-domain session linker after a started receipt. */
+export interface SessionLinkInput {
+  readonly taskId: TaskId
+  readonly conversationId: ConversationId
+  readonly nativeSessionId: string
+  readonly deviceId: DeviceId
+}
+
+/**
+ * agents-domain back-link port: map an executed native session onto its
+ * Conversation. Implementations are idempotent per (conversation, session).
+ */
+export type SessionLinker = (input: SessionLinkInput) => void
+
 /** Frozen execution snapshot: definition revision + normalized input hash. */
 export interface ExecutionSnapshot {
   readonly definitionVersion: string
   readonly inputSnapshotHash: string
   readonly resolvedTarget: ResolvedTarget
+  /** Effective Conversation frozen at acceptance (`input` wins over resolver). */
+  readonly conversationId?: ConversationId
   readonly frozenAt: string
 }
 
@@ -110,6 +131,11 @@ export interface SubmitInput {
   readonly runtime: TaskRuntime
   readonly dispatchTarget: DispatchTarget
   readonly prompt: string
+  /**
+   * Conversation the execution belongs to (docs/21 §4.4 back-link). Frozen in
+   * the execution snapshot; wins over the resolver's conversation binding.
+   */
+  readonly conversationId?: ConversationId
   /** Command execution input; present → dispatch input mode 'command' (prompt stays as the human label). */
   readonly command?: SubmitCommand
   readonly requestKey: RequestKey

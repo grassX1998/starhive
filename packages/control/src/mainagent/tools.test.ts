@@ -514,6 +514,24 @@ describe('mainagent dispatch and status', () => {
     )
   })
 
+  it('passes an optional conversationId through to submit', async () => {
+    const harness = makeHarness()
+    await run(
+      harness,
+      'starhive_task_dispatch',
+      {
+        agentDefId: TARGET_AGENT,
+        version: 'v1',
+        deviceId: DEVICE,
+        prompt: 'linked job',
+        conversationId: CONVERSATION,
+      },
+      execWithSession(MAIN_SESSION),
+    )
+
+    expect(harness.tasks.submits[0]?.conversationId).toBe(CONVERSATION)
+  })
+
   it('falls back to correlationId and annotates the fallback', async () => {
     const harness = makeHarness()
     const result = (await run(

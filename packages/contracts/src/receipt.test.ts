@@ -94,6 +94,19 @@ describe('receipt evidence schema', () => {
     expect(receiptEvidenceSchema.safeParse(samples[kind]).success).toBe(true)
   })
 
+  it('accepts a started receipt with an optional nativeSessionId', () => {
+    expect(
+      receiptEvidenceSchema.safeParse({ kind: 'started', nativeSessionId: 'ses_native_1' })
+        .success,
+    ).toBe(true)
+    expect(
+      receiptEvidenceSchema.safeParse({ kind: 'started', nativeSessionId: '' }).success,
+    ).toBe(false)
+    expect(
+      receiptEvidenceSchema.safeParse({ kind: 'started', nativeSessionId: 7 }).success,
+    ).toBe(false)
+  })
+
   it('accepts both result outcomes and every stop source', () => {
     for (const outcome of ['succeeded', 'failed'] as const) {
       expect(

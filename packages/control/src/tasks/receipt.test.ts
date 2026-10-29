@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   legalTransitions,
   newAttemptId,
+  newConversationId,
   newTaskId,
   type AttemptId,
 } from '@starhive/contracts'
@@ -268,6 +269,54 @@ describe('fencing: stale attempt / token', () => {
       receiptInput(running, { kind: 'result', outcome: 'succeeded', artifacts: [] }),
     )
     expect(result.applied).toBe(true)
+  })
+})
+
+describe('native session back-link', () => {
+  it('hands the started native session to the frozen conversation', () => {
+    const { service } = makeService()
+    const calls: unknown[] = []
+    service.setSessionLinker((input) => calls.push(input))
+    const conversationId = newConversationId()
+    const queued = createTask(service, {
+      conversationId,
+      requestKey: requestKey('link-session', HASH_A),
+    }).task
+
+    const started = service.receiveReceipt(
+      receiptInput(queued, { kind: 'started', nativeSessionId: 'ses_native_1' }),
+    )
+
+    expect(started.applied).toBe(true)
+    expect(calls).toEqual([
+      {
+        taskId: queued.task.taskId,
+        conversationId,
+        nativeSessionId: 'ses_native_1',
+        deviceId: queued.executionSnapshot.resolvedTarget.deviceId,
+      },
+    ])
+  })
+
+  it('does not link without a frozen conversation or native session', () => {
+    const { service } = makeService()
+    const calls: unknown[] = []
+    service.setSessionLinker((input) => calls.push(input))
+
+    const withConversation = createTask(service, {
+      conversationId: newConversationId(),
+      requestKey: requestKey('no-native', HASH_A),
+    }).task
+    service.receiveReceipt(receiptInput(withConversation, { kind: 'started' }))
+
+    const withoutConversation = createTask(service, {
+      requestKey: requestKey('no-conversation', HASH_A),
+    }).task
+    service.receiveReceipt(
+      receiptInput(withoutConversation, { kind: 'started', nativeSessionId: 'ses_native_2' }),
+    )
+
+    expect(calls).toEqual([])
   })
 })
 

@@ -8,6 +8,7 @@ import type {
   AgentDefinitionSeed,
   AgentDefinitionSink,
   AgentDeviceDirectory,
+  AgentSessionLinker,
   AgentTargetResolutionRequest,
   AgentTargetResolver,
   AgentTaskTargets,
@@ -45,10 +46,16 @@ function seed(overrides: Partial<AgentDefinitionSeed> = {}): AgentDefinitionSeed
 
 class FakeTasks implements AgentTaskTargets {
   resolver: AgentTargetResolver | undefined
+  linker: AgentSessionLinker | undefined
   calls = 0
 
   setTargetResolver(resolver: AgentTargetResolver): void {
     this.resolver = resolver
+    this.calls += 1
+  }
+
+  setSessionLinker(linker: AgentSessionLinker | undefined): void {
+    this.linker = linker
     this.calls += 1
   }
 }
@@ -174,8 +181,10 @@ describe('agents definitions', () => {
     })
     expect(policy.provider?.getRegisteredAgent('agt_missing' as AgentId)).toBeUndefined()
 
-    expect(tasks.calls).toBe(1)
+    // resolver + session linker
+    expect(tasks.calls).toBe(2)
     expect(tasks.resolver?.(request()).kind).toBe('new_session')
+    expect(tasks.linker).toBeTypeOf('function')
   })
 
   it('restores the local default resolver on stop', () => {
@@ -191,6 +200,7 @@ describe('agents definitions', () => {
     expect(() =>
       tasks.resolver?.(request({ kind: 'message', runtime: 'tty' })),
     ).toThrow(/tty/)
+    expect(tasks.linker).toBeUndefined()
   })
 })
 
@@ -288,7 +298,54 @@ describe('agents target resolver', () => {
       deviceId: DEVICE_ID,
       nativeSessionId: 'native-1',
       sessionGeneration: 'gen-1',
+      conversationId: opened.conversation.id,
     })
+  })
+
+  it('binds inside a caller-selected conversation (active or fresh session)', () => {
+    const { service } = makeService()
+    const opened = service.openConversation({
+      agentDefId: AGENT_ID,
+      deviceId: DEVICE_ID,
+      topicKey: 'topic-explicit',
+    })
+
+    expect(service.resolveTarget(request({ conversationId: opened.conversation.id }))).toEqual({
+      kind: 'new_session',
+      deviceId: DEVICE_ID,
+      sessionGeneration: 'gen-new',
+      conversationId: opened.conversation.id,
+    })
+
+    service.attachSession(opened.conversation.id, {
+      nodeId: DEVICE_ID,
+      nativeSessionId: 'native-explicit',
+    })
+    expect(service.resolveTarget(request({ conversationId: opened.conversation.id }))).toEqual({
+      kind: 'native_session',
+      deviceId: DEVICE_ID,
+      nativeSessionId: 'native-explicit',
+      sessionGeneration: 'gen-1',
+      conversationId: opened.conversation.id,
+    })
+  })
+
+  it('rejects an unknown or foreign caller-selected conversation', () => {
+    const { service } = makeService()
+    expectAgentsCode(
+      () => service.resolveTarget(request({ conversationId: 'cnv_missing' })),
+      'conversation_not_found',
+    )
+
+    const foreign = service.openConversation({
+      agentDefId: AGENT_ID,
+      deviceId: OTHER_DEVICE_ID,
+      topicKey: 'topic-foreign',
+    })
+    expectAgentsCode(
+      () => service.resolveTarget(request({ conversationId: foreign.conversation.id })),
+      'device_mismatch',
+    )
   })
 
   it('opens a new session when no conversation has an active session', () => {
@@ -308,11 +365,59 @@ describe('agents target resolver', () => {
     )
   })
 
-  it('rejects an offline or unknown device', () => {
+  it('queues a known-offline device but still rejects an unregistered one', () => {
     const { service, devices } = makeService()
     devices.set(DEVICE_ID, false)
 
-    expectAgentsCode(() => service.resolveTarget(request()), 'device_offline')
+    expect(service.resolveTarget(request())).toEqual({
+      kind: 'new_session',
+      deviceId: DEVICE_ID,
+      sessionGeneration: 'gen-new',
+    })
+
+    const unknown = 'dev_never_seen' as DeviceId
+    expectAgentsCode(() => service.resolveTarget(request({ dispatchTarget: {
+      agentDefId: AGENT_ID,
+      version: 'v1',
+      deviceId: unknown,
+    } })), 'device_offline')
+  })
+})
+
+describe('agents session linker wiring', () => {
+  it('attaches the executed native session to the frozen conversation', () => {
+    const { service, tasks } = makeService()
+    service.start()
+
+    const opened = service.openConversation({
+      agentDefId: AGENT_ID,
+      deviceId: DEVICE_ID,
+      topicKey: 'topic-link',
+    })
+    tasks.linker?.({
+      taskId: request().taskId,
+      conversationId: opened.conversation.id,
+      nativeSessionId: 'native-linked',
+      deviceId: DEVICE_ID,
+    })
+
+    const linked = service.getConversation(opened.conversation.id)
+    expect(linked?.sessionRefs).toEqual([
+      { nodeId: DEVICE_ID, nativeSessionId: 'native-linked' },
+    ])
+    expect(linked?.activeSessionIndex).toBe(0)
+
+    // Replaying the same started fact must not append a duplicate ref.
+    tasks.linker?.({
+      taskId: request().taskId,
+      conversationId: opened.conversation.id,
+      nativeSessionId: 'native-linked',
+      deviceId: DEVICE_ID,
+    })
+    expect(service.getConversation(opened.conversation.id)?.sessionRefs).toHaveLength(1)
+
+    service.stop()
+    expect(tasks.linker).toBeUndefined()
   })
 })
 

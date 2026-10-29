@@ -554,8 +554,33 @@ async function probeContractDispatchInput(runtime, control) {
 }
 
 async function probeOfflineQueue(runtime, control) {
-  const { item, addAssertion, partial } = makeItem('mailbox.offline', 'Offline target queues (queued+deadline→stalled)')
+  const { item, addAssertion } = makeItem('mailbox.offline', 'Offline target queues (queued+deadline→stalled)')
   const offlineDevice = 'dev_m1offline'
+  const unknownDevice = 'dev_m1unknown'
+  const workspace = mkdtempSync(join(tmpdir(), 'starhive-mailbox-offline-'))
+  // Register the device with a real short-lived node, then disconnect: the
+  // devices domain remembers it while liveness derives offline.
+  const offlineNode = await mountNode(runtime, {
+    url: control.gateway.url,
+    home: join(workspace, 'node-offline'),
+    deviceId: offlineDevice,
+    driver: new MockDshDriver(),
+  })
+  try {
+    await waitFor(
+      () => control.devices.list().some((device) => device.id === offlineDevice),
+      5_000,
+      'offline device registered',
+    )
+  } finally {
+    await offlineNode.dispose().catch(() => {})
+  }
+  await waitFor(
+    () => control.devices.list().some((device) => device.id === offlineDevice && !device.online),
+    5_000,
+    'offline device marked offline',
+  )
+
   try {
     const resolved = control.agents.resolveTarget({
       taskId: 'tsk_probe_offline',
@@ -566,86 +591,64 @@ async function probeOfflineQueue(runtime, control) {
     addAssertion('offline target resolves to a queueable target', true, JSON.stringify(resolved))
   } catch (error) {
     addAssertion('offline target resolves to a queueable target', false, `${error?.name}/${error?.code}: ${error?.message}`)
-    item.detail = 'agents.resolveTarget rejects offline devices, so §5 queued+deadline/stalled is unreachable.'
-    recordDefect({
-      id: 'D4',
-      severity: 'MAJOR',
-      title: 'Offline agent target cannot be queued; resolver fails closed with device_offline',
-      repro: [
-        'agents.resolveTarget({kind:"message", runtime:"dsh", dispatchTarget:{deviceId:"dev_offline"}})',
-        '=> AgentsError device_offline',
-      ],
-      evidence: String(error?.stack ?? error),
-      impact: 'docs/21 §5 requires "B 离线→queued+deadline，过期→stalled"; submit throws instead, so the mailbox offline path and sweepStalled cannot be exercised.',
-      suggestedFix:
-        'Let agents.resolveTarget return a target for a known-but-offline device (transport already holds delivery pending), or add a tasks-level branch that stores queued+deadline when the resolver reports device_offline.',
-    })
-    partial('offline queue blocked by D4')
-    item.status = 'BLOCKED'
   }
-  // Isolate the gate: tasks' own queued+deadline→stalled machinery works when
-  // the agents resolver is not in the path (a control context without agents).
-  const workspace = mkdtempSync(join(tmpdir(), 'starhive-mailbox-offline-'))
-  const bare = await mountControl(runtime, { home: join(workspace, 'control'), withAgents: false })
+
+  let unknownRejected = false
   try {
-    const deadline = new Date(Date.now() - 1_000).toISOString()
-    const submitted = bare.tasks.submit({
+    control.agents.resolveTarget({
+      taskId: 'tsk_probe_unknown',
+      kind: 'message',
+      runtime: 'dsh',
+      dispatchTarget: { agentDefId: runtime.primaryAgentId, version: 'v1', deviceId: unknownDevice },
+    })
+  } catch (error) {
+    unknownRejected = error?.code === 'device_offline'
+  }
+  addAssertion('unknown device is still rejected', unknownRejected)
+
+  const deadline = new Date(Date.now() - 1_000).toISOString()
+  try {
+    const submitted = control.tasks.submit({
       entry: 'direct',
       principal: WEB_PRINCIPAL,
       kind: 'message',
       runtime: 'dsh',
-      dispatchTarget: { agentDefId: runtime.primaryAgentId, version: 'v1', deviceId: 'dev_m1offline' },
+      dispatchTarget: { agentDefId: runtime.primaryAgentId, version: 'v1', deviceId: offlineDevice },
       prompt: 'offline message',
       deadline,
       requestKey: { key: 'offline', requestHash: sha256('offline'), callerScope: SCOPE },
     })
-    const stalled = bare.tasks.sweepStalled(new Date())
-    const view = bare.tasks.get(submitted.task.task.taskId)
+    const taskId = submitted.task.task.taskId
+    addAssertion('offline message accepted as queued', submitted.task.task.status === 'queued', submitted.task.task.status)
+    const stalled = control.tasks.sweepStalled(new Date())
+    const view = control.tasks.get(taskId)
     addAssertion(
-      'tasks queued+deadline→stalled works without the agents gate',
-      view?.task.status === 'queued' && view?.task.stalled === true && stalled.includes(submitted.task.task.taskId),
+      'expired deadline marks the queued task stalled',
+      view?.task.status === 'queued' && view?.task.stalled === true && stalled.includes(taskId),
       `status=${view?.task.status} stalled=${view?.task.stalled}`,
     )
-  } finally {
-    await bare.dispose()
+  } catch (error) {
+    addAssertion('offline message accepted as queued', false, `${error?.name}/${error?.code}: ${error?.message}`)
   }
   items.push(item)
 }
 
 function probeBacklinkStatic(runtime) {
+  void runtime
   const { item, addAssertion } = makeItem('backlink.static', 'nativeSessionId is back-linked to Conversation (static)')
-  const target = join(REPO, 'packages/control/src/agents/service.ts')
-  const source = readFileSync(target, 'utf8')
-  const attachDefined = /attachSession\s*\(/.test(source)
-  const callers = spawnSync(
-    'grep',
-    ['-rn', 'attachSession(', 'packages/control/src', 'packages/node/src', 'packages/contracts/src', '--include=*.ts'],
-    { cwd: REPO, encoding: 'utf8' },
-  ).stdout
-    .split('\n')
-    .filter((line) => line.length > 0 && !line.includes('.test.') && !line.includes('service.ts:377'))
-  const receiptSchema = readFileSync(join(REPO, 'packages/contracts/src/receipt.ts'), 'utf8')
-  const receiptCarriesSession = /nativeSessionId|sessionId/.test(receiptSchema)
+  const agentsSource = readFileSync(join(REPO, 'packages/control/src/agents/service.ts'), 'utf8')
+  const tasksSource = readFileSync(join(REPO, 'packages/control/src/tasks/service.ts'), 'utf8')
+  const receiptSource = readFileSync(join(REPO, 'packages/contracts/src/receipt.ts'), 'utf8')
+  const attachDefined = /attachSession\s*\(/.test(agentsSource)
+  const tasksPort = /setSessionLinker\s*\(/.test(tasksSource) && /#linkStartedSession\(/.test(tasksSource)
+  const agentsWiring = /setSessionLinker\s*\(/.test(agentsSource) && /attachSession\s*\(/.test(agentsSource)
+  const receiptCarriesSession = /nativeSessionId/.test(receiptSource)
   addAssertion('attachSession is defined', attachDefined)
-  addAssertion('a production caller wires attachSession after execution', callers.length > 0, callers.join(' | ') || 'no non-test caller')
-  addAssertion('task.receipt can carry the native session id', receiptCarriesSession, 'receipt payload is taskId/attemptId/evidence only')
-  if (!receiptCarriesSession || callers.length === 0) {
-    item.detail = 'No production path calls agents.attachSession; receipts do not carry nativeSessionId.'
-    recordDefect({
-      id: 'D3',
-      severity: 'MAJOR',
-      title: 'new_session executions are never back-linked to their Conversation',
-      repro: [
-        'grep -rn "attachSession(" packages/*/src --include=*.ts',
-        '=> only the definition + its tests; no tasks/receipt/exec caller',
-        'task.receipt payload = {taskId, attemptId, evidence}; no session id field',
-      ],
-      evidence: `attachSession callers: ${callers.length}; receipt carries session id: ${receiptCarriesSession}`,
-      impact: 'docs/21 §4.4/§5 require Conversation↔native-session mapping; web-conv cannot render a session created by a direct dispatch because the Conversation keeps sessionRefs=[].',
-      suggestedFix:
-        'Add nativeSessionId to a receipt/event fact (or a dedicated session.attached envelope), have control map task→conversation and call agents.attachSession in the tasks/agents bridge; freeze conversationId in the execution snapshot at acceptance.',
-    })
-    item.status = 'BLOCKED'
+  addAssertion('tasks invokes a session linker after a started receipt', tasksPort)
+  addAssertion('agents wires attachSession as the session linker', agentsWiring)
+  addAssertion('task.receipt started evidence carries nativeSessionId', receiptCarriesSession)
+  if (!attachDefined || !tasksPort || !agentsWiring || !receiptCarriesSession) {
+    item.detail = 'Back-link wiring is incomplete; see the failed static assertions.'
   }
   items.push(item)
 }
@@ -1054,6 +1057,7 @@ async function itemAgentMessage(runtime, control, node) {
     runtime: 'dsh',
     dispatchTarget: { agentDefId: runtime.primaryAgentId, version: 'v1', deviceId: PRIMARY_DEVICE },
     prompt: 'hello B from A',
+    conversationId,
     requestKey: { key: 'm1-message', requestHash: sha256('hello B from A'), callerScope: SCOPE },
     peerPolicy: peerPolicy({
       deliverableConversations: [conversationId],
@@ -1074,14 +1078,10 @@ async function itemAgentMessage(runtime, control, node) {
   addAssertion('target executed one controlled turn', node.driver.counters.prompt - before === 1)
   const received = queryAll(control.store.dbPath, "SELECT envelope FROM transport_inbox WHERE type = 'task.receipt' AND envelope LIKE ?", `%${taskId}%`)
   addAssertion('receipts delivered to control inbox', received.length >= 2, `${received.length} receipts`)
-  // Item 7 runtime arm: the target session is not attached to the Conversation.
+  // Item 7 runtime arm: the executed session is attached to the Conversation.
   const conversation = control.agents.getConversation(conversationId)
   const sessionIds = node.driver.sessionIds()
   addAssertion('conversation sessionRefs were populated', conversation.sessionRefs.length > 0, `sessionRefs=${JSON.stringify(conversation.sessionRefs)}; node sessions=${JSON.stringify(sessionIds)}`)
-  if (conversation.sessionRefs.length === 0) {
-    item.status = 'BLOCKED'
-    item.detail = 'D3: execution completed but Conversation.sessionRefs stayed empty.'
-  }
   items.push(item)
   return conversationId
 }
@@ -1098,8 +1098,8 @@ async function itemBacklinkRuntime(runtime, control, node, conversationId) {
   )
 
   // Direct entry arm (docs/21 §4.4): a conversation with no active session
-  // resolves to new_session; the node creates a native session; the
-  // Conversation is never told about it.
+  // resolves to new_session and the caller names the Conversation explicitly;
+  // the node creates a native session and control back-links it.
   const directConversation = control.agents.openConversation({
     agentDefId: runtime.primaryAgentId,
     deviceId: PRIMARY_DEVICE,
@@ -1115,6 +1115,7 @@ async function itemBacklinkRuntime(runtime, control, node, conversationId) {
     runtime: 'dsh',
     dispatchTarget: { agentDefId: runtime.primaryAgentId, version: 'v1', deviceId: PRIMARY_DEVICE },
     prompt: 'direct entry creates a native session',
+    conversationId: directConversation.conversation.id,
     requestKey: { key: 'm1-backlink-direct', requestHash: sha256('direct backlink'), callerScope: SCOPE },
   })
   await waitFor(() => control.tasks.get(submitted.task.task.taskId)?.task.status === 'succeeded', 8_000, 'direct backlink task succeeded')
@@ -1127,10 +1128,6 @@ async function itemBacklinkRuntime(runtime, control, node, conversationId) {
     `sessionRefs=${JSON.stringify(afterDirect?.sessionRefs)} newSessions=${JSON.stringify(newSessions)}`,
   )
 
-  if (item.status === 'FAIL') {
-    item.status = 'BLOCKED'
-    item.detail = 'D3: no production path calls agents.attachSession and receipts carry no nativeSessionId.'
-  }
   items.push(item)
 }
 
