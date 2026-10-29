@@ -1,0 +1,7 @@
+M2 acceptance 2026-10-29T15:10:08.352Z
+git 33b52eb402de461a398c997a70824666987781e0 (dirty)
+PASS: todo.inv2, todo.state-machine, todo.multi-task, todo.subjects, scenarios.crud
+PARTIAL: -
+FAIL: -
+assertions: 61
+evidence: /home/grasszhang/workspace/projects/starhive/docs/evidence/m2-acceptance

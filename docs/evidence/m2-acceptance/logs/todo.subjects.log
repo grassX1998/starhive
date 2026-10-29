@@ -1,0 +1,14 @@
+# todo.subjects — seven subject kinds group correctly (with roadmap inference)
+status: PASS
+PASS subject prefix infers roadmap when subjectKind is omitted :: roadmap
+PASS kind device holds its Todo :: todo_a9a1678323df4d5ba0a51f12d3faebda
+PASS kind agent holds its Todo :: todo_f82ea3efa8864893b903351cfe80cc09
+PASS kind scenario holds its Todo :: todo_41450c0c52184a8f98c820c46bbbe06e
+PASS kind project holds its Todo :: todo_3365706e7d0446ffad3ccddaf87c383c
+PASS kind roadmap holds its Todo :: todo_5c0e86316e704fcd950f52a4803ec7b8
+PASS kind review holds its Todo :: todo_66e0e7f53cbd492b91d07b737a49cde9
+PASS kind system holds its Todo :: todo_f80ace018f584e6cb7b893bc9199669f
+PASS all seven kinds have a non-empty group
+PASS grouping is a partition (counts sum to list length)
+PASS todo/list filters by subject kind :: 2 roadmap todos
+PASS all grouping probes remain proposed :: 7 todos

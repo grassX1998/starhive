@@ -66,9 +66,14 @@ function deps(overrides: Partial<Record<keyof StarhiveApiDeps, unknown>> = {}): 
       listScenarios: () => [],
       getScenario: () => undefined,
       upsertScenario: vi.fn(),
+      deleteScenario: () => true,
       listProjects: () => [],
       upsertProject: vi.fn(),
+      deleteProject: () => true,
+      registerResource: vi.fn(),
+      listResources: () => [],
     },
+    store: { listAudit: () => [] },
     dshkit: { readTranscript: vi.fn() },
   }
   return { ...base, ...overrides } as unknown as StarhiveApiDeps
@@ -329,5 +334,118 @@ describe('scenario, project and todo endpoints', () => {
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.error.code).toBe('device_mismatch')
     expect(dispatchTodo).not.toHaveBeenCalled()
+  })
+})
+
+describe('resource, delete and audit endpoints (M2 web surface)', () => {
+  it('registers a thin resource with validated fields', async () => {
+    const registerResource = vi.fn(() => ({
+      resource: { id: 'res_repo', createdAt: '2026-10-29T00:00:00.000Z' },
+      created: true,
+    }))
+    const api = handler({ scenarios: { ...deps().scenarios, registerResource } })
+    const result = await api(
+      'resources/register',
+      { resourceId: 'res_repo', description: 'starhive repo', deviceId: DEVICE },
+      new AbortController().signal,
+      {},
+    )
+    expect(result.ok).toBe(true)
+    expect(registerResource).toHaveBeenCalledWith({
+      id: 'res_repo',
+      description: 'starhive repo',
+      deviceId: DEVICE,
+    })
+  })
+
+  it('rejects a malformed resource id before calling the domain', async () => {
+    const registerResource = vi.fn()
+    const api = handler({ scenarios: { ...deps().scenarios, registerResource } })
+    const result = await api(
+      'resources/register',
+      { resourceId: 'not-a-resource' },
+      new AbortController().signal,
+      {},
+    )
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe('invalid_request')
+    expect(registerResource).not.toHaveBeenCalled()
+  })
+
+  it('serves resources/list', async () => {
+    const listResources = vi.fn(() => [{ id: 'res_repo', createdAt: '2026-10-29T00:00:00.000Z' }])
+    const api = handler({ scenarios: { ...deps().scenarios, listResources } })
+    const result = await api('resources/list', {}, new AbortController().signal, {})
+    expect(result).toEqual({
+      ok: true,
+      value: [{ id: 'res_repo', createdAt: '2026-10-29T00:00:00.000Z' }],
+    })
+  })
+
+  it('deletes projects and scenarios and forwards domain refusals', async () => {
+    const deleteProject = vi.fn(() => true)
+    const deleteScenario = vi.fn(() => {
+      throw Object.assign(new Error('Scenario still has projects bound to it'), {
+        code: 'scenario_has_projects',
+        details: { scenarioId: SCENARIO, projectCount: 1 },
+      })
+    })
+    const api = handler({
+      scenarios: { ...deps().scenarios, deleteProject, deleteScenario },
+    })
+
+    const project = await api(
+      'projects/delete',
+      { projectId: PROJECT },
+      new AbortController().signal,
+      {},
+    )
+    expect(project).toEqual({ ok: true, value: { deleted: true } })
+    expect(deleteProject).toHaveBeenCalledWith(PROJECT)
+
+    const scenario = await api(
+      'scenarios/delete',
+      { scenarioId: SCENARIO },
+      new AbortController().signal,
+      {},
+    )
+    expect(scenario.ok).toBe(false)
+    if (!scenario.ok) expect(scenario.error.code).toBe('scenario_has_projects')
+  })
+
+  it('serves read-only audit rows filtered by subject', async () => {
+    const listAudit = vi.fn(() => [
+      {
+        id: 3,
+        actor: 'control:todo',
+        action: 'todo.dispatch',
+        subject: 'todo:todo_x',
+        detail: { taskId: 'tsk_x' },
+        createdAt: '2026-10-29T00:00:00.000Z',
+      },
+    ])
+    const api = handler({ store: { listAudit } })
+    const result = await api(
+      'audit/list',
+      { subject: 'todo:todo_x', limit: 10 },
+      new AbortController().signal,
+      {},
+    )
+    expect(result.ok).toBe(true)
+    expect(listAudit).toHaveBeenCalledWith({ subject: 'todo:todo_x', limit: 10 })
+  })
+
+  it('rejects an out-of-range audit limit', async () => {
+    const listAudit = vi.fn()
+    const api = handler({ store: { listAudit } })
+    const result = await api(
+      'audit/list',
+      { limit: 0 },
+      new AbortController().signal,
+      {},
+    )
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe('invalid_request')
+    expect(listAudit).not.toHaveBeenCalled()
   })
 })

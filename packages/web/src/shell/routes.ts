@@ -12,6 +12,7 @@ export type RouteId =
   | 'conversation'
   | 'subconversation'
   | 'scenario'
+  | 'todo'
   | 'flow'
   | 'architecture'
   | 'admin'
@@ -27,7 +28,7 @@ export interface RouteDefinition {
   /** Keyed main panel to select; `null` keeps the stock conversation. */
   panel: MainPanelId
   /** View rendered by the starhive panel (`main` never enters it). */
-  view: 'main' | 'conv' | 'scn' | 'flow' | 'arch' | 'admin'
+  view: 'main' | 'conv' | 'scn' | 'todo' | 'flow' | 'arch' | 'admin'
   /** Top tab highlighted for this route (sub-routes share their parent tab). */
   tab: RouteId
   /** Whether this route appears as a top-level tab. */
@@ -40,6 +41,7 @@ export const ROUTES: readonly RouteDefinition[] = [
   // docs/21 §4.4 entry 2: sub-agent direct conversation = control acceptance.
   { id: 'subconversation', hash: '#/conv', label: '子对话', icon: 'chat', panel: 'starhive', view: 'conv', tab: 'conversation', topTab: false },
   { id: 'scenario', hash: '#/scn', label: '场景', icon: 'scenario', panel: 'starhive', view: 'scn', tab: 'scenario', topTab: true },
+  { id: 'todo', hash: '#/todo', label: '待办', icon: 'todo', panel: 'starhive', view: 'todo', tab: 'todo', topTab: true },
   { id: 'flow', hash: '#/flow', label: 'Flow', icon: 'flow', panel: 'starhive', view: 'flow', tab: 'flow', topTab: true },
   { id: 'architecture', hash: '#/arch', label: '架构', icon: 'architecture', panel: 'starhive', view: 'arch', tab: 'architecture', topTab: true },
   { id: 'admin', hash: '#/admin', label: '管理', icon: 'manage', panel: 'starhive', view: 'admin', tab: 'admin', topTab: true },

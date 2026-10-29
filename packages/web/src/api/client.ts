@@ -12,11 +12,17 @@
 import type { ConnectionRpc } from '../client-context'
 import type {
   AgentDefinitionView,
+  AuditRecordView,
   ConversationView,
   DeviceView,
+  ProjectView,
+  ResourceView,
+  ScenarioView,
   SubmitTaskInput,
   TaskView,
   TodoProposalView,
+  TodoStatus,
+  TodoSubjectKind,
   TranscriptPageView,
 } from './types'
 
@@ -50,6 +56,34 @@ export interface OpenConversationResultView {
 
 export interface ProposeTodoResultView {
   readonly todo: TodoProposalView
+  readonly created: boolean
+}
+
+export interface TodoListFilterView {
+  readonly subjectKind?: TodoSubjectKind
+  readonly status?: TodoStatus
+}
+
+export type TodoDecisionActionView = 'accept' | 'reject' | 'defer' | 'dismiss'
+
+export interface TodoDispatchResultView {
+  readonly todo: TodoProposalView
+  readonly task: TaskView
+  readonly taskCreated: boolean
+}
+
+export interface ScenarioUpsertResultView {
+  readonly scenario: ScenarioView
+  readonly created: boolean
+}
+
+export interface ProjectUpsertResultView {
+  readonly project: ProjectView
+  readonly created: boolean
+}
+
+export interface ResourceRegisterResultView {
+  readonly resource: ResourceView
   readonly created: boolean
 }
 
@@ -89,13 +123,57 @@ export interface StarhiveApi {
     by: 'human' | 'verification'
     rationale: string
   }): Promise<TaskView>
-  todoList(): Promise<readonly TodoProposalView[]>
+  todoList(filter?: TodoListFilterView): Promise<readonly TodoProposalView[]>
+  todoGet(todoId: string): Promise<TodoProposalView | null>
   todoPropose(input: {
     subject: string
+    subjectKind?: TodoSubjectKind
+    subjectId?: string
     title: string
     body: string
     dedupKey: string
   }): Promise<ProposeTodoResultView>
+  todoDecide(
+    todoId: string,
+    action: TodoDecisionActionView,
+    promptSupplement?: string,
+  ): Promise<TodoProposalView>
+  todoDispatch(input: {
+    todoId: string
+    agentDefId: string
+    deviceId: string
+    version?: string
+    prompt?: string
+  }): Promise<TodoDispatchResultView>
+  scenariosList(): Promise<readonly ScenarioView[]>
+  scenariosUpsert(input: {
+    scenarioId?: string
+    name: string
+    description?: string
+    resourceRefs?: readonly string[]
+    flowIds?: readonly string[]
+  }): Promise<ScenarioUpsertResultView>
+  scenariosDelete(scenarioId: string): Promise<{ deleted: boolean }>
+  projectsList(filter?: { scenarioId?: string }): Promise<readonly ProjectView[]>
+  projectsUpsert(input: {
+    projectId?: string
+    name: string
+    repoPath?: string
+    scenarioId: string
+    lastReviewedAt?: string
+  }): Promise<ProjectUpsertResultView>
+  projectsDelete(projectId: string): Promise<{ deleted: boolean }>
+  resourcesList(): Promise<readonly ResourceView[]>
+  resourcesRegister(input: {
+    resourceId?: string
+    description?: string
+    deviceId?: string
+  }): Promise<ResourceRegisterResultView>
+  auditList(filter?: {
+    subject?: string
+    action?: string
+    limit?: number
+  }): Promise<readonly AuditRecordView[]>
   transcriptRead(input: {
     conversationId: string
     cursor?: string
@@ -127,8 +205,26 @@ export function createStarhiveApi(rpc: ConnectionRpc): StarhiveApi {
     tasksCancel: (taskId, reason) =>
       call('tasks/cancel', reason === undefined ? { taskId } : { taskId, reason }),
     tasksResolve: (input) => call('tasks/resolve', input),
-    todoList: () => call('todo/list'),
+    todoList: (filter = {}) => call('todo/list', filter),
+    todoGet: (todoId) => call('todo/get', { todoId }),
     todoPropose: (input) => call('todo/propose', input),
+    todoDecide: (todoId, action, promptSupplement) =>
+      call(
+        'todo/decide',
+        promptSupplement === undefined
+          ? { todoId, action }
+          : { todoId, action, promptSupplement },
+      ),
+    todoDispatch: (input) => call('todo/dispatch', input),
+    scenariosList: () => call('scenarios/list'),
+    scenariosUpsert: (input) => call('scenarios/upsert', input),
+    scenariosDelete: (scenarioId) => call('scenarios/delete', { scenarioId }),
+    projectsList: (filter = {}) => call('projects/list', filter),
+    projectsUpsert: (input) => call('projects/upsert', input),
+    projectsDelete: (projectId) => call('projects/delete', { projectId }),
+    resourcesList: () => call('resources/list'),
+    resourcesRegister: (input) => call('resources/register', input),
+    auditList: (filter = {}) => call('audit/list', filter),
     transcriptRead: (input) => call('transcript/read', input),
   }
 }

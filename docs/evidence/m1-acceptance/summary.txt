@@ -1,5 +1,5 @@
-M1 acceptance 2026-10-29T14:30:32.087Z
-git 20718401080230024b04017fec1c6d5a80462672 (dirty)
+M1 acceptance 2026-10-29T14:40:19.492Z
+git 70cfee6d2c5f7b7c6ebeef9b62942680946e7a4e (dirty)
 PASS: contract.dispatch-input, mailbox.offline, backlink.static, node.dsh.complete, node.cancel.before, node.cancel.dsh, node.cancel.command, node.crash.recover, cancel.before.control, cancel.command.control, requestKey, cancel.race, agent.message, backlink.runtime, crash.resolve, restart, rv3
 PARTIAL: -
 BLOCKED: -

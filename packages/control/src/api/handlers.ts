@@ -42,6 +42,7 @@ import {
 import type { AgentsService } from '../agents/index.js'
 import type { DeviceService } from '../devices/index.js'
 import type { DshKitService } from '../core/dshkit/index.js'
+import type { StoreService } from '../core/store/index.js'
 import type { ScenarioService } from '../scenarios/index.js'
 import type { TaskListFilter, TaskService } from '../tasks/index.js'
 import type { TodoService } from '../todo/index.js'
@@ -71,12 +72,21 @@ export interface StarhiveApiDeps {
   readonly tasks: Pick<TaskService, 'submit' | 'get' | 'list' | 'requestCancel' | 'resolve'>
   readonly scenarios: Pick<
     ScenarioService,
-    'listScenarios' | 'getScenario' | 'upsertScenario' | 'listProjects' | 'upsertProject'
+    | 'listScenarios'
+    | 'getScenario'
+    | 'upsertScenario'
+    | 'deleteScenario'
+    | 'listProjects'
+    | 'upsertProject'
+    | 'deleteProject'
+    | 'registerResource'
+    | 'listResources'
   >
   readonly todo: Pick<
     TodoService,
     'list' | 'get' | 'propose' | 'decide' | 'dispatchTodo'
   >
+  readonly store: Pick<StoreService, 'listAudit'>
   readonly dshkit: Pick<DshKitService, 'readTranscript'>
 }
 
@@ -210,6 +220,34 @@ const projectUpsertSchema = z
     repoPath: z.string().min(1).optional(),
     scenarioId: scenarioIdSchema,
     lastReviewedAt: z.string().datetime().optional(),
+  })
+  .strict()
+
+const projectDeleteSchema = z
+  .object({
+    projectId: projectIdSchema,
+  })
+  .strict()
+
+const scenarioDeleteSchema = z
+  .object({
+    scenarioId: scenarioIdSchema,
+  })
+  .strict()
+
+const resourceRegisterSchema = z
+  .object({
+    resourceId: resourceIdSchema.optional(),
+    description: z.string().min(1).optional(),
+    deviceId: deviceIdSchema.optional(),
+  })
+  .strict()
+
+const auditListSchema = z
+  .object({
+    subject: z.string().min(1).optional(),
+    action: z.string().min(1).optional(),
+    limit: z.number().int().positive().max(500).optional(),
   })
   .strict()
 
@@ -545,6 +583,39 @@ export function createStarhiveApiHandler(
         ...(input.lastReviewedAt === undefined
           ? {}
           : { lastReviewedAt: input.lastReviewedAt }),
+      })
+    },
+
+    'projects/delete': (payload) => {
+      const input = parse(projectDeleteSchema, payload, 'projects/delete')
+      return { deleted: deps.scenarios.deleteProject(input.projectId) }
+    },
+
+    'scenarios/delete': (payload) => {
+      const input = parse(scenarioDeleteSchema, payload, 'scenarios/delete')
+      return { deleted: deps.scenarios.deleteScenario(input.scenarioId) }
+    },
+
+    'resources/list': (payload) => {
+      parse(emptySchema, payload ?? {}, 'resources/list')
+      return deps.scenarios.listResources()
+    },
+
+    'resources/register': (payload) => {
+      const input = parse(resourceRegisterSchema, payload, 'resources/register')
+      return deps.scenarios.registerResource({
+        ...(input.resourceId === undefined ? {} : { id: input.resourceId }),
+        ...(input.description === undefined ? {} : { description: input.description }),
+        ...(input.deviceId === undefined ? {} : { deviceId: input.deviceId }),
+      })
+    },
+
+    'audit/list': (payload) => {
+      const input = parse(auditListSchema, payload ?? {}, 'audit/list')
+      return deps.store.listAudit({
+        ...(input.subject === undefined ? {} : { subject: input.subject }),
+        ...(input.action === undefined ? {} : { action: input.action }),
+        ...(input.limit === undefined ? {} : { limit: input.limit }),
       })
     },
 

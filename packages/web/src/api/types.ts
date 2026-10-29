@@ -101,13 +101,66 @@ export interface TaskView {
   readonly attempts: readonly AttemptView[]
 }
 
+export type TodoStatus = 'proposed' | 'accepted' | 'rejected' | 'deferred' | 'dismissed'
+
+export type TodoSubjectKind =
+  | 'device'
+  | 'agent'
+  | 'scenario'
+  | 'project'
+  | 'roadmap'
+  | 'review'
+  | 'system'
+
 export interface TodoProposalView {
   readonly id: string
   readonly subject: string
+  readonly subjectKind: TodoSubjectKind
+  readonly subjectId?: string
   readonly title: string
   readonly body: string
   readonly dedupKey: string
   readonly proposedAt: string
+  readonly status: TodoStatus
+  readonly decidedAt?: string
+  readonly decidedBy?: string
+  readonly promptSupplement?: string
+  /** Tasks dispatched from this Todo; INV-2: Todo decisions never touch them. */
+  readonly dispatchedTaskIds: readonly string[]
+}
+
+export interface ScenarioView {
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+  readonly resourceRefs: readonly string[]
+  readonly projectIds: readonly string[]
+  readonly flowIds?: readonly string[]
+  readonly createdAt: string
+}
+
+export interface ProjectView {
+  readonly id: string
+  readonly name: string
+  readonly repoPath?: string
+  readonly scenarioId: string
+  readonly lastReviewedAt?: string
+}
+
+export interface ResourceView {
+  readonly id: string
+  readonly description?: string
+  readonly deviceId?: string
+  readonly createdAt: string
+}
+
+export interface AuditRecordView {
+  readonly id: number
+  readonly actor: string
+  readonly action: string
+  readonly subject: string
+  readonly detail?: unknown
+  readonly createdAt: string
 }
 
 export interface TranscriptEventView {

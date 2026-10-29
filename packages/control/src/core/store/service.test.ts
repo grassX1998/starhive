@@ -173,6 +173,41 @@ describe('transaction atomicity (business + outbox + audit)', () => {
   })
 })
 
+describe('audit readback (projection surface)', () => {
+  it('returns newest-first rows filtered by subject/action and parses detail', () => {
+    const store = openStore({ home: tempHome() })
+    store.withTx(() => {
+      store.audit('control:todo', 'todo.propose', 'todo:todo_a', { n: 1 })
+      store.audit('control:todo', 'todo.decide', 'todo:todo_a', { n: 2 })
+      store.audit('control:scenarios', 'scenario.upsert', 'scenario:scn_work', { n: 3 })
+    })
+
+    const all = store.listAudit()
+    expect(all.map((row) => row.action)).toEqual([
+      'scenario.upsert',
+      'todo.decide',
+      'todo.propose',
+    ])
+    expect(all[1]?.detail).toEqual({ n: 2 })
+
+    const todoRows = store.listAudit({ subject: 'todo:todo_a' })
+    expect(todoRows).toHaveLength(2)
+    expect(todoRows.map((row) => row.action)).toEqual(['todo.decide', 'todo.propose'])
+
+    const decisions = store.listAudit({ subject: 'todo:todo_a', action: 'todo.decide' })
+    expect(decisions).toHaveLength(1)
+    expect(decisions[0]?.detail).toEqual({ n: 2 })
+
+    expect(store.listAudit({ limit: 1 })).toHaveLength(1)
+  })
+
+  it('rejects an out-of-range limit', () => {
+    const store = openStore({ home: tempHome() })
+    expect(() => store.listAudit({ limit: 0 })).toThrow(/audit limit/)
+    expect(() => store.listAudit({ limit: 501 })).toThrow(/audit limit/)
+  })
+})
+
 describe('repository handles are restricted', () => {
   it('narrows statement names and rejects unregistered SQL at runtime', () => {
     const store = openStore({ home: tempHome() })

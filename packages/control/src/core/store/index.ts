@@ -63,7 +63,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export { SERVICE_NAME, StoreService }
-export type { StoreOptions }
+export type { AuditListFilter, AuditRecord, StoreOptions } from './service.js'
 export type {
   Migration,
   MigrationExecutor,

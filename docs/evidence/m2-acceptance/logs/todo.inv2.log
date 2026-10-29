@@ -1,0 +1,18 @@
+# todo.inv2 — Todo ≠ Task: dismiss leaves the running Task alone; task.cancel never reverts the Todo
+status: PASS
+PASS accept → accepted :: accepted
+PASS dispatch links the Task id back onto the Todo :: ["tsk_9c70232a5c7f412fb136f0ec216c74ad"]
+PASS task reached running through a started receipt :: running
+PASS task delivery advanced beyond pending :: acked
+PASS accepted → dismissed is legal :: dismissed
+PASS dismiss left the Task running (INV-2) :: running
+PASS running turn has a node session to release
+PASS Task advanced only on its own evidence
+PASS Todo stayed dismissed after Task success :: dismissed
+PASS dispatchedTaskIds survived the Todo decision :: ["tsk_9c70232a5c7f412fb136f0ec216c74ad"]
+PASS todo audit remains queryable (propose/decide/dispatch) :: todo.decide,todo.dispatch,todo.decide,todo.propose
+PASS task audit visible through audit/list :: 4 rows
+PASS cancelRequested recorded on the Task :: {"accepted":true,"cancelRequested":true,"status":"running"}
+PASS Task cancel did not revert the Todo status :: accepted
+PASS Task cancel kept the back-link intact :: ["tsk_13cfd07662f241d4915281487aa7c413"]
+PASS cancel completion audit recorded on the Task :: task.receipt.applied,task.cancel.completed,task.cancel.requested,task.receipt.applied,task.delivery.sent,task.submit

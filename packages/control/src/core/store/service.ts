@@ -11,6 +11,26 @@ import { resolveHome, resolvePath } from './util.js'
 /** Cordis service key consumed by downstream control plugins via `inject`. */
 export const SERVICE_NAME = 'starhive.store'
 
+/** One read-only audit row returned by {@link StoreService.listAudit}. */
+export interface AuditRecord {
+  readonly id: number
+  readonly actor: string
+  readonly action: string
+  readonly subject: string
+  /** Parsed `detail` JSON, omitted when the row has no detail. */
+  readonly detail?: unknown
+  readonly createdAt: string
+}
+
+/** Read-only audit filter (newest first, bounded by `limit`). */
+export interface AuditListFilter {
+  /** Exact subject match, e.g. `todo:todo_…` or `task:tsk_…`. */
+  readonly subject?: string
+  /** Exact action match, e.g. `todo.decide`. */
+  readonly action?: string
+  readonly limit?: number
+}
+
 export interface StoreOptions {
   /** STARHIVE_HOME override; defaults to env or `~/.local/share/starhive`. */
   readonly home?: string
@@ -96,6 +116,49 @@ export class StoreService {
   /** Append an audit row (transaction-only). */
   audit(actor: string, action: string, subject: string, detail?: unknown): number {
     return this.#audit.append(actor, action, subject, detail)
+  }
+
+  /**
+   * Read the append-only audit stream (newest first). Read-only and deliberately
+   * outside `withTx()`: projections may query while writes are not active.
+   */
+  listAudit(filter: AuditListFilter = {}): AuditRecord[] {
+    if (!this.#db.isOpen) throw new Error('store is closed')
+    const limit = filter.limit ?? 100
+    if (!Number.isInteger(limit) || limit <= 0 || limit > 500) {
+      throw new Error('audit limit must be an integer in 1..500')
+    }
+    const subject = filter.subject ?? null
+    const action = filter.action ?? null
+    const rows = this.#db
+      .prepare(
+        `SELECT id, actor, action, subject, detail, created_at
+         FROM audit_log
+         WHERE (? IS NULL OR subject = ?) AND (? IS NULL OR action = ?)
+         ORDER BY id DESC
+         LIMIT ?`,
+      )
+      .all(subject, subject, action, action, limit)
+
+    return rows.map((row) => {
+      const detail = row.detail
+      let parsed: unknown
+      if (typeof detail === 'string') {
+        try {
+          parsed = JSON.parse(detail)
+        } catch {
+          parsed = detail
+        }
+      }
+      return {
+        id: Number(row.id),
+        actor: String(row.actor),
+        action: String(row.action),
+        subject: String(row.subject),
+        ...(parsed === undefined ? {} : { detail: parsed }),
+        createdAt: String(row.created_at),
+      }
+    })
   }
 
   /** Publish a file via the intent protocol (docs/21 §4.1). */

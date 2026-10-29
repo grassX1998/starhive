@@ -1,0 +1,468 @@
+{
+  "pass": true,
+  "url": "http://127.0.0.1:3092/?token=S3Q0JypT8_NOayZ-tWAdYz-xX-uEECYozTe2mYi_5DI",
+  "transport": "ws://127.0.0.1:8792/node",
+  "checks": [
+    {
+      "name": "shell ready on main conversation (#/)",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "todo/propose device through the RPC bridge",
+      "ok": true,
+      "value": {
+        "ok": true,
+        "value": {
+          "todo": {
+            "id": "todo_e8804f06b33e4d77813463503a0061d4",
+            "subject": "device:m2-web",
+            "title": "M2 web device",
+            "body": "m2 web assertion todo for device",
+            "dedupKey": "m2-web-device",
+            "proposedAt": "2026-10-29T15:09:27.154Z",
+            "status": "proposed",
+            "subjectKind": "device",
+            "dispatchedTaskIds": []
+          },
+          "created": true
+        }
+      }
+    },
+    {
+      "name": "todo/propose agent through the RPC bridge",
+      "ok": true,
+      "value": {
+        "ok": true,
+        "value": {
+          "todo": {
+            "id": "todo_982e05afe4bc47f9bd3e65313afe353d",
+            "subject": "agent:m2-web",
+            "title": "M2 web agent",
+            "body": "m2 web assertion todo for agent",
+            "dedupKey": "m2-web-agent",
+            "proposedAt": "2026-10-29T15:09:27.159Z",
+            "status": "proposed",
+            "subjectKind": "agent",
+            "dispatchedTaskIds": []
+          },
+          "created": true
+        }
+      }
+    },
+    {
+      "name": "todo/propose scenario through the RPC bridge",
+      "ok": true,
+      "value": {
+        "ok": true,
+        "value": {
+          "todo": {
+            "id": "todo_944a4553565141d5a00e1ba2f25059b3",
+            "subject": "scenario:m2-web",
+            "title": "M2 web scenario",
+            "body": "m2 web assertion todo for scenario",
+            "dedupKey": "m2-web-scenario",
+            "proposedAt": "2026-10-29T15:09:27.161Z",
+            "status": "proposed",
+            "subjectKind": "scenario",
+            "dispatchedTaskIds": []
+          },
+          "created": true
+        }
+      }
+    },
+    {
+      "name": "todo/propose project through the RPC bridge",
+      "ok": true,
+      "value": {
+        "ok": true,
+        "value": {
+          "todo": {
+            "id": "todo_ca30774c924640f68f63565deb25b23f",
+            "subject": "project:m2-web",
+            "title": "M2 web project",
+            "body": "m2 web assertion todo for project",
+            "dedupKey": "m2-web-project",
+            "proposedAt": "2026-10-29T15:09:27.164Z",
+            "status": "proposed",
+            "subjectKind": "project",
+            "dispatchedTaskIds": []
+          },
+          "created": true
+        }
+      }
+    },
+    {
+      "name": "todo/propose roadmap through the RPC bridge",
+      "ok": true,
+      "value": {
+        "ok": true,
+        "value": {
+          "todo": {
+            "id": "todo_fa79bfa878a14072ad56ce6bb2a8d7cd",
+            "subject": "roadmap:m2-web",
+            "title": "M2 web roadmap",
+            "body": "m2 web assertion todo for roadmap",
+            "dedupKey": "m2-web-roadmap",
+            "proposedAt": "2026-10-29T15:09:27.166Z",
+            "status": "proposed",
+            "subjectKind": "roadmap",
+            "dispatchedTaskIds": []
+          },
+          "created": true
+        }
+      }
+    },
+    {
+      "name": "todo/propose review through the RPC bridge",
+      "ok": true,
+      "value": {
+        "ok": true,
+        "value": {
+          "todo": {
+            "id": "todo_5e5d908b876944c28e464285ba38948e",
+            "subject": "review:m2-web",
+            "title": "M2 web review",
+            "body": "m2 web assertion todo for review",
+            "dedupKey": "m2-web-review",
+            "proposedAt": "2026-10-29T15:09:27.168Z",
+            "status": "proposed",
+            "subjectKind": "review",
+            "dispatchedTaskIds": []
+          },
+          "created": true
+        }
+      }
+    },
+    {
+      "name": "todo/propose system through the RPC bridge",
+      "ok": true,
+      "value": {
+        "ok": true,
+        "value": {
+          "todo": {
+            "id": "todo_cbe1906ec4b942e0a40ba205bcb1315a",
+            "subject": "system:m2-web",
+            "title": "M2 web system",
+            "body": "m2 web assertion todo for system",
+            "dedupKey": "m2-web-system",
+            "proposedAt": "2026-10-29T15:09:27.170Z",
+            "status": "proposed",
+            "subjectKind": "system",
+            "dispatchedTaskIds": []
+          },
+          "created": true
+        }
+      }
+    },
+    {
+      "name": "RPC todo/list sees the seven seeded Todos",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "value": [
+          {
+            "id": "todo_cbe1906ec4b942e0a40ba205bcb1315a",
+            "subject": "system:m2-web",
+            "title": "M2 web system",
+            "body": "m2 web assertion todo for system",
+            "dedupKey": "m2-web-system",
+            "proposedAt": "2026-10-29T15:09:27.170Z",
+            "status": "proposed",
+            "subjectKind": "system",
+            "dispatchedTaskIds": []
+          },
+          {
+            "id": "todo_5e5d908b876944c28e464285ba38948e",
+            "subject": "review:m2-web",
+            "title": "M2 web review",
+            "body": "m2 web assertion todo for review",
+            "dedupKey": "m2-web-review",
+            "proposedAt": "2026-10-29T15:09:27.168Z",
+            "status": "proposed",
+            "subjectKind": "review",
+            "dispatchedTaskIds": []
+          },
+          {
+            "id": "todo_fa79bfa878a14072ad56ce6bb2a8d7cd",
+            "subject": "roadmap:m2-web",
+            "title": "M2 web roadmap",
+            "body": "m2 web assertion todo for roadmap",
+            "dedupKey": "m2-web-roadmap",
+            "proposedAt": "2026-10-29T15:09:27.166Z",
+            "status": "proposed",
+            "subjectKind": "roadmap",
+            "dispatchedTaskIds": []
+          },
+          {
+            "id": "todo_ca30774c924640f68f63565deb25b23f",
+            "subject": "project:m2-web",
+            "title": "M2 web project",
+            "body": "m2 web assertion todo for project",
+            "dedupKey": "m2-web-project",
+            "proposedAt": "2026-10-29T15:09:27.164Z",
+            "status": "proposed",
+            "subjectKind": "project",
+            "dispatchedTaskIds": []
+          },
+          {
+            "id": "todo_944a4553565141d5a00e1ba2f25059b3",
+            "subject": "scenario:m2-web",
+            "title": "M2 web scenario",
+            "body": "m2 web assertion todo for scenario",
+            "dedupKey": "m2-web-scenario",
+            "proposedAt": "2026-10-29T15:09:27.161Z",
+            "status": "proposed",
+            "subjectKind": "scenario",
+            "dispatchedTaskIds": []
+          },
+          {
+            "id": "todo_982e05afe4bc47f9bd3e65313afe353d",
+            "subject": "agent:m2-web",
+            "title": "M2 web agent",
+            "body": "m2 web assertion todo for agent",
+            "dedupKey": "m2-web-agent",
+            "proposedAt": "2026-10-29T15:09:27.159Z",
+            "status": "proposed",
+            "subjectKind": "agent",
+            "dispatchedTaskIds": []
+          },
+          {
+            "id": "todo_e8804f06b33e4d77813463503a0061d4",
+            "subject": "device:m2-web",
+            "title": "M2 web device",
+            "body": "m2 web assertion todo for device",
+            "dedupKey": "m2-web-device",
+            "proposedAt": "2026-10-29T15:09:27.154Z",
+            "status": "proposed",
+            "subjectKind": "device",
+            "dispatchedTaskIds": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "click [data-starhive-tab=\"todo\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "todo route shows the todo view",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "todo view loaded its seven Todos",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "todo tab is current",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "all seven subject groups render",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "group device shows its proposed Todo (proposed segment first)",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "group agent shows its proposed Todo (proposed segment first)",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "group scenario shows its proposed Todo (proposed segment first)",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "group project shows its proposed Todo (proposed segment first)",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "group roadmap shows its proposed Todo (proposed segment first)",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "group review shows its proposed Todo (proposed segment first)",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "group system shows its proposed Todo (proposed segment first)",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "accept button clickable",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "accept → row accepted with a dispatch form",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "set [data-starhive-todo=\"todo_ca30774c924640f68f63565deb25b23f\"] [data-starhive-todo-prompt]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-todo=\"todo_ca30774c924640f68f63565deb25b23f\"] [data-starhive-action=\"todo-dispatch\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "dispatch creates a Task and links it on the Todo row",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "mock node received the Todo dispatch",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "linked Task shows terminal status/delivery facts",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "Task row exposes delivery/cancelRequested/stalled facts",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-todo=\"todo_ca30774c924640f68f63565deb25b23f\"] [data-starhive-action=\"todo-task-detail\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "task detail loads attempt timeline and audit rows",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "click [data-starhive-tab=\"scenario\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "scenario route shows the scn view",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "four seeded scenario cards loaded",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "four seeded scenarios render",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "set [data-starhive-project-name]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "set [data-starhive-project-repo]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "select [data-starhive-project-scenario]=scn_work",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-action=\"create-project\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "project form creates a project under the selected scenario",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "set [data-starhive-resource-description]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "select [data-starhive-resource-device]=dev_starhive_desktop",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-action=\"register-resource\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "resource registry form registers a resource",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "console errors zero",
+      "ok": true,
+      "value": []
+    }
+  ],
+  "failed": [],
+  "mockNode": {
+    "dispatches": [
+      {
+        "taskId": "tsk_408abbcb9b044189be2240cca0d9a77a",
+        "attemptId": "att_814d5be41b8c4fee965b0a52d259ce77",
+        "kind": "job",
+        "runtime": "dsh",
+        "input": {
+          "mode": "session",
+          "prompt": "m2 web dispatch prompt"
+        },
+        "prompt": "m2 web dispatch prompt",
+        "receivedAt": "2026-10-29T15:09:27.503Z"
+      }
+    ],
+    "acks": 3,
+    "receipts": [
+      {
+        "taskId": "tsk_408abbcb9b044189be2240cca0d9a77a",
+        "evidence": "result"
+      }
+    ],
+    "errors": [],
+    "registeredAt": "2026-10-29T15:09:25.769Z"
+  },
+  "consoleErrors": [],
+  "starhiveConsole": [
+    "[starhive-web-shell] client apply() start",
+    "[starhive-web-shell] mounted child plugin starhive-web-icons",
+    "[starhive-web-shell] registered keyed main=starhive",
+    "[starhive-web-shell] registered shell.overlay topbar",
+    "[starhive-web-icons] client apply() active"
+  ],
+  "todoIds": {
+    "device": "todo_e8804f06b33e4d77813463503a0061d4",
+    "agent": "todo_982e05afe4bc47f9bd3e65313afe353d",
+    "scenario": "todo_944a4553565141d5a00e1ba2f25059b3",
+    "project": "todo_ca30774c924640f68f63565deb25b23f",
+    "roadmap": "todo_fa79bfa878a14072ad56ce6bb2a8d7cd",
+    "review": "todo_5e5d908b876944c28e464285ba38948e",
+    "system": "todo_cbe1906ec4b942e0a40ba205bcb1315a"
+  }
+}

@@ -37,6 +37,7 @@ import type { Principal } from '@starhive/contracts'
 import type { AgentsService } from '../agents/index.js'
 import type { DshKitService } from '../core/dshkit/index.js'
 import type { PolicyService } from '../core/policy/index.js'
+import type { StoreService } from '../core/store/index.js'
 import type { DeviceService } from '../devices/index.js'
 import type { ScenarioService } from '../scenarios/index.js'
 import type { TaskService } from '../tasks/index.js'
@@ -53,6 +54,7 @@ export const name = 'starhive-api'
 /** The bridge activates only where the Connection host half is mounted. */
 export const inject = [
   'connection',
+  'starhive.store',
   'starhive.policy',
   'starhive.dshkit',
   'starhive.devices',
@@ -182,15 +184,16 @@ export function apply(ctx: Context, config: Config): void {
   const portal = get<ConnectionHostLike>(ctx, 'connection')
   const policy = get<PolicyService>(ctx, 'starhive.policy')
   const dshkit = get<DshKitService>(ctx, 'starhive.dshkit')
-  const devices = get<DeviceService>(ctx, 'starhive.devices')
+  const deviceService = get<DeviceService>(ctx, 'starhive.devices')
   const tasks = get<TaskService>(ctx, 'starhive.tasks')
   const agents = get<AgentsService>(ctx, 'starhive.agents')
   const scenarios = get<ScenarioService>(ctx, 'starhive.scenarios')
   const todo = get<TodoService>(ctx, 'starhive.todo')
+  const store = get<StoreService>(ctx, 'starhive.store')
 
   const principal = resolvePrincipal(policy, config)
   const handler = createStarhiveApiHandler(
-    { devices, agents, tasks, scenarios, todo, dshkit },
+    { devices: deviceService, agents, tasks, scenarios, todo, store, dshkit },
     { principal },
   )
 

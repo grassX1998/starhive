@@ -128,6 +128,26 @@ export const shellStyles = `
 .sh-command { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
 .sh-command .sh-input { flex: 1; min-width: 110px; }
 
+/* M2 todo view: subject groups + status segments + dispatch/task facts */
+.sh-todo, .sh-scn { display: flex; flex-direction: column; gap: 14px; max-width: 980px; margin: 0 auto; }
+.sh-todo-group { display: flex; flex-direction: column; gap: 8px; }
+.sh-todo-segment { display: flex; flex-direction: column; gap: 5px; }
+.sh-todo-segment-title { display: flex; align-items: center; gap: 7px; margin: 2px 0 0; color: var(--sh-muted); font-size: 10px; font-weight: 600; letter-spacing: .6px; }
+.sh-todo-supplement { width: 100%; }
+.sh-dispatch { display: flex; align-items: flex-end; gap: 6px; flex-wrap: wrap; width: 100%; padding: 7px 8px; border: 1px dashed var(--sh-line); border-radius: 7px; background: var(--sh-bg); }
+.sh-dispatch .sh-field { flex: 0 1 170px; }
+.sh-dispatch .sh-input { flex: 1; min-width: 160px; }
+.sh-todo-tasks { width: 100%; margin-top: 3px; padding-top: 7px; border-top: 1px solid var(--sh-line); }
+.sh-todo-tasks-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; color: var(--sh-muted); font-size: 10px; }
+.sh-task-detail { display: flex; flex-direction: column; gap: 3px; width: 100%; margin-top: 4px; padding: 6px 8px; border-radius: 6px; background: var(--sh-panel); }
+.sh-task-detail > small { color: var(--sh-muted); font-size: 9px; font-weight: 600; }
+.sh-timeline { display: grid; gap: 2px; margin: 0 0 4px; padding: 0; list-style: none; color: var(--sh-muted); font: 9px/1.6 ui-monospace, 'SFMono-Regular', Consolas, Menlo, monospace; overflow-wrap: anywhere; }
+.sh-scn-meta { margin: 0 0 8px; color: var(--sh-muted); font-size: 9px; overflow-wrap: anywhere; }
+.sh-badge-todo-proposed { background: #e3edf9; color: #2b5d8e; }
+.sh-badge-todo-accepted { background: var(--sh-accent-soft); color: var(--sh-accent); }
+.sh-badge-todo-deferred { background: var(--sh-amber-soft); color: var(--sh-amber); }
+.sh-badge-todo-rejected, .sh-badge-todo-dismissed { background: var(--sh-soft); color: var(--sh-muted); }
+
 @media (prefers-color-scheme: dark) {
   .sh-badge-running { background: #24354a; color: #9cc7f0; }
   .sh-dot-on { background: #5cc08a; }

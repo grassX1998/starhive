@@ -4,6 +4,8 @@ import type { SessionsService, SlotComponentProps } from '../client-context'
 import type { StarhiveApi } from '../api/client'
 import { AdminView } from '../views/AdminView'
 import { ConversationView } from '../views/ConversationView'
+import { ScenarioView } from '../views/ScenarioView'
+import { TodoView } from '../views/TodoView'
 import { StarhiveErrorBoundary, throwIfDebugError } from './ErrorBoundary'
 import { PlaceholderView } from './PlaceholderView'
 import { TOP_TABS, isTabActive, routeById, type RouteId, type RouteStore } from './routes'
@@ -110,6 +112,12 @@ export function UpperRegion({
   const definition = routeById(route)
   if (definition.view === 'conv') {
     return <ConversationView api={api} sessions={sessions} renderFactorySlot={renderFactorySlot} />
+  }
+  if (definition.view === 'todo') {
+    return <TodoView api={api} />
+  }
+  if (definition.view === 'scn') {
+    return <ScenarioView api={api} />
   }
   if (definition.view === 'admin') {
     return <AdminView api={api} />

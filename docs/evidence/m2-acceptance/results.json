@@ -1,0 +1,390 @@
+{
+  "runAt": "2026-10-29T15:10:08.352Z",
+  "durationMs": 433,
+  "gitHead": "33b52eb402de461a398c997a70824666987781e0",
+  "gitStatus": "M docs/evidence/m1-acceptance/logs/restart.log\n M docs/evidence/m1-acceptance/logs/run.log\n M docs/evidence/m1-acceptance/logs/rv3.log\n M docs/evidence/m1-acceptance/results.json\n M docs/evidence/m1-acceptance/summary.txt\n M packages/control/src/api/handlers.test.ts\n M packages/control/src/api/handlers.ts\n M packages/control/src/api/index.ts\n M packages/control/src/core/store/index.ts\n M packages/control/src/core/store/service.test.ts\n M packages/control/src/core/store/service.ts\n M packages/web/src/api/client.ts\n M packages/web/src/api/types.ts\n M packages/web/src/shell/AppShell.tsx\n M packages/web/src/shell/routes.ts\n M packages/web/src/styles.ts\n?? docs/evidence/m2-acceptance/\n?? docs/evidence/m2-web/\n?? packages/web/src/views/ScenarioView.tsx\n?? packages/web/src/views/TodoView.tsx\n?? scripts/m2-acceptance.mjs\n?? scripts/m2-web-assert.mjs",
+  "nodeVersion": "v22.22.0",
+  "assembly": {
+    "controlPlugins": [
+      "core-store",
+      "core-policy",
+      "transport",
+      "devices",
+      "tasks",
+      "agents",
+      "scenarios",
+      "todo",
+      "api"
+    ],
+    "nodePlugins": [
+      "node-core"
+    ],
+    "executor": "NodeExecService (product class) + in-script MockDshDriver",
+    "api": "createStarhiveApiHandler endpoints (same adapter as the web client)"
+  },
+  "items": [
+    {
+      "id": "todo.inv2",
+      "title": "Todo ≠ Task: dismiss leaves the running Task alone; task.cancel never reverts the Todo",
+      "status": "PASS",
+      "detail": "",
+      "assertions": [
+        {
+          "name": "accept → accepted",
+          "pass": true,
+          "detail": "accepted"
+        },
+        {
+          "name": "dispatch links the Task id back onto the Todo",
+          "pass": true,
+          "detail": "[\"tsk_9c70232a5c7f412fb136f0ec216c74ad\"]"
+        },
+        {
+          "name": "task reached running through a started receipt",
+          "pass": true,
+          "detail": "running"
+        },
+        {
+          "name": "task delivery advanced beyond pending",
+          "pass": true,
+          "detail": "acked"
+        },
+        {
+          "name": "accepted → dismissed is legal",
+          "pass": true,
+          "detail": "dismissed"
+        },
+        {
+          "name": "dismiss left the Task running (INV-2)",
+          "pass": true,
+          "detail": "running"
+        },
+        {
+          "name": "running turn has a node session to release",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "Task advanced only on its own evidence",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "Todo stayed dismissed after Task success",
+          "pass": true,
+          "detail": "dismissed"
+        },
+        {
+          "name": "dispatchedTaskIds survived the Todo decision",
+          "pass": true,
+          "detail": "[\"tsk_9c70232a5c7f412fb136f0ec216c74ad\"]"
+        },
+        {
+          "name": "todo audit remains queryable (propose/decide/dispatch)",
+          "pass": true,
+          "detail": "todo.decide,todo.dispatch,todo.decide,todo.propose"
+        },
+        {
+          "name": "task audit visible through audit/list",
+          "pass": true,
+          "detail": "4 rows"
+        },
+        {
+          "name": "cancelRequested recorded on the Task",
+          "pass": true,
+          "detail": "{\"accepted\":true,\"cancelRequested\":true,\"status\":\"running\"}"
+        },
+        {
+          "name": "Task cancel did not revert the Todo status",
+          "pass": true,
+          "detail": "accepted"
+        },
+        {
+          "name": "Task cancel kept the back-link intact",
+          "pass": true,
+          "detail": "[\"tsk_13cfd07662f241d4915281487aa7c413\"]"
+        },
+        {
+          "name": "cancel completion audit recorded on the Task",
+          "pass": true,
+          "detail": "task.receipt.applied,task.cancel.completed,task.cancel.requested,task.receipt.applied,task.delivery.sent,task.submit"
+        }
+      ],
+      "limitations": []
+    },
+    {
+      "id": "todo.state-machine",
+      "title": "Todo decision transitions (legal + illegal) through api endpoints",
+      "status": "PASS",
+      "detail": "",
+      "assertions": [
+        {
+          "name": "proposed → accepted",
+          "pass": true,
+          "detail": "accepted"
+        },
+        {
+          "name": "accepted → dismissed",
+          "pass": true,
+          "detail": "dismissed"
+        },
+        {
+          "name": "proposed → rejected",
+          "pass": true,
+          "detail": "rejected"
+        },
+        {
+          "name": "proposed → deferred",
+          "pass": true,
+          "detail": "deferred"
+        },
+        {
+          "name": "deferred → accepted (restart edge)",
+          "pass": true,
+          "detail": "accepted"
+        },
+        {
+          "name": "rejected → accepted is refused",
+          "pass": true,
+          "detail": "illegal_transition"
+        },
+        {
+          "name": "dismissed → dismissed is refused (terminal)",
+          "pass": true,
+          "detail": "illegal_transition"
+        },
+        {
+          "name": "accepted → accepted is refused",
+          "pass": true,
+          "detail": "illegal_transition"
+        },
+        {
+          "name": "unknown decision action is rejected by zod",
+          "pass": true,
+          "detail": "invalid_request"
+        },
+        {
+          "name": "unknown Todo is not found",
+          "pass": true,
+          "detail": "todo_not_found"
+        },
+        {
+          "name": "dispatch requires an existing agent first",
+          "pass": true,
+          "detail": "agent_not_found"
+        },
+        {
+          "name": "dispatch of a non-accepted Todo is refused",
+          "pass": true,
+          "detail": "todo_not_accepted"
+        }
+      ],
+      "limitations": []
+    },
+    {
+      "id": "todo.multi-task",
+      "title": "one accepted Todo dispatches two Tasks and links both",
+      "status": "PASS",
+      "detail": "",
+      "assertions": [
+        {
+          "name": "two dispatches create distinct Tasks",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "both Task ids are linked back in dispatch order",
+          "pass": true,
+          "detail": "[\"tsk_2c9fbcb06af34c74a74165da81744f18\",\"tsk_bdb344e9e0994cd98d24876189a0f6fe\"]"
+        },
+        {
+          "name": "first Task carries its own prompt",
+          "pass": true,
+          "detail": "multi task one"
+        },
+        {
+          "name": "second Task carries its own prompt",
+          "pass": true,
+          "detail": "multi task two"
+        }
+      ],
+      "limitations": []
+    },
+    {
+      "id": "todo.subjects",
+      "title": "seven subject kinds group correctly (with roadmap inference)",
+      "status": "PASS",
+      "detail": "",
+      "assertions": [
+        {
+          "name": "subject prefix infers roadmap when subjectKind is omitted",
+          "pass": true,
+          "detail": "roadmap"
+        },
+        {
+          "name": "kind device holds its Todo",
+          "pass": true,
+          "detail": "todo_a9a1678323df4d5ba0a51f12d3faebda"
+        },
+        {
+          "name": "kind agent holds its Todo",
+          "pass": true,
+          "detail": "todo_f82ea3efa8864893b903351cfe80cc09"
+        },
+        {
+          "name": "kind scenario holds its Todo",
+          "pass": true,
+          "detail": "todo_41450c0c52184a8f98c820c46bbbe06e"
+        },
+        {
+          "name": "kind project holds its Todo",
+          "pass": true,
+          "detail": "todo_3365706e7d0446ffad3ccddaf87c383c"
+        },
+        {
+          "name": "kind roadmap holds its Todo",
+          "pass": true,
+          "detail": "todo_5c0e86316e704fcd950f52a4803ec7b8"
+        },
+        {
+          "name": "kind review holds its Todo",
+          "pass": true,
+          "detail": "todo_66e0e7f53cbd492b91d07b737a49cde9"
+        },
+        {
+          "name": "kind system holds its Todo",
+          "pass": true,
+          "detail": "todo_f80ace018f584e6cb7b893bc9199669f"
+        },
+        {
+          "name": "all seven kinds have a non-empty group",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "grouping is a partition (counts sum to list length)",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "todo/list filters by subject kind",
+          "pass": true,
+          "detail": "2 roadmap todos"
+        },
+        {
+          "name": "all grouping probes remain proposed",
+          "pass": true,
+          "detail": "7 todos"
+        }
+      ],
+      "limitations": []
+    },
+    {
+      "id": "scenarios.crud",
+      "title": "four seeded scenarios + Project CRUD + guarded scenario delete + resources",
+      "status": "PASS",
+      "detail": "",
+      "assertions": [
+        {
+          "name": "seed scn_work exists",
+          "pass": true,
+          "detail": "scn_work,scn_quant,scn_nas,scn_agents"
+        },
+        {
+          "name": "seed scn_quant exists",
+          "pass": true,
+          "detail": "scn_work,scn_quant,scn_nas,scn_agents"
+        },
+        {
+          "name": "seed scn_nas exists",
+          "pass": true,
+          "detail": "scn_work,scn_quant,scn_nas,scn_agents"
+        },
+        {
+          "name": "seed scn_agents exists",
+          "pass": true,
+          "detail": "scn_work,scn_quant,scn_nas,scn_agents"
+        },
+        {
+          "name": "four initial scenarios present (需求#3)",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "project create",
+          "pass": true,
+          "detail": "{\"id\":\"prj_06f606c19d0f46f6861c73621c4181de\",\"name\":\"starhive\",\"repoPath\":\"/home/work/starhive\",\"scenarioId\":\"scn_work\"}"
+        },
+        {
+          "name": "project read by scenario",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "scenario projectIds derived from the project",
+          "pass": true,
+          "detail": "[\"prj_06f606c19d0f46f6861c73621c4181de\"]"
+        },
+        {
+          "name": "project update",
+          "pass": true,
+          "detail": "starhive-m2"
+        },
+        {
+          "name": "project update is read back",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "deleting a scenario with projects is refused",
+          "pass": true,
+          "detail": "scenario_has_projects"
+        },
+        {
+          "name": "project delete",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "project delete is read back",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "scenario delete after projects are gone",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "deleted scenario is absent",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "name": "resource registration (thin M2 form)",
+          "pass": true,
+          "detail": "res_a3af780886164f23b64052cc0ead61f0"
+        },
+        {
+          "name": "resource read back",
+          "pass": true,
+          "detail": "1 resources"
+        }
+      ],
+      "limitations": []
+    }
+  ],
+  "runtimeErrors": [],
+  "summary": {
+    "pass": [
+      "todo.inv2",
+      "todo.state-machine",
+      "todo.multi-task",
+      "todo.subjects",
+      "scenarios.crud"
+    ],
+    "partial": [],
+    "fail": [],
+    "assertions": 61
+  }
+}

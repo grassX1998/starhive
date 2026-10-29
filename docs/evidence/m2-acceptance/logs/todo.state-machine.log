@@ -1,0 +1,14 @@
+# todo.state-machine — Todo decision transitions (legal + illegal) through api endpoints
+status: PASS
+PASS proposed → accepted :: accepted
+PASS accepted → dismissed :: dismissed
+PASS proposed → rejected :: rejected
+PASS proposed → deferred :: deferred
+PASS deferred → accepted (restart edge) :: accepted
+PASS rejected → accepted is refused :: illegal_transition
+PASS dismissed → dismissed is refused (terminal) :: illegal_transition
+PASS accepted → accepted is refused :: illegal_transition
+PASS unknown decision action is rejected by zod :: invalid_request
+PASS unknown Todo is not found :: todo_not_found
+PASS dispatch requires an existing agent first :: agent_not_found
+PASS dispatch of a non-accepted Todo is refused :: todo_not_accepted
