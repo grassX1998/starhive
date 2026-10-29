@@ -219,7 +219,8 @@ flowchart TD
 ```
 
 规则：
-- 水位**按 (nodeDeviceId, sessionId)** 记，不按 conversation（一个会话可能更换原生 session，如压缩重建——【待验证】DSH 是否会在压缩时新建 session）。
+- 水位**按 (nodeDeviceId, sessionId)** 记，不按 conversation（一个会话可能更换原生 session）。【事实·RV-4 复核】DSH 的 compaction 以事件/表面替换表达，**不重写已提交事件、不换 sessionId**（`dsh-session/lib/types/types.d.ts:453-465`）；因此"换 nativeSessionId"只发生在 starhive 主动新建会话时，Conversation 1:N SessionRef 仍然保留。
+- 水位只存 `lastEventSeq` + 内容哈希；**不得用 DSH `stat().revision` 当水位**——它是进程内可比的缓存令牌，跨重启无意义（`dsh-session-persistence/lib/types/index.d.ts:150-155`）。
 - 只读水位前进，不后退；检测到 session 变小/回退视为异常，暂停该会话的提取并告警（可能是日志被替换或设备恢复旧备份）。
 - 提取完成后才推进水位；提取中途失败不推进（保证至少一次，配合 `extractionRunId` 幂等）。
 - 水位与 `extraction-runs.jsonl` 双写，用于崩溃后对账。
@@ -228,8 +229,8 @@ flowchart TD
 
 | 需要 | DSH 提供 | 本文用法 |
 |---|---|---|
-| 会话事件读取 | Session 持久化接缝、Session Controller【事实】 | 只读消费；记录 revision |
-| 归档状态 | Workspace Controller【事实】 | 作为触发与准入判断 |
+| 会话事件读取 | Session 持久化接缝、Session Controller【事实】 | 只读消费；水位记 `lastEventSeq` + 内容哈希（不用 revision，见 §1.8） |
+| 归档状态 | Workspace Controller【事实】；archive 只写 `workspace.json` 的 ID 集合，不冻结日志 | 作为触发与准入判断；稳定前缀由 starhive 自己记（`archivedEventSeq`，见 11 §4.7） |
 | 定时 | schedule 插件（持久 cron，向原会话投递消息）【事实】 | 仅用于"提醒继续某会话"；记忆周期扫描由维护 Flow 承担（P：不用 schedule 当调度器） |
 | 凭据 | `ctx.credentials`（可替换后端，默认明文 YAML）【事实】 | **记忆系统不得读取凭证**；提取前脱敏，且 Vault 不向 memory 域开放 |
 | 存储 | `ctx.storageDomain`（JSON/SQLite，**无跨表事务**）【事实】 | 记忆索引作为可重建投影；事实文件是权威（P9） |
@@ -266,7 +267,7 @@ flowchart LR
 | L1 用户管理权 | 人类用户 | 创建/轮换/撤销 CredentialRef；定义预批准规则；查看审计 | 不能绕过 L3 直接把明文塞给 agent（UI 不提供该操作） |
 | L2 控制面决策权 | `starhive-control` | 依据 Task/FlowStep 的 `stepResourceDecls` 判定"允许申请哪个 credId、范围多大" | 不能读取明文；不能扩大超出 policy 模板的范围 |
 | L3 Vault 使用权 | `vault` broker | 校验 Grant → 解密 → 按交付形式递送 → 记审计 | 不能自主延长 Grant；不能把明文写入日志/DB/transcript |
-| L4 执行器资源权 | `starhive-node` 上的执行进程 | 仅本次 Grant 声明的目录/端点/账号 | 不能读 `$DSH_HOME/.credentials.yaml`（隔离后应不可达）；不能转存明文 |
+| L4 执行器资源权 | `starhive-node` 上的执行进程 | 仅本次 Grant 声明的目录/端点/账号 | 不能读取保管库**明文**（同 UID 可读密文，但无 KEK 解不开，见 §2.4）；不能转存明文。**注意**：`$DSH_HOME/.credentials.yaml` 在 Vault 启用前仍是明文（本机实测存在，0600，存 `client-connection/browser-session` 的 HMAC secret）→ 启用 Vault 后必须把业务凭证迁入 Vault，并把该文件保留给 DSH 自身 cookie 用途、列入 A3 的"已知明文"清单单独评估 |
 
 关键点：**层与层之间是"申请—判定—授权—使用"，不是"持有即继承"**（INV-5 的直接落地）。L2 的判定结果只是"可以申请"，L3 仍独立校验。
 
@@ -319,9 +320,9 @@ flowchart LR
 }
 ```
 
-- 加密：AEAD（如 AES-256-GCM 或 XChaCha20-Poly1305），AAD 绑定 credId+version，防止密文跨凭证挪用。
+- 加密：AEAD（`aes-256-gcm`，AAD 绑定 credId+version，防止密文跨凭证挪用）。
 - 密钥：KEK 由 OS 密钥设施保护，**不与密文同目录存放**（种子02 §16 硬要求）；DEK 每凭证独立，便于单条轮换。
-- 【待验证】具体 OS 密钥设施形态（Linux secret service / TPM / 文件+人工口令解锁），见 OQ-10 选项 B 的落地细节。
+- 【已复核·2026-10-29】本机**没有** OS 密钥设施：`secret-tool` 未安装、D-Bus session bus 上无 `org.freedesktop.Secret.Service`，`unshare -Ur` 被禁、无 sudo。因此 MVP 的 KEK 形态定为：**启动口令 → `scrypt`（N=2^15, 32B 随机 salt）派生 KEK → 只在 broker 进程内存**；派生后立即清空口令环境变量。OS 级 UID 隔离列为 P1（`15-开放问题.md` OQ-11）。证据与备选（`systemd-creds`/TPM）见 `05-任务书-技术验证RV4-6.md` §0.3、§3。
 
 ### Grant（授权，一次一用）
 

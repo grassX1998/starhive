@@ -27,9 +27,9 @@ graph LR
 | RV-1 | 固定 DSH 版本 + 加载最小 starhive 插件 | `profiles/default`（锁 DSH 版本）+ 一个空 `starhive-contracts` 插件 | `dsh web` 起得来；插件在 profile 中激活（日志可见 apply 调用）；版本号写入 `package.json` 与本文；升级需走契约测试 |
 | RV-2 | root 布局替换 + 客户端服务依赖 + 图标入口 | `web/shell` 最小骨架（五区空壳）+ `web/icons` 单图标渲染 | 五区可见且中央列上下分区成立（非全宽底栏）；`Icon` 能同时渲染 1 个 DSH 原生 sprite 图标与 1 个 starhive 注册图标；客户端服务注入失败时页面有可见错误而非白屏。**同时确认 DSH 客户端插件的产物形态要求（预构建 or 宿主编译）**——12-插件拆分 §5 的【待验证】项在此闭环 |
 | RV-3 | magpie 三路模型 + 工具流 + 错误 + 取消 | 一次端到端调用脚本/最小 Flow 步骤 | `group/main`、`group/flash`、`group/debugger` 各跑通一次带工具调用的请求；模拟一次上游 5xx 能拿到明确错误并重试；取消能在 30s 内终止且不留孤儿进程（需求#5 的模型路由覆盖前提）。【待验证】DSH 侧含斜杠模型 ID（`group/main`）的传递（种子02 §5） |
-| RV-4 | Session 创建、恢复、事件补读、归档读取 | `control/agents` 的 SessionRef 最小实现 | 创建会话→写入 3 条事件→停止宿主→重启→恢复到同会话且事件数一致；按 eventCursor 补读到最新；对已归档会话能读到稳定快照并记录 revision 水位（只读，不写日志，种子02 §3） |
-| RV-5 | 两个 node 派单 + 断线 + 重连 + 去重 | `node` 最小 runner + `control/tasks` 最小消息箱 | 同一条消息发 2 次，确定性步骤只执行 1 次；投递前断网→消息进本地收件记录→重连后补齐；执行中断网→恢复后状态为 `blocked` 或 `failed` 而非假 `done`；`messageId` 重复不产生第二次副作用 |
-| RV-6 | Vault 隔离 | `vault` broker 骨架 + 一次取用 | 执行器进程**无法**直接读取保管存储（文件系统权限验证：非 vault 服务身份读取失败并记审计）；一次 Grant 过期后再次取用被拒；拒绝与使用均产生审计记录且日志无密钥明文 |
+| RV-4 | Session 创建、恢复、事件补读、归档读取 | `control/agents` 的 SessionRef 最小实现 | 创建会话→写入 3 条事件→停止宿主→重启→恢复到同会话且事件数一致；按 eventCursor 补读到最新（`read(cursor+1)`，inclusive）；对已归档会话能**只读冷读**由 starhive 定义的稳定前缀（`archivedEventSeq` + 内容哈希）并证明读取不写日志。**口径修订（2026-10-29 源码复核）**：DSH `archiveSession` 只在 `workspace.json` 记 ID，不冻结日志/无持久 revision，故"快照"由 starhive 水位定义；详见 `05-任务书-技术验证RV4-6.md` §0.1、§6 D-RV4 |
+| RV-5 | 两个 node 派单 + 断线 + 重连 + 去重 | `node` 最小 runner + `control/tasks` 最小消息箱 | 同一条消息发 2 次，确定性步骤只执行 1 次；投递前断网→消息进本地收件记录→重连后补齐；执行中断网→恢复后状态为 `blocked` 或 `failed` 而非假 `done`；`messageId` 重复不产生第二次副作用。**口径修订（2026-10-29）**：DSH 无远程执行器/节点注册协议（`dsh-api-remotes` 只是宿主事件转发，job 注册表是进程内 Map），投递层整体属 starhive 自建；`glu-research` 当前不可解析且未装 tailscale，故本项落地为**本机两个 node 进程 + 中继模拟断网**，跨机验证挂起。详见 `05-任务书-技术验证RV4-6.md` §0.2、§2.4 |
+| RV-6 | Vault 隔离 | `vault` broker 骨架 + 一次取用 | 执行器进程**无法**直接读取保管存储的**明文**：本机无 root/无 user namespace/无容器、且无 Secret Service（见 05 文档 §0.3），因此验收形态修订为——(a) 非 broker 进程读到的是密文且无 KEK 时解密失败；(b) 非 broker 访问保管目录产生 `credential.read_attempt` 审计；(c) 一次 Grant 过期后再次取用被拒；(d) 拒绝与使用均审计且日志无密钥明文。**OS 级 UID 隔离列为 P1（OQ-11），本机不声称已验证**。详见 `05-任务书-技术验证RV4-6.md` §3 |
 
 补充验证（种子02 §22 关键场景，可与 RV-5/RV-6 合并执行）：
 
@@ -156,7 +156,7 @@ graph LR
 | 7 | 技术专家 agent 周期性 review 项目并发待办 | `control/review` | 1（单项目闭环）；2（完整类目+去重） | INV-4：统一 Review 类目，复用 Flow 调度 |
 | 8 | 待办可加 prompt 派给指定 agent；可取消/标记不需要 | `control/todo`、`control/tasks` | 1 | 决策取消 ≠ 终止任务（INV-2） |
 | 9 | 全部功能基于 DSH 插件架构拆分解耦 | `contracts/kernel/control/vault/node/web` | 1 | 12 文档；MVP 6 包但 17 域边界保留 |
-| 10 | 记忆：MEMORY 索引 + 单事实文件 + 周期整理 | `control/memory` | 1（归档→候选→索引）；2（冲突/替代/过期治理） | 16 文档 §3 治理链路 |
+| 10 | 记忆：MEMORY 索引 + 单事实文件 + 周期整理 | `control/memory` | 1（归档→候选→索引）；2（冲突/替代/过期治理） | 16 文档 §1.5 治理链路 |
 | 11 | 所有周期性 review 归入 review 类目 | `control/review` | 1 | 不另建调度引擎（INV-4） |
 | 12 | 顶 tab / 左列表 / 右待办 / 中央上下分区 | `web/shell` | 1 | 13 文档；中央下区在中央列内 |
 | 13 | 图标统一渲染插件 | `web/icons` | 1 | P11；A11 验收 |
@@ -185,7 +185,7 @@ graph LR
 | 公共 profile 热改 | 版本化快照 + RV-8 |
 | 同 UID 保管密钥 | 独立服务身份 + RV-6 |
 | 插件供应链 | 白名单 + 锁版本 + RV-9 |
-| 自动记忆污染 | 候选制 + 人工批准（16 文档 §3） |
+| 自动记忆污染 | 候选制 + 人工批准（16 文档 §1.5） |
 | 多 agent 同改代码 | worktree + 写入租约（B2） |
 | 主开发机休眠 | 持久队列 + 恢复对账（A1） |
 | 量化自动迭代失控 | 数据纪律 + 预算 + 停止条件（§4） |

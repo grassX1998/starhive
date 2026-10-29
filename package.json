@@ -13,7 +13,8 @@
     "build": "pnpm -r --filter './packages/*' run build",
     "typecheck": "pnpm -r --filter './packages/*' run typecheck",
     "test": "vitest run",
-    "clean": "pnpm -r --filter './packages/*' run clean"
+    "clean": "pnpm -r --filter './packages/*' run clean",
+    "docs:check": "node scripts/docs-check.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.0.6-alpha.1",
