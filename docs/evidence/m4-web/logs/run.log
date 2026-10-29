@@ -1,0 +1,23 @@
+M4 web assertion 2026-10-29T17:31:29.688Z
+seed: review=flow_e96d5e5748424d798dc2f63a2d5741a2 result=1 credential=cred_6469506785094e5ea2e61d66b073302f grant=gnt_ab5344ec881b43759f483555bcedf4d0
+dsh ready: http://127.0.0.1:15439/?token=39ukZhHmM-YwrRe061BegiJYd-vsMMlZfJXgUUsfJK0
+PASS W1 review/memory/vault blocks render: [true,true,true]
+PASS W1 seeded review configuration renders: {"reviewRows":1,"resultRows":1,"candidateRows":1,"watermarkRows":1,"credentialRows":1}
+PASS W1 seeded review result renders: {"reviewRows":1,"resultRows":1,"candidateRows":1,"watermarkRows":1,"credentialRows":1}
+PASS W1 memory candidate queue renders: {"reviewRows":1,"resultRows":1,"candidateRows":1,"watermarkRows":1,"credentialRows":1}
+PASS W1 memory watermark renders: {"reviewRows":1,"resultRows":1,"candidateRows":1,"watermarkRows":1,"credentialRows":1}
+PASS W1 vault credential metadata renders: {"reviewRows":1,"resultRows":1,"candidateRows":1,"watermarkRows":1,"credentialRows":1}
+PASS W2 review target/schedule/expert form fields render: true
+PASS W2 review configure button is wired: true
+PASS W2 a new review configuration appears after submit: rows=2
+PASS W3 memory confirm button is wired: true
+PASS W3 confirm removes the pending candidate and reports success: 记忆候选 memcand_c13c…0599 已确认并重建索引
+PASS W3 index rebuild flow reports the rebuilt entry count: rebuilt
+PASS W4 vault starts locked: false
+PASS W4 vault passphrase field is writable: true
+PASS W4 unlock flips the status to unlocked: "unlocked"
+PASS W4 the credential metadata list renders after unlock: credentials=1
+PASS W4 the Grant list renders after unlock: grants=1
+PASS W4 the credential label is visible and the secret is not: label-only
+PASS W4 lock flips the status back to locked
+PASS console has no errors: []

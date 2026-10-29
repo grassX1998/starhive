@@ -173,6 +173,18 @@ describe('vaultsvc credentials and grants', () => {
     const bridge = rawRows(dbPath, 'SELECT * FROM vault_grants')
     expect(bridge).toHaveLength(1)
     expect(JSON.stringify(bridge)).not.toContain('secret')
+
+    const listed = service.listGrants(webUser)
+    expect(listed).toHaveLength(1)
+    expect(listed[0]).toMatchObject({
+      grantId: issued.grant.grantId,
+      vaultGrantId: issued.grant.vaultGrantId,
+      credId: credential.credId,
+      status: 'exhausted',
+      usesRemaining: 0,
+    })
+    service.lock()
+    expectVaultCode(() => service.listGrants(webUser), 'VAULTSVC_LOCKED')
   })
 
   it('denies non-web principals through policy and records the denial', () => {

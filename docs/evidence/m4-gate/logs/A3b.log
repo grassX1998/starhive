@@ -1,0 +1,12 @@
+# A3b — vault proxy/fill credentials never land in transcript, events or audit
+status: PASS
+PASS proxy Grant issued :: {"status":"issued","grant":{"grantId":"gnt_09f4d3167d8c4d27857335ee78c9e875","vaultGrantId":"gnt_bed2ca47d8e34845852681730f7b56b0","credId":"cred_a3bf7220a5d5449db56e06ca1f7c6850","subject":"web_user:m4-gate","attemptId":"att_24a23a6b7c8744adb2fe9ab2c2afeef9","maxUses":1,"usesRemaining":1,"issuedAt":"2026-10-29T17:32:23.755Z","expiresAt":"2026-10-29T17:33:23.753Z","status":"active","deliveryForm":"proxy","scope":{}}}
+PASS the mock upstream received the credential in the Basic header :: [{"url":"http://127.0.0.1:9/mock-upstream","method":"POST"}]
+PASS proxy result is the upstream response, not the credential :: {"ok":true,"status":200}
+PASS fill mode returns the one-time value to control :: ok=true
+PASS transcript events were read through the structured path :: events=3
+PASS transcript/event stream holds no plaintext credential :: eventBytes=826
+PASS store audit holds no plaintext credential :: auditBytes=4506
+PASS vault audit holds no plaintext credential :: vaultAuditBytes=2067
+PASS the credential is still stored only in the encrypted vault blob (provider status readable) :: {"credentialCount":2,"activeGrants":0,"readProbeDetections":0}
+PASS grepping every artifact (control DB/vault/session logs) finds zero plaintext hits :: files=6 hits=0

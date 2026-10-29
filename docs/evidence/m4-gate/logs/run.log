@@ -1,0 +1,72 @@
+M4 acceptance 2026-10-29T17:32:23.573Z
+git head=2cbaf25682143a840449f23c2f01df2d68a8cb75 dirty=true
+PASS A3a first structured page holds seq 0..1 and reports more: seqs=0,1 nextSeq=2 hasMore=true
+PASS A3a continuous page starts at the previous nextSeq: fromSeq=2 seqs=2,3
+PASS A3a catch-up(cursor=1) resumes after the cursor and reaches seq 5: seqs=2,3,4,5 pages=2 toSeq=6
+PASS A3a structured read returns every frame (6 events, seq 0..5 contiguous): count=6
+PASS A3a materialized session log is a zstd frame chain: /tmp/starhive-m4-gate-lbUFip/dsh-transcript/--tmp-starhive-m4-gate-lbUFip--/ses_m4_transcript_1818146/session.v4.jsonl.zstd
+PASS A3a decompressing only the first frame cannot see later events: firstFrameBytes=164
+PASS A3a fixture has at least three committed frames: frames=4
+PASS A3a truncated non-tail frame hard-fails (no silent partial transcript): code=transcript_read_failed leaked=0
+PASS A3b proxy Grant issued: {"status":"issued","grant":{"grantId":"gnt_09f4d3167d8c4d27857335ee78c9e875","vaultGrantId":"gnt_bed2ca47d8e34845852681730f7b56b0","credId":"cred_a3bf7220a5d5449db56e06ca1f7c6850","subject":"web_user:m4-gate","attemptId":"att_24a23a6b7c8744adb2fe9ab2c2afeef9","maxUses":1,"usesRemaining":1,"issuedAt":"2026-10-29T17:32:23.755Z","expiresAt":"2026-10-29T17:33:23.753Z","status":"active","deliveryForm":"proxy","scope":{}}}
+PASS A3b the mock upstream received the credential in the Basic header: [{"url":"http://127.0.0.1:9/mock-upstream","method":"POST"}]
+PASS A3b proxy result is the upstream response, not the credential: {"ok":true,"status":200}
+PASS A3b fill mode returns the one-time value to control: ok=true
+PASS A3b transcript events were read through the structured path: events=3
+PASS A3b transcript/event stream holds no plaintext credential: eventBytes=826
+PASS A3b store audit holds no plaintext credential: auditBytes=4506
+PASS A3b vault audit holds no plaintext credential: vaultAuditBytes=2067
+PASS A3b the credential is still stored only in the encrypted vault blob (provider status readable): {"credentialCount":2,"activeGrants":0,"readProbeDetections":0}
+PASS A3b grepping every artifact (control DB/vault/session logs) finds zero plaintext hits: files=6 hits=0
+credential fingerprints: 148275f11c87 / 4d1eb518d4b0
+PASS A10 an already-expired Grant can be recorded (issue): {"status":"issued","grant":{"grantId":"gnt_b0076d601e1b41f49c8365f5651f39d0","vaultGrantId":"gnt_4a9be70d488f48c1aa8a6dbb56589f47","credId":"cred_5c6782f8dbf7410bbbb20140a3d488d0","subject":"web_user:m4-gate","attemptId":"att_acfdceb021c844d6bf577756806da91c","maxUses":1,"usesRemaining":1,"issuedAt":"2026-10-30T09:00:00.000Z","expiresAt":"2026-10-30T08:59:59.000Z","status":"active","deliveryForm":"proxy","scope":{}}}
+PASS A10 expired Grant consume is rejected: POLICY_GRANT_EXPIRED
+PASS A10 expired consume leaves an audit denial with the reason code: [{"attemptId":"att_acfdceb021c844d6bf577756806da91c","code":"POLICY_GRANT_EXPIRED","reason":"grant has expired"}]
+PASS A10 two concurrent consumes of a one-use Grant yield exactly one success: fulfilled=1 rejected=1
+PASS A10 the losing consume is rejected as exhausted: POLICY_GRANT_EXHAUSTED
+PASS A10 the losing consume is audited: [{"attemptId":"att_e6a6a9d41fc24ed49e7ed1164267a296","code":"POLICY_GRANT_EXHAUSTED","reason":"grant has no uses remaining"}]
+PASS A7 issue while locked returns waiting (never a silent downgrade): {"status":"waiting","deferredId":"dfr_3d64029e00a54e84a46450d9be8a8dbb","taskId":"tsk_4217d77a75d64740930662845e42faa1"}
+PASS A7 the deferred row is counted: {"unlocked":false,"credentialCount":1,"activeGrants":0,"waitingTasks":1,"readProbeDetections":0}
+PASS A7 a terminal Task fails its deferred row: {"unlocked":false,"credentialCount":1,"activeGrants":0,"waitingTasks":0,"readProbeDetections":0}
+PASS A7 terminal cleanup is audited with the task reason: [{"reason":"task_terminal:failed"}]
+PASS A7 a second locked issue is deferred: {"status":"waiting","deferredId":"dfr_3b6da41f003b4c21bcb9a22ebddf9582","taskId":"tsk_33ab8c7ac67548af9115f4f4df627f7e"}
+PASS A7 unlock re-issues every waiting row and re-sweeps stalled Tasks: {"resumed":1,"failed":0,"remaining":0,"stalled":1}
+PASS A7 no waiting rows remain after unlock: {"unlocked":true,"credentialCount":1,"activeGrants":1,"waitingTasks":0,"readProbeDetections":0}
+PASS A7 deferred resume is audited with the new Grant id: [{"grantId":"gnt_1f21ab6abe734105b20f3748afd3b8b7","taskId":"tsk_33ab8c7ac67548af9115f4f4df627f7e"}]
+PASS RV configure publishes a kind=review flow with one llm_task step: flow_446eb9fb9de844f39ec252e2e4f17e36@v1
+PASS RV configure records a persistent trigger: ["trg_5061400effbf4ffe98ef35e7af0b1926"]
+PASS RV fired review Run reached succeeded: flr_46ef6e81549541a489a77ba7727420e9
+PASS RV the expert llm_task was dispatched once: tasks=1
+PASS RV the result is parsed as the review contract: ["可评估"]
+PASS RV the result is evidence-sufficient: {"evidenceSufficient":true,"findings":[{"title":"metrics missing one dashboard","severity":"medium","detail":"no latency panel","evidenceRefs":["art_m4_metrics"]}],"evidenceRefs":["art_m4_metrics"],"conclusion":"可评估"}
+PASS RV a deduped Todo carrying the review result is proposed: review:project:prj_0ef87cf157af48a1ba3b49b3d230a516:interval:3600000:2026-10-30T10:00:00.000Z
+PASS RV a same-window second fire creates no new result or Todo (created=0): created=0 resultId=1
+PASS RV the window holds exactly one review Todo: todos=1
+PASS RV review ingestion is audited with todoCreated evidence: [{"targetKey":"project:prj_0ef87cf157af48a1ba3b49b3d230a516","windowKey":"interval:3600000:2026-10-30T10:00:00.000Z","dedupKey":"review:project:prj_0ef87cf157af48a1ba3b49b3d230a516:interval:3600000:2026-10-30T10:00:00.000Z","evidenceSufficient":true,"conclusion":"可评估","todoId":"todo_f9a51aa3c9d94247a9d52ccdfef71601","todoCreated":true}]
+PASS MEM extraction auto-confirms a scoped fact and queues a user preference: {"conversationId":"cnv_m4memory","fromSeq":0,"toSeq":1,"extracted":2,"autoConfirmed":1,"queued":1,"conflicts":0,"duplicates":0,"factIds":["mem_093dd6f95590424e831b3f05775ad9cd"],"candidateIds":["memcand_f645b8c6781f4c2cb02c7e4f9fafa141","memcand_ef29f8df75624f2799895c3d19d8b833"],"watermarkAdvanced":true}
+PASS MEM exactly one confirmed fact file exists: facts=1
+PASS MEM the fact carries a traceable conversation source: {"kind":"conversation","conversationId":"cnv_m4memory","nativeSessionId":"ses_m4memory","fromSeq":0,"toSeq":0}
+PASS MEM one preference candidate is waiting for human confirmation: pending=1
+PASS MEM confirming the candidate writes a confirmed fact: {"id":"mem_fc075b87cca948f6a01a5b8fa9ac1819","kind":"preference","scope":"user"}
+PASS MEM both facts are now file-backed: facts=2
+PASS MEM the confirmed fact file exists and parses: /tmp/starhive-m4-gate-lbUFip/memory-control/memory/user/mem_fc075b87cca948f6a01a5b8fa9ac1819.json
+PASS MEM the derived index lists both facts: indexBytes=378
+PASS MEM the watermark advanced to the archived boundary: [{"conversationId":"cnv_m4memory","nativeSessionId":"ses_m4memory","archivedEventSeq":1,"contentHash":"92aaac50bfbc326c562b7a445474e151351fa20137704fa0c1d5972afc5ecb4b","extractedAt":"2026-10-30T11:00:00.000Z"}]
+PASS MEM the watermark content hash pins the exact extracted prefix: 92aaac50bfbc326c562b7a445474e151351fa20137704fa0c1d5972afc5ecb4b
+PASS MEM rescanning the same archive adds nothing (watermark respected): {"conversationId":"cnv_m4memory","fromSeq":2,"toSeq":1,"extracted":0,"autoConfirmed":0,"queued":0,"conflicts":0,"duplicates":0,"factIds":[],"candidateIds":[],"watermarkAdvanced":false,"skipped":"no_new_events"}
+PASS MEM rescan neither duplicates facts nor candidates: facts=2 candidates=2
+PASS MEM rebuilding the index from files yields the same two fact ids: [{"path":"memory/project/prj_m4","oneLineSummary":"1 fact(s): API calendar swaps at 23:00 UTC+8.","factIds":["mem_093dd6f95590424e831b3f05775ad9cd"]},{"path":"memory/user","oneLineSummary":"1 fact(s): 偏好：每周五做一次 review。","factIds":["mem_fc075b87cca948f6a01a5b8fa9ac1819"]}]
+PASS R1 VACUUM INTO + memory/artifact copies produced a restorable snapshot: /tmp/starhive-m4-gate-lbUFip/restore-backup/starhive.db
+PASS R1 post-backup writes landed before the restore: todo_16ce95ed98d8444eb7c81d6ce13b735e
+PASS R1 the device re-registers and reconciles after restore: [{"id":"dev_m4gate_control","online":false},{"id":"dev_m4gate_node","online":true}]
+PASS R1 the mock node sent a fresh device.register after restore: registers=1
+PASS R1 the pre-backup Todo survives the restore: ["todo_03959cdb58c34c259b2861fcd9ae6d4a"]
+PASS R1 the post-backup Todo is rolled back: ["todo_03959cdb58c34c259b2861fcd9ae6d4a"]
+PASS R1 memory/artifact files roll back together with the DB: {"memoryOne":"/tmp/starhive-m4-gate-lbUFip/restore-control/memory/restore/note.txt","memoryTwo":"/tmp/starhive-m4-gate-lbUFip/restore-control/memory/restore/after.txt","artifactOne":"/tmp/starhive-m4-gate-lbUFip/restore-control/artifacts/restore.json","artifactTwo":"/tmp/starhive-m4-gate-lbUFip/restore-control/artifacts/after.json"}
+PASS R1 restore leaves exactly the snapshot outbox row, untouched (no blind replay): [{"id":1,"status":"pending","attempts":0,"payload":"{\"label\":\"pre-backup\"}"}]
+PASS R1 an explicit drain delivers only the restored row once: {"drained":{"sent":1,"failed":0},"delivered":[{"label":"pre-backup"}]}
+PASS R1 the outbox row is marked done and a second drain replays nothing: [{"id":1,"status":"done","attempts":1,"payload":"{\"label\":\"pre-backup\"}"}]
+PASS R1 no duplicate replay after the restore: {"sent":0,"failed":0}
+PASS WEB docs/evidence/m4-web/results.json exists: /home/grasszhang/workspace/projects/starhive/docs/evidence/m4-web/results.json
+PASS WEB m4-web assertion status PASS: PASS
+PASS WEB m4-web assertions all pass: {"total":20,"pass":20,"fail":0}

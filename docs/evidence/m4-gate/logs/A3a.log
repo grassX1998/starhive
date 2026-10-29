@@ -1,0 +1,10 @@
+# A3a — structured transcript frames: pagination/catch-up, truncation hard-fails
+status: PASS
+PASS first structured page holds seq 0..1 and reports more :: seqs=0,1 nextSeq=2 hasMore=true
+PASS continuous page starts at the previous nextSeq :: fromSeq=2 seqs=2,3
+PASS catch-up(cursor=1) resumes after the cursor and reaches seq 5 :: seqs=2,3,4,5 pages=2 toSeq=6
+PASS structured read returns every frame (6 events, seq 0..5 contiguous) :: count=6
+PASS materialized session log is a zstd frame chain :: /tmp/starhive-m4-gate-lbUFip/dsh-transcript/--tmp-starhive-m4-gate-lbUFip--/ses_m4_transcript_1818146/session.v4.jsonl.zstd
+PASS decompressing only the first frame cannot see later events :: firstFrameBytes=164
+PASS fixture has at least three committed frames :: frames=4
+PASS truncated non-tail frame hard-fails (no silent partial transcript) :: code=transcript_read_failed leaked=0

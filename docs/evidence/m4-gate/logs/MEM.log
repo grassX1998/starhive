@@ -1,0 +1,15 @@
+# MEM — memory extract → auto-confirm/queue → confirm → index/watermark → no rescan
+status: PASS
+PASS extraction auto-confirms a scoped fact and queues a user preference :: {"conversationId":"cnv_m4memory","fromSeq":0,"toSeq":1,"extracted":2,"autoConfirmed":1,"queued":1,"conflicts":0,"duplicates":0,"factIds":["mem_093dd6f95590424e831b3f05775ad9cd"],"candidateIds":["memcand_f645b8c6781f4c2cb02c7e4f9fafa141","memcand_ef29f8df75624f2799895c3d19d8b833"],"watermarkAdvanced":true}
+PASS exactly one confirmed fact file exists :: facts=1
+PASS the fact carries a traceable conversation source :: {"kind":"conversation","conversationId":"cnv_m4memory","nativeSessionId":"ses_m4memory","fromSeq":0,"toSeq":0}
+PASS one preference candidate is waiting for human confirmation :: pending=1
+PASS confirming the candidate writes a confirmed fact :: {"id":"mem_fc075b87cca948f6a01a5b8fa9ac1819","kind":"preference","scope":"user"}
+PASS both facts are now file-backed :: facts=2
+PASS the confirmed fact file exists and parses :: /tmp/starhive-m4-gate-lbUFip/memory-control/memory/user/mem_fc075b87cca948f6a01a5b8fa9ac1819.json
+PASS the derived index lists both facts :: indexBytes=378
+PASS the watermark advanced to the archived boundary :: [{"conversationId":"cnv_m4memory","nativeSessionId":"ses_m4memory","archivedEventSeq":1,"contentHash":"92aaac50bfbc326c562b7a445474e151351fa20137704fa0c1d5972afc5ecb4b","extractedAt":"2026-10-30T11:00:00.000Z"}]
+PASS the watermark content hash pins the exact extracted prefix :: 92aaac50bfbc326c562b7a445474e151351fa20137704fa0c1d5972afc5ecb4b
+PASS rescanning the same archive adds nothing (watermark respected) :: {"conversationId":"cnv_m4memory","fromSeq":2,"toSeq":1,"extracted":0,"autoConfirmed":0,"queued":0,"conflicts":0,"duplicates":0,"factIds":[],"candidateIds":[],"watermarkAdvanced":false,"skipped":"no_new_events"}
+PASS rescan neither duplicates facts nor candidates :: facts=2 candidates=2
+PASS rebuilding the index from files yields the same two fact ids :: [{"path":"memory/project/prj_m4","oneLineSummary":"1 fact(s): API calendar swaps at 23:00 UTC+8.","factIds":["mem_093dd6f95590424e831b3f05775ad9cd"]},{"path":"memory/user","oneLineSummary":"1 fact(s): 偏好：每周五做一次 review。","factIds":["mem_fc075b87cca948f6a01a5b8fa9ac1819"]}]

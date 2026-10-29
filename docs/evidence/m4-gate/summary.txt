@@ -1,0 +1,6 @@
+M4 acceptance 2026-10-29T17:32:23.573Z
+git 2cbaf25682143a840449f23c2f01df2d68a8cb75 (dirty)
+PASS: A3a, A3b, A10, A7, RV, MEM, R1, WEB
+FAIL: -
+assertions: 69
+evidence: /home/grasszhang/workspace/projects/starhive/docs/evidence/m4-gate

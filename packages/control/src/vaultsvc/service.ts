@@ -277,6 +277,31 @@ export class VaultService {
       .map((row) => this.#credentialDto(row))
   }
 
+  /**
+   * List Grant metadata (never the secret). The vault-side capability carries
+   * uses/expiry, so this read requires an unlocked vault; a locked vault fails
+   * explicitly instead of showing stale bridge rows.
+   */
+  listGrants(principal: Principal): VaultGrantDto[] {
+    this.#authorize(principal, 'list', { scope: 'grants' })
+    if (!this.provider.isUnlocked) {
+      throw new VaultServiceError('VAULTSVC_LOCKED', 'vault is locked; Grant metadata requires unlock')
+    }
+    const byCredential = new Map<CredentialId, VaultGrantRecord[]>()
+    const grants: VaultGrantDto[] = []
+    for (const row of this.#repo.all('list_grants')) {
+      const bridge = this.#bridgeRow(row)
+      let vaultGrants = byCredential.get(bridge.credId)
+      if (vaultGrants === undefined) {
+        vaultGrants = this.provider.listGrants(bridge.credId)
+        byCredential.set(bridge.credId, vaultGrants)
+      }
+      const vaultGrant = vaultGrants.find((grant) => grant.grantId === bridge.vaultGrantId)
+      if (vaultGrant !== undefined) grants.push(this.#grantDto(bridge, vaultGrant))
+    }
+    return grants
+  }
+
   // -------------------------------------------------------------------------
   // grants
   // -------------------------------------------------------------------------
@@ -769,6 +794,10 @@ export class VaultService {
   #bridge(grantId: GrantId): BridgeRow | undefined {
     const row = this.#repo.get('get_grant', grantId)
     if (row === undefined) return undefined
+    return this.#bridgeRow(row)
+  }
+
+  #bridgeRow(row: Record<string, unknown>): BridgeRow {
     const taskId = optionalStr(row, 'task_id')
     return {
       grantId: str(row, 'grant_id') as GrantId,

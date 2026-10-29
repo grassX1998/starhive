@@ -33,6 +33,17 @@ import type {
   TtySessionsView,
   TtyStreamResultView,
   TtyTerminateResultView,
+  MemoryCandidateView,
+  MemoryCandidateStatusView,
+  MemoryWatermarkView,
+  ReviewConfigureResultView,
+  ReviewListEntryView,
+  ReviewResultRecordView,
+  VaultCredentialView,
+  VaultGrantView,
+  VaultStatusView,
+  VaultUnlockResultView,
+  ReviewConfigView,
 } from './types'
 
 /** Connection channel and endpoint owned by `@starhive/control/api`. */
@@ -204,6 +215,30 @@ export interface StarhiveApi {
     reason?: string
   }): Promise<TtyTerminateResultView>
   ttyStream(attachId: string, cursor?: string): Promise<TtyStreamResultView>
+  reviewList(): Promise<readonly ReviewListEntryView[]>
+  reviewConfigure(input: {
+    reviewId?: string
+    name?: string
+    config: ReviewConfigView
+  }): Promise<ReviewConfigureResultView>
+  reviewResults(filter?: {
+    definitionId?: string
+    limit?: number
+  }): Promise<readonly ReviewResultRecordView[]>
+  memoryQueueList(filter?: {
+    status?: MemoryCandidateStatusView
+    conversationId?: string
+    limit?: number
+  }): Promise<readonly MemoryCandidateView[]>
+  memoryFactsConfirm(candidateId: string): Promise<unknown>
+  memoryFactsReject(candidateId: string): Promise<MemoryCandidateView>
+  memoryIndexRebuild(): Promise<unknown>
+  memoryWatermarks(): Promise<readonly MemoryWatermarkView[]>
+  vaultStatus(): Promise<VaultStatusView>
+  vaultUnlock(passphrase: string): Promise<VaultUnlockResultView>
+  vaultLock(): Promise<{ unlocked: false }>
+  vaultList(): Promise<{ credentials: readonly VaultCredentialView[] }>
+  vaultGrants(): Promise<{ grants: readonly VaultGrantView[] }>
 }
 
 /** Input op with an explicit key union at the call site. */
@@ -262,5 +297,18 @@ export function createStarhiveApi(rpc: ConnectionRpc): StarhiveApi {
     ttyTerminate: (input) => call('tty/terminate', input),
     ttyStream: (attachId, cursor) =>
       call('tty/stream', cursor === undefined ? { attachId } : { attachId, cursor }),
+    reviewList: () => call('review/list'),
+    reviewConfigure: (input) => call('review/configure', input),
+    reviewResults: (filter = {}) => call('review/results', filter),
+    memoryQueueList: (filter = {}) => call('memory/queue/list', filter),
+    memoryFactsConfirm: (candidateId) => call('memory/facts/confirm', { candidateId }),
+    memoryFactsReject: (candidateId) => call('memory/facts/reject', { candidateId }),
+    memoryIndexRebuild: () => call('memory/index/rebuild'),
+    memoryWatermarks: () => call('memory/watermarks'),
+    vaultStatus: () => call('vault/status'),
+    vaultUnlock: (passphrase) => call('vault/unlock', { passphrase }),
+    vaultLock: () => call('vault/lock'),
+    vaultList: () => call('vault/list'),
+    vaultGrants: () => call('vault/grants'),
   }
 }

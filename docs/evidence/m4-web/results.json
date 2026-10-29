@@ -1,0 +1,111 @@
+{
+  "runAt": "2026-10-29T17:31:34.380Z",
+  "status": "PASS",
+  "assertions": [
+    {
+      "name": "W1 review/memory/vault blocks render",
+      "pass": true,
+      "detail": "[true,true,true]"
+    },
+    {
+      "name": "W1 seeded review configuration renders",
+      "pass": true,
+      "detail": "{\"reviewRows\":1,\"resultRows\":1,\"candidateRows\":1,\"watermarkRows\":1,\"credentialRows\":1}"
+    },
+    {
+      "name": "W1 seeded review result renders",
+      "pass": true,
+      "detail": "{\"reviewRows\":1,\"resultRows\":1,\"candidateRows\":1,\"watermarkRows\":1,\"credentialRows\":1}"
+    },
+    {
+      "name": "W1 memory candidate queue renders",
+      "pass": true,
+      "detail": "{\"reviewRows\":1,\"resultRows\":1,\"candidateRows\":1,\"watermarkRows\":1,\"credentialRows\":1}"
+    },
+    {
+      "name": "W1 memory watermark renders",
+      "pass": true,
+      "detail": "{\"reviewRows\":1,\"resultRows\":1,\"candidateRows\":1,\"watermarkRows\":1,\"credentialRows\":1}"
+    },
+    {
+      "name": "W1 vault credential metadata renders",
+      "pass": true,
+      "detail": "{\"reviewRows\":1,\"resultRows\":1,\"candidateRows\":1,\"watermarkRows\":1,\"credentialRows\":1}"
+    },
+    {
+      "name": "W2 review target/schedule/expert form fields render",
+      "pass": true,
+      "detail": "true"
+    },
+    {
+      "name": "W2 review configure button is wired",
+      "pass": true,
+      "detail": "true"
+    },
+    {
+      "name": "W2 a new review configuration appears after submit",
+      "pass": true,
+      "detail": "rows=2"
+    },
+    {
+      "name": "W3 memory confirm button is wired",
+      "pass": true,
+      "detail": "true"
+    },
+    {
+      "name": "W3 confirm removes the pending candidate and reports success",
+      "pass": true,
+      "detail": "记忆候选 memcand_c13c…0599 已确认并重建索引"
+    },
+    {
+      "name": "W3 index rebuild flow reports the rebuilt entry count",
+      "pass": true,
+      "detail": "rebuilt"
+    },
+    {
+      "name": "W4 vault starts locked",
+      "pass": true,
+      "detail": "false"
+    },
+    {
+      "name": "W4 vault passphrase field is writable",
+      "pass": true,
+      "detail": "true"
+    },
+    {
+      "name": "W4 unlock flips the status to unlocked",
+      "pass": true,
+      "detail": "\"unlocked\""
+    },
+    {
+      "name": "W4 the credential metadata list renders after unlock",
+      "pass": true,
+      "detail": "credentials=1"
+    },
+    {
+      "name": "W4 the Grant list renders after unlock",
+      "pass": true,
+      "detail": "grants=1"
+    },
+    {
+      "name": "W4 the credential label is visible and the secret is not",
+      "pass": true,
+      "detail": "label-only"
+    },
+    {
+      "name": "W4 lock flips the status back to locked",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "console has no errors",
+      "pass": true,
+      "detail": "[]"
+    }
+  ],
+  "summary": {
+    "total": 20,
+    "pass": 20,
+    "fail": 0
+  }
+}

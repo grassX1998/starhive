@@ -1,0 +1,433 @@
+{
+  "runAt": "2026-10-29T17:32:23.573Z",
+  "durationMs": 660,
+  "gitHead": "2cbaf25682143a840449f23c2f01df2d68a8cb75",
+  "gitStatus": "M docs/evidence/m1-acceptance/logs/restart.log\n M docs/evidence/m1-acceptance/logs/run.log\n M docs/evidence/m1-acceptance/logs/rv3.log\n M docs/evidence/m1-acceptance/results.json\n M docs/evidence/m1-acceptance/summary.txt\n M docs/evidence/m2-acceptance/logs/run.log\n M docs/evidence/m2-acceptance/logs/scenarios.crud.log\n M docs/evidence/m2-acceptance/logs/todo.inv2.log\n M docs/evidence/m2-acceptance/logs/todo.multi-task.log\n M docs/evidence/m2-acceptance/logs/todo.subjects.log\n M docs/evidence/m2-acceptance/results.json\n M docs/evidence/m2-acceptance/summary.txt\n M docs/evidence/m3-gate/logs/G1.log\n M docs/evidence/m3-gate/logs/run.log\n M docs/evidence/m3-gate/results.json\n M docs/evidence/m3-gate/summary.txt\n M docs/evidence/m3-web-tty/logs/run.log\n M docs/evidence/m3-web-tty/results.json\n M docs/evidence/m3-web-tty/summary.txt\n M packages/control/src/api/handlers.ts\n M packages/control/src/vaultsvc/repository.ts\n M packages/control/src/vaultsvc/service.test.ts\n M packages/control/src/vaultsvc/service.ts\n M packages/web/src/api/client.ts\n M packages/web/src/api/types.ts\n M packages/web/src/styles.ts\n M packages/web/src/views/AdminView.tsx\n?? docs/evidence/m4-gate/\n?? docs/evidence/m4-web/\n?? scripts/m4-acceptance.mjs\n?? scripts/m4-web-assert.mjs",
+  "nodeVersion": "v22.22.0",
+  "workspace": "/tmp/starhive-m4-gate-lbUFip",
+  "items": [
+    {
+      "id": "A3a",
+      "title": "structured transcript frames: pagination/catch-up, truncation hard-fails",
+      "status": "PASS",
+      "detail": "",
+      "assertions": [
+        {
+          "name": "first structured page holds seq 0..1 and reports more",
+          "pass": true,
+          "detail": "seqs=0,1 nextSeq=2 hasMore=true"
+        },
+        {
+          "name": "continuous page starts at the previous nextSeq",
+          "pass": true,
+          "detail": "fromSeq=2 seqs=2,3"
+        },
+        {
+          "name": "catch-up(cursor=1) resumes after the cursor and reaches seq 5",
+          "pass": true,
+          "detail": "seqs=2,3,4,5 pages=2 toSeq=6"
+        },
+        {
+          "name": "structured read returns every frame (6 events, seq 0..5 contiguous)",
+          "pass": true,
+          "detail": "count=6"
+        },
+        {
+          "name": "materialized session log is a zstd frame chain",
+          "pass": true,
+          "detail": "/tmp/starhive-m4-gate-lbUFip/dsh-transcript/--tmp-starhive-m4-gate-lbUFip--/ses_m4_transcript_1818146/session.v4.jsonl.zstd"
+        },
+        {
+          "name": "decompressing only the first frame cannot see later events",
+          "pass": true,
+          "detail": "firstFrameBytes=164"
+        },
+        {
+          "name": "fixture has at least three committed frames",
+          "pass": true,
+          "detail": "frames=4"
+        },
+        {
+          "name": "truncated non-tail frame hard-fails (no silent partial transcript)",
+          "pass": true,
+          "detail": "code=transcript_read_failed leaked=0"
+        }
+      ]
+    },
+    {
+      "id": "A3b",
+      "title": "vault proxy/fill credentials never land in transcript, events or audit",
+      "status": "PASS",
+      "detail": "",
+      "assertions": [
+        {
+          "name": "proxy Grant issued",
+          "pass": true,
+          "detail": "{\"status\":\"issued\",\"grant\":{\"grantId\":\"gnt_09f4d3167d8c4d27857335ee78c9e875\",\"vaultGrantId\":\"gnt_bed2ca47d8e34845852681730f7b56b0\",\"credId\":\"cred_a3bf7220a5d5449db56e06ca1f7c6850\",\"subject\":\"web_user:m4-gate\",\"attemptId\":\"att_24a23a6b7c8744adb2fe9ab2c2afeef9\",\"maxUses\":1,\"usesRemaining\":1,\"issuedAt\":\"2026-10-29T17:32:23.755Z\",\"expiresAt\":\"2026-10-29T17:33:23.753Z\",\"status\":\"active\",\"deliveryForm\":\"proxy\",\"scope\":{}}}"
+        },
+        {
+          "name": "the mock upstream received the credential in the Basic header",
+          "pass": true,
+          "detail": "[{\"url\":\"http://127.0.0.1:9/mock-upstream\",\"method\":\"POST\"}]"
+        },
+        {
+          "name": "proxy result is the upstream response, not the credential",
+          "pass": true,
+          "detail": "{\"ok\":true,\"status\":200}"
+        },
+        {
+          "name": "fill mode returns the one-time value to control",
+          "pass": true,
+          "detail": "ok=true"
+        },
+        {
+          "name": "transcript events were read through the structured path",
+          "pass": true,
+          "detail": "events=3"
+        },
+        {
+          "name": "transcript/event stream holds no plaintext credential",
+          "pass": true,
+          "detail": "eventBytes=826"
+        },
+        {
+          "name": "store audit holds no plaintext credential",
+          "pass": true,
+          "detail": "auditBytes=4506"
+        },
+        {
+          "name": "vault audit holds no plaintext credential",
+          "pass": true,
+          "detail": "vaultAuditBytes=2067"
+        },
+        {
+          "name": "the credential is still stored only in the encrypted vault blob (provider status readable)",
+          "pass": true,
+          "detail": "{\"credentialCount\":2,\"activeGrants\":0,\"readProbeDetections\":0}"
+        },
+        {
+          "name": "grepping every artifact (control DB/vault/session logs) finds zero plaintext hits",
+          "pass": true,
+          "detail": "files=6 hits=0"
+        }
+      ]
+    },
+    {
+      "id": "A10",
+      "title": "Grant expiry and one-use concurrency are denied + audited",
+      "status": "PASS",
+      "detail": "",
+      "assertions": [
+        {
+          "name": "an already-expired Grant can be recorded (issue)",
+          "pass": true,
+          "detail": "{\"status\":\"issued\",\"grant\":{\"grantId\":\"gnt_b0076d601e1b41f49c8365f5651f39d0\",\"vaultGrantId\":\"gnt_4a9be70d488f48c1aa8a6dbb56589f47\",\"credId\":\"cred_5c6782f8dbf7410bbbb20140a3d488d0\",\"subject\":\"web_user:m4-gate\",\"attemptId\":\"att_acfdceb021c844d6bf577756806da91c\",\"maxUses\":1,\"usesRemaining\":1,\"issuedAt\":\"2026-10-30T09:00:00.000Z\",\"expiresAt\":\"2026-10-30T08:59:59.000Z\",\"status\":\"active\",\"deliveryForm\":\"proxy\",\"scope\":{}}}"
+        },
+        {
+          "name": "expired Grant consume is rejected",
+          "pass": true,
+          "detail": "POLICY_GRANT_EXPIRED"
+        },
+        {
+          "name": "expired consume leaves an audit denial with the reason code",
+          "pass": true,
+          "detail": "[{\"attemptId\":\"att_acfdceb021c844d6bf577756806da91c\",\"code\":\"POLICY_GRANT_EXPIRED\",\"reason\":\"grant has expired\"}]"
+        },
+        {
+          "name": "two concurrent consumes of a one-use Grant yield exactly one success",
+          "pass": true,
+          "detail": "fulfilled=1 rejected=1"
+        },
+        {
+          "name": "the losing consume is rejected as exhausted",
+          "pass": true,
+          "detail": "POLICY_GRANT_EXHAUSTED"
+        },
+        {
+          "name": "the losing consume is audited",
+          "pass": true,
+          "detail": "[{\"attemptId\":\"att_e6a6a9d41fc24ed49e7ed1164267a296\",\"code\":\"POLICY_GRANT_EXHAUSTED\",\"reason\":\"grant has no uses remaining\"}]"
+        }
+      ]
+    },
+    {
+      "id": "A7",
+      "title": "locked vault defers, terminal Tasks fail deferred rows, unlock resumes",
+      "status": "PASS",
+      "detail": "",
+      "assertions": [
+        {
+          "name": "issue while locked returns waiting (never a silent downgrade)",
+          "pass": true,
+          "detail": "{\"status\":\"waiting\",\"deferredId\":\"dfr_3d64029e00a54e84a46450d9be8a8dbb\",\"taskId\":\"tsk_4217d77a75d64740930662845e42faa1\"}"
+        },
+        {
+          "name": "the deferred row is counted",
+          "pass": true,
+          "detail": "{\"unlocked\":false,\"credentialCount\":1,\"activeGrants\":0,\"waitingTasks\":1,\"readProbeDetections\":0}"
+        },
+        {
+          "name": "a terminal Task fails its deferred row",
+          "pass": true,
+          "detail": "{\"unlocked\":false,\"credentialCount\":1,\"activeGrants\":0,\"waitingTasks\":0,\"readProbeDetections\":0}"
+        },
+        {
+          "name": "terminal cleanup is audited with the task reason",
+          "pass": true,
+          "detail": "[{\"reason\":\"task_terminal:failed\"}]"
+        },
+        {
+          "name": "a second locked issue is deferred",
+          "pass": true,
+          "detail": "{\"status\":\"waiting\",\"deferredId\":\"dfr_3b6da41f003b4c21bcb9a22ebddf9582\",\"taskId\":\"tsk_33ab8c7ac67548af9115f4f4df627f7e\"}"
+        },
+        {
+          "name": "unlock re-issues every waiting row and re-sweeps stalled Tasks",
+          "pass": true,
+          "detail": "{\"resumed\":1,\"failed\":0,\"remaining\":0,\"stalled\":1}"
+        },
+        {
+          "name": "no waiting rows remain after unlock",
+          "pass": true,
+          "detail": "{\"unlocked\":true,\"credentialCount\":1,\"activeGrants\":1,\"waitingTasks\":0,\"readProbeDetections\":0}"
+        },
+        {
+          "name": "deferred resume is audited with the new Grant id",
+          "pass": true,
+          "detail": "[{\"grantId\":\"gnt_1f21ab6abe734105b20f3748afd3b8b7\",\"taskId\":\"tsk_33ab8c7ac67548af9115f4f4df627f7e\"}]"
+        }
+      ]
+    },
+    {
+      "id": "RV",
+      "title": "review configure → fire → result-contract Todo → same-window dedupe",
+      "status": "PASS",
+      "detail": "",
+      "assertions": [
+        {
+          "name": "configure publishes a kind=review flow with one llm_task step",
+          "pass": true,
+          "detail": "flow_446eb9fb9de844f39ec252e2e4f17e36@v1"
+        },
+        {
+          "name": "configure records a persistent trigger",
+          "pass": true,
+          "detail": "[\"trg_5061400effbf4ffe98ef35e7af0b1926\"]"
+        },
+        {
+          "name": "fired review Run reached succeeded",
+          "pass": true,
+          "detail": "flr_46ef6e81549541a489a77ba7727420e9"
+        },
+        {
+          "name": "the expert llm_task was dispatched once",
+          "pass": true,
+          "detail": "tasks=1"
+        },
+        {
+          "name": "the result is parsed as the review contract",
+          "pass": true,
+          "detail": "[\"可评估\"]"
+        },
+        {
+          "name": "the result is evidence-sufficient",
+          "pass": true,
+          "detail": "{\"evidenceSufficient\":true,\"findings\":[{\"title\":\"metrics missing one dashboard\",\"severity\":\"medium\",\"detail\":\"no latency panel\",\"evidenceRefs\":[\"art_m4_metrics\"]}],\"evidenceRefs\":[\"art_m4_metrics\"],\"conclusion\":\"可评估\"}"
+        },
+        {
+          "name": "a deduped Todo carrying the review result is proposed",
+          "pass": true,
+          "detail": "review:project:prj_0ef87cf157af48a1ba3b49b3d230a516:interval:3600000:2026-10-30T10:00:00.000Z"
+        },
+        {
+          "name": "a same-window second fire creates no new result or Todo (created=0)",
+          "pass": true,
+          "detail": "created=0 resultId=1"
+        },
+        {
+          "name": "the window holds exactly one review Todo",
+          "pass": true,
+          "detail": "todos=1"
+        },
+        {
+          "name": "review ingestion is audited with todoCreated evidence",
+          "pass": true,
+          "detail": "[{\"targetKey\":\"project:prj_0ef87cf157af48a1ba3b49b3d230a516\",\"windowKey\":\"interval:3600000:2026-10-30T10:00:00.000Z\",\"dedupKey\":\"review:project:prj_0ef87cf157af48a1ba3b49b3d230a516:interval:3600000:2026-10-30T10:00:00.000Z\",\"evidenceSufficient\":true,\"conclusion\":\"可评估\",\"todoId\":\"todo_f9a51aa3c9d94247a9d52ccdfef71601\",\"todoCreated\":true}]"
+        }
+      ]
+    },
+    {
+      "id": "MEM",
+      "title": "memory extract → auto-confirm/queue → confirm → index/watermark → no rescan",
+      "status": "PASS",
+      "detail": "",
+      "assertions": [
+        {
+          "name": "extraction auto-confirms a scoped fact and queues a user preference",
+          "pass": true,
+          "detail": "{\"conversationId\":\"cnv_m4memory\",\"fromSeq\":0,\"toSeq\":1,\"extracted\":2,\"autoConfirmed\":1,\"queued\":1,\"conflicts\":0,\"duplicates\":0,\"factIds\":[\"mem_093dd6f95590424e831b3f05775ad9cd\"],\"candidateIds\":[\"memcand_f645b8c6781f4c2cb02c7e4f9fafa141\",\"memcand_ef29f8df75624f2799895c3d19d8b833\"],\"watermarkAdvanced\":true}"
+        },
+        {
+          "name": "exactly one confirmed fact file exists",
+          "pass": true,
+          "detail": "facts=1"
+        },
+        {
+          "name": "the fact carries a traceable conversation source",
+          "pass": true,
+          "detail": "{\"kind\":\"conversation\",\"conversationId\":\"cnv_m4memory\",\"nativeSessionId\":\"ses_m4memory\",\"fromSeq\":0,\"toSeq\":0}"
+        },
+        {
+          "name": "one preference candidate is waiting for human confirmation",
+          "pass": true,
+          "detail": "pending=1"
+        },
+        {
+          "name": "confirming the candidate writes a confirmed fact",
+          "pass": true,
+          "detail": "{\"id\":\"mem_fc075b87cca948f6a01a5b8fa9ac1819\",\"kind\":\"preference\",\"scope\":\"user\"}"
+        },
+        {
+          "name": "both facts are now file-backed",
+          "pass": true,
+          "detail": "facts=2"
+        },
+        {
+          "name": "the confirmed fact file exists and parses",
+          "pass": true,
+          "detail": "/tmp/starhive-m4-gate-lbUFip/memory-control/memory/user/mem_fc075b87cca948f6a01a5b8fa9ac1819.json"
+        },
+        {
+          "name": "the derived index lists both facts",
+          "pass": true,
+          "detail": "indexBytes=378"
+        },
+        {
+          "name": "the watermark advanced to the archived boundary",
+          "pass": true,
+          "detail": "[{\"conversationId\":\"cnv_m4memory\",\"nativeSessionId\":\"ses_m4memory\",\"archivedEventSeq\":1,\"contentHash\":\"92aaac50bfbc326c562b7a445474e151351fa20137704fa0c1d5972afc5ecb4b\",\"extractedAt\":\"2026-10-30T11:00:00.000Z\"}]"
+        },
+        {
+          "name": "the watermark content hash pins the exact extracted prefix",
+          "pass": true,
+          "detail": "92aaac50bfbc326c562b7a445474e151351fa20137704fa0c1d5972afc5ecb4b"
+        },
+        {
+          "name": "rescanning the same archive adds nothing (watermark respected)",
+          "pass": true,
+          "detail": "{\"conversationId\":\"cnv_m4memory\",\"fromSeq\":2,\"toSeq\":1,\"extracted\":0,\"autoConfirmed\":0,\"queued\":0,\"conflicts\":0,\"duplicates\":0,\"factIds\":[],\"candidateIds\":[],\"watermarkAdvanced\":false,\"skipped\":\"no_new_events\"}"
+        },
+        {
+          "name": "rescan neither duplicates facts nor candidates",
+          "pass": true,
+          "detail": "facts=2 candidates=2"
+        },
+        {
+          "name": "rebuilding the index from files yields the same two fact ids",
+          "pass": true,
+          "detail": "[{\"path\":\"memory/project/prj_m4\",\"oneLineSummary\":\"1 fact(s): API calendar swaps at 23:00 UTC+8.\",\"factIds\":[\"mem_093dd6f95590424e831b3f05775ad9cd\"]},{\"path\":\"memory/user\",\"oneLineSummary\":\"1 fact(s): 偏好：每周五做一次 review。\",\"factIds\":[\"mem_fc075b87cca948f6a01a5b8fa9ac1819\"]}]"
+        }
+      ]
+    },
+    {
+      "id": "R1",
+      "title": "backup/restore: rollback, no blind outbox replay, device re-register",
+      "status": "PASS",
+      "detail": "",
+      "assertions": [
+        {
+          "name": "VACUUM INTO + memory/artifact copies produced a restorable snapshot",
+          "pass": true,
+          "detail": "/tmp/starhive-m4-gate-lbUFip/restore-backup/starhive.db"
+        },
+        {
+          "name": "post-backup writes landed before the restore",
+          "pass": true,
+          "detail": "todo_16ce95ed98d8444eb7c81d6ce13b735e"
+        },
+        {
+          "name": "the device re-registers and reconciles after restore",
+          "pass": true,
+          "detail": "[{\"id\":\"dev_m4gate_control\",\"online\":false},{\"id\":\"dev_m4gate_node\",\"online\":true}]"
+        },
+        {
+          "name": "the mock node sent a fresh device.register after restore",
+          "pass": true,
+          "detail": "registers=1"
+        },
+        {
+          "name": "the pre-backup Todo survives the restore",
+          "pass": true,
+          "detail": "[\"todo_03959cdb58c34c259b2861fcd9ae6d4a\"]"
+        },
+        {
+          "name": "the post-backup Todo is rolled back",
+          "pass": true,
+          "detail": "[\"todo_03959cdb58c34c259b2861fcd9ae6d4a\"]"
+        },
+        {
+          "name": "memory/artifact files roll back together with the DB",
+          "pass": true,
+          "detail": "{\"memoryOne\":\"/tmp/starhive-m4-gate-lbUFip/restore-control/memory/restore/note.txt\",\"memoryTwo\":\"/tmp/starhive-m4-gate-lbUFip/restore-control/memory/restore/after.txt\",\"artifactOne\":\"/tmp/starhive-m4-gate-lbUFip/restore-control/artifacts/restore.json\",\"artifactTwo\":\"/tmp/starhive-m4-gate-lbUFip/restore-control/artifacts/after.json\"}"
+        },
+        {
+          "name": "restore leaves exactly the snapshot outbox row, untouched (no blind replay)",
+          "pass": true,
+          "detail": "[{\"id\":1,\"status\":\"pending\",\"attempts\":0,\"payload\":\"{\\\"label\\\":\\\"pre-backup\\\"}\"}]"
+        },
+        {
+          "name": "an explicit drain delivers only the restored row once",
+          "pass": true,
+          "detail": "{\"drained\":{\"sent\":1,\"failed\":0},\"delivered\":[{\"label\":\"pre-backup\"}]}"
+        },
+        {
+          "name": "the outbox row is marked done and a second drain replays nothing",
+          "pass": true,
+          "detail": "[{\"id\":1,\"status\":\"done\",\"attempts\":1,\"payload\":\"{\\\"label\\\":\\\"pre-backup\\\"}\"}]"
+        },
+        {
+          "name": "no duplicate replay after the restore",
+          "pass": true,
+          "detail": "{\"sent\":0,\"failed\":0}"
+        }
+      ]
+    },
+    {
+      "id": "WEB",
+      "title": "web admin view assertion evidence (m4-web)",
+      "status": "PASS",
+      "detail": "",
+      "assertions": [
+        {
+          "name": "docs/evidence/m4-web/results.json exists",
+          "pass": true,
+          "detail": "/home/grasszhang/workspace/projects/starhive/docs/evidence/m4-web/results.json"
+        },
+        {
+          "name": "m4-web assertion status PASS",
+          "pass": true,
+          "detail": "PASS"
+        },
+        {
+          "name": "m4-web assertions all pass",
+          "pass": true,
+          "detail": "{\"total\":20,\"pass\":20,\"fail\":0}"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "pass": [
+      "A3a",
+      "A3b",
+      "A10",
+      "A7",
+      "RV",
+      "MEM",
+      "R1",
+      "WEB"
+    ],
+    "fail": [],
+    "assertions": 69
+  }
+}

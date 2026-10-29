@@ -318,3 +318,167 @@ export type TtyInputOpView =
   | { readonly op: 'key'; readonly key: TtyInputKeyView }
   | { readonly op: 'resize'; readonly cols: number; readonly rows: number }
   | { readonly op: 'snapshot' }
+
+// ---------------------------------------------------------------------------
+// review / memory / vault (M4 admin)
+// ---------------------------------------------------------------------------
+
+export type ReviewTargetView =
+  | { readonly kind: 'project'; readonly projectId: string }
+  | { readonly kind: 'repo'; readonly repoPath: string }
+
+export type FlowCatchUpView = 'skip' | 'once' | 'all'
+
+export type FlowTriggerView =
+  | { readonly kind: 'manual'; readonly catchUp: FlowCatchUpView }
+  | { readonly kind: 'interval'; readonly intervalMs: number; readonly catchUp: FlowCatchUpView }
+  | { readonly kind: 'cron'; readonly cron: string; readonly catchUp: FlowCatchUpView }
+
+export interface ReviewConfigView {
+  readonly name?: string
+  readonly targets: readonly ReviewTargetView[]
+  readonly expertAgentDefId: string
+  readonly expertDeviceId: string
+  readonly evidenceSources: readonly string[]
+  readonly schedule: FlowTriggerView
+}
+
+export interface FlowDefinitionView {
+  readonly id: string
+  readonly name: string
+  readonly kind: 'automation' | 'review' | 'memory_maint'
+  readonly version: string
+  readonly createdAt: string
+}
+
+export interface ReviewConfigRecordView {
+  readonly definitionId: string
+  readonly definitionVersion: string
+  readonly name: string
+  readonly config: ReviewConfigView
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
+export interface ReviewListEntryView {
+  readonly config: ReviewConfigRecordView
+  readonly definition?: FlowDefinitionView
+}
+
+export interface ReviewFindingView {
+  readonly title: string
+  readonly severity: 'info' | 'low' | 'medium' | 'high' | 'critical'
+  readonly detail?: string
+  readonly evidenceRefs: readonly string[]
+}
+
+export interface ReviewResultView {
+  readonly evidenceSufficient: boolean
+  readonly findings: readonly ReviewFindingView[]
+  readonly evidenceRefs: readonly string[]
+  readonly conclusion: '可评估' | '不可评估'
+}
+
+export interface ReviewResultRecordView {
+  readonly resultId: number
+  readonly flowRunId: string
+  readonly definitionId: string
+  readonly definitionVersion: string
+  readonly targetKey: string
+  readonly windowKey: string
+  readonly dedupKey: string
+  readonly evidenceSufficient: boolean
+  readonly conclusion: '可评估' | '不可评估'
+  readonly result: ReviewResultView
+  readonly todoId?: string
+  readonly createdAt: string
+}
+
+export interface ReviewConfigureResultView {
+  readonly definition: FlowDefinitionView
+  readonly config: ReviewConfigRecordView
+}
+
+export type MemoryCandidateStatusView =
+  | 'pending'
+  | 'confirmed'
+  | 'rejected'
+  | 'duplicate'
+  | 'conflict'
+
+export interface MemoryCandidateView {
+  readonly id: string
+  readonly conversationId: string
+  readonly nativeSessionId?: string
+  readonly fromSeq?: number
+  readonly toSeq?: number
+  readonly scope: 'user' | 'scenario' | 'project' | 'agent' | 'shared'
+  readonly scopeId?: string
+  readonly kind: 'fact' | 'preference' | 'rule' | 'behavior_constraint'
+  readonly content: string
+  readonly conflictKey: string
+  readonly status: MemoryCandidateStatusView
+  readonly createdAt: string
+  readonly decidedAt?: string
+  readonly decidedBy?: string
+}
+
+export interface MemoryFactView {
+  readonly id: string
+  readonly scope: 'user' | 'scenario' | 'project' | 'agent' | 'shared'
+  readonly scopeId?: string
+  readonly kind: 'fact' | 'preference' | 'rule' | 'behavior_constraint'
+  readonly content: string
+  readonly status: 'confirmed' | 'superseded' | 'candidate'
+  readonly createdAt: string
+  readonly confirmedAt?: string
+}
+
+export interface MemoryWatermarkView {
+  readonly conversationId: string
+  readonly nativeSessionId?: string
+  readonly archivedEventSeq: number
+  readonly contentHash: string
+  readonly extractedAt: string
+}
+
+export interface VaultStatusView {
+  readonly unlocked: boolean
+  readonly credentialCount: number
+  readonly activeGrants: number
+  readonly waitingTasks: number
+  readonly readProbeDetections: number
+}
+
+export interface VaultUnlockResultView {
+  readonly unlocked: true
+  readonly resumed: number
+  readonly failed: number
+  readonly remaining: number
+  readonly stalled: number
+}
+
+export interface VaultCredentialView {
+  readonly credId: string
+  readonly label: string
+  readonly kind: 'high' | 'low' | 'token'
+  readonly note?: string
+  readonly deliveryForm: 'proxy' | 'env_injection' | 'short_lived'
+  readonly activeGrants?: number
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
+export interface VaultGrantView {
+  readonly grantId: string
+  readonly vaultGrantId: string
+  readonly credId: string
+  readonly subject: string
+  readonly attemptId: string
+  readonly maxUses: number
+  readonly usesRemaining: number
+  readonly issuedAt: string
+  readonly expiresAt: string
+  readonly status: 'active' | 'revoked' | 'exhausted'
+  readonly deliveryForm: 'proxy' | 'env_injection' | 'short_lived'
+}

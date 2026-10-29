@@ -1,0 +1,8 @@
+# A10 — Grant expiry and one-use concurrency are denied + audited
+status: PASS
+PASS an already-expired Grant can be recorded (issue) :: {"status":"issued","grant":{"grantId":"gnt_b0076d601e1b41f49c8365f5651f39d0","vaultGrantId":"gnt_4a9be70d488f48c1aa8a6dbb56589f47","credId":"cred_5c6782f8dbf7410bbbb20140a3d488d0","subject":"web_user:m4-gate","attemptId":"att_acfdceb021c844d6bf577756806da91c","maxUses":1,"usesRemaining":1,"issuedAt":"2026-10-30T09:00:00.000Z","expiresAt":"2026-10-30T08:59:59.000Z","status":"active","deliveryForm":"proxy","scope":{}}}
+PASS expired Grant consume is rejected :: POLICY_GRANT_EXPIRED
+PASS expired consume leaves an audit denial with the reason code :: [{"attemptId":"att_acfdceb021c844d6bf577756806da91c","code":"POLICY_GRANT_EXPIRED","reason":"grant has expired"}]
+PASS two concurrent consumes of a one-use Grant yield exactly one success :: fulfilled=1 rejected=1
+PASS the losing consume is rejected as exhausted :: POLICY_GRANT_EXHAUSTED
+PASS the losing consume is audited :: [{"attemptId":"att_e6a6a9d41fc24ed49e7ed1164267a296","code":"POLICY_GRANT_EXHAUSTED","reason":"grant has no uses remaining"}]

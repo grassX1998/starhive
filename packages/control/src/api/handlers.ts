@@ -140,7 +140,7 @@ export interface StarhiveApiDeps {
   readonly dshkit: Pick<DshKitService, 'readTranscript'>
   readonly vault: Pick<
     VaultService,
-    'unlock' | 'lock' | 'status' | 'put' | 'list' | 'issue' | 'revoke' | 'useProxy'
+    'unlock' | 'lock' | 'status' | 'put' | 'list' | 'listGrants' | 'issue' | 'revoke' | 'useProxy'
   >
   readonly tty?: TtyApiService
 }
@@ -1157,6 +1157,11 @@ export function createStarhiveApiHandler(
     'vault/list': (payload) => {
       parse(emptySchema, payload ?? {}, 'vault/list')
       return { credentials: deps.vault.list(principal) }
+    },
+
+    'vault/grants': (payload) => {
+      parse(emptySchema, payload ?? {}, 'vault/grants')
+      return { grants: deps.vault.listGrants(principal) }
     },
 
     'vault/issue': (payload) => {

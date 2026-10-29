@@ -93,6 +93,7 @@ export const VAULTSVC_STATEMENTS = {
     VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
   `,
   get_grant: `SELECT * FROM ${VAULT_GRANTS_TABLE} WHERE grant_id = ?`,
+  list_grants: `SELECT * FROM ${VAULT_GRANTS_TABLE} ORDER BY created_at, grant_id`,
   set_grant_status: `
     UPDATE ${VAULT_GRANTS_TABLE} SET status = ?, updated_at = ? WHERE grant_id = ?
   `,

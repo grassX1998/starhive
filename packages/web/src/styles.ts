@@ -149,6 +149,14 @@ export const shellStyles = `
 .sh-command { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
 .sh-command .sh-input { flex: 1; min-width: 110px; }
 
+/* M4 admin management blocks: review / memory / vault */
+.sh-admin-form { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; padding: 9px; border: 1px dashed var(--sh-line); border-radius: 8px; background: var(--sh-bg); }
+.sh-admin-form-row { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.sh-admin-form-row .sh-field { flex: 1 1 170px; }
+.sh-admin-form-row .sh-field .sh-input { width: 100%; }
+.sh-admin-subrows { margin-top: 2px; }
+.sh-admin-form .sh-button { align-self: flex-start; }
+
 /* M2 todo view: subject groups + status segments + dispatch/task facts */
 .sh-todo, .sh-scn { display: flex; flex-direction: column; gap: 14px; max-width: 980px; margin: 0 auto; }
 .sh-todo-group { display: flex; flex-direction: column; gap: 8px; }

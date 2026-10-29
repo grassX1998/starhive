@@ -1,0 +1,13 @@
+# R1 — backup/restore: rollback, no blind outbox replay, device re-register
+status: PASS
+PASS VACUUM INTO + memory/artifact copies produced a restorable snapshot :: /tmp/starhive-m4-gate-lbUFip/restore-backup/starhive.db
+PASS post-backup writes landed before the restore :: todo_16ce95ed98d8444eb7c81d6ce13b735e
+PASS the device re-registers and reconciles after restore :: [{"id":"dev_m4gate_control","online":false},{"id":"dev_m4gate_node","online":true}]
+PASS the mock node sent a fresh device.register after restore :: registers=1
+PASS the pre-backup Todo survives the restore :: ["todo_03959cdb58c34c259b2861fcd9ae6d4a"]
+PASS the post-backup Todo is rolled back :: ["todo_03959cdb58c34c259b2861fcd9ae6d4a"]
+PASS memory/artifact files roll back together with the DB :: {"memoryOne":"/tmp/starhive-m4-gate-lbUFip/restore-control/memory/restore/note.txt","memoryTwo":"/tmp/starhive-m4-gate-lbUFip/restore-control/memory/restore/after.txt","artifactOne":"/tmp/starhive-m4-gate-lbUFip/restore-control/artifacts/restore.json","artifactTwo":"/tmp/starhive-m4-gate-lbUFip/restore-control/artifacts/after.json"}
+PASS restore leaves exactly the snapshot outbox row, untouched (no blind replay) :: [{"id":1,"status":"pending","attempts":0,"payload":"{\"label\":\"pre-backup\"}"}]
+PASS an explicit drain delivers only the restored row once :: {"drained":{"sent":1,"failed":0},"delivered":[{"label":"pre-backup"}]}
+PASS the outbox row is marked done and a second drain replays nothing :: [{"id":1,"status":"done","attempts":1,"payload":"{\"label\":\"pre-backup\"}"}]
+PASS no duplicate replay after the restore :: {"sent":0,"failed":0}

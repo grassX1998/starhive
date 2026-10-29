@@ -1,0 +1,10 @@
+# A7 — locked vault defers, terminal Tasks fail deferred rows, unlock resumes
+status: PASS
+PASS issue while locked returns waiting (never a silent downgrade) :: {"status":"waiting","deferredId":"dfr_3d64029e00a54e84a46450d9be8a8dbb","taskId":"tsk_4217d77a75d64740930662845e42faa1"}
+PASS the deferred row is counted :: {"unlocked":false,"credentialCount":1,"activeGrants":0,"waitingTasks":1,"readProbeDetections":0}
+PASS a terminal Task fails its deferred row :: {"unlocked":false,"credentialCount":1,"activeGrants":0,"waitingTasks":0,"readProbeDetections":0}
+PASS terminal cleanup is audited with the task reason :: [{"reason":"task_terminal:failed"}]
+PASS a second locked issue is deferred :: {"status":"waiting","deferredId":"dfr_3b6da41f003b4c21bcb9a22ebddf9582","taskId":"tsk_33ab8c7ac67548af9115f4f4df627f7e"}
+PASS unlock re-issues every waiting row and re-sweeps stalled Tasks :: {"resumed":1,"failed":0,"remaining":0,"stalled":1}
+PASS no waiting rows remain after unlock :: {"unlocked":true,"credentialCount":1,"activeGrants":1,"waitingTasks":0,"readProbeDetections":0}
+PASS deferred resume is audited with the new Grant id :: [{"grantId":"gnt_1f21ab6abe734105b20f3748afd3b8b7","taskId":"tsk_33ab8c7ac67548af9115f4f4df627f7e"}]
