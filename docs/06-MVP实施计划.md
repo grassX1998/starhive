@@ -156,6 +156,7 @@ RV-2 的结论决定了接线方式：本包用 `priority:-1` 阴影 root，stoc
 | stock 子槽无法嵌入自建树 | WP13 首日 | §6 的退化路径：保留 stock root，注入下区 |
 | 本机无独立服务身份（无 root、无 user namespace、无 keyring） | RV-6 已确认 | Vault 采用**密码学隔离**：KEK 只存在于 broker 内存 + 启动时口令派生（scrypt），密文与 KEK 不同介质；非 broker 进程读到密文也解不开；broker 用 `inotify IN_ACCESS` 监视保管目录，非自身 PID 的读取即记 `credential.read_attempt` 审计。OS 级 UID 隔离列为 P1/OQ-11 |
 | 单机瓶颈 / 主机休眠 | 出现调度延迟 | OQ-5 已拍板主机常驻；备份 + A1 覆盖重启 |
+| 第二台设备不可用 | `ssh 10.156.217.237` 无授权 | RV-5 退化为本机双进程通过；跨机列入 RV-5 后续（需一次 `ssh-copy-id`） |
 | 自动记忆污染 | 候选被误确认 | 候选区默认不进索引（16 §1.5）；OQ-7 分级 |
 
 ## 10. 开工顺序（建议）
