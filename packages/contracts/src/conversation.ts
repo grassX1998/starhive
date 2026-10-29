@@ -36,8 +36,11 @@ export const conversationDtoSchema = z
     origin: z.enum(CONVERSATION_ORIGINS),
     agentDefId: agentIdSchema,
     deviceId: deviceIdSchema,
-    /** 1:N native sessions (docs/21 §3). */
-    sessionRefs: z.array(sessionRefSchema).min(1),
+    /**
+     * 1:N native sessions (docs/21 §3). Empty is valid: `open()` creates the
+     * Conversation before the first execution attaches a session.
+     */
+    sessionRefs: z.array(sessionRefSchema).min(0),
     activeSessionIndex: z.number().int().nonnegative().optional(),
     createdAt: z.string().datetime(),
   })

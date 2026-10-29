@@ -4,6 +4,7 @@ import { newCorrelationId, newMessageId } from './identity.js'
 import {
   ENVELOPE_TYPES,
   ENVELOPE_VERSION,
+  dispatchPayloadSchema,
   envelopeSchema,
   parseEnvelope,
   type EnvelopeRejection,
@@ -32,6 +33,7 @@ const validPayloads: Record<EnvelopeType, Record<string, unknown>> = {
       deviceId: newDeviceId(),
     },
     prompt: 'summarize the repository',
+    input: { mode: 'session', prompt: 'summarize the repository' },
   },
   'task.cancel': {
     taskId: newTaskId(),
@@ -120,6 +122,81 @@ describe('valid envelopes', () => {
       }),
     )
     expect(parsed.ok).toBe(true)
+  })
+})
+
+describe('task.dispatch execution input', () => {
+  function dispatchPayloadWith(input: unknown): Record<string, unknown> {
+    return { ...validPayloads['task.dispatch'], input }
+  }
+
+  it('accepts session, command, and message inputs', () => {
+    const inputs = [
+      { mode: 'session', prompt: 'summarize', sessionId: 'sess_existing' },
+      { mode: 'session', prompt: 'start a new session' },
+      { mode: 'command', command: '/bin/echo', args: ['hello'], cwd: '/tmp/work' },
+      { mode: 'command', command: '/bin/echo' },
+      { mode: 'message', body: 'hello peer agent' },
+    ]
+    for (const input of inputs) {
+      expect(dispatchPayloadSchema.safeParse(dispatchPayloadWith(input)).success).toBe(true)
+    }
+  })
+
+  it('requires the input field', () => {
+    const { input: _omitted, ...withoutInput } = dispatchPayloadWith({
+      mode: 'session',
+      prompt: 'x',
+    })
+    expect(dispatchPayloadSchema.safeParse(withoutInput).success).toBe(false)
+  })
+
+  it('rejects an unknown mode', () => {
+    expect(
+      dispatchPayloadSchema.safeParse(
+        dispatchPayloadWith({ mode: 'shell', command: '/bin/sh' }),
+      ).success,
+    ).toBe(false)
+  })
+
+  it('rejects over-limit session prompt and message body', () => {
+    expect(
+      dispatchPayloadSchema.safeParse(
+        dispatchPayloadWith({ mode: 'session', prompt: 'x'.repeat(64 * 1024 + 1) }),
+      ).success,
+    ).toBe(false)
+    expect(
+      dispatchPayloadSchema.safeParse(
+        dispatchPayloadWith({ mode: 'message', body: 'x'.repeat(64 * 1024 + 1) }),
+      ).success,
+    ).toBe(false)
+    expect(
+      dispatchPayloadSchema.safeParse(
+        dispatchPayloadWith({ mode: 'session', prompt: 'x'.repeat(64 * 1024) }),
+      ).success,
+    ).toBe(true)
+    expect(
+      dispatchPayloadSchema.safeParse(
+        dispatchPayloadWith({ mode: 'message', body: 'x'.repeat(64 * 1024) }),
+      ).success,
+    ).toBe(true)
+  })
+
+  it('rejects unknown keys in every mode (strict)', () => {
+    const inputs = [
+      { mode: 'session', prompt: 'x', agentPreset: 'p1' },
+      { mode: 'command', command: '/bin/echo', shell: true },
+      { mode: 'message', body: 'x', recipients: [] },
+    ]
+    for (const input of inputs) {
+      expect(dispatchPayloadSchema.safeParse(dispatchPayloadWith(input)).success).toBe(false)
+    }
+  })
+
+  it('requires the mode-specific required fields', () => {
+    expect(dispatchPayloadSchema.safeParse(dispatchPayloadWith({ mode: 'session' })).success).toBe(false)
+    expect(dispatchPayloadSchema.safeParse(dispatchPayloadWith({ mode: 'command' })).success).toBe(false)
+    expect(dispatchPayloadSchema.safeParse(dispatchPayloadWith({ mode: 'message' })).success).toBe(false)
   })
 })
 

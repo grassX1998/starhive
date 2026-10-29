@@ -105,6 +105,7 @@ interface ParsedSubmit {
   readonly runtime: TaskRuntime
   readonly dispatchTarget: DispatchTarget
   readonly prompt: string
+  readonly command?: SubmitInput['command']
   readonly requestKey: RequestKey
   readonly peerPolicy?: PeerPolicy
   readonly rootInteractionId: ReturnType<typeof newRootInteractionId>
@@ -170,6 +171,9 @@ function inputSnapshotHash(input: SubmitInput): string {
         deviceId: input.dispatchTarget.deviceId,
       },
       prompt: input.prompt,
+      command: input.command === undefined
+        ? undefined
+        : { command: input.command.command, args: input.command.args, cwd: input.command.cwd },
     }),
   )
 }
@@ -429,7 +433,7 @@ export class TaskService {
       this.#repo.run('insert_attempt', attemptId, taskId, token, now, now)
       const payload: TransportOutboxPayload = {
         deviceId: resolvedTarget.deviceId,
-        envelope: this.#dispatchEnvelope(parsed, taskId, attemptId, now),
+        envelope: this.#dispatchEnvelope(parsed, taskId, attemptId, now, resolvedTarget),
       }
       this.store.outbox.append({
         topic: TRANSPORT_OUTBOX_TOPIC,
@@ -505,6 +509,25 @@ export class TaskService {
       throw new TaskError('invalid_request', 'prompt must be 1..64KiB')
     }
 
+    let command: SubmitInput['command'] | undefined
+    if (record.command !== undefined) {
+      const cmd = asRecord(record.command)
+      if (cmd === undefined || typeof cmd.command !== 'string' || cmd.command.length === 0) {
+        throw new TaskError('invalid_request', 'command must be { command: non-empty string, args?, cwd? }')
+      }
+      if (cmd.args !== undefined && (!Array.isArray(cmd.args) || cmd.args.some((a) => typeof a !== 'string'))) {
+        throw new TaskError('invalid_request', 'command.args must be string[]')
+      }
+      if (cmd.cwd !== undefined && typeof cmd.cwd !== 'string') {
+        throw new TaskError('invalid_request', 'command.cwd must be a string')
+      }
+      command = {
+        command: cmd.command,
+        args: cmd.args as readonly string[] | undefined,
+        cwd: cmd.cwd as string | undefined,
+      }
+    }
+
     let peerPolicy: PeerPolicy | undefined
     if (record.peerPolicy !== undefined) {
       const parsed = peerPolicySchema.safeParse(record.peerPolicy)
@@ -561,6 +584,7 @@ export class TaskService {
       runtime: runtime.data,
       dispatchTarget: dispatchTarget.data,
       prompt,
+      ...(command === undefined ? {} : { command }),
       requestKey: requestKey.data,
       ...(peerPolicy === undefined ? {} : { peerPolicy }),
       rootInteractionId,
@@ -575,7 +599,25 @@ export class TaskService {
     taskId: TaskId,
     attemptId: ReturnType<typeof newAttemptId>,
     now: string,
+    resolvedTarget: ResolvedTarget,
   ): EnvelopeOfType<'task.dispatch'> {
+    const execInput =
+      input.command !== undefined
+        ? {
+            mode: 'command' as const,
+            command: input.command.command,
+            ...(input.command.args === undefined ? {} : { args: [...input.command.args] }),
+            ...(input.command.cwd === undefined ? {} : { cwd: input.command.cwd }),
+          }
+        : input.kind === 'message'
+          ? { mode: 'message' as const, body: input.prompt }
+          : {
+              mode: 'session' as const,
+              prompt: input.prompt,
+              ...(resolvedTarget.kind === 'native_session' && resolvedTarget.nativeSessionId !== undefined
+                ? { sessionId: resolvedTarget.nativeSessionId }
+                : {}),
+            }
     const envelope = envelopeSchema.parse({
       v: ENVELOPE_VERSION,
       type: 'task.dispatch',
@@ -590,6 +632,7 @@ export class TaskService {
         runtime: input.runtime,
         dispatchTarget: input.dispatchTarget,
         prompt: input.prompt,
+        input: execInput,
       },
     })
     if (envelope.type !== 'task.dispatch') {

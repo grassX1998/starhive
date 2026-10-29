@@ -354,6 +354,7 @@ export class MockDshDriver implements DshDriver {
 }
 
 export function dispatchPayload(overrides: Partial<DispatchPayload> = {}): DispatchPayload {
+  const prompt = overrides.prompt ?? 'hello from control'
   return {
     taskId: overrides.taskId ?? newTaskId(),
     attemptId: overrides.attemptId ?? newAttemptId(),
@@ -366,7 +367,8 @@ export function dispatchPayload(overrides: Partial<DispatchPayload> = {}): Dispa
         version: 'v1',
         deviceId: TEST_DEVICE_ID,
       },
-    prompt: overrides.prompt ?? 'hello from control',
+    prompt,
+    input: overrides.input ?? { mode: 'session', prompt },
   }
 }
 

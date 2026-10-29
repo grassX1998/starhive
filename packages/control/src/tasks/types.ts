@@ -97,6 +97,12 @@ export interface TaskOrigin {
 }
 
 /** `submit()` input shared by direct/relay/tool_dispatch/agent_message. */
+export interface SubmitCommand {
+  readonly command: string
+  readonly args?: readonly string[]
+  readonly cwd?: string
+}
+
 export interface SubmitInput {
   readonly entry: TaskEntry
   readonly principal: Principal
@@ -104,6 +110,8 @@ export interface SubmitInput {
   readonly runtime: TaskRuntime
   readonly dispatchTarget: DispatchTarget
   readonly prompt: string
+  /** Command execution input; present → dispatch input mode 'command' (prompt stays as the human label). */
+  readonly command?: SubmitCommand
   readonly requestKey: RequestKey
   /** Optional AgentDefinition peer policy snapshot (agent_message). */
   readonly peerPolicy?: PeerPolicy

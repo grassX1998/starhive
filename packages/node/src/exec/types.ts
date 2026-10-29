@@ -5,11 +5,12 @@
  * 与 {@link DshDriver} 适配接缝。它不 import control（D-2），也不直接读 DSH
  * 包；DSH 宿主以结构化接口传入（见 `dsh-adapter.ts`）。
  *
- * **输入扩展说明**：当前 `@starhive/contracts` 的 `task.dispatch` payload 尚未
- * 携带执行输入（`input`），`task.receipt` 也没有 token 字段（docs/21 §4.2
- * 明确线上 fencing 以 attemptId 为权威，token 为进程内保留字段）。因此
- * {@link ExecInput} 是本包内的 M1 扩展：真实信封 handler 会尝试从 payload
- * 上提取同名对象；测试与后续 contracts 增量可直接传入。
+ * **输入映射**：`@starhive/contracts` 的 `task.dispatch.payload.input` 使用
+ * `mode: 'session' | 'command' | 'message'`；执行器内部只区分 `dsh` 与
+ * `command`，`session`/`message` 在 {@link extractExecInput} 中归一化为
+ * `dsh`。`task.receipt` 不携带 token（docs/21 §4.2：线上 fencing 以
+ * attemptId 为权威，token 为进程内保留字段）。{@link ExecInput} 仍是执行器
+ * 的内部形状；测试可直接传。`prompt` 暂留在 payload 顶层，执行文本从那里取。
  *
  * @module @starhive/node/exec/types
  */

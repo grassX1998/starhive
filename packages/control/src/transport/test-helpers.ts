@@ -108,6 +108,7 @@ export function makeDispatchEnvelope(
         deviceId: TEST_DEVICE_ID,
       },
       prompt: 'hello from control',
+      input: { mode: 'session', prompt: 'hello from control' },
     },
     ...overrides,
   }

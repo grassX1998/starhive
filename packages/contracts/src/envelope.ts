@@ -62,6 +62,39 @@ export const heartbeatPayloadSchema = z
   .strict()
 export type HeartbeatPayload = z.infer<typeof heartbeatPayloadSchema>
 
+/**
+ * Execution input carried by `task.dispatch`, discriminated by `mode`.
+ *
+ * `session` drives a DSH session (resume when `sessionId` is present, otherwise
+ * create); `command` drives the supervised process runner; `message` is the
+ * controlled agent-to-agent turn (`kind = message`). Keeping the input on the
+ * wire is what lets command tasks be dispatched remotely.
+ */
+export const dispatchInputSchema = z.discriminatedUnion('mode', [
+  z
+    .object({
+      mode: z.literal('session'),
+      prompt: z.string().min(1).max(64 * 1024),
+      sessionId: z.string().min(1).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      mode: z.literal('command'),
+      command: z.string().min(1),
+      args: z.array(z.string()).optional(),
+      cwd: z.string().min(1).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      mode: z.literal('message'),
+      body: z.string().min(1).max(64 * 1024),
+    })
+    .strict(),
+])
+export type DispatchInput = z.infer<typeof dispatchInputSchema>
+
 export const dispatchPayloadSchema = z
   .object({
     taskId: taskIdSchema,
@@ -70,6 +103,7 @@ export const dispatchPayloadSchema = z
     runtime: taskRuntimeSchema,
     dispatchTarget: dispatchTargetSchema,
     prompt: z.string().min(1).max(64 * 1024),
+    input: dispatchInputSchema,
   })
   .strict()
 export type DispatchPayload = z.infer<typeof dispatchPayloadSchema>

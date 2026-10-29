@@ -316,6 +316,7 @@ describe('dispatch envelope shape', () => {
         deviceId: TEST_DEVICE_ID,
       },
       prompt: 'hello dispatch',
+      input: { mode: 'session', prompt: 'hello dispatch' },
     })
     expect(created.task.task.delivery).toBe('pending')
     expect(created.task.attempt.token).toBe(1)
@@ -442,6 +443,7 @@ describe('envelope schema guard', () => {
           deviceId: TEST_DEVICE_ID,
         },
         prompt: 'x',
+        input: { mode: 'session', prompt: 'x' },
       },
     })
     expect(envelope.type).toBe('task.dispatch')

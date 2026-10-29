@@ -54,10 +54,29 @@ describe('Conversation DTO', () => {
     ).toBe(true)
   })
 
-  it('requires at least one session ref (1:N)', () => {
+  it('accepts an empty sessionRefs array before the first execution attaches a session', () => {
     expect(conversationDtoSchema.safeParse(makeConversation({ sessionRefs: [] })).success).toBe(
-      false,
+      true,
     )
+  })
+
+  it('still accepts one or more session refs and validates each element', () => {
+    expect(conversationDtoSchema.safeParse(makeConversation()).success).toBe(true)
+    expect(
+      conversationDtoSchema.safeParse(
+        makeConversation({
+          sessionRefs: [
+            { nodeId: newDeviceId(), nativeSessionId: 'native-1' },
+            { nodeId: newDeviceId(), nativeSessionId: 'native-2' },
+          ],
+        }),
+      ).success,
+    ).toBe(true)
+    expect(
+      conversationDtoSchema.safeParse(
+        makeConversation({ sessionRefs: [{ nodeId: newDeviceId(), nativeSessionId: '' }] }),
+      ).success,
+    ).toBe(false)
   })
 
   it('rejects unknown origins', () => {

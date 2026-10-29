@@ -120,17 +120,21 @@ function sanitizeSegment(value: string): string {
 }
 
 /**
- * Lift an optional `payload.input` object (M1 extension; see `types.ts`).
+ * Lift the required `payload.input` object (contracts dispatch input).
  *
- * Current contracts reject unknown payload keys, so this is a no-op until the
- * dispatch schema grows an `input` field. Keeping the extraction here means the
- * wire integration point is in place and direct callers/tests can pass the same
- * shape explicitly.
+ * The wire uses `mode: 'session' | 'command' | 'message'`; node-exec's internal
+ * executor mode is `'dsh' | 'command'`. `session` and `message` both run through
+ * the DSH adapter, so normalize them to `'dsh'`. The execution text still comes
+ * from `payload.prompt`.
  */
 export function extractExecInput(payload: unknown): ExecInput | undefined {
   if (typeof payload !== 'object' || payload === null) return undefined
   const input = (payload as { readonly input?: unknown }).input
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined
+  const mode = (input as { readonly mode?: unknown }).mode
+  if (mode === 'session' || mode === 'message') {
+    return { ...(input as ExecInput), mode: 'dsh' }
+  }
   return input as ExecInput
 }
 

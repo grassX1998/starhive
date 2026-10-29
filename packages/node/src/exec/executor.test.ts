@@ -246,6 +246,30 @@ describe('node-exec cancel', () => {
 })
 
 describe('node-exec command execution', () => {
+  it('runs a command carried by the wire dispatch input (no explicit input arg)', async () => {
+    const harness = makeHarness()
+    const envelope = dispatchEnvelope({
+      input: {
+        mode: 'command',
+        command: process.execPath,
+        args: ['-e', 'process.exit(0)'],
+      },
+    })
+
+    await harness.core.emit('task.dispatch', envelope.payload)
+
+    const receipts = harness.core.receipts(envelope.payload.taskId)
+    expect(receipts.map((item) => item.payload.evidence.kind)).toEqual(['started', 'result'])
+    expect(receipts[1]?.payload.evidence).toMatchObject({
+      kind: 'result',
+      outcome: 'succeeded',
+    })
+    const lease = harness.service.store.getLease(envelope.payload.taskId)
+    expect(lease?.mode).toBe('command')
+    expect(lease?.status).toBe('succeeded')
+    expect(lease?.resultSummary?.exitCode).toBe(0)
+  })
+
   function commandInput(script: string, cwd?: string): ExecInput {
     return {
       command: process.execPath,
