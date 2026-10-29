@@ -45,6 +45,16 @@ function sectionIds(src) {
   return ids
 }
 
+// duplicate NN prefixes make "NN 文档 §X" ambiguous — fail loudly
+const byPrefix = new Map()
+for (const f of files) {
+  const nn = f.slice(0, 2)
+  byPrefix.set(nn, [...(byPrefix.get(nn) ?? []), f])
+}
+for (const [nn, group] of byPrefix) {
+  if (group.length > 1) fail(`duplicate doc number ${nn}: ${group.join(', ')}`)
+}
+
 const ids = new Map(files.map((f) => [f, sectionIds(text.get(f))]))
 
 // 1. file references

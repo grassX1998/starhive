@@ -28,7 +28,7 @@
 | WP1 | contracts：实体与协议 | `contracts/src` | WP0 | M | 17 实体 zod schema、ID 生成器、事件信封、跨进程消息信封、版本规范；**插件 Config 一律枚举字段**（空 Schemastery 对象会放行未知键，见 12 §5） |
 | WP2 | kernel/store | `kernel/src/store` | WP1 | L | SQLite 适配层、迁移器、仓储基类、outbox、追加式审计表、备份/恢复命令 |
 | WP3 | kernel/policy | `kernel/src/policy` | WP1、WP2 | M | 身份、资源授权判定、Grant 生命周期接口（不含密钥） |
-| WP4 | control/devices + node 注册 | `control/src/devices`、`node/src`、`scripts/provision-node.sh` | WP1–3 | M | ed25519 设备身份、注册/心跳/能力上报、在线状态；**免 root 的 node 引导脚本**（远端实测无 Node，见 05 §0.5） |
+| WP4 | control/devices + node 注册 | `control/src/devices`、`node/src`、`scripts/provision-node.sh` | WP1–3 | M | ed25519 设备身份、注册/心跳/能力上报、在线状态；**免 root 的 node 引导脚本**（ivo-wsl 已装 Node 可直接跑；glu-research 需引导，见 05 §0.5） |
 | WP5 | control/agents 与会话映射 | `control/src/agents` | WP2、WP3、RV-4 | L | AgentDefinition 版本化、AgentInstance、Conversation、SessionRef（sessionId + eventCursor） |
 | WP6 | control/tasks + node 派单 | `control/src/tasks`、`node/src` | WP4、WP5、RV-5 | L | 消息箱、至少一次投递、`messageId` 去重、回执、租约/围栏、blocked/failed 语义 |
 | WP7 | control/todo | `control/src/todo` | WP6 | M | 决策态、promptDraft、派发、取消 ≠ 终止（INV-2）、主体区分 |

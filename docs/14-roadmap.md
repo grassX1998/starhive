@@ -28,8 +28,8 @@ graph LR
 | RV-2 | root 布局替换 + 客户端服务依赖 + 图标入口 | `web/shell` 最小骨架（五区空壳）+ `web/icons` 单图标渲染 | 五区可见且中央列上下分区成立（非全宽底栏）；`Icon` 能同时渲染 1 个 DSH 原生 sprite 图标与 1 个 starhive 注册图标；客户端服务注入失败时页面有可见错误而非白屏。**同时确认 DSH 客户端插件的产物形态要求（预构建 or 宿主编译）**——12-插件拆分 §5 的【待验证】项在此闭环 |
 | RV-3 | magpie 三路模型 + 工具流 + 错误 + 取消 | 一次端到端调用脚本/最小 Flow 步骤 | `group/main`、`group/flash`、`group/debugger` 各跑通一次带工具调用的请求；模拟一次上游 5xx 能拿到明确错误并重试；取消能在 30s 内终止且不留孤儿进程（需求#5 的模型路由覆盖前提）。【待验证】DSH 侧含斜杠模型 ID（`group/main`）的传递（种子02 §5） |
 | RV-4 | Session 创建、恢复、事件补读、归档读取 | `control/agents` 的 SessionRef 最小实现 | 创建会话→写入 3 条事件→停止宿主→重启→恢复到同会话且事件数一致；按 eventCursor 补读到最新（`read(cursor+1)`，inclusive）；对已归档会话能**只读冷读**由 starhive 定义的稳定前缀（`archivedEventSeq` + 内容哈希）并证明读取不写日志。**口径修订（2026-10-29 源码复核）**：DSH `archiveSession` 只在 `workspace.json` 记 ID，不冻结日志/无持久 revision，故"快照"由 starhive 水位定义；详见 `05-任务书-技术验证RV4-6.md` §0.1、§6 D-RV4 |
-| RV-5 | 两个 node 派单 + 断线 + 重连 + 去重 | `node` 最小 runner + `control/tasks` 最小消息箱 | 同一条消息发 2 次，确定性步骤只执行 1 次；投递前断网→消息进本地收件记录→重连后补齐；执行中断网→恢复后状态为 `blocked` 或 `failed` 而非假 `done`；`messageId` 重复不产生第二次副作用。**口径修订（2026-10-29）**：DSH 无远程执行器/节点注册协议（`dsh-api-remotes` 只是宿主事件转发，job 注册表是进程内 Map），投递层整体属 starhive 自建；`glu-research` 主机名不可解析但 `10.156.217.237:22` 已授权（免密密钥），故**跨机验证可行**；远端无 Node，需先跑 bootstrap（免 root 便携 Node ≥22.22）。详见 `05-任务书-技术验证RV4-6.md` §0.5、§2.4 |
-| RV-6 | Vault 隔离 | `vault` broker 骨架 + 一次取用 | 执行器进程**无法**直接读取保管存储的**明文**：本机无 root/无 user namespace/无容器、且无 Secret Service（见 05 文档 §0.3），因此验收形态修订为——(a) 非 broker 进程读到的是密文且无 KEK 时解密失败；(b) 非 broker 访问保管目录产生 `credential.read_attempt` 审计；(c) 一次 Grant 过期后再次取用被拒；(d) 拒绝与使用均审计且日志无密钥明文。**OS 级 UID 隔离列为 P1（OQ-11），本机不声称已验证**。详见 `05-任务书-技术验证RV4-6.md` §3 |
+| RV-5 | 两个 node 派单 + 断线 + 重连 + 去重 | `node` 最小 runner + `control/tasks` 最小消息箱 | 同一条消息发 2 次，确定性步骤只执行 1 次；投递前断网→消息进本地收件记录→重连后补齐；执行中断网→恢复后状态为 `blocked` 或 `failed` 而非假 `done`；`messageId` 重复不产生第二次副作用。**口径修订（2026-10-29）**：DSH 无远程执行器/节点注册协议（`dsh-api-remotes` 只是宿主事件转发，job 注册表是进程内 Map），投递层整体属 starhive 自建；跨机已验证可用：**ivo-wsl（`10.156.217.191:2222`，`grass`）已装 Node v22.22.0、免密 SSH 可用**，作为首选第二 node（无 systemd，用 nohup 起停）；glu-research 为备选（需 bootstrap 便携 Node）。详见 `05-任务书-技术验证RV4-6.md` §0.5、§2.4 |
+| RV-6 | Vault 隔离 | `vault` broker 骨架 + 一次取用 | 执行器进程**无法**直接读取保管存储的**明文**：本机无 root/无 user namespace/无容器、且无 Secret Service（见 05 文档 §0.3），因此验收形态修订为——(a) 非 broker 进程读到的是密文且无 KEK 时解密失败；(b) 非 broker 访问保管目录产生 `credential.read_attempt` 审计；(c) 一次 Grant 过期后再次取用被拒；(d) 拒绝与使用均审计且日志无密钥明文。**OS 级 UID 隔离在本机做不到**（无 sudo/user namespace）；但 **ivo-wsl 有免密 sudo + `useradd`**，可用可选子实验 R6-8 真实验证（代价：Vault 跨机托管），决定 OQ-11 是否升级。详见 `05-任务书-技术验证RV4-6.md` §0.5、§3.4 |
 
 ### 1.1 阶段0 状态（截至 2026-10-29）
 
@@ -39,8 +39,8 @@ graph LR
 | RV-2 | **pass** | `.artifacts/rv2-zones.png`、`.artifacts/rv2-error.png`、`scripts/rv2-dom-assert.mjs` | 客户端产物形态已闭环（`packages/web/README.md`）；stock 子槽未接入（MVP WP13） |
 | RV-3 | **pass** | `.artifacts/rv3-report.json`、`rv3-error-events.json`、`rv3-cancel-events.json` | 斜杠模型 ID 直通，无需别名 |
 | RV-4 | 待执行 | 任务书 `05-任务书-技术验证RV4-6.md` §1 | 依赖 DSH sessionPersistence/agents/workspaceRegistry |
-| RV-5 | 待执行 | 同上 §2 | 投递层自建；跨机需一次 SSH 授权（§2.4） |
-| RV-6 | 待执行 | 同上 §3 | 本机无 root/keyring → 密码学隔离（OQ-11） |
+| RV-5 | 待执行 | 同上 §2 | 投递层自建；第二 node 用 ivo-wsl（Node 已装，§2.4） |
+| RV-6 | 待执行 | 同上 §3 | 本机无 root/keyring → 密码学隔离；OS 级隔离可在 ivo-wsl 用 R6-8 验证 |
 | RV-7 | 待执行 | 同上 §4 | 预期风险：DSH `stopActivity` 归档先落盘不等停止 |
 | RV-8 | 待执行 | 同上 §4 | 设计上已要求 FlowRun 存版本快照 |
 | RV-9 | 待执行 | 同上 §4 | 自研插件用 `ctx.on('dispose')` 兜底 |
