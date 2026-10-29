@@ -32,6 +32,10 @@
       "types": "./lib/devices/index.d.ts",
       "default": "./lib/devices/index.js"
     },
+    "./tasks": {
+      "types": "./lib/tasks/index.d.ts",
+      "default": "./lib/tasks/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

@@ -12,6 +12,7 @@ const entries = {
   dshkit: { path: '../lib/core/dshkit/index.js', name: 'starhive-dshkit' },
   transport: { path: '../lib/transport/index.js', name: 'starhive-transport' },
   devices: { path: '../lib/devices/index.js', name: 'starhive-devices' },
+  tasks: { path: '../lib/tasks/index.js', name: 'starhive-tasks' },
 }
 
 for (const [label, expected] of Object.entries(entries)) {

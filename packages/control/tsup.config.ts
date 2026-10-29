@@ -12,6 +12,7 @@ export default defineConfig({
     'core/dshkit/index': 'src/core/dshkit/index.ts',
     'transport/index': 'src/transport/index.ts',
     'devices/index': 'src/devices/index.ts',
+    'tasks/index': 'src/tasks/index.ts',
   },
   format: ['esm'],
   target: 'node22',
