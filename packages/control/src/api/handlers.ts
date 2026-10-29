@@ -23,18 +23,26 @@ import {
   agentIdSchema,
   conversationIdSchema,
   deviceIdSchema,
+  flowIdSchema,
+  projectIdSchema,
   requestKeySchema,
+  resourceIdSchema,
+  scenarioIdSchema,
   taskDeliverySchema,
   taskIdSchema,
   taskKindSchema,
   taskRuntimeSchema,
   taskStatusSchema,
+  todoDecisionActionSchema,
+  todoStatusSchema,
+  todoSubjectKindSchema,
   type Principal,
   type RequestKey,
 } from '@starhive/contracts'
 import type { AgentsService } from '../agents/index.js'
 import type { DeviceService } from '../devices/index.js'
 import type { DshKitService } from '../core/dshkit/index.js'
+import type { ScenarioService } from '../scenarios/index.js'
 import type { TaskListFilter, TaskService } from '../tasks/index.js'
 import type { TodoService } from '../todo/index.js'
 
@@ -61,7 +69,14 @@ export interface StarhiveApiDeps {
     'listDefinitions' | 'listConversations' | 'getConversation' | 'getDefinition' | 'openConversation'
   >
   readonly tasks: Pick<TaskService, 'submit' | 'get' | 'list' | 'requestCancel' | 'resolve'>
-  readonly todo: Pick<TodoService, 'list' | 'propose'>
+  readonly scenarios: Pick<
+    ScenarioService,
+    'listScenarios' | 'getScenario' | 'upsertScenario' | 'listProjects' | 'upsertProject'
+  >
+  readonly todo: Pick<
+    TodoService,
+    'list' | 'get' | 'propose' | 'decide' | 'dispatchTodo'
+  >
   readonly dshkit: Pick<DshKitService, 'readTranscript'>
 }
 
@@ -166,15 +181,79 @@ const taskResolveSchema = z
   })
   .strict()
 
-const todoListSchema = emptySchema
+const scenarioUpsertSchema = z
+  .object({
+    scenarioId: scenarioIdSchema.optional(),
+    name: z.string().min(1),
+    description: z.string().min(1).optional(),
+    resourceRefs: z.array(resourceIdSchema).optional(),
+    flowIds: z.array(flowIdSchema).optional(),
+  })
+  .strict()
+
+const scenarioGetSchema = z
+  .object({
+    scenarioId: scenarioIdSchema,
+  })
+  .strict()
+
+const projectListSchema = z
+  .object({
+    scenarioId: scenarioIdSchema.optional(),
+  })
+  .strict()
+
+const projectUpsertSchema = z
+  .object({
+    projectId: projectIdSchema.optional(),
+    name: z.string().min(1),
+    repoPath: z.string().min(1).optional(),
+    scenarioId: scenarioIdSchema,
+    lastReviewedAt: z.string().datetime().optional(),
+  })
+  .strict()
+
+const todoListSchema = z
+  .object({
+    subjectKind: todoSubjectKindSchema.optional(),
+    status: todoStatusSchema.optional(),
+  })
+  .strict()
+
+const todoGetSchema = z
+  .object({
+    todoId: z.string().min(1),
+  })
+  .strict()
 
 const todoProposeSchema = z
   .object({
     subject: z.string().min(1),
+    subjectKind: todoSubjectKindSchema.optional(),
+    subjectId: z.string().min(1).optional(),
     title: z.string().min(1),
     body: z.string().min(1),
     dedupKey: z.string().min(1),
     proposedAt: z.string().datetime().optional(),
+  })
+  .strict()
+
+const todoDecideSchema = z
+  .object({
+    todoId: z.string().min(1),
+    action: todoDecisionActionSchema,
+    promptSupplement: z.string().min(1).max(64 * 1024).optional(),
+  })
+  .strict()
+
+const todoDispatchSchema = z
+  .object({
+    todoId: z.string().min(1),
+    agentDefId: agentIdSchema,
+    deviceId: deviceIdSchema,
+    /** Omit to use the latest AgentDefinition revision. */
+    version: z.string().min(1).optional(),
+    prompt: z.string().min(1).max(64 * 1024).optional(),
   })
   .strict()
 
@@ -428,20 +507,112 @@ export function createStarhiveApiHandler(
       return deps.tasks.resolve(input.taskId, input.to, input.by, input.rationale, principal)
     },
 
+    'scenarios/list': (payload) => {
+      parse(emptySchema, payload ?? {}, 'scenarios/list')
+      return deps.scenarios.listScenarios()
+    },
+
+    'scenarios/get': (payload) => {
+      const input = parse(scenarioGetSchema, payload, 'scenarios/get')
+      return deps.scenarios.getScenario(input.scenarioId) ?? null
+    },
+
+    'scenarios/upsert': (payload) => {
+      const input = parse(scenarioUpsertSchema, payload, 'scenarios/upsert')
+      return deps.scenarios.upsertScenario({
+        ...(input.scenarioId === undefined ? {} : { id: input.scenarioId }),
+        name: input.name,
+        ...(input.description === undefined ? {} : { description: input.description }),
+        ...(input.resourceRefs === undefined ? {} : { resourceRefs: input.resourceRefs }),
+        ...(input.flowIds === undefined ? {} : { flowIds: input.flowIds }),
+      })
+    },
+
+    'projects/list': (payload) => {
+      const input = parse(projectListSchema, payload ?? {}, 'projects/list')
+      return deps.scenarios.listProjects(
+        input.scenarioId === undefined ? {} : { scenarioId: input.scenarioId },
+      )
+    },
+
+    'projects/upsert': (payload) => {
+      const input = parse(projectUpsertSchema, payload, 'projects/upsert')
+      return deps.scenarios.upsertProject({
+        ...(input.projectId === undefined ? {} : { id: input.projectId }),
+        name: input.name,
+        ...(input.repoPath === undefined ? {} : { repoPath: input.repoPath }),
+        scenarioId: input.scenarioId,
+        ...(input.lastReviewedAt === undefined
+          ? {}
+          : { lastReviewedAt: input.lastReviewedAt }),
+      })
+    },
+
     'todo/list': (payload) => {
-      parse(todoListSchema, payload ?? {}, 'todo/list')
-      return deps.todo.list()
+      const input = parse(todoListSchema, payload ?? {}, 'todo/list')
+      return deps.todo.list({
+        ...(input.subjectKind === undefined ? {} : { subjectKind: input.subjectKind }),
+        ...(input.status === undefined ? {} : { status: input.status }),
+      })
+    },
+
+    'todo/get': (payload) => {
+      const input = parse(todoGetSchema, payload, 'todo/get')
+      return deps.todo.get(input.todoId) ?? null
     },
 
     'todo/propose': (payload) => {
       const input = parse(todoProposeSchema, payload, 'todo/propose')
       return deps.todo.propose({
         subject: input.subject,
+        ...(input.subjectKind === undefined ? {} : { subjectKind: input.subjectKind }),
+        ...(input.subjectId === undefined ? {} : { subjectId: input.subjectId }),
         title: input.title,
         body: input.body,
         dedupKey: input.dedupKey,
         ...(input.proposedAt === undefined ? {} : { proposedAt: input.proposedAt }),
       })
+    },
+
+    'todo/decide': (payload) => {
+      const input = parse(todoDecideSchema, payload, 'todo/decide')
+      return deps.todo.decide(
+        input.todoId,
+        input.action,
+        principal,
+        ...(input.promptSupplement === undefined ? [] : [input.promptSupplement]),
+      )
+    },
+
+    'todo/dispatch': (payload) => {
+      const input = parse(todoDispatchSchema, payload, 'todo/dispatch')
+      const definition =
+        input.version === undefined
+          ? deps.agents.getDefinition(input.agentDefId)
+          : deps.agents.getDefinition(input.agentDefId, input.version)
+      if (definition === undefined) {
+        throw new ApiError('agent_not_found', 'AgentDefinition does not exist', {
+          agentDefId: input.agentDefId,
+          ...(input.version === undefined ? {} : { version: input.version }),
+        })
+      }
+      if (definition.deviceId !== input.deviceId) {
+        throw new ApiError('device_mismatch', 'AgentDefinition is not bound to this device', {
+          agentDefId: input.agentDefId,
+          expectedDeviceId: definition.deviceId,
+        })
+      }
+      return deps.todo.dispatchTodo(
+        input.todoId,
+        {
+          agentDefId: input.agentDefId,
+          version: definition.version,
+          deviceId: input.deviceId,
+          runtime: definition.runtime,
+          ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
+        },
+        principal,
+      )
     },
 
     'transcript/read': async (payload, signal) => {

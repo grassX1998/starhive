@@ -92,6 +92,11 @@
     - id: starhive-todo
       name: '@starhive/control/todo'
 
+    # M2: scenario/project organization; only depends on store, seeds the four
+    # initial scenarios (docs/00 #3) idempotently at apply.
+    - id: starhive-scenarios
+      name: '@starhive/control/scenarios'
+
     - id: starhive-mainagent
       name: '@starhive/control/mainagent'
 

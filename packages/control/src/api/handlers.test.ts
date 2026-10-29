@@ -11,6 +11,8 @@ import {
   agentIdSchema,
   conversationIdSchema,
   deviceIdSchema,
+  projectIdSchema,
+  scenarioIdSchema,
   type Principal,
 } from '@starhive/contracts'
 import { createStarhiveApiHandler, type StarhiveApiDeps } from './handlers.js'
@@ -19,6 +21,8 @@ const PRINCIPAL: Principal = { kind: 'web_user', userId: 'web' }
 const DEVICE = deviceIdSchema.parse('dev_m1node')
 const AGENT = agentIdSchema.parse('agt_m1agent')
 const CONVERSATION = conversationIdSchema.parse('cnv_m1conversation')
+const SCENARIO = scenarioIdSchema.parse('scn_work')
+const PROJECT = projectIdSchema.parse('prj_starhive')
 
 function deps(overrides: Partial<Record<keyof StarhiveApiDeps, unknown>> = {}): StarhiveApiDeps {
   const base = {
@@ -51,7 +55,20 @@ function deps(overrides: Partial<Record<keyof StarhiveApiDeps, unknown>> = {}): 
       requestCancel: () => ({ accepted: true, cancelRequested: true, status: 'queued' }),
       resolve: () => ({ task: { taskId: 'tsk_x' } }),
     },
-    todo: { list: () => [], propose: () => ({ todo: { id: 'todo_x' }, created: true }) },
+    todo: {
+      list: () => [],
+      get: () => undefined,
+      propose: () => ({ todo: { id: 'todo_x' }, created: true }),
+      decide: vi.fn(),
+      dispatchTodo: vi.fn(),
+    },
+    scenarios: {
+      listScenarios: () => [],
+      getScenario: () => undefined,
+      upsertScenario: vi.fn(),
+      listProjects: () => [],
+      upsertProject: vi.fn(),
+    },
     dshkit: { readTranscript: vi.fn() },
   }
   return { ...base, ...overrides } as unknown as StarhiveApiDeps
@@ -154,5 +171,163 @@ describe('createStarhiveApiHandler', () => {
     expect(readTranscript).toHaveBeenLastCalledWith(
       expect.objectContaining({ sessionId: 'ses_m1', fromSeq: 2 }),
     )
+  })
+})
+
+describe('scenario, project and todo endpoints', () => {
+  it('forwards scenario upsert fields to the scenarios domain', async () => {
+    const upsertScenario = vi.fn(() => ({ scenario: { id: SCENARIO }, created: true }))
+    const api = handler({ scenarios: { ...deps().scenarios, upsertScenario } })
+
+    const result = await api(
+      'scenarios/upsert',
+      {
+        scenarioId: SCENARIO,
+        name: '正职工作',
+        description: 'daily work',
+        resourceRefs: ['res_repo'],
+        flowIds: ['flow_review'],
+      },
+      new AbortController().signal,
+      {},
+    )
+
+    expect(result.ok).toBe(true)
+    expect(upsertScenario).toHaveBeenCalledWith({
+      id: SCENARIO,
+      name: '正职工作',
+      description: 'daily work',
+      resourceRefs: ['res_repo'],
+      flowIds: ['flow_review'],
+    })
+  })
+
+  it('serves scenarios/get as null for an unknown scenario', async () => {
+    const result = await handler()(
+      'scenarios/get',
+      { scenarioId: SCENARIO },
+      new AbortController().signal,
+      {},
+    )
+    expect(result).toEqual({ ok: true, value: null })
+  })
+
+  it('filters projects by scenario and forwards project upserts', async () => {
+    const listProjects = vi.fn(() => [])
+    const upsertProject = vi.fn(() => ({ project: { id: PROJECT }, created: true }))
+    const api = handler({
+      scenarios: { ...deps().scenarios, listProjects, upsertProject },
+    })
+
+    await api('projects/list', { scenarioId: SCENARIO }, new AbortController().signal, {})
+    expect(listProjects).toHaveBeenCalledWith({ scenarioId: SCENARIO })
+
+    const result = await api(
+      'projects/upsert',
+      {
+        projectId: PROJECT,
+        name: 'starhive',
+        repoPath: '/repo/starhive',
+        scenarioId: SCENARIO,
+        lastReviewedAt: '2026-10-29T00:00:00.000Z',
+      },
+      new AbortController().signal,
+      {},
+    )
+    expect(result.ok).toBe(true)
+    expect(upsertProject).toHaveBeenCalledWith({
+      id: PROJECT,
+      name: 'starhive',
+      repoPath: '/repo/starhive',
+      scenarioId: SCENARIO,
+      lastReviewedAt: '2026-10-29T00:00:00.000Z',
+    })
+  })
+
+  it('filters todos by subject kind and status', async () => {
+    const list = vi.fn(() => [])
+    const api = handler({ todo: { ...deps().todo, list } })
+    const result = await api(
+      'todo/list',
+      { subjectKind: 'roadmap', status: 'proposed' },
+      new AbortController().signal,
+      {},
+    )
+    expect(result.ok).toBe(true)
+    expect(list).toHaveBeenCalledWith({ subjectKind: 'roadmap', status: 'proposed' })
+  })
+
+  it('forwards todo decisions with the resolved web principal', async () => {
+    const decide = vi.fn(() => ({ id: 'todo_x', status: 'accepted' }))
+    const api = handler({ todo: { ...deps().todo, decide } })
+    const result = await api(
+      'todo/decide',
+      { todoId: 'todo_x', action: 'accept', promptSupplement: 'run it' },
+      new AbortController().signal,
+      {},
+    )
+    expect(result.ok).toBe(true)
+    expect(decide).toHaveBeenCalledWith('todo_x', 'accept', PRINCIPAL, 'run it')
+  })
+
+  it('rejects unknown todo decision actions before calling the domain', async () => {
+    const decide = vi.fn()
+    const api = handler({ todo: { ...deps().todo, decide } })
+    const result = await api(
+      'todo/decide',
+      { todoId: 'todo_x', action: 'propose' },
+      new AbortController().signal,
+      {},
+    )
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe('invalid_request')
+    expect(decide).not.toHaveBeenCalled()
+  })
+
+  it('resolves the AgentDefinition version/runtime before dispatching a todo', async () => {
+    const dispatchTodo = vi.fn(() => ({ todo: {}, task: {}, taskCreated: true }))
+    const getDefinition = () => ({
+      ...deps().agents.getDefinition(AGENT),
+      version: 'v7',
+      runtime: 'tty',
+      deviceId: DEVICE,
+    })
+    const api = handler({
+      agents: { ...deps().agents, getDefinition },
+      todo: { ...deps().todo, dispatchTodo },
+    })
+
+    const result = await api(
+      'todo/dispatch',
+      { todoId: 'todo_x', agentDefId: AGENT, deviceId: DEVICE, prompt: 'do it' },
+      new AbortController().signal,
+      {},
+    )
+    expect(result.ok).toBe(true)
+    expect(dispatchTodo).toHaveBeenCalledWith(
+      'todo_x',
+      {
+        agentDefId: AGENT,
+        version: 'v7',
+        deviceId: DEVICE,
+        runtime: 'tty',
+        prompt: 'do it',
+      },
+      PRINCIPAL,
+    )
+  })
+
+  it('refuses to dispatch to a device the definition is not bound to', async () => {
+    const dispatchTodo = vi.fn()
+    const api = handler({ todo: { ...deps().todo, dispatchTodo } })
+    const result = await api(
+      'todo/dispatch',
+      { todoId: 'todo_x', agentDefId: AGENT, deviceId: 'dev_other' },
+      new AbortController().signal,
+      {},
+    )
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe('device_mismatch')
+    expect(dispatchTodo).not.toHaveBeenCalled()
   })
 })

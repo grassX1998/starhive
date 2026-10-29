@@ -1,7 +1,10 @@
 /**
- * `starhive-todo` — M1 Todo proposal persistence (docs/21 §1.1, §3).
+ * `starhive-todo` — Todo state machine, subject grouping and explicit dispatch
+ * (docs/21 §1.1, §3; INV-2).
  *
- * M1 exposes only `propose`/`list`; the decision state machine is M2 scope.
+ * M1 exposed `propose`/`list`; M2 adds `decide`/`dispatchTodo`/subject filters.
+ * The domain never terminates a Task: dismissing a Todo only writes the Todo
+ * row (cancelling execution belongs to `starhive-tasks`).
  *
  * @module @starhive/control/todo
  */
@@ -13,13 +16,13 @@ import { TodoService } from './service.js'
 /** Cordis plugin name used by loader diagnostics and profile rows. */
 export const name = 'starhive-todo'
 
-/** todo is a consumer of the single-writer store. */
-export const inject = [STORE_SERVICE]
+/** todo is a consumer of the single-writer store and the tasks acceptance port. */
+export const inject = [STORE_SERVICE, 'starhive.tasks']
 
 /** Service exposed to sibling control plugins. */
 export const provide = 'starhive.todo'
 
-/** M1 has no plugin-level knobs. */
+/** M1/M2 have no plugin-level knobs. */
 export interface Config {}
 
 /** Schemastery validator for {@link Config}. */
@@ -31,7 +34,11 @@ export function apply(ctx: Context, _config: Config): void {
   if (store === undefined) {
     throw new Error(`starhive-todo requires the "${STORE_SERVICE}" service`)
   }
-  ctx.provide(provide, new TodoService({ store }))
+  const tasks = ctx.get('starhive.tasks')
+  if (tasks === undefined) {
+    throw new Error('starhive-todo requires the "starhive.tasks" service')
+  }
+  ctx.provide(provide, new TodoService({ store, tasks }))
 }
 
 /** Object-plugin form for `ctx.plugin()` / tests. */
@@ -43,7 +50,18 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-export { TodoService, type ProposeTodoInput, type ProposeTodoResult, type TodoServiceOptions } from './service.js'
+export {
+  TodoService,
+  principalLabel,
+  type DispatchTodoInput,
+  type ProposeTodoInput,
+  type ProposeTodoResult,
+  type TodoDispatchResult,
+  type TodoListFilter,
+  type TodoServiceOptions,
+  type TodoTaskDispatcher,
+} from './service.js'
+export { TodoError, TODO_ERROR_CODES, type TodoErrorCode } from './errors.js'
 export {
   TODO_MIGRATIONS,
   TODO_REPOSITORY,

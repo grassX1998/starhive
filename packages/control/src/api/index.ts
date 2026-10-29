@@ -38,6 +38,7 @@ import type { AgentsService } from '../agents/index.js'
 import type { DshKitService } from '../core/dshkit/index.js'
 import type { PolicyService } from '../core/policy/index.js'
 import type { DeviceService } from '../devices/index.js'
+import type { ScenarioService } from '../scenarios/index.js'
 import type { TaskService } from '../tasks/index.js'
 import type { TodoService } from '../todo/index.js'
 import {
@@ -57,6 +58,7 @@ export const inject = [
   'starhive.devices',
   'starhive.tasks',
   'starhive.agents',
+  'starhive.scenarios',
   'starhive.todo',
 ]
 
@@ -183,11 +185,12 @@ export function apply(ctx: Context, config: Config): void {
   const devices = get<DeviceService>(ctx, 'starhive.devices')
   const tasks = get<TaskService>(ctx, 'starhive.tasks')
   const agents = get<AgentsService>(ctx, 'starhive.agents')
+  const scenarios = get<ScenarioService>(ctx, 'starhive.scenarios')
   const todo = get<TodoService>(ctx, 'starhive.todo')
 
   const principal = resolvePrincipal(policy, config)
   const handler = createStarhiveApiHandler(
-    { devices, agents, tasks, todo, dshkit },
+    { devices, agents, tasks, scenarios, todo, dshkit },
     { principal },
   )
 
