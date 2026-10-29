@@ -44,6 +44,7 @@ graph LR
 | RV-7 | 待执行 | 同上 §4 | 预期风险：DSH `stopActivity` 归档先落盘不等停止 |
 | RV-8 | 待执行 | 同上 §4 | 设计上已要求 FlowRun 存版本快照 |
 | RV-9 | 待执行 | 同上 §4 | 自研插件用 `ctx.on('dispose')` 兜底 |
+| RV-10 | 待执行 | `07-MVP技术预研.md` §5 | WP13 准入门禁；a/b 必过，c/d 可降级 |
 
 进入阶段1 的条件不变：**RV-1…RV-6 全部 pass**；RV-7/8/9 可与 MVP 的 M2/M3 并行。
 
@@ -54,6 +55,7 @@ graph LR
 | RV-7 | 归档时仍有活动任务 | 归档请求被正确拒绝或延迟，不产生半归档状态 |
 | RV-8 | preset 升级后恢复旧 Flow | 旧 FlowRun 仍按保存的版本快照运行，不静默变化（INV-3、P6） |
 | RV-9 | 第三方插件卸载后监听器释放 | 卸载后无残留 listener/定时器（用宿主诊断或日志确认） |
+| RV-10 | 客户端五区接入方式（WP13 准入，2026-10-29 新增） | `main` keyed 注入与 `shell.overlay` 顶栏可用（必须 pass）；`sidebar`/`rightbar` 阴影不破坏 stock 依赖、深链直达 index（可 fail 并降级为面板内左右栏 / hash 路由）。详见 `07-MVP技术预研.md` §5 |
 
 ## 2. 阶段 1：MVP — 一条可用的管理闭环
 

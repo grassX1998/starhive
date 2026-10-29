@@ -37,7 +37,7 @@
 | WP10 | control/review | `control/src/review` | WP9 | M | ReviewDefinition/Run、证据充分性、findings → Todo、dedupRefs |
 | WP11 | control/memory | `control/src/memory` | WP2、WP9 | L | scope、单事实文件、MEMORY 索引、候选区、修订链、水位 |
 | WP12 | vault broker + 审计 | `vault/src`、`kernel/src/policy` | WP2、RV-6 | L | 独立进程、AEAD 保管、Grant 校验、交付形态、审计、读探测；**并把业务凭证从 `$DSH_HOME/.credentials.yaml`（本机实测为明文 0600）迁入 Vault**，该文件只保留 DSH 自身 cookie secret |
-| WP13 | web：路由与接线 | `web/src/shell`、`architecture` | WP4–7 | L | 13 §2 全 12 路由、五区接入真实数据、TodoPanel 动作、下区三面板 |
+| WP13 | web：路由与接线 | `web/src/shell`、`architecture` | WP4–7、RV-10 | L | 自建路由层 + `main` keyed `starhive` 面板 + `shell.overlay` 顶栏 + 面板内上下分区；13 §2 全 12 路由；TodoPanel 动作 |
 | WP14 | web/icons 扩展 | `web/src/icons` | — | S | 覆盖 13 §3 全部组件所需图标 ID；A11 扫描脚本 |
 | WP15 | 验收编排 | `scripts/mvp-*` | 全部 | M | A1–A12 可重复脚本 + 一份总报告 |
 
@@ -70,7 +70,7 @@ graph LR
 
 | 项 | 决策 | 理由 / 待验证 |
 |---|---|---|
-| 引擎 | **SQLite via `node:sqlite`**（Node v22.22.0 实测可用，带 experimental 警告），外面包一层 `SqlDriver` 接口 | 零原生编译依赖；【事实】本机 `node -e "require('node:sqlite')"` 通过。若实验 API 变动，只改适配层 |
+| 引擎 | **自建 SQLite（`node:sqlite`）**，外面包一层 `SqlDriver` 接口；**不使用 DSH `ctx.storageDomain`** | 零原生编译依赖；需要跨表事务/显式迁移/追加式审计/唯一键，而 `storageDomain` 是 JSON 文档域、无多操作事务、迁移是兼容版本制（`07` §2） |
 | 库文件 | `$STARHIVE_HOME/control.db`（业务）、`$STARHIVE_HOME/vault.db`（保管）、审计独立文件 `audit.db` | P9：保管与审计不共享写者；备份可分开 |
 | 域隔离 | 每域独立表前缀 `dev_/cnv_/tsk_/...` 同库不跨表事务 | 【事实】DSH 存储域无跨表事务（种子02 §1.2）；starhive 用 outbox + 补偿而不是分布式事务 |
 | 迁移 | 单向 forward-only，`schema_migrations(version, appliedAt, checksum)`；迁移前自动 `VACUUM INTO` 备份 | 回滚靠备份恢复演练（B7） |
@@ -107,17 +107,20 @@ interface Envelope<T> {
 
 ## 6. 前端接线策略（WP13）
 
-RV-2 的结论决定了接线方式：本包用 `priority:-1` 阴影 root，stock `ui-layout` 仍在运行并声明 `sidebar/main/rightbar/shell.bottom` 等子槽。
+RV-2 用 `priority:-1` 阴影了 root；**后续源码复核证明这条路线不能承载 stock 内容**（详见 `07-MVP技术预研.md` §1）：渲染子槽要求"自己的注册项声明了该 child"，而槽声明是全局的，重复声明会抛错。因此 MVP 改为 **R1：保留 stock root，向既有槽注入**。
 
 | 决策 | 内容 | 依据 |
 |---|---|---|
-| 复用 stock 子槽 | 五区内用 slot outlet 渲染 stock 内容（会话流、详情），**不重写聊天/流式渲染** | P1 复用而非重建；stock 24 个客户端插件仍活跃 |
-| 自建的部分 | 顶 tab、左列表容器、TodoPanel、MainSplit（上下分区）+ 中央下区三面板 | 13 §1/§3.1；stock 无"中央列内下区" |
-| 路由 | starhive 12 条路由挂在自建路由层；不与 stock 路由争夺同一路径前缀（统一 `/chat`、`/scenarios`、`/flows`、`/architecture`、`/manage/*`） | 13 §2 |
-| 数据 | 只消费控制面客户端服务（`ctx.starhive.*`，WP1 定义）与只读投影；不直连 SQLite/文件 | 12 §2 原则 2 |
+| 保留 stock root | 不再阴影；`ui-layout` 继续提供 `ctx.layout`/`panelInfo` 及 24 个依赖 | `07` §1.1–§1.3 |
+| 页面承载 | 在 `main`（keyed）注册 `starhive` 项，用 `ctx.layout.selectPanel('starhive')` 进入；面板内部自建 `MainUpper + MainLower`（下区含 Terminal/Log/Artifact 三面板），**这就是需求#12 的"中央上下分区"** | `07` §1.2–§1.3 |
+| 顶 tab | 占 `shell.overlay`（list 槽，可叠加），只渲染顶部条带、不遮挡交互 | `07` §1.2、RV-10-b |
+| 左右栏 | 首选**面板内左右栏**（不碰 stock 的 single 槽）；RV-10-c 证明可安全 shadow 后再改成真 `sidebar`/`rightbar` | `07` §1.3、RV-10-c |
+| 对话页 | 沿用 stock `main` 的 `conversation` key，**不重写聊天/流式渲染** | P1 复用而非重建 |
+| URL 路由 | starhive 自建（`history.pushState` + `route ↔ panelKey` 映射）；DSH 无客户端路由服务 | `07` §1.5 |
+| 数据 | 服务端 `ctx.connection.rpc.handle(channel, handler)`；客户端 `ctx.connection.rpc.call(...)` + `ctx.remote.$on(...)`；不直连 SQLite/文件 | `07` §1.4 |
 | 图标 | 全部经 `Icon`；新增 ID 只进 `icons` 注册表 | 13 §3.4、A11 |
 
-**待验证（WP13 首日）**：`entriesOfSlot('main'/'sidebar'/'rightbar')` 的 outlet 组件是否可直接从 `@deepseek-ai/dsh-client-ui-slots` 取得并在自建树中渲染；若不能，退化为"保留 stock root，在其内部注入 starhive 下区"（同样满足五区，但 `AppShell` 结构变体需回写 13 §1）。
+**准入实验**：RV-10（`07` §5）必须在 WP13 开工前跑完；a/b 必须 pass，c/d 允许 fail 并降级（降级方案已写定）。
 
 ## 7. 验收映射（A1–A12 → WP）
 
@@ -153,7 +156,7 @@ RV-2 的结论决定了接线方式：本包用 `priority:-1` 阴影 root，stoc
 |---|---|---|
 | `node:sqlite` 实验 API 变动 | Node 升级后告警/行为变化 | 换 `better-sqlite3`（只改 `SqlDriver` 实现，schema 不动） |
 | DSH 预览版 API 漂移 | 契约测试红 | 锁版本（已在 RV-1 落实）；漂移适配进 `packages/*/src/dsh-adapter.ts` 单点 |
-| stock 子槽无法嵌入自建树 | WP13 首日 | §6 的退化路径：保留 stock root，注入下区 |
+| stock 子槽无法嵌入自建树 | **已发生**（RV-2 阴影 root 无 children） | 已改 R1：保留 stock root，向 `main`/`shell.overlay` 注入（§6、`07` §1） |
 | 本机无独立服务身份（无 root、无 user namespace、无 keyring） | RV-6 已确认 | Vault 采用**密码学隔离**：KEK 只存在于 broker 内存 + 启动时口令派生（scrypt），密文与 KEK 不同介质；非 broker 进程读到密文也解不开；broker 用 `inotify IN_ACCESS` 监视保管目录，非自身 PID 的读取即记 `credential.read_attempt` 审计。OS 级 UID 隔离列为 P1/OQ-11 |
 | 单机瓶颈 / 主机休眠 | 出现调度延迟 | OQ-5 已拍板主机常驻；备份 + A1 覆盖重启 |
 | 第二台设备不可用 | `ssh 10.156.217.237` 无授权 | RV-5 退化为本机双进程通过；跨机列入 RV-5 后续（需一次 `ssh-copy-id`） |

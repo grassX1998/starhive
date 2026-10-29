@@ -24,3 +24,4 @@
 | 2026-10-29 | 阶段0 状态表 + 跨机可行性修正 | 完成 | `14` §1.1 增 RV-1..RV-9 状态与证据；`glu-research` 主机名不可解析但 `10.156.217.237:22` 可达（publickey 被拒），RV-5 跨机改为"需一次 SSH 授权"，退化路径为本机双进程；`05` §2.6 补 node→DSH 执行接口（N1 `/api/session/prompt` / N2 SDK stdio） |
 | 2026-10-29 | glu-research 接入与能力实测 | 完成 | 改用专用免密密钥 `~/.ssh/starhive-rv5` 访问 `10.156.217.237`（口令不入库）；远端 Ubuntu 24.04/x86_64/32c/124G/1.1T，但**无 Node/pnpm/DSH** → RV-5 跨机前需 bootstrap 便携 Node；已同步 `05` §0.5、§2.4、`14` RV-5、`06` WP4 |
 | 2026-10-29 | 存储方案实测（`node:sqlite`） | 完成 | Node v22.22.0 / SQLite 3.50.4：WAL、`INSERT OR IGNORE`（重复 `changes:0`）、`VACUUM INTO` 备份与备份可读均通过 → `06` §4 的【待验证】回填为已验证 |
+| 2026-10-29 | docs/07-MVP技术预研.md | 完成 | 三个实测结论：① RV-2 的阴影 root **不能**渲染 stock 子槽（需在自身注册项声明 children，且声明全局唯一）→ MVP 改 R1「保留 stock root + 向 main/overlay 注入」；② `ctx.storageDomain` 是 JSON 文档域、无多操作事务 → 控制面改自建 SQLite；③ 审批 `ctx.approval.request` 与取消 `agent.cancel` 语义分离。新增 RV-10 准入门禁 |
