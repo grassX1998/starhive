@@ -1,0 +1,256 @@
+
+===== E2-1 stock conversation client export surface (no React component exports) =====
+--- grep profiles/default/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/package.json ---
+19:      "default": "./lib/index.js"
+21:    "./client": {
+23:      "default": "./lib/client.js"
+25:    "./src/*": "./src/*",
+--- grep profiles/default/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js ---
+23060:		exports.Config = Config;
+23061:		exports.ConversationController = ConversationController;
+23062:		exports.ConversationDefinitionRegistry = ConversationDefinitionRegistry;
+23063:		exports.ConversationEventRegistry = ConversationEventRegistry;
+23064:		exports.ConversationLocationIndex = ConversationLocationIndex;
+23065:		exports.ConversationNodeAssembler = ConversationNodeAssembler;
+23066:		exports.ConversationViewRegistry = ConversationViewRegistry;
+23067:		exports.EMPTY_CONVERSATION_SNAPSHOT = EMPTY_CONVERSATION_SNAPSHOT;
+23068:		exports.UiConversation = UiConversation;
+23069:		exports.UnsupportedImageMediaTypeError = UnsupportedImageMediaTypeError;
+23070:		exports.apply = apply;
+23071:		exports.conversationPhase = conversationPhase;
+23072:		exports.inject = inject;
+23073:		exports.inspectRequestPrompt = inspectRequestPrompt;
+
+===== E2-2 the public factory entry: conversation.content (scope session-maybe) =====
+--- profiles/default/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js:22732-22774 ---
+ 22732				const registerConversationContent = () => slots.registerFactory({
+ 22733					name: "conversation.content",
+ 22734					scope: "session-maybe",
+ 22735					locale: NS,
+ 22736					children: {
+ 22737						"conversation.session": {
+ 22738							kind: "single",
+ 22739							scope: "session"
+ 22740						},
+ 22741						"conversation.composer": {
+ 22742							kind: "chain",
+ 22743							scope: "session"
+ 22744						},
+ 22745						"conversation.composer.bar": {
+ 22746							kind: "single",
+ 22747							scope: "session-maybe"
+ 22748						},
+ 22749						"conversation.input.dock": {
+ 22750							kind: "list",
+ 22751							scope: "session"
+ 22752						},
+ 22753						"conversation.hero.brand.mark": {
+ 22754							kind: "single",
+ 22755							scope: "root"
+ 22756						},
+ 22757						"conversation.hero.workspace": {
+ 22758							kind: "single",
+ 22759							scope: "root"
+ 22760						},
+ 22761						"conversation.hero.agentPreset": {
+ 22762							kind: "single",
+ 22763							scope: "session-maybe"
+ 22764						},
+ 22765						"conversation.hero.options": {
+ 22766							kind: "list",
+ 22767							scope: "session"
+ 22768						}
+ 22769					},
+ 22770					slots: {
+ 22771						views: { scope: "session" },
+ 22772						widthControls: { scope: "root" }
+ 22773					},
+ 22774					inject: (sessionId) => ({
+--- grep profiles/default/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/types/client/contract/slots.d.ts ---
+663:    variant: 'main' | 'embedded';
+
+===== E2-3 factory body renders data-conversation-content; embedded variant is a CSS/mode branch =====
+--- profiles/default/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js:20411-20425 ---
+ 20411			//#region lib/types/client/skeleton/ConversationContent.js
+ 20412			function ConversationSessionView({ renderSlot }) {
+ 20413				return renderSlot("conversation.session", {});
+ 20414			}
+ 20415			function NoConversationWidthControls() {
+ 20416				return null;
+ 20417			}
+ 20418			/**
+ 20419			* Render the shared Conversation body and its occurrence-selected local Components.
+ 20420			* @param props - Factory input, standard Session sources, and Conversation seats.
+ 20421			* @returns the Conversation view, Composer, and optional width controls.
+ 20422			*/
+ 20423			function ConversationContent(props) {
+ 20424				const { sessionId, phase, hero, useSession, useSessions, useSessionStatus, useWorkspaces, useInput, useComposerBlock, renderSlot, renderSlotChain, selectWorkspace, t, useFactorySlot } = props;
+ 20425				const session = useSession((snapshot) => snapshot);
+--- profiles/default/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js:20544-20559 ---
+ 20544				return (0, react_jsx_runtime.jsxs)("div", {
+ 20545					ref: setBody,
+ 20546					className: clsx(ConversationRoot_module_css_default.body, props.variant === "embedded" && ConversationRoot_module_css_default.embeddedBody),
+ 20547					"data-conversation-content": "",
+ 20548					"data-conversation-session": sessionId,
+ 20549					"data-conversation-region": "chat",
+ 20550					"data-content-phase": phase,
+ 20551					children: [(0, react_jsx_runtime.jsxs)("div", {
+ 20552						className: ConversationRoot_module_css_default.scrollBody,
+ 20553						"data-conversation-scroll": "",
+ 20554						children: [sessionId === void 0 ? null : (0, react_jsx_runtime.jsx)(Views, {}), composerSeat]
+ 20555					}), (0, react_jsx_runtime.jsx)(WidthControls, {
+ 20556						container: body,
+ 20557						phase
+ 20558					})]
+ 20559				});
+
+===== E2-4 stock precedent: ui-subagent embeds conversation.content with variant embedded =====
+--- profiles/default/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-subagent/lib/client.js:790-803 ---
+   790			/** Render the shared Conversation content for one explicitly provided child Session. */
+   791			function ConversationSlotPanel({ sessionId, useSession, useConversation, useSessions, renderFactorySlot }) {
+   792				const session = useSession((value) => value);
+   793				const shellPhase = useConversation((value) => value).activeTargets.size > 0 || !session.blank && !session.awaitingFirstTurn || session.running ? "active" : session.promptAttempted ? "engaging" : "blank";
+   794				const summaryBlank = useSessions((state) => state.byId[sessionId]?.blank);
+   795				const parentAvailabilityPending = session.subagent?.address.mode === "continuable" && session.subagent.parentAvailable === void 0;
+   796				const settling = shellPhase === "blank" && session.openState === "loading" && summaryBlank !== true || parentAvailabilityPending;
+   797				const hero = shellPhase === "blank" && (session.openState === "open" || summaryBlank === true);
+   798				return renderFactorySlot("conversation.content", {
+   799					variant: "embedded",
+   800					phase: settling ? "settling" : hero ? "hero" : "active",
+   801					hero
+   802				}, { slots: { views: FixedChatConversationView } });
+   803			}
+--- grep profiles/default/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-subagent/lib/client.js ---
+813:					children: renderSlot("sidebar.chat.conversation", {})
+838:				children: { "sidebar.chat.conversation": {
+843:			ctx.effect(() => ctx.slots.inject("sidebar.chat.conversation", () => ctx.slots.register({ name: "sidebar.chat.conversation" }, ConversationSlotPanel)), "ui-subagent: Sidebar Conversation");
+
+===== E2-5 every entry gets renderFactorySlot; no child-declaration ownership gate for factories =====
+--- profiles/default/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-renderer/lib/client.js:322-334 ---
+   322			function boundRenderFactorySlot(caller) {
+   323				let render = factoryRenderCache.get(caller);
+   324				if (render !== void 0) return render;
+   325				render = ((name, props, options) => (0, react_jsx_runtime.jsx)(FactoryOutlet, {
+   326					name,
+   327					inputProps: props,
+   328					slots: options?.slots,
+   329					fallback: options?.fallback,
+   330					caller
+   331				}));
+   332				factoryRenderCache.set(caller, render);
+   333				return render;
+   334			}
+--- profiles/default/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-renderer/lib/client.js:736-761 ---
+   736			function standardKit(host, entry, scope, rootBinding, scopeBinding) {
+   737				const standard = standardProps(scope, rootBinding, scopeBinding);
+   738				const kit = {
+   739					...standard,
+   740					renderFactorySlot: boundRenderFactorySlot(entry)
+   741				};
+   742				if (entry.locale !== void 0) {
+   743					const face = host.locale;
+   744					if (face === void 0) throw new SlotAssemblyError(`entry declares locale namespace '${entry.locale}' but no locale face is installed (locale plugin missing from the composition?)`);
+   745					kit["t"] = localeSeat(face, entry.locale);
+   746				}
+   747				const scopedStoreBinding = scopeBinding?.key === void 0 ? void 0 : scopeBinding;
+   748				const store = host.storeOf(entry, scopedStoreBinding);
+   749				if (store !== void 0) {
+   750					kit["useStore"] = observableHook(store);
+   751					kit["actions"] = store.actions;
+   752				}
+   753				if (entry.children !== void 0) {
+   754					kit["renderSlot"] = boundRenderSlot(host, entry);
+   755					if (Object.values(entry.children).some((spec) => spec.kind === "chain")) kit["renderSlotChain"] = boundRenderSlotChain(host, entry);
+   756					if (Object.values(entry.children).some((spec) => spec.scope !== "root")) {
+   757						const adapter = host.scope("session");
+   758						if (adapter === void 0) throw new SlotAssemblyError("entry declares a session child without an installed 'session' scope adapter");
+   759						kit["SessionProvider"] = scopeAreaProvider(adapter);
+   760					}
+   761				}
+
+===== E2-6 session scope comes from the ambient root ScopeProvider(session-maybe) / ui-session main binding =====
+--- profiles/default/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-renderer/lib/client.js:1267-1276 ---
+  1267			function createSlotRenderer() {
+  1268				return { renderRoot(host, ownerProps) {
+  1269					return (0, react_jsx_runtime.jsx)(HostContext.Provider, {
+  1270						value: host,
+  1271						children: (0, react_jsx_runtime.jsx)(RootStandardProvider, { children: (0, react_jsx_runtime.jsx)(ScopeProvider, {
+  1272							scope: "session-maybe",
+  1273							children: (0, react_jsx_runtime.jsx)(RootOutlet, { ownerProps })
+  1274						}) })
+  1275					});
+  1276				} };
+--- profiles/default/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-session/lib/client.js:800-806 ---
+   800					this.absent = createBindingSource(this.materializeAbsent());
+   801					this.current = createBindingSource(this.absent.value);
+   802					this.adapter = {
+   803						current: this.current,
+   804						bindingSource: (target) => this.bindingSource(target),
+   805						renderArea: renderSessionArea
+   806					};
+--- profiles/default/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-session/lib/client.js:930-940 ---
+   930					if (!this.active) return;
+   931					const byId = this.sessions.list.getSnapshot().byId;
+   932					const currentId = this.current.value.key;
+   933					const nextId = currentId !== void 0 && (this.sessions.retainInfo(currentId).getSnapshot().retainedBy.mainView ?? 0) > 0 ? currentId : Object.values(byId).find((candidate) => (candidate.retainedBy.mainView ?? 0) > 0)?.id;
+   934					this.watchMainRetention(nextId);
+   935					const owner = nextId === void 0 ? void 0 : this.sessions.binding(nextId);
+   936					const value = owner === void 0 ? this.absent.value : this.sourceFor(owner).value;
+   937					if (this.current.value === value) return;
+   938					this.current.value = value;
+   939					(0, _deepseek_ai_dsh_client_store.notifySubscribers)(this.current.listeners, "[ui-session] main binding");
+   940				}
+
+===== E2-7 why the whole stock panel is not the route: main=conversation is a keyed entry owning main.conversation =====
+--- profiles/default/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js:23035-23050 ---
+ 23035				slots.inject("main", function* () {
+ 23036					yield slots.register({
+ 23037						name: "main",
+ 23038						key: "conversation",
+ 23039						children: { "main.conversation": {
+ 23040							kind: "single",
+ 23041							scope: "session-maybe"
+ 23042						} }
+ 23043					}, ConversationPanel);
+ 23044					yield registerConversationRoot();
+ 23045					yield registerConversationContent();
+ 23046					yield registerConversationSession();
+ 23047					yield registerHeader();
+ 23048					yield registerSessionHeader();
+ 23049					yield registerComposerBar();
+ 23050				});
+--- profiles/default/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-layout/lib/client.js:641-668 ---
+   641					const disposeRegistration = ctx.slots.register({
+   642						name: "root",
+   643						locale: "common",
+   644						children: {
+   645							"sidebar": {
+   646								kind: "single",
+   647								scope: "root"
+   648							},
+   649							"main": {
+   650								kind: "keyed",
+   651								scope: "root"
+   652							},
+   653							"rightbar": {
+   654								kind: "single",
+   655								scope: "root"
+   656							},
+   657							"shell.bottom": {
+   658								kind: "single",
+   659								scope: "root"
+   660							},
+   661							"shell.overlay": {
+   662								kind: "list",
+   663								scope: "root"
+   664							},
+   665							"shell.leading": {
+   666								kind: "single",
+   667								scope: "root"
+   668							}
+--- profiles/default/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-layout/lib/client.js:117-121 ---
+   117			/** Subscribe to the main key without subscribing the column frame to each panel id. */
+   118			function MainPanel({ usePanelInfo, renderSlot }) {
+   119				return renderSlot("main", {}, { entryKey: usePanelInfo((info) => info.activePanelId) ?? "conversation" });
+   120			}
+   121			/**

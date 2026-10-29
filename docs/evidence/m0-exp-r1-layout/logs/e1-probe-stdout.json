@@ -1,0 +1,203 @@
+{
+  "pass": true,
+  "modes": {
+    "starhive": {
+      "url": "http://127.0.0.1:3082/?m0exp=starhive",
+      "ready": true,
+      "pass": true,
+      "slotErrorCount": 0,
+      "starhiveSlotCount": 7,
+      "checks": [
+        {
+          "name": "stock root rendered",
+          "selector": "[data-slot=\"root\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "stock sidebar slot",
+          "selector": "[data-slot=\"sidebar\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "stock main slot",
+          "selector": "[data-slot=\"main\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "stock rightbar slot",
+          "selector": "[data-slot=\"rightbar\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "stock shell.bottom slot",
+          "selector": "[data-slot=\"shell.bottom\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "stock shell.overlay slot",
+          "selector": "[data-slot=\"shell.overlay\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "injected overlay topbar",
+          "selector": "[data-slot=\"shell.overlay\"] [data-m0exp=\"topbar\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "no data-slot-error",
+          "selector": "[data-slot-error]",
+          "want": "absent",
+          "ok": true
+        },
+        {
+          "name": "keyed main=starhive panel",
+          "selector": "[data-m0exp=\"panel\"][data-m0exp-panel=\"starhive\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "panel upper region",
+          "selector": "[data-m0exp=\"upper\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "panel lower terminal placeholder",
+          "selector": "[data-m0exp=\"lower\"] [data-m0exp=\"terminal\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "stock conversation.content embedded in upper",
+          "selector": "[data-m0exp=\"upper\"] [data-conversation-content]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "stock conversation composer embedded",
+          "selector": "[data-m0exp=\"upper\"] [data-conversation-region=\"composer\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "stock conversation body slots rendered",
+          "selector": "[data-m0exp=\"upper\"] [data-slot=\"conversation.composer.bar\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "stock main=conversation not selected",
+          "selector": "[data-slot=\"main.conversation\"]",
+          "want": "absent",
+          "ok": true
+        },
+        {
+          "name": "no failed-plugins boot card",
+          "selector": "body text \"Failed to load plugins\"",
+          "want": "absent",
+          "ok": true
+        },
+        {
+          "name": "in-page switch to stock main=conversation",
+          "selector": "click [data-m0exp=\"tab-conversation\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "in-page switch back to keyed main=starhive",
+          "selector": "click [data-m0exp=\"tab-starhive\"]",
+          "want": "present",
+          "ok": true
+        }
+      ]
+    },
+    "conversation": {
+      "url": "http://127.0.0.1:3082/?m0exp=conversation",
+      "ready": true,
+      "pass": true,
+      "slotErrorCount": 0,
+      "starhiveSlotCount": 3,
+      "checks": [
+        {
+          "name": "stock root rendered",
+          "selector": "[data-slot=\"root\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "stock sidebar slot",
+          "selector": "[data-slot=\"sidebar\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "stock main slot",
+          "selector": "[data-slot=\"main\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "stock rightbar slot",
+          "selector": "[data-slot=\"rightbar\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "stock shell.bottom slot",
+          "selector": "[data-slot=\"shell.bottom\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "stock shell.overlay slot",
+          "selector": "[data-slot=\"shell.overlay\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "injected overlay topbar",
+          "selector": "[data-slot=\"shell.overlay\"] [data-m0exp=\"topbar\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "no data-slot-error",
+          "selector": "[data-slot-error]",
+          "want": "absent",
+          "ok": true
+        },
+        {
+          "name": "stock main=conversation selected",
+          "selector": "[data-slot=\"main\"] [data-slot=\"main.conversation\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "starhive panel not selected",
+          "selector": "[data-m0exp=\"panel\"]",
+          "want": "absent",
+          "ok": true
+        },
+        {
+          "name": "overlay topbar survives switching",
+          "selector": "[data-slot=\"shell.overlay\"] [data-m0exp=\"topbar\"]",
+          "want": "present",
+          "ok": true
+        },
+        {
+          "name": "no failed-plugins boot card",
+          "selector": "body text \"Failed to load plugins\"",
+          "want": "absent",
+          "ok": true
+        }
+      ]
+    }
+  }
+}

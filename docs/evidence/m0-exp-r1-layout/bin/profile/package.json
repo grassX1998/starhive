@@ -1,0 +1,14 @@
+{
+  "name": "dsh-profile-m0-exp",
+  "private": true,
+  "description": "M0 pre-experiment profile (one-off). Stock web bundles + the R1 injection experiment plugin. No product packages.",
+  "dependencies": {},
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app"
+      ]
+    }
+  }
+}
