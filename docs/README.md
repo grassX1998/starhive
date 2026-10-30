@@ -80,3 +80,9 @@ pnpm build && pnpm typecheck
 - 【事实】= DSH 实装源码 `path:line` 或本机命令输出；【设计】= 文档决策；【待验证】= 尚无证据。
 - 证据一律入 `docs/evidence/`（随仓库）；已证伪的结论（如 zstd magic 切帧）不得再被引用为可行方案。
 - v1 冻结文档中的设计决策不再作为实现依据；引用其【事实】需保持出处。
+
+### 待设计视图讨论提纲（Scenario / Flow / Device，源自 v3 设计过程，实现前与用户讨论）
+
+- **Scenario**：starhive 开发如何成为持久实体？主体是场景/项目/资源？ToDo 场景关联从何而来？跨设备？第一版只读还是可编辑？当前对话影响筛选吗？
+- **Flow**：优先呈现定义/运行/人工审批？三种 kind 如何展示？与 ToDo 关联字段？失败与 uncertain 的人工动作如何不另建状态机？
+- **Device**：只管设备还是含 agent/tmux？原 Vault/Grant/Review 配置/Memory 确认队列放哪？终端暂缓期哪些管理能力必须保留入口？与设置职责如何划分？
