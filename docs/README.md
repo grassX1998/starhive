@@ -69,8 +69,8 @@ pnpm build && pnpm typecheck
 
 ## 6. 临时文件纪律
 
-- `tmp/`（gitignore）是开发期临时产物的唯一去处：探针脚本、一次性截图、调试输出；各验证脚本自建自清（跑前清自己 scope）。
-- `pnpm tmp:clean` 一键清 tmp/ 与 .artifacts/ 的运行日志（rv3-magpie 仍写 .artifacts/）。
+- `.tmp/`（gitignore）是开发期临时产物的唯一去处：探针脚本、一次性截图、调试输出；各验证脚本自建自清（跑前清自己 scope）。
+- `pnpm tmp:clean` 一键清 .tmp/ 与 .artifacts/ 的运行日志（rv3-magpie 仍写 .artifacts/）。
 - **只有证据类产物进 `docs/evidence/`**（随仓库版本控制）；一次性实验代码随其证据目录存放并注明。
 - 会话隔离类运行时 home 一律系统 mktemp（OS 自清理），不落仓库目录。
 
