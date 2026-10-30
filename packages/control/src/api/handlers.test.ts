@@ -24,6 +24,7 @@ const AGENT = agentIdSchema.parse('agt_m1agent')
 const CONVERSATION = conversationIdSchema.parse('cnv_m1conversation')
 const SCENARIO = scenarioIdSchema.parse('scn_work')
 const PROJECT = projectIdSchema.parse('prj_starhive')
+const NATIVE_SESSION = 'session-00000000-0000-4000-8000-000000000001'
 
 function deps(overrides: Partial<Record<keyof StarhiveApiDeps, unknown>> = {}): StarhiveApiDeps {
   const base = {
@@ -77,6 +78,14 @@ function deps(overrides: Partial<Record<keyof StarhiveApiDeps, unknown>> = {}): 
     },
     store: { listAudit: () => [] },
     dshkit: { readTranscript: vi.fn() },
+    sessionsMgmt: {
+      listProjects: () => [],
+      upsertProject: vi.fn(),
+      deleteProject: () => true,
+      setProject: vi.fn(),
+      listManaged: async () => [],
+      recordClockReset: vi.fn(),
+    },
     tty: {
       sessions: () => ({ devices: [], sessions: [] }),
       attach: vi.fn(),
@@ -803,5 +812,124 @@ describe('M4 review/memory endpoints', () => {
     )
     expect(memory.ok).toBe(false)
     if (!memory.ok) expect(memory.error.code).toBe('not_configured')
+  })
+
+  it('serves session-management project CRUD under sm-projects/*', async () => {
+    const project = { id: PROJECT, name: '会话项目', createdAt: '2026-10-30T00:00:00.000Z' }
+    const listProjects = vi.fn(() => [project])
+    const upsertProject = vi.fn(() => ({ project, created: true }))
+    const deleteProject = vi.fn(() => true)
+    const api = handler({
+      sessionsMgmt: {
+        listProjects,
+        upsertProject,
+        deleteProject,
+        setProject: vi.fn(),
+        listManaged: async () => [],
+        recordClockReset: vi.fn(),
+      },
+    })
+
+    expect(await api('sm-projects/list', {}, new AbortController().signal, {})).toEqual({
+      ok: true,
+      value: [project],
+    })
+
+    const upserted = await api(
+      'sm-projects/upsert',
+      { projectId: PROJECT, name: '会话项目 v2' },
+      new AbortController().signal,
+      {},
+    )
+    expect(upserted.ok).toBe(true)
+    expect(upsertProject).toHaveBeenCalledWith({ id: PROJECT, name: '会话项目 v2' })
+
+    const deleted = await api(
+      'sm-projects/delete',
+      { projectId: PROJECT },
+      new AbortController().signal,
+      {},
+    )
+    expect(deleted).toEqual({ ok: true, value: { deleted: true } })
+    expect(deleteProject).toHaveBeenCalledWith(PROJECT)
+  })
+
+  it('forwards session-project/set, sessions-managed/list and clock-reset/record', async () => {
+    const setProject = vi.fn(() => ({ nativeSessionId: NATIVE_SESSION, projectId: null, changed: true }))
+    const listManaged = vi.fn(async () => [{ sessionId: NATIVE_SESSION }])
+    const recordClockReset = vi.fn(() => ({
+      nativeSessionId: NATIVE_SESSION,
+      kind: 'unstar' as const,
+      occurredAt: '2026-10-30T00:00:00.000Z',
+    }))
+    const api = handler({
+      sessionsMgmt: {
+        listProjects: () => [],
+        upsertProject: vi.fn(),
+        deleteProject: () => true,
+        setProject,
+        listManaged,
+        recordClockReset,
+      },
+    })
+
+    const bound = await api(
+      'session-project/set',
+      { nativeSessionId: NATIVE_SESSION, projectId: null },
+      new AbortController().signal,
+      {},
+    )
+    expect(bound.ok).toBe(true)
+    expect(setProject).toHaveBeenCalledWith(NATIVE_SESSION, null)
+
+    const managed = await api(
+      'sessions-managed/list',
+      {},
+      new AbortController().signal,
+      {},
+    )
+    expect(managed).toEqual({ ok: true, value: { sessions: [{ sessionId: NATIVE_SESSION }] } })
+    expect(listManaged).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) })
+
+    const reset = await api(
+      'clock-reset/record',
+      { nativeSessionId: NATIVE_SESSION, kind: 'unstar' },
+      new AbortController().signal,
+      {},
+    )
+    expect(reset.ok).toBe(true)
+    expect(recordClockReset).toHaveBeenCalledWith(NATIVE_SESSION, 'unstar')
+  })
+
+  it('rejects malformed clock-reset payloads before the domain and reports not_configured', async () => {
+    const recordClockReset = vi.fn()
+    const api = handler({
+      sessionsMgmt: {
+        listProjects: () => [],
+        upsertProject: vi.fn(),
+        deleteProject: () => true,
+        setProject: vi.fn(),
+        listManaged: async () => [],
+        recordClockReset,
+      },
+    })
+    const invalid = await api(
+      'clock-reset/record',
+      { nativeSessionId: NATIVE_SESSION, kind: 'archive' },
+      new AbortController().signal,
+      {},
+    )
+    expect(invalid.ok).toBe(false)
+    if (!invalid.ok) expect(invalid.error.code).toBe('invalid_request')
+    expect(recordClockReset).not.toHaveBeenCalled()
+
+    const missing = await handler({ sessionsMgmt: undefined })(
+      'sm-projects/list',
+      {},
+      new AbortController().signal,
+      {},
+    )
+    expect(missing.ok).toBe(false)
+    if (!missing.ok) expect(missing.error.code).toBe('not_configured')
   })
 })

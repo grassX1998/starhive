@@ -16,7 +16,11 @@ export type DshKitErrorCode =
   | 'prompt_timeout'
   | 'cancel_failed'
   | 'transcript_read_failed'
+  | 'session_list_failed'
   | 'archive_failed'
+  | 'archive_active'
+  | 'unarchive_failed'
+  | 'pin_failed'
   | 'tool_registration_failed'
   | 'driver_failed'
 
@@ -56,6 +60,10 @@ export function normalizeDshError(error: unknown, fallback: DshKitErrorCode): Ds
   if (name === 'SessionPersistenceNotFoundError' || name === 'WorkspaceUnknownSessionError') {
     const message = error instanceof Error ? error.message : String(error)
     return new DshKitError('session_not_found', message, { cause: error })
+  }
+  if (name === 'WorkspaceActiveSessionError') {
+    const message = error instanceof Error ? error.message : String(error)
+    return new DshKitError('archive_active', message, { cause: error })
   }
   return normalizeError(error, fallback)
 }

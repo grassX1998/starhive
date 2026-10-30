@@ -140,6 +140,62 @@ function runDriverContract(label: string, factory: () => DshDriver): void {
       await driver.disposeSession(session)
     })
 
+    it('listSessions reports host rows with running/blank/lastPromptAt', async () => {
+      const driver = factory()
+      const session = await driver.createSession({ sessionId: 'contract-list' })
+      const idle = (await driver.listSessions()).find(
+        (row) => row.sessionId === 'contract-list',
+      )
+      expect(idle).toMatchObject({ running: false, blank: true, lastPromptAt: null })
+
+      const pending = driver.prompt(session, { text: 'slow list row', requestId: 'l1' })
+      const running = (await driver.listSessions()).find(
+        (row) => row.sessionId === 'contract-list',
+      )
+      expect(running?.running).toBe(true)
+      expect(running?.blank).toBe(false)
+      expect(typeof running?.lastPromptAt).toBe('number')
+
+      await driver.cancel(session)
+      await pending
+      const settled = (await driver.listSessions()).find(
+        (row) => row.sessionId === 'contract-list',
+      )
+      expect(settled?.running).toBe(false)
+      await driver.disposeSession(session)
+    })
+
+    it('pin/unpin maintain the pin set and unarchive restores archived sessions', async () => {
+      const driver = factory()
+      const first = await driver.createSession({ sessionId: 'contract-pin-a' })
+      const second = await driver.createSession({ sessionId: 'contract-pin-b' })
+
+      await driver.pinSession('contract-pin-a')
+      await driver.pinSession('contract-pin-b')
+      expect(driver.pinnedSessionIds()).toEqual(['contract-pin-b', 'contract-pin-a'])
+      await driver.pinSession('contract-pin-a')
+      expect(driver.pinnedSessionIds()).toEqual(['contract-pin-b', 'contract-pin-a'])
+
+      await driver.unpinSession('contract-pin-a')
+      await driver.unpinSession('contract-pin-missing')
+      expect(driver.pinnedSessionIds()).toEqual(['contract-pin-b'])
+
+      // Archiving drops the pin in the same durable write.
+      await driver.archiveSession('contract-pin-b')
+      expect(driver.isSessionArchived('contract-pin-b')).toBe(true)
+      expect(driver.pinnedSessionIds()).toEqual([])
+
+      await driver.unarchiveSession('contract-pin-b')
+      await driver.unarchiveSession('contract-pin-missing')
+      expect(driver.isSessionArchived('contract-pin-b')).toBe(false)
+
+      await expect(driver.pinSession('contract-pin-missing')).rejects.toMatchObject({
+        code: 'session_not_found',
+      })
+      await driver.disposeSession(first)
+      await driver.disposeSession(second)
+    })
+
     it('archiveSession marks the archive set but leaves the transcript readable unchanged', async () => {
       const driver = factory()
       const session = await driver.createSession({ sessionId: 'contract-archive' })

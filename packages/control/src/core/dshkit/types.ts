@@ -24,8 +24,16 @@
  * - `$DSH/node_modules/@deepseek-ai/dsh-session-persistence/lib/types/index.d.ts:133,160`
  *   `open(id, 'read')` / `stat(id)`；`handle.d.ts:75` 的 `read(offset,length)`
  *   （offset 为**包含式** seq，补读传 `cursor + 1`）。
- * - `$DSH/node_modules/@deepseek-ai/dsh-workspace/lib/types/index.d.ts:196,214`
- *   `archivedSessionIds` / `archiveSession(id,{stopActivity?})`。
+ * - `$DSH/node_modules/@deepseek-ai/dsh-workspace/lib/types/index.d.ts:196,214,225,231,239,248`
+ *   `archivedSessionIds` / `archiveSession(id,{stopActivity?})` /
+ *   `unarchiveSession(id)` / `pinnedSessionIds` / `pinSession` / `unpinSession`。
+ * - `$DSH/node_modules/@deepseek-ai/dsh-web-app/node_modules/@deepseek-ai/dsh-api-session-controller/lib/types/index.d.ts`
+ *   `sessionController.list(request, signal)`（Host 侧会话列表）。
+ * - 同包 `types.d.ts:135-146,246-252`：`SessionSummary`（`updatedAt` /
+ *   `running` / `blank` / 可选 `origin`、`cwd`、`projections`）与
+ *   `SessionListValue`。`lastPromptAt` 藏在
+ *   `projections.values.sessionListMetadata`；`retainedBy` 只在客户端
+ *   session service（前端引用计数），Host 列表不带，故此处为可选字段。
  * - `$DSH/node_modules/@deepseek-ai/dsh-tools/lib/types/index.d.ts:50`
  *   `ctx.tools.register(definition, options)`；`schema.d.ts:248` 的 `defineTool`。
  * - `$DSH/node_modules/@deepseek-ai/dsh-llm/lib/types/message.d.ts:213` /
@@ -147,6 +155,33 @@ export interface DshSessionStat {
   readonly location?: { readonly kind: string; readonly path: string }
 }
 
+/**
+ * Host 侧会话列表的一行（`SessionSummary` 的结构投影）。
+ *
+ * `updatedAt` 是 DSH 的列表排序键；`lastPromptAt` 来自
+ * `sessionListMetadata`，是"最后一次人工 prompt"的权威时间，缺失时上层
+ * 退回 `updatedAt`。`retainedBy` 只在客户端引用计数层存在；真实 Host 列表
+ * 不带时保持 `undefined`，扫描器按"无 retain"处理。
+ */
+export interface DshSessionSummary {
+  /** 原生 DSH sessionId。 */
+  readonly sessionId: string
+  /** 会话最后活动时间（Unix epoch 毫秒）。 */
+  readonly updatedAt: number
+  /** 当前是否持有在途 Agent 回合。 */
+  readonly running: boolean
+  /** 是否尚未发生过任何回合。 */
+  readonly blank: boolean
+  /** 最后一次人工 prompt 时间；无则为 null，未知则省略。 */
+  readonly lastPromptAt?: number | null
+  /** 客户端引用来源计数；Host 列表通常不提供。 */
+  readonly retainedBy?: Readonly<Record<string, number>>
+  /** DSH 的 `origin`（例如 `subagent`）。 */
+  readonly origin?: string
+  /** 会话工作目录。 */
+  readonly cwd?: string
+}
+
 /** 工具定义：真实对象由 `defineTool` 构造，驱动只透传给 `ctx.tools.register`。 */
 export interface DshToolDefinition {
   /** 模型可见的工具名。 */
@@ -191,10 +226,22 @@ export interface DshDriver {
   ): Promise<DshTranscriptPage>
   /** 观测持久化快照；会话不存在时返回 undefined。 */
   statSession(sessionId: string, options?: { readonly signal?: AbortSignal }): Promise<DshSessionStat | undefined>
+  /** 读 Host 侧会话列表（不激活 Agent）。 */
+  listSessions(options?: {
+    readonly signal?: AbortSignal
+  }): Promise<readonly DshSessionSummary[]>
   /** 归档会话（只写归档集合，不冻结日志）。 */
   archiveSession(sessionId: string, options?: { readonly stopActivity?: boolean }): Promise<void>
+  /** 从归档集合恢复会话（幂等）。 */
+  unarchiveSession(sessionId: string): Promise<void>
   /** 会话是否在归档集合中。 */
   isSessionArchived(sessionId: string): boolean
+  /** 当前 pin 集合（最近 pin 在前）。 */
+  pinnedSessionIds(): readonly string[]
+  /** 星标一个未归档会话（幂等）。 */
+  pinSession(sessionId: string): Promise<void>
+  /** 取消星标（幂等）。 */
+  unpinSession(sessionId: string): Promise<void>
   /** 注册工具，返回精确的注销函数。 */
   registerTool(definition: DshToolDefinition, options?: DshToolRegistrationOptions): DshToolDisposer
 }

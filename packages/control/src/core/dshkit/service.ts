@@ -18,12 +18,13 @@
  * @module @starhive/control/core/dshkit/service
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { DshKitError, normalizeError } from './errors.js'
+import { DshKitError, normalizeDshError, normalizeError } from './errors.js'
 import type {
   DshDriver,
   DshEvent,
   DshSessionHandle,
   DshSessionStat,
+  DshSessionSummary,
   DshToolDefinition,
   DshToolDisposer,
   DshToolRegistrationOptions,
@@ -408,6 +409,54 @@ export class DshKitService {
     }
   }
 
+  /** Host 侧会话列表（不激活 Agent）。 */
+  async listSessions(
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<readonly DshSessionSummary[]> {
+    this.ensureOpen()
+    try {
+      return await this.driver.listSessions(options)
+    } catch (error) {
+      throw normalizeError(error, 'session_list_failed')
+    }
+  }
+
+  /** 当前 pin 集合（最近 pin 在前）。 */
+  pinnedSessionIds(): readonly string[] {
+    this.ensureOpen()
+    return this.driver.pinnedSessionIds()
+  }
+
+  /** 从归档集合恢复（幂等）。 */
+  async unarchiveSession(sessionId: string): Promise<void> {
+    this.ensureOpen()
+    try {
+      await this.driver.unarchiveSession(sessionId)
+    } catch (error) {
+      throw normalizeDshError(error, 'unarchive_failed')
+    }
+  }
+
+  /** 星标一个未归档会话（幂等）。 */
+  async pinSession(sessionId: string): Promise<void> {
+    this.ensureOpen()
+    try {
+      await this.driver.pinSession(sessionId)
+    } catch (error) {
+      throw normalizeDshError(error, 'pin_failed')
+    }
+  }
+
+  /** 取消星标（幂等）。 */
+  async unpinSession(sessionId: string): Promise<void> {
+    this.ensureOpen()
+    try {
+      await this.driver.unpinSession(sessionId)
+    } catch (error) {
+      throw normalizeDshError(error, 'pin_failed')
+    }
+  }
+
   /** 会话自 `seq` 之后是否还有事件（归档准入/MV-7 用）。 */
   async hasEventsAfter(sessionId: string, seq: number): Promise<boolean> {
     this.ensureOpen()
@@ -442,7 +491,7 @@ export class DshKitService {
         options.stopActivity === undefined ? undefined : { stopActivity: options.stopActivity },
       )
     } catch (error) {
-      throw normalizeError(error, 'archive_failed')
+      throw normalizeDshError(error, 'archive_failed')
     }
 
     const after = await this.readAllEvents(sessionId)

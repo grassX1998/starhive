@@ -23,6 +23,7 @@ import type {
   DshResumeSessionOptions,
   DshSessionHandle,
   DshSessionStat,
+  DshSessionSummary,
   DshToolDefinition,
   DshToolDisposer,
   DshToolRegistrationOptions,
@@ -74,6 +75,37 @@ interface DshStatLike {
   readonly location?: { readonly kind: string; readonly path: string }
 }
 
+/** Host 列表行（`dsh-api-session-controller/lib/types/types.d.ts:135-146`）。 */
+interface DshSessionSummaryLike {
+  readonly sessionId: string
+  readonly updatedAt: number
+  readonly running: boolean
+  readonly blank: boolean
+  readonly origin?: string
+  readonly cwd?: string
+  readonly projections?: {
+    readonly values?: {
+      readonly sessionListMetadata?: {
+        readonly lastPromptAt?: number | null
+      }
+    }
+  }
+}
+
+/** `ctx.sessionController.list` 的结构面（同包 index.d.ts）。 */
+interface DshSessionControllerLike {
+  list(
+    request: { readonly cursor?: string },
+    signal: AbortSignal,
+  ): Promise<{ readonly items: readonly DshSessionSummaryLike[] }>
+}
+
+function lastPromptAtOf(item: DshSessionSummaryLike): number | null | undefined {
+  const value = item.projections?.values?.sessionListMetadata?.lastPromptAt
+  if (value === null) return null
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
 /**
  * DSH 宿主暴露给插件的服务面。所有方法都来自公开类型声明，不含私有字段。
  */
@@ -108,12 +140,17 @@ export interface DshHostLike {
       options?: { readonly signal?: AbortSignal },
     ): Promise<DshStatLike | undefined>
   }
+  readonly sessionController: DshSessionControllerLike
   readonly workspaceRegistry: {
     readonly archivedSessionIds: readonly string[]
+    readonly pinnedSessionIds: readonly string[]
     archiveSession(
       sessionId: string,
       options?: { readonly stopActivity?: boolean },
     ): Promise<void>
+    unarchiveSession(sessionId: string): Promise<void>
+    pinSession(sessionId: string): Promise<void>
+    unpinSession(sessionId: string): Promise<void>
   }
   readonly tools: {
     register(
@@ -509,6 +546,29 @@ export class DshDriverImpl implements DshDriver {
     }
   }
 
+  async listSessions(
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<readonly DshSessionSummary[]> {
+    try {
+      const signal = options.signal ?? new AbortController().signal
+      const value = await this.host.sessionController.list({}, signal)
+      return value.items.map((item) => {
+        const lastPromptAt = lastPromptAtOf(item)
+        return {
+          sessionId: String(item.sessionId),
+          updatedAt: Number(item.updatedAt),
+          running: item.running === true,
+          blank: item.blank === true,
+          ...(lastPromptAt === undefined ? {} : { lastPromptAt }),
+          ...(item.origin === undefined ? {} : { origin: item.origin }),
+          ...(item.cwd === undefined ? {} : { cwd: item.cwd }),
+        }
+      })
+    } catch (error) {
+      throw normalizeDshError(error, 'session_list_failed')
+    }
+  }
+
   async archiveSession(
     sessionId: string,
     options: { readonly stopActivity?: boolean } = {},
@@ -523,8 +583,36 @@ export class DshDriverImpl implements DshDriver {
     }
   }
 
+  async unarchiveSession(sessionId: string): Promise<void> {
+    try {
+      await this.host.workspaceRegistry.unarchiveSession(sessionId)
+    } catch (error) {
+      throw normalizeDshError(error, 'unarchive_failed')
+    }
+  }
+
   isSessionArchived(sessionId: string): boolean {
     return this.host.workspaceRegistry.archivedSessionIds.includes(sessionId)
+  }
+
+  pinnedSessionIds(): readonly string[] {
+    return [...this.host.workspaceRegistry.pinnedSessionIds]
+  }
+
+  async pinSession(sessionId: string): Promise<void> {
+    try {
+      await this.host.workspaceRegistry.pinSession(sessionId)
+    } catch (error) {
+      throw normalizeDshError(error, 'pin_failed')
+    }
+  }
+
+  async unpinSession(sessionId: string): Promise<void> {
+    try {
+      await this.host.workspaceRegistry.unpinSession(sessionId)
+    } catch (error) {
+      throw normalizeDshError(error, 'pin_failed')
+    }
   }
 
   registerTool(

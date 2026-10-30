@@ -189,6 +189,44 @@ describe('archive', () => {
   })
 })
 
+describe('session management face', () => {
+  it('lists host sessions, pins/unpins and unarchives through the driver', async () => {
+    const { kit } = makeKit()
+    await kit.createSession({ sessionId: 'svc-mgmt-a' })
+    await kit.createSession({ sessionId: 'svc-mgmt-b' })
+
+    const rows = await kit.listSessions()
+    expect(rows.map((row) => row.sessionId)).toEqual(['svc-mgmt-a', 'svc-mgmt-b'])
+    expect(rows[0]).toMatchObject({ running: false, blank: true, lastPromptAt: null })
+
+    await kit.pinSession('svc-mgmt-a')
+    await kit.pinSession('svc-mgmt-b')
+    expect(kit.pinnedSessionIds()).toEqual(['svc-mgmt-b', 'svc-mgmt-a'])
+    await kit.unpinSession('svc-mgmt-a')
+    expect(kit.pinnedSessionIds()).toEqual(['svc-mgmt-b'])
+
+    await kit.archiveSession('svc-mgmt-b')
+    expect(kit.isArchived('svc-mgmt-b')).toBe(true)
+    await kit.unarchiveSession('svc-mgmt-b')
+    expect(kit.isArchived('svc-mgmt-b')).toBe(false)
+    await kit.shutdown()
+  })
+
+  it('rejects session management calls after shutdown', async () => {
+    const { kit } = makeKit()
+    await kit.createSession({ sessionId: 'svc-mgmt-closed' })
+    await kit.shutdown()
+    await expect(kit.listSessions()).rejects.toMatchObject({ code: 'driver_failed' })
+    await expect(kit.unarchiveSession('svc-mgmt-closed')).rejects.toMatchObject({
+      code: 'driver_failed',
+    })
+    await expect(kit.pinSession('svc-mgmt-closed')).rejects.toMatchObject({
+      code: 'driver_failed',
+    })
+    expect(() => kit.pinnedSessionIds()).toThrow(DshKitError)
+  })
+})
+
 describe('tool face', () => {
   it('delegates registration and registration errors to the driver', async () => {
     const { kit, store } = makeKit()

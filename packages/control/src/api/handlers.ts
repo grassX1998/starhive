@@ -33,6 +33,7 @@ import {
   memoryIdSchema,
   memoryKindSchema,
   memoryScopeSchema,
+  nativeSessionIdSchema,
   projectIdSchema,
   requestKeySchema,
   resourceIdSchema,
@@ -65,6 +66,7 @@ import type { DshKitService } from '../core/dshkit/index.js'
 import type { FlowService } from '../flow/index.js'
 import type { MemoryService } from '../memory/index.js'
 import type { ReviewService } from '../review/index.js'
+import type { SessionsMgmtService } from '../sessions-mgmt/index.js'
 import type { StoreService } from '../core/store/index.js'
 import type { ScenarioService } from '../scenarios/index.js'
 import type { TaskListFilter, TaskService } from '../tasks/index.js'
@@ -130,6 +132,19 @@ export interface StarhiveApiDeps {
     | 'fireTrigger'
   >
   readonly review?: Pick<ReviewService, 'configure' | 'list' | 'listResults'>
+  /**
+   * Session-management metadata (docs/21 §1.3). Optional so the adapter stays
+   * usable in tests that only exercise other domains; the plugin injects it.
+   */
+  readonly sessionsMgmt?: Pick<
+    SessionsMgmtService,
+    | 'listProjects'
+    | 'upsertProject'
+    | 'deleteProject'
+    | 'setProject'
+    | 'listManaged'
+    | 'recordClockReset'
+  >
   readonly memory?: Pick<
     MemoryService,
     | 'listFacts'
@@ -296,6 +311,38 @@ const projectUpsertSchema = z
 const projectDeleteSchema = z
   .object({
     projectId: projectIdSchema,
+  })
+  .strict()
+
+/**
+ * Session-management projects are a separate concept from the scenario-bound
+ * `projects/*` review targets, so they get their own `sm-projects/*` namespace
+ * instead of shadowing the existing endpoints.
+ */
+const smProjectUpsertSchema = z
+  .object({
+    projectId: projectIdSchema.optional(),
+    name: z.string().min(1).max(200),
+  })
+  .strict()
+
+const smProjectDeleteSchema = z
+  .object({
+    projectId: projectIdSchema,
+  })
+  .strict()
+
+const sessionProjectSetSchema = z
+  .object({
+    nativeSessionId: nativeSessionIdSchema,
+    projectId: projectIdSchema.nullable(),
+  })
+  .strict()
+
+const clockResetRecordSchema = z
+  .object({
+    nativeSessionId: nativeSessionIdSchema,
+    kind: z.enum(['restore', 'unstar']),
   })
   .strict()
 
@@ -663,6 +710,15 @@ function requireMemory(deps: StarhiveApiDeps): NonNullable<StarhiveApiDeps['memo
   return deps.memory
 }
 
+function requireSessionsMgmt(
+  deps: StarhiveApiDeps,
+): NonNullable<StarhiveApiDeps['sessionsMgmt']> {
+  if (deps.sessionsMgmt === undefined) {
+    throw new ApiError('not_configured', 'session-management surface is not mounted')
+  }
+  return deps.sessionsMgmt
+}
+
 function failureFrom(error: unknown): StarhiveApiFailure {  if (error instanceof ApiError) {
     return { code: error.code, message: error.message, details: error.details }
   }
@@ -867,6 +923,39 @@ export function createStarhiveApiHandler(
     'projects/delete': (payload) => {
       const input = parse(projectDeleteSchema, payload, 'projects/delete')
       return { deleted: deps.scenarios.deleteProject(input.projectId) }
+    },
+
+    'sm-projects/list': (payload) => {
+      parse(emptySchema, payload ?? {}, 'sm-projects/list')
+      return requireSessionsMgmt(deps).listProjects()
+    },
+
+    'sm-projects/upsert': (payload) => {
+      const input = parse(smProjectUpsertSchema, payload, 'sm-projects/upsert')
+      return requireSessionsMgmt(deps).upsertProject({
+        ...(input.projectId === undefined ? {} : { id: input.projectId }),
+        name: input.name,
+      })
+    },
+
+    'sm-projects/delete': (payload) => {
+      const input = parse(smProjectDeleteSchema, payload, 'sm-projects/delete')
+      return { deleted: requireSessionsMgmt(deps).deleteProject(input.projectId) }
+    },
+
+    'session-project/set': (payload) => {
+      const input = parse(sessionProjectSetSchema, payload, 'session-project/set')
+      return requireSessionsMgmt(deps).setProject(input.nativeSessionId, input.projectId)
+    },
+
+    'sessions-managed/list': async (payload, signal) => {
+      parse(emptySchema, payload ?? {}, 'sessions-managed/list')
+      return { sessions: await requireSessionsMgmt(deps).listManaged({ signal }) }
+    },
+
+    'clock-reset/record': (payload) => {
+      const input = parse(clockResetRecordSchema, payload, 'clock-reset/record')
+      return requireSessionsMgmt(deps).recordClockReset(input.nativeSessionId, input.kind)
     },
 
     'scenarios/delete': (payload) => {

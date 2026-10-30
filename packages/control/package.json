@@ -56,6 +56,10 @@
       "types": "./lib/review/index.d.ts",
       "default": "./lib/review/index.js"
     },
+    "./sessions-mgmt": {
+      "types": "./lib/sessions-mgmt/index.d.ts",
+      "default": "./lib/sessions-mgmt/index.js"
+    },
     "./memory": {
       "types": "./lib/memory/index.d.ts",
       "default": "./lib/memory/index.js"

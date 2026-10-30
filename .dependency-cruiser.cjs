@@ -31,6 +31,7 @@ const CONTROL_DOMAINS = {
   scenarios: ['core/store'],
   flow: ['core/store', 'tasks', 'todo', 'core/policy'],
   review: ['core/store', 'flow', 'todo'],
+  'sessions-mgmt': ['core/store', 'core/dshkit'],
   todo: ['core/store', 'tasks'],
   memory: ['core/store', 'flow', 'tasks', 'todo'],
   vaultsvc: ['core/store', 'core/policy'],

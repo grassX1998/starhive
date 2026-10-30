@@ -11,7 +11,13 @@ import { DshKitService } from './service.js'
 describe('dshkit Cordis plugin surface', () => {
   it('exposes the loader contract and the DSH host dependencies', () => {
     expect(plugin.name).toBe('starhive-dshkit')
-    expect(plugin.inject).toEqual(['agents', 'sessionPersistence', 'workspaceRegistry', 'tools'])
+    expect(plugin.inject).toEqual([
+      'agents',
+      'sessionPersistence',
+      'sessionController',
+      'workspaceRegistry',
+      'tools',
+    ])
     expect(typeof plugin.apply).toBe('function')
     expect(plugin.apply.length).toBeLessThanOrEqual(2)
     expect(plugin.SERVICE_NAME).toBe('starhive.dshkit')

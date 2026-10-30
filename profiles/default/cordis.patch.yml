@@ -46,6 +46,14 @@
     - id: starhive-dshkit
       name: '@starhive/control/core/dshkit'
 
+    # Session management metadata (docs/21 §1.3): projects, single project
+    # ownership, restore/unstar clock resets, and the 7-day auto-archive scan
+    # over the Host session list. 0 disables the timer (tests/manual drive).
+    - id: starhive-sessions-mgmt
+      name: '@starhive/control/sessions-mgmt'
+      config:
+        tickIntervalMs: 30000
+
     # The node-facing WS gateway listens on its own port, separate from the DSH
     # web HTTP port (`--port`).
     - id: starhive-transport

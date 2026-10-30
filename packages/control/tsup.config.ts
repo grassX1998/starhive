@@ -17,6 +17,7 @@ export default defineConfig({
     'scenarios/index': 'src/scenarios/index.ts',
     'flow/index': 'src/flow/index.ts',
     'review/index': 'src/review/index.ts',
+    'sessions-mgmt/index': 'src/sessions-mgmt/index.ts',
     'memory/index': 'src/memory/index.ts',
     'vaultsvc/index': 'src/vaultsvc/index.ts',
     'todo/index': 'src/todo/index.ts',

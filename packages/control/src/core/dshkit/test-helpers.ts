@@ -19,6 +19,7 @@ import type {
   DshResumeSessionOptions,
   DshSessionHandle,
   DshSessionStat,
+  DshSessionSummary,
   DshToolDefinition,
   DshToolDisposer,
   DshToolRegistrationOptions,
@@ -43,6 +44,10 @@ interface MockSession {
 export class MockStore {
   readonly sessions = new Map<string, MockSession>()
   readonly tools = new Map<string, DshToolDefinition>()
+  /** 列表行的显式覆盖（`updatedAt` / `retainedBy` 等测试驱动字段）。 */
+  readonly summaries = new Map<string, Partial<DshSessionSummary>>()
+  /** pin 集合，最近 pin 在前（与 WorkspaceRegistry 语义一致）。 */
+  readonly pinned: string[] = []
 
   session(id: string): MockSession {
     const session = this.sessions.get(id)
@@ -50,6 +55,11 @@ export class MockStore {
       throw new DshKitError('session_not_found', `session ${id} does not exist`)
     }
     return session
+  }
+
+  /** 覆盖下一次 `listSessions` 中该会话的投影字段。 */
+  setSummary(id: string, summary: Partial<DshSessionSummary>): void {
+    this.summaries.set(id, { ...this.summaries.get(id), ...summary })
   }
 
   append(
@@ -240,6 +250,28 @@ export class MockDshDriver implements DshDriver {
     }
   }
 
+  async listSessions(): Promise<readonly DshSessionSummary[]> {
+    const rows: DshSessionSummary[] = []
+    for (const record of this.store.sessions.values()) {
+      const override = this.store.summaries.get(record.id) ?? {}
+      const lastEvent = record.events.at(-1)
+      const lastPrompt = [...record.events]
+        .reverse()
+        .find((event) => event.type === 'user/message')
+      rows.push({
+        sessionId: record.id,
+        updatedAt: override.updatedAt ?? lastEvent?.time ?? 1_700_000_000_000,
+        running: override.running ?? record.pending !== undefined,
+        blank: override.blank ?? record.turn === 0,
+        lastPromptAt: override.lastPromptAt ?? lastPrompt?.time ?? null,
+        ...(override.retainedBy === undefined ? {} : { retainedBy: override.retainedBy }),
+        ...(override.origin === undefined ? {} : { origin: override.origin }),
+        ...(override.cwd === undefined ? {} : { cwd: override.cwd }),
+      })
+    }
+    return rows
+  }
+
   async archiveSession(
     sessionId: string,
     options: { readonly stopActivity?: boolean } = {},
@@ -247,10 +279,34 @@ export class MockDshDriver implements DshDriver {
     void options
     const record = this.store.session(sessionId)
     record.archived = true
+    const pinIndex = this.store.pinned.indexOf(sessionId)
+    if (pinIndex >= 0) this.store.pinned.splice(pinIndex, 1)
+  }
+
+  async unarchiveSession(sessionId: string): Promise<void> {
+    const record = this.store.sessions.get(sessionId)
+    if (record !== undefined) record.archived = false
   }
 
   isSessionArchived(sessionId: string): boolean {
     return this.store.sessions.get(sessionId)?.archived === true
+  }
+
+  pinnedSessionIds(): readonly string[] {
+    return [...this.store.pinned]
+  }
+
+  async pinSession(sessionId: string): Promise<void> {
+    const record = this.store.session(sessionId)
+    if (record.archived) {
+      throw new DshKitError('pin_failed', `session ${sessionId} is archived and cannot be pinned`)
+    }
+    if (!this.store.pinned.includes(sessionId)) this.store.pinned.unshift(sessionId)
+  }
+
+  async unpinSession(sessionId: string): Promise<void> {
+    const index = this.store.pinned.indexOf(sessionId)
+    if (index >= 0) this.store.pinned.splice(index, 1)
   }
 
   registerTool(

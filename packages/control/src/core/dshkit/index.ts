@@ -21,9 +21,16 @@ export const name = 'starhive-dshkit'
 
 /**
  * 依赖的 DSH 宿主服务；缺任一项即不激活（fail-fast，不静默降级）。
- * 键名取自 DSH 各自的模块声明（agents/sessionPersistence/workspaceRegistry/tools）。
+ * 键名取自 DSH 各自的模块声明
+ * （agents/sessionPersistence/sessionController/workspaceRegistry/tools）。
  */
-export const inject: string[] = ['agents', 'sessionPersistence', 'workspaceRegistry', 'tools']
+export const inject: string[] = [
+  'agents',
+  'sessionPersistence',
+  'sessionController',
+  'workspaceRegistry',
+  'tools',
+]
 
 /** Cordis 服务键。 */
 export const SERVICE_NAME = 'starhive.dshkit'
@@ -80,6 +87,7 @@ export type {
   DshResumeSessionOptions,
   DshSessionHandle,
   DshSessionStat,
+  DshSessionSummary,
   DshToolDefinition,
   DshToolDisposer,
   DshToolRegistrationOptions,

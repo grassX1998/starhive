@@ -17,6 +17,7 @@ const entries = {
   scenarios: { path: '../lib/scenarios/index.js', name: 'starhive-scenarios' },
   flow: { path: '../lib/flow/index.js', name: 'starhive-flow' },
   review: { path: '../lib/review/index.js', name: 'starhive-review' },
+  sessionsMgmt: { path: '../lib/sessions-mgmt/index.js', name: 'starhive-sessions-mgmt' },
   memory: { path: '../lib/memory/index.js', name: 'starhive-memory' },
   vaultsvc: { path: '../lib/vaultsvc/index.js', name: 'starhive-vaultsvc' },
   todo: { path: '../lib/todo/index.js', name: 'starhive-todo' },
