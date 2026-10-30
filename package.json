@@ -16,7 +16,9 @@
     "clean": "pnpm -r --filter './packages/*' run clean",
     "lint": "dependency-cruiser packages/*/src scripts && eslint . && node scripts/check-package-deps.mjs && node scripts/check-web-externals.mjs",
     "lint:selftest": "node scripts/lint-selftest.mjs",
-    "docs:check": "node scripts/docs-check.mjs"
+    "docs:check": "node scripts/docs-check.mjs",
+    "tmp:clean": "rm -rf tmp/* && rm -f .artifacts/*.log .artifacts/rv3-*.json .artifacts/rv3-*.yml",
+    "tmp": "mkdir -p tmp"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.0.6-alpha.1",

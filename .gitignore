@@ -2,6 +2,7 @@
 *.log
 node_modules/
 .artifacts/
+tmp/
 profiles/*/.plugin-manager/
 packages/*/lib/
 packages/*/dist/
