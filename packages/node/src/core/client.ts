@@ -379,6 +379,14 @@ export class NodeCore {
     return parsed.data
   }
 
+  /**
+   * Volatile send: no outbox row, no reconnect replay. Used by tty bytes and
+   * attachment control (oracle-plan §2.5); a dropped socket discards the frame.
+   */
+  sendVolatile(draft: EnvelopeDraft): Envelope {
+    return this.sendEphemeral(draft)
+  }
+
   /** Registration/heartbeat: not persisted (they are per-connection liveness, not work). */
   private sendEphemeral(draft: EnvelopeDraft): Envelope {
     const envelope = this.buildEnvelope(draft)
@@ -449,6 +457,13 @@ export class NodeCore {
     }
 
     const envelope = result.envelope
+    // tty bytes/attachment control are volatile: memory-only dispatch, no inbox
+    // row, no duplicate persistence, no replay after reconnect.
+    if (envelope.type.startsWith('tty.')) {
+      this.ack(envelope.messageId, false)
+      this.dispatchVolatile(envelope)
+      return
+    }
     const inserted = this.store.insertInbox(envelope)
     this.ack(envelope.messageId, !inserted)
 
@@ -496,6 +511,30 @@ export class NodeCore {
     void this.runHandlers(envelope, [...handlers])
   }
 
+  /** Volatile dispatch: handler failure is reported, no inbox row to update. */
+  private dispatchVolatile(envelope: Envelope): void {
+    const handlers = this.handlers.get(envelope.type)
+    if (handlers === undefined || handlers.size === 0) {
+      this.reject(
+        { ok: false, code: 'unregistered_type', type: envelope.type },
+        envelope.messageId,
+      )
+      return
+    }
+    void (async () => {
+      try {
+        for (const handler of [...handlers]) await handler(envelope)
+      } catch (error) {
+        // Metadata only; terminal payloads never enter logs.
+        this.logger.warn('[starhive-node-core] volatile handler failed', {
+          messageId: envelope.messageId,
+          type: envelope.type,
+          error: error instanceof Error ? error.name : 'unknown',
+        })
+      }
+    })()
+  }
+
   private async runHandlers(
     envelope: Envelope,
     handlers: readonly AnyEnvelopeHandler[],
@@ -508,14 +547,14 @@ export class NodeCore {
       this.logger.error('[starhive-node-core] handler failed', {
         messageId: envelope.messageId,
         type: envelope.type,
-        error,
+        error: error instanceof Error ? error.name : 'unknown',
       })
       this.reject(
         {
           ok: false,
           code: 'handler_error',
           type: envelope.type,
-          message: error instanceof Error ? error.message : String(error),
+          message: error instanceof Error ? error.name : 'unknown',
         },
         envelope.messageId,
       )
@@ -538,7 +577,13 @@ export class NodeCore {
       ...(messageId === undefined ? {} : { messageId }),
       error,
     }
-    this.logger.warn('[starhive-node-core] rejected inbound message', rejection)
+    // Metadata only: a rejection may carry a parser object for the peer, but it
+    // is never dumped into normal/error logs (oracle-plan §2.5).
+    this.logger.warn('[starhive-node-core] rejected inbound message', {
+      code: rejection.error.code,
+      type: 'type' in rejection.error ? rejection.error.type : undefined,
+      messageId: rejection.messageId,
+    })
     this.sendControl(rejection)
   }
 

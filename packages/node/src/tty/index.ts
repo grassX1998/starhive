@@ -27,6 +27,7 @@ export const provide = 'nodeTty'
 /** Plugin config surface (Schemastery-validated). */
 export interface Config {
   socket?: string
+  socketId?: string
   snapshotHistory?: number
   maxQueuedFrames?: number
   commandTimeoutMs?: number
@@ -34,6 +35,7 @@ export interface Config {
 
 export const Config: Schema<Config> = Schema.object({
   socket: Schema.string(),
+  socketId: Schema.string(),
   snapshotHistory: Schema.number().min(0),
   maxQueuedFrames: Schema.number().min(1),
   commandTimeoutMs: Schema.number().min(1),
@@ -66,6 +68,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     core,
     agentd,
     ...(config.socket === undefined ? {} : { socket: config.socket }),
+    ...(config.socketId === undefined ? {} : { socketId: config.socketId }),
     ...(config.snapshotHistory === undefined
       ? {}
       : { snapshotHistory: config.snapshotHistory }),
@@ -135,5 +138,7 @@ export type {
   TtyLifecycleOwner,
   TtyLogger,
 } from './service.js'
+export { attachSecureTty, SecureTtyFrameSink } from './secure.js'
+export type { SecureTtyClient } from './secure.js'
 export { TtyError, TmuxCliTty } from './tmux-cli.js'
 export type { TmuxCliTtyOptions, TtyPaneLocation, TtyTmuxCli } from './tmux-cli.js'

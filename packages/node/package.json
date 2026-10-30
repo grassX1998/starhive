@@ -24,6 +24,10 @@
       "types": "./lib/tty/index.d.ts",
       "default": "./lib/tty/index.js"
     },
+    "./metrics": {
+      "types": "./lib/metrics/index.d.ts",
+      "default": "./lib/metrics/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

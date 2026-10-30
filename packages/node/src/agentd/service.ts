@@ -136,6 +136,11 @@ export class NodeAgentdService {
     return [...this.desired.values()].map((declaration) => ({ ...declaration }))
   }
 
+  /** Read-only access for the WP07 workspace lifecycle (same file, same handle). */
+  get bindingStore(): AgentdStore {
+    return this.store
+  }
+
   listBindings(): AgentInstanceBinding[] {
     return this.store.listBindings()
   }

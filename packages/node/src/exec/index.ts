@@ -115,6 +115,7 @@ export type {
 export { ExecError, normalizeExecError } from './errors.js'
 export type { ExecErrorCode } from './errors.js'
 export { decodeEventCursor, encodeEventCursor, extractExecInput, NodeExecService } from './executor.js'
+export { attachSecureExec, type SecureExecClient } from './secure.js'
 export {
   ExecStore,
   receiptMessageId,

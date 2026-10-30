@@ -18,7 +18,7 @@ if (!source.includes("'node:sqlite'") && !source.includes('"node:sqlite"')) {
 
 const mod = await import(pathToFileURL(entry.pathname).href)
 
-for (const exportName of ['name', 'inject', 'provide', 'Config', 'apply', 'NodeCore', 'NodeStore']) {
+for (const exportName of ['name', 'inject', 'provide', 'Config', 'apply', 'NodeCore', 'NodeStore', 'DurableNodeInbox', 'NodeSecureClient']) {
   if (!(exportName in mod)) throw new Error(`lib entry is missing export ${exportName}`)
 }
 if (mod.name !== 'starhive-node-core') throw new Error(`unexpected plugin name: ${mod.name}`)
@@ -26,8 +26,8 @@ if (mod.name !== 'starhive-node-core') throw new Error(`unexpected plugin name: 
 const store = new mod.NodeStore({ path: ':memory:' })
 const migrations = store.appliedMigrations()
 store.close()
-if (migrations.length !== 1) {
-  throw new Error(`expected one migration in the built store, got ${migrations.length}`)
+if (migrations.length !== 3) {
+  throw new Error(`expected three migrations in the built store, got ${migrations.length}`)
 }
 
 // node-exec is a separate plugin entry; it also owns node:sqlite (lease ledger).
@@ -85,9 +85,14 @@ if (agentdMod.name !== 'starhive-node-agentd') {
 const agentdStore = new agentdMod.AgentdStore({ path: ':memory:' })
 const agentdMigrations = agentdStore.appliedMigrations()
 agentdStore.close()
-if (agentdMigrations.length !== 1) {
+// v2 adds the WP07 binding inputs and agent_intents table.
+if (
+  agentdMigrations.length !== 2 ||
+  !agentdMigrations.includes(1) ||
+  !agentdMigrations.includes(2)
+) {
   throw new Error(
-    `expected one migration in the built agentd store, got ${agentdMigrations.length}`,
+    `expected migrations [1, 2] in the built agentd store, got ${agentdMigrations.join(',')}`,
   )
 }
 
@@ -110,8 +115,28 @@ if (ttyMod.name !== 'starhive-node-tty') {
   throw new Error(`unexpected tty plugin name: ${ttyMod.name}`)
 }
 
+// node-metrics is the sampling plugin entry (no database of its own).
+const metricsEntry = new URL('../lib/metrics/index.js', import.meta.url)
+const metricsMod = await import(pathToFileURL(metricsEntry.pathname).href)
+for (const exportName of [
+  'name',
+  'inject',
+  'provide',
+  'Config',
+  'apply',
+  'NodeMetricsService',
+  'MetricsSampler',
+]) {
+  if (!(exportName in metricsMod)) {
+    throw new Error(`metrics entry is missing export ${exportName}`)
+  }
+}
+if (metricsMod.name !== 'starhive-node-metrics') {
+  throw new Error(`unexpected metrics plugin name: ${metricsMod.name}`)
+}
+
 console.log(
   `[starhive-node build smoke] imported ${entry.pathname} + ${execEntry.pathname} + ` +
-    `${agentdEntry.pathname} + ${ttyEntry.pathname}; node:sqlite intact; ` +
+    `${agentdEntry.pathname} + ${ttyEntry.pathname} + ${metricsEntry.pathname}; node:sqlite intact; ` +
     `migrations=${migrations.length}/${execMigrations.length}/${agentdMigrations.length}`,
 )

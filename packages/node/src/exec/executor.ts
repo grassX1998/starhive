@@ -30,6 +30,7 @@ import {
   type StreamCursor,
 } from '@starhive/contracts'
 import { CommandRunner } from './command-runner.js'
+import type { EnvelopeDraft } from '../core/protocol.js'
 import type { DshDriver, DshEvent, DshSessionHandle } from './dsh-adapter.js'
 import { ExecError, normalizeExecError } from './errors.js'
 import {
@@ -155,6 +156,8 @@ export class NodeExecService {
   private readonly eventPageSize: number
   private readonly active = new Map<string, ActiveExecution>()
   private readonly unsubscribers: Array<() => void> = []
+  /** Receipt/event sink; the secure bridge replaces the v1 core.send path. */
+  private envelopeSink: (draft: EnvelopeDraft) => unknown
   private started = false
   private closed = false
 
@@ -162,6 +165,7 @@ export class NodeExecService {
     this.core = options.core
     this.driver = options.driver
     this.logger = options.logger ?? NOOP_LOGGER
+    this.envelopeSink = (draft) => this.core.send(draft)
     const derivedDir = deriveBaseDir(options)
     this.store = new ExecStore({
       path: options.databasePath ?? join(derivedDir, 'exec.db'),
@@ -174,6 +178,14 @@ export class NodeExecService {
   }
 
   /**
+   * Route receipts/event batches through a different transport (WP05 secure
+   * bridge). Idempotent; `close()` does not restore the previous sink.
+   */
+  setEnvelopeSink(sink: (draft: EnvelopeDraft) => unknown): void {
+    this.envelopeSink = sink
+  }
+
+  /**
    * Register dispatch/cancel handlers and run crash recovery.
    *
    * Recovery runs before any new handler can start work, so a stale lease can
@@ -182,12 +194,17 @@ export class NodeExecService {
   start(): void {
     if (this.started) return
     this.started = true
-    this.unsubscribers.push(
-      this.core.on('task.dispatch', (envelope) =>
-        this.handleDispatch(envelope, extractExecInput(envelope.payload)),
-      ),
-      this.core.on('task.cancel', (envelope) => this.handleCancel(envelope.payload)),
-    )
+    // The secure bridge constructs the service with a minimal core that only
+    // supplies identity/paths; durable handlers are registered on the secure
+    // client instead, so v1 handler registration is conditional.
+    if (typeof this.core.on === 'function') {
+      this.unsubscribers.push(
+        this.core.on('task.dispatch', (envelope) =>
+          this.handleDispatch(envelope, extractExecInput(envelope.payload)),
+        ),
+        this.core.on('task.cancel', (envelope) => this.handleCancel(envelope.payload)),
+      )
+    }
     if (this.core.setReconcileSource !== undefined) {
       this.unsubscribers.push(
         this.core.setReconcileSource((request) => this.reconcile(request)),
@@ -890,7 +907,7 @@ export class NodeExecService {
   }
 
   private deliver(receipt: ReceiptRow): void {
-    this.core.send({
+    this.envelopeSink({
       type: 'task.receipt',
       messageId: receipt.messageId,
       correlationId: receipt.taskId,
@@ -937,7 +954,7 @@ export class NodeExecService {
       // Durable source first: reconcile may need this range even if the live
       // event.batch below never reaches control.
       this.store.appendStreamEvents(events)
-      this.core.send({
+      this.envelopeSink({
         type: 'event.batch',
         messageId: `events:${taskId}:${attemptId}:${offset}-${lastSeq}`,
         correlationId: taskId,

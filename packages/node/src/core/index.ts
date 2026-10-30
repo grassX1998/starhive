@@ -51,7 +51,9 @@ export const plugin = { name, inject, provide, Config, apply }
 
 export * from './client.js'
 export * from './config.js'
+export * from './durable.js'
 export * from './errors.js'
 export * from './protocol.js'
 export * from './reconcile.js'
+export * from './secure-client.js'
 export * from './store.js'

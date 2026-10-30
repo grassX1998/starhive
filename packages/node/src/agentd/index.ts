@@ -113,10 +113,53 @@ export { AgentdError, TmuxCli } from './tmux.js'
 export type { TmuxCliOptions } from './tmux.js'
 export { NodeAgentdService } from './service.js'
 export { AgentdStore, MIGRATIONS } from './store.js'
+export { ManagedLifecycle, bindingAgentKind } from './lifecycle.js'
+export type { LifecycleHooks, ManagedAgentdPort, ManagedLifecycleOptions } from './lifecycle.js'
+export { AgentSessionIdRegistry } from './session-ids.js'
+export type { AgentSessionTarget, ResolvedAgentSessionTarget } from './session-ids.js'
+export { WorkspaceService } from './workspace.js'
+export type { QueryContext, WorkspaceServiceOptions, WorkspaceToolchainOptions } from './workspace.js'
+export { attachSecureWorkspace } from './secure.js'
+export type { SecureWorkspaceClient } from './secure.js'
+export {
+  detectAgentKind,
+  findExecutableOnPath,
+  observeSockets,
+  validateTmuxSockets,
+} from './tmux-discovery.js'
 export type {
+  CommandResult,
+  CommandRunner,
+  DiscoveryWarning,
+  ObserveResult,
+  ObservedAgentPane,
+  TmuxSocketMode,
+  TmuxSocketSelector,
+  WorkspaceTmuxSocket,
+} from './tmux-discovery.js'
+export {
+  WorkspaceError,
+  canonicalExisting,
+  expandWorkspacePath,
+  findContainingRoot,
+  isExcluded,
+  isPathWithin,
+  resolveAllowedRoots,
+  resolveWorkspaceTarget,
+} from './workspace-paths.js'
+export type {
+  AllowedRootInput,
+  ExclusionConfig,
+  ResolvedRoot,
+  WorkspaceErrorCode,
+} from './workspace-paths.js'
+export type {
+  AgentCommandIntent,
   AgentInstanceBinding,
   AgentInstanceDeclaration,
   AgentInstanceState,
+  AgentIntentAction,
+  AgentIntentState,
   AgentdCore,
   AgentdLogger,
   AgentdRestartPolicy,

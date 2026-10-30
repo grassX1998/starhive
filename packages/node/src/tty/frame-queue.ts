@@ -25,23 +25,38 @@ export interface FrameQueueDrain {
   droppedFrames: number
 }
 
+function frameBytes(frame: TtyFrame): number {
+  return Buffer.byteLength(JSON.stringify(frame), 'utf8')
+}
+
 export class TtyFrameQueue {
   readonly maxFrames: number
+  readonly maxBytes: number
 
   private readonly frames: TtyFrame[] = []
+  private bytes = 0
   private gapFrom: number | undefined
   private gapTo: number | undefined
   private dropped = 0
 
-  constructor(maxFrames: number) {
+  constructor(maxFrames: number, maxBytes = Number.POSITIVE_INFINITY) {
     if (!Number.isInteger(maxFrames) || maxFrames < 1) {
       throw new Error('maxFrames must be a positive integer')
     }
+    if (!Number.isFinite(maxBytes) && maxBytes !== Number.POSITIVE_INFINITY) {
+      throw new Error('maxBytes must be a positive number')
+    }
+    if (maxBytes <= 0) throw new Error('maxBytes must be positive')
     this.maxFrames = maxFrames
+    this.maxBytes = maxBytes
   }
 
   get size(): number {
     return this.frames.length
+  }
+
+  get queuedBytes(): number {
+    return this.bytes
   }
 
   get droppedFrames(): number {
@@ -54,11 +69,22 @@ export class TtyFrameQueue {
    * exceeds the bound (they are small and carry teardown/control semantics).
    */
   push(frame: TtyFrame): void {
-    if (frame.kind === 'output' && this.frames.length >= this.maxFrames) {
-      const dropped = this.evictOldest()
-      if (dropped !== undefined) this.recordGap(dropped.seq)
+    const size = frameBytes(frame)
+    if (frame.kind === 'output') {
+      // Count bound: one eviction per push (control frames are never dropped).
+      if (this.frames.length >= this.maxFrames) {
+        const dropped = this.evictOldest()
+        if (dropped !== undefined) this.recordGap(dropped.seq)
+      }
+      // Byte bound: evict as many oldest output frames as needed.
+      while (this.bytes + size > this.maxBytes) {
+        const dropped = this.evictOldest()
+        if (dropped === undefined) break
+        this.recordGap(dropped.seq)
+      }
     }
     this.frames.push(frame)
+    this.bytes += size
   }
 
   /**
@@ -73,7 +99,10 @@ export class TtyFrameQueue {
       if (frame === undefined || frame.seq > seq) break
       removable += 1
     }
-    if (removable > 0) this.frames.splice(0, removable)
+    if (removable > 0) {
+      for (const frame of this.frames.slice(0, removable)) this.bytes -= frameBytes(frame)
+      this.frames.splice(0, removable)
+    }
 
     if (this.gapTo !== undefined && this.gapTo <= seq) {
       this.gapFrom = undefined
@@ -83,14 +112,33 @@ export class TtyFrameQueue {
     }
   }
 
-  drain(): FrameQueueDrain {
-    const frames = this.frames.splice(0)
+  /**
+   * Take up to `maxBytes` of queued frames (at least one). Remaining frames
+   * stay queued so the caller can yield between batches. A recorded gap stays
+   * pending until the batch boundary that drains it.
+   */
+  drain(maxBytes = Number.POSITIVE_INFINITY): FrameQueueDrain {
+    let taken = 0
+    let takenBytes = 0
+    while (taken < this.frames.length) {
+      const frame = this.frames[taken]
+      if (frame === undefined) break
+      const size = frameBytes(frame)
+      if (taken > 0 && takenBytes + size > maxBytes) break
+      taken += 1
+      takenBytes += size
+    }
+    const frames = this.frames.splice(0, taken)
+    this.bytes = Math.max(0, this.bytes - takenBytes)
+    const fullyDrained = this.frames.length === 0
     const gap =
-      this.gapFrom === undefined || this.gapTo === undefined
-        ? undefined
-        : { fromSeq: this.gapFrom, toSeq: this.gapTo }
-    this.gapFrom = undefined
-    this.gapTo = undefined
+      fullyDrained && this.gapFrom !== undefined && this.gapTo !== undefined
+        ? { fromSeq: this.gapFrom, toSeq: this.gapTo }
+        : undefined
+    if (fullyDrained) {
+      this.gapFrom = undefined
+      this.gapTo = undefined
+    }
     const droppedFrames = this.dropped
     this.dropped = 0
     return {
@@ -104,6 +152,7 @@ export class TtyFrameQueue {
     const index = this.frames.findIndex((frame) => frame.kind === 'output')
     if (index < 0) return undefined
     const [dropped] = this.frames.splice(index, 1)
+    if (dropped !== undefined) this.bytes -= frameBytes(dropped)
     this.dropped += 1
     return dropped
   }

@@ -11,6 +11,7 @@ export default defineConfig([
       'exec/index': 'src/exec/index.ts',
       'agentd/index': 'src/agentd/index.ts',
       'tty/index': 'src/tty/index.ts',
+      'metrics/index': 'src/metrics/index.ts',
     },
     format: ['esm'],
     platform: 'node',

@@ -21,11 +21,11 @@ describe('NodeStore migrations and durability', () => {
   it('applies the ordered migration set once and reopens idempotently', () => {
     const path = tempDbPath()
     const first = new NodeStore({ path })
-    expect(first.appliedMigrations().map((migration) => migration.version)).toEqual([1])
+    expect(first.appliedMigrations().map((migration) => migration.version)).toEqual([1, 2, 3])
     first.close()
 
     const second = new NodeStore({ path })
-    expect(second.appliedMigrations().map((migration) => migration.version)).toEqual([1])
+    expect(second.appliedMigrations().map((migration) => migration.version)).toEqual([1, 2, 3])
     second.close()
   })
 

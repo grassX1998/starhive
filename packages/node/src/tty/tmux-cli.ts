@@ -26,6 +26,8 @@ export class TtyError extends Error {
     | 'not_claimed'
     | 'stale_generation'
     | 'stale_input_generation'
+    | 'connection_epoch_stale'
+    | 'input_expired'
     | 'unknown_stream'
     | 'invalid_stream'
     | 'invalid_input'

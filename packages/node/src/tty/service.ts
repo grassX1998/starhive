@@ -15,11 +15,21 @@
  * @module @starhive/node/tty/service
  */
 import {
+  TTY_INPUT_TTL_MS,
+  TTY_MAX_BATCH_BYTES,
+  TTY_MAX_FRAME_BYTES,
+  TTY_MAX_QUEUE_BYTES,
+  parseTtyStreamIdV2,
+  utf8ByteLength,
   ttyStreamIdSchema,
+  ttyStreamIdV2Schema,
   type TtyAttachRequest,
+  type TtyAttachRequestV2,
   type TtyControlRequest,
+  type TtyControlRequestV2,
   type TtyFrame,
   type TtyInputRequest,
+  type TtyInputRequestV2,
   type TtyStreamCursor,
 } from '@starhive/contracts'
 import type { EnvelopeDraft } from '../core/protocol.js'
@@ -35,6 +45,10 @@ import { TtyError, TmuxCliTty, type TtyPaneLocation, type TtyTmuxCli } from './t
 const DEFAULT_SOCKET = 'starhive'
 const DEFAULT_SNAPSHOT_HISTORY = 500
 const DEFAULT_MAX_QUEUED_FRAMES = 256
+/** Raw bytes per output frame: base64 + envelope overhead stays under 32 KiB. */
+const OUTPUT_CHUNK_BYTES = 20 * 1024
+/** Leave room for the envelope wrapper inside the 64 KiB batch bound. */
+const BATCH_FRAME_BUDGET_BYTES = TTY_MAX_BATCH_BYTES - 16 * 1024
 
 const PANE_ID = /^%[0-9]+$/
 const SESSION_ID = /^\$[0-9]+$/
@@ -52,6 +66,8 @@ export interface TtyCore {
     readonly databasePath: string
   }
   send(draft: EnvelopeDraft): unknown
+  /** Volatile bypass (tty.stream); falls back to `send` when absent. */
+  sendVolatile?(draft: EnvelopeDraft): unknown
 }
 
 /** Lifecycle checks node-tty may ask; node-agentd is the owner. */
@@ -71,6 +87,19 @@ export interface ControlFactoryOptions {
 
 export type ControlFactory = (options: ControlFactoryOptions) => TmuxControlHandle
 
+/** Request envelope facts the bridge needs for v2 binding and dedupe. */
+export interface TtyRequestContext {
+  readonly messageId?: string
+  readonly connectionEpoch?: string
+  readonly sentAt?: string
+  readonly receivedAt?: number
+  readonly sentAtMs?: number
+}
+
+export type TtyAnyAttachRequest = TtyAttachRequest | TtyAttachRequestV2
+export type TtyAnyInputRequest = TtyInputRequest | TtyInputRequestV2
+export type TtyAnyControlRequest = TtyControlRequest | TtyControlRequestV2
+
 export interface NodeTtyOptions {
   core?: TtyCore
   agentd?: TtyLifecycleOwner
@@ -78,6 +107,8 @@ export interface NodeTtyOptions {
   controlFactory?: ControlFactory
   frameSink?: TtyFrameSink
   socket?: string
+  /** Opaque socket identity used in v2 stream ids (default `managed`). */
+  socketId?: string
   /** History lines requested for snapshots (`capture-pane -S -N`). */
   snapshotHistory?: number
   maxQueuedFrames?: number
@@ -94,8 +125,13 @@ interface StreamState {
   generation: number
   seq: number
   inputGeneration: number
+  connectionEpoch?: string
+  /** Bounded per-connection input dedupe: messageId → error code (or accepted). */
+  readonly inputResults: Map<string, string | undefined>
   readonly queue: TtyFrameQueue
   paused: boolean
+  flushScheduled: boolean
+  resyncing: boolean
   commandChain: Promise<void>
 }
 
@@ -112,7 +148,12 @@ const NOOP_LOGGER: TtyLogger = {
   error: () => {},
 }
 
-/** Frame sink backed by node-core's outbox (one `tty.stream` envelope per batch). */
+/**
+ * Frame sink backed by node-core (one `tty.stream` envelope per batch).
+ *
+ * Frames go through the volatile path when available: terminal bytes never
+ * enter the outbox and are never retried after a disconnect (oracle-plan §2.5).
+ */
 export class CoreTtyFrameSink implements TtyFrameSink {
   private readonly core: TtyCore
 
@@ -121,12 +162,15 @@ export class CoreTtyFrameSink implements TtyFrameSink {
   }
 
   send(frames: TtyFrame[], cursor: TtyStreamCursor): void {
-    this.core.send({ type: 'tty.stream', payload: { frames, cursor } })
+    const draft = { type: 'tty.stream' as const, payload: { frames, cursor } }
+    if (this.core.sendVolatile !== undefined) this.core.sendVolatile(draft)
+    else this.core.send(draft)
   }
 }
 
 export class NodeTtyService {
   readonly socket: string
+  readonly socketId: string
   readonly snapshotHistory: number
   readonly maxQueuedFrames: number
 
@@ -143,6 +187,7 @@ export class NodeTtyService {
 
   constructor(options: NodeTtyOptions) {
     this.socket = options.socket ?? DEFAULT_SOCKET
+    this.socketId = options.socketId ?? 'managed'
     this.snapshotHistory = options.snapshotHistory ?? DEFAULT_SNAPSHOT_HISTORY
     this.maxQueuedFrames = options.maxQueuedFrames ?? DEFAULT_MAX_QUEUED_FRAMES
     this.agentd = options.agentd
@@ -171,9 +216,27 @@ export class NodeTtyService {
   // attach
   // -------------------------------------------------------------------------
 
-  async handleAttach(request: TtyAttachRequest): Promise<void> {
-    const { streamId, sessionId, paneId } = this.parseStreamId(request.streamId)
-    if (request.paneId !== paneId) {
+  async handleAttach(
+    request: TtyAnyAttachRequest,
+    context: TtyRequestContext = {},
+  ): Promise<void> {
+    const v2 = 'target' in request
+    const parsed = this.parseRequestStreamId(request.streamId, v2)
+    const { streamId, sessionId, paneId } = parsed
+    if (v2) {
+      if (request.target.sessionId !== sessionId || request.target.paneId !== paneId) {
+        throw new TtyError(
+          'invalid_stream',
+          `attach target does not match stream ${request.streamId}`,
+        )
+      }
+      if (request.target.socketId !== this.socketId) {
+        throw new TtyError(
+          'invalid_stream',
+          `socket ${request.target.socketId} is not the managed socket ${this.socketId}`,
+        )
+      }
+    } else if (request.paneId !== paneId) {
       throw new TtyError(
         'invalid_stream',
         `attach paneId ${request.paneId} does not match stream ${request.streamId}`,
@@ -190,7 +253,17 @@ export class NodeTtyService {
     const session = await this.acquireControl(location.sessionName)
 
     let stream = this.streams.get(streamId)
-    if (stream !== undefined && stream.generation !== session.generation) {
+    const epochChanged =
+      stream !== undefined &&
+      v2 &&
+      stream.connectionEpoch !== undefined &&
+      stream.connectionEpoch !== context.connectionEpoch
+    if (
+      stream !== undefined &&
+      (stream.generation !== session.generation || epochChanged)
+    ) {
+      // A new bridge epoch or a new connection epoch invalidates the old
+      // attachment: reset + snapshot, never replay across epochs.
       this.removeStream(stream)
       stream = undefined
     }
@@ -204,14 +277,23 @@ export class NodeTtyService {
         generation: session.generation,
         seq: 0,
         inputGeneration: 0,
-        queue: new TtyFrameQueue(this.maxQueuedFrames),
+        ...(v2 && context.connectionEpoch !== undefined
+          ? { connectionEpoch: context.connectionEpoch }
+          : {}),
+        queue: new TtyFrameQueue(this.maxQueuedFrames, TTY_MAX_QUEUE_BYTES),
         paused: false,
+        flushScheduled: false,
+        resyncing: false,
+        inputResults: new Map(),
         commandChain: Promise.resolve(),
       }
       this.streams.set(streamId, stream)
       session.streams.add(stream)
     } else {
       stream.mode = request.mode
+      if (v2 && context.connectionEpoch !== undefined) {
+        stream.connectionEpoch = context.connectionEpoch
+      }
     }
 
     await this.snapshot(stream)
@@ -224,74 +306,128 @@ export class NodeTtyService {
   // input
   // -------------------------------------------------------------------------
 
-  async handleInput(request: TtyInputRequest): Promise<void> {
+  async handleInput(
+    request: TtyAnyInputRequest,
+    context: TtyRequestContext = {},
+  ): Promise<void> {
     const stream = this.requireStream(request.streamId)
     this.assertGeneration(stream, request.generation)
-
-    await this.runExclusive(stream, async () => {
-      // Re-check inside the queue: a control transfer may have won the race.
-      this.assertGeneration(stream, request.generation)
-      if (request.inputGeneration !== stream.inputGeneration) {
-        throw new TtyError(
-          'stale_input_generation',
-          `input generation ${request.inputGeneration} is not the current owner ` +
-            `(${stream.inputGeneration})`,
-        )
+    if ('connectionEpoch' in request) {
+      this.assertConnectionEpoch(stream, request.connectionEpoch)
+      this.assertInputFresh(context)
+      const duplicate = this.#rememberInput(stream, context.messageId)
+      if (duplicate !== undefined) {
+        if (duplicate.code !== undefined) {
+          throw new TtyError(duplicate.code as TtyError['code'], 'duplicate input')
+        }
+        return
       }
-      const control = this.requireControl(stream)
+    }
 
-      switch (request.op) {
-        case 'input': {
-          const text = decodeLiteral(request.data)
-          if (text.length === 0) return
-          // The control protocol is line-based: a raw CR/LF/NUL would become a
-          // second tmux command line. Enter/control keys have their own `key` op.
-          if (/[\r\n\0]/.test(text)) {
-            throw new TtyError(
-              'invalid_input',
-              'literal input must not contain CR/LF/NUL; use the key operation',
+    try {
+      await this.runExclusive(stream, async () => {
+        // Re-check inside the queue: a control transfer may have won the race.
+        this.assertGeneration(stream, request.generation)
+        if (request.inputGeneration !== stream.inputGeneration) {
+          throw new TtyError(
+            'stale_input_generation',
+            `input generation ${request.inputGeneration} is not the current owner ` +
+              `(${stream.inputGeneration})`,
+          )
+        }
+        const control = this.requireControl(stream)
+
+        switch (request.op) {
+          case 'input': {
+            const text = decodeLiteral(request.data)
+            if (text.length === 0) return
+            // The control protocol is line-based: a raw CR/LF/NUL would become a
+            // second tmux command line. Enter/control keys have their own `key` op.
+            if (/[\r\n\0]/.test(text)) {
+              throw new TtyError(
+                'invalid_input',
+                'literal input must not contain CR/LF/NUL; use the key operation',
+              )
+            }
+            await this.sendInputCommand(
+              control,
+              `send-keys -t ${assertPaneId(stream.paneId)} -l -- ${quoteTmuxArgument(text)}`,
+              'literal',
             )
+            return
           }
-          await this.sendInputCommand(
-            control,
-            `send-keys -t ${assertPaneId(stream.paneId)} -l -- ${quoteTmuxArgument(text)}`,
-            'literal',
-          )
-          return
+          case 'key': {
+            await this.sendInputCommand(
+              control,
+              `send-keys -t ${assertPaneId(stream.paneId)} ${request.key}`,
+              'key',
+            )
+            return
+          }
+          case 'resize': {
+            const cols = clamp(request.cols, 20, 400)
+            const rows = clamp(request.rows, 5, 200)
+            await this.sendInputCommand(
+              control,
+              `refresh-client -C ${cols}x${rows}`,
+              'resize',
+            )
+            return
+          }
+          case 'snapshot': {
+            await this.snapshotLocked(stream)
+            return
+          }
         }
-        case 'key': {
-          await this.sendInputCommand(
-            control,
-            `send-keys -t ${assertPaneId(stream.paneId)} ${request.key}`,
-            'key',
-          )
-          return
-        }
-        case 'resize': {
-          const cols = clamp(request.cols, 20, 400)
-          const rows = clamp(request.rows, 5, 200)
-          await this.sendInputCommand(
-            control,
-            `refresh-client -C ${cols}x${rows}`,
-            'resize',
-          )
-          return
-        }
-        case 'snapshot': {
-          await this.snapshotLocked(stream)
-          return
-        }
+      })
+    } catch (error) {
+      if ('connectionEpoch' in request) {
+        this.#recordInputError(stream, context.messageId, error)
       }
-    })
+      throw error
+    }
+  }
+
+  /** Bounded per-messageId dedupe: at most one tmux write per envelope. */
+  #rememberInput(
+    stream: StreamState,
+    messageId: string | undefined,
+  ): { code?: string } | undefined {
+    if (messageId === undefined) return undefined
+    if (stream.inputResults.has(messageId)) {
+      return { code: stream.inputResults.get(messageId) }
+    }
+    stream.inputResults.set(messageId, undefined)
+    while (stream.inputResults.size > 1_024) {
+      const oldest = stream.inputResults.keys().next()
+      if (oldest.done === true) break
+      stream.inputResults.delete(oldest.value)
+    }
+    return undefined
+  }
+
+  #recordInputError(stream: StreamState, messageId: string | undefined, error: unknown): void {
+    if (messageId === undefined) return
+    const code = error instanceof TtyError ? error.code : 'bridge_error'
+    stream.inputResults.set(messageId, code)
   }
 
   // -------------------------------------------------------------------------
   // control
   // -------------------------------------------------------------------------
 
-  async handleControl(request: TtyControlRequest): Promise<void> {
+  async handleControl(
+    request: TtyAnyControlRequest,
+    context: TtyRequestContext = {},
+  ): Promise<void> {
     const stream = this.requireStream(request.streamId)
     this.assertGeneration(stream, request.generation)
+    if ('connectionEpoch' in request) {
+      this.assertConnectionEpoch(stream, request.connectionEpoch)
+      if (context.messageId === undefined) {
+        // Volatile control is not deduped by messageId here; it is stateless.
+      }
+    }
 
     await this.runExclusive(stream, async () => {
       this.assertGeneration(stream, request.generation)
@@ -323,6 +459,9 @@ export class NodeTtyService {
           return
         }
         case 'terminate': {
+          // v2 removed terminate from tty.control; a v1 caller still reaches
+          // the legacy path, and node-agentd remains the claim owner.
+          const legacy = request as Extract<TtyControlRequest, { action: 'terminate' }>
           if (!this.isClaimed(stream.sessionId)) {
             throw new TtyError(
               'not_claimed',
@@ -330,7 +469,7 @@ export class NodeTtyService {
             )
           }
           this.emitControl(stream, 'terminated', {
-            ...(request.reason === undefined ? {} : { reason: request.reason }),
+            ...(legacy.reason === undefined ? {} : { reason: legacy.reason }),
           })
           this.tmux.killSession(stream.sessionId)
           this.removeStream(stream)
@@ -388,7 +527,7 @@ export class NodeTtyService {
       stream.paused = false
       throw new TtyError(
         'control_unavailable',
-        `snapshot failed for ${stream.streamId}: ${error instanceof Error ? error.message : String(error)}`,
+        `snapshot failed for ${stream.streamId}: ${error instanceof Error ? error.name : 'unknown'}`,
       )
     }
 
@@ -396,6 +535,34 @@ export class NodeTtyService {
     while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
     const windowFrames = stream.seq - seqAtRequest
     stream.queue.dropThrough(seqAtRequest)
+
+    let truncated = this.snapshotHistory > 0 && historySize >= this.snapshotHistory
+    // One snapshot frame is also bounded; keep the newest lines (the tail is
+    // what a terminal user needs after reset).
+    for (;;) {
+      const candidate: TtyFrame = {
+        streamId: stream.streamId as TtyFrame['streamId'],
+        generation: stream.generation,
+        paneId: stream.paneId,
+        seq: seqAtRequest,
+        kind: 'snapshot',
+        seqAtRequest,
+        windowFrames,
+        lines,
+        truncated,
+        ...(cursor === undefined ? {} : { cursor }),
+      }
+      if (utf8ByteLength(candidate) <= TTY_MAX_FRAME_BYTES) break
+      truncated = true
+      if (lines.length > 1) {
+        lines.shift()
+        continue
+      }
+      const tail = lines[0] ?? ''
+      if (tail.length === 0) break
+      lines[0] = tail.slice(Math.ceil(tail.length / 8))
+      if ((lines[0] ?? '').length === tail.length) break
+    }
 
     const frame: TtyFrame = {
       streamId: stream.streamId as TtyFrame['streamId'],
@@ -406,7 +573,7 @@ export class NodeTtyService {
       seqAtRequest,
       windowFrames,
       lines,
-      truncated: this.snapshotHistory > 0 && historySize >= this.snapshotHistory,
+      truncated,
       ...(cursor === undefined ? {} : { cursor }),
     }
 
@@ -496,16 +663,20 @@ export class NodeTtyService {
   // -------------------------------------------------------------------------
 
   private emitOutput(stream: StreamState, data: string): void {
-    stream.seq += 1
-    const frame: TtyFrame = {
-      streamId: stream.streamId as TtyFrame['streamId'],
-      generation: stream.generation,
-      paneId: stream.paneId,
-      seq: stream.seq,
-      kind: 'output',
-      data: Buffer.from(data, 'utf8').toString('base64'),
+    const raw = Buffer.from(data, 'utf8')
+    for (let offset = 0; offset < raw.length; offset += OUTPUT_CHUNK_BYTES) {
+      stream.seq += 1
+      const frame: TtyFrame = {
+        streamId: stream.streamId as TtyFrame['streamId'],
+        generation: stream.generation,
+        paneId: stream.paneId,
+        seq: stream.seq,
+        kind: 'output',
+        // One frame ≤32 KiB; byte-level splitting keeps ANSI/RGB intact.
+        data: raw.subarray(offset, offset + OUTPUT_CHUNK_BYTES).toString('base64'),
+      }
+      stream.queue.push(frame)
     }
-    stream.queue.push(frame)
     if (!stream.paused) this.flush(stream)
   }
 
@@ -549,9 +720,16 @@ export class NodeTtyService {
     this.sendFrames(stream, [frame])
   }
 
+  /**
+   * Send one bounded batch (≤64 KiB) and yield between batches.
+   *
+   * Terminal output is bulk traffic: a flood must not monopolise the event loop
+   * or delay durable control (cancel/ack) messages. Queue overflow becomes an
+   * explicit gap plus a scheduled reset + snapshot.
+   */
   private flush(stream: StreamState): void {
     if (stream.paused) return
-    const drained = stream.queue.drain()
+    const drained = stream.queue.drain(BATCH_FRAME_BUDGET_BYTES)
     const frames: TtyFrame[] = []
     if (drained.gap !== undefined) {
       frames.push({
@@ -566,16 +744,39 @@ export class NodeTtyService {
       })
     }
     frames.push(...drained.frames)
-    if (frames.length === 0) return
+    if (frames.length > 0) this.sendFrames(stream, frames)
     if (drained.droppedFrames > 0) {
       this.logger.warn('[starhive-node-tty] dropped frames under backpressure', {
         streamId: stream.streamId,
-        fromSeq: drained.gap?.fromSeq,
-        toSeq: drained.gap?.toSeq,
         droppedFrames: drained.droppedFrames,
       })
+      this.scheduleResync(stream)
     }
-    this.sendFrames(stream, frames)
+    if (stream.queue.size > 0 && !stream.flushScheduled) {
+      stream.flushScheduled = true
+      setImmediate(() => {
+        stream.flushScheduled = false
+        this.flush(stream)
+      })
+    }
+  }
+
+  /** Overflow recovery: gap already queued → reset + bounded snapshot. */
+  private scheduleResync(stream: StreamState): void {
+    if (stream.resyncing || this.closed) return
+    stream.resyncing = true
+    setImmediate(() => {
+      void this.snapshot(stream)
+        .catch((error: unknown) => {
+          this.logger.warn('[starhive-node-tty] resync snapshot failed', {
+            streamId: stream.streamId,
+            error: error instanceof TtyError ? error.code : 'unknown',
+          })
+        })
+        .finally(() => {
+          stream.resyncing = false
+        })
+    })
   }
 
   private sendFrames(stream: StreamState, frames: TtyFrame[]): void {
@@ -591,7 +792,7 @@ export class NodeTtyService {
     } catch (error) {
       this.logger.error('[starhive-node-tty] frame sink failed', {
         streamId: stream.streamId,
-        error: error instanceof Error ? error.message : String(error),
+        error: error instanceof Error ? error.name : 'unknown',
       })
     }
   }
@@ -600,11 +801,25 @@ export class NodeTtyService {
   // guards / helpers
   // -------------------------------------------------------------------------
 
-  private parseStreamId(streamId: string): {
+  private parseRequestStreamId(
+    streamId: string,
+    v2: boolean,
+  ): {
     streamId: string
     sessionId: string
     paneId: string
+    socketId?: string
   } {
+    if (v2) {
+      const parsed = ttyStreamIdV2Schema.safeParse(streamId)
+      if (!parsed.success) {
+        throw new TtyError('invalid_stream', `invalid v2 tty stream id: ${streamId}`)
+      }
+      const target = parseTtyStreamIdV2(streamId)
+      assertSessionId(target.sessionId)
+      assertPaneId(target.paneId)
+      return { streamId, ...target }
+    }
     const parsed = ttyStreamIdSchema.safeParse(streamId)
     if (!parsed.success) {
       throw new TtyError('invalid_stream', `invalid tty stream id: ${streamId}`)
@@ -615,6 +830,26 @@ export class NodeTtyService {
     }
     assertSessionId(sessionId)
     return { streamId, sessionId, paneId }
+  }
+
+  /** v2 input/control must belong to the attach-bound connection epoch. */
+  private assertConnectionEpoch(stream: StreamState, epoch: string): void {
+    if (stream.connectionEpoch !== undefined && stream.connectionEpoch !== epoch) {
+      throw new TtyError(
+        'connection_epoch_stale',
+        `connection epoch ${epoch} is stale; re-attach before sending input`,
+      )
+    }
+  }
+
+  /** Input is only valid for 2s after it was sent; stale input is dropped. */
+  private assertInputFresh(context: TtyRequestContext): void {
+    const sentAt = context.sentAtMs ?? (context.sentAt === undefined ? undefined : Date.parse(context.sentAt))
+    if (sentAt === undefined || Number.isNaN(sentAt)) return
+    const now = context.receivedAt ?? Date.now()
+    if (now - sentAt > TTY_INPUT_TTL_MS) {
+      throw new TtyError('input_expired', 'tty.input exceeded the 2s validity window')
+    }
   }
 
   private resolvePane(paneId: string, expectedSessionId: string): TtyPaneLocation {

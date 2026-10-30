@@ -35,7 +35,10 @@ export interface AgentInstanceBinding {
   instanceId: string
   agentDefinitionId: string
   definitionRevision: string
+  /** tmux selector value (`-L` name or `-S` path); kept for compatibility. */
   socket: string
+  /** Configured socket identity (`managed` by default); part of stream identity. */
+  socketId?: string
   sessionName: string
   /** Observed tmux session id (`$0`); absent until provisioned/claimed. */
   sessionId?: string
@@ -44,6 +47,46 @@ export interface AgentInstanceBinding {
   /** Bridge↔control epoch; increments whenever the session is recreated. */
   generation: number
   state: AgentInstanceState
+  /** Frozen creation inputs (WP07); absent on legacy rows. */
+  agentKind?: 'claude' | 'codex'
+  workspaceId?: string
+  canonicalPath?: string
+  fsDev?: string
+  fsIno?: string
+  templateVersion?: string
+  releaseDigest?: string
+  updatedAt: string
+}
+
+/** Durable provision/terminate intent, keyed by the control requestKey. */
+export type AgentIntentAction = 'create' | 'terminate'
+export type AgentIntentState =
+  | 'pending'
+  | 'creating'
+  | 'succeeded'
+  | 'failed'
+  | 'uncertain'
+
+export interface AgentCommandIntent {
+  requestKey: string
+  operationId: string
+  requestHash: string
+  action: AgentIntentAction
+  instanceId: string
+  state: AgentIntentState
+  sessionName?: string
+  socket?: string
+  socketId?: string
+  workspaceId?: string
+  canonicalPath?: string
+  fsDev?: string
+  fsIno?: string
+  agentKind?: 'claude' | 'codex'
+  templateVersion?: string
+  releaseDigest?: string
+  /** Serialized `AgentResultPayload`; replayed without a second side effect. */
+  resultJson?: string
+  createdAt: string
   updatedAt: string
 }
 
