@@ -195,6 +195,16 @@ export const envelopeSchema = z.discriminatedUnion('type', [
   envelopeSchemaFor('tty.stream', ttyStreamPayloadSchema),
 ])
 
+/**
+ * v1 alias retained for offline migration reads only (oracle-plan §5.1).
+ *
+ * The TLS listener parses with `envelopeV2Schema`; v1 is never accepted on the
+ * production wire and must not gain optional fields to fake compatibility.
+ */
+export const envelopeV1Schema = envelopeSchema
+/** v1 type list, for offline migration tooling. */
+export const ENVELOPE_V1_TYPES = ENVELOPE_TYPES
+
 export type Envelope = z.infer<typeof envelopeSchema>
 /** Envelope narrowed to one message type. */
 export type EnvelopeOfType<T extends EnvelopeType> = Extract<Envelope, { type: T }>
