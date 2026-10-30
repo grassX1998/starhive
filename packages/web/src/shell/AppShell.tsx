@@ -7,9 +7,16 @@
  * gone. The four view tabs live in the workspace header, matching the v3.4
  * prototype (`docs/design/v3-shell/prototype.html`).
  */
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Icon } from '@starhive/web-icons'
-import type { SessionsService, SlotComponentProps } from '../client-context'
+import type {
+  LayoutService,
+  SessionKitHooks,
+  SessionsService,
+  SlotComponentProps,
+  UiWorkspaceService,
+  WorkspacesService,
+} from '../client-context'
 import type { StarhiveApi } from '../api/client'
 import { ConversationColumn } from '../views/ConversationColumn'
 import { DomainPlaceholder } from '../views/DomainPlaceholder'
@@ -21,10 +28,15 @@ function useRoute(store: RouteStore): RouteId {
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
 }
 
-export interface StarhivePanelProps extends SlotComponentProps {
+export interface StarhivePanelProps extends SlotComponentProps, SessionKitHooks {
   readonly routeStore: RouteStore
   readonly api: StarhiveApi
   readonly sessions: SessionsService
+  readonly workspaces: WorkspacesService
+  readonly uiWorkspace: UiWorkspaceService
+  readonly layout: LayoutService
+  /** Present because the main seat declares a session-scope child slot. */
+  readonly SessionProvider: NonNullable<SessionKitHooks['SessionProvider']>
 }
 
 /** Keyed `main=starhive` occupant: rail + conversation column + workspace. */
@@ -32,17 +44,24 @@ export function StarhivePanel({
   routeStore,
   api,
   sessions,
+  workspaces,
+  uiWorkspace,
+  layout,
+  SessionProvider,
+  renderSlot,
   renderFactorySlot,
 }: StarhivePanelProps) {
   const route = useRoute(routeStore)
-  const [newConversationNonce, setNewConversationNonce] = useState(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const createSessionRef = useRef<(() => void) | undefined>(undefined)
 
   return (
     <div
       className="sh-shell"
       data-starhive-panel="starhive"
       data-starhive-route={route}
+      data-starhive-creating={creating ? 'true' : undefined}
     >
       <aside className="sh-rail" data-starhive-rail aria-label="快捷操作">
         <button
@@ -51,7 +70,9 @@ export function StarhivePanel({
           data-starhive-action="new-conversation"
           title="新会话"
           aria-label="新会话"
-          onClick={() => setNewConversationNonce((value) => value + 1)}
+          aria-busy={creating}
+          disabled={creating}
+          onClick={() => createSessionRef.current?.()}
         >
           <Icon id="plus" size={20} />
         </button>
@@ -66,18 +87,20 @@ export function StarhivePanel({
         >
           <Icon id="settings" size={20} />
         </button>
-        {settingsOpen ? (
-          <SettingsMenu onClose={() => setSettingsOpen(false)} />
-        ) : null}
+        {settingsOpen ? <SettingsMenu onClose={() => setSettingsOpen(false)} /> : null}
       </aside>
 
       <div className="sh-work" data-starhive-work>
         <StarhiveErrorBoundary scope="对话列">
           <ConversationColumn
-            api={api}
             sessions={sessions}
-            renderFactorySlot={renderFactorySlot}
-            newConversationNonce={newConversationNonce}
+            workspaces={workspaces}
+            uiWorkspace={uiWorkspace}
+            layout={layout}
+            SessionProvider={SessionProvider}
+            renderSlot={renderSlot}
+            createSessionRef={createSessionRef}
+            onCreatingChange={setCreating}
           />
         </StarhiveErrorBoundary>
         <StarhiveErrorBoundary scope="工作区">

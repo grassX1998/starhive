@@ -18,12 +18,12 @@
  *      unlinked+linked=20, clear=20) including delivered rows;
  *   4. legacy decision flow still works: propose → accept → dispatch → task
  *      facts/audit;
- *   5. composer sends through conversations/open + tasks/submit (with the
- *      selected conversationId);
- *   6. a non-secure context (no `crypto.randomUUID`) still opens a fresh
- *      conversation, the first message auto-names it with a Unicode-safe
- *      60-character title, and a manual rename is never overwritten;
- *   7. Scenario / Flow / Device are plain "待讨论" placeholders.
+ *   5. the conversation column is native-direct: a stock composer prompt gets
+ *      a streamed mock-LLM reply, "+" creates exactly one native session with
+ *      no starhive chat/task RPC, A/B switching matches the header title and
+ *      `data-conversation-session`, drafts survive switching and reload, and a
+ *      manual rename is not overwritten by the native title provider;
+ *   6. Scenario / Flow / Device are plain "待讨论" placeholders.
  *
  * Usage:
  *   node scripts/v3-web-assert.mjs <url> --transport ws://127.0.0.1:8795/node
@@ -464,6 +464,48 @@ try {
     }).then((response) => response.json()).then((value) => value.result)`)
   }
 
+  // Network-level recorder for starhive API traffic. The client calls RPC over
+  // the connection WebSocket (`{method:'starhive', payload:{endpoint,...}}`),
+  // while the assertion's own probes use `fetch('/api/starhive')`; log both.
+  await client.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `(() => {
+      window.__starhiveRpcLog = []
+      window.__starhiveFetchLog = []
+      const originalSend = WebSocket.prototype.send
+      WebSocket.prototype.send = function (data) {
+        try {
+          if (typeof data === 'string') {
+            const frame = JSON.parse(data)
+            const endpoint = frame?.payload?.endpoint
+            if (frame?.method === 'starhive' || typeof endpoint === 'string') {
+              window.__starhiveRpcLog.push({
+                method: typeof frame?.method === 'string' ? frame.method : null,
+                endpoint: typeof endpoint === 'string' ? endpoint : null,
+                at: Date.now(),
+              })
+            }
+          }
+        } catch {}
+        return originalSend.call(this, data)
+      }
+      const originalFetch = window.fetch.bind(window)
+      window.fetch = async (input, init) => {
+        let envelope = null
+        try { envelope = init?.body ? JSON.parse(init.body) : null } catch {}
+        const response = await originalFetch(input, init)
+        const endpoint = envelope?.payload?.endpoint
+        if (typeof endpoint === 'string') {
+          window.__starhiveFetchLog.push({
+            method: typeof envelope?.method === 'string' ? envelope.method : null,
+            endpoint,
+            at: Date.now(),
+          })
+        }
+        return response
+      }
+    })()`,
+  })
+
   await client.send('Page.navigate', { url })
   const ready = await waitUntil(
     `Boolean(document.querySelector('[data-starhive-panel="starhive"] [data-starhive-rail] [data-starhive-action="new-conversation"]') && document.querySelector('[data-starhive-panel="starhive"] [data-starhive-chat]') && document.querySelector('[data-starhive-panel="starhive"] [data-starhive-view="todo"]'))`,
@@ -619,8 +661,6 @@ try {
     const entry = (node) => (node === null ? null : { color: colorOf(node), bg: backgroundOf(node) })
     const stockPrimary = holder.querySelector('.Y0dWHa_markdownPayload')
     const stockTertiary = holder.querySelector('.wSkVaW_crumb')
-    const composerInput = document.querySelector('[data-starhive-composer-input]')
-    const send = document.querySelector('[data-starhive-send]')
     const primary = document.querySelector('.sh-button-primary')
     const activeCount = document.querySelector('[data-starhive-todo-group-tab][aria-pressed="true"] .sh-count')
     const result = {
@@ -632,10 +672,6 @@ try {
       intro: entry(document.querySelector('.sh-todo-intro')),
       meta: entry(document.querySelector('.sh-todo-meta')),
       badge: entry(document.querySelector('.sh-badge')),
-      composerText: entry(composerInput),
-      composerPlaceholder: composerInput === null ? null : { color: colorOf(composerInput, '::placeholder'), bg: backgroundOf(composerInput) },
-      sendBackground: send === null ? null : getComputedStyle(send).backgroundColor,
-      sendColor: send === null ? null : getComputedStyle(send).color,
       primaryBackground: primary === null ? null : getComputedStyle(primary).backgroundColor,
       primaryColor: primary === null ? null : getComputedStyle(primary).color,
       activeCount: entry(activeCount),
@@ -658,7 +694,6 @@ try {
     )
     const bodyChecks = [
       ['ToDo row title', contrastProbe.rowTitle],
-      ['composer text', contrastProbe.composerText],
       ['embedded stock primary text', contrastProbe.stockPrimary],
     ]
     for (const [label, entry] of bodyChecks) {
@@ -672,7 +707,6 @@ try {
       ['ToDo intro', contrastProbe.intro],
       ['ToDo meta', contrastProbe.meta],
       ['ToDo badge', contrastProbe.badge],
-      ['composer placeholder', contrastProbe.composerPlaceholder],
       ['embedded stock tertiary text', contrastProbe.stockTertiary],
       ['active group count', contrastProbe.activeCount],
     ]
@@ -684,21 +718,10 @@ try {
       })
     }
     check(
-      'send button computed background is #3a3a40',
-      isRgb(contrastProbe.sendBackground, [58, 58, 64]),
-      contrastProbe.sendBackground,
-    )
-    check(
       'primary button computed background is #3a3a40 (specificity fixed)',
       isRgb(contrastProbe.primaryBackground, [58, 58, 64]),
       contrastProbe.primaryBackground,
     )
-    const sendRatio = contrastRatio(contrastProbe.sendColor, contrastProbe.sendBackground)
-    check('send button icon contrast >= 4.5', sendRatio !== null && sendRatio >= 4.5, {
-      ratio: sendRatio,
-      color: contrastProbe.sendColor,
-      bg: contrastProbe.sendBackground,
-    })
     const primaryRatio = contrastRatio(contrastProbe.primaryColor, contrastProbe.primaryBackground)
     check('primary button label contrast >= 4.5', primaryRatio !== null && primaryRatio >= 4.5, {
       ratio: primaryRatio,
@@ -809,235 +832,396 @@ try {
   checks.push({ name: 'task detail loads attempt timeline + audit', ok: detailLoaded, value: detailLoaded })
   await snapshot('todo-project-detail')
 
-  // --------------------------------------------------------- conversation
+  // -------------------------------------------------- native-direct conversation
   await click('[data-starhive-todo-group-tab="roadmap"]')
-  await checkExpression(
-    'model pill shows agent name · model group',
+
+  const nativeSession = () =>
+    evaluate(`document.querySelector('[data-starhive-embed="conversation.content"] [data-conversation-session]')?.getAttribute('data-conversation-session') ?? null`)
+  const headerTitle = async () =>
+    (await evaluate(`(document.querySelector('[data-starhive-session-title]')?.textContent ?? '').trim()`)) ?? ''
+  const composerText = () =>
+    evaluate(`(() => {
+      const input = document.querySelector('[data-starhive-embed="conversation.content"] [data-composer-input]')
+      if (input === null) return ''
+      return (input.innerText ?? input.textContent ?? '').trim()
+    })()`)
+  const chatText = () =>
+    evaluate(`document.querySelector('[data-starhive-embed="conversation.content"]')?.innerText ?? ''`)
+  const typeInComposer = async (value) => {
+    const focused = await evaluate(`(() => {
+      const input = document.querySelector('[data-starhive-embed="conversation.content"] [data-composer-input]')
+      if (input === null) return false
+      input.focus()
+      const range = document.createRange()
+      range.selectNodeContents(input)
+      range.collapse(false)
+      const selection = window.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+      return true
+    })()`)
+    if (focused !== true) return false
+    await client.send('Input.insertText', { text: value })
+    await sleep(200)
+    return true
+  }
+  const sendNative = () =>
+    evaluate(`(() => {
+      const embed = document.querySelector('[data-starhive-embed="conversation.content"]')
+      if (embed === null) return false
+      // The stock composer button label is localized; match the send verb.
+      const pattern = /send|发送|送信|enviar|envoyer|senden|отправить/i
+      const button = Array.from(embed.querySelectorAll('[data-conversation-region="composer"] button'))
+        .find((node) => pattern.test(node.getAttribute('aria-label') ?? ''))
+      if (button === undefined || button.disabled) return false
+      button.click()
+      return true
+    })()`)
+  const openHistory = async () => {
+    await click('[data-starhive-session-picker]')
+    return waitUntil(`document.querySelector('[data-starhive-session-history]') !== null`)
+  }
+  const closeHistory = async () => {
+    await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))')
+    await sleep(150)
+  }
+  const historyEntries = () =>
+    evaluate(`Array.from(document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]')).map((node) => ({
+      id: node.getAttribute('data-starhive-session-id'),
+      title: (node.querySelector('strong')?.textContent ?? '').trim(),
+      current: node.getAttribute('aria-current') === 'true',
+      retain: Number(node.getAttribute('data-starhive-session-retain') ?? '0'),
+      main: Number(node.getAttribute('data-starhive-session-main') ?? '0'),
+    }))`)
+  const clickHistorySession = (id) =>
+    evaluate(`(() => {
+      const entry = Array.from(document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]'))
+        .find((node) => node.getAttribute('data-starhive-session-id') === ${JSON.stringify(id)})
+      if (entry === undefined) return false
+      entry.click()
+      return true
+    })()`)
+
+  // The fresh harness boots through the stock restore path: the default
+  // Workspace holds one blank native session, and the column binds it through
+  // the explicit SessionProvider.
+  const nativeReady = await waitUntil(`(() => {
+    const embed = document.querySelector('[data-starhive-embed="conversation.content"]')
+    if (embed === null) return false
+    const marker = embed.querySelector('[data-conversation-session]')?.getAttribute('data-conversation-session')
+    const input = embed.querySelector('[data-composer-input]')
+    return Boolean(marker) && input !== null && input.getAttribute('aria-disabled') !== 'true'
+  })()`)
+  checks.push({ name: 'native conversation content is bound and editable', ok: nativeReady, value: nativeReady })
+  const sessionA = await nativeSession()
+  checks.push({
+    name: 'native session id is projected into the column',
+    ok: typeof sessionA === 'string' && sessionA.length > 0,
+    value: sessionA,
+  })
+  const initialTitle = await headerTitle()
+  check('a restored blank native session reads 新会话', initialTitle === '新会话', initialTitle)
+
+  // Network snapshot: from here on, the native chat must issue no starhive
+  // conversation/task/transcript RPC. Assertion probes (tasks/list) are
+  // filtered out below.
+  const rpcStart = await evaluate(`(window.__starhiveRpcLog ?? []).length`)
+  const fetchStart = await evaluate(`(window.__starhiveFetchLog ?? []).length`)
+  const tasksBefore = await apiCall('tasks/list', {})
+  const taskCountBefore = tasksBefore?.ok === true ? tasksBefore.value.length : -1
+
+  const typedAlpha = await typeInComposer('alpha message from the v3 assertion')
+  const composerHasAlpha = (await composerText()).includes('alpha message')
+  checks.push({
+    name: 'the stock composer accepts typed text',
+    ok: typedAlpha === true && composerHasAlpha,
+    value: await composerText(),
+  })
+  const sentAlpha = await sendNative()
+  check('the stock send button submits the prompt', sentAlpha === true, sentAlpha)
+  const alphaReply = await waitUntil(
+    `(document.querySelector('[data-starhive-embed="conversation.content"]')?.innerText ?? '').includes('mock ok')`,
+    25000,
+  )
+  check('the mock LLM streams the assistant reply into the chat', alphaReply, alphaReply)
+  const alphaUser = (await chatText()).includes('alpha message')
+  check('the chat renders the submitted user message', alphaUser, alphaUser)
+  const autoTitled = await waitUntil(
     `(() => {
-      const label = document.querySelector('[data-starhive-model-pill]')?.textContent ?? ''
-      return label.includes('Starhive Local') && label.includes('group/main')
+      const title = (document.querySelector('[data-starhive-session-title]')?.textContent ?? '').trim()
+      return title.length > 0 && title !== '新会话'
     })()`,
+    20000,
   )
-  await checkExpression(
-    'composer send is disabled while empty',
-    `document.querySelector('[data-starhive-send]')?.disabled === true`,
+  const titleA = await headerTitle()
+  checks.push({ name: 'the native title provider auto-names the first prompt', ok: autoTitled, value: titleA })
+
+  const tasksAfter = await apiCall('tasks/list', {})
+  const taskCountAfter = tasksAfter?.ok === true ? tasksAfter.value.length : -1
+  check(
+    'the native chat creates no starhive Task',
+    taskCountBefore >= 0 && taskCountAfter === taskCountBefore,
+    { before: taskCountBefore, after: taskCountAfter },
   )
-  await setValue('[data-starhive-composer-input]', 'v3 web conversation turn')
-  await waitUntil(`document.querySelector('[data-starhive-send]')?.disabled === false`)
-  await checkExpression('composer send enables after input', `document.querySelector('[data-starhive-send]')?.disabled === false`)
-  await click('[data-starhive-send]')
-  const sent = await waitUntil(
-    `(document.querySelector('[data-starhive-notice="ok"]')?.textContent ?? '').includes('已受理任务')`,
+  const chatRpcEndpoints = await evaluate(
+    `(window.__starhiveRpcLog ?? []).slice(${rpcStart}).filter((entry) => entry.method === 'starhive').map((entry) => entry.endpoint)`,
   )
-  checks.push({ name: 'composer submits through conversations/open + tasks/submit', ok: sent, value: sent })
-  const mockSawConversation = await (async () => {
-    const deadline = Date.now() + 10000
-    while (Date.now() < deadline) {
-      if (mock.stats.dispatches.some((item) => item.prompt === 'v3 web conversation turn')) return true
-      await sleep(100)
-    }
-    return false
-  })()
-  check('mock node received the conversation Task', mockSawConversation, mockSawConversation)
-  await click('[data-starhive-session-picker]')
-  const historyLoaded = await waitUntil(
+  const chatFetchEndpoints = await evaluate(
+    `(window.__starhiveFetchLog ?? []).slice(${fetchStart}).filter((entry) => entry.method === 'starhive' && entry.endpoint !== 'tasks/list').map((entry) => entry.endpoint)`,
+  )
+  const forbiddenEndpoints = [...chatRpcEndpoints, ...chatFetchEndpoints].filter(
+    (endpoint) =>
+      typeof endpoint === 'string' &&
+      (endpoint === 'tasks/submit' ||
+        endpoint.startsWith('conversations/') ||
+        endpoint.startsWith('transcript/')),
+  )
+  check(
+    'native chat issues zero starhive conversation/task/transcript RPC calls',
+    forbiddenEndpoints.length === 0,
+    { rpc: chatRpcEndpoints, fetch: chatFetchEndpoints },
+  )
+
+  // "+" creates exactly one native session even when clicked repeatedly; the
+  // in-flight guard is synchronous.
+  await openHistory()
+  await waitUntil(
     `document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]').length >= 1`,
   )
-  checks.push({ name: 'session picker lists the unified history', ok: historyLoaded, value: historyLoaded })
-  await checkExpression(
-    'history entry shows source / agent / device / time',
+  const entriesBefore = await historyEntries()
+  await closeHistory()
+  await evaluate(`(() => {
+    const button = document.querySelector('[data-starhive-action="new-conversation"]')
+    if (button === null) return false
+    button.click()
+    button.click()
+    button.click()
+    return true
+  })()`)
+  const createdB = await waitUntil(
     `(() => {
-      const entry = document.querySelector('[data-starhive-session-history] [data-starhive-session-id]')
-      const label = entry?.textContent ?? ''
-      return label.includes('直接') && label.includes('Starhive Local')
-        && label.includes('dev_starhive_desktop')
+      const embed = document.querySelector('[data-starhive-embed="conversation.content"]')
+      const marker = embed?.querySelector('[data-conversation-session]')?.getAttribute('data-conversation-session')
+      const title = (document.querySelector('[data-starhive-session-title]')?.textContent ?? '').trim()
+      const input = embed?.querySelector('[data-composer-input]')
+      return Boolean(marker) && marker !== ${JSON.stringify(sessionA)} && title === '新会话'
+        && input !== null && input.getAttribute('aria-disabled') !== 'true'
     })()`,
+    25000,
   )
-  await snapshot('conversation')
-
-  // ------------------------------------------------------------- new session
-  const historyBefore = await evaluate(
-    `document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]').length`,
+  const sessionB = await nativeSession()
+  checks.push({
+    name: 'three rapid + clicks create exactly one native session (in-flight guard)',
+    ok: createdB && typeof sessionB === 'string' && sessionB !== sessionA,
+    value: sessionB,
+  })
+  await openHistory()
+  const listGrew = await waitUntil(
+    `document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]').length === ${entriesBefore.length + 1}`,
   )
-  await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))')
-
-  // Simulate a non-secure context: crypto.randomUUID is absent there, so the
-  // conversation flow must fall back to crypto.getRandomValues. Also record the
-  // RPC calls so the assertion can verify created:true and the wire payload.
-  const nonSecurePatched = await evaluate(`(() => {
-    const original = Crypto.prototype.randomUUID
-    if (original === undefined) return false
-    Object.defineProperty(Crypto.prototype, 'randomUUID', { value: undefined, configurable: true })
-    window.__starhiveOriginalRandomUuid = original
-    if (window.__starhiveCallLog === undefined) {
-      window.__starhiveCallLog = []
-      const originalFetch = window.fetch.bind(window)
-      window.fetch = async (input, init) => {
-        let envelope = null
-        try { envelope = init?.body ? JSON.parse(init.body) : null } catch {}
-        const response = await originalFetch(input, init)
-        if (envelope !== null && envelope.payload !== undefined && typeof envelope.payload.endpoint === 'string') {
-          try {
-            const body = await response.clone().json()
-            window.__starhiveCallLog.push({ endpoint: envelope.payload.endpoint, request: envelope.payload.payload, result: body?.result })
-          } catch {}
-        }
-        return response
-      }
-    }
-    return typeof crypto.randomUUID === 'undefined'
-  })()`)
-  check('non-secure context simulation removed crypto.randomUUID', nonSecurePatched, nonSecurePatched)
-
-  await click('[data-starhive-action="new-conversation"]')
-  const newSession = await waitUntil(
-    `(document.querySelector('[data-starhive-session-picker] strong')?.textContent ?? '') === '新会话'`,
-  )
-  checks.push({ name: 'rail new-conversation opens and selects a fresh session', ok: newSession, value: newSession })
-  const openCall = await waitUntil(
-    `[...(window.__starhiveCallLog ?? [])].some((call) => call.endpoint === 'conversations/open' && call.result?.ok === true && call.result.value?.created === true)`,
-  )
-  checks.push({ name: 'new conversation issues conversations/open with created:true', ok: openCall, value: openCall })
-  const openedNew = await evaluate(`(() => {
-    const call = [...(window.__starhiveCallLog ?? [])].reverse().find((item) => item.endpoint === 'conversations/open' && item.result?.ok === true && item.result.value?.created === true)
-    if (call === undefined) return null
-    return {
-      id: call.result.value.conversation.id,
-      created: call.result.value.created,
-      topicKey: call.request?.topicKey ?? null,
-      hasTitle: Object.prototype.hasOwnProperty.call(call.request ?? {}, 'title'),
-    }
-  })()`)
+  const entriesAfterCreate = await historyEntries()
+  checks.push({
+    name: '+ adds exactly one row to the native session list',
+    ok: listGrew,
+    value: { before: entriesBefore.length, after: entriesAfterCreate.length },
+  })
+  const selectedNew = entriesAfterCreate.filter((entry) => entry.current).map((entry) => entry.id)
   check(
-    'new conversation uses web-conv:new:<uuid> and sends no title',
-    openedNew !== null && openedNew.created === true && typeof openedNew.topicKey === 'string'
-      && openedNew.topicKey.startsWith('web-conv:new:') && openedNew.hasTitle === false,
-    openedNew,
+    'the newly created native session is the selected row',
+    selectedNew.length === 1 && selectedNew[0] === sessionB,
+    selectedNew,
   )
+  await closeHistory()
 
-  await click('[data-starhive-session-picker]')
-  const historyGrew = await waitUntil(
-    `document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]').length > ${historyBefore}`,
-  )
-  checks.push({ name: 'new conversation appears in the unified history', ok: historyGrew, value: historyGrew })
-  const selectedNew = await evaluate(`(() => {
-    const current = document.querySelector('[data-starhive-session-history] [data-starhive-session-id][aria-current="true"]')
-    const expected = ${JSON.stringify(openedNew?.id ?? '')}
-    return current?.getAttribute('data-starhive-session-id') === expected
-  })()`)
-  checks.push({ name: 'new conversation id is the selected history entry', ok: selectedNew, value: selectedNew })
-  await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))')
-
-  const restoredRandomUuid = await evaluate(`(() => {
-    if (window.__starhiveOriginalRandomUuid !== undefined) {
-      Object.defineProperty(Crypto.prototype, 'randomUUID', { value: window.__starhiveOriginalRandomUuid, configurable: true, writable: true })
-    }
-    return typeof crypto.randomUUID === 'function'
-  })()`)
-  check('crypto.randomUUID restored after the non-secure run', restoredRandomUuid, restoredRandomUuid)
-
-  // First message auto-names an untitled conversation. The emoji-heavy text
-  // exceeds 60 code points and must be cut without splitting a surrogate pair.
-  const longMessage = '这是第一条消息用于验证自动命名与截断规则是否安全可靠并且不会切断表情符号' + '🚀'.repeat(30)
-  const expectedTitle = Array.from(longMessage).slice(0, 60).join('').trimEnd()
-  const submitBefore = await evaluate(
-    `(window.__starhiveCallLog ?? []).filter((call) => call.endpoint === 'tasks/submit').length`,
-  )
-  await setValue('[data-starhive-composer-input]', longMessage)
-  await click('[data-starhive-send]')
-  await waitUntil(
-    `(window.__starhiveCallLog ?? []).filter((call) => call.endpoint === 'tasks/submit').length > ${submitBefore}`,
-  )
-  const autoNamed = await waitUntil(
-    `(() => {
-      const calls = [...(window.__starhiveCallLog ?? [])].filter((call) => call.endpoint === 'conversations/rename' && call.result?.ok === true)
-      const call = calls[calls.length - 1]
-      const picker = document.querySelector('[data-starhive-session-picker] strong')?.textContent ?? ''
-      return call?.result.value?.title === ${JSON.stringify(expectedTitle)} && picker === ${JSON.stringify(expectedTitle)}
-    })()`,
-  )
-  checks.push({ name: 'first accepted message auto-names the conversation', ok: autoNamed, value: autoNamed })
-  const autoTitle = await evaluate(`(() => {
-    const calls = [...(window.__starhiveCallLog ?? [])].filter((call) => call.endpoint === 'conversations/rename')
-    const title = calls[calls.length - 1]?.result?.value?.title ?? ''
-    return {
-      title,
-      codePoints: Array.from(title).length,
-      loneSurrogate: /[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?<![\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]/.test(title),
-    }
-  })()`)
-  check(
-    'auto title is truncated to 60 code points without a broken surrogate pair',
-    autoTitle?.title === expectedTitle && autoTitle.codePoints === 60 && autoTitle.loneSurrogate === false,
-    autoTitle,
-  )
-
-  // Manual rename wins: a later message must not call rename again.
-  const renamesBefore = await evaluate(
-    `(window.__starhiveCallLog ?? []).filter((call) => call.endpoint === 'conversations/rename').length`,
-  )
+  // Rename B before its first prompt: the manual title must pin the native
+  // title provider for the later turn.
   await click('[data-starhive-action="rename-conversation"]')
   await waitUntil(`Boolean(document.querySelector('[data-starhive-rename-input]'))`)
   await setValue('[data-starhive-rename-input]', '手动标题')
-  await evaluate(`document.querySelector('[data-starhive-rename-input]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`)
-  const manualRenamed = await waitUntil(
-    `(() => {
-      const renames = (window.__starhiveCallLog ?? []).filter((call) => call.endpoint === 'conversations/rename')
-      const picker = document.querySelector('[data-starhive-session-picker] strong')?.textContent ?? ''
-      return renames.length > ${renamesBefore} && picker === '手动标题'
-    })()`,
+  await sleep(150)
+  const renameValueBefore = await evaluate(
+    `document.querySelector('[data-starhive-rename-input]')?.value ?? null`,
   )
-  checks.push({ name: 'manual rename commits from the inline title editor', ok: manualRenamed, value: manualRenamed })
+  await evaluate(
+    `document.querySelector('[data-starhive-rename-input]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`,
+  )
+  const renamedB = await waitUntil(
+    `(document.querySelector('[data-starhive-session-title]')?.textContent ?? '').trim() === '手动标题'`,
+  )
+  const renameDiagnostic = await evaluate(`(() => ({
+    title: (document.querySelector('[data-starhive-session-title]')?.textContent ?? '').trim(),
+    input: document.querySelector('[data-starhive-rename-input]')?.value ?? null,
+    formOpen: document.querySelector('[data-starhive-rename-form]') !== null,
+    notice: document.querySelector('[data-starhive-notice="error"]')?.textContent ?? null,
+    before: ${JSON.stringify(renameValueBefore)},
+  }))()`)
+  checks.push({
+    name: 'inline rename commits through the native session rename verb',
+    ok: renamedB,
+    value: renameDiagnostic,
+  })
+  const typedBeta = await typeInComposer('beta message from the v3 assertion')
+  const sentBeta = typedBeta === true ? await sendNative() : false
+  check('the second native session accepts a prompt', sentBeta === true, sentBeta)
+  const betaReply = await waitUntil(
+    `(document.querySelector('[data-starhive-embed="conversation.content"]')?.innerText ?? '').includes('beta message from the v3 assertion')
+      && (document.querySelector('[data-starhive-embed="conversation.content"]')?.innerText ?? '').includes('mock ok')`,
+    25000,
+  )
+  check('the second session shows its own streamed reply', betaReply, betaReply)
+  await sleep(600)
+  const titleBKept = await headerTitle()
+  check('a manual rename is not overwritten by the native title provider', titleBKept === '手动标题', titleBKept)
 
-  const submitBeforeSecond = await evaluate(
-    `(window.__starhiveCallLog ?? []).filter((call) => call.endpoint === 'tasks/submit').length`,
+  // A/B switching: header title and data-conversation-session follow the
+  // native selection, and the unselected session's messages never leak in.
+  await openHistory()
+  const entriesForA = await historyEntries()
+  const rowA = entriesForA.find((entry) => entry.id === sessionA)
+  const clickedA = rowA === undefined ? false : await clickHistorySession(sessionA)
+  const switchedA = await waitUntil(
+    `document.querySelector('[data-starhive-embed="conversation.content"] [data-conversation-session]')?.getAttribute('data-conversation-session') === ${JSON.stringify(sessionA)}`,
   )
-  await setValue('[data-starhive-composer-input]', '第二条消息不应覆盖手动标题')
-  await click('[data-starhive-send]')
-  await waitUntil(
-    `(window.__starhiveCallLog ?? []).filter((call) => call.endpoint === 'tasks/submit').length > ${submitBeforeSecond}`,
+  const titleOnA = await headerTitle()
+  const textOnA = await chatText()
+  check(
+    'history click binds session A; header title matches the listed row',
+    clickedA === true && switchedA && rowA !== undefined && titleOnA === rowA.title,
+    { clickedA, switchedA, title: titleOnA, rowTitle: rowA?.title },
+  )
+  check(
+    'session A shows its own reply and not session B messages',
+    textOnA.includes('alpha message') && !textOnA.includes('beta message'),
+    textOnA.slice(-200),
+  )
+
+  await openHistory()
+  const entriesForB = await historyEntries()
+  const rowB = entriesForB.find((entry) => entry.id === sessionB)
+  const clickedB = rowB === undefined ? false : await clickHistorySession(sessionB)
+  const switchedB = await waitUntil(
+    `document.querySelector('[data-starhive-embed="conversation.content"] [data-conversation-session]')?.getAttribute('data-conversation-session') === ${JSON.stringify(sessionB)}`,
   )
   await sleep(300)
-  const manualTitleKept = await evaluate(`(() => {
-    const renames = (window.__starhiveCallLog ?? []).filter((call) => call.endpoint === 'conversations/rename')
-    const picker = document.querySelector('[data-starhive-session-picker] strong')?.textContent ?? ''
-    return renames.length === ${renamesBefore + 1} && picker === '手动标题'
-  })()`)
-  checks.push({ name: 'later messages never overwrite a manual title', ok: manualTitleKept, value: manualTitleKept })
+  const titleOnB = await headerTitle()
+  const textOnB = await chatText()
+  check(
+    'history click binds session B; manual title and listed row agree',
+    clickedB === true && switchedB && titleOnB === '手动标题' && rowB?.title === '手动标题',
+    { clickedB, switchedB, title: titleOnB, rowTitle: rowB?.title },
+  )
+  check(
+    'session B keeps its own messages and no session A content',
+    textOnB.includes('beta message') && !textOnB.includes('alpha message'),
+    textOnB.slice(-200),
+  )
 
+  // Drafts are native per-session storage: switch away and back, then reload.
+  await typeInComposer('draft beta')
+  await sleep(250)
+  await openHistory()
+  await clickHistorySession(sessionA)
+  await waitUntil(
+    `document.querySelector('[data-starhive-embed="conversation.content"] [data-conversation-session]')?.getAttribute('data-conversation-session') === ${JSON.stringify(sessionA)}`,
+  )
+  await typeInComposer('draft alpha')
+  await sleep(250)
+  await openHistory()
+  await clickHistorySession(sessionB)
+  await waitUntil(
+    `document.querySelector('[data-starhive-embed="conversation.content"] [data-conversation-session]')?.getAttribute('data-conversation-session') === ${JSON.stringify(sessionB)}`,
+  )
+  const betaDraftKept = await waitUntil(
+    `(() => {
+      const input = document.querySelector('[data-starhive-embed="conversation.content"] [data-composer-input]')
+      return input !== null && (input.innerText ?? input.textContent ?? '').includes('draft beta')
+    })()`,
+  )
+  check('switching A → B restores B\'s native draft', betaDraftKept, await composerText())
+  await openHistory()
+  await clickHistorySession(sessionA)
+  await waitUntil(
+    `document.querySelector('[data-starhive-embed="conversation.content"] [data-conversation-session]')?.getAttribute('data-conversation-session') === ${JSON.stringify(sessionA)}`,
+  )
+  const alphaDraftKept = await waitUntil(
+    `(() => {
+      const input = document.querySelector('[data-starhive-embed="conversation.content"] [data-composer-input]')
+      return input !== null && (input.innerText ?? input.textContent ?? '').includes('draft alpha')
+    })()`,
+  )
+  check('switching B → A restores A\'s native draft', alphaDraftKept, await composerText())
+
+  // Retain hygiene: repeated switching must leave at most one retained
+  // starhiveChatColumn reference and exactly one mainView selection.
+  await openHistory()
+  const retention = await historyEntries()
+  await closeHistory()
+  const ours = retention.filter((entry) => entry.retain > 0)
+  const maxRetain = retention.reduce((max, entry) => Math.max(max, entry.retain), 0)
+  const mains = retention.filter((entry) => entry.main > 0)
+  check(
+    'repeated switching leaves no leaked retained references',
+    maxRetain <= 1 && ours.length <= 1 && mains.length === 1 && mains[0]?.retain === 1,
+    retention,
+  )
+
+  // Switching the right-hand view must not unmount or reset the chat column.
+  await click('[data-starhive-tab="scenario"]')
+  await waitUntil(`location.hash === '#/scenario' && Boolean(document.querySelector('[data-starhive-view="scenario"]'))`)
+  await click('[data-starhive-tab="todo"]')
+  await waitUntil(`location.hash === '#/todo' && Boolean(document.querySelector('[data-starhive-view="todo"]'))`)
+  const domainKeptChat = await nativeSession()
+  const domainKeptDraft = await composerText()
+  check(
+    'switching the right-hand view keeps the chat and draft mounted',
+    domainKeptChat === sessionA && domainKeptDraft.includes('draft alpha'),
+    { session: domainKeptChat, draft: domainKeptDraft },
+  )
+
+  // Reload: the native selection and the per-session draft both survive.
+  await client.send('Page.reload', { ignoreCache: true })
+  const shellRestored = await waitUntil(
+    `Boolean(document.querySelector('[data-starhive-panel="starhive"] [data-starhive-chat]'))`,
+  )
+  checks.push({ name: 'shell remounts after reload', ok: shellRestored, value: shellRestored })
+  await dismissPreviewNotice()
+  const restoredA = await waitUntil(
+    `document.querySelector('[data-starhive-embed="conversation.content"] [data-conversation-session]')?.getAttribute('data-conversation-session') === ${JSON.stringify(sessionA)}`,
+    25000,
+  )
+  check('reload restores the last native session selection', restoredA, await nativeSession())
+  const reloadedDraft = await waitUntil(
+    `(() => {
+      const input = document.querySelector('[data-starhive-embed="conversation.content"] [data-composer-input]')
+      return input !== null && (input.innerText ?? input.textContent ?? '').includes('draft alpha')
+    })()`,
+    15000,
+  )
+  check('reload restores the session draft from native storage', reloadedDraft, await composerText())
+
+  // No self-built chat surface: the stock composer chain (send/approval/stop)
+  // is the only one, and it is visible.
+  await checkExpression(
+    'no self-built composer, transcript or model menu DOM',
+    `document.querySelector('[data-starhive-composer], [data-starhive-composer-input], [data-starhive-transcript], [data-starhive-model-pill], [data-starhive-model-menu], [data-starhive-last-task]') === null`,
+  )
+  await checkExpression(
+    'the stock composer region is mounted and visible',
+    `(() => {
+      const region = document.querySelector('[data-starhive-embed="conversation.content"] [data-conversation-region="composer"]')
+      const input = document.querySelector('[data-starhive-embed="conversation.content"] [data-composer-input]')
+      return region !== null && input !== null && getComputedStyle(region).display !== 'none'
+    })()`,
+  )
   await checkExpression(
     'conversation column shows no implementation jargon',
     `(() => {
       const text = document.querySelector('[data-starhive-chat]')?.textContent ?? ''
-      const jargon = ['sessionRefs', 'nextSeq', 'transcript', 'conversations.open', 'tasks.submit', 'entry=direct']
+      const jargon = ['web-conv', 'sessionRefs', 'nextSeq', 'transcript', 'conversations/open', 'tasks/submit', 'entry=direct']
       return jargon.every((term) => !text.includes(term))
     })()`,
   )
-
-  const unknownRename = await evaluate(`(async () => {
-    const response = await fetch('/api/starhive', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        type: 'client-request',
-        rpcId: 'assert-rename-unknown',
-        method: 'starhive',
-        payload: {
-          endpoint: 'conversations/rename',
-          payload: { conversationId: 'cnv_v3_unknown', title: '不存在的会话' },
-        },
-      }),
-    })
-    const body = await response.json()
-    return body?.result ?? body
-  })()`)
-  check(
-    'rename endpoint rejects an unknown conversation',
-    unknownRename?.ok === false && unknownRename?.error?.code === 'conversation_not_found',
-    unknownRename,
-  )
   await snapshot('conversation')
-
   // ------------------------------------------------------- three empty views
   for (const [tab, view, title] of [
     ['scenario', 'scenario', 'Scenario'],

@@ -7,33 +7,50 @@
  *
  *   56px rail │ 25% (min 260px) conversation column │ four-view workspace
  *
+ * The conversation column is native-direct: selection follows the stock
+ * main-view retention (`uiWorkspace.openSession`), and the transcript/composer
+ * are the stock `conversation.content` factory inside a `SessionProvider`.
+ * The `main` entry declares `starhive.chat.content` (single, session scope) so
+ * the renderer hands the seat the `SessionProvider` and `renderSlot` seats; the
+ * child slot is registered below and binds the retained native reference.
+ *
  * The stock sidebar is collapsed through `layout.toggleSidebar()` and hidden by
  * scoped CSS; its registrations (sessions, settings, etc.) remain intact. The
- * stock conversation panel is never selected, but its `conversation.content`
- * factory is reused embedded inside the permanent conversation column. The old
- * overlay topbar and the lower terminal region are not registered: v3 has no
- * terminal entry (the web-term implementation stays in the bundle for P1).
+ * stock conversation panel is never selected, and `layout.panelInfo` is watched
+ * so native navigation (which selects `null`) cannot escape the resident shell.
  *
  * The bundle also registers `@starhive/web-icons`; this module requires it and
  * mounts it as a child plugin, keeping the icon entry free of shell imports.
  */
+import type { ComponentType } from 'react'
 import * as icons from '@starhive/web-icons'
 import type {
   ClientContext,
   ConnectionService,
   LayoutService,
+  SessionKitHooks,
   SessionsService,
   SlotComponentProps,
+  UiWorkspaceService,
+  WorkspacesService,
 } from './client-context'
 import { createStarhiveApi } from './api/client'
 import { StarhivePanel } from './shell/AppShell'
 import { StarhiveErrorBoundary } from './shell/ErrorBoundary'
 import { createRouteStore, panelForRoute } from './shell/routes'
+import { StarhiveChatContent } from './views/ConversationColumn'
 import { shellStyles } from './styles'
 
 export const name = 'starhive-web-shell'
 
-export const inject: string[] = ['slots', 'layout', 'sessions', 'connection']
+export const inject: string[] = [
+  'slots',
+  'layout',
+  'sessions',
+  'workspaces',
+  'uiWorkspace',
+  'connection',
+]
 
 export function apply(ctx: ClientContext): void {
   console.info('[starhive-web-shell] client apply() start')
@@ -50,6 +67,14 @@ export function apply(ctx: ClientContext): void {
   const sessions = ctx.get('sessions') as SessionsService | undefined
   if (sessions === undefined) {
     throw new Error('starhive-web-shell requires the stock "sessions" service')
+  }
+  const workspaces = ctx.get('workspaces') as WorkspacesService | undefined
+  if (workspaces === undefined) {
+    throw new Error('starhive-web-shell requires the stock "workspaces" service')
+  }
+  const uiWorkspace = ctx.get('uiWorkspace') as UiWorkspaceService | undefined
+  if (uiWorkspace === undefined) {
+    throw new Error('starhive-web-shell requires the stock "uiWorkspace" service')
   }
   const api = createStarhiveApi(connection.rpc)
 
@@ -109,21 +134,66 @@ export function apply(ctx: ClientContext): void {
     }
   }, 'starhive-web-shell: collapse stock sidebar')
 
+  // Native navigation (`uiWorkspace.openSession`/`startSession`) selects the
+  // stock conversation panel. Correct only real panel changes so the resident
+  // shell survives stock actions without polling or stealing focus.
+  ctx.effect(() => {
+    const service = layout()
+    if (service === undefined) return
+    let current = service.panelInfo.getSnapshot().activePanelId
+    const ensure = (): void => {
+      const next = service.panelInfo.getSnapshot().activePanelId
+      if (next === current) return
+      current = next
+      if (next === 'starhive') return
+      try {
+        service.selectPanel('starhive')
+        current = 'starhive'
+      } catch {
+        // The keyed main registration is not live yet; route selection retries.
+      }
+    }
+    const dispose = service.panelInfo.subscribe(ensure)
+    return dispose
+  }, 'starhive-web-shell: keep the starhive panel selected')
+
   ctx.effect(() => () => routeStore.dispose(), 'starhive-web-shell: hash routing')
   ctx.effect(
     () => routeStore.subscribe(() => selectForRoute()),
     'starhive-web-shell: route → layout',
   )
 
-  const MainPanelSeat = (props: SlotComponentProps) => (
-    <StarhiveErrorBoundary scope="工作台">
-      <StarhivePanel
-        {...props}
-        routeStore={routeStore}
-        api={api}
-        sessions={sessions}
-      />
-    </StarhiveErrorBoundary>
+  const MainPanelSeat = (props: SlotComponentProps & SessionKitHooks) => {
+    const service = layout()
+    if (service === undefined) throw new Error('starhive-web-shell: layout service is unavailable')
+    return (
+      <StarhiveErrorBoundary scope="工作台">
+        <StarhivePanel
+          {...props}
+          routeStore={routeStore}
+          api={api}
+          sessions={sessions}
+          workspaces={workspaces}
+          uiWorkspace={uiWorkspace}
+          layout={service}
+          SessionProvider={props.SessionProvider as NonNullable<SessionKitHooks['SessionProvider']>}
+        />
+      </StarhiveErrorBoundary>
+    )
+  }
+
+  // The session-scoped child is materialized inside the explicit
+  // SessionProvider the column renders; registration happens once the main
+  // entry declares it.
+  ctx.effect(
+    () =>
+      ctx.slots.inject('starhive.chat.content', () =>
+        ctx.slots.register(
+          { name: 'starhive.chat.content' },
+          StarhiveChatContent as ComponentType<any>,
+        ),
+      ),
+    'starhive-web-shell: session-scoped chat content',
   )
 
   // Keyed main entry: coexists with the stock main=conversation registration,
@@ -135,8 +205,11 @@ export function apply(ctx: ClientContext): void {
           {
             name: 'main',
             key: 'starhive',
+            children: {
+              'starhive.chat.content': { kind: 'single', scope: 'session' },
+            },
           },
-          MainPanelSeat,
+          MainPanelSeat as ComponentType<any>,
         )
         console.info('[starhive-web-shell] registered keyed main=starhive')
         selectForRoute()

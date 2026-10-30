@@ -34,6 +34,7 @@
   },
   "scripts": {
     "build": "tsup src/index.ts --format esm --dts --clean --sourcemap --out-dir lib && node build.client.mjs",
+    "build:term": "node build.client.mjs --term",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf lib"
   },

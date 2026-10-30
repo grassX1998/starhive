@@ -2,6 +2,17 @@
  * web-term — the lower-region terminal (docs/21 §1.3, §4.4; evidence
  * `m1-exp-tty/REPORT.md`).
  *
+ * **Dormant (v3 / P1).** The v3 shell no longer mounts a terminal region, and
+ * the xterm factory was moved out of the default client bundle; this module and
+ * its test are kept as the verified relay implementation for the P1 roadmap
+ * item "终端视图恢复设计" (`docs/README.md`).
+ *
+ * Recovery steps when the terminal view returns:
+ *   1. restore the `@starhive/web-term-xterm` entry in
+ *      `packages/web/build.client.mjs` (or ship the `build:term` artifact);
+ *   2. mount this component from a registered view/region with the starhive API;
+ *   3. re-add the terminal tab/route in `shell/routes.ts` and `shell/AppShell.tsx`.
+ *
  * Link: `tty/attach` → xterm render → poll `tty/stream` with a cursor →
  * keyboard `onData` → `tty/input`. There is deliberately **no** browser WS
  * push in M3; the transport relay already exposes a push handle for the P1

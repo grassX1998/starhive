@@ -57,7 +57,7 @@
 
 13 条需求全部落地；五门禁（M0–M4）全录于 PROGRESS。验收复跑：`node scripts/m1-acceptance.mjs` … `m4-acceptance.mjs`；demo：`pnpm build && dsh --profile default --port 3081 --host 127.0.0.1 --no-open`。
 
-**P1 遗留清单**：review LLM 输出源接线 / memory LLM 提取 / node env 注入（vault low 模式收口）/ vault-broker 独立进程（OQ-11 升级）/ tty sessions 节点绑定上报 / 浏览器 WS 推送（现为轮询）/ transport 游标持久化 / flowRun principal+Grant 收紧 / 完整 cron 库 / 冲突键跨 supersede 治理。
+**P1 遗留清单**：review LLM 输出源接线 / memory LLM 提取 / node env 注入（vault low 模式收口）/ vault-broker 独立进程（OQ-11 升级）/ tty sessions 节点绑定上报 / 浏览器 WS 推送（现为轮询）/ transport 游标持久化 / flowRun principal+Grant 收紧 / 完整 cron 库 / 冲突键跨 supersede 治理 / 终端视图恢复设计（`packages/web/src/views/TerminalRegion.tsx` dormant；xterm 独立 `build:term`，恢复步骤见 `packages/web/README.md`）。
 
 ## 5. 自检
 

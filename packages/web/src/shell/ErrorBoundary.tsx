@@ -1,13 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { Icon } from '@starhive/web-icons'
 
-/** Deterministic verification hook: `?starhive-error=1` throws inside a boundary. */
-export function throwIfDebugError(): void {
-  if (new URLSearchParams(window.location.search).get('starhive-error') === '1') {
-    throw new Error('RV-2 验证错误：starhive-error=1')
-  }
-}
-
 interface StarhiveErrorBoundaryProps {
   children: ReactNode
   /** Short label naming the guarded region (shown in the card). */
@@ -32,12 +25,6 @@ export class StarhiveErrorBoundary extends Component<StarhiveErrorBoundaryProps,
   }
 
   retry = () => {
-    // Clear only the explicit verification flag, so retry can recover the preview.
-    const url = new URL(window.location.href)
-    if (url.searchParams.get('starhive-error') === '1') {
-      url.searchParams.delete('starhive-error')
-      window.history.replaceState(window.history.state, '', url)
-    }
     this.setState({ error: null })
   }
 

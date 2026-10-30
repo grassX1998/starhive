@@ -1,6 +1,6 @@
 {
   "pass": true,
-  "url": "http://127.0.0.1:3095/?token=ZTw8LCJzJh4egdQOSVZVLRff7cZr_c3iLPkPNlcz_N0",
+  "url": "http://127.0.0.1:3095/?token=vaTLdpgrH5xJ2a1N2x_DxB74C5m97OlmWh4YtnKkqMM",
   "transport": "ws://127.0.0.1:8795/node",
   "checks": [
     {
@@ -136,15 +136,6 @@
       }
     },
     {
-      "name": "composer text contrast >= 7",
-      "ok": true,
-      "detail": {
-        "ratio": 16.409700712545998,
-        "color": "rgb(31, 31, 36)",
-        "bg": "rgb(255, 255, 255)"
-      }
-    },
-    {
       "name": "embedded stock primary text contrast >= 7",
       "ok": true,
       "detail": {
@@ -181,15 +172,6 @@
       }
     },
     {
-      "name": "composer placeholder contrast >= 4.5",
-      "ok": true,
-      "detail": {
-        "ratio": 5.204661271054155,
-        "color": "rgb(108, 108, 116)",
-        "bg": "rgb(255, 255, 255)"
-      }
-    },
-    {
       "name": "embedded stock tertiary text contrast >= 4.5",
       "ok": true,
       "detail": {
@@ -208,23 +190,9 @@
       }
     },
     {
-      "name": "send button computed background is #3a3a40",
-      "ok": true,
-      "detail": "rgb(58, 58, 64)"
-    },
-    {
       "name": "primary button computed background is #3a3a40 (specificity fixed)",
       "ok": true,
       "detail": "rgb(58, 58, 64)"
-    },
-    {
-      "name": "send button icon contrast >= 4.5",
-      "ok": true,
-      "detail": {
-        "ratio": 11.295401665055946,
-        "color": "rgb(255, 255, 255)",
-        "bg": "rgb(58, 58, 64)"
-      }
     },
     {
       "name": "primary button label contrast >= 4.5",
@@ -287,12 +255,12 @@
         "ok": true,
         "value": {
           "todo": {
-            "id": "todo_16ee52672b6c494ba7a953375c011f5f",
+            "id": "todo_dac4e239e5e24171bbd62dc0619f0213",
             "subject": "project:v3-web",
             "title": "v3 web decision flow",
             "body": "proposed by the v3 assertion",
             "dedupKey": "v3-web-project-todo",
-            "proposedAt": "2026-10-30T07:53:34.676Z",
+            "proposedAt": "2026-10-30T09:59:59.180Z",
             "status": "proposed",
             "subjectKind": "project",
             "dispatchedTaskIds": []
@@ -317,7 +285,7 @@
       "value": true
     },
     {
-      "name": "click [data-starhive-todo=\"todo_16ee52672b6c494ba7a953375c011f5f\"] [data-starhive-action=\"todo-accept\"]",
+      "name": "click [data-starhive-todo=\"todo_dac4e239e5e24171bbd62dc0619f0213\"] [data-starhive-action=\"todo-accept\"]",
       "ok": true,
       "detail": true
     },
@@ -327,12 +295,12 @@
       "value": true
     },
     {
-      "name": "set [data-starhive-todo=\"todo_16ee52672b6c494ba7a953375c011f5f\"] [data-starhive-todo-prompt]",
+      "name": "set [data-starhive-todo=\"todo_dac4e239e5e24171bbd62dc0619f0213\"] [data-starhive-todo-prompt]",
       "ok": true,
       "detail": true
     },
     {
-      "name": "click [data-starhive-todo=\"todo_16ee52672b6c494ba7a953375c011f5f\"] [data-starhive-action=\"todo-dispatch\"]",
+      "name": "click [data-starhive-todo=\"todo_dac4e239e5e24171bbd62dc0619f0213\"] [data-starhive-action=\"todo-dispatch\"]",
       "ok": true,
       "detail": true
     },
@@ -352,7 +320,7 @@
       "detail": true
     },
     {
-      "name": "click [data-starhive-todo=\"todo_16ee52672b6c494ba7a953375c011f5f\"] [data-starhive-action=\"todo-task-detail\"]",
+      "name": "click [data-starhive-todo=\"todo_dac4e239e5e24171bbd62dc0619f0213\"] [data-starhive-action=\"todo-task-detail\"]",
       "ok": true,
       "detail": true
     },
@@ -367,83 +335,59 @@
       "detail": true
     },
     {
-      "name": "model pill shows agent name · model group",
-      "ok": true,
-      "detail": true
-    },
-    {
-      "name": "composer send is disabled while empty",
-      "ok": true,
-      "detail": true
-    },
-    {
-      "name": "set [data-starhive-composer-input]",
-      "ok": true,
-      "detail": true
-    },
-    {
-      "name": "composer send enables after input",
-      "ok": true,
-      "detail": true
-    },
-    {
-      "name": "click [data-starhive-send]",
-      "ok": true,
-      "detail": true
-    },
-    {
-      "name": "composer submits through conversations/open + tasks/submit",
+      "name": "native conversation content is bound and editable",
       "ok": true,
       "value": true
     },
     {
-      "name": "mock node received the conversation Task",
+      "name": "native session id is projected into the column",
+      "ok": true,
+      "value": "session-1b315327-166b-4966-b8bb-d66cf4baeb1f"
+    },
+    {
+      "name": "a restored blank native session reads 新会话",
+      "ok": true,
+      "detail": "新会话"
+    },
+    {
+      "name": "the stock composer accepts typed text",
+      "ok": true,
+      "value": "alpha message from the v3 assertion"
+    },
+    {
+      "name": "the stock send button submits the prompt",
       "ok": true,
       "detail": true
     },
     {
-      "name": "click [data-starhive-session-picker]",
+      "name": "the mock LLM streams the assistant reply into the chat",
       "ok": true,
       "detail": true
     },
     {
-      "name": "session picker lists the unified history",
-      "ok": true,
-      "value": true
-    },
-    {
-      "name": "history entry shows source / agent / device / time",
+      "name": "the chat renders the submitted user message",
       "ok": true,
       "detail": true
     },
     {
-      "name": "non-secure context simulation removed crypto.randomUUID",
+      "name": "the native title provider auto-names the first prompt",
       "ok": true,
-      "detail": true
+      "value": "mock ok"
     },
     {
-      "name": "click [data-starhive-action=\"new-conversation\"]",
-      "ok": true,
-      "detail": true
-    },
-    {
-      "name": "rail new-conversation opens and selects a fresh session",
-      "ok": true,
-      "value": true
-    },
-    {
-      "name": "new conversation issues conversations/open with created:true",
-      "ok": true,
-      "value": true
-    },
-    {
-      "name": "new conversation uses web-conv:new:<uuid> and sends no title",
+      "name": "the native chat creates no starhive Task",
       "ok": true,
       "detail": {
-        "id": "cnv_367923e8cf944d2490beeae90379166e",
-        "created": true,
-        "topicKey": "web-conv:new:82a8d824-8069-40ad-8e97-4cab03fef07f",
-        "hasTitle": false
+        "before": 1,
+        "after": 1
+      }
+    },
+    {
+      "name": "native chat issues zero starhive conversation/task/transcript RPC calls",
+      "ok": true,
+      "detail": {
+        "rpc": [],
+        "fetch": []
       }
     },
     {
@@ -452,43 +396,29 @@
       "detail": true
     },
     {
-      "name": "new conversation appears in the unified history",
+      "name": "three rapid + clicks create exactly one native session (in-flight guard)",
       "ok": true,
-      "value": true
+      "value": "session-0428d8d3-a0e2-4cb7-8133-bd4f3b406487"
     },
     {
-      "name": "new conversation id is the selected history entry",
-      "ok": true,
-      "value": true
-    },
-    {
-      "name": "crypto.randomUUID restored after the non-secure run",
+      "name": "click [data-starhive-session-picker]",
       "ok": true,
       "detail": true
     },
     {
-      "name": "set [data-starhive-composer-input]",
+      "name": "+ adds exactly one row to the native session list",
       "ok": true,
-      "detail": true
-    },
-    {
-      "name": "click [data-starhive-send]",
-      "ok": true,
-      "detail": true
-    },
-    {
-      "name": "first accepted message auto-names the conversation",
-      "ok": true,
-      "value": true
-    },
-    {
-      "name": "auto title is truncated to 60 code points without a broken surrogate pair",
-      "ok": true,
-      "detail": {
-        "title": "这是第一条消息用于验证自动命名与截断规则是否安全可靠并且不会切断表情符号🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀",
-        "codePoints": 60,
-        "loneSurrogate": false
+      "value": {
+        "before": 1,
+        "after": 2
       }
+    },
+    {
+      "name": "the newly created native session is the selected row",
+      "ok": true,
+      "detail": [
+        "session-0428d8d3-a0e2-4cb7-8133-bd4f3b406487"
+      ]
     },
     {
       "name": "click [data-starhive-action=\"rename-conversation\"]",
@@ -501,43 +431,168 @@
       "detail": true
     },
     {
-      "name": "manual rename commits from the inline title editor",
+      "name": "inline rename commits through the native session rename verb",
       "ok": true,
-      "value": true
+      "value": {
+        "title": "手动标题",
+        "input": null,
+        "formOpen": false,
+        "notice": null,
+        "before": "手动标题"
+      }
     },
     {
-      "name": "set [data-starhive-composer-input]",
+      "name": "the second native session accepts a prompt",
       "ok": true,
       "detail": true
     },
     {
-      "name": "click [data-starhive-send]",
+      "name": "the second session shows its own streamed reply",
       "ok": true,
       "detail": true
     },
     {
-      "name": "later messages never overwrite a manual title",
+      "name": "a manual rename is not overwritten by the native title provider",
+      "ok": true,
+      "detail": "手动标题"
+    },
+    {
+      "name": "click [data-starhive-session-picker]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "history click binds session A; header title matches the listed row",
+      "ok": true,
+      "detail": {
+        "clickedA": true,
+        "switchedA": true,
+        "title": "mock ok",
+        "rowTitle": "mock ok"
+      }
+    },
+    {
+      "name": "session A shows its own reply and not session B messages",
+      "ok": true,
+      "detail": "alpha message from the v3 assertion\n18:00\nCompleted\nCompleted in 1s\n\nmock ok\n\nUsage 2 tok\n18:00\nMessage or run a task, / commands, @ files or sessions\n1 turns 1 steps·500 tok/s\n2 tok·Cache hit 0%\n0%"
+    },
+    {
+      "name": "click [data-starhive-session-picker]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "history click binds session B; manual title and listed row agree",
+      "ok": true,
+      "detail": {
+        "clickedB": true,
+        "switchedB": true,
+        "title": "手动标题",
+        "rowTitle": "手动标题"
+      }
+    },
+    {
+      "name": "session B keeps its own messages and no session A content",
+      "ok": true,
+      "detail": "beta message from the v3 assertion\n18:00\nCompleted\nCompleted in 1s\n\nmock ok\n\nUsage 2 tok\n18:00\nMessage or run a task, / commands, @ files or sessions\n1 turns 1 steps·1000 tok/s\n2 tok·Cache hit 0%\n0%"
+    },
+    {
+      "name": "click [data-starhive-session-picker]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-session-picker]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "switching A → B restores B's native draft",
+      "ok": true,
+      "detail": "draft beta"
+    },
+    {
+      "name": "click [data-starhive-session-picker]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "switching B → A restores A's native draft",
+      "ok": true,
+      "detail": "draft alpha"
+    },
+    {
+      "name": "click [data-starhive-session-picker]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "repeated switching leaves no leaked retained references",
+      "ok": true,
+      "detail": [
+        {
+          "id": "session-0428d8d3-a0e2-4cb7-8133-bd4f3b406487",
+          "title": "手动标题",
+          "current": false,
+          "retain": 0,
+          "main": 0
+        },
+        {
+          "id": "session-1b315327-166b-4966-b8bb-d66cf4baeb1f",
+          "title": "mock ok",
+          "current": true,
+          "retain": 1,
+          "main": 1
+        }
+      ]
+    },
+    {
+      "name": "click [data-starhive-tab=\"scenario\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-tab=\"todo\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "switching the right-hand view keeps the chat and draft mounted",
+      "ok": true,
+      "detail": {
+        "session": "session-1b315327-166b-4966-b8bb-d66cf4baeb1f",
+        "draft": "draft alpha"
+      }
+    },
+    {
+      "name": "shell remounts after reload",
       "ok": true,
       "value": true
+    },
+    {
+      "name": "reload restores the last native session selection",
+      "ok": true,
+      "detail": "session-1b315327-166b-4966-b8bb-d66cf4baeb1f"
+    },
+    {
+      "name": "reload restores the session draft from native storage",
+      "ok": true,
+      "detail": "draft alpha"
+    },
+    {
+      "name": "no self-built composer, transcript or model menu DOM",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "the stock composer region is mounted and visible",
+      "ok": true,
+      "detail": true
     },
     {
       "name": "conversation column shows no implementation jargon",
       "ok": true,
       "detail": true
-    },
-    {
-      "name": "rename endpoint rejects an unknown conversation",
-      "ok": true,
-      "detail": {
-        "ok": false,
-        "error": {
-          "code": "conversation_not_found",
-          "message": "conversation does not exist",
-          "details": {
-            "conversationId": "cnv_v3_unknown"
-          }
-        }
-      }
     },
     {
       "name": "click [data-starhive-tab=\"scenario\"]",
@@ -629,66 +684,34 @@
   "mockNode": {
     "dispatches": [
       {
-        "taskId": "tsk_afae55e6259a446ea3ee66d78d16f81c",
-        "attemptId": "att_2259b405379147e28ce5d08b894a6c54",
+        "taskId": "tsk_ee7f122f3a8d404bbb928cbb19b6141e",
+        "attemptId": "att_dfc9e82b35fa4d24b7e37051e01ff283",
         "kind": "job",
         "runtime": "dsh",
         "prompt": "v3 web dispatch prompt",
-        "receivedAt": "2026-10-30T07:53:35.195Z"
-      },
-      {
-        "taskId": "tsk_708400f8c8204bc7a150ce0a01197503",
-        "attemptId": "att_7a1e268fec4843f9867c65a1d880267e",
-        "kind": "job",
-        "runtime": "dsh",
-        "prompt": "v3 web conversation turn",
-        "receivedAt": "2026-10-30T07:53:36.140Z"
-      },
-      {
-        "taskId": "tsk_c81fce48a5e4430fbd0e99aa77e6f196",
-        "attemptId": "att_8ea001e0c5544ed8854fc96204f40958",
-        "kind": "job",
-        "runtime": "dsh",
-        "prompt": "这是第一条消息用于验证自动命名与截断规则是否安全可靠并且不会切断表情符号🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀",
-        "receivedAt": "2026-10-30T07:53:36.474Z"
-      },
-      {
-        "taskId": "tsk_541b6cd4c5764e5b826de3c0ad61fa55",
-        "attemptId": "att_a999e3bd91a346a29b3e747a566eef34",
-        "kind": "job",
-        "runtime": "dsh",
-        "prompt": "第二条消息不应覆盖手动标题",
-        "receivedAt": "2026-10-30T07:53:36.687Z"
+        "receivedAt": "2026-10-30T09:59:59.711Z"
       }
     ],
-    "acks": 9,
+    "acks": 3,
     "receipts": [
       {
-        "taskId": "tsk_afae55e6259a446ea3ee66d78d16f81c",
-        "evidence": "result"
-      },
-      {
-        "taskId": "tsk_708400f8c8204bc7a150ce0a01197503",
-        "evidence": "result"
-      },
-      {
-        "taskId": "tsk_c81fce48a5e4430fbd0e99aa77e6f196",
-        "evidence": "result"
-      },
-      {
-        "taskId": "tsk_541b6cd4c5764e5b826de3c0ad61fa55",
+        "taskId": "tsk_ee7f122f3a8d404bbb928cbb19b6141e",
         "evidence": "result"
       }
     ],
     "errors": [],
-    "registeredAt": "2026-10-30T07:53:33.157Z"
+    "registeredAt": "2026-10-30T09:59:57.661Z"
   },
   "consoleErrors": [],
   "starhiveConsole": [
     "[starhive-web-shell] client apply() start",
     "[starhive-web-shell] mounted child plugin starhive-web-icons",
     "[starhive-web-shell] registered keyed main=starhive",
+    "[starhive-web-icons] client apply() active",
+    "[starhive-web-shell] client apply() start",
+    "[starhive-web-shell] mounted child plugin starhive-web-icons",
+    "[starhive-web-shell] registered keyed main=starhive",
     "[starhive-web-icons] client apply() active"
   ],
-  "projectTodoId": "todo_16ee52672b6c494ba7a953375c011f5f"
+  "projectTodoId": "todo_dac4e239e5e24171bbd62dc0619f0213"
 }
