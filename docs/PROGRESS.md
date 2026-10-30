@@ -55,3 +55,4 @@
 | 2026-10-30 | **M4 门禁全绿 = MVP 完成**：830 测试 / m1..m4 验收全 0 / lint / docs:check | 完成 | 13 条需求全部落地（映射见 21 §8 来源）；P1 清单见 README |
 | 2026-10-30 | **v3 页面重设计交付**：designer 四轮原型迭代（v3.1 布局→v3.2 中性灰→v3.3 composer/roadmap 筛选→v3.4 定稿 25%）→ 用户批准 → 21 §1.3 重写 → 实现落地（icon 列/常驻对话列/四视图/roadmap 20 条真数据/终端入口移除进 P1） | 完成 | v3-web 74 断言真机全过；m1..m4 回归全 0；全仓 837 测试；偏离均取证（shell.leading 仅 darwin、delivered 布尔） |
 | 2026-10-30 | **会话原生直达交付**（用户拍板：会话只需本机主 agent）：oracle 重设计评审（3 BLOCKER 全修）→ native 主体鉴权分支（863 测试）→ web 原生接线+清废（主 bundle 452→89KB，断言 116/116 含网络层零调用证明）→ 本机 node 常驻（真实 DSH 宿主）→ **真机 magpie 对话 6s 完成、流式渲染、零 console error** | 完成 | 期间顺修：released-reference 重订阅崩溃、空白会话改名被覆盖、xterm 移出主 bundle |
+| 2026-10-30 | **会话管理 demo v6 用户批准**（迭代 6 轮：紧凑行/黄五角星/展开式/小icon/DS风格重皮/frontend-design 方法论版；修 6 个 demo bug 含 unstarredAt 时钟重置与 age 公式根本纠正）；按 page-design-flow 进实现 | 批准 | 定稿=prototype-v6 + DESIGN-v6；已定项：单项目归属/恢复与取消星标均重置7天时钟(max(lastPromptAt,restoredAt,unstarredAt))/运行中禁手动归档/星标=原生pin/归档只读=UI强制 |
