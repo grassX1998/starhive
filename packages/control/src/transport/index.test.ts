@@ -38,6 +38,7 @@ describe('@starhive/control transport plugin surface', () => {
     expect(() => validate({ tokens: 'not-an-array' })).toThrow()
 
     const config = transportPlugin.Config({ tokens: ['t'] })
+    expect(config.mode).toBe('secure')
     expect(config.host).toBe('127.0.0.1')
     expect(config.path).toBe('/node')
     expect(config.tokens).toEqual(['t'])
@@ -55,6 +56,8 @@ describe('@starhive/control transport plugin surface', () => {
     await storeFiber
 
     const transportFiber = ctx.plugin(transportPlugin.plugin, {
+      mode: 'legacy',
+      allowPlaintextLoopback: true,
       host: '127.0.0.1',
       port: 0,
       tokens: [TEST_TOKEN],

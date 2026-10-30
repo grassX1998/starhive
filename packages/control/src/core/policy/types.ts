@@ -18,6 +18,8 @@ import type {
  * which is what makes `authorize()` fail-closed.
  *
  * `vault.use` is a real M4 row: web user allowed, other principals denied.
+ * `device.*` rows are the M5 governance surface: only web_user may deploy,
+ * approve or revoke; mainagent may read approved devices (oracle-plan §4).
  */
 export const POLICY_ACTIONS = [
   'task.submit',
@@ -27,6 +29,11 @@ export const POLICY_ACTIONS = [
   'tty.createShell',
   'tty.terminate',
   'vault.use',
+  'device.view',
+  'device.deploy',
+  'device.approve',
+  'device.revoke',
+  'fs.list',
 ] as const
 
 export type PolicyAction = (typeof POLICY_ACTIONS)[number]

@@ -8,6 +8,9 @@
  */
 import Schema from '@deepseek-ai/schemastery'
 
+/** Wire/assembly mode: `secure` mounts the mTLS v2 gateway (default). */
+export const DEFAULT_TRANSPORT_MODE = 'secure' as const
+
 export const DEFAULT_TRANSPORT_HOST = '127.0.0.1'
 export const DEFAULT_TRANSPORT_PORT = 8787
 export const DEFAULT_TRANSPORT_PATH = '/node'
@@ -21,6 +24,18 @@ export const DEFAULT_TTY_DEDUPE_SIZE = 1_024
 
 /** plugin config surface (`Config` in the Cordis plugin). */
 export interface Config {
+  /**
+   * Assembly mode. `secure` (default) mounts `SecureTransportGateway` with
+   * TLS 1.3 mTLS; `legacy` keeps the v1 token gateway for acceptance
+   * harnesses and requires an explicit plaintext-loopback opt-in.
+   */
+  mode?: 'legacy' | 'secure'
+  /** Control data home used for PKI material; defaults to `store.home`. */
+  home?: string
+  /** Host covered by the server certificate SAN; defaults to `host`. */
+  serverHost?: string
+  /** Explicit opt-in for the plaintext v1 listener (loopback only). */
+  allowPlaintextLoopback?: boolean
   /** Listen address; defaults to loopback. */
   host?: string
   /** Listen port; `0` requests an ephemeral port (tests). */
@@ -49,6 +64,12 @@ export interface Config {
 
 /** Schemastery validator for {@link Config}. */
 export const Config: Schema<Config> = Schema.object({
+  mode: Schema.union(['legacy', 'secure'] as const).default(DEFAULT_TRANSPORT_MODE),
+  home: Schema.string().required(false).description('STARHIVE_HOME override for PKI'),
+  serverHost: Schema.string().required(false).description('server certificate SAN host'),
+  allowPlaintextLoopback: Schema.boolean()
+    .default(false)
+    .description('explicit opt-in for the plaintext v1 listener (loopback only)'),
   host: Schema.string().default(DEFAULT_TRANSPORT_HOST),
   port: Schema.natural().max(65_535).default(DEFAULT_TRANSPORT_PORT),
   path: Schema.string().default(DEFAULT_TRANSPORT_PATH),
@@ -65,6 +86,7 @@ export const Config: Schema<Config> = Schema.object({
 
 /** Fully resolved runtime config (defaults + normalized path). */
 export interface ResolvedTransportConfig {
+  mode: 'legacy' | 'secure'
   host: string
   port: number
   path: string
@@ -83,6 +105,7 @@ export interface ResolvedTransportConfig {
 export function resolveTransportConfig(options: Config = {}): ResolvedTransportConfig {
   const path = options.path ?? DEFAULT_TRANSPORT_PATH
   return {
+    mode: options.mode ?? DEFAULT_TRANSPORT_MODE,
     host: options.host ?? DEFAULT_TRANSPORT_HOST,
     port: options.port ?? DEFAULT_TRANSPORT_PORT,
     path: path.length === 0 || path === '/' ? '' : path.startsWith('/') ? path : `/${path}`,

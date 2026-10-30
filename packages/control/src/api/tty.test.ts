@@ -274,6 +274,7 @@ describe('TtyApiService detach / terminate / policy', () => {
         firstSeq: 1,
         lastSeq: 1,
         frames: 1,
+        bytes: 0,
         batches: 1,
         droppedFrames: 0,
         subscribers: 1,

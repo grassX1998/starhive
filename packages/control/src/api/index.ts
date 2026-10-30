@@ -38,6 +38,7 @@ import type { AgentsService } from '../agents/index.js'
 import type { DshKitService } from '../core/dshkit/index.js'
 import type { PolicyService } from '../core/policy/index.js'
 import type { StoreService } from '../core/store/index.js'
+import { AgentSessionDirectory, DeviceApiService } from '../devices/index.js'
 import type { DeviceService } from '../devices/index.js'
 import type { FlowService } from '../flow/index.js'
 import type { MemoryService } from '../memory/index.js'
@@ -46,7 +47,7 @@ import type { ScenarioService } from '../scenarios/index.js'
 import type { SessionsMgmtService } from '../sessions-mgmt/index.js'
 import type { TaskService } from '../tasks/index.js'
 import type { TodoService } from '../todo/index.js'
-import type { TransportGateway } from '../transport/index.js'
+import { DeviceRelayService, type TransportGateway } from '../transport/index.js'
 import type { VaultService } from '../vaultsvc/index.js'
 import {
   createStarhiveApiHandler,
@@ -211,15 +212,35 @@ export function apply(ctx: Context, config: Config): void {
   const transport = get<TransportGateway>(ctx, 'starhive.transport')
 
   const principal = resolvePrincipal(policy, config)
+  // Shared discovery projection: agents/list fills it, tty attach reads it.
+  const agentSessions = new AgentSessionDirectory()
+  const relay = new DeviceRelayService({
+    transport,
+    onAgentResult: (result) => {
+      if (result.session !== undefined) agentSessions.remember(result.session)
+    },
+  })
+  relay.start()
+  ctx.effect(() => () => relay.stop(), 'starhive-api: device query/command relay')
+
+  const deviceOps = new DeviceApiService({
+    devices: deviceService,
+    policy,
+    principal,
+    relay,
+    agents,
+    agentSessions,
+  })
   const tty = new TtyApiService({
     store,
     policy,
     transport,
     devices: deviceService,
     agents,
+    resolveAgentSession: (input) => deviceOps.resolveAgentSession(input),
   })
   const handler = createStarhiveApiHandler(
-    { devices: deviceService, agents, tasks, scenarios, todo, flow, review, memory, sessionsMgmt, vault, store, dshkit, tty },
+    { devices: deviceService, deviceOps, agents, tasks, scenarios, todo, flow, review, memory, sessionsMgmt, vault, store, dshkit, tty },
     { principal },
   )
 
@@ -232,6 +253,11 @@ export function apply(ctx: Context, config: Config): void {
   // Registration is owned by the Connection service's fiber; also remove it
   // when this bridge unloads so the command surface dies with the plugin.
   ctx.effect(() => () => void disposeRoute(), 'starhive-api: /api/starhive route')
+
+  // The secure gateway withholds the business queue until every durable
+  // consumer is registered; this plugin is the last one in the default profile.
+  const secureTransport = transport as unknown as { markConsumersReady?: () => void }
+  secureTransport.markConsumersReady?.()
 
   const line = `[starhive-api] registered ${STARHIVE_API_PATH} for ${String(principal.kind)}`
   ctx.logger.info(line)
@@ -257,6 +283,9 @@ export {
   type TtyApiOptions,
   type TtyAttachInput,
   type TtyAttachResult,
+  type TtyAttachV2Input,
+  type TtyControlInput,
+  type TtyControlResult,
   type TtyDeviceView,
   type TtyDetachInput,
   type TtyDetachResult,

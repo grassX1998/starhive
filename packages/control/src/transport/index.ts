@@ -12,8 +12,10 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { SERVICE_NAME as STORE_SERVICE } from '../core/store/index.js'
-import { Config, type Config as ConfigShape } from './config.js'
+import { Config, resolveTransportConfig, type Config as ConfigShape } from './config.js'
 import { TransportGateway, type TransportLogger } from './gateway.js'
+import { ensureControlPki } from './pki.js'
+import { assertPlaintextLoopbackAllowed, SecureTransportGateway } from './secure-gateway.js'
 
 /** Cordis plugin name used by loader diagnostics and profile rows. */
 export const name = 'starhive-transport'
@@ -35,17 +37,54 @@ function cordisLogger(ctx: Context): TransportLogger {
 }
 
 /**
- * Plugin entry: bind the WS listener, expose it as `starhive.transport`, and
- * stop the gateway when the owning fiber unloads. Pending outbox rows survive
- * a stop and are retried on the next start.
+ * Plugin entry: bind the configured listener, expose it as
+ * `starhive.transport`, and stop the gateway when the owning fiber unloads.
+ *
+ * The default assembly is the secure v2 gateway (TLS 1.3 mTLS + admission).
+ * `mode: 'legacy'` keeps the v1 token gateway for acceptance harnesses and is
+ * the only path that needs an explicit plaintext-loopback opt-in. Pending
+ * outbox rows survive a stop and are retried on the next start.
  */
 export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
   const store = ctx.get(STORE_SERVICE)
   if (store === undefined) {
     throw new Error(`starhive-transport requires the "${STORE_SERVICE}" service`)
   }
+  const resolved = resolveTransportConfig(config)
+  const logger = cordisLogger(ctx)
 
-  const gateway = new TransportGateway({ ...config, store, logger: cordisLogger(ctx) })
+  if (resolved.mode === 'secure') {
+    const pki = ensureControlPki({
+      home: config.home ?? store.home,
+      serverHost: config.serverHost ?? resolved.host,
+    })
+    const gateway = new SecureTransportGateway({
+      store,
+      pki,
+      host: resolved.host,
+      port: resolved.port,
+      path: resolved.path,
+      drainIntervalMs: resolved.drainIntervalMs,
+      logger,
+    })
+    await gateway.start()
+    try {
+      // Consumers are typed against the v1 surface (the secure gateway also
+      // implements it); the runtime object is the v2 gateway.
+      ctx.provide(provide, gateway as unknown as TransportGateway)
+      ctx.effect(() => () => gateway.stop())
+    } catch (error) {
+      await gateway.stop()
+      throw error
+    }
+    return
+  }
+
+  assertPlaintextLoopbackAllowed({
+    allowPlaintextLoopback: config.allowPlaintextLoopback === true,
+    host: resolved.host,
+  })
+  const gateway = new TransportGateway({ ...config, store, logger })
   await gateway.start()
   try {
     ctx.provide(provide, gateway)
@@ -66,8 +105,15 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export * from './config.js'
+export * from './device-relay.js'
+export * from './drain.js'
 export * from './gateway.js'
 export * from './inbox.js'
+export * from './pki.js'
 export * from './protocol.js'
 export * from './reconcile.js'
+export * from './secure-gateway.js'
+export * from './ssh-adapter.js'
+export * from './ssh-bootstrap.js'
+export * from './toolchain.js'
 export * from './tty-relay.js'

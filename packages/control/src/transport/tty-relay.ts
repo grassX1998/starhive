@@ -24,12 +24,19 @@ import type { TtyFrame, TtyStreamCursor, TtyStreamPayload } from '@starhive/cont
 
 const DEFAULT_MAX_FRAMES_PER_STREAM = 2_048
 const DEFAULT_MAX_PENDING_FRAMES = 512
+/** Per-stream memory bound (oracle-plan §2.5); overflow becomes a gap. */
+const DEFAULT_MAX_BYTES_PER_STREAM = 1024 * 1024
+const DEFAULT_MAX_PENDING_BYTES = 1024 * 1024
 
 export interface TtyRelayOptions {
   /** Retained frames per `(deviceId, streamId)`; oldest frames are dropped. */
   readonly maxFramesPerStream?: number
   /** Per-subscriber backlog before the oldest frames are dropped. */
   readonly maxPendingFrames?: number
+  /** Serialized byte bound for one stream buffer (default 1 MiB). */
+  readonly maxBytesPerStream?: number
+  /** Serialized byte bound for one subscriber backlog (default 1 MiB). */
+  readonly maxPendingBytes?: number
   /** Low-priority delivery scheduler; defaults to `setImmediate`. */
   readonly scheduleFlush?: (flush: () => void) => void
 }
@@ -56,6 +63,7 @@ export interface TtyRelayStreamView {
   readonly frames: number
   readonly batches: number
   readonly droppedFrames: number
+  readonly bytes: number
   readonly subscribers: number
   readonly lastSeenAt: string
 }
@@ -95,6 +103,7 @@ interface StreamBuffer {
   lastSeq: number
   batches: number
   droppedFrames: number
+  bytes: number
   gapFrom?: number
   gapTo?: number
   lastSeenAt: string
@@ -104,6 +113,7 @@ interface StreamBuffer {
 interface Subscription {
   readonly listener: TtyRelayListener
   readonly pending: TtyFrame[]
+  pendingBytes: number
   gapFrom?: number
   gapTo?: number
   scheduled: boolean
@@ -117,6 +127,11 @@ function nowIso(): string {
 
 function streamKey(deviceId: string, streamId: string): string {
   return `${deviceId}\u0000${streamId}`
+}
+
+/** Serialized size of one frame; the relay never decodes terminal bytes. */
+function frameBytes(frame: TtyFrame): number {
+  return Buffer.byteLength(JSON.stringify(frame), 'utf8')
 }
 
 function frameCursor(frame: TtyFrame): TtyStreamCursor {
@@ -150,6 +165,8 @@ function makeGapFrame(frame: TtyFrame, gap: TtyRelayGap): TtyFrame {
 export class TtyRelay {
   readonly maxFramesPerStream: number
   readonly maxPendingFrames: number
+  readonly maxBytesPerStream: number
+  readonly maxPendingBytes: number
 
   readonly #scheduleFlush: (flush: () => void) => void
   readonly #streams = new Map<string, StreamBuffer>()
@@ -157,11 +174,19 @@ export class TtyRelay {
   constructor(options: TtyRelayOptions = {}) {
     this.maxFramesPerStream = options.maxFramesPerStream ?? DEFAULT_MAX_FRAMES_PER_STREAM
     this.maxPendingFrames = options.maxPendingFrames ?? DEFAULT_MAX_PENDING_FRAMES
+    this.maxBytesPerStream = options.maxBytesPerStream ?? DEFAULT_MAX_BYTES_PER_STREAM
+    this.maxPendingBytes = options.maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES
     if (!Number.isInteger(this.maxFramesPerStream) || this.maxFramesPerStream < 1) {
       throw new Error('tty relay maxFramesPerStream must be a positive integer')
     }
     if (!Number.isInteger(this.maxPendingFrames) || this.maxPendingFrames < 1) {
       throw new Error('tty relay maxPendingFrames must be a positive integer')
+    }
+    if (!Number.isInteger(this.maxBytesPerStream) || this.maxBytesPerStream < 1) {
+      throw new Error('tty relay maxBytesPerStream must be a positive integer')
+    }
+    if (!Number.isInteger(this.maxPendingBytes) || this.maxPendingBytes < 1) {
+      throw new Error('tty relay maxPendingBytes must be a positive integer')
     }
     this.#scheduleFlush =
       options.scheduleFlush ??
@@ -185,6 +210,7 @@ export class TtyRelay {
       // A new bridge epoch resets the stream. Consumers learn this from their
       // cursor (`read` returns reset) and must re-snapshot.
       stream.frames.length = 0
+      stream.bytes = 0
       stream.gapFrom = undefined
       stream.gapTo = undefined
       stream.generation = payload.cursor.generation
@@ -198,6 +224,7 @@ export class TtyRelay {
     stream.generation = first.generation
     for (const frame of payload.frames) {
       stream.frames.push(frame)
+      stream.bytes += frameBytes(frame)
       if (stream.firstSeq < 0 || frame.seq < stream.firstSeq) stream.firstSeq = frame.seq
       if (frame.seq > stream.lastSeq) stream.lastSeq = frame.seq
     }
@@ -267,6 +294,7 @@ export class TtyRelay {
     const subscription: Subscription = {
       listener,
       pending: [],
+      pendingBytes: 0,
       scheduled: false,
       flushing: false,
       closed: false,
@@ -276,6 +304,7 @@ export class TtyRelay {
       if (subscription.closed) return
       subscription.closed = true
       subscription.pending.length = 0
+      subscription.pendingBytes = 0
       subscription.gapFrom = undefined
       subscription.gapTo = undefined
       stream.subscribers.delete(subscription)
@@ -298,6 +327,7 @@ export class TtyRelay {
         frames: stream.frames.length,
         batches: stream.batches,
         droppedFrames: stream.droppedFrames,
+        bytes: stream.bytes,
         subscribers: stream.subscribers.size,
         lastSeenAt: stream.lastSeenAt,
       })
@@ -328,6 +358,7 @@ export class TtyRelay {
       for (const subscriber of stream.subscribers) {
         subscriber.closed = true
         subscriber.pending.length = 0
+        subscriber.pendingBytes = 0
       }
       stream.subscribers.clear()
     }
@@ -352,6 +383,7 @@ export class TtyRelay {
         lastSeq: -1,
         batches: 0,
         droppedFrames: 0,
+        bytes: 0,
         lastSeenAt: nowIso(),
         subscribers: new Set(),
       }
@@ -362,9 +394,13 @@ export class TtyRelay {
 
   #trim(stream: StreamBuffer): number {
     let dropped = 0
-    while (stream.frames.length > this.maxFramesPerStream) {
+    while (
+      stream.frames.length > this.maxFramesPerStream ||
+      stream.bytes > this.maxBytesPerStream
+    ) {
       const removed = stream.frames.shift()
       if (removed === undefined) break
+      stream.bytes -= frameBytes(removed)
       dropped += 1
       stream.droppedFrames += 1
       if (stream.gapFrom === undefined || removed.seq < stream.gapFrom) {
@@ -378,10 +414,17 @@ export class TtyRelay {
 
   #enqueue(subscriber: Subscription, frames: readonly TtyFrame[]): void {
     if (subscriber.closed) return
-    for (const frame of frames) subscriber.pending.push(frame)
-    while (subscriber.pending.length > this.maxPendingFrames) {
+    for (const frame of frames) {
+      subscriber.pending.push(frame)
+      subscriber.pendingBytes += frameBytes(frame)
+    }
+    while (
+      subscriber.pending.length > this.maxPendingFrames ||
+      subscriber.pendingBytes > this.maxPendingBytes
+    ) {
       const removed = subscriber.pending.shift()
       if (removed === undefined) break
+      subscriber.pendingBytes -= frameBytes(removed)
       if (subscriber.gapFrom === undefined || removed.seq < subscriber.gapFrom) {
         subscriber.gapFrom = removed.seq
       }
@@ -408,6 +451,7 @@ export class TtyRelay {
     try {
       while (!subscriber.closed) {
         const frames = subscriber.pending.splice(0)
+        subscriber.pendingBytes = 0
         const gapFrom = subscriber.gapFrom
         const gapTo = subscriber.gapTo
         subscriber.gapFrom = undefined

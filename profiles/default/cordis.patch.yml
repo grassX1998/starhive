@@ -59,6 +59,10 @@
     - id: starhive-transport
       name: '@starhive/control/transport'
       config:
+        # Secure mTLS v2 gateway by default. Acceptance harnesses that still
+        # speak the v1 token wire set STARHIVE_TRANSPORT_MODE=legacy.
+        mode: !!js process.env.STARHIVE_TRANSPORT_MODE || 'secure'
+        allowPlaintextLoopback: !!js process.env.STARHIVE_TRANSPORT_MODE === 'legacy'
         host: 127.0.0.1
         port: !!js Number(process.env.STARHIVE_TRANSPORT_PORT ?? 8791)
         path: /node

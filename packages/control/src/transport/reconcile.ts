@@ -23,6 +23,7 @@ import {
   type ReconcileStreamCursor,
   type StreamCursor,
 } from '@starhive/contracts'
+import type { Migration, RepositoryHandle, StoreService } from '../core/store/index.js'
 
 interface TrackedStream {
   seq: number
@@ -170,5 +171,201 @@ export class ReconcileTracker {
 
   #setStream(deviceId: DeviceId, streamId: string, seq: number, epoch: number): void {
     this.#streamsFor(deviceId).set(streamId, { seq, epoch })
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Durable, transactional reconcile projection (oracle-plan §5.2)
+// ---------------------------------------------------------------------------
+
+/** Repository name for the durable cursor/projection tables. */
+export const RECONCILE_REPOSITORY = 'transport.reconcile'
+
+/** Cursors and events are persisted per authenticated peer. */
+export const RECONCILE_MIGRATIONS: readonly Migration[] = [
+  {
+    id: 'transport/0003-reconcile-projection',
+    up({ exec }) {
+      exec(`
+        CREATE TABLE transport_reconcile_cursor (
+          peer_device_id TEXT NOT NULL,
+          stream_id TEXT NOT NULL,
+          last_seq INTEGER NOT NULL DEFAULT -1,
+          epoch INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (peer_device_id, stream_id)
+        ) STRICT;
+
+        CREATE TABLE transport_reconcile_event (
+          peer_device_id TEXT NOT NULL,
+          stream_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          epoch INTEGER NOT NULL,
+          event_json TEXT NOT NULL,
+          received_at TEXT NOT NULL,
+          PRIMARY KEY (peer_device_id, stream_id, seq)
+        ) STRICT;
+      `)
+    },
+  },
+]
+
+export const RECONCILE_STATEMENTS = {
+  insertEvent: `
+    INSERT OR IGNORE INTO transport_reconcile_event
+      (peer_device_id, stream_id, seq, epoch, event_json, received_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `,
+  getEvent: `
+    SELECT seq, epoch FROM transport_reconcile_event
+    WHERE peer_device_id = ? AND stream_id = ? AND seq = ?
+  `,
+  getCursor: `
+    SELECT last_seq, epoch FROM transport_reconcile_cursor
+    WHERE peer_device_id = ? AND stream_id = ?
+  `,
+  upsertCursor: `
+    INSERT INTO transport_reconcile_cursor
+      (peer_device_id, stream_id, last_seq, epoch, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT (peer_device_id, stream_id)
+    DO UPDATE SET last_seq = excluded.last_seq, epoch = excluded.epoch,
+                  updated_at = excluded.updated_at
+  `,
+  listCursors: `
+    SELECT stream_id, last_seq, epoch FROM transport_reconcile_cursor
+    WHERE peer_device_id = ?
+    ORDER BY stream_id
+  `,
+  countEvents: `
+    SELECT COUNT(*) AS count FROM transport_reconcile_event
+    WHERE peer_device_id = ? AND stream_id = ?
+  `,
+} as const
+
+export interface DurableCursorView {
+  readonly streamId: string
+  readonly seq: number
+  readonly epoch: number
+}
+
+export interface ProjectionResult {
+  readonly inserted: number
+  readonly duplicates: number
+  readonly cursors: readonly DurableCursorView[]
+}
+
+export interface ApplyBatchOptions {
+  /**
+   * Runs **inside the same store transaction** (e.g. mark the inbox row
+   * `processed`). A throw rolls back dedupe, projection and cursor together.
+   */
+  readonly complete?: () => void
+  readonly receivedAt?: string
+}
+
+function nowIso(): string {
+  return new Date().toISOString()
+}
+
+/**
+ * Durable event dedupe + contiguous cursor advance.
+ *
+ * The only path that may advance a cursor: events are first persisted, then the
+ * cursor walks forward one seq at a time while the next event exists. Replayed
+ * batches are deduped and cannot jump a hole.
+ */
+export class DurableReconcileProjector {
+  readonly #store: StoreService
+  readonly #repo: RepositoryHandle<typeof RECONCILE_STATEMENTS>
+
+  constructor(store: StoreService) {
+    this.#store = store
+    this.#repo = store.registerRepository(RECONCILE_REPOSITORY, {
+      migrations: RECONCILE_MIGRATIONS,
+      statements: RECONCILE_STATEMENTS,
+    })
+  }
+
+  /** Apply one `event.batch` atomically with its completion callback. */
+  applyBatch(
+    peerDeviceId: string,
+    payload: EventBatchPayload,
+    options: ApplyBatchOptions = {},
+  ): ProjectionResult {
+    return this.#store.withTx(() => {
+      const receivedAt = options.receivedAt ?? nowIso()
+      let inserted = 0
+      let duplicates = 0
+      const streamIds = new Set<string>()
+
+      for (const event of payload.events) {
+        streamIds.add(event.streamId)
+        const result = this.#repo.run(
+          'insertEvent',
+          peerDeviceId,
+          event.streamId,
+          event.seq,
+          event.epoch,
+          JSON.stringify(event),
+          receivedAt,
+        )
+        if (Number(result.changes) === 1) inserted += 1
+        else duplicates += 1
+      }
+
+      const cursors: DurableCursorView[] = []
+      for (const streamId of [...streamIds].sort()) {
+        const current = this.#repo.get('getCursor', peerDeviceId, streamId)
+        let seq = current === undefined ? -1 : Number(current.last_seq)
+        let epoch = current === undefined ? 0 : Number(current.epoch)
+
+        for (;;) {
+          const next = this.#repo.get('getEvent', peerDeviceId, streamId, seq + 1)
+          if (next === undefined) break
+          seq = Number(next.seq)
+          epoch = Number(next.epoch)
+        }
+
+        if (current === undefined || seq > Number(current.last_seq)) {
+          this.#repo.run(
+            'upsertCursor',
+            peerDeviceId,
+            streamId,
+            seq,
+            epoch,
+            receivedAt,
+          )
+        }
+        cursors.push({ streamId, seq, epoch })
+      }
+
+      options.complete?.()
+      return { inserted, duplicates, cursors }
+    })
+  }
+
+  getCursor(peerDeviceId: string, streamId: string): DurableCursorView | undefined {
+    const row = this.#repo.get('getCursor', peerDeviceId, streamId)
+    return row === undefined
+      ? undefined
+      : {
+          streamId,
+          seq: Number(row.last_seq),
+          epoch: Number(row.epoch),
+        }
+  }
+
+  listCursors(peerDeviceId: string): DurableCursorView[] {
+    return this.#repo.all('listCursors', peerDeviceId).map((row) => ({
+      streamId: String(row.stream_id),
+      seq: Number(row.last_seq),
+      epoch: Number(row.epoch),
+    }))
+  }
+
+  countEvents(peerDeviceId: string, streamId: string): number {
+    const row = this.#repo.get('countEvents', peerDeviceId, streamId)
+    return Number(row?.count ?? 0)
   }
 }

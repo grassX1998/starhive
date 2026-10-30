@@ -33,6 +33,7 @@
 import type { IncomingMessage } from 'node:http'
 import {
   ENVELOPE_VERSION,
+  deliveryClass,
   deviceIdSchema,
   envelopeSchema,
   newCorrelationId,
@@ -42,6 +43,7 @@ import {
   type Envelope,
   type EnvelopeOfType,
   type EnvelopeRejection,
+  type EnvelopeV2,
   type EnvelopeType,
   type EventGap,
   type ReconcileRequestPayload,
@@ -250,6 +252,8 @@ function isReconcileRequest(
 export class TransportGateway {
   readonly store: StoreService
   readonly config: ResolvedTransportConfig
+  /** v1 wire contract; the secure gateway advertises 2. */
+  readonly ttyProtocol = 1 as const
   /** Pull/push terminal relay; opaque to frame contents (docs/21 §4.4). */
   readonly ttyRelay: TtyRelay
 
@@ -475,6 +479,37 @@ export class TransportGateway {
     )
     void this.drain()
     return rowId
+  }
+
+  /**
+   * Volatile send: write to the live socket only, never into the outbox.
+   * tty bytes/attachment control use this path; a disconnect drops the frame.
+   */
+  sendVolatileToDevice(deviceId: string, envelope: Envelope | EnvelopeV2): boolean {
+    if ((envelope as { v?: unknown }).v === 2) {
+      throw new Error('v1 transport cannot send a v2 envelope')
+    }
+    if (
+      envelope.type !== 'tty.attach' &&
+      envelope.type !== 'tty.input' &&
+      envelope.type !== 'tty.control'
+    ) {
+      throw new Error(`sendVolatileToDevice() rejects type ${envelope.type}`)
+    }
+    const connection = this.#byDevice.get(deviceId as DeviceId)
+    if (connection === undefined || connection.socket.readyState !== WebSocket.OPEN) {
+      return false
+    }
+    try {
+      connection.socket.send(JSON.stringify(envelope))
+      return true
+    } catch (error) {
+      this.#logger.warn('[starhive-transport] volatile send failed', {
+        type: envelope.type,
+        error: error instanceof Error ? error.name : 'unknown',
+      })
+      return false
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -943,8 +978,7 @@ export class TransportGateway {
     } catch (error) {
       this.#logger.warn('[starhive-transport] tty relay ingest failed', {
         deviceId,
-        streamId: envelope.payload.cursor.streamId,
-        error: error instanceof Error ? error.message : String(error),
+        error: error instanceof Error ? error.name : 'unknown',
       })
     }
   }

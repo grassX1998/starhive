@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import {
   agentIdSchema,
+  agentSessionIdSchema,
   conversationIdSchema,
   conversationTitleSchema,
   deviceIdSchema,
@@ -57,11 +58,12 @@ import {
   vaultPutInputSchema,
   vaultRevokeInputSchema,
   vaultUnlockInputSchema,
+  workspaceIdSchema,
   type Principal,
   type RequestKey,
 } from '@starhive/contracts'
 import type { AgentsService } from '../agents/index.js'
-import type { DeviceService } from '../devices/index.js'
+import type { DeviceApiPort, DeviceService } from '../devices/index.js'
 import type { DshKitService } from '../core/dshkit/index.js'
 import type { FlowService } from '../flow/index.js'
 import type { MemoryService } from '../memory/index.js'
@@ -91,7 +93,12 @@ export type StarhiveApiResult =
 
 /** Domain services the adapter reads; structural so tests can pass stubs. */
 export interface StarhiveApiDeps {
-  readonly devices: Pick<DeviceService, 'list'>
+  readonly devices: Pick<DeviceService, 'list' | 'get' | 'getMetrics'>
+  /**
+   * Device governance surface (enrollment/approval/deployment/workspace/agent
+   * placeholders). Optional so adapter tests can omit it; production mounts it.
+   */
+  readonly deviceOps?: DeviceApiPort
   readonly agents: Pick<
     AgentsService,
     | 'listDefinitions'
@@ -185,6 +192,14 @@ const emptySchema = z.object({}).strict()
 const agentsListSchema = z
   .object({
     deviceId: deviceIdSchema.optional(),
+  })
+  .strict()
+
+const deviceMetricsSchema = z
+  .object({
+    deviceId: deviceIdSchema,
+    /** Newest-last history window; the control ring holds at most 120. */
+    limit: z.number().int().min(1).max(120).optional(),
   })
   .strict()
 
@@ -433,12 +448,35 @@ const ttySessionsSchema = z
   })
   .strict()
 
-const ttyAttachSchema = z
+/** v2 attach: discovery identity; stream id is minted by the node. */
+const ttyAttachV2Schema = z
+  .object({
+    deviceId: deviceIdSchema,
+    workspaceId: workspaceIdSchema,
+    agentSessionId: agentSessionIdSchema,
+    expectedGeneration: z.number().int().nonnegative(),
+    mode: ttyAttachModeSchema.optional(),
+  })
+  .strict()
+
+/** v1 attach kept for the M3 harness and offline/v1 transports. */
+const ttyAttachV1Schema = z
   .object({
     deviceId: deviceIdSchema,
     streamId: ttyStreamIdSchema,
     mode: ttyAttachModeSchema.optional(),
     sessionGeneration: z.number().int().nonnegative().optional(),
+  })
+  .strict()
+
+const ttyAttachSchema = z.union([ttyAttachV2Schema, ttyAttachV1Schema])
+
+const ttyControlSchema = z
+  .object({
+    attachId: z.string().min(1),
+    action: z.enum(['acquire', 'release']),
+    inputGeneration: z.number().int().nonnegative().optional(),
+    generation: z.number().int().nonnegative().optional(),
   })
   .strict()
 
@@ -696,6 +734,13 @@ function requireTty(deps: StarhiveApiDeps): TtyApiService {
   return deps.tty
 }
 
+function requireDeviceOps(deps: StarhiveApiDeps): DeviceApiPort {
+  if (deps.deviceOps === undefined) {
+    throw new ApiError('not_configured', 'device governance surface is not mounted')
+  }
+  return deps.deviceOps
+}
+
 function requireReview(deps: StarhiveApiDeps): NonNullable<StarhiveApiDeps['review']> {
   if (deps.review === undefined) {
     throw new ApiError('not_configured', 'review surface is not mounted')
@@ -757,10 +802,70 @@ export function createStarhiveApiHandler(
     string,
     (payload: unknown, signal: AbortSignal) => unknown | Promise<unknown>
   > = {
+    'ssh/targets': (payload) => requireDeviceOps(deps).sshTargets(payload),
+
     'devices/list': (payload) => {
+      if (deps.deviceOps !== undefined) return deps.deviceOps.list(payload)
+      // Legacy adapter path (tests without the governance surface).
       parse(emptySchema, payload ?? {}, 'devices/list')
       return deps.devices.list()
     },
+
+    'devices/get': (payload) => requireDeviceOps(deps).get(payload),
+
+    'devices/enroll': (payload) => requireDeviceOps(deps).enroll(payload),
+
+    'devices/manifests': (payload) => requireDeviceOps(deps).manifests(payload),
+
+    'devices/approve': (payload) => requireDeviceOps(deps).approve(payload),
+
+    'devices/reject': (payload) => requireDeviceOps(deps).reject(payload),
+
+    'devices/revoke': (payload) => requireDeviceOps(deps).revoke(payload),
+
+    'deployments/get': (payload) => requireDeviceOps(deps).deploymentGet(payload),
+
+    'deployments/retry': (payload) => requireDeviceOps(deps).deploymentRetry(payload),
+
+    'deployments/upgrade': (payload) => requireDeviceOps(deps).deploymentUpgrade(payload),
+
+    'deployments/rollback': (payload) => requireDeviceOps(deps).deploymentRollback(payload),
+
+    'deployments/uninstall': (payload) => requireDeviceOps(deps).deploymentUninstall(payload),
+
+    'devices/rotate-identity': (payload) => requireDeviceOps(deps).rotateIdentity(payload),
+
+    'devices/metrics': (payload) => {
+      if (deps.deviceOps !== undefined) return deps.deviceOps.metrics(payload)
+      const input = parse(deviceMetricsSchema, payload ?? {}, 'devices/metrics')
+      if (deps.devices.get(input.deviceId) === undefined) {
+        throw new ApiError('device_not_found', 'device does not exist', {
+          deviceId: input.deviceId,
+        })
+      }
+      return deps.devices.getMetrics(input.deviceId, input.limit)
+    },
+
+    'devices/tools-status': (payload) => requireDeviceOps(deps).toolsStatus(payload),
+
+    'workspaces/roots': (payload) => requireDeviceOps(deps).workspaceRoots(payload),
+
+    'workspaces/list': (payload) => requireDeviceOps(deps).workspaceList(payload),
+
+    'workspaces/select': (payload) => requireDeviceOps(deps).workspaceSelect(payload),
+
+    'fs/list': (payload) => requireDeviceOps(deps).fsList(payload),
+
+    'agents/sessions/list': (payload) => requireDeviceOps(deps).agentList(payload),
+
+    'agents/sessions/create': (payload) => requireDeviceOps(deps).agentCreate(payload),
+
+    'agents/sessions/get': (payload) => requireDeviceOps(deps).agentGet(payload),
+
+    'agents/sessions/rename': (payload) => requireDeviceOps(deps).agentRename(payload),
+
+    'agents/sessions/terminate': (payload) =>
+      requireDeviceOps(deps).agentTerminate(payload),
 
     'agents/list': (payload) => {
       const input = parse(agentsListSchema, payload ?? {}, 'agents/list')
@@ -1232,7 +1337,15 @@ export function createStarhiveApiHandler(
 
     'tty/attach': (payload) => {
       const input = parse(ttyAttachSchema, payload, 'tty/attach')
+      if ('agentSessionId' in input) {
+        return requireTty(deps).attachV2(input, principal)
+      }
       return requireTty(deps).attach(input, principal)
+    },
+
+    'tty/control': (payload) => {
+      const input = parse(ttyControlSchema, payload, 'tty/control')
+      return requireTty(deps).control(input, principal)
     },
 
     'tty/detach': (payload) => {

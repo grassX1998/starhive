@@ -1,6 +1,7 @@
 /**
- * `DeviceService` — device identity, capability aggregation and derived
- * liveness (docs/21 §1.1, §3).
+ * `DeviceService` — device identity, approval state machine, deployment
+ * orchestration, admission provider and derived liveness (oracle-plan
+ * §2.3/§2.4/§3.3, docs/21 §1.1, §3).
  *
  * Persistence follows the transport gateway's `onDeviceSeen` stream:
  *   - `device.seen` upserts the row (capabilities merged, `lastSeenAt`
@@ -8,23 +9,69 @@
  *     immediate row when the device is new or its capabilities changed;
  *   - `device.superseded` records the connection takeover as an audit row.
  *
- * `online` is never persisted: `list()` derives it from the transport registry
- * (live connection whose `lastSeenAt` is inside the offline threshold). Offline
- * transitions therefore need no push event in M1 (docs/21 §3).
+ * Approval is a durable state machine: `pending → approved | rejected`,
+ * `approved → revoked`. Rejected/revoked rows never revive; re-registration
+ * creates a new enrollment with a new revision. Every transition increments the
+ * revision and writes an audit row in the same transaction.
  *
- * Transaction discipline: each event owns exactly one `store.withTx()`; callers
- * must not wrap these methods in their own transaction.
+ * Admission is an inverted dependency: the secure gateway owns the gate and
+ * reads this domain through a read-only provider registered in `start()`.
+ * Missing/failing providers fail closed (the gateway already implements that
+ * semantic; this module supplies the provider and revokes it on `stop()`).
+ *
+ * `online` is never persisted: `list()` derives it from the transport registry
+ * (live connection whose `lastSeenAt` is inside the offline threshold).
+ *
+ * Transaction discipline: each public mutation owns exactly one
+ * `store.withTx()`; callers must not wrap these methods in their own
+ * transaction.
  *
  * @module @starhive/control/devices/service
  */
-import { deviceDtoSchema, type DeviceDto, type DeviceId } from '@starhive/contracts'
+import { randomUUID } from 'node:crypto'
+import {
+  deviceDtoSchema,
+  newDeviceId,
+  toolStatusSchema,
+  type DeviceApproval,
+  type DeviceApprovalState,
+  type DeviceConnection,
+  type DeviceConnectionPhase,
+  type DeviceDeployment,
+  type DeviceDto,
+  type DeviceDtoV2,
+  type DeviceId,
+  type DeviceIdentity,
+  type DeviceMetricsView,
+  type EnvelopeV2,
+  type MetricsPayload,
+  type ToolStatus,
+  type WorkspaceDto,
+} from '@starhive/contracts'
 import type { RepositoryHandle, Row, SqlValue, StoreService } from '../core/store/index.js'
-import type { DeviceEvent, DeviceSeenEvent, DeviceSupersededEvent } from '../transport/index.js'
+import type {
+  AdmissionDecision,
+  AdmissionProvider,
+  DeviceEvent,
+  DeviceSeenEvent,
+  DeviceSupersededEvent,
+  SshBootstrapPort,
+} from '../transport/index.js'
+import { unavailableBootstrap } from '../transport/index.js'
 import { resolveDevicesConfig, type Config, type ResolvedDevicesConfig } from './config.js'
+import { DeploymentService, newOperationId } from './deployment.js'
+import { DeviceError } from './errors.js'
+import {
+  MetricsRegistry,
+  type MetricsRegistryOptions,
+  type MetricsSampleView,
+} from './metrics.js'
+import { projectDeviceDtoV2 } from './projection.js'
 import {
   DEVICES_MIGRATIONS,
   DEVICES_REPOSITORY,
   DEVICES_STATEMENTS,
+  type DevicesStatementName,
 } from './repository.js'
 
 /** Minimal liveness view the devices domain needs from the transport registry. */
@@ -43,14 +90,103 @@ export interface DeviceTransport {
   getDevice(deviceId: string): DeviceLiveConnection | undefined
 }
 
+/** Secure-gateway admission control, declared structurally (transport owns it). */
+export interface DeviceAdmissionSink {
+  setAdmissionProvider(provider: AdmissionProvider | undefined): void
+  notifyApproved(deviceId: string): boolean
+  notifyRevoked(deviceId: string, reasonCode?: string): boolean
+  getConnectionPhase?(deviceId: string): string
+}
+
+/**
+ * The volatile slice of the secure gateway this domain needs for metrics.
+ * Declared structurally so the devices plugin does not import transport's v2
+ * gateway (the integration wires it in `apply`).
+ */
+export interface MetricsVolatileSource {
+  onVolatile(type: 'device.metrics', handler: (envelope: EnvelopeV2) => void): () => void
+}
+
+/** Read-API result: the latest sample plus a newest-last history window. */
+export interface DeviceMetricsReadResult {
+  readonly latest: MetricsSampleView | null
+  readonly samples: MetricsSampleView[]
+}
+
+/** Authorized remote roots reported by the SSH probe (oracle-plan §2.7). */
+export interface WorkspaceRoot {
+  readonly rootId: string
+  readonly path: string
+}
+
+export interface WorkspaceRootsView {
+  readonly home: string | null
+  readonly roots: WorkspaceRoot[]
+}
+
+/** Enrollment acceptance input (requestKey/hash computed by the API adapter). */
+export interface EnrollInput {
+  readonly requestKey: string
+  readonly requestHash: string
+  readonly sshTargetRef: string
+  readonly name: string
+  readonly toolchainManifestId: string
+}
+
+export interface EnrollResult {
+  readonly deviceId: DeviceId
+  readonly enrollmentId: string
+  readonly operationId: string
+}
+
+export interface ApprovalInput {
+  readonly requestKey: string
+  readonly deviceId: string
+  readonly expectedRevision: number
+  readonly expectedFingerprint: string
+  readonly reason?: string
+}
+
+export interface RejectInput {
+  readonly requestKey: string
+  readonly deviceId: string
+  readonly expectedRevision: number
+  readonly reason: string
+}
+
+export interface RevokeInput {
+  readonly requestKey: string
+  readonly deviceId: string
+  readonly expectedRevision: number
+  readonly reason: string
+}
+
 export interface DeviceServiceOptions extends Config {
   readonly store: StoreService
   readonly transport: DeviceTransport
+  /** Volatile metrics source (`SecureTransportGateway.onVolatile` in production). */
+  readonly metricsSource?: MetricsVolatileSource
+  /** Secure gateway admission control; absent means no v2 gate is mounted. */
+  readonly admission?: DeviceAdmissionSink
+  /** SSH adapter (WP05); absent fails deployments closed. */
+  readonly sshBootstrap?: SshBootstrapPort
+  /** Ring/budget/freshness overrides; tests inject a fake clock here. */
+  readonly metrics?: MetricsRegistryOptions
+  /** Managed-sessions count for uninstall purge; WP07 wires the real query. */
+  readonly managedSessionCount?: (deviceId: string) => number
+  /** mTLS detection seam for `awaiting_connection → succeeded`. */
+  readonly brokerConnected?: (deviceId: string) => boolean
+  /** Run one SSH-verified recovery pass when the plugin starts (control restart). */
+  readonly recoverPendingOnStart?: boolean
+  /** Tests may disable background deployment execution. */
+  readonly autoExecuteDeployments?: boolean
   /** Milliseconds clock; injectable so audit windows and online state are deterministic. */
   readonly now?: () => number
 }
 
 type DevicesRepository = RepositoryHandle<typeof DEVICES_STATEMENTS>
+
+const TERMINAL_APPROVAL_STATES: readonly DeviceApprovalState[] = ['rejected', 'revoked']
 
 function readString(value: SqlValue | undefined): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
@@ -68,46 +204,132 @@ function parseCapabilities(raw: SqlValue | undefined): Record<string, unknown> {
   }
 }
 
+function parseStringArray(raw: unknown): string[] {
+  if (typeof raw !== 'string') return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed)
+      ? parsed.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+      : []
+  } catch {
+    return []
+  }
+}
+
+function approvalStateOf(value: unknown): DeviceApprovalState {
+  if (value === 'pending' || value === 'approved' || value === 'rejected' || value === 'revoked') {
+    return value
+  }
+  return 'pending'
+}
+
+function newEnrollmentId(): string {
+  return `enr_${randomUUID().replaceAll('-', '')}`
+}
+
+function newWorkspaceId(): string {
+  return `ws_${randomUUID().replaceAll('-', '')}`
+}
+
 export class DeviceService {
   readonly store: StoreService
   readonly config: ResolvedDevicesConfig
+  /** Volatile metrics history; never persisted (oracle-plan §2.6). */
+  readonly metrics: MetricsRegistry
+  /** Deployment operation orchestration (SSH adapter stays in transport). */
+  readonly deployments: DeploymentService
 
   readonly #transport: DeviceTransport
+  readonly #metricsSource: MetricsVolatileSource | undefined
+  readonly #admission: DeviceAdmissionSink | undefined
   readonly #repo: DevicesRepository
   readonly #now: () => number
+  readonly #recoverPendingOnStart: boolean
   /** Last aggregated `device.seen` audit per device (monotonic milliseconds). */
   readonly #lastAuditAt = new Map<DeviceId, number>()
   #unsubscribe: (() => void) | undefined
+  #deployTimer: ReturnType<typeof setInterval> | undefined
+  #detachMetrics: (() => void) | undefined
 
   constructor(options: DeviceServiceOptions) {
     this.store = options.store
     this.config = resolveDevicesConfig(options)
     this.#transport = options.transport
+    this.#metricsSource = options.metricsSource
+    this.#admission = options.admission
     this.#now = options.now ?? Date.now
+    this.#recoverPendingOnStart = options.recoverPendingOnStart === true
+    this.metrics = new MetricsRegistry(options.metrics)
     this.#repo = options.store.registerRepository(DEVICES_REPOSITORY, {
       migrations: DEVICES_MIGRATIONS,
       statements: DEVICES_STATEMENTS,
     })
+    this.deployments = new DeploymentService({
+      store: options.store,
+      repo: this.#repo,
+      ssh:
+        options.sshBootstrap ??
+        unavailableBootstrap({
+          code: 'TOOLCHAIN_UNAVAILABLE',
+          message: 'no SSH bootstrap adapter is configured',
+          retryable: false,
+        }),
+      now: this.#now,
+      ...(options.managedSessionCount === undefined
+        ? {}
+        : { managedSessionCount: options.managedSessionCount }),
+      ...(options.brokerConnected === undefined
+        ? {}
+        : { brokerConnected: options.brokerConnected }),
+      ...(options.autoExecuteDeployments === undefined
+        ? {}
+        : { autoExecute: options.autoExecuteDeployments }),
+    })
     this.registerSelf()
   }
 
-  /** Subscribe to transport sightings (idempotent). */
+  /** Subscribe to transport sightings, metrics and install the admission provider. */
   start(): void {
+    this.#admission?.setAdmissionProvider({ getAdmission: (deviceId) => this.getAdmission(deviceId) })
+    if (this.#recoverPendingOnStart) {
+      // Verify remote state over SSH before resuming any half-finished install.
+      void this.deployments.recoverPending().catch(() => {
+        // Recovery is best effort at startup; the records stay active and a
+        // later pass (or the next process start) re-examines them.
+      })
+    }
+    this.#deployTimer ??= setInterval(() => {
+      void this.deployments.settleAwaitingConnections().catch(() => {
+        // Connection detection is best effort; the record stays awaiting.
+      })
+    }, 1_000)
+    this.#deployTimer.unref?.()
     if (this.#unsubscribe !== undefined) return
     this.#unsubscribe = this.#transport.onDeviceSeen((event) => this.#handleEvent(event))
+    this.#detachMetrics ??= this.#metricsSource?.onVolatile('device.metrics', (envelope) => {
+      this.#handleMetrics(envelope)
+    })
   }
 
-  /** Unsubscribe from transport sightings; persisted rows are untouched. */
+  /** Unsubscribe and revoke admission (the gateway then fails closed). */
   stop(): void {
+    this.#admission?.setAdmissionProvider(undefined)
     this.#unsubscribe?.()
     this.#unsubscribe = undefined
+    if (this.#deployTimer !== undefined) {
+      clearInterval(this.#deployTimer)
+      this.#deployTimer = undefined
+    }
+    this.#detachMetrics?.()
+    this.#detachMetrics = undefined
   }
 
   /**
    * Idempotently upsert the control host's own device row.
    *
    * Runs at construction (plugin `apply`) and may be called again; restarting
-   * the process updates capabilities without duplicating the row.
+   * the process updates capabilities without duplicating the row. Self
+   * registration never grants approval: a pending enrollment is all it records.
    */
   registerSelf(): void {
     const id = this.config.selfDeviceId
@@ -129,6 +351,7 @@ export class DeviceService {
         readString(existing?.created_at) ?? at,
         at,
       )
+      this.#ensureEnrollment(id, 'self', at)
       if (existing === undefined) {
         this.store.audit(`device:${id}`, 'device.self.register', `device:${id}`, {
           name: this.config.selfName,
@@ -138,7 +361,7 @@ export class DeviceService {
     })
   }
 
-  /** All known devices, with `online` derived at read time. */
+  /** All known devices, with `online` derived at read time (v1 projection). */
   list(): DeviceDto[] {
     const nowMs = this.#now()
     return this.#repo.all('list_devices').map((row) => {
@@ -147,11 +370,350 @@ export class DeviceService {
     })
   }
 
-  /** One device DTO, or `undefined` when the id was never seen. */
+  /** One device DTO (v1), or `undefined` when the id was never seen. */
   get(deviceId: string): DeviceDto | undefined {
     const row = this.#repo.get('get_device', deviceId)
     if (row === undefined) return undefined
     return this.#toDto(row, this.#isOnline(deviceId, this.#now()))
+  }
+
+  // -------------------------------------------------------------------------
+  // v2 projection
+  // -------------------------------------------------------------------------
+
+  /** v2 list: approved devices by default; `includePending` shows the rest. */
+  listV2(includePending = false): DeviceDtoV2[] {
+    const nowMs = this.#now()
+    return this.#repo
+      .all('list_devices')
+      .map((row) => this.#toDtoV2(row, nowMs))
+      .filter((device) => includePending || device.approval.state === 'approved')
+  }
+
+  /** One v2 DTO, or `undefined` when the device was never seen. */
+  getV2(deviceId: string): DeviceDtoV2 | undefined {
+    const row = this.#repo.get('get_device', deviceId)
+    if (row === undefined) return undefined
+    return this.#toDtoV2(row, this.#now())
+  }
+
+  // -------------------------------------------------------------------------
+  // approval state machine
+  // -------------------------------------------------------------------------
+
+  /**
+   * Register a new device/enrollment and accept its `install` operation.
+   *
+   * Idempotent on `(requestKey, requestHash)`: a replay returns the original
+   * ids; the same key with a different hash is an operation conflict.
+   */
+  enroll(input: EnrollInput): EnrollResult {
+    const existing = this.#repo.get('get_operation_by_key', input.requestKey)
+    if (existing !== undefined) {
+      if (readString(existing.request_hash) !== input.requestHash) {
+        throw new DeviceError(
+          'OPERATION_CONFLICT',
+          'requestKey was already used with a different request hash',
+          { requestKey: input.requestKey, operationId: readString(existing.id) },
+        )
+      }
+      const deviceId = readString(existing.device_id)
+      const enrollmentId = readString(existing.enrollment_id)
+      const operationId = readString(existing.id)
+      if (deviceId !== undefined && enrollmentId !== undefined && operationId !== undefined) {
+        return { deviceId: deviceId as DeviceId, enrollmentId, operationId }
+      }
+      throw new DeviceError('OPERATION_CONFLICT', 'enrollment replay is missing its identity', {
+        requestKey: input.requestKey,
+      })
+    }
+
+    const target = this.config.sshTargets.find((entry) => entry.ref === input.sshTargetRef)
+    if (target === undefined) {
+      throw new DeviceError(
+        'TOOLCHAIN_UNAVAILABLE',
+        'the requested SSH target is not in the deployment allowlist',
+        { sshTargetRef: input.sshTargetRef },
+      )
+    }
+
+    const nowMs = this.#now()
+    const at = new Date(nowMs).toISOString()
+    const deviceId = newDeviceId()
+    const enrollmentId = newEnrollmentId()
+
+    this.store.withTx(() => {
+      this.#repo.run('insert_device', deviceId, input.name, JSON.stringify({}), at, at)
+      this.#repo.run(
+        'insert_enrollment',
+        enrollmentId,
+        deviceId,
+        1,
+        'pending',
+        'enroll',
+        input.sshTargetRef,
+        input.toolchainManifestId,
+        null,
+        null,
+        null,
+        null,
+        JSON.stringify([]),
+        at,
+        at,
+        at,
+      )
+      this.store.audit(`device:${deviceId}`, 'device.enroll', `enrollment:${enrollmentId}`, {
+        requestKey: input.requestKey,
+        requestHash: input.requestHash,
+        sshTargetRef: input.sshTargetRef,
+        toolchainManifestId: input.toolchainManifestId,
+      })
+    })
+
+    const accepted = this.deployments.accept({
+      deviceId,
+      kind: 'install',
+      requestKey: input.requestKey,
+      requestHash: input.requestHash,
+      sshTargetRef: input.sshTargetRef,
+      toolchainManifestId: input.toolchainManifestId,
+    })
+    return { deviceId, enrollmentId, operationId: accepted.operation.id }
+  }
+
+  /** `pending → approved`; revision and fingerprint must match exactly. */
+  approve(input: ApprovalInput): DeviceDtoV2 {
+    this.store.withTx(() => {
+      const row = this.#requiredEnrollment(input.deviceId)
+      this.#assertExpected(row, input.expectedRevision, input.expectedFingerprint)
+      const state = approvalStateOf(row.state)
+      if (state !== 'pending') {
+        throw new DeviceError(
+          'INVALID_APPROVAL_TRANSITION',
+          `device approval is ${state}; only pending can be approved`,
+          { deviceId: input.deviceId, state },
+        )
+      }
+      const revision = Number(row.revision) + 1
+      this.#repo.run(
+        'update_enrollment_state',
+        'approved',
+        revision,
+        this.#at(),
+        null,
+        this.#at(),
+        readString(row.enrollment_id) ?? '',
+      )
+      this.store.audit(`device:${input.deviceId}`, 'device.approve', `enrollment:${row.enrollment_id}`, {
+        requestKey: input.requestKey,
+        revision,
+        spkiSha256: readString(row.spki_sha256) ?? null,
+      })
+    })
+    this.#admission?.notifyApproved(input.deviceId)
+    return this.#requireV2(input.deviceId)
+  }
+
+  /** `pending → rejected`; rejected enrollments never revive. */
+  reject(input: RejectInput): DeviceDtoV2 {
+    this.store.withTx(() => {
+      const row = this.#requiredEnrollment(input.deviceId)
+      this.#assertRevision(row, input.expectedRevision)
+      const state = approvalStateOf(row.state)
+      if (state !== 'pending') {
+        throw new DeviceError(
+          'INVALID_APPROVAL_TRANSITION',
+          `device approval is ${state}; only pending can be rejected`,
+          { deviceId: input.deviceId, state },
+        )
+      }
+      this.#repo.run(
+        'update_enrollment_state',
+        'rejected',
+        Number(row.revision) + 1,
+        this.#at(),
+        input.reason,
+        this.#at(),
+        readString(row.enrollment_id) ?? '',
+      )
+      this.store.audit(`device:${input.deviceId}`, 'device.reject', `enrollment:${row.enrollment_id}`, {
+        requestKey: input.requestKey,
+        reason: input.reason,
+      })
+    })
+    this.#admission?.notifyRevoked(input.deviceId, 'rejected')
+    this.clearMetrics(input.deviceId)
+    return this.#requireV2(input.deviceId)
+  }
+
+  /** `approved → revoked`; closes the live entry and clears volatile metrics. */
+  revoke(input: RevokeInput): DeviceDtoV2 {
+    this.store.withTx(() => {
+      const row = this.#requiredEnrollment(input.deviceId)
+      this.#assertRevision(row, input.expectedRevision)
+      const state = approvalStateOf(row.state)
+      if (state !== 'approved') {
+        throw new DeviceError(
+          'INVALID_APPROVAL_TRANSITION',
+          `device approval is ${state}; only approved can be revoked`,
+          { deviceId: input.deviceId, state },
+        )
+      }
+      this.#repo.run(
+        'update_enrollment_state',
+        'revoked',
+        Number(row.revision) + 1,
+        this.#at(),
+        input.reason,
+        this.#at(),
+        readString(row.enrollment_id) ?? '',
+      )
+      this.store.audit(`device:${input.deviceId}`, 'device.revoke', `enrollment:${row.enrollment_id}`, {
+        requestKey: input.requestKey,
+        reason: input.reason,
+      })
+    })
+    this.#admission?.notifyRevoked(input.deviceId, 'revoked')
+    this.clearMetrics(input.deviceId)
+    return this.#requireV2(input.deviceId)
+  }
+
+  /**
+   * Read-only admission fact for the secure gateway. Never throws: a broken
+   * store or an unknown device must fail closed (undefined).
+   */
+  getAdmission(deviceId: string): AdmissionDecision | undefined {
+    try {
+      const row = this.#repo.get('find_latest_enrollment', deviceId)
+      if (row === undefined) return undefined
+      const enrollmentId = readString(row.enrollment_id)
+      if (enrollmentId === undefined) return undefined
+      const spki = readString(row.spki_sha256)
+      const serial = readString(row.serial)
+      return {
+        deviceId,
+        enrollmentId,
+        approvalRevision: Number(row.revision),
+        approvalState: approvalStateOf(row.state),
+        ...(spki === undefined ? {} : { spkiSha256: spki }),
+        ...(serial === undefined ? {} : { serial }),
+      }
+    } catch {
+      return undefined
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // tools / workspaces
+  // -------------------------------------------------------------------------
+
+  /** Last reported install/auth/connectivity facts (never invented). */
+  listTools(deviceId: string): ToolStatus[] {
+    return this.#repo.all('list_tools', deviceId).map((row) => {
+      const version = readString(row.version)
+      const checkedAt = readString(row.checked_at)
+      return toolStatusSchema.parse({
+        kind: String(row.kind),
+        ...(version === undefined ? {} : { version }),
+        installed: Number(row.installed) === 1,
+        authState: String(row.auth_state),
+        modelConnectivity: String(row.model_connectivity),
+        ...(checkedAt === undefined ? {} : { checkedAt }),
+      })
+    })
+  }
+
+  /** Authorized remote roots from the latest enrollment (WP05 probes them). */
+  getWorkspaceRoots(deviceId: string): WorkspaceRootsView {
+    const row = this.#requiredEnrollment(deviceId)
+    const home = readString(row.remote_home) ?? null
+    const roots = parseStringArray(row.allowed_roots_json)
+    return {
+      home,
+      roots: roots.map((path, index) => ({ rootId: `root-${index}`, path })),
+    }
+  }
+
+  /** Recent registered workspaces, newest first, at most five. */
+  listWorkspaces(deviceId: string): WorkspaceDto[] {
+    return this.#repo.all('list_workspaces', deviceId, 5).map((row) => ({
+      id: String(row.id),
+      deviceId: String(row.device_id) as DeviceId,
+      canonicalPath: String(row.canonical_path),
+      displayPath: String(row.display_path),
+      rootId: String(row.root_id),
+      fsIdentity: { dev: String(row.fs_dev), ino: String(row.fs_ino) },
+      lastUsedAt: String(row.last_used_at),
+    }))
+  }
+
+  /**
+   * Persist one workspace selection (WP07 resolves the path remotely first).
+   * Exposed for the workspace integration and tests; the API keeps
+   * `workspaces/select` a structured placeholder until WP07 lands.
+   */
+  recordWorkspace(input: {
+    deviceId: string
+    canonicalPath: string
+    displayPath: string
+    rootId: string
+    fsIdentity: { dev: string; ino: string }
+  }): WorkspaceDto {
+    const at = this.#at()
+    this.store.withTx(() => {
+      const existing = this.#repo.get(
+        'get_workspace_by_path',
+        input.deviceId,
+        input.canonicalPath,
+      )
+      const id = existing === undefined ? newWorkspaceId() : String(existing.id)
+      this.#repo.run(
+        'upsert_workspace',
+        id,
+        input.deviceId,
+        input.canonicalPath,
+        input.displayPath,
+        input.rootId,
+        input.fsIdentity.dev,
+        input.fsIdentity.ino,
+        at,
+      )
+      this.store.audit(
+        `device:${input.deviceId}`,
+        'workspace.select',
+        `workspace:${id}`,
+        { canonicalPath: input.canonicalPath, rootId: input.rootId },
+      )
+    })
+    return this.listWorkspaces(input.deviceId)[0] as WorkspaceDto
+  }
+
+  // -------------------------------------------------------------------------
+  // volatile metrics projection
+  // -------------------------------------------------------------------------
+
+  /** Ingest one already-validated sample (transport handler / diagnostics). */
+  ingestMetrics(payload: MetricsPayload, receivedAtMs?: number): boolean {
+    return this.metrics.ingest(payload, receivedAtMs)
+  }
+
+  /** Metrics view for the v2 DTO: state follows derived online + receive age. */
+  getMetricsView(deviceId: string): DeviceMetricsView {
+    return this.metrics.view(deviceId, {
+      online: this.#isOnline(deviceId, this.#now()),
+    })
+  }
+
+  /** Read API payload: `{latest, samples}` with a newest-last window. */
+  getMetrics(deviceId: string, limit?: number): DeviceMetricsReadResult {
+    const view = this.getMetricsView(deviceId)
+    const samples = this.metrics.history(deviceId, limit)
+    return { latest: view.latest, samples }
+  }
+
+  /** Revocation/removal clears the in-memory history (no SQLite rows exist). */
+  clearMetrics(deviceId: string): void {
+    this.metrics.remove(deviceId)
   }
 
   // -------------------------------------------------------------------------
@@ -164,6 +726,11 @@ export class DeviceService {
       return
     }
     this.#recordSeen(event)
+  }
+
+  #handleMetrics(envelope: EnvelopeV2): void {
+    if (envelope.type !== 'device.metrics') return
+    this.metrics.ingest(envelope.payload)
   }
 
   #recordSeen(event: DeviceSeenEvent): void {
@@ -187,6 +754,8 @@ export class DeviceService {
         readString(existing?.created_at) ?? at,
         at,
       )
+      // Observed v1 devices become pending enrollments; never auto-approved.
+      this.#ensureEnrollment(event.deviceId, 'observed', at)
 
       const lastAudit = this.#lastAuditAt.get(event.deviceId)
       const windowElapsed =
@@ -221,7 +790,75 @@ export class DeviceService {
   }
 
   // -------------------------------------------------------------------------
-  // derived liveness
+  // approval helpers
+  // -------------------------------------------------------------------------
+
+  #ensureEnrollment(deviceId: string, origin: 'self' | 'observed', at: string): void {
+    const existing = this.#repo.get('find_latest_enrollment', deviceId)
+    if (existing !== undefined) return
+    this.#repo.run(
+      'insert_enrollment',
+      newEnrollmentId(),
+      deviceId,
+      1,
+      'pending',
+      origin,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      JSON.stringify([]),
+      at,
+      at,
+      at,
+    )
+  }
+
+  #requiredEnrollment(deviceId: string): Row {
+    const device = this.#repo.get('get_device', deviceId)
+    if (device === undefined) {
+      throw new DeviceError('DEVICE_NOT_FOUND', 'device does not exist', { deviceId })
+    }
+    const row = this.#repo.get('find_latest_enrollment', deviceId)
+    if (row === undefined) {
+      throw new DeviceError('DEVICE_NOT_FOUND', 'device has no enrollment', { deviceId })
+    }
+    return row
+  }
+
+  #assertRevision(row: Row, expectedRevision: number): void {
+    if (Number(row.revision) !== expectedRevision) {
+      throw new DeviceError('REVISION_CONFLICT', 'approval revision does not match', {
+        expectedRevision,
+        actualRevision: Number(row.revision),
+      })
+    }
+  }
+
+  #assertExpected(row: Row, expectedRevision: number, expectedFingerprint: string): void {
+    this.#assertRevision(row, expectedRevision)
+    const spki = readString(row.spki_sha256)
+    if (spki === undefined || spki !== expectedFingerprint.toLowerCase()) {
+      throw new DeviceError(
+        'IDENTITY_MISMATCH',
+        'expectedFingerprint does not match the registered device identity',
+        { deviceId: readString(row.device_id) },
+      )
+    }
+  }
+
+  #requireV2(deviceId: string): DeviceDtoV2 {
+    const device = this.getV2(deviceId)
+    if (device === undefined) {
+      throw new DeviceError('DEVICE_NOT_FOUND', 'device does not exist', { deviceId })
+    }
+    return device
+  }
+
+  // -------------------------------------------------------------------------
+  // derived liveness / projections
   // -------------------------------------------------------------------------
 
   /**
@@ -247,4 +884,100 @@ export class DeviceService {
       online,
     })
   }
+
+  #toDtoV2(row: Row, nowMs: number): DeviceDtoV2 {
+    const id = readString(row.id) ?? ''
+    const enrollment = this.#repo.get('find_latest_enrollment', id)
+    if (enrollment === undefined) {
+      throw new DeviceError('DEVICE_NOT_FOUND', 'device has no enrollment', { deviceId: id })
+    }
+    const lastSeenAt = readString(row.last_seen_at)
+    const state = approvalStateOf(enrollment.state)
+    const revision = Number(enrollment.revision)
+    const enrollmentId = readString(enrollment.enrollment_id) ?? ''
+    const requestedAt = readString(enrollment.requested_at) ?? this.#at()
+    const decidedAt = readString(enrollment.decided_at)
+    const reason = readString(enrollment.reason)
+    const approval: DeviceApproval = {
+      state,
+      revision,
+      enrollmentId,
+      requestedAt,
+      ...(decidedAt === undefined ? {} : { decidedAt }),
+      ...(reason === undefined ? {} : { reason }),
+    }
+
+    const spkiSha256 = readString(enrollment.spki_sha256)
+    const serial = readString(enrollment.serial)
+    const notAfter = readString(enrollment.not_after)
+    const identity: DeviceIdentity = {
+      ...(spkiSha256 === undefined ? {} : { spkiSha256 }),
+      ...(serial === undefined ? {} : { serial }),
+      ...(notAfter === undefined ? {} : { notAfter }),
+      ...(spkiSha256 === undefined ? {} : { tlsVersion: 'TLSv1.3' as const }),
+    }
+
+    const connection = this.#connectionView(id)
+    const online = this.#isOnline(id, nowMs)
+    const dispatchable = state === 'approved' && connection.phase === 'active' && online
+
+    const operation = this.deployments.latestForDevice(id)
+    const deployment: DeviceDeployment =
+      operation === undefined
+        ? { state: 'queued' }
+        : {
+            operationId: operation.id,
+            state: operation.state,
+            ...(operation.releaseDigest === undefined
+              ? {}
+              : { releaseDigest: operation.releaseDigest }),
+            ...(operation.rebootPersistent === undefined
+              ? {}
+              : { rebootPersistent: operation.rebootPersistent }),
+          }
+
+    return projectDeviceDtoV2(
+      {
+        id: id as DeviceId,
+        name: readString(row.name) ?? id,
+        capabilities: parseCapabilities(row.capabilities_json),
+        ...(lastSeenAt === undefined ? {} : { lastSeenAt }),
+        online,
+        approval,
+        identity,
+        connection,
+        dispatchable,
+        deployment,
+        tools: this.listTools(id),
+      },
+      this.metrics.view(id, { online }),
+    )
+  }
+
+  #connectionView(deviceId: string): DeviceConnection {
+    const raw = this.#admission?.getConnectionPhase?.(deviceId) ?? 'disconnected'
+    const phase: DeviceConnectionPhase =
+      raw === 'active'
+        ? 'active'
+        : raw === 'admitted' || raw === 'ready'
+          ? 'ready'
+          : raw === 'quarantined' || raw === 'tls'
+            ? 'quarantined'
+            : 'disconnected'
+    return { phase }
+  }
+
+  #at(): string {
+    return new Date(this.#now()).toISOString()
+  }
 }
+
+/** Admission state names used by the transport gate (kept in sync). */
+export function isTerminalApprovalState(state: DeviceApprovalState): boolean {
+  return TERMINAL_APPROVAL_STATES.includes(state)
+}
+
+/** Operation id helper re-exported for the API adapter. */
+export { newOperationId }
+
+export type { DevicesStatementName }

@@ -21,12 +21,19 @@
 import {
   ENVELOPE_VERSION,
   envelopeSchema,
+  envelopeV2Schema,
   newCorrelationId,
   newMessageId,
+  parseTtyStreamIdV2,
   ttyStreamIdSchema,
+  ttyStreamIdV2Schema,
   type DeviceId,
+  type AgentSessionDto,
+  type AgentSessionPermissions,
   type Envelope,
   type EnvelopeOfType,
+  type EnvelopeV2,
+  type EnvelopeV2OfType,
   type Principal,
   type TtyAttachMode,
   type TtyFrame,
@@ -46,6 +53,8 @@ import {
 } from '../transport/index.js'
 
 const DEFAULT_ATTACHMENT_FRAMES = 2_048
+/** Per-attachment memory bound (oracle-plan §2.5); overflow becomes a gap. */
+const DEFAULT_ATTACHMENT_BYTES = 1024 * 1024
 
 /** Policy failure with a stable code (non-policy failures use their own codes). */
 export class TtyApiError extends Error {
@@ -62,11 +71,20 @@ export class TtyApiError extends Error {
 
 /** Structural slice of the transport gateway this surface needs. */
 export interface TtyTransportPort {
-  sendToDevice(
+  /** Wire generation this transport speaks (defaults to v1). */
+  readonly ttyProtocol?: 1 | 2
+  /** v2 volatile path: direct socket write, never an outbox row. */
+  sendVolatileToDevice?(deviceId: string, envelope: EnvelopeV2): boolean
+  /** v1 compatibility path (M1/M3 harnesses); v2 transports do not provide it. */
+  sendToDevice?(
     deviceId: string,
     envelope: Envelope,
     options?: { readonly priority?: number },
   ): number
+  /** Current admission epoch for a live v2 connection. */
+  getConnectionEpoch?(deviceId: string): string | undefined
+  /** Approval revision attached to formal v2 messages. */
+  getAdmissionRevision?(deviceId: string): number | undefined
   subscribeTty(
     deviceId: string,
     streamId: string,
@@ -82,10 +100,17 @@ export interface TtyApiOptions {
   readonly transport: TtyTransportPort
   readonly devices: Pick<DeviceService, 'list'>
   readonly agents: Pick<AgentsService, 'listDefinitions'>
+  /** WP09b: resolve an opaque discovery id to its tmux identity (agents.list). */
+  readonly resolveAgentSession?: (input: {
+    deviceId: string
+    agentSessionId: string
+    workspaceId?: string
+  }) => Promise<AgentSessionDto | undefined> | AgentSessionDto | undefined
   /** Milliseconds clock; injectable for deterministic attach ids/timestamps. */
   readonly now?: () => number
   readonly newAttachId?: () => string
   readonly maxAttachmentFrames?: number
+  readonly maxAttachmentBytes?: number
 }
 
 export interface TtyAgentView {
@@ -126,18 +151,53 @@ export interface TtyAttachInput {
   readonly streamId: string
   readonly mode?: TtyAttachMode
   readonly sessionGeneration?: number
+  /** v2: opaque discovery id echoed into the attach target. */
+  readonly agentSessionId?: string
+}
+
+/** v2 attach input: discovery identity, not a control-guessed stream id. */
+export interface TtyAttachV2Input {
+  readonly deviceId: string
+  readonly workspaceId: string
+  readonly agentSessionId: string
+  readonly expectedGeneration: number
+  readonly mode?: TtyAttachMode
 }
 
 export interface TtyAttachResult {
   readonly attachId: string
   readonly deviceId: string
-  readonly streamId: TtyStreamId
+  readonly streamId: string
   readonly paneId: string
   readonly mode: TtyAttachMode
   /** Provisional until the first frame fixes the bridge epoch. */
   readonly generation: number
   readonly inputGeneration: number
+  /** v2 only: the admission epoch this attachment is bound to. */
+  readonly connectionEpoch?: string
+  /** v2 discovery identity and backend-authoritative permission segments. */
+  readonly workspaceId?: string
+  readonly agentSessionId?: string
+  readonly permissions?: AgentSessionPermissions
   readonly attachedAt: string
+}
+
+/** `tty/control` acquire/release pair over volatile `tty.control`. */
+export interface TtyControlInput {
+  readonly attachId: string
+  readonly action: 'acquire' | 'release'
+  readonly inputGeneration?: number
+  readonly generation?: number
+}
+
+export interface TtyControlResult {
+  readonly action: 'acquire' | 'release'
+  readonly streamId: string
+  readonly generation: number
+  readonly inputGeneration: number
+  readonly connectionEpoch?: string
+  readonly acquired?: true
+  readonly released?: true
 }
 
 export interface TtyDetachInput {
@@ -162,9 +222,12 @@ export interface TtyInputInput {
 }
 
 export interface TtyInputResult {
+  /** Submission accepted; node's `tty.result` proves bridge intake. */
   readonly accepted: true
   readonly generation: number
   readonly inputGeneration: number
+  /** v2 only: correlation id for the asynchronous `tty.result`. */
+  readonly requestMessageId?: string
 }
 
 export interface TtyTerminateInput {
@@ -198,11 +261,12 @@ export interface TtyStreamResult {
 interface Attachment {
   readonly attachId: string
   readonly deviceId: string
-  readonly streamId: TtyStreamId
+  readonly streamId: string
   readonly paneId: string
   readonly mode: TtyAttachMode
   generation: number
   inputGeneration: number
+  readonly connectionEpoch?: string
   readonly attachedAt: string
   readonly queue: TtyAttachmentBuffer
   readonly unsubscribe: () => void
@@ -222,17 +286,23 @@ interface AttachmentRead {
  */
 class TtyAttachmentBuffer {
   readonly maxFrames: number
+  readonly maxBytes: number
   readonly #frames: TtyFrame[] = []
+  #bytes = 0
   generation: number | undefined
   #gapFrom: number | undefined
   #gapTo: number | undefined
   #dropped = 0
 
-  constructor(maxFrames: number) {
+  constructor(maxFrames: number, maxBytes = DEFAULT_ATTACHMENT_BYTES) {
     if (!Number.isInteger(maxFrames) || maxFrames < 1) {
       throw new Error('attachment maxFrames must be a positive integer')
     }
+    if (!Number.isFinite(maxBytes) || maxBytes <= 0) {
+      throw new Error('attachment maxBytes must be a positive number')
+    }
     this.maxFrames = maxFrames
+    this.maxBytes = maxBytes
   }
 
   get size(): number {
@@ -246,11 +316,13 @@ class TtyAttachmentBuffer {
   push(frames: readonly TtyFrame[]): void {
     for (const frame of frames) {
       this.#frames.push(frame)
+      this.#bytes += Buffer.byteLength(JSON.stringify(frame), 'utf8')
       this.generation = frame.generation
     }
-    while (this.#frames.length > this.maxFrames) {
+    while (this.#frames.length > this.maxFrames || this.#bytes > this.maxBytes) {
       const removed = this.#frames.shift()
       if (removed === undefined) break
+      this.#bytes = Math.max(0, this.#bytes - Buffer.byteLength(JSON.stringify(removed), 'utf8'))
       this.#dropped += 1
       if (this.#gapFrom === undefined || removed.seq < this.#gapFrom) {
         this.#gapFrom = removed.seq
@@ -332,10 +404,11 @@ function decodeCursor(raw: string): TtyStreamCursor {
     throw new TtyApiError('invalid_cursor', 'tty cursor is malformed')
   }
   const record = parsed as Record<string, unknown>
-  const streamId = ttyStreamIdSchema.safeParse(record.streamId)
+  const v2 = ttyStreamIdV2Schema.safeParse(record.streamId)
+  const v1 = v2.success ? undefined : ttyStreamIdSchema.safeParse(record.streamId)
   if (
     record.v !== 1 ||
-    !streamId.success ||
+    (!v2.success && v1?.success !== true) ||
     typeof record.generation !== 'number' ||
     !Number.isInteger(record.generation) ||
     record.generation < 0 ||
@@ -346,7 +419,8 @@ function decodeCursor(raw: string): TtyStreamCursor {
     throw new TtyApiError('invalid_cursor', 'tty cursor has an unsupported shape')
   }
   return {
-    streamId: streamId.data,
+    // v2 ids share the runtime string shape; the relay treats them opaquely.
+    streamId: (v2.success ? v2.data : v1?.data) as TtyStreamCursor['streamId'],
     generation: record.generation,
     seq: record.seq,
   }
@@ -363,9 +437,11 @@ export class TtyApiService {
   readonly #transport: TtyTransportPort
   readonly #devices: TtyApiOptions['devices']
   readonly #agents: TtyApiOptions['agents']
+  readonly #resolveAgentSession: TtyApiOptions['resolveAgentSession']
   readonly #now: () => number
   readonly #newAttachId: () => string
   readonly #maxAttachmentFrames: number
+  readonly #maxAttachmentBytes: number
   readonly #attachments = new Map<string, Attachment>()
 
   constructor(options: TtyApiOptions) {
@@ -374,9 +450,11 @@ export class TtyApiService {
     this.#transport = options.transport
     this.#devices = options.devices
     this.#agents = options.agents
+    this.#resolveAgentSession = options.resolveAgentSession
     this.#now = options.now ?? Date.now
     this.#newAttachId = options.newAttachId ?? (() => `att_${randomId()}`)
     this.#maxAttachmentFrames = options.maxAttachmentFrames ?? DEFAULT_ATTACHMENT_FRAMES
+    this.#maxAttachmentBytes = options.maxAttachmentBytes ?? DEFAULT_ATTACHMENT_BYTES
   }
 
   // -------------------------------------------------------------------------
@@ -455,15 +533,8 @@ export class TtyApiService {
   // -------------------------------------------------------------------------
 
   attach(input: TtyAttachInput, principal: Principal): TtyAttachResult {
-    const stream = ttyStreamIdSchema.safeParse(input.streamId)
-    if (!stream.success) {
-      throw new TtyApiError('invalid_stream', 'streamId must be tty:<sessionId>:<paneId>')
-    }
-    const streamId = stream.data
-    const paneId = streamId.split(':')[2]
-    if (paneId === undefined || paneId.length === 0) {
-      throw new TtyApiError('invalid_stream', 'streamId has no pane id')
-    }
+    const parsed = this.#parseStreamId(input.streamId)
+    const { streamId, paneId } = parsed
     const mode: TtyAttachMode = input.mode ?? 'agent'
 
     const viewScope = { deviceId: input.deviceId, streamId, mode }
@@ -504,9 +575,17 @@ export class TtyApiService {
         deviceId: input.deviceId,
       })
     }
+    const connectionEpoch = this.#isV2()
+      ? this.#transport.getConnectionEpoch?.(input.deviceId)
+      : undefined
+    if (this.#isV2() && connectionEpoch === undefined) {
+      throw new TtyApiError('device_offline', 'connection has no active admission epoch', {
+        deviceId: input.deviceId,
+      })
+    }
 
     const attachId = this.#newAttachId()
-    const queue = new TtyAttachmentBuffer(this.#maxAttachmentFrames)
+    const queue = new TtyAttachmentBuffer(this.#maxAttachmentFrames, this.#maxAttachmentBytes)
     let attachment: Attachment | undefined
     // Subscribe before sending attach: the snapshot can arrive immediately.
     const unsubscribe = this.#transport.subscribeTty(
@@ -519,22 +598,47 @@ export class TtyApiService {
     )
     const generation = input.sessionGeneration ?? 0
     try {
-      const envelope = envelopeSchema.parse({
-        v: ENVELOPE_VERSION,
-        type: 'tty.attach',
-        messageId: newMessageId(),
-        correlationId: newCorrelationId(),
-        sentAt: nowIso(this.#now),
-        payload: {
-          streamId,
-          sessionGeneration: generation,
-          paneId,
-          mode,
-        },
-      }) as EnvelopeOfType<'tty.attach'>
-      this.#transport.sendToDevice(input.deviceId, envelope, {
-        priority: TRANSPORT_CONTROL_PRIORITY,
-      })
+      if (this.#isV2()) {
+        const target = parseTtyStreamIdV2(streamId)
+        this.#sendVolatileV2(
+          input.deviceId,
+          envelopeV2Schema.parse({
+            v: 2,
+            type: 'tty.attach',
+            messageId: newMessageId(),
+            correlationId: newCorrelationId(),
+            sentAt: nowIso(this.#now),
+            admissionRevision: this.#admissionRevision(input.deviceId),
+            payload: {
+              streamId,
+              connectionEpoch,
+              target: {
+                ...target,
+                ...(input.agentSessionId === undefined
+                  ? {}
+                  : { agentSessionId: input.agentSessionId }),
+              },
+              sessionGeneration: generation,
+              mode,
+            },
+          }) as EnvelopeV2,
+        )
+      } else {
+        const envelope = envelopeSchema.parse({
+          v: ENVELOPE_VERSION,
+          type: 'tty.attach',
+          messageId: newMessageId(),
+          correlationId: newCorrelationId(),
+          sentAt: nowIso(this.#now),
+          payload: {
+            streamId,
+            sessionGeneration: generation,
+            paneId,
+            mode,
+          },
+        }) as EnvelopeOfType<'tty.attach'>
+        this.#sendV1(input.deviceId, envelope)
+      }
     } catch (error) {
       // Never leave an orphan relay subscription when the request cannot land.
       unsubscribe()
@@ -549,6 +653,7 @@ export class TtyApiService {
       mode,
       generation,
       inputGeneration: 0,
+      ...(connectionEpoch === undefined ? {} : { connectionEpoch }),
       attachedAt: nowIso(this.#now),
       queue,
       unsubscribe,
@@ -575,7 +680,85 @@ export class TtyApiService {
       mode,
       generation,
       inputGeneration: 0,
+      ...(connectionEpoch === undefined ? {} : { connectionEpoch }),
       attachedAt: attachment.attachedAt,
+    }
+  }
+
+  /**
+   * v2 HTTP attach: resolve an opaque discovery id, then use the stream id the
+   * node minted. The control surface never invents socket/session/pane ids.
+   *
+   * `expectedGeneration` guards against attaching to a pane the node has since
+   * replaced (tmux server restart bumps the generation).
+   */
+  async attachV2(input: TtyAttachV2Input, principal: Principal): Promise<TtyAttachResult> {
+    if (!this.#isV2()) {
+      throw new TtyApiError(
+        'transport_unsupported',
+        'agent-session attach requires the v2 secure transport',
+        { deviceId: input.deviceId },
+      )
+    }
+    if (this.#resolveAgentSession === undefined) {
+      throw new TtyApiError(
+        'agent_session_resolver_unavailable',
+        'no discovery resolver is mounted for agent sessions',
+        { deviceId: input.deviceId },
+      )
+    }
+    const session = await this.#resolveAgentSession({
+      deviceId: input.deviceId,
+      agentSessionId: input.agentSessionId,
+      workspaceId: input.workspaceId,
+    })
+    if (session === undefined) {
+      throw new TtyApiError(
+        'agent_session_not_found',
+        'agentSessionId is not in a recent discovery result; refresh agents/list',
+        { deviceId: input.deviceId, agentSessionId: input.agentSessionId },
+      )
+    }
+    if (session.workspaceId !== input.workspaceId) {
+      throw new TtyApiError(
+        'workspace_mismatch',
+        'agentSessionId belongs to another workspace',
+        {
+          deviceId: input.deviceId,
+          agentSessionId: input.agentSessionId,
+          workspaceId: input.workspaceId,
+          actualWorkspaceId: session.workspaceId,
+        },
+      )
+    }
+    if (session.generation !== input.expectedGeneration) {
+      throw new TtyApiError(
+        'generation_mismatch',
+        'expectedGeneration does not match the discovered session',
+        {
+          deviceId: input.deviceId,
+          agentSessionId: input.agentSessionId,
+          expectedGeneration: input.expectedGeneration,
+          generation: session.generation,
+        },
+      )
+    }
+
+    const result = this.attach(
+      {
+        deviceId: input.deviceId,
+        streamId: session.streamId,
+        ...(input.mode === undefined ? {} : { mode: input.mode }),
+        sessionGeneration: session.generation,
+        agentSessionId: session.id,
+      },
+      principal,
+    )
+    return {
+      ...result,
+      workspaceId: session.workspaceId,
+      agentSessionId: session.id,
+      permissions: session.permissions,
     }
   }
 
@@ -629,6 +812,40 @@ export class TtyApiService {
 
     const generation = input.generation ?? attachment.generation
     const inputGeneration = input.inputGeneration ?? attachment.inputGeneration
+    // Typed text is deliberately absent from audit/log detail (docs/21 §4.4).
+    if (this.#isV2()) {
+      const connectionEpoch = this.#transport.getConnectionEpoch?.(attachment.deviceId)
+      if (connectionEpoch === undefined) {
+        throw new TtyApiError('device_offline', 'connection has no active admission epoch', {
+          attachId: attachment.attachId,
+        })
+      }
+      if (connectionEpoch !== attachment.connectionEpoch) {
+        // Never replay input across a reconnect: the caller must re-attach.
+        throw new TtyApiError('stale_connection_epoch', 'attachment epoch is stale')
+      }
+      const messageId = newMessageId()
+      this.#sendVolatileV2(
+        attachment.deviceId,
+        envelopeV2Schema.parse({
+          v: 2,
+          type: 'tty.input',
+          messageId,
+          correlationId: newCorrelationId(),
+          sentAt: nowIso(this.#now),
+          admissionRevision: this.#admissionRevision(attachment.deviceId),
+          payload: this.#inputPayloadV2(
+            attachment,
+            input,
+            generation,
+            inputGeneration,
+            connectionEpoch,
+          ),
+        }) as EnvelopeV2,
+      )
+      return { accepted: true, generation, inputGeneration, requestMessageId: messageId }
+    }
+
     const payload = this.#inputPayload(attachment, input, generation, inputGeneration)
     const envelope = envelopeSchema.parse({
       v: ENVELOPE_VERSION,
@@ -638,11 +855,183 @@ export class TtyApiService {
       sentAt: nowIso(this.#now),
       payload,
     }) as EnvelopeOfType<'tty.input'>
-    this.#transport.sendToDevice(attachment.deviceId, envelope, {
-      priority: TRANSPORT_CONTROL_PRIORITY,
-    })
-    // Typed text is deliberately absent from audit/log detail (docs/21 §4.4).
+    this.#sendV1(attachment.deviceId, envelope)
     return { accepted: true, generation, inputGeneration }
+  }
+
+  // -------------------------------------------------------------------------
+  // control ownership (v2 only)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Acquire input control (`controlTransfer`) or release the attachment.
+   *
+   * v2 deliberately has no `tty.control.terminate`; this endpoint never carries
+   * a kill. Both actions are audited as control-ownership transitions.
+   */
+  control(input: TtyControlInput, principal: Principal): TtyControlResult {
+    const attachment = this.#requireAttachment(input.attachId)
+    const decision = this.#policy.authorize(principal, 'tty.input', {
+      deviceId: attachment.deviceId,
+      streamId: attachment.streamId,
+      op: input.action,
+    })
+    if (!decision.allowed) {
+      this.#audit(principal, 'tty.control.deny', `tty:${attachment.streamId}`, {
+        deviceId: attachment.deviceId,
+        attachId: attachment.attachId,
+        action: input.action,
+        code: decision.code,
+        reason: decision.reason,
+      })
+      throw new TtyApiError('policy_denied', decision.reason, {
+        code: decision.code ?? 'POLICY_DENIED',
+        action: 'tty.input',
+      })
+    }
+    if (!this.#isV2()) {
+      throw new TtyApiError(
+        'transport_unsupported',
+        'tty/control requires the v2 secure transport',
+        { attachId: attachment.attachId },
+      )
+    }
+    const connectionEpoch = this.#transport.getConnectionEpoch?.(attachment.deviceId)
+    if (connectionEpoch === undefined) {
+      throw new TtyApiError('device_offline', 'connection has no active admission epoch', {
+        attachId: attachment.attachId,
+      })
+    }
+    if (connectionEpoch !== attachment.connectionEpoch) {
+      throw new TtyApiError('stale_connection_epoch', 'attachment epoch is stale')
+    }
+    const generation = input.generation ?? attachment.generation
+
+    if (input.action === 'acquire') {
+      const inputGeneration = input.inputGeneration ?? attachment.inputGeneration + 1
+      if (inputGeneration <= attachment.inputGeneration) {
+        throw new TtyApiError(
+          'stale_input_generation',
+          'control transfer must advance the input generation',
+          { current: attachment.inputGeneration, requested: inputGeneration },
+        )
+      }
+      this.#sendControlV2(attachment, {
+        streamId: attachment.streamId,
+        connectionEpoch,
+        generation,
+        action: 'controlTransfer',
+        inputGeneration,
+      })
+      attachment.inputGeneration = inputGeneration
+      this.#audit(principal, 'tty.control.acquire', `tty:${attachment.streamId}`, {
+        deviceId: attachment.deviceId,
+        attachId: attachment.attachId,
+        generation,
+        inputGeneration,
+      })
+      return {
+        action: 'acquire',
+        acquired: true,
+        streamId: attachment.streamId,
+        generation,
+        inputGeneration,
+        connectionEpoch,
+      }
+    }
+
+    this.#sendControlV2(attachment, {
+      streamId: attachment.streamId,
+      connectionEpoch,
+      generation,
+      action: 'detach',
+    })
+    attachment.unsubscribe()
+    this.#attachments.delete(attachment.attachId)
+    this.#audit(principal, 'tty.control.release', `tty:${attachment.streamId}`, {
+      deviceId: attachment.deviceId,
+      attachId: attachment.attachId,
+      generation,
+      inputGeneration: attachment.inputGeneration,
+    })
+    return {
+      action: 'release',
+      released: true,
+      streamId: attachment.streamId,
+      generation,
+      inputGeneration: attachment.inputGeneration,
+      connectionEpoch,
+    }
+  }
+
+  #sendControlV2(
+    attachment: Attachment,
+    payload:
+      | {
+          streamId: string
+          connectionEpoch: string
+          generation: number
+          action: 'detach'
+        }
+      | {
+          streamId: string
+          connectionEpoch: string
+          generation: number
+          action: 'controlTransfer'
+          inputGeneration: number
+        },
+  ): void {
+    this.#sendVolatileV2(
+      attachment.deviceId,
+      envelopeV2Schema.parse({
+        v: 2,
+        type: 'tty.control',
+        messageId: newMessageId(),
+        correlationId: newCorrelationId(),
+        sentAt: nowIso(this.#now),
+        admissionRevision: this.#admissionRevision(attachment.deviceId),
+        payload,
+      }) as EnvelopeV2,
+    )
+  }
+
+  #inputPayloadV2(
+    attachment: Attachment,
+    input: TtyInputInput,
+    generation: number,
+    inputGeneration: number,
+    connectionEpoch: string,
+  ): EnvelopeV2OfType<'tty.input'>['payload'] {
+    const base = {
+      streamId: attachment.streamId,
+      connectionEpoch,
+      generation,
+      inputGeneration,
+    }
+    switch (input.op) {
+      case 'input':
+        if (input.data === undefined) {
+          throw new TtyApiError('invalid_request', 'input op requires data')
+        }
+        return { ...base, op: 'input', data: input.data } as EnvelopeV2OfType<'tty.input'>['payload']
+      case 'key':
+        if (input.key === undefined) {
+          throw new TtyApiError('invalid_request', 'key op requires key')
+        }
+        return { ...base, op: 'key', key: input.key } as EnvelopeV2OfType<'tty.input'>['payload']
+      case 'resize':
+        if (input.cols === undefined || input.rows === undefined) {
+          throw new TtyApiError('invalid_request', 'resize op requires cols and rows')
+        }
+        return {
+          ...base,
+          op: 'resize',
+          cols: input.cols,
+          rows: input.rows,
+        } as EnvelopeV2OfType<'tty.input'>['payload']
+      case 'snapshot':
+        return { ...base, op: 'snapshot' } as EnvelopeV2OfType<'tty.input'>['payload']
+    }
   }
 
   #inputPayload(
@@ -652,7 +1041,7 @@ export class TtyApiService {
     inputGeneration: number,
   ): EnvelopeOfType<'tty.input'>['payload'] {
     const base = {
-      streamId: attachment.streamId,
+      streamId: attachment.streamId as TtyStreamId,
       generation,
       inputGeneration,
     }
@@ -682,6 +1071,15 @@ export class TtyApiService {
   // -------------------------------------------------------------------------
 
   terminate(input: TtyTerminateInput, principal: Principal): TtyTerminateResult {
+    if (this.#isV2()) {
+      // v2 deliberately removed terminate from tty.control: the durable
+      // agent.command (node-agentd lifecycle) owns reliable kill.
+      throw new TtyApiError(
+        'agent_command_required',
+        'terminate is no longer a tty.control action; use the agent command',
+        { deviceId: input.deviceId },
+      )
+    }
     const parsed = ttyStreamIdSchema.safeParse(input.streamId)
     if (!parsed.success) {
       throw new TtyApiError('invalid_stream', 'streamId must be tty:<sessionId>:<paneId>')
@@ -816,10 +1214,35 @@ export class TtyApiService {
     reason?: string,
     generation = attachment.generation,
   ): void {
+    if (this.#isV2() && action === 'detach') {
+      const connectionEpoch =
+        attachment.connectionEpoch ??
+        this.#transport.getConnectionEpoch?.(attachment.deviceId)
+      if (connectionEpoch !== undefined) {
+        this.#sendVolatileV2(
+          attachment.deviceId,
+          envelopeV2Schema.parse({
+            v: 2,
+            type: 'tty.control',
+            messageId: newMessageId(),
+            correlationId: newCorrelationId(),
+            sentAt: nowIso(this.#now),
+            admissionRevision: this.#admissionRevision(attachment.deviceId),
+            payload: {
+              streamId: attachment.streamId,
+              connectionEpoch,
+              generation,
+              action: 'detach',
+            },
+          }) as EnvelopeV2,
+        )
+      }
+      return
+    }
     this.#sendControlEnvelope(attachment.deviceId, {
-      streamId: attachment.streamId,
+      streamId: attachment.streamId as TtyStreamId,
       generation,
-      action,
+      action: action as 'detach' | 'terminate',
       ...(action === 'terminate' && reason !== undefined ? { reason } : {}),
     })
   }
@@ -849,9 +1272,66 @@ export class TtyApiService {
       sentAt: nowIso(this.#now),
       payload,
     }) as EnvelopeOfType<'tty.control'>
-    this.#transport.sendToDevice(deviceId, envelope, {
-      priority: TRANSPORT_CONTROL_PRIORITY,
-    })
+    this.#sendV1(deviceId, envelope)
+  }
+
+  #isV2(): boolean {
+    return this.#transport.ttyProtocol === 2
+  }
+
+  /** Accept both identities at the api boundary; the transport picks the wire. */
+  #parseStreamId(raw: string): { streamId: string; paneId: string } {
+    if (this.#isV2()) {
+      const parsed = ttyStreamIdV2Schema.safeParse(raw)
+      if (!parsed.success) {
+        throw new TtyApiError(
+          'invalid_stream',
+          'streamId must be tty:<socketId>:<sessionId>:<paneId>',
+        )
+      }
+      const target = parseTtyStreamIdV2(parsed.data)
+      return { streamId: parsed.data, paneId: target.paneId }
+    }
+    const parsed = ttyStreamIdSchema.safeParse(raw)
+    if (!parsed.success) {
+      throw new TtyApiError('invalid_stream', 'streamId must be tty:<sessionId>:<paneId>')
+    }
+    const paneId = parsed.data.split(':')[2]
+    if (paneId === undefined || paneId.length === 0) {
+      throw new TtyApiError('invalid_stream', 'streamId has no pane id')
+    }
+    return { streamId: parsed.data, paneId }
+  }
+
+  #admissionRevision(deviceId: string): number {
+    const revision = this.#transport.getAdmissionRevision?.(deviceId)
+    if (revision === undefined) {
+      throw new TtyApiError('device_offline', 'connection has no approval revision', {
+        deviceId,
+      })
+    }
+    return revision
+  }
+
+  /** v2 volatile: direct socket write; a false result is a dropped frame. */
+  #sendVolatileV2(deviceId: string, envelope: EnvelopeV2): void {
+    const send = this.#transport.sendVolatileToDevice?.bind(this.#transport)
+    if (send === undefined) {
+      throw new TtyApiError('transport_unsupported', 'transport has no volatile v2 path')
+    }
+    if (!send(deviceId, envelope)) {
+      throw new TtyApiError('device_offline', `device ${deviceId} dropped the volatile frame`, {
+        deviceId,
+      })
+    }
+  }
+
+  #sendV1(deviceId: string, envelope: Envelope): void {
+    const send = this.#transport.sendToDevice?.bind(this.#transport)
+    if (send === undefined) {
+      throw new TtyApiError('transport_unsupported', 'transport has no v1 send path')
+    }
+    send(deviceId, envelope, { priority: TRANSPORT_CONTROL_PRIORITY })
   }
 
   #audit(

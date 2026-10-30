@@ -254,6 +254,40 @@ function vaultUse(context: RuleContext): RuleOutcome {
 }
 
 // ---------------------------------------------------------------------------
+// device governance (oracle-plan §4)
+// ---------------------------------------------------------------------------
+
+/**
+ * `device.view`: the web user and the mainagent may read devices. The
+ * mainagent is read-only by design and never receives deploy/approve/revoke.
+ */
+function deviceView(context: RuleContext): RuleOutcome {
+  if (
+    context.principal.kind === 'web_user' ||
+    context.principal.kind === 'mainagent_session'
+  ) {
+    return allow(`${context.principal.kind} may read approved devices`)
+  }
+  return deny(
+    'POLICY_PRINCIPAL_NOT_PERMITTED',
+    `${context.principal.kind} may not read devices`,
+  )
+}
+
+/** Deploy/approve/revoke are security governance: web user only. */
+function deviceGovernance(action: string): (context: RuleContext) => RuleOutcome {
+  return (context) => {
+    if (context.principal.kind === 'web_user') {
+      return allow(`web user may ${action}`)
+    }
+    return deny(
+      'POLICY_PRINCIPAL_NOT_PERMITTED',
+      `${context.principal.kind} may not ${action}; device governance requires a web user`,
+    )
+  }
+}
+
+// ---------------------------------------------------------------------------
 // tty segments (docs/21 §4.4)
 // ---------------------------------------------------------------------------
 
@@ -420,6 +454,36 @@ export const POLICY_RULES: readonly PolicyRule[] = [
     entry: '*',
     description: 'vault capability use: web user allowed, other principals denied',
     evaluate: vaultUse,
+  },
+  {
+    action: 'device.view',
+    entry: '*',
+    description: 'read devices: web user and mainagent, never governance-only facts',
+    evaluate: deviceView,
+  },
+  {
+    action: 'device.deploy',
+    entry: '*',
+    description: 'deploy/upgrade/rollback/uninstall/rotate: web user only',
+    evaluate: deviceGovernance('deploy devices'),
+  },
+  {
+    action: 'device.approve',
+    entry: '*',
+    description: 'approve/reject a pending enrollment: web user only',
+    evaluate: deviceGovernance('approve devices'),
+  },
+  {
+    action: 'device.revoke',
+    entry: '*',
+    description: 'revoke an approved device: web user only',
+    evaluate: deviceGovernance('revoke devices'),
+  },
+  {
+    action: 'fs.list',
+    entry: '*',
+    description: 'list remote directories: web user only',
+    evaluate: deviceGovernance('list remote directories'),
   },
 ]
 
