@@ -189,3 +189,11 @@ python3 -I -m http.server 8765 --bind 127.0.0.1 --directory '/home/grasszhang/wo
 浏览 `http://127.0.0.1:8765/prototype.html`。顺序建议：历史切换→写草稿→四域切换→roadmap 接受一条并派发→任务详情→project 忽略已派发 Todo→确认 Task 仍在→终端展开→设计说明。
 
 没有执行浏览器自动化、截图或真实 API 验证；仅完成自包含设计资产。所有变更只新增在指定目录。
+
+## v3.2 配色修订（2026-10-30）
+
+用户反馈：取消偏绿视觉，整体改中性灰。覆盖文件 palette-v3.2-gray.css 已内联至 prototype.html 的既有 style 之后（保持单文件零依赖）。
+
+- 基底：背景 #19191b、工作区 #1e1e20、边线 #363638/#4c4c50
+- 强调：#d4d4d7（主按钮/选中），hover #e5e5e8；选中态靠灰阶明度与 aria 态区分，**不以颜色单独表达状态**
+- 全量覆盖面：主按钮/选中 chip/边框/状态徽标/提示/Task 链接/弹窗/composer/终端/设计说明浮层
