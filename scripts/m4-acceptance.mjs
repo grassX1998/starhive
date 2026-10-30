@@ -1168,6 +1168,8 @@ async function mountRestoreControl(runtime, home) {
   await mount(runtime.storePlugin, { home })
   await mount(runtime.policyPlugin, { tokens: [{ token: TOKEN, userId: 'm4-restore' }], ttyDevices: [] })
   await mount(runtime.transportPlugin.plugin, {
+    mode: 'legacy',
+    allowPlaintextLoopback: true,
     host: '127.0.0.1',
     port: 0,
     path: '/node',

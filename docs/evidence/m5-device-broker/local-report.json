@@ -1,0 +1,608 @@
+{
+  "runId": "m5-local-1793402369499-4050243b",
+  "target": "local",
+  "startedAt": "2026-10-30T23:19:29.499Z",
+  "finishedAt": "2026-10-30T23:23:31.493Z",
+  "deviceId": "dev_2fa390a4db054f7d8bb075bfacc1cdaa",
+  "enrollmentId": "enr_788f41af99c24de891c65bbce0e06485",
+  "deviceName": "m5-local-f16022",
+  "releaseDigest": "3bb326b75a6b914046bf0b47c0f7ca4606492fb9a6e88a350adbc6f796420a01",
+  "workspace": "/home/grasszhang/workspace/projects/starhive",
+  "workspaceId": "ws_2f95e934b65a43948b66f18a6995b073",
+  "remote": {
+    "sshRef": "local-loopback",
+    "host": "glu-server",
+    "user": "grasszhang"
+  },
+  "infrastructurePass": true,
+  "terminalPass": true,
+  "authAvailable": true,
+  "modelInvocationPass": "SKIP",
+  "overall": "PASS (model invocation SKIP)",
+  "requiresAction": [
+    {
+      "section": "model",
+      "name": "modelInvocationPass",
+      "blocked": false,
+      "skipped": true,
+      "detail": {
+        "reason": "local acceptance deliberately does not spend model quota"
+      }
+    }
+  ],
+  "probes": [
+    {
+      "section": "guard",
+      "name": "pre-existing broker deployment is reused and replaced in place",
+      "pass": true,
+      "detail": {
+        "root": "~/.local/share/starhive-broker",
+        "rootPresent": true,
+        "unit": "starhive-broker.service",
+        "unitPresent": false,
+        "allowExisting": true
+      }
+    },
+    {
+      "section": "guard",
+      "name": "managed tmux socket has no pre-existing sessions",
+      "pass": true,
+      "detail": {
+        "sessions": []
+      }
+    },
+    {
+      "section": "guard",
+      "name": "external tmux snapshot captured read-only",
+      "pass": true,
+      "detail": {
+        "sessions": 6,
+        "panes": 6,
+        "clients": 2
+      }
+    },
+    {
+      "section": "infrastructure",
+      "name": "control PKI created with a pinned server SPKI",
+      "pass": true,
+      "detail": {
+        "spkiSha256": "39f9c1f30651554830dbb8d74f03c77d8c6398515f1dc5beabccbce22326316f"
+      }
+    },
+    {
+      "section": "infrastructure",
+      "name": "control booted with the secure transport and API consumers ready",
+      "pass": true
+    },
+    {
+      "section": "infrastructure",
+      "name": "enroll accepted an isolated device identity",
+      "pass": true,
+      "detail": {
+        "deviceId": "dev_2fa390a4db054f7d8bb075bfacc1cdaa",
+        "enrollmentId": "enr_788f41af99c24de891c65bbce0e06485",
+        "operationId": "op_504c692407ba465b8e1f584488443b27"
+      }
+    },
+    {
+      "section": "infrastructure",
+      "name": "real SSH deployment completed (no mock adapter)",
+      "pass": true,
+      "detail": {
+        "state": "awaiting_connection",
+        "phase": "awaiting_connection",
+        "releaseDigest": "3bb326b75a6b914046bf0b47c0f7ca4606492fb9a6e88a350adbc6f796420a01",
+        "rebootPersistent": true,
+        "steps": [
+          "probing:succeeded",
+          "staging:succeeded",
+          "verifying:succeeded",
+          "installing:succeeded",
+          "activating:succeeded"
+        ]
+      }
+    },
+    {
+      "section": "infrastructure",
+      "name": "deployed release digest matches the packed manifest",
+      "pass": true,
+      "detail": {
+        "expected": "3bb326b75a6b914046bf0b47c0f7ca4606492fb9a6e88a350adbc6f796420a01",
+        "actual": "3bb326b75a6b914046bf0b47c0f7ca4606492fb9a6e88a350adbc6f796420a01"
+      }
+    },
+    {
+      "section": "infrastructure",
+      "name": "remote current release points at the packed digest",
+      "pass": true,
+      "detail": {
+        "current": "releases/3bb326b75a6b914046bf0b47c0f7ca4606492fb9a6e88a350adbc6f796420a01"
+      }
+    },
+    {
+      "section": "infrastructure",
+      "name": "deployed certificate/config permissions are 600/644/600/644",
+      "pass": true,
+      "detail": {
+        "config": "600",
+        "key": "600",
+        "cert": "644",
+        "ca": "644"
+      }
+    },
+    {
+      "section": "infrastructure",
+      "name": "broker config binds workspace root to the remote login home",
+      "pass": true,
+      "detail": {
+        "userHome": "/home/grasszhang"
+      }
+    },
+    {
+      "section": "infrastructure",
+      "name": "broker reached pending over mTLS before approval",
+      "pass": true,
+      "detail": {
+        "phase": "quarantined",
+        "spkiSha256": "f75509298305d0f81833a69b185a6186eed53f0755483b969864246b8685e8c0",
+        "revision": 1
+      }
+    },
+    {
+      "section": "infrastructure",
+      "name": "pending device exposes no dispatchable business capability",
+      "pass": true,
+      "detail": {
+        "dispatchable": false
+      }
+    },
+    {
+      "section": "infrastructure",
+      "name": "approval API applied the pinned fingerprint",
+      "pass": true,
+      "detail": {
+        "revision": 2,
+        "state": "approved"
+      }
+    },
+    {
+      "section": "infrastructure",
+      "name": "broker reached ready/active after approval",
+      "pass": true,
+      "detail": {
+        "phase": "active",
+        "dispatchable": true,
+        "identity": {
+          "spkiSha256": "f75509298305d0f81833a69b185a6186eed53f0755483b969864246b8685e8c0",
+          "serial": "33B6F7CF5320301FAAE75458999D272338FB1FE7",
+          "notAfter": "2027-01-28T23:20:07.000Z",
+          "tlsVersion": "TLSv1.3"
+        }
+      }
+    },
+    {
+      "section": "infrastructure",
+      "name": "real launcher assembled all five plugins with checksPassed=true",
+      "pass": true,
+      "detail": {
+        "journalLines": 201,
+        "assembled": true
+      }
+    },
+    {
+      "section": "infrastructure",
+      "name": "metrics streamed at the 5s cadence (>=3 samples)",
+      "pass": true,
+      "detail": {
+        "samples": 3,
+        "spreadMs": 10010,
+        "states": [
+          null,
+          null,
+          null
+        ]
+      }
+    },
+    {
+      "section": "workspace",
+      "name": "workspace roots report the remote login home",
+      "pass": true,
+      "detail": {
+        "home": "/home/grasszhang",
+        "roots": [
+          {
+            "rootId": "root-0",
+            "path": "/home/grasszhang"
+          }
+        ]
+      }
+    },
+    {
+      "section": "workspace",
+      "name": "fs.list enumerates the real project directory",
+      "pass": true,
+      "detail": {
+        "canonicalPath": "/home/grasszhang/workspace/projects/starhive",
+        "entries": [
+          "docs",
+          "node_modules",
+          "packages",
+          "profiles",
+          "scripts"
+        ]
+      }
+    },
+    {
+      "section": "workspace",
+      "name": "workspace select freezes canonicalPath + fsIdentity",
+      "pass": true,
+      "detail": {
+        "workspaceId": "ws_2f95e934b65a43948b66f18a6995b073",
+        "canonicalPath": "/home/grasszhang/workspace/projects/starhive",
+        "fsIdentity": {
+          "dev": "64512",
+          "ino": "6456020"
+        }
+      }
+    },
+    {
+      "section": "workspace",
+      "name": "selected workspace is persisted for the device",
+      "pass": true,
+      "detail": {
+        "count": 1
+      }
+    },
+    {
+      "section": "workspace",
+      "name": "agents/list discovers the real external session in this workspace",
+      "pass": true,
+      "detail": {
+        "agents": [
+          {
+            "ownership": "external",
+            "agentKind": "claude",
+            "sessionPath": "/home/grasszhang/workspace/projects/starhive",
+            "paneCurrentPath": "/home/grasszhang/workspace/projects/starhive"
+          }
+        ]
+      }
+    },
+    {
+      "section": "agents",
+      "name": "agentCreate claude accepted (agt_m5_local_claude)",
+      "pass": true,
+      "detail": {
+        "operationId": "op_5070076771b748c78fc46e4325ec6d4b",
+        "instanceId": "ins_c0f9d6b25f0d487499bf144fa86415e9"
+      }
+    },
+    {
+      "section": "agents",
+      "name": "agentCreate claude reached succeeded",
+      "pass": true,
+      "detail": {
+        "operationId": "op_5070076771b748c78fc46e4325ec6d4b",
+        "instanceId": "ins_c0f9d6b25f0d487499bf144fa86415e9"
+      }
+    },
+    {
+      "section": "agents",
+      "name": "agentCreate codex accepted (agt_m5_local_codex)",
+      "pass": true,
+      "detail": {
+        "operationId": "op_80218bff2e8943609298c9f617fb74c4",
+        "instanceId": "ins_e5a64978033843ec9583cc3751cd67e4"
+      }
+    },
+    {
+      "section": "agents",
+      "name": "agentCreate codex reached succeeded",
+      "pass": true,
+      "detail": {
+        "operationId": "op_80218bff2e8943609298c9f617fb74c4",
+        "instanceId": "ins_e5a64978033843ec9583cc3751cd67e4"
+      }
+    },
+    {
+      "section": "agents",
+      "name": "claude managed session discovered with the frozen workspace cwd",
+      "pass": true,
+      "detail": {
+        "agentKind": "claude",
+        "sessionPath": "/home/grasszhang/workspace/projects/starhive",
+        "paneCurrentPath": "/home/grasszhang/workspace/projects/starhive",
+        "streamId": "tty:managed:$0:%0"
+      }
+    },
+    {
+      "section": "agents",
+      "name": "codex managed session discovered with the frozen workspace cwd",
+      "pass": true,
+      "detail": {
+        "agentKind": "codex",
+        "sessionPath": "/home/grasszhang/workspace/projects/starhive",
+        "paneCurrentPath": "/home/grasszhang/workspace/projects/starhive",
+        "streamId": "tty:managed:$1:%1"
+      }
+    },
+    {
+      "section": "agents",
+      "name": "claude tmux pane cwd is the selected workspace",
+      "pass": true,
+      "detail": {
+        "pane": "starhive-ins_c0f9d6b25f0d487499bf144fa86415e9\t$0\t%0\t1674646\t/home/grasszhang/workspace/projects/starhive\tclaude"
+      }
+    },
+    {
+      "section": "agents",
+      "name": "codex tmux pane cwd is the selected workspace",
+      "pass": true,
+      "detail": {
+        "pane": "starhive-ins_e5a64978033843ec9583cc3751cd67e4\t$1\t%1\t1674723\t/home/grasszhang/workspace/projects/starhive\tnode"
+      }
+    },
+    {
+      "section": "terminal",
+      "name": "tty attach binds the discovered managed session",
+      "pass": true,
+      "detail": {
+        "streamId": "tty:managed:$1:%1",
+        "mode": "agent",
+        "generation": 1
+      }
+    },
+    {
+      "section": "terminal",
+      "name": "tty acquire accepted by the managed stream",
+      "pass": true,
+      "detail": {
+        "acquired": true
+      }
+    },
+    {
+      "section": "terminal",
+      "name": "managed session streamed a snapshot/output frame over the secure bridge",
+      "pass": true,
+      "detail": {
+        "bytes": 84
+      }
+    },
+    {
+      "section": "terminal",
+      "name": "tty detach leaves the managed process running",
+      "pass": true,
+      "detail": {
+        "detached": true,
+        "streamId": "tty:managed:$1:%1"
+      }
+    },
+    {
+      "section": "terminal",
+      "name": "harness shell created on the managed tmux socket",
+      "pass": true,
+      "detail": {
+        "stderr": ""
+      }
+    },
+    {
+      "section": "terminal",
+      "name": "ops_shell attach accepted on the managed socket",
+      "pass": true,
+      "detail": {
+        "streamId": "tty:managed:$2:%2",
+        "generation": 1
+      }
+    },
+    {
+      "section": "terminal",
+      "name": "tty input accepted by the bridge",
+      "pass": true,
+      "detail": {
+        "input": {
+          "accepted": true,
+          "generation": 1,
+          "inputGeneration": 0,
+          "requestMessageId": "a586b92d-1113-4358-8223-cca8edf3d293"
+        },
+        "key": {
+          "accepted": true,
+          "generation": 1,
+          "inputGeneration": 0,
+          "requestMessageId": "86891c8c-890d-476a-9f92-e20aaff8e745"
+        }
+      }
+    },
+    {
+      "section": "terminal",
+      "name": "typed canary echoed through tmux and the secure bridge",
+      "pass": true,
+      "detail": {
+        "canary": "M5_ECHO_DB7D439B3D",
+        "observedBytes": 29
+      }
+    },
+    {
+      "section": "infrastructure",
+      "name": "command task executed end-to-end through the secure exec bridge",
+      "pass": true,
+      "detail": {
+        "taskId": "tsk_19a86e41a73c4c2ca8c1556e77b7f8c7",
+        "status": "succeeded",
+        "delivery": "acked",
+        "taskCanary": "M5_TASK_15B5CACE95A6",
+        "sideEffect": "M5_TASK_15B5CACE95A6"
+      }
+    },
+    {
+      "section": "auth",
+      "name": "real CLIs report their local auth state without echoing credentials",
+      "pass": true,
+      "detail": [
+        {
+          "kind": "claude",
+          "installed": true,
+          "authState": "configured",
+          "version": "2.1.308"
+        },
+        {
+          "kind": "codex",
+          "installed": true,
+          "authState": "unknown",
+          "version": "0.162.1"
+        }
+      ]
+    },
+    {
+      "section": "model",
+      "name": "modelInvocationPass",
+      "pass": null,
+      "skipped": true,
+      "detail": {
+        "reason": "local acceptance deliberately does not spend model quota"
+      }
+    },
+    {
+      "section": "agents",
+      "name": "claude terminate accepted",
+      "pass": true,
+      "detail": {
+        "operationId": "op_6286d1e728ac4d49b569c6637def9b85",
+        "instanceId": "ins_c0f9d6b25f0d487499bf144fa86415e9"
+      }
+    },
+    {
+      "section": "agents",
+      "name": "codex terminate accepted",
+      "pass": true,
+      "detail": {
+        "operationId": "op_e9ea26c9b26f48fbacd7f1075b3b4164",
+        "instanceId": "ins_e5a64978033843ec9583cc3751cd67e4"
+      }
+    },
+    {
+      "section": "agents",
+      "name": "all harness-created agent sessions are gone",
+      "pass": true,
+      "detail": {
+        "remaining": [
+          {
+            "ownership": "external"
+          }
+        ],
+        "managed": []
+      }
+    },
+    {
+      "section": "infrastructure",
+      "name": "non-purge uninstall stopped the broker",
+      "pass": true,
+      "detail": {
+        "state": "succeeded",
+        "phase": "succeeded"
+      }
+    },
+    {
+      "section": "guard",
+      "name": "uninstall keeps releases/state (no purge)",
+      "pass": true,
+      "detail": {
+        "brokerRoot": true
+      }
+    },
+    {
+      "section": "guard",
+      "name": "external tmux sessions are byte-for-byte unchanged",
+      "pass": true,
+      "detail": {
+        "before": {
+          "sessions": [
+            "cs_lgbm_wc_helper1\t$1\t/home/grasszhang/workspace/projects/gluttonous\t0\t1",
+            "cs_lgbm_wc_v1\t$0\t/home/grasszhang/workspace/projects/gluttonous\t0\t1",
+            "glu_exec\t$5\t/home/grasszhang/workspace/projects/glu_exec\t0\t1",
+            "gluttonous\t$8\t/home/grasszhang/workspace/projects/gluttonous\t0\t1",
+            "starhive\t$10\t/home/grasszhang/workspace/projects/starhive\t2\t1",
+            "xtquant_big_convert\t$11\t/home/grasszhang/workspace/projects/xtquant_big_convert\t0\t1"
+          ],
+          "panes": [
+            "cs_lgbm_wc_helper1\t$1\t@1\t%1\t3670087\t80\t24\t\tbash\t1",
+            "cs_lgbm_wc_v1\t$0\t@0\t%0\t3641606\t80\t24\t\tbash\t1",
+            "glu_exec\t$5\t@5\t%5\t4157609\t80\t30\t/home/grasszhang/workspace/projects/glu_exec\tnode\t1",
+            "gluttonous\t$8\t@8\t%8\t1456871\t87\t27\t/home/grasszhang/workspace/projects/gluttonous\tbash\t1",
+            "starhive\t$10\t@11\t%11\t1463250\t217\t32\t/home/grasszhang/workspace/projects/starhive\tclaude\t1",
+            "xtquant_big_convert\t$11\t@12\t%12\t1912523\t166\t51\t/home/grasszhang/workspace/projects/xtquant_big_convert\tnode\t1"
+          ],
+          "clients": [
+            "/dev/pts/15\tstarhive\t217x",
+            "/dev/pts/7\tstarhive\t150x"
+          ]
+        },
+        "after": {
+          "sessions": [
+            "cs_lgbm_wc_helper1\t$1\t/home/grasszhang/workspace/projects/gluttonous\t0\t1",
+            "cs_lgbm_wc_v1\t$0\t/home/grasszhang/workspace/projects/gluttonous\t0\t1",
+            "glu_exec\t$5\t/home/grasszhang/workspace/projects/glu_exec\t0\t1",
+            "gluttonous\t$8\t/home/grasszhang/workspace/projects/gluttonous\t0\t1",
+            "starhive\t$10\t/home/grasszhang/workspace/projects/starhive\t2\t1",
+            "xtquant_big_convert\t$11\t/home/grasszhang/workspace/projects/xtquant_big_convert\t0\t1"
+          ],
+          "panes": [
+            "cs_lgbm_wc_helper1\t$1\t@1\t%1\t3670087\t80\t24\t\tbash\t1",
+            "cs_lgbm_wc_v1\t$0\t@0\t%0\t3641606\t80\t24\t\tbash\t1",
+            "glu_exec\t$5\t@5\t%5\t4157609\t80\t30\t/home/grasszhang/workspace/projects/glu_exec\tnode\t1",
+            "gluttonous\t$8\t@8\t%8\t1456871\t87\t27\t/home/grasszhang/workspace/projects/gluttonous\tbash\t1",
+            "starhive\t$10\t@11\t%11\t1463250\t217\t32\t/home/grasszhang/workspace/projects/starhive\tclaude\t1",
+            "xtquant_big_convert\t$11\t@12\t%12\t1912523\t166\t51\t/home/grasszhang/workspace/projects/xtquant_big_convert\tnode\t1"
+          ],
+          "clients": [
+            "/dev/pts/15\tstarhive\t217x",
+            "/dev/pts/7\tstarhive\t150x"
+          ]
+        }
+      }
+    },
+    {
+      "section": "guard",
+      "name": "no broker process survives the uninstall",
+      "pass": true,
+      "detail": {}
+    },
+    {
+      "section": "guard",
+      "name": "acceptance systemd unit removed after evidence capture",
+      "pass": true,
+      "detail": {
+        "unit": false
+      }
+    },
+    {
+      "section": "guard",
+      "name": "managed tmux socket has no harness leftovers",
+      "pass": true,
+      "detail": {
+        "sessions": []
+      }
+    }
+  ],
+  "requiredProbeCount": 48,
+  "logs": [
+    "M5 acceptance target=local run=m5-local-1793402369499-4050243b",
+    "run root: /home/grasszhang/workspace/projects/starhive/.tmp/m5-local-1793402369499-4050243b",
+    "build @starhive/contracts",
+    "build @starhive/control",
+    "build @starhive/node",
+    "build @starhive/web",
+    "build: complete",
+    "toolchain: packing locked release (local artifacts, zero download)",
+    "toolchain item: node 22.22.0 39b66f0838b7346d95726f1f97dcf6f977fa5c9026957708b83f78e053e1d73c",
+    "toolchain item: tmux >=3.2 system",
+    "toolchain item: claude 2.1.308 296168a2e8bc2684702afe38548181f4dcf23320879e003fa23e034dfc280436",
+    "toolchain item: codex 0.162.1 ab2cd4aa1233e29ed74933156aa81641d6b2d53ce8d69e9108f9592f20205a3a",
+    "toolchain item: broker-host 0.2.2 3246f42e4253cb2c663c0739c62cce262053eef74c5f44c5d650333ae570d64a",
+    "toolchain item: broker-plugins 0.0.0 2daec325d725f4fdf3ed48b4dbbd14802194a42522b1620307b2b33b5f56934c",
+    "toolchain item: launcher 1 bff5ed5ba54e907091d9c1e16f3dd0d24f6351012cb25bc2bfed0c33f12acd3e",
+    "release digest: 3bb326b75a6b914046bf0b47c0f7ca4606492fb9a6e88a350adbc6f796420a01",
+    "control: launch token acquired",
+    "seed: 3 agent definitions for dev_2fa390a4db054f7d8bb075bfacc1cdaa (/home/grasszhang/workspace/projects/starhive)"
+  ]
+}

@@ -151,6 +151,8 @@ async function mountControl(runtime, { home, deniedHome }) {
   await mount(storePlugin, { home })
   await mount(policyPlugin, { tokens: [], ttyDevices: [] })
   await mount(transportPlugin.plugin, {
+    mode: 'legacy',
+    allowPlaintextLoopback: true,
     host: '127.0.0.1',
     port: 0,
     path: '/node',

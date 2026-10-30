@@ -25,6 +25,7 @@ mkdir -p "$HERE/logs" "$HERE/dom" "$HERE/shots"
 # Isolated control state so the assertion is repeatable.
 export STARHIVE_HOME="$(mktemp -d "${TMPDIR:-/tmp}/starhive-m1-web-XXXXXX")"
 export STARHIVE_TRANSPORT_PORT="$TRANSPORT_PORT"
+export STARHIVE_TRANSPORT_MODE=legacy
 
 SERVER_PID=""
 cleanup() {

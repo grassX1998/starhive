@@ -314,6 +314,8 @@ async function mountControl(runtime, { home, port = 0, withAgents = true }) {
   await mount(storePlugin, { home })
   await mount(policyPlugin, { tokens: [{ token: TOKEN, userId: WEB_PRINCIPAL.userId }] })
   await mount(transportPlugin.plugin, {
+    mode: 'legacy',
+    allowPlaintextLoopback: true,
     host: '127.0.0.1',
     port,
     path: '/node',

@@ -100,6 +100,15 @@ function expectLintRejects(name, files, marker, { eslint = false } = {}) {
   })
 }
 
+/** Assert the full lint pipeline accepts a fixture (a newly allowed edge). */
+function expectLintAccepts(name, files) {
+  withFixtures(files, () => {
+    const { status, output } = run('pnpm', ['lint'])
+    if (status === 0) pass(name)
+    else fail(name, `pnpm lint rejected an allowed edge; output:\n${output.slice(0, 2000)}`)
+  })
+}
+
 // ---------------------------------------------------------------------------
 // Source-level samples (real lint pipeline)
 // ---------------------------------------------------------------------------
@@ -154,6 +163,23 @@ const SOURCE_CASES = [
         "import '../../../transport/index.js'\nexport const d5w = 1\n",
     },
     marker: 'd5-control-whitelist-core-store-to-transport',
+  },
+  {
+    name: 'D-5 control domain whitelist rejects transport → devices',
+    files: {
+      'packages/control/src/transport/__lint_selftest__/d5-devices.ts':
+        "import '../../devices/index.js'\nexport const d5d = 1\n",
+    },
+    marker: 'd5-control-whitelist-transport-to-devices',
+  },
+  {
+    name: 'D-2 node imports @starhive/control',
+    files: {
+      'packages/node/src/__lint_selftest__/d2-control.ts':
+        "import '@starhive/control'\nexport const d2c = 1\n",
+    },
+    marker: 'd2-node-isolated-from-control',
+    eslint: true,
   },
   {
     name: 'D-5 import cycle',
@@ -264,6 +290,15 @@ checkWebExternalsCases()
 for (const { name, files, marker, eslint } of SOURCE_CASES) {
   expectLintRejects(name, files, marker, { eslint })
 }
+
+// Positive control: the WP08 whitelist additions must be usable, not just
+// tolerated in theory. Both files are materialized and linted in one run.
+expectLintAccepts('D-5 whitelist allows devices → core/policy and agents → devices', {
+  'packages/control/src/devices/__lint_selftest__/d5-allowed-policy.ts':
+    "import type { PolicyService } from '../../core/policy/index.js'\nexport type AllowedPolicy = PolicyService\n",
+  'packages/control/src/agents/__lint_selftest__/d5-allowed-devices.ts':
+    "import type { DeviceService } from '../../devices/index.js'\nexport type AllowedDevices = DeviceService\n",
+})
 
 // Fixtures must be gone and the real tree must lint clean.
 const cleanRun = run('pnpm', ['lint'])

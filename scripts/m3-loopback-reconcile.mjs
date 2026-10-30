@@ -200,6 +200,8 @@ async function main() {
   try {
     await mount(storePlugin, { home: join(workspace, 'control') })
     await mount(transportPlugin.plugin, {
+      mode: 'legacy',
+      allowPlaintextLoopback: true,
       host: '127.0.0.1',
       port: 0,
       path: '/node',

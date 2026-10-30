@@ -65,6 +65,8 @@ try {
   await mount(storePlugin, { home: controlHome })
   await mount(policyPlugin, { tokens: [{ token: CONTROL_TOKEN, userId: 'web' }] })
   await mount(transportPlugin.plugin, {
+    mode: 'legacy',
+    allowPlaintextLoopback: true,
     host: '127.0.0.1',
     port: 0,
     path: '/node',

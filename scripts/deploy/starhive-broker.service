@@ -1,0 +1,15 @@
+[Unit]
+Description=starhive broker (user)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/starhive-broker/current
+ExecStart=%h/.local/share/starhive-broker/current/runtime/launcher/run.sh
+Restart=on-failure
+RestartSec=2
+KillMode=mixed
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

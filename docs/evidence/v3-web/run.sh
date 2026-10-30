@@ -37,6 +37,7 @@ mkdir -p "$DSH_HOME_DIR/profiles"
 ln -sfn "$ROOT/profiles/default" "$DSH_HOME_DIR/profiles/default"
 export DSH_HOME="$DSH_HOME_DIR"
 export STARHIVE_TRANSPORT_PORT="$TRANSPORT_PORT"
+export STARHIVE_TRANSPORT_MODE=legacy
 
 SERVER_PID=""
 MOCK_PID=""

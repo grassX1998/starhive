@@ -1,0 +1,51 @@
+M5 acceptance glu m5-glu-1793402627056-4764477f
+started: 2026-10-30T23:23:47.056Z
+finished: 2026-10-30T23:27:29.989Z
+device: dev_40ed7570cb7746008849f2a581913fae
+workspace: /home/grasszhang/repo/gluttonous
+release: 3bb326b75a6b914046bf0b47c0f7ca4606492fb9a6e88a350adbc6f796420a01
+infrastructurePass: true
+terminalPass: true
+authAvailable: true
+modelInvocationPass: NOT_RUN
+overall: PASS (model NOT_RUN)
+
+PASS [guard] pre-existing broker deployment is reused and replaced in place
+PASS [guard] managed tmux socket has no pre-existing sessions
+PASS [guard] external tmux snapshot captured read-only
+PASS [infrastructure] control PKI created with a pinned server SPKI
+PASS [infrastructure] control booted with the secure transport and API consumers ready
+PASS [infrastructure] enroll accepted an isolated device identity
+PASS [infrastructure] real SSH deployment completed (no mock adapter)
+PASS [infrastructure] deployed release digest matches the packed manifest
+PASS [infrastructure] remote current release points at the packed digest
+PASS [infrastructure] deployed certificate/config permissions are 600/644/600/644
+PASS [infrastructure] broker config binds workspace root to the remote login home
+PASS [infrastructure] broker reached pending over mTLS before approval
+PASS [infrastructure] pending device exposes no dispatchable business capability
+PASS [infrastructure] approval API applied the pinned fingerprint
+PASS [infrastructure] broker reached ready/active after approval
+PASS [infrastructure] real launcher assembled all five plugins with checksPassed=true
+PASS [infrastructure] metrics streamed at the 5s cadence (>=3 samples)
+PASS [workspace] workspace roots report the remote login home
+PASS [workspace] fs.list enumerates the real project directory
+PASS [workspace] workspace select freezes canonicalPath + fsIdentity
+PASS [workspace] selected workspace is persisted for the device
+PASS [workspace] agents/list discovers the real external session in this workspace
+PASS [agents] agentCreate codex accepted (agt_m5_glu_codex)
+PASS [agents] agentCreate codex reached succeeded
+BLOCKED [auth] claude agentCreate on glu
+PASS [agents] codex managed session discovered with the frozen workspace cwd
+PASS [agents] codex tmux pane cwd is the selected workspace
+PASS [terminal] tty attach binds the discovered managed session
+PASS [terminal] tty acquire accepted by the managed stream
+PASS [terminal] managed session streamed a snapshot/output frame over the secure bridge
+PASS [terminal] tty detach leaves the managed process running
+PASS [infrastructure] command task executed end-to-end through the secure exec bridge
+BLOCKED [model] modelInvocationPass
+PASS [agents] codex terminate accepted
+PASS [agents] all harness-created agent sessions are gone
+PASS [infrastructure] glu deployment is kept for the user (no uninstall)
+PASS [infrastructure] glu rebootPersistent fact recorded
+PASS [guard] glu external tmux session is byte-for-byte unchanged
+PASS [guard] managed tmux socket has no harness leftovers

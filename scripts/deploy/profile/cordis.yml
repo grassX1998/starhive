@@ -1,0 +1,4 @@
+# dsh profile root — an empty entry list. The tree is composed as patches:
+# each bundle in package.json's dsh.profile.bundles, then cordis.patch.yml.
+# The broker launcher mounts node-core/exec/agentd/tty/metrics programmatically.
+[]

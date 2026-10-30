@@ -1,0 +1,13 @@
+# starhive broker profile patch (oracle-plan §2.4).
+#
+# The broker is headless: no interactive management surfaces, no telemetry.
+# Model provider configuration stays a control-side concern; the launcher mounts
+# the node plugins on the booted Context.
+- id: plugin-manager
+  disabled: true
+- id: hmr
+  disabled: true
+- id: config-editor
+  disabled: true
+- id: settings
+  disabled: true

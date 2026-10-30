@@ -1853,19 +1853,37 @@ try {
     ['flow', 'flow', 'Flow'],
     ['device', 'device', 'Device'],
   ]) {
+    // Device is a real region: the shell exposes `data-starhive-route`, while
+    // the placeholder views keep their `data-starhive-view` marker.
+    const selector =
+      tab === 'device' ? '[data-starhive-route="device"]' : `[data-starhive-view="${view}"]`
     await click(`[data-starhive-tab="${tab}"]`)
     const mounted = await waitUntil(
-      `location.hash === '#/${tab}' && Boolean(document.querySelector('[data-starhive-view="${view}"]'))`,
+      `location.hash === '#/${tab}' && Boolean(document.querySelector('${selector}'))`,
     )
     checks.push({ name: `${title} route shows its placeholder`, ok: mounted, value: mounted })
-    await checkExpression(
-      `${title} is a plain 待讨论 placeholder`,
-      `(() => {
-        const node = document.querySelector('[data-starhive-view="${view}"]')
-        return node !== null && (node.textContent ?? '').includes('待与用户讨论后设计')
-          && node.querySelector('button') === null && node.querySelector('input') === null
-      })()`,
-    )
+    if (tab === 'device') {
+      // WP10 landed the real device workspace (three areas), not a placeholder.
+      await checkExpression(
+        'Device mounts the real device workspace region',
+        `(() => {
+          const node = document.querySelector('[data-starhive-route="device"]')
+          return node !== null && node.querySelector('.sh-device') !== null
+            && node.querySelector('.sh-device-main') !== null
+            && node.querySelector('.sh-device-column') !== null
+            && !(node.textContent ?? '').includes('待与用户讨论后设计')
+        })()`,
+      )
+    } else {
+      await checkExpression(
+        `${title} is a plain 待讨论 placeholder`,
+        `(() => {
+          const node = document.querySelector('[data-starhive-view="${view}"]')
+          return node !== null && (node.textContent ?? '').includes('待与用户讨论后设计')
+            && node.querySelector('button') === null && node.querySelector('input') === null
+        })()`,
+      )
+    }
     await snapshot(view)
   }
   await click('[data-starhive-tab="todo"]')

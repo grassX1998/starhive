@@ -1,0 +1,18 @@
+dsh: all_proxy names a SOCKS proxy, which is not supported; connecting directly for that scheme — set an http:// or https:// proxy URL instead
+[starhive-contracts] apply() called — stage-0 RV-1 minimal plugin active
+(node:1676334) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+[starhive-api] registered /api/starhive for web_user
+dsh web: http://127.0.0.1:3459/?token=REDACTED
+dsh: warning: 1 entry did not activate
+hmr (@deepseek-ai/dsh-hmr): Error: ENOSPC: System limit for number of file watchers reached, watch '/home/grasszhang/workspace/projects/starhive/profiles/default'
+    at FSWatcher.<computed> (node:internal/fs/watchers:254:19)
+    at watch (node:fs:2561:36)
+    at createFsWatchInstance (file:///home/grasszhang/.local/lib/node_modules/@deepseek-ai/dsh/node_modules/chokidar/handler.js:126:16)
+    at setFsWatchListener (file:///home/grasszhang/.local/lib/node_modules/@deepseek-ai/dsh/node_modules/chokidar/handler.js:171:19)
+    at NodeFsHandler._watchWithNodeFs (file:///home/grasszhang/.local/lib/node_modules/@deepseek-ai/dsh/node_modules/chokidar/handler.js:327:22)
+    at NodeFsHandler._handleDir (file:///home/grasszhang/.local/lib/node_modules/@deepseek-ai/dsh/node_modules/chokidar/handler.js:549:27)
+    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)
+    at async NodeFsHandler._addToNodeFs (file:///home/grasszhang/.local/lib/node_modules/@deepseek-ai/dsh/node_modules/chokidar/handler.js:594:26)
+    at async file:///home/grasszhang/.local/lib/node_modules/@deepseek-ai/dsh/node_modules/chokidar/index.js:367:25
+    at async Promise.all (index 0)

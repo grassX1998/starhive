@@ -284,7 +284,7 @@ async function seed(runtime, home) {
 // DSH boot
 // ---------------------------------------------------------------------------
 
-function startDsh(home, webPort, transportPort) {
+function startDsh(home, webPort, transportPort, dshHome) {
   const output = []
   const child = spawn(
     process.env.DSH_BIN ?? 'dsh',
@@ -294,6 +294,7 @@ function startDsh(home, webPort, transportPort) {
       env: {
         ...process.env,
         STARHIVE_HOME: home,
+        DSH_HOME: dshHome,
         STARHIVE_TRANSPORT_PORT: String(transportPort),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -485,6 +486,11 @@ async function main() {
   }
 
   const home = mkdtempSync(join(tmpdir(), 'starhive-m4-web-home-'))
+  // Isolated DSH home: assert against the repository build, not the operator's
+  // installed profile (same pattern as the v3 runner).
+  const dshHome = mkdtempSync(join(tmpdir(), 'starhive-m4-web-dsh-'))
+  mkdirSync(join(dshHome, 'profiles'), { recursive: true })
+  spawnSync('ln', ['-sfn', join(REPO, 'profiles', 'default'), join(dshHome, 'profiles', 'default')])
   let dsh
   let chrome
   let cdp
@@ -495,7 +501,7 @@ async function main() {
 
     const webPort = 15_300 + Math.floor(Math.random() * 300)
     const transportPort = 19_300 + Math.floor(Math.random() * 400)
-    dsh = startDsh(home, webPort, transportPort)
+    dsh = startDsh(home, webPort, transportPort, dshHome)
     const url = await dsh.ready
     log(`dsh ready: ${url}`)
     const deviceUrl = `${url.split('#')[0]}#/device`
@@ -525,23 +531,25 @@ async function main() {
     await waitForExpression(
       cdp,
       `document.readyState === 'complete'
-        && document.querySelector('[data-starhive-panel="starhive"] [data-starhive-view="device"]') !== null`,
+        && document.querySelector('[data-starhive-panel="starhive"][data-starhive-route="device"] [data-device-region]') !== null`,
       30_000,
-      'v3 Device placeholder mount',
+      'device workspace mount',
     )
 
-    // v3 removed the Admin view: Device is a plain "待讨论" placeholder.
+    // WP10 replaced the v3 placeholder with the real three-area device view.
     assert(
-      'W1 Device is the v3 待讨论 placeholder',
+      'W1 Device mounts the three-area workspace',
       await evaluate(
         cdp,
         `(() => {
-          const node = document.querySelector('[data-starhive-view="device"]')
-          return node !== null && (node.textContent ?? '').includes('待与用户讨论后设计')
-            && node.querySelector('button') === null && node.querySelector('input') === null
+          const node = document.querySelector('[data-starhive-route="device"]')
+          return node !== null && node.querySelector('.sh-device') !== null
+            && node.querySelector('.sh-device-main') !== null
+            && node.querySelector('.sh-device-column') !== null
+            && !(node.textContent ?? '').includes('待与用户讨论后设计')
         })()`,
       ),
-      'placeholder',
+      'device workspace',
     )
     assert(
       'W1 the retired review/memory/vault admin cards are gone',
@@ -625,6 +633,14 @@ async function main() {
     writeFileSync(join(DOM_DIR, 'admin.html'), `${html}\n`)
     assert('console has no errors', cdp.consoleErrors.length === 0, JSON.stringify(cdp.consoleErrors.slice(0, 5)))
   } catch (error) {
+    if (cdp !== undefined) {
+      try {
+        const html = await evaluate(cdp, `document.body.outerHTML`)
+        writeFileSync(join(DOM_DIR, 'failure.html'), `${html}\n`)
+      } catch {
+        // page may already be gone
+      }
+    }
     log(`HARNESS ERROR: ${error?.stack ?? error}`)
     assertions.push({ name: 'harness', pass: false, detail: String(error?.stack ?? error) })
     exitCode = 1
@@ -636,6 +652,7 @@ async function main() {
     }
     if (dsh !== undefined) await dsh.dispose()
     rmSync(home, { recursive: true, force: true })
+    rmSync(dshHome, { recursive: true, force: true })
   }
 
   if (exitCode === 0 && assertions.some((entry) => !entry.pass)) exitCode = 1
