@@ -9,7 +9,8 @@
  *   G3 cross-machine: read the existing `docs/evidence/m3-crossmachine` result
  *      (not rerun; the remote host may be offline) and require PASS + 18 checks.
  *
- * Evidence: docs/evidence/m3-gate/ (results.json, summary.txt, logs/run.log).
+ * Evidence: .tmp/evidence/m3-gate/ by default; PUBLISH_EVIDENCE=1 publishes to
+ *           docs/evidence/m3-gate/ (results.json, summary.txt, logs/run.log).
  * Run:      node scripts/m3-acceptance.mjs [--build] [--no-build]
  */
 import { spawnSync } from 'node:child_process'
@@ -19,13 +20,14 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
+import { evidenceRoot, prepareEvidence, reportEvidence } from './evidence.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
-const ARTIFACTS = join(REPO, 'docs', 'evidence', 'm3-gate')
+const ARTIFACTS = evidenceRoot(REPO, 'm3-gate')
 const LOGS = join(ARTIFACTS, 'logs')
 const CROSSMACHINE = join(REPO, 'docs', 'evidence', 'm3-crossmachine', 'results.json')
-const WEB_TTY = join(REPO, 'docs', 'evidence', 'm3-web-tty', 'results.json')
+const WEB_TTY = join(evidenceRoot(REPO, 'm3-web-tty'), 'results.json')
 const TOKEN = '{{SECRET_m3gate77}}'
 const DEVICE = 'dev_m3gate_node'
 const CONTROL_DEVICE = 'dev_m3gate_control'
@@ -442,6 +444,7 @@ function itemCrossMachine() {
 }
 
 async function main() {
+  prepareEvidence(ARTIFACTS, ['logs', 'results.json', 'summary.txt'])
   mkdirSync(LOGS, { recursive: true })
   const startedAt = new Date()
   log(`M3 acceptance ${startedAt.toISOString()}`)
@@ -523,6 +526,7 @@ async function main() {
   writeFileSync(join(ARTIFACTS, 'summary.txt'), `${summary}\n`)
   log('')
   log(summary)
+  reportEvidence(REPO, ARTIFACTS)
   process.exitCode = failed.length === 0 ? 0 : 1
 }
 

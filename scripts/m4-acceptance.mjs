@@ -19,7 +19,8 @@
  *   MEM memory e2e: marker extract → auto-confirm/queue → confirm → files+index
  *       consistent → watermark advances → rescan adds nothing.
  *
- * Evidence: docs/evidence/m4-gate/ (results.json, summary.txt, logs/*.log).
+ * Evidence: .tmp/evidence/m4-gate/ by default; PUBLISH_EVIDENCE=1 publishes to
+ *           docs/evidence/m4-gate/ (results.json, summary.txt, logs/*.log).
  * Run:      node scripts/m4-acceptance.mjs [--build] [--no-build]
  */
 import { spawnSync } from 'node:child_process'
@@ -42,10 +43,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { zstdDecompressSync } from 'node:zlib'
 import { Context } from '@deepseek-ai/cordis'
 import { DatabaseSync } from 'node:sqlite'
+import { evidenceRoot, prepareEvidence, reportEvidence } from './evidence.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
-const ARTIFACTS = join(REPO, 'docs', 'evidence', 'm4-gate')
+const ARTIFACTS = evidenceRoot(REPO, 'm4-gate')
 const LOGS = join(ARTIFACTS, 'logs')
 const WEB_EVIDENCE = join(REPO, 'docs', 'evidence', 'm4-web', 'results.json')
 const TOKEN = '{{SECRET_8b2g9hzk}}'
@@ -1422,6 +1424,7 @@ function itemWebEvidence() {
 }
 
 async function main() {
+  prepareEvidence(ARTIFACTS, ['logs', 'results.json', 'summary.txt'])
   mkdirSync(LOGS, { recursive: true })
   const startedAt = new Date()
   log(`M4 acceptance ${startedAt.toISOString()}`)
@@ -1492,6 +1495,7 @@ async function main() {
   writeFileSync(join(ARTIFACTS, 'summary.txt'), `${summary}\n`)
   log('')
   log(summary)
+  reportEvidence(REPO, ARTIFACTS)
   process.exitCode = failed.length === 0 ? 0 : 1
 }
 

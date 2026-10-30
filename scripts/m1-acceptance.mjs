@@ -11,7 +11,8 @@
  *     because this acceptance targets starhive's own pipeline (the real DSH
  *     link is covered by RV-3/RV-4).
  *
- * Evidence: docs/evidence/m1-acceptance/ (results.json, logs/*.log).
+ * Evidence: .tmp/evidence/m1-acceptance/ by default; PUBLISH_EVIDENCE=1
+ *           publishes to docs/evidence/m1-acceptance/ (results.json, logs/*.log).
  * Run:      node scripts/m1-acceptance.mjs [--build]
  *
  * Exit code: 0 when every item is PASS or BLOCKED by a recorded defect; 1 on
@@ -19,17 +20,18 @@
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
+import { evidenceRoot, prepareEvidence, reportEvidence } from './evidence.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
-const ARTIFACTS = join(REPO, 'docs', 'evidence', 'm1-acceptance')
+const ARTIFACTS = evidenceRoot(REPO, 'm1-acceptance')
 const LOGS = join(ARTIFACTS, 'logs')
 const TOKEN = 'm1-acceptance-token'
 const CONTROL_DEVICE = 'dev_controlhost'
@@ -1254,7 +1256,7 @@ function runRv3() {
 // ---------------------------------------------------------------------------
 
 async function main() {
-  rmSync(ARTIFACTS, { recursive: true, force: true })
+  prepareEvidence(ARTIFACTS, ['logs', 'results.json', 'summary.txt'])
   mkdirSync(LOGS, { recursive: true })
   const buildLog = []
   const argv = new Set(process.argv.slice(2))
@@ -1279,6 +1281,7 @@ async function main() {
         defects: [],
       }
       writeFileSync(join(ARTIFACTS, 'results.json'), JSON.stringify(results, null, 2))
+      reportEvidence(REPO, ARTIFACTS)
       process.exitCode = 1
       return
     }
@@ -1459,6 +1462,7 @@ async function main() {
   writeFileSync(join(ARTIFACTS, 'summary.txt'), `${summaryText}\n`)
   log('')
   log(summaryText)
+  reportEvidence(REPO, ARTIFACTS)
   process.exitCode = failed.length === 0 ? 0 : 1
 }
 

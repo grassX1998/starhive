@@ -2,7 +2,7 @@
  * A-part verification: control (in-process, real plugins) + scripts/node-local.mjs
  * (real DSH host) + a command Task end to end.
  *
- * Run: node .artifacts/node-local-smoke.mjs
+ * Run: node scripts/node-local-smoke.mjs
  * Exit 0 only when the Task reaches succeeded, delivery is acked, and the node
  * ledger holds the supervised command's stdout tail.
  */

@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
 # M0 web R1 evidence runner: boot profiles/default, run the CDP assertion,
-# write JSON/DOM/screenshots/logs into this directory, then stop the server.
+# write JSON/DOM/screenshots/logs, then stop the server. Output defaults to
+# .tmp/evidence/m0-web-r1/; PUBLISH_EVIDENCE=1 writes docs/evidence/m0-web-r1/.
 #
 # Usage: bash docs/evidence/m0-web-r1/run.sh [port]
 set -euo pipefail
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$HERE/../../.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+SCOPE="m0-web-r1"
+if [ "${PUBLISH_EVIDENCE:-0}" = "1" ]; then
+  HERE="$ROOT/docs/evidence/$SCOPE"
+else
+  HERE="$ROOT/.tmp/evidence/$SCOPE"
+fi
 PORT="${1:-3081}"
 BOOT_LOG="$HERE/logs/boot.log"
+rm -rf "$HERE/logs" "$HERE/dom" "$HERE/shots"
 mkdir -p "$HERE/logs" "$HERE/dom" "$HERE/shots"
 
 SERVER_PID=""
@@ -44,3 +52,10 @@ node "$ROOT/scripts/rv2-dom-assert.mjs" "http://127.0.0.1:$PORT/?token=$TOKEN" \
   --shot "$HERE/shots/starhive-final.png" \
   > "$HERE/logs/assert-stdout.json" \
   2> "$HERE/logs/assert-stderr.log"
+
+if [ "${PUBLISH_EVIDENCE:-0}" = "1" ]; then
+  echo "published: docs/evidence/$SCOPE"
+  (cd "$HERE" && find . -type f | sort | sed "s#^\./#  docs/evidence/$SCOPE/#")
+else
+  echo "evidence: .tmp/evidence/$SCOPE（未发布，PUBLISH_EVIDENCE=1 可发布）"
+fi

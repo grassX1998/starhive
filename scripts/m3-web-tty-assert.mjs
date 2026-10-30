@@ -17,7 +17,8 @@
  *   T5 audit has attach/terminate + policy allow/deny and never the typed text;
  *   T6 bounded relay turns an overflow into an explicit gap frame.
  *
- * Evidence: docs/evidence/m3-web-tty/ (results.json, summary.txt, logs/run.log).
+ * Evidence: .tmp/evidence/m3-web-tty/ by default; PUBLISH_EVIDENCE=1 publishes
+ *           to docs/evidence/m3-web-tty/ (results.json, summary.txt, logs/run.log).
  * Run:      node scripts/m3-web-tty-assert.mjs [--json path] [--no-build]
  */
 import { spawnSync } from 'node:child_process'
@@ -26,10 +27,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
+import { evidenceRoot, prepareEvidence, reportEvidence } from './evidence.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
-const ARTIFACTS = join(REPO, 'docs', 'evidence', 'm3-web-tty')
+const ARTIFACTS = evidenceRoot(REPO, 'm3-web-tty')
 const LOGS = join(ARTIFACTS, 'logs')
 const argv = process.argv.slice(2)
 const JSON_OUT = valueOf('--json') ?? join(ARTIFACTS, 'results.json')
@@ -362,6 +364,7 @@ async function pollUntil(control, attachId, predicate, timeoutMs, label) {
 }
 
 async function main() {
+  prepareEvidence(ARTIFACTS, ['logs', 'results.json', 'summary.txt'])
   mkdirSync(LOGS, { recursive: true })
   mkdirSync(dirname(JSON_OUT), { recursive: true })
   const startedAt = new Date()
@@ -599,4 +602,5 @@ const summary = [
 writeFileSync(join(ARTIFACTS, 'summary.txt'), `${summary}\n`)
 log('')
 log(summary)
+reportEvidence(REPO, ARTIFACTS)
 process.exitCode = exitCode

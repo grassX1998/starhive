@@ -1,20 +1,31 @@
 #!/usr/bin/env bash
 # v3 web evidence runner: boot profiles/default (control + web) on isolated
 # STARHIVE_HOME/DSH_HOME and a local mock LLM, run the CDP + mock-node v3
-# assertion, write JSON/DOM/screenshots, then stop the server.
+# assertion, write JSON/DOM/screenshots, then stop the server. Output defaults
+# to .tmp/evidence/v3-web/; PUBLISH_EVIDENCE=1 writes docs/evidence/v3-web/.
 #
 # Prereq: `pnpm build` (packages/contracts, control and web emit lib/ artifacts).
 # Usage: bash docs/evidence/v3-web/run.sh [web-port] [transport-port]
 set -euo pipefail
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$HERE/../../.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+SCOPE="v3-web"
+if [ "${PUBLISH_EVIDENCE:-0}" = "1" ]; then
+  HERE="$ROOT/docs/evidence/$SCOPE"
+else
+  HERE="$ROOT/.tmp/evidence/$SCOPE"
+fi
 WEB_PORT="${1:-3095}"
 TRANSPORT_PORT="${2:-8795}"
 BOOT_LOG="$HERE/logs/boot.log"
 MOCK_LOG="$HERE/logs/mock-llm.log"
 MOCK_INFO="$HERE/logs/mock-llm.json"
 OVERLAY="$HERE/logs/mock-llm.patch.yml"
+# Rewritten outputs are cleared first so a rerun never leaves stale files
+# behind (e.g. an old dom page from a removed check).
+rm -rf "$HERE/logs" "$HERE/dom" "$HERE/shots"
+rm -f "$HERE/results.json" "$HERE/summary.txt"
 mkdir -p "$HERE/logs" "$HERE/dom" "$HERE/shots"
 
 # Isolated control state so the assertion is repeatable (fresh roadmap seed).
@@ -134,3 +145,10 @@ const lines = [
 ]
 fs.writeFileSync(process.argv[2], `${lines.join("\n")}\n`)
 ' "$HERE/results.json" "$HERE/summary.txt"
+
+if [ "${PUBLISH_EVIDENCE:-0}" = "1" ]; then
+  echo "published: docs/evidence/$SCOPE"
+  (cd "$HERE" && find . -type f | sort | sed "s#^\./#  docs/evidence/$SCOPE/#")
+else
+  echo "evidence: .tmp/evidence/$SCOPE（未发布，PUBLISH_EVIDENCE=1 可发布）"
+fi

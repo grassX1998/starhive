@@ -72,6 +72,7 @@ pnpm build && pnpm typecheck
 - `.tmp/`（gitignore）是开发期临时产物的唯一去处：探针脚本、一次性截图、调试输出；各验证脚本自建自清（跑前清自己 scope）。
 - `pnpm tmp:clean` 一键清 .tmp/ 与 .artifacts/ 的运行日志（rv3-magpie 仍写 .artifacts/）。
 - **只有证据类产物进 `docs/evidence/`**（随仓库版本控制）；一次性实验代码随其证据目录存放并注明。
+- 验收/断言脚本默认写 `.tmp/evidence/<scope>/`（回归复跑不弄脏仓库）；确需发布证据时设 `PUBLISH_EVIDENCE=1`，脚本会先清空本次会重写的子目录（`logs/`、`dom/`、`shots/` 等）再写入 `docs/evidence/<scope>/`，并打印发布清单。
 - 会话隔离类运行时 home 一律系统 mktemp（OS 自清理），不落仓库目录。
 
 ## 7. 事实纪律

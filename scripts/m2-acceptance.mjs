@@ -13,7 +13,8 @@
  *     same adapter the web client calls (`todo/*`, `tasks/*`, `scenarios/*`,
  *     `projects/*`, `resources/*`, `audit/list`).
  *
- * Evidence: docs/evidence/m2-acceptance/ (results.json, summary.txt, logs/).
+ * Evidence: .tmp/evidence/m2-acceptance/ by default; PUBLISH_EVIDENCE=1
+ *           publishes to docs/evidence/m2-acceptance/ (results.json, summary.txt, logs/).
  * Run:      node scripts/m2-acceptance.mjs [--build]
  *
  * Exit code: 0 when every assertion passes; 1 otherwise.
@@ -32,10 +33,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
+import { evidenceRoot, prepareEvidence, reportEvidence } from './evidence.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
-const ARTIFACTS = join(REPO, 'docs', 'evidence', 'm2-acceptance')
+const ARTIFACTS = evidenceRoot(REPO, 'm2-acceptance')
 const LOGS = join(ARTIFACTS, 'logs')
 const TOKEN = 'm1-acceptance-token'
 const PRIMARY_DEVICE = 'dev_m2primary'
@@ -779,6 +781,7 @@ async function itemScenarios(control) {
 // ---------------------------------------------------------------------------
 
 async function main() {
+  prepareEvidence(ARTIFACTS, ['logs', 'results.json', 'summary.txt'])
   mkdirSync(LOGS, { recursive: true })
   const buildLog = []
   const argv = new Set(process.argv.slice(2))
@@ -801,6 +804,7 @@ async function main() {
         items: [],
       }
       writeFileSync(join(ARTIFACTS, 'results.json'), JSON.stringify(results, null, 2))
+      reportEvidence(REPO, ARTIFACTS)
       process.exitCode = 1
       return
     }
@@ -931,6 +935,7 @@ async function main() {
   writeFileSync(join(ARTIFACTS, 'summary.txt'), `${summaryText}\n`)
   log('')
   log(summaryText)
+  reportEvidence(REPO, ARTIFACTS)
   process.exitCode = failed.length === 0 ? 0 : 1
 }
 
