@@ -14,8 +14,12 @@ import type { ConnectionRpc } from '../client-context'
 import type {
   AgentDefinitionView,
   AuditRecordView,
+  ClockResetKindView,
   DeviceView,
+  ProjectUpsertResultView,
+  ProjectView,
   ScenarioView,
+  SessionsManagedResultView,
   TaskView,
   TodoProposalView,
   TodoStatus,
@@ -100,6 +104,25 @@ export interface StarhiveApi {
     prompt?: string
   }): Promise<TodoDispatchResultView>
   scenariosList(): Promise<readonly ScenarioView[]>
+  /**
+   * Session-management Projects. The `sm-` namespace avoids colliding with the
+   * Scenario-bound `projects/*` review targets (control `handlers.ts`).
+   */
+  projectsList(): Promise<readonly ProjectView[]>
+  projectsUpsert(input: { projectId?: string; name: string }): Promise<ProjectUpsertResultView>
+  projectsDelete(projectId: string): Promise<{ deleted: boolean }>
+  /** Managed-session projection: pins, archive set, project binding and clocks. */
+  sessionsManagedList(): Promise<SessionsManagedResultView>
+  /** One Session belongs to at most one Project; `null` unbinds it. */
+  sessionProjectSet(input: {
+    nativeSessionId: string
+    projectId: string | null
+  }): Promise<unknown>
+  /** Reset the 7-day auto-archive clock after unstar / restore (docs/21 §1.3). */
+  clockResetRecord(input: {
+    nativeSessionId: string
+    kind: ClockResetKindView
+  }): Promise<unknown>
   auditList(filter?: {
     subject?: string
     action?: string
@@ -154,6 +177,12 @@ export function createStarhiveApi(rpc: ConnectionRpc): StarhiveApi {
       ),
     todoDispatch: (input) => call('todo/dispatch', input),
     scenariosList: () => call('scenarios/list'),
+    projectsList: () => call('sm-projects/list'),
+    projectsUpsert: (input) => call('sm-projects/upsert', input),
+    projectsDelete: (projectId) => call('sm-projects/delete', { projectId }),
+    sessionsManagedList: () => call('sessions-managed/list'),
+    sessionProjectSet: (input) => call('session-project/set', input),
+    clockResetRecord: (input) => call('clock-reset/record', input),
     auditList: (filter = {}) => call('audit/list', filter),
     ttySessions: (filter = {}) => call('tty/sessions', filter),
     ttyAttach: (input) => call('tty/attach', input),

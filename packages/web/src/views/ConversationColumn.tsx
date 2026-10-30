@@ -19,8 +19,10 @@
  * (retaining mutates `retainedBy`, which would otherwise re-run the effect).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { ComponentType, KeyboardEvent as ReactKeyboardEvent, MutableRefObject, ReactNode } from 'react'
+import type { ComponentType, FormEvent, KeyboardEvent as ReactKeyboardEvent, MutableRefObject, ReactNode } from 'react'
 import { Icon } from '@starhive/web-icons'
+import type { StarhiveApi } from '../api/client'
+import type { ManagedSessionView, ProjectView } from '../api/types'
 import type {
   ConversationSnapshotView,
   LayoutService,
@@ -34,6 +36,10 @@ import type {
   UiWorkspaceService,
   WorkspacesService,
 } from '../client-context'
+import { formatLocalDate, formatLocalTime } from './session-time'
+
+/** Left-column zone selected by the rail (docs/21 §1.3 three-zone rail). */
+export type SessionZone = 'chat' | 'project' | 'archive'
 
 /** Factory-local `views` slot: the stock chat View. */
 function ChatViewSeat(props: {
@@ -47,12 +53,6 @@ function sessionTitle(row: SessionSummaryView | undefined): string {
   if (row === undefined) return '新会话'
   if (row.title !== undefined && row.title !== '') return row.title
   return row.blank ? '新会话' : row.displayTitle
-}
-
-function formatTime(ms: number): string {
-  if (!Number.isFinite(ms)) return ''
-  const iso = new Date(ms).toISOString()
-  return `${iso.slice(5, 10)} ${iso.slice(11, 16)}`
 }
 
 function errorMessage(error: unknown): string {
@@ -167,6 +167,10 @@ export interface ConversationColumnProps {
   readonly workspaces: WorkspacesService
   readonly uiWorkspace: UiWorkspaceService
   readonly layout: LayoutService
+  readonly api: StarhiveApi
+  /** Rail-selected left-column zone (chat / project / archive). */
+  readonly zone: SessionZone
+  readonly onZoneChange: (zone: SessionZone) => void
   /** `SessionProvider` kit prop: present because main declares a session child. */
   readonly SessionProvider: NonNullable<SessionKitHooks['SessionProvider']>
   /** `renderSlot` kit prop for the declared `starhive.chat.content` child. */
@@ -176,11 +180,36 @@ export interface ConversationColumnProps {
   readonly onCreatingChange?: (creating: boolean) => void
 }
 
+/** One Session row as the left-column lists render it. */
+interface SessionRowInfo {
+  readonly id: string
+  readonly title: string
+  readonly updatedAt: number
+  readonly running: boolean
+  readonly pinned: boolean
+  readonly projectId: string | null
+  readonly projectName: string | undefined
+  readonly retain: number
+  readonly main: number
+}
+
+type ColumnMenu =
+  | { readonly kind: 'session'; readonly id: string; readonly anchor: 'header' | 'row' }
+  | { readonly kind: 'project'; readonly id: string }
+
+type ColumnModal =
+  | { readonly kind: 'copy'; readonly sessionId: string }
+  | { readonly kind: 'project-name'; readonly projectId?: string }
+  | { readonly kind: 'project-pick'; readonly sessionId: string }
+
 export function ConversationColumn({
   sessions,
   workspaces,
   uiWorkspace,
   layout,
+  api,
+  zone,
+  onZoneChange,
   SessionProvider,
   renderSlot,
   createSessionRef,
@@ -215,12 +244,176 @@ export function ConversationColumn({
   const [recovery, setRecovery] = useState<{ sessionId: string; message: string } | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [renameValue, setRenameValue] = useState('')
+  const [menu, setMenu] = useState<ColumnMenu | null>(null)
+  const [modal, setModal] = useState<ColumnModal | null>(null)
+  const [status, setStatus] = useState<string | null>(null)
+  const [archiveSelectedId, setArchiveSelectedId] = useState<string | undefined>(undefined)
+  const [projects, setProjects] = useState<readonly ProjectView[]>([])
+  const [projectError, setProjectError] = useState<string | null>(null)
+  const [projectExpanded, setProjectExpanded] = useState<Record<string, boolean>>({})
+  const [projectOverride, setProjectOverride] = useState<Record<string, string | null>>({})
+  const [managedSessions, setManagedSessions] = useState<readonly ManagedSessionView[]>([])
+  const [managedError, setManagedError] = useState<string | null>(null)
   const pickerRef = useRef<HTMLButtonElement>(null)
   const renameInputRef = useRef<HTMLInputElement>(null)
   const renameStateRef = useRef<'idle' | 'editing' | 'saving'>('idle')
   const composingRef = useRef(false)
   const creatingRef = useRef(false)
   const navigateTokenRef = useRef(0)
+  const statusTimerRef = useRef<number | undefined>(undefined)
+
+  const notify = useCallback((message: string) => {
+    setStatus(message)
+    if (statusTimerRef.current !== undefined) window.clearTimeout(statusTimerRef.current)
+    statusTimerRef.current = window.setTimeout(() => setStatus(null), 4200)
+  }, [])
+
+  useEffect(
+    () => () => {
+      if (statusTimerRef.current !== undefined) window.clearTimeout(statusTimerRef.current)
+    },
+    [],
+  )
+
+  const managedById = useMemo(
+    () => new Map(managedSessions.map((session) => [session.sessionId, session])),
+    [managedSessions],
+  )
+
+  // The native Workspace snapshot is the live archive/pin authority; the
+  // control projection only enriches rows (dates, project, running).
+  const archivedSet = useMemo(
+    () => new Set(workspaceList.archivedSessionIds),
+    [workspaceList.archivedSessionIds],
+  )
+  const pinnedSet = useMemo(
+    () => new Set(workspaceList.pinnedSessionIds ?? []),
+    [workspaceList.pinnedSessionIds],
+  )
+
+  const loadProjects = useCallback(async () => {
+    try {
+      const items = await api.projectsList()
+      setProjects(items)
+      setProjectError(null)
+    } catch (caught) {
+      setProjectError(errorMessage(caught))
+    }
+  }, [api])
+
+  const loadManagedSessions = useCallback(async () => {
+    try {
+      const result = await api.sessionsManagedList()
+      setManagedSessions(result.sessions ?? [])
+      setManagedError(null)
+    } catch (caught) {
+      setManagedError(errorMessage(caught))
+    }
+  }, [api])
+
+  // Row menus need projects everywhere; the managed projection feeds the lists.
+  useEffect(() => {
+    void loadProjects()
+  }, [loadProjects])
+  useEffect(() => {
+    void loadManagedSessions()
+    if (zone === 'project') void loadProjects()
+  }, [loadManagedSessions, loadProjects, zone])
+
+  const projectIdOf = useCallback(
+    (sessionId: string): string | null => {
+      if (Object.prototype.hasOwnProperty.call(projectOverride, sessionId)) {
+        return projectOverride[sessionId] ?? null
+      }
+      return managedById.get(sessionId)?.projectId ?? null
+    },
+    [managedById, projectOverride],
+  )
+
+  const projectNameOf = useCallback(
+    (projectId: string | null): string | undefined =>
+      projectId === null ? undefined : projects.find((project) => project.id === projectId)?.name,
+    [projects],
+  )
+
+  const catalogRows = useMemo(
+    () =>
+      list.ids
+        .map((id) => list.byId[id])
+        .filter(
+          (row): row is SessionSummaryView => row !== undefined && row.origin !== 'subagent',
+        ),
+    [list],
+  )
+  const historyRows = useMemo(
+    () => catalogRows.filter((row) => !archivedSet.has(row.id)),
+    [archivedSet, catalogRows],
+  )
+  const archivedIds = useMemo(
+    () =>
+      workspaceList.archivedSessionIds.filter(
+        (id) => list.byId[id]?.origin !== 'subagent',
+      ),
+    [list.byId, workspaceList.archivedSessionIds],
+  )
+
+  // Archived ids may be absent from the catalog; the list keeps a readable row.
+  useEffect(() => {
+    if (archiveSelectedId !== undefined && !archivedSet.has(archiveSelectedId)) {
+      setArchiveSelectedId(undefined)
+    }
+  }, [archiveSelectedId, archivedSet])
+  const archiveReference = useArchivedReference(sessions, zone === 'archive', archiveSelectedId)
+
+  const rowInfoOf = useCallback(
+    (row: SessionSummaryView): SessionRowInfo => {
+      const managed = managedById.get(row.id)
+      const projectId = projectIdOf(row.id)
+      return {
+        id: row.id,
+        title: sessionTitle(row),
+        updatedAt:
+          managed === undefined ? row.updatedAt : (managed.lastPromptAt ?? managed.updatedAt),
+        running: managed?.running ?? row.running,
+        pinned: pinnedSet.has(row.id),
+        projectId,
+        projectName: projectNameOf(projectId),
+        retain: row.retainedBy.starhiveChatColumn ?? 0,
+        main: row.retainedBy.mainView ?? 0,
+      }
+    },
+    [managedById, pinnedSet, projectIdOf, projectNameOf],
+  )
+  const archivedRowInfos: readonly SessionRowInfo[] = useMemo(
+    () =>
+      archivedIds.map((id) => {
+        const managed = managedById.get(id)
+        const row = list.byId[id]
+        const projectId = projectIdOf(id)
+        return {
+          id,
+          title: row === undefined ? id : sessionTitle(row),
+          updatedAt:
+            managed === undefined
+              ? (row?.updatedAt ?? Number.NaN)
+              : (managed.lastPromptAt ?? managed.updatedAt),
+          running: managed?.running ?? row?.running ?? false,
+          pinned: false,
+          projectId,
+          projectName: projectNameOf(projectId),
+          retain:
+            managed?.retainedBy.starhiveChatColumn ?? row?.retainedBy.starhiveChatColumn ?? 0,
+          main: managed?.retainedBy.mainView ?? row?.retainedBy.mainView ?? 0,
+        }
+      }),
+    [archivedIds, list.byId, managedById, projectIdOf, projectNameOf],
+  )
+  const selectedArchiveInfo = archivedRowInfos.find((row) => row.id === archiveSelectedId)
+  const projectMembers = useCallback(
+    (projectId: string) =>
+      historyRows.filter((row) => projectIdOf(row.id) === projectId),
+    [historyRows, projectIdOf],
+  )
 
   const reportCreating = useCallback(
     (value: boolean) => {
@@ -272,6 +465,8 @@ export function ConversationColumn({
       if (sessionId === undefined) return
       const row = sessions.list.getSnapshot().byId[sessionId]
       if (row === undefined || row.blank !== true || row.running) return
+      // Manual archive already removed it; a second archive would fail.
+      if (workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId)) return
       // The leave action already moved mainView elsewhere; re-check so a fast
       // switch-back cannot archive the row the user is looking at again.
       if ((row.retainedBy.mainView ?? 0) > 0) return
@@ -286,8 +481,9 @@ export function ConversationColumn({
         return
       }
       await sessions.refresh().catch(() => undefined)
+      void loadManagedSessions()
     },
-    [sessions, workspaces],
+    [loadManagedSessions, sessions, workspaces],
   )
 
   /** History click: native navigation is the authority; keep the resident shell. */
@@ -302,6 +498,8 @@ export function ConversationColumn({
         return
       }
       selectPanelStarhive()
+      onZoneChange('chat')
+      setMenu(null)
       setHistoryOpen(false)
       setError(null)
       setRecovery(null)
@@ -310,7 +508,7 @@ export function ConversationColumn({
         void cleanupBlankSession(leavingId)
       }
     },
-    [cleanupBlankSession, selectPanelStarhive, selectedId, uiWorkspace],
+    [cleanupBlankSession, onZoneChange, selectPanelStarhive, selectedId, uiWorkspace],
   )
 
   /**
@@ -344,7 +542,9 @@ export function ConversationColumn({
       if (token !== navigateTokenRef.current) return
       uiWorkspace.openSession(sessionId)
       selectPanelStarhive()
+      onZoneChange('chat')
       setHistoryOpen(false)
+      void loadManagedSessions()
       if (leavingId !== undefined && leavingId !== sessionId) {
         void cleanupBlankSession(leavingId)
       }
@@ -363,6 +563,8 @@ export function ConversationColumn({
     }
   }, [
     cleanupBlankSession,
+    loadManagedSessions,
+    onZoneChange,
     reportCreating,
     selectPanelStarhive,
     selectedId,
@@ -380,6 +582,203 @@ export function ConversationColumn({
       createSessionRef.current = undefined
     }
   }, [createSession, createSessionRef])
+
+  // Menus are transient surfaces: outside click / Escape closes them.
+  useEffect(() => {
+    if (menu === null) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenu(null)
+    }
+    const onClick = (event: MouseEvent) => {
+      const target = event.target
+      if (target instanceof Element && target.closest('.sh-menu') !== null) return
+      if (target instanceof Element && target.closest('[data-starhive-session-more], [data-starhive-header-more], [data-starhive-project-more]') !== null) return
+      setMenu(null)
+    }
+    document.addEventListener('keydown', onKey)
+    document.addEventListener('click', onClick)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('click', onClick)
+    }
+  }, [menu])
+
+  const copySessionId = useCallback(
+    async (sessionId: string) => {
+      setMenu(null)
+      try {
+        if (
+          typeof navigator === 'undefined' ||
+          navigator.clipboard === undefined ||
+          typeof navigator.clipboard.writeText !== 'function'
+        ) {
+          throw new Error('clipboard unavailable')
+        }
+        await navigator.clipboard.writeText(sessionId)
+        notify(`已复制会话 ID：${sessionId}`)
+      } catch {
+        // file:// and permission-denied contexts cannot write the clipboard.
+        setModal({ kind: 'copy', sessionId })
+      }
+    },
+    [notify],
+  )
+
+  const togglePin = useCallback(
+    async (sessionId: string) => {
+      setMenu(null)
+      const pinned = pinnedSet.has(sessionId)
+      try {
+        if (pinned) {
+          await workspaces.unpinSession(sessionId)
+          notify('已取消星标')
+          // Unstarring resets the 7-day auto-archive clock (docs/21 §1.3).
+          await api
+            .clockResetRecord({ nativeSessionId: sessionId, kind: 'unstar' })
+            .catch((caught) => console.warn('[starhive-web-shell] unstar clock reset failed', caught))
+        } else {
+          await workspaces.pinSession(sessionId)
+          notify('已加星标')
+        }
+        void loadManagedSessions()
+      } catch (caught) {
+        setError(errorMessage(caught))
+      }
+    },
+    [api, loadManagedSessions, notify, pinnedSet, workspaces],
+  )
+
+  /** One-step manual archive: archive, then jump to a fresh native Session. */
+  const archiveManual = useCallback(
+    async (sessionId: string) => {
+      setMenu(null)
+      const row = sessions.list.getSnapshot().byId[sessionId]
+      if (row === undefined || row.running) return
+      try {
+        // Manual archive also clears the native pin (docs/21 §1.3).
+        if (pinnedSet.has(sessionId)) await workspaces.unpinSession(sessionId)
+        await workspaces.archiveSession(sessionId)
+        notify(`已归档「${sessionTitle(row)}」，可在归档区恢复。`)
+        await sessions.refresh().catch(() => undefined)
+        void loadManagedSessions()
+        await createSession()
+      } catch (caught) {
+        setError(errorMessage(caught))
+        // The Host refuses running work; refresh so the row shows current state.
+        void sessions.refresh().catch(() => undefined)
+      }
+    },
+    [createSession, loadManagedSessions, notify, pinnedSet, sessions, workspaces],
+  )
+
+  const restoreArchived = useCallback(
+    async (sessionId: string) => {
+      try {
+        await workspaces.unarchiveSession(sessionId)
+        notify('已恢复；重新获得 7 天窗口')
+        await api
+          .clockResetRecord({ nativeSessionId: sessionId, kind: 'restore' })
+          .catch((caught) => console.warn('[starhive-web-shell] restore clock reset failed', caught))
+        setArchiveSelectedId(undefined)
+        onZoneChange('chat')
+        await sessions.refresh().catch(() => undefined)
+        void loadManagedSessions()
+        try {
+          uiWorkspace.openSession(sessionId)
+          selectPanelStarhive()
+        } catch (caught) {
+          setError(errorMessage(caught))
+        }
+      } catch (caught) {
+        setError(errorMessage(caught))
+      }
+    },
+    [api, loadManagedSessions, notify, onZoneChange, selectPanelStarhive, sessions, uiWorkspace, workspaces],
+  )
+
+  const setSessionProject = useCallback(
+    async (sessionId: string, projectId: string | null) => {
+      try {
+        await api.sessionProjectSet({ nativeSessionId: sessionId, projectId })
+        setProjectOverride((current) => ({ ...current, [sessionId]: projectId }))
+        setModal(null)
+        setMenu(null)
+        notify(projectId === null ? '已移出项目' : '项目归属已更新')
+        void loadProjects()
+        void loadManagedSessions()
+      } catch (caught) {
+        setError(errorMessage(caught))
+      }
+    },
+    [api, loadManagedSessions, loadProjects, notify],
+  )
+
+  const createProject = useCallback(
+    async (name: string) => {
+      try {
+        const result = await api.projectsUpsert({ name })
+        const project = result.project
+        if (project !== undefined) {
+          setProjects((current) => [...current.filter((item) => item.id !== project.id), project])
+          setProjectExpanded((current) => ({ ...current, [project.id]: true }))
+        }
+        setModal(null)
+        notify('项目已创建')
+        void loadProjects()
+      } catch (caught) {
+        setError(errorMessage(caught))
+      }
+    },
+    [api, loadProjects, notify],
+  )
+
+  const renameProject = useCallback(
+    async (projectId: string, name: string) => {
+      try {
+        const result = await api.projectsUpsert({ projectId, name })
+        const project = result.project
+        if (project !== undefined) {
+          setProjects((current) =>
+            current.map((item) => (item.id === projectId ? { ...item, name: project.name } : item)),
+          )
+        } else {
+          setProjects((current) =>
+            current.map((item) => (item.id === projectId ? { ...item, name } : item)),
+          )
+        }
+        setModal(null)
+        notify('项目已重命名')
+        void loadProjects()
+      } catch (caught) {
+        setError(errorMessage(caught))
+      }
+    },
+    [api, loadProjects, notify],
+  )
+
+  const deleteProject = useCallback(
+    async (projectId: string) => {
+      setMenu(null)
+      try {
+        await api.projectsDelete(projectId)
+        setProjects((current) => current.filter((item) => item.id !== projectId))
+        // Deleting a Project unbinds its members; it never archives them.
+        setProjectOverride((current) => {
+          const next = { ...current }
+          for (const row of catalogRows) {
+            if (projectIdOf(row.id) === projectId) next[row.id] = null
+          }
+          return next
+        })
+        notify('项目已删除，成员会话已解绑。')
+        void loadProjects()
+        void loadManagedSessions()
+      } catch (caught) {
+        setError(errorMessage(caught))
+      }
+    },
+    [api, catalogRows, loadManagedSessions, loadProjects, notify, projectIdOf],
+  )
 
   const beginRename = useCallback(() => {
     if (activeReference === undefined) return
@@ -451,106 +850,19 @@ export function ConversationColumn({
     }
   }, [historyOpen])
 
-  const history = useMemo(() => {
-    const archived = new Set(workspaceList.archivedSessionIds)
-    return list.ids
-      .map((id) => list.byId[id])
-      .filter(
-        (row): row is SessionSummaryView =>
-          row !== undefined && row.origin !== 'subagent' && !archived.has(row.id),
-      )
-  }, [list, workspaceList])
-
   const title = sessionTitle(selectedRow)
   const meta =
     selectedRow === undefined
       ? '未选择会话'
-      : `${selectedRow.running ? '运行中 · ' : ''}本机 · ${formatTime(selectedRow.updatedAt)}`
+      : `${selectedRow.running ? '运行中 · ' : ''}本机 · ${formatLocalTime(selectedRow.updatedAt)}`
   const showContent = activeReference !== undefined && selectedId !== undefined
+  const selectedInfo = selectedRow === undefined ? undefined : rowInfoOf(selectedRow)
+  const selectedMenu = menu?.kind === 'session' ? menu : null
+  const sessionMenuOpenFor = (id: string) =>
+    selectedMenu !== null && selectedMenu.id === id && selectedMenu.anchor === 'row'
 
   return (
     <section className="sh-chat" data-starhive-chat aria-label="对话">
-      <header className="sh-chat-head">
-        <div className="sh-session-head">
-          <button
-            type="button"
-            ref={pickerRef}
-            className="sh-session-picker"
-            data-starhive-session-picker
-            aria-expanded={historyOpen}
-            aria-controls="sh-session-history"
-            onClick={() => setHistoryOpen((value) => !value)}
-          >
-            <span>
-              <strong data-starhive-session-title>{title}</strong>
-              <small>{meta}</small>
-            </span>
-            <Icon id="chevron-down" size={16} />
-          </button>
-          {selectedRow !== undefined && !renaming ? (
-            <button
-              type="button"
-              className="sh-session-rename"
-              data-starhive-action="rename-conversation"
-              title="重命名会话"
-              aria-label="重命名会话"
-              onClick={beginRename}
-            >
-              <Icon id="pencil" size={14} />
-            </button>
-          ) : null}
-          {renaming ? (
-            <div className="sh-session-rename-form" data-starhive-rename-form>
-              <input
-                ref={renameInputRef}
-                data-starhive-rename-input
-                aria-label="会话标题"
-                placeholder="新会话"
-                value={renameValue}
-                onChange={(event) => setRenameValue(event.target.value)}
-                onCompositionStart={() => {
-                  composingRef.current = true
-                }}
-                onCompositionEnd={() => {
-                  composingRef.current = false
-                }}
-                onBlur={() => {
-                  if (!composingRef.current) void commitRename()
-                }}
-                onKeyDown={onRenameKeyDown}
-              />
-            </div>
-          ) : null}
-        </div>
-        {historyOpen ? (
-          <div id="sh-session-history" className="sh-session-history" data-starhive-session-history>
-            <small>会话 · {history.length}</small>
-            {history.length === 0 ? (
-              <p className="sh-empty">暂无会话</p>
-            ) : (
-              history.map((row) => (
-                <button
-                  key={row.id}
-                  type="button"
-                  className="sh-session-option"
-                  data-starhive-session-id={row.id}
-                  data-starhive-session-retain={row.retainedBy.starhiveChatColumn ?? 0}
-                  data-starhive-session-main={row.retainedBy.mainView ?? 0}
-                  aria-current={row.id === selectedId ? 'true' : undefined}
-                  onClick={() => selectSession(row.id)}
-                >
-                  <strong>{sessionTitle(row)}</strong>
-                  <small>
-                    {row.running ? '运行中 · ' : ''}
-                    {formatTime(row.updatedAt)}
-                  </small>
-                </button>
-              ))
-            )}
-          </div>
-        ) : null}
-      </header>
-
       {error !== null ? (
         <p className="sh-notice sh-notice-error" data-starhive-notice="error" role="alert">
           {error}
@@ -583,23 +895,738 @@ export function ConversationColumn({
         </div>
       ) : null}
 
-      <div className="sh-chat-body" data-starhive-chat-body>
-        <div className="sh-chat-embed" data-starhive-embed="conversation.content">
-          {showContent ? (
-            <SessionProvider session={activeReference}>{renderSlot('starhive.chat.content', {})}</SessionProvider>
-          ) : (
-            <p className="sh-chat-embed-empty" data-starhive-embed-empty>
-              没有选中的会话。点击 + 新建，或从历史会话中选择。
-            </p>
-          )}
+      {zone === 'project' ? (
+        <div className="sh-zone" data-starhive-zone="project">
+          <header className="sh-zone-head" data-starhive-project-head>
+            <h2>项目</h2>
+            <div className="sh-zone-actions">
+              <small data-starhive-project-total>{projects.length}</small>
+              <button
+                type="button"
+                className="sh-icon-button"
+                data-starhive-action="project-new"
+                title="新建项目"
+                aria-label="新建项目"
+                onClick={() => setModal({ kind: 'project-name' })}
+              >
+                <Icon id="plus" size={16} />
+              </button>
+            </div>
+          </header>
+          <div className="sh-zone-list" data-starhive-project-list>
+            {projectError !== null || managedError !== null ? (
+              <p className="sh-zone-empty" data-starhive-project-error>
+                会话管理数据暂不可用：{projectError ?? managedError}
+              </p>
+            ) : null}
+            {projects.map((project) => {
+              const members = projectMembers(project.id)
+              const expanded = projectExpanded[project.id] ?? false
+              const projectMenuOpen = menu?.kind === 'project' && menu.id === project.id
+              const toggle = () =>
+                setProjectExpanded((current) => ({ ...current, [project.id]: !expanded }))
+              return (
+                <article className="sh-project" data-starhive-project={project.id} key={project.id}>
+                  <div className="sh-project-bar">
+                    <button
+                      type="button"
+                      className="sh-project-toggle"
+                      data-starhive-project-toggle={project.id}
+                      aria-expanded={expanded}
+                      aria-label={expanded ? '折叠成员' : '展开成员'}
+                      onClick={toggle}
+                    >
+                      <Icon id="chevron-right" size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className="sh-project-name"
+                      data-starhive-project-open={project.id}
+                      onClick={toggle}
+                    >
+                      <strong>{project.name}</strong>
+                      <small data-starhive-project-count={project.id}>
+                        {members.length} 个成员会话
+                      </small>
+                    </button>
+                    <button
+                      type="button"
+                      className="sh-icon-button"
+                      data-starhive-project-more={project.id}
+                      title="项目操作"
+                      aria-label="项目操作"
+                      onClick={() =>
+                        setMenu(
+                          projectMenuOpen ? null : { kind: 'project', id: project.id },
+                        )
+                      }
+                    >
+                      <Icon id="more" />
+                    </button>
+                  </div>
+                  {projectMenuOpen ? (
+                    <div className="sh-menu" data-starhive-project-menu={project.id}>
+                      <button
+                        type="button"
+                        data-starhive-project-rename={project.id}
+                        onClick={() => {
+                          setMenu(null)
+                          setModal({ kind: 'project-name', projectId: project.id })
+                        }}
+                      >
+                        重命名
+                      </button>
+                      <button
+                        type="button"
+                        data-starhive-project-delete={project.id}
+                        onClick={() => void deleteProject(project.id)}
+                      >
+                        删除项目
+                      </button>
+                    </div>
+                  ) : null}
+                  {expanded ? (
+                    <div className="sh-project-members" data-starhive-project-members={project.id}>
+                      {members.length === 0 ? (
+                        <p className="sh-project-empty">暂无成员会话</p>
+                      ) : (
+                        members.map((row) => (
+                          <SessionRowView
+                            key={row.id}
+                            info={rowInfoOf(row)}
+                            menuOpen={sessionMenuOpenFor(row.id)}
+                            exemptLabel="项目豁免"
+                            onOpen={() => selectSession(row.id)}
+                            onPin={() => void togglePin(row.id)}
+                            onCopy={() => void copySessionId(row.id)}
+                            onMore={() =>
+                              setMenu({ kind: 'session', id: row.id, anchor: 'row' })
+                            }
+                            onSetProject={(id) => {
+                              setMenu(null)
+                              setModal({ kind: 'project-pick', sessionId: id })
+                            }}
+                            onArchive={(id) => void archiveManual(id)}
+                          />
+                        ))
+                      )}
+                    </div>
+                  ) : null}
+                </article>
+              )
+            })}
+            {projects.length === 0 && projectError === null ? (
+              <p className="sh-zone-empty" data-starhive-project-empty>
+                还没有项目。点击右上角新建。
+              </p>
+            ) : null}
+          </div>
         </div>
-      </div>
-      {creating ? (
-        <p className="sh-notice" data-starhive-creating role="status">
-          正在创建会话…
+      ) : zone === 'archive' && selectedArchiveInfo !== undefined ? (
+        <>
+          <header className="sh-chat-head" data-starhive-archive-head>
+            <div className="sh-session-head">
+              <button
+                type="button"
+                className="sh-session-picker"
+                data-starhive-archive-back
+                aria-expanded={false}
+                onClick={() => setArchiveSelectedId(undefined)}
+              >
+                <span>
+                  <strong data-starhive-session-title>{selectedArchiveInfo.title}</strong>
+                  <small>只读历史 · 点击返回归档列表</small>
+                </span>
+                <Icon id="chevron-down" size={16} />
+              </button>
+              <div className="sh-session-tools">
+                <button
+                  type="button"
+                  className="sh-icon-button"
+                  data-starhive-archive-copy={selectedArchiveInfo.id}
+                  title="复制会话 ID"
+                  aria-label="复制会话 ID"
+                  onClick={() => void copySessionId(selectedArchiveInfo.id)}
+                >
+                  <Icon id="copy" />
+                </button>
+                <button
+                  type="button"
+                  className="sh-icon-button"
+                  data-starhive-archive-restore={selectedArchiveInfo.id}
+                  title="恢复会话"
+                  aria-label="恢复会话"
+                  onClick={() => void restoreArchived(selectedArchiveInfo.id)}
+                >
+                  <Icon id="restore" />
+                </button>
+              </div>
+            </div>
+          </header>
+          <div className="sh-archive-note" data-starhive-archive-note>
+            <strong>已归档 · 只读</strong>
+            <p>归档不会删除记录；恢复后重新获得 7 天窗口。</p>
+            <button
+              type="button"
+              data-starhive-action="archive-restore"
+              onClick={() => void restoreArchived(selectedArchiveInfo.id)}
+            >
+              恢复会话
+            </button>
+          </div>
+          <div className="sh-chat-body" data-starhive-chat-body>
+            <div
+              className="sh-chat-embed sh-chat-embed-archived"
+              data-starhive-embed="conversation.content"
+              data-starhive-readonly="true"
+            >
+              {archiveReference !== undefined ? (
+                <SessionProvider session={archiveReference}>
+                  {renderSlot('starhive.chat.content', {})}
+                </SessionProvider>
+              ) : (
+                <p className="sh-chat-embed-empty" data-starhive-archive-unavailable>
+                  无法打开归档会话内容。
+                </p>
+              )}
+            </div>
+          </div>
+          <div className="sh-archive-foot">此会话已归档，输入与发送入口均已隐藏。</div>
+        </>
+      ) : zone === 'archive' ? (
+        <div className="sh-zone" data-starhive-zone="archive">
+          <header className="sh-zone-head" data-starhive-archive-head>
+            <h2>归档</h2>
+            <small data-starhive-archive-count>{archivedRowInfos.length} 个会话</small>
+          </header>
+          <div className="sh-zone-list" data-starhive-archive-list>
+            {archivedRowInfos.length === 0 ? (
+              <p className="sh-zone-empty" data-starhive-archive-empty>
+                归档区是空的。
+              </p>
+            ) : (
+              archivedRowInfos.map((info) => (
+                <div
+                  className="sh-session-row"
+                  data-starhive-archive-row={info.id}
+                  data-starhive-time={info.updatedAt}
+                  key={info.id}
+                >
+                  <button
+                    type="button"
+                    className="sh-session-open"
+                    data-starhive-archive-open={info.id}
+                    onClick={() => setArchiveSelectedId(info.id)}
+                  >
+                    <strong>{info.title}</strong>
+                  </button>
+                  <div className="sh-session-row-tools">
+                    <button
+                      type="button"
+                      className="sh-icon-button"
+                      data-starhive-archive-copy={info.id}
+                      title="复制会话 ID"
+                      aria-label="复制会话 ID"
+                      onClick={() => void copySessionId(info.id)}
+                    >
+                      <Icon id="copy" />
+                    </button>
+                    <button
+                      type="button"
+                      className="sh-icon-button"
+                      data-starhive-archive-restore={info.id}
+                      title="恢复会话"
+                      aria-label="恢复会话"
+                      onClick={() => void restoreArchived(info.id)}
+                    >
+                      <Icon id="restore" />
+                    </button>
+                    <span className="sh-time-tag">{formatLocalDate(info.updatedAt)}</span>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          <header className="sh-chat-head">
+            <div className="sh-session-head">
+              <button
+                type="button"
+                ref={pickerRef}
+                className="sh-session-picker"
+                data-starhive-session-picker
+                aria-expanded={historyOpen}
+                aria-controls="sh-session-history"
+                onClick={() => setHistoryOpen((value) => !value)}
+              >
+                <span>
+                  <strong data-starhive-session-title>{title}</strong>
+                  <small>{meta}</small>
+                </span>
+                <Icon id="chevron-down" size={16} />
+              </button>
+              {selectedInfo !== undefined && !renaming ? (
+                <div className="sh-session-tools">
+                  <button
+                    type="button"
+                    className="sh-icon-button"
+                    data-starhive-header-star
+                    title={selectedInfo.pinned ? '取消星标' : '星标'}
+                    aria-label={selectedInfo.pinned ? '取消星标' : '星标'}
+                    aria-pressed={selectedInfo.pinned}
+                    onClick={() => void togglePin(selectedInfo.id)}
+                  >
+                    <Icon
+                      id="star"
+                      className={`sh-star${selectedInfo.pinned ? ' on' : ''}`}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    className="sh-icon-button"
+                    data-starhive-header-copy
+                    title="复制会话 ID"
+                    aria-label="复制会话 ID"
+                    onClick={() => void copySessionId(selectedInfo.id)}
+                  >
+                    <Icon id="copy" />
+                  </button>
+                  <button
+                    type="button"
+                    className="sh-icon-button"
+                    data-starhive-header-more
+                    title="会话操作"
+                    aria-label="会话操作"
+                    onClick={() =>
+                      setMenu(
+                        menu?.kind === 'session' && menu.anchor === 'header'
+                          ? null
+                          : { kind: 'session', id: selectedInfo.id, anchor: 'header' },
+                      )
+                    }
+                  >
+                    <Icon id="more" />
+                  </button>
+                  <button
+                    type="button"
+                    className="sh-session-rename"
+                    data-starhive-action="rename-conversation"
+                    title="重命名会话"
+                    aria-label="重命名会话"
+                    onClick={beginRename}
+                  >
+                    <Icon id="pencil" size={14} />
+                  </button>
+                </div>
+              ) : null}
+              {renaming ? (
+                <div className="sh-session-rename-form" data-starhive-rename-form>
+                  <input
+                    ref={renameInputRef}
+                    data-starhive-rename-input
+                    aria-label="会话标题"
+                    placeholder="新会话"
+                    value={renameValue}
+                    onChange={(event) => setRenameValue(event.target.value)}
+                    onCompositionStart={() => {
+                      composingRef.current = true
+                    }}
+                    onCompositionEnd={() => {
+                      composingRef.current = false
+                    }}
+                    onBlur={() => {
+                      if (!composingRef.current) void commitRename()
+                    }}
+                    onKeyDown={onRenameKeyDown}
+                  />
+                </div>
+              ) : null}
+            </div>
+            {selectedMenu?.anchor === 'header' && selectedRow !== undefined ? (
+              <SessionActionsMenu
+                info={rowInfoOf(selectedRow)}
+                onSetProject={(id) => {
+                  setMenu(null)
+                  setModal({ kind: 'project-pick', sessionId: id })
+                }}
+                onArchive={(id) => void archiveManual(id)}
+              />
+            ) : null}
+            {historyOpen ? (
+              <div id="sh-session-history" className="sh-session-history" data-starhive-session-history>
+                <small className="sh-list-caption">会话 · {historyRows.length}</small>
+                {historyRows.length === 0 ? (
+                  <p className="sh-empty">暂无会话</p>
+                ) : (
+                  historyRows.map((row) => (
+                    <SessionRowView
+                      key={row.id}
+                      info={rowInfoOf(row)}
+                      current={row.id === selectedId}
+                      menuOpen={sessionMenuOpenFor(row.id)}
+                      onOpen={() => selectSession(row.id)}
+                      onPin={() => void togglePin(row.id)}
+                      onCopy={() => void copySessionId(row.id)}
+                      onMore={() => setMenu({ kind: 'session', id: row.id, anchor: 'row' })}
+                      onSetProject={(id) => {
+                        setMenu(null)
+                        setModal({ kind: 'project-pick', sessionId: id })
+                      }}
+                      onArchive={(id) => void archiveManual(id)}
+                    />
+                  ))
+                )}
+              </div>
+            ) : null}
+          </header>
+
+          <div className="sh-chat-body" data-starhive-chat-body>
+            <div className="sh-chat-embed" data-starhive-embed="conversation.content">
+              {showContent ? (
+                <SessionProvider session={activeReference}>
+                  {renderSlot('starhive.chat.content', {})}
+                </SessionProvider>
+              ) : (
+                <p className="sh-chat-embed-empty" data-starhive-embed-empty>
+                  没有选中的会话。点击 + 新建，或从历史会话中选择。
+                </p>
+              )}
+            </div>
+          </div>
+          {creating ? (
+            <p className="sh-notice" data-starhive-creating role="status">
+              正在创建会话…
+            </p>
+          ) : null}
+        </>
+      )}
+
+      {modal !== null ? (
+        <ManagementModal
+          key={`${modal.kind}:${modal.kind === 'project-name' ? (modal.projectId ?? 'new') : 'sessionId' in modal ? modal.sessionId : ''}`}
+          state={modal}
+          projects={projects}
+          currentProjectId={
+            modal.kind === 'project-pick' ? projectIdOf(modal.sessionId) : null
+          }
+          onClose={() => setModal(null)}
+          onCreateProject={(name) => void createProject(name)}
+          onRenameProject={(projectId, name) => void renameProject(projectId, name)}
+          onPickProject={(projectId) => {
+            if (modal.kind === 'project-pick') void setSessionProject(modal.sessionId, projectId)
+          }}
+        />
+      ) : null}
+      {status !== null ? (
+        <p className="sh-toast" data-starhive-toast role="status">
+          {status}
         </p>
       ) : null}
     </section>
+  )
+}
+
+/** Retain an archived Session directly: the main-view navigation refuses archived rows. */
+function useArchivedReference(
+  sessions: SessionsService,
+  active: boolean,
+  sessionId: string | undefined,
+): SessionReference | undefined {
+  const [reference, setReference] = useState<SessionReference | undefined>(undefined)
+  useEffect(() => {
+    if (!active || sessionId === undefined) {
+      setReference(undefined)
+      return
+    }
+    let retained: SessionReference
+    try {
+      retained = sessions.retain(sessionId, { source: 'starhiveArchiveView' })
+    } catch {
+      setReference(undefined)
+      return
+    }
+    setReference(retained)
+    return () => {
+      retained.release()
+      setReference((current) => (current === retained ? undefined : current))
+    }
+  }, [active, sessionId, sessions])
+  return reference
+}
+
+/** Shared row actions menu (session header and history rows). */
+function SessionActionsMenu({
+  info,
+  onSetProject,
+  onArchive,
+}: {
+  info: SessionRowInfo
+  onSetProject: (sessionId: string) => void
+  onArchive: (sessionId: string) => void
+}) {
+  return (
+    <div className="sh-menu" data-starhive-session-menu={info.id}>
+      <button
+        type="button"
+        data-starhive-action="session-set-project"
+        onClick={() => onSetProject(info.id)}
+      >
+        {info.projectId === null ? '加入项目' : '调整项目归属'}
+      </button>
+      <button
+        type="button"
+        data-starhive-action="session-archive"
+        disabled={info.running}
+        onClick={() => onArchive(info.id)}
+      >
+        {info.running ? '归档会话（运行中，暂不可归档）' : '归档会话'}
+      </button>
+    </div>
+  )
+}
+
+/** A 26px single-line Session row with star / copy / more / local date tag. */
+function SessionRowView({
+  info,
+  current = false,
+  menuOpen = false,
+  exemptLabel,
+  onOpen,
+  onPin,
+  onCopy,
+  onMore,
+  onSetProject,
+  onArchive,
+}: {
+  info: SessionRowInfo
+  current?: boolean
+  menuOpen?: boolean
+  exemptLabel?: string
+  onOpen: () => void
+  onPin: () => void
+  onCopy: () => void
+  onMore: () => void
+  onSetProject: (sessionId: string) => void
+  onArchive: (sessionId: string) => void
+}) {
+  return (
+    <div
+      className="sh-session-row"
+      data-starhive-session-row={info.id}
+      data-starhive-time={info.updatedAt}
+    >
+      <button
+        type="button"
+        className="sh-session-open"
+        data-starhive-session-id={info.id}
+        data-starhive-session-retain={info.retain}
+        data-starhive-session-main={info.main}
+        aria-current={current ? 'true' : undefined}
+        onClick={onOpen}
+      >
+        <strong>{info.title}</strong>
+      </button>
+      <div className="sh-session-row-tools">
+        <button
+          type="button"
+          className="sh-icon-button"
+          data-starhive-session-star={info.id}
+          data-starhive-session-pinned={info.pinned ? 'true' : 'false'}
+          title={info.pinned ? '取消星标' : '星标'}
+          aria-label={info.pinned ? '取消星标' : '星标'}
+          aria-pressed={info.pinned}
+          onClick={onPin}
+        >
+          <Icon id="star" className={`sh-star${info.pinned ? ' on' : ''}`} />
+        </button>
+        <button
+          type="button"
+          className="sh-icon-button"
+          data-starhive-session-copy={info.id}
+          title="复制会话 ID"
+          aria-label="复制会话 ID"
+          onClick={onCopy}
+        >
+          <Icon id="copy" />
+        </button>
+        <button
+          type="button"
+          className="sh-icon-button"
+          data-starhive-session-more={info.id}
+          title="会话操作"
+          aria-label="会话操作"
+          onClick={onMore}
+        >
+          <Icon id="more" />
+        </button>
+        {exemptLabel !== undefined ? (
+          <span className="sh-badge-exempt" data-starhive-project-exempt={info.projectId ?? ''}>
+            {exemptLabel}
+          </span>
+        ) : null}
+        <span className="sh-time-tag" data-starhive-session-date>
+          {formatLocalDate(info.updatedAt)}
+        </span>
+      </div>
+      {menuOpen ? (
+        <SessionActionsMenu info={info} onSetProject={onSetProject} onArchive={onArchive} />
+      ) : null}
+    </div>
+  )
+}
+
+/** Small management modal: copy fallback, project name, project picker. */
+function ManagementModal({
+  state,
+  projects,
+  currentProjectId,
+  onClose,
+  onCreateProject,
+  onRenameProject,
+  onPickProject,
+}: {
+  state: ColumnModal
+  projects: readonly ProjectView[]
+  currentProjectId: string | null
+  onClose: () => void
+  onCreateProject: (name: string) => void
+  onRenameProject: (projectId: string, name: string) => void
+  onPickProject: (projectId: string | null) => void
+}) {
+  const initialName =
+    state.kind === 'project-name' && state.projectId !== undefined
+      ? (projects.find((project) => project.id === state.projectId)?.name ?? '')
+      : ''
+  const [name, setName] = useState(initialName)
+  const [projectId, setProjectId] = useState(currentProjectId ?? '')
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      inputRef.current?.focus()
+      inputRef.current?.select()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    if (state.kind === 'project-name') {
+      const next = name.trim()
+      if (next.length === 0) return
+      if (state.projectId === undefined) onCreateProject(next)
+      else onRenameProject(state.projectId, next)
+      return
+    }
+    if (state.kind === 'project-pick') {
+      onPickProject(projectId === '' ? null : projectId)
+    }
+  }
+
+  let title = '复制会话 ID'
+  if (state.kind === 'project-name') title = state.projectId === undefined ? '新建项目' : '重命名项目'
+  else if (state.kind === 'project-pick') title = '加入项目'
+
+  return (
+    <div
+      className="sh-modal-backdrop"
+      data-starhive-modal={state.kind}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose()
+      }}
+    >
+      <form className="sh-modal" onSubmit={submit}>
+        <h2>{title}</h2>
+        {state.kind === 'copy' ? (
+          <>
+            <p className="sh-modal-note">
+              当前环境不允许剪贴板写入，请复制下方会话 ID。
+            </p>
+            <input
+              ref={inputRef}
+              data-starhive-copy-fallback-input
+              aria-label="会话 ID"
+              readOnly
+              value={state.sessionId}
+            />
+            <div className="sh-modal-actions">
+              <button type="button" className="sh-button" onClick={onClose}>
+                关闭
+              </button>
+            </div>
+          </>
+        ) : null}
+        {state.kind === 'project-name' ? (
+          <>
+            <label htmlFor="sh-project-name">项目名称</label>
+            <input
+              id="sh-project-name"
+              ref={inputRef}
+              data-starhive-project-name-input
+              maxLength={60}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+            />
+            <div className="sh-modal-actions">
+              <button type="button" className="sh-button" onClick={onClose}>
+                取消
+              </button>
+              <button
+                type="submit"
+                className="sh-button sh-button-primary"
+                data-starhive-project-save
+                disabled={name.trim().length === 0}
+              >
+                保存
+              </button>
+            </div>
+          </>
+        ) : null}
+        {state.kind === 'project-pick' ? (
+          <>
+            <p className="sh-modal-note">
+              一个会话至多归属一个项目；项目仅作为会话组织，不挂场景。
+            </p>
+            <label htmlFor="sh-project-pick">项目</label>
+            <select
+              id="sh-project-pick"
+              data-starhive-project-pick
+              value={projectId}
+              onChange={(event) => setProjectId(event.target.value)}
+            >
+              <option value="">不属于项目</option>
+              {projects.map((project) => (
+                <option key={project.id} value={project.id}>
+                  {project.name}
+                </option>
+              ))}
+            </select>
+            <div className="sh-modal-actions">
+              <button type="button" className="sh-button" onClick={onClose}>
+                取消
+              </button>
+              <button
+                type="submit"
+                className="sh-button sh-button-primary"
+                data-starhive-project-pick-save
+              >
+                保存
+              </button>
+            </div>
+          </>
+        ) : null}
+      </form>
+    </div>
   )
 }
 

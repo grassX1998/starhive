@@ -18,7 +18,7 @@ import type {
   WorkspacesService,
 } from '../client-context'
 import type { StarhiveApi } from '../api/client'
-import { ConversationColumn } from '../views/ConversationColumn'
+import { ConversationColumn, type SessionZone } from '../views/ConversationColumn'
 import { DomainPlaceholder } from '../views/DomainPlaceholder'
 import { TodoView } from '../views/TodoView'
 import { StarhiveErrorBoundary } from './ErrorBoundary'
@@ -54,6 +54,7 @@ export function StarhivePanel({
   const route = useRoute(routeStore)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [zone, setZone] = useState<SessionZone>('chat')
   const createSessionRef = useRef<(() => void) | undefined>(undefined)
 
   return (
@@ -76,6 +77,27 @@ export function StarhivePanel({
         >
           <Icon id="plus" size={20} />
         </button>
+        <div className="sh-rail-divider" aria-hidden="true" />
+        {(
+          [
+            ['chat', '会话', 'chat'],
+            ['project', '项目', 'project'],
+            ['archive', '归档', 'archive'],
+          ] as const
+        ).map(([id, label, icon]) => (
+          <button
+            key={id}
+            type="button"
+            className="sh-rail-button"
+            data-starhive-rail-zone={id}
+            title={label}
+            aria-label={label}
+            aria-pressed={zone === id}
+            onClick={() => setZone(id)}
+          >
+            <Icon id={icon} size={20} />
+          </button>
+        ))}
         <button
           type="button"
           className="sh-rail-button sh-rail-settings"
@@ -97,6 +119,9 @@ export function StarhivePanel({
             workspaces={workspaces}
             uiWorkspace={uiWorkspace}
             layout={layout}
+            api={api}
+            zone={zone}
+            onZoneChange={setZone}
             SessionProvider={SessionProvider}
             renderSlot={renderSlot}
             createSessionRef={createSessionRef}

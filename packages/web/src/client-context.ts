@@ -198,6 +198,8 @@ export interface WorkspaceListSnapshot {
   readonly items: readonly WorkspaceView[]
   /** Registry-global archived Session ids (the Host keeps archived rows out of grouping surfaces). */
   readonly archivedSessionIds: readonly string[]
+  /** Registry-global pin set, most recently pinned first (native Session pin). */
+  readonly pinnedSessionIds: readonly string[]
   readonly phase: string
 }
 
@@ -216,6 +218,12 @@ export interface WorkspacesService {
     sessionId: string,
     options?: { readonly stopActivity?: boolean },
   ): Promise<void>
+  /** Restore an archived Session to its recorded Workspace position. */
+  unarchiveSession(sessionId: string): Promise<void>
+  /** Pin a Session ahead of unpinned Sessions on Workspace grouping surfaces. */
+  pinSession(sessionId: string): Promise<void>
+  /** Remove a Session's pin without changing its saved Session order. */
+  unpinSession(sessionId: string): Promise<void>
 }
 
 /** Cross-Controller native Session navigation (`ctx.uiWorkspace`). */

@@ -131,6 +131,49 @@ export interface ScenarioView {
   readonly createdAt: string
 }
 
+/**
+ * Session-management Project (docs/21 §1.3): an independent organisation
+ * bucket, not a Scenario component. Membership lives on the managed-session
+ * projection (`projectId`), not on this row.
+ */
+export interface ProjectView {
+  readonly id: string
+  readonly name: string
+  readonly createdAt?: string
+}
+
+export interface ProjectUpsertResultView {
+  readonly project: ProjectView
+  readonly created: boolean
+}
+
+/** One `sessions-managed/list` projection row (control `ManagedSession`). */
+export interface ManagedSessionView {
+  readonly sessionId: string
+  /** DSH list ordering key (epoch ms). */
+  readonly updatedAt: number
+  readonly running: boolean
+  readonly blank: boolean
+  /** Last human prompt; `null` when the Host has no such fact. */
+  readonly lastPromptAt: number | null
+  readonly retainedBy: Readonly<Record<string, number>>
+  readonly pinned: boolean
+  readonly archived: boolean
+  readonly projectId: string | null
+  readonly restoredAt: string | null
+  readonly unstarredAt: string | null
+  /** `max(lastPromptAt ?? updatedAt, restoredAt, unstarredAt)`. */
+  readonly effectiveActiveAt: number | null
+  /** `effectiveActiveAt + 7 days`; `null` when not computable. */
+  readonly autoArchiveAt: number | null
+}
+
+export interface SessionsManagedResultView {
+  readonly sessions: readonly ManagedSessionView[]
+}
+
+export type ClockResetKindView = 'unstar' | 'restore'
+
 export interface AuditRecordView {
   readonly id: number
   readonly actor: string

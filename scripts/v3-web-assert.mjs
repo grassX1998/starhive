@@ -252,7 +252,7 @@ const chrome = spawn(
     `--user-data-dir=${userDataDir}`,
     'about:blank',
   ],
-  { stdio: 'ignore' },
+  { stdio: 'ignore', env: { ...process.env, TZ: 'Asia/Shanghai' } },
 )
 
 const consoleErrors = []
@@ -354,6 +354,8 @@ try {
     deviceScaleFactor: 1,
     mobile: false,
   })
+  // Deterministic local timezone for the session date/time assertions.
+  await client.send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Shanghai' })
 
   const evaluate = async (expression) => {
     const result = await client.send('Runtime.evaluate', {
@@ -487,7 +489,9 @@ try {
 
   // Network-level recorder for starhive API traffic. The client calls RPC over
   // the connection WebSocket (`{method:'starhive', payload:{endpoint,...}}`),
-  // while the assertion's own probes use `fetch('/api/starhive')`; log both.
+  // while native controller calls post `/api/<namespace>/<method>`. The
+  // session-management endpoints are real control endpoints (sm-projects/*,
+  // sessions-managed/list, session-project/set, clock-reset/record).
   await client.send('Page.addScriptToEvaluateOnNewDocument', {
     source: `(() => {
       window.__starhiveRpcLog = []
@@ -515,10 +519,19 @@ try {
         try { envelope = init?.body ? JSON.parse(init.body) : null } catch {}
         const response = await originalFetch(input, init)
         const endpoint = envelope?.payload?.endpoint
+        const method = typeof envelope?.method === 'string' ? envelope.method : null
         if (typeof endpoint === 'string') {
           window.__starhiveFetchLog.push({
-            method: typeof envelope?.method === 'string' ? envelope.method : null,
+            method,
             endpoint,
+            payload: envelope?.payload?.payload ?? null,
+            at: Date.now(),
+          })
+        } else if (method !== null && init?.method === 'POST') {
+          window.__starhiveFetchLog.push({
+            method,
+            endpoint: null,
+            payload: envelope?.payload ?? null,
             at: Date.now(),
           })
         }
@@ -1444,6 +1457,372 @@ try {
   await closeHistory()
   // Stop the slow turn so no request outlives the evidence run.
   await nativeCall('session/cancel', { request: { sessionId: sessionE } })
+
+  // ------------------------------------------- session management (v6, docs/21 §1.3)
+  // The session-management control endpoints are real (sm-projects/*,
+  // sessions-managed/list, session-project/set, clock-reset/record); native
+  // pin / archive / unarchive run through the Host and are asserted through
+  // the fetch recorder.
+  await checkExpression(
+    'rail exposes exactly the three session-management zones',
+    `(() => {
+      const ids = Array.from(document.querySelectorAll('[data-starhive-rail-zone]')).map((node) => node.getAttribute('data-starhive-rail-zone'))
+      return JSON.stringify(ids) === JSON.stringify(['chat', 'project', 'archive'])
+        && document.querySelector('[data-starhive-rail-zone="chat"]')?.getAttribute('aria-pressed') === 'true'
+    })()`,
+  )
+  const managedListCalled = await waitUntil(
+    `(window.__starhiveFetchLog ?? []).some((entry) => entry.endpoint === 'sessions-managed/list')`,
+  )
+  check('the left column reads the sessions-managed projection', managedListCalled, managedListCalled)
+  await click('[data-starhive-rail-zone="project"]')
+  const projectZone = await waitUntil(
+    `document.querySelector('[data-starhive-zone="project"]') !== null && document.querySelector('[data-starhive-embed="conversation.content"]') === null`,
+  )
+  check('project rail switches the left column to the project list', projectZone, projectZone)
+  await click('[data-starhive-rail-zone="archive"]')
+  const archiveZone = await waitUntil(`document.querySelector('[data-starhive-zone="archive"]') !== null`)
+  check('archive rail switches the left column to the archive list', archiveZone, archiveZone)
+  await click('[data-starhive-rail-zone="chat"]')
+  const chatZone = await waitUntil(
+    `document.querySelector('[data-starhive-session-picker]') !== null && document.querySelector('[data-starhive-embed="conversation.content"]') !== null`,
+  )
+  check('chat rail returns to the conversation column', chatZone, chatZone)
+
+  await openHistory()
+  const rowMetrics = await waitUntil(`(() => {
+    const rows = Array.from(document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-row]'))
+    if (rows.length === 0) return false
+    return rows.every((row) => {
+      const height = row.getBoundingClientRect().height
+      return height >= 25 && height <= 27
+    })
+  })()`)
+  check(
+    'session rows use the flat 26px single-line rhythm',
+    rowMetrics,
+    await evaluate(
+      `Array.from(document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-row]')).map((row) => row.getBoundingClientRect().height)`,
+    ),
+  )
+  const noSelectedFx = await evaluate(`(() => {
+    const row = Array.from(document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-row]'))
+      .find((node) => node.querySelector('[aria-current="true"]') !== null)
+    if (row === undefined) return null
+    const background = getComputedStyle(row).backgroundColor
+    return { background, transparent: background === 'rgba(0, 0, 0, 0)' || background === 'transparent' }
+  })()`)
+  check(
+    'the current session row has no selected background',
+    noSelectedFx !== null && noSelectedFx.transparent,
+    noSelectedFx,
+  )
+
+  const timeProbe = await evaluate(`(() => {
+    const row = document.querySelector('[data-starhive-session-row="' + ${JSON.stringify(sessionA)} + '"]')
+    if (row === null) return null
+    const epoch = Number(row.getAttribute('data-starhive-time'))
+    if (!Number.isFinite(epoch)) return null
+    const date = new Date(epoch)
+    const pad = (value) => String(value).padStart(2, '0')
+    return {
+      shownDate: row.querySelector('[data-starhive-session-date]')?.textContent ?? '',
+      expectedDate: date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()),
+      expectedTime: pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()),
+      zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    }
+  })()`)
+  check(
+    'session date tag renders the browser-local date',
+    timeProbe !== null && timeProbe.zone === 'Asia/Shanghai' && timeProbe.shownDate === timeProbe.expectedDate,
+    timeProbe,
+  )
+  const headerTime = await text('[data-starhive-session-picker] small')
+  check(
+    'session header shows the browser-local time',
+    timeProbe !== null && headerTime.includes(timeProbe.expectedTime),
+    { headerTime, expected: timeProbe?.expectedTime },
+  )
+
+  const clipboardInstalled = await evaluate(`(() => {
+    window.__copiedText = null
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async (text) => { window.__copiedText = text } },
+      })
+      return true
+    } catch {
+      return false
+    }
+  })()`)
+  await click(`[data-starhive-session-copy="${sessionA}"]`)
+  const copied = await waitUntil(`window.__copiedText === ${JSON.stringify(sessionA)}`)
+  const copyToast = await waitUntil(
+    `(document.querySelector('[data-starhive-toast]')?.textContent ?? '').includes('已复制会话 ID')`,
+  )
+  check(
+    'row copy writes the session id to the clipboard',
+    clipboardInstalled === true && copied && copyToast,
+    { clipboardInstalled, copied, copyToast },
+  )
+
+  const clipboardFails = await evaluate(`(() => {
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async () => { throw new Error('denied') } },
+      })
+      return true
+    } catch {
+      return false
+    }
+  })()`)
+  await click(`[data-starhive-session-copy="${sessionA}"]`)
+  const copyFallback = await waitUntil(`(() => {
+    const input = document.querySelector('[data-starhive-copy-fallback-input]')
+    return input !== null && input.value === ${JSON.stringify(sessionA)}
+  })()`)
+  check(
+    'copy falls back to a readonly dialog when the clipboard is denied',
+    clipboardFails === true && copyFallback,
+    copyFallback,
+  )
+  await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))')
+  await sleep(150)
+  // Escape also closes the history popover (both listeners share the key).
+  await openHistory()
+
+  await click(`[data-starhive-session-star="${sessionA}"]`)
+  const pinnedOn = await waitUntil(`(() => {
+    const button = document.querySelector('[data-starhive-session-star="${sessionA}"]')
+    if (button === null || button.getAttribute('aria-pressed') !== 'true') return false
+    return button.querySelector('svg')?.classList.contains('on') === true
+  })()`)
+  const pinCalled = await evaluate(
+    `(window.__starhiveFetchLog ?? []).some((entry) => entry.method === 'workspace/pinSession')`,
+  )
+  const starFill = await evaluate(`(() => {
+    const svg = document.querySelector('[data-starhive-session-star="${sessionA}"] svg')
+    return svg === null ? null : getComputedStyle(svg).fill
+  })()`)
+  check(
+    'star toggle pins natively and lights the gold star',
+    pinnedOn && pinCalled && /rgb\\(224, 170, 0\\)|224, 170, 0/.test(starFill ?? ''),
+    { pinnedOn, pinCalled, starFill },
+  )
+  await click(`[data-starhive-session-star="${sessionA}"]`)
+  const unpinned = await waitUntil(`(() => {
+    const button = document.querySelector('[data-starhive-session-star="${sessionA}"]')
+    return button !== null && button.getAttribute('aria-pressed') === 'false'
+  })()`)
+  const clockUnstar = await waitUntil(
+    `(window.__starhiveFetchLog ?? []).some((entry) => entry.endpoint === 'clock-reset/record' && entry.payload?.nativeSessionId === ${JSON.stringify(sessionA)} && entry.payload?.kind === 'unstar')`,
+  )
+  const unpinCalled = await evaluate(
+    `(window.__starhiveFetchLog ?? []).some((entry) => entry.method === 'workspace/unpinSession')`,
+  )
+  check(
+    'unstar unpins natively and records the 7-day clock reset',
+    unpinned && clockUnstar && unpinCalled,
+    { unpinned, clockUnstar, unpinCalled },
+  )
+
+  // ---------------------------------------------------------------- projects
+  await closeHistory()
+  await click('[data-starhive-rail-zone="project"]')
+  await waitUntil(`document.querySelector('[data-starhive-zone="project"]') !== null`)
+  await click('[data-starhive-action="project-new"]')
+  const projectModal = await waitUntil(`document.querySelector('[data-starhive-project-name-input]') !== null`)
+  await setValue('[data-starhive-project-name-input]', '客户端整理')
+  await click('[data-starhive-project-save]')
+  const projectCreated = await waitUntil(
+    `(document.querySelector('[data-starhive-project] .sh-project-name strong')?.textContent ?? '') === '客户端整理'`,
+  )
+  const projectId = await evaluate(
+    `document.querySelector('[data-starhive-project]')?.getAttribute('data-starhive-project') ?? null`,
+  )
+  const upsertCalled = await evaluate(
+    `(window.__starhiveFetchLog ?? []).some((entry) => entry.endpoint === 'sm-projects/upsert' && entry.payload?.name === '客户端整理')`,
+  )
+  check(
+    'project create calls projects/upsert and renders the accordion row',
+    projectModal && projectCreated && typeof projectId === 'string' && upsertCalled,
+    { projectModal, projectCreated, projectId, upsertCalled },
+  )
+  const expandedAfterCreate = await evaluate(
+    `document.querySelector('[data-starhive-project-toggle="${projectId}"]')?.getAttribute('aria-expanded') === 'true'`,
+  )
+  if (expandedAfterCreate !== true) await click(`[data-starhive-project-toggle="${projectId}"]`)
+  const emptyMembers = await waitUntil(
+    `(document.querySelector('[data-starhive-project-count="${projectId}"]')?.textContent ?? '').includes('0 个成员会话')
+      && document.querySelector('[data-starhive-project-members="${projectId}"]') !== null`,
+  )
+  check('a new project starts with zero members', emptyMembers, emptyMembers)
+
+  await click('[data-starhive-rail-zone="chat"]')
+  await waitUntil(`document.querySelector('[data-starhive-session-picker]') !== null`)
+  await openHistory()
+  await click(`[data-starhive-session-more="${sessionA}"]`)
+  await waitUntil(`document.querySelector('[data-starhive-action="session-set-project"]') !== null`)
+  await click('[data-starhive-action="session-set-project"]')
+  const pickModal = await waitUntil(`document.querySelector('[data-starhive-project-pick]') !== null`)
+  const pickSet = await evaluate(`(() => {
+    const select = document.querySelector('[data-starhive-project-pick]')
+    if (select === null) return false
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
+    if (setter === undefined) return false
+    setter.call(select, ${JSON.stringify(projectId)})
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    return true
+  })()`)
+  await click('[data-starhive-project-pick-save]')
+  const memberSet = await waitUntil(
+    `(window.__starhiveFetchLog ?? []).some((entry) => entry.endpoint === 'session-project/set' && entry.payload?.nativeSessionId === ${JSON.stringify(sessionA)} && entry.payload?.projectId === ${JSON.stringify(projectId)})`,
+  )
+  check(
+    '加入项目 writes session-project/set for the session',
+    pickModal && pickSet && memberSet,
+    { pickModal, pickSet, memberSet },
+  )
+
+  await click('[data-starhive-rail-zone="project"]')
+  const expandedForMembers = await evaluate(
+    `document.querySelector('[data-starhive-project-toggle="${projectId}"]')?.getAttribute('aria-expanded') === 'true'`,
+  )
+  if (expandedForMembers !== true) await click(`[data-starhive-project-toggle="${projectId}"]`)
+  const memberVisible = await waitUntil(`(() => {
+    const article = document.querySelector('[data-starhive-project="${projectId}"]')
+    if (article === null) return false
+    const count = article.querySelector('[data-starhive-project-count]')?.textContent ?? ''
+    if (!count.includes('1 个成员会话')) return false
+    const member = article.querySelector('[data-starhive-project-members] [data-starhive-session-row="${sessionA}"]')
+    return member !== null && member.querySelector('[data-starhive-project-exempt]') !== null
+  })()`)
+  const memberDiagnostic = memberVisible
+    ? null
+    : await evaluate(`(() => {
+        const article = document.querySelector('[data-starhive-project="${projectId}"]')
+        return {
+          projects: Array.from(document.querySelectorAll('[data-starhive-project]')).map((node) => node.getAttribute('data-starhive-project')),
+          article: article === null ? null : article.outerHTML.slice(0, 2000),
+          calls: window.__starhiveFetchLog ?? [],
+        }
+      })()`)
+  check(
+    'project members show the exemption badge and count',
+    memberVisible,
+    memberDiagnostic ?? memberVisible,
+  )
+
+  await click(`[data-starhive-project-more="${projectId}"]`)
+  await waitUntil(`document.querySelector('[data-starhive-project-rename="${projectId}"]') !== null`)
+  await click(`[data-starhive-project-rename="${projectId}"]`)
+  await waitUntil(`document.querySelector('[data-starhive-project-name-input]') !== null`)
+  await setValue('[data-starhive-project-name-input]', '客户端整理 v2')
+  await click('[data-starhive-project-save]')
+  const renamed = await waitUntil(
+    `(document.querySelector('[data-starhive-project="${projectId}"] .sh-project-name strong')?.textContent ?? '') === '客户端整理 v2'`,
+  )
+  check('project rename updates the accordion row', renamed, renamed)
+  await click(`[data-starhive-project-more="${projectId}"]`)
+  await waitUntil(`document.querySelector('[data-starhive-project-delete="${projectId}"]') !== null`)
+  await click(`[data-starhive-project-delete="${projectId}"]`)
+  const deleted = await waitUntil(
+    `document.querySelector('[data-starhive-project="${projectId}"]') === null`,
+  )
+  const deleteCalled = await evaluate(
+    `(window.__starhiveFetchLog ?? []).some((entry) => entry.endpoint === 'sm-projects/delete' && entry.payload?.projectId === ${JSON.stringify(projectId)})`,
+  )
+  check(
+    'project delete calls projects/delete and removes the row',
+    deleted && deleteCalled,
+    { deleted, deleteCalled },
+  )
+
+  // ----------------------------------------------------------- manual archive
+  await click('[data-starhive-rail-zone="chat"]')
+  await waitUntil(`document.querySelector('[data-starhive-session-picker]') !== null`)
+  await openHistory()
+  await click(`[data-starhive-session-more="${sessionA}"]`)
+  await waitUntil(`document.querySelector('[data-starhive-action="session-archive"]') !== null`)
+  await click('[data-starhive-action="session-archive"]')
+  const archiveCalled = await waitUntil(
+    `(window.__starhiveFetchLog ?? []).some((entry) => entry.method === 'workspace/archiveSession')`,
+  )
+  const jumped = await waitUntil(
+    `(() => {
+      const marker = document.querySelector('[data-starhive-embed="conversation.content"] [data-conversation-session]')?.getAttribute('data-conversation-session')
+      const title = (document.querySelector('[data-starhive-session-title]')?.textContent ?? '').trim()
+      return typeof marker === 'string' && marker !== ${JSON.stringify(sessionA)} && title === '新会话'
+    })()`,
+    25000,
+  )
+  check(
+    'one-step archive archives natively and jumps to a new session',
+    archiveCalled && jumped,
+    { archiveCalled, jumped },
+  )
+  await openHistory()
+  const goneFromChat = await waitUntil(
+    `document.querySelector('[data-starhive-session-row="${sessionA}"]') === null`,
+  )
+  check('the archived session leaves the chat list', goneFromChat, goneFromChat)
+  await closeHistory()
+
+  // --------------------------------------------------------- archive zone
+  await click('[data-starhive-rail-zone="archive"]')
+  const archivedListed = await waitUntil(
+    `document.querySelector('[data-starhive-archive-row="${sessionA}"]') !== null`,
+  )
+  const archiveCount = await text('[data-starhive-archive-count]')
+  check(
+    'the archived session is listed in the archive zone',
+    archivedListed && archiveCount.includes('个会话'),
+    { archivedListed, archiveCount },
+  )
+  await click(`[data-starhive-archive-open="${sessionA}"]`)
+  const readonly = await waitUntil(
+    `(() => {
+      const note = document.querySelector('[data-starhive-archive-note]')
+      const embed = document.querySelector('[data-starhive-embed="conversation.content"]')
+      if (note === null || embed === null) return false
+      if (!note.textContent.includes('已归档 · 只读')) return false
+      if (embed.getAttribute('data-starhive-readonly') !== 'true') return false
+      const composer = embed.querySelector('[data-conversation-region="composer"]')
+      return composer === null || getComputedStyle(composer).display === 'none'
+    })()`,
+    20000,
+  )
+  check('opening an archived session is read-only with the composer hidden', readonly, readonly)
+  const archivedTranscript = await waitUntil(
+    `(document.querySelector('[data-starhive-embed="conversation.content"]')?.innerText ?? '').includes('alpha message from the v3 assertion')`,
+    20000,
+  )
+  check('the archived transcript stays readable', archivedTranscript, archivedTranscript)
+  await click('[data-starhive-action="archive-restore"]')
+  const restoreCalled = await waitUntil(
+    `(window.__starhiveFetchLog ?? []).some((entry) => entry.method === 'workspace/unarchiveSession')`,
+  )
+  const restoreClock = await waitUntil(
+    `(window.__starhiveFetchLog ?? []).some((entry) => entry.endpoint === 'clock-reset/record' && entry.payload?.nativeSessionId === ${JSON.stringify(sessionA)} && entry.payload?.kind === 'restore')`,
+  )
+  const restoredOnA = await waitUntil(
+    `document.querySelector('[data-starhive-embed="conversation.content"] [data-conversation-session]')?.getAttribute('data-conversation-session') === ${JSON.stringify(sessionA)}`,
+    25000,
+  )
+  check(
+    'restore unarchives natively, records the clock reset and reopens the session',
+    restoreCalled && restoreClock && restoredOnA,
+    { restoreCalled, restoreClock, restoredOnA },
+  )
+  await click('[data-starhive-rail-zone="archive"]')
+  const archiveEmpty = await waitUntil(
+    `document.querySelector('[data-starhive-archive-row="${sessionA}"]') === null`,
+  )
+  check('a restored session leaves the archive zone', archiveEmpty, archiveEmpty)
+  await click('[data-starhive-rail-zone="chat"]')
+  await waitUntil(`document.querySelector('[data-starhive-session-picker]') !== null`)
 
   // No self-built chat surface: the stock composer chain (send/approval/stop)
   // is the only one, and it is visible.
