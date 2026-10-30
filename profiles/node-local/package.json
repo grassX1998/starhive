@@ -1,0 +1,15 @@
+{
+  "name": "starhive-node-profile",
+  "private": true,
+  "description": "本机 node 执行器 profile — dsh-base + starhive node-core/node-exec（由 scripts/node-local.mjs 挂载）",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.2-alpha.2"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base"
+      ]
+    }
+  }
+}

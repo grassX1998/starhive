@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# 本机 starhive node 启动器（产品级）。
+#
+# 解析自身真实路径（允许 ~/.local/bin/starhive-node 是软链），然后在仓库根
+# 执行 scripts/node-local.mjs。可用 STARHIVE_ROOT 显式覆盖仓库位置。
+#
+# 用法：starhive-node [--任何 node-local.mjs 参数]
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+ROOT="${STARHIVE_ROOT:-$(cd "$(dirname "$SELF")/.." && pwd)}"
+
+if [ ! -f "$ROOT/scripts/node-local.mjs" ]; then
+  echo "starhive-node: cannot find $ROOT/scripts/node-local.mjs; set STARHIVE_ROOT" >&2
+  exit 1
+fi
+
+exec node "$ROOT/scripts/node-local.mjs" "$@"
