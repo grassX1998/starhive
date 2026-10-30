@@ -159,3 +159,8 @@ python3 -I -m http.server 8765 --bind 127.0.0.1 --directory '/home/grasszhang/wo
 ```
 
 浏览 `http://127.0.0.1:8765/prototype.html`。所有修改仅内存 mock，刷新重置。未执行浏览器自动化或截图验证，不把原型作为产品验收证据。
+
+## v3.4 定稿数值（2026-10-30 用户拍板）
+
+- 对话列宽度 25%（min 260px）——用户定稿值，取代 v3.3 的 30%/280px
+- 本版为实现基线：后续 packages/web 按本文件落地映射表实现
