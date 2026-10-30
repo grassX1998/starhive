@@ -15,7 +15,7 @@ DSH 的 client bundle 以**包名**寻址（一个包一个 `exports["./client"]
 
 - shell 模块 id 必须等于包名（boot graph 行以包名寻址）。
 - shell 在 `apply` 中 `require('@starhive/web-icons')` 并把 icons 模块作为**子插件** `ctx.plugin(icons)` 挂载；icons 工厂由同一脚本先行注册，因此 materialize 不依赖额外请求。
-- **xterm 不在默认主 bundle**：`node build.client.mjs --term`（`pnpm -F @starhive/web build:term`）单独产出 `lib/client-term.js`（module id `@starhive/web-term-xterm`），只有终端视图恢复时才需要接入。`BUNDLED_MODULES` 仍声明 `@xterm/*`，`scripts/check-web-externals.mjs`（D-4）据此检查。
+- **xterm 不在默认主 bundle**：`node build.client.mjs --term`（`pnpm -F @starhive/web build:term`）单独产出 `lib/client.term.js`（module id `@starhive/web-term-xterm`），只有终端视图恢复时才需要接入。`BUNDLED_MODULES` 仍声明 `@xterm/*`，`scripts/check-web-externals.mjs`（D-4）据此检查。
 - 构建：esbuild 分别编译入口（`format: cjs`，React / `@deepseek-ai/*` / 同 bundle 模块 external），再拼进 `window.__ModuleLoader__.load({ id, factory })` 外壳；source map 为 indexed sections。
 
 ## 原生直达对话列（docs/21 §4.4）

@@ -184,6 +184,266 @@ export interface AuditRecordView {
 }
 
 // ---------------------------------------------------------------------------
+// Device v2 (WP10, oracle-plan §3.3/§4)
+// ---------------------------------------------------------------------------
+
+export type DeviceApprovalState = 'pending' | 'approved' | 'rejected' | 'revoked'
+export type DeviceConnectionPhase = 'disconnected' | 'quarantined' | 'ready' | 'active'
+export type DeviceMetricsState = 'missing' | 'fresh' | 'stale' | 'offline'
+export type ToolAuthState = 'configured' | 'login_required' | 'unknown'
+export type ToolModelConnectivity = 'untested' | 'verified' | 'failed'
+export type AgentKindView = 'claude' | 'codex'
+export type AgentOwnershipView = 'managed' | 'external' | 'isolated'
+export type AgentSessionKindView = 'claude' | 'codex' | 'unknown'
+export type AgentSessionStateView = 'running' | 'exited' | 'lost' | 'uncertain'
+export type AgentOperationStatusView = 'pending' | 'succeeded' | 'failed' | 'uncertain'
+
+export interface DeviceApprovalView {
+  readonly state: DeviceApprovalState
+  readonly revision: number
+  readonly enrollmentId: string
+  readonly requestedAt: string
+  readonly decidedAt?: string
+  readonly reason?: string
+}
+
+export interface DeviceIdentityView {
+  readonly spkiSha256?: string
+  readonly serial?: string
+  readonly notAfter?: string
+  readonly tlsVersion?: 'TLSv1.3'
+}
+
+export interface DeviceConnectionView {
+  readonly phase: DeviceConnectionPhase
+  readonly connectedAt?: string
+}
+
+export interface DeviceDeploymentView {
+  readonly operationId?: string
+  readonly state: string
+  readonly releaseDigest?: string
+  readonly rebootPersistent?: boolean
+}
+
+export interface CpuMetricsView {
+  readonly status: 'ok' | 'warming' | 'unavailable'
+  readonly logicalCpus?: number
+  readonly usedPercent: number | null
+  readonly reasonCode?: string
+}
+
+export interface MemoryMetricsView {
+  readonly status: 'ok' | 'unavailable'
+  readonly totalBytes: string | null
+  readonly usedBytes: string | null
+  readonly usedPercent: number | null
+  readonly semantics?: string
+}
+
+export interface DiskMetricsView {
+  readonly status: 'ok' | 'unavailable'
+  readonly path: string
+  readonly totalBytes: string | null
+  readonly usedBytes: string | null
+  readonly availableBytes: string | null
+  readonly usedPercent: number | null
+  readonly reasonCode?: string
+}
+
+export interface MetricsPayloadView {
+  readonly cpu: CpuMetricsView
+  readonly memory: MemoryMetricsView
+  readonly disk: DiskMetricsView
+}
+
+export interface DeviceMetricsLatestView {
+  readonly value: MetricsPayloadView
+  readonly receivedAt: string
+  readonly ageMs: number
+}
+
+export interface DeviceMetricsView {
+  readonly state: DeviceMetricsState
+  readonly latest: DeviceMetricsLatestView | null
+}
+
+export interface ToolStatusView {
+  readonly kind: AgentKindView
+  readonly version?: string
+  readonly installed: boolean
+  readonly authState: ToolAuthState
+  readonly modelConnectivity: ToolModelConnectivity
+  readonly checkedAt?: string
+}
+
+export interface DeviceV2View {
+  readonly id: string
+  readonly name: string
+  readonly capabilities: Record<string, unknown>
+  readonly lastSeenAt?: string
+  readonly online: boolean
+  readonly approval: DeviceApprovalView
+  readonly identity: DeviceIdentityView
+  readonly connection: DeviceConnectionView
+  readonly dispatchable: boolean
+  readonly deployment: DeviceDeploymentView
+  readonly metrics: DeviceMetricsView
+  readonly tools: readonly ToolStatusView[]
+}
+
+export interface WorkspaceView {
+  readonly id: string
+  readonly deviceId: string
+  readonly canonicalPath: string
+  readonly displayPath: string
+  readonly rootId: string
+  readonly fsIdentity: { readonly dev: string; readonly ino: string }
+  readonly lastUsedAt: string
+}
+
+export interface WorkspaceRootsView {
+  readonly home: string | null
+  readonly roots: readonly { readonly rootId: string; readonly path: string }[]
+}
+
+export interface WorkspaceListView {
+  readonly workspaces: readonly WorkspaceView[]
+}
+
+export interface WorkspaceSelectView {
+  readonly workspace: WorkspaceView
+  readonly canonicalPath: string
+  readonly rootId: string
+  readonly pathChanged: boolean
+}
+
+export interface FsListEntryView {
+  readonly name: string
+  readonly canonicalPath: string
+  readonly isSymlink: boolean
+  readonly isGitRepository: boolean
+}
+
+export interface FsListView {
+  readonly canonicalPath: string
+  readonly parentPath: string | null
+  readonly entries: readonly FsListEntryView[]
+  readonly nextCursor?: string
+}
+
+export interface AgentPermissionsView {
+  readonly view: boolean
+  readonly input: boolean
+  readonly resize: boolean
+  readonly terminate: boolean
+  readonly rename: boolean
+}
+
+export interface AgentSessionView {
+  readonly id: string
+  readonly deviceId: string
+  readonly workspaceId: string
+  readonly ownership: AgentOwnershipView
+  readonly agentKind: AgentSessionKindView
+  readonly instanceId?: string
+  readonly agentDefinitionId?: string
+  readonly definitionRevision?: string
+  readonly socketId: string
+  readonly sessionId: string
+  readonly paneId: string
+  readonly streamId: string
+  readonly generation: number
+  readonly sessionPath: string
+  readonly paneCurrentPath: string
+  readonly displayName: string
+  readonly state: AgentSessionStateView
+  readonly releaseDigest?: string
+  readonly permissions: AgentPermissionsView
+  readonly observedAt: string
+}
+
+export interface AgentListView {
+  readonly agents: readonly AgentSessionView[]
+  readonly observedAt: string
+  readonly warnings: readonly unknown[]
+}
+
+export interface AgentOperationErrorView {
+  readonly code: string
+  readonly message: string
+  readonly retryable?: boolean
+}
+
+export interface AgentOperationView {
+  readonly operationId: string
+  readonly deviceId: string
+  readonly action: 'create' | 'terminate'
+  readonly requestKey: string
+  readonly instanceId: string
+  readonly status: AgentOperationStatusView
+  readonly session?: AgentSessionView
+  readonly error?: AgentOperationErrorView
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
+export interface SshTargetView {
+  readonly ref: string
+  readonly name: string
+  readonly host: string
+  readonly user: string
+  readonly port: number
+  readonly hostKeyFingerprint?: string
+}
+
+export interface SshTargetsView {
+  readonly targets: readonly SshTargetView[]
+}
+
+export interface ToolchainManifestView {
+  readonly id: string
+  readonly releaseDigest: string
+  readonly createdAt?: string
+  readonly target: { readonly os?: string; readonly arch?: string; readonly tmux?: string }
+  readonly itemCount: number
+}
+
+export interface ToolchainManifestsView {
+  readonly manifests: readonly ToolchainManifestView[]
+  readonly defaultId: string
+}
+
+export interface EnrollResultView {
+  readonly deviceId: string
+  readonly enrollmentId: string
+  readonly operationId: string
+}
+
+export interface DeploymentStepView {
+  readonly name: string
+  readonly state: 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped'
+  readonly startedAt?: string
+  readonly finishedAt?: string
+  readonly code?: string
+}
+
+export interface DeploymentOperationView {
+  readonly id: string
+  readonly deviceId: string
+  readonly kind: 'install' | 'upgrade' | 'rollback' | 'uninstall' | 'rotate-identity'
+  readonly requestKey: string
+  readonly state: string
+  readonly phase?: string
+  readonly releaseDigest?: string
+  readonly previousReleaseDigest?: string
+  readonly createdAt: string
+  readonly updatedAt: string
+  readonly steps: readonly DeploymentStepView[]
+  readonly error?: { readonly code: string; readonly message: string; readonly retryable?: boolean }
+}
+
+// ---------------------------------------------------------------------------
 // tty / web-term (P1, docs/21 §4.4)
 // ---------------------------------------------------------------------------
 
@@ -270,7 +530,21 @@ export interface TtyAttachResultView {
   readonly mode: TtyAttachModeView
   readonly generation: number
   readonly inputGeneration: number
+  readonly connectionEpoch?: string
+  readonly workspaceId?: string
+  readonly agentSessionId?: string
+  readonly permissions?: AgentPermissionsView
   readonly attachedAt: string
+}
+
+export interface TtyControlResultView {
+  readonly action: 'acquire' | 'release'
+  readonly streamId: string
+  readonly generation: number
+  readonly inputGeneration: number
+  readonly connectionEpoch?: string
+  readonly acquired?: true
+  readonly released?: true
 }
 
 export interface TtyDetachResultView {
@@ -301,7 +575,27 @@ export interface TtyStreamResultView {
 }
 
 export type TtyInputOpView =
-  | { readonly op: 'input'; readonly data: string }
-  | { readonly op: 'key'; readonly key: TtyInputKeyView }
-  | { readonly op: 'resize'; readonly cols: number; readonly rows: number }
-  | { readonly op: 'snapshot' }
+  | {
+      readonly op: 'input'
+      readonly data: string
+      readonly generation?: number
+      readonly inputGeneration?: number
+    }
+  | {
+      readonly op: 'key'
+      readonly key: TtyInputKeyView
+      readonly generation?: number
+      readonly inputGeneration?: number
+    }
+  | {
+      readonly op: 'resize'
+      readonly cols: number
+      readonly rows: number
+      readonly generation?: number
+      readonly inputGeneration?: number
+    }
+  | {
+      readonly op: 'snapshot'
+      readonly generation?: number
+      readonly inputGeneration?: number
+    }

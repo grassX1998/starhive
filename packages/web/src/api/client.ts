@@ -13,19 +13,30 @@
 import type { ConnectionRpc } from '../client-context'
 import type {
   AgentDefinitionView,
+  AgentKindView,
+  AgentListView,
+  AgentOperationView,
   AuditRecordView,
   ClockResetKindView,
+  DeploymentOperationView,
+  DeviceV2View,
   DeviceView,
+  EnrollResultView,
+  FsListView,
   ProjectUpsertResultView,
   ProjectView,
   ScenarioView,
   SessionsManagedResultView,
+  SshTargetsView,
   TaskView,
   TodoProposalView,
   TodoStatus,
   TodoSubjectKind,
+  ToolchainManifestsView,
+  ToolStatusView,
   TtyAttachModeView,
   TtyAttachResultView,
+  TtyControlResultView,
   TtyDetachResultView,
   TtyInputKeyView,
   TtyInputOpView,
@@ -33,6 +44,9 @@ import type {
   TtySessionsView,
   TtyStreamResultView,
   TtyTerminateResultView,
+  WorkspaceListView,
+  WorkspaceRootsView,
+  WorkspaceSelectView,
 } from './types'
 
 /** Connection channel and endpoint owned by `@starhive/control/api`. */
@@ -77,6 +91,74 @@ export interface TodoDispatchResultView {
 /** Typed command surface used by the remaining views. */
 export interface StarhiveApi {
   devicesList(): Promise<readonly DeviceView[]>
+  /** v2 device governance list; pending rows require the approve scope. */
+  devicesV2List(includePending?: boolean): Promise<readonly DeviceV2View[]>
+  devicesV2Get(deviceId: string): Promise<DeviceV2View>
+  devicesMetrics(
+    deviceId: string,
+    limit?: number,
+  ): Promise<{ latest: unknown; samples: readonly unknown[] }>
+  devicesToolsStatus(deviceId: string, refresh?: boolean): Promise<{
+    tools: readonly ToolStatusView[]
+    refreshed?: boolean
+  }>
+  sshTargets(): Promise<SshTargetsView>
+  manifests(): Promise<ToolchainManifestsView>
+  devicesEnroll(input: {
+    requestKey: string
+    sshTargetRef: string
+    name: string
+    toolchainManifestId?: string
+  }): Promise<EnrollResultView>
+  devicesApprove(input: {
+    requestKey: string
+    deviceId: string
+    expectedRevision: number
+    expectedFingerprint: string
+  }): Promise<DeviceV2View>
+  devicesReject(input: {
+    requestKey: string
+    deviceId: string
+    expectedRevision: number
+    reason: string
+  }): Promise<DeviceV2View>
+  devicesRevoke(input: {
+    requestKey: string
+    deviceId: string
+    expectedRevision: number
+    reason: string
+  }): Promise<DeviceV2View>
+  deploymentsGet(operationId: string): Promise<DeploymentOperationView>
+  deploymentsRetry(operationId: string, requestKey: string): Promise<DeploymentOperationView>
+  workspacesRoots(deviceId: string): Promise<WorkspaceRootsView>
+  workspacesList(deviceId: string): Promise<WorkspaceListView>
+  workspacesSelect(deviceId: string, path: string): Promise<WorkspaceSelectView>
+  fsList(input: {
+    deviceId: string
+    path: string
+    showHidden?: boolean
+    limit?: number
+    cursor?: string
+  }): Promise<FsListView>
+  agentSessionsList(deviceId: string, workspaceId: string): Promise<AgentListView>
+  agentsV2Create(input: {
+    requestKey: string
+    deviceId: string
+    workspaceId: string
+    agentKind: AgentKindView
+  }): Promise<{ operationId: string; instanceId: string; status: string }>
+  agentsV2Get(operationId: string): Promise<AgentOperationView>
+  agentsV2Rename(input: {
+    requestKey: string
+    instanceId: string
+    displayName: string
+  }): Promise<{ instanceId: string; displayName: string; renamed: boolean }>
+  agentsV2Terminate(input: {
+    requestKey: string
+    instanceId: string
+    expectedGeneration: number
+    reason?: string
+  }): Promise<{ operationId: string; instanceId: string; status: string }>
   agentsList(filter?: { deviceId?: string }): Promise<readonly AgentDefinitionView[]>
   tasksGet(taskId: string): Promise<TaskView | null>
   todoList(filter?: TodoListFilterView): Promise<readonly TodoProposalView[]>
@@ -135,6 +217,24 @@ export interface StarhiveApi {
     mode?: TtyAttachModeView
     sessionGeneration?: number
   }): Promise<TtyAttachResultView>
+  /** v2 discovery attach: opaque agentSessionId; the node mints the stream id. */
+  ttyAttachV2(input: {
+    deviceId: string
+    workspaceId: string
+    agentSessionId: string
+    expectedGeneration: number
+    mode?: TtyAttachModeView
+  }): Promise<TtyAttachResultView>
+  /**
+   * Input ownership. `acquire` advances inputGeneration; `release` detaches the
+   * attachment by design (v2 has no "stay connected but stop typing" action).
+   */
+  ttyControl(input: {
+    attachId: string
+    action: 'acquire' | 'release'
+    inputGeneration?: number
+    generation?: number
+  }): Promise<TtyControlResultView>
   ttyDetach(attachId: string, force?: boolean): Promise<TtyDetachResultView>
   ttyInput(attachId: string, op: TtyInputOpView): Promise<TtyInputResultView>
   ttyTerminate(input: {
@@ -163,6 +263,32 @@ export function createStarhiveApi(rpc: ConnectionRpc): StarhiveApi {
 
   return {
     devicesList: () => call('devices/list'),
+    devicesV2List: (includePending) =>
+      call('devices/list', includePending === undefined ? {} : { includePending }),
+    devicesV2Get: (deviceId) => call('devices/get', { deviceId }),
+    devicesMetrics: (deviceId, limit) =>
+      call('devices/metrics', limit === undefined ? { deviceId } : { deviceId, limit }),
+    devicesToolsStatus: (deviceId, refresh) =>
+      call('devices/tools-status', refresh === undefined ? { deviceId } : { deviceId, refresh }),
+    sshTargets: () => call('ssh/targets'),
+    manifests: () => call('devices/manifests'),
+    devicesEnroll: (input) => call('devices/enroll', input),
+    devicesApprove: (input) => call('devices/approve', input),
+    devicesReject: (input) => call('devices/reject', input),
+    devicesRevoke: (input) => call('devices/revoke', input),
+    deploymentsGet: (operationId) => call('deployments/get', { operationId }),
+    deploymentsRetry: (operationId, requestKey) =>
+      call('deployments/retry', { requestKey, operationId }),
+    workspacesRoots: (deviceId) => call('workspaces/roots', { deviceId }),
+    workspacesList: (deviceId) => call('workspaces/list', { deviceId }),
+    workspacesSelect: (deviceId, path) => call('workspaces/select', { deviceId, path }),
+    fsList: (input) => call('fs/list', input),
+    agentSessionsList: (deviceId, workspaceId) =>
+      call('agents/sessions/list', { deviceId, workspaceId }),
+    agentsV2Create: (input) => call('agents/sessions/create', input),
+    agentsV2Get: (operationId) => call('agents/sessions/get', { operationId }),
+    agentsV2Rename: (input) => call('agents/sessions/rename', input),
+    agentsV2Terminate: (input) => call('agents/sessions/terminate', input),
     agentsList: (filter = {}) => call('agents/list', filter),
     tasksGet: (taskId) => call('tasks/get', { taskId }),
     todoList: (filter = {}) => call('todo/list', filter),
@@ -186,6 +312,8 @@ export function createStarhiveApi(rpc: ConnectionRpc): StarhiveApi {
     auditList: (filter = {}) => call('audit/list', filter),
     ttySessions: (filter = {}) => call('tty/sessions', filter),
     ttyAttach: (input) => call('tty/attach', input),
+    ttyAttachV2: (input) => call('tty/attach', input),
+    ttyControl: (input) => call('tty/control', input),
     ttyDetach: (attachId, force) =>
       call('tty/detach', force === undefined ? { attachId } : { attachId, force }),
     ttyInput: (attachId, op) => call('tty/input', { attachId, ...op }),

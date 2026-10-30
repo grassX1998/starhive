@@ -19,6 +19,7 @@ import type {
 } from '../client-context'
 import type { StarhiveApi } from '../api/client'
 import { ConversationColumn, type SessionZone } from '../views/ConversationColumn'
+import { DeviceRegion } from '../views/device/DeviceRegion'
 import { DomainPlaceholder } from '../views/DomainPlaceholder'
 import { TodoView } from '../views/TodoView'
 import { StarhiveErrorBoundary } from './ErrorBoundary'
@@ -198,9 +199,11 @@ function DomainRegion({
           )
         })}
       </nav>
-      <div className="sh-domain-body">
+      <div className={`sh-domain-body${route === 'device' ? ' sh-domain-body--device' : ''}`}>
         {route === 'todo' ? (
           <TodoView api={api} />
+        ) : route === 'device' ? (
+          <DeviceRegion api={api} />
         ) : (
           <DomainPlaceholder id={route} label={routeById(route).label} />
         )}
