@@ -1,199 +1,161 @@
-# starhive v3.1 shell 设计规格
+# starhive v3.3 最终设计规格
 
-2026-10-30 · 供用户审。配套 `prototype.html`。**本版完整覆盖初稿 `prototype.html` / `DESIGN.md`，不要据初稿实施。** 收到追加需求时初稿已创建；设计代理遵守不修改任何现有文件的硬约束，因此另建版本文件，不覆盖初稿。最终入口文件名的收口由协调者安排。
+2026-10-30，供审。**配套 prototype.html**；覆盖所有旧版及 `prototype-v3.3.html` 中间稿。收到“推进走 ToDo 整体”纠正时中间稿已创建，因设计代理禁止修改任何现有文件，新增 final 文件；请协调者最终收口文件名。本版没有独立 roadmap 子导航或独立推进流程。
 
-## 1. 决策与布局
+## 1. 最终口径与结构
 
-最终仅四个域导航：**ToDo / Scenario / Flow / Device**。待办→ToDo，场景→Scenario，管理→Device，架构→删除；对话是左侧常驻列，不是 tab。Scenario / Flow / Device 只显示视图名、“待与用户讨论后设计”和 TODO，不预先摆放卡片、管理表单或假数据。
+**项目推进事项以 ToDo 为唯一决策面，roadmap 是其中承载规划类条目的主体分组。**
 
 ```text
-56px rail │ 左 43% 常驻对话              │ 右 57% 工作区
-新会话    │ 会话标题 / 下拉统一历史       │ ToDo Scenario Flow Device
-          │ 来源 · agent · 设备          │ 四选一
-          │ 消息流                       │ ToDo 主体组 / 状态分段 / 决策
-          │ 输入框 + 发送                │ 其余三个仅 TODO 空态
-设置      ├──────────────────────────────┴─────────────────────────
-          │ 终端折叠条 / 展开后跨左右的只读演示
+56px 双 icon │ 约 30% 对话列             │ 约 70% 工作面
+新会话       │ 会话选择框 / 统一历史      │ ToDo / Scenario / Flow / Device
+             │ 消息流                   │ 七类主体分组（roadmap 默认选中）
+             │                         │ roadmap 场景 / Flow 筛选
+             │ 输入框                   │ proposed 优先的决策条目
+设置         │ [模型 pill]         (↑)   │ 已交付只读事实
 ```
 
-主区头部 76px；rail 点击区 42px；左区最小 340px；终端展开内容高 178px。≤760px 对话在上、工作区在下，保留最左两 icon，内容独立可滚动。暗色单主题：背景 #18191a，工作区 #1d1f20，边线 #343638，正文 #e6e5e2，次文字 #a4a7a5，低饱和绿 #c4d5bd；系统字体，无依赖。
+- 主体宽度不含 rail；左列 `minmax(280px,30%)`，右列余量，桌面目标 30:70。最小宽度保护窄对话，≤800px 上下堆叠，对话优先，避免 composer 被挤坏。
+- 顶部 76px，两区对齐；消息与右区分别滚动。底部终端区、折叠条、唤起按钮全部消失，不占空白行。
+- 右区 footer 只有审稿版本与设计说明，不是终端条，不进入产品。
+- 最左仅新会话与设置；对话不是 tab，无主/子切换；12 条历史统一展示来源、agent、设备、时间，保留各自草稿。
+- 四个域英文标签不变。Scenario / Flow / Device 严格只有名称、“待与用户讨论后设计”、TODO。
 
-其他域放右侧文字导航，使用户不离开当前对话即可作决定，也不增加 icon 列入口。终端跨双列下置，默认收起，不把执行现场混为消息输入通道。后三个域刻意留白，是需求确认前的边界，不是设计遗漏。
+## 2. 中性灰视觉
 
-## 2. 读取依据与现状事实
+取消绿色强调。背景 #19191c，右区 #202024，边线 #3b3b41，正文 #e8e8ed，次文字 #aaaab2；选中态 #42424b 与亮边线；发送圆钮 #e0e0e8。视觉用明度、边框、文字共同区分状态，不依赖彩色状态点。字体为系统字体，图标为简单内联 SVG，产品必须统一走 web-icons（P11）。
 
-已读 `docs/21-插件与模块机制.md` §1.3 / §4.4、`packages/web/src/shell/routes.ts`、`packages/web/src/views/TodoView.tsx`、`packages/control/src/todo/service.ts`；真实 DOM 使用属性抽取读取，避免超长单行被截断。
+## 3. composer 规范与交互
 
-- M1 conversation-main root 为 280px | 1fr | 0px；M4 admin 实际为 56px | 1fr | 0px，但 stock 折叠列仍有杂项。因此 stock 折叠不等于仅两个 icon。
-- root 下 sidebar / main(keyed) / rightbar / shell.bottom / shell.overlay 保留；题设指定 shell.leading 可注入，但其具体布局位置需 fixer 核实。
-- main 内已有 starhive.upper / starhive.lower；overlay 是自有导航。
-- conversation.content embedded 只有正文和 composer，没有 header factory；主 agent 仍使用 stock session 路径，子 agent 仍走受理链。
-- routes 注释称五 tab，实际 topTab:true 六项；本版取消对话 tab 和架构，剩四项。
-- opencode v2 只作组织意图参考，未取得像素证据，不声称视觉复刻。保持细线图标、面板边界、14px 正文和技术元信息的既有气质。
+采用用户指定的 **DeepSeek 式输入框组织**，不是声称经官方页面取证的像素复刻。
 
-## 3. ToDo 完整设计
+- 一个 20px 圆角输入容器，上部文本区 100px；底栏在容器内部。
+- 底栏左侧圆角 pill：默认 `mainagent · group/main`，小下箭头提示可展开。长标签单行省略，不挤压右按钮。
+- 右侧固定 34×34px 圆形发送按钮，内联 SVG 上箭头，无“发送”文字，不可能换行成“发/送”；`aria-label` 与 title 均为“发送消息”。
+- 空白消息禁用发送；输入后启用。原型点击发送添加 mock 回复；textarea 的 Enter 换行，不暗加未经批准快捷键。
+- pill 点击向上展开假菜单，选中更新当前会话的演示标签；外点或 Escape 关闭，关闭后焦点回 pill。历史与模型菜单互斥展开。
+- 菜单演示 mainagent / explorer / fixer / reviewer；明确标注纯 mock，**不会修改真实 agent 身份、session、受理目标或模型配置**。实际哪些配置可切、能否改 agent，须核实已有 API 后另审；不能从界面推导不存在的接口。
+- 不恢复附件、命令、账户等杂项。生产执行中仍须明确停止动作；可用同一圆钮切为停止图形并有正确 aria-label，但本原型不模拟真实运行状态。
 
-### 3.1 信息结构
+## 4. ToDo 信息架构与 roadmap 筛选
 
-七个主体组 `device / agent / scenario / project / roadmap / review / system` 用具名分组按钮及数量表示，默认 roadmap。一次展示一组，避免右侧细长区域被七组长列表占满；组名始终可见。组内严格按 `proposed → accepted → deferred → rejected → dismissed` 顺序分段；空分段不占位。
+七类主体仍同级：`device / agent / scenario / project / roadmap / review / system`。按钮显示组名和数量，默认选中 roadmap；**没有 Roadmap / 其他主体 二级导航**。每组状态顺序为 proposed、accepted、deferred、rejected、dismissed；只读交付事实位于最后独立段，不参与 Todo 状态机。
 
-每行显示标题、类别、主体引用、日期、来源、prompt 补充、最近决策、允许的操作及已派发 Task 入口。按钮不是批量操作，不将决策应用到整组。accepted 行就地出现 agent@版本、设备、可选派发 prompt 与明确派发按钮。Task 详情用只读 dialog 呈现，不切走会话或工作区。
+### 4.1 roadmap 所属关系与筛选
 
-### 3.2 状态与操作对应现有语义
+- 全部 20 项场景均为 **starhive 开发**，这是用户指定的第一个真实场景实例名称。仅展示场景徽标不意味着 Scenario 页面已设计或后台已有对应 ID。
+- 每行都有场景徽标。Flow 有真实关联才显示 Flow 徽标；当前未提供任何真实 Flow 关联，统一显示“未关联 Flow”，不虚构名为“开发流程”的实例。
+- 顶部场景与 Flow 两行 chip。支持可切换多选、再次点击取消及“清除筛选”；同维度 OR、跨维度 AND，无选择表示不限。
+- 当前场景只有一个真实选项，不为演示多选编造第二场景。Flow 以“未关联 Flow / 已关联 Flow”两个关联状态 chip 演示可多选语义；二者同时选中取全集。后续有真实 Flow 后再增加按实际 Flow 名称/ID 的 chip，空关联继续单独可选。
+- **当前实际行为**：不限/未关联→20项；仅已关联→0项并显示明确空态；同时选两类→20项；清除→20项。所有 20 项包括已交付事实、暂缓条目一起参与筛选。
+- 场景/Flow 是本次原型展示元数据，未在已读 Todo service 中找到这两个直接字段。fixer 必须确认公开关系来源/适配，不擅自新增 Todo 字段、数据库关系或聚合接口。
 
-| Todo 状态 | 原型可用动作 | 结果 |
-|---|---|---|
-| proposed | accept / reject / defer / dismiss | accepted / rejected / deferred / dismissed |
-| deferred | accept | accepted |
-| accepted | dismiss；派发 | dismissed；或保持 accepted 并新增 Task |
-| rejected / dismissed | 无决策动作 | 不提供伪造恢复路径 |
+### 4.2 真实内容清单（2026-10-30）
 
-补充 prompt 可在 proposed / deferred 填写；显式派发 prompt 优先，其次补充，再其次正文。原型简化正文为标题；实际产品保留 todo.body。agent 选择自动带出对应演示设备，设备仍可选择。目标均为 mock dsh，不将 tty 自动降级成 send-keys。
+14 条初始 proposed 候选：
 
-一个 Todo 可有多个 Task；派发不把 Todo 标为 succeeded。Task 只从 dispatchedTaskIds 关联读取，dismiss 不取消任何 Task（INV-2）。详情链接显示 task status、delivery、attempt、时间线、cancelRequested、stalled、Task 与 Todo 审计；演示使用 mock ID，不冒充真实记录。project 组预置 running Task，便于验证 dismiss 后链接仍存在。
+| 类别 | 标题 |
+|---|---|
+| P1 | review LLM 输出源接线 |
+| P1 | memory LLM 提取 |
+| P1 | vault low 模式 node env 注入 |
+| P1 | vault-broker 独立进程 |
+| P1 | tty sessions 节点绑定上报 |
+| P1 | 浏览器 WS 推送替代轮询 |
+| P1 | transport 游标持久化 |
+| P1 | flowRun principal+Grant 收紧 |
+| P1 | 完整 cron 库 |
+| P1 | 冲突键跨 supersede 治理 |
+| P1 | D5 域登记元规则 |
+| P1 | node-core close drain |
+| 讨论中 | v3 页面重设计（本原型） |
+| 讨论中 | Scenario·Flow·Device 三视图设计 |
 
-### 3.3 roadmap 内容与数据纪律
+新增 1 条初始 deferred：**终端视图（下区 web-term）恢复设计**，类别 **P1 / 已暂缓**。它承担能力恢复设计跟踪，不代表终端后台实现被删除。
 
-用户提供的截至 2026-10-30 清单，内容真实；原型展示映射不宣称已经存在数据库 Todo。
+5 条只读 `succeeded / 已交付`：M0 基座、M1 单机指挥闭环、M2 待办与场景、M3 跨机与 Flow、M4 Review·Memory·Vault。该标签只表达交付事实，不新增 TodoStatus，也不伪造历史 Task ID 或 attempt。
 
-**P1 待办：12 条，映射 proposed 候选**
+总计 20：14 proposed + 1 deferred + 5 只读交付。清单内容由用户提供；Todo 映射为原型示意，不宣称是真实库记录。其他六类主体用明确 mock 数据。
 
-1. review LLM 输出源接线
-2. memory LLM 提取
-3. vault low 模式 node env 注入
-4. vault-broker 独立进程
-5. tty sessions 节点绑定上报
-6. 浏览器 WS 推送替代轮询
-7. transport 游标持久化
-8. flowRun principal+Grant 收紧
-9. 完整 cron 库
-10. 冲突键跨 supersede 治理
-11. D5 域登记元规则
-12. node-core close drain
+### 4.3 既有领域行为保留
 
-**讨论中：2 条，映射 proposed 候选，类别显示“讨论中”**
+| 状态 | 决策动作 |
+|---|---|
+| proposed | accept / reject / defer / dismiss |
+| deferred | accept |
+| accepted | dismiss；行内派发 |
+| rejected / dismissed | 无恢复动作 |
 
-- v3 页面重设计（本原型）
-- Scenario·Flow·Device 三视图设计
+accepted 行展示 agent@版本、设备、prompt 和派发按钮。prompt 优先级为显式派发→补充→正文；原型正文简化为标题，产品保留 body。一条 Todo 可多次派发多个 Task，派发后仍为 accepted。任务详情链接打开只读 dialog，含 status、delivery、attempt、时间线、Task/Todo 审计、cancelRequested、stalled。忽略 Todo 不取消 Task（INV-2）；project 组提供 running mock Task 便于复验。
 
-**已交付：5 条，roadmap 组底部独立只读事实段**
+后续推进流程为：在 ToDo 对应主体组记录事项→人工决定→accepted 后明确派发→独立查看 Task 证据→保留决策与交付事实。规划类放 roadmap，设备/评审等仍放各自主体；不把所有推进强塞进 roadmap，不另造规划状态机。
 
-- M0 基座
-- M1 单机指挥闭环
-- M2 待办与场景
-- M3 跨机与 Flow
-- M4 Review·Memory·Vault
+## 5. 设计语义前后对比
 
-五项显示 `succeeded / 已交付`，该标签只表达用户给定的交付事实，**不是 TodoStatus，不伪造历史 Task、attempt 或 Task 链接**。roadmap 数量 19 明确包括 14 条决策候选和 5 条只读交付记录。不得为满足视觉而新增 succeeded Todo 状态。其余主体全部标为 mock。
+| 原先 / 中间稿 | 最终建议 |
+|---|---|
+| 左列 43% | 约 30%，工作区优先 |
+| 偏绿强调 | 中性灰明度与边线 |
+| composer 文字发送，可能挤成竖排 | 内部底栏：模型 pill + 固定圆形 ↑ |
+| 下区终端可展开 | 本版无终端区，恢复设计记 P1/deferred |
+| roadmap 独立子流程 | ToDo 七类主体之一，规划类展示最完整 |
+| 推进走 roadmap | ToDo 是唯一决策面，roadmap 承载规划类 |
+| 无场景/Flow 上下文 | 每条场景徽标；真实关联才显示 Flow 徽标；chip 筛选 |
+| 为后三视图预设内容 | Scenario / Flow / Device 纯 TODO 待讨论 |
 
-## 4. 交互状态清单
+## 6. 依据、落地映射和基线影响
 
-- 会话头点击展开 12 条统一历史，含来源、agent、设备、时间；主 agent 与子 agent 不分组。选中高亮，切换消息与标题，恢复独立草稿；右侧域不变。
-- 历史使用原生按钮列表，Tab/Enter 可操作；打开聚焦当前项，选择后焦点回标题；外点或 Escape 关闭。不是宣称支持方向键的 ARIA listbox。
-- 新会话创建本地 mock 并聚焦输入；设置原生 dialog 仅更改下次 mock agent，不新增产品配置接口。
-- 发送仅在内存追加消息和 mock 提示，不连接模型。真实运行中仍须保留明确停止按钮，不能因去杂项而取消必要控制。
-- 四域切换更新 hash，左侧草稿不动；浏览器前进后退更新工作区。后三域严格空态。
-- ToDo 主体切换保留本地决策与表单值；决策后重新分段并给通知。接受后显示行内派发，派发增加 queued/pending mock Task，可再次派发。
-- 任务详情弹窗可关闭 / Escape；dismiss 后 Task 数据与链接保持。
-- 终端默认折叠；展开后可切 ops shell / agent TUI 只读演示，收起不是 terminate。真实连接状态与布局状态分开。
-- 设计说明非模态浮层可关闭 / Escape 并归还焦点。审稿 footer 不进入产品。
-- 原型刷新重置；没有网络调用。真实 loading / empty / unauthorized / failed / offline / 并发更新状态由既有 API 事实驱动，禁止沿用 mock 成功提示掩盖错误。
+已读 `docs/21-插件与模块机制.md` §1.3/§4.4、routes.ts、TodoView.tsx、Todo service.ts；已按属性读取 M1 conversation-main 与 M4 admin 真实 DOM。M1 root 为 280px|1fr|0px，M4 为 56px|1fr|0px 但仍有杂项，不能只靠 stock 折叠。routes 原 topTab 实际六项，注释“五项”过时。
 
-## 5. 设计语义建议与前后对比
+| 区域 | 实现建议与约束 |
+|---|---|
+| rail | CSS 隐藏 stock sidebar 内容及占位；shell.leading 注入自建两 icon，核实 slot 布局；不 replace root、不删除注册 |
+| rightbar | 保持收起，隐藏 stock 唤起杂项，不替代授权 |
+| main | keyed main=starhive 内重画 30:70 壳，所有路由维持左对话挂载 |
+| overlay | 自有旧顶栏不再占位，避免透明遮挡和残余 padding |
+| 对话头 | 自建统一历史；stock session / Conversation 身份适配，来源缺失显示未知 |
+| 对话正文 | 主 agent 复用 conversation.content factory embedded；不假设 header factory；子 agent 保留 web-conv 投影和受理 |
+| composer | 只重排呈现及隐藏杂项；真实模型选择能力必须取证，不改变主/子受理链 |
+| ToDo | 复用 todoDecide / todoDispatch / tasksGet / auditList 语义；场景/Flow 元数据来源另审 |
+| 三空态域 | 仅 placeholder，不提前实现管理卡片或流程编辑器 |
+| 下区 web-term | 本版不呈现 starhive.lower 终端内容，不保留占位；不移除插件注册或服务能力 |
+| 图标 | 产品仅经 web-icons；原型内联 SVG |
+| 路由 | ToDo #/todo，Scenario #/scn，Flow #/flow，Device #/admin；#/ 与旧 #/conv 兼容统一壳，保留旧会话身份；#/arch 退役策略另审，原型默认 ToDo |
 
-| 之前 | 本版建议 | 理由 |
-|---|---|---|
-| 280px stock 导航或杂项折叠栏 | 56px 两 icon | 降低导航噪音 |
-| 主/子入口与全局对话 tab | 左侧唯一常驻对话 + 会话选择器 | 统一入口，不统一后台身份 |
-| 待办 / 场景 / Flow / 架构 / 管理 | ToDo / Scenario / Flow / Device | 执行最新命名与删除要求 |
-| 为所有域安排内容 | 仅 ToDo 完整；后三域 TODO | 未讨论不预设信息架构 |
-| 七组长列表 | 七类主体按钮，选中组内状态分段 | 适应并排右区，保留分组语义 |
-| 含混“完成” | Todo 决策、Task 事实、里程碑交付分层 | 不污染领域状态机 |
-| 关闭终端 | 收起终端 | 不暗示 kill |
+stock 隐藏候选仍包括 Global panels、Plugins、Automation tasks、More、Search sessions、Account menu、Sessions 常驻列表、View options、Add workspace、New session in Ungrouped、Open/Collapse sidebar、重复 stock 新建/设置；sidebar.brand.mark/name、toggle.badge、panellist、workspaces/directoryFlow、footer.action、settings、settings.launcher；conversation.hero.brand.mark/workspace/workspace.directoryFlow/agentPreset；Choose workspace、Add files or run commands、conversation.input.attachments 和 composer 附加控制。发送/停止是必要控制，不属于杂项。display:contents 槽外壳不等于实际布局盒。
 
-## 6. 落地映射表
+基线影响：§1.3 shell 描述需变为 leading 双 icon、统一 main 左右区、无下区终端；web-term 能力保留并登记暂缓恢复设计。§4.4 四入口受理链、主 agent 不建 Task、embedded 复用、tty 权限及断线纪律全部不变；仅当前界面不暴露终端。§8 原两入口与当前统一入口冲突需追加批准记录。用户批准后由 fixer 先修订基线再动产品，本次不修改任何基线文件。
 
-| 区域 | 实现手段 | 约束 |
-|---|---|---|
-| stock sidebar | CSS 隐藏实际子布局与占位轨道 | 保留注册；display:contents wrapper 不是布局盒 |
-| 两 icon rail | shell.leading 注入自建 rail | fixer 核实 slot 落点；保留 stock root，不 replace root |
-| stock rightbar 与杂项 | CSS 隐藏 / 保持收起 | 不注销插件，不把隐藏当授权 |
-| 原 overlay 导航 | 自有内容停画或重排入 main | 不遗留顶部空白或透明遮挡层 |
-| 左右主体 | keyed main=starhive 面板重画 | 所有四域使用同壳，左侧不能随路由卸载 |
-| 会话头 / 历史 | 自建；现有数据适配 | stock session 与 Conversation 区分真实身份，缺失设备显示未知 |
-| 主 agent 内容 | conversation.content factory embedded | 自建 header；保留 stock prompt 路径 |
-| 子 agent 内容 | 既有 web-conv 投影与 composer | 保留受理、Task、幂等、权限边界 |
-| composer 杂项 | 范围限定 CSS 隐藏 | 保留发送及运行中停止，不隐藏整块 composer.bar |
-| ToDo | 既有 TodoView / API 能力重新排版 | 不修改模型；真实 todoDecide/todoDispatch/tasksGet/auditList 语义保持 |
-| Scenario / Flow / Device | starhive 面板内仅空态 | 先确认范围；不能把改名视作删除后台域能力 |
-| 终端 | 既有 starhive.lower / web-term 外加折叠壳 | 不另在 shell.bottom 实例化第二个终端 |
-| 图标 | 产品统一 web-icons | 原型允许内联 SVG，遵守 P11 |
-| 四域路由 | ToDo #/todo；Scenario #/scn；Flow #/flow；Device #/admin | 本版改标签，不未经讨论重命名 URL |
-| #/ 与旧 #/conv | 统一壳入口，无对话 tab | 产品保留旧会话身份语义；原型回默认 ToDo |
-| 旧 #/arch | 移除可见入口；原型回 ToDo | 产品退役路由的提示/兼容策略待审，不默默还原架构视图 |
-
-“拿掉”候选来自真实 DOM 与题设，全部隐藏可见入口而非移除注册：Global panels、Plugins、Automation tasks、More、Search sessions、Account menu、Sessions 常驻列表、View options、Add workspace、New session in Ungrouped、Open/Collapse sidebar、stock New session 与设置重复入口；sidebar.brand.mark/name、sidebar.toggle.badge、sidebar.panellist、sidebar.workspaces/directoryFlow、sidebar.footer.action、sidebar.settings、settings.launcher；conversation.hero.brand.mark/workspace/workspace.directoryFlow/agentPreset；Choose workspace、Add files or run commands、conversation.input.attachments 及 composer 附加控制。Send message 和执行中停止不属于杂项。不能断言这些都在输入框下；未展开菜单的全部子项不凭空推测，升级时检查动态挂载泄漏。
-
-## 7. 三视图讨论提纲（只提问，不设计）
+## 7. 三视图讨论提纲
 
 ### Scenario
 
-- 主要组织场景、项目还是资源？三者的第一层入口是什么？
-- 是否需要跨设备视角？场景与当前对话是否有关联、是否允许自动筛选？
-- 第一期只读还是可编辑？现有项目薄实体哪些字段必须露出？
-- 空态的第一步由用户创建还是从已有数据选择？
+starhive 开发如何成为持久实体？主体是场景、项目还是资源？ToDo 的场景关联从何而来？是否跨设备？第一版只读还是可编辑？当前对话是否影响筛选？
 
 ### Flow
 
-- 用户主要看定义、运行记录还是待人工确认步骤？
-- automation / review / memory_maint 是否同等展示？
-- 运行失败、uncertain、等待审批分别需要哪些人工动作？
-- 与 ToDo 的跳转边界是什么，避免另建一套决策与调度语义？
+优先看定义、运行还是人工审批？automation/review/memory_maint 如何呈现？与 ToDo 的关联字段/来源是什么？无关联与多关联如何表达？失败与 uncertain 的人工动作如何避免另建状态机？
 
 ### Device
 
-- Device 仅管设备，还是同时包含 agent 定义与 tmux 会话？
-- 原管理的 Vault / Grant / Review 配置 / Memory 确认队列应放哪里？改名并不自动删除这些能力。
-- 设备详情首先关注在线、能力、资源还是执行记录？
-- 是否允许在此创建 shell / 终止会话，权限四段与确认交互如何呈现？
-- 与最左“设置”的职责边界是什么？
+只管设备还是含 agent/tmux？原 Vault/Grant/Review 配置/Memory 确认队列放哪里？终端暂缓期间哪些管理能力必须保留入口？与设置职责如何划分？改名不能自动删除后台能力。
 
-## 8. 对 21 §1.3 / §4.4 的影响与实施 gate
+## 8. 风险与验证清单
 
-1. §1.3 web-shell 改为保留 root、leading 两 icon、统一 main 内左右区和下终端；原 overlay 导航不再占位。
-2. §1.3 web-conv 改为统一可见入口，底层仍按实际来源选择发送/渲染适配。
-3. §1.3 域视图说明要记录四个新标签与架构入口删除；后三域未设计，不自动撤销插件或授权能力。
-4. §4.4 四入口受理链不变，主 agent 不因壳重画而新增 Task。采用已验证 embedded factory，自建 header，重验会话切换、恢复、草稿和发送。
-5. §4.4 tty 权限、generation/pane、控制权、断线不重放、detach≠kill 保持，收起终端不等于安全隔离。
-6. §8 历史“对话两入口”须追加新批准决策；实施先改基线再改产品。本次不修改基线。
+- CSS 隐藏升级脆弱，优先稳定 slot 与自建作用域，避免散列 class 或本地化 aria-label 作唯一锚点；验证 grid 轨道、display:contents、隐藏焦点和快捷键泄漏。
+- 30% 左列要验证长标题/代码、280px 下限及 pill 截断；圆形发送固定尺寸不能 shrink。
+- model pill 是假菜单，真实模型/agent 切换会涉及身份和权限，不能照 mock 擅自接线。
+- ToDo 仍用服务端合法迁移、并发 guard 与实际任务事实；真实失败、离线、加载、无权限不可显示为 mock 成功。
+- 本次未设计场景/Flow 后端关系。只有一个真实场景、没有实际 Flow，筛选数据必须诚实；不得为漂亮 demo 编造关系。
+- 终端移出 UI 不删除能力；恢复项不能丢，终端连接的卸载/保活必须明确，不把不显示等同 terminate。
+- 手工/自动验收：仅两 icon；四英文域；三纯空态；七同级主体且无 roadmap 子导航；20 项 roadmap；全部场景徽标；Flow 无关联/已关联/多选/清除分别 20/0/20/20；已交付也参与筛选；接受和多次派发；dismiss 后 Task 可查；历史与独立草稿；模型菜单外点/Escape；空白发送禁用；无终端 DOM；390/800/1024/1440 宽度与低高度。
 
-## 9. 风险与 fixer 实施清单
+## 9. 复跑
 
-- stock CSS 升级脆弱：避免散列 class / 本地化 aria-label 唯一锚点；用稳定 slot + 自建范围，检查内联网格、display:contents、隐藏节点焦点与快捷键泄漏。
-- 会话合流不是现成接口：必须确认 stock/session 与 Conversation 历史公开能力，不按标题去重，不猜元数据。并发响应隔离、草稿和滚动恢复需要测试。
-- ToDo 状态严格复用服务端 guard；原型不能代替 optimistic conflict、任务受理失败、离线与重复提交验证。刷新失败不能覆盖为成功；显式展示未知 Task 事实。
-- roadmap 为用户给定快照；映射只是 mock，不向真实库导入，不造里程碑 Task 或新 TodoStatus。
-- 长标题和代码块不能撑开双列；窄屏、低高度、ToDo 行内表单和终端同时展开要测。
-- 真实 Task 详情需要既有 attempt/audit 数据，不能沿用固定 mock 事实。dismiss 后 Task 继续可读，是必要回归点。
-- 四域切换不卸载对话。架构入口退役与 Device 承接原管理范围要分开评审。
-- 验收建议：两 icon 数量；杂项无焦点；12 条历史/独立草稿；四个英文标签；三个纯空态；七组；五状态分段；四决策合法性；accepted 行内多次派发；dismiss 不取消 Task；19 条 roadmap 完整性；hash 前进后退；终端开合；Tab/Escape；1440/1024/760/390px 截图。
-
-## 10. 复跑
-
-直接用浏览器打开本目录 `prototype.html`，或运行：
+`prototype.html` 单文件、零依赖、无网络请求，可 file:// 直接打开。或：
 
 ```sh
 python3 -I -m http.server 8765 --bind 127.0.0.1 --directory '/home/grasszhang/workspace/projects/starhive/docs/design/v3-shell'
 ```
 
-浏览 `http://127.0.0.1:8765/prototype.html`。顺序建议：历史切换→写草稿→四域切换→roadmap 接受一条并派发→任务详情→project 忽略已派发 Todo→确认 Task 仍在→终端展开→设计说明。
-
-没有执行浏览器自动化、截图或真实 API 验证；仅完成自包含设计资产。所有变更只新增在指定目录。
-
-## v3.2 配色修订（2026-10-30）
-
-用户反馈：取消偏绿视觉，整体改中性灰。覆盖文件 palette-v3.2-gray.css 已内联至 prototype.html 的既有 style 之后（保持单文件零依赖）。
-
-- 基底：背景 #19191b、工作区 #1e1e20、边线 #363638/#4c4c50
-- 强调：#d4d4d7（主按钮/选中），hover #e5e5e8；选中态靠灰阶明度与 aria 态区分，**不以颜色单独表达状态**
-- 全量覆盖面：主按钮/选中 chip/边框/状态徽标/提示/Task 链接/弹窗/composer/终端/设计说明浮层
+浏览 `http://127.0.0.1:8765/prototype.html`。所有修改仅内存 mock，刷新重置。未执行浏览器自动化或截图验证，不把原型作为产品验收证据。
