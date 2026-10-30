@@ -99,13 +99,20 @@ export const shellStyles = `
 .sh-session-option { display: block; width: 100%; text-align: left; padding: 8px 10px; }
 .sh-session-option strong { display: block; font-size: 12px; font-weight: 550; }
 .sh-session-option small { display: block; color: var(--sh-muted); font-size: 11px; }
-.sh-chat-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow: auto; padding: 14px; }
+.sh-chat-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow: hidden; padding: 14px; }
 .sh-chat-embed {
-  position: relative; flex: 1 1 auto; min-height: 240px;
+  position: relative; flex: 1 1 auto; min-height: 0;
   border: 1px solid var(--sh-line); border-radius: 10px;
   background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary);
   overflow: hidden;
+  display: flex; flex-direction: column;
 }
+/* Stretch the stock embedded body so the conversation fills the column and the
+ * composer seat sits at the bottom (stock full-page layout relies on parent
+ * flex sizing the same way). */
+.sh-chat-embed .wSkVaW_body { flex: 1 1 auto; min-height: 0; }
+.sh-chat-embed .wSkVaW_scrollBody { flex: 1 1 auto; min-height: 0; }
+.sh-chat-embed .wSkVaW_composerSeat { flex: 0 0 auto; margin-top: auto; }
 /*
  * Stock tertiary/caption labels are #81858c (3.7:1 on white). Lift them to the
  * v3 muted token inside the embed only, and only for the light stock theme so a

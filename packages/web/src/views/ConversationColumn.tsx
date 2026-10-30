@@ -526,12 +526,14 @@ export function StarhiveChatContent({
         : 'blank'
   const settling =
     shellPhase === 'blank' && session.openState === 'loading' && summaryBlank !== true
-  const hero = shellPhase === 'blank' && (session.openState === 'open' || summaryBlank === true)
-  const phase = settling ? 'settling' : hero ? 'hero' : 'active'
+  // Composer stays pinned to the bottom even for blank sessions (user call):
+  // never request the stock hero layout; empty conversations render the normal
+  // chat shell with an empty message area.
+  const phase = settling ? 'settling' : 'active'
 
   return renderFactorySlot(
     'conversation.content',
-    { variant: 'embedded', phase, hero },
+    { variant: 'embedded', phase, hero: false },
     { slots: { views: ChatViewSeat as ComponentType<any> } },
   )
 }
