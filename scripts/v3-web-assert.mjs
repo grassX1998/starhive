@@ -1,0 +1,796 @@
+#!/usr/bin/env node
+/**
+ * v3 web assertion: the v3.4 layout baseline over real control data.
+ *
+ * Preconditions (provided by docs/evidence/v3-web/run.sh):
+ *   - `dsh --profile default` is serving the web shell from a fresh
+ *     STARHIVE_HOME (the profile seeds the v3 roadmap ToDo rows and the
+ *     `scn_starhive_dev` scenario at apply);
+ *   - `@starhive/control/transport` is listening with the M1 node token.
+ *
+ * What this checks:
+ *   1. 56px icon rail (new conversation + settings) and the permanent 25%
+ *      conversation column (min 260px); stock sidebar hidden, no stock main
+ *      conversation, no overlay topbar, no terminal DOM;
+ *   2. exactly four tabs: ToDo (default) / Scenario / Flow / Device;
+ *   3. ToDo: seven peer group chips, roadmap selected, 20 seeded rows with
+ *      scenario badges and "未关联 Flow"; chip filtering (linked=0,
+ *      unlinked+linked=20, clear=20) including delivered rows;
+ *   4. legacy decision flow still works: propose → accept → dispatch → task
+ *      facts/audit;
+ *   5. composer sends through conversations/open + tasks/submit;
+ *   6. Scenario / Flow / Device are plain "待讨论" placeholders.
+ *
+ * Usage:
+ *   node scripts/v3-web-assert.mjs <url> --transport ws://127.0.0.1:8795/node
+ *     [--node-token token] [--json report.json] [--dom-dir dir] [--shot-dir dir]
+ *     [--wait-ms 20000] [--chrome path]
+ *
+ * Exit code 0 only when every check passes.
+ */
+import { spawn } from 'node:child_process'
+import { createRequire } from 'node:module'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const requireFromControl = createRequire(
+  new URL('../packages/control/package.json', import.meta.url),
+)
+const { WebSocket: NodeWebSocket } = requireFromControl('ws')
+
+const args = process.argv.slice(2)
+const url = args.shift()
+if (!url) {
+  console.error('usage: v3-web-assert.mjs <url> --transport ws://... [options]')
+  process.exit(2)
+}
+
+const opts = {
+  transport: null,
+  nodeToken: 'starhive-m1-node',
+  json: null,
+  domDir: null,
+  shotDir: null,
+  waitMs: 20000,
+  chrome: null,
+  deviceId: 'dev_starhive_desktop',
+}
+while (args.length) {
+  const flag = args.shift()
+  const value = args.shift()
+  if (flag === '--transport') opts.transport = value
+  else if (flag === '--node-token') opts.nodeToken = value
+  else if (flag === '--json') opts.json = value
+  else if (flag === '--dom-dir') opts.domDir = value
+  else if (flag === '--shot-dir') opts.shotDir = value
+  else if (flag === '--wait-ms') opts.waitMs = Number(value)
+  else if (flag === '--chrome') opts.chrome = value
+  else if (flag === '--device-id') opts.deviceId = value
+  else {
+    console.error(`unknown flag: ${flag}`)
+    process.exit(2)
+  }
+}
+if (!opts.transport) {
+  console.error('--transport is required (e.g. ws://127.0.0.1:8795/node)')
+  process.exit(2)
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const nowIso = () => new Date().toISOString()
+const randomId = () => globalThis.crypto.randomUUID()
+
+// ---------------------------------------------------------------------------
+// mock node over the transport gateway
+// ---------------------------------------------------------------------------
+
+function envelope(type, payload) {
+  return {
+    v: 1,
+    type,
+    messageId: randomId(),
+    correlationId: randomId(),
+    sentAt: nowIso(),
+    payload,
+  }
+}
+
+function startMockNode() {
+  const stats = { dispatches: [], acks: 0, receipts: [], errors: [] }
+  const socket = new NodeWebSocket(opts.transport, {
+    headers: { Authorization: `Bearer ${opts.nodeToken}` },
+  })
+
+  const send = (value) => {
+    if (socket.readyState === NodeWebSocket.OPEN) socket.send(JSON.stringify(value))
+  }
+
+  const receipt = (dispatch, evidence) =>
+    send(
+      envelope('task.receipt', {
+        taskId: dispatch.payload.taskId,
+        attemptId: dispatch.payload.attemptId,
+        evidence,
+      }),
+    )
+
+  const ready = new Promise((resolve, reject) => {
+    socket.once('open', () => {
+      send(
+        envelope('device.register', {
+          deviceId: opts.deviceId,
+          publicKey: 'v3-web-assert',
+          capabilities: { os: 'linux', role: 'mock-node' },
+        }),
+      )
+      stats.registeredAt = nowIso()
+      resolve()
+    })
+    socket.once('error', reject)
+    socket.once('unexpected-response', (_request, response) =>
+      reject(new Error(`transport handshake failed: HTTP ${response.statusCode}`)),
+    )
+  })
+
+  socket.on('message', (data) => {
+    let message
+    try {
+      message = JSON.parse(Buffer.isBuffer(data) ? data.toString('utf8') : String(data))
+    } catch (error) {
+      stats.errors.push(`parse: ${String(error)}`)
+      return
+    }
+    if (message !== null && typeof message === 'object' && message.kind === 'transport.ack') {
+      stats.acks += 1
+      return
+    }
+    if (message?.type !== 'task.dispatch') return
+
+    stats.dispatches.push({
+      taskId: message.payload.taskId,
+      attemptId: message.payload.attemptId,
+      kind: message.payload.kind,
+      runtime: message.payload.runtime,
+      prompt: message.payload.prompt,
+      receivedAt: nowIso(),
+    })
+    send({
+      kind: 'transport.ack',
+      messageId: message.messageId,
+      at: nowIso(),
+      duplicate: false,
+    })
+    receipt(message, { kind: 'started' })
+    setTimeout(() => {
+      const evidence = { kind: 'result', outcome: 'succeeded', artifacts: [] }
+      receipt(message, evidence)
+      stats.receipts.push({ taskId: message.payload.taskId, evidence: evidence.kind })
+    }, 150)
+  })
+
+  return {
+    stats,
+    ready,
+    close: () => {
+      try {
+        socket.close()
+      } catch {
+        /* already closed */
+      }
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// dependency-free CDP driver
+// ---------------------------------------------------------------------------
+
+const chromeBin =
+  opts.chrome ??
+  join(process.env.HOME ?? '', '.cache/ms-playwright/chromium-1223/chrome-linux64/chrome')
+const userDataDir = mkdtempSync(join(tmpdir(), 'starhive-v3-cdp-'))
+const port = 9733 + Math.floor(Math.random() * 200)
+
+const chrome = spawn(
+  chromeBin,
+  [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--disable-dev-shm-usage',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-networking',
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ],
+  { stdio: 'ignore' },
+)
+
+const consoleErrors = []
+const consoleMessages = []
+const checks = []
+
+async function waitForDevtools() {
+  for (let i = 0; i < 100; i += 1) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/json/version`)
+      if (response.ok) return await response.json()
+    } catch {
+      /* retry */
+    }
+    await sleep(100)
+  }
+  throw new Error('chromium devtools endpoint did not come up')
+}
+
+function connect(wsUrl) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(wsUrl)
+    const pending = new Map()
+    let seq = 0
+    socket.addEventListener('message', (event) => {
+      const message = JSON.parse(event.data)
+      if (message.id && pending.has(message.id)) {
+        const { resolve: done, reject: fail } = pending.get(message.id)
+        pending.delete(message.id)
+        if (message.error) fail(new Error(JSON.stringify(message.error)))
+        else done(message.result)
+        return
+      }
+      if (message.method === 'Runtime.consoleAPICalled') {
+        const text = (message.params.args ?? [])
+          .map((arg) => arg.value ?? arg.description ?? arg.type)
+          .join(' ')
+        consoleMessages.push(text)
+        if (message.params.type === 'error') consoleErrors.push(text)
+      } else if (message.method === 'Runtime.exceptionThrown') {
+        const text = message.params.exceptionDetails?.exception?.description ?? 'page exception'
+        consoleErrors.push(text)
+      } else if (message.method === 'Log.entryAdded') {
+        const entry = message.params.entry
+        if (entry.level === 'error') consoleErrors.push(entry.text)
+      }
+    })
+    socket.addEventListener('error', (event) => reject(event.error ?? new Error('ws error')))
+    socket.addEventListener('open', () =>
+      resolve({
+        send(method, params = {}) {
+          const id = ++seq
+          return new Promise((done, fail) => {
+            pending.set(id, { resolve: done, reject: fail })
+            socket.send(JSON.stringify({ id, method, params }))
+          })
+        },
+        close() {
+          socket.close()
+        },
+      }),
+    )
+  })
+}
+
+function cleanup() {
+  try {
+    chrome.kill('SIGKILL')
+  } catch {
+    /* already gone */
+  }
+  try {
+    rmSync(userDataDir, { recursive: true, force: true })
+  } catch {
+    /* best effort */
+  }
+}
+
+let client
+let mock
+let exitCode = 1
+
+try {
+  mock = startMockNode()
+  await mock.ready
+  await sleep(300)
+
+  await waitForDevtools()
+  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
+  const page = targets.find((target) => target.type === 'page')
+  if (!page) throw new Error('no page target')
+  client = await connect(page.webSocketDebuggerUrl)
+  await client.send('Page.enable')
+  await client.send('Runtime.enable')
+  await client.send('Log.enable')
+  await client.send('Emulation.setDeviceMetricsOverride', {
+    width: 1280,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  })
+
+  const evaluate = async (expression) => {
+    const result = await client.send('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    })
+    if (result.exceptionDetails) {
+      throw new Error(result.exceptionDetails.exception?.description ?? 'evaluate failed')
+    }
+    return result.result?.value
+  }
+
+  const waitUntil = async (expression, timeout = opts.waitMs) => {
+    const deadline = Date.now() + timeout
+    while (Date.now() < deadline) {
+      try {
+        if ((await evaluate(expression)) === true) return true
+      } catch {
+        /* page still navigating */
+      }
+      await sleep(100)
+    }
+    return false
+  }
+
+  const check = (name, value, detail) => {
+    const ok = value === true
+    checks.push({ name, ok, detail })
+    if (!ok) console.error(`CHECK FAILED: ${name} -> ${JSON.stringify(detail)}`)
+    return ok
+  }
+
+  const checkExpression = async (name, expression) => {
+    const value = await evaluate(expression)
+    return check(name, value === true, value)
+  }
+
+  const click = async (selector) => {
+    const ok = await evaluate(`(() => {
+      const node = document.querySelector(${JSON.stringify(selector)})
+      if (node === null) return false
+      node.click()
+      return true
+    })()`)
+    return check(`click ${selector}`, ok === true, ok)
+  }
+
+  const setValue = async (selector, value) => {
+    const ok = await evaluate(`(() => {
+      const node = document.querySelector(${JSON.stringify(selector)})
+      if (node === null) return false
+      const proto = node instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+      if (setter === undefined) return false
+      setter.call(node, ${JSON.stringify(value)})
+      node.dispatchEvent(new Event('input', { bubbles: true }))
+      return true
+    })()`)
+    return check(`set ${selector}`, ok === true, ok)
+  }
+
+  const text = async (selector) =>
+    evaluate(`document.querySelector(${JSON.stringify(selector)})?.textContent ?? ''`)
+
+  const snapshot = async (kind) => {
+    const html = await evaluate('document.documentElement.outerHTML')
+    const shot = await client.send('Page.captureScreenshot', {
+      format: 'png',
+      captureBeyondViewport: true,
+    })
+    if (opts.domDir) {
+      mkdirSync(opts.domDir, { recursive: true })
+      writeFileSync(join(opts.domDir, `${kind}.html`), html)
+    }
+    if (opts.shotDir) {
+      mkdirSync(opts.shotDir, { recursive: true })
+      writeFileSync(join(opts.shotDir, `${kind}.png`), Buffer.from(shot.data, 'base64'))
+    }
+  }
+
+  const dismissPreviewNotice = async () => {
+    await sleep(200)
+    const clicked = await evaluate(`(() => {
+      const dialog = document.querySelector('[role="dialog"][aria-label="Preview Notice"]')
+      if (dialog === null) return false
+      const buttons = Array.from(dialog.querySelectorAll('button'))
+      const button = buttons.find((item) => /continue|继续/i.test(item.textContent ?? '')) ?? buttons[0]
+      if (button === undefined) return false
+      button.click()
+      return true
+    })()`)
+    if (clicked) await sleep(300)
+  }
+
+  /** Call one starhive RPC endpoint from the page (owner-authenticated). */
+  const apiCall = async (endpoint, payload) => {
+    const body = JSON.stringify({
+      type: 'client-request',
+      rpcId: randomId(),
+      method: 'starhive',
+      payload: { endpoint, payload },
+    })
+    return evaluate(`fetch('/api/starhive', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: ${JSON.stringify(body)},
+    }).then((response) => response.json()).then((value) => value.result)`)
+  }
+
+  await client.send('Page.navigate', { url })
+  const ready = await waitUntil(
+    `Boolean(document.querySelector('[data-starhive-panel="starhive"] [data-starhive-rail] [data-starhive-action="new-conversation"]') && document.querySelector('[data-starhive-panel="starhive"] [data-starhive-chat]') && document.querySelector('[data-starhive-panel="starhive"] [data-starhive-view="todo"]'))`,
+  )
+  checks.push({ name: 'v3 shell ready (rail + chat column + ToDo)', ok: ready, value: ready })
+  await dismissPreviewNotice()
+  await sleep(300)
+
+  // ---------------------------------------------------------- layout/routes
+  await checkExpression('default hash is #/todo', `location.hash === '#/todo'`)
+  await checkExpression(
+    'exactly four workspace tabs in order',
+    `(() => {
+      const ids = Array.from(document.querySelectorAll('[data-starhive-tab]')).map((n) => n.getAttribute('data-starhive-tab'))
+      return JSON.stringify(ids) === JSON.stringify(['todo', 'scenario', 'flow', 'device'])
+    })()`,
+  )
+  await checkExpression(
+    'ToDo tab is current by default',
+    `document.querySelector('[data-starhive-tab="todo"]')?.getAttribute('aria-current') === 'page'`,
+  )
+  await checkExpression(
+    'stock sidebar is hidden by CSS',
+    `(() => {
+      const node = document.querySelector('[data-slot="sidebar"]')
+      return node !== null && getComputedStyle(node).display === 'none'
+    })()`,
+  )
+  await checkExpression(
+    'stock main conversation is not mounted',
+    `document.querySelector('[data-slot="main"] [data-slot="main.conversation"]') === null`,
+  )
+  await checkExpression('old overlay topbar is gone', `document.querySelector('[data-starhive-topbar]') === null`)
+  await checkExpression(
+    'no main/sub conversation switch',
+    `document.querySelector('[data-starhive-conv-mode]') === null && document.querySelectorAll('[data-starhive-conv-mode]').length === 0`,
+  )
+  await checkExpression(
+    'no terminal entry or xterm DOM',
+    `document.querySelector('[data-starhive-terminal]') === null
+      && document.querySelector('[data-starhive-view="term"]') === null
+      && document.querySelector('.xterm') === null`,
+  )
+  await checkExpression(
+    'chat column is 25% of the work area',
+    `(() => {
+      const work = document.querySelector('[data-starhive-work]')
+      const chat = document.querySelector('[data-starhive-chat]')
+      if (work === null || chat === null) return false
+      const w = work.getBoundingClientRect().width
+      const c = chat.getBoundingClientRect().width
+      return w > 0 && c >= 260 && Math.abs(c / w - 0.25) < 0.02
+    })()`,
+  )
+  await checkExpression(
+    'rail is 56px wide',
+    `(() => {
+      const rail = document.querySelector('[data-starhive-rail]')
+      return rail !== null && Math.abs(rail.getBoundingClientRect().width - 56) < 1
+    })()`,
+  )
+  await click('[data-starhive-action="open-settings"]')
+  const settingsMenu = await waitUntil(
+    `document.querySelectorAll('[data-starhive-settings-item]').length === 2`,
+  )
+  checks.push({ name: 'settings menu has two placeholder items', ok: settingsMenu, value: settingsMenu })
+  await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))')
+
+  // ------------------------------------------------------------- ToDo group
+  await checkExpression(
+    'seven subject group chips, roadmap selected',
+    `(() => {
+      const chips = Array.from(document.querySelectorAll('[data-starhive-todo-group-tab]'))
+      const ids = chips.map((n) => n.getAttribute('data-starhive-todo-group-tab'))
+      const expected = ['device','agent','scenario','project','roadmap','review','system']
+      return JSON.stringify(ids) === JSON.stringify(expected)
+        && document.querySelector('[data-starhive-todo-group-tab="roadmap"]')?.getAttribute('aria-pressed') === 'true'
+    })()`,
+  )
+  const roadmapReady = await waitUntil(
+    `document.querySelectorAll('[data-starhive-todo-group="roadmap"] [data-starhive-todo]').length === 20`,
+  )
+  checks.push({ name: 'roadmap group renders all 20 seeded rows', ok: roadmapReady, value: roadmapReady })
+  await checkExpression(
+    'every roadmap row has the starhive-dev scene badge',
+    `(() => {
+      const rows = Array.from(document.querySelectorAll('[data-starhive-todo-group="roadmap"] [data-starhive-todo]'))
+      return rows.length === 20 && rows.every((row) => row.querySelector('[data-starhive-todo-scenario="scn_starhive_dev"]') !== null)
+    })()`,
+  )
+  await checkExpression(
+    'every roadmap row shows 未关联 Flow (no invented flow)',
+    `(() => {
+      const rows = Array.from(document.querySelectorAll('[data-starhive-todo-group="roadmap"] [data-starhive-todo]'))
+      return rows.length === 20 && rows.every((row) => row.querySelector('[data-starhive-todo-flow="unlinked"]') !== null)
+    })()`,
+  )
+  await checkExpression(
+    '20 rows split into 14 proposed + 1 deferred + 5 delivered',
+    `(() => {
+      const proposed = document.querySelectorAll('[data-starhive-todo-group="roadmap"] [data-starhive-todo-status="proposed"] [data-starhive-todo]').length
+      const deferred = document.querySelectorAll('[data-starhive-todo-group="roadmap"] [data-starhive-todo-status="deferred"] [data-starhive-todo]').length
+      const delivered = document.querySelectorAll('[data-starhive-todo-group="roadmap"] [data-starhive-todo-status="delivered"] [data-starhive-todo]').length
+      return proposed === 14 && deferred === 1 && delivered === 5
+    })()`,
+  )
+  await checkExpression(
+    'delivered rows have no decision actions',
+    `(() => {
+      const rows = Array.from(document.querySelectorAll('[data-starhive-todo-group="roadmap"] [data-starhive-todo][data-todo-delivered="true"]'))
+      return rows.length === 5 && rows.every((row) => row.querySelector('[data-starhive-action^="todo-"]') === null)
+    })()`,
+  )
+  await checkExpression(
+    'roadmap count starts at 20 / 20',
+    `(document.querySelector('[data-starhive-todo-count]')?.textContent ?? '').includes('显示 20 / 20')`,
+  )
+  await snapshot('todo-roadmap')
+
+  // ------------------------------------------------------ roadmap filtering
+  await click('[data-starhive-filter-flow="linked"]')
+  const linkedEmpty = await waitUntil(
+    `(document.querySelector('[data-starhive-todo-count]')?.textContent ?? '').includes('显示 0 / 20')
+      && document.querySelector('[data-starhive-todo-empty]') !== null`,
+  )
+  checks.push({ name: 'linked-only filter yields 0 rows + explicit empty state', ok: linkedEmpty, value: linkedEmpty })
+  await click('[data-starhive-filter-flow="unlinked"]')
+  const bothFlow = await waitUntil(
+    `(document.querySelector('[data-starhive-todo-count]')?.textContent ?? '').includes('显示 20 / 20')`,
+  )
+  checks.push({ name: 'unlinked + linked (same-dimension OR) yields 20', ok: bothFlow, value: bothFlow })
+  await click('[data-starhive-action="clear-filters"]')
+  const cleared = await waitUntil(
+    `(document.querySelector('[data-starhive-todo-count]')?.textContent ?? '').includes('显示 20 / 20')
+      && document.querySelectorAll('[data-starhive-filter-flow][aria-pressed="true"], [data-starhive-filter-scene][aria-pressed="true"]').length === 0`,
+  )
+  checks.push({ name: 'clear filters restores 20 and resets chip state', ok: cleared, value: cleared })
+  await click('[data-starhive-filter-scene="scn_starhive_dev"]')
+  await waitUntil(`document.querySelector('[data-starhive-filter-scene="scn_starhive_dev"]')?.getAttribute('aria-pressed') === 'true'`)
+  await checkExpression(
+    'scene filter is a real starhive-dev chip and keeps 20',
+    `(document.querySelector('[data-starhive-filter-scene="scn_starhive_dev"]')?.textContent ?? '').includes('starhive 开发')
+      && (document.querySelector('[data-starhive-todo-count]')?.textContent ?? '').includes('显示 20 / 20')`,
+  )
+  await click('[data-starhive-filter-scene="scn_starhive_dev"]')
+
+  // ------------------------------------- decisions still work (project group)
+  const proposed = await apiCall('todo/propose', {
+    subject: 'project:v3-web',
+    subjectKind: 'project',
+    title: 'v3 web decision flow',
+    body: 'proposed by the v3 assertion',
+    dedupKey: 'v3-web-project-todo',
+  })
+  const projectTodo = proposed?.ok === true ? proposed.value.todo : null
+  check('todo/propose through the RPC bridge', projectTodo !== null, proposed)
+  // The view loaded before this RPC proposal; refresh once so the project row
+  // is present when its group chip is selected.
+  await click('[data-starhive-view="todo"] [data-starhive-action="refresh"]')
+  await sleep(400)
+  await click('[data-starhive-todo-group-tab="project"]')
+  const projectRowReady = await waitUntil(
+    `document.querySelector('[data-starhive-todo-group="project"] [data-starhive-todo="${projectTodo?.id ?? ''}"]') !== null`,
+  )
+  checks.push({ name: 'project group shows the proposed Todo', ok: projectRowReady, value: projectRowReady })
+  await click(`[data-starhive-todo="${projectTodo?.id ?? ''}"] [data-starhive-action="todo-accept"]`)
+  const accepted = await waitUntil(
+    `(() => {
+      const row = document.querySelector('[data-starhive-todo="${projectTodo?.id ?? ''}"]')
+      return row !== null && row.getAttribute('data-todo-status') === 'accepted'
+        && row.querySelector('[data-starhive-todo-dispatch]') !== null
+    })()`,
+  )
+  checks.push({ name: 'accept → row accepted with dispatch form', ok: accepted, value: accepted })
+  await setValue(
+    `[data-starhive-todo="${projectTodo?.id ?? ''}"] [data-starhive-todo-prompt]`,
+    'v3 web dispatch prompt',
+  )
+  await click(`[data-starhive-todo="${projectTodo?.id ?? ''}"] [data-starhive-action="todo-dispatch"]`)
+  const dispatched = await waitUntil(
+    `(() => {
+      const notice = document.querySelector('[data-starhive-notice="ok"]')
+      const row = document.querySelector('[data-starhive-todo="${projectTodo?.id ?? ''}"]')
+      return notice !== null && notice.textContent.includes('已派发任务')
+        && row !== null && row.querySelector('[data-starhive-todo-task]') !== null
+    })()`,
+  )
+  checks.push({ name: 'dispatch creates a Task linked on the Todo row', ok: dispatched, value: dispatched })
+  const mockSawDispatch = await (async () => {
+    const deadline = Date.now() + 10000
+    while (Date.now() < deadline) {
+      if (mock.stats.dispatches.some((item) => item.prompt === 'v3 web dispatch prompt')) return true
+      await sleep(100)
+    }
+    return false
+  })()
+  check('mock node received the Todo dispatch', mockSawDispatch, mockSawDispatch)
+  let terminal = false
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const value = await evaluate(`(() => {
+      const row = document.querySelector('[data-starhive-todo="${projectTodo?.id ?? ''}"] [data-starhive-todo-task]')
+      if (row === null) return false
+      const status = row.getAttribute('data-task-status')
+      return status === 'succeeded' || status === 'failed' || status === 'cancelled'
+    })()`)
+    if (value === true) {
+      terminal = true
+      break
+    }
+    await evaluate(`document.querySelector('[data-starhive-view="todo"] [data-starhive-action="refresh"]')?.click()`)
+    await sleep(300)
+  }
+  check('linked Task reaches a terminal status', terminal, terminal)
+  await click(`[data-starhive-todo="${projectTodo?.id ?? ''}"] [data-starhive-action="todo-task-detail"]`)
+  const detailLoaded = await waitUntil(
+    `Boolean(document.querySelector('[data-starhive-todo="${projectTodo?.id ?? ''}"] [data-starhive-task-detail] [data-starhive-audit]'))`,
+  )
+  checks.push({ name: 'task detail loads attempt timeline + audit', ok: detailLoaded, value: detailLoaded })
+  await snapshot('todo-project-detail')
+
+  // --------------------------------------------------------- conversation
+  await click('[data-starhive-todo-group-tab="roadmap"]')
+  await checkExpression(
+    'model pill shows agent name · model group',
+    `(() => {
+      const label = document.querySelector('[data-starhive-model-pill]')?.textContent ?? ''
+      return label.includes('Starhive Local') && label.includes('group/main')
+    })()`,
+  )
+  await checkExpression(
+    'composer send is disabled while empty',
+    `document.querySelector('[data-starhive-send]')?.disabled === true`,
+  )
+  await setValue('[data-starhive-composer-input]', 'v3 web conversation turn')
+  await waitUntil(`document.querySelector('[data-starhive-send]')?.disabled === false`)
+  await checkExpression('composer send enables after input', `document.querySelector('[data-starhive-send]')?.disabled === false`)
+  await click('[data-starhive-send]')
+  const sent = await waitUntil(
+    `(document.querySelector('[data-starhive-notice="ok"]')?.textContent ?? '').includes('已受理任务')`,
+  )
+  checks.push({ name: 'composer submits through conversations/open + tasks/submit', ok: sent, value: sent })
+  const mockSawConversation = await (async () => {
+    const deadline = Date.now() + 10000
+    while (Date.now() < deadline) {
+      if (mock.stats.dispatches.some((item) => item.prompt === 'v3 web conversation turn')) return true
+      await sleep(100)
+    }
+    return false
+  })()
+  check('mock node received the conversation Task', mockSawConversation, mockSawConversation)
+  await click('[data-starhive-session-picker]')
+  const historyLoaded = await waitUntil(
+    `document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]').length >= 1`,
+  )
+  checks.push({ name: 'session picker lists the unified history', ok: historyLoaded, value: historyLoaded })
+  await checkExpression(
+    'history entry shows source / agent / device / time',
+    `(() => {
+      const entry = document.querySelector('[data-starhive-session-history] [data-starhive-session-id]')
+      const label = entry?.textContent ?? ''
+      return label.includes('直接') && label.includes('Starhive Local')
+        && label.includes('dev_starhive_desktop')
+    })()`,
+  )
+  await snapshot('conversation')
+
+  // ------------------------------------------------------------- new session
+  const historyBefore = await evaluate(
+    `document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]').length`,
+  )
+  await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))')
+  await click('[data-starhive-action="new-conversation"]')
+  const newSession = await waitUntil(
+    `(document.querySelector('[data-starhive-session-picker] strong')?.textContent ?? '') === '新会话'`,
+  )
+  checks.push({ name: 'rail new-conversation opens and selects a fresh session', ok: newSession, value: newSession })
+  await click('[data-starhive-session-picker]')
+  const historyGrew = await waitUntil(
+    `document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]').length > ${historyBefore}`,
+  )
+  checks.push({ name: 'new conversation appears in the unified history', ok: historyGrew, value: historyGrew })
+  await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))')
+
+  // ------------------------------------------------------- three empty views
+  for (const [tab, view, title] of [
+    ['scenario', 'scenario', 'Scenario'],
+    ['flow', 'flow', 'Flow'],
+    ['device', 'device', 'Device'],
+  ]) {
+    await click(`[data-starhive-tab="${tab}"]`)
+    const mounted = await waitUntil(
+      `location.hash === '#/${tab}' && Boolean(document.querySelector('[data-starhive-view="${view}"]'))`,
+    )
+    checks.push({ name: `${title} route shows its placeholder`, ok: mounted, value: mounted })
+    await checkExpression(
+      `${title} is a plain 待讨论 placeholder`,
+      `(() => {
+        const node = document.querySelector('[data-starhive-view="${view}"]')
+        return node !== null && (node.textContent ?? '').includes('待与用户讨论后设计')
+          && node.querySelector('button') === null && node.querySelector('input') === null
+      })()`,
+    )
+    await snapshot(view)
+  }
+  await click('[data-starhive-tab="todo"]')
+  await waitUntil(`location.hash === '#/todo'`)
+
+  // --------------------------------------------------------- responsive shell
+  for (const width of [1440, 1024, 800, 390]) {
+    await client.send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    })
+    await sleep(250)
+    const noOverflow = await evaluate(
+      `document.documentElement.scrollWidth <= ${width + 1}`,
+    )
+    check(`no horizontal overflow at ${width}px`, noOverflow, noOverflow)
+    if (width <= 800) {
+      const stacked = await evaluate(`(() => {
+        const chat = document.querySelector('[data-starhive-chat]')
+        const domain = document.querySelector('[data-starhive-domain]')
+        if (chat === null || domain === null) return false
+        return chat.getBoundingClientRect().top < domain.getBoundingClientRect().top
+      })()`)
+      check(`conversation-first stacked layout at ${width}px`, stacked, stacked)
+    }
+  }
+  await client.send('Emulation.setDeviceMetricsOverride', {
+    width: 1280,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  })
+
+  const normalConsoleErrors = [...consoleErrors]
+  checks.push({
+    name: 'console errors zero',
+    ok: normalConsoleErrors.length === 0,
+    value: normalConsoleErrors,
+  })
+
+  const failed = checks.filter((item) => !item.ok)
+  const report = {
+    pass: ready && failed.length === 0,
+    url,
+    transport: opts.transport,
+    checks,
+    failed: failed.map((item) => item.name),
+    mockNode: mock.stats,
+    consoleErrors,
+    starhiveConsole: consoleMessages.filter((message) => message.includes('starhive')),
+    projectTodoId: projectTodo?.id ?? null,
+  }
+  if (opts.json) writeFileSync(opts.json, `${JSON.stringify(report, null, 2)}\n`)
+  console.log(JSON.stringify(report, null, 2))
+  exitCode = report.pass ? 0 : 1
+} catch (error) {
+  console.error('v3-web-assert failed:', error)
+  const report = {
+    pass: false,
+    url,
+    checks,
+    mockNode: mock?.stats,
+    consoleErrors,
+    error: String(error?.stack ?? error),
+  }
+  if (opts.json) writeFileSync(opts.json, `${JSON.stringify(report, null, 2)}\n`)
+} finally {
+  mock?.close()
+  client?.close()
+  cleanup()
+  process.exit(exitCode)
+}

@@ -2,4 +2,4 @@
 status: PASS
 PASS docs/evidence/m4-web/results.json exists :: /home/grasszhang/workspace/projects/starhive/docs/evidence/m4-web/results.json
 PASS m4-web assertion status PASS :: PASS
-PASS m4-web assertions all pass :: {"total":20,"pass":20,"fail":0}
+PASS m4-web assertions all pass :: {"total":16,"pass":16,"fail":0}

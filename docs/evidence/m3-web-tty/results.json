@@ -1,21 +1,21 @@
 {
-  "runAt": "2026-10-29T16:40:10.695Z",
+  "runAt": "2026-10-30T06:33:22.495Z",
   "status": "PASS",
   "assertions": [
     {
       "name": "agentd provisioned and claimed a real tmux session",
       "pass": true,
-      "detail": "{\"instanceId\":\"inst_m3_web_tty\",\"agentDefinitionId\":\"agt_797c49bff12b461f8a89b087e081bb50\",\"definitionRevision\":\"v1\",\"socket\":\"starhive-m3-web-tty-1764605\",\"sessionName\":\"starhive-m3-web-tty-1764605\",\"sessionId\":\"$0\",\"paneId\":\"%0\",\"generation\":1,\"state\":\"claimed\",\"updatedAt\":\"2026-10-29T16:40:10.169Z\"}"
+      "detail": "{\"instanceId\":\"inst_m3_web_tty\",\"agentDefinitionId\":\"agt_151c928875a14385b2df63bbb6ee3a29\",\"definitionRevision\":\"v1\",\"socket\":\"starhive-m3-web-tty-1931694\",\"sessionName\":\"starhive-m3-web-tty-1931694\",\"sessionId\":\"$0\",\"paneId\":\"%0\",\"generation\":1,\"state\":\"claimed\",\"updatedAt\":\"2026-10-30T06:33:21.953Z\"}"
     },
     {
       "name": "T1 tty/sessions lists the device and its tty agent",
       "pass": true,
-      "detail": "[{\"id\":\"dev_m3_webtty_node\",\"name\":\"dev_m3_webtty_node\",\"online\":true,\"ttyAgents\":[{\"agentDefId\":\"agt_797c49bff12b461f8a89b087e081bb50\",\"name\":\"m3-web-tty agent\",\"version\":\"v1\"}]}]"
+      "detail": "[{\"id\":\"dev_m3_webtty_node\",\"name\":\"dev_m3_webtty_node\",\"online\":true,\"ttyAgents\":[{\"agentDefId\":\"agt_151c928875a14385b2df63bbb6ee3a29\",\"name\":\"m3-web-tty agent\",\"version\":\"v1\"}]}]"
     },
     {
       "name": "T2 tty/attach returned an attachment handle",
       "pass": true,
-      "detail": "att_371fd5bcdfc9a27a"
+      "detail": "att_5c83fc2e25d8f5b5"
     },
     {
       "name": "T2 attach produced the bounded snapshot",
@@ -25,7 +25,7 @@
     {
       "name": "T2 tty/sessions now projects the observed stream as claimed/attached",
       "pass": true,
-      "detail": "[{\"deviceId\":\"dev_m3_webtty_node\",\"deviceName\":\"dev_m3_webtty_node\",\"online\":true,\"streamId\":\"tty:$0:%0\",\"paneId\":\"%0\",\"generation\":1,\"lastSeq\":1,\"mode\":\"agent\",\"attached\":true,\"claimed\":true,\"lastSeenAt\":\"2026-10-29T16:40:10.186Z\"}]"
+      "detail": "[{\"deviceId\":\"dev_m3_webtty_node\",\"deviceName\":\"dev_m3_webtty_node\",\"online\":true,\"streamId\":\"tty:$0:%0\",\"paneId\":\"%0\",\"generation\":1,\"lastSeq\":1,\"mode\":\"agent\",\"attached\":true,\"claimed\":true,\"lastSeenAt\":\"2026-10-30T06:33:21.970Z\"}]"
     },
     {
       "name": "T2 typed echo is visible in the relayed output",
@@ -114,7 +114,7 @@
     "fail": 0
   },
   "tmux": {
-    "socket": "starhive-m3-web-tty-1764605",
-    "session": "starhive-m3-web-tty-1764605"
+    "socket": "starhive-m3-web-tty-1931694",
+    "session": "starhive-m3-web-tty-1931694"
   }
 }

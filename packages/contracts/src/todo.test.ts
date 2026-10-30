@@ -82,9 +82,24 @@ describe('Todo decision DTO', () => {
           decidedBy: 'web_user:web',
           promptSupplement: 'Run the review now',
           dispatchedTaskIds: [newTaskId()],
+          scenarioId: 'scn_starhive_dev',
+          flowRef: 'flow_dev_daily',
+          delivered: true,
         }),
       ).success,
     ).toBe(true)
+  })
+
+  it('validates the v3 roadmap references and delivered fact', () => {
+    expect(todoDtoSchema.safeParse(makeFullTodo({ scenarioId: 'scn_starhive_dev' })).success).toBe(
+      true,
+    )
+    expect(todoDtoSchema.safeParse(makeFullTodo({ scenarioId: 'not-a-scenario' })).success).toBe(
+      false,
+    )
+    expect(todoDtoSchema.safeParse(makeFullTodo({ flowRef: '' })).success).toBe(false)
+    expect(todoDtoSchema.safeParse(makeFullTodo({ delivered: true })).success).toBe(true)
+    expect(todoDtoSchema.safeParse(makeFullTodo({ delivered: 'yes' })).success).toBe(false)
   })
 
   it('requires the decision state and the dispatched-task link array', () => {

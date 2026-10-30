@@ -1,14 +1,18 @@
 /**
- * starhive-web-shell — R1 wiring for the DSH web client (M0).
+ * starhive-web-shell — v3 layout for the DSH web client.
  *
- * The stock `ui-layout` root stays in place. This module only injects:
- *   - a keyed `main` entry (`key: 'starhive'`) with its own child slots
- *     `starhive.upper` / `starhive.lower` (no stock child slots are declared);
- *   - a topbar into the stock `shell.overlay` list slot.
+ * The stock `ui-layout` root stays in place; no stock registration is removed.
+ * This module only injects one keyed `main` entry (`key: 'starhive'`) and
+ * always selects it. The keyed panel owns the whole product surface:
  *
- * Hash routes decide whether `ctx.layout.selectPanel(null)` returns to the
- * stock conversation or selects the starhive panel. Only `null` and
- * `'starhive'` are ever passed to `selectPanel` (unregistered keys throw).
+ *   56px rail │ 25% (min 260px) conversation column │ four-view workspace
+ *
+ * The stock sidebar is collapsed through `layout.toggleSidebar()` and hidden by
+ * scoped CSS; its registrations (sessions, settings, etc.) remain intact. The
+ * stock conversation panel is never selected, but its `conversation.content`
+ * factory is reused embedded inside the permanent conversation column. The old
+ * overlay topbar and the lower terminal region are not registered: v3 has no
+ * terminal entry (the web-term implementation stays in the bundle for P1).
  *
  * The bundle also registers `@starhive/web-icons`; this module requires it and
  * mounts it as a child plugin, keeping the icon entry free of shell imports.
@@ -22,7 +26,7 @@ import type {
   SlotComponentProps,
 } from './client-context'
 import { createStarhiveApi } from './api/client'
-import { LowerRegion, StarhivePanel, TopBar, UpperRegion } from './shell/AppShell'
+import { StarhivePanel } from './shell/AppShell'
 import { StarhiveErrorBoundary } from './shell/ErrorBoundary'
 import { createRouteStore, panelForRoute } from './shell/routes'
 import { shellStyles } from './styles'
@@ -50,12 +54,12 @@ export function apply(ctx: ClientContext): void {
   const api = createStarhiveApi(connection.rpc)
 
   // Styles live on document.head, independent of any injected region: the
-  // topbar boundary may replace the topbar with an error card.
+  // panel boundary may replace the panel with an error card.
   ctx.effect(() => {
-    const existing = document.querySelector('style[data-starhive-styles="m0-r1"]')
+    const existing = document.querySelector('style[data-starhive-styles="v3"]')
     if (existing !== null) return () => {}
     const tag = document.createElement('style')
-    tag.dataset.starhiveStyles = 'm0-r1'
+    tag.dataset.starhiveStyles = 'v3'
     tag.textContent = shellStyles
     document.head.appendChild(tag)
     return () => tag.remove()
@@ -72,13 +76,38 @@ export function apply(ctx: ClientContext): void {
       service.selectPanel(panel)
     } catch (error) {
       // The keyed main registration is injected asynchronously; retry briefly.
-      if (panel !== null && attempt < 40) {
+      if (attempt < 40) {
         window.setTimeout(() => selectForRoute(attempt + 1), 50)
         return
       }
       console.error('[starhive-web-shell] selectPanel failed', error)
     }
   }
+
+  // v3 has no stock sidebar: collapse it once the layout frame is mounted.
+  // CSS also hides `[data-slot="sidebar"]` so a re-expanded sidebar cannot
+  // steal width from the rail + work grid.
+  ctx.effect(() => {
+    let timer: number | undefined
+    let attempts = 0
+    const collapse = (): void => {
+      const service = layout()
+      if (service?.toggleSidebar === undefined) return
+      const frame = document.querySelector('[data-shell-overlay]')?.parentElement
+      if (frame === null || frame === undefined) {
+        if (attempts < 60) {
+          attempts += 1
+          timer = window.setTimeout(collapse, 100)
+        }
+        return
+      }
+      if (!frame.hasAttribute('data-sidebar-collapsed')) service.toggleSidebar()
+    }
+    timer = window.setTimeout(collapse, 100)
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, 'starhive-web-shell: collapse stock sidebar')
 
   ctx.effect(() => () => routeStore.dispose(), 'starhive-web-shell: hash routing')
   ctx.effect(
@@ -87,22 +116,18 @@ export function apply(ctx: ClientContext): void {
   )
 
   const MainPanelSeat = (props: SlotComponentProps) => (
-    <StarhivePanel {...props} routeStore={routeStore} />
-  )
-  const UpperSeat = (props: SlotComponentProps) => (
-    <UpperRegion
-      routeStore={routeStore}
-      api={api}
-      sessions={sessions}
-      renderFactorySlot={props.renderFactorySlot}
-    />
-  )
-  const LowerSeat = () => <LowerRegion api={api} />
-  const TopBarSeat = () => (
-    <StarhiveErrorBoundary scope="顶栏"><TopBar routeStore={routeStore} /></StarhiveErrorBoundary>
+    <StarhiveErrorBoundary scope="工作台">
+      <StarhivePanel
+        {...props}
+        routeStore={routeStore}
+        api={api}
+        sessions={sessions}
+      />
+    </StarhiveErrorBoundary>
   )
 
-  // Keyed main entry: coexists with the stock main=conversation registration.
+  // Keyed main entry: coexists with the stock main=conversation registration,
+  // which stays registered but is never selected.
   ctx.effect(
     () =>
       ctx.slots.inject('main', function* () {
@@ -110,10 +135,6 @@ export function apply(ctx: ClientContext): void {
           {
             name: 'main',
             key: 'starhive',
-            children: {
-              'starhive.upper': { kind: 'single', scope: 'session-maybe' },
-              'starhive.lower': { kind: 'single', scope: 'root' },
-            },
           },
           MainPanelSeat,
         )
@@ -121,34 +142,5 @@ export function apply(ctx: ClientContext): void {
         selectForRoute()
       }),
     'starhive-web-shell: keyed main panel',
-  )
-
-  // Occupants of the panel's own child slots.
-  ctx.effect(
-    () =>
-      ctx.slots.inject('starhive.upper', () =>
-        ctx.slots.register({ name: 'starhive.upper' }, UpperSeat),
-      ),
-    'starhive-web-shell: upper region',
-  )
-  ctx.effect(
-    () =>
-      ctx.slots.inject('starhive.lower', () =>
-        ctx.slots.register({ name: 'starhive.lower' }, LowerSeat),
-      ),
-    'starhive-web-shell: lower region',
-  )
-
-  // Topbar in the stock overlay list slot.
-  ctx.effect(
-    () =>
-      ctx.slots.inject('shell.overlay', function* () {
-        yield ctx.slots.register(
-          { name: 'shell.overlay', id: 'starhive-topbar', order: 100 },
-          TopBarSeat,
-        )
-        console.info('[starhive-web-shell] registered shell.overlay topbar')
-      }),
-    'starhive-web-shell: overlay topbar',
   )
 }

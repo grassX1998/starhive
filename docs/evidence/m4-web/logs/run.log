@@ -1,23 +1,19 @@
-M4 web assertion 2026-10-29T17:31:29.688Z
-seed: review=flow_e96d5e5748424d798dc2f63a2d5741a2 result=1 credential=cred_6469506785094e5ea2e61d66b073302f grant=gnt_ab5344ec881b43759f483555bcedf4d0
-dsh ready: http://127.0.0.1:15439/?token=39ukZhHmM-YwrRe061BegiJYd-vsMMlZfJXgUUsfJK0
-PASS W1 review/memory/vault blocks render: [true,true,true]
-PASS W1 seeded review configuration renders: {"reviewRows":1,"resultRows":1,"candidateRows":1,"watermarkRows":1,"credentialRows":1}
-PASS W1 seeded review result renders: {"reviewRows":1,"resultRows":1,"candidateRows":1,"watermarkRows":1,"credentialRows":1}
-PASS W1 memory candidate queue renders: {"reviewRows":1,"resultRows":1,"candidateRows":1,"watermarkRows":1,"credentialRows":1}
-PASS W1 memory watermark renders: {"reviewRows":1,"resultRows":1,"candidateRows":1,"watermarkRows":1,"credentialRows":1}
-PASS W1 vault credential metadata renders: {"reviewRows":1,"resultRows":1,"candidateRows":1,"watermarkRows":1,"credentialRows":1}
-PASS W2 review target/schedule/expert form fields render: true
-PASS W2 review configure button is wired: true
-PASS W2 a new review configuration appears after submit: rows=2
-PASS W3 memory confirm button is wired: true
-PASS W3 confirm removes the pending candidate and reports success: 记忆候选 memcand_c13c…0599 已确认并重建索引
-PASS W3 index rebuild flow reports the rebuilt entry count: rebuilt
-PASS W4 vault starts locked: false
-PASS W4 vault passphrase field is writable: true
-PASS W4 unlock flips the status to unlocked: "unlocked"
-PASS W4 the credential metadata list renders after unlock: credentials=1
-PASS W4 the Grant list renders after unlock: grants=1
-PASS W4 the credential label is visible and the secret is not: label-only
-PASS W4 lock flips the status back to locked
+M4 web assertion 2026-10-30T06:30:29.527Z
+seed: review=flow_622ff9630dbb4274ac8507978301e2e3 result=1 credential=cred_583348bbf65443c8bcde84ff664a7822 grant=gnt_ce3828afec724b2aacffe2008dc647da
+dsh ready: http://127.0.0.1:15495/?token=89O06Rb3aDGJx_AfmuMTVBV_vqia_7Z71WqIAvrLUxc
+PASS W1 Device is the v3 待讨论 placeholder: placeholder
+PASS W1 the retired review/memory/vault admin cards are gone: no admin cards
+PASS W1 v3 chrome (rail + four tabs + chat column) is present: chrome
+PASS W1 review/list still returns the seeded configuration: 1
+PASS W1 memory candidate queue still returns the seeded candidate: 1
+PASS W3 memory confirm remains API-reachable: {"ok":true,"value":{"id":"mem_aba00b8960a3473b90f4c9626d049443","scope":"user","kind":"preference","content":"偏好：先看证据再下结论。","source":{"kind":"conversation","conversationId":"cnv_m4web","nativeSessionId":"ses_m4web","fromSeq":1,"toSeq":1},"status":"confirmed","createdAt":"2026-10-30T06:30:32.317Z","confirmedAt":"2026-10-30T06:30:32.317Z"}}
+PASS W3 confirming removes the pending candidate: 0
+PASS W3 memory index rebuild remains API-reachable: {"ok":true,"value":[{"path":"memory/project/prj_m4web","oneLineSummary":"1 fact(s): seeded project fact.","factIds":["mem_b16f95428b5f4d34b5445c7b57cff5e8"]},{"path":"memory/user","oneLineSummary":"1 fact(s): 偏好：先看证据再下结论。","factIds":["mem_aba00b8960a3473b90f4c9626d049443"]}]}
+PASS W4 vault starts locked: {"ok":true,"value":{"unlocked":false,"credentialCount":1,"activeGrants":1,"waitingTasks":0,"readProbeDetections":0}}
+PASS W4 vault unlock remains API-reachable: {"ok":true,"value":{"unlocked":true,"resumed":0,"failed":0,"remaining":0,"stalled":0}}
+PASS W4 unlock flips the status to unlocked: {"ok":true,"value":{"unlocked":true,"credentialCount":1,"activeGrants":1,"waitingTasks":0,"readProbeDetections":0}}
+PASS W4 credential metadata is returned without plaintext: 1
+PASS W4 the Grant list is returned: 1
+PASS W4 vault lock remains API-reachable: {"ok":true,"value":{"unlocked":false}}
+PASS W4 lock flips the status back to locked: {"ok":true,"value":{"unlocked":false,"credentialCount":1,"activeGrants":1,"waitingTasks":0,"readProbeDetections":0}}
 PASS console has no errors: []

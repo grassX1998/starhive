@@ -1,6 +1,6 @@
 # A3b — vault proxy/fill credentials never land in transcript, events or audit
 status: PASS
-PASS proxy Grant issued :: {"status":"issued","grant":{"grantId":"gnt_09f4d3167d8c4d27857335ee78c9e875","vaultGrantId":"gnt_bed2ca47d8e34845852681730f7b56b0","credId":"cred_a3bf7220a5d5449db56e06ca1f7c6850","subject":"web_user:m4-gate","attemptId":"att_24a23a6b7c8744adb2fe9ab2c2afeef9","maxUses":1,"usesRemaining":1,"issuedAt":"2026-10-29T17:32:23.755Z","expiresAt":"2026-10-29T17:33:23.753Z","status":"active","deliveryForm":"proxy","scope":{}}}
+PASS proxy Grant issued :: {"status":"issued","grant":{"grantId":"gnt_a5fec7a1bac94f5d97a930a37e6ab84c","vaultGrantId":"gnt_62e5376ec8534890b8c0856bcaef7898","credId":"cred_67f4c20c6ccf47249e45cfcb01f3e90a","subject":"web_user:m4-gate","attemptId":"att_532792a756ab41aba3fe1c497f8c8f6b","maxUses":1,"usesRemaining":1,"issuedAt":"2026-10-30T06:33:22.717Z","expiresAt":"2026-10-30T06:34:22.716Z","status":"active","deliveryForm":"proxy","scope":{}}}
 PASS the mock upstream received the credential in the Basic header :: [{"url":"http://127.0.0.1:9/mock-upstream","method":"POST"}]
 PASS proxy result is the upstream response, not the credential :: {"ok":true,"status":200}
 PASS fill mode returns the one-time value to control :: ok=true

@@ -99,14 +99,17 @@ export interface ProjectListFilter {
 }
 
 /**
- * The four initial scenarios required by 需求#3. Stable ids make the startup
- * seed an idempotent upsert instead of a fresh row per boot.
+ * The initial scenarios. The four 需求#3 seeds stay stable; v3 adds the one
+ * real scenario that owns the roadmap ToDo rows (docs/design/v3-shell
+ * DESIGN.md §4.1 "starhive 开发"). Stable ids make the startup seed an
+ * idempotent upsert instead of a fresh row per boot.
  */
 export const DEFAULT_SCENARIO_SEEDS: readonly UpsertScenarioInput[] = [
   { id: scenarioIdSchema.parse('scn_work'), name: '正职工作' },
   { id: scenarioIdSchema.parse('scn_quant'), name: '量化副业' },
   { id: scenarioIdSchema.parse('scn_nas'), name: 'NAS' },
   { id: scenarioIdSchema.parse('scn_agents'), name: 'agents 管理' },
+  { id: scenarioIdSchema.parse('scn_starhive_dev'), name: 'starhive 开发' },
 ]
 
 function str(row: Row, key: string): string {

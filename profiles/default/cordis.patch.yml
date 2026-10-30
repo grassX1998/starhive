@@ -92,6 +92,12 @@
             # Frozen config hash placeholder for the M1 seed.
             snapshot: '0000000000000000000000000000000000000000000000000000000000000000'
 
+    # M2: scenario/project organization; only depends on store. Seeds the four
+    # 需求#3 scenarios plus v3's real "starhive 开发" scene idempotently. It runs
+    # before starhive-todo so the roadmap seed's scenario already exists.
+    - id: starhive-scenarios
+      name: '@starhive/control/scenarios'
+
     - id: starhive-todo
       name: '@starhive/control/todo'
 
@@ -131,11 +137,6 @@
       config:
         lockPolicy: wait
         readProbeIntervalMs: 5000
-
-    # M2: scenario/project organization; only depends on store, seeds the four
-    # initial scenarios (docs/00 #3) idempotently at apply.
-    - id: starhive-scenarios
-      name: '@starhive/control/scenarios'
 
     - id: starhive-mainagent
       name: '@starhive/control/mainagent'

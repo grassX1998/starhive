@@ -16,23 +16,24 @@ function makeService(): {
 }
 
 describe('scenario seeds', () => {
-  it('seeds the four initial scenarios idempotently', () => {
+  it('seeds the initial scenarios (including the v3 roadmap scene) idempotently', () => {
     const { service, store } = makeService()
     const first = service.seed()
     const second = service.seed()
 
-    expect(first.map((result) => result.created)).toEqual([true, true, true, true])
-    expect(second.map((result) => result.created)).toEqual([false, false, false, false])
+    expect(first.map((result) => result.created)).toEqual([true, true, true, true, true])
+    expect(second.map((result) => result.created)).toEqual([false, false, false, false, false])
     expect(service.listScenarios().map((scenario) => scenario.name)).toEqual([
       '正职工作',
       '量化副业',
       'NAS',
       'agents 管理',
+      'starhive 开发',
     ])
-    expect(rawRows(store.dbPath, 'SELECT id FROM scenarios')).toHaveLength(4)
+    expect(rawRows(store.dbPath, 'SELECT id FROM scenarios')).toHaveLength(5)
     expect(
       rawRows(store.dbPath, "SELECT id FROM audit_log WHERE action = 'scenario.upsert'"),
-    ).toHaveLength(4)
+    ).toHaveLength(5)
   })
 
   it('uses stable scn_ ids for every default seed', () => {
@@ -41,6 +42,7 @@ describe('scenario seeds', () => {
       'scn_quant',
       'scn_nas',
       'scn_agents',
+      'scn_starhive_dev',
     ])
   })
 
@@ -54,7 +56,7 @@ describe('scenario seeds', () => {
     // Seeding is declarative: the second run restores the configured row, and
     // never adds a duplicate.
     service.seed()
-    expect(rawRows(store.dbPath, 'SELECT id FROM scenarios')).toHaveLength(4)
+    expect(rawRows(store.dbPath, 'SELECT id FROM scenarios')).toHaveLength(5)
     expect(service.getScenario('scn_work')?.name).toBe('正职工作')
   })
 })

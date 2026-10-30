@@ -1,22 +1,25 @@
 #!/usr/bin/env node
 /**
- * M2 web assertion: `#/todo` and `#/scn` over real control data.
+ * M2 web assertion: `#/todo` and the v3 three-view placeholders over real
+ * control data.
  *
  * Preconditions (provided by docs/evidence/m2-web/run.sh):
- *   - `dsh --profile default` is serving the web shell;
+ *   - `dsh --profile default` is serving the v3 web shell;
  *   - `@starhive/control/transport` is listening with the M1 node token;
- *   - the profile seeds `dev_starhive_desktop` / `agt_starhive_local` and the
- *     four initial scenarios.
+ *   - the profile seeds the v3 roadmap ToDo rows, `scn_starhive_dev` and its
+ *     four 需求#3 scenarios.
  *
  * The script plays a minimal node over the transport WS (register + ack +
  * receipts), seeds seven Todo proposals through the RPC bridge (one per subject
  * kind), then drives the browser over CDP:
- *   1. `#/todo` renders the seven subject groups, each with its Todo;
+ *   1. `#/todo` renders seven peer group chips (roadmap default) and each
+ *      group's proposed Todo in its `proposed` segment;
  *   2. accept → dispatch creates a Task and the row shows Task facts;
  *   3. Task details load attempt/timeline/audit through `tasks/get` +
  *      `audit/list`;
- *   4. `#/scn` shows the four seeded scenarios, creates a Project and registers
- *      a Resource through the forms;
+ *   4. Scenario is the v3 "待与用户讨论后设计" placeholder (management UI is
+ *      deferred by the approved design; scenario CRUD stays covered by
+ *      m2-acceptance's API checks);
  *   5. no console errors remain.
  *
  * Usage:
@@ -374,19 +377,6 @@ try {
     return check(`set ${selector}`, ok === true, ok)
   }
 
-  const setSelect = async (selector, value) => {
-    const ok = await evaluate(`(() => {
-      const node = document.querySelector(${JSON.stringify(selector)})
-      if (!(node instanceof HTMLSelectElement)) return false
-      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
-      if (setter === undefined) return false
-      setter.call(node, ${JSON.stringify(value)})
-      node.dispatchEvent(new Event('change', { bubbles: true }))
-      return true
-    })()`)
-    return check(`select ${selector}=${value}`, ok === true, ok)
-  }
-
   const snapshot = async (kind) => {
     const html = await evaluate('document.documentElement.outerHTML')
     const shot = await client.send('Page.captureScreenshot', {
@@ -434,9 +424,9 @@ try {
 
   await client.send('Page.navigate', { url })
   const ready = await waitUntil(
-    `Boolean(document.querySelector('[data-starhive-topbar="r1"]') && document.querySelector('[data-slot="main"] [data-slot="main.conversation"]'))`,
+    `Boolean(document.querySelector('[data-starhive-panel="starhive"] [data-starhive-chat]') && document.querySelector('[data-starhive-panel="starhive"] [data-starhive-view="todo"]'))`,
   )
-  checks.push({ name: 'shell ready on main conversation (#/)', ok: ready, value: ready })
+  checks.push({ name: 'v3 shell ready with the ToDo view', ok: ready, value: ready })
   await dismissPreviewNotice()
   await sleep(300)
 
@@ -459,7 +449,8 @@ try {
   const listProbe = await apiCall('todo/list', {})
   check(
     'RPC todo/list sees the seven seeded Todos',
-    listProbe?.ok === true && Array.isArray(listProbe.value) && listProbe.value.length === 7,
+    listProbe?.ok === true && Array.isArray(listProbe.value)
+      && SUBJECT_KINDS.every((kind) => listProbe.value.some((todo) => todo.subjectKind === kind)),
     listProbe,
   )
   await click('[data-starhive-tab="todo"]')
@@ -467,20 +458,27 @@ try {
     `location.hash === '#/todo' && Boolean(document.querySelector('[data-starhive-panel="starhive"] [data-starhive-view="todo"]'))`,
   )
   checks.push({ name: 'todo route shows the todo view', ok: todoReady, value: todoReady })
-  const todoRowsReady = await waitUntil(
-    `document.querySelectorAll('[data-starhive-view="todo"] [data-starhive-todo]').length >= 7`,
-  )
-  checks.push({ name: 'todo view loaded its seven Todos', ok: todoRowsReady, value: todoRowsReady })
+  // The view mounted before the RPC proposals; refresh once so every group sees them.
+  await click('[data-starhive-view="todo"] [data-starhive-action="refresh"]')
+  await sleep(400)
   await checkExpression('todo tab is current', `Boolean(document.querySelector('[data-starhive-tab="todo"][aria-current="page"]'))`)
   await checkExpression(
-    'all seven subject groups render',
+    'seven peer subject group chips render (roadmap selected)',
     `(() => {
       const kinds = ${JSON.stringify(SUBJECT_KINDS)}
-      return kinds.every((kind) => document.querySelector('[data-starhive-todo-group="' + kind + '"]') !== null)
+      const chips = Array.from(document.querySelectorAll('[data-starhive-todo-group-tab]'))
+      return chips.length === 7
+        && kinds.every((kind) => document.querySelector('[data-starhive-todo-group-tab="' + kind + '"]') !== null)
+        && document.querySelector('[data-starhive-todo-group-tab="roadmap"]')?.getAttribute('aria-pressed') === 'true'
     })()`,
   )
   for (const kind of SUBJECT_KINDS) {
     const id = todoIds[kind]
+    await click(`[data-starhive-todo-group-tab="${kind}"]`)
+    const groupReady = await waitUntil(
+      `Boolean(document.querySelector('[data-starhive-todo-group="${kind}"] [data-starhive-todo="${id}"]'))`,
+    )
+    checks.push({ name: `group ${kind} shows its proposed Todo`, ok: groupReady, value: groupReady })
     const expression = `(() => {
       const group = document.querySelector('[data-starhive-todo-group="${kind}"]')
       if (group === null) return false
@@ -490,11 +488,14 @@ try {
       const firstStatus = group.querySelector('[data-starhive-todo-status]')
       return firstStatus !== null && firstStatus.getAttribute('data-starhive-todo-status') === 'proposed'
     })()`
-    await checkExpression(`group ${kind} shows its proposed Todo (proposed segment first)`, expression)
+    await checkExpression(`group ${kind} puts its proposed Todo first`, expression)
   }
+  await click('[data-starhive-todo-group-tab="roadmap"]')
   await snapshot('todo-groups')
 
   // ------------------------------------------ accept → dispatch from the UI
+  await click('[data-starhive-todo-group-tab="project"]')
+  await waitUntil(`Boolean(document.querySelector('[data-starhive-todo="${todoIds.project}"]'))`)
   const dispatchId = todoIds.project
   const acceptSelector = `[data-starhive-todo="${dispatchId}"] [data-starhive-action="todo-accept"]`
   const acceptClicked = await evaluate(`(() => {
@@ -571,42 +572,26 @@ try {
   checks.push({ name: 'task detail loads attempt timeline and audit rows', ok: detailLoaded, value: detailLoaded })
   await snapshot('todo-detail')
 
-  // ---------------------------------------------------------------- #/scn
+  // ------------------------------------------------- v3 Scenario placeholder
   await click('[data-starhive-tab="scenario"]')
   const scnReady = await waitUntil(
-    `location.hash === '#/scn' && Boolean(document.querySelector('[data-starhive-panel="starhive"] [data-starhive-view="scn"]'))`,
+    `location.hash === '#/scenario' && Boolean(document.querySelector('[data-starhive-panel="starhive"] [data-starhive-view="scenario"]'))`,
   )
-  checks.push({ name: 'scenario route shows the scn view', ok: scnReady, value: scnReady })
-  const scenariosReady = await waitUntil(
-    `['scn_work', 'scn_quant', 'scn_nas', 'scn_agents'].every((id) => document.querySelector('[data-starhive-scenario="' + id + '"]') !== null)`,
-  )
-  checks.push({ name: 'four seeded scenario cards loaded', ok: scenariosReady, value: scenariosReady })
+  checks.push({ name: 'scenario route shows the v3 placeholder', ok: scnReady, value: scnReady })
   await checkExpression(
-    'four seeded scenarios render',
-    `['scn_work', 'scn_quant', 'scn_nas', 'scn_agents'].every((id) => document.querySelector('[data-starhive-scenario="' + id + '"]') !== null)`,
-  )
-
-  await setValue('[data-starhive-project-name]', 'm2-web-project')
-  await setValue('[data-starhive-project-repo]', '/repo/m2-web')
-  await setSelect('[data-starhive-project-scenario]', 'scn_work')
-  await click('[data-starhive-action="create-project"]')
-  const projectCreated = await waitUntil(
+    'Scenario is a plain 待讨论 placeholder (management UI deferred)',
     `(() => {
-      const card = document.querySelector('[data-starhive-scenario="scn_work"]')
-      if (card === null) return false
-      const row = Array.from(card.querySelectorAll('[data-starhive-project]')).find((node) => node.textContent.includes('m2-web-project'))
-      return row !== undefined
+      const node = document.querySelector('[data-starhive-view="scenario"]')
+      return node !== null && (node.textContent ?? '').includes('待与用户讨论后设计')
+        && node.querySelector('button') === null && node.querySelector('input') === null
     })()`,
   )
-  checks.push({ name: 'project form creates a project under the selected scenario', ok: projectCreated, value: projectCreated })
-
-  await setValue('[data-starhive-resource-description]', 'm2 web resource')
-  await setSelect('[data-starhive-resource-device]', opts.deviceId)
-  await click('[data-starhive-action="register-resource"]')
-  const resourceCreated = await waitUntil(
-    `Array.from(document.querySelectorAll('[data-starhive-resource]')).some((node) => node.textContent.includes('m2 web resource'))`,
+  await checkExpression(
+    'the retired scenario CRUD cards are gone',
+    `document.querySelector('[data-starhive-scenario]') === null
+      && document.querySelector('[data-starhive-project]') === null
+      && document.querySelector('[data-starhive-resource]') === null`,
   )
-  checks.push({ name: 'resource registry form registers a resource', ok: resourceCreated, value: resourceCreated })
   await snapshot('scenario')
 
   const normalConsoleErrors = [...consoleErrors]

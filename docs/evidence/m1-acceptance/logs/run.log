@@ -1,6 +1,6 @@
-M1 acceptance 2026-10-29T15:12:01.441Z
-git head=4a08d5c3e0b5c2400c5e68c890369c90dc2ba05c dirty=true
-build: lib output is newer than src; using it
+M1 acceptance 2026-10-30T06:32:22.445Z
+git head=7fe78c94d5a590cd8543aa0269a9dcf85a4f1081 dirty=true
+build: stale or missing lib output → building contracts/control/node
 assembly: control plugins mounted; primary+crash node-core connected; mock DSH drivers active
 PASS contract.dispatch-input submit returns a queued task: queued
 PASS contract.dispatch-input probe task completes through the real node
@@ -69,7 +69,7 @@ PASS crash.resolve resolution audit recorded
 PASS crash.resolve late evidence after resolution is ignored: late
 PASS restart task survived
 PASS restart status survived as running: running
-PASS restart attempt survived with the same id/token: [{"attemptId":"att_bf4874b2ef684fb3b399dd271ae19822","taskId":"tsk_2d4a99d35d27435892599327fa598461","token":1,"state":"started","createdAt":"2026-10-29T15:12:03.127Z","updatedAt":"2026-10-29T15:12:03.133Z"}]
+PASS restart attempt survived with the same id/token: [{"attemptId":"att_97c744b25e554ba9a53ebdd5639888cb","taskId":"tsk_87566378a97042c0855a5cd771dc76f9","token":1,"state":"started","createdAt":"2026-10-30T06:32:37.294Z","updatedAt":"2026-10-30T06:32:37.301Z"}]
 PASS restart conversation record survived
 PASS restart duplicate started receipt does not double-transition: illegal
 PASS restart submit audit rows survived

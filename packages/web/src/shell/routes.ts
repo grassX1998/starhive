@@ -1,80 +1,76 @@
 /**
- * Hash routing for the starhive shell (no router library).
+ * Hash routing for the v3 shell (no router library).
  *
- * Top tabs are the five navigation entries; `subconversation` is a second
- * conversation route reached from the conversation mode switch (docs/21 §4.4
- * keeps both entries: stock main conversation and the sub-agent direct path).
- * The store is a tiny observable consumed with React's `useSyncExternalStore`;
- * the shell subscribes to it and mirrors the active route onto
- * `ctx.layout.selectPanel`.
+ * The conversation is no longer a route: it is the permanent left column of the
+ * keyed `main=starhive` panel. The right workspace has exactly four views:
+ * ToDo (default), Scenario, Flow and Device. Old bookmarks (`#/`, `#/conv`,
+ * `#/scn`, `#/admin`, `#/arch`) are normalized onto this surface: the shell
+ * stays on the same conversation column and the old conversation identity is
+ * retained; the architecture view is retired.
+ *
+ * The store is a tiny observable consumed with React's
+ * `useSyncExternalStore`; the shell subscribes to it and always selects the
+ * starhive main panel.
  */
-export type RouteId =
-  | 'conversation'
-  | 'subconversation'
-  | 'scenario'
-  | 'todo'
-  | 'flow'
-  | 'architecture'
-  | 'admin'
+export type RouteId = 'todo' | 'scenario' | 'flow' | 'device'
 
-/** Panels that may be selected through `ctx.layout.selectPanel`. */
-export type MainPanelId = null | 'starhive'
+/** The only keyed main panel the v3 shell selects. */
+export type MainPanelId = 'starhive'
 
 export interface RouteDefinition {
   id: RouteId
   hash: string
   label: string
   icon: string
-  /** Keyed main panel to select; `null` keeps the stock conversation. */
-  panel: MainPanelId
-  /** View rendered by the starhive panel (`main` never enters it). */
-  view: 'main' | 'conv' | 'scn' | 'todo' | 'flow' | 'arch' | 'admin'
-  /** Top tab highlighted for this route (sub-routes share their parent tab). */
-  tab: RouteId
-  /** Whether this route appears as a top-level tab. */
-  topTab: boolean
+  /** Component id rendered inside the right workspace. */
+  view: RouteId
 }
 
 export const ROUTES: readonly RouteDefinition[] = [
-  // docs/21 §4.4 entry 1: main-agent conversation = stock conversation direct.
-  { id: 'conversation', hash: '#/', label: '对话', icon: 'chat', panel: null, view: 'main', tab: 'conversation', topTab: true },
-  // docs/21 §4.4 entry 2: sub-agent direct conversation = control acceptance.
-  { id: 'subconversation', hash: '#/conv', label: '子对话', icon: 'chat', panel: 'starhive', view: 'conv', tab: 'conversation', topTab: false },
-  { id: 'scenario', hash: '#/scn', label: '场景', icon: 'scenario', panel: 'starhive', view: 'scn', tab: 'scenario', topTab: true },
-  { id: 'todo', hash: '#/todo', label: '待办', icon: 'todo', panel: 'starhive', view: 'todo', tab: 'todo', topTab: true },
-  { id: 'flow', hash: '#/flow', label: 'Flow', icon: 'flow', panel: 'starhive', view: 'flow', tab: 'flow', topTab: true },
-  { id: 'architecture', hash: '#/arch', label: '架构', icon: 'architecture', panel: 'starhive', view: 'arch', tab: 'architecture', topTab: true },
-  { id: 'admin', hash: '#/admin', label: '管理', icon: 'manage', panel: 'starhive', view: 'admin', tab: 'admin', topTab: true },
+  { id: 'todo', hash: '#/todo', label: 'ToDo', icon: 'todo', view: 'todo' },
+  { id: 'scenario', hash: '#/scenario', label: 'Scenario', icon: 'scenario', view: 'scenario' },
+  { id: 'flow', hash: '#/flow', label: 'Flow', icon: 'flow', view: 'flow' },
+  { id: 'device', hash: '#/device', label: 'Device', icon: 'device', view: 'device' },
 ]
 
-/** The five top-level navigation entries. */
-export const TOP_TABS: readonly RouteDefinition[] = ROUTES.filter((route) => route.topTab)
+/** The four top-level workspace tabs (all of them). */
+export const TOP_TABS: readonly RouteDefinition[] = ROUTES
 
 const BY_ID = new Map(ROUTES.map((route) => [route.id, route]))
 const BY_HASH = new Map(ROUTES.map((route) => [route.hash, route.id]))
 
-/** Parse a location hash into a known route; unknown/empty hashes fall back to `#/`. */
+/** Retired or legacy hashes that still resolve onto the v3 surface. */
+const HASH_ALIASES: Readonly<Record<string, RouteId>> = {
+  '#/': 'todo',
+  '#/conv': 'todo',
+  '#/arch': 'todo',
+  '#/scn': 'scenario',
+  '#/admin': 'device',
+}
+
+/** Parse a location hash into a known route; unknown/empty hashes fall back to ToDo. */
 export function parseHash(hash: string): RouteId {
-  const normalized = hash === '' ? '#/' : hash
-  return BY_HASH.get(normalized.split('?')[0] ?? normalized) ?? 'conversation'
+  const normalized = hash === '' ? '#/todo' : hash.split('?')[0] ?? hash
+  return BY_HASH.get(normalized) ?? HASH_ALIASES[normalized] ?? 'todo'
 }
 
 /** Canonical hash for a route id. */
 export function hashOf(id: RouteId): string {
-  return BY_ID.get(id)?.hash ?? '#/'
+  return BY_ID.get(id)?.hash ?? '#/todo'
 }
 
 export function routeById(id: RouteId): RouteDefinition {
   return BY_ID.get(id) ?? ROUTES[0]!
 }
 
-/** Whether `tabId` is the top tab highlighted for the current route. */
+/** Whether `tabId` is the active workspace tab. */
 export function isTabActive(tabId: RouteId, current: RouteId): boolean {
-  return routeById(current).tab === tabId
+  return tabId === current
 }
 
-export function panelForRoute(id: RouteId): MainPanelId {
-  return routeById(id).panel
+/** The keyed main panel is always `starhive`; the conversation never unmounts. */
+export function panelForRoute(_id: RouteId): MainPanelId {
+  return 'starhive'
 }
 
 export interface RouteStore {

@@ -310,6 +310,10 @@ const todoListSchema = z
   .object({
     subjectKind: todoSubjectKindSchema.optional(),
     status: todoStatusSchema.optional(),
+    /** Same-dimension OR over real Scenario ids. */
+    scenarioIds: z.array(scenarioIdSchema).optional(),
+    /** Flow association state; v3 roadmap filters use linked/unlinked. */
+    flowState: z.enum(['linked', 'unlinked']).optional(),
   })
   .strict()
 
@@ -324,6 +328,8 @@ const todoProposeSchema = z
     subject: z.string().min(1),
     subjectKind: todoSubjectKindSchema.optional(),
     subjectId: z.string().min(1).optional(),
+    scenarioId: scenarioIdSchema.optional(),
+    flowRef: z.string().min(1).optional(),
     title: z.string().min(1),
     body: z.string().min(1),
     dedupKey: z.string().min(1),
@@ -872,6 +878,8 @@ export function createStarhiveApiHandler(
       return deps.todo.list({
         ...(input.subjectKind === undefined ? {} : { subjectKind: input.subjectKind }),
         ...(input.status === undefined ? {} : { status: input.status }),
+        ...(input.scenarioIds === undefined ? {} : { scenarioIds: input.scenarioIds }),
+        ...(input.flowState === undefined ? {} : { flowState: input.flowState }),
       })
     },
 
@@ -886,6 +894,8 @@ export function createStarhiveApiHandler(
         subject: input.subject,
         ...(input.subjectKind === undefined ? {} : { subjectKind: input.subjectKind }),
         ...(input.subjectId === undefined ? {} : { subjectId: input.subjectId }),
+        ...(input.scenarioId === undefined ? {} : { scenarioId: input.scenarioId }),
+        ...(input.flowRef === undefined ? {} : { flowRef: input.flowRef }),
         title: input.title,
         body: input.body,
         dedupKey: input.dedupKey,

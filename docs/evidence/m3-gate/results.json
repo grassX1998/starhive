@@ -1,8 +1,8 @@
 {
-  "runAt": "2026-10-29T16:40:09.795Z",
+  "runAt": "2026-10-30T06:33:21.599Z",
   "durationMs": 906,
-  "gitHead": "cdfdfda608f08964dad30421681d1fae01417fdf",
-  "gitStatus": "M docs/evidence/m1-acceptance/logs/restart.log\n M docs/evidence/m1-acceptance/logs/run.log\n M docs/evidence/m1-acceptance/logs/rv3.log\n M docs/evidence/m1-acceptance/results.json\n M docs/evidence/m1-acceptance/summary.txt\n M docs/evidence/m2-acceptance/logs/run.log\n M docs/evidence/m2-acceptance/logs/scenarios.crud.log\n M docs/evidence/m2-acceptance/logs/todo.inv2.log\n M docs/evidence/m2-acceptance/logs/todo.multi-task.log\n M docs/evidence/m2-acceptance/logs/todo.subjects.log\n M docs/evidence/m2-acceptance/results.json\n M docs/evidence/m2-acceptance/summary.txt\n M packages/control/src/api/handlers.test.ts\n M packages/control/src/api/handlers.ts\n M packages/control/src/api/index.ts\n M packages/control/src/core/policy/index.ts\n M packages/control/src/core/policy/rules.ts\n M packages/control/src/core/policy/service.test.ts\n M packages/control/src/core/policy/service.ts\n M packages/control/src/core/policy/types.ts\n M packages/control/src/core/store/files.test.ts\n M packages/control/src/core/store/migrations.ts\n M packages/control/src/core/store/outbox.test.ts\n M packages/control/src/core/store/outbox.ts\n M packages/control/src/core/store/service.test.ts\n M packages/control/src/transport/config.ts\n M packages/control/src/transport/gateway.ts\n M packages/control/src/transport/index.ts\n M packages/control/src/transport/test-helpers.ts\n M packages/web/README.md\n M packages/web/build.client.mjs\n M packages/web/package.json\n M packages/web/src/api/client.ts\n M packages/web/src/api/types.ts\n M packages/web/src/client.tsx\n M packages/web/src/shell/AppShell.tsx\n M packages/web/src/styles.ts\n M pnpm-lock.yaml\n M profiles/default/cordis.patch.yml\n M scripts/check-web-externals.mjs\n?? docs/evidence/m3-gate/\n?? docs/evidence/m3-web-tty/\n?? packages/control/src/api/tty.test.ts\n?? packages/control/src/api/tty.ts\n?? packages/control/src/transport/tty-relay.gateway.test.ts\n?? packages/control/src/transport/tty-relay.test.ts\n?? packages/control/src/transport/tty-relay.ts\n?? packages/web/src/client-xterm.ts\n?? packages/web/src/types/xterm-css.d.ts\n?? packages/web/src/views/TerminalRegion.test.ts\n?? packages/web/src/views/TerminalRegion.tsx\n?? scripts/m3-acceptance.mjs\n?? scripts/m3-web-tty-assert.mjs",
+  "gitHead": "7fe78c94d5a590cd8543aa0269a9dcf85a4f1081",
+  "gitStatus": "M docs/evidence/m1-acceptance/logs/build.log\n M docs/evidence/m1-acceptance/logs/restart.log\n M docs/evidence/m1-acceptance/logs/run.log\n M docs/evidence/m1-acceptance/logs/rv3.log\n M docs/evidence/m1-acceptance/results.json\n M docs/evidence/m1-acceptance/summary.txt\n M docs/evidence/m1-web/dom/conversation.html\n M docs/evidence/m1-web/logs/assert-stdout.json\n M docs/evidence/m1-web/logs/assert.json\n M docs/evidence/m1-web/logs/boot.log\n M docs/evidence/m1-web/shots/conversation.png\n M docs/evidence/m2-acceptance/logs/run.log\n M docs/evidence/m2-acceptance/logs/scenarios.crud.log\n M docs/evidence/m2-acceptance/logs/todo.inv2.log\n M docs/evidence/m2-acceptance/logs/todo.multi-task.log\n M docs/evidence/m2-acceptance/logs/todo.subjects.log\n M docs/evidence/m2-acceptance/results.json\n M docs/evidence/m2-acceptance/summary.txt\n M docs/evidence/m2-web/dom/scenario.html\n M docs/evidence/m2-web/dom/todo-detail.html\n M docs/evidence/m2-web/dom/todo-groups.html\n M docs/evidence/m2-web/logs/assert-stdout.json\n M docs/evidence/m2-web/logs/assert.json\n M docs/evidence/m2-web/logs/boot.log\n M docs/evidence/m2-web/shots/scenario.png\n M docs/evidence/m2-web/shots/todo-detail.png\n M docs/evidence/m2-web/shots/todo-groups.png\n M docs/evidence/m3-gate/logs/G1.log\n M docs/evidence/m3-gate/logs/run.log\n M docs/evidence/m3-gate/results.json\n M docs/evidence/m3-gate/summary.txt\n M docs/evidence/m3-web-tty/logs/run.log\n M docs/evidence/m3-web-tty/results.json\n M docs/evidence/m3-web-tty/summary.txt\n M docs/evidence/m4-gate/logs/A10.log\n M docs/evidence/m4-gate/logs/A3a.log\n M docs/evidence/m4-gate/logs/A3b.log\n M docs/evidence/m4-gate/logs/A7.log\n M docs/evidence/m4-gate/logs/MEM.log\n M docs/evidence/m4-gate/logs/R1.log\n M docs/evidence/m4-gate/logs/RV.log\n M docs/evidence/m4-gate/logs/run.log\n M docs/evidence/m4-gate/results.json\n M docs/evidence/m4-gate/summary.txt\n M docs/evidence/m4-web/dom/admin.html\n M docs/evidence/m4-web/logs/dsh.log\n M docs/evidence/m4-web/logs/run.log\n M docs/evidence/m4-web/results.json\n M docs/evidence/m4-web/summary.txt\n M packages/contracts/src/todo.test.ts\n M packages/contracts/src/todo.ts\n M packages/control/src/api/handlers.test.ts\n M packages/control/src/api/handlers.ts\n M packages/control/src/scenarios/index.ts\n M packages/control/src/scenarios/service.test.ts\n M packages/control/src/scenarios/service.ts\n M packages/control/src/todo/index.ts\n M packages/control/src/todo/repository.ts\n M packages/control/src/todo/service.ts\n M packages/web/src/api/client.ts\n M packages/web/src/api/types.ts\n M packages/web/src/client-context.ts\n M packages/web/src/client.tsx\n M packages/web/src/icons/Icon.tsx\n M packages/web/src/shell/AppShell.tsx\n M packages/web/src/shell/routes.ts\n M packages/web/src/styles.ts\n M packages/web/src/views/TodoView.tsx\n M profiles/default/cordis.patch.yml\n M scripts/m1-web-assert.mjs\n M scripts/m2-web-assert.mjs\n M scripts/m4-web-assert.mjs\n?? docs/evidence/m1-web/dom/shell.html\n?? docs/evidence/m1-web/dom/todo.html\n?? docs/evidence/m1-web/shots/shell.png\n?? docs/evidence/m1-web/shots/todo.png\n?? docs/evidence/v3-web/\n?? packages/control/src/todo/roadmap.test.ts\n?? packages/control/src/todo/seed.ts\n?? packages/web/src/views/ConversationColumn.tsx\n?? packages/web/src/views/DomainPlaceholder.tsx\n?? scripts/v3-web-assert.mjs",
   "nodeVersion": "v22.22.0",
   "items": [
     {
@@ -14,7 +14,7 @@
         {
           "name": "flow definition published with two steps",
           "pass": true,
-          "detail": "flow_cd4b8fb880904312af4ad9e3929537f6"
+          "detail": "flow_bc9b91e93a2b4036a648559cb34a15df"
         },
         {
           "name": "flow start returned a running Run",
@@ -24,27 +24,27 @@
         {
           "name": "command step succeeded via a real Task receipt",
           "pass": true,
-          "detail": "{\"stepIndex\":0,\"status\":\"succeeded\",\"taskId\":\"tsk_bfceb56d7ac4402cb49374f250a2723a\",\"startedAt\":\"2026-10-29T16:40:09.900Z\",\"finishedAt\":\"2026-10-29T16:40:09.967Z\"}"
+          "detail": "{\"stepIndex\":0,\"status\":\"succeeded\",\"taskId\":\"tsk_f74853ff228f4899a5cf886a1b2a5b5c\",\"startedAt\":\"2026-10-30T06:33:21.709Z\",\"finishedAt\":\"2026-10-30T06:33:21.776Z\"}"
         },
         {
           "name": "flow parked on the human approval step",
           "pass": true,
-          "detail": "{\"stepIndex\":1,\"status\":\"running\",\"todoId\":\"todo_780c0e9cbe5a4621b808faa31425a4a9\",\"startedAt\":\"2026-10-29T16:40:09.968Z\"}"
+          "detail": "{\"stepIndex\":1,\"status\":\"running\",\"todoId\":\"todo_857923699c5047dd8b3ce493523c2946\",\"startedAt\":\"2026-10-30T06:33:21.777Z\"}"
         },
         {
           "name": "node received exactly one dispatched step Task",
           "pass": true,
-          "detail": "[{\"taskId\":\"tsk_bfceb56d7ac4402cb49374f250a2723a\",\"kind\":\"job\",\"runtime\":\"dsh\"}]"
+          "detail": "[{\"taskId\":\"tsk_f74853ff228f4899a5cf886a1b2a5b5c\",\"kind\":\"job\",\"runtime\":\"dsh\"}]"
         },
         {
           "name": "approval Todo was proposed",
           "pass": true,
-          "detail": "[\"todo_780c0e9cbe5a4621b808faa31425a4a9\"]"
+          "detail": "[\"todo_857923699c5047dd8b3ce493523c2946\",\"todo_fd0f95812c7346d4a002b63ed752ba85\",\"todo_fc23e670623542dfb45bd70fdd5ebacf\",\"todo_e3cd00b9c0a243fa95fb0eccf61fcf1b\",\"todo_e231cdb29a5f498bbdb3fc163a4e7c00\",\"todo_cabdf842b8f84aea9a0138b8c92534be\",\"todo_ac29cb32baaf4492b6220fec73c745db\",\"todo_9d9ecea6bcf24db0a6e68d5536e39110\",\"todo_897cbf659e66496d82bbccf8e9ea0ae2\",\"todo_768ee6b8ce144fdeace7e646d7b4d586\",\"todo_5181a129a2f741c3ba76ecb983eee23e\",\"todo_4ac32532255948f7a8f9013c4faa2d73\",\"todo_384f319b91724de89f16e9fe619a8682\",\"todo_1c97e46ad7d1492dae0c5b18faaa0646\",\"todo_142e6d24df3d4f38b9d751413f5b5601\"]"
         },
         {
           "name": "approval Todo carries the flow subject",
           "pass": true,
-          "detail": "flow:flr_5c310fc0d6e247708f3e60422b161531:step:1"
+          "detail": "flow:flr_13737d3ea724411fa972d73afffb9e2d:step:1"
         },
         {
           "name": "Todo accept is recorded",
@@ -59,7 +59,7 @@
         {
           "name": "both step attempts are succeeded",
           "pass": true,
-          "detail": "[{\"stepIndex\":0,\"status\":\"succeeded\",\"taskId\":\"tsk_bfceb56d7ac4402cb49374f250a2723a\",\"startedAt\":\"2026-10-29T16:40:09.900Z\",\"finishedAt\":\"2026-10-29T16:40:09.967Z\"},{\"stepIndex\":1,\"status\":\"succeeded\",\"todoId\":\"todo_780c0e9cbe5a4621b808faa31425a4a9\",\"startedAt\":\"2026-10-29T16:40:09.968Z\",\"finishedAt\":\"2026-10-29T16:40:09.997Z\"}]"
+          "detail": "[{\"stepIndex\":0,\"status\":\"succeeded\",\"taskId\":\"tsk_f74853ff228f4899a5cf886a1b2a5b5c\",\"startedAt\":\"2026-10-30T06:33:21.709Z\",\"finishedAt\":\"2026-10-30T06:33:21.776Z\"},{\"stepIndex\":1,\"status\":\"succeeded\",\"todoId\":\"todo_857923699c5047dd8b3ce493523c2946\",\"startedAt\":\"2026-10-30T06:33:21.777Z\",\"finishedAt\":\"2026-10-30T06:33:21.781Z\"}]"
         },
         {
           "name": "flow audit records flow.run.start",

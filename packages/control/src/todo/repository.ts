@@ -54,14 +54,29 @@ export const TODO_MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    id: 'todo/0003-roadmap',
+    up({ exec }) {
+      exec(`
+        ALTER TABLE ${TODO_TABLE} ADD COLUMN scenario_id TEXT;
+        ALTER TABLE ${TODO_TABLE} ADD COLUMN flow_ref TEXT;
+        ALTER TABLE ${TODO_TABLE} ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0
+          CHECK (delivered IN (0, 1));
+
+        CREATE INDEX todo_scenario_id ON ${TODO_TABLE} (scenario_id);
+        CREATE INDEX todo_flow_ref ON ${TODO_TABLE} (flow_ref);
+      `)
+    },
+  },
 ]
 
 export const TODO_STATEMENTS = {
   insert_todo: `
     INSERT INTO ${TODO_TABLE}
       (id, subject, subject_kind, subject_id, title, body, dedup_key, proposed_at,
-       status, decided_at, decided_by, prompt_supplement, dispatched_task_ids_json, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed', NULL, NULL, NULL, '[]', ?)
+       status, decided_at, decided_by, prompt_supplement, dispatched_task_ids_json,
+       scenario_id, flow_ref, delivered, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `,
   get_by_dedup_key: `SELECT * FROM ${TODO_TABLE} WHERE dedup_key = ?`,
   get_todo: `SELECT * FROM ${TODO_TABLE} WHERE id = ?`,

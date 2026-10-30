@@ -1,12 +1,12 @@
 # RV — review configure → fire → result-contract Todo → same-window dedupe
 status: PASS
-PASS configure publishes a kind=review flow with one llm_task step :: flow_446eb9fb9de844f39ec252e2e4f17e36@v1
-PASS configure records a persistent trigger :: ["trg_5061400effbf4ffe98ef35e7af0b1926"]
-PASS fired review Run reached succeeded :: flr_46ef6e81549541a489a77ba7727420e9
+PASS configure publishes a kind=review flow with one llm_task step :: flow_3ac436417e6a4e7c9d071728fd1ed9ea@v1
+PASS configure records a persistent trigger :: ["trg_ea3cd2013f624dcbaae7a10b9c51f296"]
+PASS fired review Run reached succeeded :: flr_ae4f3ffcc3eb44a898c5194885beca70
 PASS the expert llm_task was dispatched once :: tasks=1
 PASS the result is parsed as the review contract :: ["可评估"]
 PASS the result is evidence-sufficient :: {"evidenceSufficient":true,"findings":[{"title":"metrics missing one dashboard","severity":"medium","detail":"no latency panel","evidenceRefs":["art_m4_metrics"]}],"evidenceRefs":["art_m4_metrics"],"conclusion":"可评估"}
-PASS a deduped Todo carrying the review result is proposed :: review:project:prj_0ef87cf157af48a1ba3b49b3d230a516:interval:3600000:2026-10-30T10:00:00.000Z
+PASS a deduped Todo carrying the review result is proposed :: review:project:prj_232a7a5f90e042adac379523ed474974:interval:3600000:2026-10-30T10:00:00.000Z
 PASS a same-window second fire creates no new result or Todo (created=0) :: created=0 resultId=1
 PASS the window holds exactly one review Todo :: todos=1
-PASS review ingestion is audited with todoCreated evidence :: [{"targetKey":"project:prj_0ef87cf157af48a1ba3b49b3d230a516","windowKey":"interval:3600000:2026-10-30T10:00:00.000Z","dedupKey":"review:project:prj_0ef87cf157af48a1ba3b49b3d230a516:interval:3600000:2026-10-30T10:00:00.000Z","evidenceSufficient":true,"conclusion":"可评估","todoId":"todo_f9a51aa3c9d94247a9d52ccdfef71601","todoCreated":true}]
+PASS review ingestion is audited with todoCreated evidence :: [{"targetKey":"project:prj_232a7a5f90e042adac379523ed474974","windowKey":"interval:3600000:2026-10-30T10:00:00.000Z","dedupKey":"review:project:prj_232a7a5f90e042adac379523ed474974:interval:3600000:2026-10-30T10:00:00.000Z","evidenceSufficient":true,"conclusion":"可评估","todoId":"todo_ec2913334bb74323ace06ccd75da4abb","todoCreated":true}]

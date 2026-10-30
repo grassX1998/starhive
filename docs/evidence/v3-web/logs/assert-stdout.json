@@ -1,0 +1,435 @@
+{
+  "pass": true,
+  "url": "http://127.0.0.1:3095/?token=yrnwRA5pQPIhWClbpIJuJ6UqgwY6ftqGJYNgBRTgP-0",
+  "transport": "ws://127.0.0.1:8795/node",
+  "checks": [
+    {
+      "name": "v3 shell ready (rail + chat column + ToDo)",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "default hash is #/todo",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "exactly four workspace tabs in order",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "ToDo tab is current by default",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "stock sidebar is hidden by CSS",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "stock main conversation is not mounted",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "old overlay topbar is gone",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "no main/sub conversation switch",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "no terminal entry or xterm DOM",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "chat column is 25% of the work area",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "rail is 56px wide",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-action=\"open-settings\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "settings menu has two placeholder items",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "seven subject group chips, roadmap selected",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "roadmap group renders all 20 seeded rows",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "every roadmap row has the starhive-dev scene badge",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "every roadmap row shows 未关联 Flow (no invented flow)",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "20 rows split into 14 proposed + 1 deferred + 5 delivered",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "delivered rows have no decision actions",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "roadmap count starts at 20 / 20",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-filter-flow=\"linked\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "linked-only filter yields 0 rows + explicit empty state",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "click [data-starhive-filter-flow=\"unlinked\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "unlinked + linked (same-dimension OR) yields 20",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "click [data-starhive-action=\"clear-filters\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "clear filters restores 20 and resets chip state",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "click [data-starhive-filter-scene=\"scn_starhive_dev\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "scene filter is a real starhive-dev chip and keeps 20",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-filter-scene=\"scn_starhive_dev\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "todo/propose through the RPC bridge",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "value": {
+          "todo": {
+            "id": "todo_5eb614ab83b24141bde70848abfc7747",
+            "subject": "project:v3-web",
+            "title": "v3 web decision flow",
+            "body": "proposed by the v3 assertion",
+            "dedupKey": "v3-web-project-todo",
+            "proposedAt": "2026-10-30T06:29:39.697Z",
+            "status": "proposed",
+            "subjectKind": "project",
+            "dispatchedTaskIds": []
+          },
+          "created": true
+        }
+      }
+    },
+    {
+      "name": "click [data-starhive-view=\"todo\"] [data-starhive-action=\"refresh\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-todo-group-tab=\"project\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "project group shows the proposed Todo",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "click [data-starhive-todo=\"todo_5eb614ab83b24141bde70848abfc7747\"] [data-starhive-action=\"todo-accept\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "accept → row accepted with dispatch form",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "set [data-starhive-todo=\"todo_5eb614ab83b24141bde70848abfc7747\"] [data-starhive-todo-prompt]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-todo=\"todo_5eb614ab83b24141bde70848abfc7747\"] [data-starhive-action=\"todo-dispatch\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "dispatch creates a Task linked on the Todo row",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "mock node received the Todo dispatch",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "linked Task reaches a terminal status",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-todo=\"todo_5eb614ab83b24141bde70848abfc7747\"] [data-starhive-action=\"todo-task-detail\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "task detail loads attempt timeline + audit",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "click [data-starhive-todo-group-tab=\"roadmap\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "model pill shows agent name · model group",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "composer send is disabled while empty",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "set [data-starhive-composer-input]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "composer send enables after input",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-send]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "composer submits through conversations/open + tasks/submit",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "mock node received the conversation Task",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-session-picker]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "session picker lists the unified history",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "history entry shows source / agent / device / time",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-action=\"new-conversation\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "rail new-conversation opens and selects a fresh session",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "click [data-starhive-session-picker]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "new conversation appears in the unified history",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "click [data-starhive-tab=\"scenario\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "Scenario route shows its placeholder",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "Scenario is a plain 待讨论 placeholder",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-tab=\"flow\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "Flow route shows its placeholder",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "Flow is a plain 待讨论 placeholder",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-tab=\"device\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "Device route shows its placeholder",
+      "ok": true,
+      "value": true
+    },
+    {
+      "name": "Device is a plain 待讨论 placeholder",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-tab=\"todo\"]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "no horizontal overflow at 1440px",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "no horizontal overflow at 1024px",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "no horizontal overflow at 800px",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "conversation-first stacked layout at 800px",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "no horizontal overflow at 390px",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "conversation-first stacked layout at 390px",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "console errors zero",
+      "ok": true,
+      "value": []
+    }
+  ],
+  "failed": [],
+  "mockNode": {
+    "dispatches": [
+      {
+        "taskId": "tsk_6e32973c83834823a40d4e9571dfb260",
+        "attemptId": "att_452c3051c2f74c31bdd023eef60dbc6f",
+        "kind": "job",
+        "runtime": "dsh",
+        "prompt": "v3 web dispatch prompt",
+        "receivedAt": "2026-10-30T06:29:40.214Z"
+      },
+      {
+        "taskId": "tsk_b03e652a8df0462d902aa124bdf3b183",
+        "attemptId": "att_87323ba375fd40f58950b652ddc01202",
+        "kind": "job",
+        "runtime": "dsh",
+        "prompt": "v3 web conversation turn",
+        "receivedAt": "2026-10-30T06:29:41.154Z"
+      }
+    ],
+    "acks": 5,
+    "receipts": [
+      {
+        "taskId": "tsk_6e32973c83834823a40d4e9571dfb260",
+        "evidence": "result"
+      },
+      {
+        "taskId": "tsk_b03e652a8df0462d902aa124bdf3b183",
+        "evidence": "result"
+      }
+    ],
+    "errors": [],
+    "registeredAt": "2026-10-30T06:29:38.166Z"
+  },
+  "consoleErrors": [],
+  "starhiveConsole": [
+    "[starhive-web-shell] client apply() start",
+    "[starhive-web-shell] mounted child plugin starhive-web-icons",
+    "[starhive-web-shell] registered keyed main=starhive",
+    "[starhive-web-icons] client apply() active"
+  ],
+  "projectTodoId": "todo_5eb614ab83b24141bde70848abfc7747"
+}

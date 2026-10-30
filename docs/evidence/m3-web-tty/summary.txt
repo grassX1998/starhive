@@ -1,11 +1,11 @@
-M3 web-term assertion 2026-10-29T16:40:10.695Z
+M3 web-term assertion 2026-10-30T06:33:22.495Z
 status: PASS (21/21)
 evidence: /home/grasszhang/workspace/projects/starhive/docs/evidence/m3-web-tty/results.json
-PASS agentd provisioned and claimed a real tmux session: {"instanceId":"inst_m3_web_tty","agentDefinitionId":"agt_797c49bff12b461f8a89b087e081bb50","definitionRevision":"v1","socket":"starhive-m3-web-tty-1764605","sessionName":"starhive-m3-web-tty-1764605","sessionId":"$0","paneId":"%0","generation":1,"state":"claimed","updatedAt":"2026-10-29T16:40:10.169Z"}
-PASS T1 tty/sessions lists the device and its tty agent: [{"id":"dev_m3_webtty_node","name":"dev_m3_webtty_node","online":true,"ttyAgents":[{"agentDefId":"agt_797c49bff12b461f8a89b087e081bb50","name":"m3-web-tty agent","version":"v1"}]}]
-PASS T2 tty/attach returned an attachment handle: att_371fd5bcdfc9a27a
+PASS agentd provisioned and claimed a real tmux session: {"instanceId":"inst_m3_web_tty","agentDefinitionId":"agt_151c928875a14385b2df63bbb6ee3a29","definitionRevision":"v1","socket":"starhive-m3-web-tty-1931694","sessionName":"starhive-m3-web-tty-1931694","sessionId":"$0","paneId":"%0","generation":1,"state":"claimed","updatedAt":"2026-10-30T06:33:21.953Z"}
+PASS T1 tty/sessions lists the device and its tty agent: [{"id":"dev_m3_webtty_node","name":"dev_m3_webtty_node","online":true,"ttyAgents":[{"agentDefId":"agt_151c928875a14385b2df63bbb6ee3a29","name":"m3-web-tty agent","version":"v1"}]}]
+PASS T2 tty/attach returned an attachment handle: att_5c83fc2e25d8f5b5
 PASS T2 attach produced the bounded snapshot: tty$
-PASS T2 tty/sessions now projects the observed stream as claimed/attached: [{"deviceId":"dev_m3_webtty_node","deviceName":"dev_m3_webtty_node","online":true,"streamId":"tty:$0:%0","paneId":"%0","generation":1,"lastSeq":1,"mode":"agent","attached":true,"claimed":true,"lastSeenAt":"2026-10-29T16:40:10.186Z"}]
+PASS T2 tty/sessions now projects the observed stream as claimed/attached: [{"deviceId":"dev_m3_webtty_node","deviceName":"dev_m3_webtty_node","online":true,"streamId":"tty:$0:%0","paneId":"%0","generation":1,"lastSeq":1,"mode":"agent","attached":true,"claimed":true,"lastSeenAt":"2026-10-30T06:33:21.970Z"}]
 PASS T2 typed echo is visible in the relayed output: "echo hello-m3-web-tty\r\n\u001b[?2004l\rhello-m3-web-tty\r\n\u001b[?2004htty$ "
 PASS T3 device allowlist denies attach through policy: policy_denied
 PASS T3 terminate refuses a stream control has no claim on: stream_not_claimed

@@ -9,16 +9,15 @@
  *
  * The script plays a minimal node over the transport WS (register + ack +
  * receipts), then drives the browser over CDP:
- *   1. `#/` keeps the stock main conversation (`data-slot=main.conversation`);
- *      `#/conv` shows the starhive panel with the embedded stock
- *      `conversation.content` factory and the control composer; both routes
- *      switch through the topbar mode control;
- *   2. the composer opens/submits through control;
- *   3. admin view lists the self device online, the seeded agent, task rows
- *      with status/delivery/attempt facts, and Todo proposals;
- *   4. a command Task reaches a terminal state; a second one becomes
- *      `uncertain` and is resolved from the UI;
- *   5. no console errors remain.
+ *   1. v3 shell: 56px rail, permanent 25% conversation column, four tabs,
+ *      stock sidebar hidden, no main/sub switch and no terminal entry;
+ *   2. the embedded stock `conversation.content` factory and the v3 composer
+ *      submit through control (conversations/open + tasks/submit);
+ *   3. a Todo proposal renders inside its subject group;
+ *   4. no console errors remain.
+ *
+ * Note: v3 deliberately has no Admin view; task lifecycle/resolution coverage
+ * lives in m1-acceptance's API-level checks.
  *
  * Usage:
  *   node scripts/m1-web-assert.mjs <url> --transport ws://127.0.0.1:8791/node
@@ -410,61 +409,60 @@ try {
 
   await client.send('Page.navigate', { url })
   const ready = await waitUntil(
-    `Boolean(document.querySelector('[data-starhive-topbar="r1"]') && document.querySelector('[data-slot="main"] [data-slot="main.conversation"]'))`,
+    `Boolean(document.querySelector('[data-starhive-panel="starhive"] [data-starhive-chat]'))`,
   )
-  checks.push({ name: 'shell ready on main conversation (#/)', ok: ready, value: ready })
+  checks.push({ name: 'v3 shell ready (permanent chat column)', ok: ready, value: ready })
   await dismissPreviewNotice()
   await sleep(300)
 
-  // ------------------------------------- entry 1: main stock conversation (#/)
-  await checkExpression('main route hash is #/', `location.hash === '#/'`)
-  await checkExpression('conversation tab current on main route', `Boolean(document.querySelector('[data-starhive-tab="conversation"][aria-current="page"]'))`)
-  await checkExpression('stock main conversation visible on #/', `Boolean(document.querySelector('[data-slot="main"] [data-slot="main.conversation"]'))`)
-  await checkExpression('starhive panel absent on #/', `!document.querySelector('[data-starhive-panel="starhive"]')`)
-  await checkExpression('main mode selected on #/', `Boolean(document.querySelector('[data-starhive-conv-mode="main"][aria-pressed="true"]'))`)
-  await snapshot('conversation-main')
-
-  // ------------------------------- entry 2: sub-agent direct conversation (#/conv)
-  await click('[data-starhive-conv-mode="sub"]')
-  const subReady = await waitUntil(
-    `location.hash === '#/conv' && Boolean(document.querySelector('[data-starhive-panel="starhive"] [data-starhive-view="conv"]'))`,
+  // ----------------------------------- v3 shell: rail + permanent chat column
+  await checkExpression('default hash is #/todo', `location.hash === '#/todo'`)
+  await checkExpression(
+    'four workspace tabs are ToDo/Scenario/Flow/Device',
+    `(() => {
+      const ids = Array.from(document.querySelectorAll('[data-starhive-tab]')).map((n) => n.getAttribute('data-starhive-tab'))
+      return JSON.stringify(ids) === JSON.stringify(['todo', 'scenario', 'flow', 'device'])
+    })()`,
   )
-  checks.push({ name: 'sub conversation route shows starhive conv view', ok: subReady, value: subReady })
-  await checkExpression('sub mode selected on #/conv', `Boolean(document.querySelector('[data-starhive-conv-mode="sub"][aria-pressed="true"]'))`)
-  await checkExpression('conversation tab still current on #/conv', `Boolean(document.querySelector('[data-starhive-tab="conversation"][aria-current="page"]'))`)
+  await checkExpression(
+    'v3 rail, chat column and ToDo view are mounted',
+    `Boolean(document.querySelector('[data-starhive-panel="starhive"] [data-starhive-rail]')
+      && document.querySelector('[data-starhive-panel="starhive"] [data-starhive-chat]')
+      && document.querySelector('[data-starhive-panel="starhive"] [data-starhive-view="todo"]'))`,
+  )
+  await checkExpression(
+    'stock sidebar is hidden and stock main conversation is not mounted',
+    `getComputedStyle(document.querySelector('[data-slot="sidebar"]')).display === 'none'
+      && document.querySelector('[data-slot="main"] [data-slot="main.conversation"]') === null`,
+  )
+  await checkExpression(
+    'no main/sub switch and no terminal entry',
+    `document.querySelector('[data-starhive-conv-mode]') === null
+      && document.querySelector('[data-starhive-terminal]') === null
+      && document.querySelector('.xterm') === null`,
+  )
+  await snapshot('shell')
+
+  // ------------------------- embedded factory + unified acceptance composer
   await checkExpression(
     'embedded stock conversation.content factory',
     `Boolean(document.querySelector('[data-starhive-embed="conversation.content"] [data-conversation-content]'))`,
   )
-  await checkExpression('starhive composer present', `Boolean(document.querySelector('[data-starhive-conv-composer]'))`)
   await checkExpression(
-    'conv view states the two entries',
-    `(() => { const node = document.querySelector('[data-starhive-conv-note]'); return node !== null && node.textContent.includes('统一受理链') && node.textContent.includes('主对话') })()`,
+    'starhive v3 composer present with a round send control',
+    `Boolean(document.querySelector('[data-starhive-composer] [data-starhive-send][aria-label="发送消息"]'))`,
   )
+  await click('[data-starhive-model-pill]')
   const agentOffered = await waitUntil(
-    `Array.from(document.querySelectorAll('[data-starhive-agent-select] option')).some((node) => node.value === 'agt_starhive_local')`,
+    `Array.from(document.querySelectorAll('[data-starhive-model-menu] [data-starhive-model-option]')).some((node) => node.getAttribute('data-starhive-model-option') === 'agt_starhive_local')`,
     10000,
   )
-  check('seeded agent offered in selector', agentOffered, agentOffered)
+  check('seeded agent offered in the model menu', agentOffered, agentOffered)
+  await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))')
 
-  // ------------------------------------------ route switch round-trip (#/ ↔ #/conv)
-  await click('[data-starhive-conv-mode="main"]')
-  const mainBack = await waitUntil(
-    `location.hash === '#/' && Boolean(document.querySelector('[data-slot="main"] [data-slot="main.conversation"]')) && !document.querySelector('[data-starhive-panel="starhive"]')`,
-  )
-  checks.push({ name: 'sub → main route switch restores stock conversation', ok: mainBack, value: mainBack })
-  await click('[data-starhive-conv-mode="sub"]')
-  const subBack = await waitUntil(
-    `location.hash === '#/conv' && Boolean(document.querySelector('[data-starhive-panel="starhive"] [data-starhive-view="conv"]'))`,
-  )
-  checks.push({ name: 'main → sub route switch restores starhive conv view', ok: subBack, value: subBack })
-  await waitUntil(
-    `Array.from(document.querySelectorAll('[data-starhive-agent-select] option')).some((node) => node.value === 'agt_starhive_local')`,
-    10000,
-  )
-
-  await setValue('[data-starhive-conv-input]', 'm1 conversation turn')
-  await click('[data-starhive-action="send-prompt"]')
+  await setValue('[data-starhive-composer-input]', 'm1 conversation turn')
+  await waitUntil(`document.querySelector('[data-starhive-send]')?.disabled === false`)
+  await click('[data-starhive-send]')
   const accepted = await waitUntil(
     `(() => { const node = document.querySelector('[data-starhive-notice="ok"]'); return node !== null && node.textContent.includes('已受理任务') })()`,
     10000,
@@ -481,66 +479,7 @@ try {
   checks.push({ name: 'mock node received the session dispatch', ok: sessionDispatch, value: sessionDispatch })
   await snapshot('conversation')
 
-  // ----------------------------------------------------------------- admin
-  await click('[data-starhive-tab="admin"]')
-  const adminReady = await waitUntil(`Boolean(document.querySelector('[data-starhive-view="admin"]'))`)
-  checks.push({ name: 'admin view mounted', ok: adminReady, value: adminReady })
-  const deviceOnline = await waitUntil(
-    `Boolean(document.querySelector('[data-starhive-device="dev_starhive_desktop"][data-online="true"]'))`,
-    10000,
-  )
-  checks.push({ name: 'self device listed and online', ok: deviceOnline, value: deviceOnline })
-  await checkExpression('seeded agent listed', `Boolean(document.querySelector('[data-starhive-agent="agt_starhive_local"]'))`)
-
-  await setValue('[data-starhive-command]', 'echo')
-  await setValue('[data-starhive-command-args]', 'hello-m1')
-  await click('[data-starhive-action="run-command"]')
-  const commandAccepted = await waitUntil(
-    `(() => { const node = document.querySelector('[data-starhive-notice="ok"]'); return node !== null && node.textContent.includes('已派发命令任务') })()`,
-    10000,
-  )
-  checks.push({ name: 'command task accepted', ok: commandAccepted, value: commandAccepted })
-
-  const commandSucceeded = await waitUntil(
-    `Array.from(document.querySelectorAll('[data-starhive-task]')).some((node) =>
-      node.textContent.includes('echo hello-m1') &&
-      node.getAttribute('data-task-status') === 'succeeded' &&
-      node.getAttribute('data-task-delivery') === 'acked' &&
-      node.getAttribute('data-task-attempt') === 'finished')`,
-    25000,
-  )
-  checks.push({
-    name: 'command task reached succeeded/acked/finished',
-    ok: commandSucceeded,
-    value: commandSucceeded,
-  })
-
-  // ------------------------------------------------- uncertain resolution
-  await setValue('[data-starhive-command-args]', 'uncertain')
-  await click('[data-starhive-action="run-command"]')
-  const uncertainSeen = await waitUntil(
-    `Array.from(document.querySelectorAll('[data-starhive-task]')).some((node) =>
-      node.textContent.includes('echo uncertain') && node.getAttribute('data-task-status') === 'uncertain')`,
-    25000,
-  )
-  checks.push({ name: 'uncertain task visible', ok: uncertainSeen, value: uncertainSeen })
-  const resolveClicked = await evaluate(`(() => {
-    const row = Array.from(document.querySelectorAll('[data-starhive-task]')).find((node) => node.textContent.includes('echo uncertain'))
-    if (row === undefined) return false
-    const button = row.querySelector('[data-resolve-to="succeeded"]')
-    if (button === null) return false
-    button.click()
-    return true
-  })()`)
-  checks.push({ name: 'manual resolution button clickable', ok: resolveClicked === true, value: resolveClicked })
-  const resolved = await waitUntil(
-    `Array.from(document.querySelectorAll('[data-starhive-task]')).some((node) =>
-      node.textContent.includes('echo uncertain') && node.getAttribute('data-task-status') === 'succeeded')`,
-    25000,
-  )
-  checks.push({ name: 'uncertain task resolved to succeeded', ok: resolved, value: resolved })
-
-  // ------------------------------------------------------------------ todo
+  // -------------------------------------------------- ToDo proposal (v3)
   const proposed = await evaluate(`fetch('/api/starhive', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -550,18 +489,19 @@ try {
       method: 'starhive',
       payload: {
         endpoint: 'todo/propose',
-        payload: { subject: 'm1', title: 'M1 验证待办', body: 'web 断言提案', dedupKey: 'm1-web-assert' },
+        payload: { subject: 'system:m1', subjectKind: 'system', title: 'M1 验证待办', body: 'web 断言提案', dedupKey: 'm1-web-assert' },
       },
     }),
   }).then((response) => response.json()).then((body) => body.result?.ok === true)`)
   checks.push({ name: 'todo propose through the RPC bridge', ok: proposed === true, value: proposed })
-  await click('[data-starhive-action="refresh"]')
+  await click('[data-starhive-view="todo"] [data-starhive-action="refresh"]')
+  await click('[data-starhive-todo-group-tab="system"]')
   const todoVisible = await waitUntil(
     `(() => { const node = document.querySelector('[data-starhive-todo]'); return node !== null && node.textContent.includes('M1 验证待办') })()`,
     10000,
   )
-  checks.push({ name: 'todo proposal rendered', ok: todoVisible, value: todoVisible })
-  await snapshot('admin')
+  checks.push({ name: 'todo proposal rendered in its subject group', ok: todoVisible, value: todoVisible })
+  await snapshot('todo')
 
   const normalConsoleErrors = [...consoleErrors]
   checks.push({

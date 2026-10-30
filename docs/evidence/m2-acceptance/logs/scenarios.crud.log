@@ -1,13 +1,13 @@
 # scenarios.crud — four seeded scenarios + Project CRUD + guarded scenario delete + resources
 status: PASS
-PASS seed scn_work exists :: scn_work,scn_quant,scn_nas,scn_agents
-PASS seed scn_quant exists :: scn_work,scn_quant,scn_nas,scn_agents
-PASS seed scn_nas exists :: scn_work,scn_quant,scn_nas,scn_agents
-PASS seed scn_agents exists :: scn_work,scn_quant,scn_nas,scn_agents
+PASS seed scn_work exists :: scn_work,scn_quant,scn_nas,scn_agents,scn_starhive_dev
+PASS seed scn_quant exists :: scn_work,scn_quant,scn_nas,scn_agents,scn_starhive_dev
+PASS seed scn_nas exists :: scn_work,scn_quant,scn_nas,scn_agents,scn_starhive_dev
+PASS seed scn_agents exists :: scn_work,scn_quant,scn_nas,scn_agents,scn_starhive_dev
 PASS four initial scenarios present (需求#3)
-PASS project create :: {"id":"prj_a65dc011eacf492084a9c40cfaee6d85","name":"starhive","repoPath":"/home/work/starhive","scenarioId":"scn_work"}
+PASS project create :: {"id":"prj_2a9472e1b51d474284ce5f39723c5f8c","name":"starhive","repoPath":"/home/work/starhive","scenarioId":"scn_work"}
 PASS project read by scenario
-PASS scenario projectIds derived from the project :: ["prj_a65dc011eacf492084a9c40cfaee6d85"]
+PASS scenario projectIds derived from the project :: ["prj_2a9472e1b51d474284ce5f39723c5f8c"]
 PASS project update :: starhive-m2
 PASS project update is read back
 PASS deleting a scenario with projects is refused :: scenario_has_projects
@@ -15,5 +15,5 @@ PASS project delete
 PASS project delete is read back
 PASS scenario delete after projects are gone
 PASS deleted scenario is absent
-PASS resource registration (thin M2 form) :: res_d29a49057c424f9ba614fb7ebc2eee79
+PASS resource registration (thin M2 form) :: res_987987aa9992458d8c48d3456a1bc0f5
 PASS resource read back :: 1 resources

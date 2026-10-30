@@ -15,7 +15,7 @@
  * @module @starhive/contracts/todo
  */
 import { z } from 'zod'
-import { taskIdSchema, todoIdSchema } from './ids.js'
+import { scenarioIdSchema, taskIdSchema, todoIdSchema } from './ids.js'
 
 // ---------------------------------------------------------------------------
 // State machine
@@ -193,6 +193,22 @@ export const todoDtoSchema = todoProposalDtoSchema
       'Display grouping: device/agent/scenario/project/roadmap/review/system',
     ),
     subjectId: z.string().min(1).optional(),
+    /**
+     * Real Scenario this Todo belongs to (v3 roadmap grouping). The Scenario
+     * domain owns existence; this is a reference only, so the todo domain does
+     * not depend on scenarios.
+     */
+    scenarioId: scenarioIdSchema.optional(),
+    /** Optional Flow reference; omitted while no real Flow association exists. */
+    flowRef: z.string().min(1).optional(),
+    /**
+     * Read-only delivery fact ("succeeded / 已交付"). It is deliberately not a
+     * TodoStatus: delivered rows never enter the decision state machine.
+     */
+    delivered: z
+      .boolean()
+      .optional()
+      .describe('Read-only delivered fact; not a TodoStatus and never decided'),
     decidedAt: z.string().datetime().optional(),
     decidedBy: z.string().min(1).optional(),
     promptSupplement: z.string().min(1).optional(),

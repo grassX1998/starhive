@@ -1,8 +1,8 @@
 {
-  "runAt": "2026-10-29T15:12:29.256Z",
-  "durationMs": 430,
-  "gitHead": "4a08d5c3e0b5c2400c5e68c890369c90dc2ba05c",
-  "gitStatus": "M docs/evidence/m1-acceptance/logs/restart.log\n M docs/evidence/m1-acceptance/logs/run.log\n M docs/evidence/m1-acceptance/logs/rv3.log\n M docs/evidence/m1-acceptance/results.json\n M docs/evidence/m1-acceptance/summary.txt",
+  "runAt": "2026-10-30T06:33:21.125Z",
+  "durationMs": 442,
+  "gitHead": "7fe78c94d5a590cd8543aa0269a9dcf85a4f1081",
+  "gitStatus": "M docs/evidence/m1-acceptance/logs/build.log\n M docs/evidence/m1-acceptance/logs/restart.log\n M docs/evidence/m1-acceptance/logs/run.log\n M docs/evidence/m1-acceptance/logs/rv3.log\n M docs/evidence/m1-acceptance/results.json\n M docs/evidence/m1-acceptance/summary.txt\n M docs/evidence/m1-web/dom/conversation.html\n M docs/evidence/m1-web/logs/assert-stdout.json\n M docs/evidence/m1-web/logs/assert.json\n M docs/evidence/m1-web/logs/boot.log\n M docs/evidence/m1-web/shots/conversation.png\n M docs/evidence/m2-acceptance/logs/run.log\n M docs/evidence/m2-acceptance/logs/scenarios.crud.log\n M docs/evidence/m2-acceptance/logs/todo.inv2.log\n M docs/evidence/m2-acceptance/logs/todo.multi-task.log\n M docs/evidence/m2-acceptance/logs/todo.subjects.log\n M docs/evidence/m2-acceptance/results.json\n M docs/evidence/m2-acceptance/summary.txt\n M docs/evidence/m2-web/dom/scenario.html\n M docs/evidence/m2-web/dom/todo-detail.html\n M docs/evidence/m2-web/dom/todo-groups.html\n M docs/evidence/m2-web/logs/assert-stdout.json\n M docs/evidence/m2-web/logs/assert.json\n M docs/evidence/m2-web/logs/boot.log\n M docs/evidence/m2-web/shots/scenario.png\n M docs/evidence/m2-web/shots/todo-detail.png\n M docs/evidence/m2-web/shots/todo-groups.png\n M docs/evidence/m3-gate/logs/G1.log\n M docs/evidence/m3-gate/logs/run.log\n M docs/evidence/m3-gate/results.json\n M docs/evidence/m3-gate/summary.txt\n M docs/evidence/m3-web-tty/logs/run.log\n M docs/evidence/m3-web-tty/results.json\n M docs/evidence/m3-web-tty/summary.txt\n M docs/evidence/m4-gate/logs/A10.log\n M docs/evidence/m4-gate/logs/A3a.log\n M docs/evidence/m4-gate/logs/A3b.log\n M docs/evidence/m4-gate/logs/A7.log\n M docs/evidence/m4-gate/logs/MEM.log\n M docs/evidence/m4-gate/logs/R1.log\n M docs/evidence/m4-gate/logs/RV.log\n M docs/evidence/m4-gate/logs/run.log\n M docs/evidence/m4-gate/results.json\n M docs/evidence/m4-gate/summary.txt\n M docs/evidence/m4-web/dom/admin.html\n M docs/evidence/m4-web/logs/dsh.log\n M docs/evidence/m4-web/logs/run.log\n M docs/evidence/m4-web/results.json\n M docs/evidence/m4-web/summary.txt\n M packages/contracts/src/todo.test.ts\n M packages/contracts/src/todo.ts\n M packages/control/src/api/handlers.test.ts\n M packages/control/src/api/handlers.ts\n M packages/control/src/scenarios/index.ts\n M packages/control/src/scenarios/service.test.ts\n M packages/control/src/scenarios/service.ts\n M packages/control/src/todo/index.ts\n M packages/control/src/todo/repository.ts\n M packages/control/src/todo/service.ts\n M packages/web/src/api/client.ts\n M packages/web/src/api/types.ts\n M packages/web/src/client-context.ts\n M packages/web/src/client.tsx\n M packages/web/src/icons/Icon.tsx\n M packages/web/src/shell/AppShell.tsx\n M packages/web/src/shell/routes.ts\n M packages/web/src/styles.ts\n M packages/web/src/views/TodoView.tsx\n M profiles/default/cordis.patch.yml\n M scripts/m1-web-assert.mjs\n M scripts/m2-web-assert.mjs\n M scripts/m4-web-assert.mjs\n?? docs/evidence/m1-web/dom/shell.html\n?? docs/evidence/m1-web/dom/todo.html\n?? docs/evidence/m1-web/shots/shell.png\n?? docs/evidence/m1-web/shots/todo.png\n?? docs/evidence/v3-web/\n?? packages/control/src/todo/roadmap.test.ts\n?? packages/control/src/todo/seed.ts\n?? packages/web/src/views/ConversationColumn.tsx\n?? packages/web/src/views/DomainPlaceholder.tsx\n?? scripts/v3-web-assert.mjs",
   "nodeVersion": "v22.22.0",
   "assembly": {
     "controlPlugins": [
@@ -37,7 +37,7 @@
         {
           "name": "dispatch links the Task id back onto the Todo",
           "pass": true,
-          "detail": "[\"tsk_a184bd10190c41fca342522390cf92f0\"]"
+          "detail": "[\"tsk_595fb43687b647f4bdffcc718a0f5e70\"]"
         },
         {
           "name": "task reached running through a started receipt",
@@ -77,7 +77,7 @@
         {
           "name": "dispatchedTaskIds survived the Todo decision",
           "pass": true,
-          "detail": "[\"tsk_a184bd10190c41fca342522390cf92f0\"]"
+          "detail": "[\"tsk_595fb43687b647f4bdffcc718a0f5e70\"]"
         },
         {
           "name": "todo audit remains queryable (propose/decide/dispatch)",
@@ -102,7 +102,7 @@
         {
           "name": "Task cancel kept the back-link intact",
           "pass": true,
-          "detail": "[\"tsk_7d12edcd5c1b43d889bf3c0138850652\"]"
+          "detail": "[\"tsk_e1853105b77747d6b7b1d2b44327f3ba\"]"
         },
         {
           "name": "cancel completion audit recorded on the Task",
@@ -195,7 +195,7 @@
         {
           "name": "both Task ids are linked back in dispatch order",
           "pass": true,
-          "detail": "[\"tsk_230f94fd31224744a50782a36d17574a\",\"tsk_f2ebaf8e705e4cf8b69d625f74ea1d83\"]"
+          "detail": "[\"tsk_11e3c59a849942b68e7c2c1fbd11cb10\",\"tsk_45aa388143af483abd38b69e4c7ba427\"]"
         },
         {
           "name": "first Task carries its own prompt",
@@ -224,37 +224,37 @@
         {
           "name": "kind device holds its Todo",
           "pass": true,
-          "detail": "todo_06a8d7476cd24c77b5a91ce8f31942ac"
+          "detail": "todo_5b8ef47a6800489aa008f0490383c2b4"
         },
         {
           "name": "kind agent holds its Todo",
           "pass": true,
-          "detail": "todo_6a8650b2c9ba459d81d0b8bced1fa17f"
+          "detail": "todo_3a8af55f6fa5402598ac3acf453d638e"
         },
         {
           "name": "kind scenario holds its Todo",
           "pass": true,
-          "detail": "todo_548645ebc27246c181187bdfdb93e0f2"
+          "detail": "todo_a36ab45d39d947239bd0074bd8995071"
         },
         {
           "name": "kind project holds its Todo",
           "pass": true,
-          "detail": "todo_7508fa81085d4fc780c99502f405eb48"
+          "detail": "todo_1410ceb4d0e94fdb84a02cd50b0bf980"
         },
         {
           "name": "kind roadmap holds its Todo",
           "pass": true,
-          "detail": "todo_53eb02bad3074b58810e5dfdf90b75ad"
+          "detail": "todo_135b2506f09e45d2be1f955e2c81f0f1"
         },
         {
           "name": "kind review holds its Todo",
           "pass": true,
-          "detail": "todo_3589937275dd4fb3b4ff2ba598a51078"
+          "detail": "todo_269d0f8b2edd4239b555468a26b181bc"
         },
         {
           "name": "kind system holds its Todo",
           "pass": true,
-          "detail": "todo_422b1cb63e3c4b26b32ebae877a0926d"
+          "detail": "todo_7c1565c640924a4cba2b8ce70e32804b"
         },
         {
           "name": "all seven kinds have a non-empty group",
@@ -269,7 +269,7 @@
         {
           "name": "todo/list filters by subject kind",
           "pass": true,
-          "detail": "2 roadmap todos"
+          "detail": "22 roadmap todos"
         },
         {
           "name": "all grouping probes remain proposed",
@@ -288,22 +288,22 @@
         {
           "name": "seed scn_work exists",
           "pass": true,
-          "detail": "scn_work,scn_quant,scn_nas,scn_agents"
+          "detail": "scn_work,scn_quant,scn_nas,scn_agents,scn_starhive_dev"
         },
         {
           "name": "seed scn_quant exists",
           "pass": true,
-          "detail": "scn_work,scn_quant,scn_nas,scn_agents"
+          "detail": "scn_work,scn_quant,scn_nas,scn_agents,scn_starhive_dev"
         },
         {
           "name": "seed scn_nas exists",
           "pass": true,
-          "detail": "scn_work,scn_quant,scn_nas,scn_agents"
+          "detail": "scn_work,scn_quant,scn_nas,scn_agents,scn_starhive_dev"
         },
         {
           "name": "seed scn_agents exists",
           "pass": true,
-          "detail": "scn_work,scn_quant,scn_nas,scn_agents"
+          "detail": "scn_work,scn_quant,scn_nas,scn_agents,scn_starhive_dev"
         },
         {
           "name": "four initial scenarios present (需求#3)",
@@ -313,7 +313,7 @@
         {
           "name": "project create",
           "pass": true,
-          "detail": "{\"id\":\"prj_a65dc011eacf492084a9c40cfaee6d85\",\"name\":\"starhive\",\"repoPath\":\"/home/work/starhive\",\"scenarioId\":\"scn_work\"}"
+          "detail": "{\"id\":\"prj_2a9472e1b51d474284ce5f39723c5f8c\",\"name\":\"starhive\",\"repoPath\":\"/home/work/starhive\",\"scenarioId\":\"scn_work\"}"
         },
         {
           "name": "project read by scenario",
@@ -323,7 +323,7 @@
         {
           "name": "scenario projectIds derived from the project",
           "pass": true,
-          "detail": "[\"prj_a65dc011eacf492084a9c40cfaee6d85\"]"
+          "detail": "[\"prj_2a9472e1b51d474284ce5f39723c5f8c\"]"
         },
         {
           "name": "project update",
@@ -363,7 +363,7 @@
         {
           "name": "resource registration (thin M2 form)",
           "pass": true,
-          "detail": "res_d29a49057c424f9ba614fb7ebc2eee79"
+          "detail": "res_987987aa9992458d8c48d3456a1bc0f5"
         },
         {
           "name": "resource read back",

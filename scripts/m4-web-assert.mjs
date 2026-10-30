@@ -1,17 +1,19 @@
 #!/usr/bin/env node
 /**
- * M4 web admin assertion: review / memory / vault blocks over the real DSH web
- * shell and the real `/api/starhive` bridge.
+ * M4 web assertion: v3 Device placeholder + API-reachable review/memory/vault.
  *
  * The script seeds an isolated STARHIVE_HOME through the built control services
  * (review config + one result/Todo, a pending memory preference with a
  * watermark, and a locked vault holding one credential +Grant), boots
  * `dsh --profile default` against that home, drives headless Chromium over CDP,
  * and asserts:
- *   W1 #/admin renders the three M4 blocks;
- *   W2 the review form/result list and a real configure submission;
- *   W3 the memory queue confirm flow and index rebuild;
- *   W4 the vault unlock → credential/Grant list → lock flow.
+ *   W1 #/device is the v3 "待与用户讨论后设计" placeholder (Admin view retired);
+ *   W2 review/list still returns the seeded configuration;
+ *   W3 the memory queue confirm flow and index rebuild remain API-reachable;
+ *   W4 the vault unlock → credential/Grant list → lock flow remains API-reachable.
+ *
+ * The v3 design defers Device management UI to a later discussion; the domain
+ * APIs are unchanged and stay covered here plus m4-acceptance.
  *
  * Evidence: docs/evidence/m4-web/ (results.json, summary.txt, logs/run.log, dom/).
  * Run:      node scripts/m4-web-assert.mjs [--no-build] [--chrome path]
@@ -448,26 +450,6 @@ async function waitForExpression(cdp, expression, timeoutMs, label) {
   }
 }
 
-function fill(selector, value) {
-  return `(() => {
-    const element = document.querySelector(${JSON.stringify(selector)});
-    if (element === null) return false;
-    const proto = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, 'value').set.call(element, ${JSON.stringify(value)});
-    element.dispatchEvent(new Event('input', { bubbles: true }));
-    return true;
-  })()`
-}
-
-function click(selector) {
-  return `(() => {
-    const element = document.querySelector(${JSON.stringify(selector)});
-    if (element === null) return false;
-    element.click();
-    return true;
-  })()`
-}
-
 async function main() {
   mkdirSync(LOGS, { recursive: true })
   mkdirSync(DOM_DIR, { recursive: true })
@@ -513,143 +495,128 @@ async function main() {
     dsh = startDsh(home, webPort, transportPort)
     const url = await dsh.ready
     log(`dsh ready: ${url}`)
-    const adminUrl = `${url.split('#')[0]}#/admin`
+    const deviceUrl = `${url.split('#')[0]}#/device`
+    const apiCall = async (endpoint, payload = {}) => {
+      const body = JSON.stringify({
+        type: 'client-request',
+        rpcId: `${Date.now()}-${Math.random()}`,
+        method: 'starhive',
+        payload: { endpoint, payload },
+      })
+      return evaluate(
+        cdp,
+        `fetch('/api/starhive', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: ${JSON.stringify(body)},
+        }).then((response) => response.json()).then((value) => value.result)`,
+      )
+    }
 
     chrome = await launchChrome()
     cdp = await connectCdp(chrome.wsUrl)
     await cdp.send('Page.enable')
     await cdp.send('Runtime.enable')
     await cdp.send('Log.enable')
-    await cdp.send('Page.navigate', { url: adminUrl })
+    await cdp.send('Page.navigate', { url: deviceUrl })
     await waitForExpression(
       cdp,
-      `document.readyState === 'complete' && document.querySelector('[data-starhive-card="review"]') !== null`,
+      `document.readyState === 'complete'
+        && document.querySelector('[data-starhive-panel="starhive"] [data-starhive-view="device"]') !== null`,
       30_000,
-      'admin view mount',
+      'v3 Device placeholder mount',
     )
 
-    // W1: three blocks render.
-    const blocks = await evaluate(
-      cdp,
-      `(() => {
-        const ids = ['review', 'memory', 'vault'];
-        return ids.map((id) => document.querySelector('[data-starhive-card="' + id + '"]') !== null);
-      })()`,
-    )
-    assert('W1 review/memory/vault blocks render', blocks.every(Boolean), JSON.stringify(blocks))
-    const rendered = await evaluate(
-      cdp,
-      `(() => ({
-        reviewRows: document.querySelectorAll('[data-starhive-card="review"] [data-starhive-review]').length,
-        resultRows: document.querySelectorAll('[data-starhive-card="review"] [data-starhive-review-result]').length,
-        candidateRows: document.querySelectorAll('[data-starhive-card="memory"] [data-starhive-candidate]').length,
-        watermarkRows: document.querySelectorAll('[data-starhive-card="memory"] [data-starhive-watermark]').length,
-        credentialRows: document.querySelectorAll('[data-starhive-card="vault"] [data-starhive-credential]').length,
-      }))()`,
-    )
-    assert('W1 seeded review configuration renders', rendered.reviewRows >= 1, JSON.stringify(rendered))
-    assert('W1 seeded review result renders', rendered.resultRows >= 1, JSON.stringify(rendered))
-    assert('W1 memory candidate queue renders', rendered.candidateRows >= 1, JSON.stringify(rendered))
-    assert('W1 memory watermark renders', rendered.watermarkRows >= 1, JSON.stringify(rendered))
-    assert('W1 vault credential metadata renders', rendered.credentialRows >= 1, JSON.stringify(rendered))
-
-    // W2: the review form is real and submits a new configuration.
-    const formFields = await evaluate(
-      cdp,
-      `(() => ['review-targets','review-schedule-kind','review-schedule','review-expert-agent','review-expert-device','review-evidence']
-        .every((name) => document.querySelector('[data-starhive-card="review"] [data-starhive-field="' + name + '"]') !== null))()`,
-    )
-    assert('W2 review target/schedule/expert form fields render', formFields === true, String(formFields))
-    await evaluate(cdp, fill('[data-starhive-field="review-targets"]', 'repo:/tmp/m4-web-repo'))
-    await evaluate(cdp, fill('[data-starhive-field="review-schedule"]', '3600000'))
-    await evaluate(cdp, fill('[data-starhive-field="review-expert-agent"]', seeded.expertAgentDefId))
-    await evaluate(cdp, fill('[data-starhive-field="review-expert-device"]', seeded.expertDeviceId))
-    await evaluate(cdp, fill('[data-starhive-field="review-evidence"]', 'logs:/tmp/m4-web-evidence'))
-    const clickedReview = await evaluate(cdp, click('[data-starhive-action="review-configure"]'))
-    assert('W2 review configure button is wired', clickedReview === true, String(clickedReview))
-    await waitForExpression(
-      cdp,
-      `(() => {
-        const notice = document.querySelector('[data-starhive-notice="ok"]');
-        const rows = [...document.querySelectorAll('[data-starhive-card="review"] [data-starhive-review]')];
-        return rows.some((row) => row.textContent.includes('/tmp/m4-web-repo')) ||
-          (notice !== null && notice.textContent.includes('Review 配置已发布'));
-      })()`,
-      15_000,
-      'review configure flow',
-    )
-    const reviewRowsAfter = await evaluate(
-      cdp,
-      `document.querySelectorAll('[data-starhive-card="review"] [data-starhive-review]').length`,
-    )
-    assert('W2 a new review configuration appears after submit', reviewRowsAfter >= 2, `rows=${reviewRowsAfter}`)
-
-    // W3: memory confirm flow + index rebuild.
-    const confirmClicked = await evaluate(
-      cdp,
-      click('[data-starhive-card="memory"] [data-starhive-action="memory-confirm"]'),
-    )
-    assert('W3 memory confirm button is wired', confirmClicked === true, String(confirmClicked))
-    await waitForExpression(
-      cdp,
-      `document.querySelectorAll('[data-starhive-card="memory"] [data-starhive-candidate]').length === 0`,
-      15_000,
-      'memory candidate confirm',
-    )
-    const confirmNotice = await evaluate(
-      cdp,
-      `document.querySelector('[data-starhive-notice="ok"]')?.textContent ?? ''`,
-    )
-    assert('W3 confirm removes the pending candidate and reports success', confirmNotice.includes('已确认'), confirmNotice)
-    await evaluate(cdp, click('[data-starhive-action="memory-index-rebuild"]'))
-    await waitForExpression(
-      cdp,
-      `(document.querySelector('[data-starhive-notice="ok"]')?.textContent ?? '').includes('索引已重建')`,
-      15_000,
-      'memory index rebuild',
+    // v3 removed the Admin view: Device is a plain "待讨论" placeholder.
+    assert(
+      'W1 Device is the v3 待讨论 placeholder',
+      await evaluate(
+        cdp,
+        `(() => {
+          const node = document.querySelector('[data-starhive-view="device"]')
+          return node !== null && (node.textContent ?? '').includes('待与用户讨论后设计')
+            && node.querySelector('button') === null && node.querySelector('input') === null
+        })()`,
+      ),
+      'placeholder',
     )
     assert(
-      'W3 index rebuild flow reports the rebuilt entry count',
-      (await evaluate(cdp, `document.querySelector('[data-starhive-notice="ok"]')?.textContent ?? ''`)).includes('记忆索引已重建'),
-      'rebuilt',
+      'W1 the retired review/memory/vault admin cards are gone',
+      await evaluate(cdp, `document.querySelector('[data-starhive-card]') === null`),
+      'no admin cards',
+    )
+    assert(
+      'W1 v3 chrome (rail + four tabs + chat column) is present',
+      await evaluate(
+        cdp,
+        `Boolean(document.querySelector('[data-starhive-rail]')
+          && document.querySelector('[data-starhive-chat]')
+          && document.querySelectorAll('[data-starhive-tab]').length === 4)`,
+      ),
+      'chrome',
     )
 
-    // W4: vault unlock → credential/Grant metadata → lock.
-    const lockedBefore = await evaluate(
-      cdp,
-      `document.querySelector('[data-starhive-card="vault"]')?.getAttribute('data-unlocked')`,
+    // M4 capabilities remain API-reachable although the UI is deferred.
+    const reviewList = await apiCall('review/list')
+    assert(
+      'W1 review/list still returns the seeded configuration',
+      reviewList?.ok === true && Array.isArray(reviewList.value) && reviewList.value.length >= 1,
+      JSON.stringify(reviewList?.value?.length ?? reviewList),
     )
-    assert('W4 vault starts locked', lockedBefore === 'false', String(lockedBefore))
-    const filledPassphrase = await evaluate(cdp, fill('[data-starhive-field="vault-passphrase"]', PASSPHRASE))
-    assert('W4 vault passphrase field is writable', filledPassphrase === true, String(filledPassphrase))
-    await evaluate(cdp, click('[data-starhive-action="vault-unlock"]'))
-    await waitForExpression(
-      cdp,
-      `document.querySelector('[data-starhive-card="vault"]')?.getAttribute('data-unlocked') === 'true'`,
-      20_000,
-      'vault unlock',
+    const queueBefore = await apiCall('memory/queue/list', { status: 'pending' })
+    const candidate = queueBefore?.ok === true ? queueBefore.value?.[0] : null
+    assert(
+      'W1 memory candidate queue still returns the seeded candidate',
+      candidate !== null && candidate !== undefined,
+      JSON.stringify(queueBefore?.value?.length ?? queueBefore),
     )
-    const unlocked = await evaluate(
-      cdp,
-      `(() => ({
-        status: document.querySelector('[data-starhive-vault-status]')?.getAttribute('data-starhive-vault-status'),
-        credentials: document.querySelectorAll('[data-starhive-card="vault"] [data-starhive-credential]').length,
-        grants: document.querySelectorAll('[data-starhive-card="vault"] [data-starhive-grant]').length,
-        text: document.querySelector('[data-starhive-card="vault"]')?.textContent ?? '',
-      }))()`,
+    const confirmResult = await apiCall('memory/facts/confirm', { candidateId: candidate?.id })
+    assert('W3 memory confirm remains API-reachable', confirmResult?.ok === true, JSON.stringify(confirmResult))
+    const queueAfter = await apiCall('memory/queue/list', { status: 'pending' })
+    assert(
+      'W3 confirming removes the pending candidate',
+      queueAfter?.ok === true && queueAfter.value.length === 0,
+      JSON.stringify(queueAfter?.value?.length ?? queueAfter),
     )
-    assert('W4 unlock flips the status to unlocked', unlocked.status === 'unlocked', JSON.stringify(unlocked.status))
-    assert('W4 the credential metadata list renders after unlock', unlocked.credentials >= 1, `credentials=${unlocked.credentials}`)
-    assert('W4 the Grant list renders after unlock', unlocked.grants >= 1, `grants=${unlocked.grants}`)
-    assert('W4 the credential label is visible and the secret is not', unlocked.text.includes('M4 web upstream') && !unlocked.text.includes(VAULT_SECRET), 'label-only')
-    await evaluate(cdp, click('[data-starhive-action="vault-lock"]'))
-    await waitForExpression(
-      cdp,
-      `document.querySelector('[data-starhive-card="vault"]')?.getAttribute('data-unlocked') === 'false'`,
-      10_000,
-      'vault lock',
+    const rebuild = await apiCall('memory/index/rebuild')
+    assert('W3 memory index rebuild remains API-reachable', rebuild?.ok === true, JSON.stringify(rebuild))
+
+    const vaultBefore = await apiCall('vault/status')
+    assert(
+      'W4 vault starts locked',
+      vaultBefore?.ok === true && vaultBefore.value?.unlocked === false,
+      JSON.stringify(vaultBefore),
     )
-    assert('W4 lock flips the status back to locked', true)
+    const unlock = await apiCall('vault/unlock', { passphrase: PASSPHRASE })
+    assert('W4 vault unlock remains API-reachable', unlock?.ok === true, JSON.stringify(unlock))
+    const vaultAfter = await apiCall('vault/status')
+    assert(
+      'W4 unlock flips the status to unlocked',
+      vaultAfter?.ok === true && vaultAfter.value?.unlocked === true,
+      JSON.stringify(vaultAfter),
+    )
+    const credentials = await apiCall('vault/list')
+    const grants = await apiCall('vault/grants')
+    assert(
+      'W4 credential metadata is returned without plaintext',
+      credentials?.ok === true
+        && credentials.value.credentials.length >= 1
+        && !JSON.stringify(credentials.value).includes(VAULT_SECRET),
+      JSON.stringify(credentials?.value?.credentials?.length ?? credentials),
+    )
+    assert(
+      'W4 the Grant list is returned',
+      grants?.ok === true && grants.value.grants.length >= 1,
+      JSON.stringify(grants?.value?.grants?.length ?? grants),
+    )
+    const lock = await apiCall('vault/lock')
+    assert('W4 vault lock remains API-reachable', lock?.ok === true, JSON.stringify(lock))
+    const vaultLocked = await apiCall('vault/status')
+    assert(
+      'W4 lock flips the status back to locked',
+      vaultLocked?.ok === true && vaultLocked.value?.unlocked === false,
+      JSON.stringify(vaultLocked),
+    )
 
     const html = await evaluate(cdp, `document.body.outerHTML`)
     writeFileSync(join(DOM_DIR, 'admin.html'), `${html}\n`)

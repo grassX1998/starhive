@@ -2,7 +2,7 @@
 status: PASS
 PASS task survived
 PASS status survived as running :: running
-PASS attempt survived with the same id/token :: [{"attemptId":"att_bf4874b2ef684fb3b399dd271ae19822","taskId":"tsk_2d4a99d35d27435892599327fa598461","token":1,"state":"started","createdAt":"2026-10-29T15:12:03.127Z","updatedAt":"2026-10-29T15:12:03.133Z"}]
+PASS attempt survived with the same id/token :: [{"attemptId":"att_97c744b25e554ba9a53ebdd5639888cb","taskId":"tsk_87566378a97042c0855a5cd771dc76f9","token":1,"state":"started","createdAt":"2026-10-30T06:32:37.294Z","updatedAt":"2026-10-30T06:32:37.301Z"}]
 PASS conversation record survived
 PASS duplicate started receipt does not double-transition :: illegal
 PASS submit audit rows survived

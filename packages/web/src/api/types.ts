@@ -117,6 +117,12 @@ export interface TodoProposalView {
   readonly subject: string
   readonly subjectKind: TodoSubjectKind
   readonly subjectId?: string
+  /** Real Scenario association used by the v3 roadmap badge/filter. */
+  readonly scenarioId?: string
+  /** Flow reference; absent means "未关联 Flow". */
+  readonly flowRef?: string
+  /** Read-only delivered fact; never enters the decision state machine. */
+  readonly delivered?: boolean
   readonly title: string
   readonly body: string
   readonly dedupKey: string

@@ -3,8 +3,8 @@
  * (docs/21 §1.1, §3).
  *
  * It injects only the single-writer store: scenarios own no authorization
- * semantics (INV-5), so there is no policy edge. The four initial scenarios are
- * seeded through Config as an idempotent upsert (需求#3).
+ * semantics (INV-5), so there is no policy edge. The four 需求#3 scenarios and
+ * v3's "starhive 开发" scene are seeded through Config as an idempotent upsert.
  *
  * @module @starhive/control/scenarios
  */
@@ -28,7 +28,7 @@ export const provide = 'starhive.scenarios'
 
 /** Plugin config: declarative idempotent Scenario seeds. */
 export interface Config {
-  /** Scenario seed rows; omit to seed the four initial scenarios (需求#3). */
+  /** Scenario seed rows; omit to seed the four 需求#3 scenarios + v3 scene. */
   scenarios?: UpsertScenarioInput[]
 }
 

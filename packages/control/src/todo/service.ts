@@ -22,10 +22,12 @@ import {
   newMessageId,
   newTodoId,
   requestKeySchema,
+  scenarioIdSchema,
   taskIdSchema,
   todoDecisionActionSchema,
   todoDtoSchema,
   todoProposalDtoSchema,
+  todoStatusSchema,
   type AgentId,
   type DeviceId,
   type Principal,
@@ -45,6 +47,7 @@ import {
   TODO_REPOSITORY,
   TODO_STATEMENTS,
 } from './repository.js'
+import { ROADMAP_SEEDS, type RoadmapSeedInput } from './seed.js'
 
 type TodoRepository = RepositoryHandle<typeof TODO_STATEMENTS>
 
@@ -68,6 +71,14 @@ export interface ProposeTodoInput {
   readonly body: string
   /** Caller-owned dedupe key (e.g. `review:<runId>:<findingId>`). */
   readonly dedupKey: string
+  /** Real Scenario association (v3 roadmap grouping). */
+  readonly scenarioId?: string
+  /** Flow reference; omitted while no real Flow association exists. */
+  readonly flowRef?: string
+  /** Read-only delivery fact; delivered rows never enter the decision flow. */
+  readonly delivered?: boolean
+  /** Seed-only initial state; normal proposals always start `proposed`. */
+  readonly initialStatus?: TodoStatus
   /** Proposal timestamp; defaults to the service clock. */
   readonly proposedAt?: string
 }
@@ -85,6 +96,17 @@ export interface ProposeTodoResult {
 export interface TodoListFilter {
   readonly subjectKind?: TodoSubjectKind
   readonly status?: TodoStatus
+  /** Match any of these Scenario ids (same-dimension OR); empty = no limit. */
+  readonly scenarioIds?: readonly string[]
+  /** Flow association state; omitted = either. */
+  readonly flowState?: 'linked' | 'unlinked'
+}
+
+/** Outcome of the idempotent roadmap seed. */
+export interface TodoSeedResult {
+  readonly created: number
+  readonly existing: number
+  readonly total: number
 }
 
 /**
@@ -194,6 +216,12 @@ export class TodoService {
         issues: dto.error.issues,
       })
     }
+    const scenarioId = this.#scenarioRef(input.scenarioId)
+    const flowRef = this.#flowRef(input.flowRef)
+    const status = input.initialStatus ?? 'proposed'
+    if (!todoStatusSchema.safeParse(status).success) {
+      throw new TodoError('invalid_proposal', `unknown initial todo status: ${String(status)}`)
+    }
 
     const createdAt = this.#at()
     return this.store.withTx(() => {
@@ -212,6 +240,14 @@ export class TodoService {
         dto.data.body,
         dto.data.dedupKey,
         dto.data.proposedAt,
+        status,
+        null,
+        null,
+        null,
+        '[]',
+        scenarioId ?? null,
+        flowRef ?? null,
+        input.delivered === true ? 1 : 0,
         createdAt,
       )
       this.store.audit('control:todo', 'todo.propose', `todo:${dto.data.id}`, {
@@ -219,8 +255,65 @@ export class TodoService {
         subjectKind,
         dedupKey: dto.data.dedupKey,
         proposedAt: dto.data.proposedAt,
+        ...(scenarioId === undefined ? {} : { scenarioId }),
+        ...(flowRef === undefined ? {} : { flowRef }),
+        ...(input.delivered === true ? { delivered: true } : {}),
       })
       return { todo: this.#view(this.#repo.get('get_todo', dto.data.id) as Row), created: true }
+    })
+  }
+
+  /**
+   * Idempotently seed the v3 roadmap rows (DESIGN.md §4.2).
+   *
+   * `dedupKey` is the gate, so re-applying the plugin or an existing database
+   * keeps the original rows and any human decisions already made on them.
+   * Delivered rows are persisted with `delivered=1` and never enter the
+   * decision state machine.
+   */
+  seedRoadmap(inputs: readonly RoadmapSeedInput[] = ROADMAP_SEEDS): TodoSeedResult {
+    if (inputs.length === 0) return { created: 0, existing: 0, total: 0 }
+    return this.store.withTx(() => {
+      let created = 0
+      let existing = 0
+      const createdAt = this.#at()
+      for (const input of inputs) {
+        if (this.#repo.get('get_by_dedup_key', input.dedupKey) !== undefined) {
+          existing += 1
+          continue
+        }
+        const scenarioId = this.#scenarioRef(input.scenarioId)
+        const flowRef = this.#flowRef(input.flowRef)
+        const id = newTodoId()
+        this.#repo.run(
+          'insert_todo',
+          id,
+          input.subject,
+          'roadmap',
+          null,
+          input.title,
+          input.body,
+          input.dedupKey,
+          input.proposedAt,
+          input.status,
+          null,
+          null,
+          null,
+          '[]',
+          scenarioId ?? null,
+          flowRef ?? null,
+          input.delivered === true ? 1 : 0,
+          createdAt,
+        )
+        this.store.audit('control:todo', 'todo.seed', `todo:${id}`, {
+          dedupKey: input.dedupKey,
+          status: input.status,
+          ...(scenarioId === undefined ? {} : { scenarioId }),
+          ...(input.delivered === true ? { delivered: true } : {}),
+        })
+        created += 1
+      }
+      return { created, existing, total: inputs.length }
     })
   }
 
@@ -403,15 +496,25 @@ export class TodoService {
     })
   }
 
-  /** All todos (newest proposal first), optionally filtered by subject/status. */
+  /** All todos (newest proposal first), optionally filtered by the v3 dimensions. */
   list(filter: TodoListFilter = {}): TodoDto[] {
+    const scenarioIds =
+      filter.scenarioIds === undefined || filter.scenarioIds.length === 0
+        ? undefined
+        : new Set(filter.scenarioIds)
     return this.#repo
       .all('list_todos')
       .map((row) => this.#view(row))
       .filter(
         (todo) =>
           (filter.subjectKind === undefined || todo.subjectKind === filter.subjectKind) &&
-          (filter.status === undefined || todo.status === filter.status),
+          (filter.status === undefined || todo.status === filter.status) &&
+          (scenarioIds === undefined ||
+            (todo.scenarioId !== undefined && scenarioIds.has(todo.scenarioId))) &&
+          (filter.flowState === undefined ||
+            (filter.flowState === 'linked'
+              ? todo.flowRef !== undefined
+              : todo.flowRef === undefined)),
       )
   }
 
@@ -422,6 +525,27 @@ export class TodoService {
 
   #at(): string {
     return new Date(this.#now()).toISOString()
+  }
+
+  /** Validate an optional Scenario reference (`scn_*`); storage stays a plain id. */
+  #scenarioRef(value: string | undefined): string | undefined {
+    if (value === undefined) return undefined
+    const parsed = scenarioIdSchema.safeParse(value)
+    if (!parsed.success) {
+      throw new TodoError('invalid_proposal', 'scenarioId must be a scn_* identifier', {
+        scenarioId: value,
+      })
+    }
+    return parsed.data
+  }
+
+  /** Validate an optional Flow reference; empty strings are rejected. */
+  #flowRef(value: string | undefined): string | undefined {
+    if (value === undefined) return undefined
+    if (value.length === 0) {
+      throw new TodoError('invalid_proposal', 'flowRef must not be empty')
+    }
+    return value
   }
 
   #view(row: Row): TodoDto {
@@ -435,14 +559,21 @@ export class TodoService {
       throw new TodoError('invalid_proposal', 'stored dispatchedTaskIds is not an array')
     }
     const subjectId = nullableStr(row, 'subject_id')
+    const scenarioId = nullableStr(row, 'scenario_id')
+    const flowRef = nullableStr(row, 'flow_ref')
     const decidedAt = nullableStr(row, 'decided_at')
     const decidedBy = nullableStr(row, 'decided_by')
     const promptSupplement = nullableStr(row, 'prompt_supplement')
+    const deliveredRaw = row['delivered']
+    const delivered = Number(deliveredRaw ?? 0) === 1
     const parsed = todoDtoSchema.safeParse({
       id: str(row, 'id'),
       subject: str(row, 'subject'),
       subjectKind: str(row, 'subject_kind'),
       ...(subjectId === undefined ? {} : { subjectId }),
+      ...(scenarioId === undefined ? {} : { scenarioId }),
+      ...(flowRef === undefined ? {} : { flowRef }),
+      ...(delivered ? { delivered: true } : {}),
       title: str(row, 'title'),
       body: str(row, 'body'),
       dedupKey: str(row, 'dedup_key'),

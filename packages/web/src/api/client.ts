@@ -82,6 +82,10 @@ export interface ProposeTodoResultView {
 export interface TodoListFilterView {
   readonly subjectKind?: TodoSubjectKind
   readonly status?: TodoStatus
+  /** Same-dimension OR over Scenario ids. */
+  readonly scenarioIds?: readonly string[]
+  /** Flow association state; v3 roadmap filters use linked/unlinked. */
+  readonly flowState?: 'linked' | 'unlinked'
 }
 
 export type TodoDecisionActionView = 'accept' | 'reject' | 'defer' | 'dismiss'
@@ -149,6 +153,8 @@ export interface StarhiveApi {
     subject: string
     subjectKind?: TodoSubjectKind
     subjectId?: string
+    scenarioId?: string
+    flowRef?: string
     title: string
     body: string
     dedupKey: string

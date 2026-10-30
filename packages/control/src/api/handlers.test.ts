@@ -283,6 +283,52 @@ describe('scenario, project and todo endpoints', () => {
     expect(list).toHaveBeenCalledWith({ subjectKind: 'roadmap', status: 'proposed' })
   })
 
+  it('passes the v3 roadmap filters through todo/list', async () => {
+    const list = vi.fn(() => [])
+    const api = handler({ todo: { ...deps().todo, list } })
+    const result = await api(
+      'todo/list',
+      { subjectKind: 'roadmap', scenarioIds: [SCENARIO], flowState: 'unlinked' },
+      new AbortController().signal,
+      {},
+    )
+    expect(result.ok).toBe(true)
+    expect(list).toHaveBeenCalledWith({
+      subjectKind: 'roadmap',
+      scenarioIds: [SCENARIO],
+      flowState: 'unlinked',
+    })
+  })
+
+  it('passes scenarioId/flowRef through todo/propose', async () => {
+    const propose = vi.fn(() => ({ todo: { id: 'todo_x' }, created: true }))
+    const api = handler({ todo: { ...deps().todo, propose } })
+    const result = await api(
+      'todo/propose',
+      {
+        subject: 'roadmap:starhive-dev',
+        subjectKind: 'roadmap',
+        scenarioId: SCENARIO,
+        flowRef: 'flow_daily',
+        title: 'Roadmap item',
+        body: 'Body',
+        dedupKey: 'v3-web:1',
+      },
+      new AbortController().signal,
+      {},
+    )
+    expect(result.ok).toBe(true)
+    expect(propose).toHaveBeenCalledWith({
+      subject: 'roadmap:starhive-dev',
+      subjectKind: 'roadmap',
+      scenarioId: SCENARIO,
+      flowRef: 'flow_daily',
+      title: 'Roadmap item',
+      body: 'Body',
+      dedupKey: 'v3-web:1',
+    })
+  })
+
   it('forwards todo decisions with the resolved web principal', async () => {
     const decide = vi.fn(() => ({ id: 'todo_x', status: 'accepted' }))
     const api = handler({ todo: { ...deps().todo, decide } })

@@ -1,134 +1,162 @@
-import { useSyncExternalStore } from 'react'
+/**
+ * v3 shell: 56px rail, permanent conversation column, four-view workspace.
+ *
+ * Everything renders inside the keyed `main=starhive` panel. The stock sidebar
+ * is collapsed/hidden (registrations untouched), the stock conversation panel
+ * is never selected, and the old overlay topbar + lower terminal region are
+ * gone. The four view tabs live in the workspace header, matching the v3.4
+ * prototype (`docs/design/v3-shell/prototype.html`).
+ */
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Icon } from '@starhive/web-icons'
 import type { SessionsService, SlotComponentProps } from '../client-context'
 import type { StarhiveApi } from '../api/client'
-import { AdminView } from '../views/AdminView'
-import { ConversationView } from '../views/ConversationView'
-import { ScenarioView } from '../views/ScenarioView'
-import { TerminalRegion } from '../views/TerminalRegion'
+import { ConversationColumn } from '../views/ConversationColumn'
+import { DomainPlaceholder } from '../views/DomainPlaceholder'
 import { TodoView } from '../views/TodoView'
-import { StarhiveErrorBoundary, throwIfDebugError } from './ErrorBoundary'
-import { PlaceholderView } from './PlaceholderView'
+import { StarhiveErrorBoundary } from './ErrorBoundary'
 import { TOP_TABS, isTabActive, routeById, type RouteId, type RouteStore } from './routes'
 
 function useRoute(store: RouteStore): RouteId {
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
 }
 
-/** Top strip injected into the stock `shell.overlay` list slot. */
-export function TopBar({ routeStore }: { routeStore: RouteStore }) {
-  throwIfDebugError()
-  const current = useRoute(routeStore)
-  const definition = routeById(current)
-  return (
-    <header className="sh-topbar" data-starhive-topbar="r1" data-zone="topbar">
-      <a
-        className="sh-brand"
-        href="#/"
-        aria-label="starhive，回到主对话"
-        onClick={(event) => {
-          event.preventDefault()
-          routeStore.navigate('conversation')
-        }}
-      >
-        <span className="sh-brand-mark"><Icon id="star" size={22} /></span>
-        <span>starhive<span className="sh-brand-caption">WORKSPACE</span></span>
-      </a>
-      <nav className="sh-tabs" aria-label="主导航">
-        {TOP_TABS.map((route) => {
-          const active = isTabActive(route.id, current)
-          return (
-            <button
-              key={route.id}
-              type="button"
-              className={`sh-tab${active ? ' is-current' : ''}`}
-              data-starhive-tab={route.id}
-              aria-current={active ? 'page' : undefined}
-              onClick={() => routeStore.navigate(route.id)}
-            >
-              <Icon id={route.icon} size={17} /><span>{route.label}</span>
-            </button>
-          )
-        })}
-      </nav>
-      {definition.tab === 'conversation' ? (
-        <div className="sh-conv-switch" role="group" aria-label="对话入口">
-          <button
-            type="button"
-            className={current === 'conversation' ? 'is-current' : undefined}
-            data-starhive-conv-mode="main"
-            aria-pressed={current === 'conversation'}
-            onClick={() => routeStore.navigate('conversation')}
-          >
-            主对话
-          </button>
-          <button
-            type="button"
-            className={current === 'subconversation' ? 'is-current' : undefined}
-            data-starhive-conv-mode="sub"
-            aria-pressed={current === 'subconversation'}
-            onClick={() => routeStore.navigate('subconversation')}
-          >
-            子对话
-          </button>
-        </div>
-      ) : null}
-      <span className="sh-topbar-status" data-starhive-build="m1-web"><i />M1 · web</span>
-    </header>
-  )
+export interface StarhivePanelProps extends SlotComponentProps {
+  readonly routeStore: RouteStore
+  readonly api: StarhiveApi
+  readonly sessions: SessionsService
 }
 
-/** Keyed `main=starhive` occupant: upper view area + lower terminal placeholder. */
-export function StarhivePanel({ renderSlot, routeStore }: SlotComponentProps & { routeStore: RouteStore }) {
-  const route = useRoute(routeStore)
-  return (
-    <div className="sh-panel" data-starhive-panel="starhive" data-starhive-route={route}>
-      <StarhiveErrorBoundary scope="上区">
-        <section className="sh-upper" data-starhive-region="upper">
-          {renderSlot('starhive.upper', {})}
-        </section>
-      </StarhiveErrorBoundary>
-      <StarhiveErrorBoundary scope="下区">
-        <section className="sh-lower" data-starhive-region="lower">
-          {renderSlot('starhive.lower', {})}
-        </section>
-      </StarhiveErrorBoundary>
-    </div>
-  )
-}
-
-/** Default occupant of `starhive.upper`: M1 conversation / admin views, M2 placeholders for the rest. */
-export function UpperRegion({
+/** Keyed `main=starhive` occupant: rail + conversation column + workspace. */
+export function StarhivePanel({
   routeStore,
   api,
   sessions,
   renderFactorySlot,
-}: {
-  routeStore: RouteStore
-  api: StarhiveApi
-  sessions: SessionsService
-  renderFactorySlot: SlotComponentProps['renderFactorySlot']
-}) {
+}: StarhivePanelProps) {
   const route = useRoute(routeStore)
-  const definition = routeById(route)
-  if (definition.view === 'conv') {
-    return <ConversationView api={api} sessions={sessions} renderFactorySlot={renderFactorySlot} />
-  }
-  if (definition.view === 'todo') {
-    return <TodoView api={api} />
-  }
-  if (definition.view === 'scn') {
-    return <ScenarioView api={api} />
-  }
-  if (definition.view === 'admin') {
-    return <AdminView api={api} />
-  }
-  // `main` selects the stock conversation panel, never this keyed panel.
-  if (definition.view === 'main') return null
-  return <PlaceholderView view={definition.view} />
+  const [newConversationNonce, setNewConversationNonce] = useState(0)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+
+  return (
+    <div
+      className="sh-shell"
+      data-starhive-panel="starhive"
+      data-starhive-route={route}
+    >
+      <aside className="sh-rail" data-starhive-rail aria-label="快捷操作">
+        <button
+          type="button"
+          className="sh-rail-button"
+          data-starhive-action="new-conversation"
+          title="新会话"
+          aria-label="新会话"
+          onClick={() => setNewConversationNonce((value) => value + 1)}
+        >
+          <Icon id="plus" size={20} />
+        </button>
+        <button
+          type="button"
+          className="sh-rail-button sh-rail-settings"
+          data-starhive-action="open-settings"
+          title="设置"
+          aria-label="设置"
+          aria-expanded={settingsOpen}
+          onClick={() => setSettingsOpen((value) => !value)}
+        >
+          <Icon id="settings" size={20} />
+        </button>
+        {settingsOpen ? (
+          <SettingsMenu onClose={() => setSettingsOpen(false)} />
+        ) : null}
+      </aside>
+
+      <div className="sh-work" data-starhive-work>
+        <StarhiveErrorBoundary scope="对话列">
+          <ConversationColumn
+            api={api}
+            sessions={sessions}
+            renderFactorySlot={renderFactorySlot}
+            newConversationNonce={newConversationNonce}
+          />
+        </StarhiveErrorBoundary>
+        <StarhiveErrorBoundary scope="工作区">
+          <DomainRegion routeStore={routeStore} route={route} api={api} />
+        </StarhiveErrorBoundary>
+      </div>
+    </div>
+  )
 }
 
-/** Default occupant of `starhive.lower`: web-term (xterm over the tty relay). */
-export function LowerRegion({ api }: { api: StarhiveApi }) {
-  return <TerminalRegion api={api} />
+/** Two-item placeholder settings menu; no product configuration API exists yet. */
+function SettingsMenu({ onClose }: { onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    const onClick = (event: MouseEvent) => {
+      const target = event.target
+      if (target instanceof Element && target.closest('.sh-rail') !== null) return
+      onClose()
+    }
+    document.addEventListener('keydown', onKey)
+    document.addEventListener('click', onClick)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('click', onClick)
+    }
+  }, [onClose])
+
+  return (
+    <div className="sh-settings-menu" data-starhive-settings-menu role="menu" aria-label="设置">
+      <p className="sh-settings-title">设置</p>
+      <button type="button" role="menuitem" data-starhive-settings-item="general" disabled>
+        通用设置 <small>TODO</small>
+      </button>
+      <button type="button" role="menuitem" data-starhive-settings-item="agents" disabled>
+        Agent 与模型 <small>TODO</small>
+      </button>
+    </div>
+  )
+}
+
+/** Workspace: four view tabs + the active view body. */
+function DomainRegion({
+  routeStore,
+  route,
+  api,
+}: {
+  routeStore: RouteStore
+  route: RouteId
+  api: StarhiveApi
+}) {
+  return (
+    <section className="sh-domain" data-starhive-domain aria-label="工作区">
+      <nav className="sh-tabs" data-starhive-tabs aria-label="工作区视图">
+        {TOP_TABS.map((tab) => {
+          const active = isTabActive(tab.id, route)
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              className={`sh-tab${active ? ' is-current' : ''}`}
+              data-starhive-tab={tab.id}
+              aria-current={active ? 'page' : undefined}
+              onClick={() => routeStore.navigate(tab.id)}
+            >
+              <Icon id={tab.icon} size={16} />
+              <span>{tab.label}</span>
+            </button>
+          )
+        })}
+      </nav>
+      <div className="sh-domain-body">
+        {route === 'todo' ? (
+          <TodoView api={api} />
+        ) : (
+          <DomainPlaceholder id={route} label={routeById(route).label} />
+        )}
+      </div>
+    </section>
+  )
 }

@@ -48,6 +48,8 @@ export interface SlotsService {
 export interface LayoutService {
   /** `null` selects the stock conversation; other values must be registered main keys. */
   selectPanel(panelId: string | null): void
+  /** Toggle the stock sidebar closed/open (v3 keeps it collapsed). */
+  toggleSidebar?(): void
 }
 
 /** Props the renderer hands to slot occupants. */

@@ -1,6 +1,6 @@
 # todo.multi-task — one accepted Todo dispatches two Tasks and links both
 status: PASS
 PASS two dispatches create distinct Tasks
-PASS both Task ids are linked back in dispatch order :: ["tsk_230f94fd31224744a50782a36d17574a","tsk_f2ebaf8e705e4cf8b69d625f74ea1d83"]
+PASS both Task ids are linked back in dispatch order :: ["tsk_11e3c59a849942b68e7c2c1fbd11cb10","tsk_45aa388143af483abd38b69e4c7ba427"]
 PASS first Task carries its own prompt :: multi task one
 PASS second Task carries its own prompt :: multi task two

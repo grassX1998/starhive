@@ -1,10 +1,10 @@
 {
-  "runAt": "2026-10-29T17:32:23.573Z",
-  "durationMs": 660,
-  "gitHead": "2cbaf25682143a840449f23c2f01df2d68a8cb75",
-  "gitStatus": "M docs/evidence/m1-acceptance/logs/restart.log\n M docs/evidence/m1-acceptance/logs/run.log\n M docs/evidence/m1-acceptance/logs/rv3.log\n M docs/evidence/m1-acceptance/results.json\n M docs/evidence/m1-acceptance/summary.txt\n M docs/evidence/m2-acceptance/logs/run.log\n M docs/evidence/m2-acceptance/logs/scenarios.crud.log\n M docs/evidence/m2-acceptance/logs/todo.inv2.log\n M docs/evidence/m2-acceptance/logs/todo.multi-task.log\n M docs/evidence/m2-acceptance/logs/todo.subjects.log\n M docs/evidence/m2-acceptance/results.json\n M docs/evidence/m2-acceptance/summary.txt\n M docs/evidence/m3-gate/logs/G1.log\n M docs/evidence/m3-gate/logs/run.log\n M docs/evidence/m3-gate/results.json\n M docs/evidence/m3-gate/summary.txt\n M docs/evidence/m3-web-tty/logs/run.log\n M docs/evidence/m3-web-tty/results.json\n M docs/evidence/m3-web-tty/summary.txt\n M packages/control/src/api/handlers.ts\n M packages/control/src/vaultsvc/repository.ts\n M packages/control/src/vaultsvc/service.test.ts\n M packages/control/src/vaultsvc/service.ts\n M packages/web/src/api/client.ts\n M packages/web/src/api/types.ts\n M packages/web/src/styles.ts\n M packages/web/src/views/AdminView.tsx\n?? docs/evidence/m4-gate/\n?? docs/evidence/m4-web/\n?? scripts/m4-acceptance.mjs\n?? scripts/m4-web-assert.mjs",
+  "runAt": "2026-10-30T06:33:22.540Z",
+  "durationMs": 657,
+  "gitHead": "7fe78c94d5a590cd8543aa0269a9dcf85a4f1081",
+  "gitStatus": "M docs/evidence/m1-acceptance/logs/build.log\n M docs/evidence/m1-acceptance/logs/restart.log\n M docs/evidence/m1-acceptance/logs/run.log\n M docs/evidence/m1-acceptance/logs/rv3.log\n M docs/evidence/m1-acceptance/results.json\n M docs/evidence/m1-acceptance/summary.txt\n M docs/evidence/m1-web/dom/conversation.html\n M docs/evidence/m1-web/logs/assert-stdout.json\n M docs/evidence/m1-web/logs/assert.json\n M docs/evidence/m1-web/logs/boot.log\n M docs/evidence/m1-web/shots/conversation.png\n M docs/evidence/m2-acceptance/logs/run.log\n M docs/evidence/m2-acceptance/logs/scenarios.crud.log\n M docs/evidence/m2-acceptance/logs/todo.inv2.log\n M docs/evidence/m2-acceptance/logs/todo.multi-task.log\n M docs/evidence/m2-acceptance/logs/todo.subjects.log\n M docs/evidence/m2-acceptance/results.json\n M docs/evidence/m2-acceptance/summary.txt\n M docs/evidence/m2-web/dom/scenario.html\n M docs/evidence/m2-web/dom/todo-detail.html\n M docs/evidence/m2-web/dom/todo-groups.html\n M docs/evidence/m2-web/logs/assert-stdout.json\n M docs/evidence/m2-web/logs/assert.json\n M docs/evidence/m2-web/logs/boot.log\n M docs/evidence/m2-web/shots/scenario.png\n M docs/evidence/m2-web/shots/todo-detail.png\n M docs/evidence/m2-web/shots/todo-groups.png\n M docs/evidence/m3-gate/logs/G1.log\n M docs/evidence/m3-gate/logs/run.log\n M docs/evidence/m3-gate/results.json\n M docs/evidence/m3-gate/summary.txt\n M docs/evidence/m3-web-tty/logs/run.log\n M docs/evidence/m3-web-tty/results.json\n M docs/evidence/m3-web-tty/summary.txt\n M docs/evidence/m4-gate/logs/A10.log\n M docs/evidence/m4-gate/logs/A3a.log\n M docs/evidence/m4-gate/logs/A3b.log\n M docs/evidence/m4-gate/logs/A7.log\n M docs/evidence/m4-gate/logs/MEM.log\n M docs/evidence/m4-gate/logs/R1.log\n M docs/evidence/m4-gate/logs/RV.log\n M docs/evidence/m4-gate/logs/run.log\n M docs/evidence/m4-gate/results.json\n M docs/evidence/m4-gate/summary.txt\n M docs/evidence/m4-web/dom/admin.html\n M docs/evidence/m4-web/logs/dsh.log\n M docs/evidence/m4-web/logs/run.log\n M docs/evidence/m4-web/results.json\n M docs/evidence/m4-web/summary.txt\n M packages/contracts/src/todo.test.ts\n M packages/contracts/src/todo.ts\n M packages/control/src/api/handlers.test.ts\n M packages/control/src/api/handlers.ts\n M packages/control/src/scenarios/index.ts\n M packages/control/src/scenarios/service.test.ts\n M packages/control/src/scenarios/service.ts\n M packages/control/src/todo/index.ts\n M packages/control/src/todo/repository.ts\n M packages/control/src/todo/service.ts\n M packages/web/src/api/client.ts\n M packages/web/src/api/types.ts\n M packages/web/src/client-context.ts\n M packages/web/src/client.tsx\n M packages/web/src/icons/Icon.tsx\n M packages/web/src/shell/AppShell.tsx\n M packages/web/src/shell/routes.ts\n M packages/web/src/styles.ts\n M packages/web/src/views/TodoView.tsx\n M profiles/default/cordis.patch.yml\n M scripts/m1-web-assert.mjs\n M scripts/m2-web-assert.mjs\n M scripts/m4-web-assert.mjs\n?? docs/evidence/m1-web/dom/shell.html\n?? docs/evidence/m1-web/dom/todo.html\n?? docs/evidence/m1-web/shots/shell.png\n?? docs/evidence/m1-web/shots/todo.png\n?? docs/evidence/v3-web/\n?? packages/control/src/todo/roadmap.test.ts\n?? packages/control/src/todo/seed.ts\n?? packages/web/src/views/ConversationColumn.tsx\n?? packages/web/src/views/DomainPlaceholder.tsx\n?? scripts/v3-web-assert.mjs",
   "nodeVersion": "v22.22.0",
-  "workspace": "/tmp/starhive-m4-gate-lbUFip",
+  "workspace": "/tmp/starhive-m4-gate-JlsJkD",
   "items": [
     {
       "id": "A3a",
@@ -35,7 +35,7 @@
         {
           "name": "materialized session log is a zstd frame chain",
           "pass": true,
-          "detail": "/tmp/starhive-m4-gate-lbUFip/dsh-transcript/--tmp-starhive-m4-gate-lbUFip--/ses_m4_transcript_1818146/session.v4.jsonl.zstd"
+          "detail": "/tmp/starhive-m4-gate-JlsJkD/dsh-transcript/--tmp-starhive-m4-gate-JlsJkD--/ses_m4_transcript_1931720/session.v4.jsonl.zstd"
         },
         {
           "name": "decompressing only the first frame cannot see later events",
@@ -63,7 +63,7 @@
         {
           "name": "proxy Grant issued",
           "pass": true,
-          "detail": "{\"status\":\"issued\",\"grant\":{\"grantId\":\"gnt_09f4d3167d8c4d27857335ee78c9e875\",\"vaultGrantId\":\"gnt_bed2ca47d8e34845852681730f7b56b0\",\"credId\":\"cred_a3bf7220a5d5449db56e06ca1f7c6850\",\"subject\":\"web_user:m4-gate\",\"attemptId\":\"att_24a23a6b7c8744adb2fe9ab2c2afeef9\",\"maxUses\":1,\"usesRemaining\":1,\"issuedAt\":\"2026-10-29T17:32:23.755Z\",\"expiresAt\":\"2026-10-29T17:33:23.753Z\",\"status\":\"active\",\"deliveryForm\":\"proxy\",\"scope\":{}}}"
+          "detail": "{\"status\":\"issued\",\"grant\":{\"grantId\":\"gnt_a5fec7a1bac94f5d97a930a37e6ab84c\",\"vaultGrantId\":\"gnt_62e5376ec8534890b8c0856bcaef7898\",\"credId\":\"cred_67f4c20c6ccf47249e45cfcb01f3e90a\",\"subject\":\"web_user:m4-gate\",\"attemptId\":\"att_532792a756ab41aba3fe1c497f8c8f6b\",\"maxUses\":1,\"usesRemaining\":1,\"issuedAt\":\"2026-10-30T06:33:22.717Z\",\"expiresAt\":\"2026-10-30T06:34:22.716Z\",\"status\":\"active\",\"deliveryForm\":\"proxy\",\"scope\":{}}}"
         },
         {
           "name": "the mock upstream received the credential in the Basic header",
@@ -121,7 +121,7 @@
         {
           "name": "an already-expired Grant can be recorded (issue)",
           "pass": true,
-          "detail": "{\"status\":\"issued\",\"grant\":{\"grantId\":\"gnt_b0076d601e1b41f49c8365f5651f39d0\",\"vaultGrantId\":\"gnt_4a9be70d488f48c1aa8a6dbb56589f47\",\"credId\":\"cred_5c6782f8dbf7410bbbb20140a3d488d0\",\"subject\":\"web_user:m4-gate\",\"attemptId\":\"att_acfdceb021c844d6bf577756806da91c\",\"maxUses\":1,\"usesRemaining\":1,\"issuedAt\":\"2026-10-30T09:00:00.000Z\",\"expiresAt\":\"2026-10-30T08:59:59.000Z\",\"status\":\"active\",\"deliveryForm\":\"proxy\",\"scope\":{}}}"
+          "detail": "{\"status\":\"issued\",\"grant\":{\"grantId\":\"gnt_8960d91b601b45ada8c4104bcba6b051\",\"vaultGrantId\":\"gnt_5aa08f3c300b4dc5913280078d84f168\",\"credId\":\"cred_316ced96cb7d43d2994fac3dab278326\",\"subject\":\"web_user:m4-gate\",\"attemptId\":\"att_47931aefd7a54103a64ead257756a474\",\"maxUses\":1,\"usesRemaining\":1,\"issuedAt\":\"2026-10-30T09:00:00.000Z\",\"expiresAt\":\"2026-10-30T08:59:59.000Z\",\"status\":\"active\",\"deliveryForm\":\"proxy\",\"scope\":{}}}"
         },
         {
           "name": "expired Grant consume is rejected",
@@ -131,7 +131,7 @@
         {
           "name": "expired consume leaves an audit denial with the reason code",
           "pass": true,
-          "detail": "[{\"attemptId\":\"att_acfdceb021c844d6bf577756806da91c\",\"code\":\"POLICY_GRANT_EXPIRED\",\"reason\":\"grant has expired\"}]"
+          "detail": "[{\"attemptId\":\"att_47931aefd7a54103a64ead257756a474\",\"code\":\"POLICY_GRANT_EXPIRED\",\"reason\":\"grant has expired\"}]"
         },
         {
           "name": "two concurrent consumes of a one-use Grant yield exactly one success",
@@ -146,7 +146,7 @@
         {
           "name": "the losing consume is audited",
           "pass": true,
-          "detail": "[{\"attemptId\":\"att_e6a6a9d41fc24ed49e7ed1164267a296\",\"code\":\"POLICY_GRANT_EXHAUSTED\",\"reason\":\"grant has no uses remaining\"}]"
+          "detail": "[{\"attemptId\":\"att_ed6d019795144682b3358fff04a3c306\",\"code\":\"POLICY_GRANT_EXHAUSTED\",\"reason\":\"grant has no uses remaining\"}]"
         }
       ]
     },
@@ -159,7 +159,7 @@
         {
           "name": "issue while locked returns waiting (never a silent downgrade)",
           "pass": true,
-          "detail": "{\"status\":\"waiting\",\"deferredId\":\"dfr_3d64029e00a54e84a46450d9be8a8dbb\",\"taskId\":\"tsk_4217d77a75d64740930662845e42faa1\"}"
+          "detail": "{\"status\":\"waiting\",\"deferredId\":\"dfr_31495cc622e04b93b9cff94eddd2d1b5\",\"taskId\":\"tsk_30dba0d1fba74eb38add9b6abe8d47ec\"}"
         },
         {
           "name": "the deferred row is counted",
@@ -179,7 +179,7 @@
         {
           "name": "a second locked issue is deferred",
           "pass": true,
-          "detail": "{\"status\":\"waiting\",\"deferredId\":\"dfr_3b6da41f003b4c21bcb9a22ebddf9582\",\"taskId\":\"tsk_33ab8c7ac67548af9115f4f4df627f7e\"}"
+          "detail": "{\"status\":\"waiting\",\"deferredId\":\"dfr_3224494a2e3c412c91546ed8e39d39c2\",\"taskId\":\"tsk_b814667abcde4dceb86157bcb902bf8f\"}"
         },
         {
           "name": "unlock re-issues every waiting row and re-sweeps stalled Tasks",
@@ -194,7 +194,7 @@
         {
           "name": "deferred resume is audited with the new Grant id",
           "pass": true,
-          "detail": "[{\"grantId\":\"gnt_1f21ab6abe734105b20f3748afd3b8b7\",\"taskId\":\"tsk_33ab8c7ac67548af9115f4f4df627f7e\"}]"
+          "detail": "[{\"grantId\":\"gnt_88406f5fe9354fc19e7d007da2801aa9\",\"taskId\":\"tsk_b814667abcde4dceb86157bcb902bf8f\"}]"
         }
       ]
     },
@@ -207,17 +207,17 @@
         {
           "name": "configure publishes a kind=review flow with one llm_task step",
           "pass": true,
-          "detail": "flow_446eb9fb9de844f39ec252e2e4f17e36@v1"
+          "detail": "flow_3ac436417e6a4e7c9d071728fd1ed9ea@v1"
         },
         {
           "name": "configure records a persistent trigger",
           "pass": true,
-          "detail": "[\"trg_5061400effbf4ffe98ef35e7af0b1926\"]"
+          "detail": "[\"trg_ea3cd2013f624dcbaae7a10b9c51f296\"]"
         },
         {
           "name": "fired review Run reached succeeded",
           "pass": true,
-          "detail": "flr_46ef6e81549541a489a77ba7727420e9"
+          "detail": "flr_ae4f3ffcc3eb44a898c5194885beca70"
         },
         {
           "name": "the expert llm_task was dispatched once",
@@ -237,7 +237,7 @@
         {
           "name": "a deduped Todo carrying the review result is proposed",
           "pass": true,
-          "detail": "review:project:prj_0ef87cf157af48a1ba3b49b3d230a516:interval:3600000:2026-10-30T10:00:00.000Z"
+          "detail": "review:project:prj_232a7a5f90e042adac379523ed474974:interval:3600000:2026-10-30T10:00:00.000Z"
         },
         {
           "name": "a same-window second fire creates no new result or Todo (created=0)",
@@ -252,7 +252,7 @@
         {
           "name": "review ingestion is audited with todoCreated evidence",
           "pass": true,
-          "detail": "[{\"targetKey\":\"project:prj_0ef87cf157af48a1ba3b49b3d230a516\",\"windowKey\":\"interval:3600000:2026-10-30T10:00:00.000Z\",\"dedupKey\":\"review:project:prj_0ef87cf157af48a1ba3b49b3d230a516:interval:3600000:2026-10-30T10:00:00.000Z\",\"evidenceSufficient\":true,\"conclusion\":\"可评估\",\"todoId\":\"todo_f9a51aa3c9d94247a9d52ccdfef71601\",\"todoCreated\":true}]"
+          "detail": "[{\"targetKey\":\"project:prj_232a7a5f90e042adac379523ed474974\",\"windowKey\":\"interval:3600000:2026-10-30T10:00:00.000Z\",\"dedupKey\":\"review:project:prj_232a7a5f90e042adac379523ed474974:interval:3600000:2026-10-30T10:00:00.000Z\",\"evidenceSufficient\":true,\"conclusion\":\"可评估\",\"todoId\":\"todo_ec2913334bb74323ace06ccd75da4abb\",\"todoCreated\":true}]"
         }
       ]
     },
@@ -265,7 +265,7 @@
         {
           "name": "extraction auto-confirms a scoped fact and queues a user preference",
           "pass": true,
-          "detail": "{\"conversationId\":\"cnv_m4memory\",\"fromSeq\":0,\"toSeq\":1,\"extracted\":2,\"autoConfirmed\":1,\"queued\":1,\"conflicts\":0,\"duplicates\":0,\"factIds\":[\"mem_093dd6f95590424e831b3f05775ad9cd\"],\"candidateIds\":[\"memcand_f645b8c6781f4c2cb02c7e4f9fafa141\",\"memcand_ef29f8df75624f2799895c3d19d8b833\"],\"watermarkAdvanced\":true}"
+          "detail": "{\"conversationId\":\"cnv_m4memory\",\"fromSeq\":0,\"toSeq\":1,\"extracted\":2,\"autoConfirmed\":1,\"queued\":1,\"conflicts\":0,\"duplicates\":0,\"factIds\":[\"mem_e4bce0692da141f2ba0da68a563e033d\"],\"candidateIds\":[\"memcand_6fa2a160313a44d1b4cea281c0a0fddc\",\"memcand_4b82e8c69d084579992e0a53a31a5498\"],\"watermarkAdvanced\":true}"
         },
         {
           "name": "exactly one confirmed fact file exists",
@@ -285,7 +285,7 @@
         {
           "name": "confirming the candidate writes a confirmed fact",
           "pass": true,
-          "detail": "{\"id\":\"mem_fc075b87cca948f6a01a5b8fa9ac1819\",\"kind\":\"preference\",\"scope\":\"user\"}"
+          "detail": "{\"id\":\"mem_ebf963fc78b44bb7a944e19ee08b560e\",\"kind\":\"preference\",\"scope\":\"user\"}"
         },
         {
           "name": "both facts are now file-backed",
@@ -295,7 +295,7 @@
         {
           "name": "the confirmed fact file exists and parses",
           "pass": true,
-          "detail": "/tmp/starhive-m4-gate-lbUFip/memory-control/memory/user/mem_fc075b87cca948f6a01a5b8fa9ac1819.json"
+          "detail": "/tmp/starhive-m4-gate-JlsJkD/memory-control/memory/user/mem_ebf963fc78b44bb7a944e19ee08b560e.json"
         },
         {
           "name": "the derived index lists both facts",
@@ -325,7 +325,7 @@
         {
           "name": "rebuilding the index from files yields the same two fact ids",
           "pass": true,
-          "detail": "[{\"path\":\"memory/project/prj_m4\",\"oneLineSummary\":\"1 fact(s): API calendar swaps at 23:00 UTC+8.\",\"factIds\":[\"mem_093dd6f95590424e831b3f05775ad9cd\"]},{\"path\":\"memory/user\",\"oneLineSummary\":\"1 fact(s): 偏好：每周五做一次 review。\",\"factIds\":[\"mem_fc075b87cca948f6a01a5b8fa9ac1819\"]}]"
+          "detail": "[{\"path\":\"memory/project/prj_m4\",\"oneLineSummary\":\"1 fact(s): API calendar swaps at 23:00 UTC+8.\",\"factIds\":[\"mem_e4bce0692da141f2ba0da68a563e033d\"]},{\"path\":\"memory/user\",\"oneLineSummary\":\"1 fact(s): 偏好：每周五做一次 review。\",\"factIds\":[\"mem_ebf963fc78b44bb7a944e19ee08b560e\"]}]"
         }
       ]
     },
@@ -338,12 +338,12 @@
         {
           "name": "VACUUM INTO + memory/artifact copies produced a restorable snapshot",
           "pass": true,
-          "detail": "/tmp/starhive-m4-gate-lbUFip/restore-backup/starhive.db"
+          "detail": "/tmp/starhive-m4-gate-JlsJkD/restore-backup/starhive.db"
         },
         {
           "name": "post-backup writes landed before the restore",
           "pass": true,
-          "detail": "todo_16ce95ed98d8444eb7c81d6ce13b735e"
+          "detail": "todo_720e940a372e41f0a0fe8c369376fddb"
         },
         {
           "name": "the device re-registers and reconciles after restore",
@@ -358,17 +358,17 @@
         {
           "name": "the pre-backup Todo survives the restore",
           "pass": true,
-          "detail": "[\"todo_03959cdb58c34c259b2861fcd9ae6d4a\"]"
+          "detail": "[\"todo_5c3da200fb4b4143b32853cd1ea933ed\",\"todo_fadb042f3c594fb4821404880666b1ba\",\"todo_f8b8d506ccb342028b15c64b01ccc334\",\"todo_f63cddfa66f546ec8f753c7cf7a70988\",\"todo_f56bb0744fcc4fa498dc50ff588bd9b2\",\"todo_f4adfa38934948b9bba7f8bfc3e48547\",\"todo_eab1785096f8457e8cdac5b8dabd9501\",\"todo_e8e034f545e84afaaba572fa5c3fb88c\",\"todo_c1f2470852ef4fa0947b0870605e5988\",\"todo_ba9558f5cbd9431eb12149589ea47e9a\",\"todo_a51aea8a9ac942c1b0362a041e21335f\",\"todo_7e3fa58b27904fb3a96cfd4feb5f474c\",\"todo_531db11a8c52462898074ef57e9d12fa\",\"todo_4f220976120d459fb1af77ad29a4a069\",\"todo_49c133f7b29c446f8e92a83e85beece2\",\"todo_44852be8f3c047b4baae22da506f6e27\",\"todo_4038987936344d41a8cd2e88c3294bc9\",\"todo_345cdfe8023748229d0d0144b0236cda\",\"todo_31522aed5d5141d38589df0a1cbedcbc\",\"todo_25a147416acb44cfac08edfbf78f10c8\",\"todo_0f66266c71e548bdac59352b01d69d32\"]"
         },
         {
           "name": "the post-backup Todo is rolled back",
           "pass": true,
-          "detail": "[\"todo_03959cdb58c34c259b2861fcd9ae6d4a\"]"
+          "detail": "[\"todo_5c3da200fb4b4143b32853cd1ea933ed\",\"todo_fadb042f3c594fb4821404880666b1ba\",\"todo_f8b8d506ccb342028b15c64b01ccc334\",\"todo_f63cddfa66f546ec8f753c7cf7a70988\",\"todo_f56bb0744fcc4fa498dc50ff588bd9b2\",\"todo_f4adfa38934948b9bba7f8bfc3e48547\",\"todo_eab1785096f8457e8cdac5b8dabd9501\",\"todo_e8e034f545e84afaaba572fa5c3fb88c\",\"todo_c1f2470852ef4fa0947b0870605e5988\",\"todo_ba9558f5cbd9431eb12149589ea47e9a\",\"todo_a51aea8a9ac942c1b0362a041e21335f\",\"todo_7e3fa58b27904fb3a96cfd4feb5f474c\",\"todo_531db11a8c52462898074ef57e9d12fa\",\"todo_4f220976120d459fb1af77ad29a4a069\",\"todo_49c133f7b29c446f8e92a83e85beece2\",\"todo_44852be8f3c047b4baae22da506f6e27\",\"todo_4038987936344d41a8cd2e88c3294bc9\",\"todo_345cdfe8023748229d0d0144b0236cda\",\"todo_31522aed5d5141d38589df0a1cbedcbc\",\"todo_25a147416acb44cfac08edfbf78f10c8\",\"todo_0f66266c71e548bdac59352b01d69d32\"]"
         },
         {
           "name": "memory/artifact files roll back together with the DB",
           "pass": true,
-          "detail": "{\"memoryOne\":\"/tmp/starhive-m4-gate-lbUFip/restore-control/memory/restore/note.txt\",\"memoryTwo\":\"/tmp/starhive-m4-gate-lbUFip/restore-control/memory/restore/after.txt\",\"artifactOne\":\"/tmp/starhive-m4-gate-lbUFip/restore-control/artifacts/restore.json\",\"artifactTwo\":\"/tmp/starhive-m4-gate-lbUFip/restore-control/artifacts/after.json\"}"
+          "detail": "{\"memoryOne\":\"/tmp/starhive-m4-gate-JlsJkD/restore-control/memory/restore/note.txt\",\"memoryTwo\":\"/tmp/starhive-m4-gate-JlsJkD/restore-control/memory/restore/after.txt\",\"artifactOne\":\"/tmp/starhive-m4-gate-JlsJkD/restore-control/artifacts/restore.json\",\"artifactTwo\":\"/tmp/starhive-m4-gate-JlsJkD/restore-control/artifacts/after.json\"}"
         },
         {
           "name": "restore leaves exactly the snapshot outbox row, untouched (no blind replay)",
@@ -411,7 +411,7 @@
         {
           "name": "m4-web assertions all pass",
           "pass": true,
-          "detail": "{\"total\":20,\"pass\":20,\"fail\":0}"
+          "detail": "{\"total\":16,\"pass\":16,\"fail\":0}"
         }
       ]
     }

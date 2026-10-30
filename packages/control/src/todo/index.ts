@@ -38,7 +38,14 @@ export function apply(ctx: Context, _config: Config): void {
   if (tasks === undefined) {
     throw new Error('starhive-todo requires the "starhive.tasks" service')
   }
-  ctx.provide(provide, new TodoService({ store, tasks }))
+  const service = new TodoService({ store, tasks })
+  // v3: idempotent 20-row roadmap seed (DESIGN.md §4.2); scenario seed runs
+  // before this plugin in the profile so `scn_starhive_dev` already exists.
+  const seeded = service.seedRoadmap()
+  ctx.logger.info(
+    `[starhive-todo] roadmap seed: ${seeded.created} created, ${seeded.existing} existing`,
+  )
+  ctx.provide(provide, service)
 }
 
 /** Object-plugin form for `ctx.plugin()` / tests. */
@@ -59,9 +66,15 @@ export {
   type TodoDispatchResult,
   type TodoDecisionListener,
   type TodoListFilter,
+  type TodoSeedResult,
   type TodoServiceOptions,
   type TodoTaskDispatcher,
 } from './service.js'
+export {
+  ROADMAP_SEEDS,
+  ROADMAP_SEED_COUNT,
+  type RoadmapSeedInput,
+} from './seed.js'
 export { TodoError, TODO_ERROR_CODES, type TodoErrorCode } from './errors.js'
 export {
   TODO_MIGRATIONS,
