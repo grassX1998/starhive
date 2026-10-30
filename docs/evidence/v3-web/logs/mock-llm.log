@@ -1,3 +1,5 @@
 [mock-llm] POST /v1/messages?beta=true model=group/main attempt=1 stream=true
 [mock-llm] POST /v1/messages?beta=true model=group/main attempt=2 stream=true
 [mock-llm] POST /v1/messages?beta=true model=group/main attempt=3 stream=true
+[mock-llm] POST /v1/messages?beta=true model=group/slow attempt=1 stream=true
+[mock-llm] POST /v1/messages?beta=true model=group/slow attempt=2 stream=true

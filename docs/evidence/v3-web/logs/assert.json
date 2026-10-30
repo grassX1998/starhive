@@ -1,6 +1,6 @@
 {
   "pass": true,
-  "url": "http://127.0.0.1:3095/?token=vaTLdpgrH5xJ2a1N2x_DxB74C5m97OlmWh4YtnKkqMM",
+  "url": "http://127.0.0.1:3095/?token=VQtY5khe9guk4_XHUgU_ByTfDWIQOeBelIm2lQcXSec",
   "transport": "ws://127.0.0.1:8795/node",
   "checks": [
     {
@@ -255,12 +255,12 @@
         "ok": true,
         "value": {
           "todo": {
-            "id": "todo_dac4e239e5e24171bbd62dc0619f0213",
+            "id": "todo_a46c9840852a469f9f36fc44d30a2407",
             "subject": "project:v3-web",
             "title": "v3 web decision flow",
             "body": "proposed by the v3 assertion",
             "dedupKey": "v3-web-project-todo",
-            "proposedAt": "2026-10-30T09:59:59.180Z",
+            "proposedAt": "2026-10-30T12:19:03.744Z",
             "status": "proposed",
             "subjectKind": "project",
             "dispatchedTaskIds": []
@@ -285,7 +285,7 @@
       "value": true
     },
     {
-      "name": "click [data-starhive-todo=\"todo_dac4e239e5e24171bbd62dc0619f0213\"] [data-starhive-action=\"todo-accept\"]",
+      "name": "click [data-starhive-todo=\"todo_a46c9840852a469f9f36fc44d30a2407\"] [data-starhive-action=\"todo-accept\"]",
       "ok": true,
       "detail": true
     },
@@ -295,12 +295,12 @@
       "value": true
     },
     {
-      "name": "set [data-starhive-todo=\"todo_dac4e239e5e24171bbd62dc0619f0213\"] [data-starhive-todo-prompt]",
+      "name": "set [data-starhive-todo=\"todo_a46c9840852a469f9f36fc44d30a2407\"] [data-starhive-todo-prompt]",
       "ok": true,
       "detail": true
     },
     {
-      "name": "click [data-starhive-todo=\"todo_dac4e239e5e24171bbd62dc0619f0213\"] [data-starhive-action=\"todo-dispatch\"]",
+      "name": "click [data-starhive-todo=\"todo_a46c9840852a469f9f36fc44d30a2407\"] [data-starhive-action=\"todo-dispatch\"]",
       "ok": true,
       "detail": true
     },
@@ -320,7 +320,7 @@
       "detail": true
     },
     {
-      "name": "click [data-starhive-todo=\"todo_dac4e239e5e24171bbd62dc0619f0213\"] [data-starhive-action=\"todo-task-detail\"]",
+      "name": "click [data-starhive-todo=\"todo_a46c9840852a469f9f36fc44d30a2407\"] [data-starhive-action=\"todo-task-detail\"]",
       "ok": true,
       "detail": true
     },
@@ -342,7 +342,7 @@
     {
       "name": "native session id is projected into the column",
       "ok": true,
-      "value": "session-1b315327-166b-4966-b8bb-d66cf4baeb1f"
+      "value": "session-c6192c94-1bcc-45df-944e-318cd55a4bef"
     },
     {
       "name": "a restored blank native session reads 新会话",
@@ -398,7 +398,7 @@
     {
       "name": "three rapid + clicks create exactly one native session (in-flight guard)",
       "ok": true,
-      "value": "session-0428d8d3-a0e2-4cb7-8133-bd4f3b406487"
+      "value": "session-717a6702-be18-48b7-be88-4949bd9a5615"
     },
     {
       "name": "click [data-starhive-session-picker]",
@@ -417,7 +417,7 @@
       "name": "the newly created native session is the selected row",
       "ok": true,
       "detail": [
-        "session-0428d8d3-a0e2-4cb7-8133-bd4f3b406487"
+        "session-717a6702-be18-48b7-be88-4949bd9a5615"
       ]
     },
     {
@@ -474,7 +474,7 @@
     {
       "name": "session A shows its own reply and not session B messages",
       "ok": true,
-      "detail": "alpha message from the v3 assertion\n18:00\nCompleted\nCompleted in 1s\n\nmock ok\n\nUsage 2 tok\n18:00\nMessage or run a task, / commands, @ files or sessions\n1 turns 1 steps·500 tok/s\n2 tok·Cache hit 0%\n0%"
+      "detail": "alpha message from the v3 assertion\n20:19\nCompleted\nCompleted in 1s\n\nmock ok\n\nUsage 2 tok\n20:19\nMessage or run a task, / commands, @ files or sessions\n1 turns 1 steps·500 tok/s\n2 tok·Cache hit 0%\n0%"
     },
     {
       "name": "click [data-starhive-session-picker]",
@@ -494,7 +494,7 @@
     {
       "name": "session B keeps its own messages and no session A content",
       "ok": true,
-      "detail": "beta message from the v3 assertion\n18:00\nCompleted\nCompleted in 1s\n\nmock ok\n\nUsage 2 tok\n18:00\nMessage or run a task, / commands, @ files or sessions\n1 turns 1 steps·1000 tok/s\n2 tok·Cache hit 0%\n0%"
+      "detail": "beta message from the v3 assertion\n20:19\nCompleted\nCompleted in 1s\n\nmock ok\n\nUsage 2 tok\n20:19\nMessage or run a task, / commands, @ files or sessions\n1 turns 1 steps\n2 tok·Cache hit 0%\n0%"
     },
     {
       "name": "click [data-starhive-session-picker]",
@@ -531,14 +531,14 @@
       "ok": true,
       "detail": [
         {
-          "id": "session-0428d8d3-a0e2-4cb7-8133-bd4f3b406487",
+          "id": "session-717a6702-be18-48b7-be88-4949bd9a5615",
           "title": "手动标题",
           "current": false,
           "retain": 0,
           "main": 0
         },
         {
-          "id": "session-1b315327-166b-4966-b8bb-d66cf4baeb1f",
+          "id": "session-c6192c94-1bcc-45df-944e-318cd55a4bef",
           "title": "mock ok",
           "current": true,
           "retain": 1,
@@ -560,7 +560,7 @@
       "name": "switching the right-hand view keeps the chat and draft mounted",
       "ok": true,
       "detail": {
-        "session": "session-1b315327-166b-4966-b8bb-d66cf4baeb1f",
+        "session": "session-c6192c94-1bcc-45df-944e-318cd55a4bef",
         "draft": "draft alpha"
       }
     },
@@ -572,12 +572,172 @@
     {
       "name": "reload restores the last native session selection",
       "ok": true,
-      "detail": "session-1b315327-166b-4966-b8bb-d66cf4baeb1f"
+      "detail": "session-c6192c94-1bcc-45df-944e-318cd55a4bef"
     },
     {
       "name": "reload restores the session draft from native storage",
       "ok": true,
       "detail": "draft alpha"
+    },
+    {
+      "name": "native workspace resolves for blank-session probes",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "value": {
+          "workspace": {
+            "workspaceId": "1513e769-0692-4ad3-8078-db8d970c619a",
+            "path": "/tmp/starhive-v3-dsh-K8Vfoi/documents/deepseek-harness/default-workspace",
+            "title": "default-workspace",
+            "sessionIds": [
+              "session-717a6702-be18-48b7-be88-4949bd9a5615",
+              "session-c6192c94-1bcc-45df-944e-318cd55a4bef"
+            ],
+            "createdAt": "2026-10-30T12:19:03.086Z",
+            "updatedAt": "2026-10-30T12:19:05.777Z"
+          }
+        }
+      }
+    },
+    {
+      "name": "two blank native sessions are created for the cleanup probe",
+      "ok": true,
+      "detail": {
+        "createdC": {
+          "ok": true,
+          "value": {
+            "sessionId": "session-b41f1654-0435-420e-8510-17c39a3984f1",
+            "agentPreset": "standard"
+          }
+        },
+        "createdD": {
+          "ok": true,
+          "value": {
+            "sessionId": "session-7535e607-838d-461d-a6b6-fe3f69f92ba4",
+            "agentPreset": "standard"
+          }
+        }
+      }
+    },
+    {
+      "name": "click [data-starhive-session-picker]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "both blank sessions reach the picker list",
+      "ok": true,
+      "detail": {
+        "blankC": "session-b41f1654-0435-420e-8510-17c39a3984f1",
+        "blankD": "session-7535e607-838d-461d-a6b6-fe3f69f92ba4"
+      }
+    },
+    {
+      "name": "click [data-starhive-session-picker]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "a session with messages survives being left",
+      "ok": true,
+      "detail": {
+        "clickedC": true,
+        "selectedC": true,
+        "afterLeaveA": [
+          "session-7535e607-838d-461d-a6b6-fe3f69f92ba4",
+          "session-b41f1654-0435-420e-8510-17c39a3984f1",
+          "session-717a6702-be18-48b7-be88-4949bd9a5615",
+          "session-c6192c94-1bcc-45df-944e-318cd55a4bef"
+        ]
+      }
+    },
+    {
+      "name": "click [data-starhive-session-picker]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "leaving a blank session through the picker removes it from the list",
+      "ok": true,
+      "detail": {
+        "clickedD": true,
+        "selectedD": true,
+        "cleanedC": true,
+        "entries": [
+          "session-7535e607-838d-461d-a6b6-fe3f69f92ba4",
+          "session-717a6702-be18-48b7-be88-4949bd9a5615",
+          "session-c6192c94-1bcc-45df-944e-318cd55a4bef"
+        ]
+      }
+    },
+    {
+      "name": "click [data-starhive-session-picker]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-session-picker]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "a blank session with an unsent native draft survives being left",
+      "ok": true,
+      "detail": {
+        "draftTyped": true,
+        "draftPersisted": true,
+        "clickedG": true,
+        "selectedG": true,
+        "draftKept": true
+      }
+    },
+    {
+      "name": "click [data-starhive-session-picker]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "\"+\" from a blank session removes the previous blank from the list",
+      "ok": true,
+      "detail": {
+        "createdE": true,
+        "sessionE": "session-7c19da4e-6af7-4c93-a7e2-b225b32cc085",
+        "cleanedG": true
+      }
+    },
+    {
+      "name": "the running probe selects the slow mock model",
+      "ok": true,
+      "detail": {
+        "modelMenuOpened": true,
+        "modelMenuReady": true,
+        "modelCellClicked": true,
+        "slowItemShown": true,
+        "slowItemClicked": true,
+        "slowModelApplied": true
+      }
+    },
+    {
+      "name": "click [data-starhive-session-picker]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "click [data-starhive-session-picker]",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "a running session survives being left",
+      "ok": true,
+      "detail": {
+        "typedRunning": true,
+        "sentRunning": true,
+        "runningNow": true,
+        "clickedBackA": true,
+        "backOnA": true,
+        "runningKept": true
+      }
     },
     {
       "name": "no self-built composer, transcript or model menu DOM",
@@ -684,23 +844,23 @@
   "mockNode": {
     "dispatches": [
       {
-        "taskId": "tsk_ee7f122f3a8d404bbb928cbb19b6141e",
-        "attemptId": "att_dfc9e82b35fa4d24b7e37051e01ff283",
+        "taskId": "tsk_637fc9758f9646a2b529b6bf4ccf0172",
+        "attemptId": "att_a00f86a7b3804e83a93b80e6481cc230",
         "kind": "job",
         "runtime": "dsh",
         "prompt": "v3 web dispatch prompt",
-        "receivedAt": "2026-10-30T09:59:59.711Z"
+        "receivedAt": "2026-10-30T12:19:04.264Z"
       }
     ],
     "acks": 3,
     "receipts": [
       {
-        "taskId": "tsk_ee7f122f3a8d404bbb928cbb19b6141e",
+        "taskId": "tsk_637fc9758f9646a2b529b6bf4ccf0172",
         "evidence": "result"
       }
     ],
     "errors": [],
-    "registeredAt": "2026-10-30T09:59:57.661Z"
+    "registeredAt": "2026-10-30T12:19:02.244Z"
   },
   "consoleErrors": [],
   "starhiveConsole": [
@@ -713,5 +873,5 @@
     "[starhive-web-shell] registered keyed main=starhive",
     "[starhive-web-icons] client apply() active"
   ],
-  "projectTodoId": "todo_dac4e239e5e24171bbd62dc0619f0213"
+  "projectTodoId": "todo_a46c9840852a469f9f36fc44d30a2407"
 }

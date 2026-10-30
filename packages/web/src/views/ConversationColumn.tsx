@@ -74,6 +74,46 @@ function workspaceAttachSessionId(error: unknown): string | undefined {
   return typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : undefined
 }
 
+/**
+ * Whether the stock Conversation store holds an unsent draft for a Session.
+ *
+ * The conversation plugin persists one JSON document per Session at
+ * `dsh.conversation.<sessionId>`, shaped `{ draft: string | { text,
+ * references, command?, quotes? }, ... }` (`@deepseek-ai/dsh-client-ui-
+ * conversation` `CONVERSATION_STORE_KEY`). Draft text is not a Session turn, so
+ * the Host still reports the Session as `blank`; cleanup must not archive work
+ * the user typed but has not sent.
+ *
+ * The document is a stock-private shape. An unreadable/unrecognized document
+ * returns `true` (keep the Session): losing a draft is worse than keeping one
+ * extra blank row.
+ */
+function hasNativeDraft(sessionId: string): boolean {
+  if (typeof localStorage === 'undefined') return false
+  let stored: unknown
+  try {
+    const raw = localStorage.getItem(`dsh.conversation.${sessionId}`)
+    if (raw === null) return false
+    stored = JSON.parse(raw)
+  } catch {
+    return true
+  }
+  if (typeof stored !== 'object' || stored === null) return true
+  const draft = (stored as { draft?: unknown }).draft
+  if (typeof draft === 'string') return draft.trim().length > 0
+  if (typeof draft !== 'object' || draft === null) return true
+  const text = (draft as { text?: unknown }).text
+  const references = (draft as { references?: unknown }).references
+  const command = (draft as { command?: unknown }).command
+  const quotes = (draft as { quotes?: unknown }).quotes
+  return (
+    (typeof text === 'string' && text.trim().length > 0) ||
+    (Array.isArray(references) && references.length > 0) ||
+    (typeof command === 'object' && command !== null) ||
+    (Array.isArray(quotes) && quotes.length > 0)
+  )
+}
+
 /** A retained native selection valid for the embedded conversation. */
 function useNativeSelection(
   sessions: SessionsService,
@@ -156,6 +196,19 @@ export function ConversationColumn({
     selectedValid && reference !== undefined && reference.sessionId === selectedId
       ? reference
       : undefined
+  // The Workspace model owns the registry-global archive set; subscribe so an
+  // archived blank row leaves the history without a manual refresh. Its source
+  // methods use `this`, so pass closures instead of unbound method references.
+  const subscribeWorkspaces = useCallback(
+    (onChange: () => void) => workspaces.list.subscribe(onChange),
+    [workspaces],
+  )
+  const readWorkspaceList = useCallback(() => workspaces.list.getSnapshot(), [workspaces])
+  const workspaceList = useSyncExternalStore(
+    subscribeWorkspaces,
+    readWorkspaceList,
+    readWorkspaceList,
+  )
   const [historyOpen, setHistoryOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -198,9 +251,49 @@ export function ConversationColumn({
     setRenaming(false)
   }, [selectedId])
 
+  /**
+   * Archive a Session the user just left when it is completely empty.
+   *
+   * DSH has no Session delete verb (`SessionController` exposes list/create/
+   * rename/fork/prompt/... only), so Workspace archive is the strongest public
+   * removal: the Host drops the row from grouping surfaces and blocks waking
+   * it, while the durable log stays recoverable. Archived ids are filtered out
+   * of this column's history below, which makes the blank row disappear.
+   *
+   * Never sweep on load/refresh: another client (another port or window) may
+   * own blank Sessions in the same Workspace. Only an explicit leave action
+   * cleans, and it keeps the current selection, running Sessions (the Host
+   * would refuse `workspace/session-active`), Sessions with any message
+   * (`blank`), and Sessions whose native draft is non-empty. Failures are
+   * logged only: cleanup must never block switching.
+   */
+  const cleanupBlankSession = useCallback(
+    async (sessionId: string | undefined) => {
+      if (sessionId === undefined) return
+      const row = sessions.list.getSnapshot().byId[sessionId]
+      if (row === undefined || row.blank !== true || row.running) return
+      // The leave action already moved mainView elsewhere; re-check so a fast
+      // switch-back cannot archive the row the user is looking at again.
+      if ((row.retainedBy.mainView ?? 0) > 0) return
+      if (hasNativeDraft(sessionId)) return
+      try {
+        await workspaces.archiveSession(sessionId)
+      } catch (caught) {
+        console.warn(
+          `[starhive-web-shell] blank session cleanup skipped for ${sessionId}`,
+          caught,
+        )
+        return
+      }
+      await sessions.refresh().catch(() => undefined)
+    },
+    [sessions, workspaces],
+  )
+
   /** History click: native navigation is the authority; keep the resident shell. */
   const selectSession = useCallback(
     (sessionId: string) => {
+      const leavingId = selectedId
       navigateTokenRef.current += 1
       try {
         uiWorkspace.openSession(sessionId)
@@ -212,13 +305,18 @@ export function ConversationColumn({
       setHistoryOpen(false)
       setError(null)
       setRecovery(null)
+      // Navigation succeeded; clean the left blank Session in the background.
+      if (leavingId !== undefined && leavingId !== sessionId) {
+        void cleanupBlankSession(leavingId)
+      }
     },
-    [selectPanelStarhive, uiWorkspace],
+    [cleanupBlankSession, selectPanelStarhive, selectedId, uiWorkspace],
   )
 
   /**
    * Rail "+": ensure a Workspace, create one native Session (Host-owned id),
-   * then navigate only when no later navigation superseded the request.
+   * then navigate only when no later navigation superseded the request. The
+   * Session being left is cleaned only after the new one is selected.
    */
   const createSession = useCallback(async () => {
     if (creatingRef.current) return
@@ -226,6 +324,7 @@ export function ConversationColumn({
     reportCreating(true)
     setError(null)
     setRecovery(null)
+    const leavingId = selectedId
     const token = ++navigateTokenRef.current
     try {
       const workspaceSnapshot = workspaces.list.getSnapshot()
@@ -246,6 +345,9 @@ export function ConversationColumn({
       uiWorkspace.openSession(sessionId)
       selectPanelStarhive()
       setHistoryOpen(false)
+      if (leavingId !== undefined && leavingId !== sessionId) {
+        void cleanupBlankSession(leavingId)
+      }
     } catch (caught) {
       const attachFailedId = workspaceAttachSessionId(caught)
       if (attachFailedId !== undefined) {
@@ -259,7 +361,15 @@ export function ConversationColumn({
       creatingRef.current = false
       reportCreating(false)
     }
-  }, [reportCreating, selectPanelStarhive, selectedId, sessions, uiWorkspace, workspaces])
+  }, [
+    cleanupBlankSession,
+    reportCreating,
+    selectPanelStarhive,
+    selectedId,
+    sessions,
+    uiWorkspace,
+    workspaces,
+  ])
 
   useEffect(() => {
     if (createSessionRef === undefined) return
@@ -341,15 +451,15 @@ export function ConversationColumn({
     }
   }, [historyOpen])
 
-  const history = useMemo(
-    () =>
-      list.ids
-        .map((id) => list.byId[id])
-        .filter(
-          (row): row is SessionSummaryView => row !== undefined && row.origin !== 'subagent',
-        ),
-    [list],
-  )
+  const history = useMemo(() => {
+    const archived = new Set(workspaceList.archivedSessionIds)
+    return list.ids
+      .map((id) => list.byId[id])
+      .filter(
+        (row): row is SessionSummaryView =>
+          row !== undefined && row.origin !== 'subagent' && !archived.has(row.id),
+      )
+  }, [list, workspaceList])
 
   const title = sessionTitle(selectedRow)
   const meta =

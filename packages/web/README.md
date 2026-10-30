@@ -31,6 +31,7 @@ DSH 的 client bundle 以**包名**寻址（一个包一个 `exports["./client"]
 7. 命名跟随原生：header 显示原生 `title`/`displayTitle`（无标题的空白会话显示「新会话」）；铅笔调用 `reference.binding.session.rename(title)` 并检查 `RemoteResult.ok`；自动标题由 stock `session-title` provider 负责，手动改名会 pin 住标题。
 8. 监听 `layout.panelInfo`：stock 导航会把中央面板选成 `null`（Conversation），只在**真实变化**时纠正回 `starhive`，不轮询、不抢焦点。
 9. 草稿、空白会话复用语义归 stock（`dsh.conversation.<sessionId>` 本地持久化；`startSession` 会复用空白会话，因此 starhive 只用 `sessions.create`，避免双建）。
+10. **空白会话自动清理**：完全为空的会话（原生 `blank`、`running=false`、且 `dsh.conversation.<sessionId>` 无未发送草稿）在用户切换离开时被 Workspace archive 出活动列表——历史选择切走后异步清理，不在切换路径上等待；「+」在新会话创建并选中后才清理旧空会话。DSH 没有 Session 删除 verb，`workspaces.archiveSession` 是公开的最强移除（移出分组面并阻止唤醒，日志仍可恢复），因此对话列同时过滤 `archivedSessionIds`。有消息、running、有草稿的会话永不清理；初始化/刷新**不做**批量清理（其他端口/窗口的空白会话可能属于别人），失败只 `console.warn`、不影响交互。
 
 ## 路由
 

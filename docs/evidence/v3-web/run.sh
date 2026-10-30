@@ -78,6 +78,9 @@ cat > "$OVERLAY" <<EOF
         apiKeyEnv: V3_WEB_MOCK_KEY
         models:
           - id: group/main
+          # Held open for 25s by scripts/mock-llm.mjs; the blank-session cleanup
+          # probe needs a deterministically running Session.
+          - id: group/slow
 - id: agent-default-model
   config:
     provider: v3mock

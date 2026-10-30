@@ -464,6 +464,27 @@ try {
     }).then((response) => response.json()).then((value) => value.result)`)
   }
 
+  /**
+   * Call one native Typert Remote endpoint from the page. The stock client uses
+   * `connection.rpc.call('/api', '<namespace>/<method>', { args })`, which the
+   * browser implements as POST `/api/<namespace>/<method>` with this envelope;
+   * the same owner session authorizes it. Blank-session probes need the native
+   * create verb (the UI reuses a blank instead of creating a second one).
+   */
+  const nativeCall = async (endpoint, args = {}) => {
+    const body = JSON.stringify({
+      type: 'client-request',
+      rpcId: randomId(),
+      method: endpoint,
+      payload: { args },
+    })
+    return evaluate(`fetch('/api/${endpoint}', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: ${JSON.stringify(body)},
+    }).then((response) => response.json()).then((value) => value.result)`)
+  }
+
   // Network-level recorder for starhive API traffic. The client calls RPC over
   // the connection WebSocket (`{method:'starhive', payload:{endpoint,...}}`),
   // while the assertion's own probes use `fetch('/api/starhive')`; log both.
@@ -893,6 +914,10 @@ try {
       retain: Number(node.getAttribute('data-starhive-session-retain') ?? '0'),
       main: Number(node.getAttribute('data-starhive-session-main') ?? '0'),
     }))`)
+  const historyIds = () =>
+    evaluate(
+      `Array.from(document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]')).map((node) => node.getAttribute('data-starhive-session-id'))`,
+    )
   const clickHistorySession = (id) =>
     evaluate(`(() => {
       const entry = Array.from(document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]'))
@@ -1198,6 +1223,227 @@ try {
     15000,
   )
   check('reload restores the session draft from native storage', reloadedDraft, await composerText())
+
+  // ------------------------------------------------- blank-session auto-cleanup
+  // A completely empty native Session is archived when the user leaves it.
+  // DSH has no Session delete verb, so Workspace archive is the strongest
+  // public removal; this column filters archived ids out of the picker, which
+  // is the visual deletion the user asked for. The stock UI only ever reuses
+  // one blank, so the two-blank probe creates them through the native create
+  // verb; both must still be switchable through the picker.
+  const workspaceInit = await nativeCall('workspace/initializeDefault')
+  const cleanupWorkspaceId =
+    workspaceInit?.ok === true ? workspaceInit.value?.workspace?.workspaceId : undefined
+  check(
+    'native workspace resolves for blank-session probes',
+    typeof cleanupWorkspaceId === 'string' && cleanupWorkspaceId.length > 0,
+    workspaceInit,
+  )
+  const createdC = await nativeCall('session/create', {
+    request: { workspaceId: cleanupWorkspaceId },
+  })
+  const createdD = await nativeCall('session/create', {
+    request: { workspaceId: cleanupWorkspaceId },
+  })
+  const blankC = createdC?.ok === true ? createdC.value?.sessionId : undefined
+  const blankD = createdD?.ok === true ? createdD.value?.sessionId : undefined
+  check(
+    'two blank native sessions are created for the cleanup probe',
+    typeof blankC === 'string' && typeof blankD === 'string' && blankC !== blankD,
+    { createdC, createdD },
+  )
+
+  const markerIs = (id) =>
+    `document.querySelector('[data-starhive-embed="conversation.content"] [data-conversation-session]')?.getAttribute('data-conversation-session') === ${JSON.stringify(id)}`
+  const settledPhase =
+    `document.querySelector('[data-starhive-embed="conversation.content"] [data-content-phase]')?.getAttribute('data-content-phase') === 'active'`
+
+  await openHistory()
+  const blanksListed = await waitUntil(
+    `(() => {
+      const ids = new Set(Array.from(document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]')).map((node) => node.getAttribute('data-starhive-session-id')))
+      return ids.has(${JSON.stringify(blankC)}) && ids.has(${JSON.stringify(blankD)})
+    })()`,
+    15000,
+  )
+  check('both blank sessions reach the picker list', blanksListed, { blankC, blankD })
+
+  // Leave session A (it has messages) for the first blank: A must survive.
+  const clickedC = await clickHistorySession(blankC)
+  const selectedC = await waitUntil(markerIs(blankC), 15000)
+  await waitUntil(settledPhase, 15000)
+  await openHistory()
+  const afterLeaveA = await historyIds()
+  check(
+    'a session with messages survives being left',
+    clickedC === true && selectedC && afterLeaveA.includes(sessionA),
+    { clickedC, selectedC, afterLeaveA },
+  )
+
+  // Leave the first blank for the second blank: C must be archived away.
+  const clickedD = await clickHistorySession(blankD)
+  const selectedD = await waitUntil(`${markerIs(blankD)} && ${settledPhase}`, 15000)
+  await openHistory()
+  const cleanedC = await waitUntil(
+    `(() => {
+      const ids = new Set(Array.from(document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]')).map((node) => node.getAttribute('data-starhive-session-id')))
+      return !ids.has(${JSON.stringify(blankC)}) && ids.has(${JSON.stringify(blankD)}) && ids.has(${JSON.stringify(sessionA)})
+    })()`,
+    15000,
+  )
+  const afterPickerCleanup = await historyEntries()
+  check(
+    'leaving a blank session through the picker removes it from the list',
+    clickedD === true && selectedD && cleanedC && afterPickerCleanup.every((entry) => entry.id !== blankC),
+    { clickedD, selectedD, cleanedC, entries: afterPickerCleanup.map((entry) => entry.id) },
+  )
+  await closeHistory()
+
+  // An unsent native draft is not a turn: the Host still reports the Session
+  // as blank, so cleanup must consult the stock draft document and keep it.
+  const draftTyped = await typeInComposer('unsent blank draft probe')
+  const draftPersisted = await waitUntil(
+    `(() => {
+      const raw = localStorage.getItem('dsh.conversation.' + ${JSON.stringify(blankD)})
+      if (raw === null) return false
+      try {
+        const stored = JSON.parse(raw)
+        const draft = stored?.draft
+        const text = typeof draft === 'string' ? draft : (draft?.text ?? '')
+        return text.includes('unsent blank draft probe')
+      } catch {
+        return false
+      }
+    })()`,
+    10000,
+  )
+  const createdG = await nativeCall('session/create', {
+    request: { workspaceId: cleanupWorkspaceId },
+  })
+  const blankG = createdG?.ok === true ? createdG.value?.sessionId : undefined
+  await openHistory()
+  const gListed = await waitUntil(
+    `Boolean(document.querySelector('[data-starhive-session-history] [data-starhive-session-id="' + ${JSON.stringify(blankG)} + '"]'))`,
+    15000,
+  )
+  const clickedG = gListed ? await clickHistorySession(blankG) : false
+  const selectedG = await waitUntil(`${markerIs(blankG)} && ${settledPhase}`, 15000)
+  await openHistory()
+  const draftKept = await waitUntil(
+    `(() => {
+      const ids = new Set(Array.from(document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]')).map((node) => node.getAttribute('data-starhive-session-id')))
+      return ids.has(${JSON.stringify(blankD)}) && ids.has(${JSON.stringify(blankG)})
+    })()`,
+    15000,
+  )
+  check(
+    'a blank session with an unsent native draft survives being left',
+    draftTyped === true && draftPersisted && clickedG === true && selectedG && draftKept,
+    { draftTyped, draftPersisted, clickedG, selectedG, draftKept },
+  )
+
+  // "+" from a blank Session: the new Session is selected before the old
+  // blank one is cleaned, so the flow never waits on the archive call.
+  await closeHistory()
+  await evaluate(`(() => {
+    const button = document.querySelector('[data-starhive-action="new-conversation"]')
+    if (button === null) return false
+    button.click()
+    return true
+  })()`)
+  const createdE = await waitUntil(
+    `(() => {
+      const marker = document.querySelector('[data-starhive-embed="conversation.content"] [data-conversation-session]')?.getAttribute('data-conversation-session')
+      const title = (document.querySelector('[data-starhive-session-title]')?.textContent ?? '').trim()
+      return typeof marker === 'string' && marker !== ${JSON.stringify(blankG)} && title === '新会话'
+    })()`,
+    25000,
+  )
+  const sessionE = await nativeSession()
+  await openHistory()
+  const cleanedG = await waitUntil(
+    `(() => {
+      const ids = new Set(Array.from(document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]')).map((node) => node.getAttribute('data-starhive-session-id')))
+      return !ids.has(${JSON.stringify(blankG)}) && ids.has(${JSON.stringify(sessionE)})
+    })()`,
+    15000,
+  )
+  check(
+    '"+" from a blank session removes the previous blank from the list',
+    createdE && cleanedG,
+    { createdE, sessionE, cleanedG },
+  )
+
+  // A running Session must never be archived: the Host would refuse with
+  // `workspace/session-active`. The mock's slow model keeps the probe
+  // deterministically running while the user leaves it; select it through the
+  // stock model menu so the client applies the same session-local choice.
+  const modelMenuOpened = await evaluate(`(() => {
+    const trigger = document.querySelector('[data-slot="conversation.input.model"] button')
+    if (trigger === null) return false
+    trigger.click()
+    return true
+  })()`)
+  const modelMenuReady = await waitUntil(
+    `document.querySelector('[role="menuitem"]') !== null || document.querySelector('[data-model-id="group/slow"]') !== null`,
+    10000,
+  )
+  // A selected model opens the root pane ("Model" cell); drill into the list.
+  const modelCellClicked = await evaluate(`(() => {
+    const cell = Array.from(document.querySelectorAll('[role="menuitem"]'))
+      .find((node) => /model|模型/i.test(node.textContent ?? ''))
+    if (cell === undefined) return false
+    cell.click()
+    return true
+  })()`)
+  const slowItemShown = await waitUntil(
+    `Boolean(document.querySelector('[data-model-id="group/slow"]'))`,
+    10000,
+  )
+  const slowItemClicked =
+    slowItemShown === true
+      ? await evaluate(`(() => {
+          const node = document.querySelector('[data-model-id="group/slow"]')
+          const item = node?.closest('[role="menuitemradio"]') ?? node
+          if (item === null || item === undefined) return false
+          item.click()
+          return true
+        })()`)
+      : false
+  const slowModelApplied = await waitUntil(
+    `Boolean(document.querySelector('[data-slot="conversation.input.model"] [data-model-id="group/slow"]'))`,
+    10000,
+  )
+  check(
+    'the running probe selects the slow mock model',
+    modelMenuOpened === true && modelMenuReady && slowItemClicked === true && slowModelApplied,
+    { modelMenuOpened, modelMenuReady, modelCellClicked, slowItemShown, slowItemClicked, slowModelApplied },
+  )
+  const typedRunning = await typeInComposer('running guard probe from the v3 assertion')
+  const sentRunning = typedRunning === true ? await sendNative() : false
+  const runningNow = await waitUntil(
+    `(document.querySelector('.sh-chat-head small')?.textContent ?? '').includes('运行中')`,
+    10000,
+  )
+  await openHistory()
+  const clickedBackA = await clickHistorySession(sessionA)
+  const backOnA = await waitUntil(markerIs(sessionA), 15000)
+  await openHistory()
+  const runningKept = await waitUntil(
+    `(() => {
+      const ids = new Set(Array.from(document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]')).map((node) => node.getAttribute('data-starhive-session-id')))
+      return ids.has(${JSON.stringify(sessionE)})
+    })()`,
+    15000,
+  )
+  check(
+    'a running session survives being left',
+    sentRunning === true && runningNow && clickedBackA === true && backOnA && runningKept,
+    { typedRunning, sentRunning, runningNow, clickedBackA, backOnA, runningKept },
+  )
+  await closeHistory()
+  // Stop the slow turn so no request outlives the evidence run.
+  await nativeCall('session/cancel', { request: { sessionId: sessionE } })
 
   // No self-built chat surface: the stock composer chain (send/approval/stop)
   // is the only one, and it is visible.

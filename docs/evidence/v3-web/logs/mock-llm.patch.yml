@@ -5,10 +5,13 @@
       v3mock:
         displayName: V3 mock
         api: anthropic-messages
-        baseURL: http://127.0.0.1:34381
+        baseURL: http://127.0.0.1:39895
         apiKeyEnv: V3_WEB_MOCK_KEY
         models:
           - id: group/main
+          # Held open for 25s by scripts/mock-llm.mjs; the blank-session cleanup
+          # probe needs a deterministically running Session.
+          - id: group/slow
 - id: agent-default-model
   config:
     provider: v3mock
@@ -17,4 +20,4 @@
 # Workspace an explicit directory so the restore path creates a blank Session.
 - id: workspace-controller
   config:
-    documentsDirectory: /tmp/starhive-v3-dsh-5A6AId/documents
+    documentsDirectory: /tmp/starhive-v3-dsh-K8Vfoi/documents

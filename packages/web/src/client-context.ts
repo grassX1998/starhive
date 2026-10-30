@@ -196,6 +196,8 @@ export interface WorkspaceView {
 
 export interface WorkspaceListSnapshot {
   readonly items: readonly WorkspaceView[]
+  /** Registry-global archived Session ids (the Host keeps archived rows out of grouping surfaces). */
+  readonly archivedSessionIds: readonly string[]
   readonly phase: string
 }
 
@@ -204,6 +206,16 @@ export interface WorkspacesService {
   readonly list: ObservableSnapshot<WorkspaceListSnapshot>
   /** Initialize or reuse the default Workspace (fresh installs). */
   initializeDefault(signal?: AbortSignal): Promise<WorkspaceView | undefined>
+  /**
+   * Archive a Session from Workspace grouping surfaces (DSH exposes no Session
+   * delete verb; archive is the strongest public removal). Without
+   * `stopActivity` the Host refuses Sessions with running work as
+   * `workspace/session-active`.
+   */
+  archiveSession(
+    sessionId: string,
+    options?: { readonly stopActivity?: boolean },
+  ): Promise<void>
 }
 
 /** Cross-Controller native Session navigation (`ctx.uiWorkspace`). */
