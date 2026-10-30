@@ -82,6 +82,48 @@ const nowIso = () => new Date().toISOString()
 const randomId = () => globalThis.crypto.randomUUID()
 
 // ---------------------------------------------------------------------------
+// contrast helpers (light-theme evidence)
+// ---------------------------------------------------------------------------
+
+const parseRgb = (value) => {
+  const match = /rgba?\(([^)]+)\)/.exec(value ?? '')
+  if (match === null) return null
+  const parts = match[1].split(/[\s,/]+/).filter(Boolean).map(Number)
+  if (parts.length < 3 || parts.slice(0, 3).some((part) => !Number.isFinite(part))) return null
+  return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 }
+}
+
+const channelLuminance = (value) => {
+  const channel = value / 255
+  return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+}
+
+const luminance = ({ r, g, b }) =>
+  0.2126 * channelLuminance(r) + 0.7152 * channelLuminance(g) + 0.0722 * channelLuminance(b)
+
+const contrastRatio = (foreground, background) => {
+  const first = parseRgb(foreground)
+  const second = parseRgb(background)
+  if (first === null || second === null) return null
+  const a = luminance(first)
+  const b = luminance(second)
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+}
+
+const isRgb = (value, expected) => {
+  const parsed = parseRgb(value)
+  return (
+    parsed !== null &&
+    parsed.r === expected[0] &&
+    parsed.g === expected[1] &&
+    parsed.b === expected[2]
+  )
+}
+
+const ratioOf = (entry) =>
+  entry === null || entry === undefined ? null : contrastRatio(entry.color, entry.bg)
+
+// ---------------------------------------------------------------------------
 // mock node over the transport gateway
 // ---------------------------------------------------------------------------
 
@@ -535,6 +577,131 @@ try {
     'roadmap count starts at 20 / 20',
     `(document.querySelector('[data-starhive-todo-count]')?.textContent ?? '').includes('显示 20 / 20')`,
   )
+
+  // ---------------------------------------------- light theme + contrast
+  await checkExpression(
+    'shell uses the light color scheme',
+    `!getComputedStyle(document.querySelector('.sh-shell')).colorScheme.includes('dark')`,
+  )
+  await checkExpression(
+    'embedded conversation uses the stock light bg-base',
+    `(() => {
+      const embed = document.querySelector('[data-starhive-embed="conversation.content"]')
+      if (embed === null) return false
+      const bg = getComputedStyle(embed).backgroundColor
+      const parsed = /rgba?\\(([^)]+)\\)/.exec(bg)
+      if (parsed === null) return false
+      const [r, g, b] = parsed[1].split(/[\\s,/]+/).filter(Boolean).map(Number)
+      return r >= 250 && g >= 250 && b >= 250
+    })()`,
+  )
+  const contrastProbe = await evaluate(`(() => {
+    const embed = document.querySelector('[data-starhive-embed="conversation.content"]')
+    if (embed === null) return null
+    const holder = document.createElement('div')
+    holder.setAttribute('data-v3-contrast-probe', '')
+    holder.innerHTML = '<p class="Y0dWHa_markdownPayload">primary probe</p><p class="wSkVaW_crumb">tertiary probe</p>'
+    embed.append(holder)
+    const colorOf = (node, pseudo) => (node === null ? null : getComputedStyle(node, pseudo ?? null).color)
+    const backgroundOf = (node) => {
+      let current = node
+      while (current !== null) {
+        const background = getComputedStyle(current).backgroundColor
+        if (background !== 'rgba(0, 0, 0, 0)' && background !== 'transparent') return background
+        current = current.parentElement
+      }
+      return 'rgb(255, 255, 255)'
+    }
+    const entry = (node) => (node === null ? null : { color: colorOf(node), bg: backgroundOf(node) })
+    const stockPrimary = holder.querySelector('.Y0dWHa_markdownPayload')
+    const stockTertiary = holder.querySelector('.wSkVaW_crumb')
+    const composerInput = document.querySelector('[data-starhive-composer-input]')
+    const send = document.querySelector('[data-starhive-send]')
+    const primary = document.querySelector('.sh-button-primary')
+    const activeCount = document.querySelector('[data-starhive-todo-group-tab][aria-pressed="true"] .sh-count')
+    const result = {
+      embedBackground: getComputedStyle(embed).backgroundColor,
+      embedTertiary: getComputedStyle(embed).getPropertyValue('--dsw-alias-label-tertiary').trim(),
+      stockPrimary: entry(stockPrimary),
+      stockTertiary: entry(stockTertiary),
+      rowTitle: entry(document.querySelector('[data-starhive-todo-group="roadmap"] [data-starhive-todo] h3')),
+      intro: entry(document.querySelector('.sh-todo-intro')),
+      meta: entry(document.querySelector('.sh-todo-meta')),
+      badge: entry(document.querySelector('.sh-badge')),
+      composerText: entry(composerInput),
+      composerPlaceholder: composerInput === null ? null : { color: colorOf(composerInput, '::placeholder'), bg: backgroundOf(composerInput) },
+      sendBackground: send === null ? null : getComputedStyle(send).backgroundColor,
+      sendColor: send === null ? null : getComputedStyle(send).color,
+      primaryBackground: primary === null ? null : getComputedStyle(primary).backgroundColor,
+      primaryColor: primary === null ? null : getComputedStyle(primary).color,
+      activeCount: entry(activeCount),
+    }
+    holder.remove()
+    return result
+  })()`)
+  if (contrastProbe === null) {
+    check('light contrast probe injected into the embedded slot', false, null)
+  } else {
+    check(
+      'embedded stock tertiary override resolves to #6c6c74',
+      contrastProbe.embedTertiary === '#6c6c74',
+      contrastProbe.embedTertiary,
+    )
+    check(
+      'embedded stock tertiary text is exactly #6c6c74',
+      contrastProbe.stockTertiary !== null && isRgb(contrastProbe.stockTertiary.color, [108, 108, 116]),
+      contrastProbe.stockTertiary,
+    )
+    const bodyChecks = [
+      ['ToDo row title', contrastProbe.rowTitle],
+      ['composer text', contrastProbe.composerText],
+      ['embedded stock primary text', contrastProbe.stockPrimary],
+    ]
+    for (const [label, entry] of bodyChecks) {
+      const ratio = ratioOf(entry)
+      check(`${label} contrast >= 7`, ratio !== null && ratio >= 7, {
+        ratio,
+        ...entry,
+      })
+    }
+    const smallChecks = [
+      ['ToDo intro', contrastProbe.intro],
+      ['ToDo meta', contrastProbe.meta],
+      ['ToDo badge', contrastProbe.badge],
+      ['composer placeholder', contrastProbe.composerPlaceholder],
+      ['embedded stock tertiary text', contrastProbe.stockTertiary],
+      ['active group count', contrastProbe.activeCount],
+    ]
+    for (const [label, entry] of smallChecks) {
+      const ratio = ratioOf(entry)
+      check(`${label} contrast >= 4.5`, ratio !== null && ratio >= 4.5, {
+        ratio,
+        ...entry,
+      })
+    }
+    check(
+      'send button computed background is #3a3a40',
+      isRgb(contrastProbe.sendBackground, [58, 58, 64]),
+      contrastProbe.sendBackground,
+    )
+    check(
+      'primary button computed background is #3a3a40 (specificity fixed)',
+      isRgb(contrastProbe.primaryBackground, [58, 58, 64]),
+      contrastProbe.primaryBackground,
+    )
+    const sendRatio = contrastRatio(contrastProbe.sendColor, contrastProbe.sendBackground)
+    check('send button icon contrast >= 4.5', sendRatio !== null && sendRatio >= 4.5, {
+      ratio: sendRatio,
+      color: contrastProbe.sendColor,
+      bg: contrastProbe.sendBackground,
+    })
+    const primaryRatio = contrastRatio(contrastProbe.primaryColor, contrastProbe.primaryBackground)
+    check('primary button label contrast >= 4.5', primaryRatio !== null && primaryRatio >= 4.5, {
+      ratio: primaryRatio,
+      color: contrastProbe.primaryColor,
+      bg: contrastProbe.primaryBackground,
+    })
+  }
   await snapshot('todo-roadmap')
 
   // ------------------------------------------------------ roadmap filtering

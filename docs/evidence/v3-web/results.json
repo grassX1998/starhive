@@ -1,6 +1,6 @@
 {
   "pass": true,
-  "url": "http://127.0.0.1:3095/?token=yrnwRA5pQPIhWClbpIJuJ6UqgwY6ftqGJYNgBRTgP-0",
+  "url": "http://127.0.0.1:3095/?token=133OLElrkNLwJTXBSYLPyMVe2M6GP2IJwUJXxSqmW4I",
   "transport": "ws://127.0.0.1:8795/node",
   "checks": [
     {
@@ -104,6 +104,138 @@
       "detail": true
     },
     {
+      "name": "shell uses the light color scheme",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "embedded conversation uses the stock light bg-base",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "name": "embedded stock tertiary override resolves to #6c6c74",
+      "ok": true,
+      "detail": "#6c6c74"
+    },
+    {
+      "name": "embedded stock tertiary text is exactly #6c6c74",
+      "ok": true,
+      "detail": {
+        "color": "rgb(108, 108, 116)",
+        "bg": "rgb(255, 255, 255)"
+      }
+    },
+    {
+      "name": "ToDo row title contrast >= 7",
+      "ok": true,
+      "detail": {
+        "ratio": 16.409700712545998,
+        "color": "rgb(31, 31, 36)",
+        "bg": "rgb(255, 255, 255)"
+      }
+    },
+    {
+      "name": "composer text contrast >= 7",
+      "ok": true,
+      "detail": {
+        "ratio": 16.409700712545998,
+        "color": "rgb(31, 31, 36)",
+        "bg": "rgb(255, 255, 255)"
+      }
+    },
+    {
+      "name": "embedded stock primary text contrast >= 7",
+      "ok": true,
+      "detail": {
+        "ratio": 18.896452054380127,
+        "color": "rgb(15, 17, 21)",
+        "bg": "rgb(255, 255, 255)"
+      }
+    },
+    {
+      "name": "ToDo intro contrast >= 4.5",
+      "ok": true,
+      "detail": {
+        "ratio": 5.204661271054155,
+        "color": "rgb(108, 108, 116)",
+        "bg": "rgb(255, 255, 255)"
+      }
+    },
+    {
+      "name": "ToDo meta contrast >= 4.5",
+      "ok": true,
+      "detail": {
+        "ratio": 5.204661271054155,
+        "color": "rgb(108, 108, 116)",
+        "bg": "rgb(255, 255, 255)"
+      }
+    },
+    {
+      "name": "ToDo badge contrast >= 4.5",
+      "ok": true,
+      "detail": {
+        "ratio": 5.204661271054155,
+        "color": "rgb(108, 108, 116)",
+        "bg": "rgb(255, 255, 255)"
+      }
+    },
+    {
+      "name": "composer placeholder contrast >= 4.5",
+      "ok": true,
+      "detail": {
+        "ratio": 5.204661271054155,
+        "color": "rgb(108, 108, 116)",
+        "bg": "rgb(255, 255, 255)"
+      }
+    },
+    {
+      "name": "embedded stock tertiary text contrast >= 4.5",
+      "ok": true,
+      "detail": {
+        "ratio": 5.204661271054155,
+        "color": "rgb(108, 108, 116)",
+        "bg": "rgb(255, 255, 255)"
+      }
+    },
+    {
+      "name": "active group count contrast >= 4.5",
+      "ok": true,
+      "detail": {
+        "ratio": 4.726325640390146,
+        "color": "rgb(104, 104, 112)",
+        "bg": "rgb(237, 237, 240)"
+      }
+    },
+    {
+      "name": "send button computed background is #3a3a40",
+      "ok": true,
+      "detail": "rgb(58, 58, 64)"
+    },
+    {
+      "name": "primary button computed background is #3a3a40 (specificity fixed)",
+      "ok": true,
+      "detail": "rgb(58, 58, 64)"
+    },
+    {
+      "name": "send button icon contrast >= 4.5",
+      "ok": true,
+      "detail": {
+        "ratio": 11.295401665055946,
+        "color": "rgb(255, 255, 255)",
+        "bg": "rgb(58, 58, 64)"
+      }
+    },
+    {
+      "name": "primary button label contrast >= 4.5",
+      "ok": true,
+      "detail": {
+        "ratio": 11.295401665055946,
+        "color": "rgb(255, 255, 255)",
+        "bg": "rgb(58, 58, 64)"
+      }
+    },
+    {
       "name": "click [data-starhive-filter-flow=\"linked\"]",
       "ok": true,
       "detail": true
@@ -155,12 +287,12 @@
         "ok": true,
         "value": {
           "todo": {
-            "id": "todo_5eb614ab83b24141bde70848abfc7747",
+            "id": "todo_5e7ce2c23b3e452885a514b5e8e8ef9c",
             "subject": "project:v3-web",
             "title": "v3 web decision flow",
             "body": "proposed by the v3 assertion",
             "dedupKey": "v3-web-project-todo",
-            "proposedAt": "2026-10-30T06:29:39.697Z",
+            "proposedAt": "2026-10-30T07:28:36.677Z",
             "status": "proposed",
             "subjectKind": "project",
             "dispatchedTaskIds": []
@@ -185,7 +317,7 @@
       "value": true
     },
     {
-      "name": "click [data-starhive-todo=\"todo_5eb614ab83b24141bde70848abfc7747\"] [data-starhive-action=\"todo-accept\"]",
+      "name": "click [data-starhive-todo=\"todo_5e7ce2c23b3e452885a514b5e8e8ef9c\"] [data-starhive-action=\"todo-accept\"]",
       "ok": true,
       "detail": true
     },
@@ -195,12 +327,12 @@
       "value": true
     },
     {
-      "name": "set [data-starhive-todo=\"todo_5eb614ab83b24141bde70848abfc7747\"] [data-starhive-todo-prompt]",
+      "name": "set [data-starhive-todo=\"todo_5e7ce2c23b3e452885a514b5e8e8ef9c\"] [data-starhive-todo-prompt]",
       "ok": true,
       "detail": true
     },
     {
-      "name": "click [data-starhive-todo=\"todo_5eb614ab83b24141bde70848abfc7747\"] [data-starhive-action=\"todo-dispatch\"]",
+      "name": "click [data-starhive-todo=\"todo_5e7ce2c23b3e452885a514b5e8e8ef9c\"] [data-starhive-action=\"todo-dispatch\"]",
       "ok": true,
       "detail": true
     },
@@ -220,7 +352,7 @@
       "detail": true
     },
     {
-      "name": "click [data-starhive-todo=\"todo_5eb614ab83b24141bde70848abfc7747\"] [data-starhive-action=\"todo-task-detail\"]",
+      "name": "click [data-starhive-todo=\"todo_5e7ce2c23b3e452885a514b5e8e8ef9c\"] [data-starhive-action=\"todo-task-detail\"]",
       "ok": true,
       "detail": true
     },
@@ -394,35 +526,35 @@
   "mockNode": {
     "dispatches": [
       {
-        "taskId": "tsk_6e32973c83834823a40d4e9571dfb260",
-        "attemptId": "att_452c3051c2f74c31bdd023eef60dbc6f",
+        "taskId": "tsk_48df7b72f0ca4eb282f7fa8397602afc",
+        "attemptId": "att_6dc74f89fa364d238d8284f5ff9a87de",
         "kind": "job",
         "runtime": "dsh",
         "prompt": "v3 web dispatch prompt",
-        "receivedAt": "2026-10-30T06:29:40.214Z"
+        "receivedAt": "2026-10-30T07:28:37.196Z"
       },
       {
-        "taskId": "tsk_b03e652a8df0462d902aa124bdf3b183",
-        "attemptId": "att_87323ba375fd40f58950b652ddc01202",
+        "taskId": "tsk_e54b552fed77411481b30a5155faf680",
+        "attemptId": "att_c36c6206a2834192afa90f3587387eb3",
         "kind": "job",
         "runtime": "dsh",
         "prompt": "v3 web conversation turn",
-        "receivedAt": "2026-10-30T06:29:41.154Z"
+        "receivedAt": "2026-10-30T07:28:38.152Z"
       }
     ],
     "acks": 5,
     "receipts": [
       {
-        "taskId": "tsk_6e32973c83834823a40d4e9571dfb260",
+        "taskId": "tsk_48df7b72f0ca4eb282f7fa8397602afc",
         "evidence": "result"
       },
       {
-        "taskId": "tsk_b03e652a8df0462d902aa124bdf3b183",
+        "taskId": "tsk_e54b552fed77411481b30a5155faf680",
         "evidence": "result"
       }
     ],
     "errors": [],
-    "registeredAt": "2026-10-30T06:29:38.166Z"
+    "registeredAt": "2026-10-30T07:28:35.162Z"
   },
   "consoleErrors": [],
   "starhiveConsole": [
@@ -431,5 +563,5 @@
     "[starhive-web-shell] registered keyed main=starhive",
     "[starhive-web-icons] client apply() active"
   ],
-  "projectTodoId": "todo_5eb614ab83b24141bde70848abfc7747"
+  "projectTodoId": "todo_5e7ce2c23b3e452885a514b5e8e8ef9c"
 }
