@@ -1,3 +1,8 @@
+/*
+ * [RETIRED 2026-10-30] 本套件断言已与 v3 原生直达 UI 漂移（model-pill/composer-input/send
+ * 等选择器在原生接线后不存在），其覆盖面（会话流+mock node 派发）已由 v3-web 断言接管。
+ * 保留脚本仅供考古；不再纳入验证回路。证据快照见 docs/evidence/m1-web/（历史时点）。
+ */
 #!/usr/bin/env node
 /**
  * M1 web assertion: control RPC bridge + web views over real data.
