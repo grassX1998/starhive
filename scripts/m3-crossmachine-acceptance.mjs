@@ -16,7 +16,8 @@
  *      makes the control projection contiguous;
  *   B5 ledger wiped while the cursor stays ahead → explicit gap reported.
  *
- * Evidence: docs/evidence/m3-crossmachine/ (results.json, summary.txt,
+ * Evidence: .tmp/evidence/m3-crossmachine/ by default; PUBLISH_EVIDENCE=1
+ * publishes to docs/evidence/m3-crossmachine/ (results.json, summary.txt,
  * devices.json, reconcile.txt, logs/crossmachine.log, logs/node-ivo.log).
  *
  * Run: node scripts/m3-crossmachine-acceptance.mjs [--skip-deploy]
@@ -29,10 +30,11 @@ import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
+import { evidenceRoot, prepareEvidence, reportEvidence } from './evidence.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
-const ARTIFACTS = join(REPO, 'docs', 'evidence', 'm3-crossmachine')
+const ARTIFACTS = evidenceRoot(REPO, 'm3-crossmachine')
 const LOGS = join(ARTIFACTS, 'logs')
 const DEPLOY = join(REPO, 'scripts', 'm3-deploy-ivowsl.sh')
 
@@ -281,8 +283,17 @@ function transportInbox(taskId) {
 // ---------------------------------------------------------------------------
 
 async function main() {
+  // This scope is shared with m3-loopback-reconcile.mjs, so only clear the
+  // files this run rewrites instead of the whole logs/ directory.
+  prepareEvidence(ARTIFACTS, [
+    'results.json',
+    'summary.txt',
+    'devices.json',
+    'reconcile.txt',
+    'logs/crossmachine.log',
+    'logs/node-ivo.log',
+  ])
   mkdirSync(LOGS, { recursive: true })
-  rmSync(join(ARTIFACTS, 'results.json'), { force: true })
   const runtime = await loadRuntime()
   const { contracts } = runtime
   const { newAgentId, newMessageId, newCorrelationId } = contracts
@@ -656,4 +667,6 @@ async function main() {
   }
 }
 
-process.exitCode = await main()
+const exitCode = await main()
+reportEvidence(REPO, ARTIFACTS)
+process.exitCode = exitCode

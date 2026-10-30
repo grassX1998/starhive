@@ -14,7 +14,8 @@
  *   R3 source unavailable → explicit gap (never a silent splice);
  *   R4 unknown stream requested directly → explicit gap.
  *
- * Evidence: docs/evidence/m3-crossmachine/ (logs/loopback.log,
+ * Evidence: .tmp/evidence/m3-crossmachine/ by default; PUBLISH_EVIDENCE=1
+ * publishes to docs/evidence/m3-crossmachine/ (logs/loopback.log,
  * results-loopback.json). Run: node scripts/m3-loopback-reconcile.mjs
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -22,10 +23,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
+import { evidenceRoot, prepareEvidence, reportEvidence } from './evidence.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
-const ARTIFACTS = join(REPO, 'docs', 'evidence', 'm3-crossmachine')
+const ARTIFACTS = evidenceRoot(REPO, 'm3-crossmachine')
 const LOGS = join(ARTIFACTS, 'logs')
 const TOKEN = 'm3-loopback-token'
 const DEVICE_ID = 'dev_m3loopback'
@@ -163,6 +165,8 @@ function projected(seq, type = 'turn/event') {
 }
 
 async function main() {
+  // Shared scope with m3-crossmachine-acceptance.mjs: clear only our files.
+  prepareEvidence(ARTIFACTS, ['results-loopback.json', 'logs/loopback.log'])
   mkdirSync(LOGS, { recursive: true })
   const workspace = mkdtempSync(join(tmpdir(), 'starhive-m3-loopback-'))
   const runtime = await loadRuntime()
@@ -375,4 +379,6 @@ async function main() {
   }
 }
 
-process.exitCode = await main()
+const exitCode = await main()
+reportEvidence(REPO, ARTIFACTS)
+process.exitCode = exitCode

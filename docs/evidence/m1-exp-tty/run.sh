@@ -7,16 +7,25 @@
 #    echo/output, reconnect snapshot, same-screen layout, and no console errors.
 #
 # Usage: bash docs/evidence/m1-exp-tty/run.sh [dsh-port] [bridge-port]
+# Output defaults to .tmp/evidence/m1-exp-tty/; PUBLISH_EVIDENCE=1 writes
+# docs/evidence/m1-exp-tty/. Probes, profile and vendored assets stay in this
+# directory.
 # Exit 0 only when both the control-mode probe and the DOM probe pass.
 set -euo pipefail
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$HERE/../../.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+SCOPE="m1-exp-tty"
+if [ "${PUBLISH_EVIDENCE:-0}" = "1" ]; then
+  HERE="$ROOT/docs/evidence/$SCOPE"
+else
+  HERE="$ROOT/.tmp/evidence/$SCOPE"
+fi
 PORT="${1:-3083}"
 BRIDGE_PORT="${2:-3099}"
 PROFILE_NAME="m1-exp"
 DSH_HOME="${DSH_HOME:-$HOME/.dsh}"
-PROFILE_DIR="$HERE/bin/profile"
+PROFILE_DIR="$SCRIPT_DIR/bin/profile"
 LINK="$DSH_HOME/profiles/$PROFILE_NAME"
 LOG_DIR="$HERE/logs"
 DOM_DIR="$HERE/dom"
@@ -27,14 +36,14 @@ BOOT_LOG="$LOG_DIR/dsh-boot.log"
 mkdir -p "$LOG_DIR" "$DOM_DIR" "$SHOT_DIR" "$PROFILE_DIR/node_modules/@starhive" "$DSH_HOME/profiles"
 
 for asset in vendor/xterm.js vendor/xterm.css vendor/addon-fit.js; do
-  if [ ! -s "$HERE/$asset" ]; then
-    echo "missing vendored asset: $HERE/$asset (see vendor/SOURCE.json)" >&2
+  if [ ! -s "$SCRIPT_DIR/$asset" ]; then
+    echo "missing vendored asset: $SCRIPT_DIR/$asset (see vendor/SOURCE.json)" >&2
     exit 1
   fi
 done
 
 # Local module resolution for the one-off plugin (no pnpm install needed).
-ln -sfn "$HERE/bin/exp-m1" "$PROFILE_DIR/node_modules/@starhive/m1-exp-tty"
+ln -sfn "$SCRIPT_DIR/bin/exp-m1" "$PROFILE_DIR/node_modules/@starhive/m1-exp-tty"
 ln -sfn "$PROFILE_DIR" "$LINK"
 
 SERVER_PID=""
@@ -63,13 +72,13 @@ NODE
 }
 
 echo "[run] goal 1: tmux control-mode probe"
-node "$HERE/bin/tmux-control-probe.mjs" \
+node "$SCRIPT_DIR/bin/tmux-control-probe.mjs" \
   --json "$LOG_DIR/g1-control.json" \
   --log "$LOG_DIR/g1-control.log"
 
 echo "[run] starting tty bridge on :$BRIDGE_PORT"
 : > "$BRIDGE_LOG"
-node "$HERE/bin/tty-bridge.mjs" --port "$BRIDGE_PORT" --socket "$BRIDGE_SOCKET" \
+node "$SCRIPT_DIR/bin/tty-bridge.mjs" --port "$BRIDGE_PORT" --socket "$BRIDGE_SOCKET" \
   > "$BRIDGE_LOG" 2>&1 &
 BRIDGE_PID=$!
 
@@ -107,7 +116,7 @@ if [ -z "$TOKEN" ]; then
 fi
 
 echo "[run] goal 2+3: CDP terminal probe"
-node "$HERE/bin/m1-dom-probe.mjs" \
+node "$SCRIPT_DIR/bin/m1-dom-probe.mjs" \
   --base "http://127.0.0.1:$PORT" \
   --token "$TOKEN" \
   --bridge "http://127.0.0.1:$BRIDGE_PORT" \
@@ -122,3 +131,10 @@ echo "[run] PASS — evidence in $HERE"
 echo "  control-mode: $LOG_DIR/g1-control.json"
 echo "  terminal DOM: $LOG_DIR/m1-assert.json"
 echo "  screenshots:  $SHOT_DIR/m1-before-typing.png $SHOT_DIR/m1-final.png"
+
+if [ "${PUBLISH_EVIDENCE:-0}" = "1" ]; then
+  echo "published: docs/evidence/$SCOPE"
+  (cd "$HERE" && find . -type f | sort | sed "s#^\./#  docs/evidence/$SCOPE/#")
+else
+  echo "evidence: .tmp/evidence/$SCOPE（未发布，PUBLISH_EVIDENCE=1 可发布）"
+fi

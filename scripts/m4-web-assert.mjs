@@ -15,7 +15,8 @@
  * The v3 design defers Device management UI to a later discussion; the domain
  * APIs are unchanged and stay covered here plus m4-acceptance.
  *
- * Evidence: docs/evidence/m4-web/ (results.json, summary.txt, logs/run.log, dom/).
+ * Evidence: .tmp/evidence/m4-web/ by default; PUBLISH_EVIDENCE=1 publishes to
+ *           docs/evidence/m4-web/ (results.json, summary.txt, logs/run.log, dom/).
  * Run:      node scripts/m4-web-assert.mjs [--no-build] [--chrome path]
  */
 import { spawn, spawnSync } from 'node:child_process'
@@ -23,10 +24,11 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writ
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { evidenceRoot, prepareEvidence, reportEvidence } from './evidence.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
-const ARTIFACTS = join(REPO, 'docs', 'evidence', 'm4-web')
+const ARTIFACTS = evidenceRoot(REPO, 'm4-web')
 const LOGS = join(ARTIFACTS, 'logs')
 const DOM_DIR = join(ARTIFACTS, 'dom')
 const argv = process.argv.slice(2)
@@ -451,6 +453,7 @@ async function waitForExpression(cdp, expression, timeoutMs, label) {
 }
 
 async function main() {
+  prepareEvidence(ARTIFACTS, ['logs', 'dom', 'results.json', 'summary.txt'])
   mkdirSync(LOGS, { recursive: true })
   mkdirSync(DOM_DIR, { recursive: true })
   const startedAt = new Date()
@@ -664,6 +667,7 @@ async function main() {
   writeFileSync(join(ARTIFACTS, 'summary.txt'), `${summary}\n`)
   log('')
   log(summary)
+  reportEvidence(REPO, ARTIFACTS)
   process.exitCode = exitCode
 }
 

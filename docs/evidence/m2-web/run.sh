@@ -1,17 +1,25 @@
 #!/usr/bin/env bash
 # M2 web evidence runner: boot profiles/default (control + web), run the CDP +
 # mock-node assertion for #/todo and #/scn, write JSON/DOM/screenshots/logs,
-# then stop the server.
+# then stop the server. Output defaults to .tmp/evidence/m2-web/;
+# PUBLISH_EVIDENCE=1 writes docs/evidence/m2-web/.
 #
 # Prereq: `pnpm build` (packages/control and packages/web emit lib/ artifacts).
 # Usage: bash docs/evidence/m2-web/run.sh [web-port] [transport-port]
 set -euo pipefail
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$HERE/../../.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+SCOPE="m2-web"
+if [ "${PUBLISH_EVIDENCE:-0}" = "1" ]; then
+  HERE="$ROOT/docs/evidence/$SCOPE"
+else
+  HERE="$ROOT/.tmp/evidence/$SCOPE"
+fi
 WEB_PORT="${1:-3092}"
 TRANSPORT_PORT="${2:-8792}"
 BOOT_LOG="$HERE/logs/boot.log"
+rm -rf "$HERE/logs" "$HERE/dom" "$HERE/shots"
 mkdir -p "$HERE/logs" "$HERE/dom" "$HERE/shots"
 
 # Isolated control state so the assertion is repeatable.
@@ -52,3 +60,10 @@ node "$ROOT/scripts/m2-web-assert.mjs" "http://127.0.0.1:$WEB_PORT/?token=$TOKEN
   --shot-dir "$HERE/shots" \
   > "$HERE/logs/assert-stdout.json" \
   2> "$HERE/logs/assert-stderr.log"
+
+if [ "${PUBLISH_EVIDENCE:-0}" = "1" ]; then
+  echo "published: docs/evidence/$SCOPE"
+  (cd "$HERE" && find . -type f | sort | sed "s#^\./#  docs/evidence/$SCOPE/#")
+else
+  echo "evidence: .tmp/evidence/$SCOPE（未发布，PUBLISH_EVIDENCE=1 可发布）"
+fi

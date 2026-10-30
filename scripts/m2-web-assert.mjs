@@ -22,6 +22,9 @@
  *      m2-acceptance's API checks);
  *   5. no console errors remain.
  *
+ * Evidence: .tmp/evidence/m2-web/ by default; PUBLISH_EVIDENCE=1 publishes to
+ *           docs/evidence/m2-web/.
+ *
  * Usage:
  *   node scripts/m2-web-assert.mjs <url> --transport ws://127.0.0.1:8792/node
  *     [--node-token token] [--json report.json] [--dom-dir dir] [--shot-dir dir]
@@ -33,7 +36,13 @@ import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { evidenceRoot } from './evidence.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const REPO = resolve(HERE, '..')
+const EVIDENCE = evidenceRoot(REPO, 'm2-web')
 
 const requireFromControl = createRequire(
   new URL('../packages/control/package.json', import.meta.url),
@@ -50,9 +59,9 @@ if (!url) {
 const opts = {
   transport: null,
   nodeToken: 'starhive-m1-node',
-  json: null,
-  domDir: null,
-  shotDir: null,
+  json: join(EVIDENCE, 'results.json'),
+  domDir: join(EVIDENCE, 'dom'),
+  shotDir: join(EVIDENCE, 'shots'),
   waitMs: 15000,
   chrome: null,
   deviceId: 'dev_starhive_desktop',

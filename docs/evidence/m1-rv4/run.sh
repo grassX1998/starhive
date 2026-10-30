@@ -8,13 +8,22 @@
 #
 # Layout follows docs/evidence/m0-exp-r1-layout: a profile copy in bin/profile,
 # a temporary DSH_HOME under runtime/, logs in logs/.
+# Output defaults to .tmp/evidence/m1-rv4/; PUBLISH_EVIDENCE=1 writes
+# docs/evidence/m1-rv4/. The driver and profile assets stay in this directory.
 #
 # Usage: bash docs/evidence/m1-rv4/run.sh
 # Exit: 0 iff every RV-4 assertion passes.
 set -euo pipefail
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$HERE/../../.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+SCOPE="m1-rv4"
+if [ "${PUBLISH_EVIDENCE:-0}" = "1" ]; then
+  HERE="$ROOT/docs/evidence/$SCOPE"
+else
+  HERE="$ROOT/.tmp/evidence/$SCOPE"
+fi
+PROFILE_ASSET="$SCRIPT_DIR/bin/profile"
 LOG_DIR="$HERE/logs"
 RUNTIME="$HERE/runtime"
 DSH_HOME_DIR="$RUNTIME/dsh-home"
@@ -23,14 +32,14 @@ MOCK_INFO="$RUNTIME/mock-llm.json"
 DSH_INSTALL="${DSH_INSTALL:-$HOME/.local/lib/node_modules/@deepseek-ai/dsh}"
 
 mkdir -p "$LOG_DIR" "$RUNTIME" "$DSH_HOME_DIR/profiles" \
-  "$HERE/bin/profile/node_modules/@starhive"
+  "$PROFILE_ASSET/node_modules/@starhive"
 
 # Reproducible starting point for this evidence run.
 rm -rf "$RUNTIME"
-mkdir -p "$RUNTIME" "$DSH_HOME_DIR/profiles" "$HERE/bin/profile/node_modules/@starhive"
+mkdir -p "$RUNTIME" "$DSH_HOME_DIR/profiles" "$PROFILE_ASSET/node_modules/@starhive"
 printf '*\n!.gitignore\n' > "$RUNTIME/.gitignore"
-ln -sfn "$HERE/bin/profile" "$PROFILE_LINK"
-ln -sfn "$ROOT/packages/control" "$HERE/bin/profile/node_modules/@starhive/control"
+ln -sfn "$PROFILE_ASSET" "$PROFILE_LINK"
+ln -sfn "$ROOT/packages/control" "$PROFILE_ASSET/node_modules/@starhive/control"
 
 MOCK_PID=""
 cleanup() {
@@ -95,11 +104,11 @@ export RV4_CWD="$ROOT"
 export RV4_MOCK_KEY="rv4-mock-key"
 
 echo "[rv4] phase 1 (create → prompt → transcript → flush → stop), mock port $MOCK_PORT"
-timeout 240 node "$HERE/bin/rv4-driver.mjs" phase1 \
+timeout 240 node "$SCRIPT_DIR/bin/rv4-driver.mjs" phase1 \
   > "$LOG_DIR/phase1.stdout.log" 2> "$LOG_DIR/phase1.stderr.log"
 
 echo "[rv4] phase 2 (restart → resume → catch-up → archive → cold read → cancel)"
-timeout 240 node "$HERE/bin/rv4-driver.mjs" phase2 \
+timeout 240 node "$SCRIPT_DIR/bin/rv4-driver.mjs" phase2 \
   > "$LOG_DIR/phase2.stdout.log" 2> "$LOG_DIR/phase2.stderr.log"
 
 node -e '
@@ -113,3 +122,10 @@ node -e '
   console.log(`evidence: ${process.argv[2]}`)
   process.exit(report.pass ? 0 : 1)
 ' "$LOG_DIR/rv4-assert.json" "$HERE/logs/rv4-assert.json"
+
+if [ "${PUBLISH_EVIDENCE:-0}" = "1" ]; then
+  echo "published: docs/evidence/$SCOPE"
+  (cd "$HERE" && find . -type f | sort | sed "s#^\./#  docs/evidence/$SCOPE/#")
+else
+  echo "evidence: .tmp/evidence/$SCOPE（未发布，PUBLISH_EVIDENCE=1 可发布）"
+fi
