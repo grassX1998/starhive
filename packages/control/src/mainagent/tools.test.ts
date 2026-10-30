@@ -51,6 +51,7 @@ const CALLER_AGENT = asAgentId('agt_sender1')
 const DEVICE = asDeviceId('dev_node1')
 const CONVERSATION = asConversationId('cnv_conv1')
 const MAIN_SESSION = asConversationId('cnv_main1')
+const NATIVE_SESSION = 'session-00000000-0000-4000-8000-000000000000'
 
 function peerPolicy() {
   return {
@@ -348,7 +349,7 @@ function makeHarness(config?: MainagentConfig): Harness {
   }
 }
 
-function execWithSession(sessionId = MAIN_SESSION, extra: Record<string, unknown> = {}) {
+function execWithSession(sessionId: string = MAIN_SESSION, extra: Record<string, unknown> = {}) {
   return {
     callId: 'call-1',
     agent: { session: { id: sessionId } },
@@ -515,8 +516,87 @@ describe('mainagent dispatch and status', () => {
     )
   })
 
-  it('passes an optional conversationId through to submit', async () => {
+  it('routes a native session through the native branch and native actor scope', async () => {
     const harness = makeHarness()
+    harness.policy.principal = {
+      kind: 'mainagent_session',
+      nativeSessionId: NATIVE_SESSION,
+    }
+
+    const result = (await run(
+      harness,
+      'starhive_task_dispatch',
+      { agentDefId: TARGET_AGENT, version: 'v1', deviceId: DEVICE, prompt: 'hello' },
+      execWithSession(NATIVE_SESSION),
+    )) as { outcome: string }
+
+    expect(harness.policy.calls[0]).toEqual({
+      kind: 'mainagent_session',
+      credentials: { kind: 'mainagent_session', nativeSessionId: NATIVE_SESSION },
+    })
+    expect(result.outcome).toBe('accepted')
+    expect(harness.tasks.submits[0]?.principal).toEqual({
+      kind: 'mainagent_session',
+      nativeSessionId: NATIVE_SESSION,
+    })
+    expect(harness.tasks.submits[0]?.requestKey.callerScope).toBe(
+      `mainagent:native:${NATIVE_SESSION}`,
+    )
+  })
+
+  it('does not treat a native main session as an AgentDefinition for self-dispatch', async () => {
+    const harness = makeHarness()
+    harness.policy.principal = {
+      kind: 'mainagent_session',
+      nativeSessionId: NATIVE_SESSION,
+    }
+
+    // The main agent owns no AgentDefinition, so even a target that shares the
+    // name space is a normal dispatch rather than a self-dispatch.
+    const result = (await run(
+      harness,
+      'starhive_task_dispatch',
+      { agentDefId: TARGET_AGENT, version: 'v1', deviceId: DEVICE, prompt: 'hello' },
+      execWithSession(NATIVE_SESSION),
+    )) as { outcome: string }
+
+    expect(result.outcome).toBe('accepted')
+    expect(
+      harness.audit.rows.some((row) => row.action === 'mainagent.self_dispatch.deny'),
+    ).toBe(false)
+  })
+
+  it('blocks a task_dispatch from an agent to itself', async () => {
+    const harness = makeHarness()
+    await expectToolCode(
+      run(
+        harness,
+        'starhive_task_dispatch',
+        { agentDefId: CALLER_AGENT, version: 'v1', deviceId: DEVICE, prompt: 'self' },
+        execWithAgent(CALLER_AGENT),
+      ),
+      'self_dispatch',
+    )
+  })
+
+  it('keeps self-dispatch for a conversation-backed main session bound to a definition', async () => {
+    const harness = makeHarness()
+    harness.agents.conversations.set(
+      MAIN_SESSION,
+      conversation({ id: MAIN_SESSION, agentDefId: CALLER_AGENT }),
+    )
+    await expectToolCode(
+      run(
+        harness,
+        'starhive_task_dispatch',
+        { agentDefId: CALLER_AGENT, version: 'v1', deviceId: DEVICE, prompt: 'self' },
+        execWithSession(MAIN_SESSION),
+      ),
+      'self_dispatch',
+    )
+  })
+
+  it('passes an optional conversationId through to submit', async () => {    const harness = makeHarness()
     await run(
       harness,
       'starhive_task_dispatch',

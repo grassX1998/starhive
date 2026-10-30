@@ -141,17 +141,64 @@ describe('authentication', () => {
     expect(rawRows(store.dbPath, 'SELECT COUNT(*) AS n FROM policy_principals')[0]?.n).toBe(0)
   })
 
-  it('authenticates a mainagent session only from a platform conversation id', () => {
-    const { service } = makeService()
+  it('authenticates a mainagent session from a platform conversation or a native session id', () => {
+    const { store, service } = makeService()
     const conversationId = newConversationId()
+    const nativeSessionId = 'session-00000000-0000-4000-8000-000000000000'
 
     expect(
       service.authenticate('mainagent_session', { sessionId: conversationId }),
     ).toEqual({ kind: 'mainagent_session', conversationId })
-    expectPolicyError(
-      () => service.authenticate('mainagent_session', { sessionId: 'native-session-1' }),
-      'POLICY_AUTH_FAILED',
+    expect(
+      service.authenticate('mainagent_session', { sessionId: nativeSessionId }),
+    ).toEqual({ kind: 'mainagent_session', nativeSessionId })
+    expect(
+      service.authenticate('mainagent_session', { conversationId }),
+    ).toEqual({ kind: 'mainagent_session', conversationId })
+    expect(
+      service.authenticate('mainagent_session', { nativeSessionId }),
+    ).toEqual({ kind: 'mainagent_session', nativeSessionId })
+
+    expect(
+      rawRows(store.dbPath, 'SELECT id, kind FROM policy_principals ORDER BY id'),
+    ).toEqual(
+      expect.arrayContaining([
+        { id: `mainagent_session:${conversationId}`, kind: 'mainagent_session' },
+        { id: `mainagent:native:${nativeSessionId}`, kind: 'mainagent_session' },
+      ]),
     )
+
+    const audits = store.listAudit({ action: 'policy.authenticate', limit: 10 })
+    expect(
+      audits.find((row) => row.actor === `mainagent:native:${nativeSessionId}`)?.detail,
+    ).toMatchObject({ kind: 'mainagent_session', sessionKind: 'native' })
+    expect(
+      audits.find((row) => row.actor === `mainagent_session:${conversationId}`)?.detail,
+    ).toMatchObject({ kind: 'mainagent_session', sessionKind: 'conversation' })
+  })
+
+  it('rejects ambiguous or malformed mainagent session credentials', () => {
+    const { store, service } = makeService()
+    const conversationId = newConversationId()
+    const nativeSessionId = 'session-native-1'
+
+    for (const credentials of [
+      { conversationId, nativeSessionId },
+      { sessionId: conversationId, nativeSessionId },
+      {},
+      { sessionId: '' },
+      { nativeSessionId: 'x'.repeat(257) },
+      { conversationId: 'not-a-conversation' },
+      { nativeSessionId: 42 },
+    ]) {
+      expectPolicyError(
+        () => service.authenticate('mainagent_session', credentials),
+        'POLICY_AUTH_FAILED',
+      )
+    }
+
+    expect(auditActions(store.dbPath)).toContain('policy.authenticate.deny')
+    expect(rawRows(store.dbPath, 'SELECT COUNT(*) AS n FROM policy_principals')[0]?.n).toBe(0)
   })
 
   it('accepts an agent only from an authenticated device bound to a registered definition', () => {
@@ -216,6 +263,23 @@ describe('fail-closed authorization', () => {
     kind: 'mainagent_session',
     conversationId: newConversationId(),
   }
+  const nativeMainagent: Principal = {
+    kind: 'mainagent_session',
+    nativeSessionId: 'session-main-1',
+  }
+
+  it('issues Grants under the native mainagent actor identity', () => {
+    const { service } = makeService()
+    const record = service.issue({
+      principal: nativeMainagent,
+      action: 'vault.use',
+      attemptId: 'att_1',
+      maxUses: 1,
+      ttlMs: 1_000,
+    })
+    expect(record.subject).toBe('mainagent:native:session-main-1')
+    expect(record.principal).toEqual(nativeMainagent)
+  })
 
   it('denies an unknown action and writes a deny audit row', () => {
     const { store, service } = makeService()
@@ -233,6 +297,9 @@ describe('fail-closed authorization', () => {
 
     expect(service.authorize(webUser, 'task.submit', { entry: 'direct' }).allowed).toBe(true)
     expect(service.authorize(mainagent, 'task.submit', { entry: 'relay' }).allowed).toBe(true)
+    expect(
+      service.authorize(nativeMainagent, 'task.submit', { entry: 'relay' }).allowed,
+    ).toBe(true)
 
     const agentDecision = service.authorize(
       { kind: 'agent', agentId },
@@ -277,6 +344,23 @@ describe('fail-closed authorization', () => {
     })
     expect(denied.allowed).toBe(false)
     expect(denied.code).toBe('POLICY_CANCEL_NOT_INITIATOR')
+
+    // Native and conversation mainagent identities never compare equal.
+    expect(
+      service.authorize(nativeMainagent, 'task.cancel', {
+        targetPrincipal: nativeMainagent,
+      }).allowed,
+    ).toBe(true)
+    expect(
+      service.authorize(nativeMainagent, 'task.cancel', {
+        targetPrincipal: { kind: 'mainagent_session', nativeSessionId: 'session-other' },
+      }).code,
+    ).toBe('POLICY_CANCEL_NOT_INITIATOR')
+    expect(
+      service.authorize(nativeMainagent, 'task.cancel', {
+        targetPrincipal: mainagent,
+      }).code,
+    ).toBe('POLICY_CANCEL_NOT_INITIATOR')
   })
 
   it('denies a malformed cancel scope', () => {

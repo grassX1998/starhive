@@ -11,7 +11,9 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import {
+  ID_PREFIXES,
   newRootInteractionId,
+  principalIdentity,
   replyToTaskIdSchema,
   requestKeySchema,
   rootInteractionIdSchema,
@@ -156,10 +158,15 @@ export function readExecution(exec: unknown): ToolExecutionLike {
  * Resolve the calling principal through policy.
  *
  * A transport-authenticated agent context is preferred. Otherwise the DSH
- * session id is looked up as a platform conversation: when it maps to a
- * registered AgentDefinition, policy re-authenticates the agent (so peer
- * policy applies); conversations without a definition fall back to the
- * `mainagent_session` principal.
+ * session id decides the branch (docs/21 §4.4):
+ *
+ * - `cnv_…` is a platform Conversation: when it maps to a registered
+ *   AgentDefinition, policy re-authenticates the agent (so peer policy
+ *   applies); conversations without a definition use the `mainagent_session`
+ *   principal's conversation branch.
+ * - Anything else is a DSH-native session id and uses the `nativeSessionId`
+ *   branch. The main agent does not create a platform Conversation, so no
+ *   conversation lookup is attempted for it.
  */
 export function resolvePrincipal(
   exec: ToolExecutionLike,
@@ -183,39 +190,35 @@ export function resolvePrincipal(
     throw toolError('unauthenticated', 'tool execution has no agent/session identity')
   }
 
-  const conversation = agents?.getConversation(sessionId)
-  if (
-    conversation !== undefined &&
-    agents?.getDefinition(conversation.agentDefId) !== undefined
-  ) {
-    return policy.authenticate('agent', {
-      kind: 'agent',
-      channel: 'transport',
-      agentId: conversation.agentDefId,
-      deviceId: conversation.deviceId,
+  if (sessionId.startsWith(ID_PREFIXES.conversation)) {
+    const conversation = agents?.getConversation(sessionId)
+    if (
+      conversation !== undefined &&
+      agents?.getDefinition(conversation.agentDefId) !== undefined
+    ) {
+      return policy.authenticate('agent', {
+        kind: 'agent',
+        channel: 'transport',
+        agentId: conversation.agentDefId,
+        deviceId: conversation.deviceId,
+      })
+    }
+
+    return policy.authenticate('mainagent_session', {
+      kind: 'mainagent_session',
+      sessionId,
     })
   }
 
   return policy.authenticate('mainagent_session', {
     kind: 'mainagent_session',
-    sessionId,
+    nativeSessionId: sessionId,
   })
 }
 
 /** Principal identity used for rate-limit buckets and requestKey callerScope. */
 export function principalKey(principal: Principal): string {
-  switch (principal.kind) {
-    case 'web_user':
-      return `web_user:${principal.userId}`
-    case 'mainagent_session':
-      return `mainagent_session:${principal.conversationId}`
-    case 'agent':
-      return `agent:${principal.agentId}`
-    case 'flow_run':
-      return principal.stepAttemptId === undefined
-        ? `flow_run:${principal.flowRunId}`
-        : `flow_run:${principal.flowRunId}:${principal.stepAttemptId}`
-  }
+  return principalIdentity(principal)
 }
 
 // ---------------------------------------------------------------------------

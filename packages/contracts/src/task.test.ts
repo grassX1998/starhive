@@ -10,6 +10,7 @@ import {
 } from './ids.js'
 import { newRootInteractionId, requestKeySchema } from './identity.js'
 import {
+  NATIVE_SESSION_ID_MAX_CHARS,
   TASK_DELIVERIES,
   TASK_KINDS,
   TASK_RUNTIMES,
@@ -19,6 +20,7 @@ import {
   isTerminalStatus,
   legalTransitions,
   peerPolicySchema,
+  principalIdentity,
   principalSchema,
   taskDeliverySchema,
   taskDtoSchema,
@@ -324,6 +326,7 @@ describe('principal union', () => {
   const validPrincipals = [
     { kind: 'web_user', userId: 'u1' },
     { kind: 'mainagent_session', conversationId: newConversationId() },
+    { kind: 'mainagent_session', nativeSessionId: 'session-00000000-0000-4000-8000-000000000000' },
     { kind: 'agent', agentId: newAgentId() },
     { kind: 'flow_run', flowRunId: newFlowRunId(), stepAttemptId: 'step-1' },
   ]
@@ -351,6 +354,41 @@ describe('principal union', () => {
     expect(principalSchema.safeParse({ kind: 'agent', agentId: newTaskId() }).success).toBe(false)
     expect(principalSchema.safeParse({ kind: 'mainagent_session', conversationId: newAgentId() }).success).toBe(false)
     expect(principalSchema.safeParse({ kind: 'flow_run', flowRunId: newTaskId() }).success).toBe(false)
+  })
+
+  it('requires exactly one mainagent identity branch', () => {
+    const conversationId = newConversationId()
+    expect(
+      principalSchema.safeParse({
+        kind: 'mainagent_session',
+        conversationId,
+        nativeSessionId: 'session-both',
+      }).success,
+    ).toBe(false)
+    expect(
+      principalSchema.safeParse({ kind: 'mainagent_session', nativeSessionId: '' }).success,
+    ).toBe(false)
+    expect(
+      principalSchema.safeParse({
+        kind: 'mainagent_session',
+        nativeSessionId: 'x'.repeat(NATIVE_SESSION_ID_MAX_CHARS + 1),
+      }).success,
+    ).toBe(false)
+    // Host-minted ids are not prefix-checked: only the bounds above apply.
+    expect(
+      principalSchema.safeParse({ kind: 'mainagent_session', nativeSessionId: 'native-1' })
+        .success,
+    ).toBe(true)
+  })
+
+  it('derives distinct identities for platform and native mainagent sessions', () => {
+    const conversationId = newConversationId()
+    expect(
+      principalIdentity({ kind: 'mainagent_session', conversationId }),
+    ).toBe(`mainagent_session:${conversationId}`)
+    expect(
+      principalIdentity({ kind: 'mainagent_session', nativeSessionId: 'session-abc' }),
+    ).toBe('mainagent:native:session-abc')
   })
 })
 

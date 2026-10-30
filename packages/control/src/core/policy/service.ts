@@ -13,6 +13,7 @@ import {
   attemptIdSchema,
   conversationIdSchema,
   deviceIdSchema,
+  nativeSessionIdSchema,
   newGrantId,
   peerPolicySchema,
   principalSchema,
@@ -89,6 +90,39 @@ function invalidRequest(message: string): PolicyError {
   return new PolicyError('POLICY_INVALID_REQUEST', message)
 }
 
+type MainagentSessionCredential =
+  | { readonly field: 'sessionId'; readonly value: string }
+  | { readonly field: 'conversationId'; readonly value: string }
+  | { readonly field: 'nativeSessionId'; readonly value: string }
+
+/**
+ * Exactly one identity field may be present. `sessionId` is the legacy alias
+ * whose branch is inferred from shape; the explicit fields let a caller state
+ * the branch it derived from the trusted DSH tool execution context.
+ */
+function readMainagentSessionCredential(
+  record: Record<string, unknown>,
+): MainagentSessionCredential {
+  const fields = (['sessionId', 'conversationId', 'nativeSessionId'] as const).filter(
+    (field) => record[field] !== undefined,
+  )
+  if (fields.length !== 1) {
+    throw authFailed('mainagent session credentials require exactly one session id')
+  }
+  const field = fields[0] as MainagentSessionCredential['field']
+  const value = record[field]
+  if (typeof value !== 'string' || value.length === 0) {
+    throw authFailed('mainagent session id must be a non-empty string')
+  }
+  return { field, value }
+}
+
+/** Audit marker distinguishing the two mutually exclusive mainagent branches. */
+function mainagentSessionKind(principal: Principal): 'conversation' | 'native' | undefined {
+  if (principal.kind !== 'mainagent_session') return undefined
+  return principal.conversationId !== undefined ? 'conversation' : 'native'
+}
+
 export class PolicyService {
   readonly store: StoreService
 
@@ -129,8 +163,12 @@ export class PolicyService {
    * Resolve credentials to a Principal and register it in `policy_principals`.
    *
    * - `web_user`: static token configured on this plugin.
-   * - `mainagent_session`: DSH tool context session id, which M1 requires to be
-   *   the platform `cnv_…` conversation id.
+   * - `mainagent_session`: DSH tool context session id. It is either the
+   *   platform `cnv_…` conversation id or a DSH-native `session-…` id; exactly
+   *   one identity branch is accepted and the audit row marks which one. The
+   *   native branch's trust premise is the same as the conversation branch:
+   *   control trusts the caller's declaration that the id came from the DSH
+   *   tool execution context (docs/21 §4.4).
    * - `agent`: must carry the transport-authenticated `deviceId` and match a
    *   registered AgentDefinition bound to that device.
    * - `flow_run`: reserved for M3; fails with `POLICY_UNSUPPORTED_PRINCIPAL`.
@@ -145,6 +183,7 @@ export class PolicyService {
     }
 
     const actor = principalActor(principal)
+    const sessionKind = mainagentSessionKind(principal)
     const at = this.#at()
     this.store.withTx(() => {
       this.#repo.run(
@@ -157,6 +196,7 @@ export class PolicyService {
       )
       this.store.audit(actor, 'policy.authenticate', `principal:${actor}`, {
         kind: principal.kind,
+        ...(sessionKind === undefined ? {} : { sessionKind }),
       })
     })
     return principal
@@ -177,11 +217,34 @@ export class PolicyService {
         return { kind: 'web_user', userId }
       }
       case 'mainagent_session': {
-        const sessionId = conversationIdSchema.safeParse(record.sessionId)
-        if (!sessionId.success) {
-          throw authFailed('mainagent session id must be a platform conversation id')
+        const credential = readMainagentSessionCredential(record)
+
+        if (credential.field === 'conversationId') {
+          const conversationId = conversationIdSchema.safeParse(credential.value)
+          if (!conversationId.success) {
+            throw authFailed('mainagent conversation id must be a cnv_* id')
+          }
+          return { kind: 'mainagent_session', conversationId: conversationId.data }
         }
-        return { kind: 'mainagent_session', conversationId: sessionId.data }
+
+        if (credential.field === 'nativeSessionId') {
+          const nativeSessionId = nativeSessionIdSchema.safeParse(credential.value)
+          if (!nativeSessionId.success) {
+            throw authFailed('mainagent native session id is not a bounded non-empty string')
+          }
+          return { kind: 'mainagent_session', nativeSessionId: nativeSessionId.data }
+        }
+
+        // Legacy alias: infer the branch from the id shape.
+        const conversationId = conversationIdSchema.safeParse(credential.value)
+        if (conversationId.success) {
+          return { kind: 'mainagent_session', conversationId: conversationId.data }
+        }
+        const nativeSessionId = nativeSessionIdSchema.safeParse(credential.value)
+        if (!nativeSessionId.success) {
+          throw authFailed('mainagent session id is not a bounded non-empty string')
+        }
+        return { kind: 'mainagent_session', nativeSessionId: nativeSessionId.data }
       }
       case 'agent': {
         if (record.channel !== 'transport') {

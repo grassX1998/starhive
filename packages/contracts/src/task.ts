@@ -180,10 +180,20 @@ export const dispatchTargetSchema = z
 export type DispatchTarget = z.infer<typeof dispatchTargetSchema>
 
 /**
- * Execution principal (plan §3): who caused the Task. Kept as a discriminated
- * union so policy code must handle each case explicitly.
+ * Upper bound for a DSH-native session id (docs/21 §4.4). The host mints these
+ * ids (`session-…`); contracts deliberately does not pin the prefix so a host
+ * format change cannot silently turn every main session unauthenticated.
  */
-export const principalSchema = z.discriminatedUnion('kind', [
+export const NATIVE_SESSION_ID_MAX_CHARS = 256
+
+/** Native DSH session id: non-empty, bounded, no prefix coupling. */
+export const nativeSessionIdSchema = z
+  .string()
+  .min(1)
+  .max(NATIVE_SESSION_ID_MAX_CHARS)
+export type NativeSessionId = z.infer<typeof nativeSessionIdSchema>
+
+const principalBaseSchema = z.discriminatedUnion('kind', [
   z
     .object({
       kind: z.literal('web_user'),
@@ -193,7 +203,10 @@ export const principalSchema = z.discriminatedUnion('kind', [
   z
     .object({
       kind: z.literal('mainagent_session'),
-      conversationId: conversationIdSchema,
+      /** Platform conversation id (`cnv_…`); mutually exclusive with native. */
+      conversationId: conversationIdSchema.optional(),
+      /** DSH native session id (`session-…`); mutually exclusive with cnv. */
+      nativeSessionId: nativeSessionIdSchema.optional(),
     })
     .strict(),
   z
@@ -210,7 +223,56 @@ export const principalSchema = z.discriminatedUnion('kind', [
     })
     .strict(),
 ])
+
+/**
+ * Execution principal (plan §3): who caused the Task. Kept as a discriminated
+ * union so policy code must handle each case explicitly.
+ *
+ * `mainagent_session` has two mutually exclusive identity branches: a platform
+ * Conversation (`conversationId`) and a DSH-native session (`nativeSessionId`,
+ * docs/21 §4.4). Exactly one must be present; the cross-field check lives here
+ * so every consumer gets the same guarantee.
+ */
+export const principalSchema = principalBaseSchema.superRefine((principal, ctx) => {
+  if (principal.kind !== 'mainagent_session') return
+  const hasConversation = principal.conversationId !== undefined
+  const hasNative = principal.nativeSessionId !== undefined
+  if (hasConversation === hasNative) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['conversationId'],
+      message: hasConversation
+        ? 'mainagent_session must not carry both conversationId and nativeSessionId'
+        : 'mainagent_session requires conversationId or nativeSessionId',
+    })
+  }
+})
 export type Principal = z.infer<typeof principalSchema>
+
+/**
+ * Stable principal identity used by audit rows, Grant subjects and idempotency
+ * caller scopes. Native main sessions use `mainagent:native:<id>` so they stay
+ * distinguishable from platform conversations (`mainagent_session:<cnv_…>`).
+ */
+export function principalIdentity(principal: Principal): string {
+  switch (principal.kind) {
+    case 'web_user':
+      return `web_user:${principal.userId}`
+    case 'mainagent_session':
+      if (principal.conversationId !== undefined) {
+        return `mainagent_session:${principal.conversationId}`
+      }
+      return principal.nativeSessionId === undefined
+        ? 'mainagent_session:unknown'
+        : `mainagent:native:${principal.nativeSessionId}`
+    case 'agent':
+      return `agent:${principal.agentId}`
+    case 'flow_run':
+      return principal.stepAttemptId === undefined
+        ? `flow_run:${principal.flowRunId}`
+        : `flow_run:${principal.flowRunId}:${principal.stepAttemptId}`
+  }
+}
 
 /** What a reply may carry back to the sender. */
 export const peerReplyDataClassSchema = z.enum([

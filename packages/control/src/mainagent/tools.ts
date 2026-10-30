@@ -185,12 +185,21 @@ function lookupDefinition(
   return definition
 }
 
+/**
+ * The AgentDefinition the caller *is*, when it is agent-backed.
+ *
+ * A native main session is the main agent itself: it owns no platform
+ * Conversation and no AgentDefinition, so there is no self-dispatch target and
+ * the guard stays out of the way. A conversation-backed main session may be
+ * bound to a definition (relayed/subagent) and keeps the existing rule.
+ */
 function callerAgentDefId(
   principal: Principal,
   agents: AgentsPort,
 ): string | undefined {
   if (principal.kind === 'agent') return principal.agentId
   if (principal.kind === 'mainagent_session') {
+    if (principal.conversationId === undefined) return undefined
     return agents.getConversation(principal.conversationId)?.agentDefId
   }
   return undefined

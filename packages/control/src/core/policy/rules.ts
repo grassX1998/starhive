@@ -14,7 +14,13 @@
  *
  * @module @starhive/control/core/policy/rules
  */
-import { principalSchema, type AgentId, type PeerPolicy, type Principal } from '@starhive/contracts'
+import {
+  principalIdentity,
+  principalSchema,
+  type AgentId,
+  type PeerPolicy,
+  type Principal,
+} from '@starhive/contracts'
 import { evaluatePeerPolicy, type PeerRequest } from './peer-policy.js'
 import type { PolicyDenialCode } from './types.js'
 
@@ -113,20 +119,14 @@ function parseReply(value: unknown): ParsedReply | undefined | null {
   return { classes: classes ?? [], bytes }
 }
 
-/** Principal identity in audit rows, tables and Grant subjects. */
+/**
+ * Principal identity in audit rows, tables and Grant subjects.
+ *
+ * Delegates to contracts so policy and the mainagent idempotency scope cannot
+ * drift (docs/21 §4.4: native sessions use `mainagent:native:<id>`).
+ */
 export function principalActor(principal: Principal): string {
-  switch (principal.kind) {
-    case 'web_user':
-      return `web_user:${principal.userId}`
-    case 'mainagent_session':
-      return `mainagent_session:${principal.conversationId}`
-    case 'agent':
-      return `agent:${principal.agentId}`
-    case 'flow_run':
-      return principal.stepAttemptId === undefined
-        ? `flow_run:${principal.flowRunId}`
-        : `flow_run:${principal.flowRunId}:${principal.stepAttemptId}`
-  }
+  return principalIdentity(principal)
 }
 
 /** Same principal identity (including the flow_run step attempt). */
@@ -136,7 +136,11 @@ export function samePrincipal(a: Principal, b: Principal): boolean {
     case 'web_user':
       return b.kind === 'web_user' && a.userId === b.userId
     case 'mainagent_session':
-      return b.kind === 'mainagent_session' && a.conversationId === b.conversationId
+      return (
+        b.kind === 'mainagent_session' &&
+        a.conversationId === b.conversationId &&
+        a.nativeSessionId === b.nativeSessionId
+      )
     case 'agent':
       return b.kind === 'agent' && a.agentId === b.agentId
     case 'flow_run':
