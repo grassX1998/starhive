@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Icon } from '@starhive/web-icons'
 import type { StarhiveApi } from '../api/client'
+import { randomUuid } from '../uuid'
 import type {
   AgentDefinitionView,
   DeviceView,
@@ -186,7 +187,7 @@ export function AdminView({ api }: AdminViewProps) {
         version: commandAgent.version,
         deviceId: commandAgent.deviceId,
         prompt: `command: ${command.trim()} ${args.join(' ')}`.trim(),
-        draftId: globalThis.crypto.randomUUID(),
+        draftId: randomUuid(),
         command: { command: command.trim(), args },
       })
       setNotice(`已派发命令任务 ${submitted.task.task.taskId}`)

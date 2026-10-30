@@ -48,6 +48,7 @@ function deps(overrides: Partial<Record<keyof StarhiveApiDeps, unknown>> = {}): 
         deviceId: DEVICE,
       }),
       openConversation: () => ({ conversation: { id: CONVERSATION }, created: true }),
+      rename: () => undefined,
     },
     tasks: {
       submit: vi.fn(),
@@ -152,6 +153,58 @@ describe('createStarhiveApiHandler', () => {
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.error.code).toBe('invalid_request')
     expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('forwards a selected conversationId to tasks.submit', async () => {
+    const submit = vi.fn((_input: unknown) => ({ created: true, task: { task: { taskId: 'tsk_x' } } }))
+    const result = await handler({ tasks: { ...deps().tasks, submit } })(
+      'tasks/submit',
+      {
+        agentDefId: AGENT,
+        version: 'v1',
+        deviceId: DEVICE,
+        prompt: 'continue in this conversation',
+        draftId: 'draft-conv',
+        conversationId: CONVERSATION,
+      },
+      new AbortController().signal,
+      {},
+    )
+    expect(result.ok).toBe(true)
+    const input = submit.mock.calls[0]?.[0] as Record<string, unknown>
+    expect(input.conversationId).toBe(CONVERSATION)
+  })
+
+  it('renames a conversation with the trimmed title and web principal', async () => {
+    const rename = vi.fn(
+      (_conversationId: string, _title: string, _principal: Principal) => ({
+        id: CONVERSATION,
+        title: '项目复盘',
+      }),
+    )
+    const api = handler({ agents: { ...deps().agents, rename } })
+    const result = await api(
+      'conversations/rename',
+      { conversationId: CONVERSATION, title: '  项目复盘  ' },
+      new AbortController().signal,
+      {},
+    )
+
+    expect(result).toEqual({ ok: true, value: { id: CONVERSATION, title: '项目复盘' } })
+    expect(rename).toHaveBeenCalledWith(CONVERSATION, '项目复盘', PRINCIPAL)
+  })
+
+  it('rejects an empty rename title before calling the domain', async () => {
+    const rename = vi.fn()
+    const result = await handler({ agents: { ...deps().agents, rename } })(
+      'conversations/rename',
+      { conversationId: CONVERSATION, title: '   ' },
+      new AbortController().signal,
+      {},
+    )
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe('invalid_request')
+    expect(rename).not.toHaveBeenCalled()
   })
 
   it('rejects unknown endpoints', async () => {

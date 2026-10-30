@@ -7,7 +7,9 @@ import {
 } from './ids.js'
 import {
   CONVERSATION_ORIGINS,
+  CONVERSATION_TITLE_MAX_CHARS,
   conversationDtoSchema,
+  conversationTitleSchema,
   sessionRefSchema,
 } from './conversation.js'
 
@@ -31,6 +33,32 @@ function makeConversation(overrides: Record<string, unknown> = {}): Record<strin
   }
 }
 
+describe('conversation title', () => {
+  it('trims surrounding whitespace', () => {
+    expect(conversationTitleSchema.parse('  项目 复盘  ')).toBe('项目 复盘')
+  })
+
+  it('rejects empty and whitespace-only titles', () => {
+    expect(conversationTitleSchema.safeParse('').success).toBe(false)
+    expect(conversationTitleSchema.safeParse('   ').success).toBe(false)
+  })
+
+  it('accepts exactly the maximum and rejects one more code point', () => {
+    expect(
+      conversationTitleSchema.safeParse('a'.repeat(CONVERSATION_TITLE_MAX_CHARS)).success,
+    ).toBe(true)
+    expect(
+      conversationTitleSchema.safeParse('a'.repeat(CONVERSATION_TITLE_MAX_CHARS + 1)).success,
+    ).toBe(false)
+  })
+
+  it('counts code points, not UTF-16 units, so an emoji pair stays whole', () => {
+    const emoji = '🚀'.repeat(CONVERSATION_TITLE_MAX_CHARS)
+    expect(conversationTitleSchema.safeParse(emoji).success).toBe(true)
+    expect(emoji.length).toBeGreaterThan(CONVERSATION_TITLE_MAX_CHARS)
+  })
+})
+
 describe('Conversation DTO', () => {
   it('accepts a valid conversation with a full session ref', () => {
     expect(conversationDtoSchema.safeParse(makeConversation()).success).toBe(true)
@@ -52,6 +80,25 @@ describe('Conversation DTO', () => {
     expect(
       sessionRefSchema.safeParse({ nodeId: newDeviceId(), nativeSessionId: 'native-1' }).success,
     ).toBe(true)
+  })
+
+  it('keeps topicKey optional but validates it when present', () => {
+    expect(conversationDtoSchema.safeParse(makeConversation()).success).toBe(true)
+    expect(
+      conversationDtoSchema.safeParse(makeConversation({ topicKey: 'web-conv:new:abc' })).success,
+    ).toBe(true)
+    expect(conversationDtoSchema.safeParse(makeConversation({ topicKey: '' })).success).toBe(
+      false,
+    )
+  })
+
+  it('validates the title through the shared title schema', () => {
+    expect(conversationDtoSchema.safeParse(makeConversation({ title: '  标题  ' })).success).toBe(
+      true,
+    )
+    expect(
+      conversationDtoSchema.safeParse(makeConversation({ title: 'x'.repeat(61) })).success,
+    ).toBe(false)
   })
 
   it('accepts an empty sessionRefs array before the first execution attaches a session', () => {

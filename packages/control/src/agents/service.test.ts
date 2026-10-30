@@ -230,6 +230,69 @@ describe('agents conversations', () => {
     expect(third.conversation.id).not.toBe(first.conversation.id)
     expect(first.conversation.sessionRefs).toEqual([])
     expect(first.conversation.activeSessionIndex).toBeUndefined()
+    expect(first.conversation.topicKey).toBe('topic-a')
+    expect(
+      service.listConversations().find((item) => item.id === first.conversation.id)?.topicKey,
+    ).toBe('topic-a')
+    expect(service.getConversation(first.conversation.id)?.topicKey).toBe('topic-a')
+  })
+
+  it('leaves a new conversation untitled and renames it explicitly', () => {
+    const { service, store } = makeService()
+    const opened = service.openConversation({
+      agentDefId: AGENT_ID,
+      deviceId: DEVICE_ID,
+      topicKey: 'topic-rename',
+    })
+    expect(opened.conversation.title).toBeUndefined()
+
+    const renamed = service.rename(
+      opened.conversation.id,
+      '  项目复盘  ',
+      { kind: 'web_user', userId: 'web' },
+    )
+    expect(renamed.title).toBe('项目复盘')
+    expect(service.getConversation(opened.conversation.id)?.title).toBe('项目复盘')
+
+    const audit = store.listAudit({ action: 'conversation.rename' })
+    expect(audit[0]).toMatchObject({
+      actor: 'control:agents',
+      subject: `conversation:${opened.conversation.id}`,
+    })
+  })
+
+  it('rejects renaming an unknown conversation or an invalid title', () => {
+    const { service } = makeService()
+    expectAgentsCode(
+      () =>
+        service.rename('cnv_missing', '标题', {
+          kind: 'web_user',
+          userId: 'web',
+        }),
+      'conversation_not_found',
+    )
+
+    const opened = service.openConversation({
+      agentDefId: AGENT_ID,
+      deviceId: DEVICE_ID,
+      topicKey: 'topic-invalid-title',
+    })
+    expectAgentsCode(
+      () =>
+        service.rename(opened.conversation.id, '   ', {
+          kind: 'web_user',
+          userId: 'web',
+        }),
+      'invalid_request',
+    )
+    expectAgentsCode(
+      () =>
+        service.rename(opened.conversation.id, 'x'.repeat(61), {
+          kind: 'web_user',
+          userId: 'web',
+        }),
+      'invalid_request',
+    )
   })
 
   it('appends session refs 1:N, reuses an identical ref, and moves the active index', () => {

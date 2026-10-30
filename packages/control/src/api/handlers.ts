@@ -22,6 +22,7 @@ import { z } from 'zod'
 import {
   agentIdSchema,
   conversationIdSchema,
+  conversationTitleSchema,
   deviceIdSchema,
   flowIdSchema,
   flowRunIdSchema,
@@ -91,7 +92,12 @@ export interface StarhiveApiDeps {
   readonly devices: Pick<DeviceService, 'list'>
   readonly agents: Pick<
     AgentsService,
-    'listDefinitions' | 'listConversations' | 'getConversation' | 'getDefinition' | 'openConversation'
+    | 'listDefinitions'
+    | 'listConversations'
+    | 'getConversation'
+    | 'getDefinition'
+    | 'openConversation'
+    | 'rename'
   >
   readonly tasks: Pick<TaskService, 'submit' | 'get' | 'list' | 'requestCancel' | 'resolve'>
   readonly scenarios: Pick<
@@ -172,7 +178,7 @@ const conversationsOpenSchema = z
     agentDefId: agentIdSchema,
     deviceId: deviceIdSchema,
     topicKey: z.string().min(1),
-    title: z.string().min(1).optional(),
+    title: conversationTitleSchema.optional(),
   })
   .strict()
 
@@ -187,6 +193,13 @@ const conversationsListSchema = z
 const conversationsGetSchema = z
   .object({
     conversationId: conversationIdSchema,
+  })
+  .strict()
+
+const conversationsRenameSchema = z
+  .object({
+    conversationId: conversationIdSchema,
+    title: conversationTitleSchema,
   })
   .strict()
 
@@ -207,6 +220,8 @@ const taskSubmitSchema = z
     prompt: z.string().min(1).max(64 * 1024),
     /** Web draft submission id; the server derives the contracts requestKey. */
     draftId: z.string().min(1),
+    /** Selected Conversation; the task's target binds inside it. */
+    conversationId: conversationIdSchema.optional(),
     command: commandSchema.optional(),
   })
   .strict()
@@ -617,6 +632,7 @@ function requestKeyFor(
       kind: input.kind ?? 'job',
       prompt: input.prompt,
       command: input.command ?? null,
+      conversationId: input.conversationId ?? null,
     }),
   )
   return requestKeySchema.parse({
@@ -734,6 +750,11 @@ export function createStarhiveApiHandler(
       return deps.agents.getConversation(input.conversationId) ?? null
     },
 
+    'conversations/rename': (payload) => {
+      const input = parse(conversationsRenameSchema, payload, 'conversations/rename')
+      return deps.agents.rename(input.conversationId, input.title, principal)
+    },
+
     'tasks/submit': (payload) => {
       const input = parse(taskSubmitSchema, payload, 'tasks/submit')
       const definition = deps.agents.getDefinition(input.agentDefId, input.version)
@@ -761,6 +782,9 @@ export function createStarhiveApiHandler(
         },
         prompt: input.prompt,
         ...(input.command === undefined ? {} : { command: input.command }),
+        ...(input.conversationId === undefined
+          ? {}
+          : { conversationId: input.conversationId }),
         requestKey: requestKeyFor(principal, input),
       })
     },

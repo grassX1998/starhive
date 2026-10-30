@@ -137,6 +137,10 @@ export interface StarhiveApi {
     activeOnly?: boolean
   }): Promise<readonly ConversationView[]>
   conversationsGet(conversationId: string): Promise<ConversationView | null>
+  conversationsRename(input: {
+    conversationId: string
+    title: string
+  }): Promise<ConversationView>
   tasksSubmit(input: SubmitTaskInput): Promise<{ created: boolean; task: TaskView }>
   tasksGet(taskId: string): Promise<TaskView | null>
   tasksList(filter?: TaskListFilterView): Promise<readonly TaskView[]>
@@ -268,6 +272,7 @@ export function createStarhiveApi(rpc: ConnectionRpc): StarhiveApi {
     conversationsOpen: (input) => call('conversations/open', input),
     conversationsList: (filter = {}) => call('conversations/list', filter),
     conversationsGet: (conversationId) => call('conversations/get', { conversationId }),
+    conversationsRename: (input) => call('conversations/rename', input),
     tasksSubmit: (input) => call('tasks/submit', input),
     tasksGet: (taskId) => call('tasks/get', { taskId }),
     tasksList: (filter = {}) => call('tasks/list', filter),

@@ -79,10 +79,16 @@ export const shellStyles = `
   border-right: 1px solid var(--sh-line); background: var(--sh-bg);
 }
 .sh-chat-head { position: relative; height: 76px; flex: 0 0 76px; padding: 12px; border-bottom: 1px solid var(--sh-line); }
+.sh-session-head { display: flex; align-items: center; gap: 4px; }
+.sh-session-head .sh-session-picker { flex: 1 1 auto; width: auto; }
 .sh-session-picker { width: 100%; display: flex; align-items: center; gap: 10px; text-align: left; border: 0; padding: 4px; }
 .sh-session-picker > span { min-width: 0; flex: 1; }
 .sh-session-picker strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 550; }
 .sh-session-picker small { display: block; font-size: 11px; color: var(--sh-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sh-session-rename { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; color: var(--sh-muted); }
+.sh-session-rename:hover { background: var(--sh-soft); color: var(--sh-text); }
+.sh-session-rename-form { position: absolute; z-index: 20; inset: 10px; display: flex; align-items: center; padding: 0 10px; background: var(--sh-raised); border: 1px solid var(--sh-line); border-radius: 8px; }
+.sh-session-rename-form input { width: 100%; border: 0; background: none; color: var(--sh-text); font: inherit; font-size: 14px; font-weight: 550; outline: none; }
 .sh-session-history {
   position: absolute; z-index: 30; top: 68px; left: 10px; right: 10px;
   max-height: 65vh; overflow: auto; padding: 8px;

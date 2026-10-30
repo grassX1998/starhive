@@ -16,6 +16,7 @@ import type { ComponentType, FormEvent, ReactNode } from 'react'
 import { Icon } from '@starhive/web-icons'
 import type { SessionListSnapshot, SessionsService, SlotComponentProps } from '../client-context'
 import type { StarhiveApi } from '../api/client'
+import { randomUuid } from '../uuid'
 import type {
   AgentDefinitionView,
   ConversationView as ConversationRecord,
@@ -169,7 +170,7 @@ export function ConversationView({
         version: selectedAgent.version,
         deviceId: selectedAgent.deviceId,
         prompt: prompt.trim(),
-        draftId: globalThis.crypto.randomUUID(),
+        draftId: randomUuid(),
       })
       setLastTask(submitted.task)
       setNotice(

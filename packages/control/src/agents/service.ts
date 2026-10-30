@@ -18,6 +18,7 @@ import {
   agentIdSchema,
   conversationIdSchema,
   conversationDtoSchema,
+  conversationTitleSchema,
   CONVERSATION_ORIGINS,
   deviceIdSchema,
   newConversationId,
@@ -26,6 +27,7 @@ import {
   type AgentId,
   type DeviceId,
   type PeerPolicy,
+  type Principal,
   type SessionRef,
 } from '@starhive/contracts'
 import type { RepositoryHandle, Row, StoreService } from '../core/store/index.js'
@@ -303,8 +305,15 @@ export class AgentsService implements AgentDefinitionProvider {
     if (typeof input.topicKey !== 'string' || input.topicKey.length === 0) {
       throw new AgentsError('invalid_request', 'topicKey must be a non-empty string')
     }
-    if (input.title !== undefined && input.title.length === 0) {
-      throw new AgentsError('invalid_request', 'title must be non-empty when supplied')
+    let title: string | undefined
+    if (input.title !== undefined) {
+      const parsedTitle = conversationTitleSchema.safeParse(input.title)
+      if (!parsedTitle.success) {
+        throw new AgentsError('invalid_request', 'title must be 1..60 characters', {
+          issues: parsedTitle.error.issues,
+        })
+      }
+      title = parsedTitle.data
     }
     const origin = input.origin ?? 'direct'
     if (!(CONVERSATION_ORIGINS as readonly string[]).includes(origin)) {
@@ -330,7 +339,7 @@ export class AgentsService implements AgentDefinitionProvider {
         agentDefId.data,
         deviceId.data,
         input.topicKey,
-        input.title ?? null,
+        title ?? null,
         origin,
         '[]',
         null,
@@ -356,6 +365,51 @@ export class AgentsService implements AgentDefinitionProvider {
     if (!id.success) return undefined
     const row = this.#repo.get('get_conversation', id.data)
     return row === undefined ? undefined : this.#conversationView(row)
+  }
+
+  /**
+   * Replace a conversation's user-visible title.
+   *
+   * Manual renames are the only way a non-null title is overwritten; the
+   * first-message auto-name is guarded by the caller so a manual title wins.
+   */
+  rename(
+    conversationId: string,
+    title: string,
+    principal: Principal,
+  ): ConversationRecord {
+    const id = conversationIdSchema.safeParse(conversationId)
+    if (!id.success) {
+      throw new AgentsError('invalid_request', 'conversationId is not a valid ConversationId')
+    }
+    const parsedTitle = conversationTitleSchema.safeParse(title)
+    if (!parsedTitle.success) {
+      throw new AgentsError('invalid_request', 'title must be 1..60 characters', {
+        issues: parsedTitle.error.issues,
+      })
+    }
+
+    const now = this.#at()
+    return this.store.withTx(() => {
+      const row = this.#repo.get('get_conversation', id.data)
+      if (row === undefined) {
+        throw new AgentsError('conversation_not_found', 'conversation does not exist', {
+          conversationId: id.data,
+        })
+      }
+      this.#repo.run('update_conversation_title', parsedTitle.data, now, id.data)
+      this.store.audit(
+        'control:agents',
+        'conversation.rename',
+        `conversation:${id.data}`,
+        { title: parsedTitle.data, principal },
+      )
+      const fresh = this.#repo.get('get_conversation', id.data)
+      if (fresh === undefined) {
+        throw new Error(`conversation ${id.data} disappeared during rename`)
+      }
+      return this.#conversationView(fresh)
+    })
   }
 
   listConversations(filter: ConversationFilter = {}): ConversationRecord[] {
@@ -450,6 +504,7 @@ export class AgentsService implements AgentDefinitionProvider {
       ...(optionalStr(row, 'title') === undefined
         ? {}
         : { title: optionalStr(row, 'title') }),
+      topicKey: str(row, 'topic_key'),
       origin: str(row, 'origin'),
       agentDefId: str(row, 'agent_def_id'),
       deviceId: str(row, 'device_id'),
@@ -458,6 +513,7 @@ export class AgentsService implements AgentDefinitionProvider {
     })
     return {
       ...base,
+      topicKey: str(row, 'topic_key'),
       sessionRefs: parseSessionRefs(str(row, 'session_refs_json')),
     }
   }

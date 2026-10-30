@@ -15,6 +15,8 @@ import type { ComponentType, FormEvent, ReactNode } from 'react'
 import { Icon } from '@starhive/web-icons'
 import type { SessionListSnapshot, SessionsService, SlotComponentProps } from '../client-context'
 import type { StarhiveApi } from '../api/client'
+import { titleFromMessage } from '../conversation-title'
+import { randomUuid } from '../uuid'
 import type {
   AgentDefinitionView,
   ConversationView as ConversationRecord,
@@ -60,7 +62,7 @@ function agentLabel(agent: AgentDefinitionView): string {
 }
 
 function conversationTitle(conversation: ConversationRecord): string {
-  return conversation.title ?? `会话 ${shortId(conversation.id)}`
+  return conversation.title ?? '新会话'
 }
 
 function useSessionList(sessions: SessionsService): SessionListSnapshot {
@@ -98,8 +100,12 @@ export function ConversationColumn({
   const [transcript, setTranscript] = useState<TranscriptPageView | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
+  const [renaming, setRenaming] = useState(false)
+  const [renameValue, setRenameValue] = useState('')
   const pickerRef = useRef<HTMLButtonElement>(null)
   const pillRef = useRef<HTMLButtonElement>(null)
+  const renameInputRef = useRef<HTMLInputElement>(null)
+  const renameStateRef = useRef<'idle' | 'editing' | 'saving'>('idle')
 
   const selectedConversation = useMemo(
     () => conversations.find((conversation) => conversation.id === selectedConversationId) ?? null,
@@ -133,7 +139,7 @@ export function ConversationColumn({
         if (latest !== undefined) {
           setSelectedConversationId(latest.id)
           setSelectedAgentId(latest.agentDefId)
-          setTopicKey(`web-conv:${latest.agentDefId}:${latest.deviceId}`)
+          setTopicKey(latest.topicKey)
         } else {
           const first = agentList.find((agent) => agent.runtime === 'dsh') ?? agentList[0]
           if (first !== undefined) setSelectedAgentId(first.id)
@@ -193,7 +199,7 @@ export function ConversationColumn({
       setDrafts((current) => ({ ...current, [currentDraftKey]: prompt }))
       setSelectedConversationId(conversation.id)
       setSelectedAgentId(conversation.agentDefId)
-      setTopicKey(`web-conv:${conversation.agentDefId}:${conversation.deviceId}`)
+      setTopicKey(conversation.topicKey)
       setPrompt(drafts[conversation.id] ?? '')
       setLastTask(null)
       setNotice(null)
@@ -207,27 +213,27 @@ export function ConversationColumn({
 
   /** Rail "new conversation": open a fresh control conversation, then select it. */
   const openNewConversation = useCallback(async () => {
-    setDrafts((current) => ({ ...current, [currentDraftKey]: prompt }))
-    setSelectedConversationId(null)
-    setPrompt('')
-    setTranscript(null)
-    setLastTask(null)
-    setNotice(null)
-    setError(null)
-    const agent = selectedAgent
-    if (agent === undefined) return
-    const nextTopicKey = `web-conv:new:${globalThis.crypto.randomUUID()}`
     setBusy(true)
+    setError(null)
     try {
+      const agent = selectedAgent
+      if (agent === undefined) throw new Error('请先选择 agent，再新建会话')
+      // No title: the control row stays NULL until the first message succeeds.
+      const nextTopicKey = `web-conv:new:${randomUuid()}`
       const opened = await api.conversationsOpen({
         agentDefId: agent.id,
         deviceId: agent.deviceId,
         topicKey: nextTopicKey,
-        title: '新会话',
       })
+      // Creation succeeded, so only now move the selection and draft.
+      setDrafts((current) => ({ ...current, [currentDraftKey]: prompt }))
       setSelectedConversationId(opened.conversation.id)
       setSelectedAgentId(opened.conversation.agentDefId)
-      setTopicKey(nextTopicKey)
+      setTopicKey(opened.conversation.topicKey ?? nextTopicKey)
+      setPrompt('')
+      setTranscript(null)
+      setLastTask(null)
+      setNotice(null)
       await refreshConversations()
     } catch (openError) {
       setError(errorMessage(openError))
@@ -279,25 +285,36 @@ export function ConversationColumn({
     setError(null)
     setModelOpen(false)
     try {
-      const nextTopicKey =
-        topicKey ??
-        (selectedConversation === null
-          ? `web-conv:new:${globalThis.crypto.randomUUID()}`
-          : `web-conv:${agent.id}:${agent.deviceId}`)
+      // Reuse the server-persisted topic key for an existing conversation. A
+      // brand-new conversation gets a per-conversation key so retries cannot
+      // collapse two distinct drafts into one conversation.
+      let nextTopicKey: string
+      if (selectedConversation === null) {
+        nextTopicKey = `web-conv:new:${randomUuid()}`
+      } else {
+        const persistedTopicKey = selectedConversation.topicKey ?? topicKey
+        if (persistedTopicKey === undefined) {
+          throw new Error('当前会话缺少稳定标识，暂时无法发送')
+        }
+        nextTopicKey = persistedTopicKey
+      }
       const opened = await api.conversationsOpen({
         agentDefId: agent.id,
         deviceId: agent.deviceId,
         topicKey: nextTopicKey,
-        title: selectedConversation === null ? '新会话' : conversationTitle(selectedConversation),
       })
-      setSelectedConversationId(opened.conversation.id)
-      setTopicKey(nextTopicKey)
+      const conversation = opened.conversation
+      // Creation/selection only moves after the open succeeded.
+      setSelectedConversationId(conversation.id)
+      setSelectedAgentId(conversation.agentDefId)
+      setTopicKey(conversation.topicKey ?? nextTopicKey)
       const submitted = await api.tasksSubmit({
         agentDefId: agent.id,
         version: agent.version,
         deviceId: agent.deviceId,
         prompt: text,
-        draftId: globalThis.crypto.randomUUID(),
+        draftId: randomUuid(),
+        conversationId: conversation.id,
       })
       setLastTask(submitted.task)
       setNotice(
@@ -305,10 +322,23 @@ export function ConversationColumn({
           ? `已受理任务 ${submitted.task.task.taskId}（${submitted.task.task.status}）`
           : `复用已有任务 ${submitted.task.task.taskId}（${submitted.task.task.status}）`,
       )
-      setDrafts((current) => ({ ...current, [currentDraftKey]: '', [opened.conversation.id]: '' }))
+      setDrafts((current) => ({ ...current, [currentDraftKey]: '', [conversation.id]: '' }))
       setPrompt('')
+      if (conversation.title === undefined) {
+        try {
+          const renamed = await api.conversationsRename({
+            conversationId: conversation.id,
+            title: titleFromMessage(text),
+          })
+          setConversations((current) =>
+            current.map((item) => (item.id === renamed.id ? renamed : item)),
+          )
+        } catch {
+          // Auto-naming is best-effort; the accepted message is not blocked.
+        }
+      }
       await refreshConversations()
-      await loadTranscript(opened.conversation)
+      await loadTranscript(conversation)
     } catch (sendError) {
       setError(errorMessage(sendError))
       setNotice(null)
@@ -316,6 +346,46 @@ export function ConversationColumn({
       setBusy(false)
     }
   }
+
+  const beginRename = useCallback((conversation: ConversationRecord) => {
+    renameStateRef.current = 'editing'
+    setRenameValue(conversation.title ?? '')
+    setRenaming(true)
+    setHistoryOpen(false)
+    window.setTimeout(() => renameInputRef.current?.select(), 0)
+  }, [])
+
+  const cancelRename = useCallback(() => {
+    renameStateRef.current = 'idle'
+    setRenaming(false)
+  }, [])
+
+  /** Enter/blur commits; empty input or an unchanged title is a no-op. */
+  const commitRename = useCallback(async () => {
+    if (renameStateRef.current !== 'editing') return
+    const conversation = selectedConversation
+    renameStateRef.current = 'idle'
+    setRenaming(false)
+    if (conversation === null) return
+    const nextTitle = renameValue.trim()
+    if (nextTitle.length === 0 || nextTitle === (conversation.title ?? '')) return
+
+    renameStateRef.current = 'saving'
+    try {
+      const renamed = await api.conversationsRename({
+        conversationId: conversation.id,
+        title: nextTitle,
+      })
+      setConversations((current) =>
+        current.map((item) => (item.id === renamed.id ? renamed : item)),
+      )
+      setError(null)
+    } catch (renameError) {
+      setError(errorMessage(renameError))
+    } finally {
+      renameStateRef.current = 'idle'
+    }
+  }, [api, renameValue, selectedConversation])
 
   const title = selectedConversation === null ? '新会话' : conversationTitle(selectedConversation)
   const meta =
@@ -337,24 +407,60 @@ export function ConversationColumn({
   return (
     <section className="sh-chat" data-starhive-chat aria-label="常驻对话">
       <header className="sh-chat-head">
-        <button
-          type="button"
-          ref={pickerRef}
-          className="sh-session-picker"
-          data-starhive-session-picker
-          aria-expanded={historyOpen}
-          aria-controls="sh-session-history"
-          onClick={() => {
-            setModelOpen(false)
-            setHistoryOpen((value) => !value)
-          }}
-        >
-          <span>
-            <strong>{title}</strong>
-            <small>{meta}</small>
-          </span>
-          <Icon id="chevron-down" size={16} />
-        </button>
+        <div className="sh-session-head">
+          <button
+            type="button"
+            ref={pickerRef}
+            className="sh-session-picker"
+            data-starhive-session-picker
+            aria-expanded={historyOpen}
+            aria-controls="sh-session-history"
+            onClick={() => {
+              setModelOpen(false)
+              setHistoryOpen((value) => !value)
+            }}
+          >
+            <span>
+              <strong>{title}</strong>
+              <small>{meta}</small>
+            </span>
+            <Icon id="chevron-down" size={16} />
+          </button>
+          {selectedConversation !== null && !renaming ? (
+            <button
+              type="button"
+              className="sh-session-rename"
+              data-starhive-action="rename-conversation"
+              title="重命名会话"
+              aria-label="重命名会话"
+              onClick={() => beginRename(selectedConversation)}
+            >
+              <Icon id="pencil" size={14} />
+            </button>
+          ) : null}
+          {renaming ? (
+            <div className="sh-session-rename-form" data-starhive-rename-form>
+              <input
+                ref={renameInputRef}
+                data-starhive-rename-input
+                aria-label="会话标题"
+                placeholder="新会话"
+                value={renameValue}
+                onChange={(event) => setRenameValue(event.target.value)}
+                onBlur={() => void commitRename()}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    cancelRename()
+                  } else if (event.key === 'Enter') {
+                    event.preventDefault()
+                    void commitRename()
+                  }
+                }}
+              />
+            </div>
+          ) : null}
+        </div>
         {historyOpen ? (
           <div
             id="sh-session-history"
@@ -395,16 +501,14 @@ export function ConversationColumn({
           {embedded}
           {activeSessionId === undefined ? (
             <p className="sh-chat-embed-empty" data-starhive-embed-empty>
-              当前会话尚未绑定原生 session；节点执行侧接入后由 sessionRefs 绑定。
+              这个会话还没有开始执行；发送第一条消息后会自动建立执行会话。
             </p>
           ) : null}
         </div>
         {transcript === null ? null : (
           <div className="sh-transcript" data-starhive-transcript>
             <div className="sh-transcript-head">
-              <span>
-                transcript · nextSeq {transcript.nextSeq} · events {transcript.events.length}
-              </span>
+              <span>消息记录 · 最近 {transcript.events.length} 条</span>
               <button
                 type="button"
                 className="sh-link"
@@ -420,10 +524,10 @@ export function ConversationColumn({
                   key={`${event.streamId}:${event.epoch}:${event.seq}`}
                   data-starhive-transcript-event={event.seq}
                 >
-                  {event.type} · {formatTime(event.occurredAt)} · {transcriptExcerpt(event.data)}
+                  {formatTime(event.occurredAt)} · {transcriptExcerpt(event.data)}
                 </li>
               ))}
-              {transcript.events.length === 0 ? <li>暂无事件</li> : null}
+              {transcript.events.length === 0 ? <li>暂无消息</li> : null}
             </ul>
           </div>
         )}
@@ -507,9 +611,6 @@ export function ConversationColumn({
           最近任务 {shortId(lastTask.task.taskId)} · {lastTask.task.status}
         </p>
       )}
-      <p className="sh-chat-draft-note">
-        草稿按会话保留 · 发送走 conversations.open + tasks.submit(entry=direct)
-      </p>
     </section>
   )
 }

@@ -18,8 +18,12 @@
  *      unlinked+linked=20, clear=20) including delivered rows;
  *   4. legacy decision flow still works: propose → accept → dispatch → task
  *      facts/audit;
- *   5. composer sends through conversations/open + tasks/submit;
- *   6. Scenario / Flow / Device are plain "待讨论" placeholders.
+ *   5. composer sends through conversations/open + tasks/submit (with the
+ *      selected conversationId);
+ *   6. a non-secure context (no `crypto.randomUUID`) still opens a fresh
+ *      conversation, the first message auto-names it with a Unicode-safe
+ *      60-character title, and a manual rename is never overwritten;
+ *   7. Scenario / Flow / Device are plain "待讨论" placeholders.
  *
  * Usage:
  *   node scripts/v3-web-assert.mjs <url> --transport ws://127.0.0.1:8795/node
@@ -856,17 +860,183 @@ try {
     `document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]').length`,
   )
   await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))')
+
+  // Simulate a non-secure context: crypto.randomUUID is absent there, so the
+  // conversation flow must fall back to crypto.getRandomValues. Also record the
+  // RPC calls so the assertion can verify created:true and the wire payload.
+  const nonSecurePatched = await evaluate(`(() => {
+    const original = Crypto.prototype.randomUUID
+    if (original === undefined) return false
+    Object.defineProperty(Crypto.prototype, 'randomUUID', { value: undefined, configurable: true })
+    window.__starhiveOriginalRandomUuid = original
+    if (window.__starhiveCallLog === undefined) {
+      window.__starhiveCallLog = []
+      const originalFetch = window.fetch.bind(window)
+      window.fetch = async (input, init) => {
+        let envelope = null
+        try { envelope = init?.body ? JSON.parse(init.body) : null } catch {}
+        const response = await originalFetch(input, init)
+        if (envelope !== null && envelope.payload !== undefined && typeof envelope.payload.endpoint === 'string') {
+          try {
+            const body = await response.clone().json()
+            window.__starhiveCallLog.push({ endpoint: envelope.payload.endpoint, request: envelope.payload.payload, result: body?.result })
+          } catch {}
+        }
+        return response
+      }
+    }
+    return typeof crypto.randomUUID === 'undefined'
+  })()`)
+  check('non-secure context simulation removed crypto.randomUUID', nonSecurePatched, nonSecurePatched)
+
   await click('[data-starhive-action="new-conversation"]')
   const newSession = await waitUntil(
     `(document.querySelector('[data-starhive-session-picker] strong')?.textContent ?? '') === '新会话'`,
   )
   checks.push({ name: 'rail new-conversation opens and selects a fresh session', ok: newSession, value: newSession })
+  const openCall = await waitUntil(
+    `[...(window.__starhiveCallLog ?? [])].some((call) => call.endpoint === 'conversations/open' && call.result?.ok === true && call.result.value?.created === true)`,
+  )
+  checks.push({ name: 'new conversation issues conversations/open with created:true', ok: openCall, value: openCall })
+  const openedNew = await evaluate(`(() => {
+    const call = [...(window.__starhiveCallLog ?? [])].reverse().find((item) => item.endpoint === 'conversations/open' && item.result?.ok === true && item.result.value?.created === true)
+    if (call === undefined) return null
+    return {
+      id: call.result.value.conversation.id,
+      created: call.result.value.created,
+      topicKey: call.request?.topicKey ?? null,
+      hasTitle: Object.prototype.hasOwnProperty.call(call.request ?? {}, 'title'),
+    }
+  })()`)
+  check(
+    'new conversation uses web-conv:new:<uuid> and sends no title',
+    openedNew !== null && openedNew.created === true && typeof openedNew.topicKey === 'string'
+      && openedNew.topicKey.startsWith('web-conv:new:') && openedNew.hasTitle === false,
+    openedNew,
+  )
+
   await click('[data-starhive-session-picker]')
   const historyGrew = await waitUntil(
     `document.querySelectorAll('[data-starhive-session-history] [data-starhive-session-id]').length > ${historyBefore}`,
   )
   checks.push({ name: 'new conversation appears in the unified history', ok: historyGrew, value: historyGrew })
+  const selectedNew = await evaluate(`(() => {
+    const current = document.querySelector('[data-starhive-session-history] [data-starhive-session-id][aria-current="true"]')
+    const expected = ${JSON.stringify(openedNew?.id ?? '')}
+    return current?.getAttribute('data-starhive-session-id') === expected
+  })()`)
+  checks.push({ name: 'new conversation id is the selected history entry', ok: selectedNew, value: selectedNew })
   await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))')
+
+  const restoredRandomUuid = await evaluate(`(() => {
+    if (window.__starhiveOriginalRandomUuid !== undefined) {
+      Object.defineProperty(Crypto.prototype, 'randomUUID', { value: window.__starhiveOriginalRandomUuid, configurable: true, writable: true })
+    }
+    return typeof crypto.randomUUID === 'function'
+  })()`)
+  check('crypto.randomUUID restored after the non-secure run', restoredRandomUuid, restoredRandomUuid)
+
+  // First message auto-names an untitled conversation. The emoji-heavy text
+  // exceeds 60 code points and must be cut without splitting a surrogate pair.
+  const longMessage = '这是第一条消息用于验证自动命名与截断规则是否安全可靠并且不会切断表情符号' + '🚀'.repeat(30)
+  const expectedTitle = Array.from(longMessage).slice(0, 60).join('').trimEnd()
+  const submitBefore = await evaluate(
+    `(window.__starhiveCallLog ?? []).filter((call) => call.endpoint === 'tasks/submit').length`,
+  )
+  await setValue('[data-starhive-composer-input]', longMessage)
+  await click('[data-starhive-send]')
+  await waitUntil(
+    `(window.__starhiveCallLog ?? []).filter((call) => call.endpoint === 'tasks/submit').length > ${submitBefore}`,
+  )
+  const autoNamed = await waitUntil(
+    `(() => {
+      const calls = [...(window.__starhiveCallLog ?? [])].filter((call) => call.endpoint === 'conversations/rename' && call.result?.ok === true)
+      const call = calls[calls.length - 1]
+      const picker = document.querySelector('[data-starhive-session-picker] strong')?.textContent ?? ''
+      return call?.result.value?.title === ${JSON.stringify(expectedTitle)} && picker === ${JSON.stringify(expectedTitle)}
+    })()`,
+  )
+  checks.push({ name: 'first accepted message auto-names the conversation', ok: autoNamed, value: autoNamed })
+  const autoTitle = await evaluate(`(() => {
+    const calls = [...(window.__starhiveCallLog ?? [])].filter((call) => call.endpoint === 'conversations/rename')
+    const title = calls[calls.length - 1]?.result?.value?.title ?? ''
+    return {
+      title,
+      codePoints: Array.from(title).length,
+      loneSurrogate: /[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?<![\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]/.test(title),
+    }
+  })()`)
+  check(
+    'auto title is truncated to 60 code points without a broken surrogate pair',
+    autoTitle?.title === expectedTitle && autoTitle.codePoints === 60 && autoTitle.loneSurrogate === false,
+    autoTitle,
+  )
+
+  // Manual rename wins: a later message must not call rename again.
+  const renamesBefore = await evaluate(
+    `(window.__starhiveCallLog ?? []).filter((call) => call.endpoint === 'conversations/rename').length`,
+  )
+  await click('[data-starhive-action="rename-conversation"]')
+  await waitUntil(`Boolean(document.querySelector('[data-starhive-rename-input]'))`)
+  await setValue('[data-starhive-rename-input]', '手动标题')
+  await evaluate(`document.querySelector('[data-starhive-rename-input]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`)
+  const manualRenamed = await waitUntil(
+    `(() => {
+      const renames = (window.__starhiveCallLog ?? []).filter((call) => call.endpoint === 'conversations/rename')
+      const picker = document.querySelector('[data-starhive-session-picker] strong')?.textContent ?? ''
+      return renames.length > ${renamesBefore} && picker === '手动标题'
+    })()`,
+  )
+  checks.push({ name: 'manual rename commits from the inline title editor', ok: manualRenamed, value: manualRenamed })
+
+  const submitBeforeSecond = await evaluate(
+    `(window.__starhiveCallLog ?? []).filter((call) => call.endpoint === 'tasks/submit').length`,
+  )
+  await setValue('[data-starhive-composer-input]', '第二条消息不应覆盖手动标题')
+  await click('[data-starhive-send]')
+  await waitUntil(
+    `(window.__starhiveCallLog ?? []).filter((call) => call.endpoint === 'tasks/submit').length > ${submitBeforeSecond}`,
+  )
+  await sleep(300)
+  const manualTitleKept = await evaluate(`(() => {
+    const renames = (window.__starhiveCallLog ?? []).filter((call) => call.endpoint === 'conversations/rename')
+    const picker = document.querySelector('[data-starhive-session-picker] strong')?.textContent ?? ''
+    return renames.length === ${renamesBefore + 1} && picker === '手动标题'
+  })()`)
+  checks.push({ name: 'later messages never overwrite a manual title', ok: manualTitleKept, value: manualTitleKept })
+
+  await checkExpression(
+    'conversation column shows no implementation jargon',
+    `(() => {
+      const text = document.querySelector('[data-starhive-chat]')?.textContent ?? ''
+      const jargon = ['sessionRefs', 'nextSeq', 'transcript', 'conversations.open', 'tasks.submit', 'entry=direct']
+      return jargon.every((term) => !text.includes(term))
+    })()`,
+  )
+
+  const unknownRename = await evaluate(`(async () => {
+    const response = await fetch('/api/starhive', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        rpcId: 'assert-rename-unknown',
+        method: 'starhive',
+        payload: {
+          endpoint: 'conversations/rename',
+          payload: { conversationId: 'cnv_v3_unknown', title: '不存在的会话' },
+        },
+      }),
+    })
+    const body = await response.json()
+    return body?.result ?? body
+  })()`)
+  check(
+    'rename endpoint rejects an unknown conversation',
+    unknownRename?.ok === false && unknownRename?.error?.code === 'conversation_not_found',
+    unknownRename,
+  )
+  await snapshot('conversation')
 
   // ------------------------------------------------------- three empty views
   for (const [tab, view, title] of [

@@ -78,6 +78,7 @@ function definition(overrides: Partial<AgentDefinitionRecord> = {}): AgentDefini
 function conversation(overrides: Partial<ConversationRecord> = {}): ConversationRecord {
   return {
     id: CONVERSATION,
+    topicKey: `web-conv:${CONVERSATION}`,
     origin: 'direct',
     agentDefId: TARGET_AGENT,
     deviceId: DEVICE,

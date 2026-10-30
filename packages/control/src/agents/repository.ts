@@ -117,6 +117,11 @@ export const AGENTS_STATEMENTS = {
     SET session_refs_json = ?, active_session_index = ?, updated_at = ?
     WHERE conversation_id = ?
   `,
+  update_conversation_title: `
+    UPDATE ${CONVERSATIONS_TABLE}
+    SET title = ?, updated_at = ?
+    WHERE conversation_id = ?
+  `,
 } as const
 
 export type AgentsStatementName = keyof typeof AGENTS_STATEMENTS

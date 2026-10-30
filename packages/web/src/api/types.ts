@@ -35,6 +35,8 @@ export interface SessionRefView {
 export interface ConversationView {
   readonly id: string
   readonly title?: string
+  /** Persisted idempotency key; reuse it when re-opening a selected conversation. */
+  readonly topicKey?: string
   readonly origin: 'direct' | 'relayed' | 'agent_message'
   readonly agentDefId: string
   readonly deviceId: string
@@ -195,6 +197,8 @@ export interface SubmitTaskInput {
   readonly kind?: 'job' | 'message'
   readonly prompt: string
   readonly draftId: string
+  /** Selected conversation; the task target binds inside it. */
+  readonly conversationId?: string
   readonly command?: {
     readonly command: string
     readonly args?: readonly string[]

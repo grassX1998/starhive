@@ -58,8 +58,10 @@ export interface AgentDefinitionFilter {
 }
 
 /** Conversation storage shape. `sessionRefs` may be empty before the first attach. */
-export type ConversationRecord = Omit<ConversationDto, 'sessionRefs'> & {
+export type ConversationRecord = Omit<ConversationDto, 'sessionRefs' | 'topicKey'> & {
   readonly sessionRefs: SessionRef[]
+  /** Persisted idempotency key; callers reuse it instead of rebuilding one. */
+  readonly topicKey: string
 }
 
 export interface OpenConversationInput {
