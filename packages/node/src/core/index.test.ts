@@ -45,6 +45,7 @@ describe('@starhive/node plugin surface', () => {
     })
     expect(config.heartbeatIntervalMs).toBe(30_000)
     expect(config.reconnectDelayMs).toBe(1_000)
+    expect(config.reconnectMaxDelayMs).toBe(30_000)
     expect(config.reconnectJitterMs).toBe(250)
     expect(config.capabilities).toEqual({})
   })

@@ -28,6 +28,10 @@
       "types": "./lib/metrics/index.d.ts",
       "default": "./lib/metrics/index.js"
     },
+    "./supervisor": {
+      "types": "./lib/supervisor/index.d.ts",
+      "default": "./lib/supervisor/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

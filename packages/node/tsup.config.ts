@@ -12,6 +12,7 @@ export default defineConfig([
       'agentd/index': 'src/agentd/index.ts',
       'tty/index': 'src/tty/index.ts',
       'metrics/index': 'src/metrics/index.ts',
+      'supervisor/index': 'src/supervisor/index.ts',
     },
     format: ['esm'],
     platform: 'node',

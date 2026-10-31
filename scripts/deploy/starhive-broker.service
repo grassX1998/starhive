@@ -5,6 +5,9 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/.local/share/starhive-broker/current
+# WP05 packaging: the final ExecStart is the stable
+# %h/.local/share/starhive-broker/supervisor/boot.sh, not current/ directly.
+# Broker/supervisor upgrades must not stop starhive-broker-tmux.service.
 ExecStart=%h/.local/share/starhive-broker/current/runtime/launcher/run.sh
 Restart=on-failure
 RestartSec=2

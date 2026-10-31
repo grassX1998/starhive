@@ -174,13 +174,23 @@ export const MIGRATIONS: readonly Migration[] = [
 export interface NodeStoreOptions {
   path: string
   logger?: NodeCoreLogger
+  /**
+   * Additional ordered migrations appended to the core set (supervisor.db).
+   * The base inbox/outbox schema is shared, so both stores use the same
+   * durability primitives with one writer per database file.
+   */
+  extraMigrations?: readonly Migration[]
 }
 
 function nowIso(): string {
   return new Date().toISOString()
 }
 
-function applyMigrations(db: DatabaseSync, logger?: NodeCoreLogger): void {
+function applyMigrations(
+  db: DatabaseSync,
+  logger?: NodeCoreLogger,
+  extraMigrations: readonly Migration[] = [],
+): void {
   db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
     version    INTEGER NOT NULL PRIMARY KEY,
     name       TEXT NOT NULL,
@@ -194,7 +204,8 @@ function applyMigrations(db: DatabaseSync, logger?: NodeCoreLogger): void {
       .map((row) => Number(row.version)),
   )
 
-  for (const migration of [...MIGRATIONS].sort((a, b) => a.version - b.version)) {
+  const allMigrations = [...MIGRATIONS, ...extraMigrations]
+  for (const migration of [...allMigrations].sort((a, b) => a.version - b.version)) {
     if (applied.has(migration.version)) continue
 
     db.exec('BEGIN')
@@ -275,7 +286,7 @@ function envelopeDigest(envelope: unknown): string {
 }
 
 export class NodeStore {
-  private readonly db: DatabaseSync
+  protected readonly db: DatabaseSync
   private closed = false
 
   constructor(options: NodeStoreOptions) {
@@ -285,7 +296,7 @@ export class NodeStore {
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec('PRAGMA foreign_keys = ON')
     this.db.exec('PRAGMA busy_timeout = 5000')
-    applyMigrations(this.db, options.logger)
+    applyMigrations(this.db, options.logger, options.extraMigrations)
   }
 
   // -------------------------------------------------------------------------

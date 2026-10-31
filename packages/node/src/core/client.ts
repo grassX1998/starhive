@@ -37,12 +37,14 @@ import {
 import { NodeCoreError } from './errors.js'
 import {
   isTransportControlFrame,
+  parseJsonFrame,
   serializeEnvelope,
   type EnvelopeDraft,
   type NodeRejection,
   type TransportControlFrame,
 } from './protocol.js'
 import { NodeStore } from './store.js'
+import { ReconnectBackoff } from './backoff.js'
 
 export type NodeCoreConnectionState = 'idle' | 'connecting' | 'open' | 'closed'
 
@@ -68,6 +70,7 @@ export class NodeCore {
   private readonly logger: NodeCoreLogger
   private readonly handlers = new Map<EnvelopeType, Set<AnyEnvelopeHandler>>()
   private readonly stateListeners = new Set<ConnectionStateListener>()
+  private readonly reconnectBackoff: ReconnectBackoff
   private socket: WebSocket | null = null
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
@@ -79,6 +82,13 @@ export class NodeCore {
   constructor(options: NodeCoreConfigOptions) {
     this.config = resolveNodeCoreConfig(options)
     this.logger = options.logger ?? NOOP_LOGGER
+    this.reconnectBackoff = new ReconnectBackoff({
+      baseDelayMs: this.config.reconnectDelayMs,
+      maxDelayMs: this.config.reconnectMaxDelayMs,
+      // M0's `reconnectJitterMs` was 0 in deterministic tests and non-zero in
+      // production; keep that switch while the span itself becomes full jitter.
+      fullJitter: this.config.reconnectJitterMs > 0,
+    })
     this.store = new NodeStore({
       path: this.config.databasePath,
       logger: this.logger,
@@ -288,6 +298,7 @@ export class NodeCore {
   }
 
   private handleOpen(): void {
+    this.reconnectBackoff.reset()
     this.setState('open')
     // Register on every connection so a reconnect restores control's view of this node.
     this.sendEphemeral({
@@ -310,11 +321,7 @@ export class NodeCore {
 
   private scheduleReconnect(): void {
     if (this.reconnectTimer !== null || !this.started) return
-    const jitter =
-      this.config.reconnectJitterMs > 0
-        ? Math.random() * this.config.reconnectJitterMs
-        : 0
-    const delay = this.config.reconnectDelayMs + jitter
+    const delay = this.reconnectBackoff.nextDelayMs()
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
       this.connect()
@@ -438,12 +445,7 @@ export class NodeCore {
   // -------------------------------------------------------------------------
 
   private handleRawMessage(data: RawData): void {
-    let raw: unknown
-    try {
-      raw = JSON.parse(rawDataToString(data))
-    } catch {
-      raw = undefined
-    }
+    const raw = parseJsonFrame(data)
 
     if (isTransportControlFrame(raw)) {
       this.handleControlFrame(raw)

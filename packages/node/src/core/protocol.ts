@@ -14,6 +14,7 @@ import type {
   EnvelopeRejection,
   EnvelopeType,
 } from '@starhive/contracts'
+import type { RawData } from 'ws'
 
 /** Outbound envelope draft: node-core fills `messageId`/`correlationId`/`sentAt`. */
 export type EnvelopeDraft = {
@@ -69,4 +70,21 @@ export function isTransportControlFrame(
 /** The envelope JSON persisted in SQLite (kept as one column for auditability). */
 export function serializeEnvelope(envelope: Envelope): string {
   return JSON.stringify(envelope)
+}
+
+/** Normalise a `ws` message payload to UTF-8 text. */
+export function rawDataToString(data: RawData): string {
+  if (typeof data === 'string') return data
+  if (Array.isArray(data)) return Buffer.concat(data).toString('utf8')
+  if (Buffer.isBuffer(data)) return data.toString('utf8')
+  return Buffer.from(data).toString('utf8')
+}
+
+/** Parse one untrusted wire frame; `undefined` means "not JSON". */
+export function parseJsonFrame(data: RawData): unknown {
+  try {
+    return JSON.parse(rawDataToString(data)) as unknown
+  } catch {
+    return undefined
+  }
 }

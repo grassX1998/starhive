@@ -34,6 +34,8 @@ import {
   DurableNodeInbox,
   type DurableNodeConsumer,
 } from './durable.js'
+import { ReconnectBackoff } from './backoff.js'
+import { parseJsonFrame } from './protocol.js'
 import type { NodeCoreLogger } from './config.js'
 import { NodeStore } from './store.js'
 
@@ -73,7 +75,11 @@ export interface NodeSecureClientOptions {
   readonly home?: string
   readonly databasePath?: string
   readonly heartbeatIntervalMs?: number
+  /** First reconnect attempt floor (capped exponential backoff). */
   readonly reconnectDelayMs?: number
+  /** Reconnect ceiling; defaults to 30 s. */
+  readonly reconnectMaxDelayMs?: number
+  /** Non-zero enables full jitter; zero is deterministic (tests). */
   readonly reconnectJitterMs?: number
   /** Fixed five-plugin assembly reported in `device.ready`. */
   readonly plugins: readonly NodePluginStatus[]
@@ -99,17 +105,40 @@ function nowIso(): string {
   return new Date().toISOString()
 }
 
-function rawDataToString(data: RawData): string {
-  if (typeof data === 'string') return data
-  if (Array.isArray(data)) return Buffer.concat(data).toString('utf8')
-  if (Buffer.isBuffer(data)) return data.toString('utf8')
-  return Buffer.from(data).toString('utf8')
-}
-
-function spkiOfRawCertificate(raw: Buffer): string {
+/** SHA-256 hex of a DER certificate's SubjectPublicKeyInfo. */
+export function spkiOfRawCertificate(raw: Buffer): string {
   const certificate = new X509Certificate(raw)
   const der = certificate.publicKey.export({ type: 'spki', format: 'der' })
   return createHash('sha256').update(der).digest('hex')
+}
+
+/**
+ * TLS options shared by every device-side mTLS client (broker `/node` and
+ * supervisor `/maintenance`): CA verification plus the pinned control SPKI.
+ * The pin is never skipped for a reachable-but-untrusted control.
+ */
+export function buildPinnedTlsOptions(tls: NodeSecureTlsOptions): ClientOptions {
+  const pinned = tls.controlSpkiSha256.toLowerCase()
+  return {
+    ca: readFileSync(tls.caPath),
+    cert: readFileSync(tls.certPath),
+    key: readFileSync(tls.keyPath),
+    rejectUnauthorized: true,
+    ...(tls.serverName === undefined ? {} : { servername: tls.serverName }),
+    // @types/ws declares the legacy boolean form; Node's TLS layer calls this
+    // with a PeerCertificate and expects `Error | undefined`.
+    checkServerIdentity: ((hostname: string, certificate: PeerCertificate) => {
+      const base = tlsCheckServerIdentity(hostname, certificate)
+      if (base !== undefined) return base
+      if (certificate.raw === undefined) {
+        return new Error('control certificate has no raw DER')
+      }
+      const actual = spkiOfRawCertificate(certificate.raw)
+      return actual === pinned
+        ? undefined
+        : new Error('control SPKI pin mismatch')
+    }) as unknown as ClientOptions['checkServerIdentity'],
+  }
 }
 
 function isTransportControlFrame(
@@ -140,6 +169,7 @@ export class NodeSecureClient {
   readonly #volatileHandlers = new Map<EnvelopeV2Type, Set<SecureVolatileHandler>>()
   readonly #registeredDurableTypes = new Set<string>()
   readonly #devices: NodeSecureTlsOptions
+  readonly #reconnectBackoff: ReconnectBackoff
 
   #socket: WebSocket | null = null
   #heartbeatTimer: ReturnType<typeof setInterval> | null = null
@@ -159,6 +189,12 @@ export class NodeSecureClient {
       throw new Error('NodeSecureClient requires a wss: serverUrl')
     }
     this.#devices = options.tls
+    this.#reconnectBackoff = new ReconnectBackoff({
+      baseDelayMs: options.reconnectDelayMs ?? 1_000,
+      maxDelayMs: options.reconnectMaxDelayMs ?? 30_000,
+      fullJitter:
+        options.reconnectJitterMs === undefined ? true : options.reconnectJitterMs > 0,
+    })
     this.bootId = options.bootId ?? randomUUID()
     this.store = new NodeStore({
       path: options.databasePath ?? `${options.home ?? process.env.STARHIVE_NODE_HOME ?? './starhive-node'}/node.db`,
@@ -332,31 +368,11 @@ export class NodeSecureClient {
   }
 
   #tlsOptions(): ClientOptions {
-    const tls = this.#devices
-    const pinned = tls.controlSpkiSha256.toLowerCase()
-    return {
-      ca: readFileSync(tls.caPath),
-      cert: readFileSync(tls.certPath),
-      key: readFileSync(tls.keyPath),
-      rejectUnauthorized: true,
-      ...(tls.serverName === undefined ? {} : { servername: tls.serverName }),
-      // @types/ws declares the legacy boolean form; Node's TLS layer calls this
-      // with a PeerCertificate and expects `Error | undefined`.
-      checkServerIdentity: ((hostname: string, certificate: PeerCertificate) => {
-        const base = tlsCheckServerIdentity(hostname, certificate)
-        if (base !== undefined) return base
-        if (certificate.raw === undefined) {
-          return new Error('control certificate has no raw DER')
-        }
-        const actual = spkiOfRawCertificate(certificate.raw)
-        return actual === pinned
-          ? undefined
-          : new Error('control SPKI pin mismatch')
-      }) as unknown as ClientOptions['checkServerIdentity'],
-    }
+    return buildPinnedTlsOptions(this.#devices)
   }
 
   #handleOpen(): void {
+    this.#reconnectBackoff.reset()
     this.#setPhase('quarantined')
     this.sendVolatile(
       this.#buildEnvelope('device.register', {
@@ -387,12 +403,11 @@ export class NodeSecureClient {
 
   #scheduleReconnect(): void {
     if (this.#reconnectTimer !== null || !this.#started) return
-    const base = this.#options.reconnectDelayMs ?? 1_000
-    const jitter = Math.random() * (this.#options.reconnectJitterMs ?? 250)
+    const delay = this.#reconnectBackoff.nextDelayMs()
     this.#reconnectTimer = setTimeout(() => {
       this.#reconnectTimer = null
       this.#connect()
-    }, base + jitter)
+    }, delay)
     this.#reconnectTimer.unref?.()
   }
 
@@ -443,13 +458,7 @@ export class NodeSecureClient {
   // -------------------------------------------------------------------------
 
   #handleRawMessage(data: RawData): void {
-    const raw = ((): unknown => {
-      try {
-        return JSON.parse(rawDataToString(data)) as unknown
-      } catch {
-        return undefined
-      }
-    })()
+    const raw = parseJsonFrame(data)
 
     if (isTransportControlFrame(raw)) {
       if (raw.kind === 'transport.ack' && raw.messageId !== undefined) {

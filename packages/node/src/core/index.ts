@@ -50,6 +50,7 @@ export function apply(ctx: Context, config: ConfigShape): void {
 export const plugin = { name, inject, provide, Config, apply }
 
 export * from './client.js'
+export * from './backoff.js'
 export * from './config.js'
 export * from './durable.js'
 export * from './errors.js'

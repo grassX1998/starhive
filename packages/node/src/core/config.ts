@@ -1,6 +1,6 @@
 /**
  * node-core configuration (docs/21 §1.2): home/db path, control URL, token slot,
- * heartbeat and reconnect pacing (fixed delay + jitter; no exponential backoff in M0).
+ * heartbeat and reconnect pacing (capped exponential with full jitter).
  *
  * @module @starhive/node/core/config
  */
@@ -12,6 +12,9 @@ import { NodeCoreError } from './errors.js'
 
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000
 export const DEFAULT_RECONNECT_DELAY_MS = 1_000
+/** Ceiling for the capped exponential reconnect backoff (gateway-plan §7.1). */
+export const DEFAULT_RECONNECT_MAX_DELAY_MS = 30_000
+/** Retained config surface; non-zero selects full jitter, zero makes tests deterministic. */
 export const DEFAULT_RECONNECT_JITTER_MS = 250
 
 /** Minimal logger surface so tests can stay silent and plugins bridge Cordis. */
@@ -39,9 +42,11 @@ export interface NodeCoreConfigOptions {
   capabilities?: Record<string, unknown>
   /** `0` disables heartbeats (tests). */
   heartbeatIntervalMs?: number
-  /** Fixed reconnect delay; jitter is added on top (M0, no exponential backoff). */
+  /** First-attempt reconnect floor (capped exponential starts here). */
   reconnectDelayMs?: number
-  /** Upper bound for the random reconnect jitter. */
+  /** Hard cap for the exponential reconnect delay. */
+  reconnectMaxDelayMs?: number
+  /** Non-zero enables full jitter; zero keeps delays deterministic (tests). */
   reconnectJitterMs?: number
   logger?: NodeCoreLogger
 }
@@ -56,6 +61,7 @@ export interface Config {
   capabilities?: Record<string, unknown>
   heartbeatIntervalMs?: number
   reconnectDelayMs?: number
+  reconnectMaxDelayMs?: number
   reconnectJitterMs?: number
 }
 
@@ -69,6 +75,7 @@ export const Config: Schema<Config> = Schema.object({
   capabilities: Schema.dict(Schema.any()).default({}),
   heartbeatIntervalMs: Schema.number().min(0).default(DEFAULT_HEARTBEAT_INTERVAL_MS),
   reconnectDelayMs: Schema.number().min(0).default(DEFAULT_RECONNECT_DELAY_MS),
+  reconnectMaxDelayMs: Schema.number().min(0).default(DEFAULT_RECONNECT_MAX_DELAY_MS),
   reconnectJitterMs: Schema.number().min(0).default(DEFAULT_RECONNECT_JITTER_MS),
 })
 
@@ -82,6 +89,7 @@ export interface ResolvedNodeCoreConfig {
   capabilities: Record<string, unknown>
   heartbeatIntervalMs: number
   reconnectDelayMs: number
+  reconnectMaxDelayMs: number
   reconnectJitterMs: number
 }
 
@@ -144,6 +152,11 @@ export function resolveNodeCoreConfig(
       options.reconnectDelayMs,
       DEFAULT_RECONNECT_DELAY_MS,
       'reconnectDelayMs',
+    ),
+    reconnectMaxDelayMs: nonNegative(
+      options.reconnectMaxDelayMs,
+      DEFAULT_RECONNECT_MAX_DELAY_MS,
+      'reconnectMaxDelayMs',
     ),
     reconnectJitterMs: nonNegative(
       options.reconnectJitterMs,
