@@ -48,7 +48,14 @@ import type { SessionsMgmtService } from '../sessions-mgmt/index.js'
 import type { TaskService } from '../tasks/index.js'
 import type { TodoService } from '../todo/index.js'
 import { DeviceRelayService, type TransportService } from '../transport/index.js'
-import type { VaultService } from '../vaultsvc/index.js'
+import { VaultService } from '../vaultsvc/index.js'
+import { openGatewaysRepository } from '../gateways/instance.js'
+import {
+  createEnrollmentRevealFetch,
+  EnrollmentAdminService,
+  ENROLLMENT_REVEAL_PATH,
+  openEnrollmentAdminRepository,
+} from './enrollment.js'
 import {
   createStarhiveApiHandler,
   type StarhiveApiHandler,
@@ -239,8 +246,62 @@ export function apply(ctx: Context, config: Config): void {
     agents,
     resolveAgentSession: (input) => deviceOps.resolveAgentSession(input),
   })
+
+  // Enrollment tickets exist only when the secure bootstrap listener is
+  // assembled. Preflight mirrors the approved prototype: a usable gateway
+  // route and published install material must both exist before minting.
+  const enrollmentService = transport.enrollmentService
+  const enrollmentAdmin =
+    enrollmentService === undefined
+      ? undefined
+      : new EnrollmentAdminService({
+          enrollment: enrollmentService,
+          store,
+          repo: openEnrollmentAdminRepository(store),
+          principal,
+          now: Date.now,
+          routeReady: () => {
+            const gateways = openGatewaysRepository(store)
+            const gateway = gateways.get(
+              'find_gateway_by_route',
+              enrollmentService.controlInstanceId,
+              enrollmentService.routeId,
+            )
+            return gateway !== undefined && String(gateway.state) === 'ready'
+          },
+          releaseReady: () => {
+            const descriptor = enrollmentService.buildPublicDescriptor()
+            return (
+              descriptor.installScriptSha256 !== undefined &&
+              descriptor.bootstrapArtifactSha256 !== undefined
+            )
+          },
+          claimDevice: (ticketId) => {
+            const gateways = openGatewaysRepository(store)
+            const claim = gateways.get('get_claim_by_ticket', ticketId)
+            const deviceId = claim?.device_id
+            return typeof deviceId === 'string' && deviceId.length > 0 ? deviceId : undefined
+          },
+        })
+
   const handler = createStarhiveApiHandler(
-    { devices: deviceService, deviceOps, agents, tasks, scenarios, todo, flow, review, memory, sessionsMgmt, vault, store, dshkit, tty },
+    {
+      devices: deviceService,
+      deviceOps,
+      agents,
+      tasks,
+      scenarios,
+      todo,
+      flow,
+      review,
+      memory,
+      sessionsMgmt,
+      vault,
+      store,
+      dshkit,
+      tty,
+      ...(enrollmentAdmin === undefined ? {} : { enrollmentAdmin }),
+    },
     { principal },
   )
 
@@ -253,6 +314,22 @@ export function apply(ctx: Context, config: Config): void {
   // Registration is owned by the Connection service's fiber; also remove it
   // when this bridge unloads so the command surface dies with the plugin.
   ctx.effect(() => () => void disposeRoute(), 'starhive-api: /api/starhive route')
+
+  // One-shot command reveal: a dedicated octet-stream route outside the
+  // generic RPC envelope/DTO/log path. Connection applies the same owner-Peer
+  // authentication and browser trust fence as the dispatcher route.
+  if (enrollmentAdmin !== undefined) {
+    const disposeReveal = portal.fetch.register({
+      path: ENROLLMENT_REVEAL_PATH,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: createEnrollmentRevealFetch(enrollmentAdmin),
+    })
+    ctx.effect(
+      () => () => void disposeReveal(),
+      'starhive-api: enrollment-reveal route',
+    )
+  }
 
   // The secure gateway withholds the business queue until every durable
   // consumer is registered; this plugin is the last one in the default profile.
@@ -298,3 +375,21 @@ export {
   type TtyTerminateResult,
   type TtyTransportPort,
 } from './tty.js'
+
+export {
+  createEnrollmentRevealFetch,
+  EnrollmentAdminError,
+  EnrollmentAdminService,
+  ENROLLMENT_REVEAL_PATH,
+  openEnrollmentAdminRepository,
+} from './enrollment.js'
+export type {
+  EnrollmentAdminOptions,
+  EnrollmentAdminPort,
+  EnrollmentCommandReveal,
+  EnrollmentTicketCreated,
+  EnrollmentTicketCreatedDto,
+  EnrollmentTicketPort,
+  EnrollmentTicketPublicDto,
+  EnrollmentTicketRecord,
+} from './enrollment.js'

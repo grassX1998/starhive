@@ -74,6 +74,7 @@ import type { ScenarioService } from '../scenarios/index.js'
 import type { TaskListFilter, TaskService } from '../tasks/index.js'
 import type { TodoService } from '../todo/index.js'
 import type { VaultService } from '../vaultsvc/index.js'
+import type { EnrollmentAdminPort } from './enrollment.js'
 import type { TtyApiService } from './tty.js'
 
 /** Endpoint names; the web client mirrors this union in `src/api/client.ts`. */
@@ -171,6 +172,12 @@ export interface StarhiveApiDeps {
     'unlock' | 'lock' | 'status' | 'put' | 'list' | 'listGrants' | 'issue' | 'revoke' | 'useProxy'
   >
   readonly tty?: TtyApiService
+  /**
+   * Enrollment ticket management (gateway-plan §3, WP04b). Optional so adapter
+   * tests stay small; production mounts it only when the bootstrap listener is
+   * assembled.
+   */
+  readonly enrollmentAdmin?: EnrollmentAdminPort
 }
 
 /** Options fixed when the plugin applies. */
@@ -764,6 +771,13 @@ function requireSessionsMgmt(
   return deps.sessionsMgmt
 }
 
+function requireEnrollmentAdmin(deps: StarhiveApiDeps): EnrollmentAdminPort {
+  if (deps.enrollmentAdmin === undefined) {
+    throw new ApiError('not_configured', 'enrollment ticket surface is not mounted')
+  }
+  return deps.enrollmentAdmin
+}
+
 function failureFrom(error: unknown): StarhiveApiFailure {  if (error instanceof ApiError) {
     return { code: error.code, message: error.message, details: error.details }
   }
@@ -855,6 +869,16 @@ export function createStarhiveApiHandler(
     },
 
     'devices/tools-status': (payload) => requireDeviceOps(deps).toolsStatus(payload),
+
+    // Enrollment tickets (gateway-plan §3, WP04b). The rendered command is
+    // never part of these DTOs; it leaves only through the reveal route.
+    'enrollment-tickets/create': (payload) => requireEnrollmentAdmin(deps).create(payload),
+
+    'enrollment-tickets/list': (payload) => requireEnrollmentAdmin(deps).list(payload),
+
+    'enrollment-tickets/get': (payload) => requireEnrollmentAdmin(deps).get(payload),
+
+    'enrollment-tickets/revoke': (payload) => requireEnrollmentAdmin(deps).revoke(payload),
 
     'workspaces/roots': (payload) => requireDeviceOps(deps).workspaceRoots(payload),
 
