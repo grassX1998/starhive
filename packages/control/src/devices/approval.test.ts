@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import type {
   AdmissionProvider,
@@ -6,22 +5,15 @@ import type {
 } from '../transport/index.js'
 import { rawRows, useTempStores } from '../core/store/test-helpers.js'
 import { DeviceError } from './errors.js'
-import { settleProvisioning } from './test-provisioning.js'
+import { seedEnrollment, settleProvisioning } from './test-provisioning.js'
 import {
   DeviceService,
   type DeviceAdmissionSink,
   type DeviceLiveConnection,
   type DeviceTransport,
-  type EnrollResult,
 } from './service.js'
 
 const { tempHome, openStore } = useTempStores()
-
-const SSH_TARGETS = [{ ref: 'local', name: 'Local fixture', host: '127.0.0.1', user: 'me', port: 22 }]
-
-function sha256(value: string): string {
-  return createHash('sha256').update(value, 'utf8').digest('hex')
-}
 
 class FakeTransport implements DeviceTransport {
   readonly connections = new Map<string, DeviceLiveConnection>()
@@ -79,28 +71,13 @@ function makeHarness(_options: { ssh?: boolean } = {}): {
     store,
     transport,
     admission,
-    sshTargets: SSH_TARGETS,
   })
   service.start()
   return { service, store, transport, admission, home }
 }
 
-async function enroll(
-  service: DeviceService,
-  suffix: string,
-): Promise<EnrollResult & { operationId: string }> {
-  const result = service.enroll({
-    requestKey: `enroll-${suffix}`,
-    requestHash: sha256(`enroll-${suffix}`),
-    sshTargetRef: 'local',
-    name: `node-${suffix}`,
-    toolchainManifestId: 'manifest-1',
-  })
-  return result
-}
-
-async function enrollSettled(service: DeviceService, suffix: string): Promise<EnrollResult> {
-  const result = await enroll(service, suffix)
+function enrollSettled(service: DeviceService, suffix: string) {
+  const result = seedEnrollment(service, { name: `node-${suffix}` })
   settleProvisioning(service, result.operationId)
   return result
 }
@@ -116,104 +93,10 @@ function expectDeviceError(fn: () => unknown, code: string): void {
   throw new Error(`expected DeviceError ${code}`)
 }
 
-describe('device enrollment and deployment', () => {
-  it('enrolls pending and records an install operation without granting approval', async () => {
-    const { service } = makeHarness()
-    const result = await enroll(service, 'a')
-    expect(result.deviceId).toMatch(/^dev_/)
-    expect(result.enrollmentId).toMatch(/^enr_/)
-    expect(result.operationId).toMatch(/^op_/)
-
-    const operation = settleProvisioning(service, result.operationId)
-    expect(operation.releaseDigest).toMatch(/^[0-9a-f]{64}$/)
-    expect(service.deployments.get(result.operationId)?.state).toBe('succeeded')
-    expect(service.deployments.get(result.operationId)?.kind).toBe('install')
-
-    const pending = service.getV2(result.deviceId)
-    expect(pending?.approval).toMatchObject({ state: 'pending', revision: 1 })
-    expect(pending?.identity.spkiSha256).toMatch(/^[0-9a-f]{64}$/)
-    // Deployment finished but approval and active connection are separate facts.
-    expect(pending?.dispatchable).toBe(false)
-    expect(service.getAdmission(result.deviceId)).toMatchObject({
-      approvalState: 'pending',
-      approvalRevision: 1,
-    })
-
-    const audits = rawRows(
-      service.store.dbPath,
-      "SELECT action FROM audit_log WHERE action LIKE 'device.%' OR action LIKE 'deployment.%' ORDER BY id",
-    ).map((row) => String(row.action))
-    expect(audits).toContain('device.enroll')
-    expect(audits).toContain('deployment.accept')
-    expect(audits).toContain('deployment.succeeded')
-  })
-
-  it('is idempotent per requestKey and conflicts on a different hash', async () => {
-    const { service } = makeHarness()
-    const first = await enroll(service, 'idem')
-    const again = service.enroll({
-      requestKey: 'enroll-idem',
-      requestHash: sha256('enroll-idem'),
-      sshTargetRef: 'local',
-      name: 'node-idem',
-      toolchainManifestId: 'manifest-1',
-    })
-    expect(again).toEqual(first)
-
-    expectDeviceError(
-      () =>
-        service.enroll({
-          requestKey: 'enroll-idem',
-          requestHash: sha256('different'),
-          sshTargetRef: 'local',
-          name: 'node-idem',
-          toolchainManifestId: 'manifest-1',
-        }),
-      'OPERATION_CONFLICT',
-    )
-    settleProvisioning(service, first.operationId)
-  })
-
-  it('rejects an SSH target outside the allowlist', () => {
-    const { service } = makeHarness()
-    expectDeviceError(
-      () =>
-        service.enroll({
-          requestKey: 'enroll-bad-target',
-          requestHash: sha256('enroll-bad-target'),
-          sshTargetRef: 'glu',
-          name: 'node-bad',
-          toolchainManifestId: 'manifest-1',
-        }),
-      'TOOLCHAIN_UNAVAILABLE',
-    )
-  })
-
-  it('leaves a pending install queued until external provisioning settles it', async () => {
-    const { service, admission } = makeHarness({ ssh: false })
-    const result = await enroll(service, 'no-ssh')
-    const operation = service.deployments.get(result.operationId)
-    expect(operation?.state).toBe('queued')
-    expect(operation?.error).toBeUndefined()
-
-    expectDeviceError(
-      () =>
-        service.approve({
-          requestKey: 'approve-no-ssh',
-          deviceId: result.deviceId,
-          expectedRevision: 1,
-          expectedFingerprint: 'a'.repeat(64),
-        }),
-      'IDENTITY_MISMATCH',
-    )
-    expect(admission.approved).toEqual([])
-  })
-})
-
 describe('approval state machine', () => {
   it('requires the exact revision and fingerprint before approval', async () => {
     const { service, admission } = makeHarness()
-    const result = await enrollSettled(service, 'approve')
+    const result = enrollSettled(service, 'approve')
     const device = service.getV2(result.deviceId)
     const fingerprint = device?.identity.spkiSha256 ?? ''
     expect(fingerprint).toMatch(/^[0-9a-f]{64}$/)
@@ -266,7 +149,7 @@ describe('approval state machine', () => {
 
   it('rejects pending enrollment and never revives it', async () => {
     const { service, admission } = makeHarness()
-    const result = await enrollSettled(service, 'reject')
+    const result = enrollSettled(service, 'reject')
     const fingerprint = service.getV2(result.deviceId)?.identity.spkiSha256 ?? ''
 
     const rejected = service.reject({
@@ -290,7 +173,7 @@ describe('approval state machine', () => {
     )
 
     // Re-registration is a new device/enrollment, never a revival of this one.
-    const replacement = await enrollSettled(service, 'reject-again')
+    const replacement = enrollSettled(service, 'reject-again')
     expect(replacement.deviceId).not.toBe(result.deviceId)
     expect(service.getV2(replacement.deviceId)?.approval).toMatchObject({
       state: 'pending',
@@ -300,7 +183,7 @@ describe('approval state machine', () => {
 
   it('revokes approved devices and clears volatile metrics', async () => {
     const { service, admission } = makeHarness()
-    const result = await enrollSettled(service, 'revoke')
+    const result = enrollSettled(service, 'revoke')
     const fingerprint = service.getV2(result.deviceId)?.identity.spkiSha256 ?? ''
     service.ingestMetrics(
       {
@@ -360,7 +243,7 @@ describe('approval state machine', () => {
 
   it('cannot revoke a pending enrollment', async () => {
     const { service } = makeHarness()
-    const result = await enrollSettled(service, 'revoke-pending')
+    const result = enrollSettled(service, 'revoke-pending')
     expectDeviceError(
       () =>
         service.revoke({
@@ -375,7 +258,7 @@ describe('approval state machine', () => {
 
   it('keeps dispatchable false until approved AND active AND fresh', async () => {
     const { service, transport, admission } = makeHarness()
-    const result = await enrollSettled(service, 'dispatch')
+    const result = enrollSettled(service, 'dispatch')
     const fingerprint = service.getV2(result.deviceId)?.identity.spkiSha256 ?? ''
 
     admission.phases.set(result.deviceId, 'active')
@@ -404,7 +287,7 @@ describe('approval state machine', () => {
   it('fails closed when the admission provider is revoked on stop', async () => {
     const harness = makeHarness()
     const { service, admission } = harness
-    await enrollSettled(service, 'stop')
+    enrollSettled(service, 'stop')
     expect(admission.provider).toBeDefined()
     service.stop()
     expect(admission.provider).toBeUndefined()
@@ -412,7 +295,7 @@ describe('approval state machine', () => {
 
   it('rejects a stale approve after revocation and fails the provider closed', async () => {
     const { service, admission, store } = makeHarness()
-    const result = await enrollSettled(service, 'race')
+    const result = enrollSettled(service, 'race')
     const fingerprint = service.getV2(result.deviceId)?.identity.spkiSha256 ?? ''
     service.approve({
       requestKey: 'race-approve',
@@ -451,7 +334,7 @@ describe('approval state machine', () => {
 describe('registered workspaces', () => {
   it('upserts one row per canonical path and lists newest first', async () => {
     const { service } = makeHarness()
-    const result = await enrollSettled(service, 'workspace')
+    const result = enrollSettled(service, 'workspace')
     const first = service.recordWorkspace({
       deviceId: result.deviceId,
       canonicalPath: '/srv/repo/a',

@@ -42,13 +42,35 @@ function sha256(value: string): string {
 
 class FakeTransport implements DeviceTransport {
   readonly connections = new Map<string, DeviceLiveConnection>()
+  readonly #seenListeners = new Set<(event: DeviceEvent) => void>()
 
-  onDeviceSeen(_listener: (event: DeviceEvent) => void): () => void {
-    return () => {}
+  constructor(private readonly activeReleaseDigest?: string) {}
+
+  onDeviceSeen(listener: (event: DeviceEvent) => void): () => void {
+    this.#seenListeners.add(listener)
+    return () => {
+      this.#seenListeners.delete(listener)
+    }
+  }
+
+  emitSeen(deviceId: string): void {
+    for (const listener of this.#seenListeners) {
+      listener({
+        type: 'device.seen',
+        deviceId: deviceId as never,
+        capabilities: {},
+        lastSeenAt: new Date().toISOString(),
+        connectionId: 1,
+      })
+    }
   }
 
   getDevice(deviceId: string): DeviceLiveConnection | undefined {
     return this.connections.get(deviceId)
+  }
+
+  getDeviceReleaseDigest(_deviceId: string): string | undefined {
+    return this.activeReleaseDigest
   }
 }
 
@@ -129,6 +151,7 @@ interface Harness {
   service: DeviceService
   ota: FakeOtaPort
   repo: RepositoryHandle<typeof DEVICES_STATEMENTS>
+  transport: FakeTransport
   brokerActive: { value: (deviceId: string, targetDigest: string) => boolean }
 }
 
@@ -138,14 +161,16 @@ function harness(options: {
   managedSessions?: (deviceId: string) => number
   managedReferences?: (deviceId: string) => PurgeReferenceFacts | undefined
   certificateNotAfter?: (deviceId: string) => string | undefined
+  activeReleaseDigest?: string
 } = {}): Harness {
   const home = tempHome()
   const store = openStore({ home })
   const ota = new FakeOtaPort()
   const brokerActive = { value: (_deviceId: string, _digest: string) => false }
+  const transport = new FakeTransport(options.activeReleaseDigest)
   const service = new DeviceService({
     store,
-    transport: new FakeTransport(),
+    transport,
     admission: new NoopAdmission(),
     ota,
     ...(options.releases === undefined ? {} : { releaseCatalog: options.releases }),
@@ -163,13 +188,14 @@ function harness(options: {
   })
   service.start()
   const repo = store.repo(DEVICES_REPOSITORY) as RepositoryHandle<typeof DEVICES_STATEMENTS>
-  return { service, ota, repo, brokerActive }
+  return { service, ota, repo, transport, brokerActive }
 }
 
 function seedApprovedDevice(
   harness: Harness,
   suffix: string,
   baseDigest = BASE,
+  withInstallOperation = true,
 ): { deviceId: string; enrollmentId: string } {
   const deviceId = `dev_${suffix}`
   const enrollmentId = `enr_${suffix}`
@@ -194,6 +220,7 @@ function seedApprovedDevice(
     at,
     at,
   )
+  if (!withInstallOperation) return { deviceId, enrollmentId }
   const operationId = `op_base_${suffix}`
   harness.repo.run(
     'insert_operation',
@@ -249,6 +276,66 @@ const RELEASES = catalog([
   { id: 'manifest-next', digest: NEXT, compatibleUpTo: [BASE, OLD] },
   { id: 'manifest-old', digest: OLD, compatibleUpTo: [BASE] },
 ])
+
+
+describe('bootstrap upgrade origin', () => {
+  it('accepts an upgrade from the active broker digest when install wrote no operation', () => {
+    const h = harness({ releases: RELEASES, activeReleaseDigest: BASE })
+    const seeded = seedApprovedDevice(h, 'bootstrap', BASE, false)
+    const accepted = h.service.deployments.upgrade(
+      seeded.deviceId,
+      'manifest-next',
+      'bootstrap-upgrade',
+      sha256('bootstrap-upgrade'),
+    )
+    expect(accepted.operation.expectedCurrentDigest).toBe(BASE)
+    expect(accepted.operation.targetDigest).toBe(NEXT)
+  })
+
+
+  it('settles a queued bootstrap install once the approved broker is active', () => {
+    const h = harness({ releases: RELEASES, activeReleaseDigest: BASE })
+    const seeded = seedApprovedDevice(h, 'bootstrap-seen', BASE, false)
+    const at = new Date().toISOString()
+    h.repo.run(
+      'insert_operation',
+      'op_bootstrap_seen',
+      seeded.deviceId,
+      seeded.enrollmentId,
+      'install',
+      'key-bootstrap-seen',
+      sha256('key-bootstrap-seen'),
+      'queued',
+      'queued',
+      BASE,
+      null,
+      null,
+      null,
+      0,
+      '[]',
+      at,
+      at,
+    )
+    h.transport.emitSeen(seeded.deviceId)
+    expect(h.repo.get('get_operation', 'op_bootstrap_seen')?.state).toBe('succeeded')
+    h.transport.emitSeen(seeded.deviceId)
+    expect(h.repo.get('get_operation', 'op_bootstrap_seen')?.state).toBe('succeeded')
+  })
+  it('refuses an upgrade when neither recorded nor live release is verified', () => {
+    const h = harness({ releases: RELEASES })
+    const seeded = seedApprovedDevice(h, 'bootstrap-offline', BASE, false)
+    expectDeviceError(
+      () =>
+        h.service.deployments.upgrade(
+          seeded.deviceId,
+          'manifest-next',
+          'bootstrap-offline',
+          sha256('bootstrap-offline'),
+        ),
+      'TOOLCHAIN_UNAVAILABLE',
+    )
+  })
+})
 
 describe('OTA operation acceptance', () => {
   it('is idempotent, conflicts on hash mismatch and holds one mutation slot', async () => {

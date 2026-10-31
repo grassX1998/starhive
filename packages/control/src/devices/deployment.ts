@@ -151,7 +151,6 @@ export interface DeploymentAcceptInput {
   readonly kind: DeploymentKind
   readonly requestKey: string
   readonly requestHash: string
-  readonly sshTargetRef?: string
   readonly toolchainManifestId?: string
   readonly releaseDigest?: string
   readonly previousReleaseDigest?: string
@@ -219,6 +218,12 @@ export interface DeploymentServiceOptions {
   readonly repo: DevicesRepository
   readonly ota: OtaLifecyclePort
   readonly releaseCatalog?: OtaReleaseCatalogPort
+  /**
+   * Digest the device's active `/node` broker currently runs. Bootstrap
+   * installs write no deployment operation, so this verified live fact is the
+   * only upgrade origin for a freshly installed device.
+   */
+  readonly activeReleaseDigest?: (deviceId: string) => string | undefined
   /** Current identity generation for one device (WP10 rotation source). */
   readonly identityGeneration?: (deviceId: string) => number | undefined
   readonly now?: () => number
@@ -326,6 +331,7 @@ export class DeploymentService {
   readonly #repo: DevicesRepository
   readonly #ota: OtaLifecyclePort
   readonly #releaseCatalog: OtaReleaseCatalogPort | undefined
+  readonly #activeReleaseDigest: ((deviceId: string) => string | undefined) | undefined
   readonly #identityGeneration: ((deviceId: string) => number | undefined) | undefined
   readonly #now: () => number
   readonly #autoExecute: boolean
@@ -341,6 +347,7 @@ export class DeploymentService {
     this.#repo = options.repo
     this.#ota = options.ota
     this.#releaseCatalog = options.releaseCatalog
+    this.#activeReleaseDigest = options.activeReleaseDigest
     this.#identityGeneration = options.identityGeneration
     this.#now = options.now ?? Date.now
     this.#autoExecute = options.autoExecute !== false
@@ -452,7 +459,8 @@ export class DeploymentService {
         'queued',
         targetDigest ?? null,
         expectedCurrentDigest ?? input.previousReleaseDigest ?? null,
-        input.sshTargetRef ?? optionalStr(enrollment, 'ssh_target_ref') ?? null,
+        // Historical column only: no device SSH target is ever written.
+        null,
         input.toolchainManifestId ?? optionalStr(enrollment, 'toolchain_manifest_id') ?? null,
         input.purge === true ? 1 : 0,
         JSON.stringify([]),
@@ -525,9 +533,6 @@ export class DeploymentService {
       kind: str(previous, 'kind') as DeploymentKind,
       requestKey,
       requestHash,
-      ...(optionalStr(previous, 'ssh_target_ref') === undefined
-        ? {}
-        : { sshTargetRef: optionalStr(previous, 'ssh_target_ref') }),
       ...(optionalStr(previous, 'toolchain_manifest_id') === undefined
         ? {}
         : { toolchainManifestId: optionalStr(previous, 'toolchain_manifest_id') }),
@@ -1486,8 +1491,11 @@ export class DeploymentService {
 
   #latestReleaseDigest(deviceId: string): string | undefined {
     const row = this.#repo.get('latest_settled_operation_for_device', deviceId)
-    if (row === undefined) return undefined
-    return optionalStr(row, 'target_digest') ?? optionalStr(row, 'release_digest')
+    const recorded =
+      row === undefined
+        ? undefined
+        : optionalStr(row, 'target_digest') ?? optionalStr(row, 'release_digest')
+    return recorded ?? this.#activeReleaseDigest?.(deviceId)
   }
 
   #required(operationId: string): Row {
@@ -1562,19 +1570,6 @@ export class DeploymentService {
   #at(): string {
     return new Date(this.#now()).toISOString()
   }
-}
-
-/**
- * Contract `DeviceDeployment.state` only knows the pre-OTA vocabulary. Map the
- * two additive blocked states onto the closest non-success facts until WP13
- * widens the DTO; new states are never projected as `succeeded`.
- */
-export function legacyDeploymentState(
-  state: OtaOperationState,
-): 'queued' | 'probing' | 'staging' | 'verifying' | 'installing' | 'activating' | 'awaiting_connection' | 'succeeded' | 'failed' | 'rolling_back' | 'rolled_back' | 'rollback_failed' {
-  if (state === 'recovery_required') return 'failed'
-  if (state === 'awaiting_final_receipt') return 'awaiting_connection'
-  return state
 }
 
 /** Opaque operation identity (contracts caps ids at 128 chars). */

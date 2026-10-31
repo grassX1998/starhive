@@ -29,11 +29,9 @@
  * @module @starhive/control/devices/service
  */
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
 import {
   deviceDtoSchema,
   newDeviceId,
-  normalizeSshHost,
   toolStatusSchema,
   type DeviceApproval,
   type DeviceApprovalState,
@@ -45,7 +43,6 @@ import {
   type DeviceId,
   type DeviceIdentity,
   type DeviceMetricsView,
-  type DeviceSshTargetView,
   type EnvelopeV2,
   type MetricsPayload,
   type ToolStatus,
@@ -59,20 +56,11 @@ import type {
   DeviceEvent,
   DeviceSeenEvent,
   DeviceSupersededEvent,
-  SshBootstrapRequest,
-  SshDeployTarget,
-  SshTargetResolution,
 } from '../transport/index.js'
 import { resolveDevicesConfig, type Config, type ResolvedDevicesConfig } from './config.js'
 import { DeviceIdentityService } from './identity.js'
 import { openGatewaysRepository } from '../gateways/instance.js'
-import {
-  DeviceCredentialCipher,
-  DeviceCredentialError,
-  defaultCredentialKeyPath,
-  type EncryptedCredential,
-} from './credentials.js'
-import { DeploymentService, legacyDeploymentState, newOperationId, unavailableOtaLifecyclePort, type OtaLifecyclePort, type OtaReleaseCatalogPort } from './deployment.js'
+import { DeploymentService, newOperationId, unavailableOtaLifecyclePort, type OtaLifecyclePort, type OtaReleaseCatalogPort } from './deployment.js'
 import { DeviceError } from './errors.js'
 import {
   MetricsRegistry,
@@ -101,6 +89,10 @@ export interface DeviceLiveConnection {
 export interface DeviceTransport {
   onDeviceSeen(listener: (event: DeviceEvent) => void): () => void
   getDevice(deviceId: string): DeviceLiveConnection | undefined
+  /** Admitted maintenance epoch; absent means the transport cannot report it. */
+  getMaintenanceEpoch?(deviceId: string, enrollmentId: string): string | undefined
+  /** Digest of the device's currently active `/node` broker, when connected. */
+  getDeviceReleaseDigest?(deviceId: string): string | undefined
 }
 
 /** Secure-gateway admission control, declared structurally (transport owns it). */
@@ -138,60 +130,6 @@ export interface WorkspaceRoot {
 export interface WorkspaceRootsView {
   readonly home: string | null
   readonly roots: WorkspaceRoot[]
-}
-
-/** Enrollment acceptance input (requestKey/hash computed by the API adapter). */
-export interface EnrollInput {
-  readonly requestKey: string
-  readonly requestHash: string
-  readonly sshTargetRef: string
-  readonly name: string
-  readonly toolchainManifestId: string
-}
-
-/**
- * Dynamic enrollment (public surface).
- *
- * With a password the target is registered in password mode and the secret is
- * encrypted before any durable write. Without one the target is registered in
- * key mode: control connects with its own SSH default identity (agent +
- * `~/.ssh/id_*`), so no credential row exists. The password never enters the
- * request hash, audit row or DTO.
- */
-export interface EnrollDynamicInput {
-  readonly requestKey: string
-  readonly requestHash: string
-  readonly host: string
-  readonly port: number
-  readonly username: string
-  readonly password?: string
-  readonly name: string
-  readonly toolchainManifestId: string
-}
-
-export interface EnrollResult {
-  readonly deviceId: DeviceId
-  readonly enrollmentId: string
-  readonly operationId: string
-}
-
-/** Credential rotation; the same requestKey replays the stored revision. */
-export interface CredentialSetInput {
-  readonly requestKey: string
-  readonly requestHash: string
-  readonly deviceId: string
-  readonly password: string
-}
-
-export interface CredentialResult {
-  readonly deviceId: DeviceId
-  readonly revision: number
-  readonly authMode: 'password'
-}
-
-export interface CredentialClearResult {
-  readonly deviceId: DeviceId
-  readonly cleared: boolean
 }
 
 export interface ApprovalInput {
@@ -251,12 +189,6 @@ export interface DeviceServiceOptions extends Config {
   readonly warn?: (message: string, detail?: Record<string, unknown>) => void
   /** Milliseconds clock; injectable so audit windows and online state are deterministic. */
   readonly now?: () => number
-  /** AES key path override (`<pki>/device-cred.key` by default). */
-  readonly credentialKeyPath?: string
-  /** Test seam: pre-built cipher (temp key path). */
-  readonly credentialCipher?: DeviceCredentialCipher
-  /** Self-managed known_hosts for password targets. */
-  readonly deviceKnownHostsFile?: string
 }
 
 type DevicesRepository = RepositoryHandle<typeof DEVICES_STATEMENTS>
@@ -306,14 +238,6 @@ function newWorkspaceId(): string {
   return `ws_${randomUUID().replaceAll('-', '')}`
 }
 
-/** SQLite reports slot races as a UNIQUE constraint failure. */
-function isUniqueViolation(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    error.message.includes('UNIQUE constraint failed')
-  )
-}
-
 export class DeviceService {
   readonly store: StoreService
   readonly config: ResolvedDevicesConfig
@@ -332,9 +256,6 @@ export class DeviceService {
   readonly #repo: DevicesRepository
   readonly #now: () => number
   readonly #recoverPendingOnStart: boolean
-  readonly #credentialCipher: DeviceCredentialCipher
-  /** Self-managed known_hosts; the adapter isolates every password target to it. */
-  readonly deviceKnownHostsFile: string
   /** Last aggregated `device.seen` audit per device (monotonic milliseconds). */
   readonly #lastAuditAt = new Map<DeviceId, number>()
   #unsubscribe: (() => void) | undefined
@@ -352,15 +273,6 @@ export class DeviceService {
     this.#admission = options.admission
     this.#now = options.now ?? Date.now
     this.#recoverPendingOnStart = options.recoverPendingOnStart === true
-    const pkiDir = options.sshPkiDir ?? join(options.store.home, 'pki')
-    this.#credentialCipher =
-      options.credentialCipher ??
-      new DeviceCredentialCipher({
-        keyPath:
-          options.credentialKeyPath ?? defaultCredentialKeyPath(pkiDir),
-      })
-    this.deviceKnownHostsFile =
-      options.deviceKnownHostsFile ?? join(pkiDir, 'device-hostkeys')
     this.metrics = new MetricsRegistry(options.metrics)
     this.#repo = options.store.registerRepository(DEVICES_REPOSITORY, {
       migrations: DEVICES_MIGRATIONS,
@@ -383,6 +295,12 @@ export class DeviceService {
       ...(options.releaseCatalog === undefined
         ? {}
         : { releaseCatalog: options.releaseCatalog }),
+      ...(options.transport.getDeviceReleaseDigest === undefined
+        ? {}
+        : {
+            activeReleaseDigest: (deviceId: string) =>
+              options.transport.getDeviceReleaseDigest?.(deviceId),
+          }),
       ...(options.identityGeneration === undefined && this.identity === undefined
         ? {}
         : {
@@ -538,494 +456,6 @@ export class DeviceService {
   // approval state machine
   // -------------------------------------------------------------------------
 
-  /**
-   * Register a new device/enrollment and accept its `install` operation.
-   *
-   * Idempotent on `(requestKey, requestHash)`: a replay returns the original
-   * ids; the same key with a different hash is an operation conflict.
-   */
-  enroll(input: EnrollInput): EnrollResult {
-    const existing = this.#repo.get('get_operation_by_key', input.requestKey)
-    if (existing !== undefined) {
-      if (readString(existing.request_hash) !== input.requestHash) {
-        throw new DeviceError(
-          'OPERATION_CONFLICT',
-          'requestKey was already used with a different request hash',
-          { requestKey: input.requestKey, operationId: readString(existing.id) },
-        )
-      }
-      const deviceId = readString(existing.device_id)
-      const enrollmentId = readString(existing.enrollment_id)
-      const operationId = readString(existing.id)
-      if (deviceId !== undefined && enrollmentId !== undefined && operationId !== undefined) {
-        return { deviceId: deviceId as DeviceId, enrollmentId, operationId }
-      }
-      throw new DeviceError('OPERATION_CONFLICT', 'enrollment replay is missing its identity', {
-        requestKey: input.requestKey,
-      })
-    }
-
-    const target = this.config.sshTargets.find((entry) => entry.ref === input.sshTargetRef)
-    if (target === undefined) {
-      throw new DeviceError(
-        'TOOLCHAIN_UNAVAILABLE',
-        'the requested SSH target is not in the deployment allowlist',
-        { sshTargetRef: input.sshTargetRef },
-      )
-    }
-
-    const nowMs = this.#now()
-    const at = new Date(nowMs).toISOString()
-    const deviceId = newDeviceId()
-    const enrollmentId = newEnrollmentId()
-
-    this.store.withTx(() => {
-      this.#repo.run('insert_device', deviceId, input.name, JSON.stringify({}), at, at)
-      this.#repo.run(
-        'insert_enrollment',
-        enrollmentId,
-        deviceId,
-        1,
-        'pending',
-        'enroll',
-        input.sshTargetRef,
-        input.toolchainManifestId,
-        null,
-        null,
-        null,
-        null,
-        JSON.stringify([]),
-        at,
-        at,
-        at,
-      )
-      this.store.audit(`device:${deviceId}`, 'device.enroll', `enrollment:${enrollmentId}`, {
-        requestKey: input.requestKey,
-        requestHash: input.requestHash,
-        sshTargetRef: input.sshTargetRef,
-        toolchainManifestId: input.toolchainManifestId,
-      })
-    })
-
-    const accepted = this.deployments.accept({
-      deviceId,
-      kind: 'install',
-      requestKey: input.requestKey,
-      requestHash: input.requestHash,
-      sshTargetRef: input.sshTargetRef,
-      toolchainManifestId: input.toolchainManifestId,
-    })
-    return { deviceId, enrollmentId, operationId: accepted.operation.id }
-  }
-
-  /**
-   * Public dynamic registration (host/port/username[/password]).
-   *
-   * The normalized `(host, port, username)` slot is claimed atomically by a
-   * UNIQUE constraint. A replay of the same requestKey returns the original
-   * device/operation; a *different* key hitting an occupied slot is
-   * `TARGET_ALREADY_REGISTERED`. A password is encrypted before the
-   * transaction; its absence registers a key-mode target with no credential
-   * row. The password never appears in audit/hash/DTO.
-   */
-  enrollDynamic(input: EnrollDynamicInput): EnrollResult {
-    const replay = this.#replayEnrollment(input.requestKey, input.requestHash)
-    if (replay !== undefined) return replay
-
-    const host = normalizeSshHost(input.host)
-    const slot = this.#repo.get('find_target_slot', host, input.port, input.username)
-    if (slot !== undefined) {
-      throw new DeviceError(
-        'TARGET_ALREADY_REGISTERED',
-        'this SSH target slot is already registered to another device',
-        { deviceId: readString(slot.device_id) },
-      )
-    }
-
-    const nowMs = this.#now()
-    const at = new Date(nowMs).toISOString()
-    const deviceId = newDeviceId()
-    const enrollmentId = newEnrollmentId()
-    const targetRef = `dynamic:${deviceId}`
-    const authMode = input.password === undefined || input.password.length === 0 ? 'key' : 'password'
-    const encrypted =
-      authMode === 'password'
-        ? this.#credentialCipher.encrypt(deviceId, input.password ?? '')
-        : undefined
-
-    this.store.withTx(() => {
-      this.#repo.run('insert_device', deviceId, input.name, JSON.stringify({}), at, at)
-      try {
-        this.#repo.run(
-          'insert_target',
-          deviceId,
-          host,
-          input.port,
-          input.username,
-          authMode,
-          targetRef,
-          at,
-          at,
-        )
-      } catch (error) {
-        if (isUniqueViolation(error)) {
-          throw new DeviceError(
-            'TARGET_ALREADY_REGISTERED',
-            'this SSH target slot was claimed concurrently by another registration',
-            { host, port: input.port, username: input.username },
-          )
-        }
-        throw error
-      }
-      this.#repo.run(
-        'insert_enrollment',
-        enrollmentId,
-        deviceId,
-        1,
-        'pending',
-        'enroll',
-        targetRef,
-        input.toolchainManifestId,
-        null,
-        null,
-        null,
-        null,
-        JSON.stringify([]),
-        at,
-        at,
-        at,
-      )
-      if (encrypted !== undefined) {
-        this.#storeCredential(
-          deviceId,
-          encrypted,
-          1,
-          input.requestKey,
-          input.requestHash,
-          at,
-          true,
-        )
-      }
-      this.store.audit(`device:${deviceId}`, 'device.enroll', `enrollment:${enrollmentId}`, {
-        requestKey: input.requestKey,
-        requestHash: input.requestHash,
-        host,
-        port: input.port,
-        username: input.username,
-        authMode,
-        toolchainManifestId: input.toolchainManifestId,
-      })
-    })
-
-    const accepted = this.deployments.accept({
-      deviceId,
-      kind: 'install',
-      requestKey: input.requestKey,
-      requestHash: input.requestHash,
-      sshTargetRef: targetRef,
-      toolchainManifestId: input.toolchainManifestId,
-    })
-    return { deviceId, enrollmentId, operationId: accepted.operation.id }
-  }
-
-  /** Idempotent replay of a previously accepted enrollment request. */
-  #replayEnrollment(requestKey: string, requestHash: string): EnrollResult | undefined {
-    const existing = this.#repo.get('get_operation_by_key', requestKey)
-    if (existing === undefined) return undefined
-    if (readString(existing.request_hash) !== requestHash) {
-      throw new DeviceError(
-        'OPERATION_CONFLICT',
-        'requestKey was already used with a different request hash',
-        { requestKey, operationId: readString(existing.id) },
-      )
-    }
-    const deviceId = readString(existing.device_id)
-    const enrollmentId = readString(existing.enrollment_id)
-    const operationId = readString(existing.id)
-    if (deviceId !== undefined && enrollmentId !== undefined && operationId !== undefined) {
-      return { deviceId: deviceId as DeviceId, enrollmentId, operationId }
-    }
-    throw new DeviceError('OPERATION_CONFLICT', 'enrollment replay is missing its identity', {
-      requestKey,
-    })
-  }
-
-  // -------------------------------------------------------------------------
-  // SSH credentials / target resolution
-  // -------------------------------------------------------------------------
-
-  /**
-   * Rotate or first-store a password for an existing password-mode device.
-   *
-   * Same requestKey + hash is an idempotent replay (no revision bump); a new
-   * key increments the revision. The plaintext is encrypted before `withTx`.
-   */
-  setCredential(input: CredentialSetInput): CredentialResult {
-    const targetRow = this.#repo.get('get_target', input.deviceId)
-    if (targetRow === undefined) {
-      if (this.#repo.get('get_device', input.deviceId) === undefined) {
-        throw new DeviceError('DEVICE_NOT_FOUND', 'device does not exist', {
-          deviceId: input.deviceId,
-        })
-      }
-      throw new DeviceError(
-        'CREDENTIAL_NOT_APPLICABLE',
-        'this device uses key authentication and has no password slot',
-        { deviceId: input.deviceId },
-      )
-    }
-    if (String(targetRow.auth_mode) !== 'password') {
-      throw new DeviceError(
-        'CREDENTIAL_NOT_APPLICABLE',
-        'this device uses key authentication and has no password slot',
-        { deviceId: input.deviceId },
-      )
-    }
-
-    const existing = this.#repo.get('get_credential', input.deviceId)
-    if (existing !== undefined) {
-      const lastKey = readString(existing.last_request_key)
-      if (lastKey === input.requestKey) {
-        if (readString(existing.last_request_hash) !== input.requestHash) {
-          throw new DeviceError(
-            'OPERATION_CONFLICT',
-            'requestKey was already used with a different request hash',
-            { requestKey: input.requestKey },
-          )
-        }
-        return {
-          deviceId: input.deviceId as DeviceId,
-          revision: Number(existing.revision),
-          authMode: 'password',
-        }
-      }
-    }
-
-    const revision = existing === undefined ? 1 : Number(existing.revision) + 1
-    const encryption = this.#credentialCipher.encrypt(input.deviceId, input.password)
-    const at = this.#at()
-    this.store.withTx(() => {
-      this.#storeCredential(
-        input.deviceId,
-        encryption,
-        revision,
-        input.requestKey,
-        input.requestHash,
-        at,
-        existing === undefined,
-      )
-      this.store.audit(`device:${input.deviceId}`, 'device.credentials.set', `device:${input.deviceId}`, {
-        revision,
-        authMode: 'password',
-      })
-    })
-    return { deviceId: input.deviceId as DeviceId, revision, authMode: 'password' }
-  }
-
-  /** Remove the stored password; active deployments refuse with OPERATION_BUSY. */
-  clearCredential(deviceId: string): CredentialClearResult {
-    const device = this.#repo.get('get_device', deviceId)
-    if (device === undefined) {
-      throw new DeviceError('DEVICE_NOT_FOUND', 'device does not exist', { deviceId })
-    }
-    const target = this.#repo.get('get_target', deviceId)
-    if (target === undefined || String(target.auth_mode) !== 'password') {
-      throw new DeviceError(
-        'CREDENTIAL_NOT_APPLICABLE',
-        'this device uses key authentication and has no stored password',
-        { deviceId },
-      )
-    }
-    const cleared = this.store.withTx(() => {
-      const active = this.#repo.get('find_active_operation', deviceId)
-      if (active !== undefined) {
-        throw new DeviceError(
-          'OPERATION_BUSY',
-          'a deployment is still running for this device; retry after it settles',
-          { deviceId, operationId: readString(active.id), state: readString(active.state) },
-        )
-      }
-      const existing = this.#repo.get('get_credential', deviceId)
-      if (existing === undefined) return false
-      this.#repo.run('delete_credential', deviceId)
-      this.store.audit(`device:${deviceId}`, 'device.credentials.clear', `device:${deviceId}`, {
-        revision: Number(existing.revision),
-      })
-      return true
-    })
-    return { deviceId: deviceId as DeviceId, cleared }
-  }
-
-  #storeCredential(
-    deviceId: string,
-    encrypted: EncryptedCredential,
-    revision: number,
-    requestKey: string,
-    requestHash: string,
-    at: string,
-    insert: boolean,
-  ): void {
-    if (insert) {
-      this.#repo.run(
-        'insert_credential',
-        deviceId,
-        encrypted.nonce,
-        encrypted.ciphertext,
-        encrypted.tag,
-        encrypted.algorithm,
-        revision,
-        requestKey,
-        requestHash,
-        at,
-        at,
-      )
-      return
-    }
-    this.#repo.run(
-      'update_credential',
-      encrypted.nonce,
-      encrypted.ciphertext,
-      encrypted.tag,
-      encrypted.algorithm,
-      revision,
-      requestKey,
-      requestHash,
-      at,
-      deviceId,
-    )
-  }
-
-  /**
-   * The adapter's shared resolver for `run` and `recover`.
-   *
-   * A password-mode target with no stored credential returns
-   * `CREDENTIAL_REQUIRED`; it never falls back to key authentication. `recover`
-   * goes through the same path, so a restart cannot silently downgrade auth.
-   */
-  resolveSshDeploymentTarget(request: SshBootstrapRequest): SshTargetResolution {
-    const ref = request.sshTargetRef
-    if (ref === undefined) {
-      return {
-        error: {
-          code: 'SSH_TARGET_UNKNOWN',
-          message: 'the operation has no SSH target reference',
-          retryable: false,
-        },
-      }
-    }
-    if (ref.startsWith('dynamic:')) {
-      const deviceId = ref.slice('dynamic:'.length)
-      const target = this.#repo.get('get_target', deviceId)
-      if (target === undefined) {
-        return {
-          error: {
-            code: 'SSH_TARGET_UNKNOWN',
-            message: 'the dynamic SSH target is no longer registered',
-            retryable: false,
-          },
-        }
-      }
-      const authMode = String(target.auth_mode) === 'password' ? 'password' : 'key'
-      const fingerprint = readString(target.host_key_fingerprint)
-      const base: SshDeployTarget = {
-        ref,
-        name: readString(this.#repo.get('get_device', deviceId)?.name) ?? deviceId,
-        host: String(target.host),
-        user: String(target.username),
-        port: Number(target.port),
-        authMode,
-        // Dynamic targets own their known_hosts (TOFU) for both auth modes;
-        // key mode must not fall back to the interactive user's SSH config.
-        managedKnownHosts: true,
-        knownHostsFile: this.deviceKnownHostsFile,
-        ...(fingerprint === undefined ? {} : { hostKeyFingerprint: fingerprint }),
-      }
-      if (authMode !== 'password') return { target: base }
-      const credential = this.#repo.get('get_credential', deviceId)
-      if (credential === undefined) {
-        return {
-          error: {
-            code: 'CREDENTIAL_REQUIRED',
-            message: 'no SSH password is stored for this device; set it before retrying',
-            retryable: false,
-          },
-        }
-      }
-      try {
-        const password = this.#credentialCipher.decrypt(deviceId, {
-          nonce: String(credential.nonce),
-          ciphertext: String(credential.ciphertext),
-          tag: String(credential.tag),
-          algorithm: String(credential.algorithm),
-        })
-        return { target: { ...base, password } }
-      } catch (error) {
-        const code =
-          error instanceof DeviceCredentialError && error.code === 'CREDENTIAL_KEY_UNAVAILABLE'
-            ? 'CREDENTIAL_KEY_UNAVAILABLE'
-            : 'CREDENTIAL_CORRUPT'
-        return {
-          error: {
-            code,
-            message:
-              code === 'CREDENTIAL_KEY_UNAVAILABLE'
-                ? 'the device credential key is missing or corrupt; passwords cannot be decrypted'
-                : 'the stored password failed authentication',
-            retryable: false,
-          },
-        }
-      }
-    }
-
-    const configured = this.config.sshTargets.find((entry) => entry.ref === ref)
-    if (configured === undefined) {
-      return {
-        error: {
-          code: 'SSH_TARGET_UNKNOWN',
-          message: 'the SSH target is not in the deployment allow-list',
-          retryable: false,
-        },
-      }
-    }
-    return {
-      target: {
-        ref: configured.ref,
-        name: configured.name,
-        host: configured.host,
-        user: configured.user,
-        port: configured.port,
-        authMode: 'key',
-        ...(configured.hostKeyFingerprint === undefined
-          ? {}
-          : { hostKeyFingerprint: configured.hostKeyFingerprint }),
-        ...(this.config.sshIdentityFile === undefined
-          ? {}
-          : { identityFile: this.config.sshIdentityFile }),
-        ...(this.config.sshKnownHostsFile === undefined
-          ? {}
-          : { knownHostsFile: this.config.sshKnownHostsFile }),
-      },
-    }
-  }
-
-  /** Persist the TOFU fingerprint only after a real handshake verified it. */
-  recordHostKeyVerified(facts: {
-    readonly ref: string
-    readonly fingerprint: string
-  }): void {
-    if (!facts.ref.startsWith('dynamic:')) return
-    const deviceId = facts.ref.slice('dynamic:'.length)
-    if (this.#repo.get('get_target', deviceId) === undefined) return
-    this.store.withTx(() => {
-      this.#repo.run(
-        'set_target_host_key',
-        facts.fingerprint,
-        1,
-        this.#at(),
-        deviceId,
-      )
-    })
-  }
   approve(input: ApprovalInput): DeviceDtoV2 {
     this.store.withTx(() => {
       const row = this.#requiredEnrollment(input.deviceId)
@@ -1294,6 +724,12 @@ export class DeviceService {
     if (envelope.payload.deviceId !== context.peerDeviceId) return
     if (envelope.payload.bootId !== context.bootId) return
     this.metrics.ingest(envelope.payload)
+    // Metrics are only accepted from an `active` peer, so the first sample is
+    // the earliest authenticated proof that a bootstrap install actually ran.
+    const at = new Date(this.#now()).toISOString()
+    this.store.withTx(() => {
+      this.#settleBootstrapInstall(envelope.payload.deviceId, at)
+    })
   }
 
   #recordSeen(event: DeviceSeenEvent): void {
@@ -1319,6 +755,10 @@ export class DeviceService {
       )
       // Observed v1 devices become pending enrollments; never auto-approved.
       this.#ensureEnrollment(event.deviceId, 'observed', at)
+      // Bootstrap installs create their `install` operation at claim time.
+      // Settle it only once an approved device's `/node` broker is active;
+      // otherwise the queued row would hold the mutation slot forever.
+      this.#settleBootstrapInstall(event.deviceId, at)
 
       const lastAudit = this.#lastAuditAt.get(event.deviceId)
       const windowElapsed =
@@ -1335,6 +775,43 @@ export class DeviceService {
     })
 
     if (audited) this.#lastAuditAt.set(event.deviceId, nowMs)
+  }
+
+  #settleBootstrapInstall(deviceId: string, at: string): void {
+    const activeDigest = this.#transport.getDeviceReleaseDigest?.(deviceId)
+    if (activeDigest === undefined) return
+    const enrollment = this.#repo.get('find_latest_enrollment', deviceId)
+    if (readString(enrollment?.state) !== 'approved') return
+    const operation = this.#repo.get('latest_install_operation_for_device', deviceId)
+    if (operation === undefined) return
+    const operationId = readString(operation.id)
+    if (operationId === undefined) return
+    const state = readString(operation.state)
+    if (state === 'succeeded' || state === 'failed' || state === 'awaiting_final_receipt') {
+      return
+    }
+    this.#repo.run(
+      'update_operation',
+      'succeeded',
+      'succeeded',
+      activeDigest,
+      null,
+      '[]',
+      null,
+      at,
+      operationId,
+    )
+    this.store.audit(
+      `device:${deviceId}`,
+      'deployment.succeeded',
+      `operation:${operationId}`,
+      {
+        kind: 'bootstrap-install',
+        state: 'succeeded',
+        targetDigest: activeDigest,
+        source: 'active-broker',
+      },
+    )
   }
 
   #recordSuperseded(event: DeviceSupersededEvent): void {
@@ -1485,13 +962,23 @@ export class DeviceService {
     const dispatchable = state === 'approved' && connection.phase === 'active' && online
 
     const operation = this.deployments.latestForDevice(id)
-    const ssh = this.#sshTargetView(id, enrollment)
+    const generation = this.identity?.currentGeneration(id)
+    const identityGeneration =
+      generation === undefined || generation <= 0 ? {} : { identityGeneration: generation }
+    const maintenanceEpoch =
+      typeof this.#transport.getMaintenanceEpoch === 'function'
+        ? this.#transport.getMaintenanceEpoch(id, enrollmentId)
+        : undefined
+    const maintenanceReady =
+      typeof this.#transport.getMaintenanceEpoch === 'function'
+        ? { maintenanceReady: maintenanceEpoch !== undefined }
+        : {}
     const deployment: DeviceDeployment =
       operation === undefined
         ? { state: 'queued' }
         : {
             operationId: operation.id,
-            state: legacyDeploymentState(operation.state),
+            state: operation.state,
             ...(operation.releaseDigest === undefined
               ? {}
               : { releaseDigest: operation.releaseDigest }),
@@ -1513,44 +1000,11 @@ export class DeviceService {
         dispatchable,
         deployment,
         tools: this.listTools(id),
-        ...(ssh === undefined ? {} : { ssh }),
+        ...identityGeneration,
+        ...maintenanceReady,
       },
       this.metrics.view(id, { online }),
     )
-  }
-
-  /** Public SSH facts; host key fingerprint is distinct from mTLS SPKI. */
-  #sshTargetView(deviceId: string, enrollment: Row): DeviceSshTargetView | undefined {
-    const target = this.#repo.get('get_target', deviceId)
-    if (target !== undefined) {
-      const fingerprint = readString(target.host_key_fingerprint)
-      const credential = this.#repo.get('get_credential', deviceId)
-      return {
-        host: String(target.host),
-        port: Number(target.port),
-        username: String(target.username),
-        authMode: String(target.auth_mode) === 'password' ? 'password' : 'key',
-        hostKeyVerified: Number(target.host_key_verified) === 1,
-        ...(fingerprint === undefined ? {} : { hostKeyFingerprint: fingerprint }),
-        ...(credential === undefined
-          ? {}
-          : { credentialRevision: Number(credential.revision) }),
-      }
-    }
-    const ref = readString(enrollment.ssh_target_ref)
-    if (ref === undefined || ref.startsWith('dynamic:')) return undefined
-    const configured = this.config.sshTargets.find((entry) => entry.ref === ref)
-    if (configured === undefined) return undefined
-    return {
-      host: configured.host,
-      port: configured.port,
-      username: configured.user,
-      authMode: 'key',
-      hostKeyVerified: false,
-      ...(configured.hostKeyFingerprint === undefined
-        ? {}
-        : { hostKeyFingerprint: configured.hostKeyFingerprint }),
-    }
   }
 
   #connectionView(deviceId: string): DeviceConnection {

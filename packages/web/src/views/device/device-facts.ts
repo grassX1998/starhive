@@ -168,7 +168,7 @@ export interface MaintenanceGate {
   readonly reason: string
   /** Explicit false blocks; an unadvertised capability is unknown, not true. */
   readonly capability: CapabilityFact
-  /** Observable proxy: the DTO has no separate maintenance-ready field. */
+  /** Server-projected maintenance readiness (unknown → online proxy). */
   readonly readiness: ReadyFact
   readonly slot: 'free' | 'occupied'
   readonly slotInstall: boolean
@@ -195,13 +195,15 @@ export function maintenanceGate(
         ? 'supported'
         : 'unknown'
   const explicitReady =
-    typeof capabilities['maintenanceReady'] === 'boolean'
-      ? capabilities['maintenanceReady']
-      : typeof capabilities['maintenance'] === 'object' &&
-          capabilities['maintenance'] !== null &&
-          typeof (capabilities['maintenance'] as { ready?: unknown }).ready === 'boolean'
-        ? (capabilities['maintenance'] as { ready: boolean }).ready
-        : undefined
+    typeof device.maintenanceReady === 'boolean'
+      ? device.maintenanceReady
+      : typeof capabilities['maintenanceReady'] === 'boolean'
+        ? capabilities['maintenanceReady']
+        : typeof capabilities['maintenance'] === 'object' &&
+            capabilities['maintenance'] !== null &&
+            typeof (capabilities['maintenance'] as { ready?: unknown }).ready === 'boolean'
+          ? (capabilities['maintenance'] as { ready: boolean }).ready
+          : undefined
   const readiness: ReadyFact =
     explicitReady === undefined ? (device.online ? 'ready' : 'not-ready') : explicitReady ? 'ready' : 'not-ready'
   const occupied = isSlotOccupied(device, operation)

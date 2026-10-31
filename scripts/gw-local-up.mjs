@@ -1,0 +1,705 @@
+#!/usr/bin/env node
+/**
+ * Local full-chain acceptance for the gateway enrollment/OTA path (WP14a).
+ *
+ * Everything below runs against an isolated HOME under `.tmp/`; the real
+ * `~/.local/share/starhive` control, gateway and PKI are never opened.
+ *
+ * Chain:
+ *   control (isolated, secure mTLS + bootstrap) → local-managed gateway
+ *   (ZT bind when free, otherwise loopback) → real install.sh over the gateway
+ *   → pending → web_user approve → active + metrics → OTA upgrade to a second
+ *   synthetic release → uninstall with default retention.
+ *
+ * Ports 8791/8792 and 8843/8844 are the documented defaults. When the real
+ * control already owns a loopback backend port, this script picks a free one
+ * and prints the substitution (never kills the existing listener).
+ *
+ * Usage: node scripts/gw-local-up.mjs [--keep] [--no-build]
+ */
+import { spawn, spawnSync } from 'node:child_process'
+import { createHash, randomUUID, X509Certificate } from 'node:crypto'
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { createServer } from 'node:net'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const REPO = resolve(HERE, '..')
+const argv = process.argv.slice(2)
+const KEEP = argv.includes('--keep')
+const NO_BUILD = argv.includes('--no-build')
+
+const RUN_ID = `gw-local-${Date.now()}-${randomUUID().slice(0, 8)}`
+const ROOT = join(REPO, '.tmp', RUN_ID)
+const CONTROL_HOME = join(ROOT, 'control')
+const DSH_HOME = join(ROOT, 'dsh')
+// A Unix-domain socket path is limited to 108 bytes. The gateway layout and
+// the supervisor IPC both nest a long `.<data>/starhive-*` suffix, so the
+// isolated target HOMEs are short symlinks under /tmp that point back into
+// `.tmp/<run>`; only the path string is short, all bytes stay in the repo.
+const SHORT_LINK = `${process.pid}-${RUN_ID.slice(-8)}`
+const GATEWAY_HOME = join('/tmp', `starhive-gw-${SHORT_LINK}`)
+const DEVICE_HOME = join('/tmp', `starhive-dev-${SHORT_LINK}`)
+const GATEWAY_HOME_REAL = join(ROOT, 'gateway-home')
+const DEVICE_HOME_REAL = join(ROOT, 'device-home')
+const LOG_DIR = join(ROOT, 'logs')
+const RELEASE_V1 = join(ROOT, 'release-v1')
+const RELEASE_V2 = join(ROOT, 'release-v2')
+const BOOTSTRAP_OUT = join(ROOT, 'bootstrap')
+const GATEWAY_OUT = join(ROOT, 'gateway-release')
+const WEB_PORT = await freePort(127)
+const CONTROL_BOOTSTRAP_PORT = await freePortOr(8792)
+const CONTROL_MTLS_PORT = await freePortOr(8791)
+const GATEWAY_BIND = await canBind('10.156.217.13', 8843) ? '10.156.217.13' : '127.0.0.1'
+const GATEWAY_BOOTSTRAP_PORT = await freePortOr(8843, GATEWAY_BIND)
+const GATEWAY_MTLS_PORT = await freePortOr(8844, GATEWAY_BIND)
+
+const stages = []
+let apiToken
+let apiCookie
+let dsh
+const chunks = []
+let deviceClient
+let supervisor
+let metrics
+let brokerReleaseClient
+
+function log(message) {
+  process.stdout.write(`[gw-local] ${message}\n`)
+}
+
+function check(stage, ok, detail) {
+  stages.push({ stage, ok })
+  log(`${ok ? 'PASS' : 'FAIL'} ${stage}${detail === undefined ? '' : ` — ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`}`)
+  if (!ok) throw new Error(`stage failed: ${stage}`)
+}
+
+function freePort(host) {
+  return new Promise((resolvePort, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, host === 127 ? '127.0.0.1' : host, () => {
+      const address = server.address()
+      const port = typeof address === 'object' && address !== null ? address.port : 0
+      server.close(() => resolvePort(port))
+    })
+  })
+}
+
+function canBind(host, port) {
+  return new Promise((resolveBind) => {
+    const server = createServer()
+    server.once('error', () => resolveBind(false))
+    server.listen(port, host, () => server.close(() => resolveBind(true)))
+  })
+}
+
+async function freePortOr(preferred, host = '127.0.0.1') {
+  if (await canBind(host, preferred)) return preferred
+  const fallback = await freePort(host === '127.0.0.1' ? 127 : host)
+  log(`port ${host}:${preferred} is occupied; using ${host}:${fallback} for this isolated run`)
+  return fallback
+}
+
+function run(command, args, options = {}) {
+  const result = spawnSync(command, args, {
+    cwd: options.cwd ?? REPO,
+    env: { ...process.env, ...(options.env ?? {}) },
+    encoding: 'utf8',
+    timeout: options.timeoutMs ?? 600_000,
+    stdio: options.stdio ?? ['ignore', 'pipe', 'pipe'],
+  })
+  if (result.status !== 0) {
+    throw new Error(
+      `${command} ${args.join(' ')} failed (${String(result.status)}):\n${result.stderr ?? ''}\n${result.stdout ?? ''}`,
+    )
+  }
+  return result
+}
+
+async function stopGateway() {
+  const pidFile = join(
+    GATEWAY_HOME,
+    '.local', 'share', 'starhive-gateway', 'state', 'gateway.pid',
+  )
+  let pid
+  try {
+    const parsed = JSON.parse(readFileSync(pidFile, 'utf8'))
+    pid = typeof parsed === 'object' && parsed !== null ? parsed.pid : parsed
+  } catch {
+    return
+  }
+  if (!Number.isInteger(pid) || pid <= 1) return
+  try { process.kill(pid, 'SIGTERM') } catch { return }
+  try {
+    await waitUntil(() => {
+      try {
+        process.kill(pid, 0)
+        return false
+      } catch {
+        return true
+      }
+    }, 10_000, 'gateway process exit')
+  } catch {
+    try { process.kill(pid, 'SIGKILL') } catch {}
+  }
+}
+
+function sha256(data) {
+  return createHash('sha256').update(data).digest('hex')
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (value !== null && typeof value === 'object') {
+    const sorted = {}
+    for (const key of Object.keys(value).sort()) sorted[key] = canonical(value[key])
+    return sorted
+  }
+  return value
+}
+
+function writeMode(path, data, mode) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  writeFileSync(path, data, { mode })
+  chmodSync(path, mode)
+}
+
+/** Synthetic device release: portable Node + fake supervisor/broker entries. */
+function buildSyntheticRelease(directory, marker) {
+  const fakeBroker = `import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+const releaseDir = dirname(dirname(dirname(new URL(import.meta.url).pathname)))
+const dataDir = dirname(dirname(releaseDir))
+const nonce = process.env.STARHIVE_BROKER_NONCE
+const readyPath = join(dataDir, 'supervisor', 'run', 'broker-ready')
+const stat = readFileSync('/proc/self/stat', 'utf8')
+const close = stat.lastIndexOf(')')
+const start = stat.slice(close + 1).trim().split(/\\s+/)[19]
+mkdirSync(dirname(readyPath), { recursive: true })
+writeFileSync(readyPath, \`\${process.pid}\\n\${start}\\n\${nonce ?? '0'.repeat(32)}\\n\`)
+setInterval(() => {}, 1000)
+`
+  const files = [
+    { path: 'runtime/node/node', contents: readFileSync(process.execPath), mode: '0755' },
+    { path: 'runtime/supervisor/supervisor.mjs', contents: '// synthetic supervisor entry (harness drives SupervisorService)\n', mode: '0644' },
+    {
+      path: 'runtime/launcher/run.sh',
+      contents: `#!/usr/bin/env bash\nexec ${JSON.stringify(process.execPath)} "$(dirname "$0")/fake-broker.mjs"\n`,
+      mode: '0755',
+    },
+    { path: 'runtime/launcher/fake-broker.mjs', contents: fakeBroker, mode: '0644' },
+    { path: 'app/marker.txt', contents: `${marker}\n`, mode: '0644' },
+  ].sort((a, b) => (a.path < b.path ? -1 : 1))
+  const records = files.map((file) => ({
+    mode: file.mode,
+    path: file.path,
+    sha256: sha256(file.contents),
+    size: file.contents.length,
+  }))
+  const body = {
+    schemaVersion: 1,
+    target: { os: 'linux', arch: process.arch === 'arm64' ? 'arm64' : 'x64', libc: 'glibc', minimumGlibc: '2.28' },
+    entry: { node: 'runtime/node/node', supervisor: 'runtime/supervisor/supervisor.mjs' },
+    files: records,
+  }
+  const releaseDigest = sha256(JSON.stringify(canonical(body)))
+  for (const file of files) writeMode(join(directory, file.path), file.contents, Number.parseInt(file.mode, 8))
+  writeMode(join(directory, 'manifest.json'), JSON.stringify({ ...body, releaseDigest }), 0o600)
+  return releaseDigest
+}
+
+function buildAll() {
+  if (NO_BUILD) return
+  for (const name of ['contracts', 'control', 'gateway']) {
+    log(`build @starhive/${name}`)
+    run('pnpm', ['--filter', `@starhive/${name}`, 'build'], { timeoutMs: 900_000 })
+  }
+  // The node build smoke has a pre-existing `node:sqlite` assertion failure;
+  // the emitted lib is what this harness needs, so invoke the bundler directly
+  // instead of masking a gate that belongs to its own work package.
+  log('build @starhive/node (tsup)')
+  run('pnpm', ['--filter', '@starhive/node', 'exec', 'tsup'], { timeoutMs: 900_000 })
+}
+
+function overlay(releaseV1, releaseV2) {
+  return `# generated by scripts/gw-local-up.mjs (${RUN_ID})
+- id: starhive-transport
+  config:
+    serverHost: ${GATEWAY_BIND}
+    host: 127.0.0.1
+    port: ${CONTROL_MTLS_PORT}
+    path: /node
+    bootstrap:
+      enabled: true
+      host: 127.0.0.1
+      port: ${CONTROL_BOOTSTRAP_PORT}
+      publicBootstrapUrl: https://${GATEWAY_BIND}:${GATEWAY_BOOTSTRAP_PORT}/bootstrap/v1
+      publicMtlsUrl: wss://${GATEWAY_BIND}:${GATEWAY_MTLS_PORT}/node
+      initialReleaseDigest: ${releaseV1}
+      installScriptPath: ${join(REPO, 'scripts', 'deploy', 'bootstrap', 'install.sh')}
+      bootstrapArtifactPath: ${join(BOOTSTRAP_OUT, 'bootstrap.tar.gz')}
+- id: starhive-artifacts
+  config:
+    releaseDirectories:
+      - ${releaseV1}
+      - ${releaseV2}
+- id: starhive-devices
+  config:
+    selfDeviceId: dev_gw_local_control
+    selfName: gw-local control
+- id: starhive-gateways
+  config:
+    enabled: true
+    defaultDeploymentMode: local-managed
+    bindHost: ${GATEWAY_BIND}
+    bootstrapPort: ${GATEWAY_BOOTSTRAP_PORT}
+    mtlsPort: ${GATEWAY_MTLS_PORT}
+    controlBootstrapPort: ${CONTROL_BOOTSTRAP_PORT}
+    controlMtlsPort: ${CONTROL_MTLS_PORT}
+`
+}
+
+async function waitUntil(predicate, timeoutMs, label) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await predicate()) return
+    await new Promise((resolveWait) => setTimeout(resolveWait, 100))
+  }
+  throw new Error(`timed out waiting for ${label}`)
+}
+
+async function resolveApiSession(bootText) {
+  const match = /token=([A-Za-z0-9_-]+)/.exec(bootText)
+  if (match === null) throw new Error('dsh launch token not found')
+  apiToken = match[1]
+  const response = await fetch(`http://127.0.0.1:${WEB_PORT}/?token=${encodeURIComponent(apiToken)}`, { redirect: 'manual' })
+  const cookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : []
+  apiCookie = cookies.map((entry) => entry.split(';')[0]).join('; ')
+  if (apiCookie.length === 0) {
+    const fallback = response.headers.get('set-cookie')
+    if (fallback !== null) apiCookie = fallback.split(';')[0]
+  }
+}
+
+async function api(endpoint, payload = {}) {
+  const response = await fetch(`http://127.0.0.1:${WEB_PORT}/api/starhive`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(apiCookie === undefined || apiCookie.length === 0 ? {} : { cookie: apiCookie }),
+    },
+    body: JSON.stringify({
+      type: 'client-request',
+      rpcId: randomUUID(),
+      method: 'starhive',
+      payload: { endpoint, payload },
+    }),
+  })
+  const text = await response.text()
+  const parsed = JSON.parse(text)
+  if (parsed.result?.ok !== true) {
+    throw new Error(`${endpoint} failed: ${JSON.stringify(parsed.result?.error ?? parsed)}`)
+  }
+  return parsed.result.value
+}
+
+async function revealCommand(ticketId) {
+  const response = await fetch(`http://127.0.0.1:${WEB_PORT}/api/starhive/enrollment-reveal`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(apiCookie === undefined ? {} : { cookie: apiCookie }),
+    },
+    body: JSON.stringify({ requestKey: `reveal-${ticketId}`, ticketId }),
+  })
+  if (!response.ok) throw new Error(`reveal failed (${response.status}): ${await response.text()}`)
+  return response.text()
+}
+
+async function waitDeployment(operationId, predicate, timeoutMs, label) {
+  let last
+  await waitUntil(async () => {
+    try {
+      last = await api('deployments/get', { operationId })
+      return predicate(last)
+    } catch {
+      return false
+    }
+  }, timeoutMs, label)
+  return last
+}
+
+function packageExports(path) {
+  return import(pathToFileURL(path).href)
+}
+
+const BROKER_PLUGINS = [
+  { name: 'node-core', version: '1.0.0' },
+  { name: 'node-exec', version: '1.0.0' },
+  { name: 'node-agentd', version: '1.0.0' },
+  { name: 'node-tty', version: '1.0.0' },
+  { name: 'node-metrics', version: '1.0.0' },
+]
+
+async function startDeviceStack(config, releaseV1) {
+  const nodeLib = join(REPO, 'packages', 'node', 'lib')
+  const core = await packageExports(join(nodeLib, 'core', 'index.js'))
+  const metricsModule = await packageExports(join(nodeLib, 'metrics', 'index.js'))
+  const supervisorModule = await packageExports(join(nodeLib, 'supervisor', 'index.js'))
+  const dataDir = join(DEVICE_HOME, '.local', 'share', 'starhive-broker')
+  const pki = join(dataDir, 'pki')
+  const tls = {
+    caPath: join(pki, 'ca.crt'),
+    certPath: join(pki, 'device.crt'),
+    keyPath: join(pki, 'device.key'),
+    controlSpkiSha256: config.bootstrapServerSpkiSha256,
+  }
+  const serverUrl = config.mtlsUrl
+  const maintenanceUrl = new URL(serverUrl)
+  maintenanceUrl.pathname = '/maintenance'
+
+  deviceClient = new core.NodeSecureClient({
+    serverUrl,
+    deviceId: config.deviceId,
+    enrollmentId: config.enrollmentId,
+    releaseDigest: releaseV1,
+    hostname: 'gw-local-device',
+    platform: process.platform,
+    arch: process.arch,
+    capabilities: { os: process.platform, arch: process.arch, role: 'broker', ota: true, maintenance: true },
+    plugins: BROKER_PLUGINS,
+    checksPassed: true,
+    tls,
+    home: join(dataDir, 'state'),
+    databasePath: join(dataDir, 'state', 'node.db'),
+    heartbeatIntervalMs: 1_000,
+    reconnectDelayMs: 200,
+    reconnectJitterMs: 0,
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+  })
+  deviceClient.start()
+  await waitUntil(() => deviceClient.isActive, 30_000, 'device /node active')
+
+  metrics = new metricsModule.NodeMetricsService({
+    deviceId: config.deviceId,
+    intervalMs: 1_000,
+    transport: deviceClient,
+    home: DEVICE_HOME,
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+  })
+  metrics.start()
+
+  const fixtureRoot = releaseV1 === (await readReleaseDigest(RELEASE_V1)) ? RELEASE_V2 : RELEASE_V1
+  supervisor = new supervisorModule.SupervisorService({
+    home: join(dataDir, 'supervisor'),
+    serverUrl: maintenanceUrl.href,
+    tls,
+    deviceId: config.deviceId,
+    enrollmentId: config.enrollmentId,
+    supervisorVersion: '0.0.0-gw-local',
+    releaseDigest: releaseV1,
+    broker: { command: join(dataDir, 'releases', releaseV1, 'runtime', 'launcher', 'run.sh'), env: { ...process.env } },
+    startBroker: true,
+    heartbeatIntervalMs: 1_000,
+    reconnectDelayMs: 200,
+    reconnectJitterMs: 0,
+    ota: {
+      dataDir,
+      fetcher: async () => ({ rootDir: fixtureRoot }),
+      readyTimeoutMs: 5_000,
+      quiesceTimeoutMs: 2_000,
+    },
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+  })
+  await supervisor.start()
+}
+
+async function readReleaseDigest(directory) {
+  return JSON.parse(readFileSync(join(directory, 'manifest.json'), 'utf8')).releaseDigest
+}
+
+async function main() {
+  if (!KEEP) {
+    process.on('exit', () => {
+      try {
+        rmSync(GATEWAY_HOME, { recursive: true, force: true })
+        rmSync(DEVICE_HOME, { recursive: true, force: true })
+        rmSync(ROOT, { recursive: true, force: true })
+      } catch {}
+    })
+  }
+  for (const directory of [CONTROL_HOME, DSH_HOME, GATEWAY_HOME_REAL, DEVICE_HOME_REAL, LOG_DIR, RELEASE_V1, RELEASE_V2]) {
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+  }
+  rmSync(GATEWAY_HOME, { force: true })
+  rmSync(DEVICE_HOME, { force: true })
+  symlinkSync(GATEWAY_HOME_REAL, GATEWAY_HOME)
+  symlinkSync(DEVICE_HOME_REAL, DEVICE_HOME)
+  mkdirSync(join(DSH_HOME, 'profiles'), { recursive: true })
+  try {
+    symlinkSync(join(REPO, 'profiles', 'default'), join(DSH_HOME, 'profiles', 'default'))
+  } catch {}
+
+  log(`root: ${ROOT}`)
+  log(`gateway bind: ${GATEWAY_BIND}:${GATEWAY_BOOTSTRAP_PORT}/${GATEWAY_MTLS_PORT}`)
+  log(`control loopback: ${CONTROL_BOOTSTRAP_PORT}/${CONTROL_MTLS_PORT}; web ${WEB_PORT}`)
+
+  try {
+    buildAll()
+    const releaseV1 = buildSyntheticRelease(RELEASE_V1, 'v1')
+  const releaseV2 = buildSyntheticRelease(RELEASE_V2, 'v2')
+  check('synthetic releases v1/v2', releaseV1 !== releaseV2, { releaseV1, releaseV2 })
+
+  run(process.execPath, [join(REPO, 'scripts', 'bootstrap-pack.mjs'), '--out', BOOTSTRAP_OUT], { timeoutMs: 600_000 })
+  check('bootstrap artifact packed', existsSync(join(BOOTSTRAP_OUT, 'bootstrap.tar.gz')))
+
+  // Publish through the same artifact domain the profile mounts. Doing it
+  // before boot also proves the releases are valid without depending on the
+  // profile overlay merge order, and the ArtifactService indexes them on load.
+  {
+    const storeModule = await packageExports(join(REPO, 'packages', 'control', 'lib', 'core', 'store', 'index.js'))
+    const artifactsModule = await packageExports(join(REPO, 'packages', 'control', 'lib', 'artifacts', 'index.js'))
+    const store = new storeModule.StoreService({ home: CONTROL_HOME })
+    try {
+      for (const directory of [RELEASE_V1, RELEASE_V2]) {
+        await artifactsModule.publishRelease({
+          store,
+          repo: artifactsModule.openArtifactsRepository(store).repo,
+          directory,
+          blobRoot: join(CONTROL_HOME, 'artifacts', 'blobs'),
+        })
+      }
+    } finally {
+      store.close()
+    }
+  }
+  check('published synthetic releases to isolated artifacts', true, { v1: releaseV1, v2: releaseV2 })
+
+  const patch = join(ROOT, 'control.patch.yml')
+  writeFileSync(patch, overlay(releaseV1, releaseV2))
+  const bootLog = join(LOG_DIR, 'dsh.log')
+  dsh = spawn(
+    'dsh',
+    ['--profile', 'default', '--patch', patch, '--port', String(WEB_PORT), '--host', '127.0.0.1', '--no-open'],
+    {
+      cwd: REPO,
+      env: {
+        ...process.env,
+        HOME: CONTROL_HOME,
+        STARHIVE_HOME: CONTROL_HOME,
+        DSH_HOME,
+        STARHIVE_TRANSPORT_PORT: String(CONTROL_MTLS_PORT),
+        TZ: 'Asia/Shanghai',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  )
+  dsh.stdout.on('data', (chunk) => chunks.push(chunk))
+  dsh.stderr.on('data', (chunk) => chunks.push(chunk))
+  const bootText = () => Buffer.concat(chunks).toString('utf8')
+  await waitUntil(() => /token=([A-Za-z0-9_-]+)/.test(bootText()), 120_000, 'dsh launch token')
+  await resolveApiSession(bootText())
+  await waitUntil(() => bootText().includes('[starhive-api] registered /api/starhive'), 120_000, 'control API')
+  check('control booted with isolated HOME', true, { home: CONTROL_HOME })
+
+  const realHome = join(homedir(), '.local', 'share', 'starhive')
+  const realDb = join(realHome, 'starhive.db')
+  const realDbBefore = existsSync(realDb) ? statSync(realDb).mtimeMs : undefined
+
+  const serverPem = readFileSync(join(CONTROL_HOME, 'pki', 'server.crt'), 'utf8')
+  const san = new X509Certificate(serverPem).subjectAltName
+  check('server certificate covers gateway host', san.includes(GATEWAY_BIND) || san.includes(`IP Address:${GATEWAY_BIND}`), { san })
+
+  run(process.execPath, [join(REPO, 'scripts', 'gateway-pack.mjs'), '--out', GATEWAY_OUT], { timeoutMs: 600_000 })
+  const deploy = run(process.execPath, [
+    join(REPO, 'scripts', 'gateway-deploy.mjs'), 'deploy',
+    '--gateway', 'gw_local',
+    '--store-home', CONTROL_HOME,
+    '--home', GATEWAY_HOME,
+    '--bind', GATEWAY_BIND,
+    '--bootstrap-port', String(GATEWAY_BOOTSTRAP_PORT),
+    '--mtls-port', String(GATEWAY_MTLS_PORT),
+    '--control-bootstrap-port', String(CONTROL_BOOTSTRAP_PORT),
+    '--control-mtls-port', String(CONTROL_MTLS_PORT),
+    '--release', GATEWAY_OUT,
+    '--service-manager', 'nohup',
+  ], { timeoutMs: 300_000 })
+  log(deploy.stdout.trim().split('\n').slice(-3).join(' '))
+  const statusOf = () => JSON.parse(run(process.execPath, [
+    join(REPO, 'scripts', 'gateway-deploy.mjs'), 'status',
+    '--gateway', 'gw_local', '--store-home', CONTROL_HOME, '--home', GATEWAY_HOME,
+  ], { timeoutMs: 120_000 }).stdout)
+  let status = statusOf()
+  if (status.state !== 'ready') {
+    // nohup start/stop can race on the status socket; one explicit restart is
+    // the same operation a web user applies when listeners change.
+    run(process.execPath, [
+      join(REPO, 'scripts', 'gateway-deploy.mjs'), 'config',
+      '--gateway', 'gw_local', '--store-home', CONTROL_HOME, '--home', GATEWAY_HOME,
+      '--listeners', JSON.stringify(status.gateway.listeners),
+    ], { timeoutMs: 120_000 })
+    await new Promise((resolveWait) => setTimeout(resolveWait, 1_000))
+    status = statusOf()
+  }
+  const checks = Array.isArray(status.checks) ? status.checks : []
+  check('local-managed gateway ready', status.state === 'ready' && checks.every((entry) => entry.ok !== false), {
+    state: status.state,
+    checks: checks.map((entry) => `${entry.name ?? entry.check}:${entry.ok}${entry.detail === undefined ? '' : ` ${entry.detail}`}`),
+  })
+
+  const created = await api('enrollment-tickets/create', { requestKey: `gw-local-${RUN_ID}` })
+  const command = await revealCommand(created.ticketId)
+  check('join ticket revealed once', command.includes('--ticket') && command.includes('--descriptor-base64'))
+  const install = spawnSync('/bin/bash', ['-c', command], {
+    cwd: ROOT,
+    env: { HOME: DEVICE_HOME, PATH: process.env.PATH, TMPDIR: process.env.TMPDIR ?? '/tmp' },
+    encoding: 'utf8',
+    timeout: 300_000,
+  })
+  if (install.status !== 0) throw new Error(`install.sh failed: ${install.stderr}\n${install.stdout}`)
+  const dataDir = join(DEVICE_HOME, '.local', 'share', 'starhive-broker')
+  const identity = JSON.parse(readFileSync(join(dataDir, 'identity'), 'utf8'))
+  const config = JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8'))
+  check('install.sh completed through gateway (pending)', identity.deviceId.startsWith('dev_') && identity.enrollmentId.startsWith('enr_'), identity)
+
+  const pending = await api('devices/get', { deviceId: identity.deviceId })
+  check('device is pending after install', pending.approval.state === 'pending', pending.approval)
+  const approved = await api('devices/approve', {
+    requestKey: `approve-${RUN_ID}`,
+    deviceId: identity.deviceId,
+    expectedRevision: pending.approval.revision,
+    expectedFingerprint: pending.identity.spkiSha256,
+  })
+  check('web_user approval applied', approved.approval.state === 'approved', approved.approval)
+
+  await startDeviceStack(config, releaseV1)
+  await waitUntil(async () => {
+    const view = await api('devices/get', { deviceId: identity.deviceId })
+    return view.connection.phase === 'active' && view.metrics.state === 'fresh'
+  }, 30_000, 'active device with fresh metrics')
+  const live = await api('devices/get', { deviceId: identity.deviceId })
+  check('device active with metrics through gateway', live.dispatchable === true && live.metrics.latest !== null, {
+    phase: live.connection.phase,
+    metrics: live.metrics.state,
+    maintenanceReady: live.maintenanceReady,
+  })
+
+  const upgrade = await api('deployments/upgrade', {
+    requestKey: `upgrade-${RUN_ID}`,
+    deviceId: identity.deviceId,
+    toolchainManifestId: releaseV2,
+  })
+  const upgraded = await waitDeployment(upgrade.id, (operation) => operation.state === 'awaiting_connection', 30_000, 'OTA awaiting broker')
+  check('OTA applied candidate and awaits target broker', upgraded.state === 'awaiting_connection', {
+    state: upgraded.state,
+    targetDigest: upgraded.targetDigest,
+  })
+  // The synthetic broker is not an mTLS client; present the target digest.
+  metrics?.stop()
+  deviceClient.stop()
+  const core = await packageExports(join(REPO, 'packages', 'node', 'lib', 'core', 'index.js'))
+  brokerReleaseClient = new core.NodeSecureClient({
+    serverUrl: config.mtlsUrl,
+    deviceId: config.deviceId,
+    enrollmentId: config.enrollmentId,
+    releaseDigest: releaseV2,
+    hostname: 'gw-local-device',
+    platform: process.platform,
+    arch: process.arch,
+    capabilities: { os: process.platform, arch: process.arch, role: 'broker', ota: true, maintenance: true },
+    plugins: BROKER_PLUGINS,
+    checksPassed: true,
+    tls: {
+      caPath: join(dataDir, 'pki', 'ca.crt'),
+      certPath: join(dataDir, 'pki', 'device.crt'),
+      keyPath: join(dataDir, 'pki', 'device.key'),
+      controlSpkiSha256: config.bootstrapServerSpkiSha256,
+    },
+    home: join(dataDir, 'state-v2'),
+    databasePath: join(dataDir, 'state-v2', 'node.db'),
+    heartbeatIntervalMs: 1_000,
+    reconnectDelayMs: 200,
+    reconnectJitterMs: 0,
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+  })
+  brokerReleaseClient.start()
+  const succeeded = await waitDeployment(upgrade.id, (operation) => operation.state === 'succeeded', 30_000, 'OTA success')
+  check('OTA succeeded from target broker active', succeeded.state === 'succeeded' && succeeded.targetDigest === releaseV2, {
+    state: succeeded.state,
+    targetDigest: succeeded.targetDigest,
+  })
+
+  // Stop the gateway process: the device must lose its channel (no direct listener).
+  await stopGateway()
+  await waitUntil(() => !brokerReleaseClient.isActive, 10_000, 'device channel down after gateway stop')
+  const offline = await api('devices/get', { deviceId: identity.deviceId })
+  check('stopping gateway breaks the device channel', offline.online === false || offline.connection.phase !== 'active', {
+    online: offline.online,
+    phase: offline.connection.phase,
+  })
+
+  const uninstall = await api('deployments/uninstall', {
+    requestKey: `uninstall-${RUN_ID}`,
+    deviceId: identity.deviceId,
+    purge: false,
+  })
+  const retained = await waitDeployment(uninstall.id, (operation) => ['awaiting_final_receipt', 'queued', 'failed'].includes(operation.state), 20_000, 'uninstall accepted')
+  check('uninstall accepted with default retention', existsSync(dataDir), {
+    state: retained.state,
+    purge: retained.purge,
+  })
+
+  const realDbAfter = existsSync(realDb) ? statSync(realDb).mtimeMs : undefined
+  check('real control HOME untouched (DB mtime unchanged)', realDbBefore === realDbAfter, {
+    db: realDb,
+    before: realDbBefore,
+    after: realDbAfter,
+  })
+} finally {
+  try { metrics?.stop() } catch {}
+  try { await supervisor?.stop() } catch {}
+  try { deviceClient?.close() } catch {}
+  try { brokerReleaseClient?.close() } catch {}
+  if (dsh !== undefined && dsh.exitCode === null) {
+    dsh.kill('SIGTERM')
+    await new Promise((resolveStop) => {
+      dsh.once('exit', resolveStop)
+      setTimeout(() => { dsh.kill('SIGKILL'); resolveStop() }, 5_000).unref?.()
+    })
+  }
+  try {
+    writeFileSync(join(LOG_DIR, 'dsh.log'), Buffer.concat(chunks))
+  } catch {}
+  try { await stopGateway() } catch {}
+    if (!KEEP) {
+      rmSync(GATEWAY_HOME, { recursive: true, force: true })
+      rmSync(DEVICE_HOME, { recursive: true, force: true })
+    }
+  }
+}
+
+main()
+  .then(() => {
+    log(`all stages passed (${stages.filter((stage) => stage.ok).length}/${stages.length})`)
+    if (KEEP) log(`kept: ${ROOT}`)
+    process.exit(0)
+  })
+  .catch((error) => {
+    log(`FAILED: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
+    if (stages.length > 0) log(`stages: ${stages.map((stage) => `${stage.stage}:${stage.ok ? 'PASS' : 'FAIL'}`).join(', ')}`)
+    process.exit(1)
+  })

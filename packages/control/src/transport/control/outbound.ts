@@ -26,7 +26,7 @@ import type { OutboxDrainResult, OutboxEvent, StoreService } from '../../core/st
 import type {
   DeliveryEvent,
   DeliveryEventListener,
-} from '../gateway.js'
+} from '../events.js'
 import type { ConnectionRegistry } from './registry.js'
 import { parseChannelEnvelope, type MaintenanceEnvelopeV2 } from './channels.js'
 import {

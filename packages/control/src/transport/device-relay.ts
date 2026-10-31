@@ -53,7 +53,7 @@ export class DeviceRelayError extends Error {
 /**
  * Structural slice of `ControlTransportServer` this relay needs.
  *
- * v1 `LegacyTransportServer` exposes none of these; the relay then reports
+ * A transport fake may expose none of these; the relay then reports
  * `TRANSPORT_UNSUPPORTED` instead of pretending the query landed.
  */
 export interface DeviceRelayTransport {

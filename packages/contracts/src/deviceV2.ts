@@ -20,7 +20,6 @@
  */
 import { z } from 'zod'
 import { agentIdSchema, deviceIdSchema } from './ids.js'
-import { deviceSshTargetViewSchema } from './deviceSsh.js'
 import { ttyGenerationSchema } from './tty.js'
 import { ttyStreamIdV2Schema } from './ttyV2.js'
 
@@ -427,8 +426,17 @@ export const deviceDtoV2Schema = z
     deployment: deviceDeploymentSchema,
     metrics: deviceMetricsViewSchema,
     tools: z.array(toolStatusSchema),
-    /** SSH registration facts; absent for observed devices without a target. */
-    ssh: deviceSshTargetViewSchema.optional(),
+    /**
+     * Current identity generation (WP09). Absent for observed devices that
+     * never completed a key-owning enrollment; zero means none.
+     */
+    identityGeneration: z.number().int().nonnegative().optional(),
+    /**
+     * True only while the supervisor `/maintenance` channel is admitted and
+     * ready. Absent means unknown; the UI must not treat business online as
+     * maintenance readiness.
+     */
+    maintenanceReady: z.boolean().optional(),
   })
   .strict()
 export type DeviceDtoV2 = z.infer<typeof deviceDtoV2Schema>

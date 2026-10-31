@@ -26,8 +26,6 @@ export const DEVICE_ENROLLMENTS_TABLE = 'device_enrollments'
 export const DEPLOYMENT_OPERATIONS_TABLE = 'deployment_operations'
 export const DEVICE_TOOLS_TABLE = 'device_tools'
 export const DEVICE_WORKSPACES_TABLE = 'device_workspaces'
-export const DEVICE_TARGETS_TABLE = 'device_targets'
-export const DEVICE_SSH_CREDENTIALS_TABLE = 'device_ssh_credentials'
 /** Identity rotation facts owned by the devices domain (§7.5). */
 export const DEVICE_IDENTITY_ROTATIONS_TABLE = 'device_identity_rotations'
 /** Bootstrap recovery-purpose claims; keyed by the original install slot. */
@@ -182,7 +180,7 @@ export const DEVICES_MIGRATIONS: readonly Migration[] = [
         -- The UNIQUE constraint is the atomic placeholder for concurrent
         -- registrations; a second writer gets SQLITE_CONSTRAINT, never a
         -- silently shared install directory.
-        CREATE TABLE ${DEVICE_TARGETS_TABLE} (
+        CREATE TABLE device_targets (
           device_id TEXT PRIMARY KEY,
           host TEXT NOT NULL,
           port INTEGER NOT NULL,
@@ -198,7 +196,7 @@ export const DEVICES_MIGRATIONS: readonly Migration[] = [
 
         -- Ciphertext components are stored separately; AAD is the device id.
         -- No plaintext password, request hash or comparison value is stored.
-        CREATE TABLE ${DEVICE_SSH_CREDENTIALS_TABLE} (
+        CREATE TABLE device_ssh_credentials (
           device_id TEXT PRIMARY KEY,
           nonce TEXT NOT NULL,
           ciphertext TEXT NOT NULL,
@@ -315,6 +313,28 @@ export const DEVICES_MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    id: 'devices/0008-retire-ssh-registration',
+    up({ exec }) {
+      // Tier 1 hard retirement (oracle-design §8.4/§11.3): drop the credential
+      // ciphertext and target slot tables. No password or hash is retained;
+      // the audit row records only that the retirement completed. Historical
+      // `ssh_target_ref` columns stay readable for audit but are never written
+      // or resolved again by product code.
+      exec(`
+        DROP TABLE IF EXISTS device_ssh_credentials;
+        DROP TABLE IF EXISTS device_targets;
+        INSERT INTO audit_log (actor, action, subject, detail, created_at)
+        VALUES (
+          'system:devices',
+          'device.ssh-registration.retired',
+          'repository:devices',
+          '{"tables":["device_targets","device_ssh_credentials"],"note":"device SSH registration retired; no password, hash or private key retained"}',
+          strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        );
+      `)
+    },
+  },
 ]
 
 /** Every statement the devices domain may execute. */
@@ -403,15 +423,15 @@ export const DEVICES_STATEMENTS = {
   get_operation_by_key: `
     SELECT * FROM ${DEPLOYMENT_OPERATIONS_TABLE} WHERE request_key = ?
   `,
-  latest_operation_for_device: `
-    SELECT * FROM ${DEPLOYMENT_OPERATIONS_TABLE}
-    WHERE device_id = ?
-    ORDER BY rowid DESC
-    LIMIT 1
-  `,
   latest_install_operation_for_device: `
     SELECT * FROM ${DEPLOYMENT_OPERATIONS_TABLE}
     WHERE device_id = ? AND kind = 'install'
+    ORDER BY rowid DESC
+    LIMIT 1
+  `,
+  latest_operation_for_device: `
+    SELECT * FROM ${DEPLOYMENT_OPERATIONS_TABLE}
+    WHERE device_id = ?
     ORDER BY rowid DESC
     LIMIT 1
   `,
@@ -527,44 +547,6 @@ export const DEVICES_STATEMENTS = {
       fs_dev = excluded.fs_dev,
       fs_ino = excluded.fs_ino,
       last_used_at = excluded.last_used_at
-  `,
-
-  get_target: `
-    SELECT * FROM ${DEVICE_TARGETS_TABLE} WHERE device_id = ?
-  `,
-  find_target_slot: `
-    SELECT * FROM ${DEVICE_TARGETS_TABLE}
-    WHERE host = ? AND port = ? AND username = ?
-  `,
-  insert_target: `
-    INSERT INTO ${DEVICE_TARGETS_TABLE}
-      (device_id, host, port, username, auth_mode, ssh_target_ref,
-       host_key_fingerprint, host_key_verified, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
-  `,
-  set_target_host_key: `
-    UPDATE ${DEVICE_TARGETS_TABLE}
-    SET host_key_fingerprint = ?, host_key_verified = ?, updated_at = ?
-    WHERE device_id = ?
-  `,
-
-  get_credential: `
-    SELECT * FROM ${DEVICE_SSH_CREDENTIALS_TABLE} WHERE device_id = ?
-  `,
-  insert_credential: `
-    INSERT INTO ${DEVICE_SSH_CREDENTIALS_TABLE}
-      (device_id, nonce, ciphertext, tag, algorithm, revision,
-       last_request_key, last_request_hash, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `,
-  update_credential: `
-    UPDATE ${DEVICE_SSH_CREDENTIALS_TABLE}
-    SET nonce = ?, ciphertext = ?, tag = ?, algorithm = ?, revision = ?,
-        last_request_key = ?, last_request_hash = ?, updated_at = ?
-    WHERE device_id = ?
-  `,
-  delete_credential: `
-    DELETE FROM ${DEVICE_SSH_CREDENTIALS_TABLE} WHERE device_id = ?
   `,
 
   // Identity rotation (§7.5)

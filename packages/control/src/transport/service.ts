@@ -1,10 +1,9 @@
 /**
  * Narrow business-facing transport service (oracle-plan §8.6).
  *
- * Sibling plugins depend on this structural surface rather than on either
- * concrete server class. Both `ControlTransportServer` (mTLS v2) and
- * `LegacyTransportServer` (v1 token harness) satisfy it; optional members are
- * absent on the legacy assembly and callers already guard for that.
+ * Sibling plugins depend on this structural surface rather than on the
+ * concrete server class. Optional members are absent on test fakes and callers
+ * already guard for that.
  *
  * @module @starhive/control/transport/service
  */
@@ -15,7 +14,7 @@ import type {
   DeviceEventListener,
   InboundEnvelopeType,
   InboundHandler,
-} from './gateway.js'
+} from './events.js'
 import type { TtyRelayListener, TtyRelayStreamView } from './tty-relay.js'
 import type {
   AdmissionProvider,

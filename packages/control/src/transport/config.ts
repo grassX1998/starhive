@@ -1,15 +1,13 @@
 /**
  * transport gateway configuration (docs/21 §1.1).
  *
- * The gateway listens on its own WS port (separate from DSH's HTTP server).
- * M0 authentication is a static token list; provisioning (M3) will replace it.
+ * The gateway listens on its own WS port (separate from DSH's HTTP server) and
+ * always uses the secure mTLS v2 assembly. The v1 token/plaintext mode was
+ * retired (WP14a, oracle-design §8.4).
  *
  * @module @starhive/control/transport/config
  */
 import Schema from '@deepseek-ai/schemastery'
-
-/** Wire/assembly mode: `secure` mounts the mTLS v2 gateway (default). */
-export const DEFAULT_TRANSPORT_MODE = 'secure' as const
 
 export const DEFAULT_TRANSPORT_HOST = '127.0.0.1'
 export const DEFAULT_TRANSPORT_PORT = 8787
@@ -76,18 +74,10 @@ export interface ResolvedBootstrapConfig {
 
 /** plugin config surface (`Config` in the Cordis plugin). */
 export interface Config {
-  /**
-   * Assembly mode. `secure` (default) mounts `ControlTransportServer` with
-   * TLS 1.3 mTLS; `legacy` keeps the v1 token gateway for acceptance
-   * harnesses and requires an explicit plaintext-loopback opt-in.
-   */
-  mode?: 'legacy' | 'secure'
   /** Control data home used for PKI material; defaults to `store.home`. */
   home?: string
   /** Host covered by the server certificate SAN; defaults to `host`. */
   serverHost?: string
-  /** Explicit opt-in for the plaintext v1 listener (loopback only). */
-  allowPlaintextLoopback?: boolean
   /** Listen address; defaults to loopback. */
   host?: string
   /** Listen port; `0` requests an ephemeral port (tests). */
@@ -97,8 +87,6 @@ export interface Config {
    * `ControlTransportServer` (an empty path would match everything).
    */
   path?: string
-  /** M0 static provisioning tokens accepted as `Authorization: Bearer <token>`. */
-  tokens?: string[]
   /** How long a delivery waits for the node's `transport.ack`. */
   ackTimeoutMs?: number
   /** Outbox retry cadence; `0` disables the timer (tests drive `drain()` manually). */
@@ -121,16 +109,11 @@ export interface Config {
 
 /** Schemastery validator for {@link Config}. */
 export const Config: Schema<Config> = Schema.object({
-  mode: Schema.union(['legacy', 'secure'] as const).default(DEFAULT_TRANSPORT_MODE),
   home: Schema.string().required(false).description('STARHIVE_HOME override for PKI'),
   serverHost: Schema.string().required(false).description('server certificate SAN host'),
-  allowPlaintextLoopback: Schema.boolean()
-    .default(false)
-    .description('explicit opt-in for the plaintext v1 listener (loopback only)'),
   host: Schema.string().default(DEFAULT_TRANSPORT_HOST),
   port: Schema.natural().max(65_535).default(DEFAULT_TRANSPORT_PORT),
   path: Schema.string().default(DEFAULT_TRANSPORT_PATH),
-  tokens: Schema.array(Schema.string()).default([]),
   ackTimeoutMs: Schema.natural().min(1).default(DEFAULT_ACK_TIMEOUT_MS),
   drainIntervalMs: Schema.natural().default(DEFAULT_DRAIN_INTERVAL_MS),
   drainBatchSize: Schema.natural().min(1).default(DEFAULT_DRAIN_BATCH_SIZE),
@@ -158,11 +141,9 @@ export const Config: Schema<Config> = Schema.object({
 
 /** Fully resolved runtime config (defaults + normalized path). */
 export interface ResolvedTransportConfig {
-  mode: 'legacy' | 'secure'
   host: string
   port: number
   path: string
-  tokens: readonly string[]
   ackTimeoutMs: number
   drainIntervalMs: number
   drainBatchSize: number
@@ -178,11 +159,9 @@ export interface ResolvedTransportConfig {
 export function resolveTransportConfig(options: Config = {}): ResolvedTransportConfig {
   const path = options.path ?? DEFAULT_TRANSPORT_PATH
   return {
-    mode: options.mode ?? DEFAULT_TRANSPORT_MODE,
     host: options.host ?? DEFAULT_TRANSPORT_HOST,
     port: options.port ?? DEFAULT_TRANSPORT_PORT,
     path: path.length === 0 || path === '/' ? '' : path.startsWith('/') ? path : `/${path}`,
-    tokens: options.tokens ?? [],
     ackTimeoutMs: options.ackTimeoutMs ?? DEFAULT_ACK_TIMEOUT_MS,
     drainIntervalMs: options.drainIntervalMs ?? DEFAULT_DRAIN_INTERVAL_MS,
     drainBatchSize: options.drainBatchSize ?? DEFAULT_DRAIN_BATCH_SIZE,

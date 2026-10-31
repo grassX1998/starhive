@@ -55,16 +55,3 @@ export function isInboundDirectionAllowed(
   }
   return messageDirection(type) === inbound
 }
-
-/** Dev plaintext fallback guard: explicit opt-in and loopback only. */
-export function assertPlaintextLoopbackAllowed(options: {
-  readonly allowPlaintextLoopback?: boolean
-  readonly host: string
-}): void {
-  if (options.allowPlaintextLoopback !== true) {
-    throw new Error('plaintext transport is disabled; enable allowPlaintextLoopback explicitly')
-  }
-  if (options.host !== '127.0.0.1' && options.host !== '::1' && options.host !== 'localhost') {
-    throw new Error(`plaintext transport must bind loopback, got "${options.host}"`)
-  }
-}

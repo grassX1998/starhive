@@ -829,8 +829,6 @@ export function createStarhiveApiHandler(
     string,
     (payload: unknown, signal: AbortSignal) => unknown | Promise<unknown>
   > = {
-    'ssh/targets': (payload) => requireDeviceOps(deps).sshTargets(payload),
-
     'gateways/list': (payload) => requireGateways(deps).list(payload ?? {}),
 
     'gateways/get': (payload) => requireGateways(deps).get(payload),
@@ -855,16 +853,6 @@ export function createStarhiveApiHandler(
     },
 
     'devices/get': (payload) => requireDeviceOps(deps).get(payload),
-
-    'devices/enroll': (payload) => requireDeviceOps(deps).enroll(payload),
-
-    // Internal seam for preconfigured key targets; not the product surface.
-    'devices/enroll-ref': (payload) => requireDeviceOps(deps).enrollRef(payload),
-
-    'devices/credentials/set': (payload) => requireDeviceOps(deps).credentialsSet(payload),
-
-    'devices/credentials/clear': (payload) =>
-      requireDeviceOps(deps).credentialsClear(payload),
 
     'devices/manifests': (payload) => requireDeviceOps(deps).manifests(payload),
 

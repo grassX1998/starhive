@@ -305,7 +305,8 @@ export class ArtifactService {
       sendError(response, 404, 'ARTIFACT_NOT_FOUND')
       return
     }
-    if (!this.#permitted(this.#view(deviceId), 'manifest', digest)) {
+    const view = this.#view(deviceId)
+    if (!this.#permitted(view, 'manifest', digest)) {
       this.#logger.warn('[starhive-artifacts] manifest refused', { deviceId })
       sendError(response, 403, 'ARTIFACT_FORBIDDEN')
       return

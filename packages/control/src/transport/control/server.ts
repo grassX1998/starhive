@@ -38,7 +38,7 @@ import {
   type DeviceEventListener,
   type InboundEnvelopeType,
   type InboundHandler,
-} from '../gateway.js'
+} from '../events.js'
 import { TransportInbox, type DurableInboxRow } from '../inbox.js'
 import {
   TtyRelay,

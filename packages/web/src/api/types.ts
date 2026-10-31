@@ -311,6 +311,10 @@ export interface DeviceV2View {
   readonly deployment: DeviceDeploymentView
   readonly metrics: DeviceMetricsView
   readonly tools: readonly ToolStatusView[]
+  /** Current identity generation; absent when the device never owned a key. */
+  readonly identityGeneration?: number
+  /** Admitted supervisor `/maintenance` readiness; absent means unknown. */
+  readonly maintenanceReady?: boolean
 }
 
 export interface WorkspaceView {

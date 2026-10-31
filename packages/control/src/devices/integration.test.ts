@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { AdmissionProvider, DeviceEvent } from '../transport/index.js'
 import * as storePlugin from '../core/store/index.js'
 import * as devicesPlugin from './index.js'
-import { settleProvisioning } from './test-provisioning.js'
+import { seedEnrollment, settleProvisioning } from './test-provisioning.js'
 import type {
   DeviceAdmissionSink,
   DeviceLiveConnection,
@@ -78,26 +78,14 @@ describe('WP08 Cordis assembly: devices ↔ admission provider', () => {
     const gateway = new FakeSecureGateway()
     provide(ctx, 'starhive.transport', gateway)
 
-    const devicesFiber = ctx.plugin(devicesPlugin.plugin, {
-      sshTargets: [
-        { ref: 'local', name: 'Local fixture', host: '127.0.0.1', user: 'me', port: 22 },
-      ],
-      sshBootstrapMode: 'local',
-      sshBootstrapRoot: join(home, 'bootstrap'),
-    })
+    const devicesFiber = ctx.plugin(devicesPlugin.plugin, {})
     await devicesFiber
 
     const service = ctx.get('starhive.devices') as DeviceService | undefined
     expect(service).toBeInstanceOf(devicesPlugin.DeviceService)
     expect(gateway.provider).toBeDefined()
 
-    const enrolled = service!.enroll({
-      requestKey: 'integration-enroll',
-      requestHash: 'a'.repeat(64),
-      sshTargetRef: 'local',
-      name: 'integration-node',
-      toolchainManifestId: 'manifest-1',
-    })
+    const enrolled = seedEnrollment(service!, { name: 'integration-node' })
     settleProvisioning(service!, enrolled.operationId)
     expect(service!.deployments.get(enrolled.operationId)?.state).toBe('succeeded')
 
@@ -157,8 +145,6 @@ describe('WP08 Cordis assembly: devices ↔ admission provider', () => {
     provide(ctx, 'starhive.transport', gateway)
     const devicesFiber = ctx.plugin(devicesPlugin.plugin, {
       selfDeviceId: 'dev_wp08control',
-      sshTargets: [],
-      sshBootstrapMode: 'disabled',
     })
     await devicesFiber
     const service = ctx.get('starhive.devices') as DeviceService

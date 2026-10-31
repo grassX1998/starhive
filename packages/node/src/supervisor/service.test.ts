@@ -11,7 +11,7 @@ import {
   newMessageId,
 } from '@starhive/contracts'
 import { LoopbackServer } from '../core/test-helpers/loopback-server.js'
-import { verifyHandshake } from './launch-state.js'
+import { verifyHandshake, writeLaunchState } from './launch-state.js'
 import { SupervisorService } from './service.js'
 
 const DEVICE_ID = 'dev_testnode'
@@ -71,6 +71,31 @@ function requestIpc(path: string, request: unknown): Promise<Record<string, unkn
 }
 
 describe('SupervisorService', () => {
+  it('adopts the bootstrap install digest when no OTA intent has recorded one', () => {
+    writeLaunchState(join(home, 'launch-state'), {
+      schemaVersion: '1',
+      candidateDigest: RELEASE_DIGEST,
+      lastGoodDigest: '0'.repeat(64),
+      operationId: 'initial-install',
+    })
+    service = new SupervisorService({
+      home,
+      serverUrl: server.url,
+      deviceId: DEVICE_ID,
+      enrollmentId: ENROLLMENT_ID,
+      bootId: randomUUID(),
+      maintenanceEpoch: EPOCH,
+      supervisorVersion: '0.0.0-test',
+      releaseDigest: RELEASE_DIGEST,
+      heartbeatIntervalMs: 0,
+      reconnectDelayMs: 10,
+      reconnectMaxDelayMs: 20,
+      reconnectJitterMs: 0,
+      bootNonce: 'e'.repeat(32),
+    })
+    expect(service.store.getMeta('currentDigest')).toBe(RELEASE_DIGEST)
+  })
+
   it('keeps maintenance ready when the broker cannot start', async () => {
     service = new SupervisorService({
       home,

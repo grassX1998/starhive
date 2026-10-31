@@ -17,6 +17,7 @@
  *
  * @module @starhive/node/supervisor/service
  */
+import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
@@ -45,6 +46,7 @@ import {
 import {
   createHandshake,
   isBootNonce,
+  parseLaunchState,
   writeHandshake,
   type SupervisorHandshake,
 } from './launch-state.js'
@@ -184,6 +186,27 @@ export class SupervisorService {
       path: options.databasePath ?? join(options.home, 'state', 'supervisor.db'),
       ...(options.logger === undefined ? {} : { logger: options.logger }),
     })
+    // A bootstrap install publishes the first release outside an OTA
+    // operation. Adopt the durable boot fact once so the first upgrade has a
+    // verified current digest; `lastGood` wins after a fallback boot.
+    if (this.store.getMeta('currentDigest') === undefined) {
+      const launchPath = join(options.home, 'launch-state')
+      if (existsSync(launchPath)) {
+        try {
+          const launch = parseLaunchState(readFileSync(launchPath, 'utf8'))
+          this.store.setMeta(
+            'currentDigest',
+            launch.lastGoodDigest === '0'.repeat(64)
+              ? launch.candidateDigest
+              : launch.lastGoodDigest,
+          )
+        } catch (error) {
+          this.#logger.warn('[starhive-supervisor] launch-state could not be adopted', {
+            error: error instanceof Error ? error.name : 'unknown',
+          })
+        }
+      }
+    }
 
     const nonce = options.bootNonce ?? process.env.STARHIVE_BOOT_NONCE
     if (nonce !== undefined && !isBootNonce(nonce)) {

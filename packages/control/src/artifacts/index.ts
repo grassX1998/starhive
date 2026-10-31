@@ -87,6 +87,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         : { downloadBytesPerSecond: config.downloadBytesPerSecond }),
     },
   })
+  // Expose the service before the (async) publish loop so sibling domains that
+  // apply concurrently can register authorization/read the catalog instead of
+  // racing an `undefined` lookup.
+  ctx.provide(provide, service)
   for (const directory of config.releaseDirectories ?? []) {
     try {
       const published = await publishRelease({
@@ -111,7 +115,6 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   } else {
     transport.mountHttpRoutes(createArtifactHttpRoutes(service))
   }
-  ctx.provide(provide, service)
 }
 
 /** Object-plugin form for `ctx.plugin()` / tests. */

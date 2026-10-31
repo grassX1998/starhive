@@ -20,9 +20,9 @@ import { BootstrapEnrollmentService } from './bootstrap/enrollment.js'
 import { loadBootstrapAssets } from './bootstrap/assets.js'
 import { BootstrapServer } from './bootstrap/server.js'
 import { Config, resolveTransportConfig, type Config as ConfigShape } from './config.js'
-import { LegacyTransportServer, type TransportLogger } from './gateway.js'
+import type { TransportLogger } from './events.js'
 import { ensureControlPki } from './pki.js'
-import { assertPlaintextLoopbackAllowed, ControlTransportServer } from './secure-gateway.js'
+import { ControlTransportServer } from './secure-gateway.js'
 import type { TransportService } from './service.js'
 
 /** Cordis plugin name used by loader diagnostics and profile rows. */
@@ -52,9 +52,8 @@ function hostArch(): 'x64' | 'arm64' {
  * Plugin entry: bind the configured listener, expose it as
  * `starhive.transport`, and stop the gateway when the owning fiber unloads.
  *
- * The default assembly is the secure v2 gateway (TLS 1.3 mTLS + admission).
- * `mode: 'legacy'` keeps the v1 token gateway for acceptance harnesses and is
- * the only path that needs an explicit plaintext-loopback opt-in. Pending
+ * The assembly is the secure v2 gateway (TLS 1.3 mTLS + admission). The v1
+ * token/plaintext listener was retired in WP14a (oracle-design §8.4). Pending
  * outbox rows survive a stop and are retried on the next start.
  */
 export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
@@ -65,136 +64,119 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
   const resolved = resolveTransportConfig(config)
   const logger = cordisLogger(ctx)
 
-  if (resolved.mode === 'secure') {
-    const gateways = openGatewaysRepository(store)
-    const pki = ensureControlPki({
-      home: config.home ?? store.home,
-      serverHost: config.serverHost ?? resolved.host,
-      instances: new ControlInstanceRepository(gateways),
+  const gateways = openGatewaysRepository(store)
+  const pki = ensureControlPki({
+    home: config.home ?? store.home,
+    serverHost: config.serverHost ?? resolved.host,
+    instances: new ControlInstanceRepository(gateways),
+  })
+  if (pki.controlInstanceId === undefined || pki.caFingerprintSha256 === undefined) {
+    throw new Error('secure transport requires a persisted control instance')
+  }
+  const gateway = new ControlTransportServer({
+    store,
+    pki,
+    host: resolved.host,
+    port: resolved.port,
+    path: resolved.path,
+    drainIntervalMs: resolved.drainIntervalMs,
+    logger,
+  })
+
+  let bootstrap: BootstrapServer | undefined
+  if (resolved.bootstrap.enabled) {
+    const assets = loadBootstrapAssets({
+      ...(resolved.bootstrap.installScriptPath === undefined
+        ? {}
+        : { installScriptPath: resolved.bootstrap.installScriptPath }),
+      ...(resolved.bootstrap.bootstrapArtifactPath === undefined
+        ? {}
+        : { bootstrapArtifactPath: resolved.bootstrap.bootstrapArtifactPath }),
     })
-    if (pki.controlInstanceId === undefined || pki.caFingerprintSha256 === undefined) {
-      throw new Error('secure transport requires a persisted control instance')
+    // A configured digest must describe the bytes we actually serve.
+    if (
+      resolved.bootstrap.installScriptSha256 !== undefined &&
+      assets.installScript !== undefined &&
+      resolved.bootstrap.installScriptSha256 !== assets.installScript.sha256
+    ) {
+      throw new Error('configured installScriptSha256 does not match the served asset')
     }
-    const gateway = new ControlTransportServer({
+    if (
+      resolved.bootstrap.bootstrapArtifactSha256 !== undefined &&
+      assets.bootstrapArtifact !== undefined &&
+      resolved.bootstrap.bootstrapArtifactSha256 !== assets.bootstrapArtifact.sha256
+    ) {
+      throw new Error(
+        'configured bootstrapArtifactSha256 does not match the served asset',
+      )
+    }
+    const installScriptSha256 =
+      resolved.bootstrap.installScriptSha256 ?? assets.installScript?.sha256
+    const bootstrapArtifactSha256 =
+      resolved.bootstrap.bootstrapArtifactSha256 ?? assets.bootstrapArtifact?.sha256
+    const bootstrapArtifactSize = assets.bootstrapArtifact?.size
+    const enrollment = new BootstrapEnrollmentService({
       store,
-      pki,
-      host: resolved.host,
-      port: resolved.port,
-      path: resolved.path,
-      drainIntervalMs: resolved.drainIntervalMs,
+      repo: gateways,
+      pki: {
+        ...pki,
+        controlInstanceId: pki.controlInstanceId,
+        caFingerprintSha256: pki.caFingerprintSha256,
+      },
+      routeId: resolved.bootstrap.routeId,
+      bootstrapHost: resolved.bootstrap.host,
+      bootstrapPort: resolved.bootstrap.port,
+      mtlsUrl:
+        resolved.bootstrap.publicMtlsUrl ??
+        `wss://${config.serverHost ?? resolved.host}:${resolved.port}${resolved.path}`,
+      ...(resolved.bootstrap.publicBootstrapUrl === undefined
+        ? {}
+        : { publicBootstrapUrl: resolved.bootstrap.publicBootstrapUrl }),
+      ...(resolved.bootstrap.initialReleaseDigest === undefined
+        ? {}
+        : { initialReleaseDigest: resolved.bootstrap.initialReleaseDigest }),
+      ...(installScriptSha256 === undefined ? {} : { installScriptSha256 }),
+      ...(bootstrapArtifactSha256 === undefined ? {} : { bootstrapArtifactSha256 }),
+      ...(bootstrapArtifactSize === undefined ? {} : { bootstrapArtifactSize }),
+      ...(resolved.bootstrap.platformArch === undefined &&
+      resolved.bootstrap.minimumGlibc === undefined
+        ? {}
+        : {
+            platform: {
+              arch: resolved.bootstrap.platformArch ?? hostArch(),
+              minimumGlibc: resolved.bootstrap.minimumGlibc ?? '2.28',
+            },
+          }),
       logger,
     })
-
-    let bootstrap: BootstrapServer | undefined
-    if (resolved.bootstrap.enabled) {
-      const assets = loadBootstrapAssets({
-        ...(resolved.bootstrap.installScriptPath === undefined
-          ? {}
-          : { installScriptPath: resolved.bootstrap.installScriptPath }),
-        ...(resolved.bootstrap.bootstrapArtifactPath === undefined
-          ? {}
-          : { bootstrapArtifactPath: resolved.bootstrap.bootstrapArtifactPath }),
-      })
-      // A configured digest must describe the bytes we actually serve.
-      if (
-        resolved.bootstrap.installScriptSha256 !== undefined &&
-        assets.installScript !== undefined &&
-        resolved.bootstrap.installScriptSha256 !== assets.installScript.sha256
-      ) {
-        throw new Error('configured installScriptSha256 does not match the served asset')
-      }
-      if (
-        resolved.bootstrap.bootstrapArtifactSha256 !== undefined &&
-        assets.bootstrapArtifact !== undefined &&
-        resolved.bootstrap.bootstrapArtifactSha256 !== assets.bootstrapArtifact.sha256
-      ) {
-        throw new Error(
-          'configured bootstrapArtifactSha256 does not match the served asset',
-        )
-      }
-      const installScriptSha256 =
-        resolved.bootstrap.installScriptSha256 ?? assets.installScript?.sha256
-      const bootstrapArtifactSha256 =
-        resolved.bootstrap.bootstrapArtifactSha256 ?? assets.bootstrapArtifact?.sha256
-      const bootstrapArtifactSize = assets.bootstrapArtifact?.size
-      const enrollment = new BootstrapEnrollmentService({
-        store,
-        repo: gateways,
-        pki: {
-          ...pki,
-          controlInstanceId: pki.controlInstanceId,
-          caFingerprintSha256: pki.caFingerprintSha256,
-        },
-        routeId: resolved.bootstrap.routeId,
-        bootstrapHost: resolved.bootstrap.host,
-        bootstrapPort: resolved.bootstrap.port,
-        mtlsUrl:
-          resolved.bootstrap.publicMtlsUrl ??
-          `wss://${config.serverHost ?? resolved.host}:${resolved.port}${resolved.path}`,
-        ...(resolved.bootstrap.publicBootstrapUrl === undefined
-          ? {}
-          : { publicBootstrapUrl: resolved.bootstrap.publicBootstrapUrl }),
-        ...(resolved.bootstrap.initialReleaseDigest === undefined
-          ? {}
-          : { initialReleaseDigest: resolved.bootstrap.initialReleaseDigest }),
-        ...(installScriptSha256 === undefined ? {} : { installScriptSha256 }),
-        ...(bootstrapArtifactSha256 === undefined ? {} : { bootstrapArtifactSha256 }),
-        ...(bootstrapArtifactSize === undefined ? {} : { bootstrapArtifactSize }),
-        ...(resolved.bootstrap.platformArch === undefined &&
-        resolved.bootstrap.minimumGlibc === undefined
-          ? {}
-          : {
-              platform: {
-                arch: resolved.bootstrap.platformArch ?? hostArch(),
-                minimumGlibc: resolved.bootstrap.minimumGlibc ?? '2.28',
-              },
-            }),
-        logger,
-      })
-      gateway.attachEnrollmentService(enrollment)
-      bootstrap = new BootstrapServer({
-        pki,
-        host: resolved.bootstrap.host,
-        port: resolved.bootstrap.port,
-        service: enrollment,
-        logger,
-        ...(assets.installScript === undefined && assets.bootstrapArtifact === undefined
-          ? {}
-          : { assets }),
-      })
-      await bootstrap.start()
-    }
-
-    try {
-      await gateway.start()
-    } catch (error) {
-      await bootstrap?.stop()
-      throw error
-    }
-    try {
-      ctx.provide(provide, gateway)
-      ctx.effect(() => async () => {
-        await bootstrap?.stop()
-        await gateway.stop()
-      })
-    } catch (error) {
-      await bootstrap?.stop()
-      await gateway.stop()
-      throw error
-    }
-    return
+    gateway.attachEnrollmentService(enrollment)
+    bootstrap = new BootstrapServer({
+      pki,
+      host: resolved.bootstrap.host,
+      port: resolved.bootstrap.port,
+      service: enrollment,
+      logger,
+      ...(assets.installScript === undefined && assets.bootstrapArtifact === undefined
+        ? {}
+        : { assets }),
+    })
+    await bootstrap.start()
   }
 
-  assertPlaintextLoopbackAllowed({
-    allowPlaintextLoopback: config.allowPlaintextLoopback === true,
-    host: resolved.host,
-  })
-  const gateway = new LegacyTransportServer({ ...config, store, logger })
-  await gateway.start()
+  try {
+    await gateway.start()
+  } catch (error) {
+    await bootstrap?.stop()
+    throw error
+  }
   try {
     ctx.provide(provide, gateway)
-    ctx.effect(() => () => gateway.stop())
+    ctx.effect(() => async () => {
+      await bootstrap?.stop()
+      await gateway.stop()
+    })
   } catch (error) {
+    await bootstrap?.stop()
     await gateway.stop()
     throw error
   }
@@ -215,14 +197,9 @@ export type { MaintenanceEnvelopeV2 } from './control/channels.js'
 export * from './bootstrap/index.js'
 export * from './device-relay.js'
 export * from './drain.js'
-export * from './gateway.js'
+export * from './events.js'
 export * from './inbox.js'
-export * from './known-hosts.js'
 export * from './pki.js'
-export * from './protocol.js'
-export * from './reconcile.js'
 export * from './secure-gateway.js'
 export * from './service.js'
-export * from './ssh-adapter.js'
-export * from './ssh-bootstrap.js'
 export * from './tty-relay.js'

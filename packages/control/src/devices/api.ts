@@ -17,13 +17,9 @@ import { z } from 'zod'
 import {
   agentIdSchema,
   agentSessionIdSchema,
-  deviceCredentialClearSchema,
-  deviceCredentialSetSchema,
-  deviceEnrollRequestSchema,
   deviceIdSchema,
   displayNameSchema,
   instanceIdSchema,
-  normalizeSshHost,
   operationIdSchema,
   pathSchema,
   sha256HexSchema,
@@ -43,14 +39,12 @@ import type {
   DeviceQuerySuccessFor,
   RelayedQueryOp,
 } from '../transport/index.js'
-import { ToolchainRegistry, type ToolchainManifest } from '../artifacts/index.js'
 import { AgentAliasStore } from './agent-metadata.js'
+import type { PublishedManifestInventory } from './release-catalog.js'
 import { newOperationId, type DeviceService } from './service.js'
 
 /** Fallback manifest id while WP05's toolchain registry is not yet mounted. */
 export const DEFAULT_TOOLCHAIN_MANIFEST_ID = 'default'
-/** Stable release identity used when no packed manifest is configured. */
-const DEFAULT_RELEASE_DIGEST = createHash('sha256').update('starhive-node-dev').digest('hex')
 
 /** Structural slice of the v2 transport relay (`DeviceRelayService`). */
 export interface DeviceRelayPort {
@@ -146,8 +140,8 @@ export interface DeviceApiOptions {
   readonly agentSessions?: AgentSessionDirectory
   /** Persistent display-alias store; defaults to one bound to `devices.store`. */
   readonly aliases?: AgentAliasStore
-  /** WP05 release inventory; defaults to the configured `sshReleaseDir`. */
-  readonly toolchain?: ToolchainRegistry
+  /** Published-release picker rows (test/CLI seam). */
+  readonly inventory?: () => PublishedManifestInventory
 }
 
 /** Request-key shape used by every mutating device endpoint. */
@@ -157,19 +151,6 @@ const revisionSchema = z.number().int().nonnegative()
 const emptySchema = z.object({}).strict()
 const listSchema = z.object({ includePending: z.boolean().optional() }).strict()
 const deviceSchema = z.object({ deviceId: deviceIdSchema }).strict()
-/**
- * Internal seam for preconfigured key targets (acceptance/local deployments).
- * The public `devices/enroll` schema rejects `sshTargetRef` structurally.
- */
-const enrollRefSchema = z
-  .object({
-    requestKey: requestKeySchema,
-    sshTargetRef: z.string().min(1).max(128),
-    name: displayNameSchema,
-    /** Optional: WP05's manifest registry is not mounted yet; defaults apply. */
-    toolchainManifestId: z.string().min(1).max(128).optional(),
-  })
-  .strict()
 const approveSchema = z
   .object({
     requestKey: requestKeySchema,
@@ -293,29 +274,6 @@ function requestHash(fields: Record<string, unknown>): string {
   return sha256(JSON.stringify(fields))
 }
 
-/**
- * Exact hash input list for public enrollment (M3).
- *
- * The password (and any password-derived value) must never appear here; tests
- * assert this key set structurally so a future field addition is visible.
- */
-export function publicEnrollRequestHashFields(input: {
-  readonly host: string
-  readonly port: number
-  readonly username: string
-  readonly name: string
-  readonly toolchainManifestId: string
-}): Record<string, unknown> {
-  return {
-    endpoint: 'devices/enroll',
-    host: normalizeSshHost(input.host),
-    port: input.port,
-    username: input.username,
-    name: input.name,
-    toolchainManifestId: input.toolchainManifestId,
-  }
-}
-
 export class DeviceApiService {
   readonly devices: DeviceService
   readonly policy: PolicyService
@@ -327,9 +285,7 @@ export class DeviceApiService {
   readonly #agents: AgentDefinitionDirectory | undefined
   readonly #aliases: AgentAliasStore
 
-  #manifestLoaded = false
-  #toolchain: ToolchainRegistry | undefined
-  readonly #providedToolchain: ToolchainRegistry | undefined
+  readonly #inventory: (() => PublishedManifestInventory) | undefined
 
   constructor(options: DeviceApiOptions) {
     this.devices = options.devices
@@ -339,7 +295,7 @@ export class DeviceApiService {
     this.#agents = options.agents
     this.agentSessions = options.agentSessions ?? new AgentSessionDirectory()
     this.#aliases = options.aliases ?? new AgentAliasStore({ store: options.devices.store })
-    this.#providedToolchain = options.toolchain
+    this.#inventory = options.inventory
   }
 
   // -------------------------------------------------------------------------
@@ -367,13 +323,6 @@ export class DeviceApiService {
   // enrolment / approval
   // -------------------------------------------------------------------------
 
-  sshTargets(payload: unknown): { targets: DeviceService['config']['sshTargets'] } {
-    parse(emptySchema, payload, 'ssh/targets')
-    this.#authorize('device.deploy')
-    // Only allowlisted public facts; private key paths never enter config here.
-    return { targets: this.devices.config.sshTargets }
-  }
-
   list(payload: unknown): unknown {
     const input = parse(listSchema, payload, 'devices/list')
     this.#authorize(input.includePending === true ? 'device.approve' : 'device.view')
@@ -386,121 +335,16 @@ export class DeviceApiService {
     return this.#requireV2(input.deviceId)
   }
 
-  /**
-   * Public dynamic registration (host/port/username and optional password).
-   *
-   * The request hash covers only non-secret metadata
-   * ({@link publicEnrollRequestHashFields}); the password is deliberately absent.
-   * Leaving it out registers a key-mode target that connects with control's
-   * default SSH identity, so passwordless access must already be configured.
-   */
-  enroll(payload: unknown): {
-    deviceId: string
-    enrollmentId: string
-    operationId: string
-  } {
-    const input = parse(deviceEnrollRequestSchema, payload, 'devices/enroll')
-    this.#authorize('device.deploy')
-    const toolchainManifestId = input.toolchainManifestId ?? this.#defaultToolchainManifestId()
-    const name = input.name ?? input.host
-    return this.devices.enrollDynamic({
-      requestKey: input.requestKey,
-      requestHash: requestHash(
-        publicEnrollRequestHashFields({
-          host: input.host,
-          port: input.port,
-          username: input.username,
-          name,
-          toolchainManifestId,
-        }),
-      ),
-      host: input.host,
-      port: input.port,
-      username: input.username,
-      ...(input.password === undefined ? {} : { password: input.password }),
-      name,
-      toolchainManifestId,
-    })
-  }
-
-  /**
-   * Internal seam: enroll against a preconfigured key target.
-   *
-   * This is not the product surface (the web client never calls it); acceptance
-   * harnesses use it for hosts where control already owns a passwordless key.
-   */
-  enrollRef(payload: unknown): {
-    deviceId: string
-    enrollmentId: string
-    operationId: string
-  } {
-    const input = parse(enrollRefSchema, payload, 'devices/enroll-ref')
-    this.#authorize('device.deploy')
-    const toolchainManifestId = input.toolchainManifestId ?? this.#defaultToolchainManifestId()
-    return this.devices.enroll({
-      requestKey: input.requestKey,
-      requestHash: requestHash({
-        endpoint: 'devices/enroll-ref',
-        sshTargetRef: input.sshTargetRef,
-        name: input.name,
-        toolchainManifestId,
-      }),
-      sshTargetRef: input.sshTargetRef,
-      name: input.name,
-      toolchainManifestId,
-    })
-  }
-
-  /** First store or rotation of a password; the plaintext is never echoed. */
-  credentialsSet(payload: unknown): {
-    deviceId: string
-    revision: number
-    authMode: 'password'
-  } {
-    const input = parse(deviceCredentialSetSchema, payload, 'devices/credentials/set')
-    this.#authorize('device.deploy')
-    return this.devices.setCredential({
-      requestKey: input.requestKey,
-      requestHash: requestHash({
-        endpoint: 'devices/credentials/set',
-        deviceId: input.deviceId,
-      }),
-      deviceId: input.deviceId,
-      password: input.password,
-    })
-  }
-
-  /** Explicit removal; active deployments answer OPERATION_BUSY. */
-  credentialsClear(payload: unknown): { deviceId: string; cleared: boolean } {
-    const input = parse(deviceCredentialClearSchema, payload, 'devices/credentials/clear')
-    this.#authorize('device.deploy')
-    return this.devices.clearCredential(input.deviceId)
-  }
-
-  /** Toolchain manifests the enrollment UI may choose (WP05 registry stand-in). */
-  manifests(payload: unknown): {
-    manifests: Array<{
-      id: string
-      releaseDigest: string
-      createdAt?: string
-      target: ToolchainManifest['target']
-      itemCount: number
-    }>
-    defaultId: string
-  } {
+  /** Published release rows the upgrade/enrollment pickers may choose. */
+  manifests(payload: unknown): PublishedManifestInventory {
     parse(emptySchema, payload, 'devices/manifests')
     this.#authorize('device.deploy')
-    const manifests = this.#registry().list()
-    return {
-      manifests: manifests.map((manifest) => ({
-        id: manifest.id,
-        releaseDigest: manifest.releaseDigest,
-        ...(manifest.createdAt === undefined ? {} : { createdAt: manifest.createdAt }),
-        target: manifest.target,
-        itemCount: manifest.items.length,
-      })),
-      defaultId: this.#registry().defaultId() ?? DEFAULT_TOOLCHAIN_MANIFEST_ID,
-    }
+    return (
+      this.#inventory?.() ?? {
+        manifests: [],
+        defaultId: DEFAULT_TOOLCHAIN_MANIFEST_ID,
+      }
+    )
   }
 
   approve(payload: unknown): unknown {
@@ -994,41 +838,12 @@ export class DeviceApiService {
     return { ...operation, session: { ...session, displayName } }
   }
 
-  #loadManifest(): ToolchainManifest | undefined {
-    return this.#registry().defaultManifest()
-  }
-
-  /** Resolve WP05's release inventory once; an absent release fails soft. */
-  #registry(): ToolchainRegistry {
-    if (this.#toolchain !== undefined) return this.#toolchain
-    if (this.#providedToolchain !== undefined) {
-      this.#toolchain = this.#providedToolchain
-      return this.#toolchain
-    }
-    const directory = this.devices.config.sshReleaseDir
-    if (!this.#manifestLoaded) {
-      this.#manifestLoaded = true
-      if (directory !== undefined) {
-        try {
-          this.#toolchain = new ToolchainRegistry({ directory })
-        } catch {
-          // An unreadable/absent release is not an enrollment blocker; the
-          // synthetic default manifest id keeps the API usable.
-          this.#toolchain = new ToolchainRegistry()
-        }
-      } else {
-        this.#toolchain = new ToolchainRegistry()
-      }
-    }
-    return this.#toolchain ?? new ToolchainRegistry()
-  }
-
   #defaultToolchainManifestId(): string {
-    return this.#loadManifest()?.id ?? DEFAULT_TOOLCHAIN_MANIFEST_ID
+    return this.#inventory?.().defaultId ?? DEFAULT_TOOLCHAIN_MANIFEST_ID
   }
 
   #releaseDigest(): string {
-    return this.#loadManifest()?.releaseDigest ?? DEFAULT_RELEASE_DIGEST
+    return this.#inventory?.().manifests[0]?.releaseDigest ?? '0'.repeat(64)
   }
 
   /** Reserved opaque discovery id (WP07) kept in the API shape. */
@@ -1046,13 +861,8 @@ export class DeviceApiService {
 /** Structural interface the RPC dispatcher consumes. */
 export type DeviceApiPort = Pick<
   DeviceApiService,
-  | 'sshTargets'
   | 'list'
   | 'get'
-  | 'enroll'
-  | 'enrollRef'
-  | 'credentialsSet'
-  | 'credentialsClear'
   | 'manifests'
   | 'approve'
   | 'reject'

@@ -28,7 +28,7 @@ import {
   findExecutableOnPath,
 } from '@starhive/node/agentd'
 import type { AdmissionProvider, AuthenticatedMessageContext, DeviceEvent } from '../transport/index.js'
-import { settleProvisioning } from './test-provisioning.js'
+import { seedEnrollment, settleProvisioning } from './test-provisioning.js'
 import { PolicyService } from '../core/policy/index.js'
 import { useTempStores } from '../core/store/test-helpers.js'
 import { AgentSessionDirectory, DeviceApiService, type AgentDefinitionDirectory } from './api.js'
@@ -246,20 +246,11 @@ describe.skipIf(TMUX === '')('WP09b workspace/agent surface over a real node', (
       store,
       transport,
       admission,
-      sshTargets: [
-        { ref: 'local', name: 'Local fixture', host: '127.0.0.1', user: 'me', port: 22 },
-      ],
       autoExecuteDeployments: false,
     })
     devices.start()
 
-    const enrolled = devices.enroll({
-      requestKey: 'wp09b-enroll',
-      requestHash: 'a'.repeat(64),
-      sshTargetRef: 'local',
-      name: 'wp09b-node',
-      toolchainManifestId: 'manifest-1',
-    })
+    const enrolled = seedEnrollment(devices, { name: 'wp09b-node' })
     settleProvisioning(devices, enrolled.operationId)
     transport.connections.set(enrolled.deviceId, { lastSeenAt: new Date().toISOString() })
     admission.phases.set(enrolled.deviceId, 'active')

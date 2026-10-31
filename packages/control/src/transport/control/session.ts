@@ -56,7 +56,7 @@ interface SessionDeps {
   readonly drainer: DurableInboxDrainer
   readonly inbox: TransportInbox
   readonly volatileHandlers: Map<EnvelopeV2Type, Set<VolatileEnvelopeHandler>>
-  readonly emitDevice: (event: Parameters<import('../gateway.js').DeviceEventListener>[0]) => void
+  readonly emitDevice: (event: Parameters<import('../events.js').DeviceEventListener>[0]) => void
   readonly emitMaintenanceReady: (facts: {
     readonly deviceId: string
     readonly enrollmentId: string

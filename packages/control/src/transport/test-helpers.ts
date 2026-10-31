@@ -14,9 +14,7 @@ import {
   type Envelope,
   type EnvelopeOfType,
 } from '@starhive/contracts'
-import { WebSocket, type RawData } from 'ws'
 
-export const TEST_TOKEN = 'm0-test-token'
 export const TEST_DEVICE_ID = 'dev_testnode'
 
 export function makeRegisterEnvelope(
@@ -159,73 +157,5 @@ export async function waitFor(
   while (!predicate()) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`)
     await sleep(10)
-  }
-}
-
-function rawDataToString(data: RawData): string {
-  if (typeof data === 'string') return data
-  if (Array.isArray(data)) return Buffer.concat(data).toString('utf8')
-  if (Buffer.isBuffer(data)) return data.toString('utf8')
-  return Buffer.from(data).toString('utf8')
-}
-
-/** Minimal WS client for asserting the raw wire protocol (test tooling). */
-export class RawClient {
-  readonly frames: Record<string, unknown>[] = []
-
-  private constructor(readonly socket: WebSocket) {
-    socket.on('message', (data) => {
-      this.frames.push(JSON.parse(rawDataToString(data)) as Record<string, unknown>)
-    })
-  }
-
-  static connect(url: string, token?: string): Promise<RawClient> {
-    return new Promise((resolve, reject) => {
-      const socket =
-        token === undefined
-          ? new WebSocket(url)
-          : new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } })
-      const client = new RawClient(socket)
-      socket.once('open', () => resolve(client))
-      socket.once('error', (error) => {
-        socket.terminate()
-        reject(error)
-      })
-      socket.once('unexpected-response', (_request, response) => {
-        socket.terminate()
-        reject(new Error(`unexpected handshake response: ${response.statusCode}`))
-      })
-    })
-  }
-
-  send(frame: unknown): void {
-    this.socket.send(JSON.stringify(frame))
-  }
-
-  /** Send unparseable bytes to exercise the parser's invalid-envelope path. */
-  sendRaw(raw: string): void {
-    this.socket.send(raw)
-  }
-
-  async waitFor(
-    predicate: (frame: Record<string, unknown>) => boolean,
-    from = 0,
-    timeoutMs = 3_000,
-  ): Promise<Record<string, unknown>> {
-    const deadline = Date.now() + timeoutMs
-    while (true) {
-      const found = this.frames.slice(from).find(predicate)
-      if (found !== undefined) return found
-      if (Date.now() > deadline) {
-        throw new Error(
-          `timed out waiting for frame; received: ${JSON.stringify(this.frames.slice(from))}`,
-        )
-      }
-      await sleep(10)
-    }
-  }
-
-  close(): void {
-    this.socket.terminate()
   }
 }

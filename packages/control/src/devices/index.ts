@@ -12,8 +12,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { SERVICE_NAME as STORE_SERVICE } from '../core/store/index.js'
 import type { RepositoryHandle } from '../core/store/index.js'
-import { ToolchainRegistry } from '../artifacts/index.js'
-import { Config, resolveDevicesConfig, type ResolvedDevicesConfig } from './config.js'
+import { join } from 'node:path'
+import { Config, resolveDevicesConfig } from './config.js'
+import { artifactsReleaseCatalog } from './release-catalog.js'
+import { retireLegacySshMaterial } from './retire-legacy.js'
 import { DeviceEnrollmentSlots } from './enrollment.js'
 import { TransportOtaLifecyclePort } from './ota-port.js'
 import { DEVICES_REPOSITORY, DEVICES_STATEMENTS } from './repository.js'
@@ -35,48 +37,6 @@ export const inject = [STORE_SERVICE, 'starhive.transport']
 export const provide = 'starhive.devices'
 
 export { Config }
-
-/**
- * Published release capability lookup for OTA admission. The packed release
- * directory is the same source the artifact domain publishes from; a missing
- * or malformed directory fails the catalog closed instead of claiming a
- * rollback target is compatible.
- */
-export function buildReleaseCatalog(
-  resolved: ResolvedDevicesConfig,
-  onError?: (error: unknown) => void,
-): OtaReleaseCatalogPort | undefined {
-  if (resolved.sshReleaseDir === undefined) return undefined
-  try {
-    const registry = new ToolchainRegistry({ directory: resolved.sshReleaseDir })
-    const byManifestId = (manifestId: string): ReturnType<OtaReleaseCatalogPort['byManifestId']> => {
-      const manifest = registry.get(manifestId)
-      return manifest === undefined
-        ? undefined
-        : {
-            releaseDigest: manifest.releaseDigest,
-            compatibleUpTo: manifest.compatibleUpTo,
-          }
-    }
-    const byReleaseDigest = (
-      releaseDigest: string,
-    ): ReturnType<OtaReleaseCatalogPort['byReleaseDigest']> => {
-      const manifest = registry
-        .list()
-        .find((candidate) => candidate.releaseDigest === releaseDigest)
-      return manifest === undefined
-        ? undefined
-        : {
-            releaseDigest: manifest.releaseDigest,
-            compatibleUpTo: manifest.compatibleUpTo,
-          }
-    }
-    return { byManifestId, byReleaseDigest }
-  } catch (error) {
-    onError?.(error)
-    return undefined
-  }
-}
 
 /**
  * Plugin entry: self-register the control host, subscribe to device sightings
@@ -104,11 +64,32 @@ export function apply(ctx: Context, config: Config): void {
     typeof (transport as Partial<MetricsVolatileSource>).onVolatile === 'function'
       ? (transport as unknown as MetricsVolatileSource)
       : undefined
-  const releaseCatalog = buildReleaseCatalog(resolved, (error) => {
-    ctx.logger.warn('[starhive-devices] release catalog unavailable', {
-      error: error instanceof Error ? error.message : 'unknown',
+  // Published artifacts are the only upgrade source (WP14a). The devices
+  // domain no longer reads a local SSH bootstrap directory. The artifact
+  // service may provide asynchronously, so every lookup goes through the
+  // current source instead of snapshotting it at apply time.
+  let publishedReleases:
+    | import('./release-catalog.js').PublishedReleaseSource
+    | undefined
+  const releaseCatalog: OtaReleaseCatalogPort = {
+    byManifestId: (manifestId) =>
+      publishedReleases === undefined
+        ? undefined
+        : artifactsReleaseCatalog(publishedReleases).byManifestId(manifestId),
+    byReleaseDigest: (releaseDigest) =>
+      publishedReleases === undefined
+        ? undefined
+        : artifactsReleaseCatalog(publishedReleases).byReleaseDigest(releaseDigest),
+  }
+  // Remove control-held SSH material from the retired registration path.
+  const pkiRoot = transport.pki?.root ?? join(store.home, 'pki')
+  const retired = retireLegacySshMaterial({ store, pkiDir: pkiRoot })
+  if (retired.files.length > 0 || retired.deviceKeys > 0) {
+    ctx.logger.info('[starhive-devices] retired device SSH material', {
+      files: retired.files,
+      deviceKeys: retired.deviceKeys,
     })
-  })
+  }
   const service = new DeviceService({
     ...config,
     store,
@@ -116,7 +97,7 @@ export function apply(ctx: Context, config: Config): void {
     ...(admission === undefined ? {} : { admission }),
     ...(metricsSource === undefined ? {} : { metricsSource }),
     ota: new TransportOtaLifecyclePort(transport),
-    ...(releaseCatalog === undefined ? {} : { releaseCatalog }),
+    releaseCatalog,
     // `succeeded` is derived only from the target digest's /node broker.
     brokerActive: (deviceId, targetDigest) =>
       transport.getDeviceReleaseDigest?.(deviceId) === targetDigest,
@@ -132,17 +113,26 @@ export function apply(ctx: Context, config: Config): void {
   )
   transport.setEnrollmentSlots?.(enrollmentSlots)
   // Optional artifact routes: the secure transport mounts them and asks this
-  // read-only port for certificate-bound release permissions.
-  const artifacts = ctx.get('starhive.artifacts') as
-    | {
-        setAuthorizationProvider?(provider: {
-          authorizeArtifactAccess(deviceId: string): unknown
-        }): void
-      }
-    | undefined
-  artifacts?.setAuthorizationProvider?.({
-    authorizeArtifactAccess: (deviceId) =>
-      enrollmentSlots.readArtifactAuthorization(deviceId),
+  // read-only port for certificate-bound release permissions. The artifacts
+  // plugin can provide after this plugin applies, so bind through a dynamic
+  // injection rather than a one-shot lookup.
+  type ArtifactPort = import('./release-catalog.js').PublishedReleaseSource & {
+    setAuthorizationProvider?(provider: {
+      authorizeArtifactAccess(deviceId: string): unknown
+    }): void
+  }
+  const bindArtifacts = (artifactAuth: ArtifactPort | undefined): void => {
+    publishedReleases = artifactAuth
+    artifactAuth?.setAuthorizationProvider?.({
+      authorizeArtifactAccess: (deviceId) =>
+        enrollmentSlots.readArtifactAuthorization(deviceId),
+    })
+  }
+  ctx.inject(['starhive.artifacts'], (injected) => {
+    bindArtifacts(
+      injected.get('starhive.artifacts') as ArtifactPort | undefined,
+    )
+    injected.effect(() => () => bindArtifacts(undefined))
   })
   // Proof-only identity routes ride the same mTLS listener; they exist only
   // when the devices domain owns a control PKI.
@@ -152,16 +142,12 @@ export function apply(ctx: Context, config: Config): void {
     ctx.provide(provide, service)
     ctx.effect(() => () => {
       transport.setEnrollmentSlots?.(undefined)
-      artifacts?.setAuthorizationProvider?.({
-        authorizeArtifactAccess: () => undefined,
-      })
+      bindArtifacts(undefined)
       service.stop()
     })
   } catch (error) {
     transport.setEnrollmentSlots?.(undefined)
-    artifacts?.setAuthorizationProvider?.({
-      authorizeArtifactAccess: () => undefined,
-    })
+    bindArtifacts(undefined)
     service.stop()
     throw error
   }
@@ -184,5 +170,7 @@ export * from './enrollment.js'
 export * from './errors.js'
 export * from './metrics.js'
 export * from './projection.js'
+export * from './release-catalog.js'
+export * from './retire-legacy.js'
 export * from './repository.js'
 export * from './service.js'

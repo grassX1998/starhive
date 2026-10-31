@@ -6,7 +6,7 @@
  *
  * @module @starhive/control/transport/control/events
  */
-import type { DeliveryEvent, DeliveryEventListener, DeviceEventListener } from '../gateway.js'
+import type { DeliveryEvent, DeliveryEventListener, DeviceEventListener } from '../events.js'
 import type { SecureTransportLogger } from './types.js'
 
 export class TransportEventFanout {

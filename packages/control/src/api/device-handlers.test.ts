@@ -15,13 +15,8 @@ const SIGNAL = new AbortController().signal
 
 function makeOps(): DeviceApiPort {
   return {
-    sshTargets: vi.fn(() => ({ targets: [] })),
     list: vi.fn(() => []),
     get: vi.fn(() => ({ id: 'dev_x' })),
-    enroll: vi.fn(() => ({ deviceId: 'dev_x', enrollmentId: 'enr_x', operationId: 'op_x' })),
-    enrollRef: vi.fn(() => ({ deviceId: 'dev_x', enrollmentId: 'enr_x', operationId: 'op_x' })),
-    credentialsSet: vi.fn(() => ({ deviceId: 'dev_x', revision: 1, authMode: 'password' as const })),
-    credentialsClear: vi.fn(() => ({ deviceId: 'dev_x', cleared: true })),
     manifests: vi.fn(() => ({ manifests: [], defaultId: 'default' })),
     approve: vi.fn(() => ({ id: 'dev_x' })),
     reject: vi.fn(() => ({ id: 'dev_x' })),
@@ -77,13 +72,8 @@ describe('WP08 dispatcher wiring', () => {
     const handler = createStarhiveApiHandler(makeDeps(ops), { principal: PRINCIPAL })
 
     const cases: [string, Record<string, unknown>][] = [
-      ['ssh/targets', {}],
       ['devices/list', { includePending: true }],
       ['devices/get', { deviceId: 'dev_x' }],
-      ['devices/enroll', { requestKey: 'k' }],
-      ['devices/enroll-ref', { requestKey: 'k', sshTargetRef: 'local' }],
-      ['devices/credentials/set', { requestKey: 'k', deviceId: 'dev_x', password: 'p' }],
-      ['devices/credentials/clear', { deviceId: 'dev_x' }],
       ['devices/manifests', {}],
       ['devices/approve', { requestKey: 'k', deviceId: 'dev_x' }],
       ['devices/reject', { requestKey: 'k', deviceId: 'dev_x' }],
@@ -115,15 +105,22 @@ describe('WP08 dispatcher wiring', () => {
         expect(result.ok).toBe(true)
       }
     }
-    expect(ops.enroll).toHaveBeenCalledWith({ requestKey: 'k' })
-    expect(ops.enrollRef).toHaveBeenCalledWith({ requestKey: 'k', sshTargetRef: 'local' })
-    expect(ops.credentialsSet).toHaveBeenCalledWith({
-      requestKey: 'k',
-      deviceId: 'dev_x',
-      password: 'p',
-    })
-    expect(ops.credentialsClear).toHaveBeenCalledWith({ deviceId: 'dev_x' })
     expect(ops.list).toHaveBeenCalledWith({ includePending: true })
+  })
+
+  it('removed device SSH registration endpoints are unknown (404 semantics)', async () => {
+    const ops = makeOps()
+    const handler = createStarhiveApiHandler(makeDeps(ops), { principal: PRINCIPAL })
+    for (const endpoint of [
+      'ssh/targets',
+      'devices/enroll',
+      'devices/enroll-ref',
+      'devices/credentials/set',
+      'devices/credentials/clear',
+    ]) {
+      const result = await handler(endpoint, {}, SIGNAL, undefined)
+      expect(result).toMatchObject({ ok: false, error: { code: 'unknown_endpoint' } })
+    }
   })
 
   it('keeps the legacy devices/list when the governance port is absent', async () => {

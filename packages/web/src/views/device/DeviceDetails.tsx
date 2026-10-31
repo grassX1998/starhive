@@ -75,7 +75,11 @@ export function DeviceDetails({
             <dl className="sh-device-facts">
               <div className="sh-device-fact-row">
                 <dt>identityGeneration</dt>
-                <dd className="sh-device-mono">—（当前 devices/get 未投影）</dd>
+                <dd className="sh-device-mono">
+                  {device.identityGeneration === undefined
+                    ? '—（尚未持有设备私钥）'
+                    : device.identityGeneration}
+                </dd>
               </div>
               <div className="sh-device-fact-row">
                 <dt>approval revision</dt>

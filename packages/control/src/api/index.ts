@@ -38,7 +38,13 @@ import type { AgentsService } from '../agents/index.js'
 import type { DshKitService } from '../core/dshkit/index.js'
 import type { PolicyService } from '../core/policy/index.js'
 import type { StoreService } from '../core/store/index.js'
-import { AgentSessionDirectory, DeviceApiService } from '../devices/index.js'
+import {
+  AgentSessionDirectory,
+  DEFAULT_TOOLCHAIN_MANIFEST_ID,
+  DeviceApiService,
+  artifactsManifestInventory,
+  type PublishedReleaseSource,
+} from '../devices/index.js'
 import type { DeviceService } from '../devices/index.js'
 import type { FlowService } from '../flow/index.js'
 import type { MemoryService } from '../memory/index.js'
@@ -234,6 +240,17 @@ export function apply(ctx: Context, config: Config): void {
   relay.start()
   ctx.effect(() => () => relay.stop(), 'starhive-api: device query/command relay')
 
+  // The artifacts plugin may provide after this plugin applies; rescan the
+  // live service instead of deciding the inventory source once.
+  let publishedArtifacts: PublishedReleaseSource | undefined
+  ctx.inject(['starhive.artifacts'], (injected) => {
+    publishedArtifacts = injected.get('starhive.artifacts') as
+      | PublishedReleaseSource
+      | undefined
+    injected.effect(() => () => {
+      publishedArtifacts = undefined
+    })
+  })
   const deviceOps = new DeviceApiService({
     devices: deviceService,
     policy,
@@ -241,6 +258,10 @@ export function apply(ctx: Context, config: Config): void {
     relay,
     agents,
     agentSessions,
+    inventory: () =>
+      publishedArtifacts === undefined
+        ? { manifests: [], defaultId: DEFAULT_TOOLCHAIN_MANIFEST_ID }
+        : artifactsManifestInventory(publishedArtifacts),
   })
   const tty = new TtyApiService({
     store,

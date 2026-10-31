@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { conversationIdSchema, type Principal } from '@starhive/contracts'
 import type { AdmissionProvider, DeviceEvent } from '../transport/index.js'
-import { settleProvisioning } from './test-provisioning.js'
+import { seedEnrollment, settleProvisioning } from './test-provisioning.js'
 import { PolicyService } from '../core/policy/index.js'
 import { useTempStores } from '../core/store/test-helpers.js'
 import { DeviceApiService } from './api.js'
@@ -16,16 +16,6 @@ import {
 
 const { tempHome, openStore } = useTempStores()
 
-const SSH_TARGETS = [
-  {
-    ref: 'local',
-    name: 'Local fixture',
-    host: '127.0.0.1',
-    user: 'me',
-    port: 22,
-    hostKeyFingerprint: 'SHA256:fixture',
-  },
-]
 const WEB_USER: Principal = { kind: 'web_user', userId: 'web' }
 
 function sha256(value: string): string {
@@ -79,7 +69,6 @@ function makeHarness(principal: Principal = WEB_USER): {
     store,
     transport,
     admission,
-    sshTargets: SSH_TARGETS,
     autoExecuteDeployments: false,
   })
   devices.start()
@@ -112,17 +101,12 @@ async function expectApiErrorAsync(
   throw new Error(`expected API error ${code}`)
 }
 
-function enroll(api: DeviceApiService, devices: DeviceService, suffix: string): {
+function enroll(devices: DeviceService, suffix: string): {
   deviceId: string
   enrollmentId: string
   operationId: string
 } {
-  return api.enrollRef({
-    requestKey: `enroll-${suffix}`,
-    sshTargetRef: 'local',
-    name: `node-${suffix}`,
-    toolchainManifestId: 'manifest-1',
-  }) as { deviceId: string; enrollmentId: string; operationId: string }
+  return seedEnrollment(devices, { name: `node-${suffix}` })
 }
 
 async function settle(devices: DeviceService, operationId: string): Promise<void> {
@@ -133,7 +117,7 @@ describe('device governance API', () => {
   it('lists approved devices by default and pending ones only with governance rights', async () => {
     const { api, devices } = makeHarness()
     expect(api.list({})).toEqual([])
-    const enrolled = enroll(api, devices, 'list')
+    const enrolled = enroll(devices, 'list')
     await settle(devices, enrolled.operationId)
 
     expect(api.list({})).toEqual([])
@@ -144,7 +128,7 @@ describe('device governance API', () => {
 
   it('runs enroll → approve → get with revision/fingerprint checks', async () => {
     const { api, devices } = makeHarness()
-    const enrolled = enroll(api, devices, 'flow')
+    const enrolled = enroll(devices, 'flow')
     await settle(devices, enrolled.operationId)
     const pending = api.get({ deviceId: enrolled.deviceId }) as {
       identity: { spkiSha256?: string }
@@ -193,21 +177,17 @@ describe('device governance API', () => {
     expectApiError(() => api.list({ includePending: true }), 'POLICY_PRINCIPAL_NOT_PERMITTED')
     expectApiError(
       () =>
-        api.enrollRef({
-          requestKey: 'enroll-mainagent',
-          sshTargetRef: 'local',
-          name: 'node-mainagent',
-          toolchainManifestId: 'manifest-1',
+        api.approve({
+          requestKey: 'approve-mainagent',
+          deviceId: 'dev_unknown',
+          expectedRevision: 1,
+          expectedFingerprint: 'a'.repeat(64),
         }),
-      'POLICY_PRINCIPAL_NOT_PERMITTED',
-    )
-    expectApiError(
-      () => api.sshTargets({}),
       'POLICY_PRINCIPAL_NOT_PERMITTED',
     )
   })
 
-  it('lists toolchain manifests and defaults enrollment to the configured manifest', () => {
+  it('lists published manifests and reports an empty inventory honestly', () => {
     const { api } = makeHarness()
     const manifests = api.manifests({}) as {
       manifests: unknown[]
@@ -216,40 +196,11 @@ describe('device governance API', () => {
     // Local loopback mode has no packed release; the stable fallback applies.
     expect(manifests.manifests).toEqual([])
     expect(manifests.defaultId).toBe('default')
-
-    const enrolled = api.enrollRef({
-      requestKey: 'enroll-default-manifest',
-      sshTargetRef: 'local',
-      name: 'node-default',
-    })
-    expect(enrolled.deviceId).toMatch(/^dev_/)
-  })
-
-  it('registers key mode when public enrollment omits the password', () => {
-    const { api } = makeHarness()
-    const enrolled = api.enroll({
-      requestKey: 'enroll-key-mode',
-      host: '192.0.2.44',
-      port: 22,
-      username: 'deploy',
-    })
-    const dto = api.get({ deviceId: enrolled.deviceId }) as {
-      ssh?: { authMode: string; hostKeyVerified: boolean; credentialRevision?: number }
-    }
-    expect(dto.ssh).toMatchObject({ authMode: 'key', hostKeyVerified: false })
-    expect(dto.ssh?.credentialRevision).toBeUndefined()
-  })
-
-  it('exposes only public SSH target facts', () => {
-    const { api } = makeHarness()
-    const targets = api.sshTargets({})
-    expect(targets.targets).toEqual(SSH_TARGETS)
-    expect(JSON.stringify(targets)).not.toMatch(/private|identityFile|keyPath/i)
   })
 
   it('returns stored tools, workspace roots and metrics without inventing facts', async () => {
     const { api, devices, transport, admission, home } = makeHarness()
-    const enrolled = enroll(api, devices, 'read')
+    const enrolled = enroll(devices, 'read')
     await settle(devices, enrolled.operationId)
 
     const tools = api.toolsStatus({ deviceId: enrolled.deviceId })
@@ -290,7 +241,7 @@ describe('device governance API', () => {
 describe('device governance remote surfaces without a relay', () => {
   it('reports TRANSPORT_UNSUPPORTED instead of pretending the v1 transport can relay', async () => {
     const { api, devices } = makeHarness()
-    const enrolled = enroll(api, devices, 'placeholder')
+    const enrolled = enroll(devices, 'placeholder')
     await settle(devices, enrolled.operationId)
     const workspaceId = 'ws_placeholder'
     const instanceId = 'ins_placeholder'
