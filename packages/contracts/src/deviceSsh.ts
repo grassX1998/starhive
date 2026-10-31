@@ -1,10 +1,15 @@
 /**
  * SSH registration boundary schemas (WP-P1, oracle-plan §0).
  *
- * The product surface registers a device with exactly four facts
- * (`host`, `port`, `username`, `password`). A preconfigured `sshTargetRef` is
+ * The product surface registers a device with the SSH facts
+ * (`host`, `port`, `username`, `password?`). A preconfigured `sshTargetRef` is
  * an internal seam and is deliberately **not** part of this schema: `.strict()`
  * rejects it at the contract boundary, so the two paths cannot be confused.
+ *
+ * Omitting `password` selects key authentication: control connects with the
+ * SSH defaults of its own user (ssh-agent plus `~/.ssh/id_*`), so the target
+ * must already be reachable without a password. An empty string is not a
+ * password and is rejected; the field is either absent or 1..4096 characters.
  *
  * Validation is intentionally literal-only:
  *
@@ -92,7 +97,12 @@ export const sshUsernameSchema = z
     'username must match ^[A-Za-z_][A-Za-z0-9._-]{0,31}$',
   )
 
-/** Password: 1..4096 chars, never trimmed, no NUL/CR/LF. */
+/**
+ * Password: 1..4096 chars, never trimmed, no NUL/CR/LF.
+ *
+ * Enrollment accepts its absence as "use this host's passwordless SSH key
+ * identity"; the credential endpoints still require it.
+ */
 export const sshPasswordSchema = z
   .string()
   .min(1)
@@ -112,7 +122,10 @@ const requestKeySchema = z.string().min(1).max(256)
 /**
  * Public enrollment request (product surface).
  *
- * `sshTargetRef` is rejected structurally by `.strict()`.
+ * `sshTargetRef` is rejected structurally by `.strict()`. A missing
+ * `password` registers the target in key mode: control uses its own default
+ * SSH identity (agent + `~/.ssh/id_*`) and requires passwordless access to be
+ * configured beforehand.
  */
 export const deviceEnrollRequestSchema = z
   .object({
@@ -120,7 +133,7 @@ export const deviceEnrollRequestSchema = z
     host: sshHostSchema,
     port: sshPortSchema.default(22),
     username: sshUsernameSchema,
-    password: sshPasswordSchema,
+    password: sshPasswordSchema.optional(),
     name: displayNameSchema.optional(),
     toolchainManifestId: z.string().min(1).max(128).optional(),
   })

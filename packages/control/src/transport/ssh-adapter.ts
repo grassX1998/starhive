@@ -80,6 +80,12 @@ export interface SshDeployTarget {
   readonly hostKeyFingerprint?: string
   readonly identityFile?: string
   readonly knownHostsFile?: string
+  /**
+   * Dynamic targets resolved from the device registry own their host-key trust
+   * (self-managed known_hosts + TOFU). For key mode this also forbids falling
+   * back to the interactive user's SSH config or a password prompt.
+   */
+  readonly managedKnownHosts?: boolean
 }
 
 /** Resolution outcome for one operation (the devices resolver is async). */
@@ -722,7 +728,10 @@ export class SystemSshBootstrap implements SshBootstrapPort {
 
     const digest =
       request.kind === 'uninstall'
-        ? ''
+        ? // OpenSSH joins argv with spaces, so an empty digest argument would
+          // disappear and `digest=$2` would trip `set -u`. Uninstall never reads
+          // release_exists, so a non-empty sentinel is safe.
+          '-'
         : (request.releaseDigest ?? this.#manifest.releaseDigest)
     try {
       const outcome = await this.#remote(
@@ -884,7 +893,7 @@ export class SystemSshBootstrap implements SshBootstrapPort {
       PROBE_SCRIPT,
       this.#timeouts().sshMs,
     )
-    if (outcome.code !== 0) throw this.#sshFailure(outcome, this.#isPassword(target))
+    if (outcome.code !== 0) throw this.#sshFailure(outcome, this.#isPassword(target), this.#isManagedKey(target))
     const values = parseLines(outcome.stdout)
     const home = values.home ?? ''
     if (home.length === 0) {
@@ -1336,7 +1345,7 @@ export class SystemSshBootstrap implements SshBootstrapPort {
           resolution.error.retryable,
         )
       }
-      return this.#preparePasswordTarget(resolution.target)
+      return this.#prepareTarget(resolution.target)
     }
     if (request.sshTargetRef === undefined) {
       throw new AdapterFailure(
@@ -1353,28 +1362,35 @@ export class SystemSshBootstrap implements SshBootstrapPort {
         false,
       )
     }
-    return this.#preparePasswordTarget(target)
+    return this.#prepareTarget(target)
   }
 
   /**
-   * TOFU before any password is sent: compare the scanned key set with the
+   * TOFU before any credential is used: compare the scanned key set with the
    * self-managed known_hosts file. A changed key fails with HOST_KEY_CHANGED
-   * here, i.e. before sshpass ever starts.
+   * here, i.e. before sshpass (password mode) or the key handshake starts.
+   *
+   * Dynamic key targets use the same TOFU store: `ssh-keyscan` needs no
+   * authentication, so first contact can be registered before the key
+   * handshake proves it.
    */
-  async #preparePasswordTarget(target: SshDeployTarget): Promise<SshDeployTarget> {
-    if ((target.authMode ?? 'key') !== 'password') return target
-    if (target.password === undefined) {
-      throw new AdapterFailure(
-        'CREDENTIAL_REQUIRED',
-        'no SSH password is stored for this device; call devices/credentials/set',
-        false,
-      )
+  async #prepareTarget(target: SshDeployTarget): Promise<SshDeployTarget> {
+    if (this.#isPassword(target)) {
+      if (target.password === undefined) {
+        throw new AdapterFailure(
+          'CREDENTIAL_REQUIRED',
+          'no SSH password is stored for this device; call devices/credentials/set',
+          false,
+        )
+      }
+    } else if (target.managedKnownHosts !== true) {
+      return target
     }
     const store = this.#hostKeyStore()
     if (store === undefined) {
       throw new AdapterFailure(
         'HOST_KEY_UNVERIFIED',
-        'password targets require a self-managed known_hosts file',
+        'managed SSH targets require a self-managed known_hosts file',
         false,
       )
     }
@@ -1391,7 +1407,9 @@ export class SystemSshBootstrap implements SshBootstrapPort {
     if (registration.status === 'changed') {
       throw new AdapterFailure(
         'HOST_KEY_CHANGED',
-        'the target host key changed since it was first registered; refusing to send the password',
+        this.#isPassword(target)
+          ? 'the target host key changed since it was first registered; refusing to send the password'
+          : 'the target host key changed since it was first registered; refusing to connect',
         false,
       )
     }
@@ -1416,7 +1434,7 @@ export class SystemSshBootstrap implements SshBootstrapPort {
 
   /** A real handshake succeeded; make the TOFU fingerprint displayable. */
   #markHostKeyVerified(target: SshDeployTarget, _facts: ProbeFacts): void {
-    if ((target.authMode ?? 'key') !== 'password') return
+    if (!this.#isPassword(target) && target.managedKnownHosts !== true) return
     if (this.#options.onHostKeyVerified === undefined) return
     const fingerprint = this.#hostKeyFingerprints.get(target.ref)
     if (fingerprint === undefined) return
@@ -1465,6 +1483,46 @@ export class SystemSshBootstrap implements SshBootstrapPort {
 
   #isPassword(target: SshDeployTarget): boolean {
     return (target.authMode ?? 'key') === 'password'
+  }
+
+  /** Dynamic key targets: no user config, no password prompt, own trust. */
+  #isManagedKey(target: SshDeployTarget): boolean {
+    return !this.#isPassword(target) && target.managedKnownHosts === true
+  }
+
+  /**
+   * Key-mode options for a dynamic target.
+   *
+   * `-F /dev/null` ignores the interactive user's `~/.ssh/config`, so the
+   * identity is exactly the SSH default (agent + `~/.ssh/id_*`). Password and
+   * keyboard-interactive auth are disabled: an unconfigured target fails fast
+   * with SSH_AUTH_FAILED instead of hanging on a prompt. Host-key trust lives
+   * only in control's self-managed known_hosts file (TOFU).
+   */
+  #managedKeyConnectionArgs(target: SshDeployTarget): string[] {
+    const knownHosts = target.knownHostsFile ?? this.#hostKeyStore()?.file
+    const args = [
+      '-F',
+      '/dev/null',
+      '-o',
+      'StrictHostKeyChecking=yes',
+      '-o',
+      'GlobalKnownHostsFile=/dev/null',
+      '-o',
+      'ControlMaster=no',
+      '-o',
+      'ControlPath=none',
+      '-o',
+      'ConnectTimeout=10',
+      '-o',
+      'BatchMode=yes',
+      '-o',
+      'PasswordAuthentication=no',
+      '-o',
+      'KbdInteractiveAuthentication=no',
+    ]
+    if (knownHosts !== undefined) args.push('-o', `UserKnownHostsFile=${knownHosts}`)
+    return args
   }
 
   /** Options shared by password `ssh` and `scp`; isolates global trust. */
@@ -1522,7 +1580,7 @@ export class SystemSshBootstrap implements SshBootstrapPort {
       script,
       timeoutMs,
     )
-    if (outcome.code !== 0) throw this.#sshFailure(outcome, this.#isPassword(target))
+    if (outcome.code !== 0) throw this.#sshFailure(outcome, this.#isPassword(target), this.#isManagedKey(target))
     return outcome
   }
 
@@ -1572,13 +1630,15 @@ export class SystemSshBootstrap implements SshBootstrapPort {
           '',
           this.#timeouts().scpMs,
         )
-    if (outcome.code !== 0) throw this.#sshFailure(outcome, this.#isPassword(target))
+    if (outcome.code !== 0) throw this.#sshFailure(outcome, this.#isPassword(target), this.#isManagedKey(target))
   }
 
   #scpArgs(target: SshDeployTarget, source: string, destination: string): string[] {
     const args = ['-q', '-r', '-p']
     if (this.#isPassword(target)) {
       args.push(...this.#passwordConnectionArgs(target))
+    } else if (this.#isManagedKey(target)) {
+      args.push(...this.#managedKeyConnectionArgs(target))
     } else {
       args.push(
         '-o',
@@ -1606,6 +1666,8 @@ export class SystemSshBootstrap implements SshBootstrapPort {
     const args: string[] = []
     if (this.#isPassword(target)) {
       args.push(...this.#passwordConnectionArgs(target))
+    } else if (this.#isManagedKey(target)) {
+      args.push(...this.#managedKeyConnectionArgs(target))
     } else {
       args.push(
         '-o',
@@ -1736,7 +1798,11 @@ export class SystemSshBootstrap implements SshBootstrapPort {
     })
   }
 
-  #sshFailure(outcome: CommandOutcome, passwordMode = false): AdapterFailure {
+  #sshFailure(
+    outcome: CommandOutcome,
+    passwordMode = false,
+    managedKey = false,
+  ): AdapterFailure {
     const stderr = outcome.stderr
     // sshpass 1.09 semantics: 5 = invalid/incorrect password, 6 = host public
     // key unknown, 7 = host public key changed. The WP-P3 real ivo-wsl
@@ -1778,7 +1844,9 @@ export class SystemSshBootstrap implements SshBootstrapPort {
         'SSH_AUTH_FAILED',
         passwordMode
           ? 'password authentication was refused by the target'
-          : 'SSH key authentication was refused (BatchMode, no prompt)',
+          : managedKey
+            ? 'SSH key authentication was refused: check that this control host can log in to the target without a password (agent or ~/.ssh/id_*), or register the device with a password instead'
+            : 'SSH key authentication was refused (BatchMode, no prompt)',
         false,
       )
     }

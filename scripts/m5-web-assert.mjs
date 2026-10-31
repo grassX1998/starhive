@@ -1255,16 +1255,20 @@ async function main() {
     await focusClick('[data-device-region] [data-device-register]')
     await waitEval(`Boolean(document.querySelector('[data-device-modal="enroll"]'))`, 10_000, 'enroll dialog')
     await checkEval(
-      'enroll exposes the four-element form with port defaulting to 22',
+      'enroll exposes host/port/username, an optional password and port 22',
       `(() => {
         const host = document.querySelector('[data-device-enroll-host]')
         const port = document.querySelector('[data-device-enroll-port]')
         const username = document.querySelector('[data-device-enroll-username]')
         const password = document.querySelector('[data-device-enroll-password]')
         const name = document.querySelector('[data-device-enroll-name]')
+        const label = document.querySelector('label[for="device-enroll-password"]')?.textContent ?? ''
+        const hint = document.querySelector('#device-enroll-password-hint')?.textContent ?? ''
         return host !== null && username !== null && name !== null && port?.value === '22'
           && password?.getAttribute('type') === 'password'
           && password?.getAttribute('autocomplete') === 'new-password'
+          && label.includes('可选')
+          && hint.includes('留空')
           && document.querySelector('[data-device-enroll-target]') === null
       })()`,
     )
@@ -1285,7 +1289,7 @@ async function main() {
         const hostError = document.querySelector('#device-enroll-host-error')?.textContent ?? ''
         return host?.getAttribute('aria-invalid') === 'true'
           && username?.getAttribute('aria-invalid') === 'true'
-          && password?.getAttribute('aria-invalid') === 'true'
+          && password?.getAttribute('aria-invalid') !== 'true'
           && (host?.getAttribute('aria-describedby') ?? '').includes('device-enroll-host-error')
           && (host?.getAttribute('aria-describedby') ?? '').includes('device-enroll-host-hint')
           && hostError.includes('请输入有效的 IPv4 或 IPv6 地址')

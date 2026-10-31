@@ -146,16 +146,21 @@ export interface EnrollInput {
 }
 
 /**
- * Four-element (password) enrollment. The password is encrypted before any
- * durable write; it never enters the request hash, audit row or DTO.
+ * Dynamic enrollment (public surface).
+ *
+ * With a password the target is registered in password mode and the secret is
+ * encrypted before any durable write. Without one the target is registered in
+ * key mode: control connects with its own SSH default identity (agent +
+ * `~/.ssh/id_*`), so no credential row exists. The password never enters the
+ * request hash, audit row or DTO.
  */
-export interface EnrollPasswordInput {
+export interface EnrollDynamicInput {
   readonly requestKey: string
   readonly requestHash: string
   readonly host: string
   readonly port: number
   readonly username: string
-  readonly password: string
+  readonly password?: string
   readonly name: string
   readonly toolchainManifestId: string
 }
@@ -557,15 +562,16 @@ export class DeviceService {
   }
 
   /**
-   * Public four-element registration (host/port/username/password).
+   * Public dynamic registration (host/port/username[/password]).
    *
    * The normalized `(host, port, username)` slot is claimed atomically by a
    * UNIQUE constraint. A replay of the same requestKey returns the original
    * device/operation; a *different* key hitting an occupied slot is
-   * `TARGET_ALREADY_REGISTERED`. The password is encrypted before the
-   * transaction and never appears in audit/hash/DTO.
+   * `TARGET_ALREADY_REGISTERED`. A password is encrypted before the
+   * transaction; its absence registers a key-mode target with no credential
+   * row. The password never appears in audit/hash/DTO.
    */
-  enrollPassword(input: EnrollPasswordInput): EnrollResult {
+  enrollDynamic(input: EnrollDynamicInput): EnrollResult {
     const replay = this.#replayEnrollment(input.requestKey, input.requestHash)
     if (replay !== undefined) return replay
 
@@ -584,7 +590,11 @@ export class DeviceService {
     const deviceId = newDeviceId()
     const enrollmentId = newEnrollmentId()
     const targetRef = `dynamic:${deviceId}`
-    const encrypted = this.#credentialCipher.encrypt(deviceId, input.password)
+    const authMode = input.password === undefined || input.password.length === 0 ? 'key' : 'password'
+    const encrypted =
+      authMode === 'password'
+        ? this.#credentialCipher.encrypt(deviceId, input.password ?? '')
+        : undefined
 
     this.store.withTx(() => {
       this.#repo.run('insert_device', deviceId, input.name, JSON.stringify({}), at, at)
@@ -595,7 +605,7 @@ export class DeviceService {
           host,
           input.port,
           input.username,
-          'password',
+          authMode,
           targetRef,
           at,
           at,
@@ -628,14 +638,24 @@ export class DeviceService {
         at,
         at,
       )
-      this.#storeCredential(deviceId, encrypted, 1, input.requestKey, input.requestHash, at, true)
+      if (encrypted !== undefined) {
+        this.#storeCredential(
+          deviceId,
+          encrypted,
+          1,
+          input.requestKey,
+          input.requestHash,
+          at,
+          true,
+        )
+      }
       this.store.audit(`device:${deviceId}`, 'device.enroll', `enrollment:${enrollmentId}`, {
         requestKey: input.requestKey,
         requestHash: input.requestHash,
         host,
         port: input.port,
         username: input.username,
-        authMode: 'password',
+        authMode,
         toolchainManifestId: input.toolchainManifestId,
       })
     })
@@ -857,6 +877,9 @@ export class DeviceService {
         user: String(target.username),
         port: Number(target.port),
         authMode,
+        // Dynamic targets own their known_hosts (TOFU) for both auth modes;
+        // key mode must not fall back to the interactive user's SSH config.
+        managedKnownHosts: true,
         knownHostsFile: this.deviceKnownHostsFile,
         ...(fingerprint === undefined ? {} : { hostKeyFingerprint: fingerprint }),
       }

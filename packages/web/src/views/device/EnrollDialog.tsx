@@ -1,12 +1,14 @@
 /**
  * Enrolment + deployment progress (DESIGN-v2 §部署审批; demo v1 §注册).
  *
- * The product surface registers a target with exactly four facts (IP, port,
- * username, password). A preconfigured `sshTargetRef` selector is deliberately
- * gone: the control contract rejects it. The deployment operation is held
- * independently of the dialog: closing never cancels it, and retry is an
- * explicit new operation. The password lives only in component state, is
- * cleared as soon as a request starts, and is never put anywhere else.
+ * The product surface registers a target with IP, port and username; the
+ * password is optional. Leaving it blank selects key authentication: control
+ * connects with its own default SSH identity, so passwordless access must
+ * already be configured. A preconfigured `sshTargetRef` selector is
+ * deliberately gone: the control contract rejects it. The deployment operation
+ * is held independently of the dialog: closing never cancels it, and retry is
+ * an explicit new operation. A typed password lives only in component state,
+ * is cleared as soon as a request starts, and is never put anywhere else.
  *
  * @module @starhive/web/views/device/EnrollDialog
  */
@@ -76,7 +78,8 @@ function isUsername(value: string): boolean {
 }
 
 function isPassword(value: string): boolean {
-  return value.length >= 1 && value.length <= 4096 && !/[\0\r\n]/.test(value)
+  // Empty means key auth; only a typed password must satisfy the contract.
+  return value.length <= 4096 && !/[\0\r\n]/.test(value)
 }
 
 /** Display target when the optional display name is left empty. */
@@ -163,7 +166,7 @@ export function EnrollDialog({ api, onClose, onEnrolled, onOpenDevice }: EnrollD
     if (!isUsername(username)) {
       next.username = '用户名需以字母或下划线开头，仅含字母、数字、点、下划线、短横线，1–32 位。'
     }
-    if (!isPassword(password)) next.password = '请输入 SSH 密码。'
+    if (!isPassword(password)) next.password = '密码不能超过 4096 个字符，且不能包含 NUL、CR、LF。'
     setErrors(next)
     const order: readonly FieldId[] = ['host', 'port', 'username', 'password']
     const first = order.find((field) => next[field] !== undefined)
@@ -177,6 +180,7 @@ export function EnrollDialog({ api, onClose, onEnrolled, onOpenDevice }: EnrollD
     setBusy(true)
     setError(null)
     // Clear the input and state before awaiting; failure never refills it.
+    const submittedPassword = password
     setPassword('')
     try {
       const result = await api.devicesEnroll({
@@ -184,7 +188,8 @@ export function EnrollDialog({ api, onClose, onEnrolled, onOpenDevice }: EnrollD
         host: host.trim(),
         port: Number(port),
         username,
-        password,
+        // Empty means key auth: omit the field so the contract selects 'key'.
+        ...(submittedPassword.length === 0 ? {} : { password: submittedPassword }),
         // Optional in the form; when omitted the SSH target label is the name.
         name: name.trim().length === 0 ? displayTarget(host, port, username) : name.trim(),
       })
@@ -355,8 +360,10 @@ export function EnrollDialog({ api, onClose, onEnrolled, onOpenDevice }: EnrollD
             )}
             {field(
               'password',
-              '密码',
-              busy ? '密码已提交，输入框已清空。' : '仅用于目标设备的 SSH 身份验证。',
+              '密码（可选）',
+              busy
+                ? '密码已提交，输入框已清空。'
+                : '留空则使用本机 SSH 密钥免密连接（需已配置）。',
               <input
                 id="device-enroll-password"
                 ref={fieldRefs.password}
@@ -365,7 +372,7 @@ export function EnrollDialog({ api, onClose, onEnrolled, onOpenDevice }: EnrollD
                 autoComplete="new-password"
                 value={password}
                 disabled={busy}
-                placeholder="输入 SSH 密码"
+                placeholder="留空使用本机 SSH 密钥"
                 aria-invalid={errors.password === undefined ? undefined : true}
                 aria-describedby="device-enroll-password-hint device-enroll-password-error"
                 onChange={(event) => setPassword(event.target.value)}

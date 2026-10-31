@@ -105,8 +105,31 @@ describe('enrollment boundary (B2)', () => {
     expect(
       deviceEnrollRequestSchema.safeParse({ ...VALID, sshTargetRef: 'local' }).success,
     ).toBe(false)
+  })
+
+  it('accepts an absent password as key authentication and rejects an empty one', () => {
+    const keyMode = deviceEnrollRequestSchema.parse({
+      requestKey: 'req-key',
+      host: '192.0.2.10',
+      username: 'deploy',
+    })
+    expect(keyMode.password).toBeUndefined()
+    expect(keyMode.port).toBe(22)
     expect(
-      deviceEnrollRequestSchema.safeParse({ ...VALID, password: undefined }).success,
+      deviceEnrollRequestSchema.safeParse({
+        requestKey: 'req-key',
+        host: '192.0.2.10',
+        username: 'deploy',
+        password: '',
+      }).success,
+    ).toBe(false)
+    // The credential endpoints still demand a password.
+    expect(
+      deviceCredentialSetSchema.safeParse({
+        requestKey: 'r',
+        deviceId: 'dev_x',
+        password: undefined,
+      }).success,
     ).toBe(false)
   })
 

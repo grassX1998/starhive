@@ -51,13 +51,13 @@ const BASE = {
   toolchainManifestId: 'manifest-1',
 }
 
-function enrollPassword(
+function enrollDynamic(
   service: DeviceService,
   requestKey: string,
   overrides: Partial<typeof BASE> = {},
-): ReturnType<DeviceService['enrollPassword']> {
+): ReturnType<DeviceService['enrollDynamic']> {
   const input = { ...BASE, ...overrides }
-  return service.enrollPassword({
+  return service.enrollDynamic({
     requestKey,
     requestHash: sha256(JSON.stringify({ requestKey, ...input, password: undefined })),
     ...input,
@@ -66,6 +66,20 @@ function enrollPassword(
 
 function dynamicRef(deviceId: string): string {
   return `dynamic:${deviceId}`
+}
+
+/** Public enrollment without a password selects key authentication. */
+function enrollKey(
+  service: DeviceService,
+  requestKey: string,
+  overrides: Partial<typeof BASE> = {},
+): ReturnType<DeviceService['enrollDynamic']> {
+  const input = { ...BASE, ...overrides, password: undefined }
+  return service.enrollDynamic({
+    requestKey,
+    requestHash: sha256(JSON.stringify({ requestKey, ...input, password: undefined })),
+    ...input,
+  })
 }
 
 function resolverRequest(deviceId: string) {
@@ -81,10 +95,10 @@ function resolverRequest(deviceId: string) {
 describe('SSH target slot uniqueness (B1)', () => {
   it('rejects a second registration for the same normalized slot', () => {
     const { service } = harness()
-    const first = enrollPassword(service, 'enroll-a')
-    expect(() => enrollPassword(service, 'enroll-b')).toThrow(DeviceError)
+    const first = enrollDynamic(service, 'enroll-a')
+    expect(() => enrollDynamic(service, 'enroll-b')).toThrow(DeviceError)
     try {
-      enrollPassword(service, 'enroll-b')
+      enrollDynamic(service, 'enroll-b')
     } catch (error) {
       expect((error as DeviceError).code).toBe('TARGET_ALREADY_REGISTERED')
       expect((error as DeviceError).details.deviceId).toBe(first.deviceId)
@@ -93,17 +107,17 @@ describe('SSH target slot uniqueness (B1)', () => {
 
   it('treats same requestKey as an idempotent replay (same device/operation)', () => {
     const { service } = harness()
-    const first = enrollPassword(service, 'enroll-a')
-    const replay = enrollPassword(service, 'enroll-a', { password: 'different-password' })
+    const first = enrollDynamic(service, 'enroll-a')
+    const replay = enrollDynamic(service, 'enroll-a', { password: 'different-password' })
     expect(replay).toEqual(first)
     expect(service.listV2(true)).toHaveLength(1)
   })
 
   it('rejects a replayed key with a different request hash', () => {
     const { service } = harness()
-    enrollPassword(service, 'enroll-a')
+    enrollDynamic(service, 'enroll-a')
     expect(() =>
-      service.enrollPassword({
+      service.enrollDynamic({
         ...BASE,
         requestKey: 'enroll-a',
         requestHash: sha256('different'),
@@ -113,33 +127,33 @@ describe('SSH target slot uniqueness (B1)', () => {
 
   it('allows the same host with a different port or username', () => {
     const { service } = harness()
-    const first = enrollPassword(service, 'enroll-a')
-    const port = enrollPassword(service, 'enroll-b', { port: 2222 })
-    const user = enrollPassword(service, 'enroll-c', { username: 'other' })
+    const first = enrollDynamic(service, 'enroll-a')
+    const port = enrollDynamic(service, 'enroll-b', { port: 2222 })
+    const user = enrollDynamic(service, 'enroll-c', { username: 'other' })
     expect(new Set([first.deviceId, port.deviceId, user.deviceId]).size).toBe(3)
   })
 
   it('normalizes IPv6 case for the slot key', () => {
     const { service } = harness()
-    enrollPassword(service, 'enroll-a', { host: '2001:DB8::1' })
-    expect(() => enrollPassword(service, 'enroll-b', { host: '2001:db8::1' })).toThrow(
+    enrollDynamic(service, 'enroll-a', { host: '2001:DB8::1' })
+    expect(() => enrollDynamic(service, 'enroll-b', { host: '2001:db8::1' })).toThrow(
       /already registered/,
     )
   })
 
   it('serializes a racing second writer through the UNIQUE constraint', () => {
     const { service } = harness()
-    const first = enrollPassword(service, 'enroll-a')
+    const first = enrollDynamic(service, 'enroll-a')
     // The store is single-writer; a second synchronous attempt is the same
     // atomic-slot path a concurrent caller would take.
-    expect(() => enrollPassword(service, 'enroll-b')).toThrow(/already registered/)
+    expect(() => enrollDynamic(service, 'enroll-b')).toThrow(/already registered/)
     expect(service.getV2(first.deviceId)?.ssh?.host).toBe('192.0.2.10')
     expect(service.listV2(true)).toHaveLength(1)
   })
 
   it('persists authMode and never exposes the password in the DTO', () => {
     const { service } = harness()
-    const enrolled = enrollPassword(service, 'enroll-a')
+    const enrolled = enrollDynamic(service, 'enroll-a')
     const dto = service.getV2(enrolled.deviceId)
     expect(dto?.ssh).toMatchObject({
       host: '192.0.2.10',
@@ -153,10 +167,61 @@ describe('SSH target slot uniqueness (B1)', () => {
   })
 })
 
+describe('key-mode public enrollment (no password)', () => {
+  it('registers authMode=key with no credential row and a managed TOFU target', () => {
+    const { service } = harness()
+    const enrolled = enrollKey(service, 'enroll-key')
+    const dto = service.getV2(enrolled.deviceId)
+    expect(dto?.ssh).toMatchObject({
+      host: '192.0.2.10',
+      port: 22,
+      username: 'deploy',
+      authMode: 'key',
+      hostKeyVerified: false,
+    })
+    expect(dto?.ssh?.credentialRevision).toBeUndefined()
+
+    const resolution = service.resolveSshDeploymentTarget(resolverRequest(enrolled.deviceId))
+    expect('target' in resolution).toBe(true)
+    if ('target' in resolution) {
+      expect(resolution.target.authMode).toBe('key')
+      expect(resolution.target.managedKnownHosts).toBe(true)
+      expect(resolution.target.password).toBeUndefined()
+      expect(resolution.target.knownHostsFile).toMatch(/device-hostkeys$/)
+    }
+  })
+
+  it('keeps key-mode targets out of password credential endpoints', () => {
+    const { service } = harness()
+    const enrolled = enrollKey(service, 'enroll-key')
+    expect(() =>
+      service.setCredential({
+        requestKey: 'cred-key',
+        requestHash: sha256('cred-key'),
+        deviceId: enrolled.deviceId,
+        password: 'x',
+      }),
+    ).toThrow(/key authentication/)
+    try {
+      service.clearCredential(enrolled.deviceId)
+    } catch (error) {
+      expect((error as DeviceError).code).toBe('CREDENTIAL_NOT_APPLICABLE')
+    }
+  })
+
+  it('replays a key-mode enrollment idempotently', () => {
+    const { service } = harness()
+    const first = enrollKey(service, 'enroll-key')
+    const replay = enrollKey(service, 'enroll-key')
+    expect(replay).toEqual(first)
+    expect(service.listV2(true)).toHaveLength(1)
+  })
+})
+
 describe('credential lifecycle', () => {
   it('resolves the decrypted password for run and recover', () => {
     const { service } = harness()
-    const enrolled = enrollPassword(service, 'enroll-a')
+    const enrolled = enrollDynamic(service, 'enroll-a')
     const resolution = service.resolveSshDeploymentTarget(resolverRequest(enrolled.deviceId))
     expect('target' in resolution).toBe(true)
     if ('target' in resolution) {
@@ -170,7 +235,7 @@ describe('credential lifecycle', () => {
 
   it('rotates with a new requestKey and replays with the same one', () => {
     const { service } = harness()
-    const enrolled = enrollPassword(service, 'enroll-a')
+    const enrolled = enrollDynamic(service, 'enroll-a')
     const first = service.setCredential({
       requestKey: 'cred-1',
       requestHash: sha256('cred-1'),
@@ -191,7 +256,7 @@ describe('credential lifecycle', () => {
 
   it('clears and then refuses password operations instead of downgrading to key', async () => {
     const { service } = harness()
-    const enrolled = enrollPassword(service, 'enroll-a')
+    const enrolled = enrollDynamic(service, 'enroll-a')
     await service.deployments.execute(enrolled.operationId)
     expect(service.deployments.get(enrolled.operationId)?.state).toBe('succeeded')
     const cleared = service.clearCredential(enrolled.deviceId)
@@ -206,7 +271,7 @@ describe('credential lifecycle', () => {
 
   it('refuses to clear while a deployment is active', () => {
     const { service } = harness()
-    const enrolled = enrollPassword(service, 'enroll-a')
+    const enrolled = enrollDynamic(service, 'enroll-a')
     expect(() => service.clearCredential(enrolled.deviceId)).toThrow(/still running/)
     try {
       service.clearCredential(enrolled.deviceId)
@@ -240,7 +305,7 @@ describe('password leakage (canary) across durable and error surfaces', () => {
   it('keeps the canary password out of DB/WAL, audit, DTO and error surfaces', async () => {
     const canary = 'CANARY-password-9f3a-唯一'
     const { service, home } = harness()
-    const enrolled = enrollPassword(service, 'enroll-canary', { password: canary })
+    const enrolled = enrollDynamic(service, 'enroll-canary', { password: canary })
     service.setCredential({
       requestKey: 'cred-canary',
       requestHash: sha256('cred-canary'),

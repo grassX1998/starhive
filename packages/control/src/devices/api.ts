@@ -386,10 +386,12 @@ export class DeviceApiService {
   }
 
   /**
-   * Public four-element registration.
+   * Public dynamic registration (host/port/username and optional password).
    *
    * The request hash covers only non-secret metadata
    * ({@link publicEnrollRequestHashFields}); the password is deliberately absent.
+   * Leaving it out registers a key-mode target that connects with control's
+   * default SSH identity, so passwordless access must already be configured.
    */
   enroll(payload: unknown): {
     deviceId: string
@@ -400,7 +402,7 @@ export class DeviceApiService {
     this.#authorize('device.deploy')
     const toolchainManifestId = input.toolchainManifestId ?? this.#defaultToolchainManifestId()
     const name = input.name ?? input.host
-    return this.devices.enrollPassword({
+    return this.devices.enrollDynamic({
       requestKey: input.requestKey,
       requestHash: requestHash(
         publicEnrollRequestHashFields({
@@ -414,7 +416,7 @@ export class DeviceApiService {
       host: input.host,
       port: input.port,
       username: input.username,
-      password: input.password,
+      ...(input.password === undefined ? {} : { password: input.password }),
       name,
       toolchainManifestId,
     })

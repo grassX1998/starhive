@@ -108,7 +108,7 @@ async function main() {
       }),
       autoExecuteDeployments: false,
     })
-    const enrolled = service.enrollPassword({
+    const enrolled = service.enrollDynamic({
       requestKey: 'scan-enroll',
       requestHash: 'a'.repeat(64),
       host: '198.51.100.7',
@@ -215,7 +215,7 @@ async function main() {
       }),
       autoExecuteDeployments: false,
     })
-    const corruptEnrolled = corruptService.enrollPassword({
+    const corruptEnrolled = corruptService.enrollDynamic({
       requestKey: 'scan-corrupt',
       requestHash: 'd'.repeat(64),
       host: '198.51.100.8',

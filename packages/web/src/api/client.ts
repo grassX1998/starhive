@@ -106,13 +106,17 @@ export interface StarhiveApi {
   }>
   sshTargets(): Promise<SshTargetsView>
   manifests(): Promise<ToolchainManifestsView>
-  /** Product registration surface: four elements; `sshTargetRef` is rejected. */
+  /**
+   * Product registration surface: host/port/username + optional password.
+   * Omitting `password` selects key authentication (control's default SSH
+   * identity); `sshTargetRef` is rejected.
+   */
   devicesEnroll(input: {
     requestKey: string
     host: string
     port?: number
     username: string
-    password: string
+    password?: string
     name?: string
     toolchainManifestId?: string
   }): Promise<EnrollResultView>

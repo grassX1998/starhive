@@ -229,6 +229,21 @@ describe('device governance API', () => {
     expect(enrolled.deviceId).toMatch(/^dev_/)
   })
 
+  it('registers key mode when public enrollment omits the password', () => {
+    const { api } = makeHarness()
+    const enrolled = api.enroll({
+      requestKey: 'enroll-key-mode',
+      host: '192.0.2.44',
+      port: 22,
+      username: 'deploy',
+    })
+    const dto = api.get({ deviceId: enrolled.deviceId }) as {
+      ssh?: { authMode: string; hostKeyVerified: boolean; credentialRevision?: number }
+    }
+    expect(dto.ssh).toMatchObject({ authMode: 'key', hostKeyVerified: false })
+    expect(dto.ssh?.credentialRevision).toBeUndefined()
+  })
+
   it('exposes only public SSH target facts', () => {
     const { api } = makeHarness()
     const targets = api.sshTargets({})
