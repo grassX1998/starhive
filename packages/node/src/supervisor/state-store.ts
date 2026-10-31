@@ -180,7 +180,11 @@ export class SupervisorStore extends NodeStore {
           command.maintenanceEpoch,
           command.approvalRevision,
           command.identityGeneration,
-          serializeJournal(undefined),
+          serializeJournal(
+            command.rotationPolicy === undefined
+              ? undefined
+              : { rotationPolicy: command.rotationPolicy },
+          ),
           at,
           at,
         )

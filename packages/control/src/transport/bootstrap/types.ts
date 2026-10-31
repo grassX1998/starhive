@@ -91,6 +91,71 @@ export interface EnrollmentAdmissionView {
   readonly serial?: string
 }
 
+/** Facts control checks before accepting a recovery ticket (§7.5, §13). */
+export interface RecoveryTargetView {
+  readonly enrollmentId: string
+  readonly approvalRevision: number
+  readonly approvalState: 'pending' | 'approved' | 'rejected' | 'revoked'
+  readonly spkiSha256?: string
+}
+
+/** One recovery claim written in the same transaction as ticket consumption. */
+export interface RecoverySlotInput {
+  readonly attemptId: string
+  readonly ticketId: string
+  readonly controlInstanceId: string
+  readonly installId: string
+  readonly deviceId: string
+  readonly previousEnrollmentId: string
+  readonly previousRevision: number
+  readonly enrollmentId: string
+  readonly generation: number
+  readonly spkiSha256: string
+  readonly spkiDerB64: string
+  readonly serial: string
+  readonly challengeId: string
+  readonly now: string
+  readonly expiresAt: string
+}
+
+/** Persisted recovery claim (no private key ever). */
+export interface RecoveryClaimView {
+  readonly attemptId: string
+  readonly ticketId: string
+  readonly installId: string
+  readonly deviceId: string
+  readonly enrollmentId: string
+  readonly previousEnrollmentId: string
+  readonly previousRevision: number
+  readonly generation: number
+  readonly spkiSha256: string
+  readonly spkiDerB64: string
+  readonly serial: string
+  readonly state: 'pending' | 'issued' | 'failed' | 'expired'
+  readonly certificatePem?: string
+  readonly notAfter?: string
+  readonly expiresAt: string
+  readonly issuedAt?: string
+}
+
+/** Original install operation reused as the recovery provisioning grant. */
+export interface RecoveryGrantView {
+  readonly operationId: string
+  readonly releaseDigest: string | null
+  readonly deadline: string | null
+}
+
+export interface RecoveryIssuedInput {
+  readonly attemptId: string
+  readonly enrollmentId: string
+  readonly deviceId: string
+  readonly spkiSha256: string
+  readonly serial: string
+  readonly certificatePem: string
+  readonly notAfter: string
+  readonly now: string
+}
+
 /** Public fields of the initial install operation (grant material). */
 export interface InitialOperationView {
   readonly releaseDigest?: string
@@ -107,6 +172,18 @@ export interface DeviceEnrollmentSlotPort {
   recordIssuedIdentity(input: IssuedIdentityInput): void
   readAdmission(deviceId: string): EnrollmentAdmissionView | undefined
   readOperation(operationId: string): InitialOperationView | undefined
+  /** Enrollment facts a recovery ticket is checked against (§7.5). */
+  readRecoveryTarget?(
+    deviceId: string,
+    enrollmentId: string,
+  ): RecoveryTargetView | undefined
+  /** New pending enrollment + durable recovery claim, in the caller's tx. */
+  createRecoverySlot?(input: RecoverySlotInput): void
+  readRecoveryClaim?(attemptId: string): RecoveryClaimView | undefined
+  /** Issuance commit: recovery row + the new enrollment pin, one tx. */
+  completeRecoveryClaim?(input: RecoveryIssuedInput): boolean
+  /** Original install operation used as the recovery provisioning grant. */
+  readRecoveryGrant?(deviceId: string): RecoveryGrantView | undefined
 }
 
 export interface BootstrapLogger {

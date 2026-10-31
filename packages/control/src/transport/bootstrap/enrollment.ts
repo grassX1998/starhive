@@ -42,6 +42,7 @@ import {
   deviceIdSchema,
   enrollmentClaimRequestSchema,
   enrollmentIdSchema,
+  identityClaimModeSchema,
   installIdSchema,
   newDeviceId,
   p256SpkiDerSchema,
@@ -73,6 +74,7 @@ import {
   type DeviceEnrollmentSlotPort,
   type EnrollmentDeviceConfig,
   type InitialReleaseGrant,
+  type RecoveryClaimView,
 } from './types.js'
 
 const DUMMY_SECRET_HASH = Buffer.alloc(32)
@@ -104,6 +106,8 @@ const ticketSecretSchema = z
 export const bootstrapClaimBodySchema = enrollmentClaimRequestSchema.extend({
   ticketId: ticketIdSchema,
   ticketSecret: ticketSecretSchema,
+  /** `recovery` is required when the presented ticket is recovery-purpose. */
+  mode: identityClaimModeSchema.optional(),
 })
 export type BootstrapClaimBody = z.infer<typeof bootstrapClaimBodySchema>
 
@@ -120,8 +124,12 @@ export type BootstrapResumeBody = z.infer<typeof bootstrapResumeBodySchema>
 
 type GatewaysRepository = RepositoryHandle<typeof GATEWAYS_STATEMENTS>
 
+type RedeemedClaim =
+  | { readonly kind: 'join'; readonly claim: Row }
+  | { readonly kind: 'recovery'; readonly attemptId: string }
+
 /** One in-memory single-use challenge (60 s). Choices are documented here. */
-interface Challenge {
+export interface Challenge {
   readonly challengeId: string
   readonly nonce: string
   readonly issuedAt: string
@@ -543,8 +551,11 @@ export class BootstrapEnrollmentService {
       throw new BootstrapError('RATE_LIMITED', 429, 'too many concurrent claims')
     }
     try {
-      const claimRow = this.#redeem(body, now)
-      const result = await this.#completeIssuance(String(claimRow.attempt_id))
+      const redeemed = this.#redeem(body, now)
+      const result =
+        redeemed.kind === 'join'
+          ? await this.#completeIssuance(String(redeemed.claim.attempt_id))
+          : await this.#completeRecoveryIssuance(redeemed.attemptId)
       this.#afterIssueBeforeRespond?.()
       return result
     } catch (error) {
@@ -579,12 +590,29 @@ export class BootstrapEnrollmentService {
         throw new BootstrapError('RATE_LIMITED', 429, 'too many concurrent signers')
       }
       try {
-        const claimRow = this.#authorizeResume(attemptId, body, now)
-        const result = await this.#completeIssuance(attemptId)
-        this.#auditSuccess('enrollment.claim.resumed', claimRow, {
-          claimId: attemptId,
-          ticketId: String(claimRow.ticket_id),
-        })
+        const authorized = this.#authorizeResume(attemptId, body, now)
+        const result =
+          authorized.kind === 'join'
+            ? await this.#completeIssuance(attemptId)
+            : await this.#completeRecoveryIssuance(attemptId)
+        this.#auditSuccess(
+          'enrollment.claim.resumed',
+          authorized.kind === 'join'
+            ? authorized.claim
+            : {
+                attempt_id: attemptId,
+                ticket_id: authorized.ticketId,
+                device_id: authorized.deviceId,
+                enrollment_id: authorized.enrollmentId,
+              },
+          {
+            claimId: attemptId,
+            ticketId:
+              authorized.kind === 'join'
+                ? String(authorized.claim.ticket_id)
+                : authorized.ticketId,
+          },
+        )
         return result
       } finally {
         this.#issuanceSlots.release()
@@ -713,7 +741,7 @@ export class BootstrapEnrollmentService {
     }
   }
 
-  #redeem(body: BootstrapClaimBody, now: number): Row {
+  #redeem(body: BootstrapClaimBody, now: number): RedeemedClaim {
     if (this.#deviceSlots === undefined) {
       throw new BootstrapError(
         'ENROLLMENT_UNAVAILABLE',
@@ -721,7 +749,6 @@ export class BootstrapEnrollmentService {
         'device enrollment is not assembled yet',
       )
     }
-    const deviceSlots = this.#deviceSlots
     const ticket = this.#repo.get('get_ticket', body.ticketId)
     if (!this.#matchesSecret(ticket, body.ticketSecret)) {
       throw claimError('ticket is invalid')
@@ -731,8 +758,7 @@ export class BootstrapEnrollmentService {
       ticket.state !== 'issued' ||
       Date.parse(String(ticket.expires_at)) <= now ||
       String(ticket.control_instance_id) !== this.controlInstanceId ||
-      String(ticket.route_id) !== this.#routeId ||
-      String(ticket.purpose) !== 'join'
+      String(ticket.route_id) !== this.#routeId
     ) {
       throw claimError('ticket is invalid')
     }
@@ -752,6 +778,27 @@ export class BootstrapEnrollmentService {
     const existingAttempt = this.#repo.get('get_claim', body.attemptId)
     if (existingAttempt !== undefined) {
       throw new BootstrapError('CLAIM_CONFLICT', 409, 'attempt id already exists')
+    }
+    if (this.#deviceSlots.readRecoveryClaim?.(body.attemptId) !== undefined) {
+      throw new BootstrapError('CLAIM_CONFLICT', 409, 'attempt id already exists')
+    }
+    const purpose = String(ticket.purpose)
+    if (purpose === 'join') {
+      // A join ticket can never repair an approved identity: it only mints a
+      // new device/install slot. Explicit recovery is the only repair path.
+      if (body.mode === 'recovery') {
+        throw claimError('a join ticket cannot recover an existing identity')
+      }
+      return { kind: 'join', claim: this.#redeemJoin(body, spkiSha, now) }
+    }
+    if (purpose !== 'recovery') throw claimError('ticket is invalid')
+    return { kind: 'recovery', attemptId: this.#redeemRecovery(body, ticket, spkiSha, now) }
+  }
+
+  #redeemJoin(body: BootstrapClaimBody, spkiSha: string, now: number): Row {
+    const deviceSlots = this.#deviceSlots
+    if (deviceSlots === undefined) {
+      throw new BootstrapError('ENROLLMENT_UNAVAILABLE', 503, 'device enrollment is not assembled')
     }
     const installSlot = this.#repo.get(
       'get_claim_by_install_slot',
@@ -868,10 +915,187 @@ export class BootstrapEnrollmentService {
     }
   }
 
-  #authorizeResume(attemptId: string, body: BootstrapResumeBody, now: number): Row {
+  /**
+   * Recovery redemption (§7.5, §13): the ticket binds the original
+   * device/enrollment/revision/install slot, the presented SPKI must be new,
+   * and the result is a **pending** enrollment that a human must approve.
+   */
+  #redeemRecovery(
+    body: BootstrapClaimBody,
+    ticket: Row,
+    spkiSha: string,
+    now: number,
+  ): string {
+    if (body.mode !== 'recovery') {
+      throw claimError('a recovery ticket requires recovery mode')
+    }
+    const slots = this.#deviceSlots
+    if (
+      slots === undefined ||
+      slots.createRecoverySlot === undefined ||
+      slots.readRecoveryTarget === undefined
+    ) {
+      throw new BootstrapError(
+        'ENROLLMENT_UNAVAILABLE',
+        503,
+        'recovery support is not assembled yet',
+      )
+    }
+    const deviceId = readString(ticket.device_id)
+    const enrollmentId = readString(ticket.enrollment_id)
+    const boundInstall = readString(ticket.install_id)
+    const boundRevision = Number(ticket.approval_revision)
+    if (
+      deviceId === undefined ||
+      enrollmentId === undefined ||
+      boundInstall === undefined ||
+      !Number.isFinite(boundRevision) ||
+      boundInstall !== body.installId
+    ) {
+      throw claimError('recovery ticket bindings are invalid')
+    }
+    const originalClaim = this.#repo.get(
+      'get_claim_by_install_slot',
+      this.controlInstanceId,
+      body.installId,
+    )
+    if (
+      originalClaim === undefined ||
+      String(originalClaim.device_id) !== deviceId ||
+      String(originalClaim.enrollment_id) !== enrollmentId
+    ) {
+      throw claimError('recovery ticket does not match the original install slot')
+    }
+    const target = slots.readRecoveryTarget(deviceId, enrollmentId)
+    if (
+      target === undefined ||
+      target.approvalRevision !== boundRevision ||
+      target.approvalState !== 'approved'
+    ) {
+      throw claimError('recovery binding no longer matches the registration')
+    }
+    if (target.spkiSha256 !== undefined && target.spkiSha256 === spkiSha) {
+      throw claimError('recovery requires a newly generated device key')
+    }
+
+    const createdAt = nowIso(now)
+    const expiresAt = nowIso(now + DEFAULT_CLAIM_TTL_MS)
+    const newEnrollmentId = `enr_${randomBytes(16).toString('hex')}`
+
+    this.#store.withTx(() => {
+      const consumed = this.#repo.run(
+        'consume_ticket',
+        body.attemptId,
+        createdAt,
+        createdAt,
+        body.ticketId,
+        sha256Hex(body.ticketSecret),
+        createdAt,
+      )
+      if (Number(consumed.changes) !== 1) {
+        throw claimError('ticket is invalid')
+      }
+      const latest = this.#repo.get('max_identity_generation', deviceId)
+      const generation = Number(latest?.generation ?? 0) + 1
+      const serial = this.#reserveSerial(deviceId, generation)
+      this.#repo.run(
+        'insert_identity_generation',
+        deviceId,
+        generation,
+        newEnrollmentId,
+        serial,
+        spkiSha,
+        nowIso(now + 90 * 24 * 60 * 60 * 1_000),
+        'pending',
+        createdAt,
+        createdAt,
+      )
+      slots.createRecoverySlot?.({
+        attemptId: body.attemptId,
+        ticketId: body.ticketId,
+        controlInstanceId: this.controlInstanceId,
+        installId: body.installId,
+        deviceId,
+        previousEnrollmentId: enrollmentId,
+        previousRevision: boundRevision,
+        enrollmentId: newEnrollmentId,
+        generation,
+        spkiSha256: spkiSha,
+        spkiDerB64: body.spkiDer,
+        serial,
+        challengeId: body.challengeId,
+        now: createdAt,
+        expiresAt,
+      })
+      this.#store.audit(
+        `device:${deviceId}`,
+        'enrollment.recovery.consumed',
+        `ticket:${body.ticketId}`,
+        {
+          ticketId: body.ticketId,
+          claimId: body.attemptId,
+          previousEnrollmentId: enrollmentId,
+          previousRevision: boundRevision,
+          enrollmentId: newEnrollmentId,
+          generation,
+        },
+      )
+    })
+    return body.attemptId
+  }
+
+  #authorizeResume(
+    attemptId: string,
+    body: BootstrapResumeBody,
+    now: number,
+  ):
+    | { readonly kind: 'join'; readonly claim: Row }
+    | {
+        readonly kind: 'recovery'
+        readonly ticketId: string
+        readonly deviceId: string
+        readonly enrollmentId: string
+      } {
     const claim = this.#repo.get('get_claim', attemptId)
     if (claim === undefined) {
-      throw new BootstrapError('CLAIM_CONFLICT', 409, 'claim does not exist')
+      const slots = this.#deviceSlots
+      const recovery = slots?.readRecoveryClaim?.(attemptId)
+      if (recovery === undefined) {
+        throw new BootstrapError('CLAIM_CONFLICT', 409, 'claim does not exist')
+      }
+      if (recovery.installId !== body.installId) {
+        throw new BootstrapError('CLAIM_CONFLICT', 409, 'install id does not match the claim')
+      }
+      const spkiDer = Buffer.from(body.spkiDer, 'base64')
+      p256PublicKeyFromSpki(spkiDer)
+      const spkiSha = spkiDerSha256(spkiDer)
+      if (spkiSha !== recovery.spkiSha256) {
+        throw new BootstrapError('CLAIM_CONFLICT', 409, 'claim public key does not match')
+      }
+      this.#verifyChallengeAndProof({
+        attemptId,
+        installId: body.installId,
+        spkiDer,
+        spkiSha256: spkiSha,
+        challengeId: body.challengeId,
+        signatureBase64: body.proof.signatureBase64,
+      })
+      if (Date.parse(recovery.expiresAt) <= now) {
+        throw new BootstrapError(
+          'CLAIM_RECOVERY_EXPIRED',
+          410,
+          'claim recovery window has expired',
+        )
+      }
+      if (recovery.state !== 'pending' && recovery.state !== 'issued') {
+        throw new BootstrapError('CLAIM_RECOVERY_EXPIRED', 410, 'claim can no longer be resumed')
+      }
+      return {
+        kind: 'recovery',
+        ticketId: recovery.ticketId,
+        deviceId: recovery.deviceId,
+        enrollmentId: recovery.enrollmentId,
+      }
     }
     if (String(claim.control_instance_id) !== this.controlInstanceId) {
       throw new BootstrapError('CLAIM_CONFLICT', 409, 'claim belongs to another instance')
@@ -909,7 +1133,7 @@ export class BootstrapEnrollmentService {
         'claim can no longer be resumed',
       )
     }
-    return claim
+    return { kind: 'join', claim }
   }
 
   #verifyChallengeAndProof(input: {
@@ -1077,6 +1301,153 @@ export class BootstrapEnrollmentService {
 
     const finalClaim = this.#repo.get('get_claim', attemptId) ?? claimRow
     return this.#buildResult(finalClaim, { certificatePem, notAfter })
+  }
+
+  async #completeRecoveryIssuance(attemptId: string): Promise<BootstrapClaimResult> {
+    const slots = this.#deviceSlots
+    if (
+      slots === undefined ||
+      slots.readRecoveryClaim === undefined ||
+      slots.completeRecoveryClaim === undefined
+    ) {
+      throw new BootstrapError('ENROLLMENT_UNAVAILABLE', 503, 'recovery support is not assembled')
+    }
+    const claim = slots.readRecoveryClaim(attemptId)
+    if (claim === undefined) {
+      throw new BootstrapError('CLAIM_CONFLICT', 409, 'recovery claim does not exist')
+    }
+    if (claim.state === 'issued') return this.#buildRecoveryResult(claim, undefined)
+    if (claim.state !== 'pending') {
+      throw new BootstrapError('CLAIM_RECOVERY_EXPIRED', 410, 'recovery claim is terminal')
+    }
+    const now = this.#now()
+    if (Date.parse(claim.expiresAt) <= now) {
+      throw new BootstrapError(
+        'CLAIM_RECOVERY_EXPIRED',
+        410,
+        'claim recovery window has expired',
+      )
+    }
+    const generationRow = this.#repo.get(
+      'get_identity_generation',
+      claim.deviceId,
+      claim.generation,
+    )
+    if (generationRow === undefined || generationRow.state !== 'pending') {
+      throw new BootstrapError('PKI_STATE_INVALID', 500, 'recovery generation is not pending')
+    }
+    const serial = String(generationRow.serial)
+    const spkiDer = Buffer.from(claim.spkiDerB64, 'base64')
+    let certificatePem: string
+    let notAfter: string
+    if (this.#issuer === undefined) {
+      const issued = issueDeviceCertificateForPublicKey({
+        pki: this.#pki,
+        deviceId: claim.deviceId,
+        spkiDer,
+        serial,
+        directory: join(this.#pki.root, 'devices', claim.deviceId, 'recovery'),
+        name: `g${claim.generation}`,
+      })
+      certificatePem = readFileSync(issued.certPath, 'utf8')
+      notAfter = issued.identity.notAfter
+    } else {
+      const issued = this.#issuer({
+        pki: this.#pki,
+        deviceId: claim.deviceId,
+        spkiDer,
+        serial,
+      })
+      certificatePem = issued.certificatePem
+      notAfter = issued.notAfter
+    }
+    const issuedAt = nowIso(this.#now())
+    let committed = false
+    this.#store.withTx(() => {
+      this.#repo.run(
+        'mark_identity_generation_issued',
+        notAfter,
+        issuedAt,
+        claim.deviceId,
+        claim.generation,
+      )
+      committed = slots.completeRecoveryClaim?.({
+        attemptId,
+        enrollmentId: claim.enrollmentId,
+        deviceId: claim.deviceId,
+        spkiSha256: claim.spkiSha256,
+        serial,
+        certificatePem,
+        notAfter,
+        now: issuedAt,
+      }) ?? false
+      if (!committed) return
+      this.#store.audit(
+        `device:${claim.deviceId}`,
+        'enrollment.recovery.issued',
+        `claim:${attemptId}`,
+        {
+          ticketId: claim.ticketId,
+          claimId: attemptId,
+          previousEnrollmentId: claim.previousEnrollmentId,
+          enrollmentId: claim.enrollmentId,
+          generation: claim.generation,
+          approvalState: 'pending',
+        },
+      )
+    })
+    if (!committed) {
+      throw new BootstrapError('CLAIM_CONFLICT', 409, 'recovery claim was already settled')
+    }
+    const finalClaim = slots.readRecoveryClaim(attemptId) ?? claim
+    return this.#buildRecoveryResult(finalClaim, { certificatePem, notAfter })
+  }
+
+  #buildRecoveryResult(
+    claim: RecoveryClaimView,
+    issued: { readonly certificatePem: string; readonly notAfter: string } | undefined,
+  ): BootstrapClaimResult {
+    const certificate = issued?.certificatePem ?? claim.certificatePem
+    if (certificate === undefined) {
+      throw new BootstrapError('PKI_STATE_INVALID', 500, 'recovery claim has no certificate')
+    }
+    const slot = this.#deviceSlots?.readRecoveryGrant?.(claim.deviceId)
+    if (slot === undefined) {
+      throw new BootstrapError('PKI_STATE_INVALID', 500, 'recovery grant is unavailable')
+    }
+    const now = this.#now()
+    const slotDeadline = slot.deadline === null ? Number.NaN : Date.parse(slot.deadline)
+    const grantDeadline =
+      Number.isFinite(slotDeadline) && slotDeadline > now
+        ? (slot.deadline as string)
+        : nowIso(now + DEFAULT_CLAIM_TTL_MS)
+    const deviceId = deviceIdSchema.parse(claim.deviceId)
+    const enrollmentId = enrollmentIdSchema.parse(claim.enrollmentId)
+    const grant: InitialReleaseGrant = {
+      scope: 'install',
+      operationId: slot.operationId,
+      deviceId,
+      enrollmentId,
+      releaseDigest: slot.releaseDigest,
+      expiresAt: grantDeadline,
+    }
+    const config: EnrollmentDeviceConfig = {
+      schemaVersion: 1,
+      controlInstanceId: this.controlInstanceId,
+      routeId: this.#routeId,
+      mtlsUrl: this.#mtlsUrl,
+      caPemSha256: this.#caPemSha256,
+      bootstrapServerSpkiSha256: this.#serverSpkiSha256,
+    }
+    return {
+      deviceId,
+      enrollmentId,
+      identityGeneration: claim.generation,
+      certificate,
+      caBundle: this.#caPem,
+      config,
+      initialReleaseGrant: grant,
+    }
   }
 
   #buildResult(

@@ -67,6 +67,8 @@ import {
   TERMINAL_INTENT_STATES,
   type SupervisorIntent,
 } from './state-store.js'
+import { IdentityRotationExecutor } from './identity.js'
+import type { OperationResult } from './operations.js'
 
 const NOOP_LOGGER: NodeCoreLogger = {
   info: () => {},
@@ -270,14 +272,29 @@ export class SupervisorService {
       this.ota = undefined
     }
 
+    const operations =
+      options.operations ?? (this.ota as OtaLifecycle).registry
+    if (options.tls !== undefined) {
+      const identityExecutor = new IdentityRotationExecutor({
+        dataDir: options.ota?.dataDir ?? dirname(options.home),
+        serverUrl: options.serverUrl,
+        tls: options.tls,
+        logger: this.#logger,
+        ...(options.now === undefined ? {} : { now: options.now }),
+        onActivated: (generation) => this.#activateIdentity(generation),
+      })
+      operations.register(identityExecutor)
+    }
+
     this.handler = new MaintenanceCommandHandler({
       store: this.store,
-      operations: options.operations ?? (this.ota as OtaLifecycle).registry,
+      operations,
       deviceId: options.deviceId,
       enrollmentId: options.enrollmentId,
       identity: () => this.#currentIdentity(),
       probe: () => this.#probe(),
       emitEvent: (event) => this.#emitEvent(event),
+      emitResult: (operationId, result) => this.#emitResult(operationId, result),
       logger: this.#logger,
       ...(options.now === undefined ? {} : { now: options.now }),
     })
@@ -534,6 +551,62 @@ export class SupervisorService {
       currentDigest: digest ?? null,
       stateVersion: Number(this.store.getMeta('stateVersion') ?? 0),
       identityGeneration: Number(this.store.getMeta('identityGeneration') ?? 1),
+    }
+  }
+
+  /**
+   * After a confirmed rotation the broker and supervisor must reconnect with
+   * the new certificate. The broker is a child process (restart), while the
+   * maintenance client re-reads `pki/current` and dials again.
+   */
+  async #activateIdentity(generation: number): Promise<void> {
+    this.store.setMeta('identityGeneration', String(generation))
+    try {
+      if (this.broker?.running === true) {
+        await this.broker.stop()
+        await this.broker.start()
+      }
+    } catch (error) {
+      this.#logger.warn('[starhive-supervisor] broker could not restart with the new identity', {
+        error: error instanceof Error ? error.name : 'unknown',
+      })
+    }
+    this.client.reloadTls()
+  }
+
+  #emitResult(operationId: string, result: OperationResult): void {
+    const intent = this.store.getIntent(operationId)
+    if (intent === undefined) return
+    const facts = this.#probe()
+    const payload = {
+      operationId,
+      requestHash: intent.requestHash,
+      kind: intent.kind,
+      status: result.status,
+      phase: result.phase,
+      phaseSeq: this.store.getIntent(operationId)?.phaseSeq ?? intent.phaseSeq,
+      currentDigest: result.currentDigest ?? facts.currentDigest,
+      stateVersion: result.stateVersion ?? facts.stateVersion,
+      identityGeneration: result.identityGeneration ?? facts.identityGeneration,
+      cleanupState: 'unverified' as const,
+      ...(result.errorCode === undefined ? {} : { errorCode: result.errorCode }),
+      ...(result.detail === undefined ? {} : { detail: result.detail }),
+      completedAt: new Date().toISOString(),
+    }
+    if (!this.client.isReady) {
+      this.#logger.warn('[starhive-supervisor] result not ready; dropped', {
+        operationId,
+        status: result.status,
+      })
+      return
+    }
+    try {
+      this.client.sendDurable('maintenance.result', payload)
+    } catch (error) {
+      this.#logger.warn('[starhive-supervisor] result enqueue failed', {
+        operationId,
+        error: error instanceof Error ? error.name : 'unknown',
+      })
     }
   }
 

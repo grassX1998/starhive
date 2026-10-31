@@ -23,7 +23,12 @@
  */
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { ticketIdSchema, type Principal } from '@starhive/contracts'
+import {
+  deviceIdSchema,
+  installIdSchema,
+  ticketIdSchema,
+  type Principal,
+} from '@starhive/contracts'
 import type { RepositoryHandle, StoreService } from '../core/store/index.js'
 
 /** Exact Fetch path owned by the one-shot reveal channel. */
@@ -160,6 +165,12 @@ export interface EnrollmentTicketPort {
     readonly purpose?: 'join' | 'recovery'
     readonly createdBy?: string
     readonly ttlMs?: number
+    readonly recovery?: {
+      readonly deviceId: string
+      readonly enrollmentId: string
+      readonly approvalRevision: number
+      readonly installId: string
+    }
   }): EnrollmentTicketCreated
   revokeTicket(ticketId: string, actor?: string, now?: number): boolean
   expireTickets(now?: number): number
@@ -211,6 +222,11 @@ export const createTicketInputSchema = z
     requestKey: requestKeyField,
     /** Optional display label; only participates in the idempotency hash. */
     name: z.string().trim().min(1).max(120).optional(),
+    /** `recovery` requires a device whose registration is bound server-side. */
+    purpose: z.enum(['join', 'recovery']).optional(),
+    deviceId: deviceIdSchema.optional(),
+    /** Original install slot; required for an explicit recovery ticket. */
+    installId: installIdSchema.optional(),
   })
   .strict()
 
@@ -239,6 +255,14 @@ export interface EnrollmentAdminOptions {
   readonly releaseReady?: () => boolean
   /** Resolve the device bound to a consumed ticket (from enrollment_claims). */
   readonly claimDevice?: (ticketId: string) => string | undefined
+  /**
+   * Server-derived recovery binding. The UI supplies only a device id; control
+   * reads the approved enrollment revision and original install slot. A value
+   * that changes after ticket creation makes redemption fail closed.
+   */
+  readonly recoveryBinding?: (deviceId: string, installId: string) =>
+    | { readonly enrollmentId: string; readonly approvalRevision: number }
+    | undefined
 }
 
 function sha256(value: string): string {
@@ -326,6 +350,11 @@ export class EnrollmentAdminService implements EnrollmentAdminPort {
   readonly #routeReady: () => boolean
   readonly #releaseReady: () => boolean
   readonly #claimDevice: ((ticketId: string) => string | undefined) | undefined
+  readonly #recoveryBinding:
+    | ((deviceId: string, installId: string) =>
+        | { readonly enrollmentId: string; readonly approvalRevision: number }
+        | undefined)
+    | undefined
   /**
    * Transient plaintext handoff between create and reveal. Entries are dropped
    * on reveal/revoke/expiry and never persisted or logged.
@@ -341,6 +370,7 @@ export class EnrollmentAdminService implements EnrollmentAdminPort {
     this.#routeReady = options.routeReady ?? (() => true)
     this.#releaseReady = options.releaseReady ?? (() => true)
     this.#claimDevice = options.claimDevice
+    this.#recoveryBinding = options.recoveryBinding
   }
 
   // -------------------------------------------------------------------------
@@ -350,8 +380,19 @@ export class EnrollmentAdminService implements EnrollmentAdminPort {
   create(payload: unknown): EnrollmentTicketCreatedDto {
     const input = parse(createTicketInputSchema, payload, 'enrollment-tickets/create')
     const scope = scopeFor(this.#principal)
+    const purpose = input.purpose ?? 'join'
+    const recovery =
+      purpose === 'recovery'
+        ? this.#recoveryFor(input.deviceId, input.installId)
+        : undefined
     const requestHash = sha256(
-      JSON.stringify({ endpoint: 'enrollment-tickets/create', name: input.name ?? null }),
+      JSON.stringify({
+        endpoint: 'enrollment-tickets/create',
+        name: input.name ?? null,
+        purpose,
+        deviceId: input.deviceId ?? null,
+        recovery: recovery ?? null,
+      }),
     )
 
     // Idempotent replay: return the original ticket metadata, never a new
@@ -379,8 +420,9 @@ export class EnrollmentAdminService implements EnrollmentAdminPort {
 
     try {
       const created = this.#enrollment.createTicket({
-        purpose: 'join',
+        purpose,
         createdBy: actorFor(this.#principal),
+        ...(recovery === undefined ? {} : { recovery }),
       })
       this.#repo.run(
         'insert_ticket_request',
@@ -548,6 +590,38 @@ export class EnrollmentAdminService implements EnrollmentAdminPort {
   // -------------------------------------------------------------------------
   // internals
   // -------------------------------------------------------------------------
+
+  /**
+   * Derive and validate recovery bindings. Only an approved device with a
+   * known original install slot can receive a recovery ticket.
+   */
+  #recoveryFor(
+    deviceId: string | undefined,
+    installId: string | undefined,
+  ): {
+    readonly deviceId: string
+    readonly enrollmentId: string
+    readonly approvalRevision: number
+    readonly installId: string
+  } {
+    if (deviceId === undefined || installId === undefined) {
+      throw new EnrollmentAdminError(
+        'INVALID_REQUEST',
+        400,
+        'recovery tickets require deviceId and the original installId',
+      )
+    }
+    const binding = this.#recoveryBinding?.(deviceId, installId)
+    if (binding === undefined) {
+      throw new EnrollmentAdminError(
+        'ENROLLMENT_UNAVAILABLE',
+        503,
+        'recovery binding is not available for this device/install slot',
+        { deviceId },
+      )
+    }
+    return { deviceId, installId, ...binding }
+  }
 
   #assertAvailable(): void {
     if (!this.#routeReady()) {

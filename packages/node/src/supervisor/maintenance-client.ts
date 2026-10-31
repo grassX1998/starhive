@@ -107,7 +107,7 @@ export class MaintenanceClient {
   readonly #logger: NodeCoreLogger
   readonly #url: URL
   readonly #backoff: ReconnectBackoff
-  readonly #tlsOptions: ClientOptions | undefined
+  #tlsOptions: ClientOptions | undefined
   readonly #registeredDurableTypes = new Set<string>()
 
   #socket: WebSocket | null = null
@@ -203,6 +203,31 @@ export class MaintenanceClient {
       }
     }
     this.#setPhase('closed')
+  }
+
+  /**
+   * Re-read the certificate/key after a rotation switched `pki/current`.
+   * Existing sockets keep their old TLS session, so the connection is closed
+   * and the normal backoff reconnects with the new material.
+   */
+  reloadTls(): void {
+    if (this.#options.tls === undefined) return
+    this.#tlsOptions = buildPinnedTlsOptions(this.#options.tls)
+    const socket = this.#socket
+    this.#socket = null
+    if (socket !== null) {
+      socket.removeAllListeners()
+      socket.on('error', () => {})
+      try {
+        socket.close()
+      } catch {
+        // already closed
+      }
+    }
+    if (this.#started) {
+      this.#setPhase('connecting')
+      this.#scheduleReconnect()
+    }
   }
 
   // -------------------------------------------------------------------------

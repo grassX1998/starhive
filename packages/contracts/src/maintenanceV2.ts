@@ -193,6 +193,8 @@ export const maintenanceCommandPayloadSchema = z
     deadline: z.string().datetime(),
     purge: z.boolean(),
     force: z.boolean(),
+    /** Identity rotation only; absent means `new-key`. */
+    rotationPolicy: z.enum(['keep-key', 'new-key']).optional(),
   })
   .strict()
   .superRefine((command, ctx) => {
@@ -233,6 +235,9 @@ export const maintenanceCommandPayloadSchema = z
 
     if (command.purge && command.kind !== 'uninstall') {
       issue('purge', 'purge is only valid for uninstall')
+    }
+    if (command.rotationPolicy !== undefined && command.kind !== 'rotate-identity') {
+      issue('rotationPolicy', 'rotationPolicy is only valid for rotate-identity')
     }
   })
 export type MaintenanceCommandPayload = z.infer<

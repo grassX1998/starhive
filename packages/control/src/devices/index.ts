@@ -120,6 +120,7 @@ export function apply(ctx: Context, config: Config): void {
     // `succeeded` is derived only from the target digest's /node broker.
     brokerActive: (deviceId, targetDigest) =>
       transport.getDeviceReleaseDigest?.(deviceId) === targetDigest,
+    ...(transport.pki === undefined ? {} : { identityPki: transport.pki }),
     recoverPendingOnStart: true,
     warn: (message, detail) => ctx.logger.warn(message, detail),
   })
@@ -143,6 +144,9 @@ export function apply(ctx: Context, config: Config): void {
     authorizeArtifactAccess: (deviceId) =>
       enrollmentSlots.readArtifactAuthorization(deviceId),
   })
+  // Proof-only identity routes ride the same mTLS listener; they exist only
+  // when the devices domain owns a control PKI.
+  service.identity?.mount(transport)
   service.start()
   try {
     ctx.provide(provide, service)

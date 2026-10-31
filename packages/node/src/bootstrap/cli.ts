@@ -20,6 +20,7 @@ interface CliOptions {
   readonly assetRoot?: string
   readonly dataDir?: string
   readonly migrateInstall: boolean
+  readonly repair: boolean
   readonly start: boolean
 }
 
@@ -29,6 +30,7 @@ export function parseArgs(argv: readonly string[]): CliOptions {
   let assetRoot: string | undefined
   let dataDir: string | undefined
   let migrateInstall = false
+  let repair = false
   let start = true
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -55,6 +57,9 @@ export function parseArgs(argv: readonly string[]): CliOptions {
       case '--migrate-install':
         migrateInstall = true
         break
+      case '--repair':
+        repair = true
+        break
       case '--no-start':
         start = false
         break
@@ -62,7 +67,7 @@ export function parseArgs(argv: readonly string[]): CliOptions {
       case '-h':
         throw new BootstrapClientError(
           'INTERNAL',
-          'usage: bootstrap --descriptor-base64 <base64> --ticket <token> [--asset-root <dir>] [--no-start] [--migrate-install]',
+          'usage: bootstrap --descriptor-base64 <base64> --ticket <token> [--asset-root <dir>] [--no-start] [--migrate-install] [--repair]',
         )
       default:
         throw new BootstrapClientError('INTERNAL', `unknown argument: ${arg}`)
@@ -77,6 +82,7 @@ export function parseArgs(argv: readonly string[]): CliOptions {
     ...(assetRoot === undefined ? {} : { assetRoot }),
     ...(dataDir === undefined ? {} : { dataDir }),
     migrateInstall,
+    repair,
     start,
   }
 }
@@ -96,7 +102,7 @@ function loggerFor(dataDir: string): BootstrapLogger {
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
   if (argv.includes('--help') || argv.includes('-h')) {
     process.stdout.write(
-      'usage: bootstrap --descriptor-base64 <base64> --ticket <token> [--asset-root <dir>] [--no-start] [--migrate-install]\n',
+      'usage: bootstrap --descriptor-base64 <base64> --ticket <token> [--asset-root <dir>] [--no-start] [--migrate-install] [--repair]\n',
     )
     return 0
   }
@@ -111,6 +117,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
       ...(options.dataDir === undefined ? {} : { dataDir: options.dataDir }),
       ...(assetRoot === undefined ? {} : { assetRoot }),
       migrateInstall: options.migrateInstall,
+      repair: options.repair,
       start: options.start,
       logger: loggerFor(dataDir),
     })

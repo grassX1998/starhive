@@ -211,6 +211,42 @@ export const GATEWAYS_MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    id: 'gateways/0004-deployment-facts',
+    up({ exec }) {
+      // Deployment facts stay in the gateways table: they do not occupy a
+      // device mutation slot and never fabricate a deviceId (§4). The release
+      // links mirror the on-target `current`/`previous` symlinks so a control
+      // restart can report and roll back without re-deriving them.
+      exec(`
+        ALTER TABLE ${GATEWAYS_TABLE} ADD COLUMN current_release_digest TEXT;
+        ALTER TABLE ${GATEWAYS_TABLE} ADD COLUMN previous_release_digest TEXT;
+        ALTER TABLE ${GATEWAYS_TABLE} ADD COLUMN reboot_persistent INTEGER;
+        ALTER TABLE ${GATEWAYS_TABLE} ADD COLUMN identity_file TEXT;
+        ALTER TABLE ${GATEWAYS_TABLE} ADD COLUMN host_key_fingerprint TEXT;
+        ALTER TABLE ${GATEWAYS_TABLE} ADD COLUMN last_status_json TEXT;
+
+        CREATE TABLE gateway_operations (
+          operation_id TEXT PRIMARY KEY,
+          gateway_id TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('create', 'deploy', 'upgrade', 'rollback', 'set-config')),
+          caller_scope TEXT NOT NULL,
+          request_key TEXT NOT NULL,
+          request_hash TEXT NOT NULL CHECK (length(request_hash) = 64),
+          state TEXT NOT NULL CHECK (state IN ('running', 'succeeded', 'failed')),
+          from_release_digest TEXT,
+          to_release_digest TEXT,
+          error_code TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (caller_scope, request_key)
+        ) STRICT;
+
+        CREATE INDEX gateway_operations_gateway
+          ON gateway_operations (gateway_id, created_at DESC);
+      `)
+    },
+  },
 ]
 
 /** Every statement the gateways domain may execute. */
@@ -224,8 +260,9 @@ export const GATEWAYS_STATEMENTS = {
   insert_gateway: `
     INSERT INTO ${GATEWAYS_TABLE}
       (gateway_id, deployment_mode, state, owner_control_instance_id, route_id,
-       listeners_json, limits_json, host, ssh_user, ssh_port, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       listeners_json, limits_json, host, ssh_user, ssh_port, host_key_fingerprint,
+       created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `,
   update_gateway_state: `
     UPDATE ${GATEWAYS_TABLE}
@@ -236,6 +273,47 @@ export const GATEWAYS_STATEMENTS = {
     UPDATE ${GATEWAYS_TABLE}
     SET route_id = ?, listeners_json = ?, limits_json = ?, updated_at = ?
     WHERE gateway_id = ?
+  `,
+  update_gateway_deployment: `
+    UPDATE ${GATEWAYS_TABLE}
+    SET current_release_digest = ?, previous_release_digest = ?,
+        reboot_persistent = ?, last_status_json = ?, updated_at = ?
+    WHERE gateway_id = ?
+  `,
+  update_gateway_error: `
+    UPDATE ${GATEWAYS_TABLE}
+    SET state = ?, error_code = ?, last_status_json = ?, updated_at = ?
+    WHERE gateway_id = ?
+  `,
+  /** SSH identity is stored as a path only; key material never enters SQL. */
+  update_gateway_identity_file: `
+    UPDATE ${GATEWAYS_TABLE}
+    SET identity_file = ?, updated_at = ?
+    WHERE gateway_id = ?
+  `,
+
+  get_gateway_operation: `
+    SELECT * FROM gateway_operations WHERE operation_id = ?
+  `,
+  get_gateway_operation_by_request: `
+    SELECT * FROM gateway_operations WHERE caller_scope = ? AND request_key = ?
+  `,
+  list_gateway_operations: `
+    SELECT * FROM gateway_operations
+    WHERE gateway_id = ?
+    ORDER BY created_at DESC
+    LIMIT ?
+  `,
+  insert_gateway_operation: `
+    INSERT INTO gateway_operations
+      (operation_id, gateway_id, kind, caller_scope, request_key, request_hash,
+       state, from_release_digest, to_release_digest, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)
+  `,
+  finish_gateway_operation: `
+    UPDATE gateway_operations
+    SET state = ?, error_code = ?, updated_at = ?
+    WHERE operation_id = ? AND state = 'running'
   `,
 
   get_ticket: `SELECT * FROM ${ENROLLMENT_TICKETS_TABLE} WHERE ticket_id = ?`,

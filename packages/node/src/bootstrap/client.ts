@@ -33,9 +33,11 @@ import {
 import {
   NOOP_LOGGER,
   acquireInstallLock,
+  createRepairIdentity,
   ensureInstallSlot,
   inspectExistingInstall,
   loadOrCreateIdentity,
+  persistRepairIdentity,
   readClaimCache,
   resolveDataDir,
   writeClaimCache,
@@ -65,6 +67,8 @@ export interface BootstrapRunOptions {
   /** Artifact root containing `assets/boot.sh` and the unit templates. */
   readonly assetRoot?: string
   readonly migrateInstall?: boolean
+  /** Explicit local repair: requires a recovery-purpose ticket (§7.5). */
+  readonly repair?: boolean
   /** `false` installs files but does not start units (tests/dry run). */
   readonly start?: boolean
   readonly now?: () => number
@@ -82,6 +86,8 @@ export interface BootstrapRunResult {
   readonly releaseDigest: string
   readonly pkiGenerationPath: string
   readonly service: StartResult | undefined
+  /** True for a recovery repair; the device is pending until approved. */
+  readonly repaired?: boolean
 }
 
 const CLAIM_RETRY_CODES = new Set([
@@ -206,6 +212,65 @@ function cacheClaim(
   })
 }
 
+/**
+ * Repair only the local identity from a recovery-purpose ticket (§7.5).
+ * A join ticket is rejected by control; this path never creates a device,
+ * fetches a release or starts services. The result is a pending enrollment.
+ */
+async function runRepair(
+  options: BootstrapRunOptions,
+  trusted: TrustedDescriptor,
+  dataDir: string,
+  now: () => number,
+  logger: BootstrapLogger,
+): Promise<BootstrapRunResult> {
+  if (options.ticket === undefined) {
+    throw new BootstrapClientError(
+      'TICKET_INVALID',
+      'repair requires a recovery-purpose enrollment ticket',
+    )
+  }
+  const identity = createRepairIdentity(dataDir)
+  const http = httpFor(trusted, options.http)
+  const challengeRow = await challenge(http)
+  const claim = await http.post(
+    '/claims',
+    buildClaimBody(
+      {
+        descriptor: trusted.descriptor,
+        attemptId: identity.attemptId,
+        installId: identity.installId,
+        spkiDer: identity.spkiDer,
+        privateKey: identity.privateKey,
+        challengeId: challengeRow.challengeId,
+      },
+      options.ticket,
+      'recovery',
+    ),
+    parseClaimResult,
+  )
+  validateClaimResult(claim, trusted, identity, now())
+  installPkiGeneration(dataDir, claim.identityGeneration, claim, identity)
+  writeBrokerConfig(dataDir, claim, identity)
+  persistRepairIdentity(dataDir, identity)
+  logger.warn('identity repaired locally; the device is pending re-approval', {
+    deviceId: claim.deviceId,
+    enrollmentId: claim.enrollmentId,
+    identityGeneration: claim.identityGeneration,
+  })
+  return {
+    controlInstanceId: claim.config.controlInstanceId,
+    installId: identity.installId,
+    deviceId: claim.deviceId,
+    enrollmentId: claim.enrollmentId,
+    identityGeneration: claim.identityGeneration,
+    releaseDigest: '',
+    pkiGenerationPath: `pki/generations/${claim.identityGeneration}`,
+    service: undefined,
+    repaired: true,
+  }
+}
+
 function defaultAssetRoot(): string {
   const env = process.env.STARHIVE_BOOTSTRAP_ASSET_ROOT
   if (env === undefined || env.length === 0) {
@@ -221,6 +286,10 @@ export async function runBootstrap(options: BootstrapRunOptions): Promise<Bootst
   const descriptor = parseDescriptor(options.descriptorBase64)
   const trusted = trustDescriptor(descriptor, now())
   const dataDir = resolveDataDir(options.dataDir)
+
+  if (options.repair === true) {
+    return runRepair(options, trusted, dataDir, now, logger)
+  }
 
   if (options.migrateInstall === true) {
     // WP14 owns the actual migration. Verify the local facts and stop before

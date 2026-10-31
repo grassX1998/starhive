@@ -151,6 +151,8 @@ export interface DeploymentAcceptInput {
   readonly purge?: boolean
   readonly force?: boolean
   readonly cleanupState?: CleanupState
+  /** `rotate-identity` only; absent means `new-key`. */
+  readonly rotationPolicy?: 'keep-key' | 'new-key'
 }
 
 export interface DeploymentAccepted {
@@ -182,6 +184,7 @@ export interface DeploymentOperationView {
   readonly deadline?: string
   readonly force: boolean
   readonly purge: boolean
+  readonly rotationPolicy?: 'keep-key' | 'new-key'
   readonly rebootPersistent?: boolean
   readonly createdAt: string
   readonly updatedAt: string
@@ -428,6 +431,14 @@ export class DeploymentService {
         at,
         operationId,
       )
+      if (input.rotationPolicy !== undefined) {
+        this.#repo.run(
+          'set_operation_rotation_policy',
+          input.rotationPolicy,
+          at,
+          operationId,
+        )
+      }
       this.store.audit(
         `device:${input.deviceId}`,
         'deployment.accept',
@@ -493,6 +504,13 @@ export class DeploymentService {
         : { approvalRevision: optionalInt(previous, 'approval_revision') }),
       purge: bool(previous, 'purge'),
       force: bool(previous, 'force'),
+      ...(optionalStr(previous, 'rotation_policy') === undefined
+        ? {}
+        : {
+            rotationPolicy: optionalStr(previous, 'rotation_policy') as
+              | 'keep-key'
+              | 'new-key',
+          }),
     })
   }
 
@@ -625,13 +643,25 @@ export class DeploymentService {
 
   rotateIdentity(
     deviceId: string,
+    expectedRevision: number,
     expectedFingerprint: string,
     requestKey: string,
     requestHash: string,
+    policy: 'keep-key' | 'new-key' = 'new-key',
   ): DeploymentAccepted {
+    const replay = this.#replayOrConflict(requestKey, requestHash)
+    if (replay !== undefined) return replay
+    this.#assertApproved(deviceId)
     const enrollment = this.#repo.get('find_latest_enrollment', deviceId)
     if (enrollment === undefined) {
       throw new DeviceError('DEVICE_NOT_FOUND', 'device has no enrollment', { deviceId })
+    }
+    if (Number(enrollment.revision) !== expectedRevision) {
+      throw new DeviceError(
+        'OPERATION_CONFLICT',
+        'expectedRevision does not match the registration being rotated',
+        { deviceId, revision: Number(enrollment.revision) },
+      )
     }
     const current = optionalStr(enrollment, 'spki_sha256')
     if (current === undefined || current !== expectedFingerprint.toLowerCase()) {
@@ -647,6 +677,7 @@ export class DeploymentService {
       requestKey,
       requestHash,
       expectedCurrentDigest: this.#latestReleaseDigest(deviceId),
+      rotationPolicy: policy,
     })
   }
 
@@ -1162,6 +1193,13 @@ export class DeploymentService {
       deadline: optionalStr(row, 'deadline') ?? this.#at(),
       purge: bool(row, 'purge'),
       force: bool(row, 'force'),
+      ...(optionalStr(row, 'rotation_policy') === undefined
+        ? {}
+        : {
+            rotationPolicy: optionalStr(row, 'rotation_policy') as
+              | 'keep-key'
+              | 'new-key',
+          }),
     })
     let sent: boolean
     try {
@@ -1297,6 +1335,13 @@ export class DeploymentService {
         : { deadline: optionalStr(row, 'deadline') }),
       force: bool(row, 'force'),
       purge: bool(row, 'purge'),
+      ...(optionalStr(row, 'rotation_policy') === undefined
+        ? {}
+        : {
+            rotationPolicy: optionalStr(row, 'rotation_policy') as
+              | 'keep-key'
+              | 'new-key',
+          }),
       ...(row.reboot_persistent === null || row.reboot_persistent === undefined
         ? {}
         : { rebootPersistent: Number(row.reboot_persistent) === 1 }),

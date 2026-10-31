@@ -80,6 +80,14 @@ function nowIso(): string {
 }
 
 function httpRouteForAcl(route: TransportHttpRouteSpec): TransportRoute {
+  if (route.exact === true) {
+    return {
+      channel: 'artifact',
+      path: route.pathPrefix,
+      upgrade: false,
+      httpMethods: route.httpMethods,
+    }
+  }
   return {
     channel: 'artifact',
     path: route.pathPrefix,
@@ -279,6 +287,15 @@ export class ControlTransportServer {
 
   get port(): number | undefined {
     return this.#listener.port
+  }
+
+  /**
+   * Public PKI paths/instance binding. The devices identity domain uses them
+   * to sign rotation certificates without owning the CA; no private key is
+   * exposed through this getter (paths only).
+   */
+  get pki(): SecureTransportOptions['pki'] {
+    return this.#pki
   }
 
   get url(): string {

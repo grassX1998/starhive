@@ -87,6 +87,8 @@ export interface TransportService {
   listDevices?(): readonly unknown[]
   /** Bootstrap enrollment seam (secure assembly only). */
   readonly enrollmentService?: BootstrapEnrollmentService
+  /** Public PKI paths for the identity domain (secure assembly only). */
+  readonly pki?: import('./pki.js').ControlPki
   setEnrollmentSlots?(slots: DeviceEnrollmentSlotPort | undefined): void
   /** Mount restricted artifact HTTP routes on the secure listener. */
   mountHttpRoutes?(routes: readonly TransportHttpRouteSpec[]): void

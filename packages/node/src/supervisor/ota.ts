@@ -1588,6 +1588,7 @@ export class OtaLifecycle {
       store: this.#options.store,
       intent,
       emitEvent: (event) => this.#options.emitEvent?.(intent, event),
+      emitResult: () => {},
       commit: (state, phaseSeq, journal, options) =>
         this.#commit(
           intent.operationId,

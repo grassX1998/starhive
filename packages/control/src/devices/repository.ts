@@ -28,6 +28,10 @@ export const DEVICE_TOOLS_TABLE = 'device_tools'
 export const DEVICE_WORKSPACES_TABLE = 'device_workspaces'
 export const DEVICE_TARGETS_TABLE = 'device_targets'
 export const DEVICE_SSH_CREDENTIALS_TABLE = 'device_ssh_credentials'
+/** Identity rotation facts owned by the devices domain (§7.5). */
+export const DEVICE_IDENTITY_ROTATIONS_TABLE = 'device_identity_rotations'
+/** Bootstrap recovery-purpose claims; keyed by the original install slot. */
+export const DEVICE_IDENTITY_RECOVERIES_TABLE = 'device_identity_recoveries'
 
 /** Deployment states that still occupy a device's mutation slot. */
 export const ACTIVE_DEPLOYMENT_STATES = [
@@ -230,6 +234,70 @@ export const DEVICES_MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    id: 'devices/0006-identity-lifecycle',
+    up({ exec }) {
+      // Rotation: one row per web_user operation. `generation` is reserved and
+      // pinned (spki/der/serial) before issuance so a crash can never leave an
+      // issued certificate without a durable generation pin.
+      exec(`
+        ALTER TABLE ${DEPLOYMENT_OPERATIONS_TABLE}
+          ADD COLUMN rotation_policy TEXT
+          CHECK (rotation_policy IS NULL OR rotation_policy IN ('keep-key', 'new-key'));
+
+        CREATE TABLE ${DEVICE_IDENTITY_ROTATIONS_TABLE} (
+          operation_id TEXT PRIMARY KEY,
+          device_id TEXT NOT NULL,
+          previous_generation INTEGER NOT NULL,
+          generation INTEGER NOT NULL,
+          enrollment_id TEXT NOT NULL,
+          spki_sha256 TEXT NOT NULL,
+          spki_der_b64 TEXT NOT NULL,
+          serial TEXT NOT NULL,
+          policy TEXT NOT NULL CHECK (policy IN ('keep-key', 'new-key')),
+          state TEXT NOT NULL
+            CHECK (state IN ('key-pending', 'issued', 'current', 'retired', 'failed')),
+          certificate_pem TEXT,
+          not_after TEXT,
+          overlap_until TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (device_id, generation)
+        ) STRICT;
+        CREATE INDEX device_identity_rotations_state
+          ON ${DEVICE_IDENTITY_ROTATIONS_TABLE} (device_id, state);
+
+        -- A recovery claim is a devices-domain fact: the gateways claim table
+        -- is unique per (control instance, install slot), and a repair of the
+        -- same install must not mint a second device or overwrite that slot.
+        CREATE TABLE ${DEVICE_IDENTITY_RECOVERIES_TABLE} (
+          attempt_id TEXT PRIMARY KEY,
+          ticket_id TEXT NOT NULL UNIQUE,
+          control_instance_id TEXT NOT NULL,
+          install_id TEXT NOT NULL,
+          device_id TEXT NOT NULL,
+          previous_enrollment_id TEXT NOT NULL,
+          enrollment_id TEXT NOT NULL,
+          previous_revision INTEGER NOT NULL,
+          generation INTEGER NOT NULL,
+          spki_sha256 TEXT NOT NULL,
+          spki_der_b64 TEXT NOT NULL,
+          serial TEXT NOT NULL,
+          challenge_id TEXT NOT NULL,
+          state TEXT NOT NULL
+            CHECK (state IN ('pending', 'issued', 'failed', 'expired')),
+          certificate_pem TEXT,
+          not_after TEXT,
+          expires_at TEXT NOT NULL,
+          issued_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX device_identity_recoveries_device
+          ON ${DEVICE_IDENTITY_RECOVERIES_TABLE} (device_id);
+      `)
+    },
+  },
 ]
 
 /** Every statement the devices domain may execute. */
@@ -312,6 +380,12 @@ export const DEVICES_STATEMENTS = {
     ORDER BY rowid DESC
     LIMIT 1
   `,
+  latest_install_operation_for_device: `
+    SELECT * FROM ${DEPLOYMENT_OPERATIONS_TABLE}
+    WHERE device_id = ? AND kind = 'install'
+    ORDER BY rowid DESC
+    LIMIT 1
+  `,
   /** Latest operation that actually ran/activated a release (current source). */
   latest_settled_operation_for_device: `
     SELECT * FROM ${DEPLOYMENT_OPERATIONS_TABLE}
@@ -355,6 +429,12 @@ export const DEVICES_STATEMENTS = {
   set_operation_maintenance_epoch: `
     UPDATE ${DEPLOYMENT_OPERATIONS_TABLE}
     SET maintenance_epoch = ?, updated_at = ?
+    WHERE id = ?
+  `,
+  /** Persist the explicit rotation policy chosen at acceptance. */
+  set_operation_rotation_policy: `
+    UPDATE ${DEPLOYMENT_OPERATIONS_TABLE}
+    SET rotation_policy = ?, updated_at = ?
     WHERE id = ?
   `,
   list_active_operations_for_device: `
@@ -456,6 +536,106 @@ export const DEVICES_STATEMENTS = {
   `,
   delete_credential: `
     DELETE FROM ${DEVICE_SSH_CREDENTIALS_TABLE} WHERE device_id = ?
+  `,
+
+  // Identity rotation (§7.5)
+  insert_identity_rotation: `
+    INSERT INTO ${DEVICE_IDENTITY_ROTATIONS_TABLE}
+      (operation_id, device_id, previous_generation, generation, enrollment_id,
+       spki_sha256, spki_der_b64, serial, policy, state, certificate_pem,
+       not_after, overlap_until, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)
+  `,
+  get_identity_rotation: `
+    SELECT * FROM ${DEVICE_IDENTITY_ROTATIONS_TABLE} WHERE operation_id = ?
+  `,
+  get_identity_rotation_by_generation: `
+    SELECT * FROM ${DEVICE_IDENTITY_ROTATIONS_TABLE}
+    WHERE device_id = ? AND generation = ?
+  `,
+  latest_identity_rotation: `
+    SELECT * FROM ${DEVICE_IDENTITY_ROTATIONS_TABLE}
+    WHERE device_id = ?
+    ORDER BY generation DESC
+    LIMIT 1
+  `,
+  mark_identity_rotation_issued: `
+    UPDATE ${DEVICE_IDENTITY_ROTATIONS_TABLE}
+    SET state = 'issued', certificate_pem = ?, not_after = ?, overlap_until = ?,
+        updated_at = ?
+    WHERE operation_id = ? AND state = 'key-pending'
+  `,
+  mark_identity_rotation_current: `
+    UPDATE ${DEVICE_IDENTITY_ROTATIONS_TABLE}
+    SET state = 'current', overlap_until = NULL, updated_at = ?
+    WHERE operation_id = ? AND state = 'issued'
+  `,
+  /**
+   * The outgoing generation keeps an explicit overlap deadline so admission
+   * can accept its certificate only inside that window.
+   */
+  retire_identity_rotation: `
+    UPDATE ${DEVICE_IDENTITY_ROTATIONS_TABLE}
+    SET state = 'retired', overlap_until = ?, updated_at = ?
+    WHERE device_id = ? AND generation = ?
+  `,
+  insert_retired_identity_rotation: `
+    INSERT INTO ${DEVICE_IDENTITY_ROTATIONS_TABLE}
+      (operation_id, device_id, previous_generation, generation, enrollment_id,
+       spki_sha256, spki_der_b64, serial, policy, state, certificate_pem,
+       not_after, overlap_until, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'retired', NULL, ?, ?, ?, ?)
+    ON CONFLICT(device_id, generation) DO UPDATE SET
+      state = 'retired', overlap_until = excluded.overlap_until,
+      updated_at = excluded.updated_at
+  `,
+  find_retired_identity_rotation: `
+    SELECT * FROM ${DEVICE_IDENTITY_ROTATIONS_TABLE}
+    WHERE device_id = ? AND state = 'retired' AND spki_sha256 = ?
+    ORDER BY generation DESC
+    LIMIT 1
+  `,
+  fail_identity_rotation: `
+    UPDATE ${DEVICE_IDENTITY_ROTATIONS_TABLE}
+    SET state = 'failed', updated_at = ?
+    WHERE operation_id = ? AND state IN ('key-pending', 'issued')
+  `,
+  list_identity_rotations: `
+    SELECT * FROM ${DEVICE_IDENTITY_ROTATIONS_TABLE}
+    WHERE device_id = ?
+    ORDER BY generation ASC
+  `,
+
+  // Bootstrap recovery claims (§7.5, §13)
+  insert_identity_recovery: `
+    INSERT INTO ${DEVICE_IDENTITY_RECOVERIES_TABLE}
+      (attempt_id, ticket_id, control_instance_id, install_id, device_id,
+       previous_enrollment_id, enrollment_id, previous_revision, generation,
+       spki_sha256, spki_der_b64, serial, challenge_id, state, expires_at,
+       created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+  `,
+  get_identity_recovery: `
+    SELECT * FROM ${DEVICE_IDENTITY_RECOVERIES_TABLE} WHERE attempt_id = ?
+  `,
+  get_identity_recovery_by_ticket: `
+    SELECT * FROM ${DEVICE_IDENTITY_RECOVERIES_TABLE} WHERE ticket_id = ?
+  `,
+  mark_identity_recovery_issued: `
+    UPDATE ${DEVICE_IDENTITY_RECOVERIES_TABLE}
+    SET state = 'issued', certificate_pem = ?, not_after = ?, issued_at = ?,
+        updated_at = ?
+    WHERE attempt_id = ? AND state = 'pending'
+  `,
+  fail_identity_recovery: `
+    UPDATE ${DEVICE_IDENTITY_RECOVERIES_TABLE}
+    SET state = 'failed', updated_at = ?
+    WHERE attempt_id = ? AND state = 'pending'
+  `,
+  expire_identity_recovery: `
+    UPDATE ${DEVICE_IDENTITY_RECOVERIES_TABLE}
+    SET state = 'expired', updated_at = ?
+    WHERE attempt_id = ? AND state = 'pending'
   `,
 } as const
 

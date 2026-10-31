@@ -64,6 +64,8 @@ import type {
   SshTargetResolution,
 } from '../transport/index.js'
 import { resolveDevicesConfig, type Config, type ResolvedDevicesConfig } from './config.js'
+import { DeviceIdentityService } from './identity.js'
+import { openGatewaysRepository } from '../gateways/instance.js'
 import {
   DeviceCredentialCipher,
   DeviceCredentialError,
@@ -227,6 +229,8 @@ export interface DeviceServiceOptions extends Config {
   readonly releaseCatalog?: OtaReleaseCatalogPort
   /** Mutable device identity generation source (defaults to the last operation). */
   readonly identityGeneration?: (deviceId: string) => number | undefined
+  /** Control PKI used for rotation certificates; absent disables identity ops. */
+  readonly identityPki?: import('../transport/index.js').ControlPki
   /** Ring/budget/freshness overrides; tests inject a fake clock here. */
   readonly metrics?: MetricsRegistryOptions
   /** Managed-tmux count for uninstall purge; WP10 wires the real query. */
@@ -311,6 +315,8 @@ export class DeviceService {
   readonly metrics: MetricsRegistry
   /** Deployment operation orchestration (SSH adapter stays in transport). */
   readonly deployments: DeploymentService
+  /** Identity generations/rotation/confirmation (§7.5); absent without PKI. */
+  readonly identity: DeviceIdentityService | undefined
 
   readonly #transport: DeviceTransport
   readonly #ota: OtaLifecyclePort
@@ -354,6 +360,16 @@ export class DeviceService {
       migrations: DEVICES_MIGRATIONS,
       statements: DEVICES_STATEMENTS,
     })
+    this.identity =
+      options.identityPki === undefined
+        ? undefined
+        : new DeviceIdentityService({
+            store: options.store,
+            devices: this.#repo,
+            gateways: openGatewaysRepository(options.store),
+            pki: options.identityPki,
+            ...(options.now === undefined ? {} : { now: options.now }),
+          })
     this.deployments = new DeploymentService({
       store: options.store,
       repo: this.#repo,
@@ -361,9 +377,13 @@ export class DeviceService {
       ...(options.releaseCatalog === undefined
         ? {}
         : { releaseCatalog: options.releaseCatalog }),
-      ...(options.identityGeneration === undefined
+      ...(options.identityGeneration === undefined && this.identity === undefined
         ? {}
-        : { identityGeneration: options.identityGeneration }),
+        : {
+            identityGeneration:
+              options.identityGeneration ??
+              ((deviceId: string) => this.identity?.currentGeneration(deviceId)),
+          }),
       now: this.#now,
       ...(options.managedSessionCount === undefined
         ? {}
@@ -1022,6 +1042,9 @@ export class DeviceService {
         spkiSha256: readString(row.spki_sha256) ?? null,
       })
     })
+    // The issued initial generation becomes `current` exactly when the
+    // enrollment is approved; a pending device never has a current identity.
+    this.identity?.promoteInitial(input.deviceId)
     this.#admission?.notifyApproved(input.deviceId)
     return this.#requireV2(input.deviceId)
   }
@@ -1102,6 +1125,7 @@ export class DeviceService {
       if (enrollmentId === undefined) return undefined
       const spki = readString(row.spki_sha256)
       const serial = readString(row.serial)
+      const alternates = this.identity?.retiredOverlaps(deviceId) ?? []
       return {
         deviceId,
         enrollmentId,
@@ -1109,6 +1133,7 @@ export class DeviceService {
         approvalState: approvalStateOf(row.state),
         ...(spki === undefined ? {} : { spkiSha256: spki }),
         ...(serial === undefined ? {} : { serial }),
+        ...(alternates.length === 0 ? {} : { alternateSpki: alternates }),
       }
     } catch {
       return undefined

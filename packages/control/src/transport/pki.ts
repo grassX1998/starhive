@@ -270,22 +270,29 @@ function createCa(paths: PkiPaths, caDays: number): void {
 }
 
 function createServerCertificate(options: PkiOptions, paths: PkiPaths): void {
-  const host = options.serverHost ?? '127.0.0.1'
-  const names = new Set<string>(options.serverDnsNames ?? ['localhost'])
-  names.add('starhive-control')
-  const sans = [
-    /^[0-9.]+$/.test(host) || host.includes(':') ? `IP:${host}` : `DNS:${host}`,
-    ...[...names].map((name) => `DNS:${name}`),
-  ].join(',')
   issueCertificate({
     pki: paths,
     commonName: 'starhive-control',
     purpose: 'server',
-    subjectAltName: sans,
+    subjectAltName: serverSubjectAltName(options),
     directory: paths.root,
     name: 'server',
     days: options.leafDays ?? LEAF_VALIDITY_DAYS,
   })
+}
+
+/** Stable SAN set for the server leaf (shared by issue and same-key renewal). */
+export function serverSubjectAltName(options: {
+  readonly serverHost?: string
+  readonly serverDnsNames?: readonly string[]
+}): string {
+  const host = options.serverHost ?? '127.0.0.1'
+  const names = new Set<string>(options.serverDnsNames ?? ['localhost'])
+  names.add('starhive-control')
+  return [
+    /^[0-9.]+$/.test(host) || host.includes(':') ? `IP:${host}` : `DNS:${host}`,
+    ...[...names].map((name) => `DNS:${name}`),
+  ].join(',')
 }
 
 /**
@@ -678,4 +685,166 @@ export function isInRenewalWindow(
   const to = Date.parse(certificate.validTo)
   if (!Number.isFinite(to)) return false
   return to - now <= RENEWAL_WINDOW_DAYS * 24 * 60 * 60 * 1_000
+}
+
+/** Stable reason code for a same-key renewal that is not due yet. */
+export const RENEWAL_NOT_DUE = 'RENEWAL_NOT_DUE' as const
+
+export class PkiRenewalError extends Error {
+  readonly code = RENEWAL_NOT_DUE
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'PkiRenewalError'
+  }
+}
+
+/** Same-key server renewal: re-sign the existing SPKI, never a new root. */
+export interface RenewServerOptions {
+  readonly pki: PkiPaths
+  readonly serverHost?: string
+  readonly serverDnsNames?: readonly string[]
+  readonly days?: number
+  readonly now?: number
+  /**
+   * Explicit override for an operator-initiated early rotation. Normal code
+   * must leave this undefined so only the last 30 days renew.
+   */
+  readonly force?: boolean
+}
+
+/**
+ * Re-sign the **existing** server key inside its 30-day renewal window.
+ *
+ * - the CA is never regenerated and the CA fingerprint never changes;
+ * - the key/cert pair must already match, so a missing or permissive key fails
+ *   closed instead of being replaced;
+ * - the serial is fresh, so clients can tell the two server certificates apart.
+ *
+ * Devices still pin the server SPKI (unchanged by a same-key renewal), so no
+ * trust-set distribution is required for this path.
+ */
+export function renewServerCertificate(
+  options: RenewServerOptions,
+): CertificateIdentity {
+  const paths = options.pki
+  if (!existsSync(paths.serverKeyPath) || !existsSync(paths.serverCertPath)) {
+    throw new PkiError('server material is missing; same-key renewal cannot proceed')
+  }
+  assertPairing(paths.serverKeyPath, paths.serverCertPath)
+  const current = new X509Certificate(readFileSync(paths.serverCertPath))
+  if (options.force !== true && !isInRenewalWindow(current, options.now)) {
+    throw new PkiRenewalError('server certificate is not inside the renewal window')
+  }
+  const ca = new X509Certificate(readFileSync(paths.caCertPath))
+  assertSignedBy(current, ca)
+  const expectedSpki = spkiSha256(current)
+
+  withTempDir(paths.root, (tmp) => {
+    const csrPath = join(tmp, 'server.csr')
+    const extPath = join(tmp, 'extensions.cnf')
+    openssl([
+      'req',
+      '-new',
+      '-key',
+      paths.serverKeyPath,
+      '-subj',
+      '/CN=starhive-control',
+      '-out',
+      csrPath,
+    ])
+    writeFileSync(
+      extPath,
+      [
+        'basicConstraints=critical,CA:FALSE',
+        'keyUsage=critical,digitalSignature,keyEncipherment',
+        'extendedKeyUsage=serverAuth',
+        `subjectAltName=${serverSubjectAltName(options)}`,
+        '',
+      ].join('\n'),
+      { mode: 0o600 },
+    )
+    const renewed = join(tmp, 'server.crt')
+    openssl([
+      'x509',
+      '-req',
+      '-in',
+      csrPath,
+      '-CA',
+      paths.caCertPath,
+      '-CAkey',
+      paths.caKeyPath,
+      '-set_serial',
+      `0x${randomSerial().toLowerCase()}`,
+      '-days',
+      String(options.days ?? LEAF_VALIDITY_DAYS),
+      '-sha256',
+      '-extfile',
+      extPath,
+      '-out',
+      renewed,
+    ])
+    // The SPKI pin is what every device holds; a same-key renewal must keep it.
+    if (spkiSha256(new X509Certificate(readFileSync(renewed))) !== expectedSpki) {
+      throw new PkiError('renewed server certificate does not carry the existing key')
+    }
+    writeFileSync(paths.serverCertPath, readFileSync(renewed), { mode: 0o644 })
+    chmodSync(paths.serverCertPath, 0o644)
+  })
+  assertManagedMaterial(paths)
+  return inspectCertificate(paths.serverCertPath)
+}
+
+/**
+ * Planned window for a server **key/CA** change (§7.5). Implementation of the
+ * distribution itself is stage 2; this typed contract exists now so no caller
+ * can mistake "restart with a new cert" for a completed trust-set migration.
+ */
+export interface ServerTrustSetWindow {
+  readonly currentSpkiSha256: string
+  readonly nextSpkiSha256: string
+  /** Devices must have observed the new trust set before this instant. */
+  readonly distributeFrom: string
+  /** After this instant the old server certificate is no longer accepted. */
+  readonly acceptUntil: string
+  /** The device must confirm through its authenticated channel; never skipped. */
+  readonly requiresDeviceConfirmation: true
+}
+
+export const DEFAULT_TRUST_SET_WINDOW_MS = 24 * 60 * 60 * 1_000
+
+/** Pure window plan for the stage-2 server trust-set distribution. */
+export function planServerTrustSetRotation(input: {
+  readonly currentSpkiSha256: string
+  readonly nextSpkiSha256: string
+  readonly now?: number
+  readonly windowMs?: number
+}): ServerTrustSetWindow {
+  if (input.currentSpkiSha256 === input.nextSpkiSha256) {
+    throw new PkiError('trust-set rotation requires two different server keys')
+  }
+  const now = input.now ?? Date.now()
+  const windowMs = input.windowMs ?? DEFAULT_TRUST_SET_WINDOW_MS
+  if (!Number.isFinite(windowMs) || windowMs <= 0) {
+    throw new PkiError('trust-set window must be positive')
+  }
+  return {
+    currentSpkiSha256: input.currentSpkiSha256,
+    nextSpkiSha256: input.nextSpkiSha256,
+    distributeFrom: new Date(now).toISOString(),
+    acceptUntil: new Date(now + windowMs).toISOString(),
+    requiresDeviceConfirmation: true,
+  }
+}
+
+/**
+ * Fail closed on any TLS option that would disable certificate verification.
+ * §7.5 forbids `rejectUnauthorized=false` even during a trust-set migration.
+ */
+export function assertSecureTlsOptions(options: {
+  readonly rejectUnauthorized?: boolean
+}): void {
+  if (options.rejectUnauthorized !== true) {
+    throw new PkiError('TLS options must set rejectUnauthorized=true')
+  }
 }

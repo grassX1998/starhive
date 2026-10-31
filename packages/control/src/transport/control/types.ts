@@ -15,6 +15,7 @@ import type {
   EnvelopeV2Type,
 } from '@starhive/contracts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { X509Certificate } from 'node:crypto'
 import type { StoreService } from '../../core/store/index.js'
 import type { CertificateIdentity, PkiPaths } from '../pki.js'
 
@@ -65,6 +66,16 @@ export interface AdmissionDecision {
   readonly spkiSha256?: string
   /** Registered certificate serial; optional stricter pin. */
   readonly serial?: string
+  /**
+   * Additional accepted identities with an explicit expiry (§7.5 overlap).
+   * A rotated-out certificate remains usable only until `validUntil`; after
+   * that instant it is refused like any other unknown pin.
+   */
+  readonly alternateSpki?: readonly {
+    readonly spkiSha256: string
+    readonly serial?: string
+    readonly validUntil: string
+  }[]
 }
 
 /**
@@ -83,19 +94,50 @@ export interface AdmissionProvider {
  * authenticated peer; handlers must never derive identity from headers/query.
  */
 export interface TransportHttpRouteSpec {
+  /** Exact path when `exact` is true; otherwise a one-segment prefix. */
   readonly pathPrefix: string
+  /** Match the request target byte-for-byte (no digest segment). */
+  readonly exact?: boolean
   readonly httpMethods: readonly string[]
-  readonly segmentPattern: RegExp
+  /** Required for prefix routes; ignored for exact routes. */
+  readonly segmentPattern?: RegExp
+  /**
+   * Optional route-specific authorization. When present it replaces the
+   * default admission-pin check; the certificate time/EKU/URI-SAN checks have
+   * already run. `/identity/confirm` uses this to accept the still-issued
+   * successor certificate (which is *not* the current enrollment pin).
+   */
+  readonly authorize?: (input: {
+    readonly certificate: X509Certificate
+    readonly peer: SecurePeerIdentity
+    readonly decision: AdmissionDecision | undefined
+  }) => TransportHttpAuthorization
   readonly handler: (
     request: IncomingMessage,
     response: ServerResponse,
-    context: {
-      readonly deviceId: string
-      readonly enrollmentId: string
-      readonly approvalRevision: number
-      readonly approvalState: AdmissionApprovalState
-    },
+    context: TransportHttpContext,
   ) => void | Promise<void>
+}
+
+export type TransportHttpAuthorization =
+  | {
+      readonly ok: true
+      readonly decision?: AdmissionDecision
+      readonly identityGeneration?: number
+    }
+  | { readonly ok: false; readonly status: number; readonly code: string }
+
+/** Authenticated facts available to a restricted HTTP handler. */
+export interface TransportHttpContext {
+  readonly deviceId: string
+  readonly enrollmentId: string
+  readonly approvalRevision: number
+  readonly approvalState: AdmissionApprovalState
+  /** Present only for routes with a custom `authorize` callback. */
+  readonly certificate?: X509Certificate
+  readonly peer?: SecurePeerIdentity
+  /** Identity generation accepted by a custom authorizer (confirm route). */
+  readonly identityGeneration?: number
 }
 
 /** Lifecycle phase of one authenticated connection. */

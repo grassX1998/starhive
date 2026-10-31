@@ -19,6 +19,7 @@ import type { Duplex } from 'node:stream'
 import type { TLSSocket } from 'node:tls'
 import { WebSocketServer, type WebSocket } from 'ws'
 import type { PkiPaths } from '../pki.js'
+import { assertSecureTlsOptions } from '../pki.js'
 import type { AdmissionGate } from './admission.js'
 import type { TransportPathAcl, TransportRoute } from './path-acl.js'
 import type { ConnectionRegistry } from './registry.js'
@@ -90,7 +91,7 @@ export class TlsListener {
   async start(): Promise<void> {
     if (this.#server !== null) return
     const { pki, host, port, acl, logger } = this.#options
-    const server = createHttpsServer({
+    const tlsOptions = {
       key: readFileSync(pki.serverKeyPath),
       cert: readFileSync(pki.serverCertPath),
       ca: readFileSync(pki.caCertPath),
@@ -98,7 +99,10 @@ export class TlsListener {
       maxVersion: 'TLSv1.3',
       requestCert: true,
       rejectUnauthorized: true,
-    })
+    } as const
+    // §7.5: no code path may serve the mTLS listener without verification.
+    assertSecureTlsOptions(tlsOptions)
+    const server = createHttpsServer(tlsOptions)
     server.on('request', (req, res) => {
       void this.#handleHttp(req, res).catch((error: unknown) => {
         logger.error('[starhive-transport] artifact HTTP failed', {
@@ -159,7 +163,11 @@ export class TlsListener {
     }
     const spec = this.#options
       .httpRoutes()
-      .find((candidate) => candidate.pathPrefix === resolution.route.pathPrefix)
+      .find((candidate) =>
+        candidate.exact === true
+          ? candidate.pathPrefix === resolution.route.path
+          : candidate.pathPrefix === resolution.route.pathPrefix,
+      )
     if (spec === undefined) {
       sendHttpError(response, 404, 'NOT_FOUND')
       return
@@ -178,9 +186,35 @@ export class TlsListener {
       return
     }
     const decision = admission.lookup(auth.peer.deviceId as string)
-    const admitted = verifyAdmission(decision, certificate, auth.peer)
-    if (!admitted.ok) {
-      sendHttpError(response, admitted.status, admitted.code)
+    let approved = decision
+    let identityGeneration: number | undefined
+    if (spec.authorize !== undefined) {
+      // Proof-only routes (identity confirmation) authorize by generation,
+      // not by the current enrollment pin.
+      const authorization = spec.authorize({ certificate, peer: auth.peer, decision })
+      if (!authorization.ok) {
+        sendHttpError(response, authorization.status, authorization.code)
+        return
+      }
+      approved = authorization.decision ?? decision
+      identityGeneration = authorization.identityGeneration
+    } else {
+      const admitted = verifyAdmission(decision, certificate, auth.peer)
+      if (!admitted.ok) {
+        sendHttpError(response, admitted.status, admitted.code)
+        return
+      }
+      approved = admitted.decision
+    }
+    if (
+      approved !== undefined &&
+      (approved.approvalState === 'rejected' || approved.approvalState === 'revoked')
+    ) {
+      sendHttpError(
+        response,
+        403,
+        approved.approvalState === 'rejected' ? 'DEVICE_REJECTED' : 'DEVICE_REVOKED',
+      )
       return
     }
 
@@ -188,9 +222,12 @@ export class TlsListener {
     // heartbeats and tty while a bounded blob chunk streams.
     await spec.handler(req, response, {
       deviceId: String(auth.peer.deviceId),
-      enrollmentId: admitted.decision.enrollmentId,
-      approvalRevision: admitted.decision.approvalRevision,
-      approvalState: admitted.decision.approvalState,
+      enrollmentId: approved?.enrollmentId ?? '',
+      approvalRevision: approved?.approvalRevision ?? 0,
+      approvalState: approved?.approvalState ?? 'pending',
+      certificate,
+      peer: auth.peer,
+      ...(identityGeneration === undefined ? {} : { identityGeneration }),
     })
     logger.info('[starhive-transport] artifact HTTP served', {
       deviceId: auth.peer.deviceId,

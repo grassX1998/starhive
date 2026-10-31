@@ -321,7 +321,11 @@ export interface ClaimRequestFields {
   readonly challengeId: string
 }
 
-export function buildClaimBody(fields: ClaimRequestFields, ticket: string): Record<string, unknown> {
+export function buildClaimBody(
+  fields: ClaimRequestFields,
+  ticket: string,
+  mode?: 'join' | 'recovery',
+): Record<string, unknown> {
   const parsed = parseEnrollmentToken(ticket)
   if (!parsed.ok) {
     throw new BootstrapClientError('TICKET_INVALID', 'enrollment token is malformed')
@@ -332,6 +336,7 @@ export function buildClaimBody(fields: ClaimRequestFields, ticket: string): Reco
     installId: fields.installId,
     spkiDer: fields.spkiDer.toString('base64'),
     challengeId: fields.challengeId,
+    ...(mode === undefined ? {} : { mode }),
     proof: {
       algorithm: 'ecdsa-p256-sha256',
       signatureBase64: signProof(

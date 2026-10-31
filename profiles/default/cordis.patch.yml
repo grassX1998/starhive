@@ -85,6 +85,24 @@
           os: linux
           role: control
 
+    # WP11 gateway target/route/deployment domain. Enabled by default, but
+    # applying it binds nothing and starts no process: listeners/processes only
+    # appear after an explicit gateways/deploy (or gateway-deploy.mjs) call.
+    # §4 defaults: ZT public bind, 8843/8844 public, 8792/8791 loopback backends.
+    # Gateway SSH trust is its own file (<STARHIVE_HOME>/gateways/known_hosts);
+    # no device ssh* setting is reused.
+    - id: starhive-gateways
+      name: '@starhive/control/gateways'
+      config:
+        enabled: true
+        defaultDeploymentMode: local-managed
+        bindHost: !!js process.env.STARHIVE_GATEWAY_BIND || '10.156.217.13'
+        bootstrapPort: !!js Number(process.env.STARHIVE_GATEWAY_BOOTSTRAP_PORT ?? 8843)
+        mtlsPort: !!js Number(process.env.STARHIVE_GATEWAY_MTLS_PORT ?? 8844)
+        controlBootstrapPort: 8792
+        controlMtlsPort: !!js Number(process.env.STARHIVE_TRANSPORT_PORT ?? 8791)
+        releaseDirectories: !!js (process.env.STARHIVE_GATEWAY_RELEASES ?? '').split(',').filter(Boolean)
+
     - id: starhive-tasks
       name: '@starhive/control/tasks'
 

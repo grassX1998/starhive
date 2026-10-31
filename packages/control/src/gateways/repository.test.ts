@@ -104,6 +104,7 @@ describe('gateways migrations', () => {
         null,
         null,
         null,
+        null,
         DATETIME,
         DATETIME,
       ),
@@ -122,6 +123,7 @@ describe('gateways migrations', () => {
       'gateways/0001-initial',
       'gateways/0002-terminal-guards',
       'gateways/0003-control-instance',
+      'gateways/0004-deployment-facts',
     ])
   })
 

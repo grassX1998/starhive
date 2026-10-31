@@ -1,0 +1,1043 @@
+/**
+ * Gateways domain service (gateway-plan §4, §9.1).
+ *
+ * Owns gateway entities, their deployment state machine and deployment
+ * operations. A gateway is not a device: no `devices` row is created and the
+ * device mutation slot is not used. Operations are persisted in
+ * `gateway_operations` with a per-caller requestKey idempotency key.
+ *
+ * Deployment entry points:
+ *   - `local-managed`: publish/activate on this host through WP03 layout (the
+ *     provisioner does the IO; this service owns state and records);
+ *   - `ssh-managed`: key-only SSH push to the same layout (stage-1 loopback
+ *     acceptance);
+ *   - `attached`: route metadata only; reports `unavailable` until stage 2.
+ *
+ * `ready` requires a real health check (status UDS + backend TCP). A start
+ * alone is never promoted.
+ *
+ * @module @starhive/control/gateways/service
+ */
+import { createHash } from 'node:crypto'
+import { z } from 'zod'
+import {
+  GATEWAY_DEPLOYMENT_MODES,
+  gatewayConfigSchema,
+  gatewayIdSchema,
+  gatewayLimitsSchema,
+  gatewayListenerSchema,
+  type GatewayConfig,
+  type GatewayDeploymentMode,
+  type GatewayId,
+  type GatewayLimits,
+  type GatewayListener,
+  type GatewayState,
+  type Principal,
+  type RouteId,
+} from '@starhive/contracts'
+import type { RepositoryHandle, StoreService } from '../core/store/index.js'
+import type { ResolvedGatewaysConfig } from './config.js'
+import {
+  GATEWAYS_STATEMENTS,
+  type GatewaysStatementName,
+} from './repository.js'
+import { readGatewayReleaseManifest, type GatewayReleaseManifest } from './release-installer.js'
+import {
+  AttachedGatewayProvisioner,
+  LocalGatewayProvisioner,
+  SshGatewayProvisioner,
+  type GatewayDeploymentTarget,
+  type GatewayProvisioner,
+  type ProvisionResult,
+  type StatusResult,
+} from './provisioning.js'
+
+const requestKeyField = z.string().min(1).max(256)
+const digestField = z.string().regex(/^[a-f0-9]{64}$/)
+const hostField = z.string().min(1).max(255)
+
+const createGatewaySchema = z
+  .object({
+    requestKey: requestKeyField,
+    gatewayId: gatewayIdSchema,
+    deploymentMode: z.enum(GATEWAY_DEPLOYMENT_MODES).optional(),
+    routeId: z.string().min(3).max(64).optional(),
+    listeners: z.array(gatewayListenerSchema).min(1).optional(),
+    limits: gatewayLimitsSchema.optional(),
+    host: hostField.optional(),
+    sshUser: z.string().min(1).max(64).optional(),
+    sshPort: z.number().int().min(1).max(65_535).optional(),
+    hostKeyFingerprint: z.string().regex(/^SHA256:[A-Za-z0-9+/]+$/).optional(),
+    identityFile: z.string().min(1).max(512).optional(),
+  })
+  .strict()
+
+const gatewayRefSchema = z.object({ gatewayId: gatewayIdSchema }).strict()
+const deploySchema = z
+  .object({ requestKey: requestKeyField, gatewayId: gatewayIdSchema, releaseDigest: digestField.optional() })
+  .strict()
+const rollbackSchema = z
+  .object({
+    requestKey: requestKeyField,
+    gatewayId: gatewayIdSchema,
+    releaseDigest: digestField.optional(),
+  })
+  .strict()
+const setConfigSchema = z
+  .object({
+    requestKey: requestKeyField,
+    gatewayId: gatewayIdSchema,
+    routeId: z.string().min(3).max(64).optional(),
+    listeners: z.array(gatewayListenerSchema).min(1).optional(),
+    limits: gatewayLimitsSchema.optional(),
+  })
+  .strict()
+
+/** Public gateway projection. Never contains key material or tokens. */
+export interface GatewayAdminView {
+  readonly id: string
+  readonly deploymentMode: GatewayDeploymentMode
+  readonly state: GatewayState
+  readonly ownerControlInstanceId: string
+  readonly routeId: string
+  readonly listeners: readonly GatewayListener[]
+  readonly limits: GatewayLimits
+  readonly host?: string
+  readonly sshUser?: string
+  readonly sshPort?: number
+  readonly identityFile?: string
+  readonly currentReleaseDigest?: string
+  readonly previousReleaseDigest?: string
+  readonly rebootPersistent?: boolean
+  readonly lastCheckedAt?: string
+  readonly errorCode?: string
+  readonly updatedAt: string
+}
+
+/** One deployment operation record. */
+export interface GatewayOperationView {
+  readonly operationId: string
+  readonly gatewayId: string
+  readonly kind: 'create' | 'deploy' | 'upgrade' | 'rollback' | 'set-config'
+  readonly state: 'running' | 'succeeded' | 'failed'
+  readonly requestKey: string
+  readonly fromReleaseDigest?: string
+  readonly toReleaseDigest?: string
+  readonly errorCode?: string
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
+export interface GatewayStatusView {
+  readonly gateway: GatewayAdminView
+  readonly state: 'ready' | 'failed' | 'unavailable'
+  readonly releaseDigest?: string
+  readonly rebootPersistent: boolean
+  readonly checks: readonly { readonly name: string; readonly ok: boolean; readonly detail: string }[]
+  readonly errorCode?: string
+}
+
+/** Dispatcher-facing port (implemented by {@link GatewayService}). */
+export interface GatewayAdminPort {
+  list(payload: unknown): { readonly gateways: GatewayAdminView[] }
+  get(payload: unknown): { readonly gateway: GatewayAdminView; readonly operations: GatewayOperationView[] }
+  create(payload: unknown): GatewayAdminView
+  deploy(payload: unknown): Promise<{ readonly gateway: GatewayAdminView; readonly operation: GatewayOperationView }>
+  upgrade(payload: unknown): Promise<{ readonly gateway: GatewayAdminView; readonly operation: GatewayOperationView }>
+  rollback(payload: unknown): Promise<{ readonly gateway: GatewayAdminView; readonly operation: GatewayOperationView }>
+  setConfig(payload: unknown): Promise<{ readonly gateway: GatewayAdminView; readonly operation: GatewayOperationView }>
+  status(payload: unknown): Promise<GatewayStatusView>
+}
+
+/** Stable domain error; `details` never carries secret material. */
+export class GatewayServiceError extends Error {
+  readonly code: string
+  readonly details: Record<string, unknown>
+
+  constructor(code: string, message: string, details: Record<string, unknown> = {}) {
+    super(message)
+    this.name = 'GatewayServiceError'
+    this.code = code
+    this.details = details
+  }
+}
+
+export interface GatewayServiceOptions {
+  readonly store: Pick<StoreService, 'withTx' | 'audit'>
+  readonly repo: RepositoryHandle<typeof GATEWAYS_STATEMENTS>
+  readonly config: ResolvedGatewaysConfig
+  readonly principal: Principal
+  readonly now?: () => number
+  /** Provisioner override (tests). */
+  readonly provisioners?: Partial<Record<GatewayDeploymentMode, GatewayProvisioner>>
+}
+
+const CLOSED_ERROR_CODES = new Set<string>([
+  'TICKET_INVALID',
+  'TICKET_ALREADY_REVEALED',
+  'CLAIM_CONFLICT',
+  'CLAIM_RECOVERY_EXPIRED',
+  'INSTALL_SLOT_CONFLICT',
+  'BOOTSTRAP_TRUST_MISMATCH',
+  'ARTIFACT_DIGEST_MISMATCH',
+  'DEVICE_PENDING',
+  'OPERATION_BUSY',
+  'RECOVERY_REQUIRED',
+  'RATE_LIMITED',
+  'INVALID_REQUEST',
+  'NOT_FOUND',
+  'METHOD_NOT_ALLOWED',
+  'REQUEST_TOO_LARGE',
+  'ENROLLMENT_UNAVAILABLE',
+  'PKI_STATE_INVALID',
+  'INTERNAL',
+  'ROLLBACK_INCOMPATIBLE',
+  'MANUAL_RECOVERY_REQUIRED',
+  'OPERATION_CONFLICT',
+  'MAINTENANCE_NOT_READY',
+  'MAINTENANCE_NOT_SUPPORTED',
+])
+
+/** Map an internal provisioning code onto the closed DTO set. */
+export function closedGatewayErrorCode(code: string | undefined): string | undefined {
+  if (code === undefined) return undefined
+  if (CLOSED_ERROR_CODES.has(code)) return code
+  if (code.startsWith('RELEASE_') || code.includes('DIGEST')) return 'ARTIFACT_DIGEST_MISMATCH'
+  if (code === 'HOST_KEY_CHANGED' || code === 'HOST_KEY_UNVERIFIED') return 'RECOVERY_REQUIRED'
+  if (code === 'ATTACHED_NOT_SUPPORTED') return 'ENROLLMENT_UNAVAILABLE'
+  if (code === 'GATEWAY_NOT_DEPLOYED' || code === 'NOT_FOUND') return 'NOT_FOUND'
+  return 'INTERNAL'
+}
+
+function actorFor(principal: Principal): string {
+  return principal.kind === 'web_user' ? principal.userId : 'web'
+}
+
+function scopeFor(principal: Principal): string {
+  return `web_user:${principal.kind === 'web_user' ? principal.userId : 'web'}`
+}
+
+function sha256(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex')
+}
+
+function parse<S extends z.ZodTypeAny>(schema: S, payload: unknown, endpoint: string): z.output<S> {
+  const result = schema.safeParse(payload)
+  if (!result.success) {
+    throw new GatewayServiceError('INVALID_REQUEST', `invalid payload for ${endpoint}`, {
+      issues: result.error.issues,
+    })
+  }
+  return result.data
+}
+
+function parseListeners(row: Record<string, unknown>): GatewayListener[] {
+  const raw = JSON.parse(String(row.listeners_json)) as unknown
+  return z.array(gatewayListenerSchema).min(1).parse(raw)
+}
+
+function parseLimits(row: Record<string, unknown>): GatewayLimits {
+  return gatewayLimitsSchema.parse(JSON.parse(String(row.limits_json)))
+}
+
+/** In-process gateway service. */
+export class GatewayService implements GatewayAdminPort {
+  readonly #store: Pick<StoreService, 'withTx' | 'audit'>
+  readonly #repo: RepositoryHandle<typeof GATEWAYS_STATEMENTS>
+  readonly #config: ResolvedGatewaysConfig
+  readonly #principal: Principal
+  readonly #now: () => number
+  readonly #provisioners = new Map<GatewayDeploymentMode, GatewayProvisioner>()
+  readonly #locks = new Map<string, Promise<unknown>>()
+
+  constructor(options: GatewayServiceOptions) {
+    this.#store = options.store
+    this.#repo = options.repo
+    this.#config = options.config
+    this.#principal = options.principal
+    this.#now = options.now ?? Date.now
+    if (options.provisioners !== undefined) {
+      for (const [mode, provisioner] of Object.entries(options.provisioners)) {
+        if (provisioner !== undefined) this.#provisioners.set(mode as GatewayDeploymentMode, provisioner)
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // reads
+  // -------------------------------------------------------------------------
+
+  list(payload: unknown): { readonly gateways: GatewayAdminView[] } {
+    parse(z.object({}).strict(), payload ?? {}, 'gateways/list')
+    const rows = this.#repo.all('list_gateways')
+    return { gateways: rows.map((row) => this.#view(row)) }
+  }
+
+  get(payload: unknown): {
+    readonly gateway: GatewayAdminView
+    readonly operations: GatewayOperationView[]
+  } {
+    const input = parse(gatewayRefSchema, payload, 'gateways/get')
+    const row = this.#requireRow(input.gatewayId)
+    return {
+      gateway: this.#view(row),
+      operations: this.#repo
+        .all('list_gateway_operations', input.gatewayId, 20)
+        .map((operation) => this.#operationView(operation)),
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // create
+  // -------------------------------------------------------------------------
+
+  create(payload: unknown): GatewayAdminView {
+    const input = parse(createGatewaySchema, payload, 'gateways/create')
+    const scope = scopeFor(this.#principal)
+    const requestHash = sha256(
+      JSON.stringify({
+        endpoint: 'gateways/create',
+        gatewayId: input.gatewayId,
+        deploymentMode: input.deploymentMode ?? null,
+        routeId: input.routeId ?? null,
+        listeners: input.listeners ?? null,
+        limits: input.limits ?? null,
+        host: input.host ?? null,
+        sshUser: input.sshUser ?? null,
+        sshPort: input.sshPort ?? null,
+        identityFile: input.identityFile ?? null,
+      }),
+    )
+    const replay = this.#repo.get('get_gateway_operation_by_request', scope, input.requestKey)
+    if (replay !== undefined) {
+      if (String(replay.request_hash) !== requestHash) {
+        throw new GatewayServiceError(
+          'OPERATION_CONFLICT',
+          'requestKey was already used with a different payload',
+          { requestKey: input.requestKey },
+        )
+      }
+      return this.#view(this.#requireRow(String(replay.gateway_id)))
+    }
+
+    const existing = this.#repo.get('get_gateway', input.gatewayId)
+    if (existing !== undefined) {
+      throw new GatewayServiceError('OPERATION_CONFLICT', 'gatewayId already exists', {
+        gatewayId: input.gatewayId,
+      })
+    }
+    const mode = input.deploymentMode ?? this.#config.defaultDeploymentMode
+    const routeId = (input.routeId ?? this.#config.routeId) as RouteId
+    if (!/^[a-z0-9][a-z0-9_-]{2,63}$/.test(routeId)) {
+      throw new GatewayServiceError('INVALID_REQUEST', 'invalid routeId', { routeId })
+    }
+    const listeners =
+      input.listeners === undefined
+        ? this.#defaultListeners(routeId)
+        : this.#validatedListeners(input.gatewayId, input.listeners, input.limits ?? this.#config.limits)
+    const limits = input.limits ?? this.#config.limits
+    // The strict gateway schema is re-applied here: SOCKS/open-proxy shapes and
+    // client-supplied targets are already unrepresentable, and duplicate
+    // binds/route-service pairs fail before persistence.
+    this.#validatedListeners(input.gatewayId, listeners, limits)
+
+    if (mode === 'ssh-managed') {
+      if (input.host === undefined || input.sshUser === undefined) {
+        throw new GatewayServiceError(
+          'INVALID_REQUEST',
+          'ssh-managed gateways require host and sshUser',
+        )
+      }
+    }
+    if (mode === 'attached' && input.host === undefined) {
+      // Attached routes are metadata only; a route id is enough in stage 1.
+    }
+
+    const now = new Date(this.#now()).toISOString()
+    const state: GatewayState = mode === 'attached' ? 'unavailable' : 'pending'
+    const operationId = `gop_${sha256(`${scope}\0${input.requestKey}`).slice(0, 32)}`
+    this.#store.withTx(() => {
+      this.#repo.run(
+        'insert_gateway',
+        input.gatewayId,
+        mode,
+        state,
+        this.#configOwner(),
+        routeId,
+        JSON.stringify(listeners),
+        JSON.stringify(limits),
+        input.host ?? null,
+        input.sshUser ?? null,
+        input.sshPort ?? null,
+        input.hostKeyFingerprint ?? null,
+        now,
+        now,
+      )
+      this.#repo.run(
+        'insert_gateway_operation',
+        operationId,
+        input.gatewayId,
+        'create',
+        scope,
+        input.requestKey,
+        requestHash,
+        null,
+        null,
+        now,
+        now,
+      )
+      this.#repo.run(
+        'finish_gateway_operation',
+        mode === 'attached' ? 'failed' : 'succeeded',
+        mode === 'attached' ? 'RECOVERY_REQUIRED' : null,
+        now,
+        operationId,
+      )
+      if (input.identityFile !== undefined) {
+        this.#repo.run('update_gateway_identity_file', input.identityFile, now, input.gatewayId)
+      }
+      this.#store.audit(actorFor(this.#principal), 'gateway.create', `gateway:${input.gatewayId}`, {
+        deploymentMode: mode,
+        routeId,
+        state,
+      })
+    })
+    return this.#view(this.#requireRow(input.gatewayId))
+  }
+
+  // -------------------------------------------------------------------------
+  // deploy / upgrade / rollback / config
+  // -------------------------------------------------------------------------
+
+  async deploy(payload: unknown): Promise<{
+    readonly gateway: GatewayAdminView
+    readonly operation: GatewayOperationView
+  }> {
+    const input = parse(deploySchema, payload, 'gateways/deploy')
+    return this.#runOperation('deploy', input, async (row, operationId) => {
+      const state = String(row.state) as GatewayState
+      if (!['pending', 'failed', 'unavailable'].includes(state)) {
+        throw new GatewayServiceError('OPERATION_BUSY', 'the gateway is not in a deployable state', {
+          gatewayId: input.gatewayId,
+          state,
+        })
+      }
+      const provisioner = this.#provisionerFor(String(row.deployment_mode) as GatewayDeploymentMode)
+      if (String(row.deployment_mode) === 'attached') {
+        return { result: await provisioner.deploy(this.#provisionInput(row, operationId)), from: undefined }
+      }
+      const release = this.#selectRelease(input.releaseDigest)
+      return {
+        result: await provisioner.deploy(
+          this.#provisionInput(row, operationId, release.directory),
+        ),
+        from: undefined,
+        to: release.manifest.releaseDigest,
+      }
+    })
+  }
+
+  async upgrade(payload: unknown): Promise<{
+    readonly gateway: GatewayAdminView
+    readonly operation: GatewayOperationView
+  }> {
+    const input = parse(deploySchema, payload, 'gateways/upgrade')
+    return this.#runOperation('upgrade', input, async (row, operationId) => {
+      if (String(row.deployment_mode) === 'attached') {
+        throw new GatewayServiceError('RECOVERY_REQUIRED', 'attached gateways are not managed by this control')
+      }
+      const state = String(row.state) as GatewayState
+      if (state !== 'ready') {
+        throw new GatewayServiceError('OPERATION_BUSY', 'only a ready gateway can be upgraded', {
+          gatewayId: input.gatewayId,
+          state,
+        })
+      }
+      const provisioner = this.#provisionerFor(String(row.deployment_mode) as GatewayDeploymentMode)
+      const release = this.#selectRelease(input.releaseDigest)
+      const previous = this.#digestOf(row.current_release_digest)
+      return {
+        result: await provisioner.upgrade(
+          this.#provisionInput(row, operationId, release.directory),
+        ),
+        from: previous,
+        to: release.manifest.releaseDigest,
+      }
+    })
+  }
+
+  async rollback(payload: unknown): Promise<{
+    readonly gateway: GatewayAdminView
+    readonly operation: GatewayOperationView
+  }> {
+    const input = parse(rollbackSchema, payload, 'gateways/rollback')
+    return this.#runOperation('rollback', input, async (row, operationId) => {
+      if (String(row.deployment_mode) === 'attached') {
+        throw new GatewayServiceError('RECOVERY_REQUIRED', 'attached gateways are not managed by this control')
+      }
+      const state = String(row.state) as GatewayState
+      if (state !== 'ready' && state !== 'failed') {
+        throw new GatewayServiceError('OPERATION_BUSY', 'only a ready/failed gateway can be rolled back', {
+          gatewayId: input.gatewayId,
+          state,
+        })
+      }
+      const previous = this.#digestOf(row.previous_release_digest)
+      if (previous === undefined) {
+        throw new GatewayServiceError('ROLLBACK_INCOMPATIBLE', 'no previous release is recorded')
+      }
+      if (input.releaseDigest !== undefined && input.releaseDigest !== previous) {
+        throw new GatewayServiceError('ROLLBACK_INCOMPATIBLE', 'the requested digest is not the previous release', {
+          requested: input.releaseDigest,
+          previous,
+        })
+      }
+      const provisioner = this.#provisionerFor(String(row.deployment_mode) as GatewayDeploymentMode)
+      return {
+        result: await provisioner.rollback(this.#provisionInput(row, operationId)),
+        from: this.#digestOf(row.current_release_digest),
+        to: previous,
+      }
+    })
+  }
+
+  async setConfig(payload: unknown): Promise<{
+    readonly gateway: GatewayAdminView
+    readonly operation: GatewayOperationView
+  }> {
+    const input = parse(setConfigSchema, payload, 'gateways/set-config')
+    return this.#runOperation('set-config', input, async (row, operationId) => {
+      const routeId = (input.routeId ?? String(row.route_id)) as RouteId
+      const listeners =
+        input.listeners === undefined ? parseListeners(row) : input.listeners
+      const limits = input.limits ?? parseLimits(row)
+      const validated = this.#validatedListeners(String(row.gateway_id), listeners, limits)
+      this.#store.withTx(() => {
+        this.#repo.run(
+          'update_gateway_config',
+          routeId,
+          JSON.stringify(validated),
+          JSON.stringify(limits),
+          new Date(this.#now()).toISOString(),
+          String(row.gateway_id),
+        )
+        this.#store.audit(
+          actorFor(this.#principal),
+          'gateway.set-config',
+          `gateway:${String(row.gateway_id)}`,
+          { routeId, listeners: validated },
+        )
+      })
+      const updated = this.#requireRow(String(row.gateway_id))
+      const state = String(updated.state) as GatewayState
+      if (state !== 'ready') {
+        // The desired config is persisted above; there is no live process to
+        // restart yet, so the gateway state stays as it was (`pending`).
+        return {
+          result: { state: 'ready', rebootPersistent: false, checks: [] },
+          from: undefined,
+          applyGatewayState: false,
+        }
+      }
+      const provisioner = this.#provisionerFor(String(updated.deployment_mode) as GatewayDeploymentMode)
+      return {
+        result: await provisioner.applyConfig(this.#provisionInput(updated, operationId)),
+        from: this.#digestOf(updated.current_release_digest),
+      }
+    })
+  }
+
+  async status(payload: unknown): Promise<GatewayStatusView> {
+    const input = parse(gatewayRefSchema, payload, 'gateways/status')
+    const row = this.#requireRow(input.gatewayId)
+    const target = this.#targetOf(row)
+    const provisioner = this.#provisionerFor(target.deploymentMode)
+    let result: StatusResult
+    try {
+      result = await provisioner.status(target, this.#digestOf(row.current_release_digest))
+    } catch (error) {
+      result = {
+        state: 'unavailable',
+        rebootPersistent: false,
+        checks: [],
+        errorCode: 'STATUS_UNAVAILABLE',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      }
+    }
+    if (result.state === 'ready') {
+      return {
+        gateway: this.#view(targetRowWith(row, result)),
+        state: result.state,
+        ...(result.releaseDigest === undefined ? {} : { releaseDigest: result.releaseDigest }),
+        rebootPersistent: result.rebootPersistent,
+        checks: result.checks,
+      }
+    }
+    return {
+      gateway: this.#view(targetRowWith(row, result)),
+      state: result.state,
+      ...(result.releaseDigest === undefined ? {} : { releaseDigest: result.releaseDigest }),
+      rebootPersistent: result.rebootPersistent,
+      checks: result.checks,
+      ...(result.errorCode === undefined
+        ? {}
+        : { errorCode: closedGatewayErrorCode(result.errorCode) }),
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // internals
+  // -------------------------------------------------------------------------
+
+  #configOwner(): string {
+    // The durable control-instance id is minted by the PKI/bootstrap path and
+    // persisted in the same gateways repository. A gateway is never created
+    // under a placeholder owner: the enrollment preflight compares this value.
+    const instance = this.#repo.get('get_control_instance')
+    const instanceId = instance?.instance_id
+    if (typeof instanceId !== 'string' || instanceId.length === 0) {
+      throw new GatewayServiceError(
+        'PKI_STATE_INVALID',
+        'control instance identity is not initialized',
+      )
+    }
+    return instanceId
+  }
+
+  #requireRow(gatewayId: string) {
+    const row = this.#repo.get('get_gateway', gatewayId)
+    if (row === undefined) {
+      throw new GatewayServiceError('NOT_FOUND', 'gateway does not exist', { gatewayId })
+    }
+    return row
+  }
+
+  #digestOf(value: unknown): string | undefined {
+    return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) ? value : undefined
+  }
+
+  #defaultListeners(routeId: RouteId): GatewayListener[] {
+    return [
+      {
+        bind: this.#config.bindHost,
+        port: this.#config.bootstrapPort,
+        routeId,
+        service: 'bootstrap',
+        target: { host: '127.0.0.1', port: this.#config.controlBootstrapPort },
+      },
+      {
+        bind: this.#config.bindHost,
+        port: this.#config.mtlsPort,
+        routeId,
+        service: 'mtls',
+        target: { host: '127.0.0.1', port: this.#config.controlMtlsPort },
+      },
+    ]
+  }
+
+  #validatedListeners(
+    gatewayId: string,
+    listeners: readonly GatewayListener[],
+    limits: GatewayLimits,
+  ): GatewayListener[] {
+    const parsed = gatewayConfigSchema.safeParse({
+      schemaVersion: 1,
+      gatewayId,
+      listeners: [...listeners],
+      limits,
+    })
+    if (!parsed.success) {
+      throw new GatewayServiceError(
+        'INVALID_REQUEST',
+        `gateway config is invalid: ${parsed.error.issues
+          .map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`)
+          .join('; ')}`,
+        { issues: parsed.error.issues },
+      )
+    }
+    return parsed.data.listeners
+  }
+
+  #selectRelease(digest: string | undefined): {
+    directory: string
+    manifest: GatewayReleaseManifest
+  } {
+    const candidates: Array<{ directory: string; manifest: GatewayReleaseManifest }> = []
+    const errors: string[] = []
+    for (const directory of this.#config.releaseDirectories) {
+      try {
+        candidates.push({ directory, manifest: readGatewayReleaseManifest(directory) })
+      } catch (error) {
+        errors.push(`${directory}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    if (candidates.length === 0) {
+      throw new GatewayServiceError(
+        'RELEASE_MISSING',
+        'no packed gateway release is configured',
+        { releaseDirectories: this.#config.releaseDirectories, errors },
+      )
+    }
+    if (digest !== undefined) {
+      const match = candidates.find((candidate) => candidate.manifest.releaseDigest === digest)
+      if (match === undefined) {
+        throw new GatewayServiceError('NOT_FOUND', 'the requested release digest is not configured', {
+          releaseDigest: digest,
+        })
+      }
+      return match
+    }
+    if (candidates.length > 1) {
+      throw new GatewayServiceError(
+        'INVALID_REQUEST',
+        'multiple gateway releases are configured; releaseDigest is required',
+        { releaseDigests: candidates.map((candidate) => candidate.manifest.releaseDigest) },
+      )
+    }
+    return candidates[0] as { directory: string; manifest: GatewayReleaseManifest }
+  }
+
+  #provisionerFor(mode: GatewayDeploymentMode): GatewayProvisioner {
+    const existing = this.#provisioners.get(mode)
+    if (existing !== undefined) return existing
+    let created: GatewayProvisioner
+    if (mode === 'local-managed') {
+      if (this.#config.gatewayHome === undefined) {
+        throw new GatewayServiceError('INVALID_REQUEST', 'local-managed deployment requires HOME')
+      }
+      created = new LocalGatewayProvisioner({
+        home: this.#config.gatewayHome,
+        systemctlBinary: this.#config.systemctlBinary,
+        serviceManager: this.#config.serviceManager,
+        healthTimeoutMs: this.#config.healthTimeoutMs,
+      })
+    } else if (mode === 'ssh-managed') {
+      created = new SshGatewayProvisioner({
+        knownHostsPath: this.#config.gatewayKnownHostsPath,
+        ...(this.#config.identityFile === undefined
+          ? {}
+          : { identityFile: this.#config.identityFile }),
+        sshBinary: this.#config.sshBinary,
+        scpBinary: this.#config.scpBinary,
+        sshKeyscanBinary: this.#config.sshKeyscanBinary,
+        sshTimeoutMs: this.#config.sshTimeoutMs,
+        transferTimeoutMs: this.#config.transferTimeoutMs,
+        healthTimeoutMs: this.#config.healthTimeoutMs,
+      })
+    } else {
+      created = new AttachedGatewayProvisioner()
+    }
+    this.#provisioners.set(mode, created)
+    return created
+  }
+
+  #targetOf(row: Record<string, unknown>): GatewayDeploymentTarget {
+    const mode = String(row.deployment_mode) as GatewayDeploymentMode
+    return {
+      gatewayId: String(row.gateway_id) as GatewayId,
+      deploymentMode: mode,
+      routeId: String(row.route_id) as RouteId,
+      listeners: parseListeners(row),
+      limits: parseLimits(row),
+      ...(typeof row.host === 'string' ? { host: row.host } : {}),
+      ...(typeof row.ssh_user === 'string' ? { sshUser: row.ssh_user } : {}),
+      ...(typeof row.ssh_port === 'number' ? { sshPort: row.ssh_port } : {}),
+      ...(typeof row.identity_file === 'string' ? { identityFile: row.identity_file } : {}),
+      ...(typeof row.host_key_fingerprint === 'string'
+        ? { hostKeyFingerprint: row.host_key_fingerprint }
+        : {}),
+    }
+  }
+
+  #provisionInput(
+    row: Record<string, unknown>,
+    operationId: string,
+    releaseDirectory?: string,
+  ): {
+    target: GatewayDeploymentTarget
+    config: GatewayConfig
+    releaseDirectory?: string
+    operationId: string
+    ownerControlInstanceId: string
+  } {
+    const target = this.#targetOf(row)
+    return {
+      target,
+      config: {
+        schemaVersion: 1,
+        gatewayId: target.gatewayId,
+        listeners: [...target.listeners],
+        limits: target.limits,
+      },
+      ...(releaseDirectory === undefined ? {} : { releaseDirectory }),
+      operationId,
+      ownerControlInstanceId: String(row.owner_control_instance_id),
+    }
+  }
+
+  #view(row: Record<string, unknown>): GatewayAdminView {
+    const lastCheckedAt = row.last_checked_at
+    const errorCode = row.error_code
+    return {
+      id: String(row.gateway_id),
+      deploymentMode: String(row.deployment_mode) as GatewayDeploymentMode,
+      state: String(row.state) as GatewayState,
+      ownerControlInstanceId: String(row.owner_control_instance_id),
+      routeId: String(row.route_id),
+      listeners: parseListeners(row),
+      limits: parseLimits(row),
+      ...(typeof row.host === 'string' ? { host: row.host } : {}),
+      ...(typeof row.ssh_user === 'string' ? { sshUser: row.ssh_user } : {}),
+      ...(typeof row.ssh_port === 'number' ? { sshPort: row.ssh_port } : {}),
+      ...(typeof row.identity_file === 'string' ? { identityFile: row.identity_file } : {}),
+      ...(this.#digestOf(row.current_release_digest) === undefined
+        ? {}
+        : { currentReleaseDigest: String(row.current_release_digest) }),
+      ...(this.#digestOf(row.previous_release_digest) === undefined
+        ? {}
+        : { previousReleaseDigest: String(row.previous_release_digest) }),
+      ...(row.reboot_persistent === null || row.reboot_persistent === undefined
+        ? {}
+        : { rebootPersistent: Number(row.reboot_persistent) === 1 }),
+      ...(typeof lastCheckedAt === 'string' ? { lastCheckedAt } : {}),
+      ...(typeof errorCode === 'string' && errorCode.length > 0 ? { errorCode } : {}),
+      updatedAt: String(row.updated_at),
+    }
+  }
+
+  #operationView(row: Record<string, unknown>): GatewayOperationView {
+    const from = this.#digestOf(row.from_release_digest)
+    const to = this.#digestOf(row.to_release_digest)
+    const errorCode = row.error_code
+    return {
+      operationId: String(row.operation_id),
+      gatewayId: String(row.gateway_id),
+      kind: String(row.kind) as GatewayOperationView['kind'],
+      state: String(row.state) as GatewayOperationView['state'],
+      requestKey: String(row.request_key),
+      ...(from === undefined ? {} : { fromReleaseDigest: from }),
+      ...(to === undefined ? {} : { toReleaseDigest: to }),
+      ...(typeof errorCode === 'string' && errorCode.length > 0
+        ? { errorCode: closedGatewayErrorCode(errorCode) }
+        : {}),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    }
+  }
+
+  async #runOperation(
+    kind: 'deploy' | 'upgrade' | 'rollback' | 'set-config',
+    input: { readonly requestKey: string; readonly gatewayId: string },
+    work: (
+      row: Record<string, unknown>,
+      operationId: string,
+    ) => Promise<{
+      result: ProvisionResult
+      from: string | undefined
+      to?: string
+      applyGatewayState?: boolean
+    }>,
+  ): Promise<{ gateway: GatewayAdminView; operation: GatewayOperationView }> {
+    if (!this.#config.enabled && kind !== 'set-config') {
+      throw new GatewayServiceError(
+        'RECOVERY_REQUIRED',
+        'gateway provisioning is disabled by configuration',
+      )
+    }
+    const scope = scopeFor(this.#principal)
+    const requestHash = sha256(
+      JSON.stringify({ kind, gatewayId: input.gatewayId, payload: input }),
+    )
+    const replay = this.#repo.get('get_gateway_operation_by_request', scope, input.requestKey)
+    if (replay !== undefined) {
+      if (String(replay.request_hash) !== requestHash) {
+        throw new GatewayServiceError(
+          'OPERATION_CONFLICT',
+          'requestKey was already used with a different payload',
+          { requestKey: input.requestKey },
+        )
+      }
+      return {
+        gateway: this.#view(this.#requireRow(input.gatewayId)),
+        operation: this.#operationView(replay),
+      }
+    }
+    const row = this.#requireRow(input.gatewayId)
+    const busy = String(row.state) === 'deploying' || String(row.state) === 'upgrading'
+    if (busy) {
+      throw new GatewayServiceError('OPERATION_BUSY', 'another gateway operation is running', {
+        gatewayId: input.gatewayId,
+        state: String(row.state),
+      })
+    }
+    const operationId = `gop_${sha256(`${scope}\0${input.requestKey}`).slice(0, 32)}`
+    const now = new Date(this.#now()).toISOString()
+    const from = this.#digestOf(row.current_release_digest)
+    this.#store.withTx(() => {
+      this.#repo.run(
+        'insert_gateway_operation',
+        operationId,
+        input.gatewayId,
+        kind,
+        scope,
+        input.requestKey,
+        requestHash,
+        from ?? null,
+        null,
+        now,
+        now,
+      )
+      if (kind !== 'set-config') {
+        this.#repo.run(
+          'update_gateway_error',
+          kind === 'deploy' ? 'deploying' : 'upgrading',
+          null,
+          row.last_status_json ?? null,
+          now,
+          input.gatewayId,
+        )
+      }
+      this.#store.audit(actorFor(this.#principal), `gateway.${kind}.started`, `gateway:${input.gatewayId}`, {
+        operationId,
+        fromReleaseDigest: from ?? null,
+      })
+    })
+
+    const run = async (): Promise<{ gateway: GatewayAdminView; operation: GatewayOperationView }> => {
+      let result: ProvisionResult
+      let targetDigest: string | undefined
+      let applyGatewayState = true
+      try {
+        const applied = await work(row, operationId)
+        result = applied.result
+        targetDigest = applied.to ?? result.releaseDigest
+        applyGatewayState = applied.applyGatewayState ?? true
+      } catch (error) {
+        const code = error instanceof GatewayServiceError ? error.code : 'INTERNAL'
+        const finishedAt = new Date(this.#now()).toISOString()
+        // A preflight rejection (busy/rollback-incompatible/validation) leaves
+        // the gateway exactly as it was; only a provisioning failure moves it
+        // to `failed`.
+        const preflight =
+          error instanceof GatewayServiceError &&
+          ['OPERATION_BUSY', 'OPERATION_CONFLICT', 'ROLLBACK_INCOMPATIBLE', 'INVALID_REQUEST', 'RECOVERY_REQUIRED'].includes(code)
+        this.#store.withTx(() => {
+          this.#repo.run(
+            'finish_gateway_operation',
+            'failed',
+            closedGatewayErrorCode(code) ?? 'INTERNAL',
+            finishedAt,
+            operationId,
+          )
+          if (!preflight) {
+            this.#repo.run(
+              'update_gateway_error',
+              'failed',
+              closedGatewayErrorCode(code) ?? 'INTERNAL',
+              row.last_status_json ?? null,
+              finishedAt,
+              input.gatewayId,
+            )
+          }
+          this.#store.audit(
+            actorFor(this.#principal),
+            `gateway.${kind}.failed`,
+            `gateway:${input.gatewayId}`,
+            { operationId, code, stateChanged: !preflight },
+          )
+        })
+        throw error
+      }
+
+      const finishedAt = new Date(this.#now()).toISOString()
+      const operationSucceeded = result.state === 'ready' && result.errorCode === undefined
+      const gatewayState: GatewayState =
+        result.state === 'ready'
+          ? 'ready'
+          : result.state === 'unavailable'
+            ? 'unavailable'
+            : 'failed'
+      const dtoError = closedGatewayErrorCode(result.errorCode)
+      this.#store.withTx(() => {
+        this.#repo.run(
+          'finish_gateway_operation',
+          operationSucceeded ? 'succeeded' : 'failed',
+          dtoError ?? null,
+          finishedAt,
+          operationId,
+        )
+        if (targetDigest !== undefined) {
+          this.#repo.run(
+            'update_gateway_deployment',
+            result.releaseDigest ??
+              (operationSucceeded ? targetDigest : this.#digestOf(row.current_release_digest) ?? null),
+            result.previousReleaseDigest ??
+              (result.releaseDigest === undefined ? null : this.#digestOf(row.current_release_digest) ?? null),
+            result.rebootPersistent ? 1 : 0,
+            JSON.stringify(result.checks),
+            finishedAt,
+            input.gatewayId,
+          )
+        }
+        if (applyGatewayState) {
+          this.#repo.run(
+            'update_gateway_state',
+            gatewayState,
+            result.state === 'ready' ? finishedAt : String(row.last_checked_at ?? ''),
+            dtoError ?? null,
+            finishedAt,
+            input.gatewayId,
+          )
+        }
+        this.#store.audit(
+          actorFor(this.#principal),
+          operationSucceeded ? `gateway.${kind}.succeeded` : `gateway.${kind}.failed`,
+          `gateway:${input.gatewayId}`,
+          {
+            operationId,
+            state: result.state,
+            releaseDigest: result.releaseDigest ?? null,
+            errorCode: result.errorCode ?? null,
+            checks: result.checks,
+          },
+        )
+      })
+      return {
+        gateway: this.#view(this.#requireRow(input.gatewayId)),
+        operation: this.#operationView(
+          this.#repo.get('get_gateway_operation', operationId) as Record<string, unknown>,
+        ),
+      }
+    }
+
+    return this.#withLock(input.gatewayId, run)
+  }
+
+  #withLock<T>(gatewayId: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.#locks.get(gatewayId) ?? Promise.resolve()
+    const next = previous.then(run, run)
+    // Keep the lock chain non-rejecting: a failed operation still releases the
+    // slot, and the caller's rejection is the only visible error.
+    const lock = next.then(
+      () => undefined,
+      () => undefined,
+    ).finally(() => {
+      if (this.#locks.get(gatewayId) === lock) this.#locks.delete(gatewayId)
+    })
+    this.#locks.set(gatewayId, lock)
+    return next
+  }
+}
+
+/** Row shape used by `update_gateway_identity_file` (see repository). */
+function targetRowWith(row: Record<string, unknown>, result: StatusResult): Record<string, unknown> {
+  if (result.state === 'ready') return row
+  return {
+    ...row,
+    state: result.state === 'unavailable' ? 'unavailable' : 'failed',
+    error_code: result.errorCode === undefined ? row.error_code : closedGatewayErrorCode(result.errorCode),
+    last_checked_at: new Date().toISOString(),
+  }
+}
+
+export type { GatewaysStatementName }

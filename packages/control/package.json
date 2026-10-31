@@ -32,6 +32,10 @@
       "types": "./lib/artifacts/index.d.ts",
       "default": "./lib/artifacts/index.js"
     },
+    "./gateways": {
+      "types": "./lib/gateways/index.d.ts",
+      "default": "./lib/gateways/index.js"
+    },
     "./devices": {
       "types": "./lib/devices/index.d.ts",
       "default": "./lib/devices/index.js"
@@ -94,6 +98,7 @@
   "dependencies": {
     "@deepseek-ai/schemastery": "3.18.6-alpha.1",
     "@starhive/contracts": "workspace:*",
+    "@starhive/gateway": "workspace:*",
     "@starhive/vault": "workspace:*",
     "ws": "^8.22.0",
     "zod": "^3.25.0"

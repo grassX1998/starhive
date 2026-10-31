@@ -73,6 +73,7 @@ export * from './gatewayV2.js'
 export * from './enrollmentV2.js'
 export * from './operationsV2.js'
 export * from './maintenanceV2.js'
+export * from './identityV2.js'
 // M4: review configuration/result and memory fact/index/candidate contracts.
 export * from './review.js'
 export * from './memory.js'

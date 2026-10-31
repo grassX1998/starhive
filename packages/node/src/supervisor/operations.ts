@@ -33,6 +33,7 @@ export type OperationCommand = Pick<
   | 'manifestDigest'
   | 'expectedStateVersion'
   | 'identityGeneration'
+  | 'rotationPolicy'
 > & {
   readonly deadline?: string
   readonly force?: boolean
@@ -50,12 +51,25 @@ export interface OperationEvent {
   readonly identityGeneration?: number
 }
 
+export interface OperationResult {
+  readonly status: 'succeeded' | 'failed' | 'uncertain' | 'recovery_required'
+  readonly phase: OtaOperationState
+  readonly detail?: string
+  readonly errorCode?: GatewayErrorCode
+  /** Facts captured after the local transition (identity rotation). */
+  readonly identityGeneration?: number
+  readonly currentDigest?: string | null
+  readonly stateVersion?: number
+}
+
 /** Context handed to one executor (WP08+). */
 export interface OperationExecutionContext {
   readonly store: SupervisorStore
   readonly intent: SupervisorIntent
   /** Emit one durable `maintenance.event`; the sink owns the envelope. */
   emitEvent(event: OperationEvent): void
+  /** Emit the terminal (or blocked) durable result; the sink owns the envelope. */
+  emitResult(result: OperationResult): void
   /**
    * Persist the intent state + journal. `durable` additionally checkpoints the
    * SQLite WAL, which makes an activation journal survive a power cut — never

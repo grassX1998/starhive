@@ -16,6 +16,11 @@ import type {
   InitialOperationView,
   IssuedIdentityInput,
   PendingSlotInput,
+  RecoveryClaimView,
+  RecoveryGrantView,
+  RecoveryIssuedInput,
+  RecoverySlotInput,
+  RecoveryTargetView,
 } from '../transport/index.js'
 import type { DEVICES_STATEMENTS } from './repository.js'
 
@@ -138,6 +143,149 @@ export class DeviceEnrollmentSlots implements DeviceEnrollmentSlotPort {
       ...(deadline === null || deadline === undefined
         ? {}
         : { deadline: String(deadline) }),
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // recovery-purpose tickets (§7.5, §13)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Original enrollment facts. Recovery never trusts caller-supplied bindings:
+   * the ticket names the enrollment and revision, this row must still agree.
+   */
+  readRecoveryTarget(
+    deviceId: string,
+    enrollmentId: string,
+  ): RecoveryTargetView | undefined {
+    const row = this.#repo.get('get_enrollment', enrollmentId)
+    if (row === undefined || String(row.device_id) !== deviceId) return undefined
+    const state = String(row.state)
+    if (!APPROVAL_STATES.has(state)) return undefined
+    const spki = row.spki_sha256
+    return {
+      enrollmentId: String(row.enrollment_id),
+      approvalRevision: Number(row.revision),
+      approvalState: state as RecoveryTargetView['approvalState'],
+      ...(spki === null || spki === undefined ? {} : { spkiSha256: String(spki) }),
+    }
+  }
+
+  /**
+   * A recovery creates a **new pending enrollment** for the same device and
+   * keeps the original install slot; the old approved enrollment is history.
+   * Called inside the ticket-consumption transaction.
+   */
+  createRecoverySlot(input: RecoverySlotInput): void {
+    this.#repo.run(
+      'insert_enrollment',
+      input.enrollmentId,
+      input.deviceId,
+      input.previousRevision + 1,
+      'pending',
+      'recovery',
+      null,
+      null,
+      input.spkiSha256,
+      null,
+      null,
+      null,
+      '[]',
+      input.now,
+      input.now,
+      input.now,
+    )
+    this.#repo.run(
+      'insert_identity_recovery',
+      input.attemptId,
+      input.ticketId,
+      input.controlInstanceId,
+      input.installId,
+      input.deviceId,
+      input.previousEnrollmentId,
+      input.enrollmentId,
+      input.previousRevision,
+      input.generation,
+      input.spkiSha256,
+      input.spkiDerB64,
+      input.serial,
+      input.challengeId,
+      input.expiresAt,
+      input.now,
+      input.now,
+    )
+  }
+
+  readRecoveryClaim(attemptId: string): RecoveryClaimView | undefined {
+    const row = this.#repo.get('get_identity_recovery', attemptId)
+    if (row === undefined) return undefined
+    const certificatePem = row.certificate_pem
+    const notAfter = row.not_after
+    const issuedAt = row.issued_at
+    return {
+      attemptId: String(row.attempt_id),
+      ticketId: String(row.ticket_id),
+      installId: String(row.install_id),
+      deviceId: String(row.device_id),
+      enrollmentId: String(row.enrollment_id),
+      previousEnrollmentId: String(row.previous_enrollment_id),
+      previousRevision: Number(row.previous_revision),
+      generation: Number(row.generation),
+      spkiSha256: String(row.spki_sha256),
+      spkiDerB64: String(row.spki_der_b64),
+      serial: String(row.serial),
+      state: String(row.state) as RecoveryClaimView['state'],
+      ...(certificatePem === null || certificatePem === undefined
+        ? {}
+        : { certificatePem: String(certificatePem) }),
+      ...(notAfter === null || notAfter === undefined
+        ? {}
+        : { notAfter: String(notAfter) }),
+      expiresAt: String(row.expires_at),
+      ...(issuedAt === null || issuedAt === undefined
+        ? {}
+        : { issuedAt: String(issuedAt) }),
+    }
+  }
+
+  /** Persist the recovery result and pin the new key on the pending row. */
+  completeRecoveryClaim(input: RecoveryIssuedInput): boolean {
+    const update = this.#repo.run(
+      'mark_identity_recovery_issued',
+      input.certificatePem,
+      input.notAfter,
+      input.now,
+      input.now,
+      input.attemptId,
+    )
+    if (Number(update.changes) !== 1) return false
+    this.#repo.run(
+      'update_enrollment_identity',
+      input.spkiSha256,
+      input.serial,
+      input.notAfter,
+      null,
+      '[]',
+      input.now,
+      input.enrollmentId,
+    )
+    return true
+  }
+
+  /** Original install operation, reused as the recovery provisioning grant. */
+  readRecoveryGrant(deviceId: string): RecoveryGrantView | undefined {
+    const row = this.#repo.get('latest_install_operation_for_device', deviceId)
+    if (row === undefined) return undefined
+    const releaseDigest = row.release_digest
+    const deadline = row.deadline
+    return {
+      operationId: String(row.id),
+      releaseDigest:
+        releaseDigest === null || releaseDigest === undefined
+          ? null
+          : String(releaseDigest),
+      deadline:
+        deadline === null || deadline === undefined ? null : String(deadline),
     }
   }
 

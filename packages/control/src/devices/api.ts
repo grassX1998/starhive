@@ -213,7 +213,9 @@ const rotateSchema = z
   .object({
     requestKey: requestKeySchema,
     deviceId: deviceIdSchema,
+    expectedRevision: z.number().int().nonnegative(),
     expectedFingerprint: z.string().min(1).max(256),
+    policy: z.enum(['keep-key', 'new-key']).optional(),
   })
   .strict()
 const metricsSchema = z
@@ -604,13 +606,17 @@ export class DeviceApiService {
     return this.devices.deployments
       .rotateIdentity(
         input.deviceId,
+        input.expectedRevision,
         input.expectedFingerprint,
         input.requestKey,
         requestHash({
           endpoint: 'devices/rotate-identity',
           deviceId: input.deviceId,
+          expectedRevision: input.expectedRevision,
           expectedFingerprint: input.expectedFingerprint.toLowerCase(),
+          policy: input.policy ?? 'new-key',
         }),
+        input.policy ?? 'new-key',
       )
       .operation
   }

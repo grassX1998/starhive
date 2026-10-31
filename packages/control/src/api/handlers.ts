@@ -75,6 +75,7 @@ import type { TaskListFilter, TaskService } from '../tasks/index.js'
 import type { TodoService } from '../todo/index.js'
 import type { VaultService } from '../vaultsvc/index.js'
 import type { EnrollmentAdminPort } from './enrollment.js'
+import type { GatewayApiPort } from './gateways.js'
 import type { TtyApiService } from './tty.js'
 
 /** Endpoint names; the web client mirrors this union in `src/api/client.ts`. */
@@ -178,6 +179,11 @@ export interface StarhiveApiDeps {
    * assembled.
    */
   readonly enrollmentAdmin?: EnrollmentAdminPort
+  /**
+   * Gateway management (gateway-plan §4, WP11). Optional so adapter tests stay
+   * small; the default profile always mounts the gateways domain.
+   */
+  readonly gateways?: GatewayApiPort
 }
 
 /** Options fixed when the plugin applies. */
@@ -741,6 +747,13 @@ function requireTty(deps: StarhiveApiDeps): TtyApiService {
   return deps.tty
 }
 
+function requireGateways(deps: StarhiveApiDeps): GatewayApiPort {
+  if (deps.gateways === undefined) {
+    throw new ApiError('not_configured', 'gateway management surface is not mounted')
+  }
+  return deps.gateways
+}
+
 function requireDeviceOps(deps: StarhiveApiDeps): DeviceApiPort {
   if (deps.deviceOps === undefined) {
     throw new ApiError('not_configured', 'device governance surface is not mounted')
@@ -817,6 +830,22 @@ export function createStarhiveApiHandler(
     (payload: unknown, signal: AbortSignal) => unknown | Promise<unknown>
   > = {
     'ssh/targets': (payload) => requireDeviceOps(deps).sshTargets(payload),
+
+    'gateways/list': (payload) => requireGateways(deps).list(payload ?? {}),
+
+    'gateways/get': (payload) => requireGateways(deps).get(payload),
+
+    'gateways/create': (payload) => requireGateways(deps).create(payload),
+
+    'gateways/deploy': (payload) => requireGateways(deps).deploy(payload),
+
+    'gateways/upgrade': (payload) => requireGateways(deps).upgrade(payload),
+
+    'gateways/rollback': (payload) => requireGateways(deps).rollback(payload),
+
+    'gateways/set-config': (payload) => requireGateways(deps).setConfig(payload),
+
+    'gateways/status': (payload) => requireGateways(deps).status(payload),
 
     'devices/list': (payload) => {
       if (deps.deviceOps !== undefined) return deps.deviceOps.list(payload)

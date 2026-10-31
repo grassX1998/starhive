@@ -11,6 +11,7 @@
 export * from './broker-process.js'
 export * from './downloads.js'
 export * from './handler.js'
+export * from './identity.js'
 export * from './ipc.js'
 export * from './launch-state.js'
 export * from './maintenance-client.js'

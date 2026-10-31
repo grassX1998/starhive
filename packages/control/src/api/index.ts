@@ -50,12 +50,14 @@ import type { TodoService } from '../todo/index.js'
 import { DeviceRelayService, type TransportService } from '../transport/index.js'
 import { VaultService } from '../vaultsvc/index.js'
 import { openGatewaysRepository } from '../gateways/instance.js'
+import type { GatewayService } from '../gateways/index.js'
 import {
   createEnrollmentRevealFetch,
   EnrollmentAdminService,
   ENROLLMENT_REVEAL_PATH,
   openEnrollmentAdminRepository,
 } from './enrollment.js'
+import { GatewayApiService } from './gateways.js'
 import {
   createStarhiveApiHandler,
   type StarhiveApiHandler,
@@ -83,6 +85,7 @@ export const inject = [
   'starhive.sessions-mgmt',
   'starhive.vault',
   'starhive.transport',
+  'starhive.gateways',
 ]
 
 /** Exact Fetch route owned by this plugin below Connection's `/api` mount. */
@@ -217,6 +220,7 @@ export function apply(ctx: Context, config: Config): void {
   const vault = get<VaultService>(ctx, 'starhive.vault')
   const store = get<StoreService>(ctx, 'starhive.store')
   const transport = get<TransportService>(ctx, 'starhive.transport')
+  const gateways = get<GatewayService>(ctx, 'starhive.gateways')
 
   const principal = resolvePrincipal(policy, config)
   // Shared discovery projection: agents/list fills it, tty attach reads it.
@@ -282,6 +286,33 @@ export function apply(ctx: Context, config: Config): void {
             const deviceId = claim?.device_id
             return typeof deviceId === 'string' && deviceId.length > 0 ? deviceId : undefined
           },
+          recoveryBinding: (deviceId, installId) => {
+            const gateways = openGatewaysRepository(store)
+            const claim = gateways.get(
+              'get_claim_by_install_slot',
+              enrollmentService.controlInstanceId,
+              installId,
+            )
+            if (
+              claim === undefined ||
+              String(claim.device_id) !== deviceId ||
+              typeof claim.enrollment_id !== 'string'
+            ) {
+              return undefined
+            }
+            const admission = deviceService.getAdmission(deviceId)
+            if (
+              admission === undefined ||
+              admission.approvalState !== 'approved' ||
+              admission.enrollmentId !== claim.enrollment_id
+            ) {
+              return undefined
+            }
+            return {
+              enrollmentId: admission.enrollmentId,
+              approvalRevision: admission.approvalRevision,
+            }
+          },
         })
 
   const handler = createStarhiveApiHandler(
@@ -300,6 +331,7 @@ export function apply(ctx: Context, config: Config): void {
       store,
       dshkit,
       tty,
+      gateways: new GatewayApiService(gateways),
       ...(enrollmentAdmin === undefined ? {} : { enrollmentAdmin }),
     },
     { principal },
@@ -383,6 +415,8 @@ export {
   ENROLLMENT_REVEAL_PATH,
   openEnrollmentAdminRepository,
 } from './enrollment.js'
+export { GatewayApiService } from './gateways.js'
+export type { GatewayApiPort } from './gateways.js'
 export type {
   EnrollmentAdminOptions,
   EnrollmentAdminPort,

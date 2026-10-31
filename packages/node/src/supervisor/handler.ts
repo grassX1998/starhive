@@ -23,7 +23,7 @@ import {
   type MaintenanceEventPayload,
 } from '@starhive/contracts'
 import type { NodeCoreLogger } from '../core/config.js'
-import { OperationRegistry } from './operations.js'
+import { OperationRegistry, type OperationResult } from './operations.js'
 import type { SupervisorStore } from './state-store.js'
 
 const NOOP_LOGGER: NodeCoreLogger = {
@@ -92,6 +92,8 @@ export interface MaintenanceCommandHandlerOptions {
   readonly probe: () => LocalProbeFacts
   /** Durable `maintenance.event` sink (owning client). */
   readonly emitEvent: (event: MaintenanceEventPayload) => void
+  /** Terminal/blocked durable result (built by the owning client). */
+  readonly emitResult?: (operationId: string, result: OperationResult) => void
   readonly logger?: NodeCoreLogger
   readonly now?: () => Date
 }
@@ -220,6 +222,7 @@ export class MaintenanceCommandHandler {
             ...(event.detail === undefined ? {} : { detail: event.detail }),
           })
         },
+        emitResult: (result) => this.#options.emitResult?.(operationId, result),
         commit: (state, phaseSeq, journal, options) => {
           if (options?.durable === true) {
             this.#options.store.recordIntentPhaseDurably(

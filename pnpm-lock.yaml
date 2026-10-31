@@ -227,6 +227,9 @@ importers:
       '@starhive/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@starhive/gateway':
+        specifier: workspace:*
+        version: link:../gateway
       '@starhive/vault':
         specifier: workspace:*
         version: link:../vault

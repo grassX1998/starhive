@@ -77,6 +77,7 @@ export function verifyAdmission(
   decision: AdmissionDecision | undefined,
   certificate: X509Certificate,
   peer: SecurePeerIdentity,
+  now = Date.now(),
 ): { readonly ok: true; readonly decision: AdmissionDecision } | {
   readonly ok: false
   readonly status: number
@@ -93,10 +94,28 @@ export function verifyAdmission(
     }
   }
   if (decision.spkiSha256 !== undefined && decision.spkiSha256 !== peer.spkiSha256) {
-    return { ok: false, status: 403, code: 'IDENTITY_MISMATCH' }
+    // §7.5 overlap: a certificate just rotated out stays accepted only inside
+    // its explicit window. An absent/expired alternate is a hard mismatch.
+    const alternate = decision.alternateSpki?.find(
+      (candidate) =>
+        candidate.spkiSha256 === peer.spkiSha256 &&
+        Date.parse(candidate.validUntil) > now &&
+        (candidate.serial === undefined || candidate.serial === certificate.serialNumber),
+    )
+    if (alternate === undefined) {
+      return { ok: false, status: 403, code: 'IDENTITY_MISMATCH' }
+    }
   }
   if (decision.serial !== undefined && decision.serial !== certificate.serialNumber) {
-    return { ok: false, status: 403, code: 'IDENTITY_MISMATCH' }
+    const alternateSerial = decision.alternateSpki?.find(
+      (candidate) =>
+        candidate.spkiSha256 === peer.spkiSha256 &&
+        candidate.serial === certificate.serialNumber &&
+        Date.parse(candidate.validUntil) > now,
+    )
+    if (alternateSerial === undefined) {
+      return { ok: false, status: 403, code: 'IDENTITY_MISMATCH' }
+    }
   }
   return { ok: true, decision }
 }

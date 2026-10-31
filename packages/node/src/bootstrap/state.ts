@@ -360,8 +360,57 @@ export function loadOrCreateIdentity(dataDir: string): BootstrapIdentity {
   }
 }
 
-/** Verify an existing install for the WP14 migration skeleton; writes nothing. */
-export interface ExistingInstallFacts {
+/**
+ * Repair identity (§7.5): keep the original install slot, mint a **fresh**
+ * attempt id and P-256 key. Nothing is written until control has issued the
+ * recovery certificate, so a failed repair cannot clobber a still-working key.
+ */
+export function createRepairIdentity(dataDir: string): BootstrapIdentity {
+  const stateDir = join(dataDir, BOOTSTRAP_STATE_DIR)
+  if (!existsSync(stateDir)) {
+    throw new BootstrapClientError(
+      'IDENTITY_CORRUPT',
+      'repair requires an existing install slot',
+    )
+  }
+  assertPrivateDirectory(stateDir, 'bootstrap state')
+  const installId = readId(join(stateDir, INSTALL_ID_FILE))
+  if (installId === undefined) {
+    throw new BootstrapClientError(
+      'IDENTITY_CORRUPT',
+      'repair requires the original install id',
+    )
+  }
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }) as string
+  const publicKey = createPublicKey(privateKey)
+  const spkiDer = publicKey.export({ type: 'spki', format: 'der' }) as Buffer
+  return {
+    installId,
+    attemptId: randomBytes(16).toString('hex'),
+    privateKeyPem,
+    privateKey,
+    publicKey,
+    spkiDer,
+    spkiSha256: spkiSha256(spkiDer),
+  }
+}
+
+/** Commit the repaired identity only after the recovery claim was issued. */
+export function persistRepairIdentity(
+  dataDir: string,
+  identity: BootstrapIdentity,
+): void {
+  const stateDir = join(dataDir, BOOTSTRAP_STATE_DIR)
+  ensureOwnedDir(stateDir)
+  atomicWriteFile(join(stateDir, ATTEMPT_ID_FILE), `${identity.attemptId}\n`, 0o600)
+  atomicWriteFile(join(stateDir, DEVICE_KEY_FILE), identity.privateKeyPem, 0o600)
+  // The previous claim cache belongs to an identity that no longer exists.
+  const cache = claimCachePath(dataDir)
+  if (existsSync(cache)) rmSync(cache, { force: true })
+}
+
+/** Verify an existing install for the WP14 migration skeleton; writes nothing. */export interface ExistingInstallFacts {
   readonly controlInstanceId: string
   readonly installId: string
   readonly attemptId: string
