@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { ToolchainManifest } from './toolchain.js'
+import type { ToolchainManifest } from '../artifacts/manifest.js'
 import { SystemSshBootstrap, type SshDeployTarget } from './ssh-adapter.js'
 import type { SshBootstrapHooks, SshBootstrapRequest } from './ssh-bootstrap.js'
 import { knownHostEntry } from './known-hosts.js'

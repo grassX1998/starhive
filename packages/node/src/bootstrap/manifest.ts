@@ -58,7 +58,8 @@ export interface ReleaseManifest {
 }
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/
-const COMPONENT_PATTERN = /^[A-Za-z0-9._-]+$/
+// `@` is required for npm scoped package directories (node_modules/@starhive).
+const COMPONENT_PATTERN = /^[A-Za-z0-9@._-]+$/
 const MODE_PATTERN = /^0[0-7]{3}$/
 const GLIBC_PATTERN = /^\d+\.\d+$/
 

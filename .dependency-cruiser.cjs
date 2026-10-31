@@ -24,8 +24,11 @@ const CONTROL_DOMAINS = {
   // No domain may import another domain that is not listed here.
   'core/store': [],
   'core/policy': ['core/store'],
-  transport: ['core/store'],
-  devices: ['core/store', 'core/policy', 'transport'],
+  transport: ['core/store', 'artifacts'],
+  // `transport` is used only by the artifact HTTP integration test, which must
+  // mount the real listener (path ACL + TLS). Production modules do not import it.
+  artifacts: ['core/store', 'transport'],
+  devices: ['core/store', 'core/policy', 'transport', 'artifacts'],
   agents: ['core/store', 'core/policy', 'transport', 'devices'],
   tasks: ['core/store', 'core/policy', 'transport', 'agents'],
   scenarios: ['core/store'],

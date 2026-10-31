@@ -12,7 +12,7 @@ import {
   stableJson,
   verifyReleaseDirectory,
   type ToolchainPlan,
-} from '../transport/index.js'
+} from './index.js'
 
 function fixture(): { root: string; plan: ToolchainPlan; runScript: string; profile: string } {
   const root = mkdtempSync(join(tmpdir(), 'starhive-toolchain-'))
@@ -71,6 +71,26 @@ describe('toolchain release manifest', () => {
       const reread = readToolchainManifest(release)
       expect(reread.releaseDigest).toBe(manifest.releaseDigest)
       expect(verifyReleaseDirectory(release, manifest)).toEqual([])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the release digest stable across packer runs after the WP07 move', () => {
+    const { root, plan, runScript, profile } = fixture()
+    try {
+      const first = packToolchainRelease({
+        plan,
+        directory: join(root, 'first'),
+        launch: { fixture: true, launcherSource: runScript, runScript, profileDir: profile },
+      })
+      const second = packToolchainRelease({
+        plan,
+        directory: join(root, 'second'),
+        launch: { fixture: true, launcherSource: runScript, runScript, profileDir: profile },
+      })
+      expect(second.releaseDigest).toBe(first.releaseDigest)
+      expect(readToolchainManifest(join(root, 'second')).releaseDigest).toBe(first.releaseDigest)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

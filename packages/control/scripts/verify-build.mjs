@@ -11,6 +11,7 @@ const entries = {
   policy: { path: '../lib/core/policy/index.js', name: 'starhive-core-policy' },
   dshkit: { path: '../lib/core/dshkit/index.js', name: 'starhive-dshkit' },
   transport: { path: '../lib/transport/index.js', name: 'starhive-transport' },
+  artifacts: { path: '../lib/artifacts/index.js', name: 'starhive-artifacts' },
   devices: { path: '../lib/devices/index.js', name: 'starhive-devices' },
   tasks: { path: '../lib/tasks/index.js', name: 'starhive-tasks' },
   agents: { path: '../lib/agents/index.js', name: 'starhive-agents' },

@@ -14,6 +14,7 @@ import type {
   EnvelopeV2,
   EnvelopeV2Type,
 } from '@starhive/contracts'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { StoreService } from '../../core/store/index.js'
 import type { CertificateIdentity, PkiPaths } from '../pki.js'
 
@@ -72,6 +73,29 @@ export interface AdmissionDecision {
  */
 export interface AdmissionProvider {
   getAdmission(deviceId: string): AdmissionDecision | undefined
+}
+
+/**
+ * One restricted plain-HTTP route mounted on the same mTLS listener.
+ *
+ * The listener verifies the path prefix + single digest segment, the client
+ * certificate and admission **before** calling the handler. `deviceId` is the
+ * authenticated peer; handlers must never derive identity from headers/query.
+ */
+export interface TransportHttpRouteSpec {
+  readonly pathPrefix: string
+  readonly httpMethods: readonly string[]
+  readonly segmentPattern: RegExp
+  readonly handler: (
+    request: IncomingMessage,
+    response: ServerResponse,
+    context: {
+      readonly deviceId: string
+      readonly enrollmentId: string
+      readonly approvalRevision: number
+      readonly approvalState: AdmissionApprovalState
+    },
+  ) => void | Promise<void>
 }
 
 /** Lifecycle phase of one authenticated connection. */
@@ -155,6 +179,8 @@ export interface SecureTransportOptions {
   /** Retained frames per stream (diagnostics/polling); bytes are capped too. */
   readonly ttyBufferFrames?: number
   readonly ttySubscriberBacklog?: number
+  /** Restricted plain-HTTP routes on the same mTLS listener. */
+  readonly httpRoutes?: readonly TransportHttpRouteSpec[]
 }
 
 /** A structured rejection sent before/without touching the inbox. */

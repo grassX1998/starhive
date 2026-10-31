@@ -28,6 +28,10 @@
       "types": "./lib/transport/index.d.ts",
       "default": "./lib/transport/index.js"
     },
+    "./artifacts": {
+      "types": "./lib/artifacts/index.d.ts",
+      "default": "./lib/artifacts/index.js"
+    },
     "./devices": {
       "types": "./lib/devices/index.d.ts",
       "default": "./lib/devices/index.js"

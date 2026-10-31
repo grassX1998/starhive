@@ -11,6 +11,7 @@ export default defineConfig({
     'core/policy/index': 'src/core/policy/index.ts',
     'core/dshkit/index': 'src/core/dshkit/index.ts',
     'transport/index': 'src/transport/index.ts',
+    'artifacts/index': 'src/artifacts/index.ts',
     'devices/index': 'src/devices/index.ts',
     'tasks/index': 'src/tasks/index.ts',
     'agents/index': 'src/agents/index.ts',

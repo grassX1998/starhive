@@ -19,11 +19,11 @@ import type { RepositoryHandle } from '../core/store/index.js'
 import {
   LocalLoopbackSshBootstrap,
   SystemSshBootstrap,
-  readToolchainManifest,
   type SshBootstrapPort,
   type SshDeployTarget,
   type SshTargetResolver,
 } from '../transport/index.js'
+import { readToolchainManifest } from '../artifacts/index.js'
 import { Config, resolveDevicesConfig, type ResolvedDevicesConfig } from './config.js'
 import { DeviceEnrollmentSlots } from './enrollment.js'
 import { DEVICES_REPOSITORY, DEVICES_STATEMENTS } from './repository.js'
@@ -255,20 +255,38 @@ export function apply(ctx: Context, config: Config): void {
   // The bootstrap listener writes device/enrollment/operation rows through this
   // port inside the same store transaction as the claim. Until this point a
   // claim fails closed (`ENROLLMENT_UNAVAILABLE`).
-  transport.setEnrollmentSlots?.(
-    new DeviceEnrollmentSlots(
-      store.repo(DEVICES_REPOSITORY) as RepositoryHandle<typeof DEVICES_STATEMENTS>,
-    ),
+  const enrollmentSlots = new DeviceEnrollmentSlots(
+    store.repo(DEVICES_REPOSITORY) as RepositoryHandle<typeof DEVICES_STATEMENTS>,
   )
+  transport.setEnrollmentSlots?.(enrollmentSlots)
+  // Optional artifact routes: the secure transport mounts them and asks this
+  // read-only port for certificate-bound release permissions.
+  const artifacts = ctx.get('starhive.artifacts') as
+    | {
+        setAuthorizationProvider?(provider: {
+          authorizeArtifactAccess(deviceId: string): unknown
+        }): void
+      }
+    | undefined
+  artifacts?.setAuthorizationProvider?.({
+    authorizeArtifactAccess: (deviceId) =>
+      enrollmentSlots.readArtifactAuthorization(deviceId),
+  })
   service.start()
   try {
     ctx.provide(provide, service)
     ctx.effect(() => () => {
       transport.setEnrollmentSlots?.(undefined)
+      artifacts?.setAuthorizationProvider?.({
+        authorizeArtifactAccess: () => undefined,
+      })
       service.stop()
     })
   } catch (error) {
     transport.setEnrollmentSlots?.(undefined)
+    artifacts?.setAuthorizationProvider?.({
+      authorizeArtifactAccess: () => undefined,
+    })
     service.stop()
     throw error
   }

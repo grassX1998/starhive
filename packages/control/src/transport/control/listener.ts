@@ -13,6 +13,7 @@
  * @module @starhive/control/transport/control/listener
  */
 import { readFileSync } from 'node:fs'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
 import type { Duplex } from 'node:stream'
 import type { TLSSocket } from 'node:tls'
@@ -32,6 +33,7 @@ import type {
   SecurePeerIdentity,
   SecureTransportLogger,
   TransportChannel,
+  TransportHttpRouteSpec,
 } from './types.js'
 
 interface TlsListenerOptions {
@@ -48,6 +50,27 @@ interface TlsListenerOptions {
     decision: AdmissionDecision,
     channel: TransportChannel,
   ) => void
+  /** Live route list; the artifacts plugin may mount routes after start. */
+  readonly httpRoutes: () => readonly TransportHttpRouteSpec[]
+}
+
+function sendHttpError(
+  response: ServerResponse,
+  status: number,
+  code: string,
+): void {
+  if (response.headersSent) {
+    response.destroy()
+    return
+  }
+  const body = JSON.stringify({ error: { code, message: code } })
+  response.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(body),
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  })
+  response.end(body)
 }
 
 export class TlsListener {
@@ -77,9 +100,12 @@ export class TlsListener {
       rejectUnauthorized: true,
     })
     server.on('request', (req, res) => {
-      const resolution = acl.resolveHttp(req.method, req.url)
-      res.statusCode = resolution.ok ? 404 : resolution.status
-      res.end(resolution.ok ? 'not found' : resolution.code)
+      void this.#handleHttp(req, res).catch((error: unknown) => {
+        logger.error('[starhive-transport] artifact HTTP failed', {
+          error: error instanceof Error ? error.name : 'unknown',
+        })
+        sendHttpError(res, 500, 'INTERNAL')
+      })
     })
     server.on('tlsClientError', (error) => {
       logger.warn('[starhive-transport] TLS client rejected', {
@@ -118,6 +144,58 @@ export class TlsListener {
     if (server !== null) {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
+  }
+
+  async #handleHttp(
+    req: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<void> {
+    const { acl, admission, logger } = this.#options
+    // 1. Path ACL before certificate work (same order as upgrades).
+    const resolution = acl.resolveHttp(req.method, req.url)
+    if (!resolution.ok) {
+      sendHttpError(response, resolution.status, resolution.code)
+      return
+    }
+    const spec = this.#options
+      .httpRoutes()
+      .find((candidate) => candidate.pathPrefix === resolution.route.pathPrefix)
+    if (spec === undefined) {
+      sendHttpError(response, 404, 'NOT_FOUND')
+      return
+    }
+
+    // 2. Certificate/EKU/identity + admission pin.
+    const tlsSocket = req.socket as TLSSocket
+    const certificate = tlsSocket.getPeerX509Certificate?.()
+    const auth = authenticateCertificate(certificate, tlsSocket.getProtocol() ?? 'unknown')
+    if (!auth.ok) {
+      sendHttpError(response, auth.status, auth.code)
+      return
+    }
+    if (certificate === undefined || certificate === null) {
+      sendHttpError(response, 401, 'CLIENT_CERT_REQUIRED')
+      return
+    }
+    const decision = admission.lookup(auth.peer.deviceId as string)
+    const admitted = verifyAdmission(decision, certificate, auth.peer)
+    if (!admitted.ok) {
+      sendHttpError(response, admitted.status, admitted.code)
+      return
+    }
+
+    // 3. Restricted handler. The event loop stays free for WS dispatch,
+    // heartbeats and tty while a bounded blob chunk streams.
+    await spec.handler(req, response, {
+      deviceId: String(auth.peer.deviceId),
+      enrollmentId: admitted.decision.enrollmentId,
+      approvalRevision: admitted.decision.approvalRevision,
+      approvalState: admitted.decision.approvalState,
+    })
+    logger.info('[starhive-transport] artifact HTTP served', {
+      deviceId: auth.peer.deviceId,
+      path: req.url?.startsWith('/artifacts/v1/manifest/') === true ? 'manifest' : 'blob',
+    })
   }
 
   #handleUpgrade(

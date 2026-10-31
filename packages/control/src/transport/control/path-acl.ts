@@ -23,6 +23,13 @@ export interface TransportRoute {
   readonly upgrade: boolean
   /** HTTP methods allowed on this path; `undefined` means no HTTP route. */
   readonly httpMethods?: readonly string[]
+  /**
+   * HTTP-only prefix route (`path` is the literal prefix). The remainder must
+   * be exactly one segment matching {@link segmentPattern}; this keeps the ACL
+   * exact without registering every content digest in advance.
+   */
+  readonly pathPrefix?: string
+  readonly segmentPattern?: RegExp
 }
 
 /** Default business route; the only fully wired route in WP02. */
@@ -75,7 +82,7 @@ function validPath(path: string): boolean {
  * otherwise match every request.
  */
 export class TransportPathAcl {
-  readonly #routes: readonly TransportRoute[]
+  readonly #routes: TransportRoute[]
   readonly #configuredPath: string
 
   constructor(options: {
@@ -108,6 +115,23 @@ export class TransportPathAcl {
     return this.#routes
   }
 
+  /** Mount additional HTTP routes after the listener has started. */
+  addRoutes(routes: readonly TransportRoute[]): void {
+    for (const route of routes) {
+      const path = route.pathPrefix ?? route.path
+      if (!validPath(path)) {
+        throw new Error(`registered transport route has an invalid path "${path}"`)
+      }
+      if (route.pathPrefix !== undefined && route.upgrade) {
+        throw new Error('prefix routes cannot accept WebSocket upgrades')
+      }
+      if (this.#routes.some((candidate) => candidate.path === route.path)) {
+        throw new Error(`registered transport route duplicates "${route.path}"`)
+      }
+    }
+    this.#routes.push(...routes)
+  }
+
   /**
    * Resolve a WebSocket upgrade target. The raw request target is compared
    * byte-for-byte: `?…`, `%…`, `//` and any trailing content are refused.
@@ -137,13 +161,37 @@ export class TransportPathAcl {
     if (rawUrl.includes('?') || rawUrl.includes('#') || rawUrl.includes('%')) {
       return { ok: false, status: 404, code: 'NOT_FOUND' }
     }
-    const route = this.#routes.find(
-      (candidate) => candidate.path === rawUrl && candidate.httpMethods !== undefined,
+    const exact = this.#routes.find(
+      (candidate) =>
+        candidate.pathPrefix === undefined &&
+        candidate.path === rawUrl &&
+        candidate.httpMethods !== undefined,
     )
-    if (route === undefined) return { ok: false, status: 404, code: 'NOT_FOUND' }
-    if (!route.httpMethods?.includes(method)) {
+    if (exact !== undefined) {
+      if (!exact.httpMethods?.includes(method)) {
+        return { ok: false, status: 405, code: 'METHOD_NOT_ALLOWED' }
+      }
+      return { ok: true, route: exact, method }
+    }
+    const prefixed = this.#routes.find(
+      (candidate) =>
+        candidate.pathPrefix !== undefined &&
+        candidate.httpMethods !== undefined &&
+        rawUrl.startsWith(candidate.pathPrefix),
+    )
+    if (prefixed === undefined) return { ok: false, status: 404, code: 'NOT_FOUND' }
+    const segment = rawUrl.slice(prefixed.pathPrefix?.length ?? 0)
+    if (
+      segment.length === 0 ||
+      segment.includes('/') ||
+      prefixed.segmentPattern === undefined ||
+      !prefixed.segmentPattern.test(segment)
+    ) {
+      return { ok: false, status: 404, code: 'NOT_FOUND' }
+    }
+    if (!prefixed.httpMethods?.includes(method)) {
       return { ok: false, status: 405, code: 'METHOD_NOT_ALLOWED' }
     }
-    return { ok: true, route, method }
+    return { ok: true, route: prefixed, method }
   }
 }

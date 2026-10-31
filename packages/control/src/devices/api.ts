@@ -42,9 +42,8 @@ import type {
   DeviceQueryRequest,
   DeviceQuerySuccessFor,
   RelayedQueryOp,
-  ToolchainManifest,
 } from '../transport/index.js'
-import { ToolchainRegistry } from '../transport/index.js'
+import { ToolchainRegistry, type ToolchainManifest } from '../artifacts/index.js'
 import { AgentAliasStore } from './agent-metadata.js'
 import { newOperationId, type DeviceService } from './service.js'
 

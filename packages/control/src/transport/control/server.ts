@@ -54,7 +54,7 @@ import type { BootstrapEnrollmentService } from '../bootstrap/enrollment.js'
 import type { DeviceEnrollmentSlotPort } from '../bootstrap/types.js'
 import { ConnectionRegistry } from './registry.js'
 import { OutboundDispatcher } from './outbound.js'
-import { MAINTENANCE_ROUTE, TransportPathAcl } from './path-acl.js'
+import { MAINTENANCE_ROUTE, TransportPathAcl, type TransportRoute } from './path-acl.js'
 import { NodeSessionHandler } from './session.js'
 import {
   DEFAULT_DUPLICATE_PROBE_TIMEOUT_MS,
@@ -65,6 +65,7 @@ import {
   type SecureTransportLogger,
   type SecureTransportOptions,
   type TransportChannel,
+  type TransportHttpRouteSpec,
   type VolatileEnvelopeHandler,
 } from './types.js'
 
@@ -76,6 +77,17 @@ const NOOP_LOGGER: SecureTransportLogger = {
 
 function nowIso(): string {
   return new Date().toISOString()
+}
+
+function httpRouteForAcl(route: TransportHttpRouteSpec): TransportRoute {
+  return {
+    channel: 'artifact',
+    path: route.pathPrefix,
+    pathPrefix: route.pathPrefix,
+    segmentPattern: route.segmentPattern,
+    upgrade: false,
+    httpMethods: route.httpMethods,
+  }
 }
 
 export class ControlTransportServer {
@@ -98,6 +110,7 @@ export class ControlTransportServer {
   readonly #outbox: OutboundDispatcher
   readonly #session: NodeSessionHandler
   readonly #volatileHandlers = new Map<EnvelopeV2Type, Set<VolatileEnvelopeHandler>>()
+  readonly #httpRoutes: TransportHttpRouteSpec[] = []
   readonly #recentTty = new Map<string, true>()
   readonly #events: TransportEventFanout
   readonly #inboundHandlers = new Map<InboundEnvelopeType, Set<(envelope: Envelope) => void | Promise<void>>>()
@@ -123,6 +136,8 @@ export class ControlTransportServer {
       path: options.path,
       additionalRoutes: [MAINTENANCE_ROUTE],
     })
+    this.#httpRoutes.push(...(options.httpRoutes ?? []))
+    this.#acl.addRoutes(this.#httpRoutes.map(httpRouteForAcl))
     this.#admission = new AdmissionGate({
       provider: options.admission,
       logger: this.#logger,
@@ -183,7 +198,22 @@ export class ControlTransportServer {
       logger: this.#logger,
       onConnection: (socket, peer, decision, channel) =>
         this.#handleConnection(socket, peer, decision, channel),
+      httpRoutes: () => this.#httpRoutes,
     })
+  }
+
+  /**
+   * Mount restricted HTTP routes after construction (the artifacts plugin
+   * attaches to the already-running gateway). Duplicate prefixes fail closed.
+   */
+  mountHttpRoutes(routes: readonly TransportHttpRouteSpec[]): void {
+    for (const route of routes) {
+      if (this.#httpRoutes.some((candidate) => candidate.pathPrefix === route.pathPrefix)) {
+        throw new Error(`transport HTTP route already mounted: ${route.pathPrefix}`)
+      }
+    }
+    this.#acl.addRoutes(routes.map(httpRouteForAcl))
+    this.#httpRoutes.push(...routes)
   }
 
   // -------------------------------------------------------------------------

@@ -69,6 +69,13 @@
         tokens:
           - starhive-m1-node
 
+    # WP07: publish release directories as immutable component blobs and mount
+    # the exact /artifacts/v1 manifest+blob routes on the secure listener.
+    - id: starhive-artifacts
+      name: '@starhive/control/artifacts'
+      config:
+        releaseDirectories: !!js (process.env.STARHIVE_ARTIFACT_RELEASES ?? '').split(',').filter(Boolean)
+
     - id: starhive-devices
       name: '@starhive/control/devices'
       config:

@@ -1,8 +1,8 @@
 /**
- * WP05 local end-to-end: real control bootstrap listener + test PKI + the real
- * install.sh and packed bootstrap artifact over real TLS 1.3. The initial
- * release comes from the WP05 fixture fetcher; business HTTP artifact download
- * remains WP07. No sudo, no systemd, no business readiness.
+ * WP05/WP07 local end-to-end: real control bootstrap listener + test PKI + the
+ * real install.sh and packed bootstrap artifact over real TLS 1.3, followed by
+ * the default WP07 mTLS artifact fetcher (no release fixture). No sudo, no
+ * systemd, no business readiness.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, X509Certificate } from 'node:crypto'
@@ -23,6 +23,9 @@ import { fileURLToPath } from 'node:url'
 import { canonicalJson } from '@starhive/contracts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { StoreService } from '../core/store/service.js'
+import { openArtifactsRepository, publishRelease } from '../artifacts/catalog.js'
+import { ArtifactService, createArtifactHttpRoutes } from '../artifacts/http.js'
+import { ControlTransportServer } from '../transport/control/server.js'
 import { ControlInstanceRepository, openGatewaysRepository } from '../gateways/instance.js'
 import { DeviceEnrollmentSlots } from './enrollment.js'
 import { DEVICES_MIGRATIONS, DEVICES_REPOSITORY, DEVICES_STATEMENTS } from './repository.js'
@@ -107,6 +110,7 @@ function packArtifact(outDir: string): { archive: Buffer; sha256: string; size: 
 function descriptor(input: {
   service: { controlInstanceId: string }
   bootstrapUrl: string
+  mtlsUrl: string
   caPem: string
   serverSpkiSha256: string
   installScriptSha256: string
@@ -118,7 +122,7 @@ function descriptor(input: {
     instanceId: input.service.controlInstanceId,
     routeId: ROUTE,
     bootstrapUrl: input.bootstrapUrl,
-    mtlsUrl: 'wss://127.0.0.1:8791/node',
+    mtlsUrl: input.mtlsUrl,
     caPemBase64: Buffer.from(input.caPem).toString('base64'),
     caPemSha256: sha(input.caPem),
     bootstrapServerSpkiSha256: input.serverSpkiSha256,
@@ -207,6 +211,38 @@ describe('WP05 local end-to-end enrollment', () => {
       statements: DEVICES_STATEMENTS,
     })
     const slots = new DeviceEnrollmentSlots(devicesRepo)
+    const artifacts = new ArtifactService({
+      store,
+      blobRoot: join(controlHome, 'artifacts', 'blobs'),
+      authorization: {
+        authorizeArtifactAccess: (deviceId) => slots.readArtifactAuthorization(deviceId),
+      },
+    })
+    const published = await publishRelease({
+      store,
+      repo: openArtifactsRepository(store).repo,
+      directory: releaseRoot,
+      blobRoot: join(controlHome, 'artifacts', 'blobs'),
+    })
+    artifacts.addPublished(published)
+    const transport = new ControlTransportServer({
+      store,
+      pki,
+      host: '127.0.0.1',
+      port: 0,
+      path: '/node',
+      drainIntervalMs: 0,
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+      httpRoutes: createArtifactHttpRoutes(artifacts),
+      admission: {
+        getAdmission: (deviceId) => {
+          const view = slots.readAdmission(deviceId)
+          return view === undefined ? undefined : { deviceId, ...view }
+        },
+      },
+    })
+    await transport.start()
+    const mtlsUrl = `wss://127.0.0.1:${String(transport.port)}/node`
     const service = new BootstrapEnrollmentService({
       store,
       repo: gateways,
@@ -214,7 +250,7 @@ describe('WP05 local end-to-end enrollment', () => {
       routeId: ROUTE,
       bootstrapHost: '127.0.0.1',
       bootstrapPort: 1,
-      mtlsUrl: 'wss://127.0.0.1:8791/node',
+      mtlsUrl,
       initialReleaseDigest: releaseDigest,
       installScriptSha256: assets.installScript?.sha256,
       bootstrapArtifactSha256: assets.bootstrapArtifact?.sha256,
@@ -238,6 +274,7 @@ describe('WP05 local end-to-end enrollment', () => {
       const publicDescriptor = descriptor({
         service,
         bootstrapUrl: `https://127.0.0.1:${server.port}/bootstrap/v1`,
+        mtlsUrl,
         caPem,
         serverSpkiSha256: serverSpki,
         installScriptSha256: assets.installScript!.sha256,
@@ -258,7 +295,6 @@ describe('WP05 local end-to-end enrollment', () => {
           env: {
             HOME: home,
             PATH: process.env.PATH,
-            STARHIVE_BOOTSTRAP_RELEASE_FIXTURE: releaseRoot,
           },
         },
       )
@@ -272,6 +308,33 @@ describe('WP05 local end-to-end enrollment', () => {
       const enrollment = devicesRepo.get('get_enrollment', identity.enrollmentId)
       expect(enrollment?.state).toBe('pending')
       expect(enrollment?.spki_sha256).toMatch(/^[0-9a-f]{64}$/)
+      // A real WP07 download checkpoint exists; the release tree is complete.
+      const downloads = join(
+        home,
+        '.local/share/starhive-broker/downloads',
+        releaseDigest,
+        'state.json',
+      )
+      expect(existsSync(downloads)).toBe(true)
+      for (const path of [
+        'runtime/node/node',
+        'runtime/supervisor/supervisor.mjs',
+        'app/broker.mjs',
+      ]) {
+        expect(existsSync(join(home, '.local/share/starhive-broker/releases', releaseDigest, path))).toBe(true)
+      }
+      // Approval after install; artifact authorization still resolves.
+      const decidedAt = new Date().toISOString()
+      devicesRepo.run(
+        'update_enrollment_state',
+        'approved',
+        Number(enrollment?.revision ?? 0) + 1,
+        decidedAt,
+        null,
+        decidedAt,
+        identity.enrollmentId,
+      )
+      expect(devicesRepo.get('get_enrollment', identity.enrollmentId)?.state).toBe('approved')
       expect(devicesRepo.get('get_device', identity.deviceId)?.name).toBe(identity.deviceId)
       expect(gateways.get('get_ticket', created.ticket.ticketId)?.state).toBe('consumed')
 
@@ -313,6 +376,7 @@ describe('WP05 local end-to-end enrollment', () => {
       expect(canaryText).not.toContain(keyBody)
     } finally {
       await server.stop()
+      await transport.stop()
       store.close()
     }
   }, 300_000)

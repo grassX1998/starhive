@@ -60,7 +60,7 @@ import {
   toolchainItem,
   verifyReleaseDirectory,
   type ToolchainManifest,
-} from './toolchain.js'
+} from '../artifacts/index.js'
 
 /** One allow-listed deployment target (mirrors devices config, no secrets). */
 export interface SshDeployTarget {

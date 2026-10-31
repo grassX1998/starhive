@@ -20,6 +20,7 @@ import type { TtyRelayListener, TtyRelayStreamView } from './tty-relay.js'
 import type {
   AdmissionProvider,
   AuthenticatedMessageContext,
+  TransportHttpRouteSpec,
   VolatileEnvelopeHandler,
 } from './control/types.js'
 import type { BootstrapEnrollmentService } from './bootstrap/enrollment.js'
@@ -59,6 +60,8 @@ export interface TransportService {
   /** Bootstrap enrollment seam (secure assembly only). */
   readonly enrollmentService?: BootstrapEnrollmentService
   setEnrollmentSlots?(slots: DeviceEnrollmentSlotPort | undefined): void
+  /** Mount restricted artifact HTTP routes on the secure listener. */
+  mountHttpRoutes?(routes: readonly TransportHttpRouteSpec[]): void
 
   // v1 compatibility durable/volatile surface (legacy harness + tty).
   sendToDevice?(

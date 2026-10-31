@@ -140,4 +140,43 @@ export class DeviceEnrollmentSlots implements DeviceEnrollmentSlotPort {
         : { deadline: String(deadline) }),
     }
   }
+
+  /**
+   * Read-only authorization view for the artifact HTTP routes. The pending
+   * device is bound to its initial install operation digest; an approved device
+   * additionally gets its current operation target (OTA scope lands in WP08).
+   */
+  readArtifactAuthorization(deviceId: string): DeviceArtifactAuthorization | undefined {
+    const enrollment = this.#repo.get('find_latest_enrollment', deviceId)
+    if (enrollment === undefined) return undefined
+    const state = String(enrollment.state)
+    if (state !== 'pending' && state !== 'approved' && state !== 'rejected' && state !== 'revoked') {
+      return undefined
+    }
+    const operation = this.#repo.get('latest_operation_for_device', deviceId)
+    const releaseDigest =
+      operation?.release_digest === null || operation?.release_digest === undefined
+        ? undefined
+        : String(operation.release_digest)
+    const expiresAt =
+      operation?.deadline === null || operation?.deadline === undefined
+        ? null
+        : String(operation.deadline)
+    return {
+      approvalState: state,
+      enrollmentId: String(enrollment.enrollment_id),
+      releases:
+        releaseDigest === undefined ? [] : [{ releaseDigest, expiresAt }],
+    }
+  }
+}
+
+/** Structural view consumed by `artifacts/http.ts` (no compile edge). */
+export interface DeviceArtifactAuthorization {
+  readonly approvalState: 'pending' | 'approved' | 'rejected' | 'revoked'
+  readonly enrollmentId: string
+  readonly releases: readonly {
+    readonly releaseDigest: string
+    readonly expiresAt: string | null
+  }[]
 }
