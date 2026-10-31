@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -9,12 +9,19 @@ import {
   manifestDigest,
   packToolchainRelease,
   readToolchainManifest,
+  releaseManifestFromToolchain,
   stableJson,
   verifyReleaseDirectory,
   type ToolchainPlan,
 } from './index.js'
+import { parseReleaseManifest, releaseManifestDigest } from './catalog.js'
 
-function fixture(): { root: string; plan: ToolchainPlan; runScript: string; profile: string } {
+function fixture(): {
+  root: string
+  plan: ToolchainPlan
+  runScript: string
+  profile: string
+} {
   const root = mkdtempSync(join(tmpdir(), 'starhive-toolchain-'))
   const node = join(root, 'source-node')
   writeFileSync(node, '#!/bin/sh\necho v22.22.0\n', { mode: 0o755 })
@@ -22,6 +29,9 @@ function fixture(): { root: string; plan: ToolchainPlan; runScript: string; prof
   const runScript = join(root, 'run.sh')
   writeFileSync(runScript, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
   chmodSync(runScript, 0o755)
+  const supervisorFile = join(root, 'supervisor.mjs')
+  writeFileSync(supervisorFile, '// supervisor fixture\n', { mode: 0o644 })
+  chmodSync(supervisorFile, 0o644)
   const profile = join(root, 'profile')
   mkdirSync(profile, { mode: 0o700 })
   writeFileSync(join(profile, 'cordis.yml'), '[]\n')
@@ -46,6 +56,19 @@ function fixture(): { root: string; plan: ToolchainPlan; runScript: string; prof
         required: true,
         systemCommand: 'tmux',
       },
+      {
+        id: 'supervisor',
+        kind: 'broker',
+        version: '0.0.0',
+        source: 'fixture supervisor entry',
+        required: true,
+        installPath: 'runtime/supervisor',
+        copy: {
+          from: supervisorFile,
+          kind: 'file',
+          to: 'runtime/supervisor/supervisor.mjs',
+        },
+      },
     ],
     compatibleUpTo: [],
   }
@@ -64,7 +87,12 @@ describe('toolchain release manifest', () => {
       })
       expect(manifest.releaseDigest).toBe(manifestDigest(manifest))
       expect(manifest.releaseDigest).toMatch(/^[a-f0-9]{64}$/)
-      expect(manifest.items.map((item) => item.id)).toEqual(['node', 'tmux', 'launcher'])
+      expect(manifest.items.map((item) => item.id)).toEqual([
+        'node',
+        'tmux',
+        'supervisor',
+        'launcher',
+      ])
       expect(manifest.items.find((item) => item.id === 'node')?.sha256).toMatch(/^[a-f0-9]{64}$/)
       expect(manifest.items.find((item) => item.id === 'launcher')?.fileCount).toBeGreaterThan(0)
 
@@ -136,6 +164,57 @@ describe('toolchain release manifest', () => {
       ])
       chmodSync(join(dir, 'a'), 0o640)
       expect(hashTree(dir).sha256).not.toBe(first.sha256)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('converts a packed toolchain tree into the flat device release manifest', () => {
+    const { root, plan, runScript, profile } = fixture()
+    try {
+      const release = join(root, 'release')
+      const packed = packToolchainRelease({
+        plan,
+        directory: release,
+        launch: { fixture: true, launcherSource: runScript, runScript, profileDir: profile },
+      })
+      const device = releaseManifestFromToolchain({ directory: release, manifest: packed })
+      expect(device.entry).toEqual({
+        node: 'runtime/node/node',
+        supervisor: 'runtime/supervisor/supervisor.mjs',
+      })
+      expect(device.files.map((file) => file.path)).toContain(
+        'runtime/supervisor/supervisor.mjs',
+      )
+      expect(device.files.map((file) => file.path)).toContain('runtime/node/node')
+      expect(device.files.every((file) => /^0[0-7]{3}$/.test(file.mode))).toBe(true)
+      expect(device.releaseDigest).toBe(releaseManifestDigest(device))
+      // The written file is now directly publishable/installable.
+      const written = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8'))
+      expect(parseReleaseManifest(written)).toEqual(device)
+      expect(written.files).toBeDefined()
+      expect(written.items).toBeUndefined()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses to convert when the supervisor runtime entry is absent', () => {
+    const { root, plan, runScript, profile } = fixture()
+    try {
+      const release = join(root, 'release')
+      const packed = packToolchainRelease({
+        plan,
+        directory: release,
+        launch: { fixture: true, launcherSource: runScript, runScript, profileDir: profile },
+      })
+      const withoutSupervisor = {
+        ...packed,
+        items: packed.items.filter((item) => item.id !== 'supervisor'),
+      }
+      expect(() =>
+        releaseManifestFromToolchain({ directory: release, manifest: withoutSupervisor }),
+      ).toThrow(ToolchainError)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

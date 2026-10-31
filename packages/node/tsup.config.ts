@@ -31,4 +31,23 @@ export default defineConfig([
       js: "import { createRequire as __starhiveCreateRequire } from 'node:module'; const require = __starhiveCreateRequire(import.meta.url);",
     },
   },
+  {
+    // WP14c: the supervisor process entry boot.sh executes. It is bundled as a
+    // single file (no shared chunks) so the packer can publish it as
+    // `runtime/supervisor/supervisor.mjs` next to its own node_modules/contracts.
+    entry: { 'supervisor/supervisor': 'src/supervisor/main.ts' },
+    format: ['esm'],
+    platform: 'node',
+    target: 'node22',
+    outDir: 'lib',
+    dts: false,
+    clean: false,
+    splitting: false,
+    sourcemap: true,
+    removeNodeProtocol: false,
+    external: ['@starhive/contracts'],
+    banner: {
+      js: "import { createRequire as __starhiveCreateRequire } from 'node:module'; const require = __starhiveCreateRequire(import.meta.url);",
+    },
+  },
 ])

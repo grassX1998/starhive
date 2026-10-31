@@ -18,7 +18,21 @@ import { BootstrapClientError } from './errors.js'
 
 export const ARTIFACT_MANIFEST_SCHEMA_VERSION = 1
 export const RELEASE_MANIFEST_SCHEMA_VERSION = 1
-export const MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+/**
+ * Bound on one release manifest. A real DSH broker release carries ~72k files
+ * (host+CLIs) and an ~18 MiB manifest, so the historical 4 MiB/4096-record
+ * caps rejected production releases. The manifest is only read over the
+ * authenticated mTLS bootstrap/artifact channel and parsed once into bounded
+ * arrays, so a 32 MiB / 131072-record budget keeps the DoS surface small while
+ * covering the real toolchain. Large components can later move to tree digests.
+ */
+export const MAX_MANIFEST_BYTES = 32 * 1024 * 1024
+export const MAX_RELEASE_FILES = 131_072
+
+/** One shared manifest size budget (file on disk or HTTP body). */
+export function isManifestSizeAllowed(size: number): boolean {
+  return Number.isSafeInteger(size) && size > 0 && size <= MAX_MANIFEST_BYTES
+}
 export const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024
 
 export type BootstrapArch = 'x64' | 'arm64'
@@ -105,7 +119,7 @@ function nonNegativeInteger(value: unknown, label: string, max: number): number 
 }
 
 function parseFileRecords(value: unknown): FileRecord[] {
-  if (!Array.isArray(value) || value.length === 0 || value.length > 4096) {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_RELEASE_FILES) {
     fail('files must be a non-empty array')
   }
   const seen = new Set<string>()

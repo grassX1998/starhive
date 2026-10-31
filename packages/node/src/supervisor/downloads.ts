@@ -57,6 +57,7 @@ import type { FetchedRelease, ReleaseFetchInput, ReleaseFetcher } from '../boots
 import {
   MAX_MANIFEST_BYTES,
   computeReleaseDigest,
+  isManifestSizeAllowed,
   isSafeRelativePath,
   parseReleaseManifest,
   type FileRecord,
@@ -279,6 +280,7 @@ export class MtlsArtifactTransport implements ArtifactTransport {
 async function readBody(
   body: AsyncIterable<Buffer>,
   stallTimeoutMs: number,
+  maxBytes: number,
 ): Promise<Buffer> {
   const iterator = body[Symbol.asyncIterator]()
   const chunks: Buffer[] = []
@@ -302,8 +304,8 @@ async function readBody(
       const chunk = Buffer.isBuffer(next.value) ? next.value : Buffer.from(next.value)
       chunks.push(chunk)
       total += chunk.length
-      if (total > RELEASE_CHUNK_MAX_BYTES + 1024) {
-        throw new RangeMismatch('artifact chunk exceeds its bound')
+      if (total > maxBytes) {
+        throw new RangeMismatch('artifact body exceeds its bound')
       }
     }
   } catch (error) {
@@ -618,8 +620,8 @@ export class MtlsReleaseFetcher implements ReleaseFetcher {
         `release manifest request failed with status ${response.status}`,
       )
     }
-    const body = await readBody(response.body, this.#options.stallTimeoutMs)
-    if (body.length > MAX_MANIFEST_BYTES) {
+    const body = await readBody(response.body, this.#options.stallTimeoutMs, MAX_MANIFEST_BYTES)
+    if (!isManifestSizeAllowed(body.length)) {
       throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', 'manifest response is too large')
     }
     let payload: unknown
@@ -715,7 +717,11 @@ export class MtlsReleaseFetcher implements ReleaseFetcher {
     }
     let buffer: Buffer
     try {
-      buffer = await readBody(response.body, this.#options.stallTimeoutMs)
+      buffer = await readBody(
+        response.body,
+        this.#options.stallTimeoutMs,
+        RELEASE_CHUNK_MAX_BYTES + 1024,
+      )
     } catch (error) {
       if (error instanceof StallTimeout) throw error
       throw new BootstrapClientError('ARTIFACT_DOWNLOAD_FAILED', 'blob body could not be read')

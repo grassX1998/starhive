@@ -101,13 +101,25 @@ export function attachSecureExec(
     return envelope
   })
 
-  client.onDurable('task.dispatch', async (context) => {
+  // Dispatch is fire-and-forget, matching the v1 `core.on('task.dispatch')`
+  // semantics: `handleDispatch` creates the lease and marks it running
+  // synchronously before its first await, so marking the row processed here is
+  // safe (a crash afterward recovers the running lease as `uncertainty`). If we
+  // awaited the whole turn, the durable drain would stay inside this row and a
+  // later `task.cancel` for the same device could never preempt a long prompt.
+  client.onDurable('task.dispatch', (context) => {
     const incoming = context.row.envelope
     if (incoming.type !== 'task.dispatch') return
-    await service.handleDispatch(
-      incoming as unknown as EnvelopeOfType<'task.dispatch'>,
-      extractExecInput(incoming.payload),
-    )
+    void service
+      .handleDispatch(
+        incoming as unknown as EnvelopeOfType<'task.dispatch'>,
+        extractExecInput(incoming.payload),
+      )
+      .catch((error) => {
+        logger.error('[starhive-node-exec] background dispatch failed', {
+          error: error instanceof Error ? error.message : String(error),
+        })
+      })
     context.markProcessed()
   })
 

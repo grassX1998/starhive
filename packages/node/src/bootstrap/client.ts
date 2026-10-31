@@ -347,7 +347,7 @@ export async function runBootstrap(options: BootstrapRunOptions): Promise<Bootst
     installRelease(dataDir, fetched.rootDir, manifest)
     logger.info('release installed', { releaseDigest: manifest.releaseDigest })
     installPkiGeneration(dataDir, claim.identityGeneration, claim, identity)
-    writeBrokerConfig(dataDir, claim, identity)
+    writeBrokerConfig(dataDir, claim, identity, manifest.releaseDigest)
     installBootAssets(dataDir, options.assetRoot ?? defaultAssetRoot())
     writeLaunchState(dataDir, manifest.releaseDigest, grant.operationId)
     logger.info('device files installed')

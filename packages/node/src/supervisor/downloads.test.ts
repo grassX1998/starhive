@@ -221,6 +221,7 @@ type FakeMode =
   | { readonly kind: 'truncate-once' }
   | { readonly kind: 'etag-mismatch-once' }
   | { readonly kind: 'fail-after'; readonly chunks: number }
+  | { readonly kind: 'padded-manifest'; readonly bytes: number }
 
 class FakeTransport implements ArtifactTransport {
   readonly fixture: Fixture
@@ -244,17 +245,22 @@ class FakeTransport implements ArtifactTransport {
       if (digest !== this.fixture.manifest.releaseDigest) {
         return response(404, {}, Buffer.from('{}'))
       }
+      const payload = JSON.stringify({
+        schemaVersion: 1,
+        releaseDigest: digest,
+        manifest: this.fixture.manifest,
+        catalog: this.fixture.catalog,
+      })
+      // Trailing JSON whitespace is legal; it lets the test exercise the
+      // manifest body budget independently of the file list size.
+      const padding =
+        this.mode.kind === 'padded-manifest'
+          ? ' '.repeat(Math.max(0, this.mode.bytes - Buffer.byteLength(payload)))
+          : ''
       return response(
         200,
         { etag: `"sha256-${digest}"` },
-        Buffer.from(
-          JSON.stringify({
-            schemaVersion: 1,
-            releaseDigest: digest,
-            manifest: this.fixture.manifest,
-            catalog: this.fixture.catalog,
-          }),
-        ),
+        Buffer.from(`${payload}${padding}`),
       )
     }
     const blobSha = input.path.slice('/artifacts/v1/blob/'.length)
@@ -346,6 +352,19 @@ function services(fixtureValue: Fixture, transport: FakeTransport, options: {
 }
 
 describe('MtlsReleaseFetcher', () => {
+  it('accepts a real-size manifest body above one blob chunk', async () => {
+    const value = fixture()
+    const transport = new FakeTransport(value)
+    // The real DSH manifest is ~18 MiB; blob chunks stay at 8 MiB.
+    transport.mode = { kind: 'padded-manifest', bytes: 10 * 1024 * 1024 }
+    const fetcher = services(value, transport)
+    const fetched = await fetcher.fetch(value.input)
+    expect(existsSync(join(fetched.rootDir, 'manifest.json'))).toBe(true)
+    expect(readFileSync(join(fetched.rootDir, 'manifest.json'), 'utf8')).toContain(
+      value.manifest.releaseDigest,
+    )
+  })
+
   it('downloads, verifies and expands every component', async () => {
     const value = fixture()
     const transport = new FakeTransport(value)

@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import {
+  MAX_MANIFEST_BYTES,
+  MAX_RELEASE_FILES,
   computeReleaseDigest,
+  isManifestSizeAllowed,
   isSafeRelativePath,
   parseArtifactManifest,
   parseReleaseManifest,
@@ -93,5 +96,47 @@ describe('initial release manifest', () => {
     expect(() =>
       parseReleaseManifest({ ...body, releaseDigest: computeReleaseDigest(body) }),
     ).toThrow(/mode/)
+  })
+
+  it('accepts the real DSH file count up to the shared 131072 bound', () => {
+    const files = (count: number) => {
+      const records = Array.from({ length: count }, (_, index) => ({
+        mode: '0644',
+        path: `f/${String(index)}`,
+        sha256: 'a'.repeat(64),
+        size: 1,
+      }))
+      records[0] = { mode: '0755', path: 'runtime/node/node', sha256: sha('node'), size: 1 }
+      records[1] = {
+        mode: '0644',
+        path: 'runtime/supervisor/supervisor.mjs',
+        sha256: sha('supervisor'),
+        size: 1,
+      }
+      return records
+    }
+    // 5000 was already over the retired 4096 cap; the real release has ~72k.
+    for (const count of [4097, 5000]) {
+      const body = release(files(count))
+      expect(
+        parseReleaseManifest({ ...body, releaseDigest: computeReleaseDigest(body) }).files,
+      ).toHaveLength(count)
+    }
+    const atBound = release(files(MAX_RELEASE_FILES))
+    expect(
+      parseReleaseManifest({ ...atBound, releaseDigest: computeReleaseDigest(atBound) }).files,
+    ).toHaveLength(MAX_RELEASE_FILES)
+    const overBound = release(files(MAX_RELEASE_FILES + 1))
+    expect(() =>
+      parseReleaseManifest({ ...overBound, releaseDigest: 'f'.repeat(64) }),
+    ).toThrow(/files must be/)
+  })
+
+  it('keeps the manifest size budget at exactly 32 MiB', () => {
+    expect(MAX_MANIFEST_BYTES).toBe(32 * 1024 * 1024)
+    expect(isManifestSizeAllowed(MAX_MANIFEST_BYTES)).toBe(true)
+    expect(isManifestSizeAllowed(MAX_MANIFEST_BYTES + 1)).toBe(false)
+    expect(isManifestSizeAllowed(0)).toBe(false)
+    expect(isManifestSizeAllowed(Number.NaN)).toBe(false)
   })
 })

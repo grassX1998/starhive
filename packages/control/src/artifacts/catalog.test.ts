@@ -7,6 +7,7 @@ import { releaseTransportCatalogSchema } from '@starhive/contracts'
 import { StoreService } from '../core/store/service.js'
 import {
   ARTIFACT_RELEASES_TABLE,
+  MAX_RELEASE_FILES,
   buildReleaseCatalog,
   componentFiles,
   componentForPath,
@@ -131,6 +132,36 @@ describe('release transport catalog', () => {
         () => createHash('sha256').update('x').digest('hex'),
       ).releases[manifest.releaseDigest]?.[0]?.size,
     ).toBe('1')
+  })
+
+  it('accepts the real DSH file count up to the shared 131072 bound', () => {
+    const records = (count: number) => {
+      const files = Array.from({ length: count }, (_, index) => ({
+        mode: '0644',
+        path: `f/${String(index)}`,
+        sha256: 'a'.repeat(64),
+        size: 1,
+      }))
+      files[0] = { mode: '0755', path: 'runtime/node/node', sha256: 'b'.repeat(64), size: 1 }
+      files[1] = {
+        mode: '0644',
+        path: 'runtime/supervisor/supervisor.mjs',
+        sha256: 'c'.repeat(64),
+        size: 1,
+      }
+      return files
+    }
+    const release = (count: number) => {
+      const body = {
+        schemaVersion: 1 as const,
+        target: { os: 'linux' as const, arch: 'x64' as const, libc: 'glibc' as const, minimumGlibc: '2.28' },
+        entry: { node: 'runtime/node/node', supervisor: 'runtime/supervisor/supervisor.mjs' },
+        files: records(count),
+      }
+      return { ...body, releaseDigest: releaseManifestDigest(body) }
+    }
+    expect(parseReleaseManifest(release(MAX_RELEASE_FILES)).files).toHaveLength(MAX_RELEASE_FILES)
+    expect(() => parseReleaseManifest(release(MAX_RELEASE_FILES + 1))).toThrow(/bounded/)
   })
 
   it('rejects a tampered manifest before publishing', async () => {

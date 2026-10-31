@@ -41,7 +41,6 @@ import {
   type MaintenanceReconcilePayload,
   type MaintenanceResultPayload,
   type OtaOperationState,
-  type ToolKind,
   type ToolStatus,
   type DeploymentStep,
 } from '@starhive/contracts'
@@ -1591,11 +1590,6 @@ export function parseMaintenanceEvent(value: unknown): MaintenanceEventPayload |
 export function parseMaintenanceResult(value: unknown): MaintenanceResultPayload | undefined {
   const parsed = maintenanceResultPayloadSchema.safeParse(value)
   return parsed.success ? parsed.data : undefined
-}
-
-/** Tool facts helper shared with the API's `tools-status` read. */
-export function toolKindOf(value: string): ToolKind | undefined {
-  return value === 'claude' || value === 'codex' ? value : undefined
 }
 
 /** Kept for the metrics/API layer; unused by the OTA state machine. */

@@ -31,9 +31,12 @@ function arg(name, fallback) {
 
 const out = arg('--out')
 if (out === undefined) {
-  console.error('usage: node scripts/toolchain-pack.mjs --out <directory>')
+  console.error('usage: node scripts/toolchain-pack.mjs --out <directory> [--device-manifest]')
   process.exit(2)
 }
+// WP14c: replace the toolchain manifest with the flat device ReleaseManifest
+// the artifacts catalog and `install.sh` consume (entry/node+supervisor, files).
+const deviceManifest = process.argv.includes('--device-manifest')
 const dsh =
   arg('--dsh', process.env.DSH_INSTALL ?? join(homedir(), '.local', 'lib', 'node_modules', '@deepseek-ai', 'dsh'))
 if (!existsSync(join(dsh, 'package.json'))) {
@@ -82,6 +85,15 @@ try {
   }
   console.log(`release: ${resolve(out)}`)
   console.log(`releaseDigest: ${manifest.releaseDigest}`)
+  let deviceRelease
+  if (deviceManifest) {
+    deviceRelease = toolchain.releaseManifestFromToolchain({
+      directory: resolve(out),
+      manifest: written,
+    })
+    console.log(`deviceReleaseDigest: ${deviceRelease.releaseDigest}`)
+    console.log(`deviceReleaseFiles: ${deviceRelease.files.length}`)
+  }
   for (const item of manifest.items) {
     console.log(`item: ${item.id} ${item.version} ${item.sha256 ?? 'system'}`)
   }

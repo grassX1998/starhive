@@ -49,6 +49,7 @@ import {
 import { AdmissionGate } from './admission.js'
 import { TransportEventFanout } from './events.js'
 import { sendAdmission, sendApprovedAdmission } from './admission-messages.js'
+import { sendMaintenanceAdmission } from './maintenance.js'
 import { TlsListener } from './listener.js'
 import type { BootstrapEnrollmentService } from '../bootstrap/enrollment.js'
 import type { DeviceEnrollmentSlotPort } from '../bootstrap/types.js'
@@ -58,6 +59,7 @@ import { MAINTENANCE_ROUTE, TransportPathAcl, type TransportRoute } from './path
 import { NodeSessionHandler } from './session.js'
 import {
   DEFAULT_DUPLICATE_PROBE_TIMEOUT_MS,
+  type AdmissionDecision,
   type AdmissionProvider,
   type SecureConnection,
   type SecureConnectionPhase,
@@ -368,20 +370,73 @@ export class ControlTransportServer {
     const decision = this.#admission.lookup(deviceId)
     if (decision === undefined || decision.approvalState !== 'approved') return false
     const connection = this.#registry.getNode(deviceId)
-    if (connection === undefined) return false
-    connection.decision = decision
-    connection.approvalRevision = decision.approvalRevision
-    if (connection.phase === 'quarantined' || connection.phase === 'admitted') {
-      connection.phase = 'admitted'
-      sendApprovedAdmission(this.#outbox, connection, false, this.#logger)
+    if (connection !== undefined) {
+      connection.decision = decision
+      connection.approvalRevision = decision.approvalRevision
+      if (connection.phase === 'quarantined' || connection.phase === 'admitted') {
+        connection.phase = 'admitted'
+        sendApprovedAdmission(this.#outbox, connection, false, this.#logger)
+      }
     }
-    return true
+    this.#notifyMaintenanceApproved(deviceId, decision)
+    return connection !== undefined
+  }
+
+  /**
+   * A first install starts the supervisor while the device is still pending,
+   * so `/maintenance` may already be quarantined when approval commits.
+   * Control does not push on that channel elsewhere; without this the
+   * supervisor would have to reconnect before it could ever send `ready`.
+   */
+  #notifyMaintenanceApproved(deviceId: string, decision: AdmissionDecision): void {
+    const maintenance = this.#registry.getByChannel(
+      deviceId,
+      decision.enrollmentId,
+      'maintenance',
+    )
+    if (maintenance === undefined) return
+    maintenance.decision = decision
+    maintenance.approvalRevision = decision.approvalRevision
+    if (maintenance.phase !== 'quarantined' && maintenance.phase !== 'admitted') return
+    // A new epoch keeps the ready echo bound to this approval revision.
+    maintenance.connectionEpoch = randomUUID()
+    maintenance.phase = 'admitted'
+    sendMaintenanceAdmission(
+      this.#outbox,
+      maintenance,
+      'approved',
+      maintenance.connectionEpoch,
+      this.#logger,
+    )
   }
 
   /** Rejection/revocation closes the entry immediately. */
   notifyRevoked(deviceId: string, reasonCode = 'revoked'): boolean {
+    const decision = this.#admission.lookup(deviceId)
+    const maintenance = this.#registry
+      .listAll()
+      .find(
+        (candidate) =>
+          candidate.channel === 'maintenance' &&
+          candidate.deviceId === deviceId &&
+          candidate.phase !== 'disconnected',
+      )
+    if (maintenance !== undefined) {
+      if (decision !== undefined) {
+        maintenance.decision = decision
+        maintenance.approvalRevision = decision.approvalRevision
+      }
+      sendMaintenanceAdmission(
+        this.#outbox,
+        maintenance,
+        'revoked',
+        maintenance.connectionEpoch ?? randomUUID(),
+        this.#logger,
+      )
+      this.#rejectConnection(maintenance, 'DEVICE_REVOKED')
+    }
     const connection = this.#registry.getNode(deviceId)
-    if (connection === undefined) return false
+    if (connection === undefined) return maintenance !== undefined
     sendAdmission(this.#outbox, connection, 'revoked', reasonCode, this.#logger)
     this.#rejectConnection(connection, 'DEVICE_REVOKED')
     return true

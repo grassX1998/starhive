@@ -5,16 +5,44 @@
  * which turns `node:sqlite` into the unresolvable `sqlite`; this catches it.
  */
 import { readFileSync } from 'node:fs'
-import { pathToFileURL } from 'node:url'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const entry = new URL('../lib/core/index.js', import.meta.url)
-const source = readFileSync(entry, 'utf8')
 
-if (!source.includes("'node:sqlite'") && !source.includes('"node:sqlite"')) {
-  throw new Error(
-    `${entry.pathname} lost the node: protocol prefix for sqlite (set removeNodeProtocol: false)`,
+/**
+ * tsup splits shared modules into chunks, so the `node:sqlite` import may live
+ * in a sibling file reached through a relative import. Walk the local module
+ * graph before asserting the protocol prefix survived.
+ */
+function assertSqliteIntact(start) {
+  const seen = new Set()
+  const queue = [fileURLToPath(start)]
+  while (queue.length > 0) {
+    const file = queue.pop()
+    if (seen.has(file)) continue
+    seen.add(file)
+    const source = readFileSync(file, 'utf8')
+    if (/from\s+['"]sqlite['"]/.test(source) || /require\(\s*['"]sqlite['"]\s*\)/.test(source)) {
+      throw new Error(
+        `${file} lost the node: protocol prefix for sqlite (set removeNodeProtocol: false)`,
+      )
+    }
+    for (const match of source.matchAll(/(?:from|import)\s*\(?\s*['"](\.[^'"]+)['"]/g)) {
+      queue.push(resolve(dirname(file), match[1]))
+    }
+  }
+  const graphHasSqlite = [...seen].some((file) =>
+    /node:sqlite/.test(readFileSync(file, 'utf8')),
   )
+  if (!graphHasSqlite) {
+    throw new Error(
+      `${start.pathname} module graph has no node:sqlite reference (set removeNodeProtocol: false)`,
+    )
+  }
 }
+
+assertSqliteIntact(entry)
 
 const mod = await import(pathToFileURL(entry.pathname).href)
 
@@ -32,12 +60,7 @@ if (migrations.length !== 3) {
 
 // node-exec is a separate plugin entry; it also owns node:sqlite (lease ledger).
 const execEntry = new URL('../lib/exec/index.js', import.meta.url)
-const execSource = readFileSync(execEntry, 'utf8')
-if (!execSource.includes("'node:sqlite'") && !execSource.includes('"node:sqlite"')) {
-  throw new Error(
-    `${execEntry.pathname} lost the node: protocol prefix for sqlite (set removeNodeProtocol: false)`,
-  )
-}
+assertSqliteIntact(execEntry)
 const execMod = await import(pathToFileURL(execEntry.pathname).href)
 for (const exportName of [
   'name',

@@ -34,6 +34,7 @@ export type ToolchainItemId =
   | 'codex'
   | 'broker-host'
   | 'broker-plugins'
+  | 'supervisor'
   | 'launcher'
 
 export type ToolchainItemKind = 'runtime' | 'cli' | 'broker' | 'launcher' | 'system'

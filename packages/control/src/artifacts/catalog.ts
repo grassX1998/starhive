@@ -85,6 +85,13 @@ export interface PublishedRelease {
 }
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/
+/**
+ * Device release manifests are flat file lists; a real DSH release has ~72k
+ * files. The historical 4096 cap rejected production releases, so the bound
+ * is raised to the shared 131072 while staying a hard parse limit on an
+ * authenticated channel. Large components can later move to tree digests.
+ */
+export const MAX_RELEASE_FILES = 131_072
 // `@` is required for npm scoped package directories (node_modules/@starhive).
 const COMPONENT_PATTERN = /^[A-Za-z0-9@._-]+$/
 const MODE_PATTERN = /^0[0-7]{3}$/
@@ -152,7 +159,7 @@ export function parseReleaseManifest(value: unknown): ReleaseManifest {
   if (!isSafeReleasePath(entry.node) || !isSafeReleasePath(entry.supervisor)) {
     fail('entry path is unsafe')
   }
-  if (!Array.isArray(value.files) || value.files.length === 0 || value.files.length > 4096) {
+  if (!Array.isArray(value.files) || value.files.length === 0 || value.files.length > MAX_RELEASE_FILES) {
     fail('files must be a non-empty bounded array')
   }
   const files: ReleaseFileRecord[] = []

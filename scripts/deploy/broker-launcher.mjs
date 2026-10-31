@@ -174,6 +174,10 @@ async function main() {
       role: 'broker',
       runtime: 'dsh',
       tmux: process.env.STARHIVE_TMUX_VERSION ?? 'system',
+      // The supervisor opens `/maintenance` through the same gateway; control
+      // only allows that channel when the device declared this capability on
+      // `/node` (WP02 gate).
+      maintenance: true,
     },
     tls: {
       caPath: join(dataRoot, 'pki', 'ca.crt'),

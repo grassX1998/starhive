@@ -22,6 +22,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { releaseManifestDigest, type ReleaseManifest } from './catalog.js'
 import {
   LOCKED_TOOLCHAIN,
   TOOLCHAIN_MANIFEST_SCHEMA_VERSION,
@@ -166,6 +167,14 @@ export function resolveToolchainPlan(options: ResolveToolchainOptions): Toolchai
       )
     }
   }
+  // WP14c: the supervisor process entry boot.sh executes. Without it a release
+  // installs but can never start (install.ts verifies entry.supervisor).
+  if (!existsSync(join(nodePackageDir, 'lib', 'supervisor', 'supervisor.js'))) {
+    throw new ToolchainError(
+      'TOOLCHAIN_SOURCE_MISSING',
+      'packages/node/lib/supervisor/supervisor.js is missing; run the build before packing',
+    )
+  }
 
   // Runtime dependencies of the broker packages. `ws` is bundled by tsup;
   // contracts needs zod and the plugin entries import schemastery.
@@ -244,6 +253,14 @@ export function resolveToolchainPlan(options: ResolveToolchainOptions): Toolchai
       source: 'repository build output (contracts + node five-plugin lib)',
       required: true,
       installPath: 'node_modules',
+    },
+    {
+      id: 'supervisor',
+      kind: 'broker',
+      version: '0.0.0',
+      source: 'repository build output (supervisor bundle + contracts runtime)',
+      required: true,
+      installPath: 'runtime/supervisor',
     },
   ]
 
@@ -398,6 +415,50 @@ export function packToolchainRelease(options: PackToolchainOptions): ToolchainMa
     copyTree(sources.cosmokitDir, join(modules, '@deepseek-ai', 'cosmokit'))
   }
 
+  // Supervisor process entry: `boot.sh` runs exactly
+  // `runtime/supervisor/supervisor.mjs`. Its bundle keeps contracts external,
+  // so the contracts runtime (with zod/schemastery/cosmokit) ships next to it;
+  // the bootstrap supervisor release copies only `runtime/supervisor/**`.
+  // A plan that supplies its own copy spec (tests/fixtures) is packed by the
+  // generic loop above and needs no repository sources.
+  const supervisorPlan = planItems.find((item) => item.id === 'supervisor')
+  const needsSupervisor =
+    supervisorPlan !== undefined &&
+    supervisorPlan.copy === undefined &&
+    !omit.has('supervisor')
+  if (needsSupervisor) {
+    if (sources === undefined) {
+      throw new ToolchainError(
+        'TOOLCHAIN_SOURCE_MISSING',
+        'the plan has no plugin sources; build it with resolveToolchainPlan',
+      )
+    }
+    const supervisorDir = join(directory, 'runtime', 'supervisor')
+    mkdirSync(supervisorDir, { recursive: true, mode: 0o700 })
+    const bundle = join(sources.nodePackageDir, 'lib', 'supervisor', 'supervisor.js')
+    if (!existsSync(bundle)) {
+      throw new ToolchainError(
+        'TOOLCHAIN_SOURCE_MISSING',
+        'packages/node/lib/supervisor/supervisor.js is missing; run the build before packing',
+      )
+    }
+    cpSync(bundle, join(supervisorDir, 'supervisor.mjs'), { force: true })
+    chmodSync(join(supervisorDir, 'supervisor.mjs'), 0o644)
+    const supervisorModules = join(supervisorDir, 'node_modules')
+    mkdirSync(join(supervisorModules, '@starhive'), { recursive: true, mode: 0o700 })
+    copyTree(
+      join(sources.contractsDir, 'lib'),
+      join(supervisorModules, '@starhive', 'contracts', 'lib'),
+    )
+    cpSync(
+      join(sources.contractsDir, 'package.json'),
+      join(supervisorModules, '@starhive', 'contracts', 'package.json'),
+    )
+    copyTree(sources.zodDir, join(supervisorModules, 'zod'))
+    copyTree(sources.schemasteryDir, join(supervisorModules, '@deepseek-ai', 'schemastery'))
+    copyTree(sources.cosmokitDir, join(supervisorModules, '@deepseek-ai', 'cosmokit'))
+  }
+
   // Launcher templates (sources are repository files, never user data).
   const launcherDir = join(directory, 'runtime', 'launcher')
   mkdirSync(launcherDir, { recursive: true, mode: 0o700 })
@@ -465,6 +526,94 @@ export function packToolchainRelease(options: PackToolchainOptions): ToolchainMa
     createdAt: new Date(options.now?.() ?? Date.now()).toISOString(),
   }
   writePrivate(join(directory, 'manifest.json'), JSON.stringify(manifest, null, 2))
+  return manifest
+}
+
+/** Options for the WP07 toolchain → device `ReleaseManifest` conversion. */
+interface DeviceReleaseManifestOptions {
+  readonly directory: string
+  readonly manifest: ToolchainManifest
+  /** Defaults to `runtime/node/node` and `runtime/supervisor/supervisor.mjs`. */
+  readonly entry?: { readonly node: string; readonly supervisor: string }
+  readonly minimumGlibc?: string
+}
+
+/**
+ * Convert a packed toolchain tree into the flat device release manifest
+ * (`@starhive/node/bootstrap/manifest` schema v1) that the artifacts catalog,
+ * `publishRelease` and the device bootstrap consume.
+ *
+ * Item digests are re-verified while flattening, modes are normalised to the
+ * four-digit shape (`0644`) and the resulting `manifest.json` replaces the
+ * packer's toolchain manifest in the release directory, so the directory is
+ * directly publishable/installable. `releaseDigest` is the device identity and
+ * therefore differs from the toolchain manifest digest.
+ */
+export function releaseManifestFromToolchain(
+  options: DeviceReleaseManifestOptions,
+): ReleaseManifest {
+  const directory = resolve(options.directory)
+  const entry = options.entry ?? {
+    node: 'runtime/node/node',
+    supervisor: 'runtime/supervisor/supervisor.mjs',
+  }
+  const files: Array<{
+    readonly path: string
+    readonly sha256: string
+    readonly size: number
+    readonly mode: string
+  }> = []
+  const seen = new Set<string>()
+  for (const item of options.manifest.items) {
+    if (item.kind === 'system') continue
+    if (item.installPath === undefined) continue
+    const tree = hashTree(join(directory, item.installPath))
+    if (item.sha256 !== undefined && tree.sha256 !== item.sha256) {
+      throw new ToolchainError(
+        'TOOLCHAIN_DIGEST_MISMATCH',
+        `packed item ${item.id} does not match its manifest digest`,
+      )
+    }
+    for (const file of tree.files) {
+      const relative = file.path.startsWith('./') ? file.path.slice(2) : file.path
+      const path = `${item.installPath}/${relative}`.replace(/\/+/g, '/')
+      if (seen.has(path)) {
+        throw new ToolchainError('TOOLCHAIN_SOURCE_MISSING', `duplicate release file: ${path}`)
+      }
+      seen.add(path)
+      files.push({
+        path,
+        sha256: file.sha256,
+        size: file.size,
+        mode: `0${file.mode}`.slice(-4),
+      })
+    }
+  }
+  for (const required of [entry.node, entry.supervisor]) {
+    if (!seen.has(required)) {
+      throw new ToolchainError(
+        'TOOLCHAIN_SOURCE_MISSING',
+        `packed release is missing the runtime entry ${required}`,
+      )
+    }
+  }
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  const body = {
+    schemaVersion: 1 as const,
+    target: {
+      os: 'linux' as const,
+      arch: (options.manifest.target.arch === 'arm64' ? 'arm64' : 'x64') as 'x64' | 'arm64',
+      libc: 'glibc' as const,
+      minimumGlibc: options.minimumGlibc ?? '2.28',
+    },
+    entry,
+    files,
+  }
+  const manifest: ReleaseManifest = {
+    ...body,
+    releaseDigest: releaseManifestDigest(body),
+  }
+  writePrivate(join(directory, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   return manifest
 }
 

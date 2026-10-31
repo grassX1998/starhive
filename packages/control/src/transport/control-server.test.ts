@@ -592,6 +592,81 @@ describe('ControlTransportServer channels', () => {
     )
   })
 
+  it('pushes approval onto an existing /maintenance connection without a reconnect', async () => {
+    const device = issue('dev_wp02_maint_push')
+    await activate(device, { capabilities: { maintenance: true } })
+    decisions.set(device.deviceId, {
+      deviceId: device.deviceId,
+      enrollmentId: ENROLLMENT,
+      approvalRevision: 4,
+      approvalState: 'pending',
+    })
+    const maintenance = await TestClient.connect(
+      `wss://127.0.0.1:${String(server.port)}/maintenance`,
+      device,
+    )
+    clients.push(maintenance)
+    maintenance.send({
+      v: 2,
+      type: 'maintenance.register',
+      messageId: newMessageId(),
+      correlationId: newCorrelationId(),
+      sentAt: new Date().toISOString(),
+      payload: {
+        deviceId: device.deviceId,
+        enrollmentId: ENROLLMENT,
+        bootId: BOOT,
+        protocolVersion: 2,
+        maintenanceEpoch: EPOCH_OTHER,
+        releaseDigest: RELEASE,
+        supervisorVersion: '0.0.0',
+      },
+    })
+    await maintenance.waitFor(
+      (value) =>
+        value.type === 'maintenance.admission' &&
+        (value.payload as { phase: string }).phase === 'pending',
+    )
+
+    decisions.set(device.deviceId, {
+      deviceId: device.deviceId,
+      enrollmentId: ENROLLMENT,
+      approvalRevision: 5,
+      approvalState: 'approved',
+    })
+    const from = maintenance.frames.length
+    expect(server.notifyApproved(device.deviceId)).toBe(true)
+    const approved = await maintenance.waitFor(
+      (value) =>
+        value.type === 'maintenance.admission' &&
+        (value.payload as { phase: string }).phase === 'approved',
+      from,
+    )
+    const approvedPayload = approved.payload as {
+      approvalRevision: number
+      maintenanceEpoch: string
+    }
+    expect(approvedPayload.approvalRevision).toBe(5)
+    // A fresh epoch keeps the supervisor's ready echo bound to this revision.
+    expect(approvedPayload.maintenanceEpoch).not.toBe(EPOCH_OTHER)
+    expect(maintenance.socket.readyState).toBe(WebSocket.OPEN)
+
+    decisions.set(device.deviceId, {
+      deviceId: device.deviceId,
+      enrollmentId: ENROLLMENT,
+      approvalRevision: 6,
+      approvalState: 'revoked',
+    })
+    server.notifyRevoked(device.deviceId)
+    const revoked = await maintenance.waitFor(
+      (value) =>
+        value.type === 'maintenance.admission' &&
+        (value.payload as { phase: string }).phase === 'revoked',
+      from,
+    )
+    expect((revoked.payload as { approvalRevision: number }).approvalRevision).toBe(6)
+  })
+
   it('runs the maintenance handshake instead of treating it as a node message', async () => {
     const device = issue('dev_wp02_maintenance_frame')
     await activate(device, { capabilities: { maintenance: true } })

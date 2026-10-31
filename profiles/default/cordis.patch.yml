@@ -63,6 +63,23 @@
         host: 127.0.0.1
         port: !!js Number(process.env.STARHIVE_TRANSPORT_PORT ?? 8791)
         path: /node
+        # Server certificate SAN host (§11.2 step 3): the ZT entry is public,
+        # the listener itself stays on loopback behind the gateway.
+        serverHost: 10.156.217.13
+        # Public bootstrap listener (WP04a/WP05). Assets are served by control
+        # from the durable control home; no loopback URL is advertised.
+        bootstrap:
+          enabled: true
+          host: 127.0.0.1
+          port: 8792
+          routeId: route_main
+          publicBootstrapUrl: https://10.156.217.13:8843/bootstrap/v1
+          publicMtlsUrl: wss://10.156.217.13:8844/node
+          # WP14c: the published device release bound into every first-install
+          # grant. Env-driven so a release rollover does not edit tracked config.
+          initialReleaseDigest: !!js process.env.STARHIVE_INITIAL_RELEASE_DIGEST || undefined
+          installScriptPath: /home/grasszhang/.local/share/starhive/bootstrap/install.sh
+          bootstrapArtifactPath: /home/grasszhang/.local/share/starhive/bootstrap/bootstrap.tar.gz
 
     # WP07: publish release directories as immutable component blobs and mount
     # the exact /artifacts/v1 manifest+blob routes on the secure listener.

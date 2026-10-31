@@ -31,7 +31,7 @@ import { dirname, join } from 'node:path'
 import type { BootstrapClaimResult, BootstrapPublicDescriptor } from '@starhive/contracts'
 import { BootstrapClientError } from './errors.js'
 import {
-  MAX_MANIFEST_BYTES,
+  isManifestSizeAllowed,
   parseReleaseManifest,
   type FileRecord,
   type ReleaseManifest,
@@ -226,7 +226,7 @@ export function loadReleaseManifest(
     throw new BootstrapClientError('BOOTSTRAP_MANIFEST_MISSING', 'release manifest is missing')
   }
   const stat = lstatSync(path)
-  if (!stat.isFile() || stat.size > MAX_MANIFEST_BYTES) {
+  if (!stat.isFile() || !isManifestSizeAllowed(stat.size)) {
     throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', 'release manifest is invalid')
   }
   let parsed: unknown
@@ -321,8 +321,17 @@ export interface BrokerConfigFile {
   readonly identityGeneration: number
   readonly routeId: string
   readonly mtlsUrl: string
+  /** Same URL, under the name the broker launcher and supervisor read. */
+  readonly controlUrl: string
   readonly caPemSha256: string
   readonly bootstrapServerSpkiSha256: string
+  /** Same pin, under the name the broker launcher and supervisor read. */
+  readonly controlSpkiSha256: string
+  /** Initial installed release; absent only for a local identity repair. */
+  readonly releaseDigest?: string
+  readonly stateHome: string
+  readonly databasePath: string
+  readonly tmuxSocket: string
   readonly pki: { readonly current: string }
   readonly supervisor: { readonly root: string }
 }
@@ -331,7 +340,9 @@ export function writeBrokerConfig(
   dataDir: string,
   claim: BootstrapClaimResult,
   identity: BootstrapIdentity,
+  releaseDigest?: string,
 ): BrokerConfigFile {
+  const stateHome = join(dataDir, 'state')
   const config: BrokerConfigFile = {
     schemaVersion: 1,
     controlInstanceId: claim.config.controlInstanceId,
@@ -341,8 +352,14 @@ export function writeBrokerConfig(
     identityGeneration: claim.identityGeneration,
     routeId: claim.config.routeId,
     mtlsUrl: claim.config.mtlsUrl,
+    controlUrl: claim.config.mtlsUrl,
     caPemSha256: claim.config.caPemSha256,
     bootstrapServerSpkiSha256: claim.config.bootstrapServerSpkiSha256,
+    controlSpkiSha256: claim.config.bootstrapServerSpkiSha256,
+    ...(releaseDigest === undefined ? {} : { releaseDigest }),
+    stateHome,
+    databasePath: join(stateHome, 'node.db'),
+    tmuxSocket: 'starhive',
     pki: { current: 'pki/current' },
     supervisor: { root: 'supervisor' },
   }
