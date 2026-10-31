@@ -19,9 +19,8 @@
  * Optional target (`node build.client.mjs --term`, package script `build:term`)
  * emits the P1 terminal module `@starhive/web-term-xterm` to `lib/client.term.js`
  * instead. It is deliberately **not** part of the default main bundle: xterm is
- * ~120KB gzip and the terminal view is dormant (see `views/TerminalRegion.tsx`
- * and the recovery steps in `packages/web/README.md`). Re-include it here when
- * the terminal entry returns.
+ * ~120KB gzip and the Device page loads it lazily through
+ * `views/device/terminal-xterm.ts` (recovery steps in `packages/web/README.md`).
  *
  * Output: lib/client.js (+ an indexed source map), or lib/client.term.js.
  */

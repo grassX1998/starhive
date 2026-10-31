@@ -1,5 +1,5 @@
 /**
- * Neutral error card for the SSH registration and credential flow (demo v1).
+ * Neutral error card for device governance, enrollment and OTA flows (WP13).
  *
  * The title/copy come from the stable whitelist in `common.ts`; the raw server
  * message (which may carry SSH output) is never rendered. Unknown codes are

@@ -18,18 +18,18 @@ import type {
   AgentOperationView,
   AuditRecordView,
   ClockResetKindView,
-  CredentialClearResultView,
-  CredentialSetResultView,
   DeploymentOperationView,
   DeviceV2View,
   DeviceView,
-  EnrollResultView,
+  EnrollmentTicketCreatedView,
+  EnrollmentTicketView,
   FsListView,
+  GatewayStatusView,
+  GatewayView,
   ProjectUpsertResultView,
   ProjectView,
   ScenarioView,
   SessionsManagedResultView,
-  SshTargetsView,
   TaskView,
   TodoProposalView,
   TodoStatus,
@@ -54,6 +54,9 @@ import type {
 /** Connection channel and endpoint owned by `@starhive/control/api`. */
 export const STARHIVE_API_CHANNEL = '/api'
 export const STARHIVE_API_ENDPOINT = 'starhive'
+
+/** Exact same-origin route for the one-shot enrollment command reveal. */
+export const ENROLLMENT_REVEAL_PATH = '/api/starhive/enrollment-reveal'
 
 /** Stable client error carrying the server's machine-readable code. */
 export class StarhiveApiError extends Error {
@@ -104,30 +107,30 @@ export interface StarhiveApi {
     tools: readonly ToolStatusView[]
     refreshed?: boolean
   }>
-  sshTargets(): Promise<SshTargetsView>
   manifests(): Promise<ToolchainManifestsView>
   /**
-   * Product registration surface: host/port/username + optional password.
-   * Omitting `password` selects key authentication (control's default SSH
-   * identity); `sshTargetRef` is rejected.
+   * One-time enrollment ticket metadata. The rendered command (which embeds
+   * the secret) is only available through {@link revealEnrollmentCommand}.
    */
-  devicesEnroll(input: {
+  enrollmentTicketCreate(input: {
     requestKey: string
-    host: string
-    port?: number
-    username: string
-    password?: string
     name?: string
-    toolchainManifestId?: string
-  }): Promise<EnrollResultView>
-  /** First store or rotation of the saved SSH password (never echoed). */
-  devicesCredentialsSet(input: {
+  }): Promise<EnrollmentTicketCreatedView>
+  enrollmentTicketsList(): Promise<{ readonly tickets: readonly EnrollmentTicketView[] }>
+  enrollmentTicketGet(ticketId: string): Promise<EnrollmentTicketView>
+  enrollmentTicketRevoke(input: {
     requestKey: string
-    deviceId: string
-    password: string
-  }): Promise<CredentialSetResultView>
-  /** Explicit removal; an active deployment answers OPERATION_BUSY. */
-  devicesCredentialsClear(deviceId: string): Promise<CredentialClearResultView>
+    ticketId: string
+  }): Promise<{ readonly ticket: EnrollmentTicketView; readonly revoked: boolean }>
+  /**
+   * Raw same-origin `POST` (not an RPC envelope); the response body is the
+   * plain-text command. Failures stay JSON `{ok:false,error}` and surface as
+   * {@link StarhiveApiError}. Callers hold the returned text in memory only.
+   */
+  revealEnrollmentCommand(input: { requestKey: string; ticketId: string }): Promise<string>
+  gatewaysList(): Promise<{ readonly gateways: readonly GatewayView[] }>
+  gatewaysGet(gatewayId: string): Promise<{ readonly gateway: GatewayView }>
+  gatewayStatus(gatewayId: string): Promise<GatewayStatusView>
   devicesApprove(input: {
     requestKey: string
     deviceId: string
@@ -148,6 +151,21 @@ export interface StarhiveApi {
   }): Promise<DeviceV2View>
   deploymentsGet(operationId: string): Promise<DeploymentOperationView>
   deploymentsRetry(operationId: string, requestKey: string): Promise<DeploymentOperationView>
+  deploymentsUpgrade(input: {
+    requestKey: string
+    deviceId: string
+    toolchainManifestId: string
+  }): Promise<DeploymentOperationView>
+  deploymentsRollback(input: {
+    requestKey: string
+    deviceId: string
+    releaseDigest: string
+  }): Promise<DeploymentOperationView>
+  deploymentsUninstall(input: {
+    requestKey: string
+    deviceId: string
+    purge: boolean
+  }): Promise<DeploymentOperationView>
   workspacesRoots(deviceId: string): Promise<WorkspaceRootsView>
   workspacesList(deviceId: string): Promise<WorkspaceListView>
   workspacesSelect(deviceId: string, path: string): Promise<WorkspaceSelectView>
@@ -272,12 +290,42 @@ function unwrap<T>(result: Awaited<ReturnType<ConnectionRpc['call']>>): T {
   throw new StarhiveApiError(result.error.code, result.error.message, result.error.details)
 }
 
+/** Optional transport injection (tests use a fake same-origin fetch). */
+export interface StarhiveApiOptions {
+  readonly fetch?: typeof fetch
+}
+
+interface RevealFailureBody {
+  readonly ok?: false
+  readonly error?: {
+    readonly code?: string
+    readonly message?: string
+    readonly details?: Record<string, unknown>
+  }
+}
+
+async function revealFailure(response: Response): Promise<StarhiveApiError> {
+  let body: RevealFailureBody = {}
+  try {
+    body = (await response.json()) as RevealFailureBody
+  } catch {
+    // Fall through to a stable generic code; raw response text is never shown.
+  }
+  const code = body.error?.code ?? 'REQUEST_FAILED'
+  const message = body.error?.message ?? 'enrollment reveal failed'
+  return new StarhiveApiError(code, message, body.error?.details ?? {})
+}
+
 /** Bind the typed surface to one Connection RPC caller. */
-export function createStarhiveApi(rpc: ConnectionRpc): StarhiveApi {
+export function createStarhiveApi(
+  rpc: ConnectionRpc,
+  options: StarhiveApiOptions = {},
+): StarhiveApi {
   const call = async <T>(endpoint: string, payload: unknown = {}): Promise<T> =>
     unwrap<T>(
       await rpc.call(STARHIVE_API_CHANNEL, STARHIVE_API_ENDPOINT, { endpoint, payload }),
     )
+  const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis)
 
   return {
     devicesList: () => call('devices/list'),
@@ -288,18 +336,38 @@ export function createStarhiveApi(rpc: ConnectionRpc): StarhiveApi {
       call('devices/metrics', limit === undefined ? { deviceId } : { deviceId, limit }),
     devicesToolsStatus: (deviceId, refresh) =>
       call('devices/tools-status', refresh === undefined ? { deviceId } : { deviceId, refresh }),
-    sshTargets: () => call('ssh/targets'),
     manifests: () => call('devices/manifests'),
-    devicesEnroll: (input) => call('devices/enroll', input),
-    devicesCredentialsSet: (input) => call('devices/credentials/set', input),
-    devicesCredentialsClear: (deviceId) =>
-      call('devices/credentials/clear', { deviceId }),
+    enrollmentTicketCreate: (input) => call('enrollment-tickets/create', input),
+    enrollmentTicketsList: () => call('enrollment-tickets/list', {}),
+    enrollmentTicketGet: (ticketId) => call('enrollment-tickets/get', { ticketId }),
+    enrollmentTicketRevoke: (input) => call('enrollment-tickets/revoke', input),
+    revealEnrollmentCommand: async (input) => {
+      const response = await fetchImpl(ENROLLMENT_REVEAL_PATH, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(input),
+        credentials: 'same-origin',
+        cache: 'no-store',
+      })
+      if (!response.ok) throw await revealFailure(response)
+      const text = await response.text()
+      if (text.length === 0) {
+        throw new StarhiveApiError('INTERNAL', 'enrollment reveal returned no command')
+      }
+      return text
+    },
+    gatewaysList: () => call('gateways/list', {}),
+    gatewaysGet: (gatewayId) => call('gateways/get', { gatewayId }),
+    gatewayStatus: (gatewayId) => call('gateways/status', { gatewayId }),
     devicesApprove: (input) => call('devices/approve', input),
     devicesReject: (input) => call('devices/reject', input),
     devicesRevoke: (input) => call('devices/revoke', input),
     deploymentsGet: (operationId) => call('deployments/get', { operationId }),
     deploymentsRetry: (operationId, requestKey) =>
       call('deployments/retry', { requestKey, operationId }),
+    deploymentsUpgrade: (input) => call('deployments/upgrade', input),
+    deploymentsRollback: (input) => call('deployments/rollback', input),
+    deploymentsUninstall: (input) => call('deployments/uninstall', input),
     workspacesRoots: (deviceId) => call('workspaces/roots', { deviceId }),
     workspacesList: (deviceId) => call('workspaces/list', { deviceId }),
     workspacesSelect: (deviceId, path) => call('workspaces/select', { deviceId, path }),

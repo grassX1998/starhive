@@ -190,6 +190,22 @@ export interface AuditRecordView {
 export type DeviceApprovalState = 'pending' | 'approved' | 'rejected' | 'revoked'
 export type DeviceConnectionPhase = 'disconnected' | 'quarantined' | 'ready' | 'active'
 export type DeviceMetricsState = 'missing' | 'fresh' | 'stale' | 'offline'
+export type DeploymentStateView =
+  | 'queued'
+  | 'probing'
+  | 'staging'
+  | 'verifying'
+  | 'installing'
+  | 'activating'
+  | 'awaiting_connection'
+  | 'succeeded'
+  | 'failed'
+  | 'rolling_back'
+  | 'rolled_back'
+  | 'rollback_failed'
+  | 'recovery_required'
+  | 'awaiting_final_receipt'
+export type CleanupStateView = 'confirmed' | 'pending' | 'unverified'
 export type ToolAuthState = 'configured' | 'login_required' | 'unknown'
 export type ToolModelConnectivity = 'untested' | 'verified' | 'failed'
 export type AgentKindView = 'claude' | 'codex'
@@ -215,20 +231,10 @@ export interface DeviceIdentityView {
 }
 
 /**
- * Public SSH registration facts. `hostKeyFingerprint` is the TOFU SSH key and
- * is separate from the mTLS `identity.spkiSha256`; `hostKeyVerified` is only
- * true after a real handshake against that key (never inferred by the client).
+ * Public SSH registration facts were never rendered by the post-WP13 Device
+ * page; the type and its API surface were removed with the four-field
+ * enrollment form. mTLS identity stays in `DeviceIdentityView`.
  */
-export interface DeviceSshTargetView {
-  readonly host: string
-  readonly port: number
-  readonly username: string
-  readonly authMode: 'password' | 'key'
-  readonly hostKeyFingerprint?: string
-  readonly hostKeyVerified: boolean
-  readonly credentialRevision?: number
-}
-
 export interface DeviceConnectionView {
   readonly phase: DeviceConnectionPhase
   readonly connectedAt?: string
@@ -236,7 +242,7 @@ export interface DeviceConnectionView {
 
 export interface DeviceDeploymentView {
   readonly operationId?: string
-  readonly state: string
+  readonly state: DeploymentStateView
   readonly releaseDigest?: string
   readonly rebootPersistent?: boolean
 }
@@ -305,8 +311,6 @@ export interface DeviceV2View {
   readonly deployment: DeviceDeploymentView
   readonly metrics: DeviceMetricsView
   readonly tools: readonly ToolStatusView[]
-  /** SSH registration facts; absent for observed devices without a target. */
-  readonly ssh?: DeviceSshTargetView
 }
 
 export interface WorkspaceView {
@@ -405,19 +409,6 @@ export interface AgentOperationView {
   readonly updatedAt: string
 }
 
-export interface SshTargetView {
-  readonly ref: string
-  readonly name: string
-  readonly host: string
-  readonly user: string
-  readonly port: number
-  readonly hostKeyFingerprint?: string
-}
-
-export interface SshTargetsView {
-  readonly targets: readonly SshTargetView[]
-}
-
 export interface ToolchainManifestView {
   readonly id: string
   readonly releaseDigest: string
@@ -431,21 +422,88 @@ export interface ToolchainManifestsView {
   readonly defaultId: string
 }
 
-export interface EnrollResultView {
-  readonly deviceId: string
-  readonly enrollmentId: string
-  readonly operationId: string
+// ---------------------------------------------------------------------------
+// Enrollment tickets + one-shot reveal (WP04b/WP13)
+// ---------------------------------------------------------------------------
+
+export type EnrollmentTicketStateView = 'issued' | 'consumed' | 'expired' | 'revoked'
+
+/** Public metadata only; the secret leaves only through the reveal route. */
+export interface EnrollmentTicketCreatedView {
+  readonly ticketId: string
+  readonly expiresAt: string
+  readonly state: EnrollmentTicketStateView
+  readonly purpose: string
 }
 
-export interface CredentialSetResultView {
-  readonly deviceId: string
-  readonly revision: number
-  readonly authMode: 'password'
+export interface EnrollmentTicketView {
+  readonly ticketId: string
+  readonly purpose: string
+  readonly state: EnrollmentTicketStateView
+  readonly expiresAt: string
+  readonly createdAt?: string
+  readonly claimId?: string
+  readonly consumedAt?: string
+  readonly revokedAt?: string
+  readonly deviceId?: string
 }
 
-export interface CredentialClearResultView {
-  readonly deviceId: string
-  readonly cleared: boolean
+// ---------------------------------------------------------------------------
+// Gateways (WP11)
+// ---------------------------------------------------------------------------
+
+export type GatewayStateView =
+  | 'pending'
+  | 'deploying'
+  | 'ready'
+  | 'upgrading'
+  | 'unavailable'
+  | 'failed'
+
+export interface GatewayListenerView {
+  readonly bind: string
+  readonly port: number
+  readonly routeId: string
+  readonly service: 'bootstrap' | 'mtls'
+  readonly target: { readonly host: string; readonly port: number }
+}
+
+export interface GatewayView {
+  readonly id: string
+  readonly deploymentMode: 'local-managed' | 'ssh-managed' | 'attached'
+  readonly state: GatewayStateView
+  readonly ownerControlInstanceId: string
+  readonly routeId: string
+  readonly listeners: readonly GatewayListenerView[]
+  readonly limits: {
+    readonly maxConnections: number
+    readonly perConnectionBufferBytes: number
+    readonly totalBufferBytes: number
+  }
+  readonly host?: string
+  readonly sshUser?: string
+  readonly sshPort?: number
+  readonly currentReleaseDigest?: string
+  readonly previousReleaseDigest?: string
+  readonly rebootPersistent?: boolean
+  readonly lastCheckedAt?: string
+  readonly errorCode?: string
+  readonly updatedAt: string
+}
+
+export interface GatewayCheckView {
+  readonly name: string
+  readonly ok: boolean
+  readonly detail: string
+}
+
+export interface GatewayStatusView {
+  readonly gateway: GatewayView
+  readonly state: 'ready' | 'failed' | 'unavailable'
+  readonly releaseDigest?: string
+  readonly rebootPersistent: boolean
+  readonly checks: readonly GatewayCheckView[]
+  readonly errorCode?: string
 }
 
 export interface DeploymentStepView {
@@ -461,10 +519,16 @@ export interface DeploymentOperationView {
   readonly deviceId: string
   readonly kind: 'install' | 'upgrade' | 'rollback' | 'uninstall' | 'rotate-identity'
   readonly requestKey: string
-  readonly state: string
-  readonly phase?: string
+  readonly state: DeploymentStateView
+  readonly phase: string
+  readonly phaseSeq?: number
+  readonly cleanupState?: CleanupStateView
   readonly releaseDigest?: string
   readonly previousReleaseDigest?: string
+  readonly targetDigest?: string
+  readonly expectedCurrentDigest?: string
+  readonly purge?: boolean
+  readonly rebootPersistent?: boolean
   readonly createdAt: string
   readonly updatedAt: string
   readonly steps: readonly DeploymentStepView[]

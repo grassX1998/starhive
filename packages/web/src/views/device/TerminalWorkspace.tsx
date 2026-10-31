@@ -1,46 +1,21 @@
 /**
- * Device terminal workspace (WP10, DESIGN-v2 §终端/tabs).
+ * Device terminal workspace (WP10, split in WP13).
  *
- * One visible attachment only. Switching tab, workspace or device detaches the
- * old attachment and drops every unsent keystroke; there is deliberately no
- * pending-input queue that survives a disconnect. Reconnecting always resets
- * the terminal and waits for a fresh bounded snapshot.
- *
- * Input is observation-first: the backend `permissions` are authoritative and
- * `tty/control acquire` is an explicit transfer. `release` detaches the
- * attachment (v2 has no "stay attached but stop typing" action), so the UI
- * reconnects in observer mode after releasing.
+ * The attachment controller lives in `useTerminalAttachment`; the tab strip and
+ * xterm panel are presentational siblings. This module keeps the splitter,
+ * session actions and info bar. Closing a tab only detaches the view.
  *
  * @module @starhive/web/views/device/TerminalWorkspace
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { FitAddon as XtermFitAddon } from '@xterm/addon-fit'
-import type { Terminal as XtermTerminal } from '@xterm/xterm'
+import { useEffect, useRef, useState } from 'react'
 import { Icon } from '@starhive/web-icons'
 import type { StarhiveApi } from '../../api/client'
-import type {
-  AgentPermissionsView,
-  AgentSessionView,
-  DeviceV2View,
-  TtyAttachResultView,
-  TtyFrameView,
-  TtyInputOpView,
-  WorkspaceView,
-} from '../../api/types'
-import { describeError, errorCodeOf, shortId } from './common'
+import type { AgentSessionView, DeviceV2View, WorkspaceView } from '../../api/types'
+import { shortId } from './common'
+import { TerminalTabs } from './TerminalTabs'
+import { TerminalXtermView } from './TerminalXtermView'
+import { useTerminalAttachment } from './useTerminalAttachment'
 
-/** Lazily registered terminal module (build:term, never in the main bundle). */
-interface XtermModule {
-  Terminal: new (options?: Record<string, unknown>) => XtermTerminal
-  FitAddon: new () => XtermFitAddon
-  xtermCss: string
-}
-
-declare const require: (id: string) => unknown
-
-const TERM_ID = '@starhive/web-term-xterm'
-const POLL_MS = 250
-const RESIZE_THROTTLE_MS = 100
 const MIN_TERMINAL_PX = 160
 const MIN_INFO_PX = 102
 const MAX_INFO_PX = 300
@@ -74,170 +49,6 @@ export interface TerminalWorkspaceProps {
   readonly resetKey: string
 }
 
-const ESCAPE_KEYS: ReadonlyArray<readonly [string, TtyInputOpView]> = [
-  ['\x1b[A', { op: 'key', key: 'Up' }],
-  ['\x1b[B', { op: 'key', key: 'Down' }],
-  ['\x1b[C', { op: 'key', key: 'Right' }],
-  ['\x1b[D', { op: 'key', key: 'Left' }],
-  ['\x1b[H', { op: 'key', key: 'Home' }],
-  ['\x1b[F', { op: 'key', key: 'End' }],
-  ['\x1b[1~', { op: 'key', key: 'Home' }],
-  ['\x1b[4~', { op: 'key', key: 'End' }],
-  ['\x1b[2~', { op: 'key', key: 'IC' }],
-  ['\x1b[3~', { op: 'key', key: 'DC' }],
-  ['\x1bOA', { op: 'key', key: 'Up' }],
-  ['\x1bOB', { op: 'key', key: 'Down' }],
-  ['\x1bOC', { op: 'key', key: 'Right' }],
-  ['\x1bOD', { op: 'key', key: 'Left' }],
-  ['\x1bOH', { op: 'key', key: 'Home' }],
-  ['\x1bOF', { op: 'key', key: 'End' }],
-]
-
-function toBase64(text: string): string {
-  const bytes = new TextEncoder().encode(text)
-  let binary = ''
-  for (const byte of bytes) binary += String.fromCharCode(byte)
-  return btoa(binary)
-}
-
-function fromBase64(data: string): Uint8Array {
-  const binary = atob(data)
-  const bytes = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
-  return bytes
-}
-
-/** Map xterm `onData` to the node-side structured whitelist (same as M3). */
-export function mapTerminalInput(data: string): TtyInputOpView[] {
-  const ops: TtyInputOpView[] = []
-  let literal = ''
-  const flush = (): void => {
-    if (literal.length === 0) return
-    ops.push({ op: 'input', data: toBase64(literal) })
-    literal = ''
-  }
-  let index = 0
-  while (index < data.length) {
-    const rest = data.slice(index)
-    if (rest.startsWith('\x1b')) {
-      const match = ESCAPE_KEYS.find(([sequence]) => rest.startsWith(sequence))
-      if (match !== undefined) {
-        flush()
-        ops.push(match[1])
-        index += match[0].length
-        continue
-      }
-      const csi = /^\x1b\[[0-9;?]*[A-Za-z~]/.exec(rest)
-      flush()
-      if (csi !== null) index += csi[0].length
-      else if (rest.length === 1) {
-        ops.push({ op: 'key', key: 'Escape' })
-        index += 1
-      } else index += 1
-      continue
-    }
-    const char = rest[0] as string
-    if (char === '\r' || char === '\n') {
-      flush()
-      ops.push({ op: 'key', key: 'Enter' })
-    } else if (char === '\x7f' || char === '\b') {
-      flush()
-      ops.push({ op: 'key', key: 'BSpace' })
-    } else if (char === '\t') {
-      flush()
-      ops.push({ op: 'key', key: 'Tab' })
-    } else if (char === '\x03') {
-      flush()
-      ops.push({ op: 'key', key: 'C-c' })
-    } else if (char === '\x04') {
-      flush()
-      ops.push({ op: 'key', key: 'C-d' })
-    } else if (char !== '\0') literal += char
-    index += 1
-  }
-  flush()
-  return ops
-}
-
-function injectXtermCss(css: string): void {
-  if (document.querySelector('style[data-starhive-xterm="1"]') !== null) return
-  const tag = document.createElement('style')
-  tag.dataset.starhiveXterm = '1'
-  tag.textContent = css
-  document.head.appendChild(tag)
-}
-
-/**
- * Revision of the shell bundle, used to fetch its package-local term chunk.
- *
- * DSH serves a package-local chunk only at its *entry* revision
- * (`/plugins/<pkg>/client.<name>.js?rev=<entry rev>`), which is the graph row
- * revision, not the combo script revision carried by the loaded script URL.
- */
-function shellRevision(): string | undefined {
-  const boot = (
-    window as unknown as {
-      __DSH_BOOT__?: { entries?: readonly { id: string; rev: string }[] }
-    }
-  ).__DSH_BOOT__
-  const row = boot?.entries?.find((entry) => entry.id === '@starhive/web')
-  if (row !== undefined && /^[0-9a-f]+$/.test(row.rev)) return row.rev
-  for (const entry of performance.getEntriesByType('resource')) {
-    const name = entry.name
-    if (!name.includes('@starhive/web/client.js')) continue
-    const match = /[?&]rev=([0-9a-f]+)/.exec(name)
-    if (match !== null) return match[1]
-  }
-  for (const script of document.querySelectorAll<HTMLScriptElement>('script[src]')) {
-    const src = script.getAttribute('src') ?? ''
-    if (!src.includes('@starhive/web/client.js')) continue
-    const match = /[?&]rev=([0-9a-f]+)/.exec(src)
-    if (match !== null) return match[1]
-  }
-  return undefined
-}
-
-let xtermModule: XtermModule | undefined
-let xtermLoading: Promise<XtermModule> | undefined
-
-/**
- * Load `@starhive/web-term-xterm` from the optional chunk produced by
- * `build:term`. The loader must register the factory before `require`, so the
- * script element is awaited; xterm never enters the main bundle.
- */
-async function loadXterm(): Promise<XtermModule> {
-  if (xtermModule !== undefined) return xtermModule
-  try {
-    xtermModule = require(TERM_ID) as XtermModule
-    return xtermModule
-  } catch {
-    // Not registered yet: fall through to the package-local chunk.
-  }
-  if (xtermLoading !== undefined) return xtermLoading
-  xtermLoading = (async () => {
-    const rev = shellRevision()
-    if (rev === undefined) {
-      throw new Error('终端模块尚未注册（缺少 build:term 产物或 revision）')
-    }
-    await new Promise<void>((resolve, reject) => {
-      const script = document.createElement('script')
-      script.src = `plugins/@starhive/web/client.term.js?rev=${rev}`
-      script.async = true
-      script.dataset.starhiveTermChunk = '1'
-      script.onload = () => resolve()
-      script.onerror = () => reject(new Error('终端模块加载失败（client.term.js）'))
-      document.head.appendChild(script)
-    })
-    xtermModule = require(TERM_ID) as XtermModule
-    return xtermModule
-  })()
-  try {
-    return await xtermLoading
-  } finally {
-    xtermLoading = undefined
-  }
-}
-
 export function TerminalWorkspace({
   api,
   device,
@@ -256,352 +67,51 @@ export function TerminalWorkspace({
   resetKey,
 }: TerminalWorkspaceProps) {
   const active = tabs.find((tab) => tab.id === activeId)
-  const [status, setStatus] = useState<'idle' | 'attaching' | 'attached' | 'exited' | 'error'>('idle')
-  const [notice, setNotice] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [gap, setGap] = useState<{ fromSeq: number; toSeq: number } | null>(null)
-  const [owner, setOwner] = useState(false)
-  const [permissions, setPermissions] = useState<AgentPermissionsView | undefined>()
-  const [reattachNonce, setReattachNonce] = useState(0)
   const [infoHeight, setInfoHeight] = useState(132)
   const [maximized, setMaximized] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
-  const [cursorVisible, setCursorVisible] = useState(true)
 
-  const hostRef = useRef<HTMLDivElement | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
-  const termRef = useRef<XtermTerminal | null>(null)
-  const fitRef = useRef<XtermFitAddon | null>(null)
-  const attachRef = useRef<TtyAttachResultView | null>(null)
-  const ownerRef = useRef(false)
-  const permissionRef = useRef<AgentPermissionsView | undefined>()
-  const generationRef = useRef(0)
-  const inputGenerationRef = useRef(0)
-  const cursorRef = useRef<string | undefined>(undefined)
-  const visibleRef = useRef(true)
-  const pollTimerRef = useRef<number | undefined>(undefined)
-  const resizeTimerRef = useRef<number | undefined>(undefined)
-  const lastResizeRef = useRef(0)
-  const sendChainRef = useRef<Promise<void>>(Promise.resolve())
   const draggingRef = useRef<{ startY: number; startHeight: number } | null>(null)
 
-  ownerRef.current = owner
-  permissionRef.current = permissions
-
-  const ensureTerminal = useCallback(async (): Promise<XtermTerminal | null> => {
-    if (termRef.current !== null) return termRef.current
-    const host = hostRef.current
-    if (host === null) return null
-    const xterm = await loadXterm()
-    injectXtermCss(xterm.xtermCss)
-    const term = new xterm.Terminal({
-      convertEol: false,
-      cursorBlink: true,
-      fontSize: 12,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-      scrollback: 5_000,
-      // Keep the true ANSI/RGB colors; the shell is light, so only the base
-      // background/foreground are themed (no grayscale rewriting).
-      theme: {
-        background: '#ffffff',
-        foreground: '#202126',
-        cursor: '#202126',
-        selectionBackground: '#ededf0',
-      },
-    })
-    const fit = new xterm.FitAddon()
-    term.loadAddon(fit)
-    term.open(host)
-    term.onData((data) => {
-      if (!ownerRef.current || permissionRef.current?.input !== true) return
-      if (!visibleRef.current) return
-      const attachment = attachRef.current
-      if (attachment === null) return
-      for (const op of mapTerminalInput(data)) {
-        sendChainRef.current = sendChainRef.current
-          .then(async () => {
-            if (attachRef.current?.attachId !== attachment.attachId) return
-            await api.ttyInput(attachment.attachId, {
-              ...op,
-              generation: generationRef.current,
-              inputGeneration: inputGenerationRef.current,
-            })
-          })
-          .catch((caught: unknown) => {
-            setNotice(describeError(caught))
-          })
-      }
-    })
-    term.onSelectionChange(() => setCursorVisible(term.hasSelection()))
-    termRef.current = term
-    fitRef.current = fit
-    fit.fit()
-    return term
-  }, [api])
-
-  const applyFrames = useCallback((frames: readonly TtyFrameView[]) => {
-    const term = termRef.current
-    if (term === null) return
-    for (const frame of frames) {
-      generationRef.current = frame.generation
-      if (frame.kind === 'output' && frame.data !== undefined) {
-        term.write(fromBase64(frame.data))
-      } else if (frame.kind === 'snapshot') {
-        term.reset()
-        if (frame.lines !== undefined && frame.lines.length > 0) {
-          term.write(frame.lines.join('\r\n'))
-        }
-      } else if (frame.kind === 'control') {
-        if (frame.inputGeneration !== undefined) inputGenerationRef.current = frame.inputGeneration
-        if (frame.event === 'gap') {
-          setGap({ fromSeq: frame.fromSeq ?? 0, toSeq: frame.toSeq ?? 0 })
-        } else if (frame.event === 'terminated' || frame.event === 'detached') {
-          setStatus('exited')
-        }
-      } else if (frame.kind === 'exit') {
-        setStatus('exited')
-      }
-    }
-  }, [])
-
-  const sendResize = useCallback(
-    (force = false) => {
-      const attachment = attachRef.current
-      if (attachment === null) return
-      if (!ownerRef.current || permissionRef.current?.resize !== true) return
-      const term = termRef.current
-      const fit = fitRef.current
-      if (term === null || fit === null) return
-      const now = Date.now()
-      if (!force && now - lastResizeRef.current < RESIZE_THROTTLE_MS) {
-        if (resizeTimerRef.current !== undefined) window.clearTimeout(resizeTimerRef.current)
-        resizeTimerRef.current = window.setTimeout(() => {
-          resizeTimerRef.current = undefined
-          sendResize(true)
-        }, RESIZE_THROTTLE_MS)
-        return
-      }
-      lastResizeRef.current = now
-      fit.fit()
-      const cols = Math.max(20, term.cols)
-      const rows = Math.max(5, term.rows)
-      drawLocalSize(term, cols, rows)
-      sendChainRef.current = sendChainRef.current
-        .then(async () => {
-          if (attachRef.current?.attachId !== attachment.attachId) return
-          await api.ttyInput(attachment.attachId, {
-            op: 'resize',
-            cols,
-            rows,
-            generation: generationRef.current,
-            inputGeneration: inputGenerationRef.current,
-          })
-        })
-        .catch((caught: unknown) => setNotice(describeError(caught)))
-    },
-    [api],
-  )
-
-  const requestSnapshot = useCallback(() => {
-    const attachment = attachRef.current
-    if (attachment === null) return
-    void api
-      .ttyInput(attachment.attachId, {
-        op: 'snapshot',
-        generation: generationRef.current,
-        inputGeneration: inputGenerationRef.current,
-      })
-      .catch(() => undefined)
-  }, [api])
-
-  // Attach lifecycle: one attachment per (device, workspace, agent, generation).
-  useEffect(() => {
-    if (active === undefined) {
-      setStatus('idle')
-      return
-    }
-    let cancelled = false
-    let localAttach: string | undefined
-
-    const run = async (): Promise<void> => {
-      setStatus('attaching')
-      setError(null)
-      setGap(null)
-      setNotice(null)
-      setOwner(false)
-      ownerRef.current = false
-      setPermissions(active.permissions)
-      permissionRef.current = active.permissions
-      cursorRef.current = undefined
-      generationRef.current = active.generation
-      inputGenerationRef.current = 0
-      sendChainRef.current = Promise.resolve()
-      if (!active.permissions.view) {
-        setStatus('error')
-        setError('没有查看该会话的权限')
-        return
-      }
-      const term = await ensureTerminal()
-      if (cancelled || term === null) return
-      term.reset()
-      const result = await api.ttyAttachV2({
-        deviceId: device.id,
-        workspaceId: workspace.id,
-        agentSessionId: active.id,
-        expectedGeneration: active.generation,
-        mode: 'agent',
-      })
-      localAttach = result.attachId
-      if (cancelled) {
-        void api.ttyDetach(result.attachId).catch(() => undefined)
-        return
-      }
-      attachRef.current = result
-      setPermissions(result.permissions ?? active.permissions)
-      permissionRef.current = result.permissions ?? active.permissions
-      generationRef.current = result.generation
-      inputGenerationRef.current = result.inputGeneration
-      setStatus('attached')
-      window.setTimeout(() => {
-        fitRef.current?.fit()
-        if (termRef.current !== null) drawLocalSize(termRef.current, termRef.current.cols, termRef.current.rows)
-        if (ownerRef.current) sendResize(true)
-      }, 0)
-
-      const poll = async (): Promise<void> => {
-        if (cancelled || attachRef.current === null) return
-        if (!visibleRef.current) {
-          pollTimerRef.current = window.setTimeout(() => void poll(), POLL_MS)
-          return
-        }
-        try {
-          const read = await api.ttyStream(attachRef.current.attachId, cursorRef.current)
-          if (cancelled) return
-          if (read.reset) {
-            cursorRef.current = undefined
-            termRef.current?.reset()
-            requestSnapshot()
-          }
-          applyFrames(read.frames)
-          if (read.cursor !== undefined) cursorRef.current = read.cursor
-          if (read.gap !== undefined) {
-            setGap(read.gap)
-            requestSnapshot()
-          }
-          generationRef.current = read.generation
-          inputGenerationRef.current = read.inputGeneration
-          if (!read.attached) {
-            setStatus('exited')
-            return
-          }
-          pollTimerRef.current = window.setTimeout(() => void poll(), POLL_MS)
-        } catch (caught) {
-          if (cancelled) return
-          const code = errorCodeOf(caught)
-          if (code === 'attach_not_found' || code === 'device_offline' || code === 'stale_connection_epoch') {
-            setStatus('error')
-            setError(describeError(caught))
-            return
-          }
-          setNotice(describeError(caught))
-          pollTimerRef.current = window.setTimeout(() => void poll(), POLL_MS * 2)
-        }
-      }
-      void poll()
-    }
-
-    void run().catch((caught: unknown) => {
-      if (cancelled) return
-      setStatus('error')
-      setError(describeError(caught))
-    })
-
-    return () => {
-      cancelled = true
-      if (pollTimerRef.current !== undefined) window.clearTimeout(pollTimerRef.current)
-      const attachment = attachRef.current
-      attachRef.current = null
-      ownerRef.current = false
-      sendChainRef.current = Promise.resolve()
-      if (attachment !== null) void api.ttyDetach(attachment.attachId).catch(() => undefined)
-      else if (localAttach !== undefined) void api.ttyDetach(localAttach).catch(() => undefined)
-      termRef.current?.reset()
-    }
-  }, [
+  const attachment = useTerminalAttachment({
     api,
-    device.id,
-    workspace.id,
-    active?.id,
-    active?.generation,
-    active?.permissions,
+    deviceId: device.id,
+    workspaceId: workspace.id,
+    active,
     resetKey,
-    reattachNonce,
-    ensureTerminal,
-    applyFrames,
-    requestSnapshot,
+  })
+  const {
+    status,
+    notice,
+    setNotice,
+    error,
+    gap,
+    owner,
+    permissions,
+    cursorVisible,
+    hostRef,
+    termRef,
+    generationRef,
+    inputGenerationRef,
     sendResize,
-  ])
-
-  // Page visibility: stop terminal polling; on return verify the attachment.
-  useEffect(() => {
-    const onVisibility = (): void => {
-      visibleRef.current = document.visibilityState === 'visible'
-      if (!visibleRef.current) {
-        if (pollTimerRef.current !== undefined) window.clearTimeout(pollTimerRef.current)
-        return
-      }
-      const attachment = attachRef.current
-      if (attachment === null) return
-      void api
-        .ttyStream(attachment.attachId)
-        .then((read) => {
-          applyFrames(read.frames)
-          if (read.cursor !== undefined) cursorRef.current = read.cursor
-          generationRef.current = read.generation
-          inputGenerationRef.current = read.inputGeneration
-          if (!read.attached) {
-            setStatus('exited')
-            setNotice('附件已失效，请重新连接')
-            return
-          }
-          // Resume polling from the fresh cursor.
-          const tick = async (): Promise<void> => {
-            if (attachRef.current === null || !visibleRef.current) return
-            try {
-              const next = await api.ttyStream(attachment.attachId, cursorRef.current)
-              applyFrames(next.frames)
-              if (next.cursor !== undefined) cursorRef.current = next.cursor
-              generationRef.current = next.generation
-              inputGenerationRef.current = next.inputGeneration
-              pollTimerRef.current = window.setTimeout(() => void tick(), POLL_MS)
-            } catch {
-              pollTimerRef.current = window.setTimeout(() => void tick(), POLL_MS * 2)
-            }
-          }
-          void tick()
-        })
-        .catch((caught: unknown) => {
-          setNotice(describeError(caught))
-        })
-    }
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => document.removeEventListener('visibilitychange', onVisibility)
-  }, [api, applyFrames])
+    fitLocal,
+    acquire,
+    release,
+    copySelection,
+  } = attachment
 
   // ResizeObserver: fit locally always; remote resize only for the controller.
   useEffect(() => {
     const host = hostRef.current
     if (host === null) return
     const observer = new ResizeObserver(() => {
-      if (fitRef.current === null) return
-      fitRef.current.fit()
-      const term = termRef.current
-      if (term !== null) drawLocalSize(term, term.cols, term.rows)
-      if (ownerRef.current && permissionRef.current?.resize === true) sendResize()
+      fitLocal()
+      if (owner && permissions?.resize === true) sendResize()
     })
     observer.observe(host)
     return () => observer.disconnect()
-  }, [sendResize])
+  }, [hostRef, fitLocal, owner, permissions?.resize, sendResize])
 
   // Splitter pointer + keyboard.
   useEffect(() => {
@@ -637,111 +147,26 @@ export function TerminalWorkspace({
     setInfoHeight((current) => Math.max(MIN_INFO_PX, Math.min(maxInfo, current + delta)))
   }
 
-  const onTabKey = (event: React.KeyboardEvent<HTMLDivElement>): void => {
-    const target = event.target
-    if (!(target instanceof HTMLElement) || target.getAttribute('role') !== 'tab') return
-    if (tabs.length === 0) return
-    const index = Math.max(0, tabs.findIndex((tab) => tab.id === activeId))
-    let next = index
-    if (event.key === 'ArrowRight') next = (index + 1) % tabs.length
-    else if (event.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length
-    else if (event.key === 'Home') next = 0
-    else if (event.key === 'End') next = tabs.length - 1
-    else return
-    event.preventDefault()
-    const tab = tabs[next]
-    if (tab !== undefined) onActivate(tab.id)
-  }
-
-  const acquire = async (): Promise<void> => {
-    const attachment = attachRef.current
-    if (attachment === null) return
-    setNotice(null)
-    try {
-      const result = await api.ttyControl({
-        attachId: attachment.attachId,
-        action: 'acquire',
-        generation: generationRef.current,
-      })
-      generationRef.current = result.generation
-      inputGenerationRef.current = result.inputGeneration
-      setOwner(true)
-      ownerRef.current = true
-      setNotice('已取得输入控制；旧观察者立即失去输入与 resize')
-      window.setTimeout(() => sendResize(true), 0)
-    } catch (caught) {
-      setNotice(describeError(caught))
-    }
-  }
-
-  const release = async (): Promise<void> => {
-    const attachment = attachRef.current
-    if (attachment === null) return
-    setNotice(null)
-    try {
-      await api.ttyControl({
-        attachId: attachment.attachId,
-        action: 'release',
-        generation: generationRef.current,
-      })
-    } catch (caught) {
-      setNotice(describeError(caught))
-    }
-    // v2 release detaches the attachment: reconnect in observer mode.
-    setOwner(false)
-    ownerRef.current = false
-    setNotice('已释放输入控制并断开附件；正在以观察模式重新连接')
-    setReattachNonce((value) => value + 1)
-  }
-
-  const copySelection = async (): Promise<void> => {
-    const term = termRef.current
-    const selection = term?.hasSelection() === true ? (term.getSelection() ?? '') : ''
-    if (selection.length === 0) {
-      setNotice('没有选中内容：先在终端中 Shift 拖动选择，再显式复制')
-      return
-    }
-    try {
-      await navigator.clipboard.writeText(selection)
-      setNotice('已复制终端选区')
-    } catch {
-      // Clipboard permission can fail; fall back to a manual selection box.
-      const area = document.createElement('textarea')
-      area.value = selection
-      area.setAttribute('readonly', '')
-      area.style.position = 'fixed'
-      area.style.opacity = '0'
-      document.body.appendChild(area)
-      area.select()
-      const ok = document.execCommand('copy')
-      area.remove()
-      setNotice(ok ? '已复制终端选区（降级方式）' : '复制不可用：请手动选择并复制上方文本')
-    }
-  }
-
-  const activeTool = active === undefined
-    ? undefined
-    : device.tools.find((tool) => tool.kind === active.agentKind)
+  const activeTool =
+    active === undefined ? undefined : device.tools.find((tool) => tool.kind === active.agentKind)
   const readOnly = active !== undefined && active.ownership !== 'managed'
   const canType = owner && permissions?.input === true && status === 'attached'
-  const inputState =
-    readOnly
-      ? '外部只读'
+  const inputState = readOnly
+    ? '外部只读'
+    : status !== 'attached'
+      ? status === 'attaching'
+        ? '连接中'
+        : '未连接'
+      : owner
+        ? '当前浏览器控制输入'
+        : '观察模式'
+  const disabledReason = readOnly
+    ? '外部会话为只读镜像，不能取得控制'
+    : permissions?.input !== true
+      ? '后端未授予输入权限'
       : status !== 'attached'
-        ? status === 'attaching'
-          ? '连接中'
-          : '未连接'
-        : owner
-          ? '当前浏览器控制输入'
-          : '观察模式'
-  const disabledReason =
-    readOnly
-      ? '外部会话为只读镜像，不能取得控制'
-      : permissions?.input !== true
-        ? '后端未授予输入权限'
-        : status !== 'attached'
-          ? '终端未连接'
-          : undefined
+        ? '终端未连接'
+        : undefined
 
   return (
     <section
@@ -752,67 +177,14 @@ export function TerminalWorkspace({
       data-device-terminal-status={status}
     >
       <div className="sh-device-toolbar" data-device-toolbar>
-        <div className="sh-device-tabs" role="tablist" aria-label="受管会话" onKeyDown={onTabKey}>
-          {tabs.map((tab) => {
-            const selected = tab.id === activeId
-            const external = tab.ownership !== 'managed'
-            return (
-              <div
-                key={tab.id}
-                className={`sh-device-tab-unit${selected ? ' is-current' : ''}${external ? ' is-external' : ''}`}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  id={`sh-device-tab-${tab.id}`}
-                  aria-selected={selected}
-                  aria-controls="sh-device-terminal-panel"
-                  tabIndex={selected ? 0 : -1}
-                  className="sh-device-tab"
-                  data-device-tab={tab.id}
-                  data-device-tab-ownership={tab.ownership}
-                  title={`${tab.displayName} · ${tab.state} · ${tab.streamId}`}
-                  onClick={() => onActivate(tab.id)}
-                >
-                  <Icon id={tab.agentKind === 'claude' ? 'agent' : 'terminal'} size={13} />
-                  <span className="sh-device-tab-name" data-device-tab-name>{tab.displayName}</span>
-                  <span className="sh-device-tab-id">{shortId(tab.id)}</span>
-                  <span
-                    className={`sh-device-dot${tab.state === 'running' ? '' : ' off'}`}
-                    aria-label={tab.state === 'running' ? '运行中' : tab.state}
-                  />
-                </button>
-                {external ? (
-                  <span className="sh-device-tab-badge">只读</span>
-                ) : (
-                  <button
-                    type="button"
-                    className="sh-device-tab-close"
-                    data-device-detach={tab.id}
-                    aria-label={`关闭 ${tab.displayName} 视图，会话继续运行`}
-                    title="关闭视图，不终止进程"
-                    onClick={() => onCloseTab(tab.id)}
-                  >
-                    <Icon id="close" size={13} />
-                  </button>
-                )}
-              </div>
-            )
-          })}
-          {workspace === undefined ? null : (
-            <button
-              type="button"
-              className="sh-icon-button sh-device-new-tab"
-              data-device-new
-              aria-label="新建 Claude 或 Codex 会话"
-              title="新建 Claude 或 Codex 会话"
-              disabled={operations.some((op) => op.kind === 'create' && op.status === 'pending')}
-              onClick={onCreate}
-            >
-              <Icon id="plus" size={15} />
-            </button>
-          )}
-        </div>
+        <TerminalTabs
+          tabs={tabs}
+          activeId={activeId}
+          onActivate={onActivate}
+          onCloseTab={onCloseTab}
+          onCreate={onCreate}
+          createBlocked={operations.some((op) => op.kind === 'create' && op.status === 'pending')}
+        />
         <div className="sh-device-tools">
           <span className="sh-device-input-state" data-device-input-control-state>
             {inputState}
@@ -911,35 +283,14 @@ export function TerminalWorkspace({
         </div>
       ) : null}
 
-      <div
-        id="sh-device-terminal-panel"
-        role="tabpanel"
-        aria-labelledby={active === undefined ? undefined : `sh-device-tab-${active.id}`}
-        className="sh-device-panel"
-      >
-        {active === undefined ? (
-          <div className="sh-device-empty" data-device-terminal-empty>
-            <h2>{tabs.length === 0 ? '当前 workspace 没有已打开的会话' : '选择一个会话'}</h2>
-            <p>
-              {tabs.length === 0
-                ? '用 + 新建 Claude 或 Codex 会话；只有后端确认成功后才出现 tab。'
-                : '从上方 tabs 选择一个会话。'}
-            </p>
-          </div>
-        ) : null}
-        <div ref={hostRef} className="sh-device-xterm" data-device-xterm hidden={active === undefined} />
-        {active !== undefined && status !== 'attached' ? (
-          <div className="sh-device-terminal-overlay" data-device-terminal-overlay>
-            <p>{status === 'attaching' ? '正在连接终端…' : status === 'exited' ? '会话已退出' : '终端未连接'}</p>
-            {error !== null ? <p className="sh-device-error-text">{error}</p> : null}
-          </div>
-        ) : null}
-        {readOnly && active !== undefined ? (
-          <p className="sh-device-readonly-note" data-device-readonly-note>
-            外部会话只读镜像：能力由后端权限决定，关闭视图不影响原进程；不认领、不 resize、不终止。
-          </p>
-        ) : null}
-      </div>
+      <TerminalXtermView
+        hostRef={hostRef}
+        active={active}
+        status={status}
+        error={error}
+        readOnly={readOnly}
+        tabsEmpty={tabs.length === 0}
+      />
 
       <div
         className="sh-device-splitter"
@@ -1023,17 +374,13 @@ export function TerminalWorkspace({
         {notice !== null ? (
           <p className="sh-device-notice" data-device-notice aria-live="polite">
             {notice}
+            <button type="button" className="sh-link" onClick={() => setNotice(null)}>
+              知道了
+            </button>
           </p>
         ) : null}
         {cursorVisible ? <span className="sh-sr-only">终端已有选区，可显式复制</span> : null}
       </section>
     </section>
   )
-}
-
-/** Draw a small fixed local size hint so width/height are verifiable. */
-function drawLocalSize(term: XtermTerminal, cols: number, rows: number): void {
-  const element = term.element
-  if (element === null || element === undefined) return
-  element.dataset.deviceTermSize = `${cols}x${rows}`
 }

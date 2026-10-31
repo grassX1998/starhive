@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mapTerminalInput } from './TerminalRegion'
+import { mapTerminalInput } from './terminal-input'
 
 const b64 = (text: string): string => Buffer.from(text, 'utf8').toString('base64')
 

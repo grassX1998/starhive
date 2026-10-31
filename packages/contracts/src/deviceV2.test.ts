@@ -482,8 +482,18 @@ describe('DeploymentOperationDto', () => {
       'rolling_back',
       'rolled_back',
       'rollback_failed',
+      'recovery_required',
+      'awaiting_final_receipt',
     ]) {
       expect(deploymentOperationDtoSchema.safeParse({ ...valid, state }).success).toBe(true)
+    }
+  })
+
+  it('accepts the additive OTA states in the DeviceDtoV2 deployment projection', () => {
+    for (const state of ['recovery_required', 'awaiting_final_receipt']) {
+      expect(
+        deviceDtoV2Schema.safeParse(makeDevice({ deployment: { state } })).success,
+      ).toBe(true)
     }
   })
 

@@ -56,54 +56,98 @@ const LEGACY_ERROR_COPY: Record<string, string> = {
 }
 
 /**
- * Stable title/copy for the SSH registration and credential flow (demo v1 §05).
- * Unknown server codes never fall back to `error.message`: raw SSH output must
- * stay in controlled diagnostics, not the product error card.
+ * Stable title/copy for device governance, enrollment and OTA failures.
+ * Unknown server codes never fall back to `error.message`: raw transport or
+ * SSH output must stay in controlled diagnostics, not the product error card.
  */
-const SSH_ERROR_COPY: Record<string, { readonly title: string; readonly copy: string }> = {
-  TARGET_ALREADY_REGISTERED: {
-    title: '该 SSH 目标已注册',
-    copy: '该 IP、端口和用户名对应的设备已存在，请打开已有设备继续操作。',
+const DEVICE_ERROR_COPY: Record<string, { readonly title: string; readonly copy: string }> = {
+  REVISION_CONFLICT: {
+    title: '审批信息已变化',
+    copy: '设备审批版本已更新。请刷新后重新核对目标，不会使用旧 expectedRevision 自动重发。',
   },
-  INSTALL_SLOT_CONFLICT: {
-    title: '安装目录已被其他设备占用',
-    copy: '目标机的安装目录属于其他设备身份，已停止部署并拒绝覆盖。请核对目标机器及现有安装。',
+  IDENTITY_MISMATCH: {
+    title: '证书指纹不匹配',
+    copy: '提交的 SPKI 与当前登记身份不一致，未执行批准。请刷新登记信息后重新核对。',
   },
-  SSH_AUTH_FAILED: {
-    title: 'SSH 身份验证失败',
-    copy: '密码错误或已失效，请重新提供密码后重试部署。',
+  DEVICE_PENDING: {
+    title: '设备仍待审批',
+    copy: '该设备尚未获得业务授权，当前操作不能继续。',
   },
-  AUTH_FAILED: {
-    title: 'SSH 身份验证失败',
-    copy: '密码错误或已失效，请重新提供密码后重试部署。',
+  DEVICE_OFFLINE: {
+    title: '设备离线',
+    copy: '设备当前不在线；控制面授权撤销仍可提交，其余远端操作暂不可用。',
   },
-  HOST_KEY_CHANGED: {
-    title: 'SSH 主机密钥已变化',
-    copy: '当前主机密钥与首次连接记录不一致，已在发送密码前拒绝连接。请联系目标机管理员核对变化。',
+  DEVICE_REVOKED: {
+    title: '设备授权已撤销',
+    copy: '控制面已阻断该身份的业务准入，不能继续操作。',
+  },
+  ENROLLMENT_UNAVAILABLE: {
+    title: '当前不能生成入域命令',
+    copy: '缺少有效的 gateway route 或可安装的初始 release；请先检查连接路径与发布目录。',
+  },
+  TICKET_ALREADY_REVEALED: {
+    title: '令牌命令已展示过一次',
+    copy: '命令只允许展示一次。已复制的命令仍可在到期前使用；需要新命令时请先撤销旧令牌再重新生成。',
+  },
+  TICKET_INVALID: {
+    title: '令牌已失效',
+    copy: '令牌已过期、已撤销或已被使用，不能再次生成命令。终态不可逆，请重新生成。',
+  },
+  RATE_LIMITED: {
+    title: '请求过于频繁',
+    copy: '入域命令生成已被限流，请稍后重试；不要连续重复提交。',
   },
   OPERATION_BUSY: {
-    title: '暂时无法清除 SSH 凭据',
-    copy: '该设备有正在进行的部署，凭据未清除。请等待部署结束后重试。',
+    title: '操作被阻断',
+    copy: '已有维护操作占用槽位，或 purge 的实时引用检查未通过；未删除任何数据。请刷新后核对，不盲目重发。',
   },
-  CREDENTIAL_REQUIRED: {
-    title: '部署需要 SSH 密码',
-    copy: 'SSH 凭据已清除或当前不可用。请为此设备重新提供密码，无需重新注册。',
+  OPERATION_BLOCKED: {
+    title: 'purge 请求被拒绝',
+    copy: '仍有活跃受管会话、进程或 socket 引用该安装，未删除任何数据。可改为保留数据卸载，不自动终止会话。',
   },
-  CREDENTIAL_NOT_APPLICABLE: {
-    title: '该设备不使用保存的 SSH 密码',
-    copy: '该设备使用密钥认证，没有可更新的密码凭据。',
+  OPERATION_CONFLICT: {
+    title: '请求冲突',
+    copy: '同一 requestKey 已被不同内容使用，未执行本次操作。请刷新后重试。',
   },
-  CREDENTIAL_CORRUPT: {
-    title: '保存的 SSH 密码无法使用',
-    copy: '保存的密码无法解密或已损坏，请重新提供密码。',
+  OPERATION_UNCERTAIN: {
+    title: '操作结果不确定',
+    copy: '未获得明确结果，不能盲目重发；请先核对设备本地与此前操作记录。',
   },
-  CREDENTIAL_KEY_UNAVAILABLE: {
-    title: '凭据密钥不可用',
-    copy: '控制面无法读取凭据密钥，保存的密码暂时无法解密；请联系管理员。',
+  OPERATION_NOT_FOUND: {
+    title: '操作信息已丢失',
+    copy: '控制面可能已重启，无法确认该操作；不会自动重发。请刷新设备状态。',
   },
-  SSH_PASS_UNAVAILABLE: {
-    title: 'SSH 密码认证不可用',
-    copy: '当前控制面环境缺少密码认证所需组件，暂时不能执行密码部署。',
+  MAINTENANCE_NOT_READY: {
+    title: '维护连接未就绪',
+    copy: '设备的 supervisor 维护通道尚未完成握手，暂不能下发维护命令。',
+  },
+  MAINTENANCE_NOT_SUPPORTED: {
+    title: '维护能力不可用',
+    copy: '该安装未声明 OTA 维护能力，或当前版本不支持；请先在设备本地迁移。',
+  },
+  ROLLBACK_INCOMPATIBLE: {
+    title: '回滚目标不兼容',
+    copy: '上一已验证 release 不满足当前设备的兼容范围，未执行回滚，也未改动数据。',
+  },
+  RECOVERY_REQUIRED: {
+    title: '需要人工恢复',
+    copy: '操作记录与设备本地事实不一致；保持维护占用，先在设备本地核对后再执行已确认的恢复方案。',
+  },
+  MANUAL_RECOVERY_REQUIRED: {
+    title: '需要人工恢复',
+    copy: '该操作不能自动重试；请核对设备本地记录、current/previous 与实际进程。',
+  },
+  ARTIFACT_DIGEST_MISMATCH: {
+    title: '制品校验失败',
+    copy: '下载或安装文件与已发布 manifest 不一致，已停止本次操作。',
+  },
+  REQUEST_TOO_LARGE: {
+    title: '请求内容过大',
+    copy: '提交内容超过限制，未执行操作。',
+  },
+  TIMEOUT: {
+    title: '请求超时',
+    copy: '未在限定时间内获得结果；结果可能不确定，请先刷新核对，不要盲目重发。',
   },
 }
 
@@ -119,14 +163,14 @@ function sanitizedCode(code: string): string {
 }
 
 export function errorDetailOfCode(code: string): ErrorDetail {
-  const known = SSH_ERROR_COPY[code]
+  const known = DEVICE_ERROR_COPY[code]
   if (known !== undefined) return { code, title: known.title, copy: known.copy }
   return { code: sanitizedCode(code), title: '操作未完成', copy: '暂时无法完成此操作，请稍后重试。' }
 }
 
 export function errorDetailOf(error: unknown): ErrorDetail {
   const raw = errorCodeOf(error)
-  const known = SSH_ERROR_COPY[raw]
+  const known = DEVICE_ERROR_COPY[raw]
   if (known !== undefined) return { code: raw, title: known.title, copy: known.copy }
   if (error instanceof StarhiveApiError) {
     return { code: sanitizedCode(raw), title: '操作未完成', copy: '暂时无法完成此操作，请稍后重试。' }
@@ -144,16 +188,6 @@ export function describeError(error: unknown): string {
     return `${detail.title}：${detail.copy}`
   }
   return errorMessageOf(error)
-}
-
-/** `user@[v6]:port`; IPv6 literals keep brackets. */
-export function sshTargetLabel(target: {
-  readonly host: string
-  readonly port: number
-  readonly username: string
-}): string {
-  const host = target.host.includes(':') ? `[${target.host}]` : target.host
-  return `${target.username}@${host}:${target.port}`
 }
 
 export function isPathFailure(error: unknown): boolean {

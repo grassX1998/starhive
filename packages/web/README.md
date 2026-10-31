@@ -2,7 +2,7 @@
 
 【域15–17】`starhive-web-shell`（注入布局、hash 路由、顶栏）+ `starhive-web-icons`（图标单一入口），合包发布为 `@starhive/web`（`docs/12-插件拆分.md` §1.1；v3 运行时见 `docs/21-插件与模块机制.md` §1.3）。
 
-状态：**v3 常驻壳**。布局是「56px rail │ 25% 对话列 │ 四视图工作区」：ToDo（默认）/ Scenario / Flow / Device。对话列是**本机主 agent 原生直达**（docs/21 §4.4）：会话选择、composer、流式回复、approval/user-question、停止、草稿与命名全部走 stock 原生会话，不经 control 任务管线；ToDo/Flow/工具派单/agent 消息仍走 control。下区终端为 **P1 dormant**（实现与测试保留，见下文恢复步骤）。
+状态：**v3 常驻壳**。布局是「56px rail │ 25% 对话列 │ 四视图工作区」：ToDo（默认）/ Scenario / Flow / Device。对话列是**本机主 agent 原生直达**（docs/21 §4.4）：会话选择、composer、流式回复、approval/user-question、停止、草稿与命名全部走 stock 原生会话，不经 control 任务管线；ToDo/Flow/工具派单/agent 消息仍走 control。Device 视图的终端在已批准且业务 active 时可用（见下文）。
 
 ## 客户端产物：默认一个 bundle，终端独立可选
 
@@ -76,11 +76,11 @@ DSH 0.2.2-alpha.2 没有「服务端注册客户端可调方法 + 客户端自�
 
 ### 保留的 Web facade
 
-`src/api/client.ts` 只保留剩余视图实际使用的命令面：`devicesList` / `agentsList` / `tasksGet` / `todo*` 全套 / `scenariosList` / `auditList`，以及 P1 tty 六方法（`ttySessions` / `ttyAttach` / `ttyDetach` / `ttyInput` / `ttyTerminate` / `ttyStream`）与对应 DTO。旧聊天/transcript/`SubmitTaskInput`/Project/Resource/Review/Memory/Vault 的 Web facade 已随原生直达删除；`ScenarioView` 类型仍被 `TodoView` 使用。
+`src/api/client.ts` 只保留剩余视图实际使用的命令面：设备 v2 读取/审批/撤销、`deployments/*`（get/retry/upgrade/rollback/uninstall）、`devices/manifests`、`enrollment-tickets/*` 与 raw reveal、`gateways/list|get|status`、`agentsList` / `tasksGet` / `todo*` 全套 / `scenariosList` / `auditList`，以及 tty 六方法（`ttySessions` / `ttyAttach` / `ttyDetach` / `ttyInput` / `ttyTerminate` / `ttyStream`）与对应 DTO。WP13 起删除 SSH 四要素/凭据/`sshTargets` 方法及 `DeviceSshTarget*` DTO；旧聊天/transcript/`SubmitTaskInput`/Project/Resource/Review/Memory/Vault 的 Web facade 已随原生直达删除；`ScenarioView` 类型仍被 `TodoView` 使用。
 
-## P1 web-term（dormant，docs/21 §4.4）
+## web-term（Device 视图内，docs/21 §4.4）
 
-终端实现（`src/views/TerminalRegion.tsx` + `TerminalRegion.test.ts`）与 relay 语义保留，但 v3 不挂载终端区域，xterm 工厂已移出默认 bundle。
+终端实现位于 `src/views/device/TerminalWorkspace.tsx`，WP13 拆为 `useTerminalAttachment.ts`（attachment controller）、`TerminalTabs.tsx`、`TerminalXtermView.tsx`；输入映射在 `terminal-input.ts`（测试 `terminal-input.test.ts`，由已删除的 dormant `TerminalRegion` 迁入），xterm 加载器在 `terminal-xterm.ts`。只有已批准且业务 active 的设备才开放终端；xterm 工厂继续走 `build:term` 懒加载，不进入默认 bundle。
 
 链路（恢复时）：`tty/sessions`（设备 + control 侧已知会话/claim 投影）→ `tty/attach` → xterm 渲染 → 250ms 轮询 `tty/stream`（opaque cursor，按 `seq` 去重）→ 键盘 `onData` → `tty/input`。`tty/detach` 退订并保留 tmux 会话；`tty/terminate` 走 policy `tty.terminate` + control 侧 claim 第一道门（node-agentd 再 fail-closed 一次）。
 
@@ -96,7 +96,7 @@ DSH 0.2.2-alpha.2 没有「服务端注册客户端可调方法 + 客户端自�
 恢复步骤：
 
 1. 在 `build.client.mjs` 的默认 `ENTRIES` 中恢复 `@starhive/web-term-xterm`（或单独发布 `build:term` 产物并接入 loader）；
-2. 在 `shell/routes.ts` / `shell/AppShell.tsx` 重新挂载终端视图，并把 `StarhiveApi` 传给 `TerminalRegion`；
+2. 终端视图已挂载在 Device 主区；恢复独立视图时把 `StarhiveApi` 传给 `TerminalWorkspace`；
 3. 断言语义沿用：`reset:true` 或 `generation` 变化时清空 xterm 并等新快照，跨代次不重放；慢消费 gap 显式提示。
 
 **P1 升级**：浏览器 WS 推送（现为 `tty/stream` 轮询；transport relay 已有 push 订阅句柄，cursor/帧语义不变）。
@@ -126,7 +126,8 @@ src/
 ├── views/ConversationColumn.tsx  # 原生直达对话列 + `starhive.chat.content` 子槽
 ├── views/TodoView.tsx            # ToDo 决策面
 ├── views/DomainPlaceholder.tsx   # Scenario/Flow/Device 待讨论占位
-├── views/TerminalRegion.tsx      # web-term（P1 dormant）
+├── views/device/terminal-input.ts # xterm onData → 结构化输入白名单
+├── views/device/terminal-xterm.ts # build:term 懒加载器
 ├── shell/AppShell.tsx   # rail / 对话列 / 工作区
 ├── shell/routes.ts      # 四 tab + 旧 hash 归一 + useSyncExternalStore 数据源
 ├── shell/ErrorBoundary.tsx

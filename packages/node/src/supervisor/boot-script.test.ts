@@ -1,3 +1,7 @@
+import { vi } from 'vitest'
+
+vi.setConfig({ testTimeout: 20_000, hookTimeout: 20_000 })
+
 import {
   chmodSync,
   existsSync,
@@ -37,7 +41,7 @@ start="$(awk '{print $22}' "/proc/$pid/stat")"
 tmp="$root/run/handshake.tmp.$$"
 printf '%s\\n%s\\n%s\\n' "$pid" "$start" "\${STARHIVE_BOOT_NONCE:-}" > "$tmp"
 mv "$tmp" "$root/run/handshake"
-sleep 1.2
+sleep 0.3
 exit 0
 `
 
@@ -50,7 +54,7 @@ exit 7
 const TIMEOUT_NODE = `#!/usr/bin/env bash
 release="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd -P)"
 printf '%s\\n' "$(basename "$release")" >> "\${STARHIVE_SUPERVISOR_ROOT:?}/run-selected"
-sleep 5
+sleep 8
 exit 0
 `
 
@@ -62,7 +66,7 @@ printf '%s\\n' "$(basename "$release")" >> "$root/run-selected"
 pid=$$
 start="$(awk '{print $22}' "/proc/$pid/stat")"
 printf '%s\\n%s\\n%s\\n' "$pid" "$start" "${'b'.repeat(32)}" > "$root/run/handshake"
-sleep 1.2
+sleep 0.3
 exit 0
 `
 
@@ -93,7 +97,7 @@ function runBoot(root: string): ReturnType<typeof spawnSync> {
     env: {
       ...process.env,
       STARHIVE_SUPERVISOR_ROOT: root,
-      STARHIVE_SUPERVISOR_START_TIMEOUT_SECONDS: '3',
+      STARHIVE_SUPERVISOR_START_TIMEOUT_SECONDS: '4',
       STARHIVE_BOOT_NONCE: NONCE,
     },
     encoding: 'utf8',

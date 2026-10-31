@@ -297,7 +297,13 @@ export const DEPLOYMENT_KINDS = [
 ] as const
 export type DeploymentKind = (typeof DEPLOYMENT_KINDS)[number]
 
-/** Deployment state machine (oracle-plan §2.4). */
+/**
+ * Deployment state machine (oracle-plan §2.4; OTA states added by WP13).
+ *
+ * `recovery_required` and `awaiting_final_receipt` are native OTA states from
+ * `operationsV2.ts`. They are additive: older control builds may still map them
+ * onto `failed`/`awaiting_connection`, but the DTO now accepts the real facts.
+ */
 export const DEPLOYMENT_STATES = [
   'queued',
   'probing',
@@ -311,6 +317,8 @@ export const DEPLOYMENT_STATES = [
   'rolling_back',
   'rolled_back',
   'rollback_failed',
+  'recovery_required',
+  'awaiting_final_receipt',
 ] as const
 export type DeploymentState = (typeof DEPLOYMENT_STATES)[number]
 
