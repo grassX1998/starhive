@@ -247,6 +247,13 @@ export interface DeploymentServiceOptions {
   readonly brokerActive?: (deviceId: string, targetDigest: string) => boolean
   /** Tests may disable the background kick and call `execute()` explicitly. */
   readonly autoExecute?: boolean
+  /**
+   * Trusted admission fact changed: result-only was entered, or business was
+   * permanently closed by an authenticated uninstall result. Called only after
+   * the durable enrollment update commits; the gateway refreshes admission and
+   * closes `/node` immediately.
+   */
+  readonly onBusinessRestricted?: (deviceId: string) => void
   /** Controlled warning sink for background execution failures. */
   readonly warn?: (message: string, detail?: Record<string, unknown>) => void
 }
@@ -312,7 +319,7 @@ function cleanupOf(row: Row): CleanupState {
     : 'unverified'
 }
 
-function isMaintenanceKind(kind: DeploymentKind): kind is MaintenanceOperationKind {
+function isMaintenanceKind(kind: DeploymentKind): kind is Exclude<DeploymentKind, 'install'> {
   return kind !== 'install'
 }
 
@@ -339,6 +346,7 @@ export class DeploymentService {
   readonly #certificateWrapWindowMs: number
   readonly #uninstallResultWindowMs: number
   readonly #brokerActive: (deviceId: string, targetDigest: string) => boolean
+  readonly #onBusinessRestricted: ((deviceId: string) => void) | undefined
   readonly #warn: (message: string, detail?: Record<string, unknown>) => void
 
   constructor(options: DeploymentServiceOptions) {
@@ -357,6 +365,7 @@ export class DeploymentService {
     this.#uninstallResultWindowMs =
       options.uninstallResultWindowMs ?? DEFAULT_UNINSTALL_RESULT_WINDOW_MS
     this.#brokerActive = options.brokerActive ?? (() => false)
+    this.#onBusinessRestricted = options.onBusinessRestricted
     this.#warn = options.warn ?? (() => {})
   }
 
@@ -1136,6 +1145,7 @@ export class DeploymentService {
       next === 'failed' || next === 'rollback_failed'
         ? errorOf(payload.errorCode ?? 'RECOVERY_REQUIRED', payload.detail ?? 'operation failed')
         : undefined
+    let restricted = false
     this.store.withTx(() => {
       this.#repo.run(
         'update_operation_projection',
@@ -1149,7 +1159,9 @@ export class DeploymentService {
       )
       let projected = next
       if (payload.kind === 'uninstall' && next === 'awaiting_final_receipt') {
-        if (this.#enterResultOnly(row, at) === 'blocked') projected = 'recovery_required'
+        const entered = this.#enterResultOnly(row, at)
+        if (entered === 'blocked') projected = 'recovery_required'
+        restricted = entered === 'entered'
       }
       this.store.audit(
         `device:${deviceId}`,
@@ -1163,6 +1175,7 @@ export class DeploymentService {
         },
       )
     })
+    if (restricted) this.#onBusinessRestricted?.(deviceId)
     this.#maybeComplete(payload.operationId)
   }
 
@@ -1244,6 +1257,7 @@ export class DeploymentService {
       payload.kind === 'uninstall' && payload.status === 'succeeded'
         ? 'confirmed'
         : payload.cleanupState
+    let restricted = false
     this.store.withTx(() => {
       this.#repo.run(
         'update_operation_projection',
@@ -1259,6 +1273,7 @@ export class DeploymentService {
         const enrollmentId = optionalStr(row, 'enrollment_id')
         if (enrollmentId !== undefined) {
           this.#repo.run('close_enrollment_business', at, at, enrollmentId)
+          restricted = true
         }
       }
       this.store.audit(
@@ -1274,6 +1289,7 @@ export class DeploymentService {
         },
       )
     })
+    if (restricted) this.#onBusinessRestricted?.(deviceId)
     if (next === 'awaiting_connection') this.#maybeComplete(payload.operationId)
   }
 

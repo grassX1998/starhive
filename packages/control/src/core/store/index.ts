@@ -75,6 +75,7 @@ export type {
   StatementMap,
 } from './repository.js'
 export type {
+  OutboxBlockedRow,
   OutboxDrainOptions,
   OutboxDrainResult,
   OutboxEvent,

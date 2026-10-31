@@ -47,13 +47,10 @@ let server: ControlTransportServer
 let clients: TestClient[]
 let decisions: Map<string, AdmissionDecision>
 
-beforeEach(async () => {
-  home = mkdtempSync(join(tmpdir(), 'starhive-control-server-'))
-  store = new StoreService({ home })
-  pki = ensureControlPki({ home, serverHost: '127.0.0.1' })
-  decisions = new Map()
-  clients = []
-  server = new ControlTransportServer({
+function buildServer(
+  options: { readonly httpRoutes?: import('./control/types.js').TransportHttpRouteSpec[] } = {},
+): ControlTransportServer {
+  return new ControlTransportServer({
     store,
     pki,
     host: '127.0.0.1',
@@ -64,10 +61,20 @@ beforeEach(async () => {
     duplicateProbeTimeoutMs: 60,
     ackTimeoutMs: 500,
     logger: SILENT,
+    ...(options.httpRoutes === undefined ? {} : { httpRoutes: options.httpRoutes }),
     admission: {
       getAdmission: (deviceId) => decisions.get(deviceId),
     },
   })
+}
+
+beforeEach(async () => {
+  home = mkdtempSync(join(tmpdir(), 'starhive-control-server-'))
+  store = new StoreService({ home })
+  pki = ensureControlPki({ home, serverHost: '127.0.0.1' })
+  decisions = new Map()
+  clients = []
+  server = buildServer()
   await server.start()
   // These tests exercise post-admission traffic; consumers are always ready.
   server.markConsumersReady()
@@ -336,6 +343,80 @@ function outboxCount(): number {
   return rawRows(store.dbPath, 'SELECT id FROM outbox').length
 }
 
+function maintenanceFrame(
+  type: string,
+  payload: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    v: 2,
+    type,
+    messageId: newMessageId(),
+    correlationId: newCorrelationId(),
+    sentAt: new Date().toISOString(),
+    payload,
+  }
+}
+
+async function openActiveMaintenance(
+  device: DeviceFixture,
+  approvalRevision = 3,
+): Promise<TestClient> {
+  const client = await TestClient.connect(
+    `wss://127.0.0.1:${String(server.port)}/maintenance`,
+    device,
+  )
+  clients.push(client)
+  client.send(
+    maintenanceFrame('maintenance.register', {
+      deviceId: device.deviceId,
+      enrollmentId: ENROLLMENT,
+      bootId: BOOT,
+      protocolVersion: 2,
+      maintenanceEpoch: EPOCH_OTHER,
+      releaseDigest: RELEASE,
+      supervisorVersion: '0.0.0',
+    }),
+  )
+  await client.waitFor(
+    (frame) =>
+      frame.type === 'maintenance.admission' &&
+      (frame.payload as { phase?: string }).phase === 'approved',
+  )
+  client.send(
+    maintenanceFrame('maintenance.ready', {
+      deviceId: device.deviceId,
+      maintenanceEpoch: EPOCH_OTHER,
+      approvalRevision,
+      releaseDigest: RELEASE,
+      checksPassed: true,
+    }),
+  )
+  await client.waitFor(
+    (frame) =>
+      frame.type === 'maintenance.admission' &&
+      (frame.payload as { phase?: string }).phase === 'active',
+  )
+  return client
+}
+
+function waitClosed(client: TestClient, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  return new Promise((resolve, reject) => {
+    const poll = (): void => {
+      if (client.socket.readyState === WebSocket.CLOSED) {
+        resolve()
+        return
+      }
+      if (Date.now() > deadline) {
+        reject(new Error('timed out waiting for the connection to close'))
+        return
+      }
+      setTimeout(poll, 10)
+    }
+    poll()
+  })
+}
+
 describe('ControlTransportServer path ACL', () => {
   it('accepts the configured path and rejects trailing/encoded/query variants', async () => {
     const device = issue('dev_wp02_paths')
@@ -583,8 +664,14 @@ describe('ControlTransportServer channels', () => {
     expect(maintenance.socket.readyState).toBe(WebSocket.OPEN)
   })
 
-  it('refuses /maintenance when the device never declared the capability', async () => {
+  it('refuses /maintenance for a pending device that never declared the capability', async () => {
     const device = issue('dev_wp02_no_maintenance')
+    decisions.set(device.deviceId, {
+      deviceId: device.deviceId,
+      enrollmentId: ENROLLMENT,
+      approvalRevision: 3,
+      approvalState: 'pending',
+    })
     await TestClient.expectRefused(
       `wss://127.0.0.1:${String(server.port)}/maintenance`,
       device,
@@ -884,5 +971,391 @@ describe('WP10 uninstall result-only scope', () => {
       (frame) => frame.kind === 'transport.reject',
     )
     expect((reject.error as { code: string }).code).toBe('RESULT_ONLY_EXPIRED')
+  })
+})
+
+describe('WP16 result-only tightens established connections', () => {
+  const OPERATION = 'op_wp16_existing'
+  const HASH = 'e'.repeat(64)
+
+  function decision(
+    deviceId: string,
+    extra: Partial<AdmissionDecision> = {},
+  ): AdmissionDecision {
+    return {
+      deviceId,
+      enrollmentId: ENROLLMENT,
+      approvalRevision: 3,
+      approvalState: 'approved',
+      ...extra,
+    }
+  }
+
+  function resultFrame(operationId = OPERATION, messageId?: string): Record<string, unknown> {
+    const frame = maintenanceFrame('maintenance.result', {
+      operationId,
+      requestHash: HASH,
+      kind: 'uninstall',
+      status: 'succeeded',
+      phase: 'awaiting_final_receipt',
+      phaseSeq: 1,
+      currentDigest: RELEASE,
+      stateVersion: 0,
+      identityGeneration: 1,
+      cleanupState: 'pending',
+      completedAt: new Date().toISOString(),
+    })
+    return messageId === undefined ? frame : { ...frame, messageId }
+  }
+
+  it('closes /node and narrows an established /maintenance connection', async () => {
+    server.registerMaintenanceConsumer('maintenance.result', () => Promise.resolve())
+    server.registerMaintenanceConsumer('maintenance.event', () => Promise.resolve())
+    const device = issue('dev_wp16_established')
+    const { client: node } = await activate(device, { capabilities: { maintenance: true } })
+    const maintenance = await openActiveMaintenance(device)
+
+    decisions.set(
+      device.deviceId,
+      decision(device.deviceId, {
+        resultOnly: {
+          operationId: OPERATION,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        },
+      }),
+    )
+    expect(server.notifyRestricted(device.deviceId)).toBe(true)
+    await waitClosed(node)
+
+    // Minimal heartbeat stays allowed inside the scope.
+    const heartbeat = maintenanceFrame('maintenance.heartbeat', {
+      deviceId: device.deviceId,
+      bootId: BOOT,
+      phase: 'quarantined',
+    })
+    maintenance.send(heartbeat)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(
+      maintenance.frames.some(
+        (frame) => frame.kind === 'transport.reject' && frame.messageId === heartbeat.messageId,
+      ),
+    ).toBe(false)
+
+    // Ordinary maintenance events and other operations are closed immediately.
+    const event = maintenanceFrame('maintenance.event', {
+      operationId: OPERATION,
+      requestHash: HASH,
+      kind: 'uninstall',
+      phase: 'awaiting_final_receipt',
+      phaseSeq: 1,
+      currentDigest: RELEASE,
+      stateVersion: 0,
+      identityGeneration: 1,
+    })
+    let from = maintenance.frames.length
+    maintenance.send(event)
+    const eventReject = await maintenance.waitFor(
+      (frame) => frame.kind === 'transport.reject' && frame.messageId === event.messageId,
+      from,
+    )
+    expect((eventReject.error as { code: string }).code).toBe('RESULT_ONLY_SCOPE')
+
+    const other = resultFrame('op_wp16_other')
+    from = maintenance.frames.length
+    maintenance.send(other)
+    const otherReject = await maintenance.waitFor(
+      (frame) => frame.kind === 'transport.reject' && frame.messageId === other.messageId,
+      from,
+    )
+    expect((otherReject.error as { code: string }).code).toBe('RESULT_ONLY_SCOPE')
+
+    // Ordinary downlink maintenance commands are not queued either.
+    const command = maintenanceFrame('maintenance.command', {
+      operationId: OPERATION,
+      requestKey: 'wp16-command',
+      requestHash: HASH,
+      deviceId: device.deviceId,
+      enrollmentId: ENROLLMENT,
+      approvalRevision: 3,
+      identityGeneration: 1,
+      maintenanceEpoch: EPOCH_OTHER,
+      kind: 'uninstall',
+      expectedCurrentDigest: null,
+      targetDigest: null,
+      manifestDigest: null,
+      expectedStateVersion: 0,
+      deadline: new Date(Date.now() + 60_000).toISOString(),
+      purge: false,
+      force: false,
+    })
+    expect(
+      server.sendMaintenanceDurable(device.deviceId, ENROLLMENT, command),
+    ).toBeUndefined()
+    expect(
+      maintenance.frames.some((frame) => frame.messageId === command.messageId),
+    ).toBe(false)
+
+    // The scoped result remains reachable on the same connection.
+    const scoped = resultFrame()
+    from = maintenance.frames.length
+    maintenance.send(scoped)
+    const ack = await maintenance.waitFor(
+      (frame) => frame.kind === 'transport.ack' && frame.messageId === scoped.messageId,
+      from,
+    )
+    expect(ack.kind).toBe('transport.ack')
+  })
+
+  it('rejects the scoped result once the result-only window expires', async () => {
+    server.registerMaintenanceConsumer('maintenance.result', () => Promise.resolve())
+    const device = issue('dev_wp16_expired')
+    await activate(device, { capabilities: { maintenance: true } })
+    const maintenance = await openActiveMaintenance(device)
+
+    decisions.set(
+      device.deviceId,
+      decision(device.deviceId, {
+        resultOnly: {
+          operationId: OPERATION,
+          expiresAt: new Date(Date.now() - 1_000).toISOString(),
+        },
+      }),
+    )
+    server.notifyRestricted(device.deviceId)
+
+    const scoped = resultFrame()
+    const from = maintenance.frames.length
+    maintenance.send(scoped)
+    const reject = await maintenance.waitFor(
+      (frame) => frame.kind === 'transport.reject' && frame.messageId === scoped.messageId,
+      from,
+    )
+    expect((reject.error as { code: string }).code).toBe('RESULT_ONLY_SCOPE')
+  })
+
+  it('re-acks the scoped result after business_closed (lost ack re-delivery)', async () => {
+    server.registerMaintenanceConsumer('maintenance.result', () => Promise.resolve())
+    const device = issue('dev_wp16_reack')
+    await activate(device, { capabilities: { maintenance: true } })
+    const maintenance = await openActiveMaintenance(device)
+    const scope = {
+      operationId: OPERATION,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    }
+    decisions.set(device.deviceId, decision(device.deviceId, { resultOnly: scope }))
+    server.notifyRestricted(device.deviceId)
+
+    const first = resultFrame()
+    let from = maintenance.frames.length
+    maintenance.send(first)
+    await maintenance.waitFor(
+      (frame) => frame.kind === 'transport.ack' && frame.messageId === first.messageId,
+      from,
+    )
+
+    decisions.set(
+      device.deviceId,
+      decision(device.deviceId, {
+        resultOnly: scope,
+        businessClosedAt: new Date().toISOString(),
+      }),
+    )
+    server.notifyRestricted(device.deviceId)
+    expect(maintenance.socket.readyState).toBe(WebSocket.OPEN)
+
+    // Same messageId: idempotent duplicate ack, not a rejection.
+    from = maintenance.frames.length
+    maintenance.send(first)
+    const ack = await maintenance.waitFor(
+      (frame) => frame.kind === 'transport.ack' && frame.messageId === first.messageId,
+      from,
+    )
+    expect(ack.duplicate).toBe(true)
+  })
+
+  it('rechecks admission before draining durable work', async () => {
+    const device = issue('dev_wp16_drain')
+    const { client } = await activate(device)
+    const envelope = envelopeV2Schema.parse({
+      v: 2,
+      type: 'task.cancel',
+      messageId: newMessageId(),
+      correlationId: newCorrelationId(),
+      sentAt: new Date().toISOString(),
+      admissionRevision: 3,
+      payload: { taskId: 'tsk_wp16_drain', attemptId: 'att_wp16_drain' },
+    })
+    store.withTx(() => {
+      store.outbox.append({
+        topic: 'transport.envelope.v2',
+        payload: { deviceId: device.deviceId, channel: 'node', envelope },
+      })
+    })
+
+    // Revoke without a proactive notification: the drain must re-read the fact.
+    decisions.set(device.deviceId, {
+      ...decision(device.deviceId),
+      approvalState: 'revoked',
+    })
+    await server.drainOutbox()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(
+      client.frames.some((frame) => frame.messageId === envelope.messageId),
+    ).toBe(false)
+    const rows = rawRows(store.dbPath, 'SELECT status FROM outbox ORDER BY id')
+    expect(rows[0]?.status).toBe('pending')
+  })
+})
+
+describe('WP16 v1 outbox isolation', () => {
+  it('never promotes a pre-existing v1 row and keeps it readable', async () => {
+    const device = issue('dev_wp16_legacy')
+    const record = {
+      v: 1,
+      type: 'task.cancel',
+      messageId: newMessageId(),
+      correlationId: newCorrelationId(),
+      sentAt: new Date().toISOString(),
+      payload: { taskId: 'tsk_wp16_legacy', attemptId: 'att_wp16_legacy' },
+    }
+    store.withTx(() => {
+      store.outbox.append({
+        topic: 'transport.envelope',
+        payload: { deviceId: device.deviceId, envelope: record },
+      })
+    })
+
+    // Restart the gateway in-process and re-approve the device: the old row
+    // must still be isolated rather than promoted under revision 3.
+    await server.stop()
+    server = buildServer()
+    await server.start()
+    server.markConsumersReady()
+    const { client } = await activate(device)
+
+    await server.drain()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(client.frames.some((frame) => frame.messageId === record.messageId)).toBe(false)
+
+    const rows = rawRows(store.dbPath, 'SELECT status FROM outbox ORDER BY id')
+    expect(rows[0]?.status).toBe('legacy_unverified')
+    const blocked = server.listBlockedOutbox()
+    expect(blocked).toHaveLength(1)
+    expect(blocked[0]?.topic).toBe('transport.envelope')
+    expect(blocked[0]?.lastError).toBe('LEGACY_OUTBOX_UNVERIFIED')
+  })
+})
+
+describe('WP16 maintenance channel after a cold restart', () => {
+  const ARTIFACT_ROUTE = {
+    pathPrefix: '/artifacts/v1/blob/',
+    segmentPattern: /^[a-f0-9]{64}$/,
+    httpMethods: ['GET'] as const,
+    handler: (
+      _request: import('node:http').IncomingMessage,
+      response: import('node:http').ServerResponse,
+    ): void => {
+      response.writeHead(200)
+      response.end('ok')
+    },
+  }
+
+  it('admits /maintenance from persistent approval without any /node registration', async () => {
+    const device = issue('dev_wp16_coldstart')
+    await server.stop()
+    server = buildServer({ httpRoutes: [ARTIFACT_ROUTE] })
+    await server.start()
+    server.markConsumersReady()
+    server.registerMaintenanceConsumer('maintenance.result', (context) => {
+      context.markProcessed()
+    })
+
+    // No /node registration ever reached the new registry (broker is gone).
+    const maintenance = await openActiveMaintenance(device)
+
+    // A repair command is deliverable downlink.
+    const command = maintenanceFrame('maintenance.command', {
+      operationId: 'op_wp16_repair',
+      requestKey: 'repair-wp16',
+      requestHash: 'f'.repeat(64),
+      deviceId: device.deviceId,
+      enrollmentId: ENROLLMENT,
+      approvalRevision: 3,
+      identityGeneration: 1,
+      maintenanceEpoch: EPOCH_OTHER,
+      kind: 'uninstall',
+      expectedCurrentDigest: null,
+      targetDigest: null,
+      manifestDigest: null,
+      expectedStateVersion: 0,
+      deadline: new Date(Date.now() + 60_000).toISOString(),
+      purge: false,
+      force: false,
+    })
+    expect(
+      server.sendMaintenanceDurable(device.deviceId, ENROLLMENT, command),
+    ).toBeTypeOf('number')
+    await maintenance.waitFor(
+      (frame) => frame.type === 'maintenance.command' && frame.messageId === command.messageId,
+    )
+
+    // The capsule can re-deliver its scoped result over the same channel.
+    const result = maintenanceFrame('maintenance.result', {
+      operationId: 'op_wp16_repair',
+      requestHash: 'f'.repeat(64),
+      kind: 'uninstall',
+      status: 'succeeded',
+      phase: 'awaiting_final_receipt',
+      phaseSeq: 1,
+      currentDigest: RELEASE,
+      stateVersion: 0,
+      identityGeneration: 1,
+      cleanupState: 'pending',
+      completedAt: new Date().toISOString(),
+    })
+    const from = maintenance.frames.length
+    maintenance.send(result)
+    await maintenance.waitFor(
+      (frame) => frame.kind === 'transport.ack' && frame.messageId === result.messageId,
+      from,
+    )
+
+    // Business and artifact routes keep their original refusal for result-only.
+    decisions.set(device.deviceId, {
+      deviceId: device.deviceId,
+      enrollmentId: ENROLLMENT,
+      approvalRevision: 3,
+      approvalState: 'approved',
+      resultOnly: {
+        operationId: 'op_wp16_repair',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+    })
+    await TestClient.expectRefused(
+      `wss://127.0.0.1:${String(server.port)}/node`,
+      device,
+      403,
+    )
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = httpsRequest(
+        {
+          host: '127.0.0.1',
+          port: server.port,
+          path: `/artifacts/v1/blob/${'a'.repeat(64)}`,
+          method: 'GET',
+          key: device.key,
+          cert: device.cert,
+          ca: readFileSync(pki.caCertPath, 'utf8'),
+          rejectUnauthorized: true,
+        },
+        (response) => {
+          response.resume()
+          resolve(response.statusCode ?? 0)
+        },
+      )
+      req.on('error', reject)
+      req.end()
+    })
+    expect(status).toBe(403)
   })
 })

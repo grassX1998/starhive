@@ -5,32 +5,33 @@
  *   - durable: append to the shared outbox topic, drain, await the peer ack;
  *   - volatile: bounded, priority-ordered socket writes, never persisted.
  *
- * The v1 `transport.envelope` topic is still promoted for migration harnesses;
- * `transport.envelope.v2` is the authoritative topic.
+ * `transport.envelope.v2` is the only topic drained for delivery. The v1
+ * `transport.envelope` topic is kept as an authoring bridge but is isolated as
+ * `legacy_unverified` instead of being promoted: those rows never had
+ * authenticated authorship, so they must not run under a later approval.
  *
  * @module @starhive/control/transport/control/outbound
  */
 import { WebSocket } from 'ws'
 import {
   deliveryClass,
-  deviceIdSchema,
-  envelopeSchema,
-  envelopeV2Schema,
   parseEnvelopeV2,
   type DeviceId,
   type Envelope,
-  type EnvelopeType,
   type EnvelopeV2,
+  type EnvelopeType,
 } from '@starhive/contracts'
 import type { OutboxDrainResult, OutboxEvent, StoreService } from '../../core/store/index.js'
 import type {
   DeliveryEvent,
   DeliveryEventListener,
 } from '../events.js'
+import { TRANSPORT_V2_OUTBOX_TOPIC } from '../events.js'
+import type { AdmissionGate } from './admission.js'
 import type { ConnectionRegistry } from './registry.js'
 import { parseChannelEnvelope, type MaintenanceEnvelopeV2 } from './channels.js'
+import { isBusinessClosed } from './tls-auth.js'
 import {
-  TRANSPORT_V2_OUTBOX_TOPIC,
   durablePriority,
   volatilePriority,
   type SecureConnection,
@@ -40,7 +41,7 @@ import {
 /** Envelope shape the socket writer needs; node and maintenance both match. */
 type WireEnvelope = { readonly messageId: string }
 
-/** Outbox topic owned by the v1 compatibility drain. */
+/** Outbox topic accepted only as an authoring bridge; never drained. */
 export const TRANSPORT_OUTBOX_TOPIC = 'transport.envelope'
 
 type AckOutcome = 'ack' | 'duplicate_ack' | null
@@ -54,39 +55,10 @@ function nowIso(): string {
   return new Date().toISOString()
 }
 
-/** v1 outbox payload (`transport.envelope`) parsed for the compatibility drain. */
-function parseLegacyOutboxPayload(payload: unknown): {
-  readonly deviceId: DeviceId
-  readonly envelope: Envelope
-} {
-  if (typeof payload !== 'object' || payload === null) {
-    throw new Error('transport outbox payload must be an object')
-  }
-  const record = payload as Record<string, unknown>
-  const deviceId = deviceIdSchema.safeParse(record.deviceId)
-  if (!deviceId.success) throw new Error('transport outbox payload has an invalid deviceId')
-  const envelope = envelopeSchema.safeParse(record.envelope)
-  if (!envelope.success) throw new Error('transport outbox payload has an invalid envelope')
-  return { deviceId: deviceId.data, envelope: envelope.data }
-}
-
-/** Promote one v1 business envelope onto the v2 wire with the live revision. */
-function toEnvelopeV2(envelope: Envelope, admissionRevision: number): EnvelopeV2 {
-  return envelopeV2Schema.parse({
-    v: 2,
-    type: envelope.type,
-    messageId: envelope.messageId,
-    correlationId: envelope.correlationId,
-    sentAt: envelope.sentAt,
-    admissionRevision,
-    ...(envelope.deadline === undefined ? {} : { deadline: envelope.deadline }),
-    payload: envelope.payload,
-  })
-}
-
 export interface OutboundDeps {
   readonly store: StoreService
   readonly registry: ConnectionRegistry
+  readonly admission: AdmissionGate
   readonly logger: SecureTransportLogger
   readonly ackTimeoutMs: number
   readonly emitDelivery: (event: DeliveryEvent) => void
@@ -95,6 +67,7 @@ export interface OutboundDeps {
 export class OutboundDispatcher {
   readonly #store: StoreService
   readonly #registry: ConnectionRegistry
+  readonly #admission: AdmissionGate
   readonly #logger: SecureTransportLogger
   readonly #ackTimeoutMs: number
   readonly #emitDelivery: (event: DeliveryEvent) => void
@@ -102,12 +75,12 @@ export class OutboundDispatcher {
   readonly #volatileQueue: { connection: SecureConnection; envelope: EnvelopeV2 }[] = []
   #volatileScheduled = false
   #draining = false
-  #legacyDraining = false
   #stopped = false
 
   constructor(deps: OutboundDeps) {
     this.#store = deps.store
     this.#registry = deps.registry
+    this.#admission = deps.admission
     this.#logger = deps.logger
     this.#ackTimeoutMs = deps.ackTimeoutMs
     this.#emitDelivery = deps.emitDelivery
@@ -158,6 +131,7 @@ export class OutboundDispatcher {
     if (envelope.type === 'device.admission') {
       return this.write(connection.socket, envelope)
     }
+    if (!this.#businessAllowed(deviceId)) return false
     this.#volatileQueue.push({ connection, envelope })
     this.#scheduleVolatileFlush()
     return true
@@ -187,6 +161,7 @@ export class OutboundDispatcher {
     for (const entry of batch) {
       if (entry.connection.phase !== 'active') continue
       if (entry.connection.socket.readyState !== WebSocket.OPEN) continue
+      if (!this.#businessAllowed(entry.connection.deviceId)) continue
       this.write(entry.connection.socket, entry.envelope)
     }
     if (this.#volatileQueue.length > 0) this.#scheduleVolatileFlush()
@@ -198,7 +173,11 @@ export class OutboundDispatcher {
       throw new Error(`sendDurable() rejects volatile type ${envelope.type}`)
     }
     const connection = this.#registry.getNode(deviceId)
-    if (connection === undefined || connection.phase !== 'active') {
+    if (
+      connection === undefined ||
+      connection.phase !== 'active' ||
+      !this.#businessAllowed(deviceId)
+    ) {
       throw new Error(`device ${deviceId} is not active`)
     }
     const rowId = this.#store.withTx(() =>
@@ -223,7 +202,13 @@ export class OutboundDispatcher {
     envelope: MaintenanceEnvelopeV2,
   ): number | undefined {
     const connection = this.#registry.getByChannel(deviceId, enrollmentId, 'maintenance')
-    if (connection === undefined || connection.phase !== 'active') return undefined
+    if (
+      connection === undefined ||
+      connection.phase !== 'active' ||
+      !this.#businessAllowed(deviceId)
+    ) {
+      return undefined
+    }
     const rowId = this.#store.withTx(() =>
       this.#store.outbox.append({
         topic: TRANSPORT_V2_OUTBOX_TOPIC,
@@ -242,7 +227,8 @@ export class OutboundDispatcher {
 
   /**
    * v1 compatibility: durable send. A v2 envelope is persisted on the v2 topic;
-   * a v1 envelope is appended to the legacy topic and promoted during drain.
+   * a v1 envelope is appended to the legacy topic, where the drain isolates it
+   * as `legacy_unverified` instead of promoting it.
    */
   sendToDevice(
     deviceId: string,
@@ -272,54 +258,24 @@ export class OutboundDispatcher {
     await Promise.all([this.drainOutbox(), this.drainLegacyOutbox()])
   }
 
-  /** Deliver pending v1 `transport.envelope` rows once (task dispatch/cancel). */
+  /**
+   * v1 compatibility: isolate pending `transport.envelope` rows instead of
+   * delivering them. The bridge stays (a late v1 author does not crash), but
+   * an unverified row is never promoted under the current approval.
+   */
   async drainLegacyOutbox(): Promise<OutboxDrainResult | undefined> {
-    if (this.#stopped || this.#legacyDraining) return undefined
-    this.#legacyDraining = true
-    try {
-      return await this.#store.outbox.drain((event) => this.#deliverLegacyOutbox(event), {
+    if (this.#stopped) return undefined
+    const quarantined = this.#store.outbox.quarantine(
+      TRANSPORT_OUTBOX_TOPIC,
+      'LEGACY_OUTBOX_UNVERIFIED',
+    )
+    if (quarantined > 0) {
+      this.#logger.warn('[starhive-transport] isolated unverified v1 outbox rows', {
         topic: TRANSPORT_OUTBOX_TOPIC,
-        limit: 100,
+        rows: quarantined,
       })
-    } catch (error) {
-      this.#logger.warn('[starhive-transport] v1 compatibility outbox drain failed', error)
-      return undefined
-    } finally {
-      this.#legacyDraining = false
     }
-  }
-
-  async #deliverLegacyOutbox(event: OutboxEvent): Promise<void> {
-    if (event.topic !== TRANSPORT_OUTBOX_TOPIC) {
-      throw new Error(`secure transport cannot drain legacy topic "${event.topic}"`)
-    }
-    const { deviceId, envelope } = parseLegacyOutboxPayload(event.payload)
-    const connection = this.#registry.getNode(deviceId)
-    if (connection === undefined || connection.phase !== 'active') {
-      throw new Error(`device ${deviceId} is not active`)
-    }
-    const promoted = toEnvelopeV2(envelope, connection.approvalRevision)
-    this.#emitDelivery({
-      phase: 'sent',
-      outboxRowId: event.id,
-      deviceId,
-      envelopeType: envelope.type,
-      messageId: envelope.messageId,
-      at: nowIso(),
-    })
-    const outcome = await this.#awaitAck(connection, promoted)
-    if (outcome === null) {
-      throw new Error(`device ${deviceId} did not ack ${promoted.messageId}`)
-    }
-    this.#emitDelivery({
-      phase: 'acked',
-      outboxRowId: event.id,
-      deviceId,
-      envelopeType: envelope.type,
-      messageId: envelope.messageId,
-      result: outcome,
-      at: nowIso(),
-    })
+    return { sent: 0, failed: 0 }
   }
 
   /** Deliver pending v2 outbox rows once; rows stay pending until acked. */
@@ -383,6 +339,26 @@ export class OutboundDispatcher {
     if (connection === undefined || connection.phase !== 'active') {
       throw new Error(`device ${deviceId} is not active`)
     }
+    // Re-read the admission fact instead of trusting the connection cache: a
+    // result-only/business-closed identity must not receive queued work.
+    if (!this.#businessAllowed(deviceId)) {
+      throw new Error(`device ${deviceId} is no longer admitted for business delivery`)
+    }
+    if (!maintenance) {
+      // The approval epoch is an anti-replay echo, not authorization. A row
+      // authored while the device was offline carries a placeholder revision
+      // and is bound to the live authenticated connection here.
+      const parsedNode = parseEnvelopeV2(record.envelope)
+      if (
+        parsedNode.ok &&
+        parsedNode.envelope.admissionRevision !== connection.approvalRevision
+      ) {
+        wire = {
+          ...parsedNode.envelope,
+          admissionRevision: connection.approvalRevision,
+        } as unknown as WireEnvelope
+      }
+    }
     this.#emitDelivery({
       phase: 'sent',
       outboxRowId: event.id,
@@ -404,6 +380,21 @@ export class OutboundDispatcher {
       result: outcome,
       at: nowIso(),
     })
+  }
+
+  /**
+   * Fresh admission check for outbound delivery. Missing/revoked decisions and
+   * result-only/business-closed scopes all fail closed; this is independent of
+   * the connection's cached `decision`.
+   */
+  #businessAllowed(deviceId: string | undefined): boolean {
+    if (deviceId === undefined) return false
+    const decision = this.#admission.lookup(deviceId)
+    if (decision === undefined) return false
+    if (decision.approvalState === 'rejected' || decision.approvalState === 'revoked') {
+      return false
+    }
+    return !isBusinessClosed(decision)
   }
 
   #awaitAck(connection: SecureConnection, envelope: WireEnvelope): Promise<AckOutcome> {

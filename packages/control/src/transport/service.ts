@@ -83,6 +83,12 @@ export interface TransportService {
   setAdmissionProvider?(provider: AdmissionProvider | undefined): void
   notifyApproved?(deviceId: string): boolean
   notifyRevoked?(deviceId: string, reasonCode?: string): boolean
+  /**
+   * Trusted admission fact became result-only/business-closed. The gateway
+   * closes `/node` and narrows an existing `/maintenance` connection to the
+   * scoped result.
+   */
+  notifyRestricted?(deviceId: string): boolean
   listDevices?(): readonly unknown[]
   /** Bootstrap enrollment seam (secure assembly only). */
   readonly enrollmentService?: BootstrapEnrollmentService

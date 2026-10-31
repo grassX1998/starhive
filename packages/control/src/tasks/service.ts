@@ -20,7 +20,7 @@ import {
   conversationIdSchema,
   deviceIdSchema,
   dispatchTargetSchema,
-  envelopeSchema,
+  envelopeV2Schema,
   flowRunIdSchema,
   isTerminalStatus,
   newAttemptId,
@@ -40,9 +40,8 @@ import {
   taskKindSchema,
   taskRuntimeSchema,
   taskStatusSchema,
-  ENVELOPE_VERSION,
   type DispatchTarget,
-  type EnvelopeOfType,
+  type EnvelopeV2OfType,
   type FlowRunId,
   type PeerPolicy,
   type Principal,
@@ -58,7 +57,11 @@ import {
 } from '@starhive/contracts'
 import { principalActor, type Decision } from '../core/policy/index.js'
 import type { RepositoryHandle, Row, StoreService } from '../core/store/index.js'
-import { TRANSPORT_OUTBOX_TOPIC, type DeliveryEvent, type TransportOutboxPayload } from '../transport/index.js'
+import {
+  TRANSPORT_V2_OUTBOX_TOPIC,
+  type DeliveryEvent,
+  type TransportV2OutboxPayload,
+} from '../transport/index.js'
 import { TaskError } from './errors.js'
 import {
   TASKS_REPOSITORY,
@@ -498,12 +501,13 @@ export class TaskService {
 
       // Append the dispatch row first so its id can be stored on the Task;
       // delivery events are correlated back to this Task by that id.
-      const payload: TransportOutboxPayload = {
+      const payload: TransportV2OutboxPayload = {
         deviceId: resolvedTarget.deviceId,
+        channel: 'node',
         envelope: this.#dispatchEnvelope(parsed, taskId, attemptId, now, resolvedTarget),
       }
       const outboxRowId = this.store.outbox.append({
-        topic: TRANSPORT_OUTBOX_TOPIC,
+        topic: TRANSPORT_V2_OUTBOX_TOPIC,
         payload,
       })
       this.#repo.run(
@@ -714,7 +718,7 @@ export class TaskService {
     attemptId: ReturnType<typeof newAttemptId>,
     now: string,
     resolvedTarget: ResolvedTarget,
-  ): EnvelopeOfType<'task.dispatch'> {
+  ): EnvelopeV2OfType<'task.dispatch'> {
     const execInput =
       input.command !== undefined
         ? {
@@ -732,12 +736,13 @@ export class TaskService {
                 ? { sessionId: resolvedTarget.nativeSessionId }
                 : {}),
             }
-    const envelope = envelopeSchema.parse({
-      v: ENVELOPE_VERSION,
+    const envelope = envelopeV2Schema.parse({
+      v: 2,
       type: 'task.dispatch',
       messageId: newMessageId(),
       correlationId: newCorrelationId(),
       sentAt: now,
+      admissionRevision: this.#admissionRevisionFor(resolvedTarget.deviceId),
       ...(input.deadline === undefined ? {} : { deadline: input.deadline }),
       payload: {
         taskId,
@@ -757,17 +762,19 @@ export class TaskService {
 
   #cancelEnvelope(
     taskId: TaskId,
+    deviceId: DispatchTarget['deviceId'],
     attemptId: string,
     now: string,
     reason?: string,
-  ): EnvelopeOfType<'task.cancel'> {
+  ): EnvelopeV2OfType<'task.cancel'> {
     const parsedAttempt = attemptIdSchema.parse(attemptId)
-    const envelope = envelopeSchema.parse({
-      v: ENVELOPE_VERSION,
+    const envelope = envelopeV2Schema.parse({
+      v: 2,
       type: 'task.cancel',
       messageId: newMessageId(),
       correlationId: newCorrelationId(),
       sentAt: now,
+      admissionRevision: this.#admissionRevisionFor(deviceId),
       payload: {
         taskId,
         attemptId: parsedAttempt,
@@ -1119,12 +1126,13 @@ export class TaskService {
       }
 
       this.#repo.run('set_cancel_requested', now, id)
-      const payload: TransportOutboxPayload = {
+      const payload: TransportV2OutboxPayload = {
         deviceId: this.#deviceId(row),
-        envelope: this.#cancelEnvelope(id, state.attemptId, now, reason),
+        channel: 'node',
+        envelope: this.#cancelEnvelope(id, this.#deviceId(row), state.attemptId, now, reason),
       }
       this.store.outbox.append({
-        topic: TRANSPORT_OUTBOX_TOPIC,
+        topic: TRANSPORT_V2_OUTBOX_TOPIC,
         payload,
       })
       this.store.audit(principalActor(actor), 'task.cancel.requested', `task:${id}`, {
@@ -1308,6 +1316,15 @@ export class TaskService {
     return dispatchTargetSchema.parse(
       JSON.parse(str(row, 'dispatch_target_json')),
     ).deviceId
+  }
+
+  /**
+   * Approval epoch to echo on a newly authored v2 envelope. `0` means "offline
+   * at authoring"; the transport binds the live epoch at delivery, which is an
+   * anti-replay echo rather than an authorization decision.
+   */
+  #admissionRevisionFor(deviceId: string): number {
+    return this.#transport.getAdmissionRevision?.(deviceId) ?? 0
   }
 
   #view(row: Row): TaskView {

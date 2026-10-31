@@ -11,10 +11,14 @@ import type {
   Envelope,
   EnvelopeOfType,
   EnvelopeType,
+  EnvelopeV2,
 } from '@starhive/contracts'
 
-/** Outbox topic owned by the transport plugin. */
+/** Outbox topic owned by the transport plugin (v1 compatibility only). */
 export const TRANSPORT_OUTBOX_TOPIC = 'transport.envelope'
+
+/** Authoritative v2 outbound topic; the only topic drained for delivery. */
+export const TRANSPORT_V2_OUTBOX_TOPIC = 'transport.envelope.v2'
 
 /**
  * Outbox priority for control messages that steer a live terminal (docs/21
@@ -26,6 +30,17 @@ export const TRANSPORT_CONTROL_PRIORITY = 10
 export interface TransportOutboxPayload {
   readonly deviceId: DeviceId
   readonly envelope: Envelope
+}
+
+/**
+ * Authenticated v2 outbox payload authored by control. `admissionRevision`
+ * inside the envelope may be rebound to the live connection at delivery time;
+ * the row itself is not a v1 compatibility replay.
+ */
+export interface TransportV2OutboxPayload {
+  readonly deviceId: DeviceId
+  readonly channel: 'node'
+  readonly envelope: EnvelopeV2
 }
 
 /** Minimal logger surface so tests can stay silent and the plugin bridges Cordis. */

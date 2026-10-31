@@ -120,18 +120,33 @@ export function verifyAdmission(
   return { ok: true, decision }
 }
 
-/**
- * Maintenance capability gate. The broker declares capabilities in
- * `device.register`; a device without `maintenance` never opens the maintenance
- * channel. This is the capability half of WP02; version negotiation follows in
- * WP06 with the supervisor runtime.
- */
+/** True when a registration declared the maintenance capability. */
 export function supportsMaintenance(
   capabilities: Record<string, unknown> | undefined,
 ): boolean {
   if (capabilities === undefined) return false
   const value = capabilities.maintenance
   return value === true || (typeof value === 'object' && value !== null)
+}
+
+/**
+ * Maintenance capability gate.
+ *
+ * The broker may declare `capabilities.maintenance` on `/node`, but the
+ * maintenance channel must survive a control cold restart that lost the
+ * in-memory registry (and a broker that never comes back). Trusted persistent
+ * admission facts are therefore sufficient: an approved enrollment, or an
+ * active uninstall result-only scope, may open `/maintenance` to repair or
+ * re-deliver its scoped result. This never widens `/node` or artifact access.
+ */
+export function maintenanceChannelAllowed(
+  decision: AdmissionDecision | undefined,
+  capabilities: Record<string, unknown> | undefined,
+): boolean {
+  if (supportsMaintenance(capabilities)) return true
+  if (decision === undefined) return false
+  if (decision.approvalState === 'approved') return true
+  return activeResultOnly(decision) !== undefined
 }
 
 /** True while an uninstall result-only scope is still inside its expiry. */

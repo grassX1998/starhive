@@ -172,6 +172,23 @@ export const TRANSPORT_INBOX_MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    /**
+     * v1 outbox rows predate authenticated authorship. They are isolated with
+     * the same semantics as v1 inbox rows: readable, never replayed, and never
+     * promoted to a current v2 admission revision.
+     */
+    id: 'transport/0005-legacy-outbox-isolation',
+    up({ exec }) {
+      exec(`
+        UPDATE outbox
+        SET status = 'legacy_unverified',
+            last_error = 'LEGACY_OUTBOX_UNVERIFIED',
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE topic = 'transport.envelope' AND status = 'pending';
+      `)
+    },
+  },
 ]
 /** Every statement the transport domain may execute against its inbox. */
 export const TRANSPORT_INBOX_STATEMENTS = {
@@ -325,10 +342,16 @@ export class TransportInbox {
   readonly #repo: RepositoryHandle<typeof TRANSPORT_INBOX_STATEMENTS>
 
   constructor(store: StoreService) {
-    this.#repo = store.registerRepository(TRANSPORT_INBOX_REPOSITORY, {
-      migrations: TRANSPORT_INBOX_MIGRATIONS,
-      statements: TRANSPORT_INBOX_STATEMENTS,
-    })
+    // An in-process restart (cold gateway rebuild over the same store) reuses
+    // the already-registered repository; migrations stay applied once.
+    this.#repo = store.hasRepository(TRANSPORT_INBOX_REPOSITORY)
+      ? (store.repo(TRANSPORT_INBOX_REPOSITORY) as RepositoryHandle<
+          typeof TRANSPORT_INBOX_STATEMENTS
+        >)
+      : store.registerRepository(TRANSPORT_INBOX_REPOSITORY, {
+          migrations: TRANSPORT_INBOX_MIGRATIONS,
+          statements: TRANSPORT_INBOX_STATEMENTS,
+        })
   }
 
   // -------------------------------------------------------------------------

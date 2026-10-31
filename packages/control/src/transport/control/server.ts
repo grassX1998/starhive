@@ -186,6 +186,7 @@ export class ControlTransportServer {
     this.#outbox = new OutboundDispatcher({
       store: options.store,
       registry: this.#registry,
+      admission: this.#admission,
       logger: this.#logger,
       ackTimeoutMs: options.ackTimeoutMs ?? 10_000,
       emitDelivery: (event) => this.#events.emitDelivery(event),
@@ -410,6 +411,28 @@ export class ControlTransportServer {
     )
   }
 
+  /**
+   * Trusted admission fact changed to a restricted state (uninstall result-only
+   * or permanent business closure). Close every business `/node` connection
+   * atomically and refresh the cached decision on surviving maintenance
+   * connections; their inbound/outbound paths then admit only the scoped
+   * uninstall result plus the minimal heartbeat.
+   */
+  notifyRestricted(deviceId: string): boolean {
+    const decision = this.#admission.lookup(deviceId)
+    if (decision === undefined) return false
+    let touched = false
+    for (const connection of this.#registry.listAll()) {
+      if (connection.deviceId !== deviceId || connection.phase === 'disconnected') continue
+      connection.decision = decision
+      touched = true
+      if (connection.channel === 'node') {
+        this.#rejectConnection(connection, 'RESULT_ONLY_SCOPE')
+      }
+    }
+    return touched
+  }
+
   /** Rejection/revocation closes the entry immediately. */
   notifyRevoked(deviceId: string, reasonCode = 'revoked'): boolean {
     const decision = this.#admission.lookup(deviceId)
@@ -568,6 +591,14 @@ export class ControlTransportServer {
   /** Diagnostics: blocked rows (`recovery_required`, `legacy_unverified`). */
   listBlockedInbox(): DurableInboxRow[] {
     return this.inbox.listDurableBlocked()
+  }
+
+  /**
+   * Diagnostics: isolated v1 outbox rows. They are readable for operations but
+   * are never delivered (see {@link OutboundDispatcher.drainLegacyOutbox}).
+   */
+  listBlockedOutbox(): import('../../core/store/index.js').OutboxBlockedRow[] {
+    return this.store.outbox.listBlocked()
   }
 
   /** Diagnostics: current phase keyed by deviceId (node channel only). */

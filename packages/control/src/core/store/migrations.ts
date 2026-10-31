@@ -155,4 +155,40 @@ export const BUILTIN_MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    /**
+     * Pre-v2 pending rows have no authenticated authorship. They are isolated
+     * as `legacy_unverified` instead of being replayed; the status must be a
+     * legal table value before a domain can quarantine such rows.
+     */
+    id: 'core/0003-outbox-legacy-unverified',
+    up({ exec }) {
+      exec(`
+        CREATE TABLE outbox_next (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          topic TEXT NOT NULL,
+          payload TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending'
+            CHECK (status IN ('pending', 'done', 'legacy_unverified')),
+          attempts INTEGER NOT NULL DEFAULT 0,
+          last_error TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          priority INTEGER NOT NULL DEFAULT 0
+        ) STRICT;
+
+        INSERT INTO outbox_next
+          (id, topic, payload, status, attempts, last_error, created_at, updated_at, priority)
+        SELECT id, topic, payload, status, attempts, last_error, created_at, updated_at, priority
+        FROM outbox;
+
+        DROP TABLE outbox;
+        ALTER TABLE outbox_next RENAME TO outbox;
+
+        CREATE INDEX outbox_pending ON outbox (status, id);
+        CREATE INDEX outbox_pending_priority ON outbox (status, priority DESC, id);
+        CREATE INDEX outbox_blocked ON outbox (status, id);
+      `)
+    },
+  },
 ]

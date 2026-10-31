@@ -59,6 +59,12 @@ export interface TaskTransport {
    * Task by outbox row id and advances `delivery`.
    */
   onDelivered(listener: (event: DeliveryEvent) => void): () => void
+  /**
+   * Approval revision of the device's live authenticated connection. New v2
+   * authoring echoes it; an offline device may return `undefined` and the
+   * transport binds the live epoch at delivery.
+   */
+  getAdmissionRevision?(deviceId: string): number | undefined
 }
 
 /** What the resolver receives when control freezes an execution target. */

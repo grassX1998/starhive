@@ -26,8 +26,8 @@ import type { ConnectionRegistry } from './registry.js'
 import {
   authenticateCertificate,
   isBusinessClosed,
+  maintenanceChannelAllowed,
   refuseUpgrade,
-  supportsMaintenance,
   verifyAdmission,
 } from './tls-auth.js'
 import type {
@@ -280,11 +280,13 @@ export class TlsListener {
       return
     }
 
-    // 4. Channel capability. `/maintenance` is reserved in WP02: only a device
-    // that declared the capability on `/node` may open it.
+    // 4. Channel capability. `/maintenance` is authorized by trusted persistent
+    // admission facts (approved enrollment / active result-only scope) as well
+    // as a broker-declared capability, so a cold restart with no `/node`
+    // registration cannot lock the supervisor out of repair.
     if (channel === 'maintenance') {
       const capabilities = registry.getCapabilities(auth.peer.deviceId as string)
-      if (!supportsMaintenance(capabilities)) {
+      if (!maintenanceChannelAllowed(admitted.decision, capabilities)) {
         refuseUpgrade(socket, 403, 'MAINTENANCE_NOT_SUPPORTED', logger)
         return
       }

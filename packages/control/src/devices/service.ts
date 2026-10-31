@@ -100,6 +100,8 @@ export interface DeviceAdmissionSink {
   setAdmissionProvider(provider: AdmissionProvider | undefined): void
   notifyApproved(deviceId: string): boolean
   notifyRevoked(deviceId: string, reasonCode?: string): boolean
+  /** Result-only/business-closed: close `/node`, narrow `/maintenance`. */
+  notifyRestricted?(deviceId: string): boolean
   getConnectionPhase?(deviceId: string): string
 }
 
@@ -325,6 +327,11 @@ export class DeviceService {
         ? {}
         : { autoExecute: options.autoExecuteDeployments }),
       ...(options.warn === undefined ? {} : { warn: options.warn }),
+      // Result-only commits are durable before transport is notified; the
+      // gateway then closes `/node` and narrows `/maintenance` immediately.
+      onBusinessRestricted: (deviceId: string) => {
+        this.#admission?.notifyRestricted?.(deviceId)
+      },
     })
     this.registerSelf()
   }

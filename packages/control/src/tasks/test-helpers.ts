@@ -111,6 +111,8 @@ export interface FakeTransport extends TaskTransport {
   readonly drains: number[]
   readonly unsubscribes: number[]
   readonly deliveryUnsubscribes: number[]
+  /** Approval epoch reported for new v2 authoring. */
+  admissionRevision: number
   inbound(): InboundHandler | undefined
   /** Push one transport delivery observation to the subscribed service. */
   emitDelivery(event: DeliveryEvent): void
@@ -126,9 +128,13 @@ export function makeTransport(): FakeTransport {
     drains,
     unsubscribes,
     deliveryUnsubscribes,
+    admissionRevision: 7,
     drain() {
       drains.push(Date.now())
       return Promise.resolve({ sent: 0, failed: 0 })
+    },
+    getAdmissionRevision(_deviceId) {
+      return 7
     },
     onInbound(_type, next) {
       handler = next

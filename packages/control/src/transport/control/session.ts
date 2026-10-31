@@ -37,7 +37,7 @@ import {
   sendAdmissionForState,
 } from './admission-messages.js'
 import { sendMaintenanceAdmission } from './maintenance.js'
-import { activeResultOnly } from './tls-auth.js'
+import { activeResultOnly, isBusinessClosed } from './tls-auth.js'
 import type { OutboundDispatcher } from './outbound.js'
 import type { ConnectionRegistry } from './registry.js'
 import {
@@ -118,6 +118,15 @@ export class NodeSessionHandler {
       return
     }
 
+    // Re-read the admission fact on every node frame: a result-only/business
+    // closed transition committed after this connection was established must
+    // close the business channel even if the proactive notification was missed.
+    if (this.#businessClosedNow(connection)) {
+      this.#deps.outbox.sendReject(connection, 'RESULT_ONLY_SCOPE', envelope.messageId)
+      this.#rejectConnection(connection, 'RESULT_ONLY_SCOPE')
+      return
+    }
+
     switch (envelope.type) {
       case 'device.register':
         this.#handleRegister(connection, envelope)
@@ -162,6 +171,9 @@ export class NodeSessionHandler {
       this.#deps.outbox.sendReject(connection, parsed.code, parsed.messageId)
       return
     }
+    // Refresh before the switch so an already-active connection sees a newly
+    // committed result-only scope on the very next frame.
+    this.#refreshDecision(connection)
     const envelope = parsed.envelope
     switch (envelope.type) {
       case 'maintenance.register':
@@ -435,6 +447,23 @@ export class NodeSessionHandler {
       connection.decision?.businessClosedAt !== undefined ||
       connection.decision?.resultOnly !== undefined
     )
+  }
+
+  /**
+   * Refresh the cached admission decision from the authoritative provider.
+   * An absent/failing provider leaves the previous decision untouched; the
+   * provider itself fails closed on its own paths.
+   */
+  #refreshDecision(connection: SecureConnection): void {
+    if (connection.deviceId === undefined) return
+    const decision = this.#deps.admission.lookup(connection.deviceId)
+    if (decision !== undefined) connection.decision = decision
+  }
+
+  /** True once ordinary business (including any node frame) is closed. */
+  #businessClosedNow(connection: SecureConnection): boolean {
+    this.#refreshDecision(connection)
+    return isBusinessClosed(connection.decision)
   }
 
   // -------------------------------------------------------------------------

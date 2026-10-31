@@ -44,6 +44,22 @@ export interface OutboxDrainOptions {
 }
 
 /**
+ * A row that is visible for operations but will never be delivered again
+ * (currently `legacy_unverified`). Payload is included so operators can
+ * identify the originating task/device without replaying it.
+ */
+export interface OutboxBlockedRow {
+  readonly id: number
+  readonly topic: string
+  readonly payload: unknown
+  readonly status: string
+  readonly attempts: number
+  readonly lastError: string | null
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
+/**
  * At-least-once outbound stream.
  *
  * `append` is only legal inside {@link StoreService.withTx}, which is what makes
@@ -59,6 +75,9 @@ export class Outbox {
   readonly #selectPendingByTopic: PreparedStatement
   readonly #markDone: PreparedStatement
   readonly #markFailed: PreparedStatement
+  readonly #quarantineByTopic: PreparedStatement
+  readonly #selectBlocked: PreparedStatement
+  readonly #selectBlockedByTopic: PreparedStatement
 
   constructor(db: StoreDatabase, tx: TransactionManager) {
     this.#tx = tx
@@ -89,6 +108,23 @@ export class Outbox {
       UPDATE outbox
       SET attempts = attempts + 1, last_error = ?, updated_at = ?
       WHERE id = ? AND status = 'pending'
+    `)
+    this.#quarantineByTopic = db.prepare(`
+      UPDATE outbox
+      SET status = 'legacy_unverified', last_error = ?, updated_at = ?
+      WHERE topic = ? AND status = 'pending'
+    `)
+    this.#selectBlocked = db.prepare(`
+      SELECT id, topic, payload, status, attempts, last_error, created_at, updated_at
+      FROM outbox
+      WHERE status = 'legacy_unverified'
+      ORDER BY id
+    `)
+    this.#selectBlockedByTopic = db.prepare(`
+      SELECT id, topic, payload, status, attempts, last_error, created_at, updated_at
+      FROM outbox
+      WHERE status = 'legacy_unverified' AND topic = ?
+      ORDER BY id
     `)
   }
 
@@ -161,5 +197,34 @@ export class Outbox {
     }
 
     return { sent, failed }
+  }
+
+  /**
+   * Permanently isolate pending rows of one topic as `legacy_unverified`.
+   *
+   * Used for rows whose authorship cannot be authenticated (the v1 transport
+   * topic). Isolation is one-way: the rows stay readable via {@link listBlocked}
+   * but are never selected by {@link drain} again.
+   */
+  quarantine(topic: string, reason: string, at = nowIso()): number {
+    if (topic.length === 0) throw new Error('outbox quarantine topic must not be empty')
+    return Number(this.#quarantineByTopic.run(reason.slice(0, 2_000), at, topic).changes)
+  }
+
+  /** Read-only view of isolated rows (optionally one topic), oldest first. */
+  listBlocked(topic?: string): OutboxBlockedRow[] {
+    const rows = (
+      topic === undefined ? this.#selectBlocked.all() : this.#selectBlockedByTopic.all(topic)
+    ) as Row[]
+    return rows.map((row) => ({
+      id: Number(row.id),
+      topic: String(row.topic),
+      payload: JSON.parse(String(row.payload)) as unknown,
+      status: String(row.status),
+      attempts: Number(row.attempts),
+      lastError: row.last_error === null ? null : String(row.last_error),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    }))
   }
 }

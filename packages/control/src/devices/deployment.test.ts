@@ -75,11 +75,16 @@ class FakeTransport implements DeviceTransport {
 }
 
 class NoopAdmission implements DeviceAdmissionSink {
+  readonly restricted: string[] = []
   setAdmissionProvider(_provider: AdmissionProvider | undefined): void {}
   notifyApproved(_deviceId: string): boolean {
     return true
   }
   notifyRevoked(_deviceId: string, _reasonCode?: string): boolean {
+    return true
+  }
+  notifyRestricted(deviceId: string): boolean {
+    this.restricted.push(deviceId)
     return true
   }
 }
@@ -152,6 +157,7 @@ interface Harness {
   ota: FakeOtaPort
   repo: RepositoryHandle<typeof DEVICES_STATEMENTS>
   transport: FakeTransport
+  admission: NoopAdmission
   brokerActive: { value: (deviceId: string, targetDigest: string) => boolean }
 }
 
@@ -168,10 +174,11 @@ function harness(options: {
   const ota = new FakeOtaPort()
   const brokerActive = { value: (_deviceId: string, _digest: string) => false }
   const transport = new FakeTransport(options.activeReleaseDigest)
+  const admission = new NoopAdmission()
   const service = new DeviceService({
     store,
     transport,
-    admission: new NoopAdmission(),
+    admission,
     ota,
     ...(options.releases === undefined ? {} : { releaseCatalog: options.releases }),
     brokerActive: (deviceId, digest) => brokerActive.value(deviceId, digest),
@@ -188,7 +195,7 @@ function harness(options: {
   })
   service.start()
   const repo = store.repo(DEVICES_REPOSITORY) as RepositoryHandle<typeof DEVICES_STATEMENTS>
-  return { service, ota, repo, transport, brokerActive }
+  return { service, ota, repo, transport, admission, brokerActive }
 }
 
 function seedApprovedDevice(
@@ -717,6 +724,7 @@ describe('WP10 uninstall result-only and purge references', () => {
     const scoped = h.service.getAdmission(seeded.deviceId)
     expect(scoped?.resultOnly?.operationId).toBe(accepted.operation.id)
     expect(scoped?.businessClosedAt).toBeUndefined()
+    expect(h.admission.restricted).toEqual([seeded.deviceId])
 
     h.ota.emitResult(seeded.deviceId, seeded.enrollmentId, {
       operationId: accepted.operation.id,
@@ -737,6 +745,7 @@ describe('WP10 uninstall result-only and purge references', () => {
     const closed = h.service.getAdmission(seeded.deviceId)
     expect(closed?.businessClosedAt).toBeDefined()
     expect(closed?.resultOnly?.operationId).toBe(accepted.operation.id)
+    expect(h.admission.restricted).toEqual([seeded.deviceId, seeded.deviceId])
 
     const audit = rawRows(
       h.service.store.dbPath,

@@ -6,10 +6,10 @@ import {
   newConversationId,
   newFlowRunId,
   newTaskId,
-  parseEnvelope,
+  parseEnvelopeV2,
   replyToTaskIdSchema,
   rootInteractionIdSchema,
-  type EnvelopeOfType,
+  type EnvelopeV2OfType,
   type TaskId,
 } from '@starhive/contracts'
 import { rawRows } from '../core/store/test-helpers.js'
@@ -53,15 +53,15 @@ function auditActions(dbPath: string): string[] {
 function outboxPayloads(dbPath: string): Array<Record<string, unknown>> {
   return rawRows(
     dbPath,
-    `SELECT payload FROM outbox WHERE topic = 'transport.envelope' ORDER BY id`,
+    `SELECT payload FROM outbox WHERE topic = 'transport.envelope.v2' ORDER BY id`,
   ).map((row) => JSON.parse(String(row.payload)) as Record<string, unknown>)
 }
 
-function dispatchEnvelopes(dbPath: string): EnvelopeOfType<'task.dispatch'>[] {
+function dispatchEnvelopes(dbPath: string): EnvelopeV2OfType<'task.dispatch'>[] {
   return outboxPayloads(dbPath)
     .map((payload) => payload.envelope)
-    .filter((envelope): envelope is EnvelopeOfType<'task.dispatch'> => {
-      const parsed = parseEnvelope(envelope)
+    .filter((envelope): envelope is EnvelopeV2OfType<'task.dispatch'> => {
+      const parsed = parseEnvelopeV2(envelope)
       return parsed.ok && parsed.envelope.type === 'task.dispatch'
     })
 }
@@ -369,10 +369,12 @@ describe('dispatch envelope shape', () => {
     expect(payload).toBeDefined()
     expect(payload?.deviceId).toBe(TEST_DEVICE_ID)
 
-    const parsed = parseEnvelope(payload?.envelope)
+    const parsed = parseEnvelopeV2(payload?.envelope)
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
     expect(parsed.envelope.type).toBe('task.dispatch')
+    expect(parsed.envelope.v).toBe(2)
+    expect(parsed.envelope.admissionRevision).toBe(7)
     expect(parsed.envelope.deadline).toBe('2026-01-02T05:00:00.000Z')
     expect(parsed.envelope.payload).toEqual({
       taskId: created.task.task.taskId,

@@ -20,7 +20,7 @@ import type { StoreService } from '../../core/store/index.js'
 import type { CertificateIdentity, PkiPaths } from '../pki.js'
 
 /** Outbox topic owned by the secure gateway. */
-export const TRANSPORT_V2_OUTBOX_TOPIC = 'transport.envelope.v2'
+export { TRANSPORT_V2_OUTBOX_TOPIC } from '../events.js'
 
 /**
  * Volatile send priority (oracle-plan §2.5): admission/ack/cancel/input control

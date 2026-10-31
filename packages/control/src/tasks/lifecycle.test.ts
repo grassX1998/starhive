@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   newTaskId,
-  parseEnvelope,
-  type EnvelopeOfType,
+  parseEnvelopeV2,
+  type EnvelopeV2OfType,
 } from '@starhive/contracts'
 import { rawRows } from '../core/store/test-helpers.js'
 import { TaskError } from './errors.js'
@@ -24,17 +24,17 @@ function auditActions(dbPath: string): string[] {
   )
 }
 
-function envelopes(dbPath: string): EnvelopeOfType<'task.cancel'>[] {
+function envelopes(dbPath: string): EnvelopeV2OfType<'task.cancel'>[] {
   return rawRows(
     dbPath,
-    `SELECT payload FROM outbox WHERE topic = 'transport.envelope' ORDER BY id`,
+    `SELECT payload FROM outbox WHERE topic = 'transport.envelope.v2' ORDER BY id`,
   )
     .map((row) => {
       const payload = JSON.parse(String(row.payload)) as { envelope: unknown }
-      return parseEnvelope(payload.envelope)
+      return parseEnvelopeV2(payload.envelope)
     })
     .filter(
-      (parsed): parsed is { ok: true; envelope: EnvelopeOfType<'task.cancel'> } =>
+      (parsed): parsed is { ok: true; envelope: EnvelopeV2OfType<'task.cancel'> } =>
         parsed.ok && parsed.envelope.type === 'task.cancel',
     )
     .map((parsed) => parsed.envelope)
