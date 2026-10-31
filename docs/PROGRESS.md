@@ -106,3 +106,4 @@
 | 9 | glu 旧安装 `starhive-broker.migrated-20261101050442` 与旧验收 control 归档的删除 | 两类资产保留在 `~/starhive-backups/` 与原目录，未删 | 用户 | 用户确认不再需要 | 用户批准后删除并记录 |
 
 已关闭并移出清单：`maintenanceReady` 投影、`identityGeneration` 投影（WP14a 已投影，UI 已消费）。
+| 2026-11-01 | **GW 收口：oracle 闭环复核 3 BLOCKER+2 MAJOR+文档缺口全部修复**——result-only 收紧既有连接（进入即断 /node、maintenance 逐帧重查仅 scoped result、投递前重查）；v1 outbox 一律隔离 legacy_unverified+生产派单/取消全迁 v2；maintenance 准入改可信持久事实（冷重启 broker 未注册也可自救）；repair 先落盘 candidate（4 崩溃窗恢复同 key+attempt）；supervisor-upgrade 独立 kind+handover helper（故障矩阵 6+9+2）；docs/21 §4.10 四份标准全文+遗留清单 9 条。**最终态**：全仓 1531 测试/typecheck/lint/selftest 24/docs:check 全绿；真实 release 全链 19/19；生产 control 已切最终构建（glu 心跳 3s 前自动重连、legacy outbox 隔离 0 行、gateway active、web 401 正常鉴权） | 完成 | 阶段 1（GW）交付；遗留清单见 PROGRESS「GW 遗留清单」9 条（owner/触发/关闭条件在案） |
