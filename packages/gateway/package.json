@@ -1,0 +1,44 @@
+{
+  "name": "@starhive/gateway",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "starhive gateway：独立普通用户进程的透明 TCP relay（fixed route、背压/限额、元数据日志与 local-managed 发布布局）",
+  "license": "MIT",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./app": {
+      "types": "./lib/app.d.ts",
+      "default": "./lib/app.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "app",
+    "assets"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "clean": "rm -rf lib"
+  },
+  "dependencies": {
+    "@starhive/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsup": "^8.5.0",
+    "typescript": "~5.9.3",
+    "vitest": "^3.2.4"
+  },
+  "engines": {
+    "node": ">=22.22.0"
+  }
+}

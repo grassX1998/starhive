@@ -1,0 +1,17 @@
+[Unit]
+Description=starhive gateway relay
+Documentation=https://github.com/starhive/starhive
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/starhive-gateway/current/runtime/node/bin/node %h/.local/share/starhive-gateway/current/app/gateway.mjs --config %h/.local/share/starhive-gateway/config.json
+WorkingDirectory=%h/.local/share/starhive-gateway
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
