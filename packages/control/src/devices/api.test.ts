@@ -121,7 +121,7 @@ function enroll(api: DeviceApiService, devices: DeviceService, suffix: string): 
   enrollmentId: string
   operationId: string
 } {
-  return api.enroll({
+  return api.enrollRef({
     requestKey: `enroll-${suffix}`,
     sshTargetRef: 'local',
     name: `node-${suffix}`,
@@ -197,7 +197,7 @@ describe('device governance API', () => {
     expectApiError(() => api.list({ includePending: true }), 'POLICY_PRINCIPAL_NOT_PERMITTED')
     expectApiError(
       () =>
-        api.enroll({
+        api.enrollRef({
           requestKey: 'enroll-mainagent',
           sshTargetRef: 'local',
           name: 'node-mainagent',
@@ -221,7 +221,7 @@ describe('device governance API', () => {
     expect(manifests.manifests).toEqual([])
     expect(manifests.defaultId).toBe('default')
 
-    const enrolled = api.enroll({
+    const enrolled = api.enrollRef({
       requestKey: 'enroll-default-manifest',
       sshTargetRef: 'local',
       name: 'node-default',

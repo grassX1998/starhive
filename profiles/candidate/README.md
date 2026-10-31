@@ -27,3 +27,16 @@ Deployment is **not** performed by this profile on its own: WP11 runs
 `scripts/m5-deploy-assert.mjs --target local` first and only then a real target.
 `sshBootstrapMode: ssh` requires a packed release directory with `manifest.json`
 (see `scripts/m5-deploy-assert.mjs` for the packer invocation).
+
+## Password (four-element) enrollment
+
+The candidate profile is the runnable form of the product registration path
+(`devices/enroll {host, port, username, password}`). It requires the system
+`sshpass` binary (package manager, never npm) on the control host. Password
+targets use control's own TOFU known_hosts at `<pki>/device-hostkeys` (0600) and
+an AES-256-GCM credential key at `<pki>/device-cred.key` (0600, created on first
+use); neither file is shared with `~/.ssh`. A missing/corrupt credential key
+fails closed and is never silently recreated. `sshTargets` above remain an
+internal seam for passwordless acceptance runs (`devices/enroll-ref`) and are
+not the product surface.
+

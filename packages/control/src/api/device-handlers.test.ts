@@ -19,6 +19,9 @@ function makeOps(): DeviceApiPort {
     list: vi.fn(() => []),
     get: vi.fn(() => ({ id: 'dev_x' })),
     enroll: vi.fn(() => ({ deviceId: 'dev_x', enrollmentId: 'enr_x', operationId: 'op_x' })),
+    enrollRef: vi.fn(() => ({ deviceId: 'dev_x', enrollmentId: 'enr_x', operationId: 'op_x' })),
+    credentialsSet: vi.fn(() => ({ deviceId: 'dev_x', revision: 1, authMode: 'password' as const })),
+    credentialsClear: vi.fn(() => ({ deviceId: 'dev_x', cleared: true })),
     manifests: vi.fn(() => ({ manifests: [], defaultId: 'default' })),
     approve: vi.fn(() => ({ id: 'dev_x' })),
     reject: vi.fn(() => ({ id: 'dev_x' })),
@@ -78,6 +81,9 @@ describe('WP08 dispatcher wiring', () => {
       ['devices/list', { includePending: true }],
       ['devices/get', { deviceId: 'dev_x' }],
       ['devices/enroll', { requestKey: 'k' }],
+      ['devices/enroll-ref', { requestKey: 'k', sshTargetRef: 'local' }],
+      ['devices/credentials/set', { requestKey: 'k', deviceId: 'dev_x', password: 'p' }],
+      ['devices/credentials/clear', { deviceId: 'dev_x' }],
       ['devices/manifests', {}],
       ['devices/approve', { requestKey: 'k', deviceId: 'dev_x' }],
       ['devices/reject', { requestKey: 'k', deviceId: 'dev_x' }],
@@ -110,6 +116,13 @@ describe('WP08 dispatcher wiring', () => {
       }
     }
     expect(ops.enroll).toHaveBeenCalledWith({ requestKey: 'k' })
+    expect(ops.enrollRef).toHaveBeenCalledWith({ requestKey: 'k', sshTargetRef: 'local' })
+    expect(ops.credentialsSet).toHaveBeenCalledWith({
+      requestKey: 'k',
+      deviceId: 'dev_x',
+      password: 'p',
+    })
+    expect(ops.credentialsClear).toHaveBeenCalledWith({ deviceId: 'dev_x' })
     expect(ops.list).toHaveBeenCalledWith({ includePending: true })
   })
 

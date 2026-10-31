@@ -26,6 +26,8 @@ export const DEVICE_ENROLLMENTS_TABLE = 'device_enrollments'
 export const DEPLOYMENT_OPERATIONS_TABLE = 'deployment_operations'
 export const DEVICE_TOOLS_TABLE = 'device_tools'
 export const DEVICE_WORKSPACES_TABLE = 'device_workspaces'
+export const DEVICE_TARGETS_TABLE = 'device_targets'
+export const DEVICE_SSH_CREDENTIALS_TABLE = 'device_ssh_credentials'
 
 /** Deployment states that still occupy a device's mutation slot. */
 export const ACTIVE_DEPLOYMENT_STATES = [
@@ -161,6 +163,45 @@ export const DEVICES_MIGRATIONS: readonly Migration[] = [
       exec(`
         ALTER TABLE ${DEPLOYMENT_OPERATIONS_TABLE}
           ADD COLUMN reboot_persistent INTEGER;
+      `)
+    },
+  },
+  {
+    id: 'devices/0004-ssh-targets-credentials',
+    up({ exec }) {
+      exec(`
+        -- One normalized (host, port, username) slot belongs to one device.
+        -- The UNIQUE constraint is the atomic placeholder for concurrent
+        -- registrations; a second writer gets SQLITE_CONSTRAINT, never a
+        -- silently shared install directory.
+        CREATE TABLE ${DEVICE_TARGETS_TABLE} (
+          device_id TEXT PRIMARY KEY,
+          host TEXT NOT NULL,
+          port INTEGER NOT NULL,
+          username TEXT NOT NULL,
+          auth_mode TEXT NOT NULL,
+          ssh_target_ref TEXT,
+          host_key_fingerprint TEXT,
+          host_key_verified INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (host, port, username)
+        ) STRICT;
+
+        -- Ciphertext components are stored separately; AAD is the device id.
+        -- No plaintext password, request hash or comparison value is stored.
+        CREATE TABLE ${DEVICE_SSH_CREDENTIALS_TABLE} (
+          device_id TEXT PRIMARY KEY,
+          nonce TEXT NOT NULL,
+          ciphertext TEXT NOT NULL,
+          tag TEXT NOT NULL,
+          algorithm TEXT NOT NULL,
+          revision INTEGER NOT NULL,
+          last_request_key TEXT NOT NULL,
+          last_request_hash TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        ) STRICT;
       `)
     },
   },
@@ -313,6 +354,44 @@ export const DEVICES_STATEMENTS = {
       fs_dev = excluded.fs_dev,
       fs_ino = excluded.fs_ino,
       last_used_at = excluded.last_used_at
+  `,
+
+  get_target: `
+    SELECT * FROM ${DEVICE_TARGETS_TABLE} WHERE device_id = ?
+  `,
+  find_target_slot: `
+    SELECT * FROM ${DEVICE_TARGETS_TABLE}
+    WHERE host = ? AND port = ? AND username = ?
+  `,
+  insert_target: `
+    INSERT INTO ${DEVICE_TARGETS_TABLE}
+      (device_id, host, port, username, auth_mode, ssh_target_ref,
+       host_key_fingerprint, host_key_verified, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
+  `,
+  set_target_host_key: `
+    UPDATE ${DEVICE_TARGETS_TABLE}
+    SET host_key_fingerprint = ?, host_key_verified = ?, updated_at = ?
+    WHERE device_id = ?
+  `,
+
+  get_credential: `
+    SELECT * FROM ${DEVICE_SSH_CREDENTIALS_TABLE} WHERE device_id = ?
+  `,
+  insert_credential: `
+    INSERT INTO ${DEVICE_SSH_CREDENTIALS_TABLE}
+      (device_id, nonce, ciphertext, tag, algorithm, revision,
+       last_request_key, last_request_hash, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `,
+  update_credential: `
+    UPDATE ${DEVICE_SSH_CREDENTIALS_TABLE}
+    SET nonce = ?, ciphertext = ?, tag = ?, algorithm = ?, revision = ?,
+        last_request_key = ?, last_request_hash = ?, updated_at = ?
+    WHERE device_id = ?
+  `,
+  delete_credential: `
+    DELETE FROM ${DEVICE_SSH_CREDENTIALS_TABLE} WHERE device_id = ?
   `,
 } as const
 

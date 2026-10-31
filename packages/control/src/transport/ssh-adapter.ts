@@ -47,6 +47,7 @@ import type {
   ToolStatus,
 } from '@starhive/contracts'
 import { inspectCertificate, issueDeviceCertificate, type PkiPaths } from './pki.js'
+import { DeviceHostKeyStore } from './known-hosts.js'
 import type {
   SshBootstrapHooks,
   SshBootstrapPort,
@@ -68,11 +69,28 @@ export interface SshDeployTarget {
   readonly host: string
   readonly user: string
   readonly port: number
+  /** Persisted auth mode; absent means the legacy key target. */
+  readonly authMode?: 'password' | 'key'
+  /**
+   * Plaintext password for password mode. It exists only for the lifetime of
+   * one adapter call and is handed to sshpass through a pipe, never argv/env.
+   */
+  readonly password?: string
   /** Optional pinned host key fingerprint (`SHA256:...`). */
   readonly hostKeyFingerprint?: string
   readonly identityFile?: string
   readonly knownHostsFile?: string
 }
+
+/** Resolution outcome for one operation (the devices resolver is async). */
+export type SshTargetResolution =
+  | { readonly target: SshDeployTarget }
+  | { readonly error: EnvelopeError }
+
+/** Resolve an operation to a target (static allowlist or persisted registry). */
+export type SshTargetResolver = (
+  request: SshBootstrapRequest,
+) => SshTargetResolution | Promise<SshTargetResolution>
 
 export interface SshAdapterLogger {
   info(message: string, meta?: unknown): void
@@ -82,6 +100,8 @@ export interface SshAdapterLogger {
 
 export interface SshBootstrapAdapterOptions {
   readonly targets: readonly SshDeployTarget[]
+  /** Persisted target resolver; takes precedence over the static allow-list. */
+  readonly resolveTarget?: SshTargetResolver
   /** Packed release directory containing `manifest.json`. */
   readonly releaseDirectory: string
   /** Override the manifest read from `releaseDirectory` (tests). */
@@ -95,8 +115,30 @@ export interface SshBootstrapAdapterOptions {
   readonly sshBinary?: string
   readonly scpBinary?: string
   readonly sshKeygenBinary?: string
+  readonly sshKeyscanBinary?: string
+  /** sshpass binary for password targets (system package, not npm). */
+  readonly sshPassBinary?: string
   readonly knownHostsFile?: string
   readonly identityFile?: string
+  /**
+   * Self-managed known_hosts for password targets
+   * (`<STARHIVE_HOME>/pki/device-hostkeys`).
+   */
+  readonly deviceKnownHostsFile?: string
+  /** Test seam: pre-built TOFU store (defaults to `deviceKnownHostsFile`). */
+  readonly hostKeyStore?: DeviceHostKeyStore
+  /**
+   * Digest written to the remote `identity` marker. A different control
+   * registering the same HOME is rejected with INSTALL_SLOT_CONFLICT.
+   */
+  readonly installOwnerIdentity?: string
+  /** Called once a real password-mode handshake verifies the TOFU key. */
+  readonly onHostKeyVerified?: (facts: {
+    readonly ref: string
+    readonly host: string
+    readonly port: number
+    readonly fingerprint: string
+  }) => void
   readonly timeouts?: {
     readonly sshMs?: number
     readonly scpMs?: number
@@ -408,6 +450,27 @@ printf 'marker=%s\\n' "$marker"
 printf 'installed=%s\\n' "$installed"
 `
 
+const IDENTITY_SCRIPT = `set -eu
+umask 077
+expected=$1
+claim=$2
+root="$HOME/${REMOTE_ROOT_RELATIVE}"
+identity="$root/identity"
+if [ -f "$identity" ]; then
+  actual=$(cat "$identity" 2>/dev/null || true)
+  if [ "$actual" != "$expected" ]; then echo 'slot=mismatch'; exit 0; fi
+  echo 'slot=owned'
+  exit 0
+fi
+if [ ! -d "$root" ] && [ "$claim" != 1 ]; then echo 'slot=absent'; exit 0; fi
+mkdir -p "$root"
+tmp="$identity.tmp.$$"
+printf '%s\\n' "$expected" > "$tmp"
+chmod 600 "$tmp"
+mv -f "$tmp" "$identity"
+echo 'slot=claimed'
+`
+
 const TOOLS_SCRIPT = `set -eu
 root="$1"
 cd "$root"
@@ -506,8 +569,11 @@ function errorOf(code: string, message: string, retryable: boolean): EnvelopeErr
 export class SystemSshBootstrap implements SshBootstrapPort {
   readonly #options: SshBootstrapAdapterOptions
   readonly #targets = new Map<string, SshDeployTarget>()
+  readonly #hostKeyFingerprints = new Map<string, string>()
+  readonly #verifiedRefs = new Set<string>()
   readonly #manifest: ToolchainManifest
   readonly #now: () => number
+  #hostKeys: DeviceHostKeyStore | undefined
 
   constructor(options: SshBootstrapAdapterOptions) {
     this.#options = options
@@ -532,7 +598,7 @@ export class SystemSshBootstrap implements SshBootstrapPort {
     const steps: DeploymentStep[] = []
     let releaseDigest = request.releaseDigest
     try {
-      const target = this.#target(request)
+      const target = await this.#target(request)
       const requestedIndex =
         request.resumeFrom === undefined
           ? 0
@@ -546,6 +612,8 @@ export class SystemSshBootstrap implements SshBootstrapPort {
           : await this.#executePhase('probing', hooks, steps, async () => {
               return this.#probe(target, request)
             })
+      await this.#verifyInstallSlot(target, facts, request.kind)
+      this.#markHostKeyVerified(target, facts)
       if (releaseDigest === undefined && request.kind !== 'uninstall') {
         releaseDigest = this.#manifest.releaseDigest
       }
@@ -640,8 +708,10 @@ export class SystemSshBootstrap implements SshBootstrapPort {
     let target: SshDeployTarget
     let facts: ProbeFacts
     try {
-      target = this.#target(request)
+      target = await this.#target(request)
       facts = await this.#probe(target, request)
+      await this.#verifyInstallSlot(target, facts, request.kind)
+      this.#markHostKeyVerified(target, facts)
     } catch (error) {
       return {
         status: 'unverified',
@@ -814,7 +884,7 @@ export class SystemSshBootstrap implements SshBootstrapPort {
       PROBE_SCRIPT,
       this.#timeouts().sshMs,
     )
-    if (outcome.code !== 0) throw this.#sshFailure(outcome)
+    if (outcome.code !== 0) throw this.#sshFailure(outcome, this.#isPassword(target))
     const values = parseLines(outcome.stdout)
     const home = values.home ?? ''
     if (home.length === 0) {
@@ -1242,7 +1312,32 @@ export class SystemSshBootstrap implements SshBootstrapPort {
   // remote execution
   // -------------------------------------------------------------------------
 
-  #target(request: SshBootstrapRequest): SshDeployTarget {
+  #target(request: SshBootstrapRequest): Promise<SshDeployTarget> {
+    return this.#resolveTarget(request)
+  }
+
+  async #resolveTarget(request: SshBootstrapRequest): Promise<SshDeployTarget> {
+    const resolver = this.#options.resolveTarget
+    if (resolver !== undefined) {
+      let resolution: SshTargetResolution
+      try {
+        resolution = await resolver(request)
+      } catch {
+        throw new AdapterFailure(
+          'SSH_TARGET_UNKNOWN',
+          'the persisted SSH target could not be resolved',
+          false,
+        )
+      }
+      if ('error' in resolution) {
+        throw new AdapterFailure(
+          resolution.error.code,
+          resolution.error.message,
+          resolution.error.retryable,
+        )
+      }
+      return this.#preparePasswordTarget(resolution.target)
+    }
     if (request.sshTargetRef === undefined) {
       throw new AdapterFailure(
         'SSH_TARGET_UNKNOWN',
@@ -1258,7 +1353,152 @@ export class SystemSshBootstrap implements SshBootstrapPort {
         false,
       )
     }
+    return this.#preparePasswordTarget(target)
+  }
+
+  /**
+   * TOFU before any password is sent: compare the scanned key set with the
+   * self-managed known_hosts file. A changed key fails with HOST_KEY_CHANGED
+   * here, i.e. before sshpass ever starts.
+   */
+  async #preparePasswordTarget(target: SshDeployTarget): Promise<SshDeployTarget> {
+    if ((target.authMode ?? 'key') !== 'password') return target
+    if (target.password === undefined) {
+      throw new AdapterFailure(
+        'CREDENTIAL_REQUIRED',
+        'no SSH password is stored for this device; call devices/credentials/set',
+        false,
+      )
+    }
+    const store = this.#hostKeyStore()
+    if (store === undefined) {
+      throw new AdapterFailure(
+        'HOST_KEY_UNVERIFIED',
+        'password targets require a self-managed known_hosts file',
+        false,
+      )
+    }
+    let registration
+    try {
+      registration = await store.register(target.host, target.port)
+    } catch {
+      throw new AdapterFailure(
+        'HOST_KEY_UNVERIFIED',
+        'the target host key could not be scanned',
+        true,
+      )
+    }
+    if (registration.status === 'changed') {
+      throw new AdapterFailure(
+        'HOST_KEY_CHANGED',
+        'the target host key changed since it was first registered; refusing to send the password',
+        false,
+      )
+    }
+    if (registration.fingerprint !== undefined) {
+      this.#hostKeyFingerprints.set(target.ref, registration.fingerprint)
+    }
     return target
+  }
+
+  #hostKeyStore(): DeviceHostKeyStore | undefined {
+    if (this.#hostKeys !== undefined) return this.#hostKeys
+    const file = this.#options.deviceKnownHostsFile
+    if (file === undefined) return undefined
+    this.#hostKeys = new DeviceHostKeyStore({
+      file,
+      ...(this.#options.sshKeyscanBinary === undefined
+        ? {}
+        : { sshKeyscanBinary: this.#options.sshKeyscanBinary }),
+    })
+    return this.#hostKeys
+  }
+
+  /** A real handshake succeeded; make the TOFU fingerprint displayable. */
+  #markHostKeyVerified(target: SshDeployTarget, _facts: ProbeFacts): void {
+    if ((target.authMode ?? 'key') !== 'password') return
+    if (this.#options.onHostKeyVerified === undefined) return
+    const fingerprint = this.#hostKeyFingerprints.get(target.ref)
+    if (fingerprint === undefined) return
+    if (this.#verifiedRefs.has(target.ref)) return
+    this.#verifiedRefs.add(target.ref)
+    this.#options.onHostKeyVerified({
+      ref: target.ref,
+      host: target.host,
+      port: target.port,
+      fingerprint,
+    })
+  }
+
+  /** Refuse to install over a HOME that another control already claimed. */
+  async #verifyInstallSlot(
+    target: SshDeployTarget,
+    facts: ProbeFacts,
+    kind: SshBootstrapRequest['kind'],
+  ): Promise<void> {
+    const expected = this.#options.installOwnerIdentity
+    if (expected === undefined) return
+    const claim = kind === 'uninstall' ? '0' : '1'
+    const outcome = await this.#remote(
+      target,
+      ['sh', '-s', '--', expected, claim],
+      IDENTITY_SCRIPT,
+      this.#timeouts().sshMs,
+    )
+    if (outcome.code !== 0) {
+      throw new AdapterFailure(
+        'SSH_UNREACHABLE',
+        'the remote install-slot marker could not be checked',
+        true,
+      )
+    }
+    const slot = parseLines(outcome.stdout).slot
+    if (slot === 'mismatch') {
+      throw new AdapterFailure(
+        'INSTALL_SLOT_CONFLICT',
+        'this remote HOME is already registered to a different control instance',
+        false,
+      )
+    }
+    void facts
+  }
+
+  #isPassword(target: SshDeployTarget): boolean {
+    return (target.authMode ?? 'key') === 'password'
+  }
+
+  /** Options shared by password `ssh` and `scp`; isolates global trust. */
+  #passwordConnectionArgs(target: SshDeployTarget): string[] {
+    const store = this.#hostKeyStore()
+    const knownHosts = target.knownHostsFile ?? store?.file
+    const args = [
+      '-F',
+      '/dev/null',
+      '-o',
+      'StrictHostKeyChecking=yes',
+      '-o',
+      'GlobalKnownHostsFile=/dev/null',
+      '-o',
+      'ControlMaster=no',
+      '-o',
+      'ControlPath=none',
+      '-o',
+      'ConnectTimeout=10',
+      '-o',
+      'BatchMode=no',
+      '-o',
+      'PubkeyAuthentication=no',
+      '-o',
+      'KbdInteractiveAuthentication=no',
+      '-o',
+      'PasswordAuthentication=yes',
+    ]
+    if (knownHosts !== undefined) args.push('-o', `UserKnownHostsFile=${knownHosts}`)
+    return args
+  }
+
+  #addressHost(host: string): string {
+    return host.includes(':') ? `[${host}]` : host
   }
 
   async #runRemoteScript(
@@ -1282,7 +1522,7 @@ export class SystemSshBootstrap implements SshBootstrapPort {
       script,
       timeoutMs,
     )
-    if (outcome.code !== 0) throw this.#sshFailure(outcome)
+    if (outcome.code !== 0) throw this.#sshFailure(outcome, this.#isPassword(target))
     return outcome
   }
 
@@ -1293,6 +1533,15 @@ export class SystemSshBootstrap implements SshBootstrapPort {
     timeoutMs: number,
   ): Promise<CommandOutcome> {
     const args = this.#sshArgs(target, commandWords)
+    if (this.#isPassword(target)) {
+      return this.#spawnWithPassword(
+        this.#options.sshBinary ?? 'ssh',
+        args,
+        input,
+        timeoutMs,
+        target.password ?? '',
+      )
+    }
     return this.#spawn(this.#options.sshBinary ?? 'ssh', args, input, timeoutMs)
   }
 
@@ -1308,50 +1557,94 @@ export class SystemSshBootstrap implements SshBootstrapPort {
         false,
       )
     }
-    const args = [
-      '-q',
-      '-r',
-      '-p',
-      '-o',
-      'BatchMode=yes',
-      '-o',
-      'StrictHostKeyChecking=yes',
-      '-o',
-      'ConnectTimeout=10',
+    const args = this.#scpArgs(target, source, destination)
+    const outcome = this.#isPassword(target)
+      ? await this.#spawnWithPassword(
+          this.#options.scpBinary ?? 'scp',
+          args,
+          '',
+          this.#timeouts().scpMs,
+          target.password ?? '',
+        )
+      : await this.#spawn(
+          this.#options.scpBinary ?? 'scp',
+          args,
+          '',
+          this.#timeouts().scpMs,
+        )
+    if (outcome.code !== 0) throw this.#sshFailure(outcome, this.#isPassword(target))
+  }
+
+  #scpArgs(target: SshDeployTarget, source: string, destination: string): string[] {
+    const args = ['-q', '-r', '-p']
+    if (this.#isPassword(target)) {
+      args.push(...this.#passwordConnectionArgs(target))
+    } else {
+      args.push(
+        '-o',
+        'BatchMode=yes',
+        '-o',
+        'StrictHostKeyChecking=yes',
+        '-o',
+        'ConnectTimeout=10',
+      )
+      const knownHosts = target.knownHostsFile ?? this.#options.knownHostsFile
+      if (knownHosts !== undefined) args.push('-o', `UserKnownHostsFile=${knownHosts}`)
+      const identity = target.identityFile ?? this.#options.identityFile
+      if (identity !== undefined) args.push('-i', identity)
+    }
+    args.push(
       '-P',
       String(target.port),
-    ]
-    const knownHosts = target.knownHostsFile ?? this.#options.knownHostsFile
-    if (knownHosts !== undefined) args.push('-o', `UserKnownHostsFile=${knownHosts}`)
-    const identity = target.identityFile ?? this.#options.identityFile
-    if (identity !== undefined) args.push('-i', identity)
-    args.push(source, `${target.user}@${target.host}:${destination}`)
-    const outcome = await this.#spawn(
-      this.#options.scpBinary ?? 'scp',
-      args,
-      '',
-      this.#timeouts().scpMs,
+      source,
+      `${target.user}@${this.#addressHost(target.host)}:${destination}`,
     )
-    if (outcome.code !== 0) throw this.#sshFailure(outcome)
+    return args
   }
 
   #sshArgs(target: SshDeployTarget, commandWords: readonly string[]): string[] {
-    const args = [
-      '-o',
-      'BatchMode=yes',
-      '-o',
-      'StrictHostKeyChecking=yes',
-      '-o',
-      'ConnectTimeout=10',
-      '-p',
-      String(target.port),
-    ]
-    const knownHosts = target.knownHostsFile ?? this.#options.knownHostsFile
-    if (knownHosts !== undefined) args.push('-o', `UserKnownHostsFile=${knownHosts}`)
-    const identity = target.identityFile ?? this.#options.identityFile
-    if (identity !== undefined) args.push('-i', identity)
-    args.push(`${target.user}@${target.host}`, ...commandWords)
+    const args: string[] = []
+    if (this.#isPassword(target)) {
+      args.push(...this.#passwordConnectionArgs(target))
+    } else {
+      args.push(
+        '-o',
+        'BatchMode=yes',
+        '-o',
+        'StrictHostKeyChecking=yes',
+        '-o',
+        'ConnectTimeout=10',
+      )
+      const knownHosts = target.knownHostsFile ?? this.#options.knownHostsFile
+      if (knownHosts !== undefined) args.push('-o', `UserKnownHostsFile=${knownHosts}`)
+      const identity = target.identityFile ?? this.#options.identityFile
+      if (identity !== undefined) args.push('-i', identity)
+    }
+    // The username is always a separate argv slot (`-l`), never glued into an
+    // `user@host` token that OpenSSH could parse as an option.
+    args.push('-p', String(target.port), '-l', target.user)
+    args.push(this.#addressHost(target.host), ...commandWords)
     return args
+  }
+
+  /**
+   * Password mode: sshpass reads the secret from fd 3. The password is never
+   * placed in argv or the environment of any process.
+   */
+  #spawnWithPassword(
+    clientBinary: string,
+    clientArgs: readonly string[],
+    input: string,
+    timeoutMs: number,
+    password: string,
+  ): Promise<CommandOutcome> {
+    return this.#spawn(
+      this.#options.sshPassBinary ?? 'sshpass',
+      ['-d', '3', clientBinary, ...clientArgs],
+      input,
+      timeoutMs,
+      { password, passwordMode: true },
+    )
   }
 
   #spawn(
@@ -1359,19 +1652,41 @@ export class SystemSshBootstrap implements SshBootstrapPort {
     args: readonly string[],
     input: string,
     timeoutMs: number,
+    options: { password?: string; passwordMode?: boolean } = {},
   ): Promise<CommandOutcome> {
     return new Promise((resolvePromise, reject) => {
+      const passwordMode = options.password !== undefined
+      const env = { ...process.env }
+      // Never inherit a caller-set SSHPASS: the secret travels on fd 3 only.
+      delete env.SSHPASS
       const child = spawn(binary, args, {
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: { ...process.env },
+        stdio: passwordMode
+          ? ['pipe', 'pipe', 'pipe', 'pipe']
+          : ['pipe', 'pipe', 'pipe'],
+        env,
+        // A dedicated process group lets a timeout kill sshpass *and* the ssh
+        // client it started, not just the direct child.
+        detached: true,
       })
       let stdout = ''
       let stderr = ''
       let settled = false
+      const killTree = (): void => {
+        try {
+          if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL')
+          else child.kill('SIGKILL')
+        } catch {
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // The process already exited.
+          }
+        }
+      }
       const timer = setTimeout(() => {
         if (settled) return
         settled = true
-        child.kill('SIGKILL')
+        killTree()
         reject(new AdapterFailure('SSH_TIMEOUT', 'the SSH command timed out', true))
       }, timeoutMs)
       timer.unref?.()
@@ -1387,10 +1702,15 @@ export class SystemSshBootstrap implements SshBootstrapPort {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        const missing =
+          options.passwordMode === true &&
+          (error as NodeJS.ErrnoException).code === 'ENOENT'
         reject(
           new AdapterFailure(
-            'SSH_UNREACHABLE',
-            `the SSH client could not run: ${error.name}`,
+            missing ? 'SSH_PASS_UNAVAILABLE' : 'SSH_UNREACHABLE',
+            missing
+              ? 'the sshpass binary is not installed on the control host'
+              : `the SSH client could not run: ${error.name}`,
             true,
           ),
         )
@@ -1403,11 +1723,46 @@ export class SystemSshBootstrap implements SshBootstrapPort {
       })
       child.stdin.on('error', () => {})
       child.stdin.end(input)
+      if (passwordMode) {
+        const secretFd = (child.stdio as unknown[])[3] as
+          | { end(chunk: string): void; on(event: string, listener: () => void): void }
+          | undefined
+        if (secretFd !== undefined) {
+          secretFd.on('error', () => {})
+          // sshpass -d reads one line; the schema guarantees no CR/LF inside.
+          secretFd.end(`${options.password ?? ''}\n`)
+        }
+      }
     })
   }
 
-  #sshFailure(outcome: CommandOutcome): AdapterFailure {
+  #sshFailure(outcome: CommandOutcome, passwordMode = false): AdapterFailure {
     const stderr = outcome.stderr
+    // sshpass 1.09 semantics: 5 = invalid/incorrect password, 6 = host public
+    // key unknown, 7 = host public key changed. The WP-P3 real ivo-wsl
+    // acceptance disproved the earlier plan assumption "6 = wrong password";
+    // these mappings follow the tool and are covered by stable tests.
+    if (passwordMode && outcome.code === 5) {
+      return new AdapterFailure(
+        'SSH_AUTH_FAILED',
+        'password authentication was refused by the target',
+        false,
+      )
+    }
+    if (passwordMode && outcome.code === 6) {
+      return new AdapterFailure(
+        'HOST_KEY_UNVERIFIED',
+        'sshpass reported an unknown host public key',
+        false,
+      )
+    }
+    if (passwordMode && outcome.code === 7) {
+      return new AdapterFailure(
+        'HOST_KEY_CHANGED',
+        'sshpass reported that the target host key changed',
+        false,
+      )
+    }
     if (
       stderr.includes('Host key verification failed') ||
       stderr.includes('REMOTE HOST IDENTIFICATION HAS CHANGED')
@@ -1421,7 +1776,9 @@ export class SystemSshBootstrap implements SshBootstrapPort {
     if (stderr.includes('Permission denied')) {
       return new AdapterFailure(
         'SSH_AUTH_FAILED',
-        'SSH key authentication was refused (BatchMode, no prompt)',
+        passwordMode
+          ? 'password authentication was refused by the target'
+          : 'SSH key authentication was refused (BatchMode, no prompt)',
         false,
       )
     }
@@ -1440,6 +1797,7 @@ export class SystemSshBootstrap implements SshBootstrapPort {
   }
 
   async #verifyPinnedHostKey(target: SshDeployTarget): Promise<void> {
+    if (this.#isPassword(target)) return
     const expected = target.hostKeyFingerprint
     if (expected === undefined) return
     const knownHosts = target.knownHostsFile ?? this.#options.knownHostsFile

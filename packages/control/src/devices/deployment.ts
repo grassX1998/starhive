@@ -129,6 +129,8 @@ export interface DeploymentServiceOptions {
   readonly brokerConnected?: (deviceId: string) => boolean
   /** Tests may disable the background kick and call `execute()` explicitly. */
   readonly autoExecute?: boolean
+  /** Controlled warning sink for background execution failures. */
+  readonly warn?: (message: string, detail?: Record<string, unknown>) => void
 }
 
 function str(row: Row, key: string): string {
@@ -174,6 +176,7 @@ export class DeploymentService {
   readonly #autoExecute: boolean
   readonly #managedSessionCount: (deviceId: string) => number
   readonly #brokerConnected: (deviceId: string) => boolean
+  readonly #warn: (message: string, detail?: Record<string, unknown>) => void
 
   constructor(options: DeploymentServiceOptions) {
     this.store = options.store
@@ -183,6 +186,7 @@ export class DeploymentService {
     this.#autoExecute = options.autoExecute !== false
     this.#managedSessionCount = options.managedSessionCount ?? (() => 0)
     this.#brokerConnected = options.brokerConnected ?? (() => false)
+    this.#warn = options.warn ?? (() => {})
   }
 
   // -------------------------------------------------------------------------
@@ -423,6 +427,20 @@ export class DeploymentService {
 
   /** Drive one operation through the port; failures become a recorded state. */
   async execute(operationId: string): Promise<void> {
+    try {
+      await this.#execute(operationId)
+    } catch (error) {
+      // A background kick must never surface as an unhandled rejection. Log
+      // only stable identities: the operation id and an error code. Never log
+      // a target, a decrypted password or the raw error message.
+      this.#warn('[starhive-devices] deployment execution failed before the adapter settled', {
+        operationId,
+        code: error instanceof DeviceError ? error.code : 'DEPLOYMENT_EXECUTION_FAILED',
+      })
+    }
+  }
+
+  async #execute(operationId: string): Promise<void> {
     const row = this.#repo.get('get_operation', operationId)
     if (row === undefined) return
     const state = str(row, 'state') as DeploymentState
@@ -480,6 +498,10 @@ export class DeploymentService {
         // The store itself is unhealthy; there is no further durable fact to
         // record. The operation stays in its last committed (non-terminal) state
         // and startup recovery reports it.
+        this.#warn('[starhive-devices] deployment failure could not be persisted', {
+          operationId,
+          code: 'DEPLOYMENT_STATE_WRITE_FAILED',
+        })
       }
     }
   }

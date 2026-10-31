@@ -20,6 +20,7 @@
  */
 import { z } from 'zod'
 import { agentIdSchema, deviceIdSchema } from './ids.js'
+import { deviceSshTargetViewSchema } from './deviceSsh.js'
 import { ttyGenerationSchema } from './tty.js'
 import { ttyStreamIdV2Schema } from './ttyV2.js'
 
@@ -418,6 +419,8 @@ export const deviceDtoV2Schema = z
     deployment: deviceDeploymentSchema,
     metrics: deviceMetricsViewSchema,
     tools: z.array(toolStatusSchema),
+    /** SSH registration facts; absent for observed devices without a target. */
+    ssh: deviceSshTargetViewSchema.optional(),
   })
   .strict()
 export type DeviceDtoV2 = z.infer<typeof deviceDtoV2Schema>

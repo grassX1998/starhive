@@ -17,9 +17,13 @@ import { z } from 'zod'
 import {
   agentIdSchema,
   agentSessionIdSchema,
+  deviceCredentialClearSchema,
+  deviceCredentialSetSchema,
+  deviceEnrollRequestSchema,
   deviceIdSchema,
   displayNameSchema,
   instanceIdSchema,
+  normalizeSshHost,
   operationIdSchema,
   pathSchema,
   sha256HexSchema,
@@ -154,7 +158,11 @@ const revisionSchema = z.number().int().nonnegative()
 const emptySchema = z.object({}).strict()
 const listSchema = z.object({ includePending: z.boolean().optional() }).strict()
 const deviceSchema = z.object({ deviceId: deviceIdSchema }).strict()
-const enrollSchema = z
+/**
+ * Internal seam for preconfigured key targets (acceptance/local deployments).
+ * The public `devices/enroll` schema rejects `sshTargetRef` structurally.
+ */
+const enrollRefSchema = z
   .object({
     requestKey: requestKeySchema,
     sshTargetRef: z.string().min(1).max(128),
@@ -284,6 +292,29 @@ function requestHash(fields: Record<string, unknown>): string {
   return sha256(JSON.stringify(fields))
 }
 
+/**
+ * Exact hash input list for public enrollment (M3).
+ *
+ * The password (and any password-derived value) must never appear here; tests
+ * assert this key set structurally so a future field addition is visible.
+ */
+export function publicEnrollRequestHashFields(input: {
+  readonly host: string
+  readonly port: number
+  readonly username: string
+  readonly name: string
+  readonly toolchainManifestId: string
+}): Record<string, unknown> {
+  return {
+    endpoint: 'devices/enroll',
+    host: normalizeSshHost(input.host),
+    port: input.port,
+    username: input.username,
+    name: input.name,
+    toolchainManifestId: input.toolchainManifestId,
+  }
+}
+
 export class DeviceApiService {
   readonly devices: DeviceService
   readonly policy: PolicyService
@@ -354,18 +385,59 @@ export class DeviceApiService {
     return this.#requireV2(input.deviceId)
   }
 
+  /**
+   * Public four-element registration.
+   *
+   * The request hash covers only non-secret metadata
+   * ({@link publicEnrollRequestHashFields}); the password is deliberately absent.
+   */
   enroll(payload: unknown): {
     deviceId: string
     enrollmentId: string
     operationId: string
   } {
-    const input = parse(enrollSchema, payload, 'devices/enroll')
+    const input = parse(deviceEnrollRequestSchema, payload, 'devices/enroll')
+    this.#authorize('device.deploy')
+    const toolchainManifestId = input.toolchainManifestId ?? this.#defaultToolchainManifestId()
+    const name = input.name ?? input.host
+    return this.devices.enrollPassword({
+      requestKey: input.requestKey,
+      requestHash: requestHash(
+        publicEnrollRequestHashFields({
+          host: input.host,
+          port: input.port,
+          username: input.username,
+          name,
+          toolchainManifestId,
+        }),
+      ),
+      host: input.host,
+      port: input.port,
+      username: input.username,
+      password: input.password,
+      name,
+      toolchainManifestId,
+    })
+  }
+
+  /**
+   * Internal seam: enroll against a preconfigured key target.
+   *
+   * This is not the product surface (the web client never calls it); acceptance
+   * harnesses use it for hosts where control already owns a passwordless key.
+   */
+  enrollRef(payload: unknown): {
+    deviceId: string
+    enrollmentId: string
+    operationId: string
+  } {
+    const input = parse(enrollRefSchema, payload, 'devices/enroll-ref')
     this.#authorize('device.deploy')
     const toolchainManifestId = input.toolchainManifestId ?? this.#defaultToolchainManifestId()
     return this.devices.enroll({
       requestKey: input.requestKey,
       requestHash: requestHash({
-        endpoint: 'devices/enroll',
+        endpoint: 'devices/enroll-ref',
         sshTargetRef: input.sshTargetRef,
         name: input.name,
         toolchainManifestId,
@@ -374,6 +446,32 @@ export class DeviceApiService {
       name: input.name,
       toolchainManifestId,
     })
+  }
+
+  /** First store or rotation of a password; the plaintext is never echoed. */
+  credentialsSet(payload: unknown): {
+    deviceId: string
+    revision: number
+    authMode: 'password'
+  } {
+    const input = parse(deviceCredentialSetSchema, payload, 'devices/credentials/set')
+    this.#authorize('device.deploy')
+    return this.devices.setCredential({
+      requestKey: input.requestKey,
+      requestHash: requestHash({
+        endpoint: 'devices/credentials/set',
+        deviceId: input.deviceId,
+      }),
+      deviceId: input.deviceId,
+      password: input.password,
+    })
+  }
+
+  /** Explicit removal; active deployments answer OPERATION_BUSY. */
+  credentialsClear(payload: unknown): { deviceId: string; cleared: boolean } {
+    const input = parse(deviceCredentialClearSchema, payload, 'devices/credentials/clear')
+    this.#authorize('device.deploy')
+    return this.devices.clearCredential(input.deviceId)
   }
 
   /** Toolchain manifests the enrollment UI may choose (WP05 registry stand-in). */
@@ -945,6 +1043,9 @@ export type DeviceApiPort = Pick<
   | 'list'
   | 'get'
   | 'enroll'
+  | 'enrollRef'
+  | 'credentialsSet'
+  | 'credentialsClear'
   | 'manifests'
   | 'approve'
   | 'reject'

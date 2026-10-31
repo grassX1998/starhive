@@ -10,6 +10,9 @@
  * @module @starhive/control/devices
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { createHash } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { SERVICE_NAME as STORE_SERVICE } from '../core/store/index.js'
 import {
@@ -18,8 +21,9 @@ import {
   readToolchainManifest,
   type SshBootstrapPort,
   type SshDeployTarget,
+  type SshTargetResolver,
 } from '../transport/index.js'
-import { Config, resolveDevicesConfig } from './config.js'
+import { Config, resolveDevicesConfig, type ResolvedDevicesConfig } from './config.js'
 import {
   DeviceService,
   type DeviceAdmissionSink,
@@ -38,9 +42,68 @@ export const provide = 'starhive.devices'
 
 export { Config }
 
+/** Digest that identifies this control instance in the remote install marker. */
+export function installOwnerIdentity(selfDeviceId: string | undefined): string {
+  return createHash('sha256')
+    .update(`starhive-install-owner:${selfDeviceId ?? 'control'}`, 'utf8')
+    .digest('hex')
+}
+
+/**
+ * Product preflight (M4): a usable `ssh` bootstrap needs the system sshpass
+ * binary, the packed release directory and the control URL/PKI/SPKI config.
+ * Missing pieces are reported explicitly instead of failing every enrollment.
+ */
+export function assertSshPreflight(resolved: ResolvedDevicesConfig): string[] {
+  if (resolved.sshBootstrapMode !== 'ssh') return []
+  const problems: string[] = []
+  const sshpass = resolved.sshPassBinary ?? 'sshpass'
+  const probe = spawnSync(sshpass, ['-V'], { stdio: 'ignore' })
+  if ((probe.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+    problems.push(`sshBootstrapMode=ssh requires the system binary "${sshpass}" (install sshpass)`)
+  }
+  if (resolved.sshReleaseDir === undefined || !existsSync(resolved.sshReleaseDir)) {
+    problems.push('sshBootstrapMode=ssh requires an existing sshReleaseDir with manifest.json')
+  }
+  if (resolved.sshControlUrl === undefined) {
+    problems.push('sshBootstrapMode=ssh requires sshControlUrl')
+  }
+  if (resolved.sshPkiDir === undefined) {
+    problems.push('sshBootstrapMode=ssh requires sshPkiDir')
+  }
+  if (
+    resolved.sshControlSpkiSha256 === undefined ||
+    !/^[a-f0-9]{64}$/.test(resolved.sshControlSpkiSha256)
+  ) {
+    problems.push('sshBootstrapMode=ssh requires sshControlSpkiSha256 (64 lowercase hex)')
+  }
+  return problems
+}
+
+/** Optional adapter budgets; production defaults apply when unset. */
+function sshTimeoutOptions(
+  resolved: ResolvedDevicesConfig,
+): { sshMs?: number; scpMs?: number; activateMs?: number } | undefined {
+  const timeouts = {
+    ...(resolved.sshTimeoutMs === undefined ? {} : { sshMs: resolved.sshTimeoutMs }),
+    ...(resolved.sshScpTimeoutMs === undefined ? {} : { scpMs: resolved.sshScpTimeoutMs }),
+    ...(resolved.sshActivateTimeoutMs === undefined
+      ? {}
+      : { activateMs: resolved.sshActivateTimeoutMs }),
+  }
+  return Object.keys(timeouts).length === 0 ? undefined : timeouts
+}
+
 /** Build the configured SSH adapter; `undefined` fails deployments closed. */
 function createSshBootstrap(
   resolved: ReturnType<typeof resolveDevicesConfig>,
+  resolveTarget: SshTargetResolver,
+  onHostKeyVerified: (facts: {
+    ref: string
+    host: string
+    port: number
+    fingerprint: string
+  }) => void,
 ): SshBootstrapPort | undefined {
   if (resolved.sshBootstrapMode === 'local' && resolved.sshBootstrapRoot !== undefined) {
     return new LocalLoopbackSshBootstrap({ root: resolved.sshBootstrapRoot })
@@ -72,6 +135,7 @@ function createSshBootstrap(
   }))
   return new SystemSshBootstrap({
     targets,
+    resolveTarget,
     releaseDirectory: resolved.sshReleaseDir,
     manifest: readToolchainManifest(resolved.sshReleaseDir),
     pki: {
@@ -83,12 +147,27 @@ function createSshBootstrap(
     },
     controlUrl: resolved.sshControlUrl,
     controlSpkiSha256: resolved.sshControlSpkiSha256 ?? '',
+    // Password targets are isolated to control's own known_hosts and the
+    // remote install slot is claimed by this control identity.
+    deviceKnownHostsFile:
+      resolved.sshDeviceKnownHostsFile ?? join(pkiRoot, 'device-hostkeys'),
+    installOwnerIdentity: installOwnerIdentity(resolved.selfDeviceId),
+    onHostKeyVerified,
+    ...(resolved.sshPassBinary === undefined
+      ? {}
+      : { sshPassBinary: resolved.sshPassBinary }),
+    ...(resolved.sshKeyscanBinary === undefined
+      ? {}
+      : { sshKeyscanBinary: resolved.sshKeyscanBinary }),
     ...(resolved.sshKnownHostsFile === undefined
       ? {}
       : { knownHostsFile: resolved.sshKnownHostsFile }),
     ...(resolved.sshIdentityFile === undefined
       ? {}
       : { identityFile: resolved.sshIdentityFile }),
+    ...(sshTimeoutOptions(resolved) === undefined
+      ? {}
+      : { timeouts: sshTimeoutOptions(resolved) }),
   })
 }
 
@@ -119,8 +198,36 @@ export function apply(ctx: Context, config: Config): void {
       ? (transport as unknown as MetricsVolatileSource)
       : undefined
   let sshBootstrap: SshBootstrapPort | undefined
+  const preflight = assertSshPreflight(resolved)
+  if (preflight.length > 0) {
+    ctx.logger.warn('[starhive-devices] SSH bootstrap preflight failed', {
+      problems: preflight,
+    })
+  }
+  // The adapter is built before the service, but target/credential resolution
+  // and TOFU persistence are owned by the service. This holder breaks the
+  // construction cycle without snapshotting targets.
+  const holder: {
+    resolveTarget?: SshTargetResolver
+    service?: DeviceService
+  } = {}
   try {
-    sshBootstrap = createSshBootstrap(resolved)
+    sshBootstrap = createSshBootstrap(
+      resolved,
+      (request) => {
+        if (holder.service === undefined) {
+          return {
+            error: {
+              code: 'SSH_TARGET_UNKNOWN',
+              message: 'the devices service is not assembled yet',
+              retryable: true,
+            },
+          }
+        }
+        return holder.service.resolveSshDeploymentTarget(request)
+      },
+      (facts) => holder.service?.recordHostKeyVerified(facts),
+    )
   } catch (error) {
     // A missing/corrupt release must not prevent control from starting; every
     // deployment still fails closed because no adapter is mounted.
@@ -140,7 +247,9 @@ export function apply(ctx: Context, config: Config): void {
     brokerConnected: (deviceId) =>
       (transport as DeviceServiceOptions['transport']).getDevice(deviceId) !== undefined,
     recoverPendingOnStart: true,
+    warn: (message, detail) => ctx.logger.warn(message, detail),
   })
+  holder.service = service
   service.start()
   try {
     ctx.provide(provide, service)

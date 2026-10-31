@@ -62,6 +62,21 @@ export interface Config {
   /** known_hosts and client identity overrides (defaults: ssh config). */
   sshKnownHostsFile?: string
   sshIdentityFile?: string
+  /** sshpass binary for password targets (system package, default `sshpass`). */
+  sshPassBinary?: string
+  /** ssh-keyscan binary used for TOFU registration (default `ssh-keyscan`). */
+  sshKeyscanBinary?: string
+  /** Self-managed known_hosts for password targets (`<pki>/device-hostkeys`). */
+  sshDeviceKnownHostsFile?: string
+  /** AES-256-GCM credential key (`<pki>/device-cred.key`). */
+  sshCredentialKeyPath?: string
+  /**
+   * SSH command budget (ms). Defaults to the adapter's production values;
+   * slow links (measured ZeroTier throughput) may raise the transfer budget.
+   */
+  sshTimeoutMs?: number
+  sshScpTimeoutMs?: number
+  sshActivateTimeoutMs?: number
 }
 
 /** Schemastery validator for {@link Config}. */
@@ -92,6 +107,13 @@ export const Config: Schema<Config> = Schema.object({
   sshPkiDir: Schema.string().description('control PKI directory'),
   sshKnownHostsFile: Schema.string().description('known_hosts override'),
   sshIdentityFile: Schema.string().description('SSH client identity override'),
+  sshPassBinary: Schema.string().description('sshpass binary override'),
+  sshKeyscanBinary: Schema.string().description('ssh-keyscan binary override'),
+  sshDeviceKnownHostsFile: Schema.string().description('self-managed known_hosts for password targets'),
+  sshCredentialKeyPath: Schema.string().description('device credential AES key path'),
+  sshTimeoutMs: Schema.number().min(1).description('SSH command timeout (ms)'),
+  sshScpTimeoutMs: Schema.number().min(1).description('release transfer timeout (ms)'),
+  sshActivateTimeoutMs: Schema.number().min(1).description('broker activation timeout (ms)'),
 })
 
 /** Fully resolved runtime config. */
@@ -111,6 +133,13 @@ export interface ResolvedDevicesConfig {
   sshPkiDir?: string
   sshKnownHostsFile?: string
   sshIdentityFile?: string
+  sshPassBinary?: string
+  sshKeyscanBinary?: string
+  sshDeviceKnownHostsFile?: string
+  sshCredentialKeyPath?: string
+  sshTimeoutMs?: number
+  sshScpTimeoutMs?: number
+  sshActivateTimeoutMs?: number
 }
 
 function nonNegative(value: number | undefined, fallback: number, field: string): number {
@@ -119,6 +148,13 @@ function nonNegative(value: number | undefined, fallback: number, field: string)
     throw new Error(`devices config: ${field} must be a non-negative finite number`)
   }
   return resolved
+}
+
+function positiveInteger(value: number, field: string): number {
+  if (!Number.isInteger(value) || value < 1) {
+    throw new Error(`devices config: ${field} must be a positive integer`)
+  }
+  return value
 }
 
 function requireText(value: unknown, field: string): string {
@@ -247,5 +283,31 @@ export function resolveDevicesConfig(options: Config = {}): ResolvedDevicesConfi
     ...(optionalSsh(options.sshIdentityFile) === undefined
       ? {}
       : { sshIdentityFile: optionalSsh(options.sshIdentityFile) }),
+    ...(optionalSsh(options.sshPassBinary) === undefined
+      ? {}
+      : { sshPassBinary: optionalSsh(options.sshPassBinary) }),
+    ...(optionalSsh(options.sshKeyscanBinary) === undefined
+      ? {}
+      : { sshKeyscanBinary: optionalSsh(options.sshKeyscanBinary) }),
+    ...(optionalSsh(options.sshDeviceKnownHostsFile) === undefined
+      ? {}
+      : { sshDeviceKnownHostsFile: optionalSsh(options.sshDeviceKnownHostsFile) }),
+    ...(optionalSsh(options.sshCredentialKeyPath) === undefined
+      ? {}
+      : { sshCredentialKeyPath: optionalSsh(options.sshCredentialKeyPath) }),
+    ...(options.sshTimeoutMs === undefined
+      ? {}
+      : { sshTimeoutMs: positiveInteger(options.sshTimeoutMs, 'sshTimeoutMs') }),
+    ...(options.sshScpTimeoutMs === undefined
+      ? {}
+      : { sshScpTimeoutMs: positiveInteger(options.sshScpTimeoutMs, 'sshScpTimeoutMs') }),
+    ...(options.sshActivateTimeoutMs === undefined
+      ? {}
+      : {
+          sshActivateTimeoutMs: positiveInteger(
+            options.sshActivateTimeoutMs,
+            'sshActivateTimeoutMs',
+          ),
+        }),
   }
 }

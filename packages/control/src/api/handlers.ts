@@ -815,6 +815,14 @@ export function createStarhiveApiHandler(
 
     'devices/enroll': (payload) => requireDeviceOps(deps).enroll(payload),
 
+    // Internal seam for preconfigured key targets; not the product surface.
+    'devices/enroll-ref': (payload) => requireDeviceOps(deps).enrollRef(payload),
+
+    'devices/credentials/set': (payload) => requireDeviceOps(deps).credentialsSet(payload),
+
+    'devices/credentials/clear': (payload) =>
+      requireDeviceOps(deps).credentialsClear(payload),
+
     'devices/manifests': (payload) => requireDeviceOps(deps).manifests(payload),
 
     'devices/approve': (payload) => requireDeviceOps(deps).approve(payload),

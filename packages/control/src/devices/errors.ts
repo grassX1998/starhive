@@ -21,6 +21,11 @@ export type DeviceErrorCode =
   | 'NOT_IMPLEMENTED'
   | 'OPERATION_BLOCKED'
   | 'BOOTSTRAP_FAILED'
+  | 'TARGET_ALREADY_REGISTERED'
+  | 'INSTALL_SLOT_CONFLICT'
+  | 'CREDENTIAL_REQUIRED'
+  | 'CREDENTIAL_NOT_APPLICABLE'
+  | 'CREDENTIAL_CORRUPT'
 
 export class DeviceError extends Error {
   readonly code: DeviceErrorCode
