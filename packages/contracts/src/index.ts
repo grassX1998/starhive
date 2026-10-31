@@ -66,6 +66,13 @@ export * from './vault.js'
 export * from './envelope.js'
 export * from './envelopeV2.js'
 export * from './durable.js'
+// Gateway architecture: instance identity, relay config, enrollment, OTA and
+// the `/maintenance` channel. Pure schemas only (no IO).
+export * from './gatewayErrors.js'
+export * from './gatewayV2.js'
+export * from './enrollmentV2.js'
+export * from './operationsV2.js'
+export * from './maintenanceV2.js'
 // M4: review configuration/result and memory fact/index/candidate contracts.
 export * from './review.js'
 export * from './memory.js'

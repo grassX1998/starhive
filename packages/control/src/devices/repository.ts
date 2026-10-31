@@ -39,6 +39,10 @@ export const ACTIVE_DEPLOYMENT_STATES = [
   'activating',
   'awaiting_connection',
   'rolling_back',
+  // OTA-only outcomes from contracts `OTA_ACTIVE_OPERATION_STATES`: both keep
+  // the slot until an explicit resolution, so a second mutation cannot start.
+  'recovery_required',
+  'awaiting_final_receipt',
 ] as const
 
 const ACTIVE_STATE_LIST = ACTIVE_DEPLOYMENT_STATES.map((state) => `'${state}'`).join(', ')
@@ -205,6 +209,27 @@ export const DEVICES_MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    id: 'devices/0005-ota-operation-fields',
+    up({ exec }) {
+      // Additive only: the classic columns and the SSH path stay readable.
+      // OTA-specific facts are separate so `request_key`/`request_hash`
+      // idempotency and the existing operation projection are unchanged.
+      exec(`
+        ALTER TABLE ${DEPLOYMENT_OPERATIONS_TABLE} ADD COLUMN identity_generation INTEGER;
+        ALTER TABLE ${DEPLOYMENT_OPERATIONS_TABLE} ADD COLUMN approval_revision INTEGER;
+        ALTER TABLE ${DEPLOYMENT_OPERATIONS_TABLE} ADD COLUMN maintenance_epoch TEXT;
+        ALTER TABLE ${DEPLOYMENT_OPERATIONS_TABLE} ADD COLUMN expected_current_digest TEXT;
+        ALTER TABLE ${DEPLOYMENT_OPERATIONS_TABLE} ADD COLUMN target_digest TEXT;
+        ALTER TABLE ${DEPLOYMENT_OPERATIONS_TABLE} ADD COLUMN manifest_digest TEXT;
+        ALTER TABLE ${DEPLOYMENT_OPERATIONS_TABLE} ADD COLUMN expected_state_version INTEGER;
+        ALTER TABLE ${DEPLOYMENT_OPERATIONS_TABLE} ADD COLUMN phase_seq INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE ${DEPLOYMENT_OPERATIONS_TABLE} ADD COLUMN cleanup_state TEXT;
+        ALTER TABLE ${DEPLOYMENT_OPERATIONS_TABLE} ADD COLUMN deadline TEXT;
+        ALTER TABLE ${DEPLOYMENT_OPERATIONS_TABLE} ADD COLUMN force INTEGER NOT NULL DEFAULT 0;
+      `)
+    },
+  },
 ]
 
 /** Every statement the devices domain may execute. */
@@ -310,6 +335,20 @@ export const DEVICES_STATEMENTS = {
     UPDATE ${DEPLOYMENT_OPERATIONS_TABLE}
     SET state = ?, phase = ?, release_digest = ?, previous_release_digest = ?,
         steps_json = ?, error_json = ?, updated_at = ?
+    WHERE id = ?
+  `,
+  /** OTA-only facts; classic columns keep their existing update path. */
+  update_operation_ota: `
+    UPDATE ${DEPLOYMENT_OPERATIONS_TABLE}
+    SET identity_generation = ?, approval_revision = ?, maintenance_epoch = ?,
+        expected_current_digest = ?, target_digest = ?, manifest_digest = ?,
+        expected_state_version = ?, phase_seq = ?, cleanup_state = ?,
+        deadline = ?, force = ?, updated_at = ?
+    WHERE id = ?
+  `,
+  set_operation_cleanup_state: `
+    UPDATE ${DEPLOYMENT_OPERATIONS_TABLE}
+    SET cleanup_state = ?, updated_at = ?
     WHERE id = ?
   `,
   set_operation_reboot_persistent: `
