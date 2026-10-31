@@ -1,47 +1,58 @@
 /**
- * Deployment operation orchestration (oracle-plan §2.4/§2.5, §3.3, §4).
+ * OTA deployment operation orchestration (gateway-plan §7.1, §7.3, §7.7).
  *
- * `devices` owns the durable operation record and the state machine; the SSH
- * mechanics live behind {@link SshBootstrapPort} (transport). This module:
+ * The devices domain owns the durable operation record and the projection of
+ * device-reported maintenance facts. The end-to-end `/maintenance` channel is
+ * reached only through {@link OtaLifecyclePort}: this module never opens SSH,
+ * never carries a download URL and never invents a phase from transport
+ * liveness.
  *
- *   - accepts an operation idempotently by `requestKey` + normalized hash;
- *   - rejects a second concurrent mutation for the same device;
- *   - drives `queued → probing → … → awaiting_connection/succeeded/failed`
- *     with validated transitions and bounded step results;
- *   - applies the returned public identity and tool facts to the enrollment
- *     records in the same transaction as the final state.
+ * Key rules implemented here:
  *
- * Approval state is deliberately absent here: a successful deployment leaves
- * the device pending (or approved if it already was), and `approved` never
- * implies `ready` (oracle-plan §2.3/§7.1).
+ *   - acceptance is idempotent by `requestKey` + public `requestHash`;
+ *   - only an approved device may start an upgrade/rollback/rotation/uninstall;
+ *   - a per-device mutation slot is held by `OTA_ACTIVE_OPERATION_STATES`,
+ *     including `recovery_required` and `awaiting_final_receipt`;
+ *   - an offline device stays `queued`; nothing is reported as `probing` until
+ *     the supervisor's durable event says so;
+ *   - `phaseSeq` is monotonic and same-phase duplicates are ignored, while a
+ *     conflicting sequence is refused;
+ *   - `succeeded` for upgrade/rollback is derived only from the **target
+ *     digest's broker becoming active over `/node`**, never from a supervisor
+ *     event or result;
+ *   - reconnect/recovery sends metadata-only reconciliation first and never
+ *     replays an operation whose side effects are already in flight.
  *
  * @module @starhive/control/devices/deployment
  */
 import { randomUUID } from 'node:crypto'
 import {
-  deploymentOperationDtoSchema,
+  maintenanceCommandPayloadSchema,
+  maintenanceEventPayloadSchema,
+  maintenanceResultPayloadSchema,
+  otaOperationStateSchema,
+  type CleanupState,
   type DeploymentKind,
-  type DeploymentOperationDto,
-  type DeploymentState,
-  type DeploymentStep,
   type EnvelopeError,
+  type MaintenanceCommandPayload,
+  type MaintenanceEventPayload,
+  type MaintenanceOperationKind,
+  type MaintenanceReconcileOperation,
+  type MaintenanceReconcilePayload,
+  type MaintenanceResultPayload,
+  type OtaOperationState,
   type ToolKind,
   type ToolStatus,
+  type DeploymentStep,
 } from '@starhive/contracts'
 import type { RepositoryHandle, Row, StoreService } from '../core/store/index.js'
-import type {
-  SshBootstrapPort,
-  SshBootstrapRecovery,
-  SshBootstrapRequest,
-  SshBootstrapResult,
-} from '../transport/index.js'
 import { DeviceError } from './errors.js'
 import type { DEVICES_STATEMENTS } from './repository.js'
 
 type DevicesRepository = RepositoryHandle<typeof DEVICES_STATEMENTS>
 
-/** States that still occupy the per-device mutation slot. */
-const ACTIVE_STATES: readonly DeploymentState[] = [
+/** States that keep the per-device mutation slot (contracts `OTA_ACTIVE...`). */
+const ACTIVE_STATES: readonly OtaOperationState[] = [
   'queued',
   'probing',
   'staging',
@@ -50,20 +61,12 @@ const ACTIVE_STATES: readonly DeploymentState[] = [
   'activating',
   'awaiting_connection',
   'rolling_back',
+  'recovery_required',
+  'awaiting_final_receipt',
 ]
 
-/** Phases the SSH adapter can re-enter after a restart. */
-const RUN_PHASES: readonly DeploymentState[] = [
-  'queued',
-  'probing',
-  'staging',
-  'verifying',
-  'installing',
-  'activating',
-]
-
-/** States that stop `waitFor` and allow a new attempt. */
-const SETTLED_STATES: readonly DeploymentState[] = [
+/** States that stop `waitFor`; `awaiting_connection` is settled for polling. */
+const SETTLED_STATES: readonly OtaOperationState[] = [
   'succeeded',
   'awaiting_connection',
   'failed',
@@ -71,20 +74,63 @@ const SETTLED_STATES: readonly DeploymentState[] = [
   'rollback_failed',
 ]
 
-/** Validated state machine (oracle-plan §2.4). */
-const ALLOWED_TRANSITIONS: Record<DeploymentState, readonly DeploymentState[]> = {
-  queued: ['probing', 'failed'],
-  probing: ['staging', 'failed'],
-  staging: ['verifying', 'failed'],
-  verifying: ['installing', 'failed'],
-  installing: ['activating', 'failed'],
-  activating: ['awaiting_connection', 'succeeded', 'failed'],
-  awaiting_connection: ['succeeded', 'failed'],
-  succeeded: [],
-  failed: ['rolling_back'],
-  rolling_back: ['rolled_back', 'rollback_failed'],
-  rolled_back: [],
-  rollback_failed: [],
+/** Confirmation order for one durable phase sequence. */
+export type PhaseSequenceResult = 'applied' | 'duplicate' | 'rejected'
+
+/** One maintenance command queued to a device supervisor. */
+export interface OtaLifecyclePort {
+  /** Current admitted maintenance epoch; `undefined` while the device is offline. */
+  maintenanceEpoch?(deviceId: string, enrollmentId: string): string | undefined
+  /** Queue one durable command. `false` means the device is not maintenance-ready. */
+  sendMaintenanceCommand(command: MaintenanceCommandPayload): boolean
+  /** Observe durable device events/results plus maintenance-ready transitions. */
+  observeEvents(listener: (message: OtaLifecycleMessage) => void): () => void
+  /** Send metadata-only reconciliation facts; never a command replay. */
+  reconcile(payload: MaintenanceReconcilePayload): boolean
+}
+
+/** Facts emitted when a supervisor completes its maintenance handshake. */
+export interface OtaMaintenanceReady {
+  readonly deviceId: string
+  readonly enrollmentId: string
+  readonly maintenanceEpoch: string
+  readonly approvalRevision: number
+}
+
+export type OtaLifecycleMessage =
+  | ({ readonly type: 'ready' } & OtaMaintenanceReady)
+  | {
+      readonly type: 'event'
+      readonly deviceId: string
+      readonly enrollmentId: string
+      readonly payload: MaintenanceEventPayload
+    }
+  | {
+      readonly type: 'result'
+      readonly deviceId: string
+      readonly enrollmentId: string
+      readonly payload: MaintenanceResultPayload
+    }
+
+/** Port used when no `/maintenance` channel is assembled (fails closed). */
+export function unavailableOtaLifecyclePort(): OtaLifecyclePort {
+  return {
+    sendMaintenanceCommand: () => false,
+    observeEvents: () => () => {},
+    reconcile: () => false,
+  }
+}
+
+/** Read-only release capability facts needed before accepting an operation. */
+export interface OtaReleaseView {
+  readonly releaseDigest: string
+  /** Release digests this release may roll back to (real schema matrix). */
+  readonly compatibleUpTo: readonly string[]
+}
+
+export interface OtaReleaseCatalogPort {
+  byManifestId(manifestId: string): OtaReleaseView | undefined
+  byReleaseDigest(releaseDigest: string): OtaReleaseView | undefined
 }
 
 export interface DeploymentAcceptInput {
@@ -96,42 +142,84 @@ export interface DeploymentAcceptInput {
   readonly toolchainManifestId?: string
   readonly releaseDigest?: string
   readonly previousReleaseDigest?: string
+  readonly targetDigest?: string
+  readonly manifestDigest?: string
+  readonly expectedCurrentDigest?: string
+  readonly identityGeneration?: number
+  readonly approvalRevision?: number
+  readonly deadline?: string
   readonly purge?: boolean
+  readonly force?: boolean
+  readonly cleanupState?: CleanupState
 }
 
 export interface DeploymentAccepted {
   /** True when this call inserted the operation; false for an idempotent replay. */
   readonly created: boolean
-  readonly operation: DeploymentOperationDto
+  readonly operation: DeploymentOperationView
 }
 
-/** Outcome of one startup recovery pass (oracle-plan §2.4). */
+/** Public OTA projection returned by the deployment API (§7.7, WP13). */
+export interface DeploymentOperationView {
+  readonly id: string
+  readonly deviceId: string
+  readonly kind: DeploymentKind
+  readonly requestKey: string
+  readonly requestHash: string
+  readonly state: OtaOperationState
+  readonly phase: string
+  readonly phaseSeq: number
+  readonly cleanupState: CleanupState
+  readonly releaseDigest?: string
+  readonly previousReleaseDigest?: string
+  readonly targetDigest?: string
+  readonly manifestDigest?: string
+  readonly expectedCurrentDigest?: string
+  readonly expectedStateVersion: number
+  readonly identityGeneration?: number
+  readonly approvalRevision?: number
+  readonly maintenanceEpoch?: string
+  readonly deadline?: string
+  readonly force: boolean
+  readonly purge: boolean
+  readonly rebootPersistent?: boolean
+  readonly createdAt: string
+  readonly updatedAt: string
+  readonly steps: readonly DeploymentStep[]
+  readonly error?: EnvelopeError
+}
+
+/** Outcome of startup reconciliation (no work is blindly replayed). */
 export interface DeploymentRecoveryReport {
   readonly examined: number
-  /** Operations resumed and left active/awaiting. */
-  readonly recovered: number
-  /** Operations whose remote state proved them finished. */
-  readonly completed: number
-  /** Operations failed closed (inconsistent remote state or no verifier). */
-  readonly failed: number
-  /** SSH could not be reached; the record stays untouched for a later pass. */
+  /** Devices for which metadata-only reconcile was queued. */
+  readonly reconciled: number
+  /** Devices whose maintenance epoch is not known yet. */
   readonly deferred: number
 }
 
 export interface DeploymentServiceOptions {
   readonly store: StoreService
   readonly repo: DevicesRepository
-  readonly ssh: SshBootstrapPort
+  readonly ota: OtaLifecyclePort
+  readonly releaseCatalog?: OtaReleaseCatalogPort
+  /** Current identity generation for one device (WP10 rotation source). */
+  readonly identityGeneration?: (deviceId: string) => number | undefined
   readonly now?: () => number
-  /** Managed sessions block `uninstall` with `purge` (WP07 wires the real query). */
+  /** Managed tmux block `uninstall` with `purge` (WP10 wires the real query). */
   readonly managedSessionCount?: (deviceId: string) => number
-  /** mTLS detection seam: true once control sees the broker connection. */
-  readonly brokerConnected?: (deviceId: string) => boolean
+  /**
+   * True only when the `/node` broker of `targetDigest` is active. A supervisor
+   * event can never substitute for this fact (§7.7 succeeded definition).
+   */
+  readonly brokerActive?: (deviceId: string, targetDigest: string) => boolean
   /** Tests may disable the background kick and call `execute()` explicitly. */
   readonly autoExecute?: boolean
   /** Controlled warning sink for background execution failures. */
   readonly warn?: (message: string, detail?: Record<string, unknown>) => void
 }
+
+const MAINTENANCE_DEFAULT_DEADLINE_MS = 24 * 60 * 60 * 1000
 
 function str(row: Row, key: string): string {
   const value = row[key]
@@ -142,6 +230,15 @@ function str(row: Row, key: string): string {
 function optionalStr(row: Row, key: string): string | undefined {
   const value = row[key]
   return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+function optionalInt(row: Row, key: string): number | undefined {
+  const value = row[key]
+  return typeof value === 'number' && Number.isInteger(value) ? value : undefined
+}
+
+function bool(row: Row, key: string): boolean {
+  return Number(row[key] ?? 0) === 1
 }
 
 function parseSteps(raw: unknown): DeploymentStep[] {
@@ -167,25 +264,53 @@ function parseError(raw: unknown): EnvelopeError | undefined {
   }
 }
 
+function stateOf(row: Row): OtaOperationState {
+  const parsed = otaOperationStateSchema.safeParse(row.state)
+  return parsed.success ? parsed.data : 'failed'
+}
+
+function cleanupOf(row: Row): CleanupState {
+  const value = row.cleanup_state
+  return value === 'confirmed' || value === 'pending' || value === 'unverified'
+    ? value
+    : 'unverified'
+}
+
+function isMaintenanceKind(kind: DeploymentKind): kind is MaintenanceOperationKind {
+  return kind !== 'install'
+}
+
+function errorOf(
+  code: string,
+  message: string,
+  retryable = false,
+): EnvelopeError {
+  return { code, message, retryable }
+}
+
 export class DeploymentService {
   readonly store: StoreService
 
   readonly #repo: DevicesRepository
-  readonly #ssh: SshBootstrapPort
+  readonly #ota: OtaLifecyclePort
+  readonly #releaseCatalog: OtaReleaseCatalogPort | undefined
+  readonly #identityGeneration: ((deviceId: string) => number | undefined) | undefined
   readonly #now: () => number
   readonly #autoExecute: boolean
   readonly #managedSessionCount: (deviceId: string) => number
-  readonly #brokerConnected: (deviceId: string) => boolean
+  readonly #brokerActive: (deviceId: string, targetDigest: string) => boolean
   readonly #warn: (message: string, detail?: Record<string, unknown>) => void
 
   constructor(options: DeploymentServiceOptions) {
     this.store = options.store
     this.#repo = options.repo
-    this.#ssh = options.ssh
+    this.#ota = options.ota
+    this.#releaseCatalog = options.releaseCatalog
+    this.#identityGeneration = options.identityGeneration
     this.#now = options.now ?? Date.now
     this.#autoExecute = options.autoExecute !== false
     this.#managedSessionCount = options.managedSessionCount ?? (() => 0)
-    this.#brokerConnected = options.brokerConnected ?? (() => false)
+    this.#brokerActive = options.brokerActive ?? (() => false)
     this.#warn = options.warn ?? (() => {})
   }
 
@@ -207,7 +332,7 @@ export class DeploymentService {
             { requestKey: input.requestKey, operationId: str(existing, 'id') },
           )
         }
-        return { created: false as const, operation: this.#toDto(existing) }
+        return { created: false as const, operation: this.#toView(existing) }
       }
 
       const device = this.#repo.get('get_device', input.deviceId)
@@ -216,6 +341,25 @@ export class DeploymentService {
           deviceId: input.deviceId,
         })
       }
+      const enrollment = this.#repo.get('find_latest_enrollment', input.deviceId)
+      if (enrollment === undefined) {
+        throw new DeviceError('DEVICE_NOT_FOUND', 'device has no enrollment', {
+          deviceId: input.deviceId,
+        })
+      }
+      if (isMaintenanceKind(input.kind)) {
+        const approval = String(enrollment.state)
+        if (approval !== 'approved') {
+          throw new DeviceError(
+            approval === 'pending' ? 'DEVICE_PENDING' : 'OPERATION_BLOCKED',
+            approval === 'pending'
+              ? 'the device is pending approval'
+              : `the device is ${approval}; maintenance is not allowed`,
+            { deviceId: input.deviceId, approvalState: approval },
+          )
+        }
+      }
+
       const active = this.#repo.get('find_active_operation', input.deviceId)
       if (active !== undefined) {
         throw new DeviceError(
@@ -226,40 +370,80 @@ export class DeploymentService {
       }
 
       const operationId = newOperationId()
-      const enrollment = this.#repo.get('find_latest_enrollment', input.deviceId)
-      const previous =
-        input.previousReleaseDigest ??
-        (input.kind === 'upgrade' ? this.#latestReleaseDigest(input.deviceId) : undefined)
+      const enrollmentId = str(enrollment, 'enrollment_id')
+      const previousOperation = this.#repo.get('latest_operation_for_device', input.deviceId)
+      const identityGeneration =
+        input.identityGeneration ??
+        this.#identityGeneration?.(input.deviceId) ??
+        (previousOperation === undefined
+          ? undefined
+          : optionalInt(previousOperation, 'identity_generation')) ??
+        1
+      const approvalRevision =
+        input.approvalRevision ?? Number(enrollment.revision)
+      const targetDigest = input.targetDigest ?? input.releaseDigest
+      const expectedCurrentDigest =
+        input.expectedCurrentDigest ??
+        (input.kind === 'upgrade' || input.kind === 'rollback'
+          ? this.#latestReleaseDigest(input.deviceId)
+          : undefined)
+      const deadline =
+        input.deadline ??
+        new Date(this.#now() + MAINTENANCE_DEFAULT_DEADLINE_MS).toISOString()
+      const cleanupState =
+        input.cleanupState ?? (input.kind === 'uninstall' ? 'pending' : 'unverified')
+
       this.#repo.run(
         'insert_operation',
         operationId,
         input.deviceId,
-        enrollment === undefined ? null : str(enrollment, 'enrollment_id'),
+        enrollmentId,
         input.kind,
         input.requestKey,
         input.requestHash,
         'queued',
         'queued',
-        input.kind === 'rollback' ? (input.releaseDigest ?? null) : null,
-        previous ?? null,
-        input.sshTargetRef ?? optionalStr(enrollment ?? {}, 'ssh_target_ref') ?? null,
-        input.toolchainManifestId ?? optionalStr(enrollment ?? {}, 'toolchain_manifest_id') ?? null,
+        targetDigest ?? null,
+        expectedCurrentDigest ?? input.previousReleaseDigest ?? null,
+        input.sshTargetRef ?? optionalStr(enrollment, 'ssh_target_ref') ?? null,
+        input.toolchainManifestId ?? optionalStr(enrollment, 'toolchain_manifest_id') ?? null,
         input.purge === true ? 1 : 0,
         JSON.stringify([]),
         at,
         at,
       )
-      this.store.audit(`device:${input.deviceId}`, 'deployment.accept', `operation:${operationId}`, {
-        kind: input.kind,
-        requestKey: input.requestKey,
-        requestHash: input.requestHash,
-      })
+      this.#repo.run(
+        'update_operation_ota',
+        identityGeneration,
+        approvalRevision,
+        null,
+        expectedCurrentDigest ?? null,
+        targetDigest ?? null,
+        input.manifestDigest ?? null,
+        0,
+        0,
+        cleanupState,
+        deadline,
+        input.force === true ? 1 : 0,
+        at,
+        operationId,
+      )
+      this.store.audit(
+        `device:${input.deviceId}`,
+        'deployment.accept',
+        `operation:${operationId}`,
+        {
+          kind: input.kind,
+          requestKey: input.requestKey,
+          requestHash: input.requestHash,
+        },
+      )
       const row = this.#repo.get('get_operation', operationId)
       if (row === undefined) throw new Error('deployment operation insert did not persist')
-      return { created: true as const, operation: this.#toDto(row) }
+      return { created: true as const, operation: this.#toView(row) }
     })
 
-    if (outcome.created && this.#autoExecute) {
+    if (outcome.created && this.#autoExecute && isMaintenanceKind(outcome.operation.kind)) {
       queueMicrotask(() => {
         void this.execute(outcome.operation.id)
       })
@@ -268,12 +452,12 @@ export class DeploymentService {
   }
 
   /**
-   * Retry a failed attempt as a new operation sharing the target facts. A new
+   * Retry a settled failure as a new operation sharing the target facts. A new
    * requestKey is required: the old one stays an immutable acceptance record.
    */
   retry(operationId: string, requestKey: string, requestHash: string): DeploymentAccepted {
     const previous = this.#required(operationId)
-    const state = str(previous, 'state') as DeploymentState
+    const state = stateOf(previous)
     if (state !== 'failed' && state !== 'rolled_back' && state !== 'rollback_failed') {
       throw new DeviceError(
         'INVALID_DEPLOYMENT_TRANSITION',
@@ -292,14 +476,23 @@ export class DeploymentService {
       ...(optionalStr(previous, 'toolchain_manifest_id') === undefined
         ? {}
         : { toolchainManifestId: optionalStr(previous, 'toolchain_manifest_id') }),
-      ...(optionalStr(previous, 'previous_release_digest') === undefined &&
-      optionalStr(previous, 'release_digest') === undefined
+      ...(optionalStr(previous, 'target_digest') === undefined
         ? {}
-        : {
-            previousReleaseDigest:
-              optionalStr(previous, 'previous_release_digest') ??
-              optionalStr(previous, 'release_digest'),
-          }),
+        : { targetDigest: optionalStr(previous, 'target_digest') }),
+      ...(optionalStr(previous, 'manifest_digest') === undefined
+        ? {}
+        : { manifestDigest: optionalStr(previous, 'manifest_digest') }),
+      ...(optionalStr(previous, 'expected_current_digest') === undefined
+        ? {}
+        : { expectedCurrentDigest: optionalStr(previous, 'expected_current_digest') }),
+      ...(optionalInt(previous, 'identity_generation') === undefined
+        ? {}
+        : { identityGeneration: optionalInt(previous, 'identity_generation') }),
+      ...(optionalInt(previous, 'approval_revision') === undefined
+        ? {}
+        : { approvalRevision: optionalInt(previous, 'approval_revision') }),
+      purge: bool(previous, 'purge'),
+      force: bool(previous, 'force'),
     })
   }
 
@@ -309,19 +502,50 @@ export class DeploymentService {
     requestKey: string,
     requestHash: string,
   ): DeploymentAccepted {
+    const replay = this.#replayOrConflict(requestKey, requestHash)
+    if (replay !== undefined) return replay
+    this.#assertApproved(deviceId)
+    const target = this.#releaseCatalog?.byManifestId(toolchainManifestId)
+    if (target === undefined) {
+      throw new DeviceError(
+        'TOOLCHAIN_UNAVAILABLE',
+        'the requested release is not published',
+        { deviceId, toolchainManifestId },
+      )
+    }
+    const current = this.#latestReleaseDigest(deviceId)
+    if (current === undefined) {
+      throw new DeviceError(
+        'TOOLCHAIN_UNAVAILABLE',
+        'the device has no verified current release to upgrade from',
+        { deviceId },
+      )
+    }
+    if (current === target.releaseDigest) {
+      throw new DeviceError(
+        'TOOLCHAIN_UNAVAILABLE',
+        'the requested release is already current',
+        { deviceId, releaseDigest: target.releaseDigest },
+      )
+    }
     return this.accept({
       deviceId,
       kind: 'upgrade',
       requestKey,
       requestHash,
       toolchainManifestId,
+      releaseDigest: target.releaseDigest,
+      targetDigest: target.releaseDigest,
+      manifestDigest: target.releaseDigest,
+      expectedCurrentDigest: current,
+      previousReleaseDigest: current,
     })
   }
 
   /**
-   * Roll back to an explicitly retained release. WP05 owns the compatible-
-   * release inventory; here a rollback requires that the device has a recorded
-   * release to move away from, and that the target differs from it.
+   * Roll back to an explicitly retained release. `compatibleUpTo` of the
+   * **current** release is the real schema-compatibility gate; a missing
+   * manifest is never treated as proof of compatibility.
    */
   rollback(
     deviceId: string,
@@ -329,6 +553,9 @@ export class DeploymentService {
     requestKey: string,
     requestHash: string,
   ): DeploymentAccepted {
+    const replay = this.#replayOrConflict(requestKey, requestHash)
+    if (replay !== undefined) return replay
+    this.#assertApproved(deviceId)
     const current = this.#latestReleaseDigest(deviceId)
     if (current === undefined) {
       throw new DeviceError(
@@ -344,12 +571,31 @@ export class DeploymentService {
         { deviceId, releaseDigest },
       )
     }
+    const target = this.#releaseCatalog?.byReleaseDigest(releaseDigest)
+    if (target === undefined) {
+      throw new DeviceError(
+        'TOOLCHAIN_UNAVAILABLE',
+        'the rollback target release is not published',
+        { deviceId, releaseDigest },
+      )
+    }
+    const currentRelease = this.#releaseCatalog?.byReleaseDigest(current)
+    if (currentRelease === undefined || !currentRelease.compatibleUpTo.includes(releaseDigest)) {
+      throw new DeviceError(
+        'ROLLBACK_INCOMPATIBLE',
+        'the requested release is not declared compatible with the current release',
+        { deviceId, currentDigest: current, releaseDigest },
+      )
+    }
     return this.accept({
       deviceId,
       kind: 'rollback',
       requestKey,
       requestHash,
       releaseDigest,
+      targetDigest: releaseDigest,
+      manifestDigest: undefined,
+      expectedCurrentDigest: current,
       previousReleaseDigest: current,
     })
   }
@@ -363,11 +609,18 @@ export class DeploymentService {
     if (purge && this.#managedSessionCount(deviceId) > 0) {
       throw new DeviceError(
         'OPERATION_BLOCKED',
-        'managed sessions still run on this device; purge is blocked',
+        'managed tmux sessions still run on this device; purge is blocked',
         { deviceId, managedSessions: this.#managedSessionCount(deviceId) },
       )
     }
-    return this.accept({ deviceId, kind: 'uninstall', requestKey, requestHash, purge })
+    return this.accept({
+      deviceId,
+      kind: 'uninstall',
+      requestKey,
+      requestHash,
+      purge,
+      expectedCurrentDigest: this.#latestReleaseDigest(deviceId),
+    })
   }
 
   rotateIdentity(
@@ -388,25 +641,61 @@ export class DeploymentService {
         { deviceId },
       )
     }
-    return this.accept({ deviceId, kind: 'rotate-identity', requestKey, requestHash })
+    return this.accept({
+      deviceId,
+      kind: 'rotate-identity',
+      requestKey,
+      requestHash,
+      expectedCurrentDigest: this.#latestReleaseDigest(deviceId),
+    })
   }
 
   // -------------------------------------------------------------------------
   // reads
   // -------------------------------------------------------------------------
 
-  get(operationId: string): DeploymentOperationDto | undefined {
-    const row = this.#repo.get('get_operation', operationId)
-    return row === undefined ? undefined : this.#toDto(row)
+  #replayOrConflict(requestKey: string, requestHash: string): DeploymentAccepted | undefined {
+    const existing = this.#repo.get('get_operation_by_key', requestKey)
+    if (existing === undefined) return undefined
+    if (str(existing, 'request_hash') !== requestHash) {
+      throw new DeviceError(
+        'OPERATION_CONFLICT',
+        'requestKey was already used with a different request hash',
+        { requestKey, operationId: str(existing, 'id') },
+      )
+    }
+    return { created: false, operation: this.#toView(existing) }
   }
 
-  latestForDevice(deviceId: string): DeploymentOperationDto | undefined {
+  #assertApproved(deviceId: string): void {
+    const enrollment = this.#repo.get('find_latest_enrollment', deviceId)
+    if (enrollment === undefined) {
+      throw new DeviceError('DEVICE_NOT_FOUND', 'device has no enrollment', { deviceId })
+    }
+    const approval = String(enrollment.state)
+    if (approval !== 'approved') {
+      throw new DeviceError(
+        approval === 'pending' ? 'DEVICE_PENDING' : 'OPERATION_BLOCKED',
+        approval === 'pending'
+          ? 'the device is pending approval'
+          : `the device is ${approval}; maintenance is not allowed`,
+        { deviceId, approvalState: approval },
+      )
+    }
+  }
+
+  get(operationId: string): DeploymentOperationView | undefined {
+    const row = this.#repo.get('get_operation', operationId)
+    return row === undefined ? undefined : this.#toView(row)
+  }
+
+  latestForDevice(deviceId: string): DeploymentOperationView | undefined {
     const row = this.#repo.get('latest_operation_for_device', deviceId)
-    return row === undefined ? undefined : this.#toDto(row)
+    return row === undefined ? undefined : this.#toView(row)
   }
 
   /** Await a settled state; used by tests and by API-adjacent callers. */
-  async waitFor(operationId: string, timeoutMs = 2_000): Promise<DeploymentOperationDto> {
+  async waitFor(operationId: string, timeoutMs = 2_000): Promise<DeploymentOperationView> {
     const deadline = this.#now() + timeoutMs
     for (;;) {
       const operation = this.get(operationId)
@@ -425,423 +714,535 @@ export class DeploymentService {
   // execution
   // -------------------------------------------------------------------------
 
-  /** Drive one operation through the port; failures become a recorded state. */
+  /** Dispatch one queued maintenance command; never a blind replay. */
   async execute(operationId: string): Promise<void> {
     try {
-      await this.#execute(operationId)
-    } catch (error) {
-      // A background kick must never surface as an unhandled rejection. Log
-      // only stable identities: the operation id and an error code. Never log
-      // a target, a decrypted password or the raw error message.
-      this.#warn('[starhive-devices] deployment execution failed before the adapter settled', {
-        operationId,
-        code: error instanceof DeviceError ? error.code : 'DEPLOYMENT_EXECUTION_FAILED',
-      })
-    }
-  }
-
-  async #execute(operationId: string): Promise<void> {
-    const row = this.#repo.get('get_operation', operationId)
-    if (row === undefined) return
-    const state = str(row, 'state') as DeploymentState
-    const deviceId = str(row, 'device_id')
-
-    // After activation the only remaining transition depends on the broker
-    // actually appearing over mTLS; never infer it from the local state.
-    if (state === 'awaiting_connection') {
-      if (this.#brokerConnected(deviceId)) {
-        this.#finishSuccess(operationId, {
-          state: 'succeeded',
-          ...(optionalStr(row, 'release_digest') === undefined
-            ? {}
-            : { releaseDigest: optionalStr(row, 'release_digest') }),
-          steps: [],
-        })
-      }
-      return
-    }
-    if (!RUN_PHASES.includes(state)) return
-
-    const request: SshBootstrapRequest = {
-      ...this.#requestFromRow(row),
-      ...(state === 'queued' || state === 'probing' ? {} : { resumeFrom: state }),
-    }
-
-    try {
-      const result = await this.#ssh.run(request, {
-        phase: (next) => this.#advance(operationId, next),
-      })
-      if (result.state === 'failed') {
-        this.#finishFailure(
-          operationId,
-          result.error ?? {
-            code: 'BOOTSTRAP_FAILED',
-            message: 'the SSH adapter reported a failed deployment',
-            retryable: true,
-          },
-          result.steps,
-        )
+      const row = this.#repo.get('get_operation', operationId)
+      if (row === undefined) return
+      const state = stateOf(row)
+      if (state === 'awaiting_connection') {
+        this.#maybeComplete(operationId)
         return
       }
-      this.#finishSuccess(operationId, result)
+      if (state !== 'queued') return
+      if (!isMaintenanceKind(str(row, 'kind') as DeploymentKind)) return
+      const epoch = this.#epochForRow(row)
+      if (epoch === undefined) return
+      this.#dispatchQueued(row, epoch)
     } catch (error) {
-      try {
-        this.#finishFailure(operationId, {
-          code: 'BOOTSTRAP_FAILED',
-          message:
-            error instanceof DeviceError
-              ? error.message
-              : 'the SSH adapter threw while running the deployment',
-          retryable: true,
-        })
-      } catch {
-        // The store itself is unhealthy; there is no further durable fact to
-        // record. The operation stays in its last committed (non-terminal) state
-        // and startup recovery reports it.
-        this.#warn('[starhive-devices] deployment failure could not be persisted', {
-          operationId,
-          code: 'DEPLOYMENT_STATE_WRITE_FAILED',
-        })
-      }
+      this.#warn('[starhive-devices] OTA dispatch failed before the port settled', {
+        operationId,
+        code: error instanceof DeviceError ? error.code : 'OTA_DISPATCH_FAILED',
+      })
     }
   }
 
   /**
-   * Complete operations waiting for the broker's mTLS connection.
-   *
-   * `awaiting_connection` is not terminal and no transport event calls back
-   * into this service, so the devices plugin polls it while a connection is
-   * observed. Only an active connection (the `brokerConnected` seam) advances
-   * the record; install success alone never does (oracle-plan §2.4).
+   * Complete operations waiting for the target broker's mTLS connection.
+   * Only `brokerActive(deviceId, targetDigest)` advances the record.
    */
   async settleAwaitingConnections(limit = 100): Promise<number> {
     const rows = this.#repo.all('list_unsettled_operations', limit)
     let settled = 0
     for (const row of rows) {
-      if (str(row, 'state') !== 'awaiting_connection') continue
-      const deviceId = str(row, 'device_id')
-      if (!this.#brokerConnected(deviceId)) continue
-      await this.execute(str(row, 'id'))
-      settled += 1
+      if (stateOf(row) !== 'awaiting_connection') continue
+      if (this.#maybeComplete(str(row, 'id'))) settled += 1
     }
     return settled
   }
 
   /**
-   * Startup recovery (oracle-plan §2.4): verify remote markers, digests,
-   * `current` and process identity through the adapter before resuming.
-   *
-   * There is no blind replay: an unverifiable operation stays active for a
-   * later pass, a contradictory remote state is failed closed, and only a
-   * verified resumable/completed verdict advances the durable record.
+   * Startup recovery: send metadata-only reconciliation for active operations.
+   * No command is resent; an unknown epoch defers until the supervisor ready
+   * handshake supplies one.
    */
   async recoverPending(limit = 100): Promise<DeploymentRecoveryReport> {
     const rows = this.#repo.all('list_unsettled_operations', limit)
-    const report = {
-      examined: rows.length,
-      recovered: 0,
-      completed: 0,
-      failed: 0,
-      deferred: 0,
-    }
+    const byDevice = new Map<string, Row[]>()
     for (const row of rows) {
-      const operationId = str(row, 'id')
-      const request = this.#requestFromRow(row)
-      if (this.#ssh.recover === undefined) {
-        this.#finishFailure(operationId, {
-          code: 'BOOTSTRAP_RECOVERY_UNAVAILABLE',
-          message: 'the configured SSH adapter cannot verify remote state after a restart',
-          retryable: false,
-        })
-        report.failed += 1
-        continue
-      }
-      let recovery: SshBootstrapRecovery
-      try {
-        recovery = await this.#ssh.recover(request)
-      } catch {
-        report.deferred += 1
-        continue
-      }
-      if (recovery.status === 'unverified') {
-        report.deferred += 1
-        continue
-      }
-      if (recovery.status === 'inconsistent') {
-        this.#finishFailure(operationId, {
-          code: recovery.code ?? 'INCONSISTENT_REMOTE_STATE',
-          message: recovery.message,
-          retryable: false,
-        })
-        report.failed += 1
-        continue
-      }
-      if (recovery.status === 'completed') {
-        const connected = this.#brokerConnected(str(row, 'device_id'))
-        this.#finishSuccess(
-          operationId,
-          {
-            state: connected ? 'succeeded' : 'awaiting_connection',
-            ...(recovery.releaseDigest === undefined
-              ? {}
-              : { releaseDigest: recovery.releaseDigest }),
-            ...(recovery.spkiSha256 === undefined
-              ? {}
-              : {
-                  spkiSha256: recovery.spkiSha256,
-                  ...(recovery.serial === undefined ? {} : { serial: recovery.serial }),
-                  ...(recovery.notAfter === undefined
-                    ? {}
-                    : { notAfter: recovery.notAfter }),
-                }),
-            steps: [
-              {
-                name: 'recovery',
-                state: 'succeeded',
-                startedAt: this.#at(),
-                finishedAt: this.#at(),
-                code: 'REMOTE_STATE_VERIFIED',
-              },
-            ],
-          },
-          { recovery: true },
-        )
-        report.completed += 1
-        continue
-      }
-
-      // Resumable: rewind the durable phase to the adapter's verified phase,
-      // then execute that phase (and any remaining ones).
-      if (recovery.phase !== undefined) {
-        this.#rewind(operationId, recovery.phase)
-      }
-      await this.execute(operationId)
-      const after = this.get(operationId)
-      if (after?.state === 'failed' || after?.state === 'rollback_failed') {
-        report.failed += 1
-      } else {
-        report.recovered += 1
-      }
+      if (!isMaintenanceKind(str(row, 'kind') as DeploymentKind)) continue
+      const deviceId = str(row, 'device_id')
+      const list = byDevice.get(deviceId) ?? []
+      list.push(row)
+      byDevice.set(deviceId, list)
     }
-    return report
-  }
-
-  #requestFromRow(row: Row): SshBootstrapRequest {
-    return {
-      operationId: str(row, 'id'),
-      deviceId: str(row, 'device_id'),
-      ...(optionalStr(row, 'enrollment_id') === undefined
-        ? {}
-        : { enrollmentId: optionalStr(row, 'enrollment_id') }),
-      kind: str(row, 'kind') as DeploymentKind,
-      requestKey: str(row, 'request_key'),
-      ...(optionalStr(row, 'ssh_target_ref') === undefined
-        ? {}
-        : { sshTargetRef: optionalStr(row, 'ssh_target_ref') }),
-      ...(optionalStr(row, 'toolchain_manifest_id') === undefined
-        ? {}
-        : { toolchainManifestId: optionalStr(row, 'toolchain_manifest_id') }),
-      ...(optionalStr(row, 'release_digest') === undefined
-        ? {}
-        : { releaseDigest: optionalStr(row, 'release_digest') }),
-      ...(optionalStr(row, 'previous_release_digest') === undefined
-        ? {}
-        : { previousReleaseDigest: optionalStr(row, 'previous_release_digest') }),
-      purge: Number(row.purge ?? 0) === 1,
+    let reconciled = 0
+    let deferred = 0
+    for (const [deviceId, deviceRows] of byDevice) {
+      const enrollmentId = optionalStr(deviceRows[0] ?? {}, 'enrollment_id')
+      if (enrollmentId === undefined) {
+        deferred += 1
+        continue
+      }
+      const epoch = this.#ota.maintenanceEpoch?.(deviceId, enrollmentId)
+      if (epoch === undefined) {
+        deferred += 1
+        continue
+      }
+      if (this.#reconcileDevice(deviceId, enrollmentId, epoch, deviceRows)) reconciled += 1
+      else deferred += 1
     }
+    return { examined: rows.length, reconciled, deferred }
   }
 
-  /** Recovery-only durable rewind; the remote verifier authorized the phase. */
-  #rewind(operationId: string, phase: DeploymentState): void {
-    const at = this.#at()
+  /**
+   * Cancel a not-yet-activated operation. The operation record is preserved;
+   * cached downloads and the last-good release are never deleted here.
+   *
+   * Activation/installation/rollback run to their defined safe point instead:
+   * those states answer `OPERATION_BUSY` and keep the slot.
+   */
+  cancel(operationId: string, requestKey: string, requestHash: string): DeploymentOperationView {
     this.store.withTx(() => {
       const row = this.#required(operationId)
-      const current = str(row, 'state') as DeploymentState
-      if (current === phase) return
-      this.store.audit(
-        `device:${str(row, 'device_id')}`,
-        'deployment.recovery.rewind',
-        `operation:${operationId}`,
-        { from: current, to: phase },
-      )
-      this.#repo.run(
-        'update_operation',
-        phase,
-        phase,
-        optionalStr(row, 'release_digest') ?? null,
-        optionalStr(row, 'previous_release_digest') ?? null,
-        str(row, 'steps_json'),
-        null,
-        at,
-        operationId,
-      )
-    })
-  }
-
-  #advance(operationId: string, next: DeploymentState): void {
-    const at = this.#at()
-    this.store.withTx(() => {
-      const row = this.#required(operationId)
-      const current = str(row, 'state') as DeploymentState
-      if (current === next) return
-      this.#assertTransition(current, next, operationId)
-      this.#repo.run('update_operation', next, next, optionalStr(row, 'release_digest') ?? null,
-        optionalStr(row, 'previous_release_digest') ?? null, str(row, 'steps_json'), null, at,
-        operationId)
-    })
-  }
-
-  #finishSuccess(
-    operationId: string,
-    result: SshBootstrapResult,
-    options: { recovery?: boolean } = {},
-  ): void {
-    const at = this.#at()
-    this.store.withTx(() => {
-      const row = this.#required(operationId)
-      const current = str(row, 'state') as DeploymentState
-      if (current === 'succeeded') return
-      const target: DeploymentState =
-        result.state === 'succeeded' ? 'succeeded' : 'awaiting_connection'
-      if (options.recovery !== true) this.#assertTransition(current, target, operationId)
-      const releaseDigest = result.releaseDigest ?? optionalStr(row, 'release_digest')
-      this.#repo.run(
-        'update_operation',
-        target,
-        target,
-        releaseDigest ?? null,
-        optionalStr(row, 'previous_release_digest') ?? null,
-        JSON.stringify(result.steps),
-        null,
-        at,
-        operationId,
-      )
-      if (result.rebootPersistent !== undefined) {
-        this.#repo.run(
-          'set_operation_reboot_persistent',
-          result.rebootPersistent ? 1 : 0,
-          at,
-          operationId,
+      const state = stateOf(row)
+      const unsafe: readonly OtaOperationState[] = [
+        'installing',
+        'activating',
+        'rolling_back',
+        'recovery_required',
+        'awaiting_final_receipt',
+      ]
+      if (unsafe.includes(state)) {
+        throw new DeviceError(
+          'OPERATION_BUSY',
+          'the operation has passed a safe cancellation point',
+          { operationId, state },
         )
       }
-      this.#applyResultFacts(row, result, at)
-      this.store.audit(
-        `device:${str(row, 'device_id')}`,
-        options.recovery === true ? 'deployment.recovered' : 'deployment.succeeded',
-        `operation:${operationId}`,
-        {
-          kind: str(row, 'kind'),
-          state: target,
-          releaseDigest: releaseDigest ?? null,
-          steps: result.steps.length,
-        },
+      if (state === 'succeeded' || state === 'rolled_back' || state === 'rollback_failed' || state === 'failed') {
+        throw new DeviceError(
+          'INVALID_DEPLOYMENT_TRANSITION',
+          'a settled operation cannot be cancelled',
+          { operationId, state },
+        )
+      }
+      const at = this.#at()
+      const error = errorOf(
+        'OPERATION_CANCELLED',
+        'operation cancelled before activation; cached and last-good data are retained',
       )
-    })
-  }
-
-  #finishFailure(
-    operationId: string,
-    error: EnvelopeError,
-    steps?: readonly DeploymentStep[],
-  ): void {
-    const at = this.#at()
-    this.store.withTx(() => {
-      const row = this.#required(operationId)
-      const current = str(row, 'state') as DeploymentState
-      if (current === 'failed' || current === 'succeeded') return
-      this.#assertTransition(current, 'failed', operationId)
       this.#repo.run(
-        'update_operation',
+        'update_operation_projection',
         'failed',
         'failed',
-        optionalStr(row, 'release_digest') ?? null,
-        optionalStr(row, 'previous_release_digest') ?? null,
-        JSON.stringify(steps ?? []),
+        Number(row.phase_seq ?? 0),
+        cleanupOf(row),
         JSON.stringify(error),
         at,
         operationId,
       )
       this.store.audit(
         `device:${str(row, 'device_id')}`,
-        'deployment.failed',
+        'deployment.cancel',
         `operation:${operationId}`,
-        { kind: str(row, 'kind'), code: error.code, retryable: error.retryable },
+        { kind: str(row, 'kind'), requestKey, requestHash, previousState: state },
+      )
+    })
+    return this.#toView(this.#required(operationId))
+  }
+
+  // -------------------------------------------------------------------------
+  // maintenance observation
+  // -------------------------------------------------------------------------
+
+  /** Entry point for the real port's durable/volatile message stream. */
+  handleOtaMessage(message: OtaLifecycleMessage): void {
+    if (message.type === 'ready') {
+      this.#handleReady(message)
+      return
+    }
+    if (message.type === 'event') {
+      this.#applyEvent(message.deviceId, message.payload)
+      return
+    }
+    this.#applyResult(message.deviceId, message.payload)
+  }
+
+  #handleReady(message: OtaMaintenanceReady): void {
+    const rows = this.#repo.all('list_active_operations_for_device', message.deviceId)
+    const maintenanceRows = rows.filter((row) =>
+      isMaintenanceKind(str(row, 'kind') as DeploymentKind),
+    )
+    if (maintenanceRows.length > 0) {
+      this.#reconcileDevice(
+        message.deviceId,
+        message.enrollmentId,
+        message.maintenanceEpoch,
+        maintenanceRows,
+      )
+    }
+    // Only operations that were never handed to a supervisor are dispatched.
+    // An operation with a recorded epoch may have started side effects: the
+    // reconcile above is the only safe recovery step.
+    for (const row of maintenanceRows) {
+      if (stateOf(row) !== 'queued') continue
+      if (optionalStr(row, 'maintenance_epoch') !== undefined) continue
+      if (optionalStr(row, 'enrollment_id') !== message.enrollmentId) continue
+      this.#dispatchQueued(row, message.maintenanceEpoch)
+    }
+  }
+
+  #reconcileDevice(
+    deviceId: string,
+    enrollmentId: string,
+    maintenanceEpoch: string,
+    rows: readonly Row[],
+  ): boolean {
+    const operations: MaintenanceReconcileOperation[] = rows.map((row) => ({
+      operationId: str(row, 'id'),
+      requestHash: str(row, 'request_hash'),
+      kind: str(row, 'kind') as MaintenanceOperationKind,
+      state: stateOf(row),
+      phaseSeq: Number(row.phase_seq ?? 0),
+      currentDigest:
+        optionalStr(row, 'expected_current_digest') ?? optionalStr(row, 'release_digest') ?? null,
+      targetDigest: optionalStr(row, 'target_digest') ?? null,
+      stateVersion: Number(row.expected_state_version ?? 0),
+      identityGeneration: optionalInt(row, 'identity_generation') ?? 1,
+    }))
+    const latest = rows[rows.length - 1]
+    const enrollment = this.#repo.get('find_latest_enrollment', deviceId)
+    const approvalRevision =
+      enrollment === undefined ? Number(latest?.approval_revision ?? 0) : Number(enrollment.revision)
+    const identityGeneration =
+      this.#identityGeneration?.(deviceId) ??
+      optionalInt(latest ?? {}, 'identity_generation') ??
+      1
+    const payload: MaintenanceReconcilePayload = {
+      deviceId: deviceId as MaintenanceReconcilePayload['deviceId'],
+      enrollmentId,
+      approvalRevision,
+      identityGeneration,
+      maintenanceEpoch,
+      currentDigest:
+        latest === undefined
+          ? null
+          : (optionalStr(latest, 'expected_current_digest') ??
+            optionalStr(latest, 'release_digest') ??
+            null),
+      stateVersion: Number(latest?.expected_state_version ?? 0),
+      operations,
+      generatedAt: this.#at(),
+    }
+    try {
+      return this.#ota.reconcile(payload)
+    } catch {
+      return false
+    }
+  }
+
+  #applyEvent(deviceId: string, payload: MaintenanceEventPayload): void {
+    const row = this.#repo.get('get_operation', payload.operationId)
+    if (row === undefined) return
+    this.#assertEventBinding(row, deviceId, payload.requestHash, payload.kind)
+    const sequence = this.#phaseSequence(row, payload.phase, payload.phaseSeq)
+    if (sequence === 'duplicate') return
+    if (sequence === 'rejected') {
+      throw new DeviceError(
+        'OPERATION_CONFLICT',
+        'maintenance event phaseSeq conflicts with the recorded phase',
+        {
+          operationId: payload.operationId,
+          recordedSeq: Number(row.phase_seq ?? 0),
+          receivedSeq: payload.phaseSeq,
+        },
+      )
+    }
+
+    const at = this.#at()
+    const state = stateOf(row)
+    if (state === 'succeeded' || state === 'failed' || state === 'rolled_back' || state === 'rollback_failed') {
+      return
+    }
+    // A device-reported `succeeded` is never authoritative for upgrade/rollback.
+    // Other kinds settle through their kind-specific durable result.
+    if (payload.phase === 'succeeded' && payload.kind !== 'upgrade' && payload.kind !== 'rollback') {
+      return
+    }
+    const next: OtaOperationState =
+      payload.phase === 'succeeded' ? 'awaiting_connection' : payload.phase
+    const error =
+      next === 'failed' || next === 'rollback_failed'
+        ? errorOf(payload.errorCode ?? 'RECOVERY_REQUIRED', payload.detail ?? 'operation failed')
+        : undefined
+    this.store.withTx(() => {
+      this.#repo.run(
+        'update_operation_projection',
+        next,
+        next,
+        payload.phaseSeq,
+        payload.cleanupState ?? cleanupOf(row),
+        error === undefined ? null : JSON.stringify(error),
+        at,
+        payload.operationId,
+      )
+      this.store.audit(
+        `device:${deviceId}`,
+        'deployment.event',
+        `operation:${payload.operationId}`,
+        {
+          kind: payload.kind,
+          phase: payload.phase,
+          phaseSeq: payload.phaseSeq,
+          projected: next,
+        },
+      )
+    })
+    this.#maybeComplete(payload.operationId)
+  }
+
+  #applyResult(deviceId: string, payload: MaintenanceResultPayload): void {
+    const row = this.#repo.get('get_operation', payload.operationId)
+    if (row === undefined) return
+    this.#assertEventBinding(row, deviceId, payload.requestHash, payload.kind)
+    const sequence = this.#phaseSequence(row, payload.phase, payload.phaseSeq)
+    if (sequence === 'duplicate') return
+    if (sequence === 'rejected') {
+      throw new DeviceError(
+        'OPERATION_CONFLICT',
+        'maintenance result phaseSeq conflicts with the recorded phase',
+        {
+          operationId: payload.operationId,
+          recordedSeq: Number(row.phase_seq ?? 0),
+          receivedSeq: payload.phaseSeq,
+        },
+      )
+    }
+
+    const at = this.#at()
+    const currentState = stateOf(row)
+    if (
+      currentState === 'succeeded' ||
+      currentState === 'failed' ||
+      currentState === 'rolled_back' ||
+      currentState === 'rollback_failed'
+    ) {
+      return
+    }
+    let next: OtaOperationState
+    let error: EnvelopeError | undefined
+    switch (payload.status) {
+      case 'succeeded':
+        // Upgrade/rollback still require the target broker to become active.
+        // Uninstall and identity rotation have their own durable postconditions.
+        next =
+          payload.kind === 'upgrade' || payload.kind === 'rollback'
+            ? 'awaiting_connection'
+            : 'succeeded'
+        break
+      case 'failed':
+        next = 'failed'
+        error = errorOf(
+          payload.errorCode ?? 'RECOVERY_REQUIRED',
+          payload.detail ?? 'operation failed',
+        )
+        break
+      case 'uncertain':
+        next = 'recovery_required'
+        error = errorOf(
+          payload.errorCode ?? 'RECOVERY_REQUIRED',
+          payload.detail ?? 'device side effect is uncertain',
+        )
+        break
+      case 'rolled_back':
+        next = 'rolled_back'
+        break
+      case 'rollback_failed':
+        next = 'rollback_failed'
+        error = errorOf(
+          payload.errorCode ?? 'RECOVERY_REQUIRED',
+          payload.detail ?? 'rollback failed',
+        )
+        break
+      case 'recovery_required':
+        next = 'recovery_required'
+        error = errorOf(
+          payload.errorCode ?? 'RECOVERY_REQUIRED',
+          payload.detail ?? 'manual recovery is required',
+        )
+        break
+    }
+    this.store.withTx(() => {
+      this.#repo.run(
+        'update_operation_projection',
+        next,
+        next,
+        payload.phaseSeq,
+        payload.cleanupState,
+        error === undefined ? null : JSON.stringify(error),
+        at,
+        payload.operationId,
+      )
+      this.store.audit(
+        `device:${deviceId}`,
+        'deployment.result',
+        `operation:${payload.operationId}`,
+        {
+          kind: payload.kind,
+          status: payload.status,
+          phase: payload.phase,
+          phaseSeq: payload.phaseSeq,
+          cleanupState: payload.cleanupState,
+        },
+      )
+    })
+    if (next === 'awaiting_connection') this.#maybeComplete(payload.operationId)
+  }
+
+  #assertEventBinding(
+    row: Row,
+    deviceId: string,
+    requestHash: string,
+    kind: MaintenanceOperationKind,
+  ): void {
+    if (str(row, 'device_id') !== deviceId || str(row, 'request_hash') !== requestHash) {
+      throw new DeviceError(
+        'IDENTITY_MISMATCH',
+        'maintenance message does not match the authenticated device operation',
+        { operationId: str(row, 'id'), deviceId },
+      )
+    }
+    if (str(row, 'kind') !== kind) {
+      throw new DeviceError(
+        'OPERATION_CONFLICT',
+        'maintenance message kind does not match the operation',
+        { operationId: str(row, 'id') },
+      )
+    }
+  }
+
+  #phaseSequence(row: Row, phase: string, phaseSeq: number): PhaseSequenceResult {
+    const current = Number(row.phase_seq ?? 0)
+    if (phaseSeq < current) return 'duplicate'
+    if (phaseSeq === current) {
+      return phase === String(row.phase) ? 'duplicate' : 'rejected'
+    }
+    return 'applied'
+  }
+
+  // -------------------------------------------------------------------------
+  // dispatch / completion
+  // -------------------------------------------------------------------------
+
+  #epochForRow(row: Row): string | undefined {
+    const recorded = optionalStr(row, 'maintenance_epoch')
+    if (recorded !== undefined) return recorded
+    const enrollmentId = optionalStr(row, 'enrollment_id')
+    if (enrollmentId === undefined) return undefined
+    return this.#ota.maintenanceEpoch?.(str(row, 'device_id'), enrollmentId)
+  }
+
+  #dispatchQueued(row: Row, maintenanceEpoch: string): boolean {
+    const deviceId = str(row, 'device_id')
+    const enrollmentId = optionalStr(row, 'enrollment_id')
+    const kind = str(row, 'kind') as DeploymentKind
+    if (enrollmentId === undefined || !isMaintenanceKind(kind)) return false
+    const enrollment = this.#repo.get('find_latest_enrollment', deviceId)
+    const approvalRevision =
+      enrollment === undefined ? Number(row.approval_revision ?? 0) : Number(enrollment.revision)
+    const identityGeneration =
+      this.#identityGeneration?.(deviceId) ??
+      optionalInt(row, 'identity_generation') ??
+      1
+    const command: MaintenanceCommandPayload = maintenanceCommandPayloadSchema.parse({
+      operationId: str(row, 'id'),
+      requestKey: str(row, 'request_key'),
+      requestHash: str(row, 'request_hash'),
+      deviceId,
+      enrollmentId,
+      approvalRevision,
+      identityGeneration,
+      maintenanceEpoch,
+      kind,
+      expectedCurrentDigest: optionalStr(row, 'expected_current_digest') ?? null,
+      targetDigest: optionalStr(row, 'target_digest') ?? null,
+      manifestDigest: optionalStr(row, 'manifest_digest') ?? null,
+      expectedStateVersion: Number(row.expected_state_version ?? 0),
+      deadline: optionalStr(row, 'deadline') ?? this.#at(),
+      purge: bool(row, 'purge'),
+      force: bool(row, 'force'),
+    })
+    let sent: boolean
+    try {
+      sent = this.#ota.sendMaintenanceCommand(command)
+    } catch {
+      sent = false
+    }
+    if (!sent) return false
+    this.store.withTx(() => {
+      this.#repo.run('set_operation_maintenance_epoch', maintenanceEpoch, this.#at(), command.operationId)
+      this.store.audit(
+        `device:${deviceId}`,
+        'deployment.dispatched',
+        `operation:${command.operationId}`,
+        { kind, maintenanceEpoch },
+      )
+    })
+    return true
+  }
+
+  #maybeComplete(operationId: string): boolean {
+    const row = this.#repo.get('get_operation', operationId)
+    if (row === undefined || stateOf(row) !== 'awaiting_connection') return false
+    const deviceId = str(row, 'device_id')
+    const target = optionalStr(row, 'target_digest') ?? optionalStr(row, 'release_digest')
+    if (target === undefined) return false
+    if (!this.#brokerActive(deviceId, target)) return false
+    this.#finishSuccess(row, target)
+    return true
+  }
+
+  #finishSuccess(row: Row, targetDigest: string): void {
+    const operationId = str(row, 'id')
+    const deviceId = str(row, 'device_id')
+    const kind = str(row, 'kind') as DeploymentKind
+    const previous = optionalStr(row, 'expected_current_digest') ?? optionalStr(row, 'previous_release_digest')
+    const cleanup = kind === 'uninstall' ? cleanupOf(row) : 'unverified'
+    const at = this.#at()
+    this.store.withTx(() => {
+      const current = this.#required(operationId)
+      if (stateOf(current) === 'succeeded') return
+      this.#repo.run(
+        'update_operation',
+        'succeeded',
+        'succeeded',
+        targetDigest,
+        previous ?? null,
+        str(current, 'steps_json'),
+        null,
+        at,
+        operationId,
+      )
+      this.#repo.run(
+        'update_operation_projection',
+        'succeeded',
+        'succeeded',
+        Number(current.phase_seq ?? 0),
+        cleanup,
+        null,
+        at,
+        operationId,
+      )
+      this.store.audit(
+        `device:${deviceId}`,
+        'deployment.succeeded',
+        `operation:${operationId}`,
+        {
+          kind,
+          state: 'succeeded',
+          targetDigest,
+          previousDigest: previous ?? null,
+          cleanupState: cleanup,
+        },
       )
     })
   }
 
-  #applyResultFacts(row: Row, result: SshBootstrapResult, at: string): void {
-    const deviceId = str(row, 'device_id')
-    const enrollmentId = optionalStr(row, 'enrollment_id')
-    const kind = str(row, 'kind') as DeploymentKind
-
-    if (enrollmentId !== undefined && result.spkiSha256 !== undefined) {
-      const enrollment = this.#repo.get('get_enrollment', enrollmentId)
-      if (enrollment !== undefined) {
-        if (kind === 'rotate-identity') {
-          const revision = Number(enrollment.revision)
-          this.#repo.run(
-            'rotate_enrollment_identity',
-            revision + 1,
-            result.spkiSha256,
-            result.serial ?? optionalStr(enrollment, 'serial') ?? null,
-            result.notAfter ?? optionalStr(enrollment, 'not_after') ?? null,
-            at,
-            enrollmentId,
-          )
-          this.store.audit(`device:${deviceId}`, 'device.identity.rotate', `enrollment:${enrollmentId}`, {
-            revision: revision + 1,
-            spkiSha256: result.spkiSha256,
-          })
-        } else if (optionalStr(enrollment, 'spki_sha256') === undefined) {
-          this.#repo.run(
-            'update_enrollment_identity',
-            result.spkiSha256,
-            result.serial ?? null,
-            result.notAfter ?? null,
-            result.remoteHome ?? null,
-            JSON.stringify(result.allowedRoots ?? []),
-            at,
-            enrollmentId,
-          )
-        } else if (result.remoteHome !== undefined || result.allowedRoots !== undefined) {
-          this.#repo.run(
-            'update_enrollment_identity',
-            optionalStr(enrollment, 'spki_sha256') ?? null,
-            optionalStr(enrollment, 'serial') ?? null,
-            optionalStr(enrollment, 'not_after') ?? null,
-            result.remoteHome ?? optionalStr(enrollment, 'remote_home') ?? null,
-            JSON.stringify(result.allowedRoots ?? []),
-            at,
-            enrollmentId,
-          )
-        }
-      }
-    }
-
-    for (const tool of result.tools ?? []) {
-      this.#repo.run(
-        'upsert_tool',
-        deviceId,
-        tool.kind,
-        tool.version ?? null,
-        tool.installed ? 1 : 0,
-        tool.authState,
-        tool.modelConnectivity,
-        tool.checkedAt ?? null,
-        at,
-      )
-    }
-  }
-
-  #assertTransition(current: DeploymentState, next: DeploymentState, operationId: string): void {
-    if (!ALLOWED_TRANSITIONS[current].includes(next)) {
-      throw new DeviceError(
-        'INVALID_DEPLOYMENT_TRANSITION',
-        `deployment cannot move from ${current} to ${next}`,
-        { operationId, from: current, to: next },
-      )
-    }
+  #latestReleaseDigest(deviceId: string): string | undefined {
+    const row = this.#repo.get('latest_settled_operation_for_device', deviceId)
+    if (row === undefined) return undefined
+    return optionalStr(row, 'target_digest') ?? optionalStr(row, 'release_digest')
   }
 
   #required(operationId: string): Row {
@@ -854,31 +1255,48 @@ export class DeploymentService {
     return row
   }
 
-  #latestReleaseDigest(deviceId: string): string | undefined {
-    const row = this.#repo.get('latest_operation_for_device', deviceId)
-    if (row === undefined) return undefined
-    const state = str(row, 'state') as DeploymentState
-    if (state !== 'succeeded' && state !== 'awaiting_connection' && state !== 'activating') {
-      return undefined
-    }
-    return optionalStr(row, 'release_digest')
-  }
-
-  #toDto(row: Row): DeploymentOperationDto {
-    return deploymentOperationDtoSchema.parse({
+  #toView(row: Row): DeploymentOperationView {
+    const state = stateOf(row)
+    return {
       id: str(row, 'id'),
       deviceId: str(row, 'device_id'),
-      kind: str(row, 'kind'),
+      kind: str(row, 'kind') as DeploymentKind,
       requestKey: str(row, 'request_key'),
       requestHash: str(row, 'request_hash'),
-      state: str(row, 'state'),
+      state,
       phase: str(row, 'phase'),
+      phaseSeq: Number(row.phase_seq ?? 0),
+      cleanupState: cleanupOf(row),
       ...(optionalStr(row, 'release_digest') === undefined
         ? {}
         : { releaseDigest: optionalStr(row, 'release_digest') }),
       ...(optionalStr(row, 'previous_release_digest') === undefined
         ? {}
         : { previousReleaseDigest: optionalStr(row, 'previous_release_digest') }),
+      ...(optionalStr(row, 'target_digest') === undefined
+        ? {}
+        : { targetDigest: optionalStr(row, 'target_digest') }),
+      ...(optionalStr(row, 'manifest_digest') === undefined
+        ? {}
+        : { manifestDigest: optionalStr(row, 'manifest_digest') }),
+      ...(optionalStr(row, 'expected_current_digest') === undefined
+        ? {}
+        : { expectedCurrentDigest: optionalStr(row, 'expected_current_digest') }),
+      expectedStateVersion: Number(row.expected_state_version ?? 0),
+      ...(optionalInt(row, 'identity_generation') === undefined
+        ? {}
+        : { identityGeneration: optionalInt(row, 'identity_generation') }),
+      ...(optionalInt(row, 'approval_revision') === undefined
+        ? {}
+        : { approvalRevision: optionalInt(row, 'approval_revision') }),
+      ...(optionalStr(row, 'maintenance_epoch') === undefined
+        ? {}
+        : { maintenanceEpoch: optionalStr(row, 'maintenance_epoch') }),
+      ...(optionalStr(row, 'deadline') === undefined
+        ? {}
+        : { deadline: optionalStr(row, 'deadline') }),
+      force: bool(row, 'force'),
+      purge: bool(row, 'purge'),
       ...(row.reboot_persistent === null || row.reboot_persistent === undefined
         ? {}
         : { rebootPersistent: Number(row.reboot_persistent) === 1 }),
@@ -886,12 +1304,25 @@ export class DeploymentService {
       updatedAt: str(row, 'updated_at'),
       steps: parseSteps(row.steps_json),
       ...(parseError(row.error_json) === undefined ? {} : { error: parseError(row.error_json) }),
-    })
+    }
   }
 
   #at(): string {
     return new Date(this.#now()).toISOString()
   }
+}
+
+/**
+ * Contract `DeviceDeployment.state` only knows the pre-OTA vocabulary. Map the
+ * two additive blocked states onto the closest non-success facts until WP13
+ * widens the DTO; new states are never projected as `succeeded`.
+ */
+export function legacyDeploymentState(
+  state: OtaOperationState,
+): 'queued' | 'probing' | 'staging' | 'verifying' | 'installing' | 'activating' | 'awaiting_connection' | 'succeeded' | 'failed' | 'rolling_back' | 'rolled_back' | 'rollback_failed' {
+  if (state === 'recovery_required') return 'failed'
+  if (state === 'awaiting_final_receipt') return 'awaiting_connection'
+  return state
 }
 
 /** Opaque operation identity (contracts caps ids at 128 chars). */
@@ -900,11 +1331,25 @@ export function newOperationId(): string {
 }
 
 /** Re-export for callers that only need the active-state predicate. */
-export function isActiveDeploymentState(state: DeploymentState): boolean {
+export function isActiveDeploymentState(state: OtaOperationState): boolean {
   return ACTIVE_STATES.includes(state)
+}
+
+/** Validation helper shared with tests: event/result schemas stay strict. */
+export function parseMaintenanceEvent(value: unknown): MaintenanceEventPayload | undefined {
+  const parsed = maintenanceEventPayloadSchema.safeParse(value)
+  return parsed.success ? parsed.data : undefined
+}
+
+export function parseMaintenanceResult(value: unknown): MaintenanceResultPayload | undefined {
+  const parsed = maintenanceResultPayloadSchema.safeParse(value)
+  return parsed.success ? parsed.data : undefined
 }
 
 /** Tool facts helper shared with the API's `tools-status` read. */
 export function toolKindOf(value: string): ToolKind | undefined {
   return value === 'claude' || value === 'codex' ? value : undefined
 }
+
+/** Kept for the metrics/API layer; unused by the OTA state machine. */
+export type DeploymentToolStatus = ToolStatus

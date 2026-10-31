@@ -142,9 +142,16 @@ export class DeviceEnrollmentSlots implements DeviceEnrollmentSlotPort {
   }
 
   /**
-   * Read-only authorization view for the artifact HTTP routes. The pending
-   * device is bound to its initial install operation digest; an approved device
-   * additionally gets its current operation target (OTA scope lands in WP08).
+   * Read-only authorization view for the artifact HTTP routes.
+   *
+   * - pending: only the initial install operation's release digest;
+   * - approved: any published manifest, but blobs are limited to the target
+   *   digest of this device's **active** OTA operation and its deadline
+   *   (`artifacts/http` rejects an expired grant with 403);
+   * - rejected/revoked: no grants (the HTTP route already refuses them).
+   *
+   * The grant is derived from the durable operation row, never from a query,
+   * header or the caller's claim of a target.
    */
   readArtifactAuthorization(deviceId: string): DeviceArtifactAuthorization | undefined {
     const enrollment = this.#repo.get('find_latest_enrollment', deviceId)
@@ -153,20 +160,33 @@ export class DeviceEnrollmentSlots implements DeviceEnrollmentSlotPort {
     if (state !== 'pending' && state !== 'approved' && state !== 'rejected' && state !== 'revoked') {
       return undefined
     }
-    const operation = this.#repo.get('latest_operation_for_device', deviceId)
-    const releaseDigest =
-      operation?.release_digest === null || operation?.release_digest === undefined
-        ? undefined
-        : String(operation.release_digest)
-    const expiresAt =
-      operation?.deadline === null || operation?.deadline === undefined
-        ? null
-        : String(operation.deadline)
+    const releases: { releaseDigest: string; expiresAt: string | null }[] = []
+    const active = this.#repo.get('find_active_operation', deviceId)
+    const source =
+      state === 'approved'
+        ? active
+        : this.#repo.get('latest_operation_for_device', deviceId)
+    if (source !== undefined) {
+      // Approved maintenance scopes to the operation target; the value being
+      // installed is `target_digest` (upgrade/rollback), while the initial
+      // provisioning operation used `release_digest`.
+      const releaseDigest =
+        state === 'approved'
+          ? (source.target_digest ?? source.release_digest)
+          : source.release_digest
+      const expiresAt = source.deadline
+      if (typeof releaseDigest === 'string' && releaseDigest.length > 0) {
+        releases.push({
+          releaseDigest,
+          expiresAt:
+            expiresAt === null || expiresAt === undefined ? null : String(expiresAt),
+        })
+      }
+    }
     return {
       approvalState: state,
       enrollmentId: String(enrollment.enrollment_id),
-      releases:
-        releaseDigest === undefined ? [] : [{ releaseDigest, expiresAt }],
+      releases,
     }
   }
 }

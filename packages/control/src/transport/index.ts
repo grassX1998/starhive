@@ -210,6 +210,8 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export * from './config.js'
+export { buildMaintenanceFrame } from './control/maintenance.js'
+export type { MaintenanceEnvelopeV2 } from './control/channels.js'
 export * from './bootstrap/index.js'
 export * from './device-relay.js'
 export * from './drain.js'

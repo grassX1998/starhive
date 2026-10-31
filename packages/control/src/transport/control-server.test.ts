@@ -592,7 +592,7 @@ describe('ControlTransportServer channels', () => {
     )
   })
 
-  it('rejects a maintenance envelope without a runtime instead of treating it as a node message', async () => {
+  it('runs the maintenance handshake instead of treating it as a node message', async () => {
     const device = issue('dev_wp02_maintenance_frame')
     await activate(device, { capabilities: { maintenance: true } })
     const maintenance = await TestClient.connect(
@@ -616,7 +616,12 @@ describe('ControlTransportServer channels', () => {
         supervisorVersion: '0.0.0',
       },
     })
-    const frame = await maintenance.waitFor((value) => value.kind === 'transport.reject')
-    expect((frame.error as { code: string }).code).toBe('MAINTENANCE_NOT_READY')
+    const frame = await maintenance.waitFor(
+      (value) => value.type === 'maintenance.admission',
+    )
+    expect((frame.payload as { phase: string }).phase).toBe('approved')
+    expect((frame.payload as { maintenanceEpoch: string }).maintenanceEpoch).toBe(
+      EPOCH_OTHER,
+    )
   })
 })

@@ -59,12 +59,10 @@ import type {
   DeviceEvent,
   DeviceSeenEvent,
   DeviceSupersededEvent,
-  SshBootstrapPort,
   SshBootstrapRequest,
   SshDeployTarget,
   SshTargetResolution,
 } from '../transport/index.js'
-import { unavailableBootstrap } from '../transport/index.js'
 import { resolveDevicesConfig, type Config, type ResolvedDevicesConfig } from './config.js'
 import {
   DeviceCredentialCipher,
@@ -72,7 +70,7 @@ import {
   defaultCredentialKeyPath,
   type EncryptedCredential,
 } from './credentials.js'
-import { DeploymentService, newOperationId } from './deployment.js'
+import { DeploymentService, legacyDeploymentState, newOperationId, unavailableOtaLifecyclePort, type OtaLifecyclePort, type OtaReleaseCatalogPort } from './deployment.js'
 import { DeviceError } from './errors.js'
 import {
   MetricsRegistry,
@@ -223,14 +221,18 @@ export interface DeviceServiceOptions extends Config {
   readonly metricsSource?: MetricsVolatileSource
   /** Secure gateway admission control; absent means no v2 gate is mounted. */
   readonly admission?: DeviceAdmissionSink
-  /** SSH adapter (WP05); absent fails deployments closed. */
-  readonly sshBootstrap?: SshBootstrapPort
+  /** OTA lifecycle port (real implementation: transport `/maintenance`). */
+  readonly ota?: OtaLifecyclePort
+  /** Published release capability lookup for upgrade/rollback validation. */
+  readonly releaseCatalog?: OtaReleaseCatalogPort
+  /** Mutable device identity generation source (defaults to the last operation). */
+  readonly identityGeneration?: (deviceId: string) => number | undefined
   /** Ring/budget/freshness overrides; tests inject a fake clock here. */
   readonly metrics?: MetricsRegistryOptions
-  /** Managed-sessions count for uninstall purge; WP07 wires the real query. */
+  /** Managed-tmux count for uninstall purge; WP10 wires the real query. */
   readonly managedSessionCount?: (deviceId: string) => number
-  /** mTLS detection seam for `awaiting_connection → succeeded`. */
-  readonly brokerConnected?: (deviceId: string) => boolean
+  /** True only when the `/node` broker of `targetDigest` is active. */
+  readonly brokerActive?: (deviceId: string, targetDigest: string) => boolean
   /** Run one SSH-verified recovery pass when the plugin starts (control restart). */
   readonly recoverPendingOnStart?: boolean
   /** Tests may disable background deployment execution. */
@@ -311,6 +313,8 @@ export class DeviceService {
   readonly deployments: DeploymentService
 
   readonly #transport: DeviceTransport
+  readonly #ota: OtaLifecyclePort
+  readonly #warn: (message: string, detail?: Record<string, unknown>) => void
   readonly #metricsSource: MetricsVolatileSource | undefined
   readonly #admission: DeviceAdmissionSink | undefined
   readonly #repo: DevicesRepository
@@ -324,11 +328,14 @@ export class DeviceService {
   #unsubscribe: (() => void) | undefined
   #deployTimer: ReturnType<typeof setInterval> | undefined
   #detachMetrics: (() => void) | undefined
+  #detachOta: (() => void) | undefined
 
   constructor(options: DeviceServiceOptions) {
     this.store = options.store
     this.config = resolveDevicesConfig(options)
     this.#transport = options.transport
+    this.#ota = options.ota ?? unavailableOtaLifecyclePort()
+    this.#warn = options.warn ?? (() => {})
     this.#metricsSource = options.metricsSource
     this.#admission = options.admission
     this.#now = options.now ?? Date.now
@@ -350,20 +357,20 @@ export class DeviceService {
     this.deployments = new DeploymentService({
       store: options.store,
       repo: this.#repo,
-      ssh:
-        options.sshBootstrap ??
-        unavailableBootstrap({
-          code: 'TOOLCHAIN_UNAVAILABLE',
-          message: 'no SSH bootstrap adapter is configured',
-          retryable: false,
-        }),
+      ota: this.#ota,
+      ...(options.releaseCatalog === undefined
+        ? {}
+        : { releaseCatalog: options.releaseCatalog }),
+      ...(options.identityGeneration === undefined
+        ? {}
+        : { identityGeneration: options.identityGeneration }),
       now: this.#now,
       ...(options.managedSessionCount === undefined
         ? {}
         : { managedSessionCount: options.managedSessionCount }),
-      ...(options.brokerConnected === undefined
+      ...(options.brokerActive === undefined
         ? {}
-        : { brokerConnected: options.brokerConnected }),
+        : { brokerActive: options.brokerActive }),
       ...(options.autoExecuteDeployments === undefined
         ? {}
         : { autoExecute: options.autoExecuteDeployments }),
@@ -375,11 +382,23 @@ export class DeviceService {
   /** Subscribe to transport sightings, metrics and install the admission provider. */
   start(): void {
     this.#admission?.setAdmissionProvider({ getAdmission: (deviceId) => this.getAdmission(deviceId) })
+    this.#detachOta ??= this.#ota.observeEvents((message) => {
+      try {
+        this.deployments.handleOtaMessage(message)
+      } catch (error) {
+        // A contradictory durable message is logged by identity only; the
+        // operation record stays intact for reconciliation.
+        this.#warn('[starhive-devices] OTA message could not be projected', {
+          type: message.type,
+          code: error instanceof DeviceError ? error.code : 'OTA_PROJECTION_FAILED',
+        })
+      }
+    })
     if (this.#recoverPendingOnStart) {
-      // Verify remote state over SSH before resuming any half-finished install.
+      // Metadata-only reconciliation; no SSH probe and no command replay.
       void this.deployments.recoverPending().catch(() => {
         // Recovery is best effort at startup; the records stay active and a
-        // later pass (or the next process start) re-examines them.
+        // later ready handshake (or the next process start) re-examines them.
       })
     }
     this.#deployTimer ??= setInterval(() => {
@@ -406,6 +425,8 @@ export class DeviceService {
     }
     this.#detachMetrics?.()
     this.#detachMetrics = undefined
+    this.#detachOta?.()
+    this.#detachOta = undefined
   }
 
   /**
@@ -1426,7 +1447,7 @@ export class DeviceService {
         ? { state: 'queued' }
         : {
             operationId: operation.id,
-            state: operation.state,
+            state: legacyDeploymentState(operation.state),
             ...(operation.releaseDigest === undefined
               ? {}
               : { releaseDigest: operation.releaseDigest }),

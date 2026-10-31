@@ -1,13 +1,12 @@
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type {
   AdmissionProvider,
   DeviceEvent,
 } from '../transport/index.js'
-import { LocalLoopbackSshBootstrap } from '../transport/index.js'
 import { rawRows, useTempStores } from '../core/store/test-helpers.js'
 import { DeviceError } from './errors.js'
+import { settleProvisioning } from './test-provisioning.js'
 import {
   DeviceService,
   type DeviceAdmissionSink,
@@ -65,7 +64,7 @@ class FakeAdmission implements DeviceAdmissionSink {
   }
 }
 
-function makeHarness(options: { ssh?: boolean } = {}): {
+function makeHarness(_options: { ssh?: boolean } = {}): {
   service: DeviceService
   store: ReturnType<typeof openStore>
   transport: FakeTransport
@@ -81,9 +80,6 @@ function makeHarness(options: { ssh?: boolean } = {}): {
     transport,
     admission,
     sshTargets: SSH_TARGETS,
-    ...(options.ssh === false
-      ? {}
-      : { sshBootstrap: new LocalLoopbackSshBootstrap({ root: join(home, 'bootstrap') }) }),
   })
   service.start()
   return { service, store, transport, admission, home }
@@ -105,7 +101,7 @@ async function enroll(
 
 async function enrollSettled(service: DeviceService, suffix: string): Promise<EnrollResult> {
   const result = await enroll(service, suffix)
-  await service.deployments.waitFor(result.operationId, 2_000)
+  settleProvisioning(service, result.operationId)
   return result
 }
 
@@ -128,9 +124,10 @@ describe('device enrollment and deployment', () => {
     expect(result.enrollmentId).toMatch(/^enr_/)
     expect(result.operationId).toMatch(/^op_/)
 
-    const operation = await service.deployments.waitFor(result.operationId, 2_000)
-    expect(['awaiting_connection', 'succeeded']).toContain(operation.state)
-    expect(operation.kind).toBe('install')
+    const operation = settleProvisioning(service, result.operationId)
+    expect(operation.releaseDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(service.deployments.get(result.operationId)?.state).toBe('succeeded')
+    expect(service.deployments.get(result.operationId)?.kind).toBe('install')
 
     const pending = service.getV2(result.deviceId)
     expect(pending?.approval).toMatchObject({ state: 'pending', revision: 1 })
@@ -174,7 +171,7 @@ describe('device enrollment and deployment', () => {
         }),
       'OPERATION_CONFLICT',
     )
-    await service.deployments.waitFor(first.operationId, 2_000)
+    settleProvisioning(service, first.operationId)
   })
 
   it('rejects an SSH target outside the allowlist', () => {
@@ -192,12 +189,12 @@ describe('device enrollment and deployment', () => {
     )
   })
 
-  it('fails closed when no SSH adapter is configured', async () => {
+  it('leaves a pending install queued until external provisioning settles it', async () => {
     const { service, admission } = makeHarness({ ssh: false })
-    const result = await enrollSettled(service, 'no-ssh')
+    const result = await enroll(service, 'no-ssh')
     const operation = service.deployments.get(result.operationId)
-    expect(operation?.state).toBe('failed')
-    expect(operation?.error?.code).toBe('TOOLCHAIN_UNAVAILABLE')
+    expect(operation?.state).toBe('queued')
+    expect(operation?.error).toBeUndefined()
 
     expectDeviceError(
       () =>

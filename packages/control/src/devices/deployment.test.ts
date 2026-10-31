@@ -1,18 +1,22 @@
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { DeploymentState, DeploymentStep } from '@starhive/contracts'
+import {
+  MAINTENANCE_COMMAND_FORBIDDEN_FIELDS,
+  type MaintenanceCommandPayload,
+  type MaintenanceEventPayload,
+  type MaintenanceReconcilePayload,
+  type MaintenanceResultPayload,
+} from '@starhive/contracts'
+import type { RepositoryHandle } from '../core/store/index.js'
+import { useTempStores } from '../core/store/test-helpers.js'
 import type {
   AdmissionProvider,
   DeviceEvent,
-  SshBootstrapHooks,
-  SshBootstrapPort,
-  SshBootstrapRequest,
-  SshBootstrapResult,
 } from '../transport/index.js'
-import { LocalLoopbackSshBootstrap } from '../transport/index.js'
-import { useTempStores } from '../core/store/test-helpers.js'
 import { DeviceError } from './errors.js'
+import { DeviceEnrollmentSlots } from './enrollment.js'
+import type { OtaLifecycleMessage, OtaLifecyclePort, OtaReleaseCatalogPort } from './deployment.js'
+import { DEVICES_REPOSITORY, DEVICES_STATEMENTS } from './repository.js'
 import {
   DeviceService,
   type DeviceAdmissionSink,
@@ -22,7 +26,10 @@ import {
 
 const { tempHome, openStore } = useTempStores()
 
-const SSH_TARGETS = [{ ref: 'local', name: 'Local fixture', host: '127.0.0.1', user: 'me', port: 22 }]
+const EPOCH = '00000000-0000-4000-8000-000000000001'
+const BASE = 'a'.repeat(64)
+const NEXT = 'b'.repeat(64)
+const OLD = 'c'.repeat(64)
 
 function sha256(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex')
@@ -50,97 +57,167 @@ class NoopAdmission implements DeviceAdmissionSink {
   }
 }
 
-function stepsFor(phases: readonly DeploymentState[]): DeploymentStep[] {
-  const now = new Date().toISOString()
-  return phases.map((phase) => ({ name: phase, state: 'succeeded', startedAt: now, finishedAt: now }))
-}
+class FakeOtaPort implements OtaLifecyclePort {
+  readonly commands: MaintenanceCommandPayload[] = []
+  readonly reconciles: MaintenanceReconcilePayload[] = []
+  readonly #listeners = new Set<(message: OtaLifecycleMessage) => void>()
+  epoch: string | undefined = EPOCH
+  acceptCommands = true
 
-/** Programmable adapter: tests swap `result` between attempts. */
-class ScriptedBootstrap implements SshBootstrapPort {
-  calls = 0
-  result: (request: SshBootstrapRequest, hooks: SshBootstrapHooks) => Promise<SshBootstrapResult>
-
-  constructor(
-    result: (request: SshBootstrapRequest, hooks: SshBootstrapHooks) => Promise<SshBootstrapResult>,
-  ) {
-    this.result = result
+  maintenanceEpoch(_deviceId: string, _enrollmentId: string): string | undefined {
+    return this.epoch
   }
 
-  async run(request: SshBootstrapRequest, hooks: SshBootstrapHooks): Promise<SshBootstrapResult> {
-    this.calls += 1
-    return this.result(request, hooks)
+  sendMaintenanceCommand(command: MaintenanceCommandPayload): boolean {
+    if (!this.acceptCommands) return false
+    this.commands.push(command)
+    return true
+  }
+
+  reconcile(payload: MaintenanceReconcilePayload): boolean {
+    this.reconciles.push(payload)
+    return true
+  }
+
+  observeEvents(listener: (message: OtaLifecycleMessage) => void): () => void {
+    this.#listeners.add(listener)
+    return () => this.#listeners.delete(listener)
+  }
+
+  emit(message: OtaLifecycleMessage): void {
+    for (const listener of [...this.#listeners]) listener(message)
+  }
+
+  emitEvent(deviceId: string, enrollmentId: string, payload: MaintenanceEventPayload): void {
+    this.emit({ type: 'event', deviceId, enrollmentId, payload })
+  }
+
+  emitResult(deviceId: string, enrollmentId: string, payload: MaintenanceResultPayload): void {
+    this.emit({ type: 'result', deviceId, enrollmentId, payload })
+  }
+
+  ready(deviceId: string, enrollmentId: string): void {
+    this.emit({ type: 'ready', deviceId, enrollmentId, maintenanceEpoch: EPOCH, approvalRevision: 2 })
   }
 }
 
-function successfulBootstrap(): ScriptedBootstrap {
-  const phases: DeploymentState[] = ['probing', 'staging', 'verifying', 'installing', 'activating']
-  return new ScriptedBootstrap(async (request, hooks) => {
-    for (const phase of phases) hooks.phase(phase)
-    const digest = sha256(`release:${request.requestKey}`)
-    return {
-      state: 'awaiting_connection',
-      releaseDigest: digest,
-      rebootPersistent: true,
-      spkiSha256: sha256(`spki:${request.requestKey}`),
-      serial: '01ab',
-      notAfter: new Date(Date.now() + 86_400_000).toISOString(),
-      remoteHome: '/tmp/remote-home',
-      allowedRoots: ['/tmp/remote-home'],
-      steps: stepsFor(phases),
-    }
+function catalog(entries: readonly { id: string; digest: string; compatibleUpTo?: readonly string[] }[]): OtaReleaseCatalogPort {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]))
+  const byDigest = new Map(entries.map((entry) => [entry.digest, entry]))
+  const view = (entry: { digest: string; compatibleUpTo?: readonly string[] }) => ({
+    releaseDigest: entry.digest,
+    compatibleUpTo: entry.compatibleUpTo ?? [],
   })
+  return {
+    byManifestId: (id) => {
+      const entry = byId.get(id)
+      return entry === undefined ? undefined : view(entry)
+    },
+    byReleaseDigest: (digest) => {
+      const entry = byDigest.get(digest)
+      return entry === undefined ? undefined : view(entry)
+    },
+  }
 }
 
-function failingBootstrap(): ScriptedBootstrap {
-  return new ScriptedBootstrap(async (_request, hooks) => {
-    hooks.phase('probing')
-    return {
-      state: 'failed',
-      steps: [{ name: 'probing', state: 'failed', code: 'SSH_UNREACHABLE' }],
-      error: { code: 'SSH_UNREACHABLE', message: 'host did not answer', retryable: true },
-    }
-  })
+interface Harness {
+  service: DeviceService
+  ota: FakeOtaPort
+  repo: RepositoryHandle<typeof DEVICES_STATEMENTS>
+  brokerActive: { value: (deviceId: string, targetDigest: string) => boolean }
 }
 
-function makeHarness(options: {
-  ssh?: SshBootstrapPort
+function harness(options: {
+  releases?: OtaReleaseCatalogPort
   autoExecute?: boolean
   managedSessions?: (deviceId: string) => number
-  connectionAppears?: boolean
-}): DeviceService {
+} = {}): Harness {
   const home = tempHome()
   const store = openStore({ home })
+  const ota = new FakeOtaPort()
+  const brokerActive = { value: (_deviceId: string, _digest: string) => false }
   const service = new DeviceService({
     store,
     transport: new FakeTransport(),
     admission: new NoopAdmission(),
-    sshTargets: SSH_TARGETS,
-    sshBootstrap:
-      options.ssh ??
-      new LocalLoopbackSshBootstrap({
-        root: join(home, 'bootstrap'),
-        connectionAppears: options.connectionAppears === true,
-      }),
+    ota,
+    ...(options.releases === undefined ? {} : { releaseCatalog: options.releases }),
+    brokerActive: (deviceId, digest) => brokerActive.value(deviceId, digest),
     autoExecuteDeployments: options.autoExecute ?? false,
     ...(options.managedSessions === undefined
       ? {}
       : { managedSessionCount: options.managedSessions }),
   })
   service.start()
-  return service
+  const repo = store.repo(DEVICES_REPOSITORY) as RepositoryHandle<typeof DEVICES_STATEMENTS>
+  return { service, ota, repo, brokerActive }
 }
 
-function enroll(
-  service: DeviceService,
+function seedApprovedDevice(
+  harness: Harness,
   suffix: string,
-): { deviceId: string; enrollmentId: string; operationId: string } {
-  return service.enroll({
-    requestKey: `enroll-${suffix}`,
-    requestHash: sha256(`enroll-${suffix}`),
-    sshTargetRef: 'local',
-    name: `node-${suffix}`,
-    toolchainManifestId: 'manifest-1',
-  })
+  baseDigest = BASE,
+): { deviceId: string; enrollmentId: string } {
+  const deviceId = `dev_${suffix}`
+  const enrollmentId = `enr_${suffix}`
+  const at = new Date().toISOString()
+  const spki = sha256(`spki:${suffix}`)
+  harness.repo.run('insert_device', deviceId, deviceId, '{}', at, at)
+  harness.repo.run(
+    'insert_enrollment',
+    enrollmentId,
+    deviceId,
+    2,
+    'approved',
+    'bootstrap',
+    null,
+    null,
+    spki,
+    '01ab',
+    new Date(Date.now() + 86_400_000).toISOString(),
+    null,
+    '[]',
+    at,
+    at,
+    at,
+  )
+  const operationId = `op_base_${suffix}`
+  harness.repo.run(
+    'insert_operation',
+    operationId,
+    deviceId,
+    enrollmentId,
+    'install',
+    `key-base-${suffix}`,
+    sha256(`key-base-${suffix}`),
+    'succeeded',
+    'succeeded',
+    baseDigest,
+    null,
+    null,
+    null,
+    0,
+    '[]',
+    at,
+    at,
+  )
+  harness.repo.run(
+    'update_operation_ota',
+    1,
+    2,
+    null,
+    baseDigest,
+    baseDigest,
+    baseDigest,
+    0,
+    0,
+    'unverified',
+    new Date(Date.now() + 86_400_000).toISOString(),
+    0,
+    at,
+    operationId,
+  )
+  return { deviceId, enrollmentId }
 }
 
 function expectDeviceError(fn: () => unknown, code: string): void {
@@ -154,184 +231,285 @@ function expectDeviceError(fn: () => unknown, code: string): void {
   throw new Error(`expected DeviceError ${code}`)
 }
 
-describe('deployment operation acceptance', () => {
-  it('is idempotent per key, conflicts on hash mismatch and rejects concurrency', async () => {
-    const service = makeHarness({ connectionAppears: true })
-    const enrolled = enroll(service, 'accept')
+const RELEASES = catalog([
+  { id: 'manifest-base', digest: BASE, compatibleUpTo: [OLD] },
+  { id: 'manifest-next', digest: NEXT, compatibleUpTo: [BASE, OLD] },
+  { id: 'manifest-old', digest: OLD, compatibleUpTo: [BASE] },
+])
 
-    const replay = service.deployments.accept({
-      deviceId: enrolled.deviceId,
-      kind: 'install',
-      requestKey: 'enroll-accept',
-      requestHash: sha256('enroll-accept'),
-      sshTargetRef: 'local',
-      toolchainManifestId: 'manifest-1',
-    })
+describe('OTA operation acceptance', () => {
+  it('is idempotent, conflicts on hash mismatch and holds one mutation slot', async () => {
+    const h = harness({ releases: RELEASES })
+    const seeded = seedApprovedDevice(h, 'accept')
+
+    const accepted = h.service.deployments.upgrade(
+      seeded.deviceId,
+      'manifest-next',
+      'upgrade-1',
+      sha256('upgrade-1'),
+    )
+    expect(accepted.created).toBe(true)
+    expect(accepted.operation.kind).toBe('upgrade')
+    expect(accepted.operation.state).toBe('queued')
+    expect(accepted.operation.targetDigest).toBe(NEXT)
+    expect(accepted.operation.expectedCurrentDigest).toBe(BASE)
+
+    const replay = h.service.deployments.upgrade(
+      seeded.deviceId,
+      'manifest-next',
+      'upgrade-1',
+      sha256('upgrade-1'),
+    )
     expect(replay.created).toBe(false)
-    expect(replay.operation.id).toBe(enrolled.operationId)
+    expect(replay.operation.id).toBe(accepted.operation.id)
 
     expectDeviceError(
       () =>
-        service.deployments.accept({
-          deviceId: enrolled.deviceId,
-          kind: 'install',
-          requestKey: 'enroll-accept',
-          requestHash: sha256('other'),
-        }),
+        h.service.deployments.upgrade(
+          seeded.deviceId,
+          'manifest-next',
+          'upgrade-1',
+          sha256('different'),
+        ),
       'OPERATION_CONFLICT',
     )
     expectDeviceError(
       () =>
-        service.deployments.accept({
-          deviceId: enrolled.deviceId,
-          kind: 'upgrade',
-          requestKey: 'upgrade-busy',
-          requestHash: sha256('upgrade-busy'),
-          toolchainManifestId: 'manifest-2',
-        }),
+        h.service.deployments.upgrade(
+          seeded.deviceId,
+          'manifest-next',
+          'upgrade-2',
+          sha256('upgrade-2'),
+        ),
       'OPERATION_BUSY',
     )
-
-    await service.deployments.execute(enrolled.operationId)
-    expect(service.deployments.get(enrolled.operationId)?.state).toBe('succeeded')
-
-    const upgrade = service.deployments.accept({
-      deviceId: enrolled.deviceId,
-      kind: 'upgrade',
-      requestKey: 'upgrade-ok',
-      requestHash: sha256('upgrade-ok'),
-      toolchainManifestId: 'manifest-2',
-    })
-    expect(upgrade.created).toBe(true)
-    await service.deployments.execute(upgrade.operation.id)
-    expect(service.deployments.get(upgrade.operation.id)?.state).toBe('succeeded')
   })
 
-  it('records a failed operation and retries it as a new attempt', async () => {
-    const port = failingBootstrap()
-    const service = makeHarness({ ssh: port })
-    const enrolled = enroll(service, 'retry')
-    await service.deployments.execute(enrolled.operationId)
-    const failed = service.deployments.get(enrolled.operationId)
-    expect(failed?.state).toBe('failed')
-    expect(failed?.error?.code).toBe('SSH_UNREACHABLE')
-
-    port.result = successfulBootstrap().result
-    const retry = service.deployments.retry(
-      enrolled.operationId,
-      'retry-1',
-      sha256('retry-1'),
+  it('only approves an approved device and publishes full public command fields', async () => {
+    const h = harness({ releases: RELEASES })
+    const seeded = seedApprovedDevice(h, 'command')
+    const accepted = h.service.deployments.upgrade(
+      seeded.deviceId,
+      'manifest-next',
+      'upgrade-command',
+      sha256('upgrade-command'),
     )
-    expect(retry.operation.id).not.toBe(enrolled.operationId)
-    expect(retry.operation.requestKey).toBe('retry-1')
-    await service.deployments.execute(retry.operation.id)
-    expect(service.deployments.get(retry.operation.id)?.state).toBe('awaiting_connection')
-    expect(service.deployments.get(retry.operation.id)?.rebootPersistent).toBe(true)
-    expect(service.getV2(enrolled.deviceId)?.deployment.rebootPersistent).toBe(true)
+    await h.service.deployments.execute(accepted.operation.id)
 
-    // Only settled failures are retryable.
+    expect(h.ota.commands).toHaveLength(1)
+    const command = h.ota.commands[0]!
+    expect(command).toMatchObject({
+      operationId: accepted.operation.id,
+      requestKey: 'upgrade-command',
+      requestHash: sha256('upgrade-command'),
+      deviceId: seeded.deviceId,
+      enrollmentId: seeded.enrollmentId,
+      approvalRevision: 2,
+      identityGeneration: 1,
+      maintenanceEpoch: EPOCH,
+      kind: 'upgrade',
+      expectedCurrentDigest: BASE,
+      targetDigest: NEXT,
+      manifestDigest: NEXT,
+      expectedStateVersion: 0,
+      purge: false,
+      force: false,
+    })
+    // requestHash is derived from public fields only; no secret-bearing key
+    // appears on the maintenance command.
+    for (const forbidden of MAINTENANCE_COMMAND_FORBIDDEN_FIELDS) {
+      expect(Object.keys(command)).not.toContain(forbidden)
+    }
+    expect(JSON.stringify(command)).not.toMatch(/password|credential|private|token|sshTargetRef/i)
+    expect(h.service.deployments.get(accepted.operation.id)?.maintenanceEpoch).toBe(EPOCH)
+  })
+
+  it('stays queued/waiting_device while the supervisor is offline', async () => {
+    const h = harness({ releases: RELEASES })
+    const seeded = seedApprovedDevice(h, 'offline')
+    h.ota.epoch = undefined
+    const accepted = h.service.deployments.upgrade(
+      seeded.deviceId,
+      'manifest-next',
+      'upgrade-offline',
+      sha256('upgrade-offline'),
+    )
+    await h.service.deployments.execute(accepted.operation.id)
+    expect(h.ota.commands).toHaveLength(0)
+    const operation = h.service.deployments.get(accepted.operation.id)
+    expect(operation?.state).toBe('queued')
+    expect(operation?.phase).toBe('queued')
+    expect(operation?.maintenanceEpoch).toBeUndefined()
+  })
+
+  it('rejects a non-approved device before any command is queued', () => {
+    const h = harness({ releases: RELEASES })
+    const at = new Date().toISOString()
+    h.repo.run('insert_device', 'dev_pending', 'dev_pending', '{}', at, at)
+    h.repo.run(
+      'insert_enrollment',
+      'enr_pending',
+      'dev_pending',
+      1,
+      'pending',
+      'bootstrap',
+      null,
+      null,
+      sha256('spki:pending'),
+      null,
+      null,
+      null,
+      '[]',
+      at,
+      at,
+      at,
+    )
     expectDeviceError(
-      () => service.deployments.retry(retry.operation.id, 'retry-2', sha256('retry-2')),
+      () =>
+        h.service.deployments.upgrade(
+          'dev_pending',
+          'manifest-next',
+          'upgrade-pending',
+          sha256('upgrade-pending'),
+        ),
+      'DEVICE_PENDING',
+    )
+    expect(h.ota.commands).toHaveLength(0)
+  })
+
+  it('scopes an approved artifact grant to the active OTA target and deadline', () => {
+    const h = harness({ releases: RELEASES })
+    const seeded = seedApprovedDevice(h, 'artifact')
+    const accepted = h.service.deployments.upgrade(
+      seeded.deviceId,
+      'manifest-next',
+      'upgrade-artifact',
+      sha256('upgrade-artifact'),
+    )
+    const slots = new DeviceEnrollmentSlots(h.repo)
+    const view = slots.readArtifactAuthorization(seeded.deviceId)
+    expect(view?.approvalState).toBe('approved')
+    expect(view?.releases).toEqual([
+      { releaseDigest: NEXT, expiresAt: accepted.operation.deadline },
+    ])
+
+    // A settled operation no longer extends blob scope; only manifest reads
+    // remain authorized for an approved device.
+    h.ota.emitResult(seeded.deviceId, seeded.enrollmentId, {
+      operationId: accepted.operation.id,
+      requestHash: sha256('upgrade-artifact'),
+      kind: 'upgrade',
+      status: 'failed',
+      phase: 'failed',
+      phaseSeq: 1,
+      currentDigest: BASE,
+      stateVersion: 0,
+      identityGeneration: 1,
+      cleanupState: 'unverified',
+      completedAt: new Date().toISOString(),
+    })
+    expect(slots.readArtifactAuthorization(seeded.deviceId)?.releases).toEqual([])
+  })
+})
+
+describe('rollback capability', () => {
+  it('requires a published target and a real compatibleUpTo edge', () => {
+    const h = harness({ releases: RELEASES })
+    const seeded = seedApprovedDevice(h, 'rollback')
+    expectDeviceError(
+      () =>
+        h.service.deployments.rollback(
+          seeded.deviceId,
+          sha256('unpublished'),
+          'rollback-unpublished',
+          sha256('rollback-unpublished'),
+        ),
+      'TOOLCHAIN_UNAVAILABLE',
+    )
+    // BASE.compatibleUpTo is [OLD], so OLD is allowed but NEXT is not.
+    expectDeviceError(
+      () =>
+        h.service.deployments.rollback(
+          seeded.deviceId,
+          NEXT,
+          'rollback-incompatible',
+          sha256('rollback-incompatible'),
+        ),
+      'ROLLBACK_INCOMPATIBLE',
+    )
+    const accepted = h.service.deployments.rollback(
+      seeded.deviceId,
+      OLD,
+      'rollback-ok',
+      sha256('rollback-ok'),
+    )
+    expect(accepted.operation.kind).toBe('rollback')
+    expect(accepted.operation.targetDigest).toBe(OLD)
+    expect(accepted.operation.manifestDigest).toBeUndefined()
+    expect(accepted.operation.expectedCurrentDigest).toBe(BASE)
+  })
+})
+
+describe('retry / purge', () => {
+  it('retries only a settled failure as a new operation', async () => {
+    const h = harness({ releases: RELEASES })
+    const seeded = seedApprovedDevice(h, 'retry')
+    const accepted = h.service.deployments.upgrade(
+      seeded.deviceId,
+      'manifest-next',
+      'upgrade-retry',
+      sha256('upgrade-retry'),
+    )
+    await h.service.deployments.execute(accepted.operation.id)
+    h.ota.emitResult(seeded.deviceId, seeded.enrollmentId, {
+      operationId: accepted.operation.id,
+      requestHash: sha256('upgrade-retry'),
+      kind: 'upgrade',
+      status: 'failed',
+      phase: 'failed',
+      phaseSeq: 2,
+      currentDigest: BASE,
+      stateVersion: 0,
+      identityGeneration: 1,
+      cleanupState: 'unverified',
+      errorCode: 'RECOVERY_REQUIRED',
+      completedAt: new Date().toISOString(),
+    })
+    expect(h.service.deployments.get(accepted.operation.id)?.state).toBe('failed')
+
+    const retry = h.service.deployments.retry(
+      accepted.operation.id,
+      'upgrade-retry-2',
+      sha256('upgrade-retry-2'),
+    )
+    expect(retry.operation.id).not.toBe(accepted.operation.id)
+    expect(retry.operation.targetDigest).toBe(NEXT)
+    expectDeviceError(
+      () => h.service.deployments.retry(retry.operation.id, 'retry-3', sha256('retry-3')),
       'INVALID_DEPLOYMENT_TRANSITION',
     )
   })
 
-  it('rejects an illegal phase transition without corrupting the record', async () => {
-    const illegal = new ScriptedBootstrap(async (_request, hooks) => {
-      hooks.phase('installing')
-      return { state: 'succeeded', steps: [] }
-    })
-    const service = makeHarness({ ssh: illegal })
-    const enrolled = enroll(service, 'illegal')
-    await service.deployments.execute(enrolled.operationId)
-    const operation = service.deployments.get(enrolled.operationId)
-    expect(operation?.state).toBe('failed')
-    expect(operation?.error?.code).toBe('BOOTSTRAP_FAILED')
-    expect(operation?.phase).toBe('failed')
-  })
-})
-
-describe('rollback / uninstall / rotation', () => {
-  it('requires a different recorded release for rollback', async () => {
-    const service = makeHarness({ connectionAppears: true })
-    const enrolled = enroll(service, 'rollback')
-    await service.deployments.execute(enrolled.operationId)
-    const current = service.deployments.get(enrolled.operationId)?.releaseDigest ?? ''
-
+  it('blocks purge while managed tmux sessions are running', () => {
+    const h = harness({ releases: RELEASES, managedSessions: () => 2 })
+    const seeded = seedApprovedDevice(h, 'purge')
     expectDeviceError(
       () =>
-        service.deployments.rollback(
-          enrolled.deviceId,
-          current,
-          'rollback-same',
-          sha256('rollback-same'),
-        ),
-      'TOOLCHAIN_UNAVAILABLE',
-    )
-
-    const target = sha256('previous-release')
-    const rollback = service.deployments.rollback(
-      enrolled.deviceId,
-      target,
-      'rollback-ok',
-      sha256('rollback-ok'),
-    )
-    expect(rollback.operation.kind).toBe('rollback')
-    expect(rollback.operation.releaseDigest).toBe(target)
-    expect(rollback.operation.previousReleaseDigest).toBe(current)
-  })
-
-  it('blocks purge while managed sessions are running', async () => {
-    const service = makeHarness({ managedSessions: () => 2, connectionAppears: true })
-    const enrolled = enroll(service, 'purge')
-    await service.deployments.execute(enrolled.operationId)
-    expectDeviceError(
-      () =>
-        service.deployments.uninstall(
-          enrolled.deviceId,
+        h.service.deployments.uninstall(
+          seeded.deviceId,
           true,
           'uninstall-purge',
           sha256('uninstall-purge'),
         ),
       'OPERATION_BLOCKED',
     )
-    const kept = service.deployments.uninstall(
-      enrolled.deviceId,
+    const kept = h.service.deployments.uninstall(
+      seeded.deviceId,
       false,
       'uninstall-keep',
       sha256('uninstall-keep'),
     )
     expect(kept.operation.kind).toBe('uninstall')
-  })
-
-  it('rotates identity only with the registered fingerprint and bumps the revision', async () => {
-    const service = makeHarness({ connectionAppears: true })
-    const enrolled = enroll(service, 'rotate')
-    await service.deployments.execute(enrolled.operationId)
-    const before = service.getAdmission(enrolled.deviceId)
-    const fingerprint = before?.spkiSha256 ?? ''
-    expect(fingerprint).toMatch(/^[0-9a-f]{64}$/)
-
-    expectDeviceError(
-      () =>
-        service.deployments.rotateIdentity(
-          enrolled.deviceId,
-          'c'.repeat(64),
-          'rotate-wrong',
-          sha256('rotate-wrong'),
-        ),
-      'IDENTITY_MISMATCH',
-    )
-
-    const rotation = service.deployments.rotateIdentity(
-      enrolled.deviceId,
-      fingerprint,
-      'rotate-ok',
-      sha256('rotate-ok'),
-    )
-    await service.deployments.execute(rotation.operation.id)
-    const after = service.getAdmission(enrolled.deviceId)
-    expect(after?.approvalRevision).toBe((before?.approvalRevision ?? 0) + 1)
-    expect(after?.spkiSha256).not.toBe(fingerprint)
+    expect(kept.operation.cleanupState).toBe('pending')
   })
 })

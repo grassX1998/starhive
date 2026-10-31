@@ -110,6 +110,14 @@ export class ControlTransportServer {
   readonly #outbox: OutboundDispatcher
   readonly #session: NodeSessionHandler
   readonly #volatileHandlers = new Map<EnvelopeV2Type, Set<VolatileEnvelopeHandler>>()
+  readonly #maintenanceReadyListeners = new Set<
+    (facts: {
+      readonly deviceId: string
+      readonly enrollmentId: string
+      readonly maintenanceEpoch: string
+      readonly approvalRevision: number
+    }) => void
+  >()
   readonly #httpRoutes: TransportHttpRouteSpec[] = []
   readonly #recentTty = new Map<string, true>()
   readonly #events: TransportEventFanout
@@ -182,6 +190,18 @@ export class ControlTransportServer {
       inbox: this.inbox,
       volatileHandlers: this.#volatileHandlers,
       emitDevice: (event) => this.#events.emitDevice(event),
+      emitMaintenanceReady: (facts) => {
+        for (const listener of [...this.#maintenanceReadyListeners]) {
+          try {
+            listener(facts)
+          } catch (error) {
+            this.#logger.warn('[starhive-transport] maintenance ready listener failed', {
+              deviceId: facts.deviceId,
+              error: error instanceof Error ? error.name : 'unknown',
+            })
+          }
+        }
+      },
       isConsumersReady: () => this.#consumersReady,
       closeConnection: (connection) => this.#handleClose(connection),
       recentTty: this.#recentTty,
@@ -357,6 +377,54 @@ export class ControlTransportServer {
   /** Register the single authoritative durable consumer for one type. */
   registerDurableConsumer(type: EnvelopeV2Type, consumer: DurableConsumer): void {
     if (!this.drainer.hasConsumer(type)) this.drainer.register(type, consumer)
+  }
+
+  /** Register a durable `/maintenance` consumer (event/result, WP08). */
+  registerMaintenanceConsumer(
+    type: 'maintenance.event' | 'maintenance.result',
+    consumer: DurableConsumer,
+  ): void {
+    if (!this.drainer.hasConsumer(type)) this.drainer.register(type, consumer)
+  }
+
+  /** Subscribe to the supervisor ready handshake (metadata only). */
+  onMaintenanceReady(
+    listener: (facts: {
+      readonly deviceId: string
+      readonly enrollmentId: string
+      readonly maintenanceEpoch: string
+      readonly approvalRevision: number
+    }) => void,
+  ): () => void {
+    this.#maintenanceReadyListeners.add(listener)
+    return () => {
+      this.#maintenanceReadyListeners.delete(listener)
+    }
+  }
+
+  /** Admitted maintenance epoch for the active supervisor connection. */
+  getMaintenanceEpoch(deviceId: string, enrollmentId: string): string | undefined {
+    const connection = this.#registry.getByChannel(deviceId, enrollmentId, 'maintenance')
+    return connection?.phase === 'active' ? connection.connectionEpoch : undefined
+  }
+
+  /** Release digest declared by the active `/node` broker. */
+  getDeviceReleaseDigest(deviceId: string): string | undefined {
+    const connection = this.#registry.getNode(deviceId)
+    return connection?.phase === 'active' ? connection.releaseDigest : undefined
+  }
+
+  /** Queue one durable maintenance envelope; `undefined` while offline. */
+  sendMaintenanceDurable(
+    deviceId: string,
+    enrollmentId: string,
+    envelope: unknown,
+  ): number | undefined {
+    return this.#outbox.sendMaintenanceDurable(
+      deviceId,
+      enrollmentId,
+      envelope as import('./channels.js').MaintenanceEnvelopeV2,
+    )
   }
 
   /** Register a volatile (non-persisted) handler; active connections only. */

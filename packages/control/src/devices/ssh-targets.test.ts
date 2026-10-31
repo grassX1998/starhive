@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { LocalLoopbackSshBootstrap } from '../transport/index.js'
 import { useTempStores } from '../core/store/test-helpers.js'
 import { DeviceService, type DeviceTransport } from './service.js'
 import { DeviceError } from './errors.js'
+import { settleProvisioning } from './test-provisioning.js'
 
 const { tempHome, openStore } = useTempStores()
 
@@ -34,10 +34,6 @@ function harness(options: { autoExecute?: boolean } = {}): {
     sshTargets: [
       { ref: 'key-target', name: 'Key fixture', host: '192.0.2.20', user: 'deploy', port: 22 },
     ],
-    sshBootstrap: new LocalLoopbackSshBootstrap({
-      root: join(home, 'bootstrap'),
-      connectionAppears: true,
-    }),
     autoExecuteDeployments: options.autoExecute === true,
   })
   return { service, home }
@@ -257,7 +253,7 @@ describe('credential lifecycle', () => {
   it('clears and then refuses password operations instead of downgrading to key', async () => {
     const { service } = harness()
     const enrolled = enrollDynamic(service, 'enroll-a')
-    await service.deployments.execute(enrolled.operationId)
+    settleProvisioning(service, enrolled.operationId)
     expect(service.deployments.get(enrolled.operationId)?.state).toBe('succeeded')
     const cleared = service.clearCredential(enrolled.deviceId)
     expect(cleared.cleared).toBe(true)
@@ -324,7 +320,7 @@ describe('password leakage (canary) across durable and error surfaces', () => {
     surfaces.push(JSON.stringify(audit))
     surfaces.push(JSON.stringify(service.getV2(enrolled.deviceId)))
 
-    await service.deployments.execute(enrolled.operationId)
+    settleProvisioning(service, enrolled.operationId)
     service.clearCredential(enrolled.deviceId)
     surfaces.push(JSON.stringify(service.deployments.get(enrolled.operationId)))
     surfaces.push(

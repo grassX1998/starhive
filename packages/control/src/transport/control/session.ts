@@ -36,6 +36,7 @@ import {
   sendAdmission,
   sendAdmissionForState,
 } from './admission-messages.js'
+import { sendMaintenanceAdmission } from './maintenance.js'
 import type { OutboundDispatcher } from './outbound.js'
 import type { ConnectionRegistry } from './registry.js'
 import {
@@ -55,6 +56,12 @@ interface SessionDeps {
   readonly inbox: TransportInbox
   readonly volatileHandlers: Map<EnvelopeV2Type, Set<VolatileEnvelopeHandler>>
   readonly emitDevice: (event: Parameters<import('../gateway.js').DeviceEventListener>[0]) => void
+  readonly emitMaintenanceReady: (facts: {
+    readonly deviceId: string
+    readonly enrollmentId: string
+    readonly maintenanceEpoch: string
+    readonly approvalRevision: number
+  }) => void
   readonly isConsumersReady: () => boolean
   readonly closeConnection: (connection: SecureConnection) => void
   readonly recentTty: Map<string, true>
@@ -143,9 +150,10 @@ export class NodeSessionHandler {
   }
 
   /**
-   * Maintenance runtime lands in WP06. The channel is reserved here: the
-   * envelope is parsed by the maintenance registry (never as a node message)
-   * and refused with a stable code instead of being silently ignored.
+   * `/maintenance` runtime (WP08). The channel has its own handshake:
+   * register → admission → ready → active. Durable events/results are accepted
+   * only after ready and only when a consumer is registered; a command never
+   * reaches the inbox before that point.
    */
   #handleMaintenanceFrame(connection: SecureConnection, raw: unknown): void {
     const parsed = parseChannelEnvelope('maintenance', raw)
@@ -153,11 +161,235 @@ export class NodeSessionHandler {
       this.#deps.outbox.sendReject(connection, parsed.code, parsed.messageId)
       return
     }
-    this.#deps.outbox.sendReject(
+    const envelope = parsed.envelope
+    switch (envelope.type) {
+      case 'maintenance.register':
+        this.#handleMaintenanceRegister(
+          connection,
+          envelope.payload as import('@starhive/contracts').MaintenanceRegisterPayload,
+        )
+        return
+      case 'maintenance.heartbeat':
+        this.#handleMaintenanceHeartbeat(
+          connection,
+          envelope.payload as import('@starhive/contracts').MaintenanceHeartbeatPayload,
+        )
+        return
+      case 'maintenance.ready':
+        this.#handleMaintenanceReady(
+          connection,
+          envelope.payload as import('@starhive/contracts').MaintenanceReadyPayload,
+        )
+        return
+      case 'maintenance.event':
+      case 'maintenance.result':
+        this.#handleMaintenanceDurable(connection, envelope)
+        return
+      default:
+        // `maintenance.admission`/`.progress` are c2n or volatile-only; a
+        // command/reconcile arriving the other way is a direction violation.
+        this.#deps.outbox.sendReject(
+          connection,
+          'WRONG_DIRECTION',
+          envelope.messageId,
+        )
+        return
+    }
+  }
+
+  #handleMaintenanceRegister(
+    connection: SecureConnection,
+    payload: import('@starhive/contracts').MaintenanceRegisterPayload,
+  ): void {
+    if (payload.deviceId !== connection.peer.deviceId) {
+      this.#deps.outbox.sendReject(connection, 'IDENTITY_MISMATCH')
+      this.#rejectConnection(connection, 'IDENTITY_MISMATCH')
+      return
+    }
+    const decision = this.#deps.admission.lookup(payload.deviceId)
+    if (decision === undefined) {
+      this.#deps.outbox.sendReject(connection, 'UNKNOWN_DEVICE')
+      this.#rejectConnection(connection, 'UNKNOWN_DEVICE')
+      return
+    }
+    if (decision.enrollmentId.length > 0 && payload.enrollmentId !== decision.enrollmentId) {
+      this.#deps.outbox.sendReject(connection, 'IDENTITY_MISMATCH')
+      this.#rejectConnection(connection, 'IDENTITY_MISMATCH')
+      return
+    }
+
+    // Same `(deviceId, channel)` duplicate handling as `/node`, without ever
+    // affecting the business connection.
+    const existing = this.#deps.registry
+      .listAll()
+      .find(
+        (candidate) =>
+          candidate !== connection &&
+          candidate.channel === 'maintenance' &&
+          candidate.deviceId === payload.deviceId &&
+          candidate.phase !== 'disconnected',
+      )
+    if (existing !== undefined) {
+      try {
+        existing.socket.terminate()
+      } catch {
+        // already gone
+      }
+      this.#deps.registry.delete(existing)
+      this.#deps.closeConnection(existing)
+    }
+
+    connection.deviceId = payload.deviceId
+    connection.enrollmentId = payload.enrollmentId
+    connection.bootId = payload.bootId
+    connection.approvalRevision = decision.approvalRevision
+    connection.decision = decision
+    connection.registered = true
+    connection.connectionEpoch = payload.maintenanceEpoch
+    connection.phase = 'quarantined'
+    connection.lastSeenAt = nowIso()
+    this.#deps.registry.bind(connection, payload.deviceId, payload.enrollmentId)
+    this.#deps.logger.info('[starhive-transport] maintenance registered', {
+      deviceId: payload.deviceId,
+      approvalState: decision.approvalState,
+      supervisorVersion: payload.supervisorVersion,
+    })
+
+    if (decision.approvalState === 'rejected' || decision.approvalState === 'revoked') {
+      sendMaintenanceAdmission(
+        this.#deps.outbox,
+        connection,
+        decision.approvalState,
+        payload.maintenanceEpoch,
+        this.#deps.logger,
+      )
+      this.#rejectConnection(connection, 'DEVICE_REVOKED')
+      return
+    }
+    if (decision.approvalState === 'pending') {
+      sendMaintenanceAdmission(
+        this.#deps.outbox,
+        connection,
+        'pending',
+        payload.maintenanceEpoch,
+        this.#deps.logger,
+      )
+      return
+    }
+    connection.phase = 'admitted'
+    sendMaintenanceAdmission(
+      this.#deps.outbox,
       connection,
-      'MAINTENANCE_NOT_READY',
-      parsed.envelope.messageId,
+      'approved',
+      payload.maintenanceEpoch,
+      this.#deps.logger,
     )
+  }
+
+  #handleMaintenanceReady(
+    connection: SecureConnection,
+    payload: import('@starhive/contracts').MaintenanceReadyPayload,
+  ): void {
+    if (connection.deviceId === undefined || connection.enrollmentId === undefined) {
+      this.#deps.outbox.sendReject(connection, 'DEVICE_PENDING')
+      return
+    }
+    if (connection.phase !== 'admitted' && connection.phase !== 'active') {
+      this.#deps.outbox.sendReject(connection, 'DEVICE_PENDING')
+      return
+    }
+    if (
+      payload.deviceId !== connection.deviceId ||
+      payload.maintenanceEpoch !== connection.connectionEpoch ||
+      payload.approvalRevision !== connection.approvalRevision
+    ) {
+      this.#deps.outbox.sendReject(connection, 'REVISION_CONFLICT')
+      return
+    }
+    if (!payload.checksPassed) {
+      this.#deps.outbox.sendReject(connection, 'READY_CHECKS_FAILED')
+      return
+    }
+    if (!this.#deps.isConsumersReady()) {
+      this.#deps.outbox.sendReject(connection, 'CONSUMERS_NOT_READY')
+      return
+    }
+    connection.phase = 'active'
+    connection.lastSeenAt = nowIso()
+    sendMaintenanceAdmission(
+      this.#deps.outbox,
+      connection,
+      'active',
+      connection.connectionEpoch,
+      this.#deps.logger,
+    )
+    this.#deps.drainer.wake()
+    this.#deps.emitMaintenanceReady({
+      deviceId: connection.deviceId,
+      enrollmentId: connection.enrollmentId,
+      maintenanceEpoch: connection.connectionEpoch,
+      approvalRevision: connection.approvalRevision,
+    })
+    this.#deps.logger.info('[starhive-transport] maintenance active', {
+      deviceId: connection.deviceId,
+    })
+  }
+
+  #handleMaintenanceHeartbeat(
+    connection: SecureConnection,
+    payload: import('@starhive/contracts').MaintenanceHeartbeatPayload,
+  ): void {
+    if (
+      connection.deviceId === undefined ||
+      payload.deviceId !== connection.deviceId ||
+      (connection.bootId !== undefined && payload.bootId !== connection.bootId)
+    ) {
+      this.#deps.outbox.sendReject(connection, 'IDENTITY_MISMATCH')
+      return
+    }
+    connection.lastSeenAt = nowIso()
+  }
+
+  #handleMaintenanceDurable(
+    connection: SecureConnection,
+    envelope: import('./channels.js').MaintenanceEnvelopeV2,
+  ): void {
+    if (
+      connection.deviceId === undefined ||
+      connection.enrollmentId === undefined ||
+      connection.connectionEpoch === undefined ||
+      connection.bootId === undefined
+    ) {
+      this.#deps.outbox.sendReject(connection, 'DEVICE_PENDING', envelope.messageId)
+      return
+    }
+    if (connection.phase !== 'active') {
+      this.#deps.outbox.sendReject(connection, 'MAINTENANCE_NOT_READY', envelope.messageId)
+      return
+    }
+    if (!this.#deps.drainer.hasConsumer(envelope.type)) {
+      this.#deps.outbox.sendReject(connection, 'NO_DURABLE_CONSUMER', envelope.messageId)
+      return
+    }
+    const committed = this.#deps.inbox.commitDurable({
+      peerDeviceId: connection.deviceId,
+      peerEnrollmentId: connection.enrollmentId,
+      admissionRevision: connection.approvalRevision,
+      channel: 'maintenance',
+      bootId: connection.bootId,
+      connectionEpoch: connection.connectionEpoch,
+      envelope: envelope as unknown as EnvelopeV2,
+    })
+    if (committed.outcome === 'conflict') {
+      this.#deps.outbox.sendReject(connection, 'MESSAGE_ID_CONFLICT', envelope.messageId)
+      return
+    }
+    this.#deps.outbox.sendAck(
+      connection,
+      envelope.messageId,
+      committed.outcome === 'duplicate',
+    )
+    if (committed.outcome === 'inserted') this.#deps.drainer.wake()
   }
 
   // -------------------------------------------------------------------------
@@ -262,6 +494,7 @@ export class NodeSessionHandler {
     connection.enrollmentId = payload.enrollmentId
     connection.bootId = payload.bootId
     connection.capabilities = payload.capabilities
+    connection.releaseDigest = payload.releaseDigest
     connection.decision = decision
     connection.approvalRevision = decision.approvalRevision
     connection.registered = true

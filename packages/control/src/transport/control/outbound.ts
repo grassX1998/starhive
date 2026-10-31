@@ -28,6 +28,7 @@ import type {
   DeliveryEventListener,
 } from '../gateway.js'
 import type { ConnectionRegistry } from './registry.js'
+import { parseChannelEnvelope, type MaintenanceEnvelopeV2 } from './channels.js'
 import {
   TRANSPORT_V2_OUTBOX_TOPIC,
   durablePriority,
@@ -35,6 +36,9 @@ import {
   type SecureConnection,
   type SecureTransportLogger,
 } from './types.js'
+
+/** Envelope shape the socket writer needs; node and maintenance both match. */
+type WireEnvelope = { readonly messageId: string }
 
 /** Outbox topic owned by the v1 compatibility drain. */
 export const TRANSPORT_OUTBOX_TOPIC = 'transport.envelope'
@@ -200,8 +204,36 @@ export class OutboundDispatcher {
     const rowId = this.#store.withTx(() =>
       this.#store.outbox.append({
         topic: TRANSPORT_V2_OUTBOX_TOPIC,
-        payload: { deviceId, envelope },
+        payload: { deviceId, channel: 'node', envelope },
         priority: durablePriority(envelope.type),
+      }),
+    )
+    void this.drainOutbox()
+    return rowId
+  }
+
+  /**
+   * Queue one durable maintenance envelope. Returns `undefined` when the
+   * supervisor's `/maintenance` connection is not active; the caller keeps the
+   * operation `queued` and retries after the ready handshake.
+   */
+  sendMaintenanceDurable(
+    deviceId: string,
+    enrollmentId: string,
+    envelope: MaintenanceEnvelopeV2,
+  ): number | undefined {
+    const connection = this.#registry.getByChannel(deviceId, enrollmentId, 'maintenance')
+    if (connection === undefined || connection.phase !== 'active') return undefined
+    const rowId = this.#store.withTx(() =>
+      this.#store.outbox.append({
+        topic: TRANSPORT_V2_OUTBOX_TOPIC,
+        payload: {
+          deviceId,
+          enrollmentId,
+          channel: 'maintenance',
+          envelope,
+        },
+        priority: durablePriority('maintenance.command'),
       }),
     )
     void this.drainOutbox()
@@ -320,10 +352,34 @@ export class OutboundDispatcher {
     if (typeof deviceId !== 'string') {
       throw new Error('secure transport outbox payload has no deviceId')
     }
-    const parsed = parseEnvelopeV2(record.envelope)
-    if (!parsed.ok) throw new Error('secure transport outbox payload has an invalid envelope')
-    const envelope = parsed.envelope
-    const connection = this.#registry.getNode(deviceId)
+    const maintenance = record.channel === 'maintenance'
+    let connection: SecureConnection | undefined
+    let messageId: string
+    let envelopeType: string
+    let wire: WireEnvelope
+    if (maintenance) {
+      const enrollmentId = record.enrollmentId
+      if (typeof enrollmentId !== 'string') {
+        throw new Error('maintenance outbox payload has no enrollmentId')
+      }
+      const parsedMaintenance = parseChannelEnvelope('maintenance', record.envelope)
+      if (!parsedMaintenance.ok) {
+        throw new Error('secure transport outbox payload has an invalid maintenance envelope')
+      }
+      const envelope = parsedMaintenance.envelope
+      connection = this.#registry.getByChannel(deviceId, enrollmentId, 'maintenance')
+      messageId = envelope.messageId
+      envelopeType = envelope.type
+      wire = envelope as unknown as WireEnvelope
+    } else {
+      const parsed = parseEnvelopeV2(record.envelope)
+      if (!parsed.ok) throw new Error('secure transport outbox payload has an invalid envelope')
+      const envelope = parsed.envelope
+      connection = this.#registry.getNode(deviceId)
+      messageId = envelope.messageId
+      envelopeType = envelope.type
+      wire = envelope as unknown as WireEnvelope
+    }
     if (connection === undefined || connection.phase !== 'active') {
       throw new Error(`device ${deviceId} is not active`)
     }
@@ -331,26 +387,26 @@ export class OutboundDispatcher {
       phase: 'sent',
       outboxRowId: event.id,
       deviceId: deviceId as DeviceId,
-      envelopeType: envelope.type as EnvelopeType,
-      messageId: envelope.messageId,
+      envelopeType: envelopeType as EnvelopeType,
+      messageId,
       at: nowIso(),
     })
-    const outcome = await this.#awaitAck(connection, envelope)
+    const outcome = await this.#awaitAck(connection, wire)
     if (outcome === null) {
-      throw new Error(`device ${deviceId} did not ack ${envelope.messageId}`)
+      throw new Error(`device ${deviceId} did not ack ${messageId}`)
     }
     this.#emitDelivery({
       phase: 'acked',
       outboxRowId: event.id,
       deviceId: deviceId as DeviceId,
-      envelopeType: envelope.type as EnvelopeType,
-      messageId: envelope.messageId,
+      envelopeType: envelopeType as EnvelopeType,
+      messageId,
       result: outcome,
       at: nowIso(),
     })
   }
 
-  #awaitAck(connection: SecureConnection, envelope: EnvelopeV2): Promise<AckOutcome> {
+  #awaitAck(connection: SecureConnection, envelope: WireEnvelope): Promise<AckOutcome> {
     const key = `${connection.connectionId}:${envelope.messageId}`
     return new Promise<AckOutcome>((resolve) => {
       let settled = false
@@ -372,7 +428,7 @@ export class OutboundDispatcher {
   // frames
   // -------------------------------------------------------------------------
 
-  write(socket: WebSocket, envelope: EnvelopeV2): boolean {
+  write(socket: WebSocket, envelope: WireEnvelope): boolean {
     if (socket.readyState !== WebSocket.OPEN) return false
     try {
       socket.send(JSON.stringify(envelope))

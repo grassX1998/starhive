@@ -53,6 +53,34 @@ export interface TransportService {
   sendVolatileToDevice?(deviceId: string, envelope: EnvelopeV2): boolean
   sendDurable?(deviceId: string, envelope: EnvelopeV2): number
   registerDurableConsumer?(type: EnvelopeV2Type, consumer: DurableConsumer): void
+  /** Register the single durable consumer for a maintenance type (WP08). */
+  registerMaintenanceConsumer?(
+    type: 'maintenance.event' | 'maintenance.result',
+    consumer: DurableConsumer,
+  ): void
+  /**
+   * Queue a maintenance envelope on the device's active `/maintenance`
+   * connection. Returns `undefined` while the supervisor is offline; the
+   * operation stays durable in `queued` and is dispatched after ready.
+   */
+  sendMaintenanceDurable?(
+    deviceId: string,
+    enrollmentId: string,
+    envelope: unknown,
+  ): number | undefined
+  /** Metadata-only warned when a supervisor completes the maintenance handshake. */
+  onMaintenanceReady?(
+    listener: (facts: {
+      readonly deviceId: string
+      readonly enrollmentId: string
+      readonly maintenanceEpoch: string
+      readonly approvalRevision: number
+    }) => void,
+  ): () => void
+  /** Admitted maintenance epoch, or `undefined` while offline. */
+  getMaintenanceEpoch?(deviceId: string, enrollmentId: string): string | undefined
+  /** Release digest declared by the active `/node` broker (succeeded gate). */
+  getDeviceReleaseDigest?(deviceId: string): string | undefined
   setAdmissionProvider?(provider: AdmissionProvider | undefined): void
   notifyApproved?(deviceId: string): boolean
   notifyRevoked?(deviceId: string, reasonCode?: string): boolean

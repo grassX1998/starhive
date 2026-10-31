@@ -312,6 +312,13 @@ export const DEVICES_STATEMENTS = {
     ORDER BY rowid DESC
     LIMIT 1
   `,
+  /** Latest operation that actually ran/activated a release (current source). */
+  latest_settled_operation_for_device: `
+    SELECT * FROM ${DEPLOYMENT_OPERATIONS_TABLE}
+    WHERE device_id = ? AND state IN ('succeeded', 'awaiting_connection', 'activating')
+    ORDER BY rowid DESC
+    LIMIT 1
+  `,
   find_active_operation: `
     SELECT * FROM ${DEPLOYMENT_OPERATIONS_TABLE}
     WHERE device_id = ? AND state IN (${ACTIVE_STATE_LIST})
@@ -336,6 +343,24 @@ export const DEVICES_STATEMENTS = {
     SET state = ?, phase = ?, release_digest = ?, previous_release_digest = ?,
         steps_json = ?, error_json = ?, updated_at = ?
     WHERE id = ?
+  `,
+  /** OTA projection update: state/phase/phaseSeq/cleanup/error in one write. */
+  update_operation_projection: `
+    UPDATE ${DEPLOYMENT_OPERATIONS_TABLE}
+    SET state = ?, phase = ?, phase_seq = ?, cleanup_state = ?,
+        error_json = ?, updated_at = ?
+    WHERE id = ?
+  `,
+  /** Record the maintenance epoch a command was actually queued under. */
+  set_operation_maintenance_epoch: `
+    UPDATE ${DEPLOYMENT_OPERATIONS_TABLE}
+    SET maintenance_epoch = ?, updated_at = ?
+    WHERE id = ?
+  `,
+  list_active_operations_for_device: `
+    SELECT * FROM ${DEPLOYMENT_OPERATIONS_TABLE}
+    WHERE device_id = ? AND state IN (${ACTIVE_STATE_LIST})
+    ORDER BY rowid ASC
   `,
   /** OTA-only facts; classic columns keep their existing update path. */
   update_operation_ota: `

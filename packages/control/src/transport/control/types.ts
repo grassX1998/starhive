@@ -149,6 +149,8 @@ export interface SecureConnection {
   enrollmentId?: string
   /** Boot identity declared at register; heartbeats must not switch boots. */
   bootId?: string
+  /** Release digest declared by a `/node` broker; maintenance does not set it. */
+  releaseDigest?: string
   approvalRevision: number
   connectionEpoch?: string
   phase: SecureConnectionPhase

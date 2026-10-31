@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { conversationIdSchema, type Principal } from '@starhive/contracts'
 import type { AdmissionProvider, DeviceEvent } from '../transport/index.js'
-import { LocalLoopbackSshBootstrap } from '../transport/index.js'
+import { settleProvisioning } from './test-provisioning.js'
 import { PolicyService } from '../core/policy/index.js'
 import { useTempStores } from '../core/store/test-helpers.js'
 import { DeviceApiService } from './api.js'
@@ -80,10 +80,6 @@ function makeHarness(principal: Principal = WEB_USER): {
     transport,
     admission,
     sshTargets: SSH_TARGETS,
-    sshBootstrap: new LocalLoopbackSshBootstrap({
-      root: join(home, 'bootstrap'),
-      connectionAppears: true,
-    }),
     autoExecuteDeployments: false,
   })
   devices.start()
@@ -130,7 +126,7 @@ function enroll(api: DeviceApiService, devices: DeviceService, suffix: string): 
 }
 
 async function settle(devices: DeviceService, operationId: string): Promise<void> {
-  await devices.deployments.execute(operationId)
+  settleProvisioning(devices, operationId)
 }
 
 describe('device governance API', () => {

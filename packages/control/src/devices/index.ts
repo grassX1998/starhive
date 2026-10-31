@@ -10,22 +10,12 @@
  * @module @starhive/control/devices
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { createHash } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import { SERVICE_NAME as STORE_SERVICE } from '../core/store/index.js'
 import type { RepositoryHandle } from '../core/store/index.js'
-import {
-  LocalLoopbackSshBootstrap,
-  SystemSshBootstrap,
-  type SshBootstrapPort,
-  type SshDeployTarget,
-  type SshTargetResolver,
-} from '../transport/index.js'
-import { readToolchainManifest } from '../artifacts/index.js'
+import { ToolchainRegistry } from '../artifacts/index.js'
 import { Config, resolveDevicesConfig, type ResolvedDevicesConfig } from './config.js'
 import { DeviceEnrollmentSlots } from './enrollment.js'
+import { TransportOtaLifecyclePort } from './ota-port.js'
 import { DEVICES_REPOSITORY, DEVICES_STATEMENTS } from './repository.js'
 import {
   DeviceService,
@@ -33,6 +23,7 @@ import {
   type DeviceServiceOptions,
   type MetricsVolatileSource,
 } from './service.js'
+import type { OtaReleaseCatalogPort } from './deployment.js'
 
 /** Cordis plugin name used by loader diagnostics and profile rows. */
 export const name = 'starhive-devices'
@@ -45,133 +36,46 @@ export const provide = 'starhive.devices'
 
 export { Config }
 
-/** Digest that identifies this control instance in the remote install marker. */
-export function installOwnerIdentity(selfDeviceId: string | undefined): string {
-  return createHash('sha256')
-    .update(`starhive-install-owner:${selfDeviceId ?? 'control'}`, 'utf8')
-    .digest('hex')
-}
-
 /**
- * Product preflight (M4): a usable `ssh` bootstrap needs the system sshpass
- * binary, the packed release directory and the control URL/PKI/SPKI config.
- * Missing pieces are reported explicitly instead of failing every enrollment.
+ * Published release capability lookup for OTA admission. The packed release
+ * directory is the same source the artifact domain publishes from; a missing
+ * or malformed directory fails the catalog closed instead of claiming a
+ * rollback target is compatible.
  */
-export function assertSshPreflight(resolved: ResolvedDevicesConfig): string[] {
-  if (resolved.sshBootstrapMode !== 'ssh') return []
-  const problems: string[] = []
-  const sshpass = resolved.sshPassBinary ?? 'sshpass'
-  const probe = spawnSync(sshpass, ['-V'], { stdio: 'ignore' })
-  if ((probe.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
-    problems.push(`sshBootstrapMode=ssh requires the system binary "${sshpass}" (install sshpass)`)
-  }
-  if (resolved.sshReleaseDir === undefined || !existsSync(resolved.sshReleaseDir)) {
-    problems.push('sshBootstrapMode=ssh requires an existing sshReleaseDir with manifest.json')
-  }
-  if (resolved.sshControlUrl === undefined) {
-    problems.push('sshBootstrapMode=ssh requires sshControlUrl')
-  }
-  if (resolved.sshPkiDir === undefined) {
-    problems.push('sshBootstrapMode=ssh requires sshPkiDir')
-  }
-  if (
-    resolved.sshControlSpkiSha256 === undefined ||
-    !/^[a-f0-9]{64}$/.test(resolved.sshControlSpkiSha256)
-  ) {
-    problems.push('sshBootstrapMode=ssh requires sshControlSpkiSha256 (64 lowercase hex)')
-  }
-  return problems
-}
-
-/** Optional adapter budgets; production defaults apply when unset. */
-function sshTimeoutOptions(
+export function buildReleaseCatalog(
   resolved: ResolvedDevicesConfig,
-): { sshMs?: number; scpMs?: number; activateMs?: number } | undefined {
-  const timeouts = {
-    ...(resolved.sshTimeoutMs === undefined ? {} : { sshMs: resolved.sshTimeoutMs }),
-    ...(resolved.sshScpTimeoutMs === undefined ? {} : { scpMs: resolved.sshScpTimeoutMs }),
-    ...(resolved.sshActivateTimeoutMs === undefined
-      ? {}
-      : { activateMs: resolved.sshActivateTimeoutMs }),
-  }
-  return Object.keys(timeouts).length === 0 ? undefined : timeouts
-}
-
-/** Build the configured SSH adapter; `undefined` fails deployments closed. */
-function createSshBootstrap(
-  resolved: ReturnType<typeof resolveDevicesConfig>,
-  resolveTarget: SshTargetResolver,
-  onHostKeyVerified: (facts: {
-    ref: string
-    host: string
-    port: number
-    fingerprint: string
-  }) => void,
-): SshBootstrapPort | undefined {
-  if (resolved.sshBootstrapMode === 'local' && resolved.sshBootstrapRoot !== undefined) {
-    return new LocalLoopbackSshBootstrap({ root: resolved.sshBootstrapRoot })
-  }
-  if (
-    resolved.sshBootstrapMode !== 'ssh' ||
-    resolved.sshReleaseDir === undefined ||
-    resolved.sshControlUrl === undefined ||
-    resolved.sshPkiDir === undefined
-  ) {
+  onError?: (error: unknown) => void,
+): OtaReleaseCatalogPort | undefined {
+  if (resolved.sshReleaseDir === undefined) return undefined
+  try {
+    const registry = new ToolchainRegistry({ directory: resolved.sshReleaseDir })
+    const byManifestId = (manifestId: string): ReturnType<OtaReleaseCatalogPort['byManifestId']> => {
+      const manifest = registry.get(manifestId)
+      return manifest === undefined
+        ? undefined
+        : {
+            releaseDigest: manifest.releaseDigest,
+            compatibleUpTo: manifest.compatibleUpTo,
+          }
+    }
+    const byReleaseDigest = (
+      releaseDigest: string,
+    ): ReturnType<OtaReleaseCatalogPort['byReleaseDigest']> => {
+      const manifest = registry
+        .list()
+        .find((candidate) => candidate.releaseDigest === releaseDigest)
+      return manifest === undefined
+        ? undefined
+        : {
+            releaseDigest: manifest.releaseDigest,
+            compatibleUpTo: manifest.compatibleUpTo,
+          }
+    }
+    return { byManifestId, byReleaseDigest }
+  } catch (error) {
+    onError?.(error)
     return undefined
   }
-  const pkiRoot = resolved.sshPkiDir
-  const targets: SshDeployTarget[] = resolved.sshTargets.map((target) => ({
-    ref: target.ref,
-    name: target.name,
-    host: target.host,
-    user: target.user,
-    port: target.port,
-    ...(target.hostKeyFingerprint === undefined
-      ? {}
-      : { hostKeyFingerprint: target.hostKeyFingerprint }),
-    ...(resolved.sshIdentityFile === undefined
-      ? {}
-      : { identityFile: resolved.sshIdentityFile }),
-    ...(resolved.sshKnownHostsFile === undefined
-      ? {}
-      : { knownHostsFile: resolved.sshKnownHostsFile }),
-  }))
-  return new SystemSshBootstrap({
-    targets,
-    resolveTarget,
-    releaseDirectory: resolved.sshReleaseDir,
-    manifest: readToolchainManifest(resolved.sshReleaseDir),
-    pki: {
-      root: pkiRoot,
-      caKeyPath: join(pkiRoot, 'ca.key'),
-      caCertPath: join(pkiRoot, 'ca.crt'),
-      serverKeyPath: join(pkiRoot, 'server.key'),
-      serverCertPath: join(pkiRoot, 'server.crt'),
-    },
-    controlUrl: resolved.sshControlUrl,
-    controlSpkiSha256: resolved.sshControlSpkiSha256 ?? '',
-    // Password targets are isolated to control's own known_hosts and the
-    // remote install slot is claimed by this control identity.
-    deviceKnownHostsFile:
-      resolved.sshDeviceKnownHostsFile ?? join(pkiRoot, 'device-hostkeys'),
-    installOwnerIdentity: installOwnerIdentity(resolved.selfDeviceId),
-    onHostKeyVerified,
-    ...(resolved.sshPassBinary === undefined
-      ? {}
-      : { sshPassBinary: resolved.sshPassBinary }),
-    ...(resolved.sshKeyscanBinary === undefined
-      ? {}
-      : { sshKeyscanBinary: resolved.sshKeyscanBinary }),
-    ...(resolved.sshKnownHostsFile === undefined
-      ? {}
-      : { knownHostsFile: resolved.sshKnownHostsFile }),
-    ...(resolved.sshIdentityFile === undefined
-      ? {}
-      : { identityFile: resolved.sshIdentityFile }),
-    ...(sshTimeoutOptions(resolved) === undefined
-      ? {}
-      : { timeouts: sshTimeoutOptions(resolved) }),
-  })
 }
 
 /**
@@ -200,58 +104,25 @@ export function apply(ctx: Context, config: Config): void {
     typeof (transport as Partial<MetricsVolatileSource>).onVolatile === 'function'
       ? (transport as unknown as MetricsVolatileSource)
       : undefined
-  let sshBootstrap: SshBootstrapPort | undefined
-  const preflight = assertSshPreflight(resolved)
-  if (preflight.length > 0) {
-    ctx.logger.warn('[starhive-devices] SSH bootstrap preflight failed', {
-      problems: preflight,
-    })
-  }
-  // The adapter is built before the service, but target/credential resolution
-  // and TOFU persistence are owned by the service. This holder breaks the
-  // construction cycle without snapshotting targets.
-  const holder: {
-    resolveTarget?: SshTargetResolver
-    service?: DeviceService
-  } = {}
-  try {
-    sshBootstrap = createSshBootstrap(
-      resolved,
-      (request) => {
-        if (holder.service === undefined) {
-          return {
-            error: {
-              code: 'SSH_TARGET_UNKNOWN',
-              message: 'the devices service is not assembled yet',
-              retryable: true,
-            },
-          }
-        }
-        return holder.service.resolveSshDeploymentTarget(request)
-      },
-      (facts) => holder.service?.recordHostKeyVerified(facts),
-    )
-  } catch (error) {
-    // A missing/corrupt release must not prevent control from starting; every
-    // deployment still fails closed because no adapter is mounted.
-    ctx.logger.warn('[starhive-devices] SSH adapter unavailable', {
+  const releaseCatalog = buildReleaseCatalog(resolved, (error) => {
+    ctx.logger.warn('[starhive-devices] release catalog unavailable', {
       error: error instanceof Error ? error.message : 'unknown',
     })
-  }
+  })
   const service = new DeviceService({
     ...config,
     store,
     transport,
     ...(admission === undefined ? {} : { admission }),
     ...(metricsSource === undefined ? {} : { metricsSource }),
-    ...(sshBootstrap === undefined ? {} : { sshBootstrap }),
-    // A device counts as deployed only once its mTLS connection is visible;
-    // install success alone never means `succeeded`.
-    brokerConnected: (deviceId) => transport.getDevice(deviceId) !== undefined,
+    ota: new TransportOtaLifecyclePort(transport),
+    ...(releaseCatalog === undefined ? {} : { releaseCatalog }),
+    // `succeeded` is derived only from the target digest's /node broker.
+    brokerActive: (deviceId, targetDigest) =>
+      transport.getDeviceReleaseDigest?.(deviceId) === targetDigest,
     recoverPendingOnStart: true,
     warn: (message, detail) => ctx.logger.warn(message, detail),
   })
-  holder.service = service
   // The bootstrap listener writes device/enrollment/operation rows through this
   // port inside the same store transaction as the claim. Until this point a
   // claim fails closed (`ENROLLMENT_UNAVAILABLE`).

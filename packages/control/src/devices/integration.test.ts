@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { AdmissionProvider, DeviceEvent } from '../transport/index.js'
 import * as storePlugin from '../core/store/index.js'
 import * as devicesPlugin from './index.js'
+import { settleProvisioning } from './test-provisioning.js'
 import type {
   DeviceAdmissionSink,
   DeviceLiveConnection,
@@ -97,8 +98,8 @@ describe('WP08 Cordis assembly: devices ↔ admission provider', () => {
       name: 'integration-node',
       toolchainManifestId: 'manifest-1',
     })
-    const operation = await service!.deployments.waitFor(enrolled.operationId, 2_000)
-    expect(['awaiting_connection', 'succeeded']).toContain(operation.state)
+    settleProvisioning(service!, enrolled.operationId)
+    expect(service!.deployments.get(enrolled.operationId)?.state).toBe('succeeded')
 
     // Deployment and approval are independent: the provider still says pending.
     const pending = gateway.provider!.getAdmission(enrolled.deviceId)
