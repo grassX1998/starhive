@@ -494,6 +494,43 @@ body:not([data-ds-dark-theme]) .sh-chat-embed {
 .sh-device-details dt { color: #6c6c74; }
 .sh-device-details dd { margin: 0; overflow-wrap: anywhere; }
 .sh-device-dialog-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+
+/* SSH registration / credential flow (demo v1); neutral errors only. */
+.sh-device-enroll-form { margin: 0; }
+.sh-device-formgrid { display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 12px; }
+.sh-device-formgrid .sh-device-field { margin-top: 0; }
+.sh-device-field { display: flex; flex-direction: column; gap: 5px; margin-top: 12px; }
+.sh-device-field label { color: var(--sh-text); font-size: 12px; }
+.sh-device-field input { width: 100%; padding: 9px 10px; border: 1px solid #8a8a92; border-radius: 7px; background: var(--sh-panel); color: var(--sh-text); font: inherit; font-size: 13px; }
+.sh-device-field input[aria-invalid='true'] { padding: 8px 9px; border: 2px solid var(--sh-text); }
+.sh-device-field input:disabled { background: var(--sh-bg); color: var(--sh-text); opacity: 1; }
+.sh-device-field input:disabled::placeholder { color: #6c6c74; }
+[data-device-modal='enroll'] .sh-modal-actions .sh-button:disabled,
+[data-device-modal='credential-clear'] .sh-modal-actions .sh-button:disabled,
+[data-device-modal='credential-rotate'] .sh-modal-actions .sh-button:disabled {
+  opacity: 1; color: var(--sh-text); background: var(--sh-bg); border-color: #8a8a92;
+}
+.sh-device-hint { color: #6c6c74; font-size: 11px; }
+.sh-device-validation { color: var(--sh-text); font-size: 11px; font-weight: 600; }
+.sh-device-validation:empty { display: none; }
+.sh-device-identity { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+.sh-device-identity article { min-width: 0; padding: 14px; border: 1px solid var(--sh-line); border-radius: 8px; background: var(--sh-bg); }
+.sh-device-identity-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.sh-device-identity h3 { margin: 0; font-size: 13px; }
+.sh-device-identity p { margin: 7px 0 0; color: #6c6c74; font-size: 11px; line-height: 1.6; }
+.sh-device-fingerprint-button { display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 12px; padding: 7px 9px; border: 1px solid var(--sh-line); border-radius: 6px; background: var(--sh-panel); font-size: 11px; text-align: left; }
+.sh-device-fingerprint-button span:first-child { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sh-device-fingerprint-button span:last-child { flex: none; }
+.sh-device-copytext { display: block; width: 100%; margin-top: 12px; padding: 10px; border: 1px solid var(--sh-line); border-radius: 6px; background: var(--sh-bg); font: 12px/1.7 var(--sh-data); overflow-wrap: anywhere; user-select: all; }
+.sh-device-credential { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--sh-line); }
+.sh-device-credential h3 { margin: 0; font-size: 13px; }
+.sh-device-credential p { margin: 5px 0 0; color: #6c6c74; font-size: 11px; }
+.sh-device-credential-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sh-device-target { margin-top: 12px; padding: 9px 12px; border: 1px solid var(--sh-line); border-radius: 6px; background: var(--sh-bg); font-size: 12px; overflow-wrap: anywhere; }
+.sh-device-errorbox { margin-top: 14px; padding: 12px 14px; border-left: 3px solid var(--sh-text); border-radius: 0 6px 6px 0; background: var(--sh-bg); }
+.sh-device-errorbox strong { display: block; font-size: 13px; }
+.sh-device-errorbox p { margin: 4px 0 0; color: var(--sh-text); font-size: 12px; line-height: 1.7; }
+.sh-device-errorbox code { display: block; margin-top: 6px; color: #6c6c74; font-size: 11px; }
 .sh-sr-only {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
 }
@@ -509,6 +546,9 @@ body:not([data-ds-dark-theme]) .sh-chat-embed {
   .sh-device-facts { grid-template-columns: 80px minmax(0, 1fr); }
   .sh-device-tab-id { display: none; }
   .sh-device-details { grid-template-columns: 96px minmax(0, 1fr); }
+  .sh-device-identity { grid-template-columns: 1fr; }
+  .sh-device-formgrid { grid-template-columns: minmax(0, 1fr) 90px; }
+  .sh-device-credential-row { align-items: flex-start; flex-wrap: wrap; }
 }
 
 /* ------------------------------------------------------------ error */

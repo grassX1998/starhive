@@ -214,6 +214,21 @@ export interface DeviceIdentityView {
   readonly tlsVersion?: 'TLSv1.3'
 }
 
+/**
+ * Public SSH registration facts. `hostKeyFingerprint` is the TOFU SSH key and
+ * is separate from the mTLS `identity.spkiSha256`; `hostKeyVerified` is only
+ * true after a real handshake against that key (never inferred by the client).
+ */
+export interface DeviceSshTargetView {
+  readonly host: string
+  readonly port: number
+  readonly username: string
+  readonly authMode: 'password' | 'key'
+  readonly hostKeyFingerprint?: string
+  readonly hostKeyVerified: boolean
+  readonly credentialRevision?: number
+}
+
 export interface DeviceConnectionView {
   readonly phase: DeviceConnectionPhase
   readonly connectedAt?: string
@@ -290,6 +305,8 @@ export interface DeviceV2View {
   readonly deployment: DeviceDeploymentView
   readonly metrics: DeviceMetricsView
   readonly tools: readonly ToolStatusView[]
+  /** SSH registration facts; absent for observed devices without a target. */
+  readonly ssh?: DeviceSshTargetView
 }
 
 export interface WorkspaceView {
@@ -418,6 +435,17 @@ export interface EnrollResultView {
   readonly deviceId: string
   readonly enrollmentId: string
   readonly operationId: string
+}
+
+export interface CredentialSetResultView {
+  readonly deviceId: string
+  readonly revision: number
+  readonly authMode: 'password'
+}
+
+export interface CredentialClearResultView {
+  readonly deviceId: string
+  readonly cleared: boolean
 }
 
 export interface DeploymentStepView {

@@ -19,6 +19,7 @@ import type {
   AgentOperationView,
   AgentSessionView,
   DeploymentOperationView,
+  DeviceSshTargetView,
   DeviceV2View,
   WorkspaceSelectView,
   WorkspaceView,
@@ -38,9 +39,11 @@ import {
   percentageOf,
   phaseLabel,
   shortId,
+  sshTargetLabel,
   toolOf,
 } from './common'
 import { EnrollDialog } from './EnrollDialog'
+import { ErrorNotice } from './ErrorNotice'
 import { Modal } from './Modal'
 import { TerminalWorkspace, type AgentOperationCard } from './TerminalWorkspace'
 import { WorkspacePicker } from './WorkspacePicker'
@@ -49,7 +52,18 @@ type DialogState =
   | { readonly kind: 'none' }
   | { readonly kind: 'enroll' }
   | { readonly kind: 'workspace' }
-  | { readonly kind: 'details'; readonly deviceId: string }
+  | {
+      readonly kind: 'details'
+      readonly deviceId: string
+      readonly notice?: string
+      readonly openDeployment?: boolean
+    }
+  | { readonly kind: 'credential-clear'; readonly deviceId: string }
+  | {
+      readonly kind: 'credential-rotate'
+      readonly deviceId: string
+      readonly source?: 'required' | 'auth'
+    }
   | { readonly kind: 'create' }
   | { readonly kind: 'rename'; readonly agentId: string }
   | { readonly kind: 'terminate'; readonly agentId: string }
@@ -399,6 +413,20 @@ export function DeviceRegion({ api }: { api: StarhiveApi }) {
         pending.find((device) => device.id === dialog.deviceId) ??
         null
       : null
+  const credentialDevice =
+    dialog.kind === 'credential-clear' || dialog.kind === 'credential-rotate'
+      ? approved.find((device) => device.id === dialog.deviceId) ??
+        pending.find((device) => device.id === dialog.deviceId) ??
+        null
+      : null
+  const openDevice = (deviceId: string, notice?: string, openDeployment = false): void => {
+    setDialog({
+      kind: 'details',
+      deviceId,
+      ...(notice === undefined ? {} : { notice }),
+      ...(openDeployment ? { openDeployment: true } : {}),
+    })
+  }
   const renameTarget =
     dialog.kind === 'rename' ? agents.find((agent) => agent.id === dialog.agentId) : undefined
   const terminateTarget =
@@ -586,6 +614,7 @@ export function DeviceRegion({ api }: { api: StarhiveApi }) {
           api={api}
           onClose={() => setDialog({ kind: 'none' })}
           onEnrolled={() => void refreshDevices()}
+          onOpenDevice={(deviceId) => openDevice(deviceId, '已打开该 SSH 目标对应的已有设备。')}
         />
       ) : null}
       {dialog.kind === 'workspace' && selected !== undefined ? (
@@ -601,8 +630,44 @@ export function DeviceRegion({ api }: { api: StarhiveApi }) {
         <DetailsDialog
           api={api}
           device={detailDevice}
+          initialNotice={dialog.kind === 'details' ? dialog.notice : undefined}
+          initialDeploymentId={
+            dialog.kind === 'details' && dialog.openDeployment === true
+              ? detailDevice.deployment.operationId
+              : undefined
+          }
           onClose={() => setDialog({ kind: 'none' })}
           onChanged={() => void refreshDevices()}
+          onRequestClear={(deviceId) => setDialog({ kind: 'credential-clear', deviceId })}
+          onRequestRotate={(deviceId) => setDialog({ kind: 'credential-rotate', deviceId })}
+        />
+      ) : null}
+      {credentialDevice !== null && dialog.kind === 'credential-clear' ? (
+        <CredentialClearDialog
+          api={api}
+          device={credentialDevice}
+          onBack={() => openDevice(credentialDevice.id)}
+          onChanged={() => void refreshDevices()}
+          onCleared={() =>
+            openDevice(credentialDevice.id, 'SSH 凭据已清除。需要部署时，请重新提供密码。')
+          }
+          onViewDeployment={() =>
+            openDevice(credentialDevice.id, undefined, true)
+          }
+        />
+      ) : null}
+      {credentialDevice !== null && dialog.kind === 'credential-rotate' ? (
+        <CredentialRotateDialog
+          api={api}
+          device={credentialDevice}
+          onBack={() => openDevice(credentialDevice.id)}
+          onChanged={() => void refreshDevices()}
+          onSaved={() =>
+            openDevice(
+              credentialDevice.id,
+              '密码已更新，尚未验证可用性。设备无需重新注册，请重试部署。',
+            )
+          }
         />
       ) : null}
       {dialog.kind === 'create' ? (
@@ -811,19 +876,29 @@ function PendingCard({ device, onDetails }: { device: DeviceV2View; onDetails: (
 function DetailsDialog({
   api,
   device,
+  initialNotice,
+  initialDeploymentId,
   onClose,
   onChanged,
+  onRequestClear,
+  onRequestRotate,
 }: {
   api: StarhiveApi
   device: DeviceV2View
+  initialNotice?: string
+  initialDeploymentId?: string
   onClose: () => void
   onChanged: () => void
+  onRequestClear: (deviceId: string) => void
+  onRequestRotate: (deviceId: string) => void
 }) {
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState<'approve' | 'reject' | 'revoke' | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
-  const [deploymentId, setDeploymentId] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(initialNotice ?? null)
+  const [deploymentId, setDeploymentId] = useState<string | null>(initialDeploymentId ?? null)
+  const [retrying, setRetrying] = useState(false)
+  const [retryError, setRetryError] = useState<unknown>(null)
   const metrics = latestMetrics(device)
 
   const act = async (action: 'approve' | 'reject' | 'revoke'): Promise<void> => {
@@ -863,11 +938,33 @@ function DetailsDialog({
     }
   }
 
+  const retryDeployment = async (): Promise<void> => {
+    const operationId = device.deployment.operationId
+    if (operationId === undefined) return
+    setRetrying(true)
+    setRetryError(null)
+    try {
+      // Explicit user action: a new operation id starting from `probing`.
+      const next = await api.deploymentsRetry(operationId, newRequestKey('retry'))
+      setDeploymentId(next.id)
+      setNotice('已重新开始部署（新操作，从探测开始）')
+      onChanged()
+    } catch (caught) {
+      setRetryError(caught)
+    } finally {
+      setRetrying(false)
+    }
+  }
+
   return (
     <Modal title={`设备详情 · ${device.name}`} onClose={onClose} testId="details" wide>
       <dl className="sh-device-details">
         <dt>deviceId</dt>
         <dd className="sh-device-mono">{device.id}</dd>
+        <dt>SSH 目标</dt>
+        <dd className="sh-device-mono" data-device-ssh-target>
+          {device.ssh === undefined ? '—' : sshTargetLabel(device.ssh)}
+        </dd>
         <dt>审批</dt>
         <dd>
           {device.approval.state} · revision {device.approval.revision} · {device.approval.enrollmentId}
@@ -875,10 +972,6 @@ function DetailsDialog({
           申请 {device.approval.requestedAt}
           {device.approval.decidedAt === undefined ? '' : ` · 决定 ${device.approval.decidedAt}`}
           {device.approval.reason === undefined ? '' : ` · ${device.approval.reason}`}
-        </dd>
-        <dt>设备证书 SPKI</dt>
-        <dd className="sh-device-mono" data-device-spki>
-          {device.identity.spkiSha256 ?? '—'}
         </dd>
         <dt>证书序列</dt>
         <dd className="sh-device-mono">{device.identity.serial ?? '—'}</dd>
@@ -921,6 +1014,13 @@ function DetailsDialog({
               ))}
         </dd>
       </dl>
+
+      <IdentityColumns device={device} />
+      <CredentialSection
+        device={device}
+        onClear={() => onRequestClear(device.id)}
+        onRotate={() => onRequestRotate(device.id)}
+      />
 
       {device.approval.state === 'pending' ? (
         <>
@@ -975,15 +1075,29 @@ function DetailsDialog({
       ) : null}
 
       {device.deployment.operationId !== undefined ? (
-        <button
-          type="button"
-          className="sh-link"
-          data-device-open-deployment
-          onClick={() => setDeploymentId(device.deployment.operationId ?? null)}
-        >
-          查看部署阶段
-        </button>
+        <div className="sh-device-dialog-actions">
+          <button
+            type="button"
+            className="sh-link"
+            data-device-open-deployment
+            onClick={() => setDeploymentId(device.deployment.operationId ?? null)}
+          >
+            查看部署阶段
+          </button>
+          {device.deployment.state === 'failed' ? (
+            <button
+              type="button"
+              className="sh-button"
+              data-device-details-retry
+              disabled={retrying}
+              onClick={() => void retryDeployment()}
+            >
+              {retrying ? '重试中…' : '重试部署'}
+            </button>
+          ) : null}
+        </div>
       ) : null}
+      {retryError !== null ? <ErrorNotice error={retryError} /> : null}
       {notice !== null ? (
         <p className="sh-device-notice" data-device-details-notice>
           {notice}
@@ -1000,8 +1114,365 @@ function DetailsDialog({
           operationId={deploymentId}
           onClose={() => setDeploymentId(null)}
           onChanged={onChanged}
+          onRequestRotate={() => {
+            setDeploymentId(null)
+            onRequestRotate(device.id)
+          }}
         />
       ) : null}
+    </Modal>
+  )
+}
+
+function FingerprintValue({
+  label,
+  value,
+  kind,
+}: {
+  label: string
+  value: string
+  kind: 'hostkey' | 'spki'
+}) {
+  const [copied, setCopied] = useState(false)
+  const [manual, setManual] = useState(false)
+  const copy = async (): Promise<void> => {
+    try {
+      if (navigator.clipboard === undefined) throw new Error('clipboard unavailable')
+      await navigator.clipboard.writeText(value)
+      setCopied(true)
+      setManual(false)
+    } catch {
+      // Non-secure context or permission denied: never claim a copy happened.
+      setCopied(false)
+      setManual(true)
+    }
+  }
+  if (manual) {
+    return (
+      <div data-device-fingerprint={kind}>
+        <code className="sh-device-copytext">{value}</code>
+        <p className="sh-device-hint">当前浏览器无法自动复制，请选中完整指纹手动复制。</p>
+      </div>
+    )
+  }
+  return (
+    <button
+      type="button"
+      className="sh-device-fingerprint-button"
+      title={value}
+      aria-label={`复制${label}`}
+      data-device-fingerprint={kind}
+      onClick={() => void copy()}
+    >
+      <span className="sh-device-mono">{value}</span>
+      <span>{copied ? '已复制' : '复制'}</span>
+    </button>
+  )
+}
+
+function IdentityColumns({ device }: { device: DeviceV2View }) {
+  const ssh = device.ssh
+  const verified = ssh?.hostKeyVerified === true
+  const hostKey = ssh?.hostKeyFingerprint
+  const spki = device.identity.spkiSha256
+  return (
+    <div className="sh-device-identity">
+      <article data-device-identity-hostkey data-device-hostkey-verified={verified ? 'true' : 'false'}>
+        <div className="sh-device-identity-head">
+          <h3>SSH host key 指纹</h3>
+          <span className="sh-badge">{verified ? '已握手验证 · verified' : '未验证 · unverified'}</span>
+        </div>
+        {hostKey === undefined ? (
+          <div className="sh-device-target" data-device-hostkey-empty>
+            — 尚未记录
+          </div>
+        ) : (
+          <FingerprintValue label=" SSH host key 指纹" value={hostKey} kind="hostkey" />
+        )}
+        <p>
+          {verified
+            ? '首次实际 SSH 握手记录（TOFU）；后续连接须匹配。'
+            : '只有实际 SSH 握手成功后才标记 verified；保存密码或批准不会推导该标记。'}
+        </p>
+      </article>
+      <article data-device-identity-spki>
+        <div className="sh-device-identity-head">
+          <h3>设备证书 mTLS SPKI</h3>
+          <span className="sh-badge">{spki === undefined ? '尚无证书' : '证书公钥摘要'}</span>
+        </div>
+        {spki === undefined ? (
+          <div className="sh-device-target" data-device-spki>
+            — 尚未签发
+          </div>
+        ) : (
+          <div data-device-spki>
+            <FingerprintValue label="设备证书 mTLS SPKI" value={spki} kind="spki" />
+          </div>
+        )}
+        <p>用于设备与控制面的 mTLS 身份核对，审批时单独校验。</p>
+      </article>
+    </div>
+  )
+}
+
+function CredentialSection({
+  device,
+  onClear,
+  onRotate,
+}: {
+  device: DeviceV2View
+  onClear: () => void
+  onRotate: () => void
+}) {
+  const ssh = device.ssh
+  if (ssh === undefined) {
+    return (
+      <div className="sh-device-credential" data-device-credential-state="unrecorded">
+        <h3>SSH 凭据</h3>
+        <p>未记录 SSH 目标，无法提供密码凭据。</p>
+      </div>
+    )
+  }
+  if (ssh.authMode !== 'password') {
+    return (
+      <div className="sh-device-credential" data-device-credential-state="key">
+        <h3>SSH 凭据</h3>
+        <p>密钥认证 · 不保存密码。</p>
+      </div>
+    )
+  }
+  const saved = ssh.credentialRevision !== undefined
+  return (
+    <div
+      className="sh-device-credential"
+      data-device-credential-state={saved ? 'saved' : 'missing'}
+    >
+      <div className="sh-device-credential-row">
+        <div>
+          <h3>SSH 凭据</h3>
+          <p>
+            {saved
+              ? `已保存 · revision ${ssh.credentialRevision} · 页面不展示或回填密码`
+              : '未保存 · 部署前需重新提供密码'}
+          </p>
+        </div>
+        {saved ? (
+          <button
+            type="button"
+            className="sh-button"
+            data-device-credential-clear
+            onClick={onClear}
+          >
+            清除 SSH 凭据
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="sh-button"
+            data-device-credential-rotate
+            onClick={onRotate}
+          >
+            重新提供密码
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function CredentialClearDialog({
+  api,
+  device,
+  onBack,
+  onChanged,
+  onCleared,
+  onViewDeployment,
+}: {
+  api: StarhiveApi
+  device: DeviceV2View
+  onBack: () => void
+  onChanged: () => void
+  onCleared: () => void
+  onViewDeployment: () => void
+}) {
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+  const blocked = error !== null && errorCodeOf(error) === 'OPERATION_BUSY'
+
+  const confirm = async (): Promise<void> => {
+    if (saving || blocked) return
+    setSaving(true)
+    setError(null)
+    try {
+      await api.devicesCredentialsClear(device.id)
+      onChanged()
+      onCleared()
+    } catch (caught) {
+      setError(caught)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Modal
+      title="清除 SSH 凭据？"
+      onClose={onBack}
+      testId="credential-clear"
+      initialFocus="[data-device-clear-cancel]"
+      footer={
+        <>
+          <button type="button" className="sh-button" data-device-clear-cancel onClick={onBack}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="sh-button sh-button-primary"
+            data-device-clear-confirm
+            disabled={saving || blocked}
+            onClick={() => void confirm()}
+          >
+            {saving ? '清除中…' : '清除 SSH 凭据'}
+          </button>
+        </>
+      }
+    >
+      <p className="sh-device-note">
+        将清除为此设备保存的 SSH 密码。后续部署需重新提供密码。
+      </p>
+      <div className="sh-device-target">
+        <strong>{device.name}</strong>
+        <br />
+        <span className="sh-device-mono">
+          {device.id}
+          <br />
+          {device.ssh === undefined ? '—' : sshTargetLabel(device.ssh)}
+        </span>
+      </div>
+      <p className="sh-device-note">
+        设备注册、SSH 主机密钥记录与 mTLS 身份仍保留。此操作不会撤销设备。
+      </p>
+      {error !== null ? (
+        <ErrorNotice
+          error={error}
+          action={
+            blocked ? (
+              <button
+                type="button"
+                className="sh-button"
+                data-device-clear-view-deployment
+                onClick={onViewDeployment}
+              >
+                查看部署进度
+              </button>
+            ) : undefined
+          }
+        />
+      ) : null}
+    </Modal>
+  )
+}
+
+function CredentialRotateDialog({
+  api,
+  device,
+  onBack,
+  onChanged,
+  onSaved,
+}: {
+  api: StarhiveApi
+  device: DeviceV2View
+  onBack: () => void
+  onChanged: () => void
+  onSaved: () => void
+}) {
+  const [password, setPassword] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [fieldError, setFieldError] = useState<string | null>(null)
+  const [failure, setFailure] = useState<unknown>(null)
+
+  const save = async (): Promise<void> => {
+    if (saving) return
+    if (password.length === 0 || /[\0\r\n]/.test(password)) {
+      setFieldError('请输入 SSH 密码。')
+      return
+    }
+    setSaving(true)
+    setFieldError(null)
+    setFailure(null)
+    // Clear the input/state before awaiting; a failure never refills it.
+    setPassword('')
+    try {
+      await api.devicesCredentialsSet({
+        requestKey: newRequestKey('credential'),
+        deviceId: device.id,
+        password,
+      })
+      onChanged()
+      onSaved()
+    } catch (caught) {
+      setFailure(caught)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Modal
+      title="重新提供密码"
+      onClose={onBack}
+      testId="credential-rotate"
+      initialFocus="[data-device-rotate-password]"
+      footer={
+        <>
+          <button type="button" className="sh-button" onClick={onBack}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="sh-button sh-button-primary"
+            data-device-rotate-submit
+            disabled={saving}
+            onClick={() => void save()}
+          >
+            {saving ? '保存中…' : '保存密码'}
+          </button>
+        </>
+      }
+    >
+      <p className="sh-device-note">为现有设备更新 SSH 密码，设备 ID 与目标保持不变。</p>
+      <div className="sh-device-target">
+        <strong>{device.name}</strong>
+        <br />
+        <span className="sh-device-mono" data-device-rotate-target>
+          {device.id}
+          <br />
+          {device.ssh === undefined ? '—' : sshTargetLabel(device.ssh)}
+        </span>
+      </div>
+      <div className="sh-device-field">
+        <label htmlFor="device-rotate-password">新的 SSH 密码</label>
+        <input
+          id="device-rotate-password"
+          data-device-rotate-password
+          type="password"
+          autoComplete="new-password"
+          value={password}
+          disabled={saving}
+          placeholder="输入当前有效的 SSH 密码"
+          aria-invalid={fieldError === null ? undefined : true}
+          aria-describedby="device-rotate-password-hint device-rotate-password-error"
+          onChange={(event) => setPassword(event.target.value)}
+        />
+        <span className="sh-device-hint" id="device-rotate-password-hint">
+          保存密码不会更改远端账户密码；下次部署时验证是否可用。
+        </span>
+        <span className="sh-device-validation" id="device-rotate-password-error" aria-live="polite">
+          {fieldError ?? ''}
+        </span>
+      </div>
+      <p className="sh-device-note">保存后返回设备详情，再由你重试原部署。</p>
+      {failure !== null ? <ErrorNotice error={failure} /> : null}
     </Modal>
   )
 }
@@ -1015,20 +1486,32 @@ const DEPLOY_PHASES = [
   'awaiting_connection',
 ] as const
 
+/** Failures whose recovery path is re-entering the password for this device. */
+const ROTATE_ERROR_CODES: ReadonlySet<string> = new Set([
+  'AUTH_FAILED',
+  'SSH_AUTH_FAILED',
+  'CREDENTIAL_REQUIRED',
+  'CREDENTIAL_CORRUPT',
+  'CREDENTIAL_KEY_UNAVAILABLE',
+  'SSH_PASS_UNAVAILABLE',
+])
+
 function DeploymentDialog({
   api,
   operationId,
   onClose,
   onChanged,
+  onRequestRotate,
 }: {
   api: StarhiveApi
   operationId: string
   onClose: () => void
   onChanged: () => void
+  onRequestRotate: () => void
 }) {
   const [operation, setOperation] = useState<DeploymentOperationView | null>(null)
   const [trackedId, setTrackedId] = useState(operationId)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<unknown>(null)
   const [retrying, setRetrying] = useState(false)
 
   useEffect(() => {
@@ -1045,7 +1528,7 @@ function DeploymentDialog({
         }
         timer = window.setTimeout(() => void tick(), 700)
       } catch (caught) {
-        if (!cancelled) setError(describeError(caught))
+        if (!cancelled) setError(caught)
       }
     }
     void tick()
@@ -1064,7 +1547,7 @@ function DeploymentDialog({
       setTrackedId(next.id)
       onChanged()
     } catch (caught) {
-      setError(describeError(caught))
+      setError(caught)
     } finally {
       setRetrying(false)
     }
@@ -1103,9 +1586,23 @@ function DeploymentDialog({
         })}
       </ol>
       {operation?.error !== undefined ? (
-        <p className="sh-device-error" data-device-deploy-error>
-          {operation.error.code}: {operation.error.message}
-        </p>
+        <div data-device-deploy-error>
+          <ErrorNotice
+            code={operation.error.code}
+            action={
+              ROTATE_ERROR_CODES.has(operation.error.code) ? (
+                <button
+                  type="button"
+                  className="sh-button"
+                  data-device-deploy-rotate
+                  onClick={onRequestRotate}
+                >
+                  重新提供密码
+                </button>
+              ) : undefined
+            }
+          />
+        </div>
       ) : null}
       {operation?.state === 'failed' ? (
         <div className="sh-device-dialog-actions">
@@ -1120,7 +1617,7 @@ function DeploymentDialog({
           </button>
         </div>
       ) : null}
-      {error !== null ? <p className="sh-device-error">{error}</p> : null}
+      {error !== null ? <ErrorNotice error={error} /> : null}
     </Modal>
   )
 }

@@ -18,25 +18,33 @@ export interface ModalProps {
   readonly footer?: ReactNode
   readonly wide?: boolean
   readonly testId?: string
+  /** Optional selector for the entry focus target (e.g. a safe cancel button). */
+  readonly initialFocus?: string
 }
 
 const FOCUSABLE =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'
 
-export function Modal({ title, children, onClose, footer, wide, testId }: ModalProps) {
+export function Modal({ title, children, onClose, footer, wide, testId, initialFocus }: ModalProps) {
   const panelRef = useRef<HTMLDivElement | null>(null)
   const restoreRef = useRef<Element | null>(null)
+  // Keep the latest callback without re-running the focus trap on every render
+  // (a re-render must not steal focus back from a just-focused invalid field).
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
 
   useEffect(() => {
     restoreRef.current = document.activeElement
     const panel = panelRef.current
-    const first = panel?.querySelector<HTMLElement>(FOCUSABLE) ?? panel
+    const preferred =
+      initialFocus === undefined ? null : panel?.querySelector<HTMLElement>(initialFocus) ?? null
+    const first = preferred ?? panel?.querySelector<HTMLElement>(FOCUSABLE) ?? panel
     first?.focus()
 
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.preventDefault()
-        onClose()
+        onCloseRef.current()
         return
       }
       if (event.key !== 'Tab') return
@@ -63,7 +71,8 @@ export function Modal({ title, children, onClose, footer, wide, testId }: ModalP
       const previous = restoreRef.current
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus()
     }
-  }, [onClose])
+    // Mount-only: `initialFocus` identifies the entry target for this dialog.
+  }, [])
 
   return (
     <div

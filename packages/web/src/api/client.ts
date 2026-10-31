@@ -18,6 +18,8 @@ import type {
   AgentOperationView,
   AuditRecordView,
   ClockResetKindView,
+  CredentialClearResultView,
+  CredentialSetResultView,
   DeploymentOperationView,
   DeviceV2View,
   DeviceView,
@@ -104,12 +106,24 @@ export interface StarhiveApi {
   }>
   sshTargets(): Promise<SshTargetsView>
   manifests(): Promise<ToolchainManifestsView>
+  /** Product registration surface: four elements; `sshTargetRef` is rejected. */
   devicesEnroll(input: {
     requestKey: string
-    sshTargetRef: string
-    name: string
+    host: string
+    port?: number
+    username: string
+    password: string
+    name?: string
     toolchainManifestId?: string
   }): Promise<EnrollResultView>
+  /** First store or rotation of the saved SSH password (never echoed). */
+  devicesCredentialsSet(input: {
+    requestKey: string
+    deviceId: string
+    password: string
+  }): Promise<CredentialSetResultView>
+  /** Explicit removal; an active deployment answers OPERATION_BUSY. */
+  devicesCredentialsClear(deviceId: string): Promise<CredentialClearResultView>
   devicesApprove(input: {
     requestKey: string
     deviceId: string
@@ -273,6 +287,9 @@ export function createStarhiveApi(rpc: ConnectionRpc): StarhiveApi {
     sshTargets: () => call('ssh/targets'),
     manifests: () => call('devices/manifests'),
     devicesEnroll: (input) => call('devices/enroll', input),
+    devicesCredentialsSet: (input) => call('devices/credentials/set', input),
+    devicesCredentialsClear: (deviceId) =>
+      call('devices/credentials/clear', { deviceId }),
     devicesApprove: (input) => call('devices/approve', input),
     devicesReject: (input) => call('devices/reject', input),
     devicesRevoke: (input) => call('devices/revoke', input),

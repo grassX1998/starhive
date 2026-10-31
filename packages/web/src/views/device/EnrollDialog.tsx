@@ -1,36 +1,38 @@
 /**
- * Enrolment + deployment progress (DESIGN-v2 §部署审批; oracle-plan §9.2).
+ * Enrolment + deployment progress (DESIGN-v2 §部署审批; demo v1 §注册).
  *
- * The deployment operation is held independently of the dialog: closing the
- * modal does not cancel it, and reopening the device list shows the pending
- * row after the operation reaches awaiting_connection. Retry is an explicit
- * new operation; no stage is skipped locally.
+ * The product surface registers a target with exactly four facts (IP, port,
+ * username, password). A preconfigured `sshTargetRef` selector is deliberately
+ * gone: the control contract rejects it. The deployment operation is held
+ * independently of the dialog: closing never cancels it, and retry is an
+ * explicit new operation. The password lives only in component state, is
+ * cleared as soon as a request starts, and is never put anywhere else.
  *
  * @module @starhive/web/views/device/EnrollDialog
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { StarhiveApi } from '../../api/client'
-import type {
-  DeploymentOperationView,
-  SshTargetsView,
-  ToolchainManifestsView,
-} from '../../api/types'
-import { describeError, newRequestKey } from './common'
+import { StarhiveApiError } from '../../api/client'
+import type { DeploymentOperationView } from '../../api/types'
+import { errorCodeOf, newRequestKey, sshTargetLabel } from './common'
+import { ErrorNotice } from './ErrorNotice'
 import { Modal } from './Modal'
 
 export interface EnrollDialogProps {
   readonly api: StarhiveApi
   readonly onClose: () => void
   readonly onEnrolled: () => void
+  /** Opens the device an idempotent replay/occupied slot points at. */
+  readonly onOpenDevice?: (deviceId: string) => void
 }
 
 const PHASES = [
-  { id: 'probing', label: 'probe' },
-  { id: 'staging', label: 'staging' },
-  { id: 'verifying', label: 'verifying' },
-  { id: 'installing', label: 'installing' },
-  { id: 'activating', label: 'activating' },
-  { id: 'awaiting_connection', label: 'connecting' },
+  { id: 'probing', label: '探测目标' },
+  { id: 'staging', label: '准备部署文件' },
+  { id: 'verifying', label: '校验部署文件' },
+  { id: 'installing', label: '安装组件' },
+  { id: 'activating', label: '激活部署' },
+  { id: 'awaiting_connection', label: '等待设备连接' },
 ] as const
 
 const PHASE_ORDER: readonly string[] = [
@@ -42,6 +44,45 @@ const PHASE_ORDER: readonly string[] = [
   'activating',
   'awaiting_connection',
 ]
+
+type FieldId = 'host' | 'port' | 'username' | 'password'
+
+type FieldErrors = Partial<Record<FieldId, string>>
+
+function isIpv4(value: string): boolean {
+  const parts = value.split('.')
+  if (parts.length !== 4) return false
+  return parts.every((part) => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)
+}
+
+function isIpv6(value: string): boolean {
+  if (!value.includes(':') || value.includes('%')) return false
+  try {
+    const url = new URL(`http://[${value}]/`)
+    return url.hostname.length > 0
+  } catch {
+    return false
+  }
+}
+
+/** Port 1–65535 as an integer; the contract default remains 22. */
+function isPort(value: string): boolean {
+  return /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 65_535
+}
+
+/** Mirrors the control contract allowlist (leading dash never reaches argv). */
+function isUsername(value: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9._-]{0,31}$/.test(value)
+}
+
+function isPassword(value: string): boolean {
+  return value.length >= 1 && value.length <= 4096 && !/[\0\r\n]/.test(value)
+}
+
+/** Display target when the optional display name is left empty. */
+function displayTarget(host: string, port: string, username: string): string {
+  return sshTargetLabel({ host: host.trim(), port: Number(port), username })
+}
 
 function phaseState(
   operation: DeploymentOperationView,
@@ -62,40 +103,31 @@ function phaseState(
   return 'pending'
 }
 
-export function EnrollDialog({ api, onClose, onEnrolled }: EnrollDialogProps) {
-  const [targets, setTargets] = useState<SshTargetsView | null>(null)
-  const [manifests, setManifests] = useState<ToolchainManifestsView | null>(null)
-  const [targetRef, setTargetRef] = useState('')
+export function EnrollDialog({ api, onClose, onEnrolled, onOpenDevice }: EnrollDialogProps) {
+  const [host, setHost] = useState('')
+  const [port, setPort] = useState('22')
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
   const [name, setName] = useState('')
-  const [manifestId, setManifestId] = useState('')
+  const [errors, setErrors] = useState<FieldErrors>({})
   const [operationId, setOperationId] = useState<string | null>(null)
   const [operation, setOperation] = useState<DeploymentOperationView | null>(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<unknown>(null)
   const [retrying, setRetrying] = useState(false)
   const timerRef = useRef<number | undefined>(undefined)
+  const fieldRefs = {
+    host: useRef<HTMLInputElement | null>(null),
+    port: useRef<HTMLInputElement | null>(null),
+    username: useRef<HTMLInputElement | null>(null),
+    password: useRef<HTMLInputElement | null>(null),
+  }
 
-  useEffect(() => {
-    let cancelled = false
-    void Promise.all([
-      api.sshTargets().catch(() => ({ targets: [] })),
-      api.manifests().catch(() => ({ manifests: [], defaultId: '' })),
-    ]).then(([targetView, manifestView]) => {
-      if (cancelled) return
-      setTargets(targetView)
-      setManifests(manifestView)
-      const first = targetView.targets[0]
-      if (first !== undefined) {
-        setTargetRef(first.ref)
-        if (name.length === 0) setName(first.name)
-      }
-      setManifestId(manifestView.defaultId)
-    })
-    return () => {
-      cancelled = true
-    }
-    // One-shot load per dialog.
-  }, [api])
+  const close = (): void => {
+    setPassword('')
+    setError(null)
+    onClose()
+  }
 
   useEffect(() => {
     if (operationId === null) return
@@ -112,7 +144,7 @@ export function EnrollDialog({ api, onClose, onEnrolled }: EnrollDialogProps) {
         timerRef.current = window.setTimeout(() => void tick(), 700)
       } catch (caught) {
         if (cancelled) return
-        setError(describeError(caught))
+        setError(caught)
       }
     }
     void tick()
@@ -122,21 +154,44 @@ export function EnrollDialog({ api, onClose, onEnrolled }: EnrollDialogProps) {
     }
   }, [api, operationId, onEnrolled])
 
+  const validate = (): boolean => {
+    const next: FieldErrors = {}
+    if (!isIpv4(host.trim()) && !isIpv6(host.trim())) {
+      next.host = '请输入有效的 IPv4 或 IPv6 地址。'
+    }
+    if (!isPort(port)) next.port = '端口须为 1–65535 的整数。'
+    if (!isUsername(username)) {
+      next.username = '用户名需以字母或下划线开头，仅含字母、数字、点、下划线、短横线，1–32 位。'
+    }
+    if (!isPassword(password)) next.password = '请输入 SSH 密码。'
+    setErrors(next)
+    const order: readonly FieldId[] = ['host', 'port', 'username', 'password']
+    const first = order.find((field) => next[field] !== undefined)
+    if (first !== undefined) fieldRefs[first].current?.focus()
+    return first === undefined
+  }
+
   const submit = async (): Promise<void> => {
-    if (targetRef.length === 0 || name.trim().length === 0) return
+    if (busy || operationId !== null) return
+    if (!validate()) return
     setBusy(true)
     setError(null)
+    // Clear the input and state before awaiting; failure never refills it.
+    setPassword('')
     try {
       const result = await api.devicesEnroll({
         requestKey: newRequestKey('enroll'),
-        sshTargetRef: targetRef,
-        name: name.trim(),
-        ...(manifestId.length === 0 ? {} : { toolchainManifestId: manifestId }),
+        host: host.trim(),
+        port: Number(port),
+        username,
+        password,
+        // Optional in the form; when omitted the SSH target label is the name.
+        name: name.trim().length === 0 ? displayTarget(host, port, username) : name.trim(),
       })
       setOperationId(result.operationId)
       onEnrolled()
     } catch (caught) {
-      setError(describeError(caught))
+      setError(caught)
     } finally {
       setBusy(false)
     }
@@ -153,11 +208,19 @@ export function EnrollDialog({ api, onClose, onEnrolled }: EnrollDialogProps) {
       setOperationId(next.id)
       onEnrolled()
     } catch (caught) {
-      setError(describeError(caught))
+      setError(caught)
     } finally {
       setRetrying(false)
     }
   }
+
+  const errorCode = error === null ? null : errorCodeOf(error)
+  const errorDeviceId =
+    error instanceof StarhiveApiError &&
+    errorCode === 'TARGET_ALREADY_REGISTERED' &&
+    typeof error.details.deviceId === 'string'
+      ? error.details.deviceId
+      : undefined
 
   const terminal =
     operation !== null &&
@@ -165,15 +228,40 @@ export function EnrollDialog({ api, onClose, onEnrolled }: EnrollDialogProps) {
       operation.state === 'succeeded' ||
       operation.state === 'awaiting_connection')
 
+  const field = (
+    id: FieldId,
+    label: string,
+    hint: string,
+    input: ReactNode,
+  ): ReactNode => {
+    const message = errors[id]
+    return (
+      <div className="sh-device-field">
+        <label htmlFor={`device-enroll-${id}`}>{label}</label>
+        {input}
+        <span className="sh-device-hint" id={`device-enroll-${id}-hint`}>
+          {hint}
+        </span>
+        <span
+          className="sh-device-validation"
+          id={`device-enroll-${id}-error`}
+          aria-live="polite"
+        >
+          {message ?? ''}
+        </span>
+      </div>
+    )
+  }
+
   return (
     <Modal
       title="注册设备"
-      onClose={onClose}
+      onClose={close}
       testId="enroll"
       wide
       footer={
         <>
-          <button type="button" className="sh-button" onClick={onClose}>
+          <button type="button" className="sh-button" onClick={close}>
             {operationId === null ? '取消' : '关闭（部署继续）'}
           </button>
           {operation?.state === 'failed' ? (
@@ -191,64 +279,119 @@ export function EnrollDialog({ api, onClose, onEnrolled }: EnrollDialogProps) {
             type="button"
             className="sh-button sh-button-primary"
             data-device-enroll-submit
-            disabled={busy || operationId !== null || targets === null || targetRef.length === 0}
+            disabled={busy || operationId !== null}
             onClick={() => void submit()}
           >
-            {busy ? '提交中…' : '开始部署'}
+            {busy ? '提交中…' : '注册并开始部署'}
           </button>
         </>
       }
     >
       {operationId === null ? (
         <>
-          <label className="sh-field">
-            <span>SSH 目标（仅允许配置内的目标）</span>
-            <select
-              data-device-enroll-target
-              value={targetRef}
-              onChange={(event) => {
-                setTargetRef(event.target.value)
-                const target = targets?.targets.find((item) => item.ref === event.target.value)
-                if (target !== undefined) setName(target.name)
-              }}
-            >
-              {(targets?.targets ?? []).map((target) => (
-                <option key={target.ref} value={target.ref}>
-                  {target.name} · {target.user}@{target.host}:{target.port}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="sh-field">
-            <span>展示名称</span>
-            <input
-              data-device-enroll-name
-              value={name}
-              maxLength={128}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="例如 glu"
-            />
-          </label>
-          <label className="sh-field">
-            <span>工具链清单</span>
-            <select
-              data-device-enroll-manifest
-              value={manifestId}
-              onChange={(event) => setManifestId(event.target.value)}
-            >
-              {(manifests?.manifests ?? []).map((manifest) => (
-                <option key={manifest.id} value={manifest.id}>
-                  {manifest.id} · {manifest.itemCount} 项
-                </option>
-              ))}
-              {(manifests?.manifests.length ?? 0) === 0 ? (
-                <option value="">默认工具链</option>
-              ) : null}
-            </select>
-          </label>
           <p className="sh-device-note">
-            部署成功后仍显示待审批；审批通过且连接 active 后才具备工作区与终端能力。
+            填写目标设备的 SSH 连接信息，注册并开始部署。首次连接记录 SSH 主机密钥（TOFU）。
           </p>
+          <form
+            className="sh-device-enroll-form"
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault()
+              void submit()
+            }}
+          >
+            <div className="sh-device-formgrid">
+              {field(
+                'host',
+                'IP 地址',
+                '支持 IPv4 / IPv6 字面地址，不填域名。',
+                <input
+                  id="device-enroll-host"
+                  ref={fieldRefs.host}
+                  data-device-enroll-host
+                  value={host}
+                  disabled={busy}
+                  placeholder="192.0.2.24"
+                  autoComplete="off"
+                  aria-invalid={errors.host === undefined ? undefined : true}
+                  aria-describedby="device-enroll-host-hint device-enroll-host-error"
+                  onChange={(event) => setHost(event.target.value)}
+                />,
+              )}
+              {field(
+                'port',
+                '端口',
+                '1–65535，默认 22。',
+                <input
+                  id="device-enroll-port"
+                  ref={fieldRefs.port}
+                  data-device-enroll-port
+                  value={port}
+                  disabled={busy}
+                  inputMode="numeric"
+                  aria-invalid={errors.port === undefined ? undefined : true}
+                  aria-describedby="device-enroll-port-hint device-enroll-port-error"
+                  onChange={(event) => setPort(event.target.value)}
+                />,
+              )}
+            </div>
+            {field(
+              'username',
+              '用户名',
+              '字母或下划线开头，仅含字母、数字、点、下划线、短横线；1–32 位。',
+              <input
+                id="device-enroll-username"
+                ref={fieldRefs.username}
+                data-device-enroll-username
+                value={username}
+                disabled={busy}
+                placeholder="deploy"
+                autoComplete="username"
+                maxLength={32}
+                aria-invalid={errors.username === undefined ? undefined : true}
+                aria-describedby="device-enroll-username-hint device-enroll-username-error"
+                onChange={(event) => setUsername(event.target.value)}
+              />,
+            )}
+            {field(
+              'password',
+              '密码',
+              busy ? '密码已提交，输入框已清空。' : '仅用于目标设备的 SSH 身份验证。',
+              <input
+                id="device-enroll-password"
+                ref={fieldRefs.password}
+                data-device-enroll-password
+                type="password"
+                autoComplete="new-password"
+                value={password}
+                disabled={busy}
+                placeholder="输入 SSH 密码"
+                aria-invalid={errors.password === undefined ? undefined : true}
+                aria-describedby="device-enroll-password-hint device-enroll-password-error"
+                onChange={(event) => setPassword(event.target.value)}
+              />,
+            )}
+            <div className="sh-device-field">
+              <label htmlFor="device-enroll-name">
+                显示名 <span className="sh-device-hint">可选</span>
+              </label>
+              <input
+                id="device-enroll-name"
+                data-device-enroll-name
+                value={name}
+                disabled={busy}
+                maxLength={128}
+                placeholder="留空时使用 SSH 目标作为显示名"
+                onChange={(event) => setName(event.target.value)}
+              />
+              <span className="sh-device-hint" id="device-enroll-name-hint">
+                留空时使用 {host.trim().length === 0 ? 'SSH 目标' : displayTarget(host, port, username)}。
+              </span>
+            </div>
+            <p className="sh-device-note">
+              安装完成后设备仍需连接并获得批准；审批通过且连接 active 后才具备工作区与终端能力。
+            </p>
+          </form>
         </>
       ) : (
         <>
@@ -262,7 +405,10 @@ export function EnrollDialog({ api, onClose, onEnrolled }: EnrollDialogProps) {
               return (
                 <li key={phase.id} className={state} data-device-deploy-phase={phase.id} data-state={state}>
                   <span className="sh-device-step-number" aria-hidden="true" />
-                  <span>{phase.label}</span>
+                  <span>
+                    {phase.label}
+                    <code>{phase.id}</code>
+                  </span>
                   <small>{state === 'succeeded' ? '完成' : state === 'failed' ? '失败' : state === 'running' ? '进行中' : '等待'}</small>
                 </li>
               )
@@ -274,10 +420,9 @@ export function EnrollDialog({ api, onClose, onEnrolled }: EnrollDialogProps) {
             </p>
           ) : null}
           {operation?.error !== undefined ? (
-            <p className="sh-device-error" data-device-deploy-error>
-              {operation.error.code}: {operation.error.message}
-              {operation.error.retryable === true ? '（可重试）' : ''}
-            </p>
+            <div data-device-deploy-error>
+              <ErrorNotice code={operation.error.code} />
+            </div>
           ) : null}
           {terminal && operation?.state !== 'failed' ? null : (
             <p className="sh-device-note">关闭对话框不会取消部署；可回到设备列查看状态。</p>
@@ -285,9 +430,26 @@ export function EnrollDialog({ api, onClose, onEnrolled }: EnrollDialogProps) {
         </>
       )}
       {error !== null ? (
-        <p className="sh-device-error" data-device-enroll-error>
-          {error}
-        </p>
+        <div data-device-enroll-error>
+          <ErrorNotice
+            error={error}
+            action={
+              errorDeviceId === undefined ? undefined : (
+                <button
+                  type="button"
+                  className="sh-button"
+                  data-device-enroll-open-existing
+                  onClick={() => {
+                    setError(null)
+                    onOpenDevice?.(errorDeviceId)
+                  }}
+                >
+                  查看已有设备
+                </button>
+              )
+            }
+          />
+        </div>
       ) : null}
     </Modal>
   )
