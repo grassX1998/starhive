@@ -17,6 +17,7 @@
  *
  * @module @starhive/node/supervisor/service
  */
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
   maintenanceCommandPayloadSchema,
@@ -69,6 +70,11 @@ import {
 } from './state-store.js'
 import { IdentityRotationExecutor } from './identity.js'
 import type { OperationResult } from './operations.js'
+import {
+  UninstallExecutor,
+  createDefaultUninstallHost,
+  type UninstallHost,
+} from './uninstall.js'
 
 const NOOP_LOGGER: NodeCoreLogger = {
   info: () => {},
@@ -93,6 +99,15 @@ export interface SupervisorOtaConfig {
   readonly diskAvailable?: (path: string) => number
   readonly tmuxCheck?: () => { readonly ok: true } | { readonly ok: false; readonly code: string }
   readonly readyTimeoutMs?: number
+  readonly quiesceTimeoutMs?: number
+}
+
+export interface SupervisorUninstallConfig {
+  /** Override the capsule host (tests) or run the capsule in-process. */
+  readonly host?: UninstallHost
+  readonly inlineCapsule?: boolean
+  /** `$HOME/.local/state/starhive-maintenance` override. */
+  readonly stateRoot?: string
   readonly quiesceTimeoutMs?: number
 }
 
@@ -126,6 +141,8 @@ export interface SupervisorServiceOptions {
   readonly operations?: OperationRegistry
   /** WP08 real upgrade/rollback executors; inert placeholders when omitted. */
   readonly ota?: SupervisorOtaConfig
+  /** WP10 uninstall executor/capsule overrides (host, inline tests). */
+  readonly uninstall?: SupervisorUninstallConfig
   readonly logger?: NodeCoreLogger
   readonly now?: () => Date
 }
@@ -146,6 +163,7 @@ export class SupervisorService {
   readonly handler: MaintenanceCommandHandler
   readonly broker: BrokerProcess | undefined
   readonly ota: OtaLifecycle | undefined
+  readonly uninstall: UninstallExecutor
   readonly handshake: SupervisorHandshake
   readonly ipc: SupervisorIpcServer
 
@@ -230,8 +248,8 @@ export class SupervisorService {
             logger: this.#logger,
           })
 
+    const dataDir = options.ota?.dataDir ?? dirname(options.home)
     if (options.operations === undefined) {
-      const dataDir = options.ota?.dataDir ?? dirname(options.home)
       const otaOptions: OtaLifecycleOptions = {
         dataDir,
         supervisorRoot: options.home,
@@ -274,9 +292,62 @@ export class SupervisorService {
 
     const operations =
       options.operations ?? (this.ota as OtaLifecycle).registry
+    // WP10: uninstall always has a real executor, including restart recovery.
+    const otaBroker = options.ota?.broker
+    const uninstallHost =
+      options.uninstall?.host ??
+      createDefaultUninstallHost({
+        dataDir,
+        stateRoot:
+          options.uninstall?.stateRoot ??
+          join(homedir(), '.local', 'state', 'starhive-maintenance'),
+        home: homedir(),
+        ...(options.now === undefined ? {} : { now: options.now }),
+        ...(otaBroker?.quiesce === undefined
+          ? {}
+          : {
+              quiesce: async (timeoutMs: number) => {
+                const result = await otaBroker.quiesce!(timeoutMs)
+                return result.ok
+                  ? { ok: true as const }
+                  : { ok: false as const, code: result.busy ? 'OPERATION_BUSY' : 'QUIESCE_FAILED' }
+              },
+            }),
+        stopBroker: async () => {
+          if (otaBroker !== undefined) {
+            const result = await otaBroker.stop({ force: false })
+            return { stopped: result.stopped }
+          }
+          if (this.broker !== undefined) {
+            const result = await this.broker.stop({ force: false })
+            return { stopped: result.stopped }
+          }
+          return { stopped: true }
+        },
+      })
+    this.uninstall = new UninstallExecutor({
+      dataDir,
+      supervisorRoot: options.home,
+      ...(options.uninstall?.stateRoot === undefined
+        ? {}
+        : { stateRoot: options.uninstall.stateRoot }),
+      host: uninstallHost,
+      inlineCapsule: options.uninstall?.inlineCapsule === true,
+      store: this.store,
+      emitEvent: (intent, event) => this.#emitOtaEvent(intent, event),
+      emitResult: (intent, result) => this.#emitResult(intent.operationId, result),
+      ...(options.uninstall?.quiesceTimeoutMs === undefined
+        ? {}
+        : { quiesceTimeoutMs: options.uninstall.quiesceTimeoutMs }),
+      supervisorVersion: options.supervisorVersion,
+      maintenanceEpoch: this.#maintenanceEpoch,
+      ...(options.now === undefined ? {} : { now: options.now }),
+      logger: this.#logger,
+    })
+    operations.register(this.uninstall)
     if (options.tls !== undefined) {
       const identityExecutor = new IdentityRotationExecutor({
-        dataDir: options.ota?.dataDir ?? dirname(options.home),
+        dataDir,
         serverUrl: options.serverUrl,
         tls: options.tls,
         logger: this.#logger,
@@ -339,10 +410,11 @@ export class SupervisorService {
     this.client.start()
     await this.ipc.start()
 
-    // A crash inside an OTA activation is resumed from local intent, without
-    // waiting for control. If no OTA intent is pending, startup is unchanged.
+    // A crash inside an OTA activation or uninstall capsule is resumed from
+    // local intent/journal, without waiting for control.
     const pendingOta = this.#pendingOtaIntents()
-    if (pendingOta.length > 0) {
+    const pendingUninstall = this.#pendingUninstallIntents()
+    if (pendingOta.length > 0 || pendingUninstall.length > 0) {
       void this.#resumePending({ report: false })
     } else if (this.broker !== undefined && this.#options.startBroker !== false) {
       const result = await this.broker.start()
@@ -429,7 +501,6 @@ export class SupervisorService {
 
   /** Resume non-terminal intents once the maintenance channel is ready. */
   async #resumePending(options: { readonly report: boolean }): Promise<void> {
-    if (this.ota === undefined) return
     if (this.#resuming) {
       if (options.report) this.#resumeReportPending = true
       return
@@ -440,10 +511,21 @@ export class SupervisorService {
     try {
       const intents = this.#pendingOtaIntents()
       for (const intent of intents) {
+        if (this.ota === undefined) continue
         try {
           await this.ota.resumeIntent(intent)
         } catch (error) {
           this.#logger.error('[starhive-supervisor] intent resume failed', {
+            operationId: intent.operationId,
+            error: error instanceof Error ? error.name : 'unknown',
+          })
+        }
+      }
+      for (const intent of this.#pendingUninstallIntents()) {
+        try {
+          await this.uninstall.resumeIntent(intent)
+        } catch (error) {
+          this.#logger.error('[starhive-supervisor] uninstall resume failed', {
             operationId: intent.operationId,
             error: error instanceof Error ? error.name : 'unknown',
           })
@@ -483,6 +565,15 @@ export class SupervisorService {
         (intent) =>
           (intent.kind === 'upgrade' || intent.kind === 'rollback') &&
           !TERMINAL_INTENT_STATES.has(intent.state),
+      )
+  }
+
+  #pendingUninstallIntents(): SupervisorIntent[] {
+    return this.store
+      .activeIntents()
+      .filter(
+        (intent) =>
+          intent.kind === 'uninstall' && !TERMINAL_INTENT_STATES.has(intent.state),
       )
   }
 
@@ -537,11 +628,29 @@ export class SupervisorService {
   }
 
   #currentIdentity(): SupervisorIdentityState {
-    const resultOnly = this.#options.resultOnly?.()
+    const resultOnly = (this.#options.resultOnly ?? (() => this.#localResultOnlyScope()))()
     return {
       ...this.#identity,
       ...(resultOnly === undefined ? {} : { resultOnly }),
     }
+  }
+
+  /**
+   * WP10 local result-only fact: while a durable uninstall capsule owns the
+   * final receipt, the original identity is allowed to deliver exactly that
+   * result. Control remains the authority for accepting it.
+   */
+  #localResultOnlyScope(): ResultOnlyScope | undefined {
+    for (const intent of this.store.listIntents()) {
+      if (intent.kind !== 'uninstall' || TERMINAL_INTENT_STATES.has(intent.state)) continue
+      const plan = intent.journal.plan
+      if (typeof plan !== 'object' || plan === null) continue
+      const deadline = (plan as { deadline?: unknown }).deadline
+      if (typeof deadline === 'string') {
+        return { operationId: intent.operationId, expiresAt: deadline }
+      }
+    }
+    return undefined
   }
 
   #probe(): LocalProbeFacts {
@@ -584,11 +693,13 @@ export class SupervisorService {
       kind: intent.kind,
       status: result.status,
       phase: result.phase,
-      phaseSeq: this.store.getIntent(operationId)?.phaseSeq ?? intent.phaseSeq,
+      phaseSeq:
+        result.phaseSeq ?? this.store.getIntent(operationId)?.phaseSeq ?? intent.phaseSeq,
       currentDigest: result.currentDigest ?? facts.currentDigest,
       stateVersion: result.stateVersion ?? facts.stateVersion,
       identityGeneration: result.identityGeneration ?? facts.identityGeneration,
-      cleanupState: 'unverified' as const,
+      cleanupState:
+        result.cleanupState ?? (intent.kind === 'uninstall' ? 'pending' : 'unverified'),
       ...(result.errorCode === undefined ? {} : { errorCode: result.errorCode }),
       ...(result.detail === undefined ? {} : { detail: result.detail }),
       completedAt: new Date().toISOString(),

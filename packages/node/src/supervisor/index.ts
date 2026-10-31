@@ -9,6 +9,7 @@
  * @module @starhive/node/supervisor
  */
 export * from './broker-process.js'
+export * from './capsule-transport.js'
 export * from './downloads.js'
 export * from './handler.js'
 export * from './identity.js'
@@ -21,3 +22,5 @@ export * from './ota.js'
 export * from './service.js'
 export * from './state-store.js'
 export * from './tmux.js'
+export * from './uninstall.js'
+export * from './uninstall-plan.js'

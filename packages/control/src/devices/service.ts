@@ -235,6 +235,12 @@ export interface DeviceServiceOptions extends Config {
   readonly metrics?: MetricsRegistryOptions
   /** Managed-tmux count for uninstall purge; WP10 wires the real query. */
   readonly managedSessionCount?: (deviceId: string) => number
+  /** Live purge reference snapshot; `undefined` means unverifiable and blocks. */
+  readonly managedReferences?: (
+    deviceId: string,
+  ) => import('./deployment.js').PurgeReferenceFacts | undefined
+  /** Device certificate expiry source (defaults to the enrollment `not_after`). */
+  readonly certificateNotAfter?: (deviceId: string) => string | undefined
   /** True only when the `/node` broker of `targetDigest` is active. */
   readonly brokerActive?: (deviceId: string, targetDigest: string) => boolean
   /** Run one SSH-verified recovery pass when the plugin starts (control restart). */
@@ -388,6 +394,12 @@ export class DeviceService {
       ...(options.managedSessionCount === undefined
         ? {}
         : { managedSessionCount: options.managedSessionCount }),
+      ...(options.managedReferences === undefined
+        ? {}
+        : { managedReferences: options.managedReferences }),
+      ...(options.certificateNotAfter === undefined
+        ? {}
+        : { certificateNotAfter: options.certificateNotAfter }),
       ...(options.brokerActive === undefined
         ? {}
         : { brokerActive: options.brokerActive }),
@@ -1126,6 +1138,9 @@ export class DeviceService {
       const spki = readString(row.spki_sha256)
       const serial = readString(row.serial)
       const alternates = this.identity?.retiredOverlaps(deviceId) ?? []
+      const resultOnlyOperationId = readString(row.result_only_operation_id)
+      const resultOnlyExpiresAt = readString(row.result_only_expires_at)
+      const businessClosedAt = readString(row.business_closed_at)
       return {
         deviceId,
         enrollmentId,
@@ -1134,6 +1149,10 @@ export class DeviceService {
         ...(spki === undefined ? {} : { spkiSha256: spki }),
         ...(serial === undefined ? {} : { serial }),
         ...(alternates.length === 0 ? {} : { alternateSpki: alternates }),
+        ...(resultOnlyOperationId === undefined || resultOnlyExpiresAt === undefined
+          ? {}
+          : { resultOnly: { operationId: resultOnlyOperationId, expiresAt: resultOnlyExpiresAt } }),
+        ...(businessClosedAt === undefined ? {} : { businessClosedAt }),
       }
     } catch {
       return undefined

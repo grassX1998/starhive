@@ -76,6 +76,21 @@ export interface AdmissionDecision {
     readonly serial?: string
     readonly validUntil: string
   }[]
+  /**
+   * Uninstall result-only scope (gateway-plan §7.6). While active, the identity
+   * may open `/maintenance` for the handshake and send exactly this operation's
+   * final result; every other business/maintenance frame is refused.
+   */
+  readonly resultOnly?: {
+    readonly operationId: string
+    readonly expiresAt: string
+  }
+  /**
+   * Set when an authenticated uninstall result was committed. Business is
+   * refused permanently; the result-only scope above only permits idempotent
+   * re-delivery until it expires.
+   */
+  readonly businessClosedAt?: string
 }
 
 /**

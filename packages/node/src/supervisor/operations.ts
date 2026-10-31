@@ -14,6 +14,7 @@
  * @module @starhive/node/supervisor/operations
  */
 import type {
+  CleanupState,
   GatewayErrorCode,
   MaintenanceCommandPayload,
   MaintenanceOperationKind,
@@ -37,6 +38,7 @@ export type OperationCommand = Pick<
 > & {
   readonly deadline?: string
   readonly force?: boolean
+  readonly purge?: boolean
 }
 
 /** Event an executor may raise; the sink fills in operation/identity fields. */
@@ -60,6 +62,13 @@ export interface OperationResult {
   readonly identityGeneration?: number
   readonly currentDigest?: string | null
   readonly stateVersion?: number
+  /** Capsule/detached senders set the observed monotonic sequence. */
+  readonly phaseSeq?: number
+  /**
+   * Uninstall only (§7.6). `pending` means the planned receipt is written but
+   * capsule self-deletion is not proven; non-uninstall results stay unverified.
+   */
+  readonly cleanupState?: CleanupState
 }
 
 /** Context handed to one executor (WP08+). */

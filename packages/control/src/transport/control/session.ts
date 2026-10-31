@@ -37,6 +37,7 @@ import {
   sendAdmissionForState,
 } from './admission-messages.js'
 import { sendMaintenanceAdmission } from './maintenance.js'
+import { activeResultOnly } from './tls-auth.js'
 import type { OutboundDispatcher } from './outbound.js'
 import type { ConnectionRegistry } from './registry.js'
 import {
@@ -190,7 +191,7 @@ export class NodeSessionHandler {
         // command/reconcile arriving the other way is a direction violation.
         this.#deps.outbox.sendReject(
           connection,
-          'WRONG_DIRECTION',
+          this.#resultOnlyRestricted(connection) ? 'RESULT_ONLY_SCOPE' : 'WRONG_DIRECTION',
           envelope.messageId,
         )
         return
@@ -215,6 +216,23 @@ export class NodeSessionHandler {
     if (decision.enrollmentId.length > 0 && payload.enrollmentId !== decision.enrollmentId) {
       this.#deps.outbox.sendReject(connection, 'IDENTITY_MISMATCH')
       this.#rejectConnection(connection, 'IDENTITY_MISMATCH')
+      return
+    }
+
+    // §7.6: once an uninstall result was committed, the only allowed
+    // reconnection is an idempotent result re-delivery inside the scope.
+    if (
+      (decision.businessClosedAt !== undefined || decision.resultOnly !== undefined) &&
+      activeResultOnly(decision) === undefined
+    ) {
+      sendMaintenanceAdmission(
+        this.#deps.outbox,
+        connection,
+        'revoked',
+        payload.maintenanceEpoch,
+        this.#deps.logger,
+      )
+      this.#rejectConnection(connection, 'RESULT_ONLY_EXPIRED')
       return
     }
 
@@ -354,6 +372,25 @@ export class NodeSessionHandler {
     connection: SecureConnection,
     envelope: import('./channels.js').MaintenanceEnvelopeV2,
   ): void {
+    if (this.#resultOnlyRestricted(connection)) {
+      // Result-only exception: exactly the scoped uninstall result may pass.
+      // Events/progress and any other operation are ordinary maintenance and
+      // stay closed; this never widens to `/maintenance` commands.
+      const scope = activeResultOnly(connection.decision)
+      const payload = envelope.payload as {
+        readonly operationId?: unknown
+        readonly kind?: unknown
+      }
+      if (
+        envelope.type !== 'maintenance.result' ||
+        scope === undefined ||
+        payload.operationId !== scope.operationId ||
+        payload.kind !== 'uninstall'
+      ) {
+        this.#deps.outbox.sendReject(connection, 'RESULT_ONLY_SCOPE', envelope.messageId)
+        return
+      }
+    }
     if (
       connection.deviceId === undefined ||
       connection.enrollmentId === undefined ||
@@ -390,6 +427,14 @@ export class NodeSessionHandler {
       committed.outcome === 'duplicate',
     )
     if (committed.outcome === 'inserted') this.#deps.drainer.wake()
+  }
+
+  /** True when this identity may only use the uninstall result-only path. */
+  #resultOnlyRestricted(connection: SecureConnection): boolean {
+    return (
+      connection.decision?.businessClosedAt !== undefined ||
+      connection.decision?.resultOnly !== undefined
+    )
   }
 
   // -------------------------------------------------------------------------

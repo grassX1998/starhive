@@ -134,6 +134,33 @@ export function supportsMaintenance(
   return value === true || (typeof value === 'object' && value !== null)
 }
 
+/** True while an uninstall result-only scope is still inside its expiry. */
+export function activeResultOnly(
+  decision: AdmissionDecision | undefined,
+  now = Date.now(),
+): { readonly operationId: string; readonly expiresAt: string } | undefined {
+  const scope = decision?.resultOnly
+  if (scope === undefined) return undefined
+  return Date.parse(scope.expiresAt) > now ? scope : undefined
+}
+
+/**
+ * True when ordinary business traffic is closed for this identity: either the
+ * uninstall result-only window is active, or a committed uninstall closed the
+ * identity permanently. `/maintenance` is still reachable for the handshake
+ * and the scoped result only; `/node` and artifact HTTP are refused.
+ */
+export function isBusinessClosed(
+  decision: AdmissionDecision | undefined,
+  now = Date.now(),
+): boolean {
+  if (decision === undefined) return false
+  void now
+  // A started uninstall never reopens business, even after the receipt window
+  // expires; only the result re-delivery itself becomes impossible.
+  return decision.businessClosedAt !== undefined || decision.resultOnly !== undefined
+}
+
 /** Write an HTTP-shaped refusal on the raw upgrade socket, then destroy it. */
 export function refuseUpgrade(
   socket: Duplex,

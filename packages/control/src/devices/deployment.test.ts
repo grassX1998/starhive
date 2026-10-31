@@ -8,14 +8,19 @@ import {
   type MaintenanceResultPayload,
 } from '@starhive/contracts'
 import type { RepositoryHandle } from '../core/store/index.js'
-import { useTempStores } from '../core/store/test-helpers.js'
+import { rawRows, useTempStores } from '../core/store/test-helpers.js'
 import type {
   AdmissionProvider,
   DeviceEvent,
 } from '../transport/index.js'
 import { DeviceError } from './errors.js'
 import { DeviceEnrollmentSlots } from './enrollment.js'
-import type { OtaLifecycleMessage, OtaLifecyclePort, OtaReleaseCatalogPort } from './deployment.js'
+import type {
+  OtaLifecycleMessage,
+  OtaLifecyclePort,
+  OtaReleaseCatalogPort,
+  PurgeReferenceFacts,
+} from './deployment.js'
 import { DEVICES_REPOSITORY, DEVICES_STATEMENTS } from './repository.js'
 import {
   DeviceService,
@@ -131,6 +136,8 @@ function harness(options: {
   releases?: OtaReleaseCatalogPort
   autoExecute?: boolean
   managedSessions?: (deviceId: string) => number
+  managedReferences?: (deviceId: string) => PurgeReferenceFacts | undefined
+  certificateNotAfter?: (deviceId: string) => string | undefined
 } = {}): Harness {
   const home = tempHome()
   const store = openStore({ home })
@@ -147,6 +154,12 @@ function harness(options: {
     ...(options.managedSessions === undefined
       ? {}
       : { managedSessionCount: options.managedSessions }),
+    ...(options.managedReferences === undefined
+      ? {}
+      : { managedReferences: options.managedReferences }),
+    ...(options.certificateNotAfter === undefined
+      ? {}
+      : { certificateNotAfter: options.certificateNotAfter }),
   })
   service.start()
   const repo = store.repo(DEVICES_REPOSITORY) as RepositoryHandle<typeof DEVICES_STATEMENTS>
@@ -491,7 +504,15 @@ describe('retry / purge', () => {
   })
 
   it('blocks purge while managed tmux sessions are running', () => {
-    const h = harness({ releases: RELEASES, managedSessions: () => 2 })
+    const h = harness({
+      releases: RELEASES,
+      managedReferences: () => ({
+        managedSessions: 2,
+        managedSockets: 0,
+        managedProcesses: 0,
+        unknownProcesses: 0,
+      }),
+    })
     const seeded = seedApprovedDevice(h, 'purge')
     expectDeviceError(
       () =>
@@ -511,5 +532,194 @@ describe('retry / purge', () => {
     )
     expect(kept.operation.kind).toBe('uninstall')
     expect(kept.operation.cleanupState).toBe('pending')
+  })
+})
+
+describe('WP10 uninstall result-only and purge references', () => {
+  const CLEAN: PurgeReferenceFacts = {
+    managedSessions: 0,
+    managedSockets: 0,
+    managedProcesses: 0,
+    unknownProcesses: 0,
+  }
+
+  it('refuses purge when references are unknown or active and allows a clean snapshot', () => {
+    const unknown = harness({ releases: RELEASES, managedReferences: () => undefined })
+    const seededUnknown = seedApprovedDevice(unknown, 'purge-unknown')
+    expectDeviceError(
+      () =>
+        unknown.service.deployments.uninstall(
+          seededUnknown.deviceId,
+          true,
+          'uninstall-unknown',
+          sha256('uninstall-unknown'),
+        ),
+      'OPERATION_BUSY',
+    )
+
+    const active = harness({
+      releases: RELEASES,
+      managedReferences: () => ({ ...CLEAN, managedSessions: 1 }),
+    })
+    const seededActive = seedApprovedDevice(active, 'purge-active')
+    expectDeviceError(
+      () =>
+        active.service.deployments.uninstall(
+          seededActive.deviceId,
+          true,
+          'uninstall-active',
+          sha256('uninstall-active'),
+        ),
+      'OPERATION_BLOCKED',
+    )
+
+    const clean = harness({ releases: RELEASES, managedReferences: () => CLEAN })
+    const seededClean = seedApprovedDevice(clean, 'purge-clean')
+    const accepted = clean.service.deployments.uninstall(
+      seededClean.deviceId,
+      true,
+      'uninstall-clean',
+      sha256('uninstall-clean'),
+    )
+    expect(accepted.operation.purge).toBe(true)
+    expect(accepted.operation.kind).toBe('uninstall')
+  })
+
+  it('refuses to start when the certificate cannot cover the wrap-up window', () => {
+    const h = harness({
+      releases: RELEASES,
+      certificateNotAfter: () => new Date(Date.now() + 5 * 60_000).toISOString(),
+    })
+    const seeded = seedApprovedDevice(h, 'uninstall-cert')
+    expectDeviceError(
+      () =>
+        h.service.deployments.uninstall(
+          seeded.deviceId,
+          false,
+          'uninstall-cert',
+          sha256('uninstall-cert'),
+        ),
+      'OPERATION_BLOCKED',
+    )
+  })
+
+  it('narrows to result-only at awaiting_final_receipt and confirms the authenticated result', async () => {
+    const h = harness({ releases: RELEASES })
+    const seeded = seedApprovedDevice(h, 'uninstall-result')
+    const accepted = h.service.deployments.uninstall(
+      seeded.deviceId,
+      false,
+      'uninstall-result',
+      sha256('uninstall-result'),
+    )
+    await h.service.deployments.execute(accepted.operation.id)
+    expect(h.ota.commands[0]?.kind).toBe('uninstall')
+
+    h.ota.emitEvent(seeded.deviceId, seeded.enrollmentId, {
+      operationId: accepted.operation.id,
+      requestHash: sha256('uninstall-result'),
+      kind: 'uninstall',
+      phase: 'awaiting_final_receipt',
+      phaseSeq: 1,
+      currentDigest: BASE,
+      stateVersion: 0,
+      identityGeneration: 1,
+      detail: 'independent cleanup capsule owns the final receipt',
+    })
+    expect(h.service.deployments.get(accepted.operation.id)?.state).toBe('awaiting_final_receipt')
+    const scoped = h.service.getAdmission(seeded.deviceId)
+    expect(scoped?.resultOnly?.operationId).toBe(accepted.operation.id)
+    expect(scoped?.businessClosedAt).toBeUndefined()
+
+    h.ota.emitResult(seeded.deviceId, seeded.enrollmentId, {
+      operationId: accepted.operation.id,
+      requestHash: sha256('uninstall-result'),
+      kind: 'uninstall',
+      status: 'succeeded',
+      phase: 'awaiting_final_receipt',
+      phaseSeq: 2,
+      currentDigest: BASE,
+      stateVersion: 0,
+      identityGeneration: 1,
+      cleanupState: 'pending',
+      completedAt: new Date().toISOString(),
+    })
+    const settled = h.service.deployments.get(accepted.operation.id)
+    expect(settled?.state).toBe('succeeded')
+    expect(settled?.cleanupState).toBe('confirmed')
+    const closed = h.service.getAdmission(seeded.deviceId)
+    expect(closed?.businessClosedAt).toBeDefined()
+    expect(closed?.resultOnly?.operationId).toBe(accepted.operation.id)
+
+    const audit = rawRows(
+      h.service.store.dbPath,
+      "SELECT action, detail FROM audit_log WHERE action LIKE 'deployment.%' ORDER BY id",
+    )
+    expect(audit.map((row) => row.action)).toContain('deployment.result_only')
+    const auditText = JSON.stringify(audit)
+    expect(auditText).not.toMatch(/BEGIN [A-Z ]*PRIVATE KEY|device\.key|certificate_pem/i)
+
+    // Business/maintenance stay closed permanently after the receipt.
+    expectDeviceError(
+      () =>
+        h.service.deployments.uninstall(
+          seeded.deviceId,
+          false,
+          'uninstall-after-close',
+          sha256('uninstall-after-close'),
+        ),
+      'OPERATION_BLOCKED',
+    )
+
+    // Same durable result is an idempotent confirmation, not a second change.
+    h.ota.emitResult(seeded.deviceId, seeded.enrollmentId, {
+      operationId: accepted.operation.id,
+      requestHash: sha256('uninstall-result'),
+      kind: 'uninstall',
+      status: 'succeeded',
+      phase: 'awaiting_final_receipt',
+      phaseSeq: 2,
+      currentDigest: BASE,
+      stateVersion: 0,
+      identityGeneration: 1,
+      cleanupState: 'pending',
+      completedAt: new Date().toISOString(),
+    })
+    expect(h.service.deployments.get(accepted.operation.id)?.state).toBe('succeeded')
+  })
+
+  it('keeps awaiting_final_receipt when no final receipt arrives', async () => {
+    const h = harness({ releases: RELEASES })
+    const seeded = seedApprovedDevice(h, 'uninstall-offline')
+    const accepted = h.service.deployments.uninstall(
+      seeded.deviceId,
+      false,
+      'uninstall-offline',
+      sha256('uninstall-offline'),
+    )
+    await h.service.deployments.execute(accepted.operation.id)
+    h.ota.epoch = undefined
+    h.ota.emitEvent(seeded.deviceId, seeded.enrollmentId, {
+      operationId: accepted.operation.id,
+      requestHash: sha256('uninstall-offline'),
+      kind: 'uninstall',
+      phase: 'awaiting_final_receipt',
+      phaseSeq: 1,
+      currentDigest: BASE,
+      stateVersion: 0,
+      identityGeneration: 1,
+    })
+    // Offline never becomes success: the mutation slot stays held.
+    expect(h.service.deployments.get(accepted.operation.id)?.state).toBe('awaiting_final_receipt')
+    expectDeviceError(
+      () =>
+        h.service.deployments.uninstall(
+          seeded.deviceId,
+          false,
+          'uninstall-second',
+          sha256('uninstall-second'),
+        ),
+      'OPERATION_BUSY',
+    )
   })
 })

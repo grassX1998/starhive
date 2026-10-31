@@ -25,6 +25,7 @@ import type { TransportPathAcl, TransportRoute } from './path-acl.js'
 import type { ConnectionRegistry } from './registry.js'
 import {
   authenticateCertificate,
+  isBusinessClosed,
   refuseUpgrade,
   supportsMaintenance,
   verifyAdmission,
@@ -217,6 +218,12 @@ export class TlsListener {
       )
       return
     }
+    // §7.6: an uninstalled/result-only identity gets the maintenance result
+    // path only. Artifact HTTP is ordinary business and never reopens.
+    if (isBusinessClosed(approved)) {
+      sendHttpError(response, 403, 'RESULT_ONLY_SCOPE')
+      return
+    }
 
     // 3. Restricted handler. The event loop stays free for WS dispatch,
     // heartbeats and tty while a bounded blob chunk streams.
@@ -281,6 +288,11 @@ export class TlsListener {
         refuseUpgrade(socket, 403, 'MAINTENANCE_NOT_SUPPORTED', logger)
         return
       }
+    } else if (isBusinessClosed(admitted.decision)) {
+      // §7.6: after the uninstall capsule phase the business channel is closed
+      // permanently; the result-only exception never widens to `/node`.
+      refuseUpgrade(socket, 403, 'RESULT_ONLY_SCOPE', logger)
+      return
     }
 
     wss.handleUpgrade(req, socket, head, (ws) => {

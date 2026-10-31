@@ -128,6 +128,19 @@ export interface OtaReleaseView {
   readonly compatibleUpTo: readonly string[]
 }
 
+/**
+ * Live device-side reference facts for an explicit purge (§7.6). Control must
+ * not trust a cached count: a provider that cannot enumerate returns
+ * `undefined` and the purge is refused.
+ */
+export interface PurgeReferenceFacts {
+  readonly managedSessions: number
+  readonly managedSockets: number
+  readonly managedProcesses: number
+  /** Processes whose ownership cannot be proven; any value > 0 blocks. */
+  readonly unknownProcesses: number
+}
+
 export interface OtaReleaseCatalogPort {
   byManifestId(manifestId: string): OtaReleaseView | undefined
   byReleaseDigest(releaseDigest: string): OtaReleaseView | undefined
@@ -212,6 +225,18 @@ export interface DeploymentServiceOptions {
   /** Managed tmux block `uninstall` with `purge` (WP10 wires the real query). */
   readonly managedSessionCount?: (deviceId: string) => number
   /**
+   * Real-time device reference snapshot for a purge. When provided, `undefined`
+   * (unverifiable) refuses the purge; the old count callback is not trusted as
+   * a substitute for an explicit live check.
+   */
+  readonly managedReferences?: (deviceId: string) => PurgeReferenceFacts | undefined
+  /** Device certificate expiry source; defaults to the latest enrollment row. */
+  readonly certificateNotAfter?: (deviceId: string) => string | undefined
+  /** Certificate must outlive this capsule wrap-up window (§7.6/§13). */
+  readonly certificateWrapWindowMs?: number
+  /** Result-only idempotent re-delivery window (≤24h per §7.6). */
+  readonly uninstallResultWindowMs?: number
+  /**
    * True only when the `/node` broker of `targetDigest` is active. A supervisor
    * event can never substitute for this fact (§7.7 succeeded definition).
    */
@@ -223,6 +248,10 @@ export interface DeploymentServiceOptions {
 }
 
 const MAINTENANCE_DEFAULT_DEADLINE_MS = 24 * 60 * 60 * 1000
+/** The capsule must be able to finish while the current certificate is valid. */
+export const DEFAULT_CERTIFICATE_WRAP_WINDOW_MS = 60 * 60 * 1000
+/** §7.6 caps idempotent result-only re-delivery at 24 hours. */
+export const DEFAULT_UNINSTALL_RESULT_WINDOW_MS = 24 * 60 * 60 * 1000
 
 function str(row: Row, key: string): string {
   const value = row[key]
@@ -300,7 +329,10 @@ export class DeploymentService {
   readonly #identityGeneration: ((deviceId: string) => number | undefined) | undefined
   readonly #now: () => number
   readonly #autoExecute: boolean
-  readonly #managedSessionCount: (deviceId: string) => number
+  readonly #managedReferences: ((deviceId: string) => PurgeReferenceFacts | undefined) | undefined
+  readonly #certificateNotAfter: ((deviceId: string) => string | undefined) | undefined
+  readonly #certificateWrapWindowMs: number
+  readonly #uninstallResultWindowMs: number
   readonly #brokerActive: (deviceId: string, targetDigest: string) => boolean
   readonly #warn: (message: string, detail?: Record<string, unknown>) => void
 
@@ -312,7 +344,12 @@ export class DeploymentService {
     this.#identityGeneration = options.identityGeneration
     this.#now = options.now ?? Date.now
     this.#autoExecute = options.autoExecute !== false
-    this.#managedSessionCount = options.managedSessionCount ?? (() => 0)
+    this.#managedReferences = options.managedReferences
+    this.#certificateNotAfter = options.certificateNotAfter
+    this.#certificateWrapWindowMs =
+      options.certificateWrapWindowMs ?? DEFAULT_CERTIFICATE_WRAP_WINDOW_MS
+    this.#uninstallResultWindowMs =
+      options.uninstallResultWindowMs ?? DEFAULT_UNINSTALL_RESULT_WINDOW_MS
     this.#brokerActive = options.brokerActive ?? (() => false)
     this.#warn = options.warn ?? (() => {})
   }
@@ -351,6 +388,13 @@ export class DeploymentService {
         })
       }
       if (isMaintenanceKind(input.kind)) {
+        if (optionalStr(enrollment, 'business_closed_at') !== undefined) {
+          throw new DeviceError(
+            'OPERATION_BLOCKED',
+            'the device was uninstalled; ordinary maintenance is permanently closed',
+            { deviceId: input.deviceId, reason: 'BUSINESS_CLOSED' },
+          )
+        }
         const approval = String(enrollment.state)
         if (approval !== 'approved') {
           throw new DeviceError(
@@ -624,21 +668,105 @@ export class DeploymentService {
     requestKey: string,
     requestHash: string,
   ): DeploymentAccepted {
-    if (purge && this.#managedSessionCount(deviceId) > 0) {
-      throw new DeviceError(
-        'OPERATION_BLOCKED',
-        'managed tmux sessions still run on this device; purge is blocked',
-        { deviceId, managedSessions: this.#managedSessionCount(deviceId) },
-      )
-    }
+    const replay = this.#replayOrConflict(requestKey, requestHash)
+    if (replay !== undefined) return replay
+    this.#assertApproved(deviceId)
+    if (purge) this.#assertPurgeReferences(deviceId)
+    // §13: the certificate must cover the capsule wrap-up window before the
+    // identity is narrowed to result-only; otherwise renew (WP09) or refuse.
+    this.#assertCertificateCoversWrap(deviceId)
+    const deadline = new Date(this.#now() + MAINTENANCE_DEFAULT_DEADLINE_MS).toISOString()
     return this.accept({
       deviceId,
       kind: 'uninstall',
       requestKey,
       requestHash,
       purge,
+      deadline,
       expectedCurrentDigest: this.#latestReleaseDigest(deviceId),
     })
+  }
+
+  /**
+   * Live purge reference gate. Any managed session/socket/process blocks, and
+   * an unverifiable snapshot (unknown process or missing provider) also blocks:
+   * a cached count is never proof of a clean device.
+   */
+  #assertPurgeReferences(deviceId: string): void {
+    if (this.#managedReferences === undefined) {
+      throw new DeviceError(
+        'OPERATION_BUSY',
+        'purge requires a verifiable live reference snapshot',
+        { deviceId, reason: 'REFERENCES_UNVERIFIABLE' },
+      )
+    }
+    const facts = this.#managedReferences(deviceId)
+    if (facts === undefined) {
+      throw new DeviceError(
+        'OPERATION_BUSY',
+        'purge requires a verifiable live reference snapshot',
+        { deviceId, reason: 'REFERENCES_UNKNOWN' },
+      )
+    }
+    const counts = [
+      facts.managedSessions,
+      facts.managedSockets,
+      facts.managedProcesses,
+      facts.unknownProcesses,
+    ]
+    if (counts.some((count) => !Number.isSafeInteger(count) || count < 0)) {
+      throw new DeviceError('OPERATION_BUSY', 'purge reference snapshot is invalid', {
+        deviceId,
+        reason: 'REFERENCES_INVALID',
+      })
+    }
+    if (facts.unknownProcesses > 0) {
+      throw new DeviceError(
+        'OPERATION_BUSY',
+        'purge is blocked while an unknown process may reference the install',
+        { deviceId, unknownProcesses: facts.unknownProcesses },
+      )
+    }
+    if (facts.managedSessions + facts.managedSockets + facts.managedProcesses > 0) {
+      throw new DeviceError(
+        'OPERATION_BLOCKED',
+        'managed tmux sessions or sockets still run on this device; purge is blocked',
+        {
+          deviceId,
+          managedSessions: facts.managedSessions,
+          managedSockets: facts.managedSockets,
+          managedProcesses: facts.managedProcesses,
+        },
+      )
+    }
+  }
+
+  /** Refuse an uninstall whose certificate cannot outlive the capsule window. */
+  #assertCertificateCoversWrap(deviceId: string): void {
+    const enrollment = this.#repo.get('find_latest_enrollment', deviceId)
+    const notAfter =
+      this.#certificateNotAfter?.(deviceId) ??
+      (enrollment === undefined ? undefined : optionalStr(enrollment, 'not_after'))
+    const requiredUntil = this.#now() + this.#certificateWrapWindowMs
+    if (notAfter === undefined || !Number.isFinite(Date.parse(notAfter))) {
+      throw new DeviceError(
+        'OPERATION_BLOCKED',
+        'the device certificate expiry is unknown; renew the identity before uninstalling',
+        { deviceId, reason: 'CERTIFICATE_WINDOW_UNKNOWN' },
+      )
+    }
+    if (Date.parse(notAfter) <= requiredUntil) {
+      throw new DeviceError(
+        'OPERATION_BLOCKED',
+        'the device certificate does not cover the uninstall wrap-up window; renew it first',
+        {
+          deviceId,
+          notAfter,
+          requiredUntil: new Date(requiredUntil).toISOString(),
+          reason: 'CERTIFICATE_WINDOW_TOO_SHORT',
+        },
+      )
+    }
   }
 
   rotateIdentity(
@@ -702,6 +830,13 @@ export class DeploymentService {
     const enrollment = this.#repo.get('find_latest_enrollment', deviceId)
     if (enrollment === undefined) {
       throw new DeviceError('DEVICE_NOT_FOUND', 'device has no enrollment', { deviceId })
+    }
+    if (optionalStr(enrollment, 'business_closed_at') !== undefined) {
+      throw new DeviceError(
+        'OPERATION_BLOCKED',
+        'the device was uninstalled; ordinary maintenance is permanently closed',
+        { deviceId, reason: 'BUSINESS_CLOSED' },
+      )
     }
     const approval = String(enrollment.state)
     if (approval !== 'approved') {
@@ -1008,6 +1143,10 @@ export class DeploymentService {
         at,
         payload.operationId,
       )
+      let projected = next
+      if (payload.kind === 'uninstall' && next === 'awaiting_final_receipt') {
+        if (this.#enterResultOnly(row, at) === 'blocked') projected = 'recovery_required'
+      }
       this.store.audit(
         `device:${deviceId}`,
         'deployment.event',
@@ -1016,7 +1155,7 @@ export class DeploymentService {
           kind: payload.kind,
           phase: payload.phase,
           phaseSeq: payload.phaseSeq,
-          projected: next,
+          projected,
         },
       )
     })
@@ -1094,17 +1233,30 @@ export class DeploymentService {
         )
         break
     }
+    // §7.6: an authenticated uninstall receipt confirms the planned broker
+    // removal. The capsule's final self-delete is not remotely provable, so
+    // `cleanupState` is the separate, explicitly confirmed fact.
+    const cleanup: CleanupState =
+      payload.kind === 'uninstall' && payload.status === 'succeeded'
+        ? 'confirmed'
+        : payload.cleanupState
     this.store.withTx(() => {
       this.#repo.run(
         'update_operation_projection',
         next,
         next,
         payload.phaseSeq,
-        payload.cleanupState,
+        cleanup,
         error === undefined ? null : JSON.stringify(error),
         at,
         payload.operationId,
       )
+      if (payload.kind === 'uninstall' && payload.status === 'succeeded') {
+        const enrollmentId = optionalStr(row, 'enrollment_id')
+        if (enrollmentId !== undefined) {
+          this.#repo.run('close_enrollment_business', at, at, enrollmentId)
+        }
+      }
       this.store.audit(
         `device:${deviceId}`,
         'deployment.result',
@@ -1114,11 +1266,66 @@ export class DeploymentService {
           status: payload.status,
           phase: payload.phase,
           phaseSeq: payload.phaseSeq,
-          cleanupState: payload.cleanupState,
+          cleanupState: cleanup,
         },
       )
     })
     if (next === 'awaiting_connection') this.#maybeComplete(payload.operationId)
+  }
+
+  /**
+   * Narrow the identity to the uninstall result-only scope. The window never
+   * exceeds 24h and never outlives the certificate; if the remaining validity
+   * is too short the operation is held in `recovery_required` instead of
+   * pretending the last receipt is reachable.
+   */
+  #enterResultOnly(row: Row, at: string): 'entered' | 'blocked' | 'skipped' {
+    const operationId = str(row, 'id')
+    const deviceId = str(row, 'device_id')
+    const enrollmentId = optionalStr(row, 'enrollment_id')
+    if (enrollmentId === undefined) return 'skipped'
+    const enrollment = this.#repo.get('get_enrollment', enrollmentId)
+    const notAfter =
+      this.#certificateNotAfter?.(deviceId) ??
+      (enrollment === undefined ? undefined : optionalStr(enrollment, 'not_after'))
+    const now = this.#now()
+    const expiry =
+      notAfter === undefined
+        ? now
+        : Math.min(now + this.#uninstallResultWindowMs, Date.parse(notAfter) - 60_000)
+    if (!Number.isFinite(expiry) || expiry <= now) {
+      const error = errorOf(
+        'RECOVERY_REQUIRED',
+        'the certificate cannot cover the uninstall result-only window; renew the identity',
+      )
+      this.#repo.run(
+        'update_operation_projection',
+        'recovery_required',
+        'recovery_required',
+        Number(row.phase_seq ?? 0),
+        cleanupOf(row),
+        JSON.stringify(error),
+        at,
+        operationId,
+      )
+      this.store.audit(`device:${deviceId}`, 'deployment.recovery_required', `operation:${operationId}`, {
+        kind: 'uninstall',
+        reason: 'CERTIFICATE_WINDOW_TOO_SHORT',
+      })
+      return 'blocked'
+    }
+    this.#repo.run(
+      'set_enrollment_result_only',
+      operationId,
+      new Date(expiry).toISOString(),
+      at,
+      enrollmentId,
+    )
+    this.store.audit(`device:${deviceId}`, 'deployment.result_only', `operation:${operationId}`, {
+      kind: 'uninstall',
+      expiresAt: new Date(expiry).toISOString(),
+    })
+    return 'entered'
   }
 
   #assertEventBinding(

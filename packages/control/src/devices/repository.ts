@@ -298,6 +298,23 @@ export const DEVICES_MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    id: 'devices/0007-uninstall-result-only',
+    up({ exec }) {
+      // §7.6: an uninstall hands the identity over to a result-only scope and,
+      // after the authenticated receipt, closes ordinary business forever.
+      // Approval state is untouched so the last receipt is never blocked by a
+      // premature global revoke.
+      exec(`
+        ALTER TABLE ${DEVICE_ENROLLMENTS_TABLE}
+          ADD COLUMN result_only_operation_id TEXT;
+        ALTER TABLE ${DEVICE_ENROLLMENTS_TABLE}
+          ADD COLUMN result_only_expires_at TEXT;
+        ALTER TABLE ${DEVICE_ENROLLMENTS_TABLE}
+          ADD COLUMN business_closed_at TEXT;
+      `)
+    },
+  },
 ]
 
 /** Every statement the devices domain may execute. */
@@ -365,6 +382,18 @@ export const DEVICES_STATEMENTS = {
   rotate_enrollment_identity: `
     UPDATE ${DEVICE_ENROLLMENTS_TABLE}
     SET revision = ?, spki_sha256 = ?, serial = ?, not_after = ?, updated_at = ?
+    WHERE enrollment_id = ?
+  `,
+  /** §7.6 result-only window; only one uninstall operation may hold it. */
+  set_enrollment_result_only: `
+    UPDATE ${DEVICE_ENROLLMENTS_TABLE}
+    SET result_only_operation_id = ?, result_only_expires_at = ?, updated_at = ?
+    WHERE enrollment_id = ?
+  `,
+  /** Permanent business closure after an authenticated uninstall result. */
+  close_enrollment_business: `
+    UPDATE ${DEVICE_ENROLLMENTS_TABLE}
+    SET business_closed_at = ?, updated_at = ?
     WHERE enrollment_id = ?
   `,
 

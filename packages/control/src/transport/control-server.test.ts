@@ -625,3 +625,189 @@ describe('ControlTransportServer channels', () => {
     )
   })
 })
+
+describe('WP10 uninstall result-only scope', () => {
+  const OPERATION = 'op_wp10_result'
+  const HASH = 'd'.repeat(64)
+
+  function maintenanceFrame(
+    type: string,
+    payload: Record<string, unknown>,
+  ): Record<string, unknown> {
+    return {
+      v: 2,
+      type,
+      messageId: newMessageId(),
+      correlationId: newCorrelationId(),
+      sentAt: new Date().toISOString(),
+      payload,
+    }
+  }
+
+  async function openMaintenance(device: DeviceFixture): Promise<TestClient> {
+    const client = await TestClient.connect(
+      `wss://127.0.0.1:${String(server.port)}/maintenance`,
+      device,
+    )
+    clients.push(client)
+    client.send(
+      maintenanceFrame('maintenance.register', {
+        deviceId: device.deviceId,
+        enrollmentId: ENROLLMENT,
+        bootId: BOOT,
+        protocolVersion: 2,
+        maintenanceEpoch: EPOCH_OTHER,
+        releaseDigest: RELEASE,
+        supervisorVersion: '0.0.0',
+      }),
+    )
+    await client.waitFor(
+      (frame) =>
+        frame.type === 'maintenance.admission' &&
+        (frame.payload as { phase?: string }).phase === 'approved',
+    )
+    client.send(
+      maintenanceFrame('maintenance.ready', {
+        deviceId: device.deviceId,
+        maintenanceEpoch: EPOCH_OTHER,
+        approvalRevision: 3,
+        releaseDigest: RELEASE,
+        checksPassed: true,
+      }),
+    )
+    await client.waitFor(
+      (frame) =>
+        frame.type === 'maintenance.admission' &&
+        (frame.payload as { phase?: string }).phase === 'active',
+    )
+    return client
+  }
+
+  function resultFrame(operationId = OPERATION): Record<string, unknown> {
+    return maintenanceFrame('maintenance.result', {
+      operationId,
+      requestHash: HASH,
+      kind: 'uninstall',
+      status: 'succeeded',
+      phase: 'awaiting_final_receipt',
+      phaseSeq: 1,
+      currentDigest: RELEASE,
+      stateVersion: 0,
+      identityGeneration: 1,
+      cleanupState: 'pending',
+      completedAt: new Date().toISOString(),
+    })
+  }
+
+  it('permits only the scoped result and rejects events/other operations', async () => {
+    server.registerMaintenanceConsumer('maintenance.result', () => Promise.resolve())
+    server.registerMaintenanceConsumer('maintenance.event', () => Promise.resolve())
+    const device = issue('dev_wp10_scope')
+    await activate(device, { capabilities: { maintenance: true } })
+    decisions.set(device.deviceId, {
+      deviceId: device.deviceId,
+      enrollmentId: ENROLLMENT,
+      approvalRevision: 3,
+      approvalState: 'approved',
+      resultOnly: {
+        operationId: OPERATION,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+    })
+    const client = await openMaintenance(device)
+
+    // The minimal heartbeat is always allowed inside the result-only scope.
+    const heartbeat = maintenanceFrame('maintenance.heartbeat', {
+      deviceId: device.deviceId,
+      bootId: BOOT,
+      phase: 'quarantined',
+    })
+    client.send(heartbeat)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(
+      client.frames.some(
+        (frame) => frame.kind === 'transport.reject' && frame.messageId === heartbeat.messageId,
+      ),
+    ).toBe(false)
+
+    const event = maintenanceFrame('maintenance.event', {
+      operationId: OPERATION,
+      requestHash: HASH,
+      kind: 'uninstall',
+      phase: 'awaiting_final_receipt',
+      phaseSeq: 1,
+      currentDigest: RELEASE,
+      stateVersion: 0,
+      identityGeneration: 1,
+    })
+    let from = client.frames.length
+    client.send(event)
+    const eventReject = await client.waitFor(
+      (frame) => frame.kind === 'transport.reject' && frame.messageId === event.messageId,
+      from,
+    )
+    expect((eventReject.error as { code: string }).code).toBe('RESULT_ONLY_SCOPE')
+
+    const other = resultFrame('op_other')
+    from = client.frames.length
+    client.send(other)
+    const otherReject = await client.waitFor(
+      (frame) => frame.kind === 'transport.reject' && frame.messageId === other.messageId,
+      from,
+    )
+    expect((otherReject.error as { code: string }).code).toBe('RESULT_ONLY_SCOPE')
+
+    const allowed = resultFrame()
+    from = client.frames.length
+    client.send(allowed)
+    const ack = await client.waitFor(
+      (frame) => frame.kind === 'transport.ack' && frame.messageId === allowed.messageId,
+      from,
+    )
+    expect(ack.kind).toBe('transport.ack')
+  })
+
+  it('refuses /node and an expired result-only scope', async () => {
+    const device = issue('dev_wp10_closed')
+    const { client } = await activate(device, { capabilities: { maintenance: true } })
+    client.close()
+    decisions.set(device.deviceId, {
+      deviceId: device.deviceId,
+      enrollmentId: ENROLLMENT,
+      approvalRevision: 3,
+      approvalState: 'approved',
+      businessClosedAt: new Date().toISOString(),
+      resultOnly: {
+        operationId: OPERATION,
+        expiresAt: new Date(Date.now() - 1_000).toISOString(),
+      },
+    })
+
+    await TestClient.expectRefused(
+      `wss://127.0.0.1:${String(server.port)}/node`,
+      device,
+      403,
+    )
+
+    const maintenance = await TestClient.connect(
+      `wss://127.0.0.1:${String(server.port)}/maintenance`,
+      device,
+    )
+    clients.push(maintenance)
+    maintenance.send(
+      maintenanceFrame('maintenance.register', {
+        deviceId: device.deviceId,
+        enrollmentId: ENROLLMENT,
+        bootId: BOOT,
+        protocolVersion: 2,
+        maintenanceEpoch: EPOCH_OTHER,
+        releaseDigest: RELEASE,
+        supervisorVersion: '0.0.0',
+      }),
+    )
+    const reject = await maintenance.waitFor(
+      (frame) => frame.kind === 'transport.reject',
+    )
+    expect((reject.error as { code: string }).code).toBe('RESULT_ONLY_EXPIRED')
+  })
+})
