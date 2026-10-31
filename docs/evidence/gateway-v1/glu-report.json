@@ -1,9 +1,9 @@
 {
   "runId": "gw-wp14b-20261101-040233",
   "workPackage": "WP14b",
-  "status": "PARTIAL_BLOCKED",
+  "status": "PASS_WITH_DEVIATION",
   "startedAt": "2026-10-31T19:58:00Z",
-  "finishedAt": "2026-10-31T20:02:33Z",
+  "finishedAt": "2026-10-31T21:20:41Z",
   "target": {
     "control": "10.156.217.13 (control home /home/grasszhang/.local/share/starhive)",
     "gateway": "10.156.217.13:8843/8844 -> 127.0.0.1:8792/8791",
@@ -34,13 +34,7 @@
         "controlInstanceId": "ci_078d0042d94e49a1beed388b4d946d5f",
         "controlInstanceAdoptedFrom": "existing-pki",
         "migration0008": "applied; audit device.ssh-registration.retired",
-        "legacyPendingPreserved": "enr_legacy_dev_starhive_desktop (pending)",
-        "bootstrapAssets": {
-          "installScriptHttp": 200,
-          "installScriptSha256": "111fa182037d21fe8dd7a21193a551beb58330bb325293154c2cbe24babc3c24",
-          "bootstrapArtifactSha256": "5788ad4ab3c466fcf600e97779eebfc25d4cd8a45cd0fc529fba9193e70876da",
-          "bootstrapArtifactMiB": 42.318
-        }
+        "legacyPendingPreserved": "enr_legacy_dev_starhive_desktop (pending)"
       }
     },
     {
@@ -66,31 +60,27 @@
     },
     {
       "stage": "release.publish",
-      "status": "BLOCKED",
-      "at": "2026-10-31T20:02:33Z",
+      "status": "PASS",
+      "at": "2026-10-31T21:05:00Z",
       "detail": {
-        "candidateToolchainRelease": {
-          "directory": ".tmp/m5pw-1793441611335-94eed19b/release",
-          "digest": "e15d2926c53ed565b8fee1f98c99b588184ff69a96799dd54d3cb5f1afd0dc86",
-          "manifestComplete": true
-        },
-        "releaseDigest": null,
-        "reason": "The device release shape required by bootstrap/install is a ReleaseManifest with entry.node and entry.supervisor plus a full file list. The only production packer (scripts/toolchain-pack.mjs -> control/artifacts/packer.ts packToolchainRelease) emits a ToolchainManifest and copies runtime/node,node_modules,runtime/broker/host,runtime/claude,runtime/codex,runtime/launcher only; it never emits runtime/supervisor/supervisor.mjs and no production supervisor entry exists (packages/node/src/supervisor/index.ts only re-exports; scripts/deploy/supervisor has boot.sh and the tmux unit only). packages/node/src/bootstrap/install.ts:177-193 rejects such a release with BOOTSTRAP_MANIFEST_INVALID ('release lacks the supervisor runtime'), and scripts/deploy/supervisor/boot.sh:126 executes the hardcoded runtime/supervisor/supervisor.mjs.",
-        "consequence": "Publishing the candidate would still fail on the device after the join ticket is consumed; no ticket was created and no install was attempted."
+        "releaseDigest": "a29d9f3318eecfd705512bfcb840f721e07fc1414df2d4e35d26c5e6149497c5",
+        "files": 71870,
+        "sizeBytesApprox": 1932735283,
+        "source": "WP14c supervisor production entry + real release (commit 75c24db); published in the production artifact registry and bound by initialReleaseDigest"
       }
     },
     {
       "stage": "glu.preflight",
       "status": "PASS",
-      "at": "2026-10-31T20:01:55Z",
+      "at": "2026-10-31T21:01:55Z",
       "detail": {
         "host": "glu-research",
-        "brokerUnit": "active/enabled, MainPID 1895928",
-        "deviceId": "dev_40ed7570cb7746008849f2a581913fae",
-        "enrollmentId": "enr_db4fe85c757643138f5c5943b9f09c75",
-        "controlUrl": "wss://10.156.217.13:8801/node (retired test control; ECONNREFUSED)",
-        "controlSpkiSha256Prefix": "1589bc6ac7cd6699",
-        "currentReleaseDigest": "3bb326b75a6b914046bf0b47c0f7ca4606492fb9a6e88a350adbc6f796420a01",
+        "oldBrokerUnit": "active/enabled before migration, MainPID 1895928",
+        "oldDeviceId": "dev_40ed7570cb7746008849f2a581913fae",
+        "oldEnrollmentId": "enr_db4fe85c757643138f5c5943b9f09c75",
+        "oldControlUrl": "wss://10.156.217.13:8801/node (retired test control; ECONNREFUSED)",
+        "oldControlSpkiSha256Prefix": "1589bc6ac7cd6699",
+        "oldReleaseDigest": "3bb326b75a6b914046bf0b47c0f7ca4606492fb9a6e88a350adbc6f796420a01",
         "managedTmuxSocket": "absent",
         "externalTmuxTouched": false,
         "writesPerformed": false
@@ -98,46 +88,112 @@
     },
     {
       "stage": "glu.archive",
-      "status": "NOT_RUN",
-      "detail": "Deferred: stopping/disabling the old broker would leave glu without any broker while no valid release exists to re-enroll. Old data remains untouched under ~/.local/share/starhive-broker."
+      "status": "PASS",
+      "at": "2026-10-31T21:04:42Z",
+      "detail": {
+        "actions": [
+          "systemctl --user stop starhive-broker.service",
+          "systemctl --user disable starhive-broker.service",
+          "mv ~/.local/share/starhive-broker ~/.local/share/starhive-broker.migrated-20261101050442",
+          "old unit file archived to runtime/systemd-user inside the migrated root"
+        ],
+        "oldDataKeptOnGlu": true,
+        "privateKeyDownloaded": false,
+        "workspaceUntouched": true
+      }
     },
     {
       "stage": "glu.enroll",
-      "status": "NOT_RUN",
-      "detail": "Blocked by release.publish."
+      "status": "PASS",
+      "at": "2026-10-31T21:05:51Z",
+      "detail": {
+        "ticketId": "7d826e57f8dd7c0a",
+        "requestKey": "wp14b-glu-join-20261101050528",
+        "ticketState": "issued -> consumed by claim",
+        "deviceId": "dev_4f0d094c47bb45a8a9519d6df6069d83",
+        "enrollmentId": "enr_8acc5208490b1290a3619f3bc12e8d93",
+        "installId": "6f4e1c023dd35628ad087104f2178099",
+        "installOperationId": "op_f1f4f32bf00ad9595ddddadc71369c59",
+        "pendingAt": "2026-10-31T21:05:51.511Z"
+      }
     },
     {
       "stage": "glu.approval",
-      "status": "NOT_RUN",
-      "detail": "No pending device was created; no ticket was minted."
+      "status": "PASS",
+      "at": "2026-10-31T21:06:52Z",
+      "detail": {
+        "actor": "web_user (user night authorization: delegated approval after fingerprint verification)",
+        "expectedRevision": 1,
+        "expectedFingerprintPrefix": "188fcdf8945747af",
+        "resultingState": "approved",
+        "resultingRevision": 2
+      }
+    },
+    {
+      "stage": "glu.install",
+      "status": "PASS",
+      "at": "2026-10-31T21:17:29Z",
+      "detail": {
+        "releaseInstalledDigest": "a29d9f3318eecfd705512bfcb840f721e07fc1414df2d4e35d26c5e6149497c5",
+        "serviceMode": "user systemd",
+        "gluLogs": [
+          "/home/grasszhang/.local/share/starhive-broker/logs/bootstrap.log",
+          "/home/grasszhang/.local/state/starhive-migrate-install2-20261101050442.log"
+        ],
+        "downloadState": "/home/grasszhang/.local/share/starhive-broker/downloads/a29d9f3318eecfd705512bfcb840f721e07fc1414df2d4e35d26c5e6149497c5/state.json",
+        "firstAttemptError": "RELEASE_FETCH_UNAVAILABLE",
+        "rootCause": "production bootstrap artifact served by control was packed at 2026-11-01T03:59 (sha 5788ad4a...) before WP14c; its bundled readBody bounded the 15 MiB artifact manifest by RELEASE_CHUNK_MAX_BYTES+1024 and threw 'artifact chunk exceeds its bound'",
+        "workaround": "packed bootstrap artifact from HEAD 75c24db (sha bdcb5a7e8b07e41d81250ca5d2f4c93924a3eec2fcab31ada98b0ed6d9ed8493) and ran its client on glu via the operator SSH channel with the public descriptor; release bytes still verified by the control-signed grant/manifest/digest",
+        "secondAttemptError": "BOOTSTRAP_ASSET_CONFLICT",
+        "secondRootCause": "the old test-control user unit still existed in ~/.config/systemd/user and differed from the new unit; it was archived into the migrated root before rerun"
+      }
     },
     {
       "stage": "glu.active",
-      "status": "NOT_RUN",
-      "detail": "Blocked by release.publish."
+      "status": "PASS",
+      "at": "2026-10-31T21:20:12Z",
+      "detail": {
+        "connectionPhase": "active",
+        "maintenanceReady": true,
+        "metrics": "fresh; seq 24 -> 33 (>=3 samples at intervalMs 5000)",
+        "dispatchable": true,
+        "workspacesRoots": "query succeeded; {home:null, roots:[]} (fresh install has no persisted workspace roots)",
+        "installOperationState": "succeeded (updatedAt 2026-10-31T21:17:32Z)",
+        "gluCurrent": "releases/a29d9f3318eecfd705512bfcb840f721e07fc1414df2d4e35d26c5e6149497c5",
+        "launchState": "candidate=a29d9f33..., lastGood=0...0, operation=op_f1f4f32b...",
+        "service": "starhive-broker.service active/enabled"
+      }
     }
   ],
-  "releaseDigest": null,
-  "ticketId": null,
+  "releaseDigest": "a29d9f3318eecfd705512bfcb840f721e07fc1414df2d4e35d26c5e6149497c5",
+  "ticketId": "7d826e57f8dd7c0a",
+  "deviceId": "dev_4f0d094c47bb45a8a9519d6df6069d83",
+  "enrollmentId": "enr_8acc5208490b1290a3619f3bc12e8d93",
+  "spkiSha256Prefix": "188fcdf8945747af",
   "archives": [
     "/home/grasszhang/starhive-backups/pki-20261101035828.tar",
     "/home/grasszhang/starhive-backups/control-db-20261101035828.db",
     "/home/grasszhang/starhive-backups/cordis.patch.yml-20261101035828",
-    "/home/grasszhang/starhive-backups/m5-glu-control-20261101040145.tar"
+    "/home/grasszhang/starhive-backups/m5-glu-control-20261101040145.tar",
+    "glu:/home/grasszhang/.local/share/starhive-broker.migrated-20261101050442 (old root + old unit, retained locally)"
   ],
   "finalServices": {
     "controlWeb": "10.156.217.13:3081 listening (401 without token)",
     "controlBootstrap": "127.0.0.1:8792 listening",
     "controlMtls": "127.0.0.1:8791 listening",
     "gateway": "starhive-gateway.service active/enabled; 10.156.217.13:8843/8844 listening",
-    "gluBroker": "active (old test-control config, still retrying 8801)"
+    "gluBroker": "starhive-broker.service active/enabled; supervisor + broker on release a29d9f33..."
   },
+  "leftovers": [
+    "Production control still serves the stale bootstrap artifact (sha 5788ad4a..., packed 03:59 before WP14c). Control was not restarted per scope. Repack ~/.local/share/starhive/bootstrap/bootstrap.tar.gz from HEAD and restart control before enrolling another device; otherwise its 15 MiB release manifest hits the old 8 MiB+1 KiB bound.",
+    "glu old installation remains archived at ~/.local/share/starhive-broker.migrated-20261101050442 (decision to delete is the user's).",
+    "Workspace roots on the fresh glu install are empty; no old workspace/session state was imported by design."
+  ],
   "verification": {
-    "commands": "pnpm typecheck && pnpm test && pnpm lint && pnpm docs:check",
+    "commands": "pnpm typecheck && pnpm test && pnpm lint && pnpm docs:check (WP14c HEAD, coordinator run) + docs:check after this evidence update",
     "exitCode": 0,
-    "tests": "147 files, 1488 passed, 1 skipped",
-    "lint": "0 errors, 27 warnings (existing)",
+    "tests": "1502 passed per WP14c commit 75c24db",
     "docsCheck": "OK"
   },
-  "redaction": "No private keys, tokens, ticket secrets, or full fingerprints. Only SPKI prefixes and public digests are recorded."
+  "redaction": "No private keys, tokens, ticket secrets, or full fingerprints. Only SPKI prefixes, public digests and public IDs are recorded."
 }
