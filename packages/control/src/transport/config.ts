@@ -22,6 +22,46 @@ export const DEFAULT_TTY_BUFFER_FRAMES = 2_048
 export const DEFAULT_TTY_SUBSCRIBER_BACKLOG = 512
 export const DEFAULT_TTY_DEDUPE_SIZE = 1_024
 
+/** Public bootstrap listener defaults (gateway-plan §1/§2). */
+export const DEFAULT_BOOTSTRAP_ENABLED = true
+export const DEFAULT_BOOTSTRAP_HOST = '127.0.0.1'
+export const DEFAULT_BOOTSTRAP_PORT = 8_792
+export const DEFAULT_BOOTSTRAP_ROUTE_ID = 'route_main'
+
+/** Public enrollment listener configuration (server-only TLS). */
+export interface BootstrapConfig {
+  /** Start the sibling bootstrap listener (tests can disable it). */
+  enabled?: boolean
+  /** Bind address; defaults to loopback. Port 0 requests an ephemeral port. */
+  host?: string
+  port?: number
+  /** Route selector embedded in tickets/descriptors; not an authorization. */
+  routeId?: string
+  /** Public URL written into descriptors; defaults to the bind address. */
+  publicBootstrapUrl?: string
+  /** Public mTLS URL written into the issued device config. */
+  publicMtlsUrl?: string
+  /** Release digest bound to the initial install operation/grant (WP05). */
+  initialReleaseDigest?: string
+  /** Digest of the install script referenced by the generated command (WP05). */
+  installScriptSha256?: string
+  /** Digest of the portable bootstrap artifact (WP05). */
+  bootstrapArtifactSha256?: string
+}
+
+/** Fully resolved bootstrap configuration. */
+export interface ResolvedBootstrapConfig {
+  enabled: boolean
+  host: string
+  port: number
+  routeId: string
+  publicBootstrapUrl?: string
+  publicMtlsUrl?: string
+  initialReleaseDigest?: string
+  installScriptSha256?: string
+  bootstrapArtifactSha256?: string
+}
+
 /** plugin config surface (`Config` in the Cordis plugin). */
 export interface Config {
   /**
@@ -63,6 +103,8 @@ export interface Config {
   ttySubscriberBacklog?: number
   /** In-memory duplicate window for inbound `tty.stream` messageIds. */
   ttyDedupeSize?: number
+  /** Public bootstrap listener; enabled by default on loopback:8792. */
+  bootstrap?: BootstrapConfig
 }
 
 /** Schemastery validator for {@link Config}. */
@@ -85,6 +127,17 @@ export const Config: Schema<Config> = Schema.object({
   ttyBufferFrames: Schema.natural().min(1).default(DEFAULT_TTY_BUFFER_FRAMES),
   ttySubscriberBacklog: Schema.natural().min(1).default(DEFAULT_TTY_SUBSCRIBER_BACKLOG),
   ttyDedupeSize: Schema.natural().min(1).default(DEFAULT_TTY_DEDUPE_SIZE),
+  bootstrap: Schema.object({
+    enabled: Schema.boolean().default(DEFAULT_BOOTSTRAP_ENABLED),
+    host: Schema.string().default(DEFAULT_BOOTSTRAP_HOST),
+    port: Schema.natural().max(65_535).default(DEFAULT_BOOTSTRAP_PORT),
+    routeId: Schema.string().default(DEFAULT_BOOTSTRAP_ROUTE_ID),
+    publicBootstrapUrl: Schema.string(),
+    publicMtlsUrl: Schema.string(),
+    initialReleaseDigest: Schema.string(),
+    installScriptSha256: Schema.string(),
+    bootstrapArtifactSha256: Schema.string(),
+  }),
 })
 
 /** Fully resolved runtime config (defaults + normalized path). */
@@ -102,6 +155,7 @@ export interface ResolvedTransportConfig {
   ttyBufferFrames: number
   ttySubscriberBacklog: number
   ttyDedupeSize: number
+  bootstrap: ResolvedBootstrapConfig
 }
 
 /** Fill defaults and normalize the path to either `''` or a leading slash. */
@@ -122,5 +176,26 @@ export function resolveTransportConfig(options: Config = {}): ResolvedTransportC
     ttySubscriberBacklog:
       options.ttySubscriberBacklog ?? DEFAULT_TTY_SUBSCRIBER_BACKLOG,
     ttyDedupeSize: options.ttyDedupeSize ?? DEFAULT_TTY_DEDUPE_SIZE,
+    bootstrap: {
+      enabled: options.bootstrap?.enabled ?? DEFAULT_BOOTSTRAP_ENABLED,
+      host: options.bootstrap?.host ?? DEFAULT_BOOTSTRAP_HOST,
+      port: options.bootstrap?.port ?? DEFAULT_BOOTSTRAP_PORT,
+      routeId: options.bootstrap?.routeId ?? DEFAULT_BOOTSTRAP_ROUTE_ID,
+      ...(options.bootstrap?.publicBootstrapUrl === undefined
+        ? {}
+        : { publicBootstrapUrl: options.bootstrap.publicBootstrapUrl }),
+      ...(options.bootstrap?.publicMtlsUrl === undefined
+        ? {}
+        : { publicMtlsUrl: options.bootstrap.publicMtlsUrl }),
+      ...(options.bootstrap?.initialReleaseDigest === undefined
+        ? {}
+        : { initialReleaseDigest: options.bootstrap.initialReleaseDigest }),
+      ...(options.bootstrap?.installScriptSha256 === undefined
+        ? {}
+        : { installScriptSha256: options.bootstrap.installScriptSha256 }),
+      ...(options.bootstrap?.bootstrapArtifactSha256 === undefined
+        ? {}
+        : { bootstrapArtifactSha256: options.bootstrap.bootstrapArtifactSha256 }),
+    },
   }
 }

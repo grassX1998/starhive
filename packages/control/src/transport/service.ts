@@ -22,6 +22,8 @@ import type {
   AuthenticatedMessageContext,
   VolatileEnvelopeHandler,
 } from './control/types.js'
+import type { BootstrapEnrollmentService } from './bootstrap/enrollment.js'
+import type { DeviceEnrollmentSlotPort } from './bootstrap/types.js'
 
 /** The only transport shape business plugins may depend on. */
 export interface TransportService {
@@ -54,6 +56,9 @@ export interface TransportService {
   notifyApproved?(deviceId: string): boolean
   notifyRevoked?(deviceId: string, reasonCode?: string): boolean
   listDevices?(): readonly unknown[]
+  /** Bootstrap enrollment seam (secure assembly only). */
+  readonly enrollmentService?: BootstrapEnrollmentService
+  setEnrollmentSlots?(slots: DeviceEnrollmentSlotPort | undefined): void
 
   // v1 compatibility durable/volatile surface (legacy harness + tty).
   sendToDevice?(

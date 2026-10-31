@@ -178,6 +178,39 @@ export const GATEWAYS_MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    id: 'gateways/0003-control-instance',
+    up({ exec }) {
+      // The durable tenant identity is bound to the CA public key. There is at
+      // most one row; a restored CA keeps the id, a new CA must be adopted
+      // explicitly (never generated behind an existing instance).
+      exec(`
+        CREATE TABLE control_instance (
+          singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+          instance_id TEXT NOT NULL UNIQUE,
+          ca_fingerprint_sha256 TEXT NOT NULL
+            CHECK (length(ca_fingerprint_sha256) = 64),
+          created_at TEXT NOT NULL,
+          adopted_from TEXT
+        ) STRICT;
+
+        -- Serial numbers are reserved by the database before OpenSSL runs.
+        -- This replaces the shared -CAcreateserial file as the concurrency
+        -- gate: two signers can never be handed the same serial.
+        CREATE TABLE identity_serials (
+          serial TEXT PRIMARY KEY,
+          device_id TEXT NOT NULL,
+          generation INTEGER NOT NULL,
+          reserved_at TEXT NOT NULL
+        ) STRICT;
+
+        -- Public certificate material is persisted so a lost response can be
+        -- reproduced byte-for-byte without re-signing a different serial.
+        ALTER TABLE ${ENROLLMENT_CLAIMS_TABLE} ADD COLUMN certificate_pem TEXT;
+        ALTER TABLE ${ENROLLMENT_CLAIMS_TABLE} ADD COLUMN operation_id TEXT;
+      `)
+    },
+  },
 ]
 
 /** Every statement the gateways domain may execute. */
@@ -206,6 +239,24 @@ export const GATEWAYS_STATEMENTS = {
   `,
 
   get_ticket: `SELECT * FROM ${ENROLLMENT_TICKETS_TABLE} WHERE ticket_id = ?`,
+  list_tickets: `
+    SELECT * FROM ${ENROLLMENT_TICKETS_TABLE}
+    WHERE control_instance_id = ?
+    ORDER BY created_at DESC
+  `,
+  list_expiring_tickets: `
+    SELECT * FROM ${ENROLLMENT_TICKETS_TABLE}
+    WHERE state = 'issued' AND expires_at <= ?
+    ORDER BY expires_at ASC
+  `,
+  count_unused_tickets: `
+    SELECT COUNT(*) AS n FROM ${ENROLLMENT_TICKETS_TABLE}
+    WHERE control_instance_id = ? AND state = 'issued'
+  `,
+  count_recent_tickets: `
+    SELECT COUNT(*) AS n FROM ${ENROLLMENT_TICKETS_TABLE}
+    WHERE control_instance_id = ? AND created_at >= ?
+  `,
   insert_ticket: `
     INSERT INTO ${ENROLLMENT_TICKETS_TABLE}
       (ticket_id, secret_hash, purpose, state, control_instance_id, route_id,
@@ -249,16 +300,59 @@ export const GATEWAYS_STATEMENTS = {
        spki_der_b64, claim_state, challenge_id, created_at, expires_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
   `,
+  /**
+   * Claim created by the bootstrap listener. Device/enrollment/generation are
+   * assigned in the same transaction, before any certificate exists, so a
+   * crash between "ticket consumed" and "certificate returned" resumes the
+   * *same* claim instead of minting another device.
+   */
+  insert_claim_bound: `
+    INSERT INTO ${ENROLLMENT_CLAIMS_TABLE}
+      (attempt_id, install_id, control_instance_id, ticket_id, spki_sha256,
+       spki_der_b64, claim_state, challenge_id, device_id, enrollment_id,
+       identity_generation, operation_id, created_at, expires_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)
+  `,
   mark_claim_issued: `
     UPDATE ${ENROLLMENT_CLAIMS_TABLE}
     SET claim_state = 'issued', device_id = ?, enrollment_id = ?,
         identity_generation = ?, issued_at = ?, updated_at = ?
     WHERE attempt_id = ? AND claim_state = 'pending'
   `,
+  /** Issuance commit: certificate + state move together in one transaction. */
+  mark_claim_issued_with_certificate: `
+    UPDATE ${ENROLLMENT_CLAIMS_TABLE}
+    SET claim_state = 'issued', issued_at = ?, certificate_pem = ?, updated_at = ?
+    WHERE attempt_id = ? AND claim_state = 'pending'
+  `,
+  mark_claim_failed: `
+    UPDATE ${ENROLLMENT_CLAIMS_TABLE}
+    SET claim_state = 'failed', updated_at = ?
+    WHERE attempt_id = ? AND claim_state = 'pending'
+  `,
+  expire_claim: `
+    UPDATE ${ENROLLMENT_CLAIMS_TABLE}
+    SET claim_state = 'expired', updated_at = ?
+    WHERE attempt_id = ? AND claim_state = 'pending'
+  `,
   fail_claim: `
     UPDATE ${ENROLLMENT_CLAIMS_TABLE}
     SET claim_state = 'failed', updated_at = ?
     WHERE attempt_id = ? AND claim_state = 'pending'
+  `,
+
+  get_control_instance: `
+    SELECT * FROM control_instance WHERE singleton = 1
+  `,
+  insert_control_instance: `
+    INSERT INTO control_instance
+      (singleton, instance_id, ca_fingerprint_sha256, created_at, adopted_from)
+    VALUES (1, ?, ?, ?, ?)
+  `,
+  /** Returns 1 when this serial was reserved; 0 on a concurrent collision. */
+  reserve_identity_serial: `
+    INSERT OR IGNORE INTO identity_serials (serial, device_id, generation, reserved_at)
+    VALUES (?, ?, ?, ?)
   `,
 
   get_identity_generation: `
@@ -296,6 +390,11 @@ export const GATEWAYS_STATEMENTS = {
     UPDATE ${IDENTITY_GENERATIONS_TABLE}
     SET state = ?, updated_at = ?
     WHERE device_id = ? AND generation = ?
+  `,
+  mark_identity_generation_issued: `
+    UPDATE ${IDENTITY_GENERATIONS_TABLE}
+    SET state = 'issued', not_after = ?, updated_at = ?
+    WHERE device_id = ? AND generation = ? AND state = 'pending'
   `,
 } as const
 

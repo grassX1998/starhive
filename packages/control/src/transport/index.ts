@@ -12,6 +12,12 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { SERVICE_NAME as STORE_SERVICE } from '../core/store/index.js'
+import {
+  ControlInstanceRepository,
+  openGatewaysRepository,
+} from '../gateways/instance.js'
+import { BootstrapEnrollmentService } from './bootstrap/enrollment.js'
+import { BootstrapServer } from './bootstrap/server.js'
 import { Config, resolveTransportConfig, type Config as ConfigShape } from './config.js'
 import { LegacyTransportServer, type TransportLogger } from './gateway.js'
 import { ensureControlPki } from './pki.js'
@@ -55,10 +61,15 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
   const logger = cordisLogger(ctx)
 
   if (resolved.mode === 'secure') {
+    const gateways = openGatewaysRepository(store)
     const pki = ensureControlPki({
       home: config.home ?? store.home,
       serverHost: config.serverHost ?? resolved.host,
+      instances: new ControlInstanceRepository(gateways),
     })
+    if (pki.controlInstanceId === undefined || pki.caFingerprintSha256 === undefined) {
+      throw new Error('secure transport requires a persisted control instance')
+    }
     const gateway = new ControlTransportServer({
       store,
       pki,
@@ -68,11 +79,62 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
       drainIntervalMs: resolved.drainIntervalMs,
       logger,
     })
-    await gateway.start()
+
+    let bootstrap: BootstrapServer | undefined
+    if (resolved.bootstrap.enabled) {
+      const enrollment = new BootstrapEnrollmentService({
+        store,
+        repo: gateways,
+        pki: {
+          ...pki,
+          controlInstanceId: pki.controlInstanceId,
+          caFingerprintSha256: pki.caFingerprintSha256,
+        },
+        routeId: resolved.bootstrap.routeId,
+        bootstrapHost: resolved.bootstrap.host,
+        bootstrapPort: resolved.bootstrap.port,
+        mtlsUrl:
+          resolved.bootstrap.publicMtlsUrl ??
+          `wss://${config.serverHost ?? resolved.host}:${resolved.port}${resolved.path}`,
+        ...(resolved.bootstrap.publicBootstrapUrl === undefined
+          ? {}
+          : { publicBootstrapUrl: resolved.bootstrap.publicBootstrapUrl }),
+        ...(resolved.bootstrap.initialReleaseDigest === undefined
+          ? {}
+          : { initialReleaseDigest: resolved.bootstrap.initialReleaseDigest }),
+        ...(resolved.bootstrap.installScriptSha256 === undefined
+          ? {}
+          : { installScriptSha256: resolved.bootstrap.installScriptSha256 }),
+        ...(resolved.bootstrap.bootstrapArtifactSha256 === undefined
+          ? {}
+          : { bootstrapArtifactSha256: resolved.bootstrap.bootstrapArtifactSha256 }),
+        logger,
+      })
+      gateway.attachEnrollmentService(enrollment)
+      bootstrap = new BootstrapServer({
+        pki,
+        host: resolved.bootstrap.host,
+        port: resolved.bootstrap.port,
+        service: enrollment,
+        logger,
+      })
+      await bootstrap.start()
+    }
+
+    try {
+      await gateway.start()
+    } catch (error) {
+      await bootstrap?.stop()
+      throw error
+    }
     try {
       ctx.provide(provide, gateway)
-      ctx.effect(() => () => gateway.stop())
+      ctx.effect(() => async () => {
+        await bootstrap?.stop()
+        await gateway.stop()
+      })
     } catch (error) {
+      await bootstrap?.stop()
       await gateway.stop()
       throw error
     }
@@ -104,6 +166,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export * from './config.js'
+export * from './bootstrap/index.js'
 export * from './device-relay.js'
 export * from './drain.js'
 export * from './gateway.js'

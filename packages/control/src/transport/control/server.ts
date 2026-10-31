@@ -50,6 +50,8 @@ import { AdmissionGate } from './admission.js'
 import { TransportEventFanout } from './events.js'
 import { sendAdmission, sendApprovedAdmission } from './admission-messages.js'
 import { TlsListener } from './listener.js'
+import type { BootstrapEnrollmentService } from '../bootstrap/enrollment.js'
+import type { DeviceEnrollmentSlotPort } from '../bootstrap/types.js'
 import { ConnectionRegistry } from './registry.js'
 import { OutboundDispatcher } from './outbound.js'
 import { MAINTENANCE_ROUTE, TransportPathAcl } from './path-acl.js'
@@ -101,6 +103,7 @@ export class ControlTransportServer {
   readonly #inboundHandlers = new Map<InboundEnvelopeType, Set<(envelope: Envelope) => void | Promise<void>>>()
 
   readonly #listener: TlsListener
+  #enrollmentService: BootstrapEnrollmentService | undefined
   #nextConnectionId = 1
   #consumersReady = false
   #started = false
@@ -232,6 +235,28 @@ export class ControlTransportServer {
     const port = this.port
     if (port === undefined) throw new Error('control transport server is not listening')
     return `wss://${this.#host}:${port}${this.#acl.configuredPath}`
+  }
+
+  // -------------------------------------------------------------------------
+  // bootstrap enrollment seam
+  // -------------------------------------------------------------------------
+
+  /**
+   * Attach the bootstrap enrollment service owned by the transport plugin.
+   * The devices domain registers its slot port through
+   * {@link setEnrollmentSlots}; until then claims fail closed.
+   */
+  attachEnrollmentService(service: BootstrapEnrollmentService | undefined): void {
+    this.#enrollmentService = service
+  }
+
+  get enrollmentService(): BootstrapEnrollmentService | undefined {
+    return this.#enrollmentService
+  }
+
+  /** Device-domain port used by the bootstrap claim transaction. */
+  setEnrollmentSlots(slots: DeviceEnrollmentSlotPort | undefined): void {
+    this.#enrollmentService?.setDeviceSlots(slots)
   }
 
   // -------------------------------------------------------------------------

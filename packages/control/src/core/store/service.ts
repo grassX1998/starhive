@@ -113,6 +113,11 @@ export class StoreService {
     return this.#repositories.get(name)
   }
 
+  /** True when a domain registered this repository in the current process. */
+  hasRepository(name: string): boolean {
+    return this.#repositories.has(name)
+  }
+
   /** Append an audit row (transaction-only). */
   audit(actor: string, action: string, subject: string, detail?: unknown): number {
     return this.#audit.append(actor, action, subject, detail)

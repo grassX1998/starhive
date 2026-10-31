@@ -15,6 +15,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { SERVICE_NAME as STORE_SERVICE } from '../core/store/index.js'
+import type { RepositoryHandle } from '../core/store/index.js'
 import {
   LocalLoopbackSshBootstrap,
   SystemSshBootstrap,
@@ -24,6 +25,8 @@ import {
   type SshTargetResolver,
 } from '../transport/index.js'
 import { Config, resolveDevicesConfig, type ResolvedDevicesConfig } from './config.js'
+import { DeviceEnrollmentSlots } from './enrollment.js'
+import { DEVICES_REPOSITORY, DEVICES_STATEMENTS } from './repository.js'
 import {
   DeviceService,
   type DeviceAdmissionSink,
@@ -249,11 +252,23 @@ export function apply(ctx: Context, config: Config): void {
     warn: (message, detail) => ctx.logger.warn(message, detail),
   })
   holder.service = service
+  // The bootstrap listener writes device/enrollment/operation rows through this
+  // port inside the same store transaction as the claim. Until this point a
+  // claim fails closed (`ENROLLMENT_UNAVAILABLE`).
+  transport.setEnrollmentSlots?.(
+    new DeviceEnrollmentSlots(
+      store.repo(DEVICES_REPOSITORY) as RepositoryHandle<typeof DEVICES_STATEMENTS>,
+    ),
+  )
   service.start()
   try {
     ctx.provide(provide, service)
-    ctx.effect(() => () => service.stop())
+    ctx.effect(() => () => {
+      transport.setEnrollmentSlots?.(undefined)
+      service.stop()
+    })
   } catch (error) {
+    transport.setEnrollmentSlots?.(undefined)
     service.stop()
     throw error
   }
@@ -272,6 +287,7 @@ export * from './agent-metadata.js'
 export * from './api.js'
 export * from './config.js'
 export * from './deployment.js'
+export * from './enrollment.js'
 export * from './errors.js'
 export * from './metrics.js'
 export * from './projection.js'

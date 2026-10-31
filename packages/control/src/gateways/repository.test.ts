@@ -121,6 +121,7 @@ describe('gateways migrations', () => {
     expect(ledger).toEqual([
       'gateways/0001-initial',
       'gateways/0002-terminal-guards',
+      'gateways/0003-control-instance',
     ])
   })
 

@@ -15,7 +15,14 @@
  * @module @starhive/control/transport/pki
  */
 import { execFileSync } from 'node:child_process'
-import { createHash, X509Certificate } from 'node:crypto'
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  randomBytes,
+  X509Certificate,
+  type KeyObject,
+} from 'node:crypto'
 import {
   chmodSync,
   existsSync,
@@ -23,9 +30,11 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { newControlInstanceId } from '@starhive/contracts'
 
 export const CA_VALIDITY_DAYS = 1_825
 export const LEAF_VALIDITY_DAYS = 90
@@ -58,6 +67,28 @@ export interface IssuedCertificate {
   readonly identity: CertificateIdentity
 }
 
+/** Control-signed certificate for a public key; no private key is produced. */
+export interface PublicKeyCertificate {
+  readonly certPath: string
+  readonly identity: CertificateIdentity
+}
+
+export interface IssueForPublicKeyOptions {
+  readonly pki: PkiPaths
+  readonly deviceId: string
+  /** P-256 SubjectPublicKeyInfo DER presented by the device (or base64). */
+  readonly spkiDer: Buffer | string
+  /**
+   * Serial reserved by the database. OpenSSL is invoked with `-set_serial`;
+   * the shared `-CAcreateserial` file is never used.
+   */
+  readonly serial: string
+  readonly days?: number
+  /** Destination directory (created 0700); default `<pki>/devices/<deviceId>`. */
+  readonly directory?: string
+  readonly name?: string
+}
+
 export interface PkiOptions {
   /** Control data home (`STARHIVE_HOME`); PKI lands in `<home>/pki`. */
   readonly home: string
@@ -67,6 +98,46 @@ export interface PkiOptions {
   readonly serverDnsNames?: readonly string[]
   readonly caDays?: number
   readonly leafDays?: number
+  /**
+   * Durable instance binding. When present, any registered instance makes
+   * missing/mismatched/permissive key material fail closed instead of
+   * silently generating a new root. Tests and non-enrollment tooling may omit
+   * it; the bootstrap listener always supplies it.
+   */
+  readonly instances?: ControlInstanceStore
+}
+
+/** One persisted control-instance row (no key material). */
+export interface ControlInstanceRecord {
+  readonly instanceId: string
+  readonly caFingerprintSha256: string
+  readonly createdAt: string
+  /** `existing-pki` when an existing complete PKI directory was adopted. */
+  readonly adoptedFrom?: string
+}
+
+/** Persistence seam owned by the gateways repository. */
+export interface ControlInstanceStore {
+  read(): ControlInstanceRecord | undefined
+  write(record: ControlInstanceRecord): void
+}
+
+/** Stable PKI failure code surfaced by the bootstrap listener. */
+export const PKI_STATE_INVALID = 'PKI_STATE_INVALID' as const
+
+export class PkiError extends Error {
+  readonly code = PKI_STATE_INVALID
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'PkiError'
+  }
+}
+
+/** Resolved PKI paths plus the durable instance binding (when managed). */
+export interface ControlPki extends PkiPaths {
+  readonly controlInstanceId?: string
+  readonly caFingerprintSha256?: string
 }
 
 export interface IssueCertificateOptions {
@@ -78,6 +149,11 @@ export interface IssueCertificateOptions {
   /** Override EKU; the wrong-EKU rejection tests use this deliberately. */
   readonly extendedKeyUsage?: string
   readonly days?: number
+  /**
+   * Explicit serial. When absent a random 128-bit serial is used, so the
+   * shared `-CAcreateserial` file is never a concurrency or state dependency.
+   */
+  readonly serial?: string
   /** Destination directory (created 0700). */
   readonly directory: string
   /** File stem; defaults to a sanitized common name. */
@@ -115,13 +191,118 @@ function sanitizeName(value: string): string {
   return value.replace(/[^A-Za-z0-9_.-]+/g, '_').slice(0, 128) || 'cert'
 }
 
+function fileMode(path: string): number {
+  return statSync(path).mode & 0o777
+}
+
+function assertPrivateMode(path: string): void {
+  if ((fileMode(path) & 0o077) !== 0 || (fileMode(path) & 0o400) === 0) {
+    throw new PkiError('PKI private key permissions are not 0600/0400')
+  }
+}
+
+function assertPublicMode(path: string): void {
+  if ((fileMode(path) & 0o022) !== 0) {
+    throw new PkiError('PKI certificate is group/world writable')
+  }
+}
+
+function assertPairing(keyPath: string, certPath: string): void {
+  const key = createPrivateKey(readFileSync(keyPath))
+  const derived = createHash('sha256')
+    .update(createPublicKey(key).export({ type: 'spki', format: 'der' }))
+    .digest('hex')
+  const cert = new X509Certificate(readFileSync(certPath))
+  if (derived !== spkiSha256(cert)) {
+    throw new PkiError('PKI key does not match its certificate')
+  }
+}
+
+function assertCaSelfSigned(ca: X509Certificate): void {
+  if (!ca.checkIssued(ca) || !ca.verify(ca.publicKey)) {
+    throw new PkiError('PKI CA certificate is not self-signed')
+  }
+}
+
+function assertSignedBy(cert: X509Certificate, ca: X509Certificate): void {
+  if (!cert.checkIssued(ca) || !cert.verify(ca.publicKey)) {
+    throw new PkiError('PKI server certificate is not signed by the control CA')
+  }
+}
+
+function assertManagedMaterial(paths: PkiPaths): string {
+  try {
+    for (const path of [paths.caKeyPath, paths.serverKeyPath]) assertPrivateMode(path)
+    for (const path of [paths.caCertPath, paths.serverCertPath]) assertPublicMode(path)
+    assertPairing(paths.caKeyPath, paths.caCertPath)
+    assertPairing(paths.serverKeyPath, paths.serverCertPath)
+    const ca = new X509Certificate(readFileSync(paths.caCertPath))
+    assertCaSelfSigned(ca)
+    assertSignedBy(new X509Certificate(readFileSync(paths.serverCertPath)), ca)
+    return spkiSha256(ca)
+  } catch (error) {
+    if (error instanceof PkiError) throw error
+    throw new PkiError('PKI material is invalid')
+  }
+}
+
+function createCa(paths: PkiPaths, caDays: number): void {
+  generateP256Key(paths.caKeyPath)
+  openssl([
+    'req',
+    '-x509',
+    '-new',
+    '-key',
+    paths.caKeyPath,
+    '-sha256',
+    '-days',
+    String(caDays),
+    '-subj',
+    '/CN=starhive-control-ca',
+    '-addext',
+    'basicConstraints=critical,CA:TRUE',
+    '-addext',
+    'keyUsage=critical,keyCertSign,cRLSign',
+    '-out',
+    paths.caCertPath,
+  ])
+  chmodSync(paths.caCertPath, 0o644)
+}
+
+function createServerCertificate(options: PkiOptions, paths: PkiPaths): void {
+  const host = options.serverHost ?? '127.0.0.1'
+  const names = new Set<string>(options.serverDnsNames ?? ['localhost'])
+  names.add('starhive-control')
+  const sans = [
+    /^[0-9.]+$/.test(host) || host.includes(':') ? `IP:${host}` : `DNS:${host}`,
+    ...[...names].map((name) => `DNS:${name}`),
+  ].join(',')
+  issueCertificate({
+    pki: paths,
+    commonName: 'starhive-control',
+    purpose: 'server',
+    subjectAltName: sans,
+    directory: paths.root,
+    name: 'server',
+    days: options.leafDays ?? LEAF_VALIDITY_DAYS,
+  })
+}
+
 /**
- * Create or reuse the control CA and server certificate.
+ * Create, adopt or validate the control CA and server certificate.
  *
- * Idempotent: an existing CA is never rotated implicitly (rotation is an
- * explicit deployment operation, WP05).
+ * The instance id is bound to the CA SPKI fingerprint and persisted by the
+ * gateways repository. The three allowed transitions are:
+ *
+ * 1. no instance + empty PKI directory → explicit first initialization;
+ * 2. no instance + a complete, self-consistent PKI → explicit adopt;
+ * 3. instance + complete, matching, correctly-permissioned material → reuse.
+ *
+ * Everything else (partial material, a key/cert mismatch, permissive modes, a
+ * different CA fingerprint, a failed OpenSSL invocation) throws
+ * {@link PkiError} and never regenerates a root behind an existing instance.
  */
-export function ensureControlPki(options: PkiOptions): PkiPaths {
+export function ensureControlPki(options: PkiOptions): ControlPki {
   const root = join(options.home, 'pki')
   ensurePrivateDir(root)
 
@@ -132,50 +313,102 @@ export function ensureControlPki(options: PkiOptions): PkiPaths {
     serverKeyPath: join(root, 'server.key'),
     serverCertPath: join(root, 'server.crt'),
   }
+  const materialPaths = [
+    paths.caKeyPath,
+    paths.caCertPath,
+    paths.serverKeyPath,
+    paths.serverCertPath,
+  ]
+  const present = materialPaths.filter((path) => existsSync(path))
+  const record = options.instances?.read()
 
-  if (!existsSync(paths.caKeyPath) || !existsSync(paths.caCertPath)) {
-    generateP256Key(paths.caKeyPath)
-    openssl([
-      'req',
-      '-x509',
-      '-new',
-      '-key',
-      paths.caKeyPath,
-      '-sha256',
-      '-days',
-      String(options.caDays ?? CA_VALIDITY_DAYS),
-      '-subj',
-      '/CN=starhive-control-ca',
-      '-addext',
-      'basicConstraints=critical,CA:TRUE',
-      '-addext',
-      'keyUsage=critical,keyCertSign,cRLSign',
-      '-out',
-      paths.caCertPath,
-    ])
-    chmodSync(paths.caCertPath, 0o644)
+  if (record !== undefined) {
+    if (present.length !== materialPaths.length) {
+      throw new PkiError('registered control instance has incomplete PKI material')
+    }
+    const fingerprint = assertManagedMaterial(paths)
+    if (fingerprint !== record.caFingerprintSha256) {
+      throw new PkiError('PKI CA does not match the registered control instance')
+    }
+    return {
+      ...paths,
+      controlInstanceId: record.instanceId,
+      caFingerprintSha256: fingerprint,
+    }
   }
 
-  if (!existsSync(paths.serverKeyPath) || !existsSync(paths.serverCertPath)) {
-    const host = options.serverHost ?? '127.0.0.1'
-    const names = new Set<string>(options.serverDnsNames ?? ['localhost'])
-    names.add('starhive-control')
-    const sans = [
-      /^[0-9.]+$/.test(host) || host.includes(':') ? `IP:${host}` : `DNS:${host}`,
-      ...[...names].map((name) => `DNS:${name}`),
-    ].join(',')
-    issueCertificate({
-      pki: paths,
-      commonName: 'starhive-control',
-      purpose: 'server',
-      subjectAltName: sans,
-      directory: root,
-      name: 'server',
-      days: options.leafDays ?? LEAF_VALIDITY_DAYS,
+  if (present.length === 0) {
+    createCa(paths, options.caDays ?? CA_VALIDITY_DAYS)
+    createServerCertificate(options, paths)
+    const fingerprint = assertManagedMaterial(paths)
+    if (options.instances === undefined) {
+      return { ...paths, caFingerprintSha256: fingerprint }
+    }
+    const instanceId = newControlInstanceId()
+    options.instances.write({
+      instanceId,
+      caFingerprintSha256: fingerprint,
+      createdAt: new Date().toISOString(),
     })
+    return { ...paths, controlInstanceId: instanceId, caFingerprintSha256: fingerprint }
   }
 
-  return paths
+  if (present.length !== materialPaths.length) {
+    throw new PkiError('PKI directory is partially initialized')
+  }
+
+  const fingerprint = assertManagedMaterial(paths)
+  if (options.instances === undefined) {
+    return { ...paths, caFingerprintSha256: fingerprint }
+  }
+  const instanceId = newControlInstanceId()
+  options.instances.write({
+    instanceId,
+    caFingerprintSha256: fingerprint,
+    createdAt: new Date().toISOString(),
+    adoptedFrom: 'existing-pki',
+  })
+  return { ...paths, controlInstanceId: instanceId, caFingerprintSha256: fingerprint }
+}
+
+/** Lowercase SHA-256 of a raw SPKI DER buffer. */
+export function spkiDerSha256(spkiDer: Buffer | Uint8Array): string {
+  return createHash('sha256').update(Buffer.from(spkiDer)).digest('hex')
+}
+
+/** Validate that `spkiDer` is a P-256 SubjectPublicKeyInfo and return its key. */
+export function p256PublicKeyFromSpki(spkiDer: Buffer | Uint8Array): KeyObject {
+  let key: KeyObject
+  try {
+    key = createPublicKey({ key: Buffer.from(spkiDer), format: 'der', type: 'spki' })
+  } catch {
+    throw new PkiError('device public key is not a valid SPKI structure')
+  }
+  const details = key.asymmetricKeyDetails
+  if (key.asymmetricKeyType !== 'ec' || details?.namedCurve !== 'prime256v1') {
+    throw new PkiError('device public key must be P-256')
+  }
+  return key
+}
+
+/** Normalize a DB-reserved serial for `openssl -set_serial`. */
+function normalizeSerial(serial: string): string {
+  if (!/^[0-9A-Fa-f][0-9A-Fa-f]{15,63}$/.test(serial)) {
+    throw new PkiError('reserved certificate serial is malformed')
+  }
+  return serial.toUpperCase()
+}
+
+/** Random serial that Node reports verbatim (top bit set, no leading zero). */
+function randomSerial(): string {
+  const bytes = randomBytes(16)
+  bytes[0] = (bytes[0] ?? 0) | 0x80
+  return bytes.toString('hex').toUpperCase()
+}
+
+/** Generate a candidate serial before the DB reservation (128 bits). */
+export function newCertificateSerial(): string {
+  return randomSerial()
 }
 
 /**
@@ -189,6 +422,7 @@ export function issueCertificate(options: IssueCertificateOptions): IssuedCertif
   const stem = sanitizeName(options.name ?? options.commonName)
   const keyPath = join(options.directory, `${stem}.key`)
   const certPath = join(options.directory, `${stem}.crt`)
+  const serial = options.serial === undefined ? randomSerial() : normalizeSerial(options.serial)
 
   withTempDir(pki.root, (tmp) => {
     const csrPath = join(tmp, 'request.csr')
@@ -226,7 +460,8 @@ export function issueCertificate(options: IssueCertificateOptions): IssuedCertif
       pki.caCertPath,
       '-CAkey',
       pki.caKeyPath,
-      '-CAcreateserial',
+      '-set_serial',
+      `0x${serial.toLowerCase()}`,
       '-days',
       String(days),
       '-sha256',
@@ -241,6 +476,101 @@ export function issueCertificate(options: IssueCertificateOptions): IssuedCertif
   })
 
   return { keyPath, certPath, identity: inspectCertificate(certPath) }
+}
+
+/**
+ * Sign a certificate for a **device-owned** public key.
+ *
+ * Control never generates or touches the device private key. OpenSSL's
+ * `-force_pubkey` places the presented SPKI in the certificate; the temporary
+ * key used only to build a syntactically valid CSR is deleted with the temp
+ * directory. The serial must already be reserved by the database: this is the
+ * concurrency gate that replaces the shared CA serial file.
+ */
+export function issueDeviceCertificateForPublicKey(
+  options: IssueForPublicKeyOptions,
+): PublicKeyCertificate {
+  if (!/^dev_[A-Za-z0-9_.-]+$/.test(options.deviceId)) {
+    throw new PkiError('deviceId contains characters that are illegal in a URI SAN')
+  }
+  const spkiDer = Buffer.isBuffer(options.spkiDer)
+    ? options.spkiDer
+    : Buffer.from(options.spkiDer, 'base64')
+  p256PublicKeyFromSpki(spkiDer)
+  const expectedSpki = spkiDerSha256(spkiDer)
+  const serial = normalizeSerial(options.serial)
+  const days = options.days ?? LEAF_VALIDITY_DAYS
+  const directory =
+    options.directory ?? join(options.pki.root, 'devices', sanitizeName(options.deviceId))
+  ensurePrivateDir(directory)
+  const stem = sanitizeName(options.name ?? options.deviceId)
+  const certPath = join(directory, `${stem}.crt`)
+
+  withTempDir(options.pki.root, (tmp) => {
+    const devicePubPath = join(tmp, 'device.pub')
+    const dummyKeyPath = join(tmp, 'csr-signing.key')
+    const csrPath = join(tmp, 'request.csr')
+    const extPath = join(tmp, 'extensions.cnf')
+
+    writeFileSync(
+      devicePubPath,
+      createPublicKey({ key: spkiDer, format: 'der', type: 'spki' }).export({
+        type: 'spki',
+        format: 'pem',
+      }),
+      { mode: 0o600 },
+    )
+    generateP256Key(dummyKeyPath)
+    openssl([
+      'req',
+      '-new',
+      '-key',
+      dummyKeyPath,
+      '-subj',
+      `/CN=${options.deviceId}`,
+      '-out',
+      csrPath,
+    ])
+    writeFileSync(
+      extPath,
+      [
+        'basicConstraints=critical,CA:FALSE',
+        'keyUsage=critical,digitalSignature',
+        'extendedKeyUsage=clientAuth',
+        `subjectAltName=URI:${DEVICE_URI_SAN_PREFIX}${options.deviceId}`,
+        '',
+      ].join('\n'),
+      { mode: 0o600 },
+    )
+    openssl([
+      'x509',
+      '-req',
+      '-in',
+      csrPath,
+      '-force_pubkey',
+      devicePubPath,
+      '-CA',
+      options.pki.caCertPath,
+      '-CAkey',
+      options.pki.caKeyPath,
+      '-set_serial',
+      `0x${serial.toLowerCase()}`,
+      '-days',
+      String(days),
+      '-sha256',
+      '-extfile',
+      extPath,
+      '-out',
+      certPath,
+    ])
+    chmodSync(certPath, 0o644)
+  })
+
+  const identity = inspectCertificate(certPath)
+  if (identity.spkiSha256 !== expectedSpki || identity.serial.toUpperCase() !== serial) {
+    throw new PkiError('issued certificate does not match the requested key/serial')
+  }
+  return { certPath, identity }
 }
 
 /** Issue the broker identity: URI SAN bound to one deviceId, clientAuth. */
