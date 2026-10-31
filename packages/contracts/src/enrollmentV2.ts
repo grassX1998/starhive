@@ -242,6 +242,9 @@ export const p256SpkiDerSchema = fixedBase64Schema(
 ).describe('P-256 SPKI DER (91 bytes, base64)')
 export type P256SpkiDer = z.infer<typeof p256SpkiDerSchema>
 
+/** Protocol domain separator; the signed message is `<domain>\n<canonical JSON>`. */
+export const ENROLLMENT_POP_DOMAIN = 'starhive-enrollment-v1' as const
+
 /** The message the device signs; control reconstructs it from the request. */
 export const popProofInputSchema = z
   .object({
@@ -321,31 +324,108 @@ export const spkiPinSha256Base64Schema = fixedBase64Schema(
 
 export const BOOTSTRAP_DESCRIPTOR_SCHEMA_VERSION = 1
 
+/** Broker release architectures supported by the bootstrap artifact. */
+export const BOOTSTRAP_ARCHES = ['x64', 'arm64'] as const
+export type BootstrapArch = (typeof BOOTSTRAP_ARCHES)[number]
+
+/** glibc lower bound carried by the packed artifact (`undefined` = unknown). */
+export const GLIBC_VERSION_PATTERN = /^\d+\.\d+$/
+
 /**
- * Out-of-band trust bundle. Everything here is public material: the CA bundle,
- * its fingerprint, the bootstrap SPKI pin and the script/bootstrap artifact
- * digests. There is no token, private key or command string in this shape.
+ * Out-of-band trust bundle (§2.1). Everything here is public material: the CA
+ * bundle, its fingerprint, the bootstrap server SPKI pin, the install-script and
+ * bootstrap-artifact digests and the target platform. There is no token,
+ * private key or command string in this shape.
+ *
+ * `bootstrapUrl` is the listener base (`https://host:port/bootstrap/v1`); the
+ * install script and the artifact are downloaded from its fixed child paths.
+ * The CA is base64-encoded PEM so the descriptor contains no raw newlines and
+ * can be parsed by the Bash install script without jq.
  */
 export const bootstrapPublicDescriptorSchema = z
   .object({
     schemaVersion: z.literal(BOOTSTRAP_DESCRIPTOR_SCHEMA_VERSION),
-    controlInstanceId: controlInstanceIdSchema,
+    instanceId: controlInstanceIdSchema,
     routeId: routeIdSchema,
     bootstrapUrl: z
       .string()
       .url()
-      .refine((value) => value.startsWith('https://'), 'bootstrapUrl must be https'),
-    caBundlePemBase64: z
+      .max(2_048)
+      .refine((value) => value.startsWith('https://'), 'bootstrapUrl must be https')
+      .refine((value) => !/[?#]/.test(value), 'bootstrapUrl must not carry query or fragment'),
+    mtlsUrl: z
+      .string()
+      .url()
+      .max(2_048)
+      .refine(
+        (value) => value.startsWith('wss://') || value.startsWith('https://'),
+        'mtlsUrl must be wss or https',
+      ),
+    caPemBase64: z
       .string()
       .min(1)
-      .max(64 * 1024)
-      .refine(isBase64, 'caBundlePemBase64 must be canonical base64'),
-    caFingerprintSha256: sha256HexSchema,
-    bootstrapSpkiPinSha256Base64: spkiPinSha256Base64Schema,
-    installScriptSha256: sha256HexSchema,
-    bootstrapArtifactSha256: sha256HexSchema,
+      .max(96 * 1024)
+      .refine(isBase64, 'caPemBase64 must be canonical base64'),
+    caPemSha256: sha256HexSchema,
+    bootstrapServerSpkiSha256: sha256HexSchema,
+    installScriptSha256: sha256HexSchema.optional(),
+    bootstrapArtifactSha256: sha256HexSchema.optional(),
+    /** Compressed artifact size in bytes; drives the pre-download disk check. */
+    bootstrapArtifactSize: z.number().int().positive().max(512 * 1024 * 1024).optional(),
+    platform: z
+      .object({
+        arch: z.enum(BOOTSTRAP_ARCHES),
+        minimumGlibc: z.string().regex(GLIBC_VERSION_PATTERN),
+      })
+      .strict(),
+    /** Unix seconds when control rendered the descriptor (clock-skew probe). */
+    issuedAt: z.number().int().nonnegative(),
   })
   .strict()
 export type BootstrapPublicDescriptor = z.infer<
   typeof bootstrapPublicDescriptorSchema
 >
+
+// ---------------------------------------------------------------------------
+// Claim result (§2.2 steps 7-8)
+// ---------------------------------------------------------------------------
+
+/** Endpoints returned with the certificate; all public, no token. */
+export const enrollmentDeviceConfigSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    controlInstanceId: controlInstanceIdSchema,
+    routeId: routeIdSchema,
+    mtlsUrl: z.string().url().max(2_048),
+    caPemSha256: sha256HexSchema,
+    bootstrapServerSpkiSha256: sha256HexSchema,
+  })
+  .strict()
+export type EnrollmentDeviceConfig = z.infer<typeof enrollmentDeviceConfigSchema>
+
+/** Operation-scoped initial install authorization (24h), never a bearer URL. */
+export const initialReleaseGrantSchema = z
+  .object({
+    scope: z.literal('install'),
+    operationId: z.string().min(1).max(128),
+    deviceId: deviceIdSchema,
+    enrollmentId: enrollmentIdSchema,
+    releaseDigest: sha256HexSchema.nullable(),
+    expiresAt: z.string().datetime(),
+  })
+  .strict()
+export type InitialReleaseGrant = z.infer<typeof initialReleaseGrantSchema>
+
+/** The exact public material replayed by resume; it never contains a key. */
+export const bootstrapClaimResultSchema = z
+  .object({
+    deviceId: deviceIdSchema,
+    enrollmentId: enrollmentIdSchema,
+    identityGeneration: z.number().int().positive(),
+    certificate: z.string().min(1).max(64 * 1024),
+    caBundle: z.string().min(1).max(128 * 1024),
+    config: enrollmentDeviceConfigSchema,
+    initialReleaseGrant: initialReleaseGrantSchema,
+  })
+  .strict()
+export type BootstrapClaimResult = z.infer<typeof bootstrapClaimResultSchema>

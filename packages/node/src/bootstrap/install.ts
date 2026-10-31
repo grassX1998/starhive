@@ -1,0 +1,509 @@
+/**
+ * Atomic device-side installation (gateway-plan §2.2 steps 9-10, §5).
+ *
+ * Order: verify the release manifest/tree, stage and atomically publish the
+ * immutable release, install the PKI generation and `pki/current`, write
+ * config/identity, install the stable `supervisor/boot.sh` + launch-state and
+ * the user unit, and only then start services. Nothing from the release tree is
+ * executed during verification.
+ *
+ * @module @starhive/node/bootstrap/install
+ */
+import { createHash, randomBytes } from 'node:crypto'
+import { spawn, spawnSync } from 'node:child_process'
+import {
+  chmodSync,
+  closeSync,
+  copyFileSync,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeSync,
+} from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import type { BootstrapClaimResult, BootstrapPublicDescriptor } from '@starhive/contracts'
+import { BootstrapClientError } from './errors.js'
+import {
+  MAX_MANIFEST_BYTES,
+  parseReleaseManifest,
+  type FileRecord,
+  type ReleaseManifest,
+} from './manifest.js'
+import type { BootstrapIdentity, BootstrapLogger } from './state.js'
+import {
+  atomicSymlink,
+  atomicWriteFile,
+  atomicWriteJson,
+  ensurePrivateDir,
+  fsyncDirectory,
+} from './state.js'
+
+const RELEASES_DIR = 'releases'
+const SUPERVISOR_DIR = 'supervisor'
+const SUPERVISOR_RELEASES_DIR = join(SUPERVISOR_DIR, 'releases')
+const PKI_DIR = 'pki'
+const GENERATIONS_DIR = join(PKI_DIR, 'generations')
+const ZERO_DIGEST = '0'.repeat(64)
+const OPERATION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
+const MAX_ASSET_BYTES = 1024 * 1024
+
+function sha256File(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex')
+}
+
+function listTree(root: string, prefix = '', out: string[] = []): string[] {
+  for (const entry of readdirSync(join(root, prefix), { withFileTypes: true })) {
+    const relative = prefix.length === 0 ? entry.name : `${prefix}/${entry.name}`
+    const full = join(root, relative)
+    const stat = lstatSync(full)
+    if (stat.isSymbolicLink()) {
+      throw new BootstrapClientError('BOOTSTRAP_ARTIFACT_UNSAFE', 'release tree contains a symlink')
+    }
+    if (stat.isDirectory()) {
+      listTree(root, relative, out)
+    } else if (stat.isFile()) {
+      out.push(relative)
+    } else {
+      throw new BootstrapClientError('BOOTSTRAP_ARTIFACT_UNSAFE', 'release tree contains a special file')
+    }
+  }
+  return out
+}
+
+function verifyFileRecord(root: string, record: FileRecord): void {
+  const full = join(root, record.path)
+  const stat = lstatSync(full)
+  if (!stat.isFile()) {
+    throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', 'release entry is not a regular file')
+  }
+  if (stat.size !== record.size) {
+    throw new BootstrapClientError('ARTIFACT_DIGEST_MISMATCH', 'release file size does not match')
+  }
+  if ((stat.mode & 0o777) !== Number.parseInt(record.mode, 8)) {
+    throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', 'release file mode does not match')
+  }
+  if (sha256File(full) !== record.sha256) {
+    throw new BootstrapClientError('ARTIFACT_DIGEST_MISMATCH', 'release file digest does not match')
+  }
+}
+
+/** Verify a complete on-disk tree against the manifest (no extras allowed). */
+export function verifyReleaseTree(root: string, manifest: ReleaseManifest): void {
+  const found = new Set(listTree(root))
+  found.delete('manifest.json')
+  for (const record of manifest.files) {
+    if (!found.has(record.path)) {
+      throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', 'release is missing a manifest file')
+    }
+    verifyFileRecord(root, record)
+    found.delete(record.path)
+  }
+  if (found.size > 0) {
+    throw new BootstrapClientError('BOOTSTRAP_ARTIFACT_UNSAFE', 'release contains files not in the manifest')
+  }
+}
+
+function copyFiles(root: string, destination: string, files: readonly FileRecord[]): void {
+  for (const record of files) {
+    const target = join(destination, record.path)
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
+    copyFileSync(join(root, record.path), target)
+    chmodSync(target, Number.parseInt(record.mode, 8))
+    const fd = openSync(target, 'r')
+    try {
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+  }
+  const directories = new Set<string>()
+  for (const record of files) {
+    let current = dirname(join(destination, record.path))
+    while (current !== destination && current.startsWith(destination)) {
+      directories.add(current)
+      current = dirname(current)
+    }
+  }
+  directories.add(destination)
+  for (const directory of [...directories].sort((a, b) => b.length - a.length)) {
+    fsyncDirectory(directory)
+  }
+}
+
+function publishDirectory(stage: string, final: string): void {
+  fsyncDirectory(dirname(stage))
+  renameSync(stage, final)
+  fsyncDirectory(dirname(final))
+}
+
+function stageDirectory(parent: string, digest: string): string {
+  mkdirSync(parent, { recursive: true, mode: 0o700 })
+  const stage = join(parent, `.staging-${digest.slice(0, 12)}-${randomBytes(6).toString('hex')}`)
+  mkdirSync(stage, { mode: 0o700 })
+  return stage
+}
+
+/** Publish `releases/<digest>` and the independent small supervisor release. */
+export function installRelease(
+  dataDir: string,
+  fetchedRoot: string,
+  manifest: ReleaseManifest,
+): void {
+  verifyReleaseTree(fetchedRoot, manifest)
+  const releases = join(dataDir, RELEASES_DIR)
+  ensurePrivateDir(releases)
+  const final = join(releases, manifest.releaseDigest)
+  if (existsSync(final)) {
+    verifyReleaseTree(final, manifest)
+  } else {
+    const stage = stageDirectory(releases, manifest.releaseDigest)
+    try {
+      copyFiles(fetchedRoot, stage, manifest.files)
+      verifyReleaseTree(stage, manifest)
+      publishDirectory(stage, final)
+    } catch (error) {
+      rmSync(stage, { recursive: true, force: true })
+      throw error
+    }
+  }
+
+  const supervisorReleases = join(dataDir, SUPERVISOR_RELEASES_DIR)
+  ensurePrivateDir(join(dataDir, SUPERVISOR_DIR))
+  ensurePrivateDir(supervisorReleases)
+  const supervisorFinal = join(supervisorReleases, manifest.releaseDigest)
+  const runtimeFiles = manifest.files.filter(
+    (file) =>
+      file.path === manifest.entry.node ||
+      file.path === manifest.entry.supervisor ||
+      file.path.startsWith('runtime/node/') ||
+      file.path.startsWith('runtime/supervisor/'),
+  )
+  if (
+    !runtimeFiles.some((file) => file.path === manifest.entry.node) ||
+    !runtimeFiles.some((file) => file.path === manifest.entry.supervisor)
+  ) {
+    throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', 'release lacks the supervisor runtime')
+  }
+  if (existsSync(supervisorFinal)) {
+    for (const record of runtimeFiles) {
+      const full = join(supervisorFinal, record.path)
+      if (!existsSync(full)) {
+        throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', 'supervisor release is incomplete')
+      }
+      verifyFileRecord(supervisorFinal, record)
+    }
+  } else {
+    const stage = stageDirectory(supervisorReleases, manifest.releaseDigest)
+    try {
+      copyFiles(fetchedRoot, stage, runtimeFiles)
+      publishDirectory(stage, supervisorFinal)
+    } catch (error) {
+      rmSync(stage, { recursive: true, force: true })
+      throw error
+    }
+  }
+}
+
+/** Read and verify the release manifest produced by the fetcher. */
+export function loadReleaseManifest(
+  fetchedRoot: string,
+  claim: BootstrapClaimResult,
+  descriptor: BootstrapPublicDescriptor,
+): ReleaseManifest {
+  const grant = claim.initialReleaseGrant
+  if (grant.releaseDigest === null) {
+    throw new BootstrapClientError('RELEASE_MISSING', 'initial grant has no release digest')
+  }
+  const path = join(fetchedRoot, 'manifest.json')
+  if (!existsSync(path)) {
+    throw new BootstrapClientError('BOOTSTRAP_MANIFEST_MISSING', 'release manifest is missing')
+  }
+  const stat = lstatSync(path)
+  if (!stat.isFile() || stat.size > MAX_MANIFEST_BYTES) {
+    throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', 'release manifest is invalid')
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', 'release manifest is not JSON')
+  }
+  const manifest = parseReleaseManifest(parsed)
+  if (manifest.releaseDigest !== grant.releaseDigest) {
+    throw new BootstrapClientError('ARTIFACT_DIGEST_MISMATCH', 'release digest does not match the grant')
+  }
+  if (manifest.target.arch !== descriptor.platform.arch) {
+    throw new BootstrapClientError('UNSUPPORTED_PLATFORM', 'release architecture does not match')
+  }
+  if (manifest.target.minimumGlibc !== descriptor.platform.minimumGlibc) {
+    throw new BootstrapClientError('BOOTSTRAP_TRUST_MISMATCH', 'release libc bound does not match')
+  }
+  verifyReleaseTree(fetchedRoot, manifest)
+  return manifest
+}
+
+function sameContent(path: string, data: Buffer): boolean {
+  return existsSync(path) && readFileSync(path).equals(data)
+}
+
+/** Install one PKI generation and repoint `pki/current` + compatibility links. */
+export function installPkiGeneration(
+  dataDir: string,
+  generation: number,
+  claim: BootstrapClaimResult,
+  identity: BootstrapIdentity,
+): void {
+  const generations = join(dataDir, GENERATIONS_DIR)
+  ensurePrivateDir(join(dataDir, PKI_DIR))
+  ensurePrivateDir(generations)
+  const final = join(generations, String(generation))
+  const files: Array<[string, Buffer]> = [
+    ['ca.crt', Buffer.from(claim.caBundle, 'utf8')],
+    ['device.crt', Buffer.from(claim.certificate, 'utf8')],
+    ['device.key', Buffer.from(identity.privateKeyPem, 'utf8')],
+  ]
+  if (existsSync(final)) {
+    for (const [name, data] of files) {
+      const path = join(final, name)
+      if (!sameContent(path, data)) {
+        throw new BootstrapClientError('IDENTITY_CONFLICT', 'existing PKI generation does not match')
+      }
+      chmodSync(path, 0o600)
+    }
+  } else {
+    const stage = join(generations, `.staging-${generation}-${randomBytes(6).toString('hex')}`)
+    mkdirSync(stage, { mode: 0o700 })
+    try {
+      for (const [name, data] of files) {
+        atomicWriteFileIn(stage, name, data, 0o600)
+      }
+      fsyncDirectory(stage)
+      renameSync(stage, final)
+      fsyncDirectory(generations)
+    } catch (error) {
+      rmSync(stage, { recursive: true, force: true })
+      throw error
+    }
+  }
+  const relative = `generations/${generation}`
+  atomicSymlink(relative, join(dataDir, PKI_DIR, 'current'))
+  for (const name of ['ca.crt', 'device.crt', 'device.key']) {
+    atomicSymlink(join('current', name), join(dataDir, PKI_DIR, name))
+  }
+}
+
+function atomicWriteFileIn(directory: string, name: string, data: Buffer, mode: number): void {
+  const path = join(directory, name)
+  const temporary = `${path}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`
+  const fd = openSync(temporary, 'wx', mode)
+  try {
+    writeSync(fd, data)
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+  renameSync(temporary, path)
+}
+
+export interface BrokerConfigFile {
+  readonly schemaVersion: 1
+  readonly controlInstanceId: string
+  readonly installId: string
+  readonly deviceId: string
+  readonly enrollmentId: string
+  readonly identityGeneration: number
+  readonly routeId: string
+  readonly mtlsUrl: string
+  readonly caPemSha256: string
+  readonly bootstrapServerSpkiSha256: string
+  readonly pki: { readonly current: string }
+  readonly supervisor: { readonly root: string }
+}
+
+export function writeBrokerConfig(
+  dataDir: string,
+  claim: BootstrapClaimResult,
+  identity: BootstrapIdentity,
+): BrokerConfigFile {
+  const config: BrokerConfigFile = {
+    schemaVersion: 1,
+    controlInstanceId: claim.config.controlInstanceId,
+    installId: identity.installId,
+    deviceId: claim.deviceId,
+    enrollmentId: claim.enrollmentId,
+    identityGeneration: claim.identityGeneration,
+    routeId: claim.config.routeId,
+    mtlsUrl: claim.config.mtlsUrl,
+    caPemSha256: claim.config.caPemSha256,
+    bootstrapServerSpkiSha256: claim.config.bootstrapServerSpkiSha256,
+    pki: { current: 'pki/current' },
+    supervisor: { root: 'supervisor' },
+  }
+  atomicWriteJson(join(dataDir, 'config.json'), config, 0o600)
+  atomicWriteJson(
+    join(dataDir, 'identity'),
+    {
+      schemaVersion: 1,
+      controlInstanceId: claim.config.controlInstanceId,
+      installId: identity.installId,
+      deviceId: claim.deviceId,
+      enrollmentId: claim.enrollmentId,
+      identityGeneration: claim.identityGeneration,
+    },
+    0o600,
+  )
+  return config
+}
+
+/** Fixed four-line launch-state; `lastGood` is the zero sentinel (none yet). */
+export function writeLaunchState(dataDir: string, digest: string, operationId: string): void {
+  if (!/^[0-9a-f]{64}$/.test(digest)) {
+    throw new BootstrapClientError('INTERNAL', 'invalid release digest for launch-state')
+  }
+  if (!OPERATION_ID_PATTERN.test(operationId)) {
+    throw new BootstrapClientError('INTERNAL', 'invalid operation id for launch-state')
+  }
+  ensurePrivateDir(join(dataDir, SUPERVISOR_DIR))
+  atomicWriteFile(
+    join(dataDir, SUPERVISOR_DIR, 'launch-state'),
+    `1\n${digest}\n${ZERO_DIGEST}\n${operationId}\n`,
+    0o600,
+  )
+}
+
+function readAsset(assetRoot: string, name: string): Buffer {
+  const path = join(assetRoot, 'assets', name)
+  if (!existsSync(path)) {
+    throw new BootstrapClientError('BOOTSTRAP_MANIFEST_MISSING', `bootstrap asset is missing: ${name}`)
+  }
+  const stat = lstatSync(path)
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_ASSET_BYTES) {
+    throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', `bootstrap asset is invalid: ${name}`)
+  }
+  return readFileSync(path)
+}
+
+function installAsset(path: string, data: Buffer, mode: number): void {
+  if (existsSync(path)) {
+    if (!sameContent(path, data)) {
+      throw new BootstrapClientError(
+        'BOOTSTRAP_ASSET_CONFLICT',
+        'local boot entry differs from the trusted bootstrap; run local repair',
+      )
+    }
+    chmodSync(path, mode)
+    return
+  }
+  atomicWriteFile(path, data, mode)
+}
+
+/**
+ * Install the stable boot entry once and the user units. A differing boot.sh is
+ * never silently replaced: §13 reserves replacement for a verified local repair.
+ */
+export function installBootAssets(dataDir: string, assetRoot: string): void {
+  const boot = readAsset(assetRoot, 'boot.sh')
+  if (!boot.toString('utf8').startsWith('#!/usr/bin/env bash')) {
+    throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', 'boot.sh is not a Bash script')
+  }
+  const brokerUnit = readAsset(assetRoot, 'starhive-broker.service')
+  const tmuxUnit = readAsset(assetRoot, 'starhive-broker-tmux.service')
+  if (!brokerUnit.toString('utf8').includes('supervisor/boot.sh')) {
+    throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', 'broker unit does not use boot.sh')
+  }
+  ensurePrivateDir(join(dataDir, SUPERVISOR_DIR))
+  installAsset(join(dataDir, SUPERVISOR_DIR, 'boot.sh'), boot, 0o700)
+  const unitDir = join(homedir(), '.config', 'systemd', 'user')
+  mkdirSync(unitDir, { recursive: true, mode: 0o700 })
+  installAsset(join(unitDir, 'starhive-broker.service'), brokerUnit, 0o600)
+  installAsset(join(unitDir, 'starhive-broker-tmux.service'), tmuxUnit, 0o600)
+}
+
+export interface StartResult {
+  readonly mode: 'systemd' | 'nohup'
+  readonly rebootPersistent: boolean
+}
+
+function runSystemctl(args: readonly string[]): void {
+  const result = spawnSync('systemctl', ['--user', ...args], {
+    encoding: 'utf8',
+    timeout: 30_000,
+    env: process.env,
+  })
+  if (result.status !== 0) {
+    throw new BootstrapClientError('SERVICE_START_FAILED', `systemctl --user ${args[0]} failed`)
+  }
+}
+
+function lingerEnabled(): boolean {
+  const user = process.env.USER ?? process.env.LOGNAME
+  if (user === undefined || user.length === 0) return false
+  const result = spawnSync('loginctl', ['show-user', user, '-p', 'Linger', '--value'], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    env: process.env,
+  })
+  return result.status === 0 && result.stdout.trim() === 'yes'
+}
+
+/** Start supervisor + managed tmux, reporting persistence honestly. */
+export function startServices(dataDir: string, logger: BootstrapLogger): StartResult {
+  const probe = spawnSync('systemctl', ['--user', 'show-environment'], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    env: process.env,
+  })
+  if (probe.status === 0) {
+    runSystemctl(['daemon-reload'])
+    runSystemctl(['enable', '--now', 'starhive-broker-tmux.service'])
+    runSystemctl(['enable', '--now', 'starhive-broker.service'])
+    const persistent = lingerEnabled()
+    if (!persistent) {
+      logger.warn('user units enabled, but linger is off; reboot persistence is not guaranteed', {
+        rebootPersistent: false,
+      })
+    } else {
+      logger.info('services started with user systemd')
+    }
+    return { mode: 'systemd', rebootPersistent: persistent }
+  }
+
+  logger.warn('user systemd is unavailable; using controlled nohup', {
+    rebootPersistent: false,
+  })
+  const tmux = spawnSync(
+    'tmux',
+    ['-f', '/dev/null', '-L', 'starhive', 'new-session', '-d', '-s', 'starhive-managed'],
+    { encoding: 'utf8', timeout: 10_000, env: process.env },
+  )
+  if (tmux.status !== 0) {
+    const has = spawnSync(
+      'tmux',
+      ['-L', 'starhive', 'has-session', '-t', 'starhive-managed'],
+      { encoding: 'utf8', timeout: 10_000, env: process.env },
+    )
+    if (has.status !== 0) {
+      throw new BootstrapClientError('SERVICE_START_FAILED', 'managed tmux server could not start')
+    }
+  }
+  const bootPath = join(dataDir, SUPERVISOR_DIR, 'boot.sh')
+  const child = spawn(bootPath, [], {
+    detached: true,
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      STARHIVE_SUPERVISOR_ROOT: join(dataDir, SUPERVISOR_DIR),
+    },
+  })
+  child.unref()
+  atomicWriteFile(join(dataDir, SUPERVISOR_DIR, 'run', 'nohup.pid'), `${child.pid ?? 0}\n`, 0o600)
+  logger.info('supervisor started without systemd; rebootPersistent=false')
+  return { mode: 'nohup', rebootPersistent: false }
+}

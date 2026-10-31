@@ -47,6 +47,14 @@ export interface BootstrapConfig {
   installScriptSha256?: string
   /** Digest of the portable bootstrap artifact (WP05). */
   bootstrapArtifactSha256?: string
+  /** Static install script served at `/bootstrap/v1/install.sh` (WP05). */
+  installScriptPath?: string
+  /** Static bootstrap artifact served at `/bootstrap/v1/bootstrap.tar.gz` (WP05). */
+  bootstrapArtifactPath?: string
+  /** Architecture of the packed bootstrap artifact (defaults to this host). */
+  platformArch?: 'x64' | 'arm64'
+  /** glibc lower bound of the packed artifact (defaults to the WP00 candidate). */
+  minimumGlibc?: string
 }
 
 /** Fully resolved bootstrap configuration. */
@@ -60,6 +68,10 @@ export interface ResolvedBootstrapConfig {
   initialReleaseDigest?: string
   installScriptSha256?: string
   bootstrapArtifactSha256?: string
+  installScriptPath?: string
+  bootstrapArtifactPath?: string
+  platformArch?: 'x64' | 'arm64'
+  minimumGlibc?: string
 }
 
 /** plugin config surface (`Config` in the Cordis plugin). */
@@ -137,6 +149,10 @@ export const Config: Schema<Config> = Schema.object({
     initialReleaseDigest: Schema.string(),
     installScriptSha256: Schema.string(),
     bootstrapArtifactSha256: Schema.string(),
+    installScriptPath: Schema.string(),
+    bootstrapArtifactPath: Schema.string(),
+    platformArch: Schema.union(['x64', 'arm64'] as const),
+    minimumGlibc: Schema.string(),
   }),
 })
 
@@ -196,6 +212,18 @@ export function resolveTransportConfig(options: Config = {}): ResolvedTransportC
       ...(options.bootstrap?.bootstrapArtifactSha256 === undefined
         ? {}
         : { bootstrapArtifactSha256: options.bootstrap.bootstrapArtifactSha256 }),
+      ...(options.bootstrap?.installScriptPath === undefined
+        ? {}
+        : { installScriptPath: options.bootstrap.installScriptPath }),
+      ...(options.bootstrap?.bootstrapArtifactPath === undefined
+        ? {}
+        : { bootstrapArtifactPath: options.bootstrap.bootstrapArtifactPath }),
+      ...(options.bootstrap?.platformArch === undefined
+        ? {}
+        : { platformArch: options.bootstrap.platformArch }),
+      ...(options.bootstrap?.minimumGlibc === undefined
+        ? {}
+        : { minimumGlibc: options.bootstrap.minimumGlibc }),
     },
   }
 }

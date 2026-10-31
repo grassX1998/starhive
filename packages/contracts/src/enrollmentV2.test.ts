@@ -170,24 +170,48 @@ describe('bootstrapPublicDescriptorSchema', () => {
   it('accepts public trust material only', () => {
     const descriptor = {
       schemaVersion: BOOTSTRAP_DESCRIPTOR_SCHEMA_VERSION,
-      controlInstanceId: INSTANCE,
+      instanceId: INSTANCE,
       routeId: 'route_main',
-      bootstrapUrl: 'https://10.156.217.13:8843/bootstrap/v1/install.sh',
-      caBundlePemBase64: 'A'.repeat(40),
-      caFingerprintSha256: DIGEST,
-      bootstrapSpkiPinSha256Base64: 'A'.repeat(43) + '=',
+      bootstrapUrl: 'https://10.156.217.13:8843/bootstrap/v1',
+      mtlsUrl: 'wss://10.156.217.13:8844/node',
+      caPemBase64: 'A'.repeat(40),
+      caPemSha256: DIGEST,
+      bootstrapServerSpkiSha256: DIGEST,
       installScriptSha256: DIGEST,
       bootstrapArtifactSha256: DIGEST,
+      bootstrapArtifactSize: 12_345,
+      platform: { arch: 'x64', minimumGlibc: '2.28' },
+      issuedAt: 1_760_000_000,
     }
     expect(bootstrapPublicDescriptorSchema.safeParse(descriptor).success).toBe(true)
+    expect(
+      bootstrapPublicDescriptorSchema.safeParse({
+        ...descriptor,
+        bootstrapArtifactSize: undefined,
+        installScriptSha256: undefined,
+        bootstrapArtifactSha256: undefined,
+      }).success,
+    ).toBe(true)
 
     expect(
       bootstrapPublicDescriptorSchema.safeParse({
         ...descriptor,
-        bootstrapUrl: 'http://10.156.217.13:8843/bootstrap/v1/install.sh',
+        bootstrapUrl: 'http://10.156.217.13:8843/bootstrap/v1',
       }).success,
     ).toBe(false)
-    for (const field of ['ticket', 'token', 'command', 'caPrivateKey', 'url']) {
+    expect(
+      bootstrapPublicDescriptorSchema.safeParse({
+        ...descriptor,
+        bootstrapUrl: 'https://10.156.217.13:8843/bootstrap/v1?x=1',
+      }).success,
+    ).toBe(false)
+    expect(
+      bootstrapPublicDescriptorSchema.safeParse({
+        ...descriptor,
+        platform: { arch: 'riscv64', minimumGlibc: '2.28' },
+      }).success,
+    ).toBe(false)
+    for (const field of ['ticket', 'token', 'command', 'caPrivateKey', 'url', 'caPem']) {
       expect(
         bootstrapPublicDescriptorSchema.safeParse({ ...descriptor, [field]: 'x' }).success,
       ).toBe(false)

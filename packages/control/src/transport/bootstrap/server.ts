@@ -2,8 +2,9 @@
  * Public bootstrap HTTPS listener (gateway-plan §1, §2.1, §8.2).
  *
  * Server-only TLS 1.3 on its own port, `requestCert: false`: a device that has
- * no certificate yet can reach exactly three POST endpoints. There is no
- * redirect, no static file serving and no WebSocket upgrade handler, so this
+ * no certificate yet can reach exactly three POST endpoints plus the two
+ * static assets (`install.sh`, `bootstrap.tar.gz`) introduced in WP05. There is
+ * no redirect, no directory root and no WebSocket upgrade handler, so this
  * listener can never be used as the `/node` business channel.
  *
  * Node's TLS stack does not expose TLS 1.3 early data (0-RTT), so there is no
@@ -21,6 +22,7 @@ import type {
 import { createServer as createHttpsServer } from 'node:https'
 import type { Duplex } from 'node:stream'
 import type { ControlPki } from '../pki.js'
+import type { BootstrapAsset, BootstrapAssets } from './assets.js'
 import {
   bootstrapClaimBodySchema,
   bootstrapResumeBodySchema,
@@ -46,6 +48,8 @@ export interface BootstrapServerOptions {
   readonly service: BootstrapEnrollmentService
   readonly logger?: BootstrapLogger
   readonly bodyLimitBytes?: number
+  /** Exact byte blobs served for `GET install.sh` / `GET bootstrap.tar.gz`. */
+  readonly assets?: BootstrapAssets
 }
 
 function sendJson(response: ServerResponse, status: number, payload: unknown): void {
@@ -63,6 +67,41 @@ function sendError(response: ServerResponse, error: BootstrapError): void {
   sendJson(response, error.status, {
     error: { code: error.code, message: error.message },
   })
+}
+
+/**
+ * Serve one in-memory blob. There is no filesystem path and no redirect: the
+ * only way to reach this function is an exact GET route, so traversal and
+ * query variants already failed in the path ACL.
+ */
+function sendAsset(
+  request: IncomingMessage,
+  response: ServerResponse,
+  asset: BootstrapAsset | undefined,
+  contentType: string,
+): void {
+  if (asset === undefined) {
+    sendError(response, new BootstrapError('NOT_FOUND', 404, 'not found'))
+    return
+  }
+  const etag = `"sha256-${asset.sha256}"`
+  if (request.headers['if-none-match'] === etag) {
+    response.writeHead(304, {
+      etag,
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    })
+    response.end()
+    return
+  }
+  response.writeHead(200, {
+    'content-type': contentType,
+    'content-length': asset.size,
+    etag,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  })
+  response.end(asset.bytes)
 }
 
 function readBody(request: IncomingMessage, limit: number): Promise<Buffer> {
@@ -210,6 +249,25 @@ export class BootstrapServer {
       }
       const service = this.#options.service
       const limit = this.#options.bodyLimitBytes ?? MAX_CLAIM_BODY_BYTES
+
+      if (route.route.kind === 'install-script') {
+        sendAsset(
+          request,
+          response,
+          this.#options.assets?.installScript,
+          'text/x-shellscript; charset=utf-8',
+        )
+        return
+      }
+      if (route.route.kind === 'bootstrap-artifact') {
+        sendAsset(
+          request,
+          response,
+          this.#options.assets?.bootstrapArtifact,
+          'application/gzip',
+        )
+        return
+      }
 
       if (route.route.kind === 'challenges') {
         const challenge = service.createChallenge()

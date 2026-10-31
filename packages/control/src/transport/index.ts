@@ -17,6 +17,7 @@ import {
   openGatewaysRepository,
 } from '../gateways/instance.js'
 import { BootstrapEnrollmentService } from './bootstrap/enrollment.js'
+import { loadBootstrapAssets } from './bootstrap/assets.js'
 import { BootstrapServer } from './bootstrap/server.js'
 import { Config, resolveTransportConfig, type Config as ConfigShape } from './config.js'
 import { LegacyTransportServer, type TransportLogger } from './gateway.js'
@@ -41,6 +42,10 @@ function cordisLogger(ctx: Context): TransportLogger {
     warn: (message, meta) => ctx.logger.warn(message, meta),
     error: (message, meta) => ctx.logger.error(message, meta),
   }
+}
+
+function hostArch(): 'x64' | 'arm64' {
+  return process.arch === 'arm64' ? 'arm64' : 'x64'
 }
 
 /**
@@ -82,6 +87,36 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
 
     let bootstrap: BootstrapServer | undefined
     if (resolved.bootstrap.enabled) {
+      const assets = loadBootstrapAssets({
+        ...(resolved.bootstrap.installScriptPath === undefined
+          ? {}
+          : { installScriptPath: resolved.bootstrap.installScriptPath }),
+        ...(resolved.bootstrap.bootstrapArtifactPath === undefined
+          ? {}
+          : { bootstrapArtifactPath: resolved.bootstrap.bootstrapArtifactPath }),
+      })
+      // A configured digest must describe the bytes we actually serve.
+      if (
+        resolved.bootstrap.installScriptSha256 !== undefined &&
+        assets.installScript !== undefined &&
+        resolved.bootstrap.installScriptSha256 !== assets.installScript.sha256
+      ) {
+        throw new Error('configured installScriptSha256 does not match the served asset')
+      }
+      if (
+        resolved.bootstrap.bootstrapArtifactSha256 !== undefined &&
+        assets.bootstrapArtifact !== undefined &&
+        resolved.bootstrap.bootstrapArtifactSha256 !== assets.bootstrapArtifact.sha256
+      ) {
+        throw new Error(
+          'configured bootstrapArtifactSha256 does not match the served asset',
+        )
+      }
+      const installScriptSha256 =
+        resolved.bootstrap.installScriptSha256 ?? assets.installScript?.sha256
+      const bootstrapArtifactSha256 =
+        resolved.bootstrap.bootstrapArtifactSha256 ?? assets.bootstrapArtifact?.sha256
+      const bootstrapArtifactSize = assets.bootstrapArtifact?.size
       const enrollment = new BootstrapEnrollmentService({
         store,
         repo: gateways,
@@ -102,12 +137,18 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
         ...(resolved.bootstrap.initialReleaseDigest === undefined
           ? {}
           : { initialReleaseDigest: resolved.bootstrap.initialReleaseDigest }),
-        ...(resolved.bootstrap.installScriptSha256 === undefined
+        ...(installScriptSha256 === undefined ? {} : { installScriptSha256 }),
+        ...(bootstrapArtifactSha256 === undefined ? {} : { bootstrapArtifactSha256 }),
+        ...(bootstrapArtifactSize === undefined ? {} : { bootstrapArtifactSize }),
+        ...(resolved.bootstrap.platformArch === undefined &&
+        resolved.bootstrap.minimumGlibc === undefined
           ? {}
-          : { installScriptSha256: resolved.bootstrap.installScriptSha256 }),
-        ...(resolved.bootstrap.bootstrapArtifactSha256 === undefined
-          ? {}
-          : { bootstrapArtifactSha256: resolved.bootstrap.bootstrapArtifactSha256 }),
+          : {
+              platform: {
+                arch: resolved.bootstrap.platformArch ?? hostArch(),
+                minimumGlibc: resolved.bootstrap.minimumGlibc ?? '2.28',
+              },
+            }),
         logger,
       })
       gateway.attachEnrollmentService(enrollment)
@@ -117,6 +158,9 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
         port: resolved.bootstrap.port,
         service: enrollment,
         logger,
+        ...(assets.installScript === undefined && assets.bootstrapArtifact === undefined
+          ? {}
+          : { assets }),
       })
       await bootstrap.start()
     }

@@ -13,9 +13,17 @@
 import type { RepositoryHandle, StoreService } from '../../core/store/index.js'
 import type { GATEWAYS_STATEMENTS } from '../../gateways/repository.js'
 import type { ControlPki } from '../pki.js'
+import { ENROLLMENT_POP_DOMAIN } from '@starhive/contracts'
 
 /** Domain separator for every enrollment proof-of-possession signature. */
-export const POP_DOMAIN_SEPARATOR = 'starhive-enrollment-v1'
+export const POP_DOMAIN_SEPARATOR = ENROLLMENT_POP_DOMAIN
+
+export type {
+  BootstrapClaimResult,
+  BootstrapPublicDescriptor,
+  EnrollmentDeviceConfig,
+  InitialReleaseGrant,
+} from '@starhive/contracts'
 
 export const DEFAULT_CHALLENGE_TTL_MS = 60_000
 export const DEFAULT_CLAIM_TTL_MS = 24 * 60 * 60 * 1_000
@@ -107,51 +115,6 @@ export interface BootstrapLogger {
   error(message: string, meta?: unknown): void
 }
 
-/** Public trust descriptor produced for the management API (§2.1). */
-export interface BootstrapPublicDescriptor {
-  readonly schemaVersion: 1
-  readonly instanceId: string
-  readonly routeId: string
-  readonly bootstrapUrl: string
-  readonly mtlsUrl: string
-  readonly caPem: string
-  readonly caPemSha256: string
-  readonly bootstrapServerSpkiSha256: string
-  readonly installScriptSha256?: string
-  readonly bootstrapArtifactSha256?: string
-}
-
-/** Device config returned with the certificate; endpoints are public. */
-export interface EnrollmentDeviceConfig {
-  readonly schemaVersion: 1
-  readonly controlInstanceId: string
-  readonly routeId: string
-  readonly mtlsUrl: string
-  readonly caPemSha256: string
-  readonly bootstrapServerSpkiSha256: string
-}
-
-/** Initial install authorization; `releaseDigest` is configured by WP05. */
-export interface InitialReleaseGrant {
-  readonly scope: 'install'
-  readonly operationId: string
-  readonly deviceId: string
-  readonly enrollmentId: string
-  readonly releaseDigest: string | null
-  readonly expiresAt: string
-}
-
-/** The exact object persisted and replayed by resume (no device key). */
-export interface BootstrapClaimResult {
-  readonly deviceId: string
-  readonly enrollmentId: string
-  readonly identityGeneration: number
-  readonly certificate: string
-  readonly caBundle: string
-  readonly config: EnrollmentDeviceConfig
-  readonly initialReleaseGrant: InitialReleaseGrant
-}
-
 export interface BootstrapEnrollmentOptions {
   readonly store: StoreService
   readonly repo: RepositoryHandle<typeof GATEWAYS_STATEMENTS>
@@ -168,6 +131,9 @@ export interface BootstrapEnrollmentOptions {
   readonly initialReleaseDigest?: string
   readonly installScriptSha256?: string
   readonly bootstrapArtifactSha256?: string
+  readonly bootstrapArtifactSize?: number
+  /** Target platform of the packed bootstrap artifact; defaults to this host. */
+  readonly platform?: { readonly arch: 'x64' | 'arm64'; readonly minimumGlibc: string }
   readonly now?: () => number
   readonly logger?: BootstrapLogger
   /** Test seam for crash points; production uses the real OpenSSL issuer. */

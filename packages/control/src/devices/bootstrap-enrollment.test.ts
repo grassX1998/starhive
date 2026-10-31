@@ -34,6 +34,7 @@ import {
   type BootstrapClaimBody,
   type BootstrapResumeBody,
 } from '../transport/bootstrap/enrollment.js'
+import type { BootstrapAssets } from '../transport/bootstrap/assets.js'
 import { BootstrapServer } from '../transport/bootstrap/server.js'
 import { BootstrapError, type BootstrapLogger } from '../transport/bootstrap/types.js'
 
@@ -136,6 +137,9 @@ function serviceFor(
     }) => { certificatePem: string; notAfter: string }
     afterIssueBeforeRespond?: () => void
     installScriptSha256?: string | undefined
+    bootstrapArtifactSha256?: string | undefined
+    bootstrapArtifactSize?: number | undefined
+    initialReleaseDigest?: string | undefined
   } = {},
 ): BootstrapEnrollmentService {
   const installScriptSha256 = Object.prototype.hasOwnProperty.call(
@@ -144,6 +148,8 @@ function serviceFor(
   )
     ? overrides.installScriptSha256
     : SCRIPT
+  const bootstrapArtifactSha256 =
+    overrides.bootstrapArtifactSha256 ?? ARTIFACT
   const service = new BootstrapEnrollmentService({
     store: stack.store,
     repo: stack.gateways,
@@ -153,9 +159,12 @@ function serviceFor(
     bootstrapPort: 0,
     mtlsUrl: 'wss://127.0.0.1:8791/node',
     publicBootstrapUrl: 'https://127.0.0.1:8843/bootstrap/v1',
-    initialReleaseDigest: RELEASE,
+    initialReleaseDigest: overrides.initialReleaseDigest ?? RELEASE,
     ...(installScriptSha256 === undefined ? {} : { installScriptSha256 }),
-    bootstrapArtifactSha256: ARTIFACT,
+    bootstrapArtifactSha256,
+    ...(overrides.bootstrapArtifactSize === undefined
+      ? {}
+      : { bootstrapArtifactSize: overrides.bootstrapArtifactSize }),
     now,
     logger: stack.log.logger,
     ...(overrides.issuer === undefined ? {} : { issuer: overrides.issuer }),
@@ -167,7 +176,10 @@ function serviceFor(
   return service
 }
 
-async function createStack(overrides: Parameters<typeof serviceFor>[2] = {}): Promise<Stack> {
+async function createStack(
+  overrides: Parameters<typeof serviceFor>[2] = {},
+  assets?: BootstrapAssets,
+): Promise<Stack> {
   const home = mkdtempSync(join(tmpdir(), 'starhive-bootstrap-'))
   const store = new StoreService({ home })
   const gateways = openGatewaysRepository(store)
@@ -196,6 +208,7 @@ async function createStack(overrides: Parameters<typeof serviceFor>[2] = {}): Pr
     port: 0,
     service,
     logger: log.logger,
+    ...(assets === undefined ? {} : { assets }),
   })
   await server.start()
   return {
@@ -266,6 +279,39 @@ function post(
     )
     request.on('error', reject)
     if (payload !== undefined) request.write(payload)
+    request.end()
+  })
+}
+
+function requestRaw(
+  stack: Stack,
+  path: string,
+  method = 'GET',
+  headers: Record<string, string> = {},
+): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const request = httpsRequest(
+      {
+        host: '127.0.0.1',
+        port: stack.server.port,
+        path,
+        method,
+        ca: stack.caPem,
+        headers,
+      },
+      (response) => {
+        const chunks: Buffer[] = []
+        response.on('data', (chunk: Buffer) => chunks.push(chunk))
+        response.on('end', () => {
+          resolve({
+            status: response.statusCode ?? 0,
+            headers: response.headers,
+            body: Buffer.concat(chunks),
+          })
+        })
+      },
+    )
+    request.on('error', reject)
     request.end()
   })
 }
@@ -884,6 +930,65 @@ describe('public descriptor and command', () => {
     const decoded = Buffer.from(String(encoded), 'base64').toString('utf8')
     expect(JSON.parse(decoded)).toEqual(descriptor)
     expect(decoded).not.toContain(created.token)
+  })
+
+  it('serves the install script and artifact as exact pinned blobs', async () => {
+    const installScript = Buffer.from('#!/bin/bash\necho trusted\n', 'utf8')
+    const artifact = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0xde, 0xad, 0xbe, 0xef])
+    const assets: BootstrapAssets = {
+      installScript: {
+        bytes: installScript,
+        size: installScript.length,
+        sha256: createHash('sha256').update(installScript).digest('hex'),
+      },
+      bootstrapArtifact: {
+        bytes: artifact,
+        size: artifact.length,
+        sha256: createHash('sha256').update(artifact).digest('hex'),
+      },
+    }
+    const assetStack = await createStack(
+      {
+        installScriptSha256: assets.installScript?.sha256,
+        bootstrapArtifactSha256: assets.bootstrapArtifact?.sha256,
+        bootstrapArtifactSize: assets.bootstrapArtifact?.size,
+      },
+      assets,
+    )
+    try {
+      const script = await requestRaw(assetStack, '/bootstrap/v1/install.sh')
+      expect(script.status).toBe(200)
+      expect(script.body.equals(installScript)).toBe(true)
+      expect(script.headers['content-length']).toBe(String(installScript.length))
+      expect(script.headers['content-type']).toContain('text/x-shellscript')
+      const etag = script.headers.etag
+      expect(typeof etag).toBe('string')
+
+      const cached = await requestRaw(assetStack, '/bootstrap/v1/install.sh', 'GET', {
+        'if-none-match': String(etag),
+      })
+      expect(cached.status).toBe(304)
+      expect(cached.body.length).toBe(0)
+
+      const blob = await requestRaw(assetStack, '/bootstrap/v1/bootstrap.tar.gz')
+      expect(blob.status).toBe(200)
+      expect(blob.body.equals(artifact)).toBe(true)
+      expect(blob.headers['content-length']).toBe(String(artifact.length))
+
+      expect((await requestRaw(assetStack, '/bootstrap/v1/install.sh', 'POST')).status).toBe(405)
+      expect((await requestRaw(assetStack, '/bootstrap/v1/../install.sh')).status).toBe(404)
+      expect((await requestRaw(assetStack, '/bootstrap/v1/install.sh?x=1')).status).toBe(404)
+      expect((await requestRaw(assetStack, '/bootstrap/v1/%2e%2e/install.sh')).status).toBe(404)
+
+      const descriptor = assetStack.service.buildPublicDescriptor()
+      expect(descriptor.installScriptSha256).toBe(assets.installScript?.sha256)
+      expect(descriptor.bootstrapArtifactSha256).toBe(assets.bootstrapArtifact?.sha256)
+      expect(descriptor.bootstrapArtifactSize).toBe(artifact.length)
+    } finally {
+      await assetStack.server.stop()
+      assetStack.store.close()
+      rmSync(assetStack.home, { recursive: true, force: true })
+    }
   })
 
   it('refuses to build a command without the install script digest', () => {

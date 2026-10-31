@@ -39,7 +39,9 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   canonicalJson,
+  deviceIdSchema,
   enrollmentClaimRequestSchema,
+  enrollmentIdSchema,
   installIdSchema,
   newDeviceId,
   p256SpkiDerSchema,
@@ -81,6 +83,18 @@ const CLAIM_TICKET_PER_MINUTE = 5
 const CLAIM_CONCURRENCY = 4
 const CHALLENGE_PER_MINUTE = 60
 const SERIAL_RESERVATION_ATTEMPTS = 8
+/** WP00 candidate lower bound; the packer records the real artifact value. */
+const DEFAULT_MINIMUM_GLIBC = '2.28'
+
+function hostBootstrapArch(): 'x64' | 'arm64' {
+  if (process.arch === 'arm64') return 'arm64'
+  if (process.arch === 'x64') return 'x64'
+  throw new BootstrapError(
+    'INVALID_REQUEST',
+    500,
+    `unsupported bootstrap architecture: ${process.arch}`,
+  )
+}
 
 const ticketSecretSchema = z
   .string()
@@ -283,6 +297,8 @@ export class BootstrapEnrollmentService {
   readonly #initialReleaseDigest: string | undefined
   readonly #installScriptSha256: string | undefined
   readonly #bootstrapArtifactSha256: string | undefined
+  readonly #bootstrapArtifactSize: number | undefined
+  readonly #platform: { readonly arch: 'x64' | 'arm64'; readonly minimumGlibc: string }
   readonly #now: () => number
   readonly #log: BootstrapEnrollmentOptions['logger']
   readonly #issuer: BootstrapEnrollmentOptions['issuer']
@@ -315,6 +331,11 @@ export class BootstrapEnrollmentService {
     this.#initialReleaseDigest = options.initialReleaseDigest
     this.#installScriptSha256 = options.installScriptSha256
     this.#bootstrapArtifactSha256 = options.bootstrapArtifactSha256
+    this.#bootstrapArtifactSize = options.bootstrapArtifactSize
+    this.#platform = options.platform ?? {
+      arch: hostBootstrapArch(),
+      minimumGlibc: DEFAULT_MINIMUM_GLIBC,
+    }
     this.#now = options.now ?? Date.now
     this.#log = options.logger
     this.#issuer = options.issuer
@@ -585,7 +606,7 @@ export class BootstrapEnrollmentService {
       routeId: this.#routeId,
       bootstrapUrl: this.#bootstrapUrl,
       mtlsUrl: this.#mtlsUrl,
-      caPem: this.#caPem,
+      caPemBase64: Buffer.from(this.#caPem, 'utf8').toString('base64'),
       caPemSha256: this.#caPemSha256,
       bootstrapServerSpkiSha256: this.#serverSpkiSha256,
       ...(this.#installScriptSha256 === undefined
@@ -594,6 +615,14 @@ export class BootstrapEnrollmentService {
       ...(this.#bootstrapArtifactSha256 === undefined
         ? {}
         : { bootstrapArtifactSha256: this.#bootstrapArtifactSha256 }),
+      ...(this.#bootstrapArtifactSize === undefined
+        ? {}
+        : { bootstrapArtifactSize: this.#bootstrapArtifactSize }),
+      platform: {
+        arch: this.#platform.arch,
+        minimumGlibc: this.#platform.minimumGlibc,
+      },
+      issuedAt: Math.floor(this.#now() / 1_000),
     }
   }
 
@@ -617,7 +646,7 @@ export class BootstrapEnrollmentService {
     if (!descriptor.bootstrapUrl.startsWith('https://') || descriptor.bootstrapUrl.includes("'")) {
       throw new BootstrapError('INVALID_REQUEST', 400, 'bootstrap URL is not a safe https URL')
     }
-    const caBase64 = Buffer.from(descriptor.caPem, 'utf8').toString('base64')
+    const caBase64 = descriptor.caPemBase64
     const pinBase64 = Buffer.from(descriptor.bootstrapServerSpkiSha256, 'hex').toString(
       'base64',
     )
@@ -1058,8 +1087,8 @@ export class BootstrapEnrollmentService {
     if (certificate === undefined) {
       throw new BootstrapError('PKI_STATE_INVALID', 500, 'claim has no persisted certificate')
     }
-    const deviceId = String(claim.device_id)
-    const enrollmentId = String(claim.enrollment_id)
+    const deviceId = deviceIdSchema.parse(String(claim.device_id))
+    const enrollmentId = enrollmentIdSchema.parse(String(claim.enrollment_id))
     const operationId = readString(claim.operation_id)
     if (operationId === undefined) {
       throw new BootstrapError('PKI_STATE_INVALID', 500, 'claim has no install operation')
