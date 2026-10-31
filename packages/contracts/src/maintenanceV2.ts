@@ -202,15 +202,15 @@ export const maintenanceCommandPayloadSchema = z
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: [path], message })
     }
 
-    if (command.kind === 'upgrade') {
+    if (command.kind === 'upgrade' || command.kind === 'supervisor-upgrade') {
       if (command.expectedCurrentDigest === null) {
-        issue('expectedCurrentDigest', 'upgrade requires expectedCurrentDigest')
+        issue('expectedCurrentDigest', `${command.kind} requires expectedCurrentDigest`)
       }
       if (command.targetDigest === null) {
-        issue('targetDigest', 'upgrade requires targetDigest')
+        issue('targetDigest', `${command.kind} requires targetDigest`)
       }
       if (command.manifestDigest === null) {
-        issue('manifestDigest', 'upgrade requires manifestDigest')
+        issue('manifestDigest', `${command.kind} requires manifestDigest`)
       }
     }
     if (command.kind === 'rollback') {

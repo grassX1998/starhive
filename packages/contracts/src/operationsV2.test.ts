@@ -60,6 +60,7 @@ describe('OTA operation states', () => {
       'retired',
     ])
     expect(OTA_OPERATION_KINDS).toEqual(['install', ...MAINTENANCE_OPERATION_KINDS])
+    expect(MAINTENANCE_OPERATION_KINDS).toContain('supervisor-upgrade')
   })
 
   it('keeps blocked states inside the mutation-slot set', () => {

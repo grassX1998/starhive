@@ -50,6 +50,7 @@ import {
   writeHandshake,
   type SupervisorHandshake,
 } from './launch-state.js'
+import { reconcileHandoverOnStartup } from './handover.js'
 import {
   MaintenanceClient,
   newMaintenanceEpoch,
@@ -208,6 +209,12 @@ export class SupervisorService {
       }
     }
 
+    // The running supervisor's own release is independent from the business
+    // release after a supervisor-upgrade (§7.4/§13).
+    if (this.store.getMeta('supervisorDigest') === undefined) {
+      this.store.setMeta('supervisorDigest', options.releaseDigest)
+    }
+
     const nonce = options.bootNonce ?? process.env.STARHIVE_BOOT_NONCE
     if (nonce !== undefined && !isBootNonce(nonce)) {
       throw new Error('STARHIVE_BOOT_NONCE must be 32 lowercase hex')
@@ -288,6 +295,7 @@ export class SupervisorService {
           }
         },
         emitEvent: (intent, event) => this.#emitOtaEvent(intent, event),
+        emitResult: (intent, result) => this.#emitResult(intent.operationId, result),
         sendProgress: (payload) => {
           // Volatile only: download progress never enters the durable inbox.
           if (this.client.isReady) this.client.sendVolatile('maintenance.progress', payload)
@@ -427,6 +435,21 @@ export class SupervisorService {
       this.#options.handshakePath ?? join(this.#options.home, 'run', 'handshake'),
       this.handshake,
     )
+    // A hard reboot or a killed helper leaves the handover journal behind.
+    // Confirm only after the startup handshake exists; the helper treats that
+    // confirmation as local readiness and never waits on the network.
+    const handover = reconcileHandoverOnStartup({
+      supervisorRoot: this.#options.home,
+      launchStatePath: join(this.#options.home, 'launch-state'),
+      runningDigest: this.#options.releaseDigest,
+    })
+    if (handover !== 'none') {
+      this.store.setMeta('supervisorDigest', this.#options.releaseDigest)
+      this.#logger.info('[starhive-supervisor] handover journal reconciled', {
+        action: handover,
+        releaseDigest: this.#options.releaseDigest,
+      })
+    }
 
     this.client.onDurable('maintenance.command', (context) => this.#onCommand(context))
     this.client.onDurable('maintenance.reconcile', (context) => this.#onReconcile(context))
@@ -586,7 +609,9 @@ export class SupervisorService {
       .activeIntents()
       .filter(
         (intent) =>
-          (intent.kind === 'upgrade' || intent.kind === 'rollback') &&
+          (intent.kind === 'upgrade' ||
+            intent.kind === 'rollback' ||
+            intent.kind === 'supervisor-upgrade') &&
           !TERMINAL_INTENT_STATES.has(intent.state),
       )
   }

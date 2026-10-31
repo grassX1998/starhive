@@ -34,6 +34,12 @@ export const MAINTENANCE_OPERATION_KINDS = [
   'rollback',
   'rotate-identity',
   'uninstall',
+  /**
+   * Independent supervisor self-upgrade (§7.4/§13). The payload shape matches
+   * `upgrade`; `targetDigest` is the supervisor release to publish under
+   * `supervisor/releases/<digest>`. The business broker keeps running.
+   */
+  'supervisor-upgrade',
 ] as const
 export type MaintenanceOperationKind = (typeof MAINTENANCE_OPERATION_KINDS)[number]
 

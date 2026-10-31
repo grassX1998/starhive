@@ -33,16 +33,20 @@ import {
 import {
   NOOP_LOGGER,
   acquireInstallLock,
-  createRepairIdentity,
+  clearRepairCandidate,
   ensureInstallSlot,
   inspectExistingInstall,
   loadOrCreateIdentity,
+  loadOrCreateRepairCandidate,
   persistRepairIdentity,
   readClaimCache,
+  readRepairCandidateClaim,
   resolveDataDir,
   writeClaimCache,
+  writeRepairCandidateClaim,
   type BootstrapIdentity,
   type BootstrapLogger,
+  type ClaimCache,
 } from './state.js'
 import {
   parseChallenge,
@@ -124,6 +128,7 @@ function claimBody(
   identity: BootstrapIdentity,
   challengeRow: BootstrapChallenge,
   ticket: string,
+  purpose?: 'recovery',
 ): Record<string, unknown> {
   return buildClaimBody(
     {
@@ -135,6 +140,7 @@ function claimBody(
       challengeId: challengeRow.challengeId,
     },
     ticket,
+    purpose,
   )
 }
 
@@ -157,11 +163,16 @@ async function claimOrResume(
   identity: BootstrapIdentity,
   ticket: string | undefined,
   logger: BootstrapLogger,
+  purpose?: 'recovery',
 ): Promise<BootstrapClaimResult> {
   if (ticket !== undefined) {
     try {
       const row = await challenge(http)
-      return await http.post('/claims', claimBody(trusted, identity, row, ticket), parseClaimResult)
+      return await http.post(
+        '/claims',
+        claimBody(trusted, identity, row, ticket, purpose),
+        parseClaimResult,
+      )
     } catch (error) {
       if (!CLAIM_RETRY_CODES.has(bootstrapErrorCode(error))) throw error
       logger.warn('ticket could not be redeemed; trying claim resume', {
@@ -173,15 +184,15 @@ async function claimOrResume(
   return resumeClaim(http, trusted, identity)
 }
 
-function cachedClaim(
-  dataDir: string,
+function parseCachedClaim(
+  value: unknown,
   descriptor: BootstrapPublicDescriptor,
   identity: BootstrapIdentity,
+  label: string,
 ): BootstrapClaimResult | undefined {
-  const value = readClaimCache(dataDir)
   if (value === undefined) return undefined
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new BootstrapClientError('IDENTITY_CORRUPT', 'claim cache is malformed')
+    throw new BootstrapClientError('IDENTITY_CORRUPT', `${label} is malformed`)
   }
   const cache = value as Record<string, unknown>
   if (
@@ -190,9 +201,46 @@ function cachedClaim(
     cache.installId !== identity.installId ||
     cache.attemptId !== identity.attemptId
   ) {
-    throw new BootstrapClientError('IDENTITY_CORRUPT', 'claim cache belongs to another install')
+    throw new BootstrapClientError('IDENTITY_CORRUPT', `${label} belongs to another install`)
   }
   return parseClaimResult(cache.result)
+}
+
+function cachedClaim(
+  dataDir: string,
+  descriptor: BootstrapPublicDescriptor,
+  identity: BootstrapIdentity,
+): BootstrapClaimResult | undefined {
+  return parseCachedClaim(readClaimCache(dataDir), descriptor, identity, 'claim cache')
+}
+
+function cachedRepairClaim(
+  dataDir: string,
+  descriptor: BootstrapPublicDescriptor,
+  identity: BootstrapIdentity,
+): BootstrapClaimResult | undefined {
+  return parseCachedClaim(
+    readRepairCandidateClaim(dataDir),
+    descriptor,
+    identity,
+    'repair claim cache',
+  )
+}
+
+function claimCacheRecord(
+  descriptor: BootstrapPublicDescriptor,
+  identity: BootstrapIdentity,
+  result: BootstrapClaimResult,
+  now: () => number,
+): ClaimCache {
+  return {
+    schemaVersion: 1,
+    controlInstanceId: descriptor.instanceId,
+    installId: identity.installId,
+    attemptId: identity.attemptId,
+    receivedAt: new Date(now()).toISOString(),
+    result,
+  }
 }
 
 function cacheClaim(
@@ -202,20 +250,28 @@ function cacheClaim(
   result: BootstrapClaimResult,
   now: () => number,
 ): void {
-  writeClaimCache(dataDir, {
-    schemaVersion: 1,
-    controlInstanceId: descriptor.instanceId,
-    installId: identity.installId,
-    attemptId: identity.attemptId,
-    receivedAt: new Date(now()).toISOString(),
-    result,
-  })
+  writeClaimCache(dataDir, claimCacheRecord(descriptor, identity, result, now))
+}
+
+function cacheRepairClaim(
+  dataDir: string,
+  descriptor: BootstrapPublicDescriptor,
+  identity: BootstrapIdentity,
+  result: BootstrapClaimResult,
+  now: () => number,
+): void {
+  writeRepairCandidateClaim(dataDir, claimCacheRecord(descriptor, identity, result, now))
 }
 
 /**
  * Repair only the local identity from a recovery-purpose ticket (§7.5).
  * A join ticket is rejected by control; this path never creates a device,
  * fetches a release or starts services. The result is a pending enrollment.
+ *
+ * The candidate attempt id/key is persisted **before** the first request and
+ * resumed idempotently: a lost response, power cut or process exit replays the
+ * same attempt (claim → resume) instead of minting a second identity. The
+ * current identity is replaced only after the claim validates.
  */
 async function runRepair(
   options: BootstrapRunOptions,
@@ -224,50 +280,66 @@ async function runRepair(
   now: () => number,
   logger: BootstrapLogger,
 ): Promise<BootstrapRunResult> {
-  if (options.ticket === undefined) {
-    throw new BootstrapClientError(
-      'TICKET_INVALID',
-      'repair requires a recovery-purpose enrollment ticket',
+  ensureInstallSlot(dataDir, trusted.descriptor.instanceId)
+  const lock = acquireInstallLock(dataDir)
+  try {
+    const candidate = loadOrCreateRepairCandidate(
+      dataDir,
+      trusted.descriptor.instanceId,
+      now,
     )
-  }
-  const identity = createRepairIdentity(dataDir)
-  const http = httpFor(trusted, options.http)
-  const challengeRow = await challenge(http)
-  const claim = await http.post(
-    '/claims',
-    buildClaimBody(
-      {
-        descriptor: trusted.descriptor,
-        attemptId: identity.attemptId,
-        installId: identity.installId,
-        spkiDer: identity.spkiDer,
-        privateKey: identity.privateKey,
-        challengeId: challengeRow.challengeId,
-      },
-      options.ticket,
-      'recovery',
-    ),
-    parseClaimResult,
-  )
-  validateClaimResult(claim, trusted, identity, now())
-  installPkiGeneration(dataDir, claim.identityGeneration, claim, identity)
-  writeBrokerConfig(dataDir, claim, identity)
-  persistRepairIdentity(dataDir, identity)
-  logger.warn('identity repaired locally; the device is pending re-approval', {
-    deviceId: claim.deviceId,
-    enrollmentId: claim.enrollmentId,
-    identityGeneration: claim.identityGeneration,
-  })
-  return {
-    controlInstanceId: claim.config.controlInstanceId,
-    installId: identity.installId,
-    deviceId: claim.deviceId,
-    enrollmentId: claim.enrollmentId,
-    identityGeneration: claim.identityGeneration,
-    releaseDigest: '',
-    pkiGenerationPath: `pki/generations/${claim.identityGeneration}`,
-    service: undefined,
-    repaired: true,
+    const identity = candidate.identity
+    if (candidate.created && options.ticket === undefined) {
+      throw new BootstrapClientError(
+        'TICKET_INVALID',
+        'repair requires a recovery-purpose enrollment ticket',
+      )
+    }
+    logger.info('repair candidate ready', {
+      installId: identity.installId,
+      attemptId: identity.attemptId,
+      resumed: !candidate.created,
+    })
+
+    const http = httpFor(trusted, options.http)
+    let claim = cachedRepairClaim(dataDir, trusted.descriptor, identity)
+    if (claim === undefined) {
+      claim = await claimOrResume(
+        http,
+        trusted,
+        identity,
+        options.ticket,
+        logger,
+        'recovery',
+      )
+      // Persist immediately: the certificate is already issued on control.
+      cacheRepairClaim(dataDir, trusted.descriptor, identity, claim, now)
+    } else {
+      logger.info('using the persisted repair claim result')
+    }
+    validateClaimResult(claim, trusted, identity, now())
+    installPkiGeneration(dataDir, claim.identityGeneration, claim, identity)
+    writeBrokerConfig(dataDir, claim, identity)
+    persistRepairIdentity(dataDir, identity)
+    clearRepairCandidate(dataDir)
+    logger.warn('identity repaired locally; the device is pending re-approval', {
+      deviceId: claim.deviceId,
+      enrollmentId: claim.enrollmentId,
+      identityGeneration: claim.identityGeneration,
+    })
+    return {
+      controlInstanceId: claim.config.controlInstanceId,
+      installId: identity.installId,
+      deviceId: claim.deviceId,
+      enrollmentId: claim.enrollmentId,
+      identityGeneration: claim.identityGeneration,
+      releaseDigest: '',
+      pkiGenerationPath: `pki/generations/${claim.identityGeneration}`,
+      service: undefined,
+      repaired: true,
+    }
+  } finally {
+    lock.release()
   }
 }
 

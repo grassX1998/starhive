@@ -211,6 +211,61 @@ export function installRelease(
   }
 }
 
+/**
+ * Publish only the supervisor runtime of a verified release under
+ * `supervisor/releases/<digest>` for an independent supervisor upgrade
+ * (§7.4/§13). Business releases stay untouched.
+ */
+export function installSupervisorRelease(
+  supervisorRoot: string,
+  fetchedRoot: string,
+  manifest: ReleaseManifest,
+): string {
+  verifyReleaseTree(fetchedRoot, manifest)
+  const releases = join(supervisorRoot, 'releases')
+  ensurePrivateDir(supervisorRoot)
+  ensurePrivateDir(releases)
+  const final = join(releases, manifest.releaseDigest)
+  const runtimeFiles = manifest.files.filter(
+    (file) =>
+      file.path === manifest.entry.node ||
+      file.path === manifest.entry.supervisor ||
+      file.path.startsWith('runtime/node/') ||
+      file.path.startsWith('runtime/supervisor/'),
+  )
+  if (
+    !runtimeFiles.some((file) => file.path === manifest.entry.node) ||
+    !runtimeFiles.some((file) => file.path === manifest.entry.supervisor)
+  ) {
+    throw new BootstrapClientError(
+      'BOOTSTRAP_MANIFEST_INVALID',
+      'release lacks the supervisor runtime',
+    )
+  }
+  if (existsSync(final)) {
+    for (const record of runtimeFiles) {
+      const full = join(final, record.path)
+      if (!existsSync(full)) {
+        throw new BootstrapClientError(
+          'BOOTSTRAP_MANIFEST_INVALID',
+          'supervisor release is incomplete',
+        )
+      }
+      verifyFileRecord(final, record)
+    }
+    return final
+  }
+  const stage = stageDirectory(releases, manifest.releaseDigest)
+  try {
+    copyFiles(fetchedRoot, stage, runtimeFiles)
+    publishDirectory(stage, final)
+  } catch (error) {
+    rmSync(stage, { recursive: true, force: true })
+    throw error
+  }
+  return final
+}
+
 /** Read and verify the release manifest produced by the fetcher. */
 export function loadReleaseManifest(
   fetchedRoot: string,

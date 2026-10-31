@@ -62,9 +62,16 @@ import type {
   FetchedRelease,
   ReleaseFetchInput,
 } from '../bootstrap/release-types.js'
-import { installRelease, verifyReleaseTree } from '../bootstrap/install.js'
+import { installRelease, installSupervisorRelease, verifyReleaseTree } from '../bootstrap/install.js'
 import { readClaimCache, type ClaimCache } from '../bootstrap/state.js'
 import { BrokerProcess } from './broker-process.js'
+import {
+  DEFAULT_HANDOVER_TIMEOUT_MS,
+  HANDOVER_JOURNAL_SCHEMA_VERSION,
+  createSupervisorHandoverPort,
+  type HandoverJournal,
+  type SupervisorHandoverPort,
+} from './handover.js'
 import {
   atomicWriteTextFile,
   isSha256Hex,
@@ -172,6 +179,9 @@ export interface ActivationJournal {
   busyReason?: string
   uncertainTasks?: boolean
   uncertainTaskIds?: readonly string[]
+  handoverPhase?: string
+  helperStarted?: boolean
+  helperPid?: number
   failure?: { readonly stage: string; readonly code: string; readonly detail: string }
   result?: string
   updatedAt?: string
@@ -227,6 +237,15 @@ export interface OtaLifecycleOptions {
   readonly logger?: OtaLogger
   /** Test seam: minimum free bytes required before staging. */
   readonly diskMarginBytes?: number
+  /** Independent supervisor upgrade (§7.4/§13). */
+  readonly supervisorDigest?: () => string | null
+  readonly handover?: SupervisorHandoverPort
+  readonly handoverTimeoutMs?: number
+  /** Durable terminal-result sink used by resume/reconcile paths. */
+  readonly emitResult?: (
+    intent: SupervisorIntent,
+    result: Parameters<OperationExecutionContext['emitResult']>[0],
+  ) => void
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -453,6 +472,7 @@ export class OtaLifecycle {
   readonly #now: () => Date
   readonly #sleep: (ms: number) => Promise<void>
   readonly #launchStatePath: string
+  readonly #handover: SupervisorHandoverPort
   #progressContext: { readonly operationId: string; readonly phaseSeq: number } | undefined
   #lastProgressAt: number | undefined
 
@@ -462,6 +482,13 @@ export class OtaLifecycle {
     this.#now = options.now ?? (() => new Date())
     this.#sleep = options.sleep ?? defaultSleep
     this.#launchStatePath = join(options.supervisorRoot, 'launch-state')
+    this.#handover =
+      options.handover ??
+      createSupervisorHandoverPort({
+        supervisorRoot: options.supervisorRoot,
+        launchStatePath: this.#launchStatePath,
+        ...(options.now === undefined ? {} : { now: options.now }),
+      })
     this.#broker =
       options.broker ??
       createOtaBrokerPort({
@@ -480,6 +507,7 @@ export class OtaLifecycle {
     this.registry = new OperationRegistry([
       this.#executor('upgrade'),
       this.#executor('rollback'),
+      this.#executor('supervisor-upgrade'),
     ])
   }
 
@@ -608,6 +636,8 @@ export class OtaLifecycle {
     try {
       if (kind === 'upgrade') {
         await this.#upgrade(command, journal, intent.state, commit, emit)
+      } else if (kind === 'supervisor-upgrade') {
+        await this.#supervisorUpgrade(command, journal, intent.state, commit, emit)
       } else {
         await this.#rollback(command, journal, intent.state, commit, emit)
       }
@@ -691,6 +721,246 @@ export class OtaLifecycle {
         emit,
       })
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // supervisor-upgrade (§7.4/§13)
+  // -------------------------------------------------------------------------
+
+  async #supervisorUpgrade(
+    command: OperationCommand,
+    journal: ActivationJournal,
+    state: string,
+    commit: (state: string, extra?: Partial<ActivationJournal>, durable?: boolean) => void,
+    emit: (
+      phase: OtaOperationState,
+      detail?: string,
+      errorCode?: GatewayErrorCode,
+      currentDigest?: string | null,
+    ) => void,
+  ): Promise<void> {
+    const target = command.targetDigest
+    if (target === null || !isSha256Hex(target)) {
+      throw new OtaError('INTERNAL', 'probing', 'supervisor-upgrade has no target digest')
+    }
+    let handover = this.#handover.read()
+    if (handover !== undefined && handover.operationId !== command.operationId) {
+      throw new OtaError(
+        'RECOVERY_REQUIRED',
+        'probing',
+        'another supervisor handover is still pending',
+        true,
+      )
+    }
+
+    // Restart/reconnect path: the handover journal is the local truth.
+    if (handover !== undefined) {
+      const running = this.#supervisorDigest()
+      if (
+        handover.newDigest === target &&
+        (handover.phase === 'confirmed' || running === target)
+      ) {
+        if (handover.phase !== 'confirmed') {
+          const nowIso = this.#now().toISOString()
+          handover = {
+            ...handover,
+            phase: 'confirmed',
+            confirmedAt: nowIso,
+            updatedAt: nowIso,
+          }
+          this.#handover.write(handover)
+        }
+        this.#options.store.setMeta('supervisorDigest', target)
+        if (state !== 'awaiting_connection') {
+          journal.handoverPhase = 'confirmed'
+          commit('awaiting_connection', {}, true)
+          emit(
+            'awaiting_connection',
+            'new supervisor is locally ready; waiting for maintenance reconcile',
+            undefined,
+            this.#currentDigest(),
+          )
+        }
+        return
+      }
+      if (handover.phase === 'rolled-back') {
+        this.#options.store.setMeta('supervisorDigest', handover.oldDigest)
+        journal.handoverPhase = 'rolled-back'
+        journal.result = 'rolled_back'
+        // Keep the intent active until the maintenance reconnect, so control
+        // receives the terminal fact even when the restart lost the response.
+        commit('awaiting_connection', {}, true)
+        emit(
+          'awaiting_connection',
+          handover.failure ?? 'supervisor handover rolled back to the previous release',
+          undefined,
+          this.#currentDigest(),
+        )
+        return
+      }
+      if (handover.phase === 'failed') {
+        this.#options.store.releaseMutationLock(command.operationId)
+        throw new OtaError(
+          'RECOVERY_REQUIRED',
+          'activating',
+          handover.failure ?? 'supervisor handover failed',
+          true,
+        )
+      }
+    }
+
+    if (state === 'accepted' || state === 'probing') {
+      const current = this.#supervisorDigest()
+      if (current === null) {
+        throw new OtaError(
+          'RECOVERY_REQUIRED',
+          'probing',
+          'running supervisor digest is unknown',
+          true,
+        )
+      }
+      if (
+        command.expectedCurrentDigest !== null &&
+        command.expectedCurrentDigest !== current
+      ) {
+        throw new OtaError(
+          'OPERATION_CONFLICT',
+          'probing',
+          'expected current supervisor digest does not match the running supervisor',
+        )
+      }
+      if (target === current) {
+        throw new OtaError(
+          'OPERATION_CONFLICT',
+          'probing',
+          'target supervisor release is already current',
+        )
+      }
+      journal.oldDigest = current
+      journal.newDigest = target
+      journal.stateVersion = this.#probeFacts().stateVersion
+      journal.probe = { currentSupervisorDigest: current }
+      commit('staging', { probe: journal.probe })
+      emit('staging', 'probing complete; staging the supervisor release')
+    }
+
+    if (journal.phase === 'staging') {
+      const fetched = await this.#stage(command, journal)
+      journal.stagingRoot = fetched.rootDir
+      commit('verifying', { stagingRoot: fetched.rootDir })
+      emit('verifying', 'supervisor release downloaded; verifying manifest and runtime tree')
+    }
+
+    if (journal.phase === 'verifying') {
+      const root = journal.stagingRoot
+      if (root === undefined) {
+        throw new OtaError('INTERNAL', 'verifying', 'staging root is missing')
+      }
+      const manifest = this.#verifyFetched(command, target, journal)
+      installSupervisorRelease(this.#options.supervisorRoot, root, manifest)
+      journal.manifestDigest = manifest.releaseDigest
+      commit('installing', { manifestDigest: manifest.releaseDigest })
+      emit('installing', 'supervisor runtime published under supervisor/releases/<digest>')
+    }
+
+    if (journal.phase === 'installing' || journal.phase === 'activating') {
+      if (journal.oldDigest === undefined) {
+        journal.oldDigest = this.#supervisorDigest() ?? ''
+      }
+      if (journal.newDigest === undefined) journal.newDigest = target
+      if (journal.phase !== 'activating') {
+        handover = this.#ensureHandoverJournal(command, journal, target)
+        journal.handoverPhase = handover.phase
+        commit('activating', {}, true)
+        emit('activating', 'handover journal committed durably; starting the fixed helper')
+      }
+      await this.#activateSupervisor(command, journal, commit, emit)
+    }
+  }
+
+  #ensureHandoverJournal(
+    command: OperationCommand,
+    journal: ActivationJournal,
+    target: string,
+  ): HandoverJournal {
+    const existing = this.#handover.read()
+    if (existing !== undefined) return existing
+    const nowIso = this.#now().toISOString()
+    const handover: HandoverJournal = {
+      schemaVersion: HANDOVER_JOURNAL_SCHEMA_VERSION,
+      operationId: command.operationId,
+      oldDigest: journal.oldDigest as string,
+      newDigest: target,
+      startTimeoutMs: this.#handoverTimeout(),
+      phase: 'prepared',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    }
+    this.#handover.write(handover)
+    return handover
+  }
+
+  async #activateSupervisor(
+    command: OperationCommand,
+    journal: ActivationJournal,
+    commit: (state: string, extra?: Partial<ActivationJournal>, durable?: boolean) => void,
+    emit: (
+      phase: OtaOperationState,
+      detail?: string,
+      errorCode?: GatewayErrorCode,
+      currentDigest?: string | null,
+    ) => void,
+  ): Promise<void> {
+    const handover = this.#handover.read()
+    if (handover === undefined || handover.operationId !== command.operationId) {
+      throw new OtaError(
+        'RECOVERY_REQUIRED',
+        'activating',
+        'handover journal disappeared or belongs to another operation',
+        true,
+      )
+    }
+    if (handover.phase === 'switched' && journal.helperStarted === true) {
+      // The helper owns the switch/restart from here. The next supervisor
+      // startup reads the journal and either confirms or restores the old one.
+      return
+    }
+    if (journal.helperStarted === true) return
+    const started = this.#handover.startHelper(handover)
+    if (!started.ok) {
+      journal.helperStarted = false
+      journal.failure = {
+        stage: 'activating',
+        code: 'RECOVERY_REQUIRED',
+        detail: (started.error ?? 'handover helper could not start').slice(0, 512),
+      }
+      this.#handover.remove()
+      throw new OtaError(
+        'RECOVERY_REQUIRED',
+        'activating',
+        journal.failure.detail,
+      )
+    }
+    journal.helperStarted = true
+    journal.helperPid = undefined
+    journal.handoverPhase = handover.phase
+    commit('activating', {}, true)
+    emit(
+      'activating',
+      'fixed handover helper started; the main unit will restart into the new supervisor',
+      undefined,
+      this.#currentDigest(),
+    )
+  }
+
+  #supervisorDigest(): string | null {
+    if (this.#options.supervisorDigest !== undefined) return this.#options.supervisorDigest()
+    const meta = this.#options.store.getMeta('supervisorDigest')
+    return meta !== undefined && isSha256Hex(meta) ? meta : null
+  }
+
+  #handoverTimeout(): number {
+    return this.#options.handoverTimeoutMs ?? DEFAULT_HANDOVER_TIMEOUT_MS
   }
 
   #probeUpgrade(
@@ -1258,6 +1528,10 @@ export class OtaLifecycle {
   async #reconcile(context: OperationReconcileContext): Promise<void> {
     const { payload } = context
     for (const intent of context.intents) {
+      if (intent.kind === 'supervisor-upgrade') {
+        this.#reconcileSupervisorUpgrade(intent, context)
+        continue
+      }
       if (intent.kind !== 'upgrade' && intent.kind !== 'rollback') continue
       const journal = readJournal(intent)
       const remote = payload.operations.find((op) => op.operationId === intent.operationId)
@@ -1309,6 +1583,92 @@ export class OtaLifecycle {
     }
   }
 
+  /**
+   * Reconnect completion for an independent supervisor upgrade. The local
+   * handover journal is authoritative for the supervisor release; control only
+   * needs to learn the terminal fact. A confirm that was lost before the
+   * restart is therefore completed on the next maintenance reconcile.
+   */
+  #reconcileSupervisorUpgrade(
+    intent: SupervisorIntent,
+    context: OperationReconcileContext,
+  ): void {
+    const handover = this.#handover.read()
+    if (handover === undefined || handover.operationId !== intent.operationId) return
+    const running = this.#supervisorDigest()
+    const journal = readJournal(intent)
+    const facts = this.#probeFacts()
+    if (handover.phase === 'confirmed' && running === handover.newDigest) {
+      this.#options.store.setMeta('supervisorDigest', handover.newDigest)
+      context.commit(
+        intent,
+        'succeeded',
+        intent.phaseSeq + 1,
+        {
+          ...journal,
+          phase: 'succeeded',
+          handoverPhase: 'confirmed',
+          result: 'succeeded',
+          updatedAt: this.#now().toISOString(),
+        },
+        { durable: true },
+      )
+      context.emitEvent(
+        {
+          phase: 'succeeded',
+          phaseSeq: intent.phaseSeq + 1,
+          currentDigest: facts.currentDigest,
+          detail: 'new supervisor confirmed and maintenance reconnected',
+        },
+        intent,
+      )
+      this.#options.emitResult?.(intent, {
+        status: 'succeeded',
+        phase: 'succeeded',
+        currentDigest: facts.currentDigest,
+        stateVersion: facts.stateVersion,
+        identityGeneration: facts.identityGeneration,
+      })
+      this.#options.store.releaseMutationLock(intent.operationId)
+      this.#handover.remove()
+      return
+    }
+    if (handover.phase === 'rolled-back') {
+      context.commit(
+        intent,
+        'rolled_back',
+        intent.phaseSeq + 1,
+        {
+          ...journal,
+          phase: 'rolled_back',
+          handoverPhase: 'rolled-back',
+          result: 'rolled_back',
+          updatedAt: this.#now().toISOString(),
+        },
+        { durable: true },
+      )
+      context.emitEvent(
+        {
+          phase: 'rolled_back',
+          phaseSeq: intent.phaseSeq + 1,
+          currentDigest: facts.currentDigest,
+          detail: handover.failure ?? 'supervisor handover rolled back to the previous release',
+        },
+        intent,
+      )
+      this.#options.emitResult?.(intent, {
+        status: 'rolled_back',
+        phase: 'rolled_back',
+        currentDigest: facts.currentDigest,
+        stateVersion: facts.stateVersion,
+        identityGeneration: facts.identityGeneration,
+        ...(handover.failure === undefined ? {} : { detail: handover.failure }),
+      })
+      this.#options.store.releaseMutationLock(intent.operationId)
+      this.#handover.remove()
+    }
+  }
+
   #handleFailure(
     kind: MaintenanceOperationKind,
     operationId: string,
@@ -1334,7 +1694,7 @@ export class OtaLifecycle {
     })
     journal.failure = { stage, code, detail }
     journal.result = kind === 'rollback' ? 'rollback_failed' : 'failed'
-    const switched = journal.switched === true
+    const switched = journal.switched === true || journal.helperStarted === true
     const recovery = error instanceof OtaError && error.recovery
     if (switched || recovery) {
       commit('recovery_required', {}, true)
@@ -1588,7 +1948,7 @@ export class OtaLifecycle {
       store: this.#options.store,
       intent,
       emitEvent: (event) => this.#options.emitEvent?.(intent, event),
-      emitResult: () => {},
+      emitResult: (result) => this.#options.emitResult?.(intent, result),
       commit: (state, phaseSeq, journal, options) =>
         this.#commit(
           intent.operationId,

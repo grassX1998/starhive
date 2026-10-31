@@ -247,6 +247,20 @@ export function upgradeCommand(options: {
   } as MaintenanceCommandPayload
 }
 
+/** Build a schema-valid independent supervisor upgrade command. */
+export function supervisorUpgradeCommand(options: {
+  operationId: string
+  currentDigest: string
+  targetDigest: string
+  stateVersion?: number
+  force?: boolean
+}): MaintenanceCommandPayload {
+  return {
+    ...upgradeCommand(options),
+    kind: 'supervisor-upgrade',
+  } as MaintenanceCommandPayload
+}
+
 /** Build a schema-valid rollback command (manifestDigest must be null). */
 export function rollbackCommand(options: {
   operationId: string

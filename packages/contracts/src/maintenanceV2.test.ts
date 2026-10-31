@@ -138,6 +138,11 @@ describe('maintenance.command', () => {
         }),
       ).success,
     ).toBe(true)
+    expect(
+      maintenanceCommandPayloadSchema.safeParse(
+        command({ kind: 'supervisor-upgrade' }),
+      ).success,
+    ).toBe(true)
   })
 
   it('rejects kind-specific digest mismatches and purge on non-uninstall', () => {
@@ -158,6 +163,11 @@ describe('maintenance.command', () => {
     expect(
       maintenanceCommandPayloadSchema.safeParse(
         command({ kind: 'rotate-identity', targetDigest: null }),
+      ).success,
+    ).toBe(false)
+    expect(
+      maintenanceCommandPayloadSchema.safeParse(
+        command({ kind: 'supervisor-upgrade', targetDigest: null }),
       ).success,
     ).toBe(false)
   })

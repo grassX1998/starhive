@@ -11,7 +11,12 @@ import {
   newMessageId,
 } from '@starhive/contracts'
 import { LoopbackServer } from '../core/test-helpers/loopback-server.js'
-import { verifyHandshake, writeLaunchState } from './launch-state.js'
+import { verifyHandshake, readLaunchState, writeLaunchState } from './launch-state.js'
+import {
+  readHandoverJournal,
+  writeHandoverJournal,
+  type HandoverJournal,
+} from './handover.js'
 import { SupervisorService } from './service.js'
 
 const DEVICE_ID = 'dev_testnode'
@@ -70,6 +75,38 @@ function requestIpc(path: string, request: unknown): Promise<Record<string, unkn
   })
 }
 
+function handoverJournal(newDigest: string, oldDigest: string): HandoverJournal {
+  const now = new Date().toISOString()
+  return {
+    schemaVersion: 1,
+    operationId: `op_${'f'.repeat(32)}`,
+    oldDigest,
+    newDigest,
+    startTimeoutMs: 1_000,
+    phase: 'switched',
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+function serviceOptions(releaseDigest: string): ConstructorParameters<typeof SupervisorService>[0] {
+  return {
+    home,
+    serverUrl: server.url,
+    deviceId: DEVICE_ID,
+    enrollmentId: ENROLLMENT_ID,
+    bootId: randomUUID(),
+    maintenanceEpoch: EPOCH,
+    supervisorVersion: '0.0.0-test',
+    releaseDigest,
+    heartbeatIntervalMs: 0,
+    reconnectDelayMs: 10,
+    reconnectMaxDelayMs: 20,
+    reconnectJitterMs: 0,
+    bootNonce: 'e'.repeat(32),
+  }
+}
+
 describe('SupervisorService', () => {
   it('adopts the bootstrap install digest when no OTA intent has recorded one', () => {
     writeLaunchState(join(home, 'launch-state'), {
@@ -94,6 +131,43 @@ describe('SupervisorService', () => {
       bootNonce: 'e'.repeat(32),
     })
     expect(service.store.getMeta('currentDigest')).toBe(RELEASE_DIGEST)
+  })
+
+  it('confirms a pending handover when the new supervisor starts', async () => {
+    const oldDigest = 'b'.repeat(64)
+    writeLaunchState(join(home, 'launch-state'), {
+      schemaVersion: '1',
+      candidateDigest: RELEASE_DIGEST,
+      lastGoodDigest: oldDigest,
+      operationId: `op_${'f'.repeat(32)}`,
+    })
+    writeHandoverJournal(home, handoverJournal(RELEASE_DIGEST, oldDigest))
+    service = new SupervisorService(serviceOptions(RELEASE_DIGEST))
+    await service.start()
+
+    expect(readHandoverJournal(home)?.phase).toBe('confirmed')
+    expect(service.store.getMeta('supervisorDigest')).toBe(RELEASE_DIGEST)
+  })
+
+  it('restores the old launch-state after a hard-reboot fallback', async () => {
+    const newDigest = 'c'.repeat(64)
+    writeLaunchState(join(home, 'launch-state'), {
+      schemaVersion: '1',
+      candidateDigest: newDigest,
+      lastGoodDigest: RELEASE_DIGEST,
+      operationId: `op_${'f'.repeat(32)}`,
+    })
+    writeHandoverJournal(home, handoverJournal(newDigest, RELEASE_DIGEST))
+    service = new SupervisorService(serviceOptions(RELEASE_DIGEST))
+    await service.start()
+
+    expect(readHandoverJournal(home)?.phase).toBe('rolled-back')
+    expect(readLaunchState(join(home, 'launch-state'))).toEqual({
+      schemaVersion: '1',
+      candidateDigest: RELEASE_DIGEST,
+      lastGoodDigest: RELEASE_DIGEST,
+      operationId: `op_${'f'.repeat(32)}`,
+    })
   })
 
   it('keeps maintenance ready when the broker cannot start', async () => {

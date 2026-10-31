@@ -13,13 +13,14 @@
  *
  * @module @starhive/node/supervisor/operations
  */
-import type {
-  CleanupState,
-  GatewayErrorCode,
-  MaintenanceCommandPayload,
-  MaintenanceOperationKind,
-  MaintenanceReconcilePayload,
-  OtaOperationState,
+import {
+  MAINTENANCE_OPERATION_KINDS,
+  type CleanupState,
+  type GatewayErrorCode,
+  type MaintenanceCommandPayload,
+  type MaintenanceOperationKind,
+  type MaintenanceReconcilePayload,
+  type OtaOperationState,
 } from '@starhive/contracts'
 import type { SupervisorIntent, SupervisorStore } from './state-store.js'
 
@@ -54,7 +55,13 @@ export interface OperationEvent {
 }
 
 export interface OperationResult {
-  readonly status: 'succeeded' | 'failed' | 'uncertain' | 'recovery_required'
+  readonly status:
+    | 'succeeded'
+    | 'failed'
+    | 'uncertain'
+    | 'recovery_required'
+    | 'rolled_back'
+    | 'rollback_failed'
   readonly phase: OtaOperationState
   readonly detail?: string
   readonly errorCode?: GatewayErrorCode
@@ -195,11 +202,9 @@ export class OperationRegistry {
   }
 }
 
-/** Placeholder registry installed by WP06 (all four kinds present, inert). */
+/** Placeholder registry installed by WP06 (all known kinds present, inert). */
 export function createPlaceholderOperationRegistry(): OperationRegistry {
   return new OperationRegistry(
-    (['upgrade', 'rollback', 'rotate-identity', 'uninstall'] as const).map(
-      createPlaceholderExecutor,
-    ),
+    MAINTENANCE_OPERATION_KINDS.map(createPlaceholderExecutor),
   )
 }
