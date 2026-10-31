@@ -17,7 +17,7 @@
     "lint": "dependency-cruiser packages/*/src scripts && eslint . && node scripts/check-package-deps.mjs && node scripts/check-web-externals.mjs",
     "lint:selftest": "node scripts/lint-selftest.mjs",
     "docs:check": "node scripts/docs-check.mjs",
-    "tmp:clean": "rm -rf .tmp/* && rm -f .artifacts/*.log .artifacts/rv3-*.json .artifacts/rv3-*.yml",
+    "tmp:clean": "node scripts/tmp-clean.mjs",
     "tmp": "mkdir -p .tmp"
   },
   "devDependencies": {

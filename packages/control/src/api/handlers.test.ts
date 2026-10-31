@@ -680,6 +680,22 @@ describe('resource, delete and audit endpoints (M2 web surface)', () => {
     expect(stream).toHaveBeenCalledWith({ attachId: 'att_1', cursor: 'abc' }, PRINCIPAL)
   })
 
+  it('accepts a v2 stream id in the legacy attach/terminate DTOs', async () => {
+    const attach = vi.fn(() => ({ attachId: 'att_v2' }))
+    const terminate = vi.fn(() => ({ terminated: true }))
+    const api = handler({ tty: { ...deps().tty, attach, terminate } })
+    const signal = new AbortController().signal
+    const streamId = 'tty:managed:$0:%0'
+
+    expect(
+      (await api('tty/attach', { deviceId: DEVICE, streamId, mode: 'agent' }, signal, {})).ok,
+    ).toBe(true)
+    expect(attach).toHaveBeenCalledWith({ deviceId: DEVICE, streamId, mode: 'agent' }, PRINCIPAL)
+
+    expect((await api('tty/terminate', { deviceId: DEVICE, streamId }, signal, {})).ok).toBe(true)
+    expect(terminate).toHaveBeenCalledWith({ deviceId: DEVICE, streamId }, PRINCIPAL)
+  })
+
   it('validates tty payloads before touching the tty surface', async () => {
     const attach = vi.fn()
     const api = handler({ tty: { ...deps().tty, attach } })

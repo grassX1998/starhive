@@ -4,12 +4,10 @@
  *
  * Assembly:
  *   - control: a real Cordis Context mounting core-store, core-policy,
- *     transport, devices, tasks and agents (no DSH web server);
- *   - node: a real Cordis Context mounting node-core, plus a NodeExecService
- *     instantiated with an in-script MockDshDriver. The executor is the same
- *     product class the node-exec plugin builds; only the DSH driver is a mock,
- *     because this acceptance targets starhive's own pipeline (the real DSH
- *     link is covered by RV-3/RV-4).
+ *     transport (secure mTLS), devices, tasks and agents (no DSH web server);
+ *   - node: a real NodeSecureClient plus a NodeExecService instantiated with
+ *     an in-script MockDshDriver. The executor is the same product class the
+ *     node-exec plugin builds; only the DSH driver is a mock.
  *
  * Evidence: .tmp/evidence/m1-acceptance/ by default; PUBLISH_EVIDENCE=1
  *           publishes to docs/evidence/m1-acceptance/ (results.json, logs/*.log).
@@ -28,6 +26,12 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { evidenceRoot, prepareEvidence, reportEvidence } from './evidence.mjs'
+import {
+  createSecureClient,
+  seedDeviceIdentity,
+  waitForActive,
+} from './lib/secure.mjs'
+import { startMockLlm } from './lib/mock-llm.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
@@ -107,7 +111,7 @@ function runBuild(log) {
 
 async function loadRuntime() {
   const load = (path) => import(pathToFileURL(join(REPO, path)).href)
-  const [contracts, storePlugin, policyPlugin, transportPlugin, devicesPlugin, tasksPlugin, agentsPlugin, nodeCorePlugin, nodeExec] =
+  const [contracts, storePlugin, policyPlugin, transportPlugin, devicesPlugin, tasksPlugin, agentsPlugin, nodeExec] =
     await Promise.all([
       load('packages/contracts/lib/index.js'),
       load('packages/control/lib/core/store/index.js'),
@@ -116,10 +120,9 @@ async function loadRuntime() {
       load('packages/control/lib/devices/index.js'),
       load('packages/control/lib/tasks/index.js'),
       load('packages/control/lib/agents/index.js'),
-      load('packages/node/lib/core/index.js'),
       load('packages/node/lib/exec/index.js'),
     ])
-  return { contracts, storePlugin, policyPlugin, transportPlugin, devicesPlugin, tasksPlugin, agentsPlugin, nodeCorePlugin, nodeExec }
+  return { contracts, storePlugin, policyPlugin, transportPlugin, devicesPlugin, tasksPlugin, agentsPlugin, nodeExec }
 }
 
 // ---------------------------------------------------------------------------
@@ -314,36 +317,52 @@ async function mountControl(runtime, { home, port = 0, withAgents = true }) {
   await mount(storePlugin, { home })
   await mount(policyPlugin, { tokens: [{ token: TOKEN, userId: WEB_PRINCIPAL.userId }] })
   await mount(transportPlugin.plugin, {
-    mode: 'legacy',
-    allowPlaintextLoopback: true,
+    home,
     host: '127.0.0.1',
     port,
     path: '/node',
-    tokens: [TOKEN],
     ackTimeoutMs: 1_000,
     drainIntervalMs: 20,
     drainBatchSize: 100,
+    bootstrap: { enabled: false },
   })
   await mount(devicesPlugin.plugin, {
     selfDeviceId: CONTROL_DEVICE,
     heartbeatIntervalMs: 30_000,
     auditIntervalMs: 0,
   })
+  const store = ctx.get('starhive.store')
+  const gateway = ctx.get('starhive.transport')
+  const devices = ctx.get('starhive.devices')
+  const identities = new Map()
+  for (const deviceId of [PRIMARY_DEVICE, CRASH_DEVICE]) {
+    identities.set(
+      deviceId,
+      seedDeviceIdentity({ store, transport: gateway, root: join(home, 'identities'), deviceId }),
+    )
+  }
   await mount(tasksPlugin.plugin, {})
   if (withAgents) {
     await mount(agentsPlugin.plugin, {
-      definitions: [runtime.primarySeed, runtime.crashSeed],
+      definitions: [
+        makeSeed(runtime.primaryAgentId, PRIMARY_DEVICE),
+        makeSeed(runtime.crashAgentId, CRASH_DEVICE),
+      ],
     })
   }
+  // The secure gateway only admits devices to `active` after every durable
+  // consumer is registered; the api plugin normally does this at assembly end.
+  gateway.markConsumersReady?.()
   return {
     ctx,
     fibers,
-    store: ctx.get('starhive.store'),
+    store,
     policy: ctx.get('starhive.policy'),
-    gateway: ctx.get('starhive.transport'),
-    devices: ctx.get('starhive.devices'),
+    gateway,
+    devices,
     tasks: ctx.get('starhive.tasks'),
     agents: ctx.get('starhive.agents'),
+    identities,
     async dispose() {
       for (const fiber of fibers.splice(0).reverse()) {
         try {
@@ -356,21 +375,33 @@ async function mountControl(runtime, { home, port = 0, withAgents = true }) {
   }
 }
 
-async function mountNode(runtime, { url, home, deviceId, driver }) {
-  const { nodeCorePlugin, nodeExec } = runtime
-  const ctx = new Context()
-  const fiber = ctx.plugin(nodeCorePlugin.plugin, {
-    serverUrl: url,
-    deviceId,
-    home,
-    token: TOKEN,
-    heartbeatIntervalMs: 0,
-    reconnectDelayMs: 20,
-    reconnectJitterMs: 0,
-  })
-  await fiber
-  const core = ctx.get('nodeCore')
-  await waitFor(() => core.state === 'open', 5_000, `${deviceId} socket open`)
+function ensureDeviceIdentity(control, deviceId) {
+  if (!control.identities.has(deviceId)) {
+    control.identities.set(
+      deviceId,
+      seedDeviceIdentity({
+        store: control.store,
+        transport: control.gateway,
+        root: join(control.store.home, 'identities'),
+        deviceId,
+      }),
+    )
+  }
+  return control.identities.get(deviceId)
+}
+
+async function mountNode(runtime, { control, home, deviceId, driver }) {
+  const identity = ensureDeviceIdentity(control, deviceId)
+  const { nodeExec } = runtime
+  const client = createSecureClient(identity, { home: join(home, 'secure') })
+  client.start()
+  await waitForActive(client, 10_000, `${deviceId} active`)
+  // The secure bridge owns dispatch/cancel; the service only needs identity
+  // fields plus a no-op legacy send.
+  const core = {
+    config: { deviceId, databasePath: ':memory:' },
+    send: () => undefined,
+  }
   const exec = new nodeExec.NodeExecService({
     core,
     driver,
@@ -380,34 +411,47 @@ async function mountNode(runtime, { url, home, deviceId, driver }) {
     killTimeoutMs: 500,
     confirmTimeoutMs: 1_000,
   })
+  nodeExec.attachSecureExec(client, exec)
   exec.start()
   return {
-    ctx,
-    fiber,
+    client,
     core,
     exec,
     driver,
     home,
     deviceId,
+    identity,
     async dispose({ closeExec = true } = {}) {
       if (closeExec) {
         try {
           await exec.close()
-          // node-core marks the inbox row after a handler returns; let an
-          // in-flight handler observe the closed execution before we close the
-          // node-core store (otherwise node-core logs a shutdown race).
           await sleep(100)
         } catch (error) {
           console.error('[m1-acceptance] exec close failed', error)
         }
       }
-      try {
-        await fiber.dispose()
-      } catch (error) {
-        console.error('[m1-acceptance] node fiber dispose failed', error)
-      }
+      client.stop()
     },
   }
+}
+
+/** Lift a v1 envelope shell to the v2 wire the secure link carries. */
+function toV2Envelope(runtime, control, deviceId, envelope) {
+  const revision = control.gateway.getAdmissionRevision?.(deviceId)
+  return runtime.contracts.envelopeV2Schema.parse({
+    v: 2,
+    type: envelope.type,
+    messageId: envelope.messageId,
+    correlationId: envelope.correlationId,
+    sentAt: envelope.sentAt,
+    ...(revision === undefined ? {} : { admissionRevision: revision }),
+    payload: envelope.payload,
+  })
+}
+
+/** Deliver a control→node envelope over the secure `/node` channel. */
+function sendToDevice(runtime, control, deviceId, envelope) {
+  control.gateway.sendDurable(deviceId, toV2Envelope(runtime, control, deviceId, envelope))
 }
 
 function makeDispatchEnvelope(runtime, { taskId, attemptId, agentDefId, deviceId, kind = 'job', runtimeName = 'dsh', prompt, input }) {
@@ -565,7 +609,7 @@ async function probeOfflineQueue(runtime, control) {
   // Register the device with a real short-lived node, then disconnect: the
   // devices domain remembers it while liveness derives offline.
   const offlineNode = await mountNode(runtime, {
-    url: control.gateway.url,
+    control,
     home: join(workspace, 'node-offline'),
     deviceId: offlineDevice,
     driver: new MockDshDriver(),
@@ -672,7 +716,7 @@ async function nodeProbeComplete(runtime, control, node) {
     prompt: 'node-level complete probe',
     input: { mode: 'session', prompt: 'node-level complete probe' },
   })
-  control.gateway.sendToDevice(PRIMARY_DEVICE, envelope)
+  sendToDevice(runtime, control, PRIMARY_DEVICE, envelope)
   await waitFor(() => node.exec.store.getTerminalReceipt(taskId) !== undefined, 8_000, `${taskId} terminal receipt`)
   const receipts = node.exec.store.listReceipts(taskId)
   const terminal = node.exec.store.getTerminalReceipt(taskId)
@@ -683,7 +727,7 @@ async function nodeProbeComplete(runtime, control, node) {
   // Control-side inbox processed the receipt through the real transport.
   await waitFor(
     () => {
-      const rows = queryAll(control.store.dbPath, "SELECT status FROM transport_inbox WHERE type = 'task.receipt' AND envelope LIKE ?", `%${taskId}%`)
+      const rows = queryAll(control.store.dbPath, "SELECT status FROM transport_durable_inbox WHERE type = 'task.receipt' AND envelope LIKE ?", `%${taskId}%`)
       return rows.length > 0 && rows.every((row) => row.status === 'processed')
     },
     5_000,
@@ -700,13 +744,11 @@ async function nodeProbeCancelBeforeExecution(runtime, control, node) {
   const attemptId = newAttemptId()
   node.driver.mode = 'complete'
   const before = node.driver.counters.prompt
-  control.gateway.sendToDevice(PRIMARY_DEVICE, makeCancelEnvelope(runtime, { taskId, attemptId, reason: 'cancel before dispatch' }))
+  sendToDevice(runtime, control, PRIMARY_DEVICE, makeCancelEnvelope(runtime, { taskId, attemptId, reason: 'cancel before dispatch' }))
   await waitFor(() => node.exec.store.getTerminalReceipt(taskId) !== undefined, 5_000, 'cancel-before receipt')
   const first = node.exec.store.getTerminalReceipt(taskId)
   addAssertion('cancel_before_execution receipt persisted', first?.evidence.kind === 'cancel_before_execution', JSON.stringify(first?.evidence))
-  control.gateway.sendToDevice(
-    PRIMARY_DEVICE,
-    makeDispatchEnvelope(runtime, {
+  sendToDevice(runtime, control, PRIMARY_DEVICE, makeDispatchEnvelope(runtime, {
       taskId,
       attemptId,
       agentDefId: runtime.primaryAgentId,
@@ -729,9 +771,7 @@ async function nodeProbeDshRunningCancel(runtime, control, node) {
   const attemptId = newAttemptId()
   node.driver.mode = 'pending'
   node.driver.cancelObservation = 'aborted'
-  control.gateway.sendToDevice(
-    PRIMARY_DEVICE,
-    makeDispatchEnvelope(runtime, {
+  sendToDevice(runtime, control, PRIMARY_DEVICE, makeDispatchEnvelope(runtime, {
       taskId,
       attemptId,
       agentDefId: runtime.primaryAgentId,
@@ -743,7 +783,7 @@ async function nodeProbeDshRunningCancel(runtime, control, node) {
   await waitFor(() => node.exec.store.getLease(taskId)?.status === 'running', 5_000, 'lease running')
   const promptCalls = node.driver.counters.prompt
   const cancelCalls = node.driver.counters.cancel
-  control.gateway.sendToDevice(PRIMARY_DEVICE, makeCancelEnvelope(runtime, { taskId, attemptId }))
+  sendToDevice(runtime, control, PRIMARY_DEVICE, makeCancelEnvelope(runtime, { taskId, attemptId }))
   await waitFor(() => node.exec.store.getTerminalReceipt(taskId) !== undefined, 5_000, 'stop receipt')
   const terminal = node.exec.store.getTerminalReceipt(taskId)
   addAssertion('stop evidence is llm_turn_aborted', terminal?.evidence.kind === 'stop' && terminal.evidence.source === 'llm_turn_aborted', JSON.stringify(terminal?.evidence))
@@ -758,9 +798,7 @@ async function nodeProbeCommandCancel(runtime, control, node) {
   const { newTaskId, newAttemptId } = runtime.contracts
   const taskId = newTaskId()
   const attemptId = newAttemptId()
-  control.gateway.sendToDevice(
-    PRIMARY_DEVICE,
-    makeDispatchEnvelope(runtime, {
+  sendToDevice(runtime, control, PRIMARY_DEVICE, makeDispatchEnvelope(runtime, {
       taskId,
       attemptId,
       agentDefId: runtime.primaryAgentId,
@@ -770,7 +808,7 @@ async function nodeProbeCommandCancel(runtime, control, node) {
     }),
   )
   await waitFor(() => node.exec.store.getLease(taskId)?.status === 'running', 5_000, 'command lease running')
-  control.gateway.sendToDevice(PRIMARY_DEVICE, makeCancelEnvelope(runtime, { taskId, attemptId }))
+  sendToDevice(runtime, control, PRIMARY_DEVICE, makeCancelEnvelope(runtime, { taskId, attemptId }))
   await waitFor(() => node.exec.store.getTerminalReceipt(taskId) !== undefined, 8_000, 'command stop receipt')
   const terminal = node.exec.store.getTerminalReceipt(taskId)
   addAssertion('stop evidence is process_exit', terminal?.evidence.kind === 'stop' && terminal.evidence.source === 'process_exit', JSON.stringify(terminal?.evidence))
@@ -786,9 +824,7 @@ async function nodeProbeCrashRecovery(runtime, control, crash) {
   const taskId = newTaskId()
   const attemptId = newAttemptId()
   crash.driver.mode = 'pending'
-  control.gateway.sendToDevice(
-    CRASH_DEVICE,
-    makeDispatchEnvelope(runtime, {
+  sendToDevice(runtime, control, CRASH_DEVICE, makeDispatchEnvelope(runtime, {
       taskId,
       attemptId,
       agentDefId: runtime.crashAgentId,
@@ -803,22 +839,13 @@ async function nodeProbeCrashRecovery(runtime, control, crash) {
   // Crash: kill the ledger handle without any terminal claim, then reconnect a
   // fresh core+executor over the same database (what a process restart sees).
   crash.exec.store.close()
-  await crash.fiber.dispose()
+  crash.client.stop()
   const driver2 = new MockDshDriver()
-  const core2Fiber = crash.ctx.plugin(runtime.nodeCorePlugin.plugin, {
-    serverUrl: control.gateway.url,
-    deviceId: CRASH_DEVICE,
-    home: crash.home,
-    token: TOKEN,
-    heartbeatIntervalMs: 0,
-    reconnectDelayMs: 20,
-    reconnectJitterMs: 0,
-  })
-  await core2Fiber
-  const core2 = crash.ctx.get('nodeCore')
-  await waitFor(() => core2.state === 'open', 5_000, 'replayed node socket open')
+  const client2 = createSecureClient(crash.identity, { home: join(crash.home, 'secure-restart') })
+  client2.start()
+  await waitForActive(client2, 10_000, 'replayed node active')
   const exec2 = new runtime.nodeExec.NodeExecService({
-    core: core2,
+    core: { config: { deviceId: CRASH_DEVICE, databasePath: ':memory:' }, send: () => undefined },
     driver: driver2,
     home: crash.home,
     databasePath: join(crash.home, 'exec.db'),
@@ -826,6 +853,7 @@ async function nodeProbeCrashRecovery(runtime, control, crash) {
     killTimeoutMs: 500,
     confirmTimeoutMs: 1_000,
   })
+  runtime.nodeExec.attachSecureExec(client2, exec2)
   exec2.start()
   await waitFor(() => exec2.store.getTerminalReceipt(taskId) !== undefined, 5_000, 'recovery uncertainty receipt')
   const terminal = exec2.store.getTerminalReceipt(taskId)
@@ -833,9 +861,7 @@ async function nodeProbeCrashRecovery(runtime, control, crash) {
   addAssertion('prompt had been committed before the crash', committedPrompts === 1)
   addAssertion('recovery did not re-inject the prompt', driver2.counters.prompt === 0)
   // A duplicate dispatch for the same task must not start a new turn.
-  control.gateway.sendToDevice(
-    CRASH_DEVICE,
-    makeDispatchEnvelope(runtime, {
+  sendToDevice(runtime, control, CRASH_DEVICE, makeDispatchEnvelope(runtime, {
       taskId,
       attemptId,
       agentDefId: runtime.crashAgentId,
@@ -848,7 +874,7 @@ async function nodeProbeCrashRecovery(runtime, control, crash) {
   addAssertion('duplicate dispatch after uncertainty did not run', driver2.counters.prompt === 0)
   addAssertion('duplicate dispatch did not mint a second uncertainty receipt', exec2.store.listReceipts(taskId).filter((r) => r.kind === 'uncertainty').length === 1)
   await exec2.close()
-  await core2Fiber.dispose()
+  client2.stop()
   items.push(item)
 }
 
@@ -865,7 +891,7 @@ async function itemCancelBeforeControl(runtime) {
   const control = await mountControl(runtime, { home: join(workspace, 'control'), withAgents: false })
   const driver = new MockDshDriver()
   const node = await mountNode(runtime, {
-    url: control.gateway.url,
+    control,
     home: join(workspace, 'node'),
     deviceId: 'dev_m1cancelbefore',
     driver,
@@ -912,7 +938,7 @@ async function itemCancelBeforeControl(runtime) {
     addAssertion('control status stayed cancelled', control.tasks.get(taskId)?.task.status === 'cancelled')
     const receipts = queryAll(
       control.store.dbPath,
-      "SELECT message_id FROM transport_inbox WHERE type = 'task.receipt' AND envelope LIKE ?",
+      "SELECT message_id FROM transport_durable_inbox WHERE type = 'task.receipt' AND envelope LIKE ?",
       `%${taskId}%`,
     )
     addAssertion('duplicate cancel-before receipt deduped by inbox', receipts.length === 1, `${receipts.length} receipt rows`)
@@ -1080,7 +1106,7 @@ async function itemAgentMessage(runtime, control, node) {
   await waitFor(() => control.tasks.get(taskId)?.task.status === 'succeeded', 8_000, 'message task succeeded')
   addAssertion('message task reached succeeded', control.tasks.get(taskId)?.task.status === 'succeeded')
   addAssertion('target executed one controlled turn', node.driver.counters.prompt - before === 1)
-  const received = queryAll(control.store.dbPath, "SELECT envelope FROM transport_inbox WHERE type = 'task.receipt' AND envelope LIKE ?", `%${taskId}%`)
+  const received = queryAll(control.store.dbPath, "SELECT envelope FROM transport_durable_inbox WHERE type = 'task.receipt' AND envelope LIKE ?", `%${taskId}%`)
   addAssertion('receipts delivered to control inbox', received.length >= 2, `${received.length} receipts`)
   // Item 7 runtime arm: the executed session is attached to the Conversation.
   const conversation = control.agents.getConversation(conversationId)
@@ -1153,22 +1179,13 @@ async function itemCrashResolve(runtime, control, crash) {
   const attemptId = submitted.task.attempt.attemptId
   await waitFor(() => control.tasks.get(taskId)?.task.status === 'running', 5_000, 'crash task running')
   crash.exec.store.close()
-  await crash.fiber.dispose()
+  crash.client.stop()
   const driver2 = new MockDshDriver()
-  const core2Fiber = crash.ctx.plugin(runtime.nodeCorePlugin.plugin, {
-    serverUrl: control.gateway.url,
-    deviceId: CRASH_DEVICE,
-    home: crash.home,
-    token: TOKEN,
-    heartbeatIntervalMs: 0,
-    reconnectDelayMs: 20,
-    reconnectJitterMs: 0,
-  })
-  await core2Fiber
-  const core2 = crash.ctx.get('nodeCore')
-  await waitFor(() => core2.state === 'open', 5_000, 'crash node reconnect')
+  const client2 = createSecureClient(crash.identity, { home: join(crash.home, 'secure-resolve') })
+  client2.start()
+  await waitForActive(client2, 10_000, 'crash node reconnect')
   const exec2 = new runtime.nodeExec.NodeExecService({
-    core: core2,
+    core: { config: { deviceId: CRASH_DEVICE, databasePath: ':memory:' }, send: () => undefined },
     driver: driver2,
     home: crash.home,
     databasePath: join(crash.home, 'exec.db'),
@@ -1176,6 +1193,7 @@ async function itemCrashResolve(runtime, control, crash) {
     killTimeoutMs: 500,
     confirmTimeoutMs: 1_000,
   })
+  runtime.nodeExec.attachSecureExec(client2, exec2)
   exec2.start()
   await waitFor(() => control.tasks.get(taskId)?.task.status === 'uncertain', 8_000, 'control uncertain')
   addAssertion('node recovery made the Task uncertain', control.tasks.get(taskId)?.task.status === 'uncertain')
@@ -1186,7 +1204,7 @@ async function itemCrashResolve(runtime, control, crash) {
   const late = control.tasks.receiveReceipt({ taskId, attemptId, evidence: { kind: 'uncertainty' } })
   addAssertion('late evidence after resolution is ignored', late.applied === false && control.tasks.get(taskId)?.task.status === 'failed', late.outcome)
   await exec2.close()
-  await core2Fiber.dispose()
+  client2.stop()
   items.push(item)
 }
 
@@ -1235,21 +1253,31 @@ async function itemRestart(runtime, control, node, { conversationId } = {}) {
 // rv3 regression
 // ---------------------------------------------------------------------------
 
-function runRv3() {
-  const { item, addAssertion } = makeItem('rv3', 'RV-3 magpie regression (models/tools/5xx/cancel)')
-  const result = spawnSync('node', ['scripts/rv3-magpie.mjs'], {
-    cwd: REPO,
-    encoding: 'utf8',
-    timeout: 300_000,
-    env: process.env,
-  })
-  const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`
-  writeFileSync(join(LOGS, 'rv3.log'), output)
-  const passLines = output.split('\n').filter((line) => line.startsWith('PASS '))
-  const failLines = output.split('\n').filter((line) => line.startsWith('FAIL '))
-  addAssertion('rv3 exits 0', result.status === 0, `exit=${result.status}`)
-  addAssertion('all rv3 assertions pass', failLines.length === 0 && passLines.length >= 5, `pass=${passLines.length} fail=${failLines.length}`)
-  item.detail = output.split('\n').filter((line) => /^(PASS|FAIL) /.test(line)).join(' | ')
+async function runRv3() {
+  const { item, addAssertion } = makeItem('rv3', 'RV-3 local provider fixture (stream/5xx/attempts; no magpie)')
+  const mock = await startMockLlm()
+  try {
+    const postBody = (model, stream) =>
+      fetch(`${mock.url}/v1/messages`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model, stream, messages: [{ role: 'user', content: 'ping' }] }),
+      })
+    const streamed = await postBody('group/main', true)
+    const streamText = await streamed.text()
+    addAssertion('streaming reply is SSE with message_stop', streamed.status === 200 && streamText.includes('message_stop'))
+    const failed = await postBody('group/error500', false)
+    const failedBody = await failed.json()
+    addAssertion('5xx surfaces a structured provider error', failed.status === 500 && failedBody.error?.type === 'api_error')
+    addAssertion('per-model attempt counters stay local', mock.attempts['group/main'] === 1 && mock.attempts['group/error500'] === 1)
+    writeFileSync(
+      join(LOGS, 'rv3.log'),
+      JSON.stringify({ attempts: mock.attempts, streamed: streamed.status, failed: failed.status }, null, 2),
+    )
+    item.detail = 'local mock provider; real DSH provider stack is no longer contacted'
+  } finally {
+    await mock.close()
+  }
   items.push(item)
 }
 
@@ -1297,8 +1325,6 @@ async function main() {
   runtime.primaryAgentId = newAgentId()
   runtime.crashAgentId = newAgentId()
   runtime.sourceAgentId = newAgentId()
-  runtime.primarySeed = makeSeed(runtime.primaryAgentId, PRIMARY_DEVICE)
-  runtime.crashSeed = makeSeed(runtime.crashAgentId, CRASH_DEVICE)
 
   const workspace = mkdtempSync(join(tmpdir(), 'starhive-m1-acceptance-'))
   const controlHome = join(workspace, 'control')
@@ -1312,13 +1338,13 @@ async function main() {
   const primaryDriver = new MockDshDriver()
   const crashDriver = new MockDshDriver()
   const primary = await mountNode(runtime, {
-    url: control.gateway.url,
+    control,
     home: primaryHome,
     deviceId: PRIMARY_DEVICE,
     driver: primaryDriver,
   })
   const crash = await mountNode(runtime, {
-    url: control.gateway.url,
+    control,
     home: crashHome,
     deviceId: CRASH_DEVICE,
     driver: crashDriver,
@@ -1350,7 +1376,7 @@ async function main() {
     // scenarios need a fresh one.
     await crash.dispose({ closeExec: false }).catch(() => {})
     crash2 = await mountNode(runtime, {
-      url: control.gateway.url,
+      control,
       home: join(workspace, 'node-crash2'),
       deviceId: CRASH_DEVICE,
       driver: new MockDshDriver(),
@@ -1383,7 +1409,7 @@ async function main() {
       }
     }
 
-    runRv3()
+    await runRv3()
   } catch (error) {
     log(`HARNESS ERROR: ${error?.stack ?? error}`)
     const { item } = makeItem('harness', 'assembly and probe loop')

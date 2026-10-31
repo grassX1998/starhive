@@ -25,6 +25,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { evidenceRoot, prepareEvidence, reportEvidence } from './evidence.mjs'
+import { connectCdp } from './lib/cdp.mjs'
+import { sleep } from './lib/wait.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
@@ -59,7 +61,6 @@ function assert(name, pass, detail = '') {
   if (!pass) throw new Error(`assertion failed: ${name}`)
 }
 
-const sleep = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms))
 
 function load(path) {
   return import(pathToFileURL(join(REPO, path)).href)
@@ -340,54 +341,6 @@ function startDsh(home, webPort, transportPort, dshHome) {
 // ---------------------------------------------------------------------------
 // dependency-free CDP driver (same approach as m1/m2 web assertions)
 // ---------------------------------------------------------------------------
-
-function connectCdp(wsUrl) {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const socket = new WebSocket(wsUrl)
-    const pending = new Map()
-    const consoleErrors = []
-    const consoleMessages = []
-    let seq = 0
-    socket.addEventListener('message', (event) => {
-      const message = JSON.parse(event.data)
-      if (message.id && pending.has(message.id)) {
-        const { resolve: done, reject: fail } = pending.get(message.id)
-        pending.delete(message.id)
-        if (message.error) fail(new Error(JSON.stringify(message.error)))
-        else done(message.result)
-        return
-      }
-      if (message.method === 'Runtime.consoleAPICalled') {
-        const text = (message.params.args ?? [])
-          .map((arg) => arg.value ?? arg.description ?? arg.type)
-          .join(' ')
-        consoleMessages.push(text)
-        if (message.params.type === 'error') consoleErrors.push(text)
-      } else if (message.method === 'Runtime.exceptionThrown') {
-        const text = message.params.exceptionDetails?.exception?.description ?? 'page exception'
-        consoleErrors.push(text)
-      } else if (message.method === 'Log.entryAdded') {
-        const entry = message.params.entry
-        if (entry.level === 'error') consoleErrors.push(entry.text)
-      }
-    })
-    socket.addEventListener('error', (event) => rejectPromise(event.error ?? new Error('CDP ws error')))
-    socket.addEventListener('open', () => {
-      const send = (method, params = {}) =>
-        new Promise((done, fail) => {
-          seq += 1
-          pending.set(seq, { resolve: done, reject: fail })
-          socket.send(JSON.stringify({ id: seq, method, params }))
-        })
-      resolvePromise({
-        send,
-        consoleErrors,
-        consoleMessages,
-        close: () => socket.close(),
-      })
-    })
-  })
-}
 
 async function launchChrome() {
   const userDataDir = mkdtempSync(join(tmpdir(), 'starhive-m4-web-cdp-'))

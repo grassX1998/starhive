@@ -10,7 +10,7 @@
  * Probes:
  *   1. unique random canary typed via `tty.input`, captured from real output;
  *   2. full-disk scan (control/node SQLite + WAL + tables + audit + normal and
- *      error logs) for the canary raw / base64 / base64url, including a
+ *      error logs) for the canary raw / base64 / base64url / hex, including a
  *      malformed tty.input rejection;
  *   3. disconnect/reconnect does not replay input (pane history count);
  *   4. >1 MiB output flood: cancel and input control stay <500 ms and overflow
@@ -36,6 +36,7 @@ import {
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
+import { scanSecret } from './lib/redaction.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
@@ -271,20 +272,8 @@ async function pollUntil(control, attachId, predicate, timeoutMs, label) {
   throw new Error(`timed out waiting for ${label}`)
 }
 
-const canaryNeedles = (() => {
-  const raw = Buffer.from(CANARY, 'utf8')
-  return [
-    { label: 'raw', needle: raw },
-    { label: 'base64', needle: Buffer.from(raw.toString('base64'), 'utf8') },
-    { label: 'base64url', needle: Buffer.from(raw.toString('base64url'), 'utf8') },
-  ]
-})()
-
 function leaksIn(bufferOrText) {
-  const buffer = Buffer.isBuffer(bufferOrText)
-    ? bufferOrText
-    : Buffer.from(bufferOrText, 'utf8')
-  return canaryNeedles.filter(({ needle }) => buffer.includes(needle)).map(({ label }) => label)
+  return scanSecret(bufferOrText, CANARY).map((hit) => hit.form)
 }
 
 function dumpTables(dbPath) {
@@ -316,7 +305,7 @@ function scanArtifact(label, buffers) {
     const found = leaksIn(value)
     if (found.length > 0) leaks.push(`${name}:${found.join(',')}`)
   }
-  return check(`privacy: ${label} has no canary (raw/base64/base64url)`, leaks.length === 0, leaks)
+  return check(`privacy: ${label} has no canary (raw/base64/base64url/hex)`, leaks.length === 0, leaks)
 }
 
 function readIfExists(path) {
@@ -652,7 +641,7 @@ async function main() {
   }
   const controlTtyRows =
     countRows(controlDb, "SELECT COUNT(*) AS n FROM outbox WHERE payload LIKE '%\"type\":\"tty.%'") +
-    countRows(controlDb, "SELECT COUNT(*) AS n FROM transport_inbox WHERE type LIKE 'tty.%'") +
+    countRows(controlDb, "SELECT COUNT(*) AS n FROM transport_durable_inbox WHERE type LIKE 'tty.%'") +
     countRows(controlDb, "SELECT COUNT(*) AS n FROM transport_durable_inbox WHERE type LIKE 'tty.%'")
   check('bypass: control persisted zero tty rows (outbox/inbox)', controlTtyRows === 0, {
     controlTtyRows,

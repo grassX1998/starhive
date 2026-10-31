@@ -38,7 +38,7 @@ const nowOffset = Number(arg('now-offset', '0'))
 const evidence = join(home, 'evidence')
 
 if (mode === 'help' || dbPath === undefined) {
-  console.log('modes: inbox-commit ack intent side-effect side-effect-uncertain processed retry no-handler conflict reconcile-atomic node-outbox-sent node-outbox-ack node-inbox')
+  console.log('modes: inbox-commit ack intent side-effect side-effect-uncertain processed retry no-handler conflict node-outbox-sent node-outbox-ack node-inbox')
   process.exit(dbPath === undefined ? 2 : 0)
 }
 mkdirSync(evidence, { recursive: true })
@@ -67,28 +67,6 @@ function dispatchEnvelope({ messageId = message, taskId = newTaskId(), prompt = 
       prompt,
       input: { mode: 'session', prompt },
     },
-  })
-}
-
-function eventBatch() {
-  // seq 2 is duplicated; seq 4 is a hole after 3.
-  const event = (seq) => ({
-    streamId: 'stream-m5',
-    epoch: 1,
-    seq,
-    type: 'task.status',
-    occurredAt: new Date().toISOString(),
-    data: { seq },
-  })
-  return envelopeV2Schema.parse({
-    v: 2,
-    type: 'event.batch',
-    messageId: newMessageId(),
-    correlationId: newCorrelationId(),
-    sentAt: new Date().toISOString(),
-    admissionRevision: 1,
-    // seq 1 is duplicated; seq 3 is a hole.
-    payload: { events: [event(0), event(1), event(1), event(2), event(4)] },
   })
 }
 
@@ -249,54 +227,6 @@ async function controlNoHandler() {
   store.close()
 }
 
-async function controlReconcile() {
-  const store = controlStore()
-  const projector = new CONTROL.DurableReconcileProjector(store)
-  const batch = eventBatch()
-  // First: a completed projection inside a transaction that throws must roll
-  // back dedupe, projection and cursor together.
-  let rolledBack = false
-  try {
-    projector.applyBatch(peer, batch.payload, {
-      complete: () => {
-        rolledBack = true
-        throw new Error('simulate crash before processed')
-      },
-    })
-  } catch {
-    // expected
-  }
-  const cursorAfterRollback = projector.getCursor(peer, 'stream-m5')
-  const countAfterRollback = projector.countEvents(peer, 'stream-m5')
-
-  const applied = projector.applyBatch(peer, batch.payload)
-  const duplicate = projector.applyBatch(peer, batch.payload)
-
-  const hole = eventBatch()
-  hole.payload.events = hole.payload.events
-    .filter((event) => event.seq === 0 || event.seq === 4)
-    .map((event) => ({ ...event, streamId: 'stream-hole' }))
-  projector.applyBatch(peer, hole.payload)
-
-  writeResult({
-    ok: true,
-    rolledBack,
-    cursorAfterRollback,
-    countAfterRollback,
-    applied: {
-      inserted: applied.inserted,
-      duplicates: applied.duplicates,
-      cursor: projector.getCursor(peer, 'stream-m5'),
-    },
-    duplicate: { inserted: duplicate.inserted, duplicates: duplicate.duplicates },
-    hole: {
-      cursor: projector.getCursor(peer, 'stream-hole'),
-      count: projector.countEvents(peer, 'stream-hole'),
-    },
-  })
-  store.close()
-}
-
 async function nodeOutbox(point) {
   const store = new NODE_CORE.NodeStore({ path: dbPath })
   const envelope = dispatchEnvelope()
@@ -374,11 +304,9 @@ switch (mode) {
   case 'retry':
   case 'conflict':
   case 'no-handler':
-  case 'reconcile-atomic':
   case 'legacy':
     if (mode === 'conflict') await controlConflict()
     else if (mode === 'no-handler') await controlNoHandler()
-    else if (mode === 'reconcile-atomic') await controlReconcile()
     else if (mode === 'legacy') await controlLegacy()
     else await controlCrashFlow()
     break

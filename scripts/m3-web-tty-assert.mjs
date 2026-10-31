@@ -28,6 +28,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { evidenceRoot, prepareEvidence, reportEvidence } from './evidence.mjs'
+import { createSecureClient, seedDeviceIdentity, waitForActive } from './lib/secure.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
@@ -37,7 +38,6 @@ const argv = process.argv.slice(2)
 const JSON_OUT = valueOf('--json') ?? join(ARTIFACTS, 'results.json')
 const NO_BUILD = argv.includes('--no-build')
 
-const TOKEN = '{{SECRET_m3webtty}}'
 const CONTROL_DEVICE = 'dev_m3_webtty_control'
 const TTY_DEVICE = 'dev_m3_webtty_node'
 const WEB_PRINCIPAL = { kind: 'web_user', userId: 'm3-web-term' }
@@ -99,7 +99,7 @@ function buildIfNeeded() {
 }
 
 async function loadRuntime() {
-  const [contracts, storePlugin, policyPlugin, transportPlugin, devicesPlugin, tasksPlugin, agentsPlugin, apiModule, nodeCorePlugin, agentdPlugin, ttyPlugin] =
+  const [contracts, storePlugin, policyPlugin, transportPlugin, devicesPlugin, tasksPlugin, agentsPlugin, apiModule, agentdModule, ttyModule] =
     await Promise.all([
       load('packages/contracts/lib/index.js'),
       load('packages/control/lib/core/store/index.js'),
@@ -109,7 +109,6 @@ async function loadRuntime() {
       load('packages/control/lib/tasks/index.js'),
       load('packages/control/lib/agents/index.js'),
       load('packages/control/lib/api/index.js'),
-      load('packages/node/lib/core/index.js'),
       load('packages/node/lib/agentd/index.js'),
       load('packages/node/lib/tty/index.js'),
     ])
@@ -122,9 +121,8 @@ async function loadRuntime() {
     tasksPlugin,
     agentsPlugin,
     apiModule,
-    nodeCorePlugin,
-    agentdPlugin,
-    ttyPlugin,
+    agentdModule,
+    ttyModule,
   }
 }
 
@@ -151,23 +149,30 @@ async function mountControl(runtime, { home, deniedHome }) {
   await mount(storePlugin, { home })
   await mount(policyPlugin, { tokens: [], ttyDevices: [] })
   await mount(transportPlugin.plugin, {
-    mode: 'legacy',
-    allowPlaintextLoopback: true,
+    home,
     host: '127.0.0.1',
     port: 0,
     path: '/node',
-    tokens: [TOKEN],
     ackTimeoutMs: 1_000,
     drainIntervalMs: 20,
     drainBatchSize: 100,
     ttyBufferFrames: 2_048,
     ttySubscriberBacklog: 512,
+    bootstrap: { enabled: false },
   })
   await mount(devicesPlugin.plugin, {
     selfDeviceId: CONTROL_DEVICE,
     heartbeatIntervalMs: 30_000,
     auditIntervalMs: 0,
   })
+  const store = ctx.get('starhive.store')
+  const transport = ctx.get('starhive.transport')
+  const identities = new Map([
+    [
+      TTY_DEVICE,
+      seedDeviceIdentity({ store, transport, root: join(home, 'identities'), deviceId: TTY_DEVICE }),
+    ],
+  ])
   await mount(tasksPlugin.plugin, {})
   await mount(agentsPlugin.plugin, {
     definitions: [
@@ -184,9 +189,12 @@ async function mountControl(runtime, { home, deniedHome }) {
     ],
   })
 
-  const store = ctx.get('starhive.store')
   const policy = ctx.get('starhive.policy')
-  const transport = ctx.get('starhive.transport')
+  transport.markConsumersReady?.()
+  // v2 termination is a durable agent.command (tty.control no longer carries it);
+  // the relay correlates agent.result and exposes the operation projection.
+  const relay = new runtime.transportPlugin.DeviceRelayService({ transport })
+  relay.start()
   const devices = ctx.get('starhive.devices')
   const agents = ctx.get('starhive.agents')
   const tty = new apiModule.TtyApiService({ store, policy, transport, devices, agents })
@@ -251,6 +259,8 @@ async function mountControl(runtime, { home, deniedHome }) {
     agents,
     tty,
     agentId,
+    identities,
+    relay,
     call,
     fail,
     callDenied: (endpoint, payload) => callOn(deniedHandler, endpoint, payload),
@@ -262,56 +272,53 @@ async function mountControl(runtime, { home, deniedHome }) {
           log(`control fiber dispose failed: ${String(error)}`)
         }
       }
+      relay.stop()
       deniedStore.close()
     },
   }
 }
 
-async function mountNode(runtime, { url, home }) {
-  const { nodeCorePlugin, agentdPlugin, ttyPlugin } = runtime
-  const ctx = new Context()
-  const coreFiber = ctx.plugin(nodeCorePlugin.plugin, {
-    serverUrl: url,
-    deviceId: TTY_DEVICE,
-    home,
-    token: TOKEN,
-    heartbeatIntervalMs: 0,
-    reconnectDelayMs: 50,
-    reconnectJitterMs: 0,
-  })
-  await coreFiber
-  const core = ctx.get('nodeCore')
-  await waitFor(() => core.state === 'open', 8_000, 'node socket open')
+async function mountNode(runtime, control, { home }) {
+  const identity = control.identities.get(TTY_DEVICE)
+  if (identity === undefined) throw new Error(`device ${TTY_DEVICE} has no seeded identity`)
+  const { agentdModule, ttyModule } = runtime
+  const client = createSecureClient(identity, { home: join(home, 'secure') })
 
-  const agentdFiber = ctx.plugin(agentdPlugin.plugin, {
+  const agentd = new agentdModule.NodeAgentdService({
     home: join(home, 'agentd'),
     databasePath: join(home, 'agentd', 'agentd.db'),
     socket: TMUX_SOCKET,
     instances: [],
   })
-  await agentdFiber
-  const agentd = ctx.get('nodeAgentd')
-
-  const ttyFiber = ctx.plugin(ttyPlugin.plugin, {
+  const workspace = new agentdModule.WorkspaceService({ deviceId: TTY_DEVICE, agentd })
+  const tty = new ttyModule.NodeTtyService({
+    agentd,
     socket: TMUX_SOCKET,
     snapshotHistory: 200,
     maxQueuedFrames: 256,
     commandTimeoutMs: 10_000,
+    frameSink: new ttyModule.SecureTtyFrameSink(client),
   })
-  await ttyFiber
+  const detachWorkspace = agentdModule.attachSecureWorkspace(client, workspace)
+  const detachTty = ttyModule.attachSecureTty(client, tty)
+  client.start()
+  await waitForActive(client, 10_000, 'm3 web-tty node active')
 
   return {
-    ctx,
-    core,
+    client,
     agentd,
+    workspace,
+    tty,
     async dispose() {
-      for (const fiber of [ttyFiber, agentdFiber, coreFiber]) {
-        try {
-          await fiber.dispose()
-        } catch (error) {
-          log(`node fiber dispose failed: ${String(error)}`)
-        }
+      try {
+        detachTty()
+        detachWorkspace()
+        tty.close()
+        agentd.close()
+      } catch (error) {
+        log(`node dispose failed: ${String(error)}`)
       }
+      client.stop()
     },
   }
 }
@@ -385,7 +392,7 @@ async function main() {
   })
   let node
   try {
-    node = await mountNode(runtime, { url: control.transport.url, home: nodeHome })
+    node = await mountNode(runtime, control, { home: nodeHome })
     await waitFor(
       () => control.devices.list().some((device) => device.id === TTY_DEVICE && device.online),
       10_000,
@@ -401,7 +408,7 @@ async function main() {
       command: "env PS1='tty$ ' bash --noprofile --norc -i",
     })
     assert('agentd provisioned and claimed a real tmux session', binding.state === 'claimed', JSON.stringify(binding))
-    const streamId = `tty:${binding.sessionId}:${binding.paneId}`
+    const streamId = `tty:${binding.socketId ?? 'managed'}:${binding.sessionId}:${binding.paneId}`
     log(`tmux socket=${TMUX_SOCKET} session=${SESSION_NAME} ${binding.sessionId}:${binding.paneId}`)
 
     const sessionsBefore = await control.call('tty/sessions', { deviceId: TTY_DEVICE })
@@ -477,11 +484,12 @@ async function main() {
       denied === undefined ? 'attach unexpectedly allowed' : denied.code,
     )
 
-    const unclaimed = await control.fail('tty/terminate', {
-      deviceId: TTY_DEVICE,
-      streamId: 'tty:$999:%999',
-    })
-    assert('T3 terminate refuses a stream control has no claim on', unclaimed.code === 'stream_not_claimed', unclaimed.code)
+    const retired = await control.fail('tty/terminate', { deviceId: TTY_DEVICE, streamId })
+    assert(
+      'T3 tty/terminate is retired on the secure transport (agent command owns kill)',
+      retired.code === 'agent_command_required',
+      retired.code,
+    )
 
     const detached = await control.call('tty/detach', { attachId: attached.attachId })
     assert('T4 detach released the attachment', detached.detached === true)
@@ -506,13 +514,26 @@ async function main() {
       second.snapshot.slice(-120),
     )
 
-    const terminated = await control.call('tty/terminate', {
-      deviceId: TTY_DEVICE,
-      streamId,
-      ...(second.generation > 0 ? { generation: second.generation } : {}),
+    const terminateCommand = runtime.contracts.agentCommandPayloadSchema.parse({
+      operationId: `op_m3webtty_${process.pid}`,
+      requestKey: `m3-web-tty-${process.pid}-terminate`,
+      requestHash: 'b'.repeat(64),
+      action: 'terminate',
+      instanceId: binding.instanceId,
+      expectedGeneration: binding.generation,
       reason: 'm3-web-tty assertion',
     })
-    assert('T4 terminate accepted on the claimed stream', terminated.terminated === true)
+    const operation = control.relay.sendAgentCommand(TTY_DEVICE, terminateCommand)
+    await waitFor(
+      () => control.relay.getAgentOperation(operation.operationId)?.status === 'succeeded',
+      10_000,
+      'agent.command terminate result',
+    )
+    assert(
+      'T4 agent.command terminate succeeded on the claimed instance',
+      control.relay.getAgentOperation(operation.operationId)?.status === 'succeeded',
+      control.relay.getAgentOperation(operation.operationId)?.status,
+    )
     await waitFor(() => !tmuxAlive(), 8_000, 'tmux session to disappear')
     assert('T4 terminate killed the real tmux session', !tmuxAlive())
 
@@ -522,9 +543,7 @@ async function main() {
       'policy.allow',
       'tty.attach',
       'tty.detach',
-      'tty.terminate',
       'tty.attach.deny',
-      'tty.terminate.deny',
     ]) {
       assert(`T5 audit records ${expected}`, actions.includes(expected), actions.join(','))
     }
@@ -532,8 +551,8 @@ async function main() {
     assert('T5 typed text never enters the audit stream', !typedLeak)
 
     // T6: relay-level gap semantics (bounded buffer + stale cursor).
-    const { ttyStreamIdSchema } = runtime.contracts
-    const relayStreamId = ttyStreamIdSchema.parse('tty:$gap:%0')
+    const { ttyStreamIdV2Schema } = runtime.contracts
+    const relayStreamId = ttyStreamIdV2Schema.parse('tty:managed:$gap:%0')
     const relay = new runtime.transportPlugin.TtyRelay({ maxFramesPerStream: 2 })
     const frame = (seq) => ({
       streamId: relayStreamId,

@@ -13,8 +13,8 @@
  *
  * Checks: no accepted message is lost, no side effect runs twice, ambiguous
  * evidence becomes `recovery_required`/uncertain, retries follow 1/2/4/8/16s,
- * legacy v1 rows are isolated, reconcile cursors advance atomically, and node
- * outbox completion requires an explicit peer ack.
+ * legacy v1 rows are isolated, the retired v1 reconcile projector stays gone,
+ * and node outbox completion requires an explicit peer ack.
  *
  * Run: node scripts/m5-recovery-assert.mjs [--no-build]
  * Exit: 0 only when every probe passes.
@@ -388,19 +388,18 @@ async function main() {
   }
 
   // -------------------------------------------------------------------------
-  // reconcile: dedupe + projection + contiguous cursor in one transaction
+  // reconcile: the control v1 projector retired with the v1 transport (WP14a)
   // -------------------------------------------------------------------------
   {
-    const ctx = scenario('reconcile-atomic')
-    const run = runChild('reconcile-atomic', ctx)
-    check('reconcile: crash before complete rolls back cursor', run.result?.cursorAfterRollback === undefined && run.result?.countAfterRollback === 0, {
-      cursor: run.result?.cursorAfterRollback,
-      count: run.result?.countAfterRollback,
-    })
-    check('reconcile: duplicate events deduped', run.result?.applied?.inserted === 4 && run.result?.applied?.duplicates === 1, run.result?.applied)
-    check('reconcile: cursor stops before the hole (seq 2)', run.result?.applied?.cursor?.seq === 2, run.result?.applied?.cursor)
-    check('reconcile: replay adds nothing', run.result?.duplicate?.inserted === 0, run.result?.duplicate)
-    check('reconcile: non-contiguous event cannot advance cursor', run.result?.hole?.cursor?.seq === 0, run.result?.hole)
+    const CONTROL = await load('packages/control/lib/transport/index.js')
+    check(
+      'reconcile: v1 DurableReconcileProjector is no longer exported',
+      !('DurableReconcileProjector' in CONTROL),
+    )
+    check(
+      'reconcile: v1 event.batch/reconcile types are not in the v2 envelope registry',
+      !('eventBatchSchema' in contracts) && !('reconcileProjectionSchema' in contracts),
+    )
   }
 
   // -------------------------------------------------------------------------

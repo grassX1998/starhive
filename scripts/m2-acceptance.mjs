@@ -6,9 +6,10 @@
  * Assembly mirrors scripts/m1-acceptance.mjs:
  *   - control: a real Cordis Context mounting core-store, core-policy,
  *     transport, devices, tasks, agents, scenarios and todo (no DSH web server);
- *   - node: node-core + NodeExecService with an in-script MockDshDriver, so Todo
- *     dispatch produces a real Task that reaches `running` through real
- *     `started` receipts and stops on real control cancel envelopes.
+ *   - node: a real NodeSecureClient + NodeExecService with an in-script
+ *     MockDshDriver, so Todo dispatch produces a real Task that reaches
+ *     `running` through real `started` receipts and stops on real control
+ *     cancel envelopes.
  *   - every assertion goes through `createStarhiveApiHandler` endpoints, i.e. the
  *     same adapter the web client calls (`todo/*`, `tasks/*`, `scenarios/*`,
  *     `projects/*`, `resources/*`, `audit/list`).
@@ -34,6 +35,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { evidenceRoot, prepareEvidence, reportEvidence } from './evidence.mjs'
+import { createSecureClient, seedDeviceIdentity, waitForActive } from './lib/secure.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
@@ -121,7 +123,6 @@ async function loadRuntime() {
     scenariosPlugin,
     todoPlugin,
     apiPlugin,
-    nodeCorePlugin,
     nodeExec,
   ] = await Promise.all([
     load('packages/contracts/lib/index.js'),
@@ -134,7 +135,6 @@ async function loadRuntime() {
     load('packages/control/lib/scenarios/index.js'),
     load('packages/control/lib/todo/index.js'),
     load('packages/control/lib/api/index.js'),
-    load('packages/node/lib/core/index.js'),
     load('packages/node/lib/exec/index.js'),
   ])
   return {
@@ -148,7 +148,6 @@ async function loadRuntime() {
     scenariosPlugin,
     todoPlugin,
     apiPlugin,
-    nodeCorePlugin,
     nodeExec,
   }
 }
@@ -277,28 +276,40 @@ async function mountControl(runtime, { home, port = 0 }) {
   await mount(storePlugin, { home })
   await mount(policyPlugin, { tokens: [{ token: TOKEN, userId: WEB_PRINCIPAL.userId }] })
   await mount(transportPlugin.plugin, {
-    mode: 'legacy',
-    allowPlaintextLoopback: true,
+    home,
     host: '127.0.0.1',
     port,
     path: '/node',
-    tokens: [TOKEN],
     ackTimeoutMs: 1_000,
     drainIntervalMs: 20,
     drainBatchSize: 100,
+    bootstrap: { enabled: false },
   })
   await mount(devicesPlugin.plugin, {
     selfDeviceId: 'dev_m2control',
     heartbeatIntervalMs: 30_000,
     auditIntervalMs: 0,
   })
+  const store = ctx.get('starhive.store')
+  const gateway = ctx.get('starhive.transport')
+  const identities = new Map([
+    [
+      PRIMARY_DEVICE,
+      seedDeviceIdentity({
+        store,
+        transport: gateway,
+        root: join(home, 'identities'),
+        deviceId: PRIMARY_DEVICE,
+      }),
+    ],
+  ])
   await mount(tasksPlugin.plugin, {})
   await mount(agentsPlugin.plugin, { definitions: [runtime.primarySeed] })
   await mount(scenariosPlugin.plugin, {})
   await mount(todoPlugin.plugin, {})
-
-  const store = ctx.get('starhive.store')
-  const gateway = ctx.get('starhive.transport')
+  // The api handler is built directly (not mounted as a plugin), so the
+  // assembly must mark durable consumers ready itself.
+  gateway.markConsumersReady?.()
 
   const handler = apiPlugin.createStarhiveApiHandler(
     {
@@ -347,6 +358,7 @@ async function mountControl(runtime, { home, port = 0 }) {
     agents: ctx.get('starhive.agents'),
     scenarios: ctx.get('starhive.scenarios'),
     todo: ctx.get('starhive.todo'),
+    identities,
     call,
     fail,
     async dispose() {
@@ -361,21 +373,17 @@ async function mountControl(runtime, { home, port = 0 }) {
   }
 }
 
-async function mountNode(runtime, { url, home, deviceId, driver }) {
-  const { nodeCorePlugin, nodeExec } = runtime
-  const ctx = new Context()
-  const fiber = ctx.plugin(nodeCorePlugin.plugin, {
-    serverUrl: url,
-    deviceId,
-    home,
-    token: TOKEN,
-    heartbeatIntervalMs: 0,
-    reconnectDelayMs: 20,
-    reconnectJitterMs: 0,
-  })
-  await fiber
-  const core = ctx.get('nodeCore')
-  await waitFor(() => core.state === 'open', 5_000, `${deviceId} socket open`)
+async function mountNode(runtime, { control, home, deviceId, driver }) {
+  const identity = control.identities.get(deviceId)
+  if (identity === undefined) throw new Error(`device ${deviceId} has no seeded identity`)
+  const { nodeExec } = runtime
+  const client = createSecureClient(identity, { home: join(home, 'secure') })
+  client.start()
+  await waitForActive(client, 10_000, `${deviceId} active`)
+  const core = {
+    config: { deviceId, databasePath: ':memory:' },
+    send: () => undefined,
+  }
   const exec = new nodeExec.NodeExecService({
     core,
     driver,
@@ -385,10 +393,10 @@ async function mountNode(runtime, { url, home, deviceId, driver }) {
     killTimeoutMs: 500,
     confirmTimeoutMs: 1_000,
   })
+  nodeExec.attachSecureExec(client, exec)
   exec.start()
   return {
-    ctx,
-    fiber,
+    client,
     core,
     exec,
     driver,
@@ -400,11 +408,7 @@ async function mountNode(runtime, { url, home, deviceId, driver }) {
       } catch (error) {
         console.error('[m2-acceptance] exec close failed', error)
       }
-      try {
-        await fiber.dispose()
-      } catch (error) {
-        console.error('[m2-acceptance] node fiber dispose failed', error)
-      }
+      client.stop()
     },
   }
 }
@@ -837,7 +841,7 @@ async function main() {
 
   const control = await mountControl(runtime, { home: controlHome })
   const node = await mountNode(runtime, {
-    url: control.gateway.url,
+    control,
     home: nodeHome,
     deviceId: PRIMARY_DEVICE,
     driver: new MockDshDriver(),

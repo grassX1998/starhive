@@ -3,8 +3,9 @@
  *
  * This service owns the control-side rules the dispatcher must not know:
  * policy actions for the governance/fs/agent endpoints, request-hash derivation
- * for idempotent operations, and the structured "not implemented until WP07"
- * placeholders for remote resolution, directory listing and agent lifecycle.
+ * for idempotent operations, durable agent-command relay, and the discovery
+ * projection shared with tty attach. Only the opaque `agents/<id>/session`
+ * lookup remains reserved (agent discovery uses the typed endpoints).
  *
  * The dispatcher in `api/handlers.ts` only parses the RPC envelope and forwards
  * here; this module validates each endpoint payload with strict zod schemas and

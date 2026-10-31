@@ -44,6 +44,7 @@ import { zstdDecompressSync } from 'node:zlib'
 import { Context } from '@deepseek-ai/cordis'
 import { DatabaseSync } from 'node:sqlite'
 import { evidenceRoot, prepareEvidence, reportEvidence } from './evidence.mjs'
+import { createSecureClient, seedDeviceIdentity, waitForActive } from './lib/secure.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
@@ -79,8 +80,8 @@ async function waitFor(predicate, timeoutMs = 10_000, label = 'condition') {
   }
 }
 
-function makeItem(id, title) {
-  const item = { id, title, status: 'PASS', detail: '', assertions: [] }
+function makeItem(id, title, initialStatus = 'PASS') {
+  const item = { id, title, status: initialStatus, detail: '', assertions: [] }
   const assert = (name, pass, detail = '') => {
     item.assertions.push({ name, pass: Boolean(pass), detail })
     log(`${pass ? 'PASS' : 'FAIL'} ${id} ${name}${detail === '' ? '' : `: ${detail}`}`)
@@ -1081,77 +1082,47 @@ async function itemMemoryE2e(runtime, workspace) {
 // R1 — backup/restore drill with device re-register
 // ---------------------------------------------------------------------------
 
-const requireFromControl = createRequire(new URL('../packages/control/package.json', import.meta.url))
-const { WebSocket: NodeWebSocket } = requireFromControl('ws')
-
-function startMockNode(url) {
+async function startMockNode(runtime, control) {
   const stats = { registers: 0, dispatches: [], acks: 0, receipts: [], errors: [] }
-  const socket = new NodeWebSocket(url, { headers: { Authorization: `Bearer ${TOKEN}` } })
-  const send = (value) => {
-    if (socket.readyState === NodeWebSocket.OPEN) socket.send(JSON.stringify(value))
-  }
-  const envelope = (type, payload) => ({
-    v: 1,
-    type,
-    messageId: globalThis.crypto.randomUUID(),
-    correlationId: globalThis.crypto.randomUUID(),
-    sentAt: new Date().toISOString(),
-    payload,
-  })
-  const ready = new Promise((resolvePromise, rejectPromise) => {
-    socket.once('open', () => {
-      stats.registers += 1
-      send(
-        envelope('device.register', {
-          deviceId: DEVICE,
-          publicKey: 'm4-gate-mock',
-          capabilities: { os: 'linux', role: 'mock-node' },
-        }),
-      )
-      resolvePromise()
-    })
-    socket.once('error', rejectPromise)
-    socket.once('unexpected-response', (_request, response) =>
-      rejectPromise(new Error(`transport handshake failed: HTTP ${response.statusCode}`)),
-    )
-  })
-  socket.on('message', (data) => {
-    let message
-    try {
-      message = JSON.parse(Buffer.isBuffer(data) ? data.toString('utf8') : String(data))
-    } catch (error) {
-      stats.errors.push(`parse: ${String(error)}`)
-      return
-    }
-    if (message?.kind === 'transport.ack') {
-      stats.acks += 1
-      return
-    }
-    if (message?.type !== 'task.dispatch') return
-    stats.dispatches.push(message.payload.taskId)
-    send({ kind: 'transport.ack', messageId: message.messageId, at: new Date().toISOString(), duplicate: false })
-    send(
-      envelope('task.receipt', {
-        taskId: message.payload.taskId,
-        attemptId: message.payload.attemptId,
-        evidence: { kind: 'started' },
+  const identity = control.identities.get(DEVICE)
+  if (identity === undefined) throw new Error(`device ${DEVICE} has no seeded identity`)
+  const client = createSecureClient(identity, { home: join(identity.nodeHome, 'secure') })
+  const receipt = (envelope, evidence) =>
+    client.sendDurable(
+      runtime.contracts.envelopeV2Schema.parse({
+        v: 2,
+        type: 'task.receipt',
+        messageId: runtime.contracts.newMessageId(),
+        correlationId: envelope.correlationId,
+        sentAt: new Date().toISOString(),
+        ...(client.approvalRevision === undefined
+          ? {}
+          : { admissionRevision: client.approvalRevision }),
+        payload: {
+          taskId: envelope.payload.taskId,
+          attemptId: envelope.payload.attemptId,
+          evidence,
+        },
       }),
     )
+  client.onDurable('task.dispatch', (context) => {
+    const message = context.row.envelope
+    stats.dispatches.push(message.payload.taskId)
+    stats.acks += 1
+    receipt(message, { kind: 'started' })
     setTimeout(() => {
-      send(
-        envelope('task.receipt', {
-          taskId: message.payload.taskId,
-          attemptId: message.payload.attemptId,
-          evidence: { kind: 'result', outcome: 'succeeded', artifacts: [] },
-        }),
-      )
+      receipt(message, { kind: 'result', outcome: 'succeeded', artifacts: [] })
+      stats.receipts.push({ taskId: message.payload.taskId, kind: 'result' })
     }, 30)
+    context.markProcessed()
   })
+  client.start()
+  await waitForActive(client, 10_000, 'm4 mock node active')
+  stats.registers += 1
   return {
     stats,
-    ready,
     async dispose() {
-      socket.terminate()
+      client.stop()
     },
   }
 }
@@ -1168,21 +1139,28 @@ async function mountRestoreControl(runtime, home) {
   await mount(runtime.storePlugin, { home })
   await mount(runtime.policyPlugin, { tokens: [{ token: TOKEN, userId: 'm4-restore' }], ttyDevices: [] })
   await mount(runtime.transportPlugin.plugin, {
-    mode: 'legacy',
-    allowPlaintextLoopback: true,
+    home,
     host: '127.0.0.1',
     port: 0,
     path: '/node',
-    tokens: [TOKEN],
     ackTimeoutMs: 1_500,
     drainIntervalMs: 20,
     drainBatchSize: 100,
+    bootstrap: { enabled: false },
   })
   await mount(runtime.devicesPlugin.plugin, {
     selfDeviceId: CONTROL_DEVICE,
     heartbeatIntervalMs: 30_000,
     auditIntervalMs: 0,
   })
+  const store = ctx.get('starhive.store')
+  const transport = ctx.get('starhive.transport')
+  const identities = new Map([
+    [
+      DEVICE,
+      seedDeviceIdentity({ store, transport, root: join(home, 'identities'), deviceId: DEVICE }),
+    ],
+  ])
   await mount(runtime.tasksPlugin.plugin, {})
   await mount(runtime.agentsPlugin.plugin, {
     definitions: [
@@ -1199,13 +1177,15 @@ async function mountRestoreControl(runtime, home) {
     ],
   })
   await mount(runtime.todoPlugin.plugin, {})
+  transport.markConsumersReady?.()
   return {
     ctx,
     agentId,
-    store: ctx.get('starhive.store'),
-    transport: ctx.get('starhive.transport'),
+    store,
+    transport,
     devices: ctx.get('starhive.devices'),
     todo: ctx.get('starhive.todo'),
+    identities,
     async dispose() {
       for (const fiber of fibers.splice(0).reverse()) {
         try {
@@ -1253,8 +1233,7 @@ async function itemRestoreDrill(runtime, workspace) {
   let second
   try {
     first = await mountRestoreControl(runtime, home)
-    firstNode = startMockNode(first.transport.url)
-    await firstNode.ready
+    firstNode = await startMockNode(runtime, first)
     await waitFor(
       () => first.devices.list().some((device) => device.id === DEVICE && device.online),
       8_000,
@@ -1327,8 +1306,7 @@ async function itemRestoreDrill(runtime, workspace) {
     cpSync(join(backupDir, 'artifacts'), join(home, 'artifacts'), { recursive: true })
 
     second = await mountRestoreControl(runtime, home)
-    secondNode = startMockNode(second.transport.url)
-    await secondNode.ready
+    secondNode = await startMockNode(runtime, second)
     await waitFor(
       () => second.devices.list().some((device) => device.id === DEVICE && device.online),
       8_000,
@@ -1407,11 +1385,15 @@ async function itemRestoreDrill(runtime, workspace) {
 }
 
 // ---------------------------------------------------------------------------
-// WEB — reference the separate web-view assertion evidence
+// WEB — reference the separate web-view assertion evidence (historical only)
 // ---------------------------------------------------------------------------
 
 function itemWebEvidence() {
-  const { item, assert } = makeItem('WEB', 'web admin view assertion evidence (m4-web)')
+  const { item, assert } = makeItem(
+    'WEB',
+    'web admin view historical evidence (m4-web, not rerun)',
+    'HISTORICAL-REFERENCE',
+  )
   assert('docs/evidence/m4-web/results.json exists', existsSync(WEB_EVIDENCE), WEB_EVIDENCE)
   if (existsSync(WEB_EVIDENCE)) {
     const evidence = JSON.parse(readFileSync(WEB_EVIDENCE, 'utf8'))
@@ -1470,6 +1452,9 @@ async function main() {
     summary: {
       pass: items.filter((item) => item.status === 'PASS').map((item) => item.id),
       fail: failed.map((item) => item.id),
+      historicalReference: items
+        .filter((item) => item.status === 'HISTORICAL-REFERENCE')
+        .map((item) => item.id),
       assertions: assertionCount,
     },
   }
@@ -1491,6 +1476,7 @@ async function main() {
     `git ${gitHead} (${gitStatus.length > 0 ? 'dirty' : 'clean'})`,
     `PASS: ${results.summary.pass.join(', ') || '-'}`,
     `FAIL: ${results.summary.fail.join(', ') || '-'}`,
+    `HISTORICAL-REFERENCE (not current PASS): ${results.summary.historicalReference.join(', ') || '-'}`,
     `assertions: ${assertionCount}`,
     `evidence: ${ARTIFACTS}`,
   ].join('\n')

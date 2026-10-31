@@ -39,6 +39,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { evidenceRoot } from './evidence.mjs'
+import { connectCdp } from './lib/cdp.mjs'
+import { sleep } from './lib/wait.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
@@ -87,7 +89,6 @@ if (!opts.transport) {
   process.exit(2)
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const nowIso = () => new Date().toISOString()
 const randomId = () => globalThis.crypto.randomUUID()
 
@@ -241,49 +242,7 @@ async function waitForDevtools() {
 }
 
 function connect(wsUrl) {
-  return new Promise((resolve, reject) => {
-    const socket = new WebSocket(wsUrl)
-    const pending = new Map()
-    let seq = 0
-    socket.addEventListener('message', (event) => {
-      const message = JSON.parse(event.data)
-      if (message.id && pending.has(message.id)) {
-        const { resolve: done, reject: fail } = pending.get(message.id)
-        pending.delete(message.id)
-        if (message.error) fail(new Error(JSON.stringify(message.error)))
-        else done(message.result)
-        return
-      }
-      if (message.method === 'Runtime.consoleAPICalled') {
-        const text = (message.params.args ?? [])
-          .map((arg) => arg.value ?? arg.description ?? arg.type)
-          .join(' ')
-        consoleMessages.push(text)
-        if (message.params.type === 'error') consoleErrors.push(text)
-      } else if (message.method === 'Runtime.exceptionThrown') {
-        const text = message.params.exceptionDetails?.exception?.description ?? 'page exception'
-        consoleErrors.push(text)
-      } else if (message.method === 'Log.entryAdded') {
-        const entry = message.params.entry
-        if (entry.level === 'error') consoleErrors.push(entry.text)
-      }
-    })
-    socket.addEventListener('error', (event) => reject(event.error ?? new Error('ws error')))
-    socket.addEventListener('open', () =>
-      resolve({
-        send(method, params = {}) {
-          const id = ++seq
-          return new Promise((done, fail) => {
-            pending.set(id, { resolve: done, reject: fail })
-            socket.send(JSON.stringify({ id, method, params }))
-          })
-        },
-        close() {
-          socket.close()
-        },
-      }),
-    )
-  })
+  return connectCdp(wsUrl, { consoleErrors, consoleMessages })
 }
 
 function cleanup() {

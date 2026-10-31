@@ -137,7 +137,6 @@ async function main() {
     issueCertificate,
     inspectCertificate,
     hasExtendedKeyUsage,
-    assertPlaintextLoopbackAllowed,
   } = transport
 
   // -------------------------------------------------------------------------
@@ -895,30 +894,27 @@ async function main() {
   }
 
   // -------------------------------------------------------------------------
-  // dev plaintext fallback guard
+  // v1 plaintext/legacy hard retirement (WP14a)
   // -------------------------------------------------------------------------
   {
-    let threw = false
-    try {
-      assertPlaintextLoopbackAllowed({ host: '127.0.0.1' })
-    } catch {
-      threw = true
-    }
-    check('plaintext: disabled by default', threw)
-    let nonLoopback = false
-    try {
-      assertPlaintextLoopbackAllowed({ allowPlaintextLoopback: true, host: '0.0.0.0' })
-    } catch {
-      nonLoopback = true
-    }
-    check('plaintext: explicit flag still refuses non-loopback', nonLoopback)
-    let loopback = true
-    try {
-      assertPlaintextLoopbackAllowed({ allowPlaintextLoopback: true, host: '127.0.0.1' })
-    } catch {
-      loopback = false
-    }
-    check('plaintext: explicit loopback opt-in is allowed', loopback)
+    check(
+      'plaintext: v1 loopback helper is no longer exported',
+      !('assertPlaintextLoopbackAllowed' in transport),
+    )
+    check(
+      'legacy: v1 transport server is no longer exported',
+      !('LegacyTransportServer' in transport) && !('TransportGateway' in transport),
+    )
+    check(
+      'secure: the only transport server export is the mTLS server',
+      typeof transport.SecureTransportGateway === 'function' &&
+        transport.SecureTransportGateway === transport.ControlTransportServer,
+    )
+    check(
+      'config: legacy mode/token fields are not part of the schema',
+      transport.resolveTransportConfig({ host: '127.0.0.1' }).mode === undefined &&
+        transport.resolveTransportConfig({ host: '127.0.0.1' }).tokens === undefined,
+    )
   }
 
   await gateway.stop()

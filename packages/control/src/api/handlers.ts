@@ -53,6 +53,7 @@ import {
   ttyBase64Schema,
   ttyInputKeySchema,
   ttyStreamIdSchema,
+  ttyStreamIdV2Schema,
   vaultIssueInputSchema,
   vaultProxyInputSchema,
   vaultPutInputSchema,
@@ -472,11 +473,18 @@ const ttyAttachV2Schema = z
   })
   .strict()
 
-/** v1 attach kept for the M3 harness and offline/v1 transports. */
+/**
+ * v1 attach kept for the M3 harness and offline/v1 transports.
+ *
+ * On the secure (v2) transport the node-minted identity is
+ * `tty:<socketId>:<sessionId>:<paneId>`; the service's v1 branch lifts it into a
+ * v2 envelope, so both wire shapes are accepted here. Policy and the node's
+ * target check still decide, so this does not widen authorization.
+ */
 const ttyAttachV1Schema = z
   .object({
     deviceId: deviceIdSchema,
-    streamId: ttyStreamIdSchema,
+    streamId: z.union([ttyStreamIdV2Schema, ttyStreamIdSchema]),
     mode: ttyAttachModeSchema.optional(),
     sessionGeneration: z.number().int().nonnegative().optional(),
   })
@@ -516,7 +524,7 @@ const ttyInputSchema = z
 const ttyTerminateSchema = z
   .object({
     deviceId: deviceIdSchema,
-    streamId: ttyStreamIdSchema,
+    streamId: z.union([ttyStreamIdV2Schema, ttyStreamIdSchema]),
     generation: z.number().int().nonnegative().optional(),
     reason: z.string().min(1).optional(),
   })

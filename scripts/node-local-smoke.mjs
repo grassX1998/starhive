@@ -1,22 +1,22 @@
 /**
  * A-part verification: control (in-process, real plugins) + scripts/node-local.mjs
- * (real DSH host) + a command Task end to end.
+ * (real DSH host, secure mTLS) + a command Task end to end.
  *
  * Run: node scripts/node-local-smoke.mjs
- * Exit 0 only when the Task reaches succeeded, delivery is acked, and the node
- * ledger holds the supervised command's stdout tail.
+ * Exit 0 only when the Task reaches succeeded and the node ledger holds the
+ * supervised command's stdout tail.
  */
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { Context } from '@deepseek-ai/cordis'
+import { seedDeviceIdentity } from './lib/secure.mjs'
 
 const REPO = '/home/grasszhang/workspace/projects/starhive'
-const CONTROL_TOKEN = 'node-local-smoke-token'
 const DEVICE_ID = 'dev_starhive_desktop'
 const AGENT_ID = 'agt_starhive_local'
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -63,23 +63,55 @@ let node
 let passed = false
 try {
   await mount(storePlugin, { home: controlHome })
-  await mount(policyPlugin, { tokens: [{ token: CONTROL_TOKEN, userId: 'web' }] })
+  await mount(policyPlugin, { tokens: [{ token: 'node-local-smoke', userId: 'web' }] })
   await mount(transportPlugin.plugin, {
-    mode: 'legacy',
-    allowPlaintextLoopback: true,
+    home: controlHome,
     host: '127.0.0.1',
     port: 0,
     path: '/node',
-    tokens: [CONTROL_TOKEN],
     ackTimeoutMs: 2_000,
     drainIntervalMs: 20,
     drainBatchSize: 100,
+    bootstrap: { enabled: false },
   })
   await mount(devicesPlugin.plugin, {
-    selfDeviceId: DEVICE_ID,
+    // The control host is its own device; the managed node must use a distinct
+    // id or self-registration would already own enrollment revision 1.
+    selfDeviceId: 'dev_node_smoke_control',
     heartbeatIntervalMs: 30_000,
     auditIntervalMs: 0,
   })
+  const store = ctx.get('starhive.store')
+  const gateway = ctx.get('starhive.transport')
+  const devices = ctx.get('starhive.devices')
+
+  // Seed the approved identity the product bootstrap would install, then write
+  // the same config.json shape scripts/node-local.mjs consumes.
+  const identity = seedDeviceIdentity({
+    store,
+    transport: gateway,
+    root: nodeHome,
+    deviceId: DEVICE_ID,
+  })
+  writeFileSync(
+    join(nodeHome, 'config.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      controlInstanceId: store.home,
+      installId: `ins_${sha256('node-local-smoke').slice(0, 32)}`,
+      deviceId: identity.deviceId,
+      enrollmentId: identity.enrollmentId,
+      identityGeneration: 1,
+      routeId: 'route_main',
+      mtlsUrl: gateway.url,
+      caPemSha256: '',
+      bootstrapServerSpkiSha256: identity.controlSpkiSha256,
+      pki: { current: relative(nodeHome, identity.tlsDir) },
+      supervisor: { root: 'supervisor' },
+    }),
+    { mode: 0o600 },
+  )
+
   await mount(tasksPlugin.plugin, {})
   await mount(agentsPlugin.plugin, {
     definitions: [
@@ -101,8 +133,8 @@ try {
       },
     ],
   })
+  gateway.markConsumersReady?.()
 
-  const gateway = ctx.get('starhive.transport')
   const tasks = ctx.get('starhive.tasks')
   console.log(`control transport: ${gateway.url}`)
 
@@ -110,9 +142,6 @@ try {
     cwd: REPO,
     env: {
       ...process.env,
-      STARHIVE_CONTROL_URL: gateway.url,
-      STARHIVE_TOKEN: CONTROL_TOKEN,
-      STARHIVE_DEVICE_ID: DEVICE_ID,
       STARHIVE_NODE_HOME: nodeHome,
       DSH_TELEMETRY_DISABLED: '1',
     },
@@ -122,7 +151,7 @@ try {
   node.stderr.on('data', (chunk) => process.stderr.write(`[node!] ${chunk}`))
 
   await waitFor(
-    () => gateway.listDevices().some((device) => device.deviceId === DEVICE_ID),
+    () => devices.list().some((device) => device.id === DEVICE_ID && device.online),
     30_000,
     'node device registration',
   )
