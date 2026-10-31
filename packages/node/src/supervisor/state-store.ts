@@ -107,6 +107,20 @@ function serializeJournal(value: Readonly<Record<string, unknown>> | undefined):
   return JSON.stringify(value ?? {})
 }
 
+/** Release digests that may still be rolled back across the current schema. */
+export const RELEASE_COMPATIBILITY_META = 'releaseCompatibility'
+
+/**
+ * Intent states that no longer need restart recovery. `recovery_required`,
+ * `awaiting_connection`, `activating`, … stay active by design (§7.7).
+ */
+export const TERMINAL_INTENT_STATES: ReadonlySet<string> = new Set([
+  'succeeded',
+  'failed',
+  'rolled_back',
+  'rollback_failed',
+])
+
 export class SupervisorStore extends NodeStore {
   constructor(options: { path: string; logger?: NodeCoreLogger }) {
     super({
@@ -114,6 +128,9 @@ export class SupervisorStore extends NodeStore {
       ...(options.logger === undefined ? {} : { logger: options.logger }),
       extraMigrations: SUPERVISOR_MIGRATIONS,
     })
+    // Activation journals are the one place where an fsync'd commit matters:
+    // the device may lose power between "journal written" and the switch.
+    this.db.exec('PRAGMA synchronous = FULL')
   }
 
   /**
@@ -254,6 +271,62 @@ export class SupervisorStore extends NodeStore {
     return row === undefined || row.operation_id === null
       ? undefined
       : String(row.operation_id)
+  }
+
+  /**
+   * Persist a phase transition and force the SQLite WAL to disk.
+   *
+   * Used for the activation journal: it must be durable before launch-state is
+   * rewritten, otherwise a power cut could switch the runtime without any
+   * recovery record. Not for download progress (that is volatile by design).
+   */
+  recordIntentPhaseDurably(
+    operationId: string,
+    state: string,
+    phaseSeq: number,
+    journal: Readonly<Record<string, unknown>>,
+    at = nowIso(),
+  ): boolean {
+    const applied = this.recordIntentPhase(operationId, state, phaseSeq, journal, at)
+    if (!applied) return false
+    // `checkpoint(FULL)` truncates+fsyncs the WAL and syncs the main database.
+    this.db.exec('PRAGMA wal_checkpoint(FULL)')
+    return true
+  }
+
+  /** Mutation-lock holder's persisted kind/state, for IPC status diagnostics. */
+  activeIntents(): SupervisorIntent[] {
+    return this.listIntents().filter((intent) => !TERMINAL_INTENT_STATES.has(intent.state))
+  }
+
+  /**
+   * Record the highest state version a release was observed running with.
+   * Rollback only proceeds when the current schema version is covered.
+   */
+  recordReleaseCompatibility(releaseDigest: string, stateVersion: number): void {
+    const map = this.releaseCompatibility()
+    const previous = map[releaseDigest]
+    if (previous !== undefined && previous >= stateVersion) return
+    map[releaseDigest] = stateVersion
+    this.setMeta(RELEASE_COMPATIBILITY_META, JSON.stringify(map))
+  }
+
+  releaseCompatibility(): Record<string, number> {
+    const raw = this.getMeta(RELEASE_COMPATIBILITY_META)
+    if (raw === undefined) return {}
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
+      const map: Record<string, number> = {}
+      for (const [digest, value] of Object.entries(parsed)) {
+        if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+          map[digest] = value
+        }
+      }
+      return map
+    } catch {
+      return {}
+    }
   }
 
   releaseMutationLock(operationId: string, at = nowIso()): boolean {

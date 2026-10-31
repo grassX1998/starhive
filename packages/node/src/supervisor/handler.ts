@@ -210,14 +210,27 @@ export class MaintenanceCommandHandler {
             operationId,
             requestHash: command.requestHash,
             kind: command.kind,
-            phase: event.phase as MaintenanceEventPayload['phase'],
+            phase: event.phase,
             phaseSeq: event.phaseSeq,
-            currentDigest: facts.currentDigest,
-            stateVersion: facts.stateVersion,
-            identityGeneration: facts.identityGeneration,
+            currentDigest:
+              event.currentDigest === undefined ? facts.currentDigest : event.currentDigest,
+            stateVersion: event.stateVersion ?? facts.stateVersion,
+            identityGeneration: event.identityGeneration ?? facts.identityGeneration,
             ...(event.errorCode === undefined ? {} : { errorCode: event.errorCode }),
             ...(event.detail === undefined ? {} : { detail: event.detail }),
           })
+        },
+        commit: (state, phaseSeq, journal, options) => {
+          if (options?.durable === true) {
+            this.#options.store.recordIntentPhaseDurably(
+              operationId,
+              state,
+              phaseSeq,
+              journal,
+            )
+          } else {
+            this.#options.store.recordIntentPhase(operationId, state, phaseSeq, journal)
+          }
         },
       }),
     ).catch((error: unknown) => {

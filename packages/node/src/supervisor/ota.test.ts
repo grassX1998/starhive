@@ -1,0 +1,487 @@
+/**
+ * WP08 OTA executor unit tests (gateway-plan §7.3, §7.7, §11.1).
+ *
+ * These tests drive the executor directly with a recording broker port and
+ * synthetic release trees; the full maintenance WebSocket path is covered by
+ * `ota-e2e.test.ts`.
+ */
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { MaintenanceReconcilePayload } from '@starhive/contracts'
+import { installRelease } from '../bootstrap/install.js'
+import { readLaunchState, writeLaunchState } from './launch-state.js'
+import { OtaLifecycle } from './ota.js'
+import { SupervisorStore } from './state-store.js'
+import {
+  FakeReleaseFetcher,
+  RecordingBroker,
+  ensureInstalledManifest,
+  ZERO_DIGEST,
+  buildReleaseFixture,
+  phases,
+  rollbackCommand,
+  upgradeCommand,
+  type ReleaseFixture,
+} from './test-helpers/ota-fixtures.js'
+
+const DEVICE_ID = 'dev_testnode'
+const ENROLLMENT_ID = 'enr_test'
+const EPOCH = '00000000-0000-4000-8000-000000000001'
+
+let root: string
+let dataDir: string
+let supervisorRoot: string
+let oldRelease: ReleaseFixture
+let newRelease: ReleaseFixture
+let store: SupervisorStore
+let broker: RecordingBroker
+let fetcher: FakeReleaseFetcher
+let lifecycle: OtaLifecycle
+let events: { phase: string; phaseSeq: number; errorCode?: string }[]
+let launchStatePath: string
+let timeline: string[]
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'starhive-ota-'))
+  dataDir = root
+  supervisorRoot = join(root, 'supervisor')
+  oldRelease = buildReleaseFixture({
+    rootDir: join(root, 'fixtures', 'old'),
+    extraFiles: [{ path: 'fixture/marker.txt', contents: 'old', mode: '0644' }],
+  })
+  newRelease = buildReleaseFixture({
+    rootDir: join(root, 'fixtures', 'new'),
+    crashBroker: false,
+    extraFiles: [{ path: 'fixture/marker.txt', contents: 'new', mode: '0644' }],
+  })
+  installRelease(dataDir, oldRelease.rootDir, oldRelease.manifest)
+  ensureInstalledManifest(dataDir, oldRelease)
+  launchStatePath = join(supervisorRoot, 'launch-state')
+  writeLaunchState(launchStatePath, {
+    schemaVersion: '1',
+    candidateDigest: oldRelease.digest,
+    lastGoodDigest: ZERO_DIGEST,
+    operationId: 'initial-install',
+  })
+  store = new SupervisorStore({ path: join(supervisorRoot, 'state', 'supervisor.db') })
+  store.setMeta('currentDigest', oldRelease.digest)
+  store.setMeta('stateVersion', '1')
+  store.recordReleaseCompatibility(oldRelease.digest, 1)
+  events = []
+  timeline = []
+  broker = new RecordingBroker({
+    onQuiesce: () => {
+      timeline.push('quiesce')
+      const intent = store.getIntent('op-upgrade')
+      timeline.push(`journal-state:${String(intent?.state)}`)
+      timeline.push(`launch:${readLaunchState(launchStatePath).candidateDigest}`)
+    },
+    onStart: (digest) => {
+      timeline.push(`start:${digest}`)
+      timeline.push(`launch:${readLaunchState(launchStatePath).candidateDigest}`)
+    },
+  })
+  fetcher = new FakeReleaseFetcher(new Map([[newRelease.digest, newRelease.rootDir]]))
+  lifecycle = new OtaLifecycle({
+    dataDir,
+    supervisorRoot,
+    store,
+    deviceId: DEVICE_ID,
+    enrollmentId: ENROLLMENT_ID,
+    fetcher: fetcher.fetch,
+    broker,
+    emitEvent: (_intent, event) => events.push(event as never),
+    diskAvailable: () => 1_000_000_000_000,
+    tmuxCheck: () => ({ ok: true }),
+    sleep: async () => {},
+    readyTimeoutMs: 100,
+  })
+  const original = store.recordIntentPhaseDurably.bind(store)
+  vi.spyOn(store, 'recordIntentPhaseDurably').mockImplementation(
+    (operationId, state, phaseSeq, journal, at) => {
+      timeline.push(`durable:${state}`)
+      return original(operationId, state, phaseSeq, journal, at)
+    },
+  )
+})
+
+afterEach(() => {
+  try {
+    store.close()
+  } catch {
+    // already closed
+  }
+  rmSync(root, { recursive: true, force: true })
+})
+
+async function runUpgrade(options: { force?: boolean } = {}): Promise<void> {
+  const command = upgradeCommand({
+    operationId: 'op-upgrade',
+    currentDigest: oldRelease.digest,
+    targetDigest: newRelease.digest,
+    force: options.force,
+  })
+  const registration = store.registerIntent(command)
+  if (registration.outcome !== 'inserted') throw new Error('intent was not inserted')
+  await lifecycle.resumeIntent(registration.intent)
+}
+
+function intent(operationId = 'op-upgrade') {
+  return store.getIntent(operationId)
+}
+
+describe('upgrade executor', () => {
+  it('runs every phase and switches launch-state atomically', async () => {
+    await runUpgrade()
+
+    expect(phases(events as never)).toEqual([
+      'staging',
+      'verifying',
+      'installing',
+      'activating',
+      'awaiting_connection',
+    ])
+    const state = readLaunchState(launchStatePath)
+    expect(state.candidateDigest).toBe(newRelease.digest)
+    expect(state.lastGoodDigest).toBe(oldRelease.digest)
+    expect(store.getMeta('currentDigest')).toBe(newRelease.digest)
+    expect(store.releaseCompatibility()[newRelease.digest]).toBe(1)
+    expect(broker.started.map((entry) => entry.digest)).toEqual([newRelease.digest])
+    expect(broker.stopped[0]?.force).toBe(false)
+    expect(broker.checkpoints).toBeGreaterThanOrEqual(1)
+    expect(intent()?.state).toBe('awaiting_connection')
+    // The mutation slot stays occupied until control confirms `succeeded`.
+    expect(store.mutationLockHolder()).toBe('op-upgrade')
+  })
+
+  it('persists the activation journal durably before the switch and quiesce', async () => {
+    await runUpgrade()
+
+    const durableAt = timeline.indexOf('durable:activating')
+    expect(durableAt).toBeGreaterThanOrEqual(0)
+    const quiesceAt = timeline.indexOf('quiesce')
+    expect(quiesceAt).toBeGreaterThan(durableAt)
+    // During quiesce launch-state is still the old release.
+    expect(timeline[timeline.indexOf('quiesce') + 1]).toBe('journal-state:activating')
+    expect(timeline[timeline.indexOf('quiesce') + 2]).toBe(`launch:${oldRelease.digest}`)
+    // The candidate is started only after launch-state names it.
+    expect(timeline).toContain(`start:${newRelease.digest}`)
+    expect(timeline[timeline.indexOf(`start:${newRelease.digest}`) + 1]).toBe(
+      `launch:${newRelease.digest}`,
+    )
+    const journal = intent()?.journal as Record<string, unknown>
+    expect(journal.oldDigest).toBe(oldRelease.digest)
+    expect(journal.newDigest).toBe(newRelease.digest)
+    expect(journal.stateVersion).toBe(1)
+    expect(journal.oldConfig).toBeDefined()
+    expect(journal.newConfig).toBeDefined()
+  })
+
+  it('rolls back to last-good exactly once when the candidate is not healthy', async () => {
+    broker = new RecordingBroker({ failReadyFor: new Set([newRelease.digest]) })
+    lifecycle = new OtaLifecycle({
+      dataDir,
+      supervisorRoot,
+      store,
+      deviceId: DEVICE_ID,
+      enrollmentId: ENROLLMENT_ID,
+      fetcher: fetcher.fetch,
+      broker,
+      emitEvent: (_intent, event) => events.push(event as never),
+      diskAvailable: () => 1_000_000_000_000,
+      tmuxCheck: () => ({ ok: true }),
+      sleep: async () => {},
+      readyTimeoutMs: 100,
+    })
+    await runUpgrade()
+
+    expect(phases(events as never)).toContain('rolling_back')
+    expect(phases(events as never)).toContain('rolled_back')
+    expect(broker.started.map((entry) => entry.digest)).toEqual([
+      newRelease.digest,
+      oldRelease.digest,
+    ])
+    expect(readLaunchState(launchStatePath).candidateDigest).toBe(oldRelease.digest)
+    expect(store.getMeta('currentDigest')).toBe(oldRelease.digest)
+    expect(intent()?.state).toBe('rolled_back')
+    expect(store.mutationLockHolder()).toBeUndefined()
+
+    // A second resume must not run another activation (at most one rollback).
+    const persisted = intent()
+    if (persisted !== undefined) await lifecycle.resumeIntent(persisted)
+    expect(broker.started).toHaveLength(2)
+  })
+
+  it('does not loop when last-good also fails to start', async () => {
+    broker = new RecordingBroker({
+      failReadyFor: new Set([newRelease.digest, oldRelease.digest]),
+    })
+    lifecycle = new OtaLifecycle({
+      dataDir,
+      supervisorRoot,
+      store,
+      deviceId: DEVICE_ID,
+      enrollmentId: ENROLLMENT_ID,
+      fetcher: fetcher.fetch,
+      broker,
+      emitEvent: (_intent, event) => events.push(event as never),
+      diskAvailable: () => 1_000_000_000_000,
+      tmuxCheck: () => ({ ok: true }),
+      sleep: async () => {},
+      readyTimeoutMs: 100,
+    })
+    await runUpgrade()
+    expect(intent()?.state).toBe('rollback_failed')
+    expect(broker.started).toHaveLength(2)
+    const persisted = intent()
+    if (persisted !== undefined) await lifecycle.resumeIntent(persisted)
+    expect(broker.started).toHaveLength(2)
+  })
+
+  it('stops at OPERATION_BUSY unless force is explicit, then marks tasks uncertain', async () => {
+    broker = new RecordingBroker({
+      quiesceResult: { ok: false, busy: true, reason: 'task is committing' },
+    })
+    lifecycle = new OtaLifecycle({
+      dataDir,
+      supervisorRoot,
+      store,
+      deviceId: DEVICE_ID,
+      enrollmentId: ENROLLMENT_ID,
+      fetcher: fetcher.fetch,
+      broker,
+      emitEvent: (_intent, event) => events.push(event as never),
+      diskAvailable: () => 1_000_000_000_000,
+      tmuxCheck: () => ({ ok: true }),
+      sleep: async () => {},
+      readyTimeoutMs: 100,
+    })
+    await runUpgrade()
+
+    expect(intent()?.state).toBe('activating')
+    expect(events[events.length - 1]?.errorCode).toBe('OPERATION_BUSY')
+    expect(broker.started).toHaveLength(0)
+    expect(broker.stopped).toHaveLength(0)
+    expect(store.mutationLockHolder()).toBe('op-upgrade')
+
+    await lifecycle.forceOperation('op-upgrade')
+    expect(intent()?.state).toBe('awaiting_connection')
+    expect(broker.stopped.at(-1)?.force).toBe(true)
+    expect(broker.uncertain.length).toBeGreaterThan(0)
+    expect((intent()?.journal as Record<string, unknown>).uncertainTasks).toBe(true)
+  })
+
+  it('records uncertain task ids and never replays them', async () => {
+    broker = new RecordingBroker({
+      quiesceResult: { ok: true, drained: true, uncertainTaskIds: ['task-1', 'task-2'] },
+    })
+    lifecycle = new OtaLifecycle({
+      dataDir,
+      supervisorRoot,
+      store,
+      deviceId: DEVICE_ID,
+      enrollmentId: ENROLLMENT_ID,
+      fetcher: fetcher.fetch,
+      broker,
+      emitEvent: (_intent, event) => events.push(event as never),
+      diskAvailable: () => 1_000_000_000_000,
+      tmuxCheck: () => ({ ok: true }),
+      sleep: async () => {},
+      readyTimeoutMs: 100,
+    })
+    await runUpgrade()
+    expect(broker.uncertain).toEqual([['task-1', 'task-2']])
+    const journal = intent()?.journal as Record<string, unknown>
+    expect(journal.uncertainTaskIds).toEqual(['task-1', 'task-2'])
+    // Only the candidate broker is started; no task replay path is invoked.
+    expect(broker.started).toHaveLength(1)
+  })
+
+  it('blocks activation when the managed tmux server is inside the broker cgroup', async () => {
+    lifecycle = new OtaLifecycle({
+      dataDir,
+      supervisorRoot,
+      store,
+      deviceId: DEVICE_ID,
+      enrollmentId: ENROLLMENT_ID,
+      fetcher: fetcher.fetch,
+      broker,
+      emitEvent: (_intent, event) => events.push(event as never),
+      diskAvailable: () => 1_000_000_000_000,
+      tmuxCheck: () => ({ ok: false, code: 'TMUX_INSIDE_BROKER_CGROUP' }),
+      sleep: async () => {},
+      readyTimeoutMs: 100,
+    })
+    await runUpgrade()
+    expect(events[events.length - 1]?.phase).toBe('recovery_required')
+    expect(events[events.length - 1]?.errorCode).toBe('MANUAL_RECOVERY_REQUIRED')
+    expect(broker.started).toHaveLength(0)
+    expect(readLaunchState(launchStatePath).candidateDigest).toBe(oldRelease.digest)
+    expect(store.mutationLockHolder()).toBe('op-upgrade')
+  })
+
+  it('does not replay tty input across the restart', async () => {
+    store.insertInbox({
+      messageId: 'msg-1',
+      type: 'task.status' as never,
+      payload: {},
+      sentAt: new Date().toISOString(),
+    } as never)
+    await runUpgrade()
+    expect(store.listInbox().filter((row) => row.type.startsWith('tty.'))).toHaveLength(0)
+    expect(
+      store.listUnackedOutbox().filter((row) => row.envelope.type.startsWith('tty.')),
+    ).toHaveLength(0)
+  })
+
+  it('resumes from a persisted installing phase without re-downloading', async () => {
+    const command = upgradeCommand({
+      operationId: 'op-resume',
+      currentDigest: oldRelease.digest,
+      targetDigest: newRelease.digest,
+    })
+    const registration = store.registerIntent(command)
+    if (registration.outcome !== 'inserted') throw new Error('intent was not inserted')
+    store.recordIntentPhase(registration.intent.operationId, 'installing', 4, {
+      schemaVersion: 1,
+      phase: 'installing',
+      oldDigest: oldRelease.digest,
+      newDigest: newRelease.digest,
+      stateVersion: 1,
+      stagingRoot: newRelease.rootDir,
+      manifestDigest: newRelease.digest,
+      oldConfig: {},
+      newConfig: {},
+    })
+    const persisted = store.getIntent('op-resume')
+    if (persisted === undefined) throw new Error('intent missing')
+    await lifecycle.resumeIntent(persisted)
+
+    expect(fetcher.calls).toHaveLength(0)
+    expect(phases(events as never)).toEqual(['activating', 'awaiting_connection'])
+    expect(store.getMeta('currentDigest')).toBe(newRelease.digest)
+    expect(intent('op-resume')?.state).toBe('awaiting_connection')
+  })
+})
+
+describe('rollback executor', () => {
+  beforeEach(() => {
+    installRelease(dataDir, newRelease.rootDir, newRelease.manifest)
+    ensureInstalledManifest(dataDir, newRelease)
+    writeLaunchState(launchStatePath, {
+      schemaVersion: '1',
+      candidateDigest: newRelease.digest,
+      lastGoodDigest: oldRelease.digest,
+      operationId: 'previous-upgrade',
+    })
+    store.setMeta('currentDigest', newRelease.digest)
+    store.recordReleaseCompatibility(newRelease.digest, 1)
+    fetcher = new FakeReleaseFetcher(new Map())
+    lifecycle = new OtaLifecycle({
+      dataDir,
+      supervisorRoot,
+      store,
+      deviceId: DEVICE_ID,
+      enrollmentId: ENROLLMENT_ID,
+      fetcher: fetcher.fetch,
+      broker,
+      emitEvent: (_intent, event) => events.push(event as never),
+      diskAvailable: () => 1_000_000_000_000,
+      tmuxCheck: () => ({ ok: true }),
+      sleep: async () => {},
+      readyTimeoutMs: 100,
+    })
+  })
+
+  function startRollback(): void {
+    const command = rollbackCommand({
+      operationId: 'op-rollback',
+      currentDigest: newRelease.digest,
+      targetDigest: oldRelease.digest,
+    })
+    store.registerIntent(command)
+  }
+
+  it('switches to a compatible retained release', async () => {
+    startRollback()
+    const persisted = store.getIntent('op-rollback')
+    if (persisted === undefined) throw new Error('intent missing')
+    await lifecycle.resumeIntent(persisted)
+
+    expect(phases(events as never)).toEqual([
+      'verifying',
+      'activating',
+      'awaiting_connection',
+    ])
+    expect(broker.started.map((entry) => entry.digest)).toEqual([oldRelease.digest])
+    expect(readLaunchState(launchStatePath).candidateDigest).toBe(oldRelease.digest)
+    expect(store.getMeta('currentDigest')).toBe(oldRelease.digest)
+    expect(intent('op-rollback')?.state).toBe('awaiting_connection')
+  })
+
+  it('refuses a schema-incompatible target without touching the broker or meta', async () => {
+    store.setMeta('stateVersion', '2')
+    startRollback()
+    const persisted = store.getIntent('op-rollback')
+    if (persisted === undefined) throw new Error('intent missing')
+    await lifecycle.resumeIntent(persisted)
+
+    const last = events[events.length - 1]
+    expect(last?.phase).toBe('rollback_failed')
+    expect(last?.errorCode).toBe('ROLLBACK_INCOMPATIBLE')
+    expect(broker.started).toHaveLength(0)
+    expect(broker.stopped).toHaveLength(0)
+    expect(store.getMeta('currentDigest')).toBe(newRelease.digest)
+    expect(readLaunchState(launchStatePath).candidateDigest).toBe(newRelease.digest)
+    expect(intent('op-rollback')?.state).toBe('rollback_failed')
+  })
+
+  it('refuses a target with no verified compatibility record', async () => {
+    store.setMeta('releaseCompatibility', JSON.stringify({}))
+    startRollback()
+    const persisted = store.getIntent('op-rollback')
+    if (persisted === undefined) throw new Error('intent missing')
+    await lifecycle.resumeIntent(persisted)
+    expect(events[events.length - 1]?.errorCode).toBe('ROLLBACK_INCOMPATIBLE')
+  })
+})
+
+describe('reconcile after a lost acknowledgement', () => {
+  it('adopts control current digest and releases the mutation slot', async () => {
+    await runUpgrade()
+    const payload: MaintenanceReconcilePayload = {
+      deviceId: DEVICE_ID as MaintenanceReconcilePayload['deviceId'],
+      enrollmentId: ENROLLMENT_ID as MaintenanceReconcilePayload['enrollmentId'],
+      approvalRevision: 3,
+      identityGeneration: 1,
+      maintenanceEpoch: EPOCH,
+      currentDigest: newRelease.digest,
+      stateVersion: 1,
+      operations: [],
+      generatedAt: new Date().toISOString(),
+    }
+    await lifecycle.reconcile(payload)
+    expect(intent()?.state).toBe('succeeded')
+    expect(store.mutationLockHolder()).toBeUndefined()
+    expect(phases(events as never)).toContain('succeeded')
+  })
+
+  it('never guesses when control reports a different release after the switch', async () => {
+    await runUpgrade()
+    await lifecycle.reconcile({
+      deviceId: DEVICE_ID as MaintenanceReconcilePayload['deviceId'],
+      enrollmentId: ENROLLMENT_ID as MaintenanceReconcilePayload['enrollmentId'],
+      approvalRevision: 3,
+      identityGeneration: 1,
+      maintenanceEpoch: EPOCH,
+      currentDigest: oldRelease.digest,
+      stateVersion: 1,
+      operations: [],
+      generatedAt: new Date().toISOString(),
+    })
+    expect(intent()?.state).toBe('recovery_required')
+    expect(store.mutationLockHolder()).toBe('op-upgrade')
+  })
+})

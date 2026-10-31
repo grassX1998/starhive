@@ -62,14 +62,22 @@ export class BrokerProcess {
   }
 
   /** Spawn and resolve once the OS reports spawn success/failure. */
-  start(): Promise<BrokerStartResult> {
+  start(
+    commandOverride?: string,
+    envOverride?: NodeJS.ProcessEnv,
+  ): Promise<BrokerStartResult> {
     if (this.#child !== null) {
       return Promise.resolve({ ok: false, error: 'broker already started' })
     }
     const spawnImpl = this.#options.spawn ?? spawn
-    const child = spawnImpl(this.#options.command, [...(this.#options.args ?? [])], {
+    const command = commandOverride ?? this.#options.command
+    const env =
+      envOverride === undefined
+        ? this.#options.env ?? process.env
+        : { ...(this.#options.env ?? process.env), ...envOverride }
+    const child = spawnImpl(command, [...(this.#options.args ?? [])], {
       cwd: this.#options.cwd,
-      env: this.#options.env ?? process.env,
+      env,
       stdio: ['ignore', 'inherit', 'inherit'],
       detached: false,
     })
@@ -99,10 +107,18 @@ export class BrokerProcess {
     })
   }
 
-  async stop(): Promise<void> {
+  /**
+   * Stop the broker. `force` defaults to true to keep the WP06 semantics; an
+   * OTA quiesce passes `force: false` so a timeout reports `stopped: false`
+   * instead of SIGKILLing an exec that may still be committing.
+   */
+  async stop(
+    options: { readonly force?: boolean; readonly timeoutMs?: number } = {},
+  ): Promise<{ readonly stopped: boolean; readonly forced: boolean }> {
     const child = this.#child
-    if (child === null) return
-    const timeout = this.#options.stopTimeoutMs ?? 5_000
+    if (child === null) return { stopped: true, forced: false }
+    const force = options.force ?? true
+    const timeout = options.timeoutMs ?? this.#options.stopTimeoutMs ?? 5_000
     const exited = new Promise<void>((resolve) => {
       child.once('exit', () => resolve())
     })
@@ -110,7 +126,7 @@ export class BrokerProcess {
       child.kill('SIGTERM')
     } catch {
       this.#child = null
-      return
+      return { stopped: true, forced: false }
     }
     const timedOut = await Promise.race([
       exited.then(() => false),
@@ -120,14 +136,22 @@ export class BrokerProcess {
       }),
     ])
     if (timedOut) {
+      if (!force) {
+        // The child may still be committing an external side effect. Leave it
+        // running and let the caller report OPERATION_BUSY / uncertain.
+        return { stopped: false, forced: false }
+      }
       try {
         child.kill('SIGKILL')
       } catch {
         // already gone
       }
       await exited
+      if (this.#child === child) this.#child = null
+      return { stopped: true, forced: true }
     }
     if (this.#child === child) this.#child = null
+    return { stopped: true, forced: false }
   }
 }
 

@@ -115,6 +115,7 @@ export class MaintenanceClient {
   #reconnectTimer: ReturnType<typeof setTimeout> | null = null
   #started = false
   #flushing = false
+  #flushAgain = false
   #phase: MaintenanceClientPhase = 'idle'
   #approvalRevision: number | undefined
   #admissionEpoch: string | undefined
@@ -361,6 +362,8 @@ export class MaintenanceClient {
     if (isTransportControlFrame(raw)) {
       if (raw.kind === 'transport.ack' && raw.messageId !== undefined) {
         this.store.markOutboxAcked(raw.messageId)
+        // A peer ack frees the queue; try the next durable row immediately.
+        void this.#flushOutbox()
       } else if (raw.kind === 'transport.reject') {
         const code = readRejectCode(raw.error)
         this.#lastRejectCode = code
@@ -478,26 +481,30 @@ export class MaintenanceClient {
   // -------------------------------------------------------------------------
 
   async #flushOutbox(): Promise<void> {
-    if (this.#flushing || !this.isReady) return
+    if (!this.isReady) return
+    if (this.#flushing) {
+      // A row was queued while a pass was in flight; run exactly one more pass.
+      this.#flushAgain = true
+      return
+    }
     this.#flushing = true
     try {
-      for (;;) {
+      do {
+        this.#flushAgain = false
         const socket = this.#socket
         if (socket === null || socket.readyState !== WebSocket.OPEN) return
         const rows = this.store
           .listUnackedOutbox()
           .filter((row) => (row.envelope as { v?: unknown }).v === 2)
         if (rows.length === 0) return
-        let progressed = false
         for (const row of rows) {
           if (socket.readyState !== WebSocket.OPEN) return
           const sent = await sendWithCallback(socket, JSON.stringify(row.envelope))
           if (!sent) return
           this.store.markOutboxAttempt(row.messageId)
-          progressed = true
         }
-        if (!progressed) return
-      }
+        // Do not spin: the next pass is driven by a new row or a peer ack.
+      } while (this.#flushAgain)
     } catch (error) {
       this.#logger.warn('[starhive-supervisor] durable outbox flush failed', error)
     } finally {

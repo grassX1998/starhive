@@ -17,14 +17,16 @@
  *
  * @module @starhive/node/supervisor/service
  */
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   maintenanceCommandPayloadSchema,
   maintenanceReconcilePayloadSchema,
   type MaintenanceAdmissionPayload,
   type MaintenanceEventPayload,
   type MaintenanceReconcilePayload,
+  type OtaOperationState,
 } from '@starhive/contracts'
+import type { FetchedRelease, ReleaseFetchInput } from '../bootstrap/release-types.js'
 import type { NodeCoreLogger } from '../core/config.js'
 import type { DurableNodeContext } from '../core/durable.js'
 import type { NodeSecureTlsOptions } from '../core/secure-client.js'
@@ -51,10 +53,20 @@ import {
   type MaintenanceClientPhase,
 } from './maintenance-client.js'
 import {
-  createPlaceholderOperationRegistry,
+  type OperationEvent,
   type OperationRegistry,
 } from './operations.js'
-import { SupervisorStore } from './state-store.js'
+import {
+  OtaLifecycle,
+  type OtaBrokerPort,
+  type OtaLifecycleOptions,
+  type OtaProbeFacts,
+} from './ota.js'
+import {
+  SupervisorStore,
+  TERMINAL_INTENT_STATES,
+  type SupervisorIntent,
+} from './state-store.js'
 
 const NOOP_LOGGER: NodeCoreLogger = {
   info: () => {},
@@ -69,6 +81,17 @@ export interface SupervisorBrokerConfig {
   readonly env?: NodeJS.ProcessEnv
   readonly cwd?: string
   readonly stopTimeoutMs?: number
+}
+
+export interface SupervisorOtaConfig {
+  /** Broker root; defaults to the parent of `home`. */
+  readonly dataDir?: string
+  readonly fetcher?: (input: ReleaseFetchInput) => Promise<FetchedRelease>
+  readonly broker?: OtaBrokerPort
+  readonly diskAvailable?: (path: string) => number
+  readonly tmuxCheck?: () => { readonly ok: true } | { readonly ok: false; readonly code: string }
+  readonly readyTimeoutMs?: number
+  readonly quiesceTimeoutMs?: number
 }
 
 export interface SupervisorServiceOptions {
@@ -99,6 +122,8 @@ export interface SupervisorServiceOptions {
   readonly resultOnly?: () => ResultOnlyScope | undefined
   readonly onReconcile?: (payload: MaintenanceReconcilePayload) => void | Promise<void>
   readonly operations?: OperationRegistry
+  /** WP08 real upgrade/rollback executors; inert placeholders when omitted. */
+  readonly ota?: SupervisorOtaConfig
   readonly logger?: NodeCoreLogger
   readonly now?: () => Date
 }
@@ -118,6 +143,7 @@ export class SupervisorService {
   readonly client: MaintenanceClient
   readonly handler: MaintenanceCommandHandler
   readonly broker: BrokerProcess | undefined
+  readonly ota: OtaLifecycle | undefined
   readonly handshake: SupervisorHandshake
   readonly ipc: SupervisorIpcServer
 
@@ -126,6 +152,9 @@ export class SupervisorService {
   readonly #maintenanceEpoch: string
   #identity: SupervisorIdentityState
   #started = false
+  #resuming = false
+  #resumeReportPending = false
+  #resumedFor: string | undefined
 
   constructor(options: SupervisorServiceOptions) {
     this.#options = options
@@ -177,22 +206,14 @@ export class SupervisorService {
         ? {}
         : { reconnectJitterMs: options.reconnectJitterMs }),
       logger: this.#logger,
-      onPhase: () => {},
+      onPhase: (phase) => {
+        if (phase === 'ready') void this.#resumePending({ report: true })
+      },
       onAdmission: (payload) => this.#handleAdmission(payload),
     })
 
-    this.handler = new MaintenanceCommandHandler({
-      store: this.store,
-      operations: options.operations ?? createPlaceholderOperationRegistry(),
-      deviceId: options.deviceId,
-      enrollmentId: options.enrollmentId,
-      identity: () => this.#currentIdentity(),
-      probe: () => this.#probe(),
-      emitEvent: (event) => this.#emitEvent(event),
-      logger: this.#logger,
-      ...(options.now === undefined ? {} : { now: options.now }),
-    })
-
+    // The broker is constructed before the handler so the OTA lifecycle can
+    // reuse the same child-process handle for a hot restart.
     this.broker =
       options.broker?.command === undefined
         ? undefined
@@ -206,6 +227,60 @@ export class SupervisorService {
               : { stopTimeoutMs: options.broker.stopTimeoutMs }),
             logger: this.#logger,
           })
+
+    if (options.operations === undefined) {
+      const dataDir = options.ota?.dataDir ?? dirname(options.home)
+      const otaOptions: OtaLifecycleOptions = {
+        dataDir,
+        supervisorRoot: options.home,
+        store: this.store,
+        deviceId: options.deviceId,
+        enrollmentId: options.enrollmentId,
+        probe: (): OtaProbeFacts => {
+          const facts = this.#probe()
+          return {
+            currentDigest: facts.currentDigest,
+            stateVersion: facts.stateVersion,
+            identityGeneration: facts.identityGeneration,
+          }
+        },
+        emitEvent: (intent, event) => this.#emitOtaEvent(intent, event),
+        sendProgress: (payload) => {
+          // Volatile only: download progress never enters the durable inbox.
+          if (this.client.isReady) this.client.sendVolatile('maintenance.progress', payload)
+        },
+        ...(options.ota?.fetcher === undefined ? {} : { fetcher: options.ota.fetcher }),
+        ...(options.broker === undefined ? {} : { brokerProcess: this.broker }),
+        ...(options.ota?.broker === undefined ? {} : { broker: options.ota.broker }),
+        ...(options.ota?.diskAvailable === undefined
+          ? {}
+          : { diskAvailable: options.ota.diskAvailable }),
+        ...(options.ota?.tmuxCheck === undefined ? {} : { tmuxCheck: options.ota.tmuxCheck }),
+        ...(options.ota?.readyTimeoutMs === undefined
+          ? {}
+          : { readyTimeoutMs: options.ota.readyTimeoutMs }),
+        ...(options.ota?.quiesceTimeoutMs === undefined
+          ? {}
+          : { quiesceTimeoutMs: options.ota.quiesceTimeoutMs }),
+        ...(options.now === undefined ? {} : { now: options.now }),
+        logger: this.#logger,
+      }
+      this.ota = new OtaLifecycle(otaOptions)
+    } else {
+      this.ota = undefined
+    }
+
+    this.handler = new MaintenanceCommandHandler({
+      store: this.store,
+      operations: options.operations ?? (this.ota as OtaLifecycle).registry,
+      deviceId: options.deviceId,
+      enrollmentId: options.enrollmentId,
+      identity: () => this.#currentIdentity(),
+      probe: () => this.#probe(),
+      emitEvent: (event) => this.#emitEvent(event),
+      logger: this.#logger,
+      ...(options.now === undefined ? {} : { now: options.now }),
+    })
 
     this.ipc = new SupervisorIpcServer({
       path: options.ipcPath ?? join(options.home, 'run', 'supervisor.sock'),
@@ -247,7 +322,12 @@ export class SupervisorService {
     this.client.start()
     await this.ipc.start()
 
-    if (this.broker !== undefined && this.#options.startBroker !== false) {
+    // A crash inside an OTA activation is resumed from local intent, without
+    // waiting for control. If no OTA intent is pending, startup is unchanged.
+    const pendingOta = this.#pendingOtaIntents()
+    if (pendingOta.length > 0) {
+      void this.#resumePending({ report: false })
+    } else if (this.broker !== undefined && this.#options.startBroker !== false) {
       const result = await this.broker.start()
       if (!result.ok) {
         // Maintenance stays usable: broker failure is reported, not fatal.
@@ -317,7 +397,92 @@ export class SupervisorService {
     }
     const payload: MaintenanceReconcilePayload = parsed.data
     await this.#options.onReconcile?.(payload)
+    await this.ota?.reconcile(payload)
     context.markProcessed()
+  }
+
+  /**
+   * Local repair hook (also used by tests): continue a busy activation with an
+   * explicit force. Remote commands cannot flip `force` after intake because a
+   * different requestHash is a conflict.
+   */
+  async forceOperation(operationId: string): Promise<boolean> {
+    return this.ota?.forceOperation(operationId) ?? false
+  }
+
+  /** Resume non-terminal intents once the maintenance channel is ready. */
+  async #resumePending(options: { readonly report: boolean }): Promise<void> {
+    if (this.ota === undefined) return
+    if (this.#resuming) {
+      if (options.report) this.#resumeReportPending = true
+      return
+    }
+    const marker = this.#startMarker()
+    if (options.report && this.#resumedFor === marker) return
+    this.#resuming = true
+    try {
+      const intents = this.#pendingOtaIntents()
+      for (const intent of intents) {
+        try {
+          await this.ota.resumeIntent(intent)
+        } catch (error) {
+          this.#logger.error('[starhive-supervisor] intent resume failed', {
+            operationId: intent.operationId,
+            error: error instanceof Error ? error.name : 'unknown',
+          })
+        }
+      }
+      if (options.report) {
+        // Re-report the durable fact after a network outage without replaying
+        // any already-completed side effect.
+        for (const intent of this.#pendingOtaIntents()) {
+          const current = this.store.getIntent(intent.operationId)
+          if (current === undefined) continue
+          this.#emitOtaEvent(current, {
+            phase: (current.state === 'accepted' ? 'probing' : current.state) as OtaOperationState,
+            phaseSeq: current.phaseSeq,
+            detail: 'resumed from local intent after reconnect',
+          })
+        }
+        this.#resumedFor = marker
+      }
+    } finally {
+      this.#resuming = false
+      if (this.#resumeReportPending) {
+        this.#resumeReportPending = false
+        void this.#resumePending({ report: true })
+      }
+    }
+  }
+
+  #startMarker(): string {
+    return `${this.#maintenanceEpoch}:${this.client.approvalRevision ?? 'none'}`
+  }
+
+  #pendingOtaIntents(): SupervisorIntent[] {
+    return this.store
+      .activeIntents()
+      .filter(
+        (intent) =>
+          (intent.kind === 'upgrade' || intent.kind === 'rollback') &&
+          !TERMINAL_INTENT_STATES.has(intent.state),
+      )
+  }
+
+  #emitOtaEvent(intent: SupervisorIntent, event: OperationEvent): void {
+    this.#emitEvent({
+      operationId: intent.operationId,
+      requestHash: intent.requestHash,
+      kind: intent.kind,
+      phase: event.phase,
+      phaseSeq: event.phaseSeq,
+      currentDigest:
+        event.currentDigest === undefined ? this.#probe().currentDigest : event.currentDigest,
+      stateVersion: event.stateVersion ?? this.#probe().stateVersion,
+      identityGeneration: event.identityGeneration ?? this.#probe().identityGeneration,
+      ...(event.errorCode === undefined ? {} : { errorCode: event.errorCode }),
+      ...(event.detail === undefined ? {} : { detail: event.detail }),
+    })
   }
 
   // -------------------------------------------------------------------------

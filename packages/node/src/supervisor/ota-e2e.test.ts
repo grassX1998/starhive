@@ -1,0 +1,575 @@
+/**
+ * WP08 OTA integration tests (gateway-plan §7.3, §7.7, §11.1).
+ *
+ * The `/maintenance` side is a real WebSocket loopback (the same transport the
+ * supervisor client speaks), the artifact side is a synthetic two-release set,
+ * and the broker is a real spawned child process with a three-line handshake.
+ * Fault injection covers: candidate crash, lost acknowledgement + reconcile,
+ * supervisor restart mid-activation, busy quiesce + explicit force, and a
+ * network-wide outage.
+ */
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import {
+  maintenanceCommandPayloadSchema,
+  maintenanceReconcilePayloadSchema,
+  newCorrelationId,
+  newMessageId,
+  type MaintenanceCommandPayload,
+  type MaintenanceEnvelopeType,
+  type MaintenanceReconcilePayload,
+} from '@starhive/contracts'
+import { installRelease } from '../bootstrap/install.js'
+import type { LoopbackFrame, LoopbackServer as LoopbackServerType } from '../core/test-helpers/loopback-server.js'
+import { LoopbackServer } from '../core/test-helpers/loopback-server.js'
+import { BrokerProcess } from './broker-process.js'
+import { readLaunchState, writeLaunchState } from './launch-state.js'
+import {
+  createOtaBrokerPort,
+  type OtaBrokerPort,
+  type QuiesceResult,
+} from './ota.js'
+import { SupervisorService } from './service.js'
+import {
+  FakeReleaseFetcher,
+  ZERO_DIGEST,
+  buildReleaseFixture,
+  ensureInstalledManifest,
+  rollbackCommand,
+  upgradeCommand,
+  type ReleaseFixture,
+} from './test-helpers/ota-fixtures.js'
+
+const DEVICE_ID = 'dev_testnode'
+const ENROLLMENT_ID = 'enr_test'
+const EPOCH = '00000000-0000-4000-8000-000000000001'
+
+let root: string
+let dataDir: string
+let home: string
+let oldRelease: ReleaseFixture
+let newRelease: ReleaseFixture
+let server: LoopbackServerType
+let service: SupervisorService | undefined
+let service2: SupervisorService | undefined
+let extraBroker: OtaBrokerPort | undefined
+const acked = new Set<string>()
+
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), 'starhive-ota-e2e-'))
+  dataDir = root
+  home = join(root, 'supervisor')
+  server = await LoopbackServer.start()
+  acked.clear()
+  oldRelease = buildReleaseFixture({
+    rootDir: join(root, 'fixtures', 'old'),
+    extraFiles: [{ path: 'fixture/marker.txt', contents: 'old', mode: '0644' }],
+  })
+  newRelease = buildReleaseFixture({
+    rootDir: join(root, 'fixtures', 'new'),
+    extraFiles: [{ path: 'fixture/marker.txt', contents: 'new', mode: '0644' }],
+  })
+})
+
+afterEach(async () => {
+  await service2?.stop()
+  service2 = undefined
+  await service?.stop()
+  service = undefined
+  await extraBroker
+    ?.stop({ force: true, timeoutMs: 500 })
+    .catch(() => {})
+  extraBroker = undefined
+  await server.close()
+  rmSync(root, { recursive: true, force: true })
+})
+
+function brokerEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    STARHIVE_FAKE_READY_PATH: join(home, 'run', 'broker-ready'),
+  }
+}
+
+function seedInstalledPair(): void {
+  installRelease(dataDir, oldRelease.rootDir, oldRelease.manifest)
+  ensureInstalledManifest(dataDir, oldRelease)
+  writeLaunchState(join(home, 'launch-state'), {
+    schemaVersion: '1',
+    candidateDigest: oldRelease.digest,
+    lastGoodDigest: ZERO_DIGEST,
+    operationId: 'initial-install',
+  })
+}
+
+function startService(options: {
+  fetcher: FakeReleaseFetcher
+  broker?: OtaBrokerPort
+  startBroker?: boolean
+  framework?: 'first' | 'second'
+}): SupervisorService {
+  const created = new SupervisorService({
+    home,
+    serverUrl: server.url,
+    deviceId: DEVICE_ID,
+    enrollmentId: ENROLLMENT_ID,
+    bootId: newMessageId(),
+    maintenanceEpoch: EPOCH,
+    supervisorVersion: '0.0.0-test',
+    releaseDigest: oldRelease.digest,
+    broker: { command: join(dataDir, 'releases', oldRelease.digest, 'runtime', 'launcher', 'run.sh'), env: brokerEnv(), stopTimeoutMs: 500 },
+    startBroker: options.startBroker,
+    heartbeatIntervalMs: 0,
+    reconnectDelayMs: 10,
+    reconnectMaxDelayMs: 30,
+    reconnectJitterMs: 0,
+    ota: {
+      fetcher: options.fetcher.fetch,
+      ...(options.broker === undefined ? {} : { broker: options.broker }),
+      readyTimeoutMs: 3_000,
+      quiesceTimeoutMs: 300,
+    },
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+  })
+  created.store.setMeta('currentDigest', oldRelease.digest)
+  created.store.setMeta('stateVersion', '1')
+  created.store.recordReleaseCompatibility(oldRelease.digest, 1)
+  if (options.framework === 'second') service2 = created
+  else service = created
+  return created
+}
+
+function admissionFrame(): Record<string, unknown> {
+  return {
+    v: 2,
+    type: 'maintenance.admission',
+    messageId: newMessageId(),
+    correlationId: newCorrelationId(),
+    sentAt: new Date().toISOString(),
+    payload: {
+      deviceId: DEVICE_ID,
+      enrollmentId: ENROLLMENT_ID,
+      approvalRevision: 3,
+      phase: 'approved',
+      maintenanceEpoch: EPOCH,
+      heartbeatIntervalMs: 30_000,
+    },
+  }
+}
+
+function frame(type: MaintenanceEnvelopeType, payload: unknown): Record<string, unknown> {
+  return {
+    v: 2,
+    type,
+    messageId: newMessageId(),
+    correlationId: newCorrelationId(),
+    sentAt: new Date().toISOString(),
+    payload,
+  }
+}
+
+async function admit(connectionId?: number): Promise<void> {
+  const where = connectionId === undefined ? undefined : server.connections.find((c) => c.id === connectionId)
+  server.send(admissionFrame(), where)
+  await server.waitForFrame(
+    (entry) =>
+      entry.frame.type === 'maintenance.ready' &&
+      (connectionId === undefined || entry.connectionId === connectionId),
+  )
+}
+
+/**
+ * Control-side ack, attached per connection. Acking from the same tick keeps the
+ * client's ack-driven outbox from resending a durable event thousands of times
+ * before the test observes it.
+ */
+function attachAck(connectionId?: number): void {
+  const connection =
+    connectionId === undefined ? server.latestConnection : server.connections.find((c) => c.id === connectionId)
+  if (connection === undefined) return
+  connection.socket.on('message', (data) => {
+    let parsed: Record<string, unknown>
+    try {
+      parsed = JSON.parse(String(data)) as Record<string, unknown>
+    } catch {
+      return
+    }
+    const messageId = parsed.messageId
+    if (typeof messageId !== 'string') return
+    if (parsed.type !== 'maintenance.event' && parsed.type !== 'maintenance.result') return
+    if (acked.has(messageId)) return
+    acked.add(messageId)
+    if (connection.socket.readyState !== 1) return
+    connection.socket.send(
+      JSON.stringify({
+        kind: 'transport.ack',
+        messageId,
+        at: new Date().toISOString(),
+        duplicate: false,
+      }),
+    )
+  })
+}
+
+function events(phase?: string): LoopbackFrame[] {
+  const seen = new Set<string>()
+  return server.frames.filter((entry) => {
+    if (entry.frame.type !== 'maintenance.event') return false
+    const messageId = entry.frame.messageId
+    if (typeof messageId === 'string') {
+      if (seen.has(messageId)) return false
+      seen.add(messageId)
+    }
+    if (phase === undefined) return true
+    return (entry.frame.payload as { phase?: string }).phase === phase
+  })
+}
+
+async function waitForEvent(phase: string, timeoutMs = 8_000): Promise<LoopbackFrame> {
+  return server.waitForFrame(
+    (entry) =>
+      entry.frame.type === 'maintenance.event' &&
+      (entry.frame.payload as { phase?: string }).phase === phase,
+    timeoutMs,
+  )
+}
+
+function eventPhases(): string[] {
+  return events().map((entry) => (entry.frame.payload as { phase: string }).phase)
+}
+
+async function sendCommand(payload: MaintenanceCommandPayload): Promise<void> {
+  server.send(frame('maintenance.command', maintenanceCommandPayloadSchema.parse(payload)))
+}
+
+function reconcilePayload(currentDigest: string): MaintenanceReconcilePayload {
+  return maintenanceReconcilePayloadSchema.parse({
+    deviceId: DEVICE_ID,
+    enrollmentId: ENROLLMENT_ID,
+    approvalRevision: 3,
+    identityGeneration: 1,
+    maintenanceEpoch: EPOCH,
+    currentDigest,
+    stateVersion: 1,
+    operations: [],
+    generatedAt: new Date().toISOString(),
+  })
+}
+
+async function waitForIntent(
+  target: SupervisorService,
+  operationId: string,
+  predicate: (state: string, journal: Record<string, unknown>) => boolean,
+  timeoutMs = 8_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const intent = target.store.getIntent(operationId)
+    if (intent !== undefined && predicate(intent.state, intent.journal)) return
+    if (Date.now() > deadline) {
+      throw new Error(`timed out waiting for intent; state=${String(intent?.state)}`)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+}
+
+describe('OTA over the real maintenance channel', () => {
+  it('projects every phase and leaves the candidate awaiting control', async () => {
+    seedInstalledPair()
+    const fetcher = new FakeReleaseFetcher(new Map([[newRelease.digest, newRelease.rootDir]]))
+    const created = startService({ fetcher })
+    await created.start()
+    await server.waitForConnection()
+    await server.waitForFrame((entry) => entry.frame.type === 'maintenance.register')
+    await admit()
+    attachAck()
+
+    await sendCommand(
+      upgradeCommand({
+        operationId: 'op-e2e-upgrade',
+        currentDigest: oldRelease.digest,
+        targetDigest: newRelease.digest,
+      }),
+    )
+    await waitForEvent('awaiting_connection')
+
+    expect(eventPhases()).toEqual([
+      'probing',
+      'staging',
+      'verifying',
+      'installing',
+      'activating',
+      'awaiting_connection',
+    ])
+    const launch = readLaunchState(join(home, 'launch-state'))
+    expect(launch.candidateDigest).toBe(newRelease.digest)
+    expect(launch.lastGoodDigest).toBe(oldRelease.digest)
+    expect(created.store.getMeta('currentDigest')).toBe(newRelease.digest)
+    expect(created.store.getIntent('op-e2e-upgrade')?.state).toBe('awaiting_connection')
+    expect(created.store.mutationLockHolder()).toBe('op-e2e-upgrade')
+    expect(statSync(join(home, 'run', 'broker-ready')).isFile()).toBe(true)
+    // The managed tmux server is never started/stopped by OTA.
+    expect(created.status().brokerRunning).toBe(true)
+
+    // control projects success; the device only adopts it on reconcile.
+    server.send(frame('maintenance.reconcile', reconcilePayload(newRelease.digest)))
+    await waitForEvent('succeeded')
+    expect(created.store.getIntent('op-e2e-upgrade')?.state).toBe('succeeded')
+    expect(created.store.mutationLockHolder()).toBeUndefined()
+  })
+
+  it('rolls back once when the candidate broker crashes before handshake', async () => {
+    const crashing = buildReleaseFixture({
+      rootDir: join(root, 'fixtures', 'crashing'),
+      crashBroker: true,
+      extraFiles: [{ path: 'fixture/marker.txt', contents: 'crashing', mode: '0644' }],
+    })
+    seedInstalledPair()
+    const fetcher = new FakeReleaseFetcher(new Map([[crashing.digest, crashing.rootDir]]))
+    const created = startService({ fetcher })
+    await created.start()
+    await server.waitForConnection()
+    await server.waitForFrame((entry) => entry.frame.type === 'maintenance.register')
+    await admit()
+    attachAck()
+
+    await sendCommand(
+      upgradeCommand({
+        operationId: 'op-e2e-crash',
+        currentDigest: oldRelease.digest,
+        targetDigest: crashing.digest,
+      }),
+    )
+    await waitForEvent('rolled_back')
+
+    expect(eventPhases()).toContain('rolling_back')
+    const launch = readLaunchState(join(home, 'launch-state'))
+    expect(launch.candidateDigest).toBe(oldRelease.digest)
+    expect(created.store.getMeta('currentDigest')).toBe(oldRelease.digest)
+    expect(created.store.getIntent('op-e2e-crash')?.state).toBe('rolled_back')
+    expect(created.store.mutationLockHolder()).toBeUndefined()
+    expect(created.status().brokerRunning).toBe(true)
+    expect(events('rolled_back')).toHaveLength(1)
+  })
+
+  it('reconciles a lost acknowledgement after reconnecting', async () => {
+    seedInstalledPair()
+    const fetcher = new FakeReleaseFetcher(new Map([[newRelease.digest, newRelease.rootDir]]))
+    const created = startService({ fetcher })
+    await created.start()
+    await server.waitForConnection()
+    await server.waitForFrame((entry) => entry.frame.type === 'maintenance.register')
+    await admit()
+    attachAck()
+    await sendCommand(
+      upgradeCommand({
+        operationId: 'op-e2e-reconcile',
+        currentDigest: oldRelease.digest,
+        targetDigest: newRelease.digest,
+      }),
+    )
+    await waitForEvent('awaiting_connection')
+
+    server.disconnect()
+    const second = await server.waitForConnection(2)
+    await admit(second.id)
+    attachAck(second.id)
+    server.send(frame('maintenance.reconcile', reconcilePayload(newRelease.digest)))
+    await server.waitForFrame(
+      (entry) =>
+        entry.connectionId === second.id &&
+        entry.frame.type === 'maintenance.event' &&
+        (entry.frame.payload as { phase?: string }).phase === 'succeeded',
+    )
+    expect(created.store.getIntent('op-e2e-reconcile')?.state).toBe('succeeded')
+    expect(created.store.mutationLockHolder()).toBeUndefined()
+  })
+
+  it('resumes an activation after a supervisor crash without re-downloading', async () => {
+    seedInstalledPair()
+    const fetcher = new FakeReleaseFetcher(new Map([[newRelease.digest, newRelease.rootDir]]))
+    // The first supervisor dies while starting the candidate: all earlier phases
+    // and the launch-state switch are already durable.
+    const realPort = createOtaBrokerPort({
+      dataDir,
+      supervisorRoot: home,
+      broker: new BrokerProcess({
+        command: join(dataDir, 'releases', oldRelease.digest, 'runtime', 'launcher', 'run.sh'),
+        env: brokerEnv(),
+        stopTimeoutMs: 500,
+      }),
+    })
+    extraBroker = realPort
+    const blocked: OtaBrokerPort = {
+      ...realPort,
+      start: (digest, nonce) =>
+        digest === newRelease.digest
+          ? new Promise(() => {})
+          : realPort.start(digest, nonce),
+    }
+    const first = startService({ fetcher, broker: blocked, startBroker: false })
+    await first.start()
+    await server.waitForConnection()
+    await server.waitForFrame((entry) => entry.frame.type === 'maintenance.register')
+    await admit()
+    attachAck()
+    await sendCommand(
+      upgradeCommand({
+        operationId: 'op-e2e-resume',
+        currentDigest: oldRelease.digest,
+        targetDigest: newRelease.digest,
+      }),
+    )
+    await waitForIntent(first, 'op-e2e-resume', (state, journal) => {
+      return state === 'activating' && journal.switched === true
+    })
+    await first.stop()
+
+    const second = startService({ fetcher, framework: 'second' })
+    await second.start()
+    await server.waitForConnection(2)
+    const connection = server.connections[1]
+    if (connection === undefined) throw new Error('second connection missing')
+    await admit(connection.id)
+    attachAck(connection.id)
+    await waitForEvent('awaiting_connection', 10_000)
+
+    expect(fetcher.calls).toHaveLength(1)
+    const launch = readLaunchState(join(home, 'launch-state'))
+    expect(launch.candidateDigest).toBe(newRelease.digest)
+    expect(second.store.getIntent('op-e2e-resume')?.state).toBe('awaiting_connection')
+  })
+
+  it('stops at OPERATION_BUSY and continues only with an explicit force', async () => {
+    seedInstalledPair()
+    const fetcher = new FakeReleaseFetcher(new Map([[newRelease.digest, newRelease.rootDir]]))
+    const realPort = createOtaBrokerPort({
+      dataDir,
+      supervisorRoot: home,
+      broker: new BrokerProcess({
+        command: join(dataDir, 'releases', oldRelease.digest, 'runtime', 'launcher', 'run.sh'),
+        env: brokerEnv(),
+        stopTimeoutMs: 500,
+      }),
+    })
+    extraBroker = realPort
+    const busyPort: OtaBrokerPort = {
+      ...realPort,
+      quiesce: async (): Promise<QuiesceResult> => ({
+        ok: false,
+        busy: true,
+        reason: 'exec is committing an external side effect',
+      }),
+    }
+    const created = startService({ fetcher, broker: busyPort, startBroker: false })
+    await created.start()
+    await server.waitForConnection()
+    await server.waitForFrame((entry) => entry.frame.type === 'maintenance.register')
+    await admit()
+    attachAck()
+    await sendCommand(
+      upgradeCommand({
+        operationId: 'op-e2e-busy',
+        currentDigest: oldRelease.digest,
+        targetDigest: newRelease.digest,
+      }),
+    )
+    await waitForEvent('activating')
+    await waitForIntent(created, 'op-e2e-busy', (state) => state === 'activating')
+    const busyEvent = events().find(
+      (entry) => (entry.frame.payload as { errorCode?: string }).errorCode === 'OPERATION_BUSY',
+    )
+    expect(busyEvent).toBeDefined()
+    expect(created.store.getIntent('op-e2e-busy')?.state).toBe('activating')
+    expect(readLaunchState(join(home, 'launch-state')).candidateDigest).toBe(oldRelease.digest)
+
+    expect(await created.forceOperation('op-e2e-busy')).toBe(true)
+    await waitForEvent('awaiting_connection')
+    expect(created.store.getIntent('op-e2e-busy')?.state).toBe('awaiting_connection')
+    const journal = created.store.getIntent('op-e2e-busy')?.journal as Record<string, unknown>
+    expect(journal.uncertainTasks).toBe(true)
+  })
+
+  it('stays in awaiting_connection during a network-wide outage', async () => {
+    seedInstalledPair()
+    const fetcher = new FakeReleaseFetcher(new Map([[newRelease.digest, newRelease.rootDir]]))
+    const created = startService({ fetcher })
+    await created.start()
+    await server.waitForConnection()
+    await server.waitForFrame((entry) => entry.frame.type === 'maintenance.register')
+    await admit()
+    attachAck()
+    await sendCommand(
+      upgradeCommand({
+        operationId: 'op-e2e-offline',
+        currentDigest: oldRelease.digest,
+        targetDigest: newRelease.digest,
+      }),
+    )
+    await waitForEvent('awaiting_connection')
+
+    server.disconnect()
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(created.store.getIntent('op-e2e-offline')?.state).toBe('awaiting_connection')
+    expect(created.store.mutationLockHolder()).toBe('op-e2e-offline')
+    expect(readLaunchState(join(home, 'launch-state')).candidateDigest).toBe(newRelease.digest)
+    expect(eventPhases()).not.toContain('rolling_back')
+    expect(eventPhases()).not.toContain('rolled_back')
+    expect(created.status().brokerRunning).toBe(true)
+  })
+
+  it('rolls back a compatible retained release through the same path', async () => {
+    seedInstalledPair()
+    installRelease(dataDir, newRelease.rootDir, newRelease.manifest)
+    ensureInstalledManifest(dataDir, newRelease)
+    writeLaunchState(join(home, 'launch-state'), {
+      schemaVersion: '1',
+      candidateDigest: newRelease.digest,
+      lastGoodDigest: oldRelease.digest,
+      operationId: 'previous-upgrade',
+    })
+    const fetcher = new FakeReleaseFetcher(new Map())
+    const created = startService({ fetcher })
+    created.store.setMeta('currentDigest', newRelease.digest)
+    created.store.recordReleaseCompatibility(newRelease.digest, 1)
+    await created.start()
+    await server.waitForConnection()
+    await server.waitForFrame((entry) => entry.frame.type === 'maintenance.register')
+    await admit()
+    attachAck()
+
+    await sendCommand(
+      rollbackCommand({
+        operationId: 'op-e2e-rollback',
+        currentDigest: newRelease.digest,
+        targetDigest: oldRelease.digest,
+      }),
+    )
+    await waitForEvent('awaiting_connection')
+    expect(eventPhases()).toEqual(['probing', 'verifying', 'activating', 'awaiting_connection'])
+    expect(readLaunchState(join(home, 'launch-state')).candidateDigest).toBe(oldRelease.digest)
+    expect(created.store.getMeta('currentDigest')).toBe(oldRelease.digest)
+    expect(fetcher.calls).toHaveLength(0)
+  })
+})
+
+// Keep a smoke assertion that the fake broker really runs on this platform.
+describe('broker fixture', () => {
+  it('can execute the generated launcher', () => {
+    const fixture = buildReleaseFixture({
+      rootDir: join(tmpdir(), `starhive-ota-launcher-${process.pid}-${Date.now()}`),
+      extraFiles: [{ path: 'fixture/marker.txt', contents: 'probe', mode: '0644' }],
+    })
+    const run = spawnSync(join(fixture.rootDir, 'runtime/launcher/run.sh'), [], {
+      timeout: 1_000,
+      env: { ...process.env },
+      encoding: 'utf8',
+    })
+    // No handshake env is present, so the fake broker exits with code 8.
+    expect(run.status).toBe(8)
+    rmSync(fixture.rootDir, { recursive: true, force: true })
+  })
+})

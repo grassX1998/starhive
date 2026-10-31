@@ -114,6 +114,11 @@ export interface ReleaseDownloadOptions {
     info(message: string, meta?: unknown): void
     warn(message: string, meta?: unknown): void
   }
+  /** Aggregate download progress; throttling is the caller's responsibility. */
+  readonly onProgress?: (progress: {
+    readonly downloadedBytes: number
+    readonly totalBytes: number
+  }) => void
 }
 
 export interface DownloadComponentState {
@@ -732,6 +737,7 @@ export class MtlsReleaseFetcher implements ReleaseFetcher {
     component: ReleaseComponent,
     deadline: number,
     wholeAttempt = 0,
+    progress?: { add(delta: number): void },
   ): Promise<void> {
     const name = component.name
     const path = this.#componentPath(directory, name)
@@ -816,7 +822,9 @@ export class MtlsReleaseFetcher implements ReleaseFetcher {
       } finally {
         closeSync(fd)
       }
+      const previous = checkpoint.verifiedBytes
       checkpoint.verifiedBytes = end + 1
+      progress?.add(end + 1 - previous)
       this.#persist(directory, state)
       this.#options.logger?.info('artifact chunk stored', {
         component: name,
@@ -845,6 +853,7 @@ export class MtlsReleaseFetcher implements ReleaseFetcher {
         component,
         deadline,
         wholeAttempts,
+        progress,
       )
     }
     checkpoint.complete = true
@@ -944,6 +953,14 @@ export class MtlsReleaseFetcher implements ReleaseFetcher {
     }, 0)
     this.#needDisk(directory, remaining + this.#margin(expanded))
 
+    const totalBytes = components.reduce((total, component) => total + Number(component.size), 0)
+    let downloadedBytes = Math.max(0, totalBytes - remaining)
+    const progress = {
+      add: (delta: number): void => {
+        downloadedBytes += delta
+        this.#options.onProgress?.({ downloadedBytes, totalBytes })
+      },
+    }
     const queue = [...components]
     const workers = Array.from(
       { length: Math.min(this.#options.concurrency, queue.length) },
@@ -951,7 +968,15 @@ export class MtlsReleaseFetcher implements ReleaseFetcher {
         for (;;) {
           const component = queue.shift()
           if (component === undefined) return
-          await this.#downloadComponent(transport, directory, state, component, deadline)
+          await this.#downloadComponent(
+            transport,
+            directory,
+            state,
+            component,
+            deadline,
+            0,
+            progress,
+          )
         }
       },
     )
