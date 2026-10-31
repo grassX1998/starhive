@@ -832,7 +832,9 @@ async function main() {
     check('infrastructure', 'control booted with the secure transport and API consumers ready', true)
 
     // ------------------------------------------------------------- enroll
-    const enroll = await apiOk('devices/enroll', {
+    // Internal seam: this harness owns a passwordless key to the target.
+    // The product surface (four-element enrollment) is covered by WP-P3.
+    const enroll = await apiOk('devices/enroll-ref', {
       requestKey: `${REQUEST_PREFIX}-enroll`,
       sshTargetRef: SSH_TARGET.ref,
       name: DEVICE_NAME,

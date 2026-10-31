@@ -1,0 +1,24 @@
+[harness] 2026-10-31T11:45:37.665Z pid=1795811 spawned dsh-restart.log {"at":"2026-10-31T11:45:37.662Z"}
+[stderr] dsh: all_proxy names a SOCKS proxy, which is not supported; connecting directly for that scheme — set an http:// or https:// proxy URL instead
+[stdout] [starhive-contracts] apply() called — stage-0 RV-1 minimal plugin active
+[stderr] (node:1795811) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+[stderr] (Use `node --trace-warnings ...` to show where the warning was created)
+[stdout] [starhive-api] registered /api/starhive for web_user
+[stdout] dsh web: http://127.0.0.1:3589/?token=REDACTED
+[stderr] dsh: warning: 1 entry did not activate
+[stderr] hmr (@deepseek-ai/dsh-hmr): Error: ENOSPC: System limit for number of file watchers reached, watch '/home/grasszhang/workspace/projects/starhive/profiles/default'
+[stderr]     at FSWatcher.<computed> (node:internal/fs/watchers:254:19)
+[stderr]     at watch (node:fs:2561:36)
+[stderr]     at createFsWatchInstance (file:///home/grasszhang/.local/lib/node_modules/@deepseek-ai/dsh/node_modules/chokidar/handler.js:126:16)
+[stderr]     at setFsWatchListener (file:///home/grasszhang/.local/lib/node_modules/@deepseek-ai/dsh/node_modules/chokidar/handler.js:171:19)
+[stderr]     at NodeFsHandler._watchWithNodeFs (file:///home/grasszhang/.local/lib/node_modules/@deepseek-ai/dsh/node_modules/chokidar/handler.js:327:22)
+[stderr]     at NodeFsHandler._handleDir (file:///home/grasszhang/.local/lib/node_modules/@deepseek-ai/dsh/node_modules/chokidar/handler.js:549:27)
+[stderr]     at process.processTicksAndRejections (node:internal/process/task_queues:105:5)
+[stderr]     at async NodeFsHandler._addToNodeFs (file:///home/grasszhang/.local/lib/node_modules/@deepseek-ai/dsh/node_modules/chokidar/handler.js:594:26)
+[stderr]     at async file:///home/grasszhang/.local/lib/node_modules/@deepseek-ai/dsh/node_modules/chokidar/index.js:367:25
+[stderr]     at async Promise.all (index 0)
+[harness] 2026-10-31T11:45:54.300Z pid=1795811 stop requested for dsh-restart.log
+[harness] 2026-10-31T11:45:54.300Z pid=1795811 send SIGTERM (stop) to pid=1795811
+[harness] 2026-10-31T11:45:54.408Z pid=1795811 child exit {"code":0,"signal":null,"at":"2026-10-31T11:45:54.408Z"}
+[harness] 2026-10-31T11:45:54.408Z pid=1795811 child close (stdio closed) {"code":0,"signal":null,"at":"2026-10-31T11:45:54.408Z"}
+[harness] 2026-10-31T11:45:54.433Z pid=1795811 overlay fallback scan {"pids":[]}

@@ -72,6 +72,15 @@ const ENROLLMENT_ID = `enr_m5_web_${randomUUID().replaceAll('-', '').slice(0, 10
 const PENDING_ID = `dev_m5_web_pending_${randomUUID().replaceAll('-', '').slice(0, 8)}`
 const FAILED_ID = `dev_m5_web_failed_${randomUUID().replaceAll('-', '').slice(0, 8)}`
 const REJECT_ID = `dev_m5_web_reject_${randomUUID().replaceAll('-', '').slice(0, 8)}`
+// `zz` keeps this fixture after DEVICE_ID in the id-ordered approved list so
+// the default selection stays the online device used by the workspace checks.
+const CRED_ID = `dev_m5_web_zzcred_${randomUUID().replaceAll('-', '').slice(0, 8)}`
+const CRED_HOST = '192.0.2.77'
+const CRED_USER = 'deploy'
+const CRED_SPKI = 'd'.repeat(64)
+const CRED_HOST_KEY = 'SHA256:m5WebHostKeyFixture0123456789abcdefABCDEF'
+const CRED_OP_ID = `op_m5_web_auth_${randomUUID().slice(0, 8)}`
+const FAILED_OP_ID = `op_m5_web_failed_${randomUUID().slice(0, 8)}`
 const TMUX_SOCKET = `starhive-m5-web-${randomUUID().slice(0, 8)}`
 const PENDING_SPKI = 'a'.repeat(64)
 const FAILED_SPKI = 'b'.repeat(64)
@@ -415,7 +424,7 @@ async function seedControl(identity) {
       }
       repo.run(
         'insert_operation',
-        `op_m5_web_failed_${randomUUID().slice(0, 8)}`,
+        FAILED_OP_ID,
         FAILED_ID,
         `enr_${FAILED_ID}`,
         'install',
@@ -436,8 +445,96 @@ async function seedControl(identity) {
         at,
         at,
       )
+      repo.run(
+        'update_operation',
+        'failed',
+        'verifying',
+        null,
+        null,
+        JSON.stringify([
+          { name: 'probing', state: 'succeeded' },
+          { name: 'staging', state: 'succeeded' },
+          { name: 'verifying', state: 'failed', code: 'INSTALL_SLOT_CONFLICT' },
+        ]),
+        JSON.stringify({
+          code: 'INSTALL_SLOT_CONFLICT',
+          message: 'raw remote output: /srv/starhive is owned by another install marker',
+          retryable: true,
+        }),
+        at,
+        FAILED_OP_ID,
+      )
+
+      // Password-mode device with a TOFU-verified host key and a failed auth
+      // operation. The password itself is stored through the public API by the
+      // browser checks below; this fixture only owns the target row.
+      repo.run('insert_device', CRED_ID, 'm5-web-cred', JSON.stringify({}), at, at)
+      repo.run(
+        'insert_enrollment',
+        `enr_${CRED_ID}`,
+        CRED_ID,
+        1,
+        'approved',
+        'enroll',
+        `dynamic:${CRED_ID}`,
+        null,
+        CRED_SPKI,
+        'm5-cred-serial',
+        new Date(Date.now() + 86_400_000).toISOString(),
+        REMOTE_HOME,
+        JSON.stringify([REMOTE_HOME]),
+        at,
+        at,
+        at,
+      )
+      repo.run(
+        'insert_target',
+        CRED_ID,
+        CRED_HOST,
+        22,
+        CRED_USER,
+        'password',
+        `dynamic:${CRED_ID}`,
+        at,
+        at,
+      )
+      repo.run('set_target_host_key', CRED_HOST_KEY, 1, at, CRED_ID)
+      repo.run(
+        'insert_operation',
+        CRED_OP_ID,
+        CRED_ID,
+        `enr_${CRED_ID}`,
+        'install',
+        `seed-auth-${randomUUID()}`,
+        'a'.repeat(64),
+        'failed',
+        'probing',
+        null,
+        null,
+        `dynamic:${CRED_ID}`,
+        null,
+        0,
+        JSON.stringify([{ name: 'probing', state: 'failed', code: 'SSH_AUTH_FAILED' }]),
+        at,
+        at,
+      )
+      repo.run(
+        'update_operation',
+        'failed',
+        'probing',
+        null,
+        null,
+        JSON.stringify([{ name: 'probing', state: 'failed', code: 'SSH_AUTH_FAILED' }]),
+        JSON.stringify({
+          code: 'SSH_AUTH_FAILED',
+          message: 'Permission denied (publickey,password) for deploy@192.0.2.77',
+          retryable: true,
+        }),
+        at,
+        CRED_OP_ID,
+      )
     })
-    log('seed: approved identity + 3 pending fixtures + failed deployment')
+    log('seed: approved identity + 3 pending fixtures + failed deployments + password target')
   } finally {
     store.close()
   }
@@ -899,7 +996,7 @@ async function main() {
     // ---------------------------------------------------------- device column
     await checkEval(
       'approved + pending partitions are separate',
-      `document.querySelectorAll('[data-device-card]').length === 1 && document.querySelectorAll('[data-device-pending]').length === 3`,
+      `document.querySelectorAll('[data-device-card]').length === 2 && document.querySelectorAll('[data-device-pending]').length === 3`,
     )
     await checkEval(
       'pending rows expose no workspace capability',
@@ -921,6 +1018,137 @@ async function main() {
         return card?.getAttribute('data-device-metrics-state') === 'missing' && text.includes('无指标样本') && text.includes('—')
       })()`,
     )
+
+    // ------------------------------------------- SSH credentials (real API)
+    const credentialSet = await apiCall('devices/credentials/set', {
+      requestKey: `cred-set-${randomUUID()}`,
+      deviceId: CRED_ID,
+      password: 'm5-web-credential-not-real',
+    })
+    check('credentials/set stores a revision without echoing the password', credentialSet?.ok === true && credentialSet.value?.revision === 1 && !JSON.stringify(credentialSet).includes('m5-web-credential-not-real'), credentialSet)
+
+    await focusClick(`[data-device-details="${CRED_ID}"]`)
+    await waitEval(`Boolean(document.querySelector('[data-device-modal="details"]'))`, 10_000, 'credential device details')
+    await waitEval(
+      `document.querySelector('[data-device-credential-state]')?.getAttribute('data-device-credential-state') === 'saved'`,
+      10_000,
+      'saved credential state after refresh',
+    )
+    await checkEval(
+      'host key verified is separate from mTLS SPKI',
+      `(() => {
+        const host = document.querySelector('[data-device-identity-hostkey]')
+        const spki = document.querySelector('[data-device-identity-spki]')
+        return host?.getAttribute('data-device-hostkey-verified') === 'true'
+          && (host?.textContent ?? '').includes('已握手验证') && (host?.textContent ?? '').includes('${CRED_HOST_KEY}')
+          && (spki?.textContent ?? '').includes('${CRED_SPKI}')
+          && !(host?.textContent ?? '').includes('${CRED_SPKI}')
+      })()`,
+    )
+    await checkEval(
+      'saved credential state explains no password is rendered',
+      `(() => {
+        const section = document.querySelector('[data-device-credential-state="saved"]')
+        return (section?.textContent ?? '').includes('已保存') && (section?.textContent ?? '').includes('不展示或回填密码') && section?.querySelector('[data-device-credential-clear]') !== null
+      })()`,
+    )
+
+    // AUTH_FAILED guidance: stable copy, raw SSH output suppressed, rotate entry.
+    await focusClick('[data-device-open-deployment]')
+    await waitEval(`Boolean(document.querySelector('[data-device-modal="deployment"] [data-device-error-notice="SSH_AUTH_FAILED"]'))`, 10_000, 'auth failed notice')
+    await checkEval(
+      'AUTH_FAILED copy is stable and offers re-entering the password',
+      `(() => {
+        const modal = document.querySelector('[data-device-modal="deployment"]')
+        const text = modal?.textContent ?? ''
+        return text.includes('密码错误或已失效') && !text.includes('Permission denied')
+          && modal?.querySelector('[data-device-deploy-rotate]') !== null
+      })()`,
+    )
+    await focusClick('[data-device-modal="deployment"] [data-device-modal-close]')
+    await waitEval(`document.querySelector('[data-device-modal="deployment"]') === null`, 10_000, 'deployment dialog closed')
+
+    // Clear needs an explicit confirmation whose cancel is focused first.
+    await focusClick('[data-device-modal="details"] [data-device-credential-clear]')
+    await waitEval(`Boolean(document.querySelector('[data-device-modal="credential-clear"]'))`, 10_000, 'clear confirmation')
+    await waitEval(`document.activeElement?.hasAttribute('data-device-clear-cancel') === true`, 5_000, 'cancel focused first')
+    await checkEval(
+      'clear confirmation names the target and the impact',
+      `(() => {
+        const text = document.querySelector('[data-device-modal="credential-clear"]')?.textContent ?? ''
+        return text.includes('${CRED_ID}') && text.includes('deploy@192.0.2.77:22')
+          && text.includes('设备注册、SSH 主机密钥记录与 mTLS 身份仍保留')
+      })()`,
+    )
+    await focusClick('[data-device-clear-cancel]')
+    await waitEval(`Boolean(document.querySelector('[data-device-modal="details"]'))`, 10_000, 'cancel returns to details')
+    await checkEval(
+      'cancelling the confirmation leaves the credential saved',
+      `document.querySelector('[data-device-credential-state]')?.getAttribute('data-device-credential-state') === 'saved'`,
+    )
+
+    await focusClick('[data-device-modal="details"] [data-device-credential-clear]')
+    await waitEval(`Boolean(document.querySelector('[data-device-modal="credential-clear"]'))`, 10_000, 'clear confirmation reopened')
+    await focusClick('[data-device-clear-confirm]')
+    await waitEval(`Boolean(document.querySelector('[data-device-modal="details"]'))`, 10_000, 'details after clear')
+    await waitEval(
+      `document.querySelector('[data-device-credential-state]')?.getAttribute('data-device-credential-state') === 'missing'`,
+      10_000,
+      'credential state flips to missing',
+    )
+    await checkEval(
+      'clear success reports the new state and offers re-entering',
+      `(() => {
+        const notice = document.querySelector('[data-device-details-notice]')?.textContent ?? ''
+        const section = document.querySelector('[data-device-credential-state="missing"]')
+        return notice.includes('SSH 凭据已清除') && (section?.textContent ?? '').includes('未保存')
+          && section?.querySelector('[data-device-credential-rotate]') !== null
+      })()`,
+    )
+
+    // Re-entering the password: read-only target, one password field, explicit save.
+    await focusClick('[data-device-credential-rotate]')
+    await waitEval(`Boolean(document.querySelector('[data-device-modal="credential-rotate"]'))`, 10_000, 'rotate dialog')
+    await checkEval(
+      'rotate dialog keeps device id/target read-only and asks only for a password',
+      `(() => {
+        const modal = document.querySelector('[data-device-modal="credential-rotate"]')
+        const inputs = modal?.querySelectorAll('input') ?? []
+        return inputs.length === 1 && inputs[0]?.getAttribute('type') === 'password'
+          && (modal?.querySelector('[data-device-rotate-target]')?.textContent ?? '').includes('${CRED_ID}')
+          && (modal?.querySelector('[data-device-rotate-target]')?.textContent ?? '').includes('deploy@192.0.2.77:22')
+      })()`,
+    )
+    await focusClick('[data-device-rotate-submit]')
+    await waitEval(
+      `(document.querySelector('#device-rotate-password-error')?.textContent ?? '').includes('请输入 SSH 密码')`,
+      5_000,
+      'empty password rejected',
+    )
+    await checkEval(
+      'empty password validation is tied to the field',
+      `document.querySelector('[data-device-rotate-password]')?.getAttribute('aria-invalid') === 'true'`,
+    )
+    await setValue('[data-device-rotate-password]', 'm5-web-rotated-not-real')
+    await focusClick('[data-device-rotate-submit]')
+    await waitEval(`Boolean(document.querySelector('[data-device-modal="details"]'))`, 10_000, 'details after rotate')
+    await waitEval(
+      `(document.querySelector('[data-device-details-notice]')?.textContent ?? '').includes('密码已更新，尚未验证可用性')`,
+      10_000,
+      'rotate success notice',
+    )
+    await waitEval(
+      `document.querySelector('[data-device-credential-state]')?.getAttribute('data-device-credential-state') === 'saved'`,
+      10_000,
+      'credential state saved after rotate',
+    )
+    await checkEval(
+      'saving a password does not replay the deployment',
+      `document.querySelector('[data-device-modal="deployment"]') === null
+        && document.querySelector('[data-device-details-retry]') !== null`,
+    )
+    await focusClick('[data-device-modal="details"] [data-device-modal-close]')
+    await waitEval(`document.querySelector('[data-device-modal="details"]') === null`, 10_000, 'credential details closed')
 
     // -------------------------------------------------- approval + conflict
     await focusClick(`[data-device-approve-entry="${PENDING_ID}"]`)
@@ -973,6 +1201,20 @@ async function main() {
         return modal?.textContent.includes('failed') && modal.querySelector('[data-device-deploy-retry]') !== null
       })()`,
     )
+    await waitEval(
+      `Boolean(document.querySelector('[data-device-modal="deployment"] [data-device-error-notice="INSTALL_SLOT_CONFLICT"]'))`,
+      10_000,
+      'install slot conflict notice',
+    )
+    await checkEval(
+      'INSTALL_SLOT_CONFLICT copy is stable and hides raw remote output',
+      `(() => {
+        const modal = document.querySelector('[data-device-modal="deployment"]')
+        const text = modal?.textContent ?? ''
+        return text.includes('安装目录已被其他设备占用') && text.includes('拒绝覆盖')
+          && !text.includes('install marker') && modal?.querySelector('[data-device-deploy-rotate]') === null
+      })()`,
+    )
     await focusClick('[data-device-modal="deployment"] [data-device-deploy-retry]')
     await waitEval(
       `(() => {
@@ -1012,13 +1254,75 @@ async function main() {
     // ------------------------------------------------------ enrollment (real)
     await focusClick('[data-device-region] [data-device-register]')
     await waitEval(`Boolean(document.querySelector('[data-device-modal="enroll"]'))`, 10_000, 'enroll dialog')
-    await waitEval(
-      `document.querySelectorAll('[data-device-enroll-target] option').length > 0`,
-      15_000,
-      'SSH target allowlist loaded',
+    await checkEval(
+      'enroll exposes the four-element form with port defaulting to 22',
+      `(() => {
+        const host = document.querySelector('[data-device-enroll-host]')
+        const port = document.querySelector('[data-device-enroll-port]')
+        const username = document.querySelector('[data-device-enroll-username]')
+        const password = document.querySelector('[data-device-enroll-password]')
+        const name = document.querySelector('[data-device-enroll-name]')
+        return host !== null && username !== null && name !== null && port?.value === '22'
+          && password?.getAttribute('type') === 'password'
+          && password?.getAttribute('autocomplete') === 'new-password'
+          && document.querySelector('[data-device-enroll-target]') === null
+      })()`,
     )
+
+    // Empty submit: field-level errors, aria wiring and focus on the first error.
+    await focusClick('[data-device-enroll-submit]')
+    await waitEval(
+      `document.querySelector('[data-device-enroll-host]')?.getAttribute('aria-invalid') === 'true'`,
+      5_000,
+      'empty form validation',
+    )
+    await checkEval(
+      'validation errors are field-scoped, described by aria and focus the first error',
+      `(() => {
+        const host = document.querySelector('[data-device-enroll-host]')
+        const username = document.querySelector('[data-device-enroll-username]')
+        const password = document.querySelector('[data-device-enroll-password]')
+        const hostError = document.querySelector('#device-enroll-host-error')?.textContent ?? ''
+        return host?.getAttribute('aria-invalid') === 'true'
+          && username?.getAttribute('aria-invalid') === 'true'
+          && password?.getAttribute('aria-invalid') === 'true'
+          && (host?.getAttribute('aria-describedby') ?? '').includes('device-enroll-host-error')
+          && (host?.getAttribute('aria-describedby') ?? '').includes('device-enroll-host-hint')
+          && hostError.includes('请输入有效的 IPv4 或 IPv6 地址')
+          && document.activeElement === host
+      })()`,
+    )
+
+    await setValue('[data-device-enroll-host]', '192.0.2.999')
+    await setValue('[data-device-enroll-port]', '70000')
+    await setValue('[data-device-enroll-username]', 'deploy user')
+    await focusClick('[data-device-enroll-submit]')
+    await waitEval(
+      `(document.querySelector('#device-enroll-port-error')?.textContent ?? '').includes('1–65535')`,
+      5_000,
+      'port validation',
+    )
+    await checkEval(
+      'invalid IP, port and username each get their own stable message',
+      `(() => {
+        const text = (id) => document.querySelector('#device-enroll-' + id + '-error')?.textContent ?? ''
+        return text('host').includes('请输入有效的 IPv4 或 IPv6 地址')
+          && text('port').includes('端口须为 1–65535 的整数')
+          && text('username').includes('用户名需以字母或下划线开头')
+      })()`,
+    )
+
+    await setValue('[data-device-enroll-host]', '192.0.2.24')
+    await setValue('[data-device-enroll-port]', '22')
+    await setValue('[data-device-enroll-username]', 'deploy')
+    await setValue('[data-device-enroll-password]', 'm5-web-enroll-not-real')
     await setValue('[data-device-enroll-name]', 'm5-web-enrolled')
     await focusClick('[data-device-enroll-submit]')
+    const passwordCleared = await evaluate(`(() => {
+      const input = document.querySelector('[data-device-enroll-password]')
+      return input === null || (input.value === '' && input.disabled === true)
+    })()`)
+    check('submitting clears the password input before the request settles', passwordCleared === true, passwordCleared)
     await waitEval(
       `Boolean(document.querySelector('[data-device-modal="enroll"] [data-device-enroll-error]')) ||
         Boolean(document.querySelector('[data-device-deploy-awaiting]')) ||
@@ -1029,6 +1333,31 @@ async function main() {
     )
     const enrollError = await text('[data-device-modal="enroll"] [data-device-enroll-error]')
     if (enrollError.length > 0) throw new Error(`enrollment failed: ${enrollError}`)
+    await waitUntil(
+      () => rpcRequests.some((body) => body.includes('"endpoint":"devices/enroll"')),
+      10_000,
+      'enroll RPC captured',
+    )
+    const enrollRpc = rpcRequests
+      .map((body) => {
+        try {
+          return JSON.parse(body)
+        } catch {
+          return null
+        }
+      })
+      .find((body) => body?.payload?.endpoint === 'devices/enroll')
+    const enrollInput = enrollRpc?.payload?.payload ?? {}
+    check(
+      'enroll sends host/port/username/password and never sshTargetRef',
+      typeof enrollInput.host === 'string' &&
+        enrollInput.port === 22 &&
+        enrollInput.username === 'deploy' &&
+        typeof enrollInput.password === 'string' &&
+        enrollInput.password.length > 0 &&
+        !('sshTargetRef' in enrollInput),
+      Object.keys(enrollInput),
+    )
     await waitEval(
       `Boolean(document.querySelector('[data-device-deploy-awaiting]')) ||
         Boolean(document.querySelector('[data-device-deploy-error]')) ||
@@ -1057,10 +1386,78 @@ async function main() {
     )
     await focusClick('[data-device-modal="enroll"] [data-device-modal-close]')
     await waitEval(
-      `document.querySelectorAll('[data-device-pending]').length >= 1`,
+      `[...document.querySelectorAll('[data-device-pending]')].some((node) => (node.textContent ?? '').includes('m5-web-enrolled'))`,
       10_000,
       'enrolled device appears in pending partition',
     )
+    const enrolledId = await evaluate(
+      `[...document.querySelectorAll('[data-device-pending]')].find((node) => (node.textContent ?? '').includes('m5-web-enrolled'))?.getAttribute('data-device-pending') ?? ''`,
+    )
+    check('enrolled pending row has a device id', typeof enrolledId === 'string' && enrolledId.length > 0, enrolledId)
+
+    // Duplicate slot: stable copy + jump to the existing device identity.
+    await focusClick('[data-device-region] [data-device-register]')
+    await waitEval(`Boolean(document.querySelector('[data-device-modal="enroll"]'))`, 10_000, 'enroll dialog reopened')
+    await setValue('[data-device-enroll-host]', '192.0.2.24')
+    await setValue('[data-device-enroll-port]', '22')
+    await setValue('[data-device-enroll-username]', 'deploy')
+    await setValue('[data-device-enroll-password]', 'm5-web-duplicate-not-real')
+    await focusClick('[data-device-enroll-submit]')
+    await waitEval(
+      `Boolean(document.querySelector('[data-device-enroll-error] [data-device-error-notice="TARGET_ALREADY_REGISTERED"]'))`,
+      15_000,
+      'duplicate target notice',
+    )
+    await checkEval(
+      'TARGET_ALREADY_REGISTERED shows stable copy, code and existing-device action',
+      `(() => {
+        const notice = document.querySelector('[data-device-enroll-error] [data-device-error-notice="TARGET_ALREADY_REGISTERED"]')
+        const text = notice?.textContent ?? ''
+        return text.includes('该 IP、端口和用户名对应的设备已存在')
+          && text.includes('TARGET_ALREADY_REGISTERED')
+          && notice?.querySelector('[data-device-enroll-open-existing]') !== null
+      })()`,
+    )
+    await focusClick('[data-device-enroll-open-existing]')
+    await waitEval(`Boolean(document.querySelector('[data-device-modal="details"]'))`, 10_000, 'existing device details from conflict')
+    await checkEval(
+      'unverified host key is explicitly unrecorded and never faked',
+      `(() => {
+        const host = document.querySelector('[data-device-identity-hostkey]')
+        return host?.getAttribute('data-device-hostkey-verified') === 'false'
+          && (host?.textContent ?? '').includes('未验证')
+          && (host?.textContent ?? '').includes('— 尚未记录')
+          && !(host?.textContent ?? '').includes('已握手验证')
+      })()`,
+    )
+    await waitEval(
+      `document.querySelector('[data-device-credential-state]')?.getAttribute('data-device-credential-state') === 'saved'`,
+      10_000,
+      'enrolled credential saved',
+    )
+    await focusClick('[data-device-modal="details"] [data-device-credential-clear]')
+    await waitEval(`Boolean(document.querySelector('[data-device-modal="credential-clear"]'))`, 10_000, 'enrolled clear confirmation')
+    await focusClick('[data-device-clear-confirm]')
+    await waitEval(
+      `Boolean(document.querySelector('[data-device-modal="credential-clear"] [data-device-error-notice="OPERATION_BUSY"]'))`,
+      15_000,
+      'active deployment refuses clear',
+    )
+    await checkEval(
+      'OPERATION_BUSY explains the deployment lock and disables confirm',
+      `(() => {
+        const modal = document.querySelector('[data-device-modal="credential-clear"]')
+        const text = modal?.textContent ?? ''
+        return text.includes('该设备有正在进行的部署，凭据未清除')
+          && text.includes('OPERATION_BUSY')
+          && modal?.querySelector('[data-device-clear-confirm]')?.disabled === true
+          && modal?.querySelector('[data-device-clear-view-deployment]') !== null
+      })()`,
+    )
+    await focusClick('[data-device-clear-cancel]')
+    await waitEval(`Boolean(document.querySelector('[data-device-modal="details"]'))`, 10_000, 'busy returns to details')
+    await focusClick('[data-device-modal="details"] [data-device-modal-close]')
+    await waitEval(`document.querySelector('[data-device-modal="details"]') === null`, 10_000, 'enrolled details closed')
     await snapshot('02-pending')
 
     // ------------------------------------------------------- workspace picker

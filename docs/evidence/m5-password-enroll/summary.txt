@@ -1,0 +1,93 @@
+M5 password enrollment acceptance m5pw-1793441611335-94eed19b
+started: 2026-10-31T10:13:31.335Z
+finished: 2026-10-31T11:46:09.300Z
+target: 10.156.217.191:2223 (temporary user m5pw-c1b74d3c, windows-portproxy)
+device: dev_3bd97d15f9ba4e499d9be42822e93b99
+release: e15d2926c53ed565b8fee1f98c99b588184ff69a96799dd54d3cb5f1afd0dc86
+deploySeconds: 5457
+requiredProbes: 81, failed: 0
+canaryClean: true
+overall: PASS
+
+PASS [guard] control host has the system sshpass binary
+PASS [guard] control host owns the advertised ZT address
+PASS [guard] fixture user is absent before setup
+PASS [guard] default SSH service works before setup
+PASS [guard] external tmux snapshot captured read-only
+PASS [guard] fixture user does not exist before the run
+PASS [guard] default SSH service works before the fixture
+PASS [fixture] temporary user created with the expected home
+PASS [fixture] independent sshd started with its own PidFile and host keys
+PASS [fixture] ZT address exposes only the temporary fixture port
+PASS [fixture] fixture password authenticates with pubkey/kbd-interactive disabled
+PASS [fixture] a wrong password is refused by the fixture
+PASS [infrastructure] control PKI created with a pinned server SPKI
+PASS [infrastructure] control booted with the secure transport and API consumers ready
+PASS [infrastructure] audit readback endpoint is available for failure evidence
+PASS [enrollment] four-element registration accepted without sshTargetRef
+PASS [enrollment] target slot persists host/port/username/authMode=password
+PASS [enrollment] host key fingerprint is not marked verified before a real handshake
+PASS [enrollment] credential key is created at 0600
+PASS [deployment] real password deployment completed over sshpass (no shim)
+PASS [deployment] deployed release digest matches the packed manifest
+PASS [deployment] staging→verifying→installing→activating all completed
+PASS [deployment] remote current release points at the packed digest
+PASS [deployment] deployed certificate/config permissions are 600/644/600/644
+PASS [deployment] broker config binds workspace root to the temporary login home
+PASS [deployment] remote install-slot marker names this control identity
+PASS [tofu] first contact registered the fixture host keys in control-owned known_hosts
+PASS [tofu] owned known_hosts file is 0600
+PASS [tofu] displayed host-key fingerprint is the handshake-verified ed25519 key
+PASS [tofu] host key is marked verified only after the real handshake
+PASS [approval] broker reached pending over mTLS before approval
+PASS [approval] pending device exposes no dispatchable business capability
+PASS [tofu] host-key fingerprint is a separate field from the mTLS SPKI
+PASS [approval] approval API applied the pinned fingerprint
+PASS [approval] broker reached ready/active after approval
+PASS [infrastructure] real launcher assembled all five plugins with checksPassed=true
+PASS [metrics] metrics streamed at the 5s cadence (>=3 samples)
+PASS [workspace] workspace roots report the temporary user home
+PASS [workspace] fs.list enumerates the temporary user home
+PASS [workspace] workspace select freezes the temporary home
+PASS [workspace] agents/list is readable for a fresh workspace
+PASS [agents] agentCreate codex accepted
+PASS [agents] agentCreate codex reached succeeded
+PASS [agents] codex managed session discovered with the frozen workspace cwd
+PASS [agents] codex tmux pane cwd is the selected workspace
+PASS [terminal] managed codex streamed a snapshot/output frame over the secure bridge
+PASS [terminal] tty detach leaves the managed process running
+PASS [terminal] harness shell created on the managed tmux socket
+PASS [terminal] ops_shell attach accepted on the managed socket
+PASS [terminal] tty input accepted by the bridge
+PASS [terminal] typed canary echoed through tmux and the secure bridge
+BLOCKED [auth] modelInvocationPass
+PASS [agents] codex terminate accepted
+PASS [agents] all harness-created agents are gone
+PASS [recovery] control restarted against the same durable state
+PASS [recovery] broker reconnects over mTLS after a control restart
+PASS [recovery] credential revision and TOFU verification survive the restart
+PASS [recovery] the control-owned credential key is unchanged across restart
+PASS [credentials] wrong password rotation is accepted without echoing it
+PASS [credentials] wrong password fails with SSH_AUTH_FAILED before any remote change
+PASS [credentials] the wrong-password failure is recorded as deployment.failed with SSH_AUTH_FAILED
+PASS [credentials] a wrong password leaves current release and marker intact
+PASS [credentials] correct password rotation increments the revision
+PASS [credentials] retry with the stored correct password succeeds
+PASS [credentials] credential clear removes the stored password
+PASS [credentials] missing credential fails closed with CREDENTIAL_REQUIRED (no key downgrade)
+PASS [credentials] re-entering the password restores the credential slot at revision 1
+PASS [credentials] retry after credential restore succeeds
+PASS [deployment] final non-purge uninstall keeps the release tree
+PASS [guard] external tmux snapshots are byte-for-byte unchanged
+PASS [guard] temporary user is gone after cleanup
+PASS [guard] temporary sshd is stopped after cleanup
+PASS [guard] temporary Windows exposure is removed
+PASS [guard] fixture directory is removed
+PASS [guard] default SSH service still works after cleanup
+PASS [guard] default sshd listener PID is unchanged
+PASS [guard] existing Windows portproxy entries are unchanged
+PASS [guard] all other target users are unchanged
+PASS [guard] external tmux snapshots are unchanged after cleanup
+PASS [guard] cleanup completed without residual errors
+PASS [security] no canary password form exists in the run artifacts
+PASS [security] no canary password form exists in the control DB/WAL

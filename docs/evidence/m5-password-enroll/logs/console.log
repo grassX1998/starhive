@@ -1,0 +1,17 @@
+M5 password acceptance run=m5pw-1793441611335-94eed19b host=10.156.217.191:2223 user=m5pw-c1b74d3c
+run root: /home/grasszhang/workspace/projects/starhive/.tmp/m5pw-1793441611335-94eed19b
+fixture: binding sshd to 172.23.196.171:2223 (ZT exposed via 10.156.217.191)
+build: skipped (libs current or --no-build)
+toolchain: packing locked release (local artifacts, zero download)
+toolchain item: node 22.22.0 39b66f0838b7346d95726f1f97dcf6f977fa5c9026957708b83f78e053e1d73c
+toolchain item: tmux >=3.2 system
+toolchain item: claude 2.1.308 296168a2e8bc2684702afe38548181f4dcf23320879e003fa23e034dfc280436
+toolchain item: codex 0.162.1 ab2cd4aa1233e29ed74933156aa81641d6b2d53ce8d69e9108f9592f20205a3a
+toolchain item: broker-host 0.2.2 3246f42e4253cb2c663c0739c62cce262053eef74c5f44c5d650333ae570d64a
+toolchain item: broker-plugins 0.0.0 f85f34d35e271316de8c104a5619389fa3c506c6249633da617598ba38f20ae6
+toolchain item: launcher 1 bff5ed5ba54e907091d9c1e16f3dd0d24f6351012cb25bc2bfed0c33f12acd3e
+release digest: e15d2926c53ed565b8fee1f98c99b588184ff69a96799dd54d3cb5f1afd0dc86
+control: dsh.log ready on 127.0.0.1:3589 (pid 1788036)
+deployment: transfer budget ssh=1200000ms scp=10800000ms activate=600000ms (measured ZT ~0.3-0.7 MB/s)
+seed: codex agent definition for dev_3bd97d15f9ba4e499d9be42822e93b99
+control: dsh-restart.log ready on 127.0.0.1:3589 (pid 1795811)
