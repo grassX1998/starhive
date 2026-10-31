@@ -27,6 +27,8 @@ export const GATEWAY_ERROR_CODES = [
   'MANUAL_RECOVERY_REQUIRED',
   'OPERATION_CONFLICT',
   'MAINTENANCE_NOT_READY',
+  /** The device never declared the maintenance capability (WP02). */
+  'MAINTENANCE_NOT_SUPPORTED',
 ] as const
 export type GatewayErrorCode = (typeof GATEWAY_ERROR_CODES)[number]
 

@@ -23,6 +23,8 @@ import {
   type DurableInboxStatus,
 } from '@starhive/contracts'
 import type { DurableInboxRow, TransportInbox } from './inbox.js'
+import { contextForRow } from './control/dispatch.js'
+import type { AuthenticatedMessageContext } from './control/types.js'
 
 /** Minimal logger surface so tests can stay silent and the plugin bridges Cordis. */
 export interface DurableDrainLogger {
@@ -73,6 +75,8 @@ export class DurableRecoveryRequiredError extends Error {
 /** State handed to one consumer invocation. */
 export interface DurableConsumerContext {
   readonly row: DurableInboxRow
+  /** Authenticated origin persisted at receive time; never payload-derived. */
+  readonly peer: AuthenticatedMessageContext
   /**
    * Complete the row inside the caller's `withTx()` so business dedupe,
    * projection updates and `processed` commit atomically.
@@ -250,6 +254,7 @@ export class DurableInboxDrainer {
   #context(row: DurableInboxRow): DurableConsumerContext {
     return {
       row,
+      peer: contextForRow(row),
       markProcessed: (at) => this.#inbox.markDurableProcessed(row.id, at ?? this.#isoAt()),
       markRejected: (code, at) =>
         this.#inbox.markDurableRejected(row.id, code, at ?? this.#isoAt()),

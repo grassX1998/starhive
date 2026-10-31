@@ -5,7 +5,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import * as storePlugin from '../core/store/index.js'
-import { TransportGateway } from './gateway.js'
+import { LegacyTransportServer } from './gateway.js'
 import * as transportPlugin from './index.js'
 import { RawClient, TEST_TOKEN } from './test-helpers.js'
 
@@ -65,8 +65,8 @@ describe('@starhive/control transport plugin surface', () => {
     })
     await transportFiber
 
-    const gateway = ctx.get('starhive.transport') as TransportGateway | undefined
-    expect(gateway).toBeInstanceOf(TransportGateway)
+    const gateway = ctx.get('starhive.transport') as LegacyTransportServer | undefined
+    expect(gateway).toBeInstanceOf(LegacyTransportServer)
     const url = gateway!.url
 
     const client = await RawClient.connect(url, TEST_TOKEN)

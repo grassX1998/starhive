@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Envelope } from '@starhive/contracts'
 import { rawRows } from '../core/store/test-helpers.js'
 import { StoreService } from '../core/store/service.js'
-import { TransportGateway } from './gateway.js'
+import { LegacyTransportServer } from './gateway.js'
 import {
   makeEventBatchEnvelope,
   makeHeartbeatEnvelope,
@@ -23,13 +23,13 @@ const SILENT = { info: () => {}, warn: () => {}, error: () => {} }
 
 let home: string
 let store: StoreService
-let gateway: TransportGateway
+let gateway: LegacyTransportServer
 let clients: RawClient[]
 
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'starhive-transport-inbox-'))
   store = new StoreService({ home })
-  gateway = new TransportGateway({
+  gateway = new LegacyTransportServer({
     store,
     host: '127.0.0.1',
     port: 0,

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NodeCore } from '@starhive/node'
 import { StoreService } from '../core/store/service.js'
-import { TransportGateway } from './gateway.js'
+import { LegacyTransportServer } from './gateway.js'
 import { encodeStreamCursor } from './reconcile.js'
 import { sleep, TEST_DEVICE_ID, TEST_TOKEN, waitFor } from './test-helpers.js'
 
@@ -13,7 +13,7 @@ const STREAM_ID = 'ses_reconcile'
 
 let home: string
 let store: StoreService
-let gateway: TransportGateway
+let gateway: LegacyTransportServer
 let core: NodeCore
 let nodeHome: string
 
@@ -21,7 +21,7 @@ beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'starhive-transport-reconcile-'))
   nodeHome = mkdtempSync(join(tmpdir(), 'starhive-node-reconcile-'))
   store = new StoreService({ home })
-  gateway = new TransportGateway({
+  gateway = new LegacyTransportServer({
     store,
     host: '127.0.0.1',
     port: 0,

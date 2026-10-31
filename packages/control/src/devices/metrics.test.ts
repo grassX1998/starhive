@@ -21,6 +21,7 @@ import {
   type DeviceTransport,
   type MetricsVolatileSource,
 } from './service.js'
+import type { AuthenticatedMessageContext } from '../transport/index.js'
 
 const { tempHome, openStore } = useTempStores()
 const BASE_MS = Date.parse('2026-01-01T00:00:00.000Z')
@@ -153,7 +154,7 @@ describe('MetricsRegistry', () => {
 describe('DeviceService metrics projection', () => {
   it('subscribes to the production secure-metrics source on start/stop', () => {
     const store = openStore({ home: tempHome() })
-    const handlers = new Set<(envelope: EnvelopeV2) => void>()
+    const handlers = new Set<(envelope: EnvelopeV2, context: AuthenticatedMessageContext) => void>()
     const source: MetricsVolatileSource = {
       onVolatile(_type, handler) {
         handlers.add(handler)
@@ -182,7 +183,15 @@ describe('DeviceService metrics projection', () => {
       admissionRevision: 1,
       payload: sample,
     })
-    for (const handler of [...handlers]) handler(envelope)
+    const context: AuthenticatedMessageContext = {
+      peerDeviceId: DEVICE_ID,
+      enrollmentId: 'enr_metrics',
+      approvalRevision: 1,
+      connectionEpoch: '00000000-0000-4000-8000-000000000001',
+      channel: 'node',
+      bootId: BOOT_ID,
+    }
+    for (const handler of [...handlers]) handler(envelope, context)
     expect(service.getMetrics(DEVICE_ID).latest?.value.seq).toBe(7)
 
     service.stop()

@@ -13,9 +13,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { SERVICE_NAME as STORE_SERVICE } from '../core/store/index.js'
 import { Config, resolveTransportConfig, type Config as ConfigShape } from './config.js'
-import { TransportGateway, type TransportLogger } from './gateway.js'
+import { LegacyTransportServer, type TransportLogger } from './gateway.js'
 import { ensureControlPki } from './pki.js'
-import { assertPlaintextLoopbackAllowed, SecureTransportGateway } from './secure-gateway.js'
+import { assertPlaintextLoopbackAllowed, ControlTransportServer } from './secure-gateway.js'
+import type { TransportService } from './service.js'
 
 /** Cordis plugin name used by loader diagnostics and profile rows. */
 export const name = 'starhive-transport'
@@ -58,7 +59,7 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
       home: config.home ?? store.home,
       serverHost: config.serverHost ?? resolved.host,
     })
-    const gateway = new SecureTransportGateway({
+    const gateway = new ControlTransportServer({
       store,
       pki,
       host: resolved.host,
@@ -69,9 +70,7 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
     })
     await gateway.start()
     try {
-      // Consumers are typed against the v1 surface (the secure gateway also
-      // implements it); the runtime object is the v2 gateway.
-      ctx.provide(provide, gateway as unknown as TransportGateway)
+      ctx.provide(provide, gateway)
       ctx.effect(() => () => gateway.stop())
     } catch (error) {
       await gateway.stop()
@@ -84,7 +83,7 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
     allowPlaintextLoopback: config.allowPlaintextLoopback === true,
     host: resolved.host,
   })
-  const gateway = new TransportGateway({ ...config, store, logger })
+  const gateway = new LegacyTransportServer({ ...config, store, logger })
   await gateway.start()
   try {
     ctx.provide(provide, gateway)
@@ -100,7 +99,7 @@ export const plugin = { name, inject, provide, Config, apply }
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    'starhive.transport': TransportGateway
+    'starhive.transport': TransportService
   }
 }
 
@@ -114,6 +113,7 @@ export * from './pki.js'
 export * from './protocol.js'
 export * from './reconcile.js'
 export * from './secure-gateway.js'
+export * from './service.js'
 export * from './ssh-adapter.js'
 export * from './ssh-bootstrap.js'
 export * from './toolchain.js'

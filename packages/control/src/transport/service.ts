@@ -1,0 +1,68 @@
+/**
+ * Narrow business-facing transport service (oracle-plan §8.6).
+ *
+ * Sibling plugins depend on this structural surface rather than on either
+ * concrete server class. Both `ControlTransportServer` (mTLS v2) and
+ * `LegacyTransportServer` (v1 token harness) satisfy it; optional members are
+ * absent on the legacy assembly and callers already guard for that.
+ *
+ * @module @starhive/control/transport/service
+ */
+import type { DeviceId, Envelope, EnvelopeV2, EnvelopeV2Type } from '@starhive/contracts'
+import type { DurableConsumer, DurableConsumerContext } from './drain.js'
+import type {
+  DeliveryEventListener,
+  DeviceEventListener,
+  InboundEnvelopeType,
+  InboundHandler,
+} from './gateway.js'
+import type { TtyRelayListener, TtyRelayStreamView } from './tty-relay.js'
+import type {
+  AdmissionProvider,
+  AuthenticatedMessageContext,
+  VolatileEnvelopeHandler,
+} from './control/types.js'
+
+/** The only transport shape business plugins may depend on. */
+export interface TransportService {
+  readonly ttyProtocol?: 1 | 2
+
+  // Liveness/event surface (both assemblies).
+  onDeviceSeen(listener: DeviceEventListener): () => void
+  getDevice(deviceId: string): { readonly lastSeenAt: string } | undefined
+  onDelivered(listener: DeliveryEventListener): () => void
+  onInbound<T extends InboundEnvelopeType>(type: T, handler: InboundHandler<T>): () => void
+  /** Drain pending outbound work once (interval drains are internal). */
+  drain(): Promise<unknown>
+  listTtyStreams(deviceId?: string): TtyRelayStreamView[]
+  subscribeTty(
+    deviceId: string,
+    streamId: string,
+    listener: TtyRelayListener,
+  ): () => void
+
+  // Secure v2 surface (optional on the legacy harness).
+  markConsumersReady?(): void
+  getConnectionPhase?(deviceId: string): string
+  getConnectionEpoch?(deviceId: string): string | undefined
+  getAdmissionRevision?(deviceId: string): number | undefined
+  onVolatile?(type: EnvelopeV2Type, handler: VolatileEnvelopeHandler): () => void
+  sendVolatileToDevice?(deviceId: string, envelope: EnvelopeV2): boolean
+  sendDurable?(deviceId: string, envelope: EnvelopeV2): number
+  registerDurableConsumer?(type: EnvelopeV2Type, consumer: DurableConsumer): void
+  setAdmissionProvider?(provider: AdmissionProvider | undefined): void
+  notifyApproved?(deviceId: string): boolean
+  notifyRevoked?(deviceId: string, reasonCode?: string): boolean
+  listDevices?(): readonly unknown[]
+
+  // v1 compatibility durable/volatile surface (legacy harness + tty).
+  sendToDevice?(
+    deviceId: string,
+    envelope: Envelope,
+    options?: { readonly priority?: number },
+  ): number
+}
+
+/** Durable handler context is re-exported so consumers need one import edge. */
+export type { AuthenticatedMessageContext, DurableConsumerContext, DeviceId }
+export type { EnvelopeV2, EnvelopeV2Type }

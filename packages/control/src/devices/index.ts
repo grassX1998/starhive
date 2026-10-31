@@ -238,14 +238,13 @@ export function apply(ctx: Context, config: Config): void {
   const service = new DeviceService({
     ...config,
     store,
-    transport: transport as DeviceServiceOptions['transport'],
+    transport,
     ...(admission === undefined ? {} : { admission }),
     ...(metricsSource === undefined ? {} : { metricsSource }),
     ...(sshBootstrap === undefined ? {} : { sshBootstrap }),
     // A device counts as deployed only once its mTLS connection is visible;
     // install success alone never means `succeeded`.
-    brokerConnected: (deviceId) =>
-      (transport as DeviceServiceOptions['transport']).getDevice(deviceId) !== undefined,
+    brokerConnected: (deviceId) => transport.getDevice(deviceId) !== undefined,
     recoverPendingOnStart: true,
     warn: (message, detail) => ctx.logger.warn(message, detail),
   })

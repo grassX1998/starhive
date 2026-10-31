@@ -1,0 +1,175 @@
+/**
+ * HTTPS/mTLS listener shell for `ControlTransportServer` (oracle-plan §8.1).
+ *
+ * Owns the `https.Server` + `ws` in `noServer` mode and the upgrade pipeline:
+ *
+ *   1. exact path ACL (before any certificate work);
+ *   2. TLS client certificate → immutable peer;
+ *   3. admission decision + SPKI/serial pin;
+ *   4. channel capability (`/maintenance` requires `capabilities.maintenance`).
+ *
+ * Connection lifecycle and dispatch stay in `server.ts`/`session.ts`.
+ *
+ * @module @starhive/control/transport/control/listener
+ */
+import { readFileSync } from 'node:fs'
+import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
+import type { Duplex } from 'node:stream'
+import type { TLSSocket } from 'node:tls'
+import { WebSocketServer, type WebSocket } from 'ws'
+import type { PkiPaths } from '../pki.js'
+import type { AdmissionGate } from './admission.js'
+import type { TransportPathAcl, TransportRoute } from './path-acl.js'
+import type { ConnectionRegistry } from './registry.js'
+import {
+  authenticateCertificate,
+  refuseUpgrade,
+  supportsMaintenance,
+  verifyAdmission,
+} from './tls-auth.js'
+import type {
+  AdmissionDecision,
+  SecurePeerIdentity,
+  SecureTransportLogger,
+  TransportChannel,
+} from './types.js'
+
+interface TlsListenerOptions {
+  readonly pki: PkiPaths
+  readonly host: string
+  readonly port: number
+  readonly acl: TransportPathAcl
+  readonly admission: AdmissionGate
+  readonly registry: ConnectionRegistry
+  readonly logger: SecureTransportLogger
+  readonly onConnection: (
+    socket: WebSocket,
+    peer: SecurePeerIdentity,
+    decision: AdmissionDecision,
+    channel: TransportChannel,
+  ) => void
+}
+
+export class TlsListener {
+  readonly #options: TlsListenerOptions
+  #server: HttpsServer | null = null
+  #wss: WebSocketServer | null = null
+
+  constructor(options: TlsListenerOptions) {
+    this.#options = options
+  }
+
+  get port(): number | undefined {
+    const address = this.#server?.address()
+    return typeof address === 'object' && address !== null ? address.port : undefined
+  }
+
+  async start(): Promise<void> {
+    if (this.#server !== null) return
+    const { pki, host, port, acl, logger } = this.#options
+    const server = createHttpsServer({
+      key: readFileSync(pki.serverKeyPath),
+      cert: readFileSync(pki.serverCertPath),
+      ca: readFileSync(pki.caCertPath),
+      minVersion: 'TLSv1.3',
+      maxVersion: 'TLSv1.3',
+      requestCert: true,
+      rejectUnauthorized: true,
+    })
+    server.on('request', (req, res) => {
+      const resolution = acl.resolveHttp(req.method, req.url)
+      res.statusCode = resolution.ok ? 404 : resolution.status
+      res.end(resolution.ok ? 'not found' : resolution.code)
+    })
+    server.on('tlsClientError', (error) => {
+      logger.warn('[starhive-transport] TLS client rejected', {
+        error: error.message,
+      })
+    })
+
+    const wss = new WebSocketServer({ noServer: true })
+    server.on('upgrade', (req, socket, head) => {
+      this.#handleUpgrade(req, socket as Duplex, head, wss)
+    })
+    this.#server = server
+    this.#wss = wss
+
+    await new Promise<void>((resolve, reject) => {
+      const onListening = (): void => {
+        server.off('error', onError)
+        resolve()
+      }
+      const onError = (error: Error): void => {
+        server.off('listening', onListening)
+        reject(error)
+      }
+      server.once('listening', onListening)
+      server.once('error', onError)
+      server.listen(port, host)
+    })
+  }
+
+  async stop(): Promise<void> {
+    const wss = this.#wss
+    this.#wss = null
+    if (wss !== null) await new Promise<void>((resolve) => wss.close(() => resolve()))
+    const server = this.#server
+    this.#server = null
+    if (server !== null) {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  }
+
+  #handleUpgrade(
+    req: import('node:http').IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    wss: WebSocketServer,
+  ): void {
+    const { acl, admission, registry, logger } = this.#options
+
+    // 1. Exact path ACL before any certificate work.
+    const routing = acl.resolveUpgrade(req.url)
+    if (!routing.ok) {
+      refuseUpgrade(socket, routing.status, routing.code, logger)
+      return
+    }
+    const route: TransportRoute = routing.route
+    const channel: TransportChannel = route.channel === 'node' ? 'node' : 'maintenance'
+
+    // 2. Certificate/EKU/identity.
+    const tlsSocket = req.socket as TLSSocket
+    const certificate = tlsSocket.getPeerX509Certificate?.()
+    const auth = authenticateCertificate(certificate, tlsSocket.getProtocol() ?? 'unknown')
+    if (!auth.ok) {
+      refuseUpgrade(socket, auth.status, auth.code, logger)
+      return
+    }
+    if (certificate === undefined || certificate === null) {
+      refuseUpgrade(socket, 401, 'CLIENT_CERT_REQUIRED', logger)
+      return
+    }
+
+    // 3. Admission + identity pin.
+    const decision = admission.lookup(auth.peer.deviceId as string)
+    const admitted = verifyAdmission(decision, certificate, auth.peer)
+    if (!admitted.ok) {
+      refuseUpgrade(socket, admitted.status, admitted.code, logger)
+      return
+    }
+
+    // 4. Channel capability. `/maintenance` is reserved in WP02: only a device
+    // that declared the capability on `/node` may open it.
+    if (channel === 'maintenance') {
+      const capabilities = registry.getCapabilities(auth.peer.deviceId as string)
+      if (!supportsMaintenance(capabilities)) {
+        refuseUpgrade(socket, 403, 'MAINTENANCE_NOT_SUPPORTED', logger)
+        return
+      }
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      this.#options.onConnection(ws, auth.peer, admitted.decision, channel)
+    })
+  }
+}

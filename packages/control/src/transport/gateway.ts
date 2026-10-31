@@ -113,7 +113,7 @@ export interface DeviceConnection {
   capabilities: Record<string, unknown>
 }
 
-export interface TransportGatewayOptions extends Config {
+export interface LegacyTransportServerOptions extends Config {
   readonly store: StoreService
   logger?: TransportLogger
   /** Test seam: override the low-priority tty relay scheduler. */
@@ -244,12 +244,14 @@ function isReconcileRequest(
 }
 
 /**
- * The single owner of control's node-facing WS connections.
+ * Legacy v1 token gateway: the single owner of control's node-facing WS
+ * connections before the mTLS `ControlTransportServer`. Kept only so migration
+ * harnesses can recognise the old assembly; no new behaviour lands here.
  *
  * The JSON envelope is the only cross-process contract; the registry and its
  * `lastSeenAt` are process-local until the devices domain persists them (M1).
  */
-export class TransportGateway {
+export class LegacyTransportServer {
   readonly store: StoreService
   readonly config: ResolvedTransportConfig
   /** v1 wire contract; the secure gateway advertises 2. */
@@ -275,7 +277,7 @@ export class TransportGateway {
   #draining = false
   #stopped = false
 
-  constructor(options: TransportGatewayOptions) {
+  constructor(options: LegacyTransportServerOptions) {
     this.store = options.store
     this.config = resolveTransportConfig(options)
     this.#logger = options.logger ?? NOOP_LOGGER

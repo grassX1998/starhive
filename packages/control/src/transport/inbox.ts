@@ -47,6 +47,12 @@ export interface DurableInboxRow {
   readonly peerDeviceId: string
   readonly peerEnrollmentId: string
   readonly admissionRevision: number | null
+  /** Authenticated channel that delivered the message (`node` by default). */
+  readonly channel: string
+  /** Boot identity declared at register. */
+  readonly bootId: string
+  /** Admission epoch of the delivering connection. */
+  readonly connectionEpoch: string
   readonly messageId: string
   readonly type: string
   readonly envelope: EnvelopeV2
@@ -148,6 +154,24 @@ export const TRANSPORT_INBOX_MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    /**
+     * WP02: persist the authenticated peer context with durable work. The
+     * connection may be gone by drain time, so epoch/channel/bootId must be
+     * carried by the row instead of re-derived from the live socket.
+     */
+    id: 'transport/0004-durable-peer-context',
+    up({ exec }) {
+      exec(`
+        ALTER TABLE ${TRANSPORT_DURABLE_INBOX_TABLE}
+          ADD COLUMN channel TEXT NOT NULL DEFAULT 'node';
+        ALTER TABLE ${TRANSPORT_DURABLE_INBOX_TABLE}
+          ADD COLUMN boot_id TEXT NOT NULL DEFAULT '';
+        ALTER TABLE ${TRANSPORT_DURABLE_INBOX_TABLE}
+          ADD COLUMN connection_epoch TEXT NOT NULL DEFAULT '';
+      `)
+    },
+  },
 ]
 /** Every statement the transport domain may execute against its inbox. */
 export const TRANSPORT_INBOX_STATEMENTS = {
@@ -176,8 +200,9 @@ export const TRANSPORT_INBOX_STATEMENTS = {
   insertDurable: `
     INSERT OR IGNORE INTO ${TRANSPORT_DURABLE_INBOX_TABLE}
       (peer_device_id, peer_enrollment_id, admission_revision, message_id,
-       type, envelope, envelope_digest, received_at, status)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+       type, envelope, envelope_digest, received_at, status,
+       channel, boot_id, connection_epoch)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
   `,
   getDurableByKey: `
     SELECT * FROM ${TRANSPORT_DURABLE_INBOX_TABLE}
@@ -261,6 +286,9 @@ function rowToDurable(row: Record<string, unknown>): DurableInboxRow {
       row.admission_revision === null || row.admission_revision === undefined
         ? null
         : Number(row.admission_revision),
+    channel: asString(row.channel) || 'node',
+    bootId: asString(row.boot_id),
+    connectionEpoch: asString(row.connection_epoch),
     messageId: String(row.message_id),
     type: String(row.type),
     envelope: JSON.parse(String(row.envelope)) as EnvelopeV2,
@@ -282,6 +310,10 @@ export interface DurableCommitInput {
   readonly peerDeviceId: string
   readonly peerEnrollmentId: string
   readonly admissionRevision: number | null
+  /** Authenticated channel; defaults to `node` for compatibility. */
+  readonly channel?: string
+  readonly bootId?: string
+  readonly connectionEpoch?: string
   readonly envelope: EnvelopeV2
   readonly receivedAt?: string
 }
@@ -355,6 +387,9 @@ export class TransportInbox {
       payload,
       digest,
       input.receivedAt ?? nowIso(),
+      input.channel ?? 'node',
+      input.bootId ?? '',
+      input.connectionEpoch ?? '',
     )
     if (Number(result.changes) === 1) {
       return { outcome: 'inserted', rowId: Number(result.lastInsertRowid) }

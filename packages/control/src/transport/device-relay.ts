@@ -35,6 +35,7 @@ import {
   type EnvelopeV2Type,
 } from '@starhive/contracts'
 import type { DurableConsumer } from './drain.js'
+import type { AuthenticatedMessageContext } from './control/types.js'
 
 /** Channel failure with a stable machine-readable code. */
 export class DeviceRelayError extends Error {
@@ -50,16 +51,19 @@ export class DeviceRelayError extends Error {
 }
 
 /**
- * Structural slice of `SecureTransportGateway` this relay needs.
+ * Structural slice of `ControlTransportServer` this relay needs.
  *
- * v1 `TransportGateway` exposes none of these; the relay then reports
+ * v1 `LegacyTransportServer` exposes none of these; the relay then reports
  * `TRANSPORT_UNSUPPORTED` instead of pretending the query landed.
  */
 export interface DeviceRelayTransport {
   readonly ttyProtocol?: 1 | 2
   onVolatile?(
     type: EnvelopeV2Type,
-    handler: (envelope: EnvelopeV2) => void | Promise<void>,
+    handler: (
+      envelope: EnvelopeV2,
+      context: AuthenticatedMessageContext,
+    ) => void | Promise<void>,
   ): () => void
   sendVolatileToDevice?(deviceId: string, envelope: EnvelopeV2): boolean
   sendDurable?(deviceId: string, envelope: EnvelopeV2): number
@@ -116,6 +120,8 @@ export interface DeviceRelayOptions {
 interface PendingQuery {
   readonly deviceId: string
   readonly op: RelayedQueryOp
+  /** Admission epoch at send time; a reply from another epoch is ignored. */
+  readonly epoch: string | undefined
   readonly resolve: (value: DeviceQuerySuccess) => void
   readonly reject: (error: Error) => void
   readonly timer: ReturnType<typeof setTimeout>
@@ -164,14 +170,14 @@ export class DeviceRelayService {
     this.#started = true
     const onVolatile = this.#transport.onVolatile?.bind(this.#transport)
     if (onVolatile !== undefined) {
-      this.#disposeVolatile = onVolatile('device.query.result', (envelope) => {
-        this.#handleQueryResult(envelope)
+      this.#disposeVolatile = onVolatile('device.query.result', (envelope, context) => {
+        this.#handleQueryResult(envelope, context)
       })
     }
     this.#transport.registerDurableConsumer?.('agent.result', (context) => {
       const envelope = context.row.envelope
       if (envelope.type !== 'agent.result') return
-      this.#handleAgentResult(envelope.payload)
+      this.#handleAgentResult(envelope.payload, context.peer)
       context.markProcessed()
     })
   }
@@ -206,6 +212,7 @@ export class DeviceRelayService {
   ): Promise<DeviceQuerySuccessFor<Q['op']>> {
     this.#requireV2()
     const activeRevision = this.#requireActive(deviceId)
+    const connectionEpoch = this.#transport.getConnectionEpoch?.(deviceId)
     const requestId = randomRequestId()
     const query = deviceQueryPayloadSchema.parse({ ...payload, requestId })
     if (options.signal?.aborted === true) {
@@ -259,6 +266,7 @@ export class DeviceRelayService {
       this.#pending.set(requestId, {
         deviceId,
         op: query.op as RelayedQueryOp,
+        epoch: connectionEpoch,
         resolve: resolve as (value: DeviceQuerySuccess) => void,
         reject,
         timer,
@@ -369,12 +377,20 @@ export class DeviceRelayService {
   // replies
   // -------------------------------------------------------------------------
 
-  #handleQueryResult(envelope: EnvelopeV2): void {
+  #handleQueryResult(
+    envelope: EnvelopeV2,
+    context: AuthenticatedMessageContext,
+  ): void {
     if (envelope.type !== 'device.query.result') return
     const parsed = deviceQueryResultPayloadSchema.safeParse(envelope.payload)
     if (!parsed.success) return
     const pending = this.#pending.get(parsed.data.requestId)
     if (pending === undefined) return
+    // Cross-device or cross-epoch forged replies are ignored: the legitimate
+    // query stays pending (and times out) instead of being resolved by another
+    // connection that merely guessed the requestId.
+    if (pending.deviceId !== context.peerDeviceId) return
+    if (pending.epoch !== undefined && pending.epoch !== context.connectionEpoch) return
     this.#pending.delete(parsed.data.requestId)
     clearTimeout(pending.timer)
     pending.detachSignal?.()
@@ -393,7 +409,10 @@ export class DeviceRelayService {
     )
   }
 
-  #handleAgentResult(payload: AgentResultPayload): void {
+  #handleAgentResult(
+    payload: AgentResultPayload,
+    peer: AuthenticatedMessageContext,
+  ): void {
     try {
       this.#onAgentResult?.(payload)
     } catch {
@@ -402,6 +421,9 @@ export class DeviceRelayService {
     }
     const operation = this.#operations.get(payload.operationId)
     if (operation === undefined) return
+    // The authenticated peer must own the operation; otherwise a device could
+    // mutate another device's projection by guessing an operationId.
+    if (operation.deviceId !== peer.peerDeviceId) return
     operation.status = payload.status
     operation.updatedAt = nowIso(this.#now)
     if (payload.session !== undefined) operation.session = payload.session

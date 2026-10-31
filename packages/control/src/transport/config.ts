@@ -25,7 +25,7 @@ export const DEFAULT_TTY_DEDUPE_SIZE = 1_024
 /** plugin config surface (`Config` in the Cordis plugin). */
 export interface Config {
   /**
-   * Assembly mode. `secure` (default) mounts `SecureTransportGateway` with
+   * Assembly mode. `secure` (default) mounts `ControlTransportServer` with
    * TLS 1.3 mTLS; `legacy` keeps the v1 token gateway for acceptance
    * harnesses and requires an explicit plaintext-loopback opt-in.
    */
@@ -40,7 +40,10 @@ export interface Config {
   host?: string
   /** Listen port; `0` requests an ephemeral port (tests). */
   port?: number
-  /** WS path accepted by the server; empty string accepts any path. */
+  /**
+   * Exact WS path accepted by the secure listener. Empty is rejected by
+   * `ControlTransportServer` (an empty path would match everything).
+   */
   path?: string
   /** M0 static provisioning tokens accepted as `Authorization: Bearer <token>`. */
   tokens?: string[]

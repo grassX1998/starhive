@@ -17,9 +17,24 @@ import {
   type DeviceRelayTransport,
 } from './device-relay.js'
 import type { DurableConsumer, DurableConsumerContext } from './drain.js'
+import type { AuthenticatedMessageContext } from './control/types.js'
 
 const DEVICE = 'dev_wp09b_relay'
 const EPOCH = '00000000-0000-4000-8000-000000000001'
+
+function messageContext(
+  deviceId: string,
+  epoch: string,
+): AuthenticatedMessageContext {
+  return {
+    peerDeviceId: deviceId as AuthenticatedMessageContext['peerDeviceId'],
+    enrollmentId: 'enr_wp09b',
+    approvalRevision: 3,
+    connectionEpoch: epoch,
+    channel: 'node',
+    bootId: '00000000-0000-4000-8000-000000000002',
+  }
+}
 
 class FakeTransport implements DeviceRelayTransport {
   readonly ttyProtocol = 2 as const
@@ -27,7 +42,7 @@ class FakeTransport implements DeviceRelayTransport {
   readonly sentDurable: EnvelopeV2[] = []
   readonly volatileHandlers = new Map<
     EnvelopeV2Type,
-    (envelope: EnvelopeV2) => void | Promise<void>
+    (envelope: EnvelopeV2, context: AuthenticatedMessageContext) => void | Promise<void>
   >()
   readonly durableConsumers = new Map<EnvelopeV2Type, DurableConsumer>()
   phase = 'active'
@@ -51,7 +66,7 @@ class FakeTransport implements DeviceRelayTransport {
 
   onVolatile(
     type: EnvelopeV2Type,
-    handler: (envelope: EnvelopeV2) => void | Promise<void>,
+    handler: (envelope: EnvelopeV2, context: AuthenticatedMessageContext) => void | Promise<void>,
   ): () => void {
     this.volatileHandlers.set(type, handler)
     return () => this.volatileHandlers.delete(type)
@@ -71,13 +86,20 @@ class FakeTransport implements DeviceRelayTransport {
     this.durableConsumers.set(type, consumer)
   }
 
-  reply(envelope: EnvelopeV2): void {
-    void this.volatileHandlers.get('device.query.result')?.(envelope)
+  reply(
+    envelope: EnvelopeV2,
+    context: AuthenticatedMessageContext = messageContext(DEVICE, EPOCH),
+  ): void {
+    void this.volatileHandlers.get('device.query.result')?.(envelope, context)
   }
 
-  deliverAgentResult(payload: AgentResultPayload): void {
+  deliverAgentResult(
+    payload: AgentResultPayload,
+    peer: AuthenticatedMessageContext = messageContext(DEVICE, EPOCH),
+  ): void {
     const consumer = this.durableConsumers.get('agent.result')
     const context = {
+      peer,
       row: {
         messageId: newMessageId(),
         type: 'agent.result',
@@ -146,6 +168,51 @@ describe('DeviceRelayService query', () => {
     relay.stop()
   })
 
+  it('ignores a reply forged by another device or another connection epoch', async () => {
+    const transport = new FakeTransport()
+    const relay = new DeviceRelayService({ transport, queryTimeoutMs: 40 })
+    relay.start()
+
+    const pendingCrossDevice = relay.query(DEVICE, {
+      op: 'fs.list',
+      path: '/home/me',
+      showHidden: false,
+      limit: 20,
+    })
+    const sentCrossDevice = transport.sentVolatile[0]!
+    transport.reply(
+      replyFor(sentCrossDevice, {
+        requestId: (sentCrossDevice.payload as { requestId: string }).requestId,
+        op: 'fs.list',
+        ok: true,
+        canonicalPath: '/home/me',
+        parentPath: '/home',
+        entries: [],
+      }),
+      messageContext('dev_wp09b_other', EPOCH),
+    )
+    await expect(pendingCrossDevice).rejects.toMatchObject({ code: 'TIMEOUT' })
+
+    const pendingStaleEpoch = relay.query(DEVICE, {
+      op: 'workspace.resolve',
+      path: '/srv/work',
+    })
+    const sentStaleEpoch = transport.sentVolatile[1]!
+    transport.reply(
+      replyFor(sentStaleEpoch, {
+        requestId: (sentStaleEpoch.payload as { requestId: string }).requestId,
+        op: 'workspace.resolve',
+        ok: true,
+        canonicalPath: '/srv/work',
+        fsIdentity: { dev: '1', ino: '2' },
+        rootId: 'root_wp09b',
+      }),
+      messageContext(DEVICE, '00000000-0000-4000-8000-0000000000ff'),
+    )
+    await expect(pendingStaleEpoch).rejects.toMatchObject({ code: 'TIMEOUT' })
+    relay.stop()
+  })
+
   it('rethrows the node workspace code and times out a silent device', async () => {
     const transport = new FakeTransport()
     const relay = new DeviceRelayService({ transport, queryTimeoutMs: 25 })
@@ -190,6 +257,23 @@ describe('DeviceRelayService query', () => {
 })
 
 describe('DeviceRelayService durable agent commands', () => {
+  it('does not let another device mutate an operation projection', () => {
+    const transport = new FakeTransport()
+    const relay = new DeviceRelayService({ transport })
+    relay.start()
+
+    const operation = relay.sendAgentCommand(DEVICE, terminateCommand())
+    transport.deliverAgentResult(
+      {
+        operationId: operation.operationId,
+        status: 'succeeded',
+      } as AgentResultPayload,
+      messageContext('dev_wp09b_other', EPOCH),
+    )
+    expect(relay.getAgentOperation(operation.operationId)?.status).toBe('pending')
+    relay.stop()
+  })
+
   it('sends once per requestKey, updates the projection on agent.result, and exposes it', () => {
     const transport = new FakeTransport()
     const relay = new DeviceRelayService({ transport })

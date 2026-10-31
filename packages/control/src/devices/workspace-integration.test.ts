@@ -27,7 +27,7 @@ import {
   WorkspaceService,
   findExecutableOnPath,
 } from '@starhive/node/agentd'
-import type { AdmissionProvider, DeviceEvent } from '../transport/index.js'
+import type { AdmissionProvider, AuthenticatedMessageContext, DeviceEvent } from '../transport/index.js'
 import { LocalLoopbackSshBootstrap } from '../transport/index.js'
 import { PolicyService } from '../core/policy/index.js'
 import { useTempStores } from '../core/store/test-helpers.js'
@@ -101,7 +101,7 @@ class LoopbackTransport implements DeviceRelayTransport {
   readonly sentDurable: EnvelopeV2[] = []
   readonly volatileHandlers = new Map<
     EnvelopeV2Type,
-    (envelope: EnvelopeV2) => void | Promise<void>
+    (envelope: EnvelopeV2, context: AuthenticatedMessageContext) => void | Promise<void>
   >()
   readonly durableConsumers = new Map<EnvelopeV2Type, DurableConsumer>()
   phase = 'active'
@@ -127,13 +127,27 @@ class LoopbackTransport implements DeviceRelayTransport {
 
   onVolatile(
     type: EnvelopeV2Type,
-    handler: (envelope: EnvelopeV2) => void | Promise<void>,
+    handler: (envelope: EnvelopeV2, context: AuthenticatedMessageContext) => void | Promise<void>,
   ): () => void {
     this.volatileHandlers.set(type, handler)
     return () => this.volatileHandlers.delete(type)
   }
 
-  sendVolatileToDevice(_deviceId: string, envelope: EnvelopeV2): boolean {
+  #deviceId = ''
+
+  #context(deviceId: string): AuthenticatedMessageContext {
+    return {
+      peerDeviceId: deviceId as AuthenticatedMessageContext['peerDeviceId'],
+      enrollmentId: 'enr_workspace',
+      approvalRevision: 3,
+      connectionEpoch: EPOCH,
+      channel: 'node',
+      bootId: '00000000-0000-4000-8000-000000000102',
+    }
+  }
+
+  sendVolatileToDevice(deviceId: string, envelope: EnvelopeV2): boolean {
+    this.#deviceId = deviceId
     this.sentVolatile.push(envelope)
     if (envelope.type === 'device.query') {
       void this.node
@@ -148,13 +162,14 @@ class LoopbackTransport implements DeviceRelayTransport {
             admissionRevision: 3,
             payload: result,
           })
-          return this.volatileHandlers.get('device.query.result')?.(reply)
+          return this.volatileHandlers.get('device.query.result')?.(reply, this.#context(deviceId))
         })
     }
     return true
   }
 
-  sendDurable(_deviceId: string, envelope: EnvelopeV2): number {
+  sendDurable(deviceId: string, envelope: EnvelopeV2): number {
+    this.#deviceId = deviceId
     this.sentDurable.push(envelope)
     if (envelope.type === 'agent.command') {
       queueMicrotask(() => {
@@ -183,6 +198,7 @@ class LoopbackTransport implements DeviceRelayTransport {
       payload,
     })
     const context = {
+      peer: this.#context(this.#deviceId),
       row: { messageId: envelope.messageId, type: 'agent.result', envelope },
       markProcessed: () => {
         this.processed.push(payload.operationId)

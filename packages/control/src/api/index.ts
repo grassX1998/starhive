@@ -47,7 +47,7 @@ import type { ScenarioService } from '../scenarios/index.js'
 import type { SessionsMgmtService } from '../sessions-mgmt/index.js'
 import type { TaskService } from '../tasks/index.js'
 import type { TodoService } from '../todo/index.js'
-import { DeviceRelayService, type TransportGateway } from '../transport/index.js'
+import { DeviceRelayService, type TransportService } from '../transport/index.js'
 import type { VaultService } from '../vaultsvc/index.js'
 import {
   createStarhiveApiHandler,
@@ -209,7 +209,7 @@ export function apply(ctx: Context, config: Config): void {
   const sessionsMgmt = get<SessionsMgmtService>(ctx, 'starhive.sessions-mgmt')
   const vault = get<VaultService>(ctx, 'starhive.vault')
   const store = get<StoreService>(ctx, 'starhive.store')
-  const transport = get<TransportGateway>(ctx, 'starhive.transport')
+  const transport = get<TransportService>(ctx, 'starhive.transport')
 
   const principal = resolvePrincipal(policy, config)
   // Shared discovery projection: agents/list fills it, tty attach reads it.
@@ -256,8 +256,7 @@ export function apply(ctx: Context, config: Config): void {
 
   // The secure gateway withholds the business queue until every durable
   // consumer is registered; this plugin is the last one in the default profile.
-  const secureTransport = transport as unknown as { markConsumersReady?: () => void }
-  secureTransport.markConsumersReady?.()
+  transport.markConsumersReady?.()
 
   const line = `[starhive-api] registered ${STARHIVE_API_PATH} for ${String(principal.kind)}`
   ctx.logger.info(line)

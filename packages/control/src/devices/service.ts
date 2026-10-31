@@ -55,6 +55,7 @@ import type { RepositoryHandle, Row, SqlValue, StoreService } from '../core/stor
 import type {
   AdmissionDecision,
   AdmissionProvider,
+  AuthenticatedMessageContext,
   DeviceEvent,
   DeviceSeenEvent,
   DeviceSupersededEvent,
@@ -92,7 +93,7 @@ export interface DeviceLiveConnection {
 }
 
 /**
- * The slice of `TransportGateway` this domain depends on.
+ * The slice of `TransportService` this domain depends on.
  *
  * Declared structurally (rather than importing the class) so tests can supply a
  * fake and so the dependency stays at the documented devices←transport edge.
@@ -116,7 +117,10 @@ export interface DeviceAdmissionSink {
  * gateway (the integration wires it in `apply`).
  */
 export interface MetricsVolatileSource {
-  onVolatile(type: 'device.metrics', handler: (envelope: EnvelopeV2) => void): () => void
+  onVolatile(
+    type: 'device.metrics',
+    handler: (envelope: EnvelopeV2, context: AuthenticatedMessageContext) => void,
+  ): () => void
 }
 
 /** Read-API result: the latest sample plus a newest-last history window. */
@@ -215,7 +219,7 @@ export interface RevokeInput {
 export interface DeviceServiceOptions extends Config {
   readonly store: StoreService
   readonly transport: DeviceTransport
-  /** Volatile metrics source (`SecureTransportGateway.onVolatile` in production). */
+  /** Volatile metrics source (`ControlTransportServer.onVolatile` in production). */
   readonly metricsSource?: MetricsVolatileSource
   /** Secure gateway admission control; absent means no v2 gate is mounted. */
   readonly admission?: DeviceAdmissionSink
@@ -386,8 +390,8 @@ export class DeviceService {
     this.#deployTimer.unref?.()
     if (this.#unsubscribe !== undefined) return
     this.#unsubscribe = this.#transport.onDeviceSeen((event) => this.#handleEvent(event))
-    this.#detachMetrics ??= this.#metricsSource?.onVolatile('device.metrics', (envelope) => {
-      this.#handleMetrics(envelope)
+    this.#detachMetrics ??= this.#metricsSource?.onVolatile('device.metrics', (envelope, context) => {
+      this.#handleMetrics(envelope, context)
     })
   }
 
@@ -1215,8 +1219,15 @@ export class DeviceService {
     this.#recordSeen(event)
   }
 
-  #handleMetrics(envelope: EnvelopeV2): void {
+  #handleMetrics(
+    envelope: EnvelopeV2,
+    context: AuthenticatedMessageContext,
+  ): void {
     if (envelope.type !== 'device.metrics') return
+    // The authenticated peer is authoritative. A sample that claims another
+    // device or another boot is dropped before it reaches the metrics ring.
+    if (envelope.payload.deviceId !== context.peerDeviceId) return
+    if (envelope.payload.bootId !== context.bootId) return
     this.metrics.ingest(envelope.payload)
   }
 

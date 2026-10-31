@@ -12,7 +12,7 @@ import {
 } from '@starhive/contracts'
 import { rawRows } from '../core/store/test-helpers.js'
 import { StoreService } from '../core/store/service.js'
-import { TransportGateway, TRANSPORT_CONTROL_PRIORITY } from './gateway.js'
+import { LegacyTransportServer, TRANSPORT_CONTROL_PRIORITY } from './gateway.js'
 import {
   makeRegisterEnvelope,
   makeTtyStreamEnvelope,
@@ -29,14 +29,14 @@ const STREAM = 'tty:$0:%0'
 
 let home: string
 let store: StoreService
-let gateway: TransportGateway
+let gateway: LegacyTransportServer
 let clients: RawClient[]
 const flushes: Array<() => void> = []
 
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'starhive-transport-tty-'))
   store = new StoreService({ home })
-  gateway = new TransportGateway({
+  gateway = new LegacyTransportServer({
     store,
     host: '127.0.0.1',
     port: 0,
