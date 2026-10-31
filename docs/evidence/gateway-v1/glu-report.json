@@ -1,0 +1,143 @@
+{
+  "runId": "gw-wp14b-20261101-040233",
+  "workPackage": "WP14b",
+  "status": "PARTIAL_BLOCKED",
+  "startedAt": "2026-10-31T19:58:00Z",
+  "finishedAt": "2026-10-31T20:02:33Z",
+  "target": {
+    "control": "10.156.217.13 (control home /home/grasszhang/.local/share/starhive)",
+    "gateway": "10.156.217.13:8843/8844 -> 127.0.0.1:8792/8791",
+    "device": "glu 10.156.217.237"
+  },
+  "stages": [
+    {
+      "stage": "pki.server-cert.resign",
+      "status": "PASS",
+      "at": "2026-10-31T19:58:42Z",
+      "detail": {
+        "sameKey": true,
+        "spkiSha256Prefix": "16c1af2511ba3814",
+        "san": "IP:127.0.0.1,DNS:localhost,DNS:starhive-control,IP:10.156.217.13",
+        "validityDays": 90,
+        "notAfter": "2027-01-29T19:58:42Z",
+        "caUnchanged": true
+      }
+    },
+    {
+      "stage": "control.restart",
+      "status": "PASS",
+      "at": "2026-10-31T19:59:52Z",
+      "detail": {
+        "web": "10.156.217.13:3081 -> HTTP 401",
+        "bootstrapListener": "127.0.0.1:8792",
+        "mtlsListener": "127.0.0.1:8791",
+        "controlInstanceId": "ci_078d0042d94e49a1beed388b4d946d5f",
+        "controlInstanceAdoptedFrom": "existing-pki",
+        "migration0008": "applied; audit device.ssh-registration.retired",
+        "legacyPendingPreserved": "enr_legacy_dev_starhive_desktop (pending)",
+        "bootstrapAssets": {
+          "installScriptHttp": 200,
+          "installScriptSha256": "111fa182037d21fe8dd7a21193a551beb58330bb325293154c2cbe24babc3c24",
+          "bootstrapArtifactSha256": "5788ad4ab3c466fcf600e97779eebfc25d4cd8a45cd0fc529fba9193e70876da",
+          "bootstrapArtifactMiB": 42.318
+        }
+      }
+    },
+    {
+      "stage": "gateway.local-managed.deploy",
+      "status": "PASS",
+      "at": "2026-10-31T20:01:19Z",
+      "detail": {
+        "gatewayId": "gw_main",
+        "routeId": "route_main",
+        "gatewayReleaseDigest": "2c0ff3347ee417edd51db31476f1c2a2a87520c4e5c4d7de6eab14e9259a90d2",
+        "state": "ready",
+        "checks": {
+          "status-schema": true,
+          "status-gateway": true,
+          "listener:bootstrap": true,
+          "listener:mtls": true,
+          "backend:bootstrap": true,
+          "backend:mtls": true
+        },
+        "service": "starhive-gateway.service active/enabled (systemd user)",
+        "rebootPersistent": true
+      }
+    },
+    {
+      "stage": "release.publish",
+      "status": "BLOCKED",
+      "at": "2026-10-31T20:02:33Z",
+      "detail": {
+        "candidateToolchainRelease": {
+          "directory": ".tmp/m5pw-1793441611335-94eed19b/release",
+          "digest": "e15d2926c53ed565b8fee1f98c99b588184ff69a96799dd54d3cb5f1afd0dc86",
+          "manifestComplete": true
+        },
+        "releaseDigest": null,
+        "reason": "The device release shape required by bootstrap/install is a ReleaseManifest with entry.node and entry.supervisor plus a full file list. The only production packer (scripts/toolchain-pack.mjs -> control/artifacts/packer.ts packToolchainRelease) emits a ToolchainManifest and copies runtime/node,node_modules,runtime/broker/host,runtime/claude,runtime/codex,runtime/launcher only; it never emits runtime/supervisor/supervisor.mjs and no production supervisor entry exists (packages/node/src/supervisor/index.ts only re-exports; scripts/deploy/supervisor has boot.sh and the tmux unit only). packages/node/src/bootstrap/install.ts:177-193 rejects such a release with BOOTSTRAP_MANIFEST_INVALID ('release lacks the supervisor runtime'), and scripts/deploy/supervisor/boot.sh:126 executes the hardcoded runtime/supervisor/supervisor.mjs.",
+        "consequence": "Publishing the candidate would still fail on the device after the join ticket is consumed; no ticket was created and no install was attempted."
+      }
+    },
+    {
+      "stage": "glu.preflight",
+      "status": "PASS",
+      "at": "2026-10-31T20:01:55Z",
+      "detail": {
+        "host": "glu-research",
+        "brokerUnit": "active/enabled, MainPID 1895928",
+        "deviceId": "dev_40ed7570cb7746008849f2a581913fae",
+        "enrollmentId": "enr_db4fe85c757643138f5c5943b9f09c75",
+        "controlUrl": "wss://10.156.217.13:8801/node (retired test control; ECONNREFUSED)",
+        "controlSpkiSha256Prefix": "1589bc6ac7cd6699",
+        "currentReleaseDigest": "3bb326b75a6b914046bf0b47c0f7ca4606492fb9a6e88a350adbc6f796420a01",
+        "managedTmuxSocket": "absent",
+        "externalTmuxTouched": false,
+        "writesPerformed": false
+      }
+    },
+    {
+      "stage": "glu.archive",
+      "status": "NOT_RUN",
+      "detail": "Deferred: stopping/disabling the old broker would leave glu without any broker while no valid release exists to re-enroll. Old data remains untouched under ~/.local/share/starhive-broker."
+    },
+    {
+      "stage": "glu.enroll",
+      "status": "NOT_RUN",
+      "detail": "Blocked by release.publish."
+    },
+    {
+      "stage": "glu.approval",
+      "status": "NOT_RUN",
+      "detail": "No pending device was created; no ticket was minted."
+    },
+    {
+      "stage": "glu.active",
+      "status": "NOT_RUN",
+      "detail": "Blocked by release.publish."
+    }
+  ],
+  "releaseDigest": null,
+  "ticketId": null,
+  "archives": [
+    "/home/grasszhang/starhive-backups/pki-20261101035828.tar",
+    "/home/grasszhang/starhive-backups/control-db-20261101035828.db",
+    "/home/grasszhang/starhive-backups/cordis.patch.yml-20261101035828",
+    "/home/grasszhang/starhive-backups/m5-glu-control-20261101040145.tar"
+  ],
+  "finalServices": {
+    "controlWeb": "10.156.217.13:3081 listening (401 without token)",
+    "controlBootstrap": "127.0.0.1:8792 listening",
+    "controlMtls": "127.0.0.1:8791 listening",
+    "gateway": "starhive-gateway.service active/enabled; 10.156.217.13:8843/8844 listening",
+    "gluBroker": "active (old test-control config, still retrying 8801)"
+  },
+  "verification": {
+    "commands": "pnpm typecheck && pnpm test && pnpm lint && pnpm docs:check",
+    "exitCode": 0,
+    "tests": "147 files, 1488 passed, 1 skipped",
+    "lint": "0 errors, 27 warnings (existing)",
+    "docsCheck": "OK"
+  },
+  "redaction": "No private keys, tokens, ticket secrets, or full fingerprints. Only SPKI prefixes and public digests are recorded."
+}
