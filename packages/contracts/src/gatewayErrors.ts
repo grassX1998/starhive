@@ -32,6 +32,8 @@ export const GATEWAY_ERROR_CODES = [
   'REQUEST_TOO_LARGE',
   'ENROLLMENT_UNAVAILABLE',
   'PKI_STATE_INVALID',
+  /** Control's persisted clock guard refuses new authorization (HTTP 503). */
+  'CLOCK_UNSAFE',
   'INTERNAL',
   // §7.3/§7.4/§7.7 OTA lifecycle
   'ROLLBACK_INCOMPATIBLE',
@@ -65,6 +67,7 @@ export const GATEWAY_ERROR_MESSAGES: Readonly<Record<GatewayErrorCode, string>> 
   REQUEST_TOO_LARGE: 'request body exceeds the allowed size',
   ENROLLMENT_UNAVAILABLE: 'device enrollment is not available',
   PKI_STATE_INVALID: 'control PKI state is invalid',
+  CLOCK_UNSAFE: 'control clock is unsafe; new authorization is refused',
   INTERNAL: 'internal control error',
   ROLLBACK_INCOMPATIBLE: 'rollback target is not compatible',
   MANUAL_RECOVERY_REQUIRED: 'manual recovery is required',

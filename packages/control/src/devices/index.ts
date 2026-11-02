@@ -102,6 +102,7 @@ export function apply(ctx: Context, config: Config): void {
     brokerActive: (deviceId, targetDigest) =>
       transport.getDeviceReleaseDigest?.(deviceId) === targetDigest,
     ...(transport.pki === undefined ? {} : { identityPki: transport.pki }),
+    clock: store.clock,
     recoverPendingOnStart: true,
     warn: (message, detail) => ctx.logger.warn(message, detail),
   })

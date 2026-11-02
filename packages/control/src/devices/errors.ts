@@ -29,6 +29,8 @@ export type DeviceErrorCode =
   | 'CREDENTIAL_REQUIRED'
   | 'CREDENTIAL_NOT_APPLICABLE'
   | 'CREDENTIAL_CORRUPT'
+  /** Control's persisted clock guard refuses new authorization (HTTP 503). */
+  | 'CLOCK_UNSAFE'
 
 export class DeviceError extends Error {
   readonly code: DeviceErrorCode

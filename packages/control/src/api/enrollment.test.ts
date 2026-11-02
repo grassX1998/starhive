@@ -407,6 +407,47 @@ describe('one-shot reveal', () => {
     expect(wrongMethod.status).toBe(405)
   })
 
+  it('accepts a configured trusted origin through a carrier URL rewrite', async () => {
+    const { admin } = makeAdmin()
+    const trusted = 'http://10.156.217.13:3081'
+    const fetchReveal = createEnrollmentRevealFetch(admin, { trustedOrigins: [trusted] })
+    const created = admin.create({ requestKey: 'carrier-ticket' })
+    // DSH rewrites the inner URL to dsh.internal; the browser still sends the
+    // real Origin, which is what the allowlist must judge.
+    const rewrittenUrl = 'http://dsh.internal/api/starhive/enrollment-reveal'
+    const body = JSON.stringify({ requestKey: 'carrier-reveal', ticketId: created.ticketId })
+
+    const accepted = await fetchReveal(
+      new Request(rewrittenUrl, {
+        method: 'POST',
+        headers: { origin: trusted, 'sec-fetch-site': 'same-origin' },
+        body,
+      }),
+    )
+    expect(accepted.status).toBe(200)
+    expect(await accepted.text()).toContain('shj1.')
+
+    const rebuilt = admin.create({ requestKey: 'carrier-ticket-2' })
+    const untrusted = await fetchReveal(
+      new Request(rewrittenUrl, {
+        method: 'POST',
+        headers: { origin: 'http://10.156.217.99:3081' },
+        body: JSON.stringify({ requestKey: 'carrier-reveal-2', ticketId: rebuilt.ticketId }),
+      }),
+    )
+    expect(untrusted.status).toBe(403)
+
+    const rebuiltCrossSite = admin.create({ requestKey: 'carrier-ticket-3' })
+    const crossSite = await fetchReveal(
+      new Request(rewrittenUrl, {
+        method: 'POST',
+        headers: { origin: trusted, 'sec-fetch-site': 'cross-site' },
+        body: JSON.stringify({ requestKey: 'carrier-reveal-3', ticketId: rebuiltCrossSite.ticketId }),
+      }),
+    )
+    expect(crossSite.status).toBe(403)
+  })
+
   it('keeps the secret out of the database, audit and generic DTOs', () => {
     const canary = 'CANARYSECRET0123456789abcdefghijklmnopqrstuvwxyzABCD'
     const { admin, fake, store } = makeAdmin()
@@ -465,6 +506,35 @@ describe('dispatcher wiring', () => {
     await expect(
       unmounted('enrollment-tickets/list', {}, signal, undefined),
     ).resolves.toMatchObject({ ok: false, error: { code: 'not_configured' } })
+  })
+
+  it('exposes the server-authoritative enrollment origin trust on gateways/list', async () => {
+    const origin = 'http://10.156.217.13:3081'
+    const handler = createStarhiveApiHandler(
+      { gateways: { list: () => ({ gateways: [] }) } } as unknown as StarhiveApiDeps,
+      { principal: PRINCIPAL, trustedOrigins: [origin] },
+    )
+    const signal = new AbortController().signal
+
+    const trusted = await handler('gateways/list', {}, signal, undefined, { origin })
+    expect(trusted).toMatchObject({
+      ok: true,
+      value: { gateways: [], enrollmentOriginTrusted: true },
+    })
+
+    const untrusted = await handler('gateways/list', {}, signal, undefined, {
+      origin: 'http://10.156.217.99:3081',
+    })
+    expect(untrusted).toMatchObject({
+      ok: true,
+      value: { gateways: [], enrollmentOriginTrusted: false },
+    })
+
+    const missing = await handler('gateways/list', {}, signal, undefined)
+    expect(missing).toMatchObject({
+      ok: true,
+      value: { gateways: [], enrollmentOriginTrusted: false },
+    })
   })
 })
 

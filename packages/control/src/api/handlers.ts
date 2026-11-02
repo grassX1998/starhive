@@ -76,6 +76,7 @@ import type { TaskListFilter, TaskService } from '../tasks/index.js'
 import type { TodoService } from '../todo/index.js'
 import type { VaultService } from '../vaultsvc/index.js'
 import type { EnrollmentAdminPort } from './enrollment.js'
+import { isTrustedOrigin } from './enrollment.js'
 import type { GatewayApiPort } from './gateways.js'
 import type { TtyApiService } from './tty.js'
 
@@ -191,6 +192,18 @@ export interface StarhiveApiDeps {
 export interface StarhiveApiOptions {
   /** The M1 single web user principal resolved by core-policy. */
   readonly principal: Principal
+  /**
+   * Explicit origins allowed to reach the management surface through a
+   * URL-rewriting carrier (DSH rewrites to `http://dsh.internal`). Absent or
+   * empty keeps the strict same-origin fence.
+   */
+  readonly trustedOrigins?: readonly string[]
+}
+
+/** Per-request facts the dispatcher may use (never durable state). */
+export interface StarhiveApiRequestContext {
+  /** The real `Origin` request header, before any carrier URL rewrite. */
+  readonly origin?: string
 }
 
 /** Handler signature accepted by `connection.rpc.handle`. */
@@ -199,6 +212,7 @@ export type StarhiveApiHandler = (
   payload: unknown,
   signal: AbortSignal,
   peer: unknown,
+  context?: StarhiveApiRequestContext,
 ) => Promise<StarhiveApiResult>
 
 const emptySchema = z.object({}).strict()
@@ -835,9 +849,19 @@ export function createStarhiveApiHandler(
 
   const endpoints: Record<
     string,
-    (payload: unknown, signal: AbortSignal) => unknown | Promise<unknown>
+    (
+      payload: unknown,
+      signal: AbortSignal,
+      context: StarhiveApiRequestContext,
+    ) => unknown | Promise<unknown>
   > = {
-    'gateways/list': (payload) => requireGateways(deps).list(payload ?? {}),
+    'gateways/list': (payload, _signal, context) => ({
+      ...requireGateways(deps).list(payload ?? {}),
+      // Authoritative answer for the web preflight: does this real request
+      // Origin pass the configured allowlist? Local loopback/HTTPS remains a
+      // client-side fast path.
+      enrollmentOriginTrusted: isTrustedOrigin(context.origin, options.trustedOrigins ?? []),
+    }),
 
     'gateways/get': (payload) => requireGateways(deps).get(payload),
 
@@ -1532,7 +1556,7 @@ export function createStarhiveApiHandler(
     },
   }
 
-  return async (endpoint, payload, signal) => {
+  return async (endpoint, payload, signal, _peer, context = {}) => {
     const handler = endpoints[endpoint]
     if (handler === undefined) {
       return {
@@ -1545,7 +1569,7 @@ export function createStarhiveApiHandler(
       }
     }
     try {
-      return { ok: true, value: await handler(payload, signal) }
+      return { ok: true, value: await handler(payload, signal, context) }
     } catch (error) {
       return { ok: false, error: failureFrom(error) }
     }

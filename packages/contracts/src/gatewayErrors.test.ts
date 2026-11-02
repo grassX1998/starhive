@@ -28,6 +28,7 @@ describe('gateway error contract', () => {
       'METHOD_NOT_ALLOWED',
       'ENROLLMENT_UNAVAILABLE',
       'PKI_STATE_INVALID',
+      'CLOCK_UNSAFE',
       'INTERNAL',
     ]) {
       expect(GATEWAY_ERROR_CODES as readonly string[]).toContain(code)

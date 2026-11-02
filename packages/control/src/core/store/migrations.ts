@@ -191,4 +191,24 @@ export const BUILTIN_MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    /**
+     * GW-P2 §1: one durable row for the non-retreating clock guard. The pause
+     * marker lives here (not in a business table) so a rolling-back business
+     * transaction can never clear it.
+     */
+    id: 'core/0004-clock-guard',
+    up({ exec }) {
+      exec(`
+        CREATE TABLE clock_guard_state (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          watermark_ms INTEGER NOT NULL,
+          paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
+          reason TEXT,
+          paused_at TEXT,
+          updated_at TEXT NOT NULL
+        ) STRICT;
+      `)
+    },
+  },
 ]

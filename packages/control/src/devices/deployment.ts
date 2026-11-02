@@ -46,6 +46,7 @@ import {
 } from '@starhive/contracts'
 import type { RepositoryHandle, Row, StoreService } from '../core/store/index.js'
 import { DeviceError } from './errors.js'
+import type { ClockGuardPort } from '../core/store/index.js'
 import type { DEVICES_STATEMENTS } from './repository.js'
 
 type DevicesRepository = RepositoryHandle<typeof DEVICES_STATEMENTS>
@@ -226,6 +227,8 @@ export interface DeploymentServiceOptions {
   /** Current identity generation for one device (WP10 rotation source). */
   readonly identityGeneration?: (deviceId: string) => number | undefined
   readonly now?: () => number
+  /** GW-P2 §1 non-retreating clock guard; production passes `store.clock`. */
+  readonly clock?: ClockGuardPort
   /** Managed tmux block `uninstall` with `purge` (WP10 wires the real query). */
   readonly managedSessionCount?: (deviceId: string) => number
   /**
@@ -340,6 +343,7 @@ export class DeploymentService {
   readonly #activeReleaseDigest: ((deviceId: string) => string | undefined) | undefined
   readonly #identityGeneration: ((deviceId: string) => number | undefined) | undefined
   readonly #now: () => number
+  readonly #clock: ClockGuardPort | undefined
   readonly #autoExecute: boolean
   readonly #managedReferences: ((deviceId: string) => PurgeReferenceFacts | undefined) | undefined
   readonly #certificateNotAfter: ((deviceId: string) => string | undefined) | undefined
@@ -357,6 +361,7 @@ export class DeploymentService {
     this.#activeReleaseDigest = options.activeReleaseDigest
     this.#identityGeneration = options.identityGeneration
     this.#now = options.now ?? Date.now
+    this.#clock = options.clock
     this.#autoExecute = options.autoExecute !== false
     this.#managedReferences = options.managedReferences
     this.#certificateNotAfter = options.certificateNotAfter
@@ -375,8 +380,10 @@ export class DeploymentService {
 
   /** Idempotent acceptance; a replay with the same hash returns the same row. */
   accept(input: DeploymentAcceptInput): DeploymentAccepted {
+    this.#assertClock('deployment.accept')
     const at = this.#at()
     const outcome = this.store.withTx(() => {
+      this.#assertClockStill('deployment.accept')
       const existing = this.#repo.get('get_operation_by_key', input.requestKey)
       if (existing !== undefined) {
         const requestHash = str(existing, 'request_hash')
@@ -451,7 +458,7 @@ export class DeploymentService {
           : undefined)
       const deadline =
         input.deadline ??
-        new Date(this.#now() + MAINTENANCE_DEFAULT_DEADLINE_MS).toISOString()
+        new Date(this.#nowMs() + MAINTENANCE_DEFAULT_DEADLINE_MS).toISOString()
       const cleanupState =
         input.cleanupState ?? (input.kind === 'uninstall' ? 'pending' : 'unverified')
 
@@ -688,7 +695,7 @@ export class DeploymentService {
     // §13: the certificate must cover the capsule wrap-up window before the
     // identity is narrowed to result-only; otherwise renew (WP09) or refuse.
     this.#assertCertificateCoversWrap(deviceId)
-    const deadline = new Date(this.#now() + MAINTENANCE_DEFAULT_DEADLINE_MS).toISOString()
+    const deadline = new Date(this.#nowMs() + MAINTENANCE_DEFAULT_DEADLINE_MS).toISOString()
     return this.accept({
       deviceId,
       kind: 'uninstall',
@@ -875,7 +882,9 @@ export class DeploymentService {
 
   /** Await a settled state; used by tests and by API-adjacent callers. */
   async waitFor(operationId: string, timeoutMs = 2_000): Promise<DeploymentOperationView> {
-    const deadline = this.#now() + timeoutMs
+    // Local waits use monotonic elapsed time: a wall-clock step must not end
+    // or extend the wait.
+    const startedAt = process.hrtime.bigint()
     for (;;) {
       const operation = this.get(operationId)
       if (operation === undefined) {
@@ -884,7 +893,9 @@ export class DeploymentService {
         })
       }
       if (SETTLED_STATES.includes(operation.state)) return operation
-      if (this.#now() > deadline) return operation
+      if (Number(process.hrtime.bigint() - startedAt) / 1_000_000 > timeoutMs) {
+        return operation
+      }
       await new Promise<void>((resolve) => setTimeout(resolve, 10))
     }
   }
@@ -1430,6 +1441,15 @@ export class DeploymentService {
     })
     let sent: boolean
     try {
+      // GW-P2 §1: an unsafe clock must not start a new command. The command
+      // stays queued (or is never replayed); started operations keep running
+      // to their defined safe point.
+      if (this.#clock !== undefined) this.#clock.assertSafe('deployment.dispatch')
+      const deadline = optionalStr(row, 'deadline')
+      if (deadline !== undefined) {
+        const expiresAt = Date.parse(deadline)
+        if (Number.isFinite(expiresAt) && expiresAt <= this.#nowMs()) return false
+      }
       sent = this.#ota.sendMaintenanceCommand(command)
     } catch {
       sent = false
@@ -1584,6 +1604,42 @@ export class DeploymentService {
 
   #at(): string {
     return new Date(this.#now()).toISOString()
+  }
+
+  /** Security time for deadline generation/comparison (never rewinds). */
+  #nowMs(): number {
+    return this.#clock?.now() ?? this.#now()
+  }
+
+  /** Persist the high-water mark before a new maintenance authorization. */
+  #assertClock(context: string): void {
+    if (this.#clock === undefined) return
+    try {
+      this.#clock.assertSafe(context)
+    } catch (error) {
+      throw this.#clockError(error)
+    }
+  }
+
+  /** Read-only re-check inside the acceptance transaction. */
+  #assertClockStill(context: string): void {
+    if (this.#clock === undefined) return
+    try {
+      this.#clock.assertStillSafe(context)
+    } catch (error) {
+      throw this.#clockError(error)
+    }
+  }
+
+  #clockError(error: unknown): unknown {
+    const guard = error as { code?: string; message?: string; reason?: string }
+    if (guard.code === 'CLOCK_UNSAFE') {
+      return new DeviceError('CLOCK_UNSAFE', guard.message ?? 'control clock is unsafe', {
+        ...(guard.reason === undefined ? {} : { reason: guard.reason }),
+        retryable: false,
+      })
+    }
+    return error
   }
 }
 

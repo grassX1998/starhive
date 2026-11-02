@@ -7,6 +7,7 @@ import { seedEnrollment, settleProvisioning } from './test-provisioning.js'
 import { PolicyService } from '../core/policy/index.js'
 import { useTempStores } from '../core/store/test-helpers.js'
 import { DeviceApiService } from './api.js'
+import type { PublishedManifestInventory } from './release-catalog.js'
 import {
   DeviceService,
   type DeviceAdmissionSink,
@@ -52,7 +53,10 @@ class FakeAdmission implements DeviceAdmissionSink {
   }
 }
 
-function makeHarness(principal: Principal = WEB_USER): {
+function makeHarness(
+  principal: Principal = WEB_USER,
+  inventory?: () => PublishedManifestInventory,
+): {
   devices: DeviceService
   transport: FakeTransport
   admission: FakeAdmission
@@ -72,7 +76,12 @@ function makeHarness(principal: Principal = WEB_USER): {
     autoExecuteDeployments: false,
   })
   devices.start()
-  const api = new DeviceApiService({ devices, policy, principal })
+  const api = new DeviceApiService({
+    devices,
+    policy,
+    principal,
+    ...(inventory === undefined ? {} : { inventory }),
+  })
   return { devices, transport, admission, api, policy, home }
 }
 
@@ -196,6 +205,27 @@ describe('device governance API', () => {
     // Local loopback mode has no packed release; the stable fallback applies.
     expect(manifests.manifests).toEqual([])
     expect(manifests.defaultId).toBe('default')
+  })
+
+  it('returns the configured bootstrap initial release in the manifests DTO', () => {
+    const published = 'b'.repeat(64)
+    const initial = 'a'.repeat(64)
+    const { api } = makeHarness(WEB_USER, () => ({
+      manifests: [
+        {
+          id: published,
+          releaseDigest: published,
+          target: { os: 'linux', arch: 'x64' },
+          itemCount: 1,
+        },
+      ],
+      defaultId: published,
+      initialReleaseDigest: initial,
+    }))
+    expect(api.manifests({})).toMatchObject({
+      defaultId: published,
+      initialReleaseDigest: initial,
+    })
   })
 
   it('returns stored tools, workspace roots and metrics without inventing facts', async () => {

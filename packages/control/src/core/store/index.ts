@@ -49,6 +49,8 @@ export function apply(ctx: Context, config: Config): void {
   const store = new StoreService(config)
   try {
     ctx.provide(SERVICE_NAME, store)
+    // GW-P2 §1: idle watermark sampling stays within the 30 s bound.
+    store.startClockSampling()
     ctx.effect(() => () => store.close())
   } catch (error) {
     store.close()
@@ -63,7 +65,28 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export { SERVICE_NAME, StoreService }
-export type { AuditListFilter, AuditRecord, StoreOptions } from './service.js'
+export type { AuditListFilter, AuditRecord, ClockSourceOptions, StoreOptions } from './service.js'
+export {
+  CLOCK_UNSAFE,
+  ClockGuard,
+  ClockUnsafeError,
+  DEFAULT_REFUSAL_AUDIT_INTERVAL_MS,
+  DEFAULT_RELEASE_TOLERANCE_MS,
+  DEFAULT_RELEASE_WINDOW_MS,
+  DEFAULT_ROLLBACK_THRESHOLD_MS,
+  DEFAULT_SAMPLE_INTERVAL_MS,
+} from './clock-guard.js'
+export type {
+  ClockAuditAction,
+  ClockAuditDetail,
+  ClockGuardAudit,
+  ClockGuardOptions,
+  ClockGuardPort,
+  ClockGuardReason,
+  ClockGuardState,
+  ClockGuardStatus,
+  ClockStorePort,
+} from './clock-guard.js'
 export type {
   Migration,
   MigrationExecutor,

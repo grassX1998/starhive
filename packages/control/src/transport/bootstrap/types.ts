@@ -10,7 +10,7 @@
  *
  * @module @starhive/control/transport/bootstrap/types
  */
-import type { RepositoryHandle, StoreService } from '../../core/store/index.js'
+import type { ClockGuardPort, RepositoryHandle, StoreService } from '../../core/store/index.js'
 import type { GATEWAYS_STATEMENTS } from '../../gateways/repository.js'
 import type { ControlPki } from '../pki.js'
 import { ENROLLMENT_POP_DOMAIN } from '@starhive/contracts'
@@ -43,6 +43,7 @@ export type BootstrapErrorCode =
   | 'METHOD_NOT_ALLOWED'
   | 'ENROLLMENT_UNAVAILABLE'
   | 'PKI_STATE_INVALID'
+  | 'CLOCK_UNSAFE'
   | 'INTERNAL'
 
 export class BootstrapError extends Error {
@@ -212,6 +213,8 @@ export interface BootstrapEnrollmentOptions {
   /** Target platform of the packed bootstrap artifact; defaults to this host. */
   readonly platform?: { readonly arch: 'x64' | 'arm64'; readonly minimumGlibc: string }
   readonly now?: () => number
+  /** GW-P2 §1 non-retreating clock guard; production passes `store.clock`. */
+  readonly clock?: ClockGuardPort
   readonly logger?: BootstrapLogger
   /** Test seam for crash points; production uses the real OpenSSL issuer. */
   readonly issuer?: (input: {

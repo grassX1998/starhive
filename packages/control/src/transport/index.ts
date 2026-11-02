@@ -73,6 +73,8 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
   if (pki.controlInstanceId === undefined || pki.caFingerprintSha256 === undefined) {
     throw new Error('secure transport requires a persisted control instance')
   }
+  // GW-P2 §1: clock audit rows carry the real control instance id.
+  store.clock.setInstanceId(pki.controlInstanceId)
   const gateway = new ControlTransportServer({
     store,
     pki,
@@ -138,6 +140,7 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
       ...(installScriptSha256 === undefined ? {} : { installScriptSha256 }),
       ...(bootstrapArtifactSha256 === undefined ? {} : { bootstrapArtifactSha256 }),
       ...(bootstrapArtifactSize === undefined ? {} : { bootstrapArtifactSize }),
+      clock: store.clock,
       ...(resolved.bootstrap.platformArch === undefined &&
       resolved.bootstrap.minimumGlibc === undefined
         ? {}

@@ -1,6 +1,14 @@
 import { existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { AuditLog } from './audit.js'
+import {
+  ClockGuard,
+  DEFAULT_SAMPLE_INTERVAL_MS,
+  type ClockGuardAudit,
+  type ClockGuardReason,
+  type ClockGuardState,
+  type ClockStorePort,
+} from './clock-guard.js'
 import { StoreDatabase, TransactionManager } from './database.js'
 import { FilePublisher, type IntentRecoveryReport, type OrphanPolicy, type PublishedFile } from './files.js'
 import { BUILTIN_MIGRATIONS, ensureMigrationTable, runMigrations } from './migrations.js'
@@ -31,6 +39,14 @@ export interface AuditListFilter {
   readonly limit?: number
 }
 
+/** Optional clock sources; tests inject deterministic wall/monotonic values. */
+export interface ClockSourceOptions {
+  readonly wall?: () => number
+  readonly monotonicNs?: () => bigint
+  /** Idle sampling cadence used by {@link StoreService.startClockSampling}. */
+  readonly sampleIntervalMs?: number
+}
+
 export interface StoreOptions {
   /** STARHIVE_HOME override; defaults to env or `~/.local/share/starhive`. */
   readonly home?: string
@@ -38,6 +54,10 @@ export interface StoreOptions {
   readonly dbPath?: string
   /** Recovery policy for intents that never reached the registration step. */
   readonly orphanPolicy?: OrphanPolicy
+  /** Deterministic clock sources for tests; production uses wall/hrtime. */
+  readonly clockSource?: ClockSourceOptions
+  /** Instance label recorded on clock audit rows. */
+  readonly clockInstanceId?: string
 }
 
 /**
@@ -51,12 +71,15 @@ export class StoreService {
   readonly home: string
   readonly dbPath: string
   readonly outbox: Outbox
+  /** The single non-retreating clock guard for this store (GW-P2 §1). */
+  readonly clock: ClockGuard
 
   readonly #db: StoreDatabase
   readonly #tx: TransactionManager
   readonly #repositories: RepositoryRegistry
   readonly #audit: AuditLog
   readonly #files: FilePublisher
+  readonly #clockSampleIntervalMs: number
 
   constructor(options: StoreOptions = {}) {
     this.home = resolveHome(options.home)
@@ -67,6 +90,8 @@ export class StoreService {
 
     mkdirSync(path.dirname(this.dbPath), { recursive: true })
     this.#db = new StoreDatabase(this.dbPath)
+    this.#clockSampleIntervalMs =
+      options.clockSource?.sampleIntervalMs ?? DEFAULT_SAMPLE_INTERVAL_MS
 
     try {
       ensureMigrationTable(this.#db)
@@ -82,10 +107,84 @@ export class StoreService {
         this.home,
         options.orphanPolicy ?? 'discard',
       )
+      this.clock = new ClockGuard({
+        port: this.#clockPort(),
+        ...(options.clockInstanceId === undefined
+          ? {}
+          : { instanceId: options.clockInstanceId }),
+        ...(options.clockSource?.wall === undefined
+          ? {}
+          : { wall: options.clockSource.wall }),
+        ...(options.clockSource?.monotonicNs === undefined
+          ? {}
+          : { monotonicNs: options.clockSource.monotonicNs }),
+        sampleIntervalMs: this.#clockSampleIntervalMs,
+      })
     } catch (error) {
       this.#db.close()
       throw error
     }
+  }
+
+  #clockPort(): ClockStorePort {
+    return {
+      load: (): ClockGuardState | undefined => {
+        const row = this.#db
+          .prepare(
+            `SELECT watermark_ms, paused, reason, paused_at, updated_at
+             FROM clock_guard_state WHERE id = 1`,
+          )
+          .get()
+        if (row === undefined) return undefined
+        const reason = row.reason
+        return {
+          watermarkMs: Number(row.watermark_ms),
+          paused: Number(row.paused) === 1,
+          ...(typeof reason === 'string' && reason.length > 0
+            ? { reason: reason as ClockGuardReason }
+            : {}),
+          ...(typeof row.paused_at === 'string' && row.paused_at.length > 0
+            ? { pausedAt: row.paused_at }
+            : {}),
+          updatedAt: String(row.updated_at),
+        }
+      },
+      commit: (state: ClockGuardState, audit?: ClockGuardAudit): void => {
+        this.#tx.run(() => {
+          this.#db
+            .prepare(
+              `INSERT INTO clock_guard_state
+                 (id, watermark_ms, paused, reason, paused_at, updated_at)
+               VALUES (1, ?, ?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET
+                 watermark_ms = excluded.watermark_ms,
+                 paused = excluded.paused,
+                 reason = excluded.reason,
+                 paused_at = excluded.paused_at,
+                 updated_at = excluded.updated_at`,
+            )
+            .run(
+              state.watermarkMs,
+              state.paused ? 1 : 0,
+              state.reason ?? null,
+              state.pausedAt ?? null,
+              state.updatedAt,
+            )
+          if (audit !== undefined) {
+            this.#audit.append('control', audit.action, 'clock:store', audit.detail)
+          }
+        })
+      },
+    }
+  }
+
+  /** Start <= 30 s idle watermark sampling (the plugin calls this at apply). */
+  startClockSampling(intervalMs = this.#clockSampleIntervalMs): void {
+    this.clock.startSampling(intervalMs)
+  }
+
+  stopClockSampling(): void {
+    this.clock.stopSampling()
   }
 
   get isOpen(): boolean {
@@ -195,6 +294,7 @@ export class StoreService {
   }
 
   close(): void {
+    this.clock.close()
     this.#db.close()
   }
 }

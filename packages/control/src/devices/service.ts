@@ -49,6 +49,7 @@ import {
   type WorkspaceDto,
 } from '@starhive/contracts'
 import type { RepositoryHandle, Row, SqlValue, StoreService } from '../core/store/index.js'
+import { ClockUnsafeError, type ClockGuardPort } from '../core/store/index.js'
 import type {
   AdmissionDecision,
   AdmissionProvider,
@@ -191,6 +192,8 @@ export interface DeviceServiceOptions extends Config {
   readonly warn?: (message: string, detail?: Record<string, unknown>) => void
   /** Milliseconds clock; injectable so audit windows and online state are deterministic. */
   readonly now?: () => number
+  /** GW-P2 §1 non-retreating clock guard; production passes `store.clock`. */
+  readonly clock?: ClockGuardPort
 }
 
 type DevicesRepository = RepositoryHandle<typeof DEVICES_STATEMENTS>
@@ -257,6 +260,7 @@ export class DeviceService {
   readonly #admission: DeviceAdmissionSink | undefined
   readonly #repo: DevicesRepository
   readonly #now: () => number
+  readonly #clock: ClockGuardPort | undefined
   readonly #recoverPendingOnStart: boolean
   /** Last aggregated `device.seen` audit per device (monotonic milliseconds). */
   readonly #lastAuditAt = new Map<DeviceId, number>()
@@ -274,6 +278,7 @@ export class DeviceService {
     this.#metricsSource = options.metricsSource
     this.#admission = options.admission
     this.#now = options.now ?? Date.now
+    this.#clock = options.clock
     this.#recoverPendingOnStart = options.recoverPendingOnStart === true
     this.metrics = new MetricsRegistry(options.metrics)
     this.#repo = options.store.registerRepository(DEVICES_REPOSITORY, {
@@ -289,6 +294,7 @@ export class DeviceService {
             gateways: openGatewaysRepository(options.store),
             pki: options.identityPki,
             ...(options.now === undefined ? {} : { now: options.now }),
+            ...(options.clock === undefined ? {} : { clock: options.clock }),
           })
     this.deployments = new DeploymentService({
       store: options.store,
@@ -311,6 +317,7 @@ export class DeviceService {
               ((deviceId: string) => this.identity?.currentGeneration(deviceId)),
           }),
       now: this.#now,
+      ...(options.clock === undefined ? {} : { clock: options.clock }),
       ...(options.managedSessionCount === undefined
         ? {}
         : { managedSessionCount: options.managedSessionCount }),
@@ -464,7 +471,9 @@ export class DeviceService {
   // -------------------------------------------------------------------------
 
   approve(input: ApprovalInput): DeviceDtoV2 {
+    this.#assertClock('devices.approve')
     this.store.withTx(() => {
+      this.#assertClockStill('devices.approve')
       const row = this.#requiredEnrollment(input.deviceId)
       this.#assertExpected(row, input.expectedRevision, input.expectedFingerprint)
       const state = approvalStateOf(row.state)
@@ -1029,6 +1038,38 @@ export class DeviceService {
 
   #at(): string {
     return new Date(this.#now()).toISOString()
+  }
+
+  /** Persist the high-water mark and refuse new authorization while unsafe. */
+  #assertClock(context: string): void {
+    if (this.#clock === undefined) return
+    try {
+      this.#clock.assertSafe(context)
+    } catch (error) {
+      if (error instanceof ClockUnsafeError) {
+        throw new DeviceError('CLOCK_UNSAFE', error.message, {
+          reason: error.reason,
+          retryable: false,
+        })
+      }
+      throw error
+    }
+  }
+
+  /** Read-only re-check immediately before the approval transaction commits. */
+  #assertClockStill(context: string): void {
+    if (this.#clock === undefined) return
+    try {
+      this.#clock.assertStillSafe(context)
+    } catch (error) {
+      if (error instanceof ClockUnsafeError) {
+        throw new DeviceError('CLOCK_UNSAFE', error.message, {
+          reason: error.reason,
+          retryable: false,
+        })
+      }
+      throw error
+    }
   }
 }
 

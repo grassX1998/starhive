@@ -52,7 +52,13 @@ import {
   TICKET_SECRET_PATTERN,
 } from '@starhive/contracts'
 import { z } from 'zod'
-import type { RepositoryHandle, Row, StoreService } from '../../core/store/index.js'
+import { ClockUnsafeError } from '../../core/store/index.js'
+import type {
+  ClockGuardPort,
+  RepositoryHandle,
+  Row,
+  StoreService,
+} from '../../core/store/index.js'
 import type { GATEWAYS_STATEMENTS } from '../../gateways/repository.js'
 import {
   issueDeviceCertificateForPublicKey,
@@ -308,10 +314,11 @@ export class BootstrapEnrollmentService {
   readonly #bootstrapArtifactSize: number | undefined
   readonly #platform: { readonly arch: 'x64' | 'arm64'; readonly minimumGlibc: string }
   readonly #now: () => number
+  readonly #clock: ClockGuardPort | undefined
   readonly #log: BootstrapEnrollmentOptions['logger']
   readonly #issuer: BootstrapEnrollmentOptions['issuer']
   readonly #afterIssueBeforeRespond: (() => void) | undefined
-  readonly #challenges = new ChallengeStore((): number => this.#now())
+  readonly #challenges = new ChallengeStore((): number => this.#nowMs())
   readonly #claimLimiter = new WindowLimiter()
   readonly #challengeLimiter = new WindowLimiter()
   readonly #claimSlots = new Semaphore(CLAIM_CONCURRENCY)
@@ -345,6 +352,7 @@ export class BootstrapEnrollmentService {
       minimumGlibc: DEFAULT_MINIMUM_GLIBC,
     }
     this.#now = options.now ?? Date.now
+    this.#clock = options.clock
     this.#log = options.logger
     this.#issuer = options.issuer
     this.#afterIssueBeforeRespond = options.afterIssueBeforeRespond
@@ -366,12 +374,48 @@ export class BootstrapEnrollmentService {
     this.#deviceSlots = slots
   }
 
+  /**
+   * Security time: the guard's non-retreating time when wired, otherwise the
+   * injected test clock. Deadlines are always compared against this value so a
+   * small backwards step never extends a persisted UTC deadline.
+   */
+  #nowMs(): number {
+    return this.#clock?.now() ?? this.#now()
+  }
+
+  /** Persist the high-water mark and refuse new authorization while unsafe. */
+  #assertClock(context: string): void {
+    if (this.#clock === undefined) return
+    try {
+      this.#clock.assertSafe(context)
+    } catch (error) {
+      if (error instanceof ClockUnsafeError) {
+        throw new BootstrapError('CLOCK_UNSAFE', 503, error.message)
+      }
+      throw error
+    }
+  }
+
+  /** Read-only re-check immediately before a business commit. */
+  #assertClockStill(context: string): void {
+    if (this.#clock === undefined) return
+    try {
+      this.#clock.assertStillSafe(context)
+    } catch (error) {
+      if (error instanceof ClockUnsafeError) {
+        throw new BootstrapError('CLOCK_UNSAFE', 503, error.message)
+      }
+      throw error
+    }
+  }
+
   // -------------------------------------------------------------------------
   // ticket lifecycle (management API, WP04b)
   // -------------------------------------------------------------------------
 
   createTicket(input: CreateTicketInput = {}): CreatedTicket {
-    const now = this.#now()
+    this.#assertClock('enrollment.ticket.create')
+    const now = this.#nowMs()
     this.expireTickets(now)
     const purpose = input.purpose ?? 'join'
     this.#assertGenerationBudget(now)
@@ -407,6 +451,7 @@ export class BootstrapEnrollmentService {
     const instanceId = this.controlInstanceId
 
     this.#store.withTx(() => {
+      this.#assertClockStill('enrollment.ticket.create')
       this.#repo.run(
         'insert_ticket',
         ticketId,
@@ -449,7 +494,7 @@ export class BootstrapEnrollmentService {
   }
 
   /** Revoke an unused ticket. A consumed ticket is not a device revocation. */
-  revokeTicket(ticketId: string, actor = 'web_user', now = this.#now()): boolean {
+  revokeTicket(ticketId: string, actor = 'web_user', now = this.#nowMs()): boolean {
     const ticket = this.#repo.get('get_ticket', ticketId)
     let revoked = false
     this.#store.withTx(() => {
@@ -468,8 +513,12 @@ export class BootstrapEnrollmentService {
   }
 
   /** Control-authoritative expiry; never resurrects a ticket on restart. */
-  expireTickets(now = this.#now()): number {
-    const nowText = nowIso(now)
+  expireTickets(now = this.#nowMs()): number {
+    // Callers may pass a raw wall value (management list/get). With the guard
+    // wired, a small backwards step must not expire a ticket early, so the
+    // non-retreating security time is the lower bound.
+    const effectiveNow = this.#clock === undefined ? now : Math.max(now, this.#nowMs())
+    const nowText = nowIso(effectiveNow)
     const expiring = this.#repo.all('list_expiring_tickets', nowText)
     if (expiring.length === 0) return 0
     this.#store.withTx(() => {
@@ -510,7 +559,7 @@ export class BootstrapEnrollmentService {
   // -------------------------------------------------------------------------
 
   createChallenge(): Challenge {
-    const now = this.#now()
+    const now = this.#nowMs()
     if (
       !this.#challengeLimiter.take(
         `challenge:${this.controlInstanceId}`,
@@ -530,7 +579,8 @@ export class BootstrapEnrollmentService {
 
   /** Redeem a ticket; returns only after the certificate is persisted. */
   async claim(body: BootstrapClaimBody): Promise<BootstrapClaimResult> {
-    const now = this.#now()
+    this.#assertClock('enrollment.ticket.claim')
+    const now = this.#nowMs()
     if (
       !this.#claimLimiter.take(
         `claim-instance:${this.controlInstanceId}`,
@@ -568,7 +618,8 @@ export class BootstrapEnrollmentService {
 
   /** Recover a claim whose response was lost; the ticket is not reusable. */
   async resume(attemptId: string, body: BootstrapResumeBody): Promise<BootstrapClaimResult> {
-    const now = this.#now()
+    this.#assertClock('enrollment.ticket.resume')
+    const now = this.#nowMs()
     if (
       !this.#claimLimiter.take(
         `resume-instance:${this.controlInstanceId}`,
@@ -655,7 +706,7 @@ export class BootstrapEnrollmentService {
         arch: this.#platform.arch,
         minimumGlibc: this.#platform.minimumGlibc,
       },
-      issuedAt: Math.floor(this.#now() / 1_000),
+      issuedAt: Math.floor(this.#nowMs() / 1_000),
     }
   }
 
@@ -665,6 +716,8 @@ export class BootstrapEnrollmentService {
    * the future reveal channel (WP04b), never logged or audited.
    */
   buildEnrollmentCommand(descriptor: BootstrapPublicDescriptor, token: string): string {
+    // Reveal is an authorization boundary (Desktop hands out the ticket once).
+    this.#assertClock('enrollment.ticket.reveal')
     const parsed = parseEnrollmentToken(token)
     if (!parsed.ok) {
       throw new BootstrapError('INVALID_REQUEST', 400, 'token is malformed')
@@ -827,6 +880,7 @@ export class BootstrapEnrollmentService {
     const deadline = expiresAt
 
     this.#store.withTx(() => {
+      this.#assertClockStill('enrollment.ticket.claim')
       const consumed = this.#repo.run(
         'consume_ticket',
         body.attemptId,
@@ -988,6 +1042,7 @@ export class BootstrapEnrollmentService {
     const newEnrollmentId = `enr_${randomBytes(16).toString('hex')}`
 
     this.#store.withTx(() => {
+      this.#assertClockStill('enrollment.ticket.claim')
       const consumed = this.#repo.run(
         'consume_ticket',
         body.attemptId,
@@ -1192,7 +1247,7 @@ export class BootstrapEnrollmentService {
     if (claimRow.claim_state !== 'pending') {
       throw new BootstrapError('CLAIM_RECOVERY_EXPIRED', 410, 'claim is terminal')
     }
-    const now = this.#now()
+    const now = this.#nowMs()
     if (Date.parse(String(claimRow.expires_at)) <= now) {
       this.#expireClaim(attemptId, now)
       throw new BootstrapError(
@@ -1209,6 +1264,9 @@ export class BootstrapEnrollmentService {
     if (generationRow === undefined) {
       throw new BootstrapError('PKI_STATE_INVALID', 500, 'identity generation is missing')
     }
+    // The clock may have stepped while the proof/claim was read; re-check and
+    // persist the watermark immediately before signing.
+    this.#assertClock('enrollment.claim.issue')
 
     let certificatePem: string
     let notAfter: string
@@ -1235,8 +1293,9 @@ export class BootstrapEnrollmentService {
         certificatePem = issued.certificatePem
         notAfter = issued.notAfter
       }
-      const issuedAt = nowIso(this.#now())
+      const issuedAt = nowIso(this.#nowMs())
       this.#store.withTx(() => {
+        this.#assertClockStill('enrollment.claim.issue')
         this.#repo.run(
           'mark_identity_generation_issued',
           notAfter,
@@ -1280,6 +1339,7 @@ export class BootstrapEnrollmentService {
       certificatePem = readFileSync(certPath, 'utf8')
       notAfter = String(generationRow.not_after)
       this.#store.withTx(() => {
+        this.#assertClockStill('enrollment.claim.issue')
         this.#repo.run(
           'mark_claim_issued_with_certificate',
           nowIso(now),
@@ -1325,7 +1385,7 @@ export class BootstrapEnrollmentService {
     if (claim.state !== 'pending') {
       throw new BootstrapError('CLAIM_RECOVERY_EXPIRED', 410, 'recovery claim is terminal')
     }
-    const now = this.#now()
+    const now = this.#nowMs()
     if (Date.parse(claim.expiresAt) <= now) {
       throw new BootstrapError(
         'CLAIM_RECOVERY_EXPIRED',
@@ -1343,6 +1403,7 @@ export class BootstrapEnrollmentService {
     }
     const serial = String(generationRow.serial)
     const spkiDer = Buffer.from(claim.spkiDerB64, 'base64')
+    this.#assertClock('enrollment.claim.issue')
     let certificatePem: string
     let notAfter: string
     if (this.#issuer === undefined) {
@@ -1366,9 +1427,10 @@ export class BootstrapEnrollmentService {
       certificatePem = issued.certificatePem
       notAfter = issued.notAfter
     }
-    const issuedAt = nowIso(this.#now())
+    const issuedAt = nowIso(this.#nowMs())
     let committed = false
     this.#store.withTx(() => {
+      this.#assertClockStill('enrollment.claim.issue')
       this.#repo.run(
         'mark_identity_generation_issued',
         notAfter,
@@ -1420,7 +1482,7 @@ export class BootstrapEnrollmentService {
     if (slot === undefined) {
       throw new BootstrapError('PKI_STATE_INVALID', 500, 'recovery grant is unavailable')
     }
-    const now = this.#now()
+    const now = this.#nowMs()
     const slotDeadline = slot.deadline === null ? Number.NaN : Date.parse(slot.deadline)
     const grantDeadline =
       Number.isFinite(slotDeadline) && slotDeadline > now
@@ -1477,7 +1539,7 @@ export class BootstrapEnrollmentService {
       enrollmentId,
       releaseDigest: operation?.releaseDigest ?? null,
       expiresAt:
-        operation?.deadline ?? nowIso(this.#now() + DEFAULT_CLAIM_TTL_MS),
+        operation?.deadline ?? nowIso(this.#nowMs() + DEFAULT_CLAIM_TTL_MS),
     }
     const config: EnrollmentDeviceConfig = {
       schemaVersion: 1,
@@ -1506,7 +1568,7 @@ export class BootstrapEnrollmentService {
         serial,
         deviceId,
         generation,
-        nowIso(this.#now()),
+        nowIso(this.#nowMs()),
       )
       if (Number(result.changes) === 1) return serial
     }

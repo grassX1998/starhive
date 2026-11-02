@@ -47,6 +47,7 @@ import {
 } from '@starhive/contracts'
 import type { RepositoryHandle } from '../core/store/index.js'
 import type { StoreService } from '../core/store/index.js'
+import { ClockUnsafeError, type ClockGuardPort } from '../core/store/index.js'
 import type { GATEWAYS_STATEMENTS } from '../gateways/repository.js'
 import { DEVICES_STATEMENTS } from './repository.js'
 import {
@@ -99,6 +100,8 @@ export interface DeviceIdentityOptions {
   readonly gateways: GatewaysRepository
   readonly pki: ControlPki
   readonly now?: () => number
+  /** GW-P2 §1 non-retreating clock guard; production passes `store.clock`. */
+  readonly clock?: ClockGuardPort
   /** Test seam for a deterministic signer; production uses local OpenSSL. */
   readonly issuer?: (input: {
     readonly pki: ControlPki
@@ -216,6 +219,7 @@ export class DeviceIdentityService {
   readonly #gateways: GatewaysRepository
   readonly #pki: ControlPki
   readonly #now: () => number
+  readonly #clock: ClockGuardPort | undefined
   readonly #issuer: DeviceIdentityOptions['issuer']
   readonly #challenges = new Map<string, IdentityChallenge>()
 
@@ -225,6 +229,7 @@ export class DeviceIdentityService {
     this.#gateways = options.gateways
     this.#pki = options.pki
     this.#now = options.now ?? Date.now
+    this.#clock = options.clock
     this.#issuer = options.issuer
   }
 
@@ -265,7 +270,7 @@ export class DeviceIdentityService {
     deviceId: string,
     spkiSha256: string,
     serial: string | undefined,
-    now = this.#now(),
+    now = this.#nowMs(),
   ): { readonly validUntil: string } | undefined {
     const row = this.#devices.get('find_retired_identity_rotation', deviceId, spkiSha256)
     if (row === undefined) return undefined
@@ -281,7 +286,7 @@ export class DeviceIdentityService {
   /** Every retired certificate still inside its overlap window. */
   retiredOverlaps(
     deviceId: string,
-    now = this.#now(),
+    now = this.#nowMs(),
   ): { spkiSha256: string; serial?: string; validUntil: string }[] {
     return this.#devices
       .all('list_identity_rotations', deviceId)
@@ -305,7 +310,7 @@ export class DeviceIdentityService {
    * while the old row may still be current, so the old row is retired here.
    * Idempotent; rotations use `/identity/confirm` instead.
    */
-  promoteInitial(deviceId: string, now = this.#now()): number | undefined {
+  promoteInitial(deviceId: string, now = this.#nowMs()): number | undefined {
     const latest = this.#gateways.get('latest_identity_generation', deviceId)
     if (latest === undefined) return undefined
     if (String(latest.state) === 'current') return undefined
@@ -343,7 +348,7 @@ export class DeviceIdentityService {
     operationId: string,
     deviceId: string,
     certificate: X509Certificate,
-    now = this.#now(),
+    now = this.#nowMs(),
   ): IdentityRotationChallenge {
     const operation = this.#rotationOperation(operationId, deviceId, now)
     const current = this.currentGeneration(deviceId)
@@ -404,7 +409,8 @@ export class DeviceIdentityService {
     readonly body: unknown
     readonly now?: number
   }): IdentityRotationIssued {
-    const now = input.now ?? this.#now()
+    this.#assertClock('devices.identity.rotate')
+    const now = input.now ?? this.#nowMs()
     const body = parseOrThrow(identityRotationRequestSchema, input.body)
     const operation = this.#rotationOperation(body.operationId, input.deviceId, now)
     if (String(operation.request_hash) !== body.requestHash) {
@@ -528,6 +534,7 @@ export class DeviceIdentityService {
     const serial = this.#reserveSerial(input.deviceId, body.generation, now)
     const createdAt = new Date(now).toISOString()
     this.store.withTx(() => {
+      this.#assertClockStill('devices.identity.rotate')
       this.#gateways.run(
         'insert_identity_generation',
         input.deviceId,
@@ -568,13 +575,15 @@ export class DeviceIdentityService {
       )
     })
 
+    this.#assertClock('devices.identity.rotate')
     const issued = this.#issue(input.deviceId, body.generation, spkiDer, serial)
     const overlapUntil = new Date(now + IDENTITY_OVERLAP_MS).toISOString()
     this.store.withTx(() => {
+      this.#assertClockStill('devices.identity.rotate')
       this.#gateways.run(
         'mark_identity_generation_issued',
         issued.notAfter,
-        new Date(this.#now()).toISOString(),
+        new Date(this.#nowMs()).toISOString(),
         input.deviceId,
         body.generation,
       )
@@ -583,7 +592,7 @@ export class DeviceIdentityService {
         issued.certificatePem,
         issued.notAfter,
         overlapUntil,
-        new Date(this.#now()).toISOString(),
+        new Date(this.#nowMs()).toISOString(),
         body.operationId,
       )
       this.store.audit(
@@ -643,7 +652,7 @@ export class DeviceIdentityService {
         String(candidate.spki_sha256) === spki &&
         String(candidate.serial) === serial &&
         (String(candidate.state) === 'issued' || String(candidate.state) === 'current') &&
-        Date.parse(String(candidate.not_after)) > this.#now(),
+        Date.parse(String(candidate.not_after)) > this.#nowMs(),
     )
     if (row === undefined) {
       return { ok: false, status: 403, code: 'IDENTITY_MISMATCH' }
@@ -662,7 +671,7 @@ export class DeviceIdentityService {
     readonly body: unknown
     readonly now?: number
   }): IdentityConfirmResult {
-    const now = input.now ?? this.#now()
+    const now = input.now ?? this.#nowMs()
     const body = parseOrThrow(identityConfirmRequestSchema, input.body)
     const spki = this.#certificateSpki(input.certificate)
     if (spki !== body.spkiSha256) {
@@ -1028,7 +1037,7 @@ export class DeviceIdentityService {
       spkiSha256: String(row.spki_sha256),
       certificate,
       notAfter,
-      overlapUntil: overlapUntil ?? new Date(this.#now() + IDENTITY_OVERLAP_MS).toISOString(),
+      overlapUntil: overlapUntil ?? new Date(this.#nowMs() + IDENTITY_OVERLAP_MS).toISOString(),
       approvalRevision: this.#enrollmentRevision(String(row.device_id)),
     })
   }
@@ -1036,6 +1045,37 @@ export class DeviceIdentityService {
   #enrollmentRevision(deviceId: string): number {
     const enrollment = this.#devices.get('find_latest_enrollment', deviceId)
     return enrollment === undefined ? 0 : Number(enrollment.revision)
+  }
+
+  /** Security time for comparing persisted UTC deadlines. */
+  #nowMs(): number {
+    return this.#clock?.now() ?? this.#now()
+  }
+
+  /** Persist the high-water mark and refuse new certificate authorization. */
+  #assertClock(context: string): void {
+    if (this.#clock === undefined) return
+    try {
+      this.#clock.assertSafe(context)
+    } catch (error) {
+      if (error instanceof ClockUnsafeError) {
+        throw new IdentityError('CLOCK_UNSAFE', 503, error.message)
+      }
+      throw error
+    }
+  }
+
+  /** Read-only re-check immediately before the issuance commit. */
+  #assertClockStill(context: string): void {
+    if (this.#clock === undefined) return
+    try {
+      this.#clock.assertStillSafe(context)
+    } catch (error) {
+      if (error instanceof ClockUnsafeError) {
+        throw new IdentityError('CLOCK_UNSAFE', 503, error.message)
+      }
+      throw error
+    }
   }
 
   #confirmResult(

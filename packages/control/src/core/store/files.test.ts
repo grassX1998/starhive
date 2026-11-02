@@ -217,7 +217,7 @@ describe('backup', () => {
       expect(Number(snapshot.prepare('SELECT COUNT(*) AS n FROM audit_log').get()?.n)).toBe(1)
       expect(
         Number(snapshot.prepare('SELECT COUNT(*) AS n FROM schema_migrations').get()?.n),
-      ).toBe(3)
+      ).toBe(4)
     } finally {
       snapshot.close()
     }

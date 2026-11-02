@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { canonicalJson, type BootstrapChallenge, type DeviceId } from '@starhive/contracts'
 import { WebSocket } from 'ws'
 import { StoreService } from '../core/store/service.js'
+import { ClockUnsafeError, type ClockGuardPort } from '../core/store/index.js'
 import {
   ControlInstanceRepository,
   openGatewaysRepository,
@@ -140,6 +141,7 @@ function serviceFor(
     bootstrapArtifactSha256?: string | undefined
     bootstrapArtifactSize?: number | undefined
     initialReleaseDigest?: string | undefined
+    clock?: ClockGuardPort | undefined
   } = {},
 ): BootstrapEnrollmentService {
   const installScriptSha256 = Object.prototype.hasOwnProperty.call(
@@ -166,6 +168,7 @@ function serviceFor(
       ? {}
       : { bootstrapArtifactSize: overrides.bootstrapArtifactSize }),
     now,
+    ...(overrides.clock === undefined ? {} : { clock: overrides.clock }),
     logger: stack.log.logger,
     ...(overrides.issuer === undefined ? {} : { issuer: overrides.issuer }),
     ...(overrides.afterIssueBeforeRespond === undefined
@@ -654,6 +657,98 @@ describe('ticket lifecycle', () => {
     expect(stack.service.getUnusedTicketCount()).toBe(20)
     stack.now += 61_000
     expect(() => stack.service.createTicket()).toThrow(/unused ticket limit/)
+  })
+
+  it('refuses create/claim/resume while the clock guard is paused, but allows revoke', async () => {
+    const created = stack.service.createTicket()
+    const ticketsBefore = stack.service.listTickets().length
+    const pausedGuard: ClockGuardPort = {
+      assertSafe: () => {
+        throw new ClockUnsafeError('CLOCK_ROLLBACK', 'control clock is unsafe')
+      },
+      assertStillSafe: () => {
+        throw new ClockUnsafeError('CLOCK_ROLLBACK', 'control clock is unsafe')
+      },
+      now: () => stack.now,
+      monotonicMs: () => 0,
+    }
+    const paused = serviceFor(stack, () => stack.now, { clock: pausedGuard })
+
+    const expectUnsafe = async (fn: () => unknown): Promise<void> => {
+      try {
+        await fn()
+      } catch (error) {
+        expect(error).toBeInstanceOf(BootstrapError)
+        expect(error).toMatchObject({ code: 'CLOCK_UNSAFE', status: 503 })
+        return
+      }
+      throw new Error('expected CLOCK_UNSAFE')
+    }
+
+    await expectUnsafe(() => paused.createTicket())
+    expect(stack.service.listTickets()).toHaveLength(ticketsBefore)
+
+    const device = makeDeviceKey()
+    const challengeRow = paused.createChallenge()
+    await expectUnsafe(() => paused.claim(claimBody(stack, device, created.token, challengeRow)))
+    // The ticket was not consumed and no claim was written.
+    expect(stack.service.getTicket(created.ticket.ticketId)?.state).toBe('issued')
+    expect(stack.service.getTicket(created.ticket.ticketId)?.claimId).toBeUndefined()
+
+    await expectUnsafe(() =>
+      paused.resume(
+        'b'.repeat(16),
+        resumeBody(stack, device, challengeRow, 'b'.repeat(16)),
+      ),
+    )
+
+    // Reveal (the one-shot command) is also inside the pause scope.
+    await expectUnsafe(() =>
+      paused.buildEnrollmentCommand(paused.buildPublicDescriptor(), created.token),
+    )
+
+    // Revoke is outside the pause scope and still reaches the durable state.
+    expect(paused.revokeTicket(created.ticket.ticketId)).toBe(true)
+    expect(stack.service.getTicket(created.ticket.ticketId)?.state).toBe('revoked')
+  })
+
+  it('aborts issuance when the clock becomes unsafe after ticket consumption', async () => {
+    const created = stack.service.createTicket()
+    const device = makeDeviceKey()
+    const attemptId = 'd'.repeat(16)
+    let calls = 0
+    const jumpGuard: ClockGuardPort = {
+      assertSafe: () => {
+        calls += 1
+        // Call 1: claim entry. Call 2: the pre-signing check in
+        // #completeIssuance, after the ticket/claim transaction committed.
+        if (calls >= 2) {
+          throw new ClockUnsafeError('CLOCK_ROLLBACK', 'control clock is unsafe')
+        }
+        return stack.now
+      },
+      assertStillSafe: () => stack.now,
+      now: () => stack.now,
+      monotonicMs: () => 0,
+    }
+    const guarded = serviceFor(stack, () => stack.now, { clock: jumpGuard })
+    const challengeRow = guarded.createChallenge()
+
+    await expect(
+      guarded.claim(claimBody(stack, device, created.token, challengeRow, attemptId)),
+    ).rejects.toMatchObject({ code: 'CLOCK_UNSAFE' })
+
+    // The ticket is consumed and the claim is pending, but nothing was signed.
+    const claim = stack.gateways.get('get_claim', attemptId)
+    expect(claim?.claim_state).toBe('pending')
+    expect(claim?.certificate_pem ?? null).toBeNull()
+    const generation = stack.gateways.get(
+      'get_identity_generation',
+      String(claim?.device_id),
+      1,
+    )
+    expect(generation?.state).toBe('pending')
+    expect(stack.service.getTicket(created.ticket.ticketId)?.state).toBe('consumed')
   })
 })
 
