@@ -22,7 +22,7 @@ import {
   type MaintenanceEnvelopeType,
   type MaintenanceReconcilePayload,
 } from '@starhive/contracts'
-import { installRelease } from '../bootstrap/install.js'
+import { installRelease, readInstalledReleaseManifest } from '../bootstrap/install.js'
 import type { LoopbackFrame, LoopbackServer as LoopbackServerType } from '../core/test-helpers/loopback-server.js'
 import { LoopbackServer } from '../core/test-helpers/loopback-server.js'
 import { BrokerProcess } from './broker-process.js'
@@ -37,7 +37,6 @@ import {
   FakeReleaseFetcher,
   ZERO_DIGEST,
   buildReleaseFixture,
-  ensureInstalledManifest,
   rollbackCommand,
   upgradeCommand,
   type ReleaseFixture,
@@ -96,7 +95,6 @@ function brokerEnv(): NodeJS.ProcessEnv {
 
 function seedInstalledPair(): void {
   installRelease(dataDir, oldRelease.rootDir, oldRelease.manifest)
-  ensureInstalledManifest(dataDir, oldRelease)
   writeLaunchState(join(home, 'launch-state'), {
     schemaVersion: '1',
     candidateDigest: oldRelease.digest,
@@ -108,7 +106,10 @@ function seedInstalledPair(): void {
 function startService(options: {
   fetcher: FakeReleaseFetcher
   broker?: OtaBrokerPort
+  brokerEnv?: NodeJS.ProcessEnv
   startBroker?: boolean
+  /** Real bootstrap e2e must not pre-seed the compatibility record. */
+  seedCompatibility?: boolean
   framework?: 'first' | 'second'
 }): SupervisorService {
   const created = new SupervisorService({
@@ -120,7 +121,7 @@ function startService(options: {
     maintenanceEpoch: EPOCH,
     supervisorVersion: '0.0.0-test',
     releaseDigest: oldRelease.digest,
-    broker: { command: join(dataDir, 'releases', oldRelease.digest, 'runtime', 'launcher', 'run.sh'), env: brokerEnv(), stopTimeoutMs: 500 },
+    broker: { command: join(dataDir, 'releases', oldRelease.digest, 'runtime', 'launcher', 'run.sh'), env: options.brokerEnv ?? brokerEnv(), stopTimeoutMs: 500 },
     startBroker: options.startBroker,
     heartbeatIntervalMs: 0,
     reconnectDelayMs: 10,
@@ -136,7 +137,9 @@ function startService(options: {
   })
   created.store.setMeta('currentDigest', oldRelease.digest)
   created.store.setMeta('stateVersion', '1')
-  created.store.recordReleaseCompatibility(oldRelease.digest, 1)
+  if (options.seedCompatibility !== false) {
+    created.store.recordReleaseCompatibility(oldRelease.digest, 1)
+  }
   if (options.framework === 'second') service2 = created
   else service = created
   return created
@@ -524,7 +527,6 @@ describe('OTA over the real maintenance channel', () => {
   it('rolls back a compatible retained release through the same path', async () => {
     seedInstalledPair()
     installRelease(dataDir, newRelease.rootDir, newRelease.manifest)
-    ensureInstalledManifest(dataDir, newRelease)
     writeLaunchState(join(home, 'launch-state'), {
       schemaVersion: '1',
       candidateDigest: newRelease.digest,
@@ -553,6 +555,78 @@ describe('OTA over the real maintenance channel', () => {
     expect(readLaunchState(join(home, 'launch-state')).candidateDigest).toBe(oldRelease.digest)
     expect(created.store.getMeta('currentDigest')).toBe(oldRelease.digest)
     expect(fetcher.calls).toHaveLength(0)
+  })
+
+  it('runs bootstrap A → upgrade B → rollback A without hand-written facts', async () => {
+    // Real bootstrap install: `installRelease` writes the manifest; no test
+    // helper seeds a manifest or a compatibility record.
+    installRelease(dataDir, oldRelease.rootDir, oldRelease.manifest)
+    writeLaunchState(join(home, 'launch-state'), {
+      schemaVersion: '1',
+      candidateDigest: oldRelease.digest,
+      lastGoodDigest: ZERO_DIGEST,
+      operationId: 'initial-install',
+    })
+    const brokerNonce = 'a'.repeat(32)
+    const fetcher = new FakeReleaseFetcher(new Map([[newRelease.digest, newRelease.rootDir]]))
+    const created = startService({
+      fetcher,
+      seedCompatibility: false,
+      brokerEnv: { ...brokerEnv(), STARHIVE_BROKER_NONCE: brokerNonce },
+    })
+    expect(created.store.releaseCompatibility()).toEqual({})
+    await created.start()
+    // The baseline is durable before the maintenance channel can accept a
+    // switch: the verified initial release + healthy broker + actual schema.
+    expect(created.store.releaseCompatibility()[oldRelease.digest]).toBe(1)
+    expect(created.store.releaseCompatibility()[newRelease.digest]).toBeUndefined()
+
+    await server.waitForConnection()
+    await server.waitForFrame((entry) => entry.frame.type === 'maintenance.register')
+    await admit()
+    attachAck()
+    await sendCommand(
+      upgradeCommand({
+        operationId: 'op-e2e-first-upgrade',
+        currentDigest: oldRelease.digest,
+        targetDigest: newRelease.digest,
+      }),
+    )
+    await waitForEvent('awaiting_connection')
+    expect(readInstalledReleaseManifest(dataDir, newRelease.digest).releaseDigest).toBe(
+      newRelease.digest,
+    )
+    expect(created.store.releaseCompatibility()[newRelease.digest]).toBe(1)
+    server.send(frame('maintenance.reconcile', reconcilePayload(newRelease.digest)))
+    await waitForEvent('succeeded')
+
+    await sendCommand(
+      rollbackCommand({
+        operationId: 'op-e2e-first-rollback',
+        currentDigest: newRelease.digest,
+        targetDigest: oldRelease.digest,
+      }),
+    )
+    await waitForIntent(created, 'op-e2e-first-rollback', (state) => state === 'awaiting_connection')
+    expect(readLaunchState(join(home, 'launch-state')).candidateDigest).toBe(oldRelease.digest)
+    expect(created.store.getMeta('currentDigest')).toBe(oldRelease.digest)
+    expect(created.store.releaseCompatibility()[oldRelease.digest]).toBe(1)
+    // Control declared B→A compatible; the device gate passed from the local
+    // record and no artifact was fetched again.
+    expect(fetcher.calls).toEqual([newRelease.digest])
+  })
+
+  it('does not record a baseline when the initial release manifest is missing', async () => {
+    seedInstalledPair()
+    rmSync(join(dataDir, 'releases', oldRelease.digest, 'manifest.json'))
+    const fetcher = new FakeReleaseFetcher(new Map())
+    const created = startService({
+      fetcher,
+      seedCompatibility: false,
+      brokerEnv: { ...brokerEnv(), STARHIVE_BROKER_NONCE: 'b'.repeat(32) },
+    })
+    await created.start()
+    expect(created.store.releaseCompatibility()).toEqual({})
   })
 })
 

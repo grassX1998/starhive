@@ -28,6 +28,10 @@ import {
   type MaintenanceReconcilePayload,
   type OtaOperationState,
 } from '@starhive/contracts'
+import {
+  readInstalledReleaseManifest,
+  verifyReleaseTree,
+} from '../bootstrap/install.js'
 import type { FetchedRelease, ReleaseFetchInput } from '../bootstrap/release-types.js'
 import type { NodeCoreLogger } from '../core/config.js'
 import type { DurableNodeContext } from '../core/durable.js'
@@ -46,6 +50,7 @@ import {
 import {
   createHandshake,
   isBootNonce,
+  isSha256Hex,
   parseLaunchState,
   writeHandshake,
   type SupervisorHandshake,
@@ -453,24 +458,32 @@ export class SupervisorService {
 
     this.client.onDurable('maintenance.command', (context) => this.#onCommand(context))
     this.client.onDurable('maintenance.reconcile', (context) => this.#onReconcile(context))
-    this.client.start()
-    await this.ipc.start()
 
     // A crash inside an OTA activation or uninstall capsule is resumed from
     // local intent/journal, without waiting for control.
     const pendingOta = this.#pendingOtaIntents()
     const pendingUninstall = this.#pendingUninstallIntents()
-    if (pendingOta.length > 0 || pendingUninstall.length > 0) {
-      void this.#resumePending({ report: false })
-    } else if (this.broker !== undefined && this.#options.startBroker !== false) {
+    const resumeLocal = pendingOta.length > 0 || pendingUninstall.length > 0
+    if (!resumeLocal && this.broker !== undefined && this.#options.startBroker !== false) {
+      // Start the default broker before the maintenance channel dials: the
+      // bootstrap release is only usable as a rollback target once its tree is
+      // verified, the broker is healthy and the release compatibility baseline
+      // is durable. Nothing remote can race that fact.
       const result = await this.broker.start()
       if (!result.ok) {
         // Maintenance stays usable: broker failure is reported, not fatal.
         this.#logger.error('[starhive-supervisor] broker failed to start', {
           error: result.error,
         })
+      } else {
+        this.#recordCompatibilityBaseline()
       }
     }
+
+    this.client.start()
+    await this.ipc.start()
+
+    if (resumeLocal) void this.#resumePending({ report: false })
   }
 
   async stop(): Promise<void> {
@@ -709,6 +722,53 @@ export class SupervisorService {
       stateVersion: Number(this.store.getMeta('stateVersion') ?? 0),
       identityGeneration: Number(this.store.getMeta('identityGeneration') ?? 1),
     }
+  }
+
+  /**
+   * Persist the rollback compatibility baseline for the bootstrap-installed
+   * release before any upgrade can switch away from it.
+   *
+   * Bootstrap only publishes files; it never writes `supervisor.db`. Once the
+   * default broker for the current release has started, the supervisor verifies
+   * the persisted manifest/tree and records the schema version it actually runs
+   * with. A missing, corrupt or unverifiable release stays unrecorded, so a
+   * later rollback keeps failing closed instead of guessing compatibility.
+   */
+  #recordCompatibilityBaseline(): void {
+    const facts = this.#probe()
+    const digest = facts.currentDigest
+    if (digest === null || !isSha256Hex(digest)) return
+    // Only the release this supervisor actually runs can be a bootstrap
+    // baseline. After an OTA switch the switch itself records the candidate;
+    // a fallback boot must never bless a digest it is not executing.
+    if (digest !== this.#options.releaseDigest) return
+    if (this.store.releaseCompatibility()[digest] !== undefined) return
+    if (this.broker?.running !== true) {
+      this.#logger.warn(
+        '[starhive-supervisor] compatibility baseline deferred: broker is not running',
+        { releaseDigest: digest },
+      )
+      return
+    }
+    const dataDir = this.#options.ota?.dataDir ?? dirname(this.#options.home)
+    try {
+      const manifest = readInstalledReleaseManifest(dataDir, digest)
+      verifyReleaseTree(join(dataDir, 'releases', digest), manifest)
+    } catch (error) {
+      this.#logger.warn(
+        '[starhive-supervisor] compatibility baseline not recorded: release cannot be verified',
+        {
+          releaseDigest: digest,
+          error: error instanceof Error ? error.name : 'unknown',
+        },
+      )
+      return
+    }
+    this.store.recordReleaseCompatibility(digest, facts.stateVersion)
+    this.#logger.info('[starhive-supervisor] compatibility baseline recorded', {
+      releaseDigest: digest,
+      stateVersion: facts.stateVersion,
+    })
   }
 
   /**

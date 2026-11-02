@@ -5,7 +5,7 @@
  * synthetic release trees; the full maintenance WebSocket path is covered by
  * `ota-e2e.test.ts`.
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,7 +17,6 @@ import { SupervisorStore } from './state-store.js'
 import {
   FakeReleaseFetcher,
   RecordingBroker,
-  ensureInstalledManifest,
   ZERO_DIGEST,
   buildReleaseFixture,
   phases,
@@ -57,7 +56,6 @@ beforeEach(() => {
     extraFiles: [{ path: 'fixture/marker.txt', contents: 'new', mode: '0644' }],
   })
   installRelease(dataDir, oldRelease.rootDir, oldRelease.manifest)
-  ensureInstalledManifest(dataDir, oldRelease)
   launchStatePath = join(supervisorRoot, 'launch-state')
   writeLaunchState(launchStatePath, {
     schemaVersion: '1',
@@ -369,7 +367,6 @@ describe('upgrade executor', () => {
 describe('rollback executor', () => {
   beforeEach(() => {
     installRelease(dataDir, newRelease.rootDir, newRelease.manifest)
-    ensureInstalledManifest(dataDir, newRelease)
     writeLaunchState(launchStatePath, {
       schemaVersion: '1',
       candidateDigest: newRelease.digest,
@@ -445,6 +442,33 @@ describe('rollback executor', () => {
     if (persisted === undefined) throw new Error('intent missing')
     await lifecycle.resumeIntent(persisted)
     expect(events[events.length - 1]?.errorCode).toBe('ROLLBACK_INCOMPATIBLE')
+  })
+
+  it('rebuilds a missing target manifest from the verified tree', async () => {
+    rmSync(join(dataDir, 'releases', oldRelease.digest, 'manifest.json'))
+    startRollback()
+    const persisted = store.getIntent('op-rollback')
+    if (persisted === undefined) throw new Error('intent missing')
+    await lifecycle.resumeIntent(persisted)
+
+    // Legacy installs without a persisted manifest stay usable through the
+    // strict digest rebuild; the rebuilt manifest is never written back here.
+    expect(events[events.length - 1]?.errorCode).toBeUndefined()
+    expect(intent('op-rollback')?.state).toBe('awaiting_connection')
+    expect(readLaunchState(launchStatePath).candidateDigest).toBe(oldRelease.digest)
+    expect(existsSync(join(dataDir, 'releases', oldRelease.digest, 'manifest.json'))).toBe(false)
+  })
+
+  it('refuses a corrupt target manifest instead of treating it as missing', async () => {
+    writeFileSync(join(dataDir, 'releases', oldRelease.digest, 'manifest.json'), '{broken')
+    startRollback()
+    const persisted = store.getIntent('op-rollback')
+    if (persisted === undefined) throw new Error('intent missing')
+    await lifecycle.resumeIntent(persisted)
+
+    expect(events[events.length - 1]?.errorCode).toBe('ROLLBACK_INCOMPATIBLE')
+    expect(broker.started).toHaveLength(0)
+    expect(readLaunchState(launchStatePath).candidateDigest).toBe(newRelease.digest)
   })
 })
 

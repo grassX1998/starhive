@@ -73,7 +73,6 @@ import {
   type SupervisorHandoverPort,
 } from './handover.js'
 import {
-  atomicWriteTextFile,
   isSha256Hex,
   parseHandshake,
   verifyHandshake,
@@ -686,13 +685,9 @@ export class OtaLifecycle {
 
     if (journal.phase === 'verifying') {
       const manifest = this.#verifyFetched(command, target, journal)
+      // `installRelease` publishes the canonical manifest atomically with the
+      // tree, so a rollback never depends on a separate post-install write.
       installRelease(this.#options.dataDir, journal.stagingRoot as string, manifest)
-      // Keep the manifest next to the published tree so a later rollback can
-      // verify it without trusting a mutable staging directory.
-      atomicWriteTextFile(
-        join(this.#options.dataDir, 'releases', manifest.releaseDigest, 'manifest.json'),
-        JSON.stringify(manifest),
-      )
       journal.manifestDigest = manifest.releaseDigest
       commit('installing', { manifestDigest: manifest.releaseDigest })
       emit('installing', 'release published under releases/<digest>')

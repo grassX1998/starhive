@@ -109,13 +109,6 @@ exec ${JSON.stringify(process.execPath)} "$(dirname "$0")/fake-broker.mjs"
   return { rootDir: options.rootDir, manifest, digest: releaseDigest }
 }
 
-/** Persist the manifest beside an already-published release tree. */
-export function ensureInstalledManifest(dataDir: string, fixture: ReleaseFixture): void {
-  const path = join(dataDir, 'releases', fixture.digest, 'manifest.json')
-  writeFileSync(path, JSON.stringify(fixture.manifest), { mode: 0o600 })
-  chmodSync(path, 0o600)
-}
-
 /** Fetcher that serves prepared roots and records every digest request. */
 export class FakeReleaseFetcher {
   readonly calls: string[] = []

@@ -197,6 +197,17 @@ export function parseReleaseManifest(value: unknown): ReleaseManifest {
   return manifest
 }
 
+/**
+ * Canonical on-disk serialization of a verified release manifest.
+ *
+ * The published `releases/<digest>/manifest.json` must be byte-identical to
+ * this form so a later verification (bootstrap rerun, OTA rollback) reads the
+ * same canonical object the digest covers.
+ */
+export function serializeReleaseManifest(manifest: ReleaseManifest): string {
+  return canonicalJson(manifest)
+}
+
 /** Digest over the canonical manifest without `releaseDigest`. */
 export function computeReleaseDigest(manifest: Omit<ReleaseManifest, 'releaseDigest'> | ReleaseManifest): string {
   const body = {

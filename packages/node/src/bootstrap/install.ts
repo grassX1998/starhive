@@ -31,8 +31,10 @@ import { dirname, join } from 'node:path'
 import type { BootstrapClaimResult, BootstrapPublicDescriptor } from '@starhive/contracts'
 import { BootstrapClientError } from './errors.js'
 import {
+  computeReleaseDigest,
   isManifestSizeAllowed,
   parseReleaseManifest,
+  serializeReleaseManifest,
   type FileRecord,
   type ReleaseManifest,
 } from './manifest.js'
@@ -150,22 +152,125 @@ function stageDirectory(parent: string, digest: string): string {
   return stage
 }
 
+/** The trusted manifest must hash to the digest that names its directory. */
+function requireValidManifest(manifest: ReleaseManifest): void {
+  if (!/^[0-9a-f]{64}$/.test(manifest.releaseDigest)) {
+    throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', 'release digest is invalid')
+  }
+  if (computeReleaseDigest(manifest) !== manifest.releaseDigest) {
+    throw new BootstrapClientError(
+      'ARTIFACT_DIGEST_MISMATCH',
+      'release manifest digest does not match its contents',
+    )
+  }
+}
+
+/** Write the canonical manifest into an already verified release directory. */
+function writeReleaseManifest(directory: string, manifest: ReleaseManifest): void {
+  const path = join(directory, 'manifest.json')
+  const temporary = `${path}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`
+  const fd = openSync(temporary, 'wx', 0o600)
+  try {
+    writeSync(fd, serializeReleaseManifest(manifest))
+    fsyncSync(fd)
+  } catch (error) {
+    closeSync(fd)
+    rmSync(temporary, { force: true })
+    throw error
+  }
+  closeSync(fd)
+  try {
+    renameSync(temporary, path)
+  } catch (error) {
+    rmSync(temporary, { force: true })
+    throw error
+  }
+  fsyncDirectory(directory)
+}
+
+/**
+ * A published release may predate the persisted manifest (older OTA/bootstrap
+ * wrote it after the tree, or not at all). Only a *missing* file is backfilled:
+ * a corrupt or different manifest is reported, never silently replaced.
+ */
+function verifyOrBackfillManifest(directory: string, manifest: ReleaseManifest): void {
+  const path = join(directory, 'manifest.json')
+  if (!existsSync(path)) {
+    writeReleaseManifest(directory, manifest)
+    return
+  }
+  const stat = lstatSync(path)
+  if (!stat.isFile() || !isManifestSizeAllowed(stat.size)) {
+    throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', 'stored release manifest is invalid')
+  }
+  let stored: ReleaseManifest
+  try {
+    stored = parseReleaseManifest(JSON.parse(readFileSync(path, 'utf8')))
+  } catch {
+    throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', 'stored release manifest is invalid')
+  }
+  if (
+    stored.releaseDigest !== manifest.releaseDigest ||
+    serializeReleaseManifest(stored) !== serializeReleaseManifest(manifest)
+  ) {
+    throw new BootstrapClientError(
+      'BOOTSTRAP_MANIFEST_INVALID',
+      'stored release manifest does not match the verified manifest',
+    )
+  }
+  if ((stat.mode & 0o777) !== 0o600) chmodSync(path, 0o600)
+}
+
+/** Read and parse the manifest persisted beside an installed release. */
+export function readInstalledReleaseManifest(dataDir: string, digest: string): ReleaseManifest {
+  if (!/^[0-9a-f]{64}$/.test(digest)) {
+    throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', 'installed release digest is invalid')
+  }
+  const path = join(dataDir, RELEASES_DIR, digest, 'manifest.json')
+  if (!existsSync(path)) {
+    throw new BootstrapClientError('BOOTSTRAP_MANIFEST_MISSING', 'installed release manifest is missing')
+  }
+  const stat = lstatSync(path)
+  if (!stat.isFile() || !isManifestSizeAllowed(stat.size)) {
+    throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', 'installed release manifest is invalid')
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    throw new BootstrapClientError('BOOTSTRAP_MANIFEST_INVALID', 'installed release manifest is not JSON')
+  }
+  const manifest = parseReleaseManifest(parsed)
+  if (manifest.releaseDigest !== digest) {
+    throw new BootstrapClientError(
+      'ARTIFACT_DIGEST_MISMATCH',
+      'installed release manifest does not match its directory',
+    )
+  }
+  return manifest
+}
+
 /** Publish `releases/<digest>` and the independent small supervisor release. */
 export function installRelease(
   dataDir: string,
   fetchedRoot: string,
   manifest: ReleaseManifest,
 ): void {
+  requireValidManifest(manifest)
   verifyReleaseTree(fetchedRoot, manifest)
   const releases = join(dataDir, RELEASES_DIR)
   ensurePrivateDir(releases)
   const final = join(releases, manifest.releaseDigest)
   if (existsSync(final)) {
     verifyReleaseTree(final, manifest)
+    verifyOrBackfillManifest(final, manifest)
   } else {
     const stage = stageDirectory(releases, manifest.releaseDigest)
     try {
       copyFiles(fetchedRoot, stage, manifest.files)
+      // The manifest is part of the released directory and is durable before
+      // the atomic rename, so a crash can never publish a tree without it.
+      writeReleaseManifest(stage, manifest)
       verifyReleaseTree(stage, manifest)
       publishDirectory(stage, final)
     } catch (error) {

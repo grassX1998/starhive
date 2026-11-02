@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { canonicalJson } from '@starhive/contracts'
 import { describe, expect, it } from 'vitest'
 import {
   MAX_MANIFEST_BYTES,
@@ -8,6 +9,7 @@ import {
   isSafeRelativePath,
   parseArtifactManifest,
   parseReleaseManifest,
+  serializeReleaseManifest,
   type ReleaseManifest,
 } from './manifest.js'
 
@@ -138,5 +140,13 @@ describe('initial release manifest', () => {
     expect(isManifestSizeAllowed(MAX_MANIFEST_BYTES + 1)).toBe(false)
     expect(isManifestSizeAllowed(0)).toBe(false)
     expect(isManifestSizeAllowed(Number.NaN)).toBe(false)
+  })
+
+  it('serializes the on-disk manifest canonically and round-trips the digest', () => {
+    const body = release()
+    const manifest: ReleaseManifest = { ...body, releaseDigest: computeReleaseDigest(body) }
+    const serialized = serializeReleaseManifest(manifest)
+    expect(serialized).toBe(canonicalJson(manifest))
+    expect(parseReleaseManifest(JSON.parse(serialized)).releaseDigest).toBe(manifest.releaseDigest)
   })
 })
