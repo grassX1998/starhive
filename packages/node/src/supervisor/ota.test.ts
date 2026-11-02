@@ -758,6 +758,26 @@ describe('rollback executor', () => {
     expect(port.started).toHaveLength(0)
   })
 
+  it('refuses a symlinked release digest root before writing outside the releases tree', async () => {
+    const releaseRoot = join(dataDir, 'releases', oldRelease.digest)
+    const profilePath = join(releaseRoot, 'runtime/launcher/profile/cordis.yml')
+    writeFileSync(profilePath, 'profile: runtime drift\n', { mode: 0o644 })
+    const moved = join(root, 'release-tree-outside')
+    renameSync(releaseRoot, moved)
+    symlinkSync(moved, releaseRoot)
+    const outsideProfile = join(moved, 'runtime/launcher/profile/cordis.yml')
+    const outsideBefore = readFileSync(outsideProfile, 'utf8')
+    const port = new RecordingBroker()
+    lifecycle = lifecycleWith(port)
+    await runRollbackTo('op-symlink-root', oldRelease)
+
+    expect(intent('op-symlink-root')?.state).toBe('recovery_required')
+    expect(store.mutationLockHolder()).toBe('op-symlink-root')
+    // The restore refused before any byte: the swapped tree outside is intact.
+    expect(readFileSync(outsideProfile, 'utf8')).toBe(outsideBefore)
+    expect(port.started).toHaveLength(0)
+  })
+
   it('does not touch an unmodified release tree', async () => {
     const profilePath = join(
       dataDir,

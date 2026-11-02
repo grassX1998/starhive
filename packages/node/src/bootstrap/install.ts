@@ -28,7 +28,7 @@ import {
   writeSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, sep } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
 import type { BootstrapClaimResult, BootstrapPublicDescriptor } from '@starhive/contracts'
 import { BootstrapClientError } from './errors.js'
 import {
@@ -201,6 +201,43 @@ export function snapshotRuntimeMutableFiles(
 }
 
 /**
+ * The release root must be a real directory directly inside a real `releases`
+ * directory: neither `<dataRoot>/releases` nor the digest child may be a
+ * symlink, and the root's realpath must equal the anchored path. This closes
+ * the root boundary of the restore path guard — realpath() alone would accept
+ * a digest directory swapped to a link pointing outside the tree.
+ */
+function assertReleaseRootAnchored(releaseRoot: string): void {
+  const releasesDir = dirname(releaseRoot)
+  const digestSegment = basename(releaseRoot)
+  if (!/^[a-f0-9]{64}$/.test(digestSegment)) {
+    throw new BootstrapClientError('BOOTSTRAP_ARTIFACT_UNSAFE', 'release root is not a digest directory')
+  }
+  let releasesStat
+  try {
+    releasesStat = lstatSync(releasesDir)
+  } catch {
+    throw new BootstrapClientError('BOOTSTRAP_ARTIFACT_UNSAFE', 'releases directory is missing')
+  }
+  if (releasesStat.isSymbolicLink() || !releasesStat.isDirectory()) {
+    throw new BootstrapClientError('BOOTSTRAP_ARTIFACT_UNSAFE', 'releases directory is not a real directory')
+  }
+  const anchoredReleases = realpathSync(releasesDir)
+  let rootStat
+  try {
+    rootStat = lstatSync(releaseRoot)
+  } catch {
+    throw new BootstrapClientError('BOOTSTRAP_ARTIFACT_UNSAFE', 'release root is missing')
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new BootstrapClientError('BOOTSTRAP_ARTIFACT_UNSAFE', 'release root is not a real directory')
+  }
+  if (realpathSync(releaseRoot) !== join(anchoredReleases, digestSegment)) {
+    throw new BootstrapClientError('BOOTSTRAP_ARTIFACT_UNSAFE', 'release root resolves outside the releases directory')
+  }
+}
+
+/**
  * Restore runtime-mutated allowlist files to their manifest bytes before a
  * rollback verifies the tree. A missing or corrupt snapshot is a hard failure
  * (never skipped); untouched files are not rewritten.
@@ -217,6 +254,10 @@ export function restoreRuntimeMutableFiles(
   // A restore writes into the release tree, so reject a symlinked target or
   // parent before any byte is touched: otherwise the write would follow the
   // link outside the release and only the tree verification would fail after.
+  // The trust anchor is the releases directory derived from the data root —
+  // never the persisted digest path itself: a symlinked `<digest>` directory
+  // must be refused, since realpath() alone would bless whatever it points to.
+  assertReleaseRootAnchored(releaseRoot)
   for (const record of drifted) assertRepairPathSafe(releaseRoot, record.path)
   const directory = releaseImmutableSnapshotDir(dataDir, manifest.releaseDigest)
   let snapshot: ImmutableSnapshotRecord

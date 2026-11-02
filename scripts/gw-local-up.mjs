@@ -1176,11 +1176,11 @@ async function main() {
   })
 
   const realDbAfter = existsSync(realDb) ? productionDbFingerprint(realDb) : undefined
-  check('real control HOME untouched (no rows added/removed)', realDbBefore === realDbAfter, {
+  check('real control HOME untouched (row-count snapshot unchanged)', realDbBefore === realDbAfter, {
     db: realDb,
     before: realDbBefore,
     after: realDbAfter,
-    note: 'content-level isolation snapshot; live control WAL writes do not affect row counts/max rowids',
+    note: 'row-count+max-rowid snapshot (not a content hash); live control WAL writes and in-place UPDATEs are not covered by this stage',
   })
 } finally {
   try { metrics?.stop() } catch {}
