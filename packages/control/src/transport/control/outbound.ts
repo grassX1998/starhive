@@ -442,78 +442,109 @@ export class OutboundDispatcher {
     }
     // Gate at the actual delivery boundary: a row queued before the clock went
     // unsafe must not be sent after the pause, while recovery frames still flow.
-    this.#assertDeliverable(envelopeType, record.envelope)
-    if (connection === undefined || connection.phase !== 'active') {
-      throw new Error(`device ${deviceId} is not active`)
-    }
-    // Re-read the admission fact instead of trusting the connection cache: a
-    // result-only/business-closed identity must not receive queued work.
-    if (!this.#businessAllowed(deviceId)) {
-      throw new Error(`device ${deviceId} is no longer admitted for business delivery`)
-    }
-    if (!maintenance) {
-      // The approval epoch is an anti-replay echo, not authorization. A row
-      // authored while the device was offline carries a placeholder revision
-      // and is bound to the live authenticated connection here.
-      const parsedNode = parseEnvelopeV2(record.envelope)
-      if (
-        parsedNode.ok &&
-        parsedNode.envelope.admissionRevision !== connection.approvalRevision
-      ) {
-        wire = {
-          ...parsedNode.envelope,
-          admissionRevision: connection.approvalRevision,
-        } as unknown as WireEnvelope
+    //
+    // Granularity: the fence window is per new-command frame, not per drain
+    // pass. Exempt recovery frames never touch the guard, so a paused clock can
+    // still drain reconcile/result rows in the same batch; each new command
+    // opens its own independent `assertSafe` window and closes it in `finally`,
+    // so a kill between a detected rollback and `settle` leaves the fence
+    // durable and startup pauses with `FENCE_UNCLEARED`.
+    let fenceOpen = false
+    try {
+      if (!CLOCK_EXEMPT_DELIVERY_TYPES.has(envelopeType)) {
+        const securityMs = this.#assertClockSafe(envelopeType)
+        fenceOpen = true
+        this.#assertBeforeDeadline(envelopeType, record.envelope, securityMs)
+      }
+      if (connection === undefined || connection.phase !== 'active') {
+        throw new Error(`device ${deviceId} is not active`)
+      }
+      // Re-read the admission fact instead of trusting the connection cache: a
+      // result-only/business-closed identity must not receive queued work.
+      if (!this.#businessAllowed(deviceId)) {
+        throw new Error(`device ${deviceId} is no longer admitted for business delivery`)
+      }
+      if (!maintenance) {
+        // The approval epoch is an anti-replay echo, not authorization. A row
+        // authored while the device was offline carries a placeholder revision
+        // and is bound to the live authenticated connection here.
+        const parsedNode = parseEnvelopeV2(record.envelope)
+        if (
+          parsedNode.ok &&
+          parsedNode.envelope.admissionRevision !== connection.approvalRevision
+        ) {
+          wire = {
+            ...parsedNode.envelope,
+            admissionRevision: connection.approvalRevision,
+          } as unknown as WireEnvelope
+        }
+      }
+      this.#emitDelivery({
+        phase: 'sent',
+        outboxRowId: event.id,
+        deviceId: deviceId as DeviceId,
+        envelopeType: envelopeType as EnvelopeType,
+        messageId,
+        at: nowIso(),
+      })
+      const outcome = await this.#awaitAck(connection, wire)
+      if (outcome === null) {
+        throw new Error(`device ${deviceId} did not ack ${messageId}`)
+      }
+      this.#emitDelivery({
+        phase: 'acked',
+        outboxRowId: event.id,
+        deviceId: deviceId as DeviceId,
+        envelopeType: envelopeType as EnvelopeType,
+        messageId,
+        result: outcome,
+        at: nowIso(),
+      })
+    } finally {
+      // Only an actually opened window may be closed: a pre-existing startup
+      // fence must not be cleared by a delivery that was held before it ran.
+      if (fenceOpen) {
+        this.#clock.settle(`transport.outbox.deliver.${envelopeType}`)
       }
     }
-    this.#emitDelivery({
-      phase: 'sent',
-      outboxRowId: event.id,
-      deviceId: deviceId as DeviceId,
-      envelopeType: envelopeType as EnvelopeType,
-      messageId,
-      at: nowIso(),
-    })
-    const outcome = await this.#awaitAck(connection, wire)
-    if (outcome === null) {
-      throw new Error(`device ${deviceId} did not ack ${messageId}`)
-    }
-    this.#emitDelivery({
-      phase: 'acked',
-      outboxRowId: event.id,
-      deviceId: deviceId as DeviceId,
-      envelopeType: envelopeType as EnvelopeType,
-      messageId,
-      result: outcome,
-      at: nowIso(),
-    })
   }
 
   /**
-   * Enforce the clock gate immediately before a frame is written.
+   * Open the in-flight fence for one new-command delivery.
    *
-   * Reconcile/result/heartbeat frames are exempt so a paused clock does not
-   * freeze the recovery channel. Every other durable frame is held while
-   * `assertStillSafe` refuses (throwing keeps the outbox row pending and records
-   * the blocked reason), and is never written once its deadline has passed —
-   * the business layer's own deadline path (e.g. task `stalled`) then owns the
-   * terminal state, matching the pre-existing expiry semantics.
+   * `assertSafe` (not `assertStillSafe`) is used because delivery is not inside
+   * a business transaction: the fence and watermark commit in their own
+   * transaction before the frame is written, and {@link ClockGuardPort.settle}
+   * closes it after delivery (including failures). A kill in between therefore
+   * survives as `FENCE_UNCLEARED` instead of losing a detection. Clock-exempt
+   * recovery frames never reach this method.
    */
-  #assertDeliverable(envelopeType: string, rawEnvelope: unknown): void {
-    if (CLOCK_EXEMPT_DELIVERY_TYPES.has(envelopeType)) return
+  #assertClockSafe(envelopeType: string): number {
     try {
-      this.#clock.assertStillSafe(`transport.outbox.deliver.${envelopeType}`)
+      return this.#clock.assertSafe(`transport.outbox.deliver.${envelopeType}`)
     } catch (error) {
       if (error instanceof ClockUnsafeError) {
         throw new OutboxClockHeldError(envelopeType, error.reason)
       }
       throw error
     }
+  }
+
+  /**
+   * Never write a new command once its deadline passed. The business layer's
+   * own deadline path (e.g. task `stalled`) then owns the terminal state,
+   * matching the pre-existing expiry semantics.
+   */
+  #assertBeforeDeadline(
+    envelopeType: string,
+    rawEnvelope: unknown,
+    securityMs: number,
+  ): void {
     const deadline = envelopeDeadline(rawEnvelope)
     if (deadline === undefined) return
     const deadlineMs = Date.parse(deadline)
     if (Number.isNaN(deadlineMs)) return
-    if (deadlineMs <= this.#clock.now()) {
+    if (deadlineMs <= securityMs) {
       throw new OutboxDeadlineExpiredError(envelopeType, deadline)
     }
   }

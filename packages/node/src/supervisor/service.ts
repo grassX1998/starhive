@@ -481,6 +481,10 @@ export class SupervisorService {
       // verified, the broker is healthy and the release compatibility baseline
       // is durable. Nothing remote can race that fact.
       const nonce = this.#defaultBrokerNonce()
+      // The broker (DSH profile loader) rewrites mutable files under
+      // `runtime/launcher/profile` as it starts, so the immutable-tree proof
+      // must be taken *before* the spawn, not after the ready handshake.
+      const releaseVerified = this.#verifyBaselineReleaseTree()
       const result = await this.broker.start(undefined, {
         STARHIVE_BROKER_NONCE: nonce,
       })
@@ -506,9 +510,11 @@ export class SupervisorService {
           )
         } else {
           // The marker also carries the schema version the broker's own store
-          // actually runs. That runtime fact is the only baseline source; the
-          // supervisor never opens the broker's `node.db`.
-          this.#recordCompatibilityBaseline(ready.stateVersion)
+          // actually runs. That runtime fact is the only source of the current
+          // device schema version (and of the baseline); the supervisor never
+          // opens the broker's `node.db` or falls back to a local default.
+          this.store.recordBrokerStateVersion(ready.stateVersion)
+          this.#recordCompatibilityBaseline(ready.stateVersion, releaseVerified)
         }
       }
     }
@@ -777,7 +783,10 @@ export class SupervisorService {
     const digest = this.store.getMeta('currentDigest')
     return {
       currentDigest: digest ?? null,
-      stateVersion: Number(this.store.getMeta('stateVersion') ?? 0),
+      // Single source: the broker's latest ready-marker report. The `0` here is
+      // only the never-reported initial value for the numeric probe contract;
+      // no other path may default or shadow the recorded version.
+      stateVersion: this.store.brokerStateVersion() ?? 0,
       identityGeneration: Number(this.store.getMeta('identityGeneration') ?? 1),
     }
   }
@@ -795,25 +804,55 @@ export class SupervisorService {
   }
 
   /**
+   * Prove the installed tree of the release this supervisor runs, before the
+   * broker can mutate its own runtime profile. A missing/corrupt/unverifiable
+   * tree fails closed so a later rollback keeps refusing instead of guessing.
+   */
+  #verifyBaselineReleaseTree(): boolean {
+    const digest = this.#probe().currentDigest
+    if (digest === null || !isSha256Hex(digest)) return false
+    // Only the release this supervisor actually runs can be a bootstrap
+    // baseline. After an OTA switch the switch itself records the candidate;
+    // a fallback boot must never bless a digest it is not executing.
+    if (digest !== this.#options.releaseDigest) return false
+    // Already recorded: no need to hash a live tree a second time.
+    if (this.store.releaseCompatibility()[digest] !== undefined) return true
+    const dataDir = this.#options.ota?.dataDir ?? dirname(this.#options.home)
+    try {
+      const manifest = readInstalledReleaseManifest(dataDir, digest)
+      verifyReleaseTree(join(dataDir, 'releases', digest), manifest)
+      return true
+    } catch (error) {
+      this.#logger.warn(
+        '[starhive-supervisor] compatibility baseline not recorded: release cannot be verified',
+        {
+          releaseDigest: digest,
+          error: error instanceof Error ? error.name : 'unknown',
+        },
+      )
+      return false
+    }
+  }
+
+  /**
    * Persist the rollback compatibility baseline for the bootstrap-installed
    * release before any upgrade can switch away from it.
    *
    * Bootstrap only publishes files; it never writes `supervisor.db`. Once the
-   * default broker for the current release has started, the supervisor verifies
-   * the persisted manifest/tree and records the schema version reported by the
-   * broker's own ready handshake (max applied migration in its store). That is
-   * the schema the release actually runs; the supervisor never reads
-   * `node.db` itself. A missing, corrupt or unverifiable release — or a broker
-   * that did not report its schema — stays unrecorded, so a later rollback
-   * keeps failing closed instead of guessing compatibility.
+   * default broker for the current release has started, the supervisor records
+   * the schema version reported by the broker's own ready handshake (max
+   * applied migration in its store). The tree was verified before the spawn
+   * (`releaseVerified`); the supervisor never reads `node.db` itself. A broker
+   * that did not report its schema stays unrecorded, so a later rollback keeps
+   * failing closed instead of guessing compatibility.
    */
-  #recordCompatibilityBaseline(reportedStateVersion: number | undefined): void {
+  #recordCompatibilityBaseline(
+    reportedStateVersion: number | undefined,
+    releaseVerified: boolean,
+  ): void {
     const facts = this.#probe()
     const digest = facts.currentDigest
     if (digest === null || !isSha256Hex(digest)) return
-    // Only the release this supervisor actually runs can be a bootstrap
-    // baseline. After an OTA switch the switch itself records the candidate;
-    // a fallback boot must never bless a digest it is not executing.
     if (digest !== this.#options.releaseDigest) return
     if (this.store.releaseCompatibility()[digest] !== undefined) return
     if (this.broker?.running !== true) {
@@ -835,20 +874,7 @@ export class SupervisorService {
       )
       return
     }
-    const dataDir = this.#options.ota?.dataDir ?? dirname(this.#options.home)
-    try {
-      const manifest = readInstalledReleaseManifest(dataDir, digest)
-      verifyReleaseTree(join(dataDir, 'releases', digest), manifest)
-    } catch (error) {
-      this.#logger.warn(
-        '[starhive-supervisor] compatibility baseline not recorded: release cannot be verified',
-        {
-          releaseDigest: digest,
-          error: error instanceof Error ? error.name : 'unknown',
-        },
-      )
-      return
-    }
+    if (!releaseVerified) return
     this.store.recordReleaseCompatibility(digest, stateVersion)
     this.#logger.info('[starhive-supervisor] compatibility baseline recorded', {
       releaseDigest: digest,

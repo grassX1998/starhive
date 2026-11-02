@@ -28,7 +28,15 @@ const NONE = 0
 
 const { tempHome, openStore } = useTempStores()
 
-function dispatcherFor(store: StoreService): {
+function dispatcherFor(
+  store: StoreService,
+  options: {
+    /** `false` keeps the frame in flight: the fake broker never acks. */
+    readonly ack?: boolean
+    readonly ackTimeoutMs?: number
+    readonly onSend?: (data: string) => void
+  } = {},
+): {
   dispatcher: OutboundDispatcher
   sent: string[]
 } {
@@ -40,6 +48,8 @@ function dispatcherFor(store: StoreService): {
       readyState: WebSocket.OPEN,
       send: (data: string) => {
         sent.push(data)
+        options.onSend?.(data)
+        if (options.ack === false) return
         const frame = JSON.parse(data) as { messageId?: string }
         const messageId = frame.messageId
         if (messageId !== undefined) {
@@ -81,7 +91,7 @@ function dispatcherFor(store: StoreService): {
     registry,
     admission,
     logger: { info: () => {}, warn: () => {}, error: () => {} },
-    ackTimeoutMs: 100,
+    ackTimeoutMs: options.ackTimeoutMs ?? 100,
     emitDelivery: () => {},
   })
   return { dispatcher, sent }
@@ -255,5 +265,99 @@ describe('outbound clock gate', () => {
     expect(sent).toHaveLength(101)
     const settled = rawRows(store.dbPath, 'SELECT status FROM outbox ORDER BY id')
     expect(settled.every((row) => row.status === 'done')).toBe(true)
+  })
+
+  it('pauses on restart when a rollback is detected inside a command delivery window', () => {
+    const home = tempHome()
+    const wall = { value: START_WALL }
+    let monoNs = 0n
+    const clockSource = {
+      wall: () => wall.value,
+      monotonicNs: () => monoNs,
+      sampleIntervalMs: NONE,
+    }
+    const first = openStore({ home, clockSource })
+    const { dispatcher } = dispatcherFor(first, {
+      ack: false,
+      ackTimeoutMs: 60_000,
+      onSend: () => {
+        // The rollback appears while the command is in flight. The guard sees
+        // it only in memory; the process "dies" before `settle` or any commit.
+        wall.value = START_WALL - 120_000
+        first.clock.now()
+      },
+    })
+    enqueue(first, command('msg_fence_kill', START_WALL + 600_000))
+    // The delivery stays awaitable-forever (no ack), so the fence window is
+    // still open and `settle()` never runs.
+    void dispatcher.drainOutbox()
+
+    // The fence was pre-written before the frame, in its own transaction.
+    expect(
+      rawRows(first.dbPath, 'SELECT fence_at, fence_ctx FROM clock_guard_state WHERE id = 1')[0],
+    ).toMatchObject({
+      fence_at: new Date(START_WALL).toISOString(),
+      fence_ctx: 'transport.outbox.deliver.maintenance.command',
+    })
+
+    // Synchronous kill: close before any settle/microtask and reopen.
+    first.close()
+    const restarted = openStore({ home, clockSource })
+    expect(restarted.clock.status()).toMatchObject({
+      paused: true,
+      reason: 'FENCE_UNCLEARED',
+    })
+    expect(() => restarted.clock.assertSafe('fence.delivery.restart')).toThrow(ClockUnsafeError)
+    restarted.close()
+  })
+
+  it('keeps an existing fence while recovery frames still drain under a pause', async () => {
+    const home = tempHome()
+    const wall = { value: START_WALL }
+    let monoNs = 0n
+    const clockSource = {
+      wall: () => wall.value,
+      monotonicNs: () => monoNs,
+      sampleIntervalMs: NONE,
+    }
+    // Leave a fence behind exactly like a crash inside an authorization window.
+    const first = openStore({ home, clockSource })
+    first.clock.assertSafe('test.fence.crash')
+    first.close()
+
+    const restarted = openStore({ home, clockSource })
+    expect(restarted.clock.status()).toMatchObject({
+      paused: true,
+      reason: 'FENCE_UNCLEARED',
+    })
+    const { dispatcher, sent } = dispatcherFor(restarted)
+    enqueue(restarted, command('msg_held_in_pause', START_WALL + 600_000))
+    enqueue(restarted, reconcile('msg_recovery_in_pause'))
+
+    await dispatcher.drainOutbox()
+    // The command is held; the exempt recovery frame is delivered and never
+    // calls assertSafe/settle, so the startup fence stays intact.
+    expect(sent.map((frame) => (JSON.parse(frame) as { type: string }).type)).toEqual([
+      'maintenance.reconcile',
+    ])
+    expect(
+      rawRows(
+        restarted.dbPath,
+        'SELECT fence_at, paused, reason FROM clock_guard_state WHERE id = 1',
+      )[0],
+    ).toMatchObject({
+      fence_at: new Date(START_WALL).toISOString(),
+      paused: 1,
+      reason: 'FENCE_UNCLEARED',
+    })
+
+    // Reopening still refuses: recovery delivery did not clear the fence.
+    restarted.close()
+    const third = openStore({ home, clockSource })
+    expect(third.clock.status()).toMatchObject({
+      paused: true,
+      reason: 'FENCE_UNCLEARED',
+    })
+    third.close()
   })
 })

@@ -96,6 +96,8 @@ export class DeploymentService {
       clock: options.clock,
       now,
       identityGeneration: options.identityGeneration,
+      reconcileDevice: (deviceId, enrollmentId) =>
+        this.#recovery.reconcileDevice(deviceId, enrollmentId),
       warn: options.warn ?? (() => {}),
     })
     this.#projection = new DeploymentProjection({

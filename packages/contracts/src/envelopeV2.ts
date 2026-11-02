@@ -97,6 +97,12 @@ export const registerV2PayloadSchema = z
     hostname: z.string().min(1).max(255),
     platform: z.string().min(1).max(64),
     arch: z.string().min(1).max(64),
+    /**
+     * Max applied migration in the broker's own store (its real schema
+     * version). Optional so older brokers stay parseable; absent means "not
+     * reported", never a fabricated 0.
+     */
+    stateVersion: z.number().int().nonnegative().optional(),
     capabilities: z.record(z.string(), z.unknown()),
   })
   .strict()

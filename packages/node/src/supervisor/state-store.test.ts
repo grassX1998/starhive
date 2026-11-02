@@ -115,6 +115,21 @@ describe('SupervisorStore', () => {
     reopened.close()
   })
 
+  it('records only broker-reported schema versions as the single source', () => {
+    const { store, path } = tempStore()
+    expect(store.brokerStateVersion()).toBeUndefined()
+    expect(store.recordBrokerStateVersion(undefined)).toBe(false)
+    expect(store.recordBrokerStateVersion(-1)).toBe(false)
+    expect(store.recordBrokerStateVersion(1.5)).toBe(false)
+    expect(store.brokerStateVersion()).toBeUndefined()
+    expect(store.recordBrokerStateVersion(4)).toBe(true)
+    expect(store.brokerStateVersion()).toBe(4)
+    store.close()
+    const reopened = new SupervisorStore({ path })
+    expect(reopened.brokerStateVersion()).toBe(4)
+    reopened.close()
+  })
+
   it('commits a terminal rollback, its durable receipt and the lock atomically', () => {
     const { store } = tempStore()
     store.registerIntent(command())

@@ -119,6 +119,7 @@ function seed(h: Harness): { deviceId: string; enrollmentId: string } {
   const enrollmentId = 'enr_recover'
   const at = new Date().toISOString()
   h.repo.run('insert_device', deviceId, deviceId, '{}', at, at)
+  h.repo.run('set_device_state_version', 3, at, deviceId)
   h.repo.run(
     'insert_enrollment',
     enrollmentId,
@@ -294,6 +295,75 @@ describe('maintenance event projection', () => {
     expect(completed?.state).toBe('succeeded')
     expect(completed?.releaseDigest).toBe(NEXT)
     expect(completed?.previousReleaseDigest).toBe(BASE)
+
+    // Success is pushed to the supervisor (not only projected locally): the
+    // metadata-only reconcile carries the settled row and its target digest.
+    const settledFrame = h.ota.reconciles.at(-1)
+    expect(settledFrame?.operations).toEqual([
+      expect.objectContaining({
+        operationId: operation.operationId,
+        requestHash: sha256('upgrade-recover'),
+        kind: 'upgrade',
+        state: 'succeeded',
+        targetDigest: NEXT,
+      }),
+    ])
+    expect(h.repo.get('get_operation', operation.operationId)?.device_finalized_at).toBeNull()
+
+    // The supervisor finalizes locally and reports the terminal event; that is
+    // the acknowledgement which removes the row from the resend set.
+    h.ota.event(operation.deviceId, operation.enrollmentId, {
+      ...eventBase,
+      operationId: operation.operationId,
+      phase: 'succeeded',
+      phaseSeq: 3,
+    })
+    expect(h.repo.get('get_operation', operation.operationId)?.device_finalized_at).not.toBeNull()
+    const reconcilesBeforeReady = h.ota.reconciles.length
+    h.ota.ready(operation.deviceId, operation.enrollmentId)
+    expect(h.ota.reconciles).toHaveLength(reconcilesBeforeReady)
+  })
+
+  it('resends the settled row after a reconnect when the live frame could not be sent', async () => {
+    const h = harness()
+    const operation = acceptUpgrade(h)
+    await h.service.deployments.execute(operation.operationId)
+    h.ota.event(operation.deviceId, operation.enrollmentId, {
+      ...eventBase,
+      operationId: operation.operationId,
+      phase: 'awaiting_connection',
+      phaseSeq: 1,
+    })
+
+    // The supervisor drops off before control settles: no live frame exists.
+    h.ota.epoch = undefined
+    h.broker.active = true
+    h.broker.digest = NEXT
+    expect(await h.service.deployments.settleAwaitingConnections()).toBe(1)
+    expect(h.ota.reconciles).toHaveLength(0)
+    expect(h.repo.get('get_operation', operation.operationId)?.device_finalized_at).toBeNull()
+
+    // Reconnect (ready carries the epoch): the startup/ready scan includes the
+    // settled, unacknowledged row so the device can release its mutation lock.
+    h.ota.epoch = EPOCH
+    h.ota.ready(operation.deviceId, operation.enrollmentId)
+    expect(h.ota.reconciles).toHaveLength(1)
+    expect(h.ota.reconciles[0]?.operations).toEqual([
+      expect.objectContaining({
+        operationId: operation.operationId,
+        kind: 'upgrade',
+        state: 'succeeded',
+        targetDigest: NEXT,
+      }),
+    ])
+
+    h.ota.event(operation.deviceId, operation.enrollmentId, {
+      ...eventBase,
+      operationId: operation.operationId,
+      phase: 'succeeded',
+      phaseSeq: 3,
+    })
+    expect(h.repo.get('get_operation', operation.operationId)?.device_finalized_at).not.toBeNull()
   })
 
   it('maps uncertain/failed/rollback outcomes and keeps recovery_required in the slot', async () => {
@@ -348,7 +418,7 @@ describe('reconnect reconciliation', () => {
       phaseSeq: 0,
       currentDigest: BASE,
       targetDigest: NEXT,
-      stateVersion: 0,
+      stateVersion: 3,
       identityGeneration: 1,
     })
     // Metadata only: no command fields and no secret-bearing keys.
@@ -381,6 +451,38 @@ describe('reconnect reconciliation', () => {
     expect(report.reconciled).toBe(0)
     expect(h.ota.commands).toHaveLength(0)
     expect(h.service.deployments.get(operation.operationId)?.state).toBe('queued')
+  })
+
+  it('startup recovery resends a settled row the device never acknowledged', async () => {
+    const h = harness()
+    const operation = acceptUpgrade(h)
+    await h.service.deployments.execute(operation.operationId)
+    h.ota.event(operation.deviceId, operation.enrollmentId, {
+      ...eventBase,
+      operationId: operation.operationId,
+      phase: 'awaiting_connection',
+      phaseSeq: 1,
+    })
+    h.ota.epoch = undefined
+    h.broker.active = true
+    h.broker.digest = NEXT
+    expect(await h.service.deployments.settleAwaitingConnections()).toBe(1)
+    expect(h.ota.reconciles).toHaveLength(0)
+
+    // Control restart: the epoch is not admitted yet, then the ready handshake
+    // makes the settled-but-unacknowledged row part of the reconcile scan.
+    expect((await h.service.deployments.recoverPending()).deferred).toBe(1)
+    h.ota.epoch = EPOCH
+    const report = await h.service.deployments.recoverPending()
+    expect(report.reconciled).toBe(1)
+    expect(h.ota.reconciles.at(-1)?.operations).toEqual([
+      expect.objectContaining({
+        operationId: operation.operationId,
+        kind: 'upgrade',
+        state: 'succeeded',
+        targetDigest: NEXT,
+      }),
+    ])
   })
 })
 

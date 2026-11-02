@@ -50,11 +50,45 @@ import {
 const RELEASES_DIR = 'releases'
 const SUPERVISOR_DIR = 'supervisor'
 const SUPERVISOR_RELEASES_DIR = join(SUPERVISOR_DIR, 'releases')
+const IMMUTABLE_SNAPSHOTS_DIR = join(SUPERVISOR_DIR, 'immutable-snapshots')
+const IMMUTABLE_SNAPSHOT_RECORD = 'snapshot.json'
 const PKI_DIR = 'pki'
 const GENERATIONS_DIR = join(PKI_DIR, 'generations')
 const ZERO_DIGEST = '0'.repeat(64)
 const OPERATION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
 const MAX_ASSET_BYTES = 1024 * 1024
+
+/**
+ * Release files the running broker legitimately rewrites in place. The profile
+ * loader regenerates `cordis.yml` inside the release tree at startup, so a
+ * byte-exact rollback verification would otherwise reject a release that has
+ * already run. Install snapshots these files before the first spawn and
+ * rollback restores them to the manifest bytes.
+ */
+export const RUNTIME_MUTABLE_RELEASE_FILES: readonly string[] = [
+  'runtime/launcher/profile/cordis.yml',
+]
+
+/** One runtime-mutated file restored to its manifest bytes before rollback. */
+export interface MutableFileRestore {
+  readonly path: string
+  /** `null` when the file was missing from the installed tree. */
+  readonly beforeSha256: string | null
+  readonly afterSha256: string
+}
+
+interface ImmutableSnapshotRecord {
+  readonly schemaVersion: 1
+  readonly releaseDigest: string
+  readonly manifestDigest: string
+  readonly files: readonly { readonly path: string; readonly sha256: string; readonly size: number }[]
+}
+
+/** `dataDir/supervisor/immutable-snapshots/<digest>` (private, 0700). */
+export function releaseImmutableSnapshotDir(dataDir: string, digest: string): string {
+  return join(dataDir, IMMUTABLE_SNAPSHOTS_DIR, digest)
+}
+
 
 function sha256File(path: string): string {
   return createHash('sha256').update(readFileSync(path)).digest('hex')
@@ -110,6 +144,139 @@ export function verifyReleaseTree(root: string, manifest: ReleaseManifest): void
   if (found.size > 0) {
     throw new BootstrapClientError('BOOTSTRAP_ARTIFACT_UNSAFE', 'release contains files not in the manifest')
   }
+}
+
+function matchesFileRecord(root: string, record: FileRecord): boolean {
+  const full = join(root, record.path)
+  try {
+    const stat = lstatSync(full)
+    return (
+      stat.isFile() &&
+      stat.size === record.size &&
+      (stat.mode & 0o777) === Number.parseInt(record.mode, 8) &&
+      sha256File(full) === record.sha256
+    )
+  } catch {
+    return false
+  }
+}
+
+function mutableRecords(manifest: ReleaseManifest): readonly FileRecord[] {
+  return manifest.files.filter((file) => RUNTIME_MUTABLE_RELEASE_FILES.includes(file.path))
+}
+
+/**
+ * Copy the runtime-mutable allowlist out of a just-verified release tree.
+ * Called by `installRelease` after the published tree passes verification and
+ * before any process spawns from it. Files are private (0600) and bound to the
+ * source manifest digest; rewriting an existing snapshot is safe because the
+ * source tree is verified first.
+ */
+export function snapshotRuntimeMutableFiles(
+  dataDir: string,
+  releaseRoot: string,
+  manifest: ReleaseManifest,
+): void {
+  const records = mutableRecords(manifest)
+  if (records.length === 0) return
+  const directory = releaseImmutableSnapshotDir(dataDir, manifest.releaseDigest)
+  ensurePrivateDir(directory)
+  const files = records.map((record) => {
+    verifyFileRecord(releaseRoot, record)
+    atomicWriteFile(
+      join(directory, record.path),
+      readFileSync(join(releaseRoot, record.path)),
+      0o600,
+    )
+    return { path: record.path, sha256: record.sha256, size: record.size }
+  })
+  const snapshot: ImmutableSnapshotRecord = {
+    schemaVersion: 1,
+    releaseDigest: manifest.releaseDigest,
+    manifestDigest: computeReleaseDigest(manifest),
+    files,
+  }
+  atomicWriteJson(join(directory, IMMUTABLE_SNAPSHOT_RECORD), snapshot)
+}
+
+/**
+ * Restore runtime-mutated allowlist files to their manifest bytes before a
+ * rollback verifies the tree. A missing or corrupt snapshot is a hard failure
+ * (never skipped); untouched files are not rewritten.
+ */
+export function restoreRuntimeMutableFiles(
+  dataDir: string,
+  releaseRoot: string,
+  manifest: ReleaseManifest,
+): readonly MutableFileRestore[] {
+  const drifted = mutableRecords(manifest).filter(
+    (record) => !matchesFileRecord(releaseRoot, record),
+  )
+  if (drifted.length === 0) return []
+  const directory = releaseImmutableSnapshotDir(dataDir, manifest.releaseDigest)
+  let snapshot: ImmutableSnapshotRecord
+  try {
+    snapshot = JSON.parse(
+      readFileSync(join(directory, IMMUTABLE_SNAPSHOT_RECORD), 'utf8'),
+    ) as ImmutableSnapshotRecord
+  } catch {
+    throw new BootstrapClientError(
+      'BOOTSTRAP_MANIFEST_INVALID',
+      'immutable release snapshot is missing',
+    )
+  }
+  if (
+    snapshot.schemaVersion !== 1 ||
+    snapshot.releaseDigest !== manifest.releaseDigest ||
+    snapshot.manifestDigest !== computeReleaseDigest(manifest)
+  ) {
+    throw new BootstrapClientError(
+      'BOOTSTRAP_MANIFEST_INVALID',
+      'immutable release snapshot does not match the release manifest',
+    )
+  }
+  const restored: MutableFileRestore[] = []
+  for (const record of drifted) {
+    const entry = snapshot.files.find((file) => file.path === record.path)
+    if (entry === undefined || entry.sha256 !== record.sha256 || entry.size !== record.size) {
+      throw new BootstrapClientError(
+        'BOOTSTRAP_MANIFEST_INVALID',
+        'immutable release snapshot lacks a verified file',
+      )
+    }
+    let bytes: Buffer
+    try {
+      bytes = readFileSync(join(directory, record.path))
+    } catch {
+      throw new BootstrapClientError(
+        'ARTIFACT_DIGEST_MISMATCH',
+        'immutable release snapshot file is missing',
+      )
+    }
+    if (
+      bytes.length !== record.size ||
+      createHash('sha256').update(bytes).digest('hex') !== record.sha256
+    ) {
+      throw new BootstrapClientError(
+        'ARTIFACT_DIGEST_MISMATCH',
+        'immutable release snapshot file is corrupt',
+      )
+    }
+    const installed = join(releaseRoot, record.path)
+    let before: string | null
+    try {
+      before = sha256File(installed)
+    } catch {
+      before = null
+    }
+    atomicWriteFile(installed, bytes, Number.parseInt(record.mode, 8))
+    // atomicWriteFile honors umask (the broker launcher sets 0077); restore the
+    // manifest mode explicitly, exactly like copyFiles does at install time.
+    chmodSync(installed, Number.parseInt(record.mode, 8))
+    verifyFileRecord(releaseRoot, record)
+    restored.push({ path: record.path, beforeSha256: before, afterSha256: record.sha256 })
+  }
+  return restored
 }
 
 function copyFiles(root: string, destination: string, files: readonly FileRecord[]): void {
@@ -314,6 +481,10 @@ export function installRelease(
       throw error
     }
   }
+
+  // The published tree is verified and no process has spawned from it yet:
+  // capture the runtime-mutable allowlist before the broker can rewrite it.
+  snapshotRuntimeMutableFiles(dataDir, final, manifest)
 }
 
 /**

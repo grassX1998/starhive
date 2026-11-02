@@ -5,12 +5,12 @@
  * synthetic release trees; the full maintenance WebSocket path is covered by
  * `ota-e2e.test.ts`.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MaintenanceReconcilePayload } from '@starhive/contracts'
-import { installRelease } from '../bootstrap/install.js'
+import { installRelease, releaseImmutableSnapshotDir } from '../bootstrap/install.js'
 import { readLaunchState, writeLaunchState } from './launch-state.js'
 import { OtaLifecycle, type ActivationJournal } from './ota.js'
 import { SupervisorStore } from './state-store.js'
@@ -48,7 +48,15 @@ beforeEach(() => {
   supervisorRoot = join(root, 'supervisor')
   oldRelease = buildReleaseFixture({
     rootDir: join(root, 'fixtures', 'old'),
-    extraFiles: [{ path: 'fixture/marker.txt', contents: 'old', mode: '0644' }],
+    extraFiles: [
+      { path: 'fixture/marker.txt', contents: 'old', mode: '0644' },
+      // The running broker regenerates this file inside the release tree.
+      {
+        path: 'runtime/launcher/profile/cordis.yml',
+        contents: 'profile: old\n',
+        mode: '0664',
+      },
+    ],
   })
   newRelease = buildReleaseFixture({
     rootDir: join(root, 'fixtures', 'new'),
@@ -227,6 +235,82 @@ describe('upgrade executor', () => {
     const persisted = intent()
     if (persisted !== undefined) await lifecycle.resumeIntent(persisted)
     expect(broker.started).toHaveLength(2)
+  })
+
+  it('restores runtime-mutated last-good files before automatic compensation', async () => {
+    const profilePath = join(
+      dataDir,
+      'releases',
+      oldRelease.digest,
+      'runtime/launcher/profile/cordis.yml',
+    )
+    // The old release has been running, so its profile no longer matches the
+    // manifest; automatic compensation must restore it before switching back.
+    writeFileSync(profilePath, 'profile: rewritten while running\n', { mode: 0o644 })
+    const port = new RecordingBroker({ failReadyFor: new Set([newRelease.digest]) })
+    lifecycle = new OtaLifecycle({
+      dataDir,
+      supervisorRoot,
+      store,
+      deviceId: DEVICE_ID,
+      enrollmentId: ENROLLMENT_ID,
+      fetcher: fetcher.fetch,
+      broker: port,
+      emitEvent: (_intent, event) => events.push(event as never),
+      diskAvailable: () => 1_000_000_000_000,
+      tmuxCheck: () => ({ ok: true }),
+      sleep: async () => {},
+      readyTimeoutMs: 100,
+    })
+    await runUpgrade()
+
+    expect(intent()?.state).toBe('rolled_back')
+    expect(readFileSync(profilePath, 'utf8')).toBe('profile: old\n')
+    const journal = intent()?.journal as ActivationJournal
+    expect(journal.rollbackPath).toBe('auto')
+    expect(journal.runtimeRestore).toEqual([
+      expect.objectContaining({
+        path: 'runtime/launcher/profile/cordis.yml',
+        afterSha256: expect.any(String),
+      }),
+    ])
+    expect(port.started.map((entry) => entry.digest)).toEqual([
+      newRelease.digest,
+      oldRelease.digest,
+    ])
+  })
+
+  it('keeps automatic compensation gated when the last-good snapshot is missing', async () => {
+    const profilePath = join(
+      dataDir,
+      'releases',
+      oldRelease.digest,
+      'runtime/launcher/profile/cordis.yml',
+    )
+    rmSync(releaseImmutableSnapshotDir(dataDir, oldRelease.digest), { recursive: true, force: true })
+    writeFileSync(profilePath, 'profile: rewritten while running\n', { mode: 0o644 })
+    const port = new RecordingBroker({ failReadyFor: new Set([newRelease.digest]) })
+    lifecycle = new OtaLifecycle({
+      dataDir,
+      supervisorRoot,
+      store,
+      deviceId: DEVICE_ID,
+      enrollmentId: ENROLLMENT_ID,
+      fetcher: fetcher.fetch,
+      broker: port,
+      emitEvent: (_intent, event) => events.push(event as never),
+      diskAvailable: () => 1_000_000_000_000,
+      tmuxCheck: () => ({ ok: true }),
+      sleep: async () => {},
+      readyTimeoutMs: 100,
+    })
+    await runUpgrade()
+
+    expect(intent()?.state).toBe('recovery_required')
+    expect(store.mutationLockHolder()).toBe('op-upgrade')
+    expect(readFileSync(profilePath, 'utf8')).toBe('profile: rewritten while running\n')
+    // Never switched to the unverified target: only the failed candidate ran.
+    expect(port.started.map((entry) => entry.digest)).toEqual([newRelease.digest])
   })
 
   it('does not loop when last-good also fails to start', async () => {
@@ -430,7 +514,10 @@ describe('rollback executor', () => {
       'awaiting_connection',
     ])
     expect(broker.started.map((entry) => entry.digest)).toEqual([oldRelease.digest])
-    expect(readLaunchState(launchStatePath).candidateDigest).toBe(oldRelease.digest)
+    const launched = readLaunchState(launchStatePath)
+    expect(launched.candidateDigest).toBe(oldRelease.digest)
+    // Fixed target: the release being rolled back from is not a boot fallback.
+    expect(launched.lastGoodDigest).toBe(oldRelease.digest)
     expect(JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8')).releaseDigest).toBe(
       oldRelease.digest,
     )
@@ -530,6 +617,121 @@ describe('rollback executor', () => {
     await lifecycle.resumeIntent(registration.intent)
   }
 
+  it('restores a runtime-mutated release file from the install snapshot before rollback', async () => {
+    const profilePath = join(
+      dataDir,
+      'releases',
+      oldRelease.digest,
+      'runtime/launcher/profile/cordis.yml',
+    )
+    const snapshotDir = releaseImmutableSnapshotDir(dataDir, oldRelease.digest)
+    const snapshotProfile = join(snapshotDir, 'runtime/launcher/profile/cordis.yml')
+    // The install snapshot is private and bound to the manifest bytes.
+    expect(statSync(snapshotProfile).mode & 0o777).toBe(0o600)
+    const manifestRecord = oldRelease.manifest.files.find(
+      (file) => file.path === 'runtime/launcher/profile/cordis.yml',
+    )
+    const snapshotRecord = JSON.parse(readFileSync(join(snapshotDir, 'snapshot.json'), 'utf8'))
+    expect(snapshotRecord).toMatchObject({
+      schemaVersion: 1,
+      releaseDigest: oldRelease.digest,
+      files: [
+        {
+          path: 'runtime/launcher/profile/cordis.yml',
+          sha256: manifestRecord?.sha256,
+          size: manifestRecord?.size,
+        },
+      ],
+    })
+
+    // The broker rewrote the file in place while the release was running.
+    writeFileSync(profilePath, 'profile: rewritten\n', { mode: 0o644 })
+    const port = new RecordingBroker()
+    lifecycle = lifecycleWith(port)
+    await runRollbackTo('op-runtime-restore', oldRelease)
+
+    expect(readFileSync(profilePath, 'utf8')).toBe('profile: old\n')
+    expect(statSync(profilePath).mode & 0o777).toBe(0o664)
+    expect(intent('op-runtime-restore')?.state).toBe('awaiting_connection')
+    const journal = intent('op-runtime-restore')?.journal as ActivationJournal
+    expect(journal.runtimeRestore).toEqual([
+      {
+        path: 'runtime/launcher/profile/cordis.yml',
+        beforeSha256: expect.any(String),
+        afterSha256: manifestRecord?.sha256,
+      },
+    ])
+    const verifying = events.filter((event) => event.phase === 'verifying').at(-1) as
+      | { detail?: string }
+      | undefined
+    expect(verifying?.detail).toContain('restored runtime/launcher/profile/cordis.yml')
+    expect(port.started.map((entry) => entry.digest)).toEqual([oldRelease.digest])
+  })
+
+  it('fails closed when a drifted release has no install snapshot', async () => {
+    const profilePath = join(
+      dataDir,
+      'releases',
+      oldRelease.digest,
+      'runtime/launcher/profile/cordis.yml',
+    )
+    rmSync(releaseImmutableSnapshotDir(dataDir, oldRelease.digest), { recursive: true, force: true })
+    writeFileSync(profilePath, 'profile: runtime drift\n', { mode: 0o644 })
+    const port = new RecordingBroker()
+    lifecycle = lifecycleWith(port)
+    await runRollbackTo('op-no-snapshot', oldRelease)
+
+    expect(intent('op-no-snapshot')?.state).toBe('recovery_required')
+    const journal = intent('op-no-snapshot')?.journal as ActivationJournal
+    expect(journal.failure).toMatchObject({ code: 'RECOVERY_REQUIRED' })
+    expect(store.mutationLockHolder()).toBe('op-no-snapshot')
+    // Never guessed, never overwritten without a verified snapshot.
+    expect(readFileSync(profilePath, 'utf8')).toBe('profile: runtime drift\n')
+    expect(port.started).toHaveLength(0)
+  })
+
+  it('refuses to restore from a corrupt snapshot and leaves the release untouched', async () => {
+    const profilePath = join(
+      dataDir,
+      'releases',
+      oldRelease.digest,
+      'runtime/launcher/profile/cordis.yml',
+    )
+    const snapshotProfile = join(
+      releaseImmutableSnapshotDir(dataDir, oldRelease.digest),
+      'runtime/launcher/profile/cordis.yml',
+    )
+    writeFileSync(snapshotProfile, 'profile: corrupt snapshot\n', { mode: 0o600 })
+    writeFileSync(profilePath, 'profile: runtime drift\n', { mode: 0o644 })
+    const port = new RecordingBroker()
+    lifecycle = lifecycleWith(port)
+    await runRollbackTo('op-corrupt-snapshot', oldRelease)
+
+    expect(intent('op-corrupt-snapshot')?.state).toBe('recovery_required')
+    expect(store.mutationLockHolder()).toBe('op-corrupt-snapshot')
+    expect(readFileSync(profilePath, 'utf8')).toBe('profile: runtime drift\n')
+    expect(port.started).toHaveLength(0)
+  })
+
+  it('does not touch an unmodified release tree', async () => {
+    const profilePath = join(
+      dataDir,
+      'releases',
+      oldRelease.digest,
+      'runtime/launcher/profile/cordis.yml',
+    )
+    const before = readFileSync(profilePath, 'utf8')
+    const mtime = statSync(profilePath).mtimeMs
+    lifecycle = lifecycleWith(new RecordingBroker())
+    await runRollbackTo('op-pristine', oldRelease)
+
+    expect(intent('op-pristine')?.state).toBe('awaiting_connection')
+    expect(readFileSync(profilePath, 'utf8')).toBe(before)
+    expect(statSync(profilePath).mtimeMs).toBe(mtime)
+    const journal = intent('op-pristine')?.journal as ActivationJournal
+    expect(journal.runtimeRestore).toBeUndefined()
+  })
+
   it('accepts a proven-legacy launcher on process liveness and journals the evidence', async () => {
     const legacy = buildReleaseFixture({
       rootDir: join(root, 'fixtures', 'legacy-launcher'),
@@ -553,6 +755,7 @@ describe('rollback executor', () => {
     expect(intent('op-legacy')?.state).toBe('awaiting_connection')
     expect(port.started.map((entry) => entry.digest)).toEqual([legacy.digest])
     const journal = intent('op-legacy')?.journal as ActivationJournal
+    expect(journal.rollbackPath).toBe('explicit')
     expect(journal.candidateHealth).toMatchObject({
       level: 'legacy-no-marker',
       digest: legacy.digest,
@@ -564,6 +767,63 @@ describe('rollback executor', () => {
     expect((events[events.length - 1] as { detail?: string }).detail).toContain(
       'health=legacy-no-marker',
     )
+  })
+
+  it('keeps the strict marker gate when automatic compensation targets a legacy release', async () => {
+    const legacy = buildReleaseFixture({
+      rootDir: join(root, 'fixtures', 'legacy-auto-rollback'),
+      extraFiles: [
+        {
+          path: 'runtime/launcher/launcher.mjs',
+          contents: '// legacy launcher: reads config.releaseDigest only\n',
+          mode: '0644',
+        },
+      ],
+    })
+    installRelease(dataDir, legacy.rootDir, legacy.manifest)
+    store.recordReleaseCompatibility(legacy.digest, 1)
+    // Upgrade from the legacy release to the new one; the candidate never gets
+    // ready, so the automatic compensation must restore the legacy release.
+    writeLaunchState(launchStatePath, {
+      schemaVersion: '1',
+      candidateDigest: legacy.digest,
+      lastGoodDigest: ZERO_DIGEST,
+      operationId: 'initial-install',
+    })
+    store.setMeta('currentDigest', legacy.digest)
+    fetcher = new FakeReleaseFetcher(new Map([[newRelease.digest, newRelease.rootDir]]))
+    const port = new RecordingBroker({ failReadyFor: new Set([newRelease.digest]) })
+    lifecycle = lifecycleWith(port)
+
+    const command = upgradeCommand({
+      operationId: 'op-auto-legacy',
+      currentDigest: legacy.digest,
+      targetDigest: newRelease.digest,
+      stateVersion: 1,
+    })
+    store.registerIntent(command)
+    const persisted = store.getIntent('op-auto-legacy')
+    if (persisted === undefined) throw new Error('intent missing')
+    await lifecycle.resumeIntent(persisted)
+
+    // No liveness-only downgrade: control projects `rolled_back` as terminal
+    // without waiting for target active, so the operation stays open.
+    expect(intent('op-auto-legacy')?.state).toBe('recovery_required')
+    expect(store.mutationLockHolder()).toBe('op-auto-legacy')
+    expect(events[events.length - 1]).toMatchObject({
+      phase: 'recovery_required',
+      errorCode: 'RECOVERY_REQUIRED',
+    })
+    const journal = intent('op-auto-legacy')?.journal as ActivationJournal
+    expect(journal.rollbackPath).toBe('auto')
+    expect(journal.rollbackHealth).toMatchObject({
+      level: 'legacy-no-marker',
+      digest: legacy.digest,
+    })
+    expect(
+      (journal.rollbackHealth as { evidence: Record<string, unknown> }).evidence,
+    ).toMatchObject({ rollbackPath: 'auto' })
+    expect(readLaunchState(launchStatePath).candidateDigest).toBe(legacy.digest)
   })
 
   it('never downgrades a marker-capable release when its marker write fails', async () => {
@@ -642,6 +902,47 @@ describe('reconcile after a lost acknowledgement', () => {
     expect(phases(events as never)).toContain('succeeded')
   })
 
+  it('finalizes from the settled row and ignores a duplicate reconcile frame', async () => {
+    await runUpgrade()
+    const payload: MaintenanceReconcilePayload = {
+      deviceId: DEVICE_ID as MaintenanceReconcilePayload['deviceId'],
+      enrollmentId: ENROLLMENT_ID as MaintenanceReconcilePayload['enrollmentId'],
+      approvalRevision: 3,
+      identityGeneration: 1,
+      maintenanceEpoch: EPOCH,
+      currentDigest: oldRelease.digest,
+      stateVersion: 1,
+      operations: [
+        {
+          operationId: 'op-upgrade',
+          requestHash: intent()?.requestHash as string,
+          kind: 'upgrade',
+          state: 'succeeded',
+          phaseSeq: 2,
+          currentDigest: oldRelease.digest,
+          targetDigest: newRelease.digest,
+          stateVersion: 1,
+          identityGeneration: 1,
+        },
+      ],
+      generatedAt: new Date().toISOString(),
+    }
+
+    await lifecycle.reconcile(payload)
+    expect(intent()?.state).toBe('succeeded')
+    expect(store.mutationLockHolder()).toBeUndefined()
+    expect(phases(events as never)).toContain('succeeded')
+
+    // Durable frames may be replayed: the terminal intent is no longer active,
+    // so the duplicate must not advance the sequence or emit another event.
+    const phaseSeq = intent()?.phaseSeq
+    const eventCount = events.length
+    await lifecycle.reconcile(payload)
+    expect(intent()?.phaseSeq).toBe(phaseSeq)
+    expect(events).toHaveLength(eventCount)
+    expect(store.mutationLockHolder()).toBeUndefined()
+  })
+
   it('never guesses when control reports a different release after the switch', async () => {
     await runUpgrade()
     await lifecycle.reconcile({
@@ -657,5 +958,72 @@ describe('reconcile after a lost acknowledgement', () => {
     })
     expect(intent()?.state).toBe('recovery_required')
     expect(store.mutationLockHolder()).toBe('op-upgrade')
+  })
+})
+
+describe('schema version single source', () => {
+  function lifecycleWith(port: RecordingBroker): OtaLifecycle {
+    return new OtaLifecycle({
+      dataDir,
+      supervisorRoot,
+      store,
+      deviceId: DEVICE_ID,
+      enrollmentId: ENROLLMENT_ID,
+      fetcher: fetcher.fetch,
+      broker: port,
+      emitEvent: (_intent, event) => events.push(event as never),
+      diskAvailable: () => 1_000_000_000_000,
+      tmuxCheck: () => ({ ok: true }),
+      sleep: async () => {},
+      readyTimeoutMs: 100,
+    })
+  }
+
+  it('records the broker marker and refuses a rollback the target cannot cover', async () => {
+    broker = new RecordingBroker({ readyStateVersion: 4 })
+    lifecycle = lifecycleWith(broker)
+    await runUpgrade()
+
+    expect(intent()?.state).toBe('awaiting_connection')
+    // The upgrade candidate's own ready marker becomes the device baseline:
+    // one source for both the compat map and the current schema version.
+    expect(store.brokerStateVersion()).toBe(4)
+    expect(store.releaseCompatibility()[newRelease.digest]).toBe(4)
+
+    // Control confirms the upgrade, which releases the mutation slot.
+    await lifecycle.reconcile({
+      deviceId: DEVICE_ID as MaintenanceReconcilePayload['deviceId'],
+      enrollmentId: ENROLLMENT_ID as MaintenanceReconcilePayload['enrollmentId'],
+      approvalRevision: 3,
+      identityGeneration: 1,
+      maintenanceEpoch: EPOCH,
+      currentDigest: newRelease.digest,
+      stateVersion: 4,
+      operations: [],
+      generatedAt: new Date().toISOString(),
+    })
+    expect(store.mutationLockHolder()).toBeUndefined()
+
+    // The retained release was only ever proven at schema ceiling 3.
+    store.recordReleaseCompatibility(oldRelease.digest, 3)
+    const command = rollbackCommand({
+      operationId: 'op-gate-baseline',
+      currentDigest: newRelease.digest,
+      targetDigest: oldRelease.digest,
+      stateVersion: 4,
+    })
+    store.registerIntent(command)
+    const persisted = store.getIntent('op-gate-baseline')
+    if (persisted === undefined) throw new Error('intent missing')
+    await lifecycle.resumeIntent(persisted)
+
+    expect(events[events.length - 1]).toMatchObject({
+      phase: 'rollback_failed',
+      errorCode: 'ROLLBACK_INCOMPATIBLE',
+    })
+    expect(intent('op-gate-baseline')?.state).toBe('rollback_failed')
+    // The gate refused before touching the broker or the release pointer.
+    expect(broker.started.map((entry) => entry.digest)).toEqual([newRelease.digest])
+    expect(readLaunchState(launchStatePath).candidateDigest).toBe(newRelease.digest)
   })
 })

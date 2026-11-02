@@ -63,6 +63,15 @@ export class DeploymentProjection {
 
     const at = this.#at()
     const state = stateOf(row)
+    if (state === 'succeeded' && payload.phase === 'succeeded') {
+      // The supervisor finalizes a settled upgrade/rollback on reconcile and
+      // reports it as a terminal event. Record the acknowledgement so startup
+      // and reconnect recovery stop resending; the projection itself is final.
+      if (row.device_finalized_at === null || row.device_finalized_at === undefined) {
+        this.#markDeviceFinalized(deviceId, payload.operationId, payload.phaseSeq, at)
+      }
+      return
+    }
     if (state === 'succeeded' || state === 'failed' || state === 'rolled_back' || state === 'rollback_failed') {
       return
     }
@@ -89,6 +98,7 @@ export class DeploymentProjection {
         at,
         payload.operationId,
       )
+      this.#refreshDeviceStateVersion(deviceId, payload.stateVersion, at)
       let projected = next
       if (payload.kind === 'uninstall' && next === 'awaiting_final_receipt') {
         const entered = this.#enterResultOnly(row, at)
@@ -201,6 +211,7 @@ export class DeploymentProjection {
         at,
         payload.operationId,
       )
+      this.#refreshDeviceStateVersion(deviceId, payload.stateVersion, at)
       if (payload.kind === 'uninstall' && payload.status === 'succeeded') {
         const enrollmentId = optionalStr(row, 'enrollment_id')
         if (enrollmentId !== undefined) {
@@ -281,6 +292,16 @@ export class DeploymentProjection {
     return 'entered'
   }
 
+  /**
+   * Device-reported events/results carry the schema the broker actually runs.
+   * Refresh the durable device fact so an upgrade accepted after the report
+   * uses the same value (drift correction after a marker change).
+   */
+  #refreshDeviceStateVersion(deviceId: string, stateVersion: number, at: string): void {
+    if (!Number.isSafeInteger(stateVersion) || stateVersion < 0) return
+    this.#deps.repo.run('set_device_state_version', stateVersion, at, deviceId)
+  }
+
   #assertEventBinding(
     row: Row,
     deviceId: string,
@@ -310,6 +331,24 @@ export class DeploymentProjection {
       return phase === String(row.phase) ? 'duplicate' : 'rejected'
     }
     return 'applied'
+  }
+
+  #markDeviceFinalized(
+    deviceId: string,
+    operationId: string,
+    phaseSeq: number,
+    at: string,
+  ): void {
+    const deps = this.#deps
+    deps.store.withTx(() => {
+      deps.repo.run('mark_operation_device_finalized', at, operationId)
+      deps.store.audit(
+        `device:${deviceId}`,
+        'deployment.device_finalized',
+        `operation:${operationId}`,
+        { phaseSeq },
+      )
+    })
   }
 
   #at(): string {

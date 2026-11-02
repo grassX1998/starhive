@@ -132,6 +132,22 @@ export class DeploymentCommands {
         )
       }
 
+      // The broker's register/marker report is the only authoritative schema
+      // fact. An upgrade carries it as the optimistic expectation; a device
+      // that has never reported (older broker) cannot start a forward upgrade.
+      const deviceStateVersion = optionalInt(device, 'state_version')
+      const expectedStateVersion =
+        deviceStateVersion !== undefined && deviceStateVersion >= 0
+          ? deviceStateVersion
+          : undefined
+      if (input.kind === 'upgrade' && expectedStateVersion === undefined) {
+        throw new DeviceError(
+          'STATE_VERSION_UNKNOWN',
+          'the device has not reported its schema version; upgrade it to a release that reports the broker marker (or reinstall) before retrying',
+          { deviceId: input.deviceId },
+        )
+      }
+
       const operationId = newOperationId()
       const enrollmentId = str(enrollment, 'enrollment_id')
       const previousOperation = deps.repo.get('latest_operation_for_device', input.deviceId)
@@ -184,7 +200,7 @@ export class DeploymentCommands {
         expectedCurrentDigest ?? null,
         targetDigest ?? null,
         input.manifestDigest ?? null,
-        0,
+        expectedStateVersion ?? 0,
         0,
         cleanupState,
         deadline,

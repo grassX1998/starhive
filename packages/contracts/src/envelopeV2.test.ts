@@ -459,6 +459,23 @@ describe('device.register payload', () => {
     )
     expect(rejected).toMatchObject({ code: 'invalid_payload', type: 'device.register' })
   })
+
+  it('accepts an optional broker schema version and rejects invalid values', () => {
+    expect(
+      parseEnvelopeV2(makeEnvelope('device.register', withRegister({ stateVersion: 3 }))).ok,
+    ).toBe(true)
+    expect(
+      parseEnvelopeV2(makeEnvelope('device.register', withRegister({ stateVersion: 0 }))).ok,
+    ).toBe(true)
+    // Absent means "not reported", never a fabricated value.
+    expect(parseEnvelopeV2(makeEnvelope('device.register')).ok).toBe(true)
+    for (const invalid of [-1, 1.5, '3', null]) {
+      expect(
+        parseEnvelopeV2(makeEnvelope('device.register', withRegister({ stateVersion: invalid })))
+          .ok,
+      ).toBe(false)
+    }
+  })
 })
 
 describe('device.heartbeat v2 payload', () => {

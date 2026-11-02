@@ -55,6 +55,7 @@ import {
 import { createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -244,6 +245,58 @@ function readDeviceLaunchState(supervisorRoot) {
   if (lines.length !== 4) throw new Error('launch-state must have exactly 4 lines')
   return { schemaVersion: lines[0], candidate: lines[1], lastGood: lines[2], operationId: lines[3] }
 }
+
+/** Fourth (optional) line of the broker's ready marker: its own schema version. */
+function readBrokerMarkerVersion(dataDir) {
+  try {
+    const lines = readFileSync(join(dataDir, 'supervisor', 'run', 'broker-ready'), 'utf8')
+      .trim()
+      .split('\n')
+    if (lines.length < 4) return undefined
+    const value = Number(lines[3])
+    return Number.isSafeInteger(value) && value >= 0 ? value : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Read the device supervisor's recorded schema facts without opening a second
+ * writer. The baseline must come from the running broker's marker, never from
+ * a seeded/hand-written value.
+ */
+function readDeviceSchemaFacts(dataDir) {
+  const db = new DatabaseSync(
+    join(dataDir, 'supervisor', 'state', 'supervisor.db'),
+    { readOnly: true },
+  )
+  try {
+    const rows = db
+      .prepare(
+        "SELECT key, value FROM supervisor_meta WHERE key IN ('stateVersion', 'releaseCompatibility')",
+      )
+      .all()
+    const meta = new Map(rows.map((row) => [String(row.key), String(row.value)]))
+    const rawVersion = meta.get('stateVersion')
+    const stateVersion = rawVersion === undefined ? undefined : Number(rawVersion)
+    let compatibility = {}
+    const rawCompatibility = meta.get('releaseCompatibility')
+    if (rawCompatibility !== undefined) {
+      try {
+        compatibility = JSON.parse(rawCompatibility)
+      } catch {
+        compatibility = {}
+      }
+    }
+    return {
+      stateVersion: Number.isSafeInteger(stateVersion) ? stateVersion : undefined,
+      compatibility,
+    }
+  } finally {
+    db.close()
+  }
+}
+
 
 async function stopSupervisor() {
   const pid = supervisorPid
@@ -942,6 +995,17 @@ async function main() {
       configDigest: finalConfig.releaseDigest,
     })
   } else if (otaReleaseDir !== undefined) {
+    // No hand-filled baseline: the bootstrap-installed release's schema fact
+    // and compatibility record must both come from its own running marker.
+    const initialMarker = readBrokerMarkerVersion(dataDir)
+    const initialFacts = readDeviceSchemaFacts(dataDir)
+    check(
+      'initial schema baseline comes from the running broker marker',
+      initialMarker !== undefined &&
+        initialFacts.stateVersion === initialMarker &&
+        initialFacts.compatibility[releaseV1] === initialMarker,
+      { marker: initialMarker, ...initialFacts },
+    )
     // Real A → B → A: the device-side supervisor (not the harness) downloads,
     // installs and activates the candidate; control derives `succeeded` solely
     // from the target digest's broker becoming active over `/node`.
@@ -968,6 +1032,15 @@ async function main() {
     })
     const upgradedLaunch = readDeviceLaunchState(join(dataDir, 'supervisor'))
     check('device launch-state candidate is the OTA target', upgradedLaunch.candidate === releaseV2 && upgradedLaunch.lastGood === releaseV1, upgradedLaunch)
+    const upgradedMarker = readBrokerMarkerVersion(dataDir)
+    const upgradedFacts = readDeviceSchemaFacts(dataDir)
+    check(
+      'upgraded schema baseline follows the target broker marker',
+      upgradedMarker !== undefined &&
+        upgradedFacts.stateVersion === upgradedMarker &&
+        upgradedFacts.compatibility[releaseV2] === upgradedMarker,
+      { marker: upgradedMarker, ...upgradedFacts },
+    )
 
     const rollback = await api('deployments/rollback', {
       requestKey: `rollback-${RUN_ID}`,
@@ -997,6 +1070,17 @@ async function main() {
       metrics: finalView.metrics.state,
       launchState: finalLaunch,
     })
+    // The rollback gate compared the marker-recorded current schema version
+    // with A's own marker-recorded compatibility ceiling (no hand-filled map).
+    const finalMarker = readBrokerMarkerVersion(dataDir)
+    const finalFacts = readDeviceSchemaFacts(dataDir)
+    check(
+      'rollback gate used marker-recorded schema facts on both sides',
+      finalMarker !== undefined &&
+        finalFacts.stateVersion === finalMarker &&
+        finalFacts.compatibility[releaseV1] === finalMarker,
+      { marker: finalMarker, ...finalFacts },
+    )
   } else {
     const upgrade = await api('deployments/upgrade', {
       requestKey: `upgrade-${RUN_ID}`,

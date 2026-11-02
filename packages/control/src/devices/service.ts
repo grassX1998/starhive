@@ -773,6 +773,15 @@ export class DeviceService {
         readString(existing?.created_at) ?? at,
         at,
       )
+      // The register frame is the broker's own schema report. It is a durable
+      // device fact used by OTA acceptance, so it must survive reconnects.
+      if (
+        event.stateVersion !== undefined &&
+        Number.isSafeInteger(event.stateVersion) &&
+        event.stateVersion >= 0
+      ) {
+        this.#repo.run('set_device_state_version', event.stateVersion, at, event.deviceId)
+      }
       // Observed v1 devices become pending enrollments; never auto-approved.
       this.#ensureEnrollment(event.deviceId, 'observed', at)
       // Bootstrap installs create their `install` operation at claim time.

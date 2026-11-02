@@ -182,6 +182,8 @@ export interface RecordingBrokerOptions {
   readonly scanOwnedResult?: (
     options: { readonly nonce: string; readonly digest: string; readonly bootId?: string },
   ) => BrokerScanResult | undefined
+  /** Schema version the fake ready marker reports (omit: no fourth line). */
+  readonly readyStateVersion?: number
 }
 
 /** One fake broker process in the in-memory OS model. */
@@ -312,7 +314,7 @@ export class RecordingBroker implements OtaBrokerPort {
     pid: number,
     nonce: string,
     _timeoutMs: number,
-  ): Promise<{ ok: true } | { ok: false; code: string }> {
+  ): Promise<{ ok: true; stateVersion?: number } | { ok: false; code: string }> {
     await this.#options.onAwaitReady?.(pid, nonce)
     const record = this.table.records.get(pid)
     if (
@@ -321,7 +323,12 @@ export class RecordingBroker implements OtaBrokerPort {
     ) {
       return { ok: false, code: 'BROKER_NOT_READY' }
     }
-    return { ok: true }
+    return {
+      ok: true,
+      ...(this.#options.readyStateVersion === undefined
+        ? {}
+        : { stateVersion: this.#options.readyStateVersion }),
+    }
   }
 
   async quiesce(): Promise<QuiesceResult> {

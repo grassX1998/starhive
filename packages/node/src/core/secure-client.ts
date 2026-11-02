@@ -385,6 +385,13 @@ export class NodeSecureClient {
   #handleOpen(): void {
     this.#reconnectBackoff.reset()
     this.#setPhase('quarantined')
+    // The broker's own schema fact: max applied migration in its store. This
+    // is the same value the ready marker reports; never fabricate a default.
+    const applied = this.store.appliedMigrations().map((migration) => migration.version)
+    const stateVersion =
+      applied.length === 0
+        ? undefined
+        : Math.max(...applied.filter((version) => Number.isSafeInteger(version) && version >= 0))
     this.sendVolatile(
       this.#buildEnvelope('device.register', {
         deviceId: this.#options.deviceId,
@@ -395,6 +402,9 @@ export class NodeSecureClient {
         hostname: this.#options.hostname,
         platform: this.#options.platform,
         arch: this.#options.arch,
+        ...(stateVersion === undefined || !Number.isSafeInteger(stateVersion)
+          ? {}
+          : { stateVersion }),
         capabilities: this.#options.capabilities ?? {},
       }),
     )

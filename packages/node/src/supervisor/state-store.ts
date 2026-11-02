@@ -112,6 +112,13 @@ function serializeJournal(value: Readonly<Record<string, unknown>> | undefined):
 export const RELEASE_COMPATIBILITY_META = 'releaseCompatibility'
 
 /**
+ * Schema version the broker last reported on its own ready marker. This is the
+ * only source of the device's current schema version: upgrade/rollback gates
+ * and compatibility-map writes all read it, never a locally defaulted value.
+ */
+export const BROKER_STATE_VERSION_META = 'stateVersion'
+
+/**
  * Intent states that no longer need restart recovery. `recovery_required`,
  * `awaiting_connection`, `activating`, … stay active by design (§7.7).
  */
@@ -364,6 +371,33 @@ export class SupervisorStore extends NodeStore {
       }
       throw error
     }
+  }
+
+  /**
+   * Persist the schema version the broker reported on its ready marker.
+   *
+   * Returns `true` only when a valid non-negative safe integer was written.
+   * The ready marker is the sole runtime proof of the schema the device
+   * actually runs; callers must not invent a default when it is absent.
+   */
+  recordBrokerStateVersion(stateVersion: number | undefined): boolean {
+    if (
+      stateVersion === undefined ||
+      !Number.isSafeInteger(stateVersion) ||
+      stateVersion < 0
+    ) {
+      return false
+    }
+    this.setMeta(BROKER_STATE_VERSION_META, String(stateVersion))
+    return true
+  }
+
+  /** Current device schema version, as last reported by the broker's marker. */
+  brokerStateVersion(): number | undefined {
+    const raw = this.getMeta(BROKER_STATE_VERSION_META)
+    if (raw === undefined) return undefined
+    const value = Number(raw)
+    return Number.isSafeInteger(value) && value >= 0 ? value : undefined
   }
 
   /**

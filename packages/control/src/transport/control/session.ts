@@ -595,6 +595,7 @@ export class NodeSessionHandler {
       capabilities: payload.capabilities,
       lastSeenAt: connection.lastSeenAt,
       connectionId: connection.connectionId,
+      ...(payload.stateVersion === undefined ? {} : { stateVersion: payload.stateVersion }),
     })
     sendAdmissionForState(
         {

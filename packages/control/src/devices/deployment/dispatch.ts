@@ -34,6 +34,8 @@ export interface DeploymentDispatchDeps {
   readonly clock: ClockGuardPort | undefined
   readonly now: () => number
   readonly identityGeneration: ((deviceId: string) => number | undefined) | undefined
+  /** Push the settled row so the supervisor can retire the intent and unlock. */
+  readonly reconcileDevice?: (deviceId: string, enrollmentId: string) => boolean
   readonly warn: (message: string, detail?: Record<string, unknown>) => void
 }
 
@@ -185,6 +187,7 @@ export class DeploymentDispatch {
     const deps = this.#deps
     const operationId = str(row, 'id')
     const deviceId = str(row, 'device_id')
+    const enrollmentId = optionalStr(row, 'enrollment_id')
     const kind = str(row, 'kind') as DeploymentKind
     const previous = optionalStr(row, 'expected_current_digest') ?? optionalStr(row, 'previous_release_digest')
     const cleanup = kind === 'uninstall' ? cleanupOf(row) : 'unverified'
@@ -226,6 +229,20 @@ export class DeploymentDispatch {
         },
       )
     })
+    // Control settled from the target broker becoming active, but the
+    // supervisor only retires its intent on a reconcile. Push the settled row
+    // now; the frame is durable and clock-exempt, and an offline device keeps
+    // the row unacknowledged so the next ready/startup pass resends it.
+    if ((kind === 'upgrade' || kind === 'rollback') && enrollmentId !== undefined) {
+      try {
+        deps.reconcileDevice?.(deviceId, enrollmentId)
+      } catch {
+        deps.warn('[starhive-devices] post-settle reconcile failed', {
+          operationId,
+          kind,
+        })
+      }
+    }
   }
 
   #at(): string {

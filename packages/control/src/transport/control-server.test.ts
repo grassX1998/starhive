@@ -220,6 +220,7 @@ function registerEnvelope(
   deviceId: string,
   bootId = BOOT,
   capabilities: Record<string, unknown> = {},
+  stateVersion?: number,
 ): EnvelopeV2 {
   return envelopeV2Schema.parse({
     v: 2,
@@ -236,6 +237,7 @@ function registerEnvelope(
       hostname: 'fixture',
       platform: 'linux',
       arch: 'x64',
+      ...(stateVersion === undefined ? {} : { stateVersion }),
       capabilities,
     },
   })
@@ -630,6 +632,47 @@ describe('ControlTransportServer path ACL', () => {
 })
 
 describe('ControlTransportServer admission', () => {
+  it('publishes the broker-reported schema version on device.seen', async () => {
+    const device = issue('dev_wp02_schema')
+    const seen: { stateVersion?: number }[] = []
+    const off = server.onDeviceSeen((event) => {
+      if (event.type === 'device.seen') seen.push(event)
+    })
+    try {
+      const client = await TestClient.connect(
+        `wss://127.0.0.1:${String(server.port)}/node`,
+        device,
+      )
+      clients.push(client)
+      client.send(registerEnvelope(device.deviceId, BOOT, {}, 3))
+      await client.waitFor(
+        (frame) =>
+          frame.type === 'device.admission' &&
+          (frame.payload as { phase?: string }).phase === 'approved',
+      )
+      await waitForCondition(() => seen.some((event) => event.stateVersion === 3))
+      expect(seen.find((event) => event.stateVersion !== undefined)?.stateVersion).toBe(3)
+    } finally {
+      off()
+    }
+  })
+
+  it('a real broker client reports its own applied-migration schema at register', async () => {
+    const device = issue('dev_wp02_broker_schema')
+    const seen: { stateVersion?: number }[] = []
+    const off = server.onDeviceSeen((event) => {
+      if (event.type === 'device.seen') seen.push(event)
+    })
+    try {
+      startSecureClient(device)
+      await waitForCondition(() => seen.some((event) => event.stateVersion !== undefined))
+      // The broker store applied core migrations 1..3 in this fixture.
+      expect(seen.find((event) => event.stateVersion !== undefined)?.stateVersion).toBe(3)
+    } finally {
+      off()
+    }
+  })
+
   it('rejects an upgrade when the certificate serial does not match the pin', async () => {
     const device = issue('dev_wp02_serial', { serial: '00' })
     await TestClient.expectRefused(

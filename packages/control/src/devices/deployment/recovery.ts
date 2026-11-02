@@ -41,24 +41,28 @@ export class DeploymentRecovery {
   }
 
   /**
-   * Startup recovery: send metadata-only reconciliation for active operations.
-   * No command is resent; an unknown epoch defers until the supervisor ready
-   * handshake supplies one.
+   * Startup recovery: send metadata-only reconciliation for active operations
+   * and for settled upgrade/rollback rows whose device never acknowledged the
+   * terminal fact. No command is resent; an unknown epoch defers until the
+   * supervisor ready handshake supplies one.
    */
   async recoverPending(limit = 100): Promise<DeploymentRecoveryReport> {
     const deps = this.#deps
-    const rows = deps.repo.all('list_unsettled_operations', limit)
-    const byDevice = new Map<string, Row[]>()
-    for (const row of rows) {
+    const active = deps.repo.all('list_unsettled_operations', limit)
+    const settled = deps.repo.all('list_pending_settlement_operations', limit)
+    const operationIds = new Set<string>()
+    const deviceIds = new Set<string>()
+    for (const row of [...active, ...settled]) {
       if (!isMaintenanceKind(str(row, 'kind') as DeploymentKind)) continue
-      const deviceId = str(row, 'device_id')
-      const list = byDevice.get(deviceId) ?? []
-      list.push(row)
-      byDevice.set(deviceId, list)
+      const operationId = str(row, 'id')
+      if (operationIds.has(operationId)) continue
+      operationIds.add(operationId)
+      deviceIds.add(str(row, 'device_id'))
     }
     let reconciled = 0
     let deferred = 0
-    for (const [deviceId, deviceRows] of byDevice) {
+    for (const deviceId of deviceIds) {
+      const deviceRows = this.#reconcileRows(deviceId)
       const enrollmentId = optionalStr(deviceRows[0] ?? {}, 'enrollment_id')
       if (enrollmentId === undefined) {
         deferred += 1
@@ -72,15 +76,12 @@ export class DeploymentRecovery {
       if (this.#reconcileDevice(deviceId, enrollmentId, epoch, deviceRows)) reconciled += 1
       else deferred += 1
     }
-    return { examined: rows.length, reconciled, deferred }
+    return { examined: operationIds.size, reconciled, deferred }
   }
 
   handleReady(message: OtaMaintenanceReady): void {
     const deps = this.#deps
-    const rows = deps.repo.all('list_active_operations_for_device', message.deviceId)
-    const maintenanceRows = rows.filter((row) =>
-      isMaintenanceKind(str(row, 'kind') as DeploymentKind),
-    )
+    const maintenanceRows = this.#reconcileRows(message.deviceId)
     if (maintenanceRows.length > 0) {
       this.#reconcileDevice(
         message.deviceId,
@@ -98,6 +99,27 @@ export class DeploymentRecovery {
       if (optionalStr(row, 'enrollment_id') !== message.enrollmentId) continue
       deps.dispatchQueued(row, message.maintenanceEpoch)
     }
+  }
+
+  /**
+   * Push the current reconcile facts for one device after a live settlement or
+   * a retry. Returns `false` when the supervisor is offline; the settled row
+   * stays unacknowledged and the next ready/startup pass resends it.
+   */
+  reconcileDevice(deviceId: string, enrollmentId: string): boolean {
+    const deps = this.#deps
+    const rows = this.#reconcileRows(deviceId)
+    if (rows.length === 0) return false
+    const epoch = deps.ota.maintenanceEpoch?.(deviceId, enrollmentId)
+    if (epoch === undefined) return false
+    return this.#reconcileDevice(deviceId, enrollmentId, epoch, rows)
+  }
+
+  /** Active operations plus settled upgrade/rollback rows not yet finalized. */
+  #reconcileRows(deviceId: string): readonly Row[] {
+    return this.#deps.repo
+      .all('list_reconcile_operations_for_device', deviceId)
+      .filter((row) => isMaintenanceKind(str(row, 'kind') as DeploymentKind))
   }
 
   #reconcileDevice(

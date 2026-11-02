@@ -57,6 +57,11 @@ export interface DeviceSeenEvent {
   readonly capabilities: Record<string, unknown>
   readonly lastSeenAt: string
   readonly connectionId: number
+  /**
+   * Schema version the broker reported at register (max applied migration in
+   * its own store). Absent for brokers that predate the field.
+   */
+  readonly stateVersion?: number
 }
 
 /** A newer connection took over an already-registered deviceId. */

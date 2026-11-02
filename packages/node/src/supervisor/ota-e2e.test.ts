@@ -160,11 +160,8 @@ function startService(options: {
     logger: { info: () => {}, warn: () => {}, error: () => {} },
   })
   created.store.setMeta('currentDigest', oldRelease.digest)
-  // Local OTA probe fact only. The compatibility baseline deliberately ignores
-  // it and reads the broker-reported schema version instead.
-  created.store.setMeta('stateVersion', '1')
   if (options.seedCompatibility !== false) {
-    created.store.recordReleaseCompatibility(oldRelease.digest, 1)
+    created.store.recordReleaseCompatibility(oldRelease.digest, CORE_SCHEMA_VERSION)
   }
   if (options.framework === 'second') service2 = created
   else service = created
@@ -274,7 +271,33 @@ async function sendCommand(payload: MaintenanceCommandPayload): Promise<void> {
   server.send(frame('maintenance.command', maintenanceCommandPayloadSchema.parse(payload)))
 }
 
-function reconcilePayload(currentDigest: string): MaintenanceReconcilePayload {
+/**
+ * Control always echoes the schema version the device last reported through
+ * its broker marker. Tests that let the default broker start use the real
+ * fixture value; `startBroker: false` scenarios have no report yet and pass 0.
+ */
+function serviceUpgrade(
+  options: Parameters<typeof upgradeCommand>[0],
+): MaintenanceCommandPayload {
+  return upgradeCommand({ ...options, stateVersion: CORE_SCHEMA_VERSION })
+}
+
+function serviceRollback(
+  options: Parameters<typeof rollbackCommand>[0],
+): MaintenanceCommandPayload {
+  return rollbackCommand({ ...options, stateVersion: CORE_SCHEMA_VERSION })
+}
+
+function reconcilePayload(
+  currentDigest: string,
+  settled?: {
+    readonly operationId: string
+    readonly requestHash: string
+    readonly kind: 'upgrade' | 'rollback'
+    readonly targetDigest: string
+    readonly phaseSeq: number
+  },
+): MaintenanceReconcilePayload {
   return maintenanceReconcilePayloadSchema.parse({
     deviceId: DEVICE_ID,
     enrollmentId: ENROLLMENT_ID,
@@ -282,8 +305,25 @@ function reconcilePayload(currentDigest: string): MaintenanceReconcilePayload {
     identityGeneration: 1,
     maintenanceEpoch: EPOCH,
     currentDigest,
-    stateVersion: 1,
-    operations: [],
+    stateVersion: CORE_SCHEMA_VERSION,
+    // Control pushes the settled row itself; the supervisor finalizes on
+    // `state: succeeded` even when currentDigest is still the old release.
+    operations:
+      settled === undefined
+        ? []
+        : [
+            {
+              operationId: settled.operationId,
+              requestHash: settled.requestHash,
+              kind: settled.kind,
+              state: 'succeeded',
+              phaseSeq: settled.phaseSeq,
+              currentDigest,
+              targetDigest: settled.targetDigest,
+              stateVersion: CORE_SCHEMA_VERSION,
+              identityGeneration: 1,
+            },
+          ],
     generatedAt: new Date().toISOString(),
   })
 }
@@ -316,13 +356,12 @@ describe('OTA over the real maintenance channel', () => {
     await admit()
     attachAck()
 
-    await sendCommand(
-      upgradeCommand({
-        operationId: 'op-e2e-upgrade',
-        currentDigest: oldRelease.digest,
-        targetDigest: newRelease.digest,
-      }),
-    )
+    const command = serviceUpgrade({
+      operationId: 'op-e2e-upgrade',
+      currentDigest: oldRelease.digest,
+      targetDigest: newRelease.digest,
+    })
+    await sendCommand(command)
     await waitForEvent('awaiting_connection')
 
     expect(eventPhases()).toEqual([
@@ -344,9 +383,31 @@ describe('OTA over the real maintenance channel', () => {
     expect(created.status().brokerRunning).toBe(true)
 
     // control projects success; the device only adopts it on reconcile.
-    server.send(frame('maintenance.reconcile', reconcilePayload(newRelease.digest)))
+    // The frame carries the settled row (control's post-#finishSuccess shape),
+    // not a guessed currentDigest.
+    const settled = reconcilePayload(oldRelease.digest, {
+      operationId: 'op-e2e-upgrade',
+      requestHash: command.requestHash,
+      kind: 'upgrade',
+      targetDigest: newRelease.digest,
+      phaseSeq: 7,
+    })
+    const reconcileFrame = frame('maintenance.reconcile', settled)
+    server.send(reconcileFrame)
     await waitForEvent('succeeded')
     expect(created.store.getIntent('op-e2e-upgrade')?.state).toBe('succeeded')
+    expect(created.store.mutationLockHolder()).toBeUndefined()
+    const inbox = created.store.getDurableInbox('control', String(reconcileFrame.messageId))
+    expect(inbox?.status).toBe('processed')
+
+    // A replayed frame is idempotent: the terminal intent is no longer active,
+    // so the sequence and durable event stream stay unchanged.
+    const phaseSeq = created.store.getIntent('op-e2e-upgrade')?.phaseSeq
+    const succeededEvents = events('succeeded').length
+    server.send(frame('maintenance.reconcile', settled))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(created.store.getIntent('op-e2e-upgrade')?.phaseSeq).toBe(phaseSeq)
+    expect(events('succeeded')).toHaveLength(succeededEvents)
     expect(created.store.mutationLockHolder()).toBeUndefined()
   })
 
@@ -366,7 +427,7 @@ describe('OTA over the real maintenance channel', () => {
     attachAck()
 
     await sendCommand(
-      upgradeCommand({
+      serviceUpgrade({
         operationId: 'op-e2e-crash',
         currentDigest: oldRelease.digest,
         targetDigest: crashing.digest,
@@ -394,7 +455,7 @@ describe('OTA over the real maintenance channel', () => {
     await admit()
     attachAck()
     await sendCommand(
-      upgradeCommand({
+      serviceUpgrade({
         operationId: 'op-e2e-reconcile',
         currentDigest: oldRelease.digest,
         targetDigest: newRelease.digest,
@@ -450,6 +511,7 @@ describe('OTA over the real maintenance channel', () => {
         operationId: 'op-e2e-resume',
         currentDigest: oldRelease.digest,
         targetDigest: newRelease.digest,
+        stateVersion: 0,
       }),
     )
     await waitForIntent(first, 'op-e2e-resume', (state, journal) => {
@@ -504,6 +566,7 @@ describe('OTA over the real maintenance channel', () => {
         operationId: 'op-e2e-busy',
         currentDigest: oldRelease.digest,
         targetDigest: newRelease.digest,
+        stateVersion: 0,
       }),
     )
     await waitForEvent('activating')
@@ -532,7 +595,7 @@ describe('OTA over the real maintenance channel', () => {
     await admit()
     attachAck()
     await sendCommand(
-      upgradeCommand({
+      serviceUpgrade({
         operationId: 'op-e2e-offline',
         currentDigest: oldRelease.digest,
         targetDigest: newRelease.digest,
@@ -562,7 +625,7 @@ describe('OTA over the real maintenance channel', () => {
     const fetcher = new FakeReleaseFetcher(new Map())
     const created = startService({ fetcher })
     created.store.setMeta('currentDigest', newRelease.digest)
-    created.store.recordReleaseCompatibility(newRelease.digest, 1)
+    created.store.recordReleaseCompatibility(newRelease.digest, CORE_SCHEMA_VERSION)
     await created.start()
     await server.waitForConnection()
     await server.waitForFrame((entry) => entry.frame.type === 'maintenance.register')
@@ -570,7 +633,7 @@ describe('OTA over the real maintenance channel', () => {
     attachAck()
 
     await sendCommand(
-      rollbackCommand({
+      serviceRollback({
         operationId: 'op-e2e-rollback',
         currentDigest: newRelease.digest,
         targetDigest: oldRelease.digest,
@@ -607,13 +670,15 @@ describe('OTA over the real maintenance channel', () => {
     // version the broker's own store reports on its ready marker.
     expect(created.store.releaseCompatibility()[oldRelease.digest]).toBe(CORE_SCHEMA_VERSION)
     expect(created.store.releaseCompatibility()[newRelease.digest]).toBeUndefined()
+    // The device schema version comes from the same ready marker, not a seed.
+    expect(created.store.brokerStateVersion()).toBe(CORE_SCHEMA_VERSION)
 
     await server.waitForConnection()
     await server.waitForFrame((entry) => entry.frame.type === 'maintenance.register')
     await admit()
     attachAck()
     await sendCommand(
-      upgradeCommand({
+      serviceUpgrade({
         operationId: 'op-e2e-first-upgrade',
         currentDigest: oldRelease.digest,
         targetDigest: newRelease.digest,
@@ -623,12 +688,14 @@ describe('OTA over the real maintenance channel', () => {
     expect(readInstalledReleaseManifest(dataDir, newRelease.digest).releaseDigest).toBe(
       newRelease.digest,
     )
-    expect(created.store.releaseCompatibility()[newRelease.digest]).toBe(1)
+    // The upgraded release's own marker becomes the recorded schema baseline.
+    expect(created.store.releaseCompatibility()[newRelease.digest]).toBe(CORE_SCHEMA_VERSION)
+    expect(created.store.brokerStateVersion()).toBe(CORE_SCHEMA_VERSION)
     server.send(frame('maintenance.reconcile', reconcilePayload(newRelease.digest)))
     await waitForEvent('succeeded')
 
     await sendCommand(
-      rollbackCommand({
+      serviceRollback({
         operationId: 'op-e2e-first-rollback',
         currentDigest: newRelease.digest,
         targetDigest: oldRelease.digest,
@@ -706,6 +773,64 @@ describe('OTA over the real maintenance channel', () => {
     })
     await created.start()
     expect(statSync(join(home, 'run', 'broker-ready')).isFile()).toBe(true)
+    expect(created.store.releaseCompatibility()).toEqual({
+      [oldRelease.digest]: CORE_SCHEMA_VERSION,
+    })
+  })
+
+  it('verifies the tree before the broker can rewrite its runtime profile', async () => {
+    // The real DSH profile loader rewrites `runtime/launcher/profile/cordis.yml`
+    // while the broker boots. The baseline proof must therefore be taken before
+    // the spawn, not after the ready handshake (where the tree is already live).
+    oldRelease = buildReleaseFixture({
+      rootDir: join(root, 'fixtures', 'old'),
+      extraFiles: [
+        { path: 'fixture/marker.txt', contents: 'old', mode: '0644' },
+        {
+          path: 'runtime/launcher/profile/cordis.yml',
+          contents: '# pristine profile\n',
+          mode: '0644',
+        },
+      ],
+    })
+    seedInstalledPair()
+    const profilePath = join(
+      dataDir,
+      'releases',
+      oldRelease.digest,
+      'runtime',
+      'launcher',
+      'profile',
+      'cordis.yml',
+    )
+    const mutatingBroker = join(root, 'mutating-broker.mjs')
+    writeFileSync(
+      mutatingBroker,
+      `import { writeFileSync } from 'node:fs'
+writeFileSync(process.env.STARHIVE_MUTATE_PROFILE, '# rewritten by the running broker\\n')
+await import(process.env.STARHIVE_FAKE_BROKER)
+`,
+    )
+    const created = startService({
+      fetcher: new FakeReleaseFetcher(new Map()),
+      seedCompatibility: false,
+      brokerProcessCommand: { command: process.execPath, args: [mutatingBroker] },
+      brokerEnv: {
+        ...brokerEnv(),
+        STARHIVE_BROKER_NONCE: 'f'.repeat(32),
+        STARHIVE_MUTATE_PROFILE: profilePath,
+        STARHIVE_FAKE_BROKER: join(
+          dataDir,
+          'releases',
+          oldRelease.digest,
+          'runtime',
+          'launcher',
+          'fake-broker.mjs',
+        ),
+      },
+    })
+    await created.start()
+    expect(created.status().brokerRunning).toBe(true)
     expect(created.store.releaseCompatibility()).toEqual({
       [oldRelease.digest]: CORE_SCHEMA_VERSION,
     })

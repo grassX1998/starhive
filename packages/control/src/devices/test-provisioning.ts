@@ -66,6 +66,9 @@ export function settleProvisioning(
       at,
       operationId,
     )
+    // A completed modern install leaves a broker that reported its schema on
+    // register; model the control-side fact (core migrations 1..3).
+    repo.run('set_device_state_version', 3, at, deviceId)
     if (enrollmentId !== undefined) {
       repo.run(
         'update_enrollment_identity',

@@ -335,6 +335,30 @@ export const DEVICES_MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    id: 'devices/0009-device-state-version',
+    up({ exec }) {
+      // The broker's own ready marker (max applied migration in its store) is
+      // the only authoritative schema fact. OTA commands carry it as the
+      // optimistic `expectedStateVersion`; NULL means the device never reported.
+      exec(`
+        ALTER TABLE ${DEVICES_TABLE} ADD COLUMN state_version INTEGER;
+      `)
+    },
+  },
+  {
+    id: 'devices/0010-operation-device-finalized',
+    up({ exec }) {
+      // Control settles upgrade/rollback from the target broker becoming
+      // active, then pushes a metadata-only reconcile so the supervisor can
+      // retire the intent and release its mutation lock. The timestamp records
+      // the device's terminal acknowledgement; NULL keeps the operation in the
+      // startup/reconnect resend set (a lost frame must not leave the lock).
+      exec(`
+        ALTER TABLE ${DEPLOYMENT_OPERATIONS_TABLE} ADD COLUMN device_finalized_at TEXT;
+      `)
+    },
+  },
 ]
 
 /** Every statement the devices domain may execute. */
@@ -369,6 +393,12 @@ export const DEVICES_STATEMENTS = {
       name = excluded.name,
       capabilities_json = excluded.capabilities_json,
       updated_at = excluded.updated_at
+  `,
+  /** Authoritative device schema fact reported by the broker/OTA channel. */
+  set_device_state_version: `
+    UPDATE ${DEVICES_TABLE}
+    SET state_version = ?, updated_at = ?
+    WHERE id = ?
   `,
 
   find_latest_enrollment: `
@@ -454,6 +484,18 @@ export const DEVICES_STATEMENTS = {
     ORDER BY rowid ASC
     LIMIT ?
   `,
+  /**
+   * Settled upgrade/rollback rows whose terminal fact has not yet been
+   * acknowledged by the device. A control restart must resend the reconcile:
+   * otherwise the supervisor keeps the mutation lock until it reconnects.
+   */
+  list_pending_settlement_operations: `
+    SELECT * FROM ${DEPLOYMENT_OPERATIONS_TABLE}
+    WHERE state = 'succeeded' AND device_finalized_at IS NULL
+      AND kind IN ('upgrade', 'rollback')
+    ORDER BY rowid DESC
+    LIMIT ?
+  `,
   insert_operation: `
     INSERT INTO ${DEPLOYMENT_OPERATIONS_TABLE}
       (id, device_id, enrollment_id, kind, request_key, request_hash, state, phase,
@@ -490,6 +532,27 @@ export const DEVICES_STATEMENTS = {
     SELECT * FROM ${DEPLOYMENT_OPERATIONS_TABLE}
     WHERE device_id = ? AND state IN (${ACTIVE_STATE_LIST})
     ORDER BY rowid ASC
+  `,
+  /**
+   * Reconcile rows for one device: still-active operations plus settled
+   * upgrade/rollback rows the device has not acknowledged yet. One ordered
+   * payload drives both dispatch recovery and the post-settle completion.
+   */
+  list_reconcile_operations_for_device: `
+    SELECT * FROM ${DEPLOYMENT_OPERATIONS_TABLE}
+    WHERE device_id = ?
+      AND (
+        state IN (${ACTIVE_STATE_LIST})
+        OR (state = 'succeeded' AND device_finalized_at IS NULL
+            AND kind IN ('upgrade', 'rollback'))
+      )
+    ORDER BY rowid ASC
+  `,
+  /** Record the device's terminal acknowledgement of a settled operation. */
+  mark_operation_device_finalized: `
+    UPDATE ${DEPLOYMENT_OPERATIONS_TABLE}
+    SET device_finalized_at = ?
+    WHERE id = ? AND device_finalized_at IS NULL
   `,
   /** OTA-only facts; classic columns keep their existing update path. */
   update_operation_ota: `

@@ -53,7 +53,7 @@ class FakeTransport implements DeviceTransport {
     }
   }
 
-  emitSeen(deviceId: string): void {
+  emitSeen(deviceId: string, stateVersion?: number): void {
     for (const listener of this.#seenListeners) {
       listener({
         type: 'device.seen',
@@ -61,6 +61,7 @@ class FakeTransport implements DeviceTransport {
         capabilities: {},
         lastSeenAt: new Date().toISOString(),
         connectionId: 1,
+        ...(stateVersion === undefined ? {} : { stateVersion }),
       })
     }
   }
@@ -203,12 +204,16 @@ function seedApprovedDevice(
   suffix: string,
   baseDigest = BASE,
   withInstallOperation = true,
+  stateVersion: number | null = 3,
 ): { deviceId: string; enrollmentId: string } {
   const deviceId = `dev_${suffix}`
   const enrollmentId = `enr_${suffix}`
   const at = new Date().toISOString()
   const spki = sha256(`spki:${suffix}`)
   harness.repo.run('insert_device', deviceId, deviceId, '{}', at, at)
+  if (stateVersion !== null) {
+    harness.repo.run('set_device_state_version', stateVersion, at, deviceId)
+  }
   harness.repo.run(
     'insert_enrollment',
     enrollmentId,
@@ -418,7 +423,7 @@ describe('OTA operation acceptance', () => {
       expectedCurrentDigest: BASE,
       targetDigest: NEXT,
       manifestDigest: NEXT,
-      expectedStateVersion: 0,
+      expectedStateVersion: 3,
       purge: false,
       force: false,
     })
@@ -429,6 +434,53 @@ describe('OTA operation acceptance', () => {
     }
     expect(JSON.stringify(command)).not.toMatch(/password|credential|private|token|sshTargetRef/i)
     expect(h.service.deployments.get(accepted.operation.id)?.maintenanceEpoch).toBe(EPOCH)
+  })
+
+  it('uses the broker-reported schema version and refreshes it on drift', async () => {
+    const h = harness({ releases: RELEASES })
+    const seeded = seedApprovedDevice(h, 'schema', BASE, true, null)
+
+    // An older broker never reported its schema: a forward upgrade must not
+    // start with a fabricated expectation.
+    expectDeviceError(
+      () =>
+        h.service.deployments.upgrade(
+          seeded.deviceId,
+          'manifest-next',
+          'upgrade-schema-unknown',
+          sha256('upgrade-schema-unknown'),
+        ),
+      'STATE_VERSION_UNKNOWN',
+    )
+
+    // `device.register` carries the broker's own marker value (3).
+    h.transport.emitSeen(seeded.deviceId, 3)
+    expect(h.repo.get('get_device', seeded.deviceId)?.state_version).toBe(3)
+    const accepted = h.service.deployments.upgrade(
+      seeded.deviceId,
+      'manifest-next',
+      'upgrade-schema',
+      sha256('upgrade-schema'),
+    )
+    expect(accepted.operation.expectedStateVersion).toBe(3)
+    await h.service.deployments.execute(accepted.operation.id)
+    expect(h.ota.commands[0]?.expectedStateVersion).toBe(3)
+
+    // A device-reported event/result is a drift-correction fact.
+    h.ota.emitResult(seeded.deviceId, seeded.enrollmentId, {
+      operationId: accepted.operation.id,
+      requestHash: sha256('upgrade-schema'),
+      kind: 'upgrade',
+      status: 'failed',
+      phase: 'failed',
+      phaseSeq: 1,
+      currentDigest: BASE,
+      stateVersion: 4,
+      identityGeneration: 1,
+      cleanupState: 'unverified',
+      completedAt: new Date().toISOString(),
+    })
+    expect(h.repo.get('get_device', seeded.deviceId)?.state_version).toBe(4)
   })
 
   it('stays queued/waiting_device while the supervisor is offline', async () => {

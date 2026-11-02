@@ -63,7 +63,14 @@ import type {
   FetchedRelease,
   ReleaseFetchInput,
 } from '../bootstrap/release-types.js'
-import { installRelease, installSupervisorRelease, readInstalledReleaseManifest, verifyReleaseTree } from '../bootstrap/install.js'
+import {
+  installRelease,
+  installSupervisorRelease,
+  readInstalledReleaseManifest,
+  restoreRuntimeMutableFiles,
+  verifyReleaseTree,
+  type MutableFileRestore,
+} from '../bootstrap/install.js'
 import { atomicWriteJson, readClaimCache, type ClaimCache } from '../bootstrap/state.js'
 import {
   BrokerProcess,
@@ -536,6 +543,13 @@ function errorDetail(error: unknown): string {
   if (error instanceof BootstrapClientError) return error.message.slice(0, 512)
   if (error instanceof Error) return error.message.slice(0, 512)
   return 'unknown error'
+}
+
+/** Event/journal summary of runtime-mutated files restored from snapshot. */
+function restoreSummary(restored: readonly MutableFileRestore[]): string {
+  return restored
+    .map((file) => `${file.path} ${file.beforeSha256 ?? 'missing'}->${file.afterSha256}`)
+    .join(', ')
 }
 
 /**
@@ -1503,10 +1517,12 @@ export class OtaLifecycle {
           'expected current digest does not match the running release',
         )
       }
-      this.#verifyRollbackTarget(target, facts.stateVersion)
+      const restored = this.#verifyRollbackTarget(target, facts.stateVersion)
       journal.oldDigest = facts.currentDigest
       journal.newDigest = target
       journal.stateVersion = facts.stateVersion
+      journal.rollbackPath = 'explicit'
+      if (restored.length > 0) journal.runtimeRestore = restored
       journal.oldConfig = this.#configSnapshot(facts.currentDigest)
       journal.newConfig = {
         brokerCommand: this.#brokerCommand(target),
@@ -1518,8 +1534,15 @@ export class OtaLifecycle {
         identityGeneration: facts.identityGeneration,
         compatibleUpTo: this.#options.store.releaseCompatibility()[target] ?? null,
       }
-      commit('verifying', { probe: journal.probe })
-      emit('verifying', 'rollback target manifest and schema compatibility verified')
+      commit('verifying', {
+        probe: journal.probe,
+        ...(restored.length === 0 ? {} : { runtimeRestore: restored }),
+      })
+      emit(
+        'verifying',
+        'rollback target manifest and schema compatibility verified' +
+          (restored.length === 0 ? '' : `; restored ${restoreSummary(restored)}`),
+      )
       commit('activating', {}, true)
       emit('activating', 'activation journal committed; quiescing broker')
     }
@@ -1528,9 +1551,10 @@ export class OtaLifecycle {
     }
   }
 
-  #verifyRollbackTarget(target: string, stateVersion: number): void {
+  #verifyRollbackTarget(target: string, stateVersion: number): readonly MutableFileRestore[] {
     const releaseDir = join(this.#options.dataDir, 'releases', target)
     const manifest = this.#readInstalledManifest(releaseDir, target)
+    const restored = this.#restoreRuntimeMutableFiles(releaseDir, manifest)
     verifyReleaseTree(releaseDir, manifest)
     const compatibility = this.#options.store.releaseCompatibility()[target]
     if (compatibility === undefined) {
@@ -1547,6 +1571,37 @@ export class OtaLifecycle {
         'current schema version is not covered by the rollback target',
       )
     }
+    return restored
+  }
+
+  /**
+   * The running broker regenerates a small allowlist of files inside its
+   * release tree. Restore those from the install-time snapshot (verified
+   * against the manifest) so the strict tree verification below stays
+   * byte-exact. A missing/corrupt snapshot fails closed.
+   */
+  #restoreRuntimeMutableFiles(
+    releaseDir: string,
+    manifest: ReleaseManifest,
+  ): readonly MutableFileRestore[] {
+    let restored: readonly MutableFileRestore[]
+    try {
+      restored = restoreRuntimeMutableFiles(this.#options.dataDir, releaseDir, manifest)
+    } catch (error) {
+      throw new OtaError(
+        'RECOVERY_REQUIRED',
+        'verifying',
+        `rollback target runtime files cannot be restored: ${errorDetail(error)}`,
+        true,
+      )
+    }
+    if (restored.length > 0) {
+      this.#logger.warn('[starhive-supervisor] runtime-mutated release files restored', {
+        releaseDigest: manifest.releaseDigest,
+        restored,
+      })
+    }
+    return restored
   }
 
   /**
@@ -1717,7 +1772,10 @@ export class OtaLifecycle {
       const launchState: LaunchState = {
         schemaVersion: '1',
         candidateDigest: newDigest,
-        lastGoodDigest: oldDigest,
+        // An explicit rollback is a fixed target: the release being replaced
+        // (the failed/newer one) must never become the boot fallback. The
+        // automatic compensation path writes the same pairing.
+        lastGoodDigest: kind === 'rollback' ? newDigest : oldDigest,
         operationId: command.operationId,
       }
       // The broker launcher reports the digest from `config.json` (older
@@ -1794,13 +1852,22 @@ export class OtaLifecycle {
       await this.#rollbackOnce(kind, command, journal, commit, emit, 'candidate process is unknown')
       return
     }
-    const health = await this.#awaitBrokerHealth(newDigest, pid, nonce)
+    const health = await this.#awaitBrokerHealth(newDigest, pid, nonce, {
+      // Only an explicit rollback keeps control as the terminal judge of the
+      // target; an upgrade candidate always needs the strict marker.
+      allowLegacy: kind === 'rollback',
+    })
     // Durable evidence: the criterion (and for legacy, why it was proven old)
     // must survive a crash before the phase commit.
     journal.candidateHealth = {
       level: health.level,
       digest: newDigest,
       ...(health.evidence === undefined ? {} : { evidence: health.evidence }),
+    }
+    if (health.ok) {
+      // A healthy candidate/release is running: its marker (when it reports
+      // one) is the source of truth for the schema gate that follows.
+      this.#recordBrokerSchemaReport(newDigest, health.stateVersion)
     }
     if (!health.ok) {
       await this.#rollbackOnce(
@@ -1819,7 +1886,9 @@ export class OtaLifecycle {
     commit('awaiting_connection', {}, true)
     emit(
       'awaiting_connection',
-      `candidate broker is locally healthy (health=${health.level}); waiting for control`,
+      `candidate broker is locally healthy (health=${health.level})` +
+        (kind === 'rollback' ? '; rollbackPath=explicit' : '') +
+        '; waiting for control',
       undefined,
       newDigest,
     )
@@ -1859,6 +1928,7 @@ export class OtaLifecycle {
     journal.rollbackReason = reason
     journal.rollbackTargetDigest = journal.oldDigest
     journal.rollbackStep = 'stop_candidate'
+    journal.rollbackPath = 'auto'
     journal.operationId = command.operationId
     journal.requestHash = command.requestHash
     journal.deviceId = this.#options.deviceId
@@ -1878,10 +1948,16 @@ export class OtaLifecycle {
     commit: OtaCommit,
     emit: OtaEmit,
   ): Promise<void> {
+    // This machine is only entered by automatic compensation after a failed
+    // upgrade; explicit rollbacks never degrade to it.
+    journal.rollbackPath = 'auto'
     const validation = this.#validateRollbackJournal(command, journal)
     if (validation.ok === false) {
       this.#gateRollback(command, journal, commit, emit, validation.code, validation.detail)
       return
+    }
+    if (validation.restored.length > 0) {
+      emit('rolling_back', `runtime-mutated release files restored: ${restoreSummary(validation.restored)}`)
     }
     const target = validation.target
 
@@ -1959,13 +2035,28 @@ export class OtaLifecycle {
       }
       journal.rollbackStep = 'confirm_health'
       commit('rolling_back', {}, true)
-      const health = await this.#awaitBrokerHealth(target, started.pid, started.nonce)
+      const health = await this.#awaitBrokerHealth(target, started.pid, started.nonce, {
+        // Automatic compensation must never accept the legacy liveness proof:
+        // control projects `rolled_back` as terminal without waiting for the
+        // target to become active, so the downgrade would close unverified.
+        allowLegacy: false,
+      })
       journal.rollbackHealth = {
         level: health.level,
         digest: target,
         ...(health.evidence === undefined ? {} : { evidence: health.evidence }),
       }
+      if (health.ok) {
+        this.#recordBrokerSchemaReport(target, health.stateVersion)
+      }
       if (!health.ok) {
+        const detail = `last-good broker is not healthy (${health.code}, health=${health.level}, rollbackPath=auto)`
+        if (health.code === 'LEGACY_MARKER_REQUIRED') {
+          // Fail closed without finalizing: the mutation lock stays held and
+          // the operation stays `recovery_required` for explicit recovery.
+          this.#gateRollback(command, journal, commit, emit, 'RECOVERY_REQUIRED', detail)
+          return
+        }
         await this.#finishRollback(
           'rollback_failed',
           command,
@@ -1974,9 +2065,9 @@ export class OtaLifecycle {
           emit,
           {
             code: 'RECOVERY_REQUIRED',
-            detail: `last-good broker is not healthy (${health.code}, health=${health.level})`,
+            detail,
           },
-          `last-good broker is not healthy (${health.code}, health=${health.level})`,
+          detail,
         )
         return
       }
@@ -2041,7 +2132,12 @@ export class OtaLifecycle {
     command: OperationCommand,
     journal: ActivationJournal,
   ):
-    | { ok: true; target: string; candidate: string }
+    | {
+        ok: true
+        target: string
+        candidate: string
+        restored: readonly MutableFileRestore[]
+      }
     | { ok: false; code: string; detail: string } {
     if (journal.rollbackAttempted !== true) {
       return { ok: false, code: 'ROLLBACK_JOURNAL_INVALID', detail: 'rollbackAttempted is not set' }
@@ -2149,10 +2245,22 @@ export class OtaLifecycle {
         detail: 'currentDigest meta does not match the rollback operation',
       }
     }
+    let restored: readonly MutableFileRestore[] = []
     try {
+      const releaseDir = join(this.#options.dataDir, 'releases', target)
       const manifest = readInstalledReleaseManifest(this.#options.dataDir, target)
       if (manifest.releaseDigest !== target) throw new Error('manifest digest mismatch')
-      verifyReleaseTree(join(this.#options.dataDir, 'releases', target), manifest)
+      // The target normally ran before this upgrade: restore runtime-mutated
+      // files from the install snapshot, then keep the strict tree check.
+      restored = restoreRuntimeMutableFiles(this.#options.dataDir, releaseDir, manifest)
+      if (restored.length > 0) {
+        journal.runtimeRestore = restored
+        this.#logger.warn('[starhive-supervisor] runtime-mutated release files restored', {
+          releaseDigest: target,
+          restored,
+        })
+      }
+      verifyReleaseTree(releaseDir, manifest)
       journal.rollbackTargetManifestDigest = manifest.releaseDigest
     } catch (error) {
       return {
@@ -2171,7 +2279,7 @@ export class OtaLifecycle {
         detail: 'rollback target is not proven compatible with the current schema',
       }
     }
-    return { ok: true, target, candidate }
+    return { ok: true, target, candidate, restored }
   }
 
   /** Return `ok` once no candidate process from this operation is alive. */
@@ -2434,17 +2542,25 @@ export class OtaLifecycle {
     journal.rollbackBootId = started.bootId ?? journal.rollbackBootId
     journal.rollbackStartedAt = this.#now().toISOString()
     commit('rolling_back', {}, true)
-    const health = await this.#awaitBrokerHealth(target, started.pid, freshNonce)
+    const health = await this.#awaitBrokerHealth(target, started.pid, freshNonce, {
+      allowLegacy: false,
+    })
     journal.rollbackHealth = {
       level: health.level,
       digest: target,
       ...(health.evidence === undefined ? {} : { evidence: health.evidence }),
     }
+    if (health.ok) {
+      this.#recordBrokerSchemaReport(target, health.stateVersion)
+    }
     if (!health.ok) {
+      const detail = `last-good broker is not healthy (${health.code}, health=${health.level})`
       return {
         ok: false,
-        kind: 'start_failed',
-        detail: `last-good broker is not healthy (${health.code}, health=${health.level})`,
+        // A legacy target that cannot prove the marker gate is not evidence
+        // that it is safe to close: keep the rollback gate and the lock.
+        kind: health.code === 'LEGACY_MARKER_REQUIRED' ? 'unprovable' : 'start_failed',
+        detail,
       }
     }
     journal.rollbackHealthyAt = this.#now().toISOString()
@@ -2594,16 +2710,25 @@ export class OtaLifecycle {
    * release is *proven* legacy by {@link #readyCapability}; the legacy criterion
    * is process liveness after a bounded settle, and control's target-digest
    * `/node` active remains the final success judge.
+   *
+   * The legacy downgrade is only sound for an *explicit* rollback, where control
+   * keeps the operation open until the target is active. An automatic
+   * compensation (`kind=upgrade`) has no such terminal judge: accepting
+   * liveness there would finalize `rolled_back` and release the mutation lock
+   * without control ever seeing the target active. That path therefore keeps
+   * the strict marker gate and fails closed.
    */
   async #awaitBrokerHealth(
     digest: string,
     pid: number,
     nonce: string,
+    options: { readonly allowLegacy: boolean },
   ): Promise<
     | {
         readonly ok: true
         readonly level: 'ready-marker' | 'legacy-no-marker'
         readonly evidence?: Record<string, unknown>
+        readonly stateVersion?: number
       }
     | {
         readonly ok: false
@@ -2614,6 +2739,18 @@ export class OtaLifecycle {
   > {
     const capability = this.#readyCapability(digest)
     if (capability.level === 'legacy-no-marker') {
+      if (!options.allowLegacy) {
+        return {
+          ok: false,
+          level: 'legacy-no-marker',
+          code: 'LEGACY_MARKER_REQUIRED',
+          evidence: {
+            ...capability.evidence,
+            rollbackPath: 'auto',
+            reason: 'legacy liveness downgrade is limited to an explicit rollback',
+          },
+        }
+      }
       const deadline = Date.now() + this.#readyTimeout()
       while (Date.now() <= deadline) {
         if (this.#broker.running()) break
@@ -2648,7 +2785,11 @@ export class OtaLifecycle {
         ...(capability.level === 'unknown' ? { evidence: capability.evidence } : {}),
       }
     }
-    return { ok: true, level: 'ready-marker' }
+    return {
+      ok: true,
+      level: 'ready-marker',
+      ...(ready.stateVersion === undefined ? {} : { stateVersion: ready.stateVersion }),
+    }
   }
 
   async #inspectBroker(facts: BrokerOwnershipFacts): Promise<BrokerInspection> {
@@ -2889,9 +3030,21 @@ export class OtaLifecycle {
     if (this.#options.probe !== undefined) return this.#options.probe()
     return {
       currentDigest: this.#currentDigest(),
-      stateVersion: Number(this.#options.store.getMeta('stateVersion') ?? 0),
+      // Single source: the broker's latest ready-marker report.
+      stateVersion: this.#options.store.brokerStateVersion() ?? 0,
       identityGeneration: Number(this.#options.store.getMeta('identityGeneration') ?? 1),
     }
+  }
+
+  /**
+   * Persist one broker-ready schema report. Valid reports update both the
+   * device-wide current schema version and the observed-schema record for the
+   * release that reported it; an absent/invalid report writes nothing.
+   */
+  #recordBrokerSchemaReport(digest: string, stateVersion: number | undefined): void {
+    if (stateVersion === undefined) return
+    if (!this.#options.store.recordBrokerStateVersion(stateVersion)) return
+    this.#options.store.recordReleaseCompatibility(digest, stateVersion)
   }
 
   #currentDigest(): string | null {
