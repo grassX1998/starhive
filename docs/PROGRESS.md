@@ -91,7 +91,9 @@
 
 ## GW 遗留清单（2026-11-01 oracle 闭环复核登记）
 
-**关闭回填（2026-11-02，GW-P2 执行后；编号对应上表）**：#1 部分关闭（control 子范围 guard 已上：fb13d33+18ce2ac 投递边界/独立持久化/503；B2 fence 方案实施中——oracle 二轮不接受微任务窗下限；node/租约全范围仍开放）；#2 关闭（e32dc9c+1f00708，M2 门禁保持修正中）；#3 关闭（e625622，B6 生产 schema 上报链路补通中）；#4 关闭（26ae0d0/602f0cd，冻结导出面逐名一致）；#5 关闭（010be8e 启动扫描收敛）；#6 关闭（0516401+d3a4c1a compatibleUpTo 门禁）；#7 维持开放（用户裁定搁置，trustedOrigins 受控缓解在 03a4cd0）；#8 维持开放（用户裁定搁置；取证=TCP 2222 超时未达握手，待机主 Windows 侧核对）；#9 关闭（2026-11-02 用户裁决删除，2046ee3 执行）。真实门禁回执：.tmp/p2/real-gate-receipt.txt（最终 HEAD 19/19+TTY 链路 PASS，RELEASE_DIR/digest/HEAD 在文件头）。
+| 10 | release 树非真不可变：runtime profile 启动时原地改写 release 内 cordis.yml | 现以安装期快照回填缓解（b6f39b7）；根治=运行时合并 profile 移出 release 目录，属 release 内容变更 | node | 下次 release 布局变更 WP | 运行时零写入 release 目录 |
+
+**关闭回填（2026-11-02，GW-P2 执行后；编号对应上表）**：#1 部分关闭（control 子范围 guard 已上：fb13d33+18ce2ac 投递边界/独立持久化/503；B2 fence 已闭环（62c9855+b6f39b7：授权与投递两路径均进栅栏）；node/租约全范围仍开放）；#2 关闭（e32dc9c+1f00708，M2 已闭环（unknown 保持门禁，b6f39b7）；#3 关闭（e625622，B6 已闭环（marker 单源+register 上报+control 持久化，b6f39b7）；#4 关闭（26ae0d0/602f0cd，冻结导出面逐名一致）；#5 关闭（010be8e 启动扫描收敛）；#6 关闭（0516401+d3a4c1a compatibleUpTo 门禁）；#7 维持开放（用户裁定搁置，trustedOrigins 受控缓解在 03a4cd0）；#8 维持开放（用户裁定搁置；取证=TCP 2222 超时未达握手，待机主 Windows 侧核对）；#9 关闭（2026-11-02 用户裁决删除，2046ee3 执行）。真实门禁回执：.tmp/p2/real-gate-receipt.txt（最终 HEAD 19/19+TTY 链路 PASS，RELEASE_DIR/digest/HEAD 在文件头）。
 
 未完成项逐条显式登记（owner = 责任车道/人，触发条件 = 何时必须处理）。关闭时在本表标注「已关闭」并附证据或提交，不删除行。
 
@@ -114,3 +116,4 @@
 | 2026-11-02 | **GW-P2 第二批**：P2-2 rolling_back 中断恢复（e32dc9c：journal v2 六步机+归属核对+32 例注入矩阵+真实 SIGKILL 2 例）；P2-5b gateway 定向恢复（010be8e：intent 冻结 0005+目标锁+A/B/C 收敛+真实本地与 loopback SSH 矩阵） | 完成 | 全仓 1641 测试/typecheck/lint/selftest/docs 全绿 |
 | 2026-11-02 | **GW-P2 第三批**：P2-4a devices 域拆分（26ae0d0：api.ts 888→334+deployment.ts 1668→275，冻结导出面逐名一致）；P2-4b api 层拆分（602f0cd：handlers 1577→91+8 route factories、tty 1360→783+6 模块，105 端点 diff 为空）；真实门禁 gw-local-up --real-release 19/19 PASS（真实 HOME 零触碰） | 完成 | 记录既有死代码/边界 3 处未顺手改（managedSessionCount/#defaultToolchainManifestId/v2 detach 无 epoch 仅本地解绑）；生产仍运行第一批构建，切换待用户授权 |
 | 2026-11-02 | **GW-P2 oracle 二轮修复**：B1 outbox 退避防饿死（a136904，100 blocked+1 reconcile 同轮送达证明）；B2 fence 方案（62c9855，预写栅栏+全授权点 settle+启动 FENCE_UNCLEARED 暂停，崩溃窗复现路径闭合——替代 oracle 不接受的微任务下限）；B4 锁获取三态+stamp 栅栏（a136904，真实 sshd：坏锁不覆盖/stamp 失败中止零副作用）；B6 生产 schema 上报链路（2467cba，broker-ready 第 4 行=appliedMigrations，e2e 去 probe 常量）；M2 unknown 保持 recovery_required 持锁不 finalize（2467cba）。全仓 1668 测试/typecheck/lint/selftest/docs 绿 | 完成 | M4 新制品真实 A→B→A 门禁进行中；oracle 三轮待其回执 |
+| 2026-11-02 | **GW-P2 oracle 三轮修复+真实往返门禁收口**（b6f39b7）：投递进 fence/stateVersion 单源/legacy 限显式回滚/register 上报 schema（devices/0009，未知 STATE_VERSION_UNKNOWN）/成功 settle 推送（devices/0010，修成功升级永久占锁）/运行时快照回填（修 release 内 profile 被运行改写致回滚树校验失败；新遗留 #10 记根治项）；**无手填真实往返门禁 25/25 PASS**（R1 fbbaded2→R2 31e51e35→回滚 R1，基线/门禁全 marker 事实）；全仓 1698 测试/typecheck/lint/selftest/docs 绿；回执 .tmp/p2/real-gate-receipt.txt FINAL PASS 段 | 完成 | oracle 四轮终裁后执行已批准的生产切换 |
