@@ -101,12 +101,24 @@ export const STARHIVE_API_PATH = '/api/starhive'
 export const STARHIVE_API_CHANNEL = '/api'
 export const STARHIVE_API_ENDPOINT = 'starhive'
 
+/** Enrollment origin policy shared by the RPC dispatcher and reveal route. */
+export interface EnrollmentApiConfig {
+  /**
+   * Explicit management origins accepted as trusted even when a carrier
+   * rewrites the request URL (DSH rewrites it to `http://dsh.internal`).
+   * Keep empty unless the deployment deliberately accepts that entry.
+   */
+  trustedOrigins?: string[]
+}
+
 /** Plugin config: the M1 single web-user principal. */
 export interface Config {
   /** Principal userId used when no token is configured. */
   webUserId?: string
   /** Optional policy static token; when present it is authenticated at apply. */
   webUserToken?: string
+  /** Enrollment-origin allowlist; never implies a general private-net trust. */
+  enrollment?: EnrollmentApiConfig
 }
 
 /** Schemastery validator for {@link Config}. */
@@ -115,6 +127,11 @@ export const Config: Schema<Config> = Schema.object({
   webUserToken: Schema.string()
     .required(false)
     .description('policy static token; authenticates webUserId at apply time'),
+  enrollment: Schema.object({
+    trustedOrigins: Schema.array(Schema.string())
+      .default([])
+      .description('explicit origins trusted for enrollment reveal behind a URL-rewriting carrier'),
+  }).default({ trustedOrigins: [] }),
 })
 
 /** Structural slice of the Host Connection service this plugin uses. */
@@ -201,6 +218,7 @@ function createRouteFetch(handler: StarhiveApiHandler): (request: Request) => Pr
       call.data.payload ?? {},
       request.signal,
       undefined,
+      { origin: request.headers.get('origin') ?? undefined },
     )
     return serverResponse(envelope.data.rpcId, result)
   }
@@ -258,10 +276,17 @@ export function apply(ctx: Context, config: Config): void {
     relay,
     agents,
     agentSessions,
-    inventory: () =>
-      publishedArtifacts === undefined
-        ? { manifests: [], defaultId: DEFAULT_TOOLCHAIN_MANIFEST_ID }
-        : artifactsManifestInventory(publishedArtifacts),
+    inventory: () => {
+      const initialReleaseDigest = transport.enrollmentService?.initialReleaseDigest
+      if (publishedArtifacts === undefined) {
+        return {
+          manifests: [],
+          defaultId: DEFAULT_TOOLCHAIN_MANIFEST_ID,
+          ...(initialReleaseDigest === undefined ? {} : { initialReleaseDigest }),
+        }
+      }
+      return artifactsManifestInventory(publishedArtifacts, initialReleaseDigest)
+    },
   })
   const tty = new TtyApiService({
     store,
@@ -355,7 +380,10 @@ export function apply(ctx: Context, config: Config): void {
       gateways: new GatewayApiService(gateways),
       ...(enrollmentAdmin === undefined ? {} : { enrollmentAdmin }),
     },
-    { principal },
+    {
+      principal,
+      trustedOrigins: config.enrollment?.trustedOrigins ?? [],
+    },
   )
 
   const disposeRoute = portal.fetch.register({
@@ -376,7 +404,9 @@ export function apply(ctx: Context, config: Config): void {
       path: ENROLLMENT_REVEAL_PATH,
       methods: ['POST'],
       requestBody: 'buffered',
-      fetch: createEnrollmentRevealFetch(enrollmentAdmin),
+      fetch: createEnrollmentRevealFetch(enrollmentAdmin, {
+        trustedOrigins: config.enrollment?.trustedOrigins ?? [],
+      }),
     })
     ctx.effect(
       () => () => void disposeReveal(),
@@ -404,6 +434,7 @@ export type {
   StarhiveApiFailure,
   StarhiveApiHandler,
   StarhiveApiOptions,
+  StarhiveApiRequestContext,
   StarhiveApiResult,
 } from './handlers.js'
 export {

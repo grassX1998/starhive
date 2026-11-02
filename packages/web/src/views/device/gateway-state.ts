@@ -26,6 +26,12 @@ export interface GatewayProjection {
   readonly observedAt?: string
   readonly entries: readonly string[]
   readonly lastCheckedAt?: string
+  /**
+   * Server-authoritative enrollment-origin trust for the current request.
+   * Absent means the observation did not carry the marker; callers must not
+   * infer trust from gateway health.
+   */
+  readonly enrollmentOriginTrusted?: boolean
 }
 
 function checkSet(checks: readonly GatewayCheckView[]): {
@@ -60,6 +66,7 @@ export function projectGateway(input: {
   readonly status: GatewayStatusView | null
   readonly gateway: GatewayView | null
   readonly observationError: boolean
+  readonly enrollmentOriginTrusted?: boolean
 }): GatewayProjection {
   const gateway = input.status?.gateway ?? input.gateway
   const lastCheckedAt = gateway?.lastCheckedAt ?? gateway?.updatedAt
@@ -68,6 +75,9 @@ export function projectGateway(input: {
     observedAt: ageOf(lastCheckedAt),
     lastCheckedAt,
     entries,
+    ...(input.enrollmentOriginTrusted === undefined
+      ? {}
+      : { enrollmentOriginTrusted: input.enrollmentOriginTrusted }),
   }
 
   if (gateway === null) {

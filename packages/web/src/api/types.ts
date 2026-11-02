@@ -424,6 +424,8 @@ export interface ToolchainManifestView {
 export interface ToolchainManifestsView {
   readonly manifests: readonly ToolchainManifestView[]
   readonly defaultId: string
+  /** Authoritative first-install target from the control bootstrap config. */
+  readonly initialReleaseDigest?: string
 }
 
 // ---------------------------------------------------------------------------

@@ -40,6 +40,12 @@ export interface PublishedManifestView {
 export interface PublishedManifestInventory {
   readonly manifests: readonly PublishedManifestView[]
   readonly defaultId: string
+  /**
+   * Authoritative first-install target from the bootstrap config. Absent when
+   * the deployment has no configured initial release; callers must then fall
+   * back to `defaultId` and say so.
+   */
+  readonly initialReleaseDigest?: string
 }
 
 /** Read-only OTA release catalog backed by the published artifact set. */
@@ -64,6 +70,7 @@ export function artifactsReleaseCatalog(
 /** Manifest picker rows in newest-first publication order. */
 export function artifactsManifestInventory(
   source: PublishedReleaseSource,
+  initialReleaseDigest?: string,
 ): PublishedManifestInventory {
   const manifests = source.published.map((release) => ({
     // The release digest is the only stable public id; no local directory.
@@ -78,5 +85,6 @@ export function artifactsManifestInventory(
   return {
     manifests,
     defaultId: manifests[0]?.id ?? '',
+    ...(initialReleaseDigest === undefined ? {} : { initialReleaseDigest }),
   }
 }

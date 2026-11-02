@@ -691,12 +691,40 @@ export class EnrollmentAdminService implements EnrollmentAdminPort {
   }
 }
 
+/** Canonicalize one configured/observed origin; malformed values never match. */
+function canonicalOrigin(value: string): string | undefined {
+  try {
+    return new URL(value).origin
+  } catch {
+    return undefined
+  }
+}
+
+/** Exact origin membership in the configured trusted-origin allowlist. */
+export function isTrustedOrigin(
+  origin: string | null | undefined,
+  trustedOrigins: readonly string[],
+): boolean {
+  if (origin === null || origin === undefined || origin.length === 0) return false
+  const observed = canonicalOrigin(origin)
+  if (observed === undefined) return false
+  return trustedOrigins.some((candidate) => canonicalOrigin(candidate) === observed)
+}
+
 /**
  * Same-origin / Fetch-Metadata fence for the sensitive route. Connection
  * already authenticates the owner Peer; this is defense in depth against a
  * cross-site POST that somehow reaches the route.
+ *
+ * A reverse proxy/carrier may rewrite the request URL (DSH rewrites it to
+ * `http://dsh.internal`), so a real Origin is accepted when it is either the
+ * rewritten same origin or an explicitly configured trusted origin. Private
+ * networks are never trusted implicitly.
  */
-export function isSameOriginRequest(request: Request): boolean {
+export function isSameOriginRequest(
+  request: Request,
+  trustedOrigins: readonly string[] = [],
+): boolean {
   const origin = request.headers.get('origin')
   if (origin !== null) {
     let expected: string
@@ -705,7 +733,7 @@ export function isSameOriginRequest(request: Request): boolean {
     } catch {
       return false
     }
-    if (origin !== expected) return false
+    if (origin !== expected && !isTrustedOrigin(origin, trustedOrigins)) return false
   }
   const site = request.headers.get('sec-fetch-site')
   if (site !== null && site !== 'same-origin' && site !== 'none') return false
@@ -718,13 +746,15 @@ export function isSameOriginRequest(request: Request): boolean {
  */
 export function createEnrollmentRevealFetch(
   service: Pick<EnrollmentAdminService, 'reveal'>,
+  options: { readonly trustedOrigins?: readonly string[] } = {},
 ): (request: Request) => Promise<Response> {
+  const trustedOrigins = options.trustedOrigins ?? []
   return async (request) => {
     try {
       if (request.method !== 'POST') {
         throw new EnrollmentAdminError('METHOD_NOT_ALLOWED', 405, 'reveal requires POST')
       }
-      if (!isSameOriginRequest(request)) {
+      if (!isSameOriginRequest(request, trustedOrigins)) {
         throw new EnrollmentAdminError('INVALID_REQUEST', 403, 'untrusted request origin')
       }
       let raw: unknown

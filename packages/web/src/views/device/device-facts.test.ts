@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { DeviceV2View } from '../../api/types'
 import {
+  canApprovePending,
   connectionFacts,
   installStage,
   maintenanceGate,
+  pendingRegistrationFacts,
   revokeAvailability,
   revokeHasConflict,
   sampleLabel,
@@ -142,5 +144,59 @@ describe('device fact projections', () => {
     const facts = selfReportedFacts(device({ capabilities: { os: 'linux', arch: 'x64' } }))
     expect(facts.find((fact) => fact.label === '系统')?.value).toBe('linux')
     expect(facts.find((fact) => fact.label === '运行角色')?.value).toBe('—')
+  })
+})
+
+describe('pendingRegistrationFacts', () => {
+  function pending(overrides: Partial<DeviceV2View> = {}): DeviceV2View {
+    return device({
+      approval: { ...device().approval, state: 'pending' },
+      identity: {},
+      connection: { phase: 'disconnected' },
+      dispatchable: false,
+      deployment: { state: 'queued' },
+      ...overrides,
+    })
+  }
+
+  it('never calls a legacy no-SPKI/no-operation row installed and keeps reject available', () => {
+    const facts = pendingRegistrationFacts(pending())
+    expect(facts.legacy).toBe(true)
+    expect(facts.heading).toBe('尚无安装/连接事实')
+    expect(facts.heading).not.toContain('安装完成')
+    expect(facts.checkDisabled).toBe(true)
+    expect(facts.approveDisabled).toBe(true)
+    expect(canApprovePending(facts, true, false)).toBe(false)
+    expect(facts.rejectDisabled).toBe(false)
+    expect(facts.fingerprintTitle).toContain('旧登记')
+    expect(facts.fingerprintCopy).toContain('旧登记')
+  })
+
+  it('does not label a new pending row without a fingerprint as legacy', () => {
+    const facts = pendingRegistrationFacts(
+      pending({ deployment: { operationId: 'op_install', state: 'installing' } }),
+    )
+    expect(facts.legacy).toBe(false)
+    expect(facts.heading).toContain('安装仍在进行')
+    expect(facts.fingerprintTitle).not.toContain('旧登记')
+    expect(facts.fingerprintCopy).not.toContain('旧登记')
+    expect(facts.checkDisabled).toBe(true)
+    expect(facts.rejectDisabled).toBe(false)
+  })
+
+  it('requires the explicit fingerprint check before a new pending row can be approved', () => {
+    const facts = pendingRegistrationFacts(
+      pending({
+        identity: { spkiSha256: 'SHA256:abc' },
+        deployment: { operationId: 'op_install', state: 'installing' },
+      }),
+    )
+    expect(facts.legacy).toBe(false)
+    expect(facts.checkDisabled).toBe(false)
+    expect(facts.approveDisabled).toBe(false)
+    expect(canApprovePending(facts, false, false)).toBe(false)
+    expect(canApprovePending(facts, true, false)).toBe(true)
+    expect(canApprovePending(facts, true, true)).toBe(false)
+    expect(facts.rejectDisabled).toBe(false)
   })
 })

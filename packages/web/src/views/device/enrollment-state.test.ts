@@ -3,8 +3,10 @@ import {
   copyCommandText,
   enrollmentErrorCopy,
   enrollmentReducer,
+  enrollmentReleaseTarget,
   formatCountdown,
   initialEnrollmentState,
+  isTrustedManagementOrigin,
   joinBlocker,
   ticketListLabel,
   ticketTerminalCopy,
@@ -127,9 +129,43 @@ describe('enrollment preflight and helpers', () => {
     }
     expect(joinBlocker({ ...base, routeReady: false })).toContain('route')
     expect(joinBlocker({ ...base, releaseReady: false })).toContain('初始 release')
-    expect(joinBlocker({ ...base, trusted: false })).toContain('不可信')
+    expect(joinBlocker({ ...base, trusted: false })).toContain('受信来源')
     expect(joinBlocker({ ...base, gatewayHealth: 'route-down' })).toContain('Gateway')
     expect(joinBlocker(base)).toBeUndefined()
+  })
+
+  it('accepts the server trusted marker in addition to the local fast path', () => {
+    const insecure = { isSecureContext: false, protocol: 'http:', hostname: '10.156.217.13' }
+    expect(isTrustedManagementOrigin(insecure)).toBe(false)
+    expect(isTrustedManagementOrigin(insecure, true)).toBe(true)
+    expect(isTrustedManagementOrigin(insecure, false)).toBe(false)
+    expect(isTrustedManagementOrigin({ ...insecure, hostname: 'localhost' })).toBe(true)
+    expect(isTrustedManagementOrigin({ ...insecure, protocol: 'https:' })).toBe(true)
+    // Unknown marker keeps the conservative local decision.
+    expect(isTrustedManagementOrigin(insecure, undefined)).toBe(false)
+  })
+
+  it('prefers the configured initial release and labels the published fallback', () => {
+    const initial = 'a'.repeat(64)
+    expect(
+      enrollmentReleaseTarget({
+        manifests: [{ id: 'b'.repeat(64), releaseDigest: 'b'.repeat(64) }],
+        defaultId: 'b'.repeat(64),
+        initialReleaseDigest: initial,
+      }),
+    ).toEqual({ digest: initial, source: 'initial', ready: true })
+
+    expect(
+      enrollmentReleaseTarget({
+        manifests: [
+          { id: 'b'.repeat(64), releaseDigest: 'b'.repeat(64) },
+          { id: 'a'.repeat(64), releaseDigest: 'a'.repeat(64) },
+        ],
+        defaultId: 'a'.repeat(64),
+      }),
+    ).toEqual({ digest: 'a'.repeat(64), source: 'fallback', ready: true })
+
+    expect(enrollmentReleaseTarget({ manifests: [], defaultId: '' })).toEqual({ ready: false })
   })
 
   it('labels ticket list states without exposing a secret', () => {

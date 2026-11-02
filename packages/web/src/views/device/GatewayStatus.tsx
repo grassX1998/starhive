@@ -23,10 +23,12 @@ export function GatewayStatus({
   const [status, setStatus] = useState<GatewayStatusView | null>(null)
   const [observationError, setObservationError] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [originTrusted, setOriginTrusted] = useState<boolean | undefined>(undefined)
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
       const list = await api.gatewaysList()
+      setOriginTrusted(list.enrollmentOriginTrusted)
       const first = list.gateways[0] ?? null
       setGateway(first)
       if (first === null) {
@@ -43,6 +45,7 @@ export function GatewayStatus({
         setObservationError(true)
       }
     } catch {
+      // Keep the last authoritative marker; a failed refresh is not evidence.
       setGateway(null)
       setStatus(null)
       setObservationError(true)
@@ -57,11 +60,24 @@ export function GatewayStatus({
     return () => window.clearInterval(timer)
   }, [refresh])
 
-  const projection: GatewayProjection = projectGateway({ status, gateway, observationError })
+  const projection: GatewayProjection = projectGateway({
+    status,
+    gateway,
+    observationError,
+    ...(originTrusted === undefined ? {} : { enrollmentOriginTrusted: originTrusted }),
+  })
 
   useEffect(() => {
-    onProjection(projectGateway({ status, gateway, observationError }), gateway)
-  }, [gateway, observationError, onProjection, status])
+    onProjection(
+      projectGateway({
+        status,
+        gateway,
+        observationError,
+        ...(originTrusted === undefined ? {} : { enrollmentOriginTrusted: originTrusted }),
+      }),
+      gateway,
+    )
+  }, [gateway, observationError, onProjection, originTrusted, status])
 
   return (
     <section

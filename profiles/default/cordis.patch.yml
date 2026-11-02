@@ -198,6 +198,12 @@
       config:
         webUserId: web
         webUserToken: 'starhive-m1-web'
+        # Controlled ZT-HTTP acceptance (user-approved 2026-11-02): DSH
+        # rewrites request URLs to http://dsh.internal, so the real browser
+        # Origin must be explicitly trusted for enrollment reveal/preflight.
+        enrollment:
+          trustedOrigins:
+            - http://10.156.217.13:3081
 
 # RV-3: magpie (Anthropic Messages 兼容网关). `apiKeyEnv` is a credential
 # reference name, never the secret; the value resolves from the launch

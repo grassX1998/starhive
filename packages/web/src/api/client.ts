@@ -128,7 +128,11 @@ export interface StarhiveApi {
    * {@link StarhiveApiError}. Callers hold the returned text in memory only.
    */
   revealEnrollmentCommand(input: { requestKey: string; ticketId: string }): Promise<string>
-  gatewaysList(): Promise<{ readonly gateways: readonly GatewayView[] }>
+  gatewaysList(): Promise<{
+    readonly gateways: readonly GatewayView[]
+    /** Server-authoritative answer: this request's real Origin is trusted. */
+    readonly enrollmentOriginTrusted: boolean
+  }>
   gatewaysGet(gatewayId: string): Promise<{ readonly gateway: GatewayView }>
   gatewayStatus(gatewayId: string): Promise<GatewayStatusView>
   devicesApprove(input: {

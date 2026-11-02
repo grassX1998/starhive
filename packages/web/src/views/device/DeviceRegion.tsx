@@ -30,7 +30,12 @@ import { PendingApprovalPanel } from './DeviceApproval'
 import { DeviceDetails } from './DeviceDetails'
 import { DeviceList } from './DeviceList'
 import { EnrollmentTicketDialog } from './EnrollmentTicketDialog'
-import { isTrustedManagementOrigin, type JoinPreflight } from './enrollment-state'
+import {
+  enrollmentReleaseTarget,
+  isTrustedManagementOrigin,
+  type EnrollmentReleaseSource,
+  type JoinPreflight,
+} from './enrollment-state'
 import type { GatewayProjection } from './gateway-state'
 import { LifecycleOperations } from './LifecycleOperations'
 import { Modal } from './Modal'
@@ -68,9 +73,9 @@ export function DeviceRegion({ api }: { api: StarhiveApi }) {
   const [loadingDevices, setLoadingDevices] = useState(true)
   const [gateway, setGateway] = useState<GatewayProjection | null>(null)
   const [releaseDigest, setReleaseDigest] = useState<string | undefined>()
+  const [releaseSource, setReleaseSource] = useState<EnrollmentReleaseSource | undefined>()
   const [releaseReady, setReleaseReady] = useState(false)
   const [operation, setOperation] = useState<DeploymentOperationView | null>(null)
-  const [trusted] = useState(() => isTrustedManagementOrigin())
 
   operationsRef.current = operations
 
@@ -130,21 +135,23 @@ export function DeviceRegion({ api }: { api: StarhiveApi }) {
     return () => window.clearInterval(timer)
   }, [refreshDevices])
 
-  // Initial-release target for enrollment: sources are the existing published
-  // manifests; the UI never lets the user type an arbitrary URL.
+  // Initial-release target for enrollment: the configured bootstrap release is
+  // authoritative; the published default row is only a labelled fallback. The
+  // UI never lets the user type an arbitrary URL.
   useEffect(() => {
     let cancelled = false
     const load = async (): Promise<void> => {
       try {
         const result = await api.manifests()
         if (cancelled) return
-        const chosen =
-          result.manifests.find((manifest) => manifest.id === result.defaultId) ?? result.manifests[0]
-        setReleaseDigest(chosen?.releaseDigest)
-        setReleaseReady(chosen !== undefined)
+        const target = enrollmentReleaseTarget(result)
+        setReleaseDigest(target.digest)
+        setReleaseSource(target.source)
+        setReleaseReady(target.ready)
       } catch {
         if (!cancelled) {
           setReleaseDigest(undefined)
+          setReleaseSource(undefined)
           setReleaseReady(false)
         }
       }
@@ -470,12 +477,15 @@ export function DeviceRegion({ api }: { api: StarhiveApi }) {
     dialog.kind === 'terminate' ? agents.find((agent) => agent.id === dialog.agentId) : undefined
 
   const gatewayProjection = gateway
+  // Local secure-context/loopback fast path OR the server-authoritative marker.
+  const trusted = isTrustedManagementOrigin(undefined, gatewayProjection?.enrollmentOriginTrusted)
   const preflight: JoinPreflight = {
     trusted,
     routeReady: gatewayProjection?.health === 'healthy',
     releaseReady,
     gatewayHealth: gatewayProjection?.health ?? 'unknown',
     ...(releaseDigest === undefined ? {} : { releaseDigest }),
+    ...(releaseSource === undefined ? {} : { releaseSource }),
   }
   const gatewayAddress = gatewayProjection?.entries.join(' / ') ?? ''
   const onGatewayProjection = useCallback(

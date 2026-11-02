@@ -15,10 +15,12 @@ import { ErrorNotice } from './ErrorNotice'
 import { Modal } from './Modal'
 import { newRequestKey } from './common'
 import {
+  canApprovePending,
   connectionFacts,
   identityLabel,
   installLabel,
   installStage,
+  pendingRegistrationFacts,
   selfReportedFacts,
 } from './device-facts'
 
@@ -98,6 +100,7 @@ export function PendingApprovalPanel({
   const spki = device.identity.spkiSha256
   const stage = installStage(device, operation)
   const connection = connectionFacts(device, operation)
+  const registration = pendingRegistrationFacts(device, operation)
 
   const approve = async (): Promise<void> => {
     if (spki === undefined || busy !== null) return
@@ -154,12 +157,8 @@ export function PendingApprovalPanel({
           <p className="sh-device-eyebrow">
             待审批 / {device.name}
           </p>
-          <h2>
-            {stage === 'installing'
-              ? '设备已申领身份，安装仍在进行'
-              : stage === 'failed'
-                ? '安装失败，设备仍待审批'
-                : '安装完成，不代表可以使用'}
+          <h2 data-device-pending-heading>
+            {registration.heading}
           </h2>
         </div>
         <span className="sh-badge" data-device-identity-badge>
@@ -230,9 +229,13 @@ export function PendingApprovalPanel({
         </div>
       ) : null}
       {spki === undefined ? (
-        <div className="sh-device-notice" data-device-spki-missing>
-          <strong>缺少权威指纹</strong>
-          <p>不能批准或复制；请刷新登记信息。</p>
+        <div
+          className="sh-device-notice"
+          data-device-spki-missing
+          data-device-legacy={registration.legacy ? 'true' : 'false'}
+        >
+          <strong>{registration.fingerprintTitle}</strong>
+          <p>{registration.fingerprintCopy}</p>
         </div>
       ) : null}
 
@@ -241,7 +244,7 @@ export function PendingApprovalPanel({
           type="checkbox"
           data-device-approve-check
           checked={checked}
-          disabled={spki === undefined || busy !== null}
+          disabled={registration.checkDisabled || busy !== null}
           onChange={(event) => setChecked(event.target.checked)}
         />
         我已核对目标设备本地 SPKI，与上方完全一致
@@ -251,7 +254,7 @@ export function PendingApprovalPanel({
           type="button"
           className="sh-button"
           data-device-reject
-          disabled={busy !== null}
+          disabled={registration.rejectDisabled || busy !== null}
           onClick={() => setRejectOpen(true)}
         >
           拒绝申请…
@@ -260,7 +263,7 @@ export function PendingApprovalPanel({
           type="button"
           className="sh-button sh-button-primary"
           data-device-approve
-          disabled={spki === undefined || !checked || busy !== null}
+          disabled={!canApprovePending(registration, checked, busy !== null)}
           onClick={() => void approve()}
         >
           {busy === 'approve' ? '批准中…' : '批准此设备'}

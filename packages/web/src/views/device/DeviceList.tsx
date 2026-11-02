@@ -20,6 +20,7 @@ import {
   installLabel,
   installStage,
   isUninstalledOperation,
+  pendingRegistrationFacts,
   sampleLabel,
   sampleLabelFor,
 } from './device-facts'
@@ -97,6 +98,8 @@ export function DeviceList({
         {preflight.releaseReady
           ? `release ${preflight.releaseDigest?.slice(0, 12) ?? '已发布'}`
           : '无可安装初始 release'}
+        {preflight.releaseSource === 'fallback' ? '（回落发布清单最新，未配置初始 release）' : ''}
+        {preflight.releaseSource === 'initial' ? '（bootstrap 配置的初始 release）' : ''}
         {gatewayAddress === '' ? '' : ` · 经由 ${gatewayAddress}`}
       </p>
 
@@ -321,11 +324,13 @@ function PendingCard({
   onDetails: () => void
 }) {
   const stage = installStage(device)
+  const registration = pendingRegistrationFacts(device)
   const spki = device.identity.spkiSha256
   return (
     <article
       className={`sh-device-pending${selected ? ' is-current' : ''}`}
       data-device-pending={device.id}
+      data-device-legacy={registration.legacy ? 'true' : 'false'}
     >
       <button
         type="button"
@@ -335,13 +340,21 @@ function PendingCard({
         onClick={onSelect}
       >
         <strong>{device.name}</strong>
-        <span>{identityLabel(device.approval.state)}</span>
+        <span>
+          {identityLabel(device.approval.state)}
+          {registration.legacy ? ' · 旧登记' : ''}
+        </span>
       </button>
       <p>安装 · {installLabel(stage)}</p>
       <p className="sh-device-mono">自报：{selfReportLine(device)}</p>
       <code className="sh-device-fingerprint" title={spki ?? '缺失'}>
-        {spki ?? '权威 SPKI 缺失'}
+        {spki ?? (registration.legacy ? '旧登记 · 无权威 SPKI' : '权威 SPKI 缺失')}
       </code>
+      {spki === undefined ? (
+        <p className="sh-device-note" data-device-pending-hint>
+          {registration.fingerprintCopy}
+        </p>
+      ) : null}
       <p className="sh-device-mono">
         revision {device.approval.revision} · {device.approval.enrollmentId}
       </p>

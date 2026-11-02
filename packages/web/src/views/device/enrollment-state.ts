@@ -147,17 +147,51 @@ export interface JoinPreflight {
   readonly releaseReady: boolean
   readonly gatewayHealth: GatewayHealth
   readonly releaseDigest?: string
+  /** How the initial-release target was chosen; absent on non-manifest paths. */
+  readonly releaseSource?: EnrollmentReleaseSource
 }
 
 /** The disabled reason shown next to "生成入域命令". */
 export function joinBlocker(preflight: JoinPreflight): string | undefined {
   if (!preflight.routeReady) return '未配置有效 gateway route，不能生成入域命令'
   if (!preflight.releaseReady) return '暂无可安装的初始 release，不能生成入域命令'
-  if (!preflight.trusted) return '管理连接不可信，请使用 HTTPS 或可信本机地址'
+  if (!preflight.trusted) {
+    return '管理连接不可信：需 HTTPS 或管理员将该地址列入受信来源'
+  }
   if (preflight.gatewayHealth !== 'healthy') {
     return 'Gateway / control 路由尚不可确认，请先检查连接路径'
   }
   return undefined
+}
+
+export type EnrollmentReleaseSource = 'initial' | 'fallback'
+
+export interface EnrollmentReleaseTarget {
+  readonly digest?: string
+  readonly source?: EnrollmentReleaseSource
+  readonly ready: boolean
+}
+
+/**
+ * Choose the enrollment target: the configured bootstrap initial release wins;
+ * only when it is absent do we fall back to the published default row. The
+ * fallback is labelled so the UI never presents "latest published" as the
+ * authoritative initial release.
+ */
+export function enrollmentReleaseTarget(inventory: {
+  readonly manifests: readonly { readonly id: string; readonly releaseDigest: string }[]
+  readonly defaultId: string
+  readonly initialReleaseDigest?: string
+}): EnrollmentReleaseTarget {
+  if (inventory.initialReleaseDigest !== undefined) {
+    return { digest: inventory.initialReleaseDigest, source: 'initial', ready: true }
+  }
+  const chosen =
+    inventory.manifests.find((manifest) => manifest.id === inventory.defaultId) ??
+    inventory.manifests[0]
+  return chosen === undefined
+    ? { ready: false }
+    : { digest: chosen.releaseDigest, source: 'fallback', ready: true }
 }
 
 export function formatCountdown(expiresAt: string | undefined, now: number): string {
@@ -256,12 +290,21 @@ export function ticketTerminalCopy(state: EnrollmentTicketStateView): {
   }
 }
 
-/** A real token may only be shown on a trusted management origin. */
-export function isTrustedManagementOrigin(scope?: {
-  readonly isSecureContext?: boolean
-  readonly protocol?: string
-  readonly hostname?: string
-}): boolean {
+/**
+ * A real token may only be shown on a trusted management origin. Local
+ * secure-context/loopback is a fast path; the server's authoritative
+ * `enrollmentOriginTrusted` marker covers HTTPS-fronted carrier entries and
+ * is conservative when absent (`undefined` adds nothing).
+ */
+export function isTrustedManagementOrigin(
+  scope?: {
+    readonly isSecureContext?: boolean
+    readonly protocol?: string
+    readonly hostname?: string
+  },
+  serverTrusted?: boolean,
+): boolean {
+  if (serverTrusted === true) return true
   const current =
     scope ??
     (typeof globalThis.location === 'undefined'

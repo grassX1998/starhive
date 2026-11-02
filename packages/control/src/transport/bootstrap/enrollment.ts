@@ -627,6 +627,11 @@ export class BootstrapEnrollmentService {
   // public material
   // -------------------------------------------------------------------------
 
+  /** Configured first-install target; absent when bootstrapping without one. */
+  get initialReleaseDigest(): string | undefined {
+    return this.#initialReleaseDigest
+  }
+
   buildPublicDescriptor(): BootstrapPublicDescriptor {
     return {
       schemaVersion: 1,

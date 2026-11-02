@@ -145,6 +145,63 @@ export function installLabel(stage: InstallStage): string {
   }
 }
 
+/** Pending copy/actions for one registration, derived from real facts only. */
+export interface PendingRegistrationFacts {
+  /** Migrated old row: no authoritative fingerprint and never an operation. */
+  readonly legacy: boolean
+  readonly heading: string
+  readonly fingerprintTitle: string
+  readonly fingerprintCopy: string
+  readonly checkDisabled: boolean
+  readonly approveDisabled: boolean
+  readonly rejectDisabled: boolean
+}
+
+/**
+ * Legacy registrations (migrated rows with no SPKI and no operation) are never
+ * going to connect; call them "旧登记" and keep reject available. A new pending
+ * row that merely lacks a fingerprint is not called legacy.
+ */
+export function pendingRegistrationFacts(
+  device: DeviceV2View,
+  operation?: DeploymentOperationView | null,
+): PendingRegistrationFacts {
+  const stage = installStage(device, operation)
+  const legacy =
+    device.approval.state === 'pending' &&
+    device.identity.spkiSha256 === undefined &&
+    device.deployment.operationId === undefined
+  const missing = device.identity.spkiSha256 === undefined
+  const heading =
+    stage === 'installing'
+      ? '设备已申领身份，安装仍在进行'
+      : stage === 'failed'
+        ? '安装失败，设备仍待审批'
+        : legacy
+          ? '尚无安装/连接事实'
+          : '安装完成，不代表可以使用'
+  return {
+    legacy,
+    heading,
+    fingerprintTitle: legacy ? '旧登记尚无权威指纹' : '缺少权威指纹',
+    fingerprintCopy: legacy
+      ? '该登记尚未以新架构连接、没有权威指纹；不再使用的旧登记可以拒绝。'
+      : '不能批准或复制；请刷新登记信息。',
+    checkDisabled: missing,
+    approveDisabled: missing,
+    rejectDisabled: false,
+  }
+}
+
+/** Approval also requires the explicit fingerprint checkbox, never prechecked. */
+export function canApprovePending(
+  facts: PendingRegistrationFacts,
+  checked: boolean,
+  busy: boolean,
+): boolean {
+  return !facts.approveDisabled && checked && !busy
+}
+
 /** Registered digest is not proof of active business. */
 export function registeredVersionLabel(device: DeviceV2View, active: boolean): string {
   if (device.deployment.releaseDigest === undefined) return '未登记业务 current'
