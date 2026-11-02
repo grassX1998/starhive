@@ -90,12 +90,16 @@ export interface ClockStorePort {
  * Narrow guard surface injected into authorization boundaries.
  *
  * `assertSafe` commits its own transaction and must be called outside a
- * business transaction; `assertStillSafe` is read-only and may run inside one.
+ * business transaction. `assertStillSafe` runs inside the caller's transaction
+ * (it never writes through that connection); when it detects a new unsafe
+ * state it schedules an independent commit that runs immediately after the
+ * synchronous transaction has rolled back, and fails closed if that write
+ * fails.
  */
 export interface ClockGuardPort {
   /** Persist the high-water mark; throw `ClockUnsafeError` when refusing. */
   assertSafe(context: string): number
-  /** Read-only re-check immediately before a commit. */
+  /** Re-check immediately before a commit; may persist a new detection outside it. */
   assertStillSafe(context: string): number
   /** Non-retreating security time for persisted deadlines. */
   now(): number
@@ -175,6 +179,7 @@ export class ClockGuard {
   #observing = true
   #pendingDetection = false
   #pendingClear = false
+  #independentCommitScheduled = false
   #releaseCandidateMonoNs: bigint | undefined
   #rejections = 0
   #lastRefusalAuditMonoNs: bigint | undefined
@@ -254,15 +259,20 @@ export class ClockGuard {
   }
 
   /**
-   * Read-only re-check immediately before a business commit.
+   * Re-check immediately before a business commit.
    *
-   * Never writes: a newly detected rollback is held in memory and persisted by
-   * the next {@link assertSafe} or idle sample. Safe inside `withTx()`.
+   * This runs inside the caller's `withTx()`, so it must not write through the
+   * same connection (that write would join — and roll back with — the business
+   * transaction). A newly detected unsafe state is therefore rejected at once
+   * and its pause marker + watermark are committed independently on the next
+   * microtask, after the synchronous transaction has unwound. If that commit
+   * fails, the write-failure state keeps every later authorization refused.
    */
   assertStillSafe(context: string): number {
     this.#ensureLoaded()
     this.#sample()
     if (this.#paused || this.#writeFailed || this.#loadFailed) {
+      if (this.#pendingDetection) this.#scheduleIndependentCommit()
       throw this.#unsafeError(context)
     }
     return this.#securityMs
@@ -434,6 +444,25 @@ export class ClockGuard {
       ...(this.#pausedAt === undefined ? {} : { pausedAt: this.#pausedAt }),
       updatedAt: iso(this.#securityMs),
     }
+  }
+
+  /**
+   * Queue the independent pause-marker commit used by {@link assertStillSafe}.
+   *
+   * The caller is inside a synchronous `withTx()`, which unwinds (rolls back)
+   * before microtasks run — so `port.commit` starts its own transaction at the
+   * earliest point at which that is legal. Coalesced so one detection cannot
+   * queue duplicate writes.
+   */
+  #scheduleIndependentCommit(): void {
+    if (this.#loadFailed || this.#independentCommitScheduled) return
+    this.#independentCommitScheduled = true
+    queueMicrotask(() => {
+      this.#independentCommitScheduled = false
+      // A failed write sets #writeFailed, which fails every later authorization
+      // closed until the port recovers.
+      this.#tryCommit()
+    })
   }
 
   #tryCommit(audit: ClockGuardAudit | undefined = this.#pendingAudit()): boolean {

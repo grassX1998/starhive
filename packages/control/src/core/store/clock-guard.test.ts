@@ -223,7 +223,38 @@ describe('clock guard first deployment', () => {
   })
 })
 
+describe('clock guard transactional persistence', () => {
+  it('commits a pause detected inside a transaction immediately after it unwinds', async () => {
+    const h = harness()
+    h.advance(100_000)
+    h.setWall(START_WALL - 120_000)
+
+    expect(() => h.guard.assertStillSafe('test.still.safe')).toThrow(ClockUnsafeError)
+    // The independent commit is queued for the first microtask after the
+    // synchronous business transaction has rolled back.
+    await Promise.resolve()
+    expect(h.state()).toMatchObject({
+      paused: true,
+      reason: 'CLOCK_ROLLBACK',
+      watermarkMs: START_WALL + 100_000,
+    })
+  })
+
+  it('fails closed when the independent pause commit cannot be written', async () => {
+    const h = harness({ failCommit: true })
+    h.advance(100_000)
+    h.setWall(START_WALL - 120_000)
+
+    expect(() => h.guard.assertStillSafe('test.still.fail')).toThrow(ClockUnsafeError)
+    await Promise.resolve()
+    expect(() => h.guard.assertSafe('test.after.fail')).toThrow(
+      /could not be persisted.*refused/,
+    )
+  })
+})
+
 const { tempHome, openStore } = useTempStores()
+
 
 describe('clock guard store persistence', () => {
   it('persists the watermark and keeps the pause marker across reopen and rollback', () => {
@@ -274,6 +305,55 @@ describe('clock guard store persistence', () => {
         "SELECT id FROM audit_log WHERE action = 'clock.unsafe.detected'",
       ),
     ).toHaveLength(1)
+    second.close()
+  })
+
+  it('keeps a rollback detected inside a business transaction across a restart', async () => {
+    const home = tempHome()
+    const wall = { value: START_WALL }
+    let monoNs = 0n
+    const advance = (ms: number): void => {
+      wall.value += ms
+      monoNs += BigInt(ms) * 1_000_000n
+    }
+    const source = {
+      wall: () => wall.value,
+      monotonicNs: () => monoNs,
+      sampleIntervalMs: NONE,
+    }
+
+    const first = openStore({ home, clockSource: source })
+    advance(10_000)
+    first.clock.assertSafe('test.tx.initial')
+
+    // The rollback appears only inside the business transaction: nothing was
+    // persisted by the earlier assertSafe().
+    wall.value = START_WALL - 120_000
+    expect(() =>
+      first.withTx(() => {
+        first.clock.assertStillSafe('test.tx.still')
+      }),
+    ).toThrow(ClockUnsafeError)
+
+    // The business transaction rolled back; the independent marker commit lands
+    // immediately after it, before any later business work.
+    await Promise.resolve()
+    expect(
+      rawRows(
+        first.dbPath,
+        'SELECT paused, reason, watermark_ms FROM clock_guard_state WHERE id = 1',
+      )[0],
+    ).toMatchObject({
+      paused: 1,
+      reason: 'CLOCK_ROLLBACK',
+      watermark_ms: START_WALL + 10_000,
+    })
+    first.close()
+
+    // A restart at the same wall must not bypass the 60 s healthy observation.
+    const second = openStore({ home, clockSource: source })
+    expect(second.clock.status().paused).toBe(true)
+    expect(() => second.clock.assertSafe('test.tx.restart')).toThrow(ClockUnsafeError)
     second.close()
   })
 })

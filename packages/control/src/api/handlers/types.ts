@@ -30,6 +30,12 @@ export interface StarhiveApiFailure {
   readonly code: string
   readonly message: string
   readonly details: Record<string, unknown>
+  /**
+   * HTTP status for this failure, when the thrown error carries one (e.g.
+   * `ClockUnsafeError.status = 503`). Omitted for ordinary adapter errors so
+   * their legacy RPC envelope stays HTTP 200.
+   */
+  readonly status?: number
 }
 
 /** One RPC result shape (matches ConnectionRpcResult). */

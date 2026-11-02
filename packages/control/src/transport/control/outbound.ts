@@ -21,7 +21,13 @@ import {
   type EnvelopeV2,
   type EnvelopeType,
 } from '@starhive/contracts'
-import type { OutboxDrainResult, OutboxEvent, StoreService } from '../../core/store/index.js'
+import {
+  ClockUnsafeError,
+  type ClockGuardPort,
+  type OutboxDrainResult,
+  type OutboxEvent,
+  type StoreService,
+} from '../../core/store/index.js'
 import type {
   DeliveryEvent,
   DeliveryEventListener,
@@ -46,6 +52,56 @@ export const TRANSPORT_OUTBOX_TOPIC = 'transport.envelope'
 
 type AckOutcome = 'ack' | 'duplicate_ack' | null
 
+/**
+ * Durable frames that must keep flowing while the control clock refuses new
+ * authorization: reconciliation and result/heartbeat traffic is the recovery
+ * channel. Every other durable frame is gated as "new command work".
+ */
+const CLOCK_EXEMPT_DELIVERY_TYPES: ReadonlySet<string> = new Set([
+  'sync.reconcile',
+  'maintenance.reconcile',
+  'agent.result',
+  'task.receipt',
+  'maintenance.event',
+  'maintenance.result',
+  'device.heartbeat',
+])
+
+/** One outbound row held because the clock refuses new authorization. */
+export class OutboxClockHeldError extends Error {
+  readonly code = 'CLOCK_UNSAFE'
+
+  constructor(envelopeType: string, reason: string) {
+    super(
+      `CLOCK_UNSAFE: outbound ${envelopeType} held while the control clock is unsafe (${reason})`,
+    )
+    this.name = 'OutboxClockHeldError'
+  }
+}
+
+/** One outbound row rejected without delivery because its deadline passed. */
+export class OutboxDeadlineExpiredError extends Error {
+  readonly code = 'DEADLINE_EXPIRED'
+
+  constructor(envelopeType: string, deadline: string) {
+    super(`DEADLINE_EXPIRED: outbound ${envelopeType} was not delivered before ${deadline}`)
+    this.name = 'OutboxDeadlineExpiredError'
+  }
+}
+
+/** Persisted envelope-level deadline, falling back to the command payload. */
+function envelopeDeadline(raw: unknown): string | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const record = raw as Record<string, unknown>
+  if (typeof record.deadline === 'string' && record.deadline.length > 0) {
+    return record.deadline
+  }
+  const payload = record.payload
+  if (typeof payload !== 'object' || payload === null) return undefined
+  const nested = (payload as Record<string, unknown>).deadline
+  return typeof nested === 'string' && nested.length > 0 ? nested : undefined
+}
+
 interface AckWaiter {
   readonly connectionId: number
   settle(outcome: AckOutcome): void
@@ -62,6 +118,8 @@ export interface OutboundDeps {
   readonly logger: SecureTransportLogger
   readonly ackTimeoutMs: number
   readonly emitDelivery: (event: DeliveryEvent) => void
+  /** Non-retreating clock guard; defaults to the store's single guard. */
+  readonly clock?: ClockGuardPort
 }
 
 export class OutboundDispatcher {
@@ -71,6 +129,7 @@ export class OutboundDispatcher {
   readonly #logger: SecureTransportLogger
   readonly #ackTimeoutMs: number
   readonly #emitDelivery: (event: DeliveryEvent) => void
+  readonly #clock: ClockGuardPort
   readonly #waiters = new Map<string, AckWaiter>()
   readonly #volatileQueue: { connection: SecureConnection; envelope: EnvelopeV2 }[] = []
   #volatileScheduled = false
@@ -84,6 +143,7 @@ export class OutboundDispatcher {
     this.#logger = deps.logger
     this.#ackTimeoutMs = deps.ackTimeoutMs
     this.#emitDelivery = deps.emitDelivery
+    this.#clock = deps.clock ?? deps.store.clock
   }
 
   stop(): void {
@@ -336,6 +396,9 @@ export class OutboundDispatcher {
       envelopeType = envelope.type
       wire = envelope as unknown as WireEnvelope
     }
+    // Gate at the actual delivery boundary: a row queued before the clock went
+    // unsafe must not be sent after the pause, while recovery frames still flow.
+    this.#assertDeliverable(envelopeType, record.envelope)
     if (connection === undefined || connection.phase !== 'active') {
       throw new Error(`device ${deviceId} is not active`)
     }
@@ -380,6 +443,35 @@ export class OutboundDispatcher {
       result: outcome,
       at: nowIso(),
     })
+  }
+
+  /**
+   * Enforce the clock gate immediately before a frame is written.
+   *
+   * Reconcile/result/heartbeat frames are exempt so a paused clock does not
+   * freeze the recovery channel. Every other durable frame is held while
+   * `assertStillSafe` refuses (throwing keeps the outbox row pending and records
+   * the blocked reason), and is never written once its deadline has passed —
+   * the business layer's own deadline path (e.g. task `stalled`) then owns the
+   * terminal state, matching the pre-existing expiry semantics.
+   */
+  #assertDeliverable(envelopeType: string, rawEnvelope: unknown): void {
+    if (CLOCK_EXEMPT_DELIVERY_TYPES.has(envelopeType)) return
+    try {
+      this.#clock.assertStillSafe(`transport.outbox.deliver.${envelopeType}`)
+    } catch (error) {
+      if (error instanceof ClockUnsafeError) {
+        throw new OutboxClockHeldError(envelopeType, error.reason)
+      }
+      throw error
+    }
+    const deadline = envelopeDeadline(rawEnvelope)
+    if (deadline === undefined) return
+    const deadlineMs = Date.parse(deadline)
+    if (Number.isNaN(deadlineMs)) return
+    if (deadlineMs <= this.#clock.now()) {
+      throw new OutboxDeadlineExpiredError(envelopeType, deadline)
+    }
   }
 
   /**

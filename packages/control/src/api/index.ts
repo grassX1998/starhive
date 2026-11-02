@@ -180,11 +180,12 @@ function resolvePrincipal(policy: PolicyService, config: Config): Principal {
 }
 
 function serverResponse(rpcId: string, result: StarhiveApiResult): Response {
-  return Response.json({ type: 'server-response', rpcId, result })
+  const status = result.ok ? 200 : (result.error.status ?? 200)
+  return Response.json({ type: 'server-response', rpcId, result }, { status })
 }
 
 /** Build the Fetch handler for one already-fixed dispatcher. */
-function createRouteFetch(handler: StarhiveApiHandler): (request: Request) => Promise<Response> {
+export function createRouteFetch(handler: StarhiveApiHandler): (request: Request) => Promise<Response> {
   return async (request) => {
     let raw: unknown
     try {
