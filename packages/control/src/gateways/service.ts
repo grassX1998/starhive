@@ -41,7 +41,13 @@ import {
   GATEWAYS_STATEMENTS,
   type GatewaysStatementName,
 } from './repository.js'
-import { readGatewayReleaseManifest, type GatewayReleaseManifest } from './release-installer.js'
+import {
+  assertGatewayCompatibleEdge,
+  GatewayReleaseError,
+  readGatewayReleaseManifest,
+  readHomeRollbackEvidence,
+  type GatewayReleaseManifest,
+} from './release-installer.js'
 import {
   AttachedGatewayProvisioner,
   LocalGatewayProvisioner,
@@ -424,15 +430,20 @@ export class GatewayService implements GatewayAdminPort {
       }
       const provisioner = this.#provisionerFor(String(row.deployment_mode) as GatewayDeploymentMode)
       if (String(row.deployment_mode) === 'attached') {
-        return { result: await provisioner.deploy(this.#provisionInput(row, operationId)), from: undefined }
+        return {
+          run: async () => ({
+            result: await provisioner.deploy(this.#provisionInput(row, operationId)),
+          }),
+        }
       }
       const release = this.#selectRelease(input.releaseDigest)
       return {
-        result: await provisioner.deploy(
-          this.#provisionInput(row, operationId, release.directory),
-        ),
-        from: undefined,
-        to: release.manifest.releaseDigest,
+        run: async () => ({
+          result: await provisioner.deploy(
+            this.#provisionInput(row, operationId, release.directory),
+          ),
+          to: release.manifest.releaseDigest,
+        }),
       }
     })
   }
@@ -455,13 +466,20 @@ export class GatewayService implements GatewayAdminPort {
       }
       const provisioner = this.#provisionerFor(String(row.deployment_mode) as GatewayDeploymentMode)
       const release = this.#selectRelease(input.releaseDigest)
-      const previous = this.#digestOf(row.current_release_digest)
+      // Upgrade precondition: the candidate must declare the running release
+      // as a rollback target. An empty `compatibleUpTo` does not exempt; the
+      // candidate is repacked with `--compatible` instead of edited in place.
+      this.#assertCompatibleEdge(release.manifest, this.#digestOf(row.current_release_digest), {
+        gatewayId: input.gatewayId,
+        releaseDigest: release.manifest.releaseDigest,
+      })
       return {
-        result: await provisioner.upgrade(
-          this.#provisionInput(row, operationId, release.directory),
-        ),
-        from: previous,
-        to: release.manifest.releaseDigest,
+        run: async () => ({
+          result: await provisioner.upgrade(
+            this.#provisionInput(row, operationId, release.directory),
+          ),
+          to: release.manifest.releaseDigest,
+        }),
       }
     })
   }
@@ -492,11 +510,13 @@ export class GatewayService implements GatewayAdminPort {
           previous,
         })
       }
+      await this.#verifyRollbackCompatibility(row, previous)
       const provisioner = this.#provisionerFor(String(row.deployment_mode) as GatewayDeploymentMode)
       return {
-        result: await provisioner.rollback(this.#provisionInput(row, operationId)),
-        from: this.#digestOf(row.current_release_digest),
-        to: previous,
+        run: async () => ({
+          result: await provisioner.rollback(this.#provisionInput(row, operationId)),
+          to: previous,
+        }),
       }
     })
   }
@@ -512,37 +532,39 @@ export class GatewayService implements GatewayAdminPort {
         input.listeners === undefined ? parseListeners(row) : input.listeners
       const limits = input.limits ?? parseLimits(row)
       const validated = this.#validatedListeners(String(row.gateway_id), listeners, limits)
-      this.#store.withTx(() => {
-        this.#repo.run(
-          'update_gateway_config',
-          routeId,
-          JSON.stringify(validated),
-          JSON.stringify(limits),
-          new Date(this.#now()).toISOString(),
-          String(row.gateway_id),
-        )
-        this.#store.audit(
-          actorFor(this.#principal),
-          'gateway.set-config',
-          `gateway:${String(row.gateway_id)}`,
-          { routeId, listeners: validated },
-        )
-      })
-      const updated = this.#requireRow(String(row.gateway_id))
-      const state = String(updated.state) as GatewayState
-      if (state !== 'ready') {
-        // The desired config is persisted above; there is no live process to
-        // restart yet, so the gateway state stays as it was (`pending`).
-        return {
-          result: { state: 'ready', rebootPersistent: false, checks: [] },
-          from: undefined,
-          applyGatewayState: false,
-        }
-      }
-      const provisioner = this.#provisionerFor(String(updated.deployment_mode) as GatewayDeploymentMode)
       return {
-        result: await provisioner.applyConfig(this.#provisionInput(updated, operationId)),
-        from: this.#digestOf(updated.current_release_digest),
+        run: async () => {
+          this.#store.withTx(() => {
+            this.#repo.run(
+              'update_gateway_config',
+              routeId,
+              JSON.stringify(validated),
+              JSON.stringify(limits),
+              new Date(this.#now()).toISOString(),
+              String(row.gateway_id),
+            )
+            this.#store.audit(
+              actorFor(this.#principal),
+              'gateway.set-config',
+              `gateway:${String(row.gateway_id)}`,
+              { routeId, listeners: validated },
+            )
+          })
+          const updated = this.#requireRow(String(row.gateway_id))
+          const state = String(updated.state) as GatewayState
+          if (state !== 'ready') {
+            // The desired config is persisted above; there is no live process to
+            // restart yet, so the gateway state stays as it was (`pending`).
+            return {
+              result: { state: 'ready', rebootPersistent: false, checks: [] },
+              applyGatewayState: false,
+            }
+          }
+          const provisioner = this.#provisionerFor(String(updated.deployment_mode) as GatewayDeploymentMode)
+          return {
+            result: await provisioner.applyConfig(this.#provisionInput(updated, operationId)),
+          }
+        },
       }
     })
   }
@@ -658,9 +680,9 @@ export class GatewayService implements GatewayAdminPort {
     return parsed.data.listeners
   }
 
-  #selectRelease(digest: string | undefined): {
-    directory: string
-    manifest: GatewayReleaseManifest
+  #releaseCandidates(): {
+    candidates: Array<{ directory: string; manifest: GatewayReleaseManifest }>
+    errors: string[]
   } {
     const candidates: Array<{ directory: string; manifest: GatewayReleaseManifest }> = []
     const errors: string[] = []
@@ -671,6 +693,14 @@ export class GatewayService implements GatewayAdminPort {
         errors.push(`${directory}: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
+    return { candidates, errors }
+  }
+
+  #selectRelease(digest: string | undefined): {
+    directory: string
+    manifest: GatewayReleaseManifest
+  } {
+    const { candidates, errors } = this.#releaseCandidates()
     if (candidates.length === 0) {
       throw new GatewayServiceError(
         'RELEASE_MISSING',
@@ -695,6 +725,72 @@ export class GatewayService implements GatewayAdminPort {
       )
     }
     return candidates[0] as { directory: string; manifest: GatewayReleaseManifest }
+  }
+
+  /** Map the shared compatibility decision onto the closed gateway error set. */
+  #assertCompatibleEdge(
+    fromManifest: GatewayReleaseManifest,
+    toDigest: string | undefined,
+    details: Record<string, unknown>,
+  ): void {
+    try {
+      assertGatewayCompatibleEdge({ fromManifest, toDigest: this.#digestOf(toDigest) })
+    } catch (error) {
+      if (!(error instanceof GatewayReleaseError)) throw error
+      throw new GatewayServiceError('ROLLBACK_INCOMPATIBLE', error.message, details)
+    }
+  }
+
+  /**
+   * Rollback gate: read and fully verify the actual current/previous
+   * releases, require the frozen current digest, and require the target to be
+   * declared compatible. This runs before the gateway slot is occupied.
+   */
+  async #verifyRollbackCompatibility(
+    row: Record<string, unknown>,
+    targetDigest: string,
+  ): Promise<void> {
+    const details = {
+      gatewayId: String(row.gateway_id),
+      targetDigest,
+    }
+    try {
+      if (String(row.deployment_mode) === 'local-managed') {
+        const home = this.#config.gatewayHome
+        if (home === undefined) {
+          throw new GatewayReleaseError(
+            'ROLLBACK_INCOMPATIBLE',
+            'the local-managed gateway HOME is not configured',
+          )
+        }
+        await readHomeRollbackEvidence({
+          home,
+          expectedCurrentDigest: this.#digestOf(row.current_release_digest),
+          expectedTargetDigest: targetDigest,
+        })
+        return
+      }
+      // ssh-managed: the packed releases configured on this control are the
+      // local evidence. Remote link/manifest inspection belongs to the step-2
+      // intent recovery; without both manifests the gate fails closed.
+      const { candidates } = this.#releaseCandidates()
+      const current = candidates.find(
+        (candidate) => candidate.manifest.releaseDigest === this.#digestOf(row.current_release_digest),
+      )?.manifest
+      const target = candidates.find(
+        (candidate) => candidate.manifest.releaseDigest === targetDigest,
+      )?.manifest
+      if (target === undefined) {
+        throw new GatewayReleaseError(
+          'ROLLBACK_INCOMPATIBLE',
+          'the rollback target release is not available for verification',
+        )
+      }
+      assertGatewayCompatibleEdge({ fromManifest: current, toDigest: target.releaseDigest })
+    } catch (error) {
+      if (!(error instanceof GatewayReleaseError)) throw error
+      throw new GatewayServiceError('ROLLBACK_INCOMPATIBLE', error.message, details)
+    }
   }
 
   #provisionerFor(mode: GatewayDeploymentMode): GatewayProvisioner {
@@ -828,15 +924,24 @@ export class GatewayService implements GatewayAdminPort {
   async #runOperation(
     kind: 'deploy' | 'upgrade' | 'rollback' | 'set-config',
     input: { readonly requestKey: string; readonly gatewayId: string },
-    work: (
+    prepare: (
       row: Record<string, unknown>,
       operationId: string,
-    ) => Promise<{
-      result: ProvisionResult
-      from: string | undefined
-      to?: string
-      applyGatewayState?: boolean
-    }>,
+    ) =>
+      | Promise<{
+          run: () => Promise<{
+            result: ProvisionResult
+            to?: string
+            applyGatewayState?: boolean
+          }>
+        }>
+      | {
+          run: () => Promise<{
+            result: ProvisionResult
+            to?: string
+            applyGatewayState?: boolean
+          }>
+        },
   ): Promise<{ gateway: GatewayAdminView; operation: GatewayOperationView }> {
     if (!this.#config.enabled && kind !== 'set-config') {
       throw new GatewayServiceError(
@@ -863,17 +968,33 @@ export class GatewayService implements GatewayAdminPort {
       }
     }
     const row = this.#requireRow(input.gatewayId)
-    const busy = String(row.state) === 'deploying' || String(row.state) === 'upgrading'
-    if (busy) {
-      throw new GatewayServiceError('OPERATION_BUSY', 'another gateway operation is running', {
-        gatewayId: input.gatewayId,
-        state: String(row.state),
-      })
-    }
+    this.#assertSlotFree(row)
     const operationId = `gop_${sha256(`${scope}\0${input.requestKey}`).slice(0, 32)}`
+    // Every gate/validation runs before the slot is occupied: a rejected
+    // preflight leaves the gateway row untouched and never leaves a permanent
+    // `deploying`/`upgrading` residue.
+    const prepared = await prepare(row, operationId)
+
     const now = new Date(this.#now()).toISOString()
     const from = this.#digestOf(row.current_release_digest)
+    const busyState = kind === 'deploy' ? 'deploying' : 'upgrading'
     this.#store.withTx(() => {
+      // CAS on the occupied slot: re-read inside the write transaction so a
+      // concurrent writer (another control instance) cannot race the gate.
+      const fresh = this.#requireRow(input.gatewayId)
+      if (
+        this.#isBusy(fresh) ||
+        String(fresh.state) !== String(row.state) ||
+        String(fresh.updated_at) !== String(row.updated_at) ||
+        this.#digestOf(fresh.current_release_digest) !== this.#digestOf(row.current_release_digest) ||
+        this.#digestOf(fresh.previous_release_digest) !== this.#digestOf(row.previous_release_digest)
+      ) {
+        throw new GatewayServiceError(
+          'OPERATION_BUSY',
+          'the gateway slot changed before the operation could start',
+          { gatewayId: input.gatewayId, state: String(fresh.state) },
+        )
+      }
       this.#repo.run(
         'insert_gateway_operation',
         operationId,
@@ -890,7 +1011,7 @@ export class GatewayService implements GatewayAdminPort {
       if (kind !== 'set-config') {
         this.#repo.run(
           'update_gateway_error',
-          kind === 'deploy' ? 'deploying' : 'upgrading',
+          busyState,
           null,
           row.last_status_json ?? null,
           now,
@@ -908,16 +1029,16 @@ export class GatewayService implements GatewayAdminPort {
       let targetDigest: string | undefined
       let applyGatewayState = true
       try {
-        const applied = await work(row, operationId)
+        const applied = await prepared.run()
         result = applied.result
         targetDigest = applied.to ?? result.releaseDigest
         applyGatewayState = applied.applyGatewayState ?? true
       } catch (error) {
         const code = error instanceof GatewayServiceError ? error.code : 'INTERNAL'
         const finishedAt = new Date(this.#now()).toISOString()
-        // A preflight rejection (busy/rollback-incompatible/validation) leaves
-        // the gateway exactly as it was; only a provisioning failure moves it
-        // to `failed`.
+        // Defensive: a preflight error thrown after the slot was occupied must
+        // restore the previous state (only while this operation still owns the
+        // busy slot), never leave the gateway permanently busy.
         const preflight =
           error instanceof GatewayServiceError &&
           ['OPERATION_BUSY', 'OPERATION_CONFLICT', 'ROLLBACK_INCOMPATIBLE', 'INVALID_REQUEST', 'RECOVERY_REQUIRED'].includes(code)
@@ -938,6 +1059,18 @@ export class GatewayService implements GatewayAdminPort {
               finishedAt,
               input.gatewayId,
             )
+          } else if (kind !== 'set-config') {
+            const current = this.#repo.get('get_gateway', input.gatewayId)
+            if (current !== undefined && String(current.state) === busyState) {
+              this.#repo.run(
+                'update_gateway_error',
+                String(row.state),
+                typeof row.error_code === 'string' ? row.error_code : null,
+                row.last_status_json ?? null,
+                finishedAt,
+                input.gatewayId,
+              )
+            }
           }
           this.#store.audit(
             actorFor(this.#principal),
@@ -1011,6 +1144,18 @@ export class GatewayService implements GatewayAdminPort {
     }
 
     return this.#withLock(input.gatewayId, run)
+  }
+
+  #isBusy(row: Record<string, unknown>): boolean {
+    return String(row.state) === 'deploying' || String(row.state) === 'upgrading'
+  }
+
+  #assertSlotFree(row: Record<string, unknown>): void {
+    if (!this.#isBusy(row)) return
+    throw new GatewayServiceError('OPERATION_BUSY', 'another gateway operation is running', {
+      gatewayId: String(row.gateway_id),
+      state: String(row.state),
+    })
   }
 
   #withLock<T>(gatewayId: string, run: () => Promise<T>): Promise<T> {

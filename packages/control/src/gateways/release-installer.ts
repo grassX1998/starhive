@@ -35,6 +35,7 @@ import {
   ensureInstallLayout,
   installLayout,
   publishGatewayRelease,
+  readReleaseLink,
   rollbackGatewayRelease,
   verifyGatewayRelease,
   writeGatewayConfigAtomic,
@@ -96,6 +97,7 @@ export class GatewayReleaseError extends Error {
     | 'RELEASE_DIGEST_MISMATCH'
     | 'RELEASE_SYMLINK'
     | 'RELEASE_FILE_MISMATCH'
+    | 'ROLLBACK_INCOMPATIBLE'
 
   constructor(code: GatewayReleaseError['code'], message: string) {
     super(message)
@@ -281,6 +283,108 @@ export function readGatewayReleaseManifest(directory: string): GatewayReleaseMan
     )
   }
   return manifest
+}
+
+/**
+ * One compatibility decision shared by explicit rollback, the SSH/managed
+ * evidence path and upgrade auto-recovery: the release being left must declare
+ * the digest being switched to. An empty or absent list never exempts; the
+ * manifest is never rewritten in place (repack with `--compatible` instead).
+ */
+export function assertGatewayCompatibleEdge(input: {
+  readonly fromManifest: GatewayReleaseManifest | undefined
+  readonly toDigest: string | undefined
+}): string {
+  if (input.fromManifest === undefined) {
+    throw new GatewayReleaseError(
+      'ROLLBACK_INCOMPATIBLE',
+      'the current release manifest is missing; the target digest cannot be proven compatible',
+    )
+  }
+  if (input.toDigest === undefined || !DIGEST.test(input.toDigest)) {
+    throw new GatewayReleaseError('ROLLBACK_INCOMPATIBLE', 'the target release digest is missing')
+  }
+  if (!input.fromManifest.compatibleUpTo.includes(input.toDigest)) {
+    throw new GatewayReleaseError(
+      'ROLLBACK_INCOMPATIBLE',
+      `release ${input.fromManifest.releaseDigest} does not declare ${input.toDigest} as compatible`,
+    )
+  }
+  return input.toDigest
+}
+
+/** Extract the digest from a `releases/<digest>` symlink target. */
+export function digestFromReleaseLink(link: string | null): string | undefined {
+  if (link === null) return undefined
+  return /^releases\/([a-f0-9]{64})$/.exec(link)?.[1]
+}
+
+/**
+ * Read one installed `releases/<digest>` directory and fully verify its
+ * manifest and tree. Any missing/corrupt/mismatched evidence fails as
+ * `ROLLBACK_INCOMPATIBLE`; a partial release is never treated as compatible.
+ */
+export function readVerifiedGatewayRelease(
+  layout: InstallLayout,
+  digest: string,
+): GatewayReleaseManifest {
+  if (!DIGEST.test(digest)) {
+    throw new GatewayReleaseError('ROLLBACK_INCOMPATIBLE', 'the release digest is malformed')
+  }
+  let manifest: GatewayReleaseManifest
+  try {
+    manifest = readGatewayReleaseManifest(join(layout.releasesDir, digest))
+  } catch (error) {
+    throw new GatewayReleaseError(
+      'ROLLBACK_INCOMPATIBLE',
+      `release ${digest} is missing or corrupt: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+  if (manifest.releaseDigest !== digest) {
+    throw new GatewayReleaseError(
+      'ROLLBACK_INCOMPATIBLE',
+      `release directory ${digest} contains manifest ${manifest.releaseDigest}`,
+    )
+  }
+  return manifest
+}
+
+/**
+ * Read and verify the actually deployed `current`/`previous` releases in a
+ * local-managed HOME. Both links must still match the frozen digests recorded
+ * on the gateway row, and the current manifest must declare the previous
+ * digest compatible before any pointer is moved.
+ */
+export async function readHomeRollbackEvidence(input: {
+  readonly home: string
+  readonly expectedCurrentDigest: string | undefined
+  readonly expectedTargetDigest: string | undefined
+}): Promise<{ readonly current: GatewayReleaseManifest; readonly target: GatewayReleaseManifest }> {
+  const layout = gatewayInstallLayout(input.home)
+  const actualCurrent = digestFromReleaseLink(await readReleaseLink(layout.currentLink))
+  const actualPrevious = digestFromReleaseLink(await readReleaseLink(layout.previousLink))
+  if (
+    input.expectedCurrentDigest === undefined ||
+    actualCurrent !== input.expectedCurrentDigest
+  ) {
+    throw new GatewayReleaseError(
+      'ROLLBACK_INCOMPATIBLE',
+      `the deployed current release (${actualCurrent ?? 'none'}) does not match the recorded ${input.expectedCurrentDigest ?? 'none'}`,
+    )
+  }
+  if (
+    input.expectedTargetDigest === undefined ||
+    actualPrevious !== input.expectedTargetDigest
+  ) {
+    throw new GatewayReleaseError(
+      'ROLLBACK_INCOMPATIBLE',
+      `the deployed previous release (${actualPrevious ?? 'none'}) does not match the recorded ${input.expectedTargetDigest ?? 'none'}`,
+    )
+  }
+  const current = readVerifiedGatewayRelease(layout, actualCurrent)
+  const target = readVerifiedGatewayRelease(layout, actualPrevious)
+  assertGatewayCompatibleEdge({ fromManifest: current, toDigest: target.releaseDigest })
+  return { current, target }
 }
 
 export interface PackGatewayReleaseOptions {

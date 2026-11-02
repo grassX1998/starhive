@@ -31,7 +31,12 @@ export function fakeGatewayDir(root: string): string {
 
 export function makeGatewayRelease(
   root: string,
-  options: { id?: string; directory?: string; gatewayDir?: string } = {},
+  options: {
+    id?: string
+    directory?: string
+    gatewayDir?: string
+    compatibleUpTo?: readonly string[]
+  } = {},
 ): GatewayReleaseManifest {
   const gatewayDir = options.gatewayDir ?? fakeGatewayDir(root)
   return packGatewayRelease({
@@ -39,6 +44,9 @@ export function makeGatewayRelease(
     gatewayDir,
     nodePath: join(root, 'fake-node'),
     id: options.id ?? 'gateway-fixture',
+    ...(options.compatibleUpTo === undefined
+      ? {}
+      : { compatibleUpTo: options.compatibleUpTo }),
   })
 }
 

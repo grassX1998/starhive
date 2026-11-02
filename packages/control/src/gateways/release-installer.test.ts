@@ -4,11 +4,13 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   activateRelease,
+  assertGatewayCompatibleEdge,
   gatewayInstallLayout,
   gatewayReleaseFromToolchainManifest,
   packGatewayRelease,
   publishReleaseToHome,
   readGatewayReleaseManifest,
+  readHomeRollbackEvidence,
   rollbackRelease,
   GatewayReleaseError,
 } from './release-installer.js'
@@ -103,8 +105,74 @@ describe('gateway release pack/validate', () => {
   })
 })
 
-describe('toolchain manifest → gateway release conversion', () => {
-  it('validates every item file and rejects non-gateway roots', async () => {
+describe('rollback compatibility evidence', () => {
+  it('shares one compatibleUpTo decision and never exempts an empty or missing target', () => {
+    const root = tempRoot()
+    const one = makeGatewayRelease(root, { id: 'fixture-v1' })
+    const two = makeGatewayRelease(join(root, 'two'), {
+      id: 'fixture-v2',
+      compatibleUpTo: [one.releaseDigest],
+    })
+    expect(
+      assertGatewayCompatibleEdge({ fromManifest: two, toDigest: one.releaseDigest }),
+    ).toBe(one.releaseDigest)
+    expect(() =>
+      assertGatewayCompatibleEdge({ fromManifest: one, toDigest: two.releaseDigest }),
+    ).toThrow(GatewayReleaseError)
+    expect(() =>
+      assertGatewayCompatibleEdge({ fromManifest: two, toDigest: undefined }),
+    ).toThrow(/missing/)
+    expect(() =>
+      assertGatewayCompatibleEdge({ fromManifest: undefined, toDigest: one.releaseDigest }),
+    ).toThrow(/missing/)
+  })
+
+  it('verifies the actual current/previous links, manifests and trees before rollback', async () => {
+    const root = tempRoot()
+    const home = join(root, 'home')
+    const one = makeGatewayRelease(root, { id: 'fixture-v1' })
+    const two = makeGatewayRelease(join(root, 'two'), {
+      id: 'fixture-v2',
+      compatibleUpTo: [one.releaseDigest],
+    })
+    const first = await publishReleaseToHome({ home, releaseDirectory: join(root, 'release') })
+    await activateRelease(first.layout, one.releaseDigest)
+    const second = await publishReleaseToHome({
+      home,
+      releaseDirectory: join(root, 'two', 'release'),
+    })
+    await activateRelease(second.layout, two.releaseDigest)
+
+    const evidence = await readHomeRollbackEvidence({
+      home,
+      expectedCurrentDigest: two.releaseDigest,
+      expectedTargetDigest: one.releaseDigest,
+    })
+    expect(evidence.current.releaseDigest).toBe(two.releaseDigest)
+    expect(evidence.target.releaseDigest).toBe(one.releaseDigest)
+
+    // Frozen expectation no longer matches the deployed links.
+    await expect(
+      readHomeRollbackEvidence({
+        home,
+        expectedCurrentDigest: one.releaseDigest,
+        expectedTargetDigest: two.releaseDigest,
+      }),
+    ).rejects.toMatchObject({ code: 'ROLLBACK_INCOMPATIBLE' })
+
+    // Tampered tree in the actual current release.
+    writeFileSync(join(second.layout.releasesDir, two.releaseDigest, 'lib', 'index.js'), 'x\n')
+    await expect(
+      readHomeRollbackEvidence({
+        home,
+        expectedCurrentDigest: two.releaseDigest,
+        expectedTargetDigest: one.releaseDigest,
+      }),
+    ).rejects.toMatchObject({ code: 'ROLLBACK_INCOMPATIBLE' })
+  })
+})
+
+describe('toolchain manifest → gateway release conversion', () => {  it('validates every item file and rejects non-gateway roots', async () => {
     const root = tempRoot()
     const directory = join(root, 'converted')
     writeMode(join(directory, 'runtime/node/bin/node'), '#!/bin/sh\nexit 0\n', 0o755)
