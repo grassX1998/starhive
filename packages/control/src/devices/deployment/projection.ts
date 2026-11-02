@@ -98,7 +98,6 @@ export class DeploymentProjection {
         at,
         payload.operationId,
       )
-      this.#refreshDeviceStateVersion(deviceId, payload.stateVersion, at)
       let projected = next
       if (payload.kind === 'uninstall' && next === 'awaiting_final_receipt') {
         const entered = this.#enterResultOnly(row, at)
@@ -211,7 +210,6 @@ export class DeploymentProjection {
         at,
         payload.operationId,
       )
-      this.#refreshDeviceStateVersion(deviceId, payload.stateVersion, at)
       if (payload.kind === 'uninstall' && payload.status === 'succeeded') {
         const enrollmentId = optionalStr(row, 'enrollment_id')
         if (enrollmentId !== undefined) {
@@ -290,16 +288,6 @@ export class DeploymentProjection {
       expiresAt: new Date(expiry).toISOString(),
     })
     return 'entered'
-  }
-
-  /**
-   * Device-reported events/results carry the schema the broker actually runs.
-   * Refresh the durable device fact so an upgrade accepted after the report
-   * uses the same value (drift correction after a marker change).
-   */
-  #refreshDeviceStateVersion(deviceId: string, stateVersion: number, at: string): void {
-    if (!Number.isSafeInteger(stateVersion) || stateVersion < 0) return
-    this.#deps.repo.run('set_device_state_version', stateVersion, at, deviceId)
   }
 
   #assertEventBinding(

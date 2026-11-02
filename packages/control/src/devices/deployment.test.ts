@@ -436,7 +436,7 @@ describe('OTA operation acceptance', () => {
     expect(h.service.deployments.get(accepted.operation.id)?.maintenanceEpoch).toBe(EPOCH)
   })
 
-  it('uses the broker-reported schema version and refreshes it on drift', async () => {
+  it('uses the broker-reported schema version and refreshes it only on register', async () => {
     const h = harness({ releases: RELEASES })
     const seeded = seedApprovedDevice(h, 'schema', BASE, true, null)
 
@@ -466,21 +466,39 @@ describe('OTA operation acceptance', () => {
     await h.service.deployments.execute(accepted.operation.id)
     expect(h.ota.commands[0]?.expectedStateVersion).toBe(3)
 
-    // A device-reported event/result is a drift-correction fact.
+    // Event/result carry the operation's intake context, not the current
+    // device fact: they must never overwrite the canonical register value.
+    h.ota.emitEvent(seeded.deviceId, seeded.enrollmentId, {
+      operationId: accepted.operation.id,
+      requestHash: sha256('upgrade-schema'),
+      kind: 'upgrade',
+      phase: 'probing',
+      phaseSeq: 1,
+      currentDigest: BASE,
+      stateVersion: 4,
+      identityGeneration: 1,
+    })
     h.ota.emitResult(seeded.deviceId, seeded.enrollmentId, {
       operationId: accepted.operation.id,
       requestHash: sha256('upgrade-schema'),
       kind: 'upgrade',
       status: 'failed',
       phase: 'failed',
-      phaseSeq: 1,
+      phaseSeq: 2,
       currentDigest: BASE,
-      stateVersion: 4,
+      stateVersion: 3,
       identityGeneration: 1,
       cleanupState: 'unverified',
       completedAt: new Date().toISOString(),
     })
+    expect(h.repo.get('get_device', seeded.deviceId)?.state_version).toBe(3)
+
+    // A real reconnect reports the current runtime fact; a downgrade after a
+    // rollback therefore becomes canonical on the next register.
+    h.transport.emitSeen(seeded.deviceId, 4)
     expect(h.repo.get('get_device', seeded.deviceId)?.state_version).toBe(4)
+    h.transport.emitSeen(seeded.deviceId, 3)
+    expect(h.repo.get('get_device', seeded.deviceId)?.state_version).toBe(3)
   })
 
   it('stays queued/waiting_device while the supervisor is offline', async () => {

@@ -5,8 +5,18 @@
  * synthetic release trees; the full maintenance WebSocket path is covered by
  * `ota-e2e.test.ts`.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MaintenanceReconcilePayload } from '@starhive/contracts'
@@ -713,6 +723,41 @@ describe('rollback executor', () => {
     expect(port.started).toHaveLength(0)
   })
 
+  it('refuses a symlinked repair target before writing outside the release', async () => {
+    const releaseRoot = join(dataDir, 'releases', oldRelease.digest)
+    const profilePath = join(releaseRoot, 'runtime/launcher/profile/cordis.yml')
+    const outside = join(root, 'outside-profile.yml')
+    writeFileSync(outside, 'outside bytes\n')
+    rmSync(profilePath)
+    symlinkSync(outside, profilePath)
+    const port = new RecordingBroker()
+    lifecycle = lifecycleWith(port)
+    await runRollbackTo('op-symlink-file', oldRelease)
+
+    expect(intent('op-symlink-file')?.state).toBe('recovery_required')
+    expect(store.mutationLockHolder()).toBe('op-symlink-file')
+    // The restore refused before the first write: the link target is intact.
+    expect(readFileSync(outside, 'utf8')).toBe('outside bytes\n')
+    expect(port.started).toHaveLength(0)
+  })
+
+  it('refuses a symlinked parent directory before writing through it', async () => {
+    const releaseRoot = join(dataDir, 'releases', oldRelease.digest)
+    const profileDir = join(releaseRoot, 'runtime/launcher/profile')
+    const moved = join(root, 'profile-outside')
+    renameSync(profileDir, moved)
+    symlinkSync(moved, profileDir)
+    writeFileSync(join(moved, 'cordis.yml'), 'outside parent bytes\n')
+    const port = new RecordingBroker()
+    lifecycle = lifecycleWith(port)
+    await runRollbackTo('op-symlink-parent', oldRelease)
+
+    expect(intent('op-symlink-parent')?.state).toBe('recovery_required')
+    expect(store.mutationLockHolder()).toBe('op-symlink-parent')
+    expect(readFileSync(join(moved, 'cordis.yml'), 'utf8')).toBe('outside parent bytes\n')
+    expect(port.started).toHaveLength(0)
+  })
+
   it('does not touch an unmodified release tree', async () => {
     const profilePath = join(
       dataDir,
@@ -883,6 +928,59 @@ describe('rollback executor', () => {
 })
 
 describe('reconcile after a lost acknowledgement', () => {
+  function lifecycleWith(port: RecordingBroker): OtaLifecycle {
+    return new OtaLifecycle({
+      dataDir,
+      supervisorRoot,
+      store,
+      deviceId: DEVICE_ID,
+      enrollmentId: ENROLLMENT_ID,
+      fetcher: fetcher.fetch,
+      broker: port,
+      emitEvent: (_intent, event) => events.push(event as never),
+      diskAvailable: () => 1_000_000_000_000,
+      tmuxCheck: () => ({ ok: true }),
+      sleep: async () => {},
+      readyTimeoutMs: 100,
+    })
+  }
+
+  function successReceipts() {
+    return store.listUnackedOutbox().filter((row) => {
+      const envelope = row.envelope as { type?: string; payload?: unknown }
+      return (
+        envelope.type === 'maintenance.event' &&
+        (envelope.payload as { phase?: string }).phase === 'succeeded'
+      )
+    })
+  }
+
+  function settledReconcilePayload(): MaintenanceReconcilePayload {
+    return {
+      deviceId: DEVICE_ID as MaintenanceReconcilePayload['deviceId'],
+      enrollmentId: ENROLLMENT_ID as MaintenanceReconcilePayload['enrollmentId'],
+      approvalRevision: 3,
+      identityGeneration: 1,
+      maintenanceEpoch: EPOCH,
+      currentDigest: oldRelease.digest,
+      stateVersion: 1,
+      operations: [
+        {
+          operationId: 'op-upgrade',
+          requestHash: intent()?.requestHash as string,
+          kind: 'upgrade',
+          state: 'succeeded',
+          phaseSeq: 2,
+          currentDigest: oldRelease.digest,
+          targetDigest: newRelease.digest,
+          stateVersion: 1,
+          identityGeneration: 1,
+        },
+      ],
+      generatedAt: new Date().toISOString(),
+    }
+  }
+
   it('adopts control current digest and releases the mutation slot', async () => {
     await runUpgrade()
     const payload: MaintenanceReconcilePayload = {
@@ -941,6 +1039,57 @@ describe('reconcile after a lost acknowledgement', () => {
     expect(intent()?.phaseSeq).toBe(phaseSeq)
     expect(events).toHaveLength(eventCount)
     expect(store.mutationLockHolder()).toBeUndefined()
+  })
+
+  it('commits the reconcile success, receipt and unlock in one transaction', async () => {
+    await runUpgrade()
+    const payload = settledReconcilePayload()
+    await lifecycle.reconcile(payload)
+    expect(intent()?.state).toBe('succeeded')
+    expect(store.mutationLockHolder()).toBeUndefined()
+    expect(successReceipts()).toHaveLength(1)
+    const committedSeq = intent()?.phaseSeq
+
+    // Crash right after the commit, before any flush or ack: the reopened
+    // store still shows one terminal state, one receipt and a free slot.
+    store.close()
+    store = new SupervisorStore({ path: join(supervisorRoot, 'state', 'supervisor.db') })
+    expect(store.getIntent('op-upgrade')?.state).toBe('succeeded')
+    expect(store.mutationLockHolder()).toBeUndefined()
+    expect(successReceipts()).toHaveLength(1)
+
+    lifecycle = lifecycleWith(new RecordingBroker())
+    await lifecycle.reconcile(payload)
+    expect(store.getIntent('op-upgrade')?.phaseSeq).toBe(committedSeq)
+    expect(store.mutationLockHolder()).toBeUndefined()
+    expect(successReceipts()).toHaveLength(1)
+  })
+
+  it('rolls back the terminal state and lock when the receipt cannot be written', async () => {
+    await runUpgrade()
+    const payload = settledReconcilePayload()
+    const db = new DatabaseSync(join(supervisorRoot, 'state', 'supervisor.db'))
+    db.exec('PRAGMA busy_timeout = 5000')
+    db.exec(`CREATE TRIGGER fail_receipt BEFORE INSERT ON outbox
+             WHEN NEW.type = 'maintenance.event'
+              AND NEW.envelope LIKE '%"phase":"succeeded"%'
+             BEGIN SELECT RAISE(ABORT, 'injected receipt failure'); END`)
+    try {
+      await lifecycle.reconcile(payload)
+    } finally {
+      db.exec('DROP TRIGGER fail_receipt')
+      db.close()
+    }
+    // The receipt step failed inside the transaction: nothing was committed.
+    expect(intent()?.state).toBe('awaiting_connection')
+    expect(store.mutationLockHolder()).toBe('op-upgrade')
+    expect(successReceipts()).toHaveLength(0)
+
+    // The same reconcile retries cleanly and writes exactly one receipt.
+    await lifecycle.reconcile(payload)
+    expect(intent()?.state).toBe('succeeded')
+    expect(store.mutationLockHolder()).toBeUndefined()
+    expect(successReceipts()).toHaveLength(1)
   })
 
   it('never guesses when control reports a different release after the switch', async () => {

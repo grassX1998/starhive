@@ -100,11 +100,13 @@ import { MtlsReleaseFetcher } from './downloads.js'
 import {
   OperationRegistry,
   type OperationCommand,
+  type OperationEvent,
   type OperationExecutionContext,
   type OperationExecutor,
   type OperationReconcileContext,
   type OperationResult,
 } from './operations.js'
+import { buildMaintenanceEnvelope } from './maintenance-envelope.js'
 import {
   SupervisorStore,
   TERMINAL_INTENT_STATES,
@@ -355,6 +357,19 @@ export interface OtaLifecycleOptions {
     readonly phaseSeq: number
     readonly journal: Readonly<Record<string, unknown>>
     readonly result: OperationResult
+  }) => boolean
+  /**
+   * P2: the same atomic close for a terminal reconcile noticed locally (the
+   * target broker became active). The terminal event envelope, intent state
+   * and mutation-lock release commit in one transaction; a crash can no
+   * longer leave a succeeded intent that is never unlocked.
+   */
+  readonly finalizeEvent?: (args: {
+    readonly operationId: string
+    readonly state: string
+    readonly phaseSeq: number
+    readonly journal: Readonly<Record<string, unknown>>
+    readonly event: OperationEvent
   }) => boolean
 }
 
@@ -2848,22 +2863,27 @@ export class OtaLifecycle {
         target !== null && payload.currentDigest === target &&
         journal.candidateActivated === true
       if (remote?.state === 'succeeded' || controlSawTarget) {
-        context.commit(intent, 'succeeded', intent.phaseSeq + 1, {
+        const phaseSeq = intent.phaseSeq + 1
+        const nextJournal: ActivationJournal = {
           ...journal,
           phase: 'succeeded',
           result: 'succeeded',
           updatedAt: this.#now().toISOString(),
-        }, { durable: true })
-        context.emitEvent(
-          {
-            phase: 'succeeded',
-            phaseSeq: intent.phaseSeq + 1,
-            currentDigest: target,
-            detail: 'control confirmed the target release is active',
-          },
-          intent,
-        )
-        this.#options.store.releaseMutationLock(intent.operationId)
+        }
+        const event: OperationEvent = {
+          phase: 'succeeded',
+          phaseSeq,
+          currentDigest: target,
+          detail: 'control confirmed the target release is active',
+        }
+        // Terminal intent + durable event receipt + unlock are one
+        // transaction: a crash can never leave a succeeded intent that is
+        // still holding the slot (and therefore never unlocked).
+        if (!this.#finalizeReconciled(intent, phaseSeq, nextJournal, event)) {
+          this.#logger.warn('[starhive-supervisor] reconcile finalize deferred', {
+            operationId: intent.operationId,
+          })
+        }
         continue
       }
       if (
@@ -2889,6 +2909,76 @@ export class OtaLifecycle {
         )
       }
     }
+  }
+
+  /**
+   * Close a locally noticed success atomically. Production wires
+   * `finalizeEvent` (the maintenance client builds the envelope and flushes
+   * the outbox); constructors without a client build the same envelope and
+   * commit through the store directly. Either way the terminal state, the
+   * durable receipt and the unlock share one transaction.
+   */
+  #finalizeReconciled(
+    intent: SupervisorIntent,
+    phaseSeq: number,
+    journal: ActivationJournal,
+    event: OperationEvent,
+  ): boolean {
+    const finalize = this.#options.finalizeEvent
+    if (finalize !== undefined) {
+      try {
+        return finalize({
+          operationId: intent.operationId,
+          state: 'succeeded',
+          phaseSeq,
+          journal,
+          event,
+        })
+      } catch (error) {
+        this.#logger.warn('[starhive-supervisor] reconcile finalize failed', {
+          operationId: intent.operationId,
+          error: error instanceof Error ? error.name : 'unknown',
+        })
+        return false
+      }
+    }
+    const facts = this.#probeFacts()
+    let envelope: ReturnType<typeof buildMaintenanceEnvelope>
+    try {
+      envelope = buildMaintenanceEnvelope('maintenance.event', {
+        operationId: intent.operationId,
+        requestHash: intent.requestHash,
+        kind: intent.kind,
+        phase: event.phase,
+        phaseSeq,
+        currentDigest:
+          event.currentDigest === undefined ? facts.currentDigest : event.currentDigest,
+        stateVersion: event.stateVersion ?? facts.stateVersion,
+        identityGeneration: event.identityGeneration ?? facts.identityGeneration,
+        ...(event.errorCode === undefined ? {} : { errorCode: event.errorCode }),
+        ...(event.detail === undefined ? {} : { detail: event.detail }),
+      })
+    } catch {
+      return false
+    }
+    let applied: boolean
+    try {
+      applied = this.#options.store.finalizeIntentWithReceipt({
+        operationId: intent.operationId,
+        state: 'succeeded',
+        phaseSeq,
+        journal,
+        envelope: envelope as never,
+      })
+    } catch (error) {
+      this.#logger.warn('[starhive-supervisor] reconcile finalize failed', {
+        operationId: intent.operationId,
+        error: error instanceof Error ? error.name : 'unknown',
+      })
+      return false
+    }
+    if (applied) this.#emit(intent, event)
+    return applied
   }
 
   /**

@@ -22,12 +22,13 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import type { BootstrapClaimResult, BootstrapPublicDescriptor } from '@starhive/contracts'
 import { BootstrapClientError } from './errors.js'
 import {
@@ -213,6 +214,10 @@ export function restoreRuntimeMutableFiles(
     (record) => !matchesFileRecord(releaseRoot, record),
   )
   if (drifted.length === 0) return []
+  // A restore writes into the release tree, so reject a symlinked target or
+  // parent before any byte is touched: otherwise the write would follow the
+  // link outside the release and only the tree verification would fail after.
+  for (const record of drifted) assertRepairPathSafe(releaseRoot, record.path)
   const directory = releaseImmutableSnapshotDir(dataDir, manifest.releaseDigest)
   let snapshot: ImmutableSnapshotRecord
   try {
@@ -235,7 +240,9 @@ export function restoreRuntimeMutableFiles(
       'immutable release snapshot does not match the release manifest',
     )
   }
-  const restored: MutableFileRestore[] = []
+  // Validate every snapshot byte before the first write, so a corrupt entry
+  // cannot leave a partially repaired tree.
+  const plan: { record: FileRecord; bytes: Buffer; before: string | null }[] = []
   for (const record of drifted) {
     const entry = snapshot.files.find((file) => file.path === record.path)
     if (entry === undefined || entry.sha256 !== record.sha256 || entry.size !== record.size) {
@@ -269,6 +276,11 @@ export function restoreRuntimeMutableFiles(
     } catch {
       before = null
     }
+    plan.push({ record, bytes, before })
+  }
+  const restored: MutableFileRestore[] = []
+  for (const { record, bytes, before } of plan) {
+    const installed = join(releaseRoot, record.path)
     atomicWriteFile(installed, bytes, Number.parseInt(record.mode, 8))
     // atomicWriteFile honors umask (the broker launcher sets 0077); restore the
     // manifest mode explicitly, exactly like copyFiles does at install time.
@@ -277,6 +289,66 @@ export function restoreRuntimeMutableFiles(
     restored.push({ path: record.path, beforeSha256: before, afterSha256: record.sha256 })
   }
   return restored
+}
+
+/**
+ * The target and every existing parent must be real entries that resolve
+ * inside the release root. A symlink anywhere in the chain is refused before
+ * the restore writes; the caller maps this to `recovery_required`.
+ */
+function assertRepairPathSafe(releaseRoot: string, relative: string): void {
+  const segments = relative.split('/')
+  let current = releaseRoot
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index]
+    if (segment === undefined || segment.length === 0) {
+      throw new BootstrapClientError('BOOTSTRAP_ARTIFACT_UNSAFE', 'repair path is invalid')
+    }
+    current = join(current, segment)
+    let stat
+    try {
+      stat = lstatSync(current)
+    } catch {
+      // A missing leaf is allowed (the restore recreates it); a missing
+      // parent cannot be proven safe and is rejected by the realpath check.
+      break
+    }
+    if (stat.isSymbolicLink()) {
+      throw new BootstrapClientError(
+        'BOOTSTRAP_ARTIFACT_UNSAFE',
+        'repair path contains a symlink',
+      )
+    }
+    if (index === segments.length - 1) {
+      if (!stat.isFile()) {
+        throw new BootstrapClientError(
+          'BOOTSTRAP_ARTIFACT_UNSAFE',
+          'repair target is not a regular file',
+        )
+      }
+    } else if (!stat.isDirectory()) {
+      throw new BootstrapClientError(
+        'BOOTSTRAP_ARTIFACT_UNSAFE',
+        'repair path parent is not a directory',
+      )
+    }
+  }
+  const resolvedRoot = realpathSync(releaseRoot)
+  let resolvedParent: string
+  try {
+    resolvedParent = realpathSync(dirname(join(releaseRoot, relative)))
+  } catch {
+    throw new BootstrapClientError(
+      'BOOTSTRAP_ARTIFACT_UNSAFE',
+      'repair path parent cannot be resolved',
+    )
+  }
+  if (resolvedParent !== resolvedRoot && !resolvedParent.startsWith(resolvedRoot + sep)) {
+    throw new BootstrapClientError(
+      'BOOTSTRAP_ARTIFACT_UNSAFE',
+      'repair path resolves outside the release tree',
+    )
+  }
 }
 
 function copyFiles(root: string, destination: string, files: readonly FileRecord[]): void {

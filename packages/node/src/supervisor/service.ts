@@ -312,6 +312,7 @@ export class SupervisorService {
         emitEvent: (intent, event) => this.#emitOtaEvent(intent, event),
         emitResult: (intent, result) => this.#emitResult(intent.operationId, result),
         finalizeResult: (args) => this.#finalizeOtaResult(args),
+        finalizeEvent: (args) => this.#finalizeOtaEvent(args),
         sendProgress: (payload) => {
           // Volatile only: download progress never enters the durable inbox.
           if (this.client.isReady) this.client.sendVolatile('maintenance.progress', payload)
@@ -953,6 +954,59 @@ export class SupervisorService {
       envelope = this.client.buildDurable('maintenance.result', payload)
     } catch (error) {
       this.#logger.warn('[starhive-supervisor] result envelope build failed', {
+        operationId: args.operationId,
+        error: error instanceof Error ? error.name : 'unknown',
+      })
+      return false
+    }
+    const applied = this.store.finalizeIntentWithReceipt({
+      operationId: args.operationId,
+      state: args.state,
+      phaseSeq: args.phaseSeq,
+      journal: args.journal,
+      envelope: envelope as never,
+      at: completedAt,
+    })
+    if (applied) this.client.flushDurable()
+    return applied
+  }
+
+  /**
+   * P2: terminal reconcile success + its durable `maintenance.event` + the
+   * mutation-lock release in one SQLite transaction. The envelope is built
+   * before the transaction but does not require `maintenance.ready`, so a
+   * disconnected device still persists the receipt and flushes it on
+   * reconnect. A failure here writes nothing and the next reconcile retries.
+   */
+  #finalizeOtaEvent(args: {
+    readonly operationId: string
+    readonly state: string
+    readonly phaseSeq: number
+    readonly journal: Readonly<Record<string, unknown>>
+    readonly event: OperationEvent
+  }): boolean {
+    const intent = this.store.getIntent(args.operationId)
+    if (intent === undefined) return false
+    const completedAt = new Date().toISOString()
+    const facts = this.#probe()
+    const payload = {
+      operationId: intent.operationId,
+      requestHash: intent.requestHash,
+      kind: intent.kind,
+      phase: args.event.phase,
+      phaseSeq: args.phaseSeq,
+      currentDigest:
+        args.event.currentDigest === undefined ? facts.currentDigest : args.event.currentDigest,
+      stateVersion: args.event.stateVersion ?? facts.stateVersion,
+      identityGeneration: args.event.identityGeneration ?? facts.identityGeneration,
+      ...(args.event.errorCode === undefined ? {} : { errorCode: args.event.errorCode }),
+      ...(args.event.detail === undefined ? {} : { detail: args.event.detail }),
+    }
+    let envelope: ReturnType<typeof this.client.buildDurable>
+    try {
+      envelope = this.client.buildDurable('maintenance.event', payload)
+    } catch (error) {
+      this.#logger.warn('[starhive-supervisor] event envelope build failed', {
         operationId: args.operationId,
         error: error instanceof Error ? error.name : 'unknown',
       })
