@@ -154,6 +154,10 @@ export interface RecordingBrokerOptions {
   ) => BrokerStopOwnedResult | undefined
   readonly onCheckpoint?: () => void | Promise<void>
   readonly onAwaitReady?: (pid: number, nonce: string) => void | Promise<void>
+  /** Override the scan verdict (simulates an unreadable /proc candidate). */
+  readonly scanOwnedResult?: (
+    options: { readonly nonce: string; readonly digest: string; readonly bootId?: string },
+  ) => BrokerScanResult | undefined
 }
 
 /** One fake broker process in the in-memory OS model. */
@@ -327,7 +331,7 @@ export class RecordingBroker implements OtaBrokerPort {
     digest: string
     bootId?: string
   }): Promise<BrokerScanResult> {
-    return this.table.scan(options)
+    return this.#options.scanOwnedResult?.(options) ?? this.table.scan(options)
   }
 
   async stopOwned(

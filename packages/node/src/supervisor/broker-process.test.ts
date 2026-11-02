@@ -139,6 +139,40 @@ describe('BrokerProcess ownership', () => {
     )
     expect(result.status).toBe('unknown')
   })
+
+  it('reports unknown instead of none when a live candidate is unreadable', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-fake-proc-'))
+    cleanup.push(() => rmSync(root, { recursive: true, force: true }))
+    const pid = 5151
+    mkdirSync(join(root, String(pid)), { recursive: true })
+    // The process exists (stat is readable) but its command line cannot be
+    // ruled out: this must never collapse into "nobody is running".
+    const rest = ['S', ...Array.from({ length: 20 }, () => '0')].join(' ')
+    writeFileSync(join(root, String(pid), 'stat'), `${pid} (maybe-broker) ${rest}`)
+
+    const result = await scanOwnedProcess(
+      { nonce: 'e'.repeat(32), releaseDir: '/nonexistent-release' },
+      root,
+    )
+    expect(result.status).toBe('unknown')
+    expect(result.status === 'unknown' && result.reason).toContain('release ownership unreadable')
+  })
+
+  it('reports none only when every candidate is readable and no nonce matches', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-fake-proc-'))
+    cleanup.push(() => rmSync(root, { recursive: true, force: true }))
+    const pid = 6262
+    mkdirSync(join(root, String(pid)), { recursive: true })
+    const rest = ['S', ...Array.from({ length: 20 }, () => '0')].join(' ')
+    writeFileSync(join(root, String(pid), 'stat'), `${pid} (unrelated) ${rest}`)
+    writeFileSync(join(root, String(pid), 'cmdline'), 'sleep\0--unrelated\0')
+
+    const result = await scanOwnedProcess(
+      { nonce: 'f'.repeat(32), releaseDir: '/nonexistent-release' },
+      root,
+    )
+    expect(result).toEqual({ status: 'none' })
+  })
 })
 
 describe('BrokerProcess', () => {

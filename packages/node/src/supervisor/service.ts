@@ -18,6 +18,7 @@
  * @module @starhive/node/supervisor/service
  */
 import { existsSync, readFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
@@ -66,7 +67,9 @@ import {
   type OperationRegistry,
 } from './operations.js'
 import {
+  DEFAULT_BROKER_READY_TIMEOUT_MS,
   OtaLifecycle,
+  awaitBrokerReady,
   type OtaBrokerPort,
   type OtaLifecycleOptions,
   type OtaProbeFacts,
@@ -477,14 +480,33 @@ export class SupervisorService {
       // bootstrap release is only usable as a rollback target once its tree is
       // verified, the broker is healthy and the release compatibility baseline
       // is durable. Nothing remote can race that fact.
-      const result = await this.broker.start()
+      const nonce = this.#defaultBrokerNonce()
+      const result = await this.broker.start(undefined, {
+        STARHIVE_BROKER_NONCE: nonce,
+      })
       if (!result.ok) {
         // Maintenance stays usable: broker failure is reported, not fatal.
         this.#logger.error('[starhive-supervisor] broker failed to start', {
           error: result.error,
         })
       } else {
-        this.#recordCompatibilityBaseline()
+        // A spawn is not health. Only the broker's own ready handshake (the
+        // same marker OTA verifies before switching) proves that the release is
+        // actually running and safe to bless as a rollback target.
+        const ready = await awaitBrokerReady({
+          readyPath: join(this.#options.home, 'run', 'broker-ready'),
+          pid: result.pid,
+          nonce,
+          timeoutMs: this.#options.ota?.readyTimeoutMs ?? DEFAULT_BROKER_READY_TIMEOUT_MS,
+        })
+        if (!ready.ok) {
+          this.#logger.warn(
+            '[starhive-supervisor] compatibility baseline deferred: broker is not healthy',
+            { releaseDigest: this.#options.releaseDigest, code: ready.code },
+          )
+        } else {
+          this.#recordCompatibilityBaseline()
+        }
       }
     }
 
@@ -758,6 +780,31 @@ export class SupervisorService {
   }
 
   /**
+   * Store-level state version, never a defaulted 0. The rollback compatibility
+   * baseline is only meaningful when the device actually knows which schema it
+   * runs; guessing would let a later rollback through a gate that was never
+   * proven.
+   */
+  #storedStateVersion(): number | undefined {
+    const raw = this.store.getMeta('stateVersion')
+    if (raw === undefined) return undefined
+    const value = Number(raw)
+    return Number.isSafeInteger(value) && value >= 0 ? value : undefined
+  }
+
+  /**
+   * Per-start nonce for the default broker. A configured nonce is preserved
+   * (tests/ops), otherwise the supervisor generates one so the ready marker
+   * can be bound to this spawn.
+   */
+  #defaultBrokerNonce(): string {
+    const configured = this.#options.broker?.env?.STARHIVE_BROKER_NONCE
+    return configured !== undefined && isBootNonce(configured)
+      ? configured
+      : randomBytes(16).toString('hex')
+  }
+
+  /**
    * Persist the rollback compatibility baseline for the bootstrap-installed
    * release before any upgrade can switch away from it.
    *
@@ -783,6 +830,15 @@ export class SupervisorService {
       )
       return
     }
+    const stateVersion =
+      this.#options.probe !== undefined ? facts.stateVersion : this.#storedStateVersion()
+    if (stateVersion === undefined) {
+      this.#logger.warn(
+        '[starhive-supervisor] compatibility baseline deferred: no probed schema version',
+        { releaseDigest: digest },
+      )
+      return
+    }
     const dataDir = this.#options.ota?.dataDir ?? dirname(this.#options.home)
     try {
       const manifest = readInstalledReleaseManifest(dataDir, digest)
@@ -797,10 +853,10 @@ export class SupervisorService {
       )
       return
     }
-    this.store.recordReleaseCompatibility(digest, facts.stateVersion)
+    this.store.recordReleaseCompatibility(digest, stateVersion)
     this.#logger.info('[starhive-supervisor] compatibility baseline recorded', {
       releaseDigest: digest,
-      stateVersion: facts.stateVersion,
+      stateVersion,
     })
   }
 

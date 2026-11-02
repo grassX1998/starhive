@@ -9,7 +9,7 @@
  * network-wide outage.
  */
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -115,8 +115,16 @@ function startService(options: {
   startBroker?: boolean
   /** Real bootstrap e2e must not pre-seed the compatibility record. */
   seedCompatibility?: boolean
+  /** Omit the store-level `stateVersion` fact (probe-gap tests). */
+  seedStateVersion?: boolean
+  /** Inject an explicit probe fact instead of relying on preseeded meta. */
+  probeStateVersion?: number
+  /** Override the default broker command (e.g. a spawn that never gets ready). */
+  brokerProcessCommand?: { readonly command: string; readonly args?: readonly string[] }
+  readyTimeoutMs?: number
   framework?: 'first' | 'second'
 }): SupervisorService {
+  let probeService: SupervisorService | undefined
   const created = new SupervisorService({
     home,
     serverUrl: server.url,
@@ -126,22 +134,41 @@ function startService(options: {
     maintenanceEpoch: EPOCH,
     supervisorVersion: '0.0.0-test',
     releaseDigest: oldRelease.digest,
-    broker: { command: join(dataDir, 'releases', oldRelease.digest, 'runtime', 'launcher', 'run.sh'), env: options.brokerEnv ?? brokerEnv(), stopTimeoutMs: 500 },
+    broker: {
+      command:
+        options.brokerProcessCommand?.command ??
+        join(dataDir, 'releases', oldRelease.digest, 'runtime', 'launcher', 'run.sh'),
+      ...(options.brokerProcessCommand?.args === undefined
+        ? {}
+        : { args: options.brokerProcessCommand.args }),
+      env: options.brokerEnv ?? brokerEnv(),
+      stopTimeoutMs: 500,
+    },
     startBroker: options.startBroker,
     heartbeatIntervalMs: 0,
     reconnectDelayMs: 10,
     reconnectMaxDelayMs: 30,
     reconnectJitterMs: 0,
+    ...(options.probeStateVersion === undefined
+      ? {}
+      : {
+          probe: () => ({
+            currentDigest: probeService?.store.getMeta('currentDigest') ?? null,
+            stateVersion: options.probeStateVersion as number,
+            identityGeneration: 1,
+          }),
+        }),
     ota: {
       fetcher: options.fetcher.fetch,
       ...(options.broker === undefined ? {} : { broker: options.broker }),
-      readyTimeoutMs: 3_000,
+      readyTimeoutMs: options.readyTimeoutMs ?? 3_000,
       quiesceTimeoutMs: 300,
     },
     logger: { info: () => {}, warn: () => {}, error: () => {} },
   })
+  probeService = created
   created.store.setMeta('currentDigest', oldRelease.digest)
-  created.store.setMeta('stateVersion', '1')
+  if (options.seedStateVersion !== false) created.store.setMeta('stateVersion', '1')
   if (options.seedCompatibility !== false) {
     created.store.recordReleaseCompatibility(oldRelease.digest, 1)
   }
@@ -577,6 +604,10 @@ describe('OTA over the real maintenance channel', () => {
     const created = startService({
       fetcher,
       seedCompatibility: false,
+      // The schema version comes from an explicit probe fact, never from a
+      // defaulted 0 or a hand-written compatibility record.
+      seedStateVersion: false,
+      probeStateVersion: 1,
       brokerEnv: { ...brokerEnv(), STARHIVE_BROKER_NONCE: brokerNonce },
     })
     expect(created.store.releaseCompatibility()).toEqual({})
@@ -628,10 +659,61 @@ describe('OTA over the real maintenance channel', () => {
     const created = startService({
       fetcher,
       seedCompatibility: false,
+      seedStateVersion: false,
+      probeStateVersion: 1,
       brokerEnv: { ...brokerEnv(), STARHIVE_BROKER_NONCE: 'b'.repeat(32) },
     })
     await created.start()
     expect(created.store.releaseCompatibility()).toEqual({})
+  })
+
+  it('does not record a baseline when the broker never becomes ready', async () => {
+    seedInstalledPair()
+    const fetcher = new FakeReleaseFetcher(new Map())
+    const created = startService({
+      fetcher,
+      seedCompatibility: false,
+      // A real child that spawns but never writes the ready handshake.
+      brokerProcessCommand: { command: '/bin/sleep', args: ['30'] },
+      readyTimeoutMs: 100,
+      brokerEnv: { ...brokerEnv(), STARHIVE_BROKER_NONCE: 'c'.repeat(32) },
+    })
+    await created.start()
+    expect(created.status().brokerRunning).toBe(true)
+    expect(existsSync(join(home, 'run', 'broker-ready'))).toBe(false)
+    expect(created.store.releaseCompatibility()).toEqual({})
+  })
+
+  it('does not record a baseline without a probed schema version', async () => {
+    seedInstalledPair()
+    const fetcher = new FakeReleaseFetcher(new Map())
+    const created = startService({
+      fetcher,
+      seedCompatibility: false,
+      seedStateVersion: false,
+      brokerEnv: { ...brokerEnv(), STARHIVE_BROKER_NONCE: 'd'.repeat(32) },
+    })
+    await created.start()
+    // Healthy broker and a verified tree are not enough: a missing schema fact
+    // must keep the rollback gate closed rather than record a defaulted 0.
+    expect(created.status().brokerRunning).toBe(true)
+    expect(statSync(join(home, 'run', 'broker-ready')).isFile()).toBe(true)
+    expect(created.store.releaseCompatibility()).toEqual({})
+  })
+
+  it('records a baseline after the ready handshake with a probed schema version', async () => {
+    seedInstalledPair()
+    const fetcher = new FakeReleaseFetcher(new Map())
+    const created = startService({
+      fetcher,
+      seedCompatibility: false,
+      seedStateVersion: false,
+      probeStateVersion: 1,
+      brokerEnv: { ...brokerEnv(), STARHIVE_BROKER_NONCE: 'e'.repeat(32) },
+    })
+    await created.start()
+    expect(statSync(join(home, 'run', 'broker-ready')).isFile()).toBe(true)
+    expect(created.store.releaseCompatibility()).toEqual({ [oldRelease.digest]: 1 })
   })
 })
 

@@ -71,7 +71,7 @@ let newRelease: ReleaseFixture
 let store: SupervisorStore
 let table: FakeProcessTable
 let command: MaintenanceCommandPayload
-let events: { phase: string; phaseSeq: number; errorCode?: string }[]
+let events: { phase: string; phaseSeq: number; errorCode?: string; detail?: string }[]
 let fetcherCalls: string[]
 
 beforeEach(() => {
@@ -347,14 +347,11 @@ describe('rolling_back crash + hard-reboot matrix', () => {
       assertPointerTarget()
       expect(fetcherCalls).toHaveLength(0)
       expect(table.alive(newRelease.digest)).toHaveLength(0)
-      // A health fact recorded before the crash is enough to close the
-      // operation; otherwise the target release is restarted once.
-      if (breakpoint === 'health-recorded-before-terminal') {
-        expect(table.alive()).toHaveLength(0)
-      } else {
-        assertSingleManagedBroker()
-        expect(table.alive(oldRelease.digest)).toHaveLength(1)
-      }
+      // A health fact recorded before a hard reboot does not prove the process
+      // survived. Convergence must top last-good up rather than close the
+      // operation over zero live processes.
+      assertSingleManagedBroker()
+      expect(table.alive(oldRelease.digest)).toHaveLength(1)
     })
   }
 
@@ -370,6 +367,25 @@ describe('rolling_back crash + hard-reboot matrix', () => {
     expect(broker.started).toHaveLength(startsAfterFirst)
     assertTerminalReceipt()
     expect(table.alive(oldRelease.digest)).toHaveLength(1)
+  })
+
+  it('keeps rolled_back but reports availability when last-good cannot be restarted', async () => {
+    seedRollingBack('health-recorded-before-terminal')
+    const broker = new RecordingBroker({
+      table,
+      failStartFor: new Set([oldRelease.digest]),
+    })
+    await resume({ broker, reboot: true })
+    // The rollback outcome stands; the missing process is an availability
+    // issue in the terminal result/event, not a different terminal state.
+    expect(currentIntent()?.state).toBe('rolled_back')
+    expect(store.mutationLockHolder()).toBeUndefined()
+    expect(broker.started).toHaveLength(0)
+    expect(table.alive()).toHaveLength(0)
+    expect(events.some((event) => event.phase === 'rolling_back')).toBe(true)
+    const terminator = events.filter((event) => event.phase === 'rolled_back').at(-1)
+    expect(terminator?.detail).toContain('last-good broker unavailable')
+    expect(terminator?.errorCode).toBeUndefined()
   })
 
   it('does not let reconcile override an in-flight rolling_back intent', async () => {
@@ -406,6 +422,36 @@ describe('rolling_back crash + hard-reboot matrix', () => {
     expect(currentIntent()?.state).toBe('recovery_required')
     expect(store.mutationLockHolder()).toBe(OPERATION)
     expect(table.alive(newRelease.digest)).toHaveLength(1)
+  })
+
+  it('never spawns a second last-good broker when the scan cannot prove the window empty', async () => {
+    seedRollingBack('last-good-spawned')
+    const broker = new RecordingBroker({
+      table,
+      // A live candidate whose release ownership is unreadable is not proof
+      // that the spawn window is empty.
+      scanOwnedResult: () => ({
+        status: 'unknown',
+        reason: 'release ownership unreadable for pid 99',
+      }),
+    })
+    await resume({ broker })
+    expect(currentIntent()?.state).toBe('recovery_required')
+    expect(broker.started).toHaveLength(0)
+    expect(store.mutationLockHolder()).toBe(OPERATION)
+    // The seeded last-good process is untouched; nothing new was started.
+    expect(table.alive()).toHaveLength(1)
+    expect(table.alive(oldRelease.digest)).toHaveLength(1)
+  })
+
+  it('starts last-good once when the scan window is provably empty', async () => {
+    seedRollingBack('last-good-spawned')
+    const broker = new RecordingBroker({ table })
+    await resume({ broker, reboot: true })
+    expect(currentIntent()?.state).toBe('rolled_back')
+    expect(broker.started).toHaveLength(1)
+    assertTerminalReceipt()
+    expect(table.alive(oldRelease.digest)).toHaveLength(1)
   })
 
   it('fails closed on a PID reuse instead of killing the new owner', async () => {

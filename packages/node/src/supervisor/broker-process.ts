@@ -200,6 +200,9 @@ export async function inspectOwnedProcess(
  * Bounded `/proc` scan by nonce + release path. Used when a crash happened
  * after the spawn intent was durable but before the PID was recorded: finding
  * exactly one owned process adopts it; zero means spawning is still safe.
+ * An *unreadable* candidate is not a negative fact: if any live process cannot
+ * be ruled out, the scan reports `unknown` so recovery never starts a second
+ * broker next to a possible one.
  */
 export async function scanOwnedProcess(
   options: { readonly nonce: string; readonly releaseDir: string; readonly bootId?: string },
@@ -219,13 +222,23 @@ export async function scanOwnedProcess(
     return { status: 'unknown', reason: 'procfs unreadable' }
   }
   const matches: { pid: number; startTime?: number }[] = []
+  /** An alive process whose release ownership cannot be read. */
+  let undetermined: string | undefined
   for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue
     const pid = Number(entry)
     if (!Number.isSafeInteger(pid) || pid <= 0) continue
     // Cheap pre-filter: only processes whose executable/cwd touches the release.
     const inRelease = livesInRelease(pid, options.releaseDir, procRoot)
-    if (inRelease === false || inRelease === undefined) continue
+    if (inRelease === undefined) {
+      // The PID may have exited between `readdir` and the read; only a process
+      // that still exists with unreadable facts is an unproven candidate.
+      if (existsSync(`${procRoot}/${pid}`)) {
+        undetermined ??= `release ownership unreadable for pid ${pid}`
+      }
+      continue
+    }
+    if (inRelease === false) continue
     const environment = readEnvironment(pid, procRoot)
     if (environment === undefined) {
       return { status: 'unknown', reason: `environment unreadable for pid ${pid}` }
@@ -237,7 +250,13 @@ export async function scanOwnedProcess(
     }
     matches.push({ pid, startTime })
   }
-  if (matches.length === 0) return { status: 'none' }
+  if (matches.length === 0) {
+    // Fail closed: an unreadable candidate may be the broker. "No match" is
+    // only a positive fact when every candidate could be ruled out.
+    return undetermined === undefined
+      ? { status: 'none' }
+      : { status: 'unknown', reason: undetermined }
+  }
   if (matches.length > 1) return { status: 'unknown', reason: 'multiple processes match the nonce' }
   const match = matches[0] as { pid: number; startTime?: number }
   return { status: 'owned', pid: match.pid, startTime: match.startTime }
