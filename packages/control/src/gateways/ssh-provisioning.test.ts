@@ -222,8 +222,11 @@ describe.skipIf(!available)('ssh-managed gateway provisioning over the real loca
     expect(upgraded.state, JSON.stringify({ checks: upgraded.checks, code: upgraded.errorCode, message: upgraded.errorMessage })).toBe('ready')
     expect(upgraded.releaseDigest).not.toBe(first.releaseDigest)
 
-    const rolled = await provisioner.rollback(input(v2, 'rollback-1'))
-    expect(rolled.state, JSON.stringify(rolled.checks)).toBe('ready')
+    const rolled = await provisioner.restore(input(v2, 'rollback-1'), first.releaseDigest as string)
+    expect(
+      rolled.state,
+      JSON.stringify({ checks: rolled.checks, code: rolled.errorCode, message: rolled.errorMessage }),
+    ).toBe('ready')
     expect(rolled.releaseDigest).toBe(first.releaseDigest)
 
     // Host key change: never rewrite the file, fail before SSH starts.

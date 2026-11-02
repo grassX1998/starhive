@@ -542,9 +542,15 @@ export class GatewayService implements GatewayAdminPort {
       }
       await this.#verifyRollbackCompatibility(row, previous)
       const provisioner = this.#provisionerFor(String(row.deployment_mode) as GatewayDeploymentMode)
+      const provisionInput = this.#provisionInput(row, operationId)
       return {
         run: async () => ({
-          result: await provisioner.rollback(this.#provisionInput(row, operationId)),
+          // SSH activation must write the frozen digest explicitly; a remote
+          // previous-pointer swap could activate a release the DB never verified.
+          result:
+            String(row.deployment_mode) === 'ssh-managed' && provisioner.restore !== undefined
+              ? await provisioner.restore(provisionInput, previous)
+              : await provisioner.rollback(provisionInput),
         }),
         to: previous,
         rollbackTarget: previous,
@@ -785,12 +791,12 @@ export class GatewayService implements GatewayAdminPort {
     }
     if (
       evidence.lock !== undefined &&
-      targetLockIsLive(evidence.lock) &&
+      this.#targetLockIsLive(mode, evidence) &&
       evidence.lock.operationId !== operationId
     ) {
       return this.#workerAlive(row, operationId, evidence.lock.operationId)
     }
-    if (evidence.lock?.operationId === operationId && targetLockIsLive(evidence.lock)) {
+    if (evidence.lock?.operationId === operationId && this.#targetLockIsLive(mode, evidence)) {
       return this.#workerAlive(row, operationId, operationId)
     }
 
@@ -1094,6 +1100,20 @@ export class GatewayService implements GatewayAdminPort {
         `the target is unreachable: ${evidence.errorMessage ?? evidence.errorCode ?? 'unknown'}`,
       )
     }
+    if (evidence.lockError !== undefined) {
+      return this.#recoveryRequired(
+        row,
+        undefined,
+        `the target operation lock is unreadable: ${evidence.lockError}`,
+      )
+    }
+    if (evidence.lock !== undefined && this.#targetLockIsLive(mode, evidence)) {
+      return this.#recoveryRequired(
+        row,
+        undefined,
+        'the target lock still proves a live worker',
+      )
+    }
     const recorded = this.#digestOf(row.current_release_digest)
     const consistent =
       recorded !== undefined &&
@@ -1103,7 +1123,9 @@ export class GatewayService implements GatewayAdminPort {
       evidence.identity?.gatewayId === gatewayId &&
       evidence.identity?.deploymentMode === mode &&
       (evidence.identity?.ownerControlInstanceId === undefined ||
-        evidence.identity.ownerControlInstanceId === String(row.owner_control_instance_id))
+        evidence.identity.ownerControlInstanceId === String(row.owner_control_instance_id)) &&
+      evidence.process?.alive === true &&
+      evidence.process.releaseDigest === recorded
     if (consistent) {
       const now = new Date(this.#now()).toISOString()
       this.#store.withTx(() => {
@@ -1128,6 +1150,18 @@ export class GatewayService implements GatewayAdminPort {
       }
     }
     return this.#recoveryRequired(row, undefined, 'an orphaned busy slot has no trustworthy target evidence')
+  }
+
+  /**
+   * Lock liveness is read where the recorded pid lives. Local locks name the
+   * control process; SSH locks name a target-side worker and carry the remote
+   * liveness result. Unknown remote evidence is treated as live: a restarted
+   * control must never steal a target it could not inspect.
+   */
+  #targetLockIsLive(mode: GatewayDeploymentMode, evidence: GatewayTargetEvidence): boolean {
+    if (evidence.lock === undefined) return false
+    if (mode === 'ssh-managed') return evidence.lockWorkerAlive !== false
+    return targetLockIsLive(evidence.lock)
   }
 
   #ownershipConflict(
@@ -1186,9 +1220,10 @@ export class GatewayService implements GatewayAdminPort {
       (evidence.identity?.ownerControlInstanceId === undefined ||
         evidence.identity.ownerControlInstanceId === String(row.owner_control_instance_id)) &&
       evidence.configSha256 === intent.configSha256 &&
-      (evidence.process === undefined ||
-        evidence.process.alive ||
-        evidence.systemdActive === true)
+      // The live process must execute the release the frozen state expects;
+      // an alive-but-old process is never promoted to success.
+      evidence.process?.alive === true &&
+      evidence.process.releaseDigest === expectedCurrent
     )
   }
 
@@ -1507,23 +1542,70 @@ export class GatewayService implements GatewayAdminPort {
         })
         return
       }
-      // ssh-managed: the packed releases configured on this control are the
-      // local evidence. Remote link/manifest inspection belongs to the step-2
-      // intent recovery; without both manifests the gate fails closed.
-      const { candidates } = this.#releaseCandidates()
-      const current = candidates.find(
-        (candidate) => candidate.manifest.releaseDigest === this.#digestOf(row.current_release_digest),
-      )?.manifest
-      const target = candidates.find(
-        (candidate) => candidate.manifest.releaseDigest === targetDigest,
-      )?.manifest
-      if (target === undefined) {
+      // ssh-managed: local `releaseDirectories` are not target evidence. Read
+      // the actual remote current/previous links and verify both release trees
+      // before the slot is occupied; activation is then a directed restore of
+      // the frozen target digest (never a remote previous-pointer swap).
+      const provisioner = this.#provisionerFor('ssh-managed')
+      if (provisioner.inspect === undefined || provisioner.restore === undefined) {
         throw new GatewayReleaseError(
           'ROLLBACK_INCOMPATIBLE',
-          'the rollback target release is not available for verification',
+          'the ssh-managed target cannot prove and activate a directed rollback',
         )
       }
-      assertGatewayCompatibleEdge({ fromManifest: current, toDigest: target.releaseDigest })
+      const evidence = await provisioner.inspect(this.#targetOf(row))
+      if (!evidence.reachable) {
+        throw new GatewayReleaseError(
+          'ROLLBACK_INCOMPATIBLE',
+          `the ssh-managed target could not be inspected: ${
+            evidence.errorMessage ?? evidence.errorCode ?? 'unknown'
+          }`,
+        )
+      }
+      if (evidence.lockError !== undefined) {
+        throw new GatewayReleaseError(
+          'ROLLBACK_INCOMPATIBLE',
+          `the remote operation lock is unreadable: ${evidence.lockError}`,
+        )
+      }
+      const expectedCurrent = this.#digestOf(row.current_release_digest)
+      if (expectedCurrent === undefined || evidence.currentDigest !== expectedCurrent) {
+        throw new GatewayReleaseError(
+          'ROLLBACK_INCOMPATIBLE',
+          `the remote current release (${evidence.currentDigest ?? 'none'}) does not match the recorded ${expectedCurrent ?? 'none'}`,
+        )
+      }
+      if (evidence.previousDigest !== targetDigest) {
+        throw new GatewayReleaseError(
+          'ROLLBACK_INCOMPATIBLE',
+          `the remote previous release (${evidence.previousDigest ?? 'none'}) does not match the frozen target ${targetDigest}`,
+        )
+      }
+      const currentEvidence = evidence.releases.find(
+        (release) => release.digest === expectedCurrent,
+      )
+      const targetEvidence = evidence.releases.find(
+        (release) => release.digest === targetDigest,
+      )
+      if (currentEvidence?.verified !== true) {
+        throw new GatewayReleaseError(
+          'ROLLBACK_INCOMPATIBLE',
+          'the remote current release tree could not be verified',
+        )
+      }
+      if (targetEvidence?.verified !== true) {
+        throw new GatewayReleaseError(
+          'ROLLBACK_INCOMPATIBLE',
+          'the remote rollback target tree could not be verified',
+        )
+      }
+      assertGatewayCompatibleEdge({
+        fromManifest: {
+          releaseDigest: currentEvidence.digest,
+          compatibleUpTo: currentEvidence.compatibleUpTo,
+        },
+        toDigest: targetDigest,
+      })
     } catch (error) {
       if (!(error instanceof GatewayReleaseError)) throw error
       throw new GatewayServiceError('ROLLBACK_INCOMPATIBLE', error.message, details)

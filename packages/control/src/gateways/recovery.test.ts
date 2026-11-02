@@ -192,6 +192,7 @@ function healthyEvidence(options: {
   identityOwner?: string
   health?: GatewayTargetEvidence['health']
   processAlive?: boolean
+  processReleaseDigest?: string
   systemdActive?: boolean
 }): GatewayTargetEvidence {
   const current = options.current ?? V1
@@ -213,7 +214,12 @@ function healthyEvidence(options: {
     },
     configSha256: gatewayConfigHash(options.config),
     ...(options.lock === undefined ? {} : { lock: options.lock }),
-    process: { pid: 100, startTime: '1', alive: options.processAlive ?? true },
+    process: {
+      pid: 100,
+      startTime: '1',
+      alive: options.processAlive ?? true,
+      releaseDigest: options.processReleaseDigest ?? current,
+    },
     ...(options.systemdActive === undefined ? {} : { systemdActive: options.systemdActive }),
     releases,
     health: options.health ?? {
@@ -372,6 +378,28 @@ describe('gateway startup recovery', () => {
     expect(row?.state).toBe('ready')
     expect(row?.current_release_digest).toBe(V2)
     expect(row?.previous_release_digest).toBe(V1)
+  })
+
+  it('does not promote a switched link while the old release is still running', async () => {
+    const { store, provisioner, service, config } = setup()
+    const intent = intentFor({ operationId: 'gop_stale_process', from: V1, to: V2 })
+    seedOperation(store, intent)
+    // `current` already moved to the candidate but the process still executes
+    // the previous release; a healthy socket must not be read as success.
+    provisioner.inspectResult = healthyEvidence({
+      current: V2,
+      previous: V1,
+      config,
+      processReleaseDigest: V1,
+    })
+
+    const report = await service.recoverInterrupted()
+    expect(report.entries[0]?.outcome).toBe('recovery-required')
+    expect(provisioner.restores).toEqual([])
+    expect(store.repo.get('get_gateway_operation', intent.operationId)?.state).toBe('failed')
+    const row = store.repo.get('get_gateway', GATEWAY)
+    expect(row?.state).toBe('failed')
+    expect(row?.error_code).toBe('RECOVERY_REQUIRED')
   })
 
   it('directs a single frozen restore when the switched candidate itself is unhealthy and the from release is compatible', async () => {

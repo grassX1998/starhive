@@ -15,6 +15,7 @@ import type {
   ProvisionResult,
   StatusResult,
 } from './provisioning.js'
+import type { GatewayTargetEvidence } from './intent.js'
 import {
   activateRelease,
   gatewayInstallLayout,
@@ -46,6 +47,7 @@ class FakeProvisioner implements GatewayProvisioner {
     rebootPersistent: false,
     checks: [{ name: 'fixture', ok: true, detail: 'ok' }],
   }
+  inspectResult: GatewayTargetEvidence | undefined
 
   deploy(input: ProvisionInput): Promise<ProvisionResult> {
     return this.#run('deploy', input)
@@ -57,6 +59,32 @@ class FakeProvisioner implements GatewayProvisioner {
 
   rollback(input: ProvisionInput): Promise<ProvisionResult> {
     return this.#run('rollback', input)
+  }
+
+  inspect(): Promise<GatewayTargetEvidence> {
+    return Promise.resolve(
+      this.inspectResult ?? {
+        reachable: false,
+        linkValid: false,
+        releases: [],
+        health: { state: 'unavailable', rebootPersistent: false, checks: [] },
+        errorCode: 'SSH_UNAVAILABLE',
+        errorMessage: 'inspection is not available',
+      },
+    )
+  }
+
+  restore(input: ProvisionInput, targetDigest: string): Promise<ProvisionResult> {
+    this.calls.push({ kind: 'restore', input })
+    const next = this.results.shift()
+    return Promise.resolve(
+      next ?? {
+        state: 'ready',
+        releaseDigest: targetDigest,
+        rebootPersistent: false,
+        checks: [{ name: 'fixture', ok: true, detail: 'ok' }],
+      },
+    )
   }
 
   applyConfig(input: ProvisionInput): Promise<ProvisionResult> {
@@ -635,6 +663,18 @@ describe('gateway compatibility gate', () => {
     expect((await limited.service.get({ gatewayId: 'gw_ssh' })).gateway.state).toBe('ready')
 
     const provisioner = new FakeProvisioner()
+    provisioner.inspectResult = {
+      reachable: true,
+      currentDigest: v2.releaseDigest,
+      previousDigest: v1.releaseDigest,
+      linkValid: true,
+      identity: { gatewayId: 'gw_ssh', deploymentMode: 'ssh-managed' },
+      releases: [
+        { digest: v2.releaseDigest, verified: true, compatibleUpTo: [v1.releaseDigest] },
+        { digest: v1.releaseDigest, verified: true, compatibleUpTo: [] },
+      ],
+      health: { state: 'ready', rebootPersistent: false, checks: [] },
+    }
     provisioner.rollback = () =>
       Promise.resolve({
         state: 'ready',

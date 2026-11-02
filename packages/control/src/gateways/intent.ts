@@ -66,10 +66,16 @@ export const gatewayTargetOperationLockSchema = z
     toReleaseDigest: digestField.nullable(),
     configSha256: digestField,
     stage: z.enum(GATEWAY_OPERATION_STAGES),
+    /**
+     * Owner process identity. `local-managed` records the control process;
+     * `ssh-managed` records the target-side worker process (remote pid and
+     * kernel start time) because the control may die while the remote worker
+     * keeps mutating. Liveness is always read where the pid lives.
+     */
     controlPid: z.number().int().positive(),
     controlStartTime: z.string().min(1),
     createdAt: z.string().min(1),
-    /** Epoch milliseconds; a liveness fallback only (pid wins when present). */
+    /** Epoch milliseconds; a liveness fallback only when no pid evidence exists. */
     deadline: z.number().int().positive(),
   })
   .strict()
@@ -111,7 +117,19 @@ export interface GatewayTargetEvidence {
   readonly configError?: string
   readonly lock?: GatewayTargetOperationLock
   readonly lockError?: string
-  readonly process?: { readonly pid: number; readonly startTime: string; readonly alive: boolean }
+  /**
+   * Remote-side liveness of the lock owner. `false` only when the recorded
+   * pid is provably gone/reused; `undefined` means the target could not be
+   * read and must not be treated as dead.
+   */
+  readonly lockWorkerAlive?: boolean
+  readonly process?: {
+    readonly pid: number
+    readonly startTime: string
+    readonly alive: boolean
+    /** Release the running executable resolves to, never the current link. */
+    readonly releaseDigest?: string
+  }
   readonly systemdActive?: boolean
   readonly releases: readonly GatewayReleaseEvidence[]
   readonly health: {

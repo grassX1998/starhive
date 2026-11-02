@@ -28,6 +28,7 @@ import {
   openSync,
   closeSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -175,16 +176,19 @@ export function buildTargetLock(
   }
 }
 
-/** Lock liveness: kernel start time wins; the deadline is only a fallback. */
+/**
+ * Lock liveness for a lock whose pid lives on this machine. Kernel start time
+ * wins whenever it is recorded; only a lock without owner evidence falls back
+ * to the deadline. A live pid is never pre-empted because the lease expired.
+ */
 export function targetLockIsLive(
   lock: GatewayTargetOperationLock,
   now: number = Date.now(),
 ): boolean {
-  if (lock.deadline <= now) return false
   if (lock.controlStartTime.length > 0) {
     return processStartTime(lock.controlPid) === lock.controlStartTime
   }
-  return true
+  return lock.deadline > now
 }
 
 /** Stable provisioning failure. */
@@ -625,15 +629,38 @@ export class LocalGatewayProvisioner implements GatewayProvisioner {
         typeof record.startTime === 'string'
       ) {
         const actual = processStartTime(record.pid)
+        const alive = actual.length > 0 && actual === record.startTime
+        const releaseDigest = alive ? processReleaseDigest(record.pid) : undefined
         processInfo = {
           pid: record.pid,
           startTime: record.startTime,
-          alive: actual.length > 0 && actual === record.startTime,
+          alive,
+          ...(releaseDigest === undefined ? {} : { releaseDigest }),
         }
       }
     } catch {
-      // No usable pid record (systemd-managed or pre-launch).
+      // No pid record; fall back to the systemd unit's main process.
     }
+    if (processInfo === undefined) {
+      const mainPid = this.#systemdMainPid()
+      if (mainPid !== undefined) {
+        const startTime = processStartTime(mainPid)
+        if (startTime.length > 0) {
+          const releaseDigest = processReleaseDigest(mainPid)
+          processInfo = {
+            pid: mainPid,
+            startTime,
+            alive: true,
+            ...(releaseDigest === undefined ? {} : { releaseDigest }),
+          }
+        }
+      }
+    }
+    const lockStartTime = lock === undefined ? '' : processStartTime(lock.controlPid)
+    const lockWorkerAlive =
+      lock === undefined
+        ? undefined
+        : lockStartTime.length > 0 && lockStartTime === lock.controlStartTime
 
     const releases: GatewayReleaseEvidence[] = []
     for (const digest of [...new Set([currentDigest, previousDigest])]) {
@@ -666,6 +693,7 @@ export class LocalGatewayProvisioner implements GatewayProvisioner {
       ...(configError === undefined ? {} : { configError }),
       ...(lock === undefined ? {} : { lock }),
       ...(lockError === undefined ? {} : { lockError }),
+      ...(lockWorkerAlive === undefined ? {} : { lockWorkerAlive }),
       ...(processInfo === undefined ? {} : { process: processInfo }),
       ...(processInfo === undefined ? { systemdActive: this.#systemdUnitActive() } : {}),
       releases,
@@ -827,21 +855,99 @@ export class LocalGatewayProvisioner implements GatewayProvisioner {
       this.#healthTimeoutMs,
     )
     const persistent = this.#systemdActive()
+    // A ready status socket is not proof that the new release is running: the
+    // old process may still be serving while `current` already moved. Bind the
+    // live executable to the frozen digest before reporting success.
+    const running = this.#processEvidence()
+    const runningBound =
+      running?.alive === true && running.releaseDigest === facts.releaseDigest
+    const checks = [
+      ...health.checks,
+      {
+        name: 'running-release',
+        ok: runningBound,
+        detail:
+          running?.alive === true
+            ? `pid ${String(running.pid)} runs ${running.releaseDigest ?? 'an unreadable release'}`
+            : 'no live gateway process could be proven',
+      },
+      {
+        name: 'reboot-persistent',
+        ok: persistent,
+        detail: persistent
+          ? 'the user systemd unit is enabled'
+          : 'no user systemd unit; restart persistence is not guaranteed',
+      },
+    ]
+    if (health.state === 'ready' && !runningBound) {
+      return {
+        ...health,
+        ...facts,
+        state: 'failed',
+        rebootPersistent: persistent,
+        checks,
+        errorCode: 'RUNNING_RELEASE_UNVERIFIED',
+        errorMessage:
+          'the gateway answered but the running process is not bound to the activated release',
+      }
+    }
     return {
       ...health,
       ...facts,
       rebootPersistent: persistent,
-      checks: [
-        ...health.checks,
-        {
-          name: 'reboot-persistent',
-          ok: persistent,
-          detail: persistent
-            ? 'the user systemd unit is enabled'
-            : 'no user systemd unit; restart persistence is not guaranteed',
-        },
-      ],
+      checks,
     }
+  }
+
+  /** Live process evidence: pid file first, then the systemd unit's MainPID. */
+  #processEvidence(): GatewayTargetEvidence['process'] {
+    const layout = gatewayInstallLayout(this.#home)
+    try {
+      const record = JSON.parse(readFileSync(join(layout.stateDir, 'gateway.pid'), 'utf8')) as {
+        pid?: unknown
+        startTime?: unknown
+      }
+      if (
+        typeof record.pid === 'number' &&
+        Number.isInteger(record.pid) &&
+        record.pid > 1 &&
+        typeof record.startTime === 'string'
+      ) {
+        const actual = processStartTime(record.pid)
+        const alive = actual.length > 0 && actual === record.startTime
+        const releaseDigest = alive ? processReleaseDigest(record.pid) : undefined
+        return {
+          pid: record.pid,
+          startTime: record.startTime,
+          alive,
+          ...(releaseDigest === undefined ? {} : { releaseDigest }),
+        }
+      }
+    } catch {
+      // No pid record; try systemd below.
+    }
+    const mainPid = this.#systemdMainPid()
+    if (mainPid === undefined) return undefined
+    const startTime = processStartTime(mainPid)
+    if (startTime.length === 0) return undefined
+    const releaseDigest = processReleaseDigest(mainPid)
+    return {
+      pid: mainPid,
+      startTime,
+      alive: true,
+      ...(releaseDigest === undefined ? {} : { releaseDigest }),
+    }
+  }
+
+  #systemdMainPid(): number | undefined {
+    if (!this.#systemdActive()) return undefined
+    const result = spawnSync(
+      this.#systemctl,
+      ['--user', 'show', '-p', 'MainPID', '--value', 'starhive-gateway.service'],
+      { encoding: 'utf8', timeout: 5_000 },
+    )
+    const pid = Number(result.stdout.trim())
+    return Number.isInteger(pid) && pid > 1 ? pid : undefined
   }
 
   #systemdActive(): boolean {
@@ -989,6 +1095,20 @@ export function processStartTime(pid: number): string {
   }
 }
 
+/**
+ * Release a live process is actually executing, read from `/proc/<pid>/exe`.
+ * Symlinks resolve into `releases/<digest>/...`; the `current` link is never
+ * consulted, so a pointer switch cannot masquerade as a running upgrade.
+ */
+export function processReleaseDigest(pid: number): string | undefined {
+  try {
+    const exe = readlinkSync(`/proc/${String(pid)}/exe`)
+    return /\/releases\/([a-f0-9]{64})\//.exec(exe)?.[1]
+  } catch {
+    return undefined
+  }
+}
+
 // ---------------------------------------------------------------------------
 // ssh-managed
 // ---------------------------------------------------------------------------
@@ -1027,6 +1147,36 @@ if [ "$identity_b64" = "-" ]; then identity_b64=; fi
 if [ "$helper_b64" = "-" ]; then helper_b64=; fi
 if [ "$release_name" = "-" ]; then release_name=; fi
 umask 077
+lock_file="$root/state/operation.lock"
+lock_string() {
+  [ -f "$lock_file" ] || return 0
+  sed -n 's/.*"'"$1"'":"\\([^"]*\\)".*/\\1/p;q' "$lock_file" 2>/dev/null || true
+}
+lock_number() {
+  [ -f "$lock_file" ] || return 0
+  sed -n 's/.*"'"$1"'":\\([0-9][0-9]*\\).*/\\1/p;q' "$lock_file" 2>/dev/null || true
+}
+proc_start() {
+  awk '{print $22}' "/proc/$1/stat" 2>/dev/null || true
+}
+# Rewrite the lock owner to this target-side worker. The control records only
+# the frozen intent; liveness is proved by the pid/starttime living here, so a
+# restarted control never trusts a local control pid for an SSH target.
+stamp_worker() {
+  [ -n "$root" ] || return 0
+  [ -f "$lock_file" ] || return 0
+  lock_op=$(lock_string operationId)
+  [ -n "$lock_op" ] && [ "$lock_op" = "$op" ] || return 0
+  worker_pid=$$
+  worker_start=$(proc_start "$$")
+  [ -n "$worker_start" ] || return 1
+  tmp="$lock_file.tmp.$$"
+  sed -e 's/"controlPid":[0-9][0-9]*/"controlPid":'"$worker_pid"'/' \
+      -e 's/"controlStartTime":"[^"]*"/"controlStartTime":"'"$worker_start"'"/' \
+      "$lock_file" > "$tmp" || return 1
+  chmod 600 "$tmp" || return 1
+  mv -f "$tmp" "$lock_file"
+}
 start_gateway() {
   if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
     systemctl --user daemon-reload >/dev/null 2>&1 || exit 41
@@ -1079,6 +1229,7 @@ case "$action" in
     chmod 700 "$root/tmp/$op"
     ;;
   install)
+    stamp_worker || exit 62
     [ -n "$release_name" ] || exit 10
     [ -d "$root/tmp/$op/$release_name" ] || exit 11
     ( cd "$root/tmp/$op/$release_name" && sha256sum -c ../checksums.sha256 >/dev/null ) || exit 12
@@ -1101,6 +1252,7 @@ case "$action" in
     start_gateway
     ;;
   activate)
+    stamp_worker || exit 62
     [ -d "$root/releases/$digest" ] || exit 21
     [ -f "$root/releases/$digest/manifest.json" ] || exit 21
     write_file "$root/config.json" "$config_b64"
@@ -1111,51 +1263,48 @@ case "$action" in
     swap_current "releases/$digest"
     start_gateway
     ;;
-  rollback)
-    prev=$(readlink "$root/previous" 2>/dev/null || true)
-    [ -n "$prev" ] || exit 31
-    case "$prev" in releases/*) : ;; *) exit 31 ;; esac
-    [ -d "$root/$prev" ] || exit 31
-    cur=$(readlink "$root/current" 2>/dev/null || true)
-    if [ -n "$cur" ] && [ "$cur" != "$prev" ]; then
-      ln -sfn "$cur" "$root/.previous.next.$$"
-      mv -Tf "$root/.previous.next.$$" "$root/previous"
-    fi
-    ln -sfn "$prev" "$root/.current.next.$$"
-    mv -Tf "$root/.current.next.$$" "$root/current"
-    start_gateway
-    ;;
   lock)
-    # The lock payload travels base64-encoded in the digest slot. An existing
-    # lease for another operation is never overwritten while it is live; the
-    # control re-checks the recorded pid/starttime before trusting it.
+    # The lock payload travels base64-encoded in the digest slot. Ownership is
+    # a target-side fact: the file names the worker pid/starttime on this
+    # target. A live worker is never pre-empted, even after its lease deadline;
+    # only a provably dead worker (or a lock with no owner evidence past its
+    # deadline) may be replaced. A corrupt lock fails closed.
     [ -n "$digest" ] || exit 61
-    if [ -f "$root/state/operation.lock" ]; then
-      exop=$(sed -n 's/.*"operationId":"\\([^"]*\\)".*/\\1/p' "$root/state/operation.lock" | head -n 1)
-      exdl=$(sed -n 's/.*"deadline":\\([0-9]*\\).*/\\1/p' "$root/state/operation.lock" | head -n 1)
-      if [ -z "$exop" ]; then exit 60; fi
+    if [ -f "$lock_file" ]; then
+      exop=$(lock_string operationId)
+      [ -n "$exop" ] || exit 60
       if [ "$exop" != "$op" ]; then
-        now=$(date +%s)
-        if [ -z "$exdl" ] || [ $((exdl / 1000)) -gt "$now" ]; then exit 60; fi
+        expid=$(lock_number controlPid)
+        exstart=$(lock_string controlStartTime)
+        if [ -n "$expid" ] && [ -n "$exstart" ]; then
+          now_start=$(proc_start "$expid")
+          [ "$now_start" = "$exstart" ] && exit 60
+        else
+          exdl=$(lock_number deadline)
+          now=$(date +%s)
+          if [ -z "$exdl" ] || [ $((exdl / 1000)) -gt "$now" ]; then exit 60; fi
+        fi
       fi
     fi
-    write_file "$root/state/operation.lock" "$digest"
+    write_file "$lock_file" "$digest"
+    stamp_worker || exit 62
     ;;
   unlock)
-    if [ -f "$root/state/operation.lock" ]; then
-      exop=$(sed -n 's/.*"operationId":"\\([^"]*\\)".*/\\1/p' "$root/state/operation.lock" | head -n 1)
-      if [ -n "$exop" ] && [ "$exop" = "$op" ]; then rm -f "$root/state/operation.lock"; fi
+    if [ -f "$lock_file" ]; then
+      exop=$(lock_string operationId)
+      if [ -n "$exop" ] && [ "$exop" = "$op" ]; then rm -f "$lock_file"; fi
     fi
     ;;
   restore)
-    # Directed restore of one frozen digest. Unlike 'rollback' this never
-    # follows the previous pointer; repeating it is idempotent.
+    stamp_worker || exit 62
+    # Directed restore of one frozen digest. Unlike the retired rollback path
+    # this never follows the previous pointer; repeating it is idempotent.
     [ -n "$digest" ] || exit 71
     case "$digest" in *[!a-f0-9]*) exit 71 ;; esac
     [ \${#digest} -eq 64 ] || exit 71
     [ -d "$root/releases/$digest" ] || exit 72
     [ -f "$root/releases/$digest/manifest.json" ] || exit 72
-    declared=$(sed -n 's/.*"releaseDigest":"\\([a-f0-9]*\\)".*/\\1/p' "$root/releases/$digest/manifest.json" | head -n 1)
+    declared=$(sed -n 's/.*"releaseDigest":"\\([a-f0-9]*\\)".*/\\1/p;q' "$root/releases/$digest/manifest.json" 2>/dev/null || true)
     [ "$declared" = "$digest" ] || exit 73
     [ -n "$config_b64" ] || exit 74
     [ -n "$identity_b64" ] || exit 74
@@ -1191,8 +1340,31 @@ case "$action" in
     exit $status
     ;;
   config)
+    stamp_worker || exit 62
     write_file "$root/config.json" "$config_b64"
     start_gateway
+    ;;
+  running)
+    # Read-only: which release does the live gateway process execute? The pid
+    # file is used only as a pointer to the process; the binding comes from
+    # /proc/<pid>/exe, never from the current symlink.
+    run_pid=
+    run_start=
+    if [ -f "$root/state/gateway.pid" ]; then
+      run_pid=$(sed -n 's/.*"pid":\\([0-9][0-9]*\\).*/\\1/p;q' "$root/state/gateway.pid" 2>/dev/null || true)
+      run_start=$(sed -n 's/.*"startTime":"\\([^"]*\\)".*/\\1/p;q' "$root/state/gateway.pid" 2>/dev/null || true)
+      now_start=$(proc_start "$run_pid")
+      if [ -z "$run_pid" ] || [ "$now_start" != "$run_start" ]; then run_pid=; run_start=; fi
+    fi
+    if [ -z "$run_pid" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+      run_pid=$(systemctl --user show -p MainPID --value "$unit_name" 2>/dev/null || true)
+      run_start=$(proc_start "$run_pid")
+      if [ -z "$run_pid" ] || [ "$run_pid" = "0" ] || [ -z "$run_start" ]; then run_pid=; run_start=; fi
+    fi
+    if [ -z "$run_pid" ]; then printf '{"alive":false}\\n'; exit 0; fi
+    run_exe=$(readlink "/proc/$run_pid/exe" 2>/dev/null || true)
+    run_digest=$(printf '%s' "$run_exe" | sed -n 's|.*/releases/\\([a-f0-9]\\{64\\}\\)/.*|\\1|p')
+    printf '{"alive":true,"pid":%s,"startTime":"%s","releaseDigest":"%s"}\\n' "$run_pid" "$run_start" "$run_digest"
     ;;
   status)
     [ -n "$helper_b64" ] || exit 51
@@ -1369,19 +1541,64 @@ function verifyRelease(digest) {
 function readLink(name) {
   try { return fs.readlinkSync(path.join(root, name)) } catch (error) { return null }
 }
+function procStart(pid) {
+  try {
+    const stat = fs.readFileSync('/proc/' + pid + '/stat', 'utf8')
+    const close = stat.lastIndexOf(')')
+    if (close === -1) return ''
+    return stat.slice(close + 2).split(' ')[19] || ''
+  } catch (error) {
+    return ''
+  }
+}
+function procRelease(pid) {
+  try {
+    const exe = fs.readlinkSync('/proc/' + pid + '/exe')
+    const match = /\\/releases\\/([a-f0-9]{64})\\//.exec(exe)
+    return match === null ? null : match[1]
+  } catch (error) {
+    return null
+  }
+}
 function pidEvidence() {
   const record = readJson(path.join(root, 'state', 'gateway.pid'))
-  if (record === null || typeof record.pid !== 'number' || typeof record.startTime !== 'string') return null
-  let alive = false
-  try {
-    const stat = fs.readFileSync('/proc/' + record.pid + '/stat', 'utf8')
-    const close = stat.lastIndexOf(')')
-    const fields = stat.slice(close + 2).split(' ')
-    alive = fields[19] === record.startTime
-  } catch (error) {
-    alive = false
+  if (record !== null && typeof record.pid === 'number' && typeof record.startTime === 'string') {
+    const actual = procStart(record.pid)
+    const alive = actual.length > 0 && actual === record.startTime
+    return {
+      pid: record.pid,
+      startTime: record.startTime,
+      alive: alive,
+      releaseDigest: alive ? procRelease(record.pid) : null,
+    }
   }
-  return { pid: record.pid, startTime: record.startTime, alive: alive }
+  try {
+    const result = child.spawnSync('systemctl', ['--user', 'show', '-p', 'MainPID', '--value', 'starhive-gateway.service'], { encoding: 'utf8' })
+    const pid = Number(String(result.stdout).trim())
+    if (Number.isInteger(pid) && pid > 1) {
+      const startTime = procStart(pid)
+      if (startTime.length > 0) {
+        return { pid: pid, startTime: startTime, alive: true, releaseDigest: procRelease(pid) }
+      }
+    }
+  } catch (error) {
+    return null
+  }
+  return null
+}
+function lockWorkerAlive(lock) {
+  if (lock === null || typeof lock !== 'object') return null
+  if (typeof lock.controlPid !== 'number' || typeof lock.controlStartTime !== 'string') return null
+  try {
+    const stat = fs.readFileSync('/proc/' + lock.controlPid + '/stat', 'utf8')
+    const close = stat.lastIndexOf(')')
+    if (close === -1) return false
+    const actual = stat.slice(close + 2).split(' ')[19] || ''
+    return actual.length > 0 && actual === lock.controlStartTime
+  } catch (error) {
+    // A vanished pid is definitely dead; an unreadable one is unknown.
+    return error && error.code === 'ENOENT' ? false : null
+  }
 }
 function systemdActive() {
   try {
@@ -1429,7 +1646,9 @@ function probe(host, port) {
   } catch (error) {
     configSha256 = null
   }
-  const lock = readJson(path.join(root, 'state', 'operation.lock'))
+  const lockPath = path.join(root, 'state', 'operation.lock')
+  const lock = readJson(lockPath)
+  const lockPresent = fs.existsSync(lockPath)
   const releases = {}
   for (const link of [current, previous]) {
     const match = typeof link === 'string' ? /^releases\\/([a-f0-9]{64})$/.exec(link) : null
@@ -1455,6 +1674,8 @@ function probe(host, port) {
     identity: identity,
     configSha256: configSha256,
     lock: lock,
+    lockPresent: lockPresent,
+    lockWorkerAlive: lockWorkerAlive(lock),
     process: pidEvidence(),
     systemdActive: systemdActive(),
     releases: releases,
@@ -1524,8 +1745,11 @@ export class SshGatewayProvisioner implements GatewayProvisioner {
     // The failure may have happened before the atomic `current` swap (bad
     // manifest/tree): there is then nothing to roll back.
     if (before !== undefined && current === before) return result
+    if (before === undefined) return result
     try {
-      await this.#rollbackRemote(input)
+      // Directed restore of the exact release that was current before this
+      // upgrade; the remote `previous` pointer is never followed.
+      await this.#run(input, 'restore', { digest: before, config: input.config })
       const health = await this.#health(input)
       return {
         ...health,
@@ -1546,15 +1770,13 @@ export class SshGatewayProvisioner implements GatewayProvisioner {
   }
 
   async rollback(input: ProvisionInput): Promise<ProvisionResult> {
-    try {
-      await this.#rollbackRemote(input)
-    } catch (error) {
-      return this.#failed(
-        'ROLLBACK_FAILED',
-        error instanceof Error ? error.message : String(error),
-      )
-    }
-    return this.#health(input)
+    // A rollback without an explicit frozen target can only follow the remote
+    // `previous` pointer, which an attacker or a concurrent writer may have
+    // moved. The service performs a directed `restore(targetDigest)` instead.
+    return this.#failed(
+      'ROLLBACK_INCOMPATIBLE',
+      `ssh-managed rollback requires a directed target digest (operation ${input.operationId})`,
+    )
   }
 
   async applyConfig(input: ProvisionInput): Promise<ProvisionResult> {
@@ -1741,7 +1963,18 @@ export class SshGatewayProvisioner implements GatewayProvisioner {
     if (parsed.lock !== null && parsed.lock !== undefined) {
       lock = parseGatewayTargetOperationLock(JSON.stringify(parsed.lock))
       if (lock === undefined) lockError = 'the target operation lock is invalid'
+    } else if (parsed.lockPresent === true) {
+      // A lock file that cannot be parsed is never overwritten or ignored.
+      lockError = 'the target operation lock is unreadable'
     }
+    const lockWorkerAlive =
+      lock === undefined
+        ? undefined
+        : parsed.lockWorkerAlive === true
+          ? true
+          : parsed.lockWorkerAlive === false
+            ? false
+            : undefined
 
     let processInfo: GatewayTargetEvidence['process']
     if (parsed.process !== null && typeof parsed.process === 'object') {
@@ -1755,6 +1988,9 @@ export class SshGatewayProvisioner implements GatewayProvisioner {
           pid: record.pid,
           startTime: record.startTime,
           alive: record.alive,
+          ...(typeof record.releaseDigest === 'string'
+            ? { releaseDigest: record.releaseDigest }
+            : {}),
         }
       }
     }
@@ -1838,6 +2074,7 @@ export class SshGatewayProvisioner implements GatewayProvisioner {
       ...(configError === undefined ? {} : { configError }),
       ...(lock === undefined ? {} : { lock }),
       ...(lockError === undefined ? {} : { lockError }),
+      ...(lockWorkerAlive === undefined ? {} : { lockWorkerAlive }),
       ...(processInfo === undefined ? {} : { process: processInfo }),
       systemdActive,
       releases,
@@ -1927,10 +2164,6 @@ export class SshGatewayProvisioner implements GatewayProvisioner {
     return target
   }
 
-  async #rollbackRemote(input: ProvisionInput): Promise<void> {
-    await this.#run(input, 'rollback', { digest: '' })
-  }
-
   async #remoteDigest(target: GatewayDeploymentTarget): Promise<string | undefined> {
     try {
       const root = await this.#remoteRoot(target)
@@ -1989,7 +2222,30 @@ export class SshGatewayProvisioner implements GatewayProvisioner {
                 : `${listener.target.host}:${listener.target.port} ${probe.ok ? 'accepts TCP' : 'refused'}`,
           })
         }
-        const ok = checks.every((check) => check.ok)
+        const statusOk = checks.every((check) => check.ok)
+        // A healthy status socket may still be the old process answering
+        // while `current` already points at the new release. Success requires
+        // the target-side executable to run the release the link names.
+        const running = await this.#remoteRunning(input.target).catch(() => undefined)
+        const runningBound =
+          running?.alive === true && digest !== undefined && running.releaseDigest === digest
+        checks.push({
+          name: 'running-release',
+          ok: runningBound,
+          detail:
+            running?.alive === true
+              ? `pid ${String(running.pid)} runs ${running.releaseDigest ?? 'an unreadable release'}; current is ${digest ?? 'none'}`
+              : 'no live gateway process could be proven on the target',
+        })
+        if (statusOk && !runningBound) {
+          lastError =
+            running?.alive === true
+              ? `the live process runs ${running.releaseDigest ?? 'an unknown release'} but current is ${digest ?? 'none'}`
+              : 'no live gateway process could be proven on the target'
+          await sleep(100)
+          continue
+        }
+        const ok = statusOk && runningBound
         return {
           state: ok ? 'ready' : 'failed',
           ...(digest === undefined ? {} : { releaseDigest: digest }),
@@ -2011,6 +2267,32 @@ export class SshGatewayProvisioner implements GatewayProvisioner {
       checks: [{ name: 'status', ok: false, detail: lastError }],
       errorCode: 'STATUS_UNAVAILABLE',
       errorMessage: lastError,
+    }
+  }
+
+  async #remoteRunning(target: GatewayDeploymentTarget): Promise<{
+    readonly alive: boolean
+    readonly pid?: number
+    readonly releaseDigest?: string
+  }> {
+    const root = await this.#remoteRoot(target)
+    const outcome = await this.#process.run(
+      await this.#target(target),
+      ['sh', '-s', '--', 'running', root, 'running', '-', '-', '-', '-', '-'],
+      REMOTE_SCRIPT,
+    )
+    if (outcome.code !== 0) return { alive: false }
+    try {
+      const parsed = JSON.parse(outcome.stdout) as Record<string, unknown>
+      return {
+        alive: parsed.alive === true,
+        ...(typeof parsed.pid === 'number' ? { pid: parsed.pid } : {}),
+        ...(typeof parsed.releaseDigest === 'string' && parsed.releaseDigest.length > 0
+          ? { releaseDigest: parsed.releaseDigest }
+          : {}),
+      }
+    } catch {
+      return { alive: false }
     }
   }
 
