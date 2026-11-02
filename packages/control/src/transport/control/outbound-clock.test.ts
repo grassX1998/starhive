@@ -190,8 +190,70 @@ describe('outbound clock gate', () => {
     expect(JSON.parse(sent[0] ?? '{}') as { messageId?: string }).toMatchObject({
       messageId: 'msg_outbound_deliverable',
     })
-    const after = rawRows(store.dbPath, 'SELECT status, last_error FROM outbox ORDER BY id')
+    const after = rawRows(store.dbPath, 'SELECT status, last_error, next_attempt_at FROM outbox ORDER BY id')
     expect(after.map((row) => row.status)).toEqual(['pending', 'done', 'done'])
     expect(String(after[0]?.last_error)).toContain('DEADLINE_EXPIRED')
+    // Expired rows take a long (lazy) backoff, never an immediate retry loop.
+    expect(after[0]?.next_attempt_at).not.toBeNull()
+  })
+
+  it('does not let a full blocked batch starve recovery frames (backoff)', async () => {
+    const home = tempHome()
+    const wall = { value: START_WALL }
+    let monoNs = 0n
+    const advance = (ms: number): void => {
+      wall.value += ms
+      monoNs += BigInt(ms) * 1_000_000n
+    }
+    const store = openStore({
+      home,
+      clockSource: {
+        wall: () => wall.value,
+        monotonicNs: () => monoNs,
+        sampleIntervalMs: NONE,
+      },
+    })
+    advance(10_000)
+    store.clock.assertSafe('test.outbound.batch.initial')
+
+    const { dispatcher, sent } = dispatcherFor(store)
+    for (let index = 0; index < 100; index += 1) {
+      enqueue(store, command(`msg_blocked_${String(index)}`, START_WALL + 600_000))
+    }
+    enqueue(store, reconcile('msg_reconcile_behind_blocked'))
+
+    // Pause: every command is held, and one drain call must still reach the
+    // reconcile row queued behind the full 100-row batch.
+    wall.value = START_WALL - 120_000
+    await dispatcher.drainOutbox()
+    expect(sent.map((frame) => (JSON.parse(frame) as { type: string }).type)).toEqual([
+      'maintenance.reconcile',
+    ])
+    const blocked = rawRows(
+      store.dbPath,
+      "SELECT status, last_error, next_attempt_at FROM outbox WHERE status = 'pending' ORDER BY id",
+    )
+    expect(blocked).toHaveLength(100)
+    expect(blocked.every((row) => String(row.last_error).includes('CLOCK_UNSAFE'))).toBe(true)
+    expect(
+      blocked.every((row) => {
+        const at = row.next_attempt_at
+        return typeof at === 'string' && Date.parse(at) > wall.value
+      }),
+    ).toBe(true)
+
+    // Backed-off rows are not re-examined before their next attempt.
+    await dispatcher.drainOutbox()
+    expect(sent).toHaveLength(1)
+
+    // Release: the short clock backoff has elapsed, so the held commands are
+    // selected and delivered without any manual repair.
+    wall.value = START_WALL + 10_000
+    store.clock.status()
+    advance(61_000)
+    await dispatcher.drainOutbox()
+    expect(sent).toHaveLength(101)
+    const settled = rawRows(store.dbPath, 'SELECT status FROM outbox ORDER BY id')
+    expect(settled.every((row) => row.status === 'done')).toBe(true)
   })
 })

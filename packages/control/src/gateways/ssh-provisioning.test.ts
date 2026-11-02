@@ -1,12 +1,13 @@
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:net'
 import { tmpdir, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { GatewayConfig } from '@starhive/contracts'
-import { SshGatewayProvisioner } from './provisioning.js'
+import { gatewayConfigHash, serializeTargetOperationLock } from './intent.js'
+import { processStartTime, SshGatewayProvisioner } from './provisioning.js'
 import { packGatewayRelease } from './release-installer.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -205,29 +206,118 @@ describe.skipIf(!available)('ssh-managed gateway provisioning over the real loca
       operationId,
       ownerControlInstanceId: `ci_${'a'.repeat(32)}`,
     })
+    const layout = join(remoteHome, '.local/share/starhive-gateway')
+    const lockPath = join(layout, 'state', 'operation.lock')
+    const intentFor = (operationId: string) => ({
+      schemaVersion: 1 as const,
+      operationId,
+      gatewayId: target.gatewayId,
+      kind: 'upgrade' as const,
+      ownerControlInstanceId: input('', operationId).ownerControlInstanceId,
+      fromReleaseDigest: null,
+      toReleaseDigest: null,
+      rollbackTargetDigest: null,
+      configSha256: gatewayConfigHash(config),
+      stage: 'intent' as const,
+      createdAt: new Date().toISOString(),
+    })
+    // Every mutating provisioner call runs under the target lock, exactly as
+    // the service does: beginIntent, mutate, unlock.
+    const withLock = async <T>(
+      releaseDirectory: string,
+      operationId: string,
+      run: () => Promise<T>,
+    ): Promise<T> => {
+      await provisioner.beginIntent(input(releaseDirectory, operationId), intentFor(operationId))
+      try {
+        return await run()
+      } finally {
+        await provisioner.endIntent(input(releaseDirectory, operationId)).catch(() => undefined)
+      }
+    }
 
-    const first = await provisioner.deploy(input(pack(root, 'fixture-v1'), 'deploy-1'))
+    const v1 = pack(root, 'fixture-v1')
+    const first = await withLock(v1, 'deploy-1', () =>
+      provisioner.deploy(input(v1, 'deploy-1')),
+    )
     expect(first.state, JSON.stringify({ checks: first.checks, code: first.errorCode, message: first.errorMessage })).toBe('ready')
     expect(first.rebootPersistent).toBe(false)
     expect(existsSync(knownHosts)).toBe(true)
     expect(readFileSync(knownHosts, 'utf8')).toContain(HOST)
-    const layout = join(remoteHome, '.local/share/starhive-gateway')
     expect(readFileSync(join(layout, 'config.json'), 'utf8')).toContain('gw_remote')
     expect(
       existsSync(join(remoteHome, '.config/systemd/user/starhive-gateway.service')),
     ).toBe(true)
 
     const v2 = pack(root, 'fixture-v2')
-    const upgraded = await provisioner.upgrade(input(v2, 'upgrade-1'))
+    const upgraded = await withLock(v2, 'upgrade-1', () =>
+      provisioner.upgrade(input(v2, 'upgrade-1')),
+    )
     expect(upgraded.state, JSON.stringify({ checks: upgraded.checks, code: upgraded.errorCode, message: upgraded.errorMessage })).toBe('ready')
     expect(upgraded.releaseDigest).not.toBe(first.releaseDigest)
 
-    const rolled = await provisioner.restore(input(v2, 'rollback-1'), first.releaseDigest as string)
+    const rolled = await withLock(v2, 'rollback-1', () =>
+      provisioner.restore(input(v2, 'rollback-1'), first.releaseDigest as string),
+    )
     expect(
       rolled.state,
       JSON.stringify({ checks: rolled.checks, code: rolled.errorCode, message: rolled.errorMessage }),
     ).toBe('ready')
     expect(rolled.releaseDigest).toBe(first.releaseDigest)
+
+    // B4: only provable death replaces a lock. A dead owner (pid absent from
+    // /proc) carries comparable evidence and may be replaced.
+    const dead = spawnSync('true')
+    const deadPid = dead.pid as number
+    expect(deadPid).toBeGreaterThan(0)
+    const lock = (operationId: string, pid: number, startTime: string, deadline: number) =>
+      serializeTargetOperationLock({
+        schemaVersion: 1,
+        operationId,
+        gatewayId: target.gatewayId,
+        ownerControlInstanceId: input('', operationId).ownerControlInstanceId,
+        kind: 'upgrade',
+        fromReleaseDigest: null,
+        toReleaseDigest: null,
+        configSha256: gatewayConfigHash(config),
+        stage: 'intent',
+        controlPid: pid,
+        controlStartTime: startTime,
+        createdAt: new Date().toISOString(),
+        deadline,
+      })
+    writeFileSync(
+      lockPath,
+      lock('op_other_dead', deadPid, processStartTime(deadPid) || '1', Date.now() - 1_000),
+      { mode: 0o600 },
+    )
+    await provisioner.beginIntent(input(v2, 'op_dead_lock'), intentFor('op_dead_lock'))
+    expect(readFileSync(lockPath, 'utf8')).toContain('"operationId":"op_dead_lock"')
+    await provisioner.endIntent(input(v2, 'op_dead_lock'))
+
+    // An unreadable lock is unknown: it is never overwritten, and the
+    // operation fails closed.
+    writeFileSync(lockPath, '{not-json', { mode: 0o600 })
+    await expect(
+      provisioner.beginIntent(input(v2, 'op_unreadable'), intentFor('op_unreadable')),
+    ).rejects.toThrow(/exit 63/)
+    expect(readFileSync(lockPath, 'utf8')).toBe('{not-json')
+    rmSync(lockPath, { force: true })
+
+    // A stamp mismatch is a barrier: the mutation aborts before touching
+    // config/current, and the foreign lock is left intact.
+    writeFileSync(
+      lockPath,
+      lock('op_other_live', process.pid, processStartTime(process.pid), Date.now() + 60_000),
+      { mode: 0o600 },
+    )
+    const currentBefore = readlinkSync(join(layout, 'current'))
+    const stampFailed = await provisioner.deploy(input(v2, 'stamp-fail'))
+    expect(stampFailed.state).toBe('failed')
+    expect(stampFailed.errorCode).toBe('SSH_UNAVAILABLE')
+    expect(readlinkSync(join(layout, 'current'))).toBe(currentBefore)
+    expect(readFileSync(lockPath, 'utf8')).toContain('"operationId":"op_other_live"')
+    rmSync(lockPath, { force: true })
 
     // Host key change: never rewrite the file, fail before SSH starts.
     const original = readFileSync(knownHosts, 'utf8')

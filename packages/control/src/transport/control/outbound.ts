@@ -70,6 +70,8 @@ const CLOCK_EXEMPT_DELIVERY_TYPES: ReadonlySet<string> = new Set([
 /** One outbound row held because the clock refuses new authorization. */
 export class OutboxClockHeldError extends Error {
   readonly code = 'CLOCK_UNSAFE'
+  /** Short backoff: recovery frames stay responsive while the pause is checked. */
+  readonly retryAfterMs = 5_000
 
   constructor(envelopeType: string, reason: string) {
     super(
@@ -82,11 +84,33 @@ export class OutboxClockHeldError extends Error {
 /** One outbound row rejected without delivery because its deadline passed. */
 export class OutboxDeadlineExpiredError extends Error {
   readonly code = 'DEADLINE_EXPIRED'
+  /**
+   * Long backoff (lazy): an expired row can never become deliverable again, so
+   * it must not be re-examined on every drain and block live traffic.
+   */
+  readonly retryAfterMs = 300_000
 
   constructor(envelopeType: string, deadline: string) {
     super(`DEADLINE_EXPIRED: outbound ${envelopeType} was not delivered before ${deadline}`)
     this.name = 'OutboxDeadlineExpiredError'
   }
+}
+
+/** Rows per store pass; blocked rows are filtered by their own backoff. */
+const OUTBOX_DRAIN_BATCH = 100
+
+/**
+ * Passes per drain call. The first pass discovers blocked rows and records
+ * their next-attempt time; later passes select the rows behind them, so one
+ * drain call still delivers recovery frames queued behind a full blocked batch.
+ */
+const OUTBOX_DRAIN_PASS_LIMIT = 16
+
+/** A failure that the outbox may defer instead of retrying immediately. */
+function isBackoffFailure(error: unknown): boolean {
+  return (
+    error instanceof OutboxClockHeldError || error instanceof OutboxDeadlineExpiredError
+  )
 }
 
 /** Persisted envelope-level deadline, falling back to the command payload. */
@@ -343,10 +367,30 @@ export class OutboundDispatcher {
     if (this.#stopped || this.#draining) return undefined
     this.#draining = true
     try {
-      return await this.#store.outbox.drain((event) => this.#deliverOutbox(event), {
-        topic: TRANSPORT_V2_OUTBOX_TOPIC,
-        limit: 100,
-      })
+      let sent = 0
+      let failed = 0
+      // A pass stops at the store's batch limit even when every selected row
+      // was just deferred. Repeat while deferrals were recorded: the deferred
+      // rows are now excluded by `next_attempt_at`, so rows behind them
+      // (reconcile/result/receipt/heartbeat) are selected in the same call.
+      for (let pass = 0; pass < OUTBOX_DRAIN_PASS_LIMIT; pass += 1) {
+        let deferred = 0
+        const result = await this.#store.outbox.drain(
+          async (event) => {
+            try {
+              await this.#deliverOutbox(event)
+            } catch (error) {
+              if (isBackoffFailure(error)) deferred += 1
+              throw error
+            }
+          },
+          { topic: TRANSPORT_V2_OUTBOX_TOPIC, limit: OUTBOX_DRAIN_BATCH },
+        )
+        sent += result.sent
+        failed += result.failed
+        if (deferred === 0) break
+      }
+      return { sent, failed }
     } catch (error) {
       this.#logger.warn('[starhive-transport] v2 outbox drain failed', error)
       return undefined

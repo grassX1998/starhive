@@ -356,9 +356,36 @@ describe.skipIf(!available)('real loopback SSH recovery matrix', () => {
       operationId,
       ownerControlInstanceId: OWNER,
     })
-    const first = await provisioner.deploy(input(v1Dir, 'op-v1'))
+    const intentFor = (operationId: string) => ({
+      schemaVersion: 1 as const,
+      operationId,
+      gatewayId: GATEWAY,
+      kind: 'upgrade' as const,
+      ownerControlInstanceId: OWNER,
+      fromReleaseDigest: null,
+      toReleaseDigest: null,
+      rollbackTargetDigest: null,
+      configSha256: gatewayConfigHash(config),
+      stage: 'intent' as const,
+      createdAt: new Date().toISOString(),
+    })
+    const withLock = async <T>(
+      releaseDirectory: string,
+      operationId: string,
+      run: () => Promise<T>,
+    ): Promise<T> => {
+      await provisioner.beginIntent(input(releaseDirectory, operationId), intentFor(operationId))
+      try {
+        return await run()
+      } finally {
+        await provisioner.endIntent(input(releaseDirectory, operationId)).catch(() => undefined)
+      }
+    }
+    const first = await withLock(v1Dir, 'op-v1', () => provisioner.deploy(input(v1Dir, 'op-v1')))
     expect(first.state, JSON.stringify(first.checks)).toBe('ready')
-    const second = await provisioner.upgrade(input(v2Dir, 'op-v2'))
+    const second = await withLock(v2Dir, 'op-v2', () =>
+      provisioner.upgrade(input(v2Dir, 'op-v2')),
+    )
     expect(second.state, JSON.stringify(second.checks)).toBe('ready')
     const layout = gatewayInstallLayout(remoteHome)
     expect(await readReleaseLink(layout.currentLink)).toBe(`releases/${v2.releaseDigest}`)
@@ -503,15 +530,64 @@ describe.skipIf(!available)('real loopback SSH recovery matrix', () => {
       operationId,
       ownerControlInstanceId: OWNER,
     })
+    const intentFor = (operationId: string) => ({
+      schemaVersion: 1 as const,
+      operationId,
+      gatewayId: GATEWAY,
+      kind: 'upgrade' as const,
+      ownerControlInstanceId: OWNER,
+      fromReleaseDigest: null,
+      toReleaseDigest: null,
+      rollbackTargetDigest: null,
+      configSha256: gatewayConfigHash(config),
+      stage: 'intent' as const,
+      createdAt: new Date().toISOString(),
+    })
+    const withLock = async <T>(
+      releaseDirectory: string,
+      operationId: string,
+      run: () => Promise<T>,
+    ): Promise<T> => {
+      await provisioner.beginIntent(input(releaseDirectory, operationId), intentFor(operationId))
+      try {
+        return await run()
+      } finally {
+        await provisioner.endIntent(input(releaseDirectory, operationId)).catch(() => undefined)
+      }
+    }
 
     const v1 = readGatewayReleaseManifest(pack(root, 'fix-v1'))
     const v2 = readGatewayReleaseManifest(pack(root, 'fix-v2', [v1.releaseDigest]))
     const v3 = readGatewayReleaseManifest(pack(root, 'fix-v3', [v2.releaseDigest]))
-    expect((await provisioner.deploy(input(join(root, 'fix-v1'), 'op-1'))).state).toBe('ready')
-    expect((await provisioner.upgrade(input(join(root, 'fix-v2'), 'op-2'))).state).toBe('ready')
-    expect((await provisioner.upgrade(input(join(root, 'fix-v3'), 'op-3'))).state).toBe('ready')
+    expect(
+      (
+        await withLock(join(root, 'fix-v1'), 'op-1', () =>
+          provisioner.deploy(input(join(root, 'fix-v1'), 'op-1')),
+        )
+      ).state,
+    ).toBe('ready')
+    expect(
+      (
+        await withLock(join(root, 'fix-v2'), 'op-2', () =>
+          provisioner.upgrade(input(join(root, 'fix-v2'), 'op-2')),
+        )
+      ).state,
+    ).toBe('ready')
+    expect(
+      (
+        await withLock(join(root, 'fix-v3'), 'op-3', () =>
+          provisioner.upgrade(input(join(root, 'fix-v3'), 'op-3')),
+        )
+      ).state,
+    ).toBe('ready')
     // Current v2 / previous v3, process running v2.
-    expect((await provisioner.restore(input(join(root, 'fix-v3'), 'op-4'), v2.releaseDigest)).state).toBe('ready')
+    expect(
+      (
+        await withLock(join(root, 'fix-v3'), 'op-4', () =>
+          provisioner.restore(input(join(root, 'fix-v3'), 'op-4'), v2.releaseDigest),
+        )
+      ).state,
+    ).toBe('ready')
     const layout = gatewayInstallLayout(remoteHome)
     expect(await readReleaseLink(layout.currentLink)).toBe(`releases/${v2.releaseDigest}`)
     expect(await readReleaseLink(layout.previousLink)).toBe(`releases/${v3.releaseDigest}`)

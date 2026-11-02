@@ -1162,20 +1162,23 @@ proc_start() {
 # Rewrite the lock owner to this target-side worker. The control records only
 # the frozen intent; liveness is proved by the pid/starttime living here, so a
 # restarted control never trusts a local control pid for an SSH target.
+# This is a barrier, not a best-effort stamp: a missing/unreadable lock or a
+# lock owned by another operation aborts the mutation at the call site (exit 62)
+# before any target state is written.
 stamp_worker() {
-  [ -n "$root" ] || return 0
-  [ -f "$lock_file" ] || return 0
+  [ -n "$root" ] || return 1
+  [ -f "$lock_file" ] || return 1
   lock_op=$(lock_string operationId)
-  [ -n "$lock_op" ] && [ "$lock_op" = "$op" ] || return 0
+  if [ -z "$lock_op" ] || [ "$lock_op" != "$op" ]; then return 1; fi
   worker_pid=$$
   worker_start=$(proc_start "$$")
   [ -n "$worker_start" ] || return 1
   tmp="$lock_file.tmp.$$"
   sed -e 's/"controlPid":[0-9][0-9]*/"controlPid":'"$worker_pid"'/' \
       -e 's/"controlStartTime":"[^"]*"/"controlStartTime":"'"$worker_start"'"/' \
-      "$lock_file" > "$tmp" || return 1
-  chmod 600 "$tmp" || return 1
-  mv -f "$tmp" "$lock_file"
+      "$lock_file" > "$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$lock_file" || { rm -f "$tmp"; return 1; }
 }
 start_gateway() {
   if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
@@ -1266,27 +1269,42 @@ case "$action" in
   lock)
     # The lock payload travels base64-encoded in the digest slot. Ownership is
     # a target-side fact: the file names the worker pid/starttime on this
-    # target. A live worker is never pre-empted, even after its lease deadline;
-    # only a provably dead worker (or a lock with no owner evidence past its
-    # deadline) may be replaced. A corrupt lock fails closed.
+    # target. A live worker is never pre-empted, even after its lease deadline.
+    # Only provable death may replace a lock: explicit pid/starttime evidence
+    # or (with no owner evidence at all) an expired deadline. An unreadable
+    # lock, or a live pid whose identity cannot be read, is UNKNOWN and is
+    # never overwritten (exit 63, mapped to RECOVERY_REQUIRED upstream).
     [ -n "$digest" ] || exit 61
+    mkdir -p "$root/state"
+    chmod 700 "$root/state" 2>/dev/null || true
     if [ -f "$lock_file" ]; then
+      [ -r "$lock_file" ] && [ -s "$lock_file" ] || exit 63
       exop=$(lock_string operationId)
-      [ -n "$exop" ] || exit 60
+      [ -n "$exop" ] || exit 63
       if [ "$exop" != "$op" ]; then
         expid=$(lock_number controlPid)
         exstart=$(lock_string controlStartTime)
         if [ -n "$expid" ] && [ -n "$exstart" ]; then
-          now_start=$(proc_start "$expid")
-          [ "$now_start" = "$exstart" ] && exit 60
+          if [ -d "/proc/$expid" ]; then
+            now_start=$(proc_start "$expid")
+            # /proc exists but the identity is unreadable: unknown, not dead.
+            [ -n "$now_start" ] || exit 63
+            [ "$now_start" = "$exstart" ] && exit 60
+            # A readable starttime that differs proves pid reuse: the recorded
+            # worker is dead and the lock may be replaced.
+          fi
+          # /proc/<pid> is absent: the recorded worker is provably dead.
         else
+          # No comparable owner evidence: the lease deadline is the only
+          # fallback, and an unreadable/absent deadline is unknown.
           exdl=$(lock_number deadline)
           now=$(date +%s)
-          if [ -z "$exdl" ] || [ $((exdl / 1000)) -gt "$now" ]; then exit 60; fi
+          [ -n "$exdl" ] || exit 63
+          [ $((exdl / 1000)) -gt "$now" ] && exit 60
         fi
       fi
     fi
-    write_file "$lock_file" "$digest"
+    write_file "$lock_file" "$digest" || exit 63
     stamp_worker || exit 62
     ;;
   unlock)
