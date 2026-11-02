@@ -16,11 +16,27 @@
  * and prints the substitution (never kills the existing listener).
  *
  * Usage: node scripts/gw-local-up.mjs [--keep] [--no-build] [--real-release <dir|digest>]
+ *        [--ota-release <dir|digest>] [--rollback-release <dir|digest>]
  *
  * `--real-release` runs the same chain against a real packed release (the
  * directory produced by `toolchain-pack.mjs --device-manifest`, or its digest
  * found under `.tmp/`). The real supervisor/broker are started by install.sh
  * itself; the harness only observes handshake + `/maintenance` + `/node`.
+ *
+ * `--ota-release` (requires `--real-release`) replaces the synthetic OTA
+ * fixture with a second real packed release and drives the device-side
+ * supervisor through the full A → B → A round trip: upgrade to B, wait for the
+ * target broker to become active (control-derived `succeeded`), roll back to A
+ * and wait for A to become active again.
+ *
+ * `--rollback-release` (requires `--real-release`, mutually exclusive with
+ * `--ota-release`) runs the inverse gate for a forward path that cannot be
+ * OTA'd (the old supervisor's manifest bound rejects the new release):
+ * bootstrap-install the real release N, approve, become active, then
+ * `deployments/rollback` to the retained release A and assert A is current
+ * with an active broker and fresh metrics. The harness seeds A exactly as a
+ * previous install would have left it (verified `releases/A` tree plus its
+ * schema-compatibility baseline); every switch below is the real OTA path.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID, X509Certificate } from 'node:crypto'
@@ -56,6 +72,38 @@ const REAL_RELEASE_ARG = (() => {
   }
   return value
 })()
+const OTA_RELEASE_ARG = (() => {
+  const at = argv.indexOf('--ota-release')
+  if (at === -1) return undefined
+  const value = argv[at + 1]
+  if (value === undefined || value.startsWith('--')) {
+    console.error('--ota-release requires a directory or 64-hex release digest')
+    process.exit(2)
+  }
+  return value
+})()
+if (OTA_RELEASE_ARG !== undefined && REAL_RELEASE_ARG === undefined) {
+  console.error('--ota-release requires --real-release (the installed A release)')
+  process.exit(2)
+}
+const ROLLBACK_RELEASE_ARG = (() => {
+  const at = argv.indexOf('--rollback-release')
+  if (at === -1) return undefined
+  const value = argv[at + 1]
+  if (value === undefined || value.startsWith('--')) {
+    console.error('--rollback-release requires a directory or 64-hex release digest')
+    process.exit(2)
+  }
+  return value
+})()
+if (ROLLBACK_RELEASE_ARG !== undefined && REAL_RELEASE_ARG === undefined) {
+  console.error('--rollback-release requires --real-release (the installed N release)')
+  process.exit(2)
+}
+if (ROLLBACK_RELEASE_ARG !== undefined && OTA_RELEASE_ARG !== undefined) {
+  console.error('--rollback-release and --ota-release are mutually exclusive')
+  process.exit(2)
+}
 
 const RUN_ID = `gw-local-${Date.now()}-${randomUUID().slice(0, 8)}`
 const ROOT = join(REPO, '.tmp', RUN_ID)
@@ -93,6 +141,8 @@ let metrics
 let brokerReleaseClient
 let supervisorPid
 let realReleaseDir
+let otaReleaseDir
+let rollbackReleaseDir
 
 function log(message) {
   process.stdout.write(`[gw-local] ${message}\n`)
@@ -186,6 +236,13 @@ function readReleaseDigest(directory) {
     throw new Error(`${directory}/manifest.json is not a device release manifest`)
   }
   return manifest.releaseDigest
+}
+
+/** Device-side boot intent after an OTA switch (`candidate`/`lastGood`). */
+function readDeviceLaunchState(supervisorRoot) {
+  const lines = readFileSync(join(supervisorRoot, 'launch-state'), 'utf8').trim().split('\n')
+  if (lines.length !== 4) throw new Error('launch-state must have exactly 4 lines')
+  return { schemaVersion: lines[0], candidate: lines[1], lastGood: lines[2], operationId: lines[3] }
 }
 
 async function stopSupervisor() {
@@ -419,14 +476,20 @@ async function revealCommand(ticketId) {
 
 async function waitDeployment(operationId, predicate, timeoutMs, label) {
   let last
-  await waitUntil(async () => {
-    try {
-      last = await api('deployments/get', { operationId })
-      return predicate(last)
-    } catch {
-      return false
-    }
-  }, timeoutMs, label)
+  try {
+    await waitUntil(async () => {
+      try {
+        last = await api('deployments/get', { operationId })
+        return predicate(last)
+      } catch {
+        return false
+      }
+    }, timeoutMs, label)
+  } catch (error) {
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}; last deployment state: ${JSON.stringify(last)}`,
+    )
+  }
   return last
 }
 
@@ -543,6 +606,65 @@ async function observeRealDevice(dataDir, deviceId) {
   }, 180_000, 'maintenance ready after approval')
 }
 
+/**
+ * Append a flag to the rendered one-line installer inside `bash -c '...'`.
+ * The command ends with a single-quoted script; injecting before that final
+ * quote reaches install.sh without shell-escaping the descriptor.
+ */
+function withInstallFlag(command, flag) {
+  if (!command.endsWith("'")) throw new Error('rendered install command has an unexpected shape')
+  return `${command.slice(0, -1)} ${flag}'`
+}
+
+/** Start the stable supervisor boot entry outside the installer (--no-start). */
+function startDeviceSupervisor(dataDir) {
+  const boot = join(dataDir, 'supervisor', 'boot.sh')
+  const env = { ...process.env, HOME: DEVICE_HOME }
+  delete env.STARHIVE_SUPERVISOR_ROOT
+  const child = spawn('/bin/bash', [boot], { env, stdio: 'ignore' })
+  child.on('error', () => {})
+  return child
+}
+
+/**
+ * Seed the retained previous release exactly as a prior install left it: a
+ * verified `releases/<digest>` tree plus the schema-compatibility baseline its
+ * own broker reported. The rollback itself (control gate, local verify,
+ * activation, config/launch-state switch, broker start) is the real path.
+ */
+async function seedRetainedRelease(dataDir, directory) {
+  const digest = readReleaseDigest(directory)
+  // Byte-for-byte copy of the packed release a prior install retained. The
+  // device re-verifies this tree against the manifest digest during rollback;
+  // a bad copy fails there instead of being blessed here.
+  const target = join(dataDir, 'releases', digest)
+  if (!existsSync(target)) {
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
+    cpSync(directory, target, { recursive: true, errorOnExist: false, force: false })
+  }
+  const core = await packageExports(
+    join(directory, 'node_modules', '@starhive', 'node', 'lib', 'core', 'index.js'),
+  )
+  const versions = Array.isArray(core.MIGRATIONS)
+    ? core.MIGRATIONS
+        .map((migration) => Number(migration.version))
+        .filter((version) => Number.isSafeInteger(version) && version >= 0)
+    : []
+  const stateVersion = versions.length === 0 ? 0 : Math.max(...versions)
+  const supervisorModule = await packageExports(
+    join(REPO, 'packages', 'node', 'lib', 'supervisor', 'index.js'),
+  )
+  const store = new supervisorModule.SupervisorStore({
+    path: join(dataDir, 'supervisor', 'state', 'supervisor.db'),
+  })
+  try {
+    store.recordReleaseCompatibility(digest, stateVersion)
+  } finally {
+    store.close()
+  }
+  return { digest, stateVersion }
+}
+
 async function main() {
   if (!KEEP) {
     process.on('exit', () => {
@@ -575,17 +697,38 @@ async function main() {
       realReleaseDir = resolveRealRelease(argv[argv.indexOf('--real-release') + 1])
       log(`real release: ${realReleaseDir}`)
     }
+    if (OTA_RELEASE_ARG !== undefined) {
+      otaReleaseDir = resolveRealRelease(argv[argv.indexOf('--ota-release') + 1])
+      log(`real OTA release: ${otaReleaseDir}`)
+    }
+    if (ROLLBACK_RELEASE_ARG !== undefined) {
+      rollbackReleaseDir = resolveRealRelease(argv[argv.indexOf('--rollback-release') + 1])
+      log(`real rollback target: ${rollbackReleaseDir}`)
+    }
+    const rollbackMode = rollbackReleaseDir !== undefined
     const releaseV1 =
       realReleaseDir === undefined
         ? buildSyntheticRelease(RELEASE_V1, 'v1')
         : readReleaseDigest(realReleaseDir)
-  const releaseV2 = buildSyntheticRelease(RELEASE_V2, 'v2')
-  const releaseV1Dir = realReleaseDir ?? RELEASE_V1
-  check(
-    realReleaseDir === undefined ? 'synthetic releases v1/v2' : 'real release v1 + synthetic OTA v2',
-    releaseV1 !== releaseV2,
-    { releaseV1, releaseV2, directory: releaseV1Dir },
-  )
+    const releaseV2 =
+      otaReleaseDir !== undefined
+        ? readReleaseDigest(otaReleaseDir)
+        : rollbackReleaseDir !== undefined
+          ? readReleaseDigest(rollbackReleaseDir)
+          : buildSyntheticRelease(RELEASE_V2, 'v2')
+    const releaseV1Dir = realReleaseDir ?? RELEASE_V1
+    const releaseV2Dir = otaReleaseDir ?? rollbackReleaseDir ?? RELEASE_V2
+    check(
+      realReleaseDir === undefined
+        ? 'synthetic releases v1/v2'
+        : rollbackMode
+          ? 'real install v1 + retained rollback target v2'
+          : otaReleaseDir === undefined
+            ? 'real release v1 + synthetic OTA v2'
+            : 'real release v1 + real OTA v2',
+      releaseV1 !== releaseV2,
+      { releaseV1, releaseV2, directory: releaseV1Dir, targetDirectory: releaseV2Dir },
+    )
 
   run(process.execPath, [join(REPO, 'scripts', 'bootstrap-pack.mjs'), '--out', BOOTSTRAP_OUT], { timeoutMs: 600_000 })
   check('bootstrap artifact packed', existsSync(join(BOOTSTRAP_OUT, 'bootstrap.tar.gz')))
@@ -598,7 +741,7 @@ async function main() {
     const artifactsModule = await packageExports(join(REPO, 'packages', 'control', 'lib', 'artifacts', 'index.js'))
     const store = new storeModule.StoreService({ home: CONTROL_HOME })
     try {
-      for (const directory of [releaseV1Dir, RELEASE_V2]) {
+      for (const directory of [releaseV1Dir, releaseV2Dir]) {
         log(`publish ${directory}`)
         await artifactsModule.publishRelease({
           store,
@@ -615,6 +758,7 @@ async function main() {
     v1: releaseV1,
     v2: releaseV2,
     real: realReleaseDir !== undefined,
+    realOta: otaReleaseDir !== undefined,
   })
 
   const patch = join(ROOT, 'control.patch.yml')
@@ -708,7 +852,7 @@ async function main() {
   const created = await api('enrollment-tickets/create', { requestKey: `gw-local-${RUN_ID}` })
   const command = await revealCommand(created.ticketId)
   check('join ticket revealed once', command.includes('--ticket') && command.includes('--descriptor-base64'))
-  const install = spawnSync('/bin/bash', ['-c', command], {
+  const install = spawnSync('/bin/bash', ['-c', rollbackReleaseDir === undefined ? command : withInstallFlag(command, '--no-start')], {
     cwd: ROOT,
     env: { HOME: DEVICE_HOME, PATH: process.env.PATH, TMPDIR: process.env.TMPDIR ?? '/tmp' },
     encoding: 'utf8',
@@ -724,6 +868,10 @@ async function main() {
 
   const pending = await api('devices/get', { deviceId: identity.deviceId })
   check('device is pending after install', pending.approval.state === 'pending', pending.approval)
+  if (rollbackReleaseDir !== undefined) {
+    const seeded = await seedRetainedRelease(dataDir, rollbackReleaseDir)
+    check('retained rollback release seeded (verified tree + compatibility baseline)', seeded.digest === releaseV2, seeded)
+  }
   const approved = await api('devices/approve', {
     requestKey: `approve-${RUN_ID}`,
     deviceId: identity.deviceId,
@@ -735,6 +883,10 @@ async function main() {
   if (realReleaseDir === undefined) {
     await startDeviceStack(config, releaseV1)
   } else {
+    // The rollback gate installs with `--no-start` so the retained release and
+    // its compatibility baseline land before the store has a writer. Start the
+    // same stable boot entry the installer would have started.
+    if (rollbackReleaseDir !== undefined) startDeviceSupervisor(dataDir)
     await observeRealDevice(dataDir, identity.deviceId)
   }
   await waitUntil(async () => {
@@ -754,59 +906,159 @@ async function main() {
     })
   }
 
-  const upgrade = await api('deployments/upgrade', {
-    requestKey: `upgrade-${RUN_ID}`,
-    deviceId: identity.deviceId,
-    toolchainManifestId: releaseV2,
-  })
-  const upgraded = await waitDeployment(
-    upgrade.id,
-    (operation) => operation.state === 'awaiting_connection',
-    realReleaseDir === undefined ? 30_000 : 180_000,
-    'OTA awaiting broker',
-  )
-  check('OTA applied candidate and awaits target broker', upgraded.state === 'awaiting_connection', {
-    state: upgraded.state,
-    targetDigest: upgraded.targetDigest,
-  })
-  // The synthetic broker is not an mTLS client; present the target digest.
-  metrics?.stop()
-  try { deviceClient?.stop() } catch {}
-  const core = await packageExports(join(REPO, 'packages', 'node', 'lib', 'core', 'index.js'))
-  brokerReleaseClient = new core.NodeSecureClient({
-    serverUrl: config.mtlsUrl,
-    deviceId: config.deviceId,
-    enrollmentId: config.enrollmentId,
-    releaseDigest: releaseV2,
-    hostname: 'gw-local-device',
-    platform: process.platform,
-    arch: process.arch,
-    capabilities: { os: process.platform, arch: process.arch, role: 'broker', ota: true, maintenance: true },
-    plugins: BROKER_PLUGINS,
-    checksPassed: true,
-    tls: {
-      caPath: join(dataDir, 'pki', 'ca.crt'),
-      certPath: join(dataDir, 'pki', 'device.crt'),
-      keyPath: join(dataDir, 'pki', 'device.key'),
-      controlSpkiSha256: config.bootstrapServerSpkiSha256,
-    },
-    home: join(dataDir, 'state-v2'),
-    databasePath: join(dataDir, 'state-v2', 'node.db'),
-    heartbeatIntervalMs: 1_000,
-    reconnectDelayMs: 200,
-    reconnectJitterMs: 0,
-    logger: { info: () => {}, warn: () => {}, error: () => {} },
-  })
-  brokerReleaseClient.start()
-  const succeeded = await waitDeployment(upgrade.id, (operation) => operation.state === 'succeeded', 30_000, 'OTA success')
-  check('OTA succeeded from target broker active', succeeded.state === 'succeeded' && succeeded.targetDigest === releaseV2, {
-    state: succeeded.state,
-    targetDigest: succeeded.targetDigest,
-  })
+  if (rollbackReleaseDir !== undefined) {
+    // New code N is installed by bootstrap; roll back to the retained old
+    // release A. Control's rollback gate reads N's published `compatibleUpTo`,
+    // the device verifies A's tree + schema baseline, and success is derived
+    // solely from A's broker becoming active over `/node`.
+    const rollback = await api('deployments/rollback', {
+      requestKey: `rollback-${RUN_ID}`,
+      deviceId: identity.deviceId,
+      releaseDigest: releaseV2,
+    })
+    log(`real rollback accepted: ${rollback.id} → ${releaseV2}`)
+    const rolledBack = await waitDeployment(
+      rollback.id,
+      (operation) => operation.state === 'succeeded',
+      900_000,
+      'real rollback (target digest broker active)',
+    )
+    check('real rollback succeeded from target digest broker active', rolledBack.state === 'succeeded' && rolledBack.targetDigest === releaseV2, {
+      state: rolledBack.state,
+      targetDigest: rolledBack.targetDigest,
+    })
+    await waitUntil(async () => {
+      const view = await api('devices/get', { deviceId: identity.deviceId })
+      return view.connection.phase === 'active' && view.metrics.state === 'fresh'
+    }, 180_000, 'rollback target broker active with fresh metrics')
+    const finalView = await api('devices/get', { deviceId: identity.deviceId })
+    const finalLaunch = readDeviceLaunchState(join(dataDir, 'supervisor'))
+    const finalConfig = JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8'))
+    check('final current is the rollback target with active broker and fresh metrics', finalLaunch.candidate === releaseV2 && finalConfig.releaseDigest === releaseV2 && finalView.dispatchable === true && finalView.metrics.state === 'fresh', {
+      dispatchable: finalView.dispatchable,
+      phase: finalView.connection.phase,
+      metrics: finalView.metrics.state,
+      launchState: finalLaunch,
+      configDigest: finalConfig.releaseDigest,
+    })
+  } else if (otaReleaseDir !== undefined) {
+    // Real A → B → A: the device-side supervisor (not the harness) downloads,
+    // installs and activates the candidate; control derives `succeeded` solely
+    // from the target digest's broker becoming active over `/node`.
+    const upgrade = await api('deployments/upgrade', {
+      requestKey: `upgrade-${RUN_ID}`,
+      deviceId: identity.deviceId,
+      toolchainManifestId: releaseV2,
+    })
+    log(`real OTA upgrade accepted: ${upgrade.id} → ${releaseV2}`)
+    const upgraded = await waitDeployment(
+      upgrade.id,
+      (operation) => operation.state === 'succeeded',
+      1_200_000,
+      'real OTA upgrade (target broker active)',
+    )
+    check('real OTA upgrade succeeded from target broker active', upgraded.state === 'succeeded' && upgraded.targetDigest === releaseV2, {
+      state: upgraded.state,
+      targetDigest: upgraded.targetDigest,
+    })
+    const afterUpgrade = await api('devices/get', { deviceId: identity.deviceId })
+    check('target broker is the active /node release after upgrade', afterUpgrade.connection.phase === 'active' && afterUpgrade.metrics.state === 'fresh', {
+      phase: afterUpgrade.connection.phase,
+      metrics: afterUpgrade.metrics.state,
+    })
+    const upgradedLaunch = readDeviceLaunchState(join(dataDir, 'supervisor'))
+    check('device launch-state candidate is the OTA target', upgradedLaunch.candidate === releaseV2 && upgradedLaunch.lastGood === releaseV1, upgradedLaunch)
+
+    const rollback = await api('deployments/rollback', {
+      requestKey: `rollback-${RUN_ID}`,
+      deviceId: identity.deviceId,
+      releaseDigest: releaseV1,
+    })
+    log(`real rollback accepted: ${rollback.id} → ${releaseV1}`)
+    const rolledBack = await waitDeployment(
+      rollback.id,
+      (operation) => operation.state === 'succeeded',
+      600_000,
+      'real rollback (A broker active)',
+    )
+    check('real rollback succeeded from A broker active', rolledBack.state === 'succeeded' && rolledBack.targetDigest === releaseV1, {
+      state: rolledBack.state,
+      targetDigest: rolledBack.targetDigest,
+    })
+    await waitUntil(async () => {
+      const view = await api('devices/get', { deviceId: identity.deviceId })
+      return view.connection.phase === 'active' && view.metrics.state === 'fresh'
+    }, 180_000, 'A broker active with fresh metrics after rollback')
+    const finalView = await api('devices/get', { deviceId: identity.deviceId })
+    const finalLaunch = readDeviceLaunchState(join(dataDir, 'supervisor'))
+    check('final state is release A with active broker and fresh metrics', finalView.dispatchable === true && finalLaunch.candidate === releaseV1 && finalLaunch.lastGood === releaseV1, {
+      dispatchable: finalView.dispatchable,
+      phase: finalView.connection.phase,
+      metrics: finalView.metrics.state,
+      launchState: finalLaunch,
+    })
+  } else {
+    const upgrade = await api('deployments/upgrade', {
+      requestKey: `upgrade-${RUN_ID}`,
+      deviceId: identity.deviceId,
+      toolchainManifestId: releaseV2,
+    })
+    const upgraded = await waitDeployment(
+      upgrade.id,
+      (operation) => operation.state === 'awaiting_connection',
+      realReleaseDir === undefined ? 30_000 : 180_000,
+      'OTA awaiting broker',
+    )
+    check('OTA applied candidate and awaits target broker', upgraded.state === 'awaiting_connection', {
+      state: upgraded.state,
+      targetDigest: upgraded.targetDigest,
+    })
+    // The synthetic broker is not an mTLS client; present the target digest.
+    metrics?.stop()
+    try { deviceClient?.stop() } catch {}
+    const core = await packageExports(join(REPO, 'packages', 'node', 'lib', 'core', 'index.js'))
+    brokerReleaseClient = new core.NodeSecureClient({
+      serverUrl: config.mtlsUrl,
+      deviceId: config.deviceId,
+      enrollmentId: config.enrollmentId,
+      releaseDigest: releaseV2,
+      hostname: 'gw-local-device',
+      platform: process.platform,
+      arch: process.arch,
+      capabilities: { os: process.platform, arch: process.arch, role: 'broker', ota: true, maintenance: true },
+      plugins: BROKER_PLUGINS,
+      checksPassed: true,
+      tls: {
+        caPath: join(dataDir, 'pki', 'ca.crt'),
+        certPath: join(dataDir, 'pki', 'device.crt'),
+        keyPath: join(dataDir, 'pki', 'device.key'),
+        controlSpkiSha256: config.bootstrapServerSpkiSha256,
+      },
+      home: join(dataDir, 'state-v2'),
+      databasePath: join(dataDir, 'state-v2', 'node.db'),
+      heartbeatIntervalMs: 1_000,
+      reconnectDelayMs: 200,
+      reconnectJitterMs: 0,
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+    })
+    brokerReleaseClient.start()
+    const succeeded = await waitDeployment(upgrade.id, (operation) => operation.state === 'succeeded', 30_000, 'OTA success')
+    check('OTA succeeded from target broker active', succeeded.state === 'succeeded' && succeeded.targetDigest === releaseV2, {
+      state: succeeded.state,
+      targetDigest: succeeded.targetDigest,
+    })
+  }
 
   // Stop the gateway process: the device must lose its channel (no direct listener).
   await stopGateway()
-  await waitUntil(() => !brokerReleaseClient.isActive, 10_000, 'device channel down after gateway stop')
+  if (brokerReleaseClient !== undefined) {
+    await waitUntil(() => !brokerReleaseClient.isActive, 10_000, 'device channel down after gateway stop')
+  } else {
+    await waitUntil(async () => {
+      const view = await api('devices/get', { deviceId: identity.deviceId })
+      return view.online === false || view.connection.phase !== 'active'
+    }, 30_000, 'device channel down after gateway stop')
+  }
   const offline = await api('devices/get', { deviceId: identity.deviceId })
   check('stopping gateway breaks the device channel', offline.online === false || offline.connection.phase !== 'active', {
     online: offline.online,

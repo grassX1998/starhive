@@ -18,21 +18,13 @@ import { BootstrapClientError } from './errors.js'
 
 export const ARTIFACT_MANIFEST_SCHEMA_VERSION = 1
 export const RELEASE_MANIFEST_SCHEMA_VERSION = 1
-/**
- * Bound on one release manifest. A real DSH broker release carries ~72k files
- * (host+CLIs) and an ~18 MiB manifest, so the historical 4 MiB/4096-record
- * caps rejected production releases. The manifest is only read over the
- * authenticated mTLS bootstrap/artifact channel and parsed once into bounded
- * arrays, so a 32 MiB / 131072-record budget keeps the DoS surface small while
- * covering the real toolchain. Large components can later move to tree digests.
- */
-export const MAX_MANIFEST_BYTES = 32 * 1024 * 1024
+// Single source: `@starhive/contracts` (1 GiB, user ruling 2026-11-02).
+// The parsed shape stays bounded by MAX_RELEASE_FILES below.
+export {
+  MAX_RELEASE_MANIFEST_BYTES as MAX_MANIFEST_BYTES,
+  isReleaseManifestSizeAllowed as isManifestSizeAllowed,
+} from '@starhive/contracts'
 export const MAX_RELEASE_FILES = 131_072
-
-/** One shared manifest size budget (file on disk or HTTP body). */
-export function isManifestSizeAllowed(size: number): boolean {
-  return Number.isSafeInteger(size) && size > 0 && size <= MAX_MANIFEST_BYTES
-}
 export const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024
 
 export type BootstrapArch = 'x64' | 'arm64'
@@ -68,10 +60,18 @@ export interface ReleaseManifest {
     readonly node: string
     readonly supervisor: string
   }
+  /**
+   * Previous release digests this release may roll back to. Optional: a
+   * manifest without the field means "no compatibility declared", which the
+   * rollback gate treats exactly like an empty list.
+   */
+  readonly compatibleUpTo?: readonly string[]
   readonly files: readonly FileRecord[]
 }
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/
+/** Bounded rollback matrix; a real release declares at most a few predecessors. */
+const MAX_COMPATIBLE_RELEASES = 1024
 // `@` is required for npm scoped package directories (node_modules/@starhive).
 const COMPONENT_PATTERN = /^[A-Za-z0-9@._-]+$/
 const MODE_PATTERN = /^0[0-7]{3}$/
@@ -97,12 +97,39 @@ function record(value: unknown, label: string): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
-function assertKeys(value: Record<string, unknown>, keys: readonly string[], label: string): void {
-  const actual = Object.keys(value).sort()
-  const expected = [...keys].sort()
-  if (actual.length !== expected.length || actual.some((key, index) => key !== expected[index])) {
-    fail(`${label} has unexpected or missing fields`)
+function assertKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+  label: string,
+  optional: readonly string[] = [],
+): void {
+  const allowed = new Set(keys)
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) fail(`${label} has unexpected or missing fields`)
   }
+  for (const key of keys) {
+    if (!optional.includes(key) && !(key in value)) {
+      fail(`${label} has unexpected or missing fields`)
+    }
+  }
+}
+
+/** Optional rollback matrix: bounded, unique, lowercase SHA-256 digests. */
+function parseCompatibleUpTo(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > MAX_COMPATIBLE_RELEASES) {
+    fail('compatibleUpTo must be a bounded array')
+  }
+  const seen = new Set<string>()
+  const digests: string[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'string' || !SHA256_PATTERN.test(entry)) {
+      fail('compatibleUpTo digest is invalid')
+    }
+    if (seen.has(entry)) fail('duplicate compatibleUpTo digest')
+    seen.add(entry)
+    digests.push(entry)
+  }
+  return digests
 }
 
 function string(value: unknown, label: string, pattern?: RegExp, max = 512): string {
@@ -162,8 +189,9 @@ export function parseReleaseManifest(value: unknown): ReleaseManifest {
   const item = record(value, 'release manifest')
   assertKeys(
     item,
-    ['entry', 'files', 'releaseDigest', 'schemaVersion', 'target'],
+    ['compatibleUpTo', 'entry', 'files', 'releaseDigest', 'schemaVersion', 'target'],
     'release manifest',
+    ['compatibleUpTo'],
   )
   if (item.schemaVersion !== RELEASE_MANIFEST_SCHEMA_VERSION) fail('unsupported release schemaVersion')
   const target = record(item.target, 'target')
@@ -181,11 +209,14 @@ export function parseReleaseManifest(value: unknown): ReleaseManifest {
     if (!files.some((file) => file.path === required)) fail('manifest does not list a runtime entry')
   }
   const releaseDigest = string(item.releaseDigest, 'releaseDigest', SHA256_PATTERN, 64)
+  const compatibleUpTo =
+    item.compatibleUpTo === undefined ? undefined : parseCompatibleUpTo(item.compatibleUpTo)
   const manifest: ReleaseManifest = {
     schemaVersion: 1,
     releaseDigest,
     target: { os: 'linux', arch, libc: 'glibc', minimumGlibc },
     entry: { node, supervisor },
+    ...(compatibleUpTo === undefined ? {} : { compatibleUpTo }),
     files,
   }
   if (computeReleaseDigest(manifest) !== releaseDigest) {
@@ -214,6 +245,11 @@ export function computeReleaseDigest(manifest: Omit<ReleaseManifest, 'releaseDig
     schemaVersion: manifest.schemaVersion,
     target: manifest.target,
     entry: manifest.entry,
+    // Only an explicitly declared matrix is covered. Manifests written before
+    // this field existed therefore keep their historical digest.
+    ...(manifest.compatibleUpTo === undefined
+      ? {}
+      : { compatibleUpTo: [...manifest.compatibleUpTo] }),
     // File order is part of the canonical shape; the packer sorts by path.
     files: manifest.files.map((file) => ({
       mode: file.mode,

@@ -10,7 +10,7 @@
  * network-wide outage.
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -78,6 +78,11 @@ beforeEach(async () => {
     rootDir: join(root, 'fixtures', 'new'),
     extraFiles: [{ path: 'fixture/marker.txt', contents: 'new', mode: '0644' }],
   })
+  writeFileSync(
+    join(dataDir, 'config.json'),
+    JSON.stringify({ schemaVersion: 1, releaseDigest: oldRelease.digest }),
+    { mode: 0o600 },
+  )
 })
 
 afterEach(async () => {

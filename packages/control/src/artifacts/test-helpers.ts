@@ -10,7 +10,11 @@ export type ReleaseRecipe = Record<string, [string, number]>
 export function makeRelease(
   root: string,
   recipe: ReleaseRecipe = {},
-  options: { minimumGlibc?: string; arch?: 'x64' | 'arm64' } = {},
+  options: {
+    minimumGlibc?: string
+    arch?: 'x64' | 'arm64'
+    compatibleUpTo?: readonly string[]
+  } = {},
 ): ReleaseManifest {
   const contents: ReleaseRecipe = {
     'runtime/node/node': ['#!/bin/sh\nexit 0\n', 0o755],
@@ -40,6 +44,9 @@ export function makeRelease(
       minimumGlibc: options.minimumGlibc ?? '2.28',
     },
     entry: { node: 'runtime/node/node', supervisor: 'runtime/supervisor/supervisor.mjs' },
+    ...(options.compatibleUpTo === undefined
+      ? {}
+      : { compatibleUpTo: [...options.compatibleUpTo] }),
     files,
   }
   const releaseDigest = createHash('sha256').update(canonicalJson(body)).digest('hex')

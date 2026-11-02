@@ -134,12 +134,37 @@ describe('initial release manifest', () => {
     ).toThrow(/files must be/)
   })
 
-  it('keeps the manifest size budget at exactly 32 MiB', () => {
-    expect(MAX_MANIFEST_BYTES).toBe(32 * 1024 * 1024)
+  it('keeps the shared manifest byte bound at 1 GiB', () => {
+    expect(MAX_MANIFEST_BYTES).toBe(1024 * 1024 * 1024)
     expect(isManifestSizeAllowed(MAX_MANIFEST_BYTES)).toBe(true)
     expect(isManifestSizeAllowed(MAX_MANIFEST_BYTES + 1)).toBe(false)
     expect(isManifestSizeAllowed(0)).toBe(false)
     expect(isManifestSizeAllowed(Number.NaN)).toBe(false)
+  })
+
+  it('parses a production-size (~15 MB) release manifest', () => {
+    // Same file count as the real 1.8 GiB DSH release; 2-space JSON makes the
+    // serialized manifest the same ~15 MB the device consumed in the field.
+    const count = 71_870
+    const records = Array.from({ length: count }, (_, index) => ({
+      mode: '0644',
+      path: `runtime/broker/host/node_modules/@deepseek-ai/dsh-component-${index}/lib/index.js`,
+      sha256: sha(String(index)),
+      size: 1,
+    }))
+    records[0] = { mode: '0755', path: 'runtime/node/node', sha256: sha('node'), size: 4 }
+    records[1] = {
+      mode: '0644',
+      path: 'runtime/supervisor/supervisor.mjs',
+      sha256: sha('supervisor'),
+      size: 10,
+    }
+    const body = release(records)
+    const manifest: ReleaseManifest = { ...body, releaseDigest: computeReleaseDigest(body) }
+    expect(Buffer.byteLength(JSON.stringify(manifest, null, 2))).toBeGreaterThan(
+      15 * 1024 * 1024,
+    )
+    expect(parseReleaseManifest(manifest).files).toHaveLength(count)
   })
 
   it('serializes the on-disk manifest canonically and round-trips the digest', () => {
@@ -148,5 +173,37 @@ describe('initial release manifest', () => {
     const serialized = serializeReleaseManifest(manifest)
     expect(serialized).toBe(canonicalJson(manifest))
     expect(parseReleaseManifest(JSON.parse(serialized)).releaseDigest).toBe(manifest.releaseDigest)
+  })
+
+  it('accepts an optional rollback matrix and covers it in the digest', () => {
+    const previous = sha('previous-release')
+    const body = { ...release(), compatibleUpTo: [previous] }
+    const manifest: ReleaseManifest = { ...body, releaseDigest: computeReleaseDigest(body) }
+    expect(parseReleaseManifest(manifest)).toEqual(manifest)
+    expect(computeReleaseDigest(body)).not.toBe(
+      computeReleaseDigest(release()),
+    )
+    expect(() =>
+      parseReleaseManifest({ ...manifest, compatibleUpTo: ['not-a-digest'] }),
+    ).toThrow(/compatibleUpTo/)
+    expect(() =>
+      parseReleaseManifest({ ...manifest, compatibleUpTo: [previous, previous] }),
+    ).toThrow(/duplicate/)
+    expect(() =>
+      parseReleaseManifest({ ...manifest, compatibleUpTo: previous }),
+    ).toThrow(/compatibleUpTo/)
+  })
+
+  it('keeps legacy manifests without the field digest-stable and empty-semantics', () => {
+    const legacyBody = release()
+    // Digest computed exactly as the pre-field implementation did.
+    const legacyDigest = createHash('sha256')
+      .update(canonicalJson(legacyBody))
+      .digest('hex')
+    const legacy = { ...legacyBody, releaseDigest: legacyDigest }
+    const parsed = parseReleaseManifest(legacy)
+    expect(parsed.releaseDigest).toBe(legacyDigest)
+    expect(parsed.compatibleUpTo).toBeUndefined()
+    expect(computeReleaseDigest(parsed)).toBe(legacyDigest)
   })
 })

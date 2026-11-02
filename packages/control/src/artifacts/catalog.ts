@@ -40,6 +40,7 @@ import {
   RELEASE_CHUNK_MAX_BYTES,
   RELEASE_COMPONENT_NAMES,
   canonicalJson,
+  isReleaseManifestSizeAllowed,
   releaseTransportCatalogSchema,
   type ReleaseComponentName,
   type ReleaseTransportCatalog,
@@ -73,6 +74,11 @@ export interface ReleaseManifest {
     readonly minimumGlibc: string
   }
   readonly entry: { readonly node: string; readonly supervisor: string }
+  /**
+   * Previous release digests this release may roll back to. Optional: an old
+   * manifest without the field declares no compatibility (same as `[]`).
+   */
+  readonly compatibleUpTo?: readonly string[]
   readonly files: readonly ReleaseFileRecord[]
 }
 
@@ -96,6 +102,8 @@ export const MAX_RELEASE_FILES = 131_072
 const COMPONENT_PATTERN = /^[A-Za-z0-9@._-]+$/
 const MODE_PATTERN = /^0[0-7]{3}$/
 const GLIBC_PATTERN = /^\d+\.\d+$/
+/** Bounded rollback matrix; a real release declares at most a few predecessors. */
+const MAX_COMPATIBLE_RELEASES = 1024
 
 function fail(message: string): never {
   throw new Error(`artifact release manifest: ${message}`)
@@ -105,12 +113,39 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function exactKeys(value: Record<string, unknown>, keys: readonly string[], label: string): void {
-  const actual = Object.keys(value).sort()
-  const expected = [...keys].sort()
-  if (actual.length !== expected.length || actual.some((key, index) => key !== expected[index])) {
-    fail(`${label} has unexpected or missing fields`)
+function exactKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+  label: string,
+  optional: readonly string[] = [],
+): void {
+  const allowed = new Set(keys)
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) fail(`${label} has unexpected or missing fields`)
   }
+  for (const key of keys) {
+    if (!optional.includes(key) && !(key in value)) {
+      fail(`${label} has unexpected or missing fields`)
+    }
+  }
+}
+
+/** Optional rollback matrix: bounded, unique, lowercase SHA-256 digests. */
+function compatibleUpToList(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > MAX_COMPATIBLE_RELEASES) {
+    fail('compatibleUpTo must be a bounded array')
+  }
+  const seen = new Set<string>()
+  const digests: string[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'string' || !SHA256_PATTERN.test(entry)) {
+      fail('compatibleUpTo digest is invalid')
+    }
+    if (seen.has(entry)) fail('duplicate compatibleUpTo digest')
+    seen.add(entry)
+    digests.push(entry)
+  }
+  return digests
 }
 
 /** Same portable-path rule as the device manifest parser. */
@@ -130,6 +165,11 @@ export function releaseManifestDigest(
     schemaVersion: manifest.schemaVersion,
     target: manifest.target,
     entry: manifest.entry,
+    // Only an explicitly declared matrix is covered, so manifests written
+    // before this field existed keep their historical digest.
+    ...(manifest.compatibleUpTo === undefined
+      ? {}
+      : { compatibleUpTo: [...manifest.compatibleUpTo] }),
     files: manifest.files.map((file) => ({
       mode: file.mode,
       path: file.path,
@@ -143,7 +183,12 @@ export function releaseManifestDigest(
 /** Parse and digest-check the device release manifest from disk. */
 export function parseReleaseManifest(value: unknown): ReleaseManifest {
   if (!isRecord(value)) fail('manifest must be an object')
-  exactKeys(value, ['entry', 'files', 'releaseDigest', 'schemaVersion', 'target'], 'manifest')
+  exactKeys(
+    value,
+    ['compatibleUpTo', 'entry', 'files', 'releaseDigest', 'schemaVersion', 'target'],
+    'manifest',
+    ['compatibleUpTo'],
+  )
   if (value.schemaVersion !== 1) fail('unsupported schemaVersion')
   const target = value.target
   if (!isRecord(target)) fail('target must be an object')
@@ -199,6 +244,9 @@ export function parseReleaseManifest(value: unknown): ReleaseManifest {
       minimumGlibc: target.minimumGlibc,
     },
     entry: { node: entry.node, supervisor: entry.supervisor },
+    ...(value.compatibleUpTo === undefined
+      ? {}
+      : { compatibleUpTo: compatibleUpToList(value.compatibleUpTo) }),
     files,
   }
   if (releaseManifestDigest(manifest) !== manifest.releaseDigest) {
@@ -212,6 +260,11 @@ export function readReleaseManifest(directory: string): ReleaseManifest {
   const path = join(directory, 'manifest.json')
   const stat = lstatSync(path)
   if (!stat.isFile() || stat.isSymbolicLink()) fail('manifest.json must be a regular file')
+  // Shared bound: 1 GiB (user ruling 2026-11-02); mTLS + digest/Content-Length
+  // bound the actual transport bytes, the 131072-file bound bounds the shape.
+  if (!isReleaseManifestSizeAllowed(stat.size)) {
+    fail('manifest.json exceeds the shared byte bound')
+  }
   return parseReleaseManifest(JSON.parse(readFileSync(path, 'utf8')))
 }
 

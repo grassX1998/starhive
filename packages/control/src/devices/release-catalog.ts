@@ -5,9 +5,10 @@
  * published set to validate upgrade targets and to feed the web upgrade picker.
  * The retired SSH bootstrap directory is no longer a release source.
  *
- * A device release manifest carries no rollback compatibility matrix, so the
- * catalog is deliberately conservative: only forward upgrades are offered and
- * `compatibleUpTo` stays empty.
+ * A device release manifest declares its rollback matrix (`compatibleUpTo`)
+ * when the packer was given `--compatible`. The catalog forwards exactly what
+ * the published manifest says; a manifest without the field yields an empty
+ * matrix, which the rollback gate keeps refusing rather than exempting.
  *
  * @module @starhive/control/devices/release-catalog
  */
@@ -24,6 +25,7 @@ export interface PublishedReleaseSource {
         readonly arch: string
         readonly minimumGlibc: string
       }
+      readonly compatibleUpTo?: readonly string[]
       readonly files: readonly { readonly path: string }[]
     }
   }[]
@@ -52,15 +54,18 @@ export interface PublishedManifestInventory {
 export function artifactsReleaseCatalog(
   source: PublishedReleaseSource,
 ): OtaReleaseCatalogPort {
-  const byDigest = new Map<string, string>()
+  const byDigest = new Map<string, { releaseDigest: string; compatibleUpTo: string[] }>()
   for (const release of source.published) {
-    byDigest.set(release.releaseDigest, release.releaseDigest)
-    byDigest.set(release.manifest.releaseDigest, release.manifest.releaseDigest)
+    const view = {
+      releaseDigest: release.releaseDigest,
+      compatibleUpTo: [...(release.manifest.compatibleUpTo ?? [])],
+    }
+    byDigest.set(release.releaseDigest, view)
+    byDigest.set(release.manifest.releaseDigest, view)
   }
-  const view = (releaseDigest: string): { releaseDigest: string; compatibleUpTo: string[] } | undefined => {
-    const resolved = byDigest.get(releaseDigest)
-    return resolved === undefined ? undefined : { releaseDigest: resolved, compatibleUpTo: [] }
-  }
+  const view = (
+    releaseDigest: string,
+  ): { releaseDigest: string; compatibleUpTo: string[] } | undefined => byDigest.get(releaseDigest)
   return {
     byManifestId: (manifestId) => view(manifestId),
     byReleaseDigest: (releaseDigest) => view(releaseDigest),

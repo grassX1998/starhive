@@ -54,6 +54,7 @@ import {
 } from '@starhive/contracts'
 import { BootstrapClientError } from '../bootstrap/errors.js'
 import {
+  MAX_MANIFEST_BYTES,
   computeReleaseDigest,
   parseReleaseManifest,
   type ReleaseManifest,
@@ -63,7 +64,7 @@ import type {
   ReleaseFetchInput,
 } from '../bootstrap/release-types.js'
 import { installRelease, installSupervisorRelease, readInstalledReleaseManifest, verifyReleaseTree } from '../bootstrap/install.js'
-import { readClaimCache, type ClaimCache } from '../bootstrap/state.js'
+import { atomicWriteJson, readClaimCache, type ClaimCache } from '../bootstrap/state.js'
 import {
   BrokerProcess,
   readBootId,
@@ -118,7 +119,6 @@ export const ROLLBACK_STEPS = [
 ] as const
 export type RollbackStep = (typeof ROLLBACK_STEPS)[number]
 const ROLLBACK_STEP_SET: ReadonlySet<string> = new Set(ROLLBACK_STEPS)
-const MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 const DISK_MARGIN_BYTES = 256 * 1024 * 1024
 export const DEFAULT_BROKER_READY_TIMEOUT_MS = 15_000
 export const DEFAULT_QUIESCE_TIMEOUT_MS = 10_000
@@ -240,6 +240,14 @@ export interface ActivationJournal {
   candidateBootId?: string
   candidateActivated?: boolean
   candidateReadyAt?: string
+  /**
+   * Health criterion actually used for the candidate, with its positive
+   * source probe. Only a release whose launcher source verifiably lacks the
+   * ready-marker capability is accepted on the legacy criterion.
+   */
+  candidateHealth?: Record<string, unknown>
+  /** Health criterion used when re-confirming last-good during rolling_back. */
+  rollbackHealth?: Record<string, unknown>
   /** Durable `rolling_back` sub-step machine (v2). */
   rollbackAttempted?: boolean
   rollbackReason?: string
@@ -1009,7 +1017,10 @@ export class OtaLifecycle {
       }
       if (journal.oldConfig === undefined) {
         journal.oldConfig = this.#configSnapshot(journal.oldDigest)
-        journal.newConfig = { brokerCommand: this.#brokerCommand(target) }
+        journal.newConfig = {
+          brokerCommand: this.#brokerCommand(target),
+          releaseDigest: target,
+        }
       }
       if (journal.phase !== 'activating') {
         // Activation journal first, durable, then anything that changes the device.
@@ -1497,7 +1508,10 @@ export class OtaLifecycle {
       journal.newDigest = target
       journal.stateVersion = facts.stateVersion
       journal.oldConfig = this.#configSnapshot(facts.currentDigest)
-      journal.newConfig = { brokerCommand: this.#brokerCommand(target) }
+      journal.newConfig = {
+        brokerCommand: this.#brokerCommand(target),
+        releaseDigest: target,
+      }
       journal.probe = {
         currentDigest: facts.currentDigest,
         stateVersion: facts.stateVersion,
@@ -1630,7 +1644,6 @@ export class OtaLifecycle {
     const oldDigest = journal.oldDigest as string
     const newDigest = journal.newDigest as string
     const quiesceTimeout = this.#options.quiesceTimeoutMs ?? DEFAULT_QUIESCE_TIMEOUT_MS
-    const readyTimeout = this.#options.readyTimeoutMs ?? DEFAULT_BROKER_READY_TIMEOUT_MS
 
     if (journal.candidateActivated === true) {
       // Crash exactly between local health success and the phase commit: the
@@ -1707,6 +1720,14 @@ export class OtaLifecycle {
         lastGoodDigest: oldDigest,
         operationId: command.operationId,
       }
+      // The broker launcher reports the digest from `config.json` (older
+      // releases have no path-derived fallback), so the durable device config
+      // must switch with the launch intent. Both writes are idempotent; the
+      // journal is only marked switched after they both landed.
+      const configured = journal.newConfig?.releaseDigest
+      this.#writeConfigReleaseDigest(
+        typeof configured === 'string' && isSha256Hex(configured) ? configured : newDigest,
+      )
       writeLaunchState(this.#launchStatePath, launchState)
       journal.switched = true
       journal.switchedAt = this.#now().toISOString()
@@ -1773,15 +1794,22 @@ export class OtaLifecycle {
       await this.#rollbackOnce(kind, command, journal, commit, emit, 'candidate process is unknown')
       return
     }
-    const ready = await this.#broker.awaitReady(pid, nonce, readyTimeout)
-    if (!ready.ok) {
+    const health = await this.#awaitBrokerHealth(newDigest, pid, nonce)
+    // Durable evidence: the criterion (and for legacy, why it was proven old)
+    // must survive a crash before the phase commit.
+    journal.candidateHealth = {
+      level: health.level,
+      digest: newDigest,
+      ...(health.evidence === undefined ? {} : { evidence: health.evidence }),
+    }
+    if (!health.ok) {
       await this.#rollbackOnce(
         kind,
         command,
         journal,
         commit,
         emit,
-        `candidate broker is not healthy (${ready.code})`,
+        `candidate broker is not healthy (${health.code}, health=${health.level})`,
       )
       return
     }
@@ -1791,7 +1819,7 @@ export class OtaLifecycle {
     commit('awaiting_connection', {}, true)
     emit(
       'awaiting_connection',
-      'candidate broker is locally healthy; waiting for control',
+      `candidate broker is locally healthy (health=${health.level}); waiting for control`,
       undefined,
       newDigest,
     )
@@ -1891,6 +1919,10 @@ export class OtaLifecycle {
 
     // 3. write the *fixed* target state; never swap current/previous pointers.
     if (journal.rolledBack !== true) {
+      // Same pairing as the forward switch: the broker must report the target
+      // digest through `config.json` even when the target predates the
+      // path-derived launcher fallback.
+      this.#writeConfigReleaseDigest(target)
       writeLaunchState(this.#launchStatePath, {
         schemaVersion: '1',
         candidateDigest: target,
@@ -1927,20 +1959,24 @@ export class OtaLifecycle {
       }
       journal.rollbackStep = 'confirm_health'
       commit('rolling_back', {}, true)
-      const ready = await this.#broker.awaitReady(
-        started.pid,
-        started.nonce,
-        this.#readyTimeout(),
-      )
-      if (!ready.ok) {
+      const health = await this.#awaitBrokerHealth(target, started.pid, started.nonce)
+      journal.rollbackHealth = {
+        level: health.level,
+        digest: target,
+        ...(health.evidence === undefined ? {} : { evidence: health.evidence }),
+      }
+      if (!health.ok) {
         await this.#finishRollback(
           'rollback_failed',
           command,
           journal,
           commit,
           emit,
-          { code: 'RECOVERY_REQUIRED', detail: `last-good broker is not healthy (${ready.code})` },
-          `last-good broker is not healthy (${ready.code})`,
+          {
+            code: 'RECOVERY_REQUIRED',
+            detail: `last-good broker is not healthy (${health.code}, health=${health.level})`,
+          },
+          `last-good broker is not healthy (${health.code}, health=${health.level})`,
         )
         return
       }
@@ -2398,12 +2434,17 @@ export class OtaLifecycle {
     journal.rollbackBootId = started.bootId ?? journal.rollbackBootId
     journal.rollbackStartedAt = this.#now().toISOString()
     commit('rolling_back', {}, true)
-    const ready = await this.#broker.awaitReady(started.pid, freshNonce, this.#readyTimeout())
-    if (!ready.ok) {
+    const health = await this.#awaitBrokerHealth(target, started.pid, freshNonce)
+    journal.rollbackHealth = {
+      level: health.level,
+      digest: target,
+      ...(health.evidence === undefined ? {} : { evidence: health.evidence }),
+    }
+    if (!health.ok) {
       return {
         ok: false,
         kind: 'start_failed',
-        detail: `last-good broker is not healthy (${ready.code})`,
+        detail: `last-good broker is not healthy (${health.code}, health=${health.level})`,
       }
     }
     journal.rollbackHealthyAt = this.#now().toISOString()
@@ -2495,6 +2536,119 @@ export class OtaLifecycle {
 
   #releaseDir(digest: string): string {
     return join(this.#options.dataDir, 'releases', digest)
+  }
+
+  /**
+   * Positive source probe for the broker-ready capability.
+   *
+   * The new launcher writes `run/broker-ready` bound to
+   * `STARHIVE_BROKER_NONCE`. A release whose launcher source (inside the
+   * already digest-verified tree) contains neither token provably predates the
+   * capability; anything ambiguous stays strict. A *missing marker at runtime*
+   * is never evidence of a legacy release.
+   */
+  #readyCapability(digest: string):
+    | { readonly level: 'ready-marker' }
+    | { readonly level: 'legacy-no-marker'; readonly evidence: Record<string, unknown> }
+    | { readonly level: 'unknown'; readonly evidence: Record<string, unknown> } {
+    const relative = 'runtime/launcher/launcher.mjs'
+    const path = join(this.#releaseDir(digest), relative)
+    try {
+      const stat = lstatSync(path)
+      if (
+        !stat.isFile() ||
+        stat.isSymbolicLink() ||
+        stat.size === 0 ||
+        stat.size > 1024 * 1024
+      ) {
+        return {
+          level: 'unknown',
+          evidence: { path: relative, reason: 'launcher source is not a bounded regular file' },
+        }
+      }
+      const source = readFileSync(path, 'utf8')
+      const markerPath = source.includes('broker-ready')
+      const nonceBinding = source.includes('STARHIVE_BROKER_NONCE')
+      if (markerPath && nonceBinding) return { level: 'ready-marker' }
+      if (!markerPath && !nonceBinding) {
+        return {
+          level: 'legacy-no-marker',
+          evidence: {
+            path: relative,
+            bytes: stat.size,
+            probe: 'launcher source has neither broker-ready nor STARHIVE_BROKER_NONCE',
+          },
+        }
+      }
+      return {
+        level: 'unknown',
+        evidence: { path: relative, bytes: stat.size, reason: 'marker capability is ambiguous' },
+      }
+    } catch {
+      return { level: 'unknown', evidence: { path: relative, reason: 'launcher source is unreadable' } }
+    }
+  }
+
+  /**
+   * Local health for a spawned broker. Strict (ready marker) unless the target
+   * release is *proven* legacy by {@link #readyCapability}; the legacy criterion
+   * is process liveness after a bounded settle, and control's target-digest
+   * `/node` active remains the final success judge.
+   */
+  async #awaitBrokerHealth(
+    digest: string,
+    pid: number,
+    nonce: string,
+  ): Promise<
+    | {
+        readonly ok: true
+        readonly level: 'ready-marker' | 'legacy-no-marker'
+        readonly evidence?: Record<string, unknown>
+      }
+    | {
+        readonly ok: false
+        readonly level: 'ready-marker' | 'legacy-no-marker' | 'unknown'
+        readonly code: string
+        readonly evidence?: Record<string, unknown>
+      }
+  > {
+    const capability = this.#readyCapability(digest)
+    if (capability.level === 'legacy-no-marker') {
+      const deadline = Date.now() + this.#readyTimeout()
+      while (Date.now() <= deadline) {
+        if (this.#broker.running()) break
+        await this.#sleep(25)
+      }
+      if (!this.#broker.running()) {
+        return {
+          ok: false,
+          level: 'legacy-no-marker',
+          code: 'BROKER_NOT_RUNNING',
+          evidence: capability.evidence,
+        }
+      }
+      // One settle window: an immediate exec failure is still unhealthy.
+      await this.#sleep(250)
+      if (!this.#broker.running()) {
+        return {
+          ok: false,
+          level: 'legacy-no-marker',
+          code: 'BROKER_NOT_RUNNING',
+          evidence: capability.evidence,
+        }
+      }
+      return { ok: true, level: 'legacy-no-marker', evidence: capability.evidence }
+    }
+    const ready = await this.#broker.awaitReady(pid, nonce, this.#readyTimeout())
+    if (!ready.ok) {
+      return {
+        ok: false,
+        level: capability.level,
+        code: ready.code,
+        ...(capability.level === 'unknown' ? { evidence: capability.evidence } : {}),
+      }
+    }
+    return { ok: true, level: 'ready-marker' }
   }
 
   async #inspectBroker(facts: BrokerOwnershipFacts): Promise<BrokerInspection> {
@@ -2796,6 +2950,34 @@ export class OtaLifecycle {
         true,
       )
     }
+  }
+
+  /**
+   * Rewrite only `releaseDigest` in the durable device config, atomically
+   * (`0600`, fsync, rename, directory fsync) and preserving every other field.
+   * The broker launcher reads this value; a missing/unreadable config is a
+   * recovery condition, never silently ignored.
+   */
+  #writeConfigReleaseDigest(digest: string): void {
+    if (!isSha256Hex(digest)) {
+      throw new OtaError('RECOVERY_REQUIRED', 'activating', 'invalid release digest for config')
+    }
+    const path = join(this.#options.dataDir, 'config.json')
+    let value: unknown
+    try {
+      value = JSON.parse(readFileSync(path, 'utf8'))
+    } catch (error) {
+      throw new OtaError(
+        'RECOVERY_REQUIRED',
+        'activating',
+        `broker config is unreadable: ${errorDetail(error)}`,
+        true,
+      )
+    }
+    if (!isRecord(value) || value.schemaVersion !== 1) {
+      throw new OtaError('RECOVERY_REQUIRED', 'activating', 'broker config schema mismatch', true)
+    }
+    atomicWriteJson(path, { ...value, releaseDigest: digest }, 0o600)
   }
 
   #configSnapshot(digest: string | undefined): Record<string, unknown> {

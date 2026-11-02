@@ -154,6 +154,18 @@ export type ReleaseComponentName = (typeof RELEASE_COMPONENT_NAMES)[number]
 /** Bounded download chunk; larger requests are rejected by the artifact HTTP. */
 export const RELEASE_CHUNK_MAX_BYTES = 8 * 1024 * 1024
 
+/**
+ * Upper bound on one release manifest: 1 GiB (user ruling 2026-11-02). The
+ * transport is mTLS-authenticated and Content-Length/digest bound the actual
+ * bytes; the separate 131072-file bound keeps the parsed shape small.
+ */
+export const MAX_RELEASE_MANIFEST_BYTES = 1024 * 1024 * 1024
+
+/** Shared single-source manifest byte bound (file on disk or HTTP body). */
+export function isReleaseManifestSizeAllowed(size: number): boolean {
+  return Number.isSafeInteger(size) && size > 0 && size <= MAX_RELEASE_MANIFEST_BYTES
+}
+
 const positiveByteCountSchema = byteCountSchema.refine(
   (value) => !/^0+$/.test(value),
   'size must be greater than zero',

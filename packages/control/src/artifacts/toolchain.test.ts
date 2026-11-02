@@ -199,6 +199,27 @@ describe('toolchain release manifest', () => {
     }
   })
 
+  it('carries the packer compatibleUpTo matrix into the device manifest', () => {
+    const { root, plan, runScript, profile } = fixture()
+    try {
+      const previous = 'd'.repeat(64)
+      const release = join(root, 'release-compatible')
+      const packed = packToolchainRelease({
+        plan: { ...plan, compatibleUpTo: [previous] },
+        directory: release,
+        launch: { fixture: true, launcherSource: runScript, runScript, profileDir: profile },
+      })
+      expect(packed.compatibleUpTo).toEqual([previous])
+      const device = releaseManifestFromToolchain({ directory: release, manifest: packed })
+      expect(device.compatibleUpTo).toEqual([previous])
+      expect(device.releaseDigest).toBe(releaseManifestDigest(device))
+      expect(parseReleaseManifest(JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8'))))
+        .toEqual(device)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('refuses to convert when the supervisor runtime entry is absent', () => {
     const { root, plan, runScript, profile } = fixture()
     try {

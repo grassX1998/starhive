@@ -27,13 +27,14 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const HERE = import.meta.dirname
 /** Immutable release directory (`.../releases/<digest>`). */
 const RELEASE_DIR = resolve(HERE, '..', '..')
 const configPath = process.argv[2] ?? join(RELEASE_DIR, '..', '..', 'config.json')
+const RELEASE_DIGEST_PATTERN = /^[0-9a-f]{64}$/
 
 function log(level, message, meta) {
   // Operation metadata only: no certificate material, tokens or terminal bytes.
@@ -43,7 +44,17 @@ function log(level, message, meta) {
 }
 
 const config = JSON.parse(readFileSync(configPath, 'utf8'))
-const releaseDigest = String(config.releaseDigest)
+/**
+ * The running bundle knows its own release directory, so derive the digest
+ * from the path first (same rule as `supervisor/main.ts`). `config.json` is the
+ * fallback for layouts whose directory is not content-named; OTA also rewrites
+ * that value on switch, so either source reports the target digest.
+ */
+const releaseDigest = (() => {
+  const derived = basename(RELEASE_DIR)
+  if (RELEASE_DIGEST_PATTERN.test(derived)) return derived
+  return String(config.releaseDigest)
+})()
 const deviceId = String(config.deviceId)
 const enrollmentId = String(config.enrollmentId ?? '')
 /** Mutable broker data root (`current` lives here), distinct from the release. */

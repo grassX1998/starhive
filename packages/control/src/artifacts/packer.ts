@@ -607,6 +607,12 @@ export function releaseManifestFromToolchain(
       minimumGlibc: options.minimumGlibc ?? '2.28',
     },
     entry,
+    // Carry the packer's `--compatible` decision into the device manifest so
+    // control can gate rollbacks from what the device actually consumes. An
+    // empty matrix is omitted to keep old release digests stable.
+    ...(options.manifest.compatibleUpTo.length === 0
+      ? {}
+      : { compatibleUpTo: [...options.manifest.compatibleUpTo] }),
     files,
   }
   const manifest: ReleaseManifest = {

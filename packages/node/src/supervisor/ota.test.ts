@@ -5,14 +5,14 @@
  * synthetic release trees; the full maintenance WebSocket path is covered by
  * `ota-e2e.test.ts`.
  */
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MaintenanceReconcilePayload } from '@starhive/contracts'
 import { installRelease } from '../bootstrap/install.js'
 import { readLaunchState, writeLaunchState } from './launch-state.js'
-import { OtaLifecycle } from './ota.js'
+import { OtaLifecycle, type ActivationJournal } from './ota.js'
 import { SupervisorStore } from './state-store.js'
 import {
   FakeReleaseFetcher,
@@ -63,6 +63,17 @@ beforeEach(() => {
     lastGoodDigest: ZERO_DIGEST,
     operationId: 'initial-install',
   })
+  writeFileSync(
+    join(dataDir, 'config.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      deviceId: DEVICE_ID,
+      enrollmentId: ENROLLMENT_ID,
+      releaseDigest: oldRelease.digest,
+      preserved: 'identity-material',
+    }),
+    { mode: 0o600 },
+  )
   store = new SupervisorStore({ path: join(supervisorRoot, 'state', 'supervisor.db') })
   store.setMeta('currentDigest', oldRelease.digest)
   store.setMeta('stateVersion', '1')
@@ -146,6 +157,12 @@ describe('upgrade executor', () => {
     expect(state.lastGoodDigest).toBe(oldRelease.digest)
     expect(store.getMeta('currentDigest')).toBe(newRelease.digest)
     expect(store.releaseCompatibility()[newRelease.digest]).toBe(1)
+    // The broker launcher reads this value; it switches with launch-state and
+    // every other config field is preserved.
+    const config = JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8'))
+    expect(config.releaseDigest).toBe(newRelease.digest)
+    expect(config.preserved).toBe('identity-material')
+    expect(config.deviceId).toBe(DEVICE_ID)
     expect(broker.started.map((entry) => entry.digest)).toEqual([newRelease.digest])
     expect(broker.stopped[0]?.force).toBe(false)
     expect(broker.checkpoints).toBeGreaterThanOrEqual(1)
@@ -414,6 +431,9 @@ describe('rollback executor', () => {
     ])
     expect(broker.started.map((entry) => entry.digest)).toEqual([oldRelease.digest])
     expect(readLaunchState(launchStatePath).candidateDigest).toBe(oldRelease.digest)
+    expect(JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8')).releaseDigest).toBe(
+      oldRelease.digest,
+    )
     expect(store.getMeta('currentDigest')).toBe(oldRelease.digest)
     expect(intent('op-rollback')?.state).toBe('awaiting_connection')
   })
@@ -469,6 +489,136 @@ describe('rollback executor', () => {
     expect(events[events.length - 1]?.errorCode).toBe('ROLLBACK_INCOMPATIBLE')
     expect(broker.started).toHaveLength(0)
     expect(readLaunchState(launchStatePath).candidateDigest).toBe(newRelease.digest)
+  })
+
+  function lifecycleWith(port: RecordingBroker): OtaLifecycle {
+    return new OtaLifecycle({
+      dataDir,
+      supervisorRoot,
+      store,
+      deviceId: DEVICE_ID,
+      enrollmentId: ENROLLMENT_ID,
+      fetcher: fetcher.fetch,
+      broker: port,
+      emitEvent: (_intent, event) => events.push(event as never),
+      diskAvailable: () => 1_000_000_000_000,
+      tmuxCheck: () => ({ ok: true }),
+      sleep: async () => {},
+      readyTimeoutMs: 100,
+    })
+  }
+
+  async function runRollbackTo(
+    operationId: string,
+    target: ReleaseFixture,
+  ): Promise<void> {
+    writeLaunchState(launchStatePath, {
+      schemaVersion: '1',
+      candidateDigest: newRelease.digest,
+      lastGoodDigest: target.digest,
+      operationId: 'previous-upgrade',
+    })
+    store.setMeta('currentDigest', newRelease.digest)
+    const command = rollbackCommand({
+      operationId,
+      currentDigest: newRelease.digest,
+      targetDigest: target.digest,
+      stateVersion: 1,
+    })
+    const registration = store.registerIntent(command)
+    if (registration.outcome !== 'inserted') throw new Error('intent was not inserted')
+    await lifecycle.resumeIntent(registration.intent)
+  }
+
+  it('accepts a proven-legacy launcher on process liveness and journals the evidence', async () => {
+    const legacy = buildReleaseFixture({
+      rootDir: join(root, 'fixtures', 'legacy-launcher'),
+      extraFiles: [
+        {
+          path: 'runtime/launcher/launcher.mjs',
+          contents: '// legacy launcher: reads config.releaseDigest only\n',
+          mode: '0644',
+        },
+      ],
+    })
+    installRelease(dataDir, legacy.rootDir, legacy.manifest)
+    store.recordReleaseCompatibility(legacy.digest, 1)
+    // Marker absence at runtime is NOT the downgrade trigger: awaitReady
+    // deliberately fails for this release.
+    const port = new RecordingBroker({ failReadyFor: new Set([legacy.digest]) })
+    lifecycle = lifecycleWith(port)
+
+    await runRollbackTo('op-legacy', legacy)
+
+    expect(intent('op-legacy')?.state).toBe('awaiting_connection')
+    expect(port.started.map((entry) => entry.digest)).toEqual([legacy.digest])
+    const journal = intent('op-legacy')?.journal as ActivationJournal
+    expect(journal.candidateHealth).toMatchObject({
+      level: 'legacy-no-marker',
+      digest: legacy.digest,
+    })
+    expect(
+      (journal.candidateHealth as { evidence: { probe: string } }).evidence.probe,
+    ).toMatch(/neither broker-ready nor STARHIVE_BROKER_NONCE/)
+    expect(events[events.length - 1]?.phase).toBe('awaiting_connection')
+    expect((events[events.length - 1] as { detail?: string }).detail).toContain(
+      'health=legacy-no-marker',
+    )
+  })
+
+  it('never downgrades a marker-capable release when its marker write fails', async () => {
+    const marker = buildReleaseFixture({
+      rootDir: join(root, 'fixtures', 'marker-launcher'),
+      extraFiles: [
+        {
+          path: 'runtime/launcher/launcher.mjs',
+          contents: '// writes run/broker-ready bound to STARHIVE_BROKER_NONCE\n',
+          mode: '0644',
+        },
+      ],
+    })
+    installRelease(dataDir, marker.rootDir, marker.manifest)
+    store.recordReleaseCompatibility(marker.digest, 1)
+    const port = new RecordingBroker({
+      failReadyFor: new Set([marker.digest, newRelease.digest]),
+    })
+    lifecycle = lifecycleWith(port)
+
+    await runRollbackTo('op-marker-fail', marker)
+
+    expect(intent('op-marker-fail')?.state).toBe('rollback_failed')
+    const journal = intent('op-marker-fail')?.journal as ActivationJournal
+    expect(journal.candidateHealth).toMatchObject({ level: 'ready-marker' })
+    expect(
+      (journal.candidateHealth as { evidence?: unknown }).evidence,
+    ).toBeUndefined()
+    // The legacy criterion was never used: no liveness-only acceptance.
+    expect(port.started.map((entry) => entry.digest)).toEqual([marker.digest])
+  })
+
+  it('keeps the strict marker gate for a marker-capable release that becomes healthy', async () => {
+    const marker = buildReleaseFixture({
+      rootDir: join(root, 'fixtures', 'marker-healthy'),
+      extraFiles: [
+        {
+          path: 'runtime/launcher/launcher.mjs',
+          contents: '// writes run/broker-ready bound to STARHIVE_BROKER_NONCE\n',
+          mode: '0644',
+        },
+      ],
+    })
+    installRelease(dataDir, marker.rootDir, marker.manifest)
+    store.recordReleaseCompatibility(marker.digest, 1)
+    const port = new RecordingBroker()
+    lifecycle = lifecycleWith(port)
+
+    await runRollbackTo('op-marker-ok', marker)
+
+    expect(intent('op-marker-ok')?.state).toBe('awaiting_connection')
+    const journal = intent('op-marker-ok')?.journal as ActivationJournal
+    expect(journal.candidateHealth).toMatchObject({ level: 'ready-marker' })
+    expect((journal.candidateHealth as { evidence?: unknown }).evidence).toBeUndefined()
+    expect(port.started.map((entry) => entry.digest)).toEqual([marker.digest])
   })
 })
 

@@ -89,6 +89,11 @@ beforeEach(() => {
   })
   installRelease(dataDir, oldRelease.rootDir, oldRelease.manifest)
   installRelease(dataDir, newRelease.rootDir, newRelease.manifest)
+  writeFileSync(
+    join(dataDir, 'config.json'),
+    JSON.stringify({ schemaVersion: 1, releaseDigest: newRelease.digest }),
+    { mode: 0o600 },
+  )
   writeLaunchState(launchStatePath, {
     schemaVersion: '1',
     candidateDigest: newRelease.digest,

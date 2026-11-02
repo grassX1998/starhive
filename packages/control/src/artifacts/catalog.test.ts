@@ -1,9 +1,14 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { releaseTransportCatalogSchema } from '@starhive/contracts'
+import {
+  MAX_RELEASE_MANIFEST_BYTES,
+  canonicalJson,
+  isReleaseManifestSizeAllowed,
+  releaseTransportCatalogSchema,
+} from '@starhive/contracts'
 import { StoreService } from '../core/store/service.js'
 import {
   ARTIFACT_RELEASES_TABLE,
@@ -164,8 +169,58 @@ describe('release transport catalog', () => {
     expect(() => parseReleaseManifest(release(MAX_RELEASE_FILES + 1))).toThrow(/bounded/)
   })
 
-  it('rejects a tampered manifest before publishing', async () => {
-    const root = temp('starhive-artifacts-tamper-')
+  it('carries an optional compatibleUpTo matrix through publish and reload', async () => {
+    const root = temp('starhive-artifacts-compat-')
+    const releaseRoot = join(root, 'release')
+    const previous = 'c'.repeat(64)
+    const manifest = makeRelease(releaseRoot, {}, { compatibleUpTo: [previous] })
+    const value = store()
+    const repo = openArtifactsRepository(value).repo
+    const published = await publishRelease({
+      store: value,
+      repo,
+      directory: releaseRoot,
+      blobRoot: join(root, 'blobs'),
+    })
+    expect(published.manifest.compatibleUpTo).toEqual([previous])
+    expect(published.releaseDigest).toBe(releaseManifestDigest(manifest))
+    expect(
+      loadPublishedReleases(repo).find((row) => row.releaseDigest === published.releaseDigest)
+        ?.manifest.compatibleUpTo,
+    ).toEqual([previous])
+  })
+
+  it('keeps legacy manifests without the field digest-stable', () => {
+    const root = temp('starhive-artifacts-legacy-')
+    const manifest = makeRelease(join(root, 'release'))
+    expect(manifest.compatibleUpTo).toBeUndefined()
+    // Same canonical body the pre-field parser hashed.
+    const legacyDigest = createHash('sha256')
+      .update(
+        canonicalJson({
+          schemaVersion: manifest.schemaVersion,
+          target: manifest.target,
+          entry: manifest.entry,
+          files: manifest.files,
+        }),
+      )
+      .digest('hex')
+    expect(manifest.releaseDigest).toBe(legacyDigest)
+    expect(parseReleaseManifest(manifest).compatibleUpTo).toBeUndefined()
+  })
+
+  it('uses the shared 1 GiB manifest byte bound', () => {
+    expect(MAX_RELEASE_MANIFEST_BYTES).toBe(1024 * 1024 * 1024)
+    expect(isReleaseManifestSizeAllowed(MAX_RELEASE_MANIFEST_BYTES)).toBe(true)
+    expect(isReleaseManifestSizeAllowed(MAX_RELEASE_MANIFEST_BYTES + 1)).toBe(false)
+    const root = temp('starhive-artifacts-bound-')
+    const path = join(root, 'manifest.json')
+    writeFileSync(path, '{}')
+    truncateSync(path, MAX_RELEASE_MANIFEST_BYTES + 1)
+    expect(() => readReleaseManifest(root)).toThrow(/byte bound/)
+  })
+
+  it('rejects a tampered manifest before publishing', async () => {    const root = temp('starhive-artifacts-tamper-')
     const releaseRoot = join(root, 'release')
     makeRelease(releaseRoot)
     const path = join(releaseRoot, 'manifest.json')
