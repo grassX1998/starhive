@@ -718,6 +718,21 @@ async function seedRetainedRelease(dataDir, directory) {
   return { digest, stateVersion }
 }
 
+/** Read-only isolation fingerprint of the real control DB: row counts + max rowids.
+ * mtime is unusable against a live control (WAL checkpoints move the main file). */
+function productionDbFingerprint(dbPath) {
+  const tables = ['devices', 'device_enrollments', 'enrollment_tickets', 'enrollment_claims', 'deployment_operations', 'gateway_operations']
+  const db = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    return tables.map((t) => {
+      const row = db.prepare(`select count(*) as c, coalesce(max(rowid), -1) as m from ${t}`).get()
+      return `${t}:${row.c}/${row.m}`
+    }).join('|')
+  } finally {
+    db.close()
+  }
+}
+
 async function main() {
   if (!KEEP) {
     process.on('exit', () => {
@@ -859,7 +874,7 @@ async function main() {
 
   const realHome = join(homedir(), '.local', 'share', 'starhive')
   const realDb = join(realHome, 'starhive.db')
-  const realDbBefore = existsSync(realDb) ? statSync(realDb).mtimeMs : undefined
+  const realDbBefore = existsSync(realDb) ? productionDbFingerprint(realDb) : undefined
 
   const serverPem = readFileSync(join(CONTROL_HOME, 'pki', 'server.crt'), 'utf8')
   const san = new X509Certificate(serverPem).subjectAltName
@@ -1160,11 +1175,12 @@ async function main() {
     purge: retained.purge,
   })
 
-  const realDbAfter = existsSync(realDb) ? statSync(realDb).mtimeMs : undefined
-  check('real control HOME untouched (DB mtime unchanged)', realDbBefore === realDbAfter, {
+  const realDbAfter = existsSync(realDb) ? productionDbFingerprint(realDb) : undefined
+  check('real control HOME untouched (no rows added/removed)', realDbBefore === realDbAfter, {
     db: realDb,
     before: realDbBefore,
     after: realDbAfter,
+    note: 'content-level isolation snapshot; live control WAL writes do not affect row counts/max rowids',
   })
 } finally {
   try { metrics?.stop() } catch {}
