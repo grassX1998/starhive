@@ -175,7 +175,10 @@ export interface OtaBrokerPort {
     pid: number,
     nonce: string,
     timeoutMs: number,
-  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly code: string }>
+  ): Promise<
+    | { readonly ok: true; readonly stateVersion?: number }
+    | { readonly ok: false; readonly code: string }
+  >
   quiesce(timeoutMs: number): Promise<QuiesceResult>
   stop(options: {
     readonly force: boolean
@@ -532,6 +535,10 @@ function errorDetail(error: unknown): string {
  * is not merely spawned but running with the nonce we handed it. This is the
  * same local health handshake OTA uses before switching releases; the service
  * uses it before recording a rollback compatibility baseline.
+ *
+ * A ready broker also reports the schema version of its own store as the
+ * fourth marker line. Only that runtime fact may seed the compatibility
+ * baseline: the supervisor never opens the broker's `node.db`.
  */
 export async function awaitBrokerReady(options: {
   readonly readyPath: string
@@ -539,7 +546,10 @@ export async function awaitBrokerReady(options: {
   readonly nonce: string
   readonly timeoutMs: number
   readonly sleep?: (ms: number) => Promise<void>
-}): Promise<{ readonly ok: true } | { readonly ok: false; readonly code: string }> {
+}): Promise<
+  | { readonly ok: true; readonly stateVersion?: number }
+  | { readonly ok: false; readonly code: string }
+> {
   const sleep = options.sleep ?? defaultSleep
   const deadline = Date.now() + options.timeoutMs
   for (;;) {
@@ -550,7 +560,14 @@ export async function awaitBrokerReady(options: {
         expectedNonce: options.nonce,
         expectedPid: options.pid,
       })
-      if (verdict.ok) return { ok: true }
+      if (verdict.ok) {
+        return {
+          ok: true,
+          ...(handshake.stateVersion === undefined
+            ? {}
+            : { stateVersion: handshake.stateVersion }),
+        }
+      }
     } catch {
       // A missing/partial ready marker is not health yet.
     }
@@ -1937,6 +1954,29 @@ export class OtaLifecycle {
       // only tops up the process; the rollback itself is not repeated.
       const availability = await this.#ensureLastGoodAvailable(command, journal, target, commit)
       if (availability.ok === false) {
+        if (availability.kind === 'unprovable') {
+          // Ownership/scan window cannot be proven: the rollback must not close
+          // over an unknown process state. Keep `recovery_required` and the
+          // mutation lock; only evidence-backed failures may finalize below.
+          this.#logger.warn(
+            '[starhive-supervisor] rolled_back held: last-good state is unprovable',
+            {
+              operationId: command.operationId,
+              detail: availability.detail,
+            },
+          )
+          this.#gateRollback(
+            command,
+            journal,
+            commit,
+            emit,
+            'RECOVERY_REQUIRED',
+            `last-good broker unavailable: ${availability.detail}`,
+          )
+          return
+        }
+        // Evidence-backed startup failure: the rollback outcome stands, and
+        // the missing process is reported as an availability issue.
         availabilityDetail = `last-good broker unavailable: ${availability.detail}`
         this.#logger.warn(
           '[starhive-supervisor] rolled_back without a running last-good broker',
@@ -2275,15 +2315,24 @@ export class OtaLifecycle {
    * A recorded `rollbackHealthyAt` is a historical fact: after a hard reboot
    * the process it described is gone. When ownership proves the old process is
    * gone, start last-good once (no pointer/checkpoint work). An unproven owner
-   * is never raced with a second broker; failures here are reported as an
-   * availability issue and do not re-gate the already-decided rollback.
+   * is never raced with a second broker.
+   *
+   * `unprovable` (unknown kernel state, PID reuse, nonce mismatch, unreadable
+   * scan window) is not evidence that it is safe to close the operation:
+   * callers must keep the rollback gate and the mutation lock. Only an
+   * evidence-backed failure (`start_failed`) may finalize `rolled_back` while
+   * reporting the availability issue.
    */
   async #ensureLastGoodAvailable(
     command: OperationCommand,
     journal: ActivationJournal,
     target: string,
     commit: OtaCommit,
-  ): Promise<{ ok: true } | { ok: false; detail: string }> {
+  ): Promise<
+    | { ok: true }
+    | { ok: false; kind: 'unprovable'; detail: string }
+    | { ok: false; kind: 'start_failed'; detail: string }
+  > {
     if (this.#broker.running()) return { ok: true }
     const nonce = journal.rollbackNonce
     const pid = journal.rollbackPid
@@ -2303,6 +2352,7 @@ export class OtaLifecycle {
       ) {
         return {
           ok: false,
+          kind: 'unprovable',
           detail: `last-good ownership cannot be proven (${inspection.reason})`,
         }
       }
@@ -2316,6 +2366,7 @@ export class OtaLifecycle {
       if (scan.status === 'unknown') {
         return {
           ok: false,
+          kind: 'unprovable',
           detail: `last-good startup window cannot be proven (${scan.reason})`,
         }
       }
@@ -2336,7 +2387,11 @@ export class OtaLifecycle {
     commit('rolling_back', {}, true)
     const started = await this.#broker.start(target, freshNonce)
     if (!started.ok) {
-      return { ok: false, detail: `last-good release did not start (${started.error})` }
+      return {
+        ok: false,
+        kind: 'start_failed',
+        detail: `last-good release did not start (${started.error})`,
+      }
     }
     journal.rollbackPid = started.pid
     journal.rollbackStartTime = started.startTime
@@ -2345,7 +2400,11 @@ export class OtaLifecycle {
     commit('rolling_back', {}, true)
     const ready = await this.#broker.awaitReady(started.pid, freshNonce, this.#readyTimeout())
     if (!ready.ok) {
-      return { ok: false, detail: `last-good broker is not healthy (${ready.code})` }
+      return {
+        ok: false,
+        kind: 'start_failed',
+        detail: `last-good broker is not healthy (${ready.code})`,
+      }
     }
     journal.rollbackHealthyAt = this.#now().toISOString()
     journal.rollbackStep = 'finalize'

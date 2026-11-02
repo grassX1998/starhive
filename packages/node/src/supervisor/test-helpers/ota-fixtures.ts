@@ -26,6 +26,7 @@ import {
   type ReleaseManifest,
 } from '../../bootstrap/manifest.js'
 import type { FetchedRelease, ReleaseFetchInput } from '../../bootstrap/release-types.js'
+import { MIGRATIONS } from '../../core/store.js'
 import type {
   BrokerInspection,
   BrokerOwnershipFacts,
@@ -36,13 +37,27 @@ import type { QuiesceResult, OtaBrokerPort } from '../ota.js'
 
 export const ZERO_DIGEST = '0'.repeat(64)
 
+/**
+ * Schema version a real broker reports: the max applied migration of its own
+ * store. The fake broker below writes this value through the same ready-marker
+ * line a production launcher uses, so the supervisor baseline path is exercised
+ * without an injected probe fact.
+ */
+export const CORE_SCHEMA_VERSION = MIGRATIONS.reduce(
+  (max, migration) => Math.max(max, migration.version),
+  0,
+)
+
 export interface FixtureFile {
   readonly path: string
   readonly contents: string | Buffer
   readonly mode: string
 }
 
-const FAKE_BROKER_SOURCE = (crash: boolean): string => `import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+const FAKE_BROKER_SOURCE = (
+  crash: boolean,
+  stateVersion: number | undefined,
+): string => `import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 if (${crash ? 'true' : 'false'}) process.exit(7)
 const nonce = process.env.STARHIVE_BROKER_NONCE
 const readyPath = process.env.STARHIVE_FAKE_READY_PATH
@@ -50,8 +65,11 @@ if (!nonce || !readyPath) process.exit(8)
 const stat = readFileSync('/proc/self/stat', 'utf8')
 const close = stat.lastIndexOf(')')
 const start = stat.slice(close + 1).trim().split(/\\s+/)[19]
+const stateVersion = ${stateVersion === undefined ? 'undefined' : String(stateVersion)}
+const lines = [String(process.pid), start, nonce]
+if (stateVersion !== undefined) lines.push(String(stateVersion))
 mkdirSync(readyPath.replace(/\\/[^/]+$/, ''), { recursive: true })
-writeFileSync(readyPath, \`\${process.pid}\\n\${start}\\n\${nonce}\\n\`)
+writeFileSync(readyPath, lines.join('\\n') + '\\n')
 setInterval(() => {}, 1000)
 `
 
@@ -65,19 +83,25 @@ export interface ReleaseFixture {
 export function buildReleaseFixture(options: {
   readonly rootDir: string
   readonly crashBroker?: boolean
+  /** Override the schema fact reported by the fake ready marker; null omits it. */
+  readonly brokerStateVersion?: number | null
   /** Extra files (data files are arbitrary; run.sh is generated). */
   readonly extraFiles?: readonly FixtureFile[]
 }): ReleaseFixture {
   const runScript = `#!/usr/bin/env bash
 exec ${JSON.stringify(process.execPath)} "$(dirname "$0")/fake-broker.mjs"
 `
+  const brokerStateVersion =
+    options.brokerStateVersion === undefined
+      ? CORE_SCHEMA_VERSION
+      : (options.brokerStateVersion ?? undefined)
   const files: FixtureFile[] = [
     { path: 'runtime/node/node', contents: '#!/bin/sh\nexit 0\n', mode: '0755' },
     { path: 'runtime/supervisor/supervisor.mjs', contents: '// supervisor\n', mode: '0644' },
     { path: 'runtime/launcher/run.sh', contents: runScript, mode: '0755' },
     {
       path: 'runtime/launcher/fake-broker.mjs',
-      contents: FAKE_BROKER_SOURCE(options.crashBroker === true),
+      contents: FAKE_BROKER_SOURCE(options.crashBroker === true, brokerStateVersion),
       mode: '0644',
     },
     ...(options.extraFiles ?? []),

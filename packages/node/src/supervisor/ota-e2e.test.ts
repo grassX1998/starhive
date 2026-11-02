@@ -3,7 +3,8 @@
  *
  * The `/maintenance` side is a real WebSocket loopback (the same transport the
  * supervisor client speaks), the artifact side is a synthetic two-release set,
- * and the broker is a real spawned child process with a three-line handshake.
+ * and the broker is a real spawned child process with the same ready handshake
+ * (including the broker-reported schema version) as production.
  * Fault injection covers: candidate crash, lost acknowledgement + reconcile,
  * supervisor restart mid-activation, busy quiesce + explicit force, and a
  * network-wide outage.
@@ -39,6 +40,7 @@ import {
 import { SupervisorService } from './service.js'
 import { SupervisorStore } from './state-store.js'
 import {
+  CORE_SCHEMA_VERSION,
   FakeReleaseFetcher,
   ZERO_DIGEST,
   buildReleaseFixture,
@@ -115,16 +117,11 @@ function startService(options: {
   startBroker?: boolean
   /** Real bootstrap e2e must not pre-seed the compatibility record. */
   seedCompatibility?: boolean
-  /** Omit the store-level `stateVersion` fact (probe-gap tests). */
-  seedStateVersion?: boolean
-  /** Inject an explicit probe fact instead of relying on preseeded meta. */
-  probeStateVersion?: number
   /** Override the default broker command (e.g. a spawn that never gets ready). */
   brokerProcessCommand?: { readonly command: string; readonly args?: readonly string[] }
   readyTimeoutMs?: number
   framework?: 'first' | 'second'
 }): SupervisorService {
-  let probeService: SupervisorService | undefined
   const created = new SupervisorService({
     home,
     serverUrl: server.url,
@@ -149,15 +146,6 @@ function startService(options: {
     reconnectDelayMs: 10,
     reconnectMaxDelayMs: 30,
     reconnectJitterMs: 0,
-    ...(options.probeStateVersion === undefined
-      ? {}
-      : {
-          probe: () => ({
-            currentDigest: probeService?.store.getMeta('currentDigest') ?? null,
-            stateVersion: options.probeStateVersion as number,
-            identityGeneration: 1,
-          }),
-        }),
     ota: {
       fetcher: options.fetcher.fetch,
       ...(options.broker === undefined ? {} : { broker: options.broker }),
@@ -166,9 +154,10 @@ function startService(options: {
     },
     logger: { info: () => {}, warn: () => {}, error: () => {} },
   })
-  probeService = created
   created.store.setMeta('currentDigest', oldRelease.digest)
-  if (options.seedStateVersion !== false) created.store.setMeta('stateVersion', '1')
+  // Local OTA probe fact only. The compatibility baseline deliberately ignores
+  // it and reads the broker-reported schema version instead.
+  created.store.setMeta('stateVersion', '1')
   if (options.seedCompatibility !== false) {
     created.store.recordReleaseCompatibility(oldRelease.digest, 1)
   }
@@ -604,17 +593,14 @@ describe('OTA over the real maintenance channel', () => {
     const created = startService({
       fetcher,
       seedCompatibility: false,
-      // The schema version comes from an explicit probe fact, never from a
-      // defaulted 0 or a hand-written compatibility record.
-      seedStateVersion: false,
-      probeStateVersion: 1,
       brokerEnv: { ...brokerEnv(), STARHIVE_BROKER_NONCE: brokerNonce },
     })
     expect(created.store.releaseCompatibility()).toEqual({})
     await created.start()
     // The baseline is durable before the maintenance channel can accept a
-    // switch: the verified initial release + healthy broker + actual schema.
-    expect(created.store.releaseCompatibility()[oldRelease.digest]).toBe(1)
+    // switch: the verified initial release + healthy broker + the schema
+    // version the broker's own store reports on its ready marker.
+    expect(created.store.releaseCompatibility()[oldRelease.digest]).toBe(CORE_SCHEMA_VERSION)
     expect(created.store.releaseCompatibility()[newRelease.digest]).toBeUndefined()
 
     await server.waitForConnection()
@@ -646,7 +632,7 @@ describe('OTA over the real maintenance channel', () => {
     await waitForIntent(created, 'op-e2e-first-rollback', (state) => state === 'awaiting_connection')
     expect(readLaunchState(join(home, 'launch-state')).candidateDigest).toBe(oldRelease.digest)
     expect(created.store.getMeta('currentDigest')).toBe(oldRelease.digest)
-    expect(created.store.releaseCompatibility()[oldRelease.digest]).toBe(1)
+    expect(created.store.releaseCompatibility()[oldRelease.digest]).toBe(CORE_SCHEMA_VERSION)
     // Control declared B→A compatible; the device gate passed from the local
     // record and no artifact was fetched again.
     expect(fetcher.calls).toEqual([newRelease.digest])
@@ -659,8 +645,6 @@ describe('OTA over the real maintenance channel', () => {
     const created = startService({
       fetcher,
       seedCompatibility: false,
-      seedStateVersion: false,
-      probeStateVersion: 1,
       brokerEnv: { ...brokerEnv(), STARHIVE_BROKER_NONCE: 'b'.repeat(32) },
     })
     await created.start()
@@ -684,13 +668,19 @@ describe('OTA over the real maintenance channel', () => {
     expect(created.store.releaseCompatibility()).toEqual({})
   })
 
-  it('does not record a baseline without a probed schema version', async () => {
+  it('does not record a baseline without a broker-reported schema version', async () => {
+    // A legacy/older broker writes only pid/starttime/nonce. The supervisor
+    // must not guess a schema from its own store.
+    oldRelease = buildReleaseFixture({
+      rootDir: join(root, 'fixtures', 'old'),
+      brokerStateVersion: null,
+      extraFiles: [{ path: 'fixture/marker.txt', contents: 'old', mode: '0644' }],
+    })
     seedInstalledPair()
     const fetcher = new FakeReleaseFetcher(new Map())
     const created = startService({
       fetcher,
       seedCompatibility: false,
-      seedStateVersion: false,
       brokerEnv: { ...brokerEnv(), STARHIVE_BROKER_NONCE: 'd'.repeat(32) },
     })
     await created.start()
@@ -701,19 +691,19 @@ describe('OTA over the real maintenance channel', () => {
     expect(created.store.releaseCompatibility()).toEqual({})
   })
 
-  it('records a baseline after the ready handshake with a probed schema version', async () => {
+  it('records a baseline after the ready handshake with the broker-reported schema version', async () => {
     seedInstalledPair()
     const fetcher = new FakeReleaseFetcher(new Map())
     const created = startService({
       fetcher,
       seedCompatibility: false,
-      seedStateVersion: false,
-      probeStateVersion: 1,
       brokerEnv: { ...brokerEnv(), STARHIVE_BROKER_NONCE: 'e'.repeat(32) },
     })
     await created.start()
     expect(statSync(join(home, 'run', 'broker-ready')).isFile()).toBe(true)
-    expect(created.store.releaseCompatibility()).toEqual({ [oldRelease.digest]: 1 })
+    expect(created.store.releaseCompatibility()).toEqual({
+      [oldRelease.digest]: CORE_SCHEMA_VERSION,
+    })
   })
 })
 

@@ -11,6 +11,7 @@ import {
   readLaunchState,
   resolveReleasePath,
   serializeLaunchState,
+  serializeHandshake,
   verifyHandshake,
   writeLaunchState,
 } from './launch-state.js'
@@ -123,9 +124,19 @@ describe('startup handshake binding', () => {
     ).toEqual({ ok: false, code: 'HANDSHAKE_PROCESS_GONE' })
   })
 
+  it('carries the broker-reported schema version as an optional fourth line', () => {
+    const handshake = { pid: 4242, startTime: 777, nonce: NONCE, stateVersion: 3 }
+    expect(serializeHandshake(handshake)).toBe(`4242\n777\n${NONCE}\n3\n`)
+    expect(parseHandshake(serializeHandshake(handshake))).toEqual(handshake)
+    expect(serializeHandshake({ pid: 4242, startTime: 777, nonce: NONCE })).toBe(
+      `4242\n777\n${NONCE}\n`,
+    )
+  })
+
   it('fails closed on a malformed handshake file', () => {
-    expect(() => parseHandshake('1\n2\n')).toThrow(/3 lines/)
+    expect(() => parseHandshake('1\n2\n')).toThrow(/3 or 4 lines/)
     expect(() => parseHandshake('1\n2\nZZZ\n')).toThrow(/nonce/)
+    expect(() => parseHandshake(`1\n2\n${NONCE}\nnot-a-number\n`)).toThrow(/stateVersion/)
   })
 
   it('does not treat a pre-existing ready file as health when the nonce differs', () => {

@@ -505,7 +505,10 @@ export class SupervisorService {
             { releaseDigest: this.#options.releaseDigest, code: ready.code },
           )
         } else {
-          this.#recordCompatibilityBaseline()
+          // The marker also carries the schema version the broker's own store
+          // actually runs. That runtime fact is the only baseline source; the
+          // supervisor never opens the broker's `node.db`.
+          this.#recordCompatibilityBaseline(ready.stateVersion)
         }
       }
     }
@@ -780,19 +783,6 @@ export class SupervisorService {
   }
 
   /**
-   * Store-level state version, never a defaulted 0. The rollback compatibility
-   * baseline is only meaningful when the device actually knows which schema it
-   * runs; guessing would let a later rollback through a gate that was never
-   * proven.
-   */
-  #storedStateVersion(): number | undefined {
-    const raw = this.store.getMeta('stateVersion')
-    if (raw === undefined) return undefined
-    const value = Number(raw)
-    return Number.isSafeInteger(value) && value >= 0 ? value : undefined
-  }
-
-  /**
    * Per-start nonce for the default broker. A configured nonce is preserved
    * (tests/ops), otherwise the supervisor generates one so the ready marker
    * can be bound to this spawn.
@@ -810,11 +800,14 @@ export class SupervisorService {
    *
    * Bootstrap only publishes files; it never writes `supervisor.db`. Once the
    * default broker for the current release has started, the supervisor verifies
-   * the persisted manifest/tree and records the schema version it actually runs
-   * with. A missing, corrupt or unverifiable release stays unrecorded, so a
-   * later rollback keeps failing closed instead of guessing compatibility.
+   * the persisted manifest/tree and records the schema version reported by the
+   * broker's own ready handshake (max applied migration in its store). That is
+   * the schema the release actually runs; the supervisor never reads
+   * `node.db` itself. A missing, corrupt or unverifiable release — or a broker
+   * that did not report its schema — stays unrecorded, so a later rollback
+   * keeps failing closed instead of guessing compatibility.
    */
-  #recordCompatibilityBaseline(): void {
+  #recordCompatibilityBaseline(reportedStateVersion: number | undefined): void {
     const facts = this.#probe()
     const digest = facts.currentDigest
     if (digest === null || !isSha256Hex(digest)) return
@@ -830,11 +823,14 @@ export class SupervisorService {
       )
       return
     }
-    const stateVersion =
-      this.#options.probe !== undefined ? facts.stateVersion : this.#storedStateVersion()
-    if (stateVersion === undefined) {
+    const stateVersion = reportedStateVersion
+    if (
+      stateVersion === undefined ||
+      !Number.isSafeInteger(stateVersion) ||
+      stateVersion < 0
+    ) {
       this.#logger.warn(
-        '[starhive-supervisor] compatibility baseline deferred: no probed schema version',
+        '[starhive-supervisor] compatibility baseline deferred: broker reported no schema version',
         { releaseDigest: digest },
       )
       return

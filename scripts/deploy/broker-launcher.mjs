@@ -25,9 +25,9 @@
  *
  * @module scripts/deploy/broker-launcher
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const HERE = import.meta.dirname
@@ -72,6 +72,46 @@ function packageVersion(dir) {
   } catch {
     return '0.0.0'
   }
+}
+
+/**
+ * Publish the local ready marker the supervisor and OTA verify.
+ *
+ * Lines: pid, /proc starttime, the nonce this spawn was given, and — when the
+ * store has applied migrations — the schema version (max applied migration) of
+ * the broker's own `node.db`. That fourth line is the only channel for the
+ * rollback compatibility baseline: the supervisor never opens `node.db`
+ * itself (single-writer rule). A bare three-line marker keeps the gate closed.
+ */
+function writeReadyMarker(client) {
+  const nonce = process.env.STARHIVE_BROKER_NONCE
+  if (typeof nonce !== 'string' || !/^[0-9a-f]{32}$/.test(nonce)) {
+    logger.warn('broker ready marker skipped: STARHIVE_BROKER_NONCE missing')
+    return false
+  }
+  const supervisorRootValue = String(
+    config.supervisorRoot ?? config.supervisor?.root ?? 'supervisor',
+  )
+  const supervisorRoot = isAbsolute(supervisorRootValue)
+    ? supervisorRootValue
+    : join(dataRoot, supervisorRootValue)
+  const readyPath = String(config.brokerReadyPath ?? join(supervisorRoot, 'run', 'broker-ready'))
+  const stat = readFileSync('/proc/self/stat', 'utf8')
+  const close = stat.lastIndexOf(')')
+  const startTime = Number(stat.slice(close + 1).trim().split(/\s+/)[19])
+  if (!Number.isSafeInteger(startTime) || startTime < 0) {
+    logger.warn('broker ready marker skipped: /proc starttime unreadable')
+    return false
+  }
+  const versions = client.store
+    .appliedMigrations()
+    .map((migration) => Number(migration.version))
+    .filter((version) => Number.isSafeInteger(version) && version >= 0)
+  const lines = [String(process.pid), String(startTime), nonce]
+  if (versions.length > 0) lines.push(String(Math.max(...versions)))
+  mkdirSync(dirname(readyPath), { recursive: true, mode: 0o700 })
+  writeFileSync(readyPath, `${lines.join('\n')}\n`, { mode: 0o600 })
+  return true
 }
 
 async function loadPluginEntry(name) {
@@ -260,6 +300,16 @@ async function main() {
 
   client.start()
   log('broker assembled', { deviceId, releaseDigest, checksPassed, failureCode })
+  // A marker written by an incomplete assembly would claim readiness the
+  // launcher explicitly denies (`checksPassed=false`). Only a complete
+  // five-plugin broker publishes the runtime schema fact.
+  if (checksPassed) {
+    if (writeReadyMarker(client)) {
+      log('broker ready marker written', { releaseDigest })
+    }
+  } else {
+    logger.warn('broker ready marker withheld: assembly is not complete')
+  }
 
   const stop = () => {
     try {

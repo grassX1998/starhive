@@ -388,6 +388,64 @@ describe('rolling_back crash + hard-reboot matrix', () => {
     expect(terminator?.errorCode).toBeUndefined()
   })
 
+  it('keeps recovery_required when last-good ownership is unknown', async () => {
+    seedRollingBack('health-recorded-before-terminal')
+    const lastGoodPid = (currentIntent()?.journal as ActivationJournal).rollbackPid
+    const broker = new RecordingBroker({
+      table,
+      onInspect: (facts) =>
+        facts.pid === lastGoodPid
+          ? { status: 'unknown', reason: 'procfs unreadable' }
+          : table.inspect(facts),
+    })
+    await resume({ broker })
+    // Unprovable status is not evidence that the process is gone: the gate
+    // stays closed and the mutation lock is not released.
+    expect(currentIntent()?.state).toBe('recovery_required')
+    expect(store.mutationLockHolder()).toBe(OPERATION)
+    expect(broker.started).toHaveLength(0)
+    expect(table.alive(oldRelease.digest)).toHaveLength(1)
+    expect(store.listUnackedOutbox()).toHaveLength(0)
+    expect(events.at(-1)?.errorCode).toBe('RECOVERY_REQUIRED')
+  })
+
+  it('keeps recovery_required on a reused last-good PID', async () => {
+    seedRollingBack('health-recorded-before-terminal', { rollbackStartTime: 1 })
+    await resume()
+    expect(currentIntent()?.state).toBe('recovery_required')
+    expect(store.mutationLockHolder()).toBe(OPERATION)
+    expect(store.listUnackedOutbox()).toHaveLength(0)
+    expect(table.alive(oldRelease.digest)).toHaveLength(1)
+  })
+
+  it('keeps recovery_required on a last-good nonce mismatch', async () => {
+    seedRollingBack('health-recorded-before-terminal', { rollbackNonce: 'e'.repeat(32) })
+    await resume()
+    expect(currentIntent()?.state).toBe('recovery_required')
+    expect(store.mutationLockHolder()).toBe(OPERATION)
+    expect(store.listUnackedOutbox()).toHaveLength(0)
+    expect(table.alive(oldRelease.digest)).toHaveLength(1)
+  })
+
+  it('keeps recovery_required when the last-good scan window is unprovable', async () => {
+    seedRollingBack('health-recorded-before-terminal', {
+      rollbackPid: undefined,
+      rollbackStartTime: undefined,
+    })
+    const broker = new RecordingBroker({
+      table,
+      scanOwnedResult: () => ({
+        status: 'unknown',
+        reason: 'release ownership unreadable',
+      }),
+    })
+    await resume({ broker })
+    expect(currentIntent()?.state).toBe('recovery_required')
+    expect(store.mutationLockHolder()).toBe(OPERATION)
+    expect(broker.started).toHaveLength(0)
+    expect(store.listUnackedOutbox()).toHaveLength(0)
+  })
+
   it('does not let reconcile override an in-flight rolling_back intent', async () => {
     seedRollingBack('first-commit')
     const broker = new RecordingBroker({ table })

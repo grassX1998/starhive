@@ -14,6 +14,9 @@
  * a separate three-line file (`run/handshake`: pid, /proc starttime, nonce) and
  * is what makes a leftover ready marker untrustworthy: verification re-reads
  * `/proc/<pid>/stat` field 22 and requires the nonce generated for this boot.
+ * A broker-written ready marker may append a fourth line with the schema
+ * version it actually runs (max applied migration); that runtime fact is the
+ * only source of the rollback compatibility baseline.
  *
  * @module @starhive/node/supervisor/launch-state
  */
@@ -184,12 +187,20 @@ export function resolveReleasePath(releasesRoot: string, digest: string): string
 // Startup handshake (PID + /proc starttime + per-boot nonce)
 // ---------------------------------------------------------------------------
 
+/** Base pid/starttime/nonce lines; a ready broker appends its schema version. */
 export const HANDSHAKE_LINE_COUNT = 3
+export const HANDSHAKE_MAX_LINE_COUNT = 4
 
 export interface SupervisorHandshake {
   readonly pid: number
   readonly startTime: number
   readonly nonce: string
+  /**
+   * Runtime schema fact reported by the broker itself (max applied migration).
+   * Absent when the marker comes from a broker that cannot (or did not) report
+   * it; consumers must then keep compatibility gates closed.
+   */
+  readonly stateVersion?: number
 }
 
 /** Parse `/proc/<pid>/stat` field 22 (starttime, clock ticks since boot). */
@@ -223,7 +234,8 @@ export function readProcessStartTime(
 
 export function serializeHandshake(handshake: SupervisorHandshake): string {
   validateHandshake(handshake)
-  return `${handshake.pid}\n${handshake.startTime}\n${handshake.nonce}\n`
+  const base = `${handshake.pid}\n${handshake.startTime}\n${handshake.nonce}\n`
+  return handshake.stateVersion === undefined ? base : `${base}${handshake.stateVersion}\n`
 }
 
 export function validateHandshake(handshake: SupervisorHandshake): void {
@@ -236,17 +248,45 @@ export function validateHandshake(handshake: SupervisorHandshake): void {
   if (!isBootNonce(handshake.nonce)) {
     throw new LaunchStateError('HANDSHAKE_NONCE', 'handshake nonce must be 32 lowercase hex')
   }
+  if (
+    handshake.stateVersion !== undefined &&
+    (!Number.isSafeInteger(handshake.stateVersion) || handshake.stateVersion < 0)
+  ) {
+    throw new LaunchStateError(
+      'HANDSHAKE_STATE_VERSION',
+      'handshake stateVersion must be a non-negative integer',
+    )
+  }
 }
 
 export function parseHandshake(text: string): SupervisorHandshake {
   const lines = text.split('\n')
   if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
-  if (lines.length !== HANDSHAKE_LINE_COUNT) {
-    throw new LaunchStateError('HANDSHAKE_LINE_COUNT', 'handshake must have exactly 3 lines')
+  if (lines.length < HANDSHAKE_LINE_COUNT || lines.length > HANDSHAKE_MAX_LINE_COUNT) {
+    throw new LaunchStateError(
+      'HANDSHAKE_LINE_COUNT',
+      'handshake must have 3 or 4 lines',
+    )
   }
   const pid = Number(lines[0])
   const startTime = Number(lines[1])
-  const handshake: SupervisorHandshake = { pid, startTime, nonce: String(lines[2]) }
+  let stateVersion: number | undefined
+  if (lines.length === HANDSHAKE_MAX_LINE_COUNT) {
+    const raw = lines[3]
+    if (raw === undefined || !/^\d+$/.test(raw)) {
+      throw new LaunchStateError(
+        'HANDSHAKE_STATE_VERSION',
+        'handshake stateVersion must be a non-negative integer',
+      )
+    }
+    stateVersion = Number(raw)
+  }
+  const handshake: SupervisorHandshake = {
+    pid,
+    startTime,
+    nonce: String(lines[2]),
+    ...(stateVersion === undefined ? {} : { stateVersion }),
+  }
   validateHandshake(handshake)
   return handshake
 }
