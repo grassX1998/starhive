@@ -259,17 +259,10 @@ export class MaintenanceClient {
 
   /** Queue a durable maintenance envelope; requires the ready handshake. */
   sendDurable(type: MaintenanceEnvelopeType, payload: unknown): MaintenanceEnvelope {
-    if (maintenanceDeliveryClass(type) !== 'durable') {
-      throw new Error(`sendDurable() rejects volatile type ${type}`)
-    }
     if (!this.isReady) {
       throw new Error(`durable ${type} requires maintenance.ready`)
     }
-    const envelope = buildMaintenanceEnvelope(type, payload, {
-      ...(this.#approvalRevision === undefined
-        ? {}
-        : { admissionRevision: this.#approvalRevision }),
-    })
+    const envelope = this.buildDurable(type, payload)
     const existing = this.store.getOutbox(envelope.messageId)
     if (existing !== undefined) {
       const same = JSON.stringify(existing.envelope) === JSON.stringify(envelope)
@@ -280,6 +273,27 @@ export class MaintenanceClient {
     this.store.insertOutboxV2(envelope as never)
     void this.#flushOutbox()
     return envelope
+  }
+
+  /**
+   * Build a durable envelope without requiring `maintenance.ready`. Terminal
+   * rollback receipts need this so the envelope can enter the same SQLite
+   * transaction as the terminal intent even while the channel is down.
+   */
+  buildDurable(type: MaintenanceEnvelopeType, payload: unknown): MaintenanceEnvelope {
+    if (maintenanceDeliveryClass(type) !== 'durable') {
+      throw new Error(`sendDurable() rejects volatile type ${type}`)
+    }
+    return buildMaintenanceEnvelope(type, payload, {
+      ...(this.#approvalRevision === undefined
+        ? {}
+        : { admissionRevision: this.#approvalRevision }),
+    })
+  }
+
+  /** Retry the durable outbox (e.g. after an atomic terminal+receipt commit). */
+  flushDurable(): void {
+    void this.#flushOutbox()
   }
 
   // -------------------------------------------------------------------------

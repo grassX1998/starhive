@@ -62,9 +62,16 @@ import type {
   FetchedRelease,
   ReleaseFetchInput,
 } from '../bootstrap/release-types.js'
-import { installRelease, installSupervisorRelease, verifyReleaseTree } from '../bootstrap/install.js'
+import { installRelease, installSupervisorRelease, readInstalledReleaseManifest, verifyReleaseTree } from '../bootstrap/install.js'
 import { readClaimCache, type ClaimCache } from '../bootstrap/state.js'
-import { BrokerProcess } from './broker-process.js'
+import {
+  BrokerProcess,
+  readBootId,
+  type BrokerInspection,
+  type BrokerOwnershipFacts,
+  type BrokerScanResult,
+  type BrokerStopOwnedResult,
+} from './broker-process.js'
 import {
   DEFAULT_HANDOVER_TIMEOUT_MS,
   HANDOVER_JOURNAL_SCHEMA_VERSION,
@@ -75,6 +82,8 @@ import {
 import {
   isSha256Hex,
   parseHandshake,
+  readLaunchState,
+  readProcessStartTime,
   verifyHandshake,
   writeLaunchState,
   type LaunchState,
@@ -86,6 +95,7 @@ import {
   type OperationExecutionContext,
   type OperationExecutor,
   type OperationReconcileContext,
+  type OperationResult,
 } from './operations.js'
 import {
   SupervisorStore,
@@ -95,7 +105,19 @@ import {
 import { assertTmuxOutsideBrokerCgroup } from './tmux.js'
 
 const ZERO_DIGEST = '0'.repeat(64)
-const JOURNAL_SCHEMA_VERSION = 1
+/** v2 adds the durable `rolling_back` sub-step facts; v1 stays readable. */
+const JOURNAL_SCHEMA_VERSION = 2
+const LEGACY_JOURNAL_SCHEMA_VERSION = 1
+export const ROLLBACK_STEPS = [
+  'stop_candidate',
+  'checkpoint',
+  'switch_target',
+  'start_last_good',
+  'confirm_health',
+  'finalize',
+] as const
+export type RollbackStep = (typeof ROLLBACK_STEPS)[number]
+const ROLLBACK_STEP_SET: ReadonlySet<string> = new Set(ROLLBACK_STEPS)
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 const DISK_MARGIN_BYTES = 256 * 1024 * 1024
 export const DEFAULT_BROKER_READY_TIMEOUT_MS = 15_000
@@ -108,6 +130,14 @@ const NOOP_LOGGER = {
   error: (_message: string, _meta?: unknown) => {},
 }
 type OtaLogger = typeof NOOP_LOGGER
+type OtaCommit = (state: string, extra?: Partial<ActivationJournal>, durable?: boolean) => void
+type OtaEmit = (
+  phase: OtaOperationState,
+  detail?: string,
+  errorCode?: GatewayErrorCode,
+  currentDigest?: string | null,
+  phaseSeqOverride?: number,
+) => void
 
 /** Test/repair hook: facts the OTA executor is allowed to trust locally. */
 export interface OtaProbeFacts {
@@ -131,7 +161,16 @@ export interface OtaBrokerPort {
   start(
     digest: string,
     nonce: string,
-  ): Promise<{ readonly ok: true; readonly pid: number } | { readonly ok: false; readonly error: string }>
+  ): Promise<
+    | {
+        readonly ok: true
+        readonly pid: number
+        /** `/proc` starttime and boot id captured right after spawn. */
+        readonly startTime?: number
+        readonly bootId?: string
+      }
+    | { readonly ok: false; readonly error: string }
+  >
   awaitReady(
     pid: number,
     nonce: string,
@@ -146,13 +185,31 @@ export interface OtaBrokerPort {
   markUncertain(taskIds: readonly string[]): Promise<void>
   running(): boolean
   pid(): number | undefined
+  /** P2: prove a broker from a previous supervisor run is still ours. */
+  inspectOwned?(facts: BrokerOwnershipFacts): Promise<BrokerInspection>
+  /** P2: bounded nonce scan when the crash preceded the PID commit. */
+  scanOwned?(options: {
+    readonly nonce: string
+    readonly digest: string
+    readonly bootId?: string
+  }): Promise<BrokerScanResult>
+  /** P2: stop only an owned process; never signal an unproven PID. */
+  stopOwned?(
+    facts: BrokerOwnershipFacts,
+    options: { readonly force?: boolean; readonly timeoutMs?: number },
+  ): Promise<BrokerStopOwnedResult>
 }
 
 /** Persisted activation journal (lives in `supervisor_intent.journal`). */
 export interface ActivationJournal {
-  readonly schemaVersion: number
+  schemaVersion: number
   [key: string]: unknown
   phase: string
+  /** Identity of the operation this journal belongs to (v2). */
+  operationId?: string
+  requestHash?: string
+  deviceId?: string
+  enrollmentId?: string
   deadline?: string
   force?: boolean
   probe?: Record<string, unknown>
@@ -166,14 +223,36 @@ export interface ActivationJournal {
   quiesced?: boolean
   switched?: boolean
   switchedAt?: string
+  /**
+   * Candidate start intent is durable *before* the spawn. These fields make a
+   * crash between spawn and the PID commit recoverable by nonce.
+   */
+  candidateStartNonce?: string
+  candidateStartBootId?: string
+  candidateStartAttemptAt?: string
   candidateStarted?: boolean
   candidatePid?: number
   candidateNonce?: string
+  candidateStartTime?: number
+  candidateBootId?: string
   candidateActivated?: boolean
   candidateReadyAt?: string
+  /** Durable `rolling_back` sub-step machine (v2). */
   rollbackAttempted?: boolean
   rollbackReason?: string
+  rollbackStep?: RollbackStep
+  rollbackTargetDigest?: string
+  rollbackTargetManifestDigest?: string
+  candidateStoppedAt?: string
+  checkpointedAt?: string
+  rollbackNonce?: string
+  rollbackBootId?: string
+  rollbackPid?: number
+  rollbackStartTime?: number
+  rollbackStartedAt?: string
+  rollbackHealthyAt?: string
   rolledBack?: boolean
+  rolledBackAt?: string
   busy?: boolean
   busyReason?: string
   uncertainTasks?: boolean
@@ -230,6 +309,8 @@ export interface OtaLifecycleOptions {
   readonly tmuxCheck?: () => { readonly ok: true } | { readonly ok: false; readonly code: string }
   readonly now?: () => Date
   readonly sleep?: (ms: number) => Promise<void>
+  /** Kernel boot id used to prove a recorded broker cannot be from this boot. */
+  readonly bootId?: () => string | undefined
   readonly readyTimeoutMs?: number
   readonly quiesceTimeoutMs?: number
   readonly stopTimeoutMs?: number
@@ -245,6 +326,18 @@ export interface OtaLifecycleOptions {
     intent: SupervisorIntent,
     result: Parameters<OperationExecutionContext['emitResult']>[0],
   ) => void
+  /**
+   * P2: atomically commit a terminal rollback state, its durable result
+   * envelope and the mutation-lock release. Returning `false` means another
+   * holder/sequence interfered, so the caller must fail closed.
+   */
+  readonly finalizeResult?: (args: {
+    readonly operationId: string
+    readonly state: string
+    readonly phaseSeq: number
+    readonly journal: Readonly<Record<string, unknown>>
+    readonly result: OperationResult
+  }) => boolean
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -258,12 +351,130 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function readJournal(intent: SupervisorIntent): ActivationJournal {
+function freshJournal(intent: SupervisorIntent): ActivationJournal {
+  return { schemaVersion: JOURNAL_SCHEMA_VERSION, phase: intent.state }
+}
+
+/** A journal that cannot be read safely must fail closed, never be re-invented. */
+export interface JournalReadResult {
+  readonly journal: ActivationJournal
+  readonly problem?: { readonly code: string; readonly detail: string }
+}
+
+function journalHasOtaFacts(raw: Readonly<Record<string, unknown>>): boolean {
+  return [
+    'phase',
+    'oldDigest',
+    'newDigest',
+    'stagingRoot',
+    'switched',
+    'candidateStarted',
+    'candidateStartNonce',
+    'rollbackAttempted',
+    'helperStarted',
+  ].some((key) => key in raw)
+}
+
+/**
+ * Read the activation journal.
+ *
+ * - unknown schema versions never fall back to empty defaults;
+ * - v1 journals are migrated in memory; a v1 `rolling_back` journal is only
+ *   recoverable when it crashed before any launch-state switch (facts uniquely
+ *   identify the candidate to stop). A v1 journal that already switched has no
+ *   last-good PID/nonce, so the startup window cannot be proven and it becomes
+ *   `recovery_required`.
+ */
+export function readJournal(intent: SupervisorIntent): JournalReadResult {
   const raw = intent.journal
-  if (raw.schemaVersion !== JOURNAL_SCHEMA_VERSION) {
-    return { schemaVersion: JOURNAL_SCHEMA_VERSION, phase: intent.state }
+  const keys = Object.keys(raw)
+  if (keys.length === 0) return { journal: freshJournal(intent) }
+  const version = raw.schemaVersion
+  if (version === undefined) {
+    if (!journalHasOtaFacts(raw) && (intent.state === 'accepted' || intent.state === 'probing')) {
+      return { journal: freshJournal(intent) }
+    }
+    return {
+      journal: freshJournal(intent),
+      problem: {
+        code: 'JOURNAL_SCHEMA_UNKNOWN',
+        detail: 'activation journal has no supported schemaVersion',
+      },
+    }
   }
-  return { ...(raw as unknown as ActivationJournal), phase: intent.state }
+  if (version === LEGACY_JOURNAL_SCHEMA_VERSION) {
+    return migrateJournalV1(intent, raw)
+  }
+  if (version !== JOURNAL_SCHEMA_VERSION) {
+    return {
+      journal: freshJournal(intent),
+      problem: {
+        code: 'JOURNAL_SCHEMA_UNSUPPORTED',
+        detail: `activation journal schemaVersion ${String(version)} is not supported`,
+      },
+    }
+  }
+  if (
+    raw.rollbackStep !== undefined &&
+    (typeof raw.rollbackStep !== 'string' || !ROLLBACK_STEP_SET.has(raw.rollbackStep))
+  ) {
+    return {
+      journal: freshJournal(intent),
+      problem: {
+        code: 'JOURNAL_STEP_INVALID',
+        detail: `unknown rollbackStep ${String(raw.rollbackStep)}`,
+      },
+    }
+  }
+  return { journal: { ...(raw as unknown as ActivationJournal), phase: intent.state } }
+}
+
+function migrateJournalV1(
+  intent: SupervisorIntent,
+  raw: Readonly<Record<string, unknown>>,
+): JournalReadResult {
+  const journal = {
+    ...(raw as unknown as ActivationJournal),
+    schemaVersion: JOURNAL_SCHEMA_VERSION,
+    phase: intent.state,
+  } as ActivationJournal
+  if (raw.rollbackAttempted !== true) return { journal }
+  const oldDigest = raw.oldDigest
+  const newDigest = raw.newDigest
+  if (!isSha256Hex(oldDigest) || !isSha256Hex(newDigest)) {
+    return {
+      journal,
+      problem: {
+        code: 'JOURNAL_ROLLBACK_FACTS_MISSING',
+        detail: 'legacy rolling_back journal lacks old/new digests',
+      },
+    }
+  }
+  journal.rollbackTargetDigest = oldDigest
+  if (raw.rolledBack === true) {
+    // v1 switched launch-state and started the last-good broker without
+    // persisting its nonce/PID. Whether that process is alive cannot be proven.
+    return {
+      journal,
+      problem: {
+        code: 'JOURNAL_ROLLBACK_UNRECOVERABLE',
+        detail: 'legacy rolling_back journal already switched and has no last-good process facts',
+      },
+    }
+  }
+  if (raw.switched === true && raw.candidateStarted !== true) {
+    // v1 committed the switch before starting the candidate but recorded no
+    // spawn intent. An orphan candidate may exist; it cannot be identified.
+    return {
+      journal,
+      problem: {
+        code: 'JOURNAL_ROLLBACK_UNRECOVERABLE',
+        detail: 'legacy rolling_back journal crashed in the unrecorded candidate spawn window',
+      },
+    }
+  }
+  journal.rollbackStep = 'stop_candidate'
+  return { journal }
 }
 
 function sha256File(path: string): string {
@@ -353,7 +564,17 @@ export function createOtaBrokerPort(options: {
         STARHIVE_BROKER_NONCE: nonce,
         ...(options.extraEnv ?? {}),
       })
-      return result.ok ? { ok: true, pid: result.pid } : { ok: false, error: result.error }
+      if (!result.ok) return result
+      // Capture the process identity immediately: a later supervisor run needs
+      // it to prove ownership before killing or adopting this PID.
+      const startTime = readProcessStartTime(result.pid)
+      const bootId = readBootId()
+      return {
+        ok: true,
+        pid: result.pid,
+        ...(startTime === undefined ? {} : { startTime }),
+        ...(bootId === undefined ? {} : { bootId }),
+      }
     },
     async awaitReady(pid, nonce, timeoutMs) {
       const deadline = Date.now() + timeoutMs
@@ -452,6 +673,19 @@ export function createOtaBrokerPort(options: {
         count: taskIds.length,
       })
     },
+    async inspectOwned(facts) {
+      return processFor().inspectOwned(facts)
+    },
+    async scanOwned(scan) {
+      return processFor().scanOwned({
+        nonce: scan.nonce,
+        releaseDir: join(options.dataDir, 'releases', scan.digest),
+        ...(scan.bootId === undefined ? {} : { bootId: scan.bootId }),
+      })
+    },
+    async stopOwned(facts, stopOptions) {
+      return processFor().stopOwned(facts, stopOptions)
+    },
     running() {
       return broker?.running ?? false
     },
@@ -536,7 +770,9 @@ export class OtaLifecycle {
     if (intent === undefined || TERMINAL_INTENT_STATES.has(intent.state)) return false
     const executor = this.registry.executor(intent.kind)
     if (executor?.resume === undefined) return false
-    const journal = readJournal(intent)
+    const read = readJournal(intent)
+    if (read.problem !== undefined) return false
+    const journal = read.journal
     journal.force = true
     this.#options.store.recordIntentPhase(intent.operationId, intent.state, intent.phaseSeq, journal)
     const refreshed = this.#options.store.getIntent(operationId)
@@ -598,7 +834,15 @@ export class OtaLifecycle {
   ): Promise<void> {
     const intent = this.#options.store.getIntent(command.operationId) ?? context.intent
     if (TERMINAL_INTENT_STATES.has(intent.state)) return
-    const journal = readJournal(intent)
+    const read = readJournal(intent)
+    if (read.problem !== undefined) {
+      if (intent.state === 'recovery_required') return
+      this.#enterRecoveryRequiredFromJournal(command.operationId, intent, read.problem, context)
+      return
+    }
+    // A recovery gate is explicit: restart/reconcile must never guess past it.
+    if (intent.state === 'recovery_required') return
+    const journal = read.journal
     if (command.deadline !== undefined) journal.deadline = command.deadline
     if (command.force === true) journal.force = true
     if (journal.deadline === undefined) {
@@ -613,7 +857,9 @@ export class OtaLifecycle {
       if (extra !== undefined) Object.assign(journal, extra)
       journal.phase = state
       journal.updatedAt = this.#now().toISOString()
-      phaseSeq += 1
+      // Direct step commits also advance the row; always derive the next
+      // sequence from the store so phaseSeq stays monotonic across both paths.
+      phaseSeq = (this.#options.store.getIntent(command.operationId)?.phaseSeq ?? phaseSeq) + 1
       this.#commit(command.operationId, state, phaseSeq, journal, durable)
     }
     const emit = (
@@ -621,10 +867,11 @@ export class OtaLifecycle {
       detail?: string,
       errorCode?: GatewayErrorCode,
       currentDigest?: string | null,
+      phaseSeqOverride?: number,
     ): void => {
       context.emitEvent({
         phase,
-        phaseSeq,
+        phaseSeq: phaseSeqOverride ?? phaseSeq,
         ...(detail === undefined ? {} : { detail: detail.slice(0, 512) }),
         ...(errorCode === undefined ? {} : { errorCode }),
         ...(currentDigest === undefined ? {} : { currentDigest }),
@@ -633,7 +880,9 @@ export class OtaLifecycle {
     }
 
     try {
-      if (kind === 'upgrade') {
+      if (intent.state === 'rolling_back') {
+        await this.#resumeRollback(command, journal, commit, emit)
+      } else if (kind === 'upgrade') {
         await this.#upgrade(command, journal, intent.state, commit, emit)
       } else if (kind === 'supervisor-upgrade') {
         await this.#supervisorUpgrade(command, journal, intent.state, commit, emit)
@@ -643,6 +892,31 @@ export class OtaLifecycle {
     } catch (error) {
       this.#handleFailure(kind, command.operationId, journal, intent.state, error, commit, emit)
     }
+  }
+
+  /** Persist an unreadable journal as a recovery gate, preserving its bytes. */
+  #enterRecoveryRequiredFromJournal(
+    operationId: string,
+    intent: SupervisorIntent,
+    problem: { readonly code: string; readonly detail: string },
+    context: OperationExecutionContext,
+  ): void {
+    const journal = { ...intent.journal } as ActivationJournal
+    if (typeof journal.schemaVersion !== 'number') {
+      journal.schemaVersion = JOURNAL_SCHEMA_VERSION
+    }
+    journal.phase = 'recovery_required'
+    journal.result = 'recovery_required'
+    journal.failure = { stage: 'journal', code: problem.code, detail: problem.detail }
+    journal.updatedAt = this.#now().toISOString()
+    const phaseSeq = intent.phaseSeq + 1
+    this.#commit(operationId, 'recovery_required', phaseSeq, journal, true)
+    context.emitEvent({
+      phase: 'recovery_required',
+      phaseSeq,
+      errorCode: 'RECOVERY_REQUIRED',
+      detail: problem.detail.slice(0, 512),
+    })
   }
 
   // -------------------------------------------------------------------------
@@ -1411,16 +1685,52 @@ export class OtaLifecycle {
     }
 
     if (journal.candidateStarted !== true) {
-      const nonce = randomBytes(16).toString('hex')
-      const started = await this.#broker.start(newDigest, nonce)
-      if (!started.ok) {
-        await this.#rollbackOnce(kind, command, journal, commit, emit, started.error)
-        return
+      const firstAttempt = journal.candidateStartNonce === undefined
+      let nonce = journal.candidateStartNonce
+      if (nonce === undefined) {
+        nonce = randomBytes(16).toString('hex')
+        journal.candidateStartNonce = nonce
+        journal.candidateStartBootId = this.#bootId()
+        journal.candidateStartAttemptAt = this.#now().toISOString()
+        // The spawn intent is durable *before* the process exists. A crash in
+        // the spawn window is then resolved by nonce instead of a second start.
+        commit('activating', {}, true)
       }
-      journal.candidateStarted = true
-      journal.candidatePid = started.pid
-      journal.candidateNonce = nonce
-      commit('activating', {}, true)
+      if (!firstAttempt) {
+        const scan = await this.#scanBroker(nonce, newDigest, journal.candidateStartBootId)
+        if (scan.status === 'unknown') {
+          await this.#rollbackOnce(
+            kind,
+            command,
+            journal,
+            commit,
+            emit,
+            `candidate process ownership cannot be proven: ${scan.reason}`,
+          )
+          return
+        }
+        if (scan.status === 'owned') {
+          journal.candidateStarted = true
+          journal.candidatePid = scan.pid
+          journal.candidateNonce = nonce
+          journal.candidateStartTime = scan.startTime
+          journal.candidateBootId = journal.candidateStartBootId
+          commit('activating', {}, true)
+        }
+      }
+      if (journal.candidateStarted !== true) {
+        const started = await this.#broker.start(newDigest, nonce)
+        if (!started.ok) {
+          await this.#rollbackOnce(kind, command, journal, commit, emit, started.error)
+          return
+        }
+        journal.candidateStarted = true
+        journal.candidatePid = started.pid
+        journal.candidateNonce = nonce
+        journal.candidateStartTime = started.startTime
+        journal.candidateBootId = started.bootId ?? journal.candidateStartBootId
+        commit('activating', {}, true)
+      }
     }
 
     const pid = journal.candidatePid
@@ -1453,67 +1763,592 @@ export class OtaLifecycle {
     )
   }
 
+  /**
+   * Enter `rolling_back` exactly once and drive the durable sub-step machine.
+   * `rollbackAttempted` is written before the first external action and is
+   * never cleared.
+   */
   async #rollbackOnce(
     kind: MaintenanceOperationKind,
     command: OperationCommand,
     journal: ActivationJournal,
-    commit: (state: string, extra?: Partial<ActivationJournal>, durable?: boolean) => void,
-    emit: (
-      phase: OtaOperationState,
-      detail?: string,
-      errorCode?: GatewayErrorCode,
-      currentDigest?: string | null,
-    ) => void,
+    commit: OtaCommit,
+    emit: OtaEmit,
     reason: string,
   ): Promise<void> {
-    if (kind === 'rollback' || journal.rollbackAttempted === true) {
-      journal.result = 'rollback_failed'
-      journal.failure = { stage: 'activating', code: 'RECOVERY_REQUIRED', detail: reason }
-      commit('rollback_failed', {}, true)
-      emit('rollback_failed', reason, 'RECOVERY_REQUIRED', this.#currentDigest())
-      this.#options.store.releaseMutationLock(command.operationId)
+    if (kind === 'rollback') {
+      // An explicit rollback has no older target to compensate with.
+      await this.#finishRollback(
+        'rollback_failed',
+        command,
+        journal,
+        commit,
+        emit,
+        { code: 'RECOVERY_REQUIRED', detail: reason },
+        reason,
+      )
+      return
+    }
+    if (journal.rollbackAttempted === true) {
+      await this.#resumeRollback(command, journal, commit, emit)
       return
     }
     journal.rollbackAttempted = true
     journal.rollbackReason = reason
+    journal.rollbackTargetDigest = journal.oldDigest
+    journal.rollbackStep = 'stop_candidate'
+    journal.operationId = command.operationId
+    journal.requestHash = command.requestHash
+    journal.deviceId = this.#options.deviceId
+    journal.enrollmentId = this.#options.enrollmentId
     commit('rolling_back', {}, true)
     emit('rolling_back', reason)
+    await this.#resumeRollback(command, journal, commit, emit)
+  }
 
-    // Kill an unhealthy candidate; its handshake never became health evidence.
-    await this.#broker.stop({ force: true, timeoutMs: this.#stopTimeout() })
-    await this.#broker.checkpoint()
+  // -------------------------------------------------------------------------
+  // rolling_back durable recovery (P2)
+  // -------------------------------------------------------------------------
 
-    const lastGood = journal.oldDigest as string
-    writeLaunchState(this.#launchStatePath, {
-      schemaVersion: '1',
-      candidateDigest: lastGood,
-      lastGoodDigest: lastGood,
-      operationId: command.operationId,
-    })
-    this.#options.store.setMeta('currentDigest', lastGood)
-    journal.switched = false
-    journal.rolledBack = true
-    commit('rolling_back', {}, true)
-
-    const nonce = randomBytes(16).toString('hex')
-    const started = await this.#broker.start(lastGood, nonce)
-    const ready =
-      started.ok ? await this.#broker.awaitReady(started.pid, nonce, this.#readyTimeout()) : undefined
-    if (started.ok && ready?.ok === true) {
-      commit('rolled_back', {}, true)
-      emit('rolled_back', reason, undefined, lastGood)
-      this.#options.store.releaseMutationLock(command.operationId)
+  async #resumeRollback(
+    command: OperationCommand,
+    journal: ActivationJournal,
+    commit: OtaCommit,
+    emit: OtaEmit,
+  ): Promise<void> {
+    const validation = this.#validateRollbackJournal(command, journal)
+    if (validation.ok === false) {
+      this.#gateRollback(command, journal, commit, emit, validation.code, validation.detail)
       return
     }
-    journal.result = 'rollback_failed'
-    commit('rollback_failed', {}, true)
-    emit(
-      'rollback_failed',
-      `last-good release did not become healthy: ${reason}`.slice(0, 512),
-      'RECOVERY_REQUIRED',
-      lastGood,
+    const target = validation.target
+
+    // 1. stop the unhealthy candidate (idempotent; `gone` is confirmed stop).
+    if (journal.candidateStoppedAt === undefined) {
+      const stopped = await this.#stopUnhealthyCandidate(journal)
+      if (stopped.ok === false) {
+        this.#gateRollback(command, journal, commit, emit, stopped.code, stopped.detail)
+        return
+      }
+      journal.candidateStoppedAt = this.#now().toISOString()
+      journal.rollbackStep = 'checkpoint'
+      commit('rolling_back', {}, true)
+    }
+
+    // 2. checkpoint the broker WAL only while we are the sole owner.
+    if (journal.checkpointedAt === undefined) {
+      try {
+        await this.#broker.checkpoint()
+      } catch (error) {
+        this.#gateRollback(
+          command,
+          journal,
+          commit,
+          emit,
+          'ROLLBACK_CHECKPOINT_FAILED',
+          `broker WAL checkpoint failed: ${errorDetail(error)}`,
+        )
+        return
+      }
+      journal.checkpointedAt = this.#now().toISOString()
+      journal.rollbackStep = 'switch_target'
+      commit('rolling_back', {}, true)
+    }
+
+    // 3. write the *fixed* target state; never swap current/previous pointers.
+    if (journal.rolledBack !== true) {
+      writeLaunchState(this.#launchStatePath, {
+        schemaVersion: '1',
+        candidateDigest: target,
+        lastGoodDigest: target,
+        operationId: command.operationId,
+      })
+      this.#options.store.setMeta('currentDigest', target)
+      journal.switched = false
+      journal.rolledBack = true
+      journal.rolledBackAt = this.#now().toISOString()
+      journal.rollbackStep = 'start_last_good'
+      commit('rolling_back', {}, true)
+    }
+
+    // 4. start the fixed last-good release, reusing proven startup facts.
+    if (journal.rollbackHealthyAt === undefined) {
+      const started = await this.#startLastGood(command, journal, target)
+      if (started.ok === false) {
+        if (started.recovery === true) {
+          this.#gateRollback(command, journal, commit, emit, started.code, started.detail)
+        } else {
+          await this.#finishRollback(
+            'rollback_failed',
+            command,
+            journal,
+            commit,
+            emit,
+            { code: started.code, detail: started.detail },
+            started.detail,
+          )
+        }
+        return
+      }
+      journal.rollbackStep = 'confirm_health'
+      commit('rolling_back', {}, true)
+      const ready = await this.#broker.awaitReady(
+        started.pid,
+        started.nonce,
+        this.#readyTimeout(),
+      )
+      if (!ready.ok) {
+        await this.#finishRollback(
+          'rollback_failed',
+          command,
+          journal,
+          commit,
+          emit,
+          { code: 'RECOVERY_REQUIRED', detail: `last-good broker is not healthy (${ready.code})` },
+          `last-good broker is not healthy (${ready.code})`,
+        )
+        return
+      }
+      journal.rollbackHealthyAt = this.#now().toISOString()
+      journal.rollbackStep = 'finalize'
+      commit('rolling_back', {}, true)
+    }
+
+    // 5. terminal state + durable receipt + unlock in one transaction.
+    await this.#finishRollback(
+      'rolled_back',
+      command,
+      journal,
+      commit,
+      emit,
+      undefined,
+      journal.rollbackReason ?? 'candidate broker did not become healthy',
     )
-    this.#options.store.releaseMutationLock(command.operationId)
+  }
+
+  #validateRollbackJournal(
+    command: OperationCommand,
+    journal: ActivationJournal,
+  ):
+    | { ok: true; target: string; candidate: string }
+    | { ok: false; code: string; detail: string } {
+    if (journal.rollbackAttempted !== true) {
+      return { ok: false, code: 'ROLLBACK_JOURNAL_INVALID', detail: 'rollbackAttempted is not set' }
+    }
+    const target = journal.rollbackTargetDigest ?? journal.oldDigest
+    const candidate = journal.newDigest
+    if (!isSha256Hex(target) || !isSha256Hex(candidate)) {
+      return {
+        ok: false,
+        code: 'ROLLBACK_JOURNAL_FACTS_MISSING',
+        detail: 'rolling_back journal lacks a fixed target or candidate digest',
+      }
+    }
+    if (target !== journal.oldDigest) {
+      return {
+        ok: false,
+        code: 'ROLLBACK_TARGET_MOVED',
+        detail: 'rollback target is not the frozen old digest',
+      }
+    }
+    if (command.targetDigest !== candidate) {
+      return {
+        ok: false,
+        code: 'ROLLBACK_OPERATION_CONFLICT',
+        detail: 'candidate digest does not match the operation target',
+      }
+    }
+    if (journal.operationId !== undefined && journal.operationId !== command.operationId) {
+      return {
+        ok: false,
+        code: 'ROLLBACK_OPERATION_CONFLICT',
+        detail: 'journal belongs to another operation',
+      }
+    }
+    if (journal.requestHash !== undefined && journal.requestHash !== command.requestHash) {
+      return {
+        ok: false,
+        code: 'ROLLBACK_OPERATION_CONFLICT',
+        detail: 'journal requestHash does not match the intent',
+      }
+    }
+    if (
+      (journal.deviceId !== undefined && journal.deviceId !== this.#options.deviceId) ||
+      (journal.enrollmentId !== undefined &&
+        journal.enrollmentId !== this.#options.enrollmentId)
+    ) {
+      return {
+        ok: false,
+        code: 'ROLLBACK_IDENTITY_MISMATCH',
+        detail: 'journal belongs to another device/enrollment',
+      }
+    }
+    if (this.#options.store.mutationLockHolder() !== command.operationId) {
+      return {
+        ok: false,
+        code: 'ROLLBACK_LOCK_CONFLICT',
+        detail: 'mutation lock is not held by this operation',
+      }
+    }
+    const config = this.#readConfig()
+    if (
+      config.deviceId !== undefined &&
+      (config.deviceId !== this.#options.deviceId ||
+        config.enrollmentId !== this.#options.enrollmentId)
+    ) {
+      return {
+        ok: false,
+        code: 'ROLLBACK_IDENTITY_MISMATCH',
+        detail: 'local config belongs to another device/enrollment',
+      }
+    }
+    let launch: LaunchState
+    try {
+      launch = readLaunchState(this.#launchStatePath)
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'ROLLBACK_LAUNCH_STATE_INVALID',
+        detail: `launch-state is unreadable: ${errorDetail(error)}`,
+      }
+    }
+    const preSwitch =
+      launch.candidateDigest === candidate && launch.lastGoodDigest === target
+    const postSwitch =
+      launch.candidateDigest === target && launch.lastGoodDigest === target
+    if (!preSwitch && !postSwitch) {
+      return {
+        ok: false,
+        code: 'ROLLBACK_POINTER_CONFLICT',
+        detail: 'launch-state does not describe this operation, before or after the switch',
+      }
+    }
+    if (launch.operationId !== command.operationId && launch.operationId !== 'initial-install') {
+      return {
+        ok: false,
+        code: 'ROLLBACK_POINTER_CONFLICT',
+        detail: 'launch-state belongs to another operation',
+      }
+    }
+    const meta = this.#options.store.getMeta('currentDigest')
+    if (meta !== undefined && meta !== candidate && meta !== target) {
+      return {
+        ok: false,
+        code: 'ROLLBACK_POINTER_CONFLICT',
+        detail: 'currentDigest meta does not match the rollback operation',
+      }
+    }
+    try {
+      const manifest = readInstalledReleaseManifest(this.#options.dataDir, target)
+      if (manifest.releaseDigest !== target) throw new Error('manifest digest mismatch')
+      verifyReleaseTree(join(this.#options.dataDir, 'releases', target), manifest)
+      journal.rollbackTargetManifestDigest = manifest.releaseDigest
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'ROLLBACK_TARGET_UNVERIFIED',
+        detail: `rollback target cannot be verified: ${errorDetail(error)}`,
+      }
+    }
+    const compatibility = this.#options.store.releaseCompatibility()[target]
+    const stateVersion =
+      journal.stateVersion ?? this.#probeFacts().stateVersion
+    if (compatibility === undefined || stateVersion > compatibility) {
+      return {
+        ok: false,
+        code: 'ROLLBACK_INCOMPATIBLE',
+        detail: 'rollback target is not proven compatible with the current schema',
+      }
+    }
+    return { ok: true, target, candidate }
+  }
+
+  /** Return `ok` once no candidate process from this operation is alive. */
+  async #stopUnhealthyCandidate(
+    journal: ActivationJournal,
+  ): Promise<{ ok: true } | { ok: false; code: string; detail: string }> {
+    const nonce = journal.candidateNonce ?? journal.candidateStartNonce
+    if (journal.candidateStarted !== true && nonce === undefined) {
+      // The switch happened but the candidate spawn never began; nothing to kill.
+      return { ok: true }
+    }
+    if (nonce === undefined) {
+      return {
+        ok: false,
+        code: 'ROLLBACK_CANDIDATE_UNKNOWN',
+        detail: 'candidate process has no nonce; ownership cannot be proven',
+      }
+    }
+    const digest = journal.newDigest as string
+    let facts: BrokerOwnershipFacts | undefined =
+      journal.candidatePid === undefined
+        ? undefined
+        : {
+            pid: journal.candidatePid,
+            nonce,
+            releaseDir: this.#releaseDir(digest),
+            startTime: journal.candidateStartTime,
+            bootId: journal.candidateBootId ?? journal.candidateStartBootId,
+          }
+    if (facts === undefined) {
+      const scan = await this.#scanBroker(nonce, digest, journal.candidateStartBootId)
+      if (scan.status === 'unknown') {
+        return {
+          ok: false,
+          code: 'ROLLBACK_CANDIDATE_UNPROVEN',
+          detail: `candidate ownership cannot be proven: ${scan.reason}`,
+        }
+      }
+      if (scan.status === 'none') return { ok: true }
+      facts = {
+        pid: scan.pid,
+        nonce,
+        releaseDir: this.#releaseDir(digest),
+        startTime: scan.startTime,
+        bootId: journal.candidateStartBootId,
+      }
+      journal.candidatePid = scan.pid
+      journal.candidateStartTime = scan.startTime
+      journal.candidateNonce = nonce
+      journal.candidateBootId = journal.candidateStartBootId
+    }
+    const stopped = await this.#stopBrokerOwned(facts)
+    if (stopped.status === 'unknown') {
+      return {
+        ok: false,
+        code: 'ROLLBACK_CANDIDATE_UNPROVEN',
+        detail: `candidate ownership cannot be proven: ${stopped.reason}`,
+      }
+    }
+    if (stopped.status === 'failed') {
+      return {
+        ok: false,
+        code: 'ROLLBACK_CANDIDATE_STOP_FAILED',
+        detail: stopped.reason,
+      }
+    }
+    return { ok: true }
+  }
+
+  async #startLastGood(
+    command: OperationCommand,
+    journal: ActivationJournal,
+    target: string,
+  ): Promise<
+    | { ok: true; pid: number; nonce: string }
+    | { ok: false; code: string; detail: string; recovery: boolean }
+  > {
+    let nonce = journal.rollbackNonce
+    let pid = journal.rollbackPid
+    let startTime = journal.rollbackStartTime
+    if (pid !== undefined && nonce === undefined) {
+      return {
+        ok: false,
+        code: 'ROLLBACK_LAST_GOOD_UNPROVEN',
+        detail: 'last-good PID is recorded without the nonce that proves ownership',
+        recovery: true,
+      }
+    }
+    if (pid !== undefined && nonce !== undefined) {
+      const facts: BrokerOwnershipFacts = {
+        pid,
+        nonce,
+        releaseDir: this.#releaseDir(target),
+        startTime,
+        bootId: journal.rollbackBootId,
+      }
+      const inspection = await this.#inspectBroker(facts)
+      if (inspection.status === 'unknown') {
+        return {
+          ok: false,
+          code: 'ROLLBACK_LAST_GOOD_UNPROVEN',
+          detail: `last-good process ownership cannot be proven: ${inspection.reason}`,
+          recovery: true,
+        }
+      }
+      if (inspection.status === 'owned') return { ok: true, pid, nonce }
+      if (inspection.reason === 'pid_reused' || inspection.reason === 'nonce_mismatch') {
+        // The PID is alive (or its identity moved): fail closed rather than
+        // spawning a second broker next to an unproven process.
+        return {
+          ok: false,
+          code: 'ROLLBACK_LAST_GOOD_UNPROVEN',
+          detail: `last-good ownership cannot be established (${inspection.reason})`,
+          recovery: true,
+        }
+      }
+      // `exited` / `boot_changed` prove no process of ours survives. Clear the
+      // stale facts and fall through: a fresh spawn is safe.
+      pid = undefined
+      startTime = undefined
+      journal.rollbackPid = undefined
+      journal.rollbackStartTime = undefined
+    }
+    if (nonce !== undefined) {
+      // A previous run committed the nonce intent but not the PID. Adopt the
+      // process if it exists; only spawn when the window is provably empty.
+      const scan = await this.#scanBroker(nonce, target, journal.rollbackBootId)
+      if (scan.status === 'unknown') {
+        return {
+          ok: false,
+          code: 'ROLLBACK_LAST_GOOD_UNPROVEN',
+          detail: `last-good startup window cannot be proven: ${scan.reason}`,
+          recovery: true,
+        }
+      }
+      if (scan.status === 'owned') {
+        journal.rollbackPid = scan.pid
+        journal.rollbackStartTime = scan.startTime
+        journal.rollbackStartedAt = this.#now().toISOString()
+        this.#commit(
+          command.operationId,
+          'rolling_back',
+          this.#nextPhaseSeq(command),
+          journal,
+          true,
+        )
+        return { ok: true, pid: scan.pid, nonce }
+      }
+    }
+    // Fresh, intent-first spawn: record nonce + boot id before the process can
+    // exist, so another crash is resolved by nonce scan instead of a double start.
+    nonce = randomBytes(16).toString('hex')
+    journal.rollbackNonce = nonce
+    journal.rollbackBootId = this.#bootId()
+    journal.rollbackStep = 'start_last_good'
+    this.#commit(command.operationId, 'rolling_back', this.#nextPhaseSeq(command), journal, true)
+    const started = await this.#broker.start(target, nonce)
+    if (!started.ok) {
+      return {
+        ok: false,
+        code: 'RECOVERY_REQUIRED',
+        detail: `last-good release did not start: ${started.error}`,
+        recovery: false,
+      }
+    }
+    journal.rollbackPid = started.pid
+    journal.rollbackStartTime = started.startTime
+    journal.rollbackBootId = started.bootId ?? journal.rollbackBootId
+    journal.rollbackStartedAt = this.#now().toISOString()
+    this.#commit(command.operationId, 'rolling_back', this.#nextPhaseSeq(command), journal, true)
+    return { ok: true, pid: started.pid, nonce }
+  }
+
+  async #finishRollback(
+    state: 'rolled_back' | 'rollback_failed',
+    command: OperationCommand,
+    journal: ActivationJournal,
+    commit: OtaCommit,
+    emit: OtaEmit,
+    failure: { readonly code: string; readonly detail: string } | undefined,
+    detail: string,
+  ): Promise<void> {
+    const intent = this.#options.store.getIntent(command.operationId)
+    const phaseSeq = (intent?.phaseSeq ?? 0) + 1
+    journal.rolledBack = state === 'rolled_back'
+    journal.result = state
+    journal.rollbackStep = 'finalize'
+    journal.phase = state
+    journal.updatedAt = this.#now().toISOString()
+    if (failure !== undefined) {
+      journal.failure = { stage: 'rolling_back', code: failure.code, detail: failure.detail.slice(0, 512) }
+    } else {
+      delete journal.failure
+    }
+    const result: OperationResult = {
+      status: state,
+      phase: state,
+      phaseSeq,
+      currentDigest: journal.rollbackTargetDigest ?? journal.oldDigest ?? null,
+      ...(failure === undefined ? {} : { errorCode: 'RECOVERY_REQUIRED' }),
+      ...(failure === undefined ? {} : { detail: failure.detail.slice(0, 512) }),
+    }
+    const finalize = this.#options.finalizeResult
+    if (finalize !== undefined && intent !== undefined) {
+      const applied = finalize({
+        operationId: command.operationId,
+        state,
+        phaseSeq,
+        journal,
+        result,
+      })
+      if (!applied) {
+        this.#gateRollback(
+          command,
+          journal,
+          commit,
+          emit,
+          'ROLLBACK_FINALIZE_CONFLICT',
+          'terminal commit lost the mutation lock or phase sequence',
+        )
+        return
+      }
+    } else {
+      commit(state, {}, true)
+      if (intent !== undefined) this.#options.emitResult?.(intent, result)
+      this.#options.store.releaseMutationLock(command.operationId)
+    }
+    emit(state as OtaOperationState, detail, failure === undefined ? undefined : 'RECOVERY_REQUIRED', journal.rollbackTargetDigest ?? journal.oldDigest, phaseSeq)
+  }
+
+  #gateRollback(
+    command: OperationCommand,
+    journal: ActivationJournal,
+    _commit: OtaCommit,
+    emit: OtaEmit,
+    code: string,
+    detail: string,
+  ): void {
+    journal.result = 'recovery_required'
+    journal.failure = { stage: 'rolling_back', code, detail: detail.slice(0, 512) }
+    journal.updatedAt = this.#now().toISOString()
+    const phaseSeq = this.#nextPhaseSeq(command)
+    this.#commit(command.operationId, 'recovery_required', phaseSeq, journal, true)
+    emit('recovery_required', detail, 'RECOVERY_REQUIRED', journal.rollbackTargetDigest ?? journal.oldDigest, phaseSeq)
+  }
+
+  #nextPhaseSeq(command: OperationCommand): number {
+    return (this.#options.store.getIntent(command.operationId)?.phaseSeq ?? 0) + 1
+  }
+
+  #bootId(): string | undefined {
+    return (this.#options.bootId ?? (() => readBootId()))()
+  }
+
+  #releaseDir(digest: string): string {
+    return join(this.#options.dataDir, 'releases', digest)
+  }
+
+  async #inspectBroker(facts: BrokerOwnershipFacts): Promise<BrokerInspection> {
+    if (this.#broker.inspectOwned === undefined) {
+      return { status: 'unknown', reason: 'broker port cannot inspect ownership' }
+    }
+    return this.#broker.inspectOwned(facts)
+  }
+
+  async #scanBroker(
+    nonce: string,
+    digest: string,
+    bootId: string | undefined,
+  ): Promise<BrokerScanResult> {
+    if (this.#broker.scanOwned === undefined) {
+      return { status: 'unknown', reason: 'broker port cannot scan ownership' }
+    }
+    return this.#broker.scanOwned({
+      nonce,
+      digest,
+      ...(bootId === undefined ? {} : { bootId }),
+    })
+  }
+
+  async #stopBrokerOwned(facts: BrokerOwnershipFacts): Promise<BrokerStopOwnedResult> {
+    if (this.#broker.stopOwned === undefined) {
+      return { status: 'unknown', reason: 'broker port cannot stop an owned process' }
+    }
+    return this.#broker.stopOwned(facts, {
+      force: true,
+      timeoutMs: this.#stopTimeout(),
+    })
   }
 
   // -------------------------------------------------------------------------
@@ -1528,7 +2363,12 @@ export class OtaLifecycle {
         continue
       }
       if (intent.kind !== 'upgrade' && intent.kind !== 'rollback') continue
-      const journal = readJournal(intent)
+      // Reconcile never races the durable rolling_back machine: the rollback
+      // owns the pointer and the terminal receipt until it commits.
+      if (intent.state === 'rolling_back' || intent.state === 'recovery_required') continue
+      const read = readJournal(intent)
+      if (read.problem !== undefined) continue
+      const journal = read.journal
       const remote = payload.operations.find((op) => op.operationId === intent.operationId)
       const target = intent.targetDigest
       const controlSawTarget =
@@ -1591,7 +2431,9 @@ export class OtaLifecycle {
     const handover = this.#handover.read()
     if (handover === undefined || handover.operationId !== intent.operationId) return
     const running = this.#supervisorDigest()
-    const journal = readJournal(intent)
+    const read = readJournal(intent)
+    if (read.problem !== undefined) return
+    const journal = read.journal
     const facts = this.#probeFacts()
     if (handover.phase === 'confirmed' && running === handover.newDigest) {
       this.#options.store.setMeta('supervisorDigest', handover.newDigest)
@@ -1689,7 +2531,10 @@ export class OtaLifecycle {
     })
     journal.failure = { stage, code, detail }
     journal.result = kind === 'rollback' ? 'rollback_failed' : 'failed'
-    const switched = journal.switched === true || journal.helperStarted === true
+    const switched =
+      journal.switched === true ||
+      journal.helperStarted === true ||
+      journal.rollbackAttempted === true
     const recovery = error instanceof OtaError && error.recovery
     if (switched || recovery) {
       commit('recovery_required', {}, true)

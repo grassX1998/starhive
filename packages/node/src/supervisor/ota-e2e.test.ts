@@ -26,13 +26,18 @@ import { installRelease, readInstalledReleaseManifest } from '../bootstrap/insta
 import type { LoopbackFrame, LoopbackServer as LoopbackServerType } from '../core/test-helpers/loopback-server.js'
 import { LoopbackServer } from '../core/test-helpers/loopback-server.js'
 import { BrokerProcess } from './broker-process.js'
-import { readLaunchState, writeLaunchState } from './launch-state.js'
+import { readLaunchState, readProcessStartTime, writeLaunchState } from './launch-state.js'
+import { buildMaintenanceEnvelope } from './maintenance-envelope.js'
+import type { OperationResult } from './operations.js'
 import {
   createOtaBrokerPort,
+  OtaLifecycle,
+  type ActivationJournal,
   type OtaBrokerPort,
   type QuiesceResult,
 } from './ota.js'
 import { SupervisorService } from './service.js'
+import { SupervisorStore } from './state-store.js'
 import {
   FakeReleaseFetcher,
   ZERO_DIGEST,
@@ -627,6 +632,239 @@ describe('OTA over the real maintenance channel', () => {
     })
     await created.start()
     expect(created.store.releaseCompatibility()).toEqual({})
+  })
+})
+
+// Real subprocess SIGKILL recovery: the broker is a genuine child process and
+// is killed with `process.kill(pid, 'SIGKILL')`, never through `stop()`.
+describe('rolling_back with a real SIGKILLed broker', () => {
+  function finalizeFor(store: SupervisorStore) {
+    return (args: {
+      readonly operationId: string
+      readonly state: string
+      readonly phaseSeq: number
+      readonly journal: Readonly<Record<string, unknown>>
+      readonly result: OperationResult
+    }): boolean => {
+      const intent = store.getIntent(args.operationId)
+      if (intent === undefined) return false
+      const envelope = buildMaintenanceEnvelope('maintenance.result', {
+        operationId: args.operationId,
+        requestHash: intent.requestHash,
+        kind: intent.kind,
+        status: args.result.status,
+        phase: args.result.phase,
+        phaseSeq: args.phaseSeq,
+        currentDigest: args.result.currentDigest ?? null,
+        stateVersion: intent.expectedStateVersion,
+        identityGeneration: intent.identityGeneration,
+        cleanupState: 'unverified',
+        ...(args.result.errorCode === undefined ? {} : { errorCode: args.result.errorCode }),
+        ...(args.result.detail === undefined ? {} : { detail: args.result.detail }),
+        completedAt: new Date().toISOString(),
+      })
+      return store.finalizeIntentWithReceipt({
+        operationId: args.operationId,
+        state: args.state,
+        phaseSeq: args.phaseSeq,
+        journal: args.journal,
+        envelope: envelope as never,
+      })
+    }
+  }
+
+  function directLifecycle(
+    store: SupervisorStore,
+    broker: OtaBrokerPort,
+    fetcher?: (input: Parameters<NonNullable<ConstructorParameters<typeof OtaLifecycle>[0]['fetcher']>>[0]) => Promise<{ rootDir: string }>,
+  ): OtaLifecycle {
+    return new OtaLifecycle({
+      dataDir,
+      supervisorRoot: home,
+      store,
+      deviceId: DEVICE_ID,
+      enrollmentId: ENROLLMENT_ID,
+      fetcher:
+        fetcher ??
+        (async () => {
+          throw new Error('rollback recovery must not download')
+        }),
+      broker,
+      emitEvent: () => {},
+      diskAvailable: () => 1_000_000_000_000,
+      tmuxCheck: () => ({ ok: true }),
+      readyTimeoutMs: 3_000,
+      finalizeResult: finalizeFor(store),
+    })
+  }
+
+  async function waitForProcessGone(pid: number, timeoutMs = 2_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    while (readProcessStartTime(pid) !== undefined && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+  }
+
+  it('rolls back to a real last-good process when the candidate is SIGKILLed', async () => {
+    installRelease(dataDir, oldRelease.rootDir, oldRelease.manifest)
+    installRelease(dataDir, newRelease.rootDir, newRelease.manifest)
+    writeLaunchState(join(home, 'launch-state'), {
+      schemaVersion: '1',
+      candidateDigest: oldRelease.digest,
+      lastGoodDigest: ZERO_DIGEST,
+      operationId: 'initial-install',
+    })
+    const store = new SupervisorStore({ path: join(home, 'state', 'supervisor.db') })
+    store.setMeta('currentDigest', oldRelease.digest)
+    store.setMeta('stateVersion', '1')
+    store.recordReleaseCompatibility(oldRelease.digest, 1)
+    const command = upgradeCommand({
+      operationId: 'op-sigkill-candidate',
+      currentDigest: oldRelease.digest,
+      targetDigest: newRelease.digest,
+    })
+    store.registerIntent(command)
+
+    const brokerProcess = new BrokerProcess({
+      command: join(dataDir, 'releases', oldRelease.digest, 'runtime', 'launcher', 'run.sh'),
+      env: brokerEnv(),
+      stopTimeoutMs: 500,
+    })
+    const real = createOtaBrokerPort({
+      dataDir,
+      supervisorRoot: home,
+      broker: brokerProcess,
+      extraEnv: brokerEnv(),
+    })
+    let killedPid: number | undefined
+    const killing: OtaBrokerPort = {
+      ...real,
+      start: async (digest, nonce) => {
+        const started = await real.start(digest, nonce)
+        if (started.ok && digest === newRelease.digest) killedPid = started.pid
+        return started
+      },
+      awaitReady: async (pid, nonce, timeoutMs) => {
+        if (pid === killedPid) {
+          const victim = pid
+          process.kill(victim, 'SIGKILL')
+          await waitForProcessGone(victim)
+          return { ok: false, code: 'BROKER_SIGKILLED' }
+        }
+        return real.awaitReady(pid, nonce, timeoutMs)
+      },
+    }
+    const lifecycle = directLifecycle(store, killing, async () => ({
+      rootDir: newRelease.rootDir,
+    }))
+    const persisted = store.getIntent('op-sigkill-candidate')
+    if (persisted === undefined) throw new Error('intent missing')
+    await lifecycle.resumeIntent(persisted)
+
+    expect(store.getIntent('op-sigkill-candidate')?.state).toBe('rolled_back')
+    expect(killedPid).toBeTypeOf('number')
+    expect(readProcessStartTime(killedPid as number)).toBeUndefined()
+    expect(readLaunchState(join(home, 'launch-state')).candidateDigest).toBe(oldRelease.digest)
+    expect(store.mutationLockHolder()).toBeUndefined()
+    const livePid = brokerProcess.pid
+    expect(livePid).toBeTypeOf('number')
+    expect(readProcessStartTime(livePid as number)).toBeDefined()
+    await brokerProcess.stop({ force: true, timeoutMs: 500 })
+    store.close()
+  })
+
+  it('restarts once after a real SIGKILL between the last-good PID commit and health', async () => {
+    installRelease(dataDir, oldRelease.rootDir, oldRelease.manifest)
+    writeLaunchState(join(home, 'launch-state'), {
+      schemaVersion: '1',
+      candidateDigest: oldRelease.digest,
+      lastGoodDigest: oldRelease.digest,
+      operationId: 'op-sigkill-lastgood',
+    })
+    const store = new SupervisorStore({ path: join(home, 'state', 'supervisor.db') })
+    store.setMeta('currentDigest', oldRelease.digest)
+    store.setMeta('stateVersion', '1')
+    store.recordReleaseCompatibility(oldRelease.digest, 1)
+    const command = upgradeCommand({
+      operationId: 'op-sigkill-lastgood',
+      currentDigest: oldRelease.digest,
+      targetDigest: newRelease.digest,
+    })
+    store.registerIntent(command)
+
+    const firstBroker = new BrokerProcess({
+      command: join(dataDir, 'releases', oldRelease.digest, 'runtime', 'launcher', 'run.sh'),
+      env: brokerEnv(),
+      stopTimeoutMs: 500,
+    })
+    const firstPort = createOtaBrokerPort({
+      dataDir,
+      supervisorRoot: home,
+      broker: firstBroker,
+      extraEnv: brokerEnv(),
+    })
+    const nonce = 'a'.repeat(32)
+    const started = await firstPort.start(oldRelease.digest, nonce)
+    if (!started.ok) throw new Error('last-good broker did not start')
+    const now = new Date().toISOString()
+    const journal: ActivationJournal = {
+      schemaVersion: 2,
+      phase: 'rolling_back',
+      operationId: 'op-sigkill-lastgood',
+      requestHash: command.requestHash,
+      deviceId: DEVICE_ID,
+      enrollmentId: ENROLLMENT_ID,
+      oldDigest: oldRelease.digest,
+      newDigest: newRelease.digest,
+      stateVersion: 1,
+      switched: true,
+      quiesced: true,
+      candidateActivated: false,
+      candidateStarted: false,
+      candidateStoppedAt: now,
+      checkpointedAt: now,
+      rolledBack: true,
+      rolledBackAt: now,
+      rollbackAttempted: true,
+      rollbackTargetDigest: oldRelease.digest,
+      rollbackStep: 'confirm_health',
+      rollbackNonce: nonce,
+      rollbackBootId: started.bootId,
+      rollbackPid: started.pid,
+      rollbackStartTime: started.startTime,
+      rollbackStartedAt: now,
+    }
+    store.recordIntentPhase('op-sigkill-lastgood', 'rolling_back', 6, journal)
+
+    process.kill(started.pid, 'SIGKILL')
+    await waitForProcessGone(started.pid)
+    await firstBroker.stop({ force: true, timeoutMs: 500 })
+
+    const secondBroker = new BrokerProcess({
+      command: join(dataDir, 'releases', oldRelease.digest, 'runtime', 'launcher', 'run.sh'),
+      env: brokerEnv(),
+      stopTimeoutMs: 500,
+    })
+    const secondPort = createOtaBrokerPort({
+      dataDir,
+      supervisorRoot: home,
+      broker: secondBroker,
+      extraEnv: brokerEnv(),
+    })
+    const lifecycle = directLifecycle(store, secondPort)
+    const persisted = store.getIntent('op-sigkill-lastgood')
+    if (persisted === undefined) throw new Error('intent missing')
+    await lifecycle.resumeIntent(persisted)
+
+    expect(store.getIntent('op-sigkill-lastgood')?.state).toBe('rolled_back')
+    expect(readProcessStartTime(started.pid)).toBeUndefined()
+    const livePid = secondBroker.pid
+    expect(livePid).toBeTypeOf('number')
+    expect(livePid).not.toBe(started.pid)
+    expect(readProcessStartTime(livePid as number)).toBeDefined()
+    expect(store.mutationLockHolder()).toBeUndefined()
+    await secondBroker.stop({ force: true, timeoutMs: 500 })
+    store.close()
   })
 })
 

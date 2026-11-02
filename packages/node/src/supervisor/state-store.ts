@@ -16,6 +16,7 @@
  * @module @starhive/node/supervisor/state-store
  */
 import type {
+  EnvelopeV2,
   MaintenanceCommandPayload,
   MaintenanceOperationKind,
 } from '@starhive/contracts'
@@ -301,6 +302,68 @@ export class SupervisorStore extends NodeStore {
   /** Mutation-lock holder's persisted kind/state, for IPC status diagnostics. */
   activeIntents(): SupervisorIntent[] {
     return this.listIntents().filter((intent) => !TERMINAL_INTENT_STATES.has(intent.state))
+  }
+
+  /**
+   * Close a rollback in one SQLite transaction: terminal intent state + its
+   * durable `maintenance.result` envelope + the mutation-lock release.
+   *
+   * The old sequence (terminal commit, then outbox insert, then unlock) had a
+   * crash window where control could never receive the terminal fact. Here the
+   * lock holder must still be this operation; a mismatch is refused instead of
+   * overwriting another operation's evidence.
+   *
+   * Returns `false` when the intent is missing, the phase sequence regressed,
+   * or the mutation lock belongs to someone else. Nothing is written then.
+   */
+  finalizeIntentWithReceipt(options: {
+    readonly operationId: string
+    readonly state: string
+    readonly phaseSeq: number
+    readonly journal: Readonly<Record<string, unknown>>
+    readonly envelope: EnvelopeV2
+    readonly at?: string
+  }): boolean {
+    const at = options.at ?? nowIso()
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const current = this.getIntent(options.operationId)
+      if (
+        current === undefined ||
+        options.phaseSeq < current.phaseSeq ||
+        this.mutationLockHolder() !== options.operationId
+      ) {
+        this.db.exec('ROLLBACK')
+        return false
+      }
+      this.db
+        .prepare(
+          `UPDATE supervisor_intent
+           SET state = ?, phase_seq = ?, journal = ?, updated_at = ?
+           WHERE operation_id = ?`,
+        )
+        .run(
+          options.state,
+          options.phaseSeq,
+          serializeJournal(options.journal),
+          at,
+          options.operationId,
+        )
+      this.insertOutboxV2(options.envelope, at)
+      this.releaseMutationLock(options.operationId, at)
+      // With synchronous=FULL the COMMIT itself is durable; the checkpoint only
+      // truncates the WAL and cannot reopen the terminal/receipt window.
+      this.db.exec('COMMIT')
+      this.db.exec('PRAGMA wal_checkpoint(FULL)')
+      return true
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {
+        // transaction already rolled back
+      }
+      throw error
+    }
   }
 
   /**

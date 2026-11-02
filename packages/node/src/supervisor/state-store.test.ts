@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { maintenanceCommandPayloadSchema, type MaintenanceCommandPayload } from '@starhive/contracts'
+import { buildMaintenanceEnvelope } from './maintenance-envelope.js'
 import { SupervisorStore } from './state-store.js'
 
 const DIGEST = 'a'.repeat(64)
@@ -112,5 +113,86 @@ describe('SupervisorStore', () => {
     const reopened = new SupervisorStore({ path })
     expect(reopened.getMeta('identityGeneration')).toBe('4')
     reopened.close()
+  })
+
+  it('commits a terminal rollback, its durable receipt and the lock atomically', () => {
+    const { store } = tempStore()
+    store.registerIntent(command())
+    const envelope = buildMaintenanceEnvelope('maintenance.result', {
+      operationId: 'op-one',
+      requestHash: 'b'.repeat(64),
+      kind: 'upgrade',
+      status: 'rolled_back',
+      phase: 'rolled_back',
+      phaseSeq: 1,
+      currentDigest: DIGEST,
+      stateVersion: 3,
+      identityGeneration: 1,
+      cleanupState: 'unverified',
+      completedAt: new Date().toISOString(),
+    })
+
+    expect(
+      store.finalizeIntentWithReceipt({
+        operationId: 'op-one',
+        state: 'rolled_back',
+        phaseSeq: 1,
+        journal: { schemaVersion: 2, phase: 'rolled_back', result: 'rolled_back' },
+        envelope: envelope as never,
+      }),
+    ).toBe(true)
+    expect(store.getIntent('op-one')?.state).toBe('rolled_back')
+    expect(store.getIntent('op-one')?.phaseSeq).toBe(1)
+    expect(store.mutationLockHolder()).toBeUndefined()
+    expect(store.listUnackedOutbox().map((row) => row.envelope.type)).toEqual([
+      'maintenance.result',
+    ])
+    // The slot is free again, but the closed operation cannot write twice.
+    expect(
+      store.finalizeIntentWithReceipt({
+        operationId: 'op-one',
+        state: 'rollback_failed',
+        phaseSeq: 2,
+        journal: {},
+        envelope: envelope as never,
+      }),
+    ).toBe(false)
+    expect(store.getIntent('op-one')?.state).toBe('rolled_back')
+    store.close()
+  })
+
+  it('refuses to finalize while another operation holds the mutation lock', () => {
+    const { store } = tempStore()
+    store.registerIntent(command())
+    store.releaseMutationLock('op-one')
+    store.registerIntent(
+      command({ operationId: 'op-two', requestKey: 'req-two', requestHash: 'f'.repeat(64) }),
+    )
+    const envelope = buildMaintenanceEnvelope('maintenance.result', {
+      operationId: 'op-one',
+      requestHash: 'b'.repeat(64),
+      kind: 'upgrade',
+      status: 'rolled_back',
+      phase: 'rolled_back',
+      phaseSeq: 1,
+      currentDigest: DIGEST,
+      stateVersion: 3,
+      identityGeneration: 1,
+      cleanupState: 'unverified',
+      completedAt: new Date().toISOString(),
+    })
+    expect(
+      store.finalizeIntentWithReceipt({
+        operationId: 'op-one',
+        state: 'rolled_back',
+        phaseSeq: 1,
+        journal: {},
+        envelope: envelope as never,
+      }),
+    ).toBe(false)
+    expect(store.getIntent('op-one')?.state).toBe('accepted')
+    expect(store.mutationLockHolder()).toBe('op-two')
+    expect(store.listUnackedOutbox()).toHaveLength(0)
+    store.close()
   })
 })

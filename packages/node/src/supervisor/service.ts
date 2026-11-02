@@ -183,6 +183,13 @@ export class SupervisorService {
   #resuming = false
   #resumeReportPending = false
   #resumedFor: string | undefined
+  /**
+   * Startup resume, maintenance-ready resume and reconcile share one serial
+   * entry. Each task re-reads the latest intent/journal inside the queue; no
+   * task may run while a default broker start or the same operation's
+   * reconcile is in flight.
+   */
+  #otaChain: Promise<unknown> = Promise.resolve()
 
   constructor(options: SupervisorServiceOptions) {
     this.#options = options
@@ -301,6 +308,7 @@ export class SupervisorService {
         },
         emitEvent: (intent, event) => this.#emitOtaEvent(intent, event),
         emitResult: (intent, result) => this.#emitResult(intent.operationId, result),
+        finalizeResult: (args) => this.#finalizeOtaResult(args),
         sendProgress: (payload) => {
           // Volatile only: download progress never enters the durable inbox.
           if (this.client.isReady) this.client.sendVolatile('maintenance.progress', payload)
@@ -497,8 +505,15 @@ export class SupervisorService {
 
   async startBroker(): Promise<{ ok: boolean; pid?: number; error?: string }> {
     if (this.broker === undefined) return { ok: false, error: 'NO_BROKER_CONFIGURED' }
-    const result = await this.broker.start()
-    return result.ok ? { ok: true, pid: result.pid } : { ok: false, error: result.error }
+    return this.#serializeOta(async () => {
+      // Never start a default broker while an OTA compensation owns the release
+      // pointer; the rollback entry alone may spawn the target release.
+      if (this.#pendingOtaIntents().length > 0) {
+        return { ok: false, error: 'OPERATION_BUSY' }
+      }
+      const result = await this.broker!.start()
+      return result.ok ? { ok: true, pid: result.pid } : { ok: false, error: result.error }
+    })
   }
 
   async stopBroker(): Promise<{ ok: boolean }> {
@@ -545,7 +560,7 @@ export class SupervisorService {
     }
     const payload: MaintenanceReconcilePayload = parsed.data
     await this.#options.onReconcile?.(payload)
-    await this.ota?.reconcile(payload)
+    await this.#serializeOta(() => this.ota?.reconcile(payload) ?? Promise.resolve())
     context.markProcessed()
   }
 
@@ -555,7 +570,19 @@ export class SupervisorService {
    * different requestHash is a conflict.
    */
   async forceOperation(operationId: string): Promise<boolean> {
-    return this.ota?.forceOperation(operationId) ?? false
+    return this.#serializeOta(
+      () => this.ota?.forceOperation(operationId) ?? Promise.resolve(false),
+    )
+  }
+
+  /** One serial entry for startup resume, maintenance-ready resume, reconcile. */
+  #serializeOta<T>(task: () => T | Promise<T>): Promise<T> {
+    const run = this.#otaChain.then(task, task)
+    this.#otaChain = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
   }
 
   /** Resume non-terminal intents once the maintenance channel is ready. */
@@ -572,7 +599,13 @@ export class SupervisorService {
       for (const intent of intents) {
         if (this.ota === undefined) continue
         try {
-          await this.ota.resumeIntent(intent)
+          await this.#serializeOta(async () => {
+            // Re-read the latest row inside the serial gate: another entry may
+            // have advanced or closed this operation while we were queued.
+            const current = this.store.getIntent(intent.operationId)
+            if (current === undefined || TERMINAL_INTENT_STATES.has(current.state)) return
+            await this.ota!.resumeIntent(current)
+          })
         } catch (error) {
           this.#logger.error('[starhive-supervisor] intent resume failed', {
             operationId: intent.operationId,
@@ -791,18 +824,24 @@ export class SupervisorService {
     this.client.reloadTls()
   }
 
-  #emitResult(operationId: string, result: OperationResult): void {
-    const intent = this.store.getIntent(operationId)
-    if (intent === undefined) return
+  #resultPayload(
+    intent: SupervisorIntent,
+    result: OperationResult,
+    phaseSeq?: number,
+    completedAt = new Date().toISOString(),
+  ): Record<string, unknown> {
     const facts = this.#probe()
-    const payload = {
-      operationId,
+    return {
+      operationId: intent.operationId,
       requestHash: intent.requestHash,
       kind: intent.kind,
       status: result.status,
       phase: result.phase,
       phaseSeq:
-        result.phaseSeq ?? this.store.getIntent(operationId)?.phaseSeq ?? intent.phaseSeq,
+        phaseSeq ??
+        result.phaseSeq ??
+        this.store.getIntent(intent.operationId)?.phaseSeq ??
+        intent.phaseSeq,
       currentDigest: result.currentDigest ?? facts.currentDigest,
       stateVersion: result.stateVersion ?? facts.stateVersion,
       identityGeneration: result.identityGeneration ?? facts.identityGeneration,
@@ -810,8 +849,53 @@ export class SupervisorService {
         result.cleanupState ?? (intent.kind === 'uninstall' ? 'pending' : 'unverified'),
       ...(result.errorCode === undefined ? {} : { errorCode: result.errorCode }),
       ...(result.detail === undefined ? {} : { detail: result.detail }),
-      completedAt: new Date().toISOString(),
+      completedAt,
     }
+  }
+
+  /**
+   * P2: terminal rollback + durable `maintenance.result` + mutation-lock
+   * release in one SQLite transaction. The envelope is built before the
+   * transaction but does not require `maintenance.ready`, so a disconnected
+   * device still persists the receipt and flushes it after reconnect.
+   */
+  #finalizeOtaResult(args: {
+    readonly operationId: string
+    readonly state: string
+    readonly phaseSeq: number
+    readonly journal: Readonly<Record<string, unknown>>
+    readonly result: OperationResult
+  }): boolean {
+    const intent = this.store.getIntent(args.operationId)
+    if (intent === undefined) return false
+    const completedAt = new Date().toISOString()
+    const payload = this.#resultPayload(intent, args.result, args.phaseSeq, completedAt)
+    let envelope: ReturnType<typeof this.client.buildDurable>
+    try {
+      envelope = this.client.buildDurable('maintenance.result', payload)
+    } catch (error) {
+      this.#logger.warn('[starhive-supervisor] result envelope build failed', {
+        operationId: args.operationId,
+        error: error instanceof Error ? error.name : 'unknown',
+      })
+      return false
+    }
+    const applied = this.store.finalizeIntentWithReceipt({
+      operationId: args.operationId,
+      state: args.state,
+      phaseSeq: args.phaseSeq,
+      journal: args.journal,
+      envelope: envelope as never,
+      at: completedAt,
+    })
+    if (applied) this.client.flushDurable()
+    return applied
+  }
+
+  #emitResult(operationId: string, result: OperationResult): void {
+    const intent = this.store.getIntent(operationId)
+    if (intent === undefined) return
+    const payload = this.#resultPayload(intent, result)
     if (!this.client.isReady) {
       this.#logger.warn('[starhive-supervisor] result not ready; dropped', {
         operationId,

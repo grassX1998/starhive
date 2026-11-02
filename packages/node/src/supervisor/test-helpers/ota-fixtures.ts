@@ -26,6 +26,12 @@ import {
   type ReleaseManifest,
 } from '../../bootstrap/manifest.js'
 import type { FetchedRelease, ReleaseFetchInput } from '../../bootstrap/release-types.js'
+import type {
+  BrokerInspection,
+  BrokerOwnershipFacts,
+  BrokerScanResult,
+  BrokerStopOwnedResult,
+} from '../broker-process.js'
 import type { QuiesceResult, OtaBrokerPort } from '../ota.js'
 
 export const ZERO_DIGEST = '0'.repeat(64)
@@ -139,44 +145,152 @@ export interface RecordingBrokerOptions {
   readonly onQuiesce?: () => void
   readonly onStart?: (digest: string) => void
   readonly startGate?: (digest: string) => Promise<void>
+  /** Shared fake OS process table; a "restarted" broker reuses it. */
+  readonly table?: FakeProcessTable
+  readonly onStopOwned?: (facts: BrokerOwnershipFacts) => void | Promise<void>
+  readonly onInspect?: (facts: BrokerOwnershipFacts) => BrokerInspection | undefined
+  readonly stopOwnedResult?: (
+    facts: BrokerOwnershipFacts,
+  ) => BrokerStopOwnedResult | undefined
+  readonly onCheckpoint?: () => void | Promise<void>
+  readonly onAwaitReady?: (pid: number, nonce: string) => void | Promise<void>
+}
+
+/** One fake broker process in the in-memory OS model. */
+export interface FakeProcessRecord {
+  readonly pid: number
+  readonly digest: string
+  readonly nonce: string
+  readonly startTime: number
+  readonly bootId: string
+  alive: boolean
+}
+
+/** Minimal process table so restart tests can share "still-running" facts. */
+export class FakeProcessTable {
+  #nextPid = 0
+  #boot = 0
+  readonly records = new Map<number, FakeProcessRecord>()
+
+  get bootId(): string {
+    return `boot-${this.#boot}`
+  }
+
+  spawn(digest: string, nonce: string): FakeProcessRecord {
+    const record: FakeProcessRecord = {
+      pid: ++this.#nextPid,
+      digest,
+      nonce,
+      startTime: 1_000 + this.#nextPid,
+      bootId: this.bootId,
+      alive: true,
+    }
+    this.records.set(record.pid, record)
+    return record
+  }
+
+  kill(pid: number): void {
+    const record = this.records.get(pid)
+    if (record !== undefined) record.alive = false
+  }
+
+  alive(digest?: string): FakeProcessRecord[] {
+    return [...this.records.values()].filter(
+      (record) => record.alive && (digest === undefined || record.digest === digest),
+    )
+  }
+
+  /** A hard reboot kills every process and changes the kernel boot id. */
+  resetBoot(): void {
+    for (const record of this.records.values()) record.alive = false
+    this.#boot += 1
+  }
+
+  inspect(facts: BrokerOwnershipFacts): BrokerInspection {
+    if (facts.bootId !== undefined && facts.bootId !== this.bootId) {
+      return { status: 'gone', reason: 'boot_changed' }
+    }
+    const record = this.records.get(facts.pid)
+    if (record === undefined || !record.alive) return { status: 'gone', reason: 'exited' }
+    if (facts.startTime !== undefined && facts.startTime !== record.startTime) {
+      return { status: 'gone', reason: 'pid_reused' }
+    }
+    if (record.nonce !== facts.nonce) {
+      return { status: 'gone', reason: 'nonce_mismatch' }
+    }
+    return { status: 'owned', pid: record.pid, startTime: record.startTime }
+  }
+
+  scan(
+    options: { readonly nonce: string; readonly digest: string; readonly bootId?: string },
+  ): BrokerScanResult {
+    if (options.bootId !== undefined && options.bootId !== this.bootId) {
+      return { status: 'none' }
+    }
+    const matches = [...this.records.values()].filter(
+      (record) =>
+        record.alive && record.nonce === options.nonce && record.digest === options.digest,
+    )
+    if (matches.length === 0) return { status: 'none' }
+    if (matches.length > 1) return { status: 'unknown', reason: 'multiple nonce matches' }
+    const match = matches[0] as FakeProcessRecord
+    return { status: 'owned', pid: match.pid, startTime: match.startTime }
+  }
 }
 
 /** In-memory broker port used by unit tests. */
 export class RecordingBroker implements OtaBrokerPort {
   started: { digest: string; nonce: string; pid: number }[] = []
   stopped: { force: boolean }[] = []
+  stoppedOwned: BrokerOwnershipFacts[] = []
   uncertain: string[][] = []
   checkpoints = 0
   quiesceCalls = 0
+  readonly table: FakeProcessTable
   #pid = 0
   #running = false
   readonly #options: RecordingBrokerOptions
 
   constructor(options: RecordingBrokerOptions = {}) {
     this.#options = options
+    this.table = options.table ?? new FakeProcessTable()
   }
 
   async start(
     digest: string,
     nonce: string,
-  ): Promise<{ ok: true; pid: number } | { ok: false; error: string }> {
+  ): Promise<
+    | { ok: true; pid: number; startTime?: number; bootId?: string }
+    | { ok: false; error: string }
+  > {
     if (this.#options.startGate !== undefined) await this.#options.startGate(digest)
     if (this.#options.failStartFor?.has(digest) === true) {
       return { ok: false, error: 'fixture start failure' }
     }
-    this.#pid += 1
+    const record = this.table.spawn(digest, nonce)
+    this.#pid = record.pid
     this.#running = true
-    this.started.push({ digest, nonce, pid: this.#pid })
+    this.started.push({ digest, nonce, pid: record.pid })
     this.#options.onStart?.(digest)
-    return { ok: true, pid: this.#pid }
+    return {
+      ok: true,
+      pid: record.pid,
+      startTime: record.startTime,
+      bootId: record.bootId,
+    }
   }
 
   async awaitReady(
-    _pid: number,
-    _nonce: string,
+    pid: number,
+    nonce: string,
     _timeoutMs: number,
   ): Promise<{ ok: true } | { ok: false; code: string }> {
-    if (this.#options.failReadyFor?.has(this.started[this.started.length - 1]?.digest ?? '') === true) {
+    await this.#options.onAwaitReady?.(pid, nonce)
+    const record = this.table.records.get(pid)
+    if (
+      record !== undefined &&
+      this.#options.failReadyFor?.has(record.digest) === true
+    ) {
       return { ok: false, code: 'BROKER_NOT_READY' }
     }
     return { ok: true }
@@ -190,16 +304,53 @@ export class RecordingBroker implements OtaBrokerPort {
 
   async stop(options: { force: boolean }): Promise<{ stopped: boolean; forced: boolean }> {
     this.stopped.push({ force: options.force })
+    if (this.#pid > 0) this.table.kill(this.#pid)
     this.#running = false
     return { stopped: true, forced: options.force }
   }
 
   async checkpoint(): Promise<void> {
     this.checkpoints += 1
+    await this.#options.onCheckpoint?.()
   }
 
   async markUncertain(taskIds: readonly string[]): Promise<void> {
     this.uncertain.push([...taskIds])
+  }
+
+  async inspectOwned(facts: BrokerOwnershipFacts): Promise<BrokerInspection> {
+    return this.#options.onInspect?.(facts) ?? this.table.inspect(facts)
+  }
+
+  async scanOwned(options: {
+    nonce: string
+    digest: string
+    bootId?: string
+  }): Promise<BrokerScanResult> {
+    return this.table.scan(options)
+  }
+
+  async stopOwned(
+    facts: BrokerOwnershipFacts,
+    _options?: { force?: boolean; timeoutMs?: number },
+  ): Promise<BrokerStopOwnedResult> {
+    this.stoppedOwned.push(facts)
+    await this.#options.onStopOwned?.(facts)
+    const override = this.#options.stopOwnedResult?.(facts)
+    if (override !== undefined) return override
+    const inspection = await this.inspectOwned(facts)
+    if (inspection.status === 'unknown') {
+      return { status: 'unknown', reason: inspection.reason }
+    }
+    if (inspection.status === 'gone') {
+      if (inspection.reason === 'pid_reused' || inspection.reason === 'nonce_mismatch') {
+        return { status: 'unknown', reason: inspection.reason }
+      }
+      return { status: 'stopped', forced: false }
+    }
+    this.table.kill(facts.pid)
+    this.#running = false
+    return { status: 'stopped', forced: true }
   }
 
   running(): boolean {
@@ -208,6 +359,16 @@ export class RecordingBroker implements OtaBrokerPort {
 
   pid(): number | undefined {
     return this.#running ? this.#pid : undefined
+  }
+
+  /** Simulated external SIGKILL (a real test can also kill a real process). */
+  crash(pid?: number): void {
+    if (pid !== undefined) {
+      this.table.kill(pid)
+    } else if (this.#pid > 0) {
+      this.table.kill(this.#pid)
+    }
+    this.#running = false
   }
 }
 

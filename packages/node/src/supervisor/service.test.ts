@@ -18,6 +18,7 @@ import {
   type HandoverJournal,
 } from './handover.js'
 import { SupervisorService } from './service.js'
+import { upgradeCommand } from './test-helpers/ota-fixtures.js'
 
 const DEVICE_ID = 'dev_testnode'
 const ENROLLMENT_ID = 'enr_test'
@@ -237,6 +238,25 @@ describe('SupervisorService', () => {
         expectedNonce: 'e'.repeat(32),
       }),
     ).toEqual({ ok: false, code: 'HANDSHAKE_NONCE_MISMATCH' })
+  })
+
+  it('refuses a default broker start while an OTA intent owns the slot', async () => {
+    service = new SupervisorService({
+      ...serviceOptions(RELEASE_DIGEST),
+      broker: { command: join(home, 'does-not-exist', 'run.sh') },
+    })
+    const registration = service.store.registerIntent(
+      upgradeCommand({
+        operationId: 'op-busy-entry',
+        currentDigest: RELEASE_DIGEST,
+        targetDigest: 'c'.repeat(64),
+      }),
+    )
+    expect(registration.outcome).toBe('inserted')
+
+    expect(await service.startBroker()).toEqual({ ok: false, error: 'OPERATION_BUSY' })
+    expect(service.broker?.running).toBe(false)
+    expect(service.broker?.lastExit).toBeUndefined()
   })
 
   it('exposes a 0600 local IPC socket with a closed op set', async () => {
