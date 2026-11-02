@@ -344,6 +344,10 @@ export class NodeSessionHandler {
       this.#deps.outbox.sendReject(connection, 'CONSUMERS_NOT_READY')
       return
     }
+    if (connection.phase === 'active') {
+      // Idempotent replay: never emit a second maintenance-ready projection.
+      return
+    }
     connection.phase = 'active'
     connection.lastSeenAt = nowIso()
     sendMaintenanceAdmission(
@@ -641,7 +645,7 @@ export class NodeSessionHandler {
   #handleReady(connection: SecureConnection, envelope: EnvelopeV2): void {
     if (envelope.type !== 'device.ready') return
     const payload: ReadyV2Payload = envelope.payload
-    if (connection.phase !== 'admitted') {
+    if (connection.phase !== 'admitted' && connection.phase !== 'active') {
       this.#deps.outbox.sendReject(connection, 'DEVICE_PENDING', envelope.messageId)
       return
     }
@@ -660,6 +664,12 @@ export class NodeSessionHandler {
     if (!this.#deps.isConsumersReady()) {
       // Consumers not loaded: never mark active, node retries after re-admission.
       this.#deps.outbox.sendReject(connection, 'CONSUMERS_NOT_READY', envelope.messageId)
+      return
+    }
+    if (connection.phase === 'active') {
+      // Idempotent replay of a ready echo that already made this connection
+      // active. Acknowledge by doing nothing: no reject and no second active
+      // projection.
       return
     }
 

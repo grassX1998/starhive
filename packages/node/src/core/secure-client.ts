@@ -143,10 +143,22 @@ export function buildPinnedTlsOptions(tls: NodeSecureTlsOptions): ClientOptions 
 
 function isTransportControlFrame(
   value: unknown,
-): value is { kind: 'transport.ack' | 'transport.reject'; messageId?: string; duplicate?: boolean } {
+): value is {
+  kind: 'transport.ack' | 'transport.reject'
+  messageId?: string
+  duplicate?: boolean
+  error?: unknown
+} {
   if (typeof value !== 'object' || value === null) return false
   const kind = (value as Record<string, unknown>).kind
   return kind === 'transport.ack' || kind === 'transport.reject'
+}
+
+/** Extract the reject code from a `transport.reject` error object. */
+function rejectCodeOf(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
+  const code = (error as { code?: unknown }).code
+  return typeof code === 'string' ? code : undefined
 }
 
 /** Inbound direction with the reconcile request/response exception. */
@@ -179,7 +191,6 @@ export class NodeSecureClient {
   #phase: SecureNodePhase = 'idle'
   #connectionEpoch: string | undefined
   #approvalRevision: number | undefined
-  #readySentFor: string | undefined
 
   constructor(options: NodeSecureClientOptions) {
     this.#options = options
@@ -465,8 +476,10 @@ export class NodeSecureClient {
         // Only the authenticated control peer's ack completes a durable row.
         this.store.markOutboxAcked(raw.messageId)
       } else if (raw.kind === 'transport.reject') {
+        const code = rejectCodeOf(raw.error)
         this.#logger.warn('[starhive-node-core] control rejected node envelope', {
           messageId: raw.messageId,
+          ...(code === undefined ? {} : { code }),
         })
       }
       return
@@ -546,21 +559,20 @@ export class NodeSecureClient {
         this.durable.stop()
         this.#setPhase('admitted')
         // Plugins are already assembled in this process; echo readiness only.
-        const marker = `${payload.connectionEpoch}:${payload.approvalRevision}`
-        if (this.#readySentFor !== marker) {
-          this.#readySentFor = marker
-          this.#setPhase('ready')
-          this.sendVolatile(
-            this.#buildEnvelope('device.ready', {
-              deviceId: this.#options.deviceId,
-              connectionEpoch: payload.connectionEpoch,
-              approvalRevision: payload.approvalRevision,
-              releaseDigest: this.#options.releaseDigest,
-              plugins: [...this.#options.plugins],
-              checksPassed: this.#options.checksPassed ?? true,
-            }),
-          )
-        }
+        // A re-sent approved (control finished loading consumers, or a
+        // same-epoch replay) must elicit a fresh ready unless this exact
+        // approval already made the connection active above.
+        this.#setPhase('ready')
+        this.sendVolatile(
+          this.#buildEnvelope('device.ready', {
+            deviceId: this.#options.deviceId,
+            connectionEpoch: payload.connectionEpoch,
+            approvalRevision: payload.approvalRevision,
+            releaseDigest: this.#options.releaseDigest,
+            plugins: [...this.#options.plugins],
+            checksPassed: this.#options.checksPassed ?? true,
+          }),
+        )
         return
       }
       case 'active':

@@ -353,9 +353,23 @@ export class ControlTransportServer {
     this.#consumersReady = true
     this.drainer.markReady()
     // A node may have sent ready while consumers were still loading: re-send the
-    // approved admission so it can echo readiness again.
+    // approved admission so it can echo readiness again. Each channel speaks its
+    // own admission protocol, and both clients dedupe the ready echo by
+    // `epoch:revision`, so the resend must mint a fresh epoch to be heard.
     for (const connection of this.#registry.listAll()) {
-      if (connection.phase === 'admitted') sendApprovedAdmission(this.#outbox, connection, true, this.#logger)
+      if (connection.phase !== 'admitted') continue
+      if (connection.channel === 'maintenance') {
+        connection.connectionEpoch = randomUUID()
+        sendMaintenanceAdmission(
+          this.#outbox,
+          connection,
+          'approved',
+          connection.connectionEpoch,
+          this.#logger,
+        )
+        continue
+      }
+      sendApprovedAdmission(this.#outbox, connection, false, this.#logger)
     }
   }
 

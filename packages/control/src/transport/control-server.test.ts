@@ -6,25 +6,33 @@
  * exactly as in production. Every fake only replaces the devices-domain
  * admission provider and the consumers.
  */
+import { X509Certificate } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { request as httpsRequest } from 'node:https'
+import { createServer as createHttpsServer, request as httpsRequest } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  NODE_PLUGIN_NAMES,
   envelopeV2Schema,
   newCorrelationId,
   newMessageId,
   ttyStreamIdFor,
   type EnvelopeV2,
 } from '@starhive/contracts'
-import { WebSocket } from 'ws'
+import { NodeSecureClient } from '@starhive/node'
+import { WebSocket, WebSocketServer } from 'ws'
 import { rawRows } from '../core/store/test-helpers.js'
 import { StoreService } from '../core/store/service.js'
 import { ControlTransportServer } from './control/server.js'
 import type { AuthenticatedMessageContext } from './control/types.js'
 import { TransportPathAcl } from './control/path-acl.js'
-import { issueDeviceCertificate, ensureControlPki, type PkiPaths } from './pki.js'
+import {
+  issueDeviceCertificate,
+  ensureControlPki,
+  spkiSha256,
+  type PkiPaths,
+} from './pki.js'
 import type { AdmissionDecision } from './control/types.js'
 
 const SILENT = { info: () => {}, warn: () => {}, error: () => {} }
@@ -37,6 +45,8 @@ interface DeviceFixture {
   readonly deviceId: string
   readonly key: string
   readonly cert: string
+  readonly keyPath: string
+  readonly certPath: string
   readonly serial: string
 }
 
@@ -45,16 +55,20 @@ let store: StoreService
 let pki: PkiPaths
 let server: ControlTransportServer
 let clients: TestClient[]
+let nodeClients: NodeSecureClient[]
 let decisions: Map<string, AdmissionDecision>
 
 function buildServer(
-  options: { readonly httpRoutes?: import('./control/types.js').TransportHttpRouteSpec[] } = {},
+  options: {
+    readonly httpRoutes?: import('./control/types.js').TransportHttpRouteSpec[]
+    readonly port?: number
+  } = {},
 ): ControlTransportServer {
   return new ControlTransportServer({
     store,
     pki,
     host: '127.0.0.1',
-    port: 0,
+    port: options.port ?? 0,
     path: '/node',
     bootId: '00000000-0000-4000-8000-0000000000ff',
     drainIntervalMs: 0,
@@ -74,6 +88,7 @@ beforeEach(async () => {
   pki = ensureControlPki({ home, serverHost: '127.0.0.1' })
   decisions = new Map()
   clients = []
+  nodeClients = []
   server = buildServer()
   await server.start()
   // These tests exercise post-admission traffic; consumers are always ready.
@@ -81,6 +96,13 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  for (const client of nodeClients.splice(0)) {
+    try {
+      client.close()
+    } catch {
+      // already closed
+    }
+  }
   for (const client of clients.splice(0)) client.close()
   await server.stop()
   store.close()
@@ -104,6 +126,8 @@ function issue(deviceId: string, options: { serial?: string } = {}): DeviceFixtu
     deviceId,
     key: readFileSync(issued.keyPath, 'utf8'),
     cert: readFileSync(issued.certPath, 'utf8'),
+    keyPath: issued.keyPath,
+    certPath: issued.certPath,
     serial: issued.identity.serial,
   }
 }
@@ -333,6 +357,132 @@ async function activate(
       (frame.payload as { phase?: string }).phase === 'active',
   )
   return { client, epoch, bootId }
+}
+
+async function waitForCondition(
+  predicate: () => boolean,
+  timeoutMs = 5_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('timed out waiting for condition')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+/** Real broker client against the running control transport. */
+function startSecureClient(
+  device: DeviceFixture,
+  options: {
+    readonly onPhase?: (phase: string) => void
+    readonly onActive?: () => void
+    readonly serverUrl?: string
+  } = {},
+): NodeSecureClient {
+  const client = new NodeSecureClient({
+    serverUrl:
+      options.serverUrl ?? `wss://127.0.0.1:${String(server.port)}/node`,
+    deviceId: device.deviceId,
+    enrollmentId: ENROLLMENT,
+    releaseDigest: RELEASE,
+    hostname: 'passthrough-fixture',
+    platform: 'linux',
+    arch: 'x64',
+    capabilities: {},
+    tls: {
+      caPath: pki.caCertPath,
+      certPath: device.certPath,
+      keyPath: device.keyPath,
+      controlSpkiSha256: spkiSha256(
+        new X509Certificate(readFileSync(pki.serverCertPath)),
+      ),
+    },
+    home: join(home, 'node-home', device.deviceId),
+    heartbeatIntervalMs: 0,
+    reconnectDelayMs: 20,
+    reconnectMaxDelayMs: 40,
+    reconnectJitterMs: 0,
+    plugins: NODE_PLUGIN_NAMES.map((name) => ({ name, version: '0.1.0' })),
+    checksPassed: true,
+    ...(options.onPhase === undefined ? {} : { onPhase: options.onPhase }),
+    ...(options.onActive === undefined ? {} : { onActive: options.onActive }),
+  })
+  nodeClients.push(client)
+  client.start()
+  return client
+}
+
+interface FakeControl {
+  readonly url: string
+  readonly frames: Record<string, unknown>[]
+  send(frame: unknown): void
+  close(): Promise<void>
+}
+
+/**
+ * Plain WebSocket control that only speaks the control→node direction. It signs
+ * with the control PKI so the real broker's SPKI pin and hostname check pass.
+ */
+async function startFakeControl(): Promise<FakeControl> {
+  const httpsServer = createHttpsServer({
+    key: readFileSync(pki.serverKeyPath),
+    cert: readFileSync(pki.serverCertPath),
+    ca: readFileSync(pki.caCertPath),
+  })
+  const wss = new WebSocketServer({ server: httpsServer })
+  const frames: Record<string, unknown>[] = []
+  let socket: WebSocket | undefined
+  wss.on('connection', (candidate) => {
+    socket = candidate
+    candidate.on('message', (data) => {
+      frames.push(JSON.parse(String(data)) as Record<string, unknown>)
+    })
+  })
+  await new Promise<void>((resolve) => {
+    httpsServer.listen(0, '127.0.0.1', resolve)
+  })
+  const address = httpsServer.address()
+  if (address === null || typeof address === 'string') {
+    throw new Error('fake control did not bind a port')
+  }
+  return {
+    url: `wss://127.0.0.1:${String(address.port)}/node`,
+    frames,
+    send: (frame) => {
+      if (socket === undefined) throw new Error('fake control has no connection')
+      socket.send(JSON.stringify(frame))
+    },
+    close: () =>
+      new Promise<void>((resolve) => {
+        for (const candidate of wss.clients) candidate.terminate()
+        wss.close(() => {
+          httpsServer.close(() => resolve())
+        })
+      }),
+  }
+}
+
+function admissionEnvelope(
+  deviceId: string,
+  phase: 'approved' | 'active',
+  epoch: string,
+  revision = 3,
+): EnvelopeV2 {
+  return envelopeV2Schema.parse({
+    v: 2,
+    type: 'device.admission',
+    messageId: newMessageId(),
+    correlationId: newCorrelationId(),
+    sentAt: new Date().toISOString(),
+    payload: {
+      deviceId,
+      enrollmentId: ENROLLMENT,
+      approvalRevision: revision,
+      phase,
+      connectionEpoch: epoch,
+      heartbeatIntervalMs: 30_000,
+    },
+  })
 }
 
 function inboxCount(table: 'transport_inbox' | 'transport_durable_inbox'): number {
@@ -785,6 +935,270 @@ describe('ControlTransportServer channels', () => {
     expect((frame.payload as { maintenanceEpoch: string }).maintenanceEpoch).toBe(
       EPOCH_OTHER,
     )
+  })
+})
+
+describe('consumer readiness recovery', () => {
+  it('resumes a broker that sent ready before consumers loaded, without a reconnect', async () => {
+    await server.stop()
+    server = buildServer()
+    await server.start()
+
+    const device = issue('dev_ready_before_consumers')
+    const phases: string[] = []
+    const readyEpochs: string[] = []
+    let client: NodeSecureClient
+    client = startSecureClient(device, {
+      onPhase: (phase) => {
+        phases.push(phase)
+        if (phase === 'ready') readyEpochs.push(client.connectionEpoch ?? '')
+      },
+    })
+
+    // The broker registered and echoed ready while consumers were still loading.
+    await waitForCondition(() => readyEpochs.length === 1)
+    expect(server.getConnectionPhase(device.deviceId)).toBe('admitted')
+    expect(server.consumersReady).toBe(false)
+
+    server.markConsumersReady()
+    await waitForCondition(
+      () => server.getConnectionPhase(device.deviceId) === 'active',
+    )
+
+    // The re-sent approval minted a new epoch, so the broker echoed ready again
+    // on the same socket; it never had to reconnect.
+    expect(readyEpochs).toHaveLength(2)
+    expect(readyEpochs[1]).not.toBe(readyEpochs[0])
+    expect(client.connectionEpoch).toBe(readyEpochs[1])
+    expect(phases.filter((phase) => phase === 'connecting')).toHaveLength(1)
+    expect(
+      server.listConnections().filter((entry) => entry.channel === 'node'),
+    ).toHaveLength(1)
+  })
+
+  it('resumes /node and /maintenance with their own admission protocols', async () => {
+    await server.stop()
+    server = buildServer()
+    await server.start()
+
+    const device = issue('dev_ready_both_channels')
+    const node = await TestClient.connect(
+      `wss://127.0.0.1:${String(server.port)}/node`,
+      device,
+    )
+    clients.push(node)
+    node.send(registerEnvelope(device.deviceId, BOOT, { maintenance: true }))
+    const nodeApproved = await node.waitFor(
+      (frame) =>
+        frame.type === 'device.admission' &&
+        (frame.payload as { phase?: string }).phase === 'approved',
+    )
+    const nodeEpoch = (nodeApproved.payload as { connectionEpoch: string })
+      .connectionEpoch
+    node.send(readyEnvelope(device.deviceId, BOOT, nodeEpoch, 3))
+    await node.waitFor(
+      (frame) =>
+        frame.kind === 'transport.reject' &&
+        (frame.error as { code?: string }).code === 'CONSUMERS_NOT_READY',
+    )
+
+    const maintenance = await TestClient.connect(
+      `wss://127.0.0.1:${String(server.port)}/maintenance`,
+      device,
+    )
+    clients.push(maintenance)
+    maintenance.send(
+      maintenanceFrame('maintenance.register', {
+        deviceId: device.deviceId,
+        enrollmentId: ENROLLMENT,
+        bootId: BOOT,
+        protocolVersion: 2,
+        maintenanceEpoch: EPOCH_OTHER,
+        releaseDigest: RELEASE,
+        supervisorVersion: '0.0.0',
+      }),
+    )
+    await maintenance.waitFor(
+      (frame) =>
+        frame.type === 'maintenance.admission' &&
+        (frame.payload as { phase?: string }).phase === 'approved',
+    )
+    maintenance.send(
+      maintenanceFrame('maintenance.ready', {
+        deviceId: device.deviceId,
+        maintenanceEpoch: EPOCH_OTHER,
+        approvalRevision: 3,
+        releaseDigest: RELEASE,
+        checksPassed: true,
+      }),
+    )
+    await maintenance.waitFor(
+      (frame) =>
+        frame.kind === 'transport.reject' &&
+        (frame.error as { code?: string }).code === 'CONSUMERS_NOT_READY',
+    )
+
+    const nodeFrom = node.frames.length
+    const maintenanceFrom = maintenance.frames.length
+    server.markConsumersReady()
+
+    const reApproved = await node.waitFor(
+      (frame) =>
+        frame.type === 'device.admission' &&
+        (frame.payload as { phase?: string }).phase === 'approved' &&
+        (frame.payload as { connectionEpoch?: string }).connectionEpoch !==
+          nodeEpoch,
+      nodeFrom,
+    )
+    const nextNodeEpoch = (reApproved.payload as { connectionEpoch: string })
+      .connectionEpoch
+    const maintenanceApproved = await maintenance.waitFor(
+      (frame) =>
+        frame.type === 'maintenance.admission' &&
+        (frame.payload as { phase?: string }).phase === 'approved',
+      maintenanceFrom,
+    )
+    const nextMaintenanceEpoch = (
+      maintenanceApproved.payload as { maintenanceEpoch: string }
+    ).maintenanceEpoch
+    expect(nextMaintenanceEpoch).not.toBe(EPOCH_OTHER)
+
+    // No cross-channel protocol leak in either direction.
+    expect(
+      maintenance.frames
+        .slice(maintenanceFrom)
+        .some((frame) => frame.type === 'device.admission'),
+    ).toBe(false)
+    expect(
+      node.frames
+        .slice(nodeFrom)
+        .some((frame) => frame.type === 'maintenance.admission'),
+    ).toBe(false)
+
+    node.send(readyEnvelope(device.deviceId, BOOT, nextNodeEpoch, 3))
+    await node.waitFor(
+      (frame) =>
+        frame.type === 'device.admission' &&
+        (frame.payload as { phase?: string }).phase === 'active',
+      nodeFrom,
+    )
+    maintenance.send(
+      maintenanceFrame('maintenance.ready', {
+        deviceId: device.deviceId,
+        maintenanceEpoch: nextMaintenanceEpoch,
+        approvalRevision: 3,
+        releaseDigest: RELEASE,
+        checksPassed: true,
+      }),
+    )
+    await maintenance.waitFor(
+      (frame) =>
+        frame.type === 'maintenance.admission' &&
+        (frame.payload as { phase?: string }).phase === 'active',
+      maintenanceFrom,
+    )
+    expect(server.getConnectionPhase(device.deviceId)).toBe('active')
+    expect(
+      server.getMaintenanceEpoch(device.deviceId, ENROLLMENT),
+    ).toBe(nextMaintenanceEpoch)
+  })
+
+  it('treats a replayed ready for an already active connection as idempotent', async () => {
+    const device = issue('dev_ready_replay')
+    const { client, epoch } = await activate(device)
+
+    const from = client.frames.length
+    client.send(readyEnvelope(device.deviceId, BOOT, epoch, 3))
+    await new Promise((resolve) => setTimeout(resolve, 150))
+
+    expect(
+      client.frames
+        .slice(from)
+        .some((frame) => frame.kind === 'transport.reject'),
+    ).toBe(false)
+    expect(server.getConnectionPhase(device.deviceId)).toBe('active')
+  })
+
+  it('recovers an active device after a control restart and consumer race', async () => {
+    const device = issue('dev_ready_restart')
+    const port = server.port
+    if (port === undefined) throw new Error('server is not listening')
+    const readyEpochs: string[] = []
+    let client: NodeSecureClient
+    client = startSecureClient(device, {
+      onPhase: (phase) => {
+        if (phase === 'ready') readyEpochs.push(client.connectionEpoch ?? '')
+      },
+    })
+    await waitForCondition(
+      () => server.getConnectionPhase(device.deviceId) === 'active',
+    )
+    expect(readyEpochs).toHaveLength(1)
+
+    // Rebuild the server on the same port with consumers not yet ready, exactly
+    // like a control process restart: the broker reconnects by itself.
+    await server.stop()
+    server = buildServer({ port })
+    await server.start()
+    await waitForCondition(() => readyEpochs.length === 2)
+    expect(server.getConnectionPhase(device.deviceId)).toBe('admitted')
+    expect(server.consumersReady).toBe(false)
+
+    server.markConsumersReady()
+    await waitForCondition(
+      () => server.getConnectionPhase(device.deviceId) === 'active',
+    )
+    expect(readyEpochs).toHaveLength(3)
+    expect(readyEpochs[2]).not.toBe(readyEpochs[1])
+    expect(client.isActive).toBe(true)
+  })
+
+  it('re-echoes ready for a same-epoch approval resend and ignores it once active', async () => {
+    const device = issue('dev_broker_replay')
+    const epoch = '00000000-0000-4000-8000-000000000011'
+    const fake = await startFakeControl()
+    try {
+      let activations = 0
+      const phases: string[] = []
+      const client = startSecureClient(device, {
+        serverUrl: fake.url,
+        onActive: () => {
+          activations += 1
+        },
+        onPhase: (phase) => {
+          phases.push(phase)
+        },
+      })
+      const readyCount = (): number =>
+        fake.frames.filter((frame) => frame.type === 'device.ready').length
+
+      await waitForCondition(() => fake.frames.some((frame) => frame.type === 'device.register'))
+      fake.send(admissionEnvelope(device.deviceId, 'approved', epoch))
+      await waitForCondition(() => readyCount() === 1)
+
+      // Old control re-sends the same epoch while consumers load; the broker
+      // must not suppress ready by `epoch:revision`.
+      fake.send(admissionEnvelope(device.deviceId, 'approved', epoch))
+      await waitForCondition(() => readyCount() === 2)
+
+      fake.send(admissionEnvelope(device.deviceId, 'active', epoch))
+      await waitForCondition(() => client.isActive)
+      expect(activations).toBe(1)
+
+      // Same-epoch replay for an active connection stays a no-op (anti-replay).
+      const afterActive = readyCount()
+      fake.send(admissionEnvelope(device.deviceId, 'approved', epoch))
+      fake.send(admissionEnvelope(device.deviceId, 'active', epoch))
+      await new Promise((resolve) => setTimeout(resolve, 150))
+
+      expect(client.isActive).toBe(true)
+      expect(client.connectionEpoch).toBe(epoch)
+      expect(readyCount()).toBe(afterActive)
+      expect(activations).toBe(1)
+      expect(phases.filter((phase) => phase === 'active')).toHaveLength(1)
+    } finally {
+      await fake.close()
+    }
   })
 })
 
