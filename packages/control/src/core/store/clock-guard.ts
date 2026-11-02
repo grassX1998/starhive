@@ -12,9 +12,17 @@
  * authorization in the scope documented by the plan.
  *
  * Persistence is deliberately independent of business transactions: the only
- * write path is {@link ClockGuardPort.commit}, which the store implements as
+ * write path is {@link ClockStorePort.commit}, which the store implements as
  * its own `withTx()`. A pause marker therefore survives a business rollback and
  * a process restart. A load or write failure refuses new authorization.
+ *
+ * A detection found by {@link ClockGuard.assertStillSafe} is committed on the
+ * next microtask, i.e. after the synchronous business transaction has rolled
+ * back. A process kill between that rollback and the microtask would lose the
+ * detection, so {@link ClockGuard.assertSafe} pre-writes an in-flight fence in
+ * its own commit and {@link ClockGuard.settle} clears it after the transaction.
+ * Startup that finds an uncleared fence pauses with `FENCE_UNCLEARED` and only
+ * clears it through the normal healthy-observation window.
  *
  * This is **not** an NTP client and never claims the clock is synchronized:
  * the very first deployment only starts observing (`observing: true`).
@@ -40,6 +48,7 @@ export const DEFAULT_REFUSAL_AUDIT_INTERVAL_MS = 60_000
 export type ClockGuardReason =
   | 'CLOCK_ROLLBACK'
   | 'FUTURE_WATERMARK'
+  | 'FENCE_UNCLEARED'
   | 'STATE_UNREADABLE'
   | 'STATE_WRITE_FAILED'
 
@@ -51,6 +60,13 @@ export interface ClockGuardState {
   readonly paused: boolean
   readonly reason?: ClockGuardReason
   readonly pausedAt?: string
+  /**
+   * Start of an authorization window written by {@link ClockGuard.assertSafe}.
+   * A row that still carries it at startup never reached `settle()`.
+   */
+  readonly fenceAt?: string
+  /** Diagnostic label of the open window (never sensitive material). */
+  readonly fenceCtx?: string
   readonly updatedAt: string
 }
 
@@ -101,6 +117,14 @@ export interface ClockGuardPort {
   assertSafe(context: string): number
   /** Re-check immediately before a commit; may persist a new detection outside it. */
   assertStillSafe(context: string): number
+  /**
+   * Close an authorization window after its business transaction settled
+   * (success and rollback). Runs outside the transaction, commits pending
+   * pause/clear state and clears the in-flight fence; a failed write keeps
+   * every later authorization refused. Never throws, so it is safe in
+   * `finally` without masking the original error.
+   */
+  settle(context?: string): void
   /** Non-retreating security time for persisted deadlines. */
   now(): number
   /** Monotonic elapsed milliseconds since guard construction. */
@@ -171,6 +195,9 @@ export class ClockGuard {
   #paused = false
   #reason: ClockGuardReason | undefined
   #pausedAt: string | undefined
+  /** In-flight authorization window; persisted with every commit while open. */
+  #fenceAt: string | undefined
+  #fenceCtx: string | undefined
   /** Persisted state could not be read; every authorization is refused. */
   #loadFailed = false
   /** Persisted state could not be written; every authorization is refused. */
@@ -227,10 +254,12 @@ export class ClockGuard {
   }
 
   /**
-   * Persist the high-water mark and allow one authorization.
+   * Persist the high-water mark, open the in-flight fence and allow one
+   * authorization.
    *
-   * Must be called outside a business transaction: the pause marker commits in
-   * its own transaction and must not roll back with the business write.
+   * Must be called outside a business transaction: the state (including the
+   * fence) commits in its own transaction, so a business rollback cannot erase
+   * it. The caller must call {@link settle} once its transaction has settled.
    */
   assertSafe(context: string): number {
     this.#ensureLoaded()
@@ -248,7 +277,14 @@ export class ClockGuard {
         throw this.#unsafeError(context)
       }
     }
+    // Pre-write the fence in the same independent commit as the watermark: a
+    // kill after the business rollback but before the detection microtask can
+    // then never look like a clean shutdown.
+    this.#fenceAt = iso(this.#securityMs)
+    this.#fenceCtx = context
     if (!this.#tryCommit()) {
+      this.#fenceAt = undefined
+      this.#fenceCtx = undefined
       this.#refuse(context)
       throw new ClockUnsafeError(
         'STATE_WRITE_FAILED',
@@ -276,6 +312,33 @@ export class ClockGuard {
       throw this.#unsafeError(context)
     }
     return this.#securityMs
+  }
+
+  /**
+   * Close the authorization window opened by {@link assertSafe}.
+   *
+   * Called synchronously after the business transaction settled (success or
+   * rollback). Commits pending pause/clear state plus the watermark in its own
+   * transaction and clears the fence, so a crash right after a rollback no
+   * longer depends on the microtask. A failed write sets the write-failure
+   * state, which refuses every later authorization. Never throws.
+   */
+  settle(context?: string): void {
+    // Without a readable state we cannot know whether a fence exists; writing
+    // now could erase one we never observed. Stay fail-closed instead.
+    if (this.#loadFailed) return
+    if (
+      this.#fenceAt === undefined &&
+      !this.#pendingDetection &&
+      !this.#pendingClear
+    ) {
+      return
+    }
+    this.#sample()
+    const audit = this.#pendingAudit(context)
+    this.#fenceAt = undefined
+    this.#fenceCtx = undefined
+    this.#tryCommit(audit)
   }
 
   /** Security time for comparing persisted UTC deadlines. */
@@ -320,30 +383,37 @@ export class ClockGuard {
     this.#paused = false
     this.#reason = undefined
     this.#pausedAt = undefined
+    this.#fenceAt = undefined
+    this.#fenceCtx = undefined
     if (state === undefined) {
       // First deployment: observe from the current wall value only.
       this.#observing = true
       return
     }
     this.#observing = false
+    this.#fenceAt = state.fenceAt
+    this.#fenceCtx = state.fenceCtx
     this.#watermarkMs = Math.max(this.#watermarkMs, state.watermarkMs)
     this.#securityMs = Math.max(this.#securityMs, state.watermarkMs)
-    if (state.watermarkMs > this.#anchorWallMs + this.#thresholdMs) {
+    if (state.paused) {
+      // Already durable: do not audit the same episode a second time.
       this.#paused = true
-      if (state.paused) {
-        // Already durable: do not audit the same episode a second time.
-        this.#reason = state.reason ?? 'CLOCK_ROLLBACK'
-        this.#pausedAt = state.pausedAt ?? iso(this.#anchorWallMs)
-        return
-      }
+      this.#reason = state.reason ?? 'CLOCK_ROLLBACK'
+      this.#pausedAt = state.pausedAt ?? iso(this.#anchorWallMs)
+    } else if (state.fenceAt !== undefined) {
+      // An authorization window never reached settle(): the process died
+      // between a business rollback and the independent detection commit. Do
+      // not trust the store's clock until the normal observation window held.
+      this.#paused = true
+      this.#reason = 'FENCE_UNCLEARED'
+      this.#pausedAt = state.fenceAt
+      this.#pendingDetection = true
+    } else if (state.watermarkMs > this.#anchorWallMs + this.#thresholdMs) {
+      this.#paused = true
       this.#reason = 'FUTURE_WATERMARK'
       this.#pausedAt = state.pausedAt ?? iso(this.#anchorWallMs)
       // The start-up read is itself a detection; audit it on first commit.
       this.#pendingDetection = true
-    } else if (state.paused) {
-      this.#paused = true
-      this.#reason = state.reason ?? 'CLOCK_ROLLBACK'
-      this.#pausedAt = state.pausedAt ?? iso(this.#anchorWallMs)
     }
   }
 
@@ -386,11 +456,14 @@ export class ClockGuard {
           this.#releaseCandidateMonoNs = monoNs
         } else if (
           Number(monoNs - this.#releaseCandidateMonoNs) / 1_000_000 >=
-          this.#releaseWindowMs
+            this.#releaseWindowMs &&
+          this.#fenceAgeOk()
         ) {
           this.#paused = false
           this.#reason = undefined
           this.#pausedAt = undefined
+          this.#fenceAt = undefined
+          this.#fenceCtx = undefined
           this.#releaseCandidateMonoNs = undefined
           this.#pendingClear = true
         }
@@ -409,17 +482,31 @@ export class ClockGuard {
     }
   }
 
-  #pendingAudit(): ClockGuardAudit | undefined {
+  /**
+   * A fence may only clear after the observation window, not merely once the
+   * wall caught up: the window is what re-establishes trust in a store whose
+   * last authorization never settled.
+   */
+  #fenceAgeOk(): boolean {
+    if (this.#reason !== 'FENCE_UNCLEARED' || this.#fenceAt === undefined) return true
+    const fenceAt = Date.parse(this.#fenceAt)
+    return (
+      Number.isFinite(fenceAt) &&
+      this.#securityMs - fenceAt >= this.#releaseWindowMs
+    )
+  }
+
+  #pendingAudit(context?: string): ClockGuardAudit | undefined {
     if (this.#pendingDetection) {
       return {
         action: 'clock.unsafe.detected',
-        detail: this.#auditDetail(),
+        detail: this.#auditDetail(context),
       }
     }
     if (this.#pendingClear) {
       return {
         action: 'clock.unsafe.cleared',
-        detail: this.#auditDetail(),
+        detail: this.#auditDetail(context),
       }
     }
     return undefined
@@ -442,6 +529,8 @@ export class ClockGuard {
       paused: this.#paused,
       ...(this.#reason === undefined ? {} : { reason: this.#reason }),
       ...(this.#pausedAt === undefined ? {} : { pausedAt: this.#pausedAt }),
+      ...(this.#fenceAt === undefined ? {} : { fenceAt: this.#fenceAt }),
+      ...(this.#fenceCtx === undefined ? {} : { fenceCtx: this.#fenceCtx }),
       updatedAt: iso(this.#securityMs),
     }
   }

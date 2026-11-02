@@ -409,12 +409,29 @@ export class BootstrapEnrollmentService {
     }
   }
 
+  /**
+   * Close the authorization window after its transaction settled. Runs in
+   * `finally` on success and rollback; the guard handles write failure
+   * fail-closed and this helper never throws.
+   */
+  #settleClock(context: string): void {
+    this.#clock?.settle(context)
+  }
+
   // -------------------------------------------------------------------------
   // ticket lifecycle (management API, WP04b)
   // -------------------------------------------------------------------------
 
   createTicket(input: CreateTicketInput = {}): CreatedTicket {
     this.#assertClock('enrollment.ticket.create')
+    try {
+      return this.#createTicket(input)
+    } finally {
+      this.#settleClock('enrollment.ticket.create')
+    }
+  }
+
+  #createTicket(input: CreateTicketInput = {}): CreatedTicket {
     const now = this.#nowMs()
     this.expireTickets(now)
     const purpose = input.purpose ?? 'join'
@@ -580,6 +597,14 @@ export class BootstrapEnrollmentService {
   /** Redeem a ticket; returns only after the certificate is persisted. */
   async claim(body: BootstrapClaimBody): Promise<BootstrapClaimResult> {
     this.#assertClock('enrollment.ticket.claim')
+    try {
+      return await this.#claim(body)
+    } finally {
+      this.#settleClock('enrollment.ticket.claim')
+    }
+  }
+
+  async #claim(body: BootstrapClaimBody): Promise<BootstrapClaimResult> {
     const now = this.#nowMs()
     if (
       !this.#claimLimiter.take(
@@ -619,6 +644,14 @@ export class BootstrapEnrollmentService {
   /** Recover a claim whose response was lost; the ticket is not reusable. */
   async resume(attemptId: string, body: BootstrapResumeBody): Promise<BootstrapClaimResult> {
     this.#assertClock('enrollment.ticket.resume')
+    try {
+      return await this.#resume(attemptId, body)
+    } finally {
+      this.#settleClock('enrollment.ticket.resume')
+    }
+  }
+
+  async #resume(attemptId: string, body: BootstrapResumeBody): Promise<BootstrapClaimResult> {
     const now = this.#nowMs()
     if (
       !this.#claimLimiter.take(
@@ -718,6 +751,8 @@ export class BootstrapEnrollmentService {
   buildEnrollmentCommand(descriptor: BootstrapPublicDescriptor, token: string): string {
     // Reveal is an authorization boundary (Desktop hands out the ticket once).
     this.#assertClock('enrollment.ticket.reveal')
+    // Read-only path: no transaction follows, so the window closes at once.
+    this.#settleClock('enrollment.ticket.reveal')
     const parsed = parseEnrollmentToken(token)
     if (!parsed.ok) {
       throw new BootstrapError('INVALID_REQUEST', 400, 'token is malformed')

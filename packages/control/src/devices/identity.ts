@@ -410,6 +410,19 @@ export class DeviceIdentityService {
     readonly now?: number
   }): IdentityRotationIssued {
     this.#assertClock('devices.identity.rotate')
+    try {
+      return this.#beginRotation(input)
+    } finally {
+      this.#settleClock('devices.identity.rotate')
+    }
+  }
+
+  #beginRotation(input: {
+    readonly deviceId: string
+    readonly certificate: X509Certificate
+    readonly body: unknown
+    readonly now?: number
+  }): IdentityRotationIssued {
     const now = input.now ?? this.#nowMs()
     const body = parseOrThrow(identityRotationRequestSchema, input.body)
     const operation = this.#rotationOperation(body.operationId, input.deviceId, now)
@@ -1076,6 +1089,11 @@ export class DeviceIdentityService {
       }
       throw error
     }
+  }
+
+  /** Close the rotation authorization window after the transaction settled. */
+  #settleClock(context: string): void {
+    this.#clock?.settle(context)
   }
 
   #confirmResult(

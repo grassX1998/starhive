@@ -253,6 +253,144 @@ describe('clock guard transactional persistence', () => {
   })
 })
 
+describe('clock guard in-flight fence', () => {
+  it('closes the rollback-then-crash gap: an uncleared fence pauses on restart', () => {
+    const home = tempHome()
+    const wall = { value: START_WALL }
+    let monoNs = 0n
+    const advance = (ms: number): void => {
+      wall.value += ms
+      monoNs += BigInt(ms) * 1_000_000n
+    }
+    const source = {
+      wall: () => wall.value,
+      monotonicNs: () => monoNs,
+      sampleIntervalMs: NONE,
+    }
+
+    const first = openStore({ home, clockSource: source })
+    advance(10_000)
+    first.clock.assertSafe('fence.gap.entry')
+    // The authorization window is pre-written with the watermark.
+    expect(
+      rawRows(first.dbPath, 'SELECT fence_at, fence_ctx FROM clock_guard_state WHERE id = 1')[0],
+    ).toMatchObject({ fence_at: new Date(START_WALL + 10_000).toISOString(), fence_ctx: 'fence.gap.entry' })
+
+    // The rollback appears only inside the business transaction.
+    wall.value = START_WALL - 120_000
+    expect(() =>
+      first.withTx(() => {
+        first.clock.assertStillSafe('fence.gap.detect')
+      }),
+    ).toThrow(ClockUnsafeError)
+
+    // Process kill before the independent microtask runs: close synchronously
+    // and reopen without yielding to the event loop.
+    first.close()
+    const second = openStore({ home, clockSource: source })
+    expect(second.clock.status()).toMatchObject({
+      paused: true,
+      reason: 'FENCE_UNCLEARED',
+    })
+    expect(() => second.clock.assertSafe('fence.gap.restart')).toThrow(ClockUnsafeError)
+    expect(
+      rawRows(
+        second.dbPath,
+        "SELECT detail FROM audit_log WHERE action = 'clock.unsafe.detected' ORDER BY id DESC LIMIT 1",
+      )[0]?.detail,
+    ).toContain('FENCE_UNCLEARED')
+    second.close()
+  })
+
+  it('settle clears the fence after a normal transaction and leaves no pause', () => {
+    const home = tempHome()
+    const wall = { value: START_WALL }
+    let monoNs = 0n
+    const advance = (ms: number): void => {
+      wall.value += ms
+      monoNs += BigInt(ms) * 1_000_000n
+    }
+    const source = {
+      wall: () => wall.value,
+      monotonicNs: () => monoNs,
+      sampleIntervalMs: NONE,
+    }
+
+    const first = openStore({ home, clockSource: source })
+    advance(10_000)
+    first.clock.assertSafe('fence.normal.entry')
+    first.withTx(() => {
+      first.clock.assertStillSafe('fence.normal.tx')
+    })
+    first.clock.settle('fence.normal')
+    expect(
+      rawRows(first.dbPath, 'SELECT fence_at, fence_ctx FROM clock_guard_state WHERE id = 1')[0],
+    ).toMatchObject({ fence_at: null, fence_ctx: null })
+    first.close()
+
+    const second = openStore({ home, clockSource: source })
+    expect(second.clock.status().paused).toBe(false)
+    expect(() => second.clock.assertSafe('fence.normal.restart')).not.toThrow()
+    second.close()
+  })
+
+  it('fails closed when settle cannot persist', () => {
+    const h = harness()
+    h.advance(10_000)
+    h.guard.assertSafe('fence.settle.entry')
+    expect(h.state().fenceAt).toBeDefined()
+
+    h.failCommit(true)
+    h.guard.settle('fence.settle.fail')
+    expect(() => h.guard.assertSafe('fence.settle.after')).toThrow(
+      /could not be persisted.*refused/,
+    )
+    expect(h.guard.status().paused).toBe(true)
+
+    // Recovery: the next successful write persists the cleared fence.
+    h.failCommit(false)
+    expect(() => h.guard.assertSafe('fence.settle.recovered')).not.toThrow()
+    h.guard.settle('fence.settle.recovered')
+    expect(h.state().fenceAt).toBeUndefined()
+  })
+
+  it('pauses on an uncleared fence and releases only after the observation window', () => {
+    const h = harness({
+      initial: {
+        watermarkMs: START_WALL,
+        paused: false,
+        fenceAt: new Date(START_WALL - 10_000).toISOString(),
+        fenceCtx: 'crashed.window',
+        updatedAt: new Date(START_WALL).toISOString(),
+      },
+    })
+    expect(h.guard.status()).toMatchObject({
+      paused: true,
+      reason: 'FENCE_UNCLEARED',
+    })
+    expect(() => h.guard.assertSafe('fence.release.pending')).toThrow(ClockUnsafeError)
+    expect(
+      h.audits.filter((entry) => entry.action === 'clock.unsafe.detected'),
+    ).toHaveLength(1)
+    expect(h.audits[0]?.detail.reason).toBe('FENCE_UNCLEARED')
+
+    // 59 s of healthy deviation is not enough for the observation window.
+    h.advance(59_000)
+    expect(() => h.guard.assertSafe('fence.release.hold')).toThrow(ClockUnsafeError)
+    h.advance(2_000)
+    expect(h.guard.assertSafe('fence.release.done')).toBeGreaterThan(0)
+    expect(h.guard.status().paused).toBe(false)
+    // The successful assertSafe opened a fresh window; settling closes it and
+    // the stale start-up fence is gone with the release commit.
+    h.guard.settle('fence.release.done')
+    expect(h.state().paused).toBe(false)
+    expect(h.state().fenceAt).toBeUndefined()
+    expect(
+      h.audits.filter((entry) => entry.action === 'clock.unsafe.cleared'),
+    ).toHaveLength(1)
+  })
+})
+
 const { tempHome, openStore } = useTempStores()
 
 

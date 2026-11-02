@@ -669,6 +669,7 @@ describe('ticket lifecycle', () => {
       assertStillSafe: () => {
         throw new ClockUnsafeError('CLOCK_ROLLBACK', 'control clock is unsafe')
       },
+      settle: () => {},
       now: () => stack.now,
       monotonicMs: () => 0,
     }
@@ -728,6 +729,7 @@ describe('ticket lifecycle', () => {
         return stack.now
       },
       assertStillSafe: () => stack.now,
+      settle: () => {},
       now: () => stack.now,
       monotonicMs: () => 0,
     }

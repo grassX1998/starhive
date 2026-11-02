@@ -152,6 +152,10 @@ export class DeploymentDispatch {
       sent = deps.ota.sendMaintenanceCommand(command)
     } catch {
       sent = false
+    } finally {
+      // The authorization window opened by assertSafe() has no following clock
+      // check in this path; close it on success and failure alike.
+      deps.clock?.settle('deployment.dispatch')
     }
     if (!sent) return false
     deps.store.withTx(() => {

@@ -211,4 +211,36 @@ export const BUILTIN_MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    /**
+     * B1: per-row retry backoff. A row that a consumer cannot deliver yet
+     * (paused clock / past deadline) records `next_attempt_at` and is skipped
+     * by selection until then, so blocked rows cannot fill the batch limit and
+     * starve later recovery frames.
+     */
+    id: 'core/0005-outbox-next-attempt',
+    up({ exec }) {
+      exec(`
+        ALTER TABLE outbox ADD COLUMN next_attempt_at TEXT;
+        CREATE INDEX outbox_pending_attempt
+          ON outbox (status, next_attempt_at, priority DESC, id);
+      `)
+    },
+  },
+  {
+    /**
+     * GW-P2 §1 fence: an authorization window opened by `assertSafe()` is
+     * marked here in the same independent commit as the watermark. A process
+     * killed before `settle()` leaves the fence set, so startup pauses with
+     * `FENCE_UNCLEARED` instead of silently missing a detection that was
+     * rolled back with the business transaction.
+     */
+    id: 'core/0006-clock-guard-fence',
+    up({ exec }) {
+      exec(`
+        ALTER TABLE clock_guard_state ADD COLUMN fence_at TEXT;
+        ALTER TABLE clock_guard_state ADD COLUMN fence_ctx TEXT;
+      `)
+    },
+  },
 ]

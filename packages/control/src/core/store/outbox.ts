@@ -44,6 +44,16 @@ export interface OutboxDrainOptions {
 }
 
 /**
+ * A handler may attach a positive finite `retryAfterMs` to its error to defer
+ * the row until that time instead of making it immediately eligible again.
+ * Used by the transport for clock-held / expired rows so they cannot occupy
+ * the head of every batch.
+ */
+interface OutboxRetryError {
+  readonly retryAfterMs?: unknown
+}
+
+/**
  * A row that is visible for operations but will never be delivered again
  * (currently `legacy_unverified`). Payload is included so operators can
  * identify the originating task/device without replaying it.
@@ -70,6 +80,7 @@ export interface OutboxBlockedRow {
  */
 export class Outbox {
   readonly #tx: TransactionManager
+  readonly #nowMs: () => number
   readonly #insert: PreparedStatement
   readonly #selectPending: PreparedStatement
   readonly #selectPendingByTopic: PreparedStatement
@@ -79,8 +90,9 @@ export class Outbox {
   readonly #selectBlocked: PreparedStatement
   readonly #selectBlockedByTopic: PreparedStatement
 
-  constructor(db: StoreDatabase, tx: TransactionManager) {
+  constructor(db: StoreDatabase, tx: TransactionManager, nowMs: () => number = Date.now) {
     this.#tx = tx
+    this.#nowMs = nowMs
     this.#insert = db.prepare(`
       INSERT INTO outbox (topic, payload, priority, status, attempts, created_at, updated_at)
       VALUES (?, ?, ?, 'pending', 0, ?, ?)
@@ -89,6 +101,7 @@ export class Outbox {
       SELECT id, topic, payload, priority, attempts
       FROM outbox
       WHERE status = 'pending'
+        AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
       ORDER BY priority DESC, id
       LIMIT ?
     `)
@@ -96,17 +109,19 @@ export class Outbox {
       SELECT id, topic, payload, priority, attempts
       FROM outbox
       WHERE status = 'pending' AND topic = ?
+        AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
       ORDER BY priority DESC, id
       LIMIT ?
     `)
     this.#markDone = db.prepare(`
       UPDATE outbox
-      SET status = 'done', attempts = attempts + 1, last_error = NULL, updated_at = ?
+      SET status = 'done', attempts = attempts + 1, last_error = NULL,
+          next_attempt_at = NULL, updated_at = ?
       WHERE id = ? AND status = 'pending'
     `)
     this.#markFailed = db.prepare(`
       UPDATE outbox
-      SET attempts = attempts + 1, last_error = ?, updated_at = ?
+      SET attempts = attempts + 1, last_error = ?, next_attempt_at = ?, updated_at = ?
       WHERE id = ? AND status = 'pending'
     `)
     this.#quarantineByTopic = db.prepare(`
@@ -171,8 +186,8 @@ export class Outbox {
 
     const rows = (
       topic === undefined
-        ? this.#selectPending.all(limit)
-        : this.#selectPendingByTopic.all(topic, limit)
+        ? this.#selectPending.all(this.#attemptCutoff(), limit)
+        : this.#selectPendingByTopic.all(topic, this.#attemptCutoff(), limit)
     ) as Row[]
     let sent = 0
     let failed = 0
@@ -191,12 +206,36 @@ export class Outbox {
         sent += 1
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        this.#markFailed.run(message.slice(0, 2_000), nowIso(), event.id)
+        this.#markFailed.run(
+          message.slice(0, 2_000),
+          this.#retryAt(error),
+          nowIso(),
+          event.id,
+        )
         failed += 1
       }
     }
 
     return { sent, failed }
+  }
+
+  /** Wall clock in ISO form used for backoff comparisons. */
+  #attemptCutoff(): string {
+    return new Date(this.#nowMs()).toISOString()
+  }
+
+  /** Persist a handler's retry hint; `null` keeps the row immediately eligible. */
+  #retryAt(error: unknown): string | null {
+    if (typeof error !== 'object' || error === null) return null
+    const retryAfterMs = (error as OutboxRetryError).retryAfterMs
+    if (
+      typeof retryAfterMs !== 'number' ||
+      !Number.isFinite(retryAfterMs) ||
+      retryAfterMs <= 0
+    ) {
+      return null
+    }
+    return new Date(this.#nowMs() + retryAfterMs).toISOString()
   }
 
   /**

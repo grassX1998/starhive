@@ -66,6 +66,14 @@ export class DeploymentCommands {
   /** Idempotent acceptance; a replay with the same hash returns the same row. */
   accept(input: DeploymentAcceptInput): DeploymentAccepted {
     this.#assertClock('deployment.accept')
+    try {
+      return this.#accept(input)
+    } finally {
+      this.#settleClock('deployment.accept')
+    }
+  }
+
+  #accept(input: DeploymentAcceptInput): DeploymentAccepted {
     const at = this.#at()
     const deps = this.#deps
     const outcome = deps.store.withTx(() => {
@@ -548,6 +556,11 @@ export class DeploymentCommands {
     } catch (error) {
       throw this.#clockError(error)
     }
+  }
+
+  /** Close the acceptance authorization window after the transaction settled. */
+  #settleClock(context: string): void {
+    this.#deps.clock?.settle(context)
   }
 
   #clockError(error: unknown): unknown {

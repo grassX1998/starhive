@@ -99,7 +99,11 @@ export class StoreService {
 
       this.#tx = new TransactionManager(this.#db)
       this.#repositories = new RepositoryRegistry(this.#db, this.#tx)
-      this.outbox = new Outbox(this.#db, this.#tx)
+      this.outbox = new Outbox(
+        this.#db,
+        this.#tx,
+        options.clockSource?.wall ?? Date.now,
+      )
       this.#audit = new AuditLog(this.#db, this.#tx)
       this.#files = new FilePublisher(
         this.#db,
@@ -131,12 +135,14 @@ export class StoreService {
       load: (): ClockGuardState | undefined => {
         const row = this.#db
           .prepare(
-            `SELECT watermark_ms, paused, reason, paused_at, updated_at
+            `SELECT watermark_ms, paused, reason, paused_at, fence_at, fence_ctx, updated_at
              FROM clock_guard_state WHERE id = 1`,
           )
           .get()
         if (row === undefined) return undefined
         const reason = row.reason
+        const fenceAt = row.fence_at
+        const fenceCtx = row.fence_ctx
         return {
           watermarkMs: Number(row.watermark_ms),
           paused: Number(row.paused) === 1,
@@ -146,6 +152,12 @@ export class StoreService {
           ...(typeof row.paused_at === 'string' && row.paused_at.length > 0
             ? { pausedAt: row.paused_at }
             : {}),
+          ...(typeof fenceAt === 'string' && fenceAt.length > 0
+            ? { fenceAt }
+            : {}),
+          ...(typeof fenceCtx === 'string' && fenceCtx.length > 0
+            ? { fenceCtx }
+            : {}),
           updatedAt: String(row.updated_at),
         }
       },
@@ -154,13 +166,15 @@ export class StoreService {
           this.#db
             .prepare(
               `INSERT INTO clock_guard_state
-                 (id, watermark_ms, paused, reason, paused_at, updated_at)
-               VALUES (1, ?, ?, ?, ?, ?)
+                 (id, watermark_ms, paused, reason, paused_at, fence_at, fence_ctx, updated_at)
+               VALUES (1, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  watermark_ms = excluded.watermark_ms,
                  paused = excluded.paused,
                  reason = excluded.reason,
                  paused_at = excluded.paused_at,
+                 fence_at = excluded.fence_at,
+                 fence_ctx = excluded.fence_ctx,
                  updated_at = excluded.updated_at`,
             )
             .run(
@@ -168,6 +182,8 @@ export class StoreService {
               state.paused ? 1 : 0,
               state.reason ?? null,
               state.pausedAt ?? null,
+              state.fenceAt ?? null,
+              state.fenceCtx ?? null,
               state.updatedAt,
             )
           if (audit !== undefined) {

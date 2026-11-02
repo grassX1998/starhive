@@ -39,6 +39,7 @@ function passGuard(now = BASE_MS): ClockGuardPort {
   return {
     assertSafe: () => now,
     assertStillSafe: () => now,
+    settle: () => {},
     now: () => now,
     monotonicMs: () => 0,
   }
@@ -54,6 +55,7 @@ function pausedGuard(reason: 'CLOCK_ROLLBACK' | 'STATE_UNREADABLE' = 'CLOCK_ROLL
   return {
     assertSafe: fail,
     assertStillSafe: fail,
+    settle: () => {},
     now: () => BASE_MS,
     monotonicMs: () => 0,
   }
@@ -158,6 +160,7 @@ describe('clock guard at the authorization boundary', () => {
         }
         return BASE_MS
       },
+      settle: () => {},
       now: () => BASE_MS,
       monotonicMs: () => 0,
     }

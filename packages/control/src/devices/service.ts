@@ -472,34 +472,38 @@ export class DeviceService {
 
   approve(input: ApprovalInput): DeviceDtoV2 {
     this.#assertClock('devices.approve')
-    this.store.withTx(() => {
-      this.#assertClockStill('devices.approve')
-      const row = this.#requiredEnrollment(input.deviceId)
-      this.#assertExpected(row, input.expectedRevision, input.expectedFingerprint)
-      const state = approvalStateOf(row.state)
-      if (state !== 'pending') {
-        throw new DeviceError(
-          'INVALID_APPROVAL_TRANSITION',
-          `device approval is ${state}; only pending can be approved`,
-          { deviceId: input.deviceId, state },
+    try {
+      this.store.withTx(() => {
+        this.#assertClockStill('devices.approve')
+        const row = this.#requiredEnrollment(input.deviceId)
+        this.#assertExpected(row, input.expectedRevision, input.expectedFingerprint)
+        const state = approvalStateOf(row.state)
+        if (state !== 'pending') {
+          throw new DeviceError(
+            'INVALID_APPROVAL_TRANSITION',
+            `device approval is ${state}; only pending can be approved`,
+            { deviceId: input.deviceId, state },
+          )
+        }
+        const revision = Number(row.revision) + 1
+        this.#repo.run(
+          'update_enrollment_state',
+          'approved',
+          revision,
+          this.#at(),
+          null,
+          this.#at(),
+          readString(row.enrollment_id) ?? '',
         )
-      }
-      const revision = Number(row.revision) + 1
-      this.#repo.run(
-        'update_enrollment_state',
-        'approved',
-        revision,
-        this.#at(),
-        null,
-        this.#at(),
-        readString(row.enrollment_id) ?? '',
-      )
-      this.store.audit(`device:${input.deviceId}`, 'device.approve', `enrollment:${row.enrollment_id}`, {
-        requestKey: input.requestKey,
-        revision,
-        spkiSha256: readString(row.spki_sha256) ?? null,
+        this.store.audit(`device:${input.deviceId}`, 'device.approve', `enrollment:${row.enrollment_id}`, {
+          requestKey: input.requestKey,
+          revision,
+          spkiSha256: readString(row.spki_sha256) ?? null,
+        })
       })
-    })
+    } finally {
+      this.#settleClock('devices.approve')
+    }
     // The issued initial generation becomes `current` exactly when the
     // enrollment is approved; a pending device never has a current identity.
     this.identity?.promoteInitial(input.deviceId)
@@ -1070,6 +1074,11 @@ export class DeviceService {
       }
       throw error
     }
+  }
+
+  /** Close the approval authorization window after the transaction settled. */
+  #settleClock(context: string): void {
+    this.#clock?.settle(context)
   }
 }
 
