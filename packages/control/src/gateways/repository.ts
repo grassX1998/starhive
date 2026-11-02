@@ -247,6 +247,25 @@ export const GATEWAYS_MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    id: 'gateways/0005-recovery-intent',
+    up({ exec }) {
+      // The recovery intent is frozen before any target-side side effect. A
+      // running operation without one (pre-0005 rows) is never guessed from
+      // the gateway row alone: recovery fails closed with RECOVERY_REQUIRED.
+      exec(`
+        ALTER TABLE gateway_operations ADD COLUMN owner_control_instance_id TEXT;
+        ALTER TABLE gateway_operations ADD COLUMN stage TEXT;
+        ALTER TABLE gateway_operations ADD COLUMN config_hash TEXT;
+        ALTER TABLE gateway_operations ADD COLUMN rollback_target_digest TEXT;
+        ALTER TABLE gateway_operations ADD COLUMN intent_json TEXT;
+        ALTER TABLE gateway_operations ADD COLUMN recovery_attempts INTEGER NOT NULL DEFAULT 0;
+
+        CREATE INDEX gateway_operations_state
+          ON gateway_operations (state, created_at ASC);
+      `)
+    },
+  },
 ]
 
 /** Every statement the gateways domain may execute. */
@@ -314,6 +333,35 @@ export const GATEWAYS_STATEMENTS = {
     UPDATE gateway_operations
     SET state = ?, error_code = ?, updated_at = ?
     WHERE operation_id = ? AND state = 'running'
+  `,
+  /** Freeze the recovery intent before any target-side side effect. */
+  set_gateway_operation_intent: `
+    UPDATE gateway_operations
+    SET to_release_digest = ?, owner_control_instance_id = ?, stage = ?,
+        config_hash = ?, rollback_target_digest = ?, intent_json = ?, updated_at = ?
+    WHERE operation_id = ? AND state = 'running'
+  `,
+  update_gateway_operation_stage: `
+    UPDATE gateway_operations
+    SET stage = ?, intent_json = ?, recovery_attempts = recovery_attempts + 1, updated_at = ?
+    WHERE operation_id = ? AND state = 'running'
+  `,
+  get_gateway_operation_by_gateway_running: `
+    SELECT * FROM gateway_operations
+    WHERE gateway_id = ? AND state = 'running'
+    ORDER BY created_at DESC
+    LIMIT 1
+  `,
+  list_running_gateway_operations: `
+    SELECT * FROM gateway_operations
+    WHERE state = 'running'
+    ORDER BY created_at ASC
+    LIMIT ?
+  `,
+  list_busy_gateways: `
+    SELECT * FROM ${GATEWAYS_TABLE}
+    WHERE state IN ('deploying', 'upgrading')
+    ORDER BY gateway_id
   `,
 
   get_ticket: `SELECT * FROM ${ENROLLMENT_TICKETS_TABLE} WHERE ticket_id = ?`,

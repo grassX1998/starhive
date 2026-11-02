@@ -53,6 +53,16 @@ export function apply(ctx: Context, config: GatewaysConfig = {}): void {
     principal,
   })
   ctx.provide(provide, service)
+  // The startup scan is bounded and one-shot; it runs after this plugin is
+  // assembled so recovery decisions do not block registration. A failure is
+  // logged and never replayed blindly.
+  queueMicrotask(() => {
+    void service.recoverInterrupted().catch((error: unknown) => {
+      ctx.logger.warn('[starhive-gateways] startup recovery failed', {
+        error: error instanceof Error ? error.message : String(error),
+      })
+    })
+  })
   ctx.logger.info('[starhive-gateways] gateway domain registered', {
     enabled: resolved.enabled,
     bindHost: resolved.bindHost,
@@ -89,15 +99,39 @@ export type {
   GatewayAdminPort,
   GatewayAdminView,
   GatewayOperationView,
+  GatewayRecoveryEntry,
+  GatewayRecoveryReport,
   GatewayServiceOptions,
   GatewayStatusView,
 } from './service.js'
 export {
+  GATEWAY_OPERATION_STAGES,
+  gatewayConfigHash,
+  gatewayOperationIntentSchema,
+  gatewayTargetOperationLockSchema,
+  parseGatewayOperationIntent,
+  parseGatewayTargetOperationLock,
+  serializeIntent,
+  serializeTargetOperationLock,
+} from './intent.js'
+export type {
+  GatewayEvidenceCheck,
+  GatewayOperationIntent,
+  GatewayOperationStage,
+  GatewayReleaseEvidence,
+  GatewayTargetEvidence,
+  GatewayTargetIdentityEvidence,
+  GatewayTargetOperationLock,
+} from './intent.js'
+export {
   AttachedGatewayProvisioner,
   LocalGatewayProvisioner,
   SshGatewayProvisioner,
+  GATEWAY_TARGET_LOCK_LEASE_MS,
   GatewayProvisioningError,
+  buildTargetLock,
   processStartTime,
+  targetLockIsLive,
 } from './provisioning.js'
 export type {
   GatewayDeploymentTarget,
@@ -109,6 +143,8 @@ export type {
 } from './provisioning.js'
 export {
   activateRelease,
+  assertGatewayCompatibleEdge,
+  digestFromReleaseLink,
   gatewayInstallLayout,
   gatewayManifestDigest,
   gatewayReleaseFromToolchainManifest,
@@ -117,6 +153,8 @@ export {
   packGatewayRelease,
   publishReleaseToHome,
   readGatewayReleaseManifest,
+  readHomeRollbackEvidence,
+  readVerifiedGatewayRelease,
   rollbackRelease,
   writeDeploymentConfig,
   GatewayReleaseError,

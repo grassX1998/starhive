@@ -18,6 +18,7 @@
  * @module @starhive/control/gateways/provisioning
  */
 import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   chmodSync,
   copyFileSync,
@@ -27,6 +28,7 @@ import {
   openSync,
   closeSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -34,21 +36,42 @@ import { tmpdir } from 'node:os'
 import { request as httpRequest } from 'node:http'
 import { connect } from 'node:net'
 import { join } from 'node:path'
-import type { GatewayConfig, GatewayId, GatewayLimits, GatewayListener, RouteId } from '@starhive/contracts'
 import {
+  gatewayConfigSchema,
+  type GatewayConfig,
+  type GatewayId,
+  type GatewayLimits,
+  type GatewayListener,
+  type RouteId,
+} from '@starhive/contracts'
+import {
+  ensureInstallLayout,
+  readGatewayIdentity,
   readReleaseLink,
   type InstallLayout,
 } from '@starhive/gateway'
 import {
   activateRelease,
+  digestFromReleaseLink,
   gatewayInstallLayout,
   publishReleaseToHome,
   readGatewayReleaseManifest,
+  readVerifiedGatewayRelease,
   rollbackRelease,
   writeDeploymentConfig,
   writeGatewayIdentity,
   type GatewayReleaseManifest,
 } from './release-installer.js'
+import {
+  gatewayConfigHash,
+  parseGatewayTargetOperationLock,
+  serializeTargetOperationLock,
+  type GatewayEvidenceCheck,
+  type GatewayOperationIntent,
+  type GatewayReleaseEvidence,
+  type GatewayTargetEvidence,
+  type GatewayTargetOperationLock,
+} from './intent.js'
 import { GatewayKnownHostsStore } from './known-hosts.js'
 import {
   GatewaySshProcess,
@@ -113,6 +136,55 @@ export interface GatewayProvisioner {
   rollback(input: ProvisionInput): Promise<ProvisionResult>
   applyConfig(input: ProvisionInput): Promise<ProvisionResult>
   status(target: GatewayDeploymentTarget, currentReleaseDigest?: string): Promise<StatusResult>
+  /**
+   * Step-2 recovery hooks. `beginIntent` writes the target-side mutex before
+   * any mutation; `inspect` reads identity/owner/links/manifests/config and
+   * real process health; `restore` is a directed activation of an explicit
+   * frozen digest (never a free current/previous swap).
+   */
+  beginIntent?(input: ProvisionInput, intent: GatewayOperationIntent): Promise<void>
+  endIntent?(input: ProvisionInput): Promise<void>
+  inspect?(target: GatewayDeploymentTarget): Promise<GatewayTargetEvidence>
+  restore?(input: ProvisionInput, targetDigest: string): Promise<ProvisionResult>
+}
+
+/** Upper bound of a target-side operation lease (liveness fallback only). */
+export const GATEWAY_TARGET_LOCK_LEASE_MS = 10 * 60_000
+
+/** Build the target-side lock mirrored from the frozen intent. */
+export function buildTargetLock(
+  input: ProvisionInput,
+  intent: GatewayOperationIntent,
+  toReleaseDigest: string | null,
+): GatewayTargetOperationLock {
+  const now = Date.now()
+  return {
+    schemaVersion: 1,
+    operationId: intent.operationId,
+    gatewayId: intent.gatewayId,
+    ownerControlInstanceId: input.ownerControlInstanceId,
+    kind: intent.kind,
+    fromReleaseDigest: intent.fromReleaseDigest,
+    toReleaseDigest,
+    configSha256: intent.configSha256,
+    stage: intent.stage,
+    controlPid: process.pid,
+    controlStartTime: processStartTime(process.pid),
+    createdAt: new Date(now).toISOString(),
+    deadline: now + GATEWAY_TARGET_LOCK_LEASE_MS,
+  }
+}
+
+/** Lock liveness: kernel start time wins; the deadline is only a fallback. */
+export function targetLockIsLive(
+  lock: GatewayTargetOperationLock,
+  now: number = Date.now(),
+): boolean {
+  if (lock.deadline <= now) return false
+  if (lock.controlStartTime.length > 0) {
+    return processStartTime(lock.controlPid) === lock.controlStartTime
+  }
+  return true
 }
 
 /** Stable provisioning failure. */
@@ -498,6 +570,212 @@ export class LocalGatewayProvisioner implements GatewayProvisioner {
     }
   }
 
+  async inspect(target: GatewayDeploymentTarget): Promise<GatewayTargetEvidence> {
+    const layout = gatewayInstallLayout(this.#home)
+    const config = this.#configFor(target)
+    const current = await readReleaseLink(layout.currentLink).catch(() => null)
+    const previous = await readReleaseLink(layout.previousLink).catch(() => null)
+    const currentDigest = digestFromReleaseLink(current)
+    const previousDigest = digestFromReleaseLink(previous)
+
+    let identity: GatewayTargetEvidence['identity']
+    let identityError: string | undefined
+    try {
+      const record = await readGatewayIdentity(layout)
+      if (record === null) {
+        identityError = 'the target has no gateway identity record'
+      } else {
+        identity = {
+          gatewayId: record.gatewayId,
+          deploymentMode: record.deploymentMode,
+          ...(record.ownerControlInstanceId === undefined
+            ? {}
+            : { ownerControlInstanceId: record.ownerControlInstanceId }),
+        }
+      }
+    } catch (error) {
+      identityError = error instanceof Error ? error.message : String(error)
+    }
+
+    let configSha256: string | undefined
+    let configError: string | undefined
+    try {
+      const parsed = gatewayConfigSchema.parse(JSON.parse(readFileSync(layout.configPath, 'utf8')))
+      configSha256 = gatewayConfigHash(parsed)
+    } catch (error) {
+      configError = error instanceof Error ? error.message : String(error)
+    }
+
+    const lock = this.#readLock(layout)
+    const lockError =
+      lock === undefined && existsSync(join(layout.stateDir, 'operation.lock'))
+        ? 'the target operation lock is unreadable'
+        : undefined
+
+    let processInfo: GatewayTargetEvidence['process']
+    try {
+      const record = JSON.parse(readFileSync(join(layout.stateDir, 'gateway.pid'), 'utf8')) as {
+        pid?: unknown
+        startTime?: unknown
+      }
+      if (
+        typeof record.pid === 'number' &&
+        Number.isInteger(record.pid) &&
+        record.pid > 1 &&
+        typeof record.startTime === 'string'
+      ) {
+        const actual = processStartTime(record.pid)
+        processInfo = {
+          pid: record.pid,
+          startTime: record.startTime,
+          alive: actual.length > 0 && actual === record.startTime,
+        }
+      }
+    } catch {
+      // No usable pid record (systemd-managed or pre-launch).
+    }
+
+    const releases: GatewayReleaseEvidence[] = []
+    for (const digest of [...new Set([currentDigest, previousDigest])]) {
+      if (digest === undefined) continue
+      try {
+        const manifest = readVerifiedGatewayRelease(layout, digest)
+        releases.push({
+          digest,
+          verified: true,
+          compatibleUpTo: manifest.compatibleUpTo,
+          manifestDigest: manifest.releaseDigest,
+        })
+      } catch {
+        releases.push({ digest, verified: false, compatibleUpTo: [] })
+      }
+    }
+    const linkValid = [currentDigest, previousDigest]
+      .filter((digest): digest is string => digest !== undefined)
+      .every((digest) => releases.find((release) => release.digest === digest)?.verified === true)
+
+    const health = await this.#health(config, Math.min(this.#healthTimeoutMs, 3_000))
+    return {
+      reachable: true,
+      ...(currentDigest === undefined ? {} : { currentDigest }),
+      ...(previousDigest === undefined ? {} : { previousDigest }),
+      linkValid,
+      ...(identity === undefined ? {} : { identity }),
+      ...(identityError === undefined ? {} : { identityError }),
+      ...(configSha256 === undefined ? {} : { configSha256 }),
+      ...(configError === undefined ? {} : { configError }),
+      ...(lock === undefined ? {} : { lock }),
+      ...(lockError === undefined ? {} : { lockError }),
+      ...(processInfo === undefined ? {} : { process: processInfo }),
+      ...(processInfo === undefined ? { systemdActive: this.#systemdUnitActive() } : {}),
+      releases,
+      health: {
+        state: health.state,
+        rebootPersistent: health.rebootPersistent,
+        checks: health.checks,
+        ...(health.errorCode === undefined ? {} : { errorCode: health.errorCode }),
+        ...(health.errorMessage === undefined ? {} : { errorMessage: health.errorMessage }),
+      },
+    }
+  }
+
+  async beginIntent(input: ProvisionInput, intent: GatewayOperationIntent): Promise<void> {
+    const layout = gatewayInstallLayout(this.#home)
+    await ensureInstallLayout(layout)
+    const existing = this.#readLock(layout)
+    if (existing === undefined && existsSync(join(layout.stateDir, 'operation.lock'))) {
+      throw new GatewayProvisioningError(
+        'TARGET_LOCKED',
+        'the target operation lock is unreadable; refusing to overwrite it',
+      )
+    }
+    if (
+      existing !== undefined &&
+      existing.operationId !== intent.operationId &&
+      targetLockIsLive(existing)
+    ) {
+      throw new GatewayProvisioningError(
+        'TARGET_LOCKED',
+        `another gateway operation (${existing.operationId}) still owns the target`,
+      )
+    }
+    this.#writeLock(
+      layout,
+      buildTargetLock(input, intent, intent.recoveryTargetDigest ?? intent.toReleaseDigest),
+    )
+  }
+
+  async endIntent(input: ProvisionInput): Promise<void> {
+    const layout = gatewayInstallLayout(this.#home)
+    const existing = this.#readLock(layout)
+    if (existing !== undefined && existing.operationId === input.operationId) {
+      rmSync(join(layout.stateDir, 'operation.lock'), { force: true })
+    }
+  }
+
+  async restore(input: ProvisionInput, targetDigest: string): Promise<ProvisionResult> {
+    const layout = gatewayInstallLayout(this.#home)
+    try {
+      // Directed restore verifies the frozen release tree, then activates that
+      // exact digest. It never swaps current/previous blindly and is
+      // idempotent when the digest is already current.
+      readVerifiedGatewayRelease(layout, targetDigest)
+      await writeDeploymentConfig(layout, input.config)
+      await writeGatewayIdentity(layout, {
+        gatewayId: input.target.gatewayId,
+        deploymentMode: 'local-managed',
+        ownerControlInstanceId: input.ownerControlInstanceId,
+      })
+      const activated = await activateRelease(layout, targetDigest)
+      const previousDigest =
+        activated.previous === null ? undefined : activated.previous.slice('releases/'.length)
+      return await this.#restartAndCheck(layout, input.config, {
+        releaseDigest: targetDigest,
+        ...(previousDigest === undefined ? {} : { previousReleaseDigest: previousDigest }),
+      })
+    } catch (error) {
+      return this.#failed(
+        'RECOVERY_REQUIRED',
+        `the frozen release could not be restored: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
+    }
+  }
+
+  #readLock(layout: InstallLayout): GatewayTargetOperationLock | undefined {
+    try {
+      return parseGatewayTargetOperationLock(
+        readFileSync(join(layout.stateDir, 'operation.lock'), 'utf8'),
+      )
+    } catch {
+      return undefined
+    }
+  }
+
+  #writeLock(layout: InstallLayout, lock: GatewayTargetOperationLock): void {
+    const path = join(layout.stateDir, 'operation.lock')
+    const tmp = `${path}.tmp.${String(process.pid)}`
+    writeFileSync(tmp, serializeTargetOperationLock(lock), { mode: 0o600 })
+    chmodSync(tmp, 0o600)
+    renameSync(tmp, path)
+  }
+
+  #systemdUnitActive(): boolean {
+    if (this.#serviceManager === 'nohup') return false
+    const result = spawnSync(
+      this.#systemctl,
+      ['--user', 'is-active', 'starhive-gateway.service'],
+      { encoding: 'utf8', timeout: 5_000 },
+    )
+    return result.status === 0 && result.stdout.trim() === 'active'
+  }
+
+  async #health(config: GatewayConfig, timeoutMs: number): Promise<ProvisionResult> {
+    const layout = gatewayInstallLayout(this.#home)
+    return waitForLocalHealth(config, join(layout.stateDir, 'gateway.sock'), timeoutMs)
+  }
+
   /** Stop the deployed local gateway (test/CLI cleanup; not an API operation). */
   async stop(): Promise<void> {
     const layout = gatewayInstallLayout(this.#home)
@@ -847,6 +1125,71 @@ case "$action" in
     mv -Tf "$root/.current.next.$$" "$root/current"
     start_gateway
     ;;
+  lock)
+    # The lock payload travels base64-encoded in the digest slot. An existing
+    # lease for another operation is never overwritten while it is live; the
+    # control re-checks the recorded pid/starttime before trusting it.
+    [ -n "$digest" ] || exit 61
+    if [ -f "$root/state/operation.lock" ]; then
+      exop=$(sed -n 's/.*"operationId":"\\([^"]*\\)".*/\\1/p' "$root/state/operation.lock" | head -n 1)
+      exdl=$(sed -n 's/.*"deadline":\\([0-9]*\\).*/\\1/p' "$root/state/operation.lock" | head -n 1)
+      if [ -z "$exop" ]; then exit 60; fi
+      if [ "$exop" != "$op" ]; then
+        now=$(date +%s)
+        if [ -z "$exdl" ] || [ $((exdl / 1000)) -gt "$now" ]; then exit 60; fi
+      fi
+    fi
+    write_file "$root/state/operation.lock" "$digest"
+    ;;
+  unlock)
+    if [ -f "$root/state/operation.lock" ]; then
+      exop=$(sed -n 's/.*"operationId":"\\([^"]*\\)".*/\\1/p' "$root/state/operation.lock" | head -n 1)
+      if [ -n "$exop" ] && [ "$exop" = "$op" ]; then rm -f "$root/state/operation.lock"; fi
+    fi
+    ;;
+  restore)
+    # Directed restore of one frozen digest. Unlike 'rollback' this never
+    # follows the previous pointer; repeating it is idempotent.
+    [ -n "$digest" ] || exit 71
+    case "$digest" in *[!a-f0-9]*) exit 71 ;; esac
+    [ \${#digest} -eq 64 ] || exit 71
+    [ -d "$root/releases/$digest" ] || exit 72
+    [ -f "$root/releases/$digest/manifest.json" ] || exit 72
+    declared=$(sed -n 's/.*"releaseDigest":"\\([a-f0-9]*\\)".*/\\1/p' "$root/releases/$digest/manifest.json" | head -n 1)
+    [ "$declared" = "$digest" ] || exit 73
+    [ -n "$config_b64" ] || exit 74
+    [ -n "$identity_b64" ] || exit 74
+    write_file "$root/config.json" "$config_b64"
+    write_file "$root/identity" "$identity_b64"
+    mkdir -p "$HOME/.config/systemd/user"
+    cp "$root/releases/$digest/assets/$unit_name" "$HOME/.config/systemd/user/$unit_name"
+    chmod 644 "$HOME/.config/systemd/user/$unit_name"
+    cur=$(readlink "$root/current" 2>/dev/null || true)
+    if [ "$cur" != "releases/$digest" ]; then
+      case "$cur" in
+        releases/*)
+          ln -sfn "$cur" "$root/.previous.next.$$"
+          mv -Tf "$root/.previous.next.$$" "$root/previous"
+          ;;
+      esac
+      ln -sfn "releases/$digest" "$root/.current.next.$$"
+      mv -Tf "$root/.current.next.$$" "$root/current"
+    fi
+    start_gateway
+    ;;
+  inspect)
+    [ -n "$helper_b64" ] || exit 81
+    helper="$root/tmp/inspect-helper.$$.cjs"
+    printf '%s' "$helper_b64" | base64 -d > "$helper"
+    chmod 600 "$helper"
+    runtime="$root/current/runtime/node/bin/node"
+    if [ ! -x "$runtime" ]; then runtime=$(command -v node 2>/dev/null || true); fi
+    if [ -z "$runtime" ]; then rm -f "$helper"; exit 82; fi
+    "$runtime" "$helper" "$root"
+    status=$?
+    rm -f "$helper"
+    exit $status
+    ;;
   config)
     write_file "$root/config.json" "$config_b64"
     start_gateway
@@ -919,6 +1262,206 @@ function probe(host, port) {
     probes.push({ service: listener.service, ok: await probe(listener.target.host, listener.target.port) })
   }
   process.stdout.write(JSON.stringify({ status, probes }))
+})().catch((error) => {
+  process.stderr.write(String(error && error.message ? error.message : error))
+  process.exit(1)
+})
+`
+/**
+ * Remote inspection helper. It is deliberately read-only and mirrors the local
+ * release verification (manifest body digest, per-file sha/size/mode and full
+ * sorted tree) so recovery never trusts a bare `readlink current`.
+ */
+const INSPECT_HELPER = `
+const http = require('node:http')
+const net = require('node:net')
+const fs = require('node:fs')
+const path = require('node:path')
+const crypto = require('node:crypto')
+const child = require('node:child_process')
+const root = process.argv[2]
+const NUL = String.fromCharCode(0)
+const LF = String.fromCharCode(10)
+function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch (error) { return null }
+}
+function sha256File(file) {
+  const hash = crypto.createHash('sha256')
+  hash.update(fs.readFileSync(file))
+  return hash.digest('hex')
+}
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (value !== null && typeof value === 'object') {
+    const out = {}
+    for (const key of Object.keys(value).sort()) out[key] = canonical(value[key])
+    return out
+  }
+  return value
+}
+function sorted(files) {
+  return files.slice().sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))
+}
+function treeDigest(files) {
+  const hash = crypto.createHash('sha256')
+  for (const file of sorted(files)) hash.update(file.path + NUL + file.sha256 + NUL + file.mode + LF)
+  return hash.digest('hex')
+}
+function walk(dir, prefix, out) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const relative = prefix === '' ? entry.name : prefix + '/' + entry.name
+    const absolute = path.join(dir, entry.name)
+    if (entry.isSymbolicLink()) throw new Error('release contains a symlink: ' + relative)
+    if (entry.isDirectory()) { walk(absolute, relative, out); continue }
+    if (!entry.isFile()) throw new Error('release contains a non-regular file: ' + relative)
+    const stat = fs.statSync(absolute)
+    out.push({
+      path: relative,
+      sha256: sha256File(absolute),
+      size: stat.size,
+      mode: (stat.mode & 0o777).toString(8).padStart(3, '0'),
+    })
+  }
+}
+function verifyRelease(digest) {
+  try {
+    if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('digest format')
+    const dir = path.join(root, 'releases', digest)
+    const manifest = readJson(path.join(dir, 'manifest.json'))
+    if (manifest === null || manifest.releaseDigest !== digest) throw new Error('manifest digest')
+    const declared = []
+    for (const file of manifest.files) {
+      if (file.path === 'manifest.json') throw new Error('manifest lists itself')
+      const absolute = path.join(dir, file.path)
+      const stat = fs.lstatSync(absolute)
+      if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('not a regular file')
+      const mode = (stat.mode & 0o777).toString(8).padStart(3, '0')
+      if (stat.size !== file.size || mode !== file.mode || sha256File(absolute) !== file.sha256) {
+        throw new Error('file mismatch')
+      }
+      declared.push({ path: file.path, sha256: file.sha256, size: file.size, mode: file.mode })
+    }
+    const walked = []
+    walk(dir, '', walked)
+    const actual = walked.filter((entry) => entry.path !== 'manifest.json')
+    const left = sorted(actual)
+    const right = sorted(declared)
+    if (left.length !== right.length) throw new Error('file count')
+    for (let index = 0; index < left.length; index += 1) {
+      if (left[index].path !== right[index].path) throw new Error('file set')
+    }
+    if (treeDigest(actual) !== manifest.treeDigest) throw new Error('tree digest')
+    const body = Object.assign({}, manifest)
+    delete body.releaseDigest
+    if (crypto.createHash('sha256').update(JSON.stringify(canonical(body)), 'utf8').digest('hex') !== manifest.releaseDigest) {
+      throw new Error('body digest')
+    }
+    return {
+      digest: digest,
+      verified: true,
+      compatibleUpTo: Array.isArray(manifest.compatibleUpTo) ? manifest.compatibleUpTo : [],
+      manifestDigest: manifest.releaseDigest,
+    }
+  } catch (error) {
+    return { digest: digest, verified: false, compatibleUpTo: [] }
+  }
+}
+function readLink(name) {
+  try { return fs.readlinkSync(path.join(root, name)) } catch (error) { return null }
+}
+function pidEvidence() {
+  const record = readJson(path.join(root, 'state', 'gateway.pid'))
+  if (record === null || typeof record.pid !== 'number' || typeof record.startTime !== 'string') return null
+  let alive = false
+  try {
+    const stat = fs.readFileSync('/proc/' + record.pid + '/stat', 'utf8')
+    const close = stat.lastIndexOf(')')
+    const fields = stat.slice(close + 2).split(' ')
+    alive = fields[19] === record.startTime
+  } catch (error) {
+    alive = false
+  }
+  return { pid: record.pid, startTime: record.startTime, alive: alive }
+}
+function systemdActive() {
+  try {
+    const result = child.spawnSync('systemctl', ['--user', 'is-active', 'starhive-gateway.service'], { encoding: 'utf8' })
+    return result.status === 0 && String(result.stdout).trim() === 'active'
+  } catch (error) {
+    return false
+  }
+}
+function getStatus(socketPath) {
+  return new Promise((resolve, reject) => {
+    const request = http.request({ socketPath: socketPath, path: '/status', method: 'GET', timeout: 2000 }, (response) => {
+      let body = ''
+      response.setEncoding('utf8')
+      response.on('data', (chunk) => { body += chunk })
+      response.on('end', () => {
+        if (response.statusCode !== 200) return reject(new Error('status returned ' + response.statusCode))
+        try { resolve(JSON.parse(body)) } catch (error) { reject(error) }
+      })
+    })
+    request.on('timeout', () => request.destroy(new Error('status request timed out')))
+    request.on('error', reject)
+    request.end()
+  })
+}
+function probe(host, port) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: host, port: port })
+    let done = false
+    function finish(ok) { if (done) return; done = true; socket.destroy(); resolve(ok) }
+    socket.setTimeout(2000)
+    socket.once('connect', () => finish(true))
+    socket.once('timeout', () => finish(false))
+    socket.once('error', () => finish(false))
+  })
+}
+;(async () => {
+  const current = readLink('current')
+  const previous = readLink('previous')
+  const identity = readJson(path.join(root, 'identity'))
+  let configSha256 = null
+  try {
+    const config = readJson(path.join(root, 'config.json'))
+    configSha256 = crypto.createHash('sha256').update(JSON.stringify(canonical(config)), 'utf8').digest('hex')
+  } catch (error) {
+    configSha256 = null
+  }
+  const lock = readJson(path.join(root, 'state', 'operation.lock'))
+  const releases = {}
+  for (const link of [current, previous]) {
+    const match = typeof link === 'string' ? /^releases\\/([a-f0-9]{64})$/.exec(link) : null
+    if (match !== null && releases[match[1]] === undefined) releases[match[1]] = verifyRelease(match[1])
+  }
+  let status = null
+  let statusError = null
+  try {
+    status = await getStatus(path.join(root, 'state', 'gateway.sock'))
+  } catch (error) {
+    statusError = String(error && error.message ? error.message : error)
+  }
+  const probes = []
+  const config = readJson(path.join(root, 'config.json'))
+  if (config && Array.isArray(config.listeners)) {
+    for (const listener of config.listeners) {
+      probes.push({ service: listener.service, ok: await probe(listener.target.host, listener.target.port) })
+    }
+  }
+  process.stdout.write(JSON.stringify({
+    current: current,
+    previous: previous,
+    identity: identity,
+    configSha256: configSha256,
+    lock: lock,
+    process: pidEvidence(),
+    systemdActive: systemdActive(),
+    releases: releases,
+    status: status,
+    statusError: statusError,
+    probes: probes,
+  }))
 })().catch((error) => {
   process.stderr.write(String(error && error.message ? error.message : error))
   process.exit(1)
@@ -1064,6 +1607,246 @@ export class SshGatewayProvisioner implements GatewayProvisioner {
         errorCode: 'SSH_UNAVAILABLE',
         errorMessage: error instanceof Error ? error.message : String(error),
       }
+    }
+  }
+
+  async inspect(target: GatewayDeploymentTarget): Promise<GatewayTargetEvidence> {
+    const config = this.#configFor(target)
+    try {
+      const root = await this.#remoteRoot(target)
+      const outcome = await this.#process.run(
+        await this.#target(target),
+        [
+          'sh',
+          '-s',
+          '--',
+          'inspect',
+          root,
+          'inspect',
+          '-',
+          '-',
+          '-',
+          base64(INSPECT_HELPER),
+          '-',
+        ],
+        REMOTE_SCRIPT,
+      )
+      if (outcome.code !== 0) {
+        throw new GatewayProvisioningError(
+          'REMOTE_COMMAND_FAILED',
+          `the remote gateway inspect script failed with code ${String(outcome.code)}`,
+        )
+      }
+      const parsed = JSON.parse(outcome.stdout) as Record<string, unknown>
+      return this.#evidenceFromInspection(config, parsed)
+    } catch (error) {
+      const code = this.#codeOf(error)
+      return {
+        reachable: false,
+        linkValid: false,
+        releases: [],
+        health: {
+          state: 'unavailable',
+          rebootPersistent: false,
+          checks: [
+            {
+              name: 'ssh',
+              ok: false,
+              detail: error instanceof Error ? error.message : String(error),
+            },
+          ],
+          errorCode: code,
+        },
+        errorCode: code,
+        errorMessage: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+
+  async beginIntent(input: ProvisionInput, intent: GatewayOperationIntent): Promise<void> {
+    const lock = buildTargetLock(input, intent, intent.recoveryTargetDigest ?? intent.toReleaseDigest)
+    await this.#run(input, 'lock', {
+      digest: base64(serializeTargetOperationLock(lock)),
+    })
+  }
+
+  async endIntent(input: ProvisionInput): Promise<void> {
+    await this.#run(input, 'unlock', { digest: '' })
+  }
+
+  async restore(input: ProvisionInput, targetDigest: string): Promise<ProvisionResult> {
+    try {
+      await this.#run(input, 'restore', { digest: targetDigest, config: input.config })
+    } catch (error) {
+      return this.#failed(
+        this.#codeOf(error),
+        `the frozen release could not be restored: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
+    }
+    const health = await this.#health(input)
+    const restored = await this.#remoteDigest(input.target)
+    return {
+      ...health,
+      ...(restored === undefined ? { releaseDigest: targetDigest } : { releaseDigest: restored }),
+    }
+  }
+
+  #configFor(target: GatewayDeploymentTarget): GatewayConfig {
+    return {
+      schemaVersion: 1,
+      gatewayId: target.gatewayId,
+      listeners: [...target.listeners],
+      limits: target.limits,
+    }
+  }
+
+  #evidenceFromInspection(
+    config: GatewayConfig,
+    parsed: Record<string, unknown>,
+  ): GatewayTargetEvidence {
+    const current = typeof parsed.current === 'string' ? parsed.current : null
+    const previous = typeof parsed.previous === 'string' ? parsed.previous : null
+    const currentDigest = digestFromReleaseLink(current)
+    const previousDigest = digestFromReleaseLink(previous)
+
+    const rawIdentity = parsed.identity
+    let identity: GatewayTargetEvidence['identity']
+    let identityError: string | undefined
+    if (rawIdentity !== null && typeof rawIdentity === 'object') {
+      const record = rawIdentity as Record<string, unknown>
+      if (typeof record.gatewayId === 'string' && typeof record.deploymentMode === 'string') {
+        identity = {
+          gatewayId: record.gatewayId,
+          deploymentMode: record.deploymentMode,
+          ...(typeof record.ownerControlInstanceId === 'string'
+            ? { ownerControlInstanceId: record.ownerControlInstanceId }
+            : {}),
+        }
+      } else {
+        identityError = 'the remote identity record is invalid'
+      }
+    } else {
+      identityError = 'the target has no gateway identity record'
+    }
+
+    const configSha256 =
+      typeof parsed.configSha256 === 'string' ? parsed.configSha256 : undefined
+    const configError =
+      configSha256 === undefined ? 'the target config could not be read' : undefined
+
+    let lock: GatewayTargetOperationLock | undefined
+    let lockError: string | undefined
+    if (parsed.lock !== null && parsed.lock !== undefined) {
+      lock = parseGatewayTargetOperationLock(JSON.stringify(parsed.lock))
+      if (lock === undefined) lockError = 'the target operation lock is invalid'
+    }
+
+    let processInfo: GatewayTargetEvidence['process']
+    if (parsed.process !== null && typeof parsed.process === 'object') {
+      const record = parsed.process as Record<string, unknown>
+      if (
+        typeof record.pid === 'number' &&
+        typeof record.startTime === 'string' &&
+        typeof record.alive === 'boolean'
+      ) {
+        processInfo = {
+          pid: record.pid,
+          startTime: record.startTime,
+          alive: record.alive,
+        }
+      }
+    }
+    const systemdActive = parsed.systemdActive === true
+
+    const releases: GatewayReleaseEvidence[] = []
+    if (parsed.releases !== null && typeof parsed.releases === 'object') {
+      for (const [digest, value] of Object.entries(parsed.releases as Record<string, unknown>)) {
+        if (value === null || typeof value !== 'object') continue
+        const record = value as Record<string, unknown>
+        releases.push({
+          digest,
+          verified: record.verified === true && digestFromReleaseLink(`releases/${digest}`) !== undefined,
+          compatibleUpTo: Array.isArray(record.compatibleUpTo)
+            ? record.compatibleUpTo.filter((entry): entry is string => typeof entry === 'string')
+            : [],
+          ...(typeof record.manifestDigest === 'string'
+            ? { manifestDigest: record.manifestDigest }
+            : {}),
+        })
+      }
+    }
+    const linkValid = [currentDigest, previousDigest]
+      .filter((digest): digest is string => digest !== undefined)
+      .every((digest) => releases.find((release) => release.digest === digest)?.verified === true)
+
+    const checks: GatewayEvidenceCheck[] = []
+    let healthState: GatewayTargetEvidence['health']['state'] = 'unavailable'
+    let healthCode: string | undefined = 'STATUS_UNAVAILABLE'
+    if (parsed.status !== null && parsed.status !== undefined) {
+      try {
+        const report = parseStatus(JSON.stringify(parsed.status))
+        checks.push(...statusChecks(config, report))
+        for (const probe of Array.isArray(parsed.probes) ? parsed.probes : []) {
+          if (probe === null || typeof probe !== 'object') continue
+          const entry = probe as Record<string, unknown>
+          if (typeof entry.service !== 'string' || typeof entry.ok !== 'boolean') continue
+          const listener = config.listeners.find((item) => item.service === entry.service)
+          checks.push({
+            name: `backend:${entry.service}`,
+            ok: entry.ok,
+            detail:
+              listener === undefined
+                ? 'unknown service probe'
+                : `${listener.target.host}:${listener.target.port} ${
+                    entry.ok ? 'accepts TCP' : 'refused'
+                  }`,
+          })
+        }
+        const ok = checks.every((check) => check.ok)
+        healthState = ok ? 'ready' : 'failed'
+        healthCode = ok ? undefined : 'HEALTH_CHECK_FAILED'
+      } catch (error) {
+        healthState = 'failed'
+        healthCode = 'STATUS_INVALID'
+        checks.push({
+          name: 'status-schema',
+          ok: false,
+          detail: error instanceof Error ? error.message : String(error),
+        })
+      }
+    } else {
+      checks.push({
+        name: 'status',
+        ok: false,
+        detail:
+          typeof parsed.statusError === 'string'
+            ? parsed.statusError
+            : 'the remote gateway status is unavailable',
+      })
+    }
+
+    return {
+      reachable: true,
+      ...(currentDigest === undefined ? {} : { currentDigest }),
+      ...(previousDigest === undefined ? {} : { previousDigest }),
+      linkValid,
+      ...(identity === undefined ? {} : { identity }),
+      ...(identityError === undefined ? {} : { identityError }),
+      ...(configSha256 === undefined ? {} : { configSha256 }),
+      ...(configError === undefined ? {} : { configError }),
+      ...(lock === undefined ? {} : { lock }),
+      ...(lockError === undefined ? {} : { lockError }),
+      ...(processInfo === undefined ? {} : { process: processInfo }),
+      systemdActive,
+      releases,
+      health: {
+        state: healthState,
+        rebootPersistent: systemdActive,
+        checks,
+        ...(healthCode === undefined ? {} : { errorCode: healthCode }),
+      },
     }
   }
 

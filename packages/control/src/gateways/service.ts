@@ -49,11 +49,20 @@ import {
   type GatewayReleaseManifest,
 } from './release-installer.js'
 import {
+  gatewayConfigHash,
+  parseGatewayOperationIntent,
+  serializeIntent,
+  type GatewayOperationIntent,
+  type GatewayTargetEvidence,
+} from './intent.js'
+import {
   AttachedGatewayProvisioner,
   LocalGatewayProvisioner,
   SshGatewayProvisioner,
+  targetLockIsLive,
   type GatewayDeploymentTarget,
   type GatewayProvisioner,
+  type ProvisionInput,
   type ProvisionResult,
   type StatusResult,
 } from './provisioning.js'
@@ -141,6 +150,26 @@ export interface GatewayStatusView {
   readonly rebootPersistent: boolean
   readonly checks: readonly { readonly name: string; readonly ok: boolean; readonly detail: string }[]
   readonly errorCode?: string
+}
+
+/** One startup recovery decision (never contains secret material). */
+export interface GatewayRecoveryEntry {
+  readonly gatewayId: string
+  readonly operationId?: string
+  readonly outcome:
+    | 'not-switched-failed'
+    | 'not-switched-ready'
+    | 'switched-succeeded'
+    | 'restored-frozen'
+    | 'recovery-required'
+    | 'worker-alive'
+    | 'attached-skipped'
+  readonly reason: string
+}
+
+export interface GatewayRecoveryReport {
+  readonly scanned: number
+  readonly entries: readonly GatewayRecoveryEntry[]
 }
 
 /** Dispatcher-facing port (implemented by {@link GatewayService}). */
@@ -255,6 +284,7 @@ export class GatewayService implements GatewayAdminPort {
   readonly #now: () => number
   readonly #provisioners = new Map<GatewayDeploymentMode, GatewayProvisioner>()
   readonly #locks = new Map<string, Promise<unknown>>()
+  #recovering = false
 
   constructor(options: GatewayServiceOptions) {
     this.#store = options.store
@@ -442,8 +472,8 @@ export class GatewayService implements GatewayAdminPort {
           result: await provisioner.deploy(
             this.#provisionInput(row, operationId, release.directory),
           ),
-          to: release.manifest.releaseDigest,
         }),
+        to: release.manifest.releaseDigest,
       }
     })
   }
@@ -478,8 +508,8 @@ export class GatewayService implements GatewayAdminPort {
           result: await provisioner.upgrade(
             this.#provisionInput(row, operationId, release.directory),
           ),
-          to: release.manifest.releaseDigest,
         }),
+        to: release.manifest.releaseDigest,
       }
     })
   }
@@ -515,8 +545,9 @@ export class GatewayService implements GatewayAdminPort {
       return {
         run: async () => ({
           result: await provisioner.rollback(this.#provisionInput(row, operationId)),
-          to: previous,
         }),
+        to: previous,
+        rollbackTarget: previous,
       }
     })
   }
@@ -533,8 +564,7 @@ export class GatewayService implements GatewayAdminPort {
       const limits = input.limits ?? parseLimits(row)
       const validated = this.#validatedListeners(String(row.gateway_id), listeners, limits)
       return {
-        run: async () => {
-          this.#store.withTx(() => {
+        run: async () => {          this.#store.withTx(() => {
             this.#repo.run(
               'update_gateway_config',
               routeId,
@@ -565,6 +595,15 @@ export class GatewayService implements GatewayAdminPort {
             result: await provisioner.applyConfig(this.#provisionInput(updated, operationId)),
           }
         },
+        config: {
+          schemaVersion: 1,
+          gatewayId: String(row.gateway_id) as GatewayId,
+          listeners: validated,
+          limits,
+        },
+        ...(this.#digestOf(row.current_release_digest) === undefined
+          ? {}
+          : { to: this.#digestOf(row.current_release_digest) }),
       }
     })
   }
@@ -604,6 +643,704 @@ export class GatewayService implements GatewayAdminPort {
       ...(result.errorCode === undefined
         ? {}
         : { errorCode: closedGatewayErrorCode(result.errorCode) }),
+    }
+  }
+
+  /**
+   * Step-2 startup recovery: after the control backend is ready, inspect every
+   * running operation and every orphaned `deploying`/`upgrading` row once,
+   * serially per gateway. No target mutation happens unless the frozen intent
+   * and the actual target state prove a directed restore of the recorded
+   * `from` release is safe.
+   */
+  async recoverInterrupted(
+    input: { readonly limit?: number } = {},
+  ): Promise<GatewayRecoveryReport> {
+    if (this.#recovering || !this.#config.enabled) {
+      return { scanned: 0, entries: [] }
+    }
+    this.#recovering = true
+    const entries: GatewayRecoveryEntry[] = []
+    const seen = new Set<string>()
+    let scanned = 0
+    try {
+      const limit = Math.max(1, Math.min(input.limit ?? 25, 100))
+      const operations = this.#repo.all('list_running_gateway_operations', limit)
+      scanned = operations.length
+      for (const operation of operations) {
+        const gatewayId = String(operation.gateway_id)
+        if (seen.has(gatewayId)) continue
+        seen.add(gatewayId)
+        const entry = await this.#withLock(gatewayId, () => this.#recoverOperation(operation))
+        if (entry !== undefined) entries.push(entry)
+      }
+      for (const row of this.#repo.all('list_busy_gateways')) {
+        const gatewayId = String(row.gateway_id)
+        if (seen.has(gatewayId)) continue
+        seen.add(gatewayId)
+        scanned += 1
+        const entry = await this.#withLock(gatewayId, () => this.#recoverOrphanBusy(row))
+        if (entry !== undefined) entries.push(entry)
+      }
+      return { scanned, entries }
+    } finally {
+      this.#recovering = false
+    }
+  }
+
+  async #recoverOperation(
+    operation: Record<string, unknown>,
+  ): Promise<GatewayRecoveryEntry | undefined> {
+    const operationId = String(operation.operation_id)
+    const gatewayId = String(operation.gateway_id)
+    const row = this.#repo.get('get_gateway', gatewayId)
+    if (row === undefined) {
+      this.#finalizeRecoveryOperation(operationId, 'failed', 'RECOVERY_REQUIRED')
+      return {
+        gatewayId,
+        operationId,
+        outcome: 'recovery-required',
+        reason: 'the gateway row is missing; the intent cannot be trusted',
+      }
+    }
+    const intent = parseGatewayOperationIntent(
+      typeof operation.intent_json === 'string' ? operation.intent_json : undefined,
+    )
+    if (
+      intent === undefined ||
+      intent.operationId !== operationId ||
+      intent.gatewayId !== gatewayId
+    ) {
+      return this.#recoveryRequired(
+        row,
+        operationId,
+        'the frozen recovery intent is missing or invalid',
+      )
+    }
+    const mode = String(row.deployment_mode) as GatewayDeploymentMode
+    if (mode === 'attached') {
+      this.#finalizeRecovery(row, operationId, intent, {
+        operationState: 'failed',
+        errorCode: 'RECOVERY_REQUIRED',
+        gatewayState: 'unavailable',
+        outcome: 'attached-skipped',
+        reason: 'attached gateways are never taken over by recovery',
+      })
+      return {
+        gatewayId,
+        operationId,
+        outcome: 'attached-skipped',
+        reason: 'attached gateways are never taken over by recovery',
+      }
+    }
+    const owner = this.#configOwnerOrUndefined()
+    if (owner === undefined || owner !== String(row.owner_control_instance_id)) {
+      return this.#recoveryRequired(row, operationId, 'the gateway owner does not match this control')
+    }
+    let provisioner: GatewayProvisioner
+    try {
+      provisioner = this.#provisionerFor(mode)
+    } catch (error) {
+      return this.#recoveryRequired(
+        row,
+        operationId,
+        `the deployment backend is unavailable: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
+    }
+    if (provisioner.inspect === undefined) {
+      return this.#recoveryRequired(row, operationId, 'target inspection is not available')
+    }
+    const target = this.#targetOf(row)
+    let evidence: GatewayTargetEvidence
+    try {
+      evidence = await provisioner.inspect(target)
+    } catch (error) {
+      return this.#recoveryRequired(
+        row,
+        operationId,
+        `the target could not be inspected: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
+    }
+    if (!evidence.reachable) {
+      return this.#recoveryRequired(
+        row,
+        operationId,
+        `the target is unreachable: ${evidence.errorMessage ?? evidence.errorCode ?? 'unknown'}`,
+      )
+    }
+    if (evidence.lockError !== undefined) {
+      return this.#recoveryRequired(
+        row,
+        operationId,
+        `the target operation lock is unreadable: ${evidence.lockError}`,
+      )
+    }
+    const conflict = this.#ownershipConflict(row, intent, evidence)
+    if (conflict !== undefined) {
+      return this.#recoveryRequired(row, operationId, conflict)
+    }
+    if (
+      evidence.lock !== undefined &&
+      targetLockIsLive(evidence.lock) &&
+      evidence.lock.operationId !== operationId
+    ) {
+      return this.#workerAlive(row, operationId, evidence.lock.operationId)
+    }
+    if (evidence.lock?.operationId === operationId && targetLockIsLive(evidence.lock)) {
+      return this.#workerAlive(row, operationId, operationId)
+    }
+
+    const current = evidence.currentDigest
+    const desiredRecovery = intent.recoveryTargetDigest
+    if (intent.stage === 'recovering') {
+      const frozen = desiredRecovery ?? intent.rollbackTargetDigest ?? undefined
+      if (frozen === undefined) {
+        return this.#recoveryRequired(row, operationId, 'the recovery target is missing from the intent')
+      }
+      if (current === frozen) {
+        if (this.#evidenceConsistent(row, intent, evidence, frozen)) {
+          this.#finalizeRecovery(row, operationId, intent, {
+            operationState: 'failed',
+            errorCode: intent.recoveryErrorCode ?? 'RECOVERY_REQUIRED',
+            gatewayState: 'ready',
+            deployment: { current: frozen, previous: evidence.previousDigest ?? intent.toReleaseDigest },
+            rebootPersistent: evidence.health.rebootPersistent,
+            checks: evidence.health.checks,
+            outcome: 'restored-frozen',
+            reason: 'the frozen release is active and healthy after the interrupted recovery',
+          })
+          return {
+            gatewayId,
+            operationId,
+            outcome: 'restored-frozen',
+            reason: 'the frozen release is active and healthy after the interrupted recovery',
+          }
+        }
+        return this.#recoveryRequired(
+          row,
+          operationId,
+          'the frozen release is active but not healthy; no further mutation is attempted',
+        )
+      }
+      return this.#restoreFrozen(row, operationId, intent, provisioner, frozen, evidence)
+    }
+
+    if (current !== undefined && current === intent.toReleaseDigest) {
+      if (this.#evidenceConsistent(row, intent, evidence, current)) {
+        this.#finalizeRecovery(row, operationId, intent, {
+          operationState: 'succeeded',
+          gatewayState: 'ready',
+          deployment: {
+            current,
+            previous: evidence.previousDigest ?? intent.fromReleaseDigest,
+          },
+          rebootPersistent: evidence.health.rebootPersistent,
+          checks: evidence.health.checks,
+          outcome: 'switched-succeeded',
+          reason: 'the target already switched to the intended release and is healthy',
+        })
+        return {
+          gatewayId,
+          operationId,
+          outcome: 'switched-succeeded',
+          reason: 'the target already switched to the intended release and is healthy',
+        }
+      }
+      return this.#recoverCandidateFailure(row, operationId, intent, provisioner, evidence)
+    }
+
+    const from = intent.fromReleaseDigest
+    const notSwitched =
+      current === (from ?? undefined) || (current === undefined && from === null)
+    if (notSwitched) {
+      if (from !== null && this.#evidenceConsistent(row, intent, evidence, from)) {
+        this.#finalizeRecovery(row, operationId, intent, {
+          operationState: 'failed',
+          errorCode: 'INTERNAL',
+          gatewayState: 'ready',
+          deployment: {
+            current: from,
+            previous: evidence.previousDigest ?? undefined,
+          },
+          rebootPersistent: evidence.health.rebootPersistent,
+          checks: evidence.health.checks,
+          outcome: 'not-switched-ready',
+          reason: 'the original operation stopped before switching; the recorded release is healthy',
+        })
+        return {
+          gatewayId,
+          operationId,
+          outcome: 'not-switched-ready',
+          reason: 'the original operation stopped before switching; the recorded release is healthy',
+        }
+      }
+      this.#finalizeRecovery(row, operationId, intent, {
+        operationState: 'failed',
+        errorCode: 'INTERNAL',
+        gatewayState: 'failed',
+        errorCodeGateway: 'RECOVERY_REQUIRED',
+        outcome: 'not-switched-failed',
+        reason: 'the original operation stopped before switching and no healthy release is proven',
+      })
+      return {
+        gatewayId,
+        operationId,
+        outcome: 'not-switched-failed',
+        reason: 'the original operation stopped before switching and no healthy release is proven',
+      }
+    }
+    return this.#recoveryRequired(
+      row,
+      operationId,
+      `the target current release (${current ?? 'none'}) matches neither the frozen from nor to digest`,
+    )
+  }
+
+  async #recoverCandidateFailure(
+    row: Record<string, unknown>,
+    operationId: string,
+    intent: GatewayOperationIntent,
+    provisioner: GatewayProvisioner,
+    evidence: GatewayTargetEvidence,
+  ): Promise<GatewayRecoveryEntry> {
+    const from = intent.fromReleaseDigest
+    const to = intent.toReleaseDigest
+    const candidate = to === null
+      ? undefined
+      : evidence.releases.find((release) => release.digest === to)
+    const frozenFrom = from === null
+      ? undefined
+      : evidence.releases.find((release) => release.digest === from)
+    const failedChecks = evidence.health.checks.filter((check) => !check.ok)
+    const backendOnly = failedChecks.length > 0 && failedChecks.every((check) => check.name.startsWith('backend:'))
+    let compatible = false
+    try {
+      assertGatewayCompatibleEdge({
+        fromManifest: candidate?.verified
+          ? { releaseDigest: candidate.digest, compatibleUpTo: candidate.compatibleUpTo }
+          : undefined,
+        toDigest: from ?? undefined,
+      })
+      compatible = true
+    } catch {
+      compatible = false
+    }
+    if (
+      from === null ||
+      to === null ||
+      failedChecks.length === 0 ||
+      backendOnly ||
+      candidate?.verified !== true ||
+      frozenFrom?.verified !== true ||
+      !compatible ||
+      provisioner.restore === undefined
+    ) {
+      const reason = backendOnly
+        ? 'the control backends are not ready; the release is not judged broken'
+        : 'the switched release cannot be proven a safe directed restore target'
+      return this.#recoveryRequired(row, operationId, reason)
+    }
+    // Record the recovery target before the first mutation so a crash during
+    // the restore never swings the pointer back to the failed candidate.
+    const recovered: GatewayOperationIntent = {
+      ...intent,
+      stage: 'recovering',
+      recoveryTargetDigest: from,
+      recoveryErrorCode: closedGatewayErrorCode(evidence.health.errorCode) ?? 'RECOVERY_REQUIRED',
+    }
+    this.#store.withTx(() => {
+      this.#repo.run(
+        'update_gateway_operation_stage',
+        'recovering',
+        serializeIntent(recovered),
+        new Date(this.#now()).toISOString(),
+        operationId,
+      )
+      this.#store.audit(actorFor(this.#principal), 'gateway.recovery.restore-started', `gateway:${String(row.gateway_id)}`, {
+        operationId,
+        fromReleaseDigest: from,
+        toReleaseDigest: to,
+      })
+    })
+    return this.#restoreFrozen(row, operationId, recovered, provisioner, from, evidence)
+  }
+
+  async #restoreFrozen(
+    row: Record<string, unknown>,
+    operationId: string,
+    intent: GatewayOperationIntent,
+    provisioner: GatewayProvisioner,
+    frozen: string,
+    evidence: GatewayTargetEvidence,
+  ): Promise<GatewayRecoveryEntry> {
+    if (provisioner.restore === undefined) {
+      return this.#recoveryRequired(row, operationId, 'directed restore is not available')
+    }
+    const input = this.#provisionInput(row, operationId)
+    let locked = false
+    let result: ProvisionResult
+    const frozenEvidence = evidence.releases.find((release) => release.digest === frozen)
+    const candidateEvidence =
+      intent.toReleaseDigest === null
+        ? undefined
+        : evidence.releases.find((release) => release.digest === intent.toReleaseDigest)
+    let compatible = false
+    try {
+      assertGatewayCompatibleEdge({
+        fromManifest: candidateEvidence?.verified
+          ? {
+              releaseDigest: candidateEvidence.digest,
+              compatibleUpTo: candidateEvidence.compatibleUpTo,
+            }
+          : undefined,
+        toDigest: frozen,
+      })
+      compatible = true
+    } catch {
+      compatible = false
+    }
+    if (frozenEvidence?.verified !== true || !compatible) {
+      return this.#recoveryRequired(
+        row,
+        operationId,
+        'the frozen restore target is missing, corrupt or not declared compatible',
+      )
+    }
+    try {
+      if (provisioner.beginIntent !== undefined) {
+        await provisioner.beginIntent(input, intent)
+        locked = true
+      }
+      result = await provisioner.restore(input, frozen)
+    } catch (error) {
+      await this.#releaseRecoveryLock(provisioner, input, locked)
+      return this.#recoveryRequired(
+        row,
+        operationId,
+        `the directed restore failed: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    await this.#releaseRecoveryLock(provisioner, input, locked)
+    if (result.state === 'ready') {
+      this.#finalizeRecovery(row, operationId, intent, {
+        operationState: 'failed',
+        errorCode: intent.recoveryErrorCode ?? 'RECOVERY_REQUIRED',
+        gatewayState: 'ready',
+        deployment: { current: frozen, previous: intent.toReleaseDigest },
+        rebootPersistent: result.rebootPersistent,
+        checks: result.checks,
+        outcome: 'restored-frozen',
+        reason: 'the frozen release was restored and is healthy',
+      })
+      return {
+        gatewayId: String(row.gateway_id),
+        operationId,
+        outcome: 'restored-frozen',
+        reason: 'the frozen release was restored and is healthy',
+      }
+    }
+    return this.#recoveryRequired(
+      row,
+      operationId,
+      'the frozen release was restored but did not pass health checks',
+    )
+  }
+
+  async #releaseRecoveryLock(
+    provisioner: GatewayProvisioner,
+    input: ProvisionInput,
+    locked: boolean,
+  ): Promise<void> {
+    if (locked && provisioner.endIntent !== undefined) {
+      await provisioner.endIntent(input).catch(() => undefined)
+    }
+  }
+
+  async #recoverOrphanBusy(row: Record<string, unknown>): Promise<GatewayRecoveryEntry | undefined> {
+    const gatewayId = String(row.gateway_id)
+    const mode = String(row.deployment_mode) as GatewayDeploymentMode
+    if (mode === 'attached') return undefined
+    const owner = this.#configOwnerOrUndefined()
+    if (owner === undefined || owner !== String(row.owner_control_instance_id)) {
+      return this.#recoveryRequired(row, undefined, 'the gateway owner does not match this control')
+    }
+    let provisioner: GatewayProvisioner
+    try {
+      provisioner = this.#provisionerFor(mode)
+    } catch {
+      return this.#recoveryRequired(row, undefined, 'the deployment backend is unavailable')
+    }
+    if (provisioner.inspect === undefined) {
+      return this.#recoveryRequired(row, undefined, 'target inspection is not available')
+    }
+    let evidence: GatewayTargetEvidence
+    try {
+      evidence = await provisioner.inspect(this.#targetOf(row))
+    } catch (error) {
+      return this.#recoveryRequired(
+        row,
+        undefined,
+        `the target could not be inspected: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    if (!evidence.reachable) {
+      return this.#recoveryRequired(
+        row,
+        undefined,
+        `the target is unreachable: ${evidence.errorMessage ?? evidence.errorCode ?? 'unknown'}`,
+      )
+    }
+    const recorded = this.#digestOf(row.current_release_digest)
+    const consistent =
+      recorded !== undefined &&
+      evidence.currentDigest === recorded &&
+      evidence.health.state === 'ready' &&
+      evidence.linkValid &&
+      evidence.identity?.gatewayId === gatewayId &&
+      evidence.identity?.deploymentMode === mode &&
+      (evidence.identity?.ownerControlInstanceId === undefined ||
+        evidence.identity.ownerControlInstanceId === String(row.owner_control_instance_id))
+    if (consistent) {
+      const now = new Date(this.#now()).toISOString()
+      this.#store.withTx(() => {
+        this.#repo.run(
+          'update_gateway_deployment',
+          evidence.currentDigest ?? null,
+          evidence.previousDigest ?? this.#digestOf(row.previous_release_digest) ?? null,
+          evidence.health.rebootPersistent ? 1 : 0,
+          JSON.stringify(evidence.health.checks),
+          now,
+          gatewayId,
+        )
+        this.#repo.run('update_gateway_state', 'ready', now, null, now, gatewayId)
+        this.#store.audit(actorFor(this.#principal), 'gateway.recovery.orphan-ready', `gateway:${gatewayId}`, {
+          currentReleaseDigest: evidence.currentDigest ?? null,
+        })
+      })
+      return {
+        gatewayId,
+        outcome: 'not-switched-ready',
+        reason: 'an orphaned busy slot was cleared from healthy target evidence',
+      }
+    }
+    return this.#recoveryRequired(row, undefined, 'an orphaned busy slot has no trustworthy target evidence')
+  }
+
+  #ownershipConflict(
+    row: Record<string, unknown>,
+    intent: GatewayOperationIntent,
+    evidence: GatewayTargetEvidence,
+  ): string | undefined {
+    const gatewayId = String(row.gateway_id)
+    const expectedOwner = String(row.owner_control_instance_id)
+    if (evidence.identity !== undefined) {
+      if (evidence.identity.gatewayId !== gatewayId) {
+        return 'the target identity belongs to another gateway'
+      }
+      if (evidence.identity.deploymentMode !== String(row.deployment_mode)) {
+        return 'the target identity uses another deployment mode'
+      }
+      if (
+        evidence.identity.ownerControlInstanceId !== undefined &&
+        evidence.identity.ownerControlInstanceId !== expectedOwner
+      ) {
+        return 'the target identity is owned by another control instance'
+      }
+    } else if (evidence.currentDigest !== undefined) {
+      return 'a release is active but the target identity is missing'
+    }
+    if (evidence.currentDigest !== undefined) {
+      if (evidence.configSha256 === undefined) {
+        return 'the target config pointer is missing'
+      }
+      if (evidence.configSha256 !== intent.configSha256) {
+        return 'the target config does not match the frozen intent'
+      }
+    }
+    if (
+      evidence.lock !== undefined &&
+      evidence.lock.ownerControlInstanceId !== expectedOwner
+    ) {
+      return 'the target operation lock belongs to another control instance'
+    }
+    return undefined
+  }
+
+  #evidenceConsistent(
+    row: Record<string, unknown>,
+    intent: GatewayOperationIntent,
+    evidence: GatewayTargetEvidence,
+    expectedCurrent: string,
+  ): boolean {
+    return (
+      evidence.reachable &&
+      evidence.linkValid &&
+      evidence.currentDigest === expectedCurrent &&
+      evidence.health.state === 'ready' &&
+      evidence.identity?.gatewayId === String(row.gateway_id) &&
+      evidence.identity?.deploymentMode === String(row.deployment_mode) &&
+      (evidence.identity?.ownerControlInstanceId === undefined ||
+        evidence.identity.ownerControlInstanceId === String(row.owner_control_instance_id)) &&
+      evidence.configSha256 === intent.configSha256 &&
+      (evidence.process === undefined ||
+        evidence.process.alive ||
+        evidence.systemdActive === true)
+    )
+  }
+
+  #recoveryRequired(
+    row: Record<string, unknown>,
+    operationId: string | undefined,
+    reason: string,
+  ): GatewayRecoveryEntry {
+    const now = new Date(this.#now()).toISOString()
+    const gatewayId = String(row.gateway_id)
+    this.#store.withTx(() => {
+      if (operationId !== undefined) {
+        this.#repo.run(
+          'finish_gateway_operation',
+          'failed',
+          'RECOVERY_REQUIRED',
+          now,
+          operationId,
+        )
+      }
+      this.#repo.run('update_gateway_state', 'failed', now, 'RECOVERY_REQUIRED', now, gatewayId)
+      this.#store.audit(actorFor(this.#principal), 'gateway.recovery.required', `gateway:${gatewayId}`, {
+        operationId: operationId ?? null,
+        reason,
+      })
+    })
+    return {
+      gatewayId,
+      ...(operationId === undefined ? {} : { operationId }),
+      outcome: 'recovery-required',
+      reason,
+    }
+  }
+
+  #workerAlive(
+    row: Record<string, unknown>,
+    operationId: string,
+    lockOperationId: string,
+  ): GatewayRecoveryEntry {
+    const now = new Date(this.#now()).toISOString()
+    const gatewayId = String(row.gateway_id)
+    this.#store.withTx(() => {
+      // Keep the slot occupied: the lock proves a worker may still be running.
+      this.#repo.run(
+        'update_gateway_error',
+        String(row.state),
+        'RECOVERY_REQUIRED',
+        (row.last_status_json ?? null) as string | null,
+        now,
+        gatewayId,
+      )
+      this.#store.audit(actorFor(this.#principal), 'gateway.recovery.worker-alive', `gateway:${gatewayId}`, {
+        operationId,
+        lockOperationId,
+      })
+    })
+    return {
+      gatewayId,
+      operationId,
+      outcome: 'worker-alive',
+      reason: `target lock ${lockOperationId} is still live; no mutation is attempted`,
+    }
+  }
+
+  #finalizeRecoveryOperation(
+    operationId: string,
+    state: 'succeeded' | 'failed',
+    errorCode: string | null,
+  ): void {
+    this.#repo.run(
+      'finish_gateway_operation',
+      state,
+      errorCode,
+      new Date(this.#now()).toISOString(),
+      operationId,
+    )
+  }
+
+  #finalizeRecovery(
+    row: Record<string, unknown>,
+    operationId: string,
+    intent: GatewayOperationIntent,
+    options: {
+      operationState: 'succeeded' | 'failed'
+      errorCode?: string
+      gatewayState: GatewayState
+      errorCodeGateway?: string
+      deployment?: { current: string; previous: string | null | undefined }
+      rebootPersistent?: boolean
+      checks?: readonly { readonly name: string; readonly ok: boolean; readonly detail: string }[]
+      outcome: GatewayRecoveryEntry['outcome']
+      reason: string
+    },
+  ): void {
+    const now = new Date(this.#now()).toISOString()
+    const gatewayId = String(row.gateway_id)
+    this.#store.withTx(() => {
+      this.#finalizeRecoveryOperation(
+        operationId,
+        options.operationState,
+        options.errorCode ?? null,
+      )
+      if (options.deployment !== undefined) {
+        this.#repo.run(
+          'update_gateway_deployment',
+          options.deployment.current,
+          options.deployment.previous ?? null,
+          options.rebootPersistent === undefined
+            ? ((row.reboot_persistent ?? null) as number | null)
+            : options.rebootPersistent
+              ? 1
+              : 0,
+          options.checks === undefined
+            ? ((row.last_status_json ?? null) as string | null)
+            : JSON.stringify(options.checks),
+          now,
+          gatewayId,
+        )
+      }
+      this.#repo.run(
+        'update_gateway_state',
+        options.gatewayState,
+        options.gatewayState === 'ready' ? now : String(row.last_checked_at ?? ''),
+        options.errorCodeGateway ?? null,
+        now,
+        gatewayId,
+      )
+      this.#store.audit(actorFor(this.#principal), `gateway.recovery.${options.outcome}`, `gateway:${gatewayId}`, {
+        operationId,
+        kind: intent.kind,
+        fromReleaseDigest: intent.fromReleaseDigest,
+        toReleaseDigest: intent.toReleaseDigest,
+        recoveryTargetDigest: intent.recoveryTargetDigest ?? null,
+        reason: options.reason,
+      })
+    })
+  }
+
+  #configOwnerOrUndefined(): string | undefined {
+    try {
+      return this.#configOwner()
+    } catch {
+      return undefined
+    }
+  }
+
+  #configOf(row: Record<string, unknown>): GatewayConfig {
+    return {
+      schemaVersion: 1,
+      gatewayId: String(row.gateway_id) as GatewayId,
+      listeners: parseListeners(row),
+      limits: parseLimits(row),
     }
   }
 
@@ -934,6 +1671,9 @@ export class GatewayService implements GatewayAdminPort {
             to?: string
             applyGatewayState?: boolean
           }>
+          to?: string
+          config?: GatewayConfig
+          rollbackTarget?: string
         }>
       | {
           run: () => Promise<{
@@ -941,6 +1681,9 @@ export class GatewayService implements GatewayAdminPort {
             to?: string
             applyGatewayState?: boolean
           }>
+          to?: string
+          config?: GatewayConfig
+          rollbackTarget?: string
         },
   ): Promise<{ gateway: GatewayAdminView; operation: GatewayOperationView }> {
     if (!this.#config.enabled && kind !== 'set-config') {
@@ -978,6 +1721,21 @@ export class GatewayService implements GatewayAdminPort {
     const now = new Date(this.#now()).toISOString()
     const from = this.#digestOf(row.current_release_digest)
     const busyState = kind === 'deploy' ? 'deploying' : 'upgrading'
+    const intentConfig = prepared.config ?? this.#configOf(row)
+    const intent: GatewayOperationIntent = {
+      schemaVersion: 1,
+      operationId,
+      gatewayId: input.gatewayId,
+      kind,
+      ownerControlInstanceId: String(row.owner_control_instance_id),
+      fromReleaseDigest: from ?? null,
+      toReleaseDigest: this.#digestOf(prepared.to) ?? null,
+      rollbackTargetDigest:
+        this.#digestOf(prepared.rollbackTarget) ?? from ?? null,
+      configSha256: gatewayConfigHash(intentConfig),
+      stage: 'intent',
+      createdAt: now,
+    }
     this.#store.withTx(() => {
       // CAS on the occupied slot: re-read inside the write transaction so a
       // concurrent writer (another control instance) cannot race the gate.
@@ -1008,6 +1766,19 @@ export class GatewayService implements GatewayAdminPort {
         now,
         now,
       )
+      // Freeze the recovery intent in the same transaction that occupies the
+      // slot, before any target-side side effect exists.
+      this.#repo.run(
+        'set_gateway_operation_intent',
+        intent.toReleaseDigest,
+        intent.ownerControlInstanceId,
+        intent.stage,
+        intent.configSha256,
+        intent.rollbackTargetDigest,
+        serializeIntent(intent),
+        now,
+        operationId,
+      )
       if (kind !== 'set-config') {
         this.#repo.run(
           'update_gateway_error',
@@ -1028,7 +1799,33 @@ export class GatewayService implements GatewayAdminPort {
       let result: ProvisionResult
       let targetDigest: string | undefined
       let applyGatewayState = true
+      let locked = false
+      const provisioner = this.#provisionerFor(
+        String(row.deployment_mode) as GatewayDeploymentMode,
+      )
+      const lockInput: ProvisionInput = {
+        ...this.#provisionInput(row, operationId),
+        ...(prepared.config === undefined ? {} : { config: prepared.config }),
+      }
+      // A pending set-config only persists desired config; there is no target
+      // mutation to guard and no target lock is written.
+      const locksTarget = kind !== 'set-config' || String(row.state) === 'ready'
       try {
+      try {
+        if (locksTarget && provisioner.beginIntent !== undefined) {
+          try {
+            await provisioner.beginIntent(lockInput, intent)
+            locked = true
+          } catch (error) {
+            throw new GatewayServiceError(
+              'RECOVERY_REQUIRED',
+              `the target intent lock was refused: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+              { gatewayId: input.gatewayId, operationId },
+            )
+          }
+        }
         const applied = await prepared.run()
         result = applied.result
         targetDigest = applied.to ?? result.releaseDigest
@@ -1141,6 +1938,13 @@ export class GatewayService implements GatewayAdminPort {
           this.#repo.get('get_gateway_operation', operationId) as Record<string, unknown>,
         ),
       }
+      } finally {
+        if (locked && provisioner.endIntent !== undefined) {
+          // A lost release only leaves a stale lock; recovery re-reads the
+          // kernel start time before trusting or clearing it.
+          await provisioner.endIntent(lockInput).catch(() => undefined)
+        }
+      }
     }
 
     return this.#withLock(input.gatewayId, run)
@@ -1151,6 +1955,13 @@ export class GatewayService implements GatewayAdminPort {
   }
 
   #assertSlotFree(row: Record<string, unknown>): void {
+    if (this.#recovering) {
+      throw new GatewayServiceError(
+        'OPERATION_BUSY',
+        'gateway recovery is in progress; new mutations are refused',
+        { gatewayId: String(row.gateway_id) },
+      )
+    }
     if (!this.#isBusy(row)) return
     throw new GatewayServiceError('OPERATION_BUSY', 'another gateway operation is running', {
       gatewayId: String(row.gateway_id),

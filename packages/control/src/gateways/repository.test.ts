@@ -124,6 +124,7 @@ describe('gateways migrations', () => {
       'gateways/0002-terminal-guards',
       'gateways/0003-control-instance',
       'gateways/0004-deployment-facts',
+      'gateways/0005-recovery-intent',
     ])
   })
 

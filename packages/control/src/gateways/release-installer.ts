@@ -292,7 +292,9 @@ export function readGatewayReleaseManifest(directory: string): GatewayReleaseMan
  * manifest is never rewritten in place (repack with `--compatible` instead).
  */
 export function assertGatewayCompatibleEdge(input: {
-  readonly fromManifest: GatewayReleaseManifest | undefined
+  readonly fromManifest:
+    | { readonly releaseDigest: string; readonly compatibleUpTo: readonly string[] }
+    | undefined
   readonly toDigest: string | undefined
 }): string {
   if (input.fromManifest === undefined) {
