@@ -1,6 +1,7 @@
+import { realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 import { notifyReady } from '@starhive/launcher/txn'
 
@@ -249,7 +250,8 @@ function isMainModule(): boolean {
   const entry = process.argv[1]
   if (entry === undefined) return false
   try {
-    return import.meta.url === pathToFileURL(entry).href
+    // launcher 通过 <root>/current/main.mjs（符号链接路径）启动；两侧都取 realpath。
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(entry)
   } catch {
     return false
   }

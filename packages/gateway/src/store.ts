@@ -131,6 +131,15 @@ const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE updates ADD COLUMN phase TEXT;
     `,
   },
+  {
+    version: 3,
+    sql: `
+      CREATE TABLE state_counters (
+        name TEXT PRIMARY KEY,
+        value INTEGER NOT NULL
+      );
+    `,
+  },
 ] as const
 
 function asString(value: unknown): string {
@@ -268,6 +277,22 @@ export class Store {
 
   setConfigRevApplied(id: string, rev: number): void {
     this.db.prepare('UPDATE devices SET config_rev_applied = ? WHERE id = ?').run(rev, id)
+  }
+
+  /** 读取持久化计数器（例如 broker 连接代际）；不存在返回 undefined。 */
+  getCounter(name: string): number | undefined {
+    const row = this.db.prepare('SELECT value FROM state_counters WHERE name = ?').get(name)
+    return row === undefined ? undefined : Number(row.value)
+  }
+
+  /** 写入持久化计数器（upsert）。 */
+  setCounter(name: string, value: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO state_counters (name, value) VALUES (?, ?)
+         ON CONFLICT(name) DO UPDATE SET value = excluded.value`,
+      )
+      .run(name, value)
   }
 
   createJoinToken(token: { hash: string; createdAt: string; expiresAt: string }): void {

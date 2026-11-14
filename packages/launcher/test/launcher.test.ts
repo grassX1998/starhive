@@ -70,6 +70,42 @@ function findLog(reasonFragment: string): Record<string, unknown> | undefined {
 }
 
 describe('launcher transaction lifecycle', () => {
+  it('forwards args after -- verbatim to the child', async () => {
+    const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndReportArgs)
+    setCurrent(root, v1)
+    const childArgs = ['run', '--tmux-socket', 'sh-test-socket', '--drain-ms', '1234']
+
+    launch({ childArgs })
+    await waitFor(
+      () => firstEvent(root, 'v1', 'child_args') !== undefined,
+      'child received passthrough args',
+    )
+    expect(firstEvent(root, 'v1', 'child_args')?.argv).toEqual(childArgs)
+  })
+
+  it('forwards the same args to the old version after a rollback', async () => {
+    const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndReportArgs)
+    const v2 = writeRelease(root, 'v2', BEHAVIOR.neverReady)
+    setCurrent(root, v2)
+    writeTxnFile(root, {
+      txnId: 'txn-args-rollback',
+      from: v1,
+      to: v2,
+      phase: 'switched',
+      gen: 1,
+      startedAt: new Date().toISOString(),
+    })
+    const childArgs = ['run', '--tmux-socket', 'sh-test-socket', '--drain-ms', '1234']
+
+    launch({ confirmMs: 300, childArgs })
+    await waitTxnPhase('rolled_back')
+    await waitFor(
+      () => firstEvent(root, 'v1', 'child_args') !== undefined,
+      'rollback target received passthrough args',
+    )
+    expect(firstEvent(root, 'v1', 'child_args')?.argv).toEqual(childArgs)
+  })
+
   it('promotes a switched candidate to committed when ready{gen} matches', async () => {
     const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
     const v2 = writeRelease(root, 'v2', BEHAVIOR.readyAndStay)

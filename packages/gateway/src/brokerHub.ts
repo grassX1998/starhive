@@ -29,6 +29,7 @@ import type { Store } from './store.js'
 import { asProtocolError, type Clock, type Logger } from './types.js'
 
 const WS_OPEN = 1
+const CONN_GEN_COUNTER = 'conn_gen'
 
 export interface BrokerHubDeps {
   store: Store
@@ -103,11 +104,17 @@ export class BrokerHub {
   private readonly connections = new Map<string, BrokerConnection>()
   private readonly execs = new Map<string, ExecEntry>()
   private readonly heartbeatTimer: NodeJS.Timeout
-  private genCounter = 0
+  private genCounter: number
   private closing = false
 
   constructor(deps: BrokerHubDeps) {
     this.deps = deps
+    // 连接代际跨 gateway 重启保持单调：从 DB 中上次分配的值播种。
+    const stored = deps.store.getCounter(CONN_GEN_COUNTER)
+    this.genCounter =
+      stored !== undefined && Number.isInteger(stored) && stored >= 0 && stored <= MAX_U32
+        ? stored
+        : 0
     this.heartbeatTimer = setInterval(
       () => this.checkHeartbeats(),
       Math.max(10, deps.heartbeatCheckIntervalMs),
@@ -291,8 +298,16 @@ export class BrokerHub {
     this.execs.clear()
   }
 
+  /**
+   * 分配下一个连接代际并持久化。
+   *
+   * 空间是 u32 的 1..MAX_U32：耗尽后回绕到 1（会复用 >2^32 次分配前的值）。
+   * 每次分配都同步写回 DB，保证正常重启后严格大于重启前已分配的任何值。
+   * gateway 自升级回滚会恢复 DB 快照，因此回滚后的起点是快照时的值。
+   */
   private nextGen(): number {
     this.genCounter = this.genCounter >= MAX_U32 ? 1 : this.genCounter + 1
+    this.deps.store.setCounter(CONN_GEN_COUNTER, this.genCounter)
     return this.genCounter
   }
 
