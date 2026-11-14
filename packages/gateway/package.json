@@ -18,7 +18,9 @@
     "test": "vitest run --root ../.. packages/gateway"
   },
   "dependencies": {
+    "@starhive/launcher": "workspace:*",
     "@starhive/protocol": "workspace:*",
+    "@starhive/release": "workspace:*",
     "ws": "^8.23.0"
   },
   "devDependencies": {

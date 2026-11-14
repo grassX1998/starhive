@@ -187,9 +187,15 @@ importers:
 
   packages/broker:
     dependencies:
+      '@starhive/launcher':
+        specifier: workspace:*
+        version: link:../launcher
       '@starhive/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@starhive/release':
+        specifier: workspace:*
+        version: link:../release
       node-pty:
         specifier: 1.1.0
         version: 1.1.0
@@ -203,9 +209,15 @@ importers:
 
   packages/gateway:
     dependencies:
+      '@starhive/launcher':
+        specifier: workspace:*
+        version: link:../launcher
       '@starhive/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@starhive/release':
+        specifier: workspace:*
+        version: link:../release
       ws:
         specifier: ^8.23.0
         version: 8.23.0
