@@ -1,3 +1,5 @@
+import './ensure-build.js'
+
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,6 +19,7 @@ export interface StartGatewayOptions {
   clock?: CreateGatewayOptions['clock']
   config?: CreateGatewayOptions['config']
   timeouts?: CreateGatewayOptions['timeouts']
+  updateTimeouts?: CreateGatewayOptions['updateTimeouts']
   port?: number
   host?: string
 }
@@ -48,6 +51,7 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<T
       maxWsBufferedBytes: 4 * 1024 * 1024,
       ...options.config,
     },
+    ...(options.updateTimeouts !== undefined ? { updateTimeouts: options.updateTimeouts } : {}),
   })
   return {
     root,

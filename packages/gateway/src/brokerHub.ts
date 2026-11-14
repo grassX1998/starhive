@@ -43,6 +43,11 @@ export interface BrokerHubDeps {
   onTerminalData: (deviceId: string, channel: number, payload: Uint8Array, gen: number) => void
   onTermClosed: (deviceId: string, channel: number, reason: TermClosedReason, gen: number) => void
   onBrokerDisconnected: (deviceId: string, gen: number) => void
+  onBrokerHello: (deviceId: string, update: UpdateReceipt | undefined) => void
+  onUpdateProgress: (deviceId: string, body: BrokerEvtBody<'update.progress'>) => void
+  onUpdateFailed: (deviceId: string, body: BrokerEvtBody<'update.failed'>) => void
+  /** 维护态（gateway 自升级前）：停止写 DB，只保留连接与内存事件。 */
+  isMaintenance?: () => boolean
 }
 
 interface PendingRequest {
@@ -147,6 +152,12 @@ export class BrokerHub {
   currentGen(deviceId: string): number | undefined {
     const conn = this.connections.get(deviceId)
     return conn !== undefined && conn.helloDone && !conn.closed ? conn.gen : undefined
+  }
+
+  /** exec 是否仍在当前连接代际下进行（用于 REST kill 的存在性校验）。 */
+  hasActiveExec(deviceId: string, execId: string): boolean {
+    const entry = this.execs.get(execKey(deviceId, execId))
+    return entry !== undefined && entry.gen === this.currentGen(deviceId)
   }
 
   getSummary(deviceId: string): DeviceSummary | undefined {
@@ -312,6 +323,10 @@ export class BrokerHub {
     return this.connections.get(conn.deviceId) === conn && !conn.closed
   }
 
+  private inMaintenance(): boolean {
+    return this.deps.isMaintenance?.() === true
+  }
+
   private handleText(conn: BrokerConnection, text: string): void {
     if (!this.isCurrent(conn)) {
       this.deps.logger.warn(`dropping frame from stale broker connection ${conn.deviceId}`)
@@ -388,6 +403,7 @@ export class BrokerHub {
         this.deps.onTermClosed(conn.deviceId, frame.body.channel, frame.body.reason, conn.gen)
         return
       case 'config.applied':
+        if (this.inMaintenance()) return
         this.deps.store.setConfigRevApplied(conn.deviceId, frame.body.rev)
         {
           const summary = this.getSummary(conn.deviceId)
@@ -395,14 +411,10 @@ export class BrokerHub {
         }
         return
       case 'update.progress':
-        this.deps.logger.info(
-          `update ${frame.body.updateId} on ${conn.deviceId}: ${frame.body.phase}`,
-        )
+        this.deps.onUpdateProgress(conn.deviceId, frame.body)
         return
       case 'update.failed':
-        this.deps.logger.warn(
-          `update ${frame.body.updateId} failed on ${conn.deviceId}: ${frame.body.phase}`,
-        )
+        this.deps.onUpdateFailed(conn.deviceId, frame.body)
         return
       default:
         return
@@ -459,18 +471,22 @@ export class BrokerHub {
     conn.protocol = body.protocol
     conn.update = body.update
     conn.lastHeartbeatAt = this.deps.clock()
-    this.deps.store.updateDeviceHello(conn.deviceId, {
-      hostname: body.hostname,
-      version: body.version,
-      os: body.os,
-      arch: body.arch,
-      lastSeenAt: new Date(conn.lastHeartbeatAt).toISOString(),
-    })
+    if (!this.inMaintenance()) {
+      this.deps.store.updateDeviceHello(conn.deviceId, {
+        hostname: body.hostname,
+        version: body.version,
+        os: body.os,
+        arch: body.arch,
+        lastSeenAt: new Date(conn.lastHeartbeatAt).toISOString(),
+      })
+    }
 
     this.sendResponse(conn, id, {
       ok: true,
       body: { connGen: conn.gen, config: this.deps.getConfig() },
     })
+    this.deps.onBrokerHello(conn.deviceId, body.update)
+    if (this.inMaintenance()) return
     const summary = this.getSummary(conn.deviceId)
     if (summary !== undefined) this.deps.onDeviceChanged(summary)
   }
@@ -489,8 +505,11 @@ export class BrokerHub {
     }
     conn.lastHeartbeatAt = this.deps.clock()
     conn.metrics = body.metrics
-    this.deps.store.touchDevice(conn.deviceId, new Date(conn.lastHeartbeatAt).toISOString())
+    if (!this.inMaintenance()) {
+      this.deps.store.touchDevice(conn.deviceId, new Date(conn.lastHeartbeatAt).toISOString())
+    }
     this.sendResponse(conn, id, { ok: true, body: {} })
+    if (this.inMaintenance()) return
     const summary = this.getSummary(conn.deviceId)
     if (summary !== undefined) this.deps.onDeviceChanged(summary)
   }

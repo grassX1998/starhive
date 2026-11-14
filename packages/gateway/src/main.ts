@@ -1,6 +1,10 @@
+import { readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
+
+import { notifyReady } from '@starhive/launcher/txn'
+import { artifactManifestSchema, PROTOCOL_MIN_SUPPORTED, PROTOCOL_VERSION } from '@starhive/protocol'
 
 import {
   createGateway,
@@ -8,13 +12,22 @@ import {
   DEFAULT_PORT,
   type CreateGatewayOptions,
 } from './index.js'
+import { addTrustedKey, readTrustedKeys, ReleasesError } from './releases.js'
+import { Store } from './store.js'
 import { consoleLogger } from './types.js'
 
-const USAGE = `Usage: node main.js [options]
+const DEFAULT_ROOT = join(homedir(), '.local', 'share', 'starhive-hub')
 
-  --root <dir>       数据目录（默认 ~/.local/share/starhive-hub）
+const USAGE = `Usage:
+  node main.mjs [options]
+  node main.mjs --selfcheck --db <db-path>
+  node main.mjs trust add <pubkey.pem> [--root <dir>]
+  node main.mjs trust list [--root <dir>]
+
+Options:
+  --root <dir>       数据目录（默认 $STARHIVE_ROOT 或 ${DEFAULT_ROOT}）
   --host <addr>      监听地址（默认 ${DEFAULT_HOST}；非 loopback 且无 TLS 时拒绝启动）
-  --port <port>      监听端口（默认 ${DEFAULT_PORT}）
+  --port <port>      监听端口（默认 $STARHIVE_PORT 或 ${DEFAULT_PORT}）
   --web-dir <dir>    Web 静态资源目录（默认 <root>/current/web）
   --help             显示帮助
 `
@@ -26,11 +39,21 @@ interface CliOptions {
   webDir?: string
 }
 
+function envPort(): number | undefined {
+  const raw = process.env.STARHIVE_PORT
+  if (raw === undefined || raw === '') return undefined
+  const port = Number(raw)
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`invalid STARHIVE_PORT: ${raw}`)
+  }
+  return port
+}
+
 function parseCli(argv: string[]): CliOptions | undefined {
   const result: CliOptions = {
-    root: join(homedir(), '.local', 'share', 'starhive-hub'),
+    root: resolve(process.env.STARHIVE_ROOT ?? DEFAULT_ROOT),
     host: DEFAULT_HOST,
-    port: DEFAULT_PORT,
+    port: envPort() ?? DEFAULT_PORT,
   }
 
   for (let index = 0; index < argv.length; index++) {
@@ -72,8 +95,114 @@ function parseCli(argv: string[]): CliOptions | undefined {
   return result
 }
 
+function optionalValue(argv: string[], index: number): string | undefined {
+  const arg = argv[index + 1]
+  return arg === undefined || arg.startsWith('--') ? undefined : arg
+}
+
+function rootFromArgs(argv: string[]): string {
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index] as string
+    if (arg === '--root') {
+      const value = optionalValue(argv, index)
+      if (value === undefined) throw new Error('missing value for --root')
+      return resolve(value)
+    }
+    if (arg.startsWith('--root=')) return resolve(arg.slice('--root='.length))
+  }
+  return resolve(process.env.STARHIVE_ROOT ?? DEFAULT_ROOT)
+}
+
+/** `main.mjs trust add <pubkey.pem>` / `trust list`；只打印公钥路径与指纹。 */
+function runTrustCommand(argv: string[]): number {
+  const action = argv[1]
+  const root = rootFromArgs(argv)
+  if (action === 'list') {
+    const keys = readTrustedKeys(root)
+    process.stdout.write(`${JSON.stringify({ root, keys }, null, 2)}\n`)
+    return 0
+  }
+  if (action === 'add') {
+    const keyPath = optionalValue(argv, 1)
+    if (keyPath === undefined) {
+      process.stderr.write('usage: main.mjs trust add <pubkey.pem> [--root <dir>]\n')
+      return 2
+    }
+    try {
+      const pem = readFileSync(resolve(keyPath), 'utf8')
+      const key = addTrustedKey(root, pem)
+      process.stdout.write(
+        `trusted key ${key.fingerprint} from ${resolve(keyPath)} written to ${join(root, 'state', 'trust.json')}\n`,
+      )
+      return 0
+    } catch (error) {
+      process.stderr.write(`trust add failed: ${(error as Error).message}\n`)
+      return 1
+    }
+  }
+  process.stderr.write('usage: main.mjs trust add <pubkey.pem> | trust list [--root <dir>]\n')
+  return 2
+}
+
+/**
+ * `--selfcheck --db <copy>`：校验版本目录 manifest、协议区间，并在给定 DB 副本上试跑迁移。
+ * 不监听端口、不发送 ready；成功 exit 0，失败打印原因并 exit 1。
+ */
+function runSelfcheck(argv: string[]): number {
+  const dbIndex = argv.indexOf('--db')
+  const dbPath = dbIndex === -1 ? undefined : argv[dbIndex + 1]
+  if (dbPath === undefined || dbPath === '') {
+    process.stderr.write('selfcheck requires --db <path>\n')
+    return 2
+  }
+  let manifestPath: string
+  try {
+    manifestPath = fileURLToPath(new URL('./manifest.json', import.meta.url))
+    readFileSync(manifestPath)
+  } catch {
+    const root = resolve(process.env.STARHIVE_ROOT ?? DEFAULT_ROOT)
+    manifestPath = join(root, 'current', 'manifest.json')
+  }
+  try {
+    const parsed = artifactManifestSchema.safeParse(
+      JSON.parse(readFileSync(manifestPath, 'utf8')) as unknown,
+    )
+    if (!parsed.success) {
+      throw new ReleasesError('BAD_REQUEST', `invalid release manifest: ${manifestPath}`)
+    }
+    const { protocol, name, version } = parsed.data
+    if (PROTOCOL_VERSION < protocol.min || PROTOCOL_VERSION > protocol.max) {
+      throw new ReleasesError(
+        'PROTOCOL_UNSUPPORTED',
+        `${name}@${version} supports protocol [${protocol.min}, ${protocol.max}], this gateway is ${PROTOCOL_VERSION} (min ${PROTOCOL_MIN_SUPPORTED})`,
+      )
+    }
+    const store = new Store(resolve(dbPath))
+    try {
+      store.migrate()
+    } finally {
+      store.close()
+    }
+    return 0
+  } catch (error) {
+    process.stderr.write(`selfcheck failed: ${(error as Error).message}\n`)
+    return 1
+  }
+}
+
 async function main(): Promise<void> {
-  const cli = parseCli(process.argv.slice(2))
+  const argv = process.argv.slice(2)
+
+  if (argv[0] === 'trust') {
+    process.exitCode = runTrustCommand(argv)
+    return
+  }
+  if (argv[0] === '--selfcheck') {
+    process.exitCode = runSelfcheck(argv)
+    return
+  }
+
+  const cli = parseCli(argv)
   if (cli === undefined) {
     process.stdout.write(USAGE)
     return
@@ -91,11 +220,10 @@ async function main(): Promise<void> {
   const gateway = await createGateway(options)
   logger.info(`gateway listening on ${gateway.url}`)
 
-  // launcher 约定：监听 + 迁移完成后经 IPC 上报 ready；gen 原样回带。
+  // launcher 约定：监听 + 迁移完成后上报 ready；gen 原样回带。
   const gen = Number(process.env.STARHIVE_LAUNCH_GEN)
-  if (typeof process.send === 'function') {
-    process.send({ type: 'ready', gen })
-  }
+  gateway.markReady()
+  notifyReady(gen)
 
   let stopping = false
   const shutdown = async (signal: string): Promise<void> => {
@@ -122,7 +250,10 @@ async function main(): Promise<void> {
 }
 
 const entry = process.argv[1]
-const isMain = entry !== undefined && import.meta.url === pathToFileURL(resolve(entry)).href
+// launcher 经 `<root>/current/main.mjs` 启动，而 ESM 默认把 import.meta.url 解析成真实路径，
+// 因此两边都取 realpath 再比较。
+const isMain =
+  entry !== undefined && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))
 
 if (isMain) {
   void main().catch(error => {

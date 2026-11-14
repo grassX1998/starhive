@@ -16,6 +16,7 @@ import {
   type UiEvtOp,
   type UiRequestFrame,
   type UiResBody,
+  type UpdateRecord,
 } from '@starhive/protocol'
 
 import type { BrokerHub } from './brokerHub.js'
@@ -27,6 +28,8 @@ const WS_OPEN = 1
 export interface UiHubDeps {
   brokerHub: BrokerHub
   getConfig: () => BrokerConfig
+  /** resume 时回填升级记录；ids 省略表示最近的记录。 */
+  listUpdates: (ids?: string[]) => UpdateRecord[]
   logger: Logger
 }
 
@@ -101,6 +104,22 @@ export class UiHub {
     for (const conn of this.connections) {
       if (!this.subscribes(conn, device.deviceId)) continue
       this.sendEvent(conn, 'device.status', { device })
+    }
+  }
+
+  /** 当前打开的终端 channel 数（诊断/测试用）。 */
+  channelCount(): number {
+    return this.channels.size
+  }
+
+  hasChannel(channel: number): boolean {
+    return this.channels.has(channel)
+  }
+
+  /** 升级状态变化：广播给所有浏览器连接（updates 不按设备订阅过滤）。 */
+  updateStatus(update: UpdateRecord): void {
+    for (const conn of this.connections) {
+      this.sendEvent(conn, 'update.status', { update })
     }
   }
 
@@ -269,7 +288,7 @@ export class UiHub {
             )
           }
         }
-        return { devices: this.visibleDevices(conn), updates: [], terminals }
+        return { devices: this.visibleDevices(conn), updates: this.deps.listUpdates(frame.body.updateIds), terminals }
       }
       case 'term.open': {
         const channel = await this.openTerminal(

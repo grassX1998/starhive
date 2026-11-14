@@ -5,6 +5,7 @@ import type { BrokerConfig, BrokerConfigParams } from './config.js'
 import { ConfigManager, DEFAULT_CONFIG_PARAMS } from './config.js'
 import { Auth } from './auth.js'
 import { BrokerHub } from './brokerHub.js'
+import { ReleasesHub, readCurrentVersion, type UpdateTimeouts } from './releases.js'
 import { createHttpServer } from './server.js'
 import { Store } from './store.js'
 import { consoleLogger, type Clock, type Logger } from './types.js'
@@ -38,6 +39,8 @@ export interface CreateGatewayOptions {
   timeouts?: Partial<GatewayTimeouts>
   /** 初始 config（state/config.json 存在时以文件为准）。 */
   config?: BrokerConfigParams
+  /** 升级编排时限（测试注入短值）。 */
+  updateTimeouts?: Partial<UpdateTimeouts>
 }
 
 export interface GatewayInstance {
@@ -46,6 +49,11 @@ export interface GatewayInstance {
   /** SIGHUP / POST /api/config/reload 的进程内入口。 */
   reloadConfig(): BrokerConfig
   getConfig(): BrokerConfig
+  /** launcher ready 上报之后调用；启动自升级事务对账轮询。 */
+  markReady(): void
+  /** 当前打开的终端 channel 数（诊断用）。 */
+  terminalChannelCount(): number
+  hasTerminalChannel(channel: number): boolean
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', '0:0:0:0:0:0:0:1', 'localhost'])
@@ -109,6 +117,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
 
     // brokerHub 与 uiHub 通过闭包互连：broker 事件推给 ui，ui 请求走 broker。
     let uiHub: UiHub | undefined
+    let releasesHub: ReleasesHub | undefined
     const brokerHub = new BrokerHub({
       store,
       getConfig: () => configManager.get(),
@@ -123,13 +132,41 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
         uiHub?.terminalData(deviceId, channel, payload, gen),
       onTermClosed: (deviceId, channel, reason, gen) =>
         uiHub?.termClosed(deviceId, channel, reason, gen),
-      onBrokerDisconnected: (deviceId, gen) => uiHub?.brokerDisconnected(deviceId, gen),
+      onBrokerDisconnected: (deviceId, gen) => {
+        uiHub?.brokerDisconnected(deviceId, gen)
+        releasesHub?.onBrokerDisconnected(deviceId)
+      },
+      onBrokerHello: (deviceId, update) => {
+        releasesHub?.onBrokerConnected(deviceId)
+        releasesHub?.reconcileBrokerReceipt(deviceId, update)
+      },
+      onUpdateProgress: (deviceId, body) => releasesHub?.onUpdateProgress(deviceId, body),
+      onUpdateFailed: (deviceId, body) => releasesHub?.onUpdateFailed(deviceId, body),
+      isMaintenance: () => releasesHub?.isMaintenance() ?? false,
     })
     uiHub = new UiHub({
       brokerHub,
       getConfig: () => configManager.get(),
+      listUpdates: ids => {
+        if (ids === undefined || ids.length === 0) return releasesHub?.listUpdates({ limit: 50 }) ?? []
+        const updates = ids
+          .map(id => releasesHub?.getUpdate(id))
+          .filter((update): update is NonNullable<typeof update> => update !== undefined)
+        return updates
+      },
       logger,
     })
+    releasesHub = new ReleasesHub({
+      root,
+      store,
+      brokerHub,
+      clock,
+      logger,
+      getGatewayVersion: () => readCurrentVersion(root),
+      onUpdateStatus: update => uiHub?.updateStatus(update),
+      ...(options.updateTimeouts !== undefined ? { timeouts: options.updateTimeouts } : {}),
+    })
+    releasesHub.reconcileStartup()
 
     const httpServer = createHttpServer({
       webDir: resolve(options.webDir ?? join(root, 'current', 'web')),
@@ -138,6 +175,8 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       config: configManager,
       brokerHub,
       uiHub,
+      releases: releasesHub,
+      isMaintenance: () => releasesHub?.isMaintenance() ?? false,
       logger,
       clock,
     })
@@ -160,6 +199,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
     let closePromise: Promise<void> | undefined
     const close = (): Promise<void> => {
       closePromise ??= (async () => {
+        releasesHub?.close()
         uiHub?.close()
         brokerHub.close()
         await httpServer.close()
@@ -177,6 +217,9 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
         return result.config
       },
       getConfig: () => configManager.get(),
+      markReady: () => releasesHub?.markReady(),
+      terminalChannelCount: () => uiHub?.channelCount() ?? 0,
+      hasTerminalChannel: (channel: number) => uiHub?.hasChannel(channel) ?? false,
     }
   } catch (error) {
     store.close()

@@ -2,7 +2,6 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import {
-  brokerConfigParamsSchema,
   brokerConfigSchema,
   MAX_WS_BUFFERED_BYTES,
   type BrokerResBody,
@@ -118,10 +117,4 @@ export class ConfigManager {
     writeFileSync(tmp, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 })
     renameSync(tmp, this.file)
   }
-}
-
-/** PUT /api/config 的 params 字段校验（协议包没有该 REST DTO，复用 broker 参数 schema）。 */
-export function parseConfigParams(value: unknown): BrokerConfigParams | undefined {
-  const result = brokerConfigParamsSchema.safeParse(value)
-  return result.success ? result.data : undefined
 }
