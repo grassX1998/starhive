@@ -1,0 +1,35 @@
+{
+  "name": "@starhive/launcher",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "starhive 常驻启动器：切换事务、确认/回滚、子进程守护；另含业务进程使用的 txn 小库",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.22.0"
+  },
+  "files": [
+    "lib",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "source": "./src/txn.ts",
+      "types": "./src/txn.ts",
+      "import": "./lib/txn.mjs"
+    },
+    "./txn": {
+      "source": "./src/txn.ts",
+      "types": "./src/txn.ts",
+      "import": "./lib/txn.mjs"
+    },
+    "./launcher.mjs": "./lib/launcher.mjs",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --root ../.. --project launcher",
+    "test:watch": "vitest"
+  }
+}

@@ -1,0 +1,384 @@
+/**
+ * Transaction helpers shared by the launcher and by gateway/broker releases.
+ *
+ * This module is pure node: it only touches the filesystem under `<root>/state`
+ * and the single `<root>/current` symlink. Business processes use it to prepare
+ * a switch, publish the switched transaction, notify readiness and read the
+ * previous transaction result on startup.
+ *
+ * All durable writes follow the same rule (docs/architecture.md §3):
+ * write temp file -> fsync -> rename -> fsync directory.
+ */
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import path from 'node:path'
+
+export const TXN_PHASES = [
+  'prepared',
+  'switched',
+  'confirming',
+  'committed',
+  'rolling_back',
+  'rolled_back',
+  'halted',
+] as const
+
+export type TxnPhase = (typeof TXN_PHASES)[number]
+
+/** Shape of `<root>/state/update-txn.json`. */
+export interface UpdateTxn {
+  txnId: string
+  /** Version reference recorded before the switch, e.g. `releases/v1-abcd1234`; null if unknown. */
+  from: string | null
+  /** Version reference that the transaction switches to, e.g. `releases/v2-efgh5678`; null only for a synthetic halted record. */
+  to: string | null
+  phase: TxnPhase
+  /** Launcher generation that owns this transaction. */
+  gen: number
+  startedAt: string
+  updatedAt?: string
+  meta?: Record<string, unknown>
+  /** Present on halted records (and useful on rolled_back records). */
+  reason?: string
+}
+
+/** Thrown when the transaction file exists but cannot be parsed or validated. */
+export class TxnCorruptError extends Error {
+  override readonly name = 'TxnCorruptError'
+
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options)
+  }
+}
+
+export interface PrepareSwitchOptions {
+  root: string
+  from: string | null
+  to: string
+  txnId: string
+  meta?: Record<string, unknown>
+  /** Defaults to `STARHIVE_LAUNCH_GEN` or 0. */
+  gen?: number
+}
+
+export interface SwitchCurrentOptions {
+  root: string
+  from?: string | null
+  to: string
+  txnId?: string
+  meta?: Record<string, unknown>
+  gen?: number
+}
+
+export interface AtomicWriteOptions {
+  /** File mode for newly created temp files. Default 0o644. */
+  mode?: number
+}
+
+/** `<root>/state` */
+export function stateDir(root: string): string {
+  return path.join(path.resolve(root), 'state')
+}
+
+/** `<root>/state/update-txn.json` */
+export function txnPath(root: string): string {
+  return path.join(stateDir(root), 'update-txn.json')
+}
+
+/** `<root>/state/update-log.jsonl` */
+export function updateLogPath(root: string): string {
+  return path.join(stateDir(root), 'update-log.jsonl')
+}
+
+/** `<root>/current` */
+export function currentLink(root: string): string {
+  return path.join(path.resolve(root), 'current')
+}
+
+/** `<root>/releases` */
+export function releasesDir(root: string): string {
+  return path.join(path.resolve(root), 'releases')
+}
+
+/** Absolute path of a version reference (`releases/v1-x` or an absolute path). */
+export function releasePath(root: string, ref: string): string {
+  return path.isAbsolute(ref) ? path.normalize(ref) : path.resolve(root, ref)
+}
+
+/**
+ * Symlink target for `current`: relative to root when possible so the whole
+ * root directory stays relocatable.
+ */
+export function toLinkTarget(root: string, ref: string): string {
+  const abs = releasePath(root, ref)
+  const rel = path.relative(path.resolve(root), abs)
+  if (rel === '') return '.'
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return abs
+  return rel.split(path.sep).join('/')
+}
+
+/** Raw target of `<root>/current`, or null when the link is absent. */
+export function getCurrentRef(root: string): string | null {
+  try {
+    return readlinkSync(currentLink(root))
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'EINVAL') return null
+    throw error
+  }
+}
+
+/** Absolute (not realpath-resolved) release directory currently pointed to. */
+export function currentReleasePath(root: string): string | null {
+  const ref = getCurrentRef(root)
+  return ref === null ? null : releasePath(root, ref)
+}
+
+/** Whether two version references resolve to the same directory under root. */
+export function sameRelease(root: string, a: string | null, b: string | null): boolean {
+  if (a === null || b === null) return a === b
+  return releasePath(root, a) === releasePath(root, b)
+}
+
+/** fsync a directory; tolerate filesystems that reject directory fsync. */
+function fsyncDir(dir: string): void {
+  let fd: number | undefined
+  try {
+    fd = openSync(dir, 'r')
+    fsyncSync(fd)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'EBADF' && code !== 'EISDIR') {
+      throw error
+    }
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
+function tempName(target: string): string {
+  const dir = path.dirname(target)
+  const base = path.basename(target)
+  return path.join(dir, `.${base}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)
+}
+
+/**
+ * Durable single-file write: temp file -> fsync file -> rename -> fsync dir.
+ */
+export function atomicWriteFile(
+  filePath: string,
+  data: string | Uint8Array,
+  options: AtomicWriteOptions = {},
+): void {
+  const dir = path.dirname(filePath)
+  mkdirSync(dir, { recursive: true })
+  const tmp = tempName(filePath)
+  let fd: number | undefined
+  try {
+    fd = openSync(tmp, 'wx', options.mode ?? 0o644)
+    writeFileSync(fd, data)
+    fsyncSync(fd)
+    closeSync(fd)
+    fd = undefined
+    renameSync(tmp, filePath)
+    fsyncDir(dir)
+  } catch (error) {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd)
+      } catch {
+        // best effort
+      }
+    }
+    try {
+      unlinkSync(tmp)
+    } catch {
+      // best effort
+    }
+    throw error
+  }
+}
+
+/**
+ * Atomically replace a symlink: create a sibling temp symlink, rename over the
+ * target, then fsync the directory.
+ */
+export function atomicSymlink(target: string, linkPath: string): void {
+  const dir = path.dirname(linkPath)
+  mkdirSync(dir, { recursive: true })
+  const tmp = tempName(linkPath)
+  try {
+    symlinkSync(target, tmp)
+    renameSync(tmp, linkPath)
+    fsyncDir(dir)
+  } catch (error) {
+    try {
+      unlinkSync(tmp)
+    } catch {
+      // best effort
+    }
+    throw error
+  }
+}
+
+function assertUpdateTxn(value: unknown): asserts value is UpdateTxn {
+  if (typeof value !== 'object' || value === null) {
+    throw new TxnCorruptError('transaction is not an object')
+  }
+  const record = value as Record<string, unknown>
+  if (typeof record.txnId !== 'string' || record.txnId === '') {
+    throw new TxnCorruptError('transaction.txnId must be a non-empty string')
+  }
+  if (record.from !== null && typeof record.from !== 'string') {
+    throw new TxnCorruptError('transaction.from must be a string or null')
+  }
+  if (record.to !== null && typeof record.to !== 'string') {
+    throw new TxnCorruptError('transaction.to must be a string or null')
+  }
+  if (typeof record.phase !== 'string' || !(TXN_PHASES as readonly string[]).includes(record.phase)) {
+    throw new TxnCorruptError(`transaction.phase is invalid: ${String(record.phase)}`)
+  }
+  if (typeof record.gen !== 'number' || !Number.isFinite(record.gen) || record.gen < 0) {
+    throw new TxnCorruptError('transaction.gen must be a non-negative number')
+  }
+  if (typeof record.startedAt !== 'string' || record.startedAt === '') {
+    throw new TxnCorruptError('transaction.startedAt must be a non-empty string')
+  }
+  if (record.updatedAt !== undefined && typeof record.updatedAt !== 'string') {
+    throw new TxnCorruptError('transaction.updatedAt must be a string')
+  }
+  if (record.reason !== undefined && typeof record.reason !== 'string') {
+    throw new TxnCorruptError('transaction.reason must be a string')
+  }
+  if (
+    record.meta !== undefined &&
+    (typeof record.meta !== 'object' || record.meta === null || Array.isArray(record.meta))
+  ) {
+    throw new TxnCorruptError('transaction.meta must be an object')
+  }
+}
+
+/**
+ * Read the transaction file. Returns null when it does not exist; throws
+ * TxnCorruptError when present but invalid.
+ */
+export function readTxn(root: string): UpdateTxn | null {
+  const file = txnPath(root)
+  let raw: string
+  try {
+    raw = readFileSync(file, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    throw new TxnCorruptError(`cannot parse ${file}`, { cause: error })
+  }
+  assertUpdateTxn(parsed)
+  return parsed
+}
+
+/** Validate and durably write the transaction. Sets `updatedAt`. */
+export function writeTxn(root: string, txn: UpdateTxn): UpdateTxn {
+  assertUpdateTxn(txn)
+  const next: UpdateTxn = { ...txn, updatedAt: new Date().toISOString() }
+  atomicWriteFile(txnPath(root), `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
+  return next
+}
+
+/** Last transaction result, for the old version to report after a rollback. */
+export function readLastResult(root: string): UpdateTxn | null {
+  return readTxn(root)
+}
+
+function resolveGen(gen: number | undefined): number {
+  if (gen !== undefined && Number.isInteger(gen) && gen >= 0) return gen
+  const fromEnv = Number.parseInt(process.env.STARHIVE_LAUNCH_GEN ?? '', 10)
+  return Number.isInteger(fromEnv) && fromEnv >= 0 ? fromEnv : 0
+}
+
+/**
+ * Write phase=prepared. The caller has already extracted `to` and completed
+ * self-checks; it must then call switchCurrent and exit(75).
+ */
+export function prepareSwitch(options: PrepareSwitchOptions): UpdateTxn {
+  if (!options.txnId) throw new Error('prepareSwitch requires a non-empty txnId')
+  const startedAt = new Date().toISOString()
+  const txn: UpdateTxn = {
+    txnId: options.txnId,
+    from: options.from,
+    to: options.to,
+    phase: 'prepared',
+    gen: resolveGen(options.gen),
+    startedAt,
+  }
+  if (options.meta !== undefined) txn.meta = options.meta
+  return writeTxn(options.root, txn)
+}
+
+/**
+ * Atomically point `<root>/current` at `to`, then write phase=switched.
+ * The caller must immediately `process.exit(75)`; the launcher relaunches
+ * current and starts the confirmation window.
+ */
+export function switchCurrent(options: SwitchCurrentOptions): UpdateTxn {
+  const toAbs = releasePath(options.root, options.to)
+  let isDirectory = false
+  try {
+    isDirectory = statSync(toAbs).isDirectory()
+  } catch {
+    isDirectory = false
+  }
+  if (!isDirectory) {
+    throw new Error(`switchCurrent target is not a directory: ${toAbs}`)
+  }
+  const existing = readTxn(options.root)
+  const txnId = options.txnId ?? existing?.txnId
+  if (!txnId) throw new Error('switchCurrent requires a txnId when no transaction exists')
+  const from = options.from !== undefined ? options.from : (existing?.from ?? null)
+  const gen = options.gen !== undefined ? resolveGen(options.gen) : (existing?.gen ?? resolveGen(undefined))
+  const startedAt = existing?.txnId === txnId ? existing.startedAt : new Date().toISOString()
+  const txn: UpdateTxn = {
+    txnId,
+    from,
+    to: options.to,
+    phase: 'switched',
+    gen,
+    startedAt,
+  }
+  const meta = options.meta ?? existing?.meta
+  if (meta !== undefined) txn.meta = meta
+
+  atomicSymlink(toLinkTarget(options.root, options.to), currentLink(options.root))
+  return writeTxn(options.root, txn)
+}
+
+/**
+ * Send `{type:'ready',gen}` over the launcher IPC channel. Returns false when
+ * the process was not started by the launcher.
+ */
+export function notifyReady(gen: number): boolean {
+  if (typeof process.send !== 'function' || !process.connected) return false
+  try {
+    process.send({ type: 'ready', gen })
+    return true
+  } catch {
+    return false
+  }
+}
