@@ -1,0 +1,251 @@
+import { execFile } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+
+import { SESSION_KINDS, type SessionInfo, type SessionKind } from '@starhive/protocol'
+
+import { silentLogger, type Logger } from './log.js'
+
+/** tmux 会话不存在（list/kill/has 的调用方可映射成 NOT_FOUND）。 */
+export class TmuxSessionNotFoundError extends Error {
+  constructor(name: string) {
+    super(`tmux session not found: ${name}`)
+    this.name = 'TmuxSessionNotFoundError'
+  }
+}
+
+/** kind → 启动命令；shell 缺省为 `$SHELL -l`，codex/claude 缺省为同名命令。 */
+export interface TmuxCommands {
+  shell?: string
+  codex?: string
+  claude?: string
+}
+
+export interface TmuxManagerOptions {
+  /** 私有 socket 名，生产用 starhive2；测试必须用唯一名。 */
+  socket: string
+  commands?: TmuxCommands
+  /** 命令环境，默认 process.env；用于读取 SHELL / STARHIVE_BROKER_*_CMD。 */
+  env?: NodeJS.ProcessEnv
+  logger?: Logger
+  /** 单条 tmux 命令超时，默认 10s。 */
+  timeoutMs?: number
+  generateName?: (kind: SessionKind) => string
+}
+
+export interface CreateSessionInput {
+  kind: SessionKind
+  cwd: string
+  name?: string
+}
+
+export interface TmuxManager {
+  create(input: CreateSessionInput): Promise<SessionInfo>
+  list(): Promise<SessionInfo[]>
+  kill(name: string): Promise<void>
+  has(name: string): Promise<boolean>
+  attachArgs(session: string): string[]
+}
+
+// tmux format 会把不可打印字符（如 \x1f）转义成字面量，制表符是唯一可靠的字段分隔符。
+const FIELD_SEPARATOR = '\t'
+const LIST_FORMAT = [
+  '#{session_name}',
+  '#{@starhive_kind}',
+  '#{@starhive_cwd}',
+  '#{pane_current_path}',
+  '#{session_created}',
+  '#{session_attached}',
+  '#{pane_pid}',
+].join(FIELD_SEPARATOR)
+
+interface TmuxRunError extends Error {
+  stderr?: string
+  code?: number | string
+}
+
+function isNoServerError(error: unknown): boolean {
+  const err = error as TmuxRunError
+  const text = `${err.stderr ?? ''} ${err.message}`
+  return /no server running|error connecting to|no such file or directory/i.test(text)
+}
+
+function isNotFoundError(error: unknown): boolean {
+  const err = error as TmuxRunError
+  const text = `${err.stderr ?? ''} ${err.message}`
+  return /can't find session|session not found|no such session/i.test(text)
+}
+
+/** 简单命令切分：支持单/双引号，不解释转义。 */
+export function splitCommand(command: string): string[] {
+  const parts = command.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? []
+  const argv = parts.map(part => {
+    const quote = part[0]
+    if ((quote === '"' || quote === "'") && part.endsWith(quote)) {
+      return part.slice(1, -1)
+    }
+    return part
+  })
+  if (argv.length === 0) throw new Error(`empty command: ${JSON.stringify(command)}`)
+  return argv
+}
+
+function defaultSessionName(kind: SessionKind): string {
+  return `${kind}-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`
+}
+
+function parseInteger(value: string | undefined): number | null {
+  if (value === undefined || value.length === 0) return null
+  const parsed = Number.parseInt(value, 10)
+  return Number.isSafeInteger(parsed) ? parsed : null
+}
+
+/**
+ * tmux 管理器。所有命令都带 `-L <socket> -f /dev/null`，只触碰私有 server；
+ * broker 本身不保存会话状态，以 tmux 的 user option（@starhive_kind/@starhive_cwd）为标记。
+ */
+export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
+  const socket = options.socket
+  const commands = options.commands ?? {}
+  const env = options.env ?? process.env
+  const logger = options.logger ?? silentLogger
+  const timeoutMs = options.timeoutMs ?? 10_000
+  const generateName = options.generateName ?? defaultSessionName
+
+  function baseArgs(): string[] {
+    return ['-L', socket, '-f', '/dev/null']
+  }
+
+  function run(args: string[]): Promise<string> {
+    return new Promise((resolve, reject) => {
+      execFile(
+        'tmux',
+        [...baseArgs(), ...args],
+        { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024, env },
+        (error, stdout, stderr) => {
+          if (error !== null) {
+            const err = error as TmuxRunError
+            err.stderr = stderr
+            logger.debug(`tmux ${args.join(' ')} failed: ${stderr.trim()}`)
+            reject(err)
+            return
+          }
+          resolve(stdout)
+        },
+      )
+    })
+  }
+
+  function commandFor(kind: SessionKind): string[] {
+    if (kind === 'shell') {
+      if (commands.shell !== undefined) return splitCommand(commands.shell)
+      const shell = env.SHELL ?? 'bash'
+      return [shell, '-l']
+    }
+    const override =
+      kind === 'codex'
+        ? (commands.codex ?? env.STARHIVE_BROKER_CODEX_CMD ?? 'codex')
+        : (commands.claude ?? env.STARHIVE_BROKER_CLAUDE_CMD ?? 'claude')
+    return splitCommand(override)
+  }
+
+  function parseSessionLine(line: string): SessionInfo | null {
+    const fields = line.split(FIELD_SEPARATOR)
+    const [name, kindRaw, cwdOption, panePath, createdRaw, attachedRaw, pidRaw] = fields
+    if (name === undefined || name.length === 0) return null
+    const cwd = cwdOption !== undefined && cwdOption.length > 0 ? cwdOption : panePath
+    if (cwd === undefined || cwd.length === 0) return null
+
+    const kind: SessionKind =
+      kindRaw !== undefined && (SESSION_KINDS as readonly string[]).includes(kindRaw)
+        ? (kindRaw as SessionKind)
+        : 'shell'
+
+    const createdSeconds = parseInteger(createdRaw) ?? 0
+    const attached = parseInteger(attachedRaw)
+    const pid = parseInteger(pidRaw)
+
+    return {
+      name,
+      kind,
+      cwd,
+      createdAt: new Date(createdSeconds * 1000).toISOString(),
+      pid: pid !== null && pid > 0 ? pid : null,
+      attachedClients: attached !== null && attached >= 0 ? attached : 0,
+    }
+  }
+
+  async function list(): Promise<SessionInfo[]> {
+    let stdout: string
+    try {
+      stdout = await run(['list-sessions', '-F', LIST_FORMAT])
+    } catch (error) {
+      if (isNoServerError(error)) return []
+      throw error
+    }
+    const sessions: SessionInfo[] = []
+    for (const line of stdout.split('\n')) {
+      if (line.length === 0) continue
+      const parsed = parseSessionLine(line)
+      if (parsed !== null) sessions.push(parsed)
+    }
+    return sessions
+  }
+
+  async function has(name: string): Promise<boolean> {
+    try {
+      await run(['has-session', '-t', `=${name}`])
+      return true
+    } catch (error) {
+      if (isNoServerError(error) || isNotFoundError(error)) return false
+      throw error
+    }
+  }
+
+  async function kill(name: string): Promise<void> {
+    try {
+      await run(['kill-session', '-t', `=${name}`])
+    } catch (error) {
+      if (isNoServerError(error) || isNotFoundError(error)) {
+        throw new TmuxSessionNotFoundError(name)
+      }
+      throw error
+    }
+  }
+
+  async function create(input: CreateSessionInput): Promise<SessionInfo> {
+    const name = input.name ?? generateName(input.kind)
+    if (name.length === 0) throw new Error('tmux session name must not be empty')
+    if (name.includes(':') || name.includes('.')) {
+      throw new Error(`invalid tmux session name (contains ':' or '.'): ${name}`)
+    }
+
+    const argv = commandFor(input.kind)
+    await run(['new-session', '-d', '-s', name, '-c', input.cwd, ...argv])
+
+    try {
+      // set-option 的 -t 不接受 `=` 前缀（tmux 3.4 实测），刚创建的会话名精确匹配。
+      await run(['set-option', '-t', name, '@starhive_kind', input.kind])
+      await run(['set-option', '-t', name, '@starhive_cwd', input.cwd])
+    } catch (error) {
+      try {
+        await run(['kill-session', '-t', `=${name}`])
+      } catch {
+        // create 已失败，清理失败不覆盖原始错误。
+      }
+      throw error
+    }
+
+    const created = (await list()).find(session => session.name === name)
+    if (created === undefined) {
+      throw new Error(`tmux session disappeared after create: ${name}`)
+    }
+    logger.debug(`tmux session created: ${name} kind=${input.kind} cwd=${input.cwd}`)
+    return created
+  }
+
+  function attachArgs(session: string): string[] {
+    return [...baseArgs(), 'attach', '-t', `=${session}`]
+  }
+
+  return { create, list, kill, has, attachArgs }
+}
