@@ -103,12 +103,18 @@ starhive gateway、broker 与 Web UI 共用的协议定义：zod schema、帧编
 | 场景 | 导出 |
 |---|---|
 | 登录 | `loginRequestSchema` / `loginResponseSchema` |
+| 登出 | `logoutResponseSchema`（`{ok:true}`） |
+| 通用 REST 错误 | `apiErrorResponseSchema`（`{error:{code,message}}`） |
+| 运行期配置 | `configResponseSchema` / `configReloadResponseSchema` / `configUpdateRequestSchema`（`{params}`） |
 | 入域令牌 | `createJoinTokenRequestSchema` / `createJoinTokenResponseSchema` |
 | enroll | `enrollRequestSchema` / `enrollResponseSchema` |
 | 设备列表 | `deviceSummarySchema`（公共）/ `deviceListQuerySchema` / `deviceListResponseSchema` |
-| exec 发起 | `execRequestSchema` / `execResponseSchema` |
+| exec 发起/终止 | `execRequestSchema` / `execResponseSchema` / `killExecResponseSchema` |
 | 会话 CRUD | `createSessionRequestSchema` / `createSessionResponseSchema` / `listSessionsResponseSchema` / `killSessionResponseSchema` |
-| updates 查询 | `updatesQuerySchema` / `updateRecordSchema`（公共）/ `updateListResponseSchema` / `updateResponseSchema` |
+| updates 查询/发起 | `updatesQuerySchema` / `createUpdateRequestSchema` / `updateRecordSchema`（公共）/ `updateListResponseSchema` / `updateResponseSchema` |
+| 制品仓库 | `artifactInfoSchema` / `artifactUploadRequestSchema`（tgz/manifest/sig 三个 base64 字段）/ `artifactUploadResponseSchema` / `artifactListResponseSchema` |
+
+`POST /api/artifacts` 的三段内容都用 base64：签名对象是 manifest 的**原始字节**，不能由 JSON 重新编码。
 
 制品 manifest：`artifactManifestSchema`，字段 `name`、`version`、
 `protocol{min,max}`（`min<=max`）、`sha256`（64 位小写十六进制）、`node`、`platform`。
@@ -117,7 +123,8 @@ starhive gateway、broker 与 Web UI 共用的协议定义：zod schema、帧编
 ## 错误码
 
 `BROKER_DISCONNECTED`、`BROKER_UPDATING`、`PROTOCOL_UNSUPPORTED`、`UNAUTHORIZED`、
-`NOT_FOUND`、`BAD_REQUEST`、`TIMEOUT`、`CONFLICT`、`INTERNAL`（`ERROR_CODES` / `errorCodeSchema`）。
+`NOT_FOUND`、`BAD_REQUEST`、`TIMEOUT`、`CONFLICT`、`SERVICE_UNAVAILABLE`、`INTERNAL`
+（`ERROR_CODES` / `errorCodeSchema`）。`SERVICE_UNAVAILABLE` 对应 REST 503（gateway 维护态）。
 
 ## 对 architecture.md 的语义补全
 
@@ -141,6 +148,8 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
    之前打开的 `{deviceId,session}` 让 gateway 直接重开并回传 channel。
 9. `UpdateRecord.status` 补为 `pending|running|succeeded|failed|rolled_back|halted|unknown`，
    `target` 为 `'gateway'` 或 deviceId。
+10. updates 对账以**最后一次 hello 回执**为准：broker 新版本可能在 launcher 确认前先报
+    `succeeded`，候选回滚后旧版本会用同一 updateId 再报 `rolled_back`/`halted`，允许覆盖。
 
 ## 脚本
 

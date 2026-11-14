@@ -1,17 +1,27 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  apiErrorResponseSchema,
+  artifactInfoSchema,
+  artifactListResponseSchema,
+  artifactUploadRequestSchema,
+  artifactUploadResponseSchema,
   artifactManifestSchema,
+  configResponseSchema,
+  configUpdateRequestSchema,
   createJoinTokenRequestSchema,
   createJoinTokenResponseSchema,
   createSessionResponseSchema,
+  createUpdateRequestSchema,
   enrollRequestSchema,
   enrollResponseSchema,
   execRequestSchema,
+  killExecResponseSchema,
   killSessionResponseSchema,
   listSessionsResponseSchema,
   loginRequestSchema,
   loginResponseSchema,
+  logoutResponseSchema,
   updateListResponseSchema,
   updatesQuerySchema,
 } from './index.js'
@@ -109,6 +119,53 @@ describe('REST DTO', () => {
     expect(updatesQuerySchema.safeParse({ status: 'nope' }).success).toBe(false)
     expect(updatesQuerySchema.safeParse({ limit: 0 }).success).toBe(false)
     expect(updateListResponseSchema.safeParse({ updates: [update] }).success).toBe(true)
+  })
+
+  it('config GET/PUT、logout、通用错误与 exec.kill DTO', () => {
+    expect(configResponseSchema.safeParse({ rev: 3, params: { heartbeatIntervalMs: 5000 } }).success).toBe(
+      true,
+    )
+    expect(configUpdateRequestSchema.safeParse({ params: { onlineTimeoutMs: 15000 } }).success).toBe(true)
+    expect(configUpdateRequestSchema.safeParse({ rev: 3, params: {} }).success).toBe(false)
+    expect(logoutResponseSchema.safeParse({ ok: true }).success).toBe(true)
+    expect(apiErrorResponseSchema.safeParse({ error: { code: 'CONFLICT', message: 'busy' } }).success).toBe(
+      true,
+    )
+    expect(
+      apiErrorResponseSchema.safeParse({ error: { code: 'SERVICE_UNAVAILABLE', message: 'updating' } })
+        .success,
+    ).toBe(true)
+    expect(killExecResponseSchema.safeParse({ ok: true }).success).toBe(true)
+    expect(createUpdateRequestSchema.safeParse({ target: 'gateway', version: '1.0.0-abc' }).success).toBe(
+      true,
+    )
+    expect(createUpdateRequestSchema.safeParse({ target: '', version: '1.0.0-abc' }).success).toBe(false)
+  })
+
+  it('制品上传/列表 DTO', () => {
+    const artifact = {
+      name: '@starhive/broker',
+      kind: 'broker' as const,
+      version: '0.2.0-def67890',
+      protocol: { min: 1, max: 1 },
+      sha256: 'b'.repeat(64),
+      signerFingerprint: '0123456789abcdef',
+      uploadedAt: createdAt,
+      sizeBytes: 1024,
+    }
+    expect(artifactInfoSchema.safeParse(artifact).success).toBe(true)
+    expect(artifactInfoSchema.safeParse({ ...artifact, kind: 'other' }).success).toBe(false)
+    expect(
+      artifactUploadRequestSchema.safeParse({
+        tgzBase64: 'AA==',
+        manifestBase64: 'e30=',
+        signature: 'c2ln',
+      }).success,
+    ).toBe(true)
+    expect(
+      artifactUploadResponseSchema.safeParse({ artifact }).success,
+    ).toBe(true)
+    expect(artifactListResponseSchema.safeParse({ artifacts: [artifact] }).success).toBe(true)
   })
 })
 
