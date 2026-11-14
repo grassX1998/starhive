@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "Starhive control plane",
-    "description": "The starhive control plane as one plugin: store and policy, mTLS device transport, device and gateway orchestration, tasks and agents, Scenario / Flow / Todo / Review / Memory, Vault, main-agent tools and the web RPC bridge, plus the browser workbench."
+    "description": "The starhive control plane as one plugin: store and policy, mTLS device transport, device and gateway orchestration, tasks and agents, Scenario / Flow / Todo / Review / Memory, Vault, main-agent tools and the web RPC bridge, plus the browser workbench.",
+    "detail": "README.md"
   }
 }
