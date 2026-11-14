@@ -1,0 +1,67 @@
+{
+  "name": "@starhive/dsh",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "starhive 的单一 DSH 插件：一个 bundle、一个 Loader 行、一份 Config；host 侧组合 control 的 18 个子模块，浏览器半部由 packages/web 源码构建而来（docs/21 §1.4）",
+  "license": "MIT",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "types": "../../packages/web/src/client.tsx",
+      "default": "./lib/client.js"
+    },
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "locale/*.json",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-api-session-controller"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "tsup && node web-client.mjs && node web-client.mjs --term",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "clean": "rm -rf lib"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.18.6-alpha.1",
+    "@starhive/control": "workspace:*"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.0.6-alpha.1"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.0.6-alpha.1",
+    "@starhive/web": "workspace:*",
+    "tsup": "^8.5.0",
+    "typescript": "~5.9.3",
+    "vitest": "^3.2.4"
+  },
+  "engines": {
+    "dsh": "0.2.2-alpha.2"
+  }
+}

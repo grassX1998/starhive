@@ -1,0 +1,9 @@
+# @starhive/dsh — the single starhive Loader row (docs/21 §1.4).
+#
+# Only distributable defaults live here: no machine address, path, identity or
+# secret. A profile overrides this row with a COMPLETE config (id-targeted
+# patches replace the whole config, never deep-merge) and supplies secrets via
+# `!!js process.env.*`.
+- insert:
+    - id: starhive
+      name: '@starhive/dsh'

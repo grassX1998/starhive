@@ -90,6 +90,17 @@ export function checkPackageManifests(manifests) {
     }
   }
 
+  // D-9: assembly package dsh may bridge control+web; nothing may depend on it
+  // and it carries no @starhive/* peer edges beyond control.
+  const dsh = manifests.dsh
+  if (dsh) {
+    for (const name of declaredNames(dsh)) {
+      if (name.startsWith('@starhive/') && !['@starhive/control', '@starhive/web'].includes(name)) {
+        fail('D-9', 'dsh', `assembly package may only depend on control/web, found ${name}`)
+      }
+    }
+  }
+
   // D-4: web client must not import server packages.
   const web = manifests.web
   if (web) {
@@ -106,7 +117,7 @@ export function checkPackageManifests(manifests) {
 /** Read the real workspace manifests (vault has none yet). */
 function readManifests(root = ROOT) {
   const manifests = {}
-  for (const dir of ['contracts', 'node', 'vault', 'web']) {
+  for (const dir of ['contracts', 'node', 'vault', 'web', 'dsh']) {
     try {
       manifests[dir] = JSON.parse(readFileSync(join(root, 'packages', dir, 'package.json'), 'utf8'))
     } catch (error) {

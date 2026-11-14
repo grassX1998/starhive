@@ -3,13 +3,33 @@
   "compilerOptions": {
     "baseUrl": ".",
     "paths": {
-      "@starhive/contracts": ["packages/contracts/src/index.ts"],
-      "@starhive/control": ["packages/control/src/core/store/index.ts"],
-      "@starhive/control/*": ["packages/control/src/*"],
-      "@starhive/node": ["packages/node/src/core/index.ts"],
-      "@starhive/vault": ["packages/vault/src/index.ts"],
-      "@starhive/web": ["packages/web/src/index.ts"],
-      "@starhive/web-icons": ["packages/web/src/client-icons.ts"]
+      "@starhive/contracts": [
+        "packages/contracts/src/index.ts"
+      ],
+      "@starhive/control": [
+        "packages/control/src/core/store/index.ts"
+      ],
+      "@starhive/control/*": [
+        "packages/control/src/*"
+      ],
+      "@starhive/node": [
+        "packages/node/src/core/index.ts"
+      ],
+      "@starhive/vault": [
+        "packages/vault/src/index.ts"
+      ],
+      "@starhive/web": [
+        "packages/web/src/index.ts"
+      ],
+      "@starhive/web-icons": [
+        "packages/web/src/client-icons.ts"
+      ],
+      "@starhive/dsh": [
+        "packages/dsh/src/index.ts"
+      ],
+      "@starhive/dsh/*": [
+        "packages/dsh/src/*"
+      ]
     }
   }
 }

@@ -78,4 +78,14 @@ export default [
       'control↔node has no compile edge; only message edges. Integration tests are exempt.',
     ),
   },
+  {
+    // D-9: packages/dsh is the only package bridging control + web; it is pure
+    // assembly, so its host half must not pull browser code or node/vault.
+    files: ['packages/dsh/src/**/*.{ts,tsx}'],
+    rules: ban(
+      'D-9',
+      ['@starhive/web', '@starhive/web/*', '@starhive/node', '@starhive/node/*', '@starhive/vault', '@starhive/vault/*'],
+      'the assembly package may import control only; the browser half is built, not imported.',
+    ),
+  },
 ]

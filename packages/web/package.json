@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "starhive 域15–17：web-shell（R1 注入布局/hash 路由/顶栏）+ web-icons 单一图标入口；M0 占位视图",
+  "description": "starhive web 源码包（域15–17：web-shell + web-icons + 各视图）；浏览器产物由 @starhive/dsh 构建与交付（docs/21 §1.4）",
   "license": "MIT",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -12,29 +12,14 @@
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
     },
-    "./client": {
-      "types": "./src/client.tsx",
-      "default": "./lib/client.js"
-    },
     "./package.json": "./package.json"
   },
   "files": [
     "lib"
   ],
-  "dsh": {
-    "client": {
-      "platform": "web",
-      "inject": [
-        "@deepseek-ai/dsh-client-connection",
-        "@deepseek-ai/dsh-client-ui-layout",
-        "@deepseek-ai/dsh-client-ui-session",
-        "@deepseek-ai/dsh-api-session-controller"
-      ]
-    }
-  },
   "scripts": {
-    "build": "tsup src/index.ts --format esm --dts --clean --sourcemap --out-dir lib && node build.client.mjs && node build.client.mjs --term",
-    "build:term": "node build.client.mjs --term",
+    "build": "tsup src/index.ts --format esm --dts --clean --sourcemap --out-dir lib",
+    "build:term": "node build.client.mjs --term --out ../dsh/lib",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf lib"
   },

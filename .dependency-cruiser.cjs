@@ -133,6 +133,15 @@ module.exports = {
     ...entryRules,
     ...whitelistRules,
     {
+      name: 'd9-only-dsh-may-bridge-control-and-web',
+      severity: 'error',
+      comment:
+        'docs/21 D-9: packages/dsh is the only package that may depend on both ' +
+        'control and web; it is pure assembly and nothing may depend on it.',
+      from: { path: '^packages/(?!dsh/)[^/]+/src/' },
+      to: { path: '^packages/dsh/' },
+    },
+    {
       name: 'no-circular',
       severity: 'error',
       comment:

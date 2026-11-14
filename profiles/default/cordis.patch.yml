@@ -5,207 +5,108 @@
 # Do not edit ~/.dsh/profiles/web.
 #
 # The profile manifest (package.json → dsh.profile.bundles) composes:
-#   @deepseek-ai/dsh-base → @deepseek-ai/dsh-web-app → this file.
-- insert:
-    - id: starhive-contracts
-      name: '@starhive/contracts'
-
-# R1 wiring (M0): keep the stock `ui-layout` root. @starhive/web's client
-# bundle registers two lazy-CJS modules:
-#   - @starhive/web-icons  (icon entry, zero business dependencies)
-#   - @starhive/web        (shell: keyed main=starhive + shell.overlay topbar)
-# A DSH client bundle is addressed by its package name, so the shell module id
-# equals the package name; the shell materializes and mounts the icons module as
-# a child plugin. No `root` registration is made and no stock child slots are
-# redeclared (`sidebar/main/rightbar/shell.bottom/shell.overlay/shell.leading`
-# stay owned by ui-layout).
-- insert:
-    - id: starhive-web-shell
-      name: '@starhive/web'
-
-# starhive control runtime (M1): the nine domain plugins plus the thin web RPC
-# bridge. The bridge is an adapter, not a domain: it registers the authenticated
-# `/starhive` Connection channel used by @starhive/web (see packages/web/README).
-- insert:
-    - id: starhive-store
-      name: '@starhive/control/core/store'
-      config:
-        # STARHIVE_HOME isolates profile state for assertions; omitted → DSH default.
-        home: !!js process.env.STARHIVE_HOME || undefined
-
-    - id: starhive-policy
-      name: '@starhive/control/core/policy'
-      config:
-        tokens:
-          - token: 'starhive-m1-web'
-            userId: web
-        # M3 tty four segments: empty = every device. Add device ids here to
-        # limit view/input/createShell/terminate to specific nodes.
-        ttyDevices: []
-
-    - id: starhive-dshkit
-      name: '@starhive/control/core/dshkit'
-
-    # Session management metadata (docs/21 §1.3): projects, single project
-    # ownership, restore/unstar clock resets, and the 7-day auto-archive scan
-    # over the Host session list. 0 disables the timer (tests/manual drive).
-    - id: starhive-sessions-mgmt
-      name: '@starhive/control/sessions-mgmt'
-      config:
-        tickIntervalMs: 30000
-
-    # The node-facing WS gateway listens on its own port, separate from the DSH
-    # web HTTP port (`--port`).
-    - id: starhive-transport
-      name: '@starhive/control/transport'
-      config:
-        # Secure mTLS v2 gateway only; the v1 token/plaintext wire is retired.
-        host: 127.0.0.1
-        port: !!js Number(process.env.STARHIVE_TRANSPORT_PORT ?? 8791)
-        path: /node
-        # Server certificate SAN host (§11.2 step 3): the ZT entry is public,
-        # the listener itself stays on loopback behind the gateway.
-        serverHost: 10.156.217.13
-        # Public bootstrap listener (WP04a/WP05). Assets are served by control
-        # from the durable control home; no loopback URL is advertised.
-        bootstrap:
-          enabled: true
-          host: 127.0.0.1
-          port: 8792
-          routeId: route_main
-          publicBootstrapUrl: https://10.156.217.13:8843/bootstrap/v1
-          publicMtlsUrl: wss://10.156.217.13:8844/node
-          # WP14c: the published device release bound into every first-install
-          # grant. Env-driven so a release rollover does not edit tracked config.
-          initialReleaseDigest: !!js process.env.STARHIVE_INITIAL_RELEASE_DIGEST || undefined
-          installScriptPath: /home/grasszhang/.local/share/starhive/bootstrap/install.sh
-          bootstrapArtifactPath: /home/grasszhang/.local/share/starhive/bootstrap/bootstrap.tar.gz
-
-    # WP07: publish release directories as immutable component blobs and mount
-    # the exact /artifacts/v1 manifest+blob routes on the secure listener.
-    - id: starhive-artifacts
-      name: '@starhive/control/artifacts'
-      config:
-        releaseDirectories: !!js (process.env.STARHIVE_ARTIFACT_RELEASES ??
-          '').split(',').filter(Boolean)
-
-    - id: starhive-devices
-      name: '@starhive/control/devices'
-      config:
-        selfDeviceId: dev_starhive_desktop
-        selfName: 本机
-        capabilities:
-          os: linux
-          role: control
-
-    # WP11 gateway target/route/deployment domain. Enabled by default, but
-    # applying it binds nothing and starts no process: listeners/processes only
-    # appear after an explicit gateways/deploy (or gateway-deploy.mjs) call.
-    # §4 defaults: ZT public bind, 8843/8844 public, 8792/8791 loopback backends.
-    # Gateway SSH trust is its own file (<STARHIVE_HOME>/gateways/known_hosts);
-    # no device ssh* setting is reused.
-    - id: starhive-gateways
-      name: '@starhive/control/gateways'
-      config:
+#   @deepseek-ai/dsh-base → @deepseek-ai/dsh-web-app → plugin-market bundle →
+#   @local/dsh-magpie-agents → @starhive/dsh → this file.
+#
+# 生产关闭 HMR（docs/21 §1.4）：profile 改动（patch / bundles / linked 包产物）
+# 只在重启 `starhive-control.service` 后生效，避免热重组在不合时宜的时刻重绑
+# 8791/8792 或热换入未验证的 lib。下面这条覆盖本身写入时会引发一次无 starhive
+# 行在场的最小组装（切换时进程已停，不会发生）。
+- id: hmr
+  disabled: true
+# ─────────────────────────── starhive（单插件，docs/21 §1.4）───────────────────────────
+# 一个 bundle、一个 Loader 行、一份 Config。20 个控制面域行已迁入 @starhive/dsh 的
+# apply 内（子模块不是 Loader 行）。按 id 覆盖是**整体替换**，所以这里是完整配置；
+# 密钥只经 !!js 读环境变量（systemd unit 的 EnvironmentFile，0600）。
+- id: starhive
+  name: '@starhive/dsh'
+  config:
+    # STARHIVE_HOME 覆盖隔离目录；省略 → env → ~/.local/share/starhive。
+    home:
+      home: !!js process.env.STARHIVE_HOME || undefined
+    # 单一 web 主体：policy 静态令牌、api 认证、flow 步骤 principal。
+    webUser:
+      id: web
+      token: !!js process.env.STARHIVE_WEB_TOKEN
+      requireToken: true
+    # 本机控制面设备的身份（agents 定义与 memory 维护任务默认引用它）。
+    self:
+      deviceId: dev_starhive_desktop
+      name: 本机
+      capabilities:
+        os: linux
+        role: control
+    # 公开入口（ZT）与本机回环端口；gateway 8843/8844 由独立 systemd 单元持有。
+    endpoints:
+      publicHost: 10.156.217.13
+      transportPort: !!js Number(process.env.STARHIVE_TRANSPORT_PORT ?? 8791)
+      bootstrapPort: 8792
+      gatewayBootstrapPort: !!js Number(process.env.STARHIVE_GATEWAY_BOOTSTRAP_PORT ?? 8843)
+      gatewayMtlsPort: !!js Number(process.env.STARHIVE_GATEWAY_MTLS_PORT ?? 8844)
+    transport:
+      host: 127.0.0.1
+      path: /node
+      bootstrap:
         enabled: true
-        defaultDeploymentMode: local-managed
-        bindHost: !!js process.env.STARHIVE_GATEWAY_BIND || '10.156.217.13'
-        bootstrapPort: !!js Number(process.env.STARHIVE_GATEWAY_BOOTSTRAP_PORT ?? 8843)
-        mtlsPort: !!js Number(process.env.STARHIVE_GATEWAY_MTLS_PORT ?? 8844)
-        controlBootstrapPort: 8792
-        controlMtlsPort: !!js Number(process.env.STARHIVE_TRANSPORT_PORT ?? 8791)
-        releaseDirectories: !!js (process.env.STARHIVE_GATEWAY_RELEASES ??
-          '').split(',').filter(Boolean)
-
-    - id: starhive-tasks
-      name: '@starhive/control/tasks'
-
-    - id: starhive-agents
-      name: '@starhive/control/agents'
-      config:
-        definitions:
-          - agentDefId: agt_starhive_local
-            deviceId: dev_starhive_desktop
-            name: Starhive Local
-            version: v1
-            runtime: dsh
-            modelGroup: group/main
-            tools: []
-            peerPolicy:
-              deliverableConversations: []
-              wakeableTargets: []
-              requestableActions:
-                actions: []
-                resourceIds: []
-              replyableData:
-                classes: []
-                maxBytes: 0
-            # Frozen config hash placeholder for the M1 seed.
-            snapshot: '0000000000000000000000000000000000000000000000000000000000000000'
-
-    # M2: scenario/project organization; only depends on store. Seeds the four
-    # 需求#3 scenarios plus v3's real "starhive 开发" scene idempotently. It runs
-    # before starhive-todo so the roadmap seed's scenario already exists.
-    - id: starhive-scenarios
-      name: '@starhive/control/scenarios'
-
-    - id: starhive-todo
-      name: '@starhive/control/todo'
-
-    # M3: FlowDefinition/Automation orchestration over tasks+todo, with
-    # persisted triggers and restart catch-up (docs/21 §1.1, §3.11).
-    - id: starhive-flow
-      name: '@starhive/control/flow'
-      config:
-        webUserId: web
-
-    # M4: review is a FlowDefinition(kind=review) plus result parsing and
-    # Todo dedupe (review:<target>:<window>). The timer ingests finished Runs;
-    # until the transcript output source lands, unread output is `不可评估`.
-    - id: starhive-review
-      name: '@starhive/control/review'
-      config:
-        tickIntervalMs: 30000
-
-    # M4: file-authoritative memory facts + rebuildable MEMORY.md index +
-    # candidate queue + archive watermarks. The maintenance definition is the
-    # periodic backfill trigger (LLM extraction wiring point, P1).
-    - id: starhive-memory
-      name: '@starhive/control/memory'
-      config:
-        maintenanceAgentDefId: agt_starhive_local
-        maintenanceDeviceId: dev_starhive_desktop
-        maintenanceSchedule:
-          kind: interval
-          intervalMs: 86400000
-          catchUp: skip
-
-    # M4: in-process B′ vault broker (scrypt KEK + AEAD at STARHIVE_HOME/vault/
-    # store.enc). Grants are attempt-bound; a locked vault queues credential-
-    # requiring Tasks (wait) or fails them (fail), never silently downgrades.
-    - id: starhive-vaultsvc
-      name: '@starhive/control/vaultsvc'
-      config:
-        lockPolicy: wait
-        readProbeIntervalMs: 5000
-
-    - id: starhive-mainagent
-      name: '@starhive/control/mainagent'
-
-    # Thin web command surface: one authenticated `/starhive` RPC channel.
-    # DSH browser Peers carry only `{kind:'owner'}`, so M1 authenticates the
-    # configured single web user at apply time.
-    - id: starhive-api
-      name: '@starhive/control/api'
-      config:
-        webUserId: web
-        webUserToken: 'starhive-m1-web'
-        # Controlled ZT-HTTP acceptance (user-approved 2026-11-02): DSH
-        # rewrites request URLs to http://dsh.internal, so the real browser
-        # Origin must be explicitly trusted for enrollment reveal/preflight.
-        enrollment:
-          trustedOrigins:
-            - http://10.156.217.13:3081
+        host: 127.0.0.1
+        routeId: route_main
+        # WP14c：绑定进每个首装授权的设备发布；env 驱动以免发布滚动时改跟踪文件。
+        initialReleaseDigest: !!js process.env.STARHIVE_INITIAL_RELEASE_DIGEST || undefined
+        installScriptPath: /home/grasszhang/.local/share/starhive/bootstrap/install.sh
+        bootstrapArtifactPath: /home/grasszhang/.local/share/starhive/bootstrap/bootstrap.tar.gz
+    # WP07：按不可变 blob 发布 release 目录并挂 /artifacts/v1 路由。
+    artifacts:
+      releaseDirectories: !!js (process.env.STARHIVE_ARTIFACT_RELEASES ??
+        '').split(',').filter(Boolean)
+    # WP11 网关域：apply 不绑端口、不起进程；仅在显式 deploy 后出现监听与进程。
+    gateways:
+      enabled: true
+      defaultDeploymentMode: local-managed
+      bindHost: !!js process.env.STARHIVE_GATEWAY_BIND || '10.156.217.13'
+      releaseDirectories: !!js (process.env.STARHIVE_GATEWAY_RELEASES ??
+        '').split(',').filter(Boolean)
+    agents:
+      definitions:
+        - agentDefId: agt_starhive_local
+          # deviceId 省略 → 取 self.deviceId
+          name: Starhive Local
+          version: v1
+          runtime: dsh
+          modelGroup: group/main
+          tools: []
+          peerPolicy:
+            deliverableConversations: []
+            wakeableTargets: []
+            requestableActions:
+              actions: []
+              resourceIds: []
+            replyableData:
+              classes: []
+              maxBytes: 0
+          # M1 seed 的冻结 config hash 占位。
+          snapshot: '0000000000000000000000000000000000000000000000000000000000000000'
+    # M2 场景/项目：内置四条需求#3 场景 + v3 的「starhive 开发」，按 scn_ id 幂等。
+    sessions:
+      tickIntervalMs: 30000
+    # M4 review：定时摄取已完成的 Run（transcript 输出源落地前，未读输出为「不可评估」）。
+    review:
+      tickIntervalMs: 30000
+    # M4 记忆维护定义（周期回填触发器；LLM 抽取接线点在 P1）。
+    memory:
+      maintenanceAgentDefId: agt_starhive_local
+      maintenanceSchedule:
+        kind: interval
+        intervalMs: 86400000
+        catchUp: skip
+    # M4 进程内 B′ vault broker；锁定期间排队（wait）而非静默降级。
+    vault:
+      lockPolicy: wait
+      readProbeIntervalMs: 5000
+    # 受控 ZT-HTTP 验收（用户 2026-11-02 批准）：DSH 把请求 URL 改写为
+    # http://dsh.internal，入域 reveal/preflight 需显式信任浏览器 Origin。
+    api:
+      trustedOrigins:
+        - http://10.156.217.13:3081
 
 # RV-3: magpie (Anthropic Messages 兼容网关). `apiKeyEnv` is a credential
 # reference name, never the secret; the value resolves from the launch
@@ -261,8 +162,27 @@
 - id: agent-default-model
   config:
     provider: magpie
-    model: group/main
+    model: group/flash
 - id: ui-settings-general
   name: "@deepseek-ai/dsh-client-ui-settings-general"
   config:
     welcomeNoticeVersion: 2026-09-28.1
+- id: subagent-model-selection-settings
+  name: "@deepseek-ai/dsh-tool-subagent/model-selection-settings"
+  config:
+    enabled: true
+    allowedModels:
+      - provider: magpie
+        model: group/debugger
+      - provider: magpie
+        model: group/oracle
+      - provider: magpie
+        model: group/fixer
+      - provider: magpie
+        model: group/orchestrator
+      - provider: magpie
+        model: group/explorer
+      - provider: magpie
+        model: group/designer
+      - provider: magpie
+        model: group/observer

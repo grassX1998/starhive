@@ -20,9 +20,9 @@ importers:
       '@starhive/control':
         specifier: link:../../packages/control
         version: link:../../packages/control
-      '@starhive/web':
-        specifier: link:../../packages/web
-        version: link:../../packages/web
+      '@starhive/dsh':
+        specifier: link:../../packages/dsh
+        version: link:../../packages/dsh
 
 packages:
 

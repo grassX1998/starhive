@@ -1,5 +1,10 @@
 /**
- * Build the DSH **client** artifact for @starhive/web.
+ * Build the DSH **client** artifact of the single starhive plugin.
+ *
+ * The web source lives here, but the artifact is shipped by `@starhive/dsh`
+ * (docs/21 §1.4): DSH reads `dsh.client` only from a Loader row's exact package
+ * name and the browser module id must equal that name. `packages/dsh` runs
+ * this script with `--out ../dsh/lib`.
  *
  * DSH 0.2.2-alpha.2 serves client plugins as prebuilt lazy-CJS factories
  * registered on `window.__ModuleLoader__.load({ id, factory })`; the host does
@@ -10,7 +15,7 @@
  * Default target (`node build.client.mjs`) registers the two modules every page
  * needs from one file:
  *   - `@starhive/web-icons` (zero business dependencies)
- *   - `@starhive/web`       (shell: keyed main=starhive + native-direct chat)
+ *   - `@starhive/dsh`       (shell: keyed main=starhive + native-direct chat)
  *
  * A DSH client bundle is addressed by its package name, so the shell module id
  * must equal the package name. The icons factory is registered by the same
@@ -22,16 +27,20 @@
  * ~120KB gzip and the Device page loads it lazily through
  * `views/device/terminal-xterm.ts` (recovery steps in `packages/web/README.md`).
  *
- * Output: lib/client.js (+ an indexed source map), or lib/client.term.js.
+ * Output: <out>/client.js (+ an indexed source map), or <out>/client.term.js;
+ * `<out>` defaults to `packages/web/lib` (`--out <dir>` overrides).
  */
 import { build } from 'esbuild'
 import { mkdir, writeFile } from 'node:fs/promises'
 
-const SHELL_ID = '@starhive/web'
+const SHELL_ID = '@starhive/dsh'
 const ICONS_ID = '@starhive/web-icons'
 const TERM_ID = '@starhive/web-term-xterm'
 
 const TERM_ONLY = process.argv.includes('--term')
+const outFlag = process.argv.indexOf('--out')
+const OUT_DIR = outFlag === -1 ? '' : process.argv[outFlag + 1]
+if (OUT_DIR === undefined || OUT_DIR.startsWith('--')) throw new Error('--out requires a directory')
 
 // Shell-provided baseline modules and React are resolved by the loader at
 // runtime; bundling them would duplicate React and break hooks.
@@ -114,8 +123,8 @@ async function compile(entry, external, loader, minify = false) {
 const pieces = []
 const sections = []
 let output = TERM_ONLY
-  ? '/** @starhive/web — optional P1 lazy-CJS terminal module: starhive-web-term-xterm */\n'
-  : '/** @starhive/web — lazy-CJS client bundle: starhive-web-icons + starhive-web-shell */\n'
+  ? '/** @starhive/dsh — optional P1 lazy-CJS terminal module: starhive-web-term-xterm */\n'
+  : '/** @starhive/dsh — lazy-CJS client bundle: starhive-web-icons + starhive-web-shell */\n'
 
 for (const { id, entry, external, loader, minify } of ENTRIES) {
   const compiled = await compile(entry, external, loader, minify === true)
@@ -134,15 +143,16 @@ for (const { id, entry, external, loader, minify } of ENTRIES) {
   pieces.push(id)
 }
 
-const outFile = TERM_ONLY ? 'lib/client.term.js' : 'lib/client.js'
-if (sections.length > 0) output += `//# sourceMappingURL=${outFile.split('/')[1]}.map\n`
+const outName = TERM_ONLY ? 'client.term.js' : 'client.js'
+const outFile = OUT_DIR === '' ? `lib/${outName}` : `${OUT_DIR}/${outName}`
+if (sections.length > 0) output += `//# sourceMappingURL=${outName}.map\n`
 
-await mkdir('lib', { recursive: true })
+await mkdir(OUT_DIR === '' ? 'lib' : OUT_DIR, { recursive: true })
 await writeFile(outFile, output)
 if (sections.length > 0) {
   await writeFile(
     `${outFile}.map`,
-    JSON.stringify({ version: 3, file: outFile.split('/')[1], sections }),
+    JSON.stringify({ version: 3, file: outName, sections }),
   )
 }
 console.log(

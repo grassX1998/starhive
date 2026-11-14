@@ -19,6 +19,13 @@ declare const require: (id: string) => unknown
 
 const TERM_ID = '@starhive/web-term-xterm'
 
+/**
+ * Package that carries the client bundle: the single starhive Loader row
+ * (docs/21 §1.4). Its browser module id, `/plugins/<pkg>/` URL prefix and
+ * `__DSH_BOOT__` row id all equal this package name.
+ */
+const SHELL_PACKAGE = '@starhive/dsh'
+
 export function injectXtermCss(css: string): void {
   if (document.querySelector('style[data-starhive-xterm="1"]') !== null) return
   const tag = document.createElement('style')
@@ -40,17 +47,17 @@ function shellRevision(): string | undefined {
       __DSH_BOOT__?: { entries?: readonly { id: string; rev: string }[] }
     }
   ).__DSH_BOOT__
-  const row = boot?.entries?.find((entry) => entry.id === '@starhive/web')
+  const row = boot?.entries?.find((entry) => entry.id === SHELL_PACKAGE)
   if (row !== undefined && /^[0-9a-f]+$/.test(row.rev)) return row.rev
   for (const entry of performance.getEntriesByType('resource')) {
     const name = entry.name
-    if (!name.includes('@starhive/web/client.js')) continue
+    if (!name.includes(`${SHELL_PACKAGE}/client.js`)) continue
     const match = /[?&]rev=([0-9a-f]+)/.exec(name)
     if (match !== null) return match[1]
   }
   for (const script of document.querySelectorAll<HTMLScriptElement>('script[src]')) {
     const src = script.getAttribute('src') ?? ''
-    if (!src.includes('@starhive/web/client.js')) continue
+    if (!src.includes(`${SHELL_PACKAGE}/client.js`)) continue
     const match = /[?&]rev=([0-9a-f]+)/.exec(src)
     if (match !== null) return match[1]
   }
@@ -81,7 +88,7 @@ export async function loadXterm(): Promise<XtermModule> {
     }
     await new Promise<void>((resolve, reject) => {
       const script = document.createElement('script')
-      script.src = `plugins/@starhive/web/client.term.js?rev=${rev}`
+      script.src = `plugins/${SHELL_PACKAGE}/client.term.js?rev=${rev}`
       script.async = true
       script.dataset.starhiveTermChunk = '1'
       script.onload = () => resolve()
