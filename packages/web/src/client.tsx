@@ -37,6 +37,12 @@ import type {
 import { createStarhiveApi } from './api/client'
 import { StarhivePanel } from './shell/AppShell'
 import { StarhiveErrorBoundary } from './shell/ErrorBoundary'
+import {
+  PLUGINS_PANEL,
+  createPluginsController,
+  createPluginsOverlay,
+  type PluginNavigationService,
+} from './shell/plugins'
 import { createRouteStore, panelForRoute } from './shell/routes'
 import { StarhiveChatContent } from './views/ConversationColumn'
 import { shellStyles } from './styles'
@@ -92,6 +98,18 @@ export function apply(ctx: ClientContext): void {
 
   const routeStore = createRouteStore(window)
   const layout = (): LayoutService | undefined => ctx.get('layout') as LayoutService | undefined
+  const plugins = createPluginsController({
+    layout,
+    navigation: () => {
+      try {
+        return ctx.get('pluginNavigation') as PluginNavigationService | undefined
+      } catch {
+        return undefined
+      }
+    },
+    win: window,
+  })
+  ctx.effect(() => () => plugins.dispose(), 'starhive-web-shell: plugins controller')
 
   const selectForRoute = (attempt = 0): void => {
     const service = layout()
@@ -145,7 +163,9 @@ export function apply(ctx: ClientContext): void {
       const next = service.panelInfo.getSnapshot().activePanelId
       if (next === current) return
       current = next
-      if (next === 'starhive') return
+      plugins.syncPanel(next)
+      // 插件中心 / 插件管理：stock 插件页由 rail 主动打开，允许停留。
+      if (next === 'starhive' || next === PLUGINS_PANEL) return
       try {
         service.selectPanel('starhive')
         current = 'starhive'
@@ -176,6 +196,7 @@ export function apply(ctx: ClientContext): void {
           workspaces={workspaces}
           uiWorkspace={uiWorkspace}
           layout={service}
+          plugins={plugins}
           SessionProvider={props.SessionProvider as NonNullable<SessionKitHooks['SessionProvider']>}
         />
       </StarhiveErrorBoundary>
@@ -194,6 +215,19 @@ export function apply(ctx: ClientContext): void {
         ),
       ),
     'starhive-web-shell: session-scoped chat content',
+  )
+
+  // 插件页在前台时，starhive 面板（含 rail）不在场：浮动副 rail 走 shell.overlay。
+  const PluginsOverlay = createPluginsOverlay(plugins)
+  ctx.effect(
+    () =>
+      ctx.slots.inject('shell.overlay', () =>
+        ctx.slots.register(
+          { name: 'shell.overlay', id: 'starhive-plugins-rail', order: 0 },
+          PluginsOverlay as ComponentType<any>,
+        ),
+      ),
+    'starhive-web-shell: plugins overlay rail',
   )
 
   // Keyed main entry: coexists with the stock main=conversation registration,

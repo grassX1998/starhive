@@ -23,6 +23,7 @@ import { DeviceRegion } from '../views/device/DeviceRegion'
 import { DomainPlaceholder } from '../views/DomainPlaceholder'
 import { TodoView } from '../views/TodoView'
 import { StarhiveErrorBoundary } from './ErrorBoundary'
+import { PluginRailButtons, type PluginsController } from './plugins'
 import { TOP_TABS, isTabActive, routeById, type RouteId, type RouteStore } from './routes'
 
 function useRoute(store: RouteStore): RouteId {
@@ -36,6 +37,8 @@ export interface StarhivePanelProps extends SlotComponentProps, SessionKitHooks 
   readonly workspaces: WorkspacesService
   readonly uiWorkspace: UiWorkspaceService
   readonly layout: LayoutService
+  /** 插件中心 / 插件管理入口（切到 stock `main=plugins`）。 */
+  readonly plugins: PluginsController
   /** Present because the main seat declares a session-scope child slot. */
   readonly SessionProvider: NonNullable<SessionKitHooks['SessionProvider']>
 }
@@ -48,6 +51,7 @@ export function StarhivePanel({
   workspaces,
   uiWorkspace,
   layout,
+  plugins,
   SessionProvider,
   renderSlot,
   renderFactorySlot,
@@ -56,7 +60,7 @@ export function StarhivePanel({
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [zone, setZone] = useState<SessionZone>('chat')
-  const createSessionRef = useRef<(() => void) | undefined>(undefined)
+  const createSessionRef = useRef<((agentPreset?: string) => void) | undefined>(undefined)
 
   return (
     <div
@@ -77,6 +81,23 @@ export function StarhivePanel({
           onClick={() => createSessionRef.current?.()}
         >
           <Icon id="plus" size={20} />
+        </button>
+        {/*
+          创造模式（DSH `cordis` preset）。The embedded conversation never shows
+          the stock hero row that hosts the preset picker, and the stock
+          sidebar/settings are hidden, so the rail carries the creator entry.
+        */}
+        <button
+          type="button"
+          className="sh-rail-button"
+          data-starhive-action="new-creator-conversation"
+          title="新建创造模式会话"
+          aria-label="新建创造模式会话"
+          aria-busy={creating}
+          disabled={creating}
+          onClick={() => createSessionRef.current?.('cordis')}
+        >
+          <Icon id="creator" size={20} />
         </button>
         <div className="sh-rail-divider" aria-hidden="true" />
         {(
@@ -99,6 +120,8 @@ export function StarhivePanel({
             <Icon id={icon} size={20} />
           </button>
         ))}
+        <div className="sh-rail-divider" aria-hidden="true" />
+        <PluginRailButtons controller={plugins} active={null} />
         <button
           type="button"
           className="sh-rail-button sh-rail-settings"

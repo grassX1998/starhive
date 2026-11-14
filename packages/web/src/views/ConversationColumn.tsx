@@ -176,7 +176,7 @@ export interface ConversationColumnProps {
   /** `renderSlot` kit prop for the declared `starhive.chat.content` child. */
   readonly renderSlot: SlotComponentProps['renderSlot']
   /** The rail's "+" trigger, published to the shell. */
-  readonly createSessionRef?: MutableRefObject<(() => void) | undefined>
+  readonly createSessionRef?: MutableRefObject<((agentPreset?: string) => void) | undefined>
   readonly onCreatingChange?: (creating: boolean) => void
 }
 
@@ -515,8 +515,12 @@ export function ConversationColumn({
    * Rail "+": ensure a Workspace, create one native Session (Host-owned id),
    * then navigate only when no later navigation superseded the request. The
    * Session being left is cleaned only after the new one is selected.
+   *
+   * `agentPreset` (e.g. `cordis` = 创造模式) is forwarded to the Host, which
+   * composes the new or reused blank Session with that preset. The embedded
+   * column never renders the stock hero row, so this is the only preset entry.
    */
-  const createSession = useCallback(async () => {
+  const createSession = useCallback(async (agentPreset?: string) => {
     if (creatingRef.current) return
     creatingRef.current = true
     reportCreating(true)
@@ -538,7 +542,9 @@ export function ConversationColumn({
       if (workspaceId === undefined) {
         throw new Error('尚未准备好工作区，暂时无法新建会话')
       }
-      const sessionId = await sessions.create({ workspaceId })
+      const sessionId = await sessions.create(
+        agentPreset === undefined ? { workspaceId } : { workspaceId, agentPreset },
+      )
       if (token !== navigateTokenRef.current) return
       uiWorkspace.openSession(sessionId)
       selectPanelStarhive()
@@ -575,8 +581,8 @@ export function ConversationColumn({
 
   useEffect(() => {
     if (createSessionRef === undefined) return
-    createSessionRef.current = () => {
-      void createSession()
+    createSessionRef.current = (agentPreset?: string) => {
+      void createSession(agentPreset)
     }
     return () => {
       createSessionRef.current = undefined
@@ -851,10 +857,11 @@ export function ConversationColumn({
   }, [historyOpen])
 
   const title = sessionTitle(selectedRow)
+  const creatorMode = selectedRow?.projectionValues?.agentPreset === 'cordis'
   const meta =
     selectedRow === undefined
       ? '未选择会话'
-      : `${selectedRow.running ? '运行中 · ' : ''}本机 · ${formatLocalTime(selectedRow.updatedAt)}`
+      : `${selectedRow.running ? '运行中 · ' : ''}${creatorMode ? '创造模式 · ' : ''}本机 · ${formatLocalTime(selectedRow.updatedAt)}`
   const showContent = activeReference !== undefined && selectedId !== undefined
   const selectedInfo = selectedRow === undefined ? undefined : rowInfoOf(selectedRow)
   const selectedMenu = menu?.kind === 'session' ? menu : null

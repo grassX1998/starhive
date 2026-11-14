@@ -135,6 +135,11 @@ export interface SessionSummaryView {
   readonly updatedAt: number
   /** Local ownership counts by consumer source. */
   readonly retainedBy: Readonly<Partial<Record<string, number>>>
+  /**
+   * Host-projected summary values; `agentPreset` names the Session's agent
+   * preset (`cordis` = 创造模式) once the Host projects it.
+   */
+  readonly projectionValues?: Readonly<{ agentPreset?: unknown }>
 }
 
 /** Catalog metadata and local source counts. */

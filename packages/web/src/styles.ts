@@ -67,6 +67,18 @@ export const shellStyles = `
 .sh-rail-button[aria-pressed="true"] { background: var(--sh-active); color: var(--sh-text); }
 .sh-rail-divider { width: 22px; margin: 2px auto; border-top: 1px solid var(--sh-line); }
 .sh-rail-settings { margin-top: auto; }
+/*
+ * 插件中心 / 插件管理：stock main=plugins 在前台时，starhive 面板不在场，
+ * 浮动副 rail（shell.overlay）占左侧 56px，网格左列同步让出 56px。
+ */
+html[data-starhive-plugins] #root > [data-slot="root"] > div:first-child {
+  grid-template-columns: 56px minmax(0, 1fr) minmax(0, 0px) !important;
+}
+.sh-shell.sh-plugins-rail {
+  position: fixed; z-index: 30; top: 0; left: 0; bottom: 0;
+  width: 56px; height: 100dvh; min-height: 0; pointer-events: auto;
+}
+.sh-plugins-rail .sh-rail { height: 100%; }
 .sh-settings-menu {
   position: absolute; z-index: 40; left: 52px; bottom: 12px; width: 220px;
   padding: 10px; background: var(--sh-raised); border: 1px solid var(--sh-line);

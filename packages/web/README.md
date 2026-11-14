@@ -26,7 +26,7 @@ DSH 的 client bundle 以**包名**寻址（一个包一个 `exports["./client"]
 2. 对话列从 `ctx.sessions.list` 派生**原生当前选择**：`retainedBy.mainView > 0` 的那一行（`uiWorkspace.openSession` 的 retain 是唯一导航权威），不再保存平台 `selectedConversationId`。
 3. 选中行用 `sessions.retain(id, { source: 'starhiveChatColumn' })` 取 reference；Provider 内渲染 `starhive.chat.content`，子槽以 `useSession`/`useConversation` 计算 phase，再 `renderFactorySlot('conversation.content', { variant:'embedded', phase, hero }, { slots:{ views: stock chat } })`。
 4. **retain 生命周期只跟 `[sessions 服务代次, 选中 ID, 有效性]`**：效果依赖是原始布尔/字符串，绝不依赖整个 sessionList 快照——retain 会写 `retainedBy` 并发布新快照，依赖快照会形成 retain/release 环。Provider 只在 reference 与当前选择一致时渲染，避免已 release 的 reference 被重新订阅。
-5. 历史点击 = `uiWorkspace.openSession(id)`，同步操作末尾 `layout.selectPanel('starhive')`。「+」用同步 in-flight guard（防连点）：确保 workspace（当前会话所属 → `workspaces.initializeDefault()`）→ `sessions.create({ workspaceId })`（不传 `sessionId`、不自造 UUID/会话 id）→ 成功且未被后续导航取代时选中新会话。
+5. 历史点击 = `uiWorkspace.openSession(id)`，同步操作末尾 `layout.selectPanel('starhive')`。「+」用同步 in-flight guard（防连点）：确保 workspace（当前会话所属 → `workspaces.initializeDefault()`）→ `sessions.create({ workspaceId })`（不传 `sessionId`、不自造 UUID/会话 id）→ 成功且未被后续导航取代时选中新会话。rail 上「+」下方的魔杖按钮走同一流程，但向 `sessions.create` 传 `agentPreset: 'cordis'`（创造模式）：嵌入式对话列固定 `hero: false`，stock hero 行里的模式选择器不会渲染，stock 侧栏/设置也被隐藏，因此这是本壳内唯一的创造模式入口；创造模式会话在 header 副标题显示「创造模式」。
 6. `session/workspace-attach-failed`（`rpcError.details.sessionId`）→ 刷新会话目录并给出「打开已创建的会话 / 刷新会话列表」恢复入口；**不自动重创、不自动删除**。
 7. 命名跟随原生：header 显示原生 `title`/`displayTitle`（无标题的空白会话显示「新会话」）；铅笔调用 `reference.binding.session.rename(title)` 并检查 `RemoteResult.ok`；自动标题由 stock `session-title` provider 负责，手动改名会 pin 住标题。
 8. 监听 `layout.panelInfo`：stock 导航会把中央面板选成 `null`（Conversation），只在**真实变化**时纠正回 `starhive`，不轮询、不抢焦点。
@@ -52,6 +52,20 @@ DSH 的 client bundle 以**包名**寻址（一个包一个 `exports["./client"]
 - keyed `main` 注册：`{ name: 'main', key: 'starhive', children: { 'starhive.chat.content': { kind:'single', scope:'session' } } }`；`starhive.chat.content` 随后单独注册。
 - stock sidebar 通过 `layout.toggleSidebar()` 折叠并由 CSS 隐藏（注册项保持存活）。
 - 每个注入区域自带可见 error boundary；错误卡片 `data-starhive-error="render"`，stock root 仍存活。
+
+## 插件中心 / 插件管理（`src/shell/plugins.tsx`）
+
+stock 侧栏隐藏后，stock 插件页（`dsh-client-ui-plugin-manager` 的 keyed `main=plugins`）没有入口，因此 rail 在「会话/项目/归档」下方加了两个按钮：
+
+| 按钮 | 行为 |
+|---|---|
+| 插件管理（拼图） | `pluginNavigation.openList()`：切到 `main=plugins`，「已安装」标签，列表视图 |
+| 插件中心（商店袋） | 同上，再点击页头 id 以 `-discover` 结尾的 tab（`dsh-client-ui-plugin-market` 贡献的「发现」）；插件页没有公开的切标签 API |
+
+- 「发现」标签来自 profile 里启用的 `@deepseek-ai/dsh-experimental-plugin-market-bundle`；未启用时插件中心只停在「已安装」并 `console.warn`。
+- 面板守护（`panelInfo` 订阅）对 `plugins` 放行；stock 导航选 `null` 时仍纠正回 `starhive`。
+- `main=plugins` 在前台时 starhive 面板（含 rail）不在场：`shell.overlay` 注册 `starhive-plugins-rail` 浮动副 rail（返回工作台 / 插件中心 / 插件管理），`html[data-starhive-plugins]` 让 stock 网格左列让出 56px。
+- 当前连接无 `pluginManager/listBundles` 权限时 `main=plugins` 不存在，按钮弹出「插件页不可用」。
 
 ## control API（ToDo 等剩余视图）
 
