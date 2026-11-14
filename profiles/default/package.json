@@ -4,6 +4,7 @@
   "description": "starhive DSH profile — locks the verified DSH version and mounts starhive plugins",
   "dependencies": {
     "@deepseek-ai/dsh": "0.2.2-alpha.2",
+    "@local/dsh-magpie-agents": "link:/home/grasszhang/workspace/dsh-bundles/magpie-agents",
     "@starhive/contracts": "link:../../packages/contracts",
     "@starhive/control": "link:../../packages/control",
     "@starhive/web": "link:../../packages/web"
@@ -12,7 +13,9 @@
     "profile": {
       "bundles": [
         "@deepseek-ai/dsh-base",
-        "@deepseek-ai/dsh-web-app"
+        "@deepseek-ai/dsh-web-app",
+        "@deepseek-ai/dsh-experimental-plugin-market-bundle",
+        "@local/dsh-magpie-agents"
       ]
     }
   }

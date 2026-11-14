@@ -86,7 +86,8 @@
     - id: starhive-artifacts
       name: '@starhive/control/artifacts'
       config:
-        releaseDirectories: !!js (process.env.STARHIVE_ARTIFACT_RELEASES ?? '').split(',').filter(Boolean)
+        releaseDirectories: !!js (process.env.STARHIVE_ARTIFACT_RELEASES ??
+          '').split(',').filter(Boolean)
 
     - id: starhive-devices
       name: '@starhive/control/devices'
@@ -113,7 +114,8 @@
         mtlsPort: !!js Number(process.env.STARHIVE_GATEWAY_MTLS_PORT ?? 8844)
         controlBootstrapPort: 8792
         controlMtlsPort: !!js Number(process.env.STARHIVE_TRANSPORT_PORT ?? 8791)
-        releaseDirectories: !!js (process.env.STARHIVE_GATEWAY_RELEASES ?? '').split(',').filter(Boolean)
+        releaseDirectories: !!js (process.env.STARHIVE_GATEWAY_RELEASES ??
+          '').split(',').filter(Boolean)
 
     - id: starhive-tasks
       name: '@starhive/control/tasks'
@@ -217,10 +219,45 @@
         api: anthropic-messages
         baseURL: http://10.156.217.223:3425
         apiKeyEnv: MAGPIE_KEY
+        # 前三个与 ~/.claude/settings.json 的 modelPicker 对齐（main / flash / debugger），
+        # 其余为网关上的其他路由组；容量与模态取自网关 GET /v1/models。
         models:
           - id: group/main
+            name: main
+            contextWindow: 1000000
+            input: [ text, image ]
           - id: group/flash
+            name: flash
+            contextWindow: 1000000
+            input: [ text, image ]
           - id: group/debugger
+            name: debugger
+            contextWindow: 922000
+            input: [ text, image ]
+          - id: group/oracle
+            name: oracle
+            contextWindow: 922000
+            input: [ text, image ]
+          - id: group/fixer
+            name: fixer
+            contextWindow: 1000000
+            input: [ text, image ]
+          - id: group/orchestrator
+            name: orchestrator
+            contextWindow: 1000000
+            input: [ text, image ]
+          - id: group/explorer
+            name: explorer
+            contextWindow: 922000
+            input: [ text, image ]
+          - id: group/designer
+            name: designer
+            contextWindow: 1000000
+            input: [ text, image ]
+          - id: group/observer
+            name: observer
+            contextWindow: 922000
+            input: [ text, image ]
 - id: agent-default-model
   config:
     provider: magpie

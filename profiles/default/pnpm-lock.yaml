@@ -11,6 +11,9 @@ importers:
       '@deepseek-ai/dsh':
         specifier: 0.2.2-alpha.2
         version: 0.2.2-alpha.2(10b735952145fb6b3260e2350745cf32)
+      '@local/dsh-magpie-agents':
+        specifier: link:/home/grasszhang/workspace/dsh-bundles/magpie-agents
+        version: link:../../../../dsh-bundles/magpie-agents
       '@starhive/contracts':
         specifier: link:../../packages/contracts
         version: link:../../packages/contracts
