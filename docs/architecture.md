@@ -100,7 +100,7 @@ broker（每台设备）──WS──▶ gateway
 ### 目录布局（gateway 和 broker 相同，root 不同）
 ```
 <root>/launcher.mjs            常驻启动器（不随业务版本更新）
-<root>/releases/<ver>-<sha8>/  解压后的版本目录：main.mjs + node_modules（node-pty）+ web/（仅 gateway）+ manifest.json
+<root>/releases/<ver>/         解压后的版本目录（<ver> 本身已含 git 短 sha，如 0.1.0-9952a8a）：main.mjs + node_modules/node-pty（仅 broker）+ web/ 与 rollback-hook.mjs（仅 gateway）+ manifest.json（解包后由外置 manifest 原样写入）
 <root>/current  -> releases/…  唯一的符号链接（上一版本记在 state/update-txn.json）
 <root>/state/                  sqlite / credentials / trust.json / 管理员令牌 / 制品缓存 / 事务文件 / 升级日志 —— 永远不放进版本目录
 ```
@@ -143,7 +143,9 @@ broker（每台设备）──WS──▶ gateway
   1. 先验签名，再验 tgz 的 sha256。
   2. 解压时逐条过滤：拒绝绝对路径、`..`、symlink/hardlink、设备文件和 FIFO，只允许普通文件和目录。
   3. 先解压到 `releases/.staging-<txnId>`，校验完再 rename 成正式目录。
-- broker 通过 `GET /api/artifacts/broker/<ver>`（设备鉴权）下载 tgz、manifest 和 sig。
+- manifest 不放进 tgz（避免 sha256 自引用），始终外置。
+- 上传：`POST /api/artifacts`，JSON 里放 base64 的 tgz、manifest 和签名，整包在内存中处理，上限约 64MiB 二进制。更大的制品要改流式，放到下一期。
+- broker 通过 `GET /api/artifacts/broker/<ver>`、`…/manifest`、`…/signature`（设备 Bearer 鉴权）下载。
 
 ### 升级编排（oracle 二审 MAJOR 修订）
 - gateway DB 中 `updates` 表的字段：`updateId, target(gateway|deviceId), from, to, status, createdAt, finishedAt, detail`。
