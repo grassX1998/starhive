@@ -519,6 +519,10 @@ export function ConversationColumn({
    * `agentPreset` (e.g. `cordis` = 创造模式) is forwarded to the Host, which
    * composes the new or reused blank Session with that preset. The embedded
    * column never renders the stock hero row, so this is the only preset entry.
+   * Default entry (`+`) pins `magpie`: the embedded column hides the stock
+   * preset picker, so without an explicit preset new Sessions silently fell to
+   * the Host default (`cordis` in practice) and lost the six-role delegation
+   * tools; pinning keeps the orchestrator composition deterministic.
    */
   const createSession = useCallback(async (agentPreset?: string) => {
     if (creatingRef.current) return
@@ -542,9 +546,10 @@ export function ConversationColumn({
       if (workspaceId === undefined) {
         throw new Error('尚未准备好工作区，暂时无法新建会话')
       }
-      const sessionId = await sessions.create(
-        agentPreset === undefined ? { workspaceId } : { workspaceId, agentPreset },
-      )
+      const sessionId = await sessions.create({
+        workspaceId,
+        agentPreset: agentPreset ?? 'magpie',
+      })
       if (token !== navigateTokenRef.current) return
       uiWorkspace.openSession(sessionId)
       selectPanelStarhive()
