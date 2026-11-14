@@ -1,5 +1,0 @@
-# node.cancel.command — running command cancel → SIGTERM → stop(process_exit)
-status: PASS
-PASS stop evidence is process_exit :: {"kind":"stop","source":"process_exit"}
-PASS lease is cancelled
-PASS termination was confirmed by a signal :: {"mode":"command","exitCode":null,"signal":"SIGTERM"}

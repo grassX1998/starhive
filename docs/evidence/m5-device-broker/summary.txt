@@ -1,7 +1,0 @@
-M5 device broker full-chain acceptance (WP11b)
-published: 2026-10-30T23:27:30.347Z
-targets: local (SSH loopback), glu (glu-research)
-see <target>-summary.txt / <target>-report.json and logs/
-
-local: overall=PASS (model invocation SKIP) modelInvocationPass=SKIP
-glu: overall=PASS (model NOT_RUN) modelInvocationPass=NOT_RUN

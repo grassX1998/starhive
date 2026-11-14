@@ -1,6 +1,0 @@
-dsh: all_proxy names a SOCKS proxy, which is not supported; connecting directly for that scheme — set an http:// or https:// proxy URL instead
-[starhive-contracts] apply() called — stage-0 RV-1 minimal plugin active
-(node:2014352) ExperimentalWarning: SQLite is an experimental feature and might change at any time
-(Use `node --trace-warnings ...` to show where the warning was created)
-[starhive-api] registered /api/starhive for web_user
-dsh web: http://127.0.0.1:3095/?token=VQtY5khe9guk4_XHUgU_ByTfDWIQOeBelIm2lQcXSec

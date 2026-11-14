@@ -1,6 +1,0 @@
-# backlink.static — nativeSessionId is back-linked to Conversation (static)
-status: PASS
-PASS attachSession is defined
-PASS tasks invokes a session linker after a started receipt
-PASS agents wires attachSession as the session linker
-PASS task.receipt started evidence carries nativeSessionId

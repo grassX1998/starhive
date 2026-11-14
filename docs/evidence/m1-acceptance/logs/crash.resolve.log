@@ -1,7 +1,0 @@
-# crash.resolve — node crash → uncertain → human resolution → terminal + audit
-status: PASS
-PASS node recovery made the Task uncertain
-PASS recovery did not re-inject the prompt
-PASS human resolution reaches failed
-PASS resolution audit recorded
-PASS late evidence after resolution is ignored :: late

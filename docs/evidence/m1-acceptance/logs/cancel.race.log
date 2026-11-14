@@ -1,5 +1,0 @@
-# cancel.race — cancel vs success: first evidence wins, audit complete
-status: PASS
-PASS cancelRequested fact set
-PASS success evidence applied while cancelRequested :: applied
-PASS cancel-failed audit recorded

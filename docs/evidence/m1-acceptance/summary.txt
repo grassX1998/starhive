@@ -1,8 +1,0 @@
-M1 acceptance 2026-10-30T06:32:22.445Z
-git 7fe78c94d5a590cd8543aa0269a9dcf85a4f1081 (dirty)
-PASS: contract.dispatch-input, mailbox.offline, backlink.static, node.dsh.complete, node.cancel.before, node.cancel.dsh, node.cancel.command, node.crash.recover, cancel.before.control, cancel.command.control, requestKey, cancel.race, agent.message, backlink.runtime, crash.resolve, restart, rv3
-PARTIAL: -
-BLOCKED: -
-FAIL: -
-defects: -
-evidence: /home/grasszhang/workspace/projects/starhive/docs/evidence/m1-acceptance

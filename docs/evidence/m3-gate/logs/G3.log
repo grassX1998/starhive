@@ -1,6 +1,0 @@
-# G3 — cross-machine evidence reference (m3-crossmachine)
-status: PASS
-PASS m3-crossmachine results.json exists
-PASS m3-crossmachine status PASS :: PASS
-PASS m3-crossmachine holds 18 passing assertions :: 18 assertions
-PASS cross-machine evidence was produced on a different host :: {"host":"10.156.217.191","port":"2222","user":"grass","home":"/home/grass/starhive","device":"dev_ivowsl"}

@@ -1,5 +1,0 @@
-# node.cancel.dsh — running dsh cancel → stop(llm_turn_aborted)
-status: PASS
-PASS stop evidence is llm_turn_aborted :: {"kind":"stop","source":"llm_turn_aborted"}
-PASS lease is cancelled
-PASS driver prompt/cancel called once

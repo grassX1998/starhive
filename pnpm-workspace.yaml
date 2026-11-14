@@ -1,14 +1,8 @@
 packages:
   - packages/*
 
-# esbuild ships a platform binary via postinstall; tsup needs it.
-# The dsh CLI's native/optional deps are only used for local type/provenance
-# locking; their build scripts are intentionally not run (we never execute this
-# copy — the launcher uses the global installation).
+# esbuild ships a platform binary via postinstall; tsup/vite need it.
+# node-pty compiles/loads a native addon; the broker terminal bridge needs it.
 allowBuilds:
   esbuild: true
-  '@deepseek-ai/dsh-subprocess-local': false
-  '@google/genai': false
-  koffi: false
-  node-pty: false
-  protobufjs: false
+  node-pty: true

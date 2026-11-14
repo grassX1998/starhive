@@ -1,2 +1,0 @@
-dsh: all_proxy names a SOCKS proxy, which is not supported; connecting directly for that scheme — set an http:// or https:// proxy URL instead
-dsh web: http://127.0.0.1:3083/?token=ex8DiLwsMfA79tu15c0_5uLYXa223q7bRV9u4P4DK0E

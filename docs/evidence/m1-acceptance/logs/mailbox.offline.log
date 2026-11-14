@@ -1,6 +1,0 @@
-# mailbox.offline — Offline target queues (queued+deadline→stalled)
-status: PASS
-PASS offline target resolves to a queueable target :: {"kind":"new_session","deviceId":"dev_m1offline","sessionGeneration":"gen-new"}
-PASS unknown device is still rejected
-PASS offline message accepted as queued :: queued
-PASS expired deadline marks the queued task stalled :: status=queued stalled=true

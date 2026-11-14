@@ -1,8 +1,0 @@
-PASS R1 live event.batch projected: projected seq 0..3
-PASS R1 control cursor matches the last live event: [{"streamId":"mock-session-1","seq":3,"epoch":0}]
-PASS R2 reconcile backfilled the disconnected range: projection=7 issues=[]
-PASS R2 control cursor advanced to the reconciled tail: [{"streamId":"mock-session-1","seq":6,"epoch":0}]
-PASS R3 source unavailable is reported as an explicit gap: {"streamId":"mock-session-1","fromSeq":7,"toSeq":10,"reason":"source_unavailable"}
-PASS R4 unknown stream returns an explicit gap: [{"streamId":"ses_never_seen","fromSeq":3,"toSeq":3,"reason":"stream_unknown"}]
-
-RESULT PASS — 6 assertions

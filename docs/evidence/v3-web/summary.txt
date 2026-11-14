@@ -1,4 +1,0 @@
-v3 web evidence — PASS
-url: http://127.0.0.1:3095/?token=VQtY5khe9guk4_XHUgU_ByTfDWIQOeBelIm2lQcXSec
-checks: 133/133 passed
-console errors: 0

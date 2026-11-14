@@ -1,5 +1,0 @@
-# rv3 — RV-3 magpie regression (models/tools/5xx/cancel)
-status: PASS
-detail: PASS rv3.tool.group/main: tool executes=1, session saw tool name=true, events=23, elapsed=25133ms, provider/model passed as separate fields | PASS rv3.tool.group/flash: tool executes=1, session saw tool name=true, events=23, elapsed=5755ms, provider/model passed as separate fields | PASS rv3.tool.group/debugger: tool executes=1, session saw tool name=true, events=23, elapsed=5888ms, provider/model passed as separate fields | PASS rv3.error.5xx: turnReason=error, code=SERVER, dshRetries=2/2 (maxRetries=2), upstreamAttempts=4 (含 Anthropic SDK 内部重试), message=500 {"type":"error","error":{"type":"api_error","message":"mock upstream 500 internal server error"}} | PASS rv3.cancel: turnReason=aborted/user, elapsed=2008ms (<30000), newChildProcesses=0
-PASS rv3 exits 0 :: exit=0
-PASS all rv3 assertions pass :: pass=5 fail=0

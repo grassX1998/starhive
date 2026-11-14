@@ -1,33 +1,24 @@
-# starhive 项目指引（DSH 会话工作区指令）
+# starhive 项目指引
 
-本文件是 DSH 会话在本仓库工作时的项目事实源（user-role 注入，主会话与角色子代理均加载）。
-编排协议（角色路由表等）不在本文件——它在独立插件仓库 `~/workspace/dsh-bundles/magpie-agents`
-的 persona 中，二者职责正交。
+本文件是会话在本仓库工作时的项目事实源。架构事实源是 `docs/architecture.md`。
+2026-11-15 起仓库已重做：不再依赖 DSH/cordis，没有主对话；只有 gateway（hub + Web）与 broker（设备代理）。
 
-## 服务拓扑与端口
+## 服务与端口
 
 | 服务 | 地址 | 说明 |
 |---|---|---|
-| control Web（DSH） | `10.156.217.13:3081` | ZeroTier 可达，token 鉴权；生产服务 `starhive-control.service` |
-| control transport | `127.0.0.1:8791/8792` | loopback only（mTLS / bootstrap） |
-| gateway | `10.156.217.13:8843/8844` | 设备入域/OTA 中转，`starhive-gateway.service` |
+| gateway（新，开发） | `127.0.0.1:18080` | Web + `/api` + `/ws/ui` + `/ws/broker`；本期只监听 loopback |
+| 旧 starhive-control / starhive-gateway | 已 stop + disable | 2026-11-15 退役，unit 与 `~/.local/share/starhive*` 数据保留；回滚见 architecture.md 开头 |
 
-## 生产运维纪律（必读）
+## 运维纪律
 
-- **绝对禁止** `pkill -f 'dsh ...'` 或按模式杀 dsh 进程——2026-11-14 21:28 事故：DSH 会话内
-  pkill 自杀宿主导致生产离线 1 小时+。操作生产进程一律走 systemd 或先查 unit 的 MainPID。
-- 计划停服：`systemctl --user stop starhive-control`（显式 stop 不会被 Restart=always 拉起）。
-- 改 profile/patch/web client 后：`systemctl --user restart starhive-control`（生产关 HMR，
-  热改不生效）。
-- 密钥经 `~/.config/starhive/control.env`（systemd EnvironmentFile，0600）注入，不入库、不回显。
-- 生产健康检查点：`ss -ltn` 三端口（3081/8791/8792）唯一监听；journal 有
-  `starhive-api registered`；gateway 日志无 `BACKEND_UNREACHABLE`。
-- 新建 DSH 会话默认 preset 为 `magpie`（编排）；创造模式用 rail 的创造按钮（`cordis`）。
+- 禁止 `pkill -f` 等按模式杀进程（2026-11-14 事故：pkill 误杀宿主导致生产离线）。只按确认过的 PID 操作，或走 systemd。
+- tmux：新 broker 只用私有 socket `-L starhive2`，测试用隔离 socket 名。不碰用户默认 tmux server。
+- 端口避让：3081/8791/8792/8843/8844 是旧生产端口，新服务不复用。
+- 密钥（管理员令牌、deviceSecret、release 签名私钥）只放 `state/` 或 `~/.config/starhive-hub/`（0600），不入库、不回显。
 
 ## 仓库约定
 
-- 单插件交付：`@starhive/dsh`（packages/dsh），18 个子模块整组重启；profile 改动 = 重启服务
-  （docs/21 §1.4）。禁止 `fiber.update` 式热改。
-- 控制面的 `agents.definitions`（AgentDefinition DTO）是设备域资产，与 DSH 会话编排 preset
-  （magpie 六角色）是两套概念，勿混用。
-- 提交前验证：repo 根检查脚本（docs:check / depcruise / 各包 typecheck+test）。
+- 包：`protocol`（纯 schema）/ `launcher`（常驻启动器）/ `gateway` / `broker` / `web`。包边界由 eslint 强制。
+- 长期状态只放 `<root>/state/`，永远不放进 `releases/<ver>/` 版本目录。
+- 提交前验证：`pnpm typecheck && pnpm test && pnpm lint`。

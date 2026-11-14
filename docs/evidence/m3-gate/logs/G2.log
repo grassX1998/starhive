@@ -1,6 +1,0 @@
-# G2 — tty full chain through the real tmux assertion
-status: PASS
-PASS web-tty assertion exits 0 :: exit=0
-PASS web-tty evidence file exists
-PASS web-tty evidence status PASS :: PASS
-PASS web-tty assertions all pass :: {"total":21,"pass":21,"fail":0}

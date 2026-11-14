@@ -1,7 +1,0 @@
-# node.crash.recover — executor crash → uncertainty; duplicate dispatch is not re-injected
-status: PASS
-PASS recovery reports uncertainty :: {"kind":"uncertainty"}
-PASS prompt had been committed before the crash
-PASS recovery did not re-inject the prompt
-PASS duplicate dispatch after uncertainty did not run
-PASS duplicate dispatch did not mint a second uncertainty receipt

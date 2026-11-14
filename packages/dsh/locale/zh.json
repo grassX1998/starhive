@@ -1,7 +1,0 @@
-{
-  "meta": {
-    "title": "Starhive 控制面",
-    "description": "单插件交付的 starhive 控制面：存储与策略、mTLS 设备通信、设备与网关编排、任务与 Agent、Scenario / Flow / Todo / Review / Memory、Vault、主 Agent 工具与 Web RPC，外加浏览器工作台。",
-    "detail": "README.md"
-  }
-}

@@ -1,5 +1,0 @@
-# contract.dispatch-input — TaskService.submit can build a dispatch envelope
-status: PASS
-detail: submit succeeded
-PASS submit returns a queued task :: queued
-PASS probe task completes through the real node

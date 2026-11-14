@@ -1,9 +1,7 @@
-.opencode/
 *.log
 node_modules/
 .artifacts/
 .tmp/
-profiles/*/.plugin-manager/
+dist/
 packages/*/lib/
 packages/*/dist/
-!docs/evidence/**

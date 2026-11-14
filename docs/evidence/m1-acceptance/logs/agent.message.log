@@ -1,6 +1,0 @@
-# agent.message — agent A → task(kind=message) → B controlled turn → receipt
-status: PASS
-PASS message task reached succeeded
-PASS target executed one controlled turn
-PASS receipts delivered to control inbox :: 2 receipts
-PASS conversation sessionRefs were populated :: sessionRefs=[{"nodeId":"dev_m1primary","nativeSessionId":"mock-session-6"}]; node sessions=["mock-session-1","mock-session-2","mock-session-3","mock-session-4","mock-session-5","mock-session-6"]
