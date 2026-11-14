@@ -10,6 +10,8 @@ import {
   updateRecordSchema,
   updateStatusSchema,
 } from './common.js'
+import { protocolErrorSchema } from './errors.js'
+import { brokerConfigParamsSchema, brokerConfigSchema } from './broker.js'
 
 /** POST /api/login */
 export const loginRequestSchema = z
@@ -27,6 +29,16 @@ export const loginResponseSchema = z
   .strict()
 
 export type LoginResponse = z.infer<typeof loginResponseSchema>
+
+/** POST /api/logout：清除管理员 cookie 会话。 */
+export const logoutResponseSchema = z.object({ ok: z.literal(true) }).strict()
+
+export type LogoutResponse = z.infer<typeof logoutResponseSchema>
+
+/** 通用 REST 错误体：`{error:{code,message}}`（gateway 所有 /api/* 失败响应）。 */
+export const apiErrorResponseSchema = z.object({ error: protocolErrorSchema }).strict()
+
+export type ApiErrorResponse = z.infer<typeof apiErrorResponseSchema>
 
 /** POST /api/join-tokens：明文 token 只在创建响应里出现一次。 */
 export const createJoinTokenRequestSchema = z
@@ -99,6 +111,11 @@ export const execResponseSchema = z.object({ execId: nonEmptyStringSchema }).str
 
 export type ExecResponse = z.infer<typeof execResponseSchema>
 
+/** POST /api/devices/:deviceId/exec/:execId/kill */
+export const killExecResponseSchema = z.object({ ok: z.literal(true) }).strict()
+
+export type KillExecResponse = z.infer<typeof killExecResponseSchema>
+
 /** POST /api/devices/:deviceId/sessions */
 export const createSessionRequestSchema = z
   .object({
@@ -123,6 +140,31 @@ export type CreateSessionResponse = z.infer<typeof createSessionResponseSchema>
 export const killSessionResponseSchema = z.object({ ok: z.literal(true) }).strict()
 
 export type KillSessionResponse = z.infer<typeof killSessionResponseSchema>
+
+/** GET /api/config 与 PUT /api/config 的响应：运行期配置 `{rev,params}`。 */
+export const configResponseSchema = brokerConfigSchema
+
+export type ConfigResponse = z.infer<typeof configResponseSchema>
+
+/** POST /api/config/reload 响应：与 GET /api/config 同构。 */
+export const configReloadResponseSchema = brokerConfigSchema
+
+export type ConfigReloadResponse = z.infer<typeof configReloadResponseSchema>
+
+/** PUT /api/config：只允许 `{params}`，部分更新。 */
+export const configUpdateRequestSchema = z.object({ params: brokerConfigParamsSchema }).strict()
+
+export type ConfigUpdateRequest = z.infer<typeof configUpdateRequestSchema>
+
+/** POST /api/updates：target 为 'gateway' 或 deviceId。 */
+export const createUpdateRequestSchema = z
+  .object({
+    target: nonEmptyStringSchema,
+    version: nonEmptyStringSchema,
+  })
+  .strict()
+
+export type CreateUpdateRequest = z.infer<typeof createUpdateRequestSchema>
 
 /** GET /api/updates?target=&status=&limit= */
 export const updatesQuerySchema = z
@@ -177,3 +219,48 @@ export const artifactManifestSchema = z
   .strict()
 
 export type ArtifactManifest = z.infer<typeof artifactManifestSchema>
+
+/** 制品种类：由 manifest.name 归一化得到（`@starhive/gateway` / `@starhive/broker`）。 */
+export const ARTIFACT_KINDS = ['gateway', 'broker'] as const
+
+export const artifactKindSchema = z.enum(ARTIFACT_KINDS)
+
+export type ArtifactKind = z.infer<typeof artifactKindSchema>
+
+/** GET /api/artifacts 列表项。 */
+export const artifactInfoSchema = z
+  .object({
+    name: nonEmptyStringSchema,
+    kind: artifactKindSchema,
+    version: nonEmptyStringSchema,
+    protocol: protocolRangeSchema,
+    sha256: sha256Schema,
+    signerFingerprint: nonEmptyStringSchema,
+    uploadedAt: timestampSchema,
+    sizeBytes: z.number().int().nonnegative(),
+  })
+  .strict()
+
+export type ArtifactInfo = z.infer<typeof artifactInfoSchema>
+
+/**
+ * POST /api/artifacts（管理员 + 同源）。
+ * 三个字段都是 base64：签名对象是 manifest 的**原始字节**，因此不能用 JSON 重新编码。
+ */
+export const artifactUploadRequestSchema = z
+  .object({
+    tgzBase64: nonEmptyStringSchema,
+    manifestBase64: nonEmptyStringSchema,
+    signature: nonEmptyStringSchema,
+  })
+  .strict()
+
+export type ArtifactUploadRequest = z.infer<typeof artifactUploadRequestSchema>
+
+export const artifactUploadResponseSchema = z.object({ artifact: artifactInfoSchema }).strict()
+
+export type ArtifactUploadResponse = z.infer<typeof artifactUploadResponseSchema>
+
+export const artifactListResponseSchema = z.object({ artifacts: z.array(artifactInfoSchema) }).strict()
+
+export type ArtifactListResponse = z.infer<typeof artifactListResponseSchema>

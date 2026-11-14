@@ -10,6 +10,7 @@ export const ERROR_CODES = [
   'BAD_REQUEST',
   'TIMEOUT',
   'CONFLICT',
+  'SERVICE_UNAVAILABLE',
   'INTERNAL',
 ] as const
 
