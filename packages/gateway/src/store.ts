@@ -1,5 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 
+import type { UpdateStatus } from '@starhive/protocol'
+
 export interface DeviceRow {
   id: string
   hostname: string
@@ -30,6 +32,42 @@ export interface DeviceHelloUpdate {
   os: string
   arch: string
   lastSeenAt: string
+}
+
+export interface UpdateRow {
+  updateId: string
+  target: string
+  from: string
+  to: string
+  status: UpdateStatus
+  createdAt: string
+  finishedAt: string | null
+  detail: string | null
+  /** 最近一次上报的执行 phase（prepared/downloading/...），仅用于展示。 */
+  phase: string | null
+}
+
+export interface UpdateInsert {
+  updateId: string
+  target: string
+  from: string
+  to: string
+  status: UpdateStatus
+  createdAt: string
+  phase?: string | null
+}
+
+export interface UpdateQuery {
+  target?: string
+  status?: UpdateStatus
+  limit?: number
+}
+
+export interface UpdatePatch {
+  status?: UpdateStatus
+  finishedAt?: string | null
+  detail?: string | null
+  phase?: string | null
 }
 
 interface Migration {
@@ -87,6 +125,12 @@ const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_updates_target ON updates(target);
     `,
   },
+  {
+    version: 2,
+    sql: `
+      ALTER TABLE updates ADD COLUMN phase TEXT;
+    `,
+  },
 ] as const
 
 function asString(value: unknown): string {
@@ -112,6 +156,20 @@ function toDeviceRow(row: Record<string, unknown>): DeviceRow {
     os: asString(row.os),
     arch: asString(row.arch),
     configRevApplied: asNullableNumber(row.config_rev_applied),
+  }
+}
+
+function toUpdateRow(row: Record<string, unknown>): UpdateRow {
+  return {
+    updateId: asString(row.update_id),
+    target: asString(row.target),
+    from: asString(row.from_version),
+    to: asString(row.to_version),
+    status: asString(row.status) as UpdateStatus,
+    createdAt: asString(row.created_at),
+    finishedAt: asNullableString(row.finished_at),
+    detail: asNullableString(row.detail),
+    phase: asNullableString(row.phase),
   }
 }
 
@@ -285,5 +343,107 @@ export class Store {
 
   deleteAdminSession(idHash: string): void {
     this.db.prepare('DELETE FROM admin_sessions WHERE id_hash = ?').run(idHash)
+  }
+
+  createUpdate(update: UpdateInsert): void {
+    this.db
+      .prepare(
+        `INSERT INTO updates
+          (update_id, target, from_version, to_version, status, created_at, phase)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        update.updateId,
+        update.target,
+        update.from,
+        update.to,
+        update.status,
+        update.createdAt,
+        update.phase ?? null,
+      )
+  }
+
+  getUpdate(updateId: string): UpdateRow | undefined {
+    const row = this.db.prepare('SELECT * FROM updates WHERE update_id = ?').get(updateId)
+    return row === undefined ? undefined : toUpdateRow(row)
+  }
+
+  listUpdates(query: UpdateQuery = {}): UpdateRow[] {
+    const conditions: string[] = []
+    const params: (string | number)[] = []
+    if (query.target !== undefined) {
+      conditions.push('target = ?')
+      params.push(query.target)
+    }
+    if (query.status !== undefined) {
+      conditions.push('status = ?')
+      params.push(query.status)
+    }
+    const where = conditions.length === 0 ? '' : ` WHERE ${conditions.join(' AND ')}`
+    const limit = query.limit ?? 100
+    const rows = this.db
+      .prepare(`SELECT * FROM updates${where} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
+      .all(...params, limit)
+    return rows.map(toUpdateRow)
+  }
+
+  /** 同一 target 正在进行中的升级（pending/running/unknown）。 */
+  findActiveUpdate(target: string): UpdateRow | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM updates
+          WHERE target = ? AND status IN ('pending', 'running', 'unknown')
+          ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get(target)
+    return row === undefined ? undefined : toUpdateRow(row)
+  }
+
+  /** 任一 broker（target != 'gateway'）正在进行中的升级。 */
+  findActiveBrokerUpdate(): UpdateRow | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM updates
+          WHERE target != 'gateway' AND status IN ('pending', 'running', 'unknown')
+          ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get()
+    return row === undefined ? undefined : toUpdateRow(row)
+  }
+
+  findActiveGatewayUpdate(): UpdateRow | undefined {
+    return this.findActiveUpdate('gateway')
+  }
+
+  updateUpdate(updateId: string, patch: UpdatePatch): void {
+    const assignments: string[] = []
+    const params: (string | null)[] = []
+    if (patch.status !== undefined) {
+      assignments.push('status = ?')
+      params.push(patch.status)
+    }
+    if (patch.finishedAt !== undefined) {
+      assignments.push('finished_at = ?')
+      params.push(patch.finishedAt)
+    }
+    if (patch.detail !== undefined) {
+      assignments.push('detail = ?')
+      params.push(patch.detail)
+    }
+    if (patch.phase !== undefined) {
+      assignments.push('phase = ?')
+      params.push(patch.phase)
+    }
+    if (assignments.length === 0) return
+    params.push(updateId)
+    this.db.prepare(`UPDATE updates SET ${assignments.join(', ')} WHERE update_id = ?`).run(...params)
+  }
+
+  /**
+   * VACUUM INTO 一致性快照（包含 WAL 内容）。目标文件必须不存在；
+   * node:sqlite 不允许参数化 VACUUM，路径按 SQL 字符串转义。
+   */
+  vacuumInto(filePath: string): void {
+    this.db.exec(`VACUUM INTO '${filePath.replace(/'/g, "''")}'`)
   }
 }

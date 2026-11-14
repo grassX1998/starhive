@@ -5,11 +5,15 @@ import { randomUUID } from 'node:crypto'
 import type { Duplex } from 'node:stream'
 
 import {
-  brokerConfigParamsSchema,
-  brokerConfigSchema,
+  artifactListResponseSchema,
+  artifactUploadRequestSchema,
+  artifactUploadResponseSchema,
+  configResponseSchema,
+  configUpdateRequestSchema,
   createJoinTokenRequestSchema,
   createJoinTokenResponseSchema,
   createSessionRequestSchema,
+  createUpdateRequestSchema,
   deviceListQuerySchema,
   deviceListResponseSchema,
   enrollRequestSchema,
@@ -17,11 +21,16 @@ import {
   execRequestSchema,
   execResponseSchema,
   formatIssues,
+  killExecResponseSchema,
   killSessionResponseSchema,
   listSessionsResponseSchema,
   loginRequestSchema,
   loginResponseSchema,
+  logoutResponseSchema,
   createSessionResponseSchema,
+  updateListResponseSchema,
+  updateResponseSchema,
+  updatesQuerySchema,
   type ErrorCode,
 } from '@starhive/protocol'
 import { WebSocketServer } from 'ws'
@@ -36,11 +45,14 @@ import {
 } from './auth.js'
 import type { BrokerHub } from './brokerHub.js'
 import type { ConfigManager } from './config.js'
+import { ReleasesError, artifactInfo, type ReleasesHub } from './releases.js'
 import type { Store } from './store.js'
 import type { UiHub } from './uiHub.js'
 import { asProtocolError, type Clock, type Logger } from './types.js'
 
 const MAX_BODY_BYTES = 1024 * 1024
+/** 制品上传：base64 后约 4/3，两进制制品上限 64 MiB。 */
+const MAX_ARTIFACT_BODY_BYTES = 96 * 1024 * 1024
 
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -69,6 +81,8 @@ export interface HttpServerDeps {
   config: ConfigManager
   brokerHub: BrokerHub
   uiHub: UiHub
+  releases: ReleasesHub
+  isMaintenance: () => boolean
   logger: Logger
   clock: Clock
 }
@@ -105,6 +119,8 @@ function statusForCode(code: ErrorCode): number {
       return 409
     case 'TIMEOUT':
       return 504
+    case 'SERVICE_UNAVAILABLE':
+      return 503
     default:
       return 500
   }
@@ -163,13 +179,13 @@ function decodeParam(value: string): string {
   }
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+async function readJsonBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
   return new Promise((resolveBody, rejectBody) => {
     const chunks: Buffer[] = []
     let size = 0
     req.on('data', (chunk: Buffer) => {
       size += chunk.length
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         rejectBody(new HttpError(413, 'BAD_REQUEST', 'request body too large'))
         req.destroy()
         return
@@ -202,6 +218,46 @@ function requireAdmin(req: IncomingMessage, auth: Auth): void {
   if (cookie === undefined || !auth.verifySession(cookie)) {
     throw new HttpError(401, 'UNAUTHORIZED', 'not authenticated')
   }
+}
+
+/** 设备 Bearer 鉴权；也允许已登录管理员从浏览器下载。 */
+function requireDeviceOrAdmin(req: IncomingMessage, auth: Auth): void {
+  const credentials = parseDeviceAuthorization(req.headers.authorization)
+  if (credentials !== undefined && auth.verifyDevice(credentials.deviceId, credentials.secret) !== undefined) {
+    return
+  }
+  const cookie = parseCookie(req.headers.cookie, ADMIN_COOKIE_NAME)
+  if (cookie !== undefined && auth.verifySession(cookie)) return
+  throw new HttpError(401, 'UNAUTHORIZED', 'not authenticated')
+}
+
+function decodeBase64Field(value: string, field: string): Buffer {
+  const compact = value.trim()
+  if (compact.length === 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) {
+    throw new HttpError(400, 'BAD_REQUEST', `${field} must be standard base64`)
+  }
+  const buffer = Buffer.from(compact, 'base64')
+  if (buffer.byteLength === 0) {
+    throw new HttpError(400, 'BAD_REQUEST', `${field} must not be empty`)
+  }
+  return buffer
+}
+
+async function sendFile(res: ServerResponse, file: string, contentType: string): Promise<void> {
+  let body: Buffer
+  try {
+    body = await readFile(file)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new HttpError(404, 'NOT_FOUND', 'artifact file not found')
+    }
+    throw error
+  }
+  res.statusCode = 200
+  res.setHeader('content-type', contentType)
+  res.setHeader('content-length', body.byteLength)
+  res.setHeader('cache-control', 'no-store')
+  res.end(body)
 }
 
 function parsePayload<T>(
@@ -370,6 +426,10 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       if (method !== 'GET' && method !== 'HEAD' && pathname !== '/api/enroll') {
         requireSameOrigin(req)
       }
+      // gateway 自升级维护态：停止一切写类 API（进程即将切链退出）。
+      if (deps.isMaintenance() && method !== 'GET' && method !== 'HEAD') {
+        throw new HttpError(503, 'SERVICE_UNAVAILABLE', 'gateway is updating; retry shortly')
+      }
       await handleApi(req, res, url, pathname, method)
       return
     }
@@ -406,7 +466,9 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       const cookie = parseCookie(req.headers.cookie, ADMIN_COOKIE_NAME)
       if (cookie !== undefined) deps.auth.logout(cookie)
       res.setHeader('set-cookie', clearSessionCookie())
-      sendJson(res, 200, { ok: true })
+      const payload = { ok: true as const }
+      assertDto(logoutResponseSchema, payload)
+      sendJson(res, 200, payload)
       return
     }
 
@@ -475,6 +537,28 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       return
     }
 
+    const execKillMatch = /^\/api\/devices\/([^/]+)\/exec\/([^/]+)\/kill$/.exec(pathname)
+    if (execKillMatch !== null) {
+      ensureMethod(method, ['POST'])
+      requireAdmin(req, deps.auth)
+      const deviceId = decodeParam(execKillMatch[1] as string)
+      const execId = decodeParam(execKillMatch[2] as string)
+      if (deps.store.getDevice(deviceId) === undefined) {
+        throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+      }
+      if (!deps.brokerHub.isOnline(deviceId)) {
+        throw new HttpError(409, 'BROKER_DISCONNECTED', `device ${deviceId} is offline`)
+      }
+      if (!deps.brokerHub.hasActiveExec(deviceId, execId)) {
+        throw new HttpError(404, 'NOT_FOUND', `exec ${execId} is not running on ${deviceId}`)
+      }
+      await deps.brokerHub.request(deviceId, 'exec.kill', { execId })
+      const payload = { ok: true as const }
+      assertDto(killExecResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
     const sessionsMatch = /^\/api\/devices\/([^/]+)\/sessions$/.exec(pathname)
     if (sessionsMatch !== null) {
       ensureMethod(method, ['GET', 'POST'])
@@ -520,26 +604,115 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       return
     }
 
+    if (pathname === '/api/updates') {
+      ensureMethod(method, ['GET', 'POST'])
+      requireAdmin(req, deps.auth)
+      if (method === 'POST') {
+        const body = parsePayload(createUpdateRequestSchema, await readJsonBody(req))
+        const update = await deps.releases.requestUpdate(body.target, body.version)
+        const payload = { update }
+        assertDto(updateResponseSchema, payload)
+        sendJson(res, 200, payload)
+        return
+      }
+      const rawQuery: Record<string, string> = {}
+      for (const [key, value] of url.searchParams) {
+        if (key in rawQuery) throw new HttpError(400, 'BAD_REQUEST', `duplicate query parameter: ${key}`)
+        rawQuery[key] = value
+      }
+      const query: Record<string, unknown> = { ...rawQuery }
+      if (rawQuery.limit !== undefined) {
+        const limit = Number(rawQuery.limit)
+        if (!Number.isInteger(limit) || limit <= 0) {
+          throw new HttpError(400, 'BAD_REQUEST', `invalid limit: ${rawQuery.limit}`)
+        }
+        query.limit = limit
+      }
+      const parsedQuery = updatesQuerySchema.safeParse(query)
+      if (!parsedQuery.success) {
+        throw new HttpError(400, 'BAD_REQUEST', formatIssues(parsedQuery.error))
+      }
+      const payload = { updates: deps.releases.listUpdates(parsedQuery.data) }
+      assertDto(updateListResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
+    const updateMatch = /^\/api\/updates\/([^/]+)$/.exec(pathname)
+    if (updateMatch !== null) {
+      ensureMethod(method, ['GET'])
+      requireAdmin(req, deps.auth)
+      const updateId = decodeParam(updateMatch[1] as string)
+      const update = deps.releases.getUpdate(updateId)
+      if (update === undefined) {
+        throw new HttpError(404, 'NOT_FOUND', `unknown update ${updateId}`)
+      }
+      const payload = { update }
+      assertDto(updateResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
+    if (pathname === '/api/artifacts') {
+      ensureMethod(method, ['GET', 'POST'])
+      requireAdmin(req, deps.auth)
+      if (method === 'GET') {
+        const payload = { artifacts: deps.releases.listArtifacts().map(artifactInfo) }
+        assertDto(artifactListResponseSchema, payload)
+        sendJson(res, 200, payload)
+        return
+      }
+      const body = parsePayload(
+        artifactUploadRequestSchema,
+        await readJsonBody(req, MAX_ARTIFACT_BODY_BYTES),
+      )
+      const artifact = await deps.releases.uploadArtifact({
+        tgz: decodeBase64Field(body.tgzBase64, 'tgzBase64'),
+        manifestBytes: decodeBase64Field(body.manifestBase64, 'manifestBase64'),
+        signature: body.signature,
+      })
+      const payload = { artifact: artifactInfo(artifact) }
+      assertDto(artifactUploadResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
+    const artifactDownloadMatch = /^\/api\/artifacts\/broker\/([^/]+)(?:\/(manifest|signature))?$/.exec(
+      pathname,
+    )
+    if (artifactDownloadMatch !== null) {
+      ensureMethod(method, ['GET'])
+      requireDeviceOrAdmin(req, deps.auth)
+      const version = decodeParam(artifactDownloadMatch[1] as string)
+      const artifact = deps.releases.getArtifact('broker', version)
+      if (artifact === undefined) {
+        throw new HttpError(404, 'NOT_FOUND', `broker artifact ${version} is not available`)
+      }
+      const part = artifactDownloadMatch[2]
+      if (part === 'manifest') {
+        await sendFile(res, artifact.manifestPath, 'application/json; charset=utf-8')
+        return
+      }
+      if (part === 'signature') {
+        await sendFile(res, artifact.signaturePath, 'text/plain; charset=utf-8')
+        return
+      }
+      await sendFile(res, artifact.tgzPath, 'application/gzip')
+      return
+    }
+
     if (pathname === '/api/config') {
       ensureMethod(method, ['GET', 'PUT'])
       requireAdmin(req, deps.auth)
       if (method === 'GET') {
         const payload = deps.config.get()
-        assertDto(brokerConfigSchema, payload)
+        assertDto(configResponseSchema, payload)
         sendJson(res, 200, payload)
         return
       }
-      const raw = await readJsonBody(req)
-      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-        throw new HttpError(400, 'BAD_REQUEST', 'request body must be an object with params')
-      }
-      const keys = Object.keys(raw)
-      if (keys.length !== 1 || keys[0] !== 'params') {
-        throw new HttpError(400, 'BAD_REQUEST', 'request body must be exactly {params}')
-      }
-      const params = parsePayload(brokerConfigParamsSchema, (raw as { params: unknown }).params)
-      const payload = deps.config.update(params)
-      assertDto(brokerConfigSchema, payload)
+      const body = parsePayload(configUpdateRequestSchema, await readJsonBody(req))
+      const payload = deps.config.update(body.params)
+      assertDto(configResponseSchema, payload)
       deps.brokerHub.broadcastConfig()
       sendJson(res, 200, payload)
       return
@@ -550,7 +723,7 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       requireAdmin(req, deps.auth)
       const result = deps.config.reload()
       if (result.changed) deps.brokerHub.broadcastConfig()
-      assertDto(brokerConfigSchema, result.config)
+      assertDto(configResponseSchema, result.config)
       sendJson(res, 200, result.config)
       return
     }
