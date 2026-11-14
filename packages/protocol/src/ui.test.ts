@@ -1,0 +1,240 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  isUiOpFrom,
+  parseUiFrame,
+  parseUiResponse,
+  type UiEvtOp,
+  type UiReqOp,
+} from './index.js'
+
+const createdAt = '2026-11-15T03:00:00.000Z'
+const finishedAt = '2026-11-15T03:05:00.000Z'
+
+const metrics = {
+  cpuLoad: { load1: 0.1, load5: 0.2, load15: 0.3 },
+  mem: { totalBytes: 1024, usedBytes: 512 },
+  disk: { totalBytes: 2048, usedBytes: 1024 },
+  uptimeSec: 3600,
+}
+
+const device = {
+  deviceId: 'dev-1',
+  hostname: 'devbox',
+  os: 'linux',
+  arch: 'x64',
+  version: '0.1.0-abc12345',
+  protocol: 1,
+  status: 'online',
+  lastSeenAt: createdAt,
+  metrics,
+  configRev: 3,
+  update: { updateId: 'u1', phase: 'committed', result: 'succeeded' },
+}
+
+const update = {
+  updateId: 'u1',
+  target: 'dev-1',
+  from: '0.1.0-abc12345',
+  to: '0.2.0-def67890',
+  status: 'succeeded',
+  createdAt,
+  finishedAt,
+  detail: 'ok',
+}
+
+interface ReqCase {
+  op: UiReqOp
+  body: unknown
+  response: unknown
+  invalid: unknown
+}
+
+const uiReqCases: ReqCase[] = [
+  {
+    op: 'devices.subscribe',
+    body: { deviceIds: ['dev-1'] },
+    response: { devices: [device] },
+    invalid: { deviceIds: 'dev-1' },
+  },
+  {
+    op: 'resume',
+    body: {
+      deviceIds: ['dev-1'],
+      updateIds: ['u1'],
+      terminals: [{ deviceId: 'dev-1', session: 'main', cols: 80, rows: 24 }],
+    },
+    response: {
+      devices: [device],
+      updates: [update],
+      terminals: [{ deviceId: 'dev-1', session: 'main', channel: 2 }],
+    },
+    invalid: {
+      terminals: [{ deviceId: 'dev-1', session: 'main', cols: 80 }],
+    },
+  },
+  {
+    op: 'term.open',
+    body: { deviceId: 'dev-1', session: 'main', cols: 80, rows: 24 },
+    response: { channel: 2 },
+    invalid: { deviceId: 'dev-1', session: 'main', cols: 0, rows: 24 },
+  },
+  {
+    op: 'term.resize',
+    body: { channel: 2, cols: 100, rows: 40 },
+    response: {},
+    invalid: { channel: -1, cols: 100, rows: 40 },
+  },
+  {
+    op: 'term.close',
+    body: { channel: 2 },
+    response: {},
+    invalid: { channel: '2' },
+  },
+]
+
+interface EvtCase {
+  op: UiEvtOp
+  body: unknown
+  invalid: unknown
+}
+
+const uiEvtCases: EvtCase[] = [
+  {
+    op: 'device.status',
+    body: { device },
+    invalid: { device: { ...device, status: 'sleeping' } },
+  },
+  {
+    op: 'exec.output',
+    body: { deviceId: 'dev-1', execId: 'e1', stream: 'stdout', data: 'hi\n', truncated: false },
+    invalid: { deviceId: 'dev-1', execId: 'e1', stream: 'stdin', data: 'hi\n' },
+  },
+  {
+    op: 'exec.exit',
+    body: { deviceId: 'dev-1', execId: 'e1', code: 0, signal: null, reason: 'exited' },
+    invalid: { deviceId: 'dev-1', execId: 'e1', code: 0, signal: null, reason: 'done' },
+  },
+  {
+    op: 'term.closed',
+    body: { channel: 2, reason: 'slow_consumer' },
+    invalid: { channel: 2, reason: 'user_closed' },
+  },
+  {
+    op: 'update.status',
+    body: { update },
+    invalid: { update: { ...update, status: 'bogus' } },
+  },
+]
+
+const reqFrame = (op: string, body: unknown, id: string | number = 1): unknown => ({
+  t: 'req',
+  id,
+  op,
+  body,
+})
+
+const evtFrame = (op: string, body: unknown): unknown => ({ t: 'evt', op, body })
+
+const resFrame = (id: string | number, body: unknown): unknown => ({
+  t: 'res',
+  id,
+  ok: true,
+  body,
+})
+
+describe.each(uiReqCases)('ui req $op', testCase => {
+  it('接受合法请求帧', () => {
+    const result = parseUiFrame(JSON.stringify(reqFrame(testCase.op, testCase.body)))
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.frame).toEqual(reqFrame(testCase.op, testCase.body))
+    }
+  })
+
+  it('拒绝类型错误的 body', () => {
+    const result = parseUiFrame(JSON.stringify(reqFrame(testCase.op, testCase.invalid)))
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.error.code).toBe('BAD_REQUEST')
+    }
+  })
+
+  it('拒绝 body 多余字段（strict）', () => {
+    const body = { ...(testCase.body as Record<string, unknown>), __extra: true }
+    expect(parseUiFrame(JSON.stringify(reqFrame(testCase.op, body))).ok).toBe(false)
+  })
+
+  it('接受合法响应帧并可按 op 校验', () => {
+    const text = JSON.stringify(resFrame(9, testCase.response))
+    expect(parseUiFrame(text).ok).toBe(true)
+    const typed = parseUiResponse(testCase.op, text)
+    expect(typed.ok).toBe(true)
+    if (typed.ok && typed.frame.ok) {
+      expect(typed.frame.body).toEqual(testCase.response)
+    }
+  })
+
+  it('拒绝不匹配 op 的响应 body', () => {
+    const typed = parseUiResponse(
+      testCase.op,
+      JSON.stringify(resFrame(9, { garbage: true })),
+    )
+    expect(typed.ok).toBe(false)
+  })
+})
+
+describe.each(uiEvtCases)('ui evt $op', testCase => {
+  it('接受合法事件帧', () => {
+    const result = parseUiFrame(JSON.stringify(evtFrame(testCase.op, testCase.body)))
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.frame).toEqual(evtFrame(testCase.op, testCase.body))
+    }
+  })
+
+  it('拒绝类型错误的 body', () => {
+    expect(parseUiFrame(JSON.stringify(evtFrame(testCase.op, testCase.invalid))).ok).toBe(false)
+  })
+
+  it('拒绝 body 多余字段（strict）', () => {
+    const body = { ...(testCase.body as Record<string, unknown>), __extra: true }
+    expect(parseUiFrame(JSON.stringify(evtFrame(testCase.op, body))).ok).toBe(false)
+  })
+})
+
+describe('ui 帧信封', () => {
+  it('拒绝未知 op 与 kind 不匹配', () => {
+    expect(parseUiFrame(JSON.stringify(reqFrame('nope', {}))).ok).toBe(false)
+    expect(parseUiFrame(JSON.stringify(evtFrame('resume', uiReqCases[1]!.body))).ok).toBe(false)
+    expect(parseUiFrame(JSON.stringify(reqFrame('update.status', uiEvtCases[4]!.body))).ok).toBe(
+      false,
+    )
+  })
+
+  it('拒绝非 JSON 与信封多余字段', () => {
+    expect(parseUiFrame('not json').ok).toBe(false)
+    const extra = { ...(evtFrame('term.closed', { channel: 1, reason: 'client_closed' }) as object), id: 1 }
+    expect(parseUiFrame(JSON.stringify(extra)).ok).toBe(false)
+  })
+
+  it('接受错误响应并在 parseUiResponse 中放行', () => {
+    const text = JSON.stringify({
+      t: 'res',
+      id: 'abc',
+      ok: false,
+      error: { code: 'BROKER_DISCONNECTED', message: 'offline' },
+    })
+    expect(parseUiFrame(text).ok).toBe(true)
+    expect(parseUiResponse('term.open', text).ok).toBe(true)
+  })
+})
+
+describe('ui op 方向', () => {
+  it('req 只由浏览器发起，evt 只由 gateway 推送', () => {
+    expect(isUiOpFrom('resume', 'browser')).toBe(true)
+    expect(isUiOpFrom('resume', 'gateway')).toBe(false)
+    expect(isUiOpFrom('device.status', 'gateway')).toBe(true)
+    expect(isUiOpFrom('device.status', 'browser')).toBe(false)
+  })
+})

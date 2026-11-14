@@ -1,0 +1,149 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  artifactManifestSchema,
+  createJoinTokenRequestSchema,
+  createJoinTokenResponseSchema,
+  createSessionResponseSchema,
+  enrollRequestSchema,
+  enrollResponseSchema,
+  execRequestSchema,
+  killSessionResponseSchema,
+  listSessionsResponseSchema,
+  loginRequestSchema,
+  loginResponseSchema,
+  updateListResponseSchema,
+  updatesQuerySchema,
+} from './index.js'
+
+const createdAt = '2026-11-15T03:00:00.000Z'
+const expiresAt = '2026-11-15T04:00:00.000Z'
+
+const session = {
+  name: 'main',
+  kind: 'shell',
+  cwd: '/home/dev',
+  createdAt,
+  pid: 4242,
+  attachedClients: 0,
+}
+
+const update = {
+  updateId: 'u1',
+  target: 'dev-1',
+  from: '0.1.0-abc12345',
+  to: '0.2.0-def67890',
+  status: 'running',
+  createdAt,
+}
+
+const manifest = {
+  name: '@starhive/broker',
+  version: '0.2.0-def67890',
+  protocol: { min: 1, max: 1 },
+  sha256: 'a'.repeat(64),
+  node: '>=22.22.0',
+  platform: 'linux-x64',
+}
+
+describe('REST DTO', () => {
+  it('login 正反例', () => {
+    expect(loginRequestSchema.safeParse({ token: 'admin-token' }).success).toBe(true)
+    expect(loginRequestSchema.safeParse({ token: '' }).success).toBe(false)
+    expect(loginResponseSchema.safeParse({ expiresAt }).success).toBe(true)
+    expect(loginResponseSchema.safeParse({ expiresAt: 'tomorrow' }).success).toBe(false)
+  })
+
+  it('join token 创建', () => {
+    expect(createJoinTokenRequestSchema.safeParse({}).success).toBe(true)
+    expect(createJoinTokenRequestSchema.safeParse({ ttlMs: 3600_000 }).success).toBe(true)
+    expect(createJoinTokenRequestSchema.safeParse({ ttlMs: 0 }).success).toBe(false)
+    expect(
+      createJoinTokenResponseSchema.safeParse({ token: 'plain-once', expiresAt }).success,
+    ).toBe(true)
+  })
+
+  it('enroll 请求/响应', () => {
+    expect(
+      enrollRequestSchema.safeParse({
+        token: 'plain-once',
+        hostname: 'devbox',
+        os: 'linux',
+        arch: 'x64',
+        version: '0.1.0-abc12345',
+        protocol: 1,
+      }).success,
+    ).toBe(true)
+    expect(
+      enrollRequestSchema.safeParse({
+        token: 'plain-once',
+        hostname: 'devbox',
+        os: 'linux',
+        arch: 'x64',
+        version: '0.1.0-abc12345',
+        protocol: '1',
+      }).success,
+    ).toBe(false)
+    expect(
+      enrollResponseSchema.safeParse({ deviceId: 'dev-1', deviceSecret: 'secret' }).success,
+    ).toBe(true)
+  })
+
+  it('exec 发起', () => {
+    expect(execRequestSchema.safeParse({ cmd: 'ls -la', timeoutMs: 5000 }).success).toBe(true)
+    expect(execRequestSchema.safeParse({ cmd: '' }).success).toBe(false)
+    expect(execRequestSchema.safeParse({ cmd: 'ls', __extra: true }).success).toBe(false)
+  })
+
+  it('session CRUD DTO', () => {
+    expect(listSessionsResponseSchema.safeParse({ sessions: [session] }).success).toBe(true)
+    expect(createSessionResponseSchema.safeParse({ session }).success).toBe(true)
+    expect(killSessionResponseSchema.safeParse({ ok: true }).success).toBe(true)
+    expect(killSessionResponseSchema.safeParse({ ok: false }).success).toBe(false)
+  })
+
+  it('updates 查询', () => {
+    expect(updatesQuerySchema.safeParse({ target: 'gateway', status: 'running', limit: 20 }).success).toBe(
+      true,
+    )
+    expect(updatesQuerySchema.safeParse({ status: 'nope' }).success).toBe(false)
+    expect(updatesQuerySchema.safeParse({ limit: 0 }).success).toBe(false)
+    expect(updateListResponseSchema.safeParse({ updates: [update] }).success).toBe(true)
+  })
+})
+
+describe('制品 manifest', () => {
+  it('接受合法 manifest', () => {
+    const parsed = artifactManifestSchema.safeParse(manifest)
+    expect(parsed.success).toBe(true)
+    if (parsed.success) {
+      expect(parsed.data.protocol).toEqual({ min: 1, max: 1 })
+    }
+  })
+
+  it('拒绝非小写十六进制 sha256', () => {
+    expect(artifactManifestSchema.safeParse({ ...manifest, sha256: 'A'.repeat(64) }).success).toBe(
+      false,
+    )
+    expect(artifactManifestSchema.safeParse({ ...manifest, sha256: 'abc' }).success).toBe(false)
+  })
+
+  it('拒绝非法协议区间', () => {
+    expect(
+      artifactManifestSchema.safeParse({ ...manifest, protocol: { min: 2, max: 1 } }).success,
+    ).toBe(false)
+    expect(
+      artifactManifestSchema.safeParse({ ...manifest, protocol: { min: -1, max: 1 } }).success,
+    ).toBe(false)
+  })
+
+  it('拒绝多余字段与缺失字段', () => {
+    expect(artifactManifestSchema.safeParse({ ...manifest, extra: true }).success).toBe(false)
+    const { node: _node, ...missingNode } = manifest
+    void _node
+    expect(artifactManifestSchema.safeParse(missingNode).success).toBe(false)
+    expect(
+      artifactManifestSchema.safeParse({ ...manifest, platform: 'linux-arm64' }).success,
+    ).toBe(true)
+  })
+})
