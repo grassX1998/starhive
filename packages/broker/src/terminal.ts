@@ -55,7 +55,11 @@ export interface TerminalManager {
   write(channel: number, data: Uint8Array): boolean
   resize(channel: number, cols: number, rows: number): boolean
   close(channel: number, reason?: TermClosedReason): boolean
-  closeAll(reason: TermClosedReason): void
+  /**
+   * 关闭全部 pty。`notify` 为 true 时对每个 channel 发 term.closed{reason}，
+   * 供 broker 升级时告知 gateway（tmux session 不受影响）。
+   */
+  closeAll(reason: TermClosedReason, options?: { notify?: boolean }): void
   setMaxBufferedBytes(bytes: number): void
   activeChannels(): number[]
 }
@@ -210,7 +214,7 @@ export function createTerminalManager(options: TerminalManagerOptions): Terminal
     }
   }
 
-  function close(channel: number): boolean {
+  function close(channel: number, reason?: TermClosedReason): boolean {
     const record = terminals.get(channel)
     if (record === undefined || record.closed) return false
     record.closed = true
@@ -222,11 +226,14 @@ export function createTerminalManager(options: TerminalManagerOptions): Terminal
     } catch (error) {
       logger.debug(`terminal kill failed: channel=${channel}: ${(error as Error).message}`)
     }
+    if (reason !== undefined) options.sink.sendClosed({ channel, reason })
     return true
   }
 
-  function closeAll(_reason: TermClosedReason): void {
-    for (const channel of [...terminals.keys()]) close(channel)
+  function closeAll(reason: TermClosedReason, options: { notify?: boolean } = {}): void {
+    for (const channel of [...terminals.keys()]) {
+      close(channel, options.notify === true ? reason : undefined)
+    }
   }
 
   function setMaxBufferedBytes(bytes: number): void {

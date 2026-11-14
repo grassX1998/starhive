@@ -2,35 +2,52 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+import { notifyReady } from '@starhive/launcher/txn'
+
 import { enrollDevice } from './enroll.js'
 import { createBroker } from './index.js'
 import { createConsoleLogger } from './log.js'
+import { addTrustKeyFile } from './trust.js'
+import { loadPendingUpdateReceipt, markUpdateReceiptReported } from './update-receipt.js'
 
 export const DEFAULT_ROOT = join(homedir(), '.local/share/starhive-broker2')
 
 export interface CliCommand {
-  name: 'enroll' | 'run' | 'help'
+  name: 'enroll' | 'run' | 'trust' | 'help'
   root: string
   gatewayUrl?: string
   token?: string
   tmuxSocket?: string
+  /** 受信发布者公钥 PEM 文件（enroll --trust / trust add <file>）。 */
+  trustKeyFile?: string
+  /** drain 阶段等待进行中 exec 的上限。 */
+  drainTimeoutMs?: number
 }
 
-const VALUE_OPTIONS = new Set(['gateway', 'token', 'root', 'tmux-socket'])
+const VALUE_OPTIONS = new Set(['gateway', 'token', 'root', 'tmux-socket', 'trust', 'drain-ms'])
+
+function parsePositiveInt(name: string, raw: string): number {
+  if (!/^\d+$/.test(raw)) throw new Error(`${name} must be a positive integer`)
+  const value = Number.parseInt(raw, 10)
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`${name} is out of range`)
+  }
+  return value
+}
 
 /**
- * 极简参数解析：`enroll|run [--key value|--key=value]`。
+ * 极简参数解析：`enroll|run|trust add [--key value|--key=value]`。
  * 未知命令/选项直接抛错，由 main 打 usage。
  */
 export function parseCliArgs(argv: string[]): CliCommand {
-  let name: CliCommand['name'] | undefined
+  const positionals: string[] = []
   const values = new Map<string, string>()
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
     if (arg === undefined) continue
     if (arg === '--help' || arg === '-h') {
-      return { name: 'help', root: DEFAULT_ROOT }
+      return { name: 'help', root: rootFromEnv() }
     }
     if (arg.startsWith('--')) {
       const separator = arg.indexOf('=')
@@ -50,29 +67,56 @@ export function parseCliArgs(argv: string[]): CliCommand {
       values.set(key, value)
       continue
     }
-    if (name === undefined) {
-      if (arg !== 'enroll' && arg !== 'run') throw new Error(`unknown command: ${arg}`)
-      name = arg
-      continue
-    }
-    throw new Error(`unexpected argument: ${arg}`)
+    positionals.push(arg)
   }
 
+  const name = positionals[0] ?? 'help'
+  if (name !== 'enroll' && name !== 'run' && name !== 'trust' && name !== 'help') {
+    throw new Error(`unknown command: ${name}`)
+  }
+
+  let trustKeyFile: string | undefined = values.get('trust')
+  if (name === 'trust') {
+    if (positionals[1] !== 'add') throw new Error('usage: trust add <pubkey.pem> [--root <dir>]')
+    trustKeyFile = positionals[2]
+    if (trustKeyFile === undefined || trustKeyFile.length === 0) {
+      throw new Error('trust add requires a public key PEM file')
+    }
+    if (positionals.length > 3) throw new Error(`unexpected argument: ${positionals[3] ?? ''}`)
+  } else if (positionals.length > 1) {
+    throw new Error(`unexpected argument: ${positionals[1] ?? ''}`)
+  }
+
+  const drainRaw = values.get('drain-ms')
+  const drainTimeoutMs = drainRaw !== undefined ? parsePositiveInt('--drain-ms', drainRaw) : undefined
+
   return {
-    name: name ?? 'help',
-    root: values.get('root') ?? DEFAULT_ROOT,
+    name,
+    root: values.get('root') ?? rootFromEnv(),
     ...(values.get('gateway') !== undefined ? { gatewayUrl: values.get('gateway') } : {}),
     ...(values.get('token') !== undefined ? { token: values.get('token') } : {}),
     ...(values.get('tmux-socket') !== undefined ? { tmuxSocket: values.get('tmux-socket') } : {}),
+    ...(trustKeyFile !== undefined ? { trustKeyFile } : {}),
+    ...(drainTimeoutMs !== undefined ? { drainTimeoutMs } : {}),
   }
+}
+
+function rootFromEnv(): string {
+  const envRoot = process.env.STARHIVE_ROOT
+  return envRoot !== undefined && envRoot.length > 0 ? envRoot : DEFAULT_ROOT
 }
 
 function printUsage(): void {
   process.stdout.write(
     [
       'usage:',
-      '  starhive-broker enroll --gateway <http-url> --token <join-token> [--root <dir>]',
-      '  starhive-broker run [--root <dir>] [--tmux-socket <name>]',
+      '  starhive-broker enroll --gateway <http-url> --token <join-token> [--root <dir>] [--trust <pubkey.pem>]',
+      '  starhive-broker run [--root <dir>] [--tmux-socket <name>] [--drain-ms <ms>]',
+      '  starhive-broker trust add <pubkey.pem> [--root <dir>]',
+      '',
+      'environment:',
+      '  STARHIVE_ROOT          root 目录（run 时由 launcher 注入）',
+      '  STARHIVE_LAUNCH_GEN    launcher 启动代际（用于 ready 通知）',
       '',
       `default root: ${DEFAULT_ROOT}`,
       '',
@@ -98,6 +142,24 @@ export async function main(argv: string[]): Promise<number> {
     return 0
   }
 
+  if (command.name === 'trust') {
+    if (command.trustKeyFile === undefined) {
+      logger.error('trust add requires a public key PEM file')
+      printUsage()
+      return 2
+    }
+    try {
+      const result = await addTrustKeyFile(command.root, command.trustKeyFile)
+      process.stdout.write(
+        `${result.added ? 'trusted' : 'already trusted'} ${result.fingerprint}\n`,
+      )
+      return 0
+    } catch (error) {
+      logger.error(`trust add failed: ${(error as Error).message}`)
+      return 1
+    }
+  }
+
   if (command.name === 'enroll') {
     if (command.gatewayUrl === undefined || command.token === undefined) {
       logger.error('enroll requires --gateway and --token')
@@ -110,6 +172,10 @@ export async function main(argv: string[]): Promise<number> {
         token: command.token,
         root: command.root,
       })
+      if (command.trustKeyFile !== undefined) {
+        const trust = await addTrustKeyFile(command.root, command.trustKeyFile)
+        logger.info(`trusted release key ${trust.fingerprint}`)
+      }
       // 不回显 deviceSecret。
       process.stdout.write(`enrolled ${credentials.deviceId}\n`)
       return 0
@@ -120,18 +186,37 @@ export async function main(argv: string[]): Promise<number> {
   }
 
   let readySent = false
+  const pendingUpdateReceipt = loadPendingUpdateReceipt(command.root)
   const broker = createBroker({
     root: command.root,
     ...(command.tmuxSocket !== undefined ? { tmuxSocket: command.tmuxSocket } : {}),
+    ...(command.drainTimeoutMs !== undefined
+      ? { updaterTimeouts: { drainMs: command.drainTimeoutMs } }
+      : {}),
+    ...(pendingUpdateReceipt !== null ? { pendingUpdateReceipt } : {}),
+    onUpdateReceiptReported: txnId => markUpdateReceiptReported(command.root, txnId),
     logger,
     onReady: () => {
       // launcher 只等一次 ready；重连后的接受不再重复通知。
       if (readySent) return
       readySent = true
-      if (typeof process.send === 'function') {
-        process.send({ type: 'ready', gen: Number(process.env.STARHIVE_LAUNCH_GEN) })
+      const gen = Number(process.env.STARHIVE_LAUNCH_GEN)
+      if (!Number.isInteger(gen) || gen < 0) {
+        logger.info('broker ready (no launcher generation; skipping notifyReady)')
+        return
       }
-      logger.info('broker ready')
+      if (!notifyReady(gen)) {
+        logger.info('broker ready (no launcher IPC; skipping notifyReady)')
+        return
+      }
+      logger.info(`broker ready (notified launcher gen ${gen})`)
+    },
+    onHandshakeRejected: error => {
+      // 不发 ready：让 launcher 的待确认期超时后回滚到旧版本。
+      // 进程保持长退避重试（client 的 handshakeFatalBackoffMs），不主动退出。
+      logger.error(
+        `hello rejected (${error.code}); not reporting ready, launcher will roll back on confirm timeout`,
+      )
     },
   })
 

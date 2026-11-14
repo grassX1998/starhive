@@ -30,3 +30,27 @@ export function brokerUrl(gatewayUrl: string): string {
   url.hash = ''
   return url.toString()
 }
+
+/** broker 制品下载地址。gateway 侧路径约定的唯一拼接点（见 docs/architecture.md §3）。 */
+export interface BrokerArtifactUrls {
+  /** tgz 本体：GET /api/artifacts/broker/<version> */
+  tgz: string
+  /** manifest：GET /api/artifacts/broker/<version>/manifest */
+  manifest: string
+  /** ed25519 签名：GET /api/artifacts/broker/<version>/signature */
+  sig: string
+}
+
+/**
+ * 拼接 broker 制品的三个下载地址。设备 Bearer 鉴权由调用方加在请求头。
+ * 与 gateway `server.ts` 的 `/api/artifacts/broker/:version[/manifest|/signature]`
+ * 路由对齐；若协议 DTO 调整，只改这里。
+ */
+export function brokerArtifactUrls(gatewayUrl: string, version: string): BrokerArtifactUrls {
+  const base = `${normalizeGatewayUrl(gatewayUrl)}/api/artifacts/broker/${encodeURIComponent(version)}`
+  return {
+    tgz: base,
+    manifest: `${base}/manifest`,
+    sig: `${base}/signature`,
+  }
+}

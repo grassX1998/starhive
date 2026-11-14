@@ -11,6 +11,8 @@ import {
 import { readCredentials, type Credentials } from './enroll.js'
 import { createConsoleLogger, type Logger } from './log.js'
 import type { TmuxCommands } from './tmux.js'
+import type { PendingUpdateReceipt } from './update-receipt.js'
+import type { UpdaterTimeouts } from './updater.js'
 import { getBrokerVersion } from './version.js'
 
 export interface CreateBrokerOptions {
@@ -24,11 +26,16 @@ export interface CreateBrokerOptions {
   tmuxSocket?: string
   commands?: TmuxCommands
   timeouts?: Partial<ClientTimeouts>
+  /** 升级各阶段时限（drain 默认 60s），测试可注入短值。 */
+  updaterTimeouts?: Partial<UpdaterTimeouts>
   version?: string
   hostname?: string
   os?: string
   arch?: string
   logger?: Logger
+  pendingUpdateReceipt?: PendingUpdateReceipt
+  onUpdateReceiptReported?: (txnId: string) => void
+  updaterExit?: (code: number) => void
   onReady?: (info: ReadyInfo) => void
   onHandshakeRejected?: (error: ProtocolError) => void
   random?: () => number
@@ -64,13 +71,24 @@ export function createBroker(options: CreateBrokerOptions): Broker {
         credentials,
         gatewayUrl: options.gatewayUrl ?? credentials.gatewayUrl,
         tmuxSocket: options.tmuxSocket ?? 'starhive2',
+        ...(options.root !== undefined ? { root: options.root } : {}),
         ...(options.commands !== undefined ? { commands: options.commands } : {}),
         ...(options.timeouts !== undefined ? { timeouts: options.timeouts } : {}),
+        ...(options.updaterTimeouts !== undefined
+          ? { updaterTimeouts: options.updaterTimeouts }
+          : {}),
         version: options.version ?? getBrokerVersion(),
         hostname: options.hostname ?? osHostname(),
         os: options.os ?? osPlatform(),
         arch: options.arch ?? osArch(),
         logger: options.logger ?? createConsoleLogger(),
+        ...(options.pendingUpdateReceipt !== undefined
+          ? { pendingUpdateReceipt: options.pendingUpdateReceipt }
+          : {}),
+        ...(options.onUpdateReceiptReported !== undefined
+          ? { onUpdateReceiptReported: options.onUpdateReceiptReported }
+          : {}),
+        ...(options.updaterExit !== undefined ? { updaterExit: options.updaterExit } : {}),
         ...(options.onReady !== undefined ? { onReady: options.onReady } : {}),
         ...(options.onHandshakeRejected !== undefined
           ? { onHandshakeRejected: options.onHandshakeRejected }
@@ -125,5 +143,30 @@ export type {
   TmuxManager,
   TmuxManagerOptions,
 } from './tmux.js'
-export { brokerUrl, enrollUrl, normalizeGatewayUrl } from './url.js'
+export { addTrustKey, addTrustKeyFile, readTrustKeys, trustPath } from './trust.js'
+export type { AddTrustKeyResult } from './trust.js'
+export {
+  loadPendingUpdateReceipt,
+  markUpdateReceiptReported,
+  receiptFromTxn,
+  reportedPath,
+} from './update-receipt.js'
+export type { PendingUpdateReceipt } from './update-receipt.js'
+export {
+  DEFAULT_UPDATER_TIMEOUTS,
+  UpdateInProgressError,
+  UpdateInvalidError,
+  UpdateStepError,
+  createUpdater,
+} from './updater.js'
+export type {
+  StartUpdateInput,
+  StartUpdateResult,
+  Updater,
+  UpdaterOptions,
+  UpdaterSink,
+  UpdaterTimeouts,
+} from './updater.js'
+export { brokerArtifactUrls, brokerUrl, enrollUrl, normalizeGatewayUrl } from './url.js'
+export type { BrokerArtifactUrls } from './url.js'
 export { getBrokerVersion } from './version.js'
