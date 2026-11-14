@@ -92,7 +92,7 @@ broker（每台设备）──WS──▶ gateway
 - 管理员：
   - 令牌来自环境变量或首次启动时生成的 0600 文件。
   - 登录后换成 HttpOnly + SameSite=Strict 的 cookie，12h 过期，服务端保存 session。
-  - `/ws/ui` 和所有写操作的 API 都校验 Origin 与 Host 一致。
+  - `/ws/ui` 和所有浏览器发起的写类 API 都校验 Origin 与 Host 一致。设备侧调用的 `/api/enroll`（凭 join token）与 `/ws/broker`（凭 Bearer）没有浏览器 Origin，豁免此项校验。
 - 监听：默认 `127.0.0.1:18080`，避开生产端口。非 loopback 地址又没配 TLS 时拒绝启动。下一期加 TLS 只改 listener 层。
 
 ## 3. 热加载与热更新（保状态快速重启）
