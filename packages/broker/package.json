@@ -1,0 +1,28 @@
+{
+  "name": "@starhive/broker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "starhive broker：设备代理（出站 WS、心跳/metrics、exec、tmux 会话、node-pty 终端、升级）",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./src/index.ts",
+      "import": "./lib/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsup src/index.ts src/main.ts --format esm --clean --out-dir lib --external node-pty",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --root ../.. packages/broker"
+  },
+  "dependencies": {
+    "@starhive/protocol": "workspace:*",
+    "node-pty": "1.1.0",
+    "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
+  }
+}
