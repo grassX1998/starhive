@@ -56,15 +56,13 @@
         bootstrapArtifactPath: /home/grasszhang/.local/share/starhive/bootstrap/bootstrap.tar.gz
     # WP07：按不可变 blob 发布 release 目录并挂 /artifacts/v1 路由。
     artifacts:
-      releaseDirectories: !!js (process.env.STARHIVE_ARTIFACT_RELEASES ??
-        '').split(',').filter(Boolean)
+      releaseDirectories: !!js (process.env.STARHIVE_ARTIFACT_RELEASES ?? '').split(',').filter(Boolean)
     # WP11 网关域：apply 不绑端口、不起进程；仅在显式 deploy 后出现监听与进程。
     gateways:
       enabled: true
       defaultDeploymentMode: local-managed
       bindHost: !!js process.env.STARHIVE_GATEWAY_BIND || '10.156.217.13'
-      releaseDirectories: !!js (process.env.STARHIVE_GATEWAY_RELEASES ??
-        '').split(',').filter(Boolean)
+      releaseDirectories: !!js (process.env.STARHIVE_GATEWAY_RELEASES ?? '').split(',').filter(Boolean)
     agents:
       definitions:
         - agentDefId: agt_starhive_local
@@ -162,7 +160,7 @@
 - id: agent-default-model
   config:
     provider: magpie
-    model: group/flash
+    model: group/main
 - id: ui-settings-general
   name: "@deepseek-ai/dsh-client-ui-settings-general"
   config:
