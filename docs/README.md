@@ -32,7 +32,8 @@
 
 | 主题 | 结论 | 出处 |
 |---|---|---|
-| 包边界 | `contracts`/`control`/`node`/`gateway`/`vault`/`web` 六包；`kernel` 占位已删除；控制面 13 域 + 网关域 | `21` §1 |
+| 包边界 | `contracts`/`control`/`node`/`gateway`/`vault`/`web` 六包 + 装配包 `dsh`；`kernel` 占位已删除；控制面 13 域 + 网关域 | `21` §1 |
+| DSH 交付形态 | 单插件 `@starhive/dsh`：一个 bundle、一个 Loader 行（host + 浏览器同行），18 个内部子模块整组重启；单一 Config，密钥只经 env | `21` §1.4 |
 | 基层通信 | control 侧 `transport`（TLS1.3 mTLS + admission）+ gateway `/node` 透明中继；node 侧 `NodeSecureClient`；v1 token/明文传输已退役 | `21` §4.8 |
 | 设备入域 | gateway `join ticket`（Web 一次 reveal）→ 可信装载 → 设备本地生成密钥 claim → pending → 人工核对 revision+SPKI 批准 → active；设备 SSH 注册/凭据/host key 全部退役 | `21` §4.8；WP14a |
 | 部署 | 本机 local-managed 与远端 ssh-managed（key-only，复用 gateway SSH 原语）；device 生命周期不再走 SSH | `21` §4.8；WP11 |
