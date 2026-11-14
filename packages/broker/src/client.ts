@@ -38,6 +38,14 @@ import {
   type TmuxCommands,
   type TmuxManager,
 } from './tmux.js'
+import type { PendingUpdateReceipt } from './update-receipt.js'
+import {
+  UpdateInProgressError,
+  UpdateInvalidError,
+  createUpdater,
+  type Updater,
+  type UpdaterTimeouts,
+} from './updater.js'
 import { brokerUrl } from './url.js'
 
 /** 所有时限与容量阈值，测试可注入短值。 */
@@ -78,13 +86,22 @@ export interface BrokerClientOptions {
   credentials: Credentials
   gatewayUrl: string
   tmuxSocket: string
+  /** broker root；提供时启用升级（事务/trust/下载目录都在 root 下）。 */
+  root?: string
   commands?: TmuxCommands
   timeouts?: Partial<ClientTimeouts>
+  updaterTimeouts?: Partial<UpdaterTimeouts>
   version: string
   hostname?: string
   os?: string
   arch?: string
   logger?: Logger
+  /** 启动时读取的 hello.update 回执；hello 被接受后视为 gateway 已确认。 */
+  pendingUpdateReceipt?: PendingUpdateReceipt
+  /** hello 被接受、回执已上报后调用（用于本地记录 txnId，避免重复上报）。 */
+  onUpdateReceiptReported?: (txnId: string) => void
+  /** 测试注入：升级完成后的退出函数，默认 process.exit。 */
+  updaterExit?: (code: number) => void
   /** hello 被网关接受后触发（每次连接成功都会触发）。 */
   onReady?: (info: ReadyInfo) => void
   /** hello 以 PROTOCOL_UNSUPPORTED/UNAUTHORIZED 被拒时触发；用于第二阶段 launcher 判定回滚。 */
@@ -157,6 +174,9 @@ export class BrokerClient {
   private readonly os: string
   private readonly arch: string
   private readonly logger: Logger
+  private readonly root: string | null
+  private readonly updater: Updater | null
+  private readonly onUpdateReceiptReported?: (txnId: string) => void
   private readonly onReady?: (info: ReadyInfo) => void
   private readonly onHandshakeRejected?: (error: ProtocolError) => void
   private readonly random: () => number
@@ -164,6 +184,7 @@ export class BrokerClient {
   private readonly exec: ExecManager
   private readonly tmux: TmuxManager
   private readonly terminal: TerminalManager
+  private pendingUpdateReceipt: PendingUpdateReceipt | null
 
   private ws: WebSocket | null = null
   private isOpen = false
@@ -196,8 +217,11 @@ export class BrokerClient {
     this.os = options.os ?? osPlatform()
     this.arch = options.arch ?? osArch()
     this.logger = options.logger ?? silentLogger
+    this.root = options.root ?? null
     this.onReady = options.onReady
     this.onHandshakeRejected = options.onHandshakeRejected
+    this.onUpdateReceiptReported = options.onUpdateReceiptReported
+    this.pendingUpdateReceipt = options.pendingUpdateReceipt ?? null
     this.random = options.random ?? Math.random
 
     this.reconnectDelay = this.timeouts.reconnectMinMs
@@ -231,6 +255,25 @@ export class BrokerClient {
       pollIntervalMs: this.timeouts.ptyBackpressurePollMs,
       logger: this.logger,
     })
+    this.updater =
+      this.root === null
+        ? null
+        : createUpdater({
+            root: this.root,
+            gatewayUrl: this.gatewayUrl,
+            credentials: this.credentials,
+            send: {
+              progress: body => this.sendEvent('update.progress', body),
+              failed: body => this.sendEvent('update.failed', body),
+            },
+            exec: this.exec,
+            terminal: this.terminal,
+            ...(options.updaterTimeouts !== undefined
+              ? { timeouts: options.updaterTimeouts }
+              : {}),
+            ...(options.updaterExit !== undefined ? { exit: options.updaterExit } : {}),
+            logger: this.logger,
+          })
   }
 
   get state(): BrokerClientState {
@@ -354,6 +397,9 @@ export class BrokerClient {
       hostname: this.hostname,
       os: this.os,
       arch: this.arch,
+      ...(this.pendingUpdateReceipt !== null
+        ? { update: this.pendingUpdateReceipt.receipt }
+        : {}),
     }
     void this.request('hello', body)
       .then(response => {
@@ -373,6 +419,18 @@ export class BrokerClient {
     this.applyConfig()
     this.reconnectDelay = this.timeouts.reconnectMinMs
     this.fatalHandshakeCode = null
+
+    // gateway 接受 hello 即确认收到 update 回执；本地记下 txnId，重连/重启不再重复。
+    const reported = this.pendingUpdateReceipt
+    this.pendingUpdateReceipt = null
+    if (reported !== null) {
+      try {
+        this.onUpdateReceiptReported?.(reported.txnId)
+      } catch (error) {
+        this.logger.warn(`onUpdateReceiptReported threw: ${(error as Error).message}`)
+      }
+      this.logger.info(`update receipt reported: ${reported.txnId}`)
+    }
 
     this.logger.info(
       `hello accepted: connGen=${this.connGen} configRev=${this.configRev} version=${this.version}`,
@@ -566,6 +624,12 @@ export class BrokerClient {
   private async dispatch(frame: BrokerRequestFrame): Promise<unknown> {
     switch (frame.op) {
       case 'exec.start': {
+        if (this.updater?.isUpdating() === true) {
+          throw new BrokerRequestError(
+            'BROKER_UPDATING',
+            'broker is updating; new exec is rejected',
+          )
+        }
         if (this.exec.has(frame.body.execId)) {
           throw new BrokerRequestError('CONFLICT', `exec already running: ${frame.body.execId}`)
         }
@@ -606,8 +670,26 @@ export class BrokerClient {
         this.sendEvent('config.applied', { rev: frame.body.rev })
         return {}
       }
-      case 'broker.update':
-        throw new BrokerRequestError('INTERNAL', 'broker.update is not implemented in phase 1')
+      case 'broker.update': {
+        if (this.updater === null) {
+          throw new BrokerRequestError(
+            'INTERNAL',
+            'broker.update requires a root directory (updates are not configured)',
+          )
+        }
+        try {
+          this.updater.start(frame.body)
+        } catch (error) {
+          if (error instanceof UpdateInProgressError) {
+            throw new BrokerRequestError('CONFLICT', error.message)
+          }
+          if (error instanceof UpdateInvalidError) {
+            throw new BrokerRequestError('BAD_REQUEST', error.message)
+          }
+          throw error
+        }
+        return {}
+      }
       case 'hello':
       case 'heartbeat':
         throw new BrokerRequestError(

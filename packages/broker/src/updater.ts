@@ -1,0 +1,431 @@
+import { createHash } from 'node:crypto'
+import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { unlinkSync } from 'node:fs'
+
+import {
+  getCurrentRef,
+  prepareSwitch,
+  readTxn,
+  releasesDir,
+  switchCurrent,
+  txnPath,
+} from '@starhive/launcher/txn'
+import type { BrokerEvtBody, UpdatePhase } from '@starhive/protocol'
+import { extractTarGzStrict, verifyArtifact } from '@starhive/release'
+
+import type { Credentials } from './enroll.js'
+import type { ExecManager } from './exec.js'
+import { silentLogger, type Logger } from './log.js'
+import type { TerminalManager } from './terminal.js'
+import { readTrustKeys } from './trust.js'
+import { brokerArtifactUrls } from './url.js'
+
+export interface UpdaterTimeouts {
+  /** drain 阶段等待进行中 exec 的上限，默认 60s（architecture.md §3）。 */
+  drainMs: number
+  /** 单个制品下载的上限，默认 60s。 */
+  downloadMs: number
+  /** drain 轮询间隔。 */
+  pollMs: number
+  /** drain 超时后 killAll 再等待 exec 真正退出的上限。 */
+  killWaitMs: number
+  /** switch 后留一点时间让 update.progress{switching} 发出再 exit(75)。 */
+  flushMs: number
+}
+
+export const DEFAULT_UPDATER_TIMEOUTS: UpdaterTimeouts = {
+  drainMs: 60_000,
+  downloadMs: 60_000,
+  pollMs: 25,
+  killWaitMs: 5_000,
+  flushMs: 20,
+}
+
+/** 同一时刻只能有一个升级；不同 updateId 触发时由 client 映射成 CONFLICT。 */
+export class UpdateInProgressError extends Error {
+  constructor(activeUpdateId: string) {
+    super(`another update is in progress: ${activeUpdateId}`)
+    this.name = 'UpdateInProgressError'
+  }
+}
+
+/** updateId/version 不合法，由 client 映射成 BAD_REQUEST。 */
+export class UpdateInvalidError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'UpdateInvalidError'
+  }
+}
+
+export class UpdateStepError extends Error {
+  readonly phase: UpdatePhase
+
+  constructor(phase: UpdatePhase, message: string) {
+    super(message)
+    this.name = 'UpdateStepError'
+    this.phase = phase
+  }
+}
+
+export interface UpdaterSink {
+  progress(body: BrokerEvtBody<'update.progress'>): void
+  failed(body: BrokerEvtBody<'update.failed'>): void
+}
+
+export interface UpdaterOptions {
+  root: string
+  gatewayUrl: string
+  credentials: Pick<Credentials, 'deviceId' | 'deviceSecret'>
+  send: UpdaterSink
+  exec: Pick<ExecManager, 'activeCount' | 'killAll'>
+  terminal: Pick<TerminalManager, 'closeAll'>
+  timeouts?: Partial<UpdaterTimeouts>
+  logger?: Logger
+  fetchImpl?: typeof fetch
+  /** 完成切换后的退出函数；默认 process.exit(75)，测试可注入。 */
+  exit?: (code: number) => void
+}
+
+export interface StartUpdateInput {
+  updateId: string
+  version: string
+}
+
+export type StartUpdateResult = 'started' | 'duplicate'
+
+export interface Updater {
+  start(input: StartUpdateInput): StartUpdateResult
+  isUpdating(): boolean
+  activeUpdateId(): string | null
+}
+
+interface UpdateState {
+  updateId: string
+  version: string
+  from: string
+  to: string
+  phase: UpdatePhase
+  finished: boolean
+}
+
+/** 版本号进入目录名与 URL，只允许安全字符，杜绝 `..`/路径分隔符。 */
+const VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,127}$/
+
+const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+function describeError(error: unknown): string {
+  if (error instanceof Error) return error.message
+  return String(error)
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await access(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * broker 端升级执行器。
+ *
+ * 状态机（update.progress 细化阶段）：
+ *   prepared → downloading → verifying → draining → switching → exit(75)
+ * 任一阶段失败：清理下载/staging、撤销 prepared 事务、发 update.failed，
+ * broker 继续以旧版本服务（不改 current）。
+ */
+export function createUpdater(options: UpdaterOptions): Updater {
+  const logger = options.logger ?? silentLogger
+  const timeouts: UpdaterTimeouts = { ...DEFAULT_UPDATER_TIMEOUTS, ...options.timeouts }
+  const fetchImpl = options.fetchImpl ?? fetch
+  const exit = options.exit ?? ((code: number) => process.exit(code))
+  const authHeader = `Bearer ${options.credentials.deviceId}.${options.credentials.deviceSecret}`
+
+  let current: UpdateState | null = null
+
+  function progress(state: UpdateState, phase: UpdatePhase, detail?: string): void {
+    try {
+      options.send.progress({
+        updateId: state.updateId,
+        phase,
+        ...(detail !== undefined ? { detail } : {}),
+      })
+    } catch (error) {
+      logger.warn(`failed to send update.progress: ${describeError(error)}`)
+    }
+  }
+
+  function downloadsDir(updateId: string): string {
+    const digest = createHash('sha256').update(updateId).digest('hex').slice(0, 16)
+    return join(options.root, 'state', 'downloads', digest)
+  }
+
+  async function cleanupDownloads(state: UpdateState): Promise<void> {
+    try {
+      await rm(downloadsDir(state.updateId), { recursive: true, force: true })
+    } catch (error) {
+      logger.warn(`failed to clean downloads for ${state.updateId}: ${describeError(error)}`)
+    }
+  }
+
+  /**
+   * 失败回退：事务停在 prepared、current 仍指向 from 时，直接删除事务文件。
+   * 不写 committed（会被 hello 误报为 succeeded），也不写 rolled_back（会把
+   * 「从未切换」误报成回滚）。launcher 重启看到无事务即正常拉起 current。
+   */
+  function clearPreparedTxn(state: UpdateState): void {
+    try {
+      const txn = readTxn(options.root)
+      if (txn === null) return
+      if (txn.txnId !== state.updateId || txn.phase !== 'prepared') return
+      unlinkSync(txnPath(options.root))
+      logger.info(`cleared prepared update txn ${state.updateId}`)
+    } catch (error) {
+      logger.warn(`failed to clear prepared txn ${state.updateId}: ${describeError(error)}`)
+    }
+  }
+
+  async function fail(state: UpdateState, phase: UpdatePhase, detail: string): Promise<void> {
+    if (state.finished) return
+    state.finished = true
+    current = null
+    logger.warn(`update ${state.updateId} failed during ${phase}: ${detail}`)
+    await cleanupDownloads(state)
+    clearPreparedTxn(state)
+    try {
+      options.send.failed({ updateId: state.updateId, phase, detail })
+    } catch (error) {
+      logger.warn(`failed to send update.failed: ${describeError(error)}`)
+    }
+  }
+
+  async function downloadOne(url: string, dest: string): Promise<void> {
+    const response = await fetchImpl(url, {
+      headers: { authorization: authHeader },
+      signal: AbortSignal.timeout(timeouts.downloadMs),
+    })
+    if (!response.ok) {
+      throw new Error(`GET ${url} returned HTTP ${response.status}`)
+    }
+    const declared = Number.parseInt(response.headers.get('content-length') ?? '', 10)
+    if (Number.isSafeInteger(declared) && declared > MAX_DOWNLOAD_BYTES) {
+      throw new Error(`artifact too large: ${declared} bytes`)
+    }
+    const body = Buffer.from(await response.arrayBuffer())
+    if (body.byteLength > MAX_DOWNLOAD_BYTES) {
+      throw new Error(`artifact too large: ${body.byteLength} bytes`)
+    }
+    await writeFile(dest, body, { mode: 0o600 })
+  }
+
+  async function downloadArtifacts(state: UpdateState): Promise<{
+    tgzPath: string
+    manifestBytes: Buffer
+    sig: string
+  }> {
+    const dir = downloadsDir(state.updateId)
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    const urls = brokerArtifactUrls(options.gatewayUrl, state.version)
+    const tgzPath = join(dir, 'artifact.tgz')
+    const manifestPath = join(dir, 'artifact.manifest.json')
+    const sigPath = join(dir, 'artifact.manifest.sig')
+
+    try {
+      await Promise.all([
+        downloadOne(urls.tgz, tgzPath),
+        downloadOne(urls.manifest, manifestPath),
+        downloadOne(urls.sig, sigPath),
+      ])
+    } catch (error) {
+      throw new UpdateStepError('downloading', `download failed: ${describeError(error)}`)
+    }
+
+    const manifestBytes = await readFile(manifestPath)
+    const sig = (await readFile(sigPath, 'utf8')).trim()
+    return { tgzPath, manifestBytes, sig }
+  }
+
+  function artifactRef(version: string): string {
+    return `releases/${version}`
+  }
+
+  async function verifyAndExtract(
+    state: UpdateState,
+    downloaded: { tgzPath: string; manifestBytes: Buffer; sig: string },
+  ): Promise<void> {
+    let trustedKeys: string[]
+    try {
+      trustedKeys = await readTrustKeys(options.root)
+    } catch (error) {
+      throw new UpdateStepError('verifying', `trust store error: ${describeError(error)}`)
+    }
+
+    const verified = await verifyArtifact({
+      tgzPath: downloaded.tgzPath,
+      manifestBytes: downloaded.manifestBytes,
+      sig: downloaded.sig,
+      trustedKeys,
+    })
+    if (!verified.ok) {
+      throw new UpdateStepError(
+        'verifying',
+        `artifact verification failed: ${verified.error.code}: ${verified.error.message}`,
+      )
+    }
+    if (verified.manifest.version !== state.version) {
+      throw new UpdateStepError(
+        'verifying',
+        `manifest version ${verified.manifest.version} does not match requested ${state.version}`,
+      )
+    }
+
+    const target = join(releasesDir(options.root), state.version)
+    const manifestPath = join(target, 'manifest.json')
+
+    if (await exists(target)) {
+      let existing: Buffer | null = null
+      try {
+        existing = await readFile(manifestPath)
+      } catch {
+        existing = null
+      }
+      if (existing === null || !existing.equals(downloaded.manifestBytes)) {
+        throw new UpdateStepError(
+          'verifying',
+          `release directory ${state.version} exists with a different manifest`,
+        )
+      }
+      if (!(await exists(join(target, 'main.mjs')))) {
+        throw new UpdateStepError('verifying', `release ${state.version} has no main.mjs`)
+      }
+      logger.info(`reusing verified release ${state.version}`)
+      return
+    }
+
+    try {
+      await extractTarGzStrict({ archive: downloaded.tgzPath, destDir: target })
+    } catch (error) {
+      const code = (error as { code?: unknown }).code
+      throw new UpdateStepError(
+        'verifying',
+        `extract rejected${typeof code === 'string' ? ` (${code})` : ''}: ${describeError(error)}`,
+      )
+    }
+
+    // 把已验证的 manifest 固化为版本目录的一部分，供下次复用比对。
+    try {
+      await writeFile(manifestPath, downloaded.manifestBytes, { mode: 0o644 })
+    } catch (error) {
+      throw new UpdateStepError('verifying', `cannot write manifest: ${describeError(error)}`)
+    }
+    if (!(await exists(join(target, 'main.mjs')))) {
+      throw new UpdateStepError('verifying', `release ${state.version} has no main.mjs`)
+    }
+  }
+
+  async function drain(state: UpdateState): Promise<void> {
+    state.phase = 'draining'
+    progress(state, 'draining')
+
+    const deadline = Date.now() + timeouts.drainMs
+    while (options.exec.activeCount() > 0 && Date.now() < deadline) {
+      await sleep(timeouts.pollMs)
+    }
+    if (options.exec.activeCount() === 0) return
+
+    logger.info(`drain timeout (${timeouts.drainMs}ms), killing active execs`)
+    options.exec.killAll('killed')
+    const killDeadline = Date.now() + timeouts.killWaitMs
+    while (options.exec.activeCount() > 0 && Date.now() < killDeadline) {
+      await sleep(timeouts.pollMs)
+    }
+  }
+
+  async function run(state: UpdateState): Promise<void> {
+    try {
+      state.phase = 'downloading'
+      progress(state, 'downloading')
+      const downloaded = await downloadArtifacts(state)
+
+      state.phase = 'verifying'
+      await verifyAndExtract(state, downloaded)
+      progress(state, 'verifying')
+
+      await drain(state)
+
+      state.phase = 'switching'
+      // pty 发 term.closed{broker_updating}；tmux session 保留。
+      options.terminal.closeAll('broker_updating', { notify: true })
+      switchCurrent({
+        root: options.root,
+        from: state.from,
+        to: state.to,
+        txnId: state.updateId,
+        meta: { updateId: state.updateId, version: state.version },
+      })
+      progress(state, 'switching')
+      await sleep(timeouts.flushMs)
+      await cleanupDownloads(state)
+
+      state.finished = true
+      current = null
+      logger.info(`update ${state.updateId} switched to ${state.version}; exiting 75`)
+      exit(75)
+    } catch (error) {
+      const phase = error instanceof UpdateStepError ? error.phase : state.phase
+      await fail(state, phase, describeError(error))
+    }
+  }
+
+  function start(input: StartUpdateInput): StartUpdateResult {
+    if (current !== null) {
+      if (!current.finished && current.updateId === input.updateId) return 'duplicate'
+      throw new UpdateInProgressError(current.updateId)
+    }
+    if (!VERSION_PATTERN.test(input.version)) {
+      throw new UpdateInvalidError(`invalid update version: ${input.version}`)
+    }
+
+    const from = getCurrentRef(options.root)
+    if (from === null) {
+      throw new UpdateInvalidError('cannot determine current release (no current symlink)')
+    }
+    const to = artifactRef(input.version)
+
+    const state: UpdateState = {
+      updateId: input.updateId,
+      version: input.version,
+      from,
+      to,
+      phase: 'prepared',
+      finished: false,
+    }
+
+    try {
+      prepareSwitch({
+        root: options.root,
+        from,
+        to,
+        txnId: input.updateId,
+        meta: { updateId: input.updateId, version: input.version },
+      })
+    } catch (error) {
+      throw new UpdateInvalidError(`cannot prepare update transaction: ${describeError(error)}`)
+    }
+    current = state
+    void run(state)
+    return 'started'
+  }
+
+  return {
+    start,
+    isUpdating: () => current !== null && !current.finished,
+    activeUpdateId: () => (current !== null && !current.finished ? current.updateId : null),
+  }
+}

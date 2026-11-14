@@ -37,6 +37,18 @@ export interface FakeGatewayOptions {
   ackHeartbeats?: boolean
 }
 
+/** 测试用 broker 制品三件套。 */
+export interface FakeArtifact {
+  tgz: Buffer
+  manifest: Buffer
+  sig: string
+}
+
+export interface FakeArtifactRequest {
+  path: string
+  authorized: boolean
+}
+
 interface FakePendingRequest {
   op: BrokerReqOp
   resolve: (body: unknown) => void
@@ -308,6 +320,8 @@ export class FakeGateway {
   readonly deviceSecret: string
   readonly connections: FakeConnection[] = []
   readonly enrollRequests: EnrollRequest[] = []
+  readonly artifacts = new Map<string, FakeArtifact>()
+  readonly artifactRequests: FakeArtifactRequest[] = []
   helloConfig: BrokerResBody<'hello'>['config'] = {
     rev: 1,
     params: { heartbeatIntervalMs: 60_000 },
@@ -341,6 +355,11 @@ export class FakeGateway {
 
   rejectHello(code: ErrorCode = 'PROTOCOL_UNSUPPORTED', message = 'rejected'): void {
     this.helloHandler = () => ({ ok: false, error: { code, message } })
+  }
+
+  /** 注册 broker 制品：GET /api/artifacts/broker/<version>[.manifest.json|.manifest.sig]。 */
+  setArtifact(version: string, artifact: FakeArtifact): void {
+    this.artifacts.set(version, artifact)
   }
 
   async start(): Promise<string> {
@@ -414,6 +433,10 @@ export class FakeGateway {
 
   private handleHttp(request: IncomingMessage, response: ServerResponse): void {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    if (request.method === 'GET' && url.pathname.startsWith('/api/artifacts/broker/')) {
+      this.handleArtifact(request, response, url.pathname)
+      return
+    }
     if (request.method !== 'POST' || url.pathname !== '/api/enroll') {
       this.sendJson(response, 404, { error: 'not found' })
       return
@@ -449,6 +472,47 @@ export class FakeGateway {
       })
       this.sendJson(response, 200, enrollResponse)
     })
+  }
+
+  private handleArtifact(
+    request: IncomingMessage,
+    response: ServerResponse,
+    pathname: string,
+  ): void {
+    const expected = `Bearer ${this.deviceId}.${this.deviceSecret}`
+    const authorized = request.headers.authorization === expected
+    this.artifactRequests.push({ path: pathname, authorized })
+    if (!authorized) {
+      this.sendJson(response, 401, { error: 'unauthorized' })
+      return
+    }
+
+    let rest = decodeURIComponent(pathname.slice('/api/artifacts/broker/'.length))
+    let kind: 'tgz' | 'manifest' | 'sig' = 'tgz'
+    if (rest.endsWith('/manifest')) {
+      kind = 'manifest'
+      rest = rest.slice(0, -'/manifest'.length)
+    } else if (rest.endsWith('/signature')) {
+      kind = 'sig'
+      rest = rest.slice(0, -'/signature'.length)
+    }
+
+    const artifact = this.artifacts.get(rest)
+    if (artifact === undefined) {
+      this.sendJson(response, 404, { error: 'artifact not found' })
+      return
+    }
+    if (kind === 'sig') {
+      response.writeHead(200, { 'content-type': 'text/plain' })
+      response.end(artifact.sig)
+      return
+    }
+    const body = kind === 'manifest' ? artifact.manifest : artifact.tgz
+    response.writeHead(200, {
+      'content-type': kind === 'manifest' ? 'application/json' : 'application/octet-stream',
+      'content-length': String(body.byteLength),
+    })
+    response.end(body)
   }
 
   private sendJson(response: ServerResponse, status: number, body: unknown): void {
