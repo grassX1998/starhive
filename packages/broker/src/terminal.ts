@@ -1,0 +1,245 @@
+import { homedir } from 'node:os'
+
+import type { IPty } from 'node-pty'
+import * as pty from 'node-pty'
+
+import {
+  MAX_BINARY_FRAME_BYTES,
+  MAX_WS_BUFFERED_BYTES,
+  encodeTerminalFrame,
+  type TermClosedReason,
+} from '@starhive/protocol'
+
+import { silentLogger, type Logger } from './log.js'
+import type { TmuxManager } from './tmux.js'
+
+/** 会话在 attach 前/后消失。 */
+export class TerminalSessionGoneError extends Error {
+  constructor(session: string) {
+    super(`tmux session gone: ${session}`)
+    this.name = 'TerminalSessionGoneError'
+  }
+}
+
+/** 同一 channel 已经打开。 */
+export class TerminalChannelBusyError extends Error {
+  constructor(channel: number) {
+    super(`terminal channel already open: ${channel}`)
+    this.name = 'TerminalChannelBusyError'
+  }
+}
+
+export interface TerminalSink {
+  sendBinary(frame: Uint8Array): void
+  sendClosed(body: { channel: number; reason: TermClosedReason }): void
+  bufferedAmount(): number
+}
+
+export interface TerminalManagerOptions {
+  tmux: Pick<TmuxManager, 'has' | 'attachArgs'>
+  sink: TerminalSink
+  maxBufferedBytes?: number
+  pollIntervalMs?: number
+  logger?: Logger
+}
+
+export interface OpenTerminalInput {
+  channel: number
+  session: string
+  cols: number
+  rows: number
+}
+
+export interface TerminalManager {
+  open(input: OpenTerminalInput): Promise<void>
+  write(channel: number, data: Uint8Array): boolean
+  resize(channel: number, cols: number, rows: number): boolean
+  close(channel: number, reason?: TermClosedReason): boolean
+  closeAll(reason: TermClosedReason): void
+  setMaxBufferedBytes(bytes: number): void
+  activeChannels(): number[]
+}
+
+interface TerminalRecord {
+  channel: number
+  session: string
+  pty: IPty
+  paused: boolean
+  closed: boolean
+  closedByUs: boolean
+  pollTimer: NodeJS.Timeout | null
+}
+
+/** pty 输出按字节切块，保证编码后的二进制帧不超过协议上限（且不会切断 UTF-8 字符）。 */
+const MAX_PTY_CHUNK_BYTES = 64 * 1024
+
+function stringEnv(source: NodeJS.ProcessEnv): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const [key, value] of Object.entries(source)) {
+    if (typeof value === 'string') env[key] = value
+  }
+  return env
+}
+
+/**
+ * 终端桥：node-pty 跑 `tmux -L <socket> attach -t =<session>`。
+ * channel 由 gateway 分配，pty 输出编码成二进制帧，输入直接写回 pty。
+ */
+export function createTerminalManager(options: TerminalManagerOptions): TerminalManager {
+  const logger = options.logger ?? silentLogger
+  const pollIntervalMs = Math.max(1, Math.floor(options.pollIntervalMs ?? 50))
+  let maxBufferedBytes = Math.max(1, Math.floor(options.maxBufferedBytes ?? MAX_WS_BUFFERED_BYTES))
+  const terminals = new Map<number, TerminalRecord>()
+
+  function clearPoll(record: TerminalRecord): void {
+    if (record.pollTimer !== null) {
+      clearInterval(record.pollTimer)
+      record.pollTimer = null
+    }
+  }
+
+  function resumeWhenDrained(record: TerminalRecord): void {
+    if (record.pollTimer !== null || record.closed) return
+    record.pollTimer = setInterval(() => {
+      if (record.closed) {
+        clearPoll(record)
+        return
+      }
+      if (options.sink.bufferedAmount() <= maxBufferedBytes) {
+        clearPoll(record)
+        record.paused = false
+        if (!record.closed) record.pty.resume()
+      }
+    }, pollIntervalMs)
+  }
+
+  function pause(record: TerminalRecord): void {
+    if (record.paused || record.closed) return
+    record.paused = true
+    record.pty.pause()
+    resumeWhenDrained(record)
+  }
+
+  function handleData(record: TerminalRecord, data: string): void {
+    if (record.closed) return
+    const bytes = Buffer.from(data, 'utf8')
+    for (let offset = 0; offset < bytes.byteLength; offset += MAX_PTY_CHUNK_BYTES) {
+      const piece = bytes.subarray(offset, offset + MAX_PTY_CHUNK_BYTES)
+      const frame = encodeTerminalFrame(record.channel, piece)
+      if (frame.byteLength > MAX_BINARY_FRAME_BYTES) {
+        logger.error(`terminal frame unexpectedly too large: ${frame.byteLength}`)
+        continue
+      }
+      options.sink.sendBinary(frame)
+    }
+    if (options.sink.bufferedAmount() > maxBufferedBytes) pause(record)
+  }
+
+  async function reportExit(record: TerminalRecord): Promise<void> {
+    let reason: TermClosedReason = 'error'
+    try {
+      reason = (await options.tmux.has(record.session)) ? 'error' : 'session_gone'
+    } catch {
+      reason = 'error'
+    }
+    options.sink.sendClosed({ channel: record.channel, reason })
+  }
+
+  function handleExit(record: TerminalRecord): void {
+    if (record.closed) return
+    record.closed = true
+    clearPoll(record)
+    terminals.delete(record.channel)
+    if (record.closedByUs) return
+    logger.debug(`terminal pty exited: channel=${record.channel} session=${record.session}`)
+    void reportExit(record)
+  }
+
+  async function open(input: OpenTerminalInput): Promise<void> {
+    if (terminals.has(input.channel)) {
+      throw new TerminalChannelBusyError(input.channel)
+    }
+    if (!(await options.tmux.has(input.session))) {
+      throw new TerminalSessionGoneError(input.session)
+    }
+
+    const child = pty.spawn('tmux', options.tmux.attachArgs(input.session), {
+      name: 'xterm-256color',
+      cols: input.cols,
+      rows: input.rows,
+      cwd: homedir(),
+      env: { ...stringEnv(process.env), TERM: 'xterm-256color' },
+    })
+
+    const record: TerminalRecord = {
+      channel: input.channel,
+      session: input.session,
+      pty: child,
+      paused: false,
+      closed: false,
+      closedByUs: false,
+      pollTimer: null,
+    }
+    terminals.set(input.channel, record)
+    child.onData(data => handleData(record, data))
+    child.onExit(() => handleExit(record))
+    logger.debug(`terminal opened: channel=${input.channel} session=${input.session}`)
+  }
+
+  function write(channel: number, data: Uint8Array): boolean {
+    const record = terminals.get(channel)
+    if (record === undefined || record.closed) return false
+    try {
+      record.pty.write(Buffer.from(data).toString('utf8'))
+      return true
+    } catch (error) {
+      logger.warn(`terminal write failed: channel=${channel}: ${(error as Error).message}`)
+      return false
+    }
+  }
+
+  function resize(channel: number, cols: number, rows: number): boolean {
+    const record = terminals.get(channel)
+    if (record === undefined || record.closed) return false
+    try {
+      record.pty.resize(cols, rows)
+      return true
+    } catch (error) {
+      logger.warn(`terminal resize failed: channel=${channel}: ${(error as Error).message}`)
+      return false
+    }
+  }
+
+  function close(channel: number): boolean {
+    const record = terminals.get(channel)
+    if (record === undefined || record.closed) return false
+    record.closed = true
+    record.closedByUs = true
+    clearPoll(record)
+    terminals.delete(channel)
+    try {
+      record.pty.kill()
+    } catch (error) {
+      logger.debug(`terminal kill failed: channel=${channel}: ${(error as Error).message}`)
+    }
+    return true
+  }
+
+  function closeAll(_reason: TermClosedReason): void {
+    for (const channel of [...terminals.keys()]) close(channel)
+  }
+
+  function setMaxBufferedBytes(bytes: number): void {
+    maxBufferedBytes = Math.max(1, Math.floor(bytes))
+  }
+
+  return {
+    open,
+    write,
+    resize,
+    close,
+    closeAll,
+    setMaxBufferedBytes,
+    activeChannels: () => [...terminals.keys()],
+  }
+}
