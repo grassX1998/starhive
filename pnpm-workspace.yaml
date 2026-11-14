@@ -1,0 +1,8 @@
+packages:
+  - packages/*
+
+# esbuild ships a platform binary via postinstall; tsup/vite need it.
+# node-pty compiles/loads a native addon; the broker terminal bridge needs it.
+allowBuilds:
+  esbuild: true
+  node-pty: true

@@ -1,0 +1,7 @@
+*.log
+node_modules/
+.artifacts/
+.tmp/
+dist/
+packages/*/lib/
+packages/*/dist/

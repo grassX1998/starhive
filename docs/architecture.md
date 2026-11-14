@@ -1,0 +1,233 @@
+# starhive 架构（v0.1，2026-11-15 重做）
+
+本文件是架构事实源。旧 DSH/cordis 形态（control + 主对话等域）已于 2026-11-15 整体删除，
+最后一个旧版 commit 为 `legacy-v0`（回滚：`git checkout legacy-v0 && pnpm install &&
+systemctl --user enable --now starhive-control starhive-gateway`；旧运行数据保留在
+`~/.local/share/starhive*`，仓库内未跟踪资产备份在 `<backup-dir>`）。
+
+设计裁定：
+- gateway 即 hub：同一进程提供 Web UI/API 与 broker 接入，无独立 control。
+- MVP：注册+心跳、远程 exec、tmux 终端、codex/claude 会话。
+- 热更新 = 保状态快速重启（允许 1–2s 闪断，tmux 不受影响，自动重连，失败自动回滚），Web 一键触发。
+- Node 22 + TypeScript，pnpm monorepo，零 `<legacy-framework>` 依赖。
+- 本期只在本机跑通（loopback 明文 ws）；TLS/ZT 暴露与远端设备（glu）接入在下一期。
+
+## 1. 拓扑
+
+```
+browser ──HTTP/WS──▶ gateway（node:http + ws + node:sqlite）
+                       ├─ /            Web 静态资源（来自 current 版本目录，换版本即生效）
+                       ├─ /api/*       登录 / 入域令牌 / 设备 / exec / 会话 / 版本与升级
+                       ├─ /ws/ui       浏览器实时通道
+                       └─ /ws/broker   设备接入（broker 主动出站连接）
+broker（每台设备）──WS──▶ gateway
+  ├─ 心跳 + metrics（5s）
+  ├─ exec（spawn `bash -lc`，进程组，流式输出）
+  ├─ sessions（私有 tmux socket `-L starhive2`：shell / codex / claude；旧 broker 占用的是 `-L starhive`，新旧不共用）
+  └─ terminal（node-pty 跑 `tmux attach`，二进制帧）
+```
+
+### 包结构（全部新建）
+- `packages/protocol`：zod schema、帧编解码、协议版本常量 `PROTOCOL=1`。纯函数，不碰 IO。
+- `packages/launcher`：gateway 和 broker 共用的常驻小进程，见 §3。尽量少改，**不随业务版本更新**。
+- `packages/gateway`：
+  - `server.ts`、`store.ts`（node:sqlite + 只进不退的迁移）、`auth.ts`
+  - `brokerHub.ts`、`uiHub.ts`
+  - `releases.ts`：制品仓库，以及 gateway 自身和 broker 的升级编排
+  - `main.ts`：由 launcher 拉起的入口
+- `packages/broker`：
+  - `client.ts`、`enroll.ts`、`metrics.ts`、`exec.ts`、`tmux.ts`、`terminal.ts`
+  - `updater.ts`：下载、校验、drain、切换
+  - `main.ts`
+- `packages/web`：Vite + React + @xterm/xterm SPA。
+  - 登录页。
+  - 设备列表：在线状态、metrics、版本、入域命令。
+  - 设备详情：exec 面板、会话管理、多标签终端。
+  - 版本页：上传制品，一键升级 gateway 或选中设备，查看升级记录。
+
+### 包边界（eslint 强制）
+- `protocol` 是纯函数包，不 import 其他 `@starhive/*`。
+- `launcher` 与业务无关，不 import gateway/broker/web。
+- gateway ↔ broker 只有消息边，没有编译边。e2e 测试例外，可以同时启动两者。
+- web 只经 HTTP/WS 与 gateway 通信。gateway 托管的是 web 的构建产物，不 import 其源码。
+
+## 2. 协议、生命周期与鉴权
+
+### 帧与 op
+- 文本帧为 JSON，三种形态：
+  - `{t:'req',id,op,body}`
+  - `{t:'res',id,ok,body|error}`
+  - `{t:'evt',op,body}`
+- 终端数据走二进制帧 `[u32 channelId][bytes]`。
+- op 集合：
+  - 连接与心跳：`hello{protocol,version,hostname,os}`、`heartbeat{metrics}`
+  - 执行：`exec.start`/`exec.kill`，事件 `exec.output`/`exec.exit`
+  - 会话：`session.list`/`session.create{kind,cwd,name}`/`session.kill`
+  - 终端：`term.open{session,cols,rows}`/`term.resize`/`term.close`，事件 `term.closed{channel,reason}`
+  - 升级：`broker.update{version,sha256}`，事件 `update.progress`/`update.failed`
+- 协议版本：gateway 接受一个区间，`hello.protocol` 超出区间时以 `PROTOCOL_UNSUPPORTED` 拒绝，broker 的 launcher 据此判定新版本不可用并回滚。
+  升级顺序约定：先升 gateway，再升 broker；gateway 同时兼容 N 和 N-1。
+
+### 连接与 channel 生命周期
+- **连接代际**：broker 每次连上分配新的 `connGen`，req、exec、channel 都绑定在当前 gen 上，旧 gen 来的帧直接丢弃。同一 deviceId 新连接到来时踢掉旧连接。
+- **channel**：由 gateway 分配 u32 并登记归属（浏览器连接 + 设备 + 会话），每帧都校验归属，不匹配就丢弃并关闭该 channel。
+- **浏览器断开**：通知 broker `term.close`，杀掉 pty 里的 attach 客户端，**不杀 tmux session**。
+- **broker 断线**：
+  - gateway 侧：该 gen 下挂起的 req 以 `BROKER_DISCONNECTED` 失败；exec 标记为 `lost`；channel 以 `term.closed{reason:'broker_offline'}` 关闭。**不做自动重放**。
+  - broker 侧：WS 一断就按 pgid 杀掉自己启动的 exec，并关闭全部 pty。
+- **Web 自动恢复**：`/ws/ui` 断开后用退避重连。之前打开的终端标签记住 `{deviceId, session}`，在设备重新 online 或 gateway 恢复后自动 `term.open`，并显示「重连中」。
+  tmux 自身保留历史，重新 attach 后屏幕可恢复。
+- **背压**：
+  - ws 的 `bufferedAmount` 上限暂定 4MiB。终端超限时以 `slow_consumer` 关闭；exec 输出超限时截断并标记 truncated。
+  - broker 侧 pty 在输出积压时 `pause()`，回落后 `resume()`。
+- **在线判定**：超过 15s 没心跳即 offline；重连后用 `session.list` 对账。
+
+### 鉴权
+- join token：
+  - 32 字节随机数，一次性使用，TTL 1h，库里只存 sha256。
+  - 用单条条件 UPDATE 原子消费，影响行数为 0 即拒绝。
+  - enroll 成功后返回 `deviceId` + `deviceSecret`，broker 存到 `<root>/state/credentials.json`（0600）。
+  - MVP 不做人工审批。
+- deviceSecret：库里只存 sha256，比对用 `timingSafeEqual`。broker 连接时带 `Authorization: Bearer <deviceId>.<secret>`。
+- 管理员：
+  - 令牌来自环境变量或首次启动时生成的 0600 文件。
+  - 登录后换成 HttpOnly + SameSite=Strict 的 cookie，12h 过期，服务端保存 session。
+  - `/ws/ui` 和所有写操作的 API 都校验 Origin 与 Host 一致。
+- 监听：默认 `127.0.0.1:18080`，避开生产端口。非 loopback 地址又没配 TLS 时拒绝启动。下一期加 TLS 只改 listener 层。
+
+## 3. 热加载与热更新（保状态快速重启）
+
+### 目录布局（gateway 和 broker 相同，root 不同）
+```
+<root>/launcher.mjs            常驻启动器（不随业务版本更新）
+<root>/releases/<ver>-<sha8>/  解压后的版本目录：main.mjs + node_modules（node-pty）+ web/（仅 gateway）+ manifest.json
+<root>/current  -> releases/…  唯一的符号链接（上一版本记在 state/update-txn.json）
+<root>/state/                  sqlite / credentials / trust.json / 管理员令牌 / 制品缓存 / 事务文件 / 升级日志 —— 永远不放进版本目录
+```
+- gateway 默认 root 为 `~/.local/share/starhive-hub`，broker 为 `~/.local/share/starhive-broker2`，都不与旧部署目录冲突。
+- 开发和测试时用隔离的 root。
+
+### 切换事务（oracle 二审 BLOCKER 修订）
+- 只保留**一条** `current` 符号链接。上一版本记在事务文件里，不再维护 `previous` 链接，避免两条链接无法整体原子切换。
+- 事务文件 `state/update-txn.json` 记录 `{txnId, from, to, phase, gen, startedAt}`，phase 依次为：
+  `prepared → switched → confirming → committed | rolling_back → rolled_back | halted`
+- 落盘方式：一律写临时文件 → fsync → rename → fsync 目录。
+  切链同样是在同目录建临时 symlink 后 rename 覆盖 `current`，再 fsync 目录。
+- launcher 每次启动先读事务文件，按 phase 续做：
+  - `switched`/`confirming`：视为候选版本未确认，重新进入待确认期。
+  - `rolling_back`：把回滚做完。
+
+### launcher（`packages/launcher`，两端共用）
+- 以子进程方式运行 `current/main.mjs`，并通过环境变量传入 `STARHIVE_LAUNCH_GEN`。子进程经 IPC 发 `ready{gen}`，**gen 不一致的 ready 一律忽略**。
+  - gateway 的 ready 条件：开始监听且 DB 迁移完成。
+  - broker 的 ready 条件：WS 已连上且 hello 被接受。
+- 子进程以 **75** 退出表示「事务已写到 switched，请立即拉起新的 current」。
+- **待确认期 30s**：
+  - 超时：先终止候选进程（SIGTERM，5s 后 SIGKILL，按进程组），再回滚。
+  - ready 之前崩溃：直接回滚。
+  - 收到 ready：phase 写为 `committed`。
+- **回滚**：phase 写为 `rolling_back` → 切回 `from` →（gateway）恢复 DB → `rolled_back` → 拉起旧版本。旧版本启动后读到事务结果并上报。
+- **halt**：`from` 缺失、回滚后的版本同样在 ready 前失败、或事务文件损坏时，写 `halted`，同时记 `state/update-log.jsonl` 和 stderr 告警，launcher 以非零码退出。**禁止循环回滚**。
+- 其他非预期退出（已 committed 的版本运行中崩溃）：指数退避重启，不触发回滚。
+- launcher 自身崩溃：由 systemd（下一期写 unit）或 dev 脚本拉起，重启后靠事务文件续做。本期本机联调由 dev 脚本直接启动 launcher。
+
+### 制品与信任链（oracle 二审 BLOCKER 修订）
+- **可信发布者 = 构建机**。release 签名私钥 ed25519 放在 `~/.config/starhive-hub/release-signing.key`（0600，不入库），首次 `build:release` 时生成。
+  公钥在安装时写入 gateway 和 broker 的 `state/trust.json`。
+- `pnpm build:release` 产出三样东西：
+  - `dist/starhive-{gateway,broker}-<ver>.tgz`
+  - 外置的 `<…>.manifest.json`：字段为 name、version、protocol 区间、tgz 的 sha256、node 范围、platform。
+  - `<…>.manifest.sig`：对 manifest 的签名。
+  - 版本号取 `package.json` 的 version 加 git 短 sha。
+- gateway（上传时）和 broker（下载后）都要：
+  1. 先验签名，再验 tgz 的 sha256。
+  2. 解压时逐条过滤：拒绝绝对路径、`..`、symlink/hardlink、设备文件和 FIFO，只允许普通文件和目录。
+  3. 先解压到 `releases/.staging-<txnId>`，校验完再 rename 成正式目录。
+- broker 通过 `GET /api/artifacts/broker/<ver>`（设备鉴权）下载 tgz、manifest 和 sig。
+
+### 升级编排（oracle 二审 MAJOR 修订）
+- gateway DB 中 `updates` 表的字段：`updateId, target(gateway|deviceId), from, to, status, createdAt, finishedAt, detail`。
+- 互斥与串行化：
+  - **每个 target 同一时刻最多一个进行中的升级**。重复点击会返回已有的 updateId，保证幂等。
+  - gateway 自升级与任何 broker 升级互斥：有 broker 升级在进行时拒绝 gateway 自升级，反之亦然。
+  - 连续升级必须等前一个结束后才能发起。
+
+### gateway 自升级（Web 一键）
+1. 验签名、验 sha256、解压到 staging，再 rename 成 `releases/<ver>`。事务 phase 写为 `prepared`。
+2. 进入**维护态**：写类 API 返回 503，broker 帧暂存不落库，即停止写 DB。
+3. 用 `VACUUM INTO` 生成一致性快照 `state/db.pre-<txnId>.sqlite`，WAL 内容也包含在内。
+4. selfcheck：在快照的**副本**上执行 `node releases/<ver>/main.mjs --selfcheck --db <副本>`，检查 manifest、协议区间并试跑迁移，不监听端口。
+5. 切链，phase 写为 `switched`，退出码 75。
+6. launcher 拉起新版本，新版本跑迁移，ready 后 phase 写为 `committed`，updates 记为 succeeded。
+7. 浏览器和 broker 各自自动重连。
+
+回滚：
+1. 终止新进程。
+2. 删除 `-wal`/`-shm`。
+3. 用快照覆盖 DB（同样走 rename）。
+4. 切回 `from`。
+5. 旧版本启动后把 updates 记为 `rolled_back`。
+
+快照最多保留最近 3 份。
+
+### broker 升级（Web 选设备 + 版本，一键）
+1. gateway 写入 updates 行，向 broker 发 `broker.update{updateId,version}`。broker 把 updateId 落到自己的事务文件，phase 为 `prepared`。
+2. broker 下载制品，验签名和 sha256，解压。
+3. drain：
+   - 新的 exec 以 `BROKER_UPDATING` 拒绝。
+   - 进行中的 exec 最多等 60s，超时就杀掉。
+   - 期间发 `update.progress`。
+   - **WS 断线时立即杀掉 exec，优先级高于 drain**。断线不会中止升级本身，只要事务已到 prepared，升级就继续进行。
+4. 关闭 pty（tmux session 保留），切链，phase 写为 `switched`，退出码 75。
+5. 新版本连上后在 hello 中携带 `{version, update:{updateId,phase,result}}`，gateway 据此对账 updates 行：succeeded、rolled_back 或 halted。
+   - broker 离线超过 10 分钟仍未对账的，记为 `unknown`，等它再上线时补记。
+- 状态查询：`GET /api/updates/:id` 与 `/api/updates?target=`，Web 轮询或通过 `/ws/ui` 事件推送。
+
+### 热加载（不重启即生效）
+- gateway 的 Web 静态资源始终从 `current/web` 读取，Vite 构建的文件名带 hash，换版本后刷新页面即为新 UI。
+- gateway 配置（`state/config.json` 中的心跳周期、背压上限、在线阈值）：
+  - 通过 SIGHUP 或 Web「重载配置」生效，不需要重启。
+  - 配置带递增的 `rev`。
+- broker 可调参数采用**推送加确认**：gateway 发 `config.update{rev,params}`，broker 应用后回 `config.applied{rev}`。
+  - Web 显示每台设备已生效的 rev。
+  - hello 时也会补发一次最新 rev。
+- 监听地址和端口的变更需要重启，会在界面里注明。
+
+## 4. node-pty
+- 实施第 0 步在本机验证 node-pty 能在 Node 22.22 / linux-x64 / glibc 下安装并 spawn 成功（g++/make/python3 已具备），版本锁死。
+- 编译产物随 broker 制品一起放在 `node_modules` 里。
+- 本期只保证与构建机同平台，跨平台预编译放到下一期。
+- 安装失败时退回 tmux control-mode（旧实现可参考 git 历史里的 `packages/node/src/tty`）。
+
+
+## 5. 验收矩阵
+- `pnpm typecheck && pnpm test && pnpm lint` 全绿。
+- e2e vitest（真实进程，使用隔离 HOME、root 和 tmux socket）：
+  1. 签发 token → enroll → online，metrics 在刷新。
+  2. `exec echo hi`：stdout 为 `hi`，exit 为 0；超时可杀。
+  3. 新建 shell 会话 → attach → 写入 `echo $((40+2))`，输出中出现 `42`；resize 到 100 列后 `tput cols` 输出 100。
+  4. 新建 codex/claude 会话：只断言 tmux session 和进程已存在。
+  5. 停 broker：15s 内 offline；重启后自动重连，会话对账一致。
+  6. 断线竞态：`sleep 30` 进行中断开 broker，请求以 BROKER_DISCONNECTED 结束，进程组已被杀。
+  7. 浏览器断开：tmux session 仍在，重新 attach 能看到旧输出。
+  8. 慢消费者：`yes` 刷屏而浏览器不读，channel 以 slow_consumer 关闭，内存不增长。
+  9. 安全：token 重用返回 401；错误 secret 被拒；Origin 不匹配被拒；非 loopback 且无 TLS 时拒绝启动。
+  10. **broker 热更新**：以 v1→v2 两个制品（版本号盖章不同）测试。
+      - 活跃 shell 会话里预先写入标记，升级后会话还在，PID 不变。
+      - 终端自动重新 attach，设备上报 v2，升级记录为 succeeded。
+      - 升级期间进行中的 exec 被 drain，完成后才切换。
+  11. **broker 回滚**：坏制品（启动即退出，或协议号越界）会自动回到 v1，记录为 rolled_back，设备重新 online。
+  12. **gateway 热更新**：v1→v2 后 DB 数据（设备、会话记录）完好，broker 和 Web 客户端自动重连，tmux 会话不受影响。
+  13. **gateway 回滚**：坏制品（selfcheck 通过但启动后不 ready）会自动回到 v1，DB 快照恢复。
+  14. **热加载**：Web「重载配置」修改心跳周期后，5s 内收到 `config.applied{rev}`，心跳间隔随之变化，期间 connGen 不变（无连接重建）。
+  15. **故障注入（launcher）**：分别在 prepared / switched / confirming / rolling_back 各阶段 SIGKILL launcher 并重新拉起。
+      - 最终状态只能是 committed 或 rolled_back，`current` 链接有效。
+      - 回滚版本同样坏时进入 halted 并以非零码退出，不出现循环。
+  16. **迁移后回滚**：v2 带新迁移，ready 前崩溃。回滚后 DB 的 schema 版本等于 v1，且 v1 升级前写入的数据全部存在（逐行断言）。
+  17. **重复与并发**：同一设备连点两次升级，返回同一个 updateId；broker 升级进行中发起 gateway 自升级返回 409。
+  18. **升级中断线**：broker 处于 drain 时切断 WS，exec 被立即杀掉，升级继续完成；重连后 updates 行对账为 succeeded。
+  19. **信任链**：签名错误、sha256 不符、tgz 内含 `../x` 或 symlink 的制品都被拒绝，`releases/` 下无残留。
+  - 所有时限都写成常量，供测试注入为短值（待确认期 3s、drain 2s），保证用例在 CI 里能稳定跑完。
+- 手动验证：`node scripts/dev-local.mjs` 后在浏览器中依次检查设备列表、exec、终端、新建 codex，以及上传 v2 后一键升级 broker 和 gateway。
+- 清理检查：测试结束后不残留隔离 tmux socket，系统默认 tmux server 无变化。
+
