@@ -18,7 +18,9 @@
     "test": "vitest run --root ../.. packages/broker"
   },
   "dependencies": {
+    "@starhive/launcher": "workspace:*",
     "@starhive/protocol": "workspace:*",
+    "@starhive/release": "workspace:*",
     "node-pty": "1.1.0",
     "ws": "^8.23.0"
   },
