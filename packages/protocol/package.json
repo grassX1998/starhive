@@ -1,0 +1,27 @@
+{
+  "name": "@starhive/protocol",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "starhive gateway/broker/ui 协议 schema、帧编解码与常量（纯函数，不碰 IO）",
+  "license": "MIT",
+  "main": "./lib/index.js",
+  "types": "./lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "import": "./lib/index.js"
+    }
+  },
+  "files": [
+    "lib"
+  ],
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --dts --clean --out-dir lib",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "zod": "3.25.76"
+  }
+}
