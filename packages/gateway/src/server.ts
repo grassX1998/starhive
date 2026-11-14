@@ -1,0 +1,589 @@
+import { readFile } from 'node:fs/promises'
+import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http'
+import { extname, join, resolve, sep } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import type { Duplex } from 'node:stream'
+
+import {
+  brokerConfigParamsSchema,
+  brokerConfigSchema,
+  createJoinTokenRequestSchema,
+  createJoinTokenResponseSchema,
+  createSessionRequestSchema,
+  deviceListQuerySchema,
+  deviceListResponseSchema,
+  enrollRequestSchema,
+  enrollResponseSchema,
+  execRequestSchema,
+  execResponseSchema,
+  formatIssues,
+  killSessionResponseSchema,
+  listSessionsResponseSchema,
+  loginRequestSchema,
+  loginResponseSchema,
+  createSessionResponseSchema,
+  type ErrorCode,
+} from '@starhive/protocol'
+import { WebSocketServer } from 'ws'
+
+import {
+  buildSessionCookie,
+  clearSessionCookie,
+  parseCookie,
+  parseDeviceAuthorization,
+  ADMIN_COOKIE_NAME,
+  type Auth,
+} from './auth.js'
+import type { BrokerHub } from './brokerHub.js'
+import type { ConfigManager } from './config.js'
+import type { Store } from './store.js'
+import type { UiHub } from './uiHub.js'
+import { asProtocolError, type Clock, type Logger } from './types.js'
+
+const MAX_BODY_BYTES = 1024 * 1024
+
+const CONTENT_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
+}
+
+export interface HttpServerDeps {
+  webDir: string
+  store: Store
+  auth: Auth
+  config: ConfigManager
+  brokerHub: BrokerHub
+  uiHub: UiHub
+  logger: Logger
+  clock: Clock
+}
+
+export interface GatewayHttpServer {
+  server: HttpServer
+  listen(host: string, port: number): Promise<void>
+  close(): Promise<void>
+}
+
+class HttpError extends Error {
+  readonly status: number
+  readonly code: ErrorCode
+
+  constructor(status: number, code: ErrorCode, message: string) {
+    super(message)
+    this.status = status
+    this.code = code
+  }
+}
+
+function statusForCode(code: ErrorCode): number {
+  switch (code) {
+    case 'UNAUTHORIZED':
+      return 401
+    case 'NOT_FOUND':
+      return 404
+    case 'BAD_REQUEST':
+    case 'PROTOCOL_UNSUPPORTED':
+      return 400
+    case 'CONFLICT':
+    case 'BROKER_DISCONNECTED':
+    case 'BROKER_UPDATING':
+      return 409
+    case 'TIMEOUT':
+      return 504
+    default:
+      return 500
+  }
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body)
+  res.statusCode = status
+  res.setHeader('content-type', 'application/json; charset=utf-8')
+  res.setHeader('content-length', Buffer.byteLength(text))
+  res.setHeader('cache-control', 'no-store')
+  res.end(text)
+}
+
+function sendError(res: ServerResponse, status: number, code: ErrorCode, message: string): void {
+  sendJson(res, status, { error: { code, message } })
+}
+
+function ensureMethod(method: string, allowed: readonly string[]): void {
+  if (!allowed.includes(method)) {
+    throw new HttpError(405, 'BAD_REQUEST', `method ${method} not allowed`)
+  }
+}
+
+function requireSameOrigin(req: IncomingMessage): void {
+  const origin = req.headers.origin
+  const host = req.headers.host
+  if (!origin || !host) {
+    throw new HttpError(403, 'UNAUTHORIZED', 'origin and host headers are required')
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(origin)
+  } catch {
+    throw new HttpError(403, 'UNAUTHORIZED', 'invalid origin header')
+  }
+  if (parsed.host !== host) {
+    throw new HttpError(403, 'UNAUTHORIZED', 'origin does not match host')
+  }
+}
+
+function sameOrigin(req: IncomingMessage): boolean {
+  try {
+    requireSameOrigin(req)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function decodeParam(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    throw new HttpError(400, 'BAD_REQUEST', 'invalid path parameter')
+  }
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  return new Promise((resolveBody, rejectBody) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > MAX_BODY_BYTES) {
+        rejectBody(new HttpError(413, 'BAD_REQUEST', 'request body too large'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      if (size === 0) {
+        resolveBody(undefined)
+        return
+      }
+      try {
+        resolveBody(JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown)
+      } catch {
+        rejectBody(new HttpError(400, 'BAD_REQUEST', 'request body is not valid JSON'))
+      }
+    })
+    req.on('error', rejectBody)
+  })
+}
+
+function assertDto(schema: { safeParse: (value: unknown) => { success: boolean } }, value: unknown): void {
+  if (!schema.safeParse(value).success) {
+    throw new HttpError(500, 'INTERNAL', 'response DTO validation failed')
+  }
+}
+
+function requireAdmin(req: IncomingMessage, auth: Auth): void {
+  const cookie = parseCookie(req.headers.cookie, ADMIN_COOKIE_NAME)
+  if (cookie === undefined || !auth.verifySession(cookie)) {
+    throw new HttpError(401, 'UNAUTHORIZED', 'not authenticated')
+  }
+}
+
+function parsePayload<T>(
+  schema: { safeParse: (value: unknown) => { success: true; data: T } | { success: false; error: unknown } },
+  value: unknown,
+): T {
+  const parsed = schema.safeParse(value)
+  if (!parsed.success) {
+    const error = parsed.error as { issues?: unknown }
+    throw new HttpError(400, 'BAD_REQUEST', `invalid request: ${JSON.stringify(error.issues ?? error)}`)
+  }
+  return parsed.data
+}
+
+function placeholderHtml(): string {
+  return `<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>starhive gateway</title></head>
+<body style="font-family:system-ui,sans-serif;margin:3rem">
+<h1>starhive gateway</h1>
+<p>Web UI 尚未安装：<code>&lt;root&gt;/current/web</code> 不存在。</p>
+</body>
+</html>
+`
+}
+
+function contentTypeFor(pathname: string): string {
+  return CONTENT_TYPES[extname(pathname).toLowerCase()] ?? 'application/octet-stream'
+}
+
+function isInside(base: string, target: string): boolean {
+  return target === base || target.startsWith(base.endsWith(sep) ? base : `${base}${sep}`)
+}
+
+async function readIfExists(path: string): Promise<Buffer | undefined> {
+  try {
+    return await readFile(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    if ((error as NodeJS.ErrnoException).code === 'EISDIR') return undefined
+    throw error
+  }
+}
+
+async function serveStatic(
+  req: IncomingMessage,
+  res: ServerResponse,
+  webDir: string,
+  pathname: string,
+): Promise<void> {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    throw new HttpError(405, 'BAD_REQUEST', `method ${req.method ?? ''} not allowed`)
+  }
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(pathname)
+  } catch {
+    throw new HttpError(400, 'BAD_REQUEST', 'invalid path encoding')
+  }
+  if (decoded.includes('\0')) {
+    throw new HttpError(400, 'BAD_REQUEST', 'invalid path')
+  }
+
+  const relative = decoded.replace(/^\/+/, '')
+  const requested = relative === '' || relative.endsWith('/') ? join(relative, 'index.html') : relative
+  const target = resolve(webDir, requested)
+  if (!isInside(webDir, target)) {
+    throw new HttpError(400, 'BAD_REQUEST', 'path traversal is not allowed')
+  }
+
+  let body = await readIfExists(target)
+  if (body === undefined && extname(decoded) === '' && !decoded.endsWith('/')) {
+    // SPA fallback：无扩展名的前端路由回落到 index.html。
+    const fallback = resolve(webDir, 'index.html')
+    if (isInside(webDir, fallback)) body = await readIfExists(fallback)
+  }
+
+  if (body === undefined) {
+    if (extname(decoded) !== '') {
+      throw new HttpError(404, 'NOT_FOUND', `asset not found: /${relative}`)
+    }
+    body = Buffer.from(placeholderHtml())
+    res.statusCode = 200
+    res.setHeader('content-type', 'text/html; charset=utf-8')
+    res.setHeader('content-length', body.byteLength)
+    res.setHeader('cache-control', 'no-store')
+    res.end(req.method === 'HEAD' ? undefined : body)
+    return
+  }
+
+  res.statusCode = 200
+  res.setHeader('content-type', contentTypeFor(target))
+  res.setHeader('content-length', body.byteLength)
+  res.setHeader('cache-control', decoded.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache')
+  res.end(req.method === 'HEAD' ? undefined : body)
+}
+
+function rejectUpgrade(socket: Duplex, status: number, message: string): void {
+  socket.write(`HTTP/1.1 ${status} ${message}\r\nConnection: close\r\n\r\n`)
+  socket.destroy()
+}
+
+/** gateway 的 HTTP + WebSocket 入口。静态资源与 SPA fallback 同进程。 */
+export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
+  const webDir = resolve(deps.webDir)
+  const wssUi = new WebSocketServer({ noServer: true })
+  const wssBroker = new WebSocketServer({ noServer: true })
+
+  const server = createServer((req, res) => {
+    void handleRequest(req, res).catch(error => {
+      if (res.headersSent) {
+        res.destroy()
+        return
+      }
+      if (error instanceof HttpError) {
+        sendError(res, error.status, error.code, error.message)
+        return
+      }
+      const protocolError = asProtocolError(error)
+      deps.logger.error(`request failed: ${protocolError.message}`)
+      sendError(res, statusForCode(protocolError.code), protocolError.code, protocolError.message)
+    })
+  })
+
+  server.on('upgrade', (req, socket, head) => {
+    const pathname = new URL(req.url ?? '/', 'http://localhost').pathname
+
+    if (pathname === '/ws/ui') {
+      if (!sameOrigin(req)) {
+        rejectUpgrade(socket, 403, 'Forbidden')
+        return
+      }
+      const cookie = parseCookie(req.headers.cookie, ADMIN_COOKIE_NAME)
+      if (cookie === undefined || !deps.auth.verifySession(cookie)) {
+        rejectUpgrade(socket, 401, 'Unauthorized')
+        return
+      }
+      wssUi.handleUpgrade(req, socket, head, ws => deps.uiHub.attach(ws))
+      return
+    }
+
+    if (pathname === '/ws/broker') {
+      const credentials = parseDeviceAuthorization(req.headers.authorization)
+      const device =
+        credentials === undefined
+          ? undefined
+          : deps.auth.verifyDevice(credentials.deviceId, credentials.secret)
+      if (device === undefined) {
+        rejectUpgrade(socket, 401, 'Unauthorized')
+        return
+      }
+      wssBroker.handleUpgrade(req, socket, head, ws => deps.brokerHub.attach(ws, device.id))
+      return
+    }
+
+    rejectUpgrade(socket, 404, 'Not Found')
+  })
+
+  async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    const pathname = url.pathname
+    const method = req.method ?? 'GET'
+
+    if (pathname.startsWith('/api/')) {
+      // 浏览器写操作校验 Origin/Host；enroll 由设备凭 join token 调用，没有浏览器 Origin。
+      if (method !== 'GET' && method !== 'HEAD' && pathname !== '/api/enroll') {
+        requireSameOrigin(req)
+      }
+      await handleApi(req, res, url, pathname, method)
+      return
+    }
+
+    await serveStatic(req, res, webDir, pathname)
+  }
+
+  async function handleApi(
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    pathname: string,
+    method: string,
+  ): Promise<void> {
+    if (pathname === '/api/login') {
+      ensureMethod(method, ['POST'])
+      const body = parsePayload(loginRequestSchema, await readJsonBody(req))
+      const session = deps.auth.login(body.token)
+      if (session === undefined) {
+        throw new HttpError(401, 'UNAUTHORIZED', 'invalid admin token')
+      }
+      res.setHeader(
+        'set-cookie',
+        buildSessionCookie(session.cookieValue, Math.floor(deps.auth.adminSessionTtlMs / 1000)),
+      )
+      const payload = { expiresAt: session.expiresAt }
+      assertDto(loginResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
+    if (pathname === '/api/logout') {
+      ensureMethod(method, ['POST'])
+      const cookie = parseCookie(req.headers.cookie, ADMIN_COOKIE_NAME)
+      if (cookie !== undefined) deps.auth.logout(cookie)
+      res.setHeader('set-cookie', clearSessionCookie())
+      sendJson(res, 200, { ok: true })
+      return
+    }
+
+    if (pathname === '/api/join-tokens') {
+      ensureMethod(method, ['POST'])
+      requireAdmin(req, deps.auth)
+      const raw = await readJsonBody(req)
+      const body = parsePayload(createJoinTokenRequestSchema, raw ?? {})
+      const token = deps.auth.createJoinToken(body.ttlMs)
+      assertDto(createJoinTokenResponseSchema, token)
+      sendJson(res, 200, token)
+      return
+    }
+
+    if (pathname === '/api/enroll') {
+      ensureMethod(method, ['POST'])
+      const body = parsePayload(enrollRequestSchema, await readJsonBody(req))
+      const enrolled = deps.auth.enroll(body)
+      if (enrolled === undefined) {
+        throw new HttpError(401, 'UNAUTHORIZED', 'join token is invalid, expired, or already used')
+      }
+      assertDto(enrollResponseSchema, enrolled)
+      sendJson(res, 200, enrolled)
+      return
+    }
+
+    if (pathname === '/api/devices') {
+      ensureMethod(method, ['GET'])
+      requireAdmin(req, deps.auth)
+      const query: Record<string, string> = {}
+      for (const [key, value] of url.searchParams) {
+        if (key in query) throw new HttpError(400, 'BAD_REQUEST', `duplicate query parameter: ${key}`)
+        query[key] = value
+      }
+      const parsedQuery = deviceListQuerySchema.safeParse(query)
+      if (!parsedQuery.success) {
+        throw new HttpError(400, 'BAD_REQUEST', formatIssues(parsedQuery.error))
+      }
+      let devices = deps.brokerHub.listSummaries()
+      if (parsedQuery.data.status !== undefined) {
+        devices = devices.filter(device => device.status === parsedQuery.data.status)
+      }
+      const payload = { devices }
+      assertDto(deviceListResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
+    const execMatch = /^\/api\/devices\/([^/]+)\/exec$/.exec(pathname)
+    if (execMatch !== null) {
+      ensureMethod(method, ['POST'])
+      requireAdmin(req, deps.auth)
+      const deviceId = decodeParam(execMatch[1] as string)
+      if (deps.store.getDevice(deviceId) === undefined) {
+        throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+      }
+      const body = parsePayload(execRequestSchema, await readJsonBody(req))
+      if (!deps.brokerHub.isOnline(deviceId)) {
+        throw new HttpError(409, 'BROKER_DISCONNECTED', `device ${deviceId} is offline`)
+      }
+      const execId = randomUUID()
+      await deps.brokerHub.startExec(deviceId, execId, { execId, ...body })
+      const payload = { execId }
+      assertDto(execResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
+    const sessionsMatch = /^\/api\/devices\/([^/]+)\/sessions$/.exec(pathname)
+    if (sessionsMatch !== null) {
+      ensureMethod(method, ['GET', 'POST'])
+      requireAdmin(req, deps.auth)
+      const deviceId = decodeParam(sessionsMatch[1] as string)
+      if (deps.store.getDevice(deviceId) === undefined) {
+        throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+      }
+      if (!deps.brokerHub.isOnline(deviceId)) {
+        throw new HttpError(409, 'BROKER_DISCONNECTED', `device ${deviceId} is offline`)
+      }
+      if (method === 'GET') {
+        const result = await deps.brokerHub.request(deviceId, 'session.list', {})
+        const payload = { sessions: result.sessions }
+        assertDto(listSessionsResponseSchema, payload)
+        sendJson(res, 200, payload)
+        return
+      }
+      const body = parsePayload(createSessionRequestSchema, await readJsonBody(req))
+      const result = await deps.brokerHub.request(deviceId, 'session.create', body)
+      const payload = { session: result.session }
+      assertDto(createSessionResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
+    const sessionMatch = /^\/api\/devices\/([^/]+)\/sessions\/([^/]+)$/.exec(pathname)
+    if (sessionMatch !== null) {
+      ensureMethod(method, ['DELETE'])
+      requireAdmin(req, deps.auth)
+      const deviceId = decodeParam(sessionMatch[1] as string)
+      const name = decodeParam(sessionMatch[2] as string)
+      if (deps.store.getDevice(deviceId) === undefined) {
+        throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+      }
+      if (!deps.brokerHub.isOnline(deviceId)) {
+        throw new HttpError(409, 'BROKER_DISCONNECTED', `device ${deviceId} is offline`)
+      }
+      await deps.brokerHub.request(deviceId, 'session.kill', { name })
+      const payload = { ok: true as const }
+      assertDto(killSessionResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
+    if (pathname === '/api/config') {
+      ensureMethod(method, ['GET', 'PUT'])
+      requireAdmin(req, deps.auth)
+      if (method === 'GET') {
+        const payload = deps.config.get()
+        assertDto(brokerConfigSchema, payload)
+        sendJson(res, 200, payload)
+        return
+      }
+      const raw = await readJsonBody(req)
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new HttpError(400, 'BAD_REQUEST', 'request body must be an object with params')
+      }
+      const keys = Object.keys(raw)
+      if (keys.length !== 1 || keys[0] !== 'params') {
+        throw new HttpError(400, 'BAD_REQUEST', 'request body must be exactly {params}')
+      }
+      const params = parsePayload(brokerConfigParamsSchema, (raw as { params: unknown }).params)
+      const payload = deps.config.update(params)
+      assertDto(brokerConfigSchema, payload)
+      deps.brokerHub.broadcastConfig()
+      sendJson(res, 200, payload)
+      return
+    }
+
+    if (pathname === '/api/config/reload') {
+      ensureMethod(method, ['POST'])
+      requireAdmin(req, deps.auth)
+      const result = deps.config.reload()
+      if (result.changed) deps.brokerHub.broadcastConfig()
+      assertDto(brokerConfigSchema, result.config)
+      sendJson(res, 200, result.config)
+      return
+    }
+
+    throw new HttpError(404, 'NOT_FOUND', `unknown API route: ${method} ${pathname}`)
+  }
+
+  return {
+    server,
+    listen(host: string, port: number): Promise<void> {
+      return new Promise((resolveListen, rejectListen) => {
+        const onError = (error: Error) => {
+          server.off('listening', onListening)
+          rejectListen(error)
+        }
+        const onListening = () => {
+          server.off('error', onError)
+          resolveListen()
+        }
+        server.once('error', onError)
+        server.once('listening', onListening)
+        server.listen(port, host)
+      })
+    },
+    async close(): Promise<void> {
+      for (const client of [...wssUi.clients]) client.terminate()
+      for (const client of [...wssBroker.clients]) client.terminate()
+      wssUi.close()
+      wssBroker.close()
+      await new Promise<void>(resolveClose => {
+        server.close(() => resolveClose())
+        server.closeAllConnections()
+      })
+    },
+  }
+}
