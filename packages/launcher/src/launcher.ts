@@ -47,7 +47,7 @@ const GEN_FILE = 'launch-gen.json'
 const USAGE = `starhive launcher
 
 Usage:
-  node launcher.mjs --root <root> [options]
+  node launcher.mjs --root <root> [options] [-- <child args...>]
 
 Options:
   --root <path>             starhive root directory (required)
@@ -57,6 +57,9 @@ Options:
   --backoff-max-ms <ms>     restart backoff ceiling (default ${DEFAULT_BACKOFF_MAX_MS})
   --hook-timeout-ms <ms>    rollback hook timeout (default ${DEFAULT_HOOK_TIMEOUT_MS})
   --help, -h                show this help
+
+Arguments after \`--\` are passed verbatim to every \`current/main.mjs\` child
+(initial launch, exit-75 relaunch, committed restarts and post-rollback old version).
 
 Environment injected into the child:
   STARHIVE_ROOT             resolved root
@@ -70,6 +73,8 @@ export interface LauncherOptions {
   backoffMs: number
   backoffMaxMs: number
   hookTimeoutMs: number
+  /** Arguments after `--`, forwarded to every child launch. */
+  childArgs: string[]
 }
 
 type RunMode = 'normal' | 'confirming' | 'post_rollback' | 'rolling_back' | 'halted'
@@ -104,6 +109,7 @@ function parseArgs(argv: string[]): LauncherOptions & { help: boolean } {
     backoffMs: DEFAULT_BACKOFF_MS,
     backoffMaxMs: DEFAULT_BACKOFF_MAX_MS,
     hookTimeoutMs: DEFAULT_HOOK_TIMEOUT_MS,
+    childArgs: [],
   }
   let help = false
   type NumericKey = 'confirmMs' | 'termGraceMs' | 'backoffMs' | 'backoffMaxMs' | 'hookTimeoutMs'
@@ -116,6 +122,10 @@ function parseArgs(argv: string[]): LauncherOptions & { help: boolean } {
   }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i] ?? ''
+    if (arg === '--') {
+      options.childArgs = argv.slice(i + 1)
+      break
+    }
     if (arg === '--help' || arg === '-h') {
       help = true
       continue
@@ -542,7 +552,7 @@ class Launcher {
     }
     let child: ChildProcess
     try {
-      child = spawn(process.execPath, [entry], {
+      child = spawn(process.execPath, [entry, ...this.options.childArgs], {
         cwd: this.root,
         env,
         detached: true,

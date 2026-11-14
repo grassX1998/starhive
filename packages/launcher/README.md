@@ -9,7 +9,7 @@ starhive 的常驻启动器（gateway 与 broker 共用）。它不随业务版�
 ## 运行
 
 ```bash
-node launcher.mjs --root <root> [options]
+node launcher.mjs --root <root> [options] [-- <child args...>]
 
   --root <path>            starhive root（必填）
   --confirm-ms <ms>        切换后的待确认期，默认 30000
@@ -18,6 +18,15 @@ node launcher.mjs --root <root> [options]
   --backoff-max-ms <ms>    退避上限，默认 30000
   --hook-timeout-ms <ms>   回滚钩子超时，默认 30000
   --help, -h
+```
+
+`--` 之后的参数原样传给每次拉起的 `current/main.mjs`：首次启动、exit 75 后的
+重新拉起、committed 版本崩溃重启，以及回滚后拉起的旧版本都使用同一组参数。
+例如 broker 由 launcher 启动时需要显式传入子命令与运行参数：
+
+```bash
+node launcher.mjs --root ~/.local/share/starhive-broker2 -- run \
+  --tmux-socket starhive-dev --drain-ms 60000
 ```
 
 所有时限都可通过 CLI 注入（测试使用短值）。launcher 以 `detached: true` 启动子进程，

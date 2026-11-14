@@ -208,6 +208,9 @@ export const BEHAVIOR = {
   readyAndStay: `setTimeout(() => { ready(); event('ready_sent') }, 20)
 setInterval(() => {}, 1000)
 `,
+  readyAndReportArgs: `setTimeout(() => { event('child_args', { argv: process.argv.slice(2) }); ready(); event('ready_sent') }, 20)
+setInterval(() => {}, 1000)
+`,
   neverReady: `setInterval(() => {}, 1000)
 `,
   exitBeforeReady: `setTimeout(() => { event('exit_before_ready'); process.exit(1) }, 40)
@@ -320,6 +323,7 @@ export interface LauncherOverrides {
   backoffMs?: number
   backoffMaxMs?: number
   hookTimeoutMs?: number
+  childArgs?: string[]
 }
 
 export function startLauncher(root: string, overrides: LauncherOverrides = {}): LauncherHandle {
@@ -337,6 +341,9 @@ export function startLauncher(root: string, overrides: LauncherOverrides = {}): 
     String(overrides.backoffMaxMs ?? 500),
     '--hook-timeout-ms',
     String(overrides.hookTimeoutMs ?? 10_000),
+    ...(overrides.childArgs !== undefined && overrides.childArgs.length > 0
+      ? ['--', ...overrides.childArgs]
+      : []),
   ]
   const proc = spawn(process.execPath, args, {
     cwd: REPO_ROOT,
