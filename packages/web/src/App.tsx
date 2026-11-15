@@ -32,6 +32,7 @@ import {
   isNewerVersion,
   networkErrorText,
   sessionDisplayName,
+  sessionDisplayNames,
   terminalClosedText,
   terminalFailureText,
   updateHeadline,
@@ -893,6 +894,26 @@ export function App(props: AppProps): ReactNode {
     [brokerLatest],
   )
 
+  /** 显示名冲突时按创建时间稳定区分；标签随会话列表变化实时重算。 */
+  const sessionLabels = useMemo(() => {
+    const labels = new Map<string, string>()
+    for (const [deviceId, list] of Object.entries(state.sessions)) {
+      for (const [name, label] of sessionDisplayNames(list)) {
+        labels.set(tabKey(deviceId, name), label)
+      }
+    }
+    return labels
+  }, [state.sessions])
+
+  const resolvedTabs = useMemo(
+    () =>
+      state.tabs.map(tab => ({
+        ...tab,
+        displayName: sessionLabels.get(tab.key) ?? tab.displayName,
+      })),
+    [state.tabs, sessionLabels],
+  )
+
   const toggleDevice = (deviceId: string): void => {
     const opening = stateRef.current.expanded[deviceId] !== true
     dispatch({ type: 'toggle-device', deviceId })
@@ -957,10 +978,12 @@ export function App(props: AppProps): ReactNode {
     if (state.modal !== null) dispatch({ type: 'modal', modal: null })
     const device = stateRef.current.devices.find(item => item.deviceId === deviceId)
     const online = device?.status === 'online' && state.connection === 'open'
+    const label =
+      sessionLabels.get(tabKey(deviceId, session.name)) ?? sessionDisplayName(session)
     setMenu({
       x: event.clientX,
       y: event.clientY,
-      label: `${sessionDisplayName(session)} 的操作`,
+      label: `${label} 的操作`,
       items: [
         {
           label: '打开终端',
@@ -996,10 +1019,11 @@ export function App(props: AppProps): ReactNode {
     if (tab === undefined) return
     const device = stateRef.current.devices.find(item => item.deviceId === tab.deviceId)
     const online = device?.status === 'online' && state.connection === 'open'
+    const label = sessionLabels.get(key) ?? tab.displayName
     setMenu({
       x: event.clientX,
       y: event.clientY,
-      label: `${tab.displayName} 的标签操作`,
+      label: `${label} 的标签操作`,
       items: [
         { label: '关闭标签', icon: 'x', onSelect: () => closeTab(key) },
         {
@@ -1170,7 +1194,7 @@ export function App(props: AppProps): ReactNode {
 
         <main className="main">
           <Tabs
-            tabs={state.tabs}
+            tabs={resolvedTabs}
             activeTab={state.activeTab}
             devices={state.devices}
             connection={state.connection}
@@ -1214,7 +1238,7 @@ export function App(props: AppProps): ReactNode {
                 <div className="terminal-stack">
                   {connection === null
                     ? null
-                    : state.tabs.map(tab => (
+                    : resolvedTabs.map(tab => (
                         <TerminalView
                           key={tab.key}
                           tab={tab}
@@ -1377,7 +1401,8 @@ export function App(props: AppProps): ReactNode {
             )
             const device = state.devices.find(item => item.deviceId === modal.deviceId)
             const display =
-              session === undefined ? modal.session : sessionDisplayName(session)
+              sessionLabels.get(tabKey(modal.deviceId, modal.session)) ??
+              (session === undefined ? modal.session : sessionDisplayName(session))
             return (
               <Modal label="结束会话" onClose={() => dispatch({ type: 'modal', modal: null })}>
                 <div className="dh">

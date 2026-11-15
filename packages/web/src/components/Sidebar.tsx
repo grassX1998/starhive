@@ -5,6 +5,7 @@ import {
   deviceStatusText,
   relativeTime,
   sessionDisplayName,
+  sessionDisplayNames,
   type ConnectionPhase,
 } from '../copy'
 import { Icon } from '../icons'
@@ -173,6 +174,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
           const offline = device.status === 'offline'
           const dotClass = connection !== 'open' ? 'idle' : offline ? 'off' : ''
           const list = sessions[device.deviceId] ?? []
+          const labels = sessionDisplayNames(list)
           const isOpen = expanded[device.deviceId] ?? false
           const update = latestUpdateFor(updates, device.deviceId)
           const acked = update !== undefined && ackedUpdates.includes(update.updateId)
@@ -248,6 +250,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
                   ? list.map(session => {
                       const key = `${device.deviceId}\u0000${session.name}`
                       const opened = tabs.some(tab => tab.key === key)
+                      const label = labels.get(session.name) ?? sessionDisplayName(session)
                       return (
                         <div
                           key={session.name}
@@ -255,7 +258,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
                           role="treeitem"
                           aria-selected={activeTab === key}
                           tabIndex={0}
-                          title={`${offline ? '设备离线，恢复后可打开' : '单击打开终端'} · ${session.cwd}`}
+                          title={`${offline ? '设备离线，恢复后可打开' : '单击打开终端'} · ${label} · ${session.cwd}`}
                           onClick={() => {
                             if (!offline) props.onOpenSession(device.deviceId, session)
                           }}
@@ -267,7 +270,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
                           onContextMenu={event => props.onSessionMenu(event, device.deviceId, session)}
                         >
                           <Icon name={session.kind} />
-                          <span className="lbl">{sessionDisplayName(session)}</span>
+                          <span className="lbl">{label}</span>
                           {opened ? <span className="opened" title="已在标签中打开" /> : null}
                         </div>
                       )

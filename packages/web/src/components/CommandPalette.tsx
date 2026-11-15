@@ -5,6 +5,7 @@ import {
   KIND_LABEL,
   SESSION_KIND_ORDER,
   sessionDisplayName,
+  sessionDisplayNames,
   type ConnectionPhase,
 } from '../copy'
 import { Icon, type IconName } from '../icons'
@@ -54,11 +55,13 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
   const items = useMemo<PaletteItem[]>(() => {
     const result: PaletteItem[] = []
     for (const device of props.devices) {
-      for (const session of props.sessions[device.deviceId] ?? []) {
+      const list = props.sessions[device.deviceId] ?? []
+      const labels = sessionDisplayNames(list)
+      for (const session of list) {
         result.push({
           group: '会话',
           icon: session.kind,
-          title: sessionDisplayName(session),
+          title: labels.get(session.name) ?? sessionDisplayName(session),
           meta: device.hostname,
           disabled: device.status !== 'online' || props.connection !== 'open',
           run: () => props.onOpenSession(device.deviceId, session),
