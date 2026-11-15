@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import {
+  deviceToolsSchema,
   emptyObjectSchema,
   execExitReasonSchema,
   execStreamSchema,
@@ -42,6 +43,7 @@ export const helloBodySchema = z
     arch: nonEmptyStringSchema,
     /** 设备用户 home 目录（Web 新建会话的默认工作目录）。 */
     home: nonEmptyStringSchema.optional(),
+    tools: deviceToolsSchema.optional(),
     update: updateReceiptSchema.optional(),
   })
   .strict()

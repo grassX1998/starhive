@@ -170,6 +170,11 @@ export const updateAvailableSchema = z.object({ version: nonEmptyStringSchema })
 
 export type UpdateAvailable = z.infer<typeof updateAvailableSchema>
 
+/** 设备上可用的 agent 工具（broker 用登录 shell 的 PATH 检测）。 */
+export const deviceToolsSchema = z.object({ codex: z.boolean(), claude: z.boolean() }).strict()
+
+export type DeviceTools = z.infer<typeof deviceToolsSchema>
+
 /** 设备列表项（GET /api/devices 与 /ws/ui 推送共用）。 */
 export const deviceSummarySchema = z
   .object({
@@ -186,6 +191,7 @@ export const deviceSummarySchema = z
     update: updateReceiptSchema.optional(),
     home: nonEmptyStringSchema.optional(),
     updateAvailable: updateAvailableSchema.optional(),
+    tools: deviceToolsSchema.optional(),
   })
   .strict()
 
