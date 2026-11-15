@@ -32,6 +32,8 @@ export interface CreateBrokerOptions {
   hostname?: string
   os?: string
   arch?: string
+  /** hello 上报的设备 home 与 `~` 展开目标；默认 os.homedir()。 */
+  home?: string
   logger?: Logger
   pendingUpdateReceipt?: PendingUpdateReceipt
   onUpdateReceiptReported?: (txnId: string) => void
@@ -81,6 +83,7 @@ export function createBroker(options: CreateBrokerOptions): Broker {
         hostname: options.hostname ?? osHostname(),
         os: options.os ?? osPlatform(),
         arch: options.arch ?? osArch(),
+        ...(options.home !== undefined ? { home: options.home } : {}),
         logger: options.logger ?? createConsoleLogger(),
         ...(options.pendingUpdateReceipt !== undefined
           ? { pendingUpdateReceipt: options.pendingUpdateReceipt }
@@ -105,7 +108,7 @@ export function createBroker(options: CreateBrokerOptions): Broker {
   }
 }
 
-export { BrokerClient, BrokerRequestError, DEFAULT_TIMEOUTS } from './client.js'
+export { BrokerClient, BrokerRequestError, DEFAULT_TIMEOUTS, expandHomeCwd, resolveSessionCwd } from './client.js'
 export type {
   BrokerClientOptions,
   BrokerClientState,

@@ -8,7 +8,7 @@ import { BrokerHub } from './brokerHub.js'
 import { ReleasesHub, readCurrentVersion, type UpdateTimeouts } from './releases.js'
 import { createHttpServer } from './server.js'
 import { Store } from './store.js'
-import { consoleLogger, type Clock, type Logger } from './types.js'
+import { consoleLogger, nowIso, type Clock, type Logger } from './types.js'
 import { UiHub } from './uiHub.js'
 
 export const DEFAULT_HOST = '127.0.0.1'
@@ -86,6 +86,8 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
 
   const clock = options.clock ?? Date.now
   const logger = options.logger ?? consoleLogger()
+  const startedAt = nowIso(clock)
+  const getGatewayVersion = (): string => readCurrentVersion(root)
   const timeouts: GatewayTimeouts = {
     adminSessionTtlMs: DEFAULT_ADMIN_SESSION_TTL_MS,
     joinTokenTtlMs: DEFAULT_JOIN_TOKEN_TTL_MS,
@@ -142,6 +144,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       },
       onUpdateProgress: (deviceId, body) => releasesHub?.onUpdateProgress(deviceId, body),
       onUpdateFailed: (deviceId, body) => releasesHub?.onUpdateFailed(deviceId, body),
+      getUpdateAvailable: version => releasesHub?.getUpdateAvailable('broker', version),
       isMaintenance: () => releasesHub?.isMaintenance() ?? false,
     })
     uiHub = new UiHub({
@@ -162,8 +165,19 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       brokerHub,
       clock,
       logger,
-      getGatewayVersion: () => readCurrentVersion(root),
-      onUpdateStatus: update => uiHub?.updateStatus(update),
+      getGatewayVersion,
+      onUpdateStatus: update => {
+        uiHub?.updateStatus(update)
+        // 升级完成（含回滚/失败）后设备版本可能变化，重算 updateAvailable 并推送。
+        if (
+          update.status === 'succeeded' ||
+          update.status === 'failed' ||
+          update.status === 'rolled_back' ||
+          update.status === 'halted'
+        ) {
+          brokerHub.refreshSummaries()
+        }
+      },
       ...(options.updateTimeouts !== undefined ? { timeouts: options.updateTimeouts } : {}),
     })
     releasesHub.reconcileStartup()
@@ -177,6 +191,8 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       uiHub,
       releases: releasesHub,
       isMaintenance: () => releasesHub?.isMaintenance() ?? false,
+      getGatewayVersion,
+      startedAt,
       logger,
       clock,
     })

@@ -1,4 +1,6 @@
-import { arch as osArch, hostname as osHostname, platform as osPlatform } from 'node:os'
+import { statSync } from 'node:fs'
+import { arch as osArch, homedir as osHomedir, hostname as osHostname, platform as osPlatform } from 'node:os'
+import { join } from 'node:path'
 
 import {
   MAX_BINARY_FRAME_BYTES,
@@ -95,6 +97,8 @@ export interface BrokerClientOptions {
   hostname?: string
   os?: string
   arch?: string
+  /** 设备用户 home；默认 os.homedir()，供 hello 上报与 `~` 展开（测试可注入）。 */
+  home?: string
   logger?: Logger
   /** 启动时读取的 hello.update 回执；hello 被接受后视为 gateway 已确认。 */
   pendingUpdateReceipt?: PendingUpdateReceipt
@@ -156,6 +160,28 @@ function toProtocolError(error: unknown): ProtocolError {
   return protocolError('INTERNAL', String(error))
 }
 
+/** `~` / `~/...` 展开为设备 home；`~user` 不做展开。 */
+export function expandHomeCwd(cwd: string, home: string): string {
+  if (cwd === '~') return home
+  if (cwd.startsWith('~/')) return join(home, cwd.slice(2))
+  return cwd
+}
+
+/** session.create 的工作目录：展开 `~` 并校验目录存在，错误信息面向人。 */
+export function resolveSessionCwd(cwd: string, home: string): string {
+  const expanded = expandHomeCwd(cwd, home)
+  let stats
+  try {
+    stats = statSync(expanded)
+  } catch {
+    throw new BrokerRequestError('BAD_REQUEST', `目录不存在：${expanded}`)
+  }
+  if (!stats.isDirectory()) {
+    throw new BrokerRequestError('BAD_REQUEST', `不是目录：${expanded}`)
+  }
+  return expanded
+}
+
 /**
  * broker 出站客户端：连接 gateway /ws/broker，维护 hello/心跳/配置，
  * 分发 gateway 请求到 exec / tmux / terminal 模块。
@@ -173,6 +199,7 @@ export class BrokerClient {
   private readonly hostname: string
   private readonly os: string
   private readonly arch: string
+  private readonly home: string
   private readonly logger: Logger
   private readonly root: string | null
   private readonly updater: Updater | null
@@ -216,6 +243,7 @@ export class BrokerClient {
     this.hostname = options.hostname ?? osHostname()
     this.os = options.os ?? osPlatform()
     this.arch = options.arch ?? osArch()
+    this.home = options.home ?? osHomedir()
     this.logger = options.logger ?? silentLogger
     this.root = options.root ?? null
     this.onReady = options.onReady
@@ -397,6 +425,7 @@ export class BrokerClient {
       hostname: this.hostname,
       os: this.os,
       arch: this.arch,
+      home: this.home,
       ...(this.pendingUpdateReceipt !== null
         ? { update: this.pendingUpdateReceipt.receipt }
         : {}),
@@ -645,7 +674,12 @@ export class BrokerClient {
       case 'session.list':
         return { sessions: await this.tmux.list() }
       case 'session.create':
-        return { session: await this.tmux.create(frame.body) }
+        return {
+          session: await this.tmux.create({
+            ...frame.body,
+            cwd: resolveSessionCwd(frame.body.cwd, this.home),
+          }),
+        }
       case 'session.kill':
         await this.tmux.kill(frame.body.name)
         return {}

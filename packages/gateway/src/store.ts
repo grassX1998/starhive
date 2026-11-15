@@ -12,6 +12,8 @@ export interface DeviceRow {
   os: string
   arch: string
   configRevApplied: number | null
+  /** 设备用户 home 目录（broker hello 上报）；旧设备可能为 null。 */
+  home: string | null
 }
 
 export interface DeviceInsert {
@@ -24,6 +26,7 @@ export interface DeviceInsert {
   os: string
   arch: string
   configRevApplied: number | null
+  home?: string | null
 }
 
 export interface DeviceHelloUpdate {
@@ -32,6 +35,8 @@ export interface DeviceHelloUpdate {
   os: string
   arch: string
   lastSeenAt: string
+  /** 省略时保留已持久化的 home（兼容旧 broker）。 */
+  home?: string | null
 }
 
 export interface UpdateRow {
@@ -140,6 +145,12 @@ const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 4,
+    sql: `
+      ALTER TABLE devices ADD COLUMN home TEXT;
+    `,
+  },
 ] as const
 
 function asString(value: unknown): string {
@@ -165,6 +176,7 @@ function toDeviceRow(row: Record<string, unknown>): DeviceRow {
     os: asString(row.os),
     arch: asString(row.arch),
     configRevApplied: asNullableNumber(row.config_rev_applied),
+    home: asNullableString(row.home),
   }
 }
 
@@ -236,8 +248,8 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO devices
-          (id, hostname, secret_hash, created_at, last_seen_at, version, os, arch, config_rev_applied)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, hostname, secret_hash, created_at, last_seen_at, version, os, arch, config_rev_applied, home)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         device.id,
@@ -249,6 +261,7 @@ export class Store {
         device.os,
         device.arch,
         device.configRevApplied,
+        device.home ?? null,
       )
   }
 
@@ -265,10 +278,19 @@ export class Store {
     this.db
       .prepare(
         `UPDATE devices
-            SET hostname = ?, version = ?, os = ?, arch = ?, last_seen_at = ?
+            SET hostname = ?, version = ?, os = ?, arch = ?, last_seen_at = ?,
+                home = COALESCE(?, home)
           WHERE id = ?`,
       )
-      .run(hello.hostname, hello.version, hello.os, hello.arch, hello.lastSeenAt, id)
+      .run(
+        hello.hostname,
+        hello.version,
+        hello.os,
+        hello.arch,
+        hello.lastSeenAt,
+        hello.home ?? null,
+        id,
+      )
   }
 
   touchDevice(id: string, lastSeenAt: string): void {
@@ -326,8 +348,8 @@ export class Store {
       this.db
         .prepare(
           `INSERT INTO devices
-            (id, hostname, secret_hash, created_at, last_seen_at, version, os, arch, config_rev_applied)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            (id, hostname, secret_hash, created_at, last_seen_at, version, os, arch, config_rev_applied, home)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           args.device.id,
@@ -339,6 +361,7 @@ export class Store {
           args.device.os,
           args.device.arch,
           args.device.configRevApplied,
+          args.device.home ?? null,
         )
       this.db.exec('COMMIT')
       return true
