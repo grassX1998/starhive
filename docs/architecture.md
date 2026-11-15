@@ -248,3 +248,65 @@ broker（每台设备）──WS──▶ gateway
 - 关闭标签只发 `term.close`，不结束会话；「结束会话」走 `DELETE`，并需要二次确认。写操作一律不自动重放。
 
 为 v2 补的接口（向后兼容）：`GET /api/gateway`（运行版本、协议、启动时间、可用更新）；`DeviceSummary.home`、`DeviceSummary.updateAvailable`（服务端判定）；`hello.home`；`resume` 响应的 `failedTerminals`（带失败原因）。
+
+## 7. 部署：TLS、ZeroTier 开放、设备安装与 systemd（第二期）
+
+用户裁定（2026-11-15）：加 TLS 并对 ZeroTier 内网开放；在 gpu-node 上安装新 broker 接入；gateway 与 broker 用 systemd user unit 托管；旧资产已全部删除。
+
+### 7.1 拓扑与端口
+- gateway（hub）跑在 hub-node，监听 `https://192.0.2.13:8443`（HTTPS + WSS，同一端口）。ZT 内网其他机器用浏览器访问这个地址。
+- 本机开发环境 `pnpm dev` 保持 `127.0.0.1:18080` 明文，与生产互不影响。
+- 设备：gpu-node 必装；hub-node 自身也装一个 broker 作为设备，这样 hub 所在机器也能开会话。
+
+### 7.2 证书：gateway 自管私有 CA
+- `starhive-gateway tls init --san 192.0.2.13 [--san …]` 调用系统 `openssl` 生成私有 CA 和服务器证书，放在 `<hub>/state/tls/`：
+  - CA：私钥 0600，有效期 10 年。
+  - 服务器证书：SAN 包含 192.0.2.13、127.0.0.1、localhost 和配置的名字，有效期 397 天，**续签复用同一把服务器私钥**（公钥固定，便于钉扎）。
+  - 启动时检查，剩余不足 30 天自动续签；SIGHUP 时热加载证书。
+- 监听规则不变：非 loopback 必须有 TLS。启用 TLS 时 cookie 加 `Secure`。
+- 浏览器信任：`GET /ca.crt` 公开下载 CA，设置页给出 CA 指纹和安装说明。装一次 CA 之后不再有警告；不装也能用，只是浏览器会提示风险。
+
+### 7.3 设备首次接入（钉扎引导，无需预先信任 CA）
+- Web「添加设备」给出一行命令：
+  `curl -fsSk --pinnedpubkey 'sha256//<服务器公钥哈希>' https://192.0.2.13:8443/install.sh | sh -s -- --token <一次性令牌>`
+  - `--pinnedpubkey` 钉住服务器公钥，所以下载到的 install.sh 是可信的，不怕中间人。
+- install.sh 由 gateway 动态生成，内嵌 CA 证书 PEM、release 签名公钥，以及固定的 gateway 地址。之后所有请求都用 `--cacert` 做正常校验，按以下步骤执行：
+  1. 检查平台（仅 linux-x64）、curl、openssl、tmux。
+  2. 下载 runtime（Node 单文件）、launcher、最新 broker 制品（tgz + manifest + sig）。下载接口凭 join token 鉴权，**不消耗**令牌。
+  3. 用 openssl 验 ed25519 签名，用 sha256sum 比对 manifest。
+  4. 安装到 `~/.local/share/starhive-broker2/{runtime/node, launcher.mjs, releases/<ver>, current, state/trust.json, state/gateway-ca.pem}`。
+  5. 运行 `node current/main.mjs enroll --gateway https://… --token … --ca <pem>`，此时消耗令牌。
+  6. 写入 systemd unit，然后 `daemon-reload` 并 `enable --now`。
+  7. 输出「已接入：<hostname>」。
+- 重复运行：已有凭据时跳过 enroll，只修复安装（覆盖 runtime/launcher/unit），整个过程幂等。
+- broker 连接 gateway：`wss://`，`ca` 取 `state/gateway-ca.pem`，严格校验证书。
+
+### 7.4 运行时制品
+- `build-release` 新增 runtime 制品 `starhive-runtime-node-<nodeVersion>-linux-x64.tgz`，内容是构建机上 `/usr/bin/node` 的实体拷贝（只依赖 libc/libstdc++ 等系统库），同样签名。
+- runtime 不随 broker 热更新，只在 install.sh 重跑时更新。
+- 设备侧 launcher 与 broker 都由 `<root>/runtime/node` 运行；hub 侧用系统 node。
+
+### 7.5 systemd user unit
+- **hub**：`starhive-hub.service`
+  - `ExecStart=/usr/bin/node %h/.local/share/starhive-hub/launcher.mjs --root %h/.local/share/starhive-hub -- --host 192.0.2.13 --port 8443`
+  - `Restart=always`、`RestartSec=5`（开机时 ZT 地址可能还没就绪，靠重试等它出现）。
+  - launcher halted 时用专用退出码 **78**，配 `RestartPreventExitStatus=78`，避免无意义的重启循环。
+  - `KillMode=mixed`、`TimeoutStopSec=30`、`UMask=0077`、`NoNewPrivileges=true`。
+- **设备侧 tmux**：`starhive-tmux.service`
+  - `Type=forking`
+  - `ExecStart=/usr/bin/tmux -L starhive2 -f /dev/null start-server ; set -g exit-empty off ; set -g status off`
+  - `ExecStop=tmux -L starhive2 kill-server`
+  - 会话进程归属 tmux unit 的 cgroup。**重启 broker unit 不会杀掉会话**；停 tmux unit 才会结束全部会话。
+- **设备侧 broker**：`starhive-broker.service`
+  - `Wants`/`After=starhive-tmux.service`
+  - `ExecStart=%h/.local/share/starhive-broker2/runtime/node %h/.local/share/starhive-broker2/launcher.mjs --root … -- run --tmux-socket starhive2`
+  - `Restart=always`、`RestartPreventExitStatus=78`、`KillMode=mixed`
+- 两台机器 linger 均已开启，开机后无需登录即自启。
+
+### 7.6 工具可用性
+- broker 的 hello 携带 `tools: {codex: bool, claude: bool}`（`command -v` 检测，PATH 取登录 shell 的）。
+- Web 新会话里不可用的类型置灰，提示「这台设备上没有安装 Claude」。gpu-node 目前两者都没有。
+
+### 7.7 生产安装
+- `scripts/install-hub.mjs`：在 hub 机器上构建并签名制品，安装 launcher、gateway release、tls init、trust，上传 broker 与 runtime 制品，写入 hub unit 并 `enable --now`。整个过程幂等。
+- 打印 Web 地址、管理员令牌文件路径（不打印内容）和 CA 指纹。
