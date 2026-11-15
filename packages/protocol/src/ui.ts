@@ -10,7 +10,7 @@ import {
   updateRecordSchema,
   u32Schema,
 } from './common.js'
-import type { ProtocolError } from './errors.js'
+import { protocolErrorSchema, type ProtocolError } from './errors.js'
 import {
   envelopeSchema,
   formatIssues,
@@ -57,11 +57,21 @@ export const resumedTerminalSchema = z
   })
   .strict()
 
+/** resume 时未能重开的终端及原因（如会话已不存在、设备离线）。 */
+export const failedTerminalSchema = z
+  .object({
+    deviceId: nonEmptyStringSchema,
+    session: nonEmptyStringSchema,
+    error: protocolErrorSchema,
+  })
+  .strict()
+
 export const resumeResponseSchema = z
   .object({
     devices: z.array(deviceSummarySchema),
     updates: z.array(updateRecordSchema),
     terminals: z.array(resumedTerminalSchema),
+    failedTerminals: z.array(failedTerminalSchema).optional(),
   })
   .strict()
 

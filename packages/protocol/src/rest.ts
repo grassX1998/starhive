@@ -7,11 +7,22 @@ import {
   sessionInfoSchema,
   sessionKindSchema,
   timestampSchema,
+  updateAvailableSchema,
   updateRecordSchema,
   updateStatusSchema,
 } from './common.js'
 import { protocolErrorSchema } from './errors.js'
 import { brokerConfigParamsSchema, brokerConfigSchema } from './broker.js'
+
+/** GET /api/gateway：gateway 当前运行版本与可用更新（管理员）。 */
+export const gatewayInfoResponseSchema = z
+  .object({
+    version: nonEmptyStringSchema,
+    protocol: z.number().int().positive(),
+    startedAt: timestampSchema,
+    updateAvailable: updateAvailableSchema.optional(),
+  })
+  .strict()
 
 /** POST /api/login */
 export const loginRequestSchema = z
