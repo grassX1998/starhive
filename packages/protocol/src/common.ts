@@ -165,6 +165,11 @@ export const deviceStatusSchema = z.enum(DEVICE_STATUSES)
 
 export type DeviceStatus = z.infer<typeof deviceStatusSchema>
 
+/** 服务端判定的可用更新（制品仓库中比当前运行版本更新、协议兼容的最新版本）。 */
+export const updateAvailableSchema = z.object({ version: nonEmptyStringSchema }).strict()
+
+export type UpdateAvailable = z.infer<typeof updateAvailableSchema>
+
 /** 设备列表项（GET /api/devices 与 /ws/ui 推送共用）。 */
 export const deviceSummarySchema = z
   .object({
@@ -179,6 +184,8 @@ export const deviceSummarySchema = z
     metrics: metricsSchema.optional(),
     configRev: z.number().int().nonnegative().optional(),
     update: updateReceiptSchema.optional(),
+    home: nonEmptyStringSchema.optional(),
+    updateAvailable: updateAvailableSchema.optional(),
   })
   .strict()
 

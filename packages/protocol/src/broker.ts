@@ -40,6 +40,8 @@ export const helloBodySchema = z
     hostname: nonEmptyStringSchema,
     os: nonEmptyStringSchema,
     arch: nonEmptyStringSchema,
+    /** 设备用户 home 目录（Web 新建会话的默认工作目录）。 */
+    home: nonEmptyStringSchema.optional(),
     update: updateReceiptSchema.optional(),
   })
   .strict()
