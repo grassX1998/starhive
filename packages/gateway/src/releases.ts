@@ -78,8 +78,13 @@ interface TrustFile {
   keys: TrustedKey[]
 }
 
+/** 制品仓库接受的种类。runtime/launcher 是第二期安装制品；协议 DTO 仍只有 gateway/broker。 */
+export const HUB_ARTIFACT_KINDS = ['gateway', 'broker', 'runtime', 'launcher'] as const
+
+export type HubArtifactKind = (typeof HUB_ARTIFACT_KINDS)[number]
+
 export interface StoredArtifact extends ArtifactManifest {
-  kind: ArtifactKind
+  kind: HubArtifactKind
   signerFingerprint: string
   uploadedAt: string
   sizeBytes: number
@@ -100,11 +105,15 @@ export class ReleasesError extends Error {
   }
 }
 
-/** 对外 DTO（不含本地路径）。 */
+/** 对外 DTO（不含本地路径）；协议 DTO 只接受 gateway/broker。 */
 export function artifactInfo(artifact: StoredArtifact): ArtifactInfo {
+  if (!isProtocolArtifactKind(artifact.kind)) {
+    throw new Error(`artifact kind ${artifact.kind} is not part of the protocol DTO`)
+  }
+  const kind: ArtifactKind = artifact.kind
   return {
     name: artifact.name,
-    kind: artifact.kind,
+    kind,
     version: artifact.version,
     protocol: artifact.protocol,
     sha256: artifact.sha256,
@@ -122,12 +131,19 @@ function artifactsDir(root: string): string {
   return join(stateDir(root), 'artifacts')
 }
 
-/** manifest.name 归一化为 gateway/broker；其他名字不接受为可升级制品。 */
-export function artifactKindOf(name: string): ArtifactKind | undefined {
+/** manifest.name 归一化为制品 kind；runtime/launcher 也作为签名制品管理。 */
+export function artifactKindOf(name: string): HubArtifactKind | undefined {
   const base = name.startsWith('@') ? (name.split('/')[1] ?? '') : name
   if (base === 'gateway' || base === 'starhive-gateway') return 'gateway'
   if (base === 'broker' || base === 'starhive-broker') return 'broker'
+  if (base === 'runtime' || base === 'starhive-runtime') return 'runtime'
+  if (base === 'launcher' || base === 'starhive-launcher') return 'launcher'
   return undefined
+}
+
+/** 协议 DTO（artifactInfoSchema）只认 gateway/broker。 */
+export function isProtocolArtifactKind(kind: HubArtifactKind): kind is ArtifactKind {
+  return kind === 'gateway' || kind === 'broker'
 }
 
 function safeDirectoryName(name: string): string {
@@ -370,8 +386,14 @@ export class ReleasesHub {
     return artifacts.sort((a, b) => a.uploadedAt.localeCompare(b.uploadedAt))
   }
 
-  getArtifact(kind: ArtifactKind, version: string): StoredArtifact | undefined {
+  getArtifact(kind: HubArtifactKind, version: string): StoredArtifact | undefined {
     return this.listArtifacts().find(artifact => artifact.kind === kind && artifact.version === version)
+  }
+
+  /** 某类制品中最近上传的一个（安装脚本下载最新 runtime/launcher/broker 用）。 */
+  latestArtifact(kind: HubArtifactKind): StoredArtifact | undefined {
+    const artifacts = this.listArtifacts().filter(artifact => artifact.kind === kind)
+    return artifacts.at(-1)
   }
 
   /**
@@ -428,7 +450,7 @@ export class ReleasesHub {
       if (kind === undefined) {
         throw new ReleasesError(
           'BAD_REQUEST',
-          `artifact name ${manifest.name} is not gateway or broker`,
+          `artifact name ${manifest.name} is not gateway, broker, runtime or launcher`,
         )
       }
       assertSafeVersion(manifest.version)

@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 
-import type { UpdateStatus } from '@starhive/protocol'
+import { deviceToolsSchema, type DeviceTools, type UpdateStatus } from '@starhive/protocol'
 
 export interface DeviceRow {
   id: string
@@ -14,6 +14,8 @@ export interface DeviceRow {
   configRevApplied: number | null
   /** 设备用户 home 目录（broker hello 上报）；旧设备可能为 null。 */
   home: string | null
+  /** broker hello 上报的 agent 工具可用性；旧设备可能为 null。 */
+  tools: DeviceTools | null
 }
 
 export interface DeviceInsert {
@@ -27,6 +29,7 @@ export interface DeviceInsert {
   arch: string
   configRevApplied: number | null
   home?: string | null
+  tools?: DeviceTools | null
 }
 
 export interface DeviceHelloUpdate {
@@ -37,6 +40,8 @@ export interface DeviceHelloUpdate {
   lastSeenAt: string
   /** 省略时保留已持久化的 home（兼容旧 broker）。 */
   home?: string | null
+  /** 省略时保留已持久化的 tools（兼容旧 broker）。 */
+  tools?: DeviceTools | null
 }
 
 export interface UpdateRow {
@@ -151,6 +156,12 @@ const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE devices ADD COLUMN home TEXT;
     `,
   },
+  {
+    version: 5,
+    sql: `
+      ALTER TABLE devices ADD COLUMN tools TEXT;
+    `,
+  },
 ] as const
 
 function asString(value: unknown): string {
@@ -165,6 +176,16 @@ function asNullableNumber(value: unknown): number | null {
   return value === null || value === undefined ? null : Number(value)
 }
 
+function asTools(value: unknown): DeviceTools | null {
+  if (typeof value !== 'string' || value === '') return null
+  try {
+    const parsed = deviceToolsSchema.safeParse(JSON.parse(value) as unknown)
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
 function toDeviceRow(row: Record<string, unknown>): DeviceRow {
   return {
     id: asString(row.id),
@@ -177,6 +198,7 @@ function toDeviceRow(row: Record<string, unknown>): DeviceRow {
     arch: asString(row.arch),
     configRevApplied: asNullableNumber(row.config_rev_applied),
     home: asNullableString(row.home),
+    tools: asTools(row.tools),
   }
 }
 
@@ -248,8 +270,8 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO devices
-          (id, hostname, secret_hash, created_at, last_seen_at, version, os, arch, config_rev_applied, home)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, hostname, secret_hash, created_at, last_seen_at, version, os, arch, config_rev_applied, home, tools)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         device.id,
@@ -262,6 +284,7 @@ export class Store {
         device.arch,
         device.configRevApplied,
         device.home ?? null,
+        device.tools === undefined || device.tools === null ? null : JSON.stringify(device.tools),
       )
   }
 
@@ -279,7 +302,8 @@ export class Store {
       .prepare(
         `UPDATE devices
             SET hostname = ?, version = ?, os = ?, arch = ?, last_seen_at = ?,
-                home = COALESCE(?, home)
+                home = COALESCE(?, home),
+                tools = COALESCE(?, tools)
           WHERE id = ?`,
       )
       .run(
@@ -289,8 +313,15 @@ export class Store {
         hello.arch,
         hello.lastSeenAt,
         hello.home ?? null,
+        hello.tools === undefined || hello.tools === null ? null : JSON.stringify(hello.tools),
         id,
       )
+  }
+
+  /** 移除设备（吊销凭据）：设备行与凭据摘要一并删除。 */
+  deleteDevice(id: string): boolean {
+    const result = this.db.prepare('DELETE FROM devices WHERE id = ?').run(id)
+    return Number(result.changes) > 0
   }
 
   touchDevice(id: string, lastSeenAt: string): void {
@@ -323,6 +354,14 @@ export class Store {
       .run(token.hash, token.createdAt, token.expiresAt)
   }
 
+  /** join token 是否仍可用（未使用且未过期）；用于安装脚本与下载鉴权，不消费令牌。 */
+  isJoinTokenUsable(hash: string, now: string): boolean {
+    const row = this.db
+      .prepare('SELECT hash FROM join_tokens WHERE hash = ? AND used_at IS NULL AND expires_at > ?')
+      .get(hash, now)
+    return row !== undefined
+  }
+
   /**
    * 原子消费 join token 并创建设备。
    * 单条条件 UPDATE 的结果（changes）决定是否消费成功；token 消费与设备插入同一事务。
@@ -348,8 +387,8 @@ export class Store {
       this.db
         .prepare(
           `INSERT INTO devices
-            (id, hostname, secret_hash, created_at, last_seen_at, version, os, arch, config_rev_applied, home)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            (id, hostname, secret_hash, created_at, last_seen_at, version, os, arch, config_rev_applied, home, tools)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           args.device.id,
@@ -362,6 +401,9 @@ export class Store {
           args.device.arch,
           args.device.configRevApplied,
           args.device.home ?? null,
+          args.device.tools === undefined || args.device.tools === null
+            ? null
+            : JSON.stringify(args.device.tools),
         )
       this.db.exec('COMMIT')
       return true

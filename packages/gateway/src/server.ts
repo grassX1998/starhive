@@ -1,5 +1,11 @@
 import { readFile } from 'node:fs/promises'
-import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http'
+import {
+  createServer as createNodeHttpServer,
+  type IncomingMessage,
+  type Server as HttpServer,
+  type ServerResponse,
+} from 'node:http'
+import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
 import { extname, join, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Duplex } from 'node:stream'
@@ -30,6 +36,7 @@ import {
   logoutResponseSchema,
   PROTOCOL_VERSION,
   createSessionResponseSchema,
+  removeDeviceResponseSchema,
   updateListResponseSchema,
   updateResponseSchema,
   updatesQuerySchema,
@@ -47,8 +54,22 @@ import {
 } from './auth.js'
 import type { BrokerHub } from './brokerHub.js'
 import type { ConfigManager } from './config.js'
-import { ReleasesError, artifactInfo, type ReleasesHub } from './releases.js'
+import {
+  buildInstallScript,
+  installCommand,
+  isSafeJoinToken,
+  type InstallArtifactKind,
+} from './install-script.js'
+import {
+  isProtocolArtifactKind,
+  ReleasesError,
+  artifactInfo,
+  type HubArtifactKind,
+  type ReleasesHub,
+  type StoredArtifact,
+} from './releases.js'
 import type { Store } from './store.js'
+import type { TlsInfo, TlsMaterial } from './tls.js'
 import type { UiHub } from './uiHub.js'
 import { asProtocolError, type Clock, type Logger } from './types.js'
 
@@ -89,6 +110,16 @@ export interface HttpServerDeps {
   getGatewayVersion: () => string
   /** gateway 进程启动时间（ISO 8601）。 */
   startedAt: string
+  /** 启用 TLS 时的当前证书材料；同端口承载 HTTPS + WSS。 */
+  tls?: TlsMaterial
+  /** 当前 TLS 信息公开值（随 SIGHUP/续签变化）。 */
+  getTlsInfo: () => TlsInfo | undefined
+  /** 当前对外地址（CLI 优先，其次 state/config.json 的 publicUrl）。 */
+  getPublicUrl: () => string | undefined
+  /** 当前 trust.json 中的发布公钥（安装脚本内嵌）。 */
+  releasePublicKeys: () => string[]
+  /** 安装脚本使用的 tmux socket。 */
+  tmuxSocket: string
   logger: Logger
   clock: Clock
 }
@@ -96,6 +127,8 @@ export interface HttpServerDeps {
 export interface GatewayHttpServer {
   server: HttpServer
   listen(host: string, port: number): Promise<void>
+  /** SIGHUP / 自动续签后热加载证书（新连接生效，旧连接不断）。 */
+  reloadTls(material: TlsMaterial): void
   close(): Promise<void>
 }
 
@@ -237,6 +270,26 @@ function requireDeviceOrAdmin(req: IncomingMessage, auth: Auth): void {
   throw new HttpError(401, 'UNAUTHORIZED', 'not authenticated')
 }
 
+function parseJoinAuthorization(header: string | undefined): string | undefined {
+  if (!header) return undefined
+  const match = /^Join\s+(\S+)$/i.exec(header.trim())
+  return match?.[1]
+}
+
+/** 安装制品下载：设备 Bearer 或有效 join token（不消耗令牌）。 */
+function requireDeviceOrJoin(req: IncomingMessage, auth: Auth): void {
+  const credentials = parseDeviceAuthorization(req.headers.authorization)
+  if (
+    credentials !== undefined &&
+    auth.verifyDevice(credentials.deviceId, credentials.secret) !== undefined
+  ) {
+    return
+  }
+  const token = parseJoinAuthorization(req.headers.authorization)
+  if (token !== undefined && auth.isJoinTokenUsable(token)) return
+  throw new HttpError(401, 'UNAUTHORIZED', 'not authenticated')
+}
+
 function decodeBase64Field(value: string, field: string): Buffer {
   const compact = value.trim()
   if (compact.length === 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) {
@@ -264,6 +317,30 @@ async function sendFile(res: ServerResponse, file: string, contentType: string):
   res.setHeader('content-length', body.byteLength)
   res.setHeader('cache-control', 'no-store')
   res.end(body)
+}
+
+function sendPem(req: IncomingMessage, res: ServerResponse, pem: string): void {
+  const body = Buffer.from(pem, 'utf8')
+  res.statusCode = 200
+  res.setHeader('content-type', 'application/x-pem-file; charset=utf-8')
+  res.setHeader('content-length', body.byteLength)
+  res.setHeader('cache-control', 'no-store')
+  res.end(req.method === 'HEAD' ? undefined : body)
+}
+
+/** 上传响应：runtime/launcher 不在协议 DTO 中，用本地最小形状返回。 */
+function artifactResponseInfo(artifact: StoredArtifact): unknown {
+  if (isProtocolArtifactKind(artifact.kind)) return artifactInfo(artifact)
+  return {
+    name: artifact.name,
+    kind: artifact.kind,
+    version: artifact.version,
+    protocol: artifact.protocol,
+    sha256: artifact.sha256,
+    signerFingerprint: artifact.signerFingerprint,
+    uploadedAt: artifact.uploadedAt,
+    sizeBytes: artifact.sizeBytes,
+  }
 }
 
 function parsePayload<T>(
@@ -372,7 +449,7 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
   const wssUi = new WebSocketServer({ noServer: true })
   const wssBroker = new WebSocketServer({ noServer: true })
 
-  const server = createServer((req, res) => {
+  const requestListener = (req: IncomingMessage, res: ServerResponse): void => {
     void handleRequest(req, res).catch(error => {
       if (res.headersSent) {
         res.destroy()
@@ -386,7 +463,18 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       deps.logger.error(`request failed: ${protocolError.message}`)
       sendError(res, statusForCode(protocolError.code), protocolError.code, protocolError.message)
     })
-  })
+  }
+
+  // 同一端口承载 HTTPS + WSS；没有 state/tls 时才回落到明文 HTTP（仅 loopback）。
+  const httpsServer: HttpsServer | undefined =
+    deps.tls === undefined
+      ? undefined
+      : createHttpsServer({ key: deps.tls.keyPem, cert: deps.tls.certPem }, requestListener)
+  const server: HttpServer = httpsServer ?? createNodeHttpServer(requestListener)
+
+  const reloadTls = (material: TlsMaterial): void => {
+    httpsServer?.setSecureContext({ key: material.keyPem, cert: material.certPem })
+  }
 
   server.on('upgrade', (req, socket, head) => {
     const pathname = new URL(req.url ?? '/', 'http://localhost').pathname
@@ -427,6 +515,49 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
     const pathname = url.pathname
     const method = req.method ?? 'GET'
 
+    if (pathname === '/ca.crt') {
+      ensureMethod(method, ['GET', 'HEAD'])
+      const tlsInfo = deps.getTlsInfo()
+      if (tlsInfo === undefined) {
+        throw new HttpError(404, 'NOT_FOUND', 'TLS is not enabled')
+      }
+      sendPem(req, res, tlsInfo.caPem)
+      return
+    }
+
+    const installScriptMatch = /^\/i\/([^/]+)$/.exec(pathname)
+    if (installScriptMatch !== null) {
+      ensureMethod(method, ['GET'])
+      const notFound = (): never => {
+        throw new HttpError(404, 'NOT_FOUND', 'install link is invalid or expired')
+      }
+      const tlsInfo = deps.getTlsInfo()
+      const publicUrl = deps.getPublicUrl()
+      if (tlsInfo === undefined || publicUrl === undefined) notFound()
+      const token = decodeParam(installScriptMatch[1] as string)
+      if (!isSafeJoinToken(token) || !deps.auth.isJoinTokenUsable(token)) notFound()
+      const publicKeys = deps.releasePublicKeys()
+      if (publicKeys.length === 0) notFound()
+      let script = ''
+      try {
+        script = buildInstallScript({
+          gatewayUrl: publicUrl as string,
+          token,
+          caPem: (tlsInfo as TlsInfo).caPem,
+          releasePublicKeys: publicKeys,
+          tmuxSocket: deps.tmuxSocket,
+        })
+      } catch {
+        notFound()
+      }
+      res.statusCode = 200
+      res.setHeader('content-type', 'text/x-shellscript; charset=utf-8')
+      res.setHeader('content-length', Buffer.byteLength(script))
+      res.setHeader('cache-control', 'no-store')
+      res.end(script)
+      return
+    }
+
     if (pathname.startsWith('/api/')) {
       // 浏览器写操作校验 Origin/Host；enroll 由设备凭 join token 调用，没有浏览器 Origin。
       if (method !== 'GET' && method !== 'HEAD' && pathname !== '/api/enroll') {
@@ -459,7 +590,11 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       }
       res.setHeader(
         'set-cookie',
-        buildSessionCookie(session.cookieValue, Math.floor(deps.auth.adminSessionTtlMs / 1000)),
+        buildSessionCookie(
+          session.cookieValue,
+          Math.floor(deps.auth.adminSessionTtlMs / 1000),
+          deps.tls !== undefined,
+        ),
       )
       const payload = { expiresAt: session.expiresAt }
       assertDto(loginResponseSchema, payload)
@@ -483,11 +618,22 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       requireAdmin(req, deps.auth)
       const version = deps.getGatewayVersion()
       const updateAvailable = deps.releases.getUpdateAvailable('gateway', version)
+      const tlsInfo = deps.getTlsInfo()
+      const publicUrl = deps.getPublicUrl()
       const payload = {
         version,
         protocol: PROTOCOL_VERSION,
         startedAt: deps.startedAt,
         ...(updateAvailable !== undefined ? { updateAvailable } : {}),
+        ...(tlsInfo !== undefined
+          ? {
+              tls: {
+                caFingerprint: tlsInfo.caFingerprint,
+                serverPin: tlsInfo.serverPin,
+                caUrl: publicUrl === undefined ? '/ca.crt' : `${publicUrl}/ca.crt`,
+              },
+            }
+          : {}),
       }
       assertDto(gatewayInfoResponseSchema, payload)
       sendJson(res, 200, payload)
@@ -500,8 +646,21 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       const raw = await readJsonBody(req)
       const body = parsePayload(createJoinTokenRequestSchema, raw ?? {})
       const token = deps.auth.createJoinToken(body.ttlMs)
-      assertDto(createJoinTokenResponseSchema, token)
-      sendJson(res, 200, token)
+      const tlsInfo = deps.getTlsInfo()
+      const publicUrl = deps.getPublicUrl()
+      const payload =
+        tlsInfo !== undefined && publicUrl !== undefined
+          ? {
+              ...token,
+              installCommand: installCommand({
+                publicUrl,
+                serverPin: tlsInfo.serverPin,
+                token: token.token,
+              }),
+            }
+          : token
+      assertDto(createJoinTokenResponseSchema, payload)
+      sendJson(res, 200, payload)
       return
     }
 
@@ -535,6 +694,24 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       }
       const payload = { devices }
       assertDto(deviceListResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
+    const deviceMatch = /^\/api\/devices\/([^/]+)$/.exec(pathname)
+    if (deviceMatch !== null) {
+      ensureMethod(method, ['DELETE'])
+      requireAdmin(req, deps.auth)
+      const deviceId = decodeParam(deviceMatch[1] as string)
+      // 硬删除：设备行与凭据摘要一并移除（verifyDevice 立即失效）。
+      // 不保留审计行的取舍：updates 仍保留该 deviceId 的历史记录；如需追责可从备份恢复。
+      if (!deps.store.deleteDevice(deviceId)) {
+        throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+      }
+      deps.brokerHub.removeDevice(deviceId)
+      deps.uiHub.deviceRemoved(deviceId)
+      const payload = { removed: true as const }
+      assertDto(removeDeviceResponseSchema, payload)
       sendJson(res, 200, payload)
       return
     }
@@ -679,7 +856,15 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       ensureMethod(method, ['GET', 'POST'])
       requireAdmin(req, deps.auth)
       if (method === 'GET') {
-        const payload = { artifacts: deps.releases.listArtifacts().map(artifactInfo) }
+        // 协议 DTO 只有 gateway/broker；runtime/launcher 经安装下载接口消费。
+        const artifacts = deps.releases
+          .listArtifacts()
+          .filter(
+            (artifact): artifact is StoredArtifact & { kind: 'gateway' | 'broker' } =>
+              isProtocolArtifactKind(artifact.kind),
+          )
+          .map(artifactInfo)
+        const payload = { artifacts }
         assertDto(artifactListResponseSchema, payload)
         sendJson(res, 200, payload)
         return
@@ -695,9 +880,33 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       })
       // 新制品可能改变每台设备的 updateAvailable；立即重算并推送。
       deps.brokerHub.refreshSummaries()
-      const payload = { artifact: artifactInfo(artifact) }
-      assertDto(artifactUploadResponseSchema, payload)
+      const payload = { artifact: artifactResponseInfo(artifact) }
+      if (isProtocolArtifactKind(artifact.kind)) assertDto(artifactUploadResponseSchema, payload)
       sendJson(res, 200, payload)
+      return
+    }
+
+    const installDownloadMatch = /^\/api\/install\/(runtime|launcher|broker)(?:\/(manifest|signature))?$/.exec(
+      pathname,
+    )
+    if (installDownloadMatch !== null) {
+      ensureMethod(method, ['GET'])
+      requireDeviceOrJoin(req, deps.auth)
+      const kind = installDownloadMatch[1] as InstallArtifactKind
+      const artifact = deps.releases.latestArtifact(kind as HubArtifactKind)
+      if (artifact === undefined) {
+        throw new HttpError(404, 'NOT_FOUND', `${kind} artifact is not available`)
+      }
+      const part = installDownloadMatch[2]
+      if (part === 'manifest') {
+        await sendFile(res, artifact.manifestPath, 'application/json; charset=utf-8')
+        return
+      }
+      if (part === 'signature') {
+        await sendFile(res, artifact.signaturePath, 'text/plain; charset=utf-8')
+        return
+      }
+      await sendFile(res, artifact.tgzPath, 'application/gzip')
       return
     }
 
@@ -772,6 +981,7 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
         server.listen(port, host)
       })
     },
+    reloadTls,
     async close(): Promise<void> {
       for (const client of [...wssUi.clients]) client.terminate()
       for (const client of [...wssBroker.clients]) client.terminate()

@@ -65,8 +65,9 @@ export function parseCookie(header: string | undefined, name: string): string | 
   return undefined
 }
 
-export function buildSessionCookie(value: string, maxAgeSec: number): string {
-  return `${ADMIN_COOKIE_NAME}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}`
+export function buildSessionCookie(value: string, maxAgeSec: number, secure = false): string {
+  const suffix = secure ? '; Secure' : ''
+  return `${ADMIN_COOKIE_NAME}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}${suffix}`
 }
 
 export function clearSessionCookie(): string {
@@ -188,6 +189,12 @@ export class Auth {
       expiresAt,
     })
     return { token, expiresAt }
+  }
+
+  /** 校验 join token 可用（未使用且未过期），不消费。 */
+  isJoinTokenUsable(token: string): boolean {
+    if (token === '') return false
+    return this.store.isJoinTokenUsable(sha256Hex(token), nowIso(this.clock))
   }
 
   enroll(request: EnrollRequest): EnrollResponse | undefined {
