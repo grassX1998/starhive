@@ -58,6 +58,7 @@ export type ModalState =
   | { type: 'add-device' }
   | { type: 'prefs'; pane: PrefsPane }
   | { type: 'end-session'; deviceId: string; session: string }
+  | { type: 'remove-device'; deviceId: string }
   | null
 
 export interface Toast {
@@ -129,6 +130,7 @@ export type Action =
   | { type: 'auth'; auth: AuthState; expired?: boolean }
   | { type: 'devices'; devices: DeviceSummary[] }
   | { type: 'device'; device: DeviceSummary }
+  | { type: 'remove-device'; deviceId: string }
   | { type: 'sessions'; deviceId: string; sessions: SessionInfo[] }
   | { type: 'add-session'; deviceId: string; session: SessionInfo }
   | { type: 'remove-session'; deviceId: string; name: string }
@@ -248,6 +250,43 @@ export function reducer(state: AppState, action: Action): AppState {
           isNew && state.expanded[action.device.deviceId] === undefined
             ? { ...state.expanded, [action.device.deviceId]: action.device.status === 'online' }
             : state.expanded,
+      }
+    }
+    case 'remove-device': {
+      const firstRemoved = state.tabs.findIndex(tab => tab.deviceId === action.deviceId)
+      const tabs = state.tabs.filter(tab => tab.deviceId !== action.deviceId)
+      const sessions = { ...state.sessions }
+      delete sessions[action.deviceId]
+      const sessionsLoaded = { ...state.sessionsLoaded }
+      delete sessionsLoaded[action.deviceId]
+      const expanded = { ...state.expanded }
+      delete expanded[action.deviceId]
+      let activeTab = state.activeTab
+      if (!tabs.some(tab => tab.key === activeTab)) {
+        const after =
+          firstRemoved < 0
+            ? undefined
+            : state.tabs.slice(firstRemoved).find(tab => tab.deviceId !== action.deviceId)
+        const before =
+          firstRemoved < 0
+            ? undefined
+            : state.tabs
+                .slice(0, firstRemoved)
+                .reverse()
+                .find(tab => tab.deviceId !== action.deviceId)
+        activeTab = after?.key ?? before?.key ?? tabs[0]?.key ?? null
+      }
+      return {
+        ...state,
+        devices: state.devices.filter(device => device.deviceId !== action.deviceId),
+        knownDeviceIds: state.knownDeviceIds.filter(id => id !== action.deviceId),
+        newDeviceIds: state.newDeviceIds.filter(id => id !== action.deviceId),
+        expanded,
+        sessions,
+        sessionsLoaded,
+        tabs,
+        activeTab,
+        execDevice: state.execDevice === action.deviceId ? null : state.execDevice,
       }
     }
     case 'sessions':

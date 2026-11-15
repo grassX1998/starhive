@@ -7,6 +7,8 @@ import {
   SESSION_KIND_ORDER,
   sessionDisplayName,
   sessionDisplayNames,
+  sessionKindAvailable,
+  sessionKindMissingText,
   type ConnectionPhase,
 } from '../copy'
 import { Icon } from '../icons'
@@ -105,20 +107,23 @@ export function EmptyState(props: EmptyStateProps): ReactNode {
           {SESSION_KIND_ORDER.map((kind, index) => {
             const busy =
               props.creatingKind === kind && props.creatingDeviceId === selected && props.creatingKind !== null
+            const unavailable = !sessionKindAvailable(device, kind)
+            const unavailableText = unavailable ? sessionKindMissingText(kind) : undefined
             return (
               <button
                 key={kind}
                 type="button"
                 className="kind"
-                disabled={!canCreate || props.creatingKind !== null || cwd === ''}
+                disabled={!canCreate || props.creatingKind !== null || cwd === '' || unavailable}
                 aria-label={`新建 ${KIND_LABEL[kind]} 会话`}
+                title={unavailableText}
                 onClick={() => {
                   if (selected !== undefined) props.onCreate(selected, kind)
                 }}
               >
                 <span className="kic">{busy ? <span className="spin" /> : <Icon name={kind} />}</span>
                 <b>{KIND_LABEL[kind]}</b>
-                <span>{KIND_DESCRIPTION[kind]}</span>
+                <span>{unavailableText ?? KIND_DESCRIPTION[kind]}</span>
               </button>
             )
           })}

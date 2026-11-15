@@ -2,8 +2,10 @@ import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
 // Dev 时把 /api 与 /ws 代理到本机 gateway；生产由 gateway 从 <root>/current/web 托管。
+// 工作区包按 `source` 条件解析到 src，构建不依赖可能过期的 lib 产物（与 tsc/vitest 一致）。
 export default defineConfig({
   plugins: [react()],
+  resolve: { conditions: ['source', 'module', 'browser', 'development|production'] },
   build: {
     outDir: 'dist',
     assetsDir: 'assets',

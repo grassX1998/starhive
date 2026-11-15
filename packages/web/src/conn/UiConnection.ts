@@ -49,6 +49,8 @@ export type ConnectionEvent =
   | { type: 'state'; state: ConnectionState }
   | { type: 'devices'; devices: DeviceSummary[] }
   | { type: 'device'; device: DeviceSummary }
+  /** 设备被移除（gateway 推送时使用；REST 成功后由 App 本地派发同一路径）。 */
+  | { type: 'device-removed'; deviceId: string }
   | { type: 'updates'; updates: UpdateRecord[] }
   | { type: 'update'; update: UpdateRecord }
   | {
@@ -524,6 +526,8 @@ export class UiConnection {
         break
       }
       default:
+        // 设备移除事件落地时（protocol 增加对应 evt op），在这里解析出 deviceId
+        // 并 emit({ type: 'device-removed', deviceId })；App 已接好该路径。
         break
     }
   }

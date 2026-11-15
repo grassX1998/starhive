@@ -28,6 +28,23 @@ export const KIND_DESCRIPTION: Record<SessionKind, string> = {
 
 export const SESSION_KIND_ORDER: readonly SessionKind[] = ['shell', 'codex', 'claude']
 
+/** 新会话类型是否可用：broker 未上报 tools 时按可用处理（向后兼容）。 */
+export function sessionKindAvailable(
+  device: Pick<DeviceSummary, 'tools'> | undefined,
+  kind: SessionKind,
+): boolean {
+  if (kind === 'shell') return true
+  const tools = device?.tools
+  if (tools === undefined) return true
+  return tools[kind]
+}
+
+/** 类型不可用时的人话说明；shell 永远可用。 */
+export function sessionKindMissingText(kind: SessionKind): string | undefined {
+  if (kind === 'shell') return undefined
+  return `这台设备上没有安装 ${KIND_LABEL[kind]}`
+}
+
 /** broker 自动生成的会话名形如 claude-mi3x8k-a1b2c3；用户自起的名字原样显示。 */
 const AUTO_SESSION_NAME = /^(shell|codex|claude)-[a-z0-9]{4,}-[a-z0-9]{4,}$/
 
