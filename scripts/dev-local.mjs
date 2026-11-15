@@ -39,7 +39,8 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_ROOT = '.tmp/dev'
 const DEFAULT_PORT = 18080
 const DEFAULT_HOST = '127.0.0.1'
-const DEFAULT_TMUX_SOCKET = 'starhive2'
+// 与生产设备侧 tmux（starhive-tmux.service 的 -L starhive2）区分，同机开发不共享会话。
+const DEFAULT_TMUX_SOCKET = 'starhive2-dev'
 const DEFAULT_DRAIN_MS = 60000
 const DEFAULT_KEY = join(homedir(), '.config', 'starhive-hub', 'release-signing.key')
 const LAUNCHER_BUNDLE = join(repoRoot, 'packages/launcher/lib/launcher.mjs')
