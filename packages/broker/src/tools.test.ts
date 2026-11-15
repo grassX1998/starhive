@@ -1,0 +1,91 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { enrollDevice } from './enroll.js'
+import { FakeGateway } from './fake-gateway.js'
+import { createBroker, type Broker } from './index.js'
+import { silentLogger } from './log.js'
+import { disposeTmuxServer, uniqueTmuxSocket } from './test-helpers.js'
+import { detectTools } from './tools.js'
+
+const dirs: string[] = []
+const gateways: FakeGateway[] = []
+const roots: string[] = []
+const sockets: string[] = []
+const brokers: Broker[] = []
+
+async function newDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  dirs.push(dir)
+  return dir
+}
+
+/** 受控环境：HOME 为空目录，登录 shell 不会找回用户级 ~/.local/bin。 */
+async function fakeToolEnv(tool: 'codex' | 'claude'): Promise<NodeJS.ProcessEnv> {
+  const bin = await newDir('starhive-broker-tools-bin-')
+  const home = await newDir('starhive-broker-tools-home-')
+  await writeFile(join(bin, tool), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  return {
+    ...process.env,
+    HOME: home,
+    PATH: bin,
+    SHELL: '/bin/bash',
+  }
+}
+
+afterEach(async () => {
+  for (const broker of brokers.splice(0)) await broker.stop().catch(() => undefined)
+  for (const gateway of gateways.splice(0)) await gateway.stop().catch(() => undefined)
+  for (const socket of sockets.splice(0)) await disposeTmuxServer(socket)
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
+})
+
+describe('detectTools', () => {
+  it('用登录 shell 的 PATH 检测 codex/claude（临时 PATH 中的假 codex）', async () => {
+    const env = await fakeToolEnv('codex')
+    expect(await detectTools({ env })).toEqual({ codex: true, claude: false })
+  })
+
+  it('PATH 中没有工具时两者都是 false，且不抛错', async () => {
+    const home = await newDir('starhive-broker-tools-home-')
+    const emptyPath = await newDir('starhive-broker-tools-empty-')
+    const env = {
+      ...process.env,
+      HOME: home,
+      PATH: emptyPath,
+      SHELL: '/bin/bash',
+    }
+    expect(await detectTools({ env })).toEqual({ codex: false, claude: false })
+  })
+})
+
+describe('hello.tools', () => {
+  it('broker 启动时把工具可用性放进 hello', async () => {
+    const env = await fakeToolEnv('codex')
+    const gateway = new FakeGateway()
+    gateways.push(gateway)
+    const url = await gateway.start()
+    const root = await newDir('starhive-broker-tools-root-')
+    roots.push(root)
+    const socket = uniqueTmuxSocket('sh2tools')
+    sockets.push(socket)
+    await enrollDevice({ gatewayUrl: url, token: gateway.token, root })
+
+    const broker = createBroker({
+      root,
+      tmuxSocket: socket,
+      toolsEnv: env,
+      logger: silentLogger,
+    })
+    brokers.push(broker)
+    await broker.start()
+
+    const connection = await gateway.waitForConnection(0, 5_000)
+    const hello = await connection.waitForHello(5_000)
+    expect(hello.tools).toEqual({ codex: true, claude: false })
+  })
+})

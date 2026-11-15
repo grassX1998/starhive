@@ -13,6 +13,14 @@ export class TmuxSessionNotFoundError extends Error {
   }
 }
 
+/** 托管模式下 tmux server 未运行（systemd 负责拉起）；对用户给可读恢复提示。 */
+export class TmuxServerUnavailableError extends Error {
+  constructor() {
+    super('终端服务未运行，正在恢复')
+    this.name = 'TmuxServerUnavailableError'
+  }
+}
+
 /** kind → 启动命令；shell 缺省为 `$SHELL -l`，codex/claude 缺省为同名命令。 */
 export interface TmuxCommands {
   shell?: string
@@ -30,6 +38,13 @@ export interface TmuxManagerOptions {
   /** 单条 tmux 命令超时，默认 10s。 */
   timeoutMs?: number
   generateName?: (kind: SessionKind) => string
+  /**
+   * 托管模式（run --tmux-managed）：所有 tmux 命令加 `-N`，绝不自行拉起 server；
+   * server 不在时由 systemd 恢复，broker 只按退避探测。
+   */
+  managed?: boolean
+  /** 检测到 server 不可用时通知调用方（用于启动退避探测）。 */
+  onServerUnavailable?: () => void
 }
 
 export interface CreateSessionInput {
@@ -46,6 +61,8 @@ export interface TmuxManager {
   /** server 级关闭状态栏；对新建与已有会话都生效（-f /dev/null 仍保留）。 */
   configure(): Promise<void>
   attachArgs(session: string): string[]
+  /** 私有 server 是否在监听（托管模式探测用，绝不启动 server）。 */
+  hasServer(): Promise<boolean>
 }
 
 // tmux format 会把不可打印字符（如 \x1f）转义成字面量，制表符是唯一可靠的字段分隔符。
@@ -75,6 +92,13 @@ function isNotFoundError(error: unknown): boolean {
   const err = error as TmuxRunError
   const text = `${err.stderr ?? ''} ${err.message}`
   return /can't find session|session not found|no such session/i.test(text)
+}
+
+/** server 存活但没有会话（exit-empty off 的托管 server 属正常状态）。 */
+function isNoSessionsError(error: unknown): boolean {
+  const err = error as TmuxRunError
+  const text = `${err.stderr ?? ''} ${err.message}`
+  return /no sessions|no current session/i.test(text)
 }
 
 /** 简单命令切分：支持单/双引号，不解释转义。 */
@@ -112,9 +136,19 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
   const logger = options.logger ?? silentLogger
   const timeoutMs = options.timeoutMs ?? 10_000
   const generateName = options.generateName ?? defaultSessionName
+  const managed = options.managed === true
+
+  function notifyUnavailable(): void {
+    try {
+      options.onServerUnavailable?.()
+    } catch (error) {
+      logger.warn(`onServerUnavailable threw: ${(error as Error).message}`)
+    }
+  }
 
   function baseArgs(): string[] {
-    return ['-L', socket, '-f', '/dev/null']
+    // -N（tmux 3.2+）：server 不存在时不自动拉起；托管模式由 systemd 负责。
+    return ['-L', socket, '-f', '/dev/null', ...(managed ? ['-N'] : [])]
   }
 
   function run(args: string[]): Promise<string> {
@@ -181,7 +215,13 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     try {
       stdout = await run(['list-sessions', '-F', LIST_FORMAT])
     } catch (error) {
-      if (isNoServerError(error)) return []
+      if (isNoServerError(error)) {
+        if (managed) {
+          logger.warn('tmux server is not running; returning empty session list')
+          notifyUnavailable()
+        }
+        return []
+      }
       throw error
     }
     const sessions: SessionInfo[] = []
@@ -198,7 +238,14 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
       await run(['has-session', '-t', `=${name}`])
       return true
     } catch (error) {
-      if (isNoServerError(error) || isNotFoundError(error)) return false
+      if (isNoServerError(error)) {
+        if (managed) {
+          notifyUnavailable()
+          throw new TmuxServerUnavailableError()
+        }
+        return false
+      }
+      if (isNotFoundError(error)) return false
       throw error
     }
   }
@@ -211,7 +258,10 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     try {
       await run(['set-option', '-g', 'status', 'off'])
     } catch (error) {
-      if (isNoServerError(error)) return
+      if (isNoServerError(error)) {
+        if (managed) notifyUnavailable()
+        return
+      }
       throw error
     }
   }
@@ -220,7 +270,11 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     try {
       await run(['kill-session', '-t', `=${name}`])
     } catch (error) {
-      if (isNoServerError(error) || isNotFoundError(error)) {
+      if (isNoServerError(error)) {
+        if (managed) notifyUnavailable()
+        throw new TmuxSessionNotFoundError(name)
+      }
+      if (isNotFoundError(error)) {
         throw new TmuxSessionNotFoundError(name)
       }
       throw error
@@ -235,7 +289,15 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     }
 
     const argv = commandFor(input.kind)
-    await run(['new-session', '-d', '-s', name, '-c', input.cwd, ...argv])
+    try {
+      await run(['new-session', '-d', '-s', name, '-c', input.cwd, ...argv])
+    } catch (error) {
+      if (isNoServerError(error)) {
+        notifyUnavailable()
+        throw new TmuxServerUnavailableError()
+      }
+      throw error
+    }
 
     try {
       await configure()
@@ -263,5 +325,20 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     return [...baseArgs(), 'attach', '-t', `=${session}`]
   }
 
-  return { create, list, kill, has, configure, attachArgs }
+  /**
+   * 探测私有 server 是否存活。命令本身带 `-N`（托管模式），不会顺带拉起 server；
+   * server 存活但没有会话时仍视为可用。
+   */
+  async function hasServer(): Promise<boolean> {
+    try {
+      await run(['list-sessions'])
+      return true
+    } catch (error) {
+      if (isNoServerError(error)) return false
+      if (isNoSessionsError(error)) return true
+      throw error
+    }
+  }
+
+  return { create, list, kill, has, configure, attachArgs, hasServer }
 }

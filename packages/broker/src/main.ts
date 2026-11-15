@@ -1,4 +1,5 @@
 import { realpathSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,7 +8,7 @@ import { notifyReady } from '@starhive/launcher/txn'
 
 import { enrollDevice } from './enroll.js'
 import { createBroker } from './index.js'
-import { createConsoleLogger } from './log.js'
+import { createConsoleLogger, type Logger } from './log.js'
 import { addTrustKeyFile } from './trust.js'
 import { loadPendingUpdateReceipt, markUpdateReceiptReported } from './update-receipt.js'
 
@@ -18,14 +19,28 @@ export interface CliCommand {
   root: string
   gatewayUrl?: string
   token?: string
+  /** 从 stdin 读取 join token（优先于 --token，避免出现在进程参数里）。 */
+  tokenStdin?: boolean
+  /** 钉扎 gateway CA 的 PEM 文件路径。 */
+  caFile?: string
   tmuxSocket?: string
+  /** 托管模式：tmux 命令加 -N，server 由 systemd 管理。 */
+  tmuxManaged?: boolean
   /** 受信发布者公钥 PEM 文件（enroll --trust / trust add <file>）。 */
   trustKeyFile?: string
   /** drain 阶段等待进行中 exec 的上限。 */
   drainTimeoutMs?: number
 }
 
-const VALUE_OPTIONS = new Set(['gateway', 'token', 'root', 'tmux-socket', 'trust', 'drain-ms'])
+/** main() 的 I/O 注入点；默认使用进程 stdio。 */
+export interface CliIo {
+  stdin?: NodeJS.ReadableStream
+  stdout?: { write(chunk: string): unknown }
+  logger?: Logger
+}
+
+const VALUE_OPTIONS = new Set(['gateway', 'token', 'root', 'tmux-socket', 'trust', 'drain-ms', 'ca'])
+const FLAG_OPTIONS = new Set(['token-stdin', 'tmux-managed'])
 
 function parsePositiveInt(name: string, raw: string): number {
   if (!/^\d+$/.test(raw)) throw new Error(`${name} must be a positive integer`)
@@ -43,6 +58,7 @@ function parsePositiveInt(name: string, raw: string): number {
 export function parseCliArgs(argv: string[]): CliCommand {
   const positionals: string[] = []
   const values = new Map<string, string>()
+  const flags = new Set<string>()
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
@@ -53,6 +69,11 @@ export function parseCliArgs(argv: string[]): CliCommand {
     if (arg.startsWith('--')) {
       const separator = arg.indexOf('=')
       const key = separator >= 0 ? arg.slice(2, separator) : arg.slice(2)
+      if (FLAG_OPTIONS.has(key)) {
+        if (separator >= 0) throw new Error(`--${key} does not take a value`)
+        flags.add(key)
+        continue
+      }
       if (!VALUE_OPTIONS.has(key)) throw new Error(`unknown option --${key}`)
       let value: string | undefined
       if (separator >= 0) {
@@ -96,7 +117,10 @@ export function parseCliArgs(argv: string[]): CliCommand {
     root: values.get('root') ?? rootFromEnv(),
     ...(values.get('gateway') !== undefined ? { gatewayUrl: values.get('gateway') } : {}),
     ...(values.get('token') !== undefined ? { token: values.get('token') } : {}),
+    ...(flags.has('token-stdin') ? { tokenStdin: true } : {}),
+    ...(values.get('ca') !== undefined ? { caFile: values.get('ca') } : {}),
     ...(values.get('tmux-socket') !== undefined ? { tmuxSocket: values.get('tmux-socket') } : {}),
+    ...(flags.has('tmux-managed') ? { tmuxManaged: true } : {}),
     ...(trustKeyFile !== undefined ? { trustKeyFile } : {}),
     ...(drainTimeoutMs !== undefined ? { drainTimeoutMs } : {}),
   }
@@ -111,9 +135,14 @@ function printUsage(): void {
   process.stdout.write(
     [
       'usage:',
-      '  starhive-broker enroll --gateway <http-url> --token <join-token> [--root <dir>] [--trust <pubkey.pem>]',
-      '  starhive-broker run [--root <dir>] [--tmux-socket <name>] [--drain-ms <ms>]',
+      '  starhive-broker enroll --gateway <url> (--token-stdin | --token <join-token>) [--ca <ca.pem>] [--root <dir>] [--trust <pubkey.pem>]',
+      '  starhive-broker run [--root <dir>] [--tmux-socket <name>] [--tmux-managed] [--drain-ms <ms>]',
       '  starhive-broker trust add <pubkey.pem> [--root <dir>]',
+      '',
+      'notes:',
+      '  https gateway requires --ca; http gateway is for local development only',
+      '  --token-stdin reads the join token from stdin and never puts it in argv',
+      '  --tmux-managed never starts a tmux server (systemd owns it) and probes with backoff',
       '',
       'environment:',
       '  STARHIVE_ROOT          root 目录（run 时由 launcher 注入）',
@@ -125,9 +154,23 @@ function printUsage(): void {
   )
 }
 
+const MAX_TOKEN_STDIN_BYTES = 1024 * 1024
+
+async function readTokenFromStdin(stream: NodeJS.ReadableStream): Promise<string> {
+  let text = ''
+  for await (const chunk of stream as AsyncIterable<string | Buffer>) {
+    text += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+    if (text.length > MAX_TOKEN_STDIN_BYTES) {
+      throw new Error('stdin token is too large')
+    }
+  }
+  return text.trim()
+}
+
 /** CLI 入口；返回进程退出码。run 模式启动后由信号处理退出。 */
-export async function main(argv: string[]): Promise<number> {
-  const logger = createConsoleLogger()
+export async function main(argv: string[], io: CliIo = {}): Promise<number> {
+  const stdout = io.stdout ?? process.stdout
+  const logger = io.logger ?? createConsoleLogger()
 
   let command: CliCommand
   try {
@@ -151,9 +194,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     try {
       const result = await addTrustKeyFile(command.root, command.trustKeyFile)
-      process.stdout.write(
-        `${result.added ? 'trusted' : 'already trusted'} ${result.fingerprint}\n`,
-      )
+      stdout.write(`${result.added ? 'trusted' : 'already trusted'} ${result.fingerprint}\n`)
       return 0
     } catch (error) {
       logger.error(`trust add failed: ${(error as Error).message}`)
@@ -162,23 +203,56 @@ export async function main(argv: string[]): Promise<number> {
   }
 
   if (command.name === 'enroll') {
-    if (command.gatewayUrl === undefined || command.token === undefined) {
-      logger.error('enroll requires --gateway and --token')
+    if (command.gatewayUrl === undefined) {
+      logger.error('enroll requires --gateway')
       printUsage()
       return 2
     }
+
+    let token: string
+    try {
+      if (command.tokenStdin === true) {
+        token = await readTokenFromStdin(io.stdin ?? process.stdin)
+      } else {
+        token = command.token ?? ''
+      }
+    } catch (error) {
+      logger.error(`failed to read token from stdin: ${(error as Error).message}`)
+      return 2
+    }
+    if (token.length === 0) {
+      logger.error('enroll requires --token-stdin or --token')
+      printUsage()
+      return 2
+    }
+
+    let ca: string | undefined
+    try {
+      const protocol = new URL(command.gatewayUrl).protocol
+      if (command.caFile !== undefined) {
+        ca = await readFile(command.caFile, 'utf8')
+      } else if (protocol === 'https:') {
+        logger.error('enroll with an https gateway requires --ca <ca.pem>')
+        return 2
+      }
+    } catch (error) {
+      logger.error(`invalid gateway URL or CA file: ${(error as Error).message}`)
+      return 2
+    }
+
     try {
       const credentials = await enrollDevice({
         gatewayUrl: command.gatewayUrl,
-        token: command.token,
+        token,
         root: command.root,
+        ...(ca !== undefined ? { ca } : {}),
       })
       if (command.trustKeyFile !== undefined) {
         const trust = await addTrustKeyFile(command.root, command.trustKeyFile)
         logger.info(`trusted release key ${trust.fingerprint}`)
       }
-      // 不回显 deviceSecret。
-      process.stdout.write(`enrolled ${credentials.deviceId}\n`)
+      // 不回显 deviceSecret，也不回显 token。
+      stdout.write(`enrolled ${credentials.deviceId}\n`)
       return 0
     } catch (error) {
       logger.error(`enroll failed: ${(error as Error).message}`)
@@ -191,12 +265,14 @@ export async function main(argv: string[]): Promise<number> {
   const broker = createBroker({
     root: command.root,
     ...(command.tmuxSocket !== undefined ? { tmuxSocket: command.tmuxSocket } : {}),
+    ...(command.tmuxManaged !== undefined ? { tmuxManaged: command.tmuxManaged } : {}),
+    ...(command.caFile !== undefined ? { caPath: command.caFile } : {}),
     ...(command.drainTimeoutMs !== undefined
       ? { updaterTimeouts: { drainMs: command.drainTimeoutMs } }
       : {}),
     ...(pendingUpdateReceipt !== null ? { pendingUpdateReceipt } : {}),
     onUpdateReceiptReported: txnId => markUpdateReceiptReported(command.root, txnId),
-    logger,
+    logger: io.logger ?? createConsoleLogger(),
     onReady: () => {
       // launcher 只等一次 ready；重连后的接受不再重复通知。
       if (readySent) return

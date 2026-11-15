@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { unlink } from 'node:fs/promises'
+import { unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 /** 测试专用 tmux socket 名，绝不复用默认 socket。 */
@@ -97,5 +97,39 @@ export function tmuxHasSession(socket: string, name: string): Promise<boolean> {
     execFile('tmux', ['-L', socket, '-f', '/dev/null', 'has-session', '-t', `=${name}`], error => {
       resolve(error === null)
     })
+  })
+}
+
+/** 写托管 tmux server 的配置（与 systemd unit / 安装器一致）。 */
+export async function writeManagedTmuxConf(path: string): Promise<void> {
+  await writeFile(path, 'set -g exit-empty off\nset -g status off\n', 'utf8')
+}
+
+/**
+ * 模拟 systemd 拉起的托管 tmux server：前台 `-D` 不适合测试，这里用
+ * `start-server` + `exit-empty off`，server 会常驻直到 kill-server。
+ */
+export async function startExternalTmuxServer(socket: string, confPath: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    execFile('tmux', ['-L', socket, '-f', confPath, 'start-server'], error => {
+      if (error !== null) reject(error)
+      else resolve()
+    })
+  })
+  await waitFor(() => tmuxServerAlive(socket), 2_000, `tmux server ${socket} started`)
+}
+
+/** 读取 tmux server 主进程 pid（#{pid} 在 display-message 中是 server pid）。 */
+export function tmuxServerPid(socket: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'tmux',
+      ['-L', socket, '-f', '/dev/null', 'display-message', '-p', '#{pid}'],
+      { encoding: 'utf8' },
+      (error, stdout) => {
+        if (error !== null) reject(error)
+        else resolve(Number.parseInt(stdout.trim(), 10))
+      },
+    )
   })
 }

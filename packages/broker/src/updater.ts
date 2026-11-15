@@ -16,6 +16,7 @@ import { extractTarGzStrict, verifyArtifact } from '@starhive/release'
 
 import type { Credentials } from './enroll.js'
 import type { ExecManager } from './exec.js'
+import { downloadToFile } from './http.js'
 import { silentLogger, type Logger } from './log.js'
 import type { TerminalManager } from './terminal.js'
 import { readTrustKeys } from './trust.js'
@@ -80,6 +81,8 @@ export interface UpdaterOptions {
   send: UpdaterSink
   exec: Pick<ExecManager, 'activeCount' | 'killAll'>
   terminal: Pick<TerminalManager, 'closeAll'>
+  /** 钉扎的 gateway CA PEM（state/gateway-ca.pem）；https 制品下载严格校验。 */
+  ca?: string
   timeouts?: Partial<UpdaterTimeouts>
   logger?: Logger
   fetchImpl?: typeof fetch
@@ -143,7 +146,7 @@ async function exists(path: string): Promise<boolean> {
 export function createUpdater(options: UpdaterOptions): Updater {
   const logger = options.logger ?? silentLogger
   const timeouts: UpdaterTimeouts = { ...DEFAULT_UPDATER_TIMEOUTS, ...options.timeouts }
-  const fetchImpl = options.fetchImpl ?? fetch
+  const fetchImpl = options.fetchImpl
   const exit = options.exit ?? ((code: number) => process.exit(code))
   const authHeader = `Bearer ${options.credentials.deviceId}.${options.credentials.deviceSecret}`
 
@@ -206,22 +209,31 @@ export function createUpdater(options: UpdaterOptions): Updater {
   }
 
   async function downloadOne(url: string, dest: string): Promise<void> {
-    const response = await fetchImpl(url, {
+    if (fetchImpl !== undefined) {
+      const response = await fetchImpl(url, {
+        headers: { authorization: authHeader },
+        signal: AbortSignal.timeout(timeouts.downloadMs),
+      })
+      if (!response.ok) {
+        throw new Error(`GET ${url} returned HTTP ${response.status}`)
+      }
+      const declared = Number.parseInt(response.headers.get('content-length') ?? '', 10)
+      if (Number.isSafeInteger(declared) && declared > MAX_DOWNLOAD_BYTES) {
+        throw new Error(`artifact too large: ${declared} bytes`)
+      }
+      const body = Buffer.from(await response.arrayBuffer())
+      if (body.byteLength > MAX_DOWNLOAD_BYTES) {
+        throw new Error(`artifact too large: ${body.byteLength} bytes`)
+      }
+      await writeFile(dest, body, { mode: 0o600 })
+      return
+    }
+    await downloadToFile(url, dest, {
       headers: { authorization: authHeader },
-      signal: AbortSignal.timeout(timeouts.downloadMs),
+      ...(options.ca !== undefined ? { ca: options.ca } : {}),
+      timeoutMs: timeouts.downloadMs,
+      maxBytes: MAX_DOWNLOAD_BYTES,
     })
-    if (!response.ok) {
-      throw new Error(`GET ${url} returned HTTP ${response.status}`)
-    }
-    const declared = Number.parseInt(response.headers.get('content-length') ?? '', 10)
-    if (Number.isSafeInteger(declared) && declared > MAX_DOWNLOAD_BYTES) {
-      throw new Error(`artifact too large: ${declared} bytes`)
-    }
-    const body = Buffer.from(await response.arrayBuffer())
-    if (body.byteLength > MAX_DOWNLOAD_BYTES) {
-      throw new Error(`artifact too large: ${body.byteLength} bytes`)
-    }
-    await writeFile(dest, body, { mode: 0o600 })
   }
 
   async function downloadArtifacts(state: UpdateState): Promise<{
