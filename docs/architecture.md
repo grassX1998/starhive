@@ -310,3 +310,27 @@ broker（每台设备）──WS──▶ gateway
 ### 7.7 生产安装
 - `scripts/install-hub.mjs`：在 hub 机器上构建并签名制品，安装 launcher、gateway release、tls init、trust，上传 broker 与 runtime 制品，写入 hub unit 并 `enable --now`。整个过程幂等。
 - 打印 Web 地址、管理员令牌文件路径（不打印内容）和 CA 指纹。
+
+### 7.8 评审修订（oracle，2026-11-15，以下内容覆盖 7.2–7.5 中冲突的部分）
+- **tmux unit**（原 BLOCKER）：
+  - 不再用 `start-server ; set …` 命令链，因为 systemd 会把 `;` 拆成多条命令。改为 `Type=simple`，`ExecStart=/usr/bin/tmux -L starhive2 -f <root>/tmux.conf -D`，由前台托管。
+  - `tmux.conf` 由安装器写入，内容为 `set -g exit-empty off`、`set -g status off`。
+  - broker 在 systemd 托管模式（`run --tmux-managed`）下所有 tmux 命令加 `-N`，绝不自行拉起 server。server 不在时，新建会话返回人话错误「终端服务未运行，正在恢复」，并按退避重试检测。
+  - 开发模式（`pnpm dev`）不加 `-N`，保持现状。
+- **安装可恢复**：
+  - install.sh 先检查 `state/credentials.json`。凭据已存在时，用设备 Bearer 鉴权下载并修复安装，不再需要令牌，也不重复 enroll。
+  - 令牌已被消耗但安装失败时，需要在 Web 重新生成命令。
+  - runtime、launcher、release 都先下载到 staging，校验通过后再原子切换；runtime 额外保留上一版 `runtime/node.prev`。
+  - Web 设备信息里新增「移除设备」（二次确认）。对应接口 `DELETE /api/devices/:id`，会吊销凭据并断开连接，用于清理半途失败留下的孤儿设备。
+- **令牌暴露**：
+  - 安装命令改为 `curl -fsSk --pinnedpubkey 'sha256//…' https://192.0.2.13:8443/i/<token> | sh`。gateway 按令牌生成脚本，sh 不带参数，令牌只出现在 URL 里。
+  - 脚本通过 stdin 把令牌传给 `enroll --token-stdin`，不出现在进程参数中。
+  - 令牌一次性使用、1 小时过期、enroll 后即作废。
+  - 插值内容只允许白名单字符（令牌 `[A-Za-z0-9_-]`，地址取配置值并校验），常量一律放在单引号 heredoc 里，并补注入测试。
+- **证书续签**：
+  - 每天检查一次，剩余不足 30 天时续签。生成新证书后原子替换文件，再用 `setSecureContext` 热加载，连接不中断。
+  - launcher 收到 SIGHUP 时转发给子进程。
+  - CA 私钥单独放在 `~/.config/starhive-hub/ca/`（0700/0600），不放进 hub state。这和 hub 是同一账户，是已知风险，在这里明确说明。
+  - CA 失陷或需要换钥时：执行 `tls rotate-ca`，然后在每台设备上重新运行安装命令（用设备鉴权的修复路径）。
+- **broker 的所有 https 请求**（enroll、制品下载、热更新下载）都用 `state/gateway-ca.pem` 严格校验。
+- 只换叶子证书、CA 不变时，已接入的 broker 无需任何操作。IP 地址不适用 HSTS，不加。

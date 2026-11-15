@@ -21,6 +21,15 @@ export const gatewayInfoResponseSchema = z
     protocol: z.number().int().positive(),
     startedAt: timestampSchema,
     updateAvailable: updateAvailableSchema.optional(),
+    /** 启用 TLS 时：CA 证书 sha256 指纹（DER，hex）与服务器公钥钉扎值（curl --pinnedpubkey 格式 sha256//base64）。 */
+    tls: z
+      .object({
+        caFingerprint: nonEmptyStringSchema,
+        serverPin: nonEmptyStringSchema,
+        caUrl: nonEmptyStringSchema,
+      })
+      .strict()
+      .optional(),
   })
   .strict()
 
@@ -64,6 +73,8 @@ export const createJoinTokenResponseSchema = z
   .object({
     token: nonEmptyStringSchema,
     expiresAt: timestampSchema,
+    /** 在新设备上运行的一行安装命令（gateway 按自身地址与 TLS 钉扎生成）；未配置对外地址时省略。 */
+    installCommand: nonEmptyStringSchema.optional(),
   })
   .strict()
 
@@ -275,3 +286,6 @@ export type ArtifactUploadResponse = z.infer<typeof artifactUploadResponseSchema
 export const artifactListResponseSchema = z.object({ artifacts: z.array(artifactInfoSchema) }).strict()
 
 export type ArtifactListResponse = z.infer<typeof artifactListResponseSchema>
+
+/** DELETE /api/devices/:deviceId：移除设备（吊销凭据并断开连接）。 */
+export const removeDeviceResponseSchema = z.object({ removed: z.literal(true) }).strict()
