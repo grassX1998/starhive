@@ -12,6 +12,7 @@
  * 另写 dist/release-signing.pub.pem；私钥永不打印。
  */
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   cp,
   lstat,
@@ -24,7 +25,7 @@ import {
   stat,
   writeFile,
 } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -110,12 +111,68 @@ function git(args) {
   return execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8' }).trim()
 }
 
+function gitBuffer(args) {
+  return execFileSync('git', args, {
+    cwd: repoRoot,
+    encoding: null,
+    maxBuffer: 256 * 1024 * 1024,
+  })
+}
+
+/**
+ * 脏工作区内容指纹：`git diff HEAD --binary` + 未跟踪且未忽略文件的路径与内容。
+ * 同一份脏代码重复构建得到同一指纹；任一源码/未跟踪文件变化都会改变指纹。
+ */
+function dirtyFingerprint() {
+  const hash = createHash('sha256')
+  const diff = gitBuffer(['diff', 'HEAD', '--binary'])
+  hash.update('diff\0')
+  hash.update(String(diff.byteLength))
+  hash.update('\0')
+  hash.update(diff)
+  hash.update('\0')
+
+  const untracked = gitBuffer(['ls-files', '--others', '--exclude-standard', '-z'])
+    .toString('utf8')
+    .split('\0')
+    .filter(Boolean)
+    .sort()
+  for (const relative of untracked) {
+    const absolute = resolve(repoRoot, relative)
+    let info
+    try {
+      info = lstatSync(absolute)
+    } catch {
+      hash.update(`missing\0${relative}\0`)
+      continue
+    }
+    if (info.isSymbolicLink()) {
+      hash.update(`link\0${relative}\0`)
+      hash.update(readlinkSync(absolute))
+      hash.update('\0')
+      continue
+    }
+    if (info.isFile()) {
+      const data = readFileSync(absolute)
+      hash.update(`file\0${relative}\0${data.byteLength}\0`)
+      hash.update(data)
+      hash.update('\0')
+      continue
+    }
+    hash.update(`other\0${relative}\0${info.mode}\0`)
+  }
+  return hash.digest('hex').slice(0, 8)
+}
+
 function dirtySuffix() {
+  let status
   try {
-    return git(['status', '--porcelain']) === '' ? '' : '.dirty'
+    status = git(['status', '--porcelain'])
   } catch {
+    // 非 git 环境：沿用无后缀行为。
     return ''
   }
+  return status === '' ? '' : `.dirty.${dirtyFingerprint()}`
 }
 
 function sanitizeSuffix(value) {
