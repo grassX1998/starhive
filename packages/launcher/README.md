@@ -86,7 +86,8 @@ rolled_back
 - `switched` / `confirming`：launcher 重启后一律重新进入待确认期。
 - `rolling_back`：launcher 重启后把回滚做完（钩子可重入）。
 - `committed`：运行中崩溃只做指数退避重启，**不回滚**；子进程稳定存活达到退避上限后重置退避计数。
-- `halted`：禁止循环回滚；再次启动会直接以非零码退出，需人工处理。
+- `halted`：禁止循环回滚；再次启动会直接以专用退出码 **78** 退出，需人工处理。
+  systemd unit 用 `RestartPreventExitStatus=78` 避免重启循环（非 halted 的启动错误仍以 1 退出）。
 
 ## exit 75 协议
 
@@ -149,9 +150,11 @@ export default async function onRollback({ root, txn, from, to, log }) {
 - 钩子超时（`--hook-timeout-ms`）或抛错只记 `rollback_hook_error`，回滚继续。
 - 钩子缺失不报错（`rollback_hook_absent`）。
 
-## SIGTERM / 孤儿清理
+## SIGTERM / SIGHUP / 孤儿清理
 
 - launcher 收到 SIGTERM/SIGINT：终止子进程组并优雅退出（不触发回滚）。
+- launcher 收到 SIGHUP：原样转发给当前子进程（进程组），自身继续运行。
+  gateway 据此重新加载配置与 TLS 证书，broker 可据此重载配置。
 - launcher 自身被 SIGKILL：子进程成为孤儿。下次启动时读取
   `state/launcher-child.json`，校验 `/proc/<pid>/cmdline` 确实属于本 root 后，先清理
   旧进程组，再按事务文件续做。

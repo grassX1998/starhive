@@ -180,6 +180,7 @@ function event(msg, extra = {}) {
 }
 function ready(g = gen) { process.send?.({ type: 'ready', gen: g }) }
 process.on('SIGTERM', () => { event('sigterm'); process.exit(0) })
+process.on('SIGHUP', () => { event('sighup') })
 event('start')
 `
 
