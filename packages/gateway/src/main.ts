@@ -12,7 +12,18 @@ import {
   DEFAULT_PORT,
   type CreateGatewayOptions,
 } from './index.js'
-import { addTrustedKey, readTrustedKeys, ReleasesError } from './releases.js'
+import {
+  addTrustedKey,
+  readTrustedKeys,
+  ReleasesError,
+} from './releases.js'
+import {
+  DEFAULT_CA_DIR,
+  initTls,
+  renewServerCert,
+  rotateCa,
+  tlsInfo,
+} from './tls.js'
 import { Store } from './store.js'
 import { consoleLogger } from './types.js'
 
@@ -21,6 +32,7 @@ const DEFAULT_ROOT = join(homedir(), '.local', 'share', 'starhive-hub')
 const USAGE = `Usage:
   node main.mjs [options]
   node main.mjs --selfcheck --db <db-path>
+  node main.mjs tls init|renew|rotate-ca [--hub-root <dir>] [--ca-dir <dir>] [--san <name-or-ip> ...]
   node main.mjs trust add <pubkey.pem> [--root <dir>]
   node main.mjs trust list [--root <dir>]
 
@@ -29,6 +41,7 @@ Options:
   --host <addr>      监听地址（默认 ${DEFAULT_HOST}；非 loopback 且无 TLS 时拒绝启动）
   --port <port>      监听端口（默认 $STARHIVE_PORT 或 ${DEFAULT_PORT}）
   --web-dir <dir>    Web 静态资源目录（默认 <root>/current/web）
+  --public-url <url> 对外地址（如 https://10.156.217.13:8443；安装命令与 caUrl）
   --help             显示帮助
 `
 
@@ -37,6 +50,7 @@ interface CliOptions {
   host: string
   port: number
   webDir?: string
+  publicUrl?: string
 }
 
 function envPort(): number | undefined {
@@ -87,6 +101,9 @@ function parseCli(argv: string[]): CliOptions | undefined {
       }
       case '--web-dir':
         result.webDir = resolve(value)
+        break
+      case '--public-url':
+        result.publicUrl = value
         break
       default:
         throw new Error(`unknown option: ${name}`)
@@ -144,6 +161,72 @@ function runTrustCommand(argv: string[]): number {
   return 2
 }
 
+/** `main.mjs tls init|renew|rotate-ca`：生成/续签私有 CA 与服务器证书。 */
+function runTlsCommand(argv: string[]): number {
+  const action = argv[1]
+  if (action !== 'init' && action !== 'renew' && action !== 'rotate-ca') {
+    process.stderr.write(
+      'usage: main.mjs tls init|renew|rotate-ca [--hub-root <dir>] [--ca-dir <dir>] [--san <name-or-ip> ...]\n',
+    )
+    return 2
+  }
+  let root = resolve(process.env.STARHIVE_ROOT ?? DEFAULT_ROOT)
+  let caDir = DEFAULT_CA_DIR
+  const sans: string[] = []
+  for (let index = 2; index < argv.length; index += 1) {
+    const arg = argv[index] as string
+    if (!arg.startsWith('--')) {
+      process.stderr.write(`unexpected argument: ${arg}\n`)
+      return 2
+    }
+    const equals = arg.indexOf('=')
+    const name = equals === -1 ? arg : arg.slice(0, equals)
+    let value = equals === -1 ? undefined : arg.slice(equals + 1)
+    if (value === undefined) {
+      index += 1
+      value = argv[index]
+      if (value === undefined) {
+        process.stderr.write(`missing value for ${name}\n`)
+        return 2
+      }
+    }
+    if (name === '--hub-root' || name === '--root') root = resolve(value)
+    else if (name === '--ca-dir') caDir = resolve(value)
+    else if (name === '--san') sans.push(value)
+    else {
+      process.stderr.write(`unknown option: ${name}\n`)
+      return 2
+    }
+  }
+
+  try {
+    const material =
+      action === 'init'
+        ? initTls({ root, caDir, sans })
+        : action === 'renew'
+          ? renewServerCert({ root, caDir, ...(sans.length > 0 ? { sans } : {}) })
+          : rotateCa({ root, caDir, ...(sans.length > 0 ? { sans } : {}) })
+    const info = tlsInfo(material)
+    process.stdout.write(
+      [
+        `tls ${action} done`,
+        `  root: ${root}`,
+        `  ca dir: ${caDir}`,
+        `  server cert: ${join(root, 'state', 'tls', 'server.crt')}`,
+        `  ca certificate: ${join(root, 'state', 'tls', 'ca.crt')}`,
+        ...(info !== undefined
+          ? [`  ca fingerprint: ${info.caFingerprint}`, `  server pin: ${info.serverPin}`]
+          : []),
+        '',
+      ].join('\n'),
+    )
+    return 0
+  } catch (error) {
+    process.stderr.write(`tls ${action} failed: ${(error as Error).message}\n`)
+    return 1
+  }
+}
+
 /**
  * `--selfcheck --db <copy>`：校验版本目录 manifest、协议区间，并在给定 DB 副本上试跑迁移。
  * 不监听端口、不发送 ready；成功 exit 0，失败打印原因并 exit 1。
@@ -197,6 +280,10 @@ async function main(): Promise<void> {
     process.exitCode = runTrustCommand(argv)
     return
   }
+  if (argv[0] === 'tls') {
+    process.exitCode = runTlsCommand(argv)
+    return
+  }
   if (argv[0] === '--selfcheck') {
     process.exitCode = runSelfcheck(argv)
     return
@@ -216,6 +303,7 @@ async function main(): Promise<void> {
     logger,
   }
   if (cli.webDir !== undefined) options.webDir = cli.webDir
+  if (cli.publicUrl !== undefined) options.publicUrl = cli.publicUrl
 
   const gateway = await createGateway(options)
   logger.info(`gateway listening on ${gateway.url}`)
@@ -245,6 +333,11 @@ async function main(): Promise<void> {
       logger.info(`config reloaded: rev ${config.rev}`)
     } catch (error) {
       logger.error(`config reload failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    try {
+      if (gateway.reloadTls()) logger.info('TLS certificates reloaded')
+    } catch (error) {
+      logger.error(`TLS reload failed: ${error instanceof Error ? error.message : String(error)}`)
     }
   })
 }

@@ -176,6 +176,21 @@ export class BrokerHub {
     return this.buildSummary(row.id)
   }
 
+  /**
+   * 主动断开设备连接（删除设备时调用）。
+   * 关闭 ws 后由 handleClose 清理挂起请求/exec/channel；设备行可能已被删除，
+   * getSummary 返回 undefined 时不再推送状态。
+   */
+  removeDevice(deviceId: string): void {
+    const conn = this.connections.get(deviceId)
+    if (conn === undefined) return
+    try {
+      conn.ws.close(4002, 'device_removed')
+    } catch {
+      // close 事件仍会完成本地清理。
+    }
+  }
+
   listSummaries(): DeviceSummary[] {
     return this.deps.store.listDevices().map(row => this.buildSummary(row.id))
   }
@@ -343,6 +358,7 @@ export class BrokerHub {
     }
     if (row.configRevApplied !== null) summary.configRev = row.configRevApplied
     if (row.home !== null) summary.home = row.home
+    if (row.tools !== null) summary.tools = row.tools
     const updateAvailable = this.deps.getUpdateAvailable(row.version)
     if (updateAvailable !== undefined) summary.updateAvailable = updateAvailable
     return summary
@@ -508,6 +524,7 @@ export class BrokerHub {
         arch: body.arch,
         lastSeenAt: new Date(conn.lastHeartbeatAt).toISOString(),
         ...(body.home !== undefined ? { home: body.home } : {}),
+        ...(body.tools !== undefined ? { tools: body.tools } : {}),
       })
     }
 

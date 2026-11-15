@@ -1,0 +1,535 @@
+#!/usr/bin/env node
+/**
+ * hub 机器一键安装/升级（architecture.md §7.7）。
+ *
+ *   node scripts/install-hub.mjs --root ~/.local/share/starhive-hub \
+ *     --host 10.156.217.13 --port 8443 \
+ *     --public-url https://10.156.217.13:8443 [options]
+ *
+ * 流程：构建并签名全部制品 → 安装 launcher + gateway release + current
+ *      → trust add → tls init（已有则跳过）→ 写 starhive-hub.service
+ *      → daemon-reload + enable --now → 等健康 → 上传 runtime/launcher/broker 制品
+ *      → 打印 Web 地址、管理员令牌文件路径、CA 指纹与下载地址。
+ *
+ * 幂等：重复运行 = 升级安装；同版本制品已存在时上传接口复用（sha256 相同）。
+ * 不打印管理员令牌与私钥内容。
+ */
+import { execFileSync } from 'node:child_process'
+import { createHash, X509Certificate } from 'node:crypto'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { request as httpsRequest } from 'node:https'
+import { homedir, hostname as osHostname } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const BUILD_RELEASE = join(repoRoot, 'scripts', 'build-release.mjs')
+const LAUNCHER_BUNDLE = join(repoRoot, 'packages', 'launcher', 'lib', 'launcher.mjs')
+const DEFAULT_CA_DIR = join(homedir(), '.config', 'starhive-hub', 'ca')
+
+const USAGE = `Usage: node scripts/install-hub.mjs [options]
+
+  --root <dir>          hub 数据目录（默认 ~/.local/share/starhive-hub）
+  --host <addr>         gateway 监听地址（默认 127.0.0.1）
+  --port <port>         gateway 端口（默认 8443）
+  --public-url <url>    对外地址（默认 https://<host>:<port>）
+  --ca-dir <dir>        私有 CA 目录（默认 ~/.config/starhive-hub/ca）
+  --key <file>          release 签名私钥（默认 build-release 的默认路径）
+  --dist <dir>          制品输出目录（默认 <root>/dist）
+  --dry-run             只打印将执行的步骤与 unit 内容，不做任何写入
+  --no-systemd          不写/不启用 systemd unit，也不等待健康与上传制品
+  --help, -h
+`
+
+function log(message) {
+  process.stdout.write(`[install-hub] ${message}\n`)
+}
+
+function warn(message) {
+  process.stderr.write(`[install-hub] ${message}\n`)
+}
+
+function expandHome(path) {
+  if (path === '~') return homedir()
+  if (path.startsWith('~/')) return join(homedir(), path.slice(2))
+  return path
+}
+
+function parseArgs(argv) {
+  const options = {
+    root: join(homedir(), '.local', 'share', 'starhive-hub'),
+    host: '127.0.0.1',
+    port: 8443,
+    publicUrl: undefined,
+    caDir: DEFAULT_CA_DIR,
+    key: undefined,
+    dist: undefined,
+    dryRun: false,
+    noSystemd: false,
+  }
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index]
+    if (arg === '--help' || arg === '-h') return undefined
+    const equals = arg.indexOf('=')
+    const name = equals === -1 ? arg : arg.slice(0, equals)
+    let value = equals === -1 ? undefined : arg.slice(equals + 1)
+    switch (name) {
+      case '--dry-run':
+        options.dryRun = true
+        continue
+      case '--no-systemd':
+        options.noSystemd = true
+        continue
+      case '--root':
+      case '--host':
+      case '--port':
+      case '--public-url':
+      case '--ca-dir':
+      case '--key':
+      case '--dist':
+        if (value === undefined) {
+          index += 1
+          value = argv[index]
+          if (value === undefined) throw new Error(`missing value for ${name}`)
+        }
+        break
+      default:
+        throw new Error(`unknown option: ${name}`)
+    }
+    switch (name) {
+      case '--root':
+        options.root = resolve(expandHome(value))
+        break
+      case '--host':
+        options.host = value
+        break
+      case '--port': {
+        const port = Number(value)
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          throw new Error(`invalid port: ${value}`)
+        }
+        options.port = port
+        break
+      }
+      case '--public-url':
+        options.publicUrl = value.replace(/\/+$/, '')
+        break
+      case '--ca-dir':
+        options.caDir = resolve(expandHome(value))
+        break
+      case '--key':
+        options.key = resolve(expandHome(value))
+        break
+      case '--dist':
+        options.dist = resolve(expandHome(value))
+        break
+    }
+  }
+  if (options.publicUrl === undefined) options.publicUrl = `https://${options.host}:${options.port}`
+  if (options.dist === undefined) options.dist = join(options.root, 'dist')
+  return options
+}
+
+function validateOptions(options) {
+  let parsed
+  try {
+    parsed = new URL(options.publicUrl)
+  } catch {
+    throw new Error(`invalid --public-url: ${options.publicUrl}`)
+  }
+  if (parsed.protocol !== 'https:') throw new Error('--public-url must be https')
+  if (parsed.username !== '' || parsed.password !== '' || parsed.search !== '' || parsed.hash !== '') {
+    throw new Error('--public-url must be an https origin without credentials/query/fragment')
+  }
+  if (parsed.pathname !== '/' && parsed.pathname !== '') {
+    throw new Error('--public-url must not contain a path')
+  }
+  if (options.root === '/' || options.root === resolve(homedir())) {
+    throw new Error(`refusing to use unsafe root: ${options.root}`)
+  }
+  const repoRootReal = resolve(repoRoot)
+  if (options.root === repoRootReal) throw new Error('--root must not be the repository root')
+}
+
+function tlsStatePaths(root) {
+  return {
+    dir: join(root, 'state', 'tls'),
+    key: join(root, 'state', 'tls', 'server.key'),
+    cert: join(root, 'state', 'tls', 'server.crt'),
+    ca: join(root, 'state', 'tls', 'ca.crt'),
+  }
+}
+
+function caFingerprint(caPem) {
+  return createHash('sha256').update(new X509Certificate(caPem).raw).digest('hex')
+}
+
+function serverPin(certPem) {
+  const cert = new X509Certificate(certPem)
+  const spki = cert.publicKey.export({ type: 'spki', format: 'der' })
+  return `sha256//${createHash('sha256').update(spki).digest('base64')}`
+}
+
+function unitContent(options) {
+  return `[Unit]
+Description=starhive hub (gateway)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+Environment="STARHIVE_HUB_CA_DIR=${options.caDir}"
+ExecStart="${process.execPath}" "${join(options.root, 'launcher.mjs')}" --root "${options.root}" -- --host ${options.host} --port ${options.port} --public-url ${options.publicUrl}
+Restart=always
+RestartSec=5
+RestartPreventExitStatus=78
+KillMode=mixed
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
+`
+}
+
+function unitDir() {
+  return join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'systemd', 'user')
+}
+
+function artifactSets(distDir) {
+  let entries
+  try {
+    entries = readdirSync(distDir)
+  } catch {
+    return []
+  }
+  return entries
+    .filter((name) => name.endsWith('.manifest.json'))
+    .map((name) => {
+      const manifestPath = join(distDir, name)
+      const base = name.slice(0, -'.manifest.json'.length)
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+      const tgzPath = join(distDir, `${base}.tgz`)
+      const signaturePath = join(distDir, `${base}.manifest.sig`)
+      if (!existsSync(tgzPath) || !existsSync(signaturePath)) return undefined
+      const kind = manifest.name.startsWith('@') ? manifest.name.split('/')[1] : manifest.name
+      return {
+        kind,
+        version: manifest.version,
+        manifest,
+        manifestPath,
+        tgzPath,
+        signaturePath,
+        mtime: statSync(tgzPath).mtimeMs,
+      }
+    })
+    .filter((item) => item !== undefined)
+}
+
+function latestArtifact(distDir, kind) {
+  const candidates = artifactSets(distDir)
+    .filter((item) => item.kind === kind)
+    .sort((left, right) => right.mtime - left.mtime)
+  return candidates[0]
+}
+
+function buildArtifacts(options) {
+  mkdirSync(options.dist, { recursive: true })
+  const args = [
+    BUILD_RELEASE,
+    '--out',
+    options.dist,
+    '--only',
+    'gateway',
+    '--only',
+    'broker',
+    '--only',
+    'runtime',
+    '--only',
+    'launcher',
+  ]
+  if (options.key !== undefined) args.push('--key', options.key)
+  log(`building signed artifacts -> ${options.dist}`)
+  execFileSync(process.execPath, args, { cwd: repoRoot, stdio: 'inherit' })
+}
+
+function installLauncher(root) {
+  if (!existsSync(LAUNCHER_BUNDLE)) {
+    execFileSync('pnpm', ['--filter', '@starhive/launcher', 'build'], {
+      cwd: repoRoot,
+      stdio: 'inherit',
+    })
+  }
+  mkdirSync(root, { recursive: true, mode: 0o700 })
+  copyFileSync(LAUNCHER_BUNDLE, join(root, 'launcher.mjs'))
+}
+
+function installGatewayRelease(root, artifact) {
+  const releaseDir = join(root, 'releases', artifact.version)
+  mkdirSync(join(root, 'releases'), { recursive: true, mode: 0o700 })
+  if (!existsSync(releaseDir)) {
+    mkdirSync(releaseDir, { recursive: true, mode: 0o700 })
+    execFileSync('tar', ['-xzf', artifact.tgzPath, '-C', releaseDir], { stdio: 'inherit' })
+  }
+  copyFileSync(artifact.manifestPath, join(releaseDir, 'manifest.json'))
+  const link = join(root, 'current')
+  const tmp = join(root, `.current-${process.pid}`)
+  try {
+    unlinkSync(tmp)
+  } catch {
+    // 不存在
+  }
+  symlinkSync(`releases/${artifact.version}`, tmp)
+  renameSync(tmp, link)
+  return releaseDir
+}
+
+function trustReleaseKey(releaseDir, root, distDir) {
+  const publicKey = join(distDir, 'release-signing.pub.pem')
+  if (!existsSync(publicKey)) throw new Error(`missing release public key: ${publicKey}`)
+  execFileSync(
+    process.execPath,
+    [join(releaseDir, 'main.mjs'), 'trust', 'add', publicKey, '--root', root],
+    { cwd: root, stdio: 'pipe' },
+  )
+}
+
+function initTlsIfNeeded(releaseDir, options) {
+  const paths = tlsStatePaths(options.root)
+  if (existsSync(paths.key) && existsSync(paths.cert)) {
+    log(`TLS already initialized at ${paths.dir} (skip)`)
+    return false
+  }
+  const sans = new Set([options.host, osHostname()])
+  try {
+    sans.add(new URL(options.publicUrl).hostname)
+  } catch {
+    // validateOptions 已保证 URL 有效。
+  }
+  log(`initializing private CA in ${options.caDir}`)
+  const args = [join(releaseDir, 'main.mjs'), 'tls', 'init', '--hub-root', options.root, '--ca-dir', options.caDir]
+  for (const san of sans) {
+    if (san.startsWith('127.') || san === '::1' || san === 'localhost') continue
+    args.push('--san', san)
+  }
+  execFileSync(process.execPath, args, { cwd: options.root, stdio: 'inherit' })
+  return true
+}
+
+function writeUnit(options) {
+  const dir = unitDir()
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, 'starhive-hub.service')
+  writeFileSync(file, unitContent(options), { mode: 0o644 })
+  log(`wrote ${file}`)
+  execFileSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'inherit' })
+  execFileSync('systemctl', ['--user', 'enable', '--now', 'starhive-hub.service'], {
+    stdio: 'inherit',
+  })
+}
+
+function httpsRequestJson(url, { method = 'GET', headers = {}, body, caPem, timeoutMs = 5000 } = {}) {
+  return new Promise((resolveRequest, rejectRequest) => {
+    const request = httpsRequest(
+      url,
+      {
+        method,
+        headers,
+        ca: caPem,
+        timeout: timeoutMs,
+      },
+      (response) => {
+        const chunks = []
+        response.on('data', (chunk) => chunks.push(chunk))
+        response.on('end', () => {
+          resolveRequest({
+            status: response.statusCode ?? 0,
+            headers: response.headers,
+            body: Buffer.concat(chunks),
+          })
+        })
+      },
+    )
+    request.on('timeout', () => request.destroy(new Error(`request timed out: ${url}`)))
+    request.on('error', rejectRequest)
+    if (body !== undefined) request.write(body)
+    request.end()
+  })
+}
+
+async function waitHealthy(options) {
+  const caPem = readFileSync(tlsStatePaths(options.root).ca, 'utf8')
+  const deadline = Date.now() + 30_000
+  for (;;) {
+    try {
+      const response = await httpsRequestJson(`${options.publicUrl}/`, { caPem })
+      if (response.status === 200) return
+    } catch {
+      // 还没起来
+    }
+    if (Date.now() > deadline) throw new Error(`gateway did not become healthy at ${options.publicUrl}`)
+    await new Promise((resolveWait) => setTimeout(resolveWait, 250))
+  }
+}
+
+async function uploadArtifacts(options) {
+  const caPem = readFileSync(tlsStatePaths(options.root).ca, 'utf8')
+  const tokenFile = join(options.root, 'state', 'admin-token')
+  const adminToken = process.env.STARHIVE_ADMIN_TOKEN ?? readFileSync(tokenFile, 'utf8').trim()
+  const login = await httpsRequestJson(`${options.publicUrl}/api/login`, {
+    method: 'POST',
+    caPem,
+    headers: { 'content-type': 'application/json', origin: options.publicUrl },
+    body: JSON.stringify({ token: adminToken }),
+  })
+  if (login.status !== 200) throw new Error(`admin login failed: HTTP ${login.status}`)
+  const setCookie = login.headers['set-cookie']
+  const cookies = Array.isArray(setCookie) ? setCookie : setCookie === undefined ? [] : [setCookie]
+  const session = cookies.find((value) => value.startsWith('starhive_session='))
+  if (session === undefined) throw new Error('admin login did not set starhive_session')
+  const cookie = session.split(';')[0]
+
+  for (const kind of ['broker', 'runtime', 'launcher']) {
+    const artifact = latestArtifact(options.dist, kind)
+    if (artifact === undefined) {
+      warn(`no ${kind} artifact in ${options.dist}; skipping upload`)
+      continue
+    }
+    const payload = {
+      tgzBase64: readFileSync(artifact.tgzPath).toString('base64'),
+      manifestBase64: readFileSync(artifact.manifestPath).toString('base64'),
+      signature: readFileSync(artifact.signaturePath, 'utf8').trim(),
+    }
+    const response = await httpsRequestJson(`${options.publicUrl}/api/artifacts`, {
+      method: 'POST',
+      caPem,
+      headers: {
+        'content-type': 'application/json',
+        origin: options.publicUrl,
+        cookie,
+      },
+      body: JSON.stringify(payload),
+      timeoutMs: 120_000,
+    })
+    if (response.status !== 200) {
+      throw new Error(
+        `upload ${kind}@${artifact.version} failed: HTTP ${response.status} ${response.body.toString('utf8')}`,
+      )
+    }
+    log(`uploaded ${kind}@${artifact.version}`)
+  }
+}
+
+function printDryRun(options) {
+  const steps = [
+    `build signed artifacts -> ${options.dist} (gateway, broker, runtime, launcher)`,
+    `install launcher -> ${join(options.root, 'launcher.mjs')}`,
+    `install gateway release -> ${join(options.root, 'releases', '<version>')} and relink ${join(options.root, 'current')}`,
+    `trust add <dist>/release-signing.pub.pem --root ${options.root}`,
+    `tls init --hub-root ${options.root} --ca-dir ${options.caDir} --san ${options.host} (skip if state/tls exists)`,
+  ]
+  if (options.noSystemd) {
+    steps.push('skip systemd unit (--no-systemd)')
+  } else {
+    steps.push(`write ${join(unitDir(), 'starhive-hub.service')}`)
+    steps.push('systemctl --user daemon-reload && systemctl --user enable --now starhive-hub.service')
+    steps.push(`wait healthy at ${options.publicUrl}`)
+    steps.push('upload runtime/launcher/broker artifacts to /api/artifacts')
+  }
+  process.stdout.write(`will execute:\n${steps.map((step) => `  - ${step}`).join('\n')}\n`)
+  process.stdout.write(`\n${unitContent(options)}`)
+}
+
+async function main() {
+  let options
+  try {
+    options = parseArgs(process.argv.slice(2))
+  } catch (error) {
+    process.stderr.write(`${(error instanceof Error ? error.message : String(error))}\n\n${USAGE}`)
+    process.exitCode = 2
+    return
+  }
+  if (options === undefined) {
+    process.stdout.write(USAGE)
+    return
+  }
+  try {
+    validateOptions(options)
+  } catch (error) {
+    process.stderr.write(`${(error instanceof Error ? error.message : String(error))}\n`)
+    process.exitCode = 2
+    return
+  }
+
+  if (options.dryRun) {
+    printDryRun(options)
+    return
+  }
+
+  mkdirSync(options.root, { recursive: true, mode: 0o700 })
+  mkdirSync(join(options.root, 'state'), { recursive: true, mode: 0o700 })
+
+  buildArtifacts(options)
+  const gatewayArtifact = latestArtifact(options.dist, 'gateway')
+  if (gatewayArtifact === undefined) throw new Error(`no gateway artifact in ${options.dist}`)
+
+  installLauncher(options.root)
+  const releaseDir = installGatewayRelease(options.root, gatewayArtifact)
+  log(`installed gateway ${gatewayArtifact.version}`)
+  trustReleaseKey(releaseDir, options.root, options.dist)
+  initTlsIfNeeded(releaseDir, options)
+
+  const paths = tlsStatePaths(options.root)
+  const caPem = readFileSync(paths.ca, 'utf8')
+  const fingerprint = caFingerprint(caPem)
+  const pin = serverPin(readFileSync(paths.cert, 'utf8'))
+
+  if (options.noSystemd) {
+    log('skipped systemd unit (--no-systemd)')
+    process.stdout.write(
+      [
+        '',
+        '未启用 systemd。手动启动：',
+        `  "${process.execPath}" "${join(options.root, 'launcher.mjs')}" --root "${options.root}" -- --host ${options.host} --port ${options.port} --public-url ${options.publicUrl}`,
+        '（gateway 运行后重跑本脚本可上传制品；或去掉 --no-systemd。）',
+        '',
+      ].join('\n'),
+    )
+    return
+  }
+
+  writeUnit(options)
+  await waitHealthy(options)
+  await uploadArtifacts(options)
+
+  process.stdout.write(
+    [
+      '',
+      'starhive hub 安装完成',
+      `  Web: ${options.publicUrl}/`,
+      `  管理员令牌文件: ${join(options.root, 'state', 'admin-token')}（内容不打印）`,
+      `  CA 指纹: ${fingerprint}`,
+      `  服务器公钥钉扎: ${pin}`,
+      `  CA 下载: ${options.publicUrl}/ca.crt`,
+      '',
+    ].join('\n'),
+  )
+}
+
+main().catch((error) => {
+  process.stderr.write(`install-hub failed: ${(error instanceof Error ? error.message : String(error))}\n`)
+  process.exitCode = 1
+})

@@ -5,14 +5,17 @@ import type { BrokerConfig, BrokerConfigParams } from './config.js'
 import { ConfigManager, DEFAULT_CONFIG_PARAMS } from './config.js'
 import { Auth } from './auth.js'
 import { BrokerHub } from './brokerHub.js'
-import { ReleasesHub, readCurrentVersion, type UpdateTimeouts } from './releases.js'
+import { normalizePublicUrl } from './install-script.js'
+import { ReleasesHub, readCurrentVersion, readTrustedKeys, type UpdateTimeouts } from './releases.js'
 import { createHttpServer } from './server.js'
 import { Store } from './store.js'
+import { TlsManager, type RenewalResult, type TlsMaterial } from './tls.js'
 import { consoleLogger, nowIso, type Clock, type Logger } from './types.js'
 import { UiHub } from './uiHub.js'
 
 export const DEFAULT_HOST = '127.0.0.1'
 export const DEFAULT_PORT = 18080
+export const DEFAULT_TMUX_SOCKET = 'starhive2'
 export const DEFAULT_ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000
 export const DEFAULT_JOIN_TOKEN_TTL_MS = 60 * 60 * 1000
 export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000
@@ -41,6 +44,13 @@ export interface CreateGatewayOptions {
   config?: BrokerConfigParams
   /** 升级编排时限（测试注入短值）。 */
   updateTimeouts?: Partial<UpdateTimeouts>
+  /** 对外地址（安装命令）；省略时读 state/config.json 的 publicUrl。 */
+  publicUrl?: string
+  /** CA 私钥目录（续签用）；默认 ~/.config/starhive-hub/ca。 */
+  caDir?: string
+  /** 证书有效期检查周期；0 关闭自动检查（测试用）。 */
+  tlsCheckIntervalMs?: number
+  tlsRenewWithinDays?: number
 }
 
 export interface GatewayInstance {
@@ -49,6 +59,10 @@ export interface GatewayInstance {
   /** SIGHUP / POST /api/config/reload 的进程内入口。 */
   reloadConfig(): BrokerConfig
   getConfig(): BrokerConfig
+  /** SIGHUP：重新读取 TLS 证书（已启用时）。 */
+  reloadTls(): boolean
+  /** 手动触发证书续签检查（测试与运维用）。 */
+  checkTlsRenewal(now?: number): Promise<RenewalResult | 'disabled'>
   /** launcher ready 上报之后调用；启动自升级事务对账轮询。 */
   markReady(): void
   /** 当前打开的终端 channel 数（诊断用）。 */
@@ -62,11 +76,11 @@ export function isLoopbackHost(host: string): boolean {
   return LOOPBACK_HOSTS.has(host) || host.startsWith('127.')
 }
 
-function assertListenable(host: string): void {
-  if (isLoopbackHost(host)) return
-  // 本期没有 TLS listener；非 loopback 明文监听会造成凭据泄露。
+function assertListenable(host: string, tlsEnabled: boolean): void {
+  if (isLoopbackHost(host) || tlsEnabled) return
+  // 非 loopback 明文监听会造成凭据泄露：必须有 TLS。
   throw new Error(
-    `refusing to listen on non-loopback address ${host} without TLS (TLS is not implemented yet)`,
+    `refusing to listen on non-loopback address ${host} without TLS (run \`tls init\` first)`,
   )
 }
 
@@ -82,7 +96,8 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
   const root = resolve(options.root)
   const host = options.host ?? DEFAULT_HOST
   const port = options.port ?? DEFAULT_PORT
-  assertListenable(host)
+  const tlsEnabled = TlsManager.isEnabled(root)
+  assertListenable(host, tlsEnabled)
 
   const clock = options.clock ?? Date.now
   const logger = options.logger ?? consoleLogger()
@@ -116,6 +131,39 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       adminSessionTtlMs: timeouts.adminSessionTtlMs,
       joinTokenTtlMs: timeouts.joinTokenTtlMs,
     })
+
+    const tlsManager = tlsEnabled
+      ? new TlsManager({
+          root,
+          ...(options.caDir !== undefined
+            ? { caDir: options.caDir }
+            : process.env.STARHIVE_HUB_CA_DIR !== undefined
+              ? { caDir: process.env.STARHIVE_HUB_CA_DIR }
+              : {}),
+          logger,
+          ...(options.tlsCheckIntervalMs !== undefined
+            ? { checkIntervalMs: options.tlsCheckIntervalMs }
+            : {}),
+          ...(options.tlsRenewWithinDays !== undefined
+            ? { renewWithinDays: options.tlsRenewWithinDays }
+            : {}),
+        })
+      : undefined
+    const configuredPublicUrl = options.publicUrl ?? configManager.getPublicUrl()
+    const cliPublicUrl = normalizePublicUrl(options.publicUrl)
+    if (options.publicUrl !== undefined && cliPublicUrl === undefined) {
+      logger.warn(`ignoring invalid --public-url: ${options.publicUrl}`)
+    }
+    if (
+      options.publicUrl === undefined &&
+      configuredPublicUrl !== undefined &&
+      normalizePublicUrl(configuredPublicUrl) === undefined
+    ) {
+      logger.warn(`ignoring invalid publicUrl (must be an https origin): ${configuredPublicUrl}`)
+    }
+    // 配置可经 SIGHUP 重载；CLI 值优先且保持静态。
+    const getPublicUrl = (): string | undefined =>
+      cliPublicUrl ?? normalizePublicUrl(configManager.getPublicUrl())
 
     // brokerHub 与 uiHub 通过闭包互连：broker 事件推给 ui，ui 请求走 broker。
     let uiHub: UiHub | undefined
@@ -193,13 +241,22 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       isMaintenance: () => releasesHub?.isMaintenance() ?? false,
       getGatewayVersion,
       startedAt,
+      ...(tlsManager !== undefined ? { tls: tlsManager.getMaterial() } : {}),
+      getTlsInfo: () => tlsManager?.info(),
+      getPublicUrl,
+      releasePublicKeys: () => readTrustedKeys(root).map(key => key.publicKeyPem),
+      tmuxSocket: DEFAULT_TMUX_SOCKET,
       logger,
       clock,
     })
+    if (tlsManager !== undefined) {
+      tlsManager.onReload = material => httpServer.reloadTls(material)
+    }
 
     try {
       await httpServer.listen(host, port)
     } catch (error) {
+      tlsManager?.close()
       uiHub.close()
       brokerHub.close()
       await httpServer.close().catch(() => {})
@@ -210,11 +267,16 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
     if (address === null || typeof address === 'string') {
       throw new Error('gateway server did not bind a TCP address')
     }
-    const url = `http://${formatUrlHost(host)}:${address.port}`
+    const scheme = tlsEnabled ? 'https' : 'http'
+    const url = `${scheme}://${formatUrlHost(host)}:${address.port}`
+
+    // 启动即检查一次证书剩余期（§7.2）；失败只告警，不影响现有监听。
+    if (tlsManager !== undefined) void tlsManager.checkRenewal()
 
     let closePromise: Promise<void> | undefined
     const close = (): Promise<void> => {
       closePromise ??= (async () => {
+        tlsManager?.close()
         releasesHub?.close()
         uiHub?.close()
         brokerHub.close()
@@ -233,6 +295,15 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
         return result.config
       },
       getConfig: () => configManager.get(),
+      reloadTls(): boolean {
+        if (tlsManager === undefined) return false
+        tlsManager.reload()
+        return true
+      },
+      checkTlsRenewal(now?: number): Promise<RenewalResult | 'disabled'> {
+        if (tlsManager === undefined) return Promise.resolve('disabled')
+        return now === undefined ? tlsManager.checkRenewal() : tlsManager.checkRenewal(now)
+      },
       markReady: () => releasesHub?.markReady(),
       terminalChannelCount: () => uiHub?.channelCount() ?? 0,
       hasTerminalChannel: (channel: number) => uiHub?.hasChannel(channel) ?? false,

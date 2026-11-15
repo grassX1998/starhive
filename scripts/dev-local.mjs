@@ -284,7 +284,16 @@ function buildReleases(distDir, options) {
 
   if (options.rebuild) rmSync(distDir, { recursive: true, force: true })
   mkdirSync(distDir, { recursive: true })
-  const args = [BUILD_RELEASE, '--out', distDir]
+  const args = [
+    BUILD_RELEASE,
+    '--out',
+    distDir,
+    // 开发环境只构建业务制品；runtime/launcher 是设备安装制品，由 install-hub 构建。
+    '--only',
+    'gateway',
+    '--only',
+    'broker',
+  ]
   if (options.key !== undefined) args.push('--key', resolve(options.key))
   log(`building release artifacts -> ${distDir}`)
   execFileSync(process.execPath, args, { cwd: repoRoot, stdio: 'inherit' })

@@ -14,6 +14,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  chmod,
   cp,
   lstat,
   mkdir,
@@ -56,16 +57,18 @@ const USAGE = `Usage: node scripts/build-release.mjs [options]
   --out <dir>             输出目录（默认 dist）
   --key <file>            签名私钥（默认 ~/.config/starhive-hub/release-signing.key；不存在则生成）
   --version-suffix <s>    追加版本后缀（测试造 v1/v2）
-  --only gateway|broker   只构建一个目标
+  --only <kind>           只构建指定目标，可重复：gateway|broker|runtime|launcher
   --help                  显示帮助
 `
+
+const ARTIFACT_KINDS = ['gateway', 'broker', 'runtime', 'launcher']
 
 function parseArgs(argv) {
   const options = {
     out: 'dist',
     key: join(homedir(), '.config', 'starhive-hub', 'release-signing.key'),
     suffix: undefined,
-    only: undefined,
+    only: [],
   }
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
@@ -89,10 +92,10 @@ function parseArgs(argv) {
         options.suffix = value
         break
       case '--only':
-        if (value !== 'gateway' && value !== 'broker') {
-          throw new Error(`--only must be gateway or broker, got ${value}`)
+        if (!ARTIFACT_KINDS.includes(value)) {
+          throw new Error(`--only must be one of ${ARTIFACT_KINDS.join(', ')}, got ${value}`)
         }
-        options.only = value
+        options.only.push(value)
         break
       default:
         throw new Error(`unknown option: ${name}`)
@@ -289,12 +292,19 @@ async function writeWeb(payloadDir) {
 }
 
 async function readManifestPayload(kind, version) {
+  const names = {
+    gateway: '@starhive/gateway',
+    broker: '@starhive/broker',
+    runtime: '@starhive/runtime',
+    launcher: '@starhive/launcher',
+  }
   const manifest = {
-    name: kind === 'gateway' ? '@starhive/gateway' : '@starhive/broker',
+    name: names[kind],
     version,
     protocol: { min: protocolApi.PROTOCOL_MIN_SUPPORTED, max: protocolApi.PROTOCOL_VERSION },
     sha256: '0'.repeat(64),
-    node: '>=22.22.0',
+    // runtime 制品记录随包 Node 版本；其余制品声明最低运行时。
+    node: kind === 'runtime' ? process.version : '>=22.22.0',
     platform: `${process.platform}-${process.arch}`,
   }
   const parsed = protocolApi.artifactManifestSchema.safeParse(manifest)
@@ -351,6 +361,52 @@ async function buildBroker({ version, stagingRoot, privateKeyPem }) {
   return { kind: 'broker', manifest, tgz, nodePty }
 }
 
+/**
+ * runtime 制品：构建机 Node 单文件实体拷贝（node bin 的 realpath，dereference）。
+ * 只依赖系统 libc/libstdc++；不随 broker 热更新，只在安装脚本重跑时更新。
+ */
+async function buildRuntime({ version, stagingRoot, privateKeyPem }) {
+  const payload = join(stagingRoot, 'runtime')
+  await mkdir(payload, { recursive: true })
+  const nodeSource = await realpath(process.execPath)
+  await cp(nodeSource, join(payload, 'node'))
+  await chmod(join(payload, 'node'), 0o755)
+  await assertNoSymlinks(payload)
+  const tgz = await releaseApi.packTarGz({ srcDir: payload })
+  const manifest = await finalizeArtifact({
+    kind: 'runtime',
+    version,
+    tgz,
+    payload,
+    privateKeyPem,
+  })
+  return { kind: 'runtime', manifest, tgz, nodeSource }
+}
+
+/** launcher 制品：单文件 lib/launcher.mjs（不随业务版本更新，安装脚本重跑时更新）。 */
+async function buildLauncher({ version, stagingRoot, privateKeyPem }) {
+  const libFile = join(repoRoot, 'packages/launcher/lib/launcher.mjs')
+  if (!existsSync(libFile)) {
+    execFileSync('pnpm', ['--filter', '@starhive/launcher', 'build'], {
+      cwd: repoRoot,
+      stdio: 'inherit',
+    })
+  }
+  const payload = join(stagingRoot, 'launcher')
+  await mkdir(payload, { recursive: true })
+  await cp(libFile, join(payload, 'launcher.mjs'))
+  await assertNoSymlinks(payload)
+  const tgz = await releaseApi.packTarGz({ srcDir: payload })
+  const manifest = await finalizeArtifact({
+    kind: 'launcher',
+    version,
+    tgz,
+    payload,
+    privateKeyPem,
+  })
+  return { kind: 'launcher', manifest, tgz }
+}
+
 async function finalizeArtifact({ kind, version, tgz, payload, privateKeyPem }) {
   const manifest = await readManifestPayload(kind, version)
   manifest.sha256 = releaseApi.sha256Hex(tgz)
@@ -390,16 +446,29 @@ async function main() {
 
   const stagingRoot = await mkdtemp(join(tmpdir(), 'starhive-release-'))
   try {
-    const kinds = parsed.only === undefined ? ['gateway', 'broker'] : [parsed.only]
+    const kinds =
+      parsed.only.length === 0 ? [...ARTIFACT_KINDS] : [...new Set(parsed.only)]
     for (const kind of kinds) {
-      const version = makeVersion(
-        await readPackageVersion(join(repoRoot, 'packages', kind)),
-        parsed.suffix,
-      )
+      let version
+      if (kind === 'runtime') {
+        const platform = `${process.platform}-${process.arch}`
+        version = `node-${process.version}-${platform}`
+        if (parsed.suffix !== undefined) version += `-${sanitizeSuffix(parsed.suffix)}`
+      } else {
+        const packageDir = kind === 'launcher' ? 'launcher' : kind
+        version = makeVersion(
+          await readPackageVersion(join(repoRoot, 'packages', packageDir)),
+          parsed.suffix,
+        )
+      }
       const result =
         kind === 'gateway'
           ? await buildGateway({ version, stagingRoot, privateKeyPem })
-          : await buildBroker({ version, stagingRoot, privateKeyPem })
+          : kind === 'broker'
+            ? await buildBroker({ version, stagingRoot, privateKeyPem })
+            : kind === 'runtime'
+              ? await buildRuntime({ version, stagingRoot, privateKeyPem })
+              : await buildLauncher({ version, stagingRoot, privateKeyPem })
       const tgzName = `starhive-${kind}-${version}.tgz`
       const tgzSize = (await stat(join(outDir, tgzName))).size
       process.stdout.write(
@@ -408,6 +477,9 @@ async function main() {
       if (result.webInfo !== undefined) process.stdout.write(`  web: ${result.webInfo}\n`)
       if (result.nodePty !== undefined) {
         process.stdout.write('  node-pty: node_modules/node-pty (dereferenced copy)\n')
+      }
+      if (result.nodeSource !== undefined) {
+        process.stdout.write(`  node: ${result.nodeSource} (${process.version})\n`)
       }
     }
   } finally {
