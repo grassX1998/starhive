@@ -81,7 +81,9 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
   const command =
     token === null
       ? ''
-      : `starhive-broker enroll --gateway ${window.location.origin} --token ${token.token}`
+      : (token.installCommand ??
+        `starhive-broker enroll --gateway ${window.location.origin} --token ${token.token}`)
+  const usingInstallCommand = token?.installCommand !== undefined
 
   const copy = (): void => {
     const write = navigator.clipboard?.writeText(command)
@@ -145,7 +147,11 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
           </>
         ) : (
           <>
-            <p style={{ margin: 0 }}>在要接入的机器上运行这条命令：</p>
+            <p style={{ margin: 0 }}>
+              {usingInstallCommand
+                ? '在要接入的机器上运行这条命令（需要 curl、openssl、tmux），会自动安装并保持后台运行'
+                : '在要接入的机器上运行这条命令：'}
+            </p>
             <div className="codebox">
               <code ref={codeRef}>{command || '正在生成…'}</code>
               <button type="button" className="btn sm" onClick={copy} disabled={token === null}>

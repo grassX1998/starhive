@@ -32,6 +32,8 @@ import {
   networkErrorText,
   sessionDisplayName,
   sessionDisplayNames,
+  sessionKindAvailable,
+  sessionKindMissingText,
   terminalClosedText,
   terminalFailureText,
   updateHeadline,
@@ -86,6 +88,7 @@ export function App(props: AppProps): ReactNode {
   const [loginBusy, setLoginBusy] = useState(false)
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [creating, setCreating] = useState<{ deviceId: string; kind: SessionKind } | null>(null)
+  const [removingDevice, setRemovingDevice] = useState<string | null>(null)
   const [connection, setConnection] = useState<UiConnection | null>(null)
 
   const apiRef = useRef<ApiClient | null>(null)
@@ -266,6 +269,35 @@ export function App(props: AppProps): ReactNode {
     [showToast],
   )
 
+  /** REST 成功后与（未来的）设备移除推送共用同一条本地清理路径。 */
+  const applyDeviceRemoved = useCallback((deviceId: string): void => {
+    for (const tab of stateRef.current.tabs) {
+      if (tab.deviceId === deviceId) connectionRef.current?.removeTerminal(tab.key, false)
+    }
+    const modal = stateRef.current.modal
+    if (modal !== null && 'deviceId' in modal && modal.deviceId === deviceId) {
+      dispatch({ type: 'modal', modal: null })
+    }
+    dispatch({ type: 'remove-device', deviceId })
+  }, [])
+
+  const removeDevice = useCallback(
+    (deviceId: string): void => {
+      if (removingDevice !== null) return
+      const hostname = stateRef.current.devices.find(device => device.deviceId === deviceId)?.hostname
+      setRemovingDevice(deviceId)
+      void api
+        .removeDevice(deviceId)
+        .then(() => {
+          applyDeviceRemoved(deviceId)
+          showToast(hostname === undefined ? '设备已移除' : `${hostname} 已移除`)
+        })
+        .catch((error: unknown) => showToast(humanError(error)))
+        .finally(() => setRemovingDevice(null))
+    },
+    [api, applyDeviceRemoved, removingDevice, showToast],
+  )
+
   const handleConnectionEvent = useCallback(
     (event: ConnectionEvent): void => {
       switch (event.type) {
@@ -290,6 +322,10 @@ export function App(props: AppProps): ReactNode {
           if (previous?.status !== 'online' && event.device.status === 'online') {
             void refreshSessions(event.device, true)
           }
+          break
+        }
+        case 'device-removed': {
+          applyDeviceRemoved(event.deviceId)
           break
         }
         case 'updates': {
@@ -360,7 +396,7 @@ export function App(props: AppProps): ReactNode {
           break
       }
     },
-    [applyUpdateSideEffects, now, refreshOnline, refreshSessions, showToast],
+    [applyDeviceRemoved, applyUpdateSideEffects, now, refreshOnline, refreshSessions, showToast],
   )
   const connectionEventHandler = useRef(handleConnectionEvent)
   connectionEventHandler.current = handleConnectionEvent
@@ -590,6 +626,10 @@ export function App(props: AppProps): ReactNode {
       const active = stateRef.current.tabs.find(tab => tab.key === stateRef.current.activeTab)
       const device = devices.find(item => item.deviceId === active?.deviceId) ?? devices[0]
       if (device === undefined) return
+      if (!sessionKindAvailable(device, kind)) {
+        showToast(sessionKindMissingText(kind) ?? '这台设备上无法创建这个会话')
+        return
+      }
       const cwd = cwdForDevice(device.deviceId)
       if (cwd === '') {
         dispatch({ type: 'modal', modal: { type: 'new-session', deviceId: device.deviceId } })
@@ -1261,6 +1301,7 @@ export function App(props: AppProps): ReactNode {
           devices={state.devices}
           sessions={state.sessions}
           connection={state.connection}
+          activeDeviceId={activeTab?.deviceId}
           onClose={() => dispatch({ type: 'palette', open: false })}
           onOpenSession={openSession}
           onQuickCreate={quickCreate}
@@ -1328,7 +1369,46 @@ export function App(props: AppProps): ReactNode {
                   dispatch({ type: 'exec-device', deviceId: device.deviceId })
                   dispatch({ type: 'panel', open: true })
                 }}
+                onRemove={() =>
+                  dispatch({ type: 'modal', modal: { type: 'remove-device', deviceId: device.deviceId } })
+                }
               />
+            )
+          })()
+        : null}
+
+      {modal?.type === 'remove-device'
+        ? (() => {
+            const device = state.devices.find(item => item.deviceId === modal.deviceId)
+            return (
+              <Modal label="移除设备" onClose={() => dispatch({ type: 'modal', modal: null })}>
+                <div className="dh">
+                  <h2>移除设备「{device?.hostname ?? '设备'}」？</h2>
+                </div>
+                <div className="db">
+                  <p style={{ margin: 0 }}>
+                    该设备将无法再连接，需重新安装才能接入；设备上已打开的会话不受影响。
+                  </p>
+                </div>
+                <div className="df">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => dispatch({ type: 'modal', modal: null })}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn danger"
+                    disabled={removingDevice === modal.deviceId}
+                    onClick={() => removeDevice(modal.deviceId)}
+                  >
+                    {removingDevice === modal.deviceId ? <span className="spin" /> : null}
+                    移除设备
+                  </button>
+                </div>
+              </Modal>
             )
           })()
         : null}

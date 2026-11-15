@@ -6,6 +6,8 @@ import {
   SESSION_KIND_ORDER,
   sessionDisplayName,
   sessionDisplayNames,
+  sessionKindAvailable,
+  sessionKindMissingText,
   type ConnectionPhase,
 } from '../copy'
 import { Icon, type IconName } from '../icons'
@@ -29,6 +31,8 @@ export interface CommandPaletteProps {
   devices: DeviceSummary[]
   sessions: Record<string, SessionInfo[]>
   connection: ConnectionPhase
+  /** 快速创建会落到哪个设备（与 ⌥T 的逻辑一致），用于判断工具可用性。 */
+  activeDeviceId?: string
   onClose: () => void
   onOpenSession: (deviceId: string, session: SessionInfo) => void
   onQuickCreate: (kind: SessionKind) => void
@@ -54,6 +58,9 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
 
   const items = useMemo<PaletteItem[]>(() => {
     const result: PaletteItem[] = []
+    const online = props.devices.filter(device => device.status === 'online')
+    const quickDevice =
+      online.find(device => device.deviceId === props.activeDeviceId) ?? online[0]
     for (const device of props.devices) {
       const list = props.sessions[device.deviceId] ?? []
       const labels = sessionDisplayNames(list)
@@ -69,10 +76,13 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
       }
     }
     for (const kind of SESSION_KIND_ORDER) {
+      const unavailable = !sessionKindAvailable(quickDevice, kind)
       result.push({
         group: '操作',
         icon: kind,
         title: `新建 ${KIND_LABEL[kind]} 会话`,
+        meta: unavailable ? sessionKindMissingText(kind) : undefined,
+        disabled: unavailable,
         run: () => props.onQuickCreate(kind),
       })
     }
@@ -182,6 +192,7 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
                     className={`pi${itemIndex === index ? ' on' : ''}`}
                     role="option"
                     aria-selected={itemIndex === index}
+                    aria-disabled={item.disabled === true ? true : undefined}
                     style={item.disabled === true ? { color: 'var(--faint)' } : undefined}
                     onMouseMove={() => setIndex(itemIndex)}
                     onClick={() => runItem(item)}

@@ -26,6 +26,7 @@ export interface DeviceInfoDialogProps {
   onAck: (updateId: string) => void
   onNewSession: () => void
   onRunCommand: () => void
+  onRemove: () => void
 }
 
 function percent(used: number, total: number): number {
@@ -219,6 +220,15 @@ export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
         </details>
       </div>
       <div className="df">
+        <button
+          type="button"
+          className="btn danger"
+          style={{ marginRight: 'auto' }}
+          onClick={props.onRemove}
+        >
+          <Icon name="trash" />
+          移除设备
+        </button>
         <button
           type="button"
           className="btn"

@@ -1,7 +1,13 @@
 import type { DeviceSummary, SessionKind } from '@starhive/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
 
-import { KIND_DESCRIPTION, KIND_LABEL, SESSION_KIND_ORDER } from '../copy'
+import {
+  KIND_DESCRIPTION,
+  KIND_LABEL,
+  SESSION_KIND_ORDER,
+  sessionKindAvailable,
+  sessionKindMissingText,
+} from '../copy'
 import { Icon } from '../icons'
 import { Modal } from './Modal'
 
@@ -39,7 +45,7 @@ export function NewSessionDialog(props: NewSessionDialogProps): ReactNode {
   const canCreate = online && props.busyKind === null && cwd.trim() !== ''
 
   const submit = (kind: SessionKind): void => {
-    if (!canCreate || deviceId === undefined) return
+    if (!canCreate || deviceId === undefined || !sessionKindAvailable(device, kind)) return
     props.onCreate(deviceId, kind, cwd.trim(), name.trim() === '' ? undefined : name.trim())
   }
 
@@ -120,19 +126,22 @@ export function NewSessionDialog(props: NewSessionDialogProps): ReactNode {
         <div className="kinds" style={{ marginTop: 16 }}>
           {SESSION_KIND_ORDER.map((kind, index) => {
             const busy = props.busyKind === kind
+            const unavailable = !sessionKindAvailable(device, kind)
+            const unavailableText = unavailable ? sessionKindMissingText(kind) : undefined
             return (
               <button
                 key={kind}
                 type="button"
                 className="kind"
-                disabled={!canCreate}
+                disabled={!canCreate || unavailable}
                 autoFocus={index === 0}
                 aria-label={`新建 ${KIND_LABEL[kind]} 会话`}
+                title={unavailableText}
                 onClick={() => submit(kind)}
               >
                 <span className="kic">{busy ? <span className="spin" /> : <Icon name={kind} />}</span>
                 <b>{KIND_LABEL[kind]}</b>
-                <span>{KIND_DESCRIPTION[kind]}</span>
+                <span>{unavailableText ?? KIND_DESCRIPTION[kind]}</span>
                 <kbd>{index + 1}</kbd>
               </button>
             )

@@ -103,6 +103,8 @@ export interface FakeApiOptions {
   config?: ConfigResponse
   gatewayVersion?: string
   gatewayUpdate?: string | null
+  gatewayTls?: { caFingerprint: string; serverPin: string; caUrl: string }
+  installCommand?: string
 }
 
 export function createFakeApi(options: FakeApiOptions = {}) {
@@ -116,6 +118,7 @@ export function createFakeApi(options: FakeApiOptions = {}) {
 
   const api = {
     getDevices: vi.fn(async () => ({ devices })),
+    removeDevice: vi.fn(async () => ({ removed: true as const })),
     login: vi.fn(async () => ({ expiresAt: iso(12 * 3600_000) })),
     logout: vi.fn(async () => ({ ok: true as const })),
     getGatewayInfo: vi.fn(async () => ({
@@ -123,6 +126,7 @@ export function createFakeApi(options: FakeApiOptions = {}) {
       protocol: 1,
       startedAt: iso(-3600_000),
       ...(gatewayUpdate === null ? {} : { updateAvailable: { version: gatewayUpdate } }),
+      ...(options.gatewayTls === undefined ? {} : { tls: options.gatewayTls }),
     })),
     listUpdates: vi.fn(async () => ({ updates: options.updates ?? [] })),
     listArtifacts: vi.fn(async () => ({ artifacts: options.artifacts ?? [] })),
@@ -152,6 +156,7 @@ export function createFakeApi(options: FakeApiOptions = {}) {
     createJoinToken: vi.fn(async () => ({
       token: 'sj_test_token',
       expiresAt: iso(3600_000),
+      ...(options.installCommand === undefined ? {} : { installCommand: options.installCommand }),
     })),
     setUnauthorizedHandler: vi.fn(),
   }

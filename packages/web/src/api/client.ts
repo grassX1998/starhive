@@ -14,6 +14,7 @@ import {
   listSessionsResponseSchema,
   loginResponseSchema,
   logoutResponseSchema,
+  removeDeviceResponseSchema,
   updateListResponseSchema,
   updateResponseSchema,
   type ArtifactInfo,
@@ -139,6 +140,15 @@ export class ApiClient {
 
   getDevices(): Promise<{ devices: DeviceSummary[] }> {
     return this.request('GET', '/api/devices', deviceListResponseSchema)
+  }
+
+  /** 移除设备：吊销凭据并断开连接；设备上的 tmux 会话不受影响。 */
+  removeDevice(deviceId: string): Promise<{ removed: true }> {
+    return this.request(
+      'DELETE',
+      `/api/devices/${encodeURIComponent(deviceId)}`,
+      removeDeviceResponseSchema,
+    )
   }
 
   listSessions(deviceId: string): Promise<{ sessions: SessionInfo[] }> {
