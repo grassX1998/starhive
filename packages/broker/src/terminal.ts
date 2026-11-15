@@ -36,7 +36,7 @@ export interface TerminalSink {
 }
 
 export interface TerminalManagerOptions {
-  tmux: Pick<TmuxManager, 'has' | 'attachArgs'>
+  tmux: Pick<TmuxManager, 'has' | 'attachArgs' | 'configure'>
   sink: TerminalSink
   maxBufferedBytes?: number
   pollIntervalMs?: number
@@ -162,6 +162,13 @@ export function createTerminalManager(options: TerminalManagerOptions): Terminal
   async function open(input: OpenTerminalInput): Promise<void> {
     if (terminals.has(input.channel)) {
       throw new TerminalChannelBusyError(input.channel)
+    }
+    // 已有会话（例如 broker 重启前创建）也在这里关掉 tmux 状态栏。
+    try {
+      await options.tmux.configure()
+    } catch {
+      // 状态栏配置失败不应阻止用户打开终端。
+      logger.debug(`tmux configure failed before attach: session=${input.session}`)
     }
     if (!(await options.tmux.has(input.session))) {
       throw new TerminalSessionGoneError(input.session)

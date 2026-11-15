@@ -1,0 +1,141 @@
+import type { ReactElement, SVGProps } from 'react'
+
+/** 统一 16px 线性图标（原型自绘 SVG，1.5 描边）。 */
+const PATHS = {
+  chev: <path d="M6 4l4 4-4 4" />,
+  plus: <path d="M8 3v10M3 8h10" />,
+  gear: (
+    <>
+      <circle cx="8" cy="8" r="2.2" />
+      <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1" />
+    </>
+  ),
+  shell: (
+    <>
+      <rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2" />
+      <path d="M4.5 6.5l2 1.5-2 1.5M8 10h3.5" />
+    </>
+  ),
+  codex: (
+    <path d="M6 3.5c-1.6 0-2 .8-2 2v.8c0 .9-.5 1.5-1.4 1.7c.9.2 1.4.8 1.4 1.7v.8c0 1.2.4 2 2 2M10 3.5c1.6 0 2 .8 2 2v.8c0 .9.5 1.5 1.4 1.7c-.9.2-1.4.8-1.4 1.7v.8c0 1.2-.4 2-2 2" />
+  ),
+  claude: (
+    <path d="M8 2v3.2M8 10.8V14M2 8h3.2M10.8 8H14M3.8 3.8l2.2 2.2M10 10l2.2 2.2M3.8 12.2L6 10M10 6l2.2-2.2" />
+  ),
+  search: (
+    <>
+      <circle cx="7" cy="7" r="4.2" />
+      <path d="M10.2 10.2L13.5 13.5" />
+    </>
+  ),
+  x: <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />,
+  more: (
+    <>
+      <circle cx="3.5" cy="8" r=".6" />
+      <circle cx="8" cy="8" r=".6" />
+      <circle cx="12.5" cy="8" r=".6" />
+    </>
+  ),
+  info: (
+    <>
+      <circle cx="8" cy="8" r="6" />
+      <path d="M8 7.2v3.6M8 5.2v.1" />
+    </>
+  ),
+  up: (
+    <>
+      <circle cx="8" cy="8" r="6" />
+      <path d="M8 11V5.3M5.6 7.5L8 5.2l2.4 2.3" />
+    </>
+  ),
+  warn: (
+    <>
+      <path d="M8 2.3l6 10.4H2z" />
+      <path d="M8 6.5v2.8M8 11v.1" />
+    </>
+  ),
+  alert: (
+    <>
+      <circle cx="8" cy="8" r="6" />
+      <path d="M8 4.8v3.6M8 10.8v.1" />
+    </>
+  ),
+  q: (
+    <>
+      <circle cx="8" cy="8" r="6" />
+      <path d="M6.3 6.3a1.8 1.8 0 113 1.3c-.7.4-1.3.8-1.3 1.6M8 11.2v.1" />
+    </>
+  ),
+  copy: (
+    <>
+      <rect x="5" y="5" width="8.5" height="8.5" rx="1.5" />
+      <path d="M11 5V3.8c0-.8-.6-1.3-1.3-1.3H3.8c-.8 0-1.3.6-1.3 1.3v5.9c0 .7.5 1.3 1.3 1.3H5" />
+    </>
+  ),
+  run: <path d="M5 3.5l7 4.5-7 4.5z" />,
+  stop: <rect x="4" y="4" width="8" height="8" rx="1.2" />,
+  panel: (
+    <>
+      <rect x="2" y="2.5" width="12" height="11" rx="2" />
+      <path d="M2 9.5h12" />
+    </>
+  ),
+  side: (
+    <>
+      <rect x="2" y="2.5" width="12" height="11" rx="2" />
+      <path d="M6 2.5v11" />
+    </>
+  ),
+  refresh: <path d="M13 8a5 5 0 11-1.5-3.6M13 2.8v2.6h-2.6" />,
+  check: <path d="M3.5 8.5l3 3 6-7" />,
+  server: (
+    <>
+      <rect x="2.5" y="2.5" width="11" height="4.5" rx="1.2" />
+      <rect x="2.5" y="9" width="11" height="4.5" rx="1.2" />
+      <path d="M5 4.7h.1M5 11.2h.1" />
+    </>
+  ),
+  key: (
+    <>
+      <circle cx="5.5" cy="10.5" r="2.8" />
+      <path d="M7.5 8.5L13 3M11 5l1.6 1.6" />
+    </>
+  ),
+  upload: (
+    <path d="M8 10.5V3M5 5.8L8 3l3 2.8M3 10.5v1.7c0 .7.6 1.3 1.3 1.3h7.4c.7 0 1.3-.6 1.3-1.3v-1.7" />
+  ),
+  kbd: (
+    <>
+      <rect x="1.8" y="4" width="12.4" height="8" rx="1.5" />
+      <path d="M4.5 6.5h.1M7 6.5h.1M9.5 6.5h.1M12 6.5h-.5M5 9.5h6" />
+    </>
+  ),
+  flask: (
+    <path d="M6 2h4M6.8 2v4L3 12.6c-.4.7.1 1.4.9 1.4h8.2c.8 0 1.3-.7.9-1.4L9.2 6V2" />
+  ),
+  book: (
+    <path d="M3 3.2c1.8-.6 3.5-.4 5 .8 1.5-1.2 3.2-1.4 5-.8v9.6c-1.8-.6-3.5-.4-5 .8-1.5-1.2-3.2-1.4-5-.8zM8 4v9.6" />
+  ),
+  out: <path d="M6 3H3.5c-.6 0-1 .4-1 1v8c0 .6.4 1 1 1H6M10 5l3 3-3 3M13 8H6" />,
+  trash: <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.3c0 .4.4.7.8.7h4.2c.4 0 .8-.3.8-.7l.6-8.3" />,
+} satisfies Record<string, ReactElement>
+
+export type IconName = keyof typeof PATHS
+
+export function Icon({
+  name,
+  className,
+  ...props
+}: { name: IconName; className?: string } & Omit<SVGProps<SVGSVGElement>, 'name'>): ReactElement {
+  return (
+    <svg
+      className={`i${className === undefined ? '' : ` ${className}`}`}
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      focusable="false"
+      {...props}
+    >
+      {PATHS[name]}
+    </svg>
+  )
+}

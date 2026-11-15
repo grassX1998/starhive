@@ -1,0 +1,199 @@
+import type { DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+
+import {
+  KIND_LABEL,
+  SESSION_KIND_ORDER,
+  sessionDisplayName,
+  type ConnectionPhase,
+} from '../copy'
+import { Icon, type IconName } from '../icons'
+import { isMac } from '../hooks/useHotkeys'
+import type { PrefsPane } from '../state/appState'
+
+const MOD = isMac() ? '⌘' : 'Ctrl+'
+const ALT = isMac() ? '⌥' : 'Alt+'
+
+interface PaletteItem {
+  group: string
+  icon: IconName
+  title: string
+  meta?: string
+  shortcut?: string
+  disabled?: boolean
+  run: () => void
+}
+
+export interface CommandPaletteProps {
+  devices: DeviceSummary[]
+  sessions: Record<string, SessionInfo[]>
+  connection: ConnectionPhase
+  onClose: () => void
+  onOpenSession: (deviceId: string, session: SessionInfo) => void
+  onQuickCreate: (kind: SessionKind) => void
+  onRunPanel: () => void
+  onAddDevice: () => void
+  onSettings: (pane: PrefsPane) => void
+  onToggleSidebar: () => void
+  onLogout: () => void
+  onDeviceInfo: (deviceId: string) => void
+}
+
+export function CommandPalette(props: CommandPaletteProps): ReactNode {
+  const [query, setQuery] = useState('')
+  const [index, setIndex] = useState(0)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const previousRef = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    previousRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    inputRef.current?.focus()
+    return () => previousRef.current?.focus()
+  }, [])
+
+  const items = useMemo<PaletteItem[]>(() => {
+    const result: PaletteItem[] = []
+    for (const device of props.devices) {
+      for (const session of props.sessions[device.deviceId] ?? []) {
+        result.push({
+          group: '会话',
+          icon: session.kind,
+          title: sessionDisplayName(session),
+          meta: device.hostname,
+          disabled: device.status !== 'online' || props.connection !== 'open',
+          run: () => props.onOpenSession(device.deviceId, session),
+        })
+      }
+    }
+    for (const kind of SESSION_KIND_ORDER) {
+      result.push({
+        group: '操作',
+        icon: kind,
+        title: `新建 ${KIND_LABEL[kind]} 会话`,
+        run: () => props.onQuickCreate(kind),
+      })
+    }
+    result.push(
+      {
+        group: '操作',
+        icon: 'run',
+        title: '在设备上运行命令…',
+        shortcut: `${ALT}J`,
+        run: props.onRunPanel,
+      },
+      { group: '操作', icon: 'plus', title: '添加设备', run: props.onAddDevice },
+      {
+        group: '操作',
+        icon: 'gear',
+        title: '打开设置',
+        shortcut: `${MOD},`,
+        run: () => props.onSettings('general'),
+      },
+      {
+        group: '操作',
+        icon: 'up',
+        title: '版本与更新',
+        run: () => props.onSettings('updates'),
+      },
+      {
+        group: '操作',
+        icon: 'side',
+        title: '显示 / 隐藏侧边栏',
+        shortcut: `${ALT}B`,
+        run: props.onToggleSidebar,
+      },
+      { group: '操作', icon: 'out', title: '退出登录', run: props.onLogout },
+    )
+    for (const device of props.devices) {
+      result.push({
+        group: '设备',
+        icon: 'server',
+        title: `${device.hostname} · 设备信息`,
+        meta: device.status === 'online' ? '在线' : '离线',
+        run: () => props.onDeviceInfo(device.deviceId),
+      })
+    }
+    const needle = query.trim().toLowerCase()
+    return needle === ''
+      ? result
+      : result.filter(item => `${item.title}${item.meta ?? ''}`.toLowerCase().includes(needle))
+  }, [props, query])
+
+  useEffect(() => {
+    setIndex(current => (items.length === 0 ? 0 : Math.min(current, items.length - 1)))
+  }, [items.length])
+
+  const runItem = (item: PaletteItem | undefined): void => {
+    if (item === undefined || item.disabled === true) return
+    props.onClose()
+    item.run()
+  }
+
+  let lastGroup: string | undefined
+  return (
+    <>
+      <div
+        className="scrim pal-scrim"
+        onMouseDown={event => {
+          if (event.target === event.currentTarget) props.onClose()
+        }}
+      />
+      <div className="pal" role="dialog" aria-modal="true" aria-label="命令面板">
+        <input
+          ref={inputRef}
+          value={query}
+          placeholder="搜索会话、设备，或输入命令…"
+          aria-label="搜索"
+          onChange={event => {
+            setQuery(event.target.value)
+            setIndex(0)
+          }}
+          onKeyDown={event => {
+            if (items.length === 0) return
+            if (event.key === 'ArrowDown') {
+              event.preventDefault()
+              setIndex(current => (current + 1) % items.length)
+            } else if (event.key === 'ArrowUp') {
+              event.preventDefault()
+              setIndex(current => (current - 1 + items.length) % items.length)
+            } else if (event.key === 'Enter') {
+              event.preventDefault()
+              runItem(items[index])
+            }
+          }}
+        />
+        <div className="pl" role="listbox" aria-label="命令结果">
+          {items.length === 0 ? (
+            <p className="muted" style={{ padding: 10 }}>
+              没有匹配的结果
+            </p>
+          ) : (
+            items.map((item, itemIndex) => {
+              const header = item.group !== lastGroup ? item.group : undefined
+              lastGroup = item.group
+              return (
+                <div key={`${item.group}-${item.title}-${itemIndex}`}>
+                  {header === undefined ? null : <div className="pg">{header}</div>}
+                  <button
+                    type="button"
+                    className={`pi${itemIndex === index ? ' on' : ''}`}
+                    role="option"
+                    aria-selected={itemIndex === index}
+                    style={item.disabled === true ? { color: 'var(--faint)' } : undefined}
+                    onMouseMove={() => setIndex(itemIndex)}
+                    onClick={() => runItem(item)}
+                  >
+                    <Icon name={item.icon} />
+                    <span className="grow">{item.title}</span>
+                    {item.meta === undefined ? null : <small>{item.meta}</small>}
+                    {item.shortcut === undefined ? null : <kbd>{item.shortcut}</kbd>}
+                  </button>
+                </div>
+              )
+            })
+          )}
+        </div>
+      </div>
+    </>
+  )
+}

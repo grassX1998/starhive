@@ -1,0 +1,471 @@
+import type {
+  ArtifactInfo,
+  ConfigResponse,
+  DeviceSummary,
+  UpdateRecord,
+} from '@starhive/protocol'
+import { useEffect, useState, type ReactNode } from 'react'
+
+import type { BrokerConfigParams, GatewayInfoResponse } from '../api/types'
+
+import {
+  formatMegabytes,
+  formatSeconds,
+  relativeTime,
+  updateHeadline,
+  type ConnectionPhase,
+} from '../copy'
+import { Icon, type IconName } from '../icons'
+import { isMac } from '../hooks/useHotkeys'
+import type { PrefsPane } from '../state/appState'
+import { Modal } from './Modal'
+
+const MOD = isMac() ? '⌘' : 'Ctrl+'
+const ALT = isMac() ? '⌥' : 'Alt+'
+
+interface UploadFiles {
+  tgz: File
+  manifest: File
+  signature: File
+}
+
+export interface SettingsWindowProps {
+  pane: PrefsPane
+  devices: DeviceSummary[]
+  config: ConfigResponse | undefined
+  gatewayInfo: GatewayInfoResponse | undefined
+  gatewayUpdating: boolean
+  updates: UpdateRecord[]
+  artifacts: ArtifactInfo[]
+  connection: ConnectionPhase
+  canWrite: boolean
+  now: number
+  availableVersionFor: (device: DeviceSummary) => string | undefined
+  onClose: () => void
+  onPane: (pane: PrefsPane) => void
+  onApplyConfig: (params: BrokerConfigParams) => Promise<void>
+  onReloadConfig: () => Promise<void>
+  onGatewayUpdate: (version: string) => void
+  onDeviceUpdate: (deviceId: string, version: string) => void
+  onUpload: (files: UploadFiles) => Promise<void>
+  onLogout: () => void
+}
+
+const NAV: Array<{ pane: PrefsPane; label: string; icon: IconName }> = [
+  { pane: 'general', label: '通用', icon: 'gear' },
+  { pane: 'updates', label: '版本与更新', icon: 'up' },
+  { pane: 'keys', label: '快捷键', icon: 'kbd' },
+  { pane: 'account', label: '账户', icon: 'key' },
+]
+
+function envValue(value: number | undefined, convert: (value: number) => number): string {
+  return value === undefined ? '' : String(Math.round(convert(value) * 10) / 10)
+}
+
+function GeneralPane(props: SettingsWindowProps): ReactNode {
+  const params = props.config?.params
+  const [heartbeat, setHeartbeat] = useState(() => envValue(params?.heartbeatIntervalMs, ms => ms / 1000))
+  const [offline, setOffline] = useState(() => envValue(params?.onlineTimeoutMs, ms => ms / 1000))
+  const [buffer, setBuffer] = useState(() =>
+    envValue(params?.maxWsBufferedBytes, bytes => bytes / (1024 * 1024)),
+  )
+  const [applying, setApplying] = useState(false)
+  const [reloading, setReloading] = useState(false)
+
+  useEffect(() => {
+    setHeartbeat(envValue(props.config?.params.heartbeatIntervalMs, ms => ms / 1000))
+    setOffline(envValue(props.config?.params.onlineTimeoutMs, ms => ms / 1000))
+    setBuffer(envValue(props.config?.params.maxWsBufferedBytes, bytes => bytes / (1024 * 1024)))
+  }, [props.config])
+
+  const synced = props.devices.filter(device => device.configRev === props.config?.rev).length
+
+  const apply = (): void => {
+    const next: BrokerConfigParams = {}
+    const hb = Number(heartbeat)
+    const off = Number(offline)
+    const buf = Number(buffer)
+    if (heartbeat !== '' && Number.isFinite(hb) && hb > 0) next.heartbeatIntervalMs = Math.round(hb * 1000)
+    if (offline !== '' && Number.isFinite(off) && off > 0) next.onlineTimeoutMs = Math.round(off * 1000)
+    if (buffer !== '' && Number.isFinite(buf) && buf > 0) {
+      next.maxWsBufferedBytes = Math.round(buf * 1024 * 1024)
+    }
+    setApplying(true)
+    props
+      .onApplyConfig(next)
+      .catch(() => undefined)
+      .finally(() => setApplying(false))
+  }
+
+  return (
+    <>
+      <h3>通用</h3>
+      <p className="muted small">修改后立即生效，无需重启。</p>
+      <div className="grp">
+        <div className="gi">
+          <div className="l">
+            设备报到间隔
+            <small>设备多久向 starhive 报告一次状态</small>
+          </div>
+          <input
+            className="num"
+            type="number"
+            min="1"
+            value={heartbeat}
+            aria-label="设备报到间隔（秒）"
+            onChange={event => setHeartbeat(event.target.value)}
+          />{' '}
+          秒
+        </div>
+        <div className="gi">
+          <div className="l">
+            离线判定
+            <small>超过这个时间没有报到，就显示为离线</small>
+          </div>
+          <input
+            className="num"
+            type="number"
+            min="1"
+            value={offline}
+            aria-label="离线判定（秒）"
+            onChange={event => setOffline(event.target.value)}
+          />{' '}
+          秒
+        </div>
+        <div className="gi">
+          <div className="l">
+            终端输出缓冲上限
+            <small>输出太快超过上限时会断开，避免页面卡死</small>
+          </div>
+          <input
+            className="num"
+            type="number"
+            min="1"
+            value={buffer}
+            aria-label="终端输出缓冲上限（MB）"
+            onChange={event => setBuffer(event.target.value)}
+          />{' '}
+          MB
+        </div>
+      </div>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 14 }}>
+        <button
+          type="button"
+          className="btn pri"
+          onClick={apply}
+          disabled={!props.canWrite || props.config === undefined || applying}
+        >
+          {applying ? <span className="spin" /> : null}
+          应用
+        </button>
+        <button
+          type="button"
+          className="btn"
+          disabled={!props.canWrite || reloading}
+          onClick={() => {
+            setReloading(true)
+            props
+              .onReloadConfig()
+              .catch(() => undefined)
+              .finally(() => setReloading(false))
+          }}
+        >
+          <Icon name="refresh" />
+          从配置文件重新载入
+        </button>
+        <span className="muted small" style={{ marginLeft: 'auto' }}>
+          {props.config === undefined
+            ? '设置暂时无法读取'
+            : synced === props.devices.length
+              ? '所有设备已同步'
+              : `已同步 ${synced}/${props.devices.length} 台 · 离线设备上线后自动同步`}
+        </span>
+      </div>
+      <p className="muted small" style={{ marginTop: 18 }}>
+        监听地址和端口需要在服务器上修改，并重启 starhive。
+      </p>
+      {props.config === undefined ? (
+        <p className="muted small">
+          当前值：报到间隔与超时由服务端决定。设备报到后即可看到同步进度。
+        </p>
+      ) : (
+        <p className="muted small">
+          当前生效：报到间隔 {formatSeconds(props.config.params.heartbeatIntervalMs ?? 0)} · 缓冲上限{' '}
+          {formatMegabytes(props.config.params.maxWsBufferedBytes ?? 0)}
+        </p>
+      )}
+    </>
+  )
+}
+
+function UpdatesPane(props: SettingsWindowProps): ReactNode {
+  const [tgz, setTgz] = useState<File | null>(null)
+  const [manifest, setManifest] = useState<File | null>(null)
+  const [signature, setSignature] = useState<File | null>(null)
+  const [uploading, setUploading] = useState(false)
+  const [uploadMessage, setUploadMessage] = useState('')
+  const [uploadError, setUploadError] = useState(false)
+
+  const gatewayVersion = props.gatewayInfo?.version
+  const gatewayAvailable = props.gatewayInfo?.updateAvailable?.version
+
+  const upload = (): void => {
+    if (tgz === null || manifest === null || signature === null) return
+    setUploading(true)
+    setUploadMessage('正在上传并验证签名…')
+    setUploadError(false)
+    props
+      .onUpload({ tgz, manifest, signature })
+      .then(() => {
+        setUploadMessage('签名有效，已保存')
+        setTgz(null)
+        setManifest(null)
+        setSignature(null)
+      })
+      .catch(() => {
+        setUploadMessage('签名无效，未保存')
+        setUploadError(true)
+      })
+      .finally(() => setUploading(false))
+  }
+
+  return (
+    <>
+      <h3>版本与更新</h3>
+      <div className="grp">
+        <div className="gi">
+          <Icon name="server" />
+          <div className="l">
+            starhive 服务{gatewayVersion === undefined ? '' : ` · ${gatewayVersion}`}
+            <small>
+              {gatewayVersion === undefined
+                ? '运行版本暂时无法读取，不影响已上传版本的查看与更新。'
+                : props.gatewayUpdating
+                  ? '正在更新…'
+                  : gatewayAvailable !== undefined
+                    ? `有可用更新 ${gatewayAvailable}。更新时页面会断开几十秒后自动恢复，终端会话不受影响。`
+                    : '已是最新版本'}
+            </small>
+          </div>
+          {gatewayAvailable !== undefined ? (
+            <button
+              type="button"
+              className="btn pri sm"
+              disabled={!props.canWrite || props.gatewayUpdating}
+              onClick={() => props.onGatewayUpdate(gatewayAvailable)}
+            >
+              更新
+            </button>
+          ) : null}
+        </div>
+      </div>
+      <div className="grp">
+        {props.devices.map(device => {
+          const update = props.updates.find(item => item.target === device.deviceId)
+          const running =
+            update !== undefined && (update.status === 'pending' || update.status === 'running')
+          const available = running ? undefined : props.availableVersionFor(device)
+          const detail = running
+            ? update === undefined
+              ? '正在更新…'
+              : updateHeadline(update)
+            : update?.status === 'rolled_back'
+                ? '上次更新失败，已恢复'
+                : update?.status === 'failed'
+                  ? '上次更新没有成功'
+                  : update?.status === 'halted'
+                    ? '需要处理'
+                    : available === undefined
+                      ? '已是最新'
+                      : `可更新到 ${available}`
+          return (
+            <div className="gi" key={device.deviceId}>
+              <span className={`dot ${device.status === 'online' ? '' : 'off'}`} aria-hidden="true" />
+              <div className="l">
+                {device.hostname} · {device.version}
+                <small>{detail}</small>
+              </div>
+              {available !== undefined ? (
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={
+                    !props.canWrite || device.status !== 'online' || props.gatewayUpdating
+                  }
+                  onClick={() => props.onDeviceUpdate(device.deviceId, available)}
+                >
+                  更新
+                </button>
+              ) : null}
+            </div>
+          )
+        })}
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', marginTop: 20 }}>
+        <b style={{ flex: 1 }}>已上传的版本</b>
+      </div>
+      <div className="grp">
+        {props.artifacts.length === 0 ? (
+          <div className="gi">
+            <div className="l">
+              还没有上传过版本
+              <small>选择设备端或服务端的制品包与签名文件上传。</small>
+            </div>
+          </div>
+        ) : (
+          props.artifacts.map(artifact => (
+            <div className="gi" key={`${artifact.kind}-${artifact.version}`}>
+              <div className="l">
+                {artifact.kind === 'gateway' ? 'starhive 服务' : '设备端'} {artifact.version}
+                <small>
+                  {relativeTime(artifact.uploadedAt, props.now)}上传 · 签名有效
+                </small>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+      <div className="grp">
+        <div className="gi" style={{ flexWrap: 'wrap' }}>
+          <label className="small">
+            制品包
+            <input
+              type="file"
+              accept=".tgz,application/gzip"
+              aria-label="制品包"
+              onChange={event => setTgz(event.target.files?.[0] ?? null)}
+            />
+          </label>
+          <label className="small">
+            清单
+            <input
+              type="file"
+              accept=".json,application/json"
+              aria-label="清单"
+              onChange={event => setManifest(event.target.files?.[0] ?? null)}
+            />
+          </label>
+          <label className="small">
+            签名
+            <input
+              type="file"
+              accept=".sig,text/plain"
+              aria-label="签名"
+              onChange={event => setSignature(event.target.files?.[0] ?? null)}
+            />
+          </label>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={
+              tgz === null ||
+              manifest === null ||
+              signature === null ||
+              uploading ||
+              !props.canWrite
+            }
+            onClick={upload}
+          >
+            {uploading ? <span className="spin" /> : <Icon name="upload" />}
+            上传新版本…
+          </button>
+        </div>
+        {uploadMessage === '' ? null : (
+          <div className="gi">
+            <div className={`l${uploadError ? ' mark-err' : ''}`} role={uploadError ? 'alert' : 'status'}>
+              {uploadMessage}
+            </div>
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+function KeysPane(): ReactNode {
+  const rows: Array<[string, string]> = [
+    ['搜索与命令', `${MOD}K`],
+    ['新会话', `${ALT}T`],
+    ['关闭标签（不结束会话）', `${ALT}W`],
+    ['切换到第 1–9 个标签', `${ALT}1…9`],
+    ['运行命令面板', `${ALT}J`],
+    ['显示 / 隐藏侧边栏', `${ALT}B`],
+    ['设置', `${MOD},`],
+    ['关闭弹窗 / 菜单', 'Esc'],
+  ]
+  return (
+    <>
+      <h3>快捷键</h3>
+      <div className="grp">
+        {rows.map(([label, key]) => (
+          <div className="gi" key={label}>
+            <div className="l">{label}</div>
+            <kbd>{key}</kbd>
+          </div>
+        ))}
+      </div>
+      <p className="muted small">
+        浏览器会占用 {MOD}T / {MOD}W，因此默认使用 {ALT} 组合。
+      </p>
+    </>
+  )
+}
+
+function AccountPane(props: SettingsWindowProps): ReactNode {
+  return (
+    <>
+      <h3>账户</h3>
+      <div className="grp">
+        <div className="gi">
+          <div className="l">
+            已登录<small>登录状态有效</small>
+          </div>
+          <button type="button" className="btn sm" onClick={props.onLogout}>
+            <Icon name="out" />
+            退出登录
+          </button>
+        </div>
+      </div>
+    </>
+  )
+}
+
+export function SettingsWindow(props: SettingsWindowProps): ReactNode {
+  let body: ReactNode
+  if (props.pane === 'general') body = <GeneralPane {...props} />
+  else if (props.pane === 'updates') body = <UpdatesPane {...props} />
+  else if (props.pane === 'keys') body = <KeysPane />
+  else body = <AccountPane {...props} />
+
+  return (
+    <Modal label="设置" className="prefs" onClose={props.onClose}>
+      <nav className="pnav" aria-label="设置分栏">
+        <h2>设置</h2>
+        {NAV.map(item => (
+          <button
+            key={item.pane}
+            type="button"
+            className={`row${item.pane === props.pane ? ' sel' : ''}`}
+            aria-current={item.pane === props.pane}
+            onClick={() => props.onPane(item.pane)}
+          >
+            <Icon name={item.icon} />
+            <span className="lbl">{item.label}</span>
+          </button>
+        ))}
+      </nav>
+      <div className="pc">
+        <button
+          type="button"
+          className="ib"
+          style={{ position: 'absolute', right: 12, top: 12 }}
+          onClick={props.onClose}
+          aria-label="关闭"
+        >
+          <Icon name="x" />
+        </button>
+        {body}
+      </div>
+    </Modal>
+  )
+}

@@ -43,6 +43,8 @@ export interface TmuxManager {
   list(): Promise<SessionInfo[]>
   kill(name: string): Promise<void>
   has(name: string): Promise<boolean>
+  /** server 级关闭状态栏；对新建与已有会话都生效（-f /dev/null 仍保留）。 */
+  configure(): Promise<void>
   attachArgs(session: string): string[]
 }
 
@@ -201,6 +203,19 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     }
   }
 
+  /**
+   * 关闭私有 tmux server 的状态栏。用 server 级 option，已有会话与新建会话都继承；
+   * server 尚未启动时视为无需处理。
+   */
+  async function configure(): Promise<void> {
+    try {
+      await run(['set-option', '-g', 'status', 'off'])
+    } catch (error) {
+      if (isNoServerError(error)) return
+      throw error
+    }
+  }
+
   async function kill(name: string): Promise<void> {
     try {
       await run(['kill-session', '-t', `=${name}`])
@@ -223,6 +238,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     await run(['new-session', '-d', '-s', name, '-c', input.cwd, ...argv])
 
     try {
+      await configure()
       // set-option 的 -t 不接受 `=` 前缀（tmux 3.4 实测），刚创建的会话名精确匹配。
       await run(['set-option', '-t', name, '@starhive_kind', input.kind])
       await run(['set-option', '-t', name, '@starhive_cwd', input.cwd])
@@ -247,5 +263,5 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     return [...baseArgs(), 'attach', '-t', `=${session}`]
   }
 
-  return { create, list, kill, has, attachArgs }
+  return { create, list, kill, has, configure, attachArgs }
 }

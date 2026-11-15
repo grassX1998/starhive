@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +11,20 @@ import { TmuxSessionNotFoundError, createTmuxManager, type TmuxManager } from '.
 
 const sockets: string[] = []
 const dirs: string[] = []
+
+function tmuxValue(socket: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'tmux',
+      ['-L', socket, '-f', '/dev/null', ...args],
+      { encoding: 'utf8' },
+      (error, stdout) => {
+        if (error !== null) reject(error)
+        else resolve(stdout.trim())
+      },
+    )
+  })
+}
 
 function setup(commands?: Parameters<typeof createTmuxManager>[0]['commands']): {
   socket: string
@@ -70,6 +85,23 @@ describe('TmuxManager', () => {
 
     await manager.kill(session.name)
     expect(await manager.list()).toHaveLength(0)
+  })
+
+  it('server 级关闭 tmux 状态栏，对已有会话也生效', async () => {
+    const cwd = await newDir()
+    const { socket, manager } = setup({ codex: 'sleep 3600' })
+
+    const session = await manager.create({ kind: 'codex', cwd })
+    expect(await tmuxValue(socket, ['show-options', '-gv', 'status'])).toBe('off')
+
+    // 模拟旧 server 的状态栏重新开启；configure 必须对已存在的会话再次生效。
+    await tmuxValue(socket, ['set-option', '-g', 'status', 'on'])
+    expect(await tmuxValue(socket, ['show-options', '-gv', 'status'])).toBe('on')
+    await manager.configure()
+    expect(await tmuxValue(socket, ['show-options', '-gv', 'status'])).toBe('off')
+    expect(await manager.has(session.name)).toBe(true)
+
+    await manager.kill(session.name)
   })
 
   it('未指定名称时生成唯一会话名', async () => {

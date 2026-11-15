@@ -1,0 +1,240 @@
+import type { ConfigResponse, DeviceSummary, UpdateRecord } from '@starhive/protocol'
+import type { ReactNode } from 'react'
+
+import {
+  deviceStatusText,
+  formatDateTime,
+  formatGigabytes,
+  updateDetail,
+  updateHeadline,
+  type ConnectionPhase,
+} from '../copy'
+import { Icon } from '../icons'
+import { Modal } from './Modal'
+
+export interface DeviceInfoDialogProps {
+  device: DeviceSummary
+  connection: ConnectionPhase
+  config: ConfigResponse | undefined
+  updates: UpdateRecord[]
+  ackedUpdates: string[]
+  availableVersion: string | undefined
+  gatewayUpdating: boolean
+  now: number
+  onClose: () => void
+  onUpdate: (version: string) => void
+  onAck: (updateId: string) => void
+  onNewSession: () => void
+  onRunCommand: () => void
+}
+
+function percent(used: number, total: number): number {
+  if (total <= 0) return 0
+  return Math.max(0, Math.min(100, Math.round((used / total) * 100)))
+}
+
+function Meter({
+  label,
+  value,
+  ratio,
+}: {
+  label: string
+  value: string
+  ratio?: number
+}): ReactNode {
+  return (
+    <div className="meter">
+      <div>
+        <span>{label}</span>
+        <span>{value}</span>
+      </div>
+      {ratio === undefined ? null : (
+        <div className="bar">
+          <i style={{ width: `${ratio}%` }} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
+  const { device, connection, config, updates, ackedUpdates, now } = props
+  const online = device.status === 'online' && connection === 'open'
+  const update = updates.find(item => item.target === device.deviceId)
+  const acked = update !== undefined && ackedUpdates.includes(update.updateId)
+  const metrics = online ? device.metrics : undefined
+
+  let updateSection: ReactNode
+  if (update !== undefined && (update.status === 'pending' || update.status === 'running')) {
+    updateSection = (
+      <div className="note info" role="status">
+        <span className="spin" aria-hidden="true" />
+        <div>
+          {updateHeadline(update, device.hostname)}
+          <p className="small muted">{updateDetail(update)}</p>
+        </div>
+      </div>
+    )
+  } else if (
+    update !== undefined &&
+    !acked &&
+    (update.status === 'rolled_back' || update.status === 'failed')
+  ) {
+    updateSection = (
+      <div className="note warn" role="alert">
+        <Icon name="warn" />
+        <div>
+          <b>{updateHeadline(update, device.hostname)}</b>
+          <p>{updateDetail(update)}</p>
+          <p style={{ marginTop: 8 }}>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={!online || props.gatewayUpdating}
+              onClick={() => props.onUpdate(update.to)}
+            >
+              重试更新
+            </button>{' '}
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => {
+                props.onAck(update.updateId)
+                props.onClose()
+              }}
+            >
+              知道了
+            </button>
+          </p>
+        </div>
+      </div>
+    )
+  } else if (update !== undefined && !acked && update.status === 'halted') {
+    updateSection = (
+      <div className="note err" role="alert">
+        <Icon name="alert" />
+        <div>
+          <b>{updateHeadline(update, device.hostname)}</b>
+          <p>{updateDetail(update)}</p>
+          <details style={{ border: 0, padding: 0, marginTop: 6 }}>
+            <summary>在设备上查看</summary>
+            <p className="small">登录这台机器，查看 starhive 的更新日志，然后手动启动服务。</p>
+          </details>
+        </div>
+      </div>
+    )
+  } else if (update !== undefined && !acked && update.status === 'unknown') {
+    updateSection = (
+      <div className="note info" role="status">
+        <Icon name="q" />
+        <div>
+          <b>{updateHeadline(update, device.hostname)}</b>
+          <p>{updateDetail(update)}</p>
+        </div>
+      </div>
+    )
+  } else if (props.availableVersion !== undefined) {
+    updateSection = (
+      <div className="note info">
+        <Icon name="up" />
+        <div style={{ flex: 1 }}>
+          <b>有可用更新 {props.availableVersion}</b>
+          <p className="small muted">更新时终端会短暂重连，会话不会丢失。</p>
+        </div>
+        <button
+          type="button"
+          className="btn pri sm"
+          disabled={!online || props.gatewayUpdating}
+          onClick={() => {
+            if (props.availableVersion !== undefined) props.onUpdate(props.availableVersion)
+          }}
+        >
+          更新
+        </button>
+      </div>
+    )
+  } else {
+    updateSection = (
+      <p className="muted small" style={{ marginTop: 12 }}>
+        <Icon name="check" /> 已是最新版本
+      </p>
+    )
+  }
+
+  return (
+    <Modal label={`${device.hostname} 的设备信息`} onClose={props.onClose}>
+      <div className="dh">
+        <span
+          className={`dot ${connection !== 'open' ? 'idle' : device.status === 'online' ? '' : 'off'}`}
+          aria-hidden="true"
+        />
+        <h2>{device.hostname}</h2>
+        <button type="button" className="ib" onClick={props.onClose} aria-label="关闭">
+          <Icon name="x" />
+        </button>
+      </div>
+      <div className="db">
+        <div className="muted">
+          {deviceStatusText(device, connection, now)} · 版本 {device.version}
+        </div>
+        {metrics === undefined ? (
+          <p className="muted small">离线时不显示资源占用。</p>
+        ) : (
+          <>
+            <Meter label="CPU 负载" value={metrics.cpuLoad.load1.toFixed(2)} />
+            <Meter
+              label="内存"
+              value={`${formatGigabytes(metrics.mem.usedBytes)} / ${formatGigabytes(metrics.mem.totalBytes)}`}
+              ratio={percent(metrics.mem.usedBytes, metrics.mem.totalBytes)}
+            />
+            <Meter
+              label="磁盘"
+              value={`${formatGigabytes(metrics.disk.usedBytes)} / ${formatGigabytes(metrics.disk.totalBytes)}`}
+              ratio={percent(metrics.disk.usedBytes, metrics.disk.totalBytes)}
+            />
+          </>
+        )}
+        {updateSection}
+
+        <details>
+          <summary>详情</summary>
+          <dl>
+            <dt>系统</dt>
+            <dd>
+              {device.os} · {device.arch}
+            </dd>
+            <dt>设备 ID</dt>
+            <dd style={{ fontFamily: 'var(--mono)' }}>{device.deviceId}</dd>
+            <dt>设置</dt>
+            <dd>
+              {config === undefined
+                ? '暂时无法确认'
+                : device.configRev === config.rev
+                  ? '已同步'
+                  : `等待同步${device.status === 'offline' ? '（上线后自动同步）' : ''}`}
+            </dd>
+            <dt>最近见到</dt>
+            <dd>{formatDateTime(device.lastSeenAt)}</dd>
+          </dl>
+        </details>
+      </div>
+      <div className="df">
+        <button
+          type="button"
+          className="btn"
+          disabled={!online}
+          onClick={() => {
+            props.onRunCommand()
+          }}
+        >
+          <Icon name="run" />
+          运行命令
+        </button>
+        <button type="button" className="btn pri" disabled={!online} onClick={props.onNewSession}>
+          <Icon name="plus" />
+          新会话
+        </button>
+      </div>
+    </Modal>
+  )
+}
