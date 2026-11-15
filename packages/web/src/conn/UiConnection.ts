@@ -525,9 +525,13 @@ export class UiConnection {
         this.emit({ type: 'terminal', key: entry.key, status, reason: closed.reason })
         break
       }
+      case 'device.removed': {
+        const { deviceId } = body as { deviceId: string }
+        this.deviceOnline.delete(deviceId)
+        this.emit({ type: 'device-removed', deviceId })
+        break
+      }
       default:
-        // 设备移除事件落地时（protocol 增加对应 evt op），在这里解析出 deviceId
-        // 并 emit({ type: 'device-removed', deviceId })；App 已接好该路径。
         break
     }
   }

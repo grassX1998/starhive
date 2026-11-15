@@ -78,7 +78,7 @@ interface TrustFile {
   keys: TrustedKey[]
 }
 
-/** 制品仓库接受的种类。runtime/launcher 是第二期安装制品；协议 DTO 仍只有 gateway/broker。 */
+/** 制品仓库接受 gateway/broker/runtime/launcher 四类安装制品。 */
 export const HUB_ARTIFACT_KINDS = ['gateway', 'broker', 'runtime', 'launcher'] as const
 
 export type HubArtifactKind = (typeof HUB_ARTIFACT_KINDS)[number]
@@ -105,11 +105,8 @@ export class ReleasesError extends Error {
   }
 }
 
-/** 对外 DTO（不含本地路径）；协议 DTO 只接受 gateway/broker。 */
+/** 对外 DTO（不含本地路径）。 */
 export function artifactInfo(artifact: StoredArtifact): ArtifactInfo {
-  if (!isProtocolArtifactKind(artifact.kind)) {
-    throw new Error(`artifact kind ${artifact.kind} is not part of the protocol DTO`)
-  }
   const kind: ArtifactKind = artifact.kind
   return {
     name: artifact.name,
@@ -139,11 +136,6 @@ export function artifactKindOf(name: string): HubArtifactKind | undefined {
   if (base === 'runtime' || base === 'starhive-runtime') return 'runtime'
   if (base === 'launcher' || base === 'starhive-launcher') return 'launcher'
   return undefined
-}
-
-/** 协议 DTO（artifactInfoSchema）只认 gateway/broker。 */
-export function isProtocolArtifactKind(kind: HubArtifactKind): kind is ArtifactKind {
-  return kind === 'gateway' || kind === 'broker'
 }
 
 function safeDirectoryName(name: string): string {

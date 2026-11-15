@@ -154,6 +154,8 @@ describe('REST DTO', () => {
       sizeBytes: 1024,
     }
     expect(artifactInfoSchema.safeParse(artifact).success).toBe(true)
+    expect(artifactInfoSchema.safeParse({ ...artifact, kind: 'runtime' }).success).toBe(true)
+    expect(artifactInfoSchema.safeParse({ ...artifact, kind: 'launcher' }).success).toBe(true)
     expect(artifactInfoSchema.safeParse({ ...artifact, kind: 'other' }).success).toBe(false)
     expect(
       artifactUploadRequestSchema.safeParse({

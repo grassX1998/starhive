@@ -139,6 +139,56 @@ describe('artifact repository', () => {
     }
   }, 20000)
 
+  it('lists gateway, broker, runtime and launcher through the protocol DTO', async () => {
+    const harness = await setup()
+    try {
+      const artifacts = [
+        await makeArtifact({
+          kind: 'gateway',
+          version: '1.0.0-gw',
+          files: { 'main.mjs': '// gateway\n' },
+          signing,
+        }),
+        await makeArtifact({
+          kind: 'broker',
+          version: '1.0.0-broker',
+          files: brokerFiles(),
+          signing,
+        }),
+        await makeArtifact({
+          kind: 'runtime',
+          version: 'node-v22.22.0-linux-x64',
+          files: { node: '// node\n' },
+          signing,
+        }),
+        await makeArtifact({
+          kind: 'launcher',
+          version: '1.0.0-launcher',
+          files: { 'launcher.mjs': '// launcher\n' },
+          signing,
+        }),
+      ]
+      for (const artifact of artifacts) {
+        const uploaded = await uploadArtifact(harness.test, harness.cookie, artifact)
+        expect(uploaded.status).toBe(200)
+        const body = (await uploaded.json()) as { artifact: { kind: string } }
+        expect(body.artifact.kind).toBe(artifact.kind)
+      }
+
+      const list = await api(harness.test.gateway, '/api/artifacts', { cookie: harness.cookie })
+      expect(list.status).toBe(200)
+      const listed = (await list.json()) as { artifacts: Array<{ kind: string }> }
+      expect(listed.artifacts.map(item => item.kind).sort()).toEqual([
+        'broker',
+        'gateway',
+        'launcher',
+        'runtime',
+      ])
+    } finally {
+      await harness.test.cleanup()
+    }
+  }, 20000)
+
   it('rejects a bad signature without leaving stored artifacts', async () => {
     const harness = await setup()
     try {

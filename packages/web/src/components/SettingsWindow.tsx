@@ -43,6 +43,26 @@ function uploadSlot(file: File): UploadSlot | undefined {
 
 const ARTIFACT_FILE = /^starhive-(gateway|broker)-(.+?)(?:\.manifest\.json|\.manifest\.sig|\.tgz)$/i
 
+/** 已上传版本的人话标签；runtime 版本形如 `node-v22.22.0-linux-x64`。 */
+function artifactLabel(artifact: ArtifactInfo): string {
+  switch (artifact.kind) {
+    case 'gateway':
+      return `starhive 服务 ${artifact.version}`
+    case 'broker':
+      return `设备端 ${artifact.version}`
+    case 'runtime': {
+      const match = /^node-(v[^-]+)-(.+)$/.exec(artifact.version)
+      const nodeVersion = match?.[1]
+      const platform = match?.[2]
+      return nodeVersion === undefined || platform === undefined
+        ? `运行环境 ${artifact.version}`
+        : `运行环境 Node ${nodeVersion}（${platform}）`
+    }
+    case 'launcher':
+      return `启动器 ${artifact.version}`
+  }
+}
+
 function artifactSummary(files: Partial<UploadFiles>): string | undefined {
   const file = files.tgz ?? files.manifest ?? files.signature
   if (file === undefined) return undefined
@@ -389,7 +409,7 @@ function UpdatesPane(props: SettingsWindowProps): ReactNode {
           props.artifacts.map(artifact => (
             <div className="gi" key={`${artifact.kind}-${artifact.version}`}>
               <div className="l">
-                {artifact.kind === 'gateway' ? 'starhive 服务' : '设备端'} {artifact.version}
+                {artifactLabel(artifact)}
                 <small>
                   {relativeTime(artifact.uploadedAt, props.now)}上传 · 签名有效
                 </small>
