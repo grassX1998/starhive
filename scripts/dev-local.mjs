@@ -13,15 +13,17 @@
  * 不杀 tmux session。重复运行时复用 root 下的 state，不重复 enroll。
  */
 import { execFileSync, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   closeSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
-  readdirSync,
   readlinkSync,
+  readdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -159,12 +161,67 @@ function git(args) {
   return execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8' }).trim()
 }
 
+function gitBuffer(args) {
+  return execFileSync('git', args, {
+    cwd: repoRoot,
+    encoding: null,
+    maxBuffer: 256 * 1024 * 1024,
+  })
+}
+
+/**
+ * 与 build-release.mjs 的 dirtyFingerprint 保持完全一致。
+ * 脏工作区版本号追加源码内容指纹（sha256(diff + 未跟踪文件路径/内容) 前 8 位）。
+ */
+function dirtyFingerprint() {
+  const hash = createHash('sha256')
+  const diff = gitBuffer(['diff', 'HEAD', '--binary'])
+  hash.update('diff\0')
+  hash.update(String(diff.byteLength))
+  hash.update('\0')
+  hash.update(diff)
+  hash.update('\0')
+
+  const untracked = gitBuffer(['ls-files', '--others', '--exclude-standard', '-z'])
+    .toString('utf8')
+    .split('\0')
+    .filter(Boolean)
+    .sort()
+  for (const relative of untracked) {
+    const absolute = resolve(repoRoot, relative)
+    let info
+    try {
+      info = lstatSync(absolute)
+    } catch {
+      hash.update(`missing\0${relative}\0`)
+      continue
+    }
+    if (info.isSymbolicLink()) {
+      hash.update(`link\0${relative}\0`)
+      hash.update(readlinkSync(absolute))
+      hash.update('\0')
+      continue
+    }
+    if (info.isFile()) {
+      const data = readFileSync(absolute)
+      hash.update(`file\0${relative}\0${data.byteLength}\0`)
+      hash.update(data)
+      hash.update('\0')
+      continue
+    }
+    hash.update(`other\0${relative}\0${info.mode}\0`)
+  }
+  return hash.digest('hex').slice(0, 8)
+}
+
 function dirtySuffix() {
+  let status
   try {
-    return git(['status', '--porcelain']) === '' ? '' : '.dirty'
+    status = git(['status', '--porcelain'])
   } catch {
     return ''
   }
+  return status === '' ? '' : `.dirty.${dirtyFingerprint()}`
 }
 
 /** 与 scripts/build-release.mjs 的 makeVersion 保持一致（无 --version-suffix）。 */
@@ -549,7 +606,8 @@ async function enrollBroker(baseUrl, cookie, brokerRoot, brokerReleaseDir) {
 
 async function uploadBrokerArtifact(baseUrl, cookie, hubRoot, distDir, version, options) {
   const paths = artifactPaths(distDir, 'broker', version)
-  const artifactDir = join(hubRoot, 'state', 'artifacts', `broker-${version}`)
+  // gateway 的制品目录名：manifest.name 去掉 @ 并把 / 换成 -（@starhive/broker -> starhive-broker）。
+  const artifactDir = join(hubRoot, 'state', 'artifacts', `starhive-broker-${version}`)
   if (options.rebuild) rmSync(artifactDir, { recursive: true, force: true })
   const [tgz, manifest, signature] = await Promise.all([
     readFile(paths.tgz),
@@ -568,6 +626,21 @@ async function uploadBrokerArtifact(baseUrl, cookie, hubRoot, distDir, version, 
   })
   if (response.status !== 200) {
     const text = await response.text()
+    if (response.status === 409) {
+      let detail = text
+      try {
+        const parsed = JSON.parse(text)
+        detail = parsed?.error?.message ?? text
+      } catch {
+        // 保留原始响应文本。
+      }
+      throw new Error(
+        `无法上传 broker@${version}：gateway 制品仓库中已有同版本但 sha256 不同的制品。\n` +
+          `这通常来自旧构建、手工改过的制品，或工作区指纹算法变更前的版本。\n` +
+          `可重新运行并加 --rebuild（会先删除同版本旧制品），或加 --reset 清空 ${join(hubRoot, 'state', 'artifacts')}。\n` +
+          `gateway 返回：${detail}`,
+      )
+    }
     throw new Error(`artifact upload failed: HTTP ${response.status} ${text}`)
   }
   return (await response.json()).artifact
