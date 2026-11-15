@@ -10,6 +10,11 @@ const UPDATE_DEVICE = makeDevice({
   updateAvailable: { version: '0.1.2' },
 })
 
+async function openUpdatesPane(): Promise<HTMLElement> {
+  fireEvent.click(screen.getByRole('button', { name: /版本与更新/ }))
+  return screen.findByRole('dialog', { name: '设置' })
+}
+
 async function clickDeviceUpdate(api: ReturnType<typeof createFakeApi>) {
   const button = await screen.findByRole('button', { name: '更新到 0.1.2' })
   fireEvent.click(button)
@@ -105,8 +110,7 @@ describe('设备更新', () => {
     await waitForMain()
     const socket = await subscribe(sockets, [makeDevice()])
 
-    fireEvent.click(screen.getByRole('button', { name: /版本与更新/ }))
-    const dialog = await screen.findByRole('dialog', { name: '设置' })
+    const dialog = await openUpdatesPane()
     const gatewayRow = within(dialog).getByText(/starhive 服务 · 0.1.1/).closest('.gi')
     expect(gatewayRow).not.toBeNull()
     fireEvent.click(within(gatewayRow as HTMLElement).getByRole('button', { name: '更新' }))
@@ -121,5 +125,108 @@ describe('设备更新', () => {
     )
     expect(await screen.findByText('starhive 已更新到 0.1.2')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '刷新页面' })).toBeInTheDocument()
+  })
+
+  it('同一核心版本的不同后缀直接信任服务端 updateAvailable', async () => {
+    const version = '0.1.0-3b14e756.dirty.cab9cf41-v2'
+    const device = makeDevice({
+      version: '0.1.0-3b14e756.dirty.cab9cf41',
+      updateAvailable: { version },
+    })
+    const api = createFakeApi({ devices: [device] })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [device])
+
+    const button = await screen.findByRole('button', { name: `更新到 ${version}` })
+    fireEvent.click(button)
+    await waitFor(() => expect(api.createUpdate).toHaveBeenCalledWith('d-1', version))
+  })
+
+  it('device.status 推送 updateAvailable 后无需刷新即显示更新入口', async () => {
+    const version = '0.1.0-3b14e756.dirty.cab9cf41-v2'
+    const initial = makeDevice({
+      deviceId: 'd-1',
+      hostname: 'alpha',
+      version: '0.1.0-3b14e756.dirty.cab9cf41',
+    })
+    const api = createFakeApi({ devices: [initial] })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    const socket = await subscribe(sockets, [initial])
+    expect(screen.queryByRole('button', { name: `更新到 ${version}` })).not.toBeInTheDocument()
+
+    act(() =>
+      socket.event('device.status', {
+        device: { ...initial, updateAvailable: { version } },
+      }),
+    )
+
+    expect(
+      await screen.findByRole('button', { name: `更新到 ${version}` }),
+    ).toBeInTheDocument()
+  })
+
+  it('上传区多选三个文件，自动识别并显示摘要后上传', async () => {
+    const api = createFakeApi({ devices: [makeDevice()] })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [makeDevice()])
+    const dialog = await openUpdatesPane()
+    const input = dialog.querySelector<HTMLInputElement>('input[type="file"]')
+    expect(input).not.toBeNull()
+    expect(input).toHaveAttribute('multiple')
+    expect(input).toHaveAttribute('accept', '.tgz,.json,.sig')
+
+    const version = '0.1.0-3b14e756.dirty.cab9cf41-v2'
+    fireEvent.change(input as HTMLInputElement, {
+      target: {
+        files: [
+          new File(['tgz'], `starhive-broker-${version}.tgz`, { type: 'application/gzip' }),
+          new File(['{}'], `starhive-broker-${version}.manifest.json`, {
+            type: 'application/json',
+          }),
+          new File(['sig'], `starhive-broker-${version}.manifest.sig`, { type: 'text/plain' }),
+        ],
+      },
+    })
+
+    expect(
+      within(dialog).getByText(`设备端 ${version} · 3 个文件已就绪`),
+    ).toBeInTheDocument()
+    expect(within(dialog).getByText('三个文件齐全，可以上传')).toBeInTheDocument()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '上传' }))
+    await waitFor(() => expect(api.uploadArtifact).toHaveBeenCalledTimes(1))
+    expect(await within(dialog).findByText('签名有效，已保存')).toBeInTheDocument()
+  })
+
+  it('拖放文件同样可识别，并提示还缺哪些文件', async () => {
+    const api = createFakeApi({ devices: [makeDevice()] })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [makeDevice()])
+    const dialog = await openUpdatesPane()
+    const dropZone = within(dialog).getByRole('group', { name: '上传新版本' })
+    const version = '0.1.0-3b14e756.dirty.cab9cf41-v2'
+    const tgz = new File(['tgz'], `starhive-broker-${version}.tgz`, { type: 'application/gzip' })
+    const manifest = new File(['{}'], `starhive-broker-${version}.manifest.json`, {
+      type: 'application/json',
+    })
+    const signature = new File(['sig'], `starhive-broker-${version}.manifest.sig`, {
+      type: 'text/plain',
+    })
+
+    fireEvent.drop(dropZone, { dataTransfer: { files: [tgz] } })
+    expect(
+      within(dialog).getByText(`设备端 ${version} · 1 个文件已就绪`),
+    ).toBeInTheDocument()
+    expect(within(dialog).getByText('还缺清单、签名')).toBeInTheDocument()
+
+    fireEvent.drop(dropZone, { dataTransfer: { files: [manifest, signature] } })
+    expect(
+      within(dialog).getByText(`设备端 ${version} · 3 个文件已就绪`),
+    ).toBeInTheDocument()
+    expect(within(dialog).getByText('三个文件齐全，可以上传')).toBeInTheDocument()
   })
 })

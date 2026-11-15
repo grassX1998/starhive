@@ -188,7 +188,8 @@ function mergeUpdate(updates: UpdateRecord[], update: UpdateRecord): UpdateRecor
 function patchDeviceForUpdate(device: DeviceSummary, update: UpdateRecord): DeviceSummary {
   if (update.target !== device.deviceId) return device
   if (update.status !== 'succeeded') return device
-  return { ...device, version: update.to }
+  // 更新成功后旧的 updateAvailable 已过期；等下一次 device.status 带回最新判定。
+  return { ...device, version: update.to, updateAvailable: undefined }
 }
 
 const MAX_EXEC_OUTPUT = 400
