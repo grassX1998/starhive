@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -29,6 +30,20 @@ const brokers: Broker[] = []
 const gateways: FakeGateway[] = []
 const roots: string[] = []
 const sockets: string[] = []
+
+function tmuxValue(socket: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'tmux',
+      ['-L', socket, '-f', '/dev/null', ...args],
+      { encoding: 'utf8' },
+      (error, stdout) => {
+        if (error !== null) reject(error)
+        else resolve(stdout.trim())
+      },
+    )
+  })
+}
 
 async function setup(): Promise<TerminalContext> {
   const gateway = new FakeGateway()
@@ -73,6 +88,23 @@ afterEach(async () => {
 })
 
 describe('TerminalManager', () => {
+  it('term.open 前关闭已有会话的 tmux 状态栏', async () => {
+    const context = await setup()
+    const { connection, session, tmuxSocket } = context
+
+    await tmuxValue(tmuxSocket, ['set-option', '-g', 'status', 'on'])
+    expect(await tmuxValue(tmuxSocket, ['show-options', '-gv', 'status'])).toBe('on')
+
+    await connection.request('term.open', {
+      channel: 11,
+      session: session.name,
+      cols: 80,
+      rows: 24,
+    })
+    expect(await tmuxValue(tmuxSocket, ['show-options', '-gv', 'status'])).toBe('off')
+    await connection.request('term.close', { channel: 11 })
+  }, 15_000)
+
   it('attach shell：echo 输出 42；resize 后 tput cols 为 100；term.close 不杀 session', async () => {
     const context = await setup()
     const { connection, session, tmuxSocket } = context
