@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
 import type { AddressInfo } from 'node:net'
 
 import {
@@ -28,10 +29,19 @@ export type HelloOutcome =
   | { ok: true; response: BrokerResBody<'hello'> }
   | { ok: false; error: ProtocolError }
 
+export interface FakeTlsOptions {
+  /** PEM，服务器私钥。 */
+  key: string | Buffer
+  /** PEM，服务器证书（SAN 需覆盖 127.0.0.1）。 */
+  cert: string | Buffer
+}
+
 export interface FakeGatewayOptions {
   token?: string
   deviceId?: string
   deviceSecret?: string
+  /** 提供时以 https + wss 监听（自签测试证书）。 */
+  tls?: FakeTlsOptions
   /** 自定义 hello 应答（默认用 helloConfig 与递增 connGen）。 */
   helloHandler?: (hello: BrokerReqBody<'hello'>, attempt: number) => HelloOutcome
   ackHeartbeats?: boolean
@@ -329,15 +339,17 @@ export class FakeGateway {
   ackHeartbeats = true
   helloHandler?: (hello: BrokerReqBody<'hello'>, attempt: number) => HelloOutcome
 
-  private server: Server | null = null
+  private server: Server | HttpsServer | null = null
   private wss: WebSocketServer | null = null
   private urlValue = ''
+  private readonly tlsOptions: FakeTlsOptions | undefined
 
   constructor(options: FakeGatewayOptions = {}) {
     this.token = options.token ?? 'join-token-for-tests'
     this.deviceId = options.deviceId ?? 'device-test-1'
     this.deviceSecret = options.deviceSecret ?? 'secret-test-1'
     this.ackHeartbeats = options.ackHeartbeats ?? true
+    this.tlsOptions = options.tls
     if (options.helloHandler !== undefined) this.helloHandler = options.helloHandler
   }
 
@@ -364,9 +376,13 @@ export class FakeGateway {
 
   async start(): Promise<string> {
     if (this.server !== null) return this.urlValue
-    const server = createServer((request, response) => {
+    const handler = (request: IncomingMessage, response: ServerResponse): void => {
       void this.handleHttp(request, response)
-    })
+    }
+    const server =
+      this.tlsOptions !== undefined
+        ? createHttpsServer({ key: this.tlsOptions.key, cert: this.tlsOptions.cert }, handler)
+        : createServer(handler)
     const wss = new WebSocketServer({ noServer: true })
 
     server.on('upgrade', (request, socket, head) => {
@@ -404,7 +420,8 @@ export class FakeGateway {
     const address = server.address() as AddressInfo
     this.server = server
     this.wss = wss
-    this.urlValue = `http://127.0.0.1:${address.port}`
+    const scheme = this.tlsOptions !== undefined ? 'https' : 'http'
+    this.urlValue = `${scheme}://127.0.0.1:${address.port}`
     return this.urlValue
   }
 

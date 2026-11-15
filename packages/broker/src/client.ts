@@ -18,6 +18,7 @@ import {
   type BrokerReqOp,
   type BrokerRequestFrame,
   type BrokerResBody,
+  type DeviceTools,
   type ErrorCode,
   type FrameId,
   type ProtocolError,
@@ -35,11 +36,13 @@ import {
   type TerminalManager,
 } from './terminal.js'
 import {
+  TmuxServerUnavailableError,
   TmuxSessionNotFoundError,
   createTmuxManager,
   type TmuxCommands,
   type TmuxManager,
 } from './tmux.js'
+import { detectTools } from './tools.js'
 import type { PendingUpdateReceipt } from './update-receipt.js'
 import {
   UpdateInProgressError,
@@ -63,6 +66,11 @@ export interface ClientTimeouts {
   maxExecOutputBytes: number
   maxWsBufferedBytes: number
   ptyBackpressurePollMs: number
+  /** 托管 tmux server 探测退避：1s 起，封顶 30s。 */
+  tmuxProbeMinMs: number
+  tmuxProbeMaxMs: number
+  /** hello.tools 单个 `command -v` 检测超时。 */
+  toolsTimeoutMs: number
 }
 
 export const DEFAULT_TIMEOUTS: ClientTimeouts = {
@@ -77,6 +85,9 @@ export const DEFAULT_TIMEOUTS: ClientTimeouts = {
   maxExecOutputBytes: 4 * 1024 * 1024,
   maxWsBufferedBytes: MAX_WS_BUFFERED_BYTES,
   ptyBackpressurePollMs: 50,
+  tmuxProbeMinMs: 1_000,
+  tmuxProbeMaxMs: 30_000,
+  toolsTimeoutMs: 3_000,
 }
 
 export interface ReadyInfo {
@@ -91,6 +102,14 @@ export interface BrokerClientOptions {
   /** broker root；提供时启用升级（事务/trust/下载目录都在 root 下）。 */
   root?: string
   commands?: TmuxCommands
+  /** 托管模式：tmux 命令加 -N，server 由 systemd 管理。 */
+  tmuxManaged?: boolean
+  /** 钉扎的 gateway CA PEM（wss 与 https 请求严格校验）。 */
+  ca?: string
+  /** 工具探测所用环境（默认 process.env）；测试可注入临时 PATH。 */
+  toolsEnv?: NodeJS.ProcessEnv
+  /** 直接注入工具探测结果（测试/嵌入式使用），跳过登录 shell 检测。 */
+  toolsDetector?: () => Promise<DeviceTools>
   timeouts?: Partial<ClientTimeouts>
   updaterTimeouts?: Partial<UpdaterTimeouts>
   version: string
@@ -154,6 +173,7 @@ function rawToBuffer(data: RawData): Buffer {
 function toProtocolError(error: unknown): ProtocolError {
   if (error instanceof BrokerRequestError) return protocolError(error.code, error.message)
   if (error instanceof TmuxSessionNotFoundError) return protocolError('NOT_FOUND', error.message)
+  if (error instanceof TmuxServerUnavailableError) return protocolError('BAD_REQUEST', error.message)
   if (error instanceof TerminalSessionGoneError) return protocolError('NOT_FOUND', error.message)
   if (error instanceof TerminalChannelBusyError) return protocolError('CONFLICT', error.message)
   if (error instanceof Error) return protocolError('INTERNAL', error.message)
@@ -203,6 +223,10 @@ export class BrokerClient {
   private readonly logger: Logger
   private readonly root: string | null
   private readonly updater: Updater | null
+  private readonly tmuxManaged: boolean
+  private readonly ca: string | null
+  private readonly toolsEnv: NodeJS.ProcessEnv
+  private readonly toolsDetector?: () => Promise<DeviceTools>
   private readonly onUpdateReceiptReported?: (txnId: string) => void
   private readonly onReady?: (info: ReadyInfo) => void
   private readonly onHandshakeRejected?: (error: ProtocolError) => void
@@ -234,6 +258,10 @@ export class BrokerClient {
   private configRev = 0
   private connGen = 0
 
+  private tmuxProbeTimer: NodeJS.Timeout | null = null
+  private tmuxProbeDelayMs: number
+  private tmuxUnavailableWarned = false
+
   constructor(options: BrokerClientOptions) {
     this.credentials = options.credentials
     this.deviceId = options.credentials.deviceId
@@ -246,6 +274,10 @@ export class BrokerClient {
     this.home = options.home ?? osHomedir()
     this.logger = options.logger ?? silentLogger
     this.root = options.root ?? null
+    this.tmuxManaged = options.tmuxManaged === true
+    this.ca = options.ca ?? null
+    this.toolsEnv = options.toolsEnv ?? process.env
+    this.toolsDetector = options.toolsDetector
     this.onReady = options.onReady
     this.onHandshakeRejected = options.onHandshakeRejected
     this.onUpdateReceiptReported = options.onUpdateReceiptReported
@@ -256,10 +288,17 @@ export class BrokerClient {
     this.heartbeatIntervalMs = this.timeouts.heartbeatIntervalMs
     this.onlineTimeoutMs = this.timeouts.onlineTimeoutMs
     this.maxWsBufferedBytes = this.timeouts.maxWsBufferedBytes
+    this.tmuxProbeDelayMs = this.timeouts.tmuxProbeMinMs
 
     this.tmux = createTmuxManager({
       socket: options.tmuxSocket,
       ...(options.commands !== undefined ? { commands: options.commands } : {}),
+      ...(this.tmuxManaged
+        ? {
+            managed: true,
+            onServerUnavailable: () => this.scheduleTmuxProbe(),
+          }
+        : {}),
       logger: this.logger,
     })
     this.exec = createExecManager({
@@ -290,6 +329,7 @@ export class BrokerClient {
             root: this.root,
             gatewayUrl: this.gatewayUrl,
             credentials: this.credentials,
+            ...(this.ca !== null ? { ca: this.ca } : {}),
             send: {
               progress: body => this.sendEvent('update.progress', body),
               failed: body => this.sendEvent('update.failed', body),
@@ -320,6 +360,7 @@ export class BrokerClient {
     if (this.started) return
     this.started = true
     this.logger.info(`connecting to gateway as ${this.deviceId}`)
+    if (this.tmuxManaged) void this.probeTmuxServer()
     this.connect()
   }
 
@@ -333,6 +374,7 @@ export class BrokerClient {
     this.stopping = true
     this.clearReconnectTimer()
     this.clearHeartbeatTimer()
+    this.clearTmuxProbeTimer()
     this.exec.killAll('broker_offline')
     this.terminal.closeAll('broker_offline')
     this.rejectPending('BROKER_DISCONNECTED', 'broker stopped')
@@ -379,11 +421,19 @@ export class BrokerClient {
     if (this.stopping) return
 
     let ws: WebSocket
+    let url: string
     try {
-      ws = new WebSocket(brokerUrl(this.gatewayUrl), {
+      url = brokerUrl(this.gatewayUrl)
+      ws = new WebSocket(url, {
         headers: { Authorization: `Bearer ${this.deviceId}.${this.credentials.deviceSecret}` },
         perMessageDeflate: false,
         maxPayload: MAX_BINARY_FRAME_BYTES,
+        ...(url.startsWith('wss:')
+          ? {
+              rejectUnauthorized: true,
+              ...(this.ca !== null ? { ca: this.ca } : {}),
+            }
+          : {}),
       })
     } catch (error) {
       this.logger.error(`failed to create websocket: ${(error as Error).message}`)
@@ -419,26 +469,52 @@ export class BrokerClient {
   }
 
   private sendHello(ws: WebSocket): void {
-    const body: BrokerReqBody<'hello'> = {
+    // 启动与每次重连都要按当时的安装状态重新检测工具。
+    void this.buildHelloBody()
+      .then(body => {
+        if (this.ws !== ws || !this.isOpen) return
+        void this.request('hello', body)
+          .then(response => {
+            if (this.ws !== ws || !this.isOpen) return
+            this.onHelloAccepted(response)
+          })
+          .catch((error: unknown) => {
+            if (this.ws !== ws) return
+            this.onHelloRejected(error)
+          })
+      })
+      .catch((error: unknown) => {
+        this.logger.warn(`failed to build hello: ${(error as Error).message}`)
+      })
+  }
+
+  private async buildHelloBody(): Promise<BrokerReqBody<'hello'>> {
+    let tools: DeviceTools
+    try {
+      tools =
+        this.toolsDetector !== undefined
+          ? await this.toolsDetector()
+          : await detectTools({
+              env: this.toolsEnv,
+              timeoutMs: this.timeouts.toolsTimeoutMs,
+            })
+    } catch (error) {
+      this.logger.warn(`tool detection failed: ${(error as Error).message}`)
+      tools = { codex: false, claude: false }
+    }
+
+    return {
       protocol: PROTOCOL_VERSION,
       version: this.version,
       hostname: this.hostname,
       os: this.os,
       arch: this.arch,
       home: this.home,
+      tools,
       ...(this.pendingUpdateReceipt !== null
         ? { update: this.pendingUpdateReceipt.receipt }
         : {}),
     }
-    void this.request('hello', body)
-      .then(response => {
-        if (this.ws !== ws || !this.isOpen) return
-        this.onHelloAccepted(response)
-      })
-      .catch((error: unknown) => {
-        if (this.ws !== ws) return
-        this.onHelloRejected(error)
-      })
   }
 
   private onHelloAccepted(response: BrokerResBody<'hello'>): void {
@@ -555,6 +631,59 @@ export class BrokerClient {
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
+    }
+  }
+
+  /**
+   * 托管模式探测：tmux server 当前是否存活。server 不在时按 1s→30s 退避重试，
+   * 恢复后记一条 info，后续操作正常。探测命令带 -N，绝不自行拉起 server。
+   */
+  private async probeTmuxServer(): Promise<void> {
+    if (!this.tmuxManaged || this.stopping) return
+    let alive: boolean
+    try {
+      alive = await this.tmux.hasServer()
+    } catch (error) {
+      this.logger.warn(`tmux server probe failed: ${(error as Error).message}`)
+      this.scheduleTmuxProbe()
+      return
+    }
+    if (this.stopping) return
+
+    if (!alive) {
+      if (!this.tmuxUnavailableWarned) {
+        this.logger.warn('tmux server is not running; waiting for systemd to restore it')
+        this.tmuxUnavailableWarned = true
+      }
+      this.scheduleTmuxProbe()
+      return
+    }
+
+    if (this.tmuxUnavailableWarned) {
+      this.logger.info('tmux server recovered')
+    }
+    this.tmuxUnavailableWarned = false
+    this.tmuxProbeDelayMs = this.timeouts.tmuxProbeMinMs
+  }
+
+  private scheduleTmuxProbe(): void {
+    if (!this.tmuxManaged || this.stopping || this.tmuxProbeTimer !== null) return
+    const delay = this.tmuxProbeDelayMs
+    this.tmuxProbeDelayMs = Math.min(
+      this.timeouts.tmuxProbeMaxMs,
+      Math.max(this.timeouts.tmuxProbeMinMs, delay * 2),
+    )
+    this.tmuxProbeTimer = setTimeout(() => {
+      this.tmuxProbeTimer = null
+      void this.probeTmuxServer()
+    }, delay)
+    this.tmuxProbeTimer.unref?.()
+  }
+
+  private clearTmuxProbeTimer(): void {
+    if (this.tmuxProbeTimer !== null) {
+      clearTimeout(this.tmuxProbeTimer)
+      this.tmuxProbeTimer = null
     }
   }
 

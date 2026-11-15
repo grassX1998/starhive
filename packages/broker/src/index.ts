@@ -1,6 +1,6 @@
 import { arch as osArch, hostname as osHostname, platform as osPlatform } from 'node:os'
 
-import type { ProtocolError } from '@starhive/protocol'
+import type { DeviceTools, ProtocolError } from '@starhive/protocol'
 
 import {
   BrokerClient,
@@ -11,6 +11,7 @@ import {
 import { readCredentials, type Credentials } from './enroll.js'
 import { createConsoleLogger, type Logger } from './log.js'
 import type { TmuxCommands } from './tmux.js'
+import { gatewayCaPath, isSecureGatewayUrl, loadGatewayCa } from './tls.js'
 import type { PendingUpdateReceipt } from './update-receipt.js'
 import type { UpdaterTimeouts } from './updater.js'
 import { getBrokerVersion } from './version.js'
@@ -25,6 +26,16 @@ export interface CreateBrokerOptions {
   /** tmux 私有 socket，默认 starhive2。 */
   tmuxSocket?: string
   commands?: TmuxCommands
+  /** 托管模式：tmux 命令加 -N，server 由 systemd 管理（run --tmux-managed）。 */
+  tmuxManaged?: boolean
+  /** 钉扎的 gateway CA PEM；未提供时读 `<root>/state/gateway-ca.pem`。 */
+  ca?: string
+  /** 显式 CA 文件路径（优先于 root 下的默认路径）。 */
+  caPath?: string
+  /** 工具探测所用环境；默认 process.env。 */
+  toolsEnv?: NodeJS.ProcessEnv
+  /** 直接注入工具检测结果，跳过登录 shell 检测（测试/嵌入式）。 */
+  toolsDetector?: () => Promise<DeviceTools>
   timeouts?: Partial<ClientTimeouts>
   /** 升级各阶段时限（drain 默认 60s），测试可注入短值。 */
   updaterTimeouts?: Partial<UpdaterTimeouts>
@@ -69,11 +80,39 @@ export function createBroker(options: CreateBrokerOptions): Broker {
     async start(): Promise<void> {
       if (client !== null) return
       const credentials = options.credentials ?? (await readCredentials(options.root as string))
+      const gatewayUrl = options.gatewayUrl ?? credentials.gatewayUrl
+      const ca =
+        options.ca ??
+        (await loadGatewayCa({
+          ...(options.root !== undefined ? { root: options.root } : {}),
+          ...(options.caPath !== undefined ? { caPath: options.caPath } : {}),
+        }))
+      const logger = options.logger ?? createConsoleLogger()
+      if (ca === null && isSecureGatewayUrl(gatewayUrl)) {
+        // 私有 CA 部署下 wss 必须有钉扎 CA：显式 caPath 缺失视为配置错误。
+        if (options.caPath !== undefined) {
+          throw new Error(`gateway CA not found: ${options.caPath}`)
+        }
+        if (options.root !== undefined) {
+          throw new Error(
+            `gateway CA not found: ${gatewayCaPath(options.root)} (reinstall or pass --ca)`,
+          )
+        }
+        logger.warn(
+          'gateway-ca.pem not found; TLS will use the system CA store (verification stays enabled)',
+        )
+      }
       const clientOptions: BrokerClientOptions = {
         credentials,
-        gatewayUrl: options.gatewayUrl ?? credentials.gatewayUrl,
+        gatewayUrl,
         tmuxSocket: options.tmuxSocket ?? 'starhive2',
         ...(options.root !== undefined ? { root: options.root } : {}),
+        ...(options.tmuxManaged !== undefined ? { tmuxManaged: options.tmuxManaged } : {}),
+        ...(ca !== null ? { ca } : {}),
+        ...(options.toolsEnv !== undefined ? { toolsEnv: options.toolsEnv } : {}),
+        ...(options.toolsDetector !== undefined
+          ? { toolsDetector: options.toolsDetector }
+          : {}),
         ...(options.commands !== undefined ? { commands: options.commands } : {}),
         ...(options.timeouts !== undefined ? { timeouts: options.timeouts } : {}),
         ...(options.updaterTimeouts !== undefined
@@ -84,7 +123,7 @@ export function createBroker(options: CreateBrokerOptions): Broker {
         os: options.os ?? osPlatform(),
         arch: options.arch ?? osArch(),
         ...(options.home !== undefined ? { home: options.home } : {}),
-        logger: options.logger ?? createConsoleLogger(),
+        logger,
         ...(options.pendingUpdateReceipt !== undefined
           ? { pendingUpdateReceipt: options.pendingUpdateReceipt }
           : {}),
@@ -115,8 +154,16 @@ export type {
   ClientTimeouts,
   ReadyInfo,
 } from './client.js'
-export { credentialsPath, enrollDevice, readCredentials, writeCredentials } from './enroll.js'
+export {
+  credentialsPath,
+  enrollDevice,
+  readCredentials,
+  writeCredentials,
+  writeEnrollmentState,
+} from './enroll.js'
 export type { Credentials, EnrollOptions } from './enroll.js'
+export { gatewayRequest, downloadToFile } from './http.js'
+export type { GatewayHttpOptions, GatewayHttpResponse, DownloadOptions } from './http.js'
 export { createExecManager } from './exec.js'
 export type {
   ExecEventSink,
@@ -139,13 +186,22 @@ export type {
   TerminalManagerOptions,
   TerminalSink,
 } from './terminal.js'
-export { createTmuxManager, splitCommand, TmuxSessionNotFoundError } from './tmux.js'
+export {
+  createTmuxManager,
+  splitCommand,
+  TmuxServerUnavailableError,
+  TmuxSessionNotFoundError,
+} from './tmux.js'
 export type {
   CreateSessionInput,
   TmuxCommands,
   TmuxManager,
   TmuxManagerOptions,
 } from './tmux.js'
+export { detectTools } from './tools.js'
+export type { DetectToolsOptions } from './tools.js'
+export { gatewayCaPath, isSecureGatewayUrl, loadGatewayCa, strictTlsOptions } from './tls.js'
+export type { GatewayCaOptions } from './tls.js'
 export { addTrustKey, addTrustKeyFile, readTrustKeys, trustPath } from './trust.js'
 export type { AddTrustKeyResult } from './trust.js'
 export {
