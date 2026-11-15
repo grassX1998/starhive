@@ -61,12 +61,10 @@ import {
   type InstallArtifactKind,
 } from './install-script.js'
 import {
-  isProtocolArtifactKind,
   ReleasesError,
   artifactInfo,
   type HubArtifactKind,
   type ReleasesHub,
-  type StoredArtifact,
 } from './releases.js'
 import type { Store } from './store.js'
 import type { TlsInfo, TlsMaterial } from './tls.js'
@@ -326,21 +324,6 @@ function sendPem(req: IncomingMessage, res: ServerResponse, pem: string): void {
   res.setHeader('content-length', body.byteLength)
   res.setHeader('cache-control', 'no-store')
   res.end(req.method === 'HEAD' ? undefined : body)
-}
-
-/** 上传响应：runtime/launcher 不在协议 DTO 中，用本地最小形状返回。 */
-function artifactResponseInfo(artifact: StoredArtifact): unknown {
-  if (isProtocolArtifactKind(artifact.kind)) return artifactInfo(artifact)
-  return {
-    name: artifact.name,
-    kind: artifact.kind,
-    version: artifact.version,
-    protocol: artifact.protocol,
-    sha256: artifact.sha256,
-    signerFingerprint: artifact.signerFingerprint,
-    uploadedAt: artifact.uploadedAt,
-    sizeBytes: artifact.sizeBytes,
-  }
 }
 
 function parsePayload<T>(
@@ -856,14 +839,7 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       ensureMethod(method, ['GET', 'POST'])
       requireAdmin(req, deps.auth)
       if (method === 'GET') {
-        // 协议 DTO 只有 gateway/broker；runtime/launcher 经安装下载接口消费。
-        const artifacts = deps.releases
-          .listArtifacts()
-          .filter(
-            (artifact): artifact is StoredArtifact & { kind: 'gateway' | 'broker' } =>
-              isProtocolArtifactKind(artifact.kind),
-          )
-          .map(artifactInfo)
+        const artifacts = deps.releases.listArtifacts().map(artifactInfo)
         const payload = { artifacts }
         assertDto(artifactListResponseSchema, payload)
         sendJson(res, 200, payload)
@@ -880,8 +856,8 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       })
       // 新制品可能改变每台设备的 updateAvailable；立即重算并推送。
       deps.brokerHub.refreshSummaries()
-      const payload = { artifact: artifactResponseInfo(artifact) }
-      if (isProtocolArtifactKind(artifact.kind)) assertDto(artifactUploadResponseSchema, payload)
+      const payload = { artifact: artifactInfo(artifact) }
+      assertDto(artifactUploadResponseSchema, payload)
       sendJson(res, 200, payload)
       return
     }

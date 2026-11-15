@@ -98,6 +98,9 @@ export const uiTermCloseBodySchema = z.object({ channel: u32Schema }).strict()
 
 export const uiDeviceStatusBodySchema = z.object({ device: deviceSummarySchema }).strict()
 
+/** 设备已被移除（凭据吊销、列表删除）。 */
+export const uiDeviceRemovedBodySchema = z.object({ deviceId: nonEmptyStringSchema }).strict()
+
 export const uiExecOutputBodySchema = z
   .object({
     deviceId: nonEmptyStringSchema,
@@ -176,6 +179,11 @@ export const uiOps = {
     kind: 'evt',
     direction: 'gateway->browser',
     body: uiDeviceStatusBodySchema,
+  },
+  'device.removed': {
+    kind: 'evt',
+    direction: 'gateway->browser',
+    body: uiDeviceRemovedBodySchema,
   },
   'exec.output': {
     kind: 'evt',

@@ -242,8 +242,11 @@ export const artifactManifestSchema = z
 
 export type ArtifactManifest = z.infer<typeof artifactManifestSchema>
 
-/** 制品种类：由 manifest.name 归一化得到（`@starhive/gateway` / `@starhive/broker`）。 */
-export const ARTIFACT_KINDS = ['gateway', 'broker'] as const
+/**
+ * 制品种类：由 manifest.name 归一化得到。
+ * runtime/launcher 是设备安装制品，与 gateway/broker 一样走制品仓库与签名校验。
+ */
+export const ARTIFACT_KINDS = ['gateway', 'broker', 'runtime', 'launcher'] as const
 
 export const artifactKindSchema = z.enum(ARTIFACT_KINDS)
 

@@ -89,6 +89,7 @@ starhive gateway、broker 与 Web UI 共用的协议定义：zod schema、帧编
 | `term.resize` | req | browser→gateway | `{channel,cols,rows}` | `{}` | 终端 resize |
 | `term.close` | req | browser→gateway | `{channel}` | `{}` | 主动关终端 |
 | `device.status` | evt | gateway→browser | `{device:DeviceSummary}` | — | 在线状态/metrics/版本变化 |
+| `device.removed` | evt | gateway→browser | `{deviceId:string}` | — | 设备已被移除（凭据吊销、列表删除） |
 | `exec.output` | evt | gateway→browser | `{deviceId,execId,stream,data,truncated?}` | — | exec 输出转发 |
 | `exec.exit` | evt | gateway→browser | `{deviceId,execId,code,signal,reason}` | — | exec 结束转发 |
 | `term.closed` | evt | gateway→browser | `{channel,reason}` | — | 终端 channel 被关闭 |
@@ -114,6 +115,9 @@ starhive gateway、broker 与 Web UI 共用的协议定义：zod schema、帧编
 | 会话 CRUD | `createSessionRequestSchema` / `createSessionResponseSchema` / `listSessionsResponseSchema` / `killSessionResponseSchema` |
 | updates 查询/发起 | `updatesQuerySchema` / `createUpdateRequestSchema` / `updateRecordSchema`（公共）/ `updateListResponseSchema` / `updateResponseSchema` |
 | 制品仓库 | `artifactInfoSchema` / `artifactUploadRequestSchema`（tgz/manifest/sig 三个 base64 字段）/ `artifactUploadResponseSchema` / `artifactListResponseSchema` |
+
+`ArtifactKind` 为 `gateway` | `broker` | `runtime` | `launcher`。四类制品都通过
+`/api/artifacts` 上传与列出；`updateAvailable` 仍只对 gateway 与 broker 计算。
 
 `POST /api/artifacts` 的三段内容都用 base64：签名对象是 manifest 的**原始字节**，不能由 JSON 重新编码。
 

@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from './api/client'
@@ -138,6 +138,25 @@ describe('移除设备', () => {
     )
     await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
     expect(await screen.findByText('alpha 已移除')).toBeInTheDocument()
+    expect(socket.request('term.close')).toBeUndefined()
+  })
+
+  it('收到 device.removed 推送后侧栏与相关标签一起消失', async () => {
+    const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha' })
+    const api = createFakeApi({ devices: [device], sessions: { 'd-1': [makeSession()] } })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    const socket = await subscribe(sockets, [device])
+    await openFirstSession(sockets, /Claude · starhive/, 1)
+    expect(screen.getAllByRole('tab')).toHaveLength(1)
+
+    act(() => socket.event('device.removed', { deviceId: 'd-1' }))
+
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'alpha 的设备信息' })).not.toBeInTheDocument(),
+    )
+    await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+    expect(api.removeDevice).not.toHaveBeenCalled()
     expect(socket.request('term.close')).toBeUndefined()
   })
 

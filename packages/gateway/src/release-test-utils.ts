@@ -36,7 +36,7 @@ import {
   sha256Hex,
   signManifest,
 } from '@starhive/release'
-import type { ArtifactManifest } from '@starhive/protocol'
+import type { ArtifactKind, ArtifactManifest } from '@starhive/protocol'
 
 import { api, waitFor, type TestGateway } from './test-utils.js'
 
@@ -79,7 +79,7 @@ export function writeTrust(root: string, publicKeyPem: string, fingerprint: stri
 
 export interface TestArtifact {
   name: string
-  kind: 'gateway' | 'broker'
+  kind: ArtifactKind
   version: string
   manifest: ArtifactManifest
   manifestBytes: Buffer
@@ -89,7 +89,7 @@ export interface TestArtifact {
 }
 
 export interface BuildArtifactOptions {
-  kind: 'gateway' | 'broker'
+  kind: ArtifactKind
   version: string
   files: Record<string, string | Uint8Array>
   signing: SigningMaterial
@@ -108,8 +108,14 @@ export async function makeArtifact(options: BuildArtifactOptions): Promise<TestA
     }
     const tgz = await packTarGz({ srcDir: payload })
     const sha256 = sha256Hex(tgz)
+    const defaultName = {
+      gateway: '@starhive/gateway',
+      broker: '@starhive/broker',
+      runtime: '@starhive/runtime',
+      launcher: '@starhive/launcher',
+    }[options.kind]
     const manifest: ArtifactManifest = {
-      name: options.manifest?.name ?? (options.kind === 'gateway' ? '@starhive/gateway' : '@starhive/broker'),
+      name: options.manifest?.name ?? defaultName,
       version: options.version,
       protocol: options.manifest?.protocol ?? { min: 1, max: 1 },
       sha256,

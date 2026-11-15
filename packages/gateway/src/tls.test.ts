@@ -196,7 +196,7 @@ describe('install command and script endpoint', () => {
       installCommand: string
     }
     expect(body.installCommand).toMatch(
-      /^curl -fsSk --pinnedpubkey 'sha256\/\/[A-Za-z0-9+/=]+' 'https:\/\/[^']+\/i\/[A-Za-z0-9_-]+' \| sh$/,
+      /^curl -fsSk --noproxy '\*' --pinnedpubkey 'sha256\/\/[A-Za-z0-9+/=]+' 'https:\/\/[^']+\/i\/[A-Za-z0-9_-]+' \| sh$/,
     )
     expect(body.installCommand).toContain(`/i/${body.token}'`)
 
@@ -208,6 +208,7 @@ describe('install command and script endpoint', () => {
     expect(rendered).toContain('BEGIN CERTIFICATE')
     expect(rendered).toContain('download_artifact runtime')
     expect(rendered).toContain('/api/install/$kind')
+    expect(rendered).toContain('--noproxy \'*\'')
     expect(rendered).toContain('--token-stdin')
     expect(rendered).toContain('--tmux-managed')
 

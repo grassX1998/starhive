@@ -323,7 +323,8 @@ broker（每台设备）──WS──▶ gateway
   - runtime、launcher、release 都先下载到 staging，校验通过后再原子切换；runtime 额外保留上一版 `runtime/node.prev`。
   - Web 设备信息里新增「移除设备」（二次确认）。对应接口 `DELETE /api/devices/:id`，会吊销凭据并断开连接，用于清理半途失败留下的孤儿设备。
 - **令牌暴露**：
-  - 安装命令改为 `curl -fsSk --pinnedpubkey 'sha256//…' https://192.0.2.13:8443/i/<token> | sh`。gateway 按令牌生成脚本，sh 不带参数，令牌只出现在 URL 里。
+  - 安装命令改为 `curl -fsSk --noproxy '*' --pinnedpubkey 'sha256//…' https://192.0.2.13:8443/i/<token> | sh`。gateway 按令牌生成脚本，sh 不带参数，令牌只出现在 URL 里。
+  - 设备可能设置了 `https_proxy` 而未覆盖 ZT 网段：安装命令与脚本内所有 curl 调用都加 `--noproxy '*'`，直连 gateway（钉扎与 CA 校验针对直连）。
   - 脚本通过 stdin 把令牌传给 `enroll --token-stdin`，不出现在进程参数中。
   - 令牌一次性使用、1 小时过期、enroll 后即作废。
   - 插值内容只允许白名单字符（令牌 `[A-Za-z0-9_-]`，地址取配置值并校验），常量一律放在单引号 heredoc 里，并补注入测试。

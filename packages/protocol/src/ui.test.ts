@@ -106,6 +106,11 @@ const uiEvtCases: EvtCase[] = [
     invalid: { device: { ...device, status: 'sleeping' } },
   },
   {
+    op: 'device.removed',
+    body: { deviceId: 'dev-1' },
+    invalid: { deviceId: '' },
+  },
+  {
     op: 'exec.output',
     body: { deviceId: 'dev-1', execId: 'e1', stream: 'stdout', data: 'hi\n', truncated: false },
     invalid: { deviceId: 'dev-1', execId: 'e1', stream: 'stdin', data: 'hi\n' },

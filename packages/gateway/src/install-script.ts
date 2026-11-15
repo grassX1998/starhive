@@ -41,7 +41,8 @@ export function installCommand(input: {
   serverPin: string
   token: string
 }): string {
-  return `curl -fsSk --pinnedpubkey '${input.serverPin}' '${input.publicUrl}/i/${input.token}' | sh`
+  // 设备可能设置了 https_proxy；钉扎与验证针对的是直连的 gateway，必须绕过代理。
+  return `curl -fsSk --noproxy '*' --pinnedpubkey '${input.serverPin}' '${input.publicUrl}/i/${input.token}' | sh`
 }
 
 export interface InstallScriptInput {
@@ -150,7 +151,7 @@ export function buildInstallScript(input: InstallScriptInput): string {
     'fi',
     '',
     'fetch_file() {',
-    '  curl -fsS --cacert "$CA_FILE" -H "$AUTH_HEADER" "$GW$1" -o "$2" \\',
+    '  curl -fsS --noproxy \'*\' --cacert "$CA_FILE" -H "$AUTH_HEADER" "$GW$1" -o "$2" \\',
     '    || die "下载失败：$GW$1"',
     '}',
     '',

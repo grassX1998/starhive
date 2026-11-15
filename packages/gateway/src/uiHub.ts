@@ -123,14 +123,10 @@ export class UiHub {
     }
   }
 
-  /**
-   * 设备被移除：推 `device.removed`。
-   * 协议 uiOps 尚无该事件（不改 protocol 的约束），web 端当前会因 parseUiFrame
-   * 拒绝未知 op 而忽略；服务端语义（列表移除、凭据吊销）已生效。协议增补见回报。
-   */
+  /** 设备被移除：推 `device.removed`，浏览器据此清理侧栏与相关标签。 */
   deviceRemoved(deviceId: string): void {
     for (const conn of this.connections) {
-      this.sendJson(conn, { t: 'evt', op: 'device.removed', body: { deviceId } })
+      this.sendEvent(conn, 'device.removed', { deviceId })
     }
   }
 
