@@ -212,7 +212,7 @@ describe('launcher transaction lifecycle', () => {
 
     const handle = launch({ confirmMs: 3_000 })
     const exit = await handle.waitExit(8_000)
-    expect(exit.code).toBe(1)
+    expect(exit.code).toBe(78)
 
     const txn = readTxn(root)
     expect(txn?.phase).toBe('halted')
@@ -238,7 +238,7 @@ describe('launcher transaction lifecycle', () => {
 
     const handle = launch()
     const exit = await handle.waitExit(8_000)
-    expect(exit.code).toBe(1)
+    expect(exit.code).toBe(78)
     const txn = readTxn(root)
     expect(txn?.phase).toBe('halted')
     expect(txn?.reason).toContain('from_missing')
@@ -336,6 +336,19 @@ describe('launcher transaction lifecycle', () => {
     expect(logHas(root, 'shutdown_complete')).toBe(true)
   })
 
+  it('forwards SIGHUP to the running child and keeps running', async () => {
+    const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
+    setCurrent(root, v1)
+
+    const handle = launch()
+    await waitFor(() => logHas(root, 'ready'), 'child ready')
+    handle.proc.kill('SIGHUP')
+    await waitFor(() => countEvents(root, 'v1', 'sighup') >= 1, 'child got SIGHUP')
+    expect(logHas(root, 'signal_forward')).toBe(true)
+    expect(handle.exited()).toBe(false)
+    await handle.stop()
+  })
+
   it('quarantines a corrupt transaction file and halts', async () => {
     const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
     setCurrent(root, v1)
@@ -343,7 +356,7 @@ describe('launcher transaction lifecycle', () => {
 
     const handle = launch()
     const exit = await handle.waitExit(5_000)
-    expect(exit.code).toBe(1)
+    expect(exit.code).toBe(78)
     expect(readTxn(root)?.phase).toBe('halted')
     expect(logHas(root, 'txn_quarantined')).toBe(true)
     expect(handle.stderr()).toContain('HALTED')

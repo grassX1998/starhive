@@ -40,6 +40,8 @@ const DEFAULT_TERM_GRACE_MS = 5_000
 const DEFAULT_BACKOFF_MS = 1_000
 const DEFAULT_BACKOFF_MAX_MS = 30_000
 const DEFAULT_HOOK_TIMEOUT_MS = 30_000
+/** launcher 进入 halted 时的专用退出码（systemd RestartPreventExitStatus=78）。 */
+const EXIT_HALTED = 78
 
 const CHILD_PID_FILE = 'launcher-child.json'
 const GEN_FILE = 'launch-gen.json'
@@ -413,7 +415,9 @@ class Launcher {
     if (txn?.phase === 'halted') {
       this.warn(`refusing to start: transaction ${txn.txnId} is halted (${txn.reason ?? 'no reason'})`)
       this.log('halt_resume', { txnId: txn.txnId })
-      process.exit(1)
+      // 78 是 launcher 的 halted 专用退出码；systemd 用 RestartPreventExitStatus=78
+      // 阻止无意义的重启循环。
+      process.exit(EXIT_HALTED)
     }
 
     if (txn?.phase === 'rolling_back') {
@@ -852,7 +856,21 @@ class Launcher {
       this.suppressExit = true
       killGroup(state.pid, 'SIGKILL')
     }
-    process.exit(1)
+    process.exit(EXIT_HALTED)
+  }
+
+  /**
+   * 把信号转发给当前子进程（SIGHUP：gateway/broker 重新加载配置与证书）。
+   * 不改变 launcher 自身的生命周期。
+   */
+  forwardSignal(signal: NodeJS.Signals): void {
+    const state = this.child
+    if (state === null || state.exited) {
+      this.log('signal_forward_skipped', { signal, reason: 'no_child' })
+      return
+    }
+    this.log('signal_forward', { signal, pid: state.pid, gen: state.gen })
+    killGroup(state.pid, signal)
   }
 
   async shutdown(signal: NodeJS.Signals): Promise<void> {
@@ -891,6 +909,9 @@ process.on('SIGTERM', () => {
 })
 process.on('SIGINT', () => {
   void launcher.shutdown('SIGINT')
+})
+process.on('SIGHUP', () => {
+  launcher.forwardSignal('SIGHUP')
 })
 
 launcher.start().catch((error: unknown) => {
