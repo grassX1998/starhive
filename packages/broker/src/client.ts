@@ -37,6 +37,7 @@ import {
 } from './terminal.js'
 import {
   TmuxServerUnavailableError,
+  TmuxSessionExitedError,
   TmuxSessionNotFoundError,
   createTmuxManager,
   type TmuxCommands,
@@ -174,6 +175,7 @@ function toProtocolError(error: unknown): ProtocolError {
   if (error instanceof BrokerRequestError) return protocolError(error.code, error.message)
   if (error instanceof TmuxSessionNotFoundError) return protocolError('NOT_FOUND', error.message)
   if (error instanceof TmuxServerUnavailableError) return protocolError('BAD_REQUEST', error.message)
+  if (error instanceof TmuxSessionExitedError) return protocolError('BAD_REQUEST', error.message)
   if (error instanceof TerminalSessionGoneError) return protocolError('NOT_FOUND', error.message)
   if (error instanceof TerminalChannelBusyError) return protocolError('CONFLICT', error.message)
   if (error instanceof Error) return protocolError('INTERNAL', error.message)
