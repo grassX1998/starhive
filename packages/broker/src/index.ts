@@ -189,7 +189,9 @@ export type {
 export {
   createTmuxManager,
   splitCommand,
+  TmuxOperationError,
   TmuxServerUnavailableError,
+  TmuxSessionExitedError,
   TmuxSessionNotFoundError,
 } from './tmux.js'
 export type {

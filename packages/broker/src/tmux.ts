@@ -8,7 +8,7 @@ import { silentLogger, type Logger } from './log.js'
 /** tmux 会话不存在（list/kill/has 的调用方可映射成 NOT_FOUND）。 */
 export class TmuxSessionNotFoundError extends Error {
   constructor(name: string) {
-    super(`tmux session not found: ${name}`)
+    super(`会话不存在：${name}`)
     this.name = 'TmuxSessionNotFoundError'
   }
 }
@@ -18,6 +18,25 @@ export class TmuxServerUnavailableError extends Error {
   constructor() {
     super('终端服务未运行，正在恢复')
     this.name = 'TmuxServerUnavailableError'
+  }
+}
+
+/**
+ * 新建的会话启动后立即退出（命令不存在、登录环境不完整等）。
+ * message 面向用户，不包含原始 tmux 命令或 stderr。
+ */
+export class TmuxSessionExitedError extends Error {
+  constructor(kind: SessionKind, command: string) {
+    super(`${kind} 启动后立即退出，请确认该设备上已安装并能在登录 shell 中运行 \`${command}\``)
+    this.name = 'TmuxSessionExitedError'
+  }
+}
+
+/** tmux 操作失败的对外错误：只给可读提示，原始命令/stderr 仅写 broker 日志。 */
+export class TmuxOperationError extends Error {
+  constructor(message = '终端操作失败，请稍后重试') {
+    super(message)
+    this.name = 'TmuxOperationError'
   }
 }
 
@@ -45,6 +64,8 @@ export interface TmuxManagerOptions {
   managed?: boolean
   /** 检测到 server 不可用时通知调用方（用于启动退避探测）。 */
   onServerUnavailable?: () => void
+  /** 新建会话后确认其存活的等待时间，默认 350ms。 */
+  createSettleMs?: number
 }
 
 export interface CreateSessionInput {
@@ -91,7 +112,8 @@ function isNoServerError(error: unknown): boolean {
 function isNotFoundError(error: unknown): boolean {
   const err = error as TmuxRunError
   const text = `${err.stderr ?? ''} ${err.message}`
-  return /can't find session|session not found|no such session/i.test(text)
+  // tmux 3.4 的 has-session `-t =name` 在目标不存在时报 "no current target"。
+  return /can't find session|session not found|no such session|no current target/i.test(text)
 }
 
 /** server 存活但没有会话（exit-empty off 的托管 server 属正常状态）。 */
@@ -125,6 +147,23 @@ function parseInteger(value: string | undefined): number | null {
   return Number.isSafeInteger(parsed) ? parsed : null
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise(resolve => {
+    setTimeout(resolve, ms)
+  })
+}
+
+/** POSIX shell 单引号转义（tmux 命令仍以 argv 形式传递，这里只用于登录 shell 的 -c 串）。 */
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+interface LaunchCommand {
+  argv: string[]
+  /** 面向用户的命令描述（错误提示与日志用）。 */
+  label: string
+}
+
 /**
  * tmux 管理器。所有命令都带 `-L <socket> -f /dev/null`，只触碰私有 server；
  * broker 本身不保存会话状态，以 tmux 的 user option（@starhive_kind/@starhive_cwd）为标记。
@@ -137,6 +176,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
   const timeoutMs = options.timeoutMs ?? 10_000
   const generateName = options.generateName ?? defaultSessionName
   const managed = options.managed === true
+  const createSettleMs = Math.max(0, Math.floor(options.createSettleMs ?? 350))
 
   function notifyUnavailable(): void {
     try {
@@ -144,6 +184,20 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     } catch (error) {
       logger.warn(`onServerUnavailable threw: ${(error as Error).message}`)
     }
+  }
+
+  /** 原始 tmux 错误只进日志，不返回给 UI。 */
+  function logRawFailure(context: string, error: unknown): void {
+    const err = error as TmuxRunError
+    const stderr = typeof err.stderr === 'string' ? err.stderr.trim() : ''
+    logger.warn(
+      `tmux ${context} failed: ${err.message}${stderr.length > 0 ? ` (stderr: ${stderr})` : ''}`,
+    )
+  }
+
+  function humanizeFailure(context: string, error: unknown, message?: string): Error {
+    logRawFailure(context, error)
+    return new TmuxOperationError(message)
   }
 
   function baseArgs(): string[] {
@@ -171,17 +225,27 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     })
   }
 
-  function commandFor(kind: SessionKind): string[] {
+  function loginShell(): string {
+    return env.SHELL !== undefined && env.SHELL.length > 0 ? env.SHELL : '/bin/bash'
+  }
+
+  /**
+   * 会话启动命令。codex/claude（含自定义命令）经用户登录 shell 启动
+   * （`$SHELL -lc 'exec …'`），以继承用户级 PATH、代理等；shell 会话保持 `$SHELL -l`。
+   */
+  function launchCommandFor(kind: SessionKind): LaunchCommand {
     if (kind === 'shell') {
-      if (commands.shell !== undefined) return splitCommand(commands.shell)
-      const shell = env.SHELL ?? 'bash'
-      return [shell, '-l']
+      if (commands.shell !== undefined) {
+        return { argv: splitCommand(commands.shell), label: commands.shell }
+      }
+      return { argv: [loginShell(), '-l'], label: loginShell() }
     }
     const override =
       kind === 'codex'
         ? (commands.codex ?? env.STARHIVE_BROKER_CODEX_CMD ?? 'codex')
         : (commands.claude ?? env.STARHIVE_BROKER_CLAUDE_CMD ?? 'claude')
-    return splitCommand(override)
+    const command = splitCommand(override).map(shellQuote).join(' ')
+    return { argv: [loginShell(), '-lc', `exec ${command}`], label: override }
   }
 
   function parseSessionLine(line: string): SessionInfo | null {
@@ -222,7 +286,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
         }
         return []
       }
-      throw error
+      throw humanizeFailure('list-sessions', error, '读取终端会话失败，请稍后重试')
     }
     const sessions: SessionInfo[] = []
     for (const line of stdout.split('\n')) {
@@ -246,7 +310,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
         return false
       }
       if (isNotFoundError(error)) return false
-      throw error
+      throw humanizeFailure('has-session', error, '查询终端会话失败，请稍后重试')
     }
   }
 
@@ -262,7 +326,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
         if (managed) notifyUnavailable()
         return
       }
-      throw error
+      throw humanizeFailure('set-option status', error, '终端配置失败，请稍后重试')
     }
   }
 
@@ -277,7 +341,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
       if (isNotFoundError(error)) {
         throw new TmuxSessionNotFoundError(name)
       }
-      throw error
+      throw humanizeFailure('kill-session', error, '关闭终端会话失败，请稍后重试')
     }
   }
 
@@ -288,22 +352,51 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
       throw new Error(`invalid tmux session name (contains ':' or '.'): ${name}`)
     }
 
-    const argv = commandFor(input.kind)
+    const launch = launchCommandFor(input.kind)
     try {
-      await run(['new-session', '-d', '-s', name, '-c', input.cwd, ...argv])
+      // 新建会话与 @starhive_kind/@starhive_cwd 用同一次 tmux 调用（`\;` 分隔）完成，
+      // 避免会话提前退出导致后续 set-option 单独失败。参数以 argv 传递，不经 shell 拼接。
+      // set-option 的 -t 不接受 `=` 前缀（tmux 3.4 实测），刚创建的会话名精确匹配。
+      await run([
+        'new-session',
+        '-d',
+        '-s',
+        name,
+        '-c',
+        input.cwd,
+        ...launch.argv,
+        ';',
+        'set-option',
+        '-t',
+        name,
+        '@starhive_kind',
+        input.kind,
+        ';',
+        'set-option',
+        '-t',
+        name,
+        '@starhive_cwd',
+        input.cwd,
+      ])
     } catch (error) {
       if (isNoServerError(error)) {
         notifyUnavailable()
         throw new TmuxServerUnavailableError()
       }
-      throw error
+      // 命令不存在/登录环境不完整时会话可能在 set-option 执行前就退出。
+      if (isNotFoundError(error)) {
+        logRawFailure(`create ${name}`, error)
+        throw new TmuxSessionExitedError(input.kind, launch.label)
+      }
+      throw humanizeFailure(
+        `create ${name}`,
+        error,
+        `创建 ${input.kind} 会话失败，请稍后重试`,
+      )
     }
 
     try {
       await configure()
-      // set-option 的 -t 不接受 `=` 前缀（tmux 3.4 实测），刚创建的会话名精确匹配。
-      await run(['set-option', '-t', name, '@starhive_kind', input.kind])
-      await run(['set-option', '-t', name, '@starhive_cwd', input.cwd])
     } catch (error) {
       try {
         await run(['kill-session', '-t', `=${name}`])
@@ -313,9 +406,21 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
       throw error
     }
 
+    // 给会话一点启动时间，确认命令没有立即退出（例如设备上未安装）。
+    await delay(createSettleMs)
+    if (!(await has(name))) {
+      logger.warn(
+        `tmux session exited immediately: ${name} kind=${input.kind} command=${launch.label}`,
+      )
+      throw new TmuxSessionExitedError(input.kind, launch.label)
+    }
+
     const created = (await list()).find(session => session.name === name)
     if (created === undefined) {
-      throw new Error(`tmux session disappeared after create: ${name}`)
+      if (!(await has(name))) {
+        throw new TmuxSessionExitedError(input.kind, launch.label)
+      }
+      throw new TmuxOperationError('终端会话创建后无法读取，请稍后重试')
     }
     logger.debug(`tmux session created: ${name} kind=${input.kind} cwd=${input.cwd}`)
     return created
@@ -336,7 +441,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     } catch (error) {
       if (isNoServerError(error)) return false
       if (isNoSessionsError(error)) return true
-      throw error
+      throw humanizeFailure('list-sessions (probe)', error, '终端服务探测失败，请稍后重试')
     }
   }
 
