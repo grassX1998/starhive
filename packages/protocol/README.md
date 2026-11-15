@@ -39,12 +39,12 @@ starhive gateway、broker 与 Web UI 共用的协议定义：zod schema、帧编
 
 | op | kind | 方向 | body | 响应 | 用途 |
 |---|---|---|---|---|---|
-| `hello` | req | broker→gateway | `{protocol,version,hostname,os,arch,update?{updateId,phase,result}}` | `{connGen,config{rev,params}}` | 建连、版本判定、升级对账 |
+| `hello` | req | broker→gateway | `{protocol,version,hostname,os,arch,home?,update?{updateId,phase,result}}` | `{connGen,config{rev,params}}` | 建连、版本判定、升级对账 |
 | `heartbeat` | req | broker→gateway | `{metrics{cpuLoad{load1,load5,load15},mem{totalBytes,usedBytes},disk{totalBytes,usedBytes},uptimeSec}}` | `{}` | 5s 心跳与 metrics |
 | `exec.start` | req | gateway→broker | `{execId,cmd,cwd?,timeoutMs?,env?}` | `{execId}` | 启动 exec |
 | `exec.kill` | req | gateway→broker | `{execId}` | `{}` | 杀 exec 进程组 |
 | `session.list` | req | gateway→broker | `{}` | `{sessions:SessionInfo[]}` | 会话对账 |
-| `session.create` | req | gateway→broker | `{kind:'shell'\|'codex'\|'claude',cwd,name?}` | `{session}` | 新建 tmux 会话 |
+| `session.create` | req | gateway→broker | `{kind:'shell'\|'codex'\|'claude',cwd,name?}` | `{session}` | 新建 tmux 会话（`cwd` 支持 `~` 展开） |
 | `session.kill` | req | gateway→broker | `{name}` | `{}` | 删除 tmux 会话 |
 | `term.open` | req | gateway→broker | `{channel,session,cols,rows}` | `{}` | 打开 pty attach |
 | `term.resize` | req | gateway→broker | `{channel,cols,rows}` | `{}` | 调整 pty 尺寸 |
@@ -84,7 +84,7 @@ starhive gateway、broker 与 Web UI 共用的协议定义：zod schema、帧编
 | op | kind | 方向 | body | 响应 | 用途 |
 |---|---|---|---|---|---|
 | `devices.subscribe` | req | browser→gateway | `{deviceIds?:string[]}` | `{devices:DeviceSummary[]}` | 订阅设备状态（省略/空 = 全部，整体替换订阅集） |
-| `resume` | req | browser→gateway | `{deviceIds?,updateIds?,terminals?[{deviceId,session,cols,rows}]}` | `{devices,updates,terminals[{deviceId,session,channel}]}` | 重连后恢复订阅并重开终端 |
+| `resume` | req | browser→gateway | `{deviceIds?,updateIds?,terminals?[{deviceId,session,cols,rows}]}` | `{devices,updates,terminals[{deviceId,session,channel}],failedTerminals?[{deviceId,session,error}]}` | 重连后恢复订阅并重开终端；未能重开的终端带原因返回 |
 | `term.open` | req | browser→gateway | `{deviceId,session,cols,rows}` | `{channel}` | 打开终端，返回 gateway 分配的 u32 channel |
 | `term.resize` | req | browser→gateway | `{channel,cols,rows}` | `{}` | 终端 resize |
 | `term.close` | req | browser→gateway | `{channel}` | `{}` | 主动关终端 |
@@ -104,6 +104,7 @@ starhive gateway、broker 与 Web UI 共用的协议定义：zod schema、帧编
 |---|---|
 | 登录 | `loginRequestSchema` / `loginResponseSchema` |
 | 登出 | `logoutResponseSchema`（`{ok:true}`） |
+| gateway 信息 | `gatewayInfoResponseSchema`（`GET /api/gateway`：`{version,protocol,startedAt,updateAvailable?}`） |
 | 通用 REST 错误 | `apiErrorResponseSchema`（`{error:{code,message}}`） |
 | 运行期配置 | `configResponseSchema` / `configReloadResponseSchema` / `configUpdateRequestSchema`（`{params}`） |
 | 入域令牌 | `createJoinTokenRequestSchema` / `createJoinTokenResponseSchema` |
@@ -150,6 +151,20 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
    `target` 为 `'gateway'` 或 deviceId。
 10. updates 对账以**最后一次 hello 回执**为准：broker 新版本可能在 launcher 确认前先报
     `succeeded`，候选回滚后旧版本会用同一 updateId 再报 `rolled_back`/`halted`，允许覆盖。
+11. `hello.home` 为设备用户 home 目录（可选，旧 broker 不传）。gateway 持久化后经
+    `DeviceSummary.home` 下发；broker 收到 `session.create.cwd` 为 `~` 或 `~/...` 时展开为 home，
+    `cwd` 不存在回 `BAD_REQUEST`，message 为面向人的「目录不存在：<path>」。
+12. `DeviceSummary.updateAvailable` 由服务端判定：对 kind=broker 的每台设备（按 `device.version`）
+    与 gateway 自身（按当前运行版本），在制品仓库中筛选协议区间包含当前 `PROTOCOL_VERSION`、
+    版本号不同于当前版本、且上传时间严格晚于当前版本对应制品的制品（当前版本不在仓库中则视为
+    最早，无上传时间下界）；满足条件的制品中取**最近上传**的一个，没有则省略该字段。
+    判定按上传时间而非版本号大小；制品上传、设备 hello（版本变化）与升级完成后重算，
+    变化经 `/ws/ui` `device.status` 下发。`GET /api/gateway` 的 `updateAvailable` 用于 gateway 自身。
+13. `resume.failedTerminals` 只在有终端未能重开时出现，每项为
+    `{deviceId,session,error:{code,message}}`（如设备离线 `BROKER_DISCONNECTED`、
+    会话不存在 `NOT_FOUND`），不再静默丢弃。
+14. `GET /api/gateway`（管理员）返回 `{version,protocol,startedAt,updateAvailable?}`；
+    `version` 在 launcher 管理下读 `current/manifest.json`，裸进程优先构建注入、否则包版本。
 
 ## 脚本
 

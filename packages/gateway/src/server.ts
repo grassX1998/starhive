@@ -21,12 +21,14 @@ import {
   execRequestSchema,
   execResponseSchema,
   formatIssues,
+  gatewayInfoResponseSchema,
   killExecResponseSchema,
   killSessionResponseSchema,
   listSessionsResponseSchema,
   loginRequestSchema,
   loginResponseSchema,
   logoutResponseSchema,
+  PROTOCOL_VERSION,
   createSessionResponseSchema,
   updateListResponseSchema,
   updateResponseSchema,
@@ -83,6 +85,10 @@ export interface HttpServerDeps {
   uiHub: UiHub
   releases: ReleasesHub
   isMaintenance: () => boolean
+  /** 当前运行版本（launcher current 版本 / 构建注入 / 包版本）。 */
+  getGatewayVersion: () => string
+  /** gateway 进程启动时间（ISO 8601）。 */
+  startedAt: string
   logger: Logger
   clock: Clock
 }
@@ -472,6 +478,22 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       return
     }
 
+    if (pathname === '/api/gateway') {
+      ensureMethod(method, ['GET'])
+      requireAdmin(req, deps.auth)
+      const version = deps.getGatewayVersion()
+      const updateAvailable = deps.releases.getUpdateAvailable('gateway', version)
+      const payload = {
+        version,
+        protocol: PROTOCOL_VERSION,
+        startedAt: deps.startedAt,
+        ...(updateAvailable !== undefined ? { updateAvailable } : {}),
+      }
+      assertDto(gatewayInfoResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
     if (pathname === '/api/join-tokens') {
       ensureMethod(method, ['POST'])
       requireAdmin(req, deps.auth)
@@ -671,6 +693,8 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
         manifestBytes: decodeBase64Field(body.manifestBase64, 'manifestBase64'),
         signature: body.signature,
       })
+      // 新制品可能改变每台设备的 updateAvailable；立即重算并推送。
+      deps.brokerHub.refreshSummaries()
       const payload = { artifact: artifactInfo(artifact) }
       assertDto(artifactUploadResponseSchema, payload)
       sendJson(res, 200, payload)

@@ -1,5 +1,5 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { PROTOCOL_VERSION, type ProtocolError } from '@starhive/protocol'
@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { enrollDevice } from './enroll.js'
 import { FakeGateway } from './fake-gateway.js'
-import { createBroker, type Broker, type ReadyInfo } from './index.js'
+import { createBroker, expandHomeCwd, type Broker, type ReadyInfo } from './index.js'
 import { silentLogger } from './log.js'
 import {
   disposeTmuxServer,
@@ -73,6 +73,17 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 
+describe('session cwd expansion', () => {
+  it('expands ~ and ~/... but leaves ~user untouched', () => {
+    expect(expandHomeCwd('~', '/home/test')).toBe('/home/test')
+    expect(expandHomeCwd('~/projects/starhive', '/home/test')).toBe(
+      '/home/test/projects/starhive',
+    )
+    expect(expandHomeCwd('~other/x', '/home/test')).toBe('~other/x')
+    expect(expandHomeCwd('/tmp', '/home/test')).toBe('/tmp')
+  })
+})
+
 describe('BrokerClient', () => {
   it('hello 被接受后触发 ready；config.update 改变心跳周期并回 config.applied', async () => {
     const context = await setup()
@@ -87,6 +98,7 @@ describe('BrokerClient', () => {
     expect(hello.hostname.length).toBeGreaterThan(0)
     expect(hello.os.length).toBeGreaterThan(0)
     expect(hello.arch.length).toBeGreaterThan(0)
+    expect(hello.home).toBe(homedir())
 
     await waitFor(() => context.readyInfos[0], 2_000, 'ready callback')
     expect(context.readyInfos[0]).toEqual({ connGen: 1, configRev: 4 })

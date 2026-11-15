@@ -21,6 +21,7 @@ import {
   type Metrics,
   type ProtocolError,
   type TermClosedReason,
+  type UpdateAvailable,
   type UpdateReceipt,
 } from '@starhive/protocol'
 
@@ -47,6 +48,8 @@ export interface BrokerHubDeps {
   onBrokerHello: (deviceId: string, update: UpdateReceipt | undefined) => void
   onUpdateProgress: (deviceId: string, body: BrokerEvtBody<'update.progress'>) => void
   onUpdateFailed: (deviceId: string, body: BrokerEvtBody<'update.failed'>) => void
+  /** 服务端判定的 broker 可用更新：当前运行版本 → 仓库中最近上传的兼容版本。 */
+  getUpdateAvailable: (currentVersion: string) => UpdateAvailable | undefined
   /** 维护态（gateway 自升级前）：停止写 DB，只保留连接与内存事件。 */
   isMaintenance?: () => boolean
 }
@@ -175,6 +178,14 @@ export class BrokerHub {
 
   listSummaries(): DeviceSummary[] {
     return this.deps.store.listDevices().map(row => this.buildSummary(row.id))
+  }
+
+  /** 制品/升级变化后重算并推送所有设备摘要（updateAvailable 可能变化）。 */
+  refreshSummaries(): void {
+    if (this.closing) return
+    for (const row of this.deps.store.listDevices()) {
+      this.deps.onDeviceChanged(this.buildSummary(row.id))
+    }
   }
 
   /** 发起 exec 并登记归属；broker 受理失败时撤销登记。 */
@@ -331,6 +342,9 @@ export class BrokerHub {
       if (conn.update !== undefined) summary.update = conn.update
     }
     if (row.configRevApplied !== null) summary.configRev = row.configRevApplied
+    if (row.home !== null) summary.home = row.home
+    const updateAvailable = this.deps.getUpdateAvailable(row.version)
+    if (updateAvailable !== undefined) summary.updateAvailable = updateAvailable
     return summary
   }
 
@@ -493,6 +507,7 @@ export class BrokerHub {
         os: body.os,
         arch: body.arch,
         lastSeenAt: new Date(conn.lastHeartbeatAt).toISOString(),
+        ...(body.home !== undefined ? { home: body.home } : {}),
       })
     }
 

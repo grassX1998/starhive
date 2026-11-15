@@ -268,6 +268,11 @@ export class UiHub {
       case 'resume': {
         this.updateSubscription(conn, frame.body.deviceIds)
         const terminals: { deviceId: string; session: string; channel: number }[] = []
+        const failedTerminals: {
+          deviceId: string
+          session: string
+          error: ProtocolError
+        }[] = []
         for (const terminal of frame.body.terminals ?? []) {
           try {
             const channel = await this.openTerminal(
@@ -283,12 +288,23 @@ export class UiHub {
               channel,
             })
           } catch (error) {
+            const protocolError = asProtocolError(error)
+            failedTerminals.push({
+              deviceId: terminal.deviceId,
+              session: terminal.session,
+              error: protocolError,
+            })
             this.deps.logger.warn(
-              `resume term.open failed for ${terminal.deviceId}/${terminal.session}: ${asProtocolError(error).message}`,
+              `resume term.open failed for ${terminal.deviceId}/${terminal.session}: ${protocolError.message}`,
             )
           }
         }
-        return { devices: this.visibleDevices(conn), updates: this.deps.listUpdates(frame.body.updateIds), terminals }
+        return {
+          devices: this.visibleDevices(conn),
+          updates: this.deps.listUpdates(frame.body.updateIds),
+          terminals,
+          ...(failedTerminals.length > 0 ? { failedTerminals } : {}),
+        }
       }
       case 'term.open': {
         const channel = await this.openTerminal(

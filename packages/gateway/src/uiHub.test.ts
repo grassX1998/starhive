@@ -176,6 +176,80 @@ describe('terminal channels', () => {
   })
 })
 
+describe('resume', () => {
+  it('reports failedTerminals when the device is offline', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const credentials = await enrollDevice(test.gateway, cookie)
+      const ui = await connectUi(test.gateway, cookie)
+      try {
+        ui.sendRequest('resume-offline', 'resume', {
+          terminals: [
+            { deviceId: credentials.deviceId, session: 's1', cols: 80, rows: 24 },
+          ],
+        })
+        const response = await ui.nextResponse('resume-offline')
+        expect(response.ok).toBe(true)
+        expect(response.body.terminals).toEqual([])
+        expect(response.body.failedTerminals).toEqual([
+          {
+            deviceId: credentials.deviceId,
+            session: 's1',
+            error: { code: 'BROKER_DISCONNECTED', message: expect.any(String) },
+          },
+        ])
+      } finally {
+        ui.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
+
+  it('reports failedTerminals for a missing session and keeps the successful ones', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const credentials = await enrollDevice(test.gateway, cookie)
+      const ui = await connectUi(test.gateway, cookie)
+      const broker = await connectBroker(test.gateway, credentials)
+      try {
+        await brokerHello(broker)
+        ui.sendRequest('resume-mixed', 'resume', {
+          terminals: [
+            { deviceId: credentials.deviceId, session: 's1', cols: 80, rows: 24 },
+            { deviceId: credentials.deviceId, session: 'gone', cols: 80, rows: 24 },
+          ],
+        })
+
+        const first = await broker.nextRequest('term.open')
+        broker.sendResponse(first.id, {})
+        const second = await broker.nextRequest('term.open')
+        broker.sendErrorResponse(second.id, 'NOT_FOUND', 'tmux session gone: gone')
+
+        const response = await ui.nextResponse('resume-mixed')
+        expect(response.ok).toBe(true)
+        expect(response.body.terminals).toEqual([
+          { deviceId: credentials.deviceId, session: 's1', channel: expect.any(Number) },
+        ])
+        expect(response.body.failedTerminals).toEqual([
+          {
+            deviceId: credentials.deviceId,
+            session: 'gone',
+            error: { code: 'NOT_FOUND', message: 'tmux session gone: gone' },
+          },
+        ])
+      } finally {
+        broker.close()
+        ui.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
+})
+
 describe('backpressure', () => {
   it('closes a terminal channel with slow_consumer when the browser stops reading', async () => {
     const test = await startGateway({ config: { maxWsBufferedBytes: 64 } })

@@ -94,6 +94,36 @@ describe('broker connection lifecycle', () => {
     }
   })
 
+  it('persists hello.home and keeps exposing it after the device goes offline', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const credentials = await enrollDevice(test.gateway, cookie)
+      const broker = await connectBroker(test.gateway, credentials)
+      try {
+        await brokerHello(broker, { home: '/home/test' })
+        const online = await waitDeviceStatus(
+          test.gateway,
+          cookie,
+          credentials.deviceId,
+          'online',
+        )
+        expect(online.home).toBe('/home/test')
+      } finally {
+        broker.close()
+      }
+      const offline = await waitDeviceStatus(
+        test.gateway,
+        cookie,
+        credentials.deviceId,
+        'offline',
+      )
+      expect(offline.home).toBe('/home/test')
+    } finally {
+      await test.cleanup()
+    }
+  })
+
   it('rejects a protocol version outside the supported range', async () => {
     const test = await startGateway()
     try {

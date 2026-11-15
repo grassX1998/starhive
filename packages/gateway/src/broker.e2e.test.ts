@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdtemp, readFile, rm, unlink } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
@@ -416,6 +416,41 @@ describe('gateway ⇄ broker e2e', () => {
     )
     expect(refreshed.lastSeenAt).not.toBe(firstSeenAt)
   }, 20000)
+
+  it('1b. hello.home 持久化并下发；session.create 展开 ~，目录不存在回 BAD_REQUEST', async () => {
+    const harness = await setup()
+    const broker = harness.startBroker()
+    const online = await bringOnline(harness, broker)
+    expect(online.home).toBe(homedir())
+
+    const homeSession = await createSession(harness, {
+      kind: 'shell',
+      cwd: '~',
+      name: 'home-e2e',
+    })
+    expect(homeSession.cwd).toBe(homedir())
+
+    const missingCwd = join(harness.brokerRoot, 'missing-dir')
+    const response = await api(harness.test.gateway, devicePath(harness, '/sessions'), {
+      method: 'POST',
+      cookie: harness.cookie,
+      body: { kind: 'shell', cwd: missingCwd },
+    })
+    expect(response.status).toBe(400)
+    const body = (await response.json()) as { error: { code: string; message: string } }
+    expect(body.error.code).toBe('BAD_REQUEST')
+    expect(body.error.message).toBe(`目录不存在：${missingCwd}`)
+
+    // 设备离线后 home 仍来自持久化行。
+    await broker.stop()
+    const offline = await waitDevice(
+      harness,
+      device => device.status === 'offline',
+      4000,
+      'device offline',
+    )
+    expect(offline.home).toBe(homedir())
+  }, 25000)
 
   it('2. REST exec echo hi → stdout hi / exit 0；timeoutMs 生效', async () => {
     const harness = await setup()

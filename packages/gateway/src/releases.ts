@@ -38,6 +38,7 @@ import {
   type ArtifactKind,
   type ArtifactManifest,
   type ErrorCode,
+  type UpdateAvailable,
   type UpdateReceipt,
   type UpdateRecord,
   type UpdateStatus,
@@ -189,7 +190,7 @@ export function addTrustedKey(root: string, publicKeyPem: string): TrustedKey {
   return key
 }
 
-/** 当前 gateway 版本：优先构建注入，否则读 `<root>/current/manifest.json`。 */
+/** 当前 gateway 版本：优先构建注入，否则读 `<root>/current/manifest.json`，最后退到包版本。 */
 export function readCurrentVersion(root: string): string {
   const injected = process.env.STARHIVE_GATEWAY_VERSION
   if (injected !== undefined && injected.length > 0) return injected
@@ -199,7 +200,15 @@ export function readCurrentVersion(root: string): string {
     )
     if (manifest.success) return manifest.data.version
   } catch {
-    // 没有 current/manifest.json 时退回占位版本。
+    // 没有 current/manifest.json 时退回包版本。
+  }
+  try {
+    // src 与 lib 都位于 packages/gateway/ 下一层；发布制品内找不到时退回占位版本。
+    const raw = readFileSync(new URL('../package.json', import.meta.url), 'utf8')
+    const parsed = JSON.parse(raw) as { version?: unknown }
+    if (typeof parsed.version === 'string' && parsed.version.length > 0) return parsed.version
+  } catch {
+    // 裸进程以外（发布制品）由 current/manifest.json 提供版本。
   }
   return '0.0.0'
 }
@@ -363,6 +372,32 @@ export class ReleasesHub {
 
   getArtifact(kind: ArtifactKind, version: string): StoredArtifact | undefined {
     return this.listArtifacts().find(artifact => artifact.kind === kind && artifact.version === version)
+  }
+
+  /**
+   * 服务端判定的可用更新（architecture.md §6 / README）：
+   * - 协议区间包含当前 `PROTOCOL_VERSION`；
+   * - 版本号不同于当前运行版本；
+   * - 上传时间严格晚于当前版本对应制品（当前版本不在仓库中视为最早）；
+   * - 满足条件的制品中取最近上传的一个；没有则 undefined。
+   */
+  getUpdateAvailable(kind: ArtifactKind, currentVersion: string): UpdateAvailable | undefined {
+    const artifacts = this.listArtifacts().filter(artifact => artifact.kind === kind)
+    const current = artifacts.find(artifact => artifact.version === currentVersion)
+    const baselineUploadedAt = current?.uploadedAt
+    let candidate: StoredArtifact | undefined
+    for (const artifact of artifacts) {
+      if (artifact.version === currentVersion) continue
+      if (PROTOCOL_VERSION < artifact.protocol.min || PROTOCOL_VERSION > artifact.protocol.max) {
+        continue
+      }
+      // 当前版本不在仓库中：没有上传时间下界，任何兼容版本都算候选。
+      if (baselineUploadedAt !== undefined && artifact.uploadedAt <= baselineUploadedAt) continue
+      if (candidate === undefined || artifact.uploadedAt > candidate.uploadedAt) {
+        candidate = artifact
+      }
+    }
+    return candidate === undefined ? undefined : { version: candidate.version }
   }
 
   async uploadArtifact(input: {
