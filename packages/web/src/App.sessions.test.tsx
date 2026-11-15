@@ -158,4 +158,62 @@ describe('侧栏与标签', () => {
     )
     expect(await screen.findByText('会话已结束')).toBeInTheDocument()
   })
+
+  it('同一设备显示名冲突时按创建时间区分（侧栏 / 标签 / 命令面板）', async () => {
+    const first = makeSession({
+      name: 'shell-aaa111-bbb222',
+      kind: 'shell',
+      cwd: '/home/alpha',
+      createdAt: iso(-120_000),
+    })
+    const second = makeSession({
+      name: 'shell-ccc333-ddd444',
+      kind: 'shell',
+      cwd: '/home/alpha',
+      createdAt: iso(-60_000),
+    })
+    const api = createFakeApi({
+      devices: [makeDevice()],
+      sessions: { 'd-1': [first, second] },
+    })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    const socket = await subscribe(sockets, [makeDevice()])
+    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
+
+    const rows = await within(sidebar).findAllByText(/^Shell · alpha · \d{2}:\d{2}$/)
+    expect(rows).toHaveLength(2)
+    const labels = rows.map(row => row.textContent ?? '')
+    expect(new Set(labels).size).toBe(2)
+    expect(rows[0]?.closest('.row')?.getAttribute('title')).toContain('/home/alpha')
+
+    act(() => rows[0]?.click())
+    await waitFor(() => expect(socket.pending('term.open')).toBeDefined())
+    await act(async () => {
+      socket.respond('term.open', { channel: 21 })
+    })
+    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(1))
+    expect(screen.getByRole('tab')).toHaveTextContent(labels[0] ?? '')
+    expect(screen.getByRole('tab').getAttribute('title')).toContain('/home/alpha')
+
+    const rowsAfter = within(sidebar).getAllByText(/^Shell · alpha · \d{2}:\d{2}$/)
+    act(() => rowsAfter[1]?.click())
+    await waitFor(() => expect(socket.pending('term.open')).toBeDefined())
+    await act(async () => {
+      socket.respond('term.open', { channel: 22 })
+    })
+    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(2))
+    const tabTexts = screen.getAllByRole('tab').map(tab => tab.textContent ?? '')
+    expect(new Set(tabTexts).size).toBe(2)
+    expect(tabTexts[0]).toContain(labels[0] ?? '')
+    expect(tabTexts[1]).toContain(labels[1] ?? '')
+
+    fireEvent.keyDown(document.body, { key: 'F1', code: 'F1' })
+    const palette = await screen.findByRole('dialog', { name: '命令面板' })
+    const options = within(palette)
+      .getAllByRole('option')
+      .filter(option => /Shell · alpha · \d{2}:\d{2}/.test(option.textContent ?? ''))
+    expect(options).toHaveLength(2)
+    expect(new Set(options.map(option => option.textContent)).size).toBe(2)
+  })
 })

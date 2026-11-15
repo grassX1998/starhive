@@ -42,6 +42,61 @@ export function sessionDisplayName(session: Pick<SessionInfo, 'name' | 'kind' | 
   return `${KIND_LABEL[session.kind]} · ${basename(session.cwd)}`
 }
 
+type SessionLabelInput = Pick<SessionInfo, 'name' | 'kind' | 'cwd' | 'createdAt'>
+
+function createdTimeLabel(createdAt: string, withSeconds: boolean): string {
+  const date = new Date(createdAt)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleTimeString('zh-CN', {
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    ...(withSeconds ? { second: '2-digit' as const } : {}),
+  })
+}
+
+/**
+ * 同一设备内的会话显示名。推算名冲突时追加创建时间（稳定的区分信息），
+ * 同一分钟再冲突时提升到秒；仍冲突才附会话名尾部。
+ */
+export function sessionDisplayNames(
+  sessions: readonly SessionLabelInput[],
+): Map<string, string> {
+  const labels = new Map<string, string>()
+  const groups = new Map<string, SessionLabelInput[]>()
+  for (const session of sessions) {
+    const base = sessionDisplayName(session)
+    const list = groups.get(base)
+    if (list === undefined) groups.set(base, [session])
+    else list.push(session)
+  }
+
+  for (const [base, group] of groups) {
+    if (group.length === 1) {
+      const only = group[0]
+      if (only !== undefined) labels.set(only.name, base)
+      continue
+    }
+    const minuteLabels = group.map(session => createdTimeLabel(session.createdAt, false))
+    const uniqueMinutes = new Set(minuteLabels).size === group.length
+    const proposed = group.map(session => {
+      const time = createdTimeLabel(session.createdAt, !uniqueMinutes)
+      const suffix = time === '' ? session.name.slice(-6) : time
+      return `${base} · ${suffix}`
+    })
+    const counts = new Map<string, number>()
+    for (const label of proposed) counts.set(label, (counts.get(label) ?? 0) + 1)
+    group.forEach((session, index) => {
+      const label = proposed[index] ?? base
+      labels.set(
+        session.name,
+        (counts.get(label) ?? 0) > 1 ? `${label} · ${session.name.slice(-6)}` : label,
+      )
+    })
+  }
+  return labels
+}
+
 /** 相对时间（「刚刚 / N 分钟前 / N 小时前」），只用于「最近见到」。 */
 export function relativeTime(iso: string | null | undefined, now: number = Date.now()): string {
   if (iso === null || iso === undefined) return '未知时间'

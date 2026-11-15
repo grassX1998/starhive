@@ -1,7 +1,14 @@
 import type { DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
 
-import { KIND_DESCRIPTION, KIND_LABEL, SESSION_KIND_ORDER, sessionDisplayName, type ConnectionPhase } from '../copy'
+import {
+  KIND_DESCRIPTION,
+  KIND_LABEL,
+  SESSION_KIND_ORDER,
+  sessionDisplayName,
+  sessionDisplayNames,
+  type ConnectionPhase,
+} from '../copy'
 import { Icon } from '../icons'
 import { isMac } from '../hooks/useHotkeys'
 
@@ -38,10 +45,18 @@ export function EmptyState(props: EmptyStateProps): ReactNode {
   const device = props.devices.find(item => item.deviceId === selected)
   const canCreate = props.canWrite && device !== undefined && device.status === 'online'
   const cwd = selected === undefined ? '' : props.cwdForDevice(selected)
-  const recent: Array<{ device: DeviceSummary; session: SessionInfo }> = []
+  const recent: Array<{ device: DeviceSummary; session: SessionInfo; label: string }> = []
   for (const item of props.devices) {
     if (item.status !== 'online') continue
-    for (const session of props.sessions[item.deviceId] ?? []) recent.push({ device: item, session })
+    const list = props.sessions[item.deviceId] ?? []
+    const labels = sessionDisplayNames(list)
+    for (const session of list) {
+      recent.push({
+        device: item,
+        session,
+        label: labels.get(session.name) ?? sessionDisplayName(session),
+      })
+    }
   }
 
   return (
@@ -124,15 +139,16 @@ export function EmptyState(props: EmptyStateProps): ReactNode {
         {recent.length > 0 ? (
           <div className="recent">
             <h3>继续已有会话</h3>
-            {recent.slice(0, 4).map(({ device: item, session }) => (
+            {recent.slice(0, 4).map(({ device: item, session, label }) => (
               <button
                 key={`${item.deviceId}\u0000${session.name}`}
                 type="button"
                 className="rl"
+                title={`${label} · ${item.hostname} · ${session.cwd}`}
                 onClick={() => props.onOpenSession(item.deviceId, session)}
               >
                 <Icon name={session.kind} />
-                {sessionDisplayName(session)}
+                {label}
                 <span className="m">{item.hostname}</span>
               </button>
             ))}

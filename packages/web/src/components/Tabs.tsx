@@ -62,7 +62,7 @@ export function Tabs(props: TabsProps): ReactNode {
             role="tab"
             aria-selected={tab.key === activeTab}
             tabIndex={0}
-            title={`${tab.displayName} · ${hostname}`}
+            title={`${tab.displayName} · ${hostname} · ${tab.cwd}`}
             onClick={() => props.onActivate(tab.key)}
             onKeyDown={event => {
               if (event.key === 'Enter' || event.key === ' ') {
