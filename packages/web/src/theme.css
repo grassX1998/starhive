@@ -1066,6 +1066,39 @@ dd {
   color: var(--muted);
   font-size: 12px;
 }
+.upload-drop {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px dashed #d6d6dc;
+  border-radius: 9px;
+  background: #fafafb;
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+.upload-drop.over {
+  border-color: var(--pri);
+  background: var(--hover);
+}
+.upload-drop .l {
+  flex: 1;
+  min-width: 0;
+}
+.upload-drop .l b {
+  display: block;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.upload-drop .l small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
 .num {
   width: 84px;
   height: 28px;

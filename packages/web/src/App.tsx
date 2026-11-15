@@ -29,7 +29,6 @@ import { TerminalView } from './components/TerminalView'
 import { ToastList } from './components/Toasts'
 import {
   apiErrorText,
-  isNewerVersion,
   networkErrorText,
   sessionDisplayName,
   sessionDisplayNames,
@@ -76,18 +75,6 @@ function humanError(error: unknown): string {
   if (error instanceof ConnectionError) return apiErrorText(0, error.code)
   if (isApiError(error)) return apiErrorText(error.status, error.code)
   return networkErrorText()
-}
-
-function latestArtifact(
-  artifacts: Array<{ kind: string; version: string; uploadedAt: string }>,
-  kind: 'gateway' | 'broker',
-): { version: string; uploadedAt: string } | undefined {
-  return artifacts
-    .filter(artifact => artifact.kind === kind)
-    .reduce<{ version: string; uploadedAt: string } | undefined>((latest, artifact) => {
-      if (latest === undefined || artifact.uploadedAt > latest.uploadedAt) return artifact
-      return latest
-    }, undefined)
 }
 
 export function App(props: AppProps): ReactNode {
@@ -874,24 +861,12 @@ export function App(props: AppProps): ReactNode {
     },
   })
 
-  const brokerLatest = useMemo(() => latestArtifact(state.artifacts, 'broker'), [state.artifacts])
-  const gatewayArtifact = useMemo(() => latestArtifact(state.artifacts, 'gateway'), [state.artifacts])
-  const gatewayLatest =
-    state.gatewayInfo?.updateAvailable?.version ??
-    (state.gatewayInfo !== undefined &&
-    gatewayArtifact !== undefined &&
-    isNewerVersion(gatewayArtifact.version, state.gatewayInfo.version)
-      ? gatewayArtifact.version
-      : undefined)
+  const gatewayLatest = state.gatewayInfo?.updateAvailable?.version
 
+  /** 可用更新由服务端按上传时间与协议兼容判定，前端不再比较版本后缀。 */
   const availableVersionFor = useCallback(
-    (device: DeviceSummary): string | undefined => {
-      for (const candidate of [device.updateAvailable?.version, brokerLatest?.version]) {
-        if (candidate !== undefined && isNewerVersion(candidate, device.version)) return candidate
-      }
-      return undefined
-    },
-    [brokerLatest],
+    (device: DeviceSummary): string | undefined => device.updateAvailable?.version,
+    [],
   )
 
   /** 显示名冲突时按创建时间稳定区分；标签随会话列表变化实时重算。 */

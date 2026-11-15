@@ -4,7 +4,7 @@ import type {
   DeviceSummary,
   UpdateRecord,
 } from '@starhive/protocol'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode } from 'react'
 
 import type { BrokerConfigParams, GatewayInfoResponse } from '../api/types'
 
@@ -27,6 +27,30 @@ interface UploadFiles {
   tgz: File
   manifest: File
   signature: File
+}
+
+type UploadSlot = keyof UploadFiles
+
+const UPLOAD_ACCEPT = '.tgz,.json,.sig'
+
+function uploadSlot(file: File): UploadSlot | undefined {
+  const name = file.name.toLowerCase()
+  if (name.endsWith('.tgz') || name.endsWith('.tar.gz')) return 'tgz'
+  if (name.endsWith('.sig')) return 'signature'
+  if (name.endsWith('.json')) return 'manifest'
+  return undefined
+}
+
+const ARTIFACT_FILE = /^starhive-(gateway|broker)-(.+?)(?:\.manifest\.json|\.manifest\.sig|\.tgz)$/i
+
+function artifactSummary(files: Partial<UploadFiles>): string | undefined {
+  const file = files.tgz ?? files.manifest ?? files.signature
+  if (file === undefined) return undefined
+  const match = ARTIFACT_FILE.exec(file.name)
+  if (match === null) return undefined
+  const kind = match[1]?.toLowerCase() === 'gateway' ? 'starhive 服务' : '设备端'
+  const version = match[2]
+  return version === undefined ? kind : `${kind} ${version}`
 }
 
 export interface SettingsWindowProps {
@@ -199,28 +223,56 @@ function GeneralPane(props: SettingsWindowProps): ReactNode {
 }
 
 function UpdatesPane(props: SettingsWindowProps): ReactNode {
-  const [tgz, setTgz] = useState<File | null>(null)
-  const [manifest, setManifest] = useState<File | null>(null)
-  const [signature, setSignature] = useState<File | null>(null)
+  const [files, setFiles] = useState<Partial<UploadFiles>>({})
+  const [dragging, setDragging] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadMessage, setUploadMessage] = useState('')
   const [uploadError, setUploadError] = useState(false)
+  const inputRef = useRef<HTMLInputElement>(null)
 
   const gatewayVersion = props.gatewayInfo?.version
   const gatewayAvailable = props.gatewayInfo?.updateAvailable?.version
 
+  const addFiles = (incoming: Iterable<File>): void => {
+    setUploadError(false)
+    setUploadMessage('')
+    const next = { ...files }
+    const unknown: string[] = []
+    for (const file of incoming) {
+      const slot = uploadSlot(file)
+      if (slot === undefined) {
+        unknown.push(file.name)
+        continue
+      }
+      next[slot] = file
+    }
+    if (unknown.length > 0) {
+      setUploadMessage(`无法识别 ${unknown.join('、')}，请选择 .tgz、.json 或 .sig 文件`)
+      setUploadError(true)
+    }
+    setFiles(next)
+  }
+
+  const onDrop = (event: ReactDragEvent<HTMLDivElement>): void => {
+    event.preventDefault()
+    setDragging(false)
+    addFiles(event.dataTransfer.files)
+  }
+
   const upload = (): void => {
-    if (tgz === null || manifest === null || signature === null) return
+    if (files.tgz === undefined || files.manifest === undefined || files.signature === undefined) {
+      return
+    }
+    const selected = { tgz: files.tgz, manifest: files.manifest, signature: files.signature }
     setUploading(true)
     setUploadMessage('正在上传并验证签名…')
     setUploadError(false)
     props
-      .onUpload({ tgz, manifest, signature })
+      .onUpload(selected)
       .then(() => {
         setUploadMessage('签名有效，已保存')
-        setTgz(null)
-        setManifest(null)
-        setSignature(null)
+        setFiles({})
+        if (inputRef.current !== null) inputRef.current.value = ''
       })
       .catch(() => {
         setUploadMessage('签名无效，未保存')
@@ -228,6 +280,27 @@ function UpdatesPane(props: SettingsWindowProps): ReactNode {
       })
       .finally(() => setUploading(false))
   }
+
+  const selectedCount = [files.tgz, files.manifest, files.signature].filter(
+    file => file !== undefined,
+  ).length
+  const artifact = artifactSummary(files)
+  const missing = [
+    files.tgz === undefined ? '制品包' : undefined,
+    files.manifest === undefined ? '清单' : undefined,
+    files.signature === undefined ? '签名' : undefined,
+  ].filter((label): label is string => label !== undefined)
+  const summary =
+    selectedCount === 0
+      ? '上传新版本'
+      : `${artifact === undefined ? '' : `${artifact} · `}${selectedCount} 个文件已就绪`
+  const hint =
+    selectedCount === 0
+      ? '制品包 .tgz、清单 .json、签名 .sig，可多选或拖放到这里'
+      : missing.length > 0
+        ? `还缺${missing.join('、')}`
+        : '三个文件齐全，可以上传'
+  const complete = files.tgz !== undefined && files.manifest !== undefined && files.signature !== undefined
 
   return (
     <>
@@ -325,59 +398,54 @@ function UpdatesPane(props: SettingsWindowProps): ReactNode {
           ))
         )}
       </div>
-      <div className="grp">
-        <div className="gi" style={{ flexWrap: 'wrap' }}>
-          <label className="small">
-            制品包
-            <input
-              type="file"
-              accept=".tgz,application/gzip"
-              aria-label="制品包"
-              onChange={event => setTgz(event.target.files?.[0] ?? null)}
-            />
-          </label>
-          <label className="small">
-            清单
-            <input
-              type="file"
-              accept=".json,application/json"
-              aria-label="清单"
-              onChange={event => setManifest(event.target.files?.[0] ?? null)}
-            />
-          </label>
-          <label className="small">
-            签名
-            <input
-              type="file"
-              accept=".sig,text/plain"
-              aria-label="签名"
-              onChange={event => setSignature(event.target.files?.[0] ?? null)}
-            />
-          </label>
-          <button
-            type="button"
-            className="btn sm"
-            disabled={
-              tgz === null ||
-              manifest === null ||
-              signature === null ||
-              uploading ||
-              !props.canWrite
-            }
-            onClick={upload}
-          >
-            {uploading ? <span className="spin" /> : <Icon name="upload" />}
-            上传新版本…
-          </button>
+      <div
+        className={`upload-drop${dragging ? ' over' : ''}`}
+        role="group"
+        aria-label="上传新版本"
+        onDragOver={event => {
+          event.preventDefault()
+          setDragging(true)
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={onDrop}
+      >
+        <input
+          ref={inputRef}
+          type="file"
+          multiple
+          accept={UPLOAD_ACCEPT}
+          aria-label="选择制品文件"
+          style={{ display: 'none' }}
+          onChange={event => {
+            if (event.target.files !== null) addFiles(event.target.files)
+            event.target.value = ''
+          }}
+        />
+        <Icon name="upload" />
+        <div className="l">
+          <b>{summary}</b>
+          <small>{hint}</small>
         </div>
-        {uploadMessage === '' ? null : (
-          <div className="gi">
-            <div className={`l${uploadError ? ' mark-err' : ''}`} role={uploadError ? 'alert' : 'status'}>
-              {uploadMessage}
-            </div>
-          </div>
-        )}
+        <button type="button" className="btn sm" onClick={() => inputRef.current?.click()}>
+          选择文件…
+        </button>
+        <button
+          type="button"
+          className="btn pri sm"
+          disabled={!complete || uploading || !props.canWrite}
+          onClick={upload}
+        >
+          {uploading ? <span className="spin" /> : <Icon name="upload" />}
+          上传
+        </button>
       </div>
+      {uploadMessage === '' ? null : (
+        <div className="gi">
+          <div className={`l${uploadError ? ' mark-err' : ''}`} role={uploadError ? 'alert' : 'status'}>
+            {uploadMessage}
+          </div>
+        </div>
+      )}
     </>
   )
 }

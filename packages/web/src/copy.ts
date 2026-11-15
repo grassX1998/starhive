@@ -274,18 +274,3 @@ export function formatDateTime(iso: string | null): string {
   return date.toLocaleString('zh-CN', { hour12: false })
 }
 
-/** 前端兜底比较版本核心数字（含 git 后缀的版本只比较前三段）。 */
-export function isNewerVersion(candidate: string, current: string): boolean {
-  const parse = (value: string): number[] => {
-    const core = value.split('-')[0] ?? value
-    return core.split('.').map(part => Number.parseInt(part, 10) || 0)
-  }
-  const left = parse(candidate)
-  const right = parse(current)
-  for (let index = 0; index < Math.max(left.length, right.length, 3); index += 1) {
-    const a = left[index] ?? 0
-    const b = right[index] ?? 0
-    if (a !== b) return a > b
-  }
-  return false
-}
