@@ -20,6 +20,7 @@ import {
   type ArtifactInfo,
   type ArtifactUploadRequest,
   type ConfigResponse,
+  type CreateJoinTokenRequest,
   type CreateJoinTokenResponse,
   type CreateSessionRequest,
   type DeviceSummary,
@@ -238,13 +239,14 @@ export class ApiClient {
     return this.request('POST', '/api/artifacts', artifactUploadResponseSchema, body)
   }
 
-  createJoinToken(ttlMs?: number): Promise<CreateJoinTokenResponse> {
-    return this.request(
-      'POST',
-      '/api/join-tokens',
-      createJoinTokenResponseSchema,
-      ttlMs === undefined ? {} : { ttlMs },
-    )
+  createJoinToken(options?: CreateJoinTokenRequest | number): Promise<CreateJoinTokenResponse> {
+    const body =
+      options === undefined
+        ? {}
+        : typeof options === 'number'
+          ? { ttlMs: options }
+          : options
+    return this.request('POST', '/api/join-tokens', createJoinTokenResponseSchema, body)
   }
 }
 

@@ -10,10 +10,20 @@ export interface GatewayTlsInfo {
   caUrl: string
 }
 
+export interface GatewayTailnetEntry {
+  name: string
+  label: string
+}
+
+export interface GatewayTailnetInfo {
+  entries: GatewayTailnetEntry[]
+}
+
 export interface GatewayInfoResponse {
   version: string
   protocol: number
   startedAt: string
   updateAvailable?: { version: string }
   tls?: GatewayTlsInfo
+  tailnet?: GatewayTailnetInfo
 }

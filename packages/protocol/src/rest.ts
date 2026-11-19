@@ -30,6 +30,20 @@ export const gatewayInfoResponseSchema = z
       })
       .strict()
       .optional(),
+    /** 配置 tailnet 时下发的可用入口列表（供 Web「添加设备」切换入口）。 */
+    tailnet: z
+      .object({
+        entries: z.array(
+          z
+            .object({
+              name: nonEmptyStringSchema,
+              label: nonEmptyStringSchema,
+            })
+            .strict(),
+        ),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
 
