@@ -5,29 +5,38 @@
 
 ## 生产拓扑
 
-| 组件 | 位置 | systemd user unit | 根目录 |
+| 组件 | 位置 | systemd unit | 根目录 |
 |---|---|---|---|
-| hub（gateway + Web） | glu-server，`https://10.156.217.13:8443`（ZT 内网，私有 CA TLS） | `starhive-hub.service` | `~/.local/share/starhive-hub` |
-| 设备 broker | glu-server、glu-research（`ssh glu-research`） | `starhive-tmux.service` + `starhive-broker.service` | `~/.local/share/starhive-broker2` |
+| hub（gateway + Web） | glu-server，默认 `https://100.64.0.3:8443`（tailnet）；`https://10.156.217.13:8443`（ZT）过渡期保留；私有 CA TLS | 用户级 `starhive-hub.service` | `~/.local/share/starhive-hub` |
+| tailnet 控制面 headscale 0.29.7 | glu-server，API 只听 `127.0.0.1:18080` | 用户级 `starhive-headscale.service` | `~/.local/share/starhive-net` |
+| 控制面入口（net-front） | glu-server `127.0.0.1:18443`，TLS 名 `control.hive.internal`，只放行 tailscale 控制路径与 `/bootstrap/*` | 用户级 `starhive-net-front.service` | 同上 |
+| 反向隧道 | glu-server → 各中继公网 `:8444`（用户 `starhive-tunnel`） | 用户级 `starhive-net-tunnel@<中继>.service` | `~/.local/share/starhive-net/tunnels` |
+| 中继 magpie（腾讯云上海，`ssh magpie`） | DERP `10443/tcp` + STUN `3478/udp`，入口 `8444/tcp`；tailnet `100.64.0.1` | 系统级 `starhive-derper.service`、`tailscaled.service` | `/etc/starhive-derper` |
+| 中继 gomami（新加坡，`ssh gomami`） | DERP `443/tcp` + STUN `3478/udp`，入口 `8444/tcp`；tailnet `100.64.0.2` | 同上 | 同上 |
+| 设备 broker | glu-server（tailnet `100.64.0.3`）、glu-research（`100.64.0.4`，已经 tailnet 连 hub） | `starhive-tmux.service` + `starhive-broker.service`；系统级 `tailscaled.service` | `~/.local/share/starhive-broker2` |
 | 开发环境 | 本机 `pnpm dev` → `http://127.0.0.1:18080`，tmux socket `starhive2-dev` | 无（前台） | `.tmp/dev` |
 
 - 私有 CA 私钥：`~/.config/starhive-hub/ca/`；release 签名私钥：`~/.config/starhive-hub/release-signing.key`。**勿删、勿回显。**
-- 管理员令牌：`~/.local/share/starhive-hub/state/admin-token`（只引用路径，不打印内容）。
-- 两台机器都已开启 linger，开机后无需登录即自启。
+- 管理员令牌：`~/.local/share/starhive-hub/state/admin-token`；headscale API key：`~/.local/share/starhive-hub/state/headscale-api-key`（只引用路径，不打印内容）。
+- 两台机器都已开启 linger，开机后无需登录即自启；glu-server、glu-research 账户均已配免密 sudo。
+- **ZeroTier 本期保留**：magpie 的模型网关只监听 ZT IP（`10.156.217.223:3425`），本机 `ANTHROPIC_BASE_URL` 依赖它。下线 ZT 前必须先迁走 magpie。
 
 ## 常用运维
 
-- hub 安装/升级安装：`node scripts/install-hub.mjs --root ~/.local/share/starhive-hub --host 10.156.217.13 --port 8443 --public-url https://10.156.217.13:8443`（幂等；`--dry-run` 先看步骤）。
-- 新设备接入：Web「添加设备」复制一行命令到目标机运行（需要 curl、openssl、tmux；令牌一次性、1 小时有效）。设备上重跑同一类命令就是修复安装。
+- hub 安装/升级安装：`node scripts/install-hub.mjs --root ~/.local/share/starhive-hub --host 10.156.217.13 --host 100.64.0.3 --port 8443 --public-url https://100.64.0.3:8443`（幂等；`--dry-run` 先看步骤）。**两个 `--host` 都要带**，否则 unit 会退回只听 ZT；写完 unit 后要显式 `systemctl --user restart starhive-hub`（`enable --now` 不会重启已在运行的 unit）。
+- 组网安装：`node scripts/install-net.mjs init …` 与 `relay add <ssh别名> --public-ip … --derp-port … --region-id … --label …`（幂等，`--dry-run`）。新增中继就是再跑一次 `relay add`。
+- 新设备接入：Web「添加设备」复制入网命令到目标机运行，提示时粘贴接入码（需要 sudo、curl、tmux；一次性、1 小时有效）。只给浏览器机器入网就勾选「只加入网络」。
 - 日常升级：`node scripts/build-release.mjs --out <dir> --only broker`（或 gateway）→ Web 设置「版本与更新」上传 → 点「↑」一键更新。会话不断，坏版本会自动回滚。
 - 重启 broker unit 不影响会话（会话属于 `starhive-tmux.service`）；停止 `starhive-tmux.service` 会结束该设备的全部会话。
-- 健康检查：`systemctl --user is-active starhive-hub`；`ss -ltn | grep 8443`；`journalctl --user -u starhive-hub`。
+- 健康检查：`systemctl --user is-active starhive-hub starhive-headscale starhive-net-front 'starhive-net-tunnel@*'`；`ss -ltn | grep -E '8443|18443|18080'`；`tailscale status`、`tailscale netcheck`。
+- 回退设备到 ZT：备份并改写设备 `state/credentials.json` 的 `gatewayUrl` 为 `https://10.156.217.13:8443`（新版 broker 用 `current/main.mjs set-gateway <url>`），然后只重启 `starhive-broker.service`。
 
 ## 运维纪律
 
 - 禁止 `pkill -f` 等按模式杀进程（2026-11-14 事故：pkill 误杀宿主导致生产离线）。只按确认过的 PID 操作，或走 systemd。
 - tmux：生产只用 `-L starhive2`（由 `starhive-tmux.service` 托管），开发用 `starhive2-dev`，测试用唯一 socket 名。不碰用户默认 tmux server。
-- 两台机器都设置了 `https_proxy`。访问 ZT 地址时 curl 加 `--noproxy '*'`（`no_proxy` 已覆盖 10.156.217.0/24，但不要依赖它）。
+- 两台机器都设置了 `https_proxy`。访问 ZT 或 tailnet（100.64.0.0/10）地址时 curl 加 `--noproxy '*'`（不要依赖 `no_proxy`）。tailscaled 是系统级 unit，不继承用户代理，直连中继公网 IP。
+- 改 headscale 的 `derp.yaml` 一律走 `install-net.mjs`：键名必须全小写，IP 自签的 DERP 必须带 `certname: sha256-raw:<证书 DER 的 sha256>`，否则节点连不上中继。
 - 密钥（管理员令牌、deviceSecret、CA 与 release 私钥）不入库、不回显。
 
 ## 仓库约定
