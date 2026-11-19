@@ -1416,7 +1416,8 @@ export function App(props: AppProps): ReactNode {
       {modal?.type === 'add-device' ? (
         <AddDeviceDialog
           devices={state.devices}
-          createToken={() => api.createJoinToken()}
+          tailnetEntries={state.gatewayInfo?.tailnet?.entries}
+          createToken={options => api.createJoinToken(options)}
           onClose={() => dispatch({ type: 'modal', modal: null })}
           onStartSession={deviceId => {
             dispatch({ type: 'clear-new', deviceId })

@@ -645,6 +645,7 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       const updateAvailable = deps.releases.getUpdateAvailable('gateway', version)
       const tlsInfo = deps.getTlsInfo()
       const publicUrl = deps.getPublicUrl()
+      const tailnet = deps.getTailnet()
       const payload = {
         version,
         protocol: PROTOCOL_VERSION,
@@ -656,6 +657,16 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
                 caFingerprint: tlsInfo.caFingerprint,
                 serverPin: tlsInfo.serverPin,
                 caUrl: publicUrl === undefined ? '/ca.crt' : `${publicUrl}/ca.crt`,
+              },
+            }
+          : {}),
+        ...(tailnet !== undefined && deps.net !== undefined
+          ? {
+              tailnet: {
+                entries: tailnet.entries.map(entry => ({
+                  name: entry.name,
+                  label: entry.label,
+                })),
               },
             }
           : {}),
@@ -679,7 +690,11 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
         if (body.netOnly === true) {
           // 只入网：签 admin 标签 key，不签 starhive join token。
           const issued = await net.issueNetOnly(body.entry)
-          const payload = { netCommand: issued.netCommand, accessCode: issued.accessCode }
+          const payload = {
+            expiresAt: issued.expiresAt,
+            netCommand: issued.netCommand,
+            accessCode: issued.accessCode,
+          }
           assertDto(createJoinTokenResponseSchema, payload)
           sendJson(res, 200, payload)
           return

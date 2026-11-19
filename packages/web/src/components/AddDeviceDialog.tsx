@@ -1,7 +1,12 @@
-import type { CreateJoinTokenResponse, DeviceSummary } from '@starhive/protocol'
+import type {
+  CreateJoinTokenRequest,
+  CreateJoinTokenResponse,
+  DeviceSummary,
+} from '@starhive/protocol'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { isApiError } from '../api/client'
+import type { GatewayTailnetEntry } from '../api/types'
 import { apiErrorText } from '../copy'
 import { Icon } from '../icons'
 import { isMac } from '../hooks/useHotkeys'
@@ -22,93 +27,114 @@ function formatCountdown(seconds: number): string {
 
 export interface AddDeviceDialogProps {
   devices: DeviceSummary[]
-  createToken: () => Promise<CreateJoinTokenResponse>
+  tailnetEntries?: GatewayTailnetEntry[]
+  createToken: (options?: CreateJoinTokenRequest) => Promise<CreateJoinTokenResponse>
   onClose: () => void
   onStartSession: (deviceId: string) => void
 }
 
 export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
+  const entries = props.tailnetEntries ?? []
+  const hasTailnet = entries.length > 0
+  const [entry, setEntry] = useState<string>(() => entries[0]?.name ?? '')
+  const [netOnly, setNetOnly] = useState(false)
   const [token, setToken] = useState<CreateJoinTokenResponse | null>(null)
   const [error, setError] = useState('')
   const [left, setLeft] = useState(0)
-  const [copied, setCopied] = useState('复制')
+  const [copiedCmd, setCopiedCmd] = useState('复制')
+  const [copiedAccess, setCopiedAccess] = useState('复制')
   const [baseline, setBaseline] = useState<string[]>(() => props.devices.map(d => d.deviceId))
   const [creating, setCreating] = useState(false)
   const codeRef = useRef<HTMLElement>(null)
+  const accessRef = useRef<HTMLElement>(null)
+  const reqSeqRef = useRef(0)
   const [newDeviceId, setNewDeviceId] = useState<string | undefined>(undefined)
 
-  const requestToken = (): void => {
+  const requestToken = (nextEntry = entry, nextNetOnly = netOnly): void => {
+    const seq = ++reqSeqRef.current
     setCreating(true)
     setError('')
     setToken(null)
+    setCopiedCmd('复制')
+    setCopiedAccess('复制')
     setBaseline(props.devices.map(d => d.deviceId))
     setNewDeviceId(undefined)
+    const options: CreateJoinTokenRequest = {}
+    if (hasTailnet && nextEntry !== '') options.entry = nextEntry
+    if (hasTailnet && nextNetOnly) options.netOnly = true
     props
-      .createToken()
+      .createToken(Object.keys(options).length === 0 ? undefined : options)
       .then(result => {
+        if (seq !== reqSeqRef.current) return
         setToken(result)
-        setLeft(remainingSeconds(result.expiresAt ?? ''))
+        setLeft(result.expiresAt === undefined ? 0 : remainingSeconds(result.expiresAt))
       })
       .catch((cause: unknown) => {
+        if (seq !== reqSeqRef.current) return
         setError(
           isApiError(cause) ? apiErrorText(cause.status, cause.code) : apiErrorText(0, undefined),
         )
       })
-      .finally(() => setCreating(false))
+      .finally(() => {
+        if (seq === reqSeqRef.current) setCreating(false)
+      })
   }
 
   useEffect(() => {
     requestToken()
-    // 只在打开时生成一次；「重新生成」走按钮。
+    // 只在打开时生成一次；切换选项或点「重新生成」由事件触发。
   }, [])
 
   useEffect(() => {
-    if (token === null) return
+    if (token === null || token.expiresAt === undefined) return
+    const expiresAt = token.expiresAt
     const timer = setInterval(() => {
-      setLeft(remainingSeconds(token.expiresAt ?? ''))
+      setLeft(remainingSeconds(expiresAt))
     }, 1000)
     return () => clearInterval(timer)
   }, [token])
 
   useEffect(() => {
-    if (token === null) return
+    if (token === null || netOnly) return
     const joined = props.devices.find(
       device => device.status === 'online' && !baseline.includes(device.deviceId),
     )
     if (joined !== undefined) setNewDeviceId(joined.deviceId)
-  }, [props.devices, baseline, token])
+  }, [props.devices, baseline, token, netOnly])
 
+  const usingTailnet = token?.netCommand !== undefined && token.accessCode !== undefined
   const command =
     token === null
       ? ''
-      : (token.installCommand ??
+      : (token.netCommand ??
+        token.installCommand ??
         `starhive-broker enroll --gateway ${window.location.origin} --token ${token.token ?? ''}`)
+  const accessCode = token?.accessCode ?? ''
   const usingInstallCommand = token?.installCommand !== undefined
 
-  const copy = (): void => {
-    const write = navigator.clipboard?.writeText(command)
+  const copyText = (
+    text: string,
+    node: HTMLElement | null,
+    setLabel: (label: string) => void,
+  ): void => {
+    const select = (): void => {
+      if (node === null) return
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      const selection = window.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+      setLabel(`已选中，请按 ${MOD}C`)
+    }
+    const write = navigator.clipboard?.writeText(text)
     if (write === undefined) {
-      selectCode()
+      select()
       return
     }
-    void write.then(
-      () => setCopied('已复制'),
-      () => selectCode(),
-    )
+    void write.then(() => setLabel('已复制'), select)
   }
 
-  const selectCode = (): void => {
-    const node = codeRef.current
-    if (node === null) return
-    const range = document.createRange()
-    range.selectNodeContents(node)
-    const selection = window.getSelection()
-    selection?.removeAllRanges()
-    selection?.addRange(range)
-    setCopied(`已选中，请按 ${MOD}C`)
-  }
-
-  const expired = token !== null && left <= 0
+  const expired = token !== null && token.expiresAt !== undefined && left <= 0
 
   return (
     <Modal label="添加设备" onClose={props.onClose}>
@@ -147,27 +173,118 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
           </>
         ) : (
           <>
+            {hasTailnet ? (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                {entries.length > 1 ? (
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <span className="muted small">接入入口</span>
+                    <select
+                      value={entry}
+                      disabled={creating}
+                      onChange={event => {
+                        const next = event.target.value
+                        setEntry(next)
+                        requestToken(next, netOnly)
+                      }}
+                    >
+                      {entries.map(item => (
+                        <option key={item.name} value={item.name}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={netOnly}
+                    disabled={creating}
+                    onChange={event => {
+                      const next = event.target.checked
+                      setNetOnly(next)
+                      requestToken(entry, next)
+                    }}
+                  />
+                  <span className="small">只加入网络（不安装设备服务）</span>
+                </label>
+              </div>
+            ) : null}
+
             <p style={{ margin: 0 }}>
-              {usingInstallCommand
-                ? '在要接入的机器上运行这条命令（需要 curl、openssl、tmux），会自动安装并保持后台运行'
-                : '在要接入的机器上运行这条命令：'}
+              {usingTailnet
+                ? netOnly
+                  ? '1. 在目标机器上运行这条命令，让它加入私有网络：'
+                  : '1. 在目标机器上运行这条命令，会自动入网并安装设备服务：'
+                : usingInstallCommand
+                  ? '在要接入的机器上运行这条命令（需要 curl、openssl、tmux），会自动安装并保持后台运行'
+                  : '在要接入的机器上运行这条命令：'}
             </p>
             <div className="codebox">
               <code ref={codeRef}>{command || '正在生成…'}</code>
-              <button type="button" className="btn sm" onClick={copy} disabled={token === null}>
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => copyText(command, codeRef.current, setCopiedCmd)}
+                disabled={token === null}
+              >
                 <Icon name="copy" />
-                <span>{copied}</span>
+                <span>{copiedCmd}</span>
               </button>
             </div>
+
+            {usingTailnet ? (
+              <>
+                <p style={{ margin: 0 }}>2. 命令提示输入接入码时，粘贴这串内容并回车：</p>
+                <div className="codebox">
+                  <code ref={accessRef}>{accessCode}</code>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => copyText(accessCode, accessRef.current, setCopiedAccess)}
+                    disabled={token === null}
+                  >
+                    <Icon name="copy" />
+                    <span>{copiedAccess}</span>
+                  </button>
+                </div>
+              </>
+            ) : null}
+
             <p className="muted small" style={{ margin: 0 }}>
-              命令只能使用一次，
-              <span>{expired ? '已过期' : formatCountdown(left)}</span> 后失效。关闭此窗口后不会再显示。
+              {token !== null && token.expiresAt === undefined ? (
+                '接入码只能使用一次。关闭此窗口后不会再显示。'
+              ) : (
+                <>
+                  {usingTailnet ? '接入码' : '命令'}只能使用一次，
+                  <span>{expired ? '已过期' : formatCountdown(left)}</span> 后失效。关闭此窗口后不会再显示。
+                </>
+              )}
             </p>
             {error === '' ? null : (
               <div className="note err" role="alert">
                 <Icon name="alert" />
                 <div style={{ flex: 1 }}>{error}</div>
-                <button type="button" className="btn sm" onClick={requestToken} disabled={creating}>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => requestToken()}
+                  disabled={creating}
+                >
                   重新生成
                 </button>
               </div>
@@ -176,12 +293,24 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
               <div className="note info">
                 <Icon name="info" />
                 <div style={{ flex: 1 }}>
-                  <b>命令已过期</b>
-                  <p className="small muted">重新生成一条新命令即可继续。</p>
+                  <b>{usingTailnet ? '接入码已过期' : '命令已过期'}</b>
+                  <p className="small muted">重新生成即可继续。</p>
                 </div>
-                <button type="button" className="btn sm" onClick={requestToken} disabled={creating}>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => requestToken()}
+                  disabled={creating}
+                >
                   重新生成
                 </button>
+              </div>
+            ) : netOnly ? (
+              <div className="note info">
+                <Icon name="info" />
+                <div>
+                  {creating ? '正在生成…' : '加入网络后，这台机器可直接通过内网访问此页面。'}
+                </div>
               </div>
             ) : (
               <div className="note info">

@@ -206,6 +206,17 @@ export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
             </dd>
             <dt>设备 ID</dt>
             <dd style={{ fontFamily: 'var(--mono)' }}>{device.deviceId}</dd>
+            {device.tailnet !== undefined && device.tailnet !== null ? (
+              <>
+                <dt>内网地址</dt>
+                <dd style={{ fontFamily: 'var(--mono)' }}>
+                  {device.tailnet.ip}
+                  {device.tailnet.name !== undefined && device.tailnet.name !== ''
+                    ? ` (${device.tailnet.name})`
+                    : ''}
+                </dd>
+              </>
+            ) : null}
             <dt>设置</dt>
             <dd>
               {config === undefined
