@@ -119,6 +119,33 @@ export function normalizeSans(sans: readonly string[]): string[] {
   return [...result]
 }
 
+/** 证书 SAN 校验：只接受 IP 或 DNS 名，拒绝空白/换行与 openssl 配置注入。 */
+function assertSafeSan(san: string): string {
+  const value = san.trim()
+  if (value === '' || value.includes('\n') || value.includes('\r')) {
+    throw new Error('invalid SAN: must not be empty')
+  }
+  if (isIP(value) !== 0) return value
+  if (!/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(value)) {
+    throw new Error(`invalid SAN: ${value}`)
+  }
+  return value
+}
+
+/** 外部服务证书使用调用方给出的 SAN 原样签发（不自动追加 loopback）。 */
+function normalizedExactSans(sans: readonly string[]): string[] {
+  const values = sans.map(assertSafeSan)
+  if (values.length === 0) throw new Error('at least one --san is required')
+  return [...new Set(values)]
+}
+
+function assertSafeName(name: string): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
+    throw new Error(`invalid certificate name: ${name}`)
+  }
+  return name
+}
+
 function runOpenssl(args: string[], cwd?: string): void {
   try {
     execFileSync('openssl', args, {
@@ -292,6 +319,78 @@ export interface InitTlsOptions {
   sans?: readonly string[]
 }
 
+export interface IssueServiceCertOptions {
+  /** CA 私钥目录；默认 ~/.config/starhive-hub/ca（与 hub 共用同一私有 CA）。 */
+  caDir?: string
+  /** 叶子证书 SAN，原样使用（不追加 loopback）。 */
+  sans: readonly string[]
+  /** 输出目录。 */
+  outDir: string
+  /** 文件名（不含扩展名），默认 `service`。 */
+  name?: string
+}
+
+export interface IssuedServiceCert {
+  certPath: string
+  keyPath: string
+  sans: string[]
+}
+
+/**
+ * 用同一私有 CA 为外部服务（控制面前门、derper）签发叶子证书。
+ * SAN 原样使用：只有 DNS 名或只有 IP 都可以，绝不自动追加 loopback。
+ */
+export function issueServiceCert(options: IssueServiceCertOptions): IssuedServiceCert {
+  const caDir = options.caDir ?? DEFAULT_CA_DIR
+  const sans = normalizedExactSans(options.sans)
+  const name = assertSafeName(options.name ?? 'service')
+  const outDir = options.outDir
+  ensureDir(outDir)
+  const ca = ensureCa(caDir)
+  const tmp = mkdtempSync(join(outDir, '.issue-'))
+  try {
+    const key = join(tmp, 'service.key')
+    runOpenssl(['genrsa', '-out', key, '2048'])
+    chmodSync(key, 0o600)
+
+    const config = join(tmp, 'openssl.cnf')
+    writeFileSync(config, sanConfig(sans), { mode: 0o600 })
+    const csr = join(tmp, 'service.csr')
+    const cert = join(tmp, 'service.crt')
+    runOpenssl(['req', '-new', '-key', key, '-out', csr, '-config', config])
+    runOpenssl([
+      'x509',
+      '-req',
+      '-in',
+      csr,
+      '-CA',
+      ca.cert,
+      '-CAkey',
+      ca.key,
+      '-CAserial',
+      ca.serial,
+      '-CAcreateserial',
+      '-out',
+      cert,
+      '-days',
+      String(SERVER_CERT_DAYS),
+      '-sha256',
+      '-extfile',
+      config,
+      '-extensions',
+      'v3_req',
+    ])
+
+    const certPath = join(outDir, `${name}.crt`)
+    const keyPath = join(outDir, `${name}.key`)
+    atomicWrite(keyPath, readFileSync(key), 0o600)
+    atomicWrite(certPath, readFileSync(cert), 0o644)
+    return { certPath, keyPath, sans }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
 /**
  * 幂等初始化：CA 与服务器证书都存在时保持原样；只缺一侧时补齐。
  * 返回生成后的材料（含 CA PEM）。
@@ -326,6 +425,24 @@ export function renewServerCert(options: InitTlsOptions): TlsMaterial {
     root: options.root,
     caDir,
     sans: options.sans ?? existingSans,
+    reuseKey: true,
+  })
+  return readTlsMaterial(options.root)
+}
+
+/**
+ * 按新 SAN 重签 hub 服务器证书，复用现有私钥（公钥固定，钉扎值不变）。
+ * 未初始化 TLS 时拒绝（避免凭空生成一套新私钥）。
+ */
+export function reissueServerCert(options: InitTlsOptions & { sans: readonly string[] }): TlsMaterial {
+  if (!existsSync(tlsPaths(options.root).key)) {
+    throw new Error('server key not found; run `tls init` first')
+  }
+  const caDir = options.caDir ?? DEFAULT_CA_DIR
+  issueServerCertificate({
+    root: options.root,
+    caDir,
+    sans: options.sans,
     reuseKey: true,
   })
   return readTlsMaterial(options.root)

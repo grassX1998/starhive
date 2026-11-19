@@ -1,6 +1,6 @@
 import { arch as osArch, hostname as osHostname, platform as osPlatform } from 'node:os'
 
-import type { DeviceTools, ProtocolError } from '@starhive/protocol'
+import type { DeviceTools, ProtocolError, TailnetInfo } from '@starhive/protocol'
 
 import {
   BrokerClient,
@@ -36,6 +36,8 @@ export interface CreateBrokerOptions {
   toolsEnv?: NodeJS.ProcessEnv
   /** 直接注入工具检测结果，跳过登录 shell 检测（测试/嵌入式）。 */
   toolsDetector?: () => Promise<DeviceTools>
+  /** 直接注入 tailnet 身份探测（测试/嵌入式）。 */
+  tailnetDetector?: () => Promise<TailnetInfo | null>
   timeouts?: Partial<ClientTimeouts>
   /** 升级各阶段时限（drain 默认 60s），测试可注入短值。 */
   updaterTimeouts?: Partial<UpdaterTimeouts>
@@ -112,6 +114,9 @@ export function createBroker(options: CreateBrokerOptions): Broker {
         ...(options.toolsEnv !== undefined ? { toolsEnv: options.toolsEnv } : {}),
         ...(options.toolsDetector !== undefined
           ? { toolsDetector: options.toolsDetector }
+          : {}),
+        ...(options.tailnetDetector !== undefined
+          ? { tailnetDetector: options.tailnetDetector }
           : {}),
         ...(options.commands !== undefined ? { commands: options.commands } : {}),
         ...(options.timeouts !== undefined ? { timeouts: options.timeouts } : {}),

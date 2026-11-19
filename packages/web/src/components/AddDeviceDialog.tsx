@@ -47,7 +47,7 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
       .createToken()
       .then(result => {
         setToken(result)
-        setLeft(remainingSeconds(result.expiresAt))
+        setLeft(remainingSeconds(result.expiresAt ?? ''))
       })
       .catch((cause: unknown) => {
         setError(
@@ -65,7 +65,7 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
   useEffect(() => {
     if (token === null) return
     const timer = setInterval(() => {
-      setLeft(remainingSeconds(token.expiresAt))
+      setLeft(remainingSeconds(token.expiresAt ?? ''))
     }, 1000)
     return () => clearInterval(timer)
   }, [token])
@@ -82,7 +82,7 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
     token === null
       ? ''
       : (token.installCommand ??
-        `starhive-broker enroll --gateway ${window.location.origin} --token ${token.token}`)
+        `starhive-broker enroll --gateway ${window.location.origin} --token ${token.token ?? ''}`)
   const usingInstallCommand = token?.installCommand !== undefined
 
   const copy = (): void => {

@@ -20,6 +20,7 @@ import {
   type FrameId,
   type Metrics,
   type ProtocolError,
+  type TailnetInfo,
   type TermClosedReason,
   type UpdateAvailable,
   type UpdateReceipt,
@@ -70,6 +71,7 @@ interface BrokerConnection {
   protocol: number
   metrics?: Metrics
   update?: UpdateReceipt
+  tailnet?: TailnetInfo
   lastHeartbeatAt: number
   pending: Map<string, PendingRequest>
   requestSeq: number
@@ -355,6 +357,7 @@ export class BrokerHub {
       if (conn.protocol > 0) summary.protocol = conn.protocol
       if (conn.metrics !== undefined) summary.metrics = conn.metrics
       if (conn.update !== undefined) summary.update = conn.update
+      if (conn.tailnet !== undefined) summary.tailnet = conn.tailnet
     }
     if (row.configRevApplied !== null) summary.configRev = row.configRevApplied
     if (row.home !== null) summary.home = row.home
@@ -515,6 +518,7 @@ export class BrokerHub {
     conn.helloDone = true
     conn.protocol = body.protocol
     conn.update = body.update
+    conn.tailnet = body.tailnet ?? undefined
     conn.lastHeartbeatAt = this.deps.clock()
     if (!this.inMaintenance()) {
       this.deps.store.updateDeviceHello(conn.deviceId, {

@@ -17,7 +17,9 @@ import {
   caFingerprint,
   certDaysRemaining,
   initTls,
+  issueServiceCert,
   parseSubjectAltNames,
+  reissueServerCert,
   renewServerCert,
   rotateCa,
   serverPin,
@@ -80,6 +82,54 @@ describe('TLS material', () => {
     const rotated = rotateCa({ root, caDir })
     expect(caFingerprint(rotated.caPem)).not.toBe(caFingerprint(initial.caPem))
     expect(serverPin(rotated.certPem)).toBe(serverPin(initial.certPem))
+  })
+
+  it('issues a service leaf with exactly the requested SANs (no implicit loopback)', () => {
+    const caDir = tempDir('starhive-tls-ca-')
+    const outDir = tempDir('starhive-tls-leaf-')
+    const issued = issueServiceCert({
+      caDir,
+      outDir,
+      name: 'control',
+      sans: ['control.hive.internal'],
+    })
+
+    const certPem = readFileSync(issued.certPath, 'utf8')
+    expect(parseSubjectAltNames(certPem)).toEqual(['control.hive.internal'])
+    expect(statSync(issued.keyPath).mode & 0o777).toBe(0o600)
+    expect(statSync(issued.certPath).mode & 0o777).toBe(0o644)
+    expect(serverPin(certPem)).toMatch(/^sha256\/\/[A-Za-z0-9+/=]+$/)
+
+    // 只用 IP 也可以，且不追加 localhost。
+    const ipOnly = issueServiceCert({ caDir, outDir, name: 'relay', sans: ['203.0.113.10'] })
+    expect(parseSubjectAltNames(readFileSync(ipOnly.certPath, 'utf8'))).toEqual(['203.0.113.10'])
+
+    expect(() => issueServiceCert({ caDir, outDir, sans: [] })).toThrow(/at least one/)
+    expect(() =>
+      issueServiceCert({ caDir, outDir, sans: ["x\n1.2.3.4"] }),
+    ).toThrow(/invalid SAN/)
+    expect(() => issueServiceCert({ caDir, outDir, sans: ['ok.example'], name: '../x' })).toThrow(
+      /invalid certificate name/,
+    )
+  })
+
+  it('reissue keeps the pinned public key while changing SANs', () => {
+    const root = tempDir('starhive-tls-reissue-')
+    const caDir = tempDir('starhive-tls-ca-')
+    const initial = initTls({ root, caDir, sans: ['192.0.2.13'] })
+    const before = serverPin(initial.certPem)
+
+    const reissued = reissueServerCert({ root, caDir, sans: ['100.64.0.5', 'hub-node.hive.internal'] })
+    expect(serverPin(reissued.certPem)).toBe(before)
+    expect(reissued.keyPem).toBe(initial.keyPem)
+    expect(parseSubjectAltNames(reissued.certPem)).toEqual(
+      expect.arrayContaining(['127.0.0.1', 'localhost', '100.64.0.5', 'hub-node.hive.internal']),
+    )
+
+    const missingRoot = tempDir('starhive-tls-missing-')
+    expect(() => reissueServerCert({ root: missingRoot, caDir, sans: ['x.example'] })).toThrow(
+      /tls init/,
+    )
   })
 })
 

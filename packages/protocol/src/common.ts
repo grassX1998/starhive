@@ -175,6 +175,13 @@ export const deviceToolsSchema = z.object({ codex: z.boolean(), claude: z.boolea
 
 export type DeviceTools = z.infer<typeof deviceToolsSchema>
 
+/** 设备在 tailnet 中的身份（broker 读取 `tailscale status --json` 的 Self）。 */
+export const tailnetInfoSchema = z
+  .object({ ip: nonEmptyStringSchema, name: nonEmptyStringSchema })
+  .strict()
+
+export type TailnetInfo = z.infer<typeof tailnetInfoSchema>
+
 /** 设备列表项（GET /api/devices 与 /ws/ui 推送共用）。 */
 export const deviceSummarySchema = z
   .object({
@@ -192,6 +199,8 @@ export const deviceSummarySchema = z
     home: nonEmptyStringSchema.optional(),
     updateAvailable: updateAvailableSchema.optional(),
     tools: deviceToolsSchema.optional(),
+    /** broker hello 上报的 tailnet 身份；未入网或旧 broker 时省略。 */
+    tailnet: tailnetInfoSchema.optional(),
   })
   .strict()
 

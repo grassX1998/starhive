@@ -3,29 +3,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { notifyReady } from '@starhive/launcher/txn'
-import { artifactManifestSchema, PROTOCOL_MIN_SUPPORTED, PROTOCOL_VERSION } from '@starhive/protocol'
-
-import {
-  createGateway,
-  DEFAULT_HOST,
-  DEFAULT_PORT,
-  type CreateGatewayOptions,
-} from './index.js'
-import {
-  addTrustedKey,
-  readTrustedKeys,
-  ReleasesError,
-} from './releases.js'
-import {
-  DEFAULT_CA_DIR,
-  initTls,
-  renewServerCert,
-  rotateCa,
-  tlsInfo,
-} from './tls.js'
-import { Store } from './store.js'
-import { consoleLogger } from './types.js'
+import type { CreateGatewayOptions } from './index.js'
 
 const DEFAULT_ROOT = join(homedir(), '.local', 'share', 'starhive-hub')
 
@@ -33,13 +11,16 @@ const USAGE = `Usage:
   node main.mjs [options]
   node main.mjs --selfcheck --db <db-path>
   node main.mjs tls init|renew|rotate-ca [--hub-root <dir>] [--ca-dir <dir>] [--san <name-or-ip> ...]
+  node main.mjs tls issue --out <dir> --san <name-or-ip> [--san ...] [--name <base>] [--ca-dir <dir>]
+  node main.mjs tls reissue --san <name-or-ip> [--san ...] [--hub-root <dir>] [--ca-dir <dir>]
   node main.mjs trust add <pubkey.pem> [--root <dir>]
   node main.mjs trust list [--root <dir>]
+  node main.mjs net-front --listen <host:port> --cert <file> --key <file> --upstream <host:port> [--bootstrap-dir <dir>]
 
 Options:
   --root <dir>       数据目录（默认 $STARHIVE_ROOT 或 ${DEFAULT_ROOT}）
-  --host <addr>      监听地址（默认 ${DEFAULT_HOST}；非 loopback 且无 TLS 时拒绝启动）
-  --port <port>      监听端口（默认 $STARHIVE_PORT 或 ${DEFAULT_PORT}）
+  --host <addr>      监听地址，可重复（默认 127.0.0.1；非 loopback 且无 TLS 时拒绝启动）
+  --port <port>      监听端口（默认 $STARHIVE_PORT 或 18080）
   --web-dir <dir>    Web 静态资源目录（默认 <root>/current/web）
   --public-url <url> 对外地址（如 https://192.0.2.13:8443；安装命令与 caUrl）
   --help             显示帮助
@@ -47,7 +28,7 @@ Options:
 
 interface CliOptions {
   root: string
-  host: string
+  hosts: string[]
   port: number
   webDir?: string
   publicUrl?: string
@@ -66,8 +47,8 @@ function envPort(): number | undefined {
 function parseCli(argv: string[]): CliOptions | undefined {
   const result: CliOptions = {
     root: resolve(process.env.STARHIVE_ROOT ?? DEFAULT_ROOT),
-    host: DEFAULT_HOST,
-    port: envPort() ?? DEFAULT_PORT,
+    hosts: [],
+    port: envPort() ?? 18080,
   }
 
   for (let index = 0; index < argv.length; index++) {
@@ -89,7 +70,7 @@ function parseCli(argv: string[]): CliOptions | undefined {
         result.root = resolve(value)
         break
       case '--host':
-        result.host = value
+        result.hosts.push(value)
         break
       case '--port': {
         const port = Number(value)
@@ -109,6 +90,7 @@ function parseCli(argv: string[]): CliOptions | undefined {
         throw new Error(`unknown option: ${name}`)
     }
   }
+  if (result.hosts.length === 0) result.hosts.push('127.0.0.1')
   return result
 }
 
@@ -130,10 +112,50 @@ function rootFromArgs(argv: string[]): string {
   return resolve(process.env.STARHIVE_ROOT ?? DEFAULT_ROOT)
 }
 
+interface ParsedOptions {
+  values: Map<string, string[]>
+}
+
+/** 极简 `--key value` / `--key=value` 解析；同一 key 可出现多次。 */
+function parseOptions(argv: string[], start: number): ParsedOptions {
+  const values = new Map<string, string[]>()
+  for (let index = start; index < argv.length; index += 1) {
+    const arg = argv[index] as string
+    if (!arg.startsWith('--')) throw new Error(`unexpected argument: ${arg}`)
+    const equals = arg.indexOf('=')
+    const name = equals === -1 ? arg : arg.slice(0, equals)
+    let value = equals === -1 ? undefined : arg.slice(equals + 1)
+    if (value === undefined) {
+      index += 1
+      value = argv[index]
+      if (value === undefined) throw new Error(`missing value for ${name}`)
+    }
+    const list = values.get(name) ?? []
+    list.push(value)
+    values.set(name, list)
+  }
+  return { values }
+}
+
+function single(options: ParsedOptions, name: string): string | undefined {
+  return options.values.get(name)?.[0]
+}
+
+function all(options: ParsedOptions, name: string): string[] {
+  return options.values.get(name) ?? []
+}
+
+function assertOnly(options: ParsedOptions, allowed: readonly string[]): void {
+  for (const name of options.values.keys()) {
+    if (!allowed.includes(name)) throw new Error(`unknown option: ${name}`)
+  }
+}
+
 /** `main.mjs trust add <pubkey.pem>` / `trust list`；只打印公钥路径与指纹。 */
-function runTrustCommand(argv: string[]): number {
+async function runTrustCommand(argv: string[]): Promise<number> {
   const action = argv[1]
   const root = rootFromArgs(argv)
+  const { addTrustedKey, readTrustedKeys } = await import('./releases.js')
   if (action === 'list') {
     const keys = readTrustedKeys(root)
     process.stdout.write(`${JSON.stringify({ root, keys }, null, 2)}\n`)
@@ -161,52 +183,103 @@ function runTrustCommand(argv: string[]): number {
   return 2
 }
 
-/** `main.mjs tls init|renew|rotate-ca`：生成/续签私有 CA 与服务器证书。 */
-function runTlsCommand(argv: string[]): number {
+/**
+ * `main.mjs tls init|renew|rotate-ca|issue|reissue`。
+ * issue 用同一私有 CA 为外部服务签发叶子证书；reissue 复用 hub 私钥换 SAN。
+ */
+async function runTlsCommand(argv: string[]): Promise<number> {
   const action = argv[1]
-  if (action !== 'init' && action !== 'renew' && action !== 'rotate-ca') {
+  if (
+    action !== 'init' &&
+    action !== 'renew' &&
+    action !== 'rotate-ca' &&
+    action !== 'issue' &&
+    action !== 'reissue'
+  ) {
     process.stderr.write(
-      'usage: main.mjs tls init|renew|rotate-ca [--hub-root <dir>] [--ca-dir <dir>] [--san <name-or-ip> ...]\n',
+      'usage: main.mjs tls init|renew|rotate-ca|issue|reissue [--hub-root <dir>] [--ca-dir <dir>] [--san <name-or-ip> ...]\n',
     )
     return 2
   }
-  let root = resolve(process.env.STARHIVE_ROOT ?? DEFAULT_ROOT)
-  let caDir = DEFAULT_CA_DIR
-  const sans: string[] = []
-  for (let index = 2; index < argv.length; index += 1) {
-    const arg = argv[index] as string
-    if (!arg.startsWith('--')) {
-      process.stderr.write(`unexpected argument: ${arg}\n`)
-      return 2
-    }
-    const equals = arg.indexOf('=')
-    const name = equals === -1 ? arg : arg.slice(0, equals)
-    let value = equals === -1 ? undefined : arg.slice(equals + 1)
-    if (value === undefined) {
-      index += 1
-      value = argv[index]
-      if (value === undefined) {
-        process.stderr.write(`missing value for ${name}\n`)
-        return 2
-      }
-    }
-    if (name === '--hub-root' || name === '--root') root = resolve(value)
-    else if (name === '--ca-dir') caDir = resolve(value)
-    else if (name === '--san') sans.push(value)
-    else {
-      process.stderr.write(`unknown option: ${name}\n`)
-      return 2
-    }
+
+  let options: ParsedOptions
+  try {
+    options = parseOptions(argv, 2)
+    assertOnly(options, ['--hub-root', '--root', '--ca-dir', '--san', '--out', '--name'])
+  } catch (error) {
+    process.stderr.write(`${(error as Error).message}\n`)
+    return 2
   }
+  let root = resolve(process.env.STARHIVE_ROOT ?? DEFAULT_ROOT)
+  const hubRoot = single(options, '--hub-root') ?? single(options, '--root')
+  if (hubRoot !== undefined) root = resolve(hubRoot)
+  const caDirValue = single(options, '--ca-dir')
+  const sans = all(options, '--san')
 
   try {
+    const tls = await import('./tls.js')
+    const caDir = caDirValue === undefined ? tls.DEFAULT_CA_DIR : resolve(caDirValue)
+
+    if (action === 'issue') {
+      const outValue = single(options, '--out')
+      if (outValue === undefined) {
+        process.stderr.write('tls issue requires --out <dir>\n')
+        return 2
+      }
+      if (sans.length === 0) {
+        process.stderr.write('tls issue requires at least one --san\n')
+        return 2
+      }
+      const issued = tls.issueServiceCert({
+        caDir,
+        sans,
+        outDir: resolve(outValue),
+        ...(single(options, '--name') !== undefined ? { name: single(options, '--name') as string } : {}),
+      })
+      const certPem = readFileSync(issued.certPath, 'utf8')
+      process.stdout.write(
+        [
+          'tls issue done',
+          `  certificate: ${issued.certPath}`,
+          `  private key: ${issued.keyPath}`,
+          `  sans: ${issued.sans.join(', ')}`,
+          `  pin: ${tls.serverPin(certPem)}`,
+          '',
+        ].join('\n'),
+      )
+      return 0
+    }
+
+    if (action === 'reissue') {
+      if (sans.length === 0) {
+        process.stderr.write('tls reissue requires at least one --san\n')
+        return 2
+      }
+      const material = tls.reissueServerCert({ root, caDir, sans })
+      const info = tls.tlsInfo(material)
+      process.stdout.write(
+        [
+          'tls reissue done',
+          `  root: ${root}`,
+          `  ca dir: ${caDir}`,
+          `  server cert: ${join(root, 'state', 'tls', 'server.crt')}`,
+          `  ca certificate: ${join(root, 'state', 'tls', 'ca.crt')}`,
+          ...(info !== undefined
+            ? [`  ca fingerprint: ${info.caFingerprint}`, `  server pin: ${info.serverPin}`]
+            : []),
+          '',
+        ].join('\n'),
+      )
+      return 0
+    }
+
     const material =
       action === 'init'
-        ? initTls({ root, caDir, sans })
+        ? tls.initTls({ root, caDir, sans })
         : action === 'renew'
-          ? renewServerCert({ root, caDir, ...(sans.length > 0 ? { sans } : {}) })
-          : rotateCa({ root, caDir, ...(sans.length > 0 ? { sans } : {}) })
-    const info = tlsInfo(material)
+          ? tls.renewServerCert({ root, caDir, ...(sans.length > 0 ? { sans } : {}) })
+          : tls.rotateCa({ root, caDir, ...(sans.length > 0 ? { sans } : {}) })
+    const info = tls.tlsInfo(material)
     process.stdout.write(
       [
         `tls ${action} done`,
@@ -227,11 +300,112 @@ function runTlsCommand(argv: string[]): number {
   }
 }
 
+function parseHostPort(value: string, field: string): { host: string; port: number } {
+  const trimmed = value.trim()
+  let host: string
+  let portRaw: string
+  if (trimmed.startsWith('[')) {
+    const end = trimmed.indexOf(']')
+    if (end === -1 || trimmed[end + 1] !== ':') throw new Error(`invalid ${field}: ${value}`)
+    host = trimmed.slice(1, end)
+    portRaw = trimmed.slice(end + 2)
+  } else {
+    const index = trimmed.lastIndexOf(':')
+    if (index <= 0) throw new Error(`invalid ${field}: ${value}`)
+    host = trimmed.slice(0, index)
+    portRaw = trimmed.slice(index + 1)
+  }
+  const port = Number(portRaw)
+  if (host === '' || !Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`invalid ${field}: ${value}`)
+  }
+  return { host, port }
+}
+
+/**
+ * `main.mjs net-front`：独立进程的控制面前门。
+ * 只依赖 controlFront（node 内置模块），不加载 hub 的 DB/运行态。
+ */
+async function runNetFrontCommand(argv: string[]): Promise<number> {
+  let options: ParsedOptions
+  try {
+    options = parseOptions(argv, 1)
+    assertOnly(options, [
+      '--listen',
+      '--cert',
+      '--key',
+      '--upstream',
+      '--bootstrap-dir',
+      '--request-timeout-ms',
+    ])
+  } catch (error) {
+    process.stderr.write(`${(error as Error).message}\n`)
+    return 2
+  }
+  const listenValue = single(options, '--listen')
+  const certValue = single(options, '--cert')
+  const keyValue = single(options, '--key')
+  const upstreamValue = single(options, '--upstream')
+  if (
+    listenValue === undefined ||
+    certValue === undefined ||
+    keyValue === undefined ||
+    upstreamValue === undefined
+  ) {
+    process.stderr.write(
+      'usage: main.mjs net-front --listen <host:port> --cert <file> --key <file> --upstream <host:port> [--bootstrap-dir <dir>]\n',
+    )
+    return 2
+  }
+
+  try {
+    const { createControlFront } = await import('./controlFront.js')
+    const logger = {
+      info: (message: string) => console.log(`[net-front] ${message}`),
+      warn: (message: string) => console.warn(`[net-front] WARN ${message}`),
+      error: (message: string) => console.error(`[net-front] ERROR ${message}`),
+    }
+    const timeout = single(options, '--request-timeout-ms')
+    if (timeout !== undefined) {
+      const value = Number(timeout)
+      if (!Number.isInteger(value) || value <= 0) {
+        process.stderr.write(`invalid --request-timeout-ms: ${timeout}\n`)
+        return 2
+      }
+    }
+    const bootstrapDir = single(options, '--bootstrap-dir')
+    const front = createControlFront({
+      listen: parseHostPort(listenValue, '--listen'),
+      upstream: parseHostPort(upstreamValue, '--upstream'),
+      certPem: readFileSync(resolve(certValue), 'utf8'),
+      keyPem: readFileSync(resolve(keyValue), 'utf8'),
+      ...(bootstrapDir !== undefined ? { bootstrapDir: resolve(bootstrapDir) } : {}),
+      ...(timeout !== undefined ? { requestTimeoutMs: Number(timeout) } : {}),
+      logger,
+    })
+    const address = await front.listen()
+    logger.info(`listening on ${address.host}:${address.port}`)
+
+    await new Promise<void>(resolveShutdown => {
+      const shutdown = (signal: string): void => {
+        logger.info(`received ${signal}; shutting down`)
+        void front.close().finally(() => resolveShutdown())
+      }
+      process.once('SIGTERM', () => shutdown('SIGTERM'))
+      process.once('SIGINT', () => shutdown('SIGINT'))
+    })
+    return 0
+  } catch (error) {
+    process.stderr.write(`net-front failed: ${(error as Error).message}\n`)
+    return 1
+  }
+}
+
 /**
  * `--selfcheck --db <copy>`：校验版本目录 manifest、协议区间，并在给定 DB 副本上试跑迁移。
  * 不监听端口、不发送 ready；成功 exit 0，失败打印原因并 exit 1。
  */
-function runSelfcheck(argv: string[]): number {
+async function runSelfcheck(argv: string[]): Promise<number> {
   const dbIndex = argv.indexOf('--db')
   const dbPath = dbIndex === -1 ? undefined : argv[dbIndex + 1]
   if (dbPath === undefined || dbPath === '') {
@@ -247,17 +421,20 @@ function runSelfcheck(argv: string[]): number {
     manifestPath = join(root, 'current', 'manifest.json')
   }
   try {
-    const parsed = artifactManifestSchema.safeParse(
+    const protocol = await import('@starhive/protocol')
+    const { Store } = await import('./store.js')
+    const { ReleasesError } = await import('./releases.js')
+    const parsed = protocol.artifactManifestSchema.safeParse(
       JSON.parse(readFileSync(manifestPath, 'utf8')) as unknown,
     )
     if (!parsed.success) {
       throw new ReleasesError('BAD_REQUEST', `invalid release manifest: ${manifestPath}`)
     }
-    const { protocol, name, version } = parsed.data
-    if (PROTOCOL_VERSION < protocol.min || PROTOCOL_VERSION > protocol.max) {
+    const { protocol: range, name, version } = parsed.data
+    if (protocol.PROTOCOL_VERSION < range.min || protocol.PROTOCOL_VERSION > range.max) {
       throw new ReleasesError(
         'PROTOCOL_UNSUPPORTED',
-        `${name}@${version} supports protocol [${protocol.min}, ${protocol.max}], this gateway is ${PROTOCOL_VERSION} (min ${PROTOCOL_MIN_SUPPORTED})`,
+        `${name}@${version} supports protocol [${range.min}, ${range.max}], this gateway is ${protocol.PROTOCOL_VERSION} (min ${protocol.PROTOCOL_MIN_SUPPORTED})`,
       )
     }
     const store = new Store(resolve(dbPath))
@@ -276,16 +453,20 @@ function runSelfcheck(argv: string[]): number {
 async function main(): Promise<void> {
   const argv = process.argv.slice(2)
 
+  if (argv[0] === 'net-front') {
+    process.exitCode = await runNetFrontCommand(argv)
+    return
+  }
   if (argv[0] === 'trust') {
-    process.exitCode = runTrustCommand(argv)
+    process.exitCode = await runTrustCommand(argv)
     return
   }
   if (argv[0] === 'tls') {
-    process.exitCode = runTlsCommand(argv)
+    process.exitCode = await runTlsCommand(argv)
     return
   }
   if (argv[0] === '--selfcheck') {
-    process.exitCode = runSelfcheck(argv)
+    process.exitCode = await runSelfcheck(argv)
     return
   }
 
@@ -295,10 +476,15 @@ async function main(): Promise<void> {
     return
   }
 
+  const [{ createGateway }, { consoleLogger }, { notifyReady }] = await Promise.all([
+    import('./index.js'),
+    import('./types.js'),
+    import('@starhive/launcher/txn'),
+  ])
   const logger = consoleLogger()
   const options: CreateGatewayOptions = {
     root: cli.root,
-    host: cli.host,
+    hosts: cli.hosts,
     port: cli.port,
     logger,
   }

@@ -9,6 +9,7 @@ import {
   nonEmptyStringSchema,
   sessionInfoSchema,
   sessionKindSchema,
+  tailnetInfoSchema,
   termClosedReasonSchema,
   updatePhaseSchema,
   updateReceiptSchema,
@@ -44,6 +45,8 @@ export const helloBodySchema = z
     /** 设备用户 home 目录（Web 新建会话的默认工作目录）。 */
     home: nonEmptyStringSchema.optional(),
     tools: deviceToolsSchema.optional(),
+    /** 设备 tailnet 身份；未安装/未入网时为 null，旧 broker 省略。 */
+    tailnet: tailnetInfoSchema.nullable().optional(),
     update: updateReceiptSchema.optional(),
   })
   .strict()
