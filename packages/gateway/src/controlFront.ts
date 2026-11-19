@@ -1,0 +1,323 @@
+import { createServer as createHttpServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
+import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
+import { createConnection } from 'node:net'
+import { lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { extname, resolve, sep } from 'node:path'
+
+import type { Logger } from './types.js'
+
+/**
+ * 控制面前门（architecture.md §8）。
+ *
+ * 独立进程：只做 TLS 终结与路径白名单，不 import hub 运行态/DB。
+ * - `GET /key`、`GET /health`、`HEAD /machine/ping-response`、`GET /bootstrap/<file>`
+ * - `POST /ts2021`（Upgrade: tailscale-control-protocol）做 TCP 透传
+ * - 其余路径一律 404（包括 `/api/...` 与 `/`）
+ */
+
+export interface ControlFrontOptions {
+  certPem: string
+  keyPem: string
+  listen: { host: string; port: number }
+  upstream: { host: string; port: number }
+  /** join.sh 等静态文件目录；不存在时 /bootstrap/* 一律 404。 */
+  bootstrapDir?: string
+  logger: Logger
+  /** 上游普通请求超时，默认 10s。 */
+  requestTimeoutMs?: number
+  /** 上游普通响应体上限，默认 4 MiB。 */
+  maxResponseBytes?: number
+  /** 单个 bootstrap 文件上限，默认 8 MiB。 */
+  maxBootstrapBytes?: number
+}
+
+export interface ControlFront {
+  server: HttpsServer
+  listen(): Promise<{ host: string; port: number }>
+  close(): Promise<void>
+}
+
+const DEFAULT_REQUEST_TIMEOUT_MS = 10_000
+const DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+const DEFAULT_MAX_BOOTSTRAP_BYTES = 8 * 1024 * 1024
+const TAILSCALE_UPGRADE = 'tailscale-control-protocol'
+
+const BOOTSTRAP_TYPES: Record<string, string> = {
+  '.sh': 'text/x-shellscript; charset=utf-8',
+  '.pem': 'application/x-pem-file; charset=utf-8',
+  '.crt': 'application/x-pem-file; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.tgz': 'application/gzip',
+  '.tar': 'application/x-tar',
+  '.gz': 'application/gzip',
+}
+
+/** 普通请求白名单：只有这些 method+path 会被代理到上游。 */
+export function isAllowedRequest(method: string, pathname: string): boolean {
+  if (method === 'GET' && pathname === '/key') return true
+  if (method === 'GET' && pathname === '/health') return true
+  if (method === 'HEAD' && pathname === '/machine/ping-response') return true
+  return false
+}
+
+/** Upgrade 白名单：只有 POST /ts2021 且带 tailscale 控制协议头才透传。 */
+export function isAllowedUpgrade(req: IncomingMessage, pathname: string): boolean {
+  if (req.method !== 'POST' || pathname !== '/ts2021') return false
+  const upgrade = req.headers.upgrade
+  return typeof upgrade === 'string' && upgrade.toLowerCase() === TAILSCALE_UPGRADE
+}
+
+function reject(socket: NodeJS.WritableStream & { destroy(): void }, status: number, message: string): void {
+  socket.write(`HTTP/1.1 ${status} ${message}\r\nConnection: close\r\n\r\n`)
+  socket.destroy()
+}
+
+function sendText(res: ServerResponse, status: number, text: string): void {
+  res.statusCode = status
+  res.setHeader('content-type', 'text/plain; charset=utf-8')
+  res.setHeader('content-length', Buffer.byteLength(text))
+  res.setHeader('cache-control', 'no-store')
+  res.end(text)
+}
+
+function isInside(base: string, target: string): boolean {
+  return target === base || target.startsWith(base.endsWith(sep) ? base : `${base}${sep}`)
+}
+
+function bootstrapType(pathname: string): string {
+  return BOOTSTRAP_TYPES[extname(pathname).toLowerCase()] ?? 'application/octet-stream'
+}
+
+export function createControlFront(options: ControlFrontOptions): ControlFront {
+  const logger = options.logger
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+  const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES
+  const maxBootstrapBytes = options.maxBootstrapBytes ?? DEFAULT_MAX_BOOTSTRAP_BYTES
+  const bootstrapDir = options.bootstrapDir === undefined ? undefined : resolve(options.bootstrapDir)
+  /** 已升级的客户端连接；server.close() 不等待它们，需要显式销毁。 */
+  const upgraded = new Set<NodeJS.ReadWriteStream & { destroy(): void }>()
+
+  const proxyRequest = (req: IncomingMessage, res: ServerResponse): void => {
+    const upstream = httpRequest(
+      {
+        host: options.upstream.host,
+        port: options.upstream.port,
+        method: req.method,
+        path: req.url,
+        headers: req.headers,
+      },
+      upstreamRes => {
+        const chunks: Buffer[] = []
+        let size = 0
+        upstreamRes.on('data', (chunk: Buffer) => {
+          size += chunk.length
+          if (size > maxResponseBytes) {
+            upstreamRes.destroy()
+            if (!res.headersSent) sendText(res, 502, 'upstream response too large')
+            else res.destroy()
+            return
+          }
+          chunks.push(chunk)
+        })
+        upstreamRes.on('end', () => {
+          if (res.headersSent) return
+          res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers)
+          if (req.method === 'HEAD') res.end()
+          else res.end(Buffer.concat(chunks))
+        })
+        upstreamRes.on('error', error => {
+          logger.warn(`control front: upstream response error: ${error.message}`)
+          if (!res.headersSent) sendText(res, 502, 'bad gateway')
+          else res.destroy()
+        })
+      },
+    )
+    const timer = setTimeout(() => {
+      upstream.destroy(new Error('upstream timeout'))
+    }, requestTimeoutMs)
+    timer.unref()
+    upstream.on('close', () => clearTimeout(timer))
+    upstream.on('error', error => {
+      clearTimeout(timer)
+      logger.warn(`control front: upstream request failed: ${error.message}`)
+      if (!res.headersSent) sendText(res, 502, 'bad gateway')
+      else res.destroy()
+    })
+    req.on('aborted', () => upstream.destroy())
+    // 白名单内只有 GET/HEAD，不应有请求体；直接排空以免上游等待。
+    req.pipe(upstream)
+  }
+
+  const serveBootstrap = (req: IncomingMessage, res: ServerResponse, pathname: string): void => {
+    if (bootstrapDir === undefined) {
+      sendText(res, 404, 'not found')
+      return
+    }
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(pathname)
+    } catch {
+      sendText(res, 404, 'not found')
+      return
+    }
+    if (decoded.includes('\0')) {
+      sendText(res, 404, 'not found')
+      return
+    }
+    const relative = decoded.slice('/bootstrap/'.length)
+    if (relative === '' || relative.split('/').some(part => part === '..' || part === '')) {
+      sendText(res, 404, 'not found')
+      return
+    }
+    const target = resolve(bootstrapDir, relative)
+    let realBase: string
+    let realTarget: string
+    try {
+      realBase = realpathSync(bootstrapDir)
+      realTarget = realpathSync(target)
+    } catch {
+      sendText(res, 404, 'not found')
+      return
+    }
+    // realpath 之后再校验，避免符号链接逃逸；最终必须是普通文件。
+    if (!isInside(realBase, realTarget)) {
+      sendText(res, 404, 'not found')
+      return
+    }
+    let stat
+    try {
+      stat = lstatSync(realTarget)
+    } catch {
+      sendText(res, 404, 'not found')
+      return
+    }
+    if (!stat.isFile() || stat.size > maxBootstrapBytes) {
+      sendText(res, 404, 'not found')
+      return
+    }
+    let body: Buffer
+    try {
+      body = readFileSync(realTarget)
+    } catch {
+      sendText(res, 404, 'not found')
+      return
+    }
+    res.statusCode = 200
+    res.setHeader('content-type', bootstrapType(realTarget))
+    res.setHeader('content-length', body.byteLength)
+    res.setHeader('cache-control', 'no-store')
+    res.end(req.method === 'HEAD' ? undefined : body)
+  }
+
+  const handleUpgrade = (
+    req: IncomingMessage,
+    socket: NodeJS.ReadWriteStream & { destroy(): void },
+    head: Buffer,
+  ): void => {
+    const pathname = new URL(req.url ?? '/', 'http://localhost').pathname
+    if (!isAllowedUpgrade(req, pathname)) {
+      reject(socket, 404, 'Not Found')
+      return
+    }
+    upgraded.add(socket)
+
+    const upstream = createConnection({
+      host: options.upstream.host,
+      port: options.upstream.port,
+    })
+    let connected = false
+    const timer = setTimeout(() => {
+      if (!connected) upstream.destroy(new Error('upstream connect timeout'))
+    }, requestTimeoutMs)
+    timer.unref()
+
+    upstream.once('connect', () => {
+      connected = true
+      clearTimeout(timer)
+      // 原样重建请求行与头（含 Upgrade/Connection/X-Tailscale-Handshake），
+      // 再补上已经读出的 head 字节。
+      const lines: string[] = [`${req.method ?? 'POST'} ${req.url ?? '/ts2021'} HTTP/1.1`]
+      for (let index = 0; index < req.rawHeaders.length; index += 2) {
+        lines.push(`${req.rawHeaders[index]}: ${req.rawHeaders[index + 1]}`)
+      }
+      upstream.write(`${lines.join('\r\n')}\r\n\r\n`)
+      if (head.length > 0) upstream.write(head)
+      upstream.pipe(socket)
+      socket.pipe(upstream)
+    })
+
+    let closed = false
+    const closeBoth = (): void => {
+      if (closed) return
+      closed = true
+      clearTimeout(timer)
+      upstream.destroy()
+      socket.destroy()
+    }
+    upstream.on('error', error => {
+      if (!connected) logger.warn(`control front: ts2021 upstream failed: ${error.message}`)
+      closeBoth()
+    })
+    upstream.on('close', closeBoth)
+    socket.on('close', () => {
+      upgraded.delete(socket)
+      closeBoth()
+    })
+    socket.on('error', closeBoth)
+  }
+
+  const server = createHttpsServer({ key: options.keyPem, cert: options.certPem }, (req, res) => {
+    const pathname = new URL(req.url ?? '/', 'http://localhost').pathname
+    const method = req.method ?? 'GET'
+    if (pathname.startsWith('/bootstrap/')) {
+      if (method !== 'GET') {
+        sendText(res, 404, 'not found')
+        return
+      }
+      serveBootstrap(req, res, pathname)
+      return
+    }
+    if (!isAllowedRequest(method, pathname)) {
+      sendText(res, 404, 'not found')
+      return
+    }
+    proxyRequest(req, res)
+  })
+
+  server.on('upgrade', (req, socket, head) => {
+    handleUpgrade(req, socket, head)
+  })
+
+  return {
+    server,
+    listen() {
+      return new Promise((resolveListen, rejectListen) => {
+        const onError = (error: Error): void => {
+          server.off('listening', onListening)
+          rejectListen(error)
+        }
+        const onListening = (): void => {
+          server.off('error', onError)
+          const address = server.address()
+          if (address === null || typeof address === 'string') {
+            rejectListen(new Error('control front did not bind a TCP address'))
+            return
+          }
+          resolveListen({ host: options.listen.host, port: address.port })
+        }
+        server.once('error', onError)
+        server.once('listening', onListening)
+        server.listen(options.listen.port, options.listen.host)
+      })
+    },
+    close() {
+      for (const socket of upgraded) socket.destroy()
+      upgraded.clear()
+      return new Promise(resolveClose => {
+        server.close(() => resolveClose())
+        server.closeAllConnections()
+      })
+    },
+  }
+}

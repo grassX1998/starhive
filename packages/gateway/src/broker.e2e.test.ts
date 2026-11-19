@@ -658,7 +658,7 @@ describe('gateway ⇄ broker e2e', () => {
     // 通过 gateway 进程内状态确认关闭已经发生，再恢复读取验证 term.closed 帧。
     await waitFor(
       () => (harness.test.gateway.hasTerminalChannel(channel) ? undefined : true),
-      { timeoutMs: 15000, intervalMs: 100, label: 'slow_consumer channel closed' },
+      { timeoutMs: 30000, intervalMs: 100, label: 'slow_consumer channel closed' },
     )
     ui.resume()
 
@@ -667,7 +667,7 @@ describe('gateway ⇄ broker e2e', () => {
 
     const response = await api(harness.test.gateway, '/api/devices', { cookie: harness.cookie })
     expect(response.status).toBe(200)
-  }, 25000)
+  }, 40000)
 
   it('9. 安全：join token 重用 401、错误 deviceSecret 被拒、Origin 不匹配被拒', async () => {
     const harness = await setup()

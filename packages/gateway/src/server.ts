@@ -49,11 +49,12 @@ import {
   clearSessionCookie,
   parseCookie,
   parseDeviceAuthorization,
+  sha256Hex,
   ADMIN_COOKIE_NAME,
   type Auth,
 } from './auth.js'
 import type { BrokerHub } from './brokerHub.js'
-import type { ConfigManager } from './config.js'
+import type { ConfigManager, TailnetConfig } from './config.js'
 import {
   buildInstallScript,
   installCommand,
@@ -66,6 +67,7 @@ import {
   type HubArtifactKind,
   type ReleasesHub,
 } from './releases.js'
+import type { NetService } from './net.js'
 import type { Store } from './store.js'
 import type { TlsInfo, TlsMaterial } from './tls.js'
 import type { UiHub } from './uiHub.js'
@@ -114,17 +116,32 @@ export interface HttpServerDeps {
   getTlsInfo: () => TlsInfo | undefined
   /** 当前对外地址（CLI 优先，其次 state/config.json 的 publicUrl）。 */
   getPublicUrl: () => string | undefined
+  /** 当前 tailnet 配置；未配置时返回 undefined。 */
+  getTailnet: () => TailnetConfig | undefined
+  /** 配置 tailnet 时的接入编排。 */
+  net?: NetService
   /** 当前 trust.json 中的发布公钥（安装脚本内嵌）。 */
   releasePublicKeys: () => string[]
   /** 安装脚本使用的 tmux socket。 */
   tmuxSocket: string
+  /** 多地址监听失败（EADDRNOTAVAIL）时的后台重试基数，默认 1000ms；测试可注入短值。 */
+  listenRetryBaseMs?: number
   logger: Logger
   clock: Clock
 }
 
+export interface ListenResult {
+  /** 实际监听端口（port=0 时取第一个成功地址分配的端口）。 */
+  port: number
+  /** 已成功监听的地址。 */
+  bound: string[]
+  /** 暂不可用、正在后台重试的地址。 */
+  pending: string[]
+}
+
 export interface GatewayHttpServer {
   server: HttpServer
-  listen(host: string, port: number): Promise<void>
+  listen(hosts: readonly string[], port: number): Promise<ListenResult>
   /** SIGHUP / 自动续签后热加载证书（新连接生效，旧连接不断）。 */
   reloadTls(material: TlsMaterial): void
   close(): Promise<void>
@@ -426,6 +443,18 @@ function rejectUpgrade(socket: Duplex, status: number, message: string): void {
   socket.destroy()
 }
 
+function isAddressUnavailable(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === 'EADDRNOTAVAIL'
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function formatAddress(host: string, port: number): string {
+  return host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`
+}
+
 /** gateway 的 HTTP + WebSocket 入口。静态资源与 SPA fallback 同进程。 */
 export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
   const webDir = resolve(deps.webDir)
@@ -449,17 +478,7 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
   }
 
   // 同一端口承载 HTTPS + WSS；没有 state/tls 时才回落到明文 HTTP（仅 loopback）。
-  const httpsServer: HttpsServer | undefined =
-    deps.tls === undefined
-      ? undefined
-      : createHttpsServer({ key: deps.tls.keyPem, cert: deps.tls.certPem }, requestListener)
-  const server: HttpServer = httpsServer ?? createNodeHttpServer(requestListener)
-
-  const reloadTls = (material: TlsMaterial): void => {
-    httpsServer?.setSecureContext({ key: material.keyPem, cert: material.certPem })
-  }
-
-  server.on('upgrade', (req, socket, head) => {
+  const upgradeListener = (req: IncomingMessage, socket: Duplex, head: Buffer): void => {
     const pathname = new URL(req.url ?? '/', 'http://localhost').pathname
 
     if (pathname === '/ws/ui') {
@@ -491,7 +510,30 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
     }
 
     rejectUpgrade(socket, 404, 'Not Found')
-  })
+  }
+
+  const createServerInstance = (): { server: HttpServer; https: HttpsServer | undefined } => {
+    const https = deps.tls === undefined ? undefined : createHttpsServer(
+      { key: deps.tls.keyPem, cert: deps.tls.certPem },
+      requestListener,
+    )
+    const server: HttpServer = https ?? createNodeHttpServer(requestListener)
+    server.on('upgrade', upgradeListener)
+    return { server, https }
+  }
+
+  const servers = new Map<string, HttpServer>()
+  let primary: HttpServer | undefined
+  const retryTimers = new Map<string, NodeJS.Timeout>()
+  const retryAttempts = new Map<string, number>()
+  let closing = false
+  const retryBaseMs = Math.max(10, deps.listenRetryBaseMs ?? 1000)
+
+  const reloadTls = (material: TlsMaterial): void => {
+    for (const server of servers.values()) {
+      ;(server as HttpsServer).setSecureContext?.({ key: material.keyPem, cert: material.certPem })
+    }
+  }
 
   async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost')
@@ -628,9 +670,47 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       requireAdmin(req, deps.auth)
       const raw = await readJsonBody(req)
       const body = parsePayload(createJoinTokenRequestSchema, raw ?? {})
-      const token = deps.auth.createJoinToken(body.ttlMs)
       const tlsInfo = deps.getTlsInfo()
       const publicUrl = deps.getPublicUrl()
+      const net = deps.net
+      const tailnet = deps.getTailnet()
+
+      if (net !== undefined && tailnet !== undefined) {
+        if (body.netOnly === true) {
+          // 只入网：签 admin 标签 key，不签 starhive join token。
+          const issued = await net.issueNetOnly(body.entry)
+          const payload = { netCommand: issued.netCommand, accessCode: issued.accessCode }
+          assertDto(createJoinTokenResponseSchema, payload)
+          sendJson(res, 200, payload)
+          return
+        }
+        const token = deps.auth.createJoinToken(body.ttlMs)
+        const issued = await net.issueForJoinToken({
+          joinToken: token.token,
+          joinTokenHash: sha256Hex(token.token),
+          expiresAt: token.expiresAt,
+          ...(body.entry !== undefined ? { entry: body.entry } : {}),
+        })
+        const payload = {
+          ...token,
+          ...(tlsInfo !== undefined && publicUrl !== undefined
+            ? {
+                installCommand: installCommand({
+                  publicUrl,
+                  serverPin: tlsInfo.serverPin,
+                  token: token.token,
+                }),
+              }
+            : {}),
+          netCommand: issued.netCommand,
+          accessCode: issued.accessCode,
+        }
+        assertDto(createJoinTokenResponseSchema, payload)
+        sendJson(res, 200, payload)
+        return
+      }
+
+      const token = deps.auth.createJoinToken(body.ttlMs)
       const payload =
         tlsInfo !== undefined && publicUrl !== undefined
           ? {
@@ -654,6 +734,8 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       if (enrolled === undefined) {
         throw new HttpError(401, 'UNAUTHORIZED', 'join token is invalid, expired, or already used')
       }
+      // 设备已 enroll：后台按 pre-auth key 找到 headscale node 并绑定 node id。
+      deps.net?.onEnrolled(sha256Hex(body.token))
       assertDto(enrollResponseSchema, enrolled)
       sendJson(res, 200, enrolled)
       return
@@ -693,6 +775,12 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       }
       deps.brokerHub.removeDevice(deviceId)
       deps.uiHub.deviceRemoved(deviceId)
+      // 同步删除 headscale 节点：失败只记日志，不阻塞设备移除。
+      if (deps.net !== undefined) {
+        void deps.net.removeDeviceNode(deviceId).catch(error => {
+          deps.logger.warn(`tailnet node cleanup failed for device ${deviceId}: ${String(error)}`)
+        })
+      }
       const payload = { removed: true as const }
       assertDto(removeDeviceResponseSchema, payload)
       sendJson(res, 200, payload)
@@ -940,33 +1028,136 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
     throw new HttpError(404, 'NOT_FOUND', `unknown API route: ${method} ${pathname}`)
   }
 
+  const listenOn = (host: string, port: number): Promise<number> =>
+    new Promise<number>((resolveListen, rejectListen) => {
+      const { server } = createServerInstance()
+      const onError = (error: Error): void => {
+        server.off('listening', onListening)
+        try {
+          server.close()
+        } catch {
+          // 未进入 listening 的 server 无需关闭。
+        }
+        rejectListen(error)
+      }
+      const onListening = (): void => {
+        server.off('error', onError)
+        const address = server.address()
+        if (address === null || typeof address === 'string') {
+          server.close()
+          rejectListen(new Error('gateway server did not bind a TCP address'))
+          return
+        }
+        servers.set(host, server)
+        primary ??= server
+        resolveListen(address.port)
+      }
+      server.once('error', onError)
+      server.once('listening', onListening)
+      server.listen(port, host)
+    })
+
+  const scheduleRetry = (host: string, port: number): void => {
+    if (closing) return
+    const attempt = (retryAttempts.get(host) ?? 0) + 1
+    retryAttempts.set(host, attempt)
+    const delay = Math.min(30_000, retryBaseMs * 2 ** Math.min(attempt - 1, 10))
+    const timer = setTimeout(() => {
+      retryTimers.delete(host)
+      if (closing) return
+      void listenOn(host, port)
+        .then(() => {
+          retryAttempts.delete(host)
+          deps.logger.info(`listen address ${formatAddress(host, port)} is now available`)
+        })
+        .catch(error => {
+          deps.logger.warn(
+            `listen address ${formatAddress(host, port)} still unavailable (${errorMessage(error)}); retrying`,
+          )
+          scheduleRetry(host, port)
+        })
+    }, delay)
+    timer.unref()
+    retryTimers.set(host, timer)
+  }
+
   return {
-    server,
-    listen(host: string, port: number): Promise<void> {
-      return new Promise((resolveListen, rejectListen) => {
-        const onError = (error: Error) => {
-          server.off('listening', onListening)
-          rejectListen(error)
+    get server(): HttpServer {
+      if (primary === undefined) throw new Error('gateway server is not listening')
+      return primary
+    },
+    async listen(hosts: readonly string[], port: number): Promise<ListenResult> {
+      const unique = [...new Set(hosts)]
+      if (unique.length === 0) throw new Error('no listen address configured')
+
+      const bound: string[] = []
+      const pending: string[] = []
+      let actualPort = port
+      let firstError: unknown
+
+      if (port === 0) {
+        // 端口 0 时先让第一个可用地址分配端口，其余地址复用该端口。
+        for (const host of unique) {
+          try {
+            actualPort = await listenOn(host, 0)
+            bound.push(host)
+            break
+          } catch (error) {
+            firstError ??= error
+          }
         }
-        const onListening = () => {
-          server.off('error', onError)
-          resolveListen()
+        if (bound.length === 0) {
+          throw firstError instanceof Error ? firstError : new Error(String(firstError))
         }
-        server.once('error', onError)
-        server.once('listening', onListening)
-        server.listen(port, host)
-      })
+      }
+
+      for (const host of unique) {
+        if (bound.includes(host)) continue
+        try {
+          await listenOn(host, actualPort)
+          bound.push(host)
+        } catch (error) {
+          firstError ??= error
+          if (isAddressUnavailable(error)) {
+            pending.push(host)
+            deps.logger.warn(
+              `listen address ${formatAddress(host, actualPort)} is unavailable; will retry in background`,
+            )
+          } else {
+            deps.logger.warn(
+              `listen address ${formatAddress(host, actualPort)} failed: ${errorMessage(error)}`,
+            )
+          }
+        }
+      }
+
+      if (bound.length === 0) {
+        throw firstError instanceof Error ? firstError : new Error(String(firstError))
+      }
+      for (const host of pending) scheduleRetry(host, actualPort)
+      return { port: actualPort, bound, pending }
     },
     reloadTls,
     async close(): Promise<void> {
+      closing = true
+      for (const timer of retryTimers.values()) clearTimeout(timer)
+      retryTimers.clear()
       for (const client of [...wssUi.clients]) client.terminate()
       for (const client of [...wssBroker.clients]) client.terminate()
       wssUi.close()
       wssBroker.close()
-      await new Promise<void>(resolveClose => {
-        server.close(() => resolveClose())
-        server.closeAllConnections()
-      })
+      const all = [...servers.values()]
+      servers.clear()
+      primary = undefined
+      await Promise.all(
+        all.map(
+          server =>
+            new Promise<void>(resolveClose => {
+              server.close(() => resolveClose())
+              server.closeAllConnections()
+            }),
+        ),
+      )
     },
   }
 }

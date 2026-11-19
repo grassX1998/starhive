@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import { notifyReady } from '@starhive/launcher/txn'
 
-import { enrollDevice } from './enroll.js'
+import { enrollDevice, updateGatewayUrl } from './enroll.js'
 import { createBroker } from './index.js'
 import { createConsoleLogger, type Logger } from './log.js'
 import { addTrustKeyFile } from './trust.js'
@@ -15,7 +15,7 @@ import { loadPendingUpdateReceipt, markUpdateReceiptReported } from './update-re
 export const DEFAULT_ROOT = join(homedir(), '.local/share/starhive-broker2')
 
 export interface CliCommand {
-  name: 'enroll' | 'run' | 'trust' | 'help'
+  name: 'enroll' | 'run' | 'trust' | 'set-gateway' | 'help'
   root: string
   gatewayUrl?: string
   token?: string
@@ -93,11 +93,12 @@ export function parseCliArgs(argv: string[]): CliCommand {
   }
 
   const name = positionals[0] ?? 'help'
-  if (name !== 'enroll' && name !== 'run' && name !== 'trust' && name !== 'help') {
+  if (name !== 'enroll' && name !== 'run' && name !== 'trust' && name !== 'set-gateway' && name !== 'help') {
     throw new Error(`unknown command: ${name}`)
   }
 
   let trustKeyFile: string | undefined = values.get('trust')
+  let gatewayUrl: string | undefined = values.get('gateway')
   if (name === 'trust') {
     if (positionals[1] !== 'add') throw new Error('usage: trust add <pubkey.pem> [--root <dir>]')
     trustKeyFile = positionals[2]
@@ -105,6 +106,12 @@ export function parseCliArgs(argv: string[]): CliCommand {
       throw new Error('trust add requires a public key PEM file')
     }
     if (positionals.length > 3) throw new Error(`unexpected argument: ${positionals[3] ?? ''}`)
+  } else if (name === 'set-gateway') {
+    gatewayUrl = positionals[1] ?? gatewayUrl
+    if (gatewayUrl === undefined || gatewayUrl.length === 0) {
+      throw new Error('usage: set-gateway <url> [--root <dir>]')
+    }
+    if (positionals.length > 2) throw new Error(`unexpected argument: ${positionals[2] ?? ''}`)
   } else if (positionals.length > 1) {
     throw new Error(`unexpected argument: ${positionals[1] ?? ''}`)
   }
@@ -115,7 +122,7 @@ export function parseCliArgs(argv: string[]): CliCommand {
   return {
     name,
     root: values.get('root') ?? rootFromEnv(),
-    ...(values.get('gateway') !== undefined ? { gatewayUrl: values.get('gateway') } : {}),
+    ...(gatewayUrl !== undefined ? { gatewayUrl } : {}),
     ...(values.get('token') !== undefined ? { token: values.get('token') } : {}),
     ...(flags.has('token-stdin') ? { tokenStdin: true } : {}),
     ...(values.get('ca') !== undefined ? { caFile: values.get('ca') } : {}),
@@ -138,6 +145,7 @@ function printUsage(): void {
       '  starhive-broker enroll --gateway <url> (--token-stdin | --token <join-token>) [--ca <ca.pem>] [--root <dir>] [--trust <pubkey.pem>]',
       '  starhive-broker run [--root <dir>] [--tmux-socket <name>] [--tmux-managed] [--drain-ms <ms>]',
       '  starhive-broker trust add <pubkey.pem> [--root <dir>]',
+      '  starhive-broker set-gateway <url> [--root <dir>]',
       '',
       'notes:',
       '  https gateway requires --ca; http gateway is for local development only',
@@ -198,6 +206,22 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
       return 0
     } catch (error) {
       logger.error(`trust add failed: ${(error as Error).message}`)
+      return 1
+    }
+  }
+
+  if (command.name === 'set-gateway') {
+    if (command.gatewayUrl === undefined) {
+      logger.error('set-gateway requires a URL')
+      printUsage()
+      return 2
+    }
+    try {
+      const credentials = await updateGatewayUrl(command.root, command.gatewayUrl)
+      stdout.write(`gateway updated: ${credentials.gatewayUrl}\n`)
+      return 0
+    } catch (error) {
+      logger.error(`set-gateway failed: ${(error as Error).message}`)
       return 1
     }
   }

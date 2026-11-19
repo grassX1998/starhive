@@ -6,6 +6,7 @@ import { ConfigManager, DEFAULT_CONFIG_PARAMS } from './config.js'
 import { Auth } from './auth.js'
 import { BrokerHub } from './brokerHub.js'
 import { normalizePublicUrl } from './install-script.js'
+import { NetService } from './net.js'
 import { ReleasesHub, readCurrentVersion, readTrustedKeys, type UpdateTimeouts } from './releases.js'
 import { createHttpServer } from './server.js'
 import { Store } from './store.js'
@@ -30,7 +31,10 @@ export interface GatewayTimeouts {
 
 export interface CreateGatewayOptions {
   root: string
+  /** 单个监听地址（向后兼容）；`hosts` 优先。 */
   host?: string
+  /** 可重复的监听地址；非 loopback 地址要求 TLS。 */
+  hosts?: readonly string[]
   port?: number
   /** 默认 `<root>/current/web`；目录不存在时返回占位页。 */
   webDir?: string
@@ -51,6 +55,15 @@ export interface CreateGatewayOptions {
   /** 证书有效期检查周期；0 关闭自动检查（测试用）。 */
   tlsCheckIntervalMs?: number
   tlsRenewWithinDays?: number
+  /** 多地址监听 EADDRNOTAVAIL 后台重试的基数（测试注入短值）。 */
+  listenRetryBaseMs?: number
+  /** tailnet 后台任务时限（测试注入短值）。 */
+  netTiming?: {
+    bindIntervalMs?: number
+    bindTimeoutMs?: number
+    expirySweepMs?: number
+    netOnlyTtlMs?: number
+  }
 }
 
 export interface GatewayInstance {
@@ -94,10 +107,11 @@ function formatUrlHost(host: string): string {
  */
 export async function createGateway(options: CreateGatewayOptions): Promise<GatewayInstance> {
   const root = resolve(options.root)
-  const host = options.host ?? DEFAULT_HOST
+  const hosts = [...new Set(options.hosts ?? [options.host ?? DEFAULT_HOST])]
+  if (hosts.length === 0) throw new Error('at least one --host is required')
   const port = options.port ?? DEFAULT_PORT
   const tlsEnabled = TlsManager.isEnabled(root)
-  assertListenable(host, tlsEnabled)
+  for (const host of hosts) assertListenable(host, tlsEnabled)
 
   const clock = options.clock ?? Date.now
   const logger = options.logger ?? consoleLogger()
@@ -122,6 +136,30 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       logger,
     )
     configManager.load()
+
+    const tailnetConfig = configManager.getTailnet()
+    const net =
+      tailnetConfig === undefined
+        ? undefined
+        : new NetService({
+            root,
+            config: tailnetConfig,
+            store,
+            logger,
+            clock,
+            ...(options.netTiming?.bindIntervalMs !== undefined
+              ? { bindIntervalMs: options.netTiming.bindIntervalMs }
+              : {}),
+            ...(options.netTiming?.bindTimeoutMs !== undefined
+              ? { bindTimeoutMs: options.netTiming.bindTimeoutMs }
+              : {}),
+            ...(options.netTiming?.expirySweepMs !== undefined
+              ? { expirySweepMs: options.netTiming.expirySweepMs }
+              : {}),
+            ...(options.netTiming?.netOnlyTtlMs !== undefined
+              ? { netOnlyTtlMs: options.netTiming.netOnlyTtlMs }
+              : {}),
+          })
 
     const auth = new Auth(store, {
       root,
@@ -244,8 +282,13 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       ...(tlsManager !== undefined ? { tls: tlsManager.getMaterial() } : {}),
       getTlsInfo: () => tlsManager?.info(),
       getPublicUrl,
+      getTailnet: () => configManager.getTailnet(),
+      ...(net !== undefined ? { net } : {}),
       releasePublicKeys: () => readTrustedKeys(root).map(key => key.publicKeyPem),
       tmuxSocket: DEFAULT_TMUX_SOCKET,
+      ...(options.listenRetryBaseMs !== undefined
+        ? { listenRetryBaseMs: options.listenRetryBaseMs }
+        : {}),
       logger,
       clock,
     })
@@ -253,22 +296,24 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       tlsManager.onReload = material => httpServer.reloadTls(material)
     }
 
+    let listenResult
     try {
-      await httpServer.listen(host, port)
+      listenResult = await httpServer.listen(hosts, port)
     } catch (error) {
       tlsManager?.close()
+      net?.close()
       uiHub.close()
       brokerHub.close()
       await httpServer.close().catch(() => {})
       throw error
     }
 
-    const address = httpServer.server.address()
-    if (address === null || typeof address === 'string') {
-      throw new Error('gateway server did not bind a TCP address')
-    }
+    const primaryHost = listenResult.bound[0] ?? hosts[0] as string
     const scheme = tlsEnabled ? 'https' : 'http'
-    const url = `${scheme}://${formatUrlHost(host)}:${address.port}`
+    const url = `${scheme}://${formatUrlHost(primaryHost)}:${listenResult.port}`
+    if (listenResult.pending.length > 0) {
+      logger.warn(`gateway listening without pending addresses: ${listenResult.pending.join(', ')}`)
+    }
 
     // 启动即检查一次证书剩余期（§7.2）；失败只告警，不影响现有监听。
     if (tlsManager !== undefined) void tlsManager.checkRenewal()
@@ -277,6 +322,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
     const close = (): Promise<void> => {
       closePromise ??= (async () => {
         tlsManager?.close()
+        net?.close()
         releasesHub?.close()
         uiHub?.close()
         brokerHub.close()

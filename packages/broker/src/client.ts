@@ -22,6 +22,7 @@ import {
   type ErrorCode,
   type FrameId,
   type ProtocolError,
+  type TailnetInfo,
 } from '@starhive/protocol'
 import { WebSocket, type RawData } from 'ws'
 
@@ -53,6 +54,7 @@ import {
   type UpdaterTimeouts,
 } from './updater.js'
 import { brokerUrl } from './url.js'
+import { detectTailnet } from './tailnet.js'
 
 /** 所有时限与容量阈值，测试可注入短值。 */
 export interface ClientTimeouts {
@@ -72,6 +74,8 @@ export interface ClientTimeouts {
   tmuxProbeMaxMs: number
   /** hello.tools 单个 `command -v` 检测超时。 */
   toolsTimeoutMs: number
+  /** hello.tailnet 探测超时（tailscale status --json）。 */
+  tailnetTimeoutMs: number
 }
 
 export const DEFAULT_TIMEOUTS: ClientTimeouts = {
@@ -89,6 +93,7 @@ export const DEFAULT_TIMEOUTS: ClientTimeouts = {
   tmuxProbeMinMs: 1_000,
   tmuxProbeMaxMs: 30_000,
   toolsTimeoutMs: 3_000,
+  tailnetTimeoutMs: 2_000,
 }
 
 export interface ReadyInfo {
@@ -111,6 +116,8 @@ export interface BrokerClientOptions {
   toolsEnv?: NodeJS.ProcessEnv
   /** 直接注入工具探测结果（测试/嵌入式使用），跳过登录 shell 检测。 */
   toolsDetector?: () => Promise<DeviceTools>
+  /** 直接注入 tailnet 身份探测（测试/嵌入式使用）。 */
+  tailnetDetector?: () => Promise<TailnetInfo | null>
   timeouts?: Partial<ClientTimeouts>
   updaterTimeouts?: Partial<UpdaterTimeouts>
   version: string
@@ -229,6 +236,7 @@ export class BrokerClient {
   private readonly ca: string | null
   private readonly toolsEnv: NodeJS.ProcessEnv
   private readonly toolsDetector?: () => Promise<DeviceTools>
+  private readonly tailnetDetector?: () => Promise<TailnetInfo | null>
   private readonly onUpdateReceiptReported?: (txnId: string) => void
   private readonly onReady?: (info: ReadyInfo) => void
   private readonly onHandshakeRejected?: (error: ProtocolError) => void
@@ -280,6 +288,7 @@ export class BrokerClient {
     this.ca = options.ca ?? null
     this.toolsEnv = options.toolsEnv ?? process.env
     this.toolsDetector = options.toolsDetector
+    this.tailnetDetector = options.tailnetDetector
     this.onReady = options.onReady
     this.onHandshakeRejected = options.onHandshakeRejected
     this.onUpdateReceiptReported = options.onUpdateReceiptReported
@@ -505,6 +514,20 @@ export class BrokerClient {
       tools = { codex: false, claude: false }
     }
 
+    let tailnet: TailnetInfo | null
+    try {
+      tailnet =
+        this.tailnetDetector !== undefined
+          ? await this.tailnetDetector()
+          : await detectTailnet({
+              env: this.toolsEnv,
+              timeoutMs: this.timeouts.tailnetTimeoutMs,
+            })
+    } catch (error) {
+      this.logger.warn(`tailnet detection failed: ${(error as Error).message}`)
+      tailnet = null
+    }
+
     return {
       protocol: PROTOCOL_VERSION,
       version: this.version,
@@ -513,6 +536,7 @@ export class BrokerClient {
       arch: this.arch,
       home: this.home,
       tools,
+      tailnet,
       ...(this.pendingUpdateReceipt !== null
         ? { update: this.pendingUpdateReceipt.receipt }
         : {}),

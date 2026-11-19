@@ -64,6 +64,10 @@ export type ApiErrorResponse = z.infer<typeof apiErrorResponseSchema>
 export const createJoinTokenRequestSchema = z
   .object({
     ttlMs: z.number().int().positive().optional(),
+    /** 只加入 tailnet（签 admin 标签 key），不签发 starhive join token。 */
+    netOnly: z.boolean().optional(),
+    /** 选择控制面入口（tailnet.entries[].name）；省略时用第一个入口。 */
+    entry: nonEmptyStringSchema.optional(),
   })
   .strict()
 
@@ -71,10 +75,15 @@ export type CreateJoinTokenRequest = z.infer<typeof createJoinTokenRequestSchema
 
 export const createJoinTokenResponseSchema = z
   .object({
-    token: nonEmptyStringSchema,
-    expiresAt: timestampSchema,
+    /** netOnly 请求不签发 starhive join token。 */
+    token: nonEmptyStringSchema.optional(),
+    expiresAt: timestampSchema.optional(),
     /** 在新设备上运行的一行安装命令（gateway 按自身地址与 TLS 钉扎生成）；未配置对外地址时省略。 */
     installCommand: nonEmptyStringSchema.optional(),
+    /** 配置 tailnet 时：先让设备入网的一行命令（拉取 net-front 的 join.sh）。 */
+    netCommand: nonEmptyStringSchema.optional(),
+    /** 配置 tailnet 时：authkey + join token 合成的接入码（join.sh 从终端隐藏读取）。 */
+    accessCode: nonEmptyStringSchema.optional(),
   })
   .strict()
 

@@ -80,6 +80,24 @@ export interface UpdatePatch {
   phase?: string | null
 }
 
+/** tailnet 签发记录：pre-auth key ↔ join token ↔ headscale node。 */
+export interface NetIssuanceRow {
+  id: string
+  keyId: string
+  joinTokenHash: string | null
+  tag: string
+  createdAt: string
+  nodeId: string | null
+}
+
+export interface JoinTokenRow {
+  hash: string
+  createdAt: string
+  expiresAt: string
+  usedAt: string | null
+  usedByDevice: string | null
+}
+
 interface Migration {
   version: number
   sql: string
@@ -162,6 +180,21 @@ const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE devices ADD COLUMN tools TEXT;
     `,
   },
+  {
+    version: 6,
+    sql: `
+      CREATE TABLE net_issuances (
+        id TEXT PRIMARY KEY,
+        key_id TEXT NOT NULL,
+        join_token_hash TEXT,
+        tag TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        node_id TEXT
+      );
+      CREATE INDEX idx_net_issuances_join_token ON net_issuances(join_token_hash);
+      CREATE INDEX idx_net_issuances_node ON net_issuances(node_id);
+    `,
+  },
 ] as const
 
 function asString(value: unknown): string {
@@ -202,8 +235,7 @@ function toDeviceRow(row: Record<string, unknown>): DeviceRow {
   }
 }
 
-function toUpdateRow(row: Record<string, unknown>): UpdateRow {
-  return {
+function toUpdateRow(row: Record<string, unknown>): UpdateRow {  return {
     updateId: asString(row.update_id),
     target: asString(row.target),
     from: asString(row.from_version),
@@ -213,6 +245,27 @@ function toUpdateRow(row: Record<string, unknown>): UpdateRow {
     finishedAt: asNullableString(row.finished_at),
     detail: asNullableString(row.detail),
     phase: asNullableString(row.phase),
+  }
+}
+
+function toNetIssuanceRow(row: Record<string, unknown>): NetIssuanceRow {
+  return {
+    id: asString(row.id),
+    keyId: asString(row.key_id),
+    joinTokenHash: asNullableString(row.join_token_hash),
+    tag: asString(row.tag),
+    createdAt: asString(row.created_at),
+    nodeId: asNullableString(row.node_id),
+  }
+}
+
+function toJoinTokenRow(row: Record<string, unknown>): JoinTokenRow {
+  return {
+    hash: asString(row.hash),
+    createdAt: asString(row.created_at),
+    expiresAt: asString(row.expires_at),
+    usedAt: asNullableString(row.used_at),
+    usedByDevice: asNullableString(row.used_by_device),
   }
 }
 
@@ -322,6 +375,54 @@ export class Store {
   deleteDevice(id: string): boolean {
     const result = this.db.prepare('DELETE FROM devices WHERE id = ?').run(id)
     return Number(result.changes) > 0
+  }
+
+  createNetIssuance(issuance: {
+    id: string
+    keyId: string
+    joinTokenHash: string | null
+    tag: string
+    createdAt: string
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO net_issuances (id, key_id, join_token_hash, tag, created_at, node_id)
+         VALUES (?, ?, ?, ?, ?, NULL)`,
+      )
+      .run(issuance.id, issuance.keyId, issuance.joinTokenHash, issuance.tag, issuance.createdAt)
+  }
+
+  getNetIssuance(id: string): NetIssuanceRow | undefined {
+    const row = this.db.prepare('SELECT * FROM net_issuances WHERE id = ?').get(id)
+    return row === undefined ? undefined : toNetIssuanceRow(row)
+  }
+
+  getNetIssuanceByJoinTokenHash(hash: string): NetIssuanceRow | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM net_issuances WHERE join_token_hash = ? ORDER BY created_at DESC LIMIT 1')
+      .get(hash)
+    return row === undefined ? undefined : toNetIssuanceRow(row)
+  }
+
+  listNetIssuances(): NetIssuanceRow[] {
+    return this.db.prepare('SELECT * FROM net_issuances ORDER BY created_at ASC').all().map(toNetIssuanceRow)
+  }
+
+  setNetIssuanceNodeId(id: string, nodeId: string): void {
+    this.db.prepare('UPDATE net_issuances SET node_id = ? WHERE id = ?').run(nodeId, id)
+  }
+
+  getJoinToken(hash: string): JoinTokenRow | undefined {
+    const row = this.db.prepare('SELECT * FROM join_tokens WHERE hash = ?').get(hash)
+    return row === undefined ? undefined : toJoinTokenRow(row)
+  }
+
+  /** 设备 enroll 时消费的 join token（用于找到对应 tailnet 签发记录）。 */
+  findJoinTokenByDevice(deviceId: string): JoinTokenRow | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM join_tokens WHERE used_by_device = ? ORDER BY used_at DESC LIMIT 1')
+      .get(deviceId)
+    return row === undefined ? undefined : toJoinTokenRow(row)
   }
 
   touchDevice(id: string, lastSeenAt: string): void {

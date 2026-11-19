@@ -210,6 +210,25 @@ export async function readCredentials(root: string): Promise<Credentials> {
 }
 
 /**
+ * 原子覆写 credentials.json 的 gatewayUrl（保留 deviceId/deviceSecret）。
+ * 用于修复路径与本地回退（`main.mjs set-gateway <url>`）。
+ */
+export async function updateGatewayUrl(root: string, rawUrl: string): Promise<Credentials> {
+  const normalized = normalizeGatewayUrl(rawUrl)
+  const protocol = new URL(normalized).protocol
+  if (protocol !== 'http:' && protocol !== 'https:') {
+    throw new Error(`unsupported gateway protocol: ${protocol}`)
+  }
+  const existing = await readCredentials(root)
+  const next: Credentials = { ...existing, gatewayUrl: normalized }
+  const file = credentialsPath(root)
+  await commitStateFiles(dirname(file), [
+    { path: file, data: `${JSON.stringify(next, null, 2)}\n`, mode: 0o600 },
+  ])
+  return next
+}
+
+/**
  * 用一次性 join token 换取 deviceId/deviceSecret，并原子落盘。
  * 返回凭据；错误信息不包含 token 或 secret。
  */
