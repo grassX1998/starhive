@@ -272,14 +272,27 @@ async function copyNodePty(payloadDir) {
   return target
 }
 
+/**
+ * 发布前从当前源码重新构建 protocol 与 Web，绝不复用旧的 packages/web/dist：
+ * 旧前端的严格 schema 会丢弃新字段，曾把在线设备显示成离线（2026-11-19）。
+ * 测试（vitest 子进程）或显式设置 STARHIVE_SKIP_WEB_BUILD=1 时跳过，避免并发写 dist。
+ */
+function rebuildWeb() {
+  if (process.env.VITEST !== undefined || process.env.STARHIVE_SKIP_WEB_BUILD === '1') return false
+  execFileSync('pnpm', ['--filter', '@starhive/protocol', 'build'], { cwd: repoRoot, stdio: 'inherit' })
+  execFileSync('pnpm', ['--filter', '@starhive/web', 'build'], { cwd: repoRoot, stdio: 'inherit' })
+  return true
+}
+
 async function writeWeb(payloadDir) {
+  const rebuilt = rebuildWeb()
   const webDist = join(repoRoot, 'packages/web/dist')
   const target = join(payloadDir, 'web')
   if (existsSync(webDist)) {
     const entries = await readdir(webDist)
     if (entries.length > 0) {
       await cp(webDist, target, { recursive: true, dereference: true })
-      return 'copied packages/web/dist'
+      return rebuilt ? 'rebuilt and copied packages/web/dist' : 'copied packages/web/dist'
     }
   }
   await mkdir(target, { recursive: true })
