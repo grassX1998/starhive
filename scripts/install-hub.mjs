@@ -71,6 +71,8 @@ function parseArgs(argv) {
   const options = {
     root: join(homedir(), '.local', 'share', 'starhive-hub'),
     host: '127.0.0.1',
+    /** --host 可重复：gateway 同时监听多个地址（如 ZT 与 tailnet）；host 为第一个。 */
+    hosts: [],
     port: 8443,
     publicUrl: undefined,
     caDir: DEFAULT_CA_DIR,
@@ -113,7 +115,7 @@ function parseArgs(argv) {
         options.root = resolve(expandHome(value))
         break
       case '--host':
-        options.host = value
+        options.hosts.push(value)
         break
       case '--port': {
         const port = Number(value)
@@ -137,6 +139,8 @@ function parseArgs(argv) {
         break
     }
   }
+  if (options.hosts.length === 0) options.hosts.push(options.host)
+  options.host = options.hosts[0]
   if (options.publicUrl === undefined) options.publicUrl = `https://${options.host}:${options.port}`
   if (options.dist === undefined) options.dist = join(options.root, 'dist')
   return options
@@ -182,6 +186,10 @@ function serverPin(certPem) {
   return `sha256//${createHash('sha256').update(spki).digest('base64')}`
 }
 
+function hostArgs(options) {
+  return options.hosts.map(host => `--host ${host}`).join(' ')
+}
+
 function unitContent(options) {
   return `[Unit]
 Description=starhive hub (gateway)
@@ -191,7 +199,7 @@ After=network-online.target
 [Service]
 Type=simple
 Environment="STARHIVE_HUB_CA_DIR=${options.caDir}"
-ExecStart="${process.execPath}" "${join(options.root, 'launcher.mjs')}" --root "${options.root}" -- --host ${options.host} --port ${options.port} --public-url ${options.publicUrl}
+ExecStart="${process.execPath}" "${join(options.root, 'launcher.mjs')}" --root "${options.root}" -- ${hostArgs(options)} --port ${options.port} --public-url ${options.publicUrl}
 Restart=always
 RestartSec=5
 RestartPreventExitStatus=78
@@ -313,7 +321,7 @@ function initTlsIfNeeded(releaseDir, options) {
     log(`TLS already initialized at ${paths.dir} (skip)`)
     return false
   }
-  const sans = new Set([options.host, osHostname()])
+  const sans = new Set([...options.hosts, osHostname()])
   try {
     sans.add(new URL(options.publicUrl).hostname)
   } catch {
@@ -439,7 +447,7 @@ function printDryRun(options) {
     `install launcher -> ${join(options.root, 'launcher.mjs')}`,
     `install gateway release -> ${join(options.root, 'releases', '<version>')} and relink ${join(options.root, 'current')}`,
     `trust add <dist>/release-signing.pub.pem --root ${options.root}`,
-    `tls init --hub-root ${options.root} --ca-dir ${options.caDir} --san ${options.host} (skip if state/tls exists)`,
+    `tls init --hub-root ${options.root} --ca-dir ${options.caDir} ${options.hosts.map(host => `--san ${host}`).join(' ')} (skip if state/tls exists)`,
   ]
   if (options.noSystemd) {
     steps.push('skip systemd unit (--no-systemd)')
@@ -503,7 +511,7 @@ async function main() {
       [
         '',
         '未启用 systemd。手动启动：',
-        `  "${process.execPath}" "${join(options.root, 'launcher.mjs')}" --root "${options.root}" -- --host ${options.host} --port ${options.port} --public-url ${options.publicUrl}`,
+        `  "${process.execPath}" "${join(options.root, 'launcher.mjs')}" --root "${options.root}" -- ${hostArgs(options)} --port ${options.port} --public-url ${options.publicUrl}`,
         '（gateway 运行后重跑本脚本可上传制品；或去掉 --no-systemd。）',
         '',
       ].join('\n'),

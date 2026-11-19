@@ -24,7 +24,7 @@ export interface AccessPayload {
   controlIp: string
 }
 
-const AUTH_KEY_PATTERN = /^tskey-[A-Za-z0-9_-]{8,512}$/
+const AUTH_KEY_PATTERN = /^(?:tskey|hskey)-[A-Za-z0-9_-]{8,512}$/
 const JOIN_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,256}$/
 const CONTROL_IP_PATTERN = /^[0-9A-Fa-f:.]+$/
 const PIN_PATTERN = /^sha256\/\/[A-Za-z0-9+/=]+$/
@@ -178,7 +178,7 @@ export function buildJoinScript(input: JoinScriptInput): string {
     'JOIN_TOKEN=$(printf \'%s\\n\' "$DECODED" | sed -n \'2p\')',
     'MODE=$(printf \'%s\\n\' "$DECODED" | sed -n \'3p\')',
     'CONTROL_IP=$(printf \'%s\\n\' "$DECODED" | sed -n \'4p\')',
-    'case "$AUTH_KEY" in tskey-*) ;; *) die "接入码中的 authkey 无效" ;; esac',
+    'case "$AUTH_KEY" in tskey-*|hskey-*) ;; *) die "接入码中的 authkey 无效" ;; esac',
     'case "$MODE" in full|net) ;; *) die "接入码中的模式无效" ;; esac',
     'case "$CONTROL_IP" in ""|*[!0-9A-Fa-f:.]*) die "接入码中的入口地址无效" ;; esac',
     'if [ "$MODE" = "full" ]; then',

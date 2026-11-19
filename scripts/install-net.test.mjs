@@ -181,9 +181,9 @@ describe('renderHeadscaleConfig', () => {
 describe('ACL', () => {
   const acl = validateAcl(renderAcl({ user: 'starhive' }))
 
-  it('owns all four tags by the tailnet user', () => {
+  it('owns all four tags by the tailnet user (policy v2 needs the trailing @)', () => {
     for (const tag of ['tag:starhive-hub', 'tag:starhive-device', 'tag:starhive-admin', 'tag:starhive-relay']) {
-      expect(acl.tagOwners[tag]).toEqual(['starhive'])
+      expect(acl.tagOwners[tag]).toEqual(['starhive@'])
     }
   })
 
@@ -216,11 +216,39 @@ describe('ACL', () => {
 describe('derp.yaml', () => {
   it('round-trips regions through render and parse', () => {
     const regions = [
-      { regionId: 900, name: 'magpie', ip: '203.0.113.10', derpPort: 10443, stunPort: 3478 },
-      { regionId: 901, name: 'gomami', ip: '198.51.100.20', derpPort: 443 },
+      {
+        regionId: 900,
+        code: 'magpie',
+        name: '上海',
+        ip: '203.0.113.10',
+        derpPort: 10443,
+        stunPort: 3478,
+        certName: 'sha256-raw:' + 'a'.repeat(64),
+      },
+      { regionId: 901, code: 'gomami', name: '新加坡', ip: '198.51.100.20', derpPort: 443 },
     ]
     const parsed = parseDerpConfig(renderDerpConfig(regions))
     expect(parsed).toEqual(regions)
+  })
+
+  it('renders lowercase keys and the sha256-raw cert pin (headscale v0.29 + IP-only DERP)', () => {
+    const text = renderDerpConfig([
+      {
+        regionId: 900,
+        code: 'magpie',
+        name: '上海',
+        ip: '203.0.113.10',
+        derpPort: 10443,
+        stunPort: 3478,
+        certName: 'sha256-raw:' + 'b'.repeat(64),
+      },
+    ])
+    expect(text).toContain('    regionid: 900')
+    expect(text).toContain('    regioncode: magpie')
+    expect(text).toContain('    nodes:')
+    expect(text).toContain('        derpport: 10443')
+    expect(text).toMatch(new RegExp(`\\n        certname: '?sha256-raw:${'b'.repeat(64)}'?\\n`))
+    expect(text).not.toMatch(/RegionID|DERPPort|HostName/)
   })
 
   it('merges by regionId: replaces the matching region and keeps the others', () => {
