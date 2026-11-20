@@ -1,7 +1,7 @@
 import { createServer as createHttpServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
 import { createConnection } from 'node:net'
-import { lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { createReadStream, lstatSync, realpathSync } from 'node:fs'
 import { extname, resolve, sep } from 'node:path'
 
 import type { Logger } from './types.js'
@@ -27,7 +27,7 @@ export interface ControlFrontOptions {
   requestTimeoutMs?: number
   /** 上游普通响应体上限，默认 4 MiB。 */
   maxResponseBytes?: number
-  /** 单个 bootstrap 文件上限，默认 8 MiB。 */
+  /** 单个 bootstrap 文件上限，默认 128 MiB（tailscale 静态包约 40 MiB）。 */
   maxBootstrapBytes?: number
 }
 
@@ -39,7 +39,7 @@ export interface ControlFront {
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000
 const DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
-const DEFAULT_MAX_BOOTSTRAP_BYTES = 8 * 1024 * 1024
+const DEFAULT_MAX_BOOTSTRAP_BYTES = 128 * 1024 * 1024
 const TAILSCALE_UPGRADE = 'tailscale-control-protocol'
 
 const BOOTSTRAP_TYPES: Record<string, string> = {
@@ -196,18 +196,19 @@ export function createControlFront(options: ControlFrontOptions): ControlFront {
       sendText(res, 404, 'not found')
       return
     }
-    let body: Buffer
-    try {
-      body = readFileSync(realTarget)
-    } catch {
-      sendText(res, 404, 'not found')
-      return
-    }
     res.statusCode = 200
     res.setHeader('content-type', bootstrapType(realTarget))
-    res.setHeader('content-length', body.byteLength)
+    res.setHeader('content-length', stat.size)
     res.setHeader('cache-control', 'no-store')
-    res.end(req.method === 'HEAD' ? undefined : body)
+    if (req.method === 'HEAD') {
+      res.end()
+      return
+    }
+    // 大文件流式发送，不整块读进内存；读失败时直接断开，客户端按截断处理（join.sh 另有 sha256 校验）。
+    const stream = createReadStream(realTarget)
+    stream.on('error', () => res.destroy())
+    res.on('close', () => stream.destroy())
+    stream.pipe(res)
   }
 
   const handleUpgrade = (

@@ -95,6 +95,23 @@ exit 0
 printf 'tar %s\\n' "$*" >> "$ARGV_LOG"
 exit 0
 `,
+    uname: `#!/bin/sh
+case "\${1:-}" in
+  -s) printf '%s\\n' "\${FAKE_UNAME_S:-Linux}" ;;
+  -m) printf '%s\\n' "\${FAKE_UNAME_M:-x86_64}" ;;
+esac
+`,
+    security: `#!/bin/sh
+printf 'security %s\\n' "$*" >> "$ARGV_LOG"
+exit 1
+`,
+    launchctl: `#!/bin/sh
+printf 'launchctl %s\\n' "$*" >> "$ARGV_LOG"
+exit 0
+`,
+    scutil: `#!/bin/sh
+printf 'Test-MacBook\\n'
+`,
   }
   for (const [name, content] of Object.entries(scripts)) {
     const path = join(bin, name)
@@ -114,6 +131,20 @@ function shellEnv(bin: string, logFile: string, extra: Record<string, string> = 
     ARGV_LOG: logFile,
     ...extra,
   }
+}
+
+const DARWIN_PACKAGES = [
+  {
+    platform: 'darwin-arm64' as const,
+    url: 'https://control.hive.internal:8444/bootstrap/tailscale-darwin-arm64.tgz',
+    sha256: 'b'.repeat(64),
+  },
+]
+
+function writeCode(work: string, payload: Parameters<typeof encodeAccessCode>[0]): string {
+  const codeFile = join(work, 'code')
+  writeFileSync(codeFile, encodeAccessCode(payload), { mode: 0o600 })
+  return codeFile
 }
 
 describe('join script', () => {
@@ -154,6 +185,96 @@ describe('join script', () => {
     expect(() => buildJoinScript({ ...SCRIPT_INPUT, bootstrapPin: "sha256//x';" })).toThrow(/pin/)
     expect(() => buildJoinScript({ ...SCRIPT_INPUT, tailscaleSha256: 'zz' })).toThrow(/sha256/)
     expect(() => buildJoinScript({ ...SCRIPT_INPUT, caPem: 'nope' })).toThrow(/CA certificate/)
+    expect(() =>
+      buildJoinScript({ ...SCRIPT_INPUT, darwinPackages: [{ ...DARWIN_PACKAGES[0]!, sha256: 'zz' }] }),
+    ).toThrow(/sha256/)
+    expect(() =>
+      buildJoinScript({ ...SCRIPT_INPUT, darwinPackages: [{ ...DARWIN_PACKAGES[0]!, url: "https://x/'a" }] }),
+    ).toThrow(/tailscale URL/)
+  })
+
+  it('keeps the download path in package URLs and selects the package per platform', () => {
+    const script = buildJoinScript({ ...SCRIPT_INPUT, darwinPackages: DARWIN_PACKAGES })
+    expect(script).toContain(
+      "linux-amd64) TAILSCALE_URL='https://control.hive.internal:8444/bootstrap/tailscale.tgz'",
+    )
+    expect(script).toContain(
+      "darwin-arm64) TAILSCALE_URL='https://control.hive.internal:8444/bootstrap/tailscale-darwin-arm64.tgz'",
+    )
+    const scriptPath = join(tempDir('starhive-join-render-'), 'join.sh')
+    writeFileSync(scriptPath, script)
+    expect(() => execFileSync('sh', ['-n', scriptPath], { stdio: 'pipe' })).not.toThrow()
+  })
+
+  it('joins a Mac in net mode via launchd and the system keychain', () => {
+    const bin = fakeBin()
+    const logFile = join(bin, 'argv.log')
+    const work = tempDir('starhive-join-mac-')
+    const pkg = join(tempDir('starhive-join-pkg-'), 'tailscale.tgz')
+    writeFileSync(pkg, 'fake-package')
+    const scriptPath = writeJoinScript(work, buildJoinScript({ ...SCRIPT_INPUT, darwinPackages: DARWIN_PACKAGES }))
+    const authKey = 'tskey-auth-abcdefgh-12345678'
+    const codeFile = writeCode(work, { authKey, joinToken: '', mode: 'net', controlIp: '203.0.113.10' })
+
+    const result = spawnSync('sh', [scriptPath], {
+      env: shellEnv(bin, logFile, {
+        FAKE_UNAME_S: 'Darwin',
+        FAKE_UNAME_M: 'arm64',
+        FAKE_TAILSCALE_PKG: pkg,
+        STARHIVE_ACCESS_CODE_FILE: codeFile,
+      }),
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).toContain('https://100.64.0.5:8443')
+    const log = readFileSync(logFile, 'utf8')
+    expect(log).toContain('/bootstrap/tailscale-darwin-arm64.tgz')
+    expect(log).toContain('sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain')
+    expect(log).toContain('sudo launchctl bootstrap system /Library/LaunchDaemons/com.tailscale.tailscaled.plist')
+    expect(log).toContain('--hostname=test-macbook')
+    expect(log).not.toContain('systemctl')
+    expect(log).not.toContain('update-ca-certificates')
+    expect(log).not.toContain(authKey)
+  })
+
+  it('refuses full mode on macOS before touching the system', () => {
+    const bin = fakeBin()
+    const logFile = join(bin, 'argv.log')
+    const work = tempDir('starhive-join-mac-full-')
+    const scriptPath = writeJoinScript(work, buildJoinScript({ ...SCRIPT_INPUT, darwinPackages: DARWIN_PACKAGES }))
+    const codeFile = writeCode(work, {
+      authKey: 'tskey-auth-abcdefgh-12345678',
+      joinToken: 'E'.repeat(43),
+      mode: 'full',
+      controlIp: '203.0.113.10',
+    })
+    const result = spawnSync('sh', [scriptPath], {
+      env: shellEnv(bin, logFile, {
+        FAKE_UNAME_S: 'Darwin',
+        FAKE_UNAME_M: 'arm64',
+        STARHIVE_ACCESS_CODE_FILE: codeFile,
+      }),
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain('只加入网络')
+    expect(readFileSync(logFile, 'utf8')).not.toContain('curl')
+  })
+
+  it('tells Mac users when the hub has no macOS package yet', () => {
+    const bin = fakeBin()
+    const logFile = join(bin, 'argv.log')
+    const scriptPath = writeJoinScript(tempDir('starhive-join-mac-nopkg-'), buildJoinScript(SCRIPT_INPUT))
+    const result = spawnSync('sh', [scriptPath], {
+      env: shellEnv(bin, logFile, { FAKE_UNAME_S: 'Darwin', FAKE_UNAME_M: 'x86_64' }),
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain('darwin-amd64')
+    expect(readFileSync(logFile, 'utf8')).not.toContain('sudo')
   })
 
   it('never puts the auth key or join token into argv and succeeds against fakes', async () => {

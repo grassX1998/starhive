@@ -123,6 +123,19 @@ describe('control front', () => {
     expect(missing.status).toBe(404)
   })
 
+  it('streams bootstrap packages larger than the old 8 MiB limit intact', async () => {
+    const bootstrapDir = tempDir('starhive-front-bootstrap-big-')
+    const big = Buffer.alloc(20 * 1024 * 1024)
+    for (let i = 0; i < big.length; i += 4096) big[i] = i % 251
+    writeFileSync(join(bootstrapDir, 'tailscale.tgz'), big)
+
+    const { frontUrl, ca } = await startFront(bootstrapDir)
+    const response = await httpsCall(`${frontUrl}/bootstrap/tailscale.tgz`, { ca })
+    expect(response.status).toBe(200)
+    expect(Number(response.headers['content-length'])).toBe(big.length)
+    expect(response.body.equals(big)).toBe(true)
+  })
+
   it('passes /ts2021 upgrades through, preserving control headers and bytes', async () => {
     const { frontUrl, ca } = await startFront()
     const response = await new Promise<{ status: number; headers: Record<string, string>; socket: Socket }>(

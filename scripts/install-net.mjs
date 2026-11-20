@@ -4,6 +4,8 @@
  *
  *   node scripts/install-net.mjs init [options]
  *   node scripts/install-net.mjs relay add <alias> [options]
+  node scripts/install-net.mjs macos [--net-root <dir>] [--hub-root <dir>] [--dry-run]
+      用固定版本 Go 交叉编译 macOS 版 tailscale（arm64/amd64）放进 bootstrap 目录，并重写 join.sh
  *
  * init（hub-node 本机，无需 root）：
  *   选空闲回环端口 → 签 control 证书 + 预写 derp.yaml（headscale v0.29 拒绝空 DERP map）
@@ -38,7 +40,13 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { buildJoinScript, writeJoinScript } from '../packages/gateway/src/join-script.ts'
+import {
+  buildJoinScript,
+  collectDarwinPackages,
+  DARWIN_PLATFORMS,
+  darwinPackageName,
+  writeJoinScript,
+} from '../packages/gateway/src/join-script.ts'
 import { HeadscaleClient } from '../packages/gateway/src/headscale.ts'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -47,6 +55,9 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const HEADSCALE_VERSION = '0.29.7'
 export const TAILSCALE_VERSION = '1.104.4'
 export const DERPER_VERSION = '1.104.4'
+/** macOS 没有官方 tailscaled 静态包，用固定版本 Go 从源码交叉编译（模块经 GOSUMDB 校验）。 */
+export const GO_VERSION = '1.27.4'
+export const GO_SHA256 = '7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840'
 
 export const DEFAULT_NET_ROOT = join(homedir(), '.local', 'share', 'starhive-net')
 export const DEFAULT_HUB_ROOT = join(homedir(), '.local', 'share', 'starhive-hub')
@@ -918,6 +929,7 @@ function run(command, args, options = {}) {
     stdio: options.stdio ?? 'inherit',
     ...(options.input !== undefined ? { input: options.input } : {}),
     ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.env !== undefined ? { env: options.env } : {}),
   })
 }
 
@@ -1275,6 +1287,7 @@ export async function runInit(options) {
     bootstrapPin: frontPin,
     tailscaleUrl: `${controlUrl}/bootstrap/${DEFAULT_TAILSCALE_PACKAGE}`,
     tailscaleSha256,
+    darwinPackages: options.dryRun ? [] : collectDarwinPackages(hub.bootstrapDir, controlUrl),
     caPem: options.dryRun
       ? '-----BEGIN CERTIFICATE-----\nDRY RUN\n-----END CERTIFICATE-----'
       : readFileSync(hub.caCert, 'utf8'),
@@ -1722,21 +1735,136 @@ async function updateDerpAndHub(options, paths, hub) {
   }
 
   // join.sh 重新渲染（bootstrapPin 与 ca 不变，entries 变化不影响脚本，但保持幂等）
-  const caPem = options.dryRun ? '' : readFileSync(hub.caCert, 'utf8')
   if (!options.dryRun) {
-    const joinScript = renderJoinScript({
-      controlUrl: tailnet.controlUrl,
-      controlHost: tailnet.controlHost,
-      bootstrapPin: tailnet.bootstrapPin,
-      tailscaleUrl: `${tailnet.controlUrl}/bootstrap/${tailnet.tailscalePackage}`,
-      tailscaleSha256: sha256File(join(hub.bootstrapDir, tailnet.tailscalePackage)),
-      caPem,
-      hubTailnetUrl: tailnet.hubTailnetUrl,
-      hubPin: tailnet.hubPin,
-    })
-    writeJoinScript(hub.bootstrapDir, joinScript)
+    rerenderJoinScript(tailnet, hub)
     log('Step 5: join.sh re-rendered')
   }
+}
+
+/** 按 hub config 的 tailnet 段与 bootstrap 目录现状重写 join.sh（hub 启动时也会做同样的事）。 */
+function rerenderJoinScript(tailnet, hub) {
+  const joinScript = renderJoinScript({
+    controlUrl: tailnet.controlUrl,
+    controlHost: tailnet.controlHost,
+    bootstrapPin: tailnet.bootstrapPin,
+    tailscaleUrl: `${tailnet.controlUrl}/bootstrap/${tailnet.tailscalePackage}`,
+    tailscaleSha256: sha256File(join(hub.bootstrapDir, tailnet.tailscalePackage)),
+    darwinPackages: collectDarwinPackages(hub.bootstrapDir, tailnet.controlUrl),
+    caPem: readFileSync(hub.caCert, 'utf8'),
+    hubTailnetUrl: tailnet.hubTailnetUrl,
+    hubPin: tailnet.hubPin,
+  })
+  writeJoinScript(hub.bootstrapDir, joinScript)
+}
+
+/* ------------------------------------------------------------------ */
+/* macos：交叉编译 macOS 版 tailscale 并放进 bootstrap 目录                */
+/* ------------------------------------------------------------------ */
+
+export function parseMacosArgs(argv) {
+  const { flags, positionals } = splitFlags(argv)
+  if (flags.has('--help') || flags.has('-h')) return undefined
+  if (positionals.length > 0) throw new Error(`unexpected argument: ${positionals[0]}`)
+  rejectUnknown(flags, ['--net-root', '--hub-root', '--dry-run'])
+  const options = baseOptions()
+  applyCommonOptions(options, flags)
+  return options
+}
+
+/** Go 工具链装在 <net-root>/toolchain/go<ver>；先校验 sha256 再解压，解压完整后才改名就位。 */
+function ensureGoToolchain(options) {
+  const toolchainDir = join(options.netRoot, 'toolchain')
+  const goRoot = join(toolchainDir, `go${GO_VERSION}`)
+  const goBin = join(goRoot, 'bin', 'go')
+  if (existsSync(goBin)) return goBin
+  const url = `https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz`
+  if (options.dryRun) {
+    log(`[dry-run] download ${url} -> ${goRoot}`)
+    return goBin
+  }
+  mkdirSync(toolchainDir, { recursive: true, mode: 0o700 })
+  const archive = join(toolchainDir, `go${GO_VERSION}.tgz.tmp-${process.pid}`)
+  const staging = `${goRoot}.tmp-${process.pid}`
+  try {
+    execFileSync('curl', ['-fsSL', '--retry', '3', '-o', archive, url], { stdio: 'inherit' })
+    const actual = sha256File(archive)
+    if (actual !== GO_SHA256) throw new Error(`go toolchain sha256 mismatch: ${actual}`)
+    mkdirSync(staging, { recursive: true })
+    execFileSync('tar', ['-xzf', archive, '-C', staging, '--strip-components=1'])
+    renameSync(staging, goRoot)
+  } finally {
+    rmSync(archive, { force: true })
+    rmSync(staging, { recursive: true, force: true })
+  }
+  log(`go toolchain installed: ${goRoot}`)
+  return goBin
+}
+
+function buildDarwinPackages(options, hub, goBin) {
+  const toolchainDir = join(options.netRoot, 'toolchain')
+  const gopath = join(toolchainDir, 'gopath')
+  const { GOBIN: _ignored, ...inherited } = process.env // 交叉编译的 go install 不允许设置 GOBIN
+  const env = {
+    ...inherited,
+    GOPATH: gopath,
+    GOCACHE: join(toolchainDir, 'gocache'),
+    GOTOOLCHAIN: 'local',
+    GOFLAGS: '-trimpath',
+    CGO_ENABLED: '0',
+    GOOS: 'darwin',
+  }
+  for (const platform of DARWIN_PLATFORMS) {
+    const goarch = platform.slice('darwin-'.length)
+    const target = join(hub.bootstrapDir, darwinPackageName(platform))
+    if (options.dryRun) {
+      log(`[dry-run] build tailscale ${TAILSCALE_VERSION} for ${platform} -> ${target}`)
+      continue
+    }
+    run(
+      goBin,
+      [
+        'install',
+        '-ldflags=-s -w',
+        `tailscale.com/cmd/tailscale@v${TAILSCALE_VERSION}`,
+        `tailscale.com/cmd/tailscaled@v${TAILSCALE_VERSION}`,
+      ],
+      { env: { ...env, GOARCH: goarch } },
+    )
+    mkdirSync(hub.bootstrapDir, { recursive: true, mode: 0o700 })
+    const tmp = `${target}.tmp-${process.pid}`
+    try {
+      execFileSync('tar', ['-czf', tmp, '-C', join(gopath, 'bin', `darwin_${goarch}`), 'tailscale', 'tailscaled'])
+      verifyTailscalePackage(tmp)
+      chmodSync(tmp, 0o644)
+      renameSync(tmp, target)
+    } finally {
+      rmSync(tmp, { force: true })
+    }
+    log(`tailscale package: ${target}`)
+  }
+}
+
+export async function runMacos(options) {
+  if (process.platform !== 'linux' || process.arch !== 'x64') {
+    throw new Error('macOS 包只能在 Linux x86_64 的 hub 上构建')
+  }
+  const hub = hubPaths(options.hubRoot)
+  if (!existsSync(hub.config) && !options.dryRun) {
+    throw new Error(`hub config not found: ${hub.config}（先运行 install-net.mjs init）`)
+  }
+  const goBin = ensureGoToolchain(options)
+  buildDarwinPackages(options, hub, goBin)
+  if (options.dryRun) {
+    log(`[dry-run] join.sh re-render -> ${hub.bootstrapDir}/join.sh`)
+    return 0
+  }
+  const tailnet = JSON.parse(readFileSync(hub.config, 'utf8'))?.tailnet
+  if (typeof tailnet !== 'object' || tailnet === null) {
+    throw new Error('hub state/config.json 没有 tailnet 段：先运行 install-net.mjs init')
+  }
+  rerenderJoinScript(tailnet, hub)
+  log('join.sh re-rendered（含 macOS 包）')
+  return 0
 }
 
 export async function runRelayAdd(options) {
@@ -1796,6 +1924,14 @@ export async function main(argv = process.argv.slice(2)) {
         return 0
       }
       return await runRelayAdd(options)
+    }
+    if (command === 'macos') {
+      const options = parseMacosArgs(rest)
+      if (options === undefined) {
+        process.stdout.write(USAGE)
+        return 0
+      }
+      return await runMacos(options)
     }
     process.stderr.write(`unknown command: ${command}\n`)
     return 2

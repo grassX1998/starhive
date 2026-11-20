@@ -6,6 +6,7 @@ import type { TailnetConfig, TailnetEntry } from './config.js'
 import { HeadscaleClient, type HeadscaleNode } from './headscale.js'
 import {
   buildJoinScript,
+  collectDarwinPackages,
   encodeAccessCode,
   writeJoinScript,
   type TailnetMode,
@@ -124,17 +125,17 @@ export class NetService {
     return url.port === '' ? '443' : url.port
   }
 
-  /** 让设备拉取 join.sh 的一行命令（入口可切换）。 */
+  /** 让设备拉取 join.sh 的一行命令（入口可切换）。整体包在子 shell 里：粘进交互终端时 exit 不会关掉用户的 shell。 */
   buildNetCommand(entryName?: string): string {
     const entry = this.entry(entryName)
     const relative = this.config.controlUrl.slice(new URL(this.config.controlUrl).origin.length)
     const bootstrapPath = `${relative}/bootstrap/join.sh`.replace(/\/+/g, '/')
     return [
-      'd=$(mktemp -d)',
+      '(d=$(mktemp -d)',
       `&& curl -fsSk --noproxy '*' --pinnedpubkey ${shq(this.config.bootstrapPin)}`,
       `-o "$d/join.sh" --resolve ${this.config.controlHost}:${this.controlPort()}:${entry.publicIp}`,
       `${shq(`${new URL(this.config.controlUrl).origin}${bootstrapPath}`)}`,
-      '&& sh "$d/join.sh"; rc=$?; rm -rf "$d"; exit $rc',
+      '&& sh "$d/join.sh"; rc=$?; rm -rf "$d"; exit $rc)',
     ].join(' ')
   }
 
@@ -150,6 +151,7 @@ export class NetService {
         bootstrapPin: this.config.bootstrapPin,
         tailscaleUrl: `${this.config.controlUrl}/bootstrap/${encodeURIComponent(this.config.tailscalePackage)}`,
         tailscaleSha256,
+        darwinPackages: collectDarwinPackages(this.bootstrapDir, this.config.controlUrl),
         caPem,
         hubTailnetUrl: this.config.hubTailnetUrl,
         hubPin: this.config.hubPin,
