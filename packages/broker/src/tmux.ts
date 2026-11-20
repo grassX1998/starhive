@@ -40,11 +40,12 @@ export class TmuxOperationError extends Error {
   }
 }
 
-/** kind → 启动命令；shell 缺省为 `$SHELL -l`，codex/claude 缺省为同名命令。 */
+/** kind → 启动命令；shell 缺省为 `$SHELL -l`，codex/claude/opencode 缺省为同名命令。 */
 export interface TmuxCommands {
   shell?: string
   codex?: string
   claude?: string
+  opencode?: string
 }
 
 export interface TmuxManagerOptions {
@@ -240,7 +241,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
   }
 
   /**
-   * 会话启动命令。codex/claude（含自定义命令）经用户登录 shell 启动
+   * 会话启动命令。codex/claude/opencode（含自定义命令）经用户登录 shell 启动
    * （`$SHELL -lc 'exec …'`），以继承用户级 PATH、代理等；shell 会话保持 `$SHELL -l`。
    */
   function launchCommandFor(kind: SessionKind): LaunchCommand {
@@ -253,7 +254,9 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     const override =
       kind === 'codex'
         ? (commands.codex ?? env.STARHIVE_BROKER_CODEX_CMD ?? 'codex')
-        : (commands.claude ?? env.STARHIVE_BROKER_CLAUDE_CMD ?? 'claude')
+        : kind === 'opencode'
+          ? (commands.opencode ?? env.STARHIVE_BROKER_OPENCODE_CMD ?? 'opencode')
+          : (commands.claude ?? env.STARHIVE_BROKER_CLAUDE_CMD ?? 'claude')
     const command = splitCommand(override).map(shellQuote).join(' ')
     return { argv: [loginShell(), '-lc', `exec ${command}`], label: override }
   }

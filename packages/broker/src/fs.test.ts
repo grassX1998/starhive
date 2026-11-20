@@ -1,0 +1,383 @@
+import { createHash } from 'node:crypto'
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import {
+  FS_CHUNK_BYTES,
+  MAX_EDITABLE_FILE_BYTES,
+  type BrokerEvtBody,
+} from '@starhive/protocol'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { FsError, createFsManager, type FsManager, type FsManagerOptions } from './fs.js'
+import { silentLogger } from './log.js'
+import { delay, waitFor } from './test-helpers.js'
+
+const dirs: string[] = []
+
+async function newDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'starhive-broker-fs-'))
+  dirs.push(dir)
+  return dir
+}
+
+function sha256(data: Buffer | string): string {
+  return createHash('sha256').update(data).digest('hex')
+}
+
+function b64(data: Buffer | string): string {
+  return Buffer.from(data).toString('base64')
+}
+
+interface Harness {
+  manager: FsManager
+  events: BrokerEvtBody<'fs.changed'>[]
+}
+
+function createHarness(home: string, overrides: Partial<FsManagerOptions> = {}): Harness {
+  const events: BrokerEvtBody<'fs.changed'>[] = []
+  const manager = createFsManager({
+    home,
+    send: event => events.push(event),
+    logger: silentLogger,
+    watchDebounceMs: 20,
+    ...overrides,
+  })
+  return { manager, events }
+}
+
+async function tempFiles(dir: string): Promise<string[]> {
+  return (await readdir(dir)).filter(name => name.startsWith('.starhive-upload-'))
+}
+
+afterEach(async () => {
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
+})
+
+describe('fs.list / fs.stat', () => {
+  it('目录优先、字典序，并识别 symlink', async () => {
+    const dir = await newDir()
+    await mkdir(join(dir, 'zdir'))
+    await mkdir(join(dir, 'adir'))
+    await writeFile(join(dir, 'b.txt'), 'b')
+    await writeFile(join(dir, 'a.txt'), 'a')
+    await symlink('a.txt', join(dir, 'link'))
+
+    const { manager } = createHarness(dir)
+    const { entries } = await manager.list({ path: dir })
+    expect(entries.map(entry => `${entry.type}:${entry.name}`)).toEqual([
+      'dir:adir',
+      'dir:zdir',
+      'file:a.txt',
+      'file:b.txt',
+      'symlink:link',
+    ])
+    expect(entries.find(entry => entry.name === 'link')?.size).toBe('a.txt'.length)
+  })
+
+  it('stat 返回权限位、sha256、大小与二进制标记', async () => {
+    const dir = await newDir()
+    const textPath = join(dir, 'text.txt')
+    const binaryPath = join(dir, 'binary.bin')
+    await writeFile(textPath, 'hello', { mode: 0o754 })
+    await writeFile(binaryPath, Buffer.from([0x61, 0x00, 0x62]))
+
+    const { manager } = createHarness(dir)
+    const text = await manager.stat({ path: textPath })
+    expect(text.type).toBe('file')
+    expect(text.size).toBe(5)
+    expect(text.mode & 0o777).toBe(0o754)
+    expect(text.isBinary).toBe(false)
+    expect(text.sha256).toBe(sha256('hello'))
+
+    const binary = await manager.stat({ path: binaryPath })
+    expect(binary.isBinary).toBe(true)
+  })
+
+  it('超过可编辑上限的常规文件不计算 sha256', async () => {
+    const dir = await newDir()
+    const path = join(dir, 'large.bin')
+    const handle = await open(path, 'w')
+    try {
+      await handle.truncate(MAX_EDITABLE_FILE_BYTES + 1)
+    } finally {
+      await handle.close()
+    }
+
+    const { manager } = createHarness(dir)
+    const info = await manager.stat({ path })
+    expect(info.size).toBe(MAX_EDITABLE_FILE_BYTES + 1)
+    expect(info.sha256).toBeUndefined()
+  })
+
+  it('不存在的路径返回 NOT_FOUND', async () => {
+    const dir = await newDir()
+    const { manager } = createHarness(dir)
+    await expect(manager.list({ path: join(dir, 'missing') })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    })
+  })
+})
+
+describe('fs.read', () => {
+  it('默认按 FS_CHUNK_BYTES 分块，offset/length 与 eof 正确', async () => {
+    const dir = await newDir()
+    const path = join(dir, 'data.bin')
+    const content = Buffer.alloc(FS_CHUNK_BYTES + 1024)
+    for (let index = 0; index < content.length; index += 1) content[index] = index % 251
+    await writeFile(path, content)
+
+    const { manager } = createHarness(dir)
+    const first = await manager.read({ path })
+    expect(first.totalSize).toBe(content.length)
+    expect(first.eof).toBe(false)
+    expect(Buffer.from(first.data, 'base64').equals(content.subarray(0, FS_CHUNK_BYTES))).toBe(true)
+
+    const second = await manager.read({ path, offset: FS_CHUNK_BYTES })
+    expect(second.eof).toBe(true)
+    expect(Buffer.from(second.data, 'base64').equals(content.subarray(FS_CHUNK_BYTES))).toBe(true)
+
+    const middle = await manager.read({ path, offset: 100, length: 50 })
+    expect(Buffer.from(middle.data, 'base64').equals(content.subarray(100, 150))).toBe(true)
+    expect(middle.eof).toBe(false)
+  })
+
+  it('offset 越过文件尾返回空块且 eof', async () => {
+    const dir = await newDir()
+    const path = join(dir, 'tiny.txt')
+    await writeFile(path, 'abc')
+    const { manager } = createHarness(dir)
+    const chunk = await manager.read({ path, offset: 100 })
+    expect(chunk).toEqual({ data: '', eof: true, totalSize: 3 })
+  })
+})
+
+describe('fs.write* 原子保存', () => {
+  it('新建文件：begin → chunk → commit 写入内容并返回 sha256/mtime', async () => {
+    const dir = await newDir()
+    const path = join(dir, 'new.txt')
+    const { manager } = createHarness(dir)
+
+    const { uploadId } = await manager.writeBegin({ path, baseSha256: null, size: 5 })
+    expect(await tempFiles(dir)).toHaveLength(1)
+    await manager.writeChunk({ uploadId, offset: 0, data: b64('hello') })
+    const result = await manager.writeCommit({ uploadId })
+
+    expect(await readFile(path, 'utf8')).toBe('hello')
+    expect(result.sha256).toBe(sha256('hello'))
+    expect(result.mtimeMs).toBeGreaterThan(0)
+    expect(await tempFiles(dir)).toHaveLength(0)
+  })
+
+  it('baseSha256 不匹配时返回 CONFLICT、保留原文件并删除临时文件', async () => {
+    const dir = await newDir()
+    const path = join(dir, 'conflict.txt')
+    await writeFile(path, 'old')
+    const { manager } = createHarness(dir)
+
+    const baseSha256 = sha256('old')
+    const { uploadId } = await manager.writeBegin({ path, baseSha256, size: 3 })
+    await manager.writeChunk({ uploadId, offset: 0, data: b64('new') })
+    await writeFile(path, 'edited-by-someone-else')
+
+    await expect(manager.writeCommit({ uploadId })).rejects.toMatchObject({ code: 'CONFLICT' })
+    expect(await readFile(path, 'utf8')).toBe('edited-by-someone-else')
+    expect(await tempFiles(dir)).toHaveLength(0)
+    expect(manager.activeUploads()).toBe(0)
+  })
+
+  it('baseSha256 为 null 但目标已存在时返回 CONFLICT', async () => {
+    const dir = await newDir()
+    const path = join(dir, 'exists.txt')
+    await writeFile(path, 'existing')
+    const { manager } = createHarness(dir)
+
+    const { uploadId } = await manager.writeBegin({ path, baseSha256: null, size: 1 })
+    await manager.writeChunk({ uploadId, offset: 0, data: b64('x') })
+    await expect(manager.writeCommit({ uploadId })).rejects.toMatchObject({ code: 'CONFLICT' })
+    expect(await readFile(path, 'utf8')).toBe('existing')
+  })
+
+  it('保存成功且保留已有文件的权限位（模拟生产 UMask=0077）', async () => {
+    const dir = await newDir()
+    const path = join(dir, 'script.sh')
+    await writeFile(path, '#!/bin/sh\n', { mode: 0o755 })
+
+    const previousUmask = process.umask(0o077)
+    try {
+      const { manager } = createHarness(dir)
+      const { uploadId } = await manager.writeBegin({
+        path,
+        baseSha256: sha256('#!/bin/sh\n'),
+        size: 4,
+      })
+      await manager.writeChunk({ uploadId, offset: 0, data: b64('echo') })
+      await manager.writeCommit({ uploadId })
+      expect((await readFile(path, 'utf8'))).toBe('echo')
+      expect((await stat(path)).mode & 0o777).toBe(0o755)
+    } finally {
+      process.umask(previousUmask)
+    }
+  })
+
+  it('chunk 顺序错误与超出声明大小被拒绝', async () => {
+    const dir = await newDir()
+    const path = join(dir, 'a.txt')
+    const { manager } = createHarness(dir)
+    const { uploadId } = await manager.writeBegin({ path, baseSha256: null, size: 2 })
+
+    await expect(
+      manager.writeChunk({ uploadId, offset: 1, data: b64('a') }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+    await manager.writeChunk({ uploadId, offset: 0, data: b64('ab') })
+    await expect(
+      manager.writeChunk({ uploadId, offset: 2, data: b64('c') }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+    await manager.writeAbort({ uploadId })
+  })
+
+  it('并发上传上限与 TTL 清理', async () => {
+    const dir = await newDir()
+    const { manager } = createHarness(dir, { maxUploads: 1, uploadTtlMs: 40 })
+    const first = await manager.writeBegin({
+      path: join(dir, 'one.txt'),
+      baseSha256: null,
+      size: 1,
+    })
+    await expect(
+      manager.writeBegin({ path: join(dir, 'two.txt'), baseSha256: null, size: 1 }),
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' })
+
+    await waitFor(
+      async () => ((await tempFiles(dir)).length === 0 ? true : undefined),
+      2_000,
+      'upload temp expiry',
+    )
+    await expect(
+      manager.writeChunk({ uploadId: first.uploadId, offset: 0, data: b64('x') }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+  })
+})
+
+describe('fs.mkdir / fs.rename / fs.delete', () => {
+  it('递归建目录、重命名、递归删除', async () => {
+    const dir = await newDir()
+    const { manager } = createHarness(dir)
+    const nested = join(dir, 'a', 'b', 'c')
+
+    await expect(manager.mkdir({ path: nested })).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    await manager.mkdir({ path: nested, recursive: true })
+    await writeFile(join(nested, 'file.txt'), 'x')
+
+    const renamed = join(dir, 'moved')
+    await manager.rename({ from: join(dir, 'a'), to: renamed })
+    expect((await readdir(renamed)).includes('b')).toBe(true)
+
+    await expect(manager.delete({ path: renamed })).rejects.toMatchObject({ code: 'CONFLICT' })
+    await manager.delete({ path: renamed, recursive: true })
+    await expect(stat(renamed)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+})
+
+describe('fs.watch', () => {
+  it('文件修改经防抖后推送 modified，unwatch 后不再推送', async () => {
+    const dir = await newDir()
+    const path = join(dir, 'watched.txt')
+    await writeFile(path, 'one')
+    const { manager, events } = createHarness(dir)
+
+    const { watchId } = await manager.watch({ path })
+    await writeFile(path, 'two')
+    await delay(5)
+    await writeFile(path, 'three')
+
+    const event = await waitFor(() => events[0], 2_000, 'fs.changed')
+    expect(event).toMatchObject({ watchId, path, kind: 'modified' })
+    expect(events.length).toBe(1)
+
+    expect(manager.unwatch(watchId)).toBe(true)
+    await writeFile(path, 'four')
+    await delay(150)
+    expect(events).toHaveLength(1)
+  })
+
+  it('文件被 rename 覆盖后仍能收到后续外部修改', async () => {
+    const dir = await newDir()
+    const path = join(dir, 'atomic.txt')
+    await writeFile(path, 'one')
+    const { manager, events } = createHarness(dir)
+    const { watchId } = await manager.watch({ path })
+
+    // 编辑器保存：同目录临时文件 + rename 覆盖目标，不能因此丢掉 watcher。
+    const temp = join(dir, '.starhive-upload-test.tmp')
+    await writeFile(temp, 'two')
+    await rename(temp, path)
+    await waitFor(() => events.length > 0, 2_000, 'rename 覆盖事件')
+    events.length = 0
+
+    await writeFile(path, 'three')
+    const event = await waitFor(() => events[0], 2_000, '覆盖后的外部修改')
+    expect(event).toMatchObject({ watchId, path })
+    expect(['modified', 'renamed']).toContain(event.kind)
+  })
+
+  it('目录 watch 兼容：新建文件报告 created', async () => {
+    const dir = await newDir()
+    const watchedDir = join(dir, 'dir')
+    await mkdir(watchedDir)
+    const { manager, events } = createHarness(dir)
+    await manager.watch({ path: watchedDir })
+
+    const created = join(watchedDir, 'new.txt')
+    await writeFile(created, 'x')
+    const event = await waitFor(() => events[0], 2_000, 'fs.changed created')
+    expect(event).toMatchObject({ path: created, kind: 'created' })
+  })
+
+  it('达到上限返回明确错误，reset 关闭全部 watch', async () => {
+    const dir = await newDir()
+    const first = join(dir, 'first.txt')
+    const second = join(dir, 'second.txt')
+    await writeFile(first, 'a')
+    await writeFile(second, 'b')
+    const { manager, events } = createHarness(dir, { maxWatches: 1 })
+    await manager.watch({ path: first })
+    await expect(manager.watch({ path: second })).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+    expect(manager.activeWatches()).toBe(1)
+
+    await manager.reset()
+    expect(manager.activeWatches()).toBe(0)
+    await writeFile(first, 'changed')
+    await delay(120)
+    expect(events).toHaveLength(0)
+  })
+})
+
+describe('fs.reset 清理未提交上传', () => {
+  it('关闭句柄并删除临时文件，之后 uploadId 失效', async () => {
+    const dir = await newDir()
+    const path = join(dir, 'pending.txt')
+    const { manager } = createHarness(dir)
+    const { uploadId } = await manager.writeBegin({ path, baseSha256: null, size: 3 })
+    await manager.writeChunk({ uploadId, offset: 0, data: b64('abc') })
+    expect(await tempFiles(dir)).toHaveLength(1)
+
+    await manager.reset()
+    expect(await tempFiles(dir)).toHaveLength(0)
+    expect(manager.activeUploads()).toBe(0)
+    await expect(manager.writeCommit({ uploadId })).rejects.toBeInstanceOf(FsError)
+    await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+})

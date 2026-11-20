@@ -9,7 +9,7 @@ export interface DetectToolsOptions {
   timeoutMs?: number
 }
 
-const TOOL_NAMES = ['codex', 'claude'] as const
+const TOOL_NAMES = ['codex', 'claude', 'opencode'] as const
 
 type ToolName = (typeof TOOL_NAMES)[number]
 
@@ -27,14 +27,14 @@ function commandExists(name: ToolName, env: NodeJS.ProcessEnv, timeoutMs: number
 }
 
 /**
- * 检测设备上可用的 agent 工具：`codex` / `claude` 是否在登录 shell 的 PATH 中。
+ * 检测设备上可用的 agent 工具：`codex` / `claude` / `opencode` 是否在登录 shell 的 PATH 中。
  * 超时、shell 不存在等一律视为不可用，不抛错（hello 不能被工具检测拖垮）。
  */
 export async function detectTools(options: DetectToolsOptions = {}): Promise<DeviceTools> {
   const env = options.env ?? process.env
   const timeoutMs = options.timeoutMs ?? 3_000
-  const [codex = false, claude = false] = await Promise.all(
+  const [codex = false, claude = false, opencode = false] = await Promise.all(
     TOOL_NAMES.map(name => commandExists(name, env, timeoutMs)),
   )
-  return { codex, claude }
+  return { codex, claude, opencode }
 }
