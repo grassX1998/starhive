@@ -195,7 +195,8 @@ describe('launcher transaction lifecycle', () => {
     const start = firstEvent(root, 'v2', 'start')
     expect(start).toBeDefined()
     expect(start?.gen).toBe(txn?.gen)
-    expect(logHas(root, 'committed')).toBe(true)
+    // 事务文件先于更新日志落盘，跨进程读取需等待日志追加完成
+    await waitFor(() => logHas(root, 'committed'), 'committed event in update log')
   })
 
   it('relaunches current after exit 75 and commits the new version', async () => {
