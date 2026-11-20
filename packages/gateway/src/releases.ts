@@ -871,13 +871,7 @@ export class ReleasesHub {
     this.emit(updateId)
 
     await mkdir(releasesDir(root), { recursive: true })
-    if (existsSync(targetDir)) {
-      throw new ReleasesError('CONFLICT', `release directory already exists: ${toRef}`)
-    }
-    await extractTarGzStrict({ archive: artifact.tgzPath, destDir: targetDir })
-    await writeFile(join(targetDir, 'manifest.json'), await readFile(artifact.manifestPath), {
-      mode: 0o600,
-    })
+    await this.materializeRelease(targetDir, toRef, artifact)
 
     prepareSwitch({
       root,
@@ -933,6 +927,46 @@ export class ReleasesHub {
     })
     this.deps.logger.info(`gateway switched to ${toRef}; exiting 75 for launcher`)
     process.exit(75)
+  }
+
+  /**
+   * 把 gateway 制品解压到 `<root>/releases/<version>`。
+   *
+   * install-hub 会先把同版本制品解压到 releases/<version>，再交给 launcher；
+   * 因此目录已存在时若内容与制品一致（manifest.json 与已验签制品的原始 manifest
+   * 逐字节相同，且 main.mjs 存在），视为已安装并继续，避免一键更新因目录已存在
+   * 而失败。内容不一致时仍然拒绝。解压顺序保持「先解压、最后写 manifest.json」，
+   * 所以缺 manifest 的目录一定是未完成的解压，不会被误当成已安装。
+   */
+  private async materializeRelease(
+    targetDir: string,
+    toRef: string,
+    artifact: StoredArtifact,
+  ): Promise<void> {
+    const manifestBytes = await readFile(artifact.manifestPath)
+    if (existsSync(targetDir)) {
+      let existingManifest: Buffer
+      try {
+        existingManifest = await readFile(join(targetDir, 'manifest.json'))
+      } catch {
+        throw new ReleasesError(
+          'CONFLICT',
+          `release directory already exists without a readable manifest.json: ${toRef}`,
+        )
+      }
+      if (!existingManifest.equals(manifestBytes) || !existsSync(join(targetDir, 'main.mjs'))) {
+        throw new ReleasesError(
+          'CONFLICT',
+          `release directory already exists with different contents: ${toRef}`,
+        )
+      }
+      this.deps.logger.info(
+        `release ${toRef} already matches ${artifact.name}@${artifact.version}; reusing it`,
+      )
+      return
+    }
+    await extractTarGzStrict({ archive: artifact.tgzPath, destDir: targetDir })
+    await writeFile(join(targetDir, 'manifest.json'), manifestBytes, { mode: 0o600 })
   }
 
   private runSelfCheck(entry: string, dbPath: string): Promise<void> {

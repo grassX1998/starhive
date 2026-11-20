@@ -1,6 +1,6 @@
 import './ensure-build.js'
 
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -284,6 +284,69 @@ process.exit(0)
       ) as { phase: string; reason?: string }
       expect(txn.phase).toBe('rolled_back')
       expect(txn.reason).toContain('selfcheck_failed')
+    } finally {
+      await finish(running)
+    }
+  }, 60000)
+
+  it('reuses a release directory that already matches the artifact (install-hub pre-extracted)', async () => {
+    const running = await startV1()
+    try {
+      const v2 = await deriveArtifactVersion(
+        built.artifact,
+        built.signing,
+        `${built.artifact.version}-v2-pre`,
+      )
+      // 模拟 install-hub：先把同版本制品解压到 releases/<version> 并写入 manifest.json。
+      await materializeRelease(running.root, v2)
+      expect(
+        readFileSync(join(running.root, 'releases', v2.version, 'manifest.json')),
+      ).toEqual(v2.manifestBytes)
+      expect((await uploadArtifact(running.fakeTest, running.cookie, v2)).status).toBe(200)
+
+      const updateId = await triggerUpdate(running, 'gateway', v2.version)
+      const update = await waitUpdateStatus(
+        running.url,
+        running.cookie,
+        updateId,
+        ['succeeded'],
+        30000,
+      )
+      expect(update).toMatchObject({
+        target: 'gateway',
+        from: built.artifact.version,
+        to: v2.version,
+        status: 'succeeded',
+      })
+      expect(readCurrentTarget(running.root)).toBe(`releases/${v2.version}`)
+    } finally {
+      await finish(running)
+    }
+  }, 120000)
+
+  it('refuses a pre-existing release directory whose manifest differs from the artifact', async () => {
+    const running = await startV1()
+    try {
+      const v2 = await deriveArtifactVersion(
+        built.artifact,
+        built.signing,
+        `${built.artifact.version}-v2-mismatch`,
+      )
+      // 目录已存在但内容不是该制品（例如上一次安装解压到一半或被换过）。
+      const dir = join(running.root, 'releases', v2.version)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'manifest.json'), '{"version":"not-the-artifact"}\n')
+      expect((await uploadArtifact(running.fakeTest, running.cookie, v2)).status).toBe(200)
+
+      const updateId = await triggerUpdate(running, 'gateway', v2.version)
+      const update = await waitUpdateStatus(running.url, running.cookie, updateId, ['failed'], 20000)
+      expect(update.status).toBe('failed')
+      expect(update.detail).toContain('different contents')
+
+      // 拒绝在切链之前，current 与运行版本保持不变。
+      expect(readCurrentTarget(running.root)).toBe(`releases/${built.artifact.version}`)
+      const devices = await api(running.gatewayLike, '/api/devices', { cookie: running.cookie })
+      expect(devices.status).toBe(200)
     } finally {
       await finish(running)
     }
