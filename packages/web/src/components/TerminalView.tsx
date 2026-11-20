@@ -3,31 +3,9 @@ import { Terminal } from '@xterm/xterm'
 import { useEffect, useRef, type ReactNode } from 'react'
 
 import type { UiConnection } from '../conn/UiConnection'
+import { useResolvedScheme } from '../hooks/useScheme'
 import type { TerminalTab } from '../state/appState'
-
-const TERMINAL_THEME = {
-  background: '#1b1b1f',
-  foreground: '#d9d9de',
-  cursor: '#d9d9de',
-  cursorAccent: '#1b1b1f',
-  selectionBackground: 'rgba(255,255,255,0.18)',
-  black: '#1b1b1f',
-  red: '#d0574c',
-  green: '#2f9a5e',
-  yellow: '#d39a35',
-  blue: '#8fb7e8',
-  magenta: '#b58bd6',
-  cyan: '#67b8b0',
-  white: '#d9d9de',
-  brightBlack: '#8e8e96',
-  brightRed: '#e0786d',
-  brightGreen: '#4fbb7e',
-  brightYellow: '#e7b45a',
-  brightBlue: '#a9c9ef',
-  brightMagenta: '#c8a4e3',
-  brightCyan: '#84cfc7',
-  brightWhite: '#f1f1f4',
-}
+import { terminalThemeFor } from './terminalTheme'
 
 export interface TerminalViewProps {
   tab: TerminalTab
@@ -44,6 +22,9 @@ export function TerminalView({ tab, active, connection }: TerminalViewProps): Re
   statusRef.current = tab.status
   const activeRef = useRef(active)
   activeRef.current = active
+  const scheme = useResolvedScheme()
+  const schemeRef = useRef(scheme)
+  schemeRef.current = scheme
 
   useEffect(() => {
     const host = hostRef.current
@@ -54,7 +35,9 @@ export function TerminalView({ tab, active, connection }: TerminalViewProps): Re
       lineHeight: 1.2,
       cursorBlink: true,
       scrollback: 5000,
-      theme: TERMINAL_THEME,
+      theme: terminalThemeFor(schemeRef.current),
+      // 浅色档下 TUI 常输出浅灰/浅黄，尽量把 16 色拉到可读对比度。
+      minimumContrastRatio: 4.5,
       allowProposedApi: true,
       // FitAddon 会给未启用的 overview ruler 固定预留 14px，导致右侧多出一块空白。
       // 我们不用 overview ruler，用极小宽度让它按真实内容区计算列数。
@@ -116,6 +99,14 @@ export function TerminalView({ tab, active, connection }: TerminalViewProps): Re
       fitRef.current = null
     }
   }, [connection, tab.key])
+
+  useEffect(() => {
+    const terminal = terminalRef.current
+    // 测试替身可能没有 options；真实 xterm 上始终存在。
+    if (terminal !== null && terminal.options !== undefined) {
+      terminal.options.theme = terminalThemeFor(scheme)
+    }
+  }, [scheme])
 
   useEffect(() => {
     if (!active) return

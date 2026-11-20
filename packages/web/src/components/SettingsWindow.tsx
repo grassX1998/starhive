@@ -9,6 +9,7 @@ import { useEffect, useRef, useState, type DragEvent as ReactDragEvent, type Rea
 import type { BrokerConfigParams, GatewayInfoResponse } from '../api/types'
 
 import {
+  APPEARANCE_UI,
   formatMegabytes,
   formatSeconds,
   relativeTime,
@@ -17,7 +18,10 @@ import {
 } from '../copy'
 import { Icon, type IconName } from '../icons'
 import { isMac } from '../hooks/useHotkeys'
+import { useSchemePref } from '../hooks/useScheme'
 import type { PrefsPane } from '../state/appState'
+import { setSchemePref } from '../state/appearance'
+import type { SchemePref } from '../state/persistence'
 import { Modal } from './Modal'
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
@@ -102,12 +106,19 @@ const NAV: Array<{ pane: PrefsPane; label: string; icon: IconName }> = [
   { pane: 'account', label: '账户', icon: 'key' },
 ]
 
+const SCHEME_OPTIONS: Array<{ value: SchemePref; label: string }> = [
+  { value: 'light', label: APPEARANCE_UI.light },
+  { value: 'dark', label: APPEARANCE_UI.dark },
+  { value: 'system', label: APPEARANCE_UI.system },
+]
+
 function envValue(value: number | undefined, convert: (value: number) => number): string {
   return value === undefined ? '' : String(Math.round(convert(value) * 10) / 10)
 }
 
 function GeneralPane(props: SettingsWindowProps): ReactNode {
   const params = props.config?.params
+  const schemePref = useSchemePref()
   const [heartbeat, setHeartbeat] = useState(() => envValue(params?.heartbeatIntervalMs, ms => ms / 1000))
   const [offline, setOffline] = useState(() => envValue(params?.onlineTimeoutMs, ms => ms / 1000))
   const [buffer, setBuffer] = useState(() =>
@@ -145,6 +156,27 @@ function GeneralPane(props: SettingsWindowProps): ReactNode {
     <>
       <h3>通用</h3>
       <p className="muted small">修改后立即生效，无需重启。</p>
+      <div className="grp">
+        <div className="gi">
+          <div className="l">
+            {APPEARANCE_UI.label}
+            <small>{APPEARANCE_UI.hint}</small>
+          </div>
+          <div className="chips" role="group" aria-label={APPEARANCE_UI.optionsLabel}>
+            {SCHEME_OPTIONS.map(item => (
+              <button
+                key={item.value}
+                type="button"
+                className={`chip${schemePref === item.value ? ' on' : ''}`}
+                aria-pressed={schemePref === item.value}
+                onClick={() => setSchemePref(item.value)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
       <div className="grp">
         <div className="gi">
           <div className="l">

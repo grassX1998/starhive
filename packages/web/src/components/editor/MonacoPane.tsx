@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 
-import { languageForPath, monaco } from './monacoSetup'
+import { useResolvedScheme } from '../../hooks/useScheme'
+import { languageForPath, monaco, monacoThemeFor } from './monacoSetup'
 
 export interface MonacoPaneProps {
   mode: 'editor' | 'diff'
@@ -15,7 +16,6 @@ export interface MonacoPaneProps {
 }
 
 const EDITOR_OPTIONS = {
-  theme: 'starhive-dark',
   fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
   fontSize: 13,
   lineHeight: 20,
@@ -42,9 +42,17 @@ export default function MonacoPane(props: MonacoPaneProps): ReactNode {
   const modifiedRef = useRef<monaco.editor.ITextModel | null>(null)
   const changeRef = useRef(props.onChange)
   changeRef.current = props.onChange
+  const scheme = useResolvedScheme()
+  const theme = monacoThemeFor(scheme)
+  const themeRef = useRef(theme)
+  themeRef.current = theme
 
   const path = props.path
   const language = languageForPath(path)
+
+  useEffect(() => {
+    monaco.editor.setTheme(theme)
+  }, [theme])
 
   useEffect(() => {
     const host = hostRef.current
@@ -52,6 +60,7 @@ export default function MonacoPane(props: MonacoPaneProps): ReactNode {
     if (props.mode === 'diff') {
       const diff = monaco.editor.createDiffEditor(host, {
         ...EDITOR_OPTIONS,
+        theme: themeRef.current,
         readOnly: true,
         renderSideBySide: props.renderSideBySide ?? true,
         originalEditable: false,
@@ -73,6 +82,7 @@ export default function MonacoPane(props: MonacoPaneProps): ReactNode {
     }
     const editor = monaco.editor.create(host, {
       ...EDITOR_OPTIONS,
+      theme: themeRef.current,
       value: props.value ?? '',
       language,
       readOnly: props.readOnly ?? false,
