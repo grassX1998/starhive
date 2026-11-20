@@ -112,7 +112,9 @@ export async function buildSystemBundles(baseDir: string): Promise<SystemBundles
     mkdirSync(out, { recursive: true })
     execFileSync(
       process.execPath,
-      [BUILD_RELEASE_SCRIPT, '--out', out, '--key', keyPath, '--version-suffix', suffix],
+      [BUILD_RELEASE_SCRIPT, '--out', out, '--key', keyPath, '--version-suffix', suffix,
+        // 系统 e2e 只需要本机 linux-x64 制品，避免测试触发跨平台下载。
+        '--platform', 'linux-x64'],
       { cwd: REPO_ROOT, env: { ...process.env, HOME: home }, stdio: 'pipe' },
     )
   }
