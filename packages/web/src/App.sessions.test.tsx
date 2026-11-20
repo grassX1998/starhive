@@ -79,7 +79,10 @@ describe('侧栏与标签', () => {
     act(() => within(sidebar).getByText('Claude · starhive').click())
     await waitFor(() => expect(screen.getAllByRole('tab')[0]).toHaveAttribute('aria-selected', 'true'))
     expect(screen.getAllByRole('tab')).toHaveLength(2)
-    expect(socket.requests().filter(frame => frame.op === 'term.open')).toHaveLength(2)
+    // 只挂载可见终端：切走归还 channel（term.close），切回按新挂载策略重新 attach；
+    // 两个会话各 attach 一次，加上切回 Claude 的重新 attach，共 3 次。
+    expect(socket.requests().filter(frame => frame.op === 'term.open')).toHaveLength(3)
+    expect(socket.requests().filter(frame => frame.op === 'term.close')).toHaveLength(2)
   })
 
   it('新会话点一下即创建并打开，目录记忆优先于 home', async () => {

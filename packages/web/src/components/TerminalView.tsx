@@ -11,10 +11,15 @@ export interface TerminalViewProps {
   tab: TerminalTab
   active: boolean
   connection: UiConnection
+  /**
+   * 显式请求聚焦（递增即聚焦一次）。与 active 分开：重连或重新可见不抢焦点，
+   * 只有用户明确选中/展开时才传入新的值。
+   */
+  focusRequest?: number
 }
 
 /** xterm + fit：二进制帧收发、resize 防抖；非正常状态不接受输入。 */
-export function TerminalView({ tab, active, connection }: TerminalViewProps): ReactNode {
+export function TerminalView({ tab, active, connection, focusRequest = 0 }: TerminalViewProps): ReactNode {
   const hostRef = useRef<HTMLDivElement>(null)
   const terminalRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
@@ -138,6 +143,18 @@ export function TerminalView({ tab, active, connection }: TerminalViewProps): Re
     }, 0)
     return () => clearTimeout(timer)
   }, [active, connection, tab.key])
+
+  // 可见期间再次请求聚焦（如在标签上再次点击）；挂载时的初始化不重复聚焦。
+  const lastFocusRequest = useRef(focusRequest)
+  useEffect(() => {
+    if (focusRequest === lastFocusRequest.current) return
+    lastFocusRequest.current = focusRequest
+    if (!active) return
+    const timer = setTimeout(() => {
+      terminalRef.current?.focus()
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [active, focusRequest])
 
   return (
     <div
