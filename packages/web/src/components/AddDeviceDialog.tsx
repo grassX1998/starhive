@@ -220,7 +220,7 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
                       requestToken(entry, next)
                     }}
                   />
-                  <span className="small">只加入网络（不安装设备服务）</span>
+                  <span className="small">只加入网络（不安装设备服务；Mac 请勾选）</span>
                 </label>
               </div>
             ) : null}

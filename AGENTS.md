@@ -26,6 +26,8 @@
 - hub 安装/升级安装：`node scripts/install-hub.mjs --root ~/.local/share/starhive-hub --host 10.156.217.13 --host 100.64.0.3 --port 8443 --public-url https://100.64.0.3:8443`（幂等；`--dry-run` 先看步骤）。**两个 `--host` 都要带**，否则 unit 会退回只听 ZT；写完 unit 后要显式 `systemctl --user restart starhive-hub`（`enable --now` 不会重启已在运行的 unit）。
 - 组网安装：`node scripts/install-net.mjs init …` 与 `relay add <ssh别名> --public-ip … --derp-port … --region-id … --label …`（幂等，`--dry-run`）。新增中继就是再跑一次 `relay add`。
 - 新设备接入：Web「添加设备」复制入网命令到目标机运行，提示时粘贴接入码（需要 sudo、curl、tmux；一次性、1 小时有效）。只给浏览器机器入网就勾选「只加入网络」。
+- macOS 入网：只支持「只加入网络」（Apple Silicon / Intel）。macOS 没有官方 tailscaled 静态包，`node scripts/install-net.mjs macos` 用固定版本 Go（装在 `~/.local/share/starhive-net/toolchain`）交叉编译放进 bootstrap 目录并重写 join.sh；升级 `TAILSCALE_VERSION` 后要重跑。Mac 上不能同时装 Tailscale App / Homebrew 版；CA 进系统钥匙串会弹窗，必须在 Mac 本机终端运行。
+- 改了 net-front 代码（`controlFront.ts`）后，除升级 hub 外还要 `systemctl --user restart starhive-net-front`（它不随 hub 重启）。
 - 日常升级：`node scripts/build-release.mjs --out <dir> --only broker`（或 gateway）→ Web 设置「版本与更新」上传 → 点「↑」一键更新。会话不断，坏版本会自动回滚。
 - 重启 broker unit 不影响会话（会话属于 `starhive-tmux.service`）；停止 `starhive-tmux.service` 会结束该设备的全部会话。
 - 健康检查：`systemctl --user is-active starhive-hub starhive-headscale starhive-net-front 'starhive-net-tunnel@*'`；`ss -ltn | grep -E '8443|18443|18080'`；`tailscale status`、`tailscale netcheck`。
