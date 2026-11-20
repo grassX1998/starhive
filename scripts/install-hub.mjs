@@ -344,9 +344,9 @@ function writeUnit(options) {
   writeFileSync(file, unitContent(options), { mode: 0o644 })
   log(`wrote ${file}`)
   execFileSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'inherit' })
-  execFileSync('systemctl', ['--user', 'enable', '--now', 'starhive-hub.service'], {
-    stdio: 'inherit',
-  })
+  execFileSync('systemctl', ['--user', 'enable', 'starhive-hub.service'], { stdio: 'inherit' })
+  // 必须 restart：enable --now 不会重启已在运行的旧 gateway，后续上传会落到旧进程（旧进程不懂平台隔离）。
+  execFileSync('systemctl', ['--user', 'restart', 'starhive-hub.service'], { stdio: 'inherit' })
 }
 
 function httpsRequestJson(url, { method = 'GET', headers = {}, body, caPem, timeoutMs = 5000 } = {}) {
@@ -393,7 +393,7 @@ async function waitHealthy(options) {
   }
 }
 
-async function uploadArtifacts(options) {
+async function uploadArtifacts(options, expectedGatewayVersion) {
   const caPem = readFileSync(tlsStatePaths(options.root).ca, 'utf8')
   const tokenFile = join(options.root, 'state', 'admin-token')
   const adminToken = process.env.STARHIVE_ADMIN_TOKEN ?? readFileSync(tokenFile, 'utf8').trim()
@@ -409,6 +409,15 @@ async function uploadArtifacts(options) {
   const session = cookies.find((value) => value.startsWith('starhive_session='))
   if (session === undefined) throw new Error('admin login did not set starhive_session')
   const cookie = session.split(';')[0]
+
+  // 只向刚装好的 gateway 上传：版本不符说明仍是旧进程，拒绝上传以免制品落进不懂平台隔离的旧版存储。
+  const info = await httpsRequestJson(`${options.publicUrl}/api/gateway`, { caPem, headers: { cookie } })
+  const running = info.status === 200 ? JSON.parse(info.body.toString('utf8')).version : undefined
+  if (running !== expectedGatewayVersion) {
+    throw new Error(
+      `running gateway is ${running ?? 'unknown'}, expected ${expectedGatewayVersion}; refusing to upload artifacts`,
+    )
+  }
 
   for (const kind of ['broker', 'runtime', 'launcher']) {
     const artifact = latestArtifact(options.dist, kind)
@@ -453,7 +462,7 @@ function printDryRun(options) {
     steps.push('skip systemd unit (--no-systemd)')
   } else {
     steps.push(`write ${join(unitDir(), 'starhive-hub.service')}`)
-    steps.push('systemctl --user daemon-reload && systemctl --user enable --now starhive-hub.service')
+    steps.push('systemctl --user daemon-reload && systemctl --user enable starhive-hub.service && systemctl --user restart starhive-hub.service')
     steps.push(`wait healthy at ${options.publicUrl}`)
     steps.push('upload runtime/launcher/broker artifacts to /api/artifacts')
   }
@@ -521,7 +530,7 @@ async function main() {
 
   writeUnit(options)
   await waitHealthy(options)
-  await uploadArtifacts(options)
+  await uploadArtifacts(options, gatewayArtifact.version)
 
   process.stdout.write(
     [
