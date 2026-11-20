@@ -1,0 +1,135 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  DEVICE_CAPS,
+  ERROR_CODES,
+  PROTOCOL_MIN_SUPPORTED,
+  PROTOCOL_VERSION,
+  SESSION_KINDS,
+  deviceCapsSchema,
+  deviceHasCap,
+  deviceSummarySchema,
+  deviceToolsSchema,
+  helloBodySchema,
+  parseBrokerFrame,
+  protocolErrorSchema,
+  sessionInfoSchema,
+  sha256HexSchema,
+} from './index.js'
+
+const helloV1 = {
+  protocol: 1,
+  version: '0.1.0-abc12345',
+  hostname: 'devbox',
+  os: 'linux',
+  arch: 'x64',
+  home: '/home/user',
+  tools: { codex: true, claude: false },
+}
+
+describe('协议版本与常量', () => {
+  it('v2：gateway 仍接受 v1 broker', () => {
+    expect(PROTOCOL_VERSION).toBe(2)
+    expect(PROTOCOL_MIN_SUPPORTED).toBe(1)
+    expect(PROTOCOL_MIN_SUPPORTED).toBeLessThanOrEqual(PROTOCOL_VERSION)
+  })
+})
+
+describe('能力协商 caps', () => {
+  it('DEVICE_CAPS 为 fs/git/chat', () => {
+    expect(DEVICE_CAPS).toEqual(['fs', 'git', 'chat'])
+  })
+
+  it('接受全部能力与省略 caps 的 hello', () => {
+    expect(helloBodySchema.safeParse({ ...helloV1, caps: [...DEVICE_CAPS] }).success).toBe(true)
+    expect(helloBodySchema.safeParse(helloV1).success).toBe(true)
+    expect(parseBrokerFrame(JSON.stringify({ t: 'req', id: 1, op: 'hello', body: helloV1 })).ok).toBe(
+      true,
+    )
+  })
+
+  it('拒绝未知能力与多余字段', () => {
+    expect(helloBodySchema.safeParse({ ...helloV1, caps: ['fs', 'shell'] }).success).toBe(false)
+    expect(helloBodySchema.safeParse({ ...helloV1, caps: ['fs'], extra: true }).success).toBe(false)
+    expect(deviceCapsSchema.safeParse(['fs', 'fs', 'git', 'chat']).success).toBe(false)
+    expect(deviceCapsSchema.safeParse(['fs', 'fs']).success).toBe(false)
+  })
+
+  it('deviceHasCap：缺 caps（旧 broker）视为不支持', () => {
+    expect(deviceHasCap(['fs', 'git'], 'fs')).toBe(true)
+    expect(deviceHasCap(['fs'], 'chat')).toBe(false)
+    expect(deviceHasCap(undefined, 'fs')).toBe(false)
+  })
+
+  it('DeviceSummary.caps 可选且可省略', () => {
+    const base = {
+      deviceId: 'dev-1',
+      hostname: 'devbox',
+      os: 'linux',
+      arch: 'x64',
+      version: '0.1.0-abc12345',
+      status: 'online',
+      lastSeenAt: null,
+    }
+    expect(deviceSummarySchema.safeParse(base).success).toBe(true)
+    expect(deviceSummarySchema.safeParse({ ...base, caps: ['fs', 'git', 'chat'] }).success).toBe(
+      true,
+    )
+    expect(deviceSummarySchema.safeParse({ ...base, caps: ['nope'] }).success).toBe(false)
+  })
+})
+
+describe('设备工具与 opencode', () => {
+  it('解析旧 broker 的 {codex,claude}', () => {
+    const parsed = deviceToolsSchema.safeParse({ codex: false, claude: true })
+    expect(parsed.success).toBe(true)
+    if (parsed.success) {
+      expect(parsed.data).toEqual({ codex: false, claude: true })
+    }
+  })
+
+  it('接受 opencode 且仍是 strict', () => {
+    expect(deviceToolsSchema.safeParse({ codex: true, claude: true, opencode: false }).success).toBe(
+      true,
+    )
+    expect(
+      deviceToolsSchema.safeParse({ codex: true, claude: true, opencode: false, gemini: true })
+        .success,
+    ).toBe(false)
+  })
+
+  it('SESSION_KINDS 含 opencode，旧值保持不变', () => {
+    expect(SESSION_KINDS).toEqual(['shell', 'codex', 'claude', 'opencode'])
+  })
+
+  it('会话信息接受 opencode 类型', () => {
+    const session = {
+      name: 'opencode-abc123-def456',
+      kind: 'opencode',
+      cwd: '/home/user/project',
+      createdAt: '2026-11-20T03:00:00.000Z',
+      pid: 4242,
+      attachedClients: 0,
+    }
+    expect(sessionInfoSchema.safeParse(session).success).toBe(true)
+    expect(sessionInfoSchema.safeParse({ ...session, kind: 'gemini' }).success).toBe(false)
+  })
+})
+
+describe('错误码与 sha256', () => {
+  it('ERROR_CODES 含 UNSUPPORTED_BY_DEVICE 且可用于错误体', () => {
+    expect(ERROR_CODES).toContain('UNSUPPORTED_BY_DEVICE')
+    expect(
+      protocolErrorSchema.safeParse({
+        code: 'UNSUPPORTED_BY_DEVICE',
+        message: 'device does not support fs',
+      }).success,
+    ).toBe(true)
+  })
+
+  it('sha256HexSchema 只接受 64 位小写十六进制', () => {
+    expect(sha256HexSchema.safeParse('a'.repeat(64)).success).toBe(true)
+    expect(sha256HexSchema.safeParse('A'.repeat(64)).success).toBe(false)
+    expect(sha256HexSchema.safeParse('a'.repeat(63)).success).toBe(false)
+  })
+})

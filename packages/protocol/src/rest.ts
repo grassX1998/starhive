@@ -6,6 +6,7 @@ import {
   nonEmptyStringSchema,
   sessionInfoSchema,
   sessionKindSchema,
+  sha256HexSchema,
   timestampSchema,
   updateAvailableSchema,
   updateRecordSchema,
@@ -231,8 +232,8 @@ export const updateResponseSchema = z.object({ update: updateRecordSchema }).str
 
 export type UpdateResponse = z.infer<typeof updateResponseSchema>
 
-/** 制品 sha256：64 位小写十六进制。 */
-export const sha256Schema = z.string().regex(/^[0-9a-f]{64}$/, 'sha256 must be 64 lowercase hex chars')
+/** 制品 sha256：64 位小写十六进制（与 common.sha256HexSchema 同一定义）。 */
+export const sha256Schema = sha256HexSchema
 
 /** 制品协议区间：gateway/broker 只接受 [min, max] 内的 PROTOCOL_VERSION。 */
 export const protocolRangeSchema = z

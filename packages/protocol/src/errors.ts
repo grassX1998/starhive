@@ -12,6 +12,8 @@ export const ERROR_CODES = [
   'CONFLICT',
   'SERVICE_UNAVAILABLE',
   'INTERNAL',
+  /** 设备（旧 broker）未上报对应能力（fs/git/chat）；gateway 在转发前拒绝。 */
+  'UNSUPPORTED_BY_DEVICE',
 ] as const
 
 export type ErrorCode = (typeof ERROR_CODES)[number]

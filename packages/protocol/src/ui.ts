@@ -5,11 +5,60 @@ import {
   emptyObjectSchema,
   execExitReasonSchema,
   execStreamSchema,
+  filePathSchema,
   nonEmptyStringSchema,
   termClosedReasonSchema,
   updateRecordSchema,
   u32Schema,
 } from './common.js'
+import {
+  chatApproveBodySchema,
+  chatCloseBodySchema,
+  chatCreateBodySchema,
+  chatCreateResponseSchema,
+  chatEventBodySchema,
+  chatIdSchema,
+  chatInterruptBodySchema,
+  chatListBodySchema,
+  chatListResponseSchema,
+  chatSendBodySchema,
+  chatSeqSchema,
+  chatSetModeBodySchema,
+  chatSubscribeBodySchema,
+  chatUnsubscribeBodySchema,
+} from './chat.js'
+import {
+  fsChangedBodySchema,
+  fsDeleteBodySchema,
+  fsListBodySchema,
+  fsListResponseSchema,
+  fsMkdirBodySchema,
+  fsReadBodySchema,
+  fsReadResponseSchema,
+  fsRenameBodySchema,
+  fsStatBodySchema,
+  fsStatResponseSchema,
+  fsUnwatchBodySchema,
+  fsWatchBodySchema,
+  fsWatchResponseSchema,
+  fsWriteAbortBodySchema,
+  fsWriteBeginBodySchema,
+  fsWriteBeginResponseSchema,
+  fsWriteChunkBodySchema,
+  fsWriteCommitBodySchema,
+  fsWriteCommitResponseSchema,
+  gitBranchesBodySchema,
+  gitBranchesResponseSchema,
+  gitCheckoutBodySchema,
+  gitCommitBodySchema,
+  gitDiffBaseBodySchema,
+  gitDiffBaseResponseSchema,
+  gitDiscardBodySchema,
+  gitStageBodySchema,
+  gitStatusBodySchema,
+  gitStatusResponseSchema,
+  gitUnstageBodySchema,
+} from './broker.js'
 import { protocolErrorSchema, type ProtocolError } from './errors.js'
 import {
   envelopeSchema,
@@ -40,12 +89,66 @@ export const resumeTerminalSchema = z
   })
   .strict()
 
-/** /ws/ui 重连后的 resume：重新订阅设备/升级，并请求 gateway 重开终端。 */
+/** 一个待恢复的 fs.watch（只带 path，watchId 由 gateway/broker 重新分配）。 */
+export const resumeWatchSchema = z
+  .object({
+    deviceId: nonEmptyStringSchema,
+    path: filePathSchema,
+  })
+  .strict()
+
+export const resumedWatchSchema = z
+  .object({
+    deviceId: nonEmptyStringSchema,
+    path: filePathSchema,
+    watchId: nonEmptyStringSchema,
+  })
+  .strict()
+
+export const failedWatchSchema = z
+  .object({
+    deviceId: nonEmptyStringSchema,
+    path: filePathSchema,
+    error: protocolErrorSchema,
+  })
+  .strict()
+
+/** 一个待恢复的对话订阅：只回放 seq > fromSeq 的事件。 */
+export const resumeChatSchema = z
+  .object({
+    deviceId: nonEmptyStringSchema,
+    chatId: chatIdSchema,
+    fromSeq: chatSeqSchema,
+  })
+  .strict()
+
+export const resumedChatSchema = z
+  .object({
+    deviceId: nonEmptyStringSchema,
+    chatId: chatIdSchema,
+  })
+  .strict()
+
+export const failedChatSchema = z
+  .object({
+    deviceId: nonEmptyStringSchema,
+    chatId: chatIdSchema,
+    error: protocolErrorSchema,
+  })
+  .strict()
+
+/**
+ * /ws/ui 重连后的 resume：重新订阅设备/升级，并请求 gateway 重开终端、watch 与对话订阅。
+ * watches/chats 为 v2 新增可选字段：旧 Web 不发送，gateway 也不回传对应字段
+ * （旧 Web 的 strict 响应 schema 不认识这些字段）。
+ */
 export const resumeBodySchema = z
   .object({
     deviceIds: z.array(nonEmptyStringSchema).optional(),
     updateIds: z.array(nonEmptyStringSchema).optional(),
     terminals: z.array(resumeTerminalSchema).optional(),
+    watches: z.array(resumeWatchSchema).optional(),
+    chats: z.array(resumeChatSchema).optional(),
   })
   .strict()
 
@@ -72,6 +175,12 @@ export const resumeResponseSchema = z
     updates: z.array(updateRecordSchema),
     terminals: z.array(resumedTerminalSchema),
     failedTerminals: z.array(failedTerminalSchema).optional(),
+    /** 仅在请求带 watches 时出现。 */
+    watches: z.array(resumedWatchSchema).optional(),
+    failedWatches: z.array(failedWatchSchema).optional(),
+    /** 仅在请求带 chats 时出现；事件回放走 chat.event。 */
+    chats: z.array(resumedChatSchema).optional(),
+    failedChats: z.array(failedChatSchema).optional(),
   })
   .strict()
 
@@ -129,6 +238,75 @@ export const uiTermClosedBodySchema = z
   .strict()
 
 export const uiUpdateStatusBodySchema = z.object({ update: updateRecordSchema }).strict()
+
+// ---------------------------------------------------------------------------
+// fs / git / chat（浏览器侧：body 在 broker 侧 schema 上追加 deviceId）
+// ---------------------------------------------------------------------------
+
+const withDeviceId = <T extends z.ZodObject<z.ZodRawShape>>(schema: T) =>
+  schema.extend({ deviceId: nonEmptyStringSchema })
+
+export const uiFsListBodySchema = withDeviceId(fsListBodySchema)
+export const uiFsListResponseSchema = fsListResponseSchema
+
+export const uiFsStatBodySchema = withDeviceId(fsStatBodySchema)
+export const uiFsStatResponseSchema = fsStatResponseSchema
+
+export const uiFsReadBodySchema = withDeviceId(fsReadBodySchema)
+export const uiFsReadResponseSchema = fsReadResponseSchema
+
+export const uiFsWriteBeginBodySchema = withDeviceId(fsWriteBeginBodySchema)
+export const uiFsWriteBeginResponseSchema = fsWriteBeginResponseSchema
+
+export const uiFsWriteChunkBodySchema = withDeviceId(fsWriteChunkBodySchema)
+export const uiFsWriteCommitBodySchema = withDeviceId(fsWriteCommitBodySchema)
+export const uiFsWriteCommitResponseSchema = fsWriteCommitResponseSchema
+export const uiFsWriteAbortBodySchema = withDeviceId(fsWriteAbortBodySchema)
+
+export const uiFsMkdirBodySchema = withDeviceId(fsMkdirBodySchema)
+export const uiFsRenameBodySchema = withDeviceId(fsRenameBodySchema)
+export const uiFsDeleteBodySchema = withDeviceId(fsDeleteBodySchema)
+
+export const uiFsWatchBodySchema = withDeviceId(fsWatchBodySchema)
+export const uiFsWatchResponseSchema = fsWatchResponseSchema
+export const uiFsUnwatchBodySchema = withDeviceId(fsUnwatchBodySchema)
+
+/** gateway→browser 的文件变化事件：追加 deviceId 便于多设备路由。 */
+export const uiFsChangedBodySchema = withDeviceId(fsChangedBodySchema)
+
+export const uiGitStatusBodySchema = withDeviceId(gitStatusBodySchema)
+export const uiGitStatusResponseSchema = gitStatusResponseSchema
+
+export const uiGitDiffBaseBodySchema = withDeviceId(gitDiffBaseBodySchema)
+export const uiGitDiffBaseResponseSchema = gitDiffBaseResponseSchema
+
+export const uiGitStageBodySchema = withDeviceId(gitStageBodySchema)
+export const uiGitUnstageBodySchema = withDeviceId(gitUnstageBodySchema)
+export const uiGitDiscardBodySchema = withDeviceId(gitDiscardBodySchema)
+export const uiGitCommitBodySchema = withDeviceId(gitCommitBodySchema)
+
+export const uiGitBranchesBodySchema = withDeviceId(gitBranchesBodySchema)
+export const uiGitBranchesResponseSchema = gitBranchesResponseSchema
+
+export const uiGitCheckoutBodySchema = withDeviceId(gitCheckoutBodySchema)
+
+export const uiChatCreateBodySchema = withDeviceId(chatCreateBodySchema)
+export const uiChatCreateResponseSchema = chatCreateResponseSchema
+
+export const uiChatListBodySchema = withDeviceId(chatListBodySchema)
+export const uiChatListResponseSchema = chatListResponseSchema
+
+export const uiChatSendBodySchema = withDeviceId(chatSendBodySchema)
+export const uiChatInterruptBodySchema = withDeviceId(chatInterruptBodySchema)
+export const uiChatApproveBodySchema = withDeviceId(chatApproveBodySchema)
+export const uiChatSetModeBodySchema = withDeviceId(chatSetModeBodySchema)
+export const uiChatSubscribeBodySchema = withDeviceId(chatSubscribeBodySchema)
+export const uiChatUnsubscribeBodySchema = withDeviceId(chatUnsubscribeBodySchema)
+export const uiChatCloseBodySchema = withDeviceId(chatCloseBodySchema)
+
+/** gateway→browser 的对话事件：追加 deviceId。 */
+export const uiChatEventBodySchema = withDeviceId(chatEventBodySchema)
+
 
 export const uiDirections = ['browser->gateway', 'gateway->browser'] as const
 
@@ -204,6 +382,190 @@ export const uiOps = {
     kind: 'evt',
     direction: 'gateway->browser',
     body: uiUpdateStatusBodySchema,
+  },
+  'fs.list': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiFsListBodySchema,
+    response: uiFsListResponseSchema,
+  },
+  'fs.stat': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiFsStatBodySchema,
+    response: uiFsStatResponseSchema,
+  },
+  'fs.read': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiFsReadBodySchema,
+    response: uiFsReadResponseSchema,
+  },
+  'fs.writeBegin': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiFsWriteBeginBodySchema,
+    response: uiFsWriteBeginResponseSchema,
+  },
+  'fs.writeChunk': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiFsWriteChunkBodySchema,
+    response: emptyObjectSchema,
+  },
+  'fs.writeCommit': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiFsWriteCommitBodySchema,
+    response: uiFsWriteCommitResponseSchema,
+  },
+  'fs.writeAbort': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiFsWriteAbortBodySchema,
+    response: emptyObjectSchema,
+  },
+  'fs.mkdir': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiFsMkdirBodySchema,
+    response: emptyObjectSchema,
+  },
+  'fs.rename': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiFsRenameBodySchema,
+    response: emptyObjectSchema,
+  },
+  'fs.delete': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiFsDeleteBodySchema,
+    response: emptyObjectSchema,
+  },
+  'fs.watch': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiFsWatchBodySchema,
+    response: uiFsWatchResponseSchema,
+  },
+  'fs.unwatch': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiFsUnwatchBodySchema,
+    response: emptyObjectSchema,
+  },
+  'fs.changed': {
+    kind: 'evt',
+    direction: 'gateway->browser',
+    body: uiFsChangedBodySchema,
+  },
+  'git.status': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiGitStatusBodySchema,
+    response: uiGitStatusResponseSchema,
+  },
+  'git.diffBase': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiGitDiffBaseBodySchema,
+    response: uiGitDiffBaseResponseSchema,
+  },
+  'git.stage': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiGitStageBodySchema,
+    response: emptyObjectSchema,
+  },
+  'git.unstage': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiGitUnstageBodySchema,
+    response: emptyObjectSchema,
+  },
+  'git.discard': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiGitDiscardBodySchema,
+    response: emptyObjectSchema,
+  },
+  'git.commit': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiGitCommitBodySchema,
+    response: emptyObjectSchema,
+  },
+  'git.branches': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiGitBranchesBodySchema,
+    response: uiGitBranchesResponseSchema,
+  },
+  'git.checkout': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiGitCheckoutBodySchema,
+    response: emptyObjectSchema,
+  },
+  'chat.create': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatCreateBodySchema,
+    response: uiChatCreateResponseSchema,
+  },
+  'chat.list': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatListBodySchema,
+    response: uiChatListResponseSchema,
+  },
+  'chat.send': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatSendBodySchema,
+    response: emptyObjectSchema,
+  },
+  'chat.interrupt': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatInterruptBodySchema,
+    response: emptyObjectSchema,
+  },
+  'chat.approve': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatApproveBodySchema,
+    response: emptyObjectSchema,
+  },
+  'chat.setMode': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatSetModeBodySchema,
+    response: emptyObjectSchema,
+  },
+  'chat.subscribe': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatSubscribeBodySchema,
+    response: emptyObjectSchema,
+  },
+  'chat.unsubscribe': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatUnsubscribeBodySchema,
+    response: emptyObjectSchema,
+  },
+  'chat.close': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatCloseBodySchema,
+    response: emptyObjectSchema,
+  },
+  'chat.event': {
+    kind: 'evt',
+    direction: 'gateway->browser',
+    body: uiChatEventBodySchema,
   },
 } as const satisfies Record<string, UiOpDef>
 

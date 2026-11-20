@@ -243,3 +243,64 @@ describe('ui op 方向', () => {
     expect(isUiOpFrom('device.status', 'browser')).toBe(false)
   })
 })
+
+describe('resume 扩展（v2 可选字段）', () => {
+  const legacyBody = {
+    deviceIds: ['dev-1'],
+    terminals: [{ deviceId: 'dev-1', session: 'main', cols: 80, rows: 24 }],
+  }
+  const legacyResponse = {
+    devices: [device],
+    updates: [],
+    terminals: [{ deviceId: 'dev-1', session: 'main', channel: 2 }],
+  }
+
+  it('旧 Web 的 resume 请求/响应继续可用（不含 watches/chats）', () => {
+    expect(parseUiFrame(JSON.stringify(reqFrame('resume', legacyBody))).ok).toBe(true)
+    expect(parseUiResponse('resume', JSON.stringify(resFrame(9, legacyResponse))).ok).toBe(true)
+  })
+
+  it('新 resume 请求可携带 watches 与 chats', () => {
+    const body = {
+      ...legacyBody,
+      watches: [{ deviceId: 'dev-1', path: '/home/user/a.ts' }],
+      chats: [{ deviceId: 'dev-1', chatId: 'a1b2c3d4e5f6', fromSeq: 12 }],
+    }
+    expect(parseUiFrame(JSON.stringify(reqFrame('resume', body))).ok).toBe(true)
+    expect(
+      parseUiFrame(
+        JSON.stringify(reqFrame('resume', { chats: [{ deviceId: 'dev-1', chatId: 'BAD', fromSeq: 0 }] })),
+      ).ok,
+    ).toBe(false)
+    expect(
+      parseUiFrame(JSON.stringify(reqFrame('resume', { watches: [{ deviceId: 'dev-1' }] }))).ok,
+    ).toBe(false)
+  })
+
+  it('新 resume 响应可回传 watch/chat 结果与失败原因', () => {
+    const response = {
+      ...legacyResponse,
+      watches: [{ deviceId: 'dev-1', path: '/home/user/a.ts', watchId: 'w-1' }],
+      failedWatches: [
+        {
+          deviceId: 'dev-1',
+          path: '/home/user/b.ts',
+          error: { code: 'NOT_FOUND', message: 'gone' },
+        },
+      ],
+      chats: [{ deviceId: 'dev-1', chatId: 'a1b2c3d4e5f6' }],
+      failedChats: [
+        {
+          deviceId: 'dev-1',
+          chatId: 'a1b2c3d4e5f7',
+          error: { code: 'BROKER_DISCONNECTED', message: 'offline' },
+        },
+      ],
+    }
+    const parsed = parseUiResponse('resume', JSON.stringify(resFrame(9, response)))
+    expect(parsed.ok).toBe(true)
+    if (parsed.ok && parsed.frame.ok) {
+      expect(parsed.frame.body).toEqual(response)
+    }
+  })
+})

@@ -1,20 +1,47 @@
 import { z } from 'zod'
 
 import {
+  base64DataSchema,
+  deviceCapsSchema,
   deviceToolsSchema,
   emptyObjectSchema,
   execExitReasonSchema,
   execStreamSchema,
+  filePathSchema,
   metricsSchema,
   nonEmptyStringSchema,
+  opaqueIdSchema,
   sessionInfoSchema,
   sessionKindSchema,
+  sha256HexSchema,
   tailnetInfoSchema,
   termClosedReasonSchema,
   updatePhaseSchema,
   updateReceiptSchema,
   u32Schema,
 } from './common.js'
+import {
+  MAX_BASE64_CHUNK_CHARS,
+  MAX_COMMIT_MESSAGE_CHARS,
+  MAX_EDITABLE_FILE_BYTES,
+  MAX_FS_WATCHES_PER_DEVICE,
+  MAX_GIT_PATHS,
+  FS_CHUNK_BYTES,
+} from './constants.js'
+import {
+  chatApproveBodySchema,
+  chatCloseBodySchema,
+  chatCreateBodySchema,
+  chatCreateResponseSchema,
+  chatEventBodySchema,
+  chatInterruptBodySchema,
+  chatListBodySchema,
+  chatListResponseSchema,
+  chatSendBodySchema,
+  chatSetModeBodySchema,
+  chatSubscribeBodySchema,
+  chatUnsubscribeBodySchema,
+} from './chat.js'
 import type { ProtocolError } from './errors.js'
 import {
   envelopeSchema,
@@ -45,6 +72,8 @@ export const helloBodySchema = z
     /** 设备用户 home 目录（Web 新建会话的默认工作目录）。 */
     home: nonEmptyStringSchema.optional(),
     tools: deviceToolsSchema.optional(),
+    /** 设备支持的新能力（fs/git/chat）；旧 broker 省略，视为不支持。 */
+    caps: deviceCapsSchema.optional(),
     /** 设备 tailnet 身份；未安装/未入网时为 null，旧 broker 省略。 */
     tailnet: tailnetInfoSchema.nullable().optional(),
     update: updateReceiptSchema.optional(),
@@ -180,6 +209,278 @@ export const configUpdateBodySchema = z
 
 export const configAppliedBodySchema = z.object({ rev: z.number().int().nonnegative() }).strict()
 
+// ---------------------------------------------------------------------------
+// fs.*（broker 侧；UI 侧在 ui.ts 内追加 deviceId）
+// ---------------------------------------------------------------------------
+
+/** 毫秒时间戳（Unix epoch）。 */
+export const mtimeMsSchema = z.number().int().nonnegative()
+
+/** 文件权限位（含 setuid/setgid/sticky）。 */
+export const fileModeSchema = z.number().int().min(0).max(0o7777)
+
+export const FS_ENTRY_TYPES = ['file', 'dir', 'symlink'] as const
+
+export const fsEntryTypeSchema = z.enum(FS_ENTRY_TYPES)
+
+export const fsEntrySchema = z
+  .object({
+    name: nonEmptyStringSchema,
+    type: fsEntryTypeSchema,
+    size: z.number().int().nonnegative(),
+    mtimeMs: mtimeMsSchema,
+  })
+  .strict()
+
+export const fsListBodySchema = z.object({ path: filePathSchema }).strict()
+
+export const fsListResponseSchema = z.object({ entries: z.array(fsEntrySchema) }).strict()
+
+export const fsStatBodySchema = z.object({ path: filePathSchema }).strict()
+
+export const fsStatResponseSchema = z
+  .object({
+    type: fsEntryTypeSchema,
+    size: z.number().int().nonnegative(),
+    mtimeMs: mtimeMsSchema,
+    mode: fileModeSchema,
+    /** 首块含 NUL 或疑似二进制；二进制与超限文件只读。 */
+    isBinary: z.boolean(),
+    /** 仅当 size <= MAX_EDITABLE_FILE_BYTES 时计算，否则省略。 */
+    sha256: sha256HexSchema.optional(),
+  })
+  .strict()
+
+/**
+ * 分块读取。offset 省略按 0；length 省略由 broker 取至多 FS_CHUNK_BYTES。
+ * data 为原始字节的标准 base64，编码后长度由 schema 限制在帧预算内。
+ */
+export const fsReadBodySchema = z
+  .object({
+    path: filePathSchema,
+    offset: z.number().int().nonnegative().optional(),
+    length: z.number().int().positive().max(FS_CHUNK_BYTES).optional(),
+  })
+  .strict()
+
+/** fs.read 与 git.diffBase 共用的分块响应。 */
+export const chunkedDataResponseSchema = z
+  .object({
+    data: base64DataSchema,
+    eof: z.boolean(),
+    totalSize: z.number().int().nonnegative(),
+  })
+  .strict()
+
+export const fsReadResponseSchema = chunkedDataResponseSchema
+
+/** 新建的保存上传：baseSha256 为 null 表示新建文件。 */
+export const fsWriteBeginBodySchema = z
+  .object({
+    path: filePathSchema,
+    baseSha256: sha256HexSchema.nullable(),
+    size: z.number().int().nonnegative().max(MAX_EDITABLE_FILE_BYTES),
+  })
+  .strict()
+
+export const fsWriteBeginResponseSchema = z.object({ uploadId: opaqueIdSchema }).strict()
+
+/** 分块上传：offset 为原始字节偏移，data 为 base64（不允许空块）。 */
+export const fsWriteChunkBodySchema = z
+  .object({
+    uploadId: opaqueIdSchema,
+    offset: z.number().int().nonnegative(),
+    data: base64DataSchema.refine(value => value.length > 0, 'chunk must not be empty'),
+  })
+  .strict()
+
+/**
+ * 提交：broker 复核当前文件 sha256 与 writeBegin.baseSha256 一致后才原子替换。
+ * 不一致返回 CONFLICT（不覆盖），Web 拉远端内容进入冲突对比。
+ */
+export const fsWriteCommitBodySchema = z.object({ uploadId: opaqueIdSchema }).strict()
+
+export const fsWriteCommitResponseSchema = z
+  .object({
+    sha256: sha256HexSchema,
+    mtimeMs: mtimeMsSchema,
+  })
+  .strict()
+
+export const fsWriteAbortBodySchema = z.object({ uploadId: opaqueIdSchema }).strict()
+
+export const fsMkdirBodySchema = z
+  .object({
+    path: filePathSchema,
+    recursive: z.boolean().optional(),
+  })
+  .strict()
+
+export const fsRenameBodySchema = z
+  .object({
+    from: filePathSchema,
+    to: filePathSchema,
+  })
+  .strict()
+
+export const fsDeleteBodySchema = z
+  .object({
+    path: filePathSchema,
+    recursive: z.boolean().optional(),
+  })
+  .strict()
+
+/** fs.watch 首版只监听已打开的文件；每设备上限 MAX_FS_WATCHES_PER_DEVICE。 */
+export const fsWatchBodySchema = z.object({ path: filePathSchema }).strict()
+
+export const fsWatchResponseSchema = z.object({ watchId: opaqueIdSchema }).strict()
+
+export const fsUnwatchBodySchema = z.object({ watchId: opaqueIdSchema }).strict()
+
+export const FS_CHANGE_KINDS = ['modified', 'created', 'deleted', 'renamed'] as const
+
+export const fsChangeKindSchema = z.enum(FS_CHANGE_KINDS)
+
+/** 文件变化事件（150ms 防抖后由 broker 推送）。 */
+export const fsChangedBodySchema = z
+  .object({
+    watchId: opaqueIdSchema,
+    path: filePathSchema,
+    kind: fsChangeKindSchema,
+  })
+  .strict()
+
+/** 供实现方断言：base64 分块字符上限由常量统一给出。 */
+export const FS_CHUNK_BASE64_CHARS = MAX_BASE64_CHUNK_CHARS
+
+/** 供实现方断言：单设备 watch 上限。 */
+export const FS_WATCH_LIMIT = MAX_FS_WATCHES_PER_DEVICE
+
+// ---------------------------------------------------------------------------
+// git.*（broker 侧；UI 侧在 ui.ts 内追加 deviceId）
+// ---------------------------------------------------------------------------
+
+/** git 状态项（index / workingTree 各一）。`unmodified` 对应 porcelain 的空格。 */
+export const GIT_STATUSES = [
+  'unmodified',
+  'modified',
+  'added',
+  'deleted',
+  'renamed',
+  'copied',
+  'untracked',
+  'ignored',
+  'conflicted',
+  'typeChanged',
+] as const
+
+export const gitStatusSchema = z.enum(GIT_STATUSES)
+
+export type GitStatus = z.infer<typeof gitStatusSchema>
+
+/** 面向 Web 的变更分类（人话映射的枚举，不含 unmodified/ignored）。 */
+export const GIT_CHANGE_KINDS = [
+  'modified',
+  'added',
+  'deleted',
+  'renamed',
+  'copied',
+  'untracked',
+  'conflicted',
+  'typeChanged',
+] as const
+
+export const gitChangeKindSchema = z.enum(GIT_CHANGE_KINDS)
+
+export const gitChangeSchema = z
+  .object({
+    path: filePathSchema,
+    /** 重命名/复制时的原路径。 */
+    origPath: filePathSchema.optional(),
+    index: gitStatusSchema,
+    workingTree: gitStatusSchema,
+    kind: gitChangeKindSchema,
+  })
+  .strict()
+
+export const gitStatusBodySchema = z.object({ root: filePathSchema }).strict()
+
+export const gitStatusResponseSchema = z
+  .object({
+    /** detached HEAD 时为 null。 */
+    branch: z.string().min(1).nullable(),
+    ahead: z.number().int().nonnegative(),
+    behind: z.number().int().nonnegative(),
+    upstream: nonEmptyStringSchema.optional(),
+    changes: z.array(gitChangeSchema),
+  })
+  .strict()
+
+export const GIT_DIFF_REFS = ['HEAD', 'INDEX'] as const
+
+export const gitDiffRefSchema = z.enum(GIT_DIFF_REFS)
+
+/** 分块 diff：HEAD 为工作区对 HEAD，INDEX 为工作区对暂存区。 */
+export const gitDiffBaseBodySchema = z
+  .object({
+    root: filePathSchema,
+    path: filePathSchema,
+    ref: gitDiffRefSchema,
+    offset: z.number().int().nonnegative().optional(),
+    length: z.number().int().positive().max(FS_CHUNK_BYTES).optional(),
+  })
+  .strict()
+
+export const gitDiffBaseResponseSchema = chunkedDataResponseSchema
+
+export const gitPathsSchema = z.array(filePathSchema).min(1).max(MAX_GIT_PATHS)
+
+export const gitStageBodySchema = z
+  .object({
+    root: filePathSchema,
+    paths: gitPathsSchema,
+  })
+  .strict()
+
+export const gitUnstageBodySchema = gitStageBodySchema
+
+export const gitDiscardBodySchema = gitStageBodySchema
+
+export const gitCommitBodySchema = z
+  .object({
+    root: filePathSchema,
+    message: z.string().min(1).max(MAX_COMMIT_MESSAGE_CHARS),
+  })
+  .strict()
+
+export const gitBranchSchema = z
+  .object({
+    name: nonEmptyStringSchema,
+    current: z.boolean(),
+    /** 远端分支（如 origin/main）。 */
+    remote: z.boolean().optional(),
+  })
+  .strict()
+
+export const gitBranchesBodySchema = z.object({ root: filePathSchema }).strict()
+
+export const gitBranchesResponseSchema = z
+  .object({
+    current: z.string().min(1).nullable(),
+    branches: z.array(gitBranchSchema),
+  })
+  .strict()
+
+export const gitCheckoutBodySchema = z
+  .object({
+    root: filePathSchema,
+    branch: nonEmptyStringSchema,
+  })
+  .strict()
+
+/** 供实现方断言：单次批量 git 操作的路径上限。 */
+export const GIT_PATH_LIMIT = MAX_GIT_PATHS
+
 export const brokerDirections = ['broker->gateway', 'gateway->broker'] as const
 
 export type BrokerDirection = (typeof brokerDirections)[number]
@@ -299,6 +600,190 @@ export const brokerOps = {
     kind: 'evt',
     direction: 'broker->gateway',
     body: configAppliedBodySchema,
+  },
+  'fs.list': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: fsListBodySchema,
+    response: fsListResponseSchema,
+  },
+  'fs.stat': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: fsStatBodySchema,
+    response: fsStatResponseSchema,
+  },
+  'fs.read': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: fsReadBodySchema,
+    response: fsReadResponseSchema,
+  },
+  'fs.writeBegin': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: fsWriteBeginBodySchema,
+    response: fsWriteBeginResponseSchema,
+  },
+  'fs.writeChunk': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: fsWriteChunkBodySchema,
+    response: ackBodySchema,
+  },
+  'fs.writeCommit': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: fsWriteCommitBodySchema,
+    response: fsWriteCommitResponseSchema,
+  },
+  'fs.writeAbort': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: fsWriteAbortBodySchema,
+    response: ackBodySchema,
+  },
+  'fs.mkdir': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: fsMkdirBodySchema,
+    response: ackBodySchema,
+  },
+  'fs.rename': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: fsRenameBodySchema,
+    response: ackBodySchema,
+  },
+  'fs.delete': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: fsDeleteBodySchema,
+    response: ackBodySchema,
+  },
+  'fs.watch': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: fsWatchBodySchema,
+    response: fsWatchResponseSchema,
+  },
+  'fs.unwatch': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: fsUnwatchBodySchema,
+    response: ackBodySchema,
+  },
+  'fs.changed': {
+    kind: 'evt',
+    direction: 'broker->gateway',
+    body: fsChangedBodySchema,
+  },
+  'git.status': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: gitStatusBodySchema,
+    response: gitStatusResponseSchema,
+  },
+  'git.diffBase': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: gitDiffBaseBodySchema,
+    response: gitDiffBaseResponseSchema,
+  },
+  'git.stage': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: gitStageBodySchema,
+    response: ackBodySchema,
+  },
+  'git.unstage': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: gitUnstageBodySchema,
+    response: ackBodySchema,
+  },
+  'git.discard': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: gitDiscardBodySchema,
+    response: ackBodySchema,
+  },
+  'git.commit': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: gitCommitBodySchema,
+    response: ackBodySchema,
+  },
+  'git.branches': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: gitBranchesBodySchema,
+    response: gitBranchesResponseSchema,
+  },
+  'git.checkout': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: gitCheckoutBodySchema,
+    response: ackBodySchema,
+  },
+  'chat.create': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatCreateBodySchema,
+    response: chatCreateResponseSchema,
+  },
+  'chat.list': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatListBodySchema,
+    response: chatListResponseSchema,
+  },
+  'chat.send': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatSendBodySchema,
+    response: ackBodySchema,
+  },
+  'chat.interrupt': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatInterruptBodySchema,
+    response: ackBodySchema,
+  },
+  'chat.approve': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatApproveBodySchema,
+    response: ackBodySchema,
+  },
+  'chat.setMode': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatSetModeBodySchema,
+    response: ackBodySchema,
+  },
+  'chat.subscribe': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatSubscribeBodySchema,
+    response: ackBodySchema,
+  },
+  'chat.unsubscribe': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatUnsubscribeBodySchema,
+    response: ackBodySchema,
+  },
+  'chat.close': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatCloseBodySchema,
+    response: ackBodySchema,
+  },
+  'chat.event': {
+    kind: 'evt',
+    direction: 'broker->gateway',
+    body: chatEventBodySchema,
   },
 } as const satisfies Record<string, BrokerOpDef>
 
