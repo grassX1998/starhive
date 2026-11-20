@@ -34,7 +34,7 @@ import { SettingsWindow } from './components/SettingsWindow'
 import { Sidebar } from './components/Sidebar'
 import { StatusBar } from './components/StatusBar'
 import { Tabs } from './components/Tabs'
-import { TerminalView } from './components/TerminalView'
+import { TerminalHost } from './components/project/TerminalHost'
 import { ToastList } from './components/Toasts'
 import {
   APP_UI,
@@ -1494,11 +1494,11 @@ export function App(props: AppProps): ReactNode {
                     : resolvedTabs
                         .filter((tab): tab is TerminalTab => tab.type === 'terminal')
                         .map(tab => (
-                          <TerminalView
+                          <TerminalHost
                             key={tab.key}
                             tab={tab}
-                            active={tab.key === state.activeTab}
                             connection={connection}
+                            visible={tab.key === state.activeTab}
                           />
                         ))}
                   {resolvedTabs

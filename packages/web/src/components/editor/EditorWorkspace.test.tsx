@@ -130,7 +130,7 @@ describe('EditorWorkspace 编辑闭环', () => {
     fake.setRemote('theirs', 'b'.repeat(64))
     fake.raw.writeFile.mockRejectedValueOnce(new ConnectionError('CONFLICT', 'sha mismatch'))
     fireEvent.change(editor, { target: { value: 'mine' } })
-    fireEvent.keyDown(document, { key: 's', code: 'KeyS', ctrlKey: true })
+    fireEvent.keyDown(editor, { key: 's', code: 'KeyS', ctrlKey: true })
 
     expect(
       await screen.findByText('保存未完成：文件在你编辑期间已被修改'),
@@ -150,7 +150,7 @@ describe('EditorWorkspace 编辑闭环', () => {
     fake.setRemote('their version', 'b'.repeat(64))
     fake.raw.writeFile.mockRejectedValueOnce(new ConnectionError('CONFLICT', 'sha mismatch'))
     fireEvent.change(editor, { target: { value: 'mine' } })
-    fireEvent.keyDown(document, { key: 's', code: 'KeyS', ctrlKey: true })
+    fireEvent.keyDown(editor, { key: 's', code: 'KeyS', ctrlKey: true })
     await screen.findByText('保存未完成：文件在你编辑期间已被修改')
 
     fireEvent.click(screen.getByRole('button', { name: '采用我的修改并保存' }))
@@ -228,7 +228,22 @@ describe('EditorWorkspace 编辑闭环', () => {
     const editor = await screen.findByLabelText('编辑器内容')
     fireEvent.change(editor, { target: { value: 'x' } })
     const spy = fake.raw.writeFile
-    fireEvent.keyDown(document, { key: 's', code: 'KeyS', ctrlKey: true })
+    fireEvent.keyDown(editor, { key: 's', code: 'KeyS', ctrlKey: true })
     expect(spy).not.toHaveBeenCalled()
+  })
+
+  it('快捷键只在焦点位于编辑器区域时生效', async () => {
+    const fake = makeConnection()
+    render(<EditorWorkspace {...makeProps()} connection={fake.connection} />)
+    fireEvent.click(await screen.findByText('a.ts'))
+    const editor = await screen.findByLabelText('编辑器内容')
+    fireEvent.change(editor, { target: { value: 'changed' } })
+
+    // 焦点在编辑器外（工具条/侧栏等）时，全局按下 Ctrl+S 不应触发保存。
+    fireEvent.keyDown(document.body, { key: 's', code: 'KeyS', ctrlKey: true })
+    expect(fake.raw.writeFile).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(editor, { key: 's', code: 'KeyS', ctrlKey: true })
+    await waitFor(() => expect(fake.raw.writeFile).toHaveBeenCalled())
   })
 })

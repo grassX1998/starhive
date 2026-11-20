@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, type ReactNode } from 'react'
+import { forwardRef, lazy, Suspense, useImperativeHandle, useState, type ReactNode } from 'react'
 
 import {
   EDITOR_EXTERNAL_CHANGED_TEXT,
@@ -31,6 +31,8 @@ export interface FileDoc {
   readOnly: boolean
   /** 只读说明（大文件/二进制）。 */
   readOnlyReason?: string
+  /** 现场恢复时暂态失败：保留标签，再次打开会重试读取。 */
+  pendingRead?: boolean
   externalChanged: boolean
   conflict?: FileConflict
 }
@@ -76,11 +78,19 @@ export interface EditorAreaProps {
   onReferenceFile: (doc: FileDoc) => void
 }
 
+/** 快捷键等外部入口用：请求关闭当前文件（未保存时先确认）。 */
+export interface EditorAreaHandle {
+  requestCloseActive: () => void
+}
+
 function breadcrumb(path: string): string[] {
   return path.split('/').filter(part => part !== '')
 }
 
-export function EditorArea(props: EditorAreaProps): ReactNode {
+export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function EditorArea(
+  props,
+  ref,
+): ReactNode {
   const [confirmClose, setConfirmClose] = useState<FileDoc | null>(null)
   const [saving, setSaving] = useState(false)
   const doc = props.docs.find(item => item.id === props.activeDocId)
@@ -93,6 +103,18 @@ export function EditorArea(props: EditorAreaProps): ReactNode {
     }
     props.onCloseDoc(item.id)
   }
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      requestCloseActive: () => {
+        const active = props.docs.find(item => item.id === props.activeDocId)
+        if (active !== undefined) requestClose(active)
+      },
+    }),
+    // requestClose 每次渲染重建；句柄随打开的文档与当前文件更新即可。
+    [props.activeDocId, props.docs],
+  )
 
   const saveAndClose = async (): Promise<void> => {
     if (confirmClose === null) return
@@ -347,4 +369,4 @@ export function EditorArea(props: EditorAreaProps): ReactNode {
       )}
     </section>
   )
-}
+})
