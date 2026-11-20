@@ -117,7 +117,7 @@ export async function makeArtifact(options: BuildArtifactOptions): Promise<TestA
     const manifest: ArtifactManifest = {
       name: options.manifest?.name ?? defaultName,
       version: options.version,
-      protocol: options.manifest?.protocol ?? { min: 1, max: 1 },
+      protocol: options.manifest?.protocol ?? { min: 1, max: 2 },
       sha256,
       node: options.manifest?.node ?? '>=22.22.0',
       platform: options.manifest?.platform ?? `${process.platform}-${process.arch}`,

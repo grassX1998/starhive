@@ -36,6 +36,7 @@ import {
   loginRequestSchema,
   loginResponseSchema,
   logoutResponseSchema,
+  MAX_TEXT_FRAME_BYTES,
   PROTOCOL_VERSION,
   createSessionResponseSchema,
   removeDeviceResponseSchema,
@@ -181,6 +182,8 @@ function statusForCode(code: ErrorCode): number {
       return 504
     case 'SERVICE_UNAVAILABLE':
       return 503
+    case 'UNSUPPORTED_BY_DEVICE':
+      return 501
     default:
       return 500
   }
@@ -476,8 +479,8 @@ function formatAddress(host: string, port: number): string {
 /** gateway 的 HTTP + WebSocket 入口。静态资源与 SPA fallback 同进程。 */
 export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
   const webDir = resolve(deps.webDir)
-  const wssUi = new WebSocketServer({ noServer: true })
-  const wssBroker = new WebSocketServer({ noServer: true })
+  const wssUi = new WebSocketServer({ noServer: true, maxPayload: MAX_TEXT_FRAME_BYTES })
+  const wssBroker = new WebSocketServer({ noServer: true, maxPayload: MAX_TEXT_FRAME_BYTES })
 
   const requestListener = (req: IncomingMessage, res: ServerResponse): void => {
     void handleRequest(req, res).catch(error => {

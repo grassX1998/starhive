@@ -17,6 +17,7 @@ import {
   type BrokerReqBody,
   type BrokerReqOp,
   type BrokerResBody,
+  type DeviceCap,
   type DeviceSummary,
   type FrameId,
   type Metrics,
@@ -44,6 +45,8 @@ export interface BrokerHubDeps {
   onDeviceChanged: (device: DeviceSummary) => void
   onExecOutput: (deviceId: string, body: BrokerEvtBody<'exec.output'>) => void
   onExecExit: (deviceId: string, body: BrokerEvtBody<'exec.exit'>) => void
+  onFsChanged: (deviceId: string, body: BrokerEvtBody<'fs.changed'>) => void
+  onChatEvent: (deviceId: string, body: BrokerEvtBody<'chat.event'>) => void
   onTerminalData: (deviceId: string, channel: number, payload: Uint8Array, gen: number) => void
   onTermClosed: (deviceId: string, channel: number, reason: TermClosedReason, gen: number) => void
   onBrokerDisconnected: (deviceId: string, gen: number) => void
@@ -73,6 +76,8 @@ interface BrokerConnection {
   helloDone: boolean
   closed: boolean
   protocol: number
+  /** hello.caps；旧 broker 省略时为空集（视为不支持 fs/git/chat）。 */
+  caps: Set<DeviceCap>
   metrics?: Metrics
   update?: UpdateReceipt
   tailnet?: TailnetInfo
@@ -144,6 +149,7 @@ export class BrokerHub {
       helloDone: false,
       closed: false,
       protocol: 0,
+      caps: new Set(),
       lastHeartbeatAt: this.deps.clock(),
       pending: new Map(),
       requestSeq: 0,
@@ -163,6 +169,13 @@ export class BrokerHub {
   isOnline(deviceId: string): boolean {
     const conn = this.connections.get(deviceId)
     return conn !== undefined && conn.helloDone && !conn.closed
+  }
+
+  /** 在线连接是否声明了某项能力；离线或旧 broker 一律 false。 */
+  hasCap(deviceId: string, cap: DeviceCap): boolean {
+    const conn = this.connections.get(deviceId)
+    if (conn === undefined || !conn.helloDone || conn.closed) return false
+    return conn.caps.has(cap)
   }
 
   currentGen(deviceId: string): number | undefined {
@@ -362,6 +375,10 @@ export class BrokerHub {
       if (conn.metrics !== undefined) summary.metrics = conn.metrics
       if (conn.update !== undefined) summary.update = conn.update
       if (conn.tailnet !== undefined) summary.tailnet = conn.tailnet
+      if (conn.caps.size > 0) summary.caps = [...conn.caps]
+    } else if (row.caps !== null && row.caps.length > 0) {
+      // 离线时展示上次 hello 上报的 caps；旧 broker 行为 null（省略）。
+      summary.caps = row.caps
     }
     if (row.configRevApplied !== null) summary.configRev = row.configRevApplied
     if (row.home !== null) summary.home = row.home
@@ -457,6 +474,12 @@ export class BrokerHub {
       case 'term.closed':
         this.deps.onTermClosed(conn.deviceId, frame.body.channel, frame.body.reason, conn.gen)
         return
+      case 'fs.changed':
+        this.deps.onFsChanged(conn.deviceId, frame.body)
+        return
+      case 'chat.event':
+        this.deps.onChatEvent(conn.deviceId, frame.body)
+        return
       case 'config.applied':
         if (this.inMaintenance()) return
         this.deps.store.setConfigRevApplied(conn.deviceId, frame.body.rev)
@@ -524,6 +547,7 @@ export class BrokerHub {
 
     conn.helloDone = true
     conn.protocol = body.protocol
+    conn.caps = new Set(body.caps ?? [])
     conn.update = body.update
     conn.tailnet = body.tailnet ?? undefined
     conn.lastHeartbeatAt = this.deps.clock()
@@ -536,6 +560,8 @@ export class BrokerHub {
         lastSeenAt: new Date(conn.lastHeartbeatAt).toISOString(),
         ...(body.home !== undefined ? { home: body.home } : {}),
         ...(body.tools !== undefined ? { tools: body.tools } : {}),
+        // 旧 broker 不带 caps：显式清空，避免展示过期的能力声明。
+        caps: body.caps ?? null,
       })
     }
 

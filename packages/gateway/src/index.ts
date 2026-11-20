@@ -216,6 +216,8 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       onDeviceChanged: device => uiHub?.deviceStatus(device),
       onExecOutput: (deviceId, body) => uiHub?.execOutput(deviceId, body),
       onExecExit: (deviceId, body) => uiHub?.execExit(deviceId, body),
+      onFsChanged: (deviceId, body) => uiHub?.fsChanged(deviceId, body),
+      onChatEvent: (deviceId, body) => uiHub?.chatEvent(deviceId, body),
       onTerminalData: (deviceId, channel, payload, gen) =>
         uiHub?.terminalData(deviceId, channel, payload, gen),
       onTermClosed: (deviceId, channel, reason, gen) =>

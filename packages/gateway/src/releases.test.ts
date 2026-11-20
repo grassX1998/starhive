@@ -93,7 +93,7 @@ describe('artifact repository', () => {
         name: '@starhive/broker',
         kind: 'broker',
         version: artifact.version,
-        protocol: { min: 1, max: 1 },
+        protocol: { min: 1, max: 2 },
         sha256: artifact.sha256,
         signerFingerprint: signing.fingerprint,
       })
