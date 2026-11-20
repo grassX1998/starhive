@@ -60,6 +60,9 @@ export function TerminalView({ tab, active, connection }: TerminalViewProps): Re
       }
     })
 
+    // 订阅就绪后再让连接层 attach，避免 term.open 的响应早于 xterm 订阅。
+    connection.attachTerminal(tab.key)
+
     const fitNow = (): void => {
       if (!activeRef.current) return
       try {
@@ -92,6 +95,8 @@ export function TerminalView({ tab, active, connection }: TerminalViewProps): Re
       if (resizeTimer !== undefined) clearTimeout(resizeTimer)
       observer?.disconnect()
       window.removeEventListener('resize', scheduleFit)
+      // 解绑只归还 channel，不结束设备上的 tmux 会话。
+      connection.detachTerminal(tab.key)
       connectionSubscription()
       dataSubscription.dispose()
       terminal.dispose()
@@ -108,6 +113,7 @@ export function TerminalView({ tab, active, connection }: TerminalViewProps): Re
     }
   }, [scheme])
 
+  // 可见时才按容器尺寸 fit；不在这里抢焦点。
   useEffect(() => {
     if (!active) return
     const timer = setTimeout(() => {
@@ -119,11 +125,19 @@ export function TerminalView({ tab, active, connection }: TerminalViewProps): Re
       } catch {
         // 容器不可见时忽略。
       }
-      if (statusRef.current === 'ok') terminal.focus()
       connection.resizeTerminal(tab.key, terminal.cols, terminal.rows)
     }, 0)
     return () => clearTimeout(timer)
-  }, [active, connection, tab.key, tab.status])
+  }, [active, connection, tab.key])
+
+  // 只在用户显式选中/新建终端（active 变 true）时聚焦；重连成功不会再触发。
+  useEffect(() => {
+    if (!active) return
+    const timer = setTimeout(() => {
+      terminalRef.current?.focus()
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [active, connection, tab.key])
 
   return (
     <div

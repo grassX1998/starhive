@@ -1,6 +1,7 @@
-import { FS_CHUNK_BYTES } from '@starhive/protocol'
+import { FS_CHUNK_BYTES, uiOps } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
+import { terminalKey } from '../state/terminalKey'
 import {
   UiConnection,
   base64ToBytes,
@@ -70,6 +71,17 @@ class TestSocket implements SocketLike {
     if (frame === undefined) throw new Error(`no pending request for ${op}`)
     this.answered.add(frame.id)
     this.receive({ t: 'res', id: frame.id, ok: false, error: { code, message } })
+  }
+
+  /** 按请求 id 回应，用于构造「同一 op 多条在途请求」的迟到/乱序场景。 */
+  respondTo(id: number, body: unknown): void {
+    this.answered.add(id)
+    this.receive({ t: 'res', id, ok: true, body })
+  }
+
+  failTo(id: number, code: string, message = 'failed'): void {
+    this.answered.add(id)
+    this.receive({ t: 'res', id, ok: false, error: { code, message } })
   }
 
   event(op: string, body: unknown): void {
@@ -259,6 +271,228 @@ describe('UiConnection resume 与 watch', () => {
     })
     const changed = events.find(event => event.type === 'fs-changed')
     expect(changed).toMatchObject({ deviceId: 'd-1', path: '/r/a.txt', kind: 'modified' })
+    connection.dispose()
+  })
+})
+
+const SESSION = 's-1'
+
+function registerTerminal(connection: UiConnection): string {
+  const key = terminalKey('d-1', SESSION)
+  connection.addTerminal({ key, deviceId: 'd-1', session: SESSION, cols: 80, rows: 24 })
+  connection.attachTerminal(key)
+  return key
+}
+
+async function reopen(socket: TestSocket): Promise<TestSocket> {
+  socket.serverClose()
+  for (let index = 0; index < 100; index += 1) {
+    await new Promise(resolve => setTimeout(resolve, 1))
+    const next = TestSocket.instances.at(-1)
+    if (next !== undefined && next !== socket) {
+      next.open()
+      await waitForRequest(next, 'resume')
+      return next
+    }
+  }
+  throw new Error('socket did not reconnect')
+}
+
+describe('终端 attach 代次', () => {
+  it('快速关闭并重开同一会话：迟到的 term.open 成功被关闭，不覆盖新实例', async () => {
+    const { connection, socket } = await connect()
+    const events: ConnectionEvent[] = []
+    connection.subscribe(event => events.push(event))
+
+    const key = registerTerminal(connection)
+    await waitForRequest(socket, 'term.open')
+    const firstOpen = socket.pending('term.open')
+    if (firstOpen === undefined) throw new Error('first term.open missing')
+
+    connection.removeTerminal(key, true)
+    registerTerminal(connection)
+    await waitForRequest(socket, 'term.open')
+    const opens = socket.requests('term.open')
+    expect(opens).toHaveLength(2)
+    const secondOpen = opens[1]
+    if (secondOpen === undefined) throw new Error('second term.open missing')
+
+    socket.respondTo(firstOpen.id, { channel: 2 })
+    await tick()
+    expect(socket.requests('term.close').map(frame => frame.body.channel)).toEqual([2])
+    expect(
+      events
+        .filter(event => event.type === 'terminal' && event.key === key)
+        .some(event => event.type === 'terminal' && event.status === 'ok'),
+    ).toBe(false)
+
+    socket.respondTo(secondOpen.id, { channel: 3 })
+    await tick()
+    const statuses = events
+      .filter((event): event is Extract<ConnectionEvent, { type: 'terminal' }> =>
+        event.type === 'terminal' && event.key === key,
+      )
+      .map(event => ({ status: event.status, channel: event.channel }))
+    expect(statuses.at(-1)).toEqual({ status: 'ok', channel: 3 })
+    connection.dispose()
+  })
+
+  it('迟到失败不得把新实例标为断线', async () => {
+    const { connection, socket } = await connect()
+    const events: ConnectionEvent[] = []
+    connection.subscribe(event => events.push(event))
+
+    const key = registerTerminal(connection)
+    await waitForRequest(socket, 'term.open')
+    const firstOpen = socket.pending('term.open')
+    if (firstOpen === undefined) throw new Error('first term.open missing')
+
+    connection.removeTerminal(key, true)
+    registerTerminal(connection)
+    await waitForRequest(socket, 'term.open')
+    const secondOpen = socket.requests('term.open')[1]
+    if (secondOpen === undefined) throw new Error('second term.open missing')
+
+    socket.failTo(firstOpen.id, 'BROKER_DISCONNECTED', 'old attempt failed')
+    await tick()
+    expect(
+      events
+        .filter(event => event.type === 'terminal' && event.key === key)
+        .some(event => event.type === 'terminal' && event.status === 'offline'),
+    ).toBe(false)
+
+    socket.respondTo(secondOpen.id, { channel: 4 })
+    await tick()
+    const last = events
+      .filter((event): event is Extract<ConnectionEvent, { type: 'terminal' }> =>
+        event.type === 'terminal' && event.key === key,
+      )
+      .at(-1)
+    expect(last).toMatchObject({ status: 'ok', channel: 4 })
+    connection.dispose()
+  })
+
+  it('resume 在途期间关闭终端：迟到成功被关闭', async () => {
+    const { connection, socket } = await connect()
+    const key = registerTerminal(connection)
+    await waitForRequest(socket, 'term.open')
+    socket.respond('term.open', { channel: 1 })
+    await tick()
+
+    const second = await reopen(socket)
+    expect(second.pending('resume')?.body.terminals).toEqual([
+      { deviceId: 'd-1', session: SESSION, cols: 80, rows: 24 },
+    ])
+    connection.removeTerminal(key, true)
+
+    second.respond('resume', {
+      devices: [DEVICE],
+      updates: [],
+      terminals: [{ deviceId: 'd-1', session: SESSION, channel: 9 }],
+    })
+    await tick()
+    expect(second.requests('term.close').map(frame => frame.body.channel)).toContain(9)
+    connection.dispose()
+  })
+
+  it('resume 在途期间重开同一会话：迟到失败不影响新实例', async () => {
+    const { connection, socket } = await connect()
+    const events: ConnectionEvent[] = []
+    connection.subscribe(event => events.push(event))
+    const key = registerTerminal(connection)
+    await waitForRequest(socket, 'term.open')
+    socket.respond('term.open', { channel: 1 })
+    await tick()
+
+    const second = await reopen(socket)
+    connection.removeTerminal(key, true)
+    registerTerminal(connection)
+    await waitForRequest(second, 'term.open')
+
+    second.respond('resume', {
+      devices: [DEVICE],
+      updates: [],
+      terminals: [],
+      failedTerminals: [
+        { deviceId: 'd-1', session: SESSION, error: { code: 'NOT_FOUND', message: 'gone' } },
+      ],
+    })
+    await tick()
+    expect(
+      events
+        .filter(event => event.type === 'terminal' && event.key === key)
+        .some(event => event.type === 'terminal' && event.status === 'gone'),
+    ).toBe(false)
+
+    second.respond('term.open', { channel: 7 })
+    await tick()
+    const last = events
+      .filter((event): event is Extract<ConnectionEvent, { type: 'terminal' }> =>
+        event.type === 'terminal' && event.key === key,
+      )
+      .at(-1)
+    expect(last).toMatchObject({ status: 'ok', channel: 7 })
+    connection.dispose()
+  })
+
+  it('slow_consumer 之后 attachTerminal 不自动重开', async () => {
+    const { connection, socket } = await connect()
+    const key = registerTerminal(connection)
+    await waitForRequest(socket, 'term.open')
+    socket.respond('term.open', { channel: 1 })
+    await tick()
+
+    socket.event('term.closed', { channel: 1, reason: 'slow_consumer' })
+    await tick()
+    connection.attachTerminal(key)
+    await tick()
+    expect(socket.requests('term.open')).toHaveLength(1)
+    connection.dispose()
+  })
+})
+
+describe('fs watch 引用计数', () => {
+  it('两个消费者共享同一路径：先关一个不发 unwatch，末个关闭发带 deviceId 的 unwatch', async () => {
+    const { connection, socket } = await connect()
+
+    const first = connection.watchFile('d-1', '/r/a.txt')
+    const second = connection.watchFile('d-1', '/r/a.txt')
+    await waitForRequest(socket, 'fs.watch')
+    expect(socket.requests('fs.watch')).toHaveLength(1)
+    socket.respond('fs.watch', { watchId: 'w-1' })
+    await expect(first).resolves.toBe('w-1')
+    await expect(second).resolves.toBe('w-1')
+
+    await connection.unwatchFile('d-1', '/r/a.txt')
+    await tick()
+    expect(socket.requests('fs.unwatch')).toHaveLength(0)
+
+    await connection.unwatchFile('d-1', '/r/a.txt')
+    await waitForRequest(socket, 'fs.unwatch')
+    const frame = socket.pending('fs.unwatch')
+    expect(uiOps['fs.unwatch'].body.parse(frame?.body)).toEqual({
+      deviceId: 'd-1',
+      watchId: 'w-1',
+    })
+    connection.dispose()
+  })
+
+  it('在途 watch 迟到成功但已无消费者时立即释放', async () => {
+    const { connection, socket } = await connect()
+
+    const promise = connection.watchFile('d-1', '/r/a.txt')
+    await waitForRequest(socket, 'fs.watch')
+    await connection.unwatchFile('d-1', '/r/a.txt')
+    expect(socket.requests('fs.unwatch')).toHaveLength(0)
+
+    socket.respond('fs.watch', { watchId: 'w-9' })
+    await expect(promise).resolves.toBe('w-9')
+    await waitForRequest(socket, 'fs.unwatch')
+    const frame = socket.pending('fs.unwatch')
+    expect(uiOps['fs.unwatch'].body.parse(frame?.body)).toEqual({
+      deviceId: 'd-1',
+      watchId: 'w-9',
+    })
     connection.dispose()
   })
 })

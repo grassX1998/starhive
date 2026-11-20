@@ -21,6 +21,7 @@ import {
 } from '@starhive/protocol'
 
 import type { ConnectionState, TabStatus } from '../state/appState'
+import { terminalKey } from '../state/terminalKey'
 
 export type FsEntry = UiResBody<'fs.list'>['entries'][number]
 export type FsStat = UiResBody<'fs.stat'>
@@ -83,6 +84,12 @@ interface TerminalEntry extends TerminalRegistration {
   channel: number | null
   status: TabStatus
   opening: boolean
+  /** 视图是否已订阅数据（订阅就绪后才发起 attach）。 */
+  viewAttached: boolean
+  /** 本入口当前 attach 代次：每次发起 open/resume 时刷新。 */
+  attachGen: number
+  /** 当前 attach 所属的连接代次。 */
+  connGen: number
 }
 
 interface WatchEntry {
@@ -90,15 +97,18 @@ interface WatchEntry {
   path: string
   /** 断线期间为 null；resume 成功后由 gateway 重新分配。 */
   watchId: string | null
+  /** 消费者引用计数；末个消费者离开才向 gateway 释放。 */
+  refs: number
+  /** 正在等待同一条在途 fs.watch 的调用数（失败时按此回退 refs）。 */
+  pending: number
+  /** 在途 fs.watch；同一路径的并发订阅合并到这里。 */
+  opening: Promise<string> | null
+  /** 当前 watchId 所属的连接代次。 */
+  connGen: number
 }
 
 function watchKey(deviceId: string, path: string): string {
   return `${deviceId}\u0000${path}`
-}
-
-/** 与 state/appState 的终端标签 key 命名空间保持一致。 */
-function terminalKey(deviceId: string, session: string): string {
-  return `terminal\u0000${deviceId}\u0000${session}`
 }
 
 export type ConnectionEvent =
@@ -240,6 +250,10 @@ export class UiConnection {
   private hasOpened = false
   private disposed = false
   private currentState: ConnectionState = 'idle'
+  /** 连接代次：每次 socket 打开或关闭都递增，用于丢弃跨连接的迟到响应。 */
+  private connGen = 0
+  /** attach 代次：每次 attach 尝试递增，用于识别被取代的 open/resume。 */
+  private nextAttachGen = 0
 
   constructor(options: UiConnectionOptions) {
     this.url = options.url
@@ -301,11 +315,44 @@ export class UiConnection {
       channel: null,
       status: this.isOpen ? 'connecting' : 'reconnecting',
       opening: false,
+      viewAttached: false,
+      attachGen: ++this.nextAttachGen,
+      connGen: this.connGen,
     }
     this.terminals.set(entry.key, entry)
     this.emit({ type: 'terminal', key: entry.key, status: entry.status })
-    if (this.isOpen) {
-      void this.openTerminal(entry.key)
+  }
+
+  /**
+   * 视图已订阅终端数据、可以开始 attach。
+   *
+   * attach 由视图侧触发，避免 term.open 的响应早于 xterm 订阅而丢数据；
+   * 同一终端重复调用是幂等的。
+   */
+  attachTerminal(key: string): void {
+    const entry = this.terminals.get(key)
+    if (entry === undefined) return
+    entry.viewAttached = true
+    if (entry.channel !== null || entry.opening) return
+    if (!isResumable(entry.status)) return
+    if (!this.isOpen || this.deviceOnline.get(entry.deviceId) === false) return
+    void this.openTerminal(key)
+  }
+
+  /**
+   * 视图解绑：只归还 channel（term.close），绝不结束设备上的 tmux 会话。
+   * 在途 attach 会被新代次取代，迟到响应由连接层回收。
+   */
+  detachTerminal(key: string): void {
+    const entry = this.terminals.get(key)
+    if (entry === undefined) return
+    entry.viewAttached = false
+    entry.attachGen = ++this.nextAttachGen
+    entry.opening = false
+    const channel = entry.channel
+    entry.channel = null
+    if (channel !== null && this.isOpen) {
+      void this.request('term.close', { channel }).catch(() => undefined)
     }
   }
 
@@ -443,25 +490,85 @@ export class UiConnection {
     await this.request('fs.delete', { deviceId, path, recursive })
   }
 
-  /** 监听已打开的文件；返回 broker 分配的 watchId。 */
+  /**
+   * 监听已打开的文件；按 (deviceId, path) 引用计数，合并同路径的在途请求。
+   * 返回 broker 分配的 watchId。
+   */
   async watchFile(deviceId: string, path: string): Promise<string> {
     const key = watchKey(deviceId, path)
-    const existing = this.watches.get(key)
-    if (existing?.watchId !== undefined && existing.watchId !== null) return existing.watchId
-    const body = await this.request('fs.watch', { deviceId, path })
-    this.watches.set(key, { deviceId, path, watchId: body.watchId })
-    return body.watchId
+    let entry = this.watches.get(key)
+    if (entry === undefined) {
+      entry = {
+        deviceId,
+        path,
+        watchId: null,
+        refs: 0,
+        pending: 0,
+        opening: null,
+        connGen: this.connGen,
+      }
+      this.watches.set(key, entry)
+    }
+    entry.refs += 1
+    if (entry.watchId !== null) return entry.watchId
+    if (entry.opening !== null) {
+      entry.pending += 1
+      return entry.opening
+    }
+    if (!this.isOpen) {
+      entry.refs -= 1
+      if (entry.refs <= 0) this.watches.delete(key)
+      throw new ConnectionError('INTERNAL', 'connection is not open')
+    }
+    const target = entry
+    const connGen = this.connGen
+    target.connGen = connGen
+    target.pending += 1
+    const promise = this.request('fs.watch', { deviceId, path })
+      .then(body => {
+        target.opening = null
+        target.pending = 0
+        target.watchId = body.watchId
+        target.connGen = connGen
+        if (target.refs <= 0) {
+          // 请求在途期间消费者已全部离开：迟到成功也要立即释放。
+          this.releaseWatch(target)
+        }
+        return body.watchId
+      })
+      .catch(error => {
+        target.opening = null
+        // 等待这条在途请求的调用方都拿不到 watch，按 pending 回退引用。
+        target.refs = Math.max(0, target.refs - target.pending)
+        target.pending = 0
+        if (target.refs <= 0 && this.watches.get(key) === target) this.watches.delete(key)
+        throw error
+      })
+    target.opening = promise
+    return promise
   }
 
-  /** 关闭文件或标签时取消监听；断线时仍然移除本地登记，避免 resume 复活。 */
+  /** 关闭文件或标签时取消监听；最后一个消费者离开才真正释放。 */
   async unwatchFile(deviceId: string, path: string): Promise<void> {
     const key = watchKey(deviceId, path)
     const entry = this.watches.get(key)
     if (entry === undefined) return
-    this.watches.delete(key)
-    if (entry.watchId !== null && this.isOpen) {
-      await this.request('fs.unwatch', { watchId: entry.watchId }).catch(() => undefined)
-    }
+    entry.refs = Math.max(0, entry.refs - 1)
+    if (entry.refs > 0) return
+    // 在途请求返回后再释放，避免丢失迟到成功的 watchId。
+    if (entry.opening !== null) return
+    this.releaseWatch(entry)
+  }
+
+  /** 从登记表移除并尽力向 gateway 发带 deviceId 的 fs.unwatch。 */
+  private releaseWatch(entry: WatchEntry): void {
+    const key = watchKey(entry.deviceId, entry.path)
+    if (this.watches.get(key) === entry) this.watches.delete(key)
+    const watchId = entry.watchId
+    entry.watchId = null
+    if (watchId === null) return
+    if (!this.isOpen || this.connGen !== entry.connGen) return
+    void this.request('fs.unwatch', { deviceId: entry.deviceId, watchId }).catch(() => undefined)
   }
 
   // -------------------------------------------------------------------------
@@ -543,6 +650,7 @@ export class UiConnection {
   private handleOpen(): void {
     if (this.disposed) return
     this.attempt = 0
+    this.connGen += 1
     this.setState('open')
     const resuming = this.hasOpened
     this.hasOpened = true
@@ -555,8 +663,8 @@ export class UiConnection {
         const { devices } = body as UiResBody<'devices.subscribe'>
         this.rememberDevices(devices)
         this.emit({ type: 'devices', devices })
-        for (const key of this.terminals.keys()) {
-          if (this.terminals.get(key)?.channel === null) void this.openTerminal(key)
+        for (const entry of this.terminals.values()) {
+          if (entry.channel === null && entry.viewAttached) void this.openTerminal(entry.key)
         }
       })
       .catch(() => {
@@ -565,33 +673,47 @@ export class UiConnection {
   }
 
   private resume(): void {
+    const connGen = this.connGen
+    const targets: TerminalEntry[] = []
     for (const entry of this.terminals.values()) {
-      if (!isResumable(entry.status)) continue
+      if (!isResumable(entry.status) || !entry.viewAttached) continue
       entry.channel = null
       entry.opening = false
       entry.status = 'reconnecting'
+      entry.attachGen = ++this.nextAttachGen
+      entry.connGen = connGen
+      targets.push(entry)
       this.emit({ type: 'terminal', key: entry.key, status: entry.status })
     }
-    const terminals = [...this.terminals.values()]
-      .filter(entry => isResumable(entry.status))
-      .map(entry => ({
-        deviceId: entry.deviceId,
-        session: entry.session,
-        cols: entry.cols,
-        rows: entry.rows,
-      }))
-    for (const watch of this.watches.values()) watch.watchId = null
-    const watches = [...this.watches.values()].map(watch => ({
-      deviceId: watch.deviceId,
-      path: watch.path,
+    const terminals = targets.map(entry => ({
+      deviceId: entry.deviceId,
+      session: entry.session,
+      cols: entry.cols,
+      rows: entry.rows,
     }))
+    const requestedWatches = new Set<string>()
+    for (const [key, watch] of this.watches) {
+      if (watch.refs <= 0 && watch.opening === null) {
+        this.watches.delete(key)
+        continue
+      }
+      watch.watchId = null
+      if (watch.refs > 0) requestedWatches.add(key)
+    }
+    const watches = [...requestedWatches].map(key => {
+      const watch = this.watches.get(key)
+      return { deviceId: watch?.deviceId ?? '', path: watch?.path ?? '' }
+    })
     const body: UiReqBody<'resume'> = {}
     if (terminals.length > 0) body.terminals = terminals
     if (watches.length > 0) body.watches = watches
+    const generations = new Map(targets.map(entry => [entry.key, entry.attachGen]))
     void this.request('resume', body)
-      .then(response => this.applyResume(response))
+      .then(response => this.applyResume(response, generations, requestedWatches, connGen))
       .catch(() => {
-        for (const entry of this.terminals.values()) {
+        for (const entry of targets) {
+          const current = this.terminals.get(entry.key)
+          if (current !== entry || entry.attachGen !== generations.get(entry.key)) continue
           if (!isResumable(entry.status)) continue
           entry.status = 'reconnecting'
           this.emit({ type: 'terminal', key: entry.key, status: 'reconnecting' })
@@ -599,73 +721,104 @@ export class UiConnection {
       })
   }
 
-  private applyResume(body: UiResBody<'resume'>): void {
+  private applyResume(
+    body: UiResBody<'resume'>,
+    generations: Map<string, number>,
+    requestedWatches: Set<string>,
+    connGen: number,
+  ): void {
     this.rememberDevices(body.devices)
     this.emit({ type: 'devices', devices: body.devices })
     this.emit({ type: 'updates', updates: body.updates })
 
-    const resumed = new Map<string, number>()
+    const handled = new Set<string>()
     for (const terminal of body.terminals) {
-      resumed.set(terminalKey(terminal.deviceId, terminal.session), terminal.channel)
-    }
-    const failed = new Map<string, ProtocolError>()
-    for (const terminal of body.failedTerminals ?? []) {
-      failed.set(terminalKey(terminal.deviceId, terminal.session), terminal.error)
+      const key = terminalKey(terminal.deviceId, terminal.session)
+      const entry = this.currentAttach(key, generations, connGen)
+      if (entry === undefined) {
+        // 等待期间已无主（或已被更新的 attach 取代）：在原连接仍有效时归还 channel。
+        this.closeStaleChannel(terminal.channel, connGen)
+        continue
+      }
+      handled.add(key)
+      entry.channel = terminal.channel
+      entry.status = 'ok'
+      entry.opening = false
+      this.emit({ type: 'terminal', key, status: 'ok', channel: terminal.channel })
     }
 
-    for (const entry of this.terminals.values()) {
-      if (!isResumable(entry.status)) continue
-      const channel = resumed.get(entry.key)
-      if (channel !== undefined) {
-        entry.channel = channel
-        entry.status = 'ok'
-        this.emit({ type: 'terminal', key: entry.key, status: 'ok', channel })
-        continue
-      }
-      const error = failed.get(entry.key)
-      if (error !== undefined) {
-        entry.channel = null
-        entry.status = statusForFailedTerminal(error)
-        entry.opening = false
-        this.emit({ type: 'terminal', key: entry.key, status: entry.status, error })
-        continue
-      }
+    for (const terminal of body.failedTerminals ?? []) {
+      const key = terminalKey(terminal.deviceId, terminal.session)
+      const entry = this.currentAttach(key, generations, connGen)
+      // 迟到失败不得把新实例标为断线。
+      if (entry === undefined) continue
+      handled.add(key)
+      entry.channel = null
+      entry.status = statusForFailedTerminal(terminal.error)
+      entry.opening = false
+      this.emit({ type: 'terminal', key, status: entry.status, error: terminal.error })
+    }
+
+    for (const [key, attachGen] of generations) {
+      const entry = this.terminals.get(key)
+      if (entry === undefined || entry.attachGen !== attachGen || entry.connGen !== connGen) continue
+      if (handled.has(key)) continue
       entry.channel = null
       entry.status = this.deviceOnline.get(entry.deviceId) === false ? 'offline' : 'reconnecting'
-      this.emit({ type: 'terminal', key: entry.key, status: entry.status })
-    }
-
-    for (const entry of this.terminals.values()) {
-      if (!isResumable(entry.status)) continue
+      entry.opening = false
+      this.emit({ type: 'terminal', key, status: entry.status })
       if (
-        entry.channel === null &&
         entry.status === 'reconnecting' &&
-        this.deviceOnline.get(entry.deviceId) !== false
+        this.deviceOnline.get(entry.deviceId) !== false &&
+        this.connGen === connGen
       ) {
-        void this.openTerminal(entry.key)
+        void this.openTerminal(key)
       }
     }
 
-    const resumedWatches = new Map<string, string>()
     for (const watch of body.watches ?? []) {
-      resumedWatches.set(watchKey(watch.deviceId, watch.path), watch.watchId)
-    }
-    const failedWatches = new Map<string, ProtocolError>()
-    for (const watch of body.failedWatches ?? []) {
-      failedWatches.set(watchKey(watch.deviceId, watch.path), watch.error)
-    }
-    for (const [key, watch] of this.watches) {
-      const watchId = resumedWatches.get(key)
-      if (watchId !== undefined) {
-        watch.watchId = watchId
+      const key = watchKey(watch.deviceId, watch.path)
+      const entry = this.watches.get(key)
+      if (entry === undefined || entry.refs <= 0 || entry.opening !== null) {
+        // 迟到/无主的成功 watch：立即释放，避免 broker 侧泄漏。
+        this.closeStaleWatch(watch.deviceId, watch.watchId, connGen)
         continue
       }
-      const error = failedWatches.get(key)
-      if (error !== undefined) {
-        this.watches.delete(key)
-        this.emit({ type: 'fs-watch-failed', deviceId: watch.deviceId, path: watch.path, error })
-      }
+      entry.watchId = watch.watchId
+      entry.connGen = connGen
     }
+
+    for (const failed of body.failedWatches ?? []) {
+      const key = watchKey(failed.deviceId, failed.path)
+      if (!requestedWatches.has(key)) continue
+      const entry = this.watches.get(key)
+      if (entry === undefined) continue
+      this.watches.delete(key)
+      this.emit({ type: 'fs-watch-failed', deviceId: entry.deviceId, path: entry.path, error: failed.error })
+    }
+  }
+
+  /** 只接受本次 resume 发起、且仍是同一入口/同一连接代次的终端。 */
+  private currentAttach(
+    key: string,
+    generations: Map<string, number>,
+    connGen: number,
+  ): TerminalEntry | undefined {
+    const entry = this.terminals.get(key)
+    if (entry === undefined) return undefined
+    if (entry.attachGen !== generations.get(key)) return undefined
+    if (entry.connGen !== connGen || connGen !== this.connGen) return undefined
+    return entry
+  }
+
+  private closeStaleChannel(channel: number, connGen: number): void {
+    if (!this.isOpen || this.connGen !== connGen) return
+    void this.request('term.close', { channel }).catch(() => undefined)
+  }
+
+  private closeStaleWatch(deviceId: string, watchId: string, connGen: number): void {
+    if (!this.isOpen || this.connGen !== connGen) return
+    void this.request('fs.unwatch', { deviceId, watchId }).catch(() => undefined)
   }
 
   private rememberDevices(devices: DeviceSummary[]): void {
@@ -674,7 +827,11 @@ export class UiConnection {
 
   private async openTerminal(key: string): Promise<void> {
     const entry = this.terminals.get(key)
-    if (entry === undefined || entry.opening || !this.isOpen) return
+    if (entry === undefined || entry.opening || !this.isOpen || !entry.viewAttached) return
+    const attachGen = ++this.nextAttachGen
+    const connGen = this.connGen
+    entry.attachGen = attachGen
+    entry.connGen = connGen
     entry.opening = true
     entry.status = 'connecting'
     this.emit({ type: 'terminal', key, status: 'connecting' })
@@ -685,13 +842,17 @@ export class UiConnection {
         cols: entry.cols,
         rows: entry.rows,
       })) as UiResBody<'term.open'>
-      if (!this.terminals.has(key)) {
-        // 打开过程中标签已被关闭：把刚分配的 channel 还回去。
-        void this.request('term.close', { channel: body.channel }).catch(() => undefined)
+      const current = this.terminals.get(key)
+      const stale =
+        current === undefined ||
+        current !== entry ||
+        current.attachGen !== attachGen ||
+        current.connGen !== connGen
+      if (stale) {
+        // 打开过程中标签已关闭或被更新的 attach 取代：把刚分配的 channel 还回去。
+        this.closeStaleChannel(body.channel, connGen)
         return
       }
-      const current = this.terminals.get(key)
-      if (current === undefined) return
       current.channel = body.channel
       current.status = 'ok'
       current.opening = false
@@ -699,7 +860,13 @@ export class UiConnection {
     } catch (error) {
       const failure = asError(error)
       const current = this.terminals.get(key)
-      if (current === undefined) return
+      const stale =
+        current === undefined ||
+        current !== entry ||
+        current.attachGen !== attachGen ||
+        current.connGen !== connGen
+      // 迟到失败不得把新实例标为断线。
+      if (stale) return
       current.opening = false
       current.channel = null
       current.status = statusForOpenError(failure.code)
@@ -811,6 +978,7 @@ export class UiConnection {
     for (const entry of this.terminals.values()) {
       if (
         entry.deviceId === deviceId &&
+        entry.viewAttached &&
         entry.channel === null &&
         (entry.status === 'reconnecting' || entry.status === 'offline')
       ) {
@@ -829,6 +997,7 @@ export class UiConnection {
 
   private handleClose(): void {
     this.socket = undefined
+    this.connGen += 1
     this.rejectPending()
     if (this.disposed) return
     for (const entry of this.terminals.values()) {
