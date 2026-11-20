@@ -9,8 +9,13 @@ starhive gateway、broker 与 Web UI 共用的协议定义：zod schema、帧编
 
 | 名称 | 值 | 说明 |
 |---|---|---|
-| `PROTOCOL_VERSION` | `1` | 当前协议版本 |
+| `PROTOCOL_VERSION` | `2` | 当前协议版本 |
 | `PROTOCOL_MIN_SUPPORTED` | `1` | gateway 接受的版本区间下界：`[MIN, VERSION]` |
+| `MAX_TEXT_FRAME_BYTES` | `1048576` | 单个文本帧（JSON 编码后）上限；ws `maxPayload` 用它 |
+| `FS_CHUNK_BYTES` | `524288` | fs/git 原始字节分块上限 |
+| `MAX_BASE64_CHUNK_CHARS` | `699052` | base64 分块编码后的字符上限（含 padding） |
+| `MAX_EDITABLE_FILE_BYTES` | `8388608` | 可直接编辑的文件上限；超过或二进制只读 |
+| `MAX_FS_WATCHES_PER_DEVICE` | `64` | 单设备 fs.watch 上限 |
 | `BINARY_FRAME_HEADER_BYTES` | `4` | 终端二进制帧头：u32 BE channelId |
 | `MAX_BINARY_FRAME_BYTES` | `1048576` | 单个二进制帧上限（含帧头） |
 | `MAX_WS_BUFFERED_BYTES` | `4194304` | ws bufferedAmount 上限（超出按 `slow_consumer` 关 channel） |
@@ -39,12 +44,12 @@ starhive gateway、broker 与 Web UI 共用的协议定义：zod schema、帧编
 
 | op | kind | 方向 | body | 响应 | 用途 |
 |---|---|---|---|---|---|
-| `hello` | req | broker→gateway | `{protocol,version,hostname,os,arch,home?,update?{updateId,phase,result}}` | `{connGen,config{rev,params}}` | 建连、版本判定、升级对账 |
+| `hello` | req | broker→gateway | `{protocol,version,hostname,os,arch,home?,tools?,caps?,tailnet?,update?{updateId,phase,result}}` | `{connGen,config{rev,params}}` | 建连、版本判定、能力协商、升级对账 |
 | `heartbeat` | req | broker→gateway | `{metrics{cpuLoad{load1,load5,load15},mem{totalBytes,usedBytes},disk{totalBytes,usedBytes},uptimeSec}}` | `{}` | 5s 心跳与 metrics |
 | `exec.start` | req | gateway→broker | `{execId,cmd,cwd?,timeoutMs?,env?}` | `{execId}` | 启动 exec |
 | `exec.kill` | req | gateway→broker | `{execId}` | `{}` | 杀 exec 进程组 |
 | `session.list` | req | gateway→broker | `{}` | `{sessions:SessionInfo[]}` | 会话对账 |
-| `session.create` | req | gateway→broker | `{kind:'shell'\|'codex'\|'claude',cwd,name?}` | `{session}` | 新建 tmux 会话（`cwd` 支持 `~` 展开） |
+| `session.create` | req | gateway→broker | `{kind:'shell'\|'codex'\|'claude'\|'opencode',cwd,name?}` | `{session}` | 新建 tmux 会话（`cwd` 支持 `~` 展开） |
 | `session.kill` | req | gateway→broker | `{name}` | `{}` | 删除 tmux 会话 |
 | `term.open` | req | gateway→broker | `{channel,session,cols,rows}` | `{}` | 打开 pty attach |
 | `term.resize` | req | gateway→broker | `{channel,cols,rows}` | `{}` | 调整 pty 尺寸 |
@@ -67,6 +72,67 @@ starhive gateway、broker 与 Web UI 共用的协议定义：zod schema、帧编
 
 `SessionInfo`：`{name,kind,cwd,createdAt(ISO 8601),pid:number|null,attachedClients}`。
 
+## v2：能力协商（hello.caps）
+
+- `DEVICE_CAPS = ['fs','git','chat']`，`deviceCapSchema` / `deviceCapsSchema`（去重、长度 ≤3）。
+- `hello.caps?: DeviceCap[]`、`DeviceSummary.caps?: DeviceCap[]`；旧 broker 省略，视为不支持。
+  `deviceHasCap(caps, cap)` 对 `undefined` 返回 false。
+- `deviceToolsSchema` 新增可选 `opencode: boolean`；旧 `{codex,claude}` 仍可解析。
+- `SESSION_KINDS` 新增 `opencode`（与 codex/claude 并列的 tmux TUI 会话）。
+- `ERROR_CODES` 新增 `UNSUPPORTED_BY_DEVICE`（gateway 在转发前按 caps 拒绝；REST 映射 501）。
+
+## v2：fs / git / chat op
+
+均为 `strict`。fs/git/chat 的原始数据（`data`/`data` in writeChunk）用标准 base64，
+编码后长度不得超过 `MAX_BASE64_CHUNK_CHARS`；大文件按 `offset`/`length` 分块（≤ `FS_CHUNK_BYTES`）。
+
+| op | kind | 方向 | body | 响应 | 用途 |
+|---|---|---|---|---|---|
+| `fs.list` | req | gateway→broker | `{path}` | `{entries:[{name,type:file\|dir\|symlink,size,mtimeMs}]}` | 目录列表 |
+| `fs.stat` | req | gateway→broker | `{path}` | `{type,size,mtimeMs,mode,isBinary,sha256?}` | 文件元信息；sha256 仅 ≤8 MiB |
+| `fs.read` | req | gateway→broker | `{path,offset?,length?}` | `{data,eof,totalSize}` | 分块读取（base64） |
+| `fs.writeBegin` | req | gateway→broker | `{path,baseSha256:string\|null,size}` | `{uploadId}` | baseSha256=null 表示新建 |
+| `fs.writeChunk` | req | gateway→broker | `{uploadId,offset,data}` | `{}` | 分块上传（非空 base64） |
+| `fs.writeCommit` | req | gateway→broker | `{uploadId}` | `{sha256,mtimeMs}` | 复核 base sha256 后原子替换；冲突回 `CONFLICT` |
+| `fs.writeAbort` | req | gateway→broker | `{uploadId}` | `{}` | 丢弃临时块 |
+| `fs.mkdir` | req | gateway→broker | `{path,recursive?}` | `{}` | 新建目录 |
+| `fs.rename` | req | gateway→broker | `{from,to}` | `{}` | 重命名 |
+| `fs.delete` | req | gateway→broker | `{path,recursive?}` | `{}` | 删除 |
+| `fs.watch` | req | gateway→broker | `{path}` | `{watchId}` | 监听已打开文件；每设备 ≤64 |
+| `fs.unwatch` | req | gateway→broker | `{watchId}` | `{}` | 取消监听 |
+| `fs.changed` | evt | broker→gateway | `{watchId,path,kind:modified\|created\|deleted\|renamed}` | — | 文件变化（150ms 防抖） |
+| `git.status` | req | gateway→broker | `{root}` | `{branch:string\|null,ahead,behind,upstream?,changes:[{path,origPath?,index,workingTree,kind}]}` | 工作区状态 |
+| `git.diffBase` | req | gateway→broker | `{root,path,ref:HEAD\|INDEX,offset?,length?}` | `{data,eof,totalSize}` | 分块 diff（base64） |
+| `git.stage` | req | gateway→broker | `{root,paths:string[]}` | `{}` | 暂存 |
+| `git.unstage` | req | gateway→broker | 同上 | `{}` | 取消暂存 |
+| `git.discard` | req | gateway→broker | 同上 | `{}` | 放弃修改 |
+| `git.commit` | req | gateway→broker | `{root,message}` | `{}` | 提交 |
+| `git.branches` | req | gateway→broker | `{root}` | `{current:string\|null,branches:[{name,current,remote?}]}` | 分支列表 |
+| `git.checkout` | req | gateway→broker | `{root,branch}` | `{}` | 切换分支 |
+| `chat.create` | req | gateway→broker | `{engine:claude\|codex\|opencode,cwd,mode:ask\|autoEdit\|readOnly}` | `{chatId}` | 新建对话 |
+| `chat.list` | req | gateway→broker | `{}` | `{chats:ChatSummary[]}` | 对话列表 |
+| `chat.send` | req | gateway→broker | `{chatId,text,attachments?[{kind:file\|selection,path,startLine?,endLine?,text?}]}` | `{}` | 发消息 |
+| `chat.interrupt` | req | gateway→broker | `{chatId}` | `{}` | 中断生成 |
+| `chat.approve` | req | gateway→broker | `{chatId,requestId,decision:once\|session\|reject}` | `{}` | 审批 |
+| `chat.setMode` | req | gateway→broker | `{chatId,mode}` | `{}` | 切换权限模式 |
+| `chat.subscribe` | req | gateway→broker | `{chatId,fromSeq}` | `{}` | 只回放 seq > fromSeq |
+| `chat.unsubscribe` | req | gateway→broker | `{chatId}` | `{}` | 取消订阅 |
+| `chat.close` | req | gateway→broker | `{chatId}` | `{}` | 关闭对话 |
+| `chat.event` | evt | broker→gateway | `{chatId,seq,event:ChatEvent}` | — | 对话事件流 |
+
+`ChatEvent` 为 `type` 判别联合：`text_delta`、`reasoning_delta`、`tool_call`、
+`file_diff`、`approval_req`、`approval_res`、`turn_state`、`gap`、`snapshot`、
+`message`、`error`（字段见 `chat.ts`；单个增量 ≤ `MAX_CHAT_DELTA_CHARS`，
+整段文本 ≤ `MAX_CHAT_TEXT_CHARS`）。
+
+对话 id 固定 12 字符 `[0-9a-z]`（`chatIdSchema`）。broker↔agent-host 私有握手：
+`hostHelloSchema = {hostProto,chatId,engine,lastSeq}`，`HOST_PROTO = 1`。
+
+UI 侧对应 op 名相同，body 在 broker 侧 schema 上追加 `deviceId`；`fs.changed` 与
+`chat.event` 的 UI 事件同样追加 `deviceId`。`uiOps.resume` 新增可选
+`watches:[{deviceId,path}]` 与 `chats:[{deviceId,chatId,fromSeq}]`，响应新增
+`watches/failedWatches/chats/failedChats`（仅当请求带对应字段时回传，旧 Web 不受影响）。
+
 ## 二进制终端帧
 
 `[u32 BE channelId][payload]`，`encodeTerminalFrame(channelId, payload)` /
@@ -84,7 +150,7 @@ starhive gateway、broker 与 Web UI 共用的协议定义：zod schema、帧编
 | op | kind | 方向 | body | 响应 | 用途 |
 |---|---|---|---|---|---|
 | `devices.subscribe` | req | browser→gateway | `{deviceIds?:string[]}` | `{devices:DeviceSummary[]}` | 订阅设备状态（省略/空 = 全部，整体替换订阅集） |
-| `resume` | req | browser→gateway | `{deviceIds?,updateIds?,terminals?[{deviceId,session,cols,rows}]}` | `{devices,updates,terminals[{deviceId,session,channel}],failedTerminals?[{deviceId,session,error}]}` | 重连后恢复订阅并重开终端；未能重开的终端带原因返回 |
+| `resume` | req | browser→gateway | `{deviceIds?,updateIds?,terminals?[{deviceId,session,cols,rows}],watches?[{deviceId,path}],chats?[{deviceId,chatId,fromSeq}]}` | `{devices,updates,terminals[{deviceId,session,channel}],failedTerminals?,watches?,failedWatches?,chats?,failedChats?}` | 重连后恢复订阅并重开终端/watch/对话订阅 |
 | `term.open` | req | browser→gateway | `{deviceId,session,cols,rows}` | `{channel}` | 打开终端，返回 gateway 分配的 u32 channel |
 | `term.resize` | req | browser→gateway | `{channel,cols,rows}` | `{}` | 终端 resize |
 | `term.close` | req | browser→gateway | `{channel}` | `{}` | 主动关终端 |
@@ -128,8 +194,10 @@ starhive gateway、broker 与 Web UI 共用的协议定义：zod schema、帧编
 ## 错误码
 
 `BROKER_DISCONNECTED`、`BROKER_UPDATING`、`PROTOCOL_UNSUPPORTED`、`UNAUTHORIZED`、
-`NOT_FOUND`、`BAD_REQUEST`、`TIMEOUT`、`CONFLICT`、`SERVICE_UNAVAILABLE`、`INTERNAL`
-（`ERROR_CODES` / `errorCodeSchema`）。`SERVICE_UNAVAILABLE` 对应 REST 503（gateway 维护态）。
+`NOT_FOUND`、`BAD_REQUEST`、`TIMEOUT`、`CONFLICT`、`SERVICE_UNAVAILABLE`、`INTERNAL`、
+`UNSUPPORTED_BY_DEVICE`
+（`ERROR_CODES` / `errorCodeSchema`）。`SERVICE_UNAVAILABLE` 对应 REST 503（gateway 维护态），
+`UNSUPPORTED_BY_DEVICE` 对应 REST 501（设备缺少 fs/git/chat 能力）。
 
 ## 对 architecture.md 的语义补全
 

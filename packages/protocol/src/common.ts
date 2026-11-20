@@ -1,9 +1,43 @@
 import { z } from 'zod'
 
-import { MAX_U32 } from './constants.js'
+import { MAX_BASE64_CHUNK_CHARS, MAX_PATH_CHARS, MAX_U32 } from './constants.js'
 
 /** 非空字符串。 */
 export const nonEmptyStringSchema = z.string().min(1)
+
+/** 文件系统路径：非空、长度受限（不在此处判断绝对/相对，由 broker 结合 root 解析）。 */
+export const filePathSchema = z.string().min(1).max(MAX_PATH_CHARS)
+
+/** 不透明 id（uploadId / watchId / requestId / toolCallId）：非空、长度受限。 */
+export const opaqueIdSchema = z.string().min(1).max(128)
+
+/** sha256：64 位小写十六进制（fs.stat.sha256、fs.writeCommit.sha256 与制品 sha256 共用）。 */
+export const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/, 'sha256 must be 64 lowercase hex chars')
+
+/**
+ * 标准 base64（含 padding）且编码后长度不超过分块预算。
+ * 用于 fs.read.data / fs.writeChunk.data / git.diffBase.data；允许空串（EOF 处读取）。
+ */
+export const base64DataSchema = z
+  .string()
+  .max(MAX_BASE64_CHUNK_CHARS)
+  .refine(isStandardBase64, 'data must be standard base64')
+
+/** 不用字面量字符集，避免正则转义歧义：A-Z a-z 0-9 + /，末尾最多两个 =。 */
+function isStandardBase64(value: string): boolean {
+  if (value.length % 4 !== 0) return false
+  let bodyEnd = value.length
+  while (bodyEnd > 0 && value[bodyEnd - 1] === '=') bodyEnd -= 1
+  if (value.length - bodyEnd > 2) return false
+  for (let index = 0; index < bodyEnd; index += 1) {
+    const code = value.charCodeAt(index)
+    const alphanumeric =
+      (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+    if (!alphanumeric && code !== 43 && code !== 47) return false
+  }
+  return true
+}
+
 
 /** 无字段 body（ack）；strict，任何多余字段都会被拒绝。 */
 export const emptyObjectSchema = z.object({}).strict()
@@ -42,7 +76,11 @@ export const metricsSchema = z
 
 export type Metrics = z.infer<typeof metricsSchema>
 
-export const SESSION_KINDS = ['shell', 'codex', 'claude'] as const
+/**
+ * tmux 会话类型。opencode 与 codex/claude 并列，是托管在 tmux 里的 TUI 会话；
+ * 旧数据里的 shell/codex/claude 不受影响。
+ */
+export const SESSION_KINDS = ['shell', 'codex', 'claude', 'opencode'] as const
 
 export const sessionKindSchema = z.enum(SESSION_KINDS)
 
@@ -170,8 +208,35 @@ export const updateAvailableSchema = z.object({ version: nonEmptyStringSchema })
 
 export type UpdateAvailable = z.infer<typeof updateAvailableSchema>
 
-/** 设备上可用的 agent 工具（broker 用登录 shell 的 PATH 检测）。 */
-export const deviceToolsSchema = z.object({ codex: z.boolean(), claude: z.boolean() }).strict()
+/** 设备能力协商（hello.caps）。旧 broker 不上报，视为不支持任何新能力。 */
+export const DEVICE_CAPS = ['fs', 'git', 'chat'] as const
+
+export const deviceCapSchema = z.enum(DEVICE_CAPS)
+
+export type DeviceCap = z.infer<typeof deviceCapSchema>
+
+/** caps 列表；元素不重复，长度不超过全集。 */
+export const deviceCapsSchema = z
+  .array(deviceCapSchema)
+  .max(DEVICE_CAPS.length)
+  .refine(caps => new Set(caps).size === caps.length, 'caps must not repeat')
+
+/** 设备是否声明了某项能力；caps 缺失（旧 broker）一律 false。 */
+export function deviceHasCap(caps: readonly DeviceCap[] | undefined, cap: DeviceCap): boolean {
+  return caps?.includes(cap) ?? false
+}
+
+/**
+ * 设备上可用的 agent 工具（broker 用登录 shell 的 PATH 检测）。
+ * opencode 为 v2 新增可选字段：旧 broker 只上报 {codex,claude}，必须能正常解析。
+ */
+export const deviceToolsSchema = z
+  .object({
+    codex: z.boolean(),
+    claude: z.boolean(),
+    opencode: z.boolean().optional(),
+  })
+  .strict()
 
 export type DeviceTools = z.infer<typeof deviceToolsSchema>
 
@@ -199,6 +264,8 @@ export const deviceSummarySchema = z
     home: nonEmptyStringSchema.optional(),
     updateAvailable: updateAvailableSchema.optional(),
     tools: deviceToolsSchema.optional(),
+    /** broker hello 上报的能力集合；旧 broker 省略（视为不支持 fs/git/chat）。 */
+    caps: deviceCapsSchema.optional(),
     /** broker hello 上报的 tailnet 身份；未入网或旧 broker 时省略。 */
     tailnet: tailnetInfoSchema.optional(),
   })
