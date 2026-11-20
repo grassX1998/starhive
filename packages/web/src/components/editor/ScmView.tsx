@@ -1,0 +1,385 @@
+import type { ProtocolError } from '@starhive/protocol'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+
+import {
+  GIT_COMMIT_EMPTY_TEXT,
+  GIT_COMMIT_NO_STAGED_TEXT,
+  SCM_UI,
+  gitChangeMark,
+  gitErrorText,
+} from '../../copy'
+import { Icon } from '../../icons'
+import type { GitBranch, GitChange, GitStatusResult, UiConnection } from '../../conn/UiConnection'
+
+export interface ScmViewProps {
+  connection: UiConnection | null
+  connectionOpen: boolean
+  deviceId: string
+  rootPath: string
+  canWrite: boolean
+  /** 保存文件、切换分支等动作后递增，触发状态刷新。 */
+  refreshToken: number
+  onOpenDiff: (path: string, ref: 'HEAD' | 'INDEX') => void
+  onChangeCount?: (count: number) => void
+  onStatus?: (changes: GitChange[]) => void
+}
+
+function isStaged(change: GitChange): boolean {
+  return (
+    change.index !== 'unmodified' && change.index !== 'untracked' && change.index !== 'ignored'
+  )
+}
+
+function isUnstaged(change: GitChange): boolean {
+  return change.workingTree !== 'unmodified' && change.workingTree !== 'ignored'
+}
+
+function errorText(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code: unknown }).code
+    if (typeof code === 'string') {
+      return gitErrorText({ code, message: '' } as ProtocolError)
+    }
+  }
+  return SCM_UI.failed
+}
+
+function StatusLetter({ kind }: { kind: GitChange['kind'] }): ReactNode {
+  const mark = gitChangeMark(kind)
+  if (mark === undefined) return null
+  return <span className={`git-mark ${mark.tone}`}>{mark.letter}</span>
+}
+
+export function ScmView(props: ScmViewProps): ReactNode {
+  const [status, setStatus] = useState<GitStatusResult | null>(null)
+  const [branches, setBranches] = useState<GitBranch[]>([])
+  const [branchOpen, setBranchOpen] = useState(false)
+  const [branchQuery, setBranchQuery] = useState('')
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [discarding, setDiscarding] = useState<string | null>(null)
+
+  const load = useCallback(async (): Promise<void> => {
+    if (props.connection === null || !props.connectionOpen) return
+    try {
+      const next = await props.connection.gitStatus(props.deviceId, props.rootPath)
+      setStatus(next)
+      props.onChangeCount?.(next.changes.length)
+      props.onStatus?.(next.changes)
+      setError(null)
+    } catch (failure) {
+      setError(errorText(failure))
+    }
+  }, [
+    props.connection,
+    props.connectionOpen,
+    props.deviceId,
+    props.rootPath,
+    props.onChangeCount,
+    props.onStatus,
+  ])
+
+  useEffect(() => {
+    void load()
+  }, [load, props.refreshToken])
+
+  useEffect(() => {
+    if (!branchOpen || props.connection === null || !props.connectionOpen) return
+    void props.connection
+      .gitBranches(props.deviceId, props.rootPath)
+      .then(result => {
+        setBranches(result.branches)
+        setError(null)
+      })
+      .catch(failure => setError(errorText(failure)))
+  }, [branchOpen, props.connection, props.connectionOpen, props.deviceId, props.rootPath])
+
+  const changes = status?.changes ?? []
+  const staged = changes.filter(isStaged)
+  const unstaged = changes.filter(isUnstaged)
+  const stagedCount = staged.length
+  const mayWrite = props.canWrite && props.connectionOpen && !busy
+
+  const act = async (action: () => Promise<void>, success?: string): Promise<boolean> => {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      await action()
+      if (success !== undefined) setNotice(success)
+      await load()
+      return true
+    } catch (failure) {
+      setError(errorText(failure))
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const stage = (paths: string[]): Promise<boolean> =>
+    act(
+      () => props.connection?.gitStage(props.deviceId, props.rootPath, paths) ?? Promise.resolve(),
+      SCM_UI.staged,
+    )
+
+  const unstage = (paths: string[]): Promise<boolean> =>
+    act(
+      () => props.connection?.gitUnstage(props.deviceId, props.rootPath, paths) ?? Promise.resolve(),
+      SCM_UI.unstaged,
+    )
+
+  const discard = (paths: string[]): Promise<boolean> =>
+    act(
+      () => props.connection?.gitDiscard(props.deviceId, props.rootPath, paths) ?? Promise.resolve(),
+      SCM_UI.discarded,
+    )
+
+  const commit = async (): Promise<void> => {
+    if (message.trim() === '') {
+      setError(GIT_COMMIT_EMPTY_TEXT)
+      return
+    }
+    if (stagedCount === 0) {
+      setError(GIT_COMMIT_NO_STAGED_TEXT)
+      return
+    }
+    const ok = await act(() => props.connection?.gitCommit(props.deviceId, props.rootPath, message.trim()) ?? Promise.resolve())
+    if (ok) {
+      setMessage('')
+      setNotice(SCM_UI.committed)
+    }
+  }
+
+  const checkout = async (branch: string): Promise<void> => {
+    if (branch === status?.branch) {
+      setBranchOpen(false)
+      return
+    }
+    const ok = await act(
+      () => props.connection?.gitCheckout(props.deviceId, props.rootPath, branch) ?? Promise.resolve(),
+      SCM_UI.checkoutDone(branch),
+    )
+    if (ok) setBranchOpen(false)
+  }
+
+  const filtered = branches.filter(branch =>
+    branch.name.toLowerCase().includes(branchQuery.trim().toLowerCase()),
+  )
+
+  const renderRow = (change: GitChange, group: 'staged' | 'unstaged'): ReactNode => {
+    const mark = gitChangeMark(change.kind)
+    return (
+      <div key={`${group}-${change.path}`} className="scm-row-wrap">
+        {discarding === change.path ? (
+          <div className="scm-confirm" role="alert">
+            <span className="grow">
+              {SCM_UI.discardConfirm(change.path.split('/').pop() ?? change.path)}
+            </span>
+            <button
+              type="button"
+              className="btn sm danger"
+              disabled={!mayWrite}
+              onClick={() => {
+                setDiscarding(null)
+                void discard([change.path])
+              }}
+            >
+              {SCM_UI.discardYes}
+            </button>
+            <button type="button" className="btn sm" onClick={() => setDiscarding(null)}>
+              {SCM_UI.cancel}
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="scm-row"
+            title={change.path}
+            onClick={() => props.onOpenDiff(change.path, group === 'staged' ? 'HEAD' : 'INDEX')}
+          >
+            <Icon name="file" />
+            <span className="name">{change.path.split('/').pop()}</span>
+            <span className="parent">{change.path.includes('/') ? change.path.slice(0, change.path.lastIndexOf('/')) : ''}</span>
+            {mark === undefined ? null : <StatusLetter kind={change.kind} />}
+            <span className="acts">
+              {group === 'unstaged' ? (
+                <>
+                  <span
+                    className="ib"
+                    role="button"
+                    tabIndex={0}
+                    title={SCM_UI.stage}
+                    aria-label={`${SCM_UI.stage} ${change.path}`}
+                    aria-disabled={!mayWrite}
+                    onClick={event => {
+                      event.stopPropagation()
+                      if (mayWrite) void stage([change.path])
+                    }}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter' && mayWrite) void stage([change.path])
+                    }}
+                  >
+                    <Icon name="plus" />
+                  </span>
+                  <span
+                    className="ib"
+                    role="button"
+                    tabIndex={0}
+                    title={SCM_UI.discard}
+                    aria-label={`${SCM_UI.discard} ${change.path}`}
+                    aria-disabled={!mayWrite}
+                    onClick={event => {
+                      event.stopPropagation()
+                      if (mayWrite) setDiscarding(change.path)
+                    }}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter' && mayWrite) setDiscarding(change.path)
+                    }}
+                  >
+                    <Icon name="undo" />
+                  </span>
+                </>
+              ) : (
+                <span
+                  className="ib"
+                  role="button"
+                  tabIndex={0}
+                  title={SCM_UI.unstage}
+                  aria-label={`${SCM_UI.unstage} ${change.path}`}
+                  aria-disabled={!mayWrite}
+                  onClick={event => {
+                    event.stopPropagation()
+                    if (mayWrite) void unstage([change.path])
+                  }}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' && mayWrite) void unstage([change.path])
+                  }}
+                >
+                  <Icon name="x" />
+                </span>
+              )}
+            </span>
+          </button>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className="scm" aria-label={SCM_UI.label}>
+      <div className="scm-branch">
+        <button
+          type="button"
+          className="scm-branch-btn"
+          aria-label={SCM_UI.branchSwitch}
+          aria-expanded={branchOpen}
+          onClick={() => setBranchOpen(open => !open)}
+        >
+          <Icon name="branch" />
+          <span className="name">{status?.branch ?? SCM_UI.noRepo}</span>
+          <Icon name="chev" className={`chev${branchOpen ? ' open' : ''}`} />
+        </button>
+        {branchOpen ? (
+          <div className="scm-branches" role="dialog" aria-label={SCM_UI.branchDialog}>
+            <input
+              className="input"
+              aria-label={SCM_UI.branchSearch}
+              placeholder={`${SCM_UI.branchSearch}…`}
+              value={branchQuery}
+              onChange={event => setBranchQuery(event.target.value)}
+            />
+            <div className="scm-branch-list" role="listbox">
+              {filtered.length === 0 ? (
+                <p className="muted small" style={{ padding: 8 }}>
+                  {SCM_UI.noBranchMatch}
+                </p>
+              ) : (
+                filtered.map(branch => (
+                  <button
+                    key={branch.name}
+                    type="button"
+                    className={`scm-branch-item${branch.current ? ' on' : ''}`}
+                    role="option"
+                    aria-selected={branch.current}
+                    disabled={!mayWrite}
+                    onClick={() => void checkout(branch.name)}
+                  >
+                    {branch.current ? <Icon name="check" /> : <span className="chev-space" />}
+                    <span className="grow">{branch.name}</span>
+                    {branch.remote === true ? <small>{SCM_UI.remote}</small> : null}
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="scm-commit">
+        <textarea
+          className="input"
+          aria-label={SCM_UI.commitMessage}
+          placeholder={SCM_UI.commitPlaceholder}
+          rows={3}
+          value={message}
+          onChange={event => setMessage(event.target.value)}
+        />
+        <button
+          type="button"
+          className="btn pri"
+          disabled={!mayWrite}
+          onClick={() => void commit()}
+        >
+          <Icon name="save" />
+          {SCM_UI.commit(stagedCount)}
+        </button>
+        {stagedCount === 0 && unstaged.length > 0 ? (
+          <button
+            type="button"
+            className="btn sm"
+            disabled={!mayWrite}
+            onClick={() => void stage(unstaged.map(change => change.path))}
+          >
+            {SCM_UI.stageAll}
+          </button>
+        ) : null}
+      </div>
+
+      {error === null ? null : (
+        <div className="note err" role="alert">
+          <Icon name="alert" />
+          <div>{error}</div>
+        </div>
+      )}
+      {notice === null ? null : (
+        <div className="note info" role="status">
+          <Icon name="check" />
+          <div>{notice}</div>
+        </div>
+      )}
+
+      <div className="scm-group">
+        <div className="scm-group-title">{SCM_UI.stagedTitle(stagedCount)}</div>
+        {staged.length === 0 ? (
+          <p className="muted small scm-empty">{SCM_UI.noStaged}</p>
+        ) : (
+          staged.map(change => renderRow(change, 'staged'))
+        )}
+      </div>
+      <div className="scm-group">
+        <div className="scm-group-title">{SCM_UI.changesTitle(unstaged.length)}</div>
+        {unstaged.length === 0 ? (
+          <p className="muted small scm-empty">{SCM_UI.noChanges}</p>
+        ) : (
+          unstaged.map(change => renderRow(change, 'unstaged'))
+        )}
+      </div>
+      <button type="button" className="ib scm-refresh" title={SCM_UI.refresh} aria-label={SCM_UI.refresh} onClick={() => void load()}>
+        <Icon name="refresh" />
+      </button>
+    </div>
+  )
+}

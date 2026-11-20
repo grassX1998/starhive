@@ -22,6 +22,12 @@ const PATHS = {
   claude: (
     <path d="M8 2v3.2M8 10.8V14M2 8h3.2M10.8 8H14M3.8 3.8l2.2 2.2M10 10l2.2 2.2M3.8 12.2L6 10M10 6l2.2-2.2" />
   ),
+  opencode: (
+    <>
+      <path d="M8 2.2l5.2 3v5.6L8 13.8l-5.2-3V5.2z" />
+      <path d="M5.8 6.4L8 8l2.2-1.6M8 8v3.4" />
+    </>
+  ),
   search: (
     <>
       <circle cx="7" cy="7" r="4.2" />
@@ -118,6 +124,34 @@ const PATHS = {
   ),
   out: <path d="M6 3H3.5c-.6 0-1 .4-1 1v8c0 .6.4 1 1 1H6M10 5l3 3-3 3M13 8H6" />,
   trash: <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.3c0 .4.4.7.8.7h4.2c.4 0 .8-.3.8-.7l.6-8.3" />,
+  folder: <path d="M2 4.2c0-.7.6-1.2 1.2-1.2h2.6l1.4 1.6h5.4c.7 0 1.2.5 1.2 1.2v6.4c0 .7-.5 1.2-1.2 1.2H3.2c-.6 0-1.2-.5-1.2-1.2z" />,
+  file: (
+    <>
+      <path d="M4 2.2h5.2L12.5 5.5v8.3H4z" />
+      <path d="M9.2 2.2v3.3h3.3" />
+    </>
+  ),
+  branch: (
+    <>
+      <circle cx="4.5" cy="4" r="1.6" />
+      <circle cx="4.5" cy="12" r="1.6" />
+      <circle cx="11.5" cy="6.2" r="1.6" />
+      <path d="M4.5 5.6v4.8M11.5 7.8c0 1.8-1.4 3.2-3.2 3.2H6.1" />
+    </>
+  ),
+  diff: (
+    <>
+      <path d="M3 3.5h10M3 8h10M3 12.5h10" />
+      <path d="M5 6.2h.1M8 10.7h.1M11 6.2h.1" />
+    </>
+  ),
+  save: (
+    <>
+      <path d="M3 3.2h8l2 2v7.6H3z" />
+      <path d="M5.2 3.2v3.4h5V3.2M5.2 12.8V9.2h5.6v3.6" />
+    </>
+  ),
+  undo: <path d="M4 5.5H9a3 3 0 110 6H6M4 5.5l2.2-2.2M4 5.5l2.2 2.2" />,
 } satisfies Record<string, ReactElement>
 
 export type IconName = keyof typeof PATHS

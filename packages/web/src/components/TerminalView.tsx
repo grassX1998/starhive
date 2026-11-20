@@ -3,7 +3,7 @@ import { Terminal } from '@xterm/xterm'
 import { useEffect, useRef, type ReactNode } from 'react'
 
 import type { UiConnection } from '../conn/UiConnection'
-import type { Tab } from '../state/appState'
+import type { TerminalTab } from '../state/appState'
 
 const TERMINAL_THEME = {
   background: '#1b1b1f',
@@ -30,7 +30,7 @@ const TERMINAL_THEME = {
 }
 
 export interface TerminalViewProps {
-  tab: Tab
+  tab: TerminalTab
   active: boolean
   connection: UiConnection
 }

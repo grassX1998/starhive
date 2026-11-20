@@ -1,4 +1,5 @@
 import type {
+  DeviceCap,
   DeviceSummary,
   ExecExitReason,
   ProtocolError,
@@ -8,6 +9,7 @@ import type {
   UpdateRecord,
   UpdateStatus,
 } from '@starhive/protocol'
+import { deviceHasCap } from '@starhive/protocol'
 
 /**
  * 文案映射（DESIGN-v2 §4）单一来源：所有「数据 → 人话」都从这里取。
@@ -18,12 +20,14 @@ export const KIND_LABEL: Record<SessionKind, string> = {
   shell: 'Shell',
   codex: 'Codex',
   claude: 'Claude',
+  opencode: 'OpenCode',
 }
 
 export const KIND_DESCRIPTION: Record<SessionKind, string> = {
   shell: '普通终端，适合日常命令',
   codex: '在目录里启动 Codex',
   claude: '在目录里启动 Claude',
+  opencode: '在目录里启动 OpenCode',
 }
 
 export const SESSION_KIND_ORDER: readonly SessionKind[] = ['shell', 'codex', 'claude']
@@ -36,13 +40,100 @@ export function sessionKindAvailable(
   if (kind === 'shell') return true
   const tools = device?.tools
   if (tools === undefined) return true
-  return tools[kind]
+  // opencode 在协议里是可选字段：旧 broker 不上报时视为不可用。
+  return tools[kind] ?? false
 }
 
 /** 类型不可用时的人话说明；shell 永远可用。 */
 export function sessionKindMissingText(kind: SessionKind): string | undefined {
   if (kind === 'shell') return undefined
   return `这台设备上没有安装 ${KIND_LABEL[kind]}`
+}
+
+// ---------------------------------------------------------------------------
+// 文件夹 / 编辑器 / 对话（Phase B）
+// ---------------------------------------------------------------------------
+
+/** 设备是否声明了某项新能力；旧 broker 未上报 caps 时一律 false。 */
+export function deviceCapAvailable(
+  device: Pick<DeviceSummary, 'caps'> | undefined,
+  cap: DeviceCap,
+): boolean {
+  return deviceHasCap(device?.caps, cap)
+}
+
+/** 老设备缺少能力时统一的人话说明。 */
+export function deviceNeedsUpdateText(cap: DeviceCap): string {
+  return cap === 'chat'
+    ? '这台设备需要更新，更新后即可使用图形对话'
+    : '这台设备需要更新，更新后即可使用文件夹'
+}
+
+/** 侧栏「文件夹」入口不可用的原因（离线/未连接/能力缺失）；可用时返回 undefined。 */
+export function folderEntryUnavailableText(
+  device: DeviceSummary,
+  connection: ConnectionPhase,
+): string | undefined {
+  if (connection !== 'open') return '正在重新连接，稍候…'
+  if (device.status !== 'online') return '设备离线，恢复后再试'
+  if (!deviceCapAvailable(device, 'fs')) return '这台设备需要更新'
+  return undefined
+}
+
+/** 侧栏「对话」入口不可用的原因；可用时返回 undefined。 */
+export function chatEntryUnavailableText(
+  device: DeviceSummary,
+  connection: ConnectionPhase,
+): string | undefined {
+  if (connection !== 'open') return '正在重新连接，稍候…'
+  if (device.status !== 'online') return '设备离线，恢复后再试'
+  if (!deviceCapAvailable(device, 'chat')) return '这台设备需要更新'
+  return undefined
+}
+
+export const EDITOR_FILE_TOO_LARGE_TEXT = '文件过大或不是纯文本，暂不支持直接编辑'
+export const EDITOR_EXTERNAL_CHANGED_TEXT = '此文件已在设备上被其他程序修改'
+export const EDITOR_SAVE_CONFLICT_TEXT = '保存未完成：文件在你编辑期间已被修改'
+export const EDITOR_OFFLINE_SAVE_TEXT = '设备离线，恢复后可保存'
+export const CHAT_PLACEHOLDER_TEXT = '图形对话即将上线'
+export const CHAT_DEVICE_OUTDATED_TEXT = '这台设备需要更新以使用图形对话'
+export const GIT_INDEX_LOCK_TEXT = '另一个 Git 操作正在进行，请稍候再试'
+export const GIT_COMMIT_EMPTY_TEXT = '请先填写提交说明'
+export const GIT_COMMIT_NO_STAGED_TEXT = '先暂存需要提交的文件，或全部暂存'
+
+/** Git 变更类型 → 文件树/更改列表的单字母标记。 */
+export function gitChangeMark(
+  kind: string | undefined,
+): { letter: string; tone: 'warn' | 'ok' | 'err' | 'muted' } | undefined {
+  switch (kind) {
+    case 'modified':
+    case 'typeChanged':
+      return { letter: 'M', tone: 'warn' }
+    case 'untracked':
+      return { letter: 'U', tone: 'ok' }
+    case 'added':
+    case 'copied':
+      return { letter: 'A', tone: 'ok' }
+    case 'deleted':
+      return { letter: 'D', tone: 'err' }
+    case 'renamed':
+      return { letter: 'R', tone: 'ok' }
+    case 'conflicted':
+      return { letter: '!', tone: 'err' }
+    default:
+      return undefined
+  }
+}
+
+/** Git 操作失败时的人话说明；绝不把 errno / index.lock 原文抛给用户。 */
+export function gitErrorText(error: ProtocolError): string {
+  if (error.code === 'CONFLICT') return GIT_INDEX_LOCK_TEXT
+  if (error.code === 'UNSUPPORTED_BY_DEVICE') return '这台设备需要更新'
+  if (error.code === 'BROKER_DISCONNECTED' || error.code === 'BROKER_UPDATING') {
+    return '设备暂时不可用，恢复后再试'
+  }
+  if (error.code === 'NOT_FOUND') return '找不到对应的内容，可能已被移除'
+  return '操作没有完成，请稍后再试'
 }
 
 /** broker 自动生成的会话名形如 claude-mi3x8k-a1b2c3；用户自起的名字原样显示。 */
@@ -291,3 +382,197 @@ export function formatDateTime(iso: string | null): string {
   return date.toLocaleString('zh-CN', { hour12: false })
 }
 
+
+// ---------------------------------------------------------------------------
+// Phase B 界面文案（组件里不再直接写中文）
+// ---------------------------------------------------------------------------
+
+export const DEVICE_NEEDS_UPDATE_TEXT = '这台设备需要更新'
+
+export const EDITOR_PANE_UI = {
+  paneLabel: (label: string): string => `文件夹 ${label}`,
+  sideLabel: '文件与更改',
+  viewLabel: '编辑器视图',
+  files: '文件',
+  changes: (count: number): string => `更改 (${count})`,
+  deviceCompare: (name: string): string => `${name}（与设备对比）`,
+} as const
+
+export const EDITOR_UI = {
+  areaLabel: '代码编辑区',
+  openFiles: '打开的文件',
+  diffBadge: '对比',
+  unsavedMark: '未保存',
+  close: '关闭',
+  diffMode: '对比方式',
+  save: '保存',
+  revert: '还原为已保存版本',
+  unsaved: '有未保存的更改',
+  closeDirtyLabel: '未保存的更改',
+  reference: '引用此文件',
+  noFile: '未打开文件',
+  pickFile: '从左侧选择一个文件开始编辑',
+  loading: '正在加载编辑器…',
+  inlineDiff: '行内对比',
+  sideDiff: '并排对比',
+  conflictView: '查看对比',
+  conflictMine: '采用我的修改并保存',
+  conflictTheirs: '采用设备上的版本',
+  externalView: '查看对比',
+  externalReload: '重新加载',
+  externalKeep: '保留当前',
+  cancel: '取消',
+  noSave: '不保存',
+  saveAndClose: '保存并关闭',
+  closeDirtyTitle: (name: string): string => `「${name}」有未保存的更改`,
+  closeDirtyBody: '关闭前可以先保存，或放弃这次修改。',
+  closeTabBody: '关闭前可以保存全部改动，或放弃这次修改。',
+  dockTitle: '对话面板',
+  referenceHint: '在右侧对话中引用当前文件',
+} as const
+
+export const FILE_TREE_UI = {
+  label: '文件',
+  treeLabel: (name: string): string => `${name} 文件`,
+  loading: '加载中…',
+  empty: '空文件夹',
+  newFile: '新建文件',
+  newDir: '新建文件夹',
+  refresh: '刷新文件列表',
+  rename: '重命名',
+  remove: '删除',
+  removeConfirm: (name: string): string => `删除「${name}」？`,
+  renameInput: '新名称',
+  newFilePlaceholder: '新文件名，如 src/app.ts',
+  newDirPlaceholder: '新文件夹名',
+  newFilePath: '新文件路径',
+  newDirPath: '新文件夹路径',
+  cancel: '取消',
+  renameFailed: '重命名没有完成',
+  deleteFailed: '删除没有完成',
+  createFailed: '新建没有完成',
+  containsChanges: '包含更改',
+  changeMark: (letter: string): string => `变更：${letter}`,
+} as const
+
+export const SCM_UI = {
+  label: '源代码管理',
+  branchDialog: '分支',
+  branchSwitch: '切换分支',
+  branchSearch: '搜索分支',
+  noBranchMatch: '没有匹配的分支',
+  noRepo: '未在 Git 仓库中',
+  remote: '远端',
+  commitMessage: '提交说明',
+  commitPlaceholder: '输入本次更改的说明…',
+  commit: (count: number): string => `提交（${count} 个已暂存）`,
+  stageAll: '全部暂存',
+  stagedTitle: (count: number): string => `已暂存的更改 (${count})`,
+  changesTitle: (count: number): string => `更改 (${count})`,
+  noStaged: '没有已暂存的更改',
+  noChanges: '没有未暂存的更改',
+  stage: '暂存',
+  unstage: '取消暂存',
+  discard: '放弃修改',
+  discardConfirm: (name: string): string => `确认放弃对「${name}」的修改？`,
+  discardYes: '确认放弃',
+  cancel: '取消',
+  staged: '已暂存',
+  unstaged: '已取消暂存',
+  discarded: '已放弃修改',
+  committed: '已提交',
+  checkoutDone: (branch: string): string => `已切换到 ${branch}`,
+  refresh: '刷新 Git 状态',
+  failed: '操作没有完成，请稍后再试',
+} as const
+
+export const FOLDER_UI = {
+  title: '打开文件夹',
+  device: '设备',
+  pathLabel: '文件夹路径 · 默认为上次使用的目录',
+  pathAria: '文件夹路径',
+  submit: '打开文件夹',
+  cancel: '取消',
+  hint: '打开后可以在左侧浏览文件，改动会直接保存到设备。',
+  noDevice: '没有可用的设备',
+  close: '关闭',
+  outdated: '这台设备需要更新，更新后即可使用文件夹',
+} as const
+
+export const DOCK_UI = {
+  title: '对话',
+  widthHandle: '调整对话面板宽度',
+  collapse: '收起对话',
+  upcoming: 'Phase C 接通后，写代码时可以和 Claude、Codex、OpenCode 并排对话。',
+  outdatedHint: '更新这台设备后，就能在这里直接和 AI 对话。',
+} as const
+
+export const CHAT_UI = {
+  upcomingHint: '对话界面正在准备中。上线后可以在这里阅读分析、审查改动，并把建议一键应用到编辑器。',
+  outdatedHint: '更新这台设备后，就能使用图形化对话。',
+} as const
+
+export const TABS_UI = {
+  tablist: '工作区标签',
+  newMenu: '新建',
+  newTitle: (alt: string): string => `新建（${alt}T）`,
+  terminalCloseSuffix: ' · 会话会继续在设备上运行',
+  closeTab: (label: string): string => `关闭标签 ${label}`,
+  closeTerminal: (alt: string, label: string): string =>
+    `关闭标签（${alt}W）· 会话会继续在设备上运行`,
+  dirty: '有未保存的更改',
+} as const
+
+export const SIDEBAR_UI = {
+  quickGroup: (hostname: string): string => `${hostname} 的快捷新建`,
+  folder: '文件夹',
+  chat: '对话',
+  terminal: '终端',
+  folderTitle: '打开文件夹',
+  chatTitle: '新建对话',
+  terminalTitle: '新建终端',
+  engineMenu: '对话引擎',
+  notInstalled: '未安装',
+  opened: '已在标签中打开',
+  noSessions: '还没有会话',
+  offline: '设备离线',
+} as const
+
+export const APP_UI = {
+  reconnectWait: '正在重新连接，稍候…',
+  deviceOffline: '设备离线，恢复后再试',
+  deviceOutdatedFolder: (hostname: string): string =>
+    `${hostname} 版本较旧，更新后即可使用文件夹`,
+  deviceOutdatedChat: (hostname: string): string =>
+    `${hostname} 版本较旧，更新后即可使用图形对话`,
+  noOnlineDevice: '当前没有在线设备，先添加一台吧',
+  cannotCreateChat: '这台设备上无法创建对话',
+  closeOthersDirty: '其他标签里有未保存的修改，先处理后再关闭',
+  editorCloseTitle: '关闭文件夹',
+  editorCloseHeading: (label: string): string => `「${label}」还有未保存的更改`,
+  editorCloseBody: '关闭前可以保存全部改动，或放弃这次修改。',
+  cancel: '取消',
+  noSave: '不保存',
+  saveAndClose: '保存并关闭',
+  openFolderMenu: '打开文件夹…',
+  newChatMenu: (label: string): string => `新建 ${label} 对话`,
+  newChatMenuShort: '新建对话…',
+  newTerminalMenu: '新建终端…',
+  newMenu: '新建',
+  newTitle: (alt: string): string => `新建（${alt}T）`,
+  terminalCloseSuffix: ' · 会话会继续在设备上运行',
+  saveFailed: '保存未完成：文件已被修改',
+  saved: '已保存',
+  remoteShaUnknown: '设备上的版本暂时无法确认，请重新加载后再试',
+  adoptedRemote: '已采用设备上的版本',
+  reloadedRemote: '已重新加载设备上的版本',
+  watchUnavailable: '文件变化提醒暂时不可用，保存时仍会检查冲突',
+  deleteDirty: '先保存或关闭正在编辑的文件，再删除',
+  referenceHint: '图形对话即将上线，引用会随对话一起上线',
+  folderPathCopied: (path: string): string => `已复制 ${path}`,
+  copyFolderPath: '复制文件夹路径',
+  closeTab: '关闭标签',
+  closeOthers: '关闭其他标签',
+  endSession: '在设备上结束会话…',
+  operationFailed: '操作没有完成，请稍后再试',
+} as const

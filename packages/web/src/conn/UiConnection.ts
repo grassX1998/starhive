@@ -1,4 +1,6 @@
 import {
+  FS_CHUNK_BYTES,
+  MAX_EDITABLE_FILE_BYTES,
   decodeTerminalFrame,
   encodeTerminalFrame,
   parseUiFrame,
@@ -10,6 +12,7 @@ import {
   type FrameId,
   type ProtocolError,
   type TermClosedReason,
+  type UiEvtBody,
   type UiEvtOp,
   type UiReqBody,
   type UiReqOp,
@@ -18,6 +21,43 @@ import {
 } from '@starhive/protocol'
 
 import type { ConnectionState, TabStatus } from '../state/appState'
+
+export type FsEntry = UiResBody<'fs.list'>['entries'][number]
+export type FsStat = UiResBody<'fs.stat'>
+export type GitChange = UiResBody<'git.status'>['changes'][number]
+export type GitStatusResult = UiResBody<'git.status'>
+export type GitBranch = UiResBody<'git.branches'>['branches'][number]
+export type FileChangeKind = UiEvtBody<'fs.changed'>['kind']
+
+/** UTF-8 文本与 base64 分块互转：先按字节编码/拼接，跨块的多字节字符不会被截断。 */
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const step = 0x4000
+  for (let offset = 0; offset < bytes.length; offset += step) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + step))
+  }
+  return btoa(binary)
+}
+
+export function base64ToBytes(value: string): Uint8Array {
+  const binary = atob(value)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index)
+  }
+  return bytes
+}
+
+export function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
+  const total = parts.reduce((sum, part) => sum + part.byteLength, 0)
+  const merged = new Uint8Array(total)
+  let offset = 0
+  for (const part of parts) {
+    merged.set(part, offset)
+    offset += part.byteLength
+  }
+  return merged
+}
 
 export interface SocketLike {
   readyState: number
@@ -45,6 +85,22 @@ interface TerminalEntry extends TerminalRegistration {
   opening: boolean
 }
 
+interface WatchEntry {
+  deviceId: string
+  path: string
+  /** 断线期间为 null；resume 成功后由 gateway 重新分配。 */
+  watchId: string | null
+}
+
+function watchKey(deviceId: string, path: string): string {
+  return `${deviceId}\u0000${path}`
+}
+
+/** 与 state/appState 的终端标签 key 命名空间保持一致。 */
+function terminalKey(deviceId: string, session: string): string {
+  return `terminal\u0000${deviceId}\u0000${session}`
+}
+
 export type ConnectionEvent =
   | { type: 'state'; state: ConnectionState }
   | { type: 'devices'; devices: DeviceSummary[] }
@@ -62,6 +118,14 @@ export type ConnectionEvent =
       error?: ProtocolError
     }
   | { type: 'terminal-data'; key: string; data: Uint8Array }
+  | {
+      type: 'fs-changed'
+      deviceId: string
+      watchId: string
+      path: string
+      kind: FileChangeKind
+    }
+  | { type: 'fs-watch-failed'; deviceId: string; path: string; error: ProtocolError }
   | {
       type: 'exec-output'
       deviceId: string
@@ -166,6 +230,7 @@ export class UiConnection {
   private readonly reconnectMaxMs: number
   private readonly listeners = new Set<(event: ConnectionEvent) => void>()
   private readonly terminals = new Map<string, TerminalEntry>()
+  private readonly watches = new Map<string, WatchEntry>()
   private readonly pending = new Map<FrameId, PendingRequest>()
   private readonly deviceOnline = new Map<string, boolean>()
   private socket: SocketLike | undefined
@@ -291,6 +356,172 @@ export class UiConnection {
     if (this.isOpen) void this.openTerminal(key)
   }
 
+  // -------------------------------------------------------------------------
+  // fs.*：目录、分块读取、三步写入与监听
+  // -------------------------------------------------------------------------
+
+  async listDirectory(deviceId: string, path: string): Promise<FsEntry[]> {
+    const body = await this.request('fs.list', { deviceId, path })
+    return [...body.entries].sort((left, right) => {
+      if (left.type !== right.type) {
+        if (left.type === 'dir') return -1
+        if (right.type === 'dir') return 1
+      }
+      return left.name.localeCompare(right.name, 'zh-CN')
+    })
+  }
+
+  async statFile(deviceId: string, path: string): Promise<FsStat> {
+    return this.request('fs.stat', { deviceId, path })
+  }
+
+  /** 按 512 KiB 分块拉取后一次性按 UTF-8 解码，跨块的多字节字符保持完整。 */
+  async readFile(deviceId: string, path: string): Promise<{ content: string; totalSize: number }> {
+    const parts: Uint8Array[] = []
+    let offset = 0
+    for (;;) {
+      const chunk = await this.request('fs.read', { deviceId, path, offset })
+      const bytes = base64ToBytes(chunk.data)
+      parts.push(bytes)
+      offset += bytes.byteLength
+      if (chunk.eof) break
+      if (bytes.byteLength === 0) break
+    }
+    const merged = concatBytes(parts)
+    return { content: new TextDecoder().decode(merged), totalSize: merged.byteLength }
+  }
+
+  /**
+   * 三步写入：writeBegin(baseSha256) → writeChunk × N → writeCommit。
+   * 任一步失败都会尽力 abort，绝不留下半截临时文件；CONFLICT 原样抛给调用方。
+   */
+  async writeFile(
+    deviceId: string,
+    path: string,
+    content: string,
+    baseSha256: string | null,
+  ): Promise<{ sha256: string; mtimeMs: number }> {
+    const bytes = new TextEncoder().encode(content)
+    if (bytes.byteLength > MAX_EDITABLE_FILE_BYTES) {
+      throw new ConnectionError('BAD_REQUEST', 'file is too large to save')
+    }
+    const begin = await this.request('fs.writeBegin', {
+      deviceId,
+      path,
+      baseSha256,
+      size: bytes.byteLength,
+    })
+    const uploadId = begin.uploadId
+    try {
+      let offset = 0
+      while (offset < bytes.byteLength) {
+        const slice = bytes.subarray(offset, Math.min(bytes.byteLength, offset + FS_CHUNK_BYTES))
+        await this.request('fs.writeChunk', {
+          deviceId,
+          uploadId,
+          offset,
+          data: bytesToBase64(slice),
+        })
+        offset += slice.byteLength
+      }
+      return await this.request('fs.writeCommit', { deviceId, uploadId })
+    } catch (error) {
+      void this.request('fs.writeAbort', { deviceId, uploadId }).catch(() => undefined)
+      throw error
+    }
+  }
+
+  async makeDirectory(deviceId: string, path: string): Promise<void> {
+    await this.request('fs.mkdir', { deviceId, path, recursive: true })
+  }
+
+  async renamePath(deviceId: string, from: string, to: string): Promise<void> {
+    await this.request('fs.rename', { deviceId, from, to })
+  }
+
+  async deletePath(deviceId: string, path: string, recursive = true): Promise<void> {
+    await this.request('fs.delete', { deviceId, path, recursive })
+  }
+
+  /** 监听已打开的文件；返回 broker 分配的 watchId。 */
+  async watchFile(deviceId: string, path: string): Promise<string> {
+    const key = watchKey(deviceId, path)
+    const existing = this.watches.get(key)
+    if (existing?.watchId !== undefined && existing.watchId !== null) return existing.watchId
+    const body = await this.request('fs.watch', { deviceId, path })
+    this.watches.set(key, { deviceId, path, watchId: body.watchId })
+    return body.watchId
+  }
+
+  /** 关闭文件或标签时取消监听；断线时仍然移除本地登记，避免 resume 复活。 */
+  async unwatchFile(deviceId: string, path: string): Promise<void> {
+    const key = watchKey(deviceId, path)
+    const entry = this.watches.get(key)
+    if (entry === undefined) return
+    this.watches.delete(key)
+    if (entry.watchId !== null && this.isOpen) {
+      await this.request('fs.unwatch', { watchId: entry.watchId }).catch(() => undefined)
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // git.*：状态、分块 diff、暂存与提交
+  // -------------------------------------------------------------------------
+
+  async gitStatus(deviceId: string, root: string): Promise<GitStatusResult> {
+    return this.request('git.status', { deviceId, root })
+  }
+
+  async gitBranches(deviceId: string, root: string): Promise<UiResBody<'git.branches'>> {
+    return this.request('git.branches', { deviceId, root })
+  }
+
+  async gitCheckout(deviceId: string, root: string, branch: string): Promise<void> {
+    await this.request('git.checkout', { deviceId, root, branch })
+  }
+
+  async gitStage(deviceId: string, root: string, paths: string[]): Promise<void> {
+    await this.request('git.stage', { deviceId, root, paths })
+  }
+
+  async gitUnstage(deviceId: string, root: string, paths: string[]): Promise<void> {
+    await this.request('git.unstage', { deviceId, root, paths })
+  }
+
+  async gitDiscard(deviceId: string, root: string, paths: string[]): Promise<void> {
+    await this.request('git.discard', { deviceId, root, paths })
+  }
+
+  async gitCommit(deviceId: string, root: string, message: string): Promise<void> {
+    await this.request('git.commit', { deviceId, root, message })
+  }
+
+  /** git.diffBase 与 fs.read 一样分块拉取；ref 为 HEAD（对工作区）或 INDEX（对暂存区）。 */
+  async gitDiffBase(
+    deviceId: string,
+    root: string,
+    path: string,
+    ref: 'HEAD' | 'INDEX',
+  ): Promise<string> {
+    const parts: Uint8Array[] = []
+    let offset = 0
+    for (;;) {
+      const chunk = await this.request('git.diffBase', {
+        deviceId,
+        root,
+        path,
+        ref,
+        offset,
+      })
+      const bytes = base64ToBytes(chunk.data)
+      parts.push(bytes)
+      offset += bytes.byteLength
+      if (chunk.eof) break
+      if (bytes.byteLength === 0) break
+    }
+    return new TextDecoder().decode(concatBytes(parts))
+  }
+
   private openSocket(): void {
     if (this.disposed) return
     let socket: SocketLike
@@ -349,8 +580,16 @@ export class UiConnection {
         cols: entry.cols,
         rows: entry.rows,
       }))
-    void this.request('resume', terminals.length === 0 ? {} : { terminals })
-      .then(body => this.applyResume(body as UiResBody<'resume'>))
+    for (const watch of this.watches.values()) watch.watchId = null
+    const watches = [...this.watches.values()].map(watch => ({
+      deviceId: watch.deviceId,
+      path: watch.path,
+    }))
+    const body: UiReqBody<'resume'> = {}
+    if (terminals.length > 0) body.terminals = terminals
+    if (watches.length > 0) body.watches = watches
+    void this.request('resume', body)
+      .then(response => this.applyResume(response))
       .catch(() => {
         for (const entry of this.terminals.values()) {
           if (!isResumable(entry.status)) continue
@@ -367,11 +606,11 @@ export class UiConnection {
 
     const resumed = new Map<string, number>()
     for (const terminal of body.terminals) {
-      resumed.set(`${terminal.deviceId}\u0000${terminal.session}`, terminal.channel)
+      resumed.set(terminalKey(terminal.deviceId, terminal.session), terminal.channel)
     }
     const failed = new Map<string, ProtocolError>()
     for (const terminal of body.failedTerminals ?? []) {
-      failed.set(`${terminal.deviceId}\u0000${terminal.session}`, terminal.error)
+      failed.set(terminalKey(terminal.deviceId, terminal.session), terminal.error)
     }
 
     for (const entry of this.terminals.values()) {
@@ -404,6 +643,27 @@ export class UiConnection {
         this.deviceOnline.get(entry.deviceId) !== false
       ) {
         void this.openTerminal(entry.key)
+      }
+    }
+
+    const resumedWatches = new Map<string, string>()
+    for (const watch of body.watches ?? []) {
+      resumedWatches.set(watchKey(watch.deviceId, watch.path), watch.watchId)
+    }
+    const failedWatches = new Map<string, ProtocolError>()
+    for (const watch of body.failedWatches ?? []) {
+      failedWatches.set(watchKey(watch.deviceId, watch.path), watch.error)
+    }
+    for (const [key, watch] of this.watches) {
+      const watchId = resumedWatches.get(key)
+      if (watchId !== undefined) {
+        watch.watchId = watchId
+        continue
+      }
+      const error = failedWatches.get(key)
+      if (error !== undefined) {
+        this.watches.delete(key)
+        this.emit({ type: 'fs-watch-failed', deviceId: watch.deviceId, path: watch.path, error })
       }
     }
   }
@@ -525,6 +785,17 @@ export class UiConnection {
         this.emit({ type: 'terminal', key: entry.key, status, reason: closed.reason })
         break
       }
+      case 'fs.changed': {
+        const changed = body as { deviceId: string; watchId: string; path: string; kind: FileChangeKind }
+        this.emit({
+          type: 'fs-changed',
+          deviceId: changed.deviceId,
+          watchId: changed.watchId,
+          path: changed.path,
+          kind: changed.kind,
+        })
+        break
+      }
       case 'device.removed': {
         const { deviceId } = body as { deviceId: string }
         this.deviceOnline.delete(deviceId)
@@ -567,6 +838,7 @@ export class UiConnection {
       entry.status = 'reconnecting'
       this.emit({ type: 'terminal', key: entry.key, status: 'reconnecting' })
     }
+    for (const watch of this.watches.values()) watch.watchId = null
     this.setState('reconnecting')
     this.scheduleReconnect()
   }

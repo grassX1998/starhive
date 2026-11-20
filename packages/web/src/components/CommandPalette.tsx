@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   KIND_LABEL,
   SESSION_KIND_ORDER,
+  deviceCapAvailable,
   sessionDisplayName,
   sessionDisplayNames,
   sessionKindAvailable,
@@ -36,6 +37,7 @@ export interface CommandPaletteProps {
   onClose: () => void
   onOpenSession: (deviceId: string, session: SessionInfo) => void
   onQuickCreate: (kind: SessionKind) => void
+  onOpenFolder: (deviceId?: string) => void
   onRunPanel: () => void
   onAddDevice: () => void
   onSettings: (pane: PrefsPane) => void
@@ -61,6 +63,10 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
     const online = props.devices.filter(device => device.status === 'online')
     const quickDevice =
       online.find(device => device.deviceId === props.activeDeviceId) ?? online[0]
+    const folderDevice =
+      online.find(
+        device => device.deviceId === props.activeDeviceId && deviceCapAvailable(device, 'fs'),
+      ) ?? online.find(device => deviceCapAvailable(device, 'fs'))
     for (const device of props.devices) {
       const list = props.sessions[device.deviceId] ?? []
       const labels = sessionDisplayNames(list)
@@ -75,6 +81,19 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
         })
       }
     }
+    result.push({
+      group: '操作',
+      icon: 'folder',
+      title: '打开文件夹…',
+      meta:
+        folderDevice !== undefined
+          ? folderDevice.hostname
+          : online.length > 0
+            ? '这台设备需要更新'
+            : '没有在线设备',
+      disabled: folderDevice === undefined,
+      run: () => props.onOpenFolder(folderDevice?.deviceId),
+    })
     for (const kind of SESSION_KIND_ORDER) {
       const unavailable = !sessionKindAvailable(quickDevice, kind)
       result.push({

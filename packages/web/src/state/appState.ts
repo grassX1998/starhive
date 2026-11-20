@@ -1,5 +1,6 @@
 import type {
   ArtifactInfo,
+  ChatEngine,
   DeviceSummary,
   ExecExitReason,
   ExecStream,
@@ -15,7 +16,9 @@ export type AuthState = 'checking' | 'login' | 'authed'
 export type ConnectionState = 'idle' | 'connecting' | 'open' | 'reconnecting'
 export type TabStatus = 'connecting' | 'ok' | 'reconnecting' | 'offline' | 'slow' | 'gone' | 'error'
 
-export interface Tab {
+export interface TerminalTab {
+  /** 判别字段：终端标签（会话在设备上持续运行）。 */
+  type: 'terminal'
   key: string
   deviceId: string
   session: string
@@ -27,6 +30,29 @@ export interface Tab {
   /** 断线/恢复失败时的说明（已是人话）。 */
   notice?: string
 }
+
+/** 文件夹工作区标签：文件、编辑状态与 Git 由 EditorWorkspace 内部维护。 */
+export interface EditorTab {
+  type: 'editor'
+  key: string
+  deviceId: string
+  /** 远端根目录。 */
+  rootPath: string
+  label: string
+}
+
+/** 独立对话标签：Phase B 先保留结构与占位界面，Phase C 接通 agent-host。 */
+export interface ChatTab {
+  type: 'chat'
+  key: string
+  deviceId: string
+  chatId: string
+  engine: ChatEngine
+  cwd: string
+  label: string
+}
+
+export type Tab = TerminalTab | EditorTab | ChatTab
 
 export type ExecRunStatus = 'running' | 'ok' | 'fail' | 'killed' | 'timeout' | 'lost' | 'error'
 
@@ -54,6 +80,8 @@ export type PrefsPane = 'general' | 'updates' | 'keys' | 'account'
 
 export type ModalState =
   | { type: 'new-session'; deviceId?: string; error?: string; busyKind?: SessionKind }
+  | { type: 'open-folder'; deviceId?: string; error?: string }
+  | { type: 'close-editor'; key: string }
   | { type: 'device-info'; deviceId: string }
   | { type: 'add-device' }
   | { type: 'prefs'; pane: PrefsPane }
@@ -138,7 +166,7 @@ export type Action =
   | { type: 'tabs'; tabs: Tab[] }
   | { type: 'open-tab'; tab: Tab }
   | { type: 'activate-tab'; key: string }
-  | { type: 'update-tab'; key: string; patch: Partial<Tab> }
+  | { type: 'update-tab'; key: string; patch: Partial<TerminalTab> }
   | { type: 'close-tab'; key: string }
   | { type: 'sidebar'; visible: boolean }
   | { type: 'panel'; open: boolean }
@@ -204,8 +232,23 @@ function appendOutput(run: ExecRun, line: ExecOutputLine): ExecRun {
   }
 }
 
+/** 终端标签 key（保留旧命名空间，会话列表显示名也用它）。 */
 export function tabKey(deviceId: string, session: string): string {
-  return `${deviceId}\u0000${session}`
+  return `terminal\u0000${deviceId}\u0000${session}`
+}
+
+/** 编辑器标签 key：同一设备上的同一根目录只开一个标签。 */
+export function editorTabKey(deviceId: string, rootPath: string): string {
+  return `editor\u0000${deviceId}\u0000${rootPath}`
+}
+
+export function chatTabKey(deviceId: string, chatId: string): string {
+  return `chat\u0000${deviceId}\u0000${chatId}`
+}
+
+/** 三类标签统一的显示名取值。 */
+export function tabLabel(tab: Tab): string {
+  return tab.type === 'terminal' ? tab.displayName : tab.label
 }
 
 export function reducer(state: AppState, action: Action): AppState {
@@ -339,7 +382,9 @@ export function reducer(state: AppState, action: Action): AppState {
       return {
         ...state,
         tabs: state.tabs.map(tab =>
-          tab.key === action.key ? { ...tab, ...action.patch } : tab,
+          tab.key === action.key && tab.type === 'terminal'
+            ? { ...tab, ...action.patch }
+            : tab,
         ),
       }
     case 'close-tab': {

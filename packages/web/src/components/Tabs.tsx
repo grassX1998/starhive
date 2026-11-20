@@ -1,15 +1,16 @@
-import type { DeviceSummary } from '@starhive/protocol'
-import { useEffect, useRef } from 'react'
+import type { ChatEngine, DeviceSummary } from '@starhive/protocol'
+import { useEffect, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent, ReactNode, WheelEvent as ReactWheelEvent } from 'react'
 
-import type { ConnectionPhase } from '../copy'
+import { APP_UI, KIND_LABEL, TABS_UI, type ConnectionPhase } from '../copy'
 import { Icon } from '../icons'
 import { isMac } from '../hooks/useHotkeys'
-import type { Tab } from '../state/appState'
+import { tabLabel, type Tab, type TerminalTab } from '../state/appState'
 
 const ALT = isMac() ? '⌥' : 'Alt+'
+const CHAT_ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
 
-function TabDot({ tab, connection }: { tab: Tab; connection: ConnectionPhase }): ReactNode {
+function TabDot({ tab, connection }: { tab: TerminalTab; connection: ConnectionPhase }): ReactNode {
   const status = connection !== 'open' ? 'reconnecting' : tab.status
   if (status === 'reconnecting' || status === 'connecting') {
     return <span className="dot warn pulse" title="重连中" aria-label="重连中" />
@@ -31,16 +32,22 @@ export interface TabsProps {
   connection: ConnectionPhase
   sidebarVisible: boolean
   canWrite: boolean
+  /** 编辑器标签是否有未保存内容（标题前的实心圆点）。 */
+  dirtyEditors: Record<string, boolean>
   onActivate: (key: string) => void
   onClose: (key: string) => void
   onNewSession: () => void
+  onOpenFolder: () => void
+  onNewChat: (engine: ChatEngine) => void
   onShowSidebar: () => void
   onTabMenu: (event: ReactMouseEvent, key: string) => void
 }
 
 export function Tabs(props: TabsProps): ReactNode {
-  const { tabs, activeTab, devices, connection } = props
+  const { tabs, activeTab, devices, connection, dirtyEditors } = props
   const stripRef = useRef<HTMLDivElement>(null)
+  const [newMenu, setNewMenu] = useState(false)
+  const newMenuRef = useRef<HTMLDivElement>(null)
 
   // 标签多到放不下时只在条内横向滚动（不显示滚动条），并保证当前标签始终可见
   useEffect(() => {
@@ -48,6 +55,23 @@ export function Tabs(props: TabsProps): ReactNode {
     const el = stripRef.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(activeTab)}"]`)
     el?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [activeTab, tabs.length])
+
+  useEffect(() => {
+    if (!newMenu) return
+    const close = (event: MouseEvent): void => {
+      if (newMenuRef.current?.contains(event.target as Node) === true) return
+      setNewMenu(false)
+    }
+    const escape = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setNewMenu(false)
+    }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [newMenu])
 
   const onStripWheel = (event: ReactWheelEvent<HTMLDivElement>): void => {
     const strip = stripRef.current
@@ -57,7 +81,7 @@ export function Tabs(props: TabsProps): ReactNode {
 
   if (tabs.length === 0) return null
   return (
-    <div className="tabs" role="tablist" aria-label="终端标签">
+    <div className="tabs" role="tablist" aria-label={TABS_UI.tablist}>
       {props.sidebarVisible ? null : (
         <button
           type="button"
@@ -72,15 +96,25 @@ export function Tabs(props: TabsProps): ReactNode {
       <div ref={stripRef} className="tab-strip" onWheel={onStripWheel}>
         {tabs.map(tab => {
           const hostname = devices.find(device => device.deviceId === tab.deviceId)?.hostname ?? tab.deviceId
+          const label = tabLabel(tab)
+          const icon =
+            tab.type === 'terminal' ? tab.kind : tab.type === 'editor' ? 'folder' : tab.engine
+          const active = tab.key === activeTab
           return (
             <div
               key={tab.key}
               data-key={tab.key}
-              className={`tab${tab.key === activeTab ? ' on' : ''}`}
+              className={`tab${active ? ' on' : ''}${tab.type === 'terminal' ? '' : ' light'}`}
               role="tab"
-              aria-selected={tab.key === activeTab}
+              aria-selected={active}
               tabIndex={0}
-              title={`${tab.displayName} · ${hostname} · ${tab.cwd}`}
+              title={
+                tab.type === 'editor'
+                  ? `${label} · ${hostname} · ${tab.rootPath}`
+                  : tab.type === 'chat'
+                    ? `${label} · ${hostname}`
+                    : `${label} · ${hostname} · ${tab.cwd}`
+              }
               onClick={() => props.onActivate(tab.key)}
               onKeyDown={event => {
                 if (event.key === 'Enter' || event.key === ' ') {
@@ -96,15 +130,22 @@ export function Tabs(props: TabsProps): ReactNode {
               }}
               onContextMenu={event => props.onTabMenu(event, tab.key)}
             >
-              <Icon name={tab.kind} />
-              <TabDot tab={tab} connection={connection} />
-              <span className="t">{tab.displayName}</span>
+              <Icon name={icon} />
+              {tab.type === 'terminal' ? <TabDot tab={tab} connection={connection} /> : null}
+              {tab.type === 'editor' && dirtyEditors[tab.key] === true ? (
+                <span className="dot dirty" title={TABS_UI.dirty} aria-label={TABS_UI.dirty} />
+              ) : null}
+              <span className="t">{label}</span>
               <span className="dev small">{hostname}</span>
               <button
                 type="button"
                 className="ib x"
-                title={`关闭标签（${ALT}W）· 会话会继续在设备上运行`}
-                aria-label={`关闭标签 ${tab.displayName} · 会话会继续在设备上运行`}
+                title={
+                  tab.type === 'terminal'
+                    ? TABS_UI.closeTerminal(ALT, label)
+                    : TABS_UI.closeTab(label)
+                }
+                aria-label={`${TABS_UI.closeTab(label)}${tab.type === 'terminal' ? TABS_UI.terminalCloseSuffix : ''}`}
                 onClick={event => {
                   event.stopPropagation()
                   props.onClose(tab.key)
@@ -116,16 +157,63 @@ export function Tabs(props: TabsProps): ReactNode {
           )
         })}
       </div>
-      <button
-        type="button"
-        className="ib"
-        title={`新会话（${ALT}T）`}
-        aria-label="新会话"
-        disabled={!props.canWrite}
-        onClick={props.onNewSession}
-      >
-        <Icon name="plus" />
-      </button>
+      <div className="tab-plus" ref={newMenuRef}>
+        <button
+          type="button"
+          className="ib"
+          title={TABS_UI.newTitle(ALT)}
+          aria-label={TABS_UI.newMenu}
+          aria-expanded={newMenu}
+          disabled={!props.canWrite}
+          onClick={() => setNewMenu(open => !open)}
+        >
+          <Icon name="plus" />
+        </button>
+        {newMenu ? (
+          <div className="tab-newmenu" role="menu" aria-label={TABS_UI.newMenu}>
+            <button
+              type="button"
+              role="menuitem"
+              className="mi"
+              onClick={() => {
+                setNewMenu(false)
+                props.onOpenFolder()
+              }}
+            >
+              <Icon name="folder" />
+              {APP_UI.openFolderMenu}
+            </button>
+            {CHAT_ENGINES.map(engine => (
+              <button
+                key={engine}
+                type="button"
+                role="menuitem"
+                className="mi"
+                onClick={() => {
+                  setNewMenu(false)
+                  props.onNewChat(engine)
+                }}
+              >
+                <Icon name={engine} />
+                {APP_UI.newChatMenu(KIND_LABEL[engine])}
+              </button>
+            ))}
+            <div className="msep" />
+            <button
+              type="button"
+              role="menuitem"
+              className="mi"
+              onClick={() => {
+                setNewMenu(false)
+                props.onNewSession()
+              }}
+            >
+              <Icon name="shell" />
+              {APP_UI.newTerminalMenu}
+            </button>
+          </div>
+        ) : null}
+      </div>
     </div>
   )
 }

@@ -1,0 +1,234 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+
+import type { ConnectionEvent, UiConnection } from '../../conn/UiConnection'
+import { ConnectionError } from '../../conn/UiConnection'
+import { makeDevice } from '../../test/fixtures'
+import type { EditorTab } from '../../state/appState'
+import { EditorWorkspace, type EditorGuard } from './EditorWorkspace'
+
+vi.mock('./MonacoPane', () => ({
+  default: (props: {
+    value?: string
+    onChange?: (value: string) => void
+  }) => (
+    <textarea
+      aria-label="编辑器内容"
+      value={props.value ?? ''}
+      onChange={event => props.onChange?.(event.target.value)}
+    />
+  ),
+}))
+
+const TAB: EditorTab = {
+  type: 'editor',
+  key: 'editor\u0000d-1\u0000/r',
+  deviceId: 'd-1',
+  rootPath: '/r',
+  label: 'r',
+}
+
+const SHA = 'a'.repeat(64)
+
+function makeConnection() {
+  let remoteContent = 'const a = 1'
+  let remoteSha = SHA
+  const listeners: Array<(event: ConnectionEvent) => void> = []
+  const connection = {
+    listDirectory: vi.fn(async () => [
+      { name: 'a.ts', type: 'file' as const, size: 10, mtimeMs: 1 },
+    ]),
+    statFile: vi.fn(async () => ({
+      type: 'file' as const,
+      size: 10,
+      mtimeMs: 1,
+      mode: 0o644,
+      isBinary: false,
+      sha256: remoteSha,
+    })),
+    readFile: vi.fn(async () => ({ content: remoteContent, totalSize: remoteContent.length })),
+    writeFile: vi.fn(async () => ({ sha256: SHA, mtimeMs: 2 })),
+    watchFile: vi.fn(async () => 'w-1'),
+    unwatchFile: vi.fn(async () => undefined),
+    makeDirectory: vi.fn(async () => undefined),
+    renamePath: vi.fn(async () => undefined),
+    deletePath: vi.fn(async () => undefined),
+    gitStatus: vi.fn(async () => ({ branch: 'main', ahead: 0, behind: 0, changes: [] })),
+    gitBranches: vi.fn(async () => ({ current: 'main', branches: [] })),
+    gitDiffBase: vi.fn(async () => ''),
+    gitStage: vi.fn(async () => undefined),
+    gitUnstage: vi.fn(async () => undefined),
+    gitDiscard: vi.fn(async () => undefined),
+    gitCommit: vi.fn(async () => undefined),
+    gitCheckout: vi.fn(async () => undefined),
+    subscribe: vi.fn((listener: (event: ConnectionEvent) => void) => {
+      listeners.push(listener)
+      return () => {
+        const index = listeners.indexOf(listener)
+        if (index >= 0) listeners.splice(index, 1)
+      }
+    }),
+  }
+  return {
+    connection: connection as unknown as UiConnection,
+    raw: connection,
+    listeners,
+    emit: (event: ConnectionEvent) => {
+      for (const listener of [...listeners]) listener(event)
+    },
+    setRemote: (content: string, sha = remoteSha) => {
+      remoteContent = content
+      remoteSha = sha
+    },
+  }
+}
+
+function makeProps() {
+  const guards = new Map<string, EditorGuard>()
+  return {
+    tab: TAB,
+    active: true,
+    connection: null as UiConnection | null,
+    connectionOpen: true,
+    device: makeDevice({ deviceId: 'd-1', caps: ['fs', 'git', 'chat'] }),
+    canWrite: true,
+    onDirtyChange: vi.fn(),
+    registerGuard: (key: string, guard: EditorGuard | null) => {
+      if (guard === null) guards.delete(key)
+      else guards.set(key, guard)
+    },
+    guards,
+    onToast: vi.fn(),
+  }
+}
+
+
+describe('EditorWorkspace 编辑闭环', () => {
+  it('打开文件并保留未保存修改，注册 dirty guard', async () => {
+    const fake = makeConnection()
+    const props = makeProps()
+    render(<EditorWorkspace {...props} connection={fake.connection} />)
+    const file = await screen.findByText('a.ts')
+    fireEvent.click(file)
+    const editor = await screen.findByLabelText('编辑器内容')
+    expect(editor).toHaveValue('const a = 1')
+    expect(fake.raw.watchFile).toHaveBeenCalledWith('d-1', '/r/a.ts')
+
+    fireEvent.change(editor, { target: { value: 'const a = 2' } })
+    await waitFor(() => expect(props.onDirtyChange).toHaveBeenCalledWith(TAB.key, true))
+    expect(props.guards.get(TAB.key)?.hasDirty()).toBe(true)
+  })
+
+  it('保存冲突后进入对比，采用设备版本会替换内容并清除未保存状态', async () => {
+    const fake = makeConnection()
+    const props = makeProps()
+    render(<EditorWorkspace {...props} connection={fake.connection} />)
+    const file = await screen.findByText('a.ts')
+    fireEvent.click(file)
+    const editor = await screen.findByLabelText('编辑器内容')
+
+    fake.setRemote('theirs', 'b'.repeat(64))
+    fake.raw.writeFile.mockRejectedValueOnce(new ConnectionError('CONFLICT', 'sha mismatch'))
+    fireEvent.change(editor, { target: { value: 'mine' } })
+    fireEvent.keyDown(document, { key: 's', code: 'KeyS', ctrlKey: true })
+
+    expect(
+      await screen.findByText('保存未完成：文件在你编辑期间已被修改'),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '采用设备上的版本' }))
+    await waitFor(() => expect(editor).toHaveValue('theirs'))
+    await waitFor(() => expect(props.onDirtyChange).toHaveBeenLastCalledWith(TAB.key, false))
+  })
+
+  it('采用我的修改并保存时用远端 sha 作为新的基线', async () => {
+    const fake = makeConnection()
+    const props = makeProps()
+    render(<EditorWorkspace {...props} connection={fake.connection} />)
+    fireEvent.click(await screen.findByText('a.ts'))
+    const editor = await screen.findByLabelText('编辑器内容')
+
+    fake.setRemote('their version', 'b'.repeat(64))
+    fake.raw.writeFile.mockRejectedValueOnce(new ConnectionError('CONFLICT', 'sha mismatch'))
+    fireEvent.change(editor, { target: { value: 'mine' } })
+    fireEvent.keyDown(document, { key: 's', code: 'KeyS', ctrlKey: true })
+    await screen.findByText('保存未完成：文件在你编辑期间已被修改')
+
+    fireEvent.click(screen.getByRole('button', { name: '采用我的修改并保存' }))
+    await waitFor(() =>
+      expect(fake.raw.writeFile).toHaveBeenLastCalledWith(
+        'd-1',
+        '/r/a.ts',
+        'mine',
+        'b'.repeat(64),
+      ),
+    )
+  })
+
+  it('外部修改提醒条出现后可重新加载设备上的版本', async () => {
+    const fake = makeConnection()
+    render(<EditorWorkspace {...makeProps()} connection={fake.connection} />)
+    fireEvent.click(await screen.findByText('a.ts'))
+    const editor = await screen.findByLabelText('编辑器内容')
+
+    fake.setRemote('changed on device', 'b'.repeat(64))
+    act(() => {
+      fake.emit({
+        type: 'fs-changed',
+        deviceId: 'd-1',
+        watchId: 'w-1',
+        path: '/r/a.ts',
+        kind: 'modified',
+      })
+    })
+    expect(
+      await screen.findByText('此文件已在设备上被其他程序修改'),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
+    await waitFor(() => expect(editor).toHaveValue('changed on device'))
+  })
+
+  it('设备内容 sha256 与基线一致时（自身保存回声）不提示外部修改', async () => {
+    const fake = makeConnection()
+    render(<EditorWorkspace {...makeProps()} connection={fake.connection} />)
+    fireEvent.click(await screen.findByText('a.ts'))
+    await screen.findByLabelText('编辑器内容')
+
+    const statCalls = fake.raw.statFile.mock.calls.length
+    act(() => {
+      fake.emit({
+        type: 'fs-changed',
+        deviceId: 'd-1',
+        watchId: 'w-1',
+        path: '/r/a.ts',
+        kind: 'modified',
+      })
+    })
+    await waitFor(() => expect(fake.raw.statFile.mock.calls.length).toBeGreaterThan(statCalls))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.queryByText('此文件已在设备上被其他程序修改')).not.toBeInTheDocument()
+  })
+
+  it('没有 fs 能力时不显示可打开的根目录（入口由侧栏/命令面板置灰）', async () => {
+    const fake = makeConnection()
+    const props = makeProps()
+    props.device = makeDevice({ deviceId: 'd-1' })
+    render(<EditorWorkspace {...props} connection={null} connectionOpen={false} />)
+    expect(screen.getByRole('tablist', { name: '编辑器视图' })).toBeInTheDocument()
+    expect(screen.queryByText('a.ts')).not.toBeInTheDocument()
+  })
+
+  it('未激活的编辑器不移步 Cmd/Ctrl+S', async () => {
+    const fake = makeConnection()
+    const props = makeProps()
+    props.active = false
+    render(<EditorWorkspace {...props} connection={fake.connection} />)
+    fireEvent.click(await screen.findByText('a.ts'))
+    const editor = await screen.findByLabelText('编辑器内容')
+    fireEvent.change(editor, { target: { value: 'x' } })
+    const spy = fake.raw.writeFile
+    fireEvent.keyDown(document, { key: 's', code: 'KeyS', ctrlKey: true })
+    expect(spy).not.toHaveBeenCalled()
+  })
+})
