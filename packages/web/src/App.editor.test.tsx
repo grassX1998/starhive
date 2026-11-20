@@ -22,16 +22,18 @@ const DEVICE = makeDevice({
   caps: ['fs', 'git', 'chat'],
 })
 
-describe('App：打开文件夹与编辑器标签', () => {
-  it('侧栏文件夹一步打开编辑器标签，关闭未保存标签前确认', async () => {
+describe('App：打开文件夹与编辑器', () => {
+  it('设备行 + 打开文件夹并加为项目；关闭未保存文件前确认', async () => {
     const api = createFakeApi({ devices: [DEVICE], sessions: { 'd-1': [] } })
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [DEVICE])
 
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    const bar = within(sidebar).getByRole('group', { name: 'alpha 的快捷新建' })
-    fireEvent.click(within(bar).getByRole('button', { name: /文件夹/ }))
+    fireEvent.click(within(sidebar).getByRole('button', { name: '在 alpha 上打开文件夹' }))
+    const dialog = await screen.findByRole('dialog', { name: '打开文件夹' })
+    expect(within(dialog).getByLabelText('文件夹路径')).toHaveValue('/srv/app')
+    fireEvent.click(within(dialog).getByRole('button', { name: '打开文件夹' }))
 
     await waitFor(() => expect(socket.pending('fs.list')).toBeDefined())
     expect(socket.pending('fs.list')?.body).toMatchObject({ deviceId: 'd-1', path: '/srv/app' })
@@ -45,8 +47,8 @@ describe('App：打开文件夹与编辑器标签', () => {
       socket.respond('git.status', { branch: 'main', ahead: 0, behind: 0, changes: [] })
     })
 
-    const tab = await screen.findByRole('tab', { name: /app/ })
-    expect(tab).toHaveTextContent('app')
+    const project = await within(sidebar).findByText('app', { selector: '.lbl' })
+    expect(project).toBeInTheDocument()
 
     fireEvent.click(await screen.findByText('a.ts'))
     await waitFor(() => expect(socket.pending('fs.stat')).toBeDefined())
@@ -75,12 +77,11 @@ describe('App：打开文件夹与编辑器标签', () => {
 
     const editor = await screen.findByLabelText('编辑器内容')
     fireEvent.change(editor, { target: { value: 'const a=2' } })
-    await waitFor(() => expect(tab).toHaveTextContent('app'))
 
-    fireEvent.click(screen.getByRole('button', { name: '关闭标签 app' }))
-    const dialog = await screen.findByRole('dialog', { name: '关闭文件夹' })
-    expect(within(dialog).getByText('「app」还有未保存的更改')).toBeInTheDocument()
-    fireEvent.click(within(dialog).getByRole('button', { name: '不保存' }))
-    await waitFor(() => expect(screen.queryByRole('tab', { name: /app/ })).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '关闭 a.ts' }))
+    const confirm = await screen.findByRole('dialog', { name: '未保存的更改' })
+    expect(within(confirm).getByText('「a.ts」有未保存的更改')).toBeInTheDocument()
+    fireEvent.click(within(confirm).getByRole('button', { name: '不保存' }))
+    await waitFor(() => expect(screen.queryByRole('tab', { name: /a\.ts/ })).not.toBeInTheDocument())
   })
 })

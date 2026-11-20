@@ -11,6 +11,7 @@ function makeConnection(): UiConnection {
     subscribe: () => () => undefined,
     writeTerminal: vi.fn(),
     resizeTerminal: vi.fn(),
+    addTerminal: vi.fn(),
     attachTerminal: vi.fn(),
     detachTerminal: vi.fn(),
   } as unknown as UiConnection
@@ -56,6 +57,13 @@ describe('TerminalHost 挂载策略', () => {
     )
     await flush()
     expect(open).toHaveBeenCalledTimes(1)
+    expect(connection.addTerminal).toHaveBeenCalledWith({
+      key: 'terminal\u0000d-1\u0000s-1',
+      deviceId: 'd-1',
+      session: 's-1',
+      cols: 80,
+      rows: 24,
+    })
     expect(connection.attachTerminal).toHaveBeenCalledWith('terminal\u0000d-1\u0000s-1')
 
     rerender(<TerminalHost tab={makeTab()} connection={connection} visible={false} />)

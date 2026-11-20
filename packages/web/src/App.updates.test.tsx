@@ -11,12 +11,14 @@ const UPDATE_DEVICE = makeDevice({
 })
 
 async function openUpdatesPane(): Promise<HTMLElement> {
-  fireEvent.click(screen.getByRole('button', { name: /版本与更新/ }))
+  const status = screen.getByRole('contentinfo', { name: '状态栏' })
+  fireEvent.click(within(status).getByRole('button', { name: /版本与更新/ }))
   return screen.findByRole('dialog', { name: '设置' })
 }
 
 async function clickDeviceUpdate(api: ReturnType<typeof createFakeApi>) {
-  const button = await screen.findByRole('button', { name: '更新到 0.1.2' })
+  const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
+  const button = await within(sidebar).findByRole('button', { name: '更新到 0.1.2' })
   fireEvent.click(button)
   await waitFor(() => expect(api.createUpdate).toHaveBeenCalledWith('d-1', '0.1.2'))
 }
@@ -42,8 +44,11 @@ describe('设备更新', () => {
       }),
     )
     expect(await screen.findByText('alpha 已更新到 0.1.2')).toBeInTheDocument()
+    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
     await waitFor(() =>
-      expect(screen.queryByRole('button', { name: '更新到 0.1.2' })).not.toBeInTheDocument(),
+      expect(
+        within(sidebar).queryByRole('button', { name: '更新到 0.1.2' }),
+      ).not.toBeInTheDocument(),
     )
   })
 
@@ -166,7 +171,8 @@ describe('设备更新', () => {
     await waitForMain()
     await subscribe(sockets, [device])
 
-    const button = await screen.findByRole('button', { name: `更新到 ${version}` })
+    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
+    const button = await within(sidebar).findByRole('button', { name: `更新到 ${version}` })
     fireEvent.click(button)
     await waitFor(() => expect(api.createUpdate).toHaveBeenCalledWith('d-1', version))
   })
@@ -182,7 +188,11 @@ describe('设备更新', () => {
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [initial])
-    expect(screen.queryByRole('button', { name: `更新到 ${version}` })).not.toBeInTheDocument()
+    expect(
+      within(screen.getByRole('complementary', { name: '设备与会话' })).queryByRole('button', {
+        name: `更新到 ${version}`,
+      }),
+    ).not.toBeInTheDocument()
 
     act(() =>
       socket.event('device.status', {
@@ -191,7 +201,9 @@ describe('设备更新', () => {
     )
 
     expect(
-      await screen.findByRole('button', { name: `更新到 ${version}` }),
+      await within(screen.getByRole('complementary', { name: '设备与会话' })).findByRole('button', {
+        name: `更新到 ${version}`,
+      }),
     ).toBeInTheDocument()
   })
 

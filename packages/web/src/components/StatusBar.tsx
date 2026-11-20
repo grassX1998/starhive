@@ -1,26 +1,24 @@
 import type { DeviceSummary } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
+import { shortRemotePath } from './project/LooseSessionView'
 import type { ConnectionPhase } from '../copy'
 import { Icon } from '../icons'
-import { isMac } from '../hooks/useHotkeys'
-import type { Tab } from '../state/appState'
-
-const ALT = isMac() ? '⌥' : 'Alt+'
 
 export interface StatusBarProps {
   connection: ConnectionPhase
   gatewayUpdating: boolean
   gatewayVersion: string | undefined
   gatewayUpdateAvailable: string | undefined
-  currentTab: Tab | undefined
+  deviceId: string | undefined
+  projectPath: string | undefined
   devices: DeviceSummary[]
   onTogglePanel: () => void
   onOpenUpdates: () => void
 }
 
 export function StatusBar(props: StatusBarProps): ReactNode {
-  const device = props.devices.find(item => item.deviceId === props.currentTab?.deviceId)
+  const device = props.devices.find(item => item.deviceId === props.deviceId)
   const statusText =
     props.connection !== 'open' ? '状态待确认' : device?.status === 'online' ? '在线' : '离线'
   const versionText =
@@ -51,9 +49,15 @@ export function StatusBar(props: StatusBarProps): ReactNode {
           {device.hostname} · {statusText}
         </span>
       )}
+      {props.projectPath === undefined ? null : (
+        <span className="sb" title={props.projectPath}>
+          <Icon name="folder" />
+          {shortRemotePath(props.projectPath, device?.home)}
+        </span>
+      )}
       <span className="grow" />
-      <button type="button" className="sb" onClick={props.onTogglePanel} title={`${ALT}J`}>
-        <Icon name="panel" />
+      <button type="button" className="sb" onClick={props.onTogglePanel} title="运行命令">
+        <Icon name="run" />
         运行命令
       </button>
       <button

@@ -34,7 +34,6 @@ function makeProps(overrides: Partial<EditorAreaProps> = {}): EditorAreaProps {
     activeDocId: 'file:/r/a.ts',
     connectionOpen: true,
     canWrite: true,
-    dockOpen: false,
     onActivateDoc: vi.fn(),
     onCloseDoc: vi.fn(),
     onChangeDoc: vi.fn(),
@@ -46,13 +45,25 @@ function makeProps(overrides: Partial<EditorAreaProps> = {}): EditorAreaProps {
     onExternalKeep: vi.fn(),
     onResolveConflictMine: vi.fn(async () => true),
     onResolveConflictTheirs: vi.fn(),
-    onToggleDock: vi.fn(),
     onReferenceFile: vi.fn(),
     ...overrides,
   }
 }
 
 describe('EditorArea 三种编辑状态', () => {
+  it('路径条从项目根目录名开始显示，完整路径放在悬停提示里', () => {
+    const doc = makeDoc({ id: 'file:/home/u/repo/src/a.ts', path: '/home/u/repo/src/a.ts' })
+    render(
+      <EditorArea
+        {...makeProps({ rootPath: '/home/u/repo/', docs: [doc], activeDocId: doc.id })}
+      />,
+    )
+    const crumbs = screen
+      .getAllByTitle('/home/u/repo/src/a.ts')
+      .find(element => element.classList.contains('crumbs'))
+    expect(crumbs).toHaveTextContent(/^repo\/src\/a\.ts$/)
+  })
+
   it('有未保存修改时显示保存/还原，并拦截关闭前确认', async () => {
     const props = makeProps({ docs: [makeDoc({ content: 'const a = 2' })] })
     render(<EditorArea {...props} />)

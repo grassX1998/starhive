@@ -7,11 +7,15 @@ import {
   openFirstSession,
   renderApp,
   subscribe,
+  terminalTabs,
   waitForMain,
 } from './test/harness'
 
-describe('侧栏与标签', () => {
-  it('渲染设备与会话，离线设备变灰并显示「离线 · N 分钟前」', async () => {
+const PROJECT_A = '/home/alpha/projects/starhive'
+const PROJECT_B = '/home/alpha/workspace'
+
+describe('侧栏项目分组与 shell', () => {
+  it('设备 → 项目：离线设备变灰；会话按项目平铺，主目录会话进入其他会话', async () => {
     const online = makeDevice({ deviceId: 'd-1', hostname: 'alpha' })
     const offline = makeDevice({
       deviceId: 'd-2',
@@ -23,13 +27,9 @@ describe('侧栏与标签', () => {
       devices: [online, offline],
       sessions: {
         'd-1': [
-          makeSession(),
-          makeSession({
-            name: 'shell-mi2p0d-77e1f0',
-            kind: 'shell',
-            cwd: '/home/alpha/workspace',
-          }),
-          makeSession({ name: 'api 调试', kind: 'codex', cwd: '/home/alpha/projects/api' }),
+          makeSession({ name: 'shell-a1', kind: 'shell', cwd: PROJECT_A }),
+          makeSession({ name: 'api 调试', kind: 'codex', cwd: PROJECT_B }),
+          makeSession({ name: 'shell-home', kind: 'shell', cwd: '/home/alpha' }),
         ],
         'd-2': [makeSession({ name: 'shell-mhzk21-aa01bb', kind: 'shell', cwd: '/srv/monitor' })],
       },
@@ -39,65 +39,82 @@ describe('侧栏与标签', () => {
     await subscribe(sockets, [online, offline])
 
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    expect(await within(sidebar).findByText('Claude · starhive')).toBeInTheDocument()
-    expect(within(sidebar).getByText('Shell · workspace')).toBeInTheDocument()
-    expect(within(sidebar).getByText('api 调试')).toBeInTheDocument()
+    expect(await within(sidebar).findByText('starhive', { selector: '.lbl' })).toBeInTheDocument()
+    expect(within(sidebar).getByText('workspace')).toBeInTheDocument()
     expect(within(sidebar).getByText('离线 · 5 分钟前')).toBeInTheDocument()
     expect(within(sidebar).getByText('pi-lab').closest('.row')).toHaveClass('offline')
+
+    const group = within(sidebar).getByText('其他会话 (1)').closest('.row') as HTMLElement
+    fireEvent.click(group)
+    expect(within(sidebar).getByText('shell-home')).toBeInTheDocument()
   })
 
-  it('单击会话打开标签；再次单击只切换，不重复打开', async () => {
+  it('切换项目挂载各自终端；切走归还 channel，切回重新 attach', async () => {
     const api = createFakeApi({
       sessions: {
         'd-1': [
-          makeSession(),
-          makeSession({
-            name: 'shell-mi2p0d-77e1f0',
-            kind: 'shell',
-            cwd: '/home/alpha/workspace',
-          }),
+          makeSession({ name: 'shell-a1', kind: 'shell', cwd: PROJECT_A, createdAt: iso(-120_000) }),
+          makeSession({ name: 'shell-b1', kind: 'shell', cwd: PROJECT_B, createdAt: iso(-60_000) }),
         ],
       },
     })
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [makeDevice()])
+    await openFirstSession(sockets, undefined, 1)
+    expect(terminalTabs()).toHaveLength(1)
+
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    await within(sidebar).findByText('Claude · starhive')
-
-    await openFirstSession(sockets, /Claude · starhive/, 1)
-    expect(screen.getAllByRole('tab')).toHaveLength(1)
-
-    act(() => within(sidebar).getByText('Shell · workspace').click())
-    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(2))
+    fireEvent.click(within(sidebar).getByText('workspace'))
     await waitFor(() => expect(socket.pending('term.open')).toBeDefined())
     await act(async () => {
       socket.respond('term.open', { channel: 2 })
     })
-    expect(screen.getAllByRole('tab')[1]).toHaveAttribute('aria-selected', 'true')
+    expect(socket.requests().filter(frame => frame.op === 'term.close')).toHaveLength(1)
 
-    act(() => within(sidebar).getByText('Claude · starhive').click())
-    await waitFor(() => expect(screen.getAllByRole('tab')[0]).toHaveAttribute('aria-selected', 'true'))
-    expect(screen.getAllByRole('tab')).toHaveLength(2)
-    // 只挂载可见终端：切走归还 channel（term.close），切回按新挂载策略重新 attach；
-    // 两个会话各 attach 一次，加上切回 Claude 的重新 attach，共 3 次。
+    fireEvent.click(within(sidebar).getByText('starhive', { selector: '.lbl' }))
+    await waitFor(() => expect(socket.pending('term.open')).toBeDefined())
+    await act(async () => {
+      socket.respond('term.open', { channel: 3 })
+    })
     expect(socket.requests().filter(frame => frame.op === 'term.open')).toHaveLength(3)
     expect(socket.requests().filter(frame => frame.op === 'term.close')).toHaveLength(2)
   })
 
-  it('新会话点一下即创建并打开，目录记忆优先于 home', async () => {
+  it('项目内「+」直接在项目路径新建 shell，不询问目录', async () => {
+    const api = createFakeApi({
+      sessions: { 'd-1': [makeSession({ cwd: PROJECT_A })] },
+    })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    const socket = await subscribe(sockets, [makeDevice()])
+    await openFirstSession(sockets, undefined, 1)
+
+    fireEvent.click(screen.getByRole('button', { name: '新建终端' }))
+    await waitFor(() =>
+      expect(api.createSession).toHaveBeenCalledWith('d-1', { kind: 'shell', cwd: PROJECT_A }),
+    )
+    await waitFor(() => expect(socket.pending('term.open')).toBeDefined())
+    await act(async () => {
+      socket.respond('term.open', { channel: 2 })
+    })
+    expect(terminalTabs().length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('项目外用 ⌥T / 设备菜单新建会话，目录记忆优先于 home', async () => {
     window.localStorage.setItem('starhive.cwd.d-1', '/srv/starhive')
-    const api = createFakeApi({ devices: [makeDevice()] })
+    const api = createFakeApi({ devices: [makeDevice()], sessions: { 'd-1': [] } })
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [makeDevice()])
 
-    fireEvent.click(screen.getByRole('button', { name: '新会话' }))
+    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
+    fireEvent.contextMenu(within(sidebar).getByText('alpha'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /新会话/ }))
     const dialog = await screen.findByRole('dialog', { name: '新会话' })
     expect(within(dialog).getByLabelText('工作目录')).toHaveValue('/srv/starhive')
 
     act(() => within(dialog).getByRole('button', { name: '新建 Shell 会话' }).click())
-
     await waitFor(() =>
       expect(api.createSession).toHaveBeenCalledWith('d-1', {
         kind: 'shell',
@@ -108,17 +125,18 @@ describe('侧栏与标签', () => {
     await act(async () => {
       socket.respond('term.open', { channel: 1 })
     })
-    await waitFor(() => expect(screen.getByRole('tab')).toHaveTextContent('Shell · starhive'))
-    expect(window.localStorage.getItem('starhive.cwd.d-1')).toBe('/srv/starhive')
+    expect(await screen.findByText('这个会话不属于任何项目')).toBeInTheDocument()
   })
 
   it('首次新会话用设备 home，并支持数字键 1 创建', async () => {
-    const api = createFakeApi({ devices: [makeDevice()] })
+    const api = createFakeApi({ devices: [makeDevice()], sessions: { 'd-1': [] } })
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [makeDevice()])
 
-    fireEvent.click(screen.getByRole('button', { name: '新会话' }))
+    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
+    fireEvent.contextMenu(within(sidebar).getByText('alpha'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /新会话/ }))
     const dialog = await screen.findByRole('dialog', { name: '新会话' })
     expect(within(dialog).getByLabelText('工作目录')).toHaveValue('/home/alpha')
 
@@ -134,23 +152,28 @@ describe('侧栏与标签', () => {
     await act(async () => {
       socket.respond('term.open', { channel: 3 })
     })
-    await waitFor(() => expect(screen.getByRole('tab')).toHaveTextContent('Shell · alpha'))
+    expect(await screen.findByRole('application', { name: '终端：Shell · alpha' })).toBeInTheDocument()
   })
 
-  it('关闭标签只发 term.close，不结束会话；结束会话需要二次确认', async () => {
-    const api = createFakeApi({ devices: [makeDevice()], sessions: { 'd-1': [makeSession()] } })
+  it('收起 shell 只发 term.close，不结束会话；结束会话需要二次确认', async () => {
+    const session = makeSession()
+    const api = createFakeApi({ devices: [makeDevice()], sessions: { 'd-1': [session] } })
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [makeDevice()])
-    await openFirstSession(sockets, /Claude · starhive/, 1)
+    await openFirstSession(sockets, undefined, 1)
 
-    fireEvent.click(screen.getByRole('button', { name: /关闭标签 Claude · starhive/ }))
-    await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+    const shell = screen.getByRole('tablist', { name: '项目终端' })
+    fireEvent.click(within(shell).getByRole('button', { name: /^收起终端 / }))
+    await waitFor(() => expect(terminalTabs()).toHaveLength(0))
     expect(socket.request('term.close')?.body).toEqual({ channel: 1 })
     expect(api.killSession).not.toHaveBeenCalled()
 
-    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    fireEvent.contextMenu(within(sidebar).getByText('Claude · starhive'))
+    // 从「更多」恢复后，右键标签结束会话。
+    fireEvent.click(screen.getByRole('button', { name: '更多 1' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /打开 Claude · starhive/ }))
+    const tab = await screen.findByRole('tab', { name: /Claude · starhive/ })
+    fireEvent.contextMenu(tab)
     fireEvent.click(await screen.findByRole('menuitem', { name: /在设备上结束会话/ }))
     const dialog = await screen.findByRole('dialog', { name: '结束会话' })
     expect(api.killSession).not.toHaveBeenCalled()
@@ -162,7 +185,7 @@ describe('侧栏与标签', () => {
     expect(await screen.findByText('会话已结束')).toBeInTheDocument()
   })
 
-  it('同一设备显示名冲突时按创建时间区分（侧栏 / 标签 / 命令面板）', async () => {
+  it('同一设备显示名冲突时按创建时间区分（侧栏其他会话 / 命令面板）', async () => {
     const first = makeSession({
       name: 'shell-aaa111-bbb222',
       kind: 'shell',
@@ -181,35 +204,14 @@ describe('侧栏与标签', () => {
     })
     const { sockets } = renderApp(api)
     await waitForMain()
-    const socket = await subscribe(sockets, [makeDevice()])
+    await subscribe(sockets, [makeDevice()])
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
 
+    fireEvent.click(within(sidebar).getByText('其他会话 (2)'))
     const rows = await within(sidebar).findAllByText(/^Shell · alpha · \d{2}:\d{2}$/)
     expect(rows).toHaveLength(2)
     const labels = rows.map(row => row.textContent ?? '')
     expect(new Set(labels).size).toBe(2)
-    expect(rows[0]?.closest('.row')?.getAttribute('title')).toContain('/home/alpha')
-
-    act(() => rows[0]?.click())
-    await waitFor(() => expect(socket.pending('term.open')).toBeDefined())
-    await act(async () => {
-      socket.respond('term.open', { channel: 21 })
-    })
-    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(1))
-    expect(screen.getByRole('tab')).toHaveTextContent(labels[0] ?? '')
-    expect(screen.getByRole('tab').getAttribute('title')).toContain('/home/alpha')
-
-    const rowsAfter = within(sidebar).getAllByText(/^Shell · alpha · \d{2}:\d{2}$/)
-    act(() => rowsAfter[1]?.click())
-    await waitFor(() => expect(socket.pending('term.open')).toBeDefined())
-    await act(async () => {
-      socket.respond('term.open', { channel: 22 })
-    })
-    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(2))
-    const tabTexts = screen.getAllByRole('tab').map(tab => tab.textContent ?? '')
-    expect(new Set(tabTexts).size).toBe(2)
-    expect(tabTexts[0]).toContain(labels[0] ?? '')
-    expect(tabTexts[1]).toContain(labels[1] ?? '')
 
     fireEvent.keyDown(document.body, { key: 'F1', code: 'F1' })
     const palette = await screen.findByRole('dialog', { name: '命令面板' })
