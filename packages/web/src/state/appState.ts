@@ -11,6 +11,7 @@ import type {
 
 import type { GatewayInfoResponse } from '../api/types'
 import { execExitStatus } from '../copy'
+import { terminalKey } from './terminalKey'
 
 export type AuthState = 'checking' | 'login' | 'authed'
 export type ConnectionState = 'idle' | 'connecting' | 'open' | 'reconnecting'
@@ -232,9 +233,9 @@ function appendOutput(run: ExecRun, line: ExecOutputLine): ExecRun {
   }
 }
 
-/** 终端标签 key（保留旧命名空间，会话列表显示名也用它）。 */
+/** 终端标签 key（唯一实现见 state/terminalKey，调用方保持既有名字）。 */
 export function tabKey(deviceId: string, session: string): string {
-  return `terminal\u0000${deviceId}\u0000${session}`
+  return terminalKey(deviceId, session)
 }
 
 /** 编辑器标签 key：同一设备上的同一根目录只开一个标签。 */
