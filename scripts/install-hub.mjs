@@ -15,13 +15,17 @@
  * 不打印管理员令牌与私钥内容。
  */
 import { execFileSync } from 'node:child_process'
-import { createHash, X509Certificate } from 'node:crypto'
+import { createHash, randomBytes, X509Certificate } from 'node:crypto'
 import {
+  closeSync,
   copyFileSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   renameSync,
   rmSync,
   statSync,
@@ -31,7 +35,7 @@ import {
 } from 'node:fs'
 import { request as httpsRequest } from 'node:https'
 import { homedir, hostname as osHostname } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -65,6 +69,157 @@ function expandHome(path) {
   if (path === '~') return homedir()
   if (path.startsWith('~/')) return join(homedir(), path.slice(2))
   return path
+}
+
+// ---------------------------------------------------------------------------
+// launcher update transaction
+// ---------------------------------------------------------------------------
+
+/** launcher 已收尾、可以安全覆盖的事务阶段。 */
+const COMPLETED_TXN_PHASES = new Set(['committed', 'rolled_back'])
+
+function txnFilePath(root) {
+  return join(root, 'state', 'update-txn.json')
+}
+
+function currentLinkPath(root) {
+  return join(root, 'current')
+}
+
+/** 读取 `<root>/state/update-txn.json`；文件不存在返回 null，无法解析则拒绝继续。 */
+export function readInstallTxn(root) {
+  const file = txnFilePath(root)
+  let raw
+  try {
+    raw = readFileSync(file, 'utf8')
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    throw error
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    throw new Error(`cannot parse ${file}: ${error.message}; refusing to switch releases`)
+  }
+  if (typeof parsed !== 'object' || parsed === null || typeof parsed.phase !== 'string') {
+    throw new Error(`unexpected transaction record in ${file}; refusing to switch releases`)
+  }
+  return parsed
+}
+
+/** 进行中的升级不能被 install-hub 覆盖；halted 也要先人工处理。 */
+export function assertSwitchSafe(txn) {
+  if (txn === null || COMPLETED_TXN_PHASES.has(txn.phase)) return
+  const reason = typeof txn.reason === 'string' && txn.reason !== '' ? `, reason: ${txn.reason}` : ''
+  throw new Error(
+    `an update transaction from the launcher is not finished (phase=${txn.phase}, ` +
+      `txnId=${String(txn.txnId)}${reason}); refusing to switch releases. ` +
+      'Wait for the update to finish, or resolve the halted transaction, then rerun install-hub.',
+  )
+}
+
+/** 与 packages/launcher/src/txn.ts 相同的持久化写法：临时文件 → fsync → rename → fsync 目录。 */
+function fsyncDirectory(dir) {
+  let fd
+  try {
+    fd = openSync(dir, 'r')
+    fsyncSync(fd)
+  } catch (error) {
+    const code = error?.code
+    if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'EBADF' && code !== 'EISDIR') {
+      throw error
+    }
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
+function atomicWriteTxn(root, txn) {
+  const file = txnFilePath(root)
+  const dir = dirname(file)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const tmp = join(dir, `.${basename(file)}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)
+  let fd
+  try {
+    fd = openSync(tmp, 'wx', 0o600)
+    writeFileSync(fd, `${JSON.stringify(txn, null, 2)}\n`)
+    fsyncSync(fd)
+    closeSync(fd)
+    fd = undefined
+    renameSync(tmp, file)
+    fsyncDirectory(dir)
+  } catch (error) {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd)
+      } catch {
+        // best effort
+      }
+    }
+    try {
+      unlinkSync(tmp)
+    } catch {
+      // best effort
+    }
+    throw error
+  }
+}
+
+function readLinkIfPresent(link) {
+  try {
+    return readlinkSync(link)
+  } catch (error) {
+    const code = error?.code
+    if (code === 'ENOENT' || code === 'EINVAL') return null
+    throw error
+  }
+}
+
+/**
+ * 把 `<root>/current` 切到 `releases/<version>`。
+ *
+ * launcher 启动时会把 committed 事务的 `current` 校正回 `txn.to`、把 rolled_back
+ * 校正回 `txn.from`。所以当上一次事务仍是可覆盖的终态时，必须先写一条指向新版本
+ * 的 committed 事务，再改软链；顺序反过来会被 launcher 按旧事务切回旧版本。
+ * 没有事务文件时（首次安装）只改软链，不凭空制造事务。
+ */
+export function switchCurrentToRelease(root, version) {
+  const txn = readInstallTxn(root)
+  assertSwitchSafe(txn)
+  const releaseRef = `releases/${version}`
+  const releaseDir = join(root, releaseRef)
+  if (!existsSync(releaseDir)) {
+    throw new Error(`release directory does not exist: ${releaseDir}`)
+  }
+  const from = readLinkIfPresent(currentLinkPath(root))
+  if (txn !== null) {
+    const previousMeta =
+      typeof txn.meta === 'object' && txn.meta !== null && !Array.isArray(txn.meta)
+        ? txn.meta
+        : {}
+    atomicWriteTxn(root, {
+      txnId: `install-hub-${version}-${Date.now()}-${randomBytes(4).toString('hex')}`,
+      from,
+      to: releaseRef,
+      phase: 'committed',
+      gen: typeof txn.gen === 'number' && Number.isFinite(txn.gen) && txn.gen >= 0 ? txn.gen : 0,
+      startedAt: new Date().toISOString(),
+      // 保留旧 updateId，新 gateway 启动时仍能把上一次升级记录对账成终态。
+      meta: { ...previousMeta, source: 'install-hub', version },
+    })
+  }
+  const link = currentLinkPath(root)
+  const tmp = join(root, `.current-${process.pid}-${randomBytes(4).toString('hex')}`)
+  try {
+    unlinkSync(tmp)
+  } catch {
+    // 不存在
+  }
+  symlinkSync(releaseRef, tmp)
+  renameSync(tmp, link)
+  fsyncDirectory(root)
+  return releaseDir
 }
 
 function parseArgs(argv) {
@@ -309,15 +464,7 @@ function installGatewayRelease(root, artifact) {
     execFileSync('tar', ['-xzf', artifact.tgzPath, '-C', releaseDir], { stdio: 'inherit' })
   }
   copyFileSync(artifact.manifestPath, join(releaseDir, 'manifest.json'))
-  const link = join(root, 'current')
-  const tmp = join(root, `.current-${process.pid}`)
-  try {
-    unlinkSync(tmp)
-  } catch {
-    // 不存在
-  }
-  symlinkSync(`releases/${artifact.version}`, tmp)
-  renameSync(tmp, link)
+  switchCurrentToRelease(root, artifact.version)
   return releaseDir
 }
 
@@ -479,9 +626,11 @@ async function uploadArtifacts(options, expectedGatewayVersion) {
 
 function printDryRun(options) {
   const steps = [
+    `check ${join(options.root, 'state', 'update-txn.json')} (refuse if the launcher left an unfinished transaction)`,
     `build signed artifacts -> ${options.dist} (gateway, broker, runtime, launcher)`,
     `install launcher -> ${join(options.root, 'launcher.mjs')}`,
-    `install gateway release -> ${join(options.root, 'releases', '<version>')} and relink ${join(options.root, 'current')}`,
+    `install gateway release -> ${join(options.root, 'releases', '<version>')}`,
+    `write ${join(options.root, 'state', 'update-txn.json')} as committed (from <current>, to releases/<version>) so the launcher keeps the new release, then relink ${join(options.root, 'current')}`,
     `trust add <dist>/release-signing.pub.pem --root ${options.root}`,
     `tls init --hub-root ${options.root} --ca-dir ${options.caDir} ${options.hosts.map(host => `--san ${host}`).join(' ')} (skip if state/tls exists)`,
   ]
@@ -525,6 +674,8 @@ async function main() {
 
   mkdirSync(options.root, { recursive: true, mode: 0o700 })
   mkdirSync(join(options.root, 'state'), { recursive: true, mode: 0o700 })
+  // 构建和解压之前先拒绝进行中的升级，避免白跑一趟或留下半成品目录。
+  assertSwitchSafe(readInstallTxn(options.root))
 
   buildArtifacts(options)
   const gatewayArtifact = latestArtifact(options.dist, 'gateway', 'linux-x64')
@@ -573,7 +724,9 @@ async function main() {
   )
 }
 
-main().catch((error) => {
-  process.stderr.write(`install-hub failed: ${(error instanceof Error ? error.message : String(error))}\n`)
-  process.exitCode = 1
-})
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    process.stderr.write(`install-hub failed: ${(error instanceof Error ? error.message : String(error))}\n`)
+    process.exitCode = 1
+  })
+}
