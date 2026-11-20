@@ -235,12 +235,13 @@ export class NetService {
     const deadline = this.clock() + this.bindTimeoutMs
     const attempt = (): void => {
       if (this.closed) return
+      let bound = false
       void this.findNode(issuance.keyId)
         .then(node => {
           if (node !== undefined) {
             this.store.setNetIssuanceNodeId(issuance.id, node.id)
             this.logger.info(`tailnet node bound: ${node.name || node.id} (key ${issuance.keyId})`)
-            return
+            bound = true
           }
         })
         .catch(error => {
@@ -248,7 +249,8 @@ export class NetService {
         })
         .finally(() => {
           if (this.closed) return
-          if (this.clock() >= deadline) {
+          // 绑定成功即停止轮询（此前 .then 里的 return 拦不住 .finally 续排，会每 2 秒重复绑定）。
+          if (bound || this.clock() >= deadline) {
             this.bindStarted.delete(issuance.id)
             return
           }

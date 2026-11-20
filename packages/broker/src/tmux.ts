@@ -201,8 +201,10 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
   }
 
   function baseArgs(): string[] {
-    // -N（tmux 3.2+）：server 不存在时不自动拉起；托管模式由 systemd 负责。
-    return ['-L', socket, '-f', '/dev/null', ...(managed ? ['-N'] : [])]
+    // -u：强制客户端按 UTF-8 处理。macOS 的 launchd 环境没有 LANG/LC_*，tmux 3.8 会把
+    // 格式串输出里的 Tab 替换成 `_`，导致会话列表整行解析失败（「终端会话创建后无法读取」）。
+    // -N（tmux 3.2+）：server 不存在时不自动拉起；托管模式由 systemd/launchd 负责。
+    return ['-u', '-L', socket, '-f', '/dev/null', ...(managed ? ['-N'] : [])]
   }
 
   function run(args: string[]): Promise<string> {
@@ -293,6 +295,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
       if (line.length === 0) continue
       const parsed = parseSessionLine(line)
       if (parsed !== null) sessions.push(parsed)
+      else logger.warn(`tmux list-sessions: unparseable line ${JSON.stringify(line.slice(0, 200))}`)
     }
     return sessions
   }
