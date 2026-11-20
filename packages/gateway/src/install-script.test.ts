@@ -142,7 +142,12 @@ chmod "$mode" "$dest"
 `,
     launchctl: `#!/bin/sh
 printf 'launchctl %s\\n' "$*" >> "$ARGV_LOG"
-if [ "\${1:-}" = "print" ]; then exit "\${FAKE_LAUNCHCTL_PRINT_CODE:-1}"; fi
+if [ "\${1:-}" = "print" ]; then
+  if [ "\${FAKE_LAUNCHCTL_PRINT_RUNNING:-0}" = "1" ]; then
+    printf 'com.starhive.broker = {\\n\\tstate = running\\n}\\n'
+  fi
+  exit "\${FAKE_LAUNCHCTL_PRINT_CODE:-1}"
+fi
 exit 0
 `,
     openssl: `#!/bin/sh
@@ -228,6 +233,7 @@ interface RunOptions {
   releasePublicKeys?: string[]
   extraEnv?: Record<string, string>
   credentials?: { gatewayUrl: string; deviceId: string; deviceSecret: string }
+  prepare?: (paths: { root: string; home: string; launchdDir: string }) => void
 }
 
 interface RunResult {
@@ -254,6 +260,7 @@ function runDarwin(options: RunOptions): RunResult {
     })
   }
   const scriptPath = join(tempDir('starhive-install-script-'), 'install.sh')
+  options.prepare?.({ root, home, launchdDir })
   writeFileSync(
     scriptPath,
     buildInstallScript({
@@ -280,6 +287,8 @@ function runDarwin(options: RunOptions): RunResult {
       REAL_NODE: process.execPath,
       FAKE_UNAME_S: 'Darwin',
       FAKE_UNAME_M: 'arm64',
+      // 测试里把「等 broker 上线」缩短，避免每个用例多等 30 秒。
+      STARHIVE_INSTALL_VERIFY_SECS: '2',
       ...options.extraEnv,
     },
     encoding: 'utf8',
@@ -319,6 +328,8 @@ describe('install.sh on macOS', () => {
     expect(tmuxPlist).toContain('<string>-D</string>')
     expect(tmuxPlist).toContain('<string>testuser</string>')
     expect(tmuxPlist).toContain('<key>STARHIVE_SUPERVISOR</key>')
+    // 没有 locale 时 tmux 会把格式串里的 Tab 换成 `_`，会话也拿不到 UTF-8；两个 plist 都要带 LANG。
+    expect(tmuxPlist).toContain('<key>LANG</key>\n    <string>en_US.UTF-8</string>')
     expect(tmuxPlist).toContain('<string>launchd</string>')
     expect(tmuxPlist).toContain(`<string>${result.home}</string>`)
     expect(tmuxPlist).toContain('<string>/bin/zsh</string>')
@@ -340,6 +351,7 @@ describe('install.sh on macOS', () => {
     expect(brokerPlist).toContain('<string>--tmux-socket</string>')
     expect(brokerPlist).toContain('<string>--tmux-managed</string>')
     expect(brokerPlist).toContain('<key>SuccessfulExit</key>\n    <false/>')
+    expect(brokerPlist).toContain('<key>LANG</key>\n    <string>en_US.UTF-8</string>')
     expect(brokerPlist).toContain('<key>ThrottleInterval</key>\n  <integer>5</integer>')
     expect(brokerPlist).toContain(`${result.home}/Library/Logs/starhive/broker.log`)
 
@@ -353,6 +365,33 @@ describe('install.sh on macOS', () => {
     // 令牌只经 curl -K 配置文件传递，绝不出现在 argv。
     expect(result.log).not.toContain(TOKEN)
     expect(result.log).not.toContain('Bearer')
+
+    // 日志是额外副本：0600、含步骤标题、不含令牌。
+    const logPath = join(result.home, 'Library/Logs/starhive', 'install.log')
+    expect(statSync(logPath).mode & 0o777).toBe(0o600)
+    const logText = readFileSync(logPath, 'utf8')
+    expect(logText).toContain('[1/11] 识别平台')
+    expect(logText).toContain('[7/11] 下载并校验制品')
+    expect(logText).not.toContain(TOKEN)
+  })
+
+  it('confirms the broker service is connected after install', () => {
+    const artifacts = [
+      makeArtifact('runtime', 'node-test-darwin-arm64', undefined),
+      makeArtifact('launcher', 'launcher-test', undefined),
+      makeArtifact('broker', '1.2.3', undefined),
+    ]
+    const result = runDarwin({
+      artifacts,
+      extraEnv: { FAKE_LAUNCHCTL_PRINT_RUNNING: '1', STARHIVE_INSTALL_VERIFY_SECS: '5' },
+      prepare: ({ home }) => {
+        const logDir = join(home, 'Library/Logs/starhive')
+        mkdirSync(logDir, { recursive: true })
+        writeFileSync(join(logDir, 'broker.log'), 'connected: hello accepted\n')
+      },
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stderr).toContain('设备服务已连上 hub')
   })
 
   it('only reloads broker on a repair install while tmux keeps running', () => {
@@ -394,6 +433,9 @@ describe('install.sh on macOS', () => {
       ),
     ).toBe(false)
     expect(result.log).not.toContain('device-secret-value')
+    const logText = readFileSync(join(result.home, 'Library/Logs/starhive', 'install.log'), 'utf8')
+    expect(logText).not.toContain('device-secret-value')
+    expect(logText).not.toContain('Bearer')
   })
 
   it('stops when a pinned tgz digest does not match (hub verification path)', () => {
@@ -508,5 +550,7 @@ describe('install script pins', () => {
     })
     expect(script).toContain("'darwin-arm64|broker') printf '%s' '1.0.0'")
     expect(script).toContain("'darwin-x64|runtime') printf '%s' 'node-test-darwin-x64'")
+    // 所有对 hub 的请求都有连接与整体超时。
+    expect(script).toContain('--connect-timeout 5 --max-time 20')
   })
 })

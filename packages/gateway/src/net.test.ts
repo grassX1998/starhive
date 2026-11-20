@@ -22,6 +22,7 @@ interface HeadscaleMock {
   createdKeys: Array<{ id: string; key: string; aclTags: string[]; expiration: string }>
   expired: string[]
   deleted: string[]
+  nodeListCalls: number
 }
 
 async function startHeadscaleMock(): Promise<HeadscaleMock> {
@@ -36,6 +37,7 @@ async function startHeadscaleMock(): Promise<HeadscaleMock> {
     createdKeys: [],
     expired: [],
     deleted: [],
+    nodeListCalls: 0,
   }
   let nextId = 100
   const server = createServer((req, res) => {
@@ -68,6 +70,7 @@ async function startHeadscaleMock(): Promise<HeadscaleMock> {
         return
       }
       if (req.method === 'GET' && url.pathname === '/api/v1/node') {
+        state.nodeListCalls += 1
         res.end(
           JSON.stringify({
             nodes: state.createdKeys.map(entry => ({
@@ -213,6 +216,13 @@ describe('tailnet enrollment flow', () => {
     expect(enrolled.status).toBe(200)
     const credentials = (await enrolled.json()) as { deviceId: string; deviceSecret: string }
     const keyId = mock.createdKeys[0]?.id as string
+
+    // 绑定成功后必须停止轮询（曾因 .finally 续排而每个间隔重复绑定、刷屏日志）。
+    await waitFor(() => (mock.nodeListCalls > 0 ? true : undefined), 'node binding')
+    await new Promise(resolve => setTimeout(resolve, 150))
+    const callsAfterBind = mock.nodeListCalls
+    await new Promise(resolve => setTimeout(resolve, 200))
+    expect(mock.nodeListCalls).toBe(callsAfterBind)
 
     const deleted = await api(gateway, `/api/devices/${credentials.deviceId}`, {
       method: 'DELETE',

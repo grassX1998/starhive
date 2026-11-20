@@ -48,6 +48,27 @@ afterEach(async () => {
 })
 
 describe('TmuxManager', () => {
+  it('没有 LANG/LC_*（macOS launchd 环境）时仍能读回新建会话', async () => {
+    // 无 locale 时 tmux 会把格式串里的 Tab 替换成 `_`，曾导致「终端会话创建后无法读取」。
+    const cwd = await newDir()
+    const socket = uniqueTmuxSocket()
+    sockets.push(socket)
+    // 与 launchd plist 一致的最小环境：只有 PATH/HOME/USER/SHELL/TMUX_TMPDIR，没有 locale 与 TERM。
+    const env: NodeJS.ProcessEnv = {
+      PATH: process.env.PATH ?? '/usr/bin:/bin',
+      HOME: process.env.HOME ?? cwd,
+      USER: process.env.USER ?? 'starhive',
+      SHELL: '/bin/sh',
+      ...(process.env.TMUX_TMPDIR !== undefined ? { TMUX_TMPDIR: process.env.TMUX_TMPDIR } : {}),
+    }
+    const manager = createTmuxManager({ socket, logger: silentLogger, env })
+
+    const session = await manager.create({ kind: 'shell', cwd })
+    expect(session.cwd).toBe(cwd)
+    const listed = await manager.list()
+    expect(listed.map(item => item.name)).toContain(session.name)
+  })
+
   it('创建 shell 会话 → list 可见（kind/cwd/pid 正确）→ kill', async () => {
     const cwd = await newDir()
     const { manager } = setup()
