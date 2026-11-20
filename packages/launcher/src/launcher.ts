@@ -7,7 +7,7 @@
  * `lib/launcher.mjs` with no external dependencies, meant to be copied to
  * `<root>/launcher.mjs`.
  */
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
 import {
   appendFileSync,
   existsSync,
@@ -42,6 +42,8 @@ const DEFAULT_BACKOFF_MAX_MS = 30_000
 const DEFAULT_HOOK_TIMEOUT_MS = 30_000
 /** launcher 进入 halted 时的专用退出码（systemd RestartPreventExitStatus=78）。 */
 const EXIT_HALTED = 78
+/** launchd 的 KeepAlive=SuccessfulExit:false 不重启成功退出的进程，halted 时退 0。 */
+const EXIT_HALTED_LAUNCHD = 0
 
 const CHILD_PID_FILE = 'launcher-child.json'
 const GEN_FILE = 'launch-gen.json'
@@ -176,6 +178,90 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+interface ChildIdentity {
+  /** 系统启动标识：Linux boot_id；darwin `sysctl kern.boottime` 的 sec。 */
+  bootId: string
+  /** 进程出生时刻标识：Linux /proc stat starttime；darwin `ps -o lstart=`。 */
+  pidStart: string
+}
+
+/**
+ * 测试钩子：在 Linux CI 上模拟 darwin 的身份读取路径。
+ * 生产环境不设置，直接使用 process.platform。
+ */
+function procPlatform(): NodeJS.Platform {
+  const override = process.env.STARHIVE_LAUNCHER_PROC_PLATFORM
+  if (override === 'darwin' || override === 'linux') return override
+  return process.platform
+}
+
+function isDarwinProcessModel(): boolean {
+  return procPlatform() === 'darwin'
+}
+
+function readBootId(): string | null {
+  if (isDarwinProcessModel()) {
+    try {
+      const out = execFileSync('sysctl', ['-n', 'kern.boottime'], {
+        encoding: 'utf8',
+        timeout: 2_000,
+      })
+      const match = /sec\s*=\s*(\d+)/.exec(out)
+      if (match !== null) return match[1] ?? null
+      const trimmed = out.trim()
+      return trimmed === '' ? null : trimmed
+    } catch {
+      return null
+    }
+  }
+  try {
+    const value = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()
+    return value === '' ? null : value
+  } catch {
+    return null
+  }
+}
+
+function readPidStart(pid: number): string | null {
+  if (isDarwinProcessModel()) {
+    try {
+      const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+        encoding: 'utf8',
+        timeout: 2_000,
+      })
+      const value = out.trim()
+      return value === '' ? null : value
+    } catch {
+      return null
+    }
+  }
+  try {
+    const raw = readFileSync(`/proc/${pid}/stat`, 'utf8')
+    // comm 可能包含空格与括号，必须从最后一个 `)` 之后切分。
+    const close = raw.lastIndexOf(')')
+    if (close < 0) return null
+    // 从 state（字段 3）开始，starttime 是第 22 个字段 = 下标 19。
+    const fields = raw.slice(close + 2).split(' ')
+    const start = fields[19]
+    return start !== undefined && /^\d+$/.test(start) ? start : null
+  } catch {
+    return null
+  }
+}
+
+function readChildIdentity(pid: number): ChildIdentity | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null
+  const bootId = readBootId()
+  const pidStart = readPidStart(pid)
+  if (bootId === null || pidStart === null) return null
+  return { bootId, pidStart }
+}
+
+/** 同一进程内同步等待少量毫秒（spawn 后 ps/proc 可能尚未就绪）。 */
+function syncSleep(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
 /** Signal the whole process group (children are spawned detached). */
 function killGroup(pid: number, signal: NodeJS.Signals): void {
   if (!Number.isInteger(pid) || pid <= 0) return
@@ -282,16 +368,29 @@ class Launcher {
   }
 
   private writeChildPid(state: ChildState): void {
-    atomicWriteFile(
-      this.childPidFile(),
-      `${JSON.stringify({
-        pid: state.pid,
-        gen: state.gen,
-        entry: state.entry,
-        startedAt: new Date().toISOString(),
-      })}\n`,
-      { mode: 0o600 },
-    )
+    const identity = this.captureIdentity(state.pid)
+    const record: Record<string, unknown> = {
+      pid: state.pid,
+      gen: state.gen,
+      entry: state.entry,
+      // 仅用于展示/日志；进程身份判断只认 bootId + pidStart。
+      startedAt: new Date().toISOString(),
+    }
+    if (identity !== null) {
+      record.bootId = identity.bootId
+      record.pidStart = identity.pidStart
+    }
+    atomicWriteFile(this.childPidFile(), `${JSON.stringify(record)}\n`, { mode: 0o600 })
+  }
+
+  /** spawn 后立即取身份；darwin 的 ps 可能晚一拍，最多等 ~100ms。 */
+  private captureIdentity(pid: number): ChildIdentity | null {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const identity = readChildIdentity(pid)
+      if (identity !== null) return identity
+      syncSleep(20)
+    }
+    return null
   }
 
   private clearChildPid(pid: number): void {
@@ -303,15 +402,30 @@ class Launcher {
     }
   }
 
+  /** 身份无法确认：不发信号也不重复启动，记告警后等待它自己退出。 */
+  private async waitForUnknownStaleChild(pid: number): Promise<void> {
+    this.log('stale_child_unknown_identity', { pid, reason: 'identity_unverifiable' })
+    this.warn(
+      `cannot verify stale child pid ${pid}; not signalling it and not starting a duplicate`,
+    )
+    while (!this.shuttingDown && isPidAlive(pid)) await sleep(250)
+    if (this.shuttingDown) return
+    try {
+      unlinkSync(this.childPidFile())
+    } catch {
+      // ignore
+    }
+  }
+
   /** Kill a child left behind when the previous launcher was SIGKILLed. */
   private async killStaleChild(): Promise<void> {
-    let pid = 0
+    let record: { pid?: unknown; bootId?: unknown; pidStart?: unknown }
     try {
-      const parsed = JSON.parse(readFileSync(this.childPidFile(), 'utf8')) as { pid?: unknown }
-      if (typeof parsed.pid === 'number') pid = parsed.pid
+      record = JSON.parse(readFileSync(this.childPidFile(), 'utf8')) as typeof record
     } catch {
       return
     }
+    const pid = typeof record.pid === 'number' ? record.pid : 0
     if (pid <= 0) {
       try {
         unlinkSync(this.childPidFile())
@@ -328,7 +442,47 @@ class Launcher {
       }
       return
     }
-    if (!isOurChild(pid, this.root)) {
+    const persistedBootId =
+      typeof record.bootId === 'string' && record.bootId !== '' ? record.bootId : null
+    const persistedPidStart =
+      typeof record.pidStart === 'string' && record.pidStart !== '' ? record.pidStart : null
+
+    let ours = false
+    if (persistedBootId !== null && persistedPidStart !== null) {
+      const identity = readChildIdentity(pid)
+      if (identity === null) {
+        // 无法读取当前身份：既不能确认也不能否认，等待而不是猜测。
+        await this.waitForUnknownStaleChild(pid)
+        return
+      }
+      if (identity.bootId !== persistedBootId) {
+        this.log('stale_child_skipped', { pid, reason: 'boot_mismatch' })
+        try {
+          unlinkSync(this.childPidFile())
+        } catch {
+          // ignore
+        }
+        return
+      }
+      if (identity.pidStart !== persistedPidStart) {
+        this.log('stale_child_skipped', { pid, reason: 'pid_start_mismatch' })
+        try {
+          unlinkSync(this.childPidFile())
+        } catch {
+          // ignore
+        }
+        return
+      }
+      ours = true
+    } else if (isDarwinProcessModel()) {
+      // 旧记录没有身份信息，darwin 上又没有 /proc 可佐证：按身份不明处理。
+      await this.waitForUnknownStaleChild(pid)
+      return
+    } else {
+      // Linux 兼容旧记录：仍用 /proc cmdline 判定（旧 launcher 的行为）。
+      ours = isOurChild(pid, this.root)
+    }
+    if (!ours) {
       this.log('stale_child_skipped', { pid, reason: 'not_our_child' })
       try {
         unlinkSync(this.childPidFile())
@@ -414,10 +568,13 @@ class Launcher {
 
     if (txn?.phase === 'halted') {
       this.warn(`refusing to start: transaction ${txn.txnId} is halted (${txn.reason ?? 'no reason'})`)
-      this.log('halt_resume', { txnId: txn.txnId })
-      // 78 是 launcher 的 halted 专用退出码；systemd 用 RestartPreventExitStatus=78
-      // 阻止无意义的重启循环。
-      process.exit(EXIT_HALTED)
+      this.log('halt_resume', {
+        txnId: txn.txnId,
+        supervisor: process.env.STARHIVE_SUPERVISOR ?? null,
+      })
+      // launchd 用 KeepAlive={SuccessfulExit:false}：halted 必须以 0 退出才不会被反复拉起。
+      // systemd 用 RestartPreventExitStatus=78 阻止无意义的重启循环。
+      process.exit(this.haltExitCode())
     }
 
     if (txn?.phase === 'rolling_back') {
@@ -830,6 +987,14 @@ class Launcher {
   // halt / shutdown
   // ---------------------------------------------------------------------------
 
+  /**
+   * halted 的退出码：systemd 下用 78 配合 RestartPreventExitStatus，
+   * launchd 下用 0 配合 KeepAlive={SuccessfulExit:false}。
+   */
+  private haltExitCode(): number {
+    return process.env.STARHIVE_SUPERVISOR === 'launchd' ? EXIT_HALTED_LAUNCHD : EXIT_HALTED
+  }
+
   private halt(reason: string, txn: UpdateTxn | null): never {
     this.mode = 'halted'
     this.clearConfirmTimer()
@@ -849,14 +1014,20 @@ class Launcher {
     } catch (error) {
       this.log('halt_write_failed', { reason, error: String(error) })
     }
-    this.log('halt', { reason, txnId: halted.txnId, from: halted.from, to: halted.to })
+    this.log('halt', {
+      reason,
+      txnId: halted.txnId,
+      from: halted.from,
+      to: halted.to,
+      supervisor: process.env.STARHIVE_SUPERVISOR ?? null,
+    })
     this.warn(`HALTED: ${reason}`)
     const state = this.child
     if (state !== null && !state.exited) {
       this.suppressExit = true
       killGroup(state.pid, 'SIGKILL')
     }
-    process.exit(EXIT_HALTED)
+    process.exit(this.haltExitCode())
   }
 
   /**

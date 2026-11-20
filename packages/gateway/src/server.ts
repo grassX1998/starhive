@@ -61,7 +61,10 @@ import {
   buildInstallScript,
   installCommand,
   isSafeJoinToken,
+  INSTALL_ARTIFACT_KINDS,
+  INSTALL_SCRIPT_PLATFORMS,
   type InstallArtifactKind,
+  type InstallArtifactPin,
 } from './install-script.js'
 import {
   ReleasesError,
@@ -578,6 +581,16 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       if (!isSafeJoinToken(token) || !deps.auth.isJoinTokenUsable(token)) notFound()
       const publicKeys = deps.releasePublicKeys()
       if (publicKeys.length === 0) notFound()
+      // hub 代验数据：脚本按设备平台选择；生成时现场重验原始签名 manifest。
+      const pins: InstallArtifactPin[] = []
+      for (const platform of INSTALL_SCRIPT_PLATFORMS) {
+        for (const kind of INSTALL_ARTIFACT_KINDS) {
+          const pin = deps.releases.installPin(kind, platform)
+          if (pin !== undefined) {
+            pins.push({ platform, kind, version: pin.version, sha256: pin.sha256 })
+          }
+        }
+      }
       let script = ''
       try {
         script = buildInstallScript({
@@ -586,6 +599,7 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
           caPem: (tlsInfo as TlsInfo).caPem,
           releasePublicKeys: publicKeys,
           tmuxSocket: deps.tmuxSocket,
+          pins,
         })
       } catch {
         notFound()

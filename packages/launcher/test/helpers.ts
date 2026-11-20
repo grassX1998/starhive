@@ -325,6 +325,8 @@ export interface LauncherOverrides {
   backoffMaxMs?: number
   hookTimeoutMs?: number
   childArgs?: string[]
+  /** 追加/覆盖环境变量（例如 STARHIVE_SUPERVISOR=launchd）。 */
+  env?: NodeJS.ProcessEnv
 }
 
 export function startLauncher(root: string, overrides: LauncherOverrides = {}): LauncherHandle {
@@ -349,6 +351,7 @@ export function startLauncher(root: string, overrides: LauncherOverrides = {}): 
   const proc = spawn(process.execPath, args, {
     cwd: REPO_ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, ...overrides.env },
   })
   let stdout = ''
   let stderr = ''
