@@ -152,6 +152,7 @@ describe('REST DTO', () => {
       signerFingerprint: '0123456789abcdef',
       uploadedAt: createdAt,
       sizeBytes: 1024,
+      platform: 'linux-x64',
     }
     expect(artifactInfoSchema.safeParse(artifact).success).toBe(true)
     expect(artifactInfoSchema.safeParse({ ...artifact, kind: 'runtime' }).success).toBe(true)

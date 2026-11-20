@@ -1,5 +1,6 @@
-/** gateway 地址规范化：去掉查询、片段与尾部斜杠。 */
-export function normalizeGatewayUrl(input: string): string {
+import { DEFAULT_ARTIFACT_PLATFORM } from '@starhive/protocol'
+
+/** gateway 地址规范化：去掉查询、片段与尾部斜杠。 */export function normalizeGatewayUrl(input: string): string {
   const url = new URL(input)
   url.hash = ''
   url.search = ''
@@ -43,14 +44,20 @@ export interface BrokerArtifactUrls {
 
 /**
  * 拼接 broker 制品的三个下载地址。设备 Bearer 鉴权由调用方加在请求头。
+ * `platform` 缺省 linux-x64（旧 broker 不带参数时行为不变）。
  * 与 gateway `server.ts` 的 `/api/artifacts/broker/:version[/manifest|/signature]`
  * 路由对齐；若协议 DTO 调整，只改这里。
  */
-export function brokerArtifactUrls(gatewayUrl: string, version: string): BrokerArtifactUrls {
+export function brokerArtifactUrls(
+  gatewayUrl: string,
+  version: string,
+  platform: string = DEFAULT_ARTIFACT_PLATFORM,
+): BrokerArtifactUrls {
   const base = `${normalizeGatewayUrl(gatewayUrl)}/api/artifacts/broker/${encodeURIComponent(version)}`
+  const query = `?platform=${encodeURIComponent(platform)}`
   return {
-    tgz: base,
-    manifest: `${base}/manifest`,
-    sig: `${base}/signature`,
+    tgz: `${base}${query}`,
+    manifest: `${base}/manifest${query}`,
+    sig: `${base}/signature${query}`,
   }
 }

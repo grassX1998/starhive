@@ -275,6 +275,16 @@ export const artifactKindSchema = z.enum(ARTIFACT_KINDS)
 
 export type ArtifactKind = z.infer<typeof artifactKindSchema>
 
+/** manifest.name 归一化为制品种类；runtime/launcher 也作为签名制品管理。 */
+export function artifactKindOfName(name: string): ArtifactKind | undefined {
+  const base = name.startsWith('@') ? (name.split('/')[1] ?? '') : name
+  if (base === 'gateway' || base === 'starhive-gateway') return 'gateway'
+  if (base === 'broker' || base === 'starhive-broker') return 'broker'
+  if (base === 'runtime' || base === 'starhive-runtime') return 'runtime'
+  if (base === 'launcher' || base === 'starhive-launcher') return 'launcher'
+  return undefined
+}
+
 /** GET /api/artifacts 列表项。 */
 export const artifactInfoSchema = z
   .object({
@@ -286,6 +296,8 @@ export const artifactInfoSchema = z
     signerFingerprint: nonEmptyStringSchema,
     uploadedAt: timestampSchema,
     sizeBytes: z.number().int().nonnegative(),
+    /** 制品适用的设备平台；launcher 为 `any`。 */
+    platform: nonEmptyStringSchema,
   })
   .strict()
 

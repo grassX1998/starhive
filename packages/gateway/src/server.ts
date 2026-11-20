@@ -20,6 +20,7 @@ import {
   createJoinTokenResponseSchema,
   createSessionRequestSchema,
   createUpdateRequestSchema,
+  DEFAULT_ARTIFACT_PLATFORM,
   deviceListQuerySchema,
   deviceListResponseSchema,
   enrollRequestSchema,
@@ -28,6 +29,7 @@ import {
   execResponseSchema,
   formatIssues,
   gatewayInfoResponseSchema,
+  isDevicePlatform,
   killExecResponseSchema,
   killSessionResponseSchema,
   listSessionsResponseSchema,
@@ -64,6 +66,7 @@ import {
 import {
   ReleasesError,
   artifactInfo,
+  hostArtifactPlatform,
   type HubArtifactKind,
   type ReleasesHub,
 } from './releases.js'
@@ -303,6 +306,18 @@ function requireDeviceOrJoin(req: IncomingMessage, auth: Auth): void {
   const token = parseJoinAuthorization(req.headers.authorization)
   if (token !== undefined && auth.isJoinTokenUsable(token)) return
   throw new HttpError(401, 'UNAUTHORIZED', 'not authenticated')
+}
+
+/** 安装/热更新下载的可选平台参数；缺省 linux-x64，兼容旧 install.sh 与旧 broker。 */
+function parsePlatformQuery(url: URL): string {
+  const values = url.searchParams.getAll('platform')
+  if (values.length > 1) throw new HttpError(400, 'BAD_REQUEST', 'duplicate platform parameter')
+  const value = values[0]
+  if (value === undefined || value === '') return DEFAULT_ARTIFACT_PLATFORM
+  if (!isDevicePlatform(value)) {
+    throw new HttpError(400, 'BAD_REQUEST', `unsupported platform: ${value}`)
+  }
+  return value
 }
 
 function decodeBase64Field(value: string, field: string): Buffer {
@@ -642,7 +657,11 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       ensureMethod(method, ['GET'])
       requireAdmin(req, deps.auth)
       const version = deps.getGatewayVersion()
-      const updateAvailable = deps.releases.getUpdateAvailable('gateway', version)
+      const updateAvailable = deps.releases.getUpdateAvailable(
+        'gateway',
+        version,
+        hostArtifactPlatform(),
+      )
       const tlsInfo = deps.getTlsInfo()
       const publicUrl = deps.getPublicUrl()
       const tailnet = deps.getTailnet()
@@ -972,9 +991,10 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       ensureMethod(method, ['GET'])
       requireDeviceOrJoin(req, deps.auth)
       const kind = installDownloadMatch[1] as InstallArtifactKind
-      const artifact = deps.releases.latestArtifact(kind as HubArtifactKind)
+      const platform = parsePlatformQuery(url)
+      const artifact = deps.releases.latestArtifact(kind as HubArtifactKind, platform)
       if (artifact === undefined) {
-        throw new HttpError(404, 'NOT_FOUND', `${kind} artifact is not available`)
+        throw new HttpError(404, 'NOT_FOUND', `${kind} artifact is not available for ${platform}`)
       }
       const part = installDownloadMatch[2]
       if (part === 'manifest') {
@@ -996,9 +1016,14 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       ensureMethod(method, ['GET'])
       requireDeviceOrAdmin(req, deps.auth)
       const version = decodeParam(artifactDownloadMatch[1] as string)
-      const artifact = deps.releases.getArtifact('broker', version)
+      const platform = parsePlatformQuery(url)
+      const artifact = deps.releases.getArtifact('broker', version, platform)
       if (artifact === undefined) {
-        throw new HttpError(404, 'NOT_FOUND', `broker artifact ${version} is not available`)
+        throw new HttpError(
+          404,
+          'NOT_FOUND',
+          `broker artifact ${version} is not available for ${platform}`,
+        )
       }
       const part = artifactDownloadMatch[2]
       if (part === 'manifest') {

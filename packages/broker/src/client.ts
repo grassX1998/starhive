@@ -8,6 +8,7 @@ import {
   PROTOCOL_VERSION,
   decodeTerminalFrame,
   frameIdSchema,
+  normalizePlatform,
   parseBrokerFrame,
   parseBrokerResponse,
   protocolError,
@@ -333,6 +334,7 @@ export class BrokerClient {
       pollIntervalMs: this.timeouts.ptyBackpressurePollMs,
       logger: this.logger,
     })
+    const platform = normalizePlatform(this.os, this.arch)
     this.updater =
       this.root === null
         ? null
@@ -340,6 +342,7 @@ export class BrokerClient {
             root: this.root,
             gatewayUrl: this.gatewayUrl,
             credentials: this.credentials,
+            ...(platform !== undefined ? { platform } : {}),
             ...(this.ca !== null ? { ca: this.ca } : {}),
             send: {
               progress: body => this.sendEvent('update.progress', body),

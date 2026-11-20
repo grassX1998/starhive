@@ -7,6 +7,7 @@ import {
   formatIssues,
   isBrokerOpFrom,
   MAX_U32,
+  normalizePlatform,
   parseBrokerFrame,
   parseBrokerResponse,
   PROTOCOL_MIN_SUPPORTED,
@@ -49,8 +50,11 @@ export interface BrokerHubDeps {
   onBrokerHello: (deviceId: string, update: UpdateReceipt | undefined) => void
   onUpdateProgress: (deviceId: string, body: BrokerEvtBody<'update.progress'>) => void
   onUpdateFailed: (deviceId: string, body: BrokerEvtBody<'update.failed'>) => void
-  /** 服务端判定的 broker 可用更新：当前运行版本 → 仓库中最近上传的兼容版本。 */
-  getUpdateAvailable: (currentVersion: string) => UpdateAvailable | undefined
+  /** 服务端判定的 broker 可用更新：当前运行版本 + 设备平台 → 仓库中最近上传的兼容版本。 */
+  getUpdateAvailable: (
+    currentVersion: string,
+    platform: string | undefined,
+  ) => UpdateAvailable | undefined
   /** 维护态（gateway 自升级前）：停止写 DB，只保留连接与内存事件。 */
   isMaintenance?: () => boolean
 }
@@ -362,7 +366,10 @@ export class BrokerHub {
     if (row.configRevApplied !== null) summary.configRev = row.configRevApplied
     if (row.home !== null) summary.home = row.home
     if (row.tools !== null) summary.tools = row.tools
-    const updateAvailable = this.deps.getUpdateAvailable(row.version)
+    const updateAvailable = this.deps.getUpdateAvailable(
+      row.version,
+      normalizePlatform(row.os, row.arch),
+    )
     if (updateAvailable !== undefined) summary.updateAvailable = updateAvailable
     return summary
   }

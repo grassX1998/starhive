@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  brokerUpdateBodySchema,
   parseBrokerFrame,
   parseBrokerResponse,
   type BrokerEvtOp,
@@ -300,6 +301,19 @@ describe('broker 帧信封', () => {
       message: 'gone',
     })))
     expect(typed.ok).toBe(true)
+  })
+
+  it('broker.update body 保持 {updateId, version}（旧 broker 是 strict，不能加字段）', () => {
+    expect(
+      brokerUpdateBodySchema.safeParse({ updateId: 'u1', version: '0.2.0-def67890' }).success,
+    ).toBe(true)
+    expect(
+      brokerUpdateBodySchema.safeParse({
+        updateId: 'u1',
+        version: '0.2.0-def67890',
+        platform: 'linux-x64',
+      }).success,
+    ).toBe(false)
   })
 
   it('拒绝未知错误码与缺字段的响应帧', () => {

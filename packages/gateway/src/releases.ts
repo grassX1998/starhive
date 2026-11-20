@@ -10,7 +10,7 @@ import {
   statSync,
 } from 'node:fs'
 import { cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import {
   atomicWriteFile,
@@ -32,11 +32,19 @@ import {
   verifyArtifact,
 } from '@starhive/release'
 import {
+  ANY_PLATFORM,
+  artifactKindOfName,
   artifactManifestSchema,
+  DEFAULT_ARTIFACT_PLATFORM,
+  isArtifactPlatform,
+  normalizePlatform,
+  platformMatches,
   PROTOCOL_VERSION,
   type ArtifactInfo,
   type ArtifactKind,
   type ArtifactManifest,
+  type ArtifactPlatform,
+  type DevicePlatform,
   type ErrorCode,
   type UpdateAvailable,
   type UpdateReceipt,
@@ -88,7 +96,7 @@ export interface StoredArtifact extends ArtifactManifest {
   signerFingerprint: string
   uploadedAt: string
   sizeBytes: number
-  /** `<root>/state/artifacts/<name>-<version>` */
+  /** 旧布局：`<root>/state/artifacts/<name>-<version>`；非 linux-x64：`<root>/state/artifacts/platforms/<platform>/<name>-<version>`。 */
   dir: string
   tgzPath: string
   manifestPath: string
@@ -117,6 +125,7 @@ export function artifactInfo(artifact: StoredArtifact): ArtifactInfo {
     signerFingerprint: artifact.signerFingerprint,
     uploadedAt: artifact.uploadedAt,
     sizeBytes: artifact.sizeBytes,
+    platform: artifact.platform,
   }
 }
 
@@ -128,14 +137,52 @@ function artifactsDir(root: string): string {
   return join(stateDir(root), 'artifacts')
 }
 
+/**
+ * 非 linux-x64 制品的存储根。旧版 gateway 只扫描 `state/artifacts` 的直接子目录并读取
+ * 其中的 meta.json，因此回退到 N-1 时看不到这个目录下的制品。
+ */
+function platformArtifactsDir(root: string): string {
+  return join(artifactsDir(root), 'platforms')
+}
+
+function platformDirName(platform: string): string {
+  return platform
+}
+
 /** manifest.name 归一化为制品 kind；runtime/launcher 也作为签名制品管理。 */
 export function artifactKindOf(name: string): HubArtifactKind | undefined {
-  const base = name.startsWith('@') ? (name.split('/')[1] ?? '') : name
-  if (base === 'gateway' || base === 'starhive-gateway') return 'gateway'
-  if (base === 'broker' || base === 'starhive-broker') return 'broker'
-  if (base === 'runtime' || base === 'starhive-runtime') return 'runtime'
-  if (base === 'launcher' || base === 'starhive-launcher') return 'launcher'
-  return undefined
+  return artifactKindOfName(name)
+}
+
+/** 新制品按 manifest.platform 落盘：linux-x64 保持旧布局，其余进旧 gateway 扫描不到的子目录。 */
+function artifactDirFor(root: string, manifest: ArtifactManifest): string {
+  const name = `${safeDirectoryName(manifest.name)}-${manifest.version}`
+  if (manifest.platform === DEFAULT_ARTIFACT_PLATFORM) return join(artifactsDir(root), name)
+  return join(platformArtifactsDir(root), platformDirName(manifest.platform), name)
+}
+
+/** 平台标识会拼进目录名，只接受受控取值。 */
+export function assertSafePlatform(platform: string): asserts platform is ArtifactPlatform {
+  if (!isArtifactPlatform(platform)) {
+    throw new ReleasesError(
+      'BAD_REQUEST',
+      `unsupported artifact platform: ${JSON.stringify(platform)}`,
+    )
+  }
+}
+
+/** gateway 自升级只看 hub 自身平台。 */
+export function hostArtifactPlatform(): DevicePlatform {
+  return normalizePlatform(process.platform, process.arch) ?? DEFAULT_ARTIFACT_PLATFORM
+}
+
+/** launcher 是纯 JS，制品可为 any；其他制品种类不允许 any。 */
+function artifactMatches(
+  kind: HubArtifactKind,
+  artifactPlatform: string,
+  devicePlatform: string | undefined,
+): boolean {
+  return platformMatches(artifactPlatform, devicePlatform, { allowAny: kind === 'launcher' })
 }
 
 function safeDirectoryName(name: string): string {
@@ -361,10 +408,10 @@ export class ReleasesHub {
   // artifacts
   // -------------------------------------------------------------------------
 
-  listArtifacts(): StoredArtifact[] {
+  private readArtifactsFrom(dir: string): StoredArtifact[] {
     let entries: string[]
     try {
-      entries = readdirSync(artifactsDir(this.deps.root))
+      entries = readdirSync(dir)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
       throw error
@@ -372,31 +419,68 @@ export class ReleasesHub {
     const artifacts: StoredArtifact[] = []
     for (const entry of entries) {
       if (entry.startsWith('.')) continue
-      const meta = readArtifactMeta(join(artifactsDir(this.deps.root), entry))
+      const meta = readArtifactMeta(join(dir, entry))
       if (meta !== undefined) artifacts.push(meta)
+    }
+    return artifacts
+  }
+
+  /** 旧布局 + 平台子目录两处合并；按 kind+version+platform 区分。 */
+  listArtifacts(): StoredArtifact[] {
+    const artifacts = this.readArtifactsFrom(artifactsDir(this.deps.root))
+    let platforms: string[]
+    try {
+      platforms = readdirSync(platformArtifactsDir(this.deps.root))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') platforms = []
+      else throw error
+    }
+    for (const platform of platforms) {
+      if (platform.startsWith('.')) continue
+      artifacts.push(
+        ...this.readArtifactsFrom(join(platformArtifactsDir(this.deps.root), platform)),
+      )
     }
     return artifacts.sort((a, b) => a.uploadedAt.localeCompare(b.uploadedAt))
   }
 
-  getArtifact(kind: HubArtifactKind, version: string): StoredArtifact | undefined {
-    return this.listArtifacts().find(artifact => artifact.kind === kind && artifact.version === version)
+  getArtifact(
+    kind: HubArtifactKind,
+    version: string,
+    platform: string | undefined,
+  ): StoredArtifact | undefined {
+    return this.listArtifacts().find(
+      artifact =>
+        artifact.kind === kind &&
+        artifact.version === version &&
+        artifactMatches(kind, artifact.platform, platform),
+    )
   }
 
   /** 某类制品中最近上传的一个（安装脚本下载最新 runtime/launcher/broker 用）。 */
-  latestArtifact(kind: HubArtifactKind): StoredArtifact | undefined {
-    const artifacts = this.listArtifacts().filter(artifact => artifact.kind === kind)
+  latestArtifact(kind: HubArtifactKind, platform: string | undefined): StoredArtifact | undefined {
+    const artifacts = this.listArtifacts().filter(
+      artifact => artifact.kind === kind && artifactMatches(kind, artifact.platform, platform),
+    )
     return artifacts.at(-1)
   }
 
   /**
    * 服务端判定的可用更新（architecture.md §6 / README）：
+   * - 制品平台适用于该设备（launcher 可匹配 any）；
    * - 协议区间包含当前 `PROTOCOL_VERSION`；
    * - 版本号不同于当前运行版本；
    * - 上传时间严格晚于当前版本对应制品（当前版本不在仓库中视为最早）；
    * - 满足条件的制品中取最近上传的一个；没有则 undefined。
    */
-  getUpdateAvailable(kind: ArtifactKind, currentVersion: string): UpdateAvailable | undefined {
-    const artifacts = this.listArtifacts().filter(artifact => artifact.kind === kind)
+  getUpdateAvailable(
+    kind: ArtifactKind,
+    currentVersion: string,
+    platform: string | undefined,
+  ): UpdateAvailable | undefined {
+    const artifacts = this.listArtifacts().filter(
+      artifact => artifact.kind === kind && artifactMatches(kind, artifact.platform, platform),
+    )
     const current = artifacts.find(artifact => artifact.version === currentVersion)
     const baselineUploadedAt = current?.uploadedAt
     let candidate: StoredArtifact | undefined
@@ -446,6 +530,13 @@ export class ReleasesHub {
         )
       }
       assertSafeVersion(manifest.version)
+      assertSafePlatform(manifest.platform)
+      if (manifest.platform === ANY_PLATFORM && kind !== 'launcher') {
+        throw new ReleasesError(
+          'BAD_REQUEST',
+          `only launcher artifacts may use platform ${ANY_PLATFORM}; ${kind} must name a device platform`,
+        )
+      }
 
       // 严格解包验证：拒绝 symlink/绝对路径/`..`/设备文件；不留半成品。
       const verifyDir = join(staging, 'extract')
@@ -459,13 +550,13 @@ export class ReleasesHub {
       }
       await rm(verifyDir, { recursive: true, force: true })
 
-      const dir = join(artifactsDir(this.deps.root), `${safeDirectoryName(manifest.name)}-${manifest.version}`)
+      const dir = artifactDirFor(this.deps.root, manifest)
       const existing = readArtifactMeta(dir)
       if (existing !== undefined) {
         if (existing.sha256 !== manifest.sha256) {
           throw new ReleasesError(
             'CONFLICT',
-            `artifact ${manifest.name}@${manifest.version} already exists with a different sha256`,
+            `artifact ${manifest.name}@${manifest.version} (${manifest.platform}) already exists with a different sha256`,
           )
         }
         await rm(staging, { recursive: true, force: true })
@@ -485,7 +576,8 @@ export class ReleasesHub {
         sizeBytes,
       }
       await writeFile(join(staging, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`, { mode: 0o600 })
-      await mkdir(artifactsDir(this.deps.root), { recursive: true })
+      const targetDir = dirname(dir)
+      await mkdir(targetDir, { recursive: true })
       try {
         await rename(staging, dir)
       } catch (error) {
@@ -545,7 +637,7 @@ export class ReleasesHub {
         `broker update ${brokerUpdate.updateId} on ${brokerUpdate.target} is in progress`,
       )
     }
-    const artifact = this.requireUpgradeArtifact('gateway', version)
+    const artifact = this.requireUpgradeArtifact('gateway', version, hostArtifactPlatform())
     const from = this.deps.getGatewayVersion()
     const updateId = randomUUID()
     this.deps.store.createUpdate({
@@ -589,7 +681,8 @@ export class ReleasesHub {
     if (!this.deps.brokerHub.isOnline(deviceId)) {
       throw new ReleasesError('BROKER_DISCONNECTED', `device ${deviceId} is offline`)
     }
-    const artifact = this.requireUpgradeArtifact('broker', version)
+    const platform = normalizePlatform(device.os, device.arch)
+    const artifact = this.requireUpgradeArtifact('broker', version, platform)
     const updateId = randomUUID()
     this.deps.store.createUpdate({
       updateId,
@@ -618,10 +711,24 @@ export class ReleasesHub {
     return this.getUpdate(updateId) as UpdateRecord
   }
 
-  private requireUpgradeArtifact(kind: ArtifactKind, version: string): StoredArtifact {
-    const artifact = this.getArtifact(kind, version)
-    if (artifact === undefined) {
+  private requireUpgradeArtifact(
+    kind: ArtifactKind,
+    version: string,
+    platform: string | undefined,
+  ): StoredArtifact {
+    const all = this.listArtifacts().filter(
+      artifact => artifact.kind === kind && artifact.version === version,
+    )
+    if (all.length === 0) {
       throw new ReleasesError('NOT_FOUND', `artifact ${kind}@${version} is not available`)
+    }
+    const artifact = all.find(item => artifactMatches(kind, item.platform, platform))
+    if (artifact === undefined) {
+      const platforms = [...new Set(all.map(item => item.platform))].sort().join(', ')
+      throw new ReleasesError(
+        'CONFLICT',
+        `artifact ${kind}@${version} is not available for platform ${platform ?? 'unknown'}; available: ${platforms}`,
+      )
     }
     if (PROTOCOL_VERSION < artifact.protocol.min || PROTOCOL_VERSION > artifact.protocol.max) {
       throw new ReleasesError(

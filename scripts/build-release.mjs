@@ -311,6 +311,19 @@ async function readManifestPayload(kind, version) {
     runtime: '@starhive/runtime',
     launcher: '@starhive/launcher',
   }
+  // M1 只产出 linux-x64；launcher 是纯 JS，标记 any。
+  // 非 Linux 构建机上的 broker/runtime/gateway 内容仍是 Linux 的，不能误标成 darwin（M2 再支持）。
+  let platform
+  if (kind === 'launcher') {
+    platform = 'any'
+  } else {
+    if (process.platform !== 'linux' || process.arch !== 'x64') {
+      throw new Error(
+        `M1 only builds linux-x64 artifacts for ${kind}; got ${process.platform}-${process.arch}`,
+      )
+    }
+    platform = 'linux-x64'
+  }
   const manifest = {
     name: names[kind],
     version,
@@ -318,7 +331,7 @@ async function readManifestPayload(kind, version) {
     sha256: '0'.repeat(64),
     // runtime 制品记录随包 Node 版本；其余制品声明最低运行时。
     node: kind === 'runtime' ? process.version : '>=22.22.0',
-    platform: `${process.platform}-${process.arch}`,
+    platform,
   }
   const parsed = protocolApi.artifactManifestSchema.safeParse(manifest)
   if (!parsed.success) {

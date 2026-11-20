@@ -21,6 +21,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { gzipSync } from 'node:zlib'
 
 import { atomicSymlink, currentLink, stateDir, toLinkTarget } from '@starhive/launcher/txn'
+import { normalizePlatform } from '@starhive/protocol'
 import { packTarGz, sha256Hex, signManifest } from '@starhive/release'
 
 import type { FakeArtifact } from './fake-gateway.js'
@@ -130,16 +131,25 @@ export interface ArtifactOptions {
   privateKeyPem: string
   /** 覆盖 manifest.sha256（模拟摘要不符）。 */
   manifestSha256?: string
+  /** 覆盖 manifest.platform（模拟平台不符）。 */
+  platform?: string
+  /** 覆盖 manifest.name（模拟种类不符）。 */
+  name?: string
 }
 
-function manifestFor(version: string, sha256: string): Record<string, unknown> {
+function manifestFor(
+  version: string,
+  sha256: string,
+  overrides: { platform?: string; name?: string } = {},
+): Record<string, unknown> {
   return {
-    name: '@starhive/broker',
+    name: overrides.name ?? '@starhive/broker',
     version,
     protocol: { min: 1, max: 1 },
     sha256,
     node: '>=22.0.0',
-    platform: 'linux-x64',
+    platform:
+      overrides.platform ?? normalizePlatform(process.platform, process.arch) ?? 'linux-x64',
   }
 }
 
@@ -149,7 +159,10 @@ export async function buildArtifact(options: ArtifactOptions): Promise<FakeArtif
   try {
     await writeFile(path.join(staging, 'main.mjs'), options.mainSource)
     const tgz = await packTarGz({ srcDir: staging })
-    const manifest = manifestFor(options.version, options.manifestSha256 ?? sha256Hex(tgz))
+    const manifest = manifestFor(options.version, options.manifestSha256 ?? sha256Hex(tgz), {
+      ...(options.platform !== undefined ? { platform: options.platform } : {}),
+      ...(options.name !== undefined ? { name: options.name } : {}),
+    })
     const manifestBytes = Buffer.from(JSON.stringify(manifest))
     const sig = signManifest(manifestBytes, options.privateKeyPem)
     return { tgz, manifest: manifestBytes, sig }

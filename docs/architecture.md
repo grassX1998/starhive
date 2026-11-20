@@ -146,6 +146,11 @@ broker（每台设备）──WS──▶ gateway
 - manifest 不放进 tgz（避免 sha256 自引用），始终外置。
 - 上传：`POST /api/artifacts`，JSON 里放 base64 的 tgz、manifest 和签名，整包在内存中处理，上限约 64MiB 二进制。更大的制品要改流式，放到下一期。
 - broker 通过 `GET /api/artifacts/broker/<ver>`、`…/manifest`、`…/signature`（设备 Bearer 鉴权）下载。
+- **平台隔离**：平台标识为 `linux-x64 | darwin-arm64 | darwin-x64 | any`，由设备 hello 的 `os/arch` 推出；未知平台无可用制品。launcher 是纯 JS，制品可标记为 `any`。
+  - 存储：`linux-x64`（含旧制品）沿用 `<root>/state/artifacts/<name>-<version>`；其余平台（`darwin-*`、`any`）放 `<root>/state/artifacts/platforms/<platform>/<name>-<version>`。旧版 gateway 只扫描 `state/artifacts` 的直接子目录，回退到 N-1 时看不到新目录里的 Mac 制品。
+  - 选包：broker/gateway/runtime 精确匹配设备平台；launcher 可匹配 `any`，并保留旧 `linux-x64` launcher 对 Linux 设备的兼容。同一版本不同平台可共存，互不覆盖。
+  - 下载接口的 `platform` 查询参数可选，缺省 `linux-x64`（兼容旧 install.sh 与旧 broker）。新版 broker 先取 manifest 定版本，再按 version+platform 取 tgz/sig，并在验签后核对 kind/version/platform。
+  - `broker.update` 消息体保持 `{updateId, version}` 不变（旧 broker schema 为 strict）；hub 按设备平台选包，设备平台无对应版本时返回 409。
 
 ### 升级编排（oracle 二审 MAJOR 修订）
 - gateway DB 中 `updates` 表的字段：`updateId, target(gateway|deviceId), from, to, status, createdAt, finishedAt, detail`。
