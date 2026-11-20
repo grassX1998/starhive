@@ -1,12 +1,33 @@
 import type { ChatEngine, SessionKind } from '@starhive/protocol'
 
 import type { Tab } from './appState'
+import type { ShellIdentity } from './projects'
+import {
+  applyWorkspacePatch,
+  clampLayout,
+  createWorkspaceState,
+  toSerializableWorkspace,
+  type ActiveSelection,
+  type SerializableWorkspace,
+  type WorkspaceFile,
+  type WorkspaceLayout,
+  type WorkspacePatch,
+} from './workspaceState'
 
 const CWD_PREFIX = 'starhive.cwd.'
 const TABS_KEY = 'starhive.tabs'
 const ACK_KEY = 'starhive.updateAck'
 const DOCK_KEY = 'starhive.editorDock'
 const SCHEME_KEY = 'starhive.appearance'
+
+/** v1 遗留键：迁移后仍只读保留，不删除（§8.12 阻断项 2）。 */
+export const V1_TABS_KEY = TABS_KEY
+export const V1_DOCK_KEY = DOCK_KEY
+
+export const WORKSPACE_KEY_PREFIX = 'starhive.workspace.v2:'
+export const ACTIVE_KEY = 'starhive.active.v2'
+export const PROJECT_HINTS_KEY = 'starhive.projectHints'
+export const MIGRATION_MARKER_KEY = 'starhive.migrate.v1.done'
 
 /** 用户选择的外观偏好；`system` 跟随操作系统。 */
 export type SchemePref = 'light' | 'dark' | 'system'
@@ -25,6 +46,59 @@ function storage(kind: 'local' | 'session'): Storage | undefined {
     return kind === 'local' ? window.localStorage : window.sessionStorage
   } catch {
     return undefined
+  }
+}
+
+/**
+ * v2 现场持久化的存储异常（配额满、隐私模式禁用存储等）。
+ * 旧键的读写保持静默降级；v2 现场要向上报告，避免用户以为已保存。
+ */
+export class PersistenceError extends Error {
+  readonly operation: 'access' | 'read' | 'write' | 'remove'
+  readonly key: string
+  readonly reason: unknown
+
+  constructor(operation: PersistenceError['operation'], key: string, reason: unknown) {
+    super(`storage ${operation} failed${key === '' ? '' : `: ${key}`}`)
+    this.name = 'PersistenceError'
+    this.operation = operation
+    this.key = key
+    this.reason = reason
+  }
+}
+
+function requireStorage(kind: 'local' | 'session'): Storage {
+  try {
+    return kind === 'local' ? window.localStorage : window.sessionStorage
+  } catch (error) {
+    throw new PersistenceError('access', '', error)
+  }
+}
+
+function readRaw(kind: 'local' | 'session', key: string): string | null {
+  try {
+    return requireStorage(kind).getItem(key)
+  } catch (error) {
+    if (error instanceof PersistenceError) throw error
+    throw new PersistenceError('read', key, error)
+  }
+}
+
+function writeRaw(kind: 'local' | 'session', key: string, value: string): void {
+  try {
+    requireStorage(kind).setItem(key, value)
+  } catch (error) {
+    if (error instanceof PersistenceError) throw error
+    throw new PersistenceError('write', key, error)
+  }
+}
+
+function removeRaw(kind: 'local' | 'session', key: string): void {
+  try {
+    requireStorage(kind).removeItem(key)
+  } catch (error) {
+    if (error instanceof PersistenceError) throw error
+    throw new PersistenceError('remove', key, error)
   }
 }
 
@@ -265,4 +339,189 @@ export function writeSchemePref(pref: SchemePref): void {
 export function resolveScheme(pref: SchemePref, prefersDark: boolean): ResolvedScheme {
   if (pref === 'system') return prefersDark ? 'dark' : 'light'
   return pref
+}
+
+// ---------------------------------------------------------------------------
+// v2 现场：按项目分键的 localStorage、本窗口 active 与迁移辅助
+// ---------------------------------------------------------------------------
+
+export function workspaceStorageKey(key: string): string {
+  return `${WORKSPACE_KEY_PREFIX}${key}`
+}
+
+function parseFiles(value: unknown): WorkspaceFile[] {
+  if (!Array.isArray(value)) return []
+  const files: WorkspaceFile[] = []
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.path !== 'string' || item.path === '') continue
+    files.push({ path: item.path })
+  }
+  return files
+}
+
+function parseShells(value: unknown): ShellIdentity[] {
+  if (!Array.isArray(value)) return []
+  const shells: ShellIdentity[] = []
+  for (const item of value) {
+    if (!isRecord(item)) continue
+    if (typeof item.name !== 'string' || item.name === '') continue
+    if (typeof item.createdAt !== 'string') continue
+    shells.push({ name: item.name, createdAt: item.createdAt })
+  }
+  return shells
+}
+
+function parseShell(value: unknown): ShellIdentity | null {
+  if (!isRecord(value)) return null
+  if (typeof value.name !== 'string' || value.name === '') return null
+  if (typeof value.createdAt !== 'string') return null
+  return { name: value.name, createdAt: value.createdAt }
+}
+
+/** 字段级校验：坏字段回落默认值，其它合法字段照常保留。 */
+function parseWorkspace(value: unknown): SerializableWorkspace | undefined {
+  if (!isRecord(value)) return undefined
+  return {
+    openFiles: parseFiles(value.openFiles),
+    activeFile: typeof value.activeFile === 'string' ? value.activeFile : null,
+    treeView: value.treeView === 'changes' ? 'changes' : 'files',
+    layout: clampLayout(
+      isRecord(value.layout) ? (value.layout as Partial<WorkspaceLayout>) : {},
+    ),
+    hiddenShells: parseShells(value.hiddenShells),
+    activeShell: parseShell(value.activeShell),
+    activeChatId: typeof value.activeChatId === 'string' ? value.activeChatId : null,
+  }
+}
+
+export function readWorkspace(key: string): SerializableWorkspace | undefined {
+  const raw = readRaw('local', workspaceStorageKey(key))
+  if (raw === null) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+  return parseWorkspace(parsed)
+}
+
+/** 读出本浏览器保存的全部项目现场；坏条目逐项跳过。 */
+export function readWorkspaces(): Record<string, SerializableWorkspace> {
+  const store = requireStorage('local')
+  const names: string[] = []
+  try {
+    for (let index = 0; index < store.length; index += 1) {
+      const name = store.key(index)
+      if (name !== null && name.startsWith(WORKSPACE_KEY_PREFIX)) names.push(name)
+    }
+  } catch (error) {
+    throw new PersistenceError('read', WORKSPACE_KEY_PREFIX, error)
+  }
+  const workspaces: Record<string, SerializableWorkspace> = {}
+  for (const name of names) {
+    const key = name.slice(WORKSPACE_KEY_PREFIX.length)
+    const workspace = readWorkspace(key)
+    if (workspace !== undefined) workspaces[key] = workspace
+  }
+  return workspaces
+}
+
+export function writeWorkspace(key: string, workspace: SerializableWorkspace): void {
+  const normalized = parseWorkspace(workspace) ?? parseWorkspace({})
+  if (normalized === undefined) return
+  writeRaw('local', workspaceStorageKey(key), JSON.stringify(normalized))
+}
+
+/** 字段级写入：先读最新值再合并，减少多窗口互相覆盖。 */
+export function patchWorkspace(key: string, patch: WorkspacePatch): SerializableWorkspace {
+  const current = readWorkspace(key)
+  const state = applyWorkspacePatch(
+    current === undefined ? createWorkspaceState() : { ...current, dirty: false },
+    patch,
+  )
+  const next = toSerializableWorkspace(state)
+  writeWorkspace(key, next)
+  return next
+}
+
+export function removeWorkspace(key: string): void {
+  removeRaw('local', workspaceStorageKey(key))
+}
+
+function parseActive(value: unknown): ActiveSelection {
+  if (!isRecord(value)) return null
+  if (value.type === 'project' && typeof value.key === 'string' && value.key !== '') {
+    return { type: 'project', key: value.key }
+  }
+  if (
+    value.type === 'loose' &&
+    typeof value.deviceId === 'string' &&
+    value.deviceId !== '' &&
+    typeof value.session === 'string' &&
+    value.session !== ''
+  ) {
+    return { type: 'loose', deviceId: value.deviceId, session: value.session }
+  }
+  return null
+}
+
+/** 本窗口当前选中项；坏数据静默回落到 `null`。 */
+export function readActive(): ActiveSelection {
+  const raw = readRaw('session', ACTIVE_KEY)
+  if (raw === null) return null
+  try {
+    return parseActive(JSON.parse(raw))
+  } catch {
+    return null
+  }
+}
+
+export function writeActive(active: ActiveSelection): void {
+  writeRaw('session', ACTIVE_KEY, JSON.stringify(active))
+}
+
+/** 忽略的项目建议键：`deviceId\0path`。 */
+export function projectHintKey(deviceId: string, path: string): string {
+  return `${deviceId}\u0000${path}`
+}
+
+export function readProjectHints(): string[] {
+  const raw = readRaw('local', PROJECT_HINTS_KEY)
+  if (raw === null) return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return []
+  }
+  if (!Array.isArray(parsed)) return []
+  const hints: string[] = []
+  for (const item of parsed) {
+    if (typeof item !== 'string' || item === '') continue
+    if (!hints.includes(item)) hints.push(item)
+  }
+  return hints
+}
+
+export function writeProjectHints(hints: readonly string[]): void {
+  writeRaw('local', PROJECT_HINTS_KEY, JSON.stringify([...new Set(hints)]))
+}
+
+/** 迁移完成标记只写本窗口（sessionStorage）；生效后不再读取旧键。 */
+export function readMigrationMarker(): boolean {
+  return readRaw('session', MIGRATION_MARKER_KEY) === '1'
+}
+
+export function writeMigrationMarker(): void {
+  writeRaw('session', MIGRATION_MARKER_KEY, '1')
+}
+
+/** v1 标签只读入口；迁移不得删除这两个键（§8.12）。 */
+export function readV1Tabs(): PersistedTab[] {
+  return readTabs()
+}
+
+export function readV1Dock(): Record<string, DockPrefs> {
+  return readDockMap()
 }
