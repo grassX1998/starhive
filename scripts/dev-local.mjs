@@ -258,8 +258,8 @@ function ensureBuildArtifacts() {
   }
 }
 
-function artifactPaths(distDir, kind, version) {
-  const base = join(distDir, `starhive-${kind}-${version}`)
+function artifactPaths(distDir, kind, version, platform = 'linux-x64') {
+  const base = join(distDir, `starhive-${kind}-${version}-${platform}`)
   return {
     tgz: `${base}.tgz`,
     manifest: `${base}.manifest.json`,
@@ -294,6 +294,9 @@ function buildReleases(distDir, options) {
     'gateway',
     '--only',
     'broker',
+    // 开发环境只在本机构建 linux-x64，避免顺手下载 darwin runtime。
+    '--platform',
+    'linux-x64',
   ]
   if (options.key !== undefined) args.push('--key', resolve(options.key))
   log(`building release artifacts -> ${distDir}`)

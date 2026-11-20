@@ -147,6 +147,9 @@ describe('install.sh end to end', () => {
         material.keyPath,
         '--only',
         'broker',
+        // e2e 只需要本机 linux-x64 制品，避免测试触发跨平台下载。
+        '--platform',
+        'linux-x64',
       ],
       { cwd: REPO_ROOT, encoding: 'utf8', timeout: 120_000 },
     )

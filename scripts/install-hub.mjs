@@ -237,6 +237,8 @@ function artifactSets(distDir) {
       return {
         kind,
         version: manifest.version,
+        // 平台以 manifest 为准（文件名也含平台）；旧制品没有该字段时按 linux-x64 处理。
+        platform: typeof manifest.platform === 'string' ? manifest.platform : 'linux-x64',
         manifest,
         manifestPath,
         tgzPath,
@@ -247,11 +249,25 @@ function artifactSets(distDir) {
     .filter((item) => item !== undefined)
 }
 
-function latestArtifact(distDir, kind) {
+function latestArtifact(distDir, kind, platform) {
   const candidates = artifactSets(distDir)
-    .filter((item) => item.kind === kind)
+    .filter(
+      (item) =>
+        item.kind === kind && (platform === undefined || item.platform === platform),
+    )
     .sort((left, right) => right.mtime - left.mtime)
   return candidates[0]
+}
+
+/** 每类制品每个平台各取最新一套；launcher 只有 any。 */
+function latestArtifactsByPlatform(distDir, kind) {
+  const latest = new Map()
+  for (const item of artifactSets(distDir)) {
+    if (item.kind !== kind) continue
+    const current = latest.get(item.platform)
+    if (current === undefined || item.mtime > current.mtime) latest.set(item.platform, item)
+  }
+  return [...latest.values()].sort((left, right) => left.platform.localeCompare(right.platform))
 }
 
 function buildArtifacts(options) {
@@ -419,12 +435,23 @@ async function uploadArtifacts(options, expectedGatewayVersion) {
     )
   }
 
-  for (const kind of ['broker', 'runtime', 'launcher']) {
-    const artifact = latestArtifact(options.dist, kind)
-    if (artifact === undefined) {
+  // 按平台逐组上传：broker/runtime 每个平台一套，launcher 一份 any（兼容旧 linux-x64 launcher）。
+  const artifacts = []
+  for (const kind of ['broker', 'runtime']) {
+    const selected = latestArtifactsByPlatform(options.dist, kind)
+    if (selected.length === 0) {
       warn(`no ${kind} artifact in ${options.dist}; skipping upload`)
       continue
     }
+    artifacts.push(...selected)
+  }
+  const launcher =
+    latestArtifact(options.dist, 'launcher', 'any') ??
+    latestArtifact(options.dist, 'launcher', 'linux-x64')
+  if (launcher === undefined) warn(`no launcher artifact in ${options.dist}; skipping upload`)
+  else artifacts.push(launcher)
+
+  for (const artifact of artifacts) {
     const payload = {
       tgzBase64: readFileSync(artifact.tgzPath).toString('base64'),
       manifestBase64: readFileSync(artifact.manifestPath).toString('base64'),
@@ -443,10 +470,10 @@ async function uploadArtifacts(options, expectedGatewayVersion) {
     })
     if (response.status !== 200) {
       throw new Error(
-        `upload ${kind}@${artifact.version} failed: HTTP ${response.status} ${response.body.toString('utf8')}`,
+        `upload ${artifact.kind}@${artifact.version} (${artifact.platform}) failed: HTTP ${response.status} ${response.body.toString('utf8')}`,
       )
     }
-    log(`uploaded ${kind}@${artifact.version}`)
+    log(`uploaded ${artifact.kind}@${artifact.version} (${artifact.platform})`)
   }
 }
 
@@ -464,7 +491,7 @@ function printDryRun(options) {
     steps.push(`write ${join(unitDir(), 'starhive-hub.service')}`)
     steps.push('systemctl --user daemon-reload && systemctl --user enable starhive-hub.service && systemctl --user restart starhive-hub.service')
     steps.push(`wait healthy at ${options.publicUrl}`)
-    steps.push('upload runtime/launcher/broker artifacts to /api/artifacts')
+    steps.push('upload runtime/launcher/broker artifacts (all platforms) to /api/artifacts')
   }
   process.stdout.write(`will execute:\n${steps.map((step) => `  - ${step}`).join('\n')}\n`)
   process.stdout.write(`\n${unitContent(options)}`)
@@ -500,7 +527,7 @@ async function main() {
   mkdirSync(join(options.root, 'state'), { recursive: true, mode: 0o700 })
 
   buildArtifacts(options)
-  const gatewayArtifact = latestArtifact(options.dist, 'gateway')
+  const gatewayArtifact = latestArtifact(options.dist, 'gateway', 'linux-x64')
   if (gatewayArtifact === undefined) throw new Error(`no gateway artifact in ${options.dist}`)
 
   installLauncher(options.root)
