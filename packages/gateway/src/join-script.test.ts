@@ -60,7 +60,7 @@ done
 if [ -n "$out" ]; then
   case "$out" in
     *tailscale.tgz) cp "$FAKE_TAILSCALE_PKG" "$out" ;;
-    *) printf '#!/bin/sh\\nexit 0\\n' > "$out" ;;
+    *) printf '#!/bin/sh\nprintf "install-ran\\n" >> "$ARGV_LOG"\nexit 0\n' > "$out" ;;
   esac
 fi
 exit 0
@@ -238,14 +238,17 @@ describe('join script', () => {
     expect(log).not.toContain(authKey)
   })
 
-  it('refuses full mode on macOS before touching the system', () => {
+  it('runs full mode on macOS after joining the tailnet', () => {
     const bin = fakeBin()
     const logFile = join(bin, 'argv.log')
     const work = tempDir('starhive-join-mac-full-')
+    const pkg = join(tempDir('starhive-join-pkg-'), 'tailscale.tgz')
+    writeFileSync(pkg, 'fake-package')
     const scriptPath = writeJoinScript(work, buildJoinScript({ ...SCRIPT_INPUT, darwinPackages: DARWIN_PACKAGES }))
+    const joinToken = 'E'.repeat(43)
     const codeFile = writeCode(work, {
       authKey: 'tskey-auth-abcdefgh-12345678',
-      joinToken: 'E'.repeat(43),
+      joinToken,
       mode: 'full',
       controlIp: '203.0.113.10',
     })
@@ -253,14 +256,18 @@ describe('join script', () => {
       env: shellEnv(bin, logFile, {
         FAKE_UNAME_S: 'Darwin',
         FAKE_UNAME_M: 'arm64',
+        FAKE_TAILSCALE_PKG: pkg,
         STARHIVE_ACCESS_CODE_FILE: codeFile,
       }),
       encoding: 'utf8',
       timeout: 10_000,
     })
-    expect(result.status).not.toBe(0)
-    expect(result.stderr).toContain('只加入网络')
-    expect(readFileSync(logFile, 'utf8')).not.toContain('curl')
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).toContain('完成：设备已加入 tailnet 并接入 starhive')
+    const log = readFileSync(logFile, 'utf8')
+    expect(log).toContain('install-ran')
+    // join token 只经 curl -K 配置文件传递，不在 argv。
+    expect(log).not.toContain(joinToken)
   })
 
   it('tells Mac users when the hub has no macOS package yet', () => {

@@ -30,6 +30,7 @@ import {
   fingerprintPublicKey,
   ReleaseError,
   verifyArtifact,
+  verifyManifest,
 } from '@starhive/release'
 import {
   ANY_PLATFORM,
@@ -80,6 +81,12 @@ export interface TrustedKey {
   publicKeyPem: string
   fingerprint: string
   addedAt: string
+}
+
+/** 安装脚本代验数据：生成脚本时现场验签 manifest 得到的版本与 tgz 摘要。 */
+export interface VerifiedInstallPin {
+  version: string
+  sha256: string
 }
 
 interface TrustFile {
@@ -294,6 +301,37 @@ function readArtifactMeta(dir: string): StoredArtifact | undefined {
   }
 }
 
+/**
+ * 安装脚本代验用只读查询：读取磁盘上的原始 manifest.json + manifest.sig 现场验签，
+ * 不信任可变的 meta.json。只有当验签通过的 manifest 与制品元数据完全一致时才返回
+ * 钉扎值，避免 meta 被改后把设备引到另一份制品。
+ */
+export function verifiedArtifactPin(
+  artifact: StoredArtifact,
+  trustedKeys: readonly string[],
+): VerifiedInstallPin | undefined {
+  let manifestBytes: Buffer
+  let signature: string
+  try {
+    manifestBytes = readFileSync(artifact.manifestPath)
+    signature = readFileSync(artifact.signaturePath, 'utf8')
+  } catch {
+    return undefined
+  }
+  const verified = verifyManifest(manifestBytes, signature, trustedKeys)
+  if (!verified.ok) return undefined
+  const manifest = verified.manifest
+  if (
+    manifest.name !== artifact.name ||
+    manifest.version !== artifact.version ||
+    manifest.platform !== artifact.platform ||
+    manifest.sha256 !== artifact.sha256
+  ) {
+    return undefined
+  }
+  return { version: manifest.version, sha256: manifest.sha256 }
+}
+
 function toUpdateRecord(row: UpdateRow): UpdateRecord {  const record: UpdateRecord = {
     updateId: row.updateId,
     target: row.target,
@@ -463,6 +501,18 @@ export class ReleasesHub {
       artifact => artifact.kind === kind && artifactMatches(kind, artifact.platform, platform),
     )
     return artifacts.at(-1)
+  }
+
+  /**
+   * install.sh 的代验数据：取该平台的最新制品，现场验签其原始 manifest。
+   * 验签失败或 manifest 与 meta 不一致时返回 undefined（脚本不会给该平台写钉扎值）。
+   */
+  installPin(kind: HubArtifactKind, platform: DevicePlatform): VerifiedInstallPin | undefined {
+    const artifact = this.latestArtifact(kind, platform)
+    if (artifact === undefined) return undefined
+    const trusted = readTrustedKeys(this.deps.root).map(key => key.publicKeyPem)
+    if (trusted.length === 0) return undefined
+    return verifiedArtifactPin(artifact, trusted)
   }
 
   /**

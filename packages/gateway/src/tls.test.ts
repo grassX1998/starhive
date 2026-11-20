@@ -1,6 +1,6 @@
 import { Agent } from 'node:https'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -504,6 +504,52 @@ describe('install artifact downloads', () => {
       headers: { authorization: 'Join not-a-real-token-aaaaaaaa' },
     })
     expect(rejected.status).toBe(401)
+  })
+
+  it('embeds hub-verified pins in the install script and re-verifies the original manifest', async () => {
+    const { harness, cookie } = await harnessWithArtifacts()
+    const created = await httpsCall(`${harness.gateway.url}/api/join-tokens`, {
+      method: 'POST',
+      ca: harness.ca,
+      headers: {
+        'content-type': 'application/json',
+        cookie,
+        origin: harness.gateway.url,
+      },
+      body: JSON.stringify({}),
+    })
+    const { token } = JSON.parse(created.body.toString('utf8')) as { token: string }
+
+    const script = await httpsCall(`${harness.gateway.url}/i/${token}`, { ca: harness.ca })
+    expect(script.status).toBe(200)
+    const body = script.body.toString('utf8')
+    expect(body).toContain("'linux-x64|runtime') printf '%s' 'node-test-linux-x64'")
+    expect(body).toContain("'linux-x64|launcher') printf '%s' 'launcher-test'")
+    expect(body).toContain("'linux-x64|broker') printf '%s' 'broker-test'")
+
+    // 直接改可变的 meta 之外，改原始 manifest.json：签名不再匹配，hub 不能再为该
+    // 平台写钉扎值（生成脚本时现场验签，而不是只信 meta.json）。
+    const artifactsDir = join(harness.root, 'state', 'artifacts')
+    const runtimeDir = readdirSync(artifactsDir)
+      .map(name => join(artifactsDir, name))
+      .find(dir => {
+        try {
+          const meta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8')) as {
+            manifest?: { name?: string }
+          }
+          return meta.manifest?.name === '@starhive/runtime'
+        } catch {
+          return false
+        }
+      })
+    expect(runtimeDir).toBeDefined()
+    writeFileSync(join(runtimeDir as string, 'manifest.json'), '{"tampered":true}\n')
+
+    const again = await httpsCall(`${harness.gateway.url}/i/${token}`, { ca: harness.ca })
+    expect(again.status).toBe(200)
+    const tamperedBody = again.body.toString('utf8')
+    expect(tamperedBody).not.toContain("'linux-x64|runtime')")
+    expect(tamperedBody).toContain("'linux-x64|broker') printf '%s' 'broker-test'")
   })
 
 

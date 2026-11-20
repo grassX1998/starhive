@@ -1,7 +1,16 @@
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { spawn, type ChildProcess } from 'node:child_process'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { readTxn, type TxnPhase } from '../src/txn'
+import { readTxn, stateDir, type TxnPhase } from '../src/txn'
 import {
   BEHAVIOR,
   countEvents,
@@ -27,6 +36,50 @@ import {
 
 let root: string
 let handles: LauncherHandle[] = []
+let extras: ChildProcess[] = []
+const fakeBins: string[] = []
+
+function fakeDarwinIdentityBin(bootSec: string, lstart: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), 'starhive-launcher-fakebin-'))
+  fakeBins.push(dir)
+  writeFileSync(
+    path.join(dir, 'sysctl'),
+    `#!/bin/sh\nprintf '{ sec = ${bootSec}, usec = 0 } Wed Nov 20 10:00:00 2026\\n'\n`,
+    { mode: 0o755 },
+  )
+  writeFileSync(path.join(dir, 'ps'), `#!/bin/sh\nprintf '%s\\n' '${lstart}'\n`, {
+    mode: 0o755,
+  })
+  return dir
+}
+
+function darwinEnv(fakeBin: string): NodeJS.ProcessEnv {
+  return {
+    STARHIVE_LAUNCHER_PROC_PLATFORM: 'darwin',
+    PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+  }
+}
+
+function writeChildPidFile(
+  record: { pid: number; gen?: number; entry?: string; bootId?: string; pidStart?: string },
+): void {
+  writeFileSync(
+    path.join(stateDir(root), 'launcher-child.json'),
+    `${JSON.stringify({ gen: 1, entry: 'releases/v1/main.mjs', ...record })}\n`,
+    { mode: 0o600 },
+  )
+}
+
+function spawnSleeper(): ChildProcess {
+  const child = spawn('sleep', ['60'], { detached: true, stdio: 'ignore' })
+  extras.push(child)
+  return child
+}
+
+function pidOf(child: ChildProcess): number {
+  if (child.pid === undefined) throw new Error('sleeper has no pid')
+  return child.pid
+}
 
 beforeAll(() => {
   ensureBuild()
@@ -35,6 +88,7 @@ beforeAll(() => {
 beforeEach(() => {
   root = makeRoot().root
   handles = []
+  extras = []
 })
 
 afterEach(async () => {
@@ -42,8 +96,20 @@ afterEach(async () => {
     await handle.stop().catch(() => undefined)
   }
   handles = []
+  for (const child of extras) {
+    try {
+      process.kill(pidOf(child), 'SIGKILL')
+    } catch {
+      // already gone
+    }
+  }
+  extras = []
   killLingering(root)
   removeRoot(root)
+  while (fakeBins.length > 0) {
+    const dir = fakeBins.pop()
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 afterAll(() => {
@@ -464,6 +530,185 @@ describe('launcher resume after SIGKILL', () => {
       () => countEvents(root, 'v1', 'start') >= 1,
       'old version started after resumed rollback',
     )
+  })
+})
+
+describe('launcher halted exit codes', () => {
+  it('keeps exiting 78 under systemd when resuming a halted transaction', async () => {
+    const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
+    setCurrent(root, v1)
+    writeTxnFile(root, {
+      txnId: 'txn-halted-systemd',
+      from: null,
+      to: null,
+      phase: 'halted',
+      gen: 1,
+      startedAt: new Date().toISOString(),
+      reason: 'manual',
+    })
+
+    const handle = launch({ env: { STARHIVE_SUPERVISOR: 'systemd' } })
+    const exit = await handle.waitExit(8_000)
+    expect(exit.code).toBe(78)
+    expect(readTxn(root)?.phase).toBe('halted')
+    expect(countEvents(root, 'v1', 'start')).toBe(0)
+  })
+
+  it('exits 0 under launchd when entering halted so KeepAlive does not loop', async () => {
+    const v2 = writeRelease(root, 'v2', BEHAVIOR.readyAndStay)
+    setCurrent(root, v2)
+    writeTxnFile(root, {
+      txnId: 'txn-halt-launchd',
+      from: 'releases/does-not-exist',
+      to: v2,
+      phase: 'rolling_back',
+      gen: 2,
+      startedAt: new Date().toISOString(),
+    })
+
+    const handle = launch({ env: { STARHIVE_SUPERVISOR: 'launchd' } })
+    const exit = await handle.waitExit(8_000)
+    expect(exit.code).toBe(0)
+    const txn = readTxn(root)
+    expect(txn?.phase).toBe('halted')
+    expect(txn?.reason).toContain('from_missing')
+    expect(handle.stderr()).toContain('HALTED')
+    expect(logHas(root, 'halt')).toBe(true)
+    expect(countEvents(root, 'v2', 'start')).toBe(0)
+  })
+
+  it('exits 0 under launchd when resuming a halted transaction', async () => {
+    const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
+    setCurrent(root, v1)
+    writeTxnFile(root, {
+      txnId: 'txn-halted-launchd',
+      from: null,
+      to: null,
+      phase: 'halted',
+      gen: 1,
+      startedAt: new Date().toISOString(),
+      reason: 'manual',
+    })
+
+    const handle = launch({ env: { STARHIVE_SUPERVISOR: 'launchd' } })
+    const exit = await handle.waitExit(8_000)
+    expect(exit.code).toBe(0)
+    expect(logHas(root, 'halt_resume')).toBe(true)
+    expect(countEvents(root, 'v1', 'start')).toBe(0)
+  })
+})
+
+describe('darwin stale child identity', () => {
+  it('waits without signalling or spawning when the stale identity is unknown', async () => {
+    const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
+    setCurrent(root, v1)
+    const sleeper = spawnSleeper()
+    writeChildPidFile({ pid: pidOf(sleeper) })
+
+    const fakeBin = fakeDarwinIdentityBin('123', 'Wed Jan  1 00:00:00 2020')
+    launch({ env: darwinEnv(fakeBin) })
+
+    await sleep(500)
+    expect(isAlive(pidOf(sleeper))).toBe(true)
+    expect(countEvents(root, 'v1', 'start')).toBe(0)
+    expect(logHas(root, 'stale_child_unknown_identity')).toBe(true)
+  })
+
+  it('clears a mismatched identity without killing the process, then starts', async () => {
+    const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
+    setCurrent(root, v1)
+    const sleeper = spawnSleeper()
+    writeChildPidFile({
+      pid: pidOf(sleeper),
+      bootId: '123',
+      pidStart: 'Wed Jan  1 00:00:00 2020',
+    })
+
+    const fakeBin = fakeDarwinIdentityBin('123', 'Thu Jan  2 00:00:00 2020')
+    launch({ env: darwinEnv(fakeBin) })
+
+    await waitFor(() => countEvents(root, 'v1', 'start') >= 1, 'current version started')
+    expect(isAlive(pidOf(sleeper))).toBe(true)
+    expect(findLog('pid_start_mismatch')).toBeDefined()
+  })
+
+  it('clears the record when the boot id no longer matches', async () => {
+    const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
+    setCurrent(root, v1)
+    const sleeper = spawnSleeper()
+    writeChildPidFile({
+      pid: pidOf(sleeper),
+      bootId: '999',
+      pidStart: 'Wed Jan  1 00:00:00 2020',
+    })
+
+    const fakeBin = fakeDarwinIdentityBin('123', 'Wed Jan  1 00:00:00 2020')
+    launch({ env: darwinEnv(fakeBin) })
+
+    await waitFor(() => countEvents(root, 'v1', 'start') >= 1, 'current version started')
+    expect(isAlive(pidOf(sleeper))).toBe(true)
+    expect(findLog('boot_mismatch')).toBeDefined()
+  })
+
+  it('kills the stale child when boot id and process start time both match', async () => {
+    const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
+    setCurrent(root, v1)
+    const sleeper = spawnSleeper()
+    writeChildPidFile({
+      pid: pidOf(sleeper),
+      bootId: '123',
+      pidStart: 'Wed Jan  1 00:00:00 2020',
+    })
+
+    const fakeBin = fakeDarwinIdentityBin('123', 'Wed Jan  1 00:00:00 2020')
+    launch({ env: darwinEnv(fakeBin) })
+
+    await waitFor(() => !isAlive(pidOf(sleeper)), 'stale child killed')
+    await waitFor(() => countEvents(root, 'v1', 'start') >= 1, 'current version started')
+    expect(logHas(root, 'stale_child_kill')).toBe(true)
+  })
+})
+
+describe('launcher restart after an install repair touched current', () => {
+  it('relinks to the candidate when confirming resumes and current points at the old release', async () => {
+    const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
+    const v2 = writeRelease(root, 'v2', BEHAVIOR.readyAndStay)
+    // 修复安装把 current 切回了旧版本，但事务仍处于 confirming(to=v2)。
+    setCurrent(root, v1)
+    writeTxnFile(root, {
+      txnId: 'txn-confirm-repair',
+      from: v1,
+      to: v2,
+      phase: 'confirming',
+      gen: 3,
+      startedAt: new Date().toISOString(),
+    })
+
+    launch({ confirmMs: 1_000 })
+    await waitTxnPhase('committed')
+    expectCurrent(v2)
+    expect(readTxn(root)?.to).toBe(v2)
+    expect(countEvents(root, 'v2', 'start')).toBeGreaterThanOrEqual(1)
+  })
+
+  it('finishes the rollback even when current was switched to the candidate', async () => {
+    const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
+    const v2 = writeRelease(root, 'v2', BEHAVIOR.readyAndStay)
+    // 修复安装把 current 切到了候选版本，但事务仍处于 rolling_back(from=v1)。
+    setCurrent(root, v2)
+    writeTxnFile(root, {
+      txnId: 'txn-rolling-repair',
+      from: v1,
+      to: v2,
+      phase: 'rolling_back',
+      gen: 4,
+      startedAt: new Date().toISOString(),
+    })
+
+    launch()
+    await waitTxnPhase('rolled_back')
+    expectCurrent(v1)
+    await waitFor(() => countEvents(root, 'v1', 'start') >= 1, 'old version started')
   })
 })
 

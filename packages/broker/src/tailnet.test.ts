@@ -64,6 +64,43 @@ describe('tailnet detection', () => {
     expect(await detectTailnet({ env: malformed })).toBeNull()
   })
 
+  it('falls back to an absolute tailscale path and then the darwin socket', async () => {
+    const empty = await newDir('starhive-broker-tailnet-nopath-')
+    const env = { ...process.env, PATH: empty }
+
+    const absDir = await newDir('starhive-broker-tailnet-abs-')
+    const absTailscale = join(absDir, 'tailscale')
+    await writeFile(
+      absTailscale,
+      `#!/bin/sh\nprintf '{"Self":{"HostName":"abs-host","TailscaleIPs":["100.64.0.10"]}}'\n`,
+      { mode: 0o755 },
+    )
+    expect(
+      await detectTailnet({ env, fallbackPaths: [absTailscale] }),
+    ).toEqual({ ip: '100.64.0.10', name: 'abs-host' })
+
+    const socketDir = await newDir('starhive-broker-tailnet-socket-')
+    const socketTailscale = join(socketDir, 'tailscale')
+    await writeFile(
+      socketTailscale,
+      `#!/bin/sh
+case "$*" in
+  *--socket*) printf '{"Self":{"HostName":"socket-host","TailscaleIPs":["100.64.0.11"]}}' ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o755 },
+    )
+    const socketEnv = { ...process.env, PATH: socketDir }
+    // 默认调用失败后，才带 --socket 兜底。
+    expect(
+      await detectTailnet({
+        env: socketEnv,
+        fallbackSocketPath: '/var/run/tailscaled.socket',
+      }),
+    ).toEqual({ ip: '100.64.0.11', name: 'socket-host' })
+  })
+
   it('reports tailnet in hello', async () => {
     const gateway = new FakeGateway()
     gateways.push(gateway)
