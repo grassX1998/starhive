@@ -123,6 +123,14 @@ function isNoSessionsError(error: unknown): boolean {
   return /no sessions|no current session/i.test(text)
 }
 
+/** copy-mode 相关的 server 级选项；配色对应 Web 终端主题（背景 #1b1b1f、前景 #d9d9de）。 */
+const COPY_MODE_OPTIONS: ReadonlyArray<readonly [string, string]> = [
+  ['mouse', 'on'],
+  ['mode-style', 'bg=#3b4252,fg=#d9d9de'],
+  ['copy-mode-position-format', ''],
+  ['copy-mode-position-style', 'default'],
+]
+
 /** 简单命令切分：支持单/双引号，不解释转义。 */
 export function splitCommand(command: string): string[] {
   const parts = command.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? []
@@ -318,12 +326,16 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
   }
 
   /**
-   * 关闭私有 tmux server 的状态栏。用 server 级 option，已有会话与新建会话都继承；
-   * server 尚未启动时视为无需处理。
+   * 私有 tmux server 的界面设置：关闭状态栏；统一开启鼠标（滚轮进入 copy-mode 翻历史，
+   * 滚回底部自动退出），并让 copy-mode 不显眼——隐藏右上角位置指示，选区用与 Web 主题
+   * 相近的灰蓝色（tmux 3.8 默认 mouse on 且指示器为黄底，3.4 默认 mouse off 滚轮变方向键）。
+   * 用 server 级 option，已有会话与新建会话都继承；server 尚未启动时视为无需处理。
+   * `-q` 让旧版 tmux 忽略不认识的选项（copy-mode-position-* 自 3.6 起才有）。
    */
   async function configure(): Promise<void> {
     try {
       await run(['set-option', '-g', 'status', 'off'])
+      for (const [option, value] of COPY_MODE_OPTIONS) await run(['set-option', '-gq', option, value])
     } catch (error) {
       if (isNoServerError(error)) {
         if (managed) notifyUnavailable()
