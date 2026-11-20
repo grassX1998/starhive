@@ -3,7 +3,7 @@ import { arch as osArch, homedir as osHomedir, hostname as osHostname, platform 
 import { join } from 'node:path'
 
 import {
-  MAX_BINARY_FRAME_BYTES,
+  MAX_TEXT_FRAME_BYTES,
   MAX_WS_BUFFERED_BYTES,
   PROTOCOL_VERSION,
   decodeTerminalFrame,
@@ -29,6 +29,8 @@ import { WebSocket, type RawData } from 'ws'
 
 import type { Credentials } from './enroll.js'
 import { createExecManager, type ExecManager } from './exec.js'
+import { FsError, createFsManager, type FsManager } from './fs.js'
+import { GitError, createGitManager, type GitManager } from './git/runner.js'
 import { silentLogger, type Logger } from './log.js'
 import { collectMetrics } from './metrics.js'
 import {
@@ -181,6 +183,8 @@ function rawToBuffer(data: RawData): Buffer {
 
 function toProtocolError(error: unknown): ProtocolError {
   if (error instanceof BrokerRequestError) return protocolError(error.code, error.message)
+  if (error instanceof FsError) return protocolError(error.code, error.message)
+  if (error instanceof GitError) return protocolError(error.code, error.message)
   if (error instanceof TmuxSessionNotFoundError) return protocolError('NOT_FOUND', error.message)
   if (error instanceof TmuxServerUnavailableError) return protocolError('BAD_REQUEST', error.message)
   if (error instanceof TmuxSessionExitedError) return protocolError('BAD_REQUEST', error.message)
@@ -246,6 +250,8 @@ export class BrokerClient {
   private readonly exec: ExecManager
   private readonly tmux: TmuxManager
   private readonly terminal: TerminalManager
+  private readonly fs: FsManager
+  private readonly git: GitManager
   private pendingUpdateReceipt: PendingUpdateReceipt | null
 
   private ws: WebSocket | null = null
@@ -334,6 +340,18 @@ export class BrokerClient {
       pollIntervalMs: this.timeouts.ptyBackpressurePollMs,
       logger: this.logger,
     })
+    this.fs = createFsManager({
+      home: this.home,
+      send: body => {
+        this.sendEvent('fs.changed', body)
+      },
+      logger: this.logger,
+    })
+    this.git = createGitManager({
+      env: this.toolsEnv,
+      home: this.home,
+      logger: this.logger,
+    })
     const platform = normalizePlatform(this.os, this.arch)
     this.updater =
       this.root === null
@@ -392,6 +410,7 @@ export class BrokerClient {
     this.exec.killAll('broker_offline')
     this.terminal.closeAll('broker_offline')
     this.rejectPending('BROKER_DISCONNECTED', 'broker stopped')
+    await this.fs.reset()
 
     // 等 exec 进程组真正退出（SIGTERM → 宽限 → SIGKILL），避免宿主提前退出留下子进程。
     const execDeadline = Date.now() + this.timeouts.execKillGraceMs + 500
@@ -441,7 +460,7 @@ export class BrokerClient {
       ws = new WebSocket(url, {
         headers: { Authorization: `Bearer ${this.deviceId}.${this.credentials.deviceSecret}` },
         perMessageDeflate: false,
-        maxPayload: MAX_BINARY_FRAME_BYTES,
+        maxPayload: MAX_TEXT_FRAME_BYTES,
         ...(url.startsWith('wss:')
           ? {
               rejectUnauthorized: true,
@@ -539,6 +558,8 @@ export class BrokerClient {
       arch: this.arch,
       home: this.home,
       tools,
+      // chat 能力等 Phase C（agent-host）落地后再上报；先只声明 fs/git。
+      caps: ['fs', 'git'],
       tailnet,
       ...(this.pendingUpdateReceipt !== null
         ? { update: this.pendingUpdateReceipt.receipt }
@@ -613,6 +634,10 @@ export class BrokerClient {
     // 断线时立即清理，优先级最高：exec 按进程组杀，pty 全部关闭，tmux session 保留。
     this.exec.killAll('broker_offline')
     this.terminal.closeAll('broker_offline')
+    // watch 属于连接生命周期；未提交的上传临时文件也一并清掉（重连后 uploadId 失效）。
+    void this.fs.reset().catch(error => {
+      this.logger.warn(`fs reset failed: ${(error as Error).message}`)
+    })
 
     if (this.stopping) return
 
@@ -888,6 +913,68 @@ export class BrokerClient {
           'BAD_REQUEST',
           `${frame.op} is broker-initiated and not accepted from gateway`,
         )
+      case 'fs.list':
+        return this.fs.list(frame.body)
+      case 'fs.stat':
+        return this.fs.stat(frame.body)
+      case 'fs.read':
+        return this.fs.read(frame.body)
+      case 'fs.writeBegin':
+        return this.fs.writeBegin(frame.body)
+      case 'fs.writeChunk':
+        await this.fs.writeChunk(frame.body)
+        return {}
+      case 'fs.writeCommit':
+        return this.fs.writeCommit(frame.body)
+      case 'fs.writeAbort':
+        await this.fs.writeAbort(frame.body)
+        return {}
+      case 'fs.mkdir':
+        await this.fs.mkdir(frame.body)
+        return {}
+      case 'fs.rename':
+        await this.fs.rename(frame.body)
+        return {}
+      case 'fs.delete':
+        await this.fs.delete(frame.body)
+        return {}
+      case 'fs.watch':
+        return this.fs.watch(frame.body)
+      case 'fs.unwatch':
+        if (!this.fs.unwatch(frame.body.watchId)) {
+          throw new BrokerRequestError('NOT_FOUND', `watch not found: ${frame.body.watchId}`)
+        }
+        return {}
+      case 'git.status':
+        return this.git.status(frame.body)
+      case 'git.diffBase':
+        return this.git.diffBase(frame.body)
+      case 'git.stage':
+        await this.git.stage(frame.body)
+        return {}
+      case 'git.unstage':
+        await this.git.unstage(frame.body)
+        return {}
+      case 'git.discard':
+        await this.git.discard(frame.body)
+        return {}
+      case 'git.commit':
+        await this.git.commit(frame.body)
+        return {}
+      case 'git.branches':
+        return this.git.branches(frame.body)
+      case 'git.checkout':
+        await this.git.checkout(frame.body)
+        return {}
+      default:
+        // chat.* 等 Phase C 能力尚未实现；hello.caps 也未声明 chat，网关正常情况下不会转发。
+        if (frame.op.startsWith('chat.')) {
+          throw new BrokerRequestError(
+            'UNSUPPORTED_BY_DEVICE',
+            `${frame.op} is not available until chat support lands`,
+          )
+        }
+        throw new BrokerRequestError('BAD_REQUEST', `unsupported broker op: ${frame.op}`)
     }
   }
 

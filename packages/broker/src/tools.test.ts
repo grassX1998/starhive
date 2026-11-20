@@ -47,7 +47,7 @@ afterEach(async () => {
 describe('detectTools', () => {
   it('用登录 shell 的 PATH 检测 codex/claude（临时 PATH 中的假 codex）', async () => {
     const env = await fakeToolEnv('codex')
-    expect(await detectTools({ env })).toEqual({ codex: true, claude: false })
+    expect(await detectTools({ env })).toEqual({ codex: true, claude: false, opencode: false })
   })
 
   it('PATH 中没有工具时两者都是 false，且不抛错', async () => {
@@ -59,7 +59,7 @@ describe('detectTools', () => {
       PATH: emptyPath,
       SHELL: '/bin/bash',
     }
-    expect(await detectTools({ env })).toEqual({ codex: false, claude: false })
+    expect(await detectTools({ env })).toEqual({ codex: false, claude: false, opencode: false })
   })
 })
 
@@ -86,6 +86,6 @@ describe('hello.tools', () => {
 
     const connection = await gateway.waitForConnection(0, 5_000)
     const hello = await connection.waitForHello(5_000)
-    expect(hello.tools).toEqual({ codex: true, claude: false })
+    expect(hello.tools).toEqual({ codex: true, claude: false, opencode: false })
   })
 })
