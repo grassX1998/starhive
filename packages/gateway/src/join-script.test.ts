@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -47,20 +47,26 @@ printf 'sudo %s\\n' "$*" >> "$ARGV_LOG"
 if [ "\${1:-}" = "-v" ]; then exit 0; fi
 if [ "\${1:-}" = "-n" ] && [ "\${2:-}" = "true" ]; then exit "\${FAKE_SUDO_N_CODE:-0}"; fi
 if [ "\${1:-}" = "cat" ]; then shift; exec cat "$@"; fi
+if [ "\${1:-}" = "sh" ] && [ -n "\${FAKE_SUDO_EXEC_SH:-}" ]; then shift; exec sh "$@"; fi
 exit 0
 `,
     curl: `#!/bin/sh
 printf 'curl %s\\n' "$*" >> "$ARGV_LOG"
 out=""
+url=""
 prev=""
 for arg in "$@"; do
   if [ "$prev" = "-o" ]; then out="$arg"; fi
+  case "$arg" in https://*) url=$arg ;; esac
   prev="$arg"
 done
+if [ "\${FAKE_CURL_FAIL_HUB:-0}" = "1" ]; then
+  case "$url" in *100.64.0.5:8443*) exit 28 ;; esac
+fi
 if [ -n "$out" ]; then
   case "$out" in
     *tailscale.tgz) cp "$FAKE_TAILSCALE_PKG" "$out" ;;
-    *) printf '#!/bin/sh\nprintf "install-ran\\n" >> "$ARGV_LOG"\nexit 0\n' > "$out" ;;
+    *) printf '#!/bin/sh\\nprintf "install-ran\\n" >> "$ARGV_LOG"\\nexit 0\\n' > "$out" ;;
   esac
 fi
 exit 0
@@ -74,7 +80,43 @@ printf 'tailscale %s\\n' "$*" >> "$ARGV_LOG"
 if [ "\${1:-}" = "status" ]; then
   if [ -n "\${FAKE_TS_STATUS:-}" ]; then printf '%s' "$FAKE_TS_STATUS"; else printf '{"BackendState":"NeedsLogin"}'; fi
 fi
+if [ "\${1:-}" = "ip" ] && [ "\${2:-}" = "-4" ]; then
+  [ -z "\${FAKE_TAILNET_IP:-}" ] || printf '%s\\n' "$FAKE_TAILNET_IP"
+fi
 exit 0
+`,
+    route: `#!/bin/sh
+printf 'route %s\\n' "$*" >> "$ARGV_LOG"
+case "$*" in
+  *" get "*)
+    if [ -n "\${FAKE_ROUTE_STATE:-}" ] && [ -s "$FAKE_ROUTE_STATE" ]; then
+      cat "$FAKE_ROUTE_STATE"
+    elif [ -n "\${FAKE_ROUTE_GET:-}" ]; then
+      printf '%s\\n' "$FAKE_ROUTE_GET"
+    fi
+    ;;
+  *" add "*)
+    iface=""
+    prev=""
+    for arg in "$@"; do
+      if [ "$prev" = "-iface" ]; then iface=$arg; fi
+      prev=$arg
+    done
+    if [ -n "\${FAKE_ROUTE_STATE:-}" ] && [ -n "$iface" ]; then
+      printf '   route to: 100.64.0.0\\n  interface: %s\\n' "$iface" > "$FAKE_ROUTE_STATE"
+    fi
+    ;;
+esac
+exit 0
+`,
+    ifconfig: `#!/bin/sh
+[ -z "\${FAKE_IFCONFIG:-}" ] || printf '%s\\n' "$FAKE_IFCONFIG"
+`,
+    netstat: `#!/bin/sh
+[ -z "\${FAKE_NETSTAT:-}" ] || printf '%s\\n' "$FAKE_NETSTAT"
+`,
+    ip: `#!/bin/sh
+[ -z "\${FAKE_IP_ROUTE:-}" ] || printf '%s\\n' "$FAKE_IP_ROUTE"
 `,
     systemctl: `#!/bin/sh
 printf 'systemctl %s\\n' "$*" >> "$ARGV_LOG"
@@ -129,6 +171,8 @@ function shellEnv(bin: string, logFile: string, extra: Record<string, string> = 
     ...process.env,
     PATH: `${bin}:/usr/local/bin:/usr/bin:/bin`,
     ARGV_LOG: logFile,
+    // 每个用例独立 HOME，join.log 不会写进真实用户目录。
+    HOME: tempDir('starhive-join-home-'),
     ...extra,
   }
 }
@@ -173,9 +217,14 @@ describe('join script', () => {
     expect(script).toContain("CONTROL_HOST='control.hive.internal'")
     expect(script).toContain("CONTROL_PORT='8444'")
     expect(script).toContain('sudo -n tailscale up')
+    expect(script).toContain('--timeout=60s')
     expect(script).toContain('--auth-key="file:$AUTH_FILE"')
     expect(script).toContain('--no-logs-no-support')
-    expect(script).toContain('curl -fsSk --noproxy \'*\' -K "$CONF"')
+    expect(script).toContain('curl -fsSk --noproxy \'*\' --connect-timeout 5 --max-time 20 -K "$CONF"')
+    // 下载安装包：连接超时 10 秒，整体最多 600 秒。
+    expect(script).toContain('--connect-timeout 10 --max-time 600')
+    // macOS tailscaled 的 stdout/stderr 落盘，便于排查。
+    expect(script).toContain('<string>/var/log/tailscaled.log</string>')
     expect(script).toContain('# starhive-net begin')
     const scriptPath = join(tempDir('starhive-join-render-'), 'join.sh')
     writeFileSync(scriptPath, script)
@@ -316,7 +365,7 @@ describe('join script', () => {
     expect(log).not.toContain('Bearer')
     expect(log).toContain('--auth-key=file:')
     // token 只经 curl -K 配置文件传递。
-    expect(log).toContain('curl -fsSk --noproxy * -K ')
+    expect(log).toContain('curl -fsSk --noproxy * --connect-timeout 5 --max-time 20 -K ')
   })
 
   it('skips tailscale up when already joined (indented status JSON)', () => {
@@ -369,6 +418,161 @@ describe('join script', () => {
     expect(result.status).not.toBe(0)
     expect(result.stderr).toContain('sudo')
     expect(result.stderr).toMatch(/终端|TTY/)
+  })
+
+  it('writes a private log with step titles and without secrets', () => {
+    const bin = fakeBin()
+    const logFile = join(bin, 'argv.log')
+    const work = tempDir('starhive-join-log-')
+    const home = tempDir('starhive-join-log-home-')
+    const pkg = join(tempDir('starhive-join-pkg-'), 'tailscale.tgz')
+    writeFileSync(pkg, 'fake-package')
+    const scriptPath = writeJoinScript(work, buildJoinScript(SCRIPT_INPUT))
+    const payload = {
+      authKey: 'tskey-auth-abcdefgh-12345678',
+      joinToken: 'F'.repeat(43),
+      mode: 'full' as const,
+      controlIp: '203.0.113.10',
+    }
+    const codeFile = writeCode(work, payload)
+
+    const result = spawnSync('sh', [scriptPath], {
+      env: shellEnv(bin, logFile, {
+        HOME: home,
+        FAKE_TAILSCALE_PKG: pkg,
+        STARHIVE_ACCESS_CODE_FILE: codeFile,
+      }),
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    expect(result.status, result.stderr).toBe(0)
+    const logPath = join(home, '.local/state/starhive/join.log')
+    expect(statSync(logPath).mode & 0o777).toBe(0o600)
+    const logText = readFileSync(logPath, 'utf8')
+    expect(logText).toContain('[3/9] 下载 tailscale 安装包')
+    expect(logText).toContain('[9/9] 获取并执行安装脚本')
+    expect(logText).not.toContain(payload.authKey)
+    expect(logText).not.toContain(payload.joinToken)
+    expect(logText).not.toContain('Bearer')
+  })
+
+  it('times out waiting for the hub, printing progress and diagnostics', () => {
+    const bin = fakeBin()
+    const logFile = join(bin, 'argv.log')
+    const work = tempDir('starhive-join-hub-timeout-')
+    const pkg = join(tempDir('starhive-join-pkg-'), 'tailscale.tgz')
+    writeFileSync(pkg, 'fake-package')
+    const scriptPath = writeJoinScript(work, buildJoinScript(SCRIPT_INPUT))
+    const codeFile = writeCode(work, {
+      authKey: 'tskey-auth-abcdefgh-12345678',
+      joinToken: '',
+      mode: 'net',
+      controlIp: '203.0.113.10',
+    })
+
+    const result = spawnSync('sh', [scriptPath], {
+      env: shellEnv(bin, logFile, {
+        FAKE_TAILSCALE_PKG: pkg,
+        STARHIVE_ACCESS_CODE_FILE: codeFile,
+        STARHIVE_JOIN_HUB_WAIT_SECS: '7',
+        FAKE_CURL_FAIL_HUB: '1',
+      }),
+      encoding: 'utf8',
+      timeout: 20_000,
+    })
+    expect(result.status).not.toBe(0)
+    // 每约 5 秒一行进度，带已等/上限与上次错误的人话。
+    expect(result.stderr).toContain('… 等待 hub 可达')
+    expect(result.stderr).toContain('/7 秒（上次错误：连接超时）')
+    expect(result.stderr).toContain('✗ 超时：等待 hub 可达在 7 秒内未完成')
+    expect(result.stderr).toContain('tailscale status')
+    expect(result.stderr).toContain('route -n get')
+  }, 15_000)
+
+  it('repairs a conflicting macOS /10 route when hub traffic avoids the tailnet utun', () => {
+    const bin = fakeBin()
+    const logFile = join(bin, 'argv.log')
+    const work = tempDir('starhive-join-route-')
+    const pkg = join(tempDir('starhive-join-pkg-'), 'tailscale.tgz')
+    writeFileSync(pkg, 'fake-package')
+    const scriptPath = writeJoinScript(
+      work,
+      buildJoinScript({ ...SCRIPT_INPUT, darwinPackages: DARWIN_PACKAGES }),
+    )
+    const codeFile = writeCode(work, {
+      authKey: 'tskey-auth-abcdefgh-12345678',
+      joinToken: '',
+      mode: 'net',
+      controlIp: '203.0.113.10',
+    })
+
+    const result = spawnSync('sh', [scriptPath], {
+      env: shellEnv(bin, logFile, {
+        FAKE_UNAME_S: 'Darwin',
+        FAKE_UNAME_M: 'arm64',
+        FAKE_TAILSCALE_PKG: pkg,
+        STARHIVE_ACCESS_CODE_FILE: codeFile,
+        FAKE_TAILNET_IP: '100.64.0.7',
+        FAKE_IFCONFIG: [
+          'en0: flags=8863<UP>',
+          '\tinet 192.168.24.10 netmask 0xffffff00 broadcast 192.168.24.255',
+          'utun7: flags=8051<UP>',
+          '\tinet 100.64.0.7 netmask 0xffffffff',
+        ].join('\n'),
+        FAKE_ROUTE_GET: '   route to: 100.64.0.5\n  interface: en0\n    gateway: 192.168.24.19',
+        FAKE_ROUTE_STATE: join(work, 'route.state'),
+        FAKE_NETSTAT:
+          'Destination        Gateway            Flags        Netif Expire\n100.64/10          192.168.24.19      UGScg          en0',
+        FAKE_SUDO_EXEC_SH: '1',
+        STARHIVE_TAILSCALE_BIN: join(bin, 'tailscale'),
+      }),
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    expect(result.status, result.stderr).toBe(0)
+    const argv = readFileSync(logFile, 'utf8')
+    expect(argv).toContain('sudo install -m 755 -o root -g wheel')
+    expect(argv).toContain('/usr/local/libexec/starhive-tailnet-route.sh')
+    expect(argv).toContain('/Library/LaunchDaemons/com.starhive.tailnet-route.plist')
+    expect(argv).toContain('route -q -n add -inet 100.64.0.0/16 -iface utun7')
+    expect(result.stderr).toContain('en0 via 192.168.24.19')
+    expect(result.stderr).toContain('路由已修复：流量改走 utun7')
+    expect(result.stderr).toContain('复查：到 100.64.0.5 现在走 utun7')
+  })
+
+  it('leaves routing alone on macOS when hub traffic already uses the tailnet utun', () => {
+    const bin = fakeBin()
+    const logFile = join(bin, 'argv.log')
+    const work = tempDir('starhive-join-route-ok-')
+    const pkg = join(tempDir('starhive-join-pkg-'), 'tailscale.tgz')
+    writeFileSync(pkg, 'fake-package')
+    const scriptPath = writeJoinScript(
+      work,
+      buildJoinScript({ ...SCRIPT_INPUT, darwinPackages: DARWIN_PACKAGES }),
+    )
+    const codeFile = writeCode(work, {
+      authKey: 'tskey-auth-abcdefgh-12345678',
+      joinToken: '',
+      mode: 'net',
+      controlIp: '203.0.113.10',
+    })
+
+    const result = spawnSync('sh', [scriptPath], {
+      env: shellEnv(bin, logFile, {
+        FAKE_UNAME_S: 'Darwin',
+        FAKE_UNAME_M: 'arm64',
+        FAKE_TAILSCALE_PKG: pkg,
+        STARHIVE_ACCESS_CODE_FILE: codeFile,
+        FAKE_TAILNET_IP: '100.64.0.7',
+        FAKE_IFCONFIG: ['utun7: flags=8051<UP>', '\tinet 100.64.0.7 netmask 0xffffffff'].join('\n'),
+        FAKE_ROUTE_GET: '   route to: 100.64.0.5\n  interface: utun7',
+      }),
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stderr).toContain('到 hub 的流量走 utun7（正常）')
+    expect(readFileSync(logFile, 'utf8')).not.toContain('starhive-tailnet-route')
   })
 })
 
