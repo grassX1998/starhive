@@ -1,6 +1,12 @@
 import { DatabaseSync } from 'node:sqlite'
 
-import { deviceToolsSchema, type DeviceTools, type UpdateStatus } from '@starhive/protocol'
+import {
+  deviceCapsSchema,
+  deviceToolsSchema,
+  type DeviceCap,
+  type DeviceTools,
+  type UpdateStatus,
+} from '@starhive/protocol'
 
 export interface DeviceRow {
   id: string
@@ -16,6 +22,8 @@ export interface DeviceRow {
   home: string | null
   /** broker hello 上报的 agent 工具可用性；旧设备可能为 null。 */
   tools: DeviceTools | null
+  /** broker hello 上报的能力（fs/git/chat）；旧 broker 为 null。 */
+  caps: DeviceCap[] | null
 }
 
 export interface DeviceInsert {
@@ -30,6 +38,7 @@ export interface DeviceInsert {
   configRevApplied: number | null
   home?: string | null
   tools?: DeviceTools | null
+  caps?: DeviceCap[] | null
 }
 
 export interface DeviceHelloUpdate {
@@ -42,6 +51,8 @@ export interface DeviceHelloUpdate {
   home?: string | null
   /** 省略时保留已持久化的 tools（兼容旧 broker）。 */
   tools?: DeviceTools | null
+  /** hello.caps；旧 broker 省略时传 null 清空旧能力声明。 */
+  caps?: DeviceCap[] | null
 }
 
 export interface UpdateRow {
@@ -195,6 +206,12 @@ const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_net_issuances_node ON net_issuances(node_id);
     `,
   },
+  {
+    version: 7,
+    sql: `
+      ALTER TABLE devices ADD COLUMN caps TEXT;
+    `,
+  },
 ] as const
 
 function asString(value: unknown): string {
@@ -219,6 +236,20 @@ function asTools(value: unknown): DeviceTools | null {
   }
 }
 
+function asCaps(value: unknown): DeviceCap[] | null {
+  if (typeof value !== 'string' || value === '') return null
+  try {
+    const parsed = deviceCapsSchema.safeParse(JSON.parse(value) as unknown)
+    return parsed.success ? [...parsed.data] : null
+  } catch {
+    return null
+  }
+}
+
+function serializeCaps(caps: DeviceCap[] | null | undefined): string | null {
+  return caps === undefined || caps === null ? null : JSON.stringify(caps)
+}
+
 function toDeviceRow(row: Record<string, unknown>): DeviceRow {
   return {
     id: asString(row.id),
@@ -232,6 +263,7 @@ function toDeviceRow(row: Record<string, unknown>): DeviceRow {
     configRevApplied: asNullableNumber(row.config_rev_applied),
     home: asNullableString(row.home),
     tools: asTools(row.tools),
+    caps: asCaps(row.caps),
   }
 }
 
@@ -323,8 +355,8 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO devices
-          (id, hostname, secret_hash, created_at, last_seen_at, version, os, arch, config_rev_applied, home, tools)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, hostname, secret_hash, created_at, last_seen_at, version, os, arch, config_rev_applied, home, tools, caps)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         device.id,
@@ -338,6 +370,7 @@ export class Store {
         device.configRevApplied,
         device.home ?? null,
         device.tools === undefined || device.tools === null ? null : JSON.stringify(device.tools),
+        serializeCaps(device.caps),
       )
   }
 
@@ -356,7 +389,8 @@ export class Store {
         `UPDATE devices
             SET hostname = ?, version = ?, os = ?, arch = ?, last_seen_at = ?,
                 home = COALESCE(?, home),
-                tools = COALESCE(?, tools)
+                tools = COALESCE(?, tools),
+                caps = ?
           WHERE id = ?`,
       )
       .run(
@@ -367,6 +401,7 @@ export class Store {
         hello.lastSeenAt,
         hello.home ?? null,
         hello.tools === undefined || hello.tools === null ? null : JSON.stringify(hello.tools),
+        serializeCaps(hello.caps),
         id,
       )
   }
@@ -488,8 +523,8 @@ export class Store {
       this.db
         .prepare(
           `INSERT INTO devices
-            (id, hostname, secret_hash, created_at, last_seen_at, version, os, arch, config_rev_applied, home, tools)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            (id, hostname, secret_hash, created_at, last_seen_at, version, os, arch, config_rev_applied, home, tools, caps)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           args.device.id,
@@ -505,6 +540,7 @@ export class Store {
           args.device.tools === undefined || args.device.tools === null
             ? null
             : JSON.stringify(args.device.tools),
+          serializeCaps(args.device.caps),
         )
       this.db.exec('COMMIT')
       return true

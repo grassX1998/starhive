@@ -65,7 +65,7 @@ function currentManifest(version: string): Record<string, unknown> {
   return {
     name: '@starhive/gateway',
     version,
-    protocol: { min: 1, max: 1 },
+    protocol: { min: 1, max: 2 },
     sha256: '0'.repeat(64),
     node: '>=22.22.0',
     platform: `${process.platform}-${process.arch}`,
@@ -94,7 +94,7 @@ async function setup(options: {
   return { test, cookie, deviceId: device.deviceId, clock }
 }
 
-async function gatewayArtifact(version: string, protocol = { min: 1, max: 1 }) {
+async function gatewayArtifact(version: string, protocol = { min: 1, max: 2 }) {
   return makeArtifact({
     kind: 'gateway',
     version,
@@ -104,7 +104,7 @@ async function gatewayArtifact(version: string, protocol = { min: 1, max: 1 }) {
   })
 }
 
-async function brokerArtifact(version: string, protocol = { min: 1, max: 1 }) {
+async function brokerArtifact(version: string, protocol = { min: 1, max: 2 }) {
   return makeArtifact({
     kind: 'broker',
     version,
@@ -143,7 +143,7 @@ describe('GET /api/gateway', () => {
       const body = (await initial.json()) as any
       expect(body).toEqual({
         version: '1.0.0',
-        protocol: 1,
+        protocol: 2,
         startedAt: new Date(CLOCK_START).toISOString(),
       })
 
@@ -167,7 +167,7 @@ describe('GET /api/gateway', () => {
 
       // 协议区间不兼容的制品被忽略（即使上传更晚）。
       harness.clock.advance()
-      await pushArtifact(harness, await gatewayArtifact('3.0.0', { min: 2, max: 2 }))
+      await pushArtifact(harness, await gatewayArtifact('3.0.0', { min: 3, max: 3 }))
       const still = (await (
         await api(harness.test.gateway, '/api/gateway', { cookie: harness.cookie })
       ).json()) as any
@@ -198,7 +198,7 @@ describe('DeviceSummary.updateAvailable', () => {
       expect((await fetchDevice(harness)).updateAvailable).toEqual({ version: '1.5.0' })
 
       harness.clock.advance()
-      await pushArtifact(harness, await brokerArtifact('3.0.0', { min: 2, max: 2 }))
+      await pushArtifact(harness, await brokerArtifact('3.0.0', { min: 3, max: 3 }))
       expect((await fetchDevice(harness)).updateAvailable).toEqual({ version: '1.5.0' })
 
       // 上传后立即经 /ws/ui device.status 推送。

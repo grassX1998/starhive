@@ -8,6 +8,9 @@ import {
   parseUiFrame,
   protocolError,
   type BrokerEvtBody,
+  type BrokerReqBody,
+  type BrokerReqOp,
+  type DeviceCap,
   type DeviceSummary,
   type FrameId,
   type ProtocolError,
@@ -39,8 +42,23 @@ interface UiConnection {
   subscribedAll: boolean
   devices: Set<string>
   channels: Set<number>
+  /** 本连接持有的 fs.watch，key = watchKey(deviceId, watchId)。 */
+  watches: Map<string, WatchedFile>
+  /** 本连接订阅的对话，key = chatKey(deviceId, chatId)。 */
+  chats: Set<string>
   /** 因背压被截断过的 exec，避免重复推送 truncated 标记。 */
   truncatedExecs: Set<string>
+}
+
+interface WatchedFile {
+  deviceId: string
+  watchId: string
+  path: string
+}
+
+/** gateway 侧的 watch 登记：同一 watchId 可被多个 UI 连接引用，归零时向 broker 释放。 */
+interface WatchEntry extends WatchedFile {
+  owners: Set<UiConnection>
 }
 
 interface TerminalChannel {
@@ -61,6 +79,22 @@ function execTruncationKey(deviceId: string, execId: string): string {
   return `${deviceId}\u0000${execId}`
 }
 
+function watchKey(deviceId: string, watchId: string): string {
+  return `${deviceId}\u0000${watchId}`
+}
+
+function chatKey(deviceId: string, chatId: string): string {
+  return `${deviceId}\u0000${chatId}`
+}
+
+/** fs.* / git.* / chat.* 的转发前置能力。 */
+function capabilityForOp(op: string): DeviceCap | undefined {
+  if (op.startsWith('fs.')) return 'fs'
+  if (op.startsWith('git.')) return 'git'
+  if (op.startsWith('chat.')) return 'chat'
+  return undefined
+}
+
 /**
  * 浏览器实时通道。
  *
@@ -71,6 +105,8 @@ export class UiHub {
   private readonly deps: UiHubDeps
   private readonly connections = new Set<UiConnection>()
   private readonly channels = new Map<number, TerminalChannel>()
+  private readonly watches = new Map<string, WatchEntry>()
+  private readonly chatSubscriptions = new Map<string, Set<UiConnection>>()
   private nextChannel = 0
   private closing = false
 
@@ -85,6 +121,8 @@ export class UiHub {
       subscribedAll: true,
       devices: new Set(),
       channels: new Set(),
+      watches: new Map(),
+      chats: new Set(),
       truncatedExecs: new Set(),
     }
     this.connections.add(conn)
@@ -175,6 +213,34 @@ export class UiHub {
     }
   }
 
+  /** broker 推送 fs.changed：只发给持有该 watchId 的 UI 连接，并补上 deviceId。 */
+  fsChanged(deviceId: string, body: BrokerEvtBody<'fs.changed'>): void {
+    const key = watchKey(deviceId, body.watchId)
+    for (const conn of this.connections) {
+      if (!conn.watches.has(key)) continue
+      this.sendEvent(conn, 'fs.changed', {
+        deviceId,
+        watchId: body.watchId,
+        path: body.path,
+        kind: body.kind,
+      })
+    }
+  }
+
+  /** broker 推送 chat.event：只发给订阅了该 (deviceId, chatId) 的 UI 连接。 */
+  chatEvent(deviceId: string, body: BrokerEvtBody<'chat.event'>): void {
+    const key = chatKey(deviceId, body.chatId)
+    for (const conn of this.connections) {
+      if (!conn.chats.has(key)) continue
+      this.sendEvent(conn, 'chat.event', {
+        deviceId,
+        chatId: body.chatId,
+        seq: body.seq,
+        event: body.event,
+      })
+    }
+  }
+
   /** broker 主动发 term.closed：关闭对应 channel 并通知浏览器。 */
   termClosed(deviceId: string, channel: number, reason: TermClosedReason, gen: number): void {
     const existing = this.channels.get(channel)
@@ -212,11 +278,15 @@ export class UiHub {
     }
   }
 
-  /** broker 断线：该 gen 下所有 channel 以 broker_offline 关闭（不重放）。 */
+  /** broker 断线：该 gen 下所有 channel 以 broker_offline 关闭，并清理该设备的 watch/chat 订阅。 */
   brokerDisconnected(deviceId: string, gen: number): void {
     for (const channel of [...this.channels.values()]) {
       if (channel.deviceId !== deviceId || channel.gen !== gen) continue
       this.closeChannel(channel, 'broker_offline', true, false)
+    }
+    // 同设备已有新一代在线连接（旧连接被顶替）时，保留新代际刚登记的订阅。
+    if (this.deps.brokerHub.currentGen(deviceId) === undefined) {
+      this.dropDeviceSubscriptions(deviceId)
     }
   }
 
@@ -232,6 +302,8 @@ export class UiHub {
     }
     this.connections.clear()
     this.channels.clear()
+    this.watches.clear()
+    this.chatSubscriptions.clear()
   }
 
   private handleText(conn: UiConnection, text: string): void {
@@ -306,11 +378,67 @@ export class UiHub {
             )
           }
         }
+
+        // 旧 Web 不发送 watches/chats：响应也必须不带这些字段（旧 strict schema）。
+        const wantsWatches = frame.body.watches !== undefined
+        const wantsChats = frame.body.chats !== undefined
+        const watches: { deviceId: string; path: string; watchId: string }[] = []
+        const failedWatches: {
+          deviceId: string
+          path: string
+          error: ProtocolError
+        }[] = []
+        for (const watch of frame.body.watches ?? []) {
+          try {
+            const existing = this.findWatch(conn, watch.deviceId, watch.path)
+            const watchId =
+              existing ?? (await this.openWatch(conn, watch.deviceId, watch.path))
+            watches.push({ deviceId: watch.deviceId, path: watch.path, watchId })
+          } catch (error) {
+            const protocolError = asProtocolError(error)
+            failedWatches.push({
+              deviceId: watch.deviceId,
+              path: watch.path,
+              error: protocolError,
+            })
+            this.deps.logger.warn(
+              `resume fs.watch failed for ${watch.deviceId}:${watch.path}: ${protocolError.message}`,
+            )
+          }
+        }
+
+        const chats: { deviceId: string; chatId: string }[] = []
+        const failedChats: {
+          deviceId: string
+          chatId: string
+          error: ProtocolError
+        }[] = []
+        for (const chat of frame.body.chats ?? []) {
+          try {
+            await this.subscribeChat(conn, chat.deviceId, chat.chatId, chat.fromSeq)
+            chats.push({ deviceId: chat.deviceId, chatId: chat.chatId })
+          } catch (error) {
+            const protocolError = asProtocolError(error)
+            failedChats.push({
+              deviceId: chat.deviceId,
+              chatId: chat.chatId,
+              error: protocolError,
+            })
+            this.deps.logger.warn(
+              `resume chat.subscribe failed for ${chat.deviceId}/${chat.chatId}: ${protocolError.message}`,
+            )
+          }
+        }
+
         return {
           devices: this.visibleDevices(conn),
           updates: this.deps.listUpdates(frame.body.updateIds),
           terminals,
           ...(failedTerminals.length > 0 ? { failedTerminals } : {}),
+          ...(wantsWatches ? { watches } : {}),
+          ...(wantsWatches && failedWatches.length > 0 ? { failedWatches } : {}),
+          ...(wantsChats ? { chats } : {}),
+          ...(wantsChats && failedChats.length > 0 ? { failedChats } : {}),
         }
       }
       case 'term.open': {
@@ -340,6 +468,45 @@ export class UiHub {
         this.closeChannel(channel, 'client_closed', false, true)
         return {}
       }
+      case 'fs.watch': {
+        const body = frame.body as unknown as { deviceId: string; path: string }
+        const watchId = await this.openWatch(conn, body.deviceId, body.path)
+        return { watchId }
+      }
+      case 'fs.unwatch': {
+        const body = frame.body as unknown as { deviceId: string; watchId: string }
+        this.releaseWatch(conn, watchKey(body.deviceId, body.watchId), true)
+        return {}
+      }
+      case 'chat.subscribe': {
+        const body = frame.body as unknown as {
+          deviceId: string
+          chatId: string
+          fromSeq: number
+        }
+        await this.subscribeChat(conn, body.deviceId, body.chatId, body.fromSeq)
+        return {}
+      }
+      case 'chat.unsubscribe': {
+        const body = frame.body as unknown as { deviceId: string; chatId: string }
+        this.unsubscribeChat(conn, body.deviceId, body.chatId)
+        return {}
+      }
+      default: {
+        // fs.* / git.* / chat.* 通用转发：校验能力、剥离 deviceId、原样透传响应。
+        if (capabilityForOp(frame.op) === undefined) {
+          throw protocolError('BAD_REQUEST', `ui op ${frame.op} is not implemented yet`)
+        }
+        const { deviceId, ...body } = frame.body as unknown as {
+          deviceId: string
+          [field: string]: unknown
+        }
+        return (await this.forwardOp(
+          deviceId,
+          frame.op as BrokerReqOp,
+          body,
+        )) as UiResBody<typeof frame.op>
+      }
     }
   }
 
@@ -366,6 +533,156 @@ export class UiHub {
       throw error
     }
     return channelId
+  }
+
+  /** 设备必须在线且声明了对应能力；否则直接拒绝，绝不把请求转发给老 broker。 */
+  private requireCapability(deviceId: string, cap: DeviceCap): void {
+    if (!this.deps.brokerHub.isOnline(deviceId)) {
+      throw protocolError('BROKER_DISCONNECTED', `device ${deviceId} is not online`)
+    }
+    if (!this.deps.brokerHub.hasCap(deviceId, cap)) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} does not support ${cap}`,
+      )
+    }
+  }
+
+  private async forwardOp(
+    deviceId: string,
+    op: BrokerReqOp,
+    body: Record<string, unknown>,
+  ): Promise<unknown> {
+    const cap = capabilityForOp(op)
+    if (cap === undefined) {
+      throw protocolError('BAD_REQUEST', `op ${op} is not forwardable`)
+    }
+    this.requireCapability(deviceId, cap)
+    return this.deps.brokerHub.request(deviceId, op, body as BrokerReqBody<BrokerReqOp>)
+  }
+
+  private async openWatch(conn: UiConnection, deviceId: string, path: string): Promise<string> {
+    this.requireCapability(deviceId, 'fs')
+    const { watchId } = await this.deps.brokerHub.request(deviceId, 'fs.watch', { path })
+    this.registerWatch(conn, deviceId, watchId, path)
+    return watchId
+  }
+
+  private findWatch(conn: UiConnection, deviceId: string, path: string): string | undefined {
+    for (const info of conn.watches.values()) {
+      if (info.deviceId === deviceId && info.path === path) return info.watchId
+    }
+    return undefined
+  }
+
+  private registerWatch(
+    conn: UiConnection,
+    deviceId: string,
+    watchId: string,
+    path: string,
+  ): void {
+    const key = watchKey(deviceId, watchId)
+    let entry = this.watches.get(key)
+    if (entry === undefined) {
+      entry = { deviceId, watchId, path, owners: new Set() }
+      this.watches.set(key, entry)
+    }
+    entry.owners.add(conn)
+    conn.watches.set(key, { deviceId, watchId, path })
+  }
+
+  /** 释放引用；最后一个 UI 连接释放时向在线 broker 发 fs.unwatch。 */
+  private releaseWatch(conn: UiConnection, key: string, notifyBroker: boolean): void {
+    if (!conn.watches.has(key)) return
+    conn.watches.delete(key)
+    const entry = this.watches.get(key)
+    if (entry === undefined) return
+    entry.owners.delete(conn)
+    if (entry.owners.size > 0) return
+    this.watches.delete(key)
+    if (!notifyBroker || !this.deps.brokerHub.isOnline(entry.deviceId)) return
+    void this.deps.brokerHub
+      .request(entry.deviceId, 'fs.unwatch', { watchId: entry.watchId })
+      .catch(() => {
+        // broker 已离线时引用已随连接清理。
+      })
+  }
+
+  private async subscribeChat(
+    conn: UiConnection,
+    deviceId: string,
+    chatId: string,
+    fromSeq: number,
+  ): Promise<void> {
+    this.requireCapability(deviceId, 'chat')
+    const key = chatKey(deviceId, chatId)
+    if (conn.chats.has(key)) return
+    this.addChatOwner(conn, key)
+    try {
+      await this.deps.brokerHub.request(deviceId, 'chat.subscribe', { chatId, fromSeq })
+    } catch (error) {
+      this.removeChatOwner(conn, key, false)
+      throw error
+    }
+  }
+
+  private unsubscribeChat(conn: UiConnection, deviceId: string, chatId: string): void {
+    const key = chatKey(deviceId, chatId)
+    if (!conn.chats.has(key)) return
+    this.removeChatOwner(conn, key, true)
+  }
+
+  private addChatOwner(conn: UiConnection, key: string): void {
+    conn.chats.add(key)
+    let owners = this.chatSubscriptions.get(key)
+    if (owners === undefined) {
+      owners = new Set()
+      this.chatSubscriptions.set(key, owners)
+    }
+    owners.add(conn)
+  }
+
+  /** 最后一个 UI 连接取消订阅时向在线 broker 发 chat.unsubscribe。 */
+  private removeChatOwner(conn: UiConnection, key: string, notifyBroker: boolean): void {
+    conn.chats.delete(key)
+    const owners = this.chatSubscriptions.get(key)
+    if (owners === undefined) return
+    owners.delete(conn)
+    if (owners.size > 0) return
+    this.chatSubscriptions.delete(key)
+    if (!notifyBroker) return
+    const separator = key.indexOf('\u0000')
+    const deviceId = key.slice(0, separator)
+    const chatId = key.slice(separator + 1)
+    if (!this.deps.brokerHub.isOnline(deviceId)) return
+    void this.deps.brokerHub
+      .request(deviceId, 'chat.unsubscribe', { chatId })
+      .catch(() => {
+        // broker 已离线时订阅已随连接清理。
+      })
+  }
+
+  /** 设备断开：清掉该设备的所有 watch/chat 记录（broker 已不在，无需再通知）。 */
+  private dropDeviceSubscriptions(deviceId: string): void {
+    const prefix = `${deviceId}\u0000`
+    for (const conn of this.connections) {
+      for (const key of [...conn.watches.keys()]) {
+        if (!key.startsWith(prefix)) continue
+        conn.watches.delete(key)
+        const entry = this.watches.get(key)
+        if (entry === undefined) continue
+        entry.owners.delete(conn)
+        if (entry.owners.size === 0) this.watches.delete(key)
+      }
+      for (const key of [...conn.chats]) {
+        if (!key.startsWith(prefix)) continue
+        conn.chats.delete(key)
+        const owners = this.chatSubscriptions.get(key)
+        if (owners === undefined) continue
+        owners.delete(conn)
+        if (owners.size === 0) this.chatSubscriptions.delete(key)
+      }
+    }
   }
 
   private handleBinary(conn: UiConnection, frame: Uint8Array): void {
@@ -461,6 +778,12 @@ export class UiHub {
     if (conn.closed) return
     conn.closed = true
     this.connections.delete(conn)
+    for (const key of [...conn.watches.keys()]) {
+      this.releaseWatch(conn, key, true)
+    }
+    for (const key of [...conn.chats]) {
+      this.removeChatOwner(conn, key, true)
+    }
     for (const channelId of [...conn.channels]) {
       const channel = this.channels.get(channelId)
       if (channel === undefined) continue
