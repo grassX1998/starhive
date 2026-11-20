@@ -11,7 +11,14 @@ import {
   switchCurrent,
   txnPath,
 } from '@starhive/launcher/txn'
-import type { BrokerEvtBody, UpdatePhase } from '@starhive/protocol'
+import {
+  artifactKindOfName,
+  artifactManifestSchema,
+  DEFAULT_ARTIFACT_PLATFORM,
+  normalizePlatform,
+  type BrokerEvtBody,
+  type UpdatePhase,
+} from '@starhive/protocol'
 import { extractTarGzStrict, verifyArtifact } from '@starhive/release'
 
 import type { Credentials } from './enroll.js'
@@ -83,6 +90,8 @@ export interface UpdaterOptions {
   terminal: Pick<TerminalManager, 'closeAll'>
   /** 钉扎的 gateway CA PEM（state/gateway-ca.pem）；https 制品下载严格校验。 */
   ca?: string
+  /** 本机平台；由 client 按 hello 的 os/arch 传出。缺省由 process.os/arch 推出。 */
+  platform?: string
   timeouts?: Partial<UpdaterTimeouts>
   logger?: Logger
   fetchImpl?: typeof fetch
@@ -149,6 +158,10 @@ export function createUpdater(options: UpdaterOptions): Updater {
   const fetchImpl = options.fetchImpl
   const exit = options.exit ?? ((code: number) => process.exit(code))
   const authHeader = `Bearer ${options.credentials.deviceId}.${options.credentials.deviceSecret}`
+  const localPlatform =
+    options.platform ??
+    normalizePlatform(process.platform, process.arch) ??
+    DEFAULT_ARTIFACT_PLATFORM
 
   let current: UpdateState | null = null
 
@@ -243,22 +256,37 @@ export function createUpdater(options: UpdaterOptions): Updater {
   }> {
     const dir = downloadsDir(state.updateId)
     await mkdir(dir, { recursive: true, mode: 0o700 })
-    const urls = brokerArtifactUrls(options.gatewayUrl, state.version)
-    const tgzPath = join(dir, 'artifact.tgz')
     const manifestPath = join(dir, 'artifact.manifest.json')
+    const tgzPath = join(dir, 'artifact.tgz')
     const sigPath = join(dir, 'artifact.manifest.sig')
 
+    // 先取 manifest 定版本，再按 version + platform 取 tgz/sig，避免中途有新制品上传时三件对不上。
+    const initial = brokerArtifactUrls(options.gatewayUrl, state.version, localPlatform)
     try {
-      await Promise.all([
-        downloadOne(urls.tgz, tgzPath),
-        downloadOne(urls.manifest, manifestPath),
-        downloadOne(urls.sig, sigPath),
-      ])
+      await downloadOne(initial.manifest, manifestPath)
     } catch (error) {
       throw new UpdateStepError('downloading', `download failed: ${describeError(error)}`)
     }
 
-    const manifestBytes = await readFile(manifestPath)
+    let manifestBytes: Buffer
+    try {
+      manifestBytes = await readFile(manifestPath)
+      const parsed = artifactManifestSchema.safeParse(
+        JSON.parse(manifestBytes.toString('utf8')) as unknown,
+      )
+      if (!parsed.success) {
+        throw new UpdateStepError('downloading', 'manifest is not a valid artifact manifest')
+      }
+      const urls = brokerArtifactUrls(options.gatewayUrl, parsed.data.version, localPlatform)
+      await Promise.all([
+        downloadOne(urls.tgz, tgzPath),
+        downloadOne(urls.sig, sigPath),
+      ])
+    } catch (error) {
+      if (error instanceof UpdateStepError) throw error
+      throw new UpdateStepError('downloading', `download failed: ${describeError(error)}`)
+    }
+
     const sig = (await readFile(sigPath, 'utf8')).trim()
     return { tgzPath, manifestBytes, sig }
   }
@@ -290,10 +318,22 @@ export function createUpdater(options: UpdaterOptions): Updater {
         `artifact verification failed: ${verified.error.code}: ${verified.error.message}`,
       )
     }
+    if (artifactKindOfName(verified.manifest.name) !== 'broker') {
+      throw new UpdateStepError(
+        'verifying',
+        `manifest kind ${verified.manifest.name} is not a broker artifact`,
+      )
+    }
     if (verified.manifest.version !== state.version) {
       throw new UpdateStepError(
         'verifying',
         `manifest version ${verified.manifest.version} does not match requested ${state.version}`,
+      )
+    }
+    if (verified.manifest.platform !== localPlatform) {
+      throw new UpdateStepError(
+        'verifying',
+        `manifest platform ${verified.manifest.platform} does not match local platform ${localPlatform}`,
       )
     }
 

@@ -268,6 +268,7 @@ describe('制品下载（https）', () => {
     expect(await readFile(dest)).toEqual(tgz)
     expect(gateway.artifactRequests[0]).toEqual({
       path: '/api/artifacts/broker/v1',
+      platform: null,
       authorized: true,
     })
 

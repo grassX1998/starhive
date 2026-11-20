@@ -230,7 +230,8 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       },
       onUpdateProgress: (deviceId, body) => releasesHub?.onUpdateProgress(deviceId, body),
       onUpdateFailed: (deviceId, body) => releasesHub?.onUpdateFailed(deviceId, body),
-      getUpdateAvailable: version => releasesHub?.getUpdateAvailable('broker', version),
+      getUpdateAvailable: (version, platform) =>
+        releasesHub?.getUpdateAvailable('broker', version, platform),
       isMaintenance: () => releasesHub?.isMaintenance() ?? false,
     })
     uiHub = new UiHub({

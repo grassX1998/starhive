@@ -56,6 +56,8 @@ export interface FakeArtifact {
 
 export interface FakeArtifactRequest {
   path: string
+  /** `?platform=` 的取值；旧 broker 不带参数时为 null。 */
+  platform: string | null
   authorized: boolean
 }
 
@@ -451,7 +453,7 @@ export class FakeGateway {
   private handleHttp(request: IncomingMessage, response: ServerResponse): void {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     if (request.method === 'GET' && url.pathname.startsWith('/api/artifacts/broker/')) {
-      this.handleArtifact(request, response, url.pathname)
+      this.handleArtifact(request, response, url.pathname, url.searchParams.get('platform'))
       return
     }
     if (request.method !== 'POST' || url.pathname !== '/api/enroll') {
@@ -495,10 +497,11 @@ export class FakeGateway {
     request: IncomingMessage,
     response: ServerResponse,
     pathname: string,
+    platform: string | null,
   ): void {
     const expected = `Bearer ${this.deviceId}.${this.deviceSecret}`
     const authorized = request.headers.authorization === expected
-    this.artifactRequests.push({ path: pathname, authorized })
+    this.artifactRequests.push({ path: pathname, platform, authorized })
     if (!authorized) {
       this.sendJson(response, 401, { error: 'unauthorized' })
       return

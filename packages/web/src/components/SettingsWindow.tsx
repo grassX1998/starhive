@@ -407,11 +407,12 @@ function UpdatesPane(props: SettingsWindowProps): ReactNode {
           </div>
         ) : (
           props.artifacts.map(artifact => (
-            <div className="gi" key={`${artifact.kind}-${artifact.version}`}>
+            <div className="gi" key={`${artifact.kind}-${artifact.version}-${artifact.platform}`}>
               <div className="l">
                 {artifactLabel(artifact)}
                 <small>
-                  {relativeTime(artifact.uploadedAt, props.now)}上传 · 签名有效
+                  {relativeTime(artifact.uploadedAt, props.now)}上传 · 平台 {artifact.platform} ·
+                  签名有效
                 </small>
               </div>
             </div>

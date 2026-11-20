@@ -3,6 +3,7 @@ import { readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { readTxn } from '@starhive/launcher/txn'
+import { normalizePlatform } from '@starhive/protocol'
 import {
   generateSigningKey,
   type SigningKeyInfo,
@@ -203,6 +204,15 @@ describe('broker updater (real launcher + real broker processes)', () => {
       const receipt = v2Connection.helloBodies.find(hello => hello.version === 'v2')?.update
       expect(receipt?.updateId).toBe(updateId)
       expect(receipt?.result).toBe('succeeded')
+
+      // 先取 manifest 定版本；三个下载都带本机平台。
+      const localPlatform = normalizePlatform(process.platform, process.arch)
+      expect(localPlatform).toBeDefined()
+      expect(gateway.artifactRequests[0]?.path).toMatch(/\/manifest$/)
+      expect(gateway.artifactRequests.every(request => request.platform === localPlatform)).toBe(
+        true,
+      )
+      expect(gateway.artifactRequests.every(request => request.authorized)).toBe(true)
 
       const sessions = await v2Connection.request('session.list', {})
       const kept = sessions.sessions.find(session => session.name === 'keep')
@@ -410,6 +420,28 @@ describe('broker updater (real launcher + real broker processes)', () => {
           name: 'path traversal',
           detail: /UNSAFE_ENTRY/,
           artifact: async () => unsafeArtifact('v2', privateKeyPem, '../x'),
+        },
+        {
+          name: 'platform mismatch',
+          detail: /platform darwin-arm64 does not match local platform/,
+          artifact: () =>
+            buildArtifact({
+              version: 'v2',
+              mainSource: normalReleaseMain({ version: 'v2', tmuxSocket }),
+              privateKeyPem,
+              platform: 'darwin-arm64',
+            }),
+        },
+        {
+          name: 'kind mismatch',
+          detail: /is not a broker artifact/,
+          artifact: () =>
+            buildArtifact({
+              version: 'v2',
+              mainSource: normalReleaseMain({ version: 'v2', tmuxSocket }),
+              privateKeyPem,
+              name: '@starhive/gateway',
+            }),
         },
       ]
 

@@ -1,6 +1,6 @@
 import './ensure-build.js'
 
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -20,6 +20,7 @@ import {
   connectBroker,
   connectUi,
   enrollDevice,
+  fetchDevices,
   loginCookie,
   startGateway,
   waitFor,
@@ -496,6 +497,222 @@ describe('broker update orchestration', () => {
       } finally {
         broker.close()
       }
+    } finally {
+      await harness.test.cleanup()
+    }
+  }, 20000)
+})
+
+describe('artifact platform isolation', () => {
+  const LINUX = 'linux-x64'
+  const DARWIN_ARM = 'darwin-arm64'
+  const DARWIN_X64 = 'darwin-x64'
+
+  function authorization(device: DeviceCredentials): string {
+    return `Bearer ${device.deviceId}.${device.deviceSecret}`
+  }
+
+  async function download(
+    harness: Harness,
+    path: string,
+    auth = true,
+  ): Promise<Response> {
+    return fetch(`${harness.test.gateway.url}${path}`, {
+      headers: auth ? { authorization: authorization(harness.device) } : {},
+    })
+  }
+
+  it('同一版本三个平台共存、互不覆盖，非 linux 制品落在旧 gateway 扫描不到的目录', async () => {
+    const harness = await setup()
+    try {
+      const version = '1.0.0-multi'
+      for (const platform of [LINUX, DARWIN_ARM, DARWIN_X64]) {
+        const artifact = await makeArtifact({
+          kind: 'broker',
+          version,
+          files: { 'main.mjs': `// ${platform}\n` },
+          signing,
+          manifest: { platform },
+        })
+        expect((await uploadArtifact(harness.test, harness.cookie, artifact)).status).toBe(200)
+      }
+
+      const list = await api(harness.test.gateway, '/api/artifacts', { cookie: harness.cookie })
+      const listed = (await list.json()) as { artifacts: Array<any> }
+      const sameVersion = listed.artifacts.filter(item => item.version === version)
+      expect(sameVersion.map(item => item.platform).sort()).toEqual([
+        DARWIN_ARM,
+        DARWIN_X64,
+        LINUX,
+      ])
+
+      // linux-x64 保持旧布局；darwin 进 platforms/<platform> 子目录。
+      const artifactsRoot = join(harness.test.root, 'state', 'artifacts')
+      expect(existsSync(join(artifactsRoot, `starhive-broker-${version}`, 'meta.json'))).toBe(true)
+      expect(
+        existsSync(join(artifactsRoot, 'platforms', DARWIN_ARM, `starhive-broker-${version}`)),
+      ).toBe(true)
+      expect(
+        existsSync(join(artifactsRoot, 'platforms', DARWIN_X64, `starhive-broker-${version}`)),
+      ).toBe(true)
+
+      // 模拟旧 gateway：只扫描 state/artifacts 直接子目录里的 meta.json。
+      const legacyVisible = readdirSync(artifactsRoot).filter(
+        name => !name.startsWith('.') && existsSync(join(artifactsRoot, name, 'meta.json')),
+      )
+      expect(legacyVisible).toEqual([`starhive-broker-${version}`])
+    } finally {
+      await harness.test.cleanup()
+    }
+  }, 20000)
+
+  it('下载不带 platform 时拿到 linux-x64；带平台参数按平台取；旧 linux launcher 仍兼容', async () => {
+    const harness = await setup()
+    try {
+      const brokerVersion = '2.0.0-default'
+      const linuxBroker = await makeArtifact({
+        kind: 'broker',
+        version: brokerVersion,
+        files: { 'main.mjs': '// linux\n' },
+        signing,
+        manifest: { platform: LINUX },
+      })
+      const darwinBroker = await makeArtifact({
+        kind: 'broker',
+        version: brokerVersion,
+        files: { 'main.mjs': '// darwin\n' },
+        signing,
+        manifest: { platform: DARWIN_ARM },
+      })
+      expect((await uploadArtifact(harness.test, harness.cookie, linuxBroker)).status).toBe(200)
+      expect((await uploadArtifact(harness.test, harness.cookie, darwinBroker)).status).toBe(200)
+
+      const legacy = await download(
+        harness,
+        `/api/artifacts/broker/${brokerVersion}`,
+      )
+      expect(legacy.status).toBe(200)
+      expect(Buffer.from(await legacy.arrayBuffer())).toEqual(linuxBroker.tgz)
+
+      const darwin = await download(
+        harness,
+        `/api/artifacts/broker/${brokerVersion}?platform=${DARWIN_ARM}`,
+      )
+      expect(darwin.status).toBe(200)
+      expect(Buffer.from(await darwin.arrayBuffer())).toEqual(darwinBroker.tgz)
+
+      const unknown = await download(
+        harness,
+        `/api/artifacts/broker/${brokerVersion}?platform=freebsd-x64`,
+      )
+      expect(unknown.status).toBe(400)
+
+      // 旧 install.sh 形态：/api/install/<kind> 不带 platform → linux-x64。
+      const installLinux = await download(harness, '/api/install/broker')
+      expect(installLinux.status).toBe(200)
+      expect(Buffer.from(await installLinux.arrayBuffer())).toEqual(linuxBroker.tgz)
+
+      const installDarwin = await download(
+        harness,
+        `/api/install/broker?platform=${DARWIN_ARM}`,
+      )
+      expect(installDarwin.status).toBe(200)
+      expect(Buffer.from(await installDarwin.arrayBuffer())).toEqual(darwinBroker.tgz)
+
+      // launcher：旧 linux-x64 launcher 仍对 Linux 设备可用；`any` 制品对任意设备平台可用。
+      const legacyLauncher = await makeArtifact({
+        kind: 'launcher',
+        version: '0.9.0-legacy',
+        files: { 'launcher.mjs': '// legacy\n' },
+        signing,
+        manifest: { platform: LINUX },
+      })
+      expect((await uploadArtifact(harness.test, harness.cookie, legacyLauncher)).status).toBe(200)
+      const installLegacyLauncher = await download(harness, '/api/install/launcher')
+      expect(installLegacyLauncher.status).toBe(200)
+      expect(Buffer.from(await installLegacyLauncher.arrayBuffer())).toEqual(legacyLauncher.tgz)
+
+      const anyLauncher = await makeArtifact({
+        kind: 'launcher',
+        version: '1.0.0-any',
+        files: { 'launcher.mjs': '// any\n' },
+        signing,
+        manifest: { platform: 'any' },
+      })
+      expect((await uploadArtifact(harness.test, harness.cookie, anyLauncher)).status).toBe(200)
+      const installLauncher = await download(harness, '/api/install/launcher')
+      expect(installLauncher.status).toBe(200)
+      expect(Buffer.from(await installLauncher.arrayBuffer())).toEqual(anyLauncher.tgz)
+
+      const darwinLauncher = await download(
+        harness,
+        `/api/install/launcher?platform=${DARWIN_ARM}`,
+      )
+      expect(darwinLauncher.status).toBe(200)
+      expect(Buffer.from(await darwinLauncher.arrayBuffer())).toEqual(anyLauncher.tgz)
+    } finally {
+      await harness.test.cleanup()
+    }
+  }, 20000)
+
+  it('Linux 设备的 updateAvailable 看不到 darwin 制品，请求 darwin 版本返回 409', async () => {
+    const harness = await setup()
+    const broker = await connectBroker(harness.test.gateway, harness.device)
+    try {
+      await brokerHello(broker)
+
+      const darwinOnly = await makeArtifact({
+        kind: 'broker',
+        version: '0.2.0-darwin',
+        files: brokerFiles(),
+        signing,
+        manifest: { platform: DARWIN_ARM },
+      })
+      expect((await uploadArtifact(harness.test, harness.cookie, darwinOnly)).status).toBe(200)
+
+      let devices = await fetchDevices(harness.test.gateway, harness.cookie)
+      let summary = devices.find(device => device.deviceId === harness.device.deviceId)
+      expect(summary.updateAvailable).toBeUndefined()
+
+      const response = await postUpdate(harness, {
+        target: harness.device.deviceId,
+        version: darwinOnly.version,
+      })
+      expect(response.status).toBe(409)
+      const error = ((await response.json()) as { error: any }).error
+      expect(error.code).toBe('CONFLICT')
+      expect(error.message).toContain('darwin-arm64')
+      expect(error.message).toContain(LINUX)
+
+      const linuxArtifact = await makeArtifact({
+        kind: 'broker',
+        version: '0.3.0-linux',
+        files: brokerFiles(),
+        signing,
+        manifest: { platform: LINUX },
+      })
+      expect((await uploadArtifact(harness.test, harness.cookie, linuxArtifact)).status).toBe(200)
+
+      devices = await fetchDevices(harness.test.gateway, harness.cookie)
+      summary = devices.find(device => device.deviceId === harness.device.deviceId)
+      expect(summary.updateAvailable).toEqual({ version: linuxArtifact.version })
+    } finally {
+      broker.close()
+      await harness.test.cleanup()
+    }
+  }, 30000)
+
+  it('非 launcher 制品不接受 platform=any', async () => {
+    const harness = await setup()
+    try {
+      const artifact = await makeArtifact({
+        kind: 'broker',
+        version: '1.0.0-any',
+        files: brokerFiles(),
+        signing,
+        manifest: { platform: 'any' },
+      })
+      expect((await uploadArtifact(harness.test, harness.cookie, artifact)).status).toBe(400)
     } finally {
       await harness.test.cleanup()
     }

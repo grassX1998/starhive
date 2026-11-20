@@ -80,6 +80,7 @@ export function makeArtifact(overrides: Partial<ArtifactInfo> = {}): ArtifactInf
     signerFingerprint: 'SHA256:test',
     uploadedAt: iso(-3600_000),
     sizeBytes: 1024,
+    platform: 'linux-x64',
     ...overrides,
   }
 }
