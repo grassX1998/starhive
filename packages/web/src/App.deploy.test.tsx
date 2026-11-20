@@ -46,7 +46,9 @@ describe('工具可用性', () => {
     await waitForMain()
     await subscribe(sockets, [device])
 
-    fireEvent.click(screen.getByRole('button', { name: '新会话' }))
+    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
+    fireEvent.contextMenu(within(sidebar).getByText('alpha'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /新会话/ }))
     const dialog = await screen.findByRole('dialog', { name: '新会话' })
 
     expect(within(dialog).getByRole('button', { name: '新建 Codex 会话' })).toBeDisabled()
@@ -57,7 +59,7 @@ describe('工具可用性', () => {
 
   it('空状态卡片与命令面板同样置灰不可点', async () => {
     const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha', tools: { codex: false, claude: false } })
-    const api = createFakeApi({ devices: [device] })
+    const api = createFakeApi({ devices: [device], sessions: { 'd-1': [] } })
     const { sockets } = renderApp(api)
     await waitForMain()
     await subscribe(sockets, [device])
@@ -136,9 +138,9 @@ describe('移除设备', () => {
     await waitFor(() =>
       expect(screen.queryByRole('button', { name: 'alpha 的设备信息' })).not.toBeInTheDocument(),
     )
-    await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+    await waitFor(() => expect(screen.queryByRole('tablist', { name: '项目终端' })).not.toBeInTheDocument())
     expect(await screen.findByText('alpha 已移除')).toBeInTheDocument()
-    expect(socket.request('term.close')).toBeUndefined()
+    expect(api.killSession).not.toHaveBeenCalled()
   })
 
   it('收到 device.removed 推送后侧栏与相关标签一起消失', async () => {
@@ -148,16 +150,16 @@ describe('移除设备', () => {
     await waitForMain()
     const socket = await subscribe(sockets, [device])
     await openFirstSession(sockets, /Claude · starhive/, 1)
-    expect(screen.getAllByRole('tab')).toHaveLength(1)
+    expect(screen.getByRole('tablist', { name: '项目终端' })).toBeInTheDocument()
 
     act(() => socket.event('device.removed', { deviceId: 'd-1' }))
 
     await waitFor(() =>
       expect(screen.queryByRole('button', { name: 'alpha 的设备信息' })).not.toBeInTheDocument(),
     )
-    await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+    await waitFor(() => expect(screen.queryByRole('tablist', { name: '项目终端' })).not.toBeInTheDocument())
     expect(api.removeDevice).not.toHaveBeenCalled()
-    expect(socket.request('term.close')).toBeUndefined()
+    expect(api.killSession).not.toHaveBeenCalled()
   })
 
   it('移除失败时用人话提示并保留设备', async () => {

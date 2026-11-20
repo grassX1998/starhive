@@ -1,18 +1,34 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import type { DeviceSummary } from '@starhive/protocol'
+import type { DeviceSummary, Project, SessionInfo } from '@starhive/protocol'
 
-import { makeDevice } from '../test/fixtures'
+import { projectMarks } from './ProjectStatusDot'
+import { makeDevice, makeSession } from '../test/fixtures'
+import { projectKey } from '../state/projects'
+import {
+  createWorkspaceState,
+  type DeviceGroups,
+} from '../state/workspaceState'
 import { Sidebar, type SidebarProps } from './Sidebar'
 
+function makeProject(deviceId: string, path: string): Project {
+  return { deviceId, path, addedAt: '2026-11-20T00:00:00.000Z' }
+}
+
+function makeGroups(
+  device: DeviceSummary,
+  overrides: Partial<DeviceGroups> = {},
+): DeviceGroups {
+  return { device, groups: [], loose: [], suggestions: [], ...overrides }
+}
+
 function makeProps(device: DeviceSummary, overrides: Partial<SidebarProps> = {}): SidebarProps {
+  const groups = overrides.groups ?? [makeGroups(device)]
   return {
     devices: [device],
-    sessions: { 'd-1': [] },
-    expanded: { 'd-1': true },
-    tabs: [],
-    activeTab: null,
+    groups,
+    expanded: { [device.deviceId]: true },
     newDeviceIds: [],
     updates: [],
     ackedUpdates: [],
@@ -20,94 +36,167 @@ function makeProps(device: DeviceSummary, overrides: Partial<SidebarProps> = {})
     connection: 'open',
     now: Date.now(),
     canWrite: true,
+    active: null,
+    projectMarks: {},
+    projectOrder: [],
+    hints: [],
+    orphans: [],
     onToggleDevice: vi.fn(),
-    onOpenSession: vi.fn(),
-    onNewSession: vi.fn(),
+    onActivateProject: vi.fn(),
+    onActivateLoose: vi.fn(),
     onOpenFolder: vi.fn(),
-    onNewChat: vi.fn(),
-    onActivateTab: vi.fn(),
-    onUnsupported: vi.fn(),
+    onAddProject: vi.fn(),
+    onDismissSuggestion: vi.fn(),
+    onProjectMenu: vi.fn(),
     onDeviceInfo: vi.fn(),
     onDeviceMenu: vi.fn(),
-    onSessionMenu: vi.fn(),
     onDeviceUpdate: vi.fn(),
     onClearNew: vi.fn(),
     onAddDevice: vi.fn(),
     onSettings: vi.fn(),
     onPalette: vi.fn(),
+    onUnsupported: vi.fn(),
     ...overrides,
   }
 }
 
-describe('Sidebar 一步发起与老设备降级', () => {
-  it('缺少 fs/chat 能力的旧设备置灰，点击给出人话提示', () => {
-    const device = makeDevice({ deviceId: 'd-1', hostname: 'gpu-node' })
-    const props = makeProps(device)
-    render(<Sidebar {...props} />)
-    const bar = screen.getByRole('group', { name: 'gpu-node 的快捷新建' })
-    const folder = within(bar).getByRole('button', { name: /文件夹/ })
-    const chat = within(bar).getByRole('button', { name: /对话/ })
-
-    expect(folder).toHaveAttribute('aria-disabled', 'true')
-    expect(folder).toHaveAttribute('title', '这台设备需要更新')
-    expect(chat).toHaveAttribute('aria-disabled', 'true')
-
-    fireEvent.click(folder)
-    expect(props.onUnsupported).toHaveBeenCalledWith(
+describe('Sidebar：设备 → 项目', () => {
+  it('设备行 + 打开文件夹；旧设备与离线设备给出人话原因', () => {
+    const old = makeDevice({ deviceId: 'd-1', hostname: 'gpu-node' })
+    const oldProps = makeProps(old)
+    const { unmount } = render(<Sidebar {...oldProps} />)
+    const plus = screen.getByRole('button', { name: '在 gpu-node 上打开文件夹' })
+    expect(plus).toHaveAttribute('title', '这台设备需要更新')
+    fireEvent.click(plus)
+    expect(oldProps.onUnsupported).toHaveBeenCalledWith(
       'gpu-node 版本较旧，更新后即可使用文件夹',
     )
-    fireEvent.click(chat)
-    expect(props.onUnsupported).toHaveBeenCalledWith(
-      'gpu-node 版本较旧，更新后即可使用图形对话',
-    )
-  })
+    unmount()
 
-  it('有 fs 能力时「文件夹」一步打开；chat 能力缺失时「对话」仍置灰', () => {
-    const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['fs', 'git'] })
-    const props = makeProps(device)
-    render(<Sidebar {...props} />)
-    const bar = screen.getByRole('group', { name: 'alpha 的快捷新建' })
-    const folder = within(bar).getByRole('button', { name: /文件夹/ })
-    expect(folder).toHaveAttribute('aria-disabled', 'false')
-    fireEvent.click(folder)
-    expect(props.onOpenFolder).toHaveBeenCalledWith('d-1')
-    expect(within(bar).getByRole('button', { name: /对话/ })).toHaveAttribute(
-      'aria-disabled',
-      'true',
-    )
-  })
+    const capable = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['fs', 'git'] })
+    const capableProps = makeProps(capable)
+    const capableRender = render(<Sidebar {...capableProps} />)
+    fireEvent.click(screen.getByRole('button', { name: '在 alpha 上打开文件夹' }))
+    expect(capableProps.onOpenFolder).toHaveBeenCalledWith('d-1')
+    capableRender.unmount()
 
-  it('有 chat 能力但引擎未安装时，对话菜单单项置灰并说明未安装', () => {
-    const device = makeDevice({
-      deviceId: 'd-1',
-      hostname: 'alpha',
-      caps: ['fs', 'git', 'chat'],
-      tools: { claude: true, codex: false, opencode: false },
-    })
-    const props = makeProps(device)
-    render(<Sidebar {...props} />)
-    const bar = screen.getByRole('group', { name: 'alpha 的快捷新建' })
-    fireEvent.click(within(bar).getByRole('button', { name: /对话/ }))
-    const menu = screen.getByRole('menu', { name: '对话引擎' })
-    expect(within(menu).getByRole('menuitem', { name: /Claude/ })).toBeEnabled()
-    expect(within(menu).getByRole('menuitem', { name: /Codex/ })).toBeDisabled()
-    fireEvent.click(within(menu).getByRole('menuitem', { name: /Claude/ }))
-    expect(props.onNewChat).toHaveBeenCalledWith('d-1', 'claude')
-  })
-
-  it('离线设备入口给出离线提示，不误报需要更新', () => {
-    const device = makeDevice({
+    const offline = makeDevice({
       deviceId: 'd-1',
       hostname: 'alpha',
       status: 'offline',
-      caps: ['fs', 'git', 'chat'],
+      caps: ['fs', 'git'],
     })
-    const props = makeProps(device)
+    const offlineProps = makeProps(offline)
+    render(<Sidebar {...offlineProps} />)
+    const disabledPlus = screen.getByRole('button', { name: '在 alpha 上打开文件夹' })
+    expect(disabledPlus).toBeDisabled()
+    expect(disabledPlus).toHaveAttribute('title', '设备离线，恢复后再试')
+  })
+
+  it('项目行显示文件夹名、完整路径、单一状态点与 ⌥序号；点击切换项目', () => {
+    const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['fs', 'git'] })
+    const first = makeProject('d-1', '/home/alpha/work/starhive')
+    const second = makeProject('d-1', '/home/alpha/work/web')
+    const keyFirst = projectKey('d-1', first.path)
+    const keySecond = projectKey('d-1', second.path)
+    const groups = [
+      makeGroups(device, {
+        groups: [
+          { project: first, path: first.path, key: keyFirst, sessions: [] },
+          { project: second, path: second.path, key: keySecond, sessions: [] },
+        ],
+      }),
+    ]
+    const props = makeProps(device, {
+      groups,
+      projectOrder: [keyFirst, keySecond],
+      projectMarks: {
+        [keyFirst]: projectMarks({ dirty: true }),
+      },
+      active: { type: 'project', key: keySecond },
+    })
     render(<Sidebar {...props} />)
-    const bar = screen.getByRole('group', { name: 'alpha 的快捷新建' })
-    const folder = within(bar).getByRole('button', { name: /文件夹/ })
-    expect(folder).toHaveAttribute('title', '设备离线，恢复后再试')
-    fireEvent.click(folder)
-    expect(props.onUnsupported).toHaveBeenCalledWith('设备离线，恢复后再试')
+
+    const row = screen.getByTitle(new RegExp(first.path))
+    expect(row).toHaveTextContent('starhive')
+    expect(row.querySelector('.dot.dirty')).not.toBeNull()
+    expect(row.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)1$/)
+    const secondRow = screen.getByTitle(new RegExp(second.path))
+    expect(secondRow).toHaveClass('sel')
+    expect(secondRow.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)2$/)
+
+    fireEvent.click(row)
+    expect(props.onActivateProject).toHaveBeenCalledWith(keyFirst)
+  })
+
+  it('发现建议可一键加为项目或忽略；已忽略的不再出现', () => {
+    const device = makeDevice({
+      deviceId: 'd-1',
+      hostname: 'alpha',
+      caps: ['fs', 'git'],
+      home: '/home/alpha',
+    })
+    const suggestion = {
+      deviceId: 'd-1',
+      path: '/home/alpha/work/dataset',
+      sessionCount: 3,
+    }
+    const props = makeProps(device, {
+      groups: [makeGroups(device, { suggestions: [suggestion] })],
+      hints: [],
+    })
+    const { unmount } = render(<Sidebar {...props} />)
+    expect(screen.getByText('发现 3 个会话位于 dataset', { exact: false })).toBeInTheDocument()
+    expect(screen.getByText('~/work/dataset')).toBeInTheDocument()
+    expect(screen.getByTitle('/home/alpha/work/dataset')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '加为项目' }))
+    expect(props.onAddProject).toHaveBeenCalledWith('d-1', suggestion.path)
+    fireEvent.click(screen.getByRole('button', { name: '忽略这条建议' }))
+    expect(props.onDismissSuggestion).toHaveBeenCalledWith('d-1', suggestion.path)
+    unmount()
+
+    const hidden = makeProps(device, {
+      groups: [makeGroups(device, { suggestions: [suggestion] })],
+      hints: [`d-1\u0000${suggestion.path}`],
+    })
+    render(<Sidebar {...hidden} />)
+    expect(screen.queryByText(/发现 3 个会话/)).not.toBeInTheDocument()
+  })
+
+  it('其他会话折叠分组，展开后单击进入；无项目时显示「还没有项目」', () => {
+    const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['fs', 'git'] })
+    const session: SessionInfo = makeSession({
+      name: 'shell-mi2p0d-77e1f0',
+      kind: 'shell',
+      cwd: '/home/alpha/workspace',
+    })
+    const props = makeProps(device, {
+      groups: [makeGroups(device, { loose: [session] })],
+    })
+    render(<Sidebar {...props} />)
+    expect(screen.getByText(/还没有项目/)).toBeInTheDocument()
+    const group = screen.getByText('其他会话 (1)').closest('.row') as HTMLElement
+    expect(screen.queryByText('Shell · workspace')).not.toBeInTheDocument()
+    fireEvent.click(group)
+    const item = screen.getByText('Shell · workspace')
+    fireEvent.click(item)
+    expect(props.onActivateLoose).toHaveBeenCalledWith('d-1', session)
+  })
+
+  it('游离工作区出现在「本地未保存」并可进入', () => {
+    const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['fs', 'git'] })
+    const key = projectKey('d-1', '/home/alpha/work/removed')
+    const props = makeProps(device, {
+      orphans: [
+        {
+          key,
+          scene: { ...createWorkspaceState({ openFiles: [{ path: '/a.ts' }] }), dirty: true, localReason: 'removed' },
+        },
+      ],
+    })
+    render(<Sidebar {...props} />)
+    expect(screen.getByText('本地未保存')).toBeInTheDocument()
+    fireEvent.click(screen.getByTitle(/项目已从列表移除/))
+    expect(props.onActivateProject).toHaveBeenCalledWith(key)
   })
 })

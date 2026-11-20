@@ -88,6 +88,7 @@ export type ModalState =
   | { type: 'prefs'; pane: PrefsPane }
   | { type: 'end-session'; deviceId: string; session: string }
   | { type: 'remove-device'; deviceId: string }
+  | { type: 'remove-project'; key: string; dirty: boolean }
   | null
 
 export interface Toast {

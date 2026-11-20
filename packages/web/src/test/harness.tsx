@@ -3,6 +3,7 @@ import type {
   ConfigResponse,
   CreateSessionRequest,
   DeviceSummary,
+  Project,
   SessionInfo,
   UpdateRecord,
 } from '@starhive/protocol'
@@ -13,6 +14,77 @@ import { App } from '../App'
 import type { ApiClient } from '../api/client'
 import type { SocketLike } from '../conn/UiConnection'
 import { NOW, iso, makeArtifact, makeConfig, makeDevice, makeSession, makeUpdate } from './fixtures'
+
+/** 测试用项目列表 REST 服务：GET/POST/DELETE /api/projects。 */
+export interface ProjectServer {
+  fetchImpl: (input: string, init?: RequestInit) => Promise<Response>
+  projects: Project[]
+}
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+}
+
+export function createProjectServer(
+  initial: Project[] = [],
+  mode: 'supported' | 'unsupported' = 'supported',
+): ProjectServer {
+  const projects = [...initial]
+  const fetchImpl = async (input: string, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : String(input)
+    if (!url.endsWith('/api/projects')) return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } })
+    if (mode === 'unsupported') {
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'not found' } })
+    }
+    const method = (init?.method ?? 'GET').toUpperCase()
+    if (method === 'GET') return jsonResponse(200, { projects })
+    if (method === 'POST') {
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as { deviceId: string; path: string }) : undefined
+      if (body === undefined) return jsonResponse(400, { error: { code: 'BAD_REQUEST', message: 'body' } })
+      const existing = projects.find(
+        project => project.deviceId === body.deviceId && project.path === body.path,
+      )
+      if (existing !== undefined) return jsonResponse(200, { project: existing })
+      const project: Project = { deviceId: body.deviceId, path: body.path, addedAt: iso(0) }
+      projects.push(project)
+      return jsonResponse(200, { project })
+    }
+    if (method === 'DELETE') {
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as { deviceId: string; path: string }) : undefined
+      if (body !== undefined) {
+        const index = projects.findIndex(
+          project => project.deviceId === body.deviceId && project.path === body.path,
+        )
+        if (index >= 0) projects.splice(index, 1)
+      }
+      return jsonResponse(200, { ok: true })
+    }
+    return jsonResponse(405, { error: { code: 'BAD_REQUEST', message: 'method' } })
+  }
+  return { fetchImpl, projects }
+}
+
+function deriveProjects(
+  devices: DeviceSummary[],
+  sessions: Record<string, SessionInfo[]>,
+): Project[] {
+  const projects: Project[] = []
+  const seen = new Set<string>()
+  for (const device of devices) {
+    for (const session of sessions[device.deviceId] ?? []) {
+      const cwd = session.cwd
+      if (!cwd.startsWith('/') || cwd === device.home) continue
+      const key = `${device.deviceId}\u0000${cwd}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      projects.push({ deviceId: device.deviceId, path: cwd, addedAt: iso(-120_000) })
+    }
+  }
+  return projects
+}
 
 export class FakeSocket implements SocketLike {
   static instances: FakeSocket[] = []
@@ -98,6 +170,9 @@ export class FakeSocket implements SocketLike {
 export interface FakeApiOptions {
   devices?: DeviceSummary[]
   sessions?: Record<string, SessionInfo[]>
+  /** 显式项目列表；缺省时按会话 cwd 推导（便于旧测试直接有项目）。 */
+  projects?: Project[]
+  projectMode?: 'supported' | 'unsupported'
   updates?: UpdateRecord[]
   artifacts?: ArtifactInfo[]
   config?: ConfigResponse
@@ -112,6 +187,10 @@ export function createFakeApi(options: FakeApiOptions = {}) {
   const sessions: Record<string, SessionInfo[]> = options.sessions ?? {
     'd-1': [makeSession()],
   }
+  const projectServer = createProjectServer(
+    options.projects ?? deriveProjects(devices, sessions),
+    options.projectMode ?? 'supported',
+  )
   let config = options.config ?? makeConfig()
   const gatewayVersion = options.gatewayVersion ?? '0.1.1'
   const gatewayUpdate = options.gatewayUpdate === undefined ? '0.1.2' : options.gatewayUpdate
@@ -160,7 +239,7 @@ export function createFakeApi(options: FakeApiOptions = {}) {
     })),
     setUnauthorizedHandler: vi.fn(),
   }
-  return api
+  return { ...api, projectServer }
 }
 
 export type FakeApi = ReturnType<typeof createFakeApi>
@@ -175,6 +254,7 @@ export function renderApp(api: FakeApi, now = NOW): RenderAppResult {
   render(
     <App
       api={api as unknown as ApiClient}
+      fetch={api.projectServer.fetchImpl}
       createSocket={url => {
         const socket = new FakeSocket(url)
         sockets.push(socket)
@@ -248,26 +328,44 @@ export async function resume(
   return socket
 }
 
+/**
+ * v2：当前项目工作区挂载后会自动为该项目的活动 shell 发起 term.open。
+ * 这里等待并回应第一个终端 attach；需要特定会话时由调用方断言 body。
+ */
 export async function openFirstSession(
   sockets: FakeSocket[],
-  label: RegExp,
+  _label?: RegExp,
   channel = 1,
 ): Promise<FakeSocket> {
-  const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-  const session = await within(sidebar).findByText(label)
-  act(() => {
-    session.click()
-  })
   const socket = sockets[sockets.length - 1]
   if (socket === undefined) throw new Error('socket missing')
   await waitFor(() => expect(socket.pending('term.open')).toBeDefined())
   await act(async () => {
     socket.respond('term.open', { channel })
   })
-  await waitFor(() =>
-    expect(screen.getAllByRole('tab').some(tab => tab.getAttribute('aria-selected') === 'true')).toBe(
-      true,
-    ),
-  )
   return socket
+}
+
+/** 底部 shell 标签条里的终端标签（与编辑器子标签区分）。 */
+export function terminalTabs(): HTMLElement[] {
+  const list = screen.queryByRole('tablist', { name: '项目终端' })
+  return list === null ? [] : within(list).queryAllByRole('tab')
+}
+
+export function terminalTablist(): HTMLElement {
+  return screen.getByRole('tablist', { name: '项目终端' })
+}
+
+/** 点击侧栏项目行（按标题完整路径或可见名称），等待该项目活动 shell attach。 */
+export async function openProject(
+  sockets: FakeSocket[],
+  title: string | RegExp,
+  channel = 1,
+): Promise<FakeSocket> {
+  const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
+  const row = await within(sidebar).findByTitle(title)
+  act(() => {
+    row.click()
+  })
+  return openFirstSession(sockets, undefined, channel)
 }

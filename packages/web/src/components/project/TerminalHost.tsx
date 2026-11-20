@@ -1,13 +1,14 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import type { TerminalTab } from '../../state/appState'
 import { TerminalView } from '../TerminalView'
 
 /**
- * 终端宿主：把「是否显示」与「请求聚焦」拆成两个输入。
+ * 终端宿主：把「是否显示」与「请求聚焦」拆成两个输入，并负责在视图挂载前登记终端。
  *
  * - 不可见时不渲染 `TerminalView`，因此不创建 xterm，也不 attach；
+ * - 视图挂载前先把终端登记到连接层（`addTerminal`），否则 attach 找不到入口；
  * - 切走时 `TerminalView` 卸载，只发 `term.close` 归还 channel（tmux 会话继续运行）；
  * - 再次显示时重新 attach；浏览器本地滚动历史不保留，符合 §8.12「挂载策略」。
  */
@@ -19,7 +20,25 @@ export interface TerminalHostProps {
   focusRequest?: number
 }
 
-export function TerminalHost({ tab, connection, visible, focusRequest = 0 }: TerminalHostProps): ReactNode {
-  if (!visible) return null
+export function TerminalHost({
+  tab,
+  connection,
+  visible,
+  focusRequest = 0,
+}: TerminalHostProps): ReactNode {
+  const [registeredKey, setRegisteredKey] = useState<string | null>(null)
+
+  useEffect(() => {
+    connection.addTerminal({
+      key: tab.key,
+      deviceId: tab.deviceId,
+      session: tab.session,
+      cols: 80,
+      rows: 24,
+    })
+    setRegisteredKey(tab.key)
+  }, [connection, tab.key, tab.deviceId, tab.session])
+
+  if (!visible || registeredKey !== tab.key) return null
   return <TerminalView tab={tab} active connection={connection} focusRequest={focusRequest} />
 }

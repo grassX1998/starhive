@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
-import { makeDevice, makeSession } from './test/fixtures'
+import { makeDevice, makeSession, iso } from './test/fixtures'
 import {
   FakeSocket,
   createFakeApi,
@@ -9,6 +9,8 @@ import {
   renderApp,
   resume,
   subscribe,
+  terminalTablist,
+  terminalTabs,
   waitForMain,
 } from './test/harness'
 
@@ -21,7 +23,8 @@ describe('连接状态机与终端', () => {
     const { sockets } = renderApp(api)
     await waitForMain()
     const first = await subscribe(sockets, [DEVICE])
-    await openFirstSession(sockets, /Claude · starhive/, 1)
+    await openFirstSession(sockets, undefined, 1)
+    expect(terminalTabs()).toHaveLength(1)
 
     act(() => first.serverClose())
     await waitFor(() => expect(screen.getAllByText('重连中…').length).toBeGreaterThan(0))
@@ -38,51 +41,60 @@ describe('连接状态机与终端', () => {
       { deviceId: 'd-1', session: SESSION.name, cols: 80, rows: 24 },
     ])
     await waitFor(() => expect(screen.queryByText('重连中…')).not.toBeInTheDocument())
-    expect(screen.getByRole('tab')).toHaveAttribute('aria-selected', 'true')
+    expect(within(terminalTablist()).getByRole('tab')).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('已关闭的标签不会被 resume 复活', async () => {
-    const shell = makeSession({
-      name: 'shell-mi2p0d-77e1f0',
+  it('收起的 shell 标签不会被 resume 复活', async () => {
+    const shellA = makeSession({
+      name: 'shell-aaa111-bbb222',
       kind: 'shell',
-      cwd: '/home/alpha/workspace',
+      cwd: '/home/alpha/projects/starhive',
+      createdAt: iso(-120_000),
     })
-    const api = createFakeApi({ devices: [DEVICE], sessions: { 'd-1': [SESSION, shell] } })
+    const shellB = makeSession({
+      name: 'shell-ccc333-ddd444',
+      kind: 'shell',
+      cwd: '/home/alpha/projects/starhive',
+      createdAt: iso(-60_000),
+    })
+    const api = createFakeApi({ devices: [DEVICE], sessions: { 'd-1': [shellA, shellB] } })
     const { sockets } = renderApp(api)
     await waitForMain()
     const first = await subscribe(sockets, [DEVICE])
-    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    await within(sidebar).findByText('Claude · starhive')
+    await openFirstSession(sockets, undefined, 1)
+    expect(terminalTabs()).toHaveLength(2)
 
-    await openFirstSession(sockets, /Claude · starhive/, 1)
-    act(() => within(sidebar).getByText('Shell · workspace').click())
-    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(2))
+    // 打开第二个终端，再收起它（会话仍在设备上运行）。
+    const secondTab = terminalTabs()[1]
+    act(() => secondTab?.click())
     await waitFor(() => expect(first.pending('term.open')).toBeDefined())
     await act(async () => {
       first.respond('term.open', { channel: 2 })
     })
-    const openRequests = first.requests().filter(frame => frame.op === 'term.open')
-    expect(openRequests).toHaveLength(2)
-
-    fireEvent.click(screen.getByRole('button', { name: /关闭标签 Claude · starhive/ }))
-    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(1))
+    const selected = terminalTabs().find(tab => tab.getAttribute('aria-selected') === 'true')
+    expect(selected).toBeDefined()
+    act(() => within(selected as HTMLElement).getByRole('button', { name: /^收起终端 / }).click())
+    await waitFor(() => expect(terminalTabs()).toHaveLength(1))
+    // 收起后前一个 shell 重新挂载，等它 attach 完成再断线，确保 resume 能带上它。
+    await waitFor(() => expect(first.pending('term.open')).toBeDefined())
+    await act(async () => {
+      first.respond('term.open', { channel: 3 })
+    })
 
     act(() => first.serverClose())
     const second = await resume(
       sockets,
       {
         devices: [DEVICE],
-        terminals: [{ deviceId: 'd-1', session: shell.name, channel: 6 }],
+        terminals: [{ deviceId: 'd-1', session: shellA.name, channel: 6 }],
       },
       2,
     )
     expect(second.request('resume')?.body.terminals).toEqual([
-      { deviceId: 'd-1', session: shell.name, cols: 80, rows: 24 },
+      { deviceId: 'd-1', session: shellA.name, cols: 80, rows: 24 },
     ])
-    expect(screen.getAllByRole('tab')).toHaveLength(1)
-    expect(
-      within(screen.getByRole('tablist')).queryByText('Claude · starhive'),
-    ).not.toBeInTheDocument()
+    expect(terminalTabs()).toHaveLength(1)
+    expect(screen.getByRole('button', { name: '更多 1' })).toBeInTheDocument()
   })
 
   it('resume 的 failedTerminals 提示会话已结束', async () => {
@@ -90,7 +102,7 @@ describe('连接状态机与终端', () => {
     const { sockets } = renderApp(api)
     await waitForMain()
     const first = await subscribe(sockets, [DEVICE])
-    await openFirstSession(sockets, /Claude · starhive/, 1)
+    await openFirstSession(sockets, undefined, 1)
 
     act(() => first.serverClose())
     await resume(
@@ -114,7 +126,7 @@ describe('连接状态机与终端', () => {
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [DEVICE])
-    await openFirstSession(sockets, /Claude · starhive/, 1)
+    await openFirstSession(sockets, undefined, 1)
 
     act(() => socket.event('term.closed', { channel: 1, reason: 'slow_consumer' }))
     expect(await screen.findByText('输出过快，连接已断开')).toBeInTheDocument()
@@ -132,7 +144,7 @@ describe('连接状态机与终端', () => {
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [DEVICE])
-    await openFirstSession(sockets, /Claude · starhive/, 1)
+    await openFirstSession(sockets, undefined, 1)
 
     act(() => socket.event('term.closed', { channel: 1, reason: 'broker_offline' }))
     expect(await screen.findByText('alpha 已离线，恢复后会自动重连')).toBeInTheDocument()
@@ -152,7 +164,7 @@ describe('连接状态机与终端', () => {
     const { sockets } = renderApp(api)
     await waitForMain()
     const first = await subscribe(sockets, [DEVICE])
-    await openFirstSession(sockets, /Claude · starhive/, 1)
+    await openFirstSession(sockets, undefined, 1)
 
     act(() => first.event('term.closed', { channel: 1, reason: 'slow_consumer' }))
     expect(await screen.findByText('输出过快，连接已断开')).toBeInTheDocument()
@@ -169,26 +181,32 @@ describe('连接状态机与终端', () => {
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [DEVICE])
+    await openFirstSession(sockets, undefined, 1)
 
-    fireEvent.click(screen.getByRole('button', { name: '运行命令' }))
+    const status = screen.getByRole('contentinfo', { name: '状态栏' })
+    fireEvent.click(within(status).getByRole('button', { name: '运行命令' }))
     const input = await screen.findByLabelText('命令')
     fireEvent.change(input, { target: { value: 'df -h' } })
     fireEvent.click(screen.getByRole('button', { name: '运行' }))
 
     await waitFor(() => expect(api.exec).toHaveBeenCalledWith('d-1', { cmd: 'df -h' }))
-    act(() => socket.event('exec.output', {
-      deviceId: 'd-1',
-      execId: 'exec-1',
-      stream: 'stdout',
-      data: 'Filesystem 512G',
-    }))
-    act(() => socket.event('exec.exit', {
-      deviceId: 'd-1',
-      execId: 'exec-1',
-      code: 0,
-      signal: null,
-      reason: 'exited',
-    }))
+    act(() =>
+      socket.event('exec.output', {
+        deviceId: 'd-1',
+        execId: 'exec-1',
+        stream: 'stdout',
+        data: 'Filesystem 512G',
+      }),
+    )
+    act(() =>
+      socket.event('exec.exit', {
+        deviceId: 'd-1',
+        execId: 'exec-1',
+        code: 0,
+        signal: null,
+        reason: 'exited',
+      }),
+    )
 
     expect(await screen.findByText(/Filesystem 512G/)).toBeInTheDocument()
     expect(await screen.findByText(/已完成 · 退出码 0/)).toBeInTheDocument()
@@ -206,8 +224,10 @@ describe('连接状态机与终端', () => {
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [DEVICE])
+    await openFirstSession(sockets, undefined, 1)
 
-    fireEvent.click(screen.getByRole('button', { name: '运行命令' }))
+    const status = screen.getByRole('contentinfo', { name: '状态栏' })
+    fireEvent.click(within(status).getByRole('button', { name: '运行命令' }))
     fireEvent.change(await screen.findByLabelText('命令'), { target: { value: 'echo hi' } })
     fireEvent.click(screen.getByRole('button', { name: '运行' }))
     await waitFor(() => expect(api.exec).toHaveBeenCalled())

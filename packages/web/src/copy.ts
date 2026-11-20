@@ -428,7 +428,9 @@ export const EDITOR_UI = {
   closeDirtyBody: '关闭前可以先保存，或放弃这次修改。',
   closeTabBody: '关闭前可以保存全部改动，或放弃这次修改。',
   dockTitle: '对话面板',
-  referenceHint: '在右侧对话中引用当前文件',
+  referenceHint: '在左侧对话中引用当前文件',
+  showTree: '显示文件树',
+  hideTree: '隐藏文件树',
 } as const
 
 export const FILE_TREE_UI = {
@@ -547,6 +549,99 @@ export const SIDEBAR_UI = {
   offline: '设备离线',
 } as const
 
+// ---------------------------------------------------------------------------
+// v2 项目工作区（DESIGN.md §8）
+// ---------------------------------------------------------------------------
+
+export const PROJECT_UI = {
+  deviceTreeLabel: '设备',
+  noProjects: '还没有项目',
+  openFolder: '打开文件夹',
+  folderTooltip: '打开文件夹并加为项目',
+  projectRowHint: '单击进入项目',
+  discover: (count: number, path: string): string => `发现 ${count} 个会话位于 ${path}`,
+  addAsProject: '加为项目',
+  dismissSuggestion: '忽略这条建议',
+  otherSessions: (count: number): string => `其他会话 (${count})`,
+  notInProject: '这个会话不属于任何项目',
+  openAsProject: (path: string): string => `在 ${path} 打开为项目`,
+  homeNotProject: '工作目录是主目录，不建议作为项目',
+  orphanGroup: '本地未保存',
+  orphanHint: (path: string): string => `项目已从列表移除，本地修改仍保留：${path}`,
+  orphanDeletedHint: (path: string): string => `设备已移除，仍可复制这里的文本：${path}`,
+  statusPending: '有对话等待你的确认',
+  statusDisconnected: '终端已断开',
+  statusDirty: '有未保存的更改',
+  statusRunning: '对话进行中',
+  projectMenu: '项目操作',
+  copyPath: '复制路径',
+  copiedPath: (path: string): string => `已复制 ${path}`,
+  removeProject: '从列表移除',
+  openTerminal: '在此打开新终端',
+  removeTitle: (name: string): string => `从列表移除「${name}」？`,
+  removeBody: '只会从项目列表移除，不会结束设备上的会话，也不会删除对话或文件。',
+  removeDirtyBody: '这个项目还有未保存的修改。可以先保存、放弃修改，或取消。',
+  removeSave: '保存并移除',
+  removeDiscard: '放弃修改并移除',
+  removeCancel: '取消',
+  addProjectFailed: '添加项目没有完成，请稍后再试',
+  removeProjectFailed: '移除项目没有完成，请稍后再试',
+  projectUnsupported: '这台 starhive 服务还不支持项目列表，请更新后再试',
+  removedBanner: '项目已从列表移除，你的未保存修改仍保留在这里',
+  deviceDeletedBanner: '设备已移除，仍可复制这里的文本',
+  deviceOfflineBanner: '设备离线，恢复后可以继续保存',
+  sameNameHint: (parent: string): string => parent,
+} as const
+
+export const WORKSPACE_UI = {
+  sidebarShow: '显示侧栏',
+  noFile: '从左侧文件树打开文件',
+  placeholder: '从左侧文件树打开文件开始编辑',
+} as const
+
+export const SHELL_UI = {
+  label: '终端',
+  tablist: '项目终端',
+  newShell: '新建终端',
+  newShellTitle: (alt: string): string => `新建终端（${alt}T）`,
+  more: (count: number): string => `更多 ${count}`,
+  moreTitle: '收起过的终端，会话仍在运行',
+  collapse: '收起终端',
+  expand: '展开终端',
+  closeTab: (label: string): string => `收起终端 ${label}`,
+  closeTabTitle: '收起标签，会话会继续在设备上运行',
+  ended: '会话已结束',
+  reopen: (label: string): string => `打开 ${label}`,
+  engineMenu: '新建终端会话',
+  emptyTitle: (name: string): string => `在 ${name} 中打开终端`,
+  emptyHint: '这个项目还没有终端',
+  hiddenEmpty: '终端标签都已收起，会话仍在运行',
+  create: (kind: string): string => `新建 ${kind} 终端`,
+  endSession: '在设备上结束会话…',
+  endedNotice: '这个会话已在设备上结束',
+} as const
+
+export const CHAT_COLUMN_UI = {
+  label: '对话',
+  title: '对话',
+  switchTitle: '切换或新建对话',
+  newChat: '新建对话',
+  collapse: '收起对话列',
+  expand: '展开对话',
+  focusInput: '聚焦对话输入框',
+  projectChats: '本项目的对话',
+  newInProject: (name: string): string => `新建对话（在 ${name} 中）`,
+  notInstalled: '未安装',
+  needsUpdateGroup: '图形对话即将上线，暂时可以在底部终端里运行',
+  emptyTitle: '和 AI 一起处理这个项目',
+  emptyHint: (path: string): string => `对话在 ${path} 中进行`,
+  comingSoon: '图形对话即将上线',
+  comingSoonBody: '上线后可以在这里阅读分析、审查改动，并把建议一键应用到编辑器。',
+  unavailableBody: '暂时可以在底部终端里运行 Claude、Codex 或 OpenCode，文件和编辑照常可用。',
+  agentRunning: '对话进行中',
+  pendingApproval: '有对话等待你的确认',
+} as const
+
 export const APP_UI = {
   reconnectWait: '正在重新连接，稍候…',
   deviceOffline: '设备离线，恢复后再试',
@@ -582,6 +677,7 @@ export const APP_UI = {
   copyFolderPath: '复制文件夹路径',
   closeTab: '关闭标签',
   closeOthers: '关闭其他标签',
+  terminalEndedNotice: '这个会话已在设备上结束',
   endSession: '在设备上结束会话…',
   operationFailed: '操作没有完成，请稍后再试',
 } as const

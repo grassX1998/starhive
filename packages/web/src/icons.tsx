@@ -80,6 +80,8 @@ const PATHS = {
   ),
   run: <path d="M5 3.5l7 4.5-7 4.5z" />,
   stop: <rect x="4" y="4" width="8" height="8" rx="1.2" />,
+  min: <path d="M3.5 8h9" />,
+  collapse: <path d="M10 4L6 8l4 4" />,
   panel: (
     <>
       <rect x="2" y="2.5" width="12" height="11" rx="2" />

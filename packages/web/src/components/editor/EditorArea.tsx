@@ -61,7 +61,9 @@ export interface EditorAreaProps {
   activeDocId: string | null
   connectionOpen: boolean
   canWrite: boolean
-  dockOpen: boolean
+  /** 文件树列折叠时在子标签栏左端显示呼出按钮。 */
+  treeHidden?: boolean
+  onShowTree?: () => void
   onActivateDoc: (id: string) => void
   onCloseDoc: (id: string) => void
   onChangeDoc: (id: string, content: string) => void
@@ -74,7 +76,6 @@ export interface EditorAreaProps {
   onExternalKeep: (id: string) => void
   onResolveConflictMine: (id: string) => Promise<boolean>
   onResolveConflictTheirs: (id: string) => void
-  onToggleDock: () => void
   onReferenceFile: (doc: FileDoc) => void
 }
 
@@ -83,8 +84,14 @@ export interface EditorAreaHandle {
   requestCloseActive: () => void
 }
 
-function breadcrumb(path: string): string[] {
-  return path.split('/').filter(part => part !== '')
+/** 路径条分段：在项目根目录之下时从根目录名开始，避免长绝对路径挤掉文件名。 */
+function breadcrumb(path: string, rootPath: string): string[] {
+  const root = rootPath.replace(/\/+$/, '')
+  const relative =
+    root !== '' && path.startsWith(`${root}/`)
+      ? `${root.split('/').pop() ?? ''}/${path.slice(root.length + 1)}`
+      : path
+  return relative.split('/').filter(part => part !== '')
 }
 
 export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function EditorArea(
@@ -136,6 +143,17 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
   return (
     <section className="editor-area" aria-label={EDITOR_UI.areaLabel}>
       <div className="ed-subtabs" role="tablist" aria-label={EDITOR_UI.openFiles}>
+        {props.treeHidden === true && props.onShowTree !== undefined ? (
+          <button
+            type="button"
+            className="ib tree-btn"
+            title={EDITOR_UI.showTree}
+            aria-label={EDITOR_UI.showTree}
+            onClick={props.onShowTree}
+          >
+            <Icon name="folder" />
+          </button>
+        ) : null}
         {props.docs.map(item => {
           const active = item.id === props.activeDocId
           const itemDirty = isFileDirty(item)
@@ -186,23 +204,13 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
           {EDITOR_UI.save}
           <kbd>{SAVE_KEY}</kbd>
         </button>
-        <button
-          type="button"
-          className={`ib dock-btn${props.dockOpen ? ' on' : ''}`}
-          title={EDITOR_UI.dockTitle}
-          aria-label={EDITOR_UI.dockTitle}
-          aria-pressed={props.dockOpen}
-          onClick={props.onToggleDock}
-        >
-          <Icon name="panel" />
-        </button>
       </div>
 
       <div className="ed-pathbar">
         <span className="crumbs" title={doc?.path}>
           {doc === undefined
             ? EDITOR_UI.noFile
-            : breadcrumb(doc.path).map((part, index, list) => (
+            : breadcrumb(doc.path, props.rootPath).map((part, index, list) => (
                 <span key={`${part}-${index}`}>
                   {index === list.length - 1 ? <b>{part}</b> : part}
                   {index === list.length - 1 ? null : <span className="sep">/</span>}

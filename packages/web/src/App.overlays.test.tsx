@@ -7,6 +7,7 @@ import {
   openFirstSession,
   renderApp,
   subscribe,
+  terminalTabs,
   waitForMain,
 } from './test/harness'
 
@@ -65,26 +66,96 @@ describe('快捷键与浮层', () => {
     expect(await screen.findByRole('dialog', { name: '命令面板' })).toBeInTheDocument()
   })
 
-  it('Alt+T 打开新会话，Alt+W 关闭当前标签', async () => {
-    const api = createFakeApi({ devices: [DEVICE], sessions: { 'd-1': [SESSION] } })
+  it('Alt+T 项目内直接新建 shell；Alt+W 收起当前 shell', async () => {
+    const api = createFakeApi({
+      devices: [DEVICE],
+      sessions: { 'd-1': [SESSION] },
+      projects: [{ deviceId: 'd-1', path: '/home/alpha/projects/starhive', addedAt: '2026-11-20T00:00:00.000Z' }],
+    })
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [DEVICE])
     await openFirstSession(sockets, /Claude · starhive/, 1)
 
     press(document.body, 't', 'KeyT', { altKey: true })
-    expect(await screen.findByRole('dialog', { name: '新会话' })).toBeInTheDocument()
-    press(document.body, 'Escape', 'Escape')
     await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: '新会话' })).not.toBeInTheDocument(),
+      expect(api.createSession).toHaveBeenCalledWith('d-1', {
+        kind: 'shell',
+        cwd: '/home/alpha/projects/starhive',
+      }),
     )
+    expect(screen.queryByRole('dialog', { name: '新会话' })).not.toBeInTheDocument()
+    await waitFor(() => expect(socket.pending('term.open')).toBeDefined())
+    await act(async () => {
+      socket.respond('term.open', { channel: 2 })
+    })
+    await waitFor(() => expect(terminalTabs()).toHaveLength(2))
 
-    press(document.body, 'w', 'KeyW', { altKey: true })
-    await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
-    expect(socket.request('term.close')?.body).toEqual({ channel: 1 })
+    const activeTab = terminalTabs().find(tab => tab.getAttribute('aria-selected') === 'true')
+    expect(activeTab).toBeDefined()
+    act(() => activeTab?.focus())
+    press(activeTab as HTMLElement, 'w', 'KeyW', { altKey: true })
+
+    await waitFor(() => expect(terminalTabs()).toHaveLength(1))
+    expect(socket.request('term.close')?.body).toEqual({ channel: 2 })
+    expect(api.killSession).not.toHaveBeenCalled()
   })
 
-  it('Alt+B 隐藏侧边栏，Alt+2 切换到第二个标签', async () => {
+  it('Alt+T 项目外打开新会话对话框', async () => {
+    const loose = makeSession({ name: 'shell-loose1', kind: 'shell', cwd: '/home/alpha' })
+    const api = createFakeApi({ devices: [DEVICE], sessions: { 'd-1': [loose] } })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    const socket = await subscribe(sockets, [DEVICE])
+
+    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
+    fireEvent.click(await within(sidebar).findByText('其他会话 (1)'))
+    fireEvent.click(within(sidebar).getByText('shell-loose1'))
+    await waitFor(() => expect(socket.pending('term.open')).toBeDefined())
+    await act(async () => {
+      socket.respond('term.open', { channel: 1 })
+    })
+
+    press(document.body, 't', 'KeyT', { altKey: true })
+    const dialog = await screen.findByRole('dialog', { name: '新会话' })
+    expect(within(dialog).getByLabelText('工作目录')).toHaveValue('/home/alpha')
+  })
+
+  it('Alt+J 项目内折叠/展开底部终端，不打开运行命令面板', async () => {
+    const api = createFakeApi({ devices: [DEVICE], sessions: { 'd-1': [SESSION] } })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    const socket = await subscribe(sockets, [DEVICE])
+    await openFirstSession(sockets, /Claude · starhive/, 1)
+
+    const panel = () => document.querySelector('.shell-panel')
+    expect(panel()).not.toHaveClass('collapsed')
+    press(document.body, 'j', 'KeyJ', { altKey: true })
+    expect(panel()).toHaveClass('collapsed')
+    expect(screen.queryByLabelText('命令')).not.toBeInTheDocument()
+    press(document.body, 'j', 'KeyJ', { altKey: true })
+    expect(panel()).not.toHaveClass('collapsed')
+  })
+
+  it('Alt+J 项目外保持「运行命令」原义', async () => {
+    const loose = makeSession({ name: 'shell-loose1', kind: 'shell', cwd: '/home/alpha' })
+    const api = createFakeApi({ devices: [DEVICE], sessions: { 'd-1': [loose] } })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    const socket = await subscribe(sockets, [DEVICE])
+    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
+    fireEvent.click(await within(sidebar).findByText('其他会话 (1)'))
+    fireEvent.click(within(sidebar).getByText('shell-loose1'))
+    await waitFor(() => expect(socket.pending('term.open')).toBeDefined())
+    await act(async () => {
+      socket.respond('term.open', { channel: 1 })
+    })
+
+    press(document.body, 'j', 'KeyJ', { altKey: true })
+    expect(await screen.findByLabelText('命令')).toBeInTheDocument()
+  })
+
+  it('Alt+B 隐藏侧边栏，Alt+2 切换到第二个项目', async () => {
     const api = createFakeApi({
       devices: [DEVICE],
       sessions: { 'd-1': [SESSION, SHELL] },
@@ -92,19 +163,16 @@ describe('快捷键与浮层', () => {
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [DEVICE])
-    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    await within(sidebar).findByText('Claude · starhive')
-
     await openFirstSession(sockets, /Claude · starhive/, 1)
-    act(() => within(sidebar).getByText('Shell · workspace').click())
+
+    press(document.body, '2', 'Digit2', { altKey: true })
     await waitFor(() => expect(socket.pending('term.open')).toBeDefined())
     await act(async () => {
       socket.respond('term.open', { channel: 2 })
     })
-    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(2))
-
-    press(document.body, '2', 'Digit2', { altKey: true })
-    await waitFor(() => expect(screen.getAllByRole('tab')[1]).toHaveAttribute('aria-selected', 'true'))
+    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
+    const second = within(sidebar).getByText('workspace', { selector: '.lbl' }).closest('.row')
+    expect(second).toHaveClass('sel')
 
     press(document.body, 'b', 'KeyB', { altKey: true })
     expect(document.querySelector('.app')).toHaveClass('noside')
@@ -139,7 +207,8 @@ describe('快捷键与浮层', () => {
     expectNoInternalWords()
     fireEvent.click(within(info).getByRole('button', { name: '关闭' }))
 
-    fireEvent.click(screen.getByRole('button', { name: /版本与更新/ }))
+    const status = screen.getByRole('contentinfo', { name: '状态栏' })
+    fireEvent.click(within(status).getByRole('button', { name: /版本与更新/ }))
     const prefs = await screen.findByRole('dialog', { name: '设置' })
     expect(within(prefs).getByText('通用')).toBeInTheDocument()
     expectNoInternalWords()

@@ -1,9 +1,10 @@
-import type { DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
+import type { DeviceSummary, Project, SessionInfo, SessionKind } from '@starhive/protocol'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import {
   KIND_LABEL,
   SESSION_KIND_ORDER,
+  basename,
   deviceCapAvailable,
   sessionDisplayName,
   sessionDisplayNames,
@@ -14,6 +15,7 @@ import {
 import { Icon, type IconName } from '../icons'
 import { isMac } from '../hooks/useHotkeys'
 import type { PrefsPane } from '../state/appState'
+import { keyForProject } from '../state/workspaceState'
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
 const ALT = isMac() ? '⌥' : 'Alt+'
@@ -31,10 +33,12 @@ interface PaletteItem {
 export interface CommandPaletteProps {
   devices: DeviceSummary[]
   sessions: Record<string, SessionInfo[]>
+  projects?: Project[]
   connection: ConnectionPhase
   /** 快速创建会落到哪个设备（与 ⌥T 的逻辑一致），用于判断工具可用性。 */
   activeDeviceId?: string
   onClose: () => void
+  onActivateProject?: (key: string) => void
   onOpenSession: (deviceId: string, session: SessionInfo) => void
   onQuickCreate: (kind: SessionKind) => void
   onOpenFolder: (deviceId?: string) => void
@@ -67,6 +71,18 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
       online.find(
         device => device.deviceId === props.activeDeviceId && deviceCapAvailable(device, 'fs'),
       ) ?? online.find(device => deviceCapAvailable(device, 'fs'))
+    for (const project of props.projects ?? []) {
+      const hostname =
+        props.devices.find(device => device.deviceId === project.deviceId)?.hostname ??
+        project.deviceId
+      result.push({
+        group: '项目',
+        icon: 'folder',
+        title: basename(project.path),
+        meta: `${hostname} · ${project.path}`,
+        run: () => props.onActivateProject?.(keyForProject(project)),
+      })
+    }
     for (const device of props.devices) {
       const list = props.sessions[device.deviceId] ?? []
       const labels = sessionDisplayNames(list)
@@ -110,7 +126,6 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
         group: '操作',
         icon: 'run',
         title: '在设备上运行命令…',
-        shortcut: `${ALT}J`,
         run: props.onRunPanel,
       },
       { group: '操作', icon: 'plus', title: '添加设备', run: props.onAddDevice },
