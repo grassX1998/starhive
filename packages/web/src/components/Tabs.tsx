@@ -1,5 +1,6 @@
 import type { DeviceSummary } from '@starhive/protocol'
-import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
+import { useEffect, useRef } from 'react'
+import type { MouseEvent as ReactMouseEvent, ReactNode, WheelEvent as ReactWheelEvent } from 'react'
 
 import type { ConnectionPhase } from '../copy'
 import { Icon } from '../icons'
@@ -39,6 +40,21 @@ export interface TabsProps {
 
 export function Tabs(props: TabsProps): ReactNode {
   const { tabs, activeTab, devices, connection } = props
+  const stripRef = useRef<HTMLDivElement>(null)
+
+  // 标签多到放不下时只在条内横向滚动（不显示滚动条），并保证当前标签始终可见
+  useEffect(() => {
+    if (!activeTab) return
+    const el = stripRef.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(activeTab)}"]`)
+    el?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [activeTab, tabs.length])
+
+  const onStripWheel = (event: ReactWheelEvent<HTMLDivElement>): void => {
+    const strip = stripRef.current
+    if (!strip || event.deltaY === 0 || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
+    strip.scrollLeft += event.deltaY
+  }
+
   if (tabs.length === 0) return null
   return (
     <div className="tabs" role="tablist" aria-label="终端标签">
@@ -53,51 +69,53 @@ export function Tabs(props: TabsProps): ReactNode {
           <Icon name="side" />
         </button>
       )}
-      {tabs.map(tab => {
-        const hostname = devices.find(device => device.deviceId === tab.deviceId)?.hostname ?? tab.deviceId
-        return (
-          <div
-            key={tab.key}
-            className={`tab${tab.key === activeTab ? ' on' : ''}`}
-            role="tab"
-            aria-selected={tab.key === activeTab}
-            tabIndex={0}
-            title={`${tab.displayName} · ${hostname} · ${tab.cwd}`}
-            onClick={() => props.onActivate(tab.key)}
-            onKeyDown={event => {
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault()
-                props.onActivate(tab.key)
-              }
-            }}
-            onAuxClick={event => {
-              if (event.button === 1) {
-                event.preventDefault()
-                props.onClose(tab.key)
-              }
-            }}
-            onContextMenu={event => props.onTabMenu(event, tab.key)}
-          >
-            <Icon name={tab.kind} />
-            <TabDot tab={tab} connection={connection} />
-            <span className="t">{tab.displayName}</span>
-            <span className="dev small">{hostname}</span>
-            <button
-              type="button"
-              className="ib x"
-              title={`关闭标签（${ALT}W）· 会话会继续在设备上运行`}
-              aria-label={`关闭标签 ${tab.displayName} · 会话会继续在设备上运行`}
-              onClick={event => {
-                event.stopPropagation()
-                props.onClose(tab.key)
+      <div ref={stripRef} className="tab-strip" onWheel={onStripWheel}>
+        {tabs.map(tab => {
+          const hostname = devices.find(device => device.deviceId === tab.deviceId)?.hostname ?? tab.deviceId
+          return (
+            <div
+              key={tab.key}
+              data-key={tab.key}
+              className={`tab${tab.key === activeTab ? ' on' : ''}`}
+              role="tab"
+              aria-selected={tab.key === activeTab}
+              tabIndex={0}
+              title={`${tab.displayName} · ${hostname} · ${tab.cwd}`}
+              onClick={() => props.onActivate(tab.key)}
+              onKeyDown={event => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  props.onActivate(tab.key)
+                }
               }}
+              onAuxClick={event => {
+                if (event.button === 1) {
+                  event.preventDefault()
+                  props.onClose(tab.key)
+                }
+              }}
+              onContextMenu={event => props.onTabMenu(event, tab.key)}
             >
-              <Icon name="x" />
-            </button>
-          </div>
-        )
-      })}
-      <span className="grow" />
+              <Icon name={tab.kind} />
+              <TabDot tab={tab} connection={connection} />
+              <span className="t">{tab.displayName}</span>
+              <span className="dev small">{hostname}</span>
+              <button
+                type="button"
+                className="ib x"
+                title={`关闭标签（${ALT}W）· 会话会继续在设备上运行`}
+                aria-label={`关闭标签 ${tab.displayName} · 会话会继续在设备上运行`}
+                onClick={event => {
+                  event.stopPropagation()
+                  props.onClose(tab.key)
+                }}
+              >
+                <Icon name="x" />
+              </button>
+            </div>
+          )
+        })}
+      </div>
       <button
         type="button"
         className="ib"

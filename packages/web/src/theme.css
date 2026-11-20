@@ -433,15 +433,29 @@ button.row {
   padding: 0 6px;
   background: #ececef;
   border-bottom: 1px solid var(--line);
-  overflow-x: auto;
+  overflow: hidden;
   flex: none;
+}
+.tab-strip {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.tab-strip::-webkit-scrollbar {
+  display: none;
 }
 .tab {
   display: flex;
   align-items: center;
   gap: 7px;
   height: 32px;
-  min-width: 140px;
+  min-width: 96px;
   max-width: 280px;
   padding: 0 6px 0 12px;
   border: 0;
@@ -450,7 +464,7 @@ button.row {
   color: var(--muted);
   cursor: default;
   user-select: none;
-  flex: 0 0 auto;
+  flex: 0 1 240px;
   white-space: nowrap;
   overflow: hidden;
 }
@@ -470,7 +484,8 @@ button.row {
   white-space: nowrap;
 }
 .tab .dev {
-  flex: 0 1 auto;
+  /* 标签变窄时设备名先让出空间，会话名尽量保留 */
+  flex: 0 1000 auto;
   min-width: 0;
   max-width: 92px;
   overflow: hidden;
@@ -495,10 +510,8 @@ button.row {
   background: rgba(255, 255, 255, 0.12);
   color: #fff;
 }
-.tabs .grow {
-  flex: 1;
-}
 .tabs .ib {
+  flex: none;
   margin-bottom: 5px;
 }
 .work {
