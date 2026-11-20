@@ -1,4 +1,10 @@
-import type { DeviceSummary, SessionInfo, SessionKind, UpdateRecord } from '@starhive/protocol'
+import type {
+  ChatEngine,
+  DeviceSummary,
+  SessionInfo,
+  SessionKind,
+  UpdateRecord,
+} from '@starhive/protocol'
 import {
   useCallback,
   useEffect,
@@ -13,14 +19,17 @@ import {
 import { ApiClient, fileToBase64, fileToText, isApiError } from './api/client'
 import type { BrokerConfigParams } from './api/types'
 import { AddDeviceDialog } from './components/AddDeviceDialog'
+import { ChatWorkspace } from './components/chat/ChatWorkspace'
 import { CommandPalette } from './components/CommandPalette'
 import { ContextMenu, type MenuEntry, type MenuState } from './components/ContextMenu'
 import { DeviceInfoDialog } from './components/DeviceInfoDialog'
+import { EditorWorkspace, type EditorGuard } from './components/editor/EditorWorkspace'
 import { EmptyState } from './components/EmptyState'
 import { ExecPanel } from './components/ExecPanel'
 import { Login } from './components/Login'
 import { Modal } from './components/Modal'
 import { NewSessionDialog } from './components/NewSessionDialog'
+import { OpenFolderDialog } from './components/OpenFolderDialog'
 import { SettingsWindow } from './components/SettingsWindow'
 import { Sidebar } from './components/Sidebar'
 import { StatusBar } from './components/StatusBar'
@@ -28,7 +37,13 @@ import { Tabs } from './components/Tabs'
 import { TerminalView } from './components/TerminalView'
 import { ToastList } from './components/Toasts'
 import {
+  APP_UI,
+  KIND_LABEL,
   apiErrorText,
+  basename,
+  chatEntryUnavailableText,
+  deviceCapAvailable,
+  folderEntryUnavailableText,
   networkErrorText,
   sessionDisplayName,
   sessionDisplayNames,
@@ -48,13 +63,19 @@ import {
 import { useHotkeys } from './hooks/useHotkeys'
 import { Icon } from './icons'
 import {
+  chatTabKey,
+  editorTabKey,
   initialAppState,
   reducer,
   tabKey,
+  tabLabel,
+  type ChatTab,
+  type EditorTab,
   type ExecRun,
   type ModalState,
   type PrefsPane,
   type Tab,
+  type TerminalTab,
 } from './state/appState'
 import {
   clearTabs,
@@ -90,6 +111,8 @@ export function App(props: AppProps): ReactNode {
   const [creating, setCreating] = useState<{ deviceId: string; kind: SessionKind } | null>(null)
   const [removingDevice, setRemovingDevice] = useState<string | null>(null)
   const [connection, setConnection] = useState<UiConnection | null>(null)
+  const [dirtyEditors, setDirtyEditors] = useState<Record<string, boolean>>({})
+  const [closingEditor, setClosingEditor] = useState(false)
 
   const apiRef = useRef<ApiClient | null>(null)
   if (apiRef.current === null) apiRef.current = props.api ?? new ApiClient()
@@ -105,6 +128,7 @@ export function App(props: AppProps): ReactNode {
   const inFlightSessions = useRef(new Set<string>())
   const lastStatusRef = useRef(new Map<string, string>())
   const execSeq = useRef(0)
+  const editorGuards = useRef(new Map<string, EditorGuard>())
 
   const showToast = useCallback(
     (message: string, actionLabel?: string, action?: () => void) => {
@@ -112,6 +136,17 @@ export function App(props: AppProps): ReactNode {
     },
     [],
   )
+
+  const registerEditorGuard = useCallback((key: string, guard: EditorGuard | null): void => {
+    if (guard === null) editorGuards.current.delete(key)
+    else editorGuards.current.set(key, guard)
+  }, [])
+
+  const onEditorDirtyChange = useCallback((key: string, dirty: boolean): void => {
+    setDirtyEditors(current =>
+      current[key] === dirty ? current : { ...current, [key]: dirty },
+    )
+  }, [])
 
   useEffect(() => {
     const timer = setInterval(() => setClock(now()), 30_000)
@@ -362,6 +397,7 @@ export function App(props: AppProps): ReactNode {
           if (
             event.status === 'gone' &&
             tab !== undefined &&
+            tab.type === 'terminal' &&
             (event.reason === 'session_gone' || event.error?.code === 'NOT_FOUND')
           ) {
             dispatch({ type: 'remove-session', deviceId: tab.deviceId, name: tab.session })
@@ -413,6 +449,7 @@ export function App(props: AppProps): ReactNode {
     connectionRef.current = conn
     setConnection(conn)
     for (const tab of stateRef.current.tabs) {
+      if (tab.type !== 'terminal') continue
       conn.addTerminal({
         key: tab.key,
         deviceId: tab.deviceId,
@@ -441,8 +478,31 @@ export function App(props: AppProps): ReactNode {
     for (const item of persisted) {
       const device = state.devices.find(entry => entry.deviceId === item.deviceId)
       if (device === undefined) continue
+      if (item.type === 'editor') {
+        tabs.push({
+          type: 'editor',
+          key: editorTabKey(item.deviceId, item.rootPath),
+          deviceId: item.deviceId,
+          rootPath: item.rootPath,
+          label: item.label,
+        })
+        continue
+      }
+      if (item.type === 'chat') {
+        tabs.push({
+          type: 'chat',
+          key: chatTabKey(item.deviceId, item.chatId),
+          deviceId: item.deviceId,
+          chatId: item.chatId,
+          engine: item.engine,
+          cwd: item.cwd,
+          label: item.label,
+        })
+        continue
+      }
       const key = tabKey(item.deviceId, item.session)
       tabs.push({
+        type: 'terminal',
         key,
         deviceId: item.deviceId,
         session: item.session,
@@ -494,7 +554,8 @@ export function App(props: AppProps): ReactNode {
       dispatch({ type: 'activate-tab', key })
       return
     }
-    const tab: Tab = {
+    const tab: TerminalTab = {
+      type: 'terminal',
       key,
       deviceId,
       session: session.name,
@@ -526,14 +587,155 @@ export function App(props: AppProps): ReactNode {
     [openTab, showToast],
   )
 
-  const closeTab = useCallback((key: string): void => {
+  const canWrite = state.connection === 'open' && !state.gatewayUpdating
+
+  const forceCloseTab = useCallback((key: string): void => {
     const tab = stateRef.current.tabs.find(item => item.key === key)
     if (tab === undefined) return
-    connectionRef.current?.removeTerminal(key, true)
+    if (tab.type === 'terminal') connectionRef.current?.removeTerminal(key, true)
+    editorGuards.current.delete(key)
+    setDirtyEditors(current => {
+      if (current[key] === undefined) return current
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
     dispatch({ type: 'close-tab', key })
   }, [])
 
-  const canWrite = state.connection === 'open' && !state.gatewayUpdating
+  const openEditorTab = useCallback(
+    (deviceId: string, rootPath: string): void => {
+      const device = stateRef.current.devices.find(item => item.deviceId === deviceId)
+      if (device === undefined || device.status !== 'online') {
+        showToast(APP_UI.deviceOffline)
+        return
+      }
+      if (!deviceCapAvailable(device, 'fs')) {
+        showToast(APP_UI.deviceOutdatedFolder(device.hostname))
+        return
+      }
+      if (connectionRef.current === null || !connectionRef.current.isOpen) {
+        showToast(APP_UI.reconnectWait)
+        return
+      }
+      const key = editorTabKey(deviceId, rootPath)
+      if (stateRef.current.tabs.some(tab => tab.key === key)) {
+        dispatch({ type: 'activate-tab', key })
+        return
+      }
+      const tab: EditorTab = {
+        type: 'editor',
+        key,
+        deviceId,
+        rootPath,
+        label: basename(rootPath),
+      }
+      dispatch({ type: 'open-tab', tab })
+    },
+    [showToast],
+  )
+
+  const openFolder = useCallback(
+    (deviceId?: string, path?: string): void => {
+      const devices = stateRef.current.devices
+      const active = stateRef.current.tabs.find(tab => tab.key === stateRef.current.activeTab)
+      const target =
+        devices.find(item => item.deviceId === deviceId) ??
+        devices.find(item => item.deviceId === active?.deviceId) ??
+        devices.find(item => item.status === 'online')
+      if (target === undefined) {
+        dispatch({ type: 'modal', modal: { type: 'add-device' } })
+        return
+      }
+      if (target.status !== 'online') {
+        showToast(APP_UI.deviceOffline)
+        return
+      }
+      if (!deviceCapAvailable(target, 'fs')) {
+        showToast(APP_UI.deviceOutdatedFolder(target.hostname))
+        return
+      }
+      const rootPath = path ?? cwdForDevice(target.deviceId)
+      if (rootPath.trim() === '') {
+        dispatch({ type: 'modal', modal: { type: 'open-folder', deviceId: target.deviceId } })
+        return
+      }
+      openEditorTab(target.deviceId, rootPath.trim())
+    },
+    [cwdForDevice, openEditorTab, showToast],
+  )
+
+  const openFolderDialog = useCallback(
+    (deviceId?: string): void => {
+      if (!canWrite) {
+        showToast(APP_UI.reconnectWait)
+        return
+      }
+      dispatch({ type: 'modal', modal: { type: 'open-folder', deviceId } })
+    },
+    [canWrite, showToast],
+  )
+
+  const openChat = useCallback(
+    (deviceId: string | undefined, engine: ChatEngine): void => {
+      const devices = stateRef.current.devices
+      const active = stateRef.current.tabs.find(tab => tab.key === stateRef.current.activeTab)
+      const target =
+        devices.find(item => item.deviceId === deviceId) ??
+        devices.find(item => item.deviceId === active?.deviceId && item.status === 'online') ??
+        devices.find(item => item.status === 'online')
+      if (target === undefined) {
+        showToast(APP_UI.noOnlineDevice)
+        return
+      }
+      if (!deviceCapAvailable(target, 'chat')) {
+        showToast(APP_UI.deviceOutdatedChat(target.hostname))
+        return
+      }
+      if (!sessionKindAvailable(target, engine)) {
+        showToast(sessionKindMissingText(engine) ?? APP_UI.cannotCreateChat)
+        return
+      }
+      if (target.status !== 'online') {
+        showToast(APP_UI.deviceOffline)
+        return
+      }
+      const chatId = `preview${engine}`.slice(0, 12)
+      const key = chatTabKey(target.deviceId, chatId)
+      if (stateRef.current.tabs.some(tab => tab.key === key)) {
+        dispatch({ type: 'activate-tab', key })
+        return
+      }
+      const cwd = cwdForDevice(target.deviceId)
+      const tab: ChatTab = {
+        type: 'chat',
+        key,
+        deviceId: target.deviceId,
+        chatId,
+        engine,
+        cwd,
+        label: `${KIND_LABEL[engine]} · ${basename(cwd)}`,
+      }
+      dispatch({ type: 'open-tab', tab })
+    },
+    [cwdForDevice, showToast],
+  )
+
+  const closeTab = useCallback(
+    (key: string): void => {
+      const tab = stateRef.current.tabs.find(item => item.key === key)
+      if (tab === undefined) return
+      if (tab.type === 'editor') {
+        const guard = editorGuards.current.get(key)
+        if (guard?.hasDirty() === true) {
+          dispatch({ type: 'modal', modal: { type: 'close-editor', key } })
+          return
+        }
+      }
+      forceCloseTab(key)
+    },
+    [forceCloseTab],
+  )
 
   const newSession = useCallback(
     (deviceId?: string): void => {
@@ -620,7 +822,7 @@ export function App(props: AppProps): ReactNode {
     (kind: SessionKind): void => {
       const devices = stateRef.current.devices.filter(device => device.status === 'online')
       if (devices.length === 0) {
-        showToast('当前没有在线设备，先添加一台吧')
+        showToast(APP_UI.noOnlineDevice)
         return
       }
       const active = stateRef.current.tabs.find(tab => tab.key === stateRef.current.activeTab)
@@ -647,7 +849,7 @@ export function App(props: AppProps): ReactNode {
         .killSession(deviceId, session)
         .then(() => {
           for (const tab of stateRef.current.tabs) {
-            if (tab.deviceId === deviceId && tab.session === session) {
+            if (tab.type === 'terminal' && tab.deviceId === deviceId && tab.session === session) {
               connectionRef.current?.removeTerminal(tab.key, false)
               dispatch({ type: 'close-tab', key: tab.key })
             }
@@ -922,10 +1124,11 @@ export function App(props: AppProps): ReactNode {
 
   const resolvedTabs = useMemo(
     () =>
-      state.tabs.map(tab => ({
-        ...tab,
-        displayName: sessionLabels.get(tab.key) ?? tab.displayName,
-      })),
+      state.tabs.map((tab): Tab =>
+        tab.type === 'terminal'
+          ? { ...tab, displayName: sessionLabels.get(tab.key) ?? tab.displayName }
+          : tab,
+      ),
     [state.tabs, sessionLabels],
   )
 
@@ -951,6 +1154,18 @@ export function App(props: AppProps): ReactNode {
         icon: 'plus',
         disabled: !online || !canWrite,
         onSelect: () => newSession(deviceId),
+      },
+      {
+        label: APP_UI.openFolderMenu,
+        icon: 'folder',
+        disabled: !online || !canWrite,
+        onSelect: () => openFolder(deviceId),
+      },
+      {
+        label: APP_UI.newChatMenuShort,
+        icon: 'claude',
+        disabled: !online || !canWrite || !deviceCapAvailable(device, 'chat'),
+        onSelect: () => openChat(deviceId, 'claude'),
       },
       {
         label: '运行命令…',
@@ -1034,38 +1249,54 @@ export function App(props: AppProps): ReactNode {
     if (tab === undefined) return
     const device = stateRef.current.devices.find(item => item.deviceId === tab.deviceId)
     const online = device?.status === 'online' && state.connection === 'open'
-    const label = sessionLabels.get(key) ?? tab.displayName
+    const label = tab.type === 'terminal' ? (sessionLabels.get(key) ?? tab.displayName) : tabLabel(tab)
+    const items: MenuEntry[] = [
+      { label: '关闭标签', icon: 'x', onSelect: () => closeTab(key) },
+      {
+        label: '关闭其他标签',
+        icon: 'x',
+        disabled: state.tabs.length < 2,
+        onSelect: () => {
+          const others = stateRef.current.tabs.filter(other => other.key !== key)
+          const dirty = others.find(
+            other =>
+              other.type === 'editor' &&
+              editorGuards.current.get(other.key)?.hasDirty() === true,
+          )
+          if (dirty !== undefined) {
+            showToast(APP_UI.closeOthersDirty)
+            return
+          }
+          for (const other of others) forceCloseTab(other.key)
+          dispatch({ type: 'activate-tab', key })
+        },
+      },
+      { separator: true },
+    ]
+    if (tab.type === 'terminal') {
+      items.push({
+        label: '在设备上结束会话…',
+        icon: 'trash',
+        danger: true,
+        disabled: !online,
+        onSelect: () =>
+          dispatch({
+            type: 'modal',
+            modal: { type: 'end-session', deviceId: tab.deviceId, session: tab.session },
+          }),
+      })
+    } else if (tab.type === 'editor') {
+      items.push({
+        label: APP_UI.copyFolderPath,
+        icon: 'copy',
+        onSelect: () => copyText(tab.rootPath, APP_UI.folderPathCopied(tab.rootPath)),
+      })
+    }
     setMenu({
       x: event.clientX,
       y: event.clientY,
       label: `${label} 的标签操作`,
-      items: [
-        { label: '关闭标签', icon: 'x', onSelect: () => closeTab(key) },
-        {
-          label: '关闭其他标签',
-          icon: 'x',
-          disabled: state.tabs.length < 2,
-          onSelect: () => {
-            for (const other of stateRef.current.tabs) {
-              if (other.key !== key) connectionRef.current?.removeTerminal(other.key, true)
-            }
-            dispatch({ type: 'tabs', tabs: [tab] })
-            dispatch({ type: 'activate-tab', key })
-          },
-        },
-        { separator: true },
-        {
-          label: '在设备上结束会话…',
-          icon: 'trash',
-          danger: true,
-          disabled: !online,
-          onSelect: () =>
-            dispatch({
-              type: 'modal',
-              modal: { type: 'end-session', deviceId: tab.deviceId, session: tab.session },
-            }),
-        },
-      ],
+      items,
     })
   }
 
@@ -1091,7 +1322,7 @@ export function App(props: AppProps): ReactNode {
   const activeTab = state.tabs.find(tab => tab.key === state.activeTab)
   const modal: ModalState = state.modal
 
-  const renderStrip = (tab: Tab): ReactNode => {
+  const renderStrip = (tab: TerminalTab): ReactNode => {
     if (state.connection !== 'open') {
       return (
         <div className="strip" role="status">
@@ -1189,6 +1420,10 @@ export function App(props: AppProps): ReactNode {
           onToggleDevice={toggleDevice}
           onOpenSession={openSession}
           onNewSession={newSession}
+          onOpenFolder={deviceId => openFolder(deviceId)}
+          onNewChat={(deviceId, engine) => openChat(deviceId, engine)}
+          onActivateTab={key => dispatch({ type: 'activate-tab', key })}
+          onUnsupported={message => showToast(message)}
           onDeviceInfo={deviceId =>
             dispatch({ type: 'modal', modal: { type: 'device-info', deviceId } })
           }
@@ -1215,9 +1450,12 @@ export function App(props: AppProps): ReactNode {
             connection={state.connection}
             sidebarVisible={state.sidebar}
             canWrite={canWrite}
+            dirtyEditors={dirtyEditors}
             onActivate={key => dispatch({ type: 'activate-tab', key })}
             onClose={closeTab}
             onNewSession={() => newSession()}
+            onOpenFolder={() => openFolderDialog()}
+            onNewChat={engine => openChat(undefined, engine)}
             onShowSidebar={() => dispatch({ type: 'sidebar', visible: true })}
             onTabMenu={tabMenu}
           />
@@ -1249,18 +1487,46 @@ export function App(props: AppProps): ReactNode {
               />
             ) : (
               <>
-                {activeTab === undefined ? null : renderStrip(activeTab)}
-                <div className="terminal-stack">
+                {activeTab?.type === 'terminal' ? renderStrip(activeTab) : null}
+                <div className="workspace-stack">
                   {connection === null
                     ? null
-                    : resolvedTabs.map(tab => (
-                        <TerminalView
-                          key={tab.key}
-                          tab={tab}
-                          active={tab.key === state.activeTab}
-                          connection={connection}
-                        />
-                      ))}
+                    : resolvedTabs
+                        .filter((tab): tab is TerminalTab => tab.type === 'terminal')
+                        .map(tab => (
+                          <TerminalView
+                            key={tab.key}
+                            tab={tab}
+                            active={tab.key === state.activeTab}
+                            connection={connection}
+                          />
+                        ))}
+                  {resolvedTabs
+                    .filter((tab): tab is EditorTab => tab.type === 'editor')
+                    .map(tab => (
+                      <EditorWorkspace
+                        key={tab.key}
+                        tab={tab}
+                        active={tab.key === state.activeTab}
+                        connection={connection}
+                        connectionOpen={state.connection === 'open'}
+                        device={state.devices.find(item => item.deviceId === tab.deviceId)}
+                        canWrite={canWrite}
+                        onDirtyChange={onEditorDirtyChange}
+                        registerGuard={registerEditorGuard}
+                        onToast={showToast}
+                      />
+                    ))}
+                  {resolvedTabs
+                    .filter((tab): tab is ChatTab => tab.type === 'chat')
+                    .map(tab => (
+                      <ChatWorkspace
+                        key={tab.key}
+                        tab={tab}
+                        active={tab.key === state.activeTab}
+                        device={state.devices.find(item => item.deviceId === tab.deviceId)}
+                      />
+                    ))}
                 </div>
               </>
             )}
@@ -1305,6 +1571,7 @@ export function App(props: AppProps): ReactNode {
           onClose={() => dispatch({ type: 'palette', open: false })}
           onOpenSession={openSession}
           onQuickCreate={quickCreate}
+          onOpenFolder={deviceId => openFolderDialog(deviceId)}
           onRunPanel={togglePanel}
           onAddDevice={() => {
             if (!canWrite) {
@@ -1340,6 +1607,83 @@ export function App(props: AppProps): ReactNode {
           }}
         />
       ) : null}
+
+      {modal?.type === 'open-folder' ? (
+        <OpenFolderDialog
+          devices={state.devices}
+          initialDeviceId={modal.deviceId}
+          cwdForDevice={cwdForDevice}
+          homeForDevice={homeForDevice}
+          error={modal.error}
+          onClose={() => dispatch({ type: 'modal', modal: null })}
+          onOpen={(deviceId, path) => {
+            dispatch({ type: 'modal', modal: null })
+            openEditorTab(deviceId, path)
+          }}
+        />
+      ) : null}
+
+      {modal?.type === 'close-editor'
+        ? (() => {
+            const tab = state.tabs.find(item => item.key === modal.key)
+            if (tab === undefined || tab.type !== 'editor') return null
+            const guard = editorGuards.current.get(modal.key)
+            return (
+              <Modal label={APP_UI.editorCloseTitle} onClose={() => dispatch({ type: 'modal', modal: null })}>
+                <div className="dh">
+                  <h2>{APP_UI.editorCloseHeading(tab.label)}</h2>
+                </div>
+                <div className="db">
+                  <p style={{ margin: 0 }}>{APP_UI.editorCloseBody}</p>
+                </div>
+                <div className="df">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => dispatch({ type: 'modal', modal: null })}
+                  >
+                    {APP_UI.cancel}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      dispatch({ type: 'modal', modal: null })
+                      forceCloseTab(modal.key)
+                    }}
+                  >
+                    {APP_UI.noSave}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn pri"
+                    disabled={closingEditor}
+                    onClick={() => {
+                      if (guard === undefined) {
+                        dispatch({ type: 'modal', modal: null })
+                        forceCloseTab(modal.key)
+                        return
+                      }
+                      setClosingEditor(true)
+                      void guard
+                        .saveAll()
+                        .then(ok => {
+                          if (ok) {
+                            dispatch({ type: 'modal', modal: null })
+                            forceCloseTab(modal.key)
+                          }
+                        })
+                        .finally(() => setClosingEditor(false))
+                    }}
+                  >
+                    {closingEditor ? <span className="spin" /> : null}
+                    {APP_UI.saveAndClose}
+                  </button>
+                </div>
+              </Modal>
+            )
+          })()
+        : null}
 
       {modal?.type === 'device-info'
         ? (() => {
@@ -1396,7 +1740,7 @@ export function App(props: AppProps): ReactNode {
                     className="btn"
                     onClick={() => dispatch({ type: 'modal', modal: null })}
                   >
-                    取消
+                    {APP_UI.cancel}
                   </button>
                   <button
                     type="button"
@@ -1476,7 +1820,7 @@ export function App(props: AppProps): ReactNode {
                     className="btn"
                     onClick={() => dispatch({ type: 'modal', modal: null })}
                   >
-                    取消
+                    {APP_UI.cancel}
                   </button>
                   <button
                     type="button"

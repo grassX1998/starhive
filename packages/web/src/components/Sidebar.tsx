@@ -1,16 +1,27 @@
-import type { DeviceSummary, SessionInfo, UpdateRecord } from '@starhive/protocol'
+import type { ChatEngine, DeviceSummary, SessionInfo, UpdateRecord } from '@starhive/protocol'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
+import { useState } from 'react'
 
 import {
+  APP_UI,
+  DEVICE_NEEDS_UPDATE_TEXT,
+  KIND_LABEL,
+  SIDEBAR_UI,
+  chatEntryUnavailableText,
   deviceStatusText,
+  folderEntryUnavailableText,
   relativeTime,
   sessionDisplayName,
   sessionDisplayNames,
+  sessionKindAvailable,
+  sessionKindMissingText,
   type ConnectionPhase,
 } from '../copy'
 import { Icon } from '../icons'
-import type { Tab } from '../state/appState'
+import { tabKey, tabLabel, type Tab } from '../state/appState'
 import { isMac } from '../hooks/useHotkeys'
+
+const CHAT_ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
 
 export interface SidebarProps {
   devices: DeviceSummary[]
@@ -28,6 +39,10 @@ export interface SidebarProps {
   onToggleDevice: (deviceId: string) => void
   onOpenSession: (deviceId: string, session: SessionInfo) => void
   onNewSession: (deviceId?: string) => void
+  onOpenFolder: (deviceId: string) => void
+  onNewChat: (deviceId: string, engine: ChatEngine) => void
+  onActivateTab: (key: string) => void
+  onUnsupported: (message: string) => void
   onDeviceInfo: (deviceId: string) => void
   onDeviceMenu: (event: ReactMouseEvent, deviceId: string) => void
   onSessionMenu: (event: ReactMouseEvent, deviceId: string, session: SessionInfo) => void
@@ -141,6 +156,8 @@ export function Sidebar(props: SidebarProps): ReactNode {
     canWrite,
   } = props
 
+  const [engineMenu, setEngineMenu] = useState<string | null>(null)
+
   return (
     <aside className="side" aria-label="设备与会话">
       <div className="shead">
@@ -182,6 +199,11 @@ export function Sidebar(props: SidebarProps): ReactNode {
             update !== undefined && (update.status === 'pending' || update.status === 'running')
               ? undefined
               : props.availableVersionFor(device)
+          const folderReason = folderEntryUnavailableText(device, connection)
+          const chatReason = chatEntryUnavailableText(device, connection)
+          const workTabs = tabs.filter(
+            tab => tab.deviceId === device.deviceId && tab.type !== 'terminal',
+          )
           return (
             <div key={device.deviceId}>
               <div
@@ -245,42 +267,156 @@ export function Sidebar(props: SidebarProps): ReactNode {
                   </button>
                 </span>
               </div>
-              {isOpen
-                ? list.length > 0
-                  ? list.map(session => {
-                      const key = `${device.deviceId}\u0000${session.name}`
-                      const opened = tabs.some(tab => tab.key === key)
-                      const label = labels.get(session.name) ?? sessionDisplayName(session)
-                      return (
-                        <div
-                          key={session.name}
-                          className={`row ses${offline ? ' dis' : ''}${activeTab === key ? ' sel' : ''}`}
-                          role="treeitem"
-                          aria-selected={activeTab === key}
-                          tabIndex={0}
-                          title={`${offline ? '设备离线，恢复后可打开' : '单击打开终端'} · ${label} · ${session.cwd}`}
-                          onClick={() => {
-                            if (!offline) props.onOpenSession(device.deviceId, session)
-                          }}
-                          onKeyDown={event => {
-                            if (event.key === 'Enter' && !offline) {
-                              props.onOpenSession(device.deviceId, session)
-                            }
-                          }}
-                          onContextMenu={event => props.onSessionMenu(event, device.deviceId, session)}
-                        >
-                          <Icon name={session.kind} />
-                          <span className="lbl">{label}</span>
-                          {opened ? <span className="opened" title="已在标签中打开" /> : null}
-                        </div>
-                      )
-                    })
-                  : (
-                      <div className="row ses dis" style={{ fontSize: 12 }}>
-                        {offline ? '设备离线' : '还没有会话'}
+              {isOpen ? (
+                <>
+                  <div className="quickbar" role="group" aria-label={SIDEBAR_UI.quickGroup(device.hostname)}>
+                    <button
+                      type="button"
+                      className={`quick${folderReason === undefined ? '' : ' dis'}`}
+                      aria-disabled={folderReason !== undefined}
+                      title={folderReason ?? SIDEBAR_UI.folderTitle}
+                      onClick={() => {
+                        if (folderReason !== undefined) {
+                          props.onUnsupported(
+                            folderReason === DEVICE_NEEDS_UPDATE_TEXT
+                              ? APP_UI.deviceOutdatedFolder(device.hostname)
+                              : folderReason,
+                          )
+                          return
+                        }
+                        props.onOpenFolder(device.deviceId)
+                      }}
+                    >
+                      <Icon name="folder" />
+                      {SIDEBAR_UI.folder}
+                    </button>
+                    <button
+                      type="button"
+                      className={`quick${chatReason === undefined ? '' : ' dis'}`}
+                      aria-disabled={chatReason !== undefined}
+                      aria-expanded={engineMenu === device.deviceId}
+                      title={chatReason ?? SIDEBAR_UI.chatTitle}
+                      onClick={() => {
+                        if (chatReason !== undefined) {
+                          props.onUnsupported(
+                            chatReason === DEVICE_NEEDS_UPDATE_TEXT
+                              ? APP_UI.deviceOutdatedChat(device.hostname)
+                              : chatReason,
+                          )
+                          return
+                        }
+                        setEngineMenu(current =>
+                          current === device.deviceId ? null : device.deviceId,
+                        )
+                      }}
+                    >
+                      <Icon name="claude" />
+                      {SIDEBAR_UI.chat}
+                      <Icon name="chev" className={`chev${engineMenu === device.deviceId ? ' open' : ''}`} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`quick${offline ? ' dis' : ''}`}
+                      aria-disabled={offline}
+                      title={SIDEBAR_UI.terminalTitle}
+                      onClick={() => {
+                        if (offline) {
+                          props.onUnsupported(APP_UI.deviceOffline)
+                          return
+                        }
+                        props.onNewSession(device.deviceId)
+                      }}
+                    >
+                      <Icon name="shell" />
+                      {SIDEBAR_UI.terminal}
+                    </button>
+                  </div>
+                  {engineMenu === device.deviceId && chatReason === undefined ? (
+                    <div className="quick-menu" role="menu" aria-label={SIDEBAR_UI.engineMenu}>
+                      {CHAT_ENGINES.map(engine => {
+                        const installed = sessionKindAvailable(device, engine)
+                        return (
+                          <button
+                            key={engine}
+                            type="button"
+                            role="menuitem"
+                            className="mi"
+                            disabled={!installed}
+                            onClick={() => {
+                              setEngineMenu(null)
+                              props.onNewChat(device.deviceId, engine)
+                            }}
+                          >
+                            <Icon name={engine} />
+                            {KIND_LABEL[engine]}
+                            {installed ? null : <small className="grow-end">{SIDEBAR_UI.notInstalled}</small>}
+                            {installed ? null : (
+                              <span className="sr-only">{sessionKindMissingText(engine)}</span>
+                            )}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  ) : null}
+                  {workTabs.map(tab => {
+                    const opened = activeTab === tab.key
+                    return (
+                      <div
+                        key={tab.key}
+                        className={`row ses${offline ? ' dis' : ''}${opened ? ' sel' : ''}`}
+                        role="treeitem"
+                        aria-selected={opened}
+                        tabIndex={0}
+                        title={`${tab.type === 'editor' ? tab.rootPath : tab.cwd}`}
+                        onClick={() => props.onActivateTab(tab.key)}
+                        onKeyDown={event => {
+                          if (event.key === 'Enter') props.onActivateTab(tab.key)
+                        }}
+                      >
+                        <Icon name={tab.type === 'editor' ? 'folder' : tab.type === 'chat' ? tab.engine : 'file'} />
+                        <span className="lbl">{tabLabel(tab)}</span>
+                        <span className="opened" title={SIDEBAR_UI.opened} />
                       </div>
                     )
-                : null}
+                  })}
+                  {list.length > 0
+                    ? list.map(session => {
+                        const key = tabKey(device.deviceId, session.name)
+                        const opened = tabs.some(tab => tab.type === 'terminal' && tab.key === key)
+                        const label = labels.get(session.name) ?? sessionDisplayName(session)
+                        return (
+                          <div
+                            key={session.name}
+                            className={`row ses${offline ? ' dis' : ''}${activeTab === key ? ' sel' : ''}`}
+                            role="treeitem"
+                            aria-selected={activeTab === key}
+                            tabIndex={0}
+                            title={`${offline ? '设备离线，恢复后可打开' : '单击打开终端'} · ${label} · ${session.cwd}`}
+                            onClick={() => {
+                              if (!offline) props.onOpenSession(device.deviceId, session)
+                            }}
+                            onKeyDown={event => {
+                              if (event.key === 'Enter' && !offline) {
+                                props.onOpenSession(device.deviceId, session)
+                              }
+                            }}
+                            onContextMenu={event => props.onSessionMenu(event, device.deviceId, session)}
+                          >
+                            <Icon name={session.kind} />
+                            <span className="lbl">{label}</span>
+                            {opened ? <span className="opened" title={SIDEBAR_UI.opened} /> : null}
+                          </div>
+                        )
+                      })
+                    : workTabs.length === 0
+                      ? (
+                          <div className="row ses dis" style={{ fontSize: 12 }}>
+                            {offline ? SIDEBAR_UI.offline : SIDEBAR_UI.noSessions}
+                          </div>
+                        )
+                      : null}
+                </>
+              ) : null}
             </div>
           )
         })}

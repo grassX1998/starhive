@@ -1,11 +1,21 @@
+import { fileURLToPath } from 'node:url'
+
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
+
+// monaco-editor 0.57 的 package exports 只暴露 `monaco-editor/*` → `esm/vs/*`；
+// 代码按官方推荐写 `monaco-editor/esm/vs/...`，这里显式把它映回真实目录，避免解析到
+// `esm/vs/esm/vs/...` 的不存在路径。
+const monacoEsm = fileURLToPath(new URL('./node_modules/monaco-editor/esm/vs', import.meta.url))
 
 // Dev 时把 /api 与 /ws 代理到本机 gateway；生产由 gateway 从 <root>/current/web 托管。
 // 工作区包按 `source` 条件解析到 src，构建不依赖可能过期的 lib 产物（与 tsc/vitest 一致）。
 export default defineConfig({
   plugins: [react()],
-  resolve: { conditions: ['source', 'module', 'browser', 'development|production'] },
+  resolve: {
+    conditions: ['source', 'module', 'browser', 'development|production'],
+    alias: [{ find: /^monaco-editor\/esm\/vs/, replacement: monacoEsm }],
+  },
   build: {
     outDir: 'dist',
     assetsDir: 'assets',
