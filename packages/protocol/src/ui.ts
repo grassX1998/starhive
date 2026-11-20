@@ -7,6 +7,7 @@ import {
   execStreamSchema,
   filePathSchema,
   nonEmptyStringSchema,
+  projectSchema,
   termClosedReasonSchema,
   updateRecordSchema,
   u32Schema,
@@ -239,6 +240,9 @@ export const uiTermClosedBodySchema = z
 
 export const uiUpdateStatusBodySchema = z.object({ update: updateRecordSchema }).strict()
 
+/** 项目列表变化：推送全量列表，供多窗口同步。 */
+export const uiProjectsBodySchema = z.object({ projects: z.array(projectSchema) }).strict()
+
 // ---------------------------------------------------------------------------
 // fs / git / chat（浏览器侧：body 在 broker 侧 schema 上追加 deviceId）
 // ---------------------------------------------------------------------------
@@ -382,6 +386,11 @@ export const uiOps = {
     kind: 'evt',
     direction: 'gateway->browser',
     body: uiUpdateStatusBodySchema,
+  },
+  projects: {
+    kind: 'evt',
+    direction: 'gateway->browser',
+    body: uiProjectsBodySchema,
   },
   'fs.list': {
     kind: 'req',

@@ -13,6 +13,7 @@ import {
   type DeviceCap,
   type DeviceSummary,
   type FrameId,
+  type Project,
   type ProtocolError,
   type TermClosedReason,
   type UiEvtBody,
@@ -165,6 +166,13 @@ export class UiHub {
   deviceRemoved(deviceId: string): void {
     for (const conn of this.connections) {
       this.sendEvent(conn, 'device.removed', { deviceId })
+    }
+  }
+
+  /** 项目列表变化：广播全量列表给所有浏览器连接（多窗口同步）。 */
+  projectsChanged(projects: Project[]): void {
+    for (const conn of this.connections) {
+      this.sendEvent(conn, 'projects', { projects })
     }
   }
 

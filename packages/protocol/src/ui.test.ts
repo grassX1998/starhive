@@ -130,6 +130,13 @@ const uiEvtCases: EvtCase[] = [
     body: { update },
     invalid: { update: { ...update, status: 'bogus' } },
   },
+  {
+    op: 'projects',
+    body: {
+      projects: [{ deviceId: 'dev-1', path: '/home/dev/repo', addedAt: createdAt }],
+    },
+    invalid: { projects: [{ deviceId: 'dev-1', path: '/repo', addedAt: 'yesterday' }] },
+  },
 ]
 
 const reqFrame = (op: string, body: unknown, id: string | number = 1): unknown => ({

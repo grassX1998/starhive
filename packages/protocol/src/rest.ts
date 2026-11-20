@@ -4,6 +4,7 @@ import {
   deviceStatusSchema,
   deviceSummarySchema,
   nonEmptyStringSchema,
+  projectSchema,
   sessionInfoSchema,
   sessionKindSchema,
   sha256HexSchema,
@@ -12,6 +13,7 @@ import {
   updateRecordSchema,
   updateStatusSchema,
 } from './common.js'
+import { MAX_PATH_CHARS } from './constants.js'
 import { protocolErrorSchema } from './errors.js'
 import { brokerConfigParamsSchema, brokerConfigSchema } from './broker.js'
 
@@ -328,3 +330,39 @@ export type ArtifactListResponse = z.infer<typeof artifactListResponseSchema>
 
 /** DELETE /api/devices/:deviceId：移除设备（吊销凭据并断开连接）。 */
 export const removeDeviceResponseSchema = z.object({ removed: z.literal(true) }).strict()
+
+/** 项目路径：必须是绝对路径（以 `/` 开头），不含 NUL 与 `.`/`..` 段。不展开 `~`，不访问设备文件系统。 */
+export const projectPathSchema = z
+  .string()
+  .min(1)
+  .max(MAX_PATH_CHARS)
+  .refine(path => path.startsWith('/'), { message: 'project path must be absolute (start with /)' })
+  .refine(path => !path.includes('\0'), { message: 'project path must not contain NUL' })
+  .refine(path => path.split('/').every(segment => segment !== '.' && segment !== '..'), {
+    message: 'project path must not contain . or .. segments',
+  })
+
+/** GET /api/projects：全部设备的项目列表。 */
+export const projectListResponseSchema = z.object({ projects: z.array(projectSchema) }).strict()
+
+export type ProjectListResponse = z.infer<typeof projectListResponseSchema>
+
+/** POST /api/projects 与 DELETE /api/projects 的请求体（项目 = 设备 + 绝对路径）。 */
+export const projectRequestSchema = z
+  .object({
+    deviceId: nonEmptyStringSchema,
+    path: projectPathSchema,
+  })
+  .strict()
+
+export type ProjectRequest = z.infer<typeof projectRequestSchema>
+
+/** POST /api/projects：幂等，已存在时返回原记录。 */
+export const createProjectResponseSchema = z.object({ project: projectSchema }).strict()
+
+export type CreateProjectResponse = z.infer<typeof createProjectResponseSchema>
+
+/** DELETE /api/projects：不存在也返回 ok。 */
+export const deleteProjectResponseSchema = z.object({ ok: z.literal(true) }).strict()
+
+export type DeleteProjectResponse = z.infer<typeof deleteProjectResponseSchema>
