@@ -1,15 +1,20 @@
 import {
   FS_CHUNK_BYTES,
   MAX_EDITABLE_FILE_BYTES,
+  apiErrorResponseSchema,
+  createProjectResponseSchema,
   decodeTerminalFrame,
+  deleteProjectResponseSchema,
   encodeTerminalFrame,
   parseUiFrame,
   parseUiResponse,
+  projectListResponseSchema,
   type DeviceSummary,
   type ErrorCode,
   type ExecExitReason,
   type ExecStream,
   type FrameId,
+  type Project,
   type ProtocolError,
   type TermClosedReason,
   type UiEvtBody,
@@ -72,6 +77,20 @@ export interface SocketLike {
 
 export type SocketFactory = (url: string) => SocketLike
 
+type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
+
+interface SchemaLike<T> {
+  safeParse: (value: unknown) => { success: true; data: T } | { success: false; error: unknown }
+}
+
+/**
+ * `GET /api/projects` 的结果。旧 hub 没有该路由（404）时返回 `supported:false`，
+ * 与「hub 支持但项目为空」明确区分。
+ */
+export type ProjectListResult =
+  | { supported: true; projects: Project[] }
+  | { supported: false }
+
 export interface TerminalRegistration {
   key: string
   deviceId: string
@@ -115,6 +134,8 @@ export type ConnectionEvent =
   | { type: 'state'; state: ConnectionState }
   | { type: 'devices'; devices: DeviceSummary[] }
   | { type: 'device'; device: DeviceSummary }
+  /** 项目列表全量快照（多窗口同步；§8.12）。 */
+  | { type: 'projects'; projects: Project[] }
   /** 设备被移除（gateway 推送时使用；REST 成功后由 App 本地派发同一路径）。 */
   | { type: 'device-removed'; deviceId: string }
   | { type: 'updates'; updates: UpdateRecord[] }
@@ -172,8 +193,21 @@ interface PendingRequest {
 export interface UiConnectionOptions {
   url: string
   createSocket: SocketFactory
+  /** 项目 REST 使用的 fetch；测试注入，生产默认用全局 fetch。 */
+  fetchImpl?: FetchLike
   reconnectBaseMs?: number
   reconnectMaxMs?: number
+}
+
+/** REST 失败；`status` 用于区分路由不存在（404）与其它错误。 */
+class RestRequestError extends ConnectionError {
+  readonly status: number
+
+  constructor(status: number, code: ErrorCode, message: string) {
+    super(code, message)
+    this.name = 'RestRequestError'
+    this.status = status
+  }
 }
 
 function asError(error: unknown): ProtocolError {
@@ -238,6 +272,7 @@ export class UiConnection {
   private readonly createSocket: SocketFactory
   private readonly reconnectBaseMs: number
   private readonly reconnectMaxMs: number
+  private readonly fetchImpl: FetchLike
   private readonly listeners = new Set<(event: ConnectionEvent) => void>()
   private readonly terminals = new Map<string, TerminalEntry>()
   private readonly watches = new Map<string, WatchEntry>()
@@ -260,6 +295,14 @@ export class UiConnection {
     this.createSocket = options.createSocket
     this.reconnectBaseMs = options.reconnectBaseMs ?? 500
     this.reconnectMaxMs = options.reconnectMaxMs ?? 8000
+    this.fetchImpl =
+      options.fetchImpl ??
+      ((input, init) => {
+        if (typeof fetch !== 'function') {
+          return Promise.reject(new TypeError('fetch is not available'))
+        }
+        return fetch(input, init)
+      })
   }
 
   get state(): ConnectionState {
@@ -275,6 +318,13 @@ export class UiConnection {
     return () => {
       this.listeners.delete(listener)
     }
+  }
+
+  /** 只订阅项目列表的全量推送；返回取消函数。 */
+  subscribeProjects(listener: (projects: Project[]) => void): () => void {
+    return this.subscribe(event => {
+      if (event.type === 'projects') listener(event.projects)
+    })
   }
 
   connect(): void {
@@ -629,6 +679,84 @@ export class UiConnection {
     return new TextDecoder().decode(concatBytes(parts))
   }
 
+  // -------------------------------------------------------------------------
+  // /api/projects：项目列表走 REST（写操作由 hub 推送全量列表同步到各窗口）
+  // -------------------------------------------------------------------------
+
+  /** GET /api/projects；旧 hub 返回 404 时得到 `supported:false`，不当作空列表。 */
+  async listProjects(): Promise<ProjectListResult> {
+    try {
+      const response = await this.restRequest('GET', '/api/projects')
+      const body = await this.parseRest(projectListResponseSchema, response, 'GET /api/projects')
+      return { supported: true, projects: body.projects }
+    } catch (error) {
+      if (error instanceof RestRequestError && error.status === 404) return { supported: false }
+      throw error
+    }
+  }
+
+  /** POST /api/projects（幂等）。404 多为设备不存在，按错误抛出。 */
+  async addProject(deviceId: string, path: string): Promise<Project> {
+    const response = await this.restRequest('POST', '/api/projects', { deviceId, path })
+    const body = await this.parseRest(createProjectResponseSchema, response, 'POST /api/projects')
+    return body.project
+  }
+
+  /** DELETE /api/projects：只解除归属，不结束会话；不存在也成功。 */
+  async removeProject(deviceId: string, path: string): Promise<void> {
+    const response = await this.restRequest('DELETE', '/api/projects', { deviceId, path })
+    await this.parseRest(deleteProjectResponseSchema, response, 'DELETE /api/projects')
+  }
+
+  private async restRequest(method: string, path: string, body?: unknown): Promise<Response> {
+    let response: Response
+    try {
+      response = await this.fetchImpl(path, {
+        method,
+        credentials: 'include',
+        headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+    } catch {
+      throw new RestRequestError(0, 'INTERNAL', `network request failed: ${method} ${path}`)
+    }
+
+    if (!response.ok) {
+      let code: ErrorCode =
+        response.status === 401
+          ? 'UNAUTHORIZED'
+          : response.status === 404
+            ? 'NOT_FOUND'
+            : 'INTERNAL'
+      try {
+        const parsed = apiErrorResponseSchema.safeParse(await response.json())
+        if (parsed.success) code = parsed.data.error.code
+      } catch {
+        // 错误体不是 JSON 时按状态码处理。
+      }
+      throw new RestRequestError(response.status, code, `request failed: ${method} ${path}`)
+    }
+    return response
+  }
+
+  private async parseRest<T>(
+    schema: SchemaLike<T>,
+    response: Response,
+    what: string,
+  ): Promise<T> {
+    let payload: unknown
+    try {
+      payload = await response.json()
+    } catch {
+      throw new RestRequestError(response.status, 'INTERNAL', `invalid JSON in ${what}`)
+    }
+    const parsed = schema.safeParse(payload)
+    if (!parsed.success) {
+      throw new RestRequestError(response.status, 'INTERNAL', `unexpected response for ${what}`)
+    }
+    return parsed.data
+  }
+
   private openSocket(): void {
     if (this.disposed) return
     let socket: SocketLike
@@ -922,6 +1050,11 @@ export class UiConnection {
       case 'update.status': {
         const { update } = body as { update: UpdateRecord }
         this.emit({ type: 'update', update })
+        break
+      }
+      case 'projects': {
+        const { projects } = body as { projects: Project[] }
+        this.emit({ type: 'projects', projects })
         break
       }
       case 'exec.output': {
