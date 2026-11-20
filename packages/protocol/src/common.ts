@@ -272,3 +272,15 @@ export const deviceSummarySchema = z
   .strict()
 
 export type DeviceSummary = z.infer<typeof deviceSummarySchema>
+
+/** 项目 = 设备 + 文件夹绝对路径（v2 项目工作区；GET /api/projects 与 /ws/ui 推送共用）。 */
+export const projectSchema = z
+  .object({
+    deviceId: nonEmptyStringSchema,
+    /** 规范化绝对路径：已去尾部 `/`（根 `/` 保留），`~` 不展开。 */
+    path: nonEmptyStringSchema,
+    addedAt: timestampSchema,
+  })
+  .strict()
+
+export type Project = z.infer<typeof projectSchema>

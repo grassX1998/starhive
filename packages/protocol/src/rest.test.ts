@@ -11,8 +11,10 @@ import {
   configUpdateRequestSchema,
   createJoinTokenRequestSchema,
   createJoinTokenResponseSchema,
+  createProjectResponseSchema,
   createSessionResponseSchema,
   createUpdateRequestSchema,
+  deleteProjectResponseSchema,
   enrollRequestSchema,
   enrollResponseSchema,
   execRequestSchema,
@@ -22,6 +24,8 @@ import {
   loginRequestSchema,
   loginResponseSchema,
   logoutResponseSchema,
+  projectListResponseSchema,
+  projectRequestSchema,
   updateListResponseSchema,
   updatesQuerySchema,
 } from './index.js'
@@ -169,6 +173,41 @@ describe('REST DTO', () => {
       artifactUploadResponseSchema.safeParse({ artifact }).success,
     ).toBe(true)
     expect(artifactListResponseSchema.safeParse({ artifacts: [artifact] }).success).toBe(true)
+  })
+})
+
+describe('项目 DTO', () => {
+  const project = { deviceId: 'dev-1', path: '/home/dev/repo', addedAt: createdAt }
+
+  it('接受合法项目与请求', () => {
+    expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: '/repo' }).success).toBe(true)
+    expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: '/' }).success).toBe(true)
+    expect(projectListResponseSchema.safeParse({ projects: [project] }).success).toBe(true)
+    expect(createProjectResponseSchema.safeParse({ project }).success).toBe(true)
+    expect(deleteProjectResponseSchema.safeParse({ ok: true }).success).toBe(true)
+  })
+
+  it('拒绝相对路径与空路径', () => {
+    expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: 'repo' }).success).toBe(false)
+    expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: '~/repo' }).success).toBe(false)
+    expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: '' }).success).toBe(false)
+    expect(projectRequestSchema.safeParse({ deviceId: '', path: '/repo' }).success).toBe(false)
+  })
+
+  it('拒绝 NUL 与 . / .. 段', () => {
+    expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: '/re\0po' }).success).toBe(false)
+    expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: '/a/../b' }).success).toBe(false)
+    expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: '/a/./b' }).success).toBe(false)
+    expect(projectRequestSchema.safeParse({ deviceId: 'dev-1', path: '/a/..b' }).success).toBe(true)
+  })
+
+  it('拒绝多余字段与非法时间戳', () => {
+    expect(
+      projectRequestSchema.safeParse({ deviceId: 'dev-1', path: '/repo', extra: true }).success,
+    ).toBe(false)
+    expect(projectListResponseSchema.safeParse({ projects: [{ ...project, addedAt: 'now' }] }).success).toBe(
+      false,
+    )
   })
 })
 

@@ -109,6 +109,13 @@ export interface JoinTokenRow {
   usedByDevice: string | null
 }
 
+/** 项目行：设备 + 文件夹绝对路径。addedAt 为 epoch 毫秒，对外 DTO 转 ISO 时间戳。 */
+export interface ProjectRow {
+  deviceId: string
+  path: string
+  addedAt: number
+}
+
 interface Migration {
   version: number
   sql: string
@@ -212,6 +219,17 @@ const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE devices ADD COLUMN caps TEXT;
     `,
   },
+  {
+    version: 8,
+    sql: `
+      CREATE TABLE projects (
+        device_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        added_at INTEGER NOT NULL,
+        PRIMARY KEY (device_id, path)
+      );
+    `,
+  },
 ] as const
 
 function asString(value: unknown): string {
@@ -298,6 +316,14 @@ function toJoinTokenRow(row: Record<string, unknown>): JoinTokenRow {
     expiresAt: asString(row.expires_at),
     usedAt: asNullableString(row.used_at),
     usedByDevice: asNullableString(row.used_by_device),
+  }
+}
+
+function toProjectRow(row: Record<string, unknown>): ProjectRow {
+  return {
+    deviceId: asString(row.device_id),
+    path: asString(row.path),
+    addedAt: Number(row.added_at),
   }
 }
 
@@ -406,9 +432,53 @@ export class Store {
       )
   }
 
-  /** 移除设备（吊销凭据）：设备行与凭据摘要一并删除。 */
+  /** 移除设备（吊销凭据）：同事务级联删除该设备的项目，再删除设备行与凭据摘要。 */
   deleteDevice(id: string): boolean {
-    const result = this.db.prepare('DELETE FROM devices WHERE id = ?').run(id)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db.prepare('DELETE FROM projects WHERE device_id = ?').run(id)
+      const result = this.db.prepare('DELETE FROM devices WHERE id = ?').run(id)
+      this.db.exec('COMMIT')
+      return Number(result.changes) > 0
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {
+        // 保留原始错误。
+      }
+      throw error
+    }
+  }
+
+  /** 添加项目；同一 (device_id, path) 已存在时保留原记录（幂等）。 */
+  addProject(deviceId: string, path: string, addedAt: number): ProjectRow {
+    this.db
+      .prepare(
+        `INSERT INTO projects (device_id, path, added_at) VALUES (?, ?, ?)
+         ON CONFLICT(device_id, path) DO NOTHING`,
+      )
+      .run(deviceId, path, addedAt)
+    const row = this.db
+      .prepare('SELECT * FROM projects WHERE device_id = ? AND path = ?')
+      .get(deviceId, path)
+    if (row === undefined) {
+      throw new Error(`project insert did not persist: ${deviceId}:${path}`)
+    }
+    return toProjectRow(row)
+  }
+
+  listProjects(): ProjectRow[] {
+    return this.db
+      .prepare('SELECT * FROM projects ORDER BY added_at ASC, device_id ASC, path ASC')
+      .all()
+      .map(toProjectRow)
+  }
+
+  /** 删除项目；不存在返回 false（调用方仍按成功处理）。 */
+  deleteProject(deviceId: string, path: string): boolean {
+    const result = this.db
+      .prepare('DELETE FROM projects WHERE device_id = ? AND path = ?')
+      .run(deviceId, path)
     return Number(result.changes) > 0
   }
 

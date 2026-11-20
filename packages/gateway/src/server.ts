@@ -18,9 +18,11 @@ import {
   configUpdateRequestSchema,
   createJoinTokenRequestSchema,
   createJoinTokenResponseSchema,
+  createProjectResponseSchema,
   createSessionRequestSchema,
   createUpdateRequestSchema,
   DEFAULT_ARTIFACT_PLATFORM,
+  deleteProjectResponseSchema,
   deviceListQuerySchema,
   deviceListResponseSchema,
   enrollRequestSchema,
@@ -39,6 +41,8 @@ import {
   MAX_TEXT_FRAME_BYTES,
   PROTOCOL_VERSION,
   createSessionResponseSchema,
+  projectListResponseSchema,
+  projectRequestSchema,
   removeDeviceResponseSchema,
   updateListResponseSchema,
   updateResponseSchema,
@@ -75,6 +79,7 @@ import {
   type ReleasesHub,
 } from './releases.js'
 import type { NetService } from './net.js'
+import { normalizeProjectPath, projectDto, projectDtos } from './projects.js'
 import type { Store } from './store.js'
 import type { TlsInfo, TlsMaterial } from './tls.js'
 import type { UiHub } from './uiHub.js'
@@ -814,6 +819,38 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       return
     }
 
+    if (pathname === '/api/projects') {
+      ensureMethod(method, ['GET', 'POST', 'DELETE'])
+      requireAdmin(req, deps.auth)
+      if (method === 'GET') {
+        const payload = { projects: projectDtos(deps.store.listProjects()) }
+        assertDto(projectListResponseSchema, payload)
+        sendJson(res, 200, payload)
+        return
+      }
+      const body = parsePayload(projectRequestSchema, await readJsonBody(req))
+      const path = normalizeProjectPath(body.path)
+      if (method === 'POST') {
+        if (deps.store.getDevice(body.deviceId) === undefined) {
+          throw new HttpError(404, 'NOT_FOUND', `unknown device ${body.deviceId}`)
+        }
+        // 幂等：已存在时 addProject 返回原记录（addedAt 不变）。
+        const project = projectDto(deps.store.addProject(body.deviceId, path, deps.clock()))
+        deps.uiHub.projectsChanged(projectDtos(deps.store.listProjects()))
+        const payload = { project }
+        assertDto(createProjectResponseSchema, payload)
+        sendJson(res, 200, payload)
+        return
+      }
+      // 只解除项目归属，不碰会话/对话；不存在也返回 ok。
+      deps.store.deleteProject(body.deviceId, path)
+      deps.uiHub.projectsChanged(projectDtos(deps.store.listProjects()))
+      const payload = { ok: true as const }
+      assertDto(deleteProjectResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
     const deviceMatch = /^\/api\/devices\/([^/]+)$/.exec(pathname)
     if (deviceMatch !== null) {
       ensureMethod(method, ['DELETE'])
@@ -826,6 +863,8 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       }
       deps.brokerHub.removeDevice(deviceId)
       deps.uiHub.deviceRemoved(deviceId)
+      // deleteDevice 已级联删除该设备的项目；推送新的全量列表。
+      deps.uiHub.projectsChanged(projectDtos(deps.store.listProjects()))
       // 同步删除 headscale 节点：失败只记日志，不阻塞设备移除。
       if (deps.net !== undefined) {
         void deps.net.removeDeviceNode(deviceId).catch(error => {
