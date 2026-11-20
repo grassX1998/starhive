@@ -6,6 +6,15 @@ const CWD_PREFIX = 'starhive.cwd.'
 const TABS_KEY = 'starhive.tabs'
 const ACK_KEY = 'starhive.updateAck'
 const DOCK_KEY = 'starhive.editorDock'
+const SCHEME_KEY = 'starhive.appearance'
+
+/** 用户选择的外观偏好；`system` 跟随操作系统。 */
+export type SchemePref = 'light' | 'dark' | 'system'
+
+/** 实际生效的外观；整屏只有浅色与深色两档。 */
+export type ResolvedScheme = 'light' | 'dark'
+
+export const SCHEME_PREFS: readonly SchemePref[] = ['light', 'dark', 'system']
 
 export const DOCK_MIN_WIDTH = 300
 export const DOCK_MAX_WIDTH = 560
@@ -236,4 +245,24 @@ export function writeAckedUpdates(ids: string[]): void {
   } catch {
     // 忽略。
   }
+}
+
+/** 外观偏好默认浅色；坏数据或存储不可用时同样回落到浅色。 */
+export function readSchemePref(): SchemePref {
+  const value = storage('local')?.getItem(SCHEME_KEY)
+  return value === 'light' || value === 'dark' || value === 'system' ? value : 'light'
+}
+
+export function writeSchemePref(pref: SchemePref): void {
+  try {
+    storage('local')?.setItem(SCHEME_KEY, pref)
+  } catch {
+    // 存储不可用时只丢失偏好，不影响主流程。
+  }
+}
+
+/** 把「跟随系统」解析成实际外观；解析是纯函数，便于单测。 */
+export function resolveScheme(pref: SchemePref, prefersDark: boolean): ResolvedScheme {
+  if (pref === 'system') return prefersDark ? 'dark' : 'light'
+  return pref
 }

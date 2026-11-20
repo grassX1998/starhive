@@ -59,14 +59,44 @@ monaco.languages.setLanguageConfiguration('json', {
   ],
 })
 
+monaco.editor.defineTheme('starhive-light', {
+  base: 'vs',
+  inherit: true,
+  rules: [
+    { token: 'keyword', foreground: '7b3fa8' },
+    { token: 'string', foreground: '18703f' },
+    { token: 'comment', foreground: '6c6c74', fontStyle: 'italic' },
+    { token: 'type', foreground: '1f5fa8' },
+    { token: 'function', foreground: '1f5fa8' },
+    { token: 'number', foreground: '8a5a00' },
+  ],
+  colors: {
+    'editor.background': '#ffffff',
+    'editor.foreground': '#1f1f24',
+    'editorLineNumber.foreground': '#74747c',
+    'editorLineNumber.activeForeground': '#3a3a40',
+    'editor.selectionBackground': '#d8dbe6',
+    'editor.inactiveSelectionBackground': '#e4e6ee',
+    'editor.lineHighlightBackground': '#f5f5f6',
+    'editorCursor.foreground': '#3a3a40',
+    'editorWidget.background': '#ffffff',
+    'editorWidget.border': '#e2e2e6',
+    'input.background': '#ffffff',
+    'diffEditor.insertedTextBackground': 'rgba(47, 154, 94, 0.18)',
+    'diffEditor.removedTextBackground': 'rgba(179, 54, 44, 0.16)',
+    'diffEditor.insertedLineBackground': 'rgba(47, 154, 94, 0.10)',
+    'diffEditor.removedLineBackground': 'rgba(179, 54, 44, 0.08)',
+  },
+})
+
 monaco.editor.defineTheme('starhive-dark', {
   base: 'vs-dark',
   inherit: true,
-  rules: [],
+  rules: [{ token: 'comment', foreground: '8c8c98', fontStyle: 'italic' }],
   colors: {
     'editor.background': '#1b1b1f',
     'editor.foreground': '#d9d9de',
-    'editorLineNumber.foreground': '#6f6f7a',
+    'editorLineNumber.foreground': '#84848f',
     'editorLineNumber.activeForeground': '#b7b7c0',
     'editor.selectionBackground': '#3b3b55',
     'editor.inactiveSelectionBackground': '#2c2c3c',
@@ -81,6 +111,10 @@ monaco.editor.defineTheme('starhive-dark', {
     'diffEditor.removedLineBackground': 'rgba(179, 54, 44, 0.14)',
   },
 })
+
+export function monacoThemeFor(scheme: 'light' | 'dark'): 'starhive-light' | 'starhive-dark' {
+  return scheme === 'dark' ? 'starhive-dark' : 'starhive-light'
+}
 
 const EXTENSIONS: Record<string, string> = {
   ts: 'typescript',

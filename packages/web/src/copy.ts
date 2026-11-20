@@ -512,6 +512,15 @@ export const CHAT_UI = {
   outdatedHint: '更新这台设备后，就能使用图形化对话。',
 } as const
 
+export const APPEARANCE_UI = {
+  label: '外观',
+  hint: '整个界面的配色。浅色是默认外观，深色适合光线较暗的环境。',
+  optionsLabel: '选择外观',
+  light: '浅色',
+  dark: '深色',
+  system: '跟随系统',
+} as const
+
 export const TABS_UI = {
   tablist: '工作区标签',
   newMenu: '新建',

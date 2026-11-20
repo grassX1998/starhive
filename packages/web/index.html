@@ -4,6 +4,16 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>starhive</title>
+    <script>
+      // 首帧前落定配色，避免先闪一下错误外观；main.tsx 随后接管系统外观监听。
+      try {
+        var pref = localStorage.getItem('starhive.appearance')
+        var dark = pref === 'dark' || (pref === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
+        document.documentElement.dataset.scheme = dark ? 'dark' : 'light'
+      } catch (error) {
+        document.documentElement.dataset.scheme = 'light'
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -6,8 +6,11 @@ import {
   DOCK_MAX_WIDTH,
   DOCK_MIN_WIDTH,
   readDockPrefs,
+  readSchemePref,
   readTabs,
+  resolveScheme,
   writeDockPrefs,
+  writeSchemePref,
   writeTabs,
 } from './persistence'
 
@@ -136,6 +139,28 @@ describe('标签持久化', () => {
   it('损坏的 JSON 返回空数组', () => {
     window.sessionStorage.setItem(TABS_KEY, '{not json')
     expect(readTabs()).toEqual([])
+  })
+})
+
+describe('外观偏好', () => {
+  it('默认浅色', () => {
+    expect(readSchemePref()).toBe('light')
+  })
+
+  it('写入后可读回，非法值回落到浅色', () => {
+    writeSchemePref('dark')
+    expect(readSchemePref()).toBe('dark')
+    expect(window.localStorage.getItem('starhive.appearance')).toBe('dark')
+
+    window.localStorage.setItem('starhive.appearance', 'neon')
+    expect(readSchemePref()).toBe('light')
+  })
+
+  it('跟随系统按 prefers-color-scheme 解析', () => {
+    expect(resolveScheme('system', true)).toBe('dark')
+    expect(resolveScheme('system', false)).toBe('light')
+    expect(resolveScheme('light', true)).toBe('light')
+    expect(resolveScheme('dark', false)).toBe('dark')
   })
 })
 
