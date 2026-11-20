@@ -125,6 +125,22 @@ describe('TmuxManager', () => {
     await manager.kill(session.name)
   })
 
+  it('统一开启鼠标并让 copy-mode 不显眼，对已有会话也生效', async () => {
+    const cwd = await newDir()
+    const { socket, manager } = setup({ codex: 'sleep 3600' })
+
+    const session = await manager.create({ kind: 'codex', cwd })
+    // 模拟 tmux 3.8 的默认值（mouse on、黄底指示器）或被改动过的旧 server。
+    await tmuxValue(socket, ['set-option', '-g', 'mouse', 'off'])
+    await tmuxValue(socket, ['set-option', '-g', 'mode-style', 'bg=yellow,fg=black'])
+    await manager.configure()
+    expect(await tmuxValue(socket, ['show-options', '-gv', 'mouse'])).toBe('on')
+    expect(await tmuxValue(socket, ['show-options', '-gv', 'mode-style'])).toBe('bg=#3b4252,fg=#d9d9de')
+    expect(await manager.has(session.name)).toBe(true)
+
+    await manager.kill(session.name)
+  })
+
   it('未指定名称时生成唯一会话名', async () => {
     const cwd = await newDir()
     const { manager } = setup({ codex: 'sleep 3600' })
