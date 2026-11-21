@@ -1,0 +1,877 @@
+import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import type {
+  ChatApprovalDecision,
+  ChatApprovalKind,
+  ChatAttachment,
+  ChatEngine,
+  ChatMode,
+  ChatToolStatus,
+} from '@starhive/protocol'
+
+import { AsyncQueue } from '../async-queue.js'
+import type { AdapterEvent, EngineAdapter, EngineStartOptions, EngineRuntime } from '../contracts.js'
+
+/**
+ * W3 Claude Code 引擎适配器。
+ *
+ * 直接驱动 Claude Code CLI 的双向 `stream-json` stdio 协议（W0 实测）：
+ * - 参数：`--print --input-format stream-json --output-format stream-json ...`
+ * - 密钥只经环境变量注入，**绝不进 argv / 日志**；
+ * - MCP 配置在内存中把 `${VAR}` 展开后经 `initialize` 控制请求的 `mcpServers` 下发，
+ *   不使用会泄漏密钥的 `--mcp-config` 命令行参数；
+ * - `can_use_tool` 控制请求映射成审批单，`answer` 写回 `control_response`。
+ */
+
+const ENGINE: ChatEngine = 'claude'
+
+/** 等待 interrupt 生效的时间；超时后补发 SIGINT。 */
+const INTERRUPT_TIMEOUT_MS = 2_000
+/** close 时等待优雅退出的时间，随后 SIGTERM / SIGKILL。 */
+const CLOSE_TIMEOUT_MS = 1_500
+/** stderr 只保留尾部，避免无限增长。 */
+const STDERR_LIMIT = 8_192
+
+type SpawnLike = (
+  command: string,
+  args: readonly string[],
+  options: SpawnOptions,
+) => ChildProcessWithoutNullStreams
+
+export interface ClaudeAdapterOptions {
+  /** 子进程继承的基础环境；默认 `process.env`（测试注入用）。 */
+  env?: NodeJS.ProcessEnv
+  /** 测试注入的 spawn；默认 node:child_process.spawn。 */
+  spawn?: SpawnLike
+}
+
+interface ActiveTurn {
+  id: string
+}
+
+interface PendingApproval {
+  requestId: string
+  tool: string
+  input: Record<string, unknown>
+  suggestions: unknown[]
+  toolUseID: string | undefined
+}
+
+interface ApprovalDescription {
+  kind: ChatApprovalKind
+  summary: string
+  target?: string
+  command?: string
+}
+
+export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): EngineAdapter {
+  return new ClaudeEngineAdapter(options)
+}
+
+class ClaudeEngineAdapter implements EngineAdapter {
+  readonly engine: ChatEngine = ENGINE
+
+  private readonly queue = new AsyncQueue<AdapterEvent>()
+  private readonly baseEnv: NodeJS.ProcessEnv
+  private readonly spawnImpl: SpawnLike
+
+  private child: ChildProcessWithoutNullStreams | null = null
+  private mode: ChatMode = 'default'
+  private sessionId: string | undefined
+  private resumeId: string | undefined
+  private abortSignal: AbortSignal | undefined
+  private closed = false
+  private closing = false
+  private exitedSent = false
+
+  private turnCounter = 0
+  private activeTurn: ActiveTurn | null = null
+  private interruptRequested = false
+  private interruptTimer: NodeJS.Timeout | null = null
+
+  private stderrText = ''
+  private redactValues: string[] = []
+
+  private readonly toolNames = new Map<string, string>()
+  private readonly toolInputs = new Map<string, unknown>()
+  private readonly pendingApprovals = new Map<string, PendingApproval>()
+  private readonly sessionAllowed = new Set<string>()
+
+  constructor(options: ClaudeAdapterOptions) {
+    this.baseEnv = options.env ?? process.env
+    this.spawnImpl =
+      options.spawn ??
+      ((command, args, spawnOptions) =>
+        spawn(command, [...args], spawnOptions) as ChildProcessWithoutNullStreams)
+  }
+
+  async start(options: EngineStartOptions): Promise<void> {
+    if (this.child !== null) throw new Error('claude adapter already started')
+    this.mode = options.mode
+    this.resumeId = options.resumeId
+    this.abortSignal = options.signal
+    this.redactValues = collectRedactValues(options.runtime.env)
+    if (options.signal.aborted) {
+      this.closed = true
+      this.queue.close()
+      return
+    }
+
+    const mcpServers = await this.loadMcpServers(options.runtime)
+    const env: NodeJS.ProcessEnv = { ...this.baseEnv }
+    // 清除宿主 Claude Code 的嵌套标记，避免子进程误判自己在某个会话里。
+    for (const key of Object.keys(env)) {
+      if (key === 'CLAUDECODE' || key.startsWith('CLAUDE_CODE_') || key.startsWith('CLAUDE_AGENT_SDK')) {
+        delete env[key]
+      }
+    }
+    env.CLAUDE_CONFIG_DIR = options.runtime.configDir
+    Object.assign(env, options.runtime.env)
+
+    const args = buildArgs(options, options.runtime)
+    const child = this.spawnImpl(options.runtime.binPath, args, {
+      cwd: options.cwd,
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    this.child = child
+    this.attachChild(child)
+
+    options.signal.addEventListener('abort', this.onAbort, { once: true })
+
+    // 先发 initialize：`--await-initialize` 会让 CLI 在收到它之前不开始首轮。
+    this.registerControlRequest(
+      'initialize',
+      this.writeControlRequest({
+        subtype: 'initialize',
+        ...(mcpServers !== undefined ? { mcpServers } : {}),
+      }),
+    )
+  }
+
+  events(): AsyncIterable<AdapterEvent> {
+    return this.queue.iterator()
+  }
+
+  async send(text: string, attachments: ChatAttachment[]): Promise<void> {
+    if (this.closed) throw new Error('claude adapter is closed')
+    if (this.child === null) throw new Error('claude adapter is not started')
+    if (this.activeTurn !== null) throw new Error('claude adapter already has an active turn')
+
+    const turnId = `turn-${++this.turnCounter}`
+    this.activeTurn = { id: turnId }
+    this.interruptRequested = false
+    const composed = composeUserText(text, attachments)
+    const frame = {
+      type: 'user',
+      message: { role: 'user', content: [{ type: 'text', text: composed }] },
+      parent_tool_use_id: null,
+      session_id: this.sessionId ?? '',
+    }
+    try {
+      this.writeJson(frame)
+    } catch (error) {
+      this.activeTurn = null
+      throw error
+    }
+    this.emit({ type: 'turn_started', turnId })
+  }
+
+  async interrupt(): Promise<void> {
+    if (this.closed || this.child === null) return
+    const turn = this.activeTurn
+    this.interruptRequested = turn !== null
+    this.registerControlRequest('interrupt', this.writeControlRequest({ subtype: 'interrupt' }))
+    this.clearInterruptTimer()
+    const turnId = turn?.id
+    this.interruptTimer = setTimeout(() => {
+      if (turnId !== undefined && this.activeTurn?.id === turnId) {
+        this.killQuietly('SIGINT')
+      }
+    }, INTERRUPT_TIMEOUT_MS)
+    this.interruptTimer.unref?.()
+  }
+
+  async setMode(mode: ChatMode): Promise<void> {
+    this.mode = mode
+    if (this.closed || this.child === null) return
+    this.registerControlRequest(
+      'set_permission_mode',
+      this.writeControlRequest({ subtype: 'set_permission_mode', mode }),
+    )
+  }
+
+  async answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void> {
+    const pending = this.pendingApprovals.get(nativeRef)
+    if (pending === undefined) {
+      throw new Error(`claude adapter has no pending approval ${nativeRef}`)
+    }
+    this.pendingApprovals.delete(nativeRef)
+
+    let response: Record<string, unknown>
+    if (decision === 'reject') {
+      response = { behavior: 'deny', message: '用户已拒绝该操作' }
+    } else {
+      response = { behavior: 'allow', updatedInput: pending.input }
+      if (decision === 'session') {
+        if (pending.suggestions.length > 0) {
+          response.updatedPermissions = pending.suggestions
+        } else {
+          // CLI 没给 session 作用域建议时，adapter 自己记住同一操作，后续请求直接放行。
+          this.sessionAllowed.add(approvalKey(pending.tool, pending.input))
+        }
+      }
+    }
+    if (pending.toolUseID !== undefined) response.toolUseID = pending.toolUseID
+    this.writeControlResponse(nativeRef, response)
+  }
+
+  async close(): Promise<void> {
+    if (this.closed && this.child === null) return
+    this.closing = true
+    this.closed = true
+    this.clearInterruptTimer()
+    if (this.abortSignal !== undefined) {
+      this.abortSignal.removeEventListener('abort', this.onAbort)
+      this.abortSignal = undefined
+    }
+    const child = this.child
+    if (child !== null) {
+      if (!child.stdin.destroyed) child.stdin.end()
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = await waitForExit(child, CLOSE_TIMEOUT_MS)
+        if (!exited) {
+          this.killQuietly('SIGTERM')
+          const terminated = await waitForExit(child, CLOSE_TIMEOUT_MS)
+          if (!terminated) this.killQuietly('SIGKILL')
+        }
+      }
+      this.child = null
+    }
+    this.queue.close()
+  }
+
+  // -------------------------------------------------------------------------
+  // 子进程与协议帧
+  // -------------------------------------------------------------------------
+
+  private attachChild(child: ChildProcessWithoutNullStreams): void {
+    let buffer = ''
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      buffer += chunk
+      let index = buffer.indexOf('\n')
+      while (index >= 0) {
+        const line = buffer.slice(0, index).trim()
+        buffer = buffer.slice(index + 1)
+        if (line.length > 0) this.handleLine(line)
+        index = buffer.indexOf('\n')
+      }
+    })
+
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', (chunk: string) => {
+      this.stderrText += chunk
+      if (this.stderrText.length > STDERR_LIMIT) {
+        this.stderrText = this.stderrText.slice(-STDERR_LIMIT)
+      }
+    })
+
+    child.once('error', error => {
+      this.clearInterruptTimer()
+      this.emit({ type: 'error', kind: 'engine', message: this.redact(error.message) })
+      this.finishExit(null)
+    })
+
+    child.once('close', (code, signal) => {
+      this.clearInterruptTimer()
+      const interrupted = this.interruptRequested
+      this.interruptRequested = false
+      if (!this.closing && !interrupted && !this.exitedSent && code !== 0) {
+        const detail = this.stderrText.trim()
+        const fallback =
+          code !== null ? `引擎异常退出（代码 ${code}）` : `引擎异常退出（信号 ${signal ?? 'unknown'}）`
+        this.emit({
+          type: 'error',
+          kind: 'engine',
+          message: this.redact(detail.length > 0 ? detail : fallback),
+        })
+      }
+      this.finishExit(code)
+    })
+  }
+
+  private finishExit(code: number | null): void {
+    this.activeTurn = null
+    this.pendingApprovals.clear()
+    if (!this.exitedSent) {
+      this.exitedSent = true
+      this.emit({ type: 'exited', code })
+    }
+    this.queue.close()
+  }
+
+  private handleLine(line: string): void {
+    let frame: unknown
+    try {
+      frame = JSON.parse(line)
+    } catch {
+      // CLI 的调试输出可能混在 stdout；忽略非 JSON 行。
+      return
+    }
+    if (!isObject(frame)) return
+    this.noteSession(frame['session_id'])
+
+    const type = frame['type']
+    if (type === 'system') {
+      if (frame['subtype'] === 'init') this.noteSession(frame['session_id'])
+      return
+    }
+    if (type === 'stream_event') {
+      this.handleStreamEvent(frame['event'])
+      return
+    }
+    if (type === 'assistant') {
+      this.handleAssistant(frame['message'])
+      return
+    }
+    if (type === 'user') {
+      this.handleToolResults(frame['message'])
+      return
+    }
+    if (type === 'result') {
+      this.handleResult(frame)
+      return
+    }
+    if (type === 'control_request') {
+      this.handleControlRequest(frame)
+      return
+    }
+    if (type === 'control_response') {
+      this.handleControlResponse(frame['response'])
+      return
+    }
+    if (type === 'control_cancel_request') {
+      const requestId = frame['request_id']
+      if (typeof requestId === 'string' && this.pendingApprovals.delete(requestId)) {
+        this.emit({ type: 'approval_cancelled', nativeRef: requestId })
+      }
+    }
+  }
+
+  private noteSession(value: unknown): void {
+    if (typeof value !== 'string' || value.length === 0) return
+    if (value === this.sessionId) return
+    this.sessionId = value
+    this.emit({ type: 'engine_session', resumeId: value })
+  }
+
+  private handleStreamEvent(event: unknown): void {
+    if (!isObject(event)) return
+    if (event['type'] !== 'content_block_delta') return
+    const delta = event['delta']
+    if (!isObject(delta)) return
+    const text = delta['text']
+    if (typeof text !== 'string' || text.length === 0) return
+    const deltaType = delta['type']
+    if (deltaType === 'text_delta') this.emit({ type: 'text_delta', text })
+    else if (deltaType === 'thinking_delta') this.emit({ type: 'reasoning_delta', text })
+  }
+
+  private handleAssistant(message: unknown): void {
+    if (!isObject(message)) return
+    const content = message['content']
+    if (!Array.isArray(content)) return
+    for (const block of content) {
+      if (!isObject(block) || block['type'] !== 'tool_use') continue
+      const id = block['id']
+      const name = block['name']
+      if (typeof id !== 'string' || typeof name !== 'string') continue
+      const input = isObject(block['input']) ? block['input'] : {}
+      this.toolNames.set(id, name)
+      this.toolInputs.set(id, input)
+      this.emit({
+        type: 'tool_call',
+        id,
+        name,
+        status: 'started',
+        summary: summarizeToolCall(name, input),
+        input: stringifyTruncated(input),
+      })
+    }
+  }
+
+  private handleToolResults(message: unknown): void {
+    if (!isObject(message)) return
+    const content = message['content']
+    if (!Array.isArray(content)) return
+    for (const block of content) {
+      if (!isObject(block) || block['type'] !== 'tool_result') continue
+      const toolUseId = block['tool_use_id']
+      if (typeof toolUseId !== 'string') continue
+      const name = this.toolNames.get(toolUseId) ?? 'tool'
+      const input = this.toolInputs.get(toolUseId)
+      const failed = block['is_error'] === true
+      const status: ChatToolStatus = failed ? 'failed' : 'succeeded'
+      const output = contentToText(block['content'])
+      this.emit({
+        type: 'tool_call',
+        id: toolUseId,
+        name,
+        status,
+        summary: summarizeToolResult(name, failed),
+        ...(output.length > 0 ? { output: truncate(output, 4_000) } : {}),
+      })
+      if (!failed) {
+        const diff = computeFileDiff(name, input)
+        if (diff !== undefined) this.emit({ type: 'file_diff', ...diff })
+      }
+      this.toolNames.delete(toolUseId)
+      this.toolInputs.delete(toolUseId)
+    }
+  }
+
+  private handleControlRequest(frame: Record<string, unknown>): void {
+    const requestId = frame['request_id']
+    const request = frame['request']
+    if (typeof requestId !== 'string' || !isObject(request)) return
+    if (request['subtype'] !== 'can_use_tool') return
+
+    const tool = typeof request['tool_name'] === 'string' ? request['tool_name'] : 'unknown'
+    const input = isObject(request['input']) ? request['input'] : {}
+    const suggestions = Array.isArray(request['permission_suggestions'])
+      ? request['permission_suggestions']
+      : []
+    const toolUseId = typeof request['tool_use_id'] === 'string' ? request['tool_use_id'] : undefined
+
+    if (this.sessionAllowed.has(approvalKey(tool, input))) {
+      this.writeControlResponse(requestId, {
+        behavior: 'allow',
+        updatedInput: input,
+        ...(toolUseId !== undefined ? { toolUseID: toolUseId } : {}),
+      })
+      return
+    }
+
+    this.pendingApprovals.set(requestId, {
+      requestId,
+      tool,
+      input,
+      suggestions,
+      toolUseID: toolUseId,
+    })
+    const description = describeApproval(tool, input)
+    this.emit({
+      type: 'approval',
+      nativeRef: requestId,
+      kind: description.kind,
+      tool,
+      summary: description.summary,
+      ...(description.target !== undefined ? { target: description.target } : {}),
+      ...(description.command !== undefined ? { command: description.command } : {}),
+      choices: ['once', 'session', 'reject'],
+    })
+  }
+
+  private handleControlResponse(response: unknown): void {
+    if (!isObject(response)) return
+    const requestId = response['request_id']
+    if (typeof requestId !== 'string') return
+    const kind = this.controlRequests.get(requestId)
+    this.controlRequests.delete(requestId)
+    if (response['subtype'] !== 'error') return
+    const error = response['error']
+    const message = typeof error === 'string' ? error : stringifyTruncated(error)
+    if (kind === 'initialize') {
+      this.emit({
+        type: 'error',
+        kind: 'unsupported',
+        message: this.redact(message.length > 0 ? message : '引擎不支持 initialize 控制请求'),
+      })
+    }
+  }
+
+  private handleResult(frame: Record<string, unknown>): void {
+    const isError = frame['is_error'] === true
+    const rawText = typeof frame['result'] === 'string' ? frame['result'] : undefined
+    const interruptedBeforeResult = this.interruptRequested
+    if (isError && !interruptedBeforeResult) {
+      const text = rawText ?? ''
+      this.emit({
+        type: 'error',
+        kind: classifyError(text),
+        message: this.redact(text.length > 0 ? text : '引擎执行失败'),
+      })
+    }
+    if (rawText !== undefined && rawText.length > 0) {
+      this.emit({ type: 'assistant_message', text: rawText })
+    }
+
+    const turn = this.activeTurn
+    this.activeTurn = null
+    const interrupted = this.interruptRequested
+    this.interruptRequested = false
+    this.clearInterruptTimer()
+    if (turn === null) return
+    this.emit({
+      type: 'turn_finished',
+      turnId: turn.id,
+      state: interrupted ? 'interrupted' : isError ? 'failed' : 'completed',
+      ...(interrupted ? { reason: 'user_interrupt' as const } : {}),
+    })
+  }
+
+  // -------------------------------------------------------------------------
+  // 写 stdio
+  // -------------------------------------------------------------------------
+
+  private readonly controlRequests = new Map<string, string>()
+
+  private registerControlRequest(kind: string, requestId: string): void {
+    this.controlRequests.set(requestId, kind)
+  }
+
+  private writeControlRequest(request: Record<string, unknown>): string {
+    const requestId = randomBytes(8).toString('hex')
+    this.writeJson({ type: 'control_request', request_id: requestId, request })
+    return requestId
+  }
+
+  private writeControlResponse(requestId: string, response: Record<string, unknown>): void {
+    this.writeJson({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: requestId, response },
+    })
+  }
+
+  private writeJson(frame: unknown): void {
+    const child = this.child
+    if (child === null || child.stdin.destroyed || !child.stdin.writable) {
+      throw new Error('claude adapter stdin is not writable')
+    }
+    child.stdin.write(`${JSON.stringify(frame)}\n`)
+  }
+
+  // -------------------------------------------------------------------------
+  // 杂项
+  // -------------------------------------------------------------------------
+
+  private readonly onAbort = (): void => {
+    void this.close()
+  }
+
+  private async loadMcpServers(runtime: EngineRuntime): Promise<Record<string, unknown> | undefined> {
+    const file = join(runtime.configDir, 'mcp.json')
+    let raw: string
+    try {
+      raw = await readFile(file, 'utf8')
+    } catch (error) {
+      if (isNodeError(error) && error.code === 'ENOENT') return undefined
+      throw error
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      this.emit({
+        type: 'error',
+        kind: 'internal',
+        message: `MCP 配置不是合法 JSON：${file}`,
+      })
+      return undefined
+    }
+    if (!isObject(parsed) || !isObject(parsed['mcpServers'])) return undefined
+    const substituted = substituteEnv(parsed['mcpServers'], runtime.env)
+    return isObject(substituted) ? substituted : undefined
+  }
+
+  private emit(event: AdapterEvent): void {
+    this.queue.push(event)
+  }
+
+  private redact(text: string): string {
+    let value = text
+    for (const secret of this.redactValues) {
+      if (secret.length >= 8) value = value.split(secret).join('[REDACTED]')
+    }
+    return value
+  }
+
+  private clearInterruptTimer(): void {
+    if (this.interruptTimer !== null) {
+      clearTimeout(this.interruptTimer)
+      this.interruptTimer = null
+    }
+  }
+
+  private killQuietly(signal: NodeJS.Signals): void {
+    try {
+      this.child?.kill(signal)
+    } catch {
+      // 进程已退出。
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 纯函数辅助
+// ---------------------------------------------------------------------------
+
+function buildArgs(options: EngineStartOptions, runtime: EngineRuntime): string[] {
+  const args = [
+    '--print',
+    '--input-format',
+    'stream-json',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--include-partial-messages',
+    '--permission-prompt-tool',
+    'stdio',
+    '--permission-mode',
+    options.mode,
+    // 允许运行中切到 bypassPermissions；真正生效仍取决于 permission-mode。
+    '--allow-dangerously-skip-permissions',
+    // MCP 只来自 initialize，忽略其他来源，避免配置叠加。
+    '--strict-mcp-config',
+    // 等 initialize 应用 mcpServers 后再开始首轮，否则首个 turn 可能没有 MCP 工具。
+    '--await-initialize',
+  ]
+  if (runtime.model !== undefined) args.push('--model', runtime.model)
+  if (options.resumeId !== undefined) args.push('--resume', options.resumeId)
+  return args
+}
+
+function composeUserText(text: string, attachments: ChatAttachment[]): string {
+  if (attachments.length === 0) return text
+  const blocks = attachments.map(attachment => {
+    const label = attachment.kind === 'selection' ? '选区' : '文件'
+    const lines = formatLineRange(attachment)
+    const header = `[附加${label}：${attachment.path}${lines}]`
+    if (attachment.text === undefined || attachment.text.length === 0) return header
+    return `${header}\n\`\`\`\n${attachment.text}\n\`\`\``
+  })
+  return `${blocks.join('\n\n')}\n\n${text}`
+}
+
+function formatLineRange(attachment: ChatAttachment): string {
+  const { startLine, endLine } = attachment
+  if (startLine === undefined) return ''
+  if (endLine !== undefined && endLine !== startLine) return `（第 ${startLine}-${endLine} 行）`
+  return `（第 ${startLine} 行）`
+}
+
+function summarizeToolCall(name: string, input: Record<string, unknown>): string {
+  const path = stringField(input, 'file_path') ?? stringField(input, 'notebook_path')
+  if (name === 'Bash') {
+    const command = stringField(input, 'command')
+    return truncate(command !== undefined ? `运行命令 ${command}` : '运行命令', 200)
+  }
+  if (name === 'Write') return path !== undefined ? `写入文件 ${path}` : '写入文件'
+  if (name === 'Edit' || name === 'MultiEdit') {
+    return path !== undefined ? `修改文件 ${path}` : '修改文件'
+  }
+  if (name === 'Read') return path !== undefined ? `读取文件 ${path}` : '读取文件'
+  if (name === 'Grep' || name === 'Glob') {
+    const pattern = stringField(input, 'pattern')
+    return truncate(pattern !== undefined ? `搜索 ${pattern}` : '搜索文件', 200)
+  }
+  if (name === 'Task' || name === 'Agent') {
+    const description = stringField(input, 'description')
+    return truncate(description !== undefined ? `委派子任务 ${description}` : '委派子任务', 200)
+  }
+  if (name.startsWith('mcp__')) return `调用 MCP 工具 ${name}`
+  return `调用工具 ${name}`
+}
+
+function summarizeToolResult(name: string, failed: boolean): string {
+  if (failed) return `工具 ${name} 执行失败`
+  return `工具 ${name} 执行完成`
+}
+
+function computeFileDiff(
+  name: string,
+  input: unknown,
+): { path: string; added: number; removed: number; patch?: string } | undefined {
+  if (!isObject(input)) return undefined
+  if (name !== 'Edit' && name !== 'MultiEdit' && name !== 'Write') return undefined
+  const path = stringField(input, 'file_path')
+  if (path === undefined) return undefined
+
+  let oldText = ''
+  let newText = ''
+  if (typeof input['old_string'] === 'string' && typeof input['new_string'] === 'string') {
+    oldText = input['old_string']
+    newText = input['new_string']
+  } else if (Array.isArray(input['edits'])) {
+    const olds: string[] = []
+    const news: string[] = []
+    for (const edit of input['edits']) {
+      if (!isObject(edit)) continue
+      if (typeof edit['old_string'] === 'string') olds.push(edit['old_string'])
+      if (typeof edit['new_string'] === 'string') news.push(edit['new_string'])
+    }
+    oldText = olds.join('\n')
+    newText = news.join('\n')
+  } else if (typeof input['content'] === 'string') {
+    newText = input['content']
+  } else {
+    return undefined
+  }
+
+  const added = countLines(newText)
+  const removed = countLines(oldText)
+  if (added === 0 && removed === 0) return undefined
+  return {
+    path,
+    added,
+    removed,
+    patch: truncate(buildPatch(path, oldText, newText), 4_000),
+  }
+}
+
+function buildPatch(path: string, oldText: string, newText: string): string {
+  const lines = [`--- a/${path}`, `+++ b/${path}`, '@@']
+  for (const line of splitLines(oldText)) lines.push(`-${line}`)
+  for (const line of splitLines(newText)) lines.push(`+${line}`)
+  return lines.join('\n')
+}
+
+function splitLines(text: string): string[] {
+  if (text.length === 0) return []
+  const lines = text.split('\n')
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+  return lines
+}
+
+function countLines(text: string): number {
+  return splitLines(text).length
+}
+
+function describeApproval(tool: string, input: Record<string, unknown>): ApprovalDescription {
+  if (tool === 'Bash') {
+    const command = stringField(input, 'command')
+    return {
+      kind: 'command',
+      summary: truncate(command !== undefined ? `运行命令 ${command}` : '运行命令', 500),
+      ...(command !== undefined ? { command: truncate(command, 4_000) } : {}),
+    }
+  }
+  const path = stringField(input, 'file_path') ?? stringField(input, 'notebook_path')
+  if (tool === 'Write' || tool === 'Edit' || tool === 'MultiEdit' || tool === 'NotebookEdit') {
+    return {
+      kind: 'file',
+      summary: truncate(path !== undefined ? `修改文件 ${path}` : '修改文件', 500),
+      ...(path !== undefined ? { target: path } : {}),
+    }
+  }
+  if (tool.startsWith('mcp__')) {
+    return { kind: 'tool', summary: truncate(`调用 MCP 工具 ${tool}`, 500) }
+  }
+  return { kind: 'tool', summary: truncate(`调用工具 ${tool}`, 500) }
+}
+
+function approvalKey(tool: string, input: Record<string, unknown>): string {
+  const target =
+    stringField(input, 'command') ??
+    stringField(input, 'file_path') ??
+    stringField(input, 'url') ??
+    ''
+  return `${tool}\u0000${target}`
+}
+
+function classifyError(text: string): 'auth' | 'network' | 'engine' {
+  if (
+    /(authentication|authorization|unauthorized|forbidden|invalid[ _-]?(api[ _-]?)?(key|token)|api[ _-]?key|401|403|billing|credit|permission denied)/i.test(
+      text,
+    )
+  ) {
+    return 'auth'
+  }
+  if (/(network|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|fetch failed|socket|timed? ?out|DNS)/i.test(text)) {
+    return 'network'
+  }
+  return 'engine'
+}
+
+function collectRedactValues(env: Record<string, string>): string[] {
+  return Object.values(env)
+    .filter(value => typeof value === 'string' && value.length >= 8)
+    .sort((a, b) => b.length - a.length)
+}
+
+function substituteEnv(value: unknown, env: Record<string, string>): unknown {
+  if (typeof value === 'string') {
+    return value.replace(/\$\{([A-Za-z_][0-9A-Za-z_]*)\}/g, (whole, name: string) => {
+      const replacement = env[name]
+      return replacement !== undefined ? replacement : whole
+    })
+  }
+  if (Array.isArray(value)) return value.map(item => substituteEnv(item, env))
+  if (isObject(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, substituteEnv(item, env)]),
+    )
+  }
+  return value
+}
+
+function contentToText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content
+      .map(block => {
+        if (typeof block === 'string') return block
+        if (isObject(block) && typeof block['text'] === 'string') return block['text']
+        return ''
+      })
+      .filter(text => text.length > 0)
+      .join('\n')
+  }
+  return isObject(content) ? stringifyTruncated(content) : ''
+}
+
+function stringifyTruncated(value: unknown): string {
+  let text: string
+  try {
+    text = JSON.stringify(value, null, 2)
+  } catch {
+    text = String(value)
+  }
+  return truncate(text, 4_000)
+}
+
+function truncate(text: string, limit: number): string {
+  return text.length > limit ? `${text.slice(0, limit)}\n…` : text
+}
+
+function stringField(input: Record<string, unknown>, key: string): string | undefined {
+  const value = input[key]
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isNodeError(error: unknown): error is NodeJS.ErrnoException {
+  return error instanceof Error && 'code' in error
+}
+
+function waitForExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true)
+  return new Promise<boolean>(resolve => {
+    const onExit = (): void => {
+      clearTimeout(timer)
+      resolve(true)
+    }
+    const timer = setTimeout(() => {
+      child.off('close', onExit)
+      resolve(false)
+    }, timeoutMs)
+    child.once('close', onExit)
+  })
+}
