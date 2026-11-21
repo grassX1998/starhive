@@ -1,0 +1,487 @@
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import type { ChatApprovalDecision, ChatAttachment, ChatMode } from '@starhive/protocol'
+
+import type { AdapterEvent, EngineAdapter, EngineRuntime } from '../contracts.js'
+import { createCodexAdapter } from './codex.js'
+
+/**
+ * 用 fake node 脚本模拟 Codex 0.162.1 `app-server` 的行分隔 JSON-RPC：
+ * 记录客户端消息到 FAKE_CODEX_LOG，并按用户输入里的关键字回放场景。
+ */
+const FAKE_CODEX_SERVER = String.raw`#!/usr/bin/env node
+'use strict'
+const fs = require('node:fs')
+const readline = require('node:readline')
+
+const logPath = process.env.FAKE_CODEX_LOG
+const secret = process.env.MAGPIE_API_KEY || 'missing-secret'
+const threadId = 'thr-1'
+let turnCounter = 0
+let waitingTurn = null
+
+function append(value) {
+  if (logPath) fs.appendFileSync(logPath, JSON.stringify(value) + '\n')
+}
+function send(value) {
+  process.stdout.write(JSON.stringify(value) + '\n')
+}
+function complete(turnId) {
+  send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed', items: [] } } })
+}
+function streamTurn(turnId) {
+  send({ method: 'item/started', params: { threadId, turnId, startedAtMs: Date.now(), item: { type: 'reasoning', id: 'rs-1', summary: [], content: [] } } })
+  send({ method: 'item/reasoning/summaryTextDelta', params: { threadId, turnId, itemId: 'rs-1', summaryIndex: 0, delta: '先看看仓库' } })
+  send({ method: 'item/reasoning/textDelta', params: { threadId, turnId, itemId: 'rs-1', contentIndex: 0, delta: '内部推理' } })
+  send({ method: 'item/started', params: { threadId, turnId, startedAtMs: Date.now(), item: { type: 'agentMessage', id: 'msg-1', text: '' } } })
+  send({ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId: 'msg-1', delta: '你好' } })
+  send({ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId: 'msg-1', delta: '，世界' } })
+  send({ method: 'item/started', params: { threadId, turnId, startedAtMs: Date.now(), item: { type: 'commandExecution', id: 'cmd-1', command: 'echo hi', commandActions: [], cwd: '/tmp/work', status: 'inProgress', aggregatedOutput: null, exitCode: null } } })
+  send({ method: 'item/completed', params: { threadId, turnId, completedAtMs: Date.now(), item: { type: 'commandExecution', id: 'cmd-1', command: 'echo hi', commandActions: [], cwd: '/tmp/work', status: 'completed', aggregatedOutput: 'hi\n', exitCode: 0 } } })
+  send({ method: 'item/started', params: { threadId, turnId, startedAtMs: Date.now(), item: { type: 'fileChange', id: 'file-1', status: 'inProgress', changes: [] } } })
+  send({ method: 'item/completed', params: { threadId, turnId, completedAtMs: Date.now(), item: { type: 'fileChange', id: 'file-1', status: 'completed', changes: [{ path: 'README.md', kind: { type: 'update' }, diff: '@@ -1 +1 @@\n-before\n+after' }] } } })
+  send({ method: 'item/completed', params: { threadId, turnId, completedAtMs: Date.now(), item: { type: 'agentMessage', id: 'msg-1', text: '你好，世界' } } })
+  complete(turnId)
+}
+
+const rl = readline.createInterface({ input: process.stdin })
+rl.on('line', function (line) {
+  if (!line.trim()) return
+  const message = JSON.parse(line)
+  append(message)
+  if (message.method === 'initialize') {
+    send({ id: message.id, result: { userAgent: 'fake-codex', codexHome: process.env.CODEX_HOME, platformFamily: 'unix', platformOs: 'linux' } })
+    return
+  }
+  if (message.method === 'initialized') return
+  if (message.method === 'thread/start' || message.method === 'thread/resume') {
+    const id = message.method === 'thread/resume' ? message.params.threadId : threadId
+    send({ id: message.id, result: { thread: { id }, approvalPolicy: message.params.approvalPolicy, approvalsReviewer: 'user', cwd: message.params.cwd, model: message.params.model || 'group/main', modelProvider: 'magpie', sandbox: message.params.sandbox } })
+    return
+  }
+  if (message.method === 'turn/start') {
+    const turnId = 'turn-' + (++turnCounter)
+    send({ id: message.id, result: { turn: { id: turnId, status: 'inProgress', items: [] } } })
+    const text = (message.params.input || []).map(function (item) { return item.text || '' }).join('\n')
+    if (text.indexOf('crash') >= 0) {
+      process.stderr.write('crash ' + secret + '\n')
+      process.exit(3)
+    }
+    if (text.indexOf('fail') >= 0) {
+      send({ method: 'error', params: { error: { message: 'unauthorized: ' + secret }, willRetry: false } })
+      send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'failed', items: [], error: { message: 'unauthorized: ' + secret } } } })
+      return
+    }
+    if (text.indexOf('file-approval') >= 0) {
+      waitingTurn = turnId
+      send({ id: 7, method: 'item/fileChange/requestApproval', params: { itemId: 'file-1', startedAtMs: Date.now(), threadId, turnId, reason: '需要写入 README.md', grantRoot: null } })
+      return
+    }
+    if (text.indexOf('approval') >= 0) {
+      waitingTurn = turnId
+      send({ id: 0, method: 'item/commandExecution/requestApproval', params: { kind: 'command', threadId, turnId, itemId: 'cmd-approval', startedAtMs: Date.now(), environmentId: null, command: 'rm -rf build', cwd: '/tmp/work', commandActions: [], proposedExecpolicyAmendment: null, availableDecisions: ['accept', 'acceptForSession', 'decline'] } })
+      return
+    }
+    if (text.indexOf('resolved') >= 0) {
+      send({ id: 9, method: 'item/commandExecution/requestApproval', params: { kind: 'command', threadId, turnId, itemId: 'cmd-approval', startedAtMs: Date.now(), command: 'pnpm test', cwd: '/tmp/work', commandActions: [], availableDecisions: ['accept', 'decline'] } })
+      send({ method: 'serverRequest/resolved', params: { requestId: 9, threadId } })
+      complete(turnId)
+      return
+    }
+    if (text.indexOf('hold') >= 0) {
+      waitingTurn = turnId
+      return
+    }
+    if (text.indexOf('stream') >= 0) {
+      streamTurn(turnId)
+      return
+    }
+    complete(turnId)
+    return
+  }
+  if (message.method === 'turn/interrupt') {
+    send({ id: message.id, result: {} })
+    send({ method: 'turn/completed', params: { threadId, turn: { id: message.params.turnId, status: 'interrupted', items: [] } } })
+    return
+  }
+  if (message.id !== undefined && message.method === undefined) {
+    if (waitingTurn !== null) {
+      const turnId = waitingTurn
+      waitingTurn = null
+      complete(turnId)
+    }
+    return
+  }
+})
+`
+
+// 运行时拼出假密钥，避免看起来像真实凭据被扫描器误报。
+const SECRET = ['fake', 'codex', 'secret', 'value', '0123456789'].join('-')
+const CHAT_ID = 'chat00000001'
+
+interface FakeContext {
+  dir: string
+  cwd: string
+  configDir: string
+  binPath: string
+  logPath: string
+}
+
+interface EventCursor {
+  next(): Promise<AdapterEvent>
+  until(type: AdapterEvent['type']): Promise<AdapterEvent[]>
+}
+
+const dirs: string[] = []
+const adapters: EngineAdapter[] = []
+
+async function newFakeContext(): Promise<FakeContext> {
+  const dir = await mkdtemp(join(tmpdir(), 'codex-adapter-'))
+  dirs.push(dir)
+  const cwd = join(dir, 'work')
+  const configDir = join(dir, 'config')
+  await mkdir(cwd, { recursive: true })
+  await mkdir(configDir, { recursive: true })
+  const binPath = join(dir, 'fake-codex')
+  await writeFile(binPath, FAKE_CODEX_SERVER, { mode: 0o755 })
+  await chmod(binPath, 0o755)
+  return { dir, cwd, configDir, binPath, logPath: join(dir, 'messages.jsonl') }
+}
+
+function runtimeFor(context: FakeContext): EngineRuntime {
+  return {
+    engine: 'codex',
+    version: '0.162.1',
+    binPath: context.binPath,
+    configDir: context.configDir,
+    configRev: 1,
+    env: { MAGPIE_API_KEY: SECRET, FAKE_CODEX_LOG: context.logPath },
+    model: 'group/main',
+  }
+}
+
+async function startAdapter(
+  context: FakeContext,
+  mode: ChatMode,
+  resumeId?: string,
+): Promise<EngineAdapter> {
+  const adapter = createCodexAdapter()
+  adapters.push(adapter)
+  await adapter.start({
+    chatId: CHAT_ID,
+    cwd: context.cwd,
+    mode,
+    runtime: runtimeFor(context),
+    ...(resumeId !== undefined ? { resumeId } : {}),
+    signal: new AbortController().signal,
+  })
+  return adapter
+}
+
+function eventCursor(adapter: EngineAdapter): EventCursor {
+  const iterator = adapter.events()[Symbol.asyncIterator]()
+  const next = async (): Promise<AdapterEvent> => {
+    const result = await iterator.next()
+    if (result.done === true) throw new Error('adapter event stream ended')
+    return result.value
+  }
+  const until = async (type: AdapterEvent['type']): Promise<AdapterEvent[]> => {
+    const seen: AdapterEvent[] = []
+    for (;;) {
+      const event = await next()
+      seen.push(event)
+      if (event.type === type) return seen
+    }
+  }
+  return { next, until }
+}
+
+function findEvent<T extends AdapterEvent['type']>(
+  events: readonly AdapterEvent[],
+  type: T,
+): Extract<AdapterEvent, { type: T }> | undefined {
+  return events.find((event): event is Extract<AdapterEvent, { type: T }> => event.type === type)
+}
+
+async function readMessages(context: FakeContext): Promise<Record<string, unknown>[]> {
+  const text = await readFile(context.logPath, 'utf8')
+  return text
+    .split('\n')
+    .filter(line => line.trim().length > 0)
+    .map(line => JSON.parse(line) as Record<string, unknown>)
+}
+
+afterEach(async () => {
+  for (const adapter of adapters.splice(0)) {
+    await adapter.close().catch(() => undefined)
+  }
+  for (const dir of dirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+describe('codex 引擎适配器', () => {
+  it('initialize → thread/start → engine_session，并把配置交给 CODEX_HOME', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access')
+    const events = await eventCursor(adapter).until('engine_session')
+    expect(events).toEqual([{ type: 'engine_session', resumeId: 'thr-1' }])
+
+    const messages = await readMessages(context)
+    const initializeIndex = messages.findIndex(message => message.method === 'initialize')
+    expect(initializeIndex).toBeGreaterThanOrEqual(0)
+    expect(messages[initializeIndex]?.params).toMatchObject({
+      clientInfo: { name: 'starhive', version: '0.1.0' },
+    })
+    expect(messages.findIndex(message => message.method === 'initialized')).toBe(
+      initializeIndex + 1,
+    )
+
+    const threadStart = messages.find(message => message.method === 'thread/start')
+    expect(threadStart?.params).toMatchObject({
+      cwd: context.cwd,
+      approvalPolicy: 'never',
+      approvalsReviewer: 'user',
+      sandbox: 'danger-full-access',
+      model: 'group/main',
+    })
+  })
+
+  it('resumeId 走 thread/resume，engine_session 回同一 threadId', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'read-only', 'thr-existing')
+    const events = await eventCursor(adapter).until('engine_session')
+    expect(events).toEqual([{ type: 'engine_session', resumeId: 'thr-existing' }])
+
+    const resume = await readMessages(context)
+    const request = resume.find(message => message.method === 'thread/resume')
+    expect(request?.params).toMatchObject({
+      threadId: 'thr-existing',
+      cwd: context.cwd,
+      approvalPolicy: 'on-request',
+      sandbox: 'read-only',
+      model: 'group/main',
+    })
+    expect(resume.some(message => message.method === 'thread/start')).toBe(false)
+  })
+
+  it('send：流式文本/推理、工具调用、文件 diff、最终消息与 turn_finished', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access')
+    const attachments: ChatAttachment[] = [
+      { kind: 'file', path: 'src/app.ts' },
+      { kind: 'selection', path: 'src/app.ts', startLine: 2, endLine: 4, text: 'const x = 1' },
+    ]
+    await adapter.send('stream', attachments)
+    const events = await eventCursor(adapter).until('turn_finished')
+
+    expect(findEvent(events, 'turn_started')).toEqual({ type: 'turn_started', turnId: 'turn-1' })
+    expect(
+      events
+        .filter((event): event is Extract<AdapterEvent, { type: 'text_delta' }> => event.type === 'text_delta')
+        .map(event => event.text)
+        .join(''),
+    ).toBe('你好，世界')
+    expect(
+      events
+        .filter(
+          (event): event is Extract<AdapterEvent, { type: 'reasoning_delta' }> =>
+            event.type === 'reasoning_delta',
+        )
+        .map(event => event.text)
+        .join(''),
+    ).toBe('先看看仓库内部推理')
+
+    const toolCalls = events.filter(
+      (event): event is Extract<AdapterEvent, { type: 'tool_call' }> => event.type === 'tool_call',
+    )
+    expect(toolCalls.map(event => [event.name, event.status])).toEqual([
+      ['exec_command', 'running'],
+      ['exec_command', 'succeeded'],
+      ['apply_patch', 'running'],
+      ['apply_patch', 'succeeded'],
+    ])
+    expect(toolCalls[1]?.output).toBe('hi\n')
+    expect(toolCalls[1]?.summary).toBe('运行命令 echo hi')
+
+    expect(findEvent(events, 'file_diff')).toMatchObject({
+      type: 'file_diff',
+      path: 'README.md',
+      added: 1,
+      removed: 1,
+    })
+    expect(findEvent(events, 'assistant_message')).toEqual({
+      type: 'assistant_message',
+      text: '你好，世界',
+    })
+    expect(findEvent(events, 'turn_finished')).toEqual({
+      type: 'turn_finished',
+      turnId: 'turn-1',
+      state: 'completed',
+    })
+
+    const messages = await readMessages(context)
+    const turnStart = messages.find(message => message.method === 'turn/start')
+    const params = turnStart?.params as
+      | { input?: Array<{ text?: string }>; approvalPolicy?: string; sandboxPolicy?: unknown }
+      | undefined
+    expect(params?.approvalPolicy).toBe('never')
+    expect(params?.sandboxPolicy).toEqual({ type: 'dangerFullAccess' })
+    const input = params?.input?.[0]?.text ?? ''
+    expect(input).toContain('src/app.ts')
+    expect(input).toContain('src/app.ts:2-4')
+    expect(input).toContain('const x = 1')
+  })
+
+  it('审批：once/session/reject 映射为 accept/acceptForSession/decline', async () => {
+    const cases: Array<[ChatApprovalDecision, string]> = [
+      ['once', 'accept'],
+      ['session', 'acceptForSession'],
+      ['reject', 'decline'],
+    ]
+    for (const [decision, expected] of cases) {
+      const context = await newFakeContext()
+      const adapter = await startAdapter(context, 'auto')
+      await adapter.send('approval', [])
+      const cursor = eventCursor(adapter)
+      const events = await cursor.until('approval')
+      const approval = findEvent(events, 'approval')
+      if (approval === undefined) throw new Error('missing approval event')
+      expect(approval).toMatchObject({
+        nativeRef: '0',
+        kind: 'command',
+        tool: 'exec_command',
+        command: 'rm -rf build',
+        target: '/tmp/work',
+      })
+      expect(approval.choices).toEqual(['once', 'session', 'reject'])
+
+      await adapter.answer(approval.nativeRef, decision)
+      const finished = await cursor.until('turn_finished')
+      expect(findEvent(finished, 'turn_finished')?.state).toBe('completed')
+
+      const messages = await readMessages(context)
+      const response = messages.find(message => message.id === 0 && message.result !== undefined)
+      expect(response?.result).toEqual({ decision: expected })
+    }
+  })
+
+  it('文件审批：kind=file，session 应答 acceptForSession', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'auto')
+    await adapter.send('file-approval', [])
+    const cursor = eventCursor(adapter)
+    const events = await cursor.until('approval')
+    const approval = findEvent(events, 'approval')
+    if (approval === undefined) throw new Error('missing approval event')
+    expect(approval).toMatchObject({
+      nativeRef: '7',
+      kind: 'file',
+      tool: 'apply_patch',
+      summary: '需要写入 README.md',
+    })
+    expect(approval.target).toBeUndefined()
+    expect(approval.command).toBeUndefined()
+
+    await adapter.answer(approval.nativeRef, 'session')
+    await cursor.until('turn_finished')
+    const messages = await readMessages(context)
+    const response = messages.find(message => message.id === 7 && message.result !== undefined)
+    expect(response?.result).toEqual({ decision: 'acceptForSession' })
+  })
+
+  it('serverRequest/resolved → approval_cancelled，之后 answer 报错', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'auto')
+    await adapter.send('resolved', [])
+    const cursor = eventCursor(adapter)
+    const events = await cursor.until('approval_cancelled')
+    const approval = findEvent(events, 'approval')
+    expect(approval?.nativeRef).toBe('9')
+    expect(events).toContainEqual({ type: 'approval_cancelled', nativeRef: '9' })
+
+    await expect(adapter.answer('9', 'once')).rejects.toThrow('no pending approval')
+    const finished = await cursor.until('turn_finished')
+    expect(findEvent(finished, 'turn_finished')?.state).toBe('completed')
+  })
+
+  it('setMode 在下一轮生效；interrupt 发送 turn/interrupt 并以 interrupted 收尾', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access')
+    const cursor = eventCursor(adapter)
+
+    await adapter.setMode('read-only')
+    await adapter.send('stream', [])
+    await cursor.until('turn_finished')
+
+    await adapter.setMode('auto')
+    await adapter.send('hold', [])
+    await cursor.until('turn_started')
+    await adapter.interrupt()
+    const interrupted = await cursor.until('turn_finished')
+    expect(findEvent(interrupted, 'turn_finished')).toMatchObject({
+      state: 'interrupted',
+      reason: 'user_interrupt',
+      turnId: 'turn-2',
+    })
+
+    const messages = await readMessages(context)
+    const turnStarts = messages.filter(message => message.method === 'turn/start')
+    expect(turnStarts).toHaveLength(2)
+    const firstParams = turnStarts[0]?.params as { approvalPolicy?: string; sandboxPolicy?: unknown }
+    expect(firstParams.approvalPolicy).toBe('on-request')
+    expect(firstParams.sandboxPolicy).toEqual({ type: 'readOnly', networkAccess: false })
+    const secondParams = turnStarts[1]?.params as { approvalPolicy?: string; sandboxPolicy?: unknown }
+    expect(secondParams.approvalPolicy).toBe('on-request')
+    expect(secondParams.sandboxPolicy).toEqual({
+      type: 'workspaceWrite',
+      writableRoots: [],
+      networkAccess: false,
+    })
+
+    const interrupt = messages.find(message => message.method === 'turn/interrupt')
+    expect(interrupt?.params).toEqual({ threadId: 'thr-1', turnId: 'turn-2' })
+  })
+
+  it('失败轮次先发脱敏 error；进程异常退出先发脱敏 error 再发 exited', async () => {
+    const failed = await newFakeContext()
+    const failedAdapter = await startAdapter(failed, 'full-access')
+    await failedAdapter.send('fail', [])
+    const failedEvents = await eventCursor(failedAdapter).until('turn_finished')
+    const error = findEvent(failedEvents, 'error')
+    expect(error).toMatchObject({ kind: 'auth' })
+    expect(error?.message).toContain('[REDACTED]')
+    expect(JSON.stringify(failedEvents)).not.toContain(SECRET)
+    expect(findEvent(failedEvents, 'turn_finished')?.state).toBe('failed')
+
+    const crashed = await newFakeContext()
+    const crashedAdapter = await startAdapter(crashed, 'full-access')
+    await crashedAdapter.send('crash', [])
+    const crashEvents = await eventCursor(crashedAdapter).until('exited')
+    const crashError = findEvent(crashEvents, 'error')
+    expect(crashError).toMatchObject({ kind: 'engine' })
+    expect(crashError?.message).toContain('[REDACTED]')
+    expect(JSON.stringify(crashEvents)).not.toContain(SECRET)
+    expect(findEvent(crashEvents, 'exited')).toEqual({ type: 'exited', code: 3 })
+  })
+
+  it('close 后事件流结束且幂等', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access')
+    const cursor = eventCursor(adapter)
+    await cursor.until('engine_session')
+    await adapter.close()
+    await adapter.close()
+    const remaining: AdapterEvent[] = []
+    for (;;) {
+      const result = await adapter.events()[Symbol.asyncIterator]().next()
+      if (result.done === true) break
+      remaining.push(result.value)
+    }
+    expect(remaining.some(event => event.type === 'exited')).toBe(true)
+  })
+})
