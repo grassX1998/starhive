@@ -4,6 +4,7 @@ import {
   ENGINE_COMPAT_REASONS,
   MAX_AGENT_BLOB_CHUNK_BYTES,
   MAX_AGENT_INLINE_CONTENT_BYTES,
+  MAX_AGENT_SKILL_FILE_BYTES,
   MAX_EFFECTIVE_INSTRUCTIONS,
   MAX_TEXT_FRAME_BYTES,
   agentConfigAppliedBodySchema,
@@ -14,6 +15,9 @@ import {
   agentConfigScanBlobGetBodySchema,
   agentConfigSchema,
   agentConfigValueSchema,
+  buildAgentConfigApplyFrame,
+  buildImportScanResponse,
+  collectSecretRefs,
   deviceOverrideSchema,
   effectiveAgentConfigSchema,
   encodedFrameBytes,
@@ -25,10 +29,12 @@ import {
   modelServiceSchema,
   resolveAgentConfig,
   secretRefSchema,
+  skillFileSchema,
   skillSchema,
   subagentSchema,
   validateAgentConfig,
   type AgentConfig,
+  type ImportScan,
   type McpServer,
   type Skill,
   type Subagent,
@@ -156,6 +162,35 @@ describe('Agent 配置 schema 正反例', () => {
       skillSchema.safeParse({
         ...skill,
         files: [{ path: '../escape', size: 1, sha256: sha, executable: false }],
+      }).success,
+    ).toBe(false)
+
+    // B6：SkillFile.size 上限 5 MiB；agentConfig 与 importScan 两个入口都拒绝 5 MiB+1。
+    const maxFile = { path: 'scripts/a.mjs', size: MAX_AGENT_SKILL_FILE_BYTES, sha256: sha, executable: true }
+    expect(skillFileSchema.safeParse(maxFile).success).toBe(true)
+    expect(
+      skillFileSchema.safeParse({ ...maxFile, size: MAX_AGENT_SKILL_FILE_BYTES + 1 }).success,
+    ).toBe(false)
+    expect(
+      skillSchema.safeParse({ ...skill, files: [{ ...maxFile, size: MAX_AGENT_SKILL_FILE_BYTES + 1 }] })
+        .success,
+    ).toBe(false)
+    expect(
+      importScanSchema.safeParse({
+        scanId: 'scan-1',
+        skills: [
+          {
+            id: 's',
+            name: 's',
+            description: '',
+            body: 'body',
+            files: [{ ...maxFile, size: MAX_AGENT_SKILL_FILE_BYTES + 1 }],
+          },
+        ],
+        agents: [],
+        mcp: [],
+        plugins: [],
+        hooks: [],
       }).success,
     ).toBe(false)
 
@@ -409,6 +444,24 @@ describe('resolveAgentConfig（确定性、单一副本）', () => {
     expect(resolveAgentConfig(replaceConfig, 'dev-1').instructions.text).toBe('只这台')
   })
 
+  it('append 后超过内联上限时保留 deviceAppend；合成预算计入分隔符', () => {
+    const text = 'a'.repeat(40 * 1024)
+    const deviceAppend = 'b'.repeat(40 * 1024)
+    const config = makeConfig({
+      instructions: { text },
+      deviceOverrides: {
+        'dev-1': {
+          instructions: { mode: 'custom', fields: { text: deviceAppend, operation: 'append' } },
+        },
+      },
+    })
+    const effective = resolveAgentConfig(config, 'dev-1')
+    // 40 KiB + 2 字节分隔 + 40 KiB > 64 KiB 内联上限：不塞进 text，保留 deviceAppend。
+    expect(effective.instructions.text).toBe(text)
+    expect(effective.instructions.deviceAppend).toBe(deviceAppend)
+    expect(validateAgentConfig(config).ok).toBe(true)
+  })
+
   it('confirm 未确认时该引擎 enabled=false；确认后恢复', () => {
     const unconfirmed = resolveAgentConfig(makeConfig(), 'dev-1')
     const explorer = unconfirmed.agents.find(item => item.id === 'explorer')!
@@ -539,7 +592,6 @@ describe('blob 与帧预算', () => {
     const effective = resolveAgentConfig(config, 'dev-1')
     const body = {
       deliveryId: 'delivery-1',
-      rev: 3,
       config: effective,
       secrets: { 'magpie-key': 'secret-value' },
     }
@@ -549,7 +601,7 @@ describe('blob 与帧预算', () => {
 
   it('scan 清单同样在单帧预算内', () => {
     const blob = (size: number) => ({ blob: sha, size })
-    const scan = {
+    const scan: ImportScan = {
       scanId: 'scan-1',
       instructions: { text: blob(180 * 1024) },
       skills: Array.from({ length: 6 }, (_, index) => ({
@@ -584,6 +636,63 @@ describe('blob 与帧预算', () => {
     expect(encodedFrameBytes({ t: 'res', id: 1, ok: true, body: scan })).toBeLessThanOrEqual(
       MAX_TEXT_FRAME_BYTES,
     )
+    const built = buildImportScanResponse({
+      id: 1,
+      scan,
+      blobify: text => ({ blob: sha, size: Buffer.byteLength(text, 'utf8') }),
+    })
+    expect(built.ok).toBe(true)
+    if (built.ok) {
+      expect(encodedFrameBytes(built.frame)).toBeLessThanOrEqual(MAX_TEXT_FRAME_BYTES)
+    }
+  })
+
+  it('16 × 64 KiB Skill 内联正文在 apply 构建时转 blob，帧不超预算', () => {
+    const inlineBody = 'x'.repeat(MAX_AGENT_INLINE_CONTENT_BYTES)
+    const skills: Skill[] = Array.from({ length: 16 }, (_, index) => ({
+      ...skill,
+      id: `skill-${index}`,
+      name: `skill-${index}`,
+      body: inlineBody,
+      files: [],
+    }))
+    const config = resolveAgentConfig(makeConfig({ skills, mcp: [] }), 'dev-1')
+    const body = { deliveryId: 'delivery-1', config, secrets: {} }
+    expect(agentConfigApplyFrameBytes(body)).toBeGreaterThan(MAX_TEXT_FRAME_BYTES)
+
+    const built = buildAgentConfigApplyFrame({
+      id: 'apply-1',
+      body,
+      blobify: text => ({ blob: sha, size: Buffer.byteLength(text, 'utf8') }),
+    })
+    expect(built.ok).toBe(true)
+    if (!built.ok) return
+    expect(encodedFrameBytes(built.frame)).toBeLessThanOrEqual(MAX_TEXT_FRAME_BYTES)
+    // 至少一个内联正文被转成 blob 引用（按大小降序转换，够用即停）。
+    expect(
+      built.frame.body.config.skills.some(item => typeof item.body === 'object'),
+    ).toBe(true)
+    // 构建器不修改调用方传入的 body。
+    expect(typeof body.config.skills[0]?.body).toBe('string')
+  })
+
+  it('blob 化后仍超预算时返回 AGENT_CONFIG_TOO_LARGE，不产出超限帧', () => {
+    const noisyArgs = Array.from({ length: 256 }, () => 'a'.repeat(4096))
+    const mcp: McpServer[] = Array.from({ length: 2 }, (_, index) => ({
+      ...mcpStdio,
+      id: `mcp-${index}`,
+      name: `mcp-${index}`,
+      transport: { type: 'stdio', command: 'x', args: noisyArgs },
+    }))
+    const config = resolveAgentConfig(makeConfig({ mcp, skills: [], agents: [] }), 'dev-1')
+    const built = buildAgentConfigApplyFrame({
+      id: 'apply-1',
+      body: { deliveryId: 'delivery-1', config, secrets: {} },
+      blobify: text => ({ blob: sha, size: Buffer.byteLength(text, 'utf8') }),
+    })
+    expect(built.ok).toBe(false)
+    if (built.ok) return
+    expect(built.error.code).toBe('AGENT_CONFIG_TOO_LARGE')
   })
 })
 
@@ -593,14 +702,29 @@ describe('apply / applied / 导入选择', () => {
     expect(
       agentConfigApplyBodySchema.safeParse({
         deliveryId: 'd-1',
-        rev: 3,
         config: effective,
         secrets: {},
       }).success,
     ).toBe(true)
     expect(
-      agentConfigApplyBodySchema.safeParse({ rev: 3, config: effective, secrets: {} }).success,
+      agentConfigApplyBodySchema.safeParse({ config: effective, secrets: {} }).success,
     ).toBe(false)
+    // secrets 必须是配置实际引用集合的子集：多余键拒绝，缺失引用允许。
+    expect(
+      agentConfigApplyBodySchema.safeParse({
+        deliveryId: 'd-1',
+        config: effective,
+        secrets: { 'not-referenced': 'x' },
+      }).success,
+    ).toBe(false)
+    expect(
+      agentConfigApplyBodySchema.safeParse({
+        deliveryId: 'd-1',
+        config: effective,
+        secrets: {},
+      }).success,
+    ).toBe(true)
+    expect(collectSecretRefs(effective)).toEqual(['magpie-key'])
 
     expect(
       agentConfigAppliedBodySchema.safeParse({
@@ -610,9 +734,18 @@ describe('apply / applied / 导入选择', () => {
         error: { kind: 'auth', message: '模型服务拒绝凭据' },
       }).success,
     ).toBe(true)
+    // 失败必须带脱敏错误；成功禁止带错误。
     expect(
       agentConfigAppliedBodySchema.safeParse({ deliveryId: 'd-1', rev: 3, ok: false }).success,
-    ).toBe(true)
+    ).toBe(false)
+    expect(
+      agentConfigAppliedBodySchema.safeParse({
+        deliveryId: 'd-1',
+        rev: 3,
+        ok: true,
+        error: { kind: 'auth', message: 'nope' },
+      }).success,
+    ).toBe(false)
     expect(
       agentConfigAppliedBodySchema.safeParse({
         deliveryId: 'd-1',

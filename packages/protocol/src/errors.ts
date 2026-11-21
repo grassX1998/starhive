@@ -18,6 +18,8 @@ export const ERROR_CODES = [
   'CHAT_BUSY',
   /** 审批请求已失效、已被其他决定消费，或 requestId 不属于当前对话。 */
   'APPROVAL_STALE',
+  /** Agent 配置清单在 blob 化后仍超过单帧预算；调用方不得发送该帧。 */
+  'AGENT_CONFIG_TOO_LARGE',
 ] as const
 
 export type ErrorCode = (typeof ERROR_CODES)[number]

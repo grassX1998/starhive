@@ -29,6 +29,7 @@ import {
   enrollResponseSchema,
   execRequestSchema,
   execResponseSchema,
+  FEATURE_QUERY,
   formatIssues,
   gatewayInfoResponseSchema,
   isDevicePlatform,
@@ -39,6 +40,7 @@ import {
   loginResponseSchema,
   logoutResponseSchema,
   MAX_TEXT_FRAME_BYTES,
+  parseFeatureHeader,
   PROTOCOL_VERSION,
   createSessionResponseSchema,
   projectListResponseSchema,
@@ -505,7 +507,8 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
 
   // 同一端口承载 HTTPS + WSS；没有 state/tls 时才回落到明文 HTTP（仅 loopback）。
   const upgradeListener = (req: IncomingMessage, socket: Duplex, head: Buffer): void => {
-    const pathname = new URL(req.url ?? '/', 'http://localhost').pathname
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    const pathname = url.pathname
 
     if (pathname === '/ws/ui') {
       if (!sameOrigin(req)) {
@@ -517,7 +520,9 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
         rejectUpgrade(socket, 401, 'Unauthorized')
         return
       }
-      wssUi.handleUpgrade(req, socket, head, ws => deps.uiHub.attach(ws))
+      // B2：Web 用查询参数 opt-in；未协商的旧窗口保持旧形状投影。
+      const features = parseFeatureHeader(url.searchParams.get(FEATURE_QUERY))
+      wssUi.handleUpgrade(req, socket, head, ws => deps.uiHub.attach(ws, features))
       return
     }
 

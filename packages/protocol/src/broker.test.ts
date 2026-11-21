@@ -196,12 +196,11 @@ const brokerReqCases: ReqCase[] = [
     op: 'agentConfig.apply',
     body: {
       deliveryId: 'delivery-1',
-      rev: 3,
       config: effectiveConfig,
       secrets: { 'magpie-key': 'secret-value' },
     },
     response: {},
-    invalid: { rev: 3, config: effectiveConfig, secrets: { 'magpie-key': 1 } },
+    invalid: { config: effectiveConfig, secrets: { 'magpie-key': 1 } },
   },
   {
     op: 'agentConfig.blobGet',

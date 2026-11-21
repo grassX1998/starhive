@@ -51,7 +51,7 @@ async function withCapsBroker(
   try {
     const cookie = await loginCookie(test.gateway)
     const credentials = await enrollDevice(test.gateway, cookie)
-    const ui = await connectUi(test.gateway, cookie)
+    const ui = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2'])
     const broker = await connectBroker(test.gateway, credentials)
     try {
       await brokerHello(broker, { protocol: 2, caps })
@@ -386,8 +386,8 @@ describe('chat subscription routing', () => {
     try {
       const cookie = await loginCookie(test.gateway)
       const credentials = await enrollDevice(test.gateway, cookie)
-      const ui1 = await connectUi(test.gateway, cookie)
-      const ui2 = await connectUi(test.gateway, cookie)
+      const ui1 = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2'])
+      const ui2 = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2'])
       const broker = await connectBroker(test.gateway, credentials)
       try {
         await brokerHello(broker, { protocol: 2, caps: ['chat'] })
@@ -398,7 +398,11 @@ describe('chat subscription routing', () => {
           fromSeq: 0,
         })
         const sub1 = await broker.nextRequest('chat.subscribe')
-        expect(sub1.body).toEqual({ chatId: CHAT_ID, fromSeq: 0 })
+        expect(sub1.body).toEqual({
+          chatId: CHAT_ID,
+          fromSeq: 0,
+          subscriptionId: expect.any(String),
+        })
         broker.sendResponse(sub1.id, subscribeResponse('sub-1'))
         expect((await ui1.nextResponse('sub-1')).body).toEqual(subscribeResponse('sub-1'))
 
@@ -445,6 +449,141 @@ describe('chat subscription routing', () => {
     }
   })
 
+  it('does not establish v2 chat subscriptions for unnegotiated UI connections', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const credentials = await enrollDevice(test.gateway, cookie)
+      const ui = await connectUi(test.gateway, cookie)
+      const broker = await connectBroker(test.gateway, credentials)
+      try {
+        await brokerHello(broker, { protocol: 2, caps: ['chat'] })
+
+        // B2：旧窗口订阅只回旧形状空回执，不向 broker 建立 v2 订阅。
+        ui.sendRequest('sub-legacy', 'chat.subscribe', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          fromSeq: 0,
+        })
+        expect((await ui.nextResponse('sub-legacy')).body).toEqual({})
+        await expect(broker.nextRequest('chat.subscribe', 150)).rejects.toThrow(/timed out/)
+
+        broker.sendEvent('chat.event', {
+          chatId: CHAT_ID,
+          seq: 1,
+          event: { type: 'text_delta', text: 'legacy?' },
+        })
+        await expect(ui.nextEvent('chat.event', 150)).rejects.toThrow(/timed out/)
+
+        // resume 的 chats 也明确失败，而不是悄悄省略。
+        ui.sendRequest('resume-legacy', 'resume', {
+          chats: [{ deviceId: credentials.deviceId, chatId: CHAT_ID, fromSeq: 0 }],
+        })
+        const resume = await ui.nextResponse('resume-legacy')
+        expect(resume.ok).toBe(true)
+        expect(resume.body.failedChats).toEqual([
+          {
+            deviceId: credentials.deviceId,
+            chatId: CHAT_ID,
+            error: { code: 'PROTOCOL_UNSUPPORTED', message: expect.any(String) },
+          },
+        ])
+      } finally {
+        broker.close()
+        ui.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
+
+  it('only routes replay frames to the subscribing window; realtime frames go to all', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const credentials = await enrollDevice(test.gateway, cookie)
+      const ui1 = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2'])
+      const ui2 = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2'])
+      const broker = await connectBroker(test.gateway, credentials)
+      try {
+        await brokerHello(broker, { protocol: 2, caps: ['chat'] })
+
+        ui1.sendRequest('sub-a', 'chat.subscribe', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          fromSeq: 0,
+        })
+        const reqA = await broker.nextRequest('chat.subscribe')
+        broker.sendResponse(reqA.id, subscribeResponse('sub-a', 2))
+        await ui1.nextResponse('sub-a')
+
+        ui2.sendRequest('sub-b', 'chat.subscribe', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          fromSeq: 0,
+        })
+        const reqB = await broker.nextRequest('chat.subscribe')
+        broker.sendResponse(reqB.id, subscribeResponse('sub-b', 2))
+        await ui2.nextResponse('sub-b')
+
+        // 两个窗口的定向回放互不串台。
+        broker.sendEvent('chat.event', {
+          chatId: CHAT_ID,
+          seq: 1,
+          event: { type: 'text_delta', text: 'for-a' },
+          subscriptionId: 'sub-a',
+        })
+        broker.sendEvent('chat.event', {
+          chatId: CHAT_ID,
+          seq: 2,
+          event: { type: 'text_delta', text: 'for-b' },
+          subscriptionId: 'sub-b',
+        })
+        const replayA = await ui1.nextEvent('chat.event')
+        expect(replayA.body).toEqual({
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          seq: 1,
+          event: { type: 'text_delta', text: 'for-a' },
+          subscriptionId: 'sub-a',
+        })
+        const replayB = await ui2.nextEvent('chat.event')
+        expect(replayB.body).toEqual({
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          seq: 2,
+          event: { type: 'text_delta', text: 'for-b' },
+          subscriptionId: 'sub-b',
+        })
+
+        // 实时帧不带 subscriptionId，两个窗口都收到。
+        broker.sendEvent('chat.event', {
+          chatId: CHAT_ID,
+          seq: 3,
+          event: { type: 'text_delta', text: 'live' },
+        })
+        expect((await ui1.nextEvent('chat.event')).body).toEqual({
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          seq: 3,
+          event: { type: 'text_delta', text: 'live' },
+        })
+        expect((await ui2.nextEvent('chat.event')).body).toEqual({
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          seq: 3,
+          event: { type: 'text_delta', text: 'live' },
+        })
+      } finally {
+        broker.close()
+        ui1.close()
+        ui2.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
+
   it('stops routing after an explicit chat.unsubscribe', async () => {
     await withCapsBroker(async ({ credentials, ui, broker }) => {
       ui.sendRequest('sub-1', 'chat.subscribe', {
@@ -453,7 +592,11 @@ describe('chat subscription routing', () => {
         fromSeq: 3,
       })
       const sub = await broker.nextRequest('chat.subscribe')
-      expect(sub.body).toEqual({ chatId: CHAT_ID, fromSeq: 3 })
+      expect(sub.body).toEqual({
+        chatId: CHAT_ID,
+        fromSeq: 3,
+        subscriptionId: expect.any(String),
+      })
       broker.sendResponse(sub.id, subscribeResponse('sub-1', 7))
       expect((await ui.nextResponse('sub-1')).body).toEqual(subscribeResponse('sub-1', 7))
 
@@ -480,7 +623,7 @@ describe('chat subscription routing', () => {
     try {
       const cookie = await loginCookie(test.gateway)
       const credentials = await enrollDevice(test.gateway, cookie)
-      const ui = await connectUi(test.gateway, cookie)
+      const ui = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2'])
       const first = await connectBroker(test.gateway, credentials)
       await brokerHello(first, { protocol: 2, caps: ['fs', 'chat'] })
 
@@ -576,7 +719,11 @@ describe('resume extensions', () => {
       broker.sendResponse(watchReq.id, { watchId: 'resume-watch' })
 
       const subReq = await broker.nextRequest('chat.subscribe')
-      expect(subReq.body).toEqual({ chatId: CHAT_ID, fromSeq: 5 })
+      expect(subReq.body).toEqual({
+        chatId: CHAT_ID,
+        fromSeq: 5,
+        subscriptionId: expect.any(String),
+      })
       broker.sendResponse(subReq.id, subscribeResponse('sub-1', 5))
 
       const response = await ui.nextResponse('resume-1')

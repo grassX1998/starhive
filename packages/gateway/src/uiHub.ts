@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import type { RawData, WebSocket } from 'ws'
 
 import {
@@ -6,6 +8,7 @@ import {
   isUiOpFrom,
   MAX_WS_BUFFERED_BYTES,
   parseUiFrame,
+  projectLegacyDeviceStatusBody,
   protocolError,
   type BrokerEvtBody,
   type BrokerReqBody,
@@ -42,12 +45,16 @@ interface UiConnection {
   ws: WebSocket
   closed: boolean
   subscribedAll: boolean
+  /** WS 升级查询参数协商出的 feature 集合；未协商为空。 */
+  features: ReadonlySet<string>
   devices: Set<string>
   channels: Set<number>
   /** 本连接持有的 fs.watch，key = watchKey(deviceId, watchId)。 */
   watches: Map<string, WatchedFile>
   /** 本连接订阅的对话，key = chatKey(deviceId, chatId)。 */
   chats: Set<string>
+  /** 本连接为每个对话分配的 subscriptionId（定向回放帧路由用）。 */
+  chatSubscriptionIds: Map<string, Set<string>>
   /** 因背压被截断过的 exec，避免重复推送 truncated 标记。 */
   truncatedExecs: Set<string>
 }
@@ -109,6 +116,8 @@ export class UiHub {
   private readonly channels = new Map<number, TerminalChannel>()
   private readonly watches = new Map<string, WatchEntry>()
   private readonly chatSubscriptions = new Map<string, Set<UiConnection>>()
+  /** subscriptionId → 发起该订阅的窗口连接；用于定向回放帧路由。 */
+  private readonly subscriptionOwners = new Map<string, UiConnection>()
   private nextChannel = 0
   private closing = false
 
@@ -116,15 +125,17 @@ export class UiHub {
     this.deps = deps
   }
 
-  attach(ws: WebSocket): void {
+  attach(ws: WebSocket, features: readonly string[] = []): void {
     const conn: UiConnection = {
       ws,
       closed: false,
       subscribedAll: true,
+      features: new Set(features),
       devices: new Set(),
       channels: new Set(),
       watches: new Map(),
       chats: new Set(),
+      chatSubscriptionIds: new Map(),
       truncatedExecs: new Set(),
     }
     this.connections.add(conn)
@@ -143,7 +154,11 @@ export class UiHub {
   deviceStatus(device: DeviceSummary): void {
     for (const conn of this.connections) {
       if (!this.subscribes(conn, device.deviceId)) continue
-      this.sendEvent(conn, 'device.status', { device })
+      // 未协商 engines.v1 的旧 Web 不认识 engines 字段，投影成旧形状。
+      const body = conn.features.has('engines.v1')
+        ? { device }
+        : projectLegacyDeviceStatusBody({ device })
+      this.sendEvent(conn, 'device.status', body)
     }
   }
 
@@ -236,10 +251,28 @@ export class UiHub {
     }
   }
 
-  /** broker 推送 chat.event：只发给订阅了该 (deviceId, chatId) 的 UI 连接。 */
+  /** broker 推送 chat.event：
+   * - 带 subscriptionId：只发给发起该订阅的窗口（定向回放帧）。
+   * - 不带：实时帧，广播给所有订阅者。
+   * 未协商 chat.v2 的连接一律不接收。
+   */
   chatEvent(deviceId: string, body: BrokerEvtBody<'chat.event'>): void {
     const key = chatKey(deviceId, body.chatId)
+    if (body.subscriptionId !== undefined) {
+      const owner = this.subscriptionOwners.get(body.subscriptionId)
+      if (owner === undefined || owner.closed) return
+      if (!owner.features.has('chat.v2') || !owner.chats.has(key)) return
+      this.sendEvent(owner, 'chat.event', {
+        deviceId,
+        chatId: body.chatId,
+        seq: body.seq,
+        event: body.event,
+        subscriptionId: body.subscriptionId,
+      })
+      return
+    }
     for (const conn of this.connections) {
+      if (!conn.features.has('chat.v2')) continue
       if (!conn.chats.has(key)) continue
       this.sendEvent(conn, 'chat.event', {
         deviceId,
@@ -429,9 +462,15 @@ export class UiHub {
           error: ProtocolError
         }[] = []
         for (const chat of frame.body.chats ?? []) {
+          if (!conn.features.has('chat.v2')) {
+            failedChats.push({
+              deviceId: chat.deviceId,
+              chatId: chat.chatId,
+              error: protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate chat.v2'),
+            })
+            continue
+          }
           try {
-            // TODO(W2)：按 subscriptionId 定向回放并实现暂停/合并；
-            // 当前只透传 broker 回执，实时帧仍按 (deviceId, chatId) 广播。
             const response = await this.subscribeChat(
               conn,
               chat.deviceId,
@@ -512,6 +551,8 @@ export class UiHub {
           chatId: string
           fromSeq: number
         }
+        // B2：未协商 chat.v2 的 UI 连接不建立 v2 聊天订阅，回旧形状空回执。
+        if (!conn.features.has('chat.v2')) return {}
         return (await this.subscribeChat(
           conn,
           body.deviceId,
@@ -649,14 +690,46 @@ export class UiHub {
     this.requireCapability(deviceId, 'chat')
     const key = chatKey(deviceId, chatId)
     this.addChatOwner(conn, key)
+    const subscriptionId = randomUUID()
     try {
       // B3：同一窗口再次订阅也要用新的 fromSeq 重新取屏障，不能直接返回空。
-      // TODO(W2)：把 subscriptionId 绑定到窗口连接，并用它定向回放帧。
-      return await this.deps.brokerHub.request(deviceId, 'chat.subscribe', { chatId, fromSeq })
+      // gateway 分配 subscriptionId；broker 回放帧原样带回，用于定向路由到本窗口。
+      const response = await this.deps.brokerHub.request(deviceId, 'chat.subscribe', {
+        chatId,
+        fromSeq,
+        subscriptionId,
+      })
+      this.registerSubscription(conn, key, response.subscriptionId)
+      return response
     } catch (error) {
       this.removeChatOwner(conn, key, false)
       throw error
     }
+  }
+
+  /** 绑定 subscriptionId 到发起订阅的连接；回放帧据此定向。 */
+  private registerSubscription(
+    conn: UiConnection,
+    key: string,
+    subscriptionId: string,
+  ): void {
+    let ids = conn.chatSubscriptionIds.get(key)
+    if (ids === undefined) {
+      ids = new Set()
+      conn.chatSubscriptionIds.set(key, ids)
+    }
+    ids.add(subscriptionId)
+    this.subscriptionOwners.set(subscriptionId, conn)
+  }
+
+  /** 清掉某连接在某对话上的 subscriptionId 绑定。 */
+  private clearSubscriptions(conn: UiConnection, key: string): void {
+    const ids = conn.chatSubscriptionIds.get(key)
+    if (ids === undefined) return
+    for (const id of ids) {
+      if (this.subscriptionOwners.get(id) === conn) this.subscriptionOwners.delete(id)
+    }
+    conn.chatSubscriptionIds.delete(key)
   }
 
   private unsubscribeChat(conn: UiConnection, deviceId: string, chatId: string): void {
@@ -678,6 +751,7 @@ export class UiHub {
   /** 最后一个 UI 连接取消订阅时向在线 broker 发 chat.unsubscribe。 */
   private removeChatOwner(conn: UiConnection, key: string, notifyBroker: boolean): void {
     conn.chats.delete(key)
+    this.clearSubscriptions(conn, key)
     const owners = this.chatSubscriptions.get(key)
     if (owners === undefined) return
     owners.delete(conn)
@@ -710,6 +784,7 @@ export class UiHub {
       for (const key of [...conn.chats]) {
         if (!key.startsWith(prefix)) continue
         conn.chats.delete(key)
+        this.clearSubscriptions(conn, key)
         const owners = this.chatSubscriptions.get(key)
         if (owners === undefined) continue
         owners.delete(conn)

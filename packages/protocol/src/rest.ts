@@ -577,7 +577,10 @@ export const enginePolicyUpdateResponseSchema = z.object({ policy: engineInstall
 
 export type EnginePolicyUpdateResponse = z.infer<typeof enginePolicyUpdateResponseSchema>
 
-/** POST /api/devices/:id/engines/:engine/ensure：手动安装或重试。 */
+/**
+ * POST /api/devices/:id/engines/:engine/ensure：手动安装或重试。
+ * 响应只表示已受理；同一目标在途请求合并，完成与否以 engines.status 的 ready 为准。
+ */
 export const engineEnsureRequestSchema = z.object({}).strict()
 
 export type EngineEnsureRequest = z.infer<typeof engineEnsureRequestSchema>
