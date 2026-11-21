@@ -540,6 +540,33 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                     <div className="msep" />
                   </>
                 ) : null}
+                {props.activeChatId !== null && ready ? (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="mi"
+                      onClick={() => {
+                        setMenuOpen(false)
+                        const connection = props.connection
+                        const chatId = props.activeChatId
+                        if (connection === null || chatId === null) return
+                        if (!window.confirm(CHAT_UI.closeChatConfirm)) return
+                        void connection
+                          .closeChat(props.deviceId, chatId)
+                          .then(() => {
+                            props.onPatch({ activeChatId: null })
+                            void refreshList()
+                          })
+                          .catch(() => props.onNotice(CHAT_UI.closeChatFailed))
+                      }}
+                    >
+                      <Icon name="x" />
+                      <span className="grow">{CHAT_UI.closeChat}</span>
+                    </button>
+                    <div className="msep" />
+                  </>
+                ) : null}
                 <div className="mg">{CHAT_UI.newChatInProject(props.projectName)}</div>
                 {chatCapable ? (
                   ENGINES.map(engine => engineItem(engine, { inMenu: true, disabledByCap: false }))

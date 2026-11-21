@@ -38,6 +38,7 @@ function makeConnection(chats: ChatSummary[]) {
     interruptChat: vi.fn(async () => undefined),
     approveChat: vi.fn(async () => undefined),
     setChatMode: vi.fn(async () => undefined),
+    closeChat: vi.fn(async () => undefined),
   }
 }
 
@@ -140,6 +141,26 @@ describe('ChatColumn：对话列', () => {
     expect(await screen.findByText('修复登录页')).toBeInTheDocument()
     expect(screen.queryByText('别的项目')).not.toBeInTheDocument()
     expect(props.onPatch).not.toHaveBeenCalledWith({ activeChatId: other.chatId })
+  })
+
+  it('切换菜单里可结束当前对话：确认后调用 chat.close 并清空当前对话', async () => {
+    const mine = makeSummary()
+    const connection = makeConnection([mine])
+    const props = makeProps({
+      connection: connection as unknown as ChatColumnProps['connection'],
+      activeChatId: mine.chatId,
+    })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<ChatColumn {...props} />)
+    await waitFor(() => expect(connection.listChats).toHaveBeenCalled())
+
+    fireEvent.click(screen.getByTitle('切换或新建对话'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: CHAT_UI.closeChat }))
+
+    expect(confirm).toHaveBeenCalledWith(CHAT_UI.closeChatConfirm)
+    await waitFor(() => expect(connection.closeChat).toHaveBeenCalledWith('d-1', mine.chatId))
+    await waitFor(() => expect(props.onPatch).toHaveBeenCalledWith({ activeChatId: null }))
+    confirm.mockRestore()
   })
 
   it('引擎未就绪时禁用对应引擎并给出准备中提示', async () => {
