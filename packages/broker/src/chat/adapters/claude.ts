@@ -422,7 +422,10 @@ class ClaudeEngineAdapter implements EngineAdapter {
         id: toolUseId,
         name,
         status,
-        summary: summarizeToolResult(name, failed),
+        summary:
+          input !== undefined && isObject(input)
+            ? summarizeToolCall(name, input)
+            : summarizeToolResult(name, failed),
         ...(output.length > 0 ? { output: truncate(output, 4_000) } : {}),
       })
       if (!failed) {

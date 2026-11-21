@@ -57,6 +57,8 @@ export type ChatReasoningItem = {
 export type ChatToolItem = {
   kind: 'tool'
   id: string
+  /** 引擎侧工具调用 id（同一次调用的 started/succeeded 等更新合并到同一张卡片）。 */
+  toolId: string
   name: string
   status: ChatToolStatus
   summary: string
@@ -189,7 +191,7 @@ function appendReasoningDelta(state: ChatState, text: string): ChatState {
 }
 
 function upsertTool(state: ChatState, event: Extract<ChatEvent, { type: 'tool_call' }>): ChatState {
-  const index = state.items.findIndex(item => item.kind === 'tool' && item.id === event.id)
+  const index = state.items.findIndex(item => item.kind === 'tool' && item.toolId === event.id)
   if (index >= 0) {
     const items = [...state.items]
     const previous = items[index]
@@ -209,6 +211,7 @@ function upsertTool(state: ChatState, event: Extract<ChatEvent, { type: 'tool_ca
   const item: ChatToolItem = {
     kind: 'tool',
     id,
+    toolId: event.id,
     name: event.name,
     status: event.status,
     summary: event.summary,
