@@ -19,6 +19,7 @@ import {
 import { ApiClient, fileToBase64, fileToText, isApiError } from './api/client'
 import type { BrokerConfigParams } from './api/types'
 import { AddDeviceDialog } from './components/AddDeviceDialog'
+import { AgentConfigView } from './components/agent/AgentConfigView'
 import { CommandPalette } from './components/CommandPalette'
 import { ContextMenu, type MenuEntry, type MenuState } from './components/ContextMenu'
 import { DeviceInfoDialog } from './components/DeviceInfoDialog'
@@ -42,6 +43,7 @@ import { Sidebar } from './components/Sidebar'
 import { StatusBar } from './components/StatusBar'
 import { ToastList } from './components/Toasts'
 import {
+  AGENT_UI,
   APP_UI,
   PROJECT_UI,
   apiErrorText,
@@ -192,6 +194,7 @@ export function App(props: AppProps): ReactNode {
   const connGenRef = useRef(0)
   const activeInitRef = useRef(false)
   const migrationRef = useRef(false)
+  const agentConfigDirtyRef = useRef(false)
   const groupsCache = useMemo(() => selectAllGroups(ws), [ws])
 
   const showToast = useCallback(
@@ -222,8 +225,20 @@ export function App(props: AppProps): ReactNode {
     [showToast],
   )
 
+  /** 离开 Agent 配置前确认未保存更改；返回 false 表示用户取消。 */
+  const confirmLeaveAgentConfig = useCallback((): boolean => {
+    if (wsRef.current.active?.type !== 'agent-config') return true
+    if (!agentConfigDirtyRef.current) return true
+    if (typeof window.confirm !== 'function') return true
+    return window.confirm(AGENT_UI.common.leavingDirty)
+  }, [])
+
   const applyActive = useCallback((selection: ActiveSelection): boolean => {
     if (selection === null) return false
+    if (selection.type === 'agent-config') {
+      wsDispatch({ type: 'activate-agent-config' })
+      return true
+    }
     if (selection.type === 'project') {
       const known =
         wsRef.current.projects.some(project => keyForProject(project) === selection.key) ||
@@ -241,8 +256,14 @@ export function App(props: AppProps): ReactNode {
     return true
   }, [])
 
+  const openAgentConfig = useCallback((): void => {
+    wsDispatch({ type: 'activate-agent-config' })
+    writeActive({ type: 'agent-config' })
+  }, [])
+
   const activateProject = useCallback(
     (key: string): void => {
+      if (!confirmLeaveAgentConfig()) return
       const known =
         wsRef.current.projects.some(project => keyForProject(project) === key) ||
         wsRef.current.workspaces[key] !== undefined
@@ -258,13 +279,17 @@ export function App(props: AppProps): ReactNode {
       wsDispatch({ type: 'activate-project', key })
       writeActive({ type: 'project', key })
     },
-    [],
+    [confirmLeaveAgentConfig],
   )
 
-  const activateLoose = useCallback((deviceId: string, session: SessionInfo): void => {
-    wsDispatch({ type: 'activate-loose', deviceId, session: session.name })
-    writeActive({ type: 'loose', deviceId, session: session.name })
-  }, [])
+  const activateLoose = useCallback(
+    (deviceId: string, session: SessionInfo): void => {
+      if (!confirmLeaveAgentConfig()) return
+      wsDispatch({ type: 'activate-loose', deviceId, session: session.name })
+      writeActive({ type: 'loose', deviceId, session: session.name })
+    },
+    [confirmLeaveAgentConfig],
+  )
 
   useEffect(() => {
     const timer = setInterval(() => setClock(now()), 30_000)
@@ -1308,6 +1333,7 @@ export function App(props: AppProps): ReactNode {
   )
 
   const activeSelection = ws.active
+  const showAgentConfig = activeSelection?.type === 'agent-config'
   const activeProjectRef =
     activeSelection?.type === 'project' ? parseProjectKey(activeSelection.key) : undefined
   const activeProject =
@@ -1441,7 +1467,7 @@ export function App(props: AppProps): ReactNode {
     const available = availableVersionFor(device)
     const items: MenuEntry[] = [
       {
-        label: '新会话…',
+        label: '新建终端…',
         icon: 'plus',
         disabled: !online || !canWrite,
         onSelect: () => newSession(deviceId),
@@ -1680,6 +1706,7 @@ export function App(props: AppProps): ReactNode {
             dispatch({ type: 'modal', modal: { type: 'add-device' } })
           }}
           onSettings={() => openSettings('general')}
+          onAgentConfig={openAgentConfig}
           onPalette={openPalette}
           onUnsupported={message => showToast(message)}
         />
@@ -1704,7 +1731,21 @@ export function App(props: AppProps): ReactNode {
                 onReconnect={key => connectionRef.current?.reopenTerminal(key)}
               />
             ) : null}
+            {showAgentConfig ? (
+              <AgentConfigView
+                api={api}
+                devices={ws.devices}
+                connection={connection}
+                connectionPhase={connectionPhase}
+                canWrite={canWrite}
+                onToast={showToast}
+                onDirtyChange={dirty => {
+                  agentConfigDirtyRef.current = dirty
+                }}
+              />
+            ) : null}
             {ws.active?.type === 'project' ||
+            showAgentConfig ||
             (ws.active?.type === 'loose' && looseSession !== undefined) ? null : (
               <EmptyState
                 devices={ws.devices}
@@ -1810,6 +1851,7 @@ export function App(props: AppProps): ReactNode {
             dispatch({ type: 'modal', modal: { type: 'add-device' } })
           }}
           onSettings={openSettings}
+          onAgentConfig={openAgentConfig}
           onToggleSidebar={() => dispatch({ type: 'sidebar', visible: !state.sidebar })}
           onLogout={logout}
           onDeviceInfo={deviceId =>
@@ -2039,6 +2081,10 @@ export function App(props: AppProps): ReactNode {
           onDeviceUpdate={(deviceId, version) => deviceUpdate(deviceId, version)}
           onUpload={uploadArtifact}
           onLogout={logout}
+          onOpenAgentConfig={() => {
+            dispatch({ type: 'modal', modal: null })
+            openAgentConfig()
+          }}
         />
       ) : null}
 

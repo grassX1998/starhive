@@ -19,6 +19,7 @@ const TABS_KEY = 'starhive.tabs'
 const ACK_KEY = 'starhive.updateAck'
 const DOCK_KEY = 'starhive.editorDock'
 const SCHEME_KEY = 'starhive.appearance'
+const AGENT_SECTION_KEY = 'starhive.agentConfigSection'
 
 /** v1 遗留键：迁移后仍只读保留，不删除（§8.12 阻断项 2）。 */
 export const V1_TABS_KEY = TABS_KEY
@@ -341,6 +342,26 @@ export function resolveScheme(pref: SchemePref, prefersDark: boolean): ResolvedS
   return pref
 }
 
+const AGENT_SECTIONS = ['model', 'instructions', 'skills', 'mcp', 'agents', 'engines'] as const
+
+export type PersistedAgentSection = (typeof AGENT_SECTIONS)[number]
+
+/** Agent 配置视图的当前分区；刷新后恢复。坏值回落到模型服务。 */
+export function readAgentConfigSection(): PersistedAgentSection {
+  const value = storage('local')?.getItem(AGENT_SECTION_KEY)
+  return (AGENT_SECTIONS as readonly string[]).includes(value ?? '')
+    ? (value as PersistedAgentSection)
+    : 'model'
+}
+
+export function writeAgentConfigSection(section: PersistedAgentSection): void {
+  try {
+    storage('local')?.setItem(AGENT_SECTION_KEY, section)
+  } catch {
+    // 忽略。
+  }
+}
+
 // ---------------------------------------------------------------------------
 // v2 现场：按项目分键的 localStorage、本窗口 active 与迁移辅助
 // ---------------------------------------------------------------------------
@@ -454,6 +475,7 @@ function parseActive(value: unknown): ActiveSelection {
   if (value.type === 'project' && typeof value.key === 'string' && value.key !== '') {
     return { type: 'project', key: value.key }
   }
+  if (value.type === 'agent-config') return { type: 'agent-config' }
   if (
     value.type === 'loose' &&
     typeof value.deviceId === 'string' &&

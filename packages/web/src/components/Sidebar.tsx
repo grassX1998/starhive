@@ -3,6 +3,7 @@ import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { useState } from 'react'
 
 import {
+  AGENT_UI,
   APP_UI,
   DEVICE_NEEDS_UPDATE_TEXT,
   PROJECT_UI,
@@ -24,6 +25,7 @@ import { ProjectStatusDot, projectMarksTitle, type ProjectMark } from './Project
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
 const ALT = isMac() ? '⌥' : 'Alt+'
+const AGENT_SIDEBAR_LABEL = AGENT_UI.viewLabel
 
 /** 文件夹名（路径最后一段）；根目录显示为 `/`。 */
 function folderName(path: string): string {
@@ -157,6 +159,7 @@ export interface SidebarProps {
   onDeviceUpdate: (deviceId: string, version: string) => void
   onClearNew: (deviceId: string) => void
   onAddDevice: () => void
+  onAgentConfig: () => void
   onSettings: () => void
   onPalette: () => void
   onUnsupported: (message: string) => void
@@ -465,6 +468,17 @@ export function Sidebar(props: SidebarProps): ReactNode {
         <button type="button" className="btn" onClick={props.onAddDevice} disabled={!props.canWrite}>
           <Icon name="plus" />
           添加设备
+        </button>
+        <button
+          type="button"
+          className={`ib${props.active?.type === 'agent-config' ? ' on' : ''}`}
+          style={{ width: 30, height: 30 }}
+          title={AGENT_SIDEBAR_LABEL}
+          aria-label={AGENT_SIDEBAR_LABEL}
+          aria-current={props.active?.type === 'agent-config' ? 'page' : undefined}
+          onClick={props.onAgentConfig}
+        >
+          <Icon name="agent" />
         </button>
         <button
           type="button"

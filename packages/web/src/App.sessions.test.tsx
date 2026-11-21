@@ -110,11 +110,11 @@ describe('侧栏项目分组与 shell', () => {
 
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
     fireEvent.contextMenu(within(sidebar).getByText('alpha'))
-    fireEvent.click(await screen.findByRole('menuitem', { name: /新会话/ }))
-    const dialog = await screen.findByRole('dialog', { name: '新会话' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /新建终端/ }))
+    const dialog = await screen.findByRole('dialog', { name: '新建终端' })
     expect(within(dialog).getByLabelText('工作目录')).toHaveValue('/srv/starhive')
 
-    act(() => within(dialog).getByRole('button', { name: '新建 Shell 会话' }).click())
+    act(() => within(dialog).getByRole('button', { name: '新建终端' }).click())
     await waitFor(() =>
       expect(api.createSession).toHaveBeenCalledWith('d-1', {
         kind: 'shell',
@@ -136,8 +136,8 @@ describe('侧栏项目分组与 shell', () => {
 
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
     fireEvent.contextMenu(within(sidebar).getByText('alpha'))
-    fireEvent.click(await screen.findByRole('menuitem', { name: /新会话/ }))
-    const dialog = await screen.findByRole('dialog', { name: '新会话' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /新建终端/ }))
+    const dialog = await screen.findByRole('dialog', { name: '新建终端' })
     expect(within(dialog).getByLabelText('工作目录')).toHaveValue('/home/alpha')
 
     fireEvent.keyDown(document.body, { key: '1', code: 'Digit1' })

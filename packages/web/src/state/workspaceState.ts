@@ -209,6 +209,8 @@ export function toSerializableWorkspace(workspace: WorkspaceState): Serializable
 export type ActiveSelection =
   | { type: 'project'; key: string }
   | { type: 'loose'; deviceId: string; session: string }
+  /** 独立的「Agent 配置」视图；刷新后恢复。 */
+  | { type: 'agent-config' }
   | null
 
 export interface DeviceSessionSnapshot {
@@ -271,6 +273,7 @@ export type WorkspaceV2Action =
   | { type: 'sessions-stale'; deviceId?: string }
   | { type: 'activate-project'; key: string }
   | { type: 'activate-loose'; deviceId: string; session: string }
+  | { type: 'activate-agent-config' }
   | { type: 'activate-none' }
   | { type: 'workspace-patch'; key: string; patch: WorkspacePatch }
   | { type: 'workspace-dirty'; key: string; dirty: boolean }
@@ -569,6 +572,8 @@ export function workspaceV2Reducer(
         ...state,
         active: { type: 'loose', deviceId: action.deviceId, session: action.session },
       }
+    case 'activate-agent-config':
+      return { ...state, active: { type: 'agent-config' } }
     case 'activate-none':
       return { ...state, active: null }
     case 'workspace-patch': {

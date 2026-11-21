@@ -1,4 +1,17 @@
 import {
+  BROKER_FEATURES,
+  FEATURE_HEADER,
+  agentConfigGetResponseSchema,
+  agentConfigPutResponseSchema,
+  agentConfigSecretDeleteResponseSchema,
+  agentConfigSecretPutResponseSchema,
+  agentConfigSkillFileUploadResponseSchema,
+  agentConfigModelTestResponseSchema,
+  agentConfigImportScanResponseSchema,
+  agentConfigImportApplyResponseSchema,
+  deviceEnginesResponseSchema,
+  enginePolicyUpdateResponseSchema,
+  engineEnsureResponseSchema,
   apiErrorResponseSchema,
   artifactListResponseSchema,
   artifactUploadResponseSchema,
@@ -8,6 +21,7 @@ import {
   createSessionResponseSchema,
   deviceListResponseSchema,
   execResponseSchema,
+  formatFeatureHeader,
   gatewayInfoResponseSchema,
   killExecResponseSchema,
   killSessionResponseSchema,
@@ -19,10 +33,28 @@ import {
   updateResponseSchema,
   type ArtifactInfo,
   type ArtifactUploadRequest,
+  type AgentConfigGetResponse,
+  type AgentConfigImportApplyRequest,
+  type AgentConfigImportApplyResponse,
+  type AgentConfigImportScanRequest,
+  type AgentConfigImportScanResponse,
+  type AgentConfigModelTestRequest,
+  type AgentConfigModelTestResponse,
+  type AgentConfigPutRequest,
+  type AgentConfigPutResponse,
+  type AgentConfigSecretDeleteResponse,
+  type AgentConfigSecretPutResponse,
+  type AgentConfigSkillFileUploadRequest,
+  type AgentConfigSkillFileUploadResponse,
   type ConfigResponse,
   type CreateJoinTokenRequest,
   type CreateJoinTokenResponse,
+  type DeviceEnginesResponse,
   type DeviceSummary,
+  type EngineEnsureResponse,
+  type EngineInstallPolicy,
+  type EngineName,
+  type EnginePolicyUpdateResponse,
   type ExecRequest,
   type LoginResponse,
   type SessionInfo,
@@ -99,7 +131,11 @@ export class ApiClient {
       response = await this.fetchImpl(path, {
         method,
         credentials: 'include',
-        headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+        headers: {
+          // Web 用 REST 请求头 opt-in 新字段（/ws/ui 用查询参数，见 UiConnection）。
+          [FEATURE_HEADER]: formatFeatureHeader(BROKER_FEATURES),
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
         body: body === undefined ? undefined : JSON.stringify(body),
       })
     } catch {
@@ -254,6 +290,115 @@ export class ApiClient {
           ? { ttlMs: options }
           : options
     return this.request('POST', '/api/join-tokens', createJoinTokenResponseSchema, body)
+  }
+
+  // -------------------------------------------------------------------------
+  // Agent 配置中心（Phase C）
+  // -------------------------------------------------------------------------
+
+  getAgentConfig(): Promise<AgentConfigGetResponse> {
+    return this.request('GET', '/api/agent-config', agentConfigGetResponseSchema)
+  }
+
+  putAgentConfig(body: AgentConfigPutRequest): Promise<AgentConfigPutResponse> {
+    return this.request('PUT', '/api/agent-config', agentConfigPutResponseSchema, body)
+  }
+
+  putAgentConfigSecret(
+    secretId: string,
+    value: string,
+  ): Promise<AgentConfigSecretPutResponse> {
+    return this.request(
+      'PUT',
+      `/api/agent-config/secrets/${encodeURIComponent(secretId)}`,
+      agentConfigSecretPutResponseSchema,
+      { value },
+    )
+  }
+
+  deleteAgentConfigSecret(secretId: string): Promise<AgentConfigSecretDeleteResponse> {
+    return this.request(
+      'DELETE',
+      `/api/agent-config/secrets/${encodeURIComponent(secretId)}`,
+      agentConfigSecretDeleteResponseSchema,
+    )
+  }
+
+  uploadAgentConfigSkillFile(
+    skillId: string,
+    body: AgentConfigSkillFileUploadRequest,
+  ): Promise<AgentConfigSkillFileUploadResponse> {
+    return this.request(
+      'POST',
+      `/api/agent-config/skills/${encodeURIComponent(skillId)}/files`,
+      agentConfigSkillFileUploadResponseSchema,
+      body,
+    )
+  }
+
+  testAgentConfigModel(
+    body: AgentConfigModelTestRequest = {},
+  ): Promise<AgentConfigModelTestResponse> {
+    return this.request(
+      'POST',
+      '/api/agent-config/model-test',
+      agentConfigModelTestResponseSchema,
+      body,
+    )
+  }
+
+  scanAgentConfigImport(
+    body: AgentConfigImportScanRequest,
+  ): Promise<AgentConfigImportScanResponse> {
+    return this.request(
+      'POST',
+      '/api/agent-config/import/scan',
+      agentConfigImportScanResponseSchema,
+      body,
+    )
+  }
+
+  applyAgentConfigImport(
+    body: AgentConfigImportApplyRequest,
+  ): Promise<AgentConfigImportApplyResponse> {
+    return this.request(
+      'POST',
+      '/api/agent-config/import/apply',
+      agentConfigImportApplyResponseSchema,
+      body,
+    )
+  }
+
+  getDeviceEngines(deviceId: string): Promise<DeviceEnginesResponse> {
+    return this.request(
+      'GET',
+      `/api/devices/${encodeURIComponent(deviceId)}/engines`,
+      deviceEnginesResponseSchema,
+    )
+  }
+
+  updateDeviceEnginePolicy(
+    deviceId: string,
+    policy: EngineInstallPolicy,
+  ): Promise<EnginePolicyUpdateResponse> {
+    return this.request(
+      'PUT',
+      `/api/devices/${encodeURIComponent(deviceId)}/engines/policy`,
+      enginePolicyUpdateResponseSchema,
+      { policy },
+    )
+  }
+
+  ensureDeviceEngine(
+    deviceId: string,
+    engine: EngineName,
+  ): Promise<EngineEnsureResponse> {
+    return this.request(
+      'POST',
+      `/api/devices/${encodeURIComponent(deviceId)}/engines/${encodeURIComponent(engine)}/ensure`,
+      engineEnsureResponseSchema,
+      {},
+    )
   }
 }
 

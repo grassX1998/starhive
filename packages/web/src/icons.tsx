@@ -28,6 +28,13 @@ const PATHS = {
       <path d="M5.8 6.4L8 8l2.2-1.6M8 8v3.4" />
     </>
   ),
+  agent: (
+    <>
+      <rect x="3" y="4.5" width="10" height="8" rx="2.2" />
+      <path d="M8 2v2.5M6 8.2h.1M10 8.2h.1M6.3 10.6h3.4" />
+    </>
+  ),
+  plug: <path d="M6 2.5v3M10 2.5v3M4.5 5.5h7v2.5a3.5 3.5 0 01-7 0zM8 11.5v2" />,
   search: (
     <>
       <circle cx="7" cy="7" r="4.2" />
