@@ -581,10 +581,6 @@ export class BrokerHub {
           this.deps.store.setDeviceEngines(conn.deviceId, frame.body.engines)
         }
         this.deps.onEnginesUpdated?.(conn.deviceId, conn.gen)
-        if (!this.inMaintenance()) {
-          const summary = this.getSummary(conn.deviceId)
-          if (summary !== undefined) this.deps.onDeviceChanged(summary)
-        }
         return
       case 'agentConfig.applied':
         this.deps.onAgentConfigApplied?.(conn.deviceId, frame.body, conn.gen)
@@ -702,6 +698,10 @@ export class BrokerHub {
     }
     conn.lastHeartbeatAt = this.deps.clock()
     conn.metrics = body.metrics
+    const enginesChanged =
+      conn.features.has('engines.v1') &&
+      body.engines !== undefined &&
+      JSON.stringify(conn.engines) !== JSON.stringify(body.engines)
     if (conn.features.has('engines.v1')) conn.engines = body.engines
     if (!this.inMaintenance()) {
       this.deps.store.touchDevice(conn.deviceId, new Date(conn.lastHeartbeatAt).toISOString())
@@ -711,7 +711,7 @@ export class BrokerHub {
     }
     this.sendResponse(conn, id, { ok: true, body: {} })
     if (this.inMaintenance()) return
-    if (conn.features.has('engines.v1') && body.engines !== undefined) {
+    if (enginesChanged) {
       this.deps.onEnginesUpdated?.(conn.deviceId, conn.gen)
     }
     const summary = this.getSummary(conn.deviceId)

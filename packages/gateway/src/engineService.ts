@@ -104,7 +104,6 @@ export class EngineService {
     void gen
     if (this.deps.store.getDevice(deviceId) === undefined) return
     this.deps.uiHub()?.enginesStatus(deviceId, this.currentEngines(deviceId))
-    this.autoEnsure(deviceId)
   }
 
   private currentEngines(deviceId: string): EngineStatusMap {
@@ -127,7 +126,7 @@ export class EngineService {
     for (const engine of ENGINE_NAMES) {
       const lock = ENGINE_LOCK[engine][platform]
       const status = engines[engine]
-      if (status.status === 'installing') continue
+      if (status.status === 'installing' || status.status === 'failed') continue
       if (status.activeVersion === lock.version) continue
       // 已计划安装到锁定版本（或在途合并）时不重复下发。
       if (status.targetVersion === lock.version) continue
