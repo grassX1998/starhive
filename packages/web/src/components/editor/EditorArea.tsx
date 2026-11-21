@@ -1,4 +1,6 @@
-import { forwardRef, lazy, Suspense, useImperativeHandle, useState, type ReactNode } from 'react'
+import { forwardRef, lazy, Suspense, useImperativeHandle, useRef, useState, type ReactNode } from 'react'
+
+import type { ChatAttachment } from '@starhive/protocol'
 
 import {
   EDITOR_EXTERNAL_CHANGED_TEXT,
@@ -10,6 +12,10 @@ import {
 import { Icon } from '../../icons'
 import { isMac } from '../../hooks/useHotkeys'
 import { Modal } from '../Modal'
+import type { MonacoSelection } from './MonacoPane'
+
+const MAX_ATTACHMENT_TEXT = 192 * 1024
+const MAX_ATTACHMENT_TOTAL = 192 * 1024
 
 const MonacoPane = lazy(() => import('./MonacoPane'))
 
@@ -82,6 +88,8 @@ export interface EditorAreaProps {
 /** 快捷键等外部入口用：请求关闭当前文件（未保存时先确认）。 */
 export interface EditorAreaHandle {
   requestCloseActive: () => void
+  /** 当前文件或选区的引用（使用编辑器里已看到的文本，含未保存内容）。 */
+  getAttachment: () => ChatAttachment | null
 }
 
 /** 路径条分段：在项目根目录之下时从根目录名开始，避免长绝对路径挤掉文件名。 */
@@ -100,6 +108,7 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
 ): ReactNode {
   const [confirmClose, setConfirmClose] = useState<FileDoc | null>(null)
   const [saving, setSaving] = useState(false)
+  const selectionRef = useRef<{ docId: string; selection: MonacoSelection } | null>(null)
   const doc = props.docs.find(item => item.id === props.activeDocId)
   const dirty = props.docs.some(isFileDirty)
 
@@ -117,6 +126,26 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
       requestCloseActive: () => {
         const active = props.docs.find(item => item.id === props.activeDocId)
         if (active !== undefined) requestClose(active)
+      },
+      getAttachment: (): ChatAttachment | null => {
+        const active = props.docs.find(item => item.id === props.activeDocId)
+        if (active === undefined || active.kind !== 'file' || active.readOnly) return null
+        const selection =
+          selectionRef.current?.docId === active.id ? selectionRef.current.selection : null
+        if (selection !== null && selection.text !== '') {
+          return {
+            kind: 'selection',
+            path: active.path,
+            startLine: selection.startLine,
+            endLine: selection.endLine,
+            text: selection.text.slice(0, MAX_ATTACHMENT_TEXT),
+          }
+        }
+        return {
+          kind: 'file',
+          path: active.path,
+          text: active.content.slice(0, MAX_ATTACHMENT_TOTAL),
+        }
       },
     }),
     // requestClose 每次渲染重建；句柄随打开的文档与当前文件更新即可。
@@ -340,6 +369,13 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
                 readOnly={doc.readOnly}
                 active
                 onChange={value => props.onChangeDoc(doc.id, value)}
+                onSelectionChange={selection => {
+                  if (selection === null) {
+                    if (selectionRef.current?.docId === doc.id) selectionRef.current = null
+                    return
+                  }
+                  selectionRef.current = { docId: doc.id, selection }
+                }}
               />
             )}
           </Suspense>

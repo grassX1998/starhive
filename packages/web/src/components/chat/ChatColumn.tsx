@@ -1,23 +1,91 @@
-import type { ChatEngine, DeviceSummary } from '@starhive/protocol'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  CHAT_ENGINE_MODES,
+  type ChatAttachment,
+  type ChatApprovalDecision,
+  type ChatEngine,
+  type ChatSummary,
+  type ChatMode,
+  type DeviceSummary,
+  type Project,
+} from '@starhive/protocol'
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useReducer,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 
+import { ConnectionError, type ConnectionEvent, type UiConnection } from '../../conn/UiConnection'
 import {
   CHAT_COLUMN_UI,
+  CHAT_UI,
   KIND_LABEL,
   deviceCapAvailable,
+  relativeTime,
   sessionKindAvailable,
 } from '../../copy'
 import { Icon } from '../../icons'
-import type { WorkspacePatch } from '../../state/workspaceState'
+import { projectForCwd } from '../../state/projects'
+import {
+  chatReducer,
+  chatTitle,
+  createChatState,
+} from '../../state/chatStore'
+import { keyForProject, type WorkspacePatch } from '../../state/workspaceState'
+import { ChatView } from './ChatView'
 
 const ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
+const LAST_ENGINE_KEY = 'starhive.chat.lastEngine'
 
-/** Phase C 之前对话列表为空；这里保留最小描述，接通后替换为 chat.list 结果。 */
+type EngineState = 'ready' | 'installing' | 'failed' | 'missing'
+
+function engineState(device: DeviceSummary | undefined, engine: ChatEngine): EngineState {
+  const status = device?.engines?.[engine]
+  if (status !== undefined) return status.status
+  // 旧 broker 没有 engines 字段：退回工具可用性判断。
+  return sessionKindAvailable(device, engine) ? 'ready' : 'missing'
+}
+
+function engineStateHint(state: EngineState): string | undefined {
+  if (state === 'ready') return undefined
+  if (state === 'installing') return CHAT_UI.engineInstalling
+  if (state === 'failed') return CHAT_UI.engineFailed
+  return CHAT_UI.engineMissing
+}
+
+function readLastEngine(): ChatEngine {
+  try {
+    const value = window.localStorage.getItem(LAST_ENGINE_KEY)
+    if (value === 'claude' || value === 'codex' || value === 'opencode') return value
+  } catch {
+    // 隐私模式下 localStorage 可能不可用。
+  }
+  return 'claude'
+}
+
+function writeLastEngine(engine: ChatEngine): void {
+  try {
+    window.localStorage.setItem(LAST_ENGINE_KEY, engine)
+  } catch {
+    // 忽略。
+  }
+}
+
 export interface ChatListEntry {
   id: string
   engine: ChatEngine
   title: string
+  time: string
   pending?: boolean
+}
+
+export interface ChatColumnHandle {
+  /** 从编辑器「引用此文件 / 引用选区」加入当前对话的输入区。 */
+  attach: (attachment: ChatAttachment) => void
 }
 
 export interface ChatColumnProps {
@@ -25,247 +93,661 @@ export interface ChatColumnProps {
   projectPath: string
   projectName: string
   device: DeviceSummary | undefined
+  /** 全部项目列表，用于按 cwd 的最长前缀归属过滤对话。 */
+  projects: readonly Project[]
   width: number
   collapsed: boolean
   sidebarVisible: boolean
-  chats: readonly ChatListEntry[]
+  connection: UiConnection | null
+  connectionOpen: boolean
   activeChatId: string | null
   onPatch: (patch: WorkspacePatch) => void
   onShowSidebar: () => void
   onNotice: (message: string) => void
+  onOpenDiff: (path: string) => void
+  onOpenEngineSettings: () => void
+  onOpenUpdates: () => void
+  onDeviceUpdate: (deviceId: string, version: string) => void
+  /** 读取编辑器当前文件/选区（含未保存内容）；没有可引用内容时返回 null。 */
+  requestAttachment: () => ChatAttachment | null
 }
 
 /**
  * 项目工作区最左侧的对话列（§8.4）。
  *
- * Phase C 尚未接通：本组件不发起任何 chat.* 请求，只渲染头部切换器、占位消息区与
- * 老设备说明卡；新建/切换对话在线后替换为统一 ChatView。
+ * 对话列表 = `chat.list` 按 `projectForCwd` 过滤到当前项目；新建/切换对话走
+ * `chat.create` / `chat.subscribe`；移除项目只解除归属，不结束对话。
  */
-export function ChatColumn(props: ChatColumnProps): ReactNode {
-  const [menuOpen, setMenuOpen] = useState(false)
-  const menuRef = useRef<HTMLDivElement>(null)
-  const chatCapable = deviceCapAvailable(props.device, 'chat')
-  const current = props.chats.find(chat => chat.id === props.activeChatId) ?? props.chats[0]
+export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
+  function ChatColumn(props, ref): ReactNode {
+    const [chats, setChats] = useState<ChatSummary[]>([])
+    const [loaded, setLoaded] = useState(false)
+    const [titles, setTitles] = useState<Record<string, string>>({})
+    const [attachments, setAttachments] = useState<ChatAttachment[]>([])
+    const [menuOpen, setMenuOpen] = useState(false)
+    const [newMenuOpen, setNewMenuOpen] = useState(false)
+    const [creating, setCreating] = useState<ChatEngine | null>(null)
+    const menuRef = useRef<HTMLDivElement>(null)
+    const newMenuRef = useRef<HTMLDivElement>(null)
+    const listGen = useRef(0)
+    const pendingActive = useRef<string | null>(null)
 
-  useEffect(() => {
-    if (!menuOpen) return
-    const close = (event: MouseEvent): void => {
-      if (menuRef.current?.contains(event.target as Node) === true) return
-      setMenuOpen(false)
-    }
-    const escape = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setMenuOpen(false)
-    }
-    document.addEventListener('mousedown', close)
-    document.addEventListener('keydown', escape)
-    return () => {
-      document.removeEventListener('mousedown', close)
-      document.removeEventListener('keydown', escape)
-    }
-  }, [menuOpen])
+    const chatCapable = deviceCapAvailable(props.device, 'chat')
+    const online = props.device?.status === 'online'
+    const ready = props.connectionOpen && online && chatCapable
 
-  const engineItem = (engine: ChatEngine, where: 'menu' | 'empty'): ReactNode => {
-    const installed = sessionKindAvailable(props.device, engine)
-    const disabled = !chatCapable || !installed
-    const title = !chatCapable
-      ? CHAT_COLUMN_UI.needsUpdateGroup
-      : installed
-        ? undefined
-        : CHAT_COLUMN_UI.notInstalled
-    if (where === 'menu') {
+    const belongsToProject = useCallback(
+      (chat: ChatSummary): boolean => {
+        const owner = projectForCwd(props.projects, props.deviceId, chat.cwd, props.device?.home)
+        if (owner === undefined) return false
+        return keyForProject(owner) === keyForProject({ deviceId: props.deviceId, path: props.projectPath })
+      },
+      [props.projects, props.deviceId, props.device?.home, props.projectPath],
+    )
+
+    const refreshList = useCallback(async (): Promise<void> => {
+      const connection = props.connection
+      if (connection === null || !ready) return
+      const gen = ++listGen.current
+      try {
+        const all: ChatSummary[] = []
+        let cursor: string | undefined
+        for (let page = 0; page < 20; page += 1) {
+          const result = await connection.listChats(
+            props.deviceId,
+            cursor === undefined ? {} : { cursor },
+          )
+          all.push(...result.chats)
+          cursor = result.nextCursor
+          if (cursor === undefined) break
+        }
+        if (listGen.current !== gen) return
+        setChats(all.filter(belongsToProject).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)))
+        setLoaded(true)
+      } catch {
+        if (listGen.current !== gen) return
+        setLoaded(true)
+        props.onNotice(CHAT_UI.listFailed)
+      }
+    }, [belongsToProject, props.connection, props.deviceId, props.onNotice, ready])
+
+    useEffect(() => {
+      if (!ready) {
+        setLoaded(false)
+        return
+      }
+      void refreshList()
+    }, [ready, refreshList])
+
+    useEffect(() => {
+      const connection = props.connection
+      if (connection === null) return
+      return connection.subscribe((event: ConnectionEvent) => {
+        if (event.type === 'chats-changed' && event.deviceId === props.deviceId) {
+          void refreshList()
+        }
+        if (
+          event.type === 'device' &&
+          event.device.deviceId === props.deviceId &&
+          event.device.status === 'online'
+        ) {
+          void refreshList()
+        }
+      })
+    }, [props.connection, props.deviceId, refreshList])
+
+    const active = chats.find(chat => chat.chatId === props.activeChatId)
+
+    // 列表到位后修复持久化的 activeChatId：不存在就清空，空项目有对话则选最近一条。
+    useEffect(() => {
+      if (!loaded) return
+      if (props.activeChatId !== null && !chats.some(chat => chat.chatId === props.activeChatId)) {
+        // 刚创建的对话可能还没出现在列表里：不要在这段窗口把它清掉。
+        if (pendingActive.current === props.activeChatId) return
+        props.onPatch({ activeChatId: chats[0]?.chatId ?? null })
+        return
+      }
+      if (props.activeChatId !== null) pendingActive.current = null
+      if (props.activeChatId === null && chats.length > 0) {
+        props.onPatch({ activeChatId: chats[0]?.chatId ?? null })
+      }
+    }, [loaded, chats, props.activeChatId, props.onPatch])
+
+    useEffect(() => {
+      if (!menuOpen && !newMenuOpen) return
+      const close = (event: MouseEvent): void => {
+        const target = event.target as Node
+        if (menuRef.current?.contains(target) === true) return
+        if (newMenuRef.current?.contains(target) === true) return
+        setMenuOpen(false)
+        setNewMenuOpen(false)
+      }
+      const escape = (event: KeyboardEvent): void => {
+        if (event.key === 'Escape') {
+          setMenuOpen(false)
+          setNewMenuOpen(false)
+        }
+      }
+      document.addEventListener('mousedown', close)
+      document.addEventListener('keydown', escape)
+      return () => {
+        document.removeEventListener('mousedown', close)
+        document.removeEventListener('keydown', escape)
+      }
+    }, [menuOpen, newMenuOpen])
+
+    const addAttachment = useCallback(
+      (attachment: ChatAttachment) => {
+        props.onPatch({ layout: { chatCollapsed: false } })
+        setAttachments(current =>
+          current.some(
+            item =>
+              item.path === attachment.path &&
+              item.startLine === attachment.startLine &&
+              item.endLine === attachment.endLine,
+          )
+            ? current
+            : [...current, attachment],
+        )
+      },
+      [props.onPatch],
+    )
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        attach: addAttachment,
+      }),
+      [addAttachment],
+    )
+
+    const attachFromEditor = useCallback(() => {
+      const attachment = props.requestAttachment()
+      if (attachment === null) {
+        props.onNotice(CHAT_UI.noAttachment)
+        return
+      }
+      addAttachment(attachment)
+    }, [addAttachment, props.requestAttachment, props.onNotice])
+
+    const createChat = useCallback(
+      (engine: ChatEngine): void => {
+        const connection = props.connection
+        if (connection === null || !ready) return
+        if (engineState(props.device, engine) !== 'ready') {
+          props.onNotice(CHAT_UI.engineNotReady)
+          return
+        }
+        setCreating(engine)
+        setMenuOpen(false)
+        setNewMenuOpen(false)
+        void connection
+          .createChat(props.deviceId, engine, props.projectPath)
+          .then(result => {
+            writeLastEngine(engine)
+            pendingActive.current = result.chatId
+            props.onPatch({ activeChatId: result.chatId })
+            void refreshList()
+          })
+          .catch(() => props.onNotice(CHAT_UI.createFailed))
+          .finally(() => setCreating(null))
+      },
+      [props.connection, props.device, props.deviceId, props.onNotice, props.onPatch, props.projectPath, ready, refreshList],
+    )
+
+    const engineItem = (
+      engine: ChatEngine,
+      options: { inMenu: boolean; disabledByCap: boolean },
+    ): ReactNode => {
+      const state = engineState(props.device, engine)
+      const disabled = options.disabledByCap || !ready || state !== 'ready' || creating !== null
+      const hint = options.disabledByCap
+        ? CHAT_UI.oldDeviceTitle
+        : state === 'ready'
+          ? ready
+            ? undefined
+            : CHAT_UI.offlineBar
+          : engineStateHint(state)
+      if (options.inMenu) {
+        return (
+          <button
+            key={engine}
+            type="button"
+            role="menuitem"
+            className="mi"
+            disabled={disabled}
+            title={hint}
+            onClick={() => createChat(engine)}
+          >
+            <Icon name={engine} />
+            {KIND_LABEL[engine]}
+            {state === 'ready' ? null : <small>{engineStateHint(state)}</small>}
+          </button>
+        )
+      }
       return (
         <button
           key={engine}
           type="button"
-          role="menuitem"
-          className="mi"
+          className="ecard"
           disabled={disabled}
-          title={title}
-          onClick={() => {
-            setMenuOpen(false)
-            if (!disabled) props.onNotice(CHAT_COLUMN_UI.comingSoon)
-          }}
+          title={hint}
+          onClick={() => createChat(engine)}
         >
           <Icon name={engine} />
           {KIND_LABEL[engine]}
-          {installed ? null : <small>{CHAT_COLUMN_UI.notInstalled}</small>}
+          {state === 'ready' ? null : <small>{engineStateHint(state)}</small>}
         </button>
       )
     }
-    return (
-      <button
-        key={engine}
-        type="button"
-        className="ecard"
-        disabled={disabled}
-        title={title}
-        onClick={() => {
-          if (!disabled) props.onNotice(CHAT_COLUMN_UI.comingSoon)
-        }}
-      >
-        <Icon name={engine} />
-        {KIND_LABEL[engine]}
-        {installed ? null : <small>{CHAT_COLUMN_UI.notInstalled}</small>}
-      </button>
-    )
-  }
 
-  if (props.collapsed) {
+    const pending = chats.some(chat => chat.pendingApprovals > 0)
+    const lastEngine = readLastEngine()
+
+    const newMenu = (): ReactNode => (
+      <div className="menu cmenu" role="menu" aria-label={CHAT_UI.newChat}>
+        <div className="mg">{CHAT_UI.newChatInProject(props.projectName)}</div>
+        {chatCapable ? (
+          ENGINES.map(engine => engineItem(engine, { inMenu: true, disabledByCap: false }))
+        ) : (
+          <div className="mg muted">{CHAT_UI.oldDeviceTitle}</div>
+        )}
+      </div>
+    )
+
+    if (props.collapsed) {
+      const engine = active?.engine ?? lastEngine
+      return (
+        <aside className="chat-col rail" style={{ width: 36 }} aria-label={CHAT_COLUMN_UI.label}>
+          {props.sidebarVisible ? null : (
+            <button
+              type="button"
+              className="ib"
+              title={CHAT_COLUMN_UI.label}
+              aria-label="显示侧栏"
+              onClick={props.onShowSidebar}
+            >
+              <Icon name="side" />
+            </button>
+          )}
+          <button
+            type="button"
+            className="ib rail-expand"
+            title={CHAT_COLUMN_UI.expand}
+            aria-label={CHAT_COLUMN_UI.expand}
+            onClick={() => props.onPatch({ layout: { chatCollapsed: false } })}
+          >
+            <Icon name={engine} />
+            {pending ? <span className="dot warn pulse rail-dot" aria-hidden="true" /> : null}
+          </button>
+        </aside>
+      )
+    }
+
+    let body: ReactNode
+    if (!chatCapable) {
+      const update = props.device?.updateAvailable
+      body = (
+        <div className="cempty">
+          <div className="oldcard">
+            <Icon name="claude" />
+            <b>{CHAT_UI.oldDeviceTitle}</b>
+            <p>{CHAT_UI.oldDeviceBody}</p>
+            <button
+              type="button"
+              className="btn sm pri"
+              onClick={() => {
+                if (update === undefined) props.onOpenUpdates()
+                else props.onDeviceUpdate(props.deviceId, update.version)
+              }}
+            >
+              {update === undefined ? CHAT_UI.viewUpdates : CHAT_UI.updateTo(update.version)}
+            </button>
+          </div>
+        </div>
+      )
+    } else if (active !== undefined) {
+      const activeState = engineState(props.device, active.engine)
+      body = (
+        <>
+          {activeState === 'ready' ? null : (
+            <div className="cbreak warn" role="status">
+              <Icon name="warn" />
+              <span className="grow">
+                {activeState === 'failed'
+                  ? CHAT_UI.engineFailedHint
+                  : activeState === 'installing'
+                    ? CHAT_UI.engineInstallingHint
+                    : CHAT_UI.engineFailedHint}
+              </span>
+              <button type="button" className="btn sm" onClick={props.onOpenEngineSettings}>
+                {CHAT_UI.openEngineSettings}
+              </button>
+            </div>
+          )}
+          <ChatSession
+            key={`${active.chatId}:${active.engine}`}
+            connection={props.connection}
+            deviceId={props.deviceId}
+            chatId={active.chatId}
+            engine={active.engine}
+            summary={active}
+            connectionOpen={props.connectionOpen}
+            deviceOnline={online}
+            attachments={attachments}
+            onClearAttachments={() => setAttachments([])}
+            onRemoveAttachment={index =>
+              setAttachments(current => current.filter((_, cursor) => cursor !== index))
+            }
+            onAttach={attachFromEditor}
+            onTitle={title => setTitles(current => ({ ...current, [active.chatId]: title }))}
+            onOpenDiff={props.onOpenDiff}
+            onOpenEngineSettings={props.onOpenEngineSettings}
+            onNotice={props.onNotice}
+          />
+        </>
+      )
+    } else if (!ready) {
+      body = (
+        <div className="cempty">
+          <Icon name="claude" />
+          <b>{CHAT_UI.offlineBar}</b>
+          <p>{CHAT_COLUMN_UI.unavailableBody}</p>
+        </div>
+      )
+    } else {
+      const notReady = ENGINES.filter(engine => engineState(props.device, engine) !== 'ready')
+      body = (
+        <div className="cempty">
+          <Icon name="claude" />
+          <b>{CHAT_COLUMN_UI.emptyTitle}</b>
+          <div className="ecards">
+            {ENGINES.map(engine => engineItem(engine, { inMenu: false, disabledByCap: false }))}
+          </div>
+          <p>{CHAT_COLUMN_UI.emptyHint(props.projectPath)}</p>
+          {notReady.length === 0 ? null : (
+            <button type="button" className="btn sm" onClick={props.onOpenEngineSettings}>
+              {CHAT_UI.openEngineSettings}
+            </button>
+          )}
+          {loaded ? null : <p>{CHAT_UI.engineInstallingHint}</p>}
+        </div>
+      )
+    }
+
+    const current = active
+    const currentTitle =
+      current === undefined
+        ? CHAT_COLUMN_UI.title
+        : titles[current.chatId] ?? current.title ?? KIND_LABEL[current.engine]
     return (
-      <aside className="chat-col rail" style={{ width: 36 }} aria-label={CHAT_COLUMN_UI.label}>
-        {props.sidebarVisible ? null : (
+      <aside
+        className="chat-col"
+        style={{ width: props.width }}
+        aria-label={CHAT_COLUMN_UI.label}
+        data-focus-region="chat"
+      >
+        <div className="chead">
+          {props.sidebarVisible ? null : (
+            <button
+              type="button"
+              className="ib"
+              title="显示侧栏"
+              aria-label="显示侧栏"
+              onClick={props.onShowSidebar}
+            >
+              <Icon name="side" />
+            </button>
+          )}
+          <div className="csw-wrap" ref={menuRef}>
+            <button
+              type="button"
+              className="csw"
+              data-chat-focus
+              title={CHAT_COLUMN_UI.switchTitle}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              disabled={!chatCapable}
+              onClick={() => setMenuOpen(open => !open)}
+            >
+              <Icon name={current?.engine ?? lastEngine} />
+              <b>{current === undefined ? CHAT_COLUMN_UI.title : KIND_LABEL[current.engine]}</b>
+              {current === undefined ? null : <span className="t">{currentTitle}</span>}
+              <Icon name="chev" className={menuOpen ? 'chev open' : 'chev'} />
+            </button>
+            {menuOpen ? (
+              <div className="menu cmenu" role="menu" aria-label={CHAT_COLUMN_UI.switchTitle}>
+                {chats.length > 0 ? (
+                  <>
+                    <div className="mg">{CHAT_UI.projectChats}</div>
+                    {chats.map(chat => (
+                      <button
+                        key={chat.chatId}
+                        type="button"
+                        role="menuitem"
+                        className={`mi${chat.chatId === props.activeChatId ? ' on' : ''}`}
+                        onClick={() => {
+                          setMenuOpen(false)
+                          props.onPatch({ activeChatId: chat.chatId })
+                        }}
+                      >
+                        <Icon name={chat.engine} />
+                        <span className="grow">{titles[chat.chatId] ?? chat.title ?? KIND_LABEL[chat.engine]}</span>
+                        <small>{relativeTime(chat.updatedAt)}</small>
+                        {chat.pendingApprovals > 0 ? <span className="dot warn pulse" /> : null}
+                      </button>
+                    ))}
+                    <div className="msep" />
+                  </>
+                ) : null}
+                <div className="mg">{CHAT_UI.newChatInProject(props.projectName)}</div>
+                {chatCapable ? (
+                  ENGINES.map(engine => engineItem(engine, { inMenu: true, disabledByCap: false }))
+                ) : (
+                  <div className="mg muted">{CHAT_UI.oldDeviceTitle}</div>
+                )}
+              </div>
+            ) : null}
+          </div>
+          <div className="cnew-wrap" ref={newMenuRef}>
+            <button
+              type="button"
+              className="ib"
+              title={CHAT_UI.newChatTitle(KIND_LABEL[lastEngine])}
+              aria-label={CHAT_UI.newChat}
+              aria-haspopup="menu"
+              aria-expanded={newMenuOpen}
+              disabled={!chatCapable || !ready}
+              onClick={() => setNewMenuOpen(open => !open)}
+            >
+              <Icon name="plus" />
+            </button>
+            {newMenuOpen ? newMenu() : null}
+          </div>
           <button
             type="button"
             className="ib"
-            title={CHAT_COLUMN_UI.label}
-            aria-label="显示侧栏"
-            onClick={props.onShowSidebar}
+            title={CHAT_UI.collapse}
+            aria-label={CHAT_UI.collapse}
+            onClick={() => props.onPatch({ layout: { chatCollapsed: true } })}
           >
-            <Icon name="side" />
+            <Icon name="collapse" />
           </button>
-        )}
-        <button
-          type="button"
-          className="ib rail-expand"
-          title={CHAT_COLUMN_UI.expand}
-          aria-label={CHAT_COLUMN_UI.expand}
-          onClick={() => props.onPatch({ layout: { chatCollapsed: false } })}
-        >
-          <Icon name={current?.engine ?? 'claude'} />
-          {current?.pending === true ? (
-            <span className="dot warn pulse rail-dot" aria-hidden="true" />
-          ) : null}
-        </button>
+        </div>
+        {body}
       </aside>
     )
+  },
+)
+
+interface ChatSessionProps {
+  connection: UiConnection | null
+  deviceId: string
+  chatId: string
+  engine: ChatEngine
+  summary: ChatSummary
+  connectionOpen: boolean
+  deviceOnline: boolean
+  attachments: readonly ChatAttachment[]
+  onClearAttachments: () => void
+  onRemoveAttachment: (index: number) => void
+  onAttach: () => void
+  onTitle: (title: string) => void
+  onOpenDiff: (path: string) => void
+  onOpenEngineSettings: () => void
+  onNotice: (message: string) => void
+}
+
+function ChatSession(props: ChatSessionProps): ReactNode {
+  const [state, dispatch] = useReducer(
+    chatReducer,
+    undefined,
+    () =>
+      createChatState({
+        deviceId: props.deviceId,
+        chatId: props.chatId,
+        engine: props.engine,
+        summary: props.summary,
+      }),
+  )
+  const [submittingApproval, setSubmittingApproval] = useState<string | null>(null)
+  const [synced, setSynced] = useState(false)
+  const wasDisconnected = useRef(false)
+  const lastSeq = useRef(state.lastSeq)
+  lastSeq.current = state.lastSeq
+  const titleRef = useRef<string>('')
+
+  useEffect(() => {
+    if (props.connectionOpen && props.deviceOnline) return
+    wasDisconnected.current = true
+    setSynced(false)
+  }, [props.connectionOpen, props.deviceOnline])
+
+  useEffect(() => {
+    if (props.connection === null || !props.connectionOpen || !props.deviceOnline) return
+    const connection = props.connection
+    setSynced(false)
+    void connection
+      .subscribeChat(props.deviceId, props.chatId, lastSeq.current)
+      .catch(() => props.onNotice(CHAT_UI.listFailed))
+    return () => {
+      void connection.unsubscribeChat(props.deviceId, props.chatId).catch(() => undefined)
+    }
+  }, [props.connection, props.connectionOpen, props.deviceOnline, props.deviceId, props.chatId, props.onNotice])
+
+  useEffect(() => {
+    const connection = props.connection
+    if (connection === null) return
+    return connection.subscribe(event => {
+      if (event.type === 'chat-event' && event.deviceId === props.deviceId && event.chatId === props.chatId) {
+        dispatch({ type: 'event', seq: event.seq, event: event.event })
+        return
+      }
+      if (
+        event.type === 'chat-subscribed' &&
+        event.deviceId === props.deviceId &&
+        event.chatId === props.chatId
+      ) {
+        dispatch({ type: 'summary', summary: event.summary })
+        setSynced(false)
+        return
+      }
+      if (
+        event.type === 'chat-live' &&
+        event.deviceId === props.deviceId &&
+        event.chatId === props.chatId
+      ) {
+        setSynced(true)
+        return
+      }
+      if (
+        event.type === 'chat-subscribe-failed' &&
+        event.deviceId === props.deviceId &&
+        event.chatId === props.chatId
+      ) {
+        props.onNotice(CHAT_UI.listFailed)
+      }
+    })
+  }, [props.connection, props.deviceId, props.chatId, props.onNotice])
+
+  const title = chatTitle(state)
+  useEffect(() => {
+    if (titleRef.current === title) return
+    titleRef.current = title
+    props.onTitle(title)
+  }, [title, props.onTitle])
+
+  const send = (text: string): void => {
+    const connection = props.connection
+    if (connection === null) return
+    const attachments = [...props.attachments]
+    dispatch({ type: 'send', text, at: new Date().toISOString() })
+    props.onClearAttachments()
+    void connection.sendChat(props.deviceId, props.chatId, text, attachments).catch(() => {
+      dispatch({ type: 'local-notice', tone: 'error', text: CHAT_UI.sendFailed })
+      props.onNotice(CHAT_UI.sendFailed)
+    })
   }
 
-  const header = (
-    <div className="chead">
-      {props.sidebarVisible ? null : (
-        <button
-          type="button"
-          className="ib"
-          title="显示侧栏"
-          aria-label="显示侧栏"
-          onClick={props.onShowSidebar}
-        >
-          <Icon name="side" />
-        </button>
-      )}
-      <div className="csw-wrap" ref={menuRef}>
-        <button
-          type="button"
-          className="csw"
-          data-chat-focus
-          title={CHAT_COLUMN_UI.switchTitle}
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          disabled={!chatCapable}
-          onClick={() => setMenuOpen(open => !open)}
-        >
-          <Icon name={current?.engine ?? 'claude'} />
-          <b>{current === undefined ? CHAT_COLUMN_UI.title : KIND_LABEL[current.engine]}</b>
-          {current === undefined ? null : <span className="t">{current.title}</span>}
-          <Icon name="chev" className={menuOpen ? 'chev open' : 'chev'} />
-        </button>
-        {menuOpen ? (
-          <div className="menu cmenu" role="menu" aria-label={CHAT_COLUMN_UI.switchTitle}>
-            {props.chats.length > 0 ? (
-              <>
-                <div className="mg">{CHAT_COLUMN_UI.projectChats}</div>
-                {props.chats.map(chat => (
-                  <button
-                    key={chat.id}
-                    type="button"
-                    role="menuitem"
-                    className={`mi${chat.id === current?.id ? ' on' : ''}`}
-                    onClick={() => {
-                      setMenuOpen(false)
-                      props.onPatch({ activeChatId: chat.id })
-                    }}
-                  >
-                    <Icon name={chat.engine} />
-                    <span className="grow">{chat.title}</span>
-                    {chat.pending === true ? <span className="dot warn pulse" /> : null}
-                  </button>
-                ))}
-                <div className="msep" />
-              </>
-            ) : null}
-            <div className="mg">
-              {CHAT_COLUMN_UI.newInProject(props.projectName)}
-            </div>
-            {chatCapable ? (
-              ENGINES.map(engine => engineItem(engine, 'menu'))
-            ) : (
-              <div className="mg muted">{CHAT_COLUMN_UI.needsUpdateGroup}</div>
-            )}
-          </div>
-        ) : null}
-      </div>
-      <button
-        type="button"
-        className="ib"
-        title={CHAT_COLUMN_UI.newChat}
-        aria-label={CHAT_COLUMN_UI.newChat}
-        disabled={!chatCapable}
-        onClick={() => props.onNotice(CHAT_COLUMN_UI.comingSoon)}
-      >
-        <Icon name="plus" />
-      </button>
-      <button
-        type="button"
-        className="ib"
-        title={CHAT_COLUMN_UI.collapse}
-        aria-label={CHAT_COLUMN_UI.collapse}
-        onClick={() => props.onPatch({ layout: { chatCollapsed: true } })}
-      >
-        <Icon name="collapse" />
-      </button>
-    </div>
-  )
+  const interrupt = (): void => {
+    const connection = props.connection
+    if (connection === null) return
+    void connection.interruptChat(props.deviceId, props.chatId).catch(() => props.onNotice(CHAT_UI.interruptFailed))
+  }
 
-  let body: ReactNode
-  if (!chatCapable) {
-    // 目前还没有任何版本提供图形对话，不提示「更新」以免误导；Phase C 上线后改回按版本提示更新。
-    body = (
-      <div className="cempty">
-        <div className="oldcard">
-          <Icon name="claude" />
-          <b>{CHAT_COLUMN_UI.comingSoon}</b>
-          <p>{CHAT_COLUMN_UI.unavailableBody}</p>
-        </div>
-      </div>
-    )
-  } else if (props.chats.length === 0) {
-    body = (
-      <div className="cempty">
-        <Icon name="claude" />
-        <b>{CHAT_COLUMN_UI.emptyTitle}</b>
-        <div className="ecards">{ENGINES.map(engine => engineItem(engine, 'empty'))}</div>
-        <p>{CHAT_COLUMN_UI.emptyHint(props.projectPath)}</p>
-      </div>
-    )
-  } else {
-    body = (
-      <div className="chat-placeholder">
-        <Icon name={current?.engine ?? 'claude'} />
-        <b>{CHAT_COLUMN_UI.comingSoon}</b>
-        <p>{CHAT_COLUMN_UI.comingSoonBody}</p>
-      </div>
-    )
+  const decide = (requestId: string, decision: ChatApprovalDecision): void => {
+    const connection = props.connection
+    if (connection === null) return
+    setSubmittingApproval(requestId)
+    void connection
+      .approveChat(props.deviceId, props.chatId, requestId, decision)
+      .catch((error: unknown) => {
+        if (error instanceof ConnectionError && error.code === 'APPROVAL_STALE') {
+          props.onNotice(CHAT_UI.approvalStale)
+          return
+        }
+        props.onNotice(CHAT_UI.approveFailed)
+      })
+      .finally(() => setSubmittingApproval(null))
+  }
+
+  const setMode = (mode: ChatMode): void => {
+    const connection = props.connection
+    if (connection === null) return
+    if (state.turnState !== 'idle') {
+      props.onNotice(CHAT_UI.modeBusy)
+      return
+    }
+    void connection.setChatMode(props.deviceId, props.chatId, mode).catch((error: unknown) => {
+      if (error instanceof ConnectionError && error.code === 'CHAT_BUSY') {
+        props.onNotice(CHAT_UI.modeBusy)
+        return
+      }
+      props.onNotice(CHAT_UI.modeFailed)
+    })
   }
 
   return (
-    <aside
-      className="chat-col"
-      style={{ width: props.width }}
-      aria-label={CHAT_COLUMN_UI.label}
-      data-focus-region="chat"
-    >
-      {header}
-      {body}
-    </aside>
+    <ChatView
+      state={state}
+      connectionOpen={props.connectionOpen}
+      deviceOnline={props.deviceOnline}
+      synced={synced}
+      reconnected={wasDisconnected.current}
+      attachments={props.attachments}
+      submittingApproval={submittingApproval}
+      onAttach={props.onAttach}
+      onRemoveAttachment={props.onRemoveAttachment}
+      onSend={send}
+      onInterrupt={interrupt}
+      onDecide={decide}
+      onSetMode={setMode}
+      onOpenDiff={props.onOpenDiff}
+    />
   )
+}
+
+/** 供外部（编辑器引用）使用的会话模式集合；与 protocol 的引擎模式保持同一来源。 */
+export function modesForEngine(engine: ChatEngine): readonly ChatMode[] {
+  return CHAT_ENGINE_MODES[engine].modes
 }

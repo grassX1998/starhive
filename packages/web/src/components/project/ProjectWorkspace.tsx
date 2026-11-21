@@ -1,4 +1,4 @@
-import type { DeviceSummary, Project, SessionInfo, SessionKind } from '@starhive/protocol'
+import type { ChatAttachment, DeviceSummary, Project, SessionInfo, SessionKind } from '@starhive/protocol'
 import {
   forwardRef,
   useEffect,
@@ -25,8 +25,8 @@ import {
   type WorkspacePatch,
   type WorkspaceState,
 } from '../../state/workspaceState'
-import { ChatColumn } from '../chat/ChatColumn'
-import { EditorWorkspace, type EditorGuard } from '../editor/EditorWorkspace'
+import { ChatColumn, type ChatColumnHandle } from '../chat/ChatColumn'
+import { EditorWorkspace, type EditorGuard, type EditorWorkspaceHandle } from '../editor/EditorWorkspace'
 import { ShellPanel } from './ShellPanel'
 import { Splitter } from './Splitter'
 import type { TerminalRuntime } from './terminalTab'
@@ -53,6 +53,7 @@ export interface ProjectWorkspaceProps {
   device: DeviceSummary | undefined
   scene: WorkspaceState
   sessions: readonly SessionInfo[]
+  projects: readonly Project[]
   labels: Map<string, string>
   runtime: Record<string, TerminalRuntime>
   connection: UiConnection | null
@@ -68,6 +69,9 @@ export interface ProjectWorkspaceProps {
   onReconnect: (key: string) => void
   onShellMenu: (event: ReactMouseEvent, session: SessionInfo) => void
   onShowSidebar: () => void
+  onDeviceUpdate: (deviceId: string, version: string) => void
+  onOpenUpdates: () => void
+  onOpenEngineSettings: () => void
 }
 
 /**
@@ -122,7 +126,8 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
       activeShell: workspace.activeShell,
     }
 
-    const areaRef = useRef<{ requestCloseActive: () => void }>(null)
+    const areaRef = useRef<EditorWorkspaceHandle>(null)
+    const chatRef = useRef<ChatColumnHandle>(null)
     const latest = useRef({ props, layout, sessions, shellPrefs })
     latest.current = { props, layout, sessions, shellPrefs }
 
@@ -218,18 +223,26 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
         ) : null}
         <div className="ws-grid">
           <ChatColumn
+            ref={chatRef}
             deviceId={props.deviceId}
             projectPath={props.path}
             projectName={props.name}
             device={device}
+            projects={props.projects}
             width={chatWidth}
             collapsed={chatCollapsed}
             sidebarVisible={props.sidebarVisible}
-            chats={[]}
+            connection={props.connection}
+            connectionOpen={props.connectionOpen}
             activeChatId={workspace.activeChatId}
             onPatch={props.onPatch}
             onShowSidebar={props.onShowSidebar}
             onNotice={props.onToast}
+            onOpenDiff={path => areaRef.current?.openDiff(path, 'HEAD')}
+            onOpenEngineSettings={props.onOpenEngineSettings}
+            onOpenUpdates={props.onOpenUpdates}
+            onDeviceUpdate={props.onDeviceUpdate}
+            requestAttachment={() => areaRef.current?.getAttachment() ?? null}
           />
           {chatCollapsed || narrow ? null : (
             <Splitter
@@ -289,9 +302,12 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                 onDirtyChange={props.onDirtyChange}
                 registerGuard={props.registerGuard}
                 onToast={props.onToast}
-                onReferenceFile={() => {
-                  props.onPatch({ layout: { chatCollapsed: false } })
-                  props.onToast(APP_UI.referenceHint)
+                onReferenceFile={(attachment: ChatAttachment | null) => {
+                  if (attachment === null) {
+                    props.onToast(APP_UI.referenceHint)
+                    return
+                  }
+                  chatRef.current?.attach(attachment)
                 }}
               />
             </div>

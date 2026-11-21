@@ -79,6 +79,8 @@ const PATHS = {
     </>
   ),
   run: <path d="M5 3.5l7 4.5-7 4.5z" />,
+  send: <path d="M2.5 8L13 3.2 9.6 13 7.4 9.2 2.5 8z" />,
+  code: <path d="M5.5 5L2.5 8l3 3M10.5 5l3 3-3 3" />,
   stop: <rect x="4" y="4" width="8" height="8" rx="1.2" />,
   min: <path d="M3.5 8h9" />,
   collapse: <path d="M10 4L6 8l4 4" />,
