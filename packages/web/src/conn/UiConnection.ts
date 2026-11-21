@@ -1,4 +1,6 @@
 import {
+  BROKER_FEATURES,
+  FEATURE_QUERY,
   FS_CHUNK_BYTES,
   MAX_EDITABLE_FILE_BYTES,
   apiErrorResponseSchema,
@@ -6,6 +8,7 @@ import {
   decodeTerminalFrame,
   deleteProjectResponseSchema,
   encodeTerminalFrame,
+  formatFeatureHeader,
   parseUiFrame,
   parseUiResponse,
   projectListResponseSchema,
@@ -16,6 +19,7 @@ import {
   type ChatSummary,
   type ChatSubscribeResponse,
   type DeviceSummary,
+  type EngineStatusMap,
   type ErrorCode,
   type ExecExitReason,
   type ExecStream,
@@ -236,6 +240,18 @@ export type ConnectionEvent =
   | { type: 'chat-subscribe-failed'; deviceId: string; chatId: string; error: ProtocolError }
   /** 对话列表变化（新建、关闭、模式或标题改变）：重新拉取 chat.list。 */
   | { type: 'chats-changed'; deviceId: string }
+  /** Agent 配置 rev 变化（其它窗口保存后提示本窗口重新载入）。 */
+  | { type: 'agent-config-changed'; rev: number }
+  /** 单台设备的 Agent 配置应用进度。 */
+  | {
+      type: 'agent-config-device-status'
+      deviceId: string
+      appliedRev?: number
+      pendingRev?: number
+      error?: { kind: string; message: string }
+    }
+  /** 设备引擎安装状态更新（与 DeviceSummary.engines 同源）。 */
+  | { type: 'engines-status'; deviceId: string; engines: EngineStatusMap }
 
 export class ConnectionError extends Error {
   readonly code: ErrorCode
@@ -322,6 +338,14 @@ function isResumable(status: TabStatus): boolean {
   return status !== 'slow' && status !== 'error' && status !== 'gone'
 }
 
+/** browser→gateway 用查询参数 opt-in 新特性（浏览器 WebSocket 不能自定义头）。 */
+function withUiFeatures(url: string): string {
+  const token = encodeURIComponent(formatFeatureHeader(BROKER_FEATURES))
+  if (token === '') return url
+  const separator = url.includes('?') ? '&' : '?'
+  return `${url}${separator}${FEATURE_QUERY}=${token}`
+}
+
 /**
  * 单一连接状态机：/ws/ui 连接、退避重连、resume、终端 channel 注册表。
  *
@@ -355,7 +379,7 @@ export class UiConnection {
   private nextAttachGen = 0
 
   constructor(options: UiConnectionOptions) {
-    this.url = options.url
+    this.url = withUiFeatures(options.url)
     this.createSocket = options.createSocket
     this.reconnectBaseMs = options.reconnectBaseMs ?? 500
     this.reconnectMaxMs = options.reconnectMaxMs ?? 8000
@@ -1552,6 +1576,36 @@ export class UiConnection {
       case 'chats.changed': {
         const { deviceId } = body as { deviceId: string }
         this.emit({ type: 'chats-changed', deviceId })
+        break
+      }
+      case 'agentConfig.changed': {
+        const { rev } = body as UiEvtBody<'agentConfig.changed'>
+        this.emit({ type: 'agent-config-changed', rev })
+        break
+      }
+      case 'agentConfig.deviceStatus': {
+        const status = body as {
+          deviceId: string
+          appliedRev?: number
+          pendingRev?: number
+          error?: { kind: string; message: string }
+        }
+        this.emit({
+          type: 'agent-config-device-status',
+          deviceId: status.deviceId,
+          ...(status.appliedRev === undefined ? {} : { appliedRev: status.appliedRev }),
+          ...(status.pendingRev === undefined ? {} : { pendingRev: status.pendingRev }),
+          ...(status.error === undefined ? {} : { error: status.error }),
+        })
+        break
+      }
+      case 'engines.status': {
+        const status = body as { deviceId: string; engines: EngineStatusMap }
+        this.emit({
+          type: 'engines-status',
+          deviceId: status.deviceId,
+          engines: status.engines,
+        })
         break
       }
       default:

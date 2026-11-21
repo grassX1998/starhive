@@ -101,7 +101,7 @@ describe('快捷键与浮层', () => {
     expect(api.killSession).not.toHaveBeenCalled()
   })
 
-  it('Alt+T 项目外打开新会话对话框', async () => {
+  it('Alt+T 项目外打开新建终端对话框', async () => {
     const loose = makeSession({ name: 'shell-loose1', kind: 'shell', cwd: '/home/alpha' })
     const api = createFakeApi({ devices: [DEVICE], sessions: { 'd-1': [loose] } })
     const { sockets } = renderApp(api)
@@ -117,7 +117,7 @@ describe('快捷键与浮层', () => {
     })
 
     press(document.body, 't', 'KeyT', { altKey: true })
-    const dialog = await screen.findByRole('dialog', { name: '新会话' })
+    const dialog = await screen.findByRole('dialog', { name: '新建终端' })
     expect(within(dialog).getByLabelText('工作目录')).toHaveValue('/home/alpha')
   })
 

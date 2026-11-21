@@ -71,9 +71,9 @@ export function NewSessionDialog(props: NewSessionDialogProps): ReactNode {
   })
 
   return (
-    <Modal label="新会话" onClose={props.onClose}>
+    <Modal label="新建终端" onClose={props.onClose}>
       <div className="dh">
-        <h2>新会话</h2>
+        <h2>新建终端</h2>
         <button type="button" className="ib" onClick={props.onClose} aria-label="关闭">
           <Icon name="x" />
         </button>
@@ -135,7 +135,7 @@ export function NewSessionDialog(props: NewSessionDialogProps): ReactNode {
                 className="kind"
                 disabled={!canCreate || unavailable}
                 autoFocus={index === 0}
-                aria-label={`新建 ${KIND_LABEL[kind]} 会话`}
+                aria-label={kind === 'shell' ? '新建终端' : `新建 ${KIND_LABEL[kind]} 会话`}
                 title={unavailableText}
                 onClick={() => submit(kind)}
               >

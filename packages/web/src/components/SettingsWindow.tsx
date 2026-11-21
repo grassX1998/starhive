@@ -97,6 +97,7 @@ export interface SettingsWindowProps {
   onDeviceUpdate: (deviceId: string, version: string) => void
   onUpload: (files: UploadFiles) => Promise<void>
   onLogout: () => void
+  onOpenAgentConfig: () => void
 }
 
 const NAV: Array<{ pane: PrefsPane; label: string; icon: IconName }> = [
@@ -499,6 +500,9 @@ function UpdatesPane(props: SettingsWindowProps): ReactNode {
           </div>
         </div>
       )}
+      <p className="muted small" style={{ marginTop: 14 }}>
+        引擎版本在「Agent 配置 › 引擎版本」里统一管理；这里只管 starhive 服务与设备端。
+      </p>
     </>
   )
 }
@@ -506,7 +510,7 @@ function UpdatesPane(props: SettingsWindowProps): ReactNode {
 function KeysPane(): ReactNode {
   const rows: Array<[string, string]> = [
     ['搜索与命令', `${MOD}K`],
-    ['新会话', `${ALT}T`],
+    ['新建终端', `${ALT}T`],
     ['关闭标签（不结束会话）', `${ALT}W`],
     ['切换到第 1–9 个标签', `${ALT}1…9`],
     ['运行命令面板', `${ALT}J`],
@@ -660,6 +664,16 @@ export function SettingsWindow(props: SettingsWindowProps): ReactNode {
             <span className="lbl">{item.label}</span>
           </button>
         ))}
+        <button
+          type="button"
+          className="row"
+          style={{ marginTop: 10, borderTop: '1px solid var(--line)' }}
+          onClick={props.onOpenAgentConfig}
+        >
+          <Icon name="agent" />
+          <span className="lbl">Agent 配置</span>
+          <span className="meta">↗</span>
+        </button>
       </nav>
       <div className="pc">
         <button

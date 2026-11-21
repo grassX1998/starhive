@@ -2,6 +2,7 @@ import type { DeviceSummary, Project, SessionInfo, SessionKind } from '@starhive
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import {
+  AGENT_UI,
   KIND_LABEL,
   SESSION_KIND_ORDER,
   basename,
@@ -45,6 +46,7 @@ export interface CommandPaletteProps {
   onRunPanel: () => void
   onAddDevice: () => void
   onSettings: (pane: PrefsPane) => void
+  onAgentConfig: () => void
   onToggleSidebar: () => void
   onLogout: () => void
   onDeviceInfo: (deviceId: string) => void
@@ -115,7 +117,7 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
       result.push({
         group: '操作',
         icon: kind,
-        title: `新建 ${KIND_LABEL[kind]} 会话`,
+        title: kind === 'shell' ? '新建终端' : `新建 ${KIND_LABEL[kind]} 会话`,
         meta: unavailable ? sessionKindMissingText(kind) : undefined,
         disabled: unavailable,
         run: () => props.onQuickCreate(kind),
@@ -129,6 +131,12 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
         run: props.onRunPanel,
       },
       { group: '操作', icon: 'plus', title: '添加设备', run: props.onAddDevice },
+      {
+        group: '操作',
+        icon: 'agent',
+        title: AGENT_UI.viewLabel,
+        run: props.onAgentConfig,
+      },
       {
         group: '操作',
         icon: 'gear',

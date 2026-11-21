@@ -115,7 +115,7 @@ export function EmptyState(props: EmptyStateProps): ReactNode {
                 type="button"
                 className="kind"
                 disabled={!canCreate || props.creatingKind !== null || cwd === '' || unavailable}
-                aria-label={`新建 ${KIND_LABEL[kind]} 会话`}
+                aria-label={kind === 'shell' ? '新建终端' : `新建 ${KIND_LABEL[kind]} 会话`}
                 title={unavailableText}
                 onClick={() => {
                   if (selected !== undefined) props.onCreate(selected, kind)
@@ -165,7 +165,7 @@ export function EmptyState(props: EmptyStateProps): ReactNode {
             <kbd>{MOD}K</kbd> 搜索与命令
           </span>
           <span>
-            <kbd>{ALT}T</kbd> 新会话
+            <kbd>{ALT}T</kbd> 新建终端
           </span>
           <span>
             <kbd>{ALT}J</kbd> 运行命令

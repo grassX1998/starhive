@@ -1,0 +1,578 @@
+import type {
+  AgentConfig,
+  AgentConfigItemKind,
+  AgentConfigValue,
+  AgentText,
+  ChatEngine,
+  DeviceOverride,
+  EngineStatusMap,
+  EngineUseMap,
+  McpServer,
+  Skill,
+  Subagent,
+} from '@starhive/protocol'
+
+/** 设备覆盖三态（protocol 只导出 schema，这里给本地类型别名）。 */
+export type DeviceOverrideMode = 'inherit' | 'custom' | 'off'
+
+/**
+ * Agent 配置中心的纯数据助手：不作界面，不读网络。
+ *
+ * 编辑模型坚持「全局配置 + 设备覆盖」两层：全局直接改 items；设备范围只写
+ * `deviceOverrides[deviceId][itemKey].fields` 的字段补丁，未写的字段继续跟随全局。
+ */
+
+export const ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
+
+export const ENGINE_LABEL: Record<ChatEngine, string> = {
+  claude: 'Claude',
+  codex: 'Codex',
+  opencode: 'OpenCode',
+}
+
+/** 默认模型别名（与三个引擎文档里的通用叫法一致）。 */
+export const MODEL_ALIASES: readonly string[] = [
+  'main',
+  'flash',
+  'debugger',
+  'oracle',
+  'fixer',
+  'orchestrator',
+  'explorer',
+  'designer',
+  'observer',
+]
+
+/** 子代理工具六类；broker 负责映射到各引擎真实权限键。 */
+export const TOOL_KEYS: readonly string[] = ['read', 'search', 'edit', 'run', 'web', 'mcp']
+
+export type AgentSection = 'model' | 'instructions' | 'skills' | 'mcp' | 'agents' | 'engines'
+
+export const AGENT_SECTIONS: readonly AgentSection[] = [
+  'model',
+  'instructions',
+  'skills',
+  'mcp',
+  'agents',
+  'engines',
+]
+
+export type Scope = 'global' | string
+
+export function isGlobalScope(scope: Scope): scope is 'global' {
+  return scope === 'global'
+}
+
+export function itemKey(kind: AgentConfigItemKind, id: string): string {
+  return `${kind}:${id}`
+}
+
+export function splitItemKey(key: string): { kind: AgentConfigItemKind; id: string } | undefined {
+  const [kind, ...rest] = key.split(':')
+  if (kind !== 'skill' && kind !== 'mcp' && kind !== 'agent') return undefined
+  const id = rest.join(':')
+  if (id === '') return undefined
+  return { kind, id }
+}
+
+export type AgentItem = Skill | McpServer | Subagent
+
+export function listFor(config: AgentConfig, kind: AgentConfigItemKind): AgentItem[] {
+  if (kind === 'skill') return config.skills
+  if (kind === 'mcp') return config.mcp
+  return config.agents
+}
+
+export function withListFor(
+  config: AgentConfig,
+  kind: AgentConfigItemKind,
+  list: AgentItem[],
+): AgentConfig {
+  if (kind === 'skill') return { ...config, skills: list as Skill[] }
+  if (kind === 'mcp') return { ...config, mcp: list as McpServer[] }
+  return { ...config, agents: list as Subagent[] }
+}
+
+export function findItem(config: AgentConfig, key: string): AgentItem | undefined {
+  const parsed = splitItemKey(key)
+  if (parsed === undefined) return undefined
+  return listFor(config, parsed.kind).find(item => item.id === parsed.id)
+}
+
+/** 设备范围下只显示全局条目与「仅此设备」条目。 */
+export function visibleItems(
+  config: AgentConfig,
+  kind: AgentConfigItemKind,
+  scope: Scope,
+): AgentItem[] {
+  return listFor(config, kind).filter(
+    item =>
+      item.onlyDevice === undefined ||
+      isGlobalScope(scope) ||
+      item.onlyDevice === scope,
+  )
+}
+
+export function overrideFor(
+  config: AgentConfig,
+  scope: Scope,
+  key: string,
+): DeviceOverride | undefined {
+  if (isGlobalScope(scope)) return undefined
+  return config.deviceOverrides[scope]?.[key]
+}
+
+export type EffectiveMode = 'global' | DeviceOverrideMode | 'only'
+
+export function effectiveMode(item: AgentItem, override: DeviceOverride | undefined): EffectiveMode {
+  if (item.onlyDevice !== undefined) return 'only'
+  return override?.mode ?? 'global'
+}
+
+/** 字段值：设备「单独设置」里写过的字段优先，否则取全局值。 */
+export function fieldValue<T extends AgentItem, K extends keyof T>(
+  item: T,
+  override: DeviceOverride | undefined,
+  field: K,
+): T[K] {
+  if (override?.mode === 'custom' && override.fields !== undefined) {
+    const fields = override.fields as Record<string, unknown>
+    if (Object.prototype.hasOwnProperty.call(fields, field)) {
+      return fields[field as string] as T[K]
+    }
+  }
+  return item[field]
+}
+
+export function isFieldOverridden(override: DeviceOverride | undefined, field: string): boolean {
+  if (override?.mode !== 'custom' || override.fields === undefined) return false
+  return Object.prototype.hasOwnProperty.call(override.fields, field)
+}
+
+/** 合并设备字段补丁后的条目（用于兼容判断；保留 engines 的按引擎合并语义）。 */
+export function mergedItem<T extends AgentItem>(item: T, override: DeviceOverride | undefined): T {
+  if (override?.mode !== 'custom' || override.fields === undefined) return item
+  const fields = override.fields as Record<string, unknown>
+  const merged = { ...(item as Record<string, unknown>) }
+  for (const [key, value] of Object.entries(fields)) {
+    if (key === 'engines' && value !== null && typeof value === 'object') {
+      const base = item.engines as Record<string, { enabled: boolean; confirmed?: boolean }>
+      const patch = value as Record<string, { enabled?: boolean; confirmed?: boolean }>
+      const next: Record<string, { enabled: boolean; confirmed?: boolean }> = { ...base }
+      for (const engine of ENGINES) {
+        const p = patch[engine]
+        if (p === undefined) continue
+        const current = next[engine] ?? { enabled: true }
+        next[engine] = {
+          enabled: p.enabled ?? current.enabled,
+          ...(p.confirmed === undefined
+            ? current.confirmed === undefined
+              ? {}
+              : { confirmed: current.confirmed }
+            : { confirmed: p.confirmed }),
+        }
+      }
+      merged.engines = next
+      continue
+    }
+    merged[key] = value
+  }
+  return merged as T
+}
+
+// ---------------------------------------------------------------------------
+// 纯更新函数（不可变）
+// ---------------------------------------------------------------------------
+
+export function withItemField(config: AgentConfig, key: string, field: string, value: unknown): AgentConfig {
+  const parsed = splitItemKey(key)
+  if (parsed === undefined) return config
+  const list = listFor(config, parsed.kind).map(item =>
+    item.id === parsed.id ? ({ ...item, [field]: value } as AgentItem) : item,
+  )
+  return withListFor(config, parsed.kind, list)
+}
+
+export function withOverrideField(
+  config: AgentConfig,
+  scope: Scope,
+  key: string,
+  field: string,
+  value: unknown,
+): AgentConfig {
+  if (isGlobalScope(scope)) return config
+  const current = config.deviceOverrides[scope]?.[key]
+  const base: DeviceOverride =
+    current?.mode === 'custom'
+      ? current
+      : { mode: 'custom', fields: {} }
+  const fields = { ...(base.fields ?? {}), [field]: value }
+  return {
+    ...config,
+    deviceOverrides: {
+      ...config.deviceOverrides,
+      [scope]: { ...(config.deviceOverrides[scope] ?? {}), [key]: { ...base, fields } },
+    },
+  }
+}
+
+export function withoutOverrideField(
+  config: AgentConfig,
+  scope: Scope,
+  key: string,
+  field: string,
+): AgentConfig {
+  if (isGlobalScope(scope)) return config
+  const current = config.deviceOverrides[scope]?.[key]
+  if (current?.fields === undefined || !(field in current.fields)) return config
+  const fields = { ...current.fields }
+  delete fields[field]
+  const overrides = { ...(config.deviceOverrides[scope] ?? {}) }
+  overrides[key] = { ...current, fields }
+  return {
+    ...config,
+    deviceOverrides: { ...config.deviceOverrides, [scope]: overrides },
+  }
+}
+
+export function withOverrideMode(
+  config: AgentConfig,
+  scope: Scope,
+  key: string,
+  mode: DeviceOverrideMode,
+): AgentConfig {
+  if (isGlobalScope(scope)) return config
+  const current = config.deviceOverrides[scope]?.[key]
+  const nextOverrides = { ...(config.deviceOverrides[scope] ?? {}) }
+  if (mode === 'inherit') {
+    delete nextOverrides[key]
+  } else if (mode === 'custom') {
+    nextOverrides[key] = {
+      mode: 'custom',
+      fields: current?.mode === 'custom' ? (current.fields ?? {}) : {},
+    }
+  } else {
+    nextOverrides[key] = { mode: 'off' }
+  }
+  const deviceOverrides = { ...config.deviceOverrides }
+  if (Object.keys(nextOverrides).length === 0) delete deviceOverrides[scope]
+  else deviceOverrides[scope] = nextOverrides
+  return { ...config, deviceOverrides }
+}
+
+/** 设为某个引擎启用/停用；设备范围自定义时写设备字段补丁。 */
+export function withEngineToggle(
+  config: AgentConfig,
+  scope: Scope,
+  key: string,
+  engine: ChatEngine,
+  enabled: boolean,
+  confirmed?: boolean,
+): AgentConfig {
+  const parsed = splitItemKey(key)
+  if (parsed === undefined) return config
+  const target = findItem(config, key)
+  if (target === undefined) return config
+  if (!isGlobalScope(scope) && overrideFor(config, scope, key)?.mode === 'custom') {
+    const current = overrideFor(config, scope, key)?.fields?.engines as
+      | Partial<EngineUseMap>
+      | undefined
+    const enginesPatch = {
+      ...(current ?? {}),
+      [engine]: {
+        ...(current?.[engine] ?? {}),
+        enabled,
+        ...(confirmed === undefined ? {} : { confirmed }),
+      },
+    }
+    return withOverrideField(config, scope, key, 'engines', enginesPatch)
+  }
+  const engines: EngineUseMap = {
+    ...target.engines,
+    [engine]: {
+      ...target.engines[engine],
+      enabled,
+      ...(confirmed === undefined ? {} : { confirmed }),
+    },
+  }
+  return withItemField(config, key, 'engines', engines)
+}
+
+/** 设备指令覆盖：append / replace；未选设备时写全局正文。 */
+export function withInstructions(
+  config: AgentConfig,
+  scope: Scope,
+  patch: { text?: AgentText; operation?: 'append' | 'replace' },
+): AgentConfig {
+  if (isGlobalScope(scope)) {
+    return {
+      ...config,
+      instructions: {
+        ...config.instructions,
+        ...(patch.text === undefined ? {} : { text: patch.text }),
+      },
+    }
+  }
+  const current = config.deviceOverrides[scope]?.instructions
+  const fields = { ...(current?.mode === 'custom' ? (current.fields ?? {}) : {}) }
+  if (patch.text !== undefined) fields.text = patch.text
+  if (patch.operation !== undefined) fields.operation = patch.operation
+  return {
+    ...config,
+    deviceOverrides: {
+      ...config.deviceOverrides,
+      [scope]: {
+        ...(config.deviceOverrides[scope] ?? {}),
+        instructions: { mode: 'custom', fields },
+      },
+    },
+  }
+}
+
+export function withInstructionEngineAppend(
+  config: AgentConfig,
+  engine: ChatEngine,
+  text: string,
+): AgentConfig {
+  const byEngine = { ...(config.instructions.byEngine ?? {}) }
+  if (text === '') delete byEngine[engine]
+  else byEngine[engine] = { append: text }
+  return {
+    ...config,
+    instructions: {
+      text: config.instructions.text,
+      ...(Object.keys(byEngine).length === 0 ? {} : { byEngine }),
+    },
+  }
+}
+
+export function withModelField(config: AgentConfig, field: string, value: unknown): AgentConfig {
+  return { ...config, model: { ...config.model, [field]: value } as AgentConfig['model'] }
+}
+
+export function withDefaultModel(
+  config: AgentConfig,
+  engine: ChatEngine,
+  alias: string | undefined,
+): AgentConfig {
+  const defaultModels = { ...config.model.defaultModels }
+  if (alias === undefined || alias === '') delete defaultModels[engine]
+  else defaultModels[engine] = alias
+  return { ...config, model: { ...config.model, defaultModels } }
+}
+
+export function withNewItem(
+  config: AgentConfig,
+  kind: AgentConfigItemKind,
+  scope: Scope,
+  id: string,
+): AgentConfig {
+  const engines: EngineUseMap = {
+    claude: { enabled: true },
+    codex: { enabled: true },
+    opencode: { enabled: true },
+  }
+  let item: AgentItem
+  if (kind === 'skill') {
+    item = { id, name: id, description: '', body: '', files: [], engines }
+  } else if (kind === 'mcp') {
+    item = {
+      id,
+      name: id,
+      transport: { type: 'stdio', command: '' },
+      engines,
+    }
+  } else {
+    item = { id, name: id, description: '', prompt: '', tools: 'all', engines }
+  }
+  if (!isGlobalScope(scope)) item = { ...item, onlyDevice: scope }
+  return withListFor(config, kind, [...listFor(config, kind), item])
+}
+
+export function withoutItem(config: AgentConfig, kind: AgentConfigItemKind, id: string): AgentConfig {
+  const key = itemKey(kind, id)
+  const list = listFor(config, kind).filter(item => item.id !== id)
+  const deviceOverrides: AgentConfig['deviceOverrides'] = {}
+  for (const [deviceId, overrides] of Object.entries(config.deviceOverrides)) {
+    const next = { ...overrides }
+    delete next[key]
+    if (Object.keys(next).length > 0) deviceOverrides[deviceId] = next
+  }
+  return { ...withListFor(config, kind, list), deviceOverrides }
+}
+
+export function withOnlyDevice(
+  config: AgentConfig,
+  key: string,
+  onlyDevice: string | undefined,
+): AgentConfig {
+  const parsed = splitItemKey(key)
+  if (parsed === undefined) return config
+  const list = listFor(config, parsed.kind).map(item => {
+    if (item.id !== parsed.id) return item
+    if (onlyDevice === undefined) {
+      const { onlyDevice: _removed, ...rest } = item
+      return rest as AgentItem
+    }
+    return { ...item, onlyDevice } as AgentItem
+  })
+  return withListFor(config, parsed.kind, list)
+}
+
+export function nextItemId(config: AgentConfig, kind: AgentConfigItemKind, base: string): string {
+  const list = listFor(config, kind)
+  let name = base
+  let index = 2
+  while (list.some(item => item.id === name || item.name === name)) {
+    name = `${base}-${index}`
+    index += 1
+  }
+  return name
+}
+
+// ---------------------------------------------------------------------------
+// 校验与脏状态
+// ---------------------------------------------------------------------------
+
+const NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/
+
+export function nameError(
+  kind: AgentConfigItemKind,
+  name: string,
+  list: readonly AgentItem[],
+  currentId: string | undefined,
+  messages: { empty: string; format: string; duplicate: string },
+): string {
+  if (name.trim() === '') return messages.empty
+  if (kind !== 'mcp' && !NAME_RE.test(name)) return messages.format
+  if (list.some(item => item.id !== currentId && item.name === name)) return messages.duplicate
+  return ''
+}
+
+/** 顶层条目差异；用于保存条计数与「切换范围不丢失」。 */
+export function changedKeys(saved: AgentConfig, draft: AgentConfig): string[] {
+  const keys = new Set<string>()
+  const equal = (left: unknown, right: unknown): boolean =>
+    JSON.stringify(left) === JSON.stringify(right)
+  if (!equal(saved.model, draft.model)) keys.add('model')
+  if (!equal(saved.instructions, draft.instructions)) keys.add('instructions')
+  for (const kind of ['skill', 'mcp', 'agent'] as const) {
+    const before = listFor(saved, kind)
+    const after = listFor(draft, kind)
+    const ids = new Set([...before.map(item => item.id), ...after.map(item => item.id)])
+    for (const id of ids) {
+      const left = before.find(item => item.id === id)
+      const right = after.find(item => item.id === id)
+      if (!equal(left, right)) keys.add(itemKey(kind, id))
+    }
+  }
+  for (const [deviceId, overrides] of Object.entries(draft.deviceOverrides)) {
+    if (!equal(saved.deviceOverrides[deviceId], overrides)) keys.add(`device:${deviceId}`)
+  }
+  for (const deviceId of Object.keys(saved.deviceOverrides)) {
+    if (!equal(saved.deviceOverrides[deviceId], draft.deviceOverrides[deviceId])) {
+      keys.add(`device:${deviceId}`)
+    }
+  }
+  return [...keys]
+}
+
+export function isEmptyConfig(config: AgentConfig): boolean {
+  return (
+    config.rev === 0 &&
+    config.model.name === '' &&
+    config.model.baseUrl === '' &&
+    config.skills.length === 0 &&
+    config.mcp.length === 0 &&
+    config.agents.length === 0 &&
+    textValue(config.instructions.text) === '' &&
+    Object.keys(config.deviceOverrides).length === 0
+  )
+}
+
+/** 界面上把 blob 内容视为空（编辑器只处理内联正文）。 */
+export function textValue(value: AgentText): string {
+  return typeof value === 'string' ? value : ''
+}
+
+export function isBlob(value: AgentText): boolean {
+  return typeof value !== 'string'
+}
+
+export function emptyAgentConfig(now: string): AgentConfig {
+  return {
+    rev: 0,
+    updatedAt: now,
+    model: {
+      name: '',
+      baseUrl: '',
+      keySecret: { secretId: 'model.key' },
+      defaultModels: {},
+    },
+    instructions: { text: '' },
+    skills: [],
+    mcp: [],
+    agents: [],
+    engines: {
+      claude: { enabled: true },
+      codex: { enabled: true },
+      opencode: { enabled: true },
+    },
+    deviceOverrides: {},
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 键值表 / 附件
+// ---------------------------------------------------------------------------
+
+export interface KeyValueRow {
+  key: string
+  kind: 'literal' | 'secret'
+  literal: string
+  secretId: string
+}
+
+export function recordToRows(
+  record: Record<string, AgentConfigValue> | undefined,
+  secretPrefix: string,
+): KeyValueRow[] {
+  if (record === undefined) return []
+  return Object.entries(record).map(([key, value]) => {
+    if ('secret' in value) {
+      return { key, kind: 'secret', literal: '', secretId: value.secret.secretId }
+    }
+    return { key, kind: 'literal', literal: value.literal, secretId: `${secretPrefix}:${key}` }
+  })
+}
+
+export function rowsToRecord(rows: readonly KeyValueRow[]): Record<string, AgentConfigValue> {
+  const record: Record<string, AgentConfigValue> = {}
+  for (const row of rows) {
+    if (row.key === '') continue
+    if (row.kind === 'secret') record[row.key] = { secret: { secretId: row.secretId } }
+    else record[row.key] = { literal: row.literal }
+  }
+  return record
+}
+
+export function secretRefsOf(config: AgentConfig): string[] {
+  const ids = new Set<string>()
+  ids.add(config.model.keySecret.secretId)
+  for (const server of config.mcp) {
+    const values =
+      server.transport.type === 'stdio' ? server.transport.env : server.transport.headers
+    if (values === undefined) continue
+    for (const value of Object.values(values)) {
+      if ('secret' in value) ids.add(value.secret.secretId)
+    }
+  }
+  return [...ids].sort()
+}
+
+export function engineStatusOf(
+  deviceEngines: EngineStatusMap | undefined,
+  liveEngines: EngineStatusMap | undefined,
+): EngineStatusMap | undefined {
+  return liveEngines ?? deviceEngines
+}

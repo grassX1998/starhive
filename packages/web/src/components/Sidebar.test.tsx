@@ -53,6 +53,7 @@ function makeProps(device: DeviceSummary, overrides: Partial<SidebarProps> = {})
     onDeviceUpdate: vi.fn(),
     onClearNew: vi.fn(),
     onAddDevice: vi.fn(),
+    onAgentConfig: vi.fn(),
     onSettings: vi.fn(),
     onPalette: vi.fn(),
     onUnsupported: vi.fn(),
