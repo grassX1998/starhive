@@ -141,6 +141,8 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
 
   const retained = new Map<string, number>()
   const inflight = new Map<string, Promise<void>>()
+  /** 在途安装的临时目录/压缩包文件名（`<version>.tmp-<suffix>[.tgz]`），gc 不得删除。 */
+  const inflightTmpNames = new Set<string>()
   const listeners = new Set<EngineStatusListener>()
   let scanned = false
 
@@ -383,10 +385,14 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     const dir = engineDir(engine)
     const finalDir = versionDir(engine, version)
     const suffix = `${process.pid}-${randomBytes(6).toString('hex')}`
-    const tmpDir = join(dir, `${version}.tmp-${suffix}`)
-    const tmpTgz = join(dir, `${version}.tmp-${suffix}.tgz`)
+    const tmpName = `${version}.tmp-${suffix}`
+    const tmpDir = join(dir, tmpName)
+    const tmpTgz = join(dir, `${tmpName}.tgz`)
     const expected = decodeIntegrity(entry.integrity)
     const previous = states.get(engine)?.status
+    // 多个引擎并发安装时，先装完的引擎会触发全量 gc；登记临时名，避免误删其他在途安装。
+    inflightTmpNames.add(tmpName)
+    inflightTmpNames.add(`${tmpName}.tgz`)
 
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -452,6 +458,8 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
       throw error
     } finally {
       await rm(tmpTgz, { force: true }).catch(() => undefined)
+      inflightTmpNames.delete(tmpName)
+      inflightTmpNames.delete(`${tmpName}.tgz`)
     }
   }
 
@@ -519,7 +527,10 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
       const locked = lock[engine]?.[platform]?.version
       for (const item of entries) {
         const key = `${engine}:${item.name}`
-        const keep = item.name === locked || (retained.get(key) ?? 0) > 0
+        const keep =
+          item.name === locked ||
+          (retained.get(key) ?? 0) > 0 ||
+          inflightTmpNames.has(item.name)
         if (keep) continue
         await rm(join(dir, item.name), { recursive: true, force: true })
       }
