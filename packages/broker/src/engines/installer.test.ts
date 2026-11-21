@@ -304,4 +304,75 @@ describe('engine installer', () => {
     const manager = makeManager(root, lockFor('http://127.0.0.1:9/x.tgz', integrityOf(Buffer.from('x'))))
     await expect(manager.ensure('codex', '0.1.0')).rejects.toBeInstanceOf(EngineError)
   })
+
+  it('多引擎并发安装：先装完的引擎触发 gc 不会删除其他引擎在途的临时压缩包（回归）', async () => {
+    const fastTgz = await makeEngineTgz()
+    const slowTgz = await makeEngineTgz()
+    const fast = await serve(fastTgz)
+
+    // 慢速服务器：先发一半，等快引擎装完并 gc 之后再发剩余部分。
+    let releaseSlow: () => void = () => undefined
+    const slowGate = new Promise<void>(resolve => {
+      releaseSlow = resolve
+    })
+    const slowServer = createServer((_request, response) => {
+      response.writeHead(200, { 'content-length': String(slowTgz.byteLength) })
+      const half = Math.floor(slowTgz.byteLength / 2)
+      response.write(slowTgz.subarray(0, half))
+      void slowGate.then(() => response.end(slowTgz.subarray(half)))
+    })
+    servers.push(slowServer)
+    await new Promise<void>(resolve => slowServer.listen(0, '127.0.0.1', () => resolve()))
+    const slowUrl = `http://127.0.0.1:${(slowServer.address() as AddressInfo).port}/slow.tgz`
+
+    const root = await tempDir()
+    const manager = createEngineManager({
+      root,
+      platform: 'linux-x64',
+      lock: {
+        claude: {
+          'linux-x64': {
+            version: '1.0.0',
+            tarballUrl: fast.url,
+            integrity: integrityOf(fastTgz),
+            bin: 'package/bin/engine',
+            unpackedSize: 4096,
+          },
+        },
+        codex: {
+          'linux-x64': {
+            version: '2.0.0',
+            tarballUrl: slowUrl,
+            integrity: integrityOf(slowTgz),
+            bin: 'package/bin/engine',
+            unpackedSize: 4096,
+          },
+        },
+      },
+      allowTestUrls: true,
+      logger: silentLogger,
+      downloadTimeoutMs: 5_000,
+    })
+
+    await manager.ensure('codex', '2.0.0')
+    // 等慢引擎临时压缩包落盘后，再安装快引擎（其完成后的 gc 会扫描所有引擎目录）。
+    await waitFor(
+      async () => ((await listEngineDir(root, 'codex')).some(name => name.endsWith('.tgz')) ? true : undefined),
+      3_000,
+      'slow tmp tgz',
+    )
+    await manager.ensure('claude', '1.0.0')
+    await waitFor(
+      async () => (manager.statusOf('claude').status === 'ready' ? true : undefined),
+      3_000,
+      'fast engine ready',
+    )
+    expect((await listEngineDir(root, 'codex')).some(name => name.endsWith('.tgz'))).toBe(true)
+
+    releaseSlow()
+    await manager.waitForIdle()
+    expect(manager.statusOf('codex')).toMatchObject({ status: 'ready', activeVersion: '2.0.0' })
+    expect(manager.statusOf('claude')).toMatchObject({ status: 'ready', activeVersion: '1.0.0' })
+    expect(await listEngineDir(root, 'codex')).toEqual(['2.0.0'])
+  })
 })
