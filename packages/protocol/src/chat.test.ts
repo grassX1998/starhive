@@ -104,7 +104,7 @@ const chatReqCases: ReqCase[] = [
   },
   {
     op: 'chat.subscribe',
-    body: { chatId, fromSeq: 0 },
+    body: { chatId, fromSeq: 0, subscriptionId: 'sub-1' },
     response: { subscriptionId: 'sub-1', summary, replayTo: 42 },
     invalid: { chatId, fromSeq: -1 },
   },
@@ -300,6 +300,18 @@ describe('chat.event 判别联合', () => {
         parseUiFrame(JSON.stringify(evtFrame('chat.event', withDevice(brokerBody)))).ok,
       ).toBe(true)
     }
+  })
+
+  it('回放帧带 subscriptionId，实时帧不带；broker 与 UI body 都接受', () => {
+    const replay = { chatId, seq: 1, event: chatEvents[0], subscriptionId: 'sub-1' }
+    expect(chatEventBodySchema.safeParse(replay).success).toBe(true)
+    expect(parseBrokerFrame(JSON.stringify(evtFrame('chat.event', replay))).ok).toBe(true)
+    expect(parseUiFrame(JSON.stringify(evtFrame('chat.event', withDevice(replay)))).ok).toBe(true)
+
+    const live = { chatId, seq: 2, event: chatEvents[0] }
+    expect('subscriptionId' in live).toBe(false)
+    expect(chatEventBodySchema.safeParse(live).success).toBe(true)
+    expect(parseBrokerFrame(JSON.stringify(evtFrame('chat.event', live))).ok).toBe(true)
   })
 
   it('未知判别值、非法状态与多余字段被拒绝', () => {

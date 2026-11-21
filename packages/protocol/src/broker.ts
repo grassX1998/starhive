@@ -21,6 +21,10 @@ import {
   updatePhaseSchema,
   updateReceiptSchema,
   u32Schema,
+  type DeviceCap,
+  type DeviceTools,
+  type TailnetInfo,
+  type UpdateReceipt,
 } from './common.js'
 import {
   MAX_BASE64_CHUNK_CHARS,
@@ -46,7 +50,9 @@ import {
   enginesEnsureBodySchema,
   enginesStatusBodySchema,
   engineStatusMapSchema,
+  type EngineStatusMap,
 } from './engines.js'
+import { isBrokerFeature, type BrokerFeature } from './features.js'
 import {
   chatApproveBodySchema,
   chatCloseBodySchema,
@@ -98,11 +104,78 @@ export const helloBodySchema = z
     caps: deviceCapsSchema.optional(),
     /** 设备 tailnet 身份；未安装/未入网时为 null，旧 broker 省略。 */
     tailnet: tailnetInfoSchema.nullable().optional(),
-    /** 三引擎安装状态；旧 broker 省略。 */
+    /** 三引擎安装状态；旧 broker 省略，只有协商 engines.v1 后上报。 */
     engines: engineStatusMapSchema.optional(),
     update: updateReceiptSchema.optional(),
   })
   .strict()
+
+export type BrokerHelloBody = z.infer<typeof helloBodySchema>
+
+export interface BrokerHelloData {
+  protocol: number
+  version: string
+  hostname: string
+  os: string
+  arch: string
+  home?: string
+  tools?: DeviceTools
+  caps?: readonly DeviceCap[]
+  tailnet?: TailnetInfo | null
+  update?: UpdateReceipt
+  engines?: EngineStatusMap
+}
+
+/**
+ * 按 WS 升级头协商结果构造首个 hello body（发送端与兼容测试共用）。
+ *
+ * - `chat.v2`：才在 caps 里声明 `chat`（并允许后续 chat op）。
+ * - `engines.v1`：才上报 `engines`。
+ * - 未协商时输出与旧 broker 完全一致（无 engines、caps 不含新增能力）。
+ */
+export function buildBrokerHelloBody(
+  negotiated: readonly string[],
+  data: BrokerHelloData,
+): BrokerHelloBody {
+  const has = (feature: BrokerFeature): boolean =>
+    negotiated.some(value => value === feature && isBrokerFeature(value))
+  const caps = new Set<DeviceCap>(data.caps ?? [])
+  if (has('chat.v2')) caps.add('chat')
+  const body: BrokerHelloBody = {
+    protocol: data.protocol,
+    version: data.version,
+    hostname: data.hostname,
+    os: data.os,
+    arch: data.arch,
+    ...(data.home === undefined ? {} : { home: data.home }),
+    ...(data.tools === undefined ? {} : { tools: data.tools }),
+    ...(caps.size === 0 ? {} : { caps: [...caps] }),
+    ...(data.tailnet === undefined ? {} : { tailnet: data.tailnet }),
+    ...(data.update === undefined ? {} : { update: data.update }),
+    ...(has('engines.v1') && data.engines !== undefined ? { engines: data.engines } : {}),
+  }
+  return helloBodySchema.parse(body)
+}
+
+export type BrokerHeartbeatBody = z.infer<typeof heartbeatBodySchema>
+
+export interface BrokerHeartbeatData {
+  metrics: z.infer<typeof metricsSchema>
+  engines?: EngineStatusMap
+}
+
+/** 按协商结果构造 heartbeat body；未协商 engines.v1 时保持旧形状。 */
+export function buildBrokerHeartbeatBody(
+  negotiated: readonly string[],
+  data: BrokerHeartbeatData,
+): BrokerHeartbeatBody {
+  const reportEngines = negotiated.includes('engines.v1')
+  const body: BrokerHeartbeatBody = {
+    metrics: data.metrics,
+    ...(reportEngines && data.engines !== undefined ? { engines: data.engines } : {}),
+  }
+  return heartbeatBodySchema.parse(body)
+}
 
 /** broker 可调参数（推送到设备并经 config.applied 确认）。 */
 export const brokerConfigParamsSchema = z

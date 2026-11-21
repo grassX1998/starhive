@@ -424,8 +424,13 @@ export async function connectUi(
   gateway: GatewayInstance,
   cookie: string,
   origin = gateway.url,
+  features: readonly string[] = [],
 ): Promise<WsClient> {
-  return WsClient.connect(wsUrl(gateway, '/ws/ui'), { cookie, origin })
+  const path =
+    features.length === 0
+      ? '/ws/ui'
+      : `/ws/ui?features=${encodeURIComponent(features.join(','))}`
+  return WsClient.connect(wsUrl(gateway, path), { cookie, origin })
 }
 
 export async function brokerHello(

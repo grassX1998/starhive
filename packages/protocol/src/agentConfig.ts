@@ -17,11 +17,14 @@ import {
 import {
   MAX_AGENT_BLOB_CHUNK_BYTES,
   MAX_AGENT_INLINE_CONTENT_BYTES,
+  MAX_AGENT_SKILL_FILE_BYTES,
   MAX_CHAT_TEXT_CHARS,
   MAX_EFFECTIVE_INSTRUCTIONS,
+  MAX_TEXT_FRAME_BYTES,
 } from './constants.js'
 import { engineModelMapSchema } from './engines.js'
-import { encodedJsonBytes } from './frames.js'
+import type { ProtocolError } from './errors.js'
+import { encodedFrameBytes, encodedJsonBytes, type FrameId } from './frames.js'
 
 /**
  * Agent 配置中心协议（Phase C W1.1）。
@@ -104,6 +107,19 @@ export const engineUseMapSchema = engineUseMapObjectSchema
 
 export type EngineUseMap = z.infer<typeof engineUseMapSchema>
 
+/** 设备覆盖里的 engines 允许按引擎 partial patch（例如只写 codex.enabled=false）。 */
+export const engineUsePatchSchema = engineUseSchema.partial()
+
+export const engineUseMapPatchSchema = z
+  .object({
+    claude: engineUsePatchSchema.optional(),
+    codex: engineUsePatchSchema.optional(),
+    opencode: engineUsePatchSchema.optional(),
+  })
+  .strict()
+
+export type EngineUseMapPatch = z.infer<typeof engineUseMapPatchSchema>
+
 const modelServiceObjectSchema = z
   .object({
     name: nonEmptyStringSchema.max(128),
@@ -147,7 +163,7 @@ export type Instructions = z.infer<typeof instructionsSchema>
 export const skillFileSchema = z
   .object({
     path: safeRelativePathSchema,
-    size: z.number().int().nonnegative(),
+    size: z.number().int().nonnegative().max(MAX_AGENT_SKILL_FILE_BYTES),
     sha256: sha256HexSchema,
     executable: z.boolean(),
   })
@@ -273,19 +289,22 @@ export const agentConfigItemKeySchema = z
 const modelOverrideFieldsSchema = modelServiceObjectSchema.partial().strict()
 
 const skillOverrideFieldsSchema = skillObjectSchema
-  .omit({ id: true, onlyDevice: true })
+  .omit({ id: true, onlyDevice: true, engines: true })
   .partial()
   .strict()
+  .extend({ engines: engineUseMapPatchSchema.optional() })
 
 const mcpOverrideFieldsSchema = mcpServerObjectSchema
-  .omit({ id: true, onlyDevice: true })
+  .omit({ id: true, onlyDevice: true, engines: true })
   .partial()
   .strict()
+  .extend({ engines: engineUseMapPatchSchema.optional() })
 
 const agentOverrideFieldsSchema = subagentObjectSchema
-  .omit({ id: true, onlyDevice: true })
+  .omit({ id: true, onlyDevice: true, engines: true })
   .partial()
   .strict()
+  .extend({ engines: engineUseMapPatchSchema.optional() })
 
 const instructionsOverrideFieldsSchema = z
   .object({
@@ -465,16 +484,13 @@ function mergeEngineModelMap(
   return { ...(base ?? {}), ...patch }
 }
 
-function mergeEngineUseMap(
-  base: EngineUseMap,
-  patch: unknown,
-): EngineUseMap {
+function mergeEngineUseMap(base: EngineUseMap, patch: unknown): EngineUseMap {
   if (patch === undefined || patch === null || typeof patch !== 'object') return base
   const merged = { ...base } as Record<string, EngineUse>
   for (const engine of CHAT_ENGINES) {
     const value = (patch as Record<string, unknown>)[engine]
-    if (value === undefined) continue
-    merged[engine] = value as EngineUse
+    if (value === undefined || value === null || typeof value !== 'object') continue
+    merged[engine] = { ...merged[engine], ...(value as EngineUse) }
   }
   return merged as EngineUseMap
 }
@@ -622,12 +638,13 @@ function resolveInstructions(
     return { text, byEngine: config.instructions.byEngine }
   }
   if (typeof config.instructions.text === 'string' && typeof text === 'string') {
-    return {
-      text: joinInlineInstructions(config.instructions.text, text),
-      byEngine: config.instructions.byEngine,
+    const joined = joinInlineInstructions(config.instructions.text, text)
+    // 拼接后仍在内联限额内才内联；否则保留 deviceAppend，由 broker 拉 blob 后合并。
+    if (utf8ByteLength(joined) <= MAX_AGENT_INLINE_CONTENT_BYTES) {
+      return { text: joined, byEngine: config.instructions.byEngine }
     }
   }
-  // 至少一侧是 blob：保留全局正文，由 effective.deviceAppend 指示追加内容。
+  // 至少一侧是 blob 或拼接后超限：保留全局正文，由 effective.deviceAppend 指示追加内容。
   return {
     text: config.instructions.text,
     byEngine: config.instructions.byEngine,
@@ -672,7 +689,7 @@ export function resolveAgentConfig(config: AgentConfig, deviceId: string): Effec
   }
 }
 
-/** 单个引擎合并后的指令字节数（含设备追加与引擎追加）。 */
+/** 单个引擎合并后的指令字节数（含段间 "\n\n"）。 */
 function effectiveInstructionBytes(
   config: AgentConfig,
   effective: EffectiveAgentConfig,
@@ -684,7 +701,11 @@ function effectiveInstructionBytes(
   }
   const append = effective.instructions.byEngine?.[engine]?.append
   if (append !== undefined) parts.push(append)
-  return parts.reduce((sum, part) => sum + agentTextSize(part), 0)
+  const nonEmpty = parts.filter(part =>
+    typeof part === 'string' ? part.length > 0 : part.size > 0,
+  )
+  const separators = Math.max(0, nonEmpty.length - 1) * INSTRUCTIONS_JOIN.length
+  return nonEmpty.reduce((sum, part) => sum + agentTextSize(part), separators)
 }
 
 export interface AgentConfigValidationError {
@@ -947,16 +968,50 @@ export type AgentConfigModelTestResponse = z.infer<typeof agentConfigModelTestRe
 
 export const agentConfigScanBodySchema = z.object({}).strict()
 
-/** apply 只带清单 + blob 引用 + 该设备需要的密钥；broker 拉齐 blob 并校验后才原子切换 rev。 */
-export const agentConfigApplyBodySchema = z
+/**
+ * 有效配置引用的全部 secretId（model.keySecret 与 MCP env/header 的 secret 值）。
+ * apply 的 secrets 必须是它的子集；缺失引用允许（由 host 报 auth）。
+ */
+export function collectSecretRefs(config: EffectiveAgentConfig): string[] {
+  const refs = new Set<string>()
+  if (config.model !== null) refs.add(config.model.keySecret.secretId)
+  for (const server of config.mcp) {
+    const values =
+      server.transport.type === 'stdio' ? server.transport.env : server.transport.headers
+    if (values === undefined) continue
+    for (const value of Object.values(values)) {
+      if ('secret' in value) refs.add(value.secret.secretId)
+    }
+  }
+  return [...refs].sort()
+}
+
+const agentConfigApplyBodyObjectSchema = z
   .object({
     deliveryId: nonEmptyStringSchema.max(128),
-    rev: z.number().int().nonnegative(),
     config: effectiveAgentConfigSchema,
     /** secretId → 明文；broker 只在内存持有，不落盘、不写日志。 */
     secrets: z.record(z.string().min(1).max(128), z.string().max(MAX_CHAT_TEXT_CHARS)),
   })
   .strict()
+
+/**
+ * apply 只带清单 + blob 引用 + 该设备需要的密钥；rev 取 config.rev。
+ * secrets 只允许配置实际引用的 secretId，多余键拒绝；缺失引用允许（host 报 auth）。
+ */
+export const agentConfigApplyBodySchema = agentConfigApplyBodyObjectSchema.superRefine(
+  (value, ctx) => {
+    const allowed = new Set(collectSecretRefs(value.config))
+    for (const secretId of Object.keys(value.secrets)) {
+      if (allowed.has(secretId)) continue
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['secrets', secretId],
+        message: `secret ${secretId} is not referenced by the effective config`,
+      })
+    }
+  },
+)
 
 export type AgentConfigApplyBody = z.infer<typeof agentConfigApplyBodySchema>
 
@@ -971,20 +1026,206 @@ export type AgentConfigAppliedError = z.infer<typeof agentConfigAppliedErrorSche
 
 /**
  * applied 语义：只有当前 connGen 收到对应 deliveryId 的成功响应时才推进 appliedRev；
- * 只轮换密钥也会生成新的 deliveryId。
+ * 只轮换密钥也会生成新的 deliveryId。按 ok 判别：成功禁 error，失败必带脱敏 error。
  */
-export const agentConfigAppliedBodySchema = z
-  .object({
-    deliveryId: nonEmptyStringSchema.max(128),
-    rev: z.number().int().nonnegative(),
-    ok: z.boolean(),
-    error: agentConfigAppliedErrorSchema.optional(),
-  })
-  .strict()
+export const agentConfigAppliedBodySchema = z.discriminatedUnion('ok', [
+  z
+    .object({
+      deliveryId: nonEmptyStringSchema.max(128),
+      rev: z.number().int().nonnegative(),
+      ok: z.literal(true),
+    })
+    .strict(),
+  z
+    .object({
+      deliveryId: nonEmptyStringSchema.max(128),
+      rev: z.number().int().nonnegative(),
+      ok: z.literal(false),
+      error: agentConfigAppliedErrorSchema,
+    })
+    .strict(),
+])
 
 export type AgentConfigAppliedBody = z.infer<typeof agentConfigAppliedBodySchema>
 
 /** 便于帧预算断言：apply 清单的完整信封字节数。 */
 export function agentConfigApplyFrameBytes(body: AgentConfigApplyBody): number {
   return encodedJsonBytes({ t: 'req', id: 1, op: 'agentConfig.apply', body })
+}
+
+// ---------------------------------------------------------------------------
+// 构帧助手：保证不产出超过 MAX_TEXT_FRAME_BYTES 的完整信封
+// ---------------------------------------------------------------------------
+
+export interface AgentConfigApplyFrame {
+  t: 'req'
+  id: FrameId
+  op: 'agentConfig.apply'
+  body: AgentConfigApplyBody
+}
+
+export interface ImportScanResponseFrame {
+  t: 'res'
+  id: FrameId
+  ok: true
+  body: ImportScan
+}
+
+export type FrameBuildResult<T> =
+  | { ok: true; frame: T }
+  | { ok: false; error: ProtocolError }
+
+interface InlineTextSlot {
+  read: () => string
+  write: (blob: AgentTextBlob) => void
+}
+
+function effectiveTextSlots(config: EffectiveAgentConfig): InlineTextSlot[] {
+  const slots: InlineTextSlot[] = []
+  if (typeof config.instructions.text === 'string') {
+    slots.push({
+      read: () => config.instructions.text as string,
+      write: blob => {
+        config.instructions.text = blob
+      },
+    })
+  }
+  if (typeof config.instructions.deviceAppend === 'string') {
+    slots.push({
+      read: () => config.instructions.deviceAppend as string,
+      write: blob => {
+        config.instructions.deviceAppend = blob
+      },
+    })
+  }
+  for (const engine of CHAT_ENGINES) {
+    const append = config.instructions.byEngine?.[engine]
+    if (append === undefined || typeof append.append !== 'string') continue
+    slots.push({
+      read: () => append.append as string,
+      write: blob => {
+        append.append = blob
+      },
+    })
+  }
+  for (const skill of config.skills) {
+    if (typeof skill.body !== 'string') continue
+    slots.push({
+      read: () => skill.body as string,
+      write: blob => {
+        skill.body = blob
+      },
+    })
+  }
+  for (const agent of config.agents) {
+    if (typeof agent.prompt !== 'string') continue
+    slots.push({
+      read: () => agent.prompt as string,
+      write: blob => {
+        agent.prompt = blob
+      },
+    })
+  }
+  return slots
+}
+
+function scanTextSlots(scan: ImportScan): InlineTextSlot[] {
+  const slots: InlineTextSlot[] = []
+  if (scan.instructions !== undefined && typeof scan.instructions.text === 'string') {
+    slots.push({
+      read: () => scan.instructions!.text as string,
+      write: blob => {
+        scan.instructions!.text = blob
+      },
+    })
+  }
+  if (scan.instructions !== undefined) {
+    for (const engine of CHAT_ENGINES) {
+      const append = scan.instructions.byEngine?.[engine]
+      if (append === undefined || typeof append.append !== 'string') continue
+      slots.push({
+        read: () => append.append as string,
+        write: blob => {
+          append.append = blob
+        },
+      })
+    }
+  }
+  for (const skill of scan.skills) {
+    if (typeof skill.body !== 'string') continue
+    slots.push({
+      read: () => skill.body as string,
+      write: blob => {
+        skill.body = blob
+      },
+    })
+  }
+  for (const agent of scan.agents) {
+    if (typeof agent.prompt !== 'string') continue
+    slots.push({
+      read: () => agent.prompt as string,
+      write: blob => {
+        agent.prompt = blob
+      },
+    })
+  }
+  return slots
+}
+
+function fitFrame<T>(
+  build: () => T,
+  slots: InlineTextSlot[],
+  blobify: (text: string) => AgentTextBlob,
+): FrameBuildResult<T> {
+  let frame = build()
+  if (encodedFrameBytes(frame) <= MAX_TEXT_FRAME_BYTES) return { ok: true, frame }
+  const candidates = slots
+    .map(slot => ({ slot, size: utf8ByteLength(slot.read()) }))
+    .filter(candidate => candidate.size > 0)
+    .sort((left, right) => right.size - left.size)
+  for (const { slot } of candidates) {
+    const text = slot.read()
+    if (text.length === 0) continue
+    slot.write(blobify(text))
+    frame = build()
+    if (encodedFrameBytes(frame) <= MAX_TEXT_FRAME_BYTES) return { ok: true, frame }
+  }
+  return {
+    ok: false,
+    error: {
+      code: 'AGENT_CONFIG_TOO_LARGE',
+      message: `agent config frame exceeds ${MAX_TEXT_FRAME_BYTES} bytes after blob conversion`,
+    },
+  }
+}
+
+/**
+ * 构造 agentConfig.apply 完整帧。超过单帧预算时按内联文本大小降序转 blob 引用；
+ * 仍超限则返回 AGENT_CONFIG_TOO_LARGE，绝不产出超限帧。
+ */
+export function buildAgentConfigApplyFrame(input: {
+  id: FrameId
+  body: AgentConfigApplyBody
+  blobify: (text: string) => AgentTextBlob
+}): FrameBuildResult<AgentConfigApplyFrame> {
+  const body = structuredClone(input.body)
+  return fitFrame(
+    () => ({ t: 'req', id: input.id, op: 'agentConfig.apply', body }),
+    effectiveTextSlots(body.config),
+    input.blobify,
+  )
+}
+
+/** 构造 import/scan 响应完整帧；降级与失败语义同 apply。 */
+export function buildImportScanResponse(input: {
+  id: FrameId
+  scan: ImportScan
+  blobify: (text: string) => AgentTextBlob
+}): FrameBuildResult<ImportScanResponseFrame> {
+  const scan = structuredClone(input.scan)
+  return fitFrame(
+    () => ({ t: 'res', id: input.id, ok: true, body: scan }),
+    scanTextSlots(scan),
+    input.blobify,
+  )
 }

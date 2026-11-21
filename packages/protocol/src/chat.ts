@@ -165,9 +165,10 @@ export const CHAT_APPROVAL_STATUSES = ['decided', 'expired'] as const
 export const chatApprovalStatusSchema = z.enum(CHAT_APPROVAL_STATUSES)
 
 /**
- * 审批请求 id：host 生成，跨 host 实例不复用。
+ * 审批请求 id：host 生成，**同一对话内唯一**，跨对方实例不复用。
  *
  * host 实例 ID 为 8 位 base36 随机数，每次 host 进程启动重新生成；
+ * 启动时先扫描该对话日志里已用过的实例前缀，若新生成的 ID 与历史前缀冲突则重抽。
  * requestId 格式 `<hostInstance>-<自增>`。
  */
 export const chatApprovalRequestIdSchema = z
@@ -557,6 +558,11 @@ export const chatSubscribeBodySchema = z
   .object({
     chatId: chatIdSchema,
     fromSeq: chatSeqSchema,
+    /**
+     * gateway 为本窗口分配的回放屏障 id。broker 的回放帧必须原样带上；
+     * 实时帧（seq > replayTo）不带。可选是为了兼容旧 gateway。
+     */
+    subscriptionId: opaqueIdSchema.optional(),
   })
   .strict()
 
@@ -598,6 +604,11 @@ export const chatEventBodySchema = z
     chatId: chatIdSchema,
     seq: chatEventSeqSchema,
     event: chatEventSchema,
+    /**
+     * 定向回放帧：gateway 在 chat.subscribe 里下发，broker 回放（seq <= replayTo）
+     * 必须原样带上；实时帧不带。gateway→UI 时用于路由到发起订阅的那个窗口。
+     */
+    subscriptionId: opaqueIdSchema.optional(),
   })
   .strict()
 

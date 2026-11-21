@@ -213,8 +213,11 @@ export const ENGINE_LOCK = {
 
 /**
  * `engines.ensure`：gateway → broker。
- * 幂等：只在缺失或版本不一致时安装到 `<root>/engines/<engine>/<version>/`，原子发布；
- * 失败时保留旧版本。broker 只接受与自己锁表一致的版本，其余返回 BAD_REQUEST。
+ *
+ * - ACK 与 REST ensure 响应只表示「已受理」，不代表安装完成或可用；同一目标的在途请求应合并。
+ * - 只有 broker 随后上报的 `engines.status` 中该引擎为 `ready` 才代表可用。
+ * - 幂等：只在缺失或版本不一致时安装到 `<root>/engines/<engine>/<version>/`，原子发布；
+ *   失败时保留旧版本。broker 只接受与自己锁表一致的版本，其余返回 BAD_REQUEST。
  */
 export const enginesEnsureBodySchema = z
   .object({

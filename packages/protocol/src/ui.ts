@@ -326,15 +326,13 @@ export const uiChatSubscribeResponseSchema = chatSubscribeResponseSchema
 export const uiChatUnsubscribeBodySchema = withDeviceId(chatUnsubscribeBodySchema)
 export const uiChatCloseBodySchema = withDeviceId(chatCloseBodySchema)
 
-/** gateway→browser 的对话事件：追加 deviceId。
- * - 带 subscriptionId：定向回放帧，只发给发起该订阅的窗口连接。
- * - 不带：实时帧，按 (deviceId, chatId) 广播给所有订阅者。
+/**
+ * gateway→browser 的对话事件：追加 deviceId。subscriptionId 已由共享
+ * chatEventBodySchema 定义（定向回放帧必带，实时帧不带）。
  * 交付顺序：订阅回执 → snapshot（如有）→ 连续回放直到 replayTo → 实时帧（seq > replayTo）。
  * 订阅窗口在收到回执前收到的实时帧按 seq 暂存，回放完成后合并。
  */
-export const uiChatEventBodySchema = withDeviceId(chatEventBodySchema).extend({
-  subscriptionId: opaqueIdSchema.optional(),
-})
+export const uiChatEventBodySchema = withDeviceId(chatEventBodySchema)
 
 /** 对话列表有变化（新建、关闭、模式或标题改变）：提示 web 重新拉取 chat.list。 */
 export const uiChatsChangedBodySchema = z
@@ -827,10 +825,13 @@ export function projectLegacyDeviceStatusBody(body: {
 }
 
 /**
- * 未协商（未带 `?features=`）的 /ws/ui 连接统一走此投影：
- * 新事件直接丢弃（返回 undefined），已知新字段剥离。
+ * 未协商（未带 `?features=` 或未含 chat.v2）的 /ws/ui 连接统一走此投影：
+ * 新事件直接丢弃（返回 null/undefined），已知新字段剥离。
+ * 调用方遇到 null/undefined 不得发送该帧。
  */
-export function projectLegacyUiEventBody(op: string, body: unknown): unknown | undefined {
+export function projectLegacyUiEventBody(op: string, body: unknown): unknown | null | undefined {
+  // 未协商 chat.v2 的连接不建立 v2 聊天订阅，也不接收 chat.event（含定向回放帧）。
+  if (op === 'chat.event') return null
   if (op === 'chats.changed' || op === 'engines.status') return undefined
   if (op === 'agentConfig.changed' || op === 'agentConfig.deviceStatus') return undefined
   if (op === 'device.status') {

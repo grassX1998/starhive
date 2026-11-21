@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  buildBrokerHeartbeatBody,
+  buildBrokerHelloBody,
   projectLegacyChatSubscribeResponse,
   projectLegacyDeviceSummary,
   projectLegacyResumeResponse,
@@ -48,7 +50,8 @@ const uiResponseFrame = (id: string | number, body: unknown): string =>
 
 describe('旧解析器解析新 broker 完整帧', () => {
   it('未协商（无 features）时 hello/heartbeat 保持旧形状', () => {
-    const hello = {
+    // 发送端与兼容测试共用 buildBrokerHelloBody/buildBrokerHeartbeatBody。
+    const hello = buildBrokerHelloBody([], {
       protocol: 2,
       version: '0.1.0-abc12345',
       hostname: 'devbox',
@@ -59,25 +62,40 @@ describe('旧解析器解析新 broker 完整帧', () => {
       caps: ['fs', 'git'],
       tailnet: null,
       update: { updateId: 'u1', phase: 'committed', result: 'succeeded' },
-    }
-    const helloResult = legacyParseBrokerFrame(brokerFrame('hello', hello))
-    expect(helloResult.ok).toBe(true)
-    if (helloResult.ok) expect(helloResult.frame).toEqual({ t: 'req', id: 1, op: 'hello', body: hello })
-
-    const heartbeat = { metrics }
-    expect(legacyParseBrokerFrame(brokerFrame('heartbeat', heartbeat)).ok).toBe(true)
-  })
-
-  it('已协商时 hello 带 chat cap 与 engines；旧 caps 枚举含 chat，但旧 hello 因 engines 拒绝（故必须门控）', () => {
-    const hello = {
+    })
+    expect(hello).toEqual({
       protocol: 2,
       version: '0.1.0-abc12345',
       hostname: 'devbox',
       os: 'linux',
       arch: 'x64',
-      caps: ['fs', 'git', 'chat'],
+      home: '/home/user',
+      tools: { codex: true, claude: true },
+      caps: ['fs', 'git'],
+      tailnet: null,
+      update: { updateId: 'u1', phase: 'committed', result: 'succeeded' },
+    })
+    const helloResult = legacyParseBrokerFrame(brokerFrame('hello', hello))
+    expect(helloResult.ok).toBe(true)
+    if (helloResult.ok) expect(helloResult.frame).toEqual({ t: 'req', id: 1, op: 'hello', body: hello })
+
+    const heartbeat = buildBrokerHeartbeatBody([], { metrics })
+    expect(heartbeat).toEqual({ metrics })
+    expect(legacyParseBrokerFrame(brokerFrame('heartbeat', heartbeat)).ok).toBe(true)
+  })
+
+  it('已协商时 hello 带 chat cap 与 engines；旧 caps 枚举含 chat，但旧 hello 因 engines 拒绝（故必须门控）', () => {
+    const hello = buildBrokerHelloBody(['chat.v2', 'engines.v1'], {
+      protocol: 2,
+      version: '0.1.0-abc12345',
+      hostname: 'devbox',
+      os: 'linux',
+      arch: 'x64',
+      caps: ['fs', 'git'],
       engines,
-    }
+    })
+    expect(hello.caps).toEqual(['fs', 'git', 'chat'])
+    expect(hello.engines).toEqual(engines)
     // 旧 caps 枚举本来就含 chat，因此 caps 本身不是阻断项。
     expect(legacyDeviceCapsSchema.safeParse(['fs', 'git', 'chat']).success).toBe(true)
     // 旧 hello body 是 strict 且没有 engines：已协商帧会被旧 gateway 拒绝，
@@ -89,7 +107,8 @@ describe('旧解析器解析新 broker 完整帧', () => {
     expect(legacyParseBrokerFrame(brokerFrame('hello', projected)).ok).toBe(true)
 
     // 已协商的 heartbeat 带 engines，旧 gateway 同样拒绝。
-    expect(legacyParseBrokerFrame(brokerFrame('heartbeat', { metrics, engines })).ok).toBe(false)
+    const heartbeat = buildBrokerHeartbeatBody(['engines.v1'], { metrics, engines })
+    expect(legacyParseBrokerFrame(brokerFrame('heartbeat', heartbeat)).ok).toBe(false)
   })
 })
 
@@ -153,6 +172,16 @@ describe('旧解析器解析 UI 旧形状投影', () => {
     expect(projectLegacyUiEventBody('chats.changed', { deviceId: 'dev-1' })).toBeUndefined()
     expect(projectLegacyUiEventBody('engines.status', { deviceId: 'dev-1', engines })).toBeUndefined()
     expect(projectLegacyUiEventBody('agentConfig.changed', { rev: 4 })).toBeUndefined()
+    // B2：带 subscriptionId 的 v2 chat.event 对未协商窗口必须丢弃，不能透传。
+    const event = {
+      deviceId: 'dev-1',
+      chatId: 'a1b2c3d4e5f6',
+      seq: 1,
+      event: { type: 'text_delta', text: 'x' },
+      subscriptionId: 'sub-1',
+    }
+    expect(projectLegacyUiEventBody('chat.event', event)).toBeNull()
+    expect(legacyParseUiFrame(uiEventFrame('chat.event', event)).ok).toBe(false)
     expect(
       legacyParseUiFrame(uiEventFrame('chats.changed', { deviceId: 'dev-1' })).ok,
     ).toBe(false)
