@@ -284,7 +284,6 @@ export type {
 export {
   AgentConfigError,
   BlobError,
-  buildCodexModelCatalog,
   buildEngineEnv,
   collectBlobRefs,
   createAgentConfigManager,

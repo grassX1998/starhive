@@ -18,7 +18,7 @@ import type {
  * - Claude（CLAUDE_CONFIG_DIR）：`CLAUDE.md`、`skills/<name>/...`、
  *   `agents/<name>.md`、`mcp.json`（host 经 SDK `mcpServers` 传入）。
  * - Codex（CODEX_HOME）：`config.toml`、`instructions.md`、`AGENTS.md`、
- *   `model-catalog.json`、`skills/`、`agents/<name>.toml`。
+ *   `skills/`、`agents/<name>.toml`（`model-catalog.json` 由适配器启动时生成）。
  * - OpenCode（OPENCODE_CONFIG_DIR / OPENCODE_CONFIG）：`opencode.json`、
  *   `AGENTS.md`、`skills/`、`agents/<name>.md`。
  */
@@ -311,50 +311,6 @@ export function renderClaude(context: RenderContext): RenderedEngine {
   }
 }
 
-/** 生成 Codex 模型目录：为默认模型声明 freeform apply_patch（W0 实测做法）。 */
-export function buildCodexModelCatalog(model: string): Record<string, unknown> {
-  return {
-    models: [
-      {
-        slug: model,
-        display_name: model,
-        description: model,
-        default_reasoning_level: 'low',
-        supported_reasoning_levels: [
-          { effort: 'low', description: 'Fast' },
-          { effort: 'medium', description: 'Balanced' },
-          { effort: 'high', description: 'Deep' },
-        ],
-        shell_type: 'shell_command',
-        visibility: 'list',
-        priority: 2,
-        supported_in_api: true,
-        apply_patch_tool_type: 'freeform',
-        web_search_tool_type: 'text_and_image',
-        truncation_policy: { mode: 'tokens', limit: 10_000 },
-        context_window: 272_000,
-        max_context_window: 872_000,
-        default_reasoning_summary: 'none',
-        support_verbosity: true,
-        default_verbosity: 'low',
-        supports_parallel_tool_calls: true,
-        supports_image_detail_original: true,
-        supports_search_tool: true,
-        supports_reasoning_effort_updates: true,
-        tool_mode: 'code_mode_only',
-        multi_agent_version: 'v2',
-        multi_agent_reasoning_effort: 'xhigh',
-        use_responses_lite: true,
-        include_skills_usage_instructions: false,
-        include_apps_usage_instructions: false,
-        include_plugin_usage_instructions: false,
-        model_messages: { instructions_template: model },
-        comp_hash: '3000',
-      },
-    ],
-  }
-}
-
 interface CodexMcpEntry {
   section: string
   lines: string[]
@@ -447,11 +403,9 @@ export function renderCodex(context: RenderContext): RenderedEngine {
   }
 
   if (codexModel !== undefined) {
-    files.push({
-      path: 'model-catalog.json',
-      data: Buffer.from(`${JSON.stringify(buildCodexModelCatalog(codexModel), null, 2)}\n`, 'utf8'),
-      executable: false,
-    })
+    // 目录内容由 Codex 适配器启动时用锁定版本的 `codex debug models` 生成（见 codexCatalog.ts），
+    // 这里只声明路径：手写条目会缺字段（0.162.1 要求 experimental_supported_tools 等）
+    // 并丢掉官方系统提示词。
     lines.push(`model_catalog_json = ${tomlString(`${configDir}/model-catalog.json`)}`)
   }
 

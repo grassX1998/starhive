@@ -1,4 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 
 import type {
@@ -15,6 +17,16 @@ import type {
   EngineAdapter,
   EngineStartOptions,
 } from '../contracts.js'
+import { ensureCodexModelCatalog } from './codexCatalog.js'
+
+async function referencesModelCatalog(configDir: string): Promise<boolean> {
+  try {
+    const toml = await readFile(join(configDir, 'config.toml'), 'utf8')
+    return /^\s*model_catalog_json\s*=/m.test(toml)
+  } catch {
+    return false
+  }
+}
 
 /**
  * Codex 引擎适配器：把 `codex app-server` 的 v2 JSON-RPC 协议映射成归一化 AdapterEvent。
@@ -100,6 +112,8 @@ class CodexEngineAdapter implements EngineAdapter {
    * 用它防止 send() 或迟到通知把已结束的轮次重新标记为进行中。
    */
   private readonly finishedTurnIds = new Set<string>()
+  /** 已发出 turn_started 的轮次：通知可能早于 turn/start 响应，谁先到谁负责发。 */
+  private readonly startedTurnIds = new Set<string>()
   private finalAssistantText = ''
   private deltaText = ''
   private lastError: string | undefined
@@ -118,6 +132,16 @@ class CodexEngineAdapter implements EngineAdapter {
     this.secretValues = Object.values(options.runtime.env)
       .filter(value => typeof value === 'string' && value.length >= SECRET_MIN_LENGTH)
       .sort((left, right) => right.length - left.length)
+
+    // config.toml 引用了 model_catalog_json 时，用锁定版本自己的内置目录生成匹配条目。
+    if (options.runtime.model !== undefined && (await referencesModelCatalog(options.runtime.configDir))) {
+      const catalog = await ensureCodexModelCatalog({
+        binPath: options.runtime.binPath,
+        configDir: options.runtime.configDir,
+        model: options.runtime.model,
+      })
+      if (!catalog.ok) throw new Error(this.redact(catalog.message))
+    }
 
     const child = spawn(options.runtime.binPath, CODEX_APP_SERVER_ARGS, {
       cwd: options.cwd,
@@ -168,7 +192,14 @@ class CodexEngineAdapter implements EngineAdapter {
     }
     // 本轮的 turn/completed 可能早于 turn/start 响应到达；已结束就不再标记为进行中。
     if (!this.finishedTurnIds.has(turn.id)) this.activeTurnId = turn.id
-    this.queue.push({ type: 'turn_started', turnId: turn.id })
+    this.markTurnStarted(turn.id)
+  }
+
+  /** 每个轮次只发一次 turn_started，且保证早于该轮的任何其他事件。 */
+  private markTurnStarted(turnId: string): void {
+    if (turnId.length === 0 || this.startedTurnIds.has(turnId)) return
+    this.startedTurnIds.add(turnId)
+    this.queue.push({ type: 'turn_started', turnId })
   }
 
   async interrupt(): Promise<void> {
@@ -410,12 +441,15 @@ class CodexEngineAdapter implements EngineAdapter {
 
   private handleNotification(method: string, params: unknown): void {
     const record = isRecord(params) ? params : {}
-    if (
-      typeof record.turnId === 'string' &&
-      record.turnId.length > 0 &&
-      !this.finishedTurnIds.has(record.turnId)
-    ) {
-      this.activeTurnId = record.turnId
+    const notifiedTurnId =
+      typeof record.turnId === 'string' && record.turnId.length > 0
+        ? record.turnId
+        : isRecord(record.turn) && typeof record.turn.id === 'string'
+          ? record.turn.id
+          : undefined
+    if (notifiedTurnId !== undefined) {
+      if (!this.finishedTurnIds.has(notifiedTurnId)) this.activeTurnId = notifiedTurnId
+      this.markTurnStarted(notifiedTurnId)
     }
     switch (method) {
       case 'item/agentMessage/delta':

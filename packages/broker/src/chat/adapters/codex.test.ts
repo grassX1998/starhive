@@ -423,7 +423,11 @@ describe('codex 引擎适配器', () => {
     const cursor = eventCursor(adapter)
 
     await adapter.send('early-complete', [])
-    const first = await cursor.until('turn_started')
+    const first = await cursor.until('turn_finished')
+    // turn_started 必须先于本轮其他事件发出（即使通知早于 turn/start 响应）。
+    const turnEvents = first.filter(event => event.type !== 'engine_session')
+    expect(turnEvents[0]).toEqual({ type: 'turn_started', turnId: 'turn-1' })
+    expect(first.filter(event => event.type === 'turn_started')).toHaveLength(1)
     expect(findEvent(first, 'turn_finished')).toMatchObject({ state: 'completed', turnId: 'turn-1' })
 
     // 若残留 activeTurnId，这里会抛出「already has an active turn」。
