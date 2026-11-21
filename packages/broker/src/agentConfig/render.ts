@@ -1,0 +1,684 @@
+import { createHash } from 'node:crypto'
+
+import type {
+  AgentText,
+  ChatEngine,
+  EffectiveAgentConfig,
+  McpServer,
+  Skill,
+  Subagent,
+} from '@starhive/protocol'
+
+/**
+ * Agent 配置：把有效配置渲染成三引擎原生隔离配置目录。
+ *
+ * 渲染出的文件里只出现变量名引用，绝不写入密钥明文；真实值只经
+ * `EngineRuntime.env` 交给 host 进程。三个引擎的目录结构：
+ *
+ * - Claude（CLAUDE_CONFIG_DIR）：`CLAUDE.md`、`skills/<name>/...`、
+ *   `agents/<name>.md`、`mcp.json`（host 经 SDK `mcpServers` 传入）。
+ * - Codex（CODEX_HOME）：`config.toml`、`instructions.md`、`AGENTS.md`、
+ *   `model-catalog.json`、`skills/`、`agents/<name>.toml`。
+ * - OpenCode（OPENCODE_CONFIG_DIR / OPENCODE_CONFIG）：`opencode.json`、
+ *   `AGENTS.md`、`skills/`、`agents/<name>.md`。
+ */
+
+export type SecretValueLookup = (secretId: string) => string | undefined
+
+export interface RenderedFile {
+  /** 相对配置目录的 POSIX 路径。 */
+  path: string
+  data: Buffer
+  /** 是否保留可执行位。 */
+  executable: boolean
+}
+
+export interface RenderedEngine {
+  engine: ChatEngine
+  files: RenderedFile[]
+  env: Record<string, string>
+  model?: string
+}
+
+export interface RenderContext {
+  config: EffectiveAgentConfig
+  /** sha256 → 原始内容。 */
+  blobs: ReadonlyMap<string, Buffer>
+  secrets: SecretValueLookup
+  /** 配置目录绝对路径（Codex 的 model_catalog_json / model_instructions_file 需要绝对路径）。 */
+  configDir: string
+}
+
+/** secretId → 稳定的环境变量名（只暴露名字，不暴露值）。 */
+export function secretEnvName(secretId: string): string {
+  const digest = createHash('sha256').update(secretId).digest('hex').slice(0, 16).toUpperCase()
+  return `STARHIVE_SECRET_${digest}`
+}
+
+/** 目录/文件名净化：保留 ASCII 字母数字与 `._-`，其余替换为 `-`。 */
+export function safeName(raw: string): string {
+  const normalized = raw.normalize('NFKC')
+  let value = normalized.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+/, '').slice(0, 80)
+  if (value === '' || value === '.' || value === '..') value = 'item'
+  return value
+}
+
+/** 生成唯一的安全名字（同一目录内去重）。 */
+export function uniqueSafeNames(values: readonly string[]): string[] {
+  const used = new Map<string, number>()
+  return values.map(raw => {
+    const base = safeName(raw)
+    const count = used.get(base) ?? 0
+    used.set(base, count + 1)
+    return count === 0 ? base : `${base}-${count + 1}`
+  })
+}
+
+function textOf(value: AgentText | undefined, blobs: ReadonlyMap<string, Buffer>): string {
+  if (value === undefined) return ''
+  if (typeof value === 'string') return value
+  const content = blobs.get(value.blob)
+  if (content === undefined) {
+    throw new Error(`missing blob ${value.blob} while rendering engine config`)
+  }
+  if (content.byteLength !== value.size) {
+    throw new Error(`blob ${value.blob} size mismatch while rendering engine config`)
+  }
+  return content.toString('utf8')
+}
+
+function joinInstructions(parts: readonly string[]): string {
+  return parts.filter(part => part.length > 0).join('\n\n')
+}
+
+function engineInstructionsFromBlobs(
+  config: EffectiveAgentConfig,
+  engine: ChatEngine,
+  blobs: ReadonlyMap<string, Buffer>,
+): string {
+  const parts: string[] = [textOf(config.instructions.text, blobs)]
+  if (config.instructions.deviceAppend !== undefined) {
+    parts.push(textOf(config.instructions.deviceAppend, blobs))
+  }
+  const append = config.instructions.byEngine?.[engine]?.append
+  if (append !== undefined) parts.push(textOf(append, blobs))
+  return joinInstructions(parts)
+}
+
+function skillFiles(skill: Skill, blobs: ReadonlyMap<string, Buffer>): RenderedFile[] {
+  const files: RenderedFile[] = []
+  for (const file of skill.files) {
+    const content = blobs.get(file.sha256)
+    if (content === undefined) {
+      throw new Error(`missing skill file blob ${file.sha256}`)
+    }
+    files.push({ path: file.path, data: content, executable: file.executable })
+  }
+  return files
+}
+
+function skillMarkdown(skill: Skill, body: string): string {
+  return `---\nname: ${skill.name}\ndescription: ${skill.description}\n---\n\n${body}\n`
+}
+
+function claudeAgentMarkdown(
+  agent: Subagent,
+  prompt: string,
+  defaultModel: string | undefined,
+): string {
+  const model = agent.modelByEngine?.claude ?? agent.model ?? defaultModel
+  const lines = ['---', `name: ${agent.name}`, `description: ${agent.description}`]
+  if (model !== undefined) lines.push(`model: ${model}`)
+  if (agent.tools !== 'all') lines.push(`tools: ${agent.tools.join(', ')}`)
+  lines.push('---', '', prompt, '')
+  return lines.join('\n')
+}
+
+function codexAgentToml(agent: Subagent, prompt: string): string {
+  return [
+    `name = ${tomlString(agent.name)}`,
+    `description = ${tomlString(agent.description)}`,
+    `developer_instructions = ${tomlString(prompt)}`,
+    '',
+  ].join('\n')
+}
+
+function opencodeAgentMarkdown(agent: Subagent, prompt: string, defaultModel?: string): string {
+  const model = agent.modelByEngine?.opencode ?? agent.model ?? defaultModel
+  const lines = ['---', `description: ${agent.description}`, 'mode: subagent']
+  if (model !== undefined) lines.push(`model: ${model}`)
+  lines.push('---', '', prompt, '')
+  return lines.join('\n')
+}
+
+function tomlString(value: string): string {
+  // TOML 基本字符串与 JSON 字符串的转义集合兼容（\\ \" \n \r \t \uXXXX）。
+  return JSON.stringify(value)
+}
+
+function tomlArray(values: readonly string[] | undefined): string | undefined {
+  if (values === undefined || values.length === 0) return undefined
+  return `[${values.map(value => tomlString(value)).join(', ')}]`
+}
+
+/** 渲染一个 MCP 值：字面量原样，密钥引用改为变量名引用。 */
+function renderClaudeHeaderValue(
+  value: { literal: string } | { secret: { secretId: string } },
+  env: Record<string, string>,
+  secrets: SecretValueLookup,
+): string {
+  if ('literal' in value) return value.literal
+  const name = secretEnvName(value.secret.secretId)
+  const secret = secrets(value.secret.secretId)
+  if (secret !== undefined) env[name] = secret
+  return `\${${name}}`
+}
+
+function renderClaudeMcp(
+  servers: readonly McpServer[],
+  names: readonly string[],
+  secrets: SecretValueLookup,
+  env: Record<string, string>,
+): Record<string, unknown> | undefined {
+  if (servers.length === 0) return undefined
+  const mcpServers: Record<string, unknown> = {}
+  servers.forEach((server, index) => {
+    const name = names[index] ?? safeName(server.id)
+    const transport = server.transport
+    if (transport.type === 'stdio') {
+      const entry: Record<string, unknown> = { type: 'stdio', command: transport.command }
+      if (transport.args !== undefined && transport.args.length > 0) entry.args = transport.args
+      if (transport.cwd !== undefined) entry.cwd = transport.cwd
+      if (transport.env !== undefined && Object.keys(transport.env).length > 0) {
+        entry.env = Object.fromEntries(
+          Object.entries(transport.env).map(([key, value]) => [
+            key,
+            renderClaudeHeaderValue(value, env, secrets),
+          ]),
+        )
+      }
+      mcpServers[name] = entry
+      return
+    }
+    const entry: Record<string, unknown> = { type: transport.type, url: transport.url }
+    if (transport.headers !== undefined && Object.keys(transport.headers).length > 0) {
+      entry.headers = Object.fromEntries(
+        Object.entries(transport.headers).map(([key, value]) => [
+          key,
+          renderClaudeHeaderValue(value, env, secrets),
+        ]),
+      )
+    }
+    mcpServers[name] = entry
+  })
+  return { mcpServers }
+}
+
+/** 单引擎运行环境（模型服务地址/密钥与 MCP 引用到的密钥变量）；值只在内存。 */
+export function buildEngineEnv(
+  config: EffectiveAgentConfig,
+  engine: ChatEngine,
+  secrets: SecretValueLookup,
+): { env: Record<string, string>; model?: string } {
+  const env: Record<string, string> = {}
+  const sets: Record<ChatEngine, { baseUrl?: string; key?: string; model?: string }> = {
+    claude: { baseUrl: 'ANTHROPIC_BASE_URL', key: 'ANTHROPIC_AUTH_TOKEN', model: 'ANTHROPIC_MODEL' },
+    codex: { key: 'MAGPIE_API_KEY' },
+    opencode: { key: 'MAGPIE_KEY' },
+  }
+  const names = sets[engine]
+  let model: string | undefined
+  if (config.model !== null) {
+    if (names.baseUrl !== undefined) env[names.baseUrl] = config.model.baseUrl
+    const key = secrets(config.model.keySecret.secretId)
+    if (key !== undefined && names.key !== undefined) env[names.key] = key
+    model = config.model.defaultModels[engine]
+    if (model !== undefined && names.model !== undefined) env[names.model] = model
+  }
+  for (const server of config.mcp) {
+    if (!server.engines[engine].enabled) continue
+    const values =
+      server.transport.type === 'stdio' ? server.transport.env : server.transport.headers
+    if (values === undefined) continue
+    for (const value of Object.values(values)) {
+      if (!('secret' in value)) continue
+      const name = secretEnvName(value.secret.secretId)
+      const secret = secrets(value.secret.secretId)
+      if (secret !== undefined) env[name] = secret
+    }
+  }
+  return { env, ...(model !== undefined ? { model } : {}) }
+}
+
+/** Claude：CLAUDE_CONFIG_DIR。 */
+export function renderClaude(context: RenderContext): RenderedEngine {
+  const { config, blobs, secrets } = context
+  const base = buildEngineEnv(config, 'claude', secrets)
+  const env: Record<string, string> = { ...base.env }
+  const files: RenderedFile[] = []
+
+  const instructions = engineInstructionsFromBlobs(config, 'claude', blobs)
+  if (instructions.length > 0) {
+    files.push({ path: 'CLAUDE.md', data: Buffer.from(`${instructions}\n`, 'utf8'), executable: false })
+  }
+
+  const claudeModel = config.model?.defaultModels.claude
+  const enabledSkills = config.skills.filter(skill => skill.engines.claude.enabled)
+  const skillNames = uniqueSafeNames(enabledSkills.map(skill => skill.name))
+  enabledSkills.forEach((skill, index) => {
+    const name = skillNames[index] ?? safeName(skill.name)
+    const body = textOf(skill.body, blobs)
+    files.push({
+      path: `skills/${name}/SKILL.md`,
+      data: Buffer.from(skillMarkdown(skill, body), 'utf8'),
+      executable: false,
+    })
+    for (const file of skillFiles(skill, blobs)) {
+      files.push({
+        path: `skills/${name}/${file.path}`,
+        data: file.data,
+        executable: file.executable,
+      })
+    }
+  })
+
+  const enabledAgents = config.agents.filter(agent => agent.engines.claude.enabled)
+  const agentNames = uniqueSafeNames(enabledAgents.map(agent => agent.name))
+  enabledAgents.forEach((agent, index) => {
+    const name = agentNames[index] ?? safeName(agent.name)
+    files.push({
+      path: `agents/${name}.md`,
+      data: Buffer.from(
+        claudeAgentMarkdown(agent, textOf(agent.prompt, blobs), claudeModel),
+        'utf8',
+      ),
+      executable: false,
+    })
+  })
+
+  const enabledMcp = config.mcp.filter(server => server.engines.claude.enabled)
+  const mcpNames = uniqueSafeNames(enabledMcp.map(server => server.name))
+  const mcpJson = renderClaudeMcp(enabledMcp, mcpNames, secrets, env)
+  if (mcpJson !== undefined) {
+    files.push({ path: 'mcp.json', data: Buffer.from(`${JSON.stringify(mcpJson, null, 2)}\n`), executable: false })
+  }
+
+  return {
+    engine: 'claude',
+    files,
+    env,
+    ...(base.model !== undefined ? { model: base.model } : {}),
+  }
+}
+
+/** 生成 Codex 模型目录：为默认模型声明 freeform apply_patch（W0 实测做法）。 */
+export function buildCodexModelCatalog(model: string): Record<string, unknown> {
+  return {
+    models: [
+      {
+        slug: model,
+        display_name: model,
+        description: model,
+        default_reasoning_level: 'low',
+        supported_reasoning_levels: [
+          { effort: 'low', description: 'Fast' },
+          { effort: 'medium', description: 'Balanced' },
+          { effort: 'high', description: 'Deep' },
+        ],
+        shell_type: 'shell_command',
+        visibility: 'list',
+        priority: 2,
+        supported_in_api: true,
+        apply_patch_tool_type: 'freeform',
+        web_search_tool_type: 'text_and_image',
+        truncation_policy: { mode: 'tokens', limit: 10_000 },
+        context_window: 272_000,
+        max_context_window: 872_000,
+        default_reasoning_summary: 'none',
+        support_verbosity: true,
+        default_verbosity: 'low',
+        supports_parallel_tool_calls: true,
+        supports_image_detail_original: true,
+        supports_search_tool: true,
+        supports_reasoning_effort_updates: true,
+        tool_mode: 'code_mode_only',
+        multi_agent_version: 'v2',
+        multi_agent_reasoning_effort: 'xhigh',
+        use_responses_lite: true,
+        include_skills_usage_instructions: false,
+        include_apps_usage_instructions: false,
+        include_plugin_usage_instructions: false,
+        model_messages: { instructions_template: model },
+        comp_hash: '3000',
+      },
+    ],
+  }
+}
+
+interface CodexMcpEntry {
+  section: string
+  lines: string[]
+}
+
+function renderCodexMcp(
+  servers: readonly McpServer[],
+  names: readonly string[],
+  env: Record<string, string>,
+  secrets: SecretValueLookup,
+): CodexMcpEntry[] {
+  const entries: CodexMcpEntry[] = []
+  servers.forEach((server, index) => {
+    const name = names[index] ?? safeName(server.id)
+    const lines: string[] = []
+    const transport = server.transport
+    if (transport.type === 'stdio') {
+      lines.push(`command = ${tomlString(transport.command)}`)
+      const args = tomlArray(transport.args)
+      if (args !== undefined) lines.push(`args = ${args}`)
+      if (transport.cwd !== undefined) lines.push(`cwd = ${tomlString(transport.cwd)}`)
+      const literalEnv: string[] = []
+      const secretEnv: string[] = []
+      for (const [key, value] of Object.entries(transport.env ?? {})) {
+        if ('literal' in value) {
+          literalEnv.push(`${tomlString(key)} = ${tomlString(value.literal)}`)
+        } else {
+          const variable = secretEnvName(value.secret.secretId)
+          secretEnv.push(variable)
+          const secret = secrets(value.secret.secretId)
+          if (secret !== undefined) env[variable] = secret
+        }
+      }
+      if (literalEnv.length > 0) lines.push(`env = { ${literalEnv.join(', ')} }`)
+      if (secretEnv.length > 0) lines.push(`env_vars = ${tomlArray(secretEnv)}`)
+    } else {
+      lines.push(`url = ${tomlString(transport.url)}`)
+      const literalHeaders: string[] = []
+      const secretHeaders: string[] = []
+      let bearer: string | undefined
+      for (const [key, value] of Object.entries(transport.headers ?? {})) {
+        if ('literal' in value) {
+          literalHeaders.push(`${tomlString(key)} = ${tomlString(value.literal)}`)
+          continue
+        }
+        const variable = secretEnvName(value.secret.secretId)
+        const secret = secrets(value.secret.secretId)
+        if (secret !== undefined) env[variable] = secret
+        if (key.toLowerCase() === 'authorization') bearer = variable
+        else secretHeaders.push(`${tomlString(key)} = ${tomlString(variable)}`)
+      }
+      if (bearer !== undefined) lines.push(`bearer_token_env_var = ${tomlString(bearer)}`)
+      if (literalHeaders.length > 0) lines.push(`http_headers = { ${literalHeaders.join(', ')} }`)
+      if (secretHeaders.length > 0) {
+        lines.push(`env_http_headers = { ${secretHeaders.join(', ')} }`)
+      }
+    }
+    if (server.startupTimeoutSec !== undefined) {
+      lines.push(`startup_timeout_sec = ${server.startupTimeoutSec}`)
+    }
+    if (server.toolTimeoutSec !== undefined) {
+      lines.push(`tool_timeout_sec = ${server.toolTimeoutSec}`)
+    }
+    entries.push({ section: `[mcp_servers.${tomlString(name)}]`, lines })
+  })
+  return entries
+}
+
+/** Codex：CODEX_HOME。 */
+export function renderCodex(context: RenderContext): RenderedEngine {
+  const { config, blobs, secrets, configDir } = context
+  const base = buildEngineEnv(config, 'codex', secrets)
+  const env: Record<string, string> = { ...base.env }
+  const files: RenderedFile[] = []
+  const lines: string[] = []
+
+  const codexModel = config.model?.defaultModels.codex
+  if (config.model !== null) {
+    if (codexModel !== undefined) lines.push(`model = ${tomlString(codexModel)}`)
+    lines.push('model_provider = "magpie"')
+    lines.push('approvals_reviewer = "user"')
+  }
+
+  const instructions = engineInstructionsFromBlobs(config, 'codex', blobs)
+  if (instructions.length > 0) {
+    files.push({ path: 'instructions.md', data: Buffer.from(`${instructions}\n`, 'utf8'), executable: false })
+    lines.push(`model_instructions_file = ${tomlString(`${configDir}/instructions.md`)}`)
+    // 实测 model_instructions_file 生效（0.162.1）；AGENTS.md 作为兼容副本，不依赖它。
+    files.push({ path: 'AGENTS.md', data: Buffer.from(`${instructions}\n`, 'utf8'), executable: false })
+  }
+
+  if (codexModel !== undefined) {
+    files.push({
+      path: 'model-catalog.json',
+      data: Buffer.from(`${JSON.stringify(buildCodexModelCatalog(codexModel), null, 2)}\n`, 'utf8'),
+      executable: false,
+    })
+    lines.push(`model_catalog_json = ${tomlString(`${configDir}/model-catalog.json`)}`)
+  }
+
+  if (config.model !== null) {
+    lines.push('')
+    lines.push('[model_providers.magpie]')
+    lines.push('name = "magpie"')
+    lines.push(`base_url = ${tomlString(`${config.model.baseUrl.replace(/\/+$/, '')}/v1`)}`)
+    lines.push('env_key = "MAGPIE_API_KEY"')
+    lines.push('wire_api = "responses"')
+    lines.push('requires_openai_auth = false')
+    lines.push('request_max_retries = 1')
+    lines.push('stream_max_retries = 1')
+  }
+
+  lines.push('')
+  lines.push('[shell_environment_policy]')
+  lines.push('inherit = "core"')
+  lines.push('ignore_default_excludes = false')
+
+  const enabledMcp = config.mcp.filter(server => server.engines.codex.enabled)
+  const mcpNames = uniqueSafeNames(enabledMcp.map(server => server.name))
+  for (const entry of renderCodexMcp(enabledMcp, mcpNames, env, secrets)) {
+    lines.push('')
+    lines.push(entry.section)
+    lines.push(...entry.lines)
+  }
+
+  files.push({ path: 'config.toml', data: Buffer.from(`${lines.join('\n')}\n`, 'utf8'), executable: false })
+
+  const enabledSkills = config.skills.filter(skill => skill.engines.codex.enabled)
+  const skillNames = uniqueSafeNames(enabledSkills.map(skill => skill.name))
+  enabledSkills.forEach((skill, index) => {
+    const name = skillNames[index] ?? safeName(skill.name)
+    files.push({
+      path: `skills/${name}/SKILL.md`,
+      data: Buffer.from(skillMarkdown(skill, textOf(skill.body, blobs)), 'utf8'),
+      executable: false,
+    })
+    for (const file of skillFiles(skill, blobs)) {
+      files.push({
+        path: `skills/${name}/${file.path}`,
+        data: file.data,
+        executable: file.executable,
+      })
+    }
+  })
+
+  const enabledAgents = config.agents.filter(agent => agent.engines.codex.enabled)
+  const agentNames = uniqueSafeNames(enabledAgents.map(agent => agent.name))
+  enabledAgents.forEach((agent, index) => {
+    const name = agentNames[index] ?? safeName(agent.name)
+    files.push({
+      path: `agents/${name}.toml`,
+      data: Buffer.from(codexAgentToml(agent, textOf(agent.prompt, blobs)), 'utf8'),
+      executable: false,
+    })
+  })
+
+  return {
+    engine: 'codex',
+    files,
+    env,
+    ...(base.model !== undefined ? { model: base.model } : {}),
+  }
+}
+
+function opencodeValue(
+  value: { literal: string } | { secret: { secretId: string } },
+  env: Record<string, string>,
+  secrets: SecretValueLookup,
+): string {
+  if ('literal' in value) return value.literal
+  const name = secretEnvName(value.secret.secretId)
+  const secret = secrets(value.secret.secretId)
+  if (secret !== undefined) env[name] = secret
+  return `{env:${name}}`
+}
+
+interface OpencodeMcpEntry {
+  name: string
+  config: Record<string, unknown>
+}
+
+function renderOpencodeMcp(
+  servers: readonly McpServer[],
+  names: readonly string[],
+  env: Record<string, string>,
+  secrets: SecretValueLookup,
+): OpencodeMcpEntry[] {
+  return servers.map((server, index) => {
+    const name = names[index] ?? safeName(server.id)
+    const transport = server.transport
+    if (transport.type === 'stdio') {
+      const entry: Record<string, unknown> = {
+        type: 'local',
+        command: [transport.command, ...(transport.args ?? [])],
+        enabled: true,
+      }
+      if (transport.env !== undefined && Object.keys(transport.env).length > 0) {
+        entry.environment = Object.fromEntries(
+          Object.entries(transport.env).map(([key, value]) => [
+            key,
+            opencodeValue(value, env, secrets),
+          ]),
+        )
+      }
+      return { name, config: entry }
+    }
+    const entry: Record<string, unknown> = { type: 'remote', url: transport.url, enabled: true }
+    if (transport.headers !== undefined && Object.keys(transport.headers).length > 0) {
+      entry.headers = Object.fromEntries(
+        Object.entries(transport.headers).map(([key, value]) => [
+          key,
+          opencodeValue(value, env, secrets),
+        ]),
+      )
+    }
+    return { name, config: entry }
+  })
+}
+
+/** OpenCode：OPENCODE_CONFIG_DIR + OPENCODE_CONFIG。 */
+export function renderOpencode(context: RenderContext): RenderedEngine {
+  const { config, blobs, secrets, configDir } = context
+  const base = buildEngineEnv(config, 'opencode', secrets)
+  const env: Record<string, string> = { ...base.env }
+  const files: RenderedFile[] = []
+  const json: Record<string, unknown> = {
+    update: 'disable',
+    share: 'disabled',
+    warming: false,
+  }
+
+  if (config.model !== null) {
+    const models: Record<string, unknown> = {}
+    for (const alias of Object.values(config.model.defaultModels)) {
+      if (typeof alias === 'string') models[alias] = { name: alias }
+    }
+    json.providers = {
+      magpie: {
+        package: '@opencode/ai/providers/anthropic-compatible',
+        env: ['MAGPIE_KEY'],
+        settings: { baseURL: config.model.baseUrl },
+        ...(Object.keys(models).length > 0 ? { models } : {}),
+      },
+    }
+  }
+
+  const instructions = engineInstructionsFromBlobs(config, 'opencode', blobs)
+  if (instructions.length > 0) {
+    files.push({ path: 'AGENTS.md', data: Buffer.from(`${instructions}\n`, 'utf8'), executable: false })
+    json.instructions = [`${configDir}/AGENTS.md`]
+  }
+
+  const enabledMcp = config.mcp.filter(server => server.engines.opencode.enabled)
+  const mcpNames = uniqueSafeNames(enabledMcp.map(server => server.name))
+  if (enabledMcp.length > 0) {
+    const servers: Record<string, unknown> = {}
+    for (const entry of renderOpencodeMcp(enabledMcp, mcpNames, env, secrets)) {
+      servers[entry.name] = entry.config
+    }
+    json.mcp = { servers }
+  }
+
+  const enabledSkills = config.skills.filter(skill => skill.engines.opencode.enabled)
+  const skillNames = uniqueSafeNames(enabledSkills.map(skill => skill.name))
+  if (enabledSkills.length > 0) {
+    json.skills = { paths: [`${configDir}/skills`] }
+  }
+  enabledSkills.forEach((skill, index) => {
+    const name = skillNames[index] ?? safeName(skill.name)
+    files.push({
+      path: `skills/${name}/SKILL.md`,
+      data: Buffer.from(skillMarkdown(skill, textOf(skill.body, blobs)), 'utf8'),
+      executable: false,
+    })
+    for (const file of skillFiles(skill, blobs)) {
+      files.push({
+        path: `skills/${name}/${file.path}`,
+        data: file.data,
+        executable: file.executable,
+      })
+    }
+  })
+
+  const opencodeModel = config.model?.defaultModels.opencode
+  const enabledAgents = config.agents.filter(agent => agent.engines.opencode.enabled)
+  const agentNames = uniqueSafeNames(enabledAgents.map(agent => agent.name))
+  if (enabledAgents.length > 0) {
+    const agents: Record<string, unknown> = {}
+    enabledAgents.forEach((agent, index) => {
+      const name = agentNames[index] ?? safeName(agent.name)
+      agents[name] = { description: agent.description, mode: 'subagent' }
+      files.push({
+        path: `agents/${name}.md`,
+        data: Buffer.from(
+          opencodeAgentMarkdown(agent, textOf(agent.prompt, blobs), opencodeModel),
+          'utf8',
+        ),
+        executable: false,
+      })
+    })
+    json.agent = agents
+  }
+
+  files.push({
+    path: 'opencode.json',
+    data: Buffer.from(`${JSON.stringify(json, null, 2)}\n`, 'utf8'),
+    executable: false,
+  })
+
+  return {
+    engine: 'opencode',
+    files,
+    env,
+    ...(base.model !== undefined ? { model: base.model } : {}),
+  }
+}
+
+export function renderEngine(context: RenderContext, engine: ChatEngine): RenderedEngine {
+  if (engine === 'claude') return renderClaude(context)
+  if (engine === 'codex') return renderCodex(context)
+  return renderOpencode(context)
+}
+
+export function renderAllEngines(context: RenderContext): RenderedEngine[] {
+  return [renderClaude(context), renderCodex(context), renderOpencode(context)]
+}
+

@@ -10,6 +10,7 @@ import {
   type ReadyInfo,
 } from './client.js'
 import { readCredentials, type Credentials } from './enroll.js'
+import type { EngineManager } from './engines/index.js'
 import { createConsoleLogger, type Logger } from './log.js'
 import type { TmuxCommands } from './tmux.js'
 import { gatewayCaPath, isSecureGatewayUrl, loadGatewayCa } from './tls.js'
@@ -58,8 +59,10 @@ export interface CreateBrokerOptions {
   onChatsChanged?: () => void
   /** Phase C 对话能力注入（运行时 provider / host launcher）。 */
   chat?: BrokerChatOptions
-  /** 初始协商 feature；生产由 WS 升级握手设置。 */
-  negotiatedFeatures?: readonly string[]
+  /** 本 broker 是否具备 chat 能力；为 true 时升级握手请求 chat.v2。 */
+  chatSupported?: boolean
+  /** 测试/嵌入式：注入引擎安装器。 */
+  engines?: EngineManager
   random?: () => number
 }
 
@@ -69,6 +72,12 @@ export interface Broker {
   /** 停止连接、杀 exec、关闭 pty（tmux session 保留）。 */
   stop(): Promise<void>
   readonly deviceId: string | null
+  /** 给 agent-host 车道取引擎运行时；未配置 root 时为 null。 */
+  readonly runtimeProvider: import('./chat/contracts.js').AgentRuntimeProvider | null
+  /** 引擎安装器（host 登记运行中的引擎版本）。 */
+  readonly engineManager: EngineManager | null
+  /** Agent 配置管理器（host 登记运行中的配置 rev）。 */
+  readonly agentConfigManager: import('./agentConfig/index.js').AgentConfigManager | null
 }
 
 /**
@@ -84,6 +93,18 @@ export function createBroker(options: CreateBrokerOptions): Broker {
   return {
     get deviceId(): string | null {
       return client?.deviceId ?? null
+    },
+
+    get runtimeProvider(): import('./chat/contracts.js').AgentRuntimeProvider | null {
+      return client?.runtimeProvider ?? null
+    },
+
+    get engineManager(): EngineManager | null {
+      return client?.engineManager ?? null
+    },
+
+    get agentConfigManager(): import('./agentConfig/index.js').AgentConfigManager | null {
+      return client?.agentConfigManager ?? null
     },
 
     async start(): Promise<void> {
@@ -151,9 +172,8 @@ export function createBroker(options: CreateBrokerOptions): Broker {
           ? { onChatsChanged: options.onChatsChanged }
           : {}),
         ...(options.chat !== undefined ? { chat: options.chat } : {}),
-        ...(options.negotiatedFeatures !== undefined
-          ? { negotiatedFeatures: options.negotiatedFeatures }
-          : {}),
+        ...(options.chatSupported !== undefined ? { chatSupported: options.chatSupported } : {}),
+        ...(options.engines !== undefined ? { engines: options.engines } : {}),
         ...(options.random !== undefined ? { random: options.random } : {}),
       }
       client = new BrokerClient(clientOptions)
@@ -166,7 +186,7 @@ export function createBroker(options: CreateBrokerOptions): Broker {
   }
 }
 
-export { BrokerClient, BrokerRequestError, DEFAULT_TIMEOUTS, expandHomeCwd, resolveSessionCwd } from './client.js'
+export { BrokerClient, BrokerRequestError, DEFAULT_CHAT_SUPPORTED, DEFAULT_TIMEOUTS, expandHomeCwd, resolveSessionCwd } from './client.js'
 export type {
   BrokerChatOptions,
   BrokerClientOptions,
@@ -251,3 +271,43 @@ export type {
 export { brokerArtifactUrls, brokerUrl, enrollUrl, normalizeGatewayUrl } from './url.js'
 export type { BrokerArtifactUrls } from './url.js'
 export { getBrokerVersion } from './version.js'
+export {
+  EngineError,
+  createEngineManager,
+  isExecutable,
+} from './engines/index.js'
+export type {
+  EngineManager,
+  EngineManagerOptions,
+  EngineStatusListener,
+} from './engines/index.js'
+export {
+  AgentConfigError,
+  BlobError,
+  buildCodexModelCatalog,
+  buildEngineEnv,
+  collectBlobRefs,
+  createAgentConfigManager,
+  fetchBlob,
+  fetchBlobs,
+  parseFrontmatter,
+  parseToml,
+  renderEngine,
+  safeName,
+  scanLocalConfigs,
+  secretEnvName,
+  uniqueSafeNames,
+} from './agentConfig/index.js'
+export type {
+  AgentConfigManager,
+  AgentConfigManagerOptions,
+  BlobChunk,
+  BlobGetter,
+  BlobRef,
+  RenderContext,
+  RenderedEngine,
+  RenderedFile,
+  ScanOptions,
+  ScanResult,
+  SecretValueLookup,
+} from './agentConfig/index.js'
