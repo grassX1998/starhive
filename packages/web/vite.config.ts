@@ -28,7 +28,7 @@ export default defineConfig({
         // React 与 xterm 变更频率低，单独分块便于缓存。
         manualChunks: {
           react: ['react', 'react-dom'],
-          xterm: ['@xterm/xterm', '@xterm/addon-fit'],
+          xterm: ['@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-unicode11'],
         },
       },
     },

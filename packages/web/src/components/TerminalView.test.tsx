@@ -1,4 +1,5 @@
 import { FitAddon } from '@xterm/addon-fit'
+import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { Terminal } from '@xterm/xterm'
 import { act, fireEvent, render } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
@@ -115,5 +116,15 @@ describe('TerminalView：尺寸上报', () => {
       if (offsetParent === undefined) delete (HTMLElement.prototype as { offsetParent?: unknown }).offsetParent
       else Object.defineProperty(HTMLElement.prototype, 'offsetParent', offsetParent)
     }
+  })
+})
+
+describe('TerminalView 字符宽度', () => {
+  it('加载 Unicode 11 宽度表，与设备 tmux 的字符宽度一致', async () => {
+    const loadAddon = vi.spyOn(Terminal.prototype, 'loadAddon')
+    render(<TerminalView tab={makeTab('ok')} active connection={makeConnection()} />)
+    await flush()
+    expect(loadAddon.mock.calls.some(([addon]) => addon instanceof Unicode11Addon)).toBe(true)
+    loadAddon.mockRestore()
   })
 })
