@@ -33,7 +33,7 @@ describe('App：打开文件夹与编辑器', () => {
     fireEvent.click(within(sidebar).getByRole('button', { name: '在 alpha 上打开文件夹' }))
     const dialog = await screen.findByRole('dialog', { name: '打开文件夹' })
     expect(within(dialog).getByLabelText('文件夹路径')).toHaveValue('/srv/app')
-    fireEvent.click(within(dialog).getByRole('button', { name: '打开文件夹' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '打开 app' }))
 
     await waitFor(() => expect(socket.pending('fs.list')).toBeDefined())
     expect(socket.pending('fs.list')?.body).toMatchObject({ deviceId: 'd-1', path: '/srv/app' })

@@ -40,6 +40,7 @@ function makeProps(overrides: Partial<ShellPanelProps> = {}): ShellPanelProps {
     layout: DEFAULT_WORKSPACE_LAYOUT,
     shellPrefs: { hiddenShells: [], activeShell: null },
     runtime: {},
+    workspaceVisible: true,
     onPatch: vi.fn(),
     onCreate: vi.fn(),
     onReconnect: vi.fn(),

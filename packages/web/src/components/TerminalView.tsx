@@ -69,7 +69,13 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
     connection.attachTerminal(tab.key)
 
     const fitNow = (): void => {
-      if (!activeRef.current) return
+      const host = hostRef.current
+      if (!activeRef.current || host === null) return
+      // 被 display:none 隐藏（offsetParent 为 null）或尺寸为 0 时不要 fit：
+      // 否则 xterm 会把一个极小的尺寸发给 tmux 共享窗口，影响其他可见客户端。
+      if (host.offsetParent === null) return
+      const rect = host.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return
       try {
         fit.fit()
       } catch {
@@ -93,6 +99,10 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
       observer.observe(host)
     }
     window.addEventListener('resize', scheduleFit)
+    // tmux window-size=latest：终端被用户点中时重新按当前容器 fit 并上报尺寸，
+    // 让正在使用的窗口夺回尺寸控制权。
+    const handleFocus = (): void => fitNow()
+    host.addEventListener('focusin', handleFocus)
     const initial = setTimeout(fitNow, 0)
 
     return () => {
@@ -100,6 +110,7 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
       if (resizeTimer !== undefined) clearTimeout(resizeTimer)
       observer?.disconnect()
       window.removeEventListener('resize', scheduleFit)
+      host.removeEventListener('focusin', handleFocus)
       // 解绑只归还 channel，不结束设备上的 tmux 会话。
       connection.detachTerminal(tab.key)
       connectionSubscription()
@@ -124,7 +135,11 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
     const timer = setTimeout(() => {
       const terminal = terminalRef.current
       const fit = fitRef.current
-      if (terminal === null || fit === null) return
+      const host = hostRef.current
+      if (terminal === null || fit === null || host === null) return
+      if (host.offsetParent === null) return
+      const rect = host.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return
       try {
         fit.fit()
       } catch {

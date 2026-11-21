@@ -1,5 +1,6 @@
+import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
-import { act, render } from '@testing-library/react'
+import { act, fireEvent, render } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { UiConnection } from '../conn/UiConnection'
@@ -67,5 +68,52 @@ describe('TerminalView 焦点', () => {
     await flush()
     expect(focus).toHaveBeenCalledTimes(1)
     focus.mockRestore()
+  })
+})
+
+describe('TerminalView：尺寸上报', () => {
+  it('容器没有布局盒时不 fit，也不发尺寸（避免隐藏终端缩小 tmux 共享窗口）', async () => {
+    const fit = vi.spyOn(FitAddon.prototype, 'fit')
+    const connection = makeConnection()
+    render(<TerminalView tab={makeTab('ok')} active connection={connection} />)
+    await flush()
+
+    expect(fit).not.toHaveBeenCalled()
+    expect(connection.resizeTerminal).not.toHaveBeenCalled()
+    fit.mockRestore()
+  })
+
+  it('获得焦点时重新 fit 并上报当前尺寸（让正在使用的窗口夺回尺寸控制权）', async () => {
+    const offsetParent = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetParent')
+    const rect = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({ width: 800, height: 400 } as DOMRect)
+    Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
+      configurable: true,
+      get: () => document.body,
+    })
+    const fit = vi.spyOn(FitAddon.prototype, 'fit')
+    const connection = makeConnection()
+    try {
+      const { container } = render(
+        <TerminalView tab={makeTab('ok')} active connection={connection} />,
+      )
+      await flush()
+      expect(connection.resizeTerminal).toHaveBeenCalled()
+      const before = vi.mocked(connection.resizeTerminal).mock.calls.length
+      fit.mockClear()
+
+      const host = container.querySelector('.terminal-fit')
+      if (host === null) throw new Error('terminal host missing')
+      fireEvent.focusIn(host)
+
+      expect(fit).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(connection.resizeTerminal).mock.calls.length).toBe(before + 1)
+    } finally {
+      fit.mockRestore()
+      rect.mockRestore()
+      if (offsetParent === undefined) delete (HTMLElement.prototype as { offsetParent?: unknown }).offsetParent
+      else Object.defineProperty(HTMLElement.prototype, 'offsetParent', offsetParent)
+    }
   })
 })
