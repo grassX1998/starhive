@@ -3,6 +3,12 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import { useResolvedScheme } from '../../hooks/useScheme'
 import { languageForPath, monaco, monacoThemeFor } from './monacoSetup'
 
+export interface MonacoSelection {
+  startLine: number
+  endLine: number
+  text: string
+}
+
 export interface MonacoPaneProps {
   mode: 'editor' | 'diff'
   path: string
@@ -13,6 +19,8 @@ export interface MonacoPaneProps {
   renderSideBySide?: boolean
   active: boolean
   onChange?: (value: string) => void
+  /** 代码选区变化；没有选区（或 diff 画布）时传 null。 */
+  onSelectionChange?: (selection: MonacoSelection | null) => void
 }
 
 const EDITOR_OPTIONS = {
@@ -42,6 +50,8 @@ export default function MonacoPane(props: MonacoPaneProps): ReactNode {
   const modifiedRef = useRef<monaco.editor.ITextModel | null>(null)
   const changeRef = useRef(props.onChange)
   changeRef.current = props.onChange
+  const selectionRef = useRef(props.onSelectionChange)
+  selectionRef.current = props.onSelectionChange
   const scheme = useResolvedScheme()
   const theme = monacoThemeFor(scheme)
   const themeRef = useRef(theme)
@@ -91,10 +101,25 @@ export default function MonacoPane(props: MonacoPaneProps): ReactNode {
     const subscription = editor.onDidChangeModelContent(() => {
       changeRef.current?.(editor.getValue())
     })
+    const selectionSubscription = editor.onDidChangeCursorSelection(() => {
+      const model = editor.getModel()
+      const selection = editor.getSelection()
+      if (model === null || selection === null || selection.isEmpty()) {
+        selectionRef.current?.(null)
+        return
+      }
+      selectionRef.current?.({
+        startLine: selection.startLineNumber,
+        endLine: selection.endLineNumber,
+        text: model.getValueInRange(selection),
+      })
+    })
     return () => {
       subscription.dispose()
+      selectionSubscription.dispose()
       editor.dispose()
       editorRef.current = null
+      selectionRef.current?.(null)
     }
     // 模式和 path 在同一个文档实例内不会变化；父组件用 key 保证实例边界。
   }, [props.mode, path])

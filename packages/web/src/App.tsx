@@ -59,6 +59,7 @@ import {
 } from './copy'
 import {
   ConnectionError,
+  UI_FEATURES,
   UiConnection,
   defaultSocketFactory,
   type ConnectionEvent,
@@ -592,7 +593,7 @@ export function App(props: AppProps): ReactNode {
     if (state.auth !== 'authed') return
     const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
     const conn = new UiConnection({
-      url: `${scheme}://${window.location.host}/ws/ui`,
+      url: `${scheme}://${window.location.host}/ws/ui?features=${UI_FEATURES}`,
       createSocket: props.createSocket ?? defaultSocketFactory,
       ...(props.fetch === undefined ? {} : { fetchImpl: props.fetch }),
       reconnectBaseMs: props.reconnectBaseMs ?? 500,
@@ -1611,6 +1612,7 @@ export function App(props: AppProps): ReactNode {
         device={device}
         scene={scene}
         sessions={sessions}
+        projects={ws.projects}
         labels={sessionLabels}
         runtime={terminalRuntime}
         connection={connection}
@@ -1628,6 +1630,9 @@ export function App(props: AppProps): ReactNode {
         onReconnect={terminalKeyValue => connectionRef.current?.reopenTerminal(terminalKeyValue)}
         onShellMenu={shellMenu}
         onShowSidebar={() => dispatch({ type: 'sidebar', visible: true })}
+        onDeviceUpdate={(deviceId, version) => deviceUpdate(deviceId, version)}
+        onOpenUpdates={() => openSettings('updates')}
+        onOpenEngineSettings={() => openSettings('updates')}
       />
     )
   }

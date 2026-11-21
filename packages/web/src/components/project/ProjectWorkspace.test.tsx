@@ -42,6 +42,13 @@ function makeProps(overrides: Partial<ProjectWorkspaceProps> = {}): ProjectWorks
     }),
     scene: createWorkspaceState(),
     sessions: [],
+    projects: [
+      {
+        deviceId: 'd-1',
+        path: '/home/alpha/projects/starhive',
+        addedAt: '2026-11-20T00:00:00.000Z',
+      },
+    ],
     labels: new Map(),
     runtime: {},
     connection: null,
@@ -57,6 +64,9 @@ function makeProps(overrides: Partial<ProjectWorkspaceProps> = {}): ProjectWorks
     onReconnect: vi.fn(),
     onShellMenu: vi.fn(),
     onShowSidebar: vi.fn(),
+    onDeviceUpdate: vi.fn(),
+    onOpenUpdates: vi.fn(),
+    onOpenEngineSettings: vi.fn(),
     ...overrides,
   }
 }

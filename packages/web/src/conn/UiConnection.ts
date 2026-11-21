@@ -9,6 +9,12 @@ import {
   parseUiFrame,
   parseUiResponse,
   projectListResponseSchema,
+  type ChatAttachment,
+  type ChatEngine,
+  type ChatEvent,
+  type ChatMode,
+  type ChatSummary,
+  type ChatSubscribeResponse,
   type DeviceSummary,
   type ErrorCode,
   type ExecExitReason,
@@ -27,6 +33,13 @@ import {
 
 import type { ConnectionState, TabStatus } from '../state/appState'
 import { terminalKey } from '../state/terminalKey'
+
+/**
+ * `/ws/ui?features=` 的常量（B2）。
+ *
+ * 浏览器 WebSocket 不能自定义头，用查询参数 opt-in；未带时 gateway 投影成旧形状。
+ */
+export const UI_FEATURES = 'chat.v2,agentConfig.v1,engines.v1'
 
 export type FsEntry = UiResBody<'fs.list'>['entries'][number]
 export type FsStat = UiResBody<'fs.stat'>
@@ -130,6 +143,40 @@ function watchKey(deviceId: string, path: string): string {
   return `${deviceId}\u0000${path}`
 }
 
+function chatKey(deviceId: string, chatId: string): string {
+  return `${deviceId}\u0000${chatId}`
+}
+
+interface ChatFrame {
+  deviceId: string
+  chatId: string
+  seq: number
+  event: ChatEvent
+  subscriptionId?: string
+}
+
+/**
+ * 单个对话订阅的回放屏障（B3）。
+ *
+ * 回执前收到的实时帧按 seq 暂存；回放帧（带 subscriptionId）应用到 replayTo 后
+ * 合并实时帧。重复/旧 seq 丢弃，跳号触发重新订阅；旧代次（gen）的迟到帧不改状态。
+ */
+interface ChatSubscriptionEntry {
+  deviceId: string
+  chatId: string
+  /** 已连续应用的最后一条 seq；resume.chats / 重新订阅都以它为 fromSeq。 */
+  lastApplied: number
+  subscriptionId: string | null
+  replayTo: number
+  phase: 'idle' | 'subscribing' | 'replaying' | 'live'
+  /** 每次（重新）订阅递增；回执与帧只接受当前代次。 */
+  gen: number
+  connGen: number
+  summary: ChatSummary | null
+  buffered: Map<number, ChatFrame>
+  resubscribeTimer: ReturnType<typeof setTimeout> | null
+}
+
 export type ConnectionEvent =
   | { type: 'state'; state: ConnectionState }
   | { type: 'devices'; devices: DeviceSummary[] }
@@ -173,6 +220,22 @@ export type ConnectionEvent =
       signal: string | null
       reason: ExecExitReason
     }
+  /** 订阅回执（屏障）：summary 与 replayTo 用于界面状态。 */
+  | {
+      type: 'chat-subscribed'
+      deviceId: string
+      chatId: string
+      subscriptionId: string
+      summary: ChatSummary
+      replayTo: number
+    }
+  /** 已按 seq 排好序、去重的对话事件。 */
+  | { type: 'chat-event'; deviceId: string; chatId: string; seq: number; event: ChatEvent }
+  /** 回放完成、订阅进入直播；界面据此恢复审批按钮（对账完成）。 */
+  | { type: 'chat-live'; deviceId: string; chatId: string }
+  | { type: 'chat-subscribe-failed'; deviceId: string; chatId: string; error: ProtocolError }
+  /** 对话列表变化（新建、关闭、模式或标题改变）：重新拉取 chat.list。 */
+  | { type: 'chats-changed'; deviceId: string }
 
 export class ConnectionError extends Error {
   readonly code: ErrorCode
@@ -276,6 +339,7 @@ export class UiConnection {
   private readonly listeners = new Set<(event: ConnectionEvent) => void>()
   private readonly terminals = new Map<string, TerminalEntry>()
   private readonly watches = new Map<string, WatchEntry>()
+  private readonly chatSubs = new Map<string, ChatSubscriptionEntry>()
   private readonly pending = new Map<FrameId, PendingRequest>()
   private readonly deviceOnline = new Map<string, boolean>()
   private socket: SocketLike | undefined
@@ -337,6 +401,10 @@ export class UiConnection {
     this.disposed = true
     if (this.timer !== undefined) clearTimeout(this.timer)
     this.timer = undefined
+    for (const entry of this.chatSubs.values()) {
+      if (entry.resubscribeTimer !== null) clearTimeout(entry.resubscribeTimer)
+    }
+    this.chatSubs.clear()
     this.rejectPending()
     const socket = this.socket
     this.socket = undefined
@@ -680,6 +748,311 @@ export class UiConnection {
   }
 
   // -------------------------------------------------------------------------
+  // chat.*：对话列表、发送、审批与带回放屏障的订阅
+  // -------------------------------------------------------------------------
+
+  async listChats(
+    deviceId: string,
+    options: { includeClosed?: boolean; cursor?: string } = {},
+  ): Promise<UiResBody<'chat.list'>> {
+    const body: UiReqBody<'chat.list'> = { deviceId }
+    if (options.includeClosed !== undefined) body.includeClosed = options.includeClosed
+    if (options.cursor !== undefined) body.cursor = options.cursor
+    return this.request('chat.list', body)
+  }
+
+  async createChat(
+    deviceId: string,
+    engine: ChatEngine,
+    cwd: string,
+    mode?: ChatMode,
+  ): Promise<{ chatId: string }> {
+    const body: UiReqBody<'chat.create'> = { deviceId, engine, cwd }
+    if (mode !== undefined) body.mode = mode
+    return this.request('chat.create', body)
+  }
+
+  async sendChat(
+    deviceId: string,
+    chatId: string,
+    text: string,
+    attachments?: ChatAttachment[],
+  ): Promise<void> {
+    const body: UiReqBody<'chat.send'> = { deviceId, chatId, text }
+    if (attachments !== undefined && attachments.length > 0) body.attachments = attachments
+    await this.request('chat.send', body)
+  }
+
+  async interruptChat(deviceId: string, chatId: string): Promise<void> {
+    await this.request('chat.interrupt', { deviceId, chatId })
+  }
+
+  async approveChat(
+    deviceId: string,
+    chatId: string,
+    requestId: string,
+    decision: UiReqBody<'chat.approve'>['decision'],
+  ): Promise<void> {
+    await this.request('chat.approve', { deviceId, chatId, requestId, decision })
+  }
+
+  async setChatMode(deviceId: string, chatId: string, mode: ChatMode): Promise<void> {
+    await this.request('chat.setMode', { deviceId, chatId, mode })
+  }
+
+  async closeChat(deviceId: string, chatId: string): Promise<void> {
+    const key = chatKey(deviceId, chatId)
+    const entry = this.chatSubs.get(key)
+    if (entry !== undefined) this.releaseChatEntry(entry)
+    await this.request('chat.close', { deviceId, chatId })
+  }
+
+  /**
+   * 订阅对话。`fromSeq` 为窗口已连续应用的 seq；首次订阅传 0。
+   * 回执前收到的实时帧会暂存，回放完成后再合并（B3）。
+   */
+  async subscribeChat(
+    deviceId: string,
+    chatId: string,
+    fromSeq: number,
+  ): Promise<ChatSubscribeResponse> {
+    const key = chatKey(deviceId, chatId)
+    let entry = this.chatSubs.get(key)
+    if (entry === undefined) {
+      entry = {
+        deviceId,
+        chatId,
+        lastApplied: fromSeq,
+        subscriptionId: null,
+        replayTo: 0,
+        phase: 'idle',
+        gen: 0,
+        connGen: this.connGen,
+        summary: null,
+        buffered: new Map(),
+        resubscribeTimer: null,
+      }
+      this.chatSubs.set(key, entry)
+    }
+    return this.startChatSubscribe(entry, fromSeq, true)
+  }
+
+  /** 只停止推送，不影响设备上的 host。 */
+  async unsubscribeChat(deviceId: string, chatId: string): Promise<void> {
+    const key = chatKey(deviceId, chatId)
+    const entry = this.chatSubs.get(key)
+    if (entry !== undefined) this.releaseChatEntry(entry)
+    if (!this.isOpen) return
+    await this.request('chat.unsubscribe', { deviceId, chatId })
+  }
+
+  private releaseChatEntry(entry: ChatSubscriptionEntry): void {
+    if (entry.resubscribeTimer !== null) clearTimeout(entry.resubscribeTimer)
+    entry.resubscribeTimer = null
+    entry.buffered.clear()
+    const key = chatKey(entry.deviceId, entry.chatId)
+    if (this.chatSubs.get(key) === entry) this.chatSubs.delete(key)
+  }
+
+  private startChatSubscribe(
+    entry: ChatSubscriptionEntry,
+    fromSeq: number,
+    reset: boolean,
+  ): Promise<ChatSubscribeResponse> {
+    if (!this.isOpen) return Promise.reject(new ConnectionError('INTERNAL', 'connection is not open'))
+    if (entry.resubscribeTimer !== null) {
+      clearTimeout(entry.resubscribeTimer)
+      entry.resubscribeTimer = null
+    }
+    if (reset) {
+      entry.lastApplied = fromSeq
+      entry.subscriptionId = null
+      entry.replayTo = 0
+      entry.summary = null
+    }
+    entry.buffered.clear()
+    const gen = ++entry.gen
+    entry.connGen = this.connGen
+    entry.phase = 'subscribing'
+    const body: UiReqBody<'chat.subscribe'> = {
+      deviceId: entry.deviceId,
+      chatId: entry.chatId,
+      fromSeq: entry.lastApplied,
+    }
+    if (entry.subscriptionId !== null) body.subscriptionId = entry.subscriptionId
+    return this.request('chat.subscribe', body).then(
+      response => {
+        if (this.isCurrentChatEntry(entry, gen)) this.acceptChatAck(entry, response)
+        return response
+      },
+      (error: unknown) => {
+        if (this.isCurrentChatEntry(entry, gen)) {
+          entry.phase = 'idle'
+          entry.subscriptionId = null
+          this.emit({
+            type: 'chat-subscribe-failed',
+            deviceId: entry.deviceId,
+            chatId: entry.chatId,
+            error: asError(error),
+          })
+        }
+        throw error
+      },
+    )
+  }
+
+  private isCurrentChatEntry(entry: ChatSubscriptionEntry, gen: number): boolean {
+    return (
+      this.chatSubs.get(chatKey(entry.deviceId, entry.chatId)) === entry &&
+      entry.gen === gen &&
+      entry.connGen === this.connGen &&
+      this.isOpen
+    )
+  }
+
+  private acceptChatAck(
+    entry: ChatSubscriptionEntry,
+    response: ChatSubscribeResponse,
+  ): void {
+    entry.subscriptionId = response.subscriptionId
+    entry.summary = response.summary
+    entry.replayTo = response.replayTo
+    entry.phase = entry.lastApplied >= response.replayTo ? 'live' : 'replaying'
+    this.emit({
+      type: 'chat-subscribed',
+      deviceId: entry.deviceId,
+      chatId: entry.chatId,
+      subscriptionId: response.subscriptionId,
+      summary: response.summary,
+      replayTo: response.replayTo,
+    })
+    if (entry.phase === 'live') this.markChatLive(entry)
+    this.flushChatBuffer(entry)
+  }
+
+  private markChatLive(entry: ChatSubscriptionEntry): void {
+    this.emit({ type: 'chat-live', deviceId: entry.deviceId, chatId: entry.chatId })
+  }
+
+  private handleChatEvent(payload: unknown): void {
+    const body = payload as {
+      deviceId: string
+      chatId: string
+      seq: number
+      event: ChatEvent
+      subscriptionId?: string
+    }
+    const entry = this.chatSubs.get(chatKey(body.deviceId, body.chatId))
+    if (entry === undefined || entry.connGen !== this.connGen) return
+    const frame: ChatFrame = body
+    if (body.subscriptionId !== undefined) {
+      // 定向回放帧只接受当前订阅代次；旧代次/其他窗口的帧不得改状态。
+      if (entry.subscriptionId === null || entry.subscriptionId !== body.subscriptionId) return
+      if (entry.phase === 'subscribing') {
+        this.bufferChatFrame(entry, frame)
+        return
+      }
+      this.applyChatFrame(entry, frame)
+      return
+    }
+    // 实时帧：回执/回放完成前按 seq 暂存，完成后合并。
+    if (entry.phase !== 'live') {
+      this.bufferChatFrame(entry, frame)
+      return
+    }
+    this.applyChatFrame(entry, frame)
+  }
+
+  private bufferChatFrame(entry: ChatSubscriptionEntry, frame: ChatFrame): void {
+    entry.buffered.set(frame.seq, frame)
+    // 防御异常对端：限制暂存上限，避免断线期间无限增长。
+    if (entry.buffered.size > 2048) {
+      const oldest = entry.buffered.keys().next().value
+      if (oldest !== undefined) entry.buffered.delete(oldest)
+    }
+  }
+
+  private applyChatFrame(entry: ChatSubscriptionEntry, frame: ChatFrame): void {
+    if (frame.event.type === 'snapshot') {
+      if (frame.event.baseSeq <= entry.lastApplied && frame.seq <= entry.lastApplied) return
+      entry.lastApplied = Math.max(entry.lastApplied, frame.seq, frame.event.baseSeq)
+      this.emit({
+        type: 'chat-event',
+        deviceId: entry.deviceId,
+        chatId: entry.chatId,
+        seq: frame.seq,
+        event: frame.event,
+      })
+      this.finishChatFrame(entry)
+      return
+    }
+    if (frame.seq <= entry.lastApplied) return
+    if (frame.seq !== entry.lastApplied + 1) {
+      this.scheduleChatResubscribe(entry)
+      return
+    }
+    entry.lastApplied = frame.seq
+    this.emit({
+      type: 'chat-event',
+      deviceId: entry.deviceId,
+      chatId: entry.chatId,
+      seq: frame.seq,
+      event: frame.event,
+    })
+    this.finishChatFrame(entry)
+  }
+
+  private finishChatFrame(entry: ChatSubscriptionEntry): void {
+    if (entry.phase === 'replaying' && entry.lastApplied >= entry.replayTo) {
+      entry.phase = 'live'
+      this.markChatLive(entry)
+      this.flushChatBuffer(entry)
+    }
+  }
+
+  private flushChatBuffer(entry: ChatSubscriptionEntry): void {
+    if (entry.buffered.size === 0) return
+    const frames = [...entry.buffered.values()].sort((left, right) => left.seq - right.seq)
+    for (const frame of frames) {
+      if (entry.buffered.get(frame.seq) !== frame) continue
+      // 回放尚未结束时，实时帧（seq > replayTo）继续等待。
+      if (
+        entry.phase === 'replaying' &&
+        frame.seq > entry.replayTo &&
+        frame.event.type !== 'snapshot'
+      ) {
+        break
+      }
+      if (frame.event.type === 'snapshot') {
+        if (frame.event.baseSeq <= entry.lastApplied && frame.seq <= entry.lastApplied) {
+          entry.buffered.delete(frame.seq)
+          continue
+        }
+      } else if (frame.seq <= entry.lastApplied) {
+        entry.buffered.delete(frame.seq)
+        continue
+      } else if (frame.seq !== entry.lastApplied + 1) {
+        this.scheduleChatResubscribe(entry)
+        return
+      }
+      entry.buffered.delete(frame.seq)
+      this.applyChatFrame(entry, frame)
+      if (entry.phase === 'subscribing') return
+    }
+  }
+
+  private scheduleChatResubscribe(entry: ChatSubscriptionEntry): void {
+    if (entry.resubscribeTimer !== null) return
+    entry.resubscribeTimer = setTimeout(() => {
+      entry.resubscribeTimer = null
+      if (!this.isOpen) return
+      if (this.chatSubs.get(chatKey(entry.deviceId, entry.chatId)) !== entry) return
+      entry.buffered.clear()
+      void this.startChatSubscribe(entry, entry.lastApplied, false).catch(() => undefined)
+    }, 0)
+  }
+
+  // -------------------------------------------------------------------------
   // /api/projects：项目列表走 REST（写操作由 hub 推送全量列表同步到各窗口）
   // -------------------------------------------------------------------------
 
@@ -832,13 +1205,42 @@ export class UiConnection {
       const watch = this.watches.get(key)
       return { deviceId: watch?.deviceId ?? '', path: watch?.path ?? '' }
     })
+    const chatGenerations = new Map<string, number>()
+    const chats: UiReqBody<'resume'>['chats'] = []
+    for (const entry of this.chatSubs.values()) {
+      if (entry.resubscribeTimer !== null) {
+        clearTimeout(entry.resubscribeTimer)
+        entry.resubscribeTimer = null
+      }
+      entry.buffered.clear()
+      entry.subscriptionId = null
+      entry.replayTo = 0
+      entry.phase = 'subscribing'
+      entry.connGen = connGen
+      const gen = ++entry.gen
+      chatGenerations.set(chatKey(entry.deviceId, entry.chatId), gen)
+      chats.push({ deviceId: entry.deviceId, chatId: entry.chatId, fromSeq: entry.lastApplied })
+    }
     const body: UiReqBody<'resume'> = {}
     if (terminals.length > 0) body.terminals = terminals
     if (watches.length > 0) body.watches = watches
+    if (chats.length > 0) body.chats = chats
     const generations = new Map(targets.map(entry => [entry.key, entry.attachGen]))
     void this.request('resume', body)
-      .then(response => this.applyResume(response, generations, requestedWatches, connGen))
+      .then(response =>
+        this.applyResume(response, generations, requestedWatches, connGen, chatGenerations),
+      )
       .catch(() => {
+        for (const entry of this.chatSubs.values()) {
+          if (entry.connGen !== connGen || entry.phase !== 'subscribing') continue
+          entry.phase = 'idle'
+          this.emit({
+            type: 'chat-subscribe-failed',
+            deviceId: entry.deviceId,
+            chatId: entry.chatId,
+            error: { code: 'INTERNAL', message: 'resume failed' },
+          })
+        }
         for (const entry of targets) {
           const current = this.terminals.get(entry.key)
           if (current !== entry || entry.attachGen !== generations.get(entry.key)) continue
@@ -854,6 +1256,7 @@ export class UiConnection {
     generations: Map<string, number>,
     requestedWatches: Set<string>,
     connGen: number,
+    chatGenerations: Map<string, number>,
   ): void {
     this.rememberDevices(body.devices)
     this.emit({ type: 'devices', devices: body.devices })
@@ -923,6 +1326,34 @@ export class UiConnection {
       if (entry === undefined) continue
       this.watches.delete(key)
       this.emit({ type: 'fs-watch-failed', deviceId: entry.deviceId, path: entry.path, error: failed.error })
+    }
+
+    for (const chat of body.chats ?? []) {
+      const key = chatKey(chat.deviceId, chat.chatId)
+      const entry = this.chatSubs.get(key)
+      if (entry === undefined) continue
+      if (entry.gen !== chatGenerations.get(key)) continue
+      if (entry.connGen !== connGen || connGen !== this.connGen) continue
+      this.acceptChatAck(entry, {
+        subscriptionId: chat.subscriptionId,
+        summary: chat.summary,
+        replayTo: chat.replayTo,
+      })
+    }
+
+    for (const failed of body.failedChats ?? []) {
+      const key = chatKey(failed.deviceId, failed.chatId)
+      const entry = this.chatSubs.get(key)
+      if (entry === undefined) continue
+      if (entry.gen !== chatGenerations.get(key)) continue
+      entry.phase = 'idle'
+      entry.subscriptionId = null
+      this.emit({
+        type: 'chat-subscribe-failed',
+        deviceId: entry.deviceId,
+        chatId: entry.chatId,
+        error: failed.error,
+      })
     }
   }
 
@@ -1114,6 +1545,15 @@ export class UiConnection {
         this.emit({ type: 'device-removed', deviceId })
         break
       }
+      case 'chat.event': {
+        this.handleChatEvent(body)
+        break
+      }
+      case 'chats.changed': {
+        const { deviceId } = body as { deviceId: string }
+        this.emit({ type: 'chats-changed', deviceId })
+        break
+      }
       default:
         break
     }
@@ -1153,6 +1593,16 @@ export class UiConnection {
       this.emit({ type: 'terminal', key: entry.key, status: 'reconnecting' })
     }
     for (const watch of this.watches.values()) watch.watchId = null
+    for (const entry of this.chatSubs.values()) {
+      if (entry.resubscribeTimer !== null) {
+        clearTimeout(entry.resubscribeTimer)
+        entry.resubscribeTimer = null
+      }
+      entry.buffered.clear()
+      entry.subscriptionId = null
+      entry.replayTo = 0
+      entry.phase = 'idle'
+    }
     this.setState('reconnecting')
     this.scheduleReconnect()
   }

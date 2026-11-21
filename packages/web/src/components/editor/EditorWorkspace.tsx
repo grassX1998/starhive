@@ -14,7 +14,7 @@ import { APP_UI, DEVICE_NEEDS_UPDATE_TEXT, EDITOR_PANE_UI } from '../../copy'
 import type { UiConnection } from '../../conn/UiConnection'
 import { isMac } from '../../hooks/useHotkeys'
 import type { EditorTab } from '../../state/appState'
-import { deviceHasCap, type DeviceSummary } from '@starhive/protocol'
+import { deviceHasCap, type ChatAttachment, type DeviceSummary } from '@starhive/protocol'
 import { Splitter } from '../project/Splitter'
 import { EditorArea, isFileDirty, type EditorAreaHandle } from './EditorArea'
 import { FileTree } from './FileTree'
@@ -30,6 +30,10 @@ export interface EditorGuard {
 /** 快捷键等外部入口用：请求关闭当前文件（未保存时先确认）。 */
 export interface EditorWorkspaceHandle {
   requestCloseActive: () => void
+  /** 打开某文件的 Diff 子标签（对话 Diff 卡「在编辑器打开」）。 */
+  openDiff: (path: string, ref: 'HEAD' | 'INDEX') => void
+  /** 当前文件/选区的引用，含未保存内容。 */
+  getAttachment: () => ChatAttachment | null
 }
 
 export interface EditorWorkspaceProps {
@@ -51,8 +55,8 @@ export interface EditorWorkspaceProps {
   onDirtyChange: (key: string, dirty: boolean) => void
   registerGuard: (key: string, guard: EditorGuard | null) => void
   onToast: (message: string) => void
-  /** 路径栏「引用此文件」；默认只给出提示。 */
-  onReferenceFile?: () => void
+  /** 路径栏「引用此文件 / 引用选区」：附件为 null 时调用方给出提示。 */
+  onReferenceFile?: (attachment: ChatAttachment | null) => void
 }
 
 /**
@@ -75,8 +79,12 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
       ref,
       () => ({
         requestCloseActive: () => areaRef.current?.requestCloseActive(),
+        openDiff: (path, diffRef) => {
+          void files.openDiff(path, diffRef)
+        },
+        getAttachment: () => areaRef.current?.getAttachment() ?? null,
       }),
-      [],
+      [files],
     )
 
     useEffect(() => {
@@ -252,8 +260,9 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
             onResolveConflictMine={files.resolveMine}
             onResolveConflictTheirs={files.resolveTheirs}
             onReferenceFile={() => {
+              const attachment = areaRef.current?.getAttachment() ?? null
               if (props.onReferenceFile === undefined) onToast(APP_UI.referenceHint)
-              else props.onReferenceFile()
+              else props.onReferenceFile(attachment)
             }}
           />
         </div>
