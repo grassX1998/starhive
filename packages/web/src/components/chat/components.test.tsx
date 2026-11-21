@@ -179,6 +179,7 @@ describe('ChatView / MessageList', () => {
           {
             kind: 'tool',
             id: 'tool-1',
+            toolId: 'toolu_1',
             name: 'Bash',
             status: 'succeeded',
             summary: '运行命令 pnpm test',

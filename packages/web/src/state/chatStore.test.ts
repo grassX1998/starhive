@@ -148,14 +148,16 @@ describe('chatStore：事件折叠', () => {
 
   it('工具卡按 id 更新而不是重复插入；文件 diff 按路径合并', () => {
     let state = initial()
-    state = apply(state, 1, {
+    // 先插入一条普通文本，确保列表内部自增 id 与引擎工具 id 错开（回归：曾按内部 id 匹配导致重复卡片）。
+    state = apply(state, 1, textDelta('先看看'))
+    state = apply(state, 2, {
       type: 'tool_call',
       id: 'tool-1',
       name: 'Bash',
       status: 'running',
       summary: '运行命令 pnpm test',
     })
-    state = apply(state, 2, {
+    state = apply(state, 3, {
       type: 'tool_call',
       id: 'tool-1',
       name: 'Bash',
@@ -163,13 +165,20 @@ describe('chatStore：事件折叠', () => {
       summary: '运行命令 pnpm test',
       output: 'ok',
     })
-    expect(state.items.filter(item => item.kind === 'tool')).toHaveLength(1)
-    expect(state.items[0]).toMatchObject({ kind: 'tool', status: 'succeeded', output: 'ok' })
+    const tools = state.items.filter(item => item.kind === 'tool')
+    expect(tools).toHaveLength(1)
+    expect(tools[0]).toMatchObject({
+      kind: 'tool',
+      toolId: 'tool-1',
+      status: 'succeeded',
+      output: 'ok',
+    })
 
-    state = apply(state, 3, { type: 'file_diff', path: '/r/project/a.ts', added: 2, removed: 1 })
-    state = apply(state, 4, { type: 'file_diff', path: '/r/project/a.ts', added: 5, removed: 2 })
-    expect(state.items.filter(item => item.kind === 'diff')).toHaveLength(1)
-    expect(state.items[1]).toMatchObject({ kind: 'diff', added: 5, removed: 2 })
+    state = apply(state, 4, { type: 'file_diff', path: '/r/project/a.ts', added: 2, removed: 1 })
+    state = apply(state, 5, { type: 'file_diff', path: '/r/project/a.ts', added: 5, removed: 2 })
+    const diffs = state.items.filter(item => item.kind === 'diff')
+    expect(diffs).toHaveLength(1)
+    expect(diffs[0]).toMatchObject({ kind: 'diff', added: 5, removed: 2 })
   })
 
   it('turn_state rejected 显示「已拒绝，本轮已停止」，并结束草稿', () => {
