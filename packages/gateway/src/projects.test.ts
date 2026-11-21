@@ -28,9 +28,11 @@ describe('projects store', () => {
     const root = mkdtempSync(join(tmpdir(), 'starhive-projects-'))
     try {
       const dbPath = join(root, 'gateway.db')
-      // 模拟只迁移到 v7 的旧库：只建 schema_version，迁移 8 会补建 projects 表。
+      // 模拟只迁移到 v7 的旧库：只建 schema_version 与 devices（迁移 9 会加列），
+      // 迁移 8 补建 projects 表。
       const legacy = new DatabaseSync(dbPath)
       legacy.exec('CREATE TABLE schema_version (version INTEGER NOT NULL)')
+      legacy.exec('CREATE TABLE devices (id TEXT PRIMARY KEY)')
       legacy.prepare('INSERT INTO schema_version (version) VALUES (7)').run()
       legacy.close()
 

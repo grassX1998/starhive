@@ -3,8 +3,11 @@ import { join, resolve } from 'node:path'
 
 import type { BrokerConfig, BrokerConfigParams } from './config.js'
 import { ConfigManager, DEFAULT_CONFIG_PARAMS } from './config.js'
+import { AgentConfigStore } from './agentConfigStore.js'
+import { AgentConfigService } from './agentConfigService.js'
 import { Auth } from './auth.js'
 import { BrokerHub } from './brokerHub.js'
+import { EngineService } from './engineService.js'
 import { normalizePublicUrl } from './install-script.js'
 import { NetService } from './net.js'
 import { ReleasesHub, readCurrentVersion, readTrustedKeys, type UpdateTimeouts } from './releases.js'
@@ -206,6 +209,8 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
     // brokerHub 与 uiHub 通过闭包互连：broker 事件推给 ui，ui 请求走 broker。
     let uiHub: UiHub | undefined
     let releasesHub: ReleasesHub | undefined
+    let agentConfigService: AgentConfigService | undefined
+    let engineService: EngineService | undefined
     const brokerHub = new BrokerHub({
       store,
       getConfig: () => configManager.get(),
@@ -224,11 +229,24 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
         uiHub?.termClosed(deviceId, channel, reason, gen),
       onBrokerDisconnected: (deviceId, gen) => {
         uiHub?.brokerDisconnected(deviceId, gen)
+        agentConfigService?.onBrokerDisconnected(deviceId, gen)
         releasesHub?.onBrokerDisconnected(deviceId)
       },
       onBrokerHello: (deviceId, update) => {
         releasesHub?.onBrokerConnected(deviceId)
         releasesHub?.reconcileBrokerReceipt(deviceId, update)
+        // 配置下发与自动安装都只在 broker 协商了对应 feature 时生效（服务内部判定）。
+        agentConfigService?.onBrokerHello(deviceId)
+        engineService?.onHello(deviceId)
+      },
+      onEnginesUpdated: (deviceId, gen) => engineService?.onEnginesUpdated(deviceId, gen),
+      onAgentConfigApplied: (deviceId, body, gen) =>
+        agentConfigService?.onApplied(deviceId, body, gen),
+      onAgentConfigBlobGet: async (deviceId, gen, body) => {
+        if (agentConfigService === undefined) {
+          throw new Error('agent config service is not ready')
+        }
+        return agentConfigService.blobGet(deviceId, gen, body)
       },
       onUpdateProgress: (deviceId, body) => releasesHub?.onUpdateProgress(deviceId, body),
       onUpdateFailed: (deviceId, body) => releasesHub?.onUpdateFailed(deviceId, body),
@@ -246,6 +264,22 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
           .filter((update): update is NonNullable<typeof update> => update !== undefined)
         return updates
       },
+      logger,
+    })
+    const agentConfigStore = new AgentConfigStore(root, logger)
+    agentConfigService = new AgentConfigService({
+      store: agentConfigStore,
+      deviceStore: store,
+      brokerHub,
+      uiHub: () => uiHub,
+      clock,
+      logger,
+      requestTimeoutMs: timeouts.requestTimeoutMs,
+    })
+    engineService = new EngineService({
+      store,
+      brokerHub,
+      uiHub: () => uiHub,
       logger,
     })
     releasesHub = new ReleasesHub({
@@ -279,6 +313,8 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       brokerHub,
       uiHub,
       releases: releasesHub,
+      agentConfig: agentConfigService,
+      engines: engineService,
       isMaintenance: () => releasesHub?.isMaintenance() ?? false,
       getGatewayVersion,
       startedAt,
