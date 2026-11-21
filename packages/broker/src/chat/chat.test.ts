@@ -105,7 +105,7 @@ function brokerOptions(context: Omit<Context, 'broker'>) {
     logger: silentLogger,
     toolsDetector: async () => ({ codex: false, claude: false, opencode: false }),
     tailnetDetector: async () => null,
-    negotiatedFeatures: ['chat.v2', 'agentConfig.v1', 'engines.v1'],
+    chatSupported: true,
     chat: {
       runtimeProvider,
       launcher: context.launcher,
@@ -119,7 +119,7 @@ function brokerOptions(context: Omit<Context, 'broker'>) {
 }
 
 async function setup(adapterFactory?: EngineAdapterFactory): Promise<Context> {
-  const gateway = new FakeGateway()
+  const gateway = new FakeGateway({ features: ['chat.v2', 'agentConfig.v1', 'engines.v1'] })
   gateways.push(gateway)
   const url = await gateway.start()
 

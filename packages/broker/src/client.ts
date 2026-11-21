@@ -3,17 +3,23 @@ import { arch as osArch, homedir as osHomedir, hostname as osHostname, platform 
 import { join } from 'node:path'
 
 import {
+  FEATURE_HEADER,
   MAX_TEXT_FRAME_BYTES,
   MAX_WS_BUFFERED_BYTES,
   PROTOCOL_VERSION,
+  buildBrokerHeartbeatBody,
+  buildBrokerHelloBody,
   decodeTerminalFrame,
+  formatFeatureHeader,
   frameIdSchema,
   normalizePlatform,
   parseBrokerFrame,
   parseBrokerResponse,
+  parseFeatureHeader,
   protocolError,
   type BrokerEvtBody,
   type BrokerEvtOp,
+  type BrokerFeature,
   type BrokerFrame,
   type BrokerReqBody,
   type BrokerReqOp,
@@ -27,16 +33,21 @@ import {
 } from '@starhive/protocol'
 import { WebSocket, type RawData } from 'ws'
 
+import { createAgentConfigManager, AgentConfigError } from './agentConfig/index.js'
+import type { AgentConfigManager } from './agentConfig/index.js'
+import type { AgentRuntimeProvider } from './chat/contracts.js'
+import { ChatOpError } from './chat/errors.js'
+import { createTmuxAgentHostLauncher, type AgentHostLauncher } from './chat/launcher.js'
+import { createChatManager, type ChatManager } from './chat/manager.js'
+import { createEngineManager, EngineError } from './engines/index.js'
+import type { EngineManager } from './engines/index.js'
+
 import type { Credentials } from './enroll.js'
 import { createExecManager, type ExecManager } from './exec.js'
 import { FsError, createFsManager, type FsManager } from './fs.js'
 import { GitError, createGitManager, type GitManager } from './git/runner.js'
 import { silentLogger, type Logger } from './log.js'
 import { collectMetrics } from './metrics.js'
-import { ChatOpError } from './chat/errors.js'
-import { createChatManager, type ChatManager, type ChatManagerSink } from './chat/manager.js'
-import { createTmuxAgentHostLauncher, type AgentHostLauncher } from './chat/launcher.js'
-import type { AgentRuntimeProvider } from './chat/contracts.js'
 import { isInternalSessionName } from './tmux.js'
 import {
   TerminalChannelBusyError,
@@ -118,6 +129,12 @@ export interface BrokerChatOptions {
   nodePath?: string
 }
 
+/**
+ * 真实三引擎适配器（W3）落地后翻为 true（或由 `createBroker({chatSupported})` 覆盖）。
+ * 只有为 true 时升级握手才请求 `chat.v2`。
+ */
+export const DEFAULT_CHAT_SUPPORTED = false
+
 export interface BrokerClientOptions {
   credentials: Credentials
   gatewayUrl: string
@@ -154,12 +171,16 @@ export interface BrokerClientOptions {
   onReady?: (info: ReadyInfo) => void
   /** 对话列表变化（新建/关闭/模式或标题变化）；gateway 车道据此发 chats.changed。 */
   onChatsChanged?: () => void
-  /** Phase C 对话能力（缺省时只上报 fs/git）。 */
+  /** Phase C 对话能力（缺省时使用本 broker 的 agentConfig 作为运行时 provider）。 */
   chat?: BrokerChatOptions
-  /** 当前连接协商出的 feature 列表（升级响应头结果）；chat.v2 才声明 chat cap。 */
-  negotiatedFeatures?: readonly string[]
   /** hello 以 PROTOCOL_UNSUPPORTED/UNAUTHORIZED 被拒时触发；用于第二阶段 launcher 判定回滚。 */
   onHandshakeRejected?: (error: ProtocolError) => void
+  /** 本 broker 是否具备 chat 能力（agent-host 一旦落地即具备）；默认 false，
+   * 只有为 true 时升级握手才请求 `chat.v2`。
+   */
+  chatSupported?: boolean
+  /** 测试/嵌入式：注入引擎安装器（默认按 root 创建）。 */
+  engines?: EngineManager
   random?: () => number
 }
 
@@ -213,6 +234,8 @@ function rawToBuffer(data: RawData): Buffer {
 function toProtocolError(error: unknown): ProtocolError {
   if (error instanceof BrokerRequestError) return protocolError(error.code, error.message)
   if (error instanceof ChatOpError) return protocolError(error.code, error.message)
+  if (error instanceof EngineError) return protocolError(error.code, error.message)
+  if (error instanceof AgentConfigError) return protocolError(error.code, error.message)
   if (error instanceof FsError) return protocolError(error.code, error.message)
   if (error instanceof GitError) return protocolError(error.code, error.message)
   if (error instanceof TmuxSessionNotFoundError) return protocolError('NOT_FOUND', error.message)
@@ -277,15 +300,20 @@ export class BrokerClient {
   private readonly onHandshakeRejected?: (error: ProtocolError) => void
   private readonly onChatsChanged?: () => void
   private readonly random: () => number
-  private negotiatedFeatures: string[]
 
   private readonly exec: ExecManager
   private readonly tmux: TmuxManager
   private readonly terminal: TerminalManager
   private readonly fs: FsManager
   private readonly git: GitManager
+  private readonly engines: EngineManager | null
+  private readonly agentConfig: AgentConfigManager | null
   private readonly chat: ChatManager | null
+  private readonly chatSupported: boolean
   private pendingUpdateReceipt: PendingUpdateReceipt | null
+
+  /** 当前连接协商到的特性；断线清空，重连重新协商。 */
+  private negotiated: BrokerFeature[] = []
 
   private ws: WebSocket | null = null
   private isOpen = false
@@ -335,7 +363,7 @@ export class BrokerClient {
     this.onChatsChanged = options.onChatsChanged
     this.pendingUpdateReceipt = options.pendingUpdateReceipt ?? null
     this.random = options.random ?? Math.random
-    this.negotiatedFeatures = [...(options.negotiatedFeatures ?? [])]
+    this.chatSupported = options.chatSupported ?? DEFAULT_CHAT_SUPPORTED
 
     this.reconnectDelay = this.timeouts.reconnectMinMs
     this.heartbeatIntervalMs = this.timeouts.heartbeatIntervalMs
@@ -387,34 +415,6 @@ export class BrokerClient {
       home: this.home,
       logger: this.logger,
     })
-    this.chat =
-      this.root === null
-        ? null
-        : createChatManager({
-            root: this.root,
-            home: this.home,
-            runtimeProvider: options.chat?.runtimeProvider ?? unavailableRuntimeProvider,
-            launcher:
-              options.chat?.launcher ??
-              createTmuxAgentHostLauncher({
-                tmux: this.tmux,
-                ...(options.chat?.agentHostEntry !== undefined
-                  ? { entryPath: options.chat.agentHostEntry }
-                  : {}),
-                ...(options.chat?.nodePath !== undefined
-                  ? { nodePath: options.chat.nodePath }
-                  : {}),
-                logger: this.logger,
-              }),
-            sink: {
-              sendEvent: body => this.sendEvent('chat.event', body),
-              ...(this.onChatsChanged !== undefined
-                ? { onChatsChanged: this.onChatsChanged }
-                : {}),
-            },
-            logger: this.logger,
-            random: this.random,
-          })
     const platform = normalizePlatform(this.os, this.arch)
     this.updater =
       this.root === null
@@ -437,6 +437,73 @@ export class BrokerClient {
             ...(options.updaterExit !== undefined ? { exit: options.updaterExit } : {}),
             logger: this.logger,
           })
+
+    const root = this.root
+    this.engines =
+      options.engines ?? (root === null ? null : createEngineManager({ root, logger: this.logger }))
+    this.agentConfig =
+      root === null || this.engines === null
+        ? null
+        : createAgentConfigManager({
+            root,
+            home: this.home,
+            engines: this.engines,
+            requestBlob: (sha256, offset, length) =>
+              this.request('agentConfig.blobGet', { sha256, offset, length }),
+            logger: this.logger,
+          })
+    this.engines?.onChange(map => {
+      if (this.hasFeature('engines.v1')) this.sendEvent('engines.status', { engines: map })
+    })
+    this.chat =
+      this.root === null
+        ? null
+        : createChatManager({
+            root: this.root,
+            home: this.home,
+            runtimeProvider:
+              options.chat?.runtimeProvider ?? this.agentConfig ?? unavailableRuntimeProvider,
+            launcher:
+              options.chat?.launcher ??
+              createTmuxAgentHostLauncher({
+                tmux: this.tmux,
+                ...(options.chat?.agentHostEntry !== undefined
+                  ? { entryPath: options.chat.agentHostEntry }
+                  : {}),
+                ...(options.chat?.nodePath !== undefined
+                  ? { nodePath: options.chat.nodePath }
+                  : {}),
+                logger: this.logger,
+              }),
+            sink: {
+              sendEvent: body => this.sendEvent('chat.event', body),
+              ...(this.onChatsChanged !== undefined
+                ? { onChatsChanged: this.onChatsChanged }
+                : {}),
+            },
+            logger: this.logger,
+            random: this.random,
+          })
+  }
+
+  /** 给 agent-host 车道取引擎运行时（引擎未安装/无配置/缺密钥时返回 unavailable）。 */
+  get runtimeProvider(): AgentRuntimeProvider | null {
+    return this.agentConfig
+  }
+
+  /** 引擎安装器（host 车道用 retain/release 登记运行中的引擎版本）。 */
+  get engineManager(): EngineManager | null {
+    return this.engines
+  }
+
+  /** Agent 配置管理器（host 车道用 retainRev/releaseRev 登记运行中的配置 rev）。 */
+  get agentConfigManager(): AgentConfigManager | null {
+    return this.agentConfig
+  }
+
+  /** 当前连接协商到的特性（未连接为空）。 */
+  get negotiatedFeatures(): readonly BrokerFeature[] {
+    return [...this.negotiated]
   }
 
   get state(): BrokerClientState {
@@ -450,23 +517,50 @@ export class BrokerClient {
     }
   }
 
-  /** 当前连接协商出的 feature（chat.v2 等）；重连时由升级握手重新设置。 */
-  get features(): readonly string[] {
-    return this.negotiatedFeatures
-  }
-
   /** 只有协商了 chat.v2 且 broker 带 root 时才声明/处理 chat 能力。 */
   get chatCapable(): boolean {
-    return this.chat !== null && this.negotiatedFeatures.includes('chat.v2')
-  }
-
-  setNegotiatedFeatures(features: readonly string[]): void {
-    this.negotiatedFeatures = [...features]
+    return this.chat !== null && this.hasFeature('chat.v2')
   }
 
   /** 仅供测试/嵌入式：直接驱动 chat op。 */
   get chatManager(): ChatManager | null {
     return this.chat
+  }
+
+  private hasFeature(feature: BrokerFeature): boolean {
+    return this.negotiated.includes(feature)
+  }
+
+  private requireFeature(feature: BrokerFeature): void {
+    if (!this.hasFeature(feature)) {
+      throw new BrokerRequestError(
+        'BAD_REQUEST',
+        `op requires negotiated feature ${feature} (connection did not negotiate it)`,
+      )
+    }
+  }
+
+  /** 升级握手请求的候选特性。chat.v2 只在本 broker 具备 chat 能力时请求。 */
+  private requestedFeatures(): BrokerFeature[] {
+    const features: BrokerFeature[] = []
+    if (this.agentConfig !== null) features.push('agentConfig.v1')
+    if (this.engines !== null) features.push('engines.v1')
+    if (this.chatSupported && this.chat !== null) features.push('chat.v2')
+    return features
+  }
+
+  private requireEngines(): EngineManager {
+    if (this.engines === null) {
+      throw new BrokerRequestError('INTERNAL', 'engine management requires a broker root directory')
+    }
+    return this.engines
+  }
+
+  private requireAgentConfig(): AgentConfigManager {
+    if (this.agentConfig === null) {
+      throw new BrokerRequestError('INTERNAL', 'agent config requires a broker root directory')
+    }
+    return this.agentConfig
   }
 
   start(): void {
@@ -542,12 +636,17 @@ export class BrokerClient {
   private connect(): void {
     if (this.stopping) return
 
+    const requested = this.requestedFeatures()
+    this.negotiated = []
     let ws: WebSocket
     let url: string
     try {
       url = brokerUrl(this.gatewayUrl)
       ws = new WebSocket(url, {
-        headers: { Authorization: `Bearer ${this.deviceId}.${this.credentials.deviceSecret}` },
+        headers: {
+          Authorization: `Bearer ${this.deviceId}.${this.credentials.deviceSecret}`,
+          ...(requested.length > 0 ? { [FEATURE_HEADER]: formatFeatureHeader(requested) } : {}),
+        },
         perMessageDeflate: false,
         maxPayload: MAX_TEXT_FRAME_BYTES,
         ...(url.startsWith('wss:')
@@ -565,6 +664,17 @@ export class BrokerClient {
 
     this.ws = ws
     this.isOpen = false
+
+    // 101 响应头里带回双方交集；协商结果绑定当前连接，不支持该头即为空（旧 gateway）。
+    ws.on('upgrade', (response: import('node:http').IncomingMessage) => {
+      if (this.ws !== ws) return
+      const raw = response.headers[FEATURE_HEADER]
+      const value = Array.isArray(raw) ? raw.join(',') : raw
+      this.negotiated = parseFeatureHeader(value ?? null)
+      if (this.negotiated.length > 0) {
+        this.logger.debug(`feature negotiation: ${this.negotiated.join(',')}`)
+      }
+    })
 
     ws.on('open', () => {
       if (this.ws !== ws) return
@@ -611,6 +721,9 @@ export class BrokerClient {
   }
 
   private async buildHelloBody(): Promise<BrokerReqBody<'hello'>> {
+    // 首次 hello 前扫描已安装引擎版本；之后安装状态由安装器维护。
+    await this.engines?.scan()
+
     let tools: DeviceTools
     try {
       tools =
@@ -639,7 +752,7 @@ export class BrokerClient {
       tailnet = null
     }
 
-    return {
+    return buildBrokerHelloBody(this.negotiated, {
       protocol: PROTOCOL_VERSION,
       version: this.version,
       hostname: this.hostname,
@@ -647,13 +760,14 @@ export class BrokerClient {
       arch: this.arch,
       home: this.home,
       tools,
-      // Phase C：只有升级握手协商到 chat.v2 才声明 chat（旧 gateway 不会回该头）。
-      caps: this.chatCapable ? ['fs', 'git', 'chat'] : ['fs', 'git'],
+      // chat 能力由 chatSupported + 升级握手协商决定；buildBrokerHelloBody 按协商结果追加。
+      caps: ['fs', 'git'],
       tailnet,
       ...(this.pendingUpdateReceipt !== null
         ? { update: this.pendingUpdateReceipt.receipt }
         : {}),
-    }
+      ...(this.engines !== null ? { engines: this.engines.status() } : {}),
+    })
   }
 
   private onHelloAccepted(response: BrokerResBody<'hello'>): void {
@@ -682,6 +796,9 @@ export class BrokerClient {
     this.rescheduleHeartbeat()
     this.onReady?.({ connGen: this.connGen, configRev: this.configRev })
     this.sendEvent('config.applied', { rev: this.configRev })
+    if (this.engines !== null && this.hasFeature('engines.v1')) {
+      this.sendEvent('engines.status', { engines: this.engines.status() })
+    }
   }
 
   private onHelloRejected(error: unknown): void {
@@ -714,6 +831,7 @@ export class BrokerClient {
 
   private onConnectionClosed(code: number, reason: string): void {
     this.isOpen = false
+    this.negotiated = []
     this.clearHeartbeatTimer()
     this.rejectPending(
       'BROKER_DISCONNECTED',
@@ -1065,6 +1183,42 @@ export class BrokerClient {
       case 'git.checkout':
         await this.git.checkout(frame.body)
         return {}
+      case 'engines.ensure': {
+        this.requireFeature('engines.v1')
+        await this.requireEngines().ensure(frame.body.engine, frame.body.version)
+        return {}
+      }
+      case 'agentConfig.apply': {
+        this.requireFeature('agentConfig.v1')
+        const agentConfig = this.requireAgentConfig()
+        const body = frame.body
+        // ACK 先回，实际应用（含 blob 拉取与渲染）在后台完成，结果经 applied 事件上报。
+        setImmediate(() => {
+          void agentConfig
+            .apply(body)
+            .then(applied => {
+              if (this.hasFeature('agentConfig.v1')) {
+                this.sendEvent('agentConfig.applied', applied)
+              }
+            })
+            .catch((error: unknown) => {
+              this.logger.warn(`agent config apply failed: ${(error as Error).message}`)
+            })
+        })
+        return {}
+      }
+      case 'agentConfig.scan': {
+        this.requireFeature('agentConfig.v1')
+        return this.requireAgentConfig().scan()
+      }
+      case 'agentConfig.scanBlobGet': {
+        this.requireFeature('agentConfig.v1')
+        return this.requireAgentConfig().scanBlobGet(frame.body)
+      }
+      case 'agentConfig.modelTest': {
+        this.requireFeature('agentConfig.v1')
+        return this.requireAgentConfig().modelTest()
+      }
       default:
         // chat.* 只在协商 chat.v2 后生效；旧 gateway 不会转发这些 op。
         if (frame.op.startsWith('chat.')) {
@@ -1112,7 +1266,13 @@ export class BrokerClient {
     this.heartbeatInFlight = true
     try {
       const metrics = await collectMetrics()
-      await this.request('heartbeat', { metrics })
+      await this.request(
+        'heartbeat',
+        buildBrokerHeartbeatBody(this.negotiated, {
+          metrics,
+          ...(this.engines !== null ? { engines: this.engines.status() } : {}),
+        }),
+      )
     } catch (error) {
       this.logger.warn(`heartbeat failed: ${(error as Error).message}`)
     } finally {

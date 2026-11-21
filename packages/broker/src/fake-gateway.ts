@@ -3,12 +3,17 @@ import { createServer as createHttpsServer, type Server as HttpsServer } from 'n
 import type { AddressInfo } from 'node:net'
 
 import {
+  FEATURE_HEADER,
+  MAX_AGENT_BLOB_CHUNK_BYTES,
   decodeTerminalFrame,
   encodeTerminalFrame,
   enrollRequestSchema,
   enrollResponseSchema,
+  formatFeatureHeader,
+  negotiateFeatures,
   parseBrokerFrame,
   parseBrokerResponse,
+  parseFeatureHeader,
   type BrokerEvtOp,
   type BrokerEventFrame,
   type BrokerFrame,
@@ -45,6 +50,8 @@ export interface FakeGatewayOptions {
   /** 自定义 hello 应答（默认用 helloConfig 与递增 connGen）。 */
   helloHandler?: (hello: BrokerReqBody<'hello'>, attempt: number) => HelloOutcome
   ackHeartbeats?: boolean
+  /** 新 gateway：在 101 响应头回这些特性（与 broker 请求求交集由测试自行给定）。 */
+  features?: string[]
 }
 
 /** 测试用 broker 制品三件套。 */
@@ -296,6 +303,31 @@ export class FakeConnection {
       if (this.gateway.ackHeartbeats) this.sendResponse(frame.id, { ok: true, body: {} })
       return
     }
+    if (frame.op === 'agentConfig.blobGet') {
+      const { sha256, offset, length } = frame.body
+      const content = this.gateway.blobs.get(sha256)
+      if (content === undefined) {
+        this.sendResponse(frame.id, {
+          ok: false,
+          error: { code: 'NOT_FOUND', message: `blob not found: ${sha256}` },
+        })
+        return
+      }
+      const start = Math.min(offset, content.byteLength)
+      const end = Math.min(
+        start + Math.min(length, MAX_AGENT_BLOB_CHUNK_BYTES),
+        content.byteLength,
+      )
+      this.sendResponse(frame.id, {
+        ok: true,
+        body: {
+          data: content.subarray(start, end).toString('base64'),
+          eof: end >= content.byteLength,
+          totalSize: content.byteLength,
+        },
+      })
+      return
+    }
     this.sendResponse(frame.id, {
       ok: false,
       error: { code: 'BAD_REQUEST', message: `unexpected broker-initiated req: ${frame.op}` },
@@ -334,6 +366,11 @@ export class FakeGateway {
   readonly enrollRequests: EnrollRequest[] = []
   readonly artifacts = new Map<string, FakeArtifact>()
   readonly artifactRequests: FakeArtifactRequest[] = []
+  /** agentConfig.blobGet 提供的 blob（sha256 → 内容）。 */
+  readonly blobs = new Map<string, Buffer>()
+  features: string[] = []
+  /** 记录 broker 请求头里的特性（未带为 null）。 */
+  featureRequests: (string | null)[] = []
   helloConfig: BrokerResBody<'hello'>['config'] = {
     rev: 1,
     params: { heartbeatIntervalMs: 60_000 },
@@ -352,7 +389,13 @@ export class FakeGateway {
     this.deviceSecret = options.deviceSecret ?? 'secret-test-1'
     this.ackHeartbeats = options.ackHeartbeats ?? true
     this.tlsOptions = options.tls
+    this.features = [...(options.features ?? [])]
     if (options.helloHandler !== undefined) this.helloHandler = options.helloHandler
+  }
+
+  /** 注册供 broker 经 agentConfig.blobGet 拉取的内容。 */
+  setBlob(sha256: string, content: Buffer | string): void {
+    this.blobs.set(sha256, Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8'))
   }
 
   get url(): string {
@@ -386,8 +429,19 @@ export class FakeGateway {
         ? createHttpsServer({ key: this.tlsOptions.key, cert: this.tlsOptions.cert }, handler)
         : createServer(handler)
     const wss = new WebSocketServer({ noServer: true })
+    wss.on('headers', (headers, request) => {
+      if (this.features.length === 0) return
+      const header = request.headers[FEATURE_HEADER]
+      const requested = parseFeatureHeader(Array.isArray(header) ? header.join(',') : (header ?? null))
+      const negotiated = negotiateFeatures(requested, this.features)
+      headers.push(`${FEATURE_HEADER}: ${formatFeatureHeader(negotiated)}`)
+    })
 
     server.on('upgrade', (request, socket, head) => {
+      const featureHeader = request.headers[FEATURE_HEADER]
+      this.featureRequests.push(
+        Array.isArray(featureHeader) ? featureHeader.join(',') : (featureHeader ?? null),
+      )
       let pathname = '/'
       try {
         pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname

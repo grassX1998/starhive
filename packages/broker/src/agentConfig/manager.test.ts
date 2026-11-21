@@ -1,0 +1,584 @@
+import { createHash } from 'node:crypto'
+import { createServer, type Server } from 'node:http'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import {
+  MAX_AGENT_INLINE_CONTENT_BYTES,
+  MAX_TEXT_FRAME_BYTES,
+  utf8ByteLength,
+  type EffectiveAgentConfig,
+} from '@starhive/protocol'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import type { EngineManager } from '../engines/installer.js'
+import { silentLogger } from '../log.js'
+import { createAgentConfigManager, sha256Of, type AgentConfigManager } from './manager.js'
+
+const temps: string[] = []
+const servers: Server[] = []
+
+async function tempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'starhive-agentcfg-'))
+  temps.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  await Promise.all(
+    servers.splice(0).map(
+      server =>
+        new Promise<void>(resolve => {
+          server.closeAllConnections()
+          server.close(() => resolve())
+        }),
+    ),
+  )
+  await Promise.all(temps.splice(0).map(dir => rm(dir, { recursive: true, force: true })))
+})
+
+function sha256(data: string | Buffer): string {
+  return createHash('sha256').update(data).digest('hex')
+}
+
+function makeConfig(rev: number, overrides: Partial<EffectiveAgentConfig> = {}): EffectiveAgentConfig {
+  return {
+    rev,
+    updatedAt: '2026-11-21T00:00:00.000Z',
+    deviceId: 'device-1',
+    model: {
+      name: 'magpie',
+      baseUrl: 'https://magpie.example',
+      keySecret: { secretId: 'magpie-key' },
+      defaultModels: { claude: 'group/claude', codex: 'group/codex', opencode: 'group/opencode' },
+    },
+    instructions: { text: 'global instructions' },
+    engines: {
+      claude: { enabled: true },
+      codex: { enabled: true },
+      opencode: { enabled: true },
+    },
+    skills: [],
+    mcp: [],
+    agents: [],
+    ...overrides,
+  }
+}
+
+function readyEngines(
+  status: { status: 'ready' | 'missing' | 'installing' | 'failed'; activeVersion?: string } = {
+    status: 'ready',
+    activeVersion: '2.1.330',
+  },
+): Pick<EngineManager, 'statusOf' | 'installed'> {
+  return {
+    statusOf: () => ({ ...status }),
+    installed: () =>
+      status.activeVersion === undefined
+        ? null
+        : { version: status.activeVersion, binPath: '/usr/bin/true' },
+  }
+}
+
+function blobGetterFrom(blobs: Map<string, Buffer>) {
+  const calls: { sha256: string; offset: number; length: number }[] = []
+  const getter = async (sha256: string, offset: number, length: number) => {
+    calls.push({ sha256, offset, length })
+    const content = blobs.get(sha256)
+    if (content === undefined) {
+      throw new Error(`blob not found: ${sha256}`)
+    }
+    const end = Math.min(offset + length, content.byteLength)
+    return {
+      data: content.subarray(offset, end).toString('base64'),
+      eof: end >= content.byteLength,
+      totalSize: content.byteLength,
+    }
+  }
+  return { getter, calls }
+}
+
+function makeManager(options: {
+  root: string
+  home?: string
+  engines?: Pick<EngineManager, 'statusOf' | 'installed'>
+  blobs?: Map<string, Buffer>
+  modelTestFetch?: typeof fetch
+}): { manager: AgentConfigManager; calls: { sha256: string; offset: number; length: number }[] } {
+  const { getter, calls } = blobGetterFrom(options.blobs ?? new Map())
+  const manager = createAgentConfigManager({
+    root: options.root,
+    ...(options.home !== undefined ? { home: options.home } : {}),
+    engines: options.engines ?? readyEngines(),
+    requestBlob: getter,
+    logger: silentLogger,
+    ...(options.modelTestFetch !== undefined ? { modelTestFetch: options.modelTestFetch } : {}),
+  })
+  return { manager, calls }
+}
+
+async function readState(root: string, rev: number, path: string): Promise<string> {
+  return readFile(join(root, 'state', 'agent-config', String(rev), path), 'utf8')
+}
+
+describe('agent config apply', () => {
+  it('原子切换 current 指针并渲染三引擎目录；密钥只进内存 env', async () => {
+    const root = await tempDir()
+    const { manager } = makeManager({ root })
+    const applied = await manager.apply({
+      deliveryId: 'd1',
+      config: makeConfig(1),
+      secrets: { 'magpie-key': 'SENTINEL-KEY' },
+    })
+    expect(applied).toEqual({ deliveryId: 'd1', rev: 1, ok: true })
+    expect(manager.currentRev()).toBe(1)
+    expect(await readFile(join(root, 'state', 'agent-config', 'current'), 'utf8')).toBe('1\n')
+
+    const claudeConfig = await readState(root, 1, 'claude/CLAUDE.md')
+    expect(claudeConfig).toContain('global instructions')
+    const codexToml = await readState(root, 1, 'codex/config.toml')
+    expect(codexToml).toContain('model_provider = "magpie"')
+    const opencodeJson = await readState(root, 1, 'opencode/opencode.json')
+    expect(opencodeJson).toContain('@opencode/ai/providers/anthropic-compatible')
+
+    for (const directory of ['claude', 'codex', 'opencode']) {
+      const entries = await readdir(join(root, 'state', 'agent-config', '1', directory), {
+        recursive: true,
+      })
+      for (const entry of entries) {
+        const text = await readFile(
+          join(root, 'state', 'agent-config', '1', directory, entry),
+          'utf8',
+        ).catch(() => '')
+        expect(text).not.toContain('SENTINEL-KEY')
+      }
+    }
+
+    const runtime = await manager.resolve('codex')
+    expect('unavailable' in runtime).toBe(false)
+    if (!('unavailable' in runtime)) {
+      expect(runtime.configRev).toBe(1)
+      expect(runtime.version).toBe('2.1.330')
+      expect(runtime.env.MAGPIE_API_KEY).toBe('SENTINEL-KEY')
+      expect(runtime.configDir).toBe(join(root, 'state', 'agent-config', '1', 'codex'))
+      expect(runtime.model).toBe('group/codex')
+    }
+  })
+
+  it('分块拉取 blob 并校验 sha256；篡改时失败且保留旧配置', async () => {
+    const root = await tempDir()
+    const bigText = `${'A'.repeat(600 * 1024)}TAIL-MARKER`
+    const blobs = new Map([[sha256Of(bigText), Buffer.from(bigText, 'utf8')]])
+    const { manager, calls } = makeManager({ root, blobs })
+    await manager.apply({ deliveryId: 'd1', config: makeConfig(1), secrets: {} })
+
+    const rev2 = makeConfig(2, {
+      instructions: { text: { blob: sha256Of(bigText), size: Buffer.byteLength(bigText) } },
+    })
+    const applied = await manager.apply({ deliveryId: 'd2', config: rev2, secrets: {} })
+    expect(applied).toEqual({ deliveryId: 'd2', rev: 2, ok: true })
+    expect(calls.length).toBeGreaterThan(1)
+    expect(await readState(root, 2, 'claude/CLAUDE.md')).toContain('TAIL-MARKER')
+
+    // 篡改：same sha 但内容不同 → 校验失败，current 保持在 2。
+    const tampered = Buffer.from(bigText, 'utf8')
+    tampered[0] = 0x42
+    const badBlobs = new Map([[sha256Of(bigText), tampered]])
+    const { manager: badManager } = makeManager({ root, blobs: badBlobs })
+    const rev3 = makeConfig(3, {
+      instructions: { text: { blob: sha256Of(bigText), size: Buffer.byteLength(bigText) } },
+    })
+    const failed = await badManager.apply({ deliveryId: 'd3', config: rev3, secrets: {} })
+    expect(failed.ok).toBe(false)
+    if (!failed.ok) {
+      expect(failed.error.kind).toBe('network')
+      expect(failed.error.message).not.toContain('SENTINEL')
+    }
+    expect(await readFile(join(root, 'state', 'agent-config', 'current'), 'utf8')).toBe('2\n')
+    await expect(readState(root, 3, 'claude/CLAUDE.md')).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('失败时保留旧 current，且不留下半成品目录', async () => {
+    const root = await tempDir()
+    const { manager } = makeManager({ root })
+    await manager.apply({ deliveryId: 'd1', config: makeConfig(1), secrets: {} })
+    const applied = await manager.apply({
+      deliveryId: 'd2',
+      config: makeConfig(2),
+      secrets: { 'unknown-secret': 'x' },
+    })
+    expect(applied.ok).toBe(false)
+    expect(manager.currentRev()).toBe(1)
+    const names = await readdir(join(root, 'state', 'agent-config'))
+    expect(names.sort()).toEqual(['1', 'current'])
+  })
+
+  it('同 rev 只轮换密钥时复用渲染结果', async () => {
+    const root = await tempDir()
+    const { manager } = makeManager({ root })
+    await manager.apply({ deliveryId: 'd1', config: makeConfig(1), secrets: { 'magpie-key': 'OLD' } })
+    const before = await readState(root, 1, 'claude/CLAUDE.md')
+    await manager.apply({ deliveryId: 'd2', config: makeConfig(1), secrets: { 'magpie-key': 'NEW' } })
+    expect(await readState(root, 1, 'claude/CLAUDE.md')).toBe(before)
+    const runtime = await manager.resolve('claude')
+    if (!('unavailable' in runtime)) {
+      expect(runtime.env.ANTHROPIC_AUTH_TOKEN).toBe('NEW')
+    }
+  })
+
+  it('重启后从 current/meta.json 恢复配置（缺密钥时报 missing-secret）', async () => {
+    const root = await tempDir()
+    const { manager } = makeManager({ root })
+    await manager.apply({ deliveryId: 'd1', config: makeConfig(1), secrets: { 'magpie-key': 'K' } })
+
+    const { manager: restarted } = makeManager({ root })
+    const unavailable = await restarted.resolve('claude')
+    expect('unavailable' in unavailable).toBe(true)
+    if ('unavailable' in unavailable) {
+      expect(unavailable.unavailable.reason).toBe('missing-secret')
+    }
+    expect(restarted.currentRev()).toBe(1)
+  })
+})
+
+describe('agent runtime provider', () => {
+  it('引擎未安装 / 安装中 / 安装失败', async () => {
+    const root = await tempDir()
+    const { manager: missing } = makeManager({
+      root,
+      engines: readyEngines({ status: 'missing' }),
+    })
+    const missingResult = await missing.resolve('claude')
+    expect('unavailable' in missingResult && missingResult.unavailable.reason).toBe('not-installed')
+
+    const { manager: installing } = makeManager({
+      root,
+      engines: readyEngines({ status: 'installing', activeVersion: undefined }),
+    })
+    const installingResult = await installing.resolve('claude')
+    expect('unavailable' in installingResult && installingResult.unavailable.reason).toBe(
+      'installing',
+    )
+
+    const { manager: failed } = makeManager({
+      root,
+      engines: readyEngines({ status: 'failed' }),
+    })
+    const failedResult = await failed.resolve('claude')
+    expect('unavailable' in failedResult && failedResult.unavailable.reason).toBe('install-failed')
+  })
+
+  it('无配置 / 引擎被停用 / 缺模型密钥', async () => {
+    const root = await tempDir()
+    const { manager } = makeManager({ root })
+    const noConfig = await manager.resolve('claude')
+    expect('unavailable' in noConfig && noConfig.unavailable.reason).toBe('no-config')
+
+    const disabled = makeConfig(1)
+    disabled.engines.codex = { enabled: false }
+    await manager.apply({ deliveryId: 'd1', config: disabled, secrets: { 'magpie-key': 'K' } })
+    const disabledResult = await manager.resolve('codex')
+    expect('unavailable' in disabledResult && disabledResult.unavailable.reason).toBe('no-config')
+
+    const root2 = await tempDir()
+    const { manager: noSecret } = makeManager({ root: root2 })
+    await noSecret.apply({ deliveryId: 'd2', config: makeConfig(1), secrets: {} })
+    const missingSecret = await noSecret.resolve('claude')
+    expect('unavailable' in missingSecret && missingSecret.unavailable.reason).toBe(
+      'missing-secret',
+    )
+  })
+})
+
+describe('agent config scan', () => {
+  async function writeFixtureHome(home: string): Promise<string> {
+    const claude = join(home, '.claude')
+    const codex = join(home, '.codex')
+    const opencode = join(home, '.config', 'opencode')
+    await mkdir(join(claude, 'skills', 'commit-zh', 'scripts'), { recursive: true })
+    await mkdir(join(claude, 'agents'), { recursive: true })
+    await mkdir(join(claude, 'plugins', 'bar'), { recursive: true })
+    await mkdir(join(codex, 'skills', '.system', 'builtin'), { recursive: true })
+    await mkdir(join(codex, 'agents'), { recursive: true })
+    await mkdir(join(opencode, 'skills', 'oc-skill'), { recursive: true })
+    await mkdir(join(opencode, 'agents'), { recursive: true })
+
+    const bigBody = `${'B'.repeat(MAX_AGENT_INLINE_CONTENT_BYTES + 1024)}END-MARKER`
+    await writeFile(
+      join(claude, 'skills', 'commit-zh', 'SKILL.md'),
+      `---\nname: commit-zh\ndescription: Chinese commits\n---\n\n${bigBody}\n`,
+    )
+    const script = '#!/bin/sh\necho committed\n'
+    await writeFile(join(claude, 'skills', 'commit-zh', 'scripts', 'run.sh'), script, {
+      mode: 0o755,
+    })
+    await writeFile(
+      join(claude, 'agents', 'oracle.md'),
+      '---\nname: oracle\ndescription: Review agent\ntools: Read, Grep\n---\n\nBe careful.\n',
+    )
+    await writeFile(join(claude, 'CLAUDE.md'), 'Claude global instructions\n')
+    await writeFile(
+      join(claude, 'settings.json'),
+      JSON.stringify({
+        env: {
+          ANTHROPIC_BASE_URL: 'https://magpie.example',
+          ANTHROPIC_AUTH_TOKEN: 'SENTINEL-CLAUDE-TOKEN',
+          ANTHROPIC_MODEL: 'group/main',
+        },
+        hooks: { Stop: [] },
+        enabledPlugins: { 'plugin-market@foo': true },
+      }),
+    )
+    await writeFile(
+      join(home, '.claude.json'),
+      JSON.stringify({
+        mcpServers: {
+          wolai: {
+            command: 'node',
+            args: ['wolai.mjs'],
+            env: { WOLAI_TOKEN: 'SENTINEL-MCP-TOKEN', WOLAI_BASE: 'https://wolai.example' },
+          },
+          remote: {
+            type: 'http',
+            url: 'https://remote.example/mcp',
+            headers: { Authorization: 'Bearer SENTINEL-HEADER', 'X-Trace': 'trace' },
+          },
+        },
+      }),
+    )
+
+    await writeFile(join(codex, 'AGENTS.md'), 'Codex global instructions\n')
+    await writeFile(
+      join(codex, 'config.toml'),
+      [
+        'model = "group/codex"',
+        'model_provider = "magpie"',
+        '',
+        '[model_providers.magpie]',
+        'name = "magpie"',
+        'base_url = "https://magpie.example/v1"',
+        'env_key = "MAGPIE_API_KEY"',
+        '',
+        '[mcp_servers.stub]',
+        'command = "node"',
+        'args = ["stub.mjs"]',
+        'env_vars = ["STUB_TOKEN"]',
+        '',
+        '[mcp_servers.remote]',
+        'url = "https://remote.example/mcp"',
+        'bearer_token_env_var = "REMOTE_TOKEN"',
+        '',
+      ].join('\n'),
+    )
+    await writeFile(
+      join(codex, 'skills', '.system', 'builtin', 'SKILL.md'),
+      '---\nname: builtin\ndescription: builtin\n---\n\nhidden\n',
+    )
+    await writeFile(
+      join(codex, 'agents', 'reviewer.toml'),
+      'name = "reviewer"\ndescription = "Codex reviewer"\ndeveloper_instructions = "Review."\n',
+    )
+
+    await writeFile(join(opencode, 'AGENTS.md'), 'OpenCode global instructions\n')
+    await writeFile(
+      join(opencode, 'opencode.json'),
+      JSON.stringify({
+        providers: {
+          magpie: {
+            package: '@opencode/ai/providers/anthropic-compatible',
+            env: ['MAGPIE_KEY'],
+            settings: { baseURL: 'https://magpie.example' },
+            models: { 'group/opencode': { name: 'group/opencode' } },
+          },
+        },
+        mcp: {
+          servers: {
+            local: { type: 'local', command: ['node', 'local.mjs'], environment: { TOKEN: '{env:LOCAL_TOKEN}' } },
+            remote: { type: 'remote', url: 'https://remote.example/mcp', headers: { Authorization: '{env:REMOTE_TOKEN}' } },
+          },
+        },
+        agent: { 'oc-agent': { description: 'OpenCode agent', mode: 'subagent' } },
+        plugin: ['some-plugin'],
+      }),
+    )
+    await writeFile(
+      join(opencode, 'skills', 'oc-skill', 'SKILL.md'),
+      '---\nname: oc-skill\ndescription: OpenCode skill\n---\n\ndo it\n',
+    )
+    await writeFile(
+      join(opencode, 'agents', 'oc-agent.md'),
+      '---\ndescription: OpenCode agent\nmode: subagent\n---\n\nDo the thing.\n',
+    )
+    return bigBody
+  }
+
+  it('只读扫描本机配置：密钥只标 needsSecret、插件跳过、大正文进 blob、帧在预算内', async () => {
+    const root = await tempDir()
+    const home = await tempDir()
+    const bigBody = await writeFixtureHome(home)
+    const { manager } = makeManager({ root, home })
+
+    const scan = await manager.scan()
+    const serialized = JSON.stringify(scan)
+    expect(serialized).not.toContain('SENTINEL-CLAUDE-TOKEN')
+    expect(serialized).not.toContain('SENTINEL-MCP-TOKEN')
+    expect(serialized).not.toContain('SENTINEL-HEADER')
+    expect(utf8ByteLength(JSON.stringify({ t: 'res', id: 0, ok: true, body: scan }))).toBeLessThan(
+      MAX_TEXT_FRAME_BYTES,
+    )
+
+    expect(scan.model).toMatchObject({
+      baseUrl: 'https://magpie.example',
+      needsSecret: true,
+    })
+    expect(scan.plugins.map(item => item.name).sort()).toEqual([
+      'bar',
+      'plugin-market@foo',
+      'some-plugin',
+    ])
+    expect(scan.hooks.map(item => item.name)).toContain('Stop')
+    expect(scan.agents.map(item => item.name).sort()).toEqual(['oc-agent', 'oracle', 'reviewer'])
+
+    const claudeSkill = scan.skills.find(skill => skill.name === 'commit-zh')
+    expect(claudeSkill).toBeDefined()
+    expect(typeof claudeSkill!.body).toBe('object')
+    const bodyRef = claudeSkill!.body as { blob: string; size: number }
+    expect(bodyRef.size).toBeGreaterThan(MAX_AGENT_INLINE_CONTENT_BYTES)
+
+    // 分块拉回大正文，末尾 marker 必须原样返回。
+    const chunks: string[] = []
+    let offset = 0
+    for (;;) {
+      const chunk = await manager.scanBlobGet({
+        scanId: scan.scanId,
+        sha256: bodyRef.blob,
+        offset,
+        length: 512 * 1024,
+      })
+      chunks.push(chunk.data)
+      offset += Buffer.from(chunk.data, 'base64').byteLength
+      if (chunk.eof) break
+    }
+    const body = Buffer.concat(chunks.map(chunk => Buffer.from(chunk, 'base64'))).toString('utf8')
+    expect(body).toBe(`\n${bigBody}`)
+    expect(sha256(body)).toBe(bodyRef.blob)
+
+    const file = claudeSkill!.files.find(item => item.path === 'scripts/run.sh')
+    expect(file).toBeDefined()
+    expect(file!.executable).toBe(true)
+    const fileChunk = await manager.scanBlobGet({
+      scanId: scan.scanId,
+      sha256: file!.sha256,
+      offset: 0,
+      length: 4096,
+    })
+    expect(Buffer.from(fileChunk.data, 'base64').toString('utf8')).toBe(
+      '#!/bin/sh\necho committed\n',
+    )
+
+    // 内置 .system skill 必须跳过。
+    expect(scan.skills.some(skill => skill.name === 'builtin')).toBe(false)
+
+    // 密钥字段只标 needsSecret。
+    const wolai = scan.mcp.find(server => server.name === 'wolai')
+    expect(wolai?.transport.type).toBe('stdio')
+    if (wolai?.transport.type === 'stdio') {
+      const token = wolai.transport.env?.find(item => item.key === 'WOLAI_TOKEN')
+      const base = wolai.transport.env?.find(item => item.key === 'WOLAI_BASE')
+      expect(token?.value).toEqual({ needsSecret: true })
+      expect(base?.value).toEqual({ literal: 'https://wolai.example' })
+    }
+    const remote = scan.mcp.find(server => server.name === 'remote')
+    if (remote?.transport.type === 'http') {
+      expect(remote.transport.headers?.find(item => item.key === 'Authorization')?.value).toEqual({
+        needsSecret: true,
+      })
+    }
+    const stub = scan.mcp.find(server => server.name === 'stub')
+    if (stub?.transport.type === 'stdio') {
+      expect(stub.transport.env?.find(item => item.key === 'STUB_TOKEN')?.value).toEqual({
+        needsSecret: true,
+      })
+    }
+    const ocLocal = scan.mcp.find(server => server.name === 'local')
+    if (ocLocal?.transport.type === 'stdio') {
+      expect(ocLocal.transport.env?.find(item => item.key === 'TOKEN')?.value).toEqual({
+        needsSecret: true,
+      })
+    }
+
+    await expect(
+      manager.scanBlobGet({ scanId: 'scan-missing', sha256: bodyRef.blob, offset: 0, length: 1 }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+  })
+})
+
+describe('agent config model test', () => {
+  async function serveModel(handler: (path: string, body: string, headers: Record<string, string | string[] | undefined>) => { status: number; body: string }): Promise<string> {
+    let capturedPath = ''
+    const server = createServer((request, response) => {
+      let body = ''
+      request.on('data', chunk => {
+        body += chunk
+      })
+      request.on('end', () => {
+        capturedPath = request.url ?? ''
+        const result = handler(capturedPath, body, request.headers)
+        response.writeHead(result.status, { 'content-type': 'application/json' })
+        response.end(result.body)
+      })
+    })
+    servers.push(server)
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  }
+
+  it('成功时返回 ok 与延迟；鉴权失败映射 auth', async () => {
+    let seenPath = ''
+    let seenBody = ''
+    let seenKey = ''
+    const base = await serveModel((path, body, headers) => {
+      seenPath = path
+      seenBody = body
+      seenKey = String(headers['x-api-key'] ?? '')
+      return { status: 200, body: '{"id":"msg_1"}' }
+    })
+    const root = await tempDir()
+    const config = makeConfig(1)
+    config.model = {
+      name: 'magpie',
+      baseUrl: base,
+      keySecret: { secretId: 'magpie-key' },
+      defaultModels: { claude: 'group/main' },
+    }
+    const { manager } = makeManager({ root })
+    await manager.apply({ deliveryId: 'd1', config, secrets: { 'magpie-key': 'SENTINEL-KEY' } })
+    const result = await manager.modelTest()
+    expect(result.ok).toBe(true)
+    expect(result.latencyMs).toBeGreaterThanOrEqual(0)
+    expect(seenPath).toBe('/v1/messages')
+    expect(seenKey).toBe('SENTINEL-KEY')
+    expect(JSON.parse(seenBody)).toMatchObject({ model: 'group/main', max_tokens: 1 })
+    expect(JSON.stringify(result)).not.toContain('SENTINEL-KEY')
+  })
+
+  it('401 映射 auth，且错误信息不含密钥', async () => {
+    const base = await serveModel(() => ({ status: 401, body: '{"error":"invalid api key"}' }))
+    const root = await tempDir()
+    const config = makeConfig(1)
+    config.model = {
+      name: 'magpie',
+      baseUrl: base,
+      keySecret: { secretId: 'magpie-key' },
+      defaultModels: { claude: 'group/main' },
+    }
+    const { manager } = makeManager({ root })
+    await manager.apply({ deliveryId: 'd1', config, secrets: { 'magpie-key': 'SENTINEL-KEY' } })
+    const result = await manager.modelTest()
+    expect(result.ok).toBe(false)
+    expect(result.kind).toBe('auth')
+    expect(JSON.stringify(result)).not.toContain('SENTINEL-KEY')
+  })
+})
