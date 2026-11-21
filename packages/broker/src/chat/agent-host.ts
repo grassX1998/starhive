@@ -59,7 +59,7 @@ import {
   type ReconstructedChat,
 } from './log.js'
 import { chatSocketPath } from './socket-path.js'
-import { createStubAdapter } from './stub-adapter.js'
+import { createEngineAdapter } from './adapters/index.js'
 import {
   decodeHostLines,
   encodeHostLine,
@@ -468,7 +468,7 @@ class AgentHostRuntime {
     if (this.meta === null || this.state === null) return
     if (this.adapter !== null || this.adapterStarted) return
     this.adapterStarted = true
-    const factory = this.options.adapterFactory ?? createStubAdapter
+    const factory = this.options.adapterFactory ?? createEngineAdapter
     const adapter = factory(this.meta.engine)
     this.adapter = adapter
     try {

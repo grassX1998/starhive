@@ -130,10 +130,10 @@ export interface BrokerChatOptions {
 }
 
 /**
- * 真实三引擎适配器（W3）落地后翻为 true（或由 `createBroker({chatSupported})` 覆盖）。
+ * 真实三引擎适配器已就绪，默认开启 chat.v2 协商（可由 `createBroker({chatSupported})` 覆盖）。
  * 只有为 true 时升级握手才请求 `chat.v2`。
  */
-export const DEFAULT_CHAT_SUPPORTED = false
+export const DEFAULT_CHAT_SUPPORTED = true
 
 export interface BrokerClientOptions {
   credentials: Credentials
