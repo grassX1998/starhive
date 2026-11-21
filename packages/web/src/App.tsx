@@ -20,6 +20,7 @@ import { ApiClient, fileToBase64, fileToText, isApiError } from './api/client'
 import type { BrokerConfigParams } from './api/types'
 import { AddDeviceDialog } from './components/AddDeviceDialog'
 import { AgentConfigView } from './components/agent/AgentConfigView'
+import type { AgentSection } from './components/agent/agentModel'
 import { CommandPalette } from './components/CommandPalette'
 import { ContextMenu, type MenuEntry, type MenuState } from './components/ContextMenu'
 import { DeviceInfoDialog } from './components/DeviceInfoDialog'
@@ -91,6 +92,7 @@ import {
   readWorkspaces,
   writeAckedUpdates,
   writeActive,
+  writeAgentConfigSection,
   writeCwd,
   writeMigrationMarker,
   writeProjectHints,
@@ -256,7 +258,8 @@ export function App(props: AppProps): ReactNode {
     return true
   }, [])
 
-  const openAgentConfig = useCallback((): void => {
+  const openAgentConfig = useCallback((section?: AgentSection): void => {
+    if (section !== undefined) writeAgentConfigSection(section)
     wsDispatch({ type: 'activate-agent-config' })
     writeActive({ type: 'agent-config' })
   }, [])
@@ -543,6 +546,22 @@ export function App(props: AppProps): ReactNode {
         }
         case 'device-removed': {
           applyDeviceRemoved(event.deviceId)
+          break
+        }
+        case 'engines-status': {
+          const current = stateRef.current.devices.find(
+            device => device.deviceId === event.deviceId,
+          )
+          if (current !== undefined) {
+            const updated = { ...current, engines: event.engines }
+            dispatch({ type: 'device', device: updated })
+            wsDispatch({
+              type: 'devices',
+              devices: wsRef.current.devices.map(device =>
+                device.deviceId === event.deviceId ? updated : device,
+              ),
+            })
+          }
           break
         }
         case 'projects': {
@@ -1658,7 +1677,7 @@ export function App(props: AppProps): ReactNode {
         onShowSidebar={() => dispatch({ type: 'sidebar', visible: true })}
         onDeviceUpdate={(deviceId, version) => deviceUpdate(deviceId, version)}
         onOpenUpdates={() => openSettings('updates')}
-        onOpenEngineSettings={() => openSettings('updates')}
+        onOpenEngineSettings={() => openAgentConfig('engines')}
       />
     )
   }

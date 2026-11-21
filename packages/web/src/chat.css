@@ -308,10 +308,18 @@
   white-space: pre;
 }
 .cdiff-line.add {
+  background: rgba(47, 154, 94, 0.14);
+  color: #166534;
+}
+.cdiff-line.del {
+  background: rgba(179, 54, 44, 0.12);
+  color: #991b1b;
+}
+html[data-scheme='dark'] .cdiff-line.add {
   background: rgba(47, 154, 94, 0.16);
   color: #7ee2a8;
 }
-.cdiff-line.del {
+html[data-scheme='dark'] .cdiff-line.del {
   background: rgba(179, 54, 44, 0.18);
   color: #f59b94;
 }

@@ -700,6 +700,12 @@ export async function startSystemStack(options: StartStackOptions): Promise<Syst
     writeBrokerTrust(brokerRoot, bundles.signing.publicKeyPem)
     writeBrokerCredentials(brokerRoot, proxy?.url ?? url, enrolled)
 
+    // 热更新 e2e 不应向公网 registry 下载引擎包；关闭自动安装避免干扰升级时序。
+    await api(`/api/devices/${encodeURIComponent(deviceId)}/engines/policy`, {
+      method: 'PUT',
+      body: { policy: 'off' },
+    })
+
     broker = spawnLauncher(brokerRoot, {}, confirmMs, [
       'run',
       '--tmux-socket',
