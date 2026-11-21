@@ -2,6 +2,8 @@ import { z } from 'zod'
 
 import {
   base64DataSchema,
+  chunkedDataResponseSchema,
+  creatableSessionKindSchema,
   deviceCapsSchema,
   deviceToolsSchema,
   emptyObjectSchema,
@@ -29,6 +31,23 @@ import {
   FS_CHUNK_BYTES,
 } from './constants.js'
 import {
+  agentConfigAppliedBodySchema,
+  agentConfigApplyBodySchema,
+  agentConfigBlobGetBodySchema,
+  agentConfigBlobGetResponseSchema,
+  agentConfigModelTestBodySchema,
+  agentConfigModelTestResponseSchema,
+  agentConfigScanBlobGetBodySchema,
+  agentConfigScanBlobGetResponseSchema,
+  agentConfigScanBodySchema,
+  importScanSchema,
+} from './agentConfig.js'
+import {
+  enginesEnsureBodySchema,
+  enginesStatusBodySchema,
+  engineStatusMapSchema,
+} from './engines.js'
+import {
   chatApproveBodySchema,
   chatCloseBodySchema,
   chatCreateBodySchema,
@@ -40,6 +59,7 @@ import {
   chatSendBodySchema,
   chatSetModeBodySchema,
   chatSubscribeBodySchema,
+  chatSubscribeResponseSchema,
   chatUnsubscribeBodySchema,
 } from './chat.js'
 import type { ProtocolError } from './errors.js'
@@ -59,6 +79,8 @@ export const ackBodySchema = emptyObjectSchema
 export const heartbeatBodySchema = z
   .object({
     metrics: metricsSchema,
+    /** 三引擎安装状态；旧 broker 省略。 */
+    engines: engineStatusMapSchema.optional(),
   })
   .strict()
 
@@ -76,6 +98,8 @@ export const helloBodySchema = z
     caps: deviceCapsSchema.optional(),
     /** 设备 tailnet 身份；未安装/未入网时为 null，旧 broker 省略。 */
     tailnet: tailnetInfoSchema.nullable().optional(),
+    /** 三引擎安装状态；旧 broker 省略。 */
+    engines: engineStatusMapSchema.optional(),
     update: updateReceiptSchema.optional(),
   })
   .strict()
@@ -96,6 +120,10 @@ export const brokerConfigSchema = z
   })
   .strict()
 
+/**
+ * hello 回执：gateway → broker。形状与旧版一致；能力协商改在 WS 升级头完成
+ * （features.ts 的 `x-starhive-features`），不再改动本帧。
+ */
 export const helloResponseSchema = z
   .object({
     connGen: u32Schema,
@@ -141,7 +169,8 @@ export const sessionListResponseSchema = z.object({ sessions: z.array(sessionInf
 
 export const sessionCreateBodySchema = z
   .object({
-    kind: sessionKindSchema,
+    /** 新建路径只允许 shell；存量 claude/codex/opencode 会话仍用完整枚举读取/关闭。 */
+    kind: creatableSessionKindSchema,
     cwd: nonEmptyStringSchema,
     name: nonEmptyStringSchema.optional(),
   })
@@ -260,15 +289,6 @@ export const fsReadBodySchema = z
     path: filePathSchema,
     offset: z.number().int().nonnegative().optional(),
     length: z.number().int().positive().max(FS_CHUNK_BYTES).optional(),
-  })
-  .strict()
-
-/** fs.read 与 git.diffBase 共用的分块响应。 */
-export const chunkedDataResponseSchema = z
-  .object({
-    data: base64DataSchema,
-    eof: z.boolean(),
-    totalSize: z.number().int().nonnegative(),
   })
   .strict()
 
@@ -766,7 +786,7 @@ export const brokerOps = {
     kind: 'req',
     direction: 'gateway->broker',
     body: chatSubscribeBodySchema,
-    response: ackBodySchema,
+    response: chatSubscribeResponseSchema,
   },
   'chat.unsubscribe': {
     kind: 'req',
@@ -784,6 +804,52 @@ export const brokerOps = {
     kind: 'evt',
     direction: 'broker->gateway',
     body: chatEventBodySchema,
+  },
+  'engines.ensure': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: enginesEnsureBodySchema,
+    response: ackBodySchema,
+  },
+  'agentConfig.scan': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: agentConfigScanBodySchema,
+    response: importScanSchema,
+  },
+  'agentConfig.apply': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: agentConfigApplyBodySchema,
+    response: ackBodySchema,
+  },
+  'agentConfig.blobGet': {
+    kind: 'req',
+    direction: 'broker->gateway',
+    body: agentConfigBlobGetBodySchema,
+    response: agentConfigBlobGetResponseSchema,
+  },
+  'agentConfig.scanBlobGet': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: agentConfigScanBlobGetBodySchema,
+    response: agentConfigScanBlobGetResponseSchema,
+  },
+  'agentConfig.modelTest': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: agentConfigModelTestBodySchema,
+    response: agentConfigModelTestResponseSchema,
+  },
+  'engines.status': {
+    kind: 'evt',
+    direction: 'broker->gateway',
+    body: enginesStatusBodySchema,
+  },
+  'agentConfig.applied': {
+    kind: 'evt',
+    direction: 'broker->gateway',
+    body: agentConfigAppliedBodySchema,
   },
 } as const satisfies Record<string, BrokerOpDef>
 

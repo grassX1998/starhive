@@ -2,14 +2,26 @@ import { describe, expect, it } from 'vitest'
 
 import {
   CHAT_ENGINES,
-  CHAT_MODES,
+  CHAT_ENGINE_MODES,
   HOST_PROTO,
+  MAX_APPROVAL_REQUEST_BYTES,
   MAX_CHAT_DELTA_CHARS,
+  MAX_PENDING_APPROVALS,
+  chatApprovalRequestEventSchema,
+  chatApprovalResponseEventSchema,
+  chatCreateBodySchema,
   chatEventBodySchema,
   chatEventSchema,
   chatIdSchema,
+  chatListResponseSchema,
+  chatModeSchemaFor,
+  chatSnapshotEventSchema,
+  chatSubscribeResponseSchema,
   chatSummarySchema,
+  defaultChatModeFor,
+  encodedJsonBytes,
   hostHelloSchema,
+  isChatModeFor,
   parseBrokerFrame,
   parseBrokerResponse,
   parseUiFrame,
@@ -25,9 +37,11 @@ const summary = {
   chatId,
   engine: 'claude',
   cwd: '/home/user/project',
-  mode: 'ask',
+  mode: 'bypassPermissions',
   title: '修复断线审批恢复',
   turnState: 'running',
+  pendingApprovals: 1,
+  engineVersion: '2.1.330',
   createdAt: at,
   updatedAt: at,
   lastSeq: 42,
@@ -43,14 +57,14 @@ interface ReqCase {
 const chatReqCases: ReqCase[] = [
   {
     op: 'chat.create',
-    body: { engine: 'claude', cwd: '/home/user/project', mode: 'ask' },
+    body: { engine: 'claude', cwd: '/home/user/project', mode: 'plan' },
     response: { chatId },
-    invalid: { engine: 'gemini', cwd: '/home/user/project', mode: 'ask' },
+    invalid: { engine: 'gemini', cwd: '/home/user/project' },
   },
   {
     op: 'chat.list',
     body: {},
-    response: { chats: [summary] },
+    response: { chats: [summary], nextCursor: 'cursor-2' },
     invalid: { chats: [] },
   },
   {
@@ -78,20 +92,20 @@ const chatReqCases: ReqCase[] = [
   },
   {
     op: 'chat.approve',
-    body: { chatId, requestId: 'req-1', decision: 'once' },
+    body: { chatId, requestId: 'abcd1234-7', decision: 'once' },
     response: {},
-    invalid: { chatId, requestId: 'req-1', decision: 'always' },
+    invalid: { chatId, requestId: 'abcd1234-7', decision: 'always' },
   },
   {
     op: 'chat.setMode',
-    body: { chatId, mode: 'autoEdit' },
+    body: { chatId, mode: 'acceptEdits' },
     response: {},
-    invalid: { chatId, mode: 'acceptEdits' },
+    invalid: { chatId, mode: '' },
   },
   {
     op: 'chat.subscribe',
     body: { chatId, fromSeq: 0 },
-    response: {},
+    response: { subscriptionId: 'sub-1', summary, replayTo: 42 },
     invalid: { chatId, fromSeq: -1 },
   },
   {
@@ -116,6 +130,17 @@ const withDevice = (body: unknown): Record<string, unknown> => ({
   ...(body as Record<string, unknown>),
 })
 
+const approvalRequest = {
+  type: 'approval_req',
+  requestId: 'abcd1234-7',
+  kind: 'command',
+  tool: 'Bash',
+  summary: '运行测试命令',
+  target: 'pnpm test',
+  command: 'pnpm test',
+  choices: ['once', 'session', 'reject'],
+}
+
 const chatEvents = [
   { type: 'text_delta', text: '你好' },
   { type: 'reasoning_delta', text: '先读取文件' },
@@ -129,19 +154,23 @@ const chatEvents = [
     output: 'const a = 1',
   },
   { type: 'file_diff', path: 'src/a.ts', added: 14, removed: 4, patch: '@@ -1 +1 @@' },
-  {
-    type: 'approval_req',
-    requestId: 'req-1',
-    summary: '运行测试命令',
-    tool: 'Bash',
-    target: 'pnpm test',
-  },
-  { type: 'approval_res', requestId: 'req-1', decision: 'session', by: 'host' },
-  { type: 'turn_state', state: 'interrupted', reason: '用户停止' },
+  approvalRequest,
+  { type: 'approval_res', requestId: 'abcd1234-7', status: 'decided', decision: 'session', by: 'host' },
+  { type: 'turn_state', state: 'interrupted', reason: 'user_interrupt', turnId: 'turn-1' },
+  { type: 'mode_changed', mode: 'acceptEdits' },
   { type: 'gap', fromSeq: 10, toSeq: 13, reason: 'OpenCode 事件流断线' },
-  { type: 'snapshot', baseSeq: 100, messages: [{ role: 'user', text: '你好', at }] },
+  {
+    type: 'snapshot',
+    baseSeq: 100,
+    messages: [{ role: 'user', text: '你好', at }],
+    pending: [approvalRequest],
+    turnState: 'running',
+    mode: 'bypassPermissions',
+    truncated: false,
+    draft: { turnId: 'turn-1', text: '进行中', truncated: false },
+  },
   { type: 'message', message: { role: 'assistant', text: '完成', at } },
-  { type: 'error', message: '凭据缺失，请先登录 Claude' },
+  { type: 'error', kind: 'auth', message: '凭据缺失，请先登录 Claude' },
 ]
 
 describe('chatId 与枚举', () => {
@@ -154,9 +183,32 @@ describe('chatId 与枚举', () => {
     expect(chatIdSchema.safeParse('a1b2c3d4e5f-').success).toBe(false)
   })
 
-  it('引擎与模式枚举', () => {
+  it('引擎与各引擎原生模式', () => {
     expect(CHAT_ENGINES).toEqual(['claude', 'codex', 'opencode'])
-    expect(CHAT_MODES).toEqual(['ask', 'autoEdit', 'readOnly'])
+    expect(CHAT_ENGINE_MODES.claude.modes).toEqual([
+      'default',
+      'acceptEdits',
+      'plan',
+      'bypassPermissions',
+    ])
+    expect(CHAT_ENGINE_MODES.codex.modes).toEqual(['read-only', 'auto', 'full-access'])
+    expect(CHAT_ENGINE_MODES.opencode.modes).toEqual(['build', 'plan'])
+    // 用户 11-21 指定：默认模式放宽限制。
+    expect(defaultChatModeFor('claude')).toBe('bypassPermissions')
+    expect(defaultChatModeFor('codex')).toBe('full-access')
+    expect(defaultChatModeFor('opencode')).toBe('build')
+  })
+
+  it('isChatModeFor / chatModeSchemaFor 按引擎限制模式', () => {
+    expect(isChatModeFor('claude', 'plan')).toBe(true)
+    expect(isChatModeFor('claude', 'full-access')).toBe(false)
+    expect(isChatModeFor('codex', 'full-access')).toBe(true)
+    expect(isChatModeFor('codex', 'build')).toBe(false)
+    expect(isChatModeFor('opencode', 'build')).toBe(true)
+    expect(isChatModeFor('opencode', 'acceptEdits')).toBe(false)
+
+    expect(chatModeSchemaFor('codex').safeParse('read-only').success).toBe(true)
+    expect(chatModeSchemaFor('codex').safeParse('plan').success).toBe(false)
   })
 
   it('host 握手版本固定为 1，lastSeq 非负', () => {
@@ -173,6 +225,40 @@ describe('chatId 与枚举', () => {
     expect(
       hostHelloSchema.safeParse({ hostProto: 1, chatId, engine: 'claude', lastSeq: -1 }).success,
     ).toBe(false)
+  })
+})
+
+describe('chat.create 的 engine/mode 匹配', () => {
+  it('mode 缺省时取该引擎默认值（schema 允许省略）', () => {
+    for (const engine of CHAT_ENGINES) {
+      expect(chatCreateBodySchema.safeParse({ engine, cwd: '/tmp' }).success).toBe(true)
+      expect(
+        chatCreateBodySchema.safeParse({ engine, cwd: '/tmp', mode: defaultChatModeFor(engine) })
+          .success,
+      ).toBe(true)
+    }
+  })
+
+  it('engine 与 mode 不匹配时被拒', () => {
+    expect(chatCreateBodySchema.safeParse({ engine: 'claude', cwd: '/tmp', mode: 'build' }).success).toBe(
+      false,
+    )
+    expect(
+      chatCreateBodySchema.safeParse({ engine: 'codex', cwd: '/tmp', mode: 'acceptEdits' }).success,
+    ).toBe(false)
+    expect(
+      chatCreateBodySchema.safeParse({ engine: 'opencode', cwd: '/tmp', mode: 'full-access' }).success,
+    ).toBe(false)
+  })
+
+  it('ChatSummary 也校验 engine 与 mode 匹配', () => {
+    expect(chatSummarySchema.safeParse(summary).success).toBe(true)
+    expect(chatSummarySchema.safeParse({ ...summary, mode: 'build' }).success).toBe(false)
+    expect(chatSummarySchema.safeParse({ ...summary, pendingApprovals: -1 }).success).toBe(false)
+    expect(
+      chatSummarySchema.safeParse({ ...summary, pendingApprovals: undefined }).success,
+    ).toBe(false)
+    expect(chatSummarySchema.safeParse({ ...summary, engineVersion: '' }).success).toBe(false)
   })
 })
 
@@ -243,6 +329,38 @@ describe('chat.event 判别联合', () => {
     expect(chatEventBodySchema.safeParse({ chatId, seq: 0, event: chatEvents[0] }).success).toBe(false)
   })
 
+  it('error 事件必须带 kind', () => {
+    expect(chatEventSchema.safeParse({ type: 'error', kind: 'network', message: '不可达' }).success).toBe(
+      true,
+    )
+    expect(chatEventSchema.safeParse({ type: 'error', kind: 'bogus', message: 'x' }).success).toBe(
+      false,
+    )
+    expect(chatEventSchema.safeParse({ type: 'error', message: '缺少 kind' }).success).toBe(false)
+  })
+
+  it('turn_state 的 reason 取固定枚举，turnId 可选', () => {
+    expect(
+      chatEventSchema.safeParse({ type: 'turn_state', state: 'interrupted', reason: 'rejected' })
+        .success,
+    ).toBe(true)
+    expect(
+      chatEventSchema.safeParse({ type: 'turn_state', state: 'interrupted', reason: '用户停止' })
+        .success,
+    ).toBe(false)
+    expect(
+      chatEventSchema.safeParse({ type: 'turn_state', state: 'running', turnId: 'turn-1' }).success,
+    ).toBe(true)
+    expect(chatEventSchema.safeParse({ type: 'turn_state', state: 'running', turnId: 1 }).success).toBe(
+      false,
+    )
+  })
+
+  it('mode_changed 接受合法模式，拒绝空值', () => {
+    expect(chatEventSchema.safeParse({ type: 'mode_changed', mode: 'plan' }).success).toBe(true)
+    expect(chatEventSchema.safeParse({ type: 'mode_changed', mode: '' }).success).toBe(false)
+  })
+
   it('增量文本有长度上限', () => {
     expect(
       chatEventSchema.safeParse({ type: 'text_delta', text: 'x'.repeat(MAX_CHAT_DELTA_CHARS) }).success,
@@ -252,10 +370,214 @@ describe('chat.event 判别联合', () => {
         .success,
     ).toBe(false)
   })
+})
 
-  it('chat.list 的对话摘要结构', () => {
-    expect(chatSummarySchema.safeParse(summary).success).toBe(true)
-    expect(chatSummarySchema.safeParse({ ...summary, lastSeq: -1 }).success).toBe(false)
-    expect(chatSummarySchema.safeParse({ ...summary, chatId: 'BAD' }).success).toBe(false)
+describe('审批 schema', () => {
+  it('requestId 必须是 <8 位 base36>-<自增>', () => {
+    for (const requestId of ['abcd1234-1', '00000000-0', 'zzzz9999-12345']) {
+      expect(
+        chatApprovalRequestEventSchema.safeParse({ ...approvalRequest, requestId }).success,
+      ).toBe(true)
+    }
+    for (const requestId of ['req-1', 'ABCD1234-1', 'abcd123-1', 'abcd1234-', 'abcd1234-1a']) {
+      expect(
+        chatApprovalRequestEventSchema.safeParse({ ...approvalRequest, requestId }).success,
+      ).toBe(false)
+    }
+  })
+
+  it('choices 不能为空且不能重复', () => {
+    expect(
+      chatApprovalRequestEventSchema.safeParse({ ...approvalRequest, choices: [] }).success,
+    ).toBe(false)
+    expect(
+      chatApprovalRequestEventSchema.safeParse({
+        ...approvalRequest,
+        choices: ['once', 'once'],
+      }).success,
+    ).toBe(false)
+    expect(
+      chatApprovalRequestEventSchema.safeParse({ ...approvalRequest, choices: ['once'] }).success,
+    ).toBe(true)
+  })
+
+  it('summary ≤ 500、command ≤ 4000、kind 固定枚举', () => {
+    expect(
+      chatApprovalRequestEventSchema.safeParse({
+        ...approvalRequest,
+        summary: 'x'.repeat(500),
+        command: 'y'.repeat(4000),
+      }).success,
+    ).toBe(true)
+    expect(
+      chatApprovalRequestEventSchema.safeParse({ ...approvalRequest, summary: 'x'.repeat(501) })
+        .success,
+    ).toBe(false)
+    expect(
+      chatApprovalRequestEventSchema.safeParse({ ...approvalRequest, command: 'y'.repeat(4001) })
+        .success,
+    ).toBe(false)
+    expect(
+      chatApprovalRequestEventSchema.safeParse({ ...approvalRequest, kind: 'shell' }).success,
+    ).toBe(false)
+  })
+
+  it('单个 approval_req 编码后不超过 8 KiB', () => {
+    expect(
+      chatApprovalRequestEventSchema.safeParse({
+        ...approvalRequest,
+        target: `/tmp/${'d'.repeat(4000)}`,
+        command: 'y'.repeat(4000),
+        summary: 'x'.repeat(500),
+      }).success,
+    ).toBe(false)
+    expect(
+      encodedJsonBytes({ ...approvalRequest, target: '/tmp/x' }),
+    ).toBeLessThanOrEqual(MAX_APPROVAL_REQUEST_BYTES)
+  })
+
+  it('approval_res 在 decided 时必须带 decision', () => {
+    expect(
+      chatApprovalResponseEventSchema.safeParse({
+        type: 'approval_res',
+        requestId: 'abcd1234-1',
+        status: 'decided',
+        by: 'user',
+      }).success,
+    ).toBe(false)
+    expect(
+      chatApprovalResponseEventSchema.safeParse({
+        type: 'approval_res',
+        requestId: 'abcd1234-1',
+        status: 'decided',
+        decision: 'once',
+        by: 'user',
+      }).success,
+    ).toBe(true)
+    expect(
+      chatApprovalResponseEventSchema.safeParse({
+        type: 'approval_res',
+        requestId: 'abcd1234-1',
+        status: 'expired',
+        by: 'host',
+        note: '引擎重启',
+      }).success,
+    ).toBe(true)
+    expect(
+      chatApprovalResponseEventSchema.safeParse({
+        type: 'approval_res',
+        requestId: 'abcd1234-1',
+        status: 'expired',
+        decision: 'reject',
+        by: 'host',
+      }).success,
+    ).toBe(false)
+  })
+})
+
+describe('snapshot 与订阅响应', () => {
+  it('pending 在序列化往返后完整保留', () => {
+    const snapshot = {
+      type: 'snapshot',
+      baseSeq: 9,
+      messages: [{ role: 'user', text: '你好', at }],
+      pending: [approvalRequest],
+      turnState: 'running',
+      mode: 'bypassPermissions',
+      truncated: true,
+    }
+    const parsed = chatSnapshotEventSchema.parse(snapshot)
+    const roundTripped = JSON.parse(JSON.stringify(parsed)) as unknown
+    expect(roundTripped).toEqual(snapshot)
+    expect(chatEventSchema.safeParse(roundTripped).success).toBe(true)
+  })
+
+  it('snapshot 缺少 pending/turnState/mode/truncated 时被拒', () => {
+    const base = {
+      type: 'snapshot',
+      baseSeq: 9,
+      messages: [],
+      pending: [],
+      turnState: 'idle',
+      mode: 'plan',
+      truncated: false,
+    }
+    for (const key of ['baseSeq', 'messages', 'pending', 'turnState', 'mode', 'truncated']) {
+      const rest = { ...(base as Record<string, unknown>) }
+      delete rest[key]
+      expect(chatSnapshotEventSchema.safeParse(rest).success).toBe(false)
+    }
+    expect(chatSnapshotEventSchema.safeParse({ ...base, baseSeq: 0 }).success).toBe(false)
+    expect(
+      chatSnapshotEventSchema.safeParse({
+        ...base,
+        messages: new Array(201).fill(base.messages[0]),
+      }).success,
+    ).toBe(false)
+    expect(
+      chatSnapshotEventSchema.safeParse({
+        ...base,
+        pending: new Array(MAX_PENDING_APPROVALS + 1).fill(approvalRequest),
+      }).success,
+    ).toBe(false)
+  })
+
+  it('snapshot.draft 表示进行中的草稿', () => {
+    const base = {
+      type: 'snapshot',
+      baseSeq: 9,
+      messages: [],
+      pending: [],
+      turnState: 'running',
+      mode: 'plan',
+      truncated: false,
+    }
+    expect(
+      chatSnapshotEventSchema.safeParse({
+        ...base,
+        draft: { turnId: 'turn-1', text: '半截', truncated: true },
+      }).success,
+    ).toBe(true)
+    expect(
+      chatSnapshotEventSchema.safeParse({
+        ...base,
+        draft: { text: '缺少 turnId', truncated: false },
+      }).success,
+    ).toBe(false)
+  })
+
+  it('chat.list 单页最多 200 条，nextCursor 分页', () => {
+    expect(
+      chatListResponseSchema.safeParse({
+        chats: new Array(200).fill(summary),
+        nextCursor: 'next',
+      }).success,
+    ).toBe(true)
+    expect(
+      chatListResponseSchema.safeParse({ chats: new Array(201).fill(summary) }).success,
+    ).toBe(false)
+    expect(chatListResponseSchema.safeParse({ chats: [] }).success).toBe(true)
+  })
+
+  it('ChatSummary 可带 closedAt；turn_state 支持 user_close', () => {
+    expect(
+      chatSummarySchema.safeParse({ ...summary, closedAt: at }).success,
+    ).toBe(true)
+    expect(
+      chatEventSchema.safeParse({ type: 'turn_state', state: 'interrupted', reason: 'user_close' })
+        .success,
+    ).toBe(true)
+  })
+
+  it('chat.subscribe 响应含 subscriptionId、summary 与 replayTo', () => {
+    expect(
+      chatSubscribeResponseSchema.safeParse({ subscriptionId: 'sub-1', summary, replayTo: 42 })
+        .success,
+    ).toBe(true)
+    expect(chatSubscribeResponseSchema.safeParse({ summary, replayTo: 42 }).success).toBe(false)
+    expect(
+      chatSubscribeResponseSchema.safeParse({ subscriptionId: 'sub-1', summary, replayTo: -1 })
+        .success,
+    ).toBe(false)
   })
 })

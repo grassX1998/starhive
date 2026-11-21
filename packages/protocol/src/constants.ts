@@ -52,6 +52,30 @@ export const MAX_CHAT_DELTA_CHARS = 64 * 1024
  */
 export const MAX_CHAT_TEXT_CHARS = 192 * 1024
 
+/** Agent 配置 Skill 单个附件上限（5 MiB，按解码后的原始字节计）。 */
+export const MAX_AGENT_SKILL_FILE_BYTES = 5 * 1024 * 1024
+
+/** 5 MiB 原始字节经标准 base64 编码后的最大字符数（含 padding）。 */
+export const MAX_AGENT_SKILL_FILE_BASE64_CHARS = Math.ceil(MAX_AGENT_SKILL_FILE_BYTES / 3) * 4
+
+/** 内容寻址 blob 的内联上限（UTF-8 字节）；超过则必须写 `{blob, size}`。 */
+export const MAX_AGENT_INLINE_CONTENT_BYTES = 64 * 1024
+
+/** agentConfig.blobGet / scanBlobGet 单块原始数据上限（与 fs 分块一致）。 */
+export const MAX_AGENT_BLOB_CHUNK_BYTES = FS_CHUNK_BYTES
+
+/** 合并后的单引擎指令总长上限（UTF-8 字节）。 */
+export const MAX_EFFECTIVE_INSTRUCTIONS = 256 * 1024
+
+/** 同一对话的待审批请求上限；snapshot.pending 不截断，靠此上限保证大小有界。 */
+export const MAX_PENDING_APPROVALS = 32
+
+/** 单个 approval_req 事件的编码后 HTTP/WS 载荷上限。 */
+export const MAX_APPROVAL_REQUEST_BYTES = 8 * 1024
+
+/** chat.list 单页上限；超出用 nextCursor 分页。 */
+export const MAX_CHAT_LIST_ITEMS = 200
+
 /** u32 上限，channelId 与 connGen 的取值边界。 */
 export const MAX_U32 = 0xffffffff
 

@@ -81,3 +81,16 @@ export function parseJson(text: string): unknown {
     return undefined
   }
 }
+
+/** JSON 文本的 UTF-8 字节数（协议文本帧预算统一按它计算）。 */
+export function encodedJsonBytes(value: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(value)).length
+}
+
+/**
+ * 完整 JSON 信封（t/id/op/body 或 evt）编码后的 UTF-8 字节数。
+ * 用于 apply / scan 清单与单个审批请求的帧预算断言。
+ */
+export function encodedFrameBytes(frame: unknown): number {
+  return encodedJsonBytes(frame)
+}
