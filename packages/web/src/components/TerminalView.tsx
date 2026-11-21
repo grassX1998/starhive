@@ -1,4 +1,5 @@
 import { FitAddon } from '@xterm/addon-fit'
+import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { Terminal } from '@xterm/xterm'
 import { useEffect, useRef, type ReactNode } from 'react'
 
@@ -50,6 +51,10 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
     })
     const fit = new FitAddon()
     terminal.loadAddon(fit)
+    // xterm 默认按 Unicode 6 算字符宽度，与设备上 tmux（按系统新版 Unicode）不一致，
+    // emoji 和 TUI 常用符号会让整行错位；切到 Unicode 11 宽度表对齐 tmux。
+    terminal.loadAddon(new Unicode11Addon())
+    terminal.unicode.activeVersion = '11'
     terminal.open(host)
     terminalRef.current = terminal
     fitRef.current = fit

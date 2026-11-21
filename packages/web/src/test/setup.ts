@@ -7,6 +7,7 @@ vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     cols = 80
     rows = 24
+    unicode = { activeVersion: '6' }
     loadAddon(): void {}
     open(): void {}
     focus(): void {}
@@ -22,6 +23,10 @@ vi.mock('@xterm/addon-fit', () => ({
   FitAddon: class {
     fit(): void {}
   },
+}))
+
+vi.mock('@xterm/addon-unicode11', () => ({
+  Unicode11Addon: class {},
 }))
 
 afterEach(() => {
