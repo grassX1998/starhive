@@ -11,9 +11,25 @@ import { randomUUID } from 'node:crypto'
 import type { Duplex } from 'node:stream'
 
 import {
+  agentConfigConflictResponseSchema,
+  agentConfigGetResponseSchema,
+  agentConfigImportApplyRequestSchema,
+  agentConfigImportApplyResponseSchema,
+  agentConfigImportScanRequestSchema,
+  agentConfigImportScanResponseSchema,
+  agentConfigModelTestRequestSchema,
+  agentConfigModelTestResponseSchema,
+  agentConfigPutRequestSchema,
+  agentConfigPutResponseSchema,
+  agentConfigSecretDeleteResponseSchema,
+  agentConfigSecretPutRequestSchema,
+  agentConfigSecretPutResponseSchema,
+  agentConfigSkillFileUploadRequestSchema,
+  agentConfigSkillFileUploadResponseSchema,
   artifactListResponseSchema,
   artifactUploadRequestSchema,
   artifactUploadResponseSchema,
+  BROKER_FEATURES,
   configResponseSchema,
   configUpdateRequestSchema,
   createJoinTokenRequestSchema,
@@ -23,13 +39,20 @@ import {
   createUpdateRequestSchema,
   DEFAULT_ARTIFACT_PLATFORM,
   deleteProjectResponseSchema,
+  deviceEnginesResponseSchema,
   deviceListQuerySchema,
   deviceListResponseSchema,
+  engineEnsureRequestSchema,
+  engineEnsureResponseSchema,
+  enginePolicyUpdateRequestSchema,
+  enginePolicyUpdateResponseSchema,
   enrollRequestSchema,
   enrollResponseSchema,
   execRequestSchema,
   execResponseSchema,
+  FEATURE_HEADER,
   FEATURE_QUERY,
+  formatFeatureHeader,
   formatIssues,
   gatewayInfoResponseSchema,
   isDevicePlatform,
@@ -39,8 +62,11 @@ import {
   loginRequestSchema,
   loginResponseSchema,
   logoutResponseSchema,
+  MAX_AGENT_SKILL_FILE_BASE64_CHARS,
   MAX_TEXT_FRAME_BYTES,
+  negotiateFeatures,
   parseFeatureHeader,
+  projectLegacyDeviceSummary,
   PROTOCOL_VERSION,
   createSessionResponseSchema,
   projectListResponseSchema,
@@ -49,6 +75,8 @@ import {
   updateListResponseSchema,
   updateResponseSchema,
   updatesQuerySchema,
+  type DeviceSummary,
+  type EngineName,
   type ErrorCode,
 } from '@starhive/protocol'
 import { WebSocketServer } from 'ws'
@@ -62,8 +90,10 @@ import {
   ADMIN_COOKIE_NAME,
   type Auth,
 } from './auth.js'
+import type { AgentConfigService } from './agentConfigService.js'
 import type { BrokerHub } from './brokerHub.js'
 import type { ConfigManager, TailnetConfig } from './config.js'
+import type { EngineService } from './engineService.js'
 import {
   buildInstallScript,
   installCommand,
@@ -90,6 +120,11 @@ import { asProtocolError, type Clock, type Logger } from './types.js'
 const MAX_BODY_BYTES = 1024 * 1024
 /** 制品上传：base64 后约 4/3，两进制制品上限 64 MiB。 */
 const MAX_ARTIFACT_BODY_BYTES = 96 * 1024 * 1024
+/**
+ * Skill 附件上传的专属请求体预算：只放宽这一条路由，不改全站 1 MiB 默认上限。
+ * 5 MiB 原始字节经 base64 约 6.99M 字符，再留出 JSON 字段开销。
+ */
+const MAX_AGENT_SKILL_FILE_BODY_BYTES = MAX_AGENT_SKILL_FILE_BASE64_CHARS + 256 * 1024
 
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -119,6 +154,8 @@ export interface HttpServerDeps {
   brokerHub: BrokerHub
   uiHub: UiHub
   releases: ReleasesHub
+  agentConfig: AgentConfigService
+  engines: EngineService
   isMaintenance: () => boolean
   /** 当前运行版本（launcher current 版本 / 构建注入 / 包版本）。 */
   getGatewayVersion: () => string
@@ -249,20 +286,39 @@ function decodeParam(value: string): string {
   }
 }
 
+/** 读取单值请求头；重复头按逗号合并（feature 头本身是逗号分隔语义）。 */
+function headerValue(req: IncomingMessage, name: string): string | undefined {
+  const raw = req.headers[name]
+  if (raw === undefined) return undefined
+  return Array.isArray(raw) ? raw.join(',') : raw
+}
+
+/** broker 升级请求声明的 feature 与 gateway 支持集的交集。 */
+function negotiateBrokerFeatures(req: IncomingMessage): string[] {
+  return negotiateFeatures(parseFeatureHeader(headerValue(req, FEATURE_HEADER)), BROKER_FEATURES)
+}
+
 async function readJsonBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
   return new Promise((resolveBody, rejectBody) => {
     const chunks: Buffer[] = []
     let size = 0
+    let tooLarge = false
     req.on('data', (chunk: Buffer) => {
+      if (tooLarge) return
       size += chunk.length
       if (size > maxBytes) {
-        rejectBody(new HttpError(413, 'BAD_REQUEST', 'request body too large'))
-        req.destroy()
+        // 继续读完并丢弃，避免直接 destroy 导致客户端只看到连接重置而不是 413。
+        tooLarge = true
+        chunks.length = 0
         return
       }
       chunks.push(chunk)
     })
     req.on('end', () => {
+      if (tooLarge) {
+        rejectBody(new HttpError(413, 'BAD_REQUEST', 'request body too large'))
+        return
+      }
       if (size === 0) {
         resolveBody(undefined)
         return
@@ -489,6 +545,15 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
   const wssUi = new WebSocketServer({ noServer: true, maxPayload: MAX_TEXT_FRAME_BYTES })
   const wssBroker = new WebSocketServer({ noServer: true, maxPayload: MAX_TEXT_FRAME_BYTES })
 
+  // B1：broker 在升级请求里带 x-starhive-features，101 响应头回双方交集。
+  // 旧 broker 忽略未知响应头；旧 gateway 不回该头，新 broker 退化为旧行为。
+  wssBroker.on('headers', (headers, request) => {
+    const negotiated = negotiateBrokerFeatures(request)
+    if (negotiated.length > 0) {
+      headers.push(`${FEATURE_HEADER}: ${formatFeatureHeader(negotiated)}`)
+    }
+  })
+
   const requestListener = (req: IncomingMessage, res: ServerResponse): void => {
     void handleRequest(req, res).catch(error => {
       if (res.headersSent) {
@@ -536,7 +601,9 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
         rejectUpgrade(socket, 401, 'Unauthorized')
         return
       }
-      wssBroker.handleUpgrade(req, socket, head, ws => deps.brokerHub.attach(ws, device.id))
+      // 协商结果绑定该连接（connGen）；未带头的旧 broker 得到空集合。
+      const features = negotiateBrokerFeatures(req)
+      wssBroker.handleUpgrade(req, socket, head, ws => deps.brokerHub.attach(ws, device.id, features))
       return
     }
 
@@ -818,6 +885,11 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       if (parsedQuery.data.status !== undefined) {
         devices = devices.filter(device => device.status === parsedQuery.data.status)
       }
+      // B2：REST 新字段仅在请求头声明 engines.v1 时返回（旧 Web 不认识 engines）。
+      const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
+      if (!restFeatures.includes('engines.v1')) {
+        devices = devices.map(projectLegacyDeviceSummary) as unknown as DeviceSummary[]
+      }
       const payload = { devices }
       assertDto(deviceListResponseSchema, payload)
       sendJson(res, 200, payload)
@@ -920,6 +992,149 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       await deps.brokerHub.request(deviceId, 'exec.kill', { execId })
       const payload = { ok: true as const }
       assertDto(killExecResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
+    if (pathname === '/api/agent-config') {
+      ensureMethod(method, ['GET', 'PUT'])
+      requireAdmin(req, deps.auth)
+      if (method === 'GET') {
+        const payload = deps.agentConfig.getResponse()
+        assertDto(agentConfigGetResponseSchema, payload)
+        sendJson(res, 200, payload)
+        return
+      }
+      const body = parsePayload(agentConfigPutRequestSchema, await readJsonBody(req))
+      const result = deps.agentConfig.put(body)
+      if (!result.ok) {
+        const payload = { error: 'CONFLICT' as const, rev: result.rev }
+        assertDto(agentConfigConflictResponseSchema, payload)
+        sendJson(res, 409, payload)
+        return
+      }
+      const payload = { rev: result.rev, updatedAt: result.updatedAt }
+      assertDto(agentConfigPutResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
+    const agentSecretMatch = /^\/api\/agent-config\/secrets\/([^/]+)$/.exec(pathname)
+    if (agentSecretMatch !== null) {
+      ensureMethod(method, ['PUT', 'DELETE'])
+      requireAdmin(req, deps.auth)
+      const secretId = decodeParam(agentSecretMatch[1] as string)
+      if (method === 'PUT') {
+        const body = parsePayload(agentConfigSecretPutRequestSchema, await readJsonBody(req))
+        const payload = deps.agentConfig.setSecret(secretId, body.value)
+        assertDto(agentConfigSecretPutResponseSchema, payload)
+        sendJson(res, 200, payload)
+        return
+      }
+      const payload = deps.agentConfig.deleteSecret(secretId)
+      assertDto(agentConfigSecretDeleteResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
+    const skillFileMatch = /^\/api\/agent-config\/skills\/([^/]+)\/files$/.exec(pathname)
+    if (skillFileMatch !== null) {
+      ensureMethod(method, ['POST'])
+      requireAdmin(req, deps.auth)
+      const skillId = decodeParam(skillFileMatch[1] as string)
+      // 专属请求体预算：不提高全站 1 MiB 默认上限。
+      const body = parsePayload(
+        agentConfigSkillFileUploadRequestSchema,
+        await readJsonBody(req, MAX_AGENT_SKILL_FILE_BODY_BYTES),
+      )
+      const payload = deps.agentConfig.uploadSkillFile(skillId, body)
+      assertDto(agentConfigSkillFileUploadResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
+    if (pathname === '/api/agent-config/model-test') {
+      ensureMethod(method, ['POST'])
+      requireAdmin(req, deps.auth)
+      const raw = await readJsonBody(req)
+      const body = parsePayload(agentConfigModelTestRequestSchema, raw ?? {})
+      const payload = await deps.agentConfig.modelTest(body)
+      assertDto(agentConfigModelTestResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
+    if (pathname === '/api/agent-config/import/scan') {
+      ensureMethod(method, ['POST'])
+      requireAdmin(req, deps.auth)
+      const body = parsePayload(agentConfigImportScanRequestSchema, await readJsonBody(req))
+      const scan = await deps.agentConfig.importScan(body.deviceId)
+      assertDto(agentConfigImportScanResponseSchema, scan)
+      sendJson(res, 200, scan)
+      return
+    }
+
+    if (pathname === '/api/agent-config/import/apply') {
+      ensureMethod(method, ['POST'])
+      requireAdmin(req, deps.auth)
+      const body = parsePayload(agentConfigImportApplyRequestSchema, await readJsonBody(req))
+      const result = deps.agentConfig.importApply(body)
+      if (!result.ok) {
+        const payload = { error: 'CONFLICT' as const, rev: result.rev }
+        assertDto(agentConfigConflictResponseSchema, payload)
+        sendJson(res, 409, payload)
+        return
+      }
+      const payload = { ok: true as const }
+      assertDto(agentConfigImportApplyResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
+    const enginePolicyMatch = /^\/api\/devices\/([^/]+)\/engines\/policy$/.exec(pathname)
+    if (enginePolicyMatch !== null) {
+      ensureMethod(method, ['PUT'])
+      requireAdmin(req, deps.auth)
+      const deviceId = decodeParam(enginePolicyMatch[1] as string)
+      if (deps.store.getDevice(deviceId) === undefined) {
+        throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+      }
+      const body = parsePayload(enginePolicyUpdateRequestSchema, await readJsonBody(req))
+      const payload = deps.engines.setPolicy(deviceId, body.policy)
+      assertDto(enginePolicyUpdateResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
+    const engineEnsureMatch = /^\/api\/devices\/([^/]+)\/engines\/([^/]+)\/ensure$/.exec(pathname)
+    if (engineEnsureMatch !== null) {
+      ensureMethod(method, ['POST'])
+      requireAdmin(req, deps.auth)
+      const deviceId = decodeParam(engineEnsureMatch[1] as string)
+      const engine = decodeParam(engineEnsureMatch[2] as string)
+      if (deps.store.getDevice(deviceId) === undefined) {
+        throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+      }
+      if (engine !== 'claude' && engine !== 'codex' && engine !== 'opencode') {
+        throw new HttpError(404, 'NOT_FOUND', `unknown engine ${engine}`)
+      }
+      parsePayload(engineEnsureRequestSchema, (await readJsonBody(req)) ?? {})
+      const payload = await deps.engines.ensure(deviceId, engine as EngineName)
+      assertDto(engineEnsureResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return
+    }
+
+    const deviceEnginesMatch = /^\/api\/devices\/([^/]+)\/engines$/.exec(pathname)
+    if (deviceEnginesMatch !== null) {
+      ensureMethod(method, ['GET'])
+      requireAdmin(req, deps.auth)
+      const deviceId = decodeParam(deviceEnginesMatch[1] as string)
+      if (deps.store.getDevice(deviceId) === undefined) {
+        throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+      }
+      const payload = deps.engines.getResponse(deviceId)
+      assertDto(deviceEnginesResponseSchema, payload)
       sendJson(res, 200, payload)
       return
     }

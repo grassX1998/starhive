@@ -9,6 +9,7 @@ import {
   MAX_WS_BUFFERED_BYTES,
   parseUiFrame,
   projectLegacyDeviceStatusBody,
+  projectLegacyDeviceSummary,
   protocolError,
   type BrokerEvtBody,
   type BrokerReqBody,
@@ -16,9 +17,11 @@ import {
   type BrokerResBody,
   type DeviceCap,
   type DeviceSummary,
+  type EngineStatusMap,
   type FrameId,
   type Project,
   type ProtocolError,
+  type ResumeResponse,
   type TermClosedReason,
   type UiEvtBody,
   type UiEvtOp,
@@ -159,6 +162,40 @@ export class UiHub {
         ? { device }
         : projectLegacyDeviceStatusBody({ device })
       this.sendEvent(conn, 'device.status', body)
+    }
+  }
+
+  /** 对话列表有变化（新建/关闭/模式或标题改变），仅发给协商 chat.v2 的窗口。 */
+  chatsChanged(deviceId: string): void {
+    for (const conn of this.connections) {
+      if (!conn.features.has('chat.v2')) continue
+      if (!this.subscribes(conn, deviceId)) continue
+      this.sendEvent(conn, 'chats.changed', { deviceId })
+    }
+  }
+
+  /** 引擎安装状态变化，仅发给协商 engines.v1 的窗口。 */
+  enginesStatus(deviceId: string, engines: EngineStatusMap): void {
+    for (const conn of this.connections) {
+      if (!conn.features.has('engines.v1')) continue
+      if (!this.subscribes(conn, deviceId)) continue
+      this.sendEvent(conn, 'engines.status', { deviceId, engines })
+    }
+  }
+
+  /** Agent 配置 rev 变化，仅发给协商 agentConfig.v1 的窗口。 */
+  agentConfigChanged(rev: number): void {
+    for (const conn of this.connections) {
+      if (!conn.features.has('agentConfig.v1')) continue
+      this.sendEvent(conn, 'agentConfig.changed', { rev })
+    }
+  }
+
+  /** 单台设备的 Agent 配置应用进度，仅发给协商 agentConfig.v1 的窗口。 */
+  agentConfigDeviceStatus(body: UiEvtBody<'agentConfig.deviceStatus'>): void {
+    for (const conn of this.connections) {
+      if (!conn.features.has('agentConfig.v1')) continue
+      this.sendEvent(conn, 'agentConfig.deviceStatus', body)
     }
   }
 
@@ -326,9 +363,12 @@ export class UiHub {
       if (channel.deviceId !== deviceId || channel.gen !== gen) continue
       this.closeChannel(channel, 'broker_offline', true, false)
     }
-    // 同设备已有新一代在线连接（旧连接被顶替）时，保留新代际刚登记的订阅。
+    // 订阅与回放屏障绑定 broker 连接代际：换代或下线后 gateway 侧一律清理，
+    // 由窗口用自己「已连续应用」的 seq 通过 resume.chats 重新订阅（gateway 不保存游标）。
+    this.dropDeviceChatSubscriptions(deviceId)
+    // 同设备已有新一代在线连接（旧连接被顶替）时，保留新代际刚登记的 fs.watch。
     if (this.deps.brokerHub.currentGen(deviceId) === undefined) {
-      this.dropDeviceSubscriptions(deviceId)
+      this.dropDeviceWatches(deviceId)
     }
   }
 
@@ -453,7 +493,7 @@ export class UiHub {
           deviceId: string
           chatId: string
           subscriptionId: string
-          summary: unknown
+          summary: BrokerResBody<'chat.subscribe'>['summary']
           replayTo: number
         }[] = []
         const failedChats: {
@@ -497,7 +537,7 @@ export class UiHub {
           }
         }
 
-        return {
+        const response: ResumeResponse = {
           devices: this.visibleDevices(conn),
           updates: this.deps.listUpdates(frame.body.updateIds),
           terminals,
@@ -507,6 +547,9 @@ export class UiHub {
           ...(wantsChats ? { chats } : {}),
           ...(wantsChats && failedChats.length > 0 ? { failedChats } : {}),
         }
+        // B2：devices 已在 visibleDevices 里按 engines.v1 投影；chats 只发给协商了
+        // chat.v2 的窗口（未协商时进入 failedChats），无需再整体降级。
+        return response as unknown as UiResBody<typeof frame.op>
       }
       case 'term.open': {
         const channel = await this.openTerminal(
@@ -574,11 +617,20 @@ export class UiHub {
           deviceId: string
           [field: string]: unknown
         }
-        return (await this.forwardOp(
+        const result = await this.forwardOp(
           deviceId,
           frame.op as BrokerReqOp,
           body,
-        )) as UiResBody<typeof frame.op>
+        )
+        // 列表级变化提示窗口重新拉取 chat.list（新建/关闭/切换模式）。
+        if (
+          frame.op === 'chat.create' ||
+          frame.op === 'chat.close' ||
+          frame.op === 'chat.setMode'
+        ) {
+          this.chatsChanged(deviceId)
+        }
+        return result as UiResBody<typeof frame.op>
       }
     }
   }
@@ -769,8 +821,8 @@ export class UiHub {
       })
   }
 
-  /** 设备断开：清掉该设备的所有 watch/chat 记录（broker 已不在，无需再通知）。 */
-  private dropDeviceSubscriptions(deviceId: string): void {
+  /** 设备断开：清掉该设备的所有 watch 记录（broker 已不在，无需再通知）。 */
+  private dropDeviceWatches(deviceId: string): void {
     const prefix = `${deviceId}\u0000`
     for (const conn of this.connections) {
       for (const key of [...conn.watches.keys()]) {
@@ -781,6 +833,13 @@ export class UiHub {
         entry.owners.delete(conn)
         if (entry.owners.size === 0) this.watches.delete(key)
       }
+    }
+  }
+
+  /** 设备断开：清掉该设备的所有对话订阅与 subscriptionId 绑定（含定向回放路由表）。 */
+  private dropDeviceChatSubscriptions(deviceId: string): void {
+    const prefix = `${deviceId}\u0000`
+    for (const conn of this.connections) {
       for (const key of [...conn.chats]) {
         if (!key.startsWith(prefix)) continue
         conn.chats.delete(key)
@@ -789,6 +848,14 @@ export class UiHub {
         if (owners === undefined) continue
         owners.delete(conn)
         if (owners.size === 0) this.chatSubscriptions.delete(key)
+      }
+      // 即使 conn.chats 已被清空，也清掉该设备残留的 subscriptionId。
+      for (const [key, ids] of [...conn.chatSubscriptionIds]) {
+        if (!key.startsWith(prefix)) continue
+        for (const id of ids) {
+          if (this.subscriptionOwners.get(id) === conn) this.subscriptionOwners.delete(id)
+        }
+        conn.chatSubscriptionIds.delete(key)
       }
     }
   }
@@ -844,8 +911,12 @@ export class UiHub {
 
   private visibleDevices(conn: UiConnection): DeviceSummary[] {
     const devices = this.deps.brokerHub.listSummaries()
-    if (conn.subscribedAll) return devices
-    return devices.filter(device => conn.devices.has(device.deviceId))
+    const visible = conn.subscribedAll
+      ? devices
+      : devices.filter(device => conn.devices.has(device.deviceId))
+    // B2：未协商 engines.v1 的旧 Web 不认识 DeviceSummary.engines。
+    if (conn.features.has('engines.v1')) return visible
+    return visible.map(projectLegacyDeviceSummary) as unknown as DeviceSummary[]
   }
 
   private subscribes(conn: UiConnection, deviceId: string): boolean {

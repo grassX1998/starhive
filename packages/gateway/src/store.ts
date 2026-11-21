@@ -3,8 +3,12 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   deviceCapsSchema,
   deviceToolsSchema,
+  engineInstallPolicySchema,
+  engineStatusMapSchema,
   type DeviceCap,
   type DeviceTools,
+  type EngineInstallPolicy,
+  type EngineStatusMap,
   type UpdateStatus,
 } from '@starhive/protocol'
 
@@ -24,6 +28,10 @@ export interface DeviceRow {
   tools: DeviceTools | null
   /** broker hello 上报的能力（fs/git/chat）；旧 broker 为 null。 */
   caps: DeviceCap[] | null
+  /** broker 上报的三引擎安装状态（Phase C）；未上报为 null。 */
+  engines: EngineStatusMap | null
+  /** 引擎安装策略（auto/manual/off）；未设置为 null（视为 auto）。 */
+  enginePolicy: EngineInstallPolicy | null
 }
 
 export interface DeviceInsert {
@@ -53,6 +61,8 @@ export interface DeviceHelloUpdate {
   tools?: DeviceTools | null
   /** hello.caps；旧 broker 省略时传 null 清空旧能力声明。 */
   caps?: DeviceCap[] | null
+  /** hello/heartbeat 上报的引擎状态；未协商 engines.v1 时传 null 清空旧值。 */
+  engines?: EngineStatusMap | null
 }
 
 export interface UpdateRow {
@@ -230,6 +240,14 @@ const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    // Phase C：引擎安装状态与按设备的安装策略。旧版 hub 遇到更高 schema 会拒绝启动。
+    version: 9,
+    sql: `
+      ALTER TABLE devices ADD COLUMN engines TEXT;
+      ALTER TABLE devices ADD COLUMN engine_policy TEXT;
+    `,
+  },
 ] as const
 
 function asString(value: unknown): string {
@@ -268,6 +286,26 @@ function serializeCaps(caps: DeviceCap[] | null | undefined): string | null {
   return caps === undefined || caps === null ? null : JSON.stringify(caps)
 }
 
+function asEngines(value: unknown): EngineStatusMap | null {
+  if (typeof value !== 'string' || value === '') return null
+  try {
+    const parsed = engineStatusMapSchema.safeParse(JSON.parse(value) as unknown)
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
+function serializeEngines(engines: EngineStatusMap | null | undefined): string | null {
+  return engines === undefined || engines === null ? null : JSON.stringify(engines)
+}
+
+function asEnginePolicy(value: unknown): EngineInstallPolicy | null {
+  if (typeof value !== 'string' || value === '') return null
+  const parsed = engineInstallPolicySchema.safeParse(value)
+  return parsed.success ? parsed.data : null
+}
+
 function toDeviceRow(row: Record<string, unknown>): DeviceRow {
   return {
     id: asString(row.id),
@@ -282,6 +320,8 @@ function toDeviceRow(row: Record<string, unknown>): DeviceRow {
     home: asNullableString(row.home),
     tools: asTools(row.tools),
     caps: asCaps(row.caps),
+    engines: asEngines(row.engines),
+    enginePolicy: asEnginePolicy(row.engine_policy),
   }
 }
 
@@ -416,7 +456,8 @@ export class Store {
             SET hostname = ?, version = ?, os = ?, arch = ?, last_seen_at = ?,
                 home = COALESCE(?, home),
                 tools = COALESCE(?, tools),
-                caps = ?
+                caps = ?,
+                engines = ?
           WHERE id = ?`,
       )
       .run(
@@ -428,8 +469,26 @@ export class Store {
         hello.home ?? null,
         hello.tools === undefined || hello.tools === null ? null : JSON.stringify(hello.tools),
         serializeCaps(hello.caps),
+        serializeEngines(hello.engines),
         id,
       )
+  }
+
+  /** 更新设备引擎状态；null 清空（未协商 engines.v1 或设备未上报）。 */
+  setDeviceEngines(id: string, engines: EngineStatusMap | null): void {
+    this.db
+      .prepare('UPDATE devices SET engines = ? WHERE id = ?')
+      .run(serializeEngines(engines), id)
+  }
+
+  /** 设备引擎安装策略；未设置时返回默认 auto。 */
+  getEnginePolicy(id: string): EngineInstallPolicy {
+    const row = this.db.prepare('SELECT engine_policy FROM devices WHERE id = ?').get(id)
+    return asEnginePolicy(row?.engine_policy) ?? 'auto'
+  }
+
+  setEnginePolicy(id: string, policy: EngineInstallPolicy): void {
+    this.db.prepare('UPDATE devices SET engine_policy = ? WHERE id = ?').run(policy, id)
   }
 
   /** 移除设备（吊销凭据）：同事务级联删除该设备的项目，再删除设备行与凭据摘要。 */

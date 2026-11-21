@@ -7,8 +7,10 @@ import { join } from 'node:path'
 import type { RawData } from 'ws'
 import { WebSocket } from 'ws'
 
+import { FEATURE_HEADER, formatFeatureHeader } from '@starhive/protocol'
+
 import { createGateway, type CreateGatewayOptions, type GatewayInstance } from './index.js'
-import { silentLogger } from './types.js'
+import { silentLogger, type Logger } from './types.js'
 
 export const ADMIN_TOKEN = 'test-admin-token'
 export const TEST_HOSTNAME = 'broker-test'
@@ -22,6 +24,7 @@ export interface StartGatewayOptions {
   updateTimeouts?: CreateGatewayOptions['updateTimeouts']
   port?: number
   host?: string
+  logger?: Logger
 }
 
 export interface TestGateway {
@@ -37,7 +40,7 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<T
     host: options.host ?? '127.0.0.1',
     port: options.port ?? 0,
     adminToken: ADMIN_TOKEN,
-    logger: silentLogger,
+    logger: options.logger ?? silentLogger,
     clock: options.clock,
     webDir: options.webDir,
     timeouts: {
@@ -224,6 +227,8 @@ export class WsClient {
   readonly ws: WebSocket
   readonly textQueue: any[] = []
   readonly binaryQueue: TerminalBinary[] = []
+  /** WS 升级响应头（broker 能力协商结果等）。 */
+  upgradeHeaders: Record<string, string | string[] | undefined> = {}
   private readonly waiters: (TextWaiter | BinaryWaiter)[] = []
   closed = false
   closeCode: number | undefined
@@ -287,6 +292,9 @@ export class WsClient {
     return new Promise((resolveConnect, rejectConnect) => {
       const ws = new WebSocket(url, { headers })
       const client = new WsClient(ws)
+      ws.on('upgrade', response => {
+        client.upgradeHeaders = response.headers
+      })
       ws.once('open', () => resolveConnect(client))
       ws.once('unexpected-response', (_request, response) => {
         rejectConnect(new Error(`unexpected ws response ${response.statusCode}`))
@@ -414,10 +422,14 @@ export class WsClient {
 export async function connectBroker(
   gateway: GatewayInstance,
   credentials: DeviceCredentials,
+  features: readonly string[] = [],
 ): Promise<WsClient> {
-  return WsClient.connect(wsUrl(gateway, '/ws/broker'), {
+  const headers: Record<string, string> = {
     authorization: `Bearer ${credentials.deviceId}.${credentials.deviceSecret}`,
-  })
+  }
+  // 与真实 broker 一致：升级请求头声明候选 feature，101 响应头回交集。
+  if (features.length > 0) headers[FEATURE_HEADER] = formatFeatureHeader(features)
+  return WsClient.connect(wsUrl(gateway, '/ws/broker'), headers)
 }
 
 export async function connectUi(

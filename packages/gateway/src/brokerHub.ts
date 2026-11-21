@@ -14,11 +14,13 @@ import {
   PROTOCOL_VERSION,
   protocolError,
   type BrokerEvtBody,
+  type BrokerFeature,
   type BrokerReqBody,
   type BrokerReqOp,
   type BrokerResBody,
   type DeviceCap,
   type DeviceSummary,
+  type EngineStatusMap,
   type FrameId,
   type Metrics,
   type ProtocolError,
@@ -53,6 +55,20 @@ export interface BrokerHubDeps {
   onBrokerHello: (deviceId: string, update: UpdateReceipt | undefined) => void
   onUpdateProgress: (deviceId: string, body: BrokerEvtBody<'update.progress'>) => void
   onUpdateFailed: (deviceId: string, body: BrokerEvtBody<'update.failed'>) => void
+  /** hello/heartbeat/engines.status 更新了设备引擎状态（已持久化）。 */
+  onEnginesUpdated?: (deviceId: string, gen: number) => void
+  /** broker 的 agentConfig.applied；调用方按 deliveryId + connGen 判定是否推进。 */
+  onAgentConfigApplied?: (
+    deviceId: string,
+    body: BrokerEvtBody<'agentConfig.applied'>,
+    gen: number,
+  ) => void
+  /** broker 拉取配置引用的 blob（agentConfig.blobGet）。 */
+  onAgentConfigBlobGet?: (
+    deviceId: string,
+    gen: number,
+    body: BrokerReqBody<'agentConfig.blobGet'>,
+  ) => Promise<BrokerResBody<'agentConfig.blobGet'>>
   /** 服务端判定的 broker 可用更新：当前运行版本 + 设备平台 → 仓库中最近上传的兼容版本。 */
   getUpdateAvailable: (
     currentVersion: string,
@@ -76,9 +92,13 @@ interface BrokerConnection {
   helloDone: boolean
   closed: boolean
   protocol: number
+  /** WS 升级头协商出的 feature 集合；未协商为空（旧 broker 行为）。 */
+  features: Set<string>
   /** hello.caps；旧 broker 省略时为空集（视为不支持 fs/git/chat）。 */
   caps: Set<DeviceCap>
   metrics?: Metrics
+  /** 最近一次上报的引擎状态（仅协商 engines.v1 时存在）。 */
+  engines?: EngineStatusMap
   update?: UpdateReceipt
   tailnet?: TailnetInfo
   lastHeartbeatAt: number
@@ -96,6 +116,19 @@ interface ExecEntry {
 
 function execKey(deviceId: string, execId: string): string {
   return `${deviceId}\u0000${execId}`
+}
+
+/**
+ * Phase C 新 op → 协商 feature。gateway 只对协商了对应 feature 的连接
+ * 发送这些 op / 接受这些事件；未协商连接保持旧行为。
+ *
+ * chat.* 仍按 hello.caps（'chat'）判定是否可转发：Phase C 前就有 chat 能力协商，
+ * 这里不再叠加 chat.v2 门槛，避免旧 chat 路径需要双重协商。
+ */
+function featureForBrokerOp(op: string): BrokerFeature | undefined {
+  if (op.startsWith('agentConfig.')) return 'agentConfig.v1'
+  if (op.startsWith('engines.')) return 'engines.v1'
+  return undefined
 }
 
 function rawDataToBytes(data: RawData): Uint8Array {
@@ -136,7 +169,7 @@ export class BrokerHub {
     this.heartbeatTimer.unref()
   }
 
-  attach(ws: WebSocket, deviceId: string): void {
+  attach(ws: WebSocket, deviceId: string, features: readonly string[] = []): void {
     const existing = this.connections.get(deviceId)
     if (existing !== undefined) {
       existing.ws.close(4001, 'superseded')
@@ -149,6 +182,7 @@ export class BrokerHub {
       helloDone: false,
       closed: false,
       protocol: 0,
+      features: new Set(features),
       caps: new Set(),
       lastHeartbeatAt: this.deps.clock(),
       pending: new Map(),
@@ -176,6 +210,20 @@ export class BrokerHub {
     const conn = this.connections.get(deviceId)
     if (conn === undefined || !conn.helloDone || conn.closed) return false
     return conn.caps.has(cap)
+  }
+
+  /** 当前连接是否协商了某 feature；协商结果绑定 connGen，重连后重新协商。 */
+  hasFeature(deviceId: string, feature: BrokerFeature): boolean {
+    const conn = this.connections.get(deviceId)
+    if (conn === undefined || !conn.helloDone || conn.closed) return false
+    return conn.features.has(feature)
+  }
+
+  /** 当前连接的 feature 集合（诊断/测试用）。 */
+  negotiatedFeatures(deviceId: string): string[] {
+    const conn = this.connections.get(deviceId)
+    if (conn === undefined || conn.closed) return []
+    return [...conn.features]
   }
 
   currentGen(deviceId: string): number | undefined {
@@ -255,6 +303,17 @@ export class BrokerHub {
     if (conn === undefined || !conn.helloDone || conn.closed) {
       return Promise.reject(
         protocolError('BROKER_DISCONNECTED', `device ${deviceId} is not connected`),
+      )
+    }
+
+    // Phase C：未协商的连接绝不发送新 op（保持旧 broker 行为）。
+    const required = featureForBrokerOp(op)
+    if (required !== undefined && !conn.features.has(required)) {
+      return Promise.reject(
+        protocolError(
+          'UNSUPPORTED_BY_DEVICE',
+          `device ${deviceId} did not negotiate ${required}; refusing to send ${op}`,
+        ),
       )
     }
 
@@ -383,6 +442,8 @@ export class BrokerHub {
     if (row.configRevApplied !== null) summary.configRev = row.configRevApplied
     if (row.home !== null) summary.home = row.home
     if (row.tools !== null) summary.tools = row.tools
+    // 引擎状态只在协商了 engines.v1 时持久化；旧 broker 的 hello 会清空。
+    if (row.engines !== null) summary.engines = row.engines
     const updateAvailable = this.deps.getUpdateAvailable(
       row.version,
       normalizePlatform(row.os, row.arch),
@@ -428,6 +489,25 @@ export class BrokerHub {
       return
     }
 
+    // 未协商的旧 broker 不得使用新 op / 新事件；一律按坏帧处理。
+    const requiredFeature = featureForBrokerOp(frame.op)
+    if (requiredFeature !== undefined && !conn.features.has(requiredFeature)) {
+      if (frame.t === 'req') {
+        this.sendResponse(conn, frame.id, {
+          ok: false,
+          error: protocolError(
+            'BAD_REQUEST',
+            `op ${frame.op} requires negotiated feature ${requiredFeature}`,
+          ),
+        })
+      } else {
+        this.deps.logger.warn(
+          `dropping unnegotiated broker event ${frame.op} from ${conn.deviceId}`,
+        )
+      }
+      return
+    }
+
     if (frame.t === 'req') {
       switch (frame.op) {
         case 'hello':
@@ -436,6 +516,21 @@ export class BrokerHub {
         case 'heartbeat':
           this.handleHeartbeat(conn, frame.id, frame.body)
           return
+        case 'agentConfig.blobGet': {
+          const handler = this.deps.onAgentConfigBlobGet
+          if (handler === undefined) {
+            this.sendResponse(conn, frame.id, {
+              ok: false,
+              error: protocolError('INTERNAL', 'agentConfig.blobGet is not available'),
+            })
+            return
+          }
+          void handler(conn.deviceId, conn.gen, frame.body).then(
+            body => this.sendResponse(conn, frame.id, { ok: true, body }),
+            error => this.sendResponse(conn, frame.id, { ok: false, error: asProtocolError(error) }),
+          )
+          return
+        }
         default:
           this.sendResponse(conn, frame.id, {
             ok: false,
@@ -479,6 +574,20 @@ export class BrokerHub {
         return
       case 'chat.event':
         this.deps.onChatEvent(conn.deviceId, frame.body)
+        return
+      case 'engines.status':
+        conn.engines = frame.body.engines
+        if (!this.inMaintenance()) {
+          this.deps.store.setDeviceEngines(conn.deviceId, frame.body.engines)
+        }
+        this.deps.onEnginesUpdated?.(conn.deviceId, conn.gen)
+        if (!this.inMaintenance()) {
+          const summary = this.getSummary(conn.deviceId)
+          if (summary !== undefined) this.deps.onDeviceChanged(summary)
+        }
+        return
+      case 'agentConfig.applied':
+        this.deps.onAgentConfigApplied?.(conn.deviceId, frame.body, conn.gen)
         return
       case 'config.applied':
         if (this.inMaintenance()) return
@@ -548,6 +657,8 @@ export class BrokerHub {
     conn.helloDone = true
     conn.protocol = body.protocol
     conn.caps = new Set(body.caps ?? [])
+    // 只有升级头协商了 engines.v1 才读取 engines；未协商时清掉旧值。
+    conn.engines = conn.features.has('engines.v1') ? body.engines : undefined
     conn.update = body.update
     conn.tailnet = body.tailnet ?? undefined
     conn.lastHeartbeatAt = this.deps.clock()
@@ -562,6 +673,7 @@ export class BrokerHub {
         ...(body.tools !== undefined ? { tools: body.tools } : {}),
         // 旧 broker 不带 caps：显式清空，避免展示过期的能力声明。
         caps: body.caps ?? null,
+        engines: conn.engines ?? null,
       })
     }
 
@@ -571,6 +683,7 @@ export class BrokerHub {
     })
     this.deps.onBrokerHello(conn.deviceId, body.update)
     if (this.inMaintenance()) return
+    if (conn.engines !== undefined) this.deps.onEnginesUpdated?.(conn.deviceId, conn.gen)
     const summary = this.getSummary(conn.deviceId)
     if (summary !== undefined) this.deps.onDeviceChanged(summary)
   }
@@ -589,11 +702,18 @@ export class BrokerHub {
     }
     conn.lastHeartbeatAt = this.deps.clock()
     conn.metrics = body.metrics
+    if (conn.features.has('engines.v1')) conn.engines = body.engines
     if (!this.inMaintenance()) {
       this.deps.store.touchDevice(conn.deviceId, new Date(conn.lastHeartbeatAt).toISOString())
+      if (conn.features.has('engines.v1')) {
+        this.deps.store.setDeviceEngines(conn.deviceId, body.engines ?? null)
+      }
     }
     this.sendResponse(conn, id, { ok: true, body: {} })
     if (this.inMaintenance()) return
+    if (conn.features.has('engines.v1') && body.engines !== undefined) {
+      this.deps.onEnginesUpdated?.(conn.deviceId, conn.gen)
+    }
     const summary = this.getSummary(conn.deviceId)
     if (summary !== undefined) this.deps.onDeviceChanged(summary)
   }
