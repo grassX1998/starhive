@@ -963,6 +963,10 @@ export class UiConnection {
     entry.opening = true
     entry.status = 'connecting'
     this.emit({ type: 'terminal', key, status: 'connecting' })
+    // 记下 term.open 携带的尺寸；打开期间 fit 出来的新尺寸只缓存不发，
+    // 等 channel 绑定后若已变化再补发一次，避免丢最后一次 resize。
+    const openCols = entry.cols
+    const openRows = entry.rows
     try {
       const body = (await this.request('term.open', {
         deviceId: entry.deviceId,
@@ -985,6 +989,14 @@ export class UiConnection {
       current.status = 'ok'
       current.opening = false
       this.emit({ type: 'terminal', key, status: 'ok', channel: body.channel })
+      if (current.cols !== openCols || current.rows !== openRows) {
+        // 只发给刚通过代次校验的 channel；随后更晚的 resize 会正常走 resizeTerminal。
+        void this.request('term.resize', {
+          channel: body.channel,
+          cols: current.cols,
+          rows: current.rows,
+        }).catch(() => undefined)
+      }
     } catch (error) {
       const failure = asError(error)
       const current = this.terminals.get(key)

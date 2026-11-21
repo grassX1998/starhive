@@ -337,6 +337,45 @@ describe('终端 attach 代次', () => {
     connection.dispose()
   })
 
+  it('term.open 在途时连续 resize：绑定 channel 后补发最终尺寸，且只发给当前代次', async () => {
+    const { connection, socket } = await connect()
+    const key = registerTerminal(connection)
+    await waitForRequest(socket, 'term.open')
+    const open = socket.pending('term.open')
+    if (open === undefined) throw new Error('term.open missing')
+
+    connection.resizeTerminal(key, 100, 30)
+    connection.resizeTerminal(key, 120, 40)
+    await tick()
+    expect(socket.requests('term.resize')).toHaveLength(0)
+
+    socket.respondTo(open.id, { channel: 5 })
+    await waitForRequest(socket, 'term.resize')
+    expect(socket.requests('term.resize').map(frame => frame.body)).toEqual([
+      { channel: 5, cols: 120, rows: 40 },
+    ])
+    connection.dispose()
+  })
+
+  it('打开期间被新代次取代：旧响应只归还 channel，不补发 resize', async () => {
+    const { connection, socket } = await connect()
+    const key = registerTerminal(connection)
+    await waitForRequest(socket, 'term.open')
+    const open = socket.pending('term.open')
+    if (open === undefined) throw new Error('term.open missing')
+
+    connection.resizeTerminal(key, 120, 40)
+    connection.detachTerminal(key)
+    registerTerminal(connection)
+    await waitForRequest(socket, 'term.open')
+
+    socket.respondTo(open.id, { channel: 5 })
+    await tick()
+    expect(socket.requests('term.resize')).toHaveLength(0)
+    expect(socket.requests('term.close').map(frame => frame.body.channel)).toEqual([5])
+    connection.dispose()
+  })
+
   it('迟到失败不得把新实例标为断线', async () => {
     const { connection, socket } = await connect()
     const events: ConnectionEvent[] = []

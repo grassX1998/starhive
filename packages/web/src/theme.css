@@ -993,6 +993,88 @@ button.row {
   color: var(--faint);
   cursor: not-allowed;
 }
+
+/* 打开文件夹：逐级目录浏览（固定高度，风格与文件树一致） */
+.fbrowse {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  overflow: hidden;
+}
+.fcrumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bar);
+}
+.fcrumb-path {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  scrollbar-width: none;
+  white-space: nowrap;
+  font: 12px var(--mono);
+  color: var(--muted);
+}
+.fcrumb-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.fcrumb-sep {
+  color: var(--faint);
+}
+.fcrumb-link {
+  border: 0;
+  background: none;
+  padding: 2px 3px;
+  border-radius: 4px;
+  color: var(--bar-tx);
+  font: inherit;
+  cursor: default;
+}
+.fcrumb-link:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.fcrumb .btn {
+  flex: none;
+}
+.fcrumb .btn.on {
+  border-color: var(--pri);
+  color: var(--pri);
+}
+.fbrowse-list {
+  height: 260px;
+  overflow: auto;
+  padding: 2px 0;
+}
+.fbrowse .frow {
+  width: 100%;
+  padding-left: 8px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+}
+.fbrowse-status {
+  display: flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 10px;
+  color: var(--faint);
+  font-size: 12px;
+}
+.fbrowse-status.err {
+  color: var(--err);
+}
 .codebox {
   display: flex;
   align-items: center;

@@ -318,6 +318,9 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
               layout={layout}
               shellPrefs={shellPrefs}
               runtime={runtime}
+              // 只有本项目当前活跃、且终端真的在屏幕上（桌面布局，或窄屏的终端页）时才实例化 xterm；
+              // 被 CSS display:none 隐藏的终端若继续 fit，会把尺寸发给 tmux 共享窗口。
+              workspaceVisible={props.active && (!narrow || mobile === 'term')}
               onPatch={props.onPatch}
               onCreate={props.onCreateShell}
               onReconnect={props.onReconnect}

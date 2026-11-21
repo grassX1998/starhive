@@ -62,6 +62,8 @@ export interface ShellPanelProps {
   layout: WorkspaceLayout
   shellPrefs: ShellVisibilityPrefs
   runtime: Record<string, TerminalRuntime>
+  /** 所属工作区当前是否真的把终端显示在屏幕上（非活跃项目/窄屏其他页签为 false）。 */
+  workspaceVisible: boolean
   onPatch: (patch: WorkspacePatch) => void
   onCreate: (kind: SessionKind) => void
   onReconnect: (key: string) => void
@@ -306,7 +308,11 @@ export function ShellPanel(props: ShellPanelProps): ReactNode {
             }}
           />
           {connection === null ? null : (
-            <TerminalHost tab={activeTab} connection={connection} visible />
+            <TerminalHost
+              tab={activeTab}
+              connection={connection}
+              visible={props.workspaceVisible}
+            />
           )}
         </div>
       ) : (

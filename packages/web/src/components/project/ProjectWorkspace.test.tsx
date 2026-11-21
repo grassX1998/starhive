@@ -2,8 +2,10 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { createRef } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { makeDevice } from '../../test/fixtures'
+import type { UiConnection } from '../../conn/UiConnection'
+import { makeDevice, makeSession, iso } from '../../test/fixtures'
 import { createWorkspaceState } from '../../state/workspaceState'
+import { terminalKey } from '../../state/terminalKey'
 import { ProjectWorkspace, type ProjectWorkspaceHandle, type ProjectWorkspaceProps } from './ProjectWorkspace'
 
 vi.mock('../editor/EditorWorkspace', async () => {
@@ -62,6 +64,23 @@ function makeProps(overrides: Partial<ProjectWorkspaceProps> = {}): ProjectWorks
 afterEach(() => {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 })
 })
+
+function makeConnection(): UiConnection {
+  return {
+    subscribe: () => () => undefined,
+    writeTerminal: vi.fn(),
+    resizeTerminal: vi.fn(),
+    addTerminal: vi.fn(),
+    attachTerminal: vi.fn(),
+    detachTerminal: vi.fn(),
+  } as unknown as UiConnection
+}
+
+async function flush(): Promise<void> {
+  await act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+}
 
 describe('ProjectWorkspace：布局与折叠', () => {
   it('对话列可收起、可展开，并把布局写回 onPatch', () => {
@@ -125,5 +144,57 @@ describe('ProjectWorkspace：布局与折叠', () => {
     expect(screen.getByRole('tab', { name: '对话' })).toHaveAttribute('aria-selected', 'true')
     fireEvent.click(screen.getByRole('tab', { name: '终端' }))
     expect(screen.getByRole('tab', { name: '终端' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('窄屏非终端页不挂载 xterm；切到终端页才 attach，离开即 detach', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 700 })
+    const shell = makeSession({ name: 'shell-aaa111-bbb222', kind: 'shell', createdAt: iso(-1000) })
+    const connection = makeConnection()
+    const key = terminalKey('d-1', shell.name)
+    render(
+      <ProjectWorkspace
+        {...makeProps({
+          connection,
+          sessions: [shell],
+          scene: createWorkspaceState({
+            activeShell: { name: shell.name, createdAt: shell.createdAt },
+          }),
+        })}
+      />,
+    )
+    await flush()
+
+    // 默认停在对话页：shell 被 CSS 隐藏，不能实例化 xterm，也不能发尺寸。
+    expect(connection.attachTerminal).not.toHaveBeenCalled()
+    expect(connection.resizeTerminal).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('tab', { name: '终端' }))
+    await flush()
+    expect(connection.attachTerminal).toHaveBeenCalledWith(key)
+
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    await flush()
+    expect(connection.detachTerminal).toHaveBeenCalledWith(key)
+    expect(connection.attachTerminal).toHaveBeenCalledTimes(1)
+  })
+
+  it('非活跃项目不保持可见终端，切走后 detach', async () => {
+    const shell = makeSession({ name: 'shell-aaa111-bbb222', kind: 'shell', createdAt: iso(-1000) })
+    const connection = makeConnection()
+    const key = terminalKey('d-1', shell.name)
+    const props = makeProps({
+      connection,
+      sessions: [shell],
+      scene: createWorkspaceState({
+        activeShell: { name: shell.name, createdAt: shell.createdAt },
+      }),
+    })
+    const { rerender } = render(<ProjectWorkspace {...props} active />)
+    await flush()
+    expect(connection.attachTerminal).toHaveBeenCalledWith(key)
+
+    rerender(<ProjectWorkspace {...props} active={false} />)
+    await flush()
+    expect(connection.detachTerminal).toHaveBeenCalledWith(key)
   })
 })

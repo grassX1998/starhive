@@ -720,6 +720,14 @@ export function App(props: AppProps): ReactNode {
     return wsRef.current.sessions[deviceId]?.sessions[0]?.cwd ?? ''
   }, [])
 
+  const listDirectory = useCallback((deviceId: string, path: string) => {
+    const conn = connectionRef.current
+    if (conn === null) {
+      return Promise.reject(new ConnectionError('INTERNAL', 'connection is not open'))
+    }
+    return conn.listDirectory(deviceId, path)
+  }, [])
+
   const canWrite = state.connection === 'open' && !state.gatewayUpdating
 
   const createProjectShell = useCallback(
@@ -1830,6 +1838,7 @@ export function App(props: AppProps): ReactNode {
           initialDeviceId={modal.deviceId}
           cwdForDevice={cwdForDevice}
           homeForDevice={homeForDevice}
+          listDirectory={listDirectory}
           error={modal.error}
           onClose={() => dispatch({ type: 'modal', modal: null })}
           onOpen={(deviceId, path) => {

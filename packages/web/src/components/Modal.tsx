@@ -13,18 +13,25 @@ const FOCUSABLE =
 /** 浮层统一行为：焦点进入、Tab 陷阱、Esc 关闭、关闭后焦点归还。 */
 export function Modal({ label, className, onClose, children }: ModalProps): ReactNode {
   const dialogRef = useRef<HTMLDivElement>(null)
+  // 父组件每次渲染都会传入新的内联 onClose；键盘处理通过 ref 取最新引用，
+  // 焦点只在挂载/卸载时处理一次，避免重渲染把用户输入打断。
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
 
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const node = dialogRef.current
     if (node !== null) {
-      const first = node.querySelector<HTMLElement>(FOCUSABLE)
+      // 弹窗可用 data-autofocus 指定初始焦点（如路径输入框），否则落到第一个可聚焦元素。
+      const first =
+        node.querySelector<HTMLElement>('[data-autofocus]') ??
+        node.querySelector<HTMLElement>(FOCUSABLE)
       first?.focus()
     }
     const handleKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.preventDefault()
-        onClose()
+        onCloseRef.current()
         return
       }
       if (event.key !== 'Tab' || node === null) return
@@ -48,7 +55,7 @@ export function Modal({ label, className, onClose, children }: ModalProps): Reac
       node?.removeEventListener('keydown', handleKey)
       previous?.focus()
     }
-  }, [onClose])
+  }, [])
 
   return (
     <div
