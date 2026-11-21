@@ -65,6 +65,14 @@ rl.on('line', function (line) {
   }
   if (message.method === 'turn/start') {
     const turnId = 'turn-' + (++turnCounter)
+    const earlyText = (message.params.input || []).map(function (item) { return item.text || '' }).join('\n')
+    if (earlyText.indexOf('early-complete') >= 0) {
+      // 模拟本轮通知（含 turn/completed）早于 turn/start 响应到达。
+      send({ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId: 'msg-e', delta: '早到' } })
+      complete(turnId)
+      send({ id: message.id, result: { turn: { id: turnId, status: 'completed', items: [] } } })
+      return
+    }
     send({ id: message.id, result: { turn: { id: turnId, status: 'inProgress', items: [] } } })
     const text = (message.params.input || []).map(function (item) { return item.text || '' }).join('\n')
     if (text.indexOf('crash') >= 0) {
@@ -407,6 +415,21 @@ describe('codex 引擎适配器', () => {
     await expect(adapter.answer('9', 'once')).rejects.toThrow('no pending approval')
     const finished = await cursor.until('turn_finished')
     expect(findEvent(finished, 'turn_finished')?.state).toBe('completed')
+  })
+
+  it('turn/completed 早于 turn/start 响应到达时，本轮不会被误判为仍在进行（回归）', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access')
+    const cursor = eventCursor(adapter)
+
+    await adapter.send('early-complete', [])
+    const first = await cursor.until('turn_started')
+    expect(findEvent(first, 'turn_finished')).toMatchObject({ state: 'completed', turnId: 'turn-1' })
+
+    // 若残留 activeTurnId，这里会抛出「already has an active turn」。
+    await adapter.send('stream', [])
+    const second = await cursor.until('turn_finished')
+    expect(findEvent(second, 'turn_finished')).toMatchObject({ state: 'completed', turnId: 'turn-2' })
   })
 
   it('setMode 在下一轮生效；interrupt 发送 turn/interrupt 并以 interrupted 收尾', async () => {

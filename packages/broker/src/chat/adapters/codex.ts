@@ -95,6 +95,11 @@ class CodexEngineAdapter implements EngineAdapter {
   private mode: ChatMode = 'full-access'
   private model: string | undefined
   private activeTurnId: string | undefined
+  /**
+   * 已收到 turn/completed 的轮次。turn/start 的响应可能晚于该轮的通知（含 turn/completed）到达，
+   * 用它防止 send() 或迟到通知把已结束的轮次重新标记为进行中。
+   */
+  private readonly finishedTurnIds = new Set<string>()
   private finalAssistantText = ''
   private deltaText = ''
   private lastError: string | undefined
@@ -161,7 +166,8 @@ class CodexEngineAdapter implements EngineAdapter {
     if (turn === null || typeof turn.id !== 'string' || turn.id.length === 0) {
       throw new Error('codex turn/start response missing turn id')
     }
-    this.activeTurnId = turn.id
+    // 本轮的 turn/completed 可能早于 turn/start 响应到达；已结束就不再标记为进行中。
+    if (!this.finishedTurnIds.has(turn.id)) this.activeTurnId = turn.id
     this.queue.push({ type: 'turn_started', turnId: turn.id })
   }
 
@@ -404,7 +410,11 @@ class CodexEngineAdapter implements EngineAdapter {
 
   private handleNotification(method: string, params: unknown): void {
     const record = isRecord(params) ? params : {}
-    if (typeof record.turnId === 'string' && record.turnId.length > 0) {
+    if (
+      typeof record.turnId === 'string' &&
+      record.turnId.length > 0 &&
+      !this.finishedTurnIds.has(record.turnId)
+    ) {
       this.activeTurnId = record.turnId
     }
     switch (method) {
@@ -604,6 +614,7 @@ class CodexEngineAdapter implements EngineAdapter {
       ...(state === 'interrupted' ? { reason: 'user_interrupt' as const } : {}),
     }
     this.queue.push(finished)
+    if (turnId.length > 0) this.finishedTurnIds.add(turnId)
     this.activeTurnId = undefined
     this.finalAssistantText = ''
     this.deltaText = ''
