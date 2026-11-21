@@ -209,11 +209,8 @@ describe('render Codex config', () => {
     expect(toml).toContain('http_headers = { "X-Trace" = "trace" }')
     expect(files.get('instructions.md')).toContain('Blob global instructions.')
     expect(files.get('AGENTS.md')).toContain('Blob global instructions.')
-    const catalog = JSON.parse(files.get('model-catalog.json') ?? '{}') as {
-      models: { slug: string; apply_patch_tool_type: string }[]
-    }
-    expect(catalog.models[0]?.slug).toBe('group/codex')
-    expect(catalog.models[0]?.apply_patch_tool_type).toBe('freeform')
+    // 模型目录由 Codex 适配器启动时用锁定版本的 `codex debug models` 生成，渲染阶段不写手工条目。
+    expect(files.has('model-catalog.json')).toBe(false)
     expect(files.get('agents/oracle.toml')).toContain('developer_instructions = "You are the oracle.')
     expect(rendered.env.MAGPIE_API_KEY).toBe(MAGPIE_SECRET)
     expect(rendered.env[secretEnvName('wolai-token')]).toBe(MCP_SECRET)

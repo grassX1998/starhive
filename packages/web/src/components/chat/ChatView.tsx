@@ -89,9 +89,14 @@ export function ChatView(props: ChatViewProps): ReactNode {
         </div>
       ) : null}
       {state.error === undefined ? null : (
-        <div className="cerror" role="alert">
+        <div className="cerror" role="alert" title={state.error.message}>
           <Icon name="alert" />
-          <span className="grow">{chatErrorText(state.error.kind)}</span>
+          <span className="grow">
+            {chatErrorText(state.error.kind)}
+            {state.error.kind === 'engine' || state.error.kind === 'internal' ? (
+              <small className="cerror-detail">{state.error.message}</small>
+            ) : null}
+          </span>
         </div>
       )}
       <div className="cscroll" ref={listRef}>
