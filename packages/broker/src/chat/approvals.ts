@@ -1,0 +1,212 @@
+import {
+  MAX_APPROVAL_REQUEST_BYTES,
+  MAX_CHAT_TEXT_CHARS,
+  MAX_PATH_CHARS,
+} from '@starhive/protocol'
+
+import type { AdapterEvent } from './contracts.js'
+import type {
+  ChatApprovalRequestEvent,
+  ChatApprovalResponseEvent,
+  ChatHostInstanceRecord,
+  LoggedChatEvent,
+} from './log.js'
+
+const BASE36 = '0123456789abcdefghijklmnopqrstuvwxyz'
+
+/** 8 位 base36 随机 host 实例 ID。 */
+export function randomHostInstance(random: () => number = Math.random): string {
+  let value = ''
+  for (let index = 0; index < 8; index += 1) {
+    const digit = Math.floor(Math.min(0.999999, Math.max(0, random())) * 36)
+    value += BASE36[digit] ?? '0'
+  }
+  return value
+}
+
+/**
+ * 生成不与既有 requestId 前缀冲突的实例 ID。同一对话日志内 requestId 必须唯一，
+ * 因此启动时先扫描历史前缀，冲突则重抽。
+ */
+export function generateHostInstance(
+  used: Iterable<string>,
+  random: () => number = Math.random,
+): string {
+  const taken = new Set(used)
+  for (let attempt = 0; attempt < 256; attempt += 1) {
+    const candidate = randomHostInstance(random)
+    if (!taken.has(candidate)) return candidate
+  }
+  // 256 次仍然冲突说明随机源异常；用时间戳兜底（仍保持 base36 8 位）。
+  const fallback = Math.floor(Date.now() % 36 ** 8)
+    .toString(36)
+    .padStart(8, '0')
+    .slice(-8)
+  if (taken.has(fallback)) throw new Error('unable to allocate a unique host instance id')
+  return fallback
+}
+
+export function nextApprovalRequestId(hostInstance: string, counter: number): string {
+  return `${hostInstance}-${counter}`
+}
+
+export type AdapterApprovalEvent = Extract<AdapterEvent, { type: 'approval' }>
+
+/**
+ * 把 adapter 的审批请求压成协议允许的 `approval_req`：summary/command/target 有
+ * 独立长度上限，且整个事件编码后不得超过 8 KiB。必要时删除可选字段并截断 summary。
+ */
+export function fitApprovalRequest(
+  requestId: string,
+  approval: AdapterApprovalEvent,
+): ChatApprovalRequestEvent {
+  const summaryLimit = 500
+  const commandLimit = 4000
+  const targetLimit = Math.min(MAX_PATH_CHARS, 2000)
+  let summary = approval.summary.slice(0, summaryLimit)
+  let command = approval.command?.slice(0, commandLimit)
+  let target = approval.target?.slice(0, targetLimit)
+
+  const build = (): ChatApprovalRequestEvent => {
+    const event: ChatApprovalRequestEvent = {
+      type: 'approval_req',
+      requestId,
+      kind: approval.kind,
+      tool: approval.tool.slice(0, 128),
+      summary: summary.length > 0 ? summary : approval.tool.slice(0, summaryLimit) || '需要确认',
+      choices: [...approval.choices],
+    }
+    if (target !== undefined && target.length > 0) event.target = target
+    if (command !== undefined && command.length > 0) event.command = command
+    return event
+  }
+
+  let event = build()
+  while (Buffer.byteLength(JSON.stringify(event), 'utf8') > MAX_APPROVAL_REQUEST_BYTES) {
+    if (command !== undefined) {
+      command = undefined
+    } else if (target !== undefined) {
+      target = undefined
+    } else if (summary.length > 1) {
+      summary = summary.slice(0, Math.floor(summary.length / 2))
+    } else {
+      // 理论上不可达（最小事件远小于 8 KiB）；保留一个可诊断的兜底而不是产出超限帧。
+      event = {
+        type: 'approval_req',
+        requestId,
+        kind: 'other',
+        tool: 'approval',
+        summary: '需要确认',
+        choices: ['once', 'reject'],
+      }
+      break
+    }
+    event = build()
+  }
+  return event
+}
+
+export function approvalResponseExpired(
+  requestId: string,
+  note?: string,
+): ChatApprovalResponseEvent {
+  const event: ChatApprovalResponseEvent = {
+    type: 'approval_res',
+    requestId,
+    status: 'expired',
+    by: 'host',
+  }
+  if (note !== undefined) event.note = note.slice(0, MAX_CHAT_TEXT_CHARS)
+  return event
+}
+
+export function approvalResponseDecided(
+  requestId: string,
+  decision: 'once' | 'session' | 'reject',
+  by: 'user' | 'host',
+  note?: string,
+): ChatApprovalResponseEvent {
+  const event: ChatApprovalResponseEvent = {
+    type: 'approval_res',
+    requestId,
+    status: 'decided',
+    decision,
+    by,
+  }
+  if (note !== undefined) event.note = note.slice(0, MAX_CHAT_TEXT_CHARS)
+  return event
+}
+
+/**
+ * host 启动时的恢复计划：把上个实例遗留的待审批与「已决定但原生未确认」的请求
+ * 全部记为 expired（不是拒绝），从 seq+1 开始编号。
+ */
+export function planRecoveryExpirations(params: {
+  startSeq: number
+  pending: ReadonlyMap<string, ChatApprovalRequestEvent>
+  pendingNativeConfirms: readonly string[]
+  note: string
+}): { entries: LoggedChatEvent[]; pendingNativeConfirms: string[] } {
+  const entries: LoggedChatEvent[] = []
+  let seq = params.startSeq
+  const seen = new Set<string>()
+
+  for (const requestId of params.pendingNativeConfirms) {
+    if (seen.has(requestId)) continue
+    seen.add(requestId)
+    seq += 1
+    entries.push({ seq, event: approvalResponseExpired(requestId, '结果未知') })
+  }
+  for (const requestId of params.pending.keys()) {
+    if (seen.has(requestId)) continue
+    seen.add(requestId)
+    seq += 1
+    entries.push({ seq, event: approvalResponseExpired(requestId, params.note) })
+  }
+  return { entries, pendingNativeConfirms: [] }
+}
+
+export interface HostLockFile {
+  pid: number
+  instance: string
+  startedAt: string
+}
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+  }
+}
+
+/**
+ * 单写者锁冲突判定：
+ * - 锁属于仍存活的另一个进程 → 冲突（不抢占、不删活 socket）。
+ * - 同一进程内的旧锁（测试/嵌入式）：仅在新鲜窗口内视为冲突，避免误伤重启。
+ */
+export function isHostLockConflict(
+  lock: HostLockFile | null,
+  currentPid: number,
+  nowMs: number,
+  freshMs = 10_000,
+): boolean {
+  if (lock === null) return false
+  if (lock.pid !== currentPid) return isProcessAlive(lock.pid)
+  const startedAt = Date.parse(lock.startedAt)
+  if (!Number.isFinite(startedAt)) return true
+  return nowMs - startedAt < freshMs
+}
+
+/** 交接时把旧实例标结束；未找到实例时忽略。 */
+export function markHostInstanceEnded(
+  instances: ChatHostInstanceRecord[],
+  instance: string,
+  endedAt: string,
+): ChatHostInstanceRecord[] {
+  return instances.map(item =>
+    item.instance === instance && item.endedAt === undefined ? { ...item, endedAt } : item,
+  )
+}

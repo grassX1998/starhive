@@ -1,0 +1,172 @@
+import type {
+  ChatApprovalDecision,
+  ChatAttachment,
+  ChatEngine,
+  ChatMode,
+} from '@starhive/protocol'
+
+import { AsyncQueue } from './async-queue.js'
+import type { AdapterEvent, EngineAdapter, EngineStartOptions } from './contracts.js'
+
+interface StubTurn {
+  id: string
+  text: string
+  nativeRef: string
+  approved: boolean
+}
+
+/**
+ * W2 的确定性 stub 引擎：真实三引擎 adapter 在 W3 实现。
+ *
+ * 行为脚本（按 send 文本决定）：
+ * 1. 每轮先流式输出 `收到：<text>`（分块 text_delta）与一条 reasoning_delta；
+ * 2. 发一个工具调用（running）与文件 diff；
+ * 3. 请求一次审批（once/session/reject），等 `answer` 后补 tool_call 结果、
+ *    assistant_message 与 turn_finished；
+ * 4. 文本含 `exit` 时在流式输出后直接发 `exited`。
+ *
+ * 中断会把当前审批记为 approval_cancelled 并结束本轮（interrupted）。
+ */
+export class StubEngineAdapter implements EngineAdapter {
+  readonly engine: ChatEngine
+
+  private readonly queue = new AsyncQueue<AdapterEvent>()
+  private mode: ChatMode = 'default'
+  private resumeId: string | undefined
+  private turnCounter = 0
+  private turn: StubTurn | null = null
+  private closed = false
+
+  constructor(engine: ChatEngine) {
+    this.engine = engine
+  }
+
+  async start(options: EngineStartOptions): Promise<void> {
+    this.mode = options.mode
+    this.resumeId = options.resumeId ?? `stub-${options.chatId}`
+    this.queue.push({ type: 'engine_session', resumeId: this.resumeId })
+  }
+
+  events(): AsyncIterable<AdapterEvent> {
+    return this.queue.iterator()
+  }
+
+  async send(text: string, attachments: ChatAttachment[]): Promise<void> {
+    if (this.closed) throw new Error('stub adapter is closed')
+    if (this.turn !== null) throw new Error('stub adapter already has an active turn')
+
+    const id = `turn-${++this.turnCounter}`
+    const nativeRef = `native-${id}`
+    this.queue.push({ type: 'turn_started', turnId: id })
+    this.queue.push({ type: 'reasoning_delta', text: `模式 ${this.mode}：分析请求。` })
+    const reply = `收到：${text}`
+    for (const chunk of chunkText(reply)) {
+      this.queue.push({ type: 'text_delta', text: chunk })
+    }
+    if (attachments.length > 0) {
+      this.queue.push({
+        type: 'tool_call',
+        id: `attach-${id}`,
+        name: 'read_files',
+        status: 'succeeded',
+        summary: `读取 ${attachments.length} 个附件`,
+        input: attachments.map(item => item.path).join('\n'),
+      })
+    }
+
+    if (/(^|\s)exit(\s|$)/i.test(text)) {
+      this.queue.push({ type: 'exited', code: 0 })
+      return
+    }
+
+    this.queue.push({
+      type: 'tool_call',
+      id: `tool-${id}`,
+      name: 'bash',
+      status: 'running',
+      summary: `运行命令 echo ${text}`,
+      input: JSON.stringify({ command: `echo ${text}` }),
+    })
+    this.queue.push({
+      type: 'file_diff',
+      path: 'stub-output.txt',
+      added: 2,
+      removed: 0,
+      patch: '+hello\n+world\n',
+    })
+    this.queue.push({
+      type: 'approval',
+      nativeRef,
+      kind: 'command',
+      tool: 'bash',
+      summary: `运行命令 echo ${text}`,
+      command: `echo ${text}`,
+      choices: ['once', 'session', 'reject'],
+    })
+    this.turn = { id, text, nativeRef, approved: false }
+  }
+
+  async interrupt(): Promise<void> {
+    const turn = this.turn
+    if (turn === null) return
+    this.queue.push({ type: 'approval_cancelled', nativeRef: turn.nativeRef })
+    this.queue.push({
+      type: 'turn_finished',
+      turnId: turn.id,
+      state: 'interrupted',
+      reason: 'user_interrupt',
+    })
+    this.turn = null
+  }
+
+  async setMode(mode: ChatMode): Promise<void> {
+    this.mode = mode
+  }
+
+  async answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void> {
+    const turn = this.turn
+    if (turn === null || turn.nativeRef !== nativeRef) {
+      throw new Error(`stub adapter has no pending approval ${nativeRef}`)
+    }
+    this.turn = null
+    const rejected = decision === 'reject'
+    this.queue.push({
+      type: 'tool_call',
+      id: `tool-${turn.id}`,
+      name: 'bash',
+      status: rejected ? 'failed' : 'succeeded',
+      summary: rejected ? '已拒绝命令' : `命令完成：echo ${turn.text}`,
+      output: rejected ? undefined : turn.text,
+    })
+    this.queue.push({
+      type: 'assistant_message',
+      text: rejected ? '已拒绝该操作。' : `已完成：${turn.text}`,
+    })
+    this.queue.push({
+      type: 'turn_finished',
+      turnId: turn.id,
+      state: rejected ? 'failed' : 'completed',
+      ...(rejected ? { reason: 'rejected' as const } : {}),
+    })
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return
+    this.closed = true
+    this.turn = null
+    this.queue.close()
+  }
+}
+
+/** 让 stub 的流式输出可预测：按固定 3 字符切块。 */
+function chunkText(text: string): string[] {
+  const chunks: string[] = []
+  for (let index = 0; index < text.length; index += 3) {
+    chunks.push(text.slice(index, index + 3))
+  }
+  return chunks.length > 0 ? chunks : ['​']
+}
+
+export function createStubAdapter(engine: ChatEngine): EngineAdapter {
+  return new StubEngineAdapter(engine)
+}

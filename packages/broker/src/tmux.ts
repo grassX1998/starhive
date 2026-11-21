@@ -48,6 +48,29 @@ export interface TmuxCommands {
   opencode?: string
 }
 
+/**
+ * 内部会话（Phase C agent-host）的 `@starhive_kind` 取值与会话名前缀。
+ * 这些会话不出现在 session.list，也不允许经 session.create/term.open/session.kill 操作。
+ */
+export const INTERNAL_SESSION_KIND = 'agent-host'
+export const INTERNAL_SESSION_PREFIX = 'chat-'
+
+export function isInternalSessionName(name: string): boolean {
+  return name.startsWith(INTERNAL_SESSION_PREFIX)
+}
+
+export function isInternalSessionKind(kind: string | undefined): boolean {
+  return kind === INTERNAL_SESSION_KIND
+}
+
+export interface CreateInternalSessionInput {
+  name: string
+  cwd: string
+  /** 登录 shell 内执行的命令 argv（不经过字符串拼接）。 */
+  command: string[]
+  kind?: string
+}
+
 export interface TmuxManagerOptions {
   /** 私有 socket 名，生产用 starhive2；测试必须用唯一名。 */
   socket: string
@@ -77,6 +100,8 @@ export interface CreateSessionInput {
 
 export interface TmuxManager {
   create(input: CreateSessionInput): Promise<SessionInfo>
+  /** 由 broker 自己托管的内部会话（agent-host）；不由 session.list 返回。 */
+  createInternal(input: CreateInternalSessionInput): Promise<void>
   list(): Promise<SessionInfo[]>
   kill(name: string): Promise<void>
   has(name: string): Promise<boolean>
@@ -261,10 +286,12 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     return { argv: [loginShell(), '-lc', `exec ${command}`], label: override }
   }
 
-  function parseSessionLine(line: string): SessionInfo | null {
+  function parseSessionLine(line: string): SessionInfo | 'internal' | null {
     const fields = line.split(FIELD_SEPARATOR)
     const [name, kindRaw, cwdOption, panePath, createdRaw, attachedRaw, pidRaw] = fields
     if (name === undefined || name.length === 0) return null
+    // agent-host 内部会话（名称前缀或 kind 标记）不向用户暴露。
+    if (isInternalSessionName(name) || isInternalSessionKind(kindRaw)) return 'internal'
     const cwd = cwdOption !== undefined && cwdOption.length > 0 ? cwdOption : panePath
     if (cwd === undefined || cwd.length === 0) return null
 
@@ -305,6 +332,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     for (const line of stdout.split('\n')) {
       if (line.length === 0) continue
       const parsed = parseSessionLine(line)
+      if (parsed === 'internal') continue
       if (parsed !== null) sessions.push(parsed)
       else logger.warn(`tmux list-sessions: unparseable line ${JSON.stringify(line.slice(0, 200))}`)
     }
@@ -449,6 +477,62 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
   }
 
   /**
+   * 内部会话（agent-host）：命令由调用方以 argv 给出，这里经登录 shell
+   * `exec <quoted argv>` 启动（继承用户级 PATH/代理），并写 `@starhive_kind=agent-host`。
+   * 绝不进入 session.list；调用方负责传唯一的 `chat-<chatId>` 名称。
+   */
+  async function createInternal(input: CreateInternalSessionInput): Promise<void> {
+    const name = input.name
+    if (name.length === 0) throw new Error('tmux session name must not be empty')
+    if (name.includes(':') || name.includes('.')) {
+      throw new Error(`invalid tmux session name (contains ':' or '.'): ${name}`)
+    }
+    const kind = input.kind ?? INTERNAL_SESSION_KIND
+    const command = input.command.map(shellQuote).join(' ')
+    try {
+      await run([
+        'new-session',
+        '-d',
+        '-s',
+        name,
+        '-c',
+        input.cwd,
+        loginShell(),
+        '-lc',
+        `exec ${command}`,
+        ';',
+        'set-option',
+        '-t',
+        name,
+        '@starhive_kind',
+        kind,
+        ';',
+        'set-option',
+        '-t',
+        name,
+        '@starhive_cwd',
+        input.cwd,
+      ])
+    } catch (error) {
+      if (isNoServerError(error)) {
+        notifyUnavailable()
+        throw new TmuxServerUnavailableError()
+      }
+      if (isNotFoundError(error)) {
+        logRawFailure(`createInternal ${name}`, error)
+        throw new TmuxOperationError('对话服务启动后立即退出，请稍后重试')
+      }
+      throw humanizeFailure(`createInternal ${name}`, error, '启动对话服务失败，请稍后重试')
+    }
+    await configure()
+    await delay(createSettleMs)
+    if (!(await has(name))) {
+      logger.warn(`tmux internal session exited immediately: ${name} command=${command}`)
+      throw new TmuxOperationError('对话服务启动后立即退出，请稍后重试')
+    }
+  }
+
+  /**
    * 探测私有 server 是否存活。命令本身带 `-N`（托管模式），不会顺带拉起 server；
    * server 存活但没有会话时仍视为可用。
    */
@@ -463,5 +547,5 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     }
   }
 
-  return { create, list, kill, has, configure, attachArgs, hasServer }
+  return { create, createInternal, list, kill, has, configure, attachArgs, hasServer }
 }

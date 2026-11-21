@@ -33,6 +33,11 @@ import { FsError, createFsManager, type FsManager } from './fs.js'
 import { GitError, createGitManager, type GitManager } from './git/runner.js'
 import { silentLogger, type Logger } from './log.js'
 import { collectMetrics } from './metrics.js'
+import { ChatOpError } from './chat/errors.js'
+import { createChatManager, type ChatManager, type ChatManagerSink } from './chat/manager.js'
+import { createTmuxAgentHostLauncher, type AgentHostLauncher } from './chat/launcher.js'
+import type { AgentRuntimeProvider } from './chat/contracts.js'
+import { isInternalSessionName } from './tmux.js'
 import {
   TerminalChannelBusyError,
   TerminalSessionGoneError,
@@ -104,6 +109,15 @@ export interface ReadyInfo {
   configRev: number
 }
 
+/** Phase C 对话能力注入点（引擎运行时由 W3/配置车道实现，测试注入假实现）。 */
+export interface BrokerChatOptions {
+  runtimeProvider?: AgentRuntimeProvider
+  launcher?: AgentHostLauncher
+  /** 覆盖 main.mjs 路径（默认 `<root>/current/main.mjs`）。 */
+  agentHostEntry?: string
+  nodePath?: string
+}
+
 export interface BrokerClientOptions {
   credentials: Credentials
   gatewayUrl: string
@@ -138,6 +152,12 @@ export interface BrokerClientOptions {
   updaterExit?: (code: number) => void
   /** hello 被网关接受后触发（每次连接成功都会触发）。 */
   onReady?: (info: ReadyInfo) => void
+  /** 对话列表变化（新建/关闭/模式或标题变化）；gateway 车道据此发 chats.changed。 */
+  onChatsChanged?: () => void
+  /** Phase C 对话能力（缺省时只上报 fs/git）。 */
+  chat?: BrokerChatOptions
+  /** 当前连接协商出的 feature 列表（升级响应头结果）；chat.v2 才声明 chat cap。 */
+  negotiatedFeatures?: readonly string[]
   /** hello 以 PROTOCOL_UNSUPPORTED/UNAUTHORIZED 被拒时触发；用于第二阶段 launcher 判定回滚。 */
   onHandshakeRejected?: (error: ProtocolError) => void
   random?: () => number
@@ -171,6 +191,15 @@ export class BrokerRequestError extends Error {
   }
 }
 
+/** W2 缺省运行时：真实引擎运行时由 W3/配置车道注入；未注入时 host 报 auth/unsupported。 */
+const unavailableRuntimeProvider: AgentRuntimeProvider = {
+  async resolve() {
+    return {
+      unavailable: { reason: 'not-installed', message: '引擎尚未安装或未配置' },
+    }
+  },
+}
+
 function pendingKey(id: FrameId): string {
   return `${typeof id}:${String(id)}`
 }
@@ -183,6 +212,7 @@ function rawToBuffer(data: RawData): Buffer {
 
 function toProtocolError(error: unknown): ProtocolError {
   if (error instanceof BrokerRequestError) return protocolError(error.code, error.message)
+  if (error instanceof ChatOpError) return protocolError(error.code, error.message)
   if (error instanceof FsError) return protocolError(error.code, error.message)
   if (error instanceof GitError) return protocolError(error.code, error.message)
   if (error instanceof TmuxSessionNotFoundError) return protocolError('NOT_FOUND', error.message)
@@ -245,13 +275,16 @@ export class BrokerClient {
   private readonly onUpdateReceiptReported?: (txnId: string) => void
   private readonly onReady?: (info: ReadyInfo) => void
   private readonly onHandshakeRejected?: (error: ProtocolError) => void
+  private readonly onChatsChanged?: () => void
   private readonly random: () => number
+  private negotiatedFeatures: string[]
 
   private readonly exec: ExecManager
   private readonly tmux: TmuxManager
   private readonly terminal: TerminalManager
   private readonly fs: FsManager
   private readonly git: GitManager
+  private readonly chat: ChatManager | null
   private pendingUpdateReceipt: PendingUpdateReceipt | null
 
   private ws: WebSocket | null = null
@@ -299,8 +332,10 @@ export class BrokerClient {
     this.onReady = options.onReady
     this.onHandshakeRejected = options.onHandshakeRejected
     this.onUpdateReceiptReported = options.onUpdateReceiptReported
+    this.onChatsChanged = options.onChatsChanged
     this.pendingUpdateReceipt = options.pendingUpdateReceipt ?? null
     this.random = options.random ?? Math.random
+    this.negotiatedFeatures = [...(options.negotiatedFeatures ?? [])]
 
     this.reconnectDelay = this.timeouts.reconnectMinMs
     this.heartbeatIntervalMs = this.timeouts.heartbeatIntervalMs
@@ -352,6 +387,34 @@ export class BrokerClient {
       home: this.home,
       logger: this.logger,
     })
+    this.chat =
+      this.root === null
+        ? null
+        : createChatManager({
+            root: this.root,
+            home: this.home,
+            runtimeProvider: options.chat?.runtimeProvider ?? unavailableRuntimeProvider,
+            launcher:
+              options.chat?.launcher ??
+              createTmuxAgentHostLauncher({
+                tmux: this.tmux,
+                ...(options.chat?.agentHostEntry !== undefined
+                  ? { entryPath: options.chat.agentHostEntry }
+                  : {}),
+                ...(options.chat?.nodePath !== undefined
+                  ? { nodePath: options.chat.nodePath }
+                  : {}),
+                logger: this.logger,
+              }),
+            sink: {
+              sendEvent: body => this.sendEvent('chat.event', body),
+              ...(this.onChatsChanged !== undefined
+                ? { onChatsChanged: this.onChatsChanged }
+                : {}),
+            },
+            logger: this.logger,
+            random: this.random,
+          })
     const platform = normalizePlatform(this.os, this.arch)
     this.updater =
       this.root === null
@@ -387,11 +450,33 @@ export class BrokerClient {
     }
   }
 
+  /** 当前连接协商出的 feature（chat.v2 等）；重连时由升级握手重新设置。 */
+  get features(): readonly string[] {
+    return this.negotiatedFeatures
+  }
+
+  /** 只有协商了 chat.v2 且 broker 带 root 时才声明/处理 chat 能力。 */
+  get chatCapable(): boolean {
+    return this.chat !== null && this.negotiatedFeatures.includes('chat.v2')
+  }
+
+  setNegotiatedFeatures(features: readonly string[]): void {
+    this.negotiatedFeatures = [...features]
+  }
+
+  /** 仅供测试/嵌入式：直接驱动 chat op。 */
+  get chatManager(): ChatManager | null {
+    return this.chat
+  }
+
   start(): void {
     if (this.stopping) throw new Error('broker client is stopped')
     if (this.started) return
     this.started = true
     this.logger.info(`connecting to gateway as ${this.deviceId}`)
+    void this.chat?.start().catch(error => {
+      this.logger.warn(`chat manager start failed: ${(error as Error).message}`)
+    })
     if (this.tmuxManaged) void this.probeTmuxServer()
     this.connect()
   }
@@ -410,6 +495,10 @@ export class BrokerClient {
     this.exec.killAll('broker_offline')
     this.terminal.closeAll('broker_offline')
     this.rejectPending('BROKER_DISCONNECTED', 'broker stopped')
+    // 只断开 broker↔host 的 socket/回放；tmux 里的 agent-host 不随 broker 重启退出。
+    await this.chat?.stop().catch(error => {
+      this.logger.warn(`chat manager stop failed: ${(error as Error).message}`)
+    })
     await this.fs.reset()
 
     // 等 exec 进程组真正退出（SIGTERM → 宽限 → SIGKILL），避免宿主提前退出留下子进程。
@@ -558,8 +647,8 @@ export class BrokerClient {
       arch: this.arch,
       home: this.home,
       tools,
-      // chat 能力等 Phase C（agent-host）落地后再上报；先只声明 fs/git。
-      caps: ['fs', 'git'],
+      // Phase C：只有升级握手协商到 chat.v2 才声明 chat（旧 gateway 不会回该头）。
+      caps: this.chatCapable ? ['fs', 'git', 'chat'] : ['fs', 'git'],
       tailnet,
       ...(this.pendingUpdateReceipt !== null
         ? { update: this.pendingUpdateReceipt.receipt }
@@ -856,17 +945,27 @@ export class BrokerClient {
       }
       case 'session.list':
         return { sessions: await this.tmux.list() }
-      case 'session.create':
+      case 'session.create': {
+        if (frame.body.name !== undefined && isInternalSessionName(frame.body.name)) {
+          throw new BrokerRequestError('BAD_REQUEST', '不能在内部对话会话上执行该操作')
+        }
         return {
           session: await this.tmux.create({
             ...frame.body,
             cwd: resolveSessionCwd(frame.body.cwd, this.home),
           }),
         }
+      }
       case 'session.kill':
+        if (isInternalSessionName(frame.body.name)) {
+          throw new BrokerRequestError('BAD_REQUEST', '不能在内部对话会话上执行该操作')
+        }
         await this.tmux.kill(frame.body.name)
         return {}
       case 'term.open':
+        if (isInternalSessionName(frame.body.session)) {
+          throw new BrokerRequestError('BAD_REQUEST', '不能在内部对话会话上执行该操作')
+        }
         await this.terminal.open(frame.body)
         return {}
       case 'term.resize':
@@ -967,12 +1066,15 @@ export class BrokerClient {
         await this.git.checkout(frame.body)
         return {}
       default:
-        // chat.* 等 Phase C 能力尚未实现；hello.caps 也未声明 chat，网关正常情况下不会转发。
+        // chat.* 只在协商 chat.v2 后生效；旧 gateway 不会转发这些 op。
         if (frame.op.startsWith('chat.')) {
-          throw new BrokerRequestError(
-            'UNSUPPORTED_BY_DEVICE',
-            `${frame.op} is not available until chat support lands`,
-          )
+          if (!this.chatCapable || this.chat === null) {
+            throw new BrokerRequestError(
+              'UNSUPPORTED_BY_DEVICE',
+              `${frame.op} requires chat.v2 negotiation`,
+            )
+          }
+          return this.chat.dispatch(frame.op, frame.body)
         }
         throw new BrokerRequestError('BAD_REQUEST', `unsupported broker op: ${frame.op}`)
     }

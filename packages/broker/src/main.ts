@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import { notifyReady } from '@starhive/launcher/txn'
 
+import { startAgentHost } from './chat/agent-host.js'
 import { enrollDevice, updateGatewayUrl } from './enroll.js'
 import { createBroker } from './index.js'
 import { createConsoleLogger, type Logger } from './log.js'
@@ -15,10 +16,12 @@ import { loadPendingUpdateReceipt, markUpdateReceiptReported } from './update-re
 export const DEFAULT_ROOT = join(homedir(), '.local/share/starhive-broker2')
 
 export interface CliCommand {
-  name: 'enroll' | 'run' | 'trust' | 'set-gateway' | 'help'
+  name: 'enroll' | 'run' | 'trust' | 'set-gateway' | 'agent-host' | 'help'
   root: string
   gatewayUrl?: string
   token?: string
+  /** agent-host 子命令的对话 id。 */
+  chatId?: string
   /** 从 stdin 读取 join token（优先于 --token，避免出现在进程参数里）。 */
   tokenStdin?: boolean
   /** 钉扎 gateway CA 的 PEM 文件路径。 */
@@ -93,12 +96,20 @@ export function parseCliArgs(argv: string[]): CliCommand {
   }
 
   const name = positionals[0] ?? 'help'
-  if (name !== 'enroll' && name !== 'run' && name !== 'trust' && name !== 'set-gateway' && name !== 'help') {
+  if (
+    name !== 'enroll' &&
+    name !== 'run' &&
+    name !== 'trust' &&
+    name !== 'set-gateway' &&
+    name !== 'agent-host' &&
+    name !== 'help'
+  ) {
     throw new Error(`unknown command: ${name}`)
   }
 
   let trustKeyFile: string | undefined = values.get('trust')
   let gatewayUrl: string | undefined = values.get('gateway')
+  let chatId: string | undefined
   if (name === 'trust') {
     if (positionals[1] !== 'add') throw new Error('usage: trust add <pubkey.pem> [--root <dir>]')
     trustKeyFile = positionals[2]
@@ -112,6 +123,12 @@ export function parseCliArgs(argv: string[]): CliCommand {
       throw new Error('usage: set-gateway <url> [--root <dir>]')
     }
     if (positionals.length > 2) throw new Error(`unexpected argument: ${positionals[2] ?? ''}`)
+  } else if (name === 'agent-host') {
+    chatId = positionals[1]
+    if (chatId === undefined || chatId.length === 0) {
+      throw new Error('usage: agent-host <chatId> --root <dir>')
+    }
+    if (positionals.length > 2) throw new Error(`unexpected argument: ${positionals[2] ?? ''}`)
   } else if (positionals.length > 1) {
     throw new Error(`unexpected argument: ${positionals[1] ?? ''}`)
   }
@@ -122,6 +139,7 @@ export function parseCliArgs(argv: string[]): CliCommand {
   return {
     name,
     root: values.get('root') ?? rootFromEnv(),
+    ...(chatId !== undefined ? { chatId } : {}),
     ...(gatewayUrl !== undefined ? { gatewayUrl } : {}),
     ...(values.get('token') !== undefined ? { token: values.get('token') } : {}),
     ...(flags.has('token-stdin') ? { tokenStdin: true } : {}),
@@ -146,6 +164,7 @@ function printUsage(): void {
       '  starhive-broker run [--root <dir>] [--tmux-socket <name>] [--tmux-managed] [--drain-ms <ms>]',
       '  starhive-broker trust add <pubkey.pem> [--root <dir>]',
       '  starhive-broker set-gateway <url> [--root <dir>]',
+      '  starhive-broker agent-host <chatId> --root <dir>   (由 broker 内部拉起)',
       '',
       'notes:',
       '  https gateway requires --ca; http gateway is for local development only',
@@ -191,6 +210,22 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
 
   if (command.name === 'help') {
     printUsage()
+    return 0
+  }
+
+  if (command.name === 'agent-host') {
+    if (command.chatId === undefined) {
+      logger.error('agent-host requires a chat id')
+      printUsage()
+      return 2
+    }
+    // agent-host 由 broker 在 tmux 内拉起；运行时（含密钥）只经私有 socket 下发，
+    // 这里绝不读取凭据、也不访问 gateway。
+    const host = startAgentHost({ chatId: command.chatId, root: command.root, logger })
+    void host.done.catch(error => {
+      logger.error(`agent-host exited: ${(error as Error).message}`)
+      process.exitCode = 1
+    })
     return 0
   }
 
