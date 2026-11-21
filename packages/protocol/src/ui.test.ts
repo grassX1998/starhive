@@ -32,6 +32,24 @@ const device = {
   update: { updateId: 'u1', phase: 'committed', result: 'succeeded' },
 }
 
+const engines = {
+  claude: { status: 'ready', activeVersion: '2.1.330' },
+  codex: { status: 'missing' },
+  opencode: { status: 'failed', error: '下载超时' },
+}
+
+const chatSummary = {
+  chatId: 'a1b2c3d4e5f6',
+  engine: 'claude',
+  cwd: '/home/user/project',
+  mode: 'bypassPermissions',
+  turnState: 'idle',
+  pendingApprovals: 0,
+  createdAt,
+  updatedAt: createdAt,
+  lastSeq: 6,
+}
+
 const update = {
   updateId: 'u1',
   target: 'dev-1',
@@ -136,6 +154,29 @@ const uiEvtCases: EvtCase[] = [
       projects: [{ deviceId: 'dev-1', path: '/home/dev/repo', addedAt: createdAt }],
     },
     invalid: { projects: [{ deviceId: 'dev-1', path: '/repo', addedAt: 'yesterday' }] },
+  },
+  {
+    op: 'chats.changed',
+    body: { deviceId: 'dev-1' },
+    invalid: { deviceId: '' },
+  },
+  {
+    op: 'engines.status',
+    body: { deviceId: 'dev-1', engines },
+    invalid: { deviceId: 'dev-1', engines: {} },
+  },
+  {
+    op: 'agentConfig.changed',
+    body: { rev: 4 },
+    invalid: { rev: -1 },
+  },
+  {
+    op: 'agentConfig.deviceStatus',
+    body: { deviceId: 'dev-1', appliedRev: 4, pendingRev: 5 },
+    invalid: {
+      deviceId: 'dev-1',
+      error: { kind: 'auth', message: '' },
+    },
   },
 ]
 
@@ -248,6 +289,10 @@ describe('ui op 方向', () => {
     expect(isUiOpFrom('resume', 'gateway')).toBe(false)
     expect(isUiOpFrom('device.status', 'gateway')).toBe(true)
     expect(isUiOpFrom('device.status', 'browser')).toBe(false)
+    expect(isUiOpFrom('chats.changed', 'gateway')).toBe(true)
+    expect(isUiOpFrom('engines.status', 'gateway')).toBe(true)
+    expect(isUiOpFrom('agentConfig.changed', 'gateway')).toBe(true)
+    expect(isUiOpFrom('agentConfig.deviceStatus', 'gateway')).toBe(true)
   })
 })
 
@@ -295,7 +340,15 @@ describe('resume 扩展（v2 可选字段）', () => {
           error: { code: 'NOT_FOUND', message: 'gone' },
         },
       ],
-      chats: [{ deviceId: 'dev-1', chatId: 'a1b2c3d4e5f6' }],
+      chats: [
+        {
+          deviceId: 'dev-1',
+          chatId: 'a1b2c3d4e5f6',
+          subscriptionId: 'sub-1',
+          summary: chatSummary,
+          replayTo: 6,
+        },
+      ],
       failedChats: [
         {
           deviceId: 'dev-1',

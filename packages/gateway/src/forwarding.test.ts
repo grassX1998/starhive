@@ -18,6 +18,22 @@ import {
 } from './test-utils.js'
 
 const CHAT_ID = 'abcdef012345'
+const CHAT_SUMMARY = {
+  chatId: CHAT_ID,
+  engine: 'claude',
+  cwd: '/repo',
+  mode: 'default',
+  turnState: 'idle',
+  pendingApprovals: 0,
+  createdAt: '2026-11-21T00:00:00.000Z',
+  updatedAt: '2026-11-21T00:00:00.000Z',
+  lastSeq: 0,
+}
+const subscribeResponse = (subscriptionId: string, replayTo = 0): unknown => ({
+  subscriptionId,
+  summary: CHAT_SUMMARY,
+  replayTo,
+})
 
 interface Fixture {
   test: TestGateway
@@ -153,7 +169,7 @@ describe('capability negotiation', () => {
           deviceId: credentials.deviceId,
           engine: 'claude',
           cwd: '/tmp',
-          mode: 'ask',
+          mode: 'default',
         })
         const chatResponse = await ui.nextResponse('chat-1')
         expect(chatResponse.ok).toBe(false)
@@ -256,10 +272,10 @@ describe('fs / git / chat forwarding', () => {
         deviceId: credentials.deviceId,
         engine: 'claude',
         cwd: '/repo',
-        mode: 'ask',
+        mode: 'default',
       })
       const createReq = await broker.nextRequest('chat.create')
-      expect(createReq.body).toEqual({ engine: 'claude', cwd: '/repo', mode: 'ask' })
+      expect(createReq.body).toEqual({ engine: 'claude', cwd: '/repo', mode: 'default' })
       broker.sendResponse(createReq.id, { chatId: CHAT_ID })
       expect((await ui.nextResponse('create-1')).body).toEqual({ chatId: CHAT_ID })
 
@@ -383,8 +399,8 @@ describe('chat subscription routing', () => {
         })
         const sub1 = await broker.nextRequest('chat.subscribe')
         expect(sub1.body).toEqual({ chatId: CHAT_ID, fromSeq: 0 })
-        broker.sendResponse(sub1.id, {})
-        expect((await ui1.nextResponse('sub-1')).body).toEqual({})
+        broker.sendResponse(sub1.id, subscribeResponse('sub-1'))
+        expect((await ui1.nextResponse('sub-1')).body).toEqual(subscribeResponse('sub-1'))
 
         broker.sendEvent('chat.event', {
           chatId: CHAT_ID,
@@ -407,8 +423,8 @@ describe('chat subscription routing', () => {
           fromSeq: 0,
         })
         const sub2 = await broker.nextRequest('chat.subscribe')
-        broker.sendResponse(sub2.id, {})
-        await ui2.nextResponse('sub-2')
+        broker.sendResponse(sub2.id, subscribeResponse('sub-2'))
+        expect((await ui2.nextResponse('sub-2')).body).toEqual(subscribeResponse('sub-2'))
 
         // ui1 离开时 ui2 仍是订阅者，不应通知 broker。
         ui1.close()
@@ -438,8 +454,8 @@ describe('chat subscription routing', () => {
       })
       const sub = await broker.nextRequest('chat.subscribe')
       expect(sub.body).toEqual({ chatId: CHAT_ID, fromSeq: 3 })
-      broker.sendResponse(sub.id, {})
-      await ui.nextResponse('sub-1')
+      broker.sendResponse(sub.id, subscribeResponse('sub-1', 7))
+      expect((await ui.nextResponse('sub-1')).body).toEqual(subscribeResponse('sub-1', 7))
 
       ui.sendRequest('unsub-1', 'chat.unsubscribe', {
         deviceId: credentials.deviceId,
@@ -479,7 +495,7 @@ describe('chat subscription routing', () => {
         fromSeq: 0,
       })
       const sub = await first.nextRequest('chat.subscribe')
-      first.sendResponse(sub.id, {})
+      first.sendResponse(sub.id, subscribeResponse('sub-1'))
       await ui.nextResponse('sub-1')
 
       first.close()
@@ -561,7 +577,7 @@ describe('resume extensions', () => {
 
       const subReq = await broker.nextRequest('chat.subscribe')
       expect(subReq.body).toEqual({ chatId: CHAT_ID, fromSeq: 5 })
-      broker.sendResponse(subReq.id, {})
+      broker.sendResponse(subReq.id, subscribeResponse('sub-1', 5))
 
       const response = await ui.nextResponse('resume-1')
       expect(response.ok).toBe(true)
@@ -575,7 +591,15 @@ describe('resume extensions', () => {
           error: { code: 'BROKER_DISCONNECTED', message: expect.any(String) },
         },
       ])
-      expect(response.body.chats).toEqual([{ deviceId: credentials.deviceId, chatId: CHAT_ID }])
+      expect(response.body.chats).toEqual([
+        {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          subscriptionId: 'sub-1',
+          summary: CHAT_SUMMARY,
+          replayTo: 5,
+        },
+      ])
       expect(response.body.failedChats).toEqual([
         {
           deviceId: 'missing-device',

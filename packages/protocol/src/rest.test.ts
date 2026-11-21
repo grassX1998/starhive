@@ -1,6 +1,20 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  agentConfigConflictResponseSchema,
+  agentConfigGetResponseSchema,
+  agentConfigImportApplyRequestSchema,
+  agentConfigImportApplyResponseSchema,
+  agentConfigImportScanRequestSchema,
+  agentConfigModelTestRequestSchema,
+  agentConfigModelTestResponseSchema,
+  agentConfigPutRequestSchema,
+  agentConfigPutResponseSchema,
+  agentConfigSecretDeleteResponseSchema,
+  agentConfigSecretPutRequestSchema,
+  agentConfigSecretPutResponseSchema,
+  agentConfigSkillFileUploadRequestSchema,
+  agentConfigSkillFileUploadResponseSchema,
   apiErrorResponseSchema,
   artifactInfoSchema,
   artifactListResponseSchema,
@@ -15,6 +29,11 @@ import {
   createSessionResponseSchema,
   createUpdateRequestSchema,
   deleteProjectResponseSchema,
+  deviceEnginesResponseSchema,
+  engineEnsureRequestSchema,
+  engineEnsureResponseSchema,
+  enginePolicyUpdateRequestSchema,
+  enginePolicyUpdateResponseSchema,
   enrollRequestSchema,
   enrollResponseSchema,
   execRequestSchema,
@@ -24,6 +43,7 @@ import {
   loginRequestSchema,
   loginResponseSchema,
   logoutResponseSchema,
+  MAX_AGENT_SKILL_FILE_BASE64_CHARS,
   projectListResponseSchema,
   projectRequestSchema,
   updateListResponseSchema,
@@ -243,6 +263,194 @@ describe('制品 manifest', () => {
     expect(artifactManifestSchema.safeParse(missingNode).success).toBe(false)
     expect(
       artifactManifestSchema.safeParse({ ...manifest, platform: 'linux-arm64' }).success,
+    ).toBe(true)
+  })
+})
+
+describe('Agent 配置中心 REST DTO', () => {
+  const engineUse = {
+    claude: { enabled: true },
+    codex: { enabled: true },
+    opencode: { enabled: true },
+  }
+  const config = {
+    rev: 4,
+    updatedAt: createdAt,
+    model: {
+      name: 'magpie',
+      baseUrl: 'http://10.156.217.223:3425',
+      keySecret: { secretId: 'magpie-key' },
+      defaultModels: { claude: 'main' },
+    },
+    instructions: { text: '全局指令' },
+    skills: [],
+    mcp: [],
+    agents: [],
+    engines: engineUse,
+    deviceOverrides: {},
+  }
+
+  it('GET /api/agent-config 只回传密钥状态', () => {
+    expect(
+      agentConfigGetResponseSchema.safeParse({
+        config,
+        secrets: {
+          'magpie-key': { set: true, updatedAt: createdAt },
+          'wolai-token': { set: false },
+        },
+        devices: {
+          'dev-1': { appliedRev: 4, pendingRev: 4 },
+          'dev-2': { error: { kind: 'auth', message: '凭据无效' } },
+        },
+      }).success,
+    ).toBe(true)
+    expect(
+      agentConfigGetResponseSchema.safeParse({
+        config,
+        secrets: { 'magpie-key': { set: true, value: 'plain' } },
+        devices: {},
+      }).success,
+    ).toBe(false)
+    expect(
+      agentConfigGetResponseSchema.safeParse({ config, secrets: {}, devices: {} }).success,
+    ).toBe(true)
+  })
+
+  it('PUT /api/agent-config 的 rev 为乐观并发令牌（与存储版本比较，不在此处绑定 config.rev）', () => {
+    expect(agentConfigPutRequestSchema.safeParse({ rev: 4, config }).success).toBe(true)
+    expect(agentConfigPutRequestSchema.safeParse({ rev: 3, config }).success).toBe(true)
+    expect(agentConfigPutRequestSchema.safeParse({ rev: -1, config }).success).toBe(false)
+    expect(
+      agentConfigPutRequestSchema.safeParse({ rev: 4, config: { ...config, model: null } }).success,
+    ).toBe(false)
+    expect(
+      agentConfigPutResponseSchema.safeParse({ rev: 5, updatedAt: createdAt }).success,
+    ).toBe(true)
+    expect(
+      agentConfigConflictResponseSchema.safeParse({ error: 'CONFLICT', rev: 4 }).success,
+    ).toBe(true)
+    expect(agentConfigConflictResponseSchema.safeParse({ error: 'OTHER', rev: 4 }).success).toBe(
+      false,
+    )
+  })
+
+  it('密钥只写接口', () => {
+    expect(agentConfigSecretPutRequestSchema.safeParse({ value: 'plain-secret' }).success).toBe(true)
+    expect(agentConfigSecretPutRequestSchema.safeParse({ value: '' }).success).toBe(false)
+    expect(
+      agentConfigSecretPutResponseSchema.safeParse({ set: true, updatedAt: createdAt }).success,
+    ).toBe(true)
+    expect(agentConfigSecretPutResponseSchema.safeParse({ set: false }).success).toBe(false)
+    expect(agentConfigSecretDeleteResponseSchema.safeParse({ set: false }).success).toBe(true)
+    expect(agentConfigSecretDeleteResponseSchema.safeParse({ set: true }).success).toBe(false)
+  })
+
+  it('Skill 附件：≤ 5 MiB，relativePath 禁止绝对路径与 ..', () => {
+    expect(
+      agentConfigSkillFileUploadRequestSchema.safeParse({
+        relativePath: 'scripts/screenshot.mjs',
+        dataBase64: 'aGk=',
+        executable: true,
+      }).success,
+    ).toBe(true)
+    for (const relativePath of ['/etc/passwd', '../escape', 'a/../b', 'a/./b', '', 'a//b']) {
+      expect(
+        agentConfigSkillFileUploadRequestSchema.safeParse({
+          relativePath,
+          dataBase64: 'aGk=',
+        }).success,
+      ).toBe(false)
+    }
+    expect(
+      agentConfigSkillFileUploadRequestSchema.safeParse({
+        relativePath: 'a.txt',
+        dataBase64: 'not base64',
+      }).success,
+    ).toBe(false)
+    expect(
+      agentConfigSkillFileUploadRequestSchema.safeParse({
+        relativePath: 'a.txt',
+        dataBase64: 'A'.repeat(MAX_AGENT_SKILL_FILE_BASE64_CHARS + 4),
+      }).success,
+    ).toBe(false)
+    expect(
+      agentConfigSkillFileUploadResponseSchema.safeParse({
+        file: { path: 'a.txt', size: 2, sha256: 'a'.repeat(64), executable: false },
+      }).success,
+    ).toBe(true)
+  })
+
+  it('模型连接测试', () => {
+    expect(agentConfigModelTestRequestSchema.safeParse({}).success).toBe(true)
+    expect(agentConfigModelTestRequestSchema.safeParse({ deviceId: 'dev-1' }).success).toBe(true)
+    expect(agentConfigModelTestRequestSchema.safeParse({ deviceId: '' }).success).toBe(false)
+    expect(
+      agentConfigModelTestResponseSchema.safeParse({
+        ok: false,
+        kind: 'auth',
+        message: 'magpie 凭据无效',
+        latencyMs: 42,
+      }).success,
+    ).toBe(true)
+    expect(
+      agentConfigModelTestResponseSchema.safeParse({ ok: false, kind: 'bogus' }).success,
+    ).toBe(false)
+    expect(
+      agentConfigModelTestResponseSchema.safeParse({ ok: true, latencyMs: -1 }).success,
+    ).toBe(false)
+  })
+
+  it('导入扫描与应用', () => {
+    expect(agentConfigImportScanRequestSchema.safeParse({ deviceId: 'dev-1' }).success).toBe(true)
+    expect(agentConfigImportScanRequestSchema.safeParse({}).success).toBe(false)
+    expect(
+      agentConfigImportApplyRequestSchema.safeParse({
+        scanId: 'scan-1',
+        selection: { model: true, instructions: true, skills: [{ id: 'commit-zh', overwrite: true }] },
+        scope: 'global',
+        expectedRev: 4,
+      }).success,
+    ).toBe(true)
+    expect(
+      agentConfigImportApplyRequestSchema.safeParse({
+        scanId: 'scan-1',
+        selection: { model: true },
+        scope: { deviceId: 'dev-1' },
+        expectedRev: 4,
+      }).success,
+    ).toBe(true)
+    expect(
+      agentConfigImportApplyRequestSchema.safeParse({
+        scanId: 'scan-1',
+        selection: {},
+        scope: 'global',
+      }).success,
+    ).toBe(false)
+    expect(agentConfigImportApplyResponseSchema.safeParse({ ok: true }).success).toBe(true)
+    expect(agentConfigImportApplyResponseSchema.safeParse({ ok: true, extra: 1 }).success).toBe(
+      false,
+    )
+  })
+
+  it('设备引擎安装状态与策略', () => {
+    const engines = {
+      claude: { status: 'ready', activeVersion: '2.1.330' },
+      codex: { status: 'missing' },
+      opencode: { status: 'installing', targetVersion: '2.2.1', progress: 0.2 },
+    }
+    expect(deviceEnginesResponseSchema.safeParse({ policy: 'auto', engines }).success).toBe(true)
+    expect(
+      deviceEnginesResponseSchema.safeParse({ policy: 'always', engines }).success,
+    ).toBe(false)
+
+    expect(enginePolicyUpdateRequestSchema.safeParse({ policy: 'manual' }).success).toBe(true)
+    expect(enginePolicyUpdateRequestSchema.safeParse({ policy: 'always' }).success).toBe(false)
+    expect(enginePolicyUpdateResponseSchema.safeParse({ policy: 'off' }).success).toBe(true)
+
+    expect(engineEnsureRequestSchema.safeParse({}).success).toBe(true)
+    expect(engineEnsureRequestSchema.safeParse({ version: 'x' }).success).toBe(false)
+    expect(
+      engineEnsureResponseSchema.safeParse({ engine: 'codex', version: '0.162.1' }).success,
     ).toBe(true)
   })
 })

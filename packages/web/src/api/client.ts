@@ -22,11 +22,11 @@ import {
   type ConfigResponse,
   type CreateJoinTokenRequest,
   type CreateJoinTokenResponse,
-  type CreateSessionRequest,
   type DeviceSummary,
   type ExecRequest,
   type LoginResponse,
   type SessionInfo,
+  type SessionKind,
   type UpdateRecord,
 } from '@starhive/protocol'
 
@@ -160,7 +160,14 @@ export class ApiClient {
     )
   }
 
-  createSession(deviceId: string, body: CreateSessionRequest): Promise<{ session: SessionInfo }> {
+  /**
+   * Phase C 契约只允许新建 shell 会话；Web 的 agent 会话入口在后续阶段移除。
+   * 这里保留宽类型让现有 UI 编译，实际请求由 gateway 按 creatableSessionKindSchema 校验。
+   */
+  createSession(
+    deviceId: string,
+    body: { kind: SessionKind; cwd: string; name?: string },
+  ): Promise<{ session: SessionInfo }> {
     return this.request(
       'POST',
       `/api/devices/${encodeURIComponent(deviceId)}/sessions`,

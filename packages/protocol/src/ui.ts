@@ -7,15 +7,18 @@ import {
   execStreamSchema,
   filePathSchema,
   nonEmptyStringSchema,
+  opaqueIdSchema,
   projectSchema,
   termClosedReasonSchema,
   updateRecordSchema,
   u32Schema,
+  type DeviceSummary,
 } from './common.js'
+import { agentConfigAppliedErrorSchema } from './agentConfig.js'
 import {
   chatApproveBodySchema,
   chatCloseBodySchema,
-  chatCreateBodySchema,
+  chatCreateBodyForUiObjectSchema,
   chatCreateResponseSchema,
   chatEventBodySchema,
   chatIdSchema,
@@ -26,8 +29,13 @@ import {
   chatSeqSchema,
   chatSetModeBodySchema,
   chatSubscribeBodySchema,
+  chatSubscribeResponseSchema,
+  chatSummarySchema,
   chatUnsubscribeBodySchema,
+  validateChatEngineMode,
+  type ChatSubscribeResponse,
 } from './chat.js'
+import { enginesStatusBodySchema } from './engines.js'
 import {
   fsChangedBodySchema,
   fsDeleteBodySchema,
@@ -123,10 +131,17 @@ export const resumeChatSchema = z
   })
   .strict()
 
+/**
+ * resume 的成功项：与 chat.subscribe 回执同形（订阅屏障 + 摘要）。
+ * 旧 Web 拿到的是投影后的 {deviceId, chatId}（见 projectLegacyResumeResponse）。
+ */
 export const resumedChatSchema = z
   .object({
     deviceId: nonEmptyStringSchema,
     chatId: chatIdSchema,
+    subscriptionId: opaqueIdSchema,
+    summary: chatSummarySchema,
+    replayTo: chatSeqSchema,
   })
   .strict()
 
@@ -294,7 +309,9 @@ export const uiGitBranchesResponseSchema = gitBranchesResponseSchema
 
 export const uiGitCheckoutBodySchema = withDeviceId(gitCheckoutBodySchema)
 
-export const uiChatCreateBodySchema = withDeviceId(chatCreateBodySchema)
+export const uiChatCreateBodySchema = chatCreateBodyForUiObjectSchema
+  .extend({ deviceId: nonEmptyStringSchema })
+  .superRefine(validateChatEngineMode)
 export const uiChatCreateResponseSchema = chatCreateResponseSchema
 
 export const uiChatListBodySchema = withDeviceId(chatListBodySchema)
@@ -305,11 +322,42 @@ export const uiChatInterruptBodySchema = withDeviceId(chatInterruptBodySchema)
 export const uiChatApproveBodySchema = withDeviceId(chatApproveBodySchema)
 export const uiChatSetModeBodySchema = withDeviceId(chatSetModeBodySchema)
 export const uiChatSubscribeBodySchema = withDeviceId(chatSubscribeBodySchema)
+export const uiChatSubscribeResponseSchema = chatSubscribeResponseSchema
 export const uiChatUnsubscribeBodySchema = withDeviceId(chatUnsubscribeBodySchema)
 export const uiChatCloseBodySchema = withDeviceId(chatCloseBodySchema)
 
-/** gateway→browser 的对话事件：追加 deviceId。 */
-export const uiChatEventBodySchema = withDeviceId(chatEventBodySchema)
+/** gateway→browser 的对话事件：追加 deviceId。
+ * - 带 subscriptionId：定向回放帧，只发给发起该订阅的窗口连接。
+ * - 不带：实时帧，按 (deviceId, chatId) 广播给所有订阅者。
+ * 交付顺序：订阅回执 → snapshot（如有）→ 连续回放直到 replayTo → 实时帧（seq > replayTo）。
+ * 订阅窗口在收到回执前收到的实时帧按 seq 暂存，回放完成后合并。
+ */
+export const uiChatEventBodySchema = withDeviceId(chatEventBodySchema).extend({
+  subscriptionId: opaqueIdSchema.optional(),
+})
+
+/** 对话列表有变化（新建、关闭、模式或标题改变）：提示 web 重新拉取 chat.list。 */
+export const uiChatsChangedBodySchema = z
+  .object({ deviceId: nonEmptyStringSchema })
+  .strict()
+
+/** gateway→browser 的引擎安装状态：追加 deviceId。 */
+export const uiEnginesStatusBodySchema = withDeviceId(enginesStatusBodySchema)
+
+/** Agent 配置 rev 变化。 */
+export const uiAgentConfigChangedBodySchema = z
+  .object({ rev: z.number().int().nonnegative() })
+  .strict()
+
+/** 单台设备的 Agent 配置应用进度。 */
+export const uiAgentConfigDeviceStatusBodySchema = z
+  .object({
+    deviceId: nonEmptyStringSchema,
+    appliedRev: z.number().int().nonnegative().optional(),
+    pendingRev: z.number().int().nonnegative().optional(),
+    error: agentConfigAppliedErrorSchema.optional(),
+  })
+  .strict()
 
 
 export const uiDirections = ['browser->gateway', 'gateway->browser'] as const
@@ -557,7 +605,7 @@ export const uiOps = {
     kind: 'req',
     direction: 'browser->gateway',
     body: uiChatSubscribeBodySchema,
-    response: emptyObjectSchema,
+    response: uiChatSubscribeResponseSchema,
   },
   'chat.unsubscribe': {
     kind: 'req',
@@ -575,6 +623,26 @@ export const uiOps = {
     kind: 'evt',
     direction: 'gateway->browser',
     body: uiChatEventBodySchema,
+  },
+  'chats.changed': {
+    kind: 'evt',
+    direction: 'gateway->browser',
+    body: uiChatsChangedBodySchema,
+  },
+  'engines.status': {
+    kind: 'evt',
+    direction: 'gateway->browser',
+    body: uiEnginesStatusBodySchema,
+  },
+  'agentConfig.changed': {
+    kind: 'evt',
+    direction: 'gateway->browser',
+    body: uiAgentConfigChangedBodySchema,
+  },
+  'agentConfig.deviceStatus': {
+    kind: 'evt',
+    direction: 'gateway->browser',
+    body: uiAgentConfigDeviceStatusBodySchema,
   },
 } as const satisfies Record<string, UiOpDef>
 
@@ -703,4 +771,70 @@ export function isUiOp(op: string): op is UiOp {
 /** 便于运行期断言：请求是否由 origin 一侧发起 / 事件是否由 origin 一侧推送。 */
 export function isUiOpFrom(op: UiOp, origin: 'browser' | 'gateway'): boolean {
   return uiOps[op].direction.startsWith(origin)
+}
+
+// ---------------------------------------------------------------------------
+// 旧形状投影（B2）
+// ---------------------------------------------------------------------------
+
+export type ResumeResponse = z.infer<typeof resumeResponseSchema>
+
+export type LegacyDeviceSummary = Omit<DeviceSummary, 'engines'>
+
+export interface LegacyResumedChat {
+  deviceId: string
+  chatId: string
+}
+
+export type LegacyResumeResponse = Omit<ResumeResponse, 'devices' | 'chats'> & {
+  devices: LegacyDeviceSummary[]
+  chats?: LegacyResumedChat[]
+}
+
+export interface LegacyDeviceStatusBody {
+  device: LegacyDeviceSummary
+}
+
+/** 去掉 DeviceSummary 上 Phase C 新增的 engines 字段。 */
+export function projectLegacyDeviceSummary(device: DeviceSummary): LegacyDeviceSummary {
+  const { engines: _engines, ...legacy } = device
+  return legacy
+}
+
+/** 把 resume 响应投影成旧 Web 认识的形状：devices 去 engines，chats 只剩 deviceId/chatId。 */
+export function projectLegacyResumeResponse(response: ResumeResponse): LegacyResumeResponse {
+  const { devices, chats, ...rest } = response
+  return {
+    ...rest,
+    devices: devices.map(projectLegacyDeviceSummary),
+    ...(chats === undefined
+      ? {}
+      : { chats: chats.map(chat => ({ deviceId: chat.deviceId, chatId: chat.chatId })) }),
+  }
+}
+
+/** 未协商的 UI 连接收到的 chat.subscribe 回执仍是旧的空对象。 */
+export function projectLegacyChatSubscribeResponse(
+  _response?: ChatSubscribeResponse,
+): Record<string, never> {
+  return {}
+}
+
+export function projectLegacyDeviceStatusBody(body: {
+  device: DeviceSummary
+}): LegacyDeviceStatusBody {
+  return { device: projectLegacyDeviceSummary(body.device) }
+}
+
+/**
+ * 未协商（未带 `?features=`）的 /ws/ui 连接统一走此投影：
+ * 新事件直接丢弃（返回 undefined），已知新字段剥离。
+ */
+export function projectLegacyUiEventBody(op: string, body: unknown): unknown | undefined {
+  if (op === 'chats.changed' || op === 'engines.status') return undefined
+  if (op === 'agentConfig.changed' || op === 'agentConfig.deviceStatus') return undefined
+  if (op === 'device.status') {
+    return projectLegacyDeviceStatusBody(body as { device: DeviceSummary })
+  }
+  return body
 }

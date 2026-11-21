@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  ENGINE_LOCK,
+  FEATURE_HEADER,
   brokerUpdateBodySchema,
+  formatFeatureHeader,
+  helloResponseSchema,
+  negotiateFeatures,
   parseBrokerFrame,
   parseBrokerResponse,
+  parseFeatureHeader,
   type BrokerEvtOp,
   type BrokerReqOp,
 } from './index.js'
@@ -27,6 +33,44 @@ const session = {
   attachedClients: 1,
 }
 
+const engines = {
+  claude: { status: 'ready', activeVersion: '2.1.330' },
+  codex: { status: 'missing' },
+  opencode: { status: 'installing', targetVersion: '2.2.1', progress: 0.5 },
+}
+
+const engineUse = {
+  claude: { enabled: true },
+  codex: { enabled: true },
+  opencode: { enabled: true },
+}
+
+const effectiveConfig = {
+  rev: 3,
+  updatedAt: createdAt,
+  deviceId: 'dev-1',
+  model: {
+    name: 'magpie',
+    baseUrl: 'http://10.156.217.223:3425',
+    keySecret: { secretId: 'magpie-key' },
+    defaultModels: { claude: 'main' },
+  },
+  instructions: { text: '全局指令' },
+  engines: engineUse,
+  skills: [],
+  mcp: [],
+  agents: [],
+}
+
+const importScan = {
+  scanId: 'scan-1',
+  skills: [],
+  mcp: [],
+  agents: [],
+  plugins: [],
+  hooks: [],
+}
+
 interface ReqCase {
   op: BrokerReqOp
   body: unknown
@@ -45,7 +89,10 @@ const brokerReqCases: ReqCase[] = [
       arch: 'x64',
       update: { updateId: 'u1', phase: 'committed', result: 'succeeded' },
     },
-    response: { connGen, config: { rev: 3, params: { heartbeatIntervalMs: 5000 } } },
+    response: {
+      connGen,
+      config: { rev: 3, params: { heartbeatIntervalMs: 5000 } },
+    },
     invalid: {
       protocol: '1',
       version: '0.1.0-abc12345',
@@ -56,7 +103,7 @@ const brokerReqCases: ReqCase[] = [
   },
   {
     op: 'heartbeat',
-    body: { metrics },
+    body: { metrics, engines },
     response: {},
     invalid: { metrics: { ...metrics, uptimeSec: 'long' } },
   },
@@ -129,6 +176,51 @@ const brokerReqCases: ReqCase[] = [
     response: {},
     invalid: { rev: -1, params: {} },
   },
+  {
+    op: 'engines.ensure',
+    body: { engine: 'codex', version: '0.162.1' },
+    response: {},
+    invalid: {
+      engine: 'codex',
+      version: '0.162.1',
+      lock: ENGINE_LOCK.codex['linux-x64'],
+    },
+  },
+  {
+    op: 'agentConfig.scan',
+    body: {},
+    response: importScan,
+    invalid: { deviceId: 'dev-1' },
+  },
+  {
+    op: 'agentConfig.apply',
+    body: {
+      deliveryId: 'delivery-1',
+      rev: 3,
+      config: effectiveConfig,
+      secrets: { 'magpie-key': 'secret-value' },
+    },
+    response: {},
+    invalid: { rev: 3, config: effectiveConfig, secrets: { 'magpie-key': 1 } },
+  },
+  {
+    op: 'agentConfig.blobGet',
+    body: { sha256: 'a'.repeat(64), offset: 0, length: 1024 },
+    response: { data: 'aGk=', eof: true, totalSize: 2 },
+    invalid: { sha256: 'a'.repeat(64), offset: 0, length: 0 },
+  },
+  {
+    op: 'agentConfig.scanBlobGet',
+    body: { scanId: 'scan-1', sha256: 'a'.repeat(64), offset: 0, length: 1024 },
+    response: { data: '', eof: true, totalSize: 0 },
+    invalid: { scanId: 'scan-1', sha256: 'BAD', offset: 0, length: 1 },
+  },
+  {
+    op: 'agentConfig.modelTest',
+    body: {},
+    response: { ok: true, latencyMs: 12 },
+    invalid: { deviceId: 'dev-1' },
+  },
 ]
 
 interface EvtCase {
@@ -167,6 +259,18 @@ const brokerEvtCases: EvtCase[] = [
     op: 'config.applied',
     body: { rev: 4 },
     invalid: { rev: '4' },
+  },
+  {
+    op: 'engines.status',
+    body: { engines },
+    invalid: {
+      engines: { claude: { status: 'ready' } },
+    },
+  },
+  {
+    op: 'agentConfig.applied',
+    body: { deliveryId: 'delivery-1', rev: 3, ok: true },
+    invalid: { deliveryId: 'delivery-1', rev: 3 },
   },
 ]
 
@@ -329,5 +433,29 @@ describe('broker 帧信封', () => {
         JSON.stringify({ t: 'res', id: 1, ok: true, body: {}, error: { code: 'INTERNAL', message: 'x' } }),
       ).ok,
     ).toBe(false)
+  })
+})
+
+describe('hello 回执保持旧形状 + 升级头协商', () => {
+  it('hello 回执不再带 features；旧 schema 形状不变', () => {
+    const base = { connGen: 7, config: { rev: 1, params: {} } }
+    expect(helloResponseSchema.safeParse(base).success).toBe(true)
+    expect(helloResponseSchema.safeParse({ ...base, features: ['chat.v2'] }).success).toBe(false)
+    expect(helloResponseSchema.safeParse({ ...base, extra: true }).success).toBe(false)
+  })
+
+  it('feature 头解析/生成/交集', () => {
+    expect(FEATURE_HEADER).toBe('x-starhive-features')
+    expect(parseFeatureHeader('chat.v2, agentConfig.v1,unknown')).toEqual([
+      'chat.v2',
+      'agentConfig.v1',
+    ])
+    expect(parseFeatureHeader(undefined)).toEqual([])
+    expect(formatFeatureHeader([' chat.v2 ', 'chat.v2', 'engines.v1'])).toBe(
+      'chat.v2,engines.v1',
+    )
+    expect(negotiateFeatures(['engines.v1', 'unknown'], ['chat.v2', 'engines.v1'])).toEqual([
+      'engines.v1',
+    ])
   })
 })

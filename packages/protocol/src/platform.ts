@@ -1,13 +1,18 @@
 /**
+ * 具体设备平台（引擎制品与设备平台共用这一份定义）。
+ * 新增平台时只改这里；`ARTIFACT_PLATFORMS` 在其上追加 `any`。
+ */
+export const DEVICE_PLATFORMS = ['linux-x64', 'darwin-arm64', 'darwin-x64'] as const
+
+export type DevicePlatform = (typeof DEVICE_PLATFORMS)[number]
+
+/**
  * 制品平台标识（Node 风格）。设备平台由 hello 的 os/arch 推出；
  * launcher 是纯 JS，制品可标记为 `any`。
  */
-export const ARTIFACT_PLATFORMS = ['linux-x64', 'darwin-arm64', 'darwin-x64', 'any'] as const
+export const ARTIFACT_PLATFORMS = [...DEVICE_PLATFORMS, 'any'] as const
 
 export type ArtifactPlatform = (typeof ARTIFACT_PLATFORMS)[number]
-
-/** 具体设备平台（不含 `any`）。 */
-export type DevicePlatform = Exclude<ArtifactPlatform, 'any'>
 
 export const ANY_PLATFORM: ArtifactPlatform = 'any'
 

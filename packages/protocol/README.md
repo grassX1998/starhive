@@ -109,21 +109,21 @@ starhive gateway、broker 与 Web UI 共用的协议定义：zod schema、帧编
 | `git.commit` | req | gateway→broker | `{root,message}` | `{}` | 提交 |
 | `git.branches` | req | gateway→broker | `{root}` | `{current:string\|null,branches:[{name,current,remote?}]}` | 分支列表 |
 | `git.checkout` | req | gateway→broker | `{root,branch}` | `{}` | 切换分支 |
-| `chat.create` | req | gateway→broker | `{engine:claude\|codex\|opencode,cwd,mode:ask\|autoEdit\|readOnly}` | `{chatId}` | 新建对话 |
-| `chat.list` | req | gateway→broker | `{}` | `{chats:ChatSummary[]}` | 对话列表 |
+| `chat.create` | req | gateway→broker | `{engine,cwd,mode?}`（mode 取该引擎原生模式；缺省用默认值） | `{chatId}` | 新建对话 |
+| `chat.list` | req | gateway→broker | `{includeClosed?,cursor?}` | `{chats:ChatSummary[≤200],nextCursor?}` | 对话列表分页 |
 | `chat.send` | req | gateway→broker | `{chatId,text,attachments?[{kind:file\|selection,path,startLine?,endLine?,text?}]}` | `{}` | 发消息 |
 | `chat.interrupt` | req | gateway→broker | `{chatId}` | `{}` | 中断生成 |
-| `chat.approve` | req | gateway→broker | `{chatId,requestId,decision:once\|session\|reject}` | `{}` | 审批 |
-| `chat.setMode` | req | gateway→broker | `{chatId,mode}` | `{}` | 切换权限模式 |
-| `chat.subscribe` | req | gateway→broker | `{chatId,fromSeq}` | `{}` | 只回放 seq > fromSeq |
-| `chat.unsubscribe` | req | gateway→broker | `{chatId}` | `{}` | 取消订阅 |
-| `chat.close` | req | gateway→broker | `{chatId}` | `{}` | 关闭对话 |
+| `chat.approve` | req | gateway→broker | `{chatId,requestId,decision:once\|session\|reject}` | `{}` | 审批（单写者，见下） |
+| `chat.setMode` | req | gateway→broker | `{chatId,mode}` | `{}` | 仅 idle 可调用，否则 `CHAT_BUSY` |
+| `chat.subscribe` | req | gateway→broker | `{chatId,fromSeq}` | `{subscriptionId,summary,replayTo}` | 回放屏障 |
+| `chat.unsubscribe` | req | gateway→broker | `{chatId}` | `{}` | 只停止推送，不影响 host |
+| `chat.close` | req | gateway→broker | `{chatId}` | `{}` | 中断本轮、pending 置 expired、停止 host；幂等 |
 | `chat.event` | evt | broker→gateway | `{chatId,seq,event:ChatEvent}` | — | 对话事件流 |
 
-`ChatEvent` 为 `type` 判别联合：`text_delta`、`reasoning_delta`、`tool_call`、
-`file_diff`、`approval_req`、`approval_res`、`turn_state`、`gap`、`snapshot`、
-`message`、`error`（字段见 `chat.ts`；单个增量 ≤ `MAX_CHAT_DELTA_CHARS`，
-整段文本 ≤ `MAX_CHAT_TEXT_CHARS`）。
+`ChatEvent` 为 `type` 判别联合，`approval_res` 的条件校验由联合级 `superRefine` 统一处理。
+引擎模式见 `CHAT_ENGINE_MODES`（Claude `default/acceptEdits/plan/bypassPermissions`，
+Codex `read-only/auto/full-access`，OpenCode `build/plan`；默认分别为
+`bypassPermissions`/`full-access`/`build`）。
 
 对话 id 固定 12 字符 `[0-9a-z]`（`chatIdSchema`）。broker↔agent-host 私有握手：
 `hostHelloSchema = {hostProto,chatId,engine,lastSeq}`，`HOST_PROTO = 1`。
@@ -237,6 +237,27 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
     会话不存在 `NOT_FOUND`），不再静默丢弃。
 14. `GET /api/gateway`（管理员）返回 `{version,protocol,startedAt,updateAvailable?}`；
     `version` 在 launcher 管理下读 `current/manifest.json`，裸进程优先构建注入、否则包版本。
+
+## Phase C W1.1（评审修订）
+
+- **能力协商**：broker 在 `/ws/broker` 升级请求带 `x-starhive-features`，新 gateway 在 101
+  响应头回交集；hello 回执形状不变。工具函数：`FEATURE_HEADER`、`parseFeatureHeader`、
+  `formatFeatureHeader`、`negotiateFeatures`。Web 用 `/ws/ui?features=` opt-in；未协商连接
+  通过 `projectLegacy*` 投影成旧形状（`device.status` 去 `engines`、resume chats 去屏障字段、
+  chat.subscribe 回 `{}`）。
+- **订阅屏障**：`chat.subscribe` / `resume.chats` 成功项带 `{subscriptionId,summary,replayTo}`；
+  gateway→UI 的 `chat.event` 可带 `subscriptionId` 表示定向回放，不带表示实时广播。
+- **Agent 配置**：`agentConfig.ts` 定义 `AgentConfig`、按 itemKey 严格校验的设备覆盖、
+  `engineCompat`、`resolveAgentConfig`、`validateAgentConfig`、blob 拉取与导入/应用。
+  - 大内容 >64 KiB 写 `{blob:sha256,size}`；`agentConfig.blobGet` /
+    `scanBlobGet` 单块 ≤512 KiB。
+  - `apply{deliveryId,rev,config,secrets}` 只带清单；`applied{deliveryId,rev,ok,error?}`。
+  - `MAX_PENDING_APPROVALS = 32`；单个 `approval_req` ≤8 KiB。
+- **引擎**：`ENGINE_LOCK` 随签名 broker 发布；`engines.ensure{engine,version}` 只下发版本。
+  状态用 `activeVersion/targetVersion`；安装策略 `auto|manual|off`（默认 auto）。
+- **会话**：`CREATABLE_SESSION_KINDS = ['shell']`；`session.create` / REST 新建只接受它。
+- **确定性测试**：根 `vitest.config.ts`（及 web）把 `@starhive/protocol` 别名到
+  `packages/protocol/src/index.ts`；旧解析器副本在 `src/__fixtures__/v113ce0c/`。
 
 ## 脚本
 

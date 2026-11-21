@@ -282,8 +282,17 @@ async function createSession(
   return payload.session
 }
 
-async function listSessions(harness: Harness): Promise<any[]> {
-  const response = await api(harness.test.gateway, devicePath(harness, '/sessions'), {
+/** 直接用 tmux 造一个带 @starhive_kind/@starhive_cwd 的存量会话（Phase C 起 REST 只允许新建 shell）。 */
+function runTmux(socket: string, args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile('tmux', ['-L', socket, '-f', '/dev/null', ...args], error => {
+      if (error) reject(error)
+      else resolve()
+    })
+  })
+}
+
+async function listSessions(harness: Harness): Promise<any[]> {  const response = await api(harness.test.gateway, devicePath(harness, '/sessions'), {
     cookie: harness.cookie,
   })
   expect(response.status).toBe(200)
@@ -513,15 +522,25 @@ describe('gateway ⇄ broker e2e', () => {
     await waitTerminalOutput(ui, channel, text => hasExactLine(text, '100'), 8000, 'tput cols 100')
   }, 25000)
 
-  it('4. codex/claude 替身会话：session.list 的 kind 与 pid 正确', async () => {
+  it('4. codex/claude 存量会话：session.list 的 kind 与 pid 正确', async () => {
     const harness = await setup()
     const broker = harness.startBroker()
     await bringOnline(harness, broker)
 
-    const codex = await createSession(harness, { kind: 'codex', name: 'codex-e2e' })
-    const claude = await createSession(harness, { kind: 'claude', name: 'claude-e2e' })
-    expect(codex.kind).toBe('codex')
-    expect(claude.kind).toBe('claude')
+    // Phase C 起 session.create 只允许 shell；存量 agent 会话仍要能被正确列出。
+    for (const kind of ['codex', 'claude'] as const) {
+      const name = `${kind}-e2e`
+      await runTmux(harness.tmuxSocket, [
+        'new-session',
+        '-d',
+        '-s',
+        name,
+        '-c',
+        harness.sessionCwd,
+      ])
+      await runTmux(harness.tmuxSocket, ['set-option', '-t', name, '@starhive_kind', kind])
+      await runTmux(harness.tmuxSocket, ['set-option', '-t', name, '@starhive_cwd', harness.sessionCwd])
+    }
 
     const listed = await listSessions(harness)
     for (const [name, kind] of [

@@ -10,6 +10,7 @@ import {
   type BrokerEvtBody,
   type BrokerReqBody,
   type BrokerReqOp,
+  type BrokerResBody,
   type DeviceCap,
   type DeviceSummary,
   type FrameId,
@@ -415,7 +416,13 @@ export class UiHub {
           }
         }
 
-        const chats: { deviceId: string; chatId: string }[] = []
+        const chats: {
+          deviceId: string
+          chatId: string
+          subscriptionId: string
+          summary: unknown
+          replayTo: number
+        }[] = []
         const failedChats: {
           deviceId: string
           chatId: string
@@ -423,8 +430,21 @@ export class UiHub {
         }[] = []
         for (const chat of frame.body.chats ?? []) {
           try {
-            await this.subscribeChat(conn, chat.deviceId, chat.chatId, chat.fromSeq)
-            chats.push({ deviceId: chat.deviceId, chatId: chat.chatId })
+            // TODO(W2)：按 subscriptionId 定向回放并实现暂停/合并；
+            // 当前只透传 broker 回执，实时帧仍按 (deviceId, chatId) 广播。
+            const response = await this.subscribeChat(
+              conn,
+              chat.deviceId,
+              chat.chatId,
+              chat.fromSeq,
+            )
+            chats.push({
+              deviceId: chat.deviceId,
+              chatId: chat.chatId,
+              subscriptionId: response.subscriptionId,
+              summary: response.summary,
+              replayTo: response.replayTo,
+            })
           } catch (error) {
             const protocolError = asProtocolError(error)
             failedChats.push({
@@ -492,8 +512,12 @@ export class UiHub {
           chatId: string
           fromSeq: number
         }
-        await this.subscribeChat(conn, body.deviceId, body.chatId, body.fromSeq)
-        return {}
+        return (await this.subscribeChat(
+          conn,
+          body.deviceId,
+          body.chatId,
+          body.fromSeq,
+        )) as UiResBody<'chat.subscribe'>
       }
       case 'chat.unsubscribe': {
         const body = frame.body as unknown as { deviceId: string; chatId: string }
@@ -621,13 +645,14 @@ export class UiHub {
     deviceId: string,
     chatId: string,
     fromSeq: number,
-  ): Promise<void> {
+  ): Promise<BrokerResBody<'chat.subscribe'>> {
     this.requireCapability(deviceId, 'chat')
     const key = chatKey(deviceId, chatId)
-    if (conn.chats.has(key)) return
     this.addChatOwner(conn, key)
     try {
-      await this.deps.brokerHub.request(deviceId, 'chat.subscribe', { chatId, fromSeq })
+      // B3：同一窗口再次订阅也要用新的 fromSeq 重新取屏障，不能直接返回空。
+      // TODO(W2)：把 subscriptionId 绑定到窗口连接，并用它定向回放帧。
+      return await this.deps.brokerHub.request(deviceId, 'chat.subscribe', { chatId, fromSeq })
     } catch (error) {
       this.removeChatOwner(conn, key, false)
       throw error

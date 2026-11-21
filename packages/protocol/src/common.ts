@@ -1,12 +1,32 @@
 import { z } from 'zod'
 
 import { MAX_BASE64_CHUNK_CHARS, MAX_PATH_CHARS, MAX_U32 } from './constants.js'
+import { engineStatusMapSchema } from './engines.js'
 
 /** 非空字符串。 */
 export const nonEmptyStringSchema = z.string().min(1)
 
 /** 文件系统路径：非空、长度受限（不在此处判断绝对/相对，由 broker 结合 root 解析）。 */
 export const filePathSchema = z.string().min(1).max(MAX_PATH_CHARS)
+
+/**
+ * 安全相对路径（Skill 附件等）：不得绝对、不得含 NUL/反斜杠/空段、
+ * 不得含 `.` 或 `..` 段。是否为符号链接由 broker 写入时另做 lstat 拒绝。
+ * 放在 common 供 rest 与 agentConfig 共用，避免两者互相引用。
+ */
+export const safeRelativePathSchema = z
+  .string()
+  .min(1)
+  .max(MAX_PATH_CHARS)
+  .refine(path => !path.startsWith('/'), { message: 'path must be relative' })
+  .refine(path => !path.includes('\0'), { message: 'path must not contain NUL' })
+  .refine(path => !path.includes('\\'), { message: 'path must use POSIX separators' })
+  .refine(path => path.split('/').every(segment => segment.length > 0), {
+    message: 'path must not contain empty segments',
+  })
+  .refine(path => path.split('/').every(segment => segment !== '.' && segment !== '..'), {
+    message: 'path must not contain . or .. segments',
+  })
 
 /** 不透明 id（uploadId / watchId / requestId / toolCallId）：非空、长度受限。 */
 export const opaqueIdSchema = z.string().min(1).max(128)
@@ -23,8 +43,17 @@ export const base64DataSchema = z
   .max(MAX_BASE64_CHUNK_CHARS)
   .refine(isStandardBase64, 'data must be standard base64')
 
+/** fs.read / git.diffBase / agentConfig.blobGet 共用的分块响应。 */
+export const chunkedDataResponseSchema = z
+  .object({
+    data: base64DataSchema,
+    eof: z.boolean(),
+    totalSize: z.number().int().nonnegative(),
+  })
+  .strict()
+
 /** 不用字面量字符集，避免正则转义歧义：A-Z a-z 0-9 + /，末尾最多两个 =。 */
-function isStandardBase64(value: string): boolean {
+export function isStandardBase64(value: string): boolean {
   if (value.length % 4 !== 0) return false
   let bodyEnd = value.length
   while (bodyEnd > 0 && value[bodyEnd - 1] === '=') bodyEnd -= 1
@@ -85,6 +114,16 @@ export const SESSION_KINDS = ['shell', 'codex', 'claude', 'opencode'] as const
 export const sessionKindSchema = z.enum(SESSION_KINDS)
 
 export type SessionKind = z.infer<typeof sessionKindSchema>
+
+/**
+ * 允许从 Web 新建的会话类型。Phase C 起图形对话是唯一 agent 入口，
+ * 终端只用于新建 shell；claude/codex/opencode 仍保留在 SESSION_KINDS 里识别存量会话。
+ */
+export const CREATABLE_SESSION_KINDS = ['shell'] as const
+
+export const creatableSessionKindSchema = z.enum(CREATABLE_SESSION_KINDS)
+
+export type CreatableSessionKind = z.infer<typeof creatableSessionKindSchema>
 
 /** tmux 会话描述（broker 侧 tmux -L starhive2）。 */
 export const sessionInfoSchema = z
@@ -268,6 +307,8 @@ export const deviceSummarySchema = z
     caps: deviceCapsSchema.optional(),
     /** broker hello 上报的 tailnet 身份；未入网或旧 broker 时省略。 */
     tailnet: tailnetInfoSchema.optional(),
+    /** broker 上报的三引擎安装状态；旧 broker 省略。 */
+    engines: engineStatusMapSchema.optional(),
   })
   .strict()
 

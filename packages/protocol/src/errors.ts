@@ -14,6 +14,10 @@ export const ERROR_CODES = [
   'INTERNAL',
   /** 设备（旧 broker）未上报对应能力（fs/git/chat）；gateway 在转发前拒绝。 */
   'UNSUPPORTED_BY_DEVICE',
+  /** 对话正在生成（turnState 非 idle）时调用了只允许空闲期的操作，如 chat.setMode。 */
+  'CHAT_BUSY',
+  /** 审批请求已失效、已被其他决定消费，或 requestId 不属于当前对话。 */
+  'APPROVAL_STALE',
 ] as const
 
 export type ErrorCode = (typeof ERROR_CODES)[number]

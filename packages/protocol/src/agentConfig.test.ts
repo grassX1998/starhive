@@ -1,0 +1,686 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  ENGINE_COMPAT_REASONS,
+  MAX_AGENT_BLOB_CHUNK_BYTES,
+  MAX_AGENT_INLINE_CONTENT_BYTES,
+  MAX_EFFECTIVE_INSTRUCTIONS,
+  MAX_TEXT_FRAME_BYTES,
+  agentConfigAppliedBodySchema,
+  agentConfigApplyBodySchema,
+  agentConfigApplyFrameBytes,
+  agentConfigBlobGetBodySchema,
+  agentConfigImportSelectionSchema,
+  agentConfigScanBlobGetBodySchema,
+  agentConfigSchema,
+  agentConfigValueSchema,
+  deviceOverrideSchema,
+  effectiveAgentConfigSchema,
+  encodedFrameBytes,
+  engineCompat,
+  engineUseSchema,
+  importScanSchema,
+  instructionsSchema,
+  mcpServerSchema,
+  modelServiceSchema,
+  resolveAgentConfig,
+  secretRefSchema,
+  skillSchema,
+  subagentSchema,
+  validateAgentConfig,
+  type AgentConfig,
+  type McpServer,
+  type Skill,
+  type Subagent,
+} from './index.js'
+
+const at = '2026-11-21T00:00:00.000Z'
+const sha = 'a'.repeat(64)
+
+const allEngines = {
+  claude: { enabled: true },
+  codex: { enabled: true },
+  opencode: { enabled: true },
+}
+
+const skill: Skill = {
+  id: 'commit-zh',
+  name: 'commit-zh',
+  description: '中文提交信息',
+  body: '# commit-zh',
+  files: [{ path: 'scripts/a.mjs', size: 10, sha256: sha, executable: true }],
+  engines: allEngines,
+}
+
+const mcpStdio: McpServer = {
+  id: 'codex',
+  name: 'codex',
+  transport: {
+    type: 'stdio',
+    command: 'codex',
+    args: ['mcp-server'],
+    env: { TOKEN: { secret: { secretId: 'magpie-key' } } },
+  },
+  engines: allEngines,
+}
+
+const agentAll: Subagent = {
+  id: 'debugger',
+  name: 'debugger',
+  description: '根因诊断',
+  prompt: '只做职责范围内的事',
+  tools: 'all',
+  engines: allEngines,
+}
+
+const agentLimited: Subagent = {
+  id: 'explorer',
+  name: 'explorer',
+  description: '检索',
+  prompt: '只读',
+  tools: ['read', 'search'],
+  engines: allEngines,
+}
+
+const model = {
+  name: 'magpie',
+  baseUrl: 'http://10.156.217.223:3425',
+  keySecret: { secretId: 'magpie-key' },
+  defaultModels: { claude: 'main', codex: 'main', opencode: 'main' },
+}
+
+const instructions = {
+  text: '全局指令',
+  byEngine: {
+    claude: { append: 'Claude 追加' },
+    codex: { append: 'Codex 追加' },
+  },
+}
+
+function makeConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
+  return {
+    rev: 3,
+    updatedAt: at,
+    model,
+    instructions,
+    skills: [skill],
+    mcp: [mcpStdio],
+    agents: [agentAll, agentLimited],
+    engines: allEngines,
+    deviceOverrides: {},
+    ...overrides,
+  }
+}
+
+const userId = '__global__'
+
+describe('Agent 配置 schema 正反例', () => {
+  it('SecretRef 与 Value 只允许引用/字面量，明文密钥无处可放', () => {
+    expect(secretRefSchema.safeParse({ secretId: 'magpie-key' }).success).toBe(true)
+    expect(secretRefSchema.safeParse({ secretId: '' }).success).toBe(false)
+    expect(secretRefSchema.safeParse({ secretId: 'k', value: 'plain' }).success).toBe(false)
+
+    expect(agentConfigValueSchema.safeParse({ literal: 'plain' }).success).toBe(true)
+    expect(agentConfigValueSchema.safeParse({ secret: { secretId: 'k' } }).success).toBe(true)
+    expect(agentConfigValueSchema.safeParse({ secret: 'k' }).success).toBe(false)
+    expect(agentConfigValueSchema.safeParse({ literal: 1 }).success).toBe(false)
+    expect(agentConfigValueSchema.safeParse({ literal: 'a', secret: { secretId: 'k' } }).success).toBe(
+      false,
+    )
+  })
+
+  it('EngineUse / ModelService / Instructions / 大内容 blob', () => {
+    expect(engineUseSchema.safeParse({ enabled: true }).success).toBe(true)
+    expect(engineUseSchema.safeParse({ confirmed: true }).success).toBe(false)
+
+    expect(modelServiceSchema.safeParse(model).success).toBe(true)
+    expect(modelServiceSchema.safeParse({ ...model, baseUrl: 'not a url' }).success).toBe(false)
+    expect(modelServiceSchema.safeParse({ ...model, keySecret: 'plain' }).success).toBe(false)
+
+    expect(instructionsSchema.safeParse(instructions).success).toBe(true)
+    // 超过 64 KiB 的正文必须写成 blob 引用。
+    expect(
+      instructionsSchema.safeParse({
+        text: 'x'.repeat(MAX_AGENT_INLINE_CONTENT_BYTES + 1),
+      }).success,
+    ).toBe(false)
+    expect(instructionsSchema.safeParse({ text: { blob: sha, size: 200 * 1024 } }).success).toBe(
+      true,
+    )
+    expect(instructionsSchema.safeParse({ text: { blob: sha } }).success).toBe(false)
+  })
+
+  it('Skill / MCP 判别联合 / Subagent', () => {
+    expect(skillSchema.safeParse(skill).success).toBe(true)
+    expect(
+      skillSchema.safeParse({
+        ...skill,
+        files: [{ path: '../escape', size: 1, sha256: sha, executable: false }],
+      }).success,
+    ).toBe(false)
+
+    expect(mcpServerSchema.safeParse(mcpStdio).success).toBe(true)
+    const http: McpServer = {
+      id: 'wolai',
+      name: 'wolai',
+      transport: {
+        type: 'http',
+        url: 'https://mcp.example/mcp',
+        headers: { Authorization: { secret: { secretId: 'wolai-token' } } },
+      },
+      engines: allEngines,
+    }
+    const sse: McpServer = {
+      id: 'legacy',
+      name: 'legacy',
+      transport: { type: 'sse', url: 'https://mcp.example/sse' },
+      engines: allEngines,
+    }
+    expect(mcpServerSchema.safeParse(http).success).toBe(true)
+    expect(mcpServerSchema.safeParse(sse).success).toBe(true)
+    expect(
+      mcpServerSchema.safeParse({ ...mcpStdio, transport: { type: 'stdio' } }).success,
+    ).toBe(false)
+    expect(
+      mcpServerSchema.safeParse({
+        ...http,
+        transport: { type: 'http', url: 'https://x', command: 'codex' },
+      }).success,
+    ).toBe(false)
+    expect(
+      mcpServerSchema.safeParse({ ...http, transport: { type: 'ws', url: 'https://x' } }).success,
+    ).toBe(false)
+
+    expect(subagentSchema.safeParse(agentLimited).success).toBe(true)
+    expect(subagentSchema.safeParse({ ...agentAll, tools: 'some' }).success).toBe(false)
+    expect(subagentSchema.safeParse({ ...agentAll, prompt: '' }).success).toBe(true)
+  })
+
+  it('设备覆盖按 itemKey 类型严格校验：未知键、null、明文都被拒', () => {
+    const base = makeConfig({
+      deviceOverrides: {
+        'dev-1': {
+          model: { mode: 'custom', fields: { keySecret: { secretId: 'k' } } },
+          instructions: { mode: 'custom', fields: { text: 'x', operation: 'append' } },
+          'skill:commit-zh': { mode: 'custom', fields: { name: '本地名称' } },
+          'mcp:codex': {
+            mode: 'custom',
+            fields: { transport: { type: 'http', url: 'https://mcp.example/mcp' } },
+          },
+          'agent:debugger': { mode: 'custom', fields: { modelByEngine: { codex: 'flash' } } },
+        },
+      },
+    })
+    expect(agentConfigSchema.safeParse(base).success).toBe(true)
+
+    const badOverrides: unknown[] = [
+      { model: { mode: 'custom', fields: { keySecret: 'plain' } } },
+      { model: { mode: 'custom', fields: { keySecret: { literal: 'plain' } } } },
+      { 'mcp:codex': { mode: 'custom', fields: { env: { TOKEN: { plain: 'x' } } } } },
+      { 'mcp:codex': { mode: 'custom', fields: { headers: { A: 'plain' } } } },
+      { 'skill:commit-zh': { mode: 'custom', fields: { __sentinel: 'plain' } } },
+      { 'skill:commit-zh': { mode: 'custom', fields: { name: null } } },
+      { 'not-a-key': { mode: 'off' } },
+    ]
+    for (const overrides of badOverrides) {
+      expect(
+        agentConfigSchema.safeParse({
+          ...base,
+          deviceOverrides: { 'dev-1': overrides },
+        }).success,
+      ).toBe(false)
+    }
+
+    expect(deviceOverrideSchema.safeParse({ mode: 'disabled' }).success).toBe(false)
+  })
+
+  it('AgentConfig 顶层正反例', () => {
+    expect(agentConfigSchema.safeParse(makeConfig()).success).toBe(true)
+    expect(agentConfigSchema.safeParse({ ...makeConfig(), rev: -1 }).success).toBe(false)
+    expect(agentConfigSchema.safeParse({ ...makeConfig(), extra: true }).success).toBe(false)
+  })
+})
+
+describe('validateAgentConfig', () => {
+  it('合法配置通过；哨兵明文注入真实字段会被拒绝', () => {
+    const config = makeConfig()
+    expect(validateAgentConfig(config)).toEqual({ ok: true })
+
+    const sentinel = 'SENTINEL_PLAINTEXT_MUST_NOT_LEAK'
+    const withSecret = makeConfig({
+      deviceOverrides: {
+        'dev-1': {
+          model: { mode: 'custom', fields: { keySecret: { literal: sentinel } } },
+        },
+      },
+    })
+    const result = validateAgentConfig(withSecret)
+    expect(result.ok).toBe(false)
+    expect(JSON.stringify(result)).not.toContain(sentinel)
+
+    const withEnv = makeConfig({
+      deviceOverrides: {
+        'dev-1': {
+          'mcp:codex': {
+            mode: 'custom',
+            fields: { env: { TOKEN: { plain: sentinel } } },
+          },
+        },
+      },
+    })
+    expect(validateAgentConfig(withEnv).ok).toBe(false)
+
+    const withHeader = makeConfig({
+      mcp: [
+        {
+          ...mcpStdio,
+          transport: {
+            type: 'http',
+            url: 'https://mcp.example/mcp',
+            headers: { Authorization: { literal: sentinel } },
+          },
+        },
+      ],
+      deviceOverrides: {
+        'dev-1': {
+          'mcp:codex': {
+            mode: 'custom',
+            fields: { transport: { type: 'http', url: 'https://x', headers: { A: 'plain' } } },
+          },
+        },
+      },
+    })
+    expect(validateAgentConfig(withHeader).ok).toBe(false)
+  })
+
+  it('合并后的单引擎指令超过 256 KiB 时拒绝', () => {
+    const config = makeConfig({
+      instructions: {
+        text: { blob: sha, size: MAX_EFFECTIVE_INSTRUCTIONS },
+        byEngine: { claude: { append: { blob: sha, size: 1 } } },
+      },
+    })
+    const result = validateAgentConfig(config)
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.errors.some(error => error.path.endsWith('instructions.claude'))).toBe(true)
+    }
+  })
+})
+
+describe('engineCompat', () => {
+  it('Codex 子代理带工具限制 → confirm', () => {
+    expect(engineCompat('agent', agentLimited, 'codex')).toEqual({
+      level: 'confirm',
+      reasons: [ENGINE_COMPAT_REASONS.codexAgentTools],
+    })
+    expect(engineCompat('agent', agentAll, 'codex')).toEqual({ level: 'full', reasons: [] })
+  })
+
+  it('Claude 的 stdio MCP 带 cwd → partial', () => {
+    const mcp = { ...mcpStdio, transport: { ...mcpStdio.transport, cwd: '/home/user/work' } }
+    expect(engineCompat('mcp', mcp, 'claude')).toEqual({
+      level: 'partial',
+      reasons: [ENGINE_COMPAT_REASONS.claudeMcpCwd],
+    })
+  })
+
+  it('Codex / OpenCode 的 MCP 使用 SSE → off', () => {
+    const sse: McpServer = {
+      id: 'legacy',
+      name: 'legacy',
+      transport: { type: 'sse', url: 'https://mcp.example/sse' },
+      engines: allEngines,
+    }
+    expect(engineCompat('mcp', sse, 'codex')).toEqual({
+      level: 'off',
+      reasons: [ENGINE_COMPAT_REASONS.codexMcpSse],
+    })
+    expect(engineCompat('mcp', sse, 'opencode')).toEqual({
+      level: 'off',
+      reasons: [ENGINE_COMPAT_REASONS.opencodeMcpSse],
+    })
+    expect(engineCompat('mcp', sse, 'claude')).toEqual({ level: 'full', reasons: [] })
+  })
+
+  it('Codex 的 http MCP 带非密钥 header → full', () => {
+    const http: McpServer = {
+      id: 'remote',
+      name: 'remote',
+      transport: {
+        type: 'http',
+        url: 'https://mcp.example/mcp',
+        headers: { 'X-Trace': { literal: 'on' } },
+      },
+      engines: allEngines,
+    }
+    expect(engineCompat('mcp', http, 'codex')).toEqual({ level: 'full', reasons: [] })
+  })
+})
+
+describe('resolveAgentConfig（确定性、单一副本）', () => {
+  function engineEnabled(item: { engines: Record<string, { enabled: boolean }> }, engine: string) {
+    return item.engines[engine]!.enabled
+  }
+
+  it('inherit 继承全局，custom 字段级合并，off 剔除', () => {
+    const config = makeConfig({
+      deviceOverrides: {
+        'dev-1': { 'skill:commit-zh': { mode: 'custom', fields: { name: '本地名称' } } },
+        'dev-2': { 'skill:commit-zh': { mode: 'inherit' } },
+        'dev-3': { 'skill:commit-zh': { mode: 'off' } },
+      },
+    })
+    expect(resolveAgentConfig(config, 'dev-1').skills[0]!.name).toBe('本地名称')
+    expect(resolveAgentConfig(config, 'dev-2').skills[0]).toEqual(skill)
+    expect(resolveAgentConfig(config, 'dev-3').skills).toEqual([])
+    expect(config.skills[0]!.name).toBe('commit-zh')
+  })
+
+  it('onlyDevice 的条目不出现在其他设备上', () => {
+    const localSkill: Skill = { ...skill, id: 'local-only', onlyDevice: 'dev-1' }
+    const config = makeConfig({ skills: [skill, localSkill] })
+    expect(resolveAgentConfig(config, 'dev-1').skills.map(item => item.id)).toEqual([
+      'commit-zh',
+      'local-only',
+    ])
+    expect(resolveAgentConfig(config, 'dev-2').skills.map(item => item.id)).toEqual(['commit-zh'])
+  })
+
+  it('append 拼接指令，replace 替换指令，结果保持引擎追加', () => {
+    const appendConfig = makeConfig({
+      deviceOverrides: {
+        'dev-1': {
+          instructions: { mode: 'custom', fields: { text: '设备追加', operation: 'append' } },
+        },
+      },
+    })
+    const appended = resolveAgentConfig(appendConfig, 'dev-1')
+    expect(appended.instructions.text).toBe('全局指令\n\n设备追加')
+    expect(appended.instructions.byEngine?.claude?.append).toBe('Claude 追加')
+
+    const replaceConfig = makeConfig({
+      deviceOverrides: {
+        'dev-1': {
+          instructions: { mode: 'custom', fields: { text: '只这台', operation: 'replace' } },
+        },
+      },
+    })
+    expect(resolveAgentConfig(replaceConfig, 'dev-1').instructions.text).toBe('只这台')
+  })
+
+  it('confirm 未确认时该引擎 enabled=false；确认后恢复', () => {
+    const unconfirmed = resolveAgentConfig(makeConfig(), 'dev-1')
+    const explorer = unconfirmed.agents.find(item => item.id === 'explorer')!
+    expect(engineEnabled(explorer, 'codex')).toBe(false)
+    expect(engineEnabled(explorer, 'claude')).toBe(true)
+
+    const confirmedConfig = makeConfig({
+      agents: [
+        agentAll,
+        { ...agentLimited, engines: { ...allEngines, codex: { enabled: true, confirmed: true } } },
+      ],
+    })
+    const confirmed = resolveAgentConfig(confirmedConfig, 'dev-1')
+    expect(engineEnabled(confirmed.agents.find(item => item.id === 'explorer')!, 'codex')).toBe(true)
+  })
+
+  it('兼容为 off 的项只关闭对应引擎（SSE 在 Codex/OpenCode 不可用）', () => {
+    const sse: McpServer = {
+      id: 'legacy',
+      name: 'legacy',
+      transport: { type: 'sse', url: 'https://mcp.example/sse' },
+      engines: allEngines,
+    }
+    const effective = resolveAgentConfig(makeConfig({ mcp: [mcpStdio, sse] }), 'dev-1')
+    const legacy = effective.mcp.find(item => item.id === 'legacy')!
+    expect(engineEnabled(legacy, 'claude')).toBe(true)
+    expect(engineEnabled(legacy, 'codex')).toBe(false)
+    expect(engineEnabled(legacy, 'opencode')).toBe(false)
+  })
+
+  it('设备级 engines 覆盖生效，并按引擎键合并 modelByEngine', () => {
+    const config = makeConfig({
+      agents: [{ ...agentAll, modelByEngine: { claude: 'main' } }, agentLimited],
+      deviceOverrides: {
+        'dev-1': {
+          'agent:debugger': {
+            mode: 'custom',
+            fields: {
+              engines: { codex: { enabled: false } },
+              modelByEngine: { codex: 'flash' },
+            },
+          },
+        },
+      },
+    })
+    const effective = resolveAgentConfig(config, 'dev-1')
+    const debuggerAgent = effective.agents.find(item => item.id === 'debugger')!
+    expect(engineEnabled(debuggerAgent, 'codex')).toBe(false)
+    expect(engineEnabled(debuggerAgent, 'claude')).toBe(true)
+    expect(debuggerAgent.modelByEngine).toEqual({ claude: 'main', codex: 'flash' })
+  })
+
+  it('输出只含 SecretRef；未知覆盖字段不会泄漏（假哨兵）', () => {
+    const sentinel = 'SENTINEL_PLAINTEXT_MUST_NOT_LEAK'
+    const config = makeConfig() as AgentConfig & {
+      deviceOverrides: Record<string, Record<string, { mode: string; fields?: unknown }>>
+    }
+    config.deviceOverrides = {
+      'dev-1': { 'mcp:codex': { mode: 'custom', fields: { name: '本地', __sentinel: sentinel } } },
+    }
+    const effective = resolveAgentConfig(config, 'dev-1')
+    const serialized = JSON.stringify(effective)
+    expect(serialized).not.toContain(sentinel)
+    expect(effective.model?.keySecret).toEqual({ secretId: 'magpie-key' })
+    const mcp = effective.mcp.find(item => item.id === 'codex')!
+    expect(mcp.transport.type).toBe('stdio')
+    if (mcp.transport.type === 'stdio') {
+      expect(mcp.transport.env?.TOKEN).toEqual({ secret: { secretId: 'magpie-key' } })
+    }
+  })
+
+  it('确定性：同一输入重复解析结果完全一致', () => {
+    const config = makeConfig({
+      deviceOverrides: {
+        'dev-1': { 'skill:commit-zh': { mode: 'custom', fields: { name: '本地' } } },
+      },
+    })
+    expect(resolveAgentConfig(config, 'dev-1')).toEqual(resolveAgentConfig(config, 'dev-1'))
+  })
+})
+
+describe('blob 与帧预算', () => {
+  it('blobGet / scanBlobGet 的块上限与 sha256 校验', () => {
+    expect(
+      agentConfigBlobGetBodySchema.safeParse({ sha256: sha, offset: 0, length: 1024 }).success,
+    ).toBe(true)
+    expect(
+      agentConfigBlobGetBodySchema.safeParse({
+        sha256: sha,
+        offset: 0,
+        length: MAX_AGENT_BLOB_CHUNK_BYTES + 1,
+      }).success,
+    ).toBe(false)
+    expect(
+      agentConfigBlobGetBodySchema.safeParse({ sha256: 'BAD', offset: 0, length: 1 }).success,
+    ).toBe(false)
+    expect(
+      agentConfigScanBlobGetBodySchema.safeParse({
+        scanId: 'scan-1',
+        sha256: sha,
+        offset: 0,
+        length: 1,
+      }).success,
+    ).toBe(true)
+  })
+
+  it('apply 清单（两个 180 KiB prompt + 六个 192 KiB Skill）在单帧预算内', () => {
+    const blob = (size: number) => ({ blob: sha, size })
+    const bigSkills: Skill[] = Array.from({ length: 6 }, (_, index) => ({
+      ...skill,
+      id: `skill-${index}`,
+      body: blob(192 * 1024),
+      files: [
+        { path: `scripts/${index}.mjs`, size: 192 * 1024, sha256: sha, executable: true },
+      ],
+    }))
+    const bigAgents: Subagent[] = Array.from({ length: 2 }, (_, index) => ({
+      ...agentAll,
+      id: `agent-${index}`,
+      prompt: blob(180 * 1024),
+    }))
+    const config = makeConfig({
+      skills: bigSkills,
+      agents: bigAgents,
+      mcp: [],
+      instructions: { text: blob(180 * 1024) },
+    })
+    const effective = resolveAgentConfig(config, 'dev-1')
+    const body = {
+      deliveryId: 'delivery-1',
+      rev: 3,
+      config: effective,
+      secrets: { 'magpie-key': 'secret-value' },
+    }
+    expect(agentConfigApplyBodySchema.safeParse(body).success).toBe(true)
+    expect(agentConfigApplyFrameBytes(body)).toBeLessThanOrEqual(MAX_TEXT_FRAME_BYTES)
+  })
+
+  it('scan 清单同样在单帧预算内', () => {
+    const blob = (size: number) => ({ blob: sha, size })
+    const scan = {
+      scanId: 'scan-1',
+      instructions: { text: blob(180 * 1024) },
+      skills: Array.from({ length: 6 }, (_, index) => ({
+        id: `skill-${index}`,
+        name: `skill-${index}`,
+        description: 'd',
+        body: blob(192 * 1024),
+        files: [{ path: `a/${index}.mjs`, size: 192 * 1024, sha256: sha, executable: false }],
+      })),
+      mcp: [
+        {
+          id: 'wolai',
+          name: 'wolai',
+          transport: {
+            type: 'http',
+            url: 'https://mcp.example/mcp',
+            headers: [{ key: 'Authorization', value: { needsSecret: true } }],
+          },
+        },
+      ],
+      agents: Array.from({ length: 2 }, (_, index) => ({
+        id: `agent-${index}`,
+        name: `agent-${index}`,
+        description: 'd',
+        prompt: blob(180 * 1024),
+        tools: 'all',
+      })),
+      plugins: [],
+      hooks: [],
+    }
+    expect(importScanSchema.safeParse(scan).success).toBe(true)
+    expect(encodedFrameBytes({ t: 'res', id: 1, ok: true, body: scan })).toBeLessThanOrEqual(
+      MAX_TEXT_FRAME_BYTES,
+    )
+  })
+})
+
+describe('apply / applied / 导入选择', () => {
+  it('apply 带 deliveryId；applied 的错误对象脱敏且结构固定', () => {
+    const effective = resolveAgentConfig(makeConfig(), 'dev-1')
+    expect(
+      agentConfigApplyBodySchema.safeParse({
+        deliveryId: 'd-1',
+        rev: 3,
+        config: effective,
+        secrets: {},
+      }).success,
+    ).toBe(true)
+    expect(
+      agentConfigApplyBodySchema.safeParse({ rev: 3, config: effective, secrets: {} }).success,
+    ).toBe(false)
+
+    expect(
+      agentConfigAppliedBodySchema.safeParse({
+        deliveryId: 'd-1',
+        rev: 3,
+        ok: false,
+        error: { kind: 'auth', message: '模型服务拒绝凭据' },
+      }).success,
+    ).toBe(true)
+    expect(
+      agentConfigAppliedBodySchema.safeParse({ deliveryId: 'd-1', rev: 3, ok: false }).success,
+    ).toBe(true)
+    expect(
+      agentConfigAppliedBodySchema.safeParse({
+        deliveryId: 'd-1',
+        rev: 3,
+        ok: false,
+        error: 'plain message',
+      }).success,
+    ).toBe(false)
+  })
+
+  it('导入选择支持 overwrite；普通值 literal、敏感值 needsSecret', () => {
+    expect(
+      agentConfigImportSelectionSchema.safeParse({
+        model: true,
+        instructions: true,
+        skills: [{ id: 'commit-zh', overwrite: true }],
+        mcp: [{ id: 'wolai' }],
+        agents: [{ id: 'explorer', overwrite: false }],
+      }).success,
+    ).toBe(true)
+    expect(agentConfigImportSelectionSchema.safeParse({ skills: ['commit-zh'] }).success).toBe(
+      false,
+    )
+
+    const scan = {
+      scanId: 'scan-1',
+      skills: [],
+      agents: [],
+      plugins: [{ name: 'p', skipped: true }],
+      hooks: [],
+      mcp: [
+        {
+          id: 'wolai',
+          name: 'wolai',
+          transport: {
+            type: 'http',
+            url: 'https://mcp.example/mcp',
+            headers: [
+              { key: 'X-Trace', value: { literal: 'on' } },
+              { key: 'Authorization', value: { needsSecret: true } },
+            ],
+          },
+        },
+      ],
+    }
+    expect(importScanSchema.safeParse(scan).success).toBe(true)
+    expect(
+      importScanSchema.safeParse({
+        ...scan,
+        mcp: [
+          {
+            ...scan.mcp[0],
+            transport: {
+              type: 'http',
+              url: 'https://mcp.example/mcp',
+              headers: [{ key: 'Authorization', value: { plain: 'x' } }],
+            },
+          },
+        ],
+      }).success,
+    ).toBe(false)
+  })
+
+  it('有效配置只保留一份条目，用 engines 标志区分', () => {
+    const effective = resolveAgentConfig(makeConfig(), 'dev-1')
+    expect(effectiveAgentConfigSchema.safeParse(effective).success).toBe(true)
+    expect('byEngine' in effective).toBe(false)
+    expect(effective.skills).toHaveLength(1)
+    expect(effective.skills[0]!.engines.claude.enabled).toBe(true)
+  })
+})

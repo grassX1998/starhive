@@ -1,21 +1,40 @@
 import { z } from 'zod'
 
 import {
+  creatableSessionKindSchema,
   deviceStatusSchema,
   deviceSummarySchema,
+  isStandardBase64,
   nonEmptyStringSchema,
   projectSchema,
+  safeRelativePathSchema,
   sessionInfoSchema,
-  sessionKindSchema,
   sha256HexSchema,
   timestampSchema,
   updateAvailableSchema,
   updateRecordSchema,
   updateStatusSchema,
 } from './common.js'
-import { MAX_PATH_CHARS } from './constants.js'
+import {
+  MAX_AGENT_SKILL_FILE_BASE64_CHARS,
+  MAX_AGENT_SKILL_FILE_BYTES,
+  MAX_CHAT_TEXT_CHARS,
+  MAX_PATH_CHARS,
+} from './constants.js'
 import { protocolErrorSchema } from './errors.js'
 import { brokerConfigParamsSchema, brokerConfigSchema } from './broker.js'
+import {
+  agentConfigImportScopeSchema,
+  agentConfigImportSelectionSchema,
+  agentConfigSchema,
+  importScanSchema,
+  skillFileSchema,
+} from './agentConfig.js'
+import {
+  engineInstallPolicySchema,
+  engineNameSchema,
+  engineStatusMapSchema,
+} from './engines.js'
 
 /** GET /api/gateway：gateway 当前运行版本与可用更新（管理员）。 */
 export const gatewayInfoResponseSchema = z
@@ -164,10 +183,10 @@ export const killExecResponseSchema = z.object({ ok: z.literal(true) }).strict()
 
 export type KillExecResponse = z.infer<typeof killExecResponseSchema>
 
-/** POST /api/devices/:deviceId/sessions */
+/** POST /api/devices/:deviceId/sessions（新建路径只允许 shell）。 */
 export const createSessionRequestSchema = z
   .object({
-    kind: sessionKindSchema,
+    kind: creatableSessionKindSchema,
     cwd: nonEmptyStringSchema,
     name: nonEmptyStringSchema.optional(),
   })
@@ -366,3 +385,208 @@ export type CreateProjectResponse = z.infer<typeof createProjectResponseSchema>
 export const deleteProjectResponseSchema = z.object({ ok: z.literal(true) }).strict()
 
 export type DeleteProjectResponse = z.infer<typeof deleteProjectResponseSchema>
+
+// ---------------------------------------------------------------------------
+// Agent 配置中心（Phase C）
+// ---------------------------------------------------------------------------
+
+/** 密钥只回传状态，永不回显原文。 */
+export const agentConfigSecretStatusSchema = z
+  .object({
+    set: z.boolean(),
+    updatedAt: timestampSchema.optional(),
+  })
+  .strict()
+
+export type AgentConfigSecretStatus = z.infer<typeof agentConfigSecretStatusSchema>
+
+/** GET /api/agent-config：配置 + 各密钥状态 + 各设备应用进度。 */
+export const agentConfigDeviceStatusSchema = z
+  .object({
+    appliedRev: z.number().int().nonnegative().optional(),
+    pendingRev: z.number().int().nonnegative().optional(),
+    error: z
+      .object({
+        kind: z.string().min(1).max(128),
+        message: z.string().min(1).max(MAX_CHAT_TEXT_CHARS),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+
+export type AgentConfigDeviceStatus = z.infer<typeof agentConfigDeviceStatusSchema>
+
+export const agentConfigGetResponseSchema = z
+  .object({
+    config: agentConfigSchema,
+    secrets: z.record(nonEmptyStringSchema.max(128), agentConfigSecretStatusSchema),
+    devices: z.record(nonEmptyStringSchema.max(128), agentConfigDeviceStatusSchema),
+  })
+  .strict()
+
+export type AgentConfigGetResponse = z.infer<typeof agentConfigGetResponseSchema>
+
+/**
+ * PUT /api/agent-config：乐观并发。
+ * `rev` 是客户端读到的当前版本；gateway 与存储版本不匹配时返回 409。
+ */
+export const agentConfigPutRequestSchema = z
+  .object({
+    rev: z.number().int().nonnegative(),
+    config: agentConfigSchema,
+  })
+  .strict()
+
+export type AgentConfigPutRequest = z.infer<typeof agentConfigPutRequestSchema>
+
+/** PUT 成功响应。 */
+export const agentConfigPutResponseSchema = z
+  .object({
+    rev: z.number().int().nonnegative(),
+    updatedAt: timestampSchema,
+  })
+  .strict()
+
+export type AgentConfigPutResponse = z.infer<typeof agentConfigPutResponseSchema>
+
+/** PUT 版本冲突（HTTP 409）。 */
+export const agentConfigConflictResponseSchema = z
+  .object({
+    error: z.literal('CONFLICT'),
+    rev: z.number().int().nonnegative(),
+  })
+  .strict()
+
+export type AgentConfigConflictResponse = z.infer<typeof agentConfigConflictResponseSchema>
+
+/** PUT /api/agent-config/secrets/:secretId：只写，响应不回显原文。 */
+export const agentConfigSecretPutRequestSchema = z
+  .object({
+    value: z.string().min(1).max(MAX_CHAT_TEXT_CHARS),
+  })
+  .strict()
+
+export type AgentConfigSecretPutRequest = z.infer<typeof agentConfigSecretPutRequestSchema>
+
+export const agentConfigSecretPutResponseSchema = z
+  .object({
+    set: z.literal(true),
+    updatedAt: timestampSchema,
+  })
+  .strict()
+
+export type AgentConfigSecretPutResponse = z.infer<typeof agentConfigSecretPutResponseSchema>
+
+/** DELETE /api/agent-config/secrets/:secretId。 */
+export const agentConfigSecretDeleteResponseSchema = z.object({ set: z.literal(false) }).strict()
+
+export type AgentConfigSecretDeleteResponse = z.infer<typeof agentConfigSecretDeleteResponseSchema>
+
+/**
+ * Skill 附件的安全相对路径；符号链接由 broker 在写入时另做 lstat 拒绝。
+ * 与 agentConfig 共用 common 里的 safeRelativePathSchema。
+ */
+export const agentConfigSkillRelativePathSchema = safeRelativePathSchema
+
+/** base64 解码后的原始字节数（调用前已通过 isStandardBase64 校验）。 */
+function decodedBase64Bytes(value: string): number {
+  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0
+  return (value.length / 4) * 3 - padding
+}
+
+/** POST /api/agent-config/skills/:id/files：单个附件 ≤ 5 MiB。 */
+export const agentConfigSkillFileUploadRequestSchema = z
+  .object({
+    relativePath: agentConfigSkillRelativePathSchema,
+    dataBase64: z
+      .string()
+      .max(MAX_AGENT_SKILL_FILE_BASE64_CHARS)
+      .refine(isStandardBase64, 'dataBase64 must be standard base64')
+      .refine(value => decodedBase64Bytes(value) <= MAX_AGENT_SKILL_FILE_BYTES, {
+        message: 'file must not exceed 5 MiB',
+      }),
+    executable: z.boolean().optional(),
+  })
+  .strict()
+
+export type AgentConfigSkillFileUploadRequest = z.infer<
+  typeof agentConfigSkillFileUploadRequestSchema
+>
+
+export const agentConfigSkillFileUploadResponseSchema = z.object({ file: skillFileSchema }).strict()
+
+export type AgentConfigSkillFileUploadResponse = z.infer<
+  typeof agentConfigSkillFileUploadResponseSchema
+>
+
+/** POST /api/agent-config/model-test：省略 deviceId 时由 gateway 发起，否则由该设备发起。 */
+export const agentConfigModelTestRequestSchema = z
+  .object({
+    deviceId: nonEmptyStringSchema.optional(),
+  })
+  .strict()
+
+export type AgentConfigModelTestRequest = z.infer<typeof agentConfigModelTestRequestSchema>
+
+/** POST /api/agent-config/import/scan：broker 只读扫描，不读密钥原文。 */
+export const agentConfigImportScanRequestSchema = z.object({ deviceId: nonEmptyStringSchema }).strict()
+
+export type AgentConfigImportScanRequest = z.infer<typeof agentConfigImportScanRequestSchema>
+
+export const agentConfigImportScanResponseSchema = importScanSchema
+
+export type AgentConfigImportScanResponse = z.infer<typeof agentConfigImportScanResponseSchema>
+
+/** POST /api/agent-config/import/apply（scanId 绑定来源设备、10 分钟内有效、只能 apply 一次）。 */
+export const agentConfigImportApplyRequestSchema = z
+  .object({
+    scanId: nonEmptyStringSchema,
+    selection: agentConfigImportSelectionSchema,
+    scope: agentConfigImportScopeSchema,
+    expectedRev: z.number().int().nonnegative(),
+  })
+  .strict()
+
+export type AgentConfigImportApplyRequest = z.infer<typeof agentConfigImportApplyRequestSchema>
+
+export const agentConfigImportApplyResponseSchema = z.object({ ok: z.literal(true) }).strict()
+
+export type AgentConfigImportApplyResponse = z.infer<typeof agentConfigImportApplyResponseSchema>
+
+// ---------------------------------------------------------------------------
+// 设备引擎安装（M4）
+// ---------------------------------------------------------------------------
+
+/** GET /api/devices/:id/engines。 */
+export const deviceEnginesResponseSchema = z
+  .object({
+    policy: engineInstallPolicySchema,
+    engines: engineStatusMapSchema,
+  })
+  .strict()
+
+export type DeviceEnginesResponse = z.infer<typeof deviceEnginesResponseSchema>
+
+/** PUT /api/devices/:id/engines/policy。 */
+export const enginePolicyUpdateRequestSchema = z.object({ policy: engineInstallPolicySchema }).strict()
+
+export type EnginePolicyUpdateRequest = z.infer<typeof enginePolicyUpdateRequestSchema>
+
+export const enginePolicyUpdateResponseSchema = z.object({ policy: engineInstallPolicySchema }).strict()
+
+export type EnginePolicyUpdateResponse = z.infer<typeof enginePolicyUpdateResponseSchema>
+
+/** POST /api/devices/:id/engines/:engine/ensure：手动安装或重试。 */
+export const engineEnsureRequestSchema = z.object({}).strict()
+
+export type EngineEnsureRequest = z.infer<typeof engineEnsureRequestSchema>
+
+export const engineEnsureResponseSchema = z
+  .object({
+    engine: engineNameSchema,
+    version: z.string().min(1).max(64),
+  })
+  .strict()
+
+export type EngineEnsureResponse = z.infer<typeof engineEnsureResponseSchema>
