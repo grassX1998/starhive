@@ -4,6 +4,7 @@ import type { DeviceTools, ProtocolError, TailnetInfo } from '@starhive/protocol
 
 import {
   BrokerClient,
+  type BrokerChatOptions,
   type BrokerClientOptions,
   type ClientTimeouts,
   type ReadyInfo,
@@ -53,6 +54,12 @@ export interface CreateBrokerOptions {
   updaterExit?: (code: number) => void
   onReady?: (info: ReadyInfo) => void
   onHandshakeRejected?: (error: ProtocolError) => void
+  /** 对话列表变化回调（gateway 车道发送 chats.changed）。 */
+  onChatsChanged?: () => void
+  /** Phase C 对话能力注入（运行时 provider / host launcher）。 */
+  chat?: BrokerChatOptions
+  /** 初始协商 feature；生产由 WS 升级握手设置。 */
+  negotiatedFeatures?: readonly string[]
   random?: () => number
 }
 
@@ -140,6 +147,13 @@ export function createBroker(options: CreateBrokerOptions): Broker {
         ...(options.onHandshakeRejected !== undefined
           ? { onHandshakeRejected: options.onHandshakeRejected }
           : {}),
+        ...(options.onChatsChanged !== undefined
+          ? { onChatsChanged: options.onChatsChanged }
+          : {}),
+        ...(options.chat !== undefined ? { chat: options.chat } : {}),
+        ...(options.negotiatedFeatures !== undefined
+          ? { negotiatedFeatures: options.negotiatedFeatures }
+          : {}),
         ...(options.random !== undefined ? { random: options.random } : {}),
       }
       client = new BrokerClient(clientOptions)
@@ -154,6 +168,7 @@ export function createBroker(options: CreateBrokerOptions): Broker {
 
 export { BrokerClient, BrokerRequestError, DEFAULT_TIMEOUTS, expandHomeCwd, resolveSessionCwd } from './client.js'
 export type {
+  BrokerChatOptions,
   BrokerClientOptions,
   BrokerClientState,
   ClientTimeouts,
