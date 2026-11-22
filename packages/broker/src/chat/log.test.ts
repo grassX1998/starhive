@@ -524,6 +524,43 @@ describe('并发写盘', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+
+  it('reconstructChat 跟踪未结束的 runningTools，完成后自动移除', () => {
+    const meta = baseMeta()
+    const state = reconstructChat(meta, [
+      {
+        seq: 1,
+        event: {
+          type: 'tool_call',
+          id: 't1',
+          name: 'Bash',
+          status: 'running',
+          summary: '运行命令 sleep 30',
+        },
+      },
+      {
+        seq: 2,
+        event: {
+          type: 'tool_call',
+          id: 't2',
+          name: 'Read',
+          status: 'started',
+          summary: '读取 a.ts',
+        },
+      },
+      {
+        seq: 3,
+        event: {
+          type: 'tool_call',
+          id: 't2',
+          name: 'Read',
+          status: 'succeeded',
+          summary: '读取 a.ts',
+        },
+      },
+    ])
+    expect([...state.runningTools.keys()]).toEqual(['t1'])
+  })
 })
 
 describe('chat socket path', () => {

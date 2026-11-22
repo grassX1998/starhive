@@ -803,6 +803,8 @@ export interface ReconstructedChat {
   pending: Map<string, ChatApprovalRequestEvent>
   /** chat.v3 第二批：未回答的问题卡（V4）。 */
   questions: Map<string, ChatQuestionRequestEvent>
+  /** 仍处于 started/running 的工具调用（供 host 重启恢复收尾与空闲热切换判定）。 */
+  runningTools: Map<string, Extract<ChatStreamEvent, { type: 'tool_call' }>>
   turnState: ChatTurnState
   turnId?: string
   mode: ChatMode
@@ -870,6 +872,13 @@ export function applyChatStateEvent(state: ReconstructedChat, event: ChatStreamE
       break
     case 'question_res':
       state.questions.delete(event.requestId)
+      break
+    case 'tool_call':
+      if (event.status === 'started' || event.status === 'running') {
+        state.runningTools.set(event.id, event)
+      } else {
+        state.runningTools.delete(event.id)
+      }
       break
     case 'turn_state':
       state.turnState = event.state
@@ -948,6 +957,7 @@ export function reconstructChat(
     messages: snapshot === null ? [] : [...snapshot.messages],
     pending: new Map<string, ChatApprovalRequestEvent>(),
     questions: new Map<string, ChatQuestionRequestEvent>(),
+    runningTools: new Map<string, Extract<ChatStreamEvent, { type: 'tool_call' }>>(),
     turnState: snapshot?.turnState ?? 'idle',
     turnId: snapshot?.draft?.turnId,
     mode: snapshot?.mode ?? meta.mode,

@@ -726,12 +726,16 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       try {
         const meta = await readChatMeta(root, runtime.chatId)
         if (meta === null || meta.closedAt !== undefined) return
-        const stateRes = (await requestHost(runtime, 'state', {})) as { summary?: ChatSummary }
+        const stateRes = (await requestHost(runtime, 'state', {})) as {
+          summary?: ChatSummary
+          runningTools?: number
+        }
         const summary = stateRes?.summary
         if (
           summary === undefined ||
           summary.turnState === 'running' ||
-          summary.pendingApprovals > 0
+          summary.pendingApprovals > 0 ||
+          (stateRes.runningTools ?? 0) > 0
         ) {
           return
         }
