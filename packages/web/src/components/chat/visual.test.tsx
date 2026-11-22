@@ -1,0 +1,162 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { CHAT_UI } from '../../copy'
+import type { ChatItem, ChatToolItem } from '../../state/chatStore'
+import { MarkdownView } from './MarkdownView'
+import { MessageList } from './MessageList'
+import { ReasoningBlock } from './ReasoningBlock'
+import { ToolCard } from './ToolCard'
+import { inferToolKind, parseExitCode, toolCommand, toolTarget } from './toolKind'
+
+function tool(overrides: Partial<ChatToolItem> = {}): ChatToolItem {
+  return {
+    kind: 'tool',
+    id: 'tool-1',
+    toolId: 'toolu_1',
+    name: 'Read',
+    status: 'succeeded',
+    summary: '读取 packages/web/src/chat.css',
+    ...overrides,
+  }
+}
+
+afterEach(() => {
+  Reflect.deleteProperty(navigator, 'clipboard')
+})
+
+describe('代码块', () => {
+  it('显示语言标签并渲染语法高亮', () => {
+    const { container } = render(<MarkdownView text={'```ts\nconst answer = 42\n```'} />)
+    expect(container.querySelector('.ccode-lang')?.textContent).toBe('ts')
+    expect(container.querySelector('.hljs-keyword')?.textContent).toBe('const')
+    expect(container.querySelector('.hljs-number')?.textContent).toBe('42')
+  })
+
+  it('一键复制调用剪贴板并给出成功提示，再恢复原文案', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    render(<MarkdownView text={'```bash\npnpm test\n```'} />)
+
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.codeCopy }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('pnpm test'))
+    expect(await screen.findByRole('button', { name: CHAT_UI.codeCopied })).toBeInTheDocument()
+  })
+
+  it('没有语言标注时仍显示纯文本标签与复制按钮', () => {
+    render(<MarkdownView text={'```\nplain text\n```'} />)
+    expect(screen.getByText(CHAT_UI.codePlain)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: CHAT_UI.codeCopy })).toBeInTheDocument()
+  })
+})
+
+describe('数学公式', () => {
+  it('按需加载后渲染行内与块级 KaTeX', async () => {
+    const { container } = render(
+      <MarkdownView text={'质能方程 $E = mc^2$\n\n$$\n\\int_0^1 x^2\\,dx\n$$'} />,
+    )
+    await waitFor(() => expect(container.querySelectorAll('.katex').length).toBeGreaterThanOrEqual(2), {
+      timeout: 5000,
+    })
+    expect(container.querySelector('.katex-display')).not.toBeNull()
+  })
+})
+
+describe('思考块', () => {
+  it('有正文时显示「思考了 N 秒」并可展开', () => {
+    render(<ReasoningBlock text="先看会话刷新" draft={false} durationMs={6200} />)
+    const label = screen.getByRole('button', { name: new RegExp(CHAT_UI.reasoned(6)) })
+    expect(label).toBeInTheDocument()
+    fireEvent.click(label)
+    expect(screen.getByText('先看会话刷新')).toBeInTheDocument()
+  })
+
+  it('没有正文时只显示标签，不可展开', () => {
+    render(<ReasoningBlock text="   " draft={false} durationMs={3000} />)
+    expect(screen.getByText(CHAT_UI.reasoned(3))).toBeInTheDocument()
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('生成中显示「正在思考…」', () => {
+    render(<ReasoningBlock text="" draft durationMs={2000} />)
+    expect(screen.getByText(CHAT_UI.thinking)).toBeInTheDocument()
+    expect(screen.queryByText(CHAT_UI.reasoned(2))).toBeNull()
+  })
+})
+
+describe('工具卡类型', () => {
+  it('按工具名推断类型', () => {
+    expect(inferToolKind('Bash')).toBe('shell')
+    expect(inferToolKind('Shell')).toBe('shell')
+    expect(inferToolKind('Read')).toBe('read')
+    expect(inferToolKind('Grep')).toBe('search')
+    expect(inferToolKind('Glob')).toBe('search')
+    expect(inferToolKind('webfetch')).toBe('web')
+    expect(inferToolKind('NotebookEdit')).toBe('write')
+    expect(inferToolKind('mcp__github__search_issues')).toBe('other')
+  })
+
+  it('从参数与输出解析命令、目标和退出码', () => {
+    expect(toolCommand({ summary: '运行命令 pnpm test', input: 'pnpm test' })).toBe('pnpm test')
+    expect(toolCommand({ summary: '运行命令 ls', input: '{"command":"ls -la"}' })).toBe('ls -la')
+    expect(toolTarget({ summary: '读取文件', input: '{"file_path":"/r/a.ts"}' })).toBe('/r/a.ts')
+    expect(toolTarget({ summary: '搜索 useSession', input: '{"pattern":"useSession"}' })).toBe('useSession')
+    expect(parseExitCode('done', 'exit code 2')).toBe(2)
+    expect(parseExitCode('没有退出码')).toBeUndefined()
+  })
+
+  it('shell 卡展开后显示命令与退出状态，输出等宽', () => {
+    render(
+      <ToolCard
+        item={tool({
+          name: 'Bash',
+          summary: '运行命令 pnpm test',
+          input: 'pnpm test',
+          output: 'Test Files  2 passed (2)\nexit code 1',
+          status: 'failed',
+        })}
+      />,
+    )
+    expect(screen.getByText('失败 · 退出码 1')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /运行命令 pnpm test/ }))
+    expect(screen.getByText('pnpm test')).toBeInTheDocument()
+    expect(screen.getByText(/Test Files 2 passed/)).toBeInTheDocument()
+  })
+
+  it('读文件 / 搜索卡用分组列表样式，未知工具带标签', () => {
+    const { container, rerender } = render(<ToolCard item={tool()} />)
+    fireEvent.click(screen.getByRole('button', { name: /读取 packages/ }))
+    expect(container.querySelector('.ctool-li .ckind')?.textContent).toBe(CHAT_UI.toolRead)
+    expect(container.querySelector('.ctool-li .p')?.textContent).toBe('读取 packages/web/src/chat.css')
+
+    rerender(<ToolCard item={tool({ name: 'mcp__github__search_issues', summary: '调用工具 search_issues' })} />)
+    expect(screen.getByText(CHAT_UI.toolUnknown)).toBeInTheDocument()
+  })
+
+  it('连续读 / 搜调用合并为分组卡', () => {
+    const items: ChatItem[] = [
+      tool({ id: 'read-1', name: 'Read', summary: '读取 a.ts', input: '{"file_path":"a.ts"}' }),
+      tool({ id: 'read-2', name: 'Read', summary: '读取 b.ts', input: '{"file_path":"b.ts"}' }),
+      tool({ id: 'search-1', name: 'Grep', summary: '搜索 refresh', input: '{"pattern":"refresh"}' }),
+    ]
+    render(<MessageList items={items} />)
+    expect(screen.getByText(CHAT_UI.toolGroupSummary(2, 1))).toBeInTheDocument()
+    expect(screen.queryByText('读取 a.ts')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(CHAT_UI.toolGroupSummary(2, 1)) }))
+    expect(screen.getByText('a.ts')).toBeInTheDocument()
+    expect(screen.getByText('refresh')).toBeInTheDocument()
+  })
+})
+
+describe('MessageList 思考时长', () => {
+  it('实时到达的思考块结束后显示估算秒数', async () => {
+    const draftItem: ChatItem = { kind: 'reasoning', id: 'r-1', text: '先看', draft: true }
+    const { rerender } = render(<MessageList items={[draftItem]} />)
+    expect(screen.getByText(CHAT_UI.thinking)).toBeInTheDocument()
+
+    const finished: ChatItem = { kind: 'reasoning', id: 'r-1', text: '先看会话刷新逻辑', draft: false }
+    rerender(<MessageList items={[finished]} />)
+    const label = await waitFor(() => screen.getByRole('button', { name: /思考了 \d+ 秒/ }))
+    expect(label).toBeInTheDocument()
+  })
+})
