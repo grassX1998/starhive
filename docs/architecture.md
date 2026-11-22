@@ -264,7 +264,17 @@ broker（每台设备）──WS──▶ gateway
 - **终端**：只为正在显示的终端建立通道；切走只发 `term.close`。连接与每次 attach 带代次，迟到响应不得接管新连接。
 - **快捷键**：⌥1–9 切项目、⌥L 对话列、⌥I 对话输入、⌥E 文件树、⌥J（项目内）底部终端／（项目外）运行命令、⌥T 新终端、⌥W 按焦点收起终端或关闭文件、⌥B 侧栏。
 - **外观**：默认整屏浅色（编辑器、终端同色系），设置里可选深色或跟随系统；终端开启最低对比度 4.5。
-- **对话**：图形对话（Phase C）未上线前，对话列只显示说明，不发 `chat.*` 请求。
+- **对话**：图形对话（Phase C）已上线，按设备与 host 能力协商渐进增强。
+
+### 6.2 图形对话列能力对齐（2026-11-22 批准，`chat.v3` + `agentConfig.v2` 定稿）
+
+审批记录：2026-11-22 用户批准图形对话列能力对齐原型（`docs/design/chat-parity/prototype.html` 与 `agent-models.html`），按三批上线完成后设计目录已按 page-design-flow 删除，协议与状态机细则见 `packages/protocol/README.md` §`chat.v3`。
+
+- **布局与停靠区**：列头（引擎 + 标题历史面板 + 未读圆点 +「改动」抽屉按钮 + 新建 + 收起）→ 状态横幅（重连 / 旧版 host 需重开 / OpenCode 暂存回退 / 子会话只读提示）→ 消息流 → 停靠区 `.cdock`（常驻待办条 + 问题卡 / 提案审阅卡 / 计划审阅卡 / 权限审批条）→ 输入区（排队面板、图片缩略图、引用芯片、输入框、快捷提示、底栏模式与模型选择器、上下文环与主动压缩）。
+- **两引擎能力对齐（同一套组件，按 `catalog.features` 门控）**：
+  - Claude（对齐 VS Code 扩展 2.1.330）：`/` 命令与 Skills、`@file#Lx-y` 提及、模型思考开关与力度（Effort）、运行中切模式即时生效、排队与立即发送（中断当前轮）、AskUserQuestion 问题卡、Edit/Write 提案审阅与编辑后接受、ExitPlanMode 计划审阅（批准切换 `acceptEdits`/`default` 或编辑计划后批准）、用户消息分叉（`--fork-session --resume-session-at`）与文件检查点回退（`rewind_files` 先 dry-run 再执行，注明 Bash 改动不回退，部分失败列出文件可在编辑器查看）、会话内 MCP 启停与重连。
+  - OpenCode（对齐 v2.2.1 官方 Web）：`/` 命令、`@` 提及、`!` 显式 shell（按字节 cursor 流式输出）、模型 variant、运行中切 primary agent（下一轮生效）、inbox 排队 / 插话（steer）与排队项行内替换（先 DELETE 再补发防双送达）、原生 form 问题卡（按 `ownerRef` 路由）、用户消息分叉（共享 `<chatDir(familyRoot)>/opencode/` 家族存储并回填原输入）、暂存回退（`revert/stage`、横幅恢复 `clear`、下次发送带 `revertVersion` 定稿，非 git 目录提示仅回退对话）、子代理卡片只读下钻查看子会话历史、会话导出（Markdown / JSON）与轮次/整会话改动对比、SSE 断线重连权威快照对账。
+- **历史面板与可选模型目录**：对话切换菜单支持搜索、进行中/已归档分组、未读圆点、行内重命名与归档（须先结束对话）；可选模型目录只在全局维护（`agentConfig.v2`），设备范围只覆盖默认模型。
 
 ## 7. 部署：TLS、ZeroTier 开放、设备安装与 systemd（第二期）
 
