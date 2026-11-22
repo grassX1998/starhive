@@ -453,33 +453,54 @@ function applyMessage(
 ): ChatState {
   const message = event.message
   if (message.role === 'user') {
+    let matchIndex = -1
     for (let cursor = state.items.length - 1; cursor >= 0; cursor -= 1) {
       const item = state.items[cursor]
-      if (item === undefined) continue
-      const sameId = message.id !== '' && item.kind === 'user' && item.id === message.id
+      if (item?.kind !== 'user') continue
+      const sameId = message.id !== undefined && message.id !== '' && item.id === message.id
       const sameClientMsg =
-        item.kind === 'user' &&
-        message.clientMessageId !== undefined &&
-        item.clientMessageId === message.clientMessageId
-      const sameOptimisticText =
-        item.kind === 'user' &&
-        item.optimistic === true &&
-        message.clientMessageId === undefined &&
-        item.text === message.text
-      if (item.kind === 'user' && (sameId || sameClientMsg || sameOptimisticText)) {
-        const items = [...state.items]
-        items[cursor] = {
-          ...item,
-          id: message.id || item.id,
-          at: message.at,
-          optimistic: false,
-          ...(message.clientMessageId === undefined ? {} : { clientMessageId: message.clientMessageId }),
-          ...(message.attachments === undefined ? {} : { attachments: message.attachments }),
-          ...(message.actions === undefined ? {} : { actions: message.actions }),
-        }
-        return { ...state, items }
+        message.clientMessageId !== undefined && item.clientMessageId === message.clientMessageId
+      if (sameId || sameClientMsg) {
+        matchIndex = cursor
+        break
       }
-      if (!sameId && !sameClientMsg && (item.kind === 'user' || item.kind === 'assistant')) break
+    }
+    if (matchIndex < 0) {
+      for (let cursor = state.items.length - 1; cursor >= 0; cursor -= 1) {
+        const item = state.items[cursor]
+        if (item === undefined) continue
+        if (
+          item.kind === 'user' &&
+          item.optimistic === true &&
+          message.clientMessageId === undefined &&
+          item.text === message.text
+        ) {
+          matchIndex = cursor
+          break
+        }
+        if (item.kind === 'user' || item.kind === 'assistant') break
+      }
+    }
+    if (matchIndex >= 0) {
+      const item = state.items[matchIndex] as ChatUserItem
+      const items = [...state.items]
+      const updated: ChatUserItem = {
+        ...item,
+        id: message.id || item.id,
+        at: message.at,
+        optimistic: false,
+        ...(message.clientMessageId === undefined
+          ? {}
+          : { clientMessageId: message.clientMessageId }),
+        ...(message.attachments === undefined ? {} : { attachments: message.attachments }),
+      }
+      if (message.actions !== undefined) {
+        updated.actions = message.actions
+      } else {
+        delete updated.actions
+      }
+      items[matchIndex] = updated
+      return { ...state, items }
     }
     const { id, next } = itemId(state, 'user')
     const item: ChatUserItem = {

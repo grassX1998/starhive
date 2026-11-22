@@ -676,7 +676,7 @@ class AgentHostRuntime {
         if (updates.length > 0) {
           await appendChatAnchors(this.options.root, this.options.chatId, updates)
         }
-        this.refreshStateMessageActions()
+        await this.refreshAndPublishMessageActions()
         return
       }
       case 'message_anchor': {
@@ -872,7 +872,7 @@ class AgentHostRuntime {
   private async handleAdapterCatalog(catalog: AdapterCatalog): Promise<void> {
     const previous = this.adapterCatalog
     this.adapterCatalog = catalog
-    this.refreshStateMessageActions()
+    await this.refreshAndPublishMessageActions()
     if (previous === null) return
     if (JSON.stringify(previous) === JSON.stringify(catalog)) return
     await this.record({ type: 'catalog_changed' })
@@ -906,7 +906,7 @@ class AgentHostRuntime {
     }
     this.anchors.set(target.id, entry)
     await appendChatAnchor(this.options.root, this.options.chatId, entry)
-    this.refreshStateMessageActions()
+    await this.refreshAndPublishMessageActions()
   }
 
   /** V2：压缩完成、上下文重建或回退定稿时递增锚点代际，使旧代际锚点失效。 */
@@ -917,7 +917,7 @@ class AgentHostRuntime {
       nativeSession: this.meta?.resumeId ?? '',
       generation: this.anchorGeneration,
     })
-    this.refreshStateMessageActions()
+    await this.refreshAndPublishMessageActions()
   }
 
   private currentFeatures(): ReadonlySet<string> {
@@ -927,9 +927,15 @@ class AgentHostRuntime {
 
   private refreshMessageAction(message: ChatMessage): ChatMessage {
     if (this.meta === null || message.id === undefined) return message
-    const actions = computeMessageActions(message, this.anchors.get(message.id), {
+    const anchor = this.anchors.get(message.id)
+    const nativeSession =
+      this.meta.resumeId ??
+      (anchor?.nativeSession !== undefined && anchor.nativeSession.length > 0
+        ? anchor.nativeSession
+        : undefined)
+    const actions = computeMessageActions(message, anchor, {
       engine: this.meta.engine,
-      nativeSession: this.meta.resumeId,
+      nativeSession,
       generation: this.anchorGeneration,
       features: this.currentFeatures(),
     })
@@ -944,6 +950,24 @@ class AgentHostRuntime {
   private refreshStateMessageActions(): void {
     if (this.state === null) return
     this.state.messages = this.state.messages.map(message => this.refreshMessageAction(message))
+  }
+
+  /** 重算内存消息的破坏性动作，并对 actions 发生变化的消息向在线订阅者发布更新。 */
+  private async refreshAndPublishMessageActions(): Promise<void> {
+    if (this.state === null) return
+    const changed: ChatMessage[] = []
+    this.state.messages = this.state.messages.map(message => {
+      const updated = this.refreshMessageAction(message)
+      const prevKey = message.actions?.join(',') ?? ''
+      const nextKey = updated.actions?.join(',') ?? ''
+      if (prevKey !== nextKey) {
+        changed.push(updated)
+      }
+      return updated
+    })
+    for (const message of changed) {
+      await this.record({ type: 'message', message })
+    }
   }
 
   private adapterHostApi(): AdapterHostApi {
