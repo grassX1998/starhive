@@ -873,8 +873,12 @@ class AgyEngineAdapter implements EngineAdapter {
 
     let state: 'completed' | 'interrupted' | 'failed'
     if (error !== undefined) {
-      this.queue.push({ type: 'error', kind: classifyError(error.message), message: this.redact(error.message) })
-      state = 'failed'
+      if (this.interruptingForSend) {
+        state = 'interrupted'
+      } else {
+        this.queue.push({ type: 'error', kind: classifyError(error.message), message: this.redact(error.message) })
+        state = 'failed'
+      }
     } else if (stopReason === 'cancelled') {
       state = 'interrupted'
     } else if (stopReason === 'refusal') {

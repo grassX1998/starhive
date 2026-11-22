@@ -1451,18 +1451,6 @@ function ChatSession(props: ChatSessionProps): ReactNode {
   }, [loadCatalog])
 
   useEffect(() => {
-    if (props.connection === null || !props.connectionOpen || !props.deviceOnline) return
-    const connection = props.connection
-    setSynced(false)
-    void connection
-      .subscribeChat(props.deviceId, props.chatId, lastSeq.current)
-      .catch(() => props.onNotice(CHAT_UI.listFailed))
-    return () => {
-      void connection.unsubscribeChat(props.deviceId, props.chatId).catch(() => undefined)
-    }
-  }, [props.connection, props.connectionOpen, props.deviceOnline, props.deviceId, props.chatId, props.onNotice])
-
-  useEffect(() => {
     const connection = props.connection
     if (connection === null) return
     const flushReplay = (): void => {
@@ -1526,6 +1514,18 @@ function ChatSession(props: ChatSessionProps): ReactNode {
       unsub()
     }
   }, [props.connection, props.deviceId, props.chatId, props.onNotice, loadCatalog])
+
+  useEffect(() => {
+    if (props.connection === null || !props.connectionOpen || !props.deviceOnline) return
+    const connection = props.connection
+    setSynced(false)
+    void connection
+      .subscribeChat(props.deviceId, props.chatId, lastSeq.current)
+      .catch(() => props.onNotice(CHAT_UI.listFailed))
+    return () => {
+      void connection.unsubscribeChat(props.deviceId, props.chatId).catch(() => undefined)
+    }
+  }, [props.connection, props.connectionOpen, props.deviceOnline, props.deviceId, props.chatId, props.onNotice])
 
   const title = chatTitle(state)
   useEffect(() => {
