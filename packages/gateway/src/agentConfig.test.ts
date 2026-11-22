@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -136,6 +137,77 @@ describe('agent config REST', () => {
       })
       expect(await deleted.json()).toEqual({ set: false })
       expect((await getAgentConfig(test.gateway, cookie)).secrets.model).toEqual({ set: false })
+    } finally {
+      await test.cleanup()
+    }
+  })
+})
+
+describe('agent config compatibility reader', () => {
+  it('reads future fields leniently and preserves unknown fields when saving', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-agent-config-'))
+    const stateDir = join(root, 'state')
+    mkdirSync(stateDir, { recursive: true })
+    const configFile = join(stateDir, 'agent-config.json')
+    const base = emptyAgentConfig()
+    const stored = {
+      ...base,
+      rev: 5,
+      updatedAt: '2026-11-22T00:00:00.000Z',
+      futureTopLevel: { kept: true },
+      model: { ...base.model, models: { claude: [{ id: 'future-model' }] } },
+    }
+    writeFileSync(configFile, `${JSON.stringify(stored, null, 2)}\n`)
+    const test = await startGateway({ root })
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const body = await getAgentConfig(test.gateway, cookie)
+      expect(body.config.rev).toBe(5)
+      expect(body.config.model.name).toBe(base.model.name)
+
+      const put = await api(test.gateway, '/api/agent-config', {
+        method: 'PUT',
+        cookie,
+        body: {
+          rev: body.config.rev,
+          config: {
+            ...body.config,
+            model: { ...body.config.model, name: '回滚后保存' },
+          },
+        },
+      })
+      expect(put.status).toBe(200)
+      expect(((await put.json()) as { rev: number }).rev).toBe(6)
+
+      const onDisk = JSON.parse(readFileSync(configFile, 'utf8')) as Record<string, any>
+      expect(onDisk.rev).toBe(6)
+      expect(onDisk.model.name).toBe('回滚后保存')
+      expect(onDisk.model.models).toEqual({ claude: [{ id: 'future-model' }] })
+      expect(onDisk.futureTopLevel).toEqual({ kept: true })
+    } finally {
+      await test.cleanup()
+    }
+  })
+
+  it('backs up a structurally invalid file and never overwrites it with an empty config', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-agent-config-'))
+    const stateDir = join(root, 'state')
+    mkdirSync(stateDir, { recursive: true })
+    const configFile = join(stateDir, 'agent-config.json')
+    const corrupt = `${JSON.stringify({ rev: 'not-a-number', model: {} }, null, 2)}\n`
+    writeFileSync(configFile, corrupt)
+    const test = await startGateway({ root })
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const body = await getAgentConfig(test.gateway, cookie)
+      expect(body.config.rev).toBe(0)
+
+      expect(readFileSync(configFile, 'utf8')).toBe(corrupt)
+      const backups = readdirSync(stateDir).filter(name =>
+        name.startsWith('agent-config.json.corrupt-'),
+      )
+      expect(backups).toHaveLength(1)
+      expect(readFileSync(join(stateDir, backups[0] as string), 'utf8')).toBe(corrupt)
     } finally {
       await test.cleanup()
     }

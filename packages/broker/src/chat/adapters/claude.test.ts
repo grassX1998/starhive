@@ -1,6 +1,9 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -414,6 +417,99 @@ afterEach(async () => {
   harnesses.length = 0
 })
 
+/**
+ * 假子进程：只实现适配器用到的 stdin/stdout/stderr，可让下一次 control_response
+ * 的 write 回调报错，用来验证「写入成功后才消费原生 pending」。
+ */
+interface FakeChild {
+  child: ChildProcessWithoutNullStreams
+  /** 真正被 stdin 接受（未模拟失败）的帧。 */
+  frames: Record<string, unknown>[]
+  failure: { failNextControlResponse: boolean }
+  emitFrame: (frame: unknown) => void
+}
+
+function createFakeChild(): FakeChild {
+  const child = new EventEmitter() as unknown as ChildProcessWithoutNullStreams
+  const stdin = new PassThrough()
+  const stdout = new PassThrough()
+  const stderr = new PassThrough()
+  const frames: Record<string, unknown>[] = []
+  const failure = { failNextControlResponse: false }
+  const writable = stdin as unknown as { write: (...args: any[]) => boolean }
+  const originalWrite = writable.write.bind(stdin) as (...args: any[]) => boolean
+  writable.write = (chunk: unknown, encodingOrCallback?: unknown, callback?: unknown): boolean => {
+    const text =
+      typeof chunk === 'string'
+        ? chunk
+        : Buffer.isBuffer(chunk)
+          ? chunk.toString('utf8')
+          : String(chunk)
+    const cb = typeof encodingOrCallback === 'function' ? encodingOrCallback : callback
+    let frame: Record<string, unknown> | undefined
+    try {
+      const parsed: unknown = JSON.parse(text.trim())
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        frame = parsed as Record<string, unknown>
+      }
+    } catch {
+      frame = undefined
+    }
+    if (frame !== undefined) {
+      if (failure.failNextControlResponse && frame['type'] === 'control_response') {
+        failure.failNextControlResponse = false
+        process.nextTick(() => {
+          if (typeof cb === 'function') cb(new Error('simulated stdin write failure'))
+        })
+        return false
+      }
+      frames.push(frame)
+    }
+    return originalWrite(chunk, encodingOrCallback, callback)
+  }
+  Object.assign(child, {
+    stdin,
+    stdout,
+    stderr,
+    exitCode: 0,
+    signalCode: null,
+    kill: () => true,
+  })
+  return {
+    child,
+    frames,
+    failure,
+    emitFrame: frame => {
+      stdout.write(`${JSON.stringify(frame)}\n`)
+    },
+  }
+}
+
+function fakeRuntime(configDir: string): EngineRuntime {
+  return {
+    engine: 'claude',
+    version: '2.1.330',
+    binPath: '/nonexistent/fake-claude',
+    configDir,
+    configRev: 1,
+    env: {},
+  }
+}
+
+function emitApproval(fake: FakeChild, requestId: string): void {
+  fake.emitFrame({
+    type: 'control_request',
+    request_id: requestId,
+    request: {
+      subtype: 'can_use_tool',
+      tool_name: 'Write',
+      input: { file_path: '/tmp/fake/write.txt', content: 'x' },
+      tool_use_id: 'toolu_write',
+      permission_suggestions: [],
+    },
+  })
+}
+
 describe('claude adapter', () => {
   it('启动经 initialize 传 MCP，argv 不含密钥，并映射流式/工具/文件变更', async () => {
     const harness = await createHarness({ mcp: true, model: 'group/main', env: { PROBE_TOKEN: PROBE_SECRET } })
@@ -596,6 +692,73 @@ describe('claude adapter', () => {
       .find(entry => entry.requestId === 'req-suppress')?.response
     expect(response).toMatchObject({ behavior: 'allow' })
     expect(response?.['updatedPermissions']).toBeUndefined()
+  })
+
+  it('control_response 写入失败时恢复原生 pending，重试成功后才消费', async () => {
+    const fake = createFakeChild()
+    const adapter = createClaudeAdapter({ env: process.env, spawn: () => fake.child })
+    const controller = new AbortController()
+    try {
+      await adapter.start({
+        chatId: 'abcdefghijkl',
+        cwd: process.cwd(),
+        mode: 'default',
+        runtime: fakeRuntime(join(tmpdir(), 'claude-adapter-missing-config')),
+        signal: controller.signal,
+      })
+      const iterator = adapter.events()[Symbol.asyncIterator]()
+      emitApproval(fake, 'req-write')
+
+      const events = await collectUntil(iterator, event => event.type === 'approval')
+      expect(byType(events, 'approval')[0]?.nativeRef).toBe('req-write')
+
+      fake.failure.failNextControlResponse = true
+      await expect(adapter.answer('req-write', 'once')).rejects.toThrow(
+        'simulated stdin write failure',
+      )
+      // 写入失败 = 确定未发出：不应留下任何已送达的 control_response。
+      expect(fake.frames.filter(frame => frame['type'] === 'control_response')).toHaveLength(0)
+
+      // 原生 pending 已恢复：重试成功并真正写出响应。
+      await adapter.answer('req-write', 'once')
+      const responses = fake.frames.filter(frame => frame['type'] === 'control_response')
+      expect(responses).toHaveLength(1)
+      expect(responses[0]?.['response']).toMatchObject({
+        subtype: 'success',
+        request_id: 'req-write',
+        response: { behavior: 'allow' },
+      })
+
+      // 送达后 pending 才被消费。
+      await expect(adapter.answer('req-write', 'once')).rejects.toThrow(/no pending approval/)
+    } finally {
+      controller.abort()
+      await adapter.close().catch(() => undefined)
+    }
+  })
+
+  it('stdin 已关闭时 answer 按未发出抛错', async () => {
+    const fake = createFakeChild()
+    const adapter = createClaudeAdapter({ env: process.env, spawn: () => fake.child })
+    const controller = new AbortController()
+    try {
+      await adapter.start({
+        chatId: 'abcdefghijkl',
+        cwd: process.cwd(),
+        mode: 'default',
+        runtime: fakeRuntime(join(tmpdir(), 'claude-adapter-missing-config')),
+        signal: controller.signal,
+      })
+      const iterator = adapter.events()[Symbol.asyncIterator]()
+      emitApproval(fake, 'req-closed')
+      await collectUntil(iterator, event => event.type === 'approval')
+
+      fake.child.stdin.destroy()
+      await expect(adapter.answer('req-closed', 'once')).rejects.toThrow(/stdin is not writable/)
+    } finally {
+      controller.abort()
+      await adapter.close().catch(() => undefined)
+    }
   })
 
   it('interrupt 与 setMode 走控制请求，interrupt 结束本轮为 interrupted', async () => {
