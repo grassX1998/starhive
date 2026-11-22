@@ -108,10 +108,10 @@ const uiEvt = (op: string, body: unknown): string => JSON.stringify({ t: 'evt', 
 const uiRes = (body: unknown): string => JSON.stringify({ t: 'res', id: 'r1', ok: true, body })
 
 describe('引擎集合与模式（A1/A6）', () => {
-  it('agy 模式原生同名，默认 default，不公布 auto', () => {
+  it('agy 模式原生同名 + 适配层 bypassPermissions（默认），不公布 auto', () => {
     expect(CHAT_ENGINE_MODES.agy).toEqual({
-      modes: ['default', 'accept-edits', 'plan'],
-      default: 'default',
+      modes: ['default', 'accept-edits', 'plan', 'bypassPermissions'],
+      default: 'bypassPermissions',
     })
   })
 
