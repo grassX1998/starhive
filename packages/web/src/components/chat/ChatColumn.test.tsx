@@ -340,6 +340,86 @@ describe('ChatColumn：对话列', () => {
     expect(screen.queryByRole('button', { name: CHAT_UI.contextTitle })).not.toBeInTheDocument()
   })
 
+  it('子会话下钻：父工具卡运行中每 3 秒刷新子会话历史，卡片结束后补拉一次即停止', async () => {
+    const mine = makeSummary()
+    const connection = makeConnection([mine])
+    let handler: ((event: ConnectionEvent) => void) | undefined
+    connection.subscribe = vi.fn((listener: (event: ConnectionEvent) => void) => {
+      handler = listener
+      return () => undefined
+    })
+    const catalogChat = vi.fn(async () => ({
+      configRev: 1,
+      features: ['chat.v3', 'subagents', 'childHistory'],
+      commands: [],
+      models: [{ id: 'claude-sonnet', label: 'Claude Sonnet' }],
+      current: { model: 'claude-sonnet' },
+      agents: [],
+      skills: [],
+      mcp: [],
+    }))
+    const messages = [{ id: 'c1', role: 'user', text: '数一下行数', at: iso(-1_000) }]
+    const chatChildHistory = vi.fn(async () => ({ messages: [...messages] }))
+    Object.assign(connection, { catalogChat, chatChildHistory })
+    const props = makeProps({
+      connection: connection as unknown as ChatColumnProps['connection'],
+      activeChatId: mine.chatId,
+    })
+    render(<ChatColumn {...props} />)
+    await waitFor(() => expect(catalogChat).toHaveBeenCalled())
+
+    const toolEvent = (seq: number, status: 'running' | 'succeeded') => ({
+      type: 'chat-event' as const,
+      deviceId: 'd-1',
+      chatId: mine.chatId,
+      seq,
+      event: {
+        type: 'tool_call' as const,
+        id: 'toolu_bg',
+        name: 'Agent',
+        status,
+        summary: '委派子任务 slow count',
+        kind: 'task',
+        childRef: '22cc5738-0f84-4891-9947-7f08997a684e:af29c3813d35081d2',
+      },
+    })
+    act(() => handler?.(toolEvent(1, 'running')))
+    const enter = await screen.findByRole('button', { name: new RegExp(CHAT_UI.childEnter) })
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await act(async () => {
+        fireEvent.click(enter)
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(chatChildHistory).toHaveBeenCalledTimes(1)
+      expect(screen.getByText('数一下行数')).toBeInTheDocument()
+
+      messages.push({ id: 'c2', role: 'assistant', text: 'hello.txt 有 3 行', at: iso(0) })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000)
+      })
+      expect(chatChildHistory).toHaveBeenCalledTimes(2)
+      expect(chatChildHistory).toHaveBeenLastCalledWith('d-1', mine.chatId, {
+        childRef: '22cc5738-0f84-4891-9947-7f08997a684e:af29c3813d35081d2',
+      })
+      expect(screen.getByText('hello.txt 有 3 行')).toBeInTheDocument()
+
+      // 卡片结束：补拉一次最终内容，之后不再轮询。
+      await act(async () => {
+        handler?.(toolEvent(2, 'succeeded'))
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(chatChildHistory).toHaveBeenCalledTimes(3)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(9_000)
+      })
+      expect(chatChildHistory).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('折叠为 36px 轨道后可展开', () => {
     const props = makeProps({ collapsed: true, connection: null })
     render(<ChatColumn {...props} />)
