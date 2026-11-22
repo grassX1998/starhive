@@ -580,6 +580,13 @@ suite('Claude Code 2.1.330 引擎契约', () => {
       const first = await startClaudeIn(fake, layout, { mode: 'default', replayUserMessages: true })
       const firstUuid = first.proc.sendUser('PROBE_THINK first message')
       await first.proc.waitForResult()
+      // 再追加一条，用来证明 fork 点之后的消息不会进入子运行。
+      first.proc.sendUser('PROBE_THINK pre-fork second message')
+      await waitFor(
+        () => framesOfType(first.proc.frames, 'result').length >= 2,
+        30_000,
+        'second result before fork',
+      )
       const initFrame = first.proc.frames.find(frame => {
         const record = frameRecord(frame)
         return record !== undefined && record['type'] === 'system' && record['subtype'] === 'init'
@@ -587,6 +594,7 @@ suite('Claude Code 2.1.330 引擎契约', () => {
       const sessionId = stringField(frameRecord(initFrame)?.['session_id'])
       expect(sessionId).toBeDefined()
       await first.proc.close()
+      const secondRunBodyStart = fake.requestBodies.length
 
       const second = await startClaudeIn(fake, layout, {
         mode: 'default',
@@ -602,9 +610,11 @@ suite('Claude Code 2.1.330 引擎契约', () => {
       const forkedSessionId = stringField(frameRecord(secondInit)?.['session_id'])
       expect(forkedSessionId).toBeDefined()
       expect(forkedSessionId).not.toBe(sessionId)
-      const requestBodies = JSON.stringify(fake.requestBodies)
-      expect(requestBodies).toContain('first message')
-      expect(requestBodies).toContain('second message after resume')
+      // 只看子运行自己发出的请求：应含 fork 点及之前的原消息，不含 fork 点之后的消息。
+      const secondRunBodies = JSON.stringify(fake.requestBodies.slice(secondRunBodyStart))
+      expect(secondRunBodies).toContain('first message')
+      expect(secondRunBodies).not.toContain('pre-fork second message')
+      expect(secondRunBodies).toContain('second message after resume')
       assertNoCanary(first.proc, fake)
       assertNoCanary(second.proc, fake)
       await writeProbeJson(

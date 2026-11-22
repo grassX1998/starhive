@@ -57,6 +57,63 @@ export function truncate(value: string, limit = 800): string {
   return value.length > limit ? `${value.slice(0, limit)}…` : value
 }
 
+/** 抽取 Anthropic 请求体的 `system` 字段文本（字符串或 text block 数组）。 */
+export function systemTextOf(body: unknown): string {
+  if (!isRecord(body)) return ''
+  const system = body['system']
+  if (typeof system === 'string') return system
+  if (!Array.isArray(system)) return ''
+  return system.flatMap(block => (isRecord(block) && typeof block['text'] === 'string' ? [block['text']] : [])).join('\n')
+}
+
+/** 抽取请求体 messages 里所有文本（含 role:system 的注入消息）。 */
+export function messageTextOf(body: unknown): string {
+  if (!isRecord(body) || !Array.isArray(body['messages'])) return ''
+  const parts: string[] = []
+  for (const message of body['messages']) {
+    if (!isRecord(message)) continue
+    const content = message['content']
+    if (typeof content === 'string') {
+      parts.push(content)
+      continue
+    }
+    if (!Array.isArray(content)) continue
+    for (const block of content) {
+      if (typeof block === 'string') parts.push(block)
+      else if (isRecord(block) && typeof block['text'] === 'string') parts.push(block['text'])
+    }
+  }
+  return parts.join('\n')
+}
+
+export function bodyTextOf(body: unknown): string {
+  return `${systemTextOf(body)}\n${messageTextOf(body)}`
+}
+
+export function requestTextOf(bodies: readonly unknown[]): string {
+  return bodies.map(bodyTextOf).join('\n')
+}
+
+/** 从请求体的注入消息里找出 plan 模式给出的计划文件路径。 */
+export function extractPlanFilePath(bodies: readonly unknown[]): string | undefined {
+  for (const body of bodies) {
+    const text = messageTextOf(body)
+    const match = /(?:create your plan at|plan file exists at|plan file is located at)\s+(\S+?\.md)/i.exec(text)
+    if (match?.[1] !== undefined) return match[1]
+  }
+  return undefined
+}
+
+/** 抓取 plan 模式对模型说明计划文件的那段文字。 */
+export function extractPlanInstruction(bodies: readonly unknown[]): string | undefined {
+  for (const body of bodies) {
+    const text = messageTextOf(body)
+    const index = text.indexOf('## Plan File Info:')
+    if (index >= 0) return text.slice(index, index + 800)
+  }
+  return undefined
+}
+
 export async function waitFor<T>(
   predicate: () => T | undefined | false | null | Promise<T | undefined | false | null>,
   timeoutMs = 15_000,
@@ -722,6 +779,19 @@ export function initGitRepo(work: string): void {
 
 export function gitStatus(work: string): string {
   return execFileSync('git', ['status', '--porcelain'], { cwd: work, stdio: 'pipe' }).toString('utf8')
+}
+
+export function gitLog(work: string): string {
+  return execFileSync('git', ['log', '--oneline', '--all'], { cwd: work, stdio: 'pipe' }).toString('utf8')
+}
+
+export function isGitRepo(work: string): boolean {
+  try {
+    execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: work, stdio: 'pipe' })
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** 递归把 canary 替换掉，避免写进探针 JSON。 */
