@@ -896,7 +896,7 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         </div>
       )}
       {popItems.length === 0 ? null : (
-        <div className={`cpop${pop === 'model' || pop === 'send' ? ' narrow' : ''}`} role="menu">
+        <div className={`menu cpop${pop === 'model' || pop === 'send' ? ' narrow' : ''}`} role="menu">
           {popItems}
         </div>
       )}
