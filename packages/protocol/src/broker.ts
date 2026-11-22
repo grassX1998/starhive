@@ -13,6 +13,7 @@ import {
   metricsSchema,
   nonEmptyStringSchema,
   opaqueIdSchema,
+  projectDeviceToolsWithoutSystemEngines,
   sessionInfoSchema,
   sessionKindSchema,
   sha256HexSchema,
@@ -174,7 +175,13 @@ export function buildBrokerHelloBody(
     os: data.os,
     arch: data.arch,
     ...(data.home === undefined ? {} : { home: data.home }),
-    ...(data.tools === undefined ? {} : { tools: data.tools }),
+    ...(data.tools === undefined
+      ? {}
+      : {
+          tools: hasEnginesV2(negotiated)
+            ? data.tools
+            : projectDeviceToolsWithoutSystemEngines(data.tools),
+        }),
     ...(caps.size === 0 ? {} : { caps: [...caps] }),
     ...(data.tailnet === undefined ? {} : { tailnet: data.tailnet }),
     ...(data.update === undefined ? {} : { update: data.update }),
@@ -283,7 +290,6 @@ export const sessionListResponseSchema = z.object({ sessions: z.array(sessionInf
 
 export const sessionCreateBodySchema = z
   .object({
-    /** 新建路径只允许 shell；存量 claude/codex/opencode 会话仍用完整枚举读取/关闭。 */
     kind: creatableSessionKindSchema,
     cwd: nonEmptyStringSchema,
     name: nonEmptyStringSchema.optional(),

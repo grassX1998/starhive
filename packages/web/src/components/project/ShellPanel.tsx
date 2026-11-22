@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type R
 import type { UiConnection } from '../../conn/UiConnection'
 import {
   KIND_LABEL,
+  SESSION_KIND_ORDER,
   SHELL_UI,
   sessionDisplayName,
   sessionKindAvailable,
@@ -20,8 +21,6 @@ import type { WorkspaceLayout, WorkspacePatch } from '../../state/workspaceState
 import { TerminalHost } from './TerminalHost'
 import { TerminalStatusStrip } from './TerminalStatusStrip'
 import { terminalTabFor, type TerminalRuntime } from './terminalTab'
-
-const TERMINAL_KINDS: readonly SessionKind[] = ['shell', 'codex', 'claude', 'opencode']
 
 function sameShell(session: SessionInfo, identity: ShellIdentity): boolean {
   return session.name === identity.name && session.createdAt === identity.createdAt
@@ -220,7 +219,7 @@ export function ShellPanel(props: ShellPanelProps): ReactNode {
         </button>
         {engineOpen ? (
           <div className="shell-menu" role="menu" aria-label={SHELL_UI.engineMenu}>
-            {TERMINAL_KINDS.map(kind => {
+            {SESSION_KIND_ORDER.map(kind => {
               const installed = sessionKindAvailable(props.device, kind)
               return (
                 <button

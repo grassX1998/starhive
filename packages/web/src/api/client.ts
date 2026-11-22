@@ -196,10 +196,7 @@ export class ApiClient {
     )
   }
 
-  /**
-   * Phase C 契约只允许新建 shell 会话；Web 的 agent 会话入口在后续阶段移除。
-   * 这里保留宽类型让现有 UI 编译，实际请求由 gateway 按 creatableSessionKindSchema 校验。
-   */
+  /** 新建 tmux 会话（shell / claude / opencode / agy / codex）。 */
   createSession(
     deviceId: string,
     body: { kind: SessionKind; cwd: string; name?: string },

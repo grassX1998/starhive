@@ -17,7 +17,7 @@ import { deviceHasCap } from '@starhive/protocol'
  * 界面文字里不得出现 connGen / configRev / phase / updateId / channel 等内部字段名。
  */
 
-/** 会话类型与图形对话引擎的显示名（agy 只是对话引擎，不是终端会话类型）。 */
+/** 会话类型与图形对话引擎的显示名。 */
 export const KIND_LABEL: Record<SessionKind | ChatEngine, string> = {
   shell: 'Shell',
   codex: 'Codex',
@@ -31,6 +31,7 @@ export const KIND_DESCRIPTION: Record<SessionKind, string> = {
   codex: '在目录里启动 Codex',
   claude: '在目录里启动 Claude',
   opencode: '在目录里启动 OpenCode',
+  agy: '在目录里启动 Antigravity',
 }
 
 /** 新建对话时各图形对话引擎的说明（悬停提示）。 */
@@ -41,15 +42,19 @@ export const CHAT_ENGINE_DESCRIPTION: Record<ChatEngine, string> = {
   agy: 'Google Antigravity，使用设备上的 agy 登录',
 }
 
-export const SESSION_KIND_ORDER: readonly SessionKind[] = ['shell']
+export const SESSION_KIND_ORDER: readonly SessionKind[] = ['shell', 'claude', 'opencode', 'agy', 'codex']
 
 /** 新会话类型是否可用：broker 未上报 tools 时按可用处理（向后兼容）。 */
 export function sessionKindAvailable(
-  device: Pick<DeviceSummary, 'tools'> | undefined,
+  device: Pick<DeviceSummary, 'tools' | 'engines'> | undefined,
   kind: SessionKind,
 ): boolean {
   if (kind === 'shell') return true
   const tools = device?.tools
+  if (kind === 'agy') {
+    if (tools?.agy !== undefined) return tools.agy
+    return device?.engines?.agy?.status === 'ready'
+  }
   if (tools === undefined) return true
   // opencode 在协议里是可选字段：旧 broker 不上报时视为不可用。
   return tools[kind] ?? false
@@ -58,7 +63,7 @@ export function sessionKindAvailable(
 /** 类型不可用时的人话说明；shell 永远可用。 */
 export function sessionKindMissingText(kind: SessionKind): string | undefined {
   if (kind === 'shell') return undefined
-  return `在「Agent 配置 › 引擎版本」里安装 ${KIND_LABEL[kind]}`
+  return `这台设备上没有安装 ${KIND_LABEL[kind]}`
 }
 
 // ---------------------------------------------------------------------------
@@ -147,7 +152,7 @@ export function gitErrorText(error: ProtocolError): string {
 }
 
 /** broker 自动生成的会话名形如 claude-mi3x8k-a1b2c3；用户自起的名字原样显示。 */
-const AUTO_SESSION_NAME = /^(shell|codex|claude)-[a-z0-9]{4,}-[a-z0-9]{4,}$/
+const AUTO_SESSION_NAME = /^(shell|codex|claude|opencode|agy)-[a-z0-9]{4,}-[a-z0-9]{4,}$/
 
 export function basename(path: string): string {
   const trimmed = path.replace(/\/+$/, '')
@@ -249,6 +254,7 @@ export function apiErrorText(status: number, code: string | undefined): string {
   if (code === 'NOT_FOUND' || status === 404) return '找不到对应的内容，可能已被移除。'
   if (code === 'TIMEOUT') return '操作超时，请稍后再试。'
   if (code === 'PROTOCOL_UNSUPPORTED') return 'starhive 版本不兼容，请更新后再试。'
+  if (code === 'UNSUPPORTED_BY_DEVICE') return '这台设备需要更新，更新后再试。'
   if (status >= 500) return 'starhive 服务暂时不可用，稍后再试。'
   return '操作没有成功，请稍后再试。'
 }
@@ -907,6 +913,11 @@ export const CHAT_UI = {
   historyArchive: '归档',
   historyUnarchive: '取消归档',
   historyArchiveNeedClose: '请先结束这个对话，再归档',
+  historyArchiveConfirmTitle: '结束会话并归档',
+  historyArchiveConfirmBody: (label: string): string =>
+    `对话「${label}」尚未结束。归档前需要先结束会话（会停止正在进行的回复，历史记录会保留），确定要结束并归档吗？`,
+  historyArchiveConfirmAction: '结束并归档',
+  historyArchiveConfirmCancel: '取消',
   historyArchiveFailed: '归档操作没有完成，请稍后再试',
   historyUnread: '有新回复',
 } as const

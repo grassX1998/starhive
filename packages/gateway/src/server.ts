@@ -74,6 +74,7 @@ import {
   projectDeviceEnginesResponseWithoutSystemEngines,
   projectDeviceSummaryWithoutSystemEngines,
   projectLegacyDeviceSummary,
+  projectSessionsWithoutSystemEngines,
   pruneSystemEngineDevices,
   PROTOCOL_VERSION,
   createSessionResponseSchema,
@@ -1203,12 +1204,29 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       }
       if (method === 'GET') {
         const result = await deps.brokerHub.request(deviceId, 'session.list', {})
-        const payload = { sessions: result.sessions }
+        const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
+        const sessions = hasEnginesV2(restFeatures)
+          ? result.sessions
+          : projectSessionsWithoutSystemEngines(result.sessions)
+        const payload = { sessions }
         assertDto(listSessionsResponseSchema, payload)
         sendJson(res, 200, payload)
         return
       }
       const body = parsePayload(createSessionRequestSchema, await readJsonBody(req))
+      if (
+        body.kind === 'agy' &&
+        !(
+          deps.brokerHub.hasFeature(deviceId, 'engines.v1') &&
+          deps.brokerHub.hasFeature(deviceId, 'engines.v2')
+        )
+      ) {
+        throw new HttpError(
+          501,
+          'UNSUPPORTED_BY_DEVICE',
+          'device does not support agy terminal sessions',
+        )
+      }
       const result = await deps.brokerHub.request(deviceId, 'session.create', body)
       const payload = { session: result.session }
       assertDto(createSessionResponseSchema, payload)

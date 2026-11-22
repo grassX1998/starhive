@@ -41,6 +41,8 @@ function makeConnection(chats: ChatSummary[]) {
     approveChat: vi.fn(async () => undefined),
     setChatMode: vi.fn(async () => undefined),
     closeChat: vi.fn(async () => undefined),
+    chatRename: vi.fn(async () => undefined),
+    chatArchive: vi.fn(async () => undefined),
   }
 }
 
@@ -533,5 +535,58 @@ describe('ChatColumn：对话列', () => {
     expect(rail).toHaveStyle({ width: '36px' })
     fireEvent.click(screen.getByRole('button', { name: CHAT_UI.expand }))
     expect(props.onPatch).toHaveBeenCalledWith({ layout: { chatCollapsed: false } })
+  })
+
+  it('归档未结束的对话时提示未结束并二次确认，确认后依次结束会话并归档', async () => {
+    const mine = makeSummary({ closedAt: undefined })
+    const connection = makeConnection([mine])
+    const props = makeProps({
+      connection: connection as unknown as ChatColumnProps['connection'],
+      activeChatId: mine.chatId,
+    })
+    render(<ChatColumn {...props} />)
+    await waitFor(() => expect(connection.listChats).toHaveBeenCalled())
+
+    fireEvent.click(screen.getByTitle('切换或新建对话'))
+    fireEvent.click(await screen.findByRole('button', { name: `${CHAT_UI.historyArchive} 修复登录页` }))
+
+    const dialog = await screen.findByRole('dialog', { name: CHAT_UI.historyArchiveConfirmTitle })
+    expect(within(dialog).getByText(CHAT_UI.historyArchiveConfirmBody('修复登录页'))).toBeInTheDocument()
+    expect(connection.closeChat).not.toHaveBeenCalled()
+    expect(connection.chatArchive).not.toHaveBeenCalled()
+
+    // 取消不触发关闭或归档。
+    fireEvent.click(within(dialog).getByRole('button', { name: CHAT_UI.historyArchiveConfirmCancel }))
+    expect(screen.queryByRole('dialog', { name: CHAT_UI.historyArchiveConfirmTitle })).toBeNull()
+    expect(connection.closeChat).not.toHaveBeenCalled()
+
+    // 再次点击归档并确认。
+    fireEvent.click(screen.getByTitle('切换或新建对话'))
+    fireEvent.click(await screen.findByRole('button', { name: `${CHAT_UI.historyArchive} 修复登录页` }))
+    const dialog2 = await screen.findByRole('dialog', { name: CHAT_UI.historyArchiveConfirmTitle })
+    fireEvent.click(within(dialog2).getByRole('button', { name: CHAT_UI.historyArchiveConfirmAction }))
+
+    await waitFor(() => expect(connection.closeChat).toHaveBeenCalledWith('d-1', mine.chatId))
+    await waitFor(() => expect(connection.chatArchive).toHaveBeenCalledWith('d-1', mine.chatId, true))
+    await waitFor(() => expect(props.onPatch).toHaveBeenCalledWith({ activeChatId: null }))
+    expect(screen.queryByRole('dialog', { name: CHAT_UI.historyArchiveConfirmTitle })).toBeNull()
+  })
+
+  it('归档已结束的对话时直接归档，不弹二次确认', async () => {
+    const closed = makeSummary({ closedAt: iso(-30_000) })
+    const connection = makeConnection([closed])
+    const props = makeProps({
+      connection: connection as unknown as ChatColumnProps['connection'],
+      activeChatId: closed.chatId,
+    })
+    render(<ChatColumn {...props} />)
+    await waitFor(() => expect(connection.listChats).toHaveBeenCalled())
+
+    fireEvent.click(screen.getByTitle('切换或新建对话'))
+    fireEvent.click(await screen.findByRole('button', { name: `${CHAT_UI.historyArchive} 修复登录页` }))
+
+    expect(screen.queryByRole('dialog', { name: CHAT_UI.historyArchiveConfirmTitle })).toBeNull()
+    expect(connection.closeChat).not.toHaveBeenCalled()
+    await waitFor(() => expect(connection.chatArchive).toHaveBeenCalledWith('d-1', closed.chatId, true))
   })
 })

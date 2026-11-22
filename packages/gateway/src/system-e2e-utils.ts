@@ -268,7 +268,7 @@ export interface SystemStack {
   devices(): Promise<DeviceSummary[]>
   device(): Promise<DeviceSummary | undefined>
   sessions(): Promise<SessionInfo[]>
-  createSession(body: { kind: 'shell'; cwd: string; name?: string }): Promise<SessionInfo>
+  createSession(body: { kind: SessionInfo['kind']; cwd: string; name?: string }): Promise<SessionInfo>
   triggerUpdate(target: string, version: string): Promise<UpdateRecord>
   waitUpdate(updateId: string, statuses: readonly string[], timeoutMs?: number): Promise<UpdateRecord>
   uploadArtifact(kind: 'gateway' | 'broker', artifact: TestArtifact): Promise<void>

@@ -8,6 +8,7 @@ import {
   filePathSchema,
   nonEmptyStringSchema,
   opaqueIdSchema,
+  projectDeviceToolsWithoutSystemEngines,
   projectSchema,
   termClosedReasonSchema,
   updateRecordSchema,
@@ -986,9 +987,12 @@ export interface LegacyDeviceStatusBody {
   device: LegacyDeviceSummary
 }
 
-/** 去掉 DeviceSummary 上 Phase C 新增的 engines 字段。 */
+/** 去掉 DeviceSummary 上 Phase C 新增的 engines 字段，并剥离 engines.v2 的 tools.agy。 */
 export function projectLegacyDeviceSummary(device: DeviceSummary): LegacyDeviceSummary {
   const { engines: _engines, ...legacy } = device
+  if (legacy.tools?.agy !== undefined) {
+    return { ...legacy, tools: projectDeviceToolsWithoutSystemEngines(legacy.tools) }
+  }
   return legacy
 }
 
@@ -1037,11 +1041,22 @@ export function projectLegacyUiEventBody(op: string, body: unknown): unknown | n
 // 系统引擎投影（A4，engines.v2 轴；独立于上面的 chat.v2/engines.v1 旧形状投影）
 // ---------------------------------------------------------------------------
 
-/** 未协商 engines.v2 的 Web：设备摘要的 engines 去掉系统引擎键。 */
+/** 未协商 engines.v2 的 Web：设备摘要的 engines 与 tools 去掉系统引擎键。 */
 export function projectDeviceSummaryWithoutSystemEngines(device: DeviceSummary): DeviceSummary {
-  if (device.engines === undefined) return device
-  const engines = projectEngineStatusMapWithoutSystemEngines(device.engines)
-  return engines === device.engines ? device : { ...device, engines }
+  const engines =
+    device.engines === undefined
+      ? undefined
+      : projectEngineStatusMapWithoutSystemEngines(device.engines)
+  const tools =
+    device.tools === undefined
+      ? undefined
+      : projectDeviceToolsWithoutSystemEngines(device.tools)
+  if (engines === device.engines && tools === device.tools) return device
+  return {
+    ...device,
+    ...(engines === undefined ? {} : { engines }),
+    ...(tools === undefined ? {} : { tools }),
+  }
 }
 
 /** 未协商 engines.v2 的 Web：`engines.status` 事件去掉系统引擎键。 */

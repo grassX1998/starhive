@@ -39,8 +39,12 @@ afterEach(() => {
 })
 
 describe('终端入口', () => {
-  it('新建终端浮层只提供 Shell，不再提供三个引擎的会话类型', async () => {
-    const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha', tools: { codex: false, claude: true } })
+  it('新建终端浮层提供 Shell / Claude / OpenCode / Antigravity / Codex，未安装的置灰并给出提示', async () => {
+    const device = makeDevice({
+      deviceId: 'd-1',
+      hostname: 'alpha',
+      tools: { codex: false, claude: true, opencode: true, agy: true },
+    })
     const api = createFakeApi({ devices: [device] })
     const { sockets } = renderApp(api)
     await waitForMain()
@@ -52,26 +56,47 @@ describe('终端入口', () => {
     const dialog = await screen.findByRole('dialog', { name: '新建终端' })
 
     expect(within(dialog).getByRole('button', { name: '新建终端' })).toBeEnabled()
-    expect(within(dialog).queryByRole('button', { name: '新建 Codex 会话' })).not.toBeInTheDocument()
-    expect(within(dialog).queryByRole('button', { name: '新建 Claude 会话' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: '新建 Claude 会话' })).toBeEnabled()
+    expect(within(dialog).getByRole('button', { name: '新建 OpenCode 会话' })).toBeEnabled()
+    expect(within(dialog).getByRole('button', { name: '新建 Antigravity 会话' })).toBeEnabled()
+    expect(within(dialog).getByRole('button', { name: '新建 Codex 会话' })).toBeDisabled()
+    expect(within(dialog).getByText('这台设备上没有安装 Codex')).toBeInTheDocument()
   })
 
-  it('空状态卡片与命令面板同样只提供新建终端', async () => {
-    const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha', tools: { codex: false, claude: false } })
+  it('空状态卡片与命令面板同样列出所有 tmux 会话类型并按工具可用性禁用', async () => {
+    const device = makeDevice({
+      deviceId: 'd-1',
+      hostname: 'alpha',
+      tools: { codex: false, claude: true, opencode: false, agy: true },
+    })
     const api = createFakeApi({ devices: [device], sessions: { 'd-1': [] } })
     const { sockets } = renderApp(api)
     await waitForMain()
     await subscribe(sockets, [device])
 
     expect(screen.getByRole('button', { name: '新建终端' })).toBeEnabled()
-    expect(screen.queryByRole('button', { name: '新建 Codex 会话' })).not.toBeInTheDocument()
-    expect(screen.queryByText('这台设备上没有安装 Codex')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '新建 Claude 会话' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '新建 Antigravity 会话' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '新建 OpenCode 会话' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '新建 Codex 会话' })).toBeDisabled()
+    expect(screen.getByText('这台设备上没有安装 Codex')).toBeInTheDocument()
 
     fireEvent.keyDown(document.body, { key: 'F1', code: 'F1' })
     const palette = await screen.findByRole('dialog', { name: '命令面板' })
     const terminal = await within(palette).findByRole('option', { name: /新建终端/ })
     expect(terminal).not.toHaveAttribute('aria-disabled', 'true')
-    expect(within(palette).queryByRole('option', { name: /新建 Codex 会话/ })).not.toBeInTheDocument()
+    expect(within(palette).getByRole('option', { name: /新建 Claude 会话/ })).not.toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
+    expect(within(palette).getByRole('option', { name: /新建 Antigravity 会话/ })).not.toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
+    expect(within(palette).getByRole('option', { name: /新建 Codex 会话/ })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
   })
 })
 

@@ -33,6 +33,7 @@ import {
   sessionKindAvailable,
 } from '../../copy'
 import { Icon } from '../../icons'
+import { Modal } from '../Modal'
 import { projectForCwd } from '../../state/projects'
 import {
   chatReducer,
@@ -212,6 +213,8 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     const [creating, setCreating] = useState<ChatEngine | null>(null)
     const [historySearch, setHistorySearch] = useState('')
     const [historyTab, setHistoryTab] = useState<'active' | 'archived'>('active')
+    const [archiveConfirm, setArchiveConfirm] = useState<{ chat: ChatSummary; label: string } | null>(null)
+    const [archiving, setArchiving] = useState(false)
     const [renamingId, setRenamingId] = useState<string | null>(null)
     const [renameDraft, setRenameDraft] = useState('')
     const [sheet, setSheet] = useState<CatalogSheetKind | null>(null)
@@ -630,12 +633,13 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         .catch(() => props.onNotice(CHAT_UI.historyRenameFailed))
     }
 
-    const toggleArchive = (chat: ChatSummary): void => {
+    const toggleArchive = (chat: ChatSummary, chatLabel: string): void => {
       const connection = props.connection
       if (connection === null) return
       const targetArchived = chat.archived !== true
       if (targetArchived && chat.closedAt === undefined) {
-        props.onNotice(CHAT_UI.historyArchiveNeedClose)
+        setMenuOpen(false)
+        setArchiveConfirm({ chat, label: chatLabel })
         return
       }
       void connection
@@ -647,6 +651,33 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           void refreshList()
         })
         .catch(() => props.onNotice(CHAT_UI.historyArchiveFailed))
+    }
+
+    const confirmCloseAndArchive = async (): Promise<void> => {
+      const connection = props.connection
+      const target = archiveConfirm
+      if (connection === null || target === null || archiving) return
+      setArchiving(true)
+      try {
+        try {
+          await connection.closeChat(props.deviceId, target.chat.chatId)
+        } catch {
+          props.onNotice(CHAT_UI.closeChatFailed)
+          return
+        }
+        if (props.activeChatId === target.chat.chatId) {
+          props.onPatch({ activeChatId: null })
+        }
+        try {
+          await connection.chatArchive(props.deviceId, target.chat.chatId, true)
+        } catch {
+          props.onNotice(CHAT_UI.historyArchiveFailed)
+        }
+        setArchiveConfirm(null)
+        void refreshList()
+      } finally {
+        setArchiving(false)
+      }
     }
 
     return (
@@ -814,14 +845,12 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                                   title={
                                     chat.archived === true
                                       ? CHAT_UI.historyUnarchive
-                                      : chat.closedAt === undefined
-                                        ? CHAT_UI.historyArchiveNeedClose
-                                        : CHAT_UI.historyArchive
+                                      : CHAT_UI.historyArchive
                                   }
                                   aria-label={`${chat.archived === true ? CHAT_UI.historyUnarchive : CHAT_UI.historyArchive} ${chatLabel}`}
                                   onClick={event => {
                                     event.stopPropagation()
-                                    toggleArchive(chat)
+                                    toggleArchive(chat, chatLabel)
                                   }}
                                 >
                                   <Icon name="archive" />
@@ -909,6 +938,51 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           </button>
         </div>
         {body}
+        {archiveConfirm === null ? null : (
+          <Modal
+            label={CHAT_UI.historyArchiveConfirmTitle}
+            onClose={() => {
+              if (!archiving) setArchiveConfirm(null)
+            }}
+          >
+            <div className="dh">
+              <h2>{CHAT_UI.historyArchiveConfirmTitle}</h2>
+              <button
+                type="button"
+                className="ib"
+                disabled={archiving}
+                aria-label="关闭"
+                onClick={() => setArchiveConfirm(null)}
+              >
+                <Icon name="x" />
+              </button>
+            </div>
+            <div className="db">
+              <p style={{ margin: 0 }}>{CHAT_UI.historyArchiveConfirmBody(archiveConfirm.label)}</p>
+            </div>
+            <div className="df">
+              <button
+                type="button"
+                className="btn"
+                disabled={archiving}
+                onClick={() => setArchiveConfirm(null)}
+              >
+                {CHAT_UI.historyArchiveConfirmCancel}
+              </button>
+              <button
+                type="button"
+                className="btn danger"
+                disabled={archiving}
+                onClick={() => {
+                  void confirmCloseAndArchive()
+                }}
+              >
+                {archiving ? <span className="spin" /> : null}
+                {CHAT_UI.historyArchiveConfirmAction}
+              </button>
+            </div>
+          </Modal>
+        )}
       </aside>
     )
   },

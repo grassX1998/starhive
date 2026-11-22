@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  CREATABLE_SESSION_KINDS,
   DEVICE_CAPS,
   ERROR_CODES,
   PROTOCOL_MIN_SUPPORTED,
   PROTOCOL_VERSION,
   SESSION_KINDS,
+  creatableSessionKindSchema,
   deviceCapsSchema,
   deviceHasCap,
   deviceSummarySchema,
@@ -88,21 +90,27 @@ describe('设备工具与 opencode', () => {
     }
   })
 
-  it('接受 opencode 且仍是 strict', () => {
-    expect(deviceToolsSchema.safeParse({ codex: true, claude: true, opencode: false }).success).toBe(
-      true,
-    )
+  it('接受 opencode 与 agy 且仍是 strict', () => {
+    expect(
+      deviceToolsSchema.safeParse({ codex: true, claude: true, opencode: false, agy: true })
+        .success,
+    ).toBe(true)
     expect(
       deviceToolsSchema.safeParse({ codex: true, claude: true, opencode: false, gemini: true })
         .success,
     ).toBe(false)
   })
 
-  it('SESSION_KINDS 含 opencode，旧值保持不变', () => {
-    expect(SESSION_KINDS).toEqual(['shell', 'codex', 'claude', 'opencode'])
+  it('SESSION_KINDS 与 CREATABLE_SESSION_KINDS 含 opencode/agy，旧值保持不变', () => {
+    expect(SESSION_KINDS).toEqual(['shell', 'codex', 'claude', 'opencode', 'agy'])
+    expect(CREATABLE_SESSION_KINDS).toEqual(['shell', 'codex', 'claude', 'opencode', 'agy'])
+    for (const kind of ['shell', 'claude', 'opencode', 'agy', 'codex']) {
+      expect(creatableSessionKindSchema.safeParse(kind).success).toBe(true)
+    }
+    expect(creatableSessionKindSchema.safeParse('gemini').success).toBe(false)
   })
 
-  it('会话信息接受 opencode 类型', () => {
+  it('会话信息接受 opencode 与 agy 类型', () => {
     const session = {
       name: 'opencode-abc123-def456',
       kind: 'opencode',
@@ -112,6 +120,7 @@ describe('设备工具与 opencode', () => {
       attachedClients: 0,
     }
     expect(sessionInfoSchema.safeParse(session).success).toBe(true)
+    expect(sessionInfoSchema.safeParse({ ...session, name: 'agy-abc123-def456', kind: 'agy' }).success).toBe(true)
     expect(sessionInfoSchema.safeParse({ ...session, kind: 'gemini' }).success).toBe(false)
   })
 })
