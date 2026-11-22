@@ -22,6 +22,9 @@ export const FEATURE_QUERY = 'features'
  * - chat.v3：对话事件 v3 形状（新事件类型与可选字段）与 chat.catalog / chat.blobGet。
  *   未协商的连接由 gateway 逐连接投影为 v2（projectChatFrameToV2）。
  * - agentConfig.v2：Agent 配置模型目录（ModelService.models），独立于 chat.v3 协商。
+ * - engines.v2：引擎集合可能含系统引擎 agy（A4）；只在同时协商了 engines.v1 时生效
+ *   （用 `hasEnginesV2` 判断）。未协商的对端按 A4 投影：引擎状态去掉 agy、过滤 agy 对话、
+ *   Agent 配置去掉 systemEngines。
  */
 export const BROKER_FEATURES = [
   'chat.v2',
@@ -29,10 +32,17 @@ export const BROKER_FEATURES = [
   'agentConfig.v1',
   'agentConfig.v2',
   'engines.v1',
+  'engines.v2',
   'chat.images.v1',
 ] as const
 
 export type BrokerFeature = (typeof BROKER_FEATURES)[number]
+
+/** `engines.v2` 只在同时协商 `engines.v1` 时生效（A4）。 */
+export function hasEnginesV2(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return set.has('engines.v1') && set.has('engines.v2')
+}
 
 /** 已知 feature 名。 */
 export function isBrokerFeature(value: string): value is BrokerFeature {

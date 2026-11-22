@@ -28,12 +28,14 @@ import {
   agentConfigImportSelectionSchema,
   agentConfigSchema,
   importScanSchema,
+  projectAgentConfigWithoutSystemEngines,
   skillFileSchema,
 } from './agentConfig.js'
 import {
   engineInstallPolicySchema,
-  engineNameSchema,
   engineStatusMapSchema,
+  managedEngineNameSchema,
+  projectEngineStatusMapWithoutSystemEngines,
 } from './engines.js'
 
 /** GET /api/gateway：gateway 当前运行版本与可用更新（管理员）。 */
@@ -427,6 +429,13 @@ export const agentConfigGetResponseSchema = z
 
 export type AgentConfigGetResponse = z.infer<typeof agentConfigGetResponseSchema>
 
+/** 未协商 engines.v2 的 Web GET：配置去掉 systemEngines（A3）。 */
+export function projectAgentConfigGetResponseWithoutSystemEngines(
+  response: AgentConfigGetResponse,
+): AgentConfigGetResponse {
+  return { ...response, config: projectAgentConfigWithoutSystemEngines(response.config) }
+}
+
 /**
  * PUT /api/agent-config：乐观并发。
  * `rev` 是客户端读到的当前版本；gateway 与存储版本不匹配时返回 409。
@@ -568,6 +577,13 @@ export const deviceEnginesResponseSchema = z
 
 export type DeviceEnginesResponse = z.infer<typeof deviceEnginesResponseSchema>
 
+/** 未协商 engines.v2 的 Web（REST 以请求头为准）：去掉系统引擎键（A4）。 */
+export function projectDeviceEnginesResponseWithoutSystemEngines(
+  response: DeviceEnginesResponse,
+): DeviceEnginesResponse {
+  return { ...response, engines: projectEngineStatusMapWithoutSystemEngines(response.engines) }
+}
+
 /** PUT /api/devices/:id/engines/policy。 */
 export const enginePolicyUpdateRequestSchema = z.object({ policy: engineInstallPolicySchema }).strict()
 
@@ -587,7 +603,7 @@ export type EngineEnsureRequest = z.infer<typeof engineEnsureRequestSchema>
 
 export const engineEnsureResponseSchema = z
   .object({
-    engine: engineNameSchema,
+    engine: managedEngineNameSchema,
     version: z.string().min(1).max(64),
   })
   .strict()

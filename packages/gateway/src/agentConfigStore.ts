@@ -315,6 +315,8 @@ const AGENT_CONFIG_KNOWN_KEYS = new Set([
   'agents',
   'engines',
   'deviceOverrides',
+  // engines.v2（A3）：顶层系统引擎开关；本版本认识，以入参为准（不再按未知字段合回）。
+  'systemEngines',
 ])
 
 const MODEL_SERVICE_KNOWN_KEYS = new Set(['name', 'baseUrl', 'keySecret', 'defaultModels', 'models'])

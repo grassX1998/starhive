@@ -24,7 +24,7 @@ import {
   MAX_PENDING_APPROVALS,
   MAX_TEXT_FRAME_BYTES,
 } from './constants.js'
-import { ENGINE_NAMES, engineNameSchema, type EngineName } from './engines.js'
+import { ENGINE_NAMES, engineNameSchema, isSystemEngine, type EngineName } from './engines.js'
 import { protocolError, type ProtocolError } from './errors.js'
 import { encodedFrameBytes, encodedJsonBytes } from './frames.js'
 
@@ -65,6 +65,7 @@ export type ChatEngine = EngineName
  *   `full-access` = `never` + `danger-full-access`
  *   approvalsReviewer 固定 `user`。
  * - opencode：OpenCode 原生 primary agent。
+ * - agy：ACP `session/set_mode` 原生同名（A6）；`auto` 需要 OS 终端沙箱，不公布。
  *
  * 默认值由用户 11-21 指定：Claude `bypassPermissions`、Codex `full-access`、OpenCode `build`。
  */
@@ -80,6 +81,10 @@ export const CHAT_ENGINE_MODES = {
   opencode: {
     modes: ['build', 'plan'],
     default: 'build',
+  },
+  agy: {
+    modes: ['default', 'accept-edits', 'plan'],
+    default: 'default',
   },
 } as const satisfies Record<ChatEngine, { modes: readonly ChatMode[]; default: ChatMode }>
 
@@ -1359,6 +1364,19 @@ export const chatListResponseSchema = z
     nextCursor: nonEmptyStringSchema.max(256).optional(),
   })
   .strict()
+
+export type ChatListResponse = z.infer<typeof chatListResponseSchema>
+
+/**
+ * 未协商 `engines.v2` 的对端（A4）：chat.list 过滤系统引擎（agy）对话。
+ * nextCursor 原样保留（本页条数可能少于上限，翻页语义不变）；返回新对象，不修改输入。
+ */
+export function projectChatListResponseWithoutSystemEngines(
+  response: ChatListResponse,
+): ChatListResponse {
+  if (!response.chats.some(chat => isSystemEngine(chat.engine))) return response
+  return { ...response, chats: response.chats.filter(chat => !isSystemEngine(chat.engine)) }
+}
 
 /** 不含联合级校验的对象形状，供 UI 侧 extend deviceId 后再套 validateChatSendBody。 */
 export const chatSendBodyObjectSchema = z

@@ -1,0 +1,77 @@
+/**
+ * gateway/broker/Web 的功能协商（W1.1 / B1、B2）。
+ *
+ * - broker：连接 `/ws/broker` 时在 HTTP 升级请求头里带 `x-starhive-features`；
+ *   新 gateway 在 101 响应头回同名头，值为双方交集。协商结果绑定当前 connGen。
+ * - Web：浏览器 WebSocket 不能自定义头，改用 `/ws/ui?features=...` 查询参数 opt-in。
+ *
+ * 旧端会忽略未知头/未知查询参数，因此协商本身不改变 hello 回执形状。
+ */
+
+export const FEATURE_HEADER = 'x-starhive-features'
+
+/** Web 用查询参数 opt-in（浏览器 WebSocket 不能自定义头）。 */
+export const FEATURE_QUERY = 'features'
+
+/**
+ * gateway 支持的全部特性；也是 broker 请求升级时携带的候选集合。
+ *
+ * - chat.images.v1：对话图片附件（ChatAttachment.kind === 'image'）。未协商的连接上，
+ *   发送端必须把 chat.event 里的图片附件降级为 file（downgradeChatEventImages），
+ *   gateway 也不得把带图片的 chat.send 转给未协商的 broker。
+ * - chat.v3：对话事件 v3 形状（新事件类型与可选字段）与 chat.catalog / chat.blobGet。
+ *   未协商的连接由 gateway 逐连接投影为 v2（projectChatFrameToV2）。
+ * - agentConfig.v2：Agent 配置模型目录（ModelService.models），独立于 chat.v3 协商。
+ */
+export const BROKER_FEATURES = [
+  'chat.v2',
+  'chat.v3',
+  'agentConfig.v1',
+  'agentConfig.v2',
+  'engines.v1',
+  'chat.images.v1',
+] as const
+
+export type BrokerFeature = (typeof BROKER_FEATURES)[number]
+
+/** 已知 feature 名。 */
+export function isBrokerFeature(value: string): value is BrokerFeature {
+  return (BROKER_FEATURES as readonly string[]).includes(value)
+}
+
+/**
+ * 解析逗号分隔的 feature 头/查询参数。
+ * 去空白、去重、丢弃未知值；空值返回空数组。
+ */
+export function parseFeatureHeader(value: string | null | undefined): BrokerFeature[] {
+  if (value === null || value === undefined || value.trim() === '') return []
+  const seen = new Set<BrokerFeature>()
+  for (const token of value.split(',')) {
+    const feature = token.trim()
+    if (isBrokerFeature(feature)) seen.add(feature)
+  }
+  return [...seen]
+}
+
+/** 生成逗号分隔的 feature 头/查询参数（去空白、去重，保留调用方给的顺序）。 */
+export function formatFeatureHeader(features: readonly string[]): string {
+  const seen = new Set<string>()
+  for (const feature of features) {
+    const token = feature.trim()
+    if (token.length > 0) seen.add(token)
+  }
+  return [...seen].join(',')
+}
+
+/** 双方特性交集；返回顺序按 `supported` 的声明顺序，结果可重复。 */
+export function negotiateFeatures(
+  requested: readonly string[],
+  supported: readonly string[],
+): string[] {
+  const offered = new Set(requested)
+  const result: string[] = []
+  for (const feature of supported) {
+    if (offered.has(feature) && !result.includes(feature)) result.push(feature)
+  }
+  return result
+}
