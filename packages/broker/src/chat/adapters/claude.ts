@@ -1,9 +1,12 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { readFile, readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 
+import { MAX_CHAT_TEXT_CHARS } from '@starhive/protocol'
 import type {
   ChatApprovalDecision,
   ChatApprovalKind,
@@ -14,6 +17,7 @@ import type {
   ChatCatalogMcp,
   ChatCatalogSkill,
   ChatEngine,
+  ChatMessage,
   ChatMode,
   ChatQuestion,
   ChatQueueItem,
@@ -71,6 +75,22 @@ const CONTROL_REQUEST_TIMEOUT_MS = 10_000
 const QUEUE_PREVIEW_LIMIT = 500
 /** 问题卡与提案正文的有界长度。 */
 const QUESTION_TEXT_LIMIT = 4_000
+/** 子代理 task_progress 刷新父卡摘要的最小间隔。 */
+const SUBAGENT_PROGRESS_THROTTLE_MS = 1_000
+/**
+ * background_tasks_changed 里缺失的后台子代理：等这么久仍没收到 task_notification
+ * 才按已结束收尾（实测通知先于列表变化到达，留余量避免抢在通知前把卡片判失败）。
+ */
+const SUBAGENT_RECONCILE_DELAY_MS = 1_500
+/** close 时为结束后台子代理发出 interrupt 后等待其响应的上限。 */
+const CLOSE_INTERRUPT_TIMEOUT_MS = 1_000
+/** childHistory 每页条数（与 OpenCode 一致，数字偏移游标）。 */
+const CHILD_HISTORY_PAGE_SIZE = 50
+/**
+ * Claude 子代理 childRef：`<sessionId>:<agentId>`。agentId 实测（2.1.330）为 `a` + 16 位
+ * 十六进制；两段都只含 `[0-9a-f-]`，拼进转录文件路径时不会越界。
+ */
+const CLAUDE_CHILD_REF_RE = /^([0-9a-f-]{36}):(a[0-9a-f]{16})$/
 
 /**
  * 本适配器实际支持的能力。第二批增加交互确认、模型、命令、提及与排队；
@@ -97,6 +117,7 @@ const CLAUDE_CATALOG_FEATURES: ChatCatalogFeature[] = [
   'rewindFiles',
   'compact',
   'mcpControl',
+  'childHistory',
 ]
 
 type SpawnLike = (
@@ -181,6 +202,36 @@ interface ToolDetail {
   detail?: ChatToolDetail
 }
 
+/**
+ * 一次 Agent/Task 工具调用对应的子代理。前台子代理以 tool_result 为准；后台子代理
+ * （启动即返回 async_launched）由 task_notification / background_tasks_changed 收尾。
+ */
+interface SubagentRecord {
+  toolUseId: string
+  agentId?: string
+  childRef?: string
+  background: boolean
+  done: boolean
+  name: string
+  input: Record<string, unknown>
+  parentId?: string
+  startedAt: number
+  /** 曾出现在 background_tasks_changed 列表里（之后缺失才参与对账）。 */
+  seenInTasks: boolean
+  /** task_updated.patch.status 的最后取值。 */
+  lastStatus?: string
+  lastProgressAt: number
+  reconcileTimer?: NodeJS.Timeout
+}
+
+/** childHistory 解析中的消息（assistant 按 message.id 合并多行）。 */
+interface TranscriptEntry {
+  id: string
+  role: 'user' | 'assistant'
+  parts: string[]
+  at: string
+}
+
 export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): EngineAdapter {
   return new ClaudeEngineAdapter(options)
 }
@@ -225,6 +276,14 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private readonly pendingApprovals = new Map<string, PendingApproval>()
   private readonly pendingQuestions = new Map<string, PendingQuestion>()
   private readonly sessionAllowed = new Set<string>()
+
+  /** 子代理：toolUseId → 记录；agentId（= task_id）→ toolUseId。 */
+  private readonly subagents = new Map<string, SubagentRecord>()
+  private readonly subagentByAgentId = new Map<string, string>()
+  /** 最近一次 background_tasks_changed 列出的 task_id。 */
+  private backgroundTaskIds = new Set<string>()
+  /** 正在处理（含异步取上下文用量）的 result 帧数。 */
+  private resultsInFlight = 0
 
   /** chat.v3 第二批：待发送队列（只记录 delivery 帧，状态以 command_lifecycle 为准）。 */
   private readonly deliveryRecords = new Map<string, CommandRecord>()
@@ -436,12 +495,14 @@ class ClaudeEngineAdapter implements EngineAdapter {
   async interrupt(): Promise<void> {
     if (this.closed || this.child === null) return
     const turn = this.activeTurn
-    this.interruptRequested = turn !== null
+    // 空闲时原生 interrupt 会静默杀掉全部后台子代理，而本对话并没有要打断的轮次：不发。
+    if (turn === null) return
+    this.interruptRequested = true
     this.registerControlRequest('interrupt', this.writeControlRequest({ subtype: 'interrupt' }))
     this.clearInterruptTimer()
-    const turnId = turn?.id
+    const turnId = turn.id
     this.interruptTimer = setTimeout(() => {
-      if (turnId !== undefined && this.activeTurn?.id === turnId) {
+      if (this.activeTurn?.id === turnId) {
         this.killQuietly('SIGINT')
       }
     }, INTERRUPT_TIMEOUT_MS)
@@ -737,6 +798,32 @@ class ClaudeEngineAdapter implements EngineAdapter {
     return [...this.mcpServers]
   }
 
+  /**
+   * V8：只读分页读取子代理转录。childRef = `<sessionId>:<agentId>`，文件位于
+   * `<configDir>/projects/<cwd-slug>/<sessionId>/subagents/agent-<agentId>.jsonl`
+   * （slug 推导有损，按目录枚举定位）。CLI 增量写入，运行中也能读到已完成的部分。
+   */
+  async childHistory(req: {
+    childRef: string
+    cursor?: string
+  }): Promise<{ messages: ChatMessage[]; nextCursor?: string }> {
+    const match = CLAUDE_CHILD_REF_RE.exec(req.childRef)
+    if (match === null) throw new Error('无效的子会话引用')
+    if (this.configDir.length === 0) throw new Error('claude adapter is not started')
+    const [, sessionId, agentId] = match as unknown as [string, string, string]
+    const file = await locateSubagentTranscript(this.configDir, sessionId, agentId)
+    if (file === undefined) throw new Error('子会话记录不存在')
+    const all = await readSubagentTranscript(file)
+    const offset =
+      req.cursor !== undefined && /^\d+$/.test(req.cursor) ? Number.parseInt(req.cursor, 10) : 0
+    const slice = all.slice(offset, offset + CHILD_HISTORY_PAGE_SIZE)
+    const nextOffset = offset + slice.length
+    return {
+      messages: slice,
+      ...(nextOffset < all.length ? { nextCursor: String(nextOffset) } : {}),
+    }
+  }
+
   async close(): Promise<void> {
     if (this.closed && this.child === null) return
     this.closing = true
@@ -749,6 +836,22 @@ class ClaudeEngineAdapter implements EngineAdapter {
     }
     const child = this.child
     if (child !== null) {
+      // 关 stdin 后 CLI 会等后台子代理跑完才退出（只会撞上超时被 SIGTERM）：先 interrupt 结束它们。
+      if (
+        this.hasRunningBackgroundSubagents() &&
+        child.exitCode === null &&
+        child.signalCode === null &&
+        !child.stdin.destroyed &&
+        child.stdin.writable
+      ) {
+        try {
+          const requestId = this.writeControlRequest({ subtype: 'interrupt' })
+          this.controlRequests.set(requestId, 'interrupt')
+          await this.awaitControlResponse(requestId, CLOSE_INTERRUPT_TIMEOUT_MS)
+        } catch {
+          // stdin 已不可写：照常关闭。
+        }
+      }
       if (!child.stdin.destroyed) child.stdin.end()
       if (child.exitCode === null && child.signalCode === null) {
         const exited = await waitForExit(child, CLOSE_TIMEOUT_MS)
@@ -760,6 +863,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
       }
       this.child = null
     }
+    this.failRunningSubagents('对话已关闭，子代理未完成')
     this.queue.close()
   }
 
@@ -821,6 +925,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.deliveryOrder.length = 0
     this.flushThinkingBlocks()
     this.resolveControlWaiters()
+    this.failRunningSubagents('引擎已退出，子代理未完成')
     if (!this.exitedSent) {
       this.exitedSent = true
       this.emit({ type: 'exited', code })
@@ -869,10 +974,14 @@ class ClaudeEngineAdapter implements EngineAdapter {
       return
     }
     if (type === 'result') {
+      this.resultsInFlight += 1
       this.resultChain = this.resultChain
         .then(() => this.handleResult(frame))
         .catch(error => {
           this.emit({ type: 'error', kind: 'internal', message: this.redact(errorMessage(error)) })
+        })
+        .finally(() => {
+          this.resultsInFlight -= 1
         })
       return
     }
@@ -914,9 +1023,252 @@ class ClaudeEngineAdapter implements EngineAdapter {
     }
     if (subtype === 'status') {
       this.handleStatusFrame(frame['status'], frame['metadata'])
+      if (frame['status'] === 'requesting' && stringArray(frame['user_message_uuids']).length === 0) {
+        this.maybeStartEngineTurn()
+      }
+      return
+    }
+    if (subtype === 'task_started') {
+      this.handleTaskStarted(frame)
+      return
+    }
+    if (subtype === 'task_progress') {
+      this.handleTaskProgress(frame)
+      return
+    }
+    if (subtype === 'task_updated') {
+      this.handleTaskUpdated(frame)
+      return
+    }
+    if (subtype === 'task_notification') {
+      this.handleTaskNotification(frame)
+      return
+    }
+    if (subtype === 'background_tasks_changed') {
+      this.handleBackgroundTasksChanged(frame['tasks'])
       return
     }
     this.noteSession(frame['session_id'])
+  }
+
+  /**
+   * 引擎自发轮次：主会话空闲时后台子代理结束，CLI 自己开一轮（`status: requesting` 不带
+   * user_message_uuids，结尾 result 带 origin task-notification）。补发 turn_started，让 UI
+   * 进入忙碌态；收尾沿用 result → turn_finished。上一轮 result 仍在异步收尾时排在它之后。
+   */
+  private maybeStartEngineTurn(): void {
+    if (this.resultsInFlight > 0) {
+      this.resultChain = this.resultChain.then(() => this.startEngineTurn())
+      return
+    }
+    this.startEngineTurn()
+  }
+
+  private startEngineTurn(): void {
+    if (this.activeTurn !== null || this.closed || this.exitedSent) return
+    const turnId = `turn-${++this.turnCounter}`
+    this.activeTurn = { id: turnId }
+    this.turnWrittenPlanPath = undefined
+    this.interruptRequested = false
+    this.emit({ type: 'turn_started', turnId })
+  }
+
+  // -------------------------------------------------------------------------
+  // 子代理（Agent/Task 工具）
+  // -------------------------------------------------------------------------
+
+  /** task_started(local_agent)：登记子代理并在父卡上补发带 childRef 的 running。 */
+  private handleTaskStarted(frame: Record<string, unknown>): void {
+    if (frame['task_type'] !== 'local_agent') return
+    const agentId = stringField(frame, 'task_id')
+    const toolUseId = stringField(frame, 'tool_use_id')
+    if (agentId === undefined || toolUseId === undefined) return
+    const record = this.ensureSubagent(toolUseId, frame)
+    if (record.done) return
+    if (frame['is_backgrounded'] === true) record.background = true
+    this.bindSubagent(record, agentId)
+    this.emitSubagentCall(record, 'running')
+  }
+
+  private handleTaskProgress(frame: Record<string, unknown>): void {
+    const record = this.findSubagent(frame)
+    if (record === undefined || record.done) return
+    const now = Date.now()
+    if (now - record.lastProgressAt < SUBAGENT_PROGRESS_THROTTLE_MS) return
+    record.lastProgressAt = now
+    const description = stringField(frame, 'description')
+    const base = summarizeToolCall(record.name, record.input)
+    this.emitSubagentCall(record, 'running', {
+      summary: description !== undefined ? truncate(`${base} · ${description}`, 200) : base,
+    })
+  }
+
+  private handleTaskUpdated(frame: Record<string, unknown>): void {
+    const record = this.findSubagent(frame)
+    if (record === undefined) return
+    const patch = isObject(frame['patch']) ? frame['patch'] : {}
+    if (patch['is_backgrounded'] === true) record.background = true
+    const status = stringField(patch, 'status')
+    if (status !== undefined) record.lastStatus = status
+  }
+
+  /** 后台子代理的权威结束信号；前台子代理以 tool_result 为准，忽略其通知。 */
+  private handleTaskNotification(frame: Record<string, unknown>): void {
+    const record = this.findSubagent(frame)
+    if (record === undefined || record.done || !record.background) return
+    const status = frame['status']
+    const summary = stringField(frame, 'summary')
+    const usage = isObject(frame['usage']) ? frame['usage'] : {}
+    const durationMs = nonNegativeInt(usage['duration_ms']) ?? elapsedMs(record.startedAt)
+    if (status === 'completed') {
+      this.finishSubagent(record, 'succeeded', {
+        ...(summary !== undefined ? { output: summary } : {}),
+        durationMs,
+      })
+      return
+    }
+    this.finishSubagent(record, 'failed', {
+      output: status === 'stopped' ? '子代理已停止' : summary ?? '子代理执行失败',
+      durationMs,
+    })
+  }
+
+  /** 对账：登记过的后台子代理从列表里消失且迟迟没有通知，按已结束收尾。 */
+  private handleBackgroundTasksChanged(value: unknown): void {
+    if (!Array.isArray(value)) return
+    const ids = new Set<string>()
+    for (const task of value) {
+      if (!isObject(task)) continue
+      const id = stringField(task, 'task_id')
+      if (id !== undefined) ids.add(id)
+    }
+    this.backgroundTaskIds = ids
+    for (const record of this.subagents.values()) {
+      if (record.done || record.agentId === undefined) continue
+      if (ids.has(record.agentId)) {
+        record.seenInTasks = true
+        if (record.reconcileTimer !== undefined) {
+          clearTimeout(record.reconcileTimer)
+          record.reconcileTimer = undefined
+        }
+        continue
+      }
+      if (!record.background || !record.seenInTasks || record.reconcileTimer !== undefined) continue
+      record.reconcileTimer = setTimeout(() => {
+        record.reconcileTimer = undefined
+        if (record.done || this.closed || this.exitedSent) return
+        if (record.lastStatus === 'completed') {
+          this.finishSubagent(record, 'succeeded', { durationMs: elapsedMs(record.startedAt) })
+        } else {
+          this.finishSubagent(record, 'failed', {
+            output: record.lastStatus === 'killed' ? '子代理已停止' : '后台子代理已结束（未收到完成通知）',
+            durationMs: elapsedMs(record.startedAt),
+          })
+        }
+      }, SUBAGENT_RECONCILE_DELAY_MS)
+      record.reconcileTimer.unref?.()
+    }
+  }
+
+  private ensureSubagent(toolUseId: string, frame?: Record<string, unknown>): SubagentRecord {
+    const existing = this.subagents.get(toolUseId)
+    if (existing !== undefined) return existing
+    const knownInput = this.toolInputs.get(toolUseId)
+    let input: Record<string, unknown>
+    if (isObject(knownInput)) {
+      input = knownInput
+    } else {
+      input = {}
+      const description = frame !== undefined ? stringField(frame, 'description') : undefined
+      const subagentType = frame !== undefined ? stringField(frame, 'subagent_type') : undefined
+      if (description !== undefined) input['description'] = description
+      if (subagentType !== undefined) input['subagent_type'] = subagentType
+    }
+    const parentId = this.toolParents.get(toolUseId)
+    const record: SubagentRecord = {
+      toolUseId,
+      background: false,
+      done: false,
+      name: this.toolNames.get(toolUseId) ?? 'Agent',
+      input,
+      ...(parentId !== undefined ? { parentId } : {}),
+      startedAt: this.toolStartedAt.get(toolUseId) ?? Date.now(),
+      seenInTasks: false,
+      lastProgressAt: 0,
+    }
+    this.subagents.set(toolUseId, record)
+    return record
+  }
+
+  private bindSubagent(record: SubagentRecord, agentId: string): void {
+    if (record.agentId === undefined) {
+      record.agentId = agentId
+      this.subagentByAgentId.set(agentId, record.toolUseId)
+      // 实测 background_tasks_changed 先于 task_started 到达。
+      if (this.backgroundTaskIds.has(agentId)) record.seenInTasks = true
+    }
+    if (record.childRef === undefined && this.sessionId !== undefined) {
+      const childRef = `${this.sessionId}:${record.agentId}`
+      if (CLAUDE_CHILD_REF_RE.test(childRef)) record.childRef = childRef
+    }
+  }
+
+  private findSubagent(frame: Record<string, unknown>): SubagentRecord | undefined {
+    const agentId = stringField(frame, 'task_id')
+    const byAgent = agentId !== undefined ? this.subagentByAgentId.get(agentId) : undefined
+    if (byAgent !== undefined) return this.subagents.get(byAgent)
+    return undefined
+  }
+
+  private hasRunningBackgroundSubagents(): boolean {
+    for (const record of this.subagents.values()) {
+      if (record.background && !record.done) return true
+    }
+    return false
+  }
+
+  private emitSubagentCall(
+    record: SubagentRecord,
+    status: ChatToolStatus,
+    extra: { summary?: string; output?: string; durationMs?: number } = {},
+  ): void {
+    const described = describeTool(record.name, record.input)
+    this.emit({
+      type: 'tool_call',
+      id: record.toolUseId,
+      name: record.name,
+      status,
+      summary: extra.summary ?? summarizeToolCall(record.name, record.input),
+      input: stringifyTruncated(record.input),
+      ...(extra.output !== undefined && extra.output.length > 0 ? { output: extra.output } : {}),
+      ...(described.kind !== undefined ? { kind: described.kind } : {}),
+      ...(described.detail !== undefined ? { detail: described.detail } : {}),
+      ...(record.parentId !== undefined ? { parentId: record.parentId } : {}),
+      ...(record.childRef !== undefined ? { childRef: record.childRef } : {}),
+      ...(extra.durationMs !== undefined ? { durationMs: extra.durationMs } : {}),
+    })
+  }
+
+  private finishSubagent(
+    record: SubagentRecord,
+    status: 'succeeded' | 'failed',
+    extra: { output?: string; durationMs?: number },
+  ): void {
+    if (record.done) return
+    record.done = true
+    if (record.reconcileTimer !== undefined) {
+      clearTimeout(record.reconcileTimer)
+      record.reconcileTimer = undefined
+    }
+    this.emitSubagentCall(record, status, extra)
+  }
+
+  /** 进程退出 / 关闭：仍在运行的子代理不会再有通知，按失败收尾。 */
+  private failRunningSubagents(message: string): void {
+    for (const record of this.subagents.values()) {
+      if (record.done) continue
+      this.finishSubagent(record, 'failed', { output: message, durationMs: elapsedMs(record.startedAt) })
+    }
   }
 
   private noteSession(value: unknown): void {
@@ -1123,6 +1475,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     const content = message['content']
     if (!Array.isArray(content)) return
     const frameParent = parentToolUseId(frame)
+    const toolUseResult = isObject(frame['tool_use_result']) ? frame['tool_use_result'] : undefined
     for (const block of content) {
       if (!isObject(block) || block['type'] !== 'tool_result') continue
       const toolUseId = block['tool_use_id']
@@ -1132,6 +1485,25 @@ class ClaudeEngineAdapter implements EngineAdapter {
       const parentId = this.toolParents.get(toolUseId) ?? frameParent
       const startedAt = this.toolStartedAt.get(toolUseId)
       const failed = block['is_error'] === true
+      const subagent = this.subagents.get(toolUseId)
+      if (
+        !failed &&
+        toolUseResult !== undefined &&
+        toolUseResult['status'] === 'async_launched' &&
+        (subagent !== undefined || name === 'Agent' || name === 'Task')
+      ) {
+        // 后台子代理：tool_result 只表示「已启动」，卡片保持 running，等 task_notification 收尾。
+        this.handleAsyncLaunched(toolUseId, toolUseResult)
+        continue
+      }
+      if (subagent !== undefined) {
+        subagent.done = true
+        if (subagent.reconcileTimer !== undefined) {
+          clearTimeout(subagent.reconcileTimer)
+          subagent.reconcileTimer = undefined
+        }
+      }
+      const childRef = subagent?.childRef
       const status: ChatToolStatus = failed ? 'failed' : 'succeeded'
       const output = contentToText(block['content'])
       const described =
@@ -1151,6 +1523,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
         ...(described.kind !== undefined ? { kind: described.kind } : {}),
         ...(described.detail !== undefined ? { detail: described.detail } : {}),
         ...(parentId !== undefined ? { parentId } : {}),
+        ...(childRef !== undefined ? { childRef } : {}),
         ...(durationMs !== undefined ? { durationMs } : {}),
       })
       if (!failed) {
@@ -1162,6 +1535,20 @@ class ClaudeEngineAdapter implements EngineAdapter {
       this.toolParents.delete(toolUseId)
       this.toolStartedAt.delete(toolUseId)
     }
+  }
+
+  private handleAsyncLaunched(toolUseId: string, result: Record<string, unknown>): void {
+    const record = this.ensureSubagent(toolUseId)
+    this.toolNames.delete(toolUseId)
+    this.toolInputs.delete(toolUseId)
+    this.toolParents.delete(toolUseId)
+    this.toolStartedAt.delete(toolUseId)
+    // 极快结束的后台子代理可能已先收到通知：不再退回 running。
+    if (record.done) return
+    record.background = true
+    const agentId = stringField(result, 'agentId')
+    if (agentId !== undefined) this.bindSubagent(record, agentId)
+    this.emitSubagentCall(record, 'running')
   }
 
   private applyTodo(input: Record<string, unknown>): void {
@@ -2386,6 +2773,127 @@ function summarizeToolCall(name: string, input: Record<string, unknown>): string
 function summarizeToolResult(name: string, failed: boolean): string {
   if (failed) return `工具 ${name} 执行失败`
   return `工具 ${name} 执行完成`
+}
+
+/** 在 `<configDir>/projects/*\/<sessionId>/subagents/` 下找子代理转录；调用方已校验两段 id。 */
+async function locateSubagentTranscript(
+  configDir: string,
+  sessionId: string,
+  agentId: string,
+): Promise<string | undefined> {
+  const projectsDir = join(configDir, 'projects')
+  let entries: Array<{ name: string; isDirectory(): boolean }>
+  try {
+    entries = await readdir(projectsDir, { withFileTypes: true })
+  } catch {
+    return undefined
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const candidate = join(projectsDir, entry.name, sessionId, 'subagents', `agent-${agentId}.jsonl`)
+    try {
+      if ((await stat(candidate)).isFile()) return candidate
+    } catch {
+      // 不在这个项目目录下。
+    }
+  }
+  return undefined
+}
+
+/**
+ * 逐行解析子代理转录为纯文本消息：只看 user/assistant 行；user 字符串内容（首条即 prompt）
+ * 或文本块成为用户消息，只有 tool_result 的行跳过；assistant 按 message.id 合并多行，
+ * 保留文本、tool_use 渲染为一行摘要、丢弃 thinking。
+ */
+async function readSubagentTranscript(file: string): Promise<ChatMessage[]> {
+  const entries: TranscriptEntry[] = []
+  const byMessageId = new Map<string, TranscriptEntry>()
+  const lines = createInterface({
+    input: createReadStream(file, { encoding: 'utf8' }),
+    crlfDelay: Infinity,
+  })
+  for await (const line of lines) {
+    // api-request 等大行不含这些标记，先粗筛再 JSON.parse。
+    if (!line.includes('"user"') && !line.includes('"assistant"')) continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (!isObject(parsed) || parsed['isMeta'] === true) continue
+    const type = parsed['type']
+    if (type !== 'user' && type !== 'assistant') continue
+    const message = parsed['message']
+    if (!isObject(message)) continue
+    const at = transcriptTimestamp(parsed['timestamp'])
+    const uuid = stringField(parsed, 'uuid')
+    const fallbackId = `line-${entries.length}`
+    const id = uuid !== undefined && uuid.length <= 128 ? uuid : fallbackId
+    if (type === 'user') {
+      const text = transcriptUserText(message['content'])
+      if (text === undefined) continue
+      entries.push({ id, role: 'user', parts: [text], at })
+      continue
+    }
+    const parts = transcriptAssistantParts(message['content'])
+    const messageId = stringField(message, 'id')
+    const existing = messageId !== undefined ? byMessageId.get(messageId) : undefined
+    if (existing !== undefined) {
+      existing.parts.push(...parts)
+      continue
+    }
+    const entry: TranscriptEntry = { id, role: 'assistant', parts, at }
+    entries.push(entry)
+    if (messageId !== undefined) byMessageId.set(messageId, entry)
+  }
+  const messages: ChatMessage[] = []
+  for (const entry of entries) {
+    if (entry.parts.length === 0) continue
+    messages.push({
+      id: entry.id,
+      role: entry.role,
+      text: entry.parts.join('\n\n').slice(0, MAX_CHAT_TEXT_CHARS),
+      at: entry.at,
+    })
+  }
+  return messages
+}
+
+function transcriptUserText(content: unknown): string | undefined {
+  if (typeof content === 'string') return content.length > 0 ? content : undefined
+  if (!Array.isArray(content)) return undefined
+  const texts: string[] = []
+  for (const block of content) {
+    if (isObject(block) && block['type'] === 'text' && typeof block['text'] === 'string') {
+      if (block['text'].length > 0) texts.push(block['text'])
+    }
+  }
+  return texts.length > 0 ? texts.join('\n\n') : undefined
+}
+
+function transcriptAssistantParts(content: unknown): string[] {
+  if (typeof content === 'string') return content.length > 0 ? [content] : []
+  if (!Array.isArray(content)) return []
+  const parts: string[] = []
+  for (const block of content) {
+    if (!isObject(block)) continue
+    if (block['type'] === 'text' && typeof block['text'] === 'string' && block['text'].length > 0) {
+      parts.push(block['text'])
+    } else if (block['type'] === 'tool_use' && typeof block['name'] === 'string') {
+      const input = isObject(block['input']) ? block['input'] : {}
+      parts.push(`[${block['name']}] ${summarizeToolCall(block['name'], input)}`)
+    }
+  }
+  return parts
+}
+
+function transcriptTimestamp(value: unknown): string {
+  if (typeof value === 'string') {
+    const ms = Date.parse(value)
+    if (!Number.isNaN(ms)) return new Date(ms).toISOString()
+  }
+  return new Date().toISOString()
 }
 
 function computeFileDiff(

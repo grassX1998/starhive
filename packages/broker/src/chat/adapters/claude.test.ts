@@ -1,19 +1,22 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
+import { fileURLToPath } from 'node:url'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
   chatCompactionEventSchema,
+  chatMessageSchema,
   chatModelChangedEventSchema,
   chatQueueEventSchema,
   chatReasoningEndEventSchema,
   chatTodoEventSchema,
+  chatToolCallEventSchema,
   chatToolDetailSchema,
   chatUsageEventSchema,
   type ChatMode,
@@ -1386,6 +1389,7 @@ describe('claude adapter', () => {
       'rewindFiles',
       'compact',
       'mcpControl',
+      'childHistory',
       'queueCancel',
     ])
     const commands = catalog?.commands ?? []
@@ -2083,5 +2087,385 @@ describe('claude adapter', () => {
       trigger: 'manual',
       preTokens: 82000,
     })
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 子代理：帧来自锁定版本 2.1.330 的实测 stdout（__fixtures__/claude-subagent，已裁剪）
+// ---------------------------------------------------------------------------
+
+const SUBAGENT_FIXTURES = join(dirname(fileURLToPath(import.meta.url)), '__fixtures__', 'claude-subagent')
+const BG = {
+  tool: 'toolu_01B3WQEZgTR8KwuRCA3aw6Ru',
+  session: '22cc5738-0f84-4891-9947-7f08997a684e',
+  agent: 'af29c3813d35081d2',
+}
+const FG = {
+  tool: 'toolu_01U1fMNgKS9VPWSoemm9pKs3',
+  session: 'ec4c4e9f-b349-454d-b4ae-7ed629eb5d89',
+  agent: 'abc4b8fe0b44b28f8',
+}
+const STOP = {
+  tool: 'toolu_01HapyuAqTcxCCxa73fiwEAr',
+  session: 'b9439e92-4e6a-4bf2-9265-1b42f94d8890',
+  agent: 'a2a0cfb3093370522',
+}
+
+async function loadFrames(name: string): Promise<Record<string, unknown>[]> {
+  const text = await readFile(join(SUBAGENT_FIXTURES, `${name}.frames.jsonl`), 'utf8')
+  return text
+    .split('\n')
+    .filter(line => line.trim().length > 0)
+    .map(line => JSON.parse(line) as Record<string, unknown>)
+}
+
+/** 在第一个 result 帧之后切开：前半段是用户轮次，后半段是后台子代理跑完后的帧。 */
+function splitAtFirstResult(
+  frames: Record<string, unknown>[],
+): [Record<string, unknown>[], Record<string, unknown>[]] {
+  const index = frames.findIndex(frame => frame['type'] === 'result')
+  return [frames.slice(0, index + 1), frames.slice(index + 1)]
+}
+
+interface FakeSession {
+  fake: FakeChild
+  adapter: ReturnType<typeof createClaudeAdapter>
+  controller: AbortController
+  iterator: AsyncIterator<AdapterEvent>
+}
+
+async function startFakeSession(configDir?: string, fake = createFakeChild()): Promise<FakeSession> {
+  const adapter = createClaudeAdapter({ env: process.env, spawn: () => fake.child, contextUsageTimeoutMs: 20 })
+  const controller = new AbortController()
+  await adapter.start({
+    chatId: 'abcdefghijkl',
+    cwd: process.cwd(),
+    mode: 'default',
+    runtime: fakeRuntime(configDir ?? join(tmpdir(), 'claude-adapter-missing-config')),
+    signal: controller.signal,
+  })
+  return { fake, adapter, controller, iterator: adapter.events()[Symbol.asyncIterator]() }
+}
+
+async function stopFakeSession(session: FakeSession): Promise<void> {
+  session.controller.abort()
+  await session.adapter.close().catch(() => undefined)
+}
+
+function emitAll(fake: FakeChild, frames: Record<string, unknown>[]): void {
+  for (const frame of frames) fake.emitFrame(frame)
+}
+
+function toolCallsOf(
+  events: AdapterEvent[],
+  id: string,
+): Array<Extract<AdapterEvent, { type: 'tool_call' }>> {
+  return byType(events, 'tool_call').filter(event => event.id === id)
+}
+
+function interruptFrames(fake: FakeChild): Record<string, unknown>[] {
+  return fake.frames.filter(
+    frame =>
+      frame['type'] === 'control_request' &&
+      (frame['request'] as Record<string, unknown> | undefined)?.['subtype'] === 'interrupt',
+  )
+}
+
+describe('claude adapter：子代理', () => {
+  it('后台子代理：启动后卡片保持 running（带 childRef），task_notification 收尾为 succeeded；引擎自发轮次补 turn_started', async () => {
+    const session = await startFakeSession()
+    try {
+      const [turnFrames, laterFrames] = splitAtFirstResult(await loadFrames('bg'))
+      await session.adapter.send({ text: 'go', attachments: [] })
+      emitAll(session.fake, turnFrames)
+      const first = await collectUntil(session.iterator, event => event.type === 'turn_finished')
+      const childRef = `${BG.session}:${BG.agent}`
+
+      const launched = toolCallsOf(first, BG.tool)
+      expect(launched.map(event => event.status)).toEqual(['started', 'running', 'running'])
+      expect(launched[0]?.childRef).toBeUndefined()
+      expect(launched[1]).toMatchObject({ name: 'Agent', kind: 'task', childRef })
+      expect(launched[1]?.detail).toMatchObject({ description: 'slow count', subagentType: 'general-purpose' })
+      // async_launched 的 tool_result 不是结束：没有 succeeded，也不把内部元数据当输出。
+      expect(launched[2]).toMatchObject({ status: 'running', childRef })
+      expect(launched[2]?.output).toBeUndefined()
+      for (const event of launched) {
+        expect(chatToolCallEventSchema.safeParse(event).success).toBe(true)
+      }
+      expect(byType(first, 'turn_started')).toHaveLength(1)
+      expect(byType(first, 'turn_finished')[0]?.state).toBe('completed')
+
+      emitAll(session.fake, laterFrames)
+      const second = await collectUntil(session.iterator, event => event.type === 'turn_finished')
+      const later = toolCallsOf(second, BG.tool)
+      // task_progress 节流后刷新父卡摘要。
+      expect(
+        later.some(event => event.status === 'running' && event.summary.includes('Running Wait 20 seconds')),
+      ).toBe(true)
+      const done = later.filter(event => event.status !== 'running')
+      expect(done).toHaveLength(1)
+      expect(done[0]).toMatchObject({ status: 'succeeded', childRef, durationMs: 41179 })
+      expect(done[0]?.output).toContain('`hello.txt` has 3 lines')
+      expect(done[0]?.summary).toBe('委派子任务 slow count')
+      // 后台子代理的内部工具调用挂在父卡下。
+      expect(
+        byType(second, 'tool_call').some(event => event.parentId === BG.tool && event.name === 'Bash'),
+      ).toBe(true)
+
+      // 主会话空闲时 CLI 自发的一轮：补发 turn_started，result(origin task-notification) 正常收尾。
+      const starts = byType(second, 'turn_started')
+      expect(starts).toHaveLength(1)
+      expect(starts[0]?.turnId).not.toBe(byType(first, 'turn_started')[0]?.turnId)
+      const startIndex = second.indexOf(starts[0]!)
+      const messageIndex = second.findIndex(
+        event => event.type === 'assistant_message' && event.text === 'FINISHED 3',
+      )
+      expect(startIndex).toBeGreaterThanOrEqual(0)
+      expect(messageIndex).toBeGreaterThan(startIndex)
+      expect(byType(second, 'turn_finished')[0]).toMatchObject({
+        turnId: starts[0]?.turnId,
+        state: 'completed',
+      })
+    } finally {
+      await stopFakeSession(session)
+    }
+  })
+
+  it('前台子代理：task_started 起带 childRef，忽略其 task_notification，以 tool_result 为准', async () => {
+    const session = await startFakeSession()
+    try {
+      await session.adapter.send({ text: 'go', attachments: [] })
+      emitAll(session.fake, await loadFrames('fg'))
+      const events = await collectUntil(session.iterator, event => event.type === 'turn_finished')
+      const childRef = `${FG.session}:${FG.agent}`
+      const calls = toolCallsOf(events, FG.tool)
+      expect(calls[0]?.status).toBe('started')
+      expect(calls[1]).toMatchObject({ status: 'running', childRef })
+      const finals = calls.filter(event => event.status === 'succeeded' || event.status === 'failed')
+      expect(finals).toHaveLength(1)
+      expect(calls.at(-1)).toBe(finals[0])
+      expect(finals[0]).toMatchObject({ status: 'succeeded', childRef })
+      expect(finals[0]?.output).toContain('hello.txt has 3 lines')
+      expect(byType(events, 'turn_started')).toHaveLength(1)
+      expect(byType(events, 'turn_finished')[0]?.state).toBe('completed')
+    } finally {
+      await stopFakeSession(session)
+    }
+  })
+
+  it('stop_task 停止的后台子代理收尾为 failed，并保留 childRef', async () => {
+    const session = await startFakeSession()
+    try {
+      const [turnFrames, laterFrames] = splitAtFirstResult(await loadFrames('stoptask'))
+      await session.adapter.send({ text: 'go', attachments: [] })
+      emitAll(session.fake, turnFrames)
+      await collectUntil(session.iterator, event => event.type === 'turn_finished')
+      emitAll(session.fake, laterFrames)
+      const events = await collectUntil(session.iterator, event => event.type === 'turn_finished')
+      const done = toolCallsOf(events, STOP.tool).filter(event => event.status !== 'running')
+      expect(done).toHaveLength(1)
+      expect(done[0]).toMatchObject({
+        status: 'failed',
+        output: '子代理已停止',
+        childRef: `${STOP.session}:${STOP.agent}`,
+      })
+      expect(byType(events, 'turn_started')).toHaveLength(1)
+    } finally {
+      await stopFakeSession(session)
+    }
+  })
+
+  it('对账：后台子代理从 background_tasks_changed 消失且没有通知，延迟后按 task_updated 状态收尾', async () => {
+    const session = await startFakeSession()
+    try {
+      const [turnFrames] = splitAtFirstResult(await loadFrames('bg'))
+      await session.adapter.send({ text: 'go', attachments: [] })
+      emitAll(session.fake, turnFrames)
+      await collectUntil(session.iterator, event => event.type === 'turn_finished')
+      session.fake.emitFrame({
+        type: 'system',
+        subtype: 'task_updated',
+        task_id: BG.agent,
+        patch: { status: 'completed', end_time: 1 },
+        session_id: BG.session,
+      })
+      session.fake.emitFrame({
+        type: 'system',
+        subtype: 'background_tasks_changed',
+        tasks: [],
+        session_id: BG.session,
+      })
+      const events = await collectUntil(
+        session.iterator,
+        event => event.type === 'tool_call' && event.id === BG.tool,
+      )
+      expect(toolCallsOf(events, BG.tool)[0]).toMatchObject({
+        status: 'succeeded',
+        childRef: `${BG.session}:${BG.agent}`,
+      })
+    } finally {
+      await stopFakeSession(session)
+    }
+  })
+
+  it('空闲时 interrupt 不发原生请求（否则会静默杀掉后台子代理），有活动轮次时照常发', async () => {
+    const session = await startFakeSession()
+    try {
+      const [turnFrames] = splitAtFirstResult(await loadFrames('bg'))
+      await session.adapter.send({ text: 'go', attachments: [] })
+      emitAll(session.fake, turnFrames)
+      await collectUntil(session.iterator, event => event.type === 'turn_finished')
+
+      await session.adapter.interrupt()
+      expect(interruptFrames(session.fake)).toHaveLength(0)
+
+      await session.adapter.send({ text: 'again', attachments: [] })
+      await session.adapter.interrupt()
+      expect(interruptFrames(session.fake)).toHaveLength(1)
+    } finally {
+      await stopFakeSession(session)
+    }
+  })
+
+  it('后台子代理仍在运行时 close 先发 interrupt 再关 stdin，进程退出后卡片收尾为 failed', async () => {
+    const fake = createFakeChild()
+    const stdin = fake.child.stdin as unknown as PassThrough
+    stdin.resume()
+    let interruptsAtEnd = -1
+    Object.assign(fake.child, { exitCode: null })
+    stdin.on('finish', () => {
+      interruptsAtEnd = interruptFrames(fake).length
+      Object.assign(fake.child, { exitCode: 0 })
+      setImmediate(() => fake.child.emit('close', 0, null))
+    })
+    const session = await startFakeSession(undefined, fake)
+    try {
+      const [turnFrames] = splitAtFirstResult(await loadFrames('bg'))
+      await session.adapter.send({ text: 'go', attachments: [] })
+      emitAll(fake, turnFrames)
+      await collectUntil(session.iterator, event => event.type === 'turn_finished')
+
+      const closing = session.adapter.close()
+      const request = await waitFor(() => interruptFrames(fake)[0], 2_000, 'close interrupt')
+      fake.emitFrame({
+        type: 'control_response',
+        response: { subtype: 'success', request_id: request['request_id'], response: {} },
+      })
+      await closing
+      expect(interruptsAtEnd).toBe(1)
+
+      const rest: AdapterEvent[] = []
+      for (;;) {
+        const next = await withTimeout(session.iterator.next(), 1_000)
+        if (next.done === true) break
+        rest.push(next.value)
+      }
+      const done = toolCallsOf(rest, BG.tool)
+      expect(done).toHaveLength(1)
+      expect(done[0]).toMatchObject({ status: 'failed', childRef: `${BG.session}:${BG.agent}` })
+    } finally {
+      await stopFakeSession(session)
+    }
+  })
+
+  it('childHistory：解析转录为纯文本消息（合并同一 message.id、tool_use 一行摘要、丢弃 thinking）', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'claude-child-'))
+    const subagentsDir = join(dir, 'projects', '-tmp-probe-cwd-bg', BG.session, 'subagents')
+    await mkdir(subagentsDir, { recursive: true })
+    await mkdir(join(dir, 'projects', '-other-project'), { recursive: true })
+    await copyFile(
+      join(SUBAGENT_FIXTURES, `agent-${BG.agent}.jsonl`),
+      join(subagentsDir, `agent-${BG.agent}.jsonl`),
+    )
+    const session = await startFakeSession(dir)
+    try {
+      const result = await session.adapter.childHistory!({ childRef: `${BG.session}:${BG.agent}` })
+      expect(result.nextCursor).toBeUndefined()
+      for (const message of result.messages) {
+        expect(chatMessageSchema.safeParse(message).success).toBe(true)
+      }
+      expect(result.messages.map(message => message.role)).toEqual([
+        'user',
+        'assistant',
+        'assistant',
+        'assistant',
+      ])
+      expect(result.messages[0]).toMatchObject({
+        id: 'fb990687-ee18-4fa9-8e22-4aa9c1e65163',
+        at: '2026-11-22T11:18:33.328Z',
+      })
+      expect(result.messages[0]?.text).toMatch(/^Run the Bash command `sleep 20 && wc -l hello.txt`/)
+      expect(result.messages[1]?.text).toBe('[Bash] 运行命令 sleep 20 && wc -l hello.txt')
+      expect(result.messages[2]?.text).toBe('[Read] 读取文件 /tmp/probe/cwd-bg/hello.txt')
+      // thinking 行与文本行共享 message.id：合并为一条，id 取首行 uuid，只留文本。
+      expect(result.messages[3]?.id).toBe('8df4f814-3d6b-4b6d-b0fa-4c28f8f13d8a')
+      expect(result.messages[3]?.text).toMatch(/^`hello.txt` has 3 lines/)
+      expect(result.messages[3]?.text).not.toContain("I'm checking")
+      expect(JSON.stringify(result.messages)).not.toContain('blob text should be skipped')
+    } finally {
+      await stopFakeSession(session)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('childHistory：按 50 条分页（数字偏移游标），拒绝不安全或不存在的 childRef', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'claude-child-'))
+    const agentId = 'a0123456789abcdef'
+    const subagentsDir = join(dir, 'projects', '-slug', BG.session, 'subagents')
+    await mkdir(subagentsDir, { recursive: true })
+    const lines: unknown[] = [
+      {
+        type: 'user',
+        uuid: 'u-0',
+        timestamp: '2026-11-22T10:00:00.000Z',
+        message: { role: 'user', content: '任务' },
+      },
+    ]
+    for (let index = 1; index <= 60; index += 1) {
+      lines.push({
+        type: 'assistant',
+        uuid: `a-${index}`,
+        timestamp: '2026-11-22T10:00:01.000Z',
+        message: { id: `msg_${index}`, role: 'assistant', content: [{ type: 'text', text: `第 ${index} 步` }] },
+      })
+      lines.push({
+        type: 'user',
+        uuid: `r-${index}`,
+        timestamp: '2026-11-22T10:00:02.000Z',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `t-${index}`, content: 'ok' }] },
+      })
+    }
+    await writeFile(
+      join(subagentsDir, `agent-${agentId}.jsonl`),
+      `${lines.map(line => JSON.stringify(line)).join('\n')}\nnot json\n`,
+    )
+    const session = await startFakeSession(dir)
+    try {
+      const childRef = `${BG.session}:${agentId}`
+      const page1 = await session.adapter.childHistory!({ childRef })
+      expect(page1.messages).toHaveLength(50)
+      expect(page1.nextCursor).toBe('50')
+      expect(page1.messages[0]).toMatchObject({ role: 'user', text: '任务' })
+      const page2 = await session.adapter.childHistory!({ childRef, cursor: page1.nextCursor! })
+      expect(page2.messages).toHaveLength(11)
+      expect(page2.nextCursor).toBeUndefined()
+      expect(page2.messages.at(-1)?.text).toBe('第 60 步')
+
+      for (const bad of [
+        '../../etc/passwd',
+        `${BG.session}:../../../x`,
+        `${BG.session}:a0123456789abcdef/../x`,
+        `../${BG.session.slice(3)}:${agentId}`,
+        BG.session,
+      ]) {
+        await expect(session.adapter.childHistory!({ childRef: bad })).rejects.toThrow(/无效的子会话引用/)
+      }
+      await expect(
+        session.adapter.childHistory!({ childRef: `${BG.session}:afedcba9876543210` }),
+      ).rejects.toThrow(/子会话记录不存在/)
+    } finally {
+      await stopFakeSession(session)
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
