@@ -1,9 +1,9 @@
-import type { ChatBlobRef } from '@starhive/protocol'
+import type { ChatBlobRef, ChatCatalogFeature } from '@starhive/protocol'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { CHAT_UI } from '../../copy'
-import { createChatState, type ChatToolItem } from '../../state/chatStore'
+import { chatReducer, createChatState, type ChatToolItem } from '../../state/chatStore'
 import { ChatView } from './ChatView'
 import { ContextRing } from './ContextRing'
 import { MessageList } from './MessageList'
@@ -84,6 +84,7 @@ describe('chat.v3 展示组件', () => {
     const { container } = render(
       <MessageList
         v3
+        features={new Set<ChatCatalogFeature>(['subagents'])}
         items={[
           tool({
             id: 'parent',
@@ -115,6 +116,7 @@ describe('chat.v3 展示组件', () => {
     render(
       <MessageList
         v3
+        features={new Set<ChatCatalogFeature>(['reasoningEnd'])}
         items={[
           {
             kind: 'reasoning',
@@ -128,6 +130,194 @@ describe('chat.v3 展示组件', () => {
       />,
     )
     expect(screen.getByText(CHAT_UI.reasoned(6))).toBeInTheDocument()
+  })
+
+  it('catalog 没有 subagents 时子调用平铺显示，不折叠进父卡', () => {
+    const { container } = render(
+      <MessageList
+        v3
+        features={new Set<ChatCatalogFeature>()}
+        items={[
+          tool({ id: 'parent', toolId: 'parent', name: 'Task', toolKind: 'task', summary: '子代理 explorer' }),
+          tool({
+            id: 'child',
+            toolId: 'child',
+            name: 'Read',
+            toolKind: 'read',
+            parentId: 'parent',
+            summary: '读取 Router.tsx',
+          }),
+        ]}
+      />,
+    )
+    expect(screen.getByText('读取 Router.tsx')).toBeInTheDocument()
+    expect(container.querySelector('.ctool-children')).toBeNull()
+  })
+
+  it('没有 reasoningEnd 能力时不显示真实思考时长', () => {
+    render(
+      <MessageList
+        v3
+        features={new Set<ChatCatalogFeature>()}
+        items={[
+          {
+            kind: 'reasoning',
+            id: 'r1',
+            text: '先看刷新逻辑',
+            draft: false,
+            blockId: 'b1',
+            durationMs: 6200,
+          },
+        ]}
+      />,
+    )
+    expect(screen.queryByText(CHAT_UI.reasoned(6))).not.toBeInTheDocument()
+  })
+
+  it('tool_output 只在 catalog 含 toolOutput 时追加到工具卡输出', () => {
+    const item = tool({
+      id: 'bash',
+      toolId: 'bash',
+      name: 'Bash',
+      toolKind: 'shell',
+      summary: '运行命令 pnpm test',
+      streamOutput: 'ok\ndone',
+    })
+    const { rerender } = render(<MessageList v3 features={new Set<ChatCatalogFeature>(['toolOutput'])} items={[item]} />)
+    fireEvent.click(screen.getByRole('button', { name: /运行命令 pnpm test/ }))
+    expect(screen.getByText(/ok\s+done/)).toBeInTheDocument()
+
+    rerender(<MessageList v3 features={new Set<ChatCatalogFeature>()} items={[item]} />)
+    expect(screen.queryByText(/ok\s+done/)).not.toBeInTheDocument()
+  })
+
+  it('没有 compaction 能力时压缩线不显示', () => {
+    const { container } = render(
+      <MessageList
+        v3
+        features={new Set<ChatCatalogFeature>()}
+        items={[{ kind: 'compaction', id: 'c1', phase: 'completed', trigger: 'auto' }]}
+      />,
+    )
+    expect(container.querySelector('.ccompact')).toBeNull()
+  })
+
+  it('edit/plan 与 question 请求不出现通用审批按钮，只显示不可操作提示', () => {
+    let state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'claude', mode: 'default' })
+    state = chatReducer(state, {
+      type: 'event',
+      seq: 1,
+      event: {
+        type: 'approval_req',
+        requestId: 'edit-1',
+        kind: 'edit',
+        tool: 'Edit',
+        summary: '修改文件',
+        choices: ['once', 'reject'],
+        proposal: {
+          proposalId: 'p-1',
+          path: '/r/a.ts',
+          added: 1,
+          removed: 0,
+          preview: '+x',
+          baseState: 'present',
+          editable: true,
+        },
+      },
+    })
+    render(
+      <ChatView
+        state={state}
+        connectionOpen
+        deviceOnline
+        synced
+        v3
+        catalog={{
+          configRev: 1,
+          features: ['usage', 'todo'],
+          commands: [],
+          models: [],
+          current: { model: 'claude-sonnet' },
+          agents: [],
+          skills: [],
+          mcp: [],
+        }}
+        catalogStatus="ready"
+        attachments={[]}
+        submittingApproval={null}
+        onAttach={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+        onSend={vi.fn()}
+        onInterrupt={vi.fn()}
+        onDecide={vi.fn()}
+        onSetMode={vi.fn()}
+        onOpenDiff={vi.fn()}
+      />,
+    )
+    expect(screen.getByText(CHAT_UI.unsupportedInteraction)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: CHAT_UI.approvalChoices.once })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: CHAT_UI.approvalChoices.reject })).not.toBeInTheDocument()
+  })
+
+  it('todo / usage / compaction 仅在 catalog 公布对应能力时显示', () => {
+    let state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'claude', mode: 'default' })
+    state = chatReducer(state, {
+      type: 'event',
+      seq: 1,
+      event: { type: 'todo', items: [{ text: '跑全量测试', status: 'in_progress' }] },
+    })
+    state = chatReducer(state, {
+      type: 'event',
+      seq: 2,
+      event: { type: 'usage', context: { usedTokens: 52000, limitTokens: 200000 } },
+    })
+    state = chatReducer(state, {
+      type: 'event',
+      seq: 3,
+      event: { type: 'compaction', phase: 'completed', trigger: 'auto' },
+    })
+
+    const props = {
+      state,
+      connectionOpen: true,
+      deviceOnline: true,
+      synced: true,
+      v3: true,
+      catalogStatus: 'ready' as const,
+      attachments: [],
+      submittingApproval: null,
+      onAttach: vi.fn(),
+      onRemoveAttachment: vi.fn(),
+      onSend: vi.fn(),
+      onInterrupt: vi.fn(),
+      onDecide: vi.fn(),
+      onSetMode: vi.fn(),
+      onOpenDiff: vi.fn(),
+    }
+    const emptyCatalog = {
+      configRev: 1,
+      features: [] as string[],
+      commands: [],
+      models: [{ id: 'claude-sonnet', label: 'Claude Sonnet', contextWindow: 200000 }],
+      current: { model: 'claude-sonnet' },
+      agents: [],
+      skills: [],
+      mcp: [],
+    }
+    const { container, rerender } = render(<ChatView {...props} catalog={emptyCatalog} />)
+    expect(screen.queryByText(CHAT_UI.todoTitle(0, 1))).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: CHAT_UI.contextTitle })).not.toBeInTheDocument()
+    expect(container.querySelector('.ccompact')).toBeNull()
+
+    rerender(
+      <ChatView
+        {...props}
+        catalog={{ ...emptyCatalog, features: ['todo', 'usage', 'compaction'] }}
+      />,
+    )
+    expect(screen.getByText(CHAT_UI.todoTitle(0, 1))).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: CHAT_UI.contextTitle })).toBeInTheDocument()
+    expect(container.querySelector('.ccompact')).not.toBeNull()
   })
 
   it('完整输出按块加载显示进度，取消后回到按钮', async () => {

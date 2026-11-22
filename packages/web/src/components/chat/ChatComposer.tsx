@@ -47,6 +47,8 @@ export interface ChatComposerProps {
   contextLimit?: number
   /** chat.v3：输入 `/mcp` 或 `/skills` 时打开只读抽屉。 */
   onOpenSheet?: (kind: CatalogSheetKind) => void
+  /** catalog.features 允许的抽屉；未列出的命令不拦截。 */
+  sheetKinds?: readonly CatalogSheetKind[]
 }
 
 function attachmentLabel(attachment: ChatAttachment): string {
@@ -86,7 +88,11 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
     // 第一批没有完整斜杠菜单；只接管两个只读 catalog 入口。
     const sheet: CatalogSheetKind | null =
       value === '/mcp' ? 'mcp' : value === '/skills' ? 'skills' : null
-    if (sheet !== null && props.onOpenSheet !== undefined) {
+    if (
+      sheet !== null &&
+      props.onOpenSheet !== undefined &&
+      (props.sheetKinds ?? []).includes(sheet)
+    ) {
       props.onOpenSheet(sheet)
       setText('')
       return

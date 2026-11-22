@@ -1,7 +1,9 @@
 import {
+  CHAT_CATALOG_FEATURES,
   CHAT_ENGINE_MODES,
   type ChatApprovalDecision,
   type ChatAttachment,
+  type ChatCatalogFeature,
   type ChatCatalogResponse,
   type ChatEngine,
   type ChatErrorKind,
@@ -11,7 +13,12 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CHAT_UI, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
-import { pendingApprovals, recentlyExpiredApproval, type ChatState } from '../../state/chatStore'
+import {
+  isGenericApprovalRequest,
+  pendingApprovals,
+  recentlyExpiredApproval,
+  type ChatState,
+} from '../../state/chatStore'
 import { ApprovalBar } from './ApprovalBar'
 import { CatalogSheet, type CatalogSheetKind } from './CatalogSheet'
 import { ChatComposer } from './ChatComposer'
@@ -19,6 +26,20 @@ import type { PendingChatImage } from './chatImages'
 import { MessageList } from './MessageList'
 import type { BlobLoader } from './ToolBlobOutput'
 import { TodoBar } from './TodoBar'
+
+const KNOWN_CATALOG_FEATURES = new Set<string>(CHAT_CATALOG_FEATURES)
+
+function catalogFeatureSet(
+  catalog: ChatCatalogResponse | null | undefined,
+  enabled: boolean,
+): ReadonlySet<ChatCatalogFeature> {
+  if (!enabled || catalog === null || catalog === undefined) return new Set()
+  return new Set(
+    catalog.features.filter((feature): feature is ChatCatalogFeature =>
+      KNOWN_CATALOG_FEATURES.has(feature),
+    ),
+  )
+}
 
 /** chat.v3 协商结果：只有 ready 时才显示 v3 专属 UI。 */
 export type ChatCatalogStatus =
@@ -79,6 +100,7 @@ export function chatErrorText(kind: ChatErrorKind): string {
 export function ChatView(props: ChatViewProps): ReactNode {
   const { state } = props
   const v3 = props.v3 === true
+  const features = catalogFeatureSet(props.catalog, v3)
   const [sheet, setSheet] = useState<CatalogSheetKind | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const itemCount = state.items.length
@@ -91,7 +113,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
   }, [signature])
 
   const offline = !props.connectionOpen || !props.deviceOnline
-  const pending = pendingApprovals(state)
+  const pending = pendingApprovals(state).filter(entry => isGenericApprovalRequest(entry.request))
   const expired = recentlyExpiredApproval(state)
   const busy = state.turnState === 'running'
   const modes = CHAT_ENGINE_MODES[state.engine as ChatEngine]?.modes ?? []
@@ -106,6 +128,10 @@ export function ChatView(props: ChatViewProps): ReactNode {
     ? currentModel?.label ?? currentModelId ?? undefined
     : undefined
   const contextLimit = currentModel?.contextWindow
+  const sheetKinds: CatalogSheetKind[] = []
+  if (features.has('mcpStatus')) sheetKinds.push('mcp')
+  if (features.has('skills')) sheetKinds.push('skills')
+  const activeSheet = sheet !== null && sheetKinds.includes(sheet) ? sheet : null
 
   return (
     <div className="chat-view">
@@ -156,6 +182,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
             loadImage={props.loadImage}
             {...(v3 && props.loadBlob !== undefined ? { loadBlob: props.loadBlob } : {})}
             v3={v3}
+            features={features}
           />
         )}
         {busy && state.items.length === 0 ? (
@@ -165,7 +192,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
           </div>
         ) : null}
       </div>
-      {v3 && state.todo !== undefined ? <TodoBar todo={state.todo} /> : null}
+      {features.has('todo') && state.todo !== undefined ? <TodoBar todo={state.todo} /> : null}
       <ApprovalBar
         approvals={pending}
         expired={expired}
@@ -191,14 +218,17 @@ export function ChatView(props: ChatViewProps): ReactNode {
         onInterrupt={props.onInterrupt}
         onSetMode={props.onSetMode}
         {...(modelLabel === undefined ? {} : { modelLabel })}
-        {...(v3 && state.usage !== undefined ? { usage: state.usage } : {})}
+        {...(features.has('usage') && state.usage !== undefined ? { usage: state.usage } : {})}
         {...(contextLimit === undefined ? {} : { contextLimit })}
-        {...(v3 && props.catalog !== null && props.catalog !== undefined
-          ? { onOpenSheet: (kind: CatalogSheetKind) => setSheet(kind) }
+        {...(sheetKinds.length > 0
+          ? {
+              onOpenSheet: (kind: CatalogSheetKind) => setSheet(kind),
+              sheetKinds,
+            }
           : {})}
       />
-      {v3 && props.catalog !== null && props.catalog !== undefined ? (
-        <CatalogSheet kind={sheet} catalog={props.catalog} onClose={() => setSheet(null)} />
+      {props.catalog !== null && props.catalog !== undefined ? (
+        <CatalogSheet kind={activeSheet} catalog={props.catalog} onClose={() => setSheet(null)} />
       ) : null}
     </div>
   )
