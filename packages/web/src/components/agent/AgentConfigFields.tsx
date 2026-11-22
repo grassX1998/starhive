@@ -1,8 +1,8 @@
 import type {
   AgentConfigSecretStatus,
   AgentConfigValue,
-  ChatEngine,
   EngineUseMap,
+  ManagedEngine,
 } from '@starhive/protocol'
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 
@@ -10,6 +10,7 @@ import { AGENT_UI, basename, relativeTime } from '../../copy'
 import { Icon, type IconName } from '../../icons'
 import {
   ENGINE_LABEL,
+  ENGINES,
   MODEL_ALIASES,
   TOOL_KEYS,
   type EffectiveMode,
@@ -623,13 +624,13 @@ export interface CompatView {
 export function EngineRow(props: {
   itemKey: string
   engines: EngineUseMap
-  compat: Record<ChatEngine, CompatView>
+  compat: Record<ManagedEngine, CompatView>
   disabled: boolean
-  onToggle: (engine: ChatEngine) => void
+  onToggle: (engine: ManagedEngine) => void
 }): ReactNode {
   return (
     <div className="engs" role="group" aria-label="在这些引擎中使用">
-      {(Object.keys(ENGINE_LABEL) as ChatEngine[]).map(engine => {
+      {ENGINES.map(engine => {
         const compat = props.compat[engine]
         const enabled = props.engines[engine].enabled
         const confirmed = props.engines[engine].confirmed === true
@@ -685,12 +686,12 @@ export function EngineRow(props: {
 
 export function CompatCard(props: {
   kind: 'skill' | 'mcp' | 'agent'
-  compat: Record<ChatEngine, CompatView>
+  compat: Record<ManagedEngine, CompatView>
   engines: EngineUseMap
   editable: boolean
   onChoose: (choice: 'instr' | 'off' | 'reset') => void
 }): ReactNode {
-  const bad = (Object.keys(ENGINE_LABEL) as ChatEngine[]).filter(
+  const bad = ENGINES.filter(
     engine => props.compat[engine].level !== 'full',
   )
   if (bad.length === 0) return null

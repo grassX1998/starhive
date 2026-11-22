@@ -1,4 +1,5 @@
 import type {
+  ChatEngine,
   DeviceCap,
   DeviceSummary,
   ExecExitReason,
@@ -16,11 +17,13 @@ import { deviceHasCap } from '@starhive/protocol'
  * 界面文字里不得出现 connGen / configRev / phase / updateId / channel 等内部字段名。
  */
 
-export const KIND_LABEL: Record<SessionKind, string> = {
+/** 会话类型与图形对话引擎的显示名（agy 只是对话引擎，不是终端会话类型）。 */
+export const KIND_LABEL: Record<SessionKind | ChatEngine, string> = {
   shell: 'Shell',
   codex: 'Codex',
   claude: 'Claude',
   opencode: 'OpenCode',
+  agy: 'Antigravity',
 }
 
 export const KIND_DESCRIPTION: Record<SessionKind, string> = {
@@ -915,6 +918,11 @@ export const CHAT_MODE_LABELS: Record<string, Record<string, string>> = {
     build: '构建',
     plan: '规划',
   },
+  agy: {
+    default: '询问',
+    'accept-edits': '自动接受编辑',
+    plan: '只规划',
+  },
 }
 
 export const APPEARANCE_UI = {
@@ -1365,6 +1373,8 @@ export const AGENT_UI = {
       'claude.mcp.cwd-ignored': 'Claude 不支持单独的工作目录，Claude 对话里会忽略这一项',
       'codex.mcp.sse-unsupported': 'Codex 不支持旧式 SSE 连接，这个服务在 Codex 对话里不可用',
       'opencode.mcp.sse-unsupported': 'OpenCode 不支持旧式 SSE 连接，这个服务在 OpenCode 对话里不可用',
+      'agy.mcp.sse-unsupported': 'Antigravity 不支持旧式 SSE 连接，这个服务在 Antigravity 对话里不可用',
+      'agy.unsupported': 'Antigravity 对话暂不使用这一项',
     } as Record<string, string>,
   },
 
