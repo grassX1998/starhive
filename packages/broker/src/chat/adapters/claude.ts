@@ -27,6 +27,7 @@ import type {
   EngineAdapter,
   EngineStartOptions,
   EngineRuntime,
+  SendPayload,
 } from '../contracts.js'
 
 /**
@@ -244,7 +245,10 @@ class ClaudeEngineAdapter implements EngineAdapter {
     return this.buildCatalog()
   }
 
-  async send(text: string, attachments: ChatAttachment[]): Promise<void> {
+  async send(payload: SendPayload): Promise<void> {
+    // 第二批只接线接口签名；命令/mention/排队语义由 Claude 适配器车道实现。
+    const text = payload.text
+    const attachments = payload.attachments ?? []
     if (this.closed) throw new Error('claude adapter is closed')
     if (this.child === null) throw new Error('claude adapter is not started')
     if (this.activeTurn !== null) throw new Error('claude adapter already has an active turn')

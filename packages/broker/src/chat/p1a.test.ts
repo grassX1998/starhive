@@ -11,13 +11,7 @@ import { silentLogger } from '../log.js'
 import { delay, waitFor } from '../test-helpers.js'
 import { startAgentHost, type AgentHostHandle } from './agent-host.js'
 import { AsyncQueue } from './async-queue.js'
-import type {
-  AdapterEvent,
-  AgentRuntimeProvider,
-  EngineAdapter,
-  EngineAdapterFactory,
-  EngineStartOptions,
-} from './contracts.js'
+import { AdapterConfirmError, type AdapterEvent, type AgentRuntimeProvider, type EngineAdapter, type EngineAdapterFactory, type EngineStartOptions } from './contracts.js'
 import type { AgentHostLaunchInput, AgentHostLauncher } from './launcher.js'
 import {
   appendChatEvents,
@@ -162,7 +156,8 @@ class FlakyAnswerAdapter implements EngineAdapter {
 
   async answer(): Promise<void> {
     this.answerCount += 1
-    if (this.answerCount === 1) throw new Error('native answer failed')
+    // V4：确定未发出 → host 恢复 pending，可重试。
+    if (this.answerCount === 1) throw new AdapterConfirmError('not-sent', 'native answer failed')
     this.queue.push({ type: 'turn_finished', turnId: 'turn-flaky', state: 'completed' })
   }
 

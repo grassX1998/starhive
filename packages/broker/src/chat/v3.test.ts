@@ -8,7 +8,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   chatApprovalRequestEventSchema,
   chatEventSchemaV2,
-  type ChatApprovalKind,
   type ChatEngine,
   type ChatStreamEvent,
 } from '@starhive/protocol'
@@ -513,7 +512,7 @@ describe('chat.v3 上行约束与消息幂等', () => {
     expect(userMessages[0]).toContain('"id":"m')
   })
 
-  it('v3 command 命中 denylist 直接拒绝；未接线能力不静默降级为 prompt', async () => {
+  it('v3 命令：denylist/类型化 op 拒绝，声明支持后命令与 shell 正常执行；缺能力不降级', async () => {
     const root = await newRoot()
     const frames: Frame[] = []
     const manager = makeManager(root, new RealLauncher(createStubAdapter), frames)
@@ -535,20 +534,88 @@ describe('chat.v3 上行约束与消息幂等', () => {
     await expect(
       manager.dispatch('chat.send', {
         chatId,
-        clientMessageId: 'cmd-2',
+        clientMessageId: 'cmd-model',
+        input: { kind: 'command', name: 'model' },
+        clientProto: 3,
+      }),
+    ).rejects.toThrow(/界面操作/)
+
+    await manager.dispatch('chat.send', {
+      chatId,
+      clientMessageId: 'cmd-2',
+      input: { kind: 'command', name: 'review' },
+      clientProto: 3,
+    })
+    await waitFor(
+      () =>
+        frames.find(
+          frame =>
+            frame.chatId === chatId &&
+            frame.event.type === 'message' &&
+            frame.event.message.text === '/review',
+        ),
+      5_000,
+      'command message',
+    )
+
+    await manager.dispatch('chat.send', {
+      chatId,
+      clientMessageId: 'shell-1',
+      input: { kind: 'shell', command: 'ls' },
+      clientProto: 3,
+    })
+    await waitFor(
+      () =>
+        frames.find(
+          frame =>
+            frame.chatId === chatId &&
+            frame.event.type === 'message' &&
+            frame.event.message.text === '!ls',
+        ),
+      5_000,
+      'shell message',
+    )
+
+    // 未声明 commands/shell/mentions 的适配器：拒绝对应字段，不静默降级成 prompt。
+    const bare = makeManager(root, new RealLauncher(engine => new PlainAdapter(engine)), frames)
+    await bare.start()
+    const created = (await bare.dispatch('chat.create', {
+      engine: 'claude',
+      cwd: root,
+    })) as { chatId: string }
+    await expect(
+      bare.dispatch('chat.send', {
+        chatId: created.chatId,
+        clientMessageId: 'bare-cmd',
         input: { kind: 'command', name: 'review' },
         clientProto: 3,
       }),
-    ).rejects.toThrow(/后续批次/)
-
+    ).rejects.toThrow(/不支持命令/)
     await expect(
-      manager.dispatch('chat.send', {
-        chatId,
-        clientMessageId: 'shell-1',
+      bare.dispatch('chat.send', {
+        chatId: created.chatId,
+        clientMessageId: 'bare-shell',
         input: { kind: 'shell', command: 'ls' },
         clientProto: 3,
       }),
-    ).rejects.toThrow(/后续批次/)
+    ).rejects.toThrow(/不支持 shell/)
+    await expect(
+      bare.dispatch('chat.send', {
+        chatId: created.chatId,
+        clientMessageId: 'bare-mention',
+        input: { kind: 'prompt', text: '看看', mentions: [{ path: 'a.ts' }] },
+        clientProto: 3,
+      }),
+    ).rejects.toThrow(/不支持 mentions/)
+    await expect(
+      bare.dispatch('chat.send', {
+        chatId: created.chatId,
+        clientMessageId: 'bare-queue',
+        input: { kind: 'prompt', text: '排队' },
+        delivery: 'queue',
+        clientProto: 3,
+      }),
+    ).rejects.toThrow(/不支持 queue/)
   })
 
   it('clientProto:2 不能处理 v3 专属的 edit 审批（不消费）', async () => {
@@ -562,14 +629,24 @@ describe('chat.v3 上行约束与消息幂等', () => {
     })) as { chatId: string }
     await manager.dispatch('chat.send', { chatId, text: 'go' })
 
-    // 等 host 把 edit 审批写进日志后取 requestId。
-    const requestId = await waitFor(
+    // 等 host 把 edit 审批写进日志后取 requestId 与 proposalId。
+    const edit = await waitFor(
       async () => {
         const raw = await readFile(chatPaths(root, chatId).eventsPath, 'utf8').catch(() => '')
         for (const line of raw.split('\n')) {
           if (!line.includes('"kind":"edit"')) continue
-          const parsed = JSON.parse(line) as { event?: { requestId?: unknown } }
-          if (typeof parsed.event?.requestId === 'string') return parsed.event.requestId
+          const parsed = JSON.parse(line) as {
+            event?: { requestId?: unknown; proposal?: { proposalId?: unknown } }
+          }
+          if (
+            typeof parsed.event?.requestId === 'string' &&
+            typeof parsed.event.proposal?.proposalId === 'string'
+          ) {
+            return {
+              requestId: parsed.event.requestId,
+              proposalId: parsed.event.proposal.proposalId,
+            }
+          }
         }
         return undefined
       },
@@ -580,16 +657,17 @@ describe('chat.v3 上行约束与消息幂等', () => {
     await expect(
       manager.dispatch('chat.approve', {
         chatId,
-        requestId,
+        requestId: edit.requestId,
         decision: 'once',
         clientProto: 2,
       }),
     ).rejects.toThrow(/chat\.v3/)
 
-    // 请求未被消费：v3 窗口还能处理。
+    // 请求未被消费：v3 窗口还能处理（提案未变化，正常接受）。
     await manager.dispatch('chat.approve', {
       chatId,
-      requestId,
+      requestId: edit.requestId,
+      proposalId: edit.proposalId,
       decision: 'once',
       clientProto: 3,
     })
@@ -599,7 +677,7 @@ describe('chat.v3 上行约束与消息幂等', () => {
           frame =>
             frame.chatId === chatId &&
             frame.event.type === 'approval_res' &&
-            frame.event.requestId === requestId &&
+            frame.event.requestId === edit.requestId &&
             frame.event.status === 'decided',
         ),
       5_000,
@@ -663,14 +741,24 @@ class EditApprovalAdapter implements EngineAdapter {
   async send(): Promise<void> {
     const id = `turn-${++this.turn}`
     this.queue.push({ type: 'turn_started', turnId: id })
-    // 第一批不会真正产生 edit 审批；这里用 cast 构造 pending 以验证 clientProto 门控。
+    // 第二批：edit 审批必须带 proposal，host 才会生成可审阅的卡片。
     this.queue.push({
       type: 'approval',
       nativeRef: `native-${id}`,
-      kind: 'edit' as unknown as ChatApprovalKind,
+      kind: 'edit',
       tool: 'Edit',
       summary: '修改文件',
       choices: ['once', 'reject'],
+      proposal: {
+        path: 'stub-edit.txt',
+        tool: 'Edit',
+        added: 1,
+        removed: 0,
+        patch: '+new line\n',
+        preview: '+new line',
+        baseState: 'absent',
+        editable: true,
+      },
     })
   }
 

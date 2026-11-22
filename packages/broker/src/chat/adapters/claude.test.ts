@@ -743,9 +743,9 @@ describe('claude adapter', () => {
     const sessionEvents = await collectUntil(iterator, event => event.type === 'engine_session')
     expect(byType(sessionEvents, 'engine_session')[0]?.resumeId).toBe('sess-fake-1')
 
-    await harness.adapter.send('请处理', [
+    await harness.adapter.send({ text: '请处理', attachments: [
       { kind: 'selection', path: 'src/app.ts', startLine: 3, endLine: 5, text: 'const value = 1' },
-    ])
+    ] })
     const events = await collectUntil(iterator, event => event.type === 'turn_finished')
 
     const started = byType(events, 'turn_started')
@@ -819,7 +819,7 @@ describe('claude adapter', () => {
     const harness = await createHarness()
     await startAdapter(harness)
     const iterator = harness.adapter.events()[Symbol.asyncIterator]()
-    await harness.adapter.send('APPROVALS', [])
+    await harness.adapter.send({ text: 'APPROVALS', attachments: [] })
 
     const first = await collectUntil(iterator, event => event.type === 'approval')
     const approval1 = byType(first, 'approval')[0]
@@ -872,7 +872,7 @@ describe('claude adapter', () => {
     const harness = await createHarness()
     await startAdapter(harness)
     const iterator = harness.adapter.events()[Symbol.asyncIterator]()
-    await harness.adapter.send('SCOPES', [])
+    await harness.adapter.send({ text: 'SCOPES', attachments: [] })
 
     const first = await collectUntil(iterator, event => event.type === 'approval')
     const approval = byType(first, 'approval')[0]
@@ -896,7 +896,7 @@ describe('claude adapter', () => {
     const harness = await createHarness()
     await startAdapter(harness)
     const iterator = harness.adapter.events()[Symbol.asyncIterator]()
-    await harness.adapter.send('SUPPRESS', [])
+    await harness.adapter.send({ text: 'SUPPRESS', attachments: [] })
 
     const events = await collectUntil(iterator, event => event.type === 'approval')
     const approval = byType(events, 'approval')[0]
@@ -1006,7 +1006,7 @@ describe('claude adapter', () => {
       'set_permission_mode frame',
     )
 
-    await harness.adapter.send('INTERRUPT', [])
+    await harness.adapter.send({ text: 'INTERRUPT', attachments: [] })
     await collectUntil(iterator, event => event.type === 'text_delta')
     await harness.adapter.interrupt()
     const finished = await collectUntil(iterator, event => event.type === 'turn_finished')
@@ -1044,7 +1044,7 @@ describe('claude adapter', () => {
     const harness = await createHarness()
     await startAdapter(harness)
     const iterator = harness.adapter.events()[Symbol.asyncIterator]()
-    await harness.adapter.send('EXIT', [])
+    await harness.adapter.send({ text: 'EXIT', attachments: [] })
     const events = await collectUntil(iterator, event => event.type === 'exited')
 
     const errors = byType(events, 'error')
@@ -1108,7 +1108,7 @@ describe('claude adapter', () => {
     const harness = await createHarness()
     await startAdapter(harness)
     const iterator = harness.adapter.events()[Symbol.asyncIterator]()
-    await harness.adapter.send('CATALOG', [])
+    await harness.adapter.send({ text: 'CATALOG', attachments: [] })
     const events = await collectUntil(iterator, event => event.type === 'turn_finished')
     const catalogs = byType(events, 'catalog')
     const latest = catalogs.at(-1)?.catalog
@@ -1120,7 +1120,7 @@ describe('claude adapter', () => {
     const harness = await createHarness()
     await startAdapter(harness)
     const iterator = harness.adapter.events()[Symbol.asyncIterator]()
-    await harness.adapter.send('THINKING', [])
+    await harness.adapter.send({ text: 'THINKING', attachments: [] })
     const events = await collectUntil(iterator, event => event.type === 'turn_finished')
 
     const deltas = byType(events, 'reasoning_delta')
@@ -1139,7 +1139,7 @@ describe('claude adapter', () => {
     const harness = await createHarness()
     await startAdapter(harness)
     const iterator = harness.adapter.events()[Symbol.asyncIterator]()
-    await harness.adapter.send('TOOLS', [])
+    await harness.adapter.send({ text: 'TOOLS', attachments: [] })
     const events = await collectUntil(iterator, event => event.type === 'turn_finished')
 
     const toolCalls = byType(events, 'tool_call')
@@ -1175,7 +1175,7 @@ describe('claude adapter', () => {
     const harness = await createHarness()
     await startAdapter(harness)
     const iterator = harness.adapter.events()[Symbol.asyncIterator]()
-    await harness.adapter.send('USAGE', [])
+    await harness.adapter.send({ text: 'USAGE', attachments: [] })
     const events = await collectUntil(iterator, event => event.type === 'turn_finished')
 
     const usage = byType(events, 'usage')[0]
@@ -1207,7 +1207,7 @@ describe('claude adapter', () => {
     const harness = await createHarness({ contextUsage: 'none', contextUsageTimeoutMs: 120 })
     await startAdapter(harness)
     const iterator = harness.adapter.events()[Symbol.asyncIterator]()
-    await harness.adapter.send('USAGE', [])
+    await harness.adapter.send({ text: 'USAGE', attachments: [] })
     const events = await collectUntil(iterator, event => event.type === 'turn_finished')
 
     const usage = byType(events, 'usage')[0]
@@ -1220,7 +1220,7 @@ describe('claude adapter', () => {
     const harness = await createHarness({ contextUsage: 'error', contextUsageTimeoutMs: 500 })
     await startAdapter(harness)
     const iterator = harness.adapter.events()[Symbol.asyncIterator]()
-    await harness.adapter.send('USAGE', [])
+    await harness.adapter.send({ text: 'USAGE', attachments: [] })
     const events = await collectUntil(iterator, event => event.type === 'turn_finished')
 
     const usage = byType(events, 'usage')[0]
@@ -1232,7 +1232,7 @@ describe('claude adapter', () => {
     const harness = await createHarness()
     await startAdapter(harness)
     const iterator = harness.adapter.events()[Symbol.asyncIterator]()
-    await harness.adapter.send('COMPACT', [])
+    await harness.adapter.send({ text: 'COMPACT', attachments: [] })
     const events = await collectUntil(iterator, event => event.type === 'turn_finished')
 
     expect(byType(events, 'compaction')).toEqual([
@@ -1248,7 +1248,7 @@ describe('claude adapter', () => {
     const harness = await createHarness()
     await startAdapter(harness)
     const iterator = harness.adapter.events()[Symbol.asyncIterator]()
-    await harness.adapter.send('MODEL', [])
+    await harness.adapter.send({ text: 'MODEL', attachments: [] })
     const events = await collectUntil(
       iterator,
       event => event.type === 'model_changed' && event.model === 'group/flash',

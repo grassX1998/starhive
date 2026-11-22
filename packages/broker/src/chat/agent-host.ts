@@ -1,27 +1,38 @@
+import { createHash } from 'node:crypto'
 import { readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { connect, type Socket } from 'node:net'
-import { join } from 'node:path'
+import { isAbsolute, join, resolve as resolvePath } from 'node:path'
 
 import {
   HOST_PROTO,
   MAX_APPROVAL_REQUEST_BYTES,
+  MAX_CHAT_INTERACTION_EVENT_BYTES,
   MAX_CHAT_TEXT_CHARS,
   MAX_PENDING_APPROVALS,
   CHAT_CATALOG_FEATURES,
+  chatAnswerBodySchema,
   chatApproveV3BodySchema,
   chatIdSchema,
+  chatQuestionRequestEventSchema,
+  chatQueueEditBodySchema,
   chatSendBodySchema,
   chatSendV3BodySchema,
   chatSetModeBodySchema,
+  chatSetModelBodySchema,
   isChatCommandDenied,
   isChatModeFor,
   type ChatApprovalDecision,
   type ChatAttachment,
   type ChatBlobRef,
   type ChatCatalogCurrent,
+  type ChatCatalogModel,
   type ChatCatalogResponse,
   type ChatEngine,
   type ChatMode,
+  type ChatQuestion,
+  type ChatQuestionRequestEvent,
+  type ChatSendDelivery,
+  type ChatSendV3Body,
   type ChatStreamEvent,
   type ChatSummary,
   type ErrorCode,
@@ -39,14 +50,20 @@ import {
   type HostLockFile,
 } from './approvals.js'
 import { prepareImageAttachments } from './images.js'
-import type {
-  AdapterCatalog,
-  AdapterEvent,
-  AdapterHostApi,
-  EngineAdapter,
-  EngineAdapterFactory,
-  EngineRuntime,
-  EngineRuntimeUnavailable,
+import {
+  AdapterConfirmError,
+  type AdapterApprovalProposal,
+  type AdapterCatalog,
+  type AdapterEvent,
+  type AdapterHostApi,
+  type AdapterQuestionAnswer,
+  type EngineAdapter,
+  type EngineAdapterFactory,
+  type EngineRuntime,
+  type EngineRuntimeUnavailable,
+  type QueueEditRequest,
+  type SendPayload,
+  type SetModelRequest,
 } from './contracts.js'
 import { ChatOpError } from './errors.js'
 import {
@@ -74,6 +91,10 @@ import { chatSocketPath } from './socket-path.js'
 import { createEngineAdapter } from './adapters/index.js'
 import {
   MAX_SNAPSHOT_REPLAY_BYTES,
+  HOST_CAP_BLOB,
+  HOST_CAP_CATALOG,
+  HOST_CAP_INTERACTIONS2,
+  HOST_CAP_V3_EVENTS,
   decodeHostLines,
   encodeHostLine,
   isRecord,
@@ -110,17 +131,55 @@ export interface AgentHostHandle {
   readonly instance: string | null
 }
 
+interface PendingProposal {
+  proposalId: string
+  path: string
+  tool: string
+  baseState: 'absent' | 'present'
+  baseHash?: string
+  editable: boolean
+}
+
 interface PendingApproval {
   request: ChatApprovalRequestEvent
+  nativeRef: string
+  /** edit 提案的内部状态：客户端只回 proposalId，底稿哈希留在这里。 */
+  proposal?: PendingProposal
+}
+
+interface PendingQuestion {
+  request: ChatQuestionRequestEvent
   nativeRef: string
 }
 
 const HOST_LOCK_FILE = 'host.lock'
 const HOST_RECOVERY_NOTE = 'host 重启，请求已失效'
 const HOST_EXIT_NOTE = 'host 已退出'
+const PROPOSAL_BASE_CHANGED_NOTE = '文件已变化'
+const CONFIRM_UNKNOWN_NOTE = '结果未知'
 
 /** host 在 hello 里声明的能力；manager 据此决定 catalog 等 op 是否可用。 */
-const HOST_CAPS = ['catalog', 'blob', 'v3events'] as const
+const HOST_CAPS = [
+  HOST_CAP_CATALOG,
+  HOST_CAP_BLOB,
+  HOST_CAP_V3_EVENTS,
+  HOST_CAP_INTERACTIONS2,
+] as const
+
+/**
+ * V5 执行端校验：会改变模型/权限/会话状态的命令必须走类型化 op，不能在对话里直接执行。
+ * 与 `CHAT_COMMAND_DENYLIST`（账号/provider 类，broker 端生效）互补。
+ */
+export const CHAT_TYPED_OP_COMMANDS = new Set([
+  'model',
+  'models',
+  'permissions',
+  'permission',
+  'clear',
+  'mode',
+  'login',
+  'logout',
+])
 
 /** 终端专属命令（不属于对话命令，不进入 catalog）。 */
 const CHAT_TERMINAL_ONLY_COMMANDS = new Set(['terminal-setup', 'vim', 'emacs', 'keybindings'])
@@ -149,6 +208,7 @@ class AgentHostRuntime {
   private lastSeq = 0
   private instance = ''
   private pending = new Map<string, PendingApproval>()
+  private pendingQuestions = new Map<string, PendingQuestion>()
   private approvalCounter = 0
   private adapter: EngineAdapter | null = null
   private adapterStarted = false
@@ -221,6 +281,17 @@ class AgentHostRuntime {
       await appendChatEvents(this.options.root, meta.chatId, recovery.entries)
       for (const entry of recovery.entries) this.applyEvent(entry.seq, entry.event)
       this.publishMany(recovery.entries)
+    }
+
+    // 上个 host 遗留的问题卡同样失效：原生请求已随 host 退出，不自动重发。
+    for (const requestId of [...this.state.questions.keys()]) {
+      await this.record({
+        type: 'question_res',
+        requestId,
+        status: 'expired',
+        by: 'host',
+        summary: HOST_RECOVERY_NOTE,
+      })
     }
 
     meta.pendingNativeConfirms = recovery.pendingNativeConfirms
@@ -588,6 +659,12 @@ class AgentHostRuntime {
       case 'approval_cancelled':
         await this.expireByNativeRef(event.nativeRef, '引擎取消')
         return
+      case 'question':
+        await this.handleAdapterQuestion(event)
+        return
+      case 'question_cancelled':
+        await this.expireQuestionByNativeRef(event.nativeRef, '引擎取消')
+        return
       case 'assistant_message':
         await this.record(seq => ({
           type: 'message',
@@ -742,9 +819,65 @@ class AgentHostRuntime {
   private async handleAdapterApproval(approval: AdapterApprovalEvent): Promise<void> {
     if (this.state === null) return
     const requestId = nextApprovalRequestId(this.instance, ++this.approvalCounter)
+
+    if (approval.kind === 'plan') {
+      // 计划审阅留第三批：不让 plan 请求停在无解 pending。
+      await this.answerAdapter(approval.nativeRef, 'reject').catch(error =>
+        this.recordAnswerFailure(error),
+      )
+      await this.record({
+        type: 'notice',
+        level: 'warn',
+        code: 'plan_unsupported',
+        message: '计划审阅将在第三批提供，已拒绝该请求',
+      })
+      return
+    }
+
+    // chat.v3 第二批：edit 提案。缺提案时无法给出可审阅的卡片，直接按引擎不支持的
+    // 路径拒绝原生请求并写 notice，不留下无解 pending。
+    if (approval.kind === 'edit') {
+      if (approval.proposal === undefined) {
+        await this.answerAdapter(approval.nativeRef, 'reject').catch(error =>
+          this.recordAnswerFailure(error),
+        )
+        await this.record({
+          type: 'notice',
+          level: 'warn',
+          code: 'proposal_missing',
+          message: '编辑提案缺少底稿描述，已取消该请求',
+        })
+        return
+      }
+      const built = await this.buildProposalApproval(requestId, approval, approval.proposal)
+      if (
+        built === null ||
+        this.pending.size + this.pendingQuestions.size >= MAX_PENDING_APPROVALS ||
+        Buffer.byteLength(JSON.stringify(built.request), 'utf8') > MAX_APPROVAL_REQUEST_BYTES
+      ) {
+        await this.answerAdapter(approval.nativeRef, 'reject').catch(error =>
+          this.recordAnswerFailure(error),
+        )
+        await this.record({
+          type: 'notice',
+          level: 'warn',
+          code: 'proposal_rejected',
+          message: '编辑提案过大或待确认请求过多，已取消',
+        })
+        return
+      }
+      this.pending.set(requestId, {
+        request: built.request,
+        nativeRef: approval.nativeRef,
+        proposal: built.proposal,
+      })
+      await this.record(built.request)
+      return
+    }
+
     const request = fitApprovalRequest(requestId, approval)
     if (
-      this.state.pending.size >= MAX_PENDING_APPROVALS ||
+      this.pending.size + this.pendingQuestions.size >= MAX_PENDING_APPROVALS ||
       Buffer.byteLength(JSON.stringify(request), 'utf8') > MAX_APPROVAL_REQUEST_BYTES
     ) {
       // 超限/超长：仍写 req+res 以保持引用完整，但立即以 host 身份拒绝，pending 有界。
@@ -764,6 +897,177 @@ class AgentHostRuntime {
     }
     this.pending.set(requestId, { request, nativeRef: approval.nativeRef })
     await this.record(request)
+  }
+
+  /**
+   * 把 adapter 的提案描述转成协议 `approval_req{kind:'edit'}`：
+   * 完整 patch 存 blob 填 `patchRef`，preview 截断到事件 8 KiB 预算内；
+   * 底稿哈希留 host 内部（客户端只回 proposalId）。
+   */
+  private async buildProposalApproval(
+    requestId: string,
+    approval: AdapterApprovalEvent,
+    source: AdapterApprovalProposal,
+  ): Promise<{ request: ChatApprovalRequestEvent; proposal: PendingProposal } | null> {
+    const proposalId = `${requestId}-p`
+    const path = source.path.slice(0, 2000)
+    const tool = source.tool.slice(0, 128)
+    let patchRef: ChatBlobRef | undefined
+    if (source.patch !== undefined && source.patch.length > 0) {
+      try {
+        patchRef = await this.putBlobToChat(
+          Buffer.from(source.patch, 'utf8'),
+          'text/x-diff; charset=utf-8',
+          { requestId },
+        )
+      } catch (error) {
+        this.logger.warn(`failed to store proposal patch as blob: ${(error as Error).message}`)
+      }
+    }
+    const baseHash =
+      source.baseState === 'present'
+        ? (source.baseHash ?? (await this.hashProposalBase(path)))
+        : undefined
+    const previewLimit = 4000
+    let preview = (source.preview ?? source.patch ?? '').slice(0, previewLimit)
+    const build = (): ChatApprovalRequestEvent => ({
+      type: 'approval_req',
+      requestId,
+      kind: 'edit',
+      tool,
+      summary: approval.summary.slice(0, 500) || '修改文件',
+      target: path,
+      choices: [...approval.choices],
+      proposal: {
+        proposalId,
+        path,
+        added: source.added,
+        removed: source.removed,
+        preview,
+        ...(patchRef !== undefined ? { patchRef } : {}),
+        baseState: source.baseState,
+        editable: source.editable,
+      },
+    })
+    let request = build()
+    while (
+      Buffer.byteLength(JSON.stringify(request), 'utf8') > MAX_APPROVAL_REQUEST_BYTES &&
+      preview.length > 0
+    ) {
+      preview = preview.slice(0, Math.floor(preview.length / 2))
+      request = build()
+    }
+    if (Buffer.byteLength(JSON.stringify(request), 'utf8') > MAX_APPROVAL_REQUEST_BYTES) {
+      return null
+    }
+    return {
+      request,
+      proposal: {
+        proposalId,
+        path,
+        tool,
+        baseState: source.baseState,
+        ...(baseHash !== undefined ? { baseHash } : {}),
+        editable: source.editable,
+      },
+    }
+  }
+
+  private proposalPath(path: string): string {
+    const cwd = this.meta?.cwd ?? process.cwd()
+    return isAbsolute(path) ? path : resolvePath(cwd, path)
+  }
+
+  private async hashProposalBase(path: string): Promise<string | undefined> {
+    try {
+      const data = await readFile(this.proposalPath(path))
+      return createHash('sha256').update(data).digest('hex')
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * 审批回传前重新比对磁盘底稿（存在性 + sha256）。失败时返回变化说明。
+   * `absent` 的提案要求文件仍不存在；`present` 要求文件存在且哈希一致。
+   */
+  private async proposalBaseChanged(proposal: PendingProposal): Promise<boolean> {
+    let exists = true
+    let hash: string | undefined
+    try {
+      const data = await readFile(this.proposalPath(proposal.path))
+      hash = createHash('sha256').update(data).digest('hex')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') exists = false
+      else return true
+    }
+    if (proposal.baseState === 'absent') return exists
+    if (!exists) return true
+    if (proposal.baseHash === undefined) return false
+    return hash !== proposal.baseHash
+  }
+
+  /** 超过 8 KiB / pending 上限的问题请求：取消原生请求并写有界 notice，不留无解 pending。 */
+  private async handleAdapterQuestion(
+    event: Extract<AdapterEvent, { type: 'question' }>,
+  ): Promise<void> {
+    if (this.adapter?.answerQuestion === undefined) {
+      await this.record({
+        type: 'notice',
+        level: 'warn',
+        code: 'question_unsupported',
+        message: '该引擎版本不支持问题卡，已取消该请求',
+      })
+      return
+    }
+    const requestId = nextApprovalRequestId(this.instance, ++this.approvalCounter)
+    const request: ChatQuestionRequestEvent = {
+      type: 'question_req',
+      requestId,
+      ownerRef: event.ownerRef,
+      questions: event.questions,
+    }
+    const overLimit =
+      this.pending.size + this.pendingQuestions.size >= MAX_PENDING_APPROVALS ||
+      Buffer.byteLength(JSON.stringify(request), 'utf8') > MAX_CHAT_INTERACTION_EVENT_BYTES ||
+      !chatQuestionRequestEventSchema.safeParse(request).success
+    if (overLimit) {
+      await this.cancelNativeQuestion(event.nativeRef)
+      await this.record({
+        type: 'notice',
+        level: 'warn',
+        code: 'question_rejected',
+        message: '问题请求过大或过多，已取消原生请求',
+      })
+      return
+    }
+    this.pendingQuestions.set(requestId, { request, nativeRef: event.nativeRef })
+    await this.record(request)
+  }
+
+  private async cancelNativeQuestion(nativeRef: string): Promise<void> {
+    const answerQuestion = this.adapter?.answerQuestion
+    if (answerQuestion === undefined) return
+    try {
+      await answerQuestion.call(this.adapter, nativeRef, { status: 'cancelled' })
+    } catch (error) {
+      this.logger.warn(`failed to cancel native question: ${(error as Error).message}`)
+    }
+  }
+
+  private async expireQuestionByNativeRef(nativeRef: string, note: string): Promise<void> {
+    for (const [requestId, entry] of this.pendingQuestions) {
+      if (entry.nativeRef !== nativeRef) continue
+      this.pendingQuestions.delete(requestId)
+      await this.record({
+        type: 'question_res',
+        requestId,
+        status: 'expired',
+        by: 'host',
+        summary: note,
+      })
+      return
+    }
   }
 
   private async expireByNativeRef(nativeRef: string, note: string): Promise<void> {
@@ -792,7 +1096,17 @@ class AgentHostRuntime {
         note: HOST_EXIT_NOTE,
       })
     }
+    for (const [requestId] of this.pendingQuestions) {
+      entries.push({
+        type: 'question_res',
+        requestId,
+        status: 'expired',
+        by: 'host',
+        summary: HOST_EXIT_NOTE,
+      })
+    }
     this.pending.clear()
+    this.pendingQuestions.clear()
     for (const event of entries) await this.record(event)
     if (this.state !== null && this.state.turnState === 'running') {
       await this.record({ type: 'turn_state', state: 'interrupted', reason: 'engine_exit' })
@@ -810,10 +1124,11 @@ class AgentHostRuntime {
   private async answerAdapter(
     nativeRef: string,
     decision: ChatApprovalDecision,
+    extra?: { editedText?: string; message?: string },
   ): Promise<void> {
     const adapter = this.adapter
     if (adapter === null) throw new Error('引擎运行时不可用')
-    await adapter.answer(nativeRef, decision)
+    await adapter.answer(nativeRef, decision, extra)
   }
 
   private async recordAnswerFailure(error: unknown): Promise<void> {
@@ -855,8 +1170,20 @@ class AgentHostRuntime {
           await this.opApprove(body)
           this.respond(id, {})
           return
+        case 'answer':
+          await this.opAnswer(body)
+          this.respond(id, {})
+          return
         case 'setMode':
           await this.opSetMode(body)
+          this.respond(id, {})
+          return
+        case 'setModel':
+          await this.opSetModel(body)
+          this.respond(id, {})
+          return
+        case 'queueEdit':
+          await this.opQueueEdit(body)
           this.respond(id, {})
           return
         case 'close':
@@ -896,47 +1223,45 @@ class AgentHostRuntime {
     // clientProto 缺省视为 2；v3 形状的请求只有协商 chat.v3 的 Web 才会发出。
     const clientProto = body.clientProto === 3 ? 3 : 2
 
-    let text: string
-    let rawAttachments: ChatAttachment[] | undefined
-    let clientMessageId: string | undefined
+    let payload: SendPayload
+    let displayText: string
     if ('input' in body || 'clientMessageId' in body) {
       if (clientProto === 2) {
         throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3，不能使用 v3 发送形状')
       }
       const parsed = chatSendV3BodySchema.safeParse({ chatId: this.meta.chatId, ...body })
       if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.send body')
-      if (parsed.data.delivery !== undefined || parsed.data.revertVersion !== undefined) {
-        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '第一批暂不支持 delivery / revertVersion')
-      }
-      const input = parsed.data.input
-      if (input.kind === 'command') {
-        // V5 执行端校验：黑名单命令必须在 broker 端拒绝，不能只靠 Web 隐藏按钮。
-        if (isChatCommandDenied(input.name)) {
-          throw new ChatOpError('BAD_REQUEST', `命令 /${input.name} 不允许在对话中执行`)
-        }
-        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '命令执行将在后续批次提供')
-      }
-      if (input.kind === 'shell') {
-        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', 'shell 输入将在后续批次提供')
-      }
-      if (input.mentions !== undefined && input.mentions.length > 0) {
-        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', 'mentions 将在后续批次提供')
-      }
-      text = input.text
-      rawAttachments = input.attachments
-      clientMessageId = parsed.data.clientMessageId
+      await this.ensureAdapterCatalog()
+      const features = new Set(this.adapterCatalog?.features ?? [])
+      const built = this.buildSendPayload(parsed.data, features)
+      payload = built.payload
+      displayText = built.displayText
     } else {
       const parsed = chatSendBodySchema.safeParse({ chatId: this.meta.chatId, ...body })
       if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.send body')
-      text = parsed.data.text
-      rawAttachments = parsed.data.attachments
+      payload = {
+        text: parsed.data.text,
+        ...(parsed.data.attachments !== undefined ? { attachments: parsed.data.attachments } : {}),
+      }
+      displayText = parsed.data.text
+    }
+
+    // OpenCode 有暂存回退时：v2 / 缺 revertVersion 的 v3 发送被拒，防止拿过期横幅提交。
+    // （协议暂无 REVERT_STAGED 错误码，用 CONFLICT 表达同一前置条件冲突。）
+    const revert = this.state?.revert
+    if (revert?.staged === true) {
+      const supplied = isRecord(body) && typeof body.revertVersion === 'number' ? body.revertVersion : undefined
+      if (clientProto === 2 || supplied !== revert.version) {
+        throw new ChatOpError('CONFLICT', '存在暂存回退：发送必须携带当前 revertVersion')
+      }
     }
 
     // 幂等：同 (chatId, clientMessageId) 重试同内容不重复发送；内容不同返回 CONFLICT。
+    const clientMessageId = payload.clientMessageId
     if (clientMessageId !== undefined) {
       const existing = this.state?.messages.find(item => item.clientMessageId === clientMessageId)
       if (existing !== undefined) {
-        if (existing.text !== text) {
+        if (existing.text !== displayText) {
           throw new ChatOpError('CONFLICT', `clientMessageId ${clientMessageId} 已用于不同内容`)
         }
         return
@@ -946,16 +1271,25 @@ class AgentHostRuntime {
     if (this.adapter === null) {
       throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
     }
-    if (this.state !== null && this.state.turnState === 'running') {
+    // 无 delivery（普通发送）仍要求空闲；排队/插话/立即发送允许运行中提交。
+    if (payload.delivery === undefined && this.state !== null && this.state.turnState === 'running') {
       throw new ChatOpError('CHAT_BUSY', '对话正在生成中')
     }
+    const rawAttachments = payload.attachments
     const attachments =
       rawAttachments === undefined ? undefined : await prepareImageAttachments(rawAttachments)
+    const outgoing: SendPayload = {
+      ...payload,
+      ...(attachments !== undefined && attachments.length > 0
+        ? { attachments }
+        : { attachments: undefined }),
+    }
+    if (outgoing.attachments === undefined) delete outgoing.attachments
     await this.record(seq => ({
       type: 'message',
       message: {
         role: 'user',
-        text,
+        text: displayText,
         at: nowIso(),
         id: `m${seq}`,
         ...(clientMessageId !== undefined ? { clientMessageId } : {}),
@@ -965,7 +1299,7 @@ class AgentHostRuntime {
       },
     }))
     try {
-      await this.adapter.send(text, attachments ?? [])
+      await this.adapter.send(outgoing)
     } catch (error) {
       await this.record({
         type: 'error',
@@ -973,6 +1307,95 @@ class AgentHostRuntime {
         message: `发送失败：${(error as Error).message}`,
       })
       throw new ChatOpError('INTERNAL', (error as Error).message)
+    }
+  }
+
+  /**
+   * V5 执行端校验：把 v3 输入转成适配器载荷，并按适配器 catalog 能力门控。
+   * 未声明能力时拒绝对应字段（UNSUPPORTED_BY_DEVICE），不静默降级成普通 prompt。
+   */
+  private buildSendPayload(
+    input: ChatSendV3Body,
+    features: ReadonlySet<string>,
+  ): { payload: SendPayload; displayText: string } {
+    const base = {
+      ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
+      clientMessageId: input.clientMessageId,
+    }
+    if (input.delivery !== undefined) {
+      const required: Partial<Record<ChatSendDelivery, string>> = {
+        queue: 'queue',
+        steer: 'steer',
+        interrupt: 'interrupt',
+      }
+      const feature = required[input.delivery]
+      if (feature === undefined) {
+        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', `delivery ${input.delivery} 尚未对外公布`)
+      }
+      if (!features.has(feature)) {
+        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', `该引擎不支持 ${input.delivery} 发送`)
+      }
+    }
+    if (input.input.kind === 'prompt') {
+      const mentions = input.input.mentions
+      if (mentions !== undefined && mentions.length > 0 && !features.has('mentions')) {
+        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持 mentions')
+      }
+      // prompt 首字符是 `/` 或 `!` 时按纯文本处理：这里直接作为 text，不当作命令。
+      return {
+        payload: {
+          ...base,
+          text: input.input.text,
+          ...(input.input.attachments !== undefined ? { attachments: input.input.attachments } : {}),
+          ...(mentions !== undefined && mentions.length > 0 ? { mentions } : {}),
+        },
+        displayText: input.input.text,
+      }
+    }
+    if (input.input.kind === 'command') {
+      const name = input.input.name
+      if (isChatCommandDenied(name)) {
+        throw new ChatOpError('BAD_REQUEST', `命令 /${name} 不允许在对话中执行`)
+      }
+      if (CHAT_TYPED_OP_COMMANDS.has(name.toLowerCase())) {
+        throw new ChatOpError(
+          'BAD_REQUEST',
+          `命令 /${name} 会改变模型/权限/会话状态，请使用界面操作`,
+        )
+      }
+      if (!features.has('commands')) {
+        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持命令执行')
+      }
+      const displayText = `/${name}${input.input.args !== undefined ? ` ${input.input.args}` : ''}`
+      return {
+        payload: {
+          ...base,
+          text: '',
+          command: {
+            name,
+            ...(input.input.args !== undefined ? { args: input.input.args } : {}),
+          },
+        },
+        displayText,
+      }
+    }
+    if (!features.has('shell')) {
+      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持 shell 输入')
+    }
+    return {
+      payload: { ...base, text: '', shell: { command: input.input.command } },
+      displayText: `!${input.input.command}`,
+    }
+  }
+
+  private async ensureAdapterCatalog(): Promise<void> {
+    if (this.adapterCatalog !== null) return
+    const adapter = this.adapter
+    if (adapter?.catalog === undefined) return
+    try {
+      this.adapterCatalog = await adapter.catalog()
+    } catch (error) {
+      this.logger.warn(`adapter catalog failed: ${(error as Error).message}`)
     }
   }
 
@@ -994,14 +1417,28 @@ class AgentHostRuntime {
     let requestId: string
     let decision: ChatApprovalDecision
     let note: string | undefined
-    if (clientProto === 3 || 'message' in body || 'edited' in body || 'nextMode' in body) {
+    let proposalId: string | undefined
+    let editedText: string | undefined
+    const v3Shape =
+      clientProto === 3 ||
+      'message' in body ||
+      'edited' in body ||
+      'proposalId' in body ||
+      'nextMode' in body
+    if (v3Shape) {
       const parsed = chatApproveV3BodySchema.safeParse({ chatId: this.meta.chatId, ...body })
       if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.approve body')
-      if (parsed.data.edited !== undefined || parsed.data.nextMode !== undefined) {
-        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '编辑后接受 / 计划批准将在后续批次提供')
+      if (clientProto === 2) {
+        // V1 上行约束：v2 窗口不得使用 v3 专属字段。
+        throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
+      }
+      if (parsed.data.nextMode !== undefined) {
+        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '计划批准将在第三批提供')
       }
       requestId = parsed.data.requestId
       decision = parsed.data.decision
+      proposalId = parsed.data.proposalId
+      editedText = parsed.data.edited?.text
       if (parsed.data.message !== undefined) note = parsed.data.message.slice(0, MAX_CHAT_TEXT_CHARS)
     } else {
       const input = body as unknown as ChatApproveInput
@@ -1024,6 +1461,28 @@ class AgentHostRuntime {
       // 非法 choice 不消费。
       throw new ChatOpError('BAD_REQUEST', `decision ${decision} is not offered`)
     }
+
+    // 单次提案审阅（V4）：proposalId 必须匹配；编辑后接受只在 editable:true 时允许。
+    if (entry.proposal !== undefined) {
+      if (proposalId === undefined || proposalId !== entry.proposal.proposalId) {
+        throw new ChatOpError('APPROVAL_STALE', '提案已变化，请刷新后重试')
+      }
+      if (editedText !== undefined) {
+        if (!entry.proposal.editable) {
+          throw new ChatOpError('BAD_REQUEST', '该提案不允许编辑后接受')
+        }
+        if (decision === 'reject') {
+          throw new ChatOpError('BAD_REQUEST', '拒绝时不能携带编辑内容')
+        }
+      }
+      // 回传 allow 前重新比对底稿：变了就作废旧请求，尝试重新提案。
+      if (decision !== 'reject' && (await this.proposalBaseChanged(entry.proposal))) {
+        await this.expireApproval(requestId, entry, PROPOSAL_BASE_CHANGED_NOTE)
+        await this.reproposeAfterBaseChange(requestId, entry)
+        return
+      }
+    }
+
     // 先同步消费，保证并发决定只有第一个生效。
     this.pending.delete(requestId)
     if (this.meta !== null) {
@@ -1032,18 +1491,27 @@ class AgentHostRuntime {
     }
     try {
       // 只有原生回传成功后才写 approval_res(decided) 并 ACK。
-      await this.answerAdapter(entry.nativeRef, decision)
+      await this.answerAdapter(entry.nativeRef, decision, {
+        ...(editedText !== undefined ? { editedText } : {}),
+        ...(note !== undefined ? { message: note } : {}),
+      })
     } catch (error) {
-      // 原生回传失败：请求并未被消费——恢复 pending（用户可重试）并清掉未确认标记。
-      this.pending.set(requestId, entry)
-      if (this.meta !== null) {
-        this.meta.pendingNativeConfirms = this.meta.pendingNativeConfirms.filter(
-          item => item !== requestId,
-        )
-        await this.persistMetaInBarrier()
+      await this.clearNativeConfirm(requestId)
+      // 确定未发出：恢复 pending，用户可重试；可能已送达：记 expired，不自动重发。
+      if (error instanceof AdapterConfirmError && error.delivery === 'not-sent') {
+        this.pending.set(requestId, entry)
+        await this.recordAnswerFailure(error)
+        throw new ChatOpError('INTERNAL', `审批回传失败：${(error as Error).message}`)
       }
-      await this.recordAnswerFailure(error)
-      throw new ChatOpError('INTERNAL', `审批回传失败：${(error as Error).message}`)
+      await this.record({
+        type: 'approval_res',
+        requestId,
+        status: 'expired',
+        by: 'host',
+        note: CONFIRM_UNKNOWN_NOTE,
+        ...this.requestKindField(entry.request),
+      })
+      return
     }
     await this.record({
       type: 'approval_res',
@@ -1052,25 +1520,118 @@ class AgentHostRuntime {
       decision,
       by: 'user',
       ...(note !== undefined && decision === 'reject' ? { note } : {}),
+      ...this.requestKindField(entry.request),
     })
-    if (this.meta !== null) {
-      this.meta.pendingNativeConfirms = this.meta.pendingNativeConfirms.filter(
-        item => item !== requestId,
-      )
-      await this.persistMetaInBarrier()
+    await this.clearNativeConfirm(requestId)
+  }
+
+  private requestKindField(request: ChatApprovalRequestEvent): { requestKind?: 'edit' | 'plan' } {
+    return request.kind === 'edit' || request.kind === 'plan'
+      ? { requestKind: request.kind }
+      : {}
+  }
+
+  private async clearNativeConfirm(requestId: string): Promise<void> {
+    if (this.meta === null) return
+    this.meta.pendingNativeConfirms = this.meta.pendingNativeConfirms.filter(
+      item => item !== requestId,
+    )
+    await this.persistMetaInBarrier()
+  }
+
+  private async expireApproval(
+    requestId: string,
+    entry: PendingApproval,
+    note: string,
+  ): Promise<void> {
+    this.pending.delete(requestId)
+    await this.record({
+      type: 'approval_res',
+      requestId,
+      status: 'expired',
+      by: 'host',
+      note,
+      ...this.requestKindField(entry.request),
+    })
+  }
+
+  /**
+   * 底稿变化后尝试重新提案（V4）：适配器实现 `repropose` 且返回新提案时，用新
+   * requestId / proposalId 重新发起；否则写 notice，明确不自动重发。
+   */
+  private async reproposeAfterBaseChange(
+    previousRequestId: string,
+    entry: PendingApproval,
+  ): Promise<void> {
+    const adapter = this.adapter
+    const repropose = adapter?.repropose
+    let proposal: AdapterApprovalProposal | null = null
+    if (repropose !== undefined) {
+      try {
+        proposal = await repropose.call(adapter, entry.nativeRef)
+      } catch (error) {
+        this.logger.warn(`adapter repropose failed: ${(error as Error).message}`)
+      }
     }
+    if (this.state === null || proposal === null) {
+      await this.record({
+        type: 'notice',
+        level: 'warn',
+        code: 'proposal_base_changed',
+        message: '文件已变化，原修改提案已失效，请重新发起',
+      })
+      return
+    }
+    if (this.state.pending.size + this.state.questions.size >= MAX_PENDING_APPROVALS) {
+      await this.record({
+        type: 'notice',
+        level: 'warn',
+        code: 'proposal_base_changed',
+        message: '文件已变化且待确认请求过多，请稍后重新发起',
+      })
+      return
+    }
+    const requestId = nextApprovalRequestId(this.instance, ++this.approvalCounter)
+    const approval: AdapterApprovalEvent = {
+      type: 'approval',
+      nativeRef: entry.nativeRef,
+      kind: 'edit',
+      tool: entry.proposal?.tool ?? entry.request.tool,
+      summary: entry.request.summary,
+      choices: [...entry.request.choices],
+      proposal,
+    }
+    const built = await this.buildProposalApproval(requestId, approval, proposal)
+    if (built === null) {
+      await this.record({
+        type: 'notice',
+        level: 'warn',
+        code: 'proposal_base_changed',
+        message: '新提案过大，已取消；请重新发起',
+      })
+      return
+    }
+    this.pending.set(requestId, {
+      request: built.request,
+      nativeRef: entry.nativeRef,
+      proposal: built.proposal,
+    })
+    await this.record(built.request)
+    this.logger.debug(`reproposed edit approval ${previousRequestId} -> ${requestId}`)
   }
 
   private async opSetMode(body: unknown): Promise<void> {
     if (this.meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.setMode body')
+    const clientProto = body.clientProto === 3 ? 3 : 2
     const parsed = chatSetModeBodySchema.safeParse({ chatId: this.meta.chatId, ...body })
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.setMode body')
     const mode = parsed.data.mode
     if (!isChatModeFor(this.meta.engine, mode)) {
       throw new ChatOpError('BAD_REQUEST', `mode ${mode} is not supported by ${this.meta.engine}`)
     }
-    if (this.state !== null && this.state.turnState !== 'idle') {
+    // V6：v3 放开运行中切换（按适配器原生语义即时或下一轮生效）；v2 仍要求空闲。
+    if (clientProto !== 3 && this.state !== null && this.state.turnState !== 'idle') {
       throw new ChatOpError('CHAT_BUSY', '仅空闲时才能切换模式')
     }
     if (this.adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
@@ -1080,6 +1641,157 @@ class AgentHostRuntime {
     if (this.state !== null) this.state.mode = mode
     await this.persistMetaInBarrier()
     await this.record({ type: 'mode_changed', mode })
+  }
+
+  /** V6：只允许本对话 catalog 目录内的模型；失败不改 current。 */
+  private async opSetModel(body: unknown): Promise<void> {
+    if (this.meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
+    if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.setModel body')
+    if (body.clientProto !== 3) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
+    }
+    const parsed = chatSetModelBodySchema.safeParse({ chatId: this.meta.chatId, ...body })
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.setModel body')
+    const adapter = this.adapter
+    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+    if (adapter.setModel === undefined) {
+      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持切换模型')
+    }
+    const target = this.catalogModels().find(model => model.id === parsed.data.model)
+    if (target === undefined) {
+      throw new ChatOpError('BAD_REQUEST', '模型不在本对话的目录内')
+    }
+    if (
+      parsed.data.variant !== undefined &&
+      target.variants !== undefined &&
+      !target.variants.includes(parsed.data.variant)
+    ) {
+      throw new ChatOpError('BAD_REQUEST', 'variant 不在该模型允许的取值内')
+    }
+    if (
+      parsed.data.effort !== undefined &&
+      target.efforts !== undefined &&
+      !target.efforts.includes(parsed.data.effort)
+    ) {
+      throw new ChatOpError('BAD_REQUEST', 'effort 不在该模型允许的取值内')
+    }
+    if (parsed.data.thinking === true && target.thinking === false) {
+      throw new ChatOpError('BAD_REQUEST', '该模型不支持 thinking')
+    }
+    const request: SetModelRequest = {
+      model: parsed.data.model,
+      ...(parsed.data.variant !== undefined ? { variant: parsed.data.variant } : {}),
+      ...(parsed.data.effort !== undefined ? { effort: parsed.data.effort } : {}),
+      ...(parsed.data.thinking !== undefined ? { thinking: parsed.data.thinking } : {}),
+    }
+    await adapter.setModel(request)
+    await this.record({
+      type: 'model_changed',
+      model: request.model,
+      ...(request.variant !== undefined ? { variant: request.variant } : {}),
+      ...(request.effort !== undefined ? { effort: request.effort } : {}),
+      ...(request.thinking !== undefined ? { thinking: request.thinking } : {}),
+    })
+  }
+
+  /** V5：编辑排队项。host 校验 clientMessageId / version / op 能力后透传给适配器。 */
+  private async opQueueEdit(body: unknown): Promise<void> {
+    if (this.meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
+    if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.queueEdit body')
+    if (body.clientProto !== 3) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
+    }
+    const parsed = chatQueueEditBodySchema.safeParse({ chatId: this.meta.chatId, ...body })
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.queueEdit body')
+    const adapter = this.adapter
+    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+    if (adapter.queueEdit === undefined) {
+      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持编辑排队项')
+    }
+    const item = this.state?.queue?.items.find(
+      entry => entry.clientMessageId === parsed.data.clientMessageId,
+    )
+    if (item === undefined) {
+      throw new ChatOpError('NOT_FOUND', '排队项不存在或已送达')
+    }
+    if (item.version !== parsed.data.version) {
+      throw new ChatOpError('CONFLICT', '排队项版本已变化，请刷新后重试')
+    }
+    await this.ensureAdapterCatalog()
+    const features = new Set(this.adapterCatalog?.features ?? [])
+    if (parsed.data.op === 'replace') {
+      // V5：replace 在证明「原项已送达、替代项又送达」不会发生之前不公布（第三批）。
+      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', 'queueEdit replace 将在第三批提供')
+    }
+    if (parsed.data.op === 'cancel' && !features.has('queueCancel')) {
+      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持取消排队项')
+    }
+    if (parsed.data.op === 'steer' && !features.has('steer')) {
+      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持插话')
+    }
+    const request: QueueEditRequest = {
+      clientMessageId: parsed.data.clientMessageId,
+      version: parsed.data.version,
+      op: parsed.data.op,
+      ...(parsed.data.text !== undefined ? { text: parsed.data.text } : {}),
+    }
+    await adapter.queueEdit(request)
+  }
+
+  /** V4：问题卡回答（严格互斥联合）；单写者消费，第二窗口 APPROVAL_STALE。 */
+  private async opAnswer(body: unknown): Promise<void> {
+    if (this.meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
+    if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.answer body')
+    if (body.clientProto !== 3) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
+    }
+    const parsed = chatAnswerBodySchema.safeParse({ chatId: this.meta.chatId, ...body })
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.answer body')
+    const entry = this.pendingQuestions.get(parsed.data.requestId)
+    if (entry === undefined) {
+      throw new ChatOpError('APPROVAL_STALE', '问题已失效或已被回答')
+    }
+    const adapter = this.adapter
+    if (adapter === null || adapter.answerQuestion === undefined) {
+      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持回答问题')
+    }
+
+    let response: AdapterQuestionAnswer
+    let summary: string | undefined
+    if ('cancel' in parsed.data) {
+      response = { status: 'cancelled' }
+    } else {
+      const answers = validateQuestionAnswers(entry.request.questions, parsed.data.answers)
+      response = { status: 'answered', answers }
+      summary = summarizeQuestionAnswers(entry.request.questions, answers)
+    }
+
+    // 同步消费：并发窗口只有第一个生效。
+    this.pendingQuestions.delete(parsed.data.requestId)
+    try {
+      await adapter.answerQuestion(entry.nativeRef, response)
+    } catch (error) {
+      if (error instanceof AdapterConfirmError && error.delivery === 'not-sent') {
+        this.pendingQuestions.set(parsed.data.requestId, entry)
+        await this.recordAnswerFailure(error)
+        throw new ChatOpError('INTERNAL', `问题回答失败：${(error as Error).message}`)
+      }
+      await this.record({
+        type: 'question_res',
+        requestId: parsed.data.requestId,
+        status: 'expired',
+        by: 'host',
+        summary: CONFIRM_UNKNOWN_NOTE,
+      })
+      return
+    }
+    await this.record({
+      type: 'question_res',
+      requestId: parsed.data.requestId,
+      status: response.status === 'answered' ? 'answered' : 'cancelled',
+      by: 'user',
+      ...(summary !== undefined ? { summary } : {}),
+    })
   }
 
   private async opClose(): Promise<void> {
@@ -1093,7 +1805,9 @@ class AgentHostRuntime {
     const turnWasRunning = this.state?.turnState === 'running'
     const turnId = this.state?.turnId
     const pendingIds = [...this.pending.keys()]
+    const pendingQuestionIds = [...this.pendingQuestions.keys()]
     this.pending.clear()
+    this.pendingQuestions.clear()
     const adapter = this.adapter
     this.adapter = null
     this.adapterStarted = false
@@ -1108,6 +1822,15 @@ class AgentHostRuntime {
         status: 'expired',
         by: 'host',
         note: '对话已关闭',
+      })
+    }
+    for (const requestId of pendingQuestionIds) {
+      await this.record({
+        type: 'question_res',
+        requestId,
+        status: 'expired',
+        by: 'host',
+        summary: '对话已关闭',
       })
     }
     if (turnWasRunning) {
@@ -1243,12 +1966,33 @@ class AgentHostRuntime {
       configRev: this.meta.configRev,
       features,
       commands,
-      models: model !== undefined ? [{ id: model, default: true }] : [],
+      models: this.catalogModels(),
       current,
       agents: (catalog.agents ?? []).slice(0, 256),
       skills: (catalog.skills ?? []).slice(0, 256),
       mcp: (catalog.mcp ?? []).slice(0, 256),
     }
+  }
+
+  /**
+   * 合成 `chat.catalog.models`（V6/V7）：本对话绑定的运行时目录 + 默认模型。
+   * 目录为空时只列默认模型；默认模型只由 `defaultModels` 推导，仅供展示。
+   */
+  private catalogModels(): ChatCatalogModel[] {
+    // 默认模型只由 defaultModels（运行时 `model`）推导，与当前选中的模型无关。
+    const defaultModel = this.runtime?.model
+    const result: ChatCatalogModel[] = []
+    const seen = new Set<string>()
+    if (defaultModel !== undefined) {
+      result.push({ id: defaultModel, default: true })
+      seen.add(defaultModel)
+    }
+    for (const entry of this.runtime?.models ?? []) {
+      if (seen.has(entry.id)) continue
+      seen.add(entry.id)
+      result.push({ ...entry })
+    }
+    return result.slice(0, 256)
   }
 
   // -------------------------------------------------------------------------
@@ -1291,6 +2035,59 @@ class AgentHostRuntime {
 
 function nowIso(): string {
   return new Date().toISOString()
+}
+
+/**
+ * V4 问题回答校验：未知 key、必答缺失、单选多选、allowOther 与重复值。
+ * 不通过返回 BAD_REQUEST（该请求不被消费）。
+ */
+function validateQuestionAnswers(
+  questions: readonly ChatQuestion[],
+  answers: Record<string, string[]>,
+): Record<string, string[]> {
+  const known = new Set(questions.map(question => question.key))
+  for (const key of Object.keys(answers)) {
+    if (!known.has(key)) throw new ChatOpError('BAD_REQUEST', `未知的问题 key：${key}`)
+  }
+  const normalized: Record<string, string[]> = {}
+  for (const question of questions) {
+    const values = answers[question.key]
+    if (values === undefined || values.length === 0) {
+      if (question.required) {
+        throw new ChatOpError('BAD_REQUEST', `缺少必答问题：${question.key}`)
+      }
+      continue
+    }
+    if (new Set(values).size !== values.length) {
+      throw new ChatOpError('BAD_REQUEST', `问题 ${question.key} 的答案重复`)
+    }
+    if (!question.multiSelect && values.length !== 1) {
+      throw new ChatOpError('BAD_REQUEST', `问题 ${question.key} 只允许单选`)
+    }
+    const allowed = new Set(question.options.map(option => option.value))
+    for (const value of values) {
+      if (question.allowOther) continue
+      if (!allowed.has(value)) {
+        throw new ChatOpError('BAD_REQUEST', `问题 ${question.key} 的选项不存在：${value}`)
+      }
+    }
+    normalized[question.key] = values
+  }
+  return normalized
+}
+
+/** 有界答案摘要（供重连后恢复「已回答」状态）。 */
+function summarizeQuestionAnswers(
+  questions: readonly ChatQuestion[],
+  answers: Record<string, string[]>,
+): string {
+  const parts: string[] = []
+  for (const question of questions) {
+    const values = answers[question.key]
+    if (values === undefined || values.length === 0) continue
+    parts.push(`${question.header ?? question.question}: ${values.join(', ')}`)
+  }
+  return parts.join('; ').slice(0, MAX_CHAT_TEXT_CHARS)
 }
 
 /** 适配器 start 失败可带 `kind`（如 OpencodeStartError）；否则按引擎错误处理。 */
