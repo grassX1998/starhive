@@ -547,6 +547,9 @@ export class BrokerClient {
             },
             // A4：gateway 未协商 engines.v2 时过滤/拒绝系统引擎（agy）对话。
             systemEnginesAllowed: () => hasEnginesV2(this.negotiated),
+            ...(options.chat?.launcher === undefined && options.chat?.agentHostEntry === undefined
+              ? { brokerVersion: this.version }
+              : {}),
             logger: this.logger,
             random: this.random,
           })

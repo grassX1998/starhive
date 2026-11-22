@@ -170,10 +170,11 @@ export function chatErrorText(kind: ChatErrorKind): string {
 }
 
 /** 初次打开只渲染尾部最新的若干视觉块，往上滚动时按批渐进加载更早历史。 */
-const INITIAL_VISIBLE_BLOCKS = 8
-const LOAD_OLDER_BLOCKS = 10
+const INITIAL_VISIBLE_BLOCKS = 4
+const LOAD_OLDER_BLOCKS = 6
+const AUTO_FILL_STEP_BLOCKS = 2
 const STICKY_BOTTOM_THRESHOLD_PX = 48
-const LOAD_OLDER_TOP_THRESHOLD_PX = 160
+const LOAD_OLDER_TOP_THRESHOLD_PX = 140
 
 /** 单个对话的完整视图：断线条 / 错误条 / 消息流 / 审批条 / 输入区。 */
 export function ChatView(props: ChatViewProps): ReactNode {
@@ -188,6 +189,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
   }
   const inChildView = props.childView !== null && props.childView !== undefined
   const listRef = useRef<HTMLDivElement>(null)
+  const olderSentinelRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(true)
   const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
   const loadingOlderRef = useRef(false)
@@ -247,12 +249,31 @@ export function ChatView(props: ChatViewProps): ReactNode {
     loadingOlderRef.current = false
     if (pinnedRef.current) {
       node.scrollTop = node.scrollHeight
-      // 若最新几条高度不足以填满视口，自动再补一批，保证用户可以直接往上滚动查看更早记录。
-      if (hiddenCount > 0 && node.clientHeight > 0 && node.scrollHeight <= node.clientHeight + 80) {
-        setVisibleBlocks(count => count + LOAD_OLDER_BLOCKS)
+      // 若最新几条高度不足以产生滚动条，只小步补 2 块，刚好可往上滚，不一次全量加载。
+      if (hiddenCount > 0 && node.clientHeight > 0 && node.scrollHeight <= node.clientHeight + 16) {
+        setVisibleBlocks(count => count + AUTO_FILL_STEP_BLOCKS)
       }
     }
   }, [signature, visibleBlocks, hiddenCount])
+
+  // 顶部的加载哨兵进入视口（且用户已离开底部）时自动渐进加载更早历史。
+  useEffect(() => {
+    const root = listRef.current
+    const sentinel = olderSentinelRef.current
+    if (root === null || sentinel === null || hiddenCount <= 0 || typeof IntersectionObserver === 'undefined') {
+      return
+    }
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries.some(entry => entry.isIntersecting) && !pinnedRef.current) {
+          loadOlder()
+        }
+      },
+      { root, rootMargin: `${LOAD_OLDER_TOP_THRESHOLD_PX}px 0px 0px 0px` },
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [hiddenCount, loadOlder])
 
   const handleScroll = useCallback((): void => {
     const node = listRef.current
@@ -437,7 +458,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
           ) : (
             <>
               {hiddenCount > 0 ? (
-                <div className="cload-older">
+                <div className="cload-older" ref={olderSentinelRef}>
                   <button type="button" className="btn sm" onClick={loadOlder}>
                     {CHAT_UI.loadOlderCount(hiddenCount)}
                   </button>

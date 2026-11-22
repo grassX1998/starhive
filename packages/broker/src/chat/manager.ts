@@ -107,6 +107,8 @@ export interface ChatManagerOptions {
    * 缺省 false（按未协商处理）。
    */
   systemEnginesAllowed?: () => boolean
+  /** 当前运行的 broker 版本；提供后会在空闲时自动重启旧版 agent-host 以启用新版适配器。 */
+  brokerVersion?: string
 }
 
 export interface ChatManager {
@@ -145,6 +147,10 @@ interface ChatRuntime {
   maxReplayTo: number
   /** host hello 里声明的能力（本期只记录，不外露）。 */
   hostCaps: string[]
+  /** host hello 里声明的运行版本；旧 host 省略（undefined）。 */
+  hostVersion: string | undefined
+  recycling: Promise<void> | null
+  recycleAttempted: boolean
 }
 
 const CHAT_EVENT_RING_LIMIT = 10_000
@@ -156,6 +162,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   const connectTimeoutMs = options.hostConnectTimeoutMs ?? 10_000
   const opTimeoutMs = options.hostOpTimeoutMs ?? 15_000
   const systemEnginesAllowed = options.systemEnginesAllowed ?? (() => false)
+  const brokerVersion = options.brokerVersion
   const runtimes = new Map<string, ChatRuntime>()
   /** V9：同 cwd 的兄弟对话做文件类破坏性操作（rewindFiles / fork+files / revert）时按 cwd 互斥。 */
   const cwdLocks = new Map<string, Promise<unknown>>()
@@ -196,6 +203,9 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         replayDepth: 0,
         maxReplayTo: 0,
         hostCaps: [],
+        hostVersion: undefined,
+        recycling: null,
+        recycleAttempted: false,
       }
       runtimes.set(chatId, runtime)
     }
@@ -489,10 +499,14 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       return false
     }
 
-    // hello 允许带未来版本的额外字段（如可选 caps）；只取已知字段，多出的字段忽略。
+    // hello 允许带未来版本的额外字段（如可选 caps / hostVersion）；只取已知字段，多出的字段忽略。
     runtime.hostCaps = Array.isArray(value.caps)
       ? value.caps.filter((item): item is string => typeof item === 'string')
       : []
+    runtime.hostVersion =
+      typeof value.hostVersion === 'string' && value.hostVersion.length > 0
+        ? value.hostVersion
+        : undefined
 
     runtime.socket = socket
     runtime.connected = true
@@ -514,6 +528,15 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       logger.warn(`failed to send runtime: ${(error as Error).message}`)
     })
     resolveConnectWaiters(runtime)
+    if (
+      brokerVersion !== undefined &&
+      runtime.hostVersion !== brokerVersion &&
+      !runtime.recycleAttempted
+    ) {
+      setTimeout(() => {
+        void recycleIfStale(runtime)
+      }, 300)
+    }
     return true
   }
 
@@ -561,6 +584,17 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       return
     }
     emit(runtime.chatId, seq, event)
+    if (
+      event.type === 'turn_state' &&
+      (event.state === 'idle' || event.state === 'interrupted') &&
+      brokerVersion !== undefined &&
+      runtime.hostVersion !== brokerVersion &&
+      !runtime.recycleAttempted
+    ) {
+      setTimeout(() => {
+        void recycleIfStale(runtime)
+      }, 300)
+    }
   }
 
   function emit(chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string): void {
@@ -664,6 +698,64 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       runtime.starting = null
     }
     return meta
+  }
+
+  /** broker 升级后，对空闲且无待确认审批的旧版 agent-host 自动重启，以启用新版适配器。 */
+  async function recycleIfStale(runtime: ChatRuntime): Promise<void> {
+    if (
+      brokerVersion === undefined ||
+      stopping ||
+      runtime.stopping ||
+      !runtime.connected ||
+      runtime.hostVersion === brokerVersion ||
+      runtime.recycleAttempted
+    ) {
+      return
+    }
+    if (runtime.recycling !== null) {
+      await runtime.recycling
+      return
+    }
+    const run = (async () => {
+      try {
+        const meta = await readChatMeta(root, runtime.chatId)
+        if (meta === null || meta.closedAt !== undefined) return
+        const stateRes = (await requestHost(runtime, 'state', {})) as { summary?: ChatSummary }
+        const summary = stateRes?.summary
+        if (
+          summary === undefined ||
+          summary.turnState === 'running' ||
+          summary.pendingApprovals > 0
+        ) {
+          return
+        }
+        runtime.recycleAttempted = true
+        logger.info(
+          `recycling stale idle agent-host for ${runtime.chatId} (${runtime.hostVersion ?? 'legacy'} -> ${brokerVersion})`,
+        )
+        runtime.stopping = true
+        await options.launcher.stop(runtime.chatId).catch(() => undefined)
+        runtime.socket?.destroy()
+        runtime.socket = null
+        runtime.connected = false
+        runtime.runtime = null
+        runtime.hostVersion = undefined
+        runtime.stopping = false
+        await ensureHost(runtime.chatId)
+        options.sink.onChatsChanged?.()
+      } catch (error) {
+        runtime.stopping = false
+        logger.warn(
+          `failed to recycle stale agent-host ${runtime.chatId}: ${(error as Error).message}`,
+        )
+      }
+    })()
+    runtime.recycling = run
+    try {
+      await run
+    } finally {
+      if (runtime.recycling === run) runtime.recycling = null
+    }
   }
 
   async function requestHost(
@@ -1292,6 +1384,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     requireV3Client(body)
     const meta = await ensureHost(body.chatId)
     const runtime = runtimeFor(meta.chatId)
+    await recycleIfStale(runtime)
     // 旧 host 未在 hello 声明 catalog 能力：Web 走只读降级。
     if (!runtime.hostCaps.includes('catalog')) {
       throw new ChatOpError('PROTOCOL_UNSUPPORTED', '对话服务版本过旧，不支持目录')

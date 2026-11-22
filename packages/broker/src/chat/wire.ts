@@ -104,8 +104,8 @@ export interface ChatSnapshotResult {
 }
 
 export type HostToBrokerMessage =
-  /** caps 为 host 声明的能力（catalog/blob/v3events）；旧 host 省略。 */
-  | ({ t: 'hello' } & HostHello & { caps?: string[] })
+  /** caps 为 host 声明的能力（catalog/blob/v3events）；hostVersion 为 host 运行版本；旧 host 省略。 */
+  | ({ t: 'hello' } & HostHello & { caps?: string[]; hostVersion?: string })
   | { t: 'event'; seq: number; event: ChatStreamEvent }
   | { t: 'res'; id: string; ok: true; body: unknown }
   | { t: 'res'; id: string; ok: false; error: { code: ErrorCode; message: string } }

@@ -55,6 +55,7 @@ import {
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
+import { getBrokerVersion } from '../version.js'
 import {
   generateHostInstance,
   fitApprovalRequest,
@@ -537,7 +538,12 @@ class AgentHostRuntime {
       engine: this.meta.engine,
       lastSeq: this.lastSeq,
     }
-    this.publish({ t: 'hello', ...hello, caps: [...HOST_CAPS] })
+    this.publish({
+      t: 'hello',
+      ...hello,
+      caps: [...HOST_CAPS],
+      hostVersion: getBrokerVersion(),
+    })
   }
 
   private onBrokerMessage(value: unknown): void {
@@ -2900,6 +2906,11 @@ class AgentHostRuntime {
       if (fromSeq < meta.baseSeq) return snapshot()
       // 已追平屏障：无需读盘（常见于重连时 fromSeq = lastSeq）。
       if (fromSeq >= replayTo) return { summary, replayTo, events: [] }
+      // 从头订阅且日志体积已超过回放上限时，直接返回内存快照，避免解析数万行历史事件。
+      if (fromSeq === 0) {
+        const size = await chatLogSize(this.options.root, this.options.chatId)
+        if (size > MAX_SNAPSHOT_REPLAY_BYTES) return snapshot()
+      }
 
       const log = await readChatLog(this.options.root, this.options.chatId)
       const events: ChatReplayEvent[] = []
