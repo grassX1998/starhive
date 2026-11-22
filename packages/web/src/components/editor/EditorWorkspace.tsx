@@ -261,7 +261,7 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
             onResolveConflictTheirs={files.resolveTheirs}
             onReferenceFile={() => {
               const attachment = areaRef.current?.getAttachment() ?? null
-              if (props.onReferenceFile === undefined) onToast(APP_UI.referenceHint)
+              if (props.onReferenceFile === undefined) onToast(APP_UI.referenceNoChat)
               else props.onReferenceFile(attachment)
             }}
           />
