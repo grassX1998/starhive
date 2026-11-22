@@ -1,7 +1,8 @@
 import type { ChatSummary, DeviceSummary } from '@starhive/protocol'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+import { ConnectionError, type ConnectionEvent } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
 import { makeDevice, iso } from '../../test/fixtures'
 import { DEFAULT_WORKSPACE_LAYOUT } from '../../state/workspaceState'
@@ -181,6 +182,124 @@ describe('ChatColumn：对话列', () => {
     expect(codex).toBeDisabled()
     expect(await screen.findByText(CHAT_UI.engineInstalling)).toBeInTheDocument()
     expect(screen.getAllByText(CHAT_UI.engineFailed).length).toBeGreaterThan(0)
+  })
+
+  it('catalog 不可用时（旧 host）显示「需重新打开」，不显示 v3 目录 UI', async () => {
+    const mine = makeSummary()
+    const connection = makeConnection([mine])
+    ;(connection as unknown as { catalogChat: () => Promise<never> }).catalogChat = vi.fn(async () => {
+      throw new ConnectionError('PROTOCOL_UNSUPPORTED', 'unsupported chat op: chat.catalog')
+    })
+    const props = makeProps({
+      connection: connection as unknown as ChatColumnProps['connection'],
+      activeChatId: mine.chatId,
+    })
+    render(<ChatColumn {...props} />)
+
+    expect(await screen.findByText(CHAT_UI.catalogReopen)).toBeInTheDocument()
+  })
+
+  it('catalog 成功后才显示模型名，并能用 /mcp 打开只读抽屉', async () => {
+    const mine = makeSummary()
+    const connection = makeConnection([mine])
+    const catalogChat = vi.fn(async () => ({
+      configRev: 1,
+      features: ['chat.v3'],
+      commands: [],
+      models: [{ id: 'claude-sonnet', label: 'Claude Sonnet', contextWindow: 200000 }],
+      current: { model: 'claude-sonnet' },
+      agents: [],
+      skills: [{ name: 'release-check', description: '发版前检查清单', source: 'global' }],
+      mcp: [{ name: 'github', state: 'connected', tools: 14 }],
+    }))
+    ;(connection as unknown as { catalogChat: typeof catalogChat }).catalogChat = catalogChat
+    const props = makeProps({
+      connection: connection as unknown as ChatColumnProps['connection'],
+      activeChatId: mine.chatId,
+    })
+    render(<ChatColumn {...props} />)
+
+    expect(await screen.findByText('Claude Sonnet')).toBeInTheDocument()
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '/mcp' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    const sheet = await screen.findByRole('dialog', { name: CHAT_UI.sheetMcpTitle })
+    expect(within(sheet).getByText('github')).toBeInTheDocument()
+    expect(within(sheet).getByText(new RegExp(CHAT_UI.mcpTools(14)))).toBeInTheDocument()
+  })
+
+  it('catalog 被设备拒绝（旧 broker）时整套 v3 UI 隐藏、不显示限制横幅', async () => {
+    const mine = makeSummary()
+    const connection = makeConnection([mine])
+    const catalogChat = vi.fn(async () => {
+      throw new ConnectionError('UNSUPPORTED_BY_DEVICE', 'device did not negotiate chat.v3')
+    })
+    ;(connection as unknown as { catalogChat: typeof catalogChat }).catalogChat = catalogChat
+    const props = makeProps({
+      connection: connection as unknown as ChatColumnProps['connection'],
+      activeChatId: mine.chatId,
+    })
+    render(<ChatColumn {...props} />)
+
+    await waitFor(() => expect(catalogChat).toHaveBeenCalled())
+    expect(screen.queryByText(CHAT_UI.catalogReopen)).not.toBeInTheDocument()
+    expect(screen.queryByText(CHAT_UI.sheetMcpTitle)).not.toBeInTheDocument()
+  })
+
+  it('收到 catalog_changed 后重新拉取目录', async () => {
+    const mine = makeSummary()
+    const connection = makeConnection([mine])
+    let handler: ((event: ConnectionEvent) => void) | undefined
+    connection.subscribe = vi.fn((listener: (event: ConnectionEvent) => void) => {
+      handler = listener
+      return () => undefined
+    })
+    const catalogChat = vi.fn(async () => ({
+      configRev: 1,
+      features: ['chat.v3'],
+      commands: [],
+      models: [{ id: 'claude-sonnet', label: 'Claude Sonnet' }],
+      current: { model: 'claude-sonnet' },
+      agents: [],
+      skills: [],
+      mcp: [],
+    }))
+    ;(connection as unknown as { catalogChat: typeof catalogChat }).catalogChat = catalogChat
+    const props = makeProps({
+      connection: connection as unknown as ChatColumnProps['connection'],
+      activeChatId: mine.chatId,
+    })
+    render(<ChatColumn {...props} />)
+    await waitFor(() => expect(catalogChat).toHaveBeenCalledTimes(1))
+
+    act(() => {
+      handler?.({
+        type: 'chat-event',
+        deviceId: 'd-1',
+        chatId: mine.chatId,
+        seq: 1,
+        event: { type: 'catalog_changed' },
+      })
+    })
+    await waitFor(() => expect(catalogChat).toHaveBeenCalledTimes(2))
+  })
+
+  it('旧 hub 不认识 catalog（BAD_REQUEST）时也整套隐藏 v3 UI', async () => {
+    const mine = makeSummary()
+    const connection = makeConnection([mine])
+    const catalogChat = vi.fn(async () => {
+      throw new ConnectionError('BAD_REQUEST', 'ui op chat.catalog is not implemented yet')
+    })
+    ;(connection as unknown as { catalogChat: typeof catalogChat }).catalogChat = catalogChat
+    const props = makeProps({
+      connection: connection as unknown as ChatColumnProps['connection'],
+      activeChatId: mine.chatId,
+    })
+    render(<ChatColumn {...props} />)
+
+    await waitFor(() => expect(catalogChat).toHaveBeenCalled())
+    expect(screen.queryByText(CHAT_UI.catalogReopen)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: CHAT_UI.contextTitle })).not.toBeInTheDocument()
   })
 
   it('折叠为 36px 轨道后可展开', () => {

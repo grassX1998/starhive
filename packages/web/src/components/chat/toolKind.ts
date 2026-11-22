@@ -1,3 +1,6 @@
+import type { ChatToolDetail } from '@starhive/protocol'
+
+import { CHAT_UI } from '../../copy'
 import type { ChatToolItem } from '../../state/chatStore'
 
 /**
@@ -19,6 +22,78 @@ function normalize(name: string): string {
 
 function matches(name: string, candidates: readonly string[]): boolean {
   return candidates.some(candidate => name === candidate || name.endsWith(candidate) || name.startsWith(candidate))
+}
+
+/**
+ * chat.v3 tool_call.kind → 展示类型。协议 kind 优先；返回 undefined 时退回按工具名推断。
+ */
+export function protocolToolKind(kind: string | undefined): ToolCardKind | undefined {
+  switch (kind) {
+    case 'shell':
+      return 'shell'
+    case 'read':
+      return 'read'
+    case 'search':
+      return 'search'
+    case 'web':
+      return 'web'
+    case 'edit':
+    case 'write':
+      return 'write'
+    case 'task':
+      return 'agent'
+    default:
+      return undefined
+  }
+}
+
+export type ToolDetailLine = { label?: string; text: string }
+
+/** chat.v3 tool_call.detail → 工具卡里的结构化详情行。 */
+export function toolDetailLines(
+  kind: string | undefined,
+  detail: ChatToolDetail | undefined,
+): ToolDetailLine[] | undefined {
+  if (detail === undefined) return undefined
+  if ('command' in detail) {
+    return [
+      { label: CHAT_UI.toolDetailCommand, text: detail.command },
+      ...(detail.cwd === undefined ? [] : [{ text: detail.cwd }]),
+    ]
+  }
+  if ('pattern' in detail) {
+    return [
+      {
+        label: CHAT_UI.toolSearch,
+        text: detail.matches === undefined ? detail.pattern : `${detail.pattern} · ${detail.matches} 处`,
+      },
+    ]
+  }
+  if ('url' in detail) return [{ label: CHAT_UI.toolDetailWeb, text: detail.url }]
+  if ('description' in detail) {
+    return [
+      {
+        label: CHAT_UI.toolAgent,
+        text:
+          detail.subagentType === undefined
+            ? detail.description
+            : `${detail.subagentType} · ${detail.description}`,
+      },
+    ]
+  }
+  if ('path' in detail) {
+    const stat =
+      'added' in detail && 'removed' in detail && detail.added !== undefined && detail.removed !== undefined
+        ? ` +${detail.added} -${detail.removed}`
+        : ''
+    return [
+      {
+        label: kind === 'read' ? CHAT_UI.toolRead : CHAT_UI.toolDetailFile,
+        text: `${detail.path}${stat}`,
+      },
+    ]
+  }
+  return undefined
 }
 
 /** 按工具名推断展示类型；summary 只用于兜底识别命令。 */

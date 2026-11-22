@@ -35,6 +35,13 @@ const PATHS = {
     </>
   ),
   plug: <path d="M6 2.5v3M10 2.5v3M4.5 5.5h7v2.5a3.5 3.5 0 01-7 0zM8 11.5v2" />,
+  list: <path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.8 4h.1M2.8 8h.1M2.8 12h.1" />,
+  layers: (
+    <>
+      <path d="M8 2.2l5.5 2.7L8 7.6 2.5 4.9z" />
+      <path d="M2.5 8.1L8 10.8l5.5-2.7M2.5 11.1L8 13.8l5.5-2.7" />
+    </>
+  ),
   search: (
     <>
       <circle cx="7" cy="7" r="4.2" />

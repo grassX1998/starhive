@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react'
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ChatToolItem } from '../../state/chatStore'
+import { ToolBlobOutput, type BlobLoader } from './ToolBlobOutput'
 import {
   inferToolKind,
   parseExitCode,
@@ -42,6 +43,12 @@ export interface ToolCardProps {
   detail?: readonly ToolDetail[]
   /** 协议提供耗时后使用；没有数据时不显示。 */
   durationMs?: number
+  /** chat.v3：子代理 / 嵌套工具调用（缩进在父卡内部，可折叠）。 */
+  children?: ReactNode
+  /** chat.v3：完整输出 blob 的加载器。 */
+  loadBlob?: BlobLoader
+  /** 只有协商 chat.v3 后才显示 v3 专属输出。 */
+  v3?: boolean
 }
 
 function durationText(durationMs: number | undefined): string | undefined {
@@ -70,7 +77,15 @@ function inferredDetails(item: ChatToolItem, kind: ToolCardKind): ToolDetail[] {
 }
 
 /** 工具调用卡片：按类型给出外观，默认折叠为一行摘要，点击展开命令/详情/输出。 */
-export function ToolCard({ item, kind, detail, durationMs }: ToolCardProps): ReactNode {
+export function ToolCard({
+  item,
+  kind,
+  detail,
+  durationMs,
+  children,
+  loadBlob,
+  v3 = false,
+}: ToolCardProps): ReactNode {
   const [open, setOpen] = useState(false)
   const resolvedKind = kind ?? inferToolKind(item.name, item.summary)
   const tone = toolStatusTone(item.status)
@@ -79,11 +94,12 @@ export function ToolCard({ item, kind, detail, durationMs }: ToolCardProps): Rea
   const command = resolvedKind === 'shell' ? toolCommand(item) : undefined
 
   const hasDetail =
-    resolvedKind === 'shell'
+    children !== undefined ||
+    (resolvedKind === 'shell'
       ? command !== undefined || item.output !== undefined
       : resolvedKind === 'read' || resolvedKind === 'search'
         ? details.length > 0 || item.output !== undefined
-        : item.input !== undefined || item.output !== undefined
+        : item.input !== undefined || item.output !== undefined)
 
   return (
     <div className={`ctool${open ? ' open' : ''}${resolvedKind === 'other' ? ' unknown' : ''}`}>
@@ -104,6 +120,9 @@ export function ToolCard({ item, kind, detail, durationMs }: ToolCardProps): Rea
         <span className="ctool-status">{statusText(item, resolvedKind, duration)}</span>
         {hasDetail ? <Icon name="chev" className={open ? 'chev open' : 'chev'} /> : null}
       </button>
+      {!v3 || item.outputRef === undefined ? null : (
+        <ToolBlobOutput blobRef={item.outputRef} {...(loadBlob === undefined ? {} : { load: loadBlob })} />
+      )}
       {open && hasDetail ? (
         <div className="ctool-body">
           {resolvedKind === 'shell' ? (
@@ -153,6 +172,7 @@ export function ToolCard({ item, kind, detail, durationMs }: ToolCardProps): Rea
               )}
             </>
           )}
+          {children === undefined ? null : <div className="ctool-children">{children}</div>}
         </div>
       ) : null}
     </div>

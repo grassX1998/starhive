@@ -1,7 +1,7 @@
 import type { ChatEvent, ChatSummary, DeviceSummary } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
-import { UiConnection, type ConnectionEvent, type SocketLike } from './UiConnection'
+import { bytesToBase64, UiConnection, type ConnectionEvent, type SocketLike } from './UiConnection'
 
 const DEVICE: DeviceSummary = {
   deviceId: 'd-1',
@@ -136,6 +136,56 @@ function chatEvents(events: ConnectionEvent[]) {
     (event): event is Extract<ConnectionEvent, { type: 'chat-event' }> => event.type === 'chat-event',
   )
 }
+
+describe('UiConnection chat.v3 catalog / blob', () => {
+  it('请求 chat.catalog 并原样返回目录', async () => {
+    const { connection, socket } = await connect()
+    const promise = connection.catalogChat('d-1', CHAT_ID)
+    await tick()
+    expect(socket.pending('chat.catalog')?.body).toMatchObject({ deviceId: 'd-1', chatId: CHAT_ID })
+    const catalog = {
+      configRev: 3,
+      features: ['chat.v3'],
+      commands: [],
+      models: [{ id: 'claude-sonnet', contextWindow: 200000 }],
+      current: { model: 'claude-sonnet' },
+      agents: [],
+      skills: [],
+      mcp: [],
+    }
+    socket.respond('chat.catalog', catalog)
+    await expect(promise).resolves.toEqual(catalog)
+    connection.dispose()
+  })
+
+  it('blob 按 ≤512 KiB 分块读取、回报进度，并可用 AbortSignal 取消', async () => {
+    const { connection, socket } = await connect()
+    const encoder = new TextEncoder()
+    const blob = { blobId: 'blob-1', bytes: 6, sha256: 'a'.repeat(64), mime: 'text/plain' }
+    const progress: Array<[number, number]> = []
+    const promise = connection.fetchChatBlobText('d-1', CHAT_ID, blob, {
+      onProgress: (received, total) => progress.push([received, total]),
+    })
+    await tick()
+    expect(socket.pending('chat.blobGet')?.body).toMatchObject({ offset: 0, length: 6 })
+    socket.respond('chat.blobGet', { data: bytesToBase64(encoder.encode('abc')), eof: false })
+    await tick()
+    expect(socket.pending('chat.blobGet')?.body).toMatchObject({ offset: 3, length: 3 })
+    socket.respond('chat.blobGet', { data: bytesToBase64(encoder.encode('def')), eof: true })
+    await expect(promise).resolves.toBe('abcdef')
+    expect(progress).toEqual([
+      [3, 6],
+      [6, 6],
+    ])
+
+    const controller = new AbortController()
+    controller.abort()
+    await expect(
+      connection.fetchChatBlob('d-1', CHAT_ID, blob, { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    connection.dispose()
+  })
+})
 
 describe('UiConnection chat 订阅屏障', () => {
   it('回执前的实时帧暂存；回放应用到 replayTo 后再合并，重复 seq 不重复', async () => {

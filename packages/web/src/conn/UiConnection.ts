@@ -2,6 +2,7 @@ import {
   BROKER_FEATURES,
   FEATURE_QUERY,
   FS_CHUNK_BYTES,
+  MAX_CHAT_BLOB_CHUNK_BYTES,
   MAX_EDITABLE_FILE_BYTES,
   apiErrorResponseSchema,
   createProjectResponseSchema,
@@ -13,9 +14,10 @@ import {
   parseUiResponse,
   projectListResponseSchema,
   type ChatAttachment,
+  type ChatBlobRef,
   type ChatEngine,
-  type ChatEvent,
   type ChatMode,
+  type ChatStreamEvent,
   type ChatSummary,
   type ChatSubscribeResponse,
   type DeviceSummary,
@@ -43,7 +45,7 @@ import { terminalKey } from '../state/terminalKey'
  *
  * 浏览器 WebSocket 不能自定义头，用查询参数 opt-in；未带时 gateway 投影成旧形状。
  */
-export const UI_FEATURES = 'chat.v2,agentConfig.v1,engines.v1,chat.images.v1'
+export const UI_FEATURES = 'chat.v2,chat.v3,agentConfig.v1,engines.v1,chat.images.v1'
 
 export type FsEntry = UiResBody<'fs.list'>['entries'][number]
 export type FsStat = UiResBody<'fs.stat'>
@@ -155,7 +157,7 @@ interface ChatFrame {
   deviceId: string
   chatId: string
   seq: number
-  event: ChatEvent
+  event: ChatStreamEvent
   subscriptionId?: string
 }
 
@@ -234,7 +236,7 @@ export type ConnectionEvent =
       replayTo: number
     }
   /** 已按 seq 排好序、去重的对话事件。 */
-  | { type: 'chat-event'; deviceId: string; chatId: string; seq: number; event: ChatEvent }
+  | { type: 'chat-event'; deviceId: string; chatId: string; seq: number; event: ChatStreamEvent }
   /** 回放完成、订阅进入直播；界面据此恢复审批按钮（对账完成）。 */
   | { type: 'chat-live'; deviceId: string; chatId: string }
   | { type: 'chat-subscribe-failed'; deviceId: string; chatId: string; error: ProtocolError }
@@ -299,6 +301,16 @@ function asError(error: unknown): ProtocolError {
     return error as ProtocolError
   }
   return { code: 'INTERNAL', message: 'connection request failed' }
+}
+
+function abortError(): Error {
+  const error = new Error('aborted')
+  error.name = 'AbortError'
+  return error
+}
+
+function isAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true
 }
 
 function bytesOf(data: unknown): Uint8Array | undefined {
@@ -844,6 +856,64 @@ export class UiConnection {
     await this.request('chat.setMode', { deviceId, chatId, mode })
   }
 
+  /** chat.v3：只读目录；调用方据此判断当前对话支持哪些能力。 */
+  async catalogChat(deviceId: string, chatId: string): Promise<UiResBody<'chat.catalog'>> {
+    return this.request('chat.catalog', { deviceId, chatId })
+  }
+
+  async getChatBlobChunk(
+    deviceId: string,
+    chatId: string,
+    blobId: string,
+    offset: number,
+    length: number,
+  ): Promise<UiResBody<'chat.blobGet'>> {
+    return this.request('chat.blobGet', { deviceId, chatId, blobId, offset, length })
+  }
+
+  /**
+   * chat.v3：按 ≤512 KiB 的块读取完整 blob。`onProgress` 每块回报一次；
+   * `signal` 只停止本窗口的读取，不影响设备上的任务。
+   */
+  async fetchChatBlob(
+    deviceId: string,
+    chatId: string,
+    blobRef: ChatBlobRef,
+    options: {
+      onProgress?: (received: number, total: number) => void
+      signal?: AbortSignal
+    } = {},
+  ): Promise<Uint8Array> {
+    const parts: Uint8Array[] = []
+    let offset = 0
+    while (offset < blobRef.bytes) {
+      if (isAborted(options.signal)) throw abortError()
+      const length = Math.min(MAX_CHAT_BLOB_CHUNK_BYTES, blobRef.bytes - offset)
+      const chunk = await this.getChatBlobChunk(deviceId, chatId, blobRef.blobId, offset, length)
+      if (isAborted(options.signal)) throw abortError()
+      const bytes = base64ToBytes(chunk.data)
+      parts.push(bytes)
+      offset += bytes.byteLength
+      options.onProgress?.(offset, blobRef.bytes)
+      if (chunk.eof || bytes.byteLength === 0) break
+    }
+    return concatBytes(parts)
+  }
+
+  /** chat.v3：读取完整 blob 并按 UTF-8 解码（工具输出是文本）。 */
+  async fetchChatBlobText(
+    deviceId: string,
+    chatId: string,
+    blobRef: ChatBlobRef,
+    options: {
+      onProgress?: (received: number, total: number) => void
+      signal?: AbortSignal
+    } = {},
+  ): Promise<string> {
+    const bytes = await this.fetchChatBlob(deviceId, chatId, blobRef, options)
+    return new TextDecoder().decode(bytes)
+  }
+
   async closeChat(deviceId: string, chatId: string): Promise<void> {
     const key = chatKey(deviceId, chatId)
     const entry = this.chatSubs.get(key)
@@ -983,7 +1053,7 @@ export class UiConnection {
       deviceId: string
       chatId: string
       seq: number
-      event: ChatEvent
+      event: ChatStreamEvent
       subscriptionId?: string
     }
     const entry = this.chatSubs.get(chatKey(body.deviceId, body.chatId))
