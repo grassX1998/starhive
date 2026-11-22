@@ -37,6 +37,8 @@ export interface AgentConfigViewProps {
   connection: UiConnection | null
   connectionPhase: ConnectionPhase
   canWrite: boolean
+  sidebarVisible?: boolean
+  onShowSidebar?: () => void
   onToast: (message: string, actionLabel?: string, action?: () => void) => void
   onDirtyChange?: (dirty: boolean) => void
 }
@@ -315,6 +317,17 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
   return (
     <div className="acv">
       <div className="acv-h">
+        {props.sidebarVisible === false && props.onShowSidebar !== undefined ? (
+          <button
+            type="button"
+            className="ib"
+            title="显示侧栏"
+            aria-label="显示侧栏"
+            onClick={props.onShowSidebar}
+          >
+            <Icon name="side" />
+          </button>
+        ) : null}
         <h1>{AGENT_UI.title}</h1>
         {showChrome ? (
           <ScopePicker

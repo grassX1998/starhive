@@ -1757,6 +1757,8 @@ export function App(props: AppProps): ReactNode {
                 connection={connection}
                 connectionPhase={connectionPhase}
                 canWrite={canWrite}
+                sidebarVisible={state.sidebar}
+                onShowSidebar={() => dispatch({ type: 'sidebar', visible: true })}
                 onToast={showToast}
                 onDirtyChange={dirty => {
                   agentConfigDirtyRef.current = dirty

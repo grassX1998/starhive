@@ -3353,6 +3353,7 @@ html[data-scheme='dark'] {
   color: var(--muted);
 }
 .acv .mdbox-editor {
+  position: relative;
   height: 240px;
 }
 .acv .md-loading {
