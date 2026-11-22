@@ -70,6 +70,7 @@ const expectedAuth = 'Basic ' + Buffer.from('opencode:' + password).toString('ba
 
 const shellPayloads = {
   sh_test_1: 'hello\nworld\n',
+  sh_explicit: 'explicit\n',
 }
 
 function shellChunk(shellID, cursor) {
@@ -617,6 +618,16 @@ const server = http.createServer(async function (req, res) {
       log({ kind: 'shell', body })
       res.writeHead(204)
       res.end()
+      setTimeout(function () {
+        send('session.shell.started', {
+          shell: { id: 'sh_explicit', command: body.command, status: 'running' },
+        })
+        setTimeout(function () {
+          send('session.shell.ended', {
+            shell: { id: 'sh_explicit', command: body.command, status: 'exited', exit: 0 },
+          })
+        }, 700)
+      }, 10)
       return
     }
     const formMatch = rest.match(/^form\/([^/]+)(\/reply)?$/)
@@ -1630,12 +1641,41 @@ describe('createOpenCodeAdapter', () => {
     expect(log.some(item => item.kind === 'prompt')).toBe(false)
   })
 
-  it('shell：走原生 shell 端点', async () => {
+  it('shell：走原生端点并按字节 cursor 流式输出', async () => {
     const harness = await setup()
     await waitFor(harness.items, 'engine_session')
-    await harness.adapter.send({ text: '', shell: { command: 'echo hi' } })
+    const start = harness.items.length
+    await harness.adapter.send({ text: '', shell: { command: 'echo explicit' } })
     const entry = await waitForLog(harness, item => item.kind === 'shell')
-    expect(bodyOf(entry)).toEqual({ command: 'echo hi' })
+    expect(bodyOf(entry)).toEqual({ command: 'echo explicit' })
+
+    await waitFor(
+      harness.items,
+      'tool_output',
+      event => event.id === 'shell-sh_explicit' && event.cursor === 9,
+      8_000,
+      start,
+    )
+    const outputs = harness.items
+      .slice(start)
+      .filter(
+        (event): event is Extract<AdapterEvent, { type: 'tool_output' }> =>
+          event.type === 'tool_output' && event.id === 'shell-sh_explicit',
+      )
+      .map(event => event.text)
+      .join('')
+    expect(outputs).toBe('explicit\n')
+
+    const done = await waitFor(
+      harness.items,
+      'tool_call',
+      event => event.id === 'shell-sh_explicit' && event.status === 'succeeded',
+      8_000,
+      start,
+    )
+    expect(done.kind).toBe('shell')
+    expect(done.output).toBe('explicit\n')
+    expect(done.detail).toMatchObject({ command: 'echo explicit', exitCode: 0 })
   })
 
   it('mentions：转换为 OpenCode 文件引用 part', async () => {
