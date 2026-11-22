@@ -1,0 +1,196 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import type { EngineStatus } from '@starhive/protocol'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import {
+  betweenSentinels,
+  createSystemEngineProbe,
+  parseProxyEnv,
+  parseVersion,
+  type SystemExec,
+  type SystemExecResult,
+} from './system.js'
+
+const dirs: string[] = []
+
+async function newDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  dirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
+})
+
+const BEGIN = '\n__STARHIVE_PROBE_BEGIN__\n'
+const END = '\n__STARHIVE_PROBE_END__\n'
+
+interface Call {
+  file: string
+  args: readonly string[]
+}
+
+/** 注入式 exec：按命令形状回答；记录调用。 */
+function fakeExec(handlers: {
+  locate?: () => SystemExecResult
+  version?: () => SystemExecResult
+  env?: () => SystemExecResult
+}): { exec: SystemExec; calls: Call[] } {
+  const calls: Call[] = []
+  const exec: SystemExec = async (file, args) => {
+    calls.push({ file, args })
+    if (args[0] === '--version') return handlers.version?.() ?? { code: 0, stdout: 'agy 1.5.14\n' }
+    if (args[0] === '-lic') return handlers.env?.() ?? { code: 0, stdout: `${BEGIN}${END}` }
+    return handlers.locate?.() ?? { code: 0, stdout: `motd\n${BEGIN}/opt/agy/bin/agy${END}` }
+  }
+  return { exec, calls }
+}
+
+describe('系统引擎探测（A1）', () => {
+  it('登录 shell 解析路径并以 --version 取版本 → ready', async () => {
+    const { exec, calls } = fakeExec({})
+    const changes: Array<[string, EngineStatus]> = []
+    const probe = createSystemEngineProbe({
+      env: { SHELL: '/bin/bash', HOME: '/home/u' },
+      exec,
+      onStatus: (engine, status) => changes.push([engine, status]),
+    })
+    expect(probe.current('agy')).toEqual({ status: { status: 'missing' } })
+
+    const result = await probe.probe('agy')
+    expect(result).toEqual({ status: { status: 'ready', activeVersion: '1.5.14' }, binPath: '/opt/agy/bin/agy' })
+    expect(calls[0]?.file).toBe('/bin/bash')
+    expect(calls[0]?.args[0]).toBe('-lc')
+    expect(calls[0]?.args[1]).toContain('command -v agy')
+    expect(calls[1]).toEqual({ file: '/opt/agy/bin/agy', args: ['--version'] })
+    expect(changes).toEqual([['agy', { status: 'ready', activeVersion: '1.5.14' }]])
+
+    // 状态不变不重复上报。
+    await probe.probe('agy')
+    expect(changes).toHaveLength(1)
+  })
+
+  it('未找到 → missing；--version 失败或 shell 超时 → missing 并写 error', async () => {
+    const notFound = createSystemEngineProbe({
+      env: { SHELL: '/bin/sh' },
+      exec: fakeExec({ locate: () => ({ code: 0, stdout: `${BEGIN}${END}` }) }).exec,
+    })
+    expect(await notFound.probe('agy')).toEqual({ status: { status: 'missing' } })
+
+    const badVersion = createSystemEngineProbe({
+      env: {},
+      exec: fakeExec({ version: () => ({ code: 1, stdout: 'boom' }) }).exec,
+    })
+    const bad = await badVersion.probe('agy')
+    expect(bad.status.status).toBe('missing')
+    expect(bad.status.error).toContain('--version')
+
+    const timeout = createSystemEngineProbe({
+      env: {},
+      exec: fakeExec({ locate: () => ({ code: null, stdout: '', error: '超时（5000ms）' }) }).exec,
+    })
+    const timedOut = await timeout.probe('agy')
+    expect(timedOut.status.status).toBe('missing')
+    expect(timedOut.status.error).toContain('超时')
+  })
+
+  it('并发探测合并为一次；状态变化（ready → missing）再上报', async () => {
+    let present = true
+    const { exec, calls } = fakeExec({
+      locate: () => ({ code: 0, stdout: present ? `${BEGIN}/bin/agy${END}` : `${BEGIN}${END}` }),
+    })
+    const changes: EngineStatus[] = []
+    const probe = createSystemEngineProbe({ env: {}, exec, onStatus: (_engine, status) => changes.push(status) })
+    await Promise.all([probe.probe('agy'), probe.probe('agy'), probe.probe('agy')])
+    expect(calls.filter(call => call.args[0] === '-lc')).toHaveLength(1)
+    present = false
+    await probe.probe('agy')
+    expect(changes).toEqual([{ status: 'ready', activeVersion: '1.5.14' }, { status: 'missing' }])
+  })
+
+  it('代理变量：交互登录 shell 的哨兵间 env -0，只抽取 http/https/all/no_proxy 大小写，进程级缓存', async () => {
+    const block = [
+      'PATH=/usr/bin',
+      'https_proxy=http://p:1',
+      'HTTP_PROXY=http://p:2',
+      'NO_PROXY=localhost,\n127.0.0.1',
+      'SECRET_TOKEN=nope',
+      'all_proxy=',
+      '',
+    ].join('\0')
+    const { exec, calls } = fakeExec({ env: () => ({ code: 0, stdout: `junk\n${BEGIN}${block}${END}` }) })
+    const probe = createSystemEngineProbe({ env: { SHELL: '/bin/bash' }, exec })
+    const proxy = await probe.proxyEnv()
+    expect(proxy).toEqual({
+      https_proxy: 'http://p:1',
+      HTTP_PROXY: 'http://p:2',
+      NO_PROXY: 'localhost,\n127.0.0.1',
+    })
+    await probe.proxyEnv()
+    const envCalls = calls.filter(call => call.args[0] === '-lic')
+    expect(envCalls).toHaveLength(1)
+    expect(envCalls[0]?.args[1]).toContain('env -0')
+
+    // 返回副本：调用方修改不影响缓存。
+    proxy.https_proxy = 'changed'
+    expect((await probe.proxyEnv()).https_proxy).toBe('http://p:1')
+  })
+
+  it('代理抽取失败（超时 / 缺哨兵）视为无代理', async () => {
+    const timedOut = createSystemEngineProbe({
+      env: {},
+      exec: fakeExec({ env: () => ({ code: null, stdout: '', error: '超时' }) }).exec,
+    })
+    expect(await timedOut.proxyEnv()).toEqual({})
+    const broken = createSystemEngineProbe({
+      env: {},
+      exec: fakeExec({ env: () => ({ code: 0, stdout: 'https_proxy=x' }) }).exec,
+    })
+    expect(await broken.proxyEnv()).toEqual({})
+  })
+
+  it('解析辅助：版本、哨兵、env -0', () => {
+    expect(parseVersion('1.5.14\n')).toBe('1.5.14')
+    expect(parseVersion('agy version 2.0.0-beta.1 (abc)')).toBe('2.0.0-beta.1')
+    expect(parseVersion('no version')).toBeUndefined()
+    expect(betweenSentinels(`a${BEGIN}x\ny${END}b`)).toBe('x\ny')
+    expect(betweenSentinels('nothing')).toBeNull()
+    expect(parseProxyEnv('no_proxy=a\0ALL_PROXY=socks5://h:1\0x=1\0')).toEqual({
+      no_proxy: 'a',
+      ALL_PROXY: 'socks5://h:1',
+    })
+  })
+
+  it('真实登录 shell：临时 HOME/PATH 中的假 agy 被找到并取到版本，rc 杂项输出不干扰代理抽取', async () => {
+    const bin = await newDir('starhive-agy-bin-')
+    const home = await newDir('starhive-agy-home-')
+    await writeFile(join(bin, 'agy'), '#!/bin/sh\necho 9.8.7\n', { mode: 0o755 })
+    // 同 Debian/Ubuntu 默认 .profile：登录 shell 经它再读 .bashrc（代理变量通常写在这里）。
+    await writeFile(join(home, '.profile'), 'echo profile-noise\n. "$HOME/.bashrc"\n')
+    await writeFile(join(home, '.bashrc'), 'export https_proxy=http://rc-proxy:3\necho rc-noise\n')
+    const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, SHELL: '/bin/bash' }
+    const probe = createSystemEngineProbe({ env })
+    expect(await probe.probe('agy')).toEqual({
+      status: { status: 'ready', activeVersion: '9.8.7' },
+      binPath: join(bin, 'agy'),
+    })
+    expect(await probe.proxyEnv()).toMatchObject({ https_proxy: 'http://rc-proxy:3' })
+  })
+
+  it('start 立即探测、stop 停止周期重探', async () => {
+    const { exec, calls } = fakeExec({})
+    const probe = createSystemEngineProbe({ env: {}, exec, intervalMs: 20 })
+    probe.start()
+    probe.start()
+    await new Promise(resolve => setTimeout(resolve, 70))
+    probe.stop()
+    const count = calls.filter(call => call.args[0] === '-lc').length
+    expect(count).toBeGreaterThanOrEqual(2)
+    await new Promise(resolve => setTimeout(resolve, 60))
+    expect(calls.filter(call => call.args[0] === '-lc').length).toBe(count)
+  })
+})

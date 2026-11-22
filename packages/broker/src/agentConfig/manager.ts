@@ -10,6 +10,8 @@ import {
   buildImportScanResponse,
   collectSecretRefs,
   isSystemEngine,
+  isSystemEngineEnabled,
+  resolveAgyMcpServers,
   type AgentConfigAppliedBody,
   type AgentConfigApplyBody,
   type AgentConfigModelTestResponse,
@@ -25,12 +27,20 @@ import {
 import type {
   AgentRuntimeProvider,
   EngineRuntime,
+  EngineRuntimePin,
   EngineRuntimeUnavailable,
 } from '../chat/contracts.js'
 import type { EngineManager } from '../engines/installer.js'
+import type { SystemEngineProbe } from '../engines/system.js'
 import { silentLogger, type Logger } from '../log.js'
 import { BlobError, collectBlobRefs, fetchBlobs, sha256Hex, type BlobChunk, type BlobGetter } from './blobs.js'
-import { buildEngineEnv, renderEngine, type RenderedEngine } from './render.js'
+import {
+  buildAcpMcpServers,
+  buildEngineEnv,
+  renderEngine,
+  renderSystemInstructions,
+  type RenderedEngine,
+} from './render.js'
 import { scanLocalConfigs } from './scan.js'
 
 /**
@@ -61,6 +71,8 @@ export interface AgentConfigManagerOptions {
   engines: Pick<EngineManager, 'statusOf' | 'installed'>
   /** broker → gateway 的 `agentConfig.blobGet` 实现（由 client 注入）。 */
   requestBlob: BlobGetter
+  /** 系统引擎（agy）探测：路径/版本与代理变量（A1/A2）；缺省时系统引擎一律 not-installed。 */
+  system?: Pick<SystemEngineProbe, 'probe' | 'proxyEnv'>
   logger?: Logger
   /** 扫描结果与 scan blob 的有效期，默认 10 分钟。 */
   scanTtlMs?: number
@@ -101,6 +113,8 @@ const ENGINE_LABEL: Record<ChatEngine, string> = {
   agy: 'Antigravity',
 }
 const FINGERPRINT_FILE = '.fingerprint'
+/** 系统引擎 agy 的全局指令正文（rev 目录根，非渲染目录；A5）。 */
+const SYSTEM_INSTRUCTIONS_FILE = 'agy-instructions.md'
 const REV_PATTERN = /^\d+$/
 const DEFAULT_SCAN_TTL_MS = 10 * 60 * 1000
 const DEFAULT_MODEL_TEST_TIMEOUT_MS = 10_000
@@ -168,6 +182,8 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
   let applyQueue: Promise<void> = Promise.resolve()
 
   const retained = new Map<number, number>()
+  /** 系统引擎对话解析过的 rev：broker 存活期间各保留一次，GC 不删除（A5/V6）。 */
+  const systemPinned = new Set<number>()
   const scans = new Map<string, ScanSession>()
 
   function revDir(rev: number): string {
@@ -282,6 +298,10 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
         )
         await writeRenderedFiles(join(tmpDir, engine), result)
       }
+      const systemInstructions = renderSystemInstructions(config, blobs)
+      if (systemInstructions.length > 0) {
+        await writeFile(join(tmpDir, SYSTEM_INSTRUCTIONS_FILE), systemInstructions, { mode: 0o600 })
+      }
       await writeFile(join(tmpDir, META_FILE), `${JSON.stringify({ config }, null, 2)}\n`, {
         mode: 0o600,
       })
@@ -335,24 +355,101 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     })
   }
 
+  /** 读取已保留 rev 的有效配置（绑定旧 rev 的对话用；不存在返回 null）。 */
+  async function readRevConfig(rev: number): Promise<EffectiveAgentConfig | null> {
+    try {
+      const meta = JSON.parse(await readFile(join(revDir(rev), META_FILE), 'utf8')) as {
+        config?: EffectiveAgentConfig
+      }
+      return meta.config ?? null
+    } catch {
+      return null
+    }
+  }
+
+  /** 全局指令正文；旧 rev 未写入文件时只能取内联正文（blob 正文已不可得）。 */
+  async function readSystemInstructions(rev: number, config: EffectiveAgentConfig): Promise<string> {
+    try {
+      return await readFile(join(revDir(rev), SYSTEM_INSTRUCTIONS_FILE), 'utf8')
+    } catch {
+      try {
+        return renderSystemInstructions(config, new Map())
+      } catch {
+        return ''
+      }
+    }
+  }
+
   /**
-   * 系统引擎运行时（A5）。B1 地基：agy 适配器尚未接入，一律不可用（not-installed）。
-   * B2 在此按 A5 顺序实现：系统探测（非 ready → not-installed）→ 配置可选（无配置 configRev=0）
-   * → `systemEngines.agy.enabled`（false → no-config「已被 Agent 配置停用」）→ 不检查模型服务与密钥。
+   * 系统引擎运行时（A5）：系统探测（非 ready → not-installed）→ 配置可选（无配置 configRev=0，
+   * MCP 与指令为空）→ `systemEngines.agy.enabled`（false → no-config「已被 Agent 配置停用」）
+   * → 不检查模型服务与密钥。MCP 与指令取对话绑定的 rev（`pin.configRev`），不取最新配置。
    */
   async function resolveSystemRuntime(
     engine: SystemEngine,
+    pin?: EngineRuntimePin,
   ): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable }> {
+    const label = ENGINE_LABEL[engine]
+    const system = options.system
+    if (system === undefined) {
+      return { unavailable: { reason: 'not-installed', message: `${label} 未安装` } }
+    }
+    const probe = await system.probe(engine)
+    if (probe.status.status !== 'ready' || probe.binPath === undefined) {
+      return {
+        unavailable: {
+          reason: 'not-installed',
+          message: probe.status.error ?? `${label} 未安装：在设备上安装 agy 并登录`,
+        },
+      }
+    }
+
+    let rev = 0
+    let config: EffectiveAgentConfig | null = null
+    const pinned = pin?.configRev
+    if (pinned !== undefined && pinned > 0 && pinned !== currentRev) {
+      config = await readRevConfig(pinned)
+      if (config === null) {
+        return {
+          unavailable: { reason: 'no-config', message: `对话绑定的 Agent 配置 rev ${pinned} 已不可恢复` },
+        }
+      }
+      rev = pinned
+    } else if (currentRev !== null && currentConfig !== null) {
+      rev = currentRev
+      config = currentConfig
+    }
+    if (config !== null && !isSystemEngineEnabled(config, engine)) {
+      return { unavailable: { reason: 'no-config', message: `${label} 已被 Agent 配置停用` } }
+    }
+
+    // 本次解析的 rev 会被对话绑定（bindRuntimeMeta），之后的解析都钉在它上面：保留其目录。
+    if (rev > 0 && !systemPinned.has(rev)) {
+      systemPinned.add(rev)
+      retainRev(rev)
+    }
+    const proxy = await system.proxyEnv()
+    const env = config === null ? {} : buildEngineEnv(config, engine, secretValue).env
+    const mcpServers = config === null ? [] : buildAcpMcpServers(resolveAgyMcpServers(config), secretValue)
+    const instructions = config === null ? '' : await readSystemInstructions(rev, config)
     return {
-      unavailable: { reason: 'not-installed', message: `${ENGINE_LABEL[engine]} 暂不可用` },
+      engine,
+      version: probe.status.activeVersion ?? 'unknown',
+      binPath: probe.binPath,
+      configDir: '',
+      configRev: rev,
+      env: { ...proxy, ...env },
+      mcpServers,
+      ...(instructions.length > 0 ? { instructions } : {}),
     }
   }
 
   async function resolveRuntime(
     engine: ChatEngine,
+    pin?: EngineRuntimePin,
   ): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable }> {
     await load()
-    if (isSystemEngine(engine)) return resolveSystemRuntime(engine)
+    if (isSystemEngine(engine)) return resolveSystemRuntime(engine, pin)
     const status = options.engines.statusOf(engine)
     const label = ENGINE_LABEL[engine]
     if (status.status === 'missing') {

@@ -240,6 +240,7 @@ export type {
   TmuxManager,
   TmuxManagerOptions,
 } from './tmux.js'
+export type { AcpMcpServer, EngineRuntime, EngineRuntimePin } from './chat/contracts.js'
 export { detectTools } from './tools.js'
 export type { DetectToolsOptions } from './tools.js'
 export { gatewayCaPath, isSecureGatewayUrl, loadGatewayCa, strictTlsOptions } from './tls.js'
@@ -274,9 +275,13 @@ export { getBrokerVersion } from './version.js'
 export {
   EngineError,
   createEngineManager,
+  createSystemEngineProbe,
   isExecutable,
 } from './engines/index.js'
 export type {
+  SystemEngineProbe,
+  SystemEngineProbeOptions,
+  SystemProbeResult,
   EngineManager,
   EngineManagerOptions,
   EngineStatusListener,
@@ -284,6 +289,7 @@ export type {
 export {
   AgentConfigError,
   BlobError,
+  buildAcpMcpServers,
   buildEngineEnv,
   collectBlobRefs,
   createAgentConfigManager,
@@ -292,6 +298,7 @@ export {
   parseFrontmatter,
   parseToml,
   renderEngine,
+  renderSystemInstructions,
   safeName,
   scanLocalConfigs,
   secretEnvName,

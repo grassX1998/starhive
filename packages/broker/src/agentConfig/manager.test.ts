@@ -14,6 +14,7 @@ import {
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { EngineManager } from '../engines/installer.js'
+import type { SystemEngineProbe, SystemProbeResult } from '../engines/system.js'
 import { silentLogger } from '../log.js'
 import { createAgentConfigManager, sha256Of, type AgentConfigManager } from './manager.js'
 
@@ -104,6 +105,7 @@ function makeManager(options: {
   root: string
   home?: string
   engines?: Pick<EngineManager, 'statusOf' | 'installed'>
+  system?: Pick<SystemEngineProbe, 'probe' | 'proxyEnv'>
   blobs?: Map<string, Buffer>
   modelTestFetch?: typeof fetch
 }): { manager: AgentConfigManager; calls: { sha256: string; offset: number; length: number }[] } {
@@ -112,6 +114,7 @@ function makeManager(options: {
     root: options.root,
     ...(options.home !== undefined ? { home: options.home } : {}),
     engines: options.engines ?? readyEngines(),
+    ...(options.system !== undefined ? { system: options.system } : {}),
     requestBlob: getter,
     logger: silentLogger,
     ...(options.modelTestFetch !== undefined ? { modelTestFetch: options.modelTestFetch } : {}),
@@ -318,6 +321,189 @@ describe('agent runtime provider', () => {
     expect('unavailable' in missingSecret && missingSecret.unavailable.reason).toBe(
       'missing-secret',
     )
+  })
+})
+
+function fakeSystem(
+  result: SystemProbeResult = {
+    status: { status: 'ready', activeVersion: '1.5.14' },
+    binPath: '/home/u/.local/bin/agy',
+  },
+  proxy: Record<string, string> = { https_proxy: 'http://proxy:1' },
+): Pick<SystemEngineProbe, 'probe' | 'proxyEnv'> & { probes: number } {
+  const fake = {
+    probes: 0,
+    async probe() {
+      fake.probes += 1
+      return { ...result, status: { ...result.status } }
+    },
+    async proxyEnv() {
+      return { ...proxy }
+    },
+  }
+  return fake
+}
+
+function agyConfig(rev: number, overrides: Partial<EffectiveAgentConfig> = {}): EffectiveAgentConfig {
+  return makeConfig(rev, {
+    instructions: {
+      text: 'global instructions',
+      byEngine: { claude: { append: 'claude only' } },
+    },
+    mcp: [
+      {
+        id: 'mcp-stdio',
+        name: 'wolai',
+        transport: {
+          type: 'stdio',
+          command: '/usr/bin/node',
+          args: ['server.mjs'],
+          env: {
+            WOLAI_BASE: { literal: 'https://wolai.example' },
+            WOLAI_TOKEN: { secret: { secretId: 'wolai-token' } },
+          },
+        },
+        engines: { claude: { enabled: true }, codex: { enabled: false }, opencode: { enabled: false } },
+      },
+      {
+        id: 'mcp-http',
+        name: 'remote',
+        transport: {
+          type: 'http',
+          url: 'https://remote.example/mcp',
+          headers: { Authorization: { secret: { secretId: 'remote-token' } } },
+        },
+        engines: { claude: { enabled: false }, codex: { enabled: true }, opencode: { enabled: false } },
+      },
+      {
+        id: 'mcp-sse',
+        name: 'legacy',
+        transport: { type: 'sse', url: 'https://legacy.example/sse' },
+        engines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
+      },
+      {
+        id: 'mcp-off',
+        name: 'off',
+        transport: { type: 'stdio', command: 'off-server' },
+        engines: { claude: { enabled: false }, codex: { enabled: false }, opencode: { enabled: false } },
+      },
+    ],
+    ...overrides,
+  })
+}
+
+describe('system engine runtime (agy, A5)', () => {
+  it('系统探测非 ready → not-installed；未注入探测器同样不可用', async () => {
+    const root = await tempDir()
+    const { manager } = makeManager({
+      root,
+      system: fakeSystem({ status: { status: 'missing', error: 'agy 未找到' } }),
+    })
+    const result = await manager.resolve('agy')
+    expect(result).toEqual({ unavailable: { reason: 'not-installed', message: 'agy 未找到' } })
+
+    const { manager: bare } = makeManager({ root })
+    const bareResult = await bare.resolve('agy')
+    expect('unavailable' in bareResult && bareResult.unavailable.reason).toBe('not-installed')
+  })
+
+  it('无配置：configRev=0，MCP 与指令为空，只带代理变量；不检查模型服务', async () => {
+    const root = await tempDir()
+    const system = fakeSystem()
+    const { manager } = makeManager({ root, system })
+    const runtime = await manager.resolve('agy')
+    expect(runtime).toEqual({
+      engine: 'agy',
+      version: '1.5.14',
+      binPath: '/home/u/.local/bin/agy',
+      configDir: '',
+      configRev: 0,
+      env: { https_proxy: 'http://proxy:1' },
+      mcpServers: [],
+    })
+    expect(system.probes).toBe(1)
+  })
+
+  it('派生 MCP 转 ACP 形状（SSE、全停用排除）、密钥按值注入、只用全局指令；无模型服务也可用', async () => {
+    const root = await tempDir()
+    const { manager } = makeManager({ root, system: fakeSystem() })
+    const config = agyConfig(2, { model: null })
+    const applied = await manager.apply({
+      deliveryId: 'd1',
+      config,
+      secrets: { 'wolai-token': 'WOLAI-SECRET', 'remote-token': 'REMOTE-SECRET' },
+    })
+    expect(applied.ok).toBe(true)
+    const runtime = await manager.resolve('agy')
+    if ('unavailable' in runtime) throw new Error(runtime.unavailable.message)
+    expect(runtime.configRev).toBe(2)
+    expect(runtime.configDir).toBe('')
+    expect(runtime.model).toBeUndefined()
+    expect(runtime.mcpServers).toEqual([
+      {
+        name: 'wolai',
+        command: '/usr/bin/node',
+        args: ['server.mjs'],
+        env: [
+          { name: 'WOLAI_BASE', value: 'https://wolai.example' },
+          { name: 'WOLAI_TOKEN', value: 'WOLAI-SECRET' },
+        ],
+      },
+      {
+        type: 'http',
+        name: 'remote',
+        url: 'https://remote.example/mcp',
+        headers: [{ name: 'Authorization', value: 'REMOTE-SECRET' }],
+      },
+    ])
+    expect(runtime.instructions).toBe('global instructions')
+    expect(runtime.env.https_proxy).toBe('http://proxy:1')
+    expect(Object.values(runtime.env)).toEqual(expect.arrayContaining(['WOLAI-SECRET', 'REMOTE-SECRET']))
+    // 指令正文写在 rev 目录根，不含密钥。
+    expect(await readState(root, 2, 'agy-instructions.md')).toBe('global instructions')
+  })
+
+  it('systemEngines.agy.enabled=false → no-config（已被 Agent 配置停用）', async () => {
+    const root = await tempDir()
+    const { manager } = makeManager({ root, system: fakeSystem() })
+    await manager.apply({
+      deliveryId: 'd1',
+      config: agyConfig(1, { systemEngines: { agy: { enabled: false } } }),
+      secrets: {},
+    })
+    expect(await manager.resolve('agy')).toEqual({
+      unavailable: { reason: 'no-config', message: 'Antigravity 已被 Agent 配置停用' },
+    })
+  })
+
+  it('已绑定 rev 的对话取该 rev 的 MCP 与指令，不取最新；旧 rev 被保留不 GC', async () => {
+    const root = await tempDir()
+    const { manager } = makeManager({ root, system: fakeSystem() })
+    const secrets = { 'wolai-token': 'W', 'remote-token': 'R' }
+    await manager.apply({ deliveryId: 'd1', config: agyConfig(1), secrets })
+    const first = await manager.resolve('agy', { configRev: 1 })
+    expect('unavailable' in first).toBe(false)
+
+    const next = agyConfig(2, { instructions: { text: 'new instructions' }, mcp: [] })
+    await manager.apply({ deliveryId: 'd2', config: next, secrets: {} })
+    const pinned = await manager.resolve('agy', { configRev: 1 })
+    if ('unavailable' in pinned) throw new Error(pinned.unavailable.message)
+    expect(pinned.configRev).toBe(1)
+    expect(pinned.instructions).toBe('global instructions')
+    expect(pinned.mcpServers?.map(server => server.name)).toEqual(['wolai', 'remote'])
+
+    const latest = await manager.resolve('agy')
+    if ('unavailable' in latest) throw new Error(latest.unavailable.message)
+    expect(latest.configRev).toBe(2)
+    expect(latest.instructions).toBe('new instructions')
+    expect(latest.mcpServers).toEqual([])
+
+    // 第三次 apply 后 rev 1 仍被保留（GC 不删除），rev 不存在则不可恢复。
+    await manager.apply({ deliveryId: 'd3', config: agyConfig(3, { mcp: [] }), secrets: {} })
+    expect(await readState(root, 1, 'agy-instructions.md')).toBe('global instructions')
+    expect(await manager.resolve('agy', { configRev: 9 })).toEqual({
+      unavailable: { reason: 'no-config', message: '对话绑定的 Agent 配置 rev 9 已不可恢复' },
+    })
   })
 })
 
