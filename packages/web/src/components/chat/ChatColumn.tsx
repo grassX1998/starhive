@@ -1287,7 +1287,10 @@ function ChatSession(props: ChatSessionProps): ReactNode {
     const connection = props.connection
     if (connection === null) return
     void connection
-      .chatRevert(props.deviceId, props.chatId, { op: 'clear' })
+      .chatRevert(props.deviceId, props.chatId, {
+        op: 'clear',
+        ...(state.revert?.version === undefined ? {} : { version: state.revert.version }),
+      })
       .then(() => props.onNotice(CHAT_UI.revertRestored))
       .catch(() => props.onNotice(CHAT_UI.msgActionFailed))
   }

@@ -962,13 +962,15 @@ export class UiConnection {
   async chatFork(
     deviceId: string,
     chatId: string,
-    body: { messageId: string; rewindFiles?: boolean },
+    body: { opId?: string; messageId: string; files?: boolean; rewindFiles?: boolean },
   ): Promise<UiResBody<'chat.fork'>> {
+    const files = body.files ?? body.rewindFiles
     return this.request('chat.fork', {
       deviceId,
       chatId,
+      opId: body.opId ?? newOpId(),
       messageId: body.messageId,
-      ...(body.rewindFiles === undefined ? {} : { rewindFiles: body.rewindFiles }),
+      ...(files === undefined ? {} : { files }),
     })
   }
 
@@ -977,21 +979,29 @@ export class UiConnection {
     deviceId: string,
     chatId: string,
     messageId: string,
+    opId?: string,
   ): Promise<UiResBody<'chat.rewindFiles'>> {
-    return this.request('chat.rewindFiles', { deviceId, chatId, messageId })
+    return this.request('chat.rewindFiles', {
+      deviceId,
+      chatId,
+      opId: opId ?? newOpId(),
+      messageId,
+    })
   }
 
   /** chat.v3 第三批：OpenCode 暂存 / 撤销 / 提交回退。 */
   async chatRevert(
     deviceId: string,
     chatId: string,
-    body: { op: 'stage' | 'clear' | 'commit'; messageId?: string },
+    body: { opId?: string; op: 'stage' | 'clear' | 'commit'; messageId?: string; version?: number },
   ): Promise<UiResBody<'chat.revert'>> {
     return this.request('chat.revert', {
       deviceId,
       chatId,
+      opId: body.opId ?? newOpId(),
       op: body.op,
       ...(body.messageId === undefined ? {} : { messageId: body.messageId }),
+      ...(body.version === undefined ? {} : { version: body.version }),
     })
   }
 
@@ -2007,6 +2017,14 @@ export class UiConnection {
   private emit(event: ConnectionEvent): void {
     for (const listener of this.listeners) listener(event)
   }
+}
+
+function newOpId(): string {
+  const cryptoApi = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
+  if (typeof cryptoApi?.randomUUID === 'function') {
+    return cryptoApi.randomUUID()
+  }
+  return `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 }
 
 export function defaultSocketFactory(url: string): SocketLike {
