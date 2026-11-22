@@ -1,5 +1,6 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   chatCompactionEventSchema,
   chatModelChangedEventSchema,
+  chatQueueEventSchema,
   chatReasoningEndEventSchema,
   chatTodoEventSchema,
   chatToolDetailSchema,
@@ -17,7 +19,7 @@ import {
   type ChatMode,
 } from '@starhive/protocol'
 
-import type { AdapterEvent, EngineRuntime } from '../contracts.js'
+import { AdapterConfirmError, type AdapterEvent, type EngineRuntime } from '../contracts.js'
 import { waitFor } from '../../test-helpers.js'
 import { createClaudeAdapter } from './claude.js'
 
@@ -30,6 +32,7 @@ const PROBE_SECRET = 'fake-probe-secret-74d0'
  */
 const FAKE_SCRIPT = String.raw`#!/usr/bin/env node
 import fs from 'node:fs'
+import path from 'node:path'
 
 const logPath = process.env.FAKE_CLAUDE_LOG
 const record = value => {
@@ -39,6 +42,10 @@ const send = value => process.stdout.write(JSON.stringify(value) + '\n')
 const session = 'sess-fake-1'
 const skipContextUsage = process.env.FAKE_CLAUDE_CONTEXT_USAGE === 'none'
 const failContextUsage = process.env.FAKE_CLAUDE_CONTEXT_USAGE === 'error'
+const failSetModel = process.env.FAKE_CLAUDE_SET_MODEL === 'error'
+const capabilities = process.env.FAKE_CLAUDE_CAPABILITIES
+  ? JSON.parse(process.env.FAKE_CLAUDE_CAPABILITIES)
+  : ['interrupt_cancel_queued_v1']
 const mcpStatus = process.env.FAKE_CLAUDE_MCP_STATUS
   ? JSON.parse(process.env.FAKE_CLAUDE_MCP_STATUS)
   : [{ name: 'probe', status: 'connected', tools: [{ name: 'a' }, { name: 'b' }] }]
@@ -50,10 +57,11 @@ const initFrame = {
   model: 'group/main',
   slash_commands: ['deep-research', 'compact', 'doctor', 'focus', 'review'],
   terminal_slash_commands: ['doctor', 'focus'],
-  tools: ['Bash', 'Read', 'Edit', 'Write', 'TodoWrite', 'Task'],
+  tools: ['Bash', 'Read', 'Edit', 'Write', 'TodoWrite', 'Task', 'AskUserQuestion'],
   skills: ['dataviz', 'review'],
   agents: ['Explore', 'general-purpose'],
   permissionMode: 'bypassPermissions',
+  capabilities,
 }
 
 const initializeResponse = {
@@ -370,6 +378,111 @@ function usageFlow() {
   })
 }
 
+function askFlow(kind) {
+  let questions
+  if (kind === 'multi') {
+    questions = [
+      {
+        question: 'Pick many?',
+        header: 'Multi',
+        options: [{ label: 'X', description: 'first' }, { label: 'Y' }],
+        multiSelect: true,
+      },
+    ]
+  } else if (kind === 'invalid') {
+    questions = [
+      { question: 'Same?', options: [{ label: 'A' }], multiSelect: false },
+      { question: 'Same?', options: [{ label: 'B' }], multiSelect: false },
+    ]
+  } else if (kind === 'comma') {
+    questions = [
+      { question: 'Pick, one?', options: [{ label: 'A, B' }], multiSelect: false },
+    ]
+  } else {
+    questions = [
+      {
+        question: 'Pick one?',
+        header: 'Pick',
+        options: [{ label: 'A', description: 'first' }, { label: 'B', description: 'second' }],
+        multiSelect: false,
+      },
+    ]
+  }
+  send({
+    type: 'control_request',
+    request_id: 'req-ask',
+    request: {
+      subtype: 'can_use_tool',
+      tool_name: 'AskUserQuestion',
+      input: { questions },
+      tool_use_id: 'toolu_ask',
+      requires_user_interaction: true,
+    },
+  })
+}
+
+function editFlow(tool) {
+  const target =
+    tool === 'Write'
+      ? path.join(process.cwd(), 'write-target.txt')
+      : path.join(process.cwd(), 'edit-target.txt')
+  requestApproval(
+    'req-edit-once',
+    tool,
+    tool === 'Write'
+      ? { file_path: target, content: 'NEW CONTENT' }
+      : { file_path: target, old_string: 'OLD', new_string: 'NEW' },
+    [],
+  )
+}
+
+let queueActive = null
+let queueTimer = null
+const pendingQueue = []
+
+function emitLifecycle(uuid, state) {
+  send({ type: 'command_lifecycle', command_uuid: uuid, state, session_id: session })
+}
+
+function finishActive() {
+  const uuid = queueActive
+  if (uuid === null) return
+  queueActive = null
+  result('轮次完成', false)
+  emitLifecycle(uuid, 'completed')
+  startNextQueued()
+}
+
+function startNextQueued() {
+  if (queueActive !== null || pendingQueue.length === 0) return
+  const next = pendingQueue.shift()
+  queueActive = next.uuid
+  emitLifecycle(next.uuid, 'started')
+  queueTimer = setTimeout(finishActive, 40)
+}
+
+function queueFlow(frame) {
+  const uuid = frame.uuid
+  emitLifecycle(uuid, 'queued')
+  if (queueActive === null) {
+    queueActive = uuid
+    emitLifecycle(uuid, 'started')
+    queueTimer = setTimeout(finishActive, 150)
+    return
+  }
+  if (frame.priority === 'now') {
+    const previous = queueActive
+    queueActive = null
+    result('被打断', false)
+    emitLifecycle(previous, 'cancelled')
+    queueActive = uuid
+    emitLifecycle(uuid, 'started')
+    queueTimer = setTimeout(finishActive, 40)
+    return
+  }
+  pendingQueue.push({ uuid })
+}
+
 function interruptFlow() {
   send({
     type: 'stream_event',
@@ -433,12 +546,53 @@ function handle(frame) {
         type: 'control_response',
         response: { subtype: 'success', request_id: frame.request_id, response: {} },
       })
-      result('已中断', false)
+      if (queueActive !== null) {
+        const stopped = queueActive
+        queueActive = null
+        result('已中断', false)
+        emitLifecycle(stopped, 'cancelled')
+      } else {
+        result('已中断', false)
+      }
+      // V5：手动停止不取消排队项，保留给用户处理。
     } else if (subtype === 'set_permission_mode') {
       send({
         type: 'control_response',
         response: { subtype: 'success', request_id: frame.request_id, response: {} },
       })
+    } else if (subtype === 'set_model') {
+      if (failSetModel) {
+        send({
+          type: 'control_response',
+          response: {
+            subtype: 'error',
+            request_id: frame.request_id,
+            error: 'set model failed',
+          },
+        })
+      } else {
+        send({
+          type: 'control_response',
+          response: {
+            subtype: 'success',
+            request_id: frame.request_id,
+            response: { model: frame.request.model },
+          },
+        })
+      }
+    } else if (subtype === 'cancel_async_message') {
+      const uuid = frame.request.message_uuid
+      const index = pendingQueue.findIndex(item => item.uuid === uuid)
+      if (index >= 0) pendingQueue.splice(index, 1)
+      send({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: frame.request_id,
+          response: { cancelled: true, message_uuid: uuid },
+        },
+      })
+      emitLifecycle(uuid, 'cancelled')
     }
     return
   }
@@ -447,6 +601,8 @@ function handle(frame) {
     const id = frame.response && frame.response.request_id
     record({ kind: 'control_response', requestId: id, response: frame.response && frame.response.response })
     if (typeof id === 'string' && id === 'req-suppress') result('抑制审批完成', false)
+    else if (typeof id === 'string' && id === 'req-ask') result('问题完成', false)
+    else if (typeof id === 'string' && id === 'req-edit-once') result('提案完成', false)
     else if (typeof id === 'string' && id.startsWith('req-scope-')) nextScope()
     else if (typeof id === 'string' && id.startsWith('req-')) nextApproval()
     return
@@ -461,6 +617,14 @@ function handle(frame) {
     if (text.includes('APPROVALS')) nextApproval()
     else if (text.includes('SCOPES')) nextScope()
     else if (text.includes('SUPPRESS')) suppressFlow()
+    else if (queueActive !== null || pendingQueue.length > 0) queueFlow(frame)
+    else if (text.includes('ASKMULTI')) askFlow('multi')
+    else if (text.includes('ASKINVALID')) askFlow('invalid')
+    else if (text.includes('ASKCOMMA')) askFlow('comma')
+    else if (text.includes('ASK')) askFlow('single')
+    else if (text.includes('WRITE')) editFlow('Write')
+    else if (text.includes('EDIT')) editFlow('Edit')
+    else if (text.includes('QUEUE')) queueFlow(frame)
     else if (text.includes('CATALOG')) commandsChangedFlow()
     else if (text.includes('THINKING')) thinkingFlow()
     else if (text.includes('TOOLS')) toolsFlow()
@@ -519,6 +683,8 @@ async function createHarness(input: {
   mcpStatus?: unknown[]
   contextUsage?: 'none' | 'error'
   contextUsageTimeoutMs?: number
+  capabilities?: string[]
+  setModelError?: boolean
 } = {}): Promise<Harness> {
   const dir = await mkdtemp(join(tmpdir(), 'claude-adapter-'))
   const configDir = join(dir, 'config')
@@ -565,6 +731,10 @@ async function createHarness(input: {
       ...(input.mcpStatus !== undefined
         ? { FAKE_CLAUDE_MCP_STATUS: JSON.stringify(input.mcpStatus) }
         : {}),
+      ...(input.capabilities !== undefined
+        ? { FAKE_CLAUDE_CAPABILITIES: JSON.stringify(input.capabilities) }
+        : {}),
+      ...(input.setModelError === true ? { FAKE_CLAUDE_SET_MODEL: 'error' } : {}),
       ...(input.contextUsage !== undefined ? { FAKE_CLAUDE_CONTEXT_USAGE: input.contextUsage } : {}),
     },
     ...(input.contextUsageTimeoutMs !== undefined
@@ -841,7 +1011,14 @@ describe('claude adapter', () => {
     // req-3 与 req-2 是同一操作，adapter 应自动放行，不发审批事件；下一个事件是 req-4。
     const third = await collectUntil(iterator, event => event.type === 'approval')
     const approval4 = byType(third, 'approval')[0]
-    expect(approval4).toMatchObject({ nativeRef: 'req-4', kind: 'file', tool: 'Write', target: '/tmp/fake/b.ts' })
+    // 第二批：Write 现在走提案审阅（kind=edit）。
+    expect(approval4).toMatchObject({
+      nativeRef: 'req-4',
+      kind: 'edit',
+      tool: 'Write',
+      target: '/tmp/fake/b.ts',
+    })
+    expect(approval4?.proposal).toMatchObject({ path: '/tmp/fake/b.ts', baseState: 'absent' })
     await harness.adapter.answer('req-4', 'reject')
 
     const finished = await collectUntil(iterator, event => event.type === 'turn_finished')
@@ -937,9 +1114,9 @@ describe('claude adapter', () => {
       expect(byType(events, 'approval')[0]?.nativeRef).toBe('req-write')
 
       fake.failure.failNextControlResponse = true
-      await expect(adapter.answer('req-write', 'once')).rejects.toThrow(
-        'simulated stdin write failure',
-      )
+      const writeError = await adapter.answer('req-write', 'once').catch(error => error)
+      expect(writeError).toBeInstanceOf(AdapterConfirmError)
+      expect((writeError as AdapterConfirmError).delivery).toBe('not-sent')
       // 写入失败 = 确定未发出：不应留下任何已送达的 control_response。
       expect(fake.frames.filter(frame => frame['type'] === 'control_response')).toHaveLength(0)
 
@@ -978,7 +1155,9 @@ describe('claude adapter', () => {
       await collectUntil(iterator, event => event.type === 'approval')
 
       fake.child.stdin.destroy()
-      await expect(adapter.answer('req-closed', 'once')).rejects.toThrow(/stdin is not writable/)
+      const closedError = await adapter.answer('req-closed', 'once').catch(error => error)
+      expect(closedError).toBeInstanceOf(AdapterConfirmError)
+      expect((closedError as AdapterConfirmError).delivery).toBe('not-sent')
     } finally {
       controller.abort()
       await adapter.close().catch(() => undefined)
@@ -1008,6 +1187,24 @@ describe('claude adapter', () => {
 
     await harness.adapter.send({ text: 'INTERRUPT', attachments: [] })
     await collectUntil(iterator, event => event.type === 'text_delta')
+    // V6/V12：流式输出期间 set_permission_mode 即时生效。
+    await harness.adapter.setMode('acceptEdits')
+    await waitFor(
+      async () => {
+        const entries = await readLog(harness)
+        return entries.find(
+          entry =>
+            entry.kind === 'frame' &&
+            entry.frame?.['type'] === 'control_request' &&
+            (entry.frame?.['request'] as Record<string, unknown> | undefined)?.['subtype'] ===
+              'set_permission_mode' &&
+            (entry.frame?.['request'] as Record<string, unknown> | undefined)?.['mode'] ===
+              'acceptEdits',
+        )
+      },
+      3_000,
+      'running set_permission_mode frame',
+    )
     await harness.adapter.interrupt()
     const finished = await collectUntil(iterator, event => event.type === 'turn_finished')
     expect(byType(finished, 'turn_finished')[0]).toMatchObject({
@@ -1078,6 +1275,15 @@ describe('claude adapter', () => {
       'subagents',
       'mcpStatus',
       'skills',
+      'question',
+      'proposalReview',
+      'proposalEdit',
+      'setModel',
+      'commands',
+      'mentions',
+      'queue',
+      'interrupt',
+      'queueCancel',
     ])
     const commands = catalog?.commands ?? []
     expect(commands.map(command => command.name)).toEqual(['deep-research', 'compact', 'review'])
@@ -1259,5 +1465,394 @@ describe('claude adapter', () => {
     for (const event of byType(events, 'model_changed')) {
       expect(chatModelChangedEventSchema.safeParse(event).success).toBe(true)
     }
+  })
+
+  it('catalog：未声明 interrupt_cancel_queued_v1 时不公布 queueCancel', async () => {
+    const harness = await createHarness({ capabilities: [] })
+    await startAdapter(harness)
+    const catalog = await harness.adapter.catalog?.()
+    expect(catalog?.features).not.toContain('queueCancel')
+    expect(catalog?.features).toContain('queue')
+  })
+
+  it('AskUserQuestion：单选/多选回填 answers，问题文本作为原生 key', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    const sessionEvents = await collectUntil(iterator, event => event.type === 'engine_session')
+    expect(byType(sessionEvents, 'engine_session')[0]?.resumeId).toBe('sess-fake-1')
+
+    await harness.adapter.send({ text: 'ASK' })
+    const asked = await collectUntil(iterator, event => event.type === 'question')
+    const question = byType(asked, 'question')[0]
+    expect(question?.nativeRef).toBe('req-ask')
+    expect(question?.ownerRef).toBe('sess-fake-1')
+    expect(question?.questions).toEqual([
+      {
+        key: 'Pick one?',
+        header: 'Pick',
+        question: 'Pick one?',
+        multiSelect: false,
+        allowOther: false,
+        required: true,
+        options: [
+          { value: 'A', label: 'A', description: 'first' },
+          { value: 'B', label: 'B', description: 'second' },
+        ],
+      },
+    ])
+
+    await harness.adapter.answerQuestion?.('req-ask', {
+      status: 'answered',
+      answers: { 'Pick one?': ['A'] },
+    })
+    await collectUntil(iterator, event => event.type === 'turn_finished')
+
+    const response = (await readLog(harness))
+      .filter(entry => entry.kind === 'control_response')
+      .find(entry => entry.requestId === 'req-ask')?.response
+    expect(response).toMatchObject({ behavior: 'allow' })
+    expect(response?.['updatedInput']).toMatchObject({
+      questions: [{ question: 'Pick one?' }],
+      answers: { 'Pick one?': 'A' },
+    })
+
+    await harness.adapter.send({ text: 'ASKMULTI' })
+    await collectUntil(iterator, event => event.type === 'question')
+    await harness.adapter.answerQuestion?.('req-ask', {
+      status: 'answered',
+      answers: { 'Pick many?': ['X', 'Y'] },
+    })
+    await collectUntil(iterator, event => event.type === 'turn_finished')
+    const multiResponse = (await readLog(harness))
+      .filter(entry => entry.kind === 'control_response')
+      .filter(entry => entry.requestId === 'req-ask')
+      .at(-1)?.response
+    expect(multiResponse?.['updatedInput']).toMatchObject({
+      answers: { 'Pick many?': 'X, Y' },
+    })
+  })
+
+  it('AskUserQuestion：取消回答发 deny，重复问题文本/选项含分隔符直接拒绝并写 notice', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await collectUntil(iterator, event => event.type === 'engine_session')
+
+    await harness.adapter.send({ text: 'ASK' })
+    await collectUntil(iterator, event => event.type === 'question')
+    await harness.adapter.answerQuestion?.('req-ask', { status: 'cancelled' })
+    await collectUntil(iterator, event => event.type === 'turn_finished')
+    const cancelled = (await readLog(harness))
+      .filter(entry => entry.kind === 'control_response')
+      .find(entry => entry.requestId === 'req-ask')?.response
+    expect(cancelled).toMatchObject({ behavior: 'deny' })
+
+    for (const text of ['ASKINVALID', 'ASKCOMMA']) {
+      await harness.adapter.send({ text })
+      const events = await collectUntil(iterator, event => event.type === 'notice')
+      expect(byType(events, 'notice')[0]).toMatchObject({
+        level: 'warn',
+        code: 'question_unsupported',
+      })
+      expect(byType(events, 'question')).toHaveLength(0)
+      await collectUntil(iterator, event => event.type === 'turn_finished')
+    }
+    const denied = (await readLog(harness))
+      .filter(entry => entry.kind === 'control_response')
+      .filter(entry => entry.requestId === 'req-ask')
+      .at(-1)?.response
+    expect(denied).toMatchObject({ behavior: 'deny' })
+  })
+
+  it('Edit 提案：生成 baseHash/editable；编辑后接受只改 new_string', async () => {
+    const harness = await createHarness()
+    const target = join(harness.dir, 'edit-target.txt')
+    await writeFile(target, 'OLD\n')
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await collectUntil(iterator, event => event.type === 'engine_session')
+
+    await harness.adapter.send({ text: 'EDIT' })
+    const events = await collectUntil(iterator, event => event.type === 'approval')
+    const approval = byType(events, 'approval')[0]
+    expect(approval).toMatchObject({
+      nativeRef: 'req-edit-once',
+      kind: 'edit',
+      tool: 'Edit',
+      choices: ['once', 'session', 'reject'],
+    })
+    expect(approval?.proposal).toMatchObject({
+      path: target,
+      tool: 'Edit',
+      added: 1,
+      removed: 1,
+      baseState: 'present',
+      editable: true,
+      baseHash: createHash('sha256').update('OLD\n').digest('hex'),
+    })
+
+    await harness.adapter.answer('req-edit-once', 'once', { editedText: 'EDITED' })
+    await collectUntil(iterator, event => event.type === 'turn_finished')
+    const response = (await readLog(harness))
+      .filter(entry => entry.kind === 'control_response')
+      .find(entry => entry.requestId === 'req-edit-once')?.response
+    expect(response?.['updatedInput']).toEqual({
+      file_path: target,
+      old_string: 'OLD',
+      new_string: 'EDITED',
+    })
+  })
+
+  it('Write 提案：编辑后接受只改 content，拒绝批注进入 deny message', async () => {
+    const harness = await createHarness()
+    const target = join(harness.dir, 'write-target.txt')
+    await writeFile(target, 'OLD BASE\n')
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await collectUntil(iterator, event => event.type === 'engine_session')
+
+    await harness.adapter.send({ text: 'WRITE' })
+    const events = await collectUntil(iterator, event => event.type === 'approval')
+    const approval = byType(events, 'approval')[0]
+    expect(approval?.proposal).toMatchObject({
+      path: target,
+      tool: 'Write',
+      baseState: 'present',
+      editable: true,
+    })
+    await harness.adapter.answer('req-edit-once', 'once', { editedText: 'CHANGED' })
+    await collectUntil(iterator, event => event.type === 'turn_finished')
+    const response = (await readLog(harness))
+      .filter(entry => entry.kind === 'control_response')
+      .find(entry => entry.requestId === 'req-edit-once')?.response
+    expect(response?.['updatedInput']).toEqual({ file_path: target, content: 'CHANGED' })
+
+    await harness.adapter.send({ text: 'WRITE' })
+    await collectUntil(iterator, event => event.type === 'approval')
+    await harness.adapter.answer('req-edit-once', 'reject', { message: '请改成小写' })
+    await collectUntil(iterator, event => event.type === 'turn_finished')
+    const denied = (await readLog(harness))
+      .filter(entry => entry.kind === 'control_response')
+      .filter(entry => entry.requestId === 'req-edit-once')
+      .at(-1)?.response
+    expect(denied).toMatchObject({ behavior: 'deny', message: '请改成小写' })
+  })
+
+  it('repropose：底稿变化后按当前内容重算；Edit 匹配不到 old_string 时返回 null', async () => {
+    const harness = await createHarness()
+    const target = join(harness.dir, 'edit-target.txt')
+    await writeFile(target, 'OLD\nkeep\n')
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await collectUntil(iterator, event => event.type === 'engine_session')
+
+    await harness.adapter.send({ text: 'EDIT' })
+    const events = await collectUntil(iterator, event => event.type === 'approval')
+    const first = byType(events, 'approval')[0]?.proposal
+    expect(first?.baseHash).toBe(createHash('sha256').update('OLD\nkeep\n').digest('hex'))
+
+    await writeFile(target, 'OLD\nkeep\nextra\n')
+    const next = await harness.adapter.repropose?.('req-edit-once')
+    expect(next).toMatchObject({
+      path: target,
+      tool: 'Edit',
+      baseState: 'present',
+      editable: true,
+      added: 1,
+      removed: 1,
+    })
+    expect(next?.baseHash).toBe(createHash('sha256').update('OLD\nkeep\nextra\n').digest('hex'))
+    expect(next?.baseHash).not.toBe(first?.baseHash)
+
+    await writeFile(target, 'changed\n')
+    await expect(harness.adapter.repropose?.('req-edit-once')).resolves.toBeNull()
+
+    await harness.adapter.answer('req-edit-once', 'reject')
+    await collectUntil(iterator, event => event.type === 'turn_finished')
+  })
+
+  it('setModel：走 set_model 控制请求并刷新 current；失败时抛错不改 current', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await collectUntil(iterator, event => event.type === 'engine_session')
+
+    await harness.adapter.setModel?.({ model: 'group/flash' })
+    const frame = (await readLog(harness))
+      .filter(entry => entry.kind === 'frame' && entry.frame?.['type'] === 'control_request')
+      .map(entry => entry.frame?.['request'] as Record<string, unknown>)
+      .find(request => request['subtype'] === 'set_model')
+    expect(frame).toMatchObject({ subtype: 'set_model', model: 'group/flash' })
+    await expect(harness.adapter.catalog?.()).resolves.toMatchObject({
+      current: { model: 'group/flash' },
+    })
+
+    const failing = await createHarness({ setModelError: true })
+    await startAdapter(failing)
+    await expect(failing.adapter.setModel?.({ model: 'group/flash' })).rejects.toThrow(
+      /切换模型失败/,
+    )
+  })
+
+  it('排队：command_lifecycle 推进 queued→delivered→completed，cancel_async_message 取消单项', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await collectUntil(iterator, event => event.type === 'engine_session')
+
+    await harness.adapter.send({ text: 'QUEUE', clientMessageId: 'm1' })
+    await collectUntil(iterator, event => event.type === 'turn_started')
+    await harness.adapter.send({
+      text: '排队一',
+      delivery: 'queue',
+      clientMessageId: 'c1',
+    })
+    await harness.adapter.send({
+      text: '排队二',
+      delivery: 'queue',
+      clientMessageId: 'c2',
+    })
+
+    const seen: AdapterEvent[] = []
+    const nextUntil = async (predicate: (event: AdapterEvent) => boolean): Promise<void> => {
+      for (;;) {
+        const result = await withTimeout(iterator.next(), 4_000)
+        if (result.done === true) throw new Error(`events ended: ${JSON.stringify(seen)}`)
+        seen.push(result.value)
+        if (predicate(result.value)) return
+      }
+    }
+
+    await nextUntil(
+      event => event.type === 'queue' && event.items.length === 2,
+    )
+    const queued = seen.filter(
+      (event): event is Extract<AdapterEvent, { type: 'queue' }> => event.type === 'queue',
+    ).at(-1)
+    expect(queued?.items).toMatchObject([
+      { clientMessageId: 'c1', delivery: 'queue', state: 'queued', version: 1, actions: ['cancel'] },
+      { clientMessageId: 'c2', delivery: 'queue', state: 'queued', version: 1, actions: ['cancel'] },
+    ])
+
+    await harness.adapter.queueEdit?.({ clientMessageId: 'c2', version: 1, op: 'cancel' })
+    await nextUntil(
+      event =>
+        event.type === 'queue' &&
+        event.items.some(item => item.clientMessageId === 'c2' && item.state === 'cancelled'),
+    )
+    await nextUntil(
+      event =>
+        event.type === 'queue' &&
+        event.items.length === 1 &&
+        event.items[0]?.clientMessageId === 'c2' &&
+        event.items[0]?.state === 'cancelled',
+    )
+
+    const queueSnapshots = seen.filter(
+      (event): event is Extract<AdapterEvent, { type: 'queue' }> => event.type === 'queue',
+    )
+    for (const snapshot of queueSnapshots) {
+      for (const event of snapshot.items) {
+        expect(chatQueueEventSchema.safeParse({ type: 'queue', items: snapshot.items }).success).toBe(true)
+        if (event.clientMessageId === 'c2') expect(event.state).not.toBe('delivered')
+      }
+    }
+
+    const frames = (await readLog(harness))
+      .filter(entry => entry.kind === 'frame' && entry.frame?.['type'] === 'user')
+      .map(entry => entry.frame as Record<string, unknown>)
+    expect(frames.find(frame => frame['uuid'] === 'c1')).toMatchObject({ priority: 'later' })
+    expect(frames.find(frame => frame['uuid'] === 'c2')).toMatchObject({ priority: 'later' })
+    const cancelFrame = (await readLog(harness))
+      .filter(entry => entry.kind === 'frame' && entry.frame?.['type'] === 'control_request')
+      .map(entry => entry.frame?.['request'] as Record<string, unknown>)
+      .find(request => request['subtype'] === 'cancel_async_message')
+    expect(cancelFrame).toMatchObject({ message_uuid: 'c2' })
+  })
+
+  it('立即发送：delivery=interrupt 用 priority=now，自动结束被替换的轮次', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await collectUntil(iterator, event => event.type === 'engine_session')
+
+    await harness.adapter.send({ text: 'QUEUE', clientMessageId: 'm1' })
+    const firstStarted = await collectUntil(iterator, event => event.type === 'turn_started')
+    const firstTurn = byType(firstStarted, 'turn_started')[0]?.turnId
+    await harness.adapter.send({
+      text: '立刻做',
+      delivery: 'interrupt',
+      clientMessageId: 'm2',
+    })
+
+    const seen: AdapterEvent[] = []
+    const nextUntil = async (predicate: (event: AdapterEvent) => boolean): Promise<void> => {
+      for (;;) {
+        const result = await withTimeout(iterator.next(), 4_000)
+        if (result.done === true) throw new Error(`events ended: ${JSON.stringify(seen)}`)
+        seen.push(result.value)
+        if (predicate(result.value)) return
+      }
+    }
+    await nextUntil(
+      event =>
+        event.type === 'turn_finished' &&
+        event.turnId !== firstTurn &&
+        byType(seen, 'turn_started').some(started => started.turnId === event.turnId),
+    )
+    expect(byType(seen, 'turn_finished').some(event => event.turnId === firstTurn)).toBe(true)
+
+    const frame = (await readLog(harness))
+      .filter(entry => entry.kind === 'frame' && entry.frame?.['type'] === 'user')
+      .map(entry => entry.frame as Record<string, unknown>)
+      .find(item => item['uuid'] === 'm2')
+    expect(frame).toMatchObject({ priority: 'now' })
+
+    const interruptRequest = (await readLog(harness))
+      .filter(entry => entry.kind === 'frame' && entry.frame?.['type'] === 'control_request')
+      .map(entry => entry.frame?.['request'] as Record<string, unknown>)
+      .find(request => request['subtype'] === 'interrupt')
+    expect(interruptRequest).toBeUndefined()
+  })
+
+  it('命令与 mention：按 /name args 与 @path[#Lx-y] 展开为文本', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await collectUntil(iterator, event => event.type === 'engine_session')
+
+    await harness.adapter.send({ text: '', command: { name: 'review', args: '--fast' } })
+    await collectUntil(iterator, event => event.type === 'turn_finished')
+    await harness.adapter.send({
+      text: '看这个',
+      mentions: [
+        { path: 'src/a.ts', startLine: 3, endLine: 5 },
+        { path: 'b.ts' },
+      ],
+    })
+    await collectUntil(iterator, event => event.type === 'turn_finished')
+
+    const frames = (await readLog(harness))
+      .filter(entry => entry.kind === 'frame' && entry.frame?.['type'] === 'user')
+      .map(entry => entry.frame as Record<string, unknown>)
+    const textOf = (frame: Record<string, unknown>): string => {
+      const message = frame['message'] as Record<string, unknown> | undefined
+      const content = message?.['content']
+      return Array.isArray(content)
+        ? content
+            .filter(
+              block =>
+                typeof block === 'object' && block !== null && !Array.isArray(block) &&
+                (block as Record<string, unknown>)['type'] === 'text',
+            )
+            .map(block => (block as Record<string, unknown>)['text'] as string)
+            .join('\n')
+        : ''
+    }
+    expect(textOf(frames[0] as Record<string, unknown>)).toBe('/review --fast')
+    expect(textOf(frames[1] as Record<string, unknown>)).toBe(
+      '看这个\n\n@src/a.ts#L3-5 @b.ts',
+    )
   })
 })

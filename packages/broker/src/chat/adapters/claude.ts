@@ -1,7 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { isAbsolute, join, resolve } from 'node:path'
 
 import type {
   ChatApprovalDecision,
@@ -14,6 +15,9 @@ import type {
   ChatCatalogSkill,
   ChatEngine,
   ChatMode,
+  ChatQuestion,
+  ChatQueueItem,
+  ChatSendDelivery,
   ChatTodoItem,
   ChatToolDetail,
   ChatToolStatus,
@@ -21,13 +25,19 @@ import type {
 } from '@starhive/protocol'
 
 import { AsyncQueue } from '../async-queue.js'
-import type {
-  AdapterCatalog,
-  AdapterEvent,
-  EngineAdapter,
-  EngineStartOptions,
-  EngineRuntime,
-  SendPayload,
+import {
+  AdapterConfirmError,
+  type AdapterApprovalProposal,
+  type AdapterCatalog,
+  type AdapterEvent,
+  type AdapterQuestionAnswer,
+  type AnswerExtra,
+  type EngineAdapter,
+  type EngineStartOptions,
+  type EngineRuntime,
+  type QueueEditRequest,
+  type SendPayload,
+  type SetModelRequest,
 } from '../contracts.js'
 
 /**
@@ -53,8 +63,17 @@ const STDERR_LIMIT = 8_192
 const CONTEXT_USAGE_TIMEOUT_MS = 1_500
 /** tool_call.detail 内文本字段的有界长度（schema 上限更大，这里只保留可展示的部分）。 */
 const TOOL_DETAIL_TEXT_LIMIT = 4_000
+/** set_model / cancel_async_message 等控制请求的等待上限。 */
+const CONTROL_REQUEST_TIMEOUT_MS = 10_000
+/** 队列项预览长度（协议 chatQueueItemSchema.preview ≤ 500）。 */
+const QUEUE_PREVIEW_LIMIT = 500
+/** 问题卡与提案正文的有界长度。 */
+const QUESTION_TEXT_LIMIT = 4_000
 
-/** 本适配器第一批实际支持的能力；toolOutput（后台任务尾部）未实现，不声明。 */
+/**
+ * 本适配器实际支持的能力。第二批增加交互确认、模型、命令、提及与排队；
+ * `queueCancel` 依 `init.capabilities` 动态追加，不能静态声明。
+ */
 const CLAUDE_CATALOG_FEATURES: ChatCatalogFeature[] = [
   'usage',
   'todo',
@@ -63,6 +82,14 @@ const CLAUDE_CATALOG_FEATURES: ChatCatalogFeature[] = [
   'subagents',
   'mcpStatus',
   'skills',
+  'question',
+  'proposalReview',
+  'proposalEdit',
+  'setModel',
+  'commands',
+  'mentions',
+  'queue',
+  'interrupt',
 ]
 
 type SpawnLike = (
@@ -82,6 +109,8 @@ export interface ClaudeAdapterOptions {
 
 interface ActiveTurn {
   id: string
+  /** 该轮对应的 user 帧 uuid（排队项才有；用于 command_lifecycle 关联）。 */
+  commandUuid?: string
 }
 
 interface PendingApproval {
@@ -92,6 +121,27 @@ interface PendingApproval {
   toolUseID: string | undefined
   /** CLI 明确要求本次不提供「本对话都允许」（会写出比本次更宽的持久规则）。 */
   suppressAlwaysAllow: boolean
+}
+
+interface PendingQuestion {
+  requestId: string
+  input: Record<string, unknown>
+  toolUseID: string | undefined
+  questions: ChatQuestion[]
+  /** 原生以问题文本作 key；重复文本已在拦截时拒绝。 */
+  questionTexts: string[]
+}
+
+/** 待发送队列项的本适配器记录；状态只跟随 `command_lifecycle` 变化。 */
+interface CommandRecord {
+  uuid: string
+  clientMessageId: string
+  preview: string
+  delivery: ChatSendDelivery
+  state: 'queued' | 'delivered' | 'cancelled' | 'failed'
+  turnId?: string
+  /** 该 command 的轮次是否已结束（result 或 lifecycle 终态），避免重复发 turn_finished。 */
+  finished: boolean
 }
 
 interface ApprovalDescription {
@@ -139,6 +189,8 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private mode: ChatMode = 'default'
   private sessionId: string | undefined
   private resumeId: string | undefined
+  private chatId = ''
+  private cwd: string = process.cwd()
   private abortSignal: AbortSignal | undefined
   private closed = false
   private closing = false
@@ -157,7 +209,13 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private readonly toolParents = new Map<string, string>()
   private readonly toolStartedAt = new Map<string, number>()
   private readonly pendingApprovals = new Map<string, PendingApproval>()
+  private readonly pendingQuestions = new Map<string, PendingQuestion>()
   private readonly sessionAllowed = new Set<string>()
+
+  /** chat.v3 第二批：待发送队列（只记录 delivery 帧，状态以 command_lifecycle 为准）。 */
+  private readonly deliveryRecords = new Map<string, CommandRecord>()
+  private readonly deliveryOrder: string[] = []
+  private queueCancelSupported = false
 
   /** chat.v3：目录与状态展示的本地缓存。 */
   private readonly commandEntries = new Map<string, CommandEntry>()
@@ -196,6 +254,8 @@ class ClaudeEngineAdapter implements EngineAdapter {
     if (this.child !== null) throw new Error('claude adapter already started')
     this.mode = options.mode
     this.resumeId = options.resumeId
+    this.chatId = options.chatId
+    this.cwd = options.cwd
     this.abortSignal = options.signal
     this.redactValues = collectRedactValues(options.runtime.env)
     if (options.signal.aborted) {
@@ -246,41 +306,80 @@ class ClaudeEngineAdapter implements EngineAdapter {
   }
 
   async send(payload: SendPayload): Promise<void> {
-    // 第二批只接线接口签名；命令/mention/排队语义由 Claude 适配器车道实现。
-    const text = payload.text
-    const attachments = payload.attachments ?? []
     if (this.closed) throw new Error('claude adapter is closed')
     if (this.child === null) throw new Error('claude adapter is not started')
-    if (this.activeTurn !== null) throw new Error('claude adapter already has an active turn')
+    if (payload.shell !== undefined) {
+      throw new Error('claude adapter does not support shell input')
+    }
+    if (payload.delivery === 'steer' || payload.delivery === 'next') {
+      throw new Error(`claude adapter does not support delivery ${payload.delivery}`)
+    }
 
-    // 手动 /compact 仍按普通文本发出；这里只记录触发来源，供压缩 started 事件标注。
+    const running = this.activeTurn !== null
+    // 普通发送（无 delivery）仍要求空闲；排队/立即发送允许运行中提交。
+    if (running && payload.delivery === undefined) {
+      throw new Error('claude adapter already has an active turn')
+    }
+    const queued = running && payload.delivery !== undefined
+
+    // 命令与 mention 都展开成普通文本：Claude CLI 原生识别 `/${name}`、`@file#Lx-y`。
+    const text = buildSendText(payload)
     if (text.trim().toLowerCase().startsWith('/compact')) this.manualCompactionPending = true
 
     // 图片以 base64 content block 内联（stream-json 的 user message 即 Anthropic MessageParam）。
+    const attachments = payload.attachments ?? []
     const images = await readImageBlocks(attachments)
     if (this.closed) throw new Error('claude adapter is closed')
-    if (this.activeTurn !== null) throw new Error('claude adapter already has an active turn')
+    if (!queued && this.activeTurn !== null) {
+      throw new Error('claude adapter already has an active turn')
+    }
 
-    const turnId = `turn-${++this.turnCounter}`
-    this.activeTurn = { id: turnId }
-    this.interruptRequested = false
+    const uuid = payload.clientMessageId ?? randomUUID()
     const composed = composeUserText(text, attachments)
     const content: unknown[] = [...images]
     // API 拒绝空 text block；纯图片消息只发图片。
     if (composed.length > 0) content.push({ type: 'text', text: composed })
+    const priority =
+      payload.delivery === 'queue' ? 'later' : payload.delivery === 'interrupt' ? 'now' : undefined
     const frame = {
       type: 'user',
+      ...(priority !== undefined ? { priority } : {}),
+      uuid,
       message: { role: 'user', content },
       parent_tool_use_id: null,
       session_id: this.sessionId ?? '',
     }
+
+    let record: CommandRecord | undefined
+    if (queued) {
+      record = {
+        uuid,
+        clientMessageId: payload.clientMessageId ?? uuid,
+        preview: previewText(text),
+        delivery: payload.delivery as ChatSendDelivery,
+        state: 'queued',
+        finished: false,
+      }
+      this.deliveryRecords.set(uuid, record)
+      this.deliveryOrder.push(uuid)
+      this.emitQueue()
+    }
     try {
       this.writeJson(frame)
     } catch (error) {
-      this.activeTurn = null
+      if (record !== undefined) {
+        this.deliveryRecords.delete(uuid)
+        this.removeDeliveryOrder(uuid)
+        this.emitQueue()
+      }
       throw error
     }
-    this.emit({ type: 'turn_started', turnId })
+    if (!queued) {
+      const turnId = `turn-${++this.turnCounter}`
+      this.activeTurn = { id: turnId, commandUuid: uuid }
+      this.interruptRequested = false
+      this.emit({ type: 'turn_started', turnId })
+    }
   }
 
   async interrupt(): Promise<void> {
@@ -307,7 +406,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     )
   }
 
-  async answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void> {
+  async answer(nativeRef: string, decision: ChatApprovalDecision, extra?: AnswerExtra): Promise<void> {
     const pending = this.pendingApprovals.get(nativeRef)
     if (pending === undefined) {
       throw new Error(`claude adapter has no pending approval ${nativeRef}`)
@@ -316,9 +415,23 @@ class ClaudeEngineAdapter implements EngineAdapter {
     let response: Record<string, unknown>
     let rememberSession = false
     if (decision === 'reject') {
-      response = { behavior: 'deny', message: '用户已拒绝该操作' }
+      // 拒绝批注（V4）：传进 deny 的 message，模型能看到修改意见。
+      const message =
+        extra?.message !== undefined && extra.message.trim().length > 0
+          ? extra.message.slice(0, TOOL_DETAIL_TEXT_LIMIT)
+          : '用户已拒绝该操作'
+      response = { behavior: 'deny', message }
     } else {
-      response = { behavior: 'allow', updatedInput: pending.input }
+      // 编辑后接受（V4）：Edit 只改 new_string，Write 只改 content，路径与匹配条件锁死。
+      let updatedInput = pending.input
+      if (extra?.editedText !== undefined) {
+        if (pending.tool === 'Edit') {
+          updatedInput = { ...pending.input, new_string: extra.editedText }
+        } else if (pending.tool === 'Write') {
+          updatedInput = { ...pending.input, content: extra.editedText }
+        }
+      }
+      response = { behavior: 'allow', updatedInput }
       if (decision === 'session' && !pending.suppressAlwaysAllow) {
         // 只回传 session 作用域建议；localSettings/projectSettings/userSettings/cliArg
         // 会把「本对话」的允许写成跨对话的持久规则。
@@ -344,10 +457,97 @@ class ClaudeEngineAdapter implements EngineAdapter {
       if (this.child !== null && !this.closed && !this.exitedSent) {
         this.pendingApprovals.set(nativeRef, pending)
       }
-      throw error
+      throw new AdapterConfirmError(
+        'not-sent',
+        `审批回传未发出：${errorMessage(error)}`,
+      )
     }
     this.pendingApprovals.delete(nativeRef)
     if (rememberSession) this.sessionAllowed.add(approvalKey(pending.tool, pending.input))
+  }
+
+  /** V4：回答 AskUserQuestion；原生以问题文本为 key，多选以 `", "` 拼接。 */
+  async answerQuestion(nativeRef: string, response: AdapterQuestionAnswer): Promise<void> {
+    const pending = this.pendingQuestions.get(nativeRef)
+    if (pending === undefined) {
+      throw new Error(`claude adapter has no pending question ${nativeRef}`)
+    }
+
+    let native: Record<string, unknown>
+    if (response.status === 'cancelled') {
+      native = { behavior: 'deny', message: '用户已取消该问题' }
+    } else {
+      const answers: Record<string, string> = {}
+      for (const text of pending.questionTexts) {
+        const values = response.answers?.[text]
+        if (values === undefined || values.length === 0) continue
+        answers[text] = values.join(', ')
+      }
+      native = {
+        behavior: 'allow',
+        updatedInput: { questions: pending.input['questions'], answers },
+      }
+    }
+    if (pending.toolUseID !== undefined) native.toolUseID = pending.toolUseID
+
+    try {
+      await this.writeControlResponseAwait(nativeRef, native)
+    } catch (error) {
+      if (this.child !== null && !this.closed && !this.exitedSent) {
+        this.pendingQuestions.set(nativeRef, pending)
+      }
+      throw new AdapterConfirmError('not-sent', `问题回答未发出：${errorMessage(error)}`)
+    }
+    this.pendingQuestions.delete(nativeRef)
+  }
+
+  /** V6：运行中/空闲均可用 `set_model`，失败时不改 current。 */
+  async setModel(req: SetModelRequest): Promise<void> {
+    if (this.closed || this.child === null) throw new Error('claude adapter is not started')
+    const requestId = this.writeControlRequest({ subtype: 'set_model', model: req.model })
+    this.controlRequests.set(requestId, 'set_model')
+    const payload = await this.awaitControlResponse(requestId, CONTROL_REQUEST_TIMEOUT_MS)
+    if (payload === undefined) throw new Error(`切换模型失败：${req.model}`)
+    const model =
+      typeof payload['model'] === 'string' && payload['model'].length > 0
+        ? payload['model']
+        : req.model
+    if (model !== this.currentModel) {
+      this.currentModel = model.slice(0, 200)
+      // model_changed 由 host 在 opSetModel 成功后写；这里只刷新 catalog.current。
+      this.emitCatalog()
+    }
+  }
+
+  /** V5：取消排队项。只公布 cancel；steer/replace 不由本适配器支持。 */
+  async queueEdit(req: QueueEditRequest): Promise<void> {
+    if (req.op !== 'cancel') {
+      throw new Error(`claude adapter does not support queueEdit ${req.op}`)
+    }
+    if (!this.queueCancelSupported || this.closed || this.child === null) {
+      throw new Error('claude adapter does not support queue cancel')
+    }
+    const record = this.findDeliveryByClientMessageId(req.clientMessageId)
+    if (record === undefined || record.state !== 'queued') {
+      throw new Error(`claude adapter has no queued message ${req.clientMessageId}`)
+    }
+    const requestId = this.writeControlRequest({
+      subtype: 'cancel_async_message',
+      message_uuid: record.uuid,
+    })
+    this.controlRequests.set(requestId, 'cancel_async_message')
+    const payload = await this.awaitControlResponse(requestId, CONTROL_REQUEST_TIMEOUT_MS)
+    if (payload === undefined || payload['cancelled'] !== true) {
+      throw new Error(`取消排队项失败：${req.clientMessageId}`)
+    }
+  }
+
+  /** V4/V12：底稿变化后按当前磁盘内容重新计算提案；旧 Edit 匹配不到即返回 null。 */
+  async repropose(nativeRef: string): Promise<AdapterApprovalProposal | null> {
+    const pending = this.pendingApprovals.get(nativeRef)
+    if (pending === undefined) return null
+    if (pending.tool !== 'Edit' && pending.tool !== 'Write') return null
+    return this.buildApprovalProposal(pending.tool, pending.input, true)
   }
 
   async close(): Promise<void> {
@@ -429,6 +629,9 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private finishExit(code: number | null): void {
     this.activeTurn = null
     this.pendingApprovals.clear()
+    this.pendingQuestions.clear()
+    this.deliveryRecords.clear()
+    this.deliveryOrder.length = 0
     this.flushThinkingBlocks()
     this.resolveControlWaiters()
     if (!this.exitedSent) {
@@ -462,6 +665,10 @@ class ClaudeEngineAdapter implements EngineAdapter {
       this.handleCompactProgress(frame['event'])
       return
     }
+    if (type === 'command_lifecycle') {
+      this.handleCommandLifecycle(frame)
+      return
+    }
     if (type === 'stream_event') {
       this.handleStreamEvent(frame['event'])
       return
@@ -492,8 +699,12 @@ class ClaudeEngineAdapter implements EngineAdapter {
     }
     if (type === 'control_cancel_request') {
       const requestId = frame['request_id']
-      if (typeof requestId === 'string' && this.pendingApprovals.delete(requestId)) {
-        this.emit({ type: 'approval_cancelled', nativeRef: requestId })
+      if (typeof requestId === 'string') {
+        if (this.pendingApprovals.delete(requestId)) {
+          this.emit({ type: 'approval_cancelled', nativeRef: requestId })
+        } else if (this.pendingQuestions.delete(requestId)) {
+          this.emit({ type: 'question_cancelled', nativeRef: requestId })
+        }
       }
     }
   }
@@ -618,6 +829,9 @@ class ClaudeEngineAdapter implements EngineAdapter {
     const slashCommands = stringArray(frame['slash_commands'])
     if (slashCommands.length > 0) this.mergeCommandNames(slashCommands)
     this.applyModel(frame['model'])
+    const capabilities = stringArray(frame['capabilities'])
+    // V5/V12：只有锁定版本声明该能力时才公布 queueCancel。
+    this.queueCancelSupported = capabilities.includes('interrupt_cancel_queued_v1')
     const skills = stringArray(frame['skills'])
     if (skills.length > 0) this.setSkillNames(skills)
     this.mergeAgentNames(stringArray(frame['agents']))
@@ -790,25 +1004,268 @@ class ClaudeEngineAdapter implements EngineAdapter {
       return
     }
 
-    this.pendingApprovals.set(requestId, {
+    if (tool === 'AskUserQuestion') {
+      this.handleAskUserQuestion(requestId, input, toolUseId)
+      return
+    }
+
+    const pending: PendingApproval = {
       requestId,
       tool,
       input,
       suggestions,
       toolUseID: toolUseId,
       suppressAlwaysAllow,
-    })
-    const description = describeApproval(tool, input)
+    }
+    if (tool === 'Edit' || tool === 'Write') {
+      // V4：提案需要读底稿并算哈希，异步完成；pending 先登记，取消时不会漏发。
+      this.pendingApprovals.set(requestId, pending)
+      void this.handleEditApproval(pending).catch(error => {
+        this.emit({ type: 'error', kind: 'internal', message: this.redact(errorMessage(error)) })
+      })
+      return
+    }
+
+    this.pendingApprovals.set(requestId, pending)
+    this.emitApproval(pending)
+  }
+
+  private emitApproval(pending: PendingApproval, proposal?: AdapterApprovalProposal): void {
+    const description = describeApproval(pending.tool, pending.input)
     this.emit({
       type: 'approval',
-      nativeRef: requestId,
-      kind: description.kind,
-      tool,
+      nativeRef: pending.requestId,
+      kind: proposal !== undefined ? 'edit' : description.kind,
+      tool: pending.tool,
       summary: description.summary,
       ...(description.target !== undefined ? { target: description.target } : {}),
       ...(description.command !== undefined ? { command: description.command } : {}),
-      choices: suppressAlwaysAllow ? ['once', 'reject'] : ['once', 'session', 'reject'],
+      choices: pending.suppressAlwaysAllow ? ['once', 'reject'] : ['once', 'session', 'reject'],
+      ...(proposal !== undefined ? { proposal } : {}),
     })
+  }
+
+  private async handleEditApproval(pending: PendingApproval): Promise<void> {
+    let proposal: AdapterApprovalProposal | null = null
+    try {
+      proposal = await this.buildApprovalProposal(pending.tool, pending.input, false)
+    } catch {
+      proposal = null
+    }
+    // 等待读盘期间原生请求可能已被取消。
+    if (!this.pendingApprovals.has(pending.requestId)) return
+    this.emitApproval(pending, proposal ?? undefined)
+  }
+
+  /**
+   * V4 AskUserQuestion：用问题文本作原生 key；问题文本重复或选项值含 `", "` 时无法
+   * 无歧义编码，直接拒绝工具并写 notice。
+   */
+  private handleAskUserQuestion(
+    nativeRef: string,
+    input: Record<string, unknown>,
+    toolUseId: string | undefined,
+  ): void {
+    const built = buildClaudeQuestions(input['questions'])
+    if ('error' in built) {
+      try {
+        this.writeControlResponse(nativeRef, {
+          behavior: 'deny',
+          message: `问题格式无法安全编码：${built.error}`,
+          ...(toolUseId !== undefined ? { toolUseID: toolUseId } : {}),
+        })
+      } catch {
+        // 进程已退出：由 exited 路径收尾。
+      }
+      this.emit({
+        type: 'notice',
+        level: 'warn',
+        code: 'question_unsupported',
+        message: `问题格式无法安全编码，已拒绝工具：${built.error}`,
+      })
+      return
+    }
+    this.pendingQuestions.set(nativeRef, {
+      requestId: nativeRef,
+      input,
+      toolUseID: toolUseId,
+      questions: built.questions,
+      questionTexts: built.questionTexts,
+    })
+    this.emit({
+      type: 'question',
+      nativeRef,
+      ownerRef: this.sessionId ?? this.chatId ?? 'claude-session',
+      questions: built.questions,
+    })
+  }
+
+  /** 计算 Edit/Write 提案；`strict` 用于 repropose（Edit 的 old_string 必须仍匹配）。 */
+  private async buildApprovalProposal(
+    tool: string,
+    input: Record<string, unknown>,
+    strict: boolean,
+  ): Promise<AdapterApprovalProposal | null> {
+    if (tool !== 'Edit' && tool !== 'Write') return null
+    const rawPath = stringField(input, 'file_path')
+    if (rawPath === undefined) return null
+    let oldText: string
+    let newText: string
+    if (tool === 'Edit') {
+      if (typeof input['old_string'] !== 'string' || typeof input['new_string'] !== 'string') {
+        return null
+      }
+      oldText = input['old_string']
+      newText = input['new_string']
+    } else {
+      if (typeof input['content'] !== 'string') return null
+      newText = input['content']
+      oldText = ''
+    }
+
+    const resolvedPath = resolveUserPath(rawPath, this.cwd)
+    let baseBytes: Buffer | undefined
+    try {
+      baseBytes = await readFile(resolvedPath)
+    } catch (error) {
+      if (!(isNodeError(error) && error.code === 'ENOENT')) return null
+      baseBytes = undefined
+    }
+    // Edit 只能作用于已存在的文件；底稿缺失时退回普通审批。
+    if (tool === 'Edit' && baseBytes === undefined) return null
+    const baseText = baseBytes?.toString('utf8') ?? ''
+    if (tool === 'Write') oldText = baseText
+    if (strict && tool === 'Edit' && !baseText.includes(oldText)) return null
+
+    const added = countLines(newText)
+    const removed = countLines(oldText)
+    const patch = buildPatch(rawPath, oldText, newText)
+    return {
+      path: rawPath,
+      tool,
+      added,
+      removed,
+      patch,
+      preview: patch.slice(0, TOOL_DETAIL_TEXT_LIMIT),
+      baseState: baseBytes !== undefined ? 'present' : 'absent',
+      ...(baseBytes !== undefined ? { baseHash: sha256Hex(baseBytes) } : {}),
+      // V12：Edit 有原生陈旧写保护；Write 由 host allow 前重比底稿。
+      editable: true,
+    }
+  }
+
+  /** V5：只从 `command_lifecycle{command_uuid}` 推进队列状态与轮次边界。 */
+  private handleCommandLifecycle(frame: Record<string, unknown>): void {
+    const uuid = frame['command_uuid']
+    const state = frame['state']
+    if (typeof uuid !== 'string' || typeof state !== 'string') return
+    const record = this.deliveryRecords.get(uuid)
+    if (record === undefined) return
+
+    if (state === 'queued') {
+      if (record.state !== 'queued') {
+        record.state = 'queued'
+        this.emitQueue()
+      }
+      return
+    }
+    if (state === 'started') {
+      if (record.state !== 'delivered') {
+        record.state = 'delivered'
+        this.emitQueue()
+      }
+      if (record.turnId === undefined) {
+        // 立即发送（interrupt）可能与上一轮重叠：上一轮尚未收到 result 时按中断收尾。
+        if (this.activeTurn !== null) {
+          this.finishTurn(this.activeTurn, 'interrupted', 'user_interrupt')
+        }
+        const turnId = `turn-${++this.turnCounter}`
+        record.turnId = turnId
+        this.activeTurn = { id: turnId, commandUuid: uuid }
+        this.interruptRequested = false
+        this.emit({ type: 'turn_started', turnId })
+      }
+      return
+    }
+    if (state === 'completed') {
+      if (record.turnId !== undefined && !record.finished) {
+        this.finishTurn({ id: record.turnId, commandUuid: uuid }, 'completed')
+      }
+      this.deliveryRecords.delete(uuid)
+      this.removeDeliveryOrder(uuid)
+      this.emitQueue()
+      return
+    }
+    if (state === 'cancelled') {
+      if (record.turnId !== undefined && !record.finished) {
+        this.finishTurn({ id: record.turnId, commandUuid: uuid }, 'interrupted', 'user_interrupt')
+      }
+      record.finished = true
+      if (record.state !== 'cancelled') {
+        record.state = 'cancelled'
+        this.emitQueue()
+      }
+      return
+    }
+    if (state === 'discarded' || state === 'refused') {
+      if (record.turnId !== undefined && !record.finished) {
+        this.finishTurn({ id: record.turnId, commandUuid: uuid }, 'failed')
+      }
+      record.finished = true
+      if (record.state !== 'failed') {
+        record.state = 'failed'
+        this.emitQueue()
+      }
+    }
+  }
+
+  private finishTurn(
+    turn: ActiveTurn,
+    state: 'completed' | 'interrupted' | 'failed',
+    reason?: 'user_interrupt',
+  ): void {
+    if (this.activeTurn !== null && this.activeTurn.id === turn.id) this.activeTurn = null
+    if (turn.commandUuid !== undefined) {
+      const record = this.deliveryRecords.get(turn.commandUuid)
+      if (record !== undefined) record.finished = true
+    }
+    this.clearInterruptTimer()
+    this.emit({
+      type: 'turn_finished',
+      turnId: turn.id,
+      state,
+      ...(reason !== undefined ? { reason } : {}),
+    })
+  }
+
+  private emitQueue(): void {
+    const items: ChatQueueItem[] = []
+    for (const uuid of this.deliveryOrder) {
+      const record = this.deliveryRecords.get(uuid)
+      if (record === undefined) continue
+      items.push({
+        clientMessageId: record.clientMessageId.slice(0, 128),
+        preview: record.preview.slice(0, QUEUE_PREVIEW_LIMIT),
+        delivery: record.delivery,
+        state: record.state,
+        version: 1,
+        actions:
+          record.state === 'queued' && this.queueCancelSupported ? ['cancel'] : [],
+      })
+    }
+    this.emit({ type: 'queue', items: items.slice(-64) })
+  }
+
+  private removeDeliveryOrder(uuid: string): void {
+    const index = this.deliveryOrder.indexOf(uuid)
+    if (index >= 0) this.deliveryOrder.splice(index, 1)
+  }
+
+  private findDeliveryByClientMessageId(clientMessageId: string): CommandRecord | undefined {
+    for (const record of this.deliveryRecords.values()) {
+      if (record.clientMessageId === clientMessageId) return record
+    }
+    return undefined
   }
 
   private handleControlResponse(response: unknown): void {
@@ -945,6 +1402,10 @@ class ClaudeEngineAdapter implements EngineAdapter {
     if (usage !== undefined) this.emit({ type: 'usage', ...usage })
 
     this.activeTurn = null
+    if (turn?.commandUuid !== undefined) {
+      const record = this.deliveryRecords.get(turn.commandUuid)
+      if (record !== undefined) record.finished = true
+    }
     this.interruptRequested = false
     this.manualCompactionPending = false
     this.clearInterruptTimer()
@@ -1035,7 +1496,9 @@ class ClaudeEngineAdapter implements EngineAdapter {
       })
     }
     return {
-      features: CLAUDE_CATALOG_FEATURES,
+      features: this.queueCancelSupported
+        ? [...CLAUDE_CATALOG_FEATURES, 'queueCancel' as const]
+        : [...CLAUDE_CATALOG_FEATURES],
       commands: commands.slice(0, 256),
       ...(this.currentModel !== undefined
         ? { current: { model: this.currentModel.slice(0, 200) } }
@@ -1467,6 +1930,99 @@ function stringArray(value: unknown): string[] {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** V5：命令按 `/name args` 发送；mention 以 `@path[#Lx-y]` 追加到文本。 */
+function buildSendText(payload: SendPayload): string {
+  let text = payload.text
+  if (payload.command !== undefined) {
+    const args = payload.command.args
+    text = `/${payload.command.name}${args !== undefined && args.length > 0 ? ` ${args}` : ''}`
+  }
+  const mentions = payload.mentions ?? []
+  if (mentions.length > 0) {
+    const tokens = mentions.map(formatMention).join(' ')
+    text = text.length > 0 ? `${text}\n\n${tokens}` : tokens
+  }
+  return text
+}
+
+function formatMention(mention: NonNullable<SendPayload['mentions']>[number]): string {
+  if (mention.startLine === undefined) return `@${mention.path}`
+  const end =
+    mention.endLine !== undefined && mention.endLine !== mention.startLine
+      ? `-${mention.endLine}`
+      : ''
+  return `@${mention.path}#L${mention.startLine}${end}`
+}
+
+function previewText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().slice(0, QUEUE_PREVIEW_LIMIT)
+}
+
+function resolveUserPath(path: string, cwd: string): string {
+  if (path.startsWith('~/')) return join(homedir(), path.slice(2))
+  return isAbsolute(path) ? path : resolve(cwd, path)
+}
+
+function sha256Hex(data: Uint8Array): string {
+  return createHash('sha256').update(data).digest('hex')
+}
+
+type BuiltQuestions = { questions: ChatQuestion[]; questionTexts: string[] } | { error: string }
+
+/**
+ * AskUserQuestion.input.questions → 协议 ChatQuestion。
+ * 原生以问题文本为 key，因此文本必须唯一，且任何选项值都不能包含 `", "`（多选拼接分隔符）。
+ */
+function buildClaudeQuestions(value: unknown): BuiltQuestions {
+  if (!Array.isArray(value) || value.length === 0) return { error: '缺少 questions' }
+  if (value.length > 4) return { error: '问题数量超过 4 个' }
+  const questions: ChatQuestion[] = []
+  const questionTexts: string[] = []
+  const seen = new Set<string>()
+  for (const raw of value) {
+    if (!isObject(raw)) return { error: '问题不是对象' }
+    const text = raw['question']
+    if (typeof text !== 'string' || text.length === 0) return { error: '问题文本为空' }
+    if (text.length > QUESTION_TEXT_LIMIT) return { error: '问题文本过长' }
+    if (seen.has(text)) return { error: `问题文本重复：${text}` }
+    seen.add(text)
+
+    const optionsRaw = raw['options']
+    if (optionsRaw !== undefined && !Array.isArray(optionsRaw)) return { error: 'options 不是数组' }
+    const options = optionsRaw ?? []
+    if (options.length > 8) return { error: '选项数量超过 8 个' }
+    const builtOptions: ChatQuestion['options'] = []
+    for (const option of options) {
+      if (!isObject(option)) return { error: '选项不是对象' }
+      const label = option['label']
+      if (typeof label !== 'string' || label.length === 0) return { error: '选项缺少 label' }
+      if (label.length > QUESTION_TEXT_LIMIT) return { error: '选项 label 过长' }
+      if (label.includes(', ')) return { error: `选项值含 ", "：${label}` }
+      const description = option['description']
+      builtOptions.push({
+        value: label,
+        label,
+        ...(typeof description === 'string' && description.length > 0
+          ? { description: description.slice(0, QUESTION_TEXT_LIMIT) }
+          : {}),
+      })
+    }
+    const header = raw['header']
+    if (builtOptions.length === 0) return { error: '问题缺少选项' }
+    questions.push({
+      key: text,
+      ...(typeof header === 'string' && header.length > 0 ? { header: header.slice(0, 200) } : {}),
+      question: text,
+      multiSelect: raw['multiSelect'] === true,
+      allowOther: false,
+      required: true,
+      options: builtOptions,
+    })
+    questionTexts.push(text)
+  }
+  return { questions, questionTexts }
 }
 
 function buildArgs(options: EngineStartOptions, runtime: EngineRuntime): string[] {
