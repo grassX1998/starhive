@@ -13,12 +13,15 @@ import {
   downgradeChatEventImages,
   formatFeatureHeader,
   frameIdSchema,
+  hasEnginesV2,
   normalizePlatform,
   parseBrokerFrame,
   parseBrokerResponse,
   parseFeatureHeader,
   projectChatFrameToV2,
   projectEffectiveAgentConfigWithoutModels,
+  projectEffectiveAgentConfigWithoutSystemEngines,
+  projectEnginesForNegotiated,
   protocolError,
   type BrokerEvtBody,
   type BrokerEvtOp,
@@ -476,7 +479,10 @@ export class BrokerClient {
             logger: this.logger,
           })
     this.engines?.onChange(map => {
-      if (this.hasFeature('engines.v1')) this.sendEvent('engines.status', { engines: map })
+      if (this.hasFeature('engines.v1')) {
+        // A4：未协商 engines.v2 的 gateway 不认识系统引擎 agy。
+        this.sendEvent('engines.status', { engines: projectEnginesForNegotiated(this.negotiated, map) })
+      }
     })
     this.chat =
       this.root === null
@@ -517,6 +523,8 @@ export class BrokerClient {
                 ? { onChatsChanged: this.onChatsChanged }
                 : {}),
             },
+            // A4：gateway 未协商 engines.v2 时过滤/拒绝系统引擎（agy）对话。
+            systemEnginesAllowed: () => hasEnginesV2(this.negotiated),
             logger: this.logger,
             random: this.random,
           })
@@ -580,7 +588,7 @@ export class BrokerClient {
   private requestedFeatures(): BrokerFeature[] {
     const features: BrokerFeature[] = []
     if (this.agentConfig !== null) features.push('agentConfig.v1', 'agentConfig.v2')
-    if (this.engines !== null) features.push('engines.v1')
+    if (this.engines !== null) features.push('engines.v1', 'engines.v2')
     if (this.chatSupported && this.chat !== null) {
       features.push('chat.v2', 'chat.v3', 'chat.images.v1')
     }
@@ -835,7 +843,9 @@ export class BrokerClient {
     this.onReady?.({ connGen: this.connGen, configRev: this.configRev })
     this.sendEvent('config.applied', { rev: this.configRev })
     if (this.engines !== null && this.hasFeature('engines.v1')) {
-      this.sendEvent('engines.status', { engines: this.engines.status() })
+      this.sendEvent('engines.status', {
+        engines: projectEnginesForNegotiated(this.negotiated, this.engines.status()),
+      })
     }
   }
 
@@ -1231,10 +1241,14 @@ export class BrokerClient {
         const agentConfig = this.requireAgentConfig()
         const body = frame.body
         // V7：未协商 agentConfig.v2 的 broker 投影掉模型目录（默认模型不受影响）。
-        const appliedBody =
+        const withModels =
           this.hasFeature('agentConfig.v2') || body.config.model === null
             ? body
             : { ...body, config: projectEffectiveAgentConfigWithoutModels(body.config) }
+        // A3：systemEngines 只在协商 engines.v2 时生效（防御：未协商的 gateway 不会发）。
+        const appliedBody = hasEnginesV2(this.negotiated)
+          ? withModels
+          : { ...withModels, config: projectEffectiveAgentConfigWithoutSystemEngines(withModels.config) }
         // ACK 先回，实际应用（含 blob 拉取与渲染）在后台完成，结果经 applied 事件上报。
         setImmediate(() => {
           void agentConfig

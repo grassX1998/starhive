@@ -5,9 +5,11 @@ import { request as httpsRequest } from 'node:https'
 import { dirname, join, resolve as resolvePath } from 'node:path'
 
 import {
+  MANAGED_ENGINES,
   MAX_AGENT_BLOB_CHUNK_BYTES,
   buildImportScanResponse,
   collectSecretRefs,
+  isSystemEngine,
   type AgentConfigAppliedBody,
   type AgentConfigApplyBody,
   type AgentConfigModelTestResponse,
@@ -16,6 +18,8 @@ import {
   type EffectiveAgentConfig,
   type ErrorCode,
   type ImportScan,
+  type ManagedEngine,
+  type SystemEngine,
 } from '@starhive/protocol'
 
 import type {
@@ -73,7 +77,7 @@ export interface AgentConfigManager extends AgentRuntimeProvider {
   modelTest(): Promise<AgentConfigModelTestResponse>
   currentRev(): number | null
   /** 当前 rev 下某引擎的隔离配置目录（尚未下发配置时按 rev 构造）。 */
-  configDirFor(rev: number, engine: ChatEngine): string
+  configDirFor(rev: number, engine: ManagedEngine): string
   /** 运行中对话引用某配置 rev；GC 不会删除被引用的 rev。 */
   retainRev(rev: number): void
   releaseRev(rev: number): void
@@ -88,6 +92,14 @@ interface ScanSession {
 
 const POINTER_FILE = 'current'
 const META_FILE = 'meta.json'
+
+/** 引擎展示名（不可用原因文案）。 */
+const ENGINE_LABEL: Record<ChatEngine, string> = {
+  claude: 'Claude',
+  codex: 'Codex',
+  opencode: 'OpenCode',
+  agy: 'Antigravity',
+}
 const FINGERPRINT_FILE = '.fingerprint'
 const REV_PATTERN = /^\d+$/
 const DEFAULT_SCAN_TTL_MS = 10 * 60 * 1000
@@ -162,7 +174,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     return join(stateDir, String(rev))
   }
 
-  function engineDir(rev: number, engine: ChatEngine): string {
+  function engineDir(rev: number, engine: ManagedEngine): string {
     return join(revDir(rev), engine)
   }
 
@@ -262,7 +274,8 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
 
       const blobs = await fetchBlobs(collectBlobRefs(config), options.requestBlob)
       await mkdir(tmpDir, { recursive: true, mode: 0o700 })
-      for (const engine of ['claude', 'codex', 'opencode'] as const) {
+      // 只为托管引擎渲染隔离目录；系统引擎 agy 无渲染目录（A5）。
+      for (const engine of MANAGED_ENGINES) {
         const result = renderEngine(
           { config, blobs, secrets: secretValue, configDir: engineDir(rev, engine) },
           engine,
@@ -322,12 +335,26 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     })
   }
 
+  /**
+   * 系统引擎运行时（A5）。B1 地基：agy 适配器尚未接入，一律不可用（not-installed）。
+   * B2 在此按 A5 顺序实现：系统探测（非 ready → not-installed）→ 配置可选（无配置 configRev=0）
+   * → `systemEngines.agy.enabled`（false → no-config「已被 Agent 配置停用」）→ 不检查模型服务与密钥。
+   */
+  async function resolveSystemRuntime(
+    engine: SystemEngine,
+  ): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable }> {
+    return {
+      unavailable: { reason: 'not-installed', message: `${ENGINE_LABEL[engine]} 暂不可用` },
+    }
+  }
+
   async function resolveRuntime(
     engine: ChatEngine,
   ): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable }> {
     await load()
+    if (isSystemEngine(engine)) return resolveSystemRuntime(engine)
     const status = options.engines.statusOf(engine)
-    const label = engine === 'claude' ? 'Claude' : engine === 'codex' ? 'Codex' : 'OpenCode'
+    const label = ENGINE_LABEL[engine]
     if (status.status === 'missing') {
       return { unavailable: { reason: 'not-installed', message: `${label} 未安装` } }
     }
