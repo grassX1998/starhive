@@ -1,8 +1,9 @@
 import type {
-  ChatAttachment,
   ChatApprovalDecision,
-  ChatEvent,
+  ChatAttachment,
   ChatMode,
+  ChatSnapshotEventV3,
+  ChatStreamEvent,
   ChatSummary,
   ErrorCode,
   HostHello,
@@ -10,7 +11,7 @@ import type {
 
 import type { EngineRuntime, EngineRuntimeUnavailable } from './contracts.js'
 
-export type ChatSnapshotEvent = Extract<ChatEvent, { type: 'snapshot' }>
+export type ChatSnapshotEvent = ChatSnapshotEventV3
 
 /**
  * broker ⇄ agent-host 私有 IPC（行分隔 JSON，unix socket）。
@@ -30,6 +31,7 @@ export type ChatHostOp =
   | 'close'
   | 'snapshot'
   | 'state'
+  | 'catalog'
 
 export interface ChatSendInput {
   text: string
@@ -49,10 +51,10 @@ export interface ChatSnapshotInput {
   fromSeq: number
 }
 
-/** 回放帧：seq 单调、事件已按 chatEventSchema 过滤（未知事件已投影为 gap）。 */
+/** 回放帧：seq 单调、事件已按 chatStreamEventSchema 过滤（未知事件已投影为 gap）。 */
 export interface ChatReplayEvent {
   seq: number
-  event: ChatEvent
+  event: ChatStreamEvent
 }
 
 /**
@@ -78,8 +80,9 @@ export interface ChatSnapshotResult {
 }
 
 export type HostToBrokerMessage =
-  | ({ t: 'hello' } & HostHello)
-  | { t: 'event'; seq: number; event: ChatEvent }
+  /** caps 为 host 声明的能力（catalog/blob/v3events）；旧 host 省略。 */
+  | ({ t: 'hello' } & HostHello & { caps?: string[] })
+  | { t: 'event'; seq: number; event: ChatStreamEvent }
   | { t: 'res'; id: string; ok: true; body: unknown }
   | { t: 'res'; id: string; ok: false; error: { code: ErrorCode; message: string } }
 

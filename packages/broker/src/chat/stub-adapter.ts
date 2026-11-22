@@ -6,7 +6,7 @@ import type {
 } from '@starhive/protocol'
 
 import { AsyncQueue } from './async-queue.js'
-import type { AdapterEvent, EngineAdapter, EngineStartOptions } from './contracts.js'
+import type { AdapterCatalog, AdapterEvent, EngineAdapter, EngineStartOptions } from './contracts.js'
 
 interface StubTurn {
   id: string
@@ -121,6 +121,34 @@ export class StubEngineAdapter implements EngineAdapter {
 
   async setMode(mode: ChatMode): Promise<void> {
     this.mode = mode
+  }
+
+  /**
+   * stub 的 catalog：覆盖 denylist 与终端专属命令过滤、状态类 features。
+   * 真实引擎 adapter 由各自车道实现同名可选方法。
+   */
+  async catalog(): Promise<AdapterCatalog> {
+    return {
+      features: [
+        'usage',
+        'todo',
+        'compaction',
+        'toolOutput',
+        'reasoningEnd',
+        'subagents',
+        'mcpStatus',
+        'skills',
+      ],
+      commands: [
+        { name: 'help', description: '显示可用命令', source: 'builtin' },
+        { name: 'review', description: '评审当前改动', source: 'builtin' },
+        { name: 'login', description: '登录账号', source: 'builtin' },
+        { name: 'vim', description: '打开终端编辑器', source: 'client' },
+      ],
+      agents: [],
+      skills: [],
+      mcp: [],
+    }
   }
 
   async answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void> {

@@ -7,16 +7,22 @@ import {
   MAX_APPROVAL_REQUEST_BYTES,
   MAX_CHAT_TEXT_CHARS,
   MAX_PENDING_APPROVALS,
+  CHAT_CATALOG_FEATURES,
+  chatApproveV3BodySchema,
   chatIdSchema,
   chatSendBodySchema,
+  chatSendV3BodySchema,
   chatSetModeBodySchema,
+  isChatCommandDenied,
   isChatModeFor,
   type ChatApprovalDecision,
   type ChatAttachment,
+  type ChatBlobRef,
+  type ChatCatalogCurrent,
+  type ChatCatalogResponse,
   type ChatEngine,
-  type ChatEvent,
-  type ChatMessage,
   type ChatMode,
+  type ChatStreamEvent,
   type ChatSummary,
   type ErrorCode,
   type HostHello,
@@ -34,7 +40,9 @@ import {
 } from './approvals.js'
 import { prepareImageAttachments } from './images.js'
 import type {
+  AdapterCatalog,
   AdapterEvent,
+  AdapterHostApi,
   EngineAdapter,
   EngineAdapterFactory,
   EngineRuntime,
@@ -44,6 +52,7 @@ import { ChatOpError } from './errors.js'
 import {
   appendChatEvent,
   appendChatEvents,
+  applyChatStateEvent,
   buildChatSnapshot,
   buildChatSummary,
   chatLogSize,
@@ -51,6 +60,7 @@ import {
   ensureChatDir,
   isApprovalDecision,
   loadChatState,
+  putChatBlob,
   readChatLog,
   readChatMeta,
   unsupportedEventGap,
@@ -109,6 +119,18 @@ const HOST_LOCK_FILE = 'host.lock'
 const HOST_RECOVERY_NOTE = 'host 重启，请求已失效'
 const HOST_EXIT_NOTE = 'host 已退出'
 
+/** host 在 hello 里声明的能力；manager 据此决定 catalog 等 op 是否可用。 */
+const HOST_CAPS = ['catalog', 'blob', 'v3events'] as const
+
+/** 终端专属命令（不属于对话命令，不进入 catalog）。 */
+const CHAT_TERMINAL_ONLY_COMMANDS = new Set(['terminal-setup', 'vim', 'emacs', 'keybindings'])
+
+/** tool_call.output 超过该字节数时改存 blob，事件里只带 outputRef + 有界预览。 */
+const CHAT_TOOL_OUTPUT_INLINE_BYTES = 64 * 1024
+
+/** blob 化后仍保留在 tool_call.output 里的预览字符数。 */
+const CHAT_TOOL_OUTPUT_PREVIEW_CHARS = 4096
+
 /**
  * agent-host 进程：每个对话一个，持有唯一的事件写权限。
  *
@@ -133,6 +155,10 @@ class AgentHostRuntime {
   private adapterReady: Promise<void> | null = null
   private runtimeUnavailableReported = false
   private turnId: string | undefined
+  /** broker 下发的运行时（catalog 合成时取默认模型）。 */
+  private runtime: EngineRuntime | null = null
+  /** adapter 最近一次声明的 catalog 片段；变化时写 catalog_changed。 */
+  private adapterCatalog: AdapterCatalog | null = null
   private socket: Socket | null = null
   private writeChain: Promise<void> = Promise.resolve()
   private opChain: Promise<void> = Promise.resolve()
@@ -298,45 +324,12 @@ class AgentHostRuntime {
   // 事件写入与发布
   // -------------------------------------------------------------------------
 
-  private applyEvent(seq: number, event: ChatEvent): void {
+  private applyEvent(seq: number, event: ChatStreamEvent): void {
     const state = this.state
     if (state === null) return
     state.lastSeq = Math.max(state.lastSeq, seq)
     this.lastSeq = Math.max(this.lastSeq, seq)
-    switch (event.type) {
-      case 'message':
-        state.messages.push(event.message)
-        break
-      case 'approval_req':
-        state.pending.set(event.requestId, event)
-        state.approvalPrefixes.add(event.requestId.slice(0, 8))
-        break
-      case 'approval_res':
-        state.pending.delete(event.requestId)
-        break
-      case 'turn_state':
-        state.turnState = event.state
-        state.turnId = event.state === 'running' ? event.turnId : undefined
-        if (event.state !== 'running') {
-          state.draftText = ''
-          state.draftTruncated = false
-        }
-        break
-      case 'mode_changed':
-        state.mode = event.mode
-        break
-      case 'text_delta':
-        if (state.turnState === 'running') {
-          state.draftText += event.text
-          if (state.draftText.length > MAX_CHAT_TEXT_CHARS) {
-            state.draftText = state.draftText.slice(-MAX_CHAT_TEXT_CHARS)
-            state.draftTruncated = true
-          }
-        }
-        break
-      default:
-        break
-    }
+    applyChatStateEvent(state, event)
     this.turnId = state.turnId
   }
 
@@ -346,23 +339,30 @@ class AgentHostRuntime {
     }
   }
 
-  private record(event: ChatEvent): Promise<void> {
+  /**
+   * 写日志（fsync）→ 应用到内存状态 → 发布。
+   *
+   * 事件可以是工厂函数：host 分配的 seq 要到屏障内才确定，消息 id 以 `m<seq>`
+   * 派生，从而天然对话内唯一、跨压缩/重启稳定（seq 已落在日志与快照里）。
+   */
+  private record(event: ChatStreamEvent | ((seq: number) => ChatStreamEvent)): Promise<void> {
     return this.runInWriteBarrier(async () => {
       if (this.state === null || this.meta === null) return
       const seq = this.lastSeq + 1
-      await appendChatEvent(this.options.root, this.options.chatId, seq, event)
-      this.applyEvent(seq, event)
+      const resolved = typeof event === 'function' ? event(seq) : event
+      await appendChatEvent(this.options.root, this.options.chatId, seq, resolved)
+      this.applyEvent(seq, resolved)
       if (
-        event.type === 'turn_state' ||
-        event.type === 'message' ||
-        event.type === 'mode_changed' ||
-        event.type === 'approval_req' ||
-        event.type === 'approval_res'
+        resolved.type === 'turn_state' ||
+        resolved.type === 'message' ||
+        resolved.type === 'mode_changed' ||
+        resolved.type === 'approval_req' ||
+        resolved.type === 'approval_res'
       ) {
         this.touchMeta()
         await this.persistMeta()
       }
-      this.publish({ t: 'event', seq, event })
+      this.publish({ t: 'event', seq, event: resolved })
     })
   }
 
@@ -432,7 +432,7 @@ class AgentHostRuntime {
       engine: this.meta.engine,
       lastSeq: this.lastSeq,
     }
-    this.publish({ t: 'hello', ...hello })
+    this.publish({ t: 'hello', ...hello, caps: [...HOST_CAPS] })
   }
 
   private onBrokerMessage(value: unknown): void {
@@ -446,6 +446,7 @@ class AgentHostRuntime {
     }
     if (value.t === 'runtime') {
       const runtime = value.runtime as EngineRuntime
+      this.runtime = runtime
       this.adapterReady = this.startAdapter(runtime).catch(error => {
         this.logger.warn(`failed to start adapter: ${(error as Error).message}`)
       })
@@ -503,6 +504,7 @@ class AgentHostRuntime {
         runtime,
         ...(this.meta.resumeId !== undefined ? { resumeId: this.meta.resumeId } : {}),
         signal: this.abort.signal,
+        host: this.adapterHostApi(),
       })
     } catch (error) {
       this.adapter = null
@@ -544,24 +546,33 @@ class AgentHostRuntime {
         await this.record({ type: 'turn_state', state: 'running', turnId: event.turnId })
         return
       case 'text_delta':
-        await this.record({ type: 'text_delta', text: event.text })
+        await this.record({ type: 'text_delta', text: event.text.slice(0, MAX_CHAT_TEXT_CHARS) })
         return
       case 'reasoning_delta':
-        await this.record({ type: 'reasoning_delta', text: event.text })
+        await this.record({
+          type: 'reasoning_delta',
+          text: event.text.slice(0, MAX_CHAT_TEXT_CHARS),
+          ...(event.blockId !== undefined ? { blockId: event.blockId } : {}),
+        })
         return
-      case 'tool_call': {
-        const chatEvent: ChatEvent = {
-          type: 'tool_call',
+      case 'reasoning_end':
+        await this.record({
+          type: 'reasoning_end',
+          blockId: event.blockId,
+          durationMs: event.durationMs,
+        })
+        return
+      case 'tool_call':
+        await this.record(await this.buildToolCallEvent(event))
+        return
+      case 'tool_output':
+        await this.record({
+          type: 'tool_output',
           id: event.id,
-          name: event.name,
-          status: event.status,
-          summary: event.summary,
-          ...(event.input !== undefined ? { input: event.input.slice(0, MAX_CHAT_TEXT_CHARS) } : {}),
-          ...(event.output !== undefined ? { output: event.output.slice(0, MAX_CHAT_TEXT_CHARS) } : {}),
-        }
-        await this.record(chatEvent)
+          cursor: event.cursor,
+          text: event.text.slice(0, MAX_CHAT_TEXT_CHARS),
+        })
         return
-      }
       case 'file_diff':
         await this.record({
           type: 'file_diff',
@@ -578,10 +589,67 @@ class AgentHostRuntime {
         await this.expireByNativeRef(event.nativeRef, '引擎取消')
         return
       case 'assistant_message':
-        await this.record({
+        await this.record(seq => ({
           type: 'message',
-          message: { role: 'assistant', text: event.text.slice(0, MAX_CHAT_TEXT_CHARS), at: nowIso() },
+          message: {
+            role: 'assistant',
+            text: event.text.slice(0, MAX_CHAT_TEXT_CHARS),
+            at: nowIso(),
+            id: `m${seq}`,
+          },
+        }))
+        return
+      case 'todo':
+        await this.record({ type: 'todo', items: event.items.slice(0, 200) })
+        return
+      case 'usage':
+        await this.record({
+          type: 'usage',
+          ...(event.turn !== undefined ? { turn: event.turn } : {}),
+          ...(event.context !== undefined ? { context: event.context } : {}),
+          ...(event.costUsd !== undefined ? { costUsd: event.costUsd } : {}),
+          ...(event.model !== undefined ? { model: event.model } : {}),
         })
+        return
+      case 'compaction':
+        await this.record({
+          type: 'compaction',
+          phase: event.phase,
+          trigger: event.trigger,
+          ...(event.preTokens !== undefined ? { preTokens: event.preTokens } : {}),
+        })
+        return
+      case 'revert_state':
+        await this.record({
+          type: 'revert_state',
+          staged: event.staged,
+          version: event.version,
+          ...(event.messageId !== undefined ? { messageId: event.messageId } : {}),
+          ...(event.files !== undefined ? { files: event.files } : {}),
+        })
+        return
+      case 'queue':
+        await this.record({ type: 'queue', items: event.items })
+        return
+      case 'notice':
+        await this.record({
+          type: 'notice',
+          level: event.level,
+          code: event.code,
+          message: event.message.slice(0, MAX_CHAT_TEXT_CHARS),
+        })
+        return
+      case 'model_changed':
+        await this.record({
+          type: 'model_changed',
+          model: event.model,
+          ...(event.variant !== undefined ? { variant: event.variant } : {}),
+          ...(event.effort !== undefined ? { effort: event.effort } : {}),
+          ...(event.thinking !== undefined ? { thinking: event.thinking } : {}),
+        })
+        return
+      case 'catalog':
+        await this.handleAdapterCatalog(event.catalog)
         return
       case 'turn_finished':
         this.turnId = undefined
@@ -603,6 +671,72 @@ class AgentHostRuntime {
       default:
         return
     }
+  }
+
+  /**
+   * 归一化 tool_call：超长 output 改存本对话 blob，事件里只带 outputRef 与有界预览；
+   * 其余 v3 关联字段原样透传（detail 由 protocol schema 校验）。
+   */
+  private async buildToolCallEvent(
+    event: Extract<AdapterEvent, { type: 'tool_call' }>,
+  ): Promise<ChatStreamEvent> {
+    let output = event.output
+    let outputRef: ChatBlobRef | undefined
+    if (output !== undefined && Buffer.byteLength(output, 'utf8') > CHAT_TOOL_OUTPUT_INLINE_BYTES) {
+      try {
+        outputRef = await this.putBlobToChat(
+          Buffer.from(output, 'utf8'),
+          'text/plain; charset=utf-8',
+        )
+        output = output.slice(0, CHAT_TOOL_OUTPUT_PREVIEW_CHARS)
+      } catch (error) {
+        this.logger.warn(`failed to store tool output as blob: ${(error as Error).message}`)
+      }
+    }
+    if (output !== undefined && output.length > MAX_CHAT_TEXT_CHARS) {
+      output = output.slice(0, MAX_CHAT_TEXT_CHARS)
+    }
+    return {
+      type: 'tool_call',
+      id: event.id,
+      name: event.name.slice(0, 128),
+      status: event.status,
+      summary: event.summary.slice(0, MAX_CHAT_TEXT_CHARS),
+      ...(event.input !== undefined ? { input: event.input.slice(0, MAX_CHAT_TEXT_CHARS) } : {}),
+      ...(output !== undefined ? { output } : {}),
+      ...(event.kind !== undefined ? { kind: event.kind } : {}),
+      ...(event.parentId !== undefined ? { parentId: event.parentId } : {}),
+      ...(event.childRef !== undefined ? { childRef: event.childRef } : {}),
+      ...(event.detail !== undefined ? { detail: event.detail } : {}),
+      ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+      ...(outputRef !== undefined ? { outputRef } : {}),
+    }
+  }
+
+  /** adapter 推来 catalog：缓存；首次之后变化时写 catalog_changed 提示 Web 重新拉取。 */
+  private async handleAdapterCatalog(catalog: AdapterCatalog): Promise<void> {
+    const previous = this.adapterCatalog
+    this.adapterCatalog = catalog
+    if (previous === null) return
+    if (JSON.stringify(previous) === JSON.stringify(catalog)) return
+    await this.record({ type: 'catalog_changed' })
+  }
+
+  private adapterHostApi(): AdapterHostApi {
+    return {
+      putBlob: (bytes, mime, source) => this.putBlobToChat(bytes, mime, source),
+    }
+  }
+
+  private putBlobToChat(
+    bytes: Uint8Array,
+    mime: string,
+    source: { seq?: number; requestId?: string } = {},
+  ): Promise<ChatBlobRef> {
+    if (this.meta === null) {
+      return Promise.reject(new ChatOpError('INTERNAL', 'chat meta missing'))
+    }
+    return putChatBlob(this.options.root, this.meta.chatId, bytes, mime, source)
   }
 
   private async handleAdapterApproval(approval: AdapterApprovalEvent): Promise<void> {
@@ -648,7 +782,7 @@ class AgentHostRuntime {
   }
 
   private async handleEngineExit(code: number | null): Promise<void> {
-    const entries: ChatEvent[] = []
+    const entries: ChatStreamEvent[] = []
     for (const [requestId] of this.pending) {
       entries.push({
         type: 'approval_res',
@@ -736,6 +870,9 @@ class AgentHostRuntime {
           this.respond(id, result)
           return
         }
+        case 'catalog':
+          this.respond(id, await this.buildCatalog())
+          return
         case 'state':
           this.respond(id, { summary: this.summary(true) })
           return
@@ -755,28 +892,78 @@ class AgentHostRuntime {
   private async opSend(body: unknown): Promise<void> {
     if (this.meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
     if (this.meta.closedAt !== undefined) throw new ChatOpError('BAD_REQUEST', '对话已关闭')
-    const parsed = chatSendBodySchema.safeParse({ chatId: this.meta.chatId, ...(body as object) })
-    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.send body')
+    if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.send body')
+    // clientProto 缺省视为 2；v3 形状的请求只有协商 chat.v3 的 Web 才会发出。
+    const clientProto = body.clientProto === 3 ? 3 : 2
+
+    let text: string
+    let rawAttachments: ChatAttachment[] | undefined
+    let clientMessageId: string | undefined
+    if ('input' in body || 'clientMessageId' in body) {
+      if (clientProto === 2) {
+        throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3，不能使用 v3 发送形状')
+      }
+      const parsed = chatSendV3BodySchema.safeParse({ chatId: this.meta.chatId, ...body })
+      if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.send body')
+      if (parsed.data.delivery !== undefined || parsed.data.revertVersion !== undefined) {
+        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '第一批暂不支持 delivery / revertVersion')
+      }
+      const input = parsed.data.input
+      if (input.kind === 'command') {
+        // V5 执行端校验：黑名单命令必须在 broker 端拒绝，不能只靠 Web 隐藏按钮。
+        if (isChatCommandDenied(input.name)) {
+          throw new ChatOpError('BAD_REQUEST', `命令 /${input.name} 不允许在对话中执行`)
+        }
+        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '命令执行将在后续批次提供')
+      }
+      if (input.kind === 'shell') {
+        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', 'shell 输入将在后续批次提供')
+      }
+      if (input.mentions !== undefined && input.mentions.length > 0) {
+        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', 'mentions 将在后续批次提供')
+      }
+      text = input.text
+      rawAttachments = input.attachments
+      clientMessageId = parsed.data.clientMessageId
+    } else {
+      const parsed = chatSendBodySchema.safeParse({ chatId: this.meta.chatId, ...body })
+      if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.send body')
+      text = parsed.data.text
+      rawAttachments = parsed.data.attachments
+    }
+
+    // 幂等：同 (chatId, clientMessageId) 重试同内容不重复发送；内容不同返回 CONFLICT。
+    if (clientMessageId !== undefined) {
+      const existing = this.state?.messages.find(item => item.clientMessageId === clientMessageId)
+      if (existing !== undefined) {
+        if (existing.text !== text) {
+          throw new ChatOpError('CONFLICT', `clientMessageId ${clientMessageId} 已用于不同内容`)
+        }
+        return
+      }
+    }
+
     if (this.adapter === null) {
       throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
     }
     if (this.state !== null && this.state.turnState === 'running') {
       throw new ChatOpError('CHAT_BUSY', '对话正在生成中')
     }
-    const { text } = parsed.data
     const attachments =
-      parsed.data.attachments === undefined
-        ? undefined
-        : await prepareImageAttachments(parsed.data.attachments)
-    const message: ChatMessage = {
-      role: 'user',
-      text,
-      at: nowIso(),
-      ...(attachments !== undefined && attachments.length > 0
-        ? { attachments: attachments.map(item => withoutEmpty(item)) }
-        : {}),
-    }
-    await this.record({ type: 'message', message })
+      rawAttachments === undefined ? undefined : await prepareImageAttachments(rawAttachments)
+    await this.record(seq => ({
+      type: 'message',
+      message: {
+        role: 'user',
+        text,
+        at: nowIso(),
+        id: `m${seq}`,
+        ...(clientMessageId !== undefined ? { clientMessageId } : {}),
+        ...(attachments !== undefined && attachments.length > 0
+          ? { attachments: attachments.map(item => withoutEmpty(item)) }
+          : {}),
+      },
+    }))
     try {
       await this.adapter.send(text, attachments ?? [])
     } catch (error) {
@@ -800,34 +987,58 @@ class AgentHostRuntime {
   }
 
   private async opApprove(body: unknown): Promise<void> {
+    if (this.meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.approve body')
-    const input = body as unknown as ChatApproveInput
-    if (typeof input.requestId !== 'string' || !isApprovalDecision(input.decision)) {
-      throw new ChatOpError('BAD_REQUEST', 'invalid chat.approve body')
+    const clientProto = body.clientProto === 3 ? 3 : 2
+
+    let requestId: string
+    let decision: ChatApprovalDecision
+    let note: string | undefined
+    if (clientProto === 3 || 'message' in body || 'edited' in body || 'nextMode' in body) {
+      const parsed = chatApproveV3BodySchema.safeParse({ chatId: this.meta.chatId, ...body })
+      if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.approve body')
+      if (parsed.data.edited !== undefined || parsed.data.nextMode !== undefined) {
+        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '编辑后接受 / 计划批准将在后续批次提供')
+      }
+      requestId = parsed.data.requestId
+      decision = parsed.data.decision
+      if (parsed.data.message !== undefined) note = parsed.data.message.slice(0, MAX_CHAT_TEXT_CHARS)
+    } else {
+      const input = body as unknown as ChatApproveInput
+      if (typeof input.requestId !== 'string' || !isApprovalDecision(input.decision)) {
+        throw new ChatOpError('BAD_REQUEST', 'invalid chat.approve body')
+      }
+      requestId = input.requestId
+      decision = input.decision
     }
-    const entry = this.pending.get(input.requestId)
+
+    const entry = this.pending.get(requestId)
     if (entry === undefined) {
       throw new ChatOpError('APPROVAL_STALE', '审批已失效或已被处理')
     }
-    if (!entry.request.choices.includes(input.decision)) {
+    // V1 上行约束：v2 窗口不能处理 v3 专属的 edit/plan 请求；不消费，留给 v3 窗口。
+    if (clientProto === 2 && (entry.request.kind === 'edit' || entry.request.kind === 'plan')) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '该审批需要协商 chat.v3 才能处理')
+    }
+    if (!entry.request.choices.includes(decision)) {
       // 非法 choice 不消费。
-      throw new ChatOpError('BAD_REQUEST', `decision ${input.decision} is not offered`)
+      throw new ChatOpError('BAD_REQUEST', `decision ${decision} is not offered`)
     }
     // 先同步消费，保证并发决定只有第一个生效。
-    this.pending.delete(input.requestId)
+    this.pending.delete(requestId)
     if (this.meta !== null) {
-      this.meta.pendingNativeConfirms.push(input.requestId)
+      this.meta.pendingNativeConfirms.push(requestId)
       await this.persistMetaInBarrier()
     }
     try {
       // 只有原生回传成功后才写 approval_res(decided) 并 ACK。
-      await this.answerAdapter(entry.nativeRef, input.decision)
+      await this.answerAdapter(entry.nativeRef, decision)
     } catch (error) {
       // 原生回传失败：请求并未被消费——恢复 pending（用户可重试）并清掉未确认标记。
-      this.pending.set(input.requestId, entry)
+      this.pending.set(requestId, entry)
       if (this.meta !== null) {
         this.meta.pendingNativeConfirms = this.meta.pendingNativeConfirms.filter(
-          requestId => requestId !== input.requestId,
+          item => item !== requestId,
         )
         await this.persistMetaInBarrier()
       }
@@ -836,14 +1047,15 @@ class AgentHostRuntime {
     }
     await this.record({
       type: 'approval_res',
-      requestId: input.requestId,
+      requestId,
       status: 'decided',
-      decision: input.decision,
+      decision,
       by: 'user',
+      ...(note !== undefined && decision === 'reject' ? { note } : {}),
     })
     if (this.meta !== null) {
       this.meta.pendingNativeConfirms = this.meta.pendingNativeConfirms.filter(
-        requestId => requestId !== input.requestId,
+        item => item !== requestId,
       )
       await this.persistMetaInBarrier()
     }
@@ -974,6 +1186,69 @@ class AgentHostRuntime {
       throw new ChatOpError('INTERNAL', 'chat state missing')
     }
     return buildChatSummary(this.meta, this.state, { hostAlive })
+  }
+
+  /**
+   * 合成 `chat.catalog` 响应（V6）：
+   * - configRev 取对话绑定的 meta.configRev；
+   * - models 第一批只列运行时默认模型（default:true），不按 adapter 目录展开；
+   * - commands 过滤 CHAT_COMMAND_DENYLIST 与终端专属命令；
+   * - features 取 adapter 声明与第一批放行集合的交集（无声明即空，Web 只读降级）。
+   */
+  private async buildCatalog(): Promise<ChatCatalogResponse> {
+    if (this.meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
+    const adapter = this.adapter
+    if (adapter?.catalog !== undefined) {
+      try {
+        this.adapterCatalog = await adapter.catalog()
+      } catch (error) {
+        this.logger.warn(`adapter catalog failed: ${(error as Error).message}`)
+      }
+    }
+    const catalog = this.adapterCatalog ?? {}
+    const state = this.state
+    const model = state?.model?.model ?? this.runtime?.model
+    const allowed = CHAT_CATALOG_FEATURES as readonly string[]
+    const features = (catalog.features ?? [])
+      .filter(feature => allowed.includes(feature))
+      .slice(0, 64)
+    const commands = (catalog.commands ?? [])
+      .filter(
+        command =>
+          !isChatCommandDenied(command.name) &&
+          !CHAT_TERMINAL_ONLY_COMMANDS.has(command.name.toLowerCase()),
+      )
+      .slice(0, 256)
+    const current: ChatCatalogCurrent = {
+      model: model ?? catalog.current?.model ?? 'default',
+      ...(state?.model?.variant !== undefined
+        ? { variant: state.model.variant }
+        : catalog.current?.variant !== undefined
+          ? { variant: catalog.current.variant }
+          : {}),
+      ...(state?.model?.effort !== undefined
+        ? { effort: state.model.effort }
+        : catalog.current?.effort !== undefined
+          ? { effort: catalog.current.effort }
+          : {}),
+      ...(state?.model?.thinking !== undefined
+        ? { thinking: state.model.thinking }
+        : catalog.current?.thinking !== undefined
+          ? { thinking: catalog.current.thinking }
+          : {}),
+      ...(catalog.current?.agent !== undefined ? { agent: catalog.current.agent } : {}),
+      mode: state?.mode ?? this.meta.mode,
+    }
+    return {
+      configRev: this.meta.configRev,
+      features,
+      commands,
+      models: model !== undefined ? [{ id: model, default: true }] : [],
+      current,
+      agents: (catalog.agents ?? []).slice(0, 256),
+      skills: (catalog.skills ?? []).slice(0, 256),
+      mcp: (catalog.mcp ?? []).slice(0, 256),
+    }
   }
 
   // -------------------------------------------------------------------------

@@ -5,15 +5,18 @@ import { createServer, connect, type Server, type Socket } from 'node:net'
 import {
   HOST_PROTO,
   MAX_CHAT_LIST_ITEMS,
-  chatEventSchema,
+  chatBlobGetBodySchema,
+  chatStreamEventSchema,
   chatIdSchema,
   defaultChatModeFor,
   hostHelloSchema,
   isChatModeFor,
   type BrokerEvtBody,
+  type ChatBlobGetResponse,
+  type ChatCatalogResponse,
   type ChatEngine,
-  type ChatEvent,
   type ChatMode,
+  type ChatStreamEvent,
   type ChatSummary,
   type ErrorCode,
 } from '@starhive/protocol'
@@ -35,6 +38,7 @@ import {
   ensureChatDir,
   listChatMetas,
   loadChatState,
+  readChatBlobChunk,
   readChatLog,
   readChatMeta,
   unsupportedEventGap,
@@ -49,10 +53,8 @@ import {
   encodeHostLine,
   isRecord,
   type BrokerToHostMessage,
-  type ChatApproveInput,
   type ChatHostOp,
   type ChatReplayEvent,
-  type ChatSendInput,
   type ChatSetModeInput,
   type ChatSnapshotInput,
   type ChatSnapshotResult,
@@ -475,7 +477,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         logger.warn(`chat host ${runtime.chatId} sent event without a valid seq; ignored`)
         return
       }
-      const parsed = chatEventSchema.safeParse(value.event)
+      const parsed = chatStreamEventSchema.safeParse(value.event)
       if (!parsed.success) {
         // 未来格式事件：保留 seq，以同 seq 的 gap 投影（不吞 seq、不崩溃）。
         logger.warn(`chat host ${runtime.chatId} sent unsupported event; projected as gap`)
@@ -502,7 +504,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     }
   }
 
-  function onHostEvent(runtime: ChatRuntime, seq: number, event: ChatEvent): void {
+  function onHostEvent(runtime: ChatRuntime, seq: number, event: ChatStreamEvent): void {
     if (runtime.replayDepth > 0) {
       runtime.liveBuffer.push({ seq, event })
       if (runtime.liveBuffer.length > CHAT_EVENT_RING_LIMIT) runtime.liveBuffer.shift()
@@ -511,7 +513,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     emit(runtime.chatId, seq, event)
   }
 
-  function emit(chatId: string, seq: number, event: ChatEvent, subscriptionId?: string): void {
+  function emit(chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string): void {
     options.sink.sendEvent({
       chatId,
       seq,
@@ -842,13 +844,21 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     const chatId = body.chatId
     const meta = await ensureHost(chatId)
     const runtime = runtimeFor(chatId)
-    const input: ChatSendInput = {
-      text: typeof body.text === 'string' ? body.text : '',
-      ...(Array.isArray(body.attachments)
-        ? { attachments: body.attachments as ChatSendInput['attachments'] }
-        : {}),
+    // v2 形状与 v3 形状（input/clientMessageId/delivery/revertVersion）都原样转给 host，
+    // 由 host 按 clientProto 做最终校验。
+    const forward: Record<string, unknown> = { chatId: meta.chatId }
+    for (const key of [
+      'text',
+      'attachments',
+      'clientMessageId',
+      'input',
+      'delivery',
+      'revertVersion',
+      'clientProto',
+    ]) {
+      if (key in body) forward[key] = body[key]
     }
-    await requestHost(runtime, 'send', { chatId: meta.chatId, ...input })
+    await requestHost(runtime, 'send', forward)
     options.sink.onChatsChanged?.()
     return {}
   }
@@ -882,11 +892,11 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       await ensureServer(runtime)
       await waitForConnection(runtime)
     }
-    const input: ChatApproveInput = {
-      requestId: typeof body.requestId === 'string' ? body.requestId : '',
-      decision: body.decision as ChatApproveInput['decision'],
+    const forward: Record<string, unknown> = { chatId: body.chatId }
+    for (const key of ['requestId', 'decision', 'message', 'edited', 'nextMode', 'clientProto']) {
+      if (key in body) forward[key] = body[key]
     }
-    await requestHost(runtime, 'approve', { chatId: body.chatId, ...input })
+    await requestHost(runtime, 'approve', forward)
     return {}
   }
 
@@ -930,6 +940,48 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       summary: result.summary,
       replayTo: result.replayTo,
     }
+  }
+
+  /**
+   * v3 专属 op 必须由协商 chat.v3 的 Web 发起（gateway 附加 clientProto=3）。
+   * 缺省按 2 处理：直接拒绝，避免 v2 窗口走 v3 路径。
+   */
+  function requireV3Client(body: Record<string, unknown>): void {
+    if (body.clientProto !== 3) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '该操作需要协商 chat.v3')
+    }
+  }
+
+  async function handleCatalog(body: unknown): Promise<ChatCatalogResponse> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.catalog body')
+    }
+    requireV3Client(body)
+    const meta = await ensureHost(body.chatId)
+    const runtime = runtimeFor(meta.chatId)
+    // 旧 host 未在 hello 声明 catalog 能力：Web 走只读降级。
+    if (!runtime.hostCaps.includes('catalog')) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '对话服务版本过旧，不支持目录')
+    }
+    return (await requestHost(runtime, 'catalog', {})) as ChatCatalogResponse
+  }
+
+  async function handleBlobGet(body: unknown): Promise<ChatBlobGetResponse> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.blobGet body')
+    }
+    requireV3Client(body)
+    await requireMeta(body.chatId)
+    const parsed = chatBlobGetBodySchema.safeParse(body)
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.blobGet body')
+    const chunk = await readChatBlobChunk(
+      root,
+      body.chatId,
+      parsed.data.blobId,
+      parsed.data.offset,
+      parsed.data.length,
+    )
+    return { data: chunk.data.toString('base64'), eof: chunk.eof }
   }
 
   async function handleClose(body: unknown): Promise<Record<string, never>> {
@@ -1041,6 +1093,10 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         return handleSubscribe(body)
       case 'chat.unsubscribe':
         return {}
+      case 'chat.catalog':
+        return handleCatalog(body)
+      case 'chat.blobGet':
+        return handleBlobGet(body)
       case 'chat.close':
         return handleClose(body)
       default:

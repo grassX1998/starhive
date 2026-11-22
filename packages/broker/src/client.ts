@@ -17,6 +17,7 @@ import {
   parseBrokerFrame,
   parseBrokerResponse,
   parseFeatureHeader,
+  projectChatFrameToV2,
   protocolError,
   type BrokerEvtBody,
   type BrokerEvtOp,
@@ -114,6 +115,26 @@ export const DEFAULT_TIMEOUTS: ClientTimeouts = {
   tmuxProbeMaxMs: 30_000,
   toolsTimeoutMs: 3_000,
   tailnetTimeoutMs: 2_000,
+}
+
+/**
+ * broker↔gateway 未协商 chat.v3 时，把 chat.event body 投影成 v2 合法帧。
+ * 投影是纯函数：不改日志、不改共享广播对象；subscriptionId / seq 原样保留。
+ */
+function projectChatEventBodyToV2(
+  body: BrokerEvtBody<'chat.event'>,
+): BrokerEvtBody<'chat.event'> {
+  const projected = projectChatFrameToV2({
+    seq: body.seq,
+    event: body.event,
+    ...(body.subscriptionId !== undefined ? { subscriptionId: body.subscriptionId } : {}),
+  })
+  return {
+    chatId: body.chatId,
+    seq: projected.seq,
+    event: projected.event,
+    ...(projected.subscriptionId !== undefined ? { subscriptionId: projected.subscriptionId } : {}),
+  }
 }
 
 export interface ReadyInfo {
@@ -477,14 +498,20 @@ export class BrokerClient {
                 logger: this.logger,
               }),
             sink: {
-              // 旧 gateway 未协商 chat.images.v1：图片附件降级为 file，避免其 strict 解析断连。
-              sendEvent: body =>
-                this.sendEvent(
+              // broker 按本次 broker↔gateway 连接协商结果投影：未协商 chat.v3 时
+              // 每个 chat.event 都投影成 v2 合法帧（含回放帧与 snapshot）。
+              // 旧 gateway 未协商 chat.images.v1 时再把图片附件降级为 file。
+              sendEvent: body => {
+                const projected = this.hasFeature('chat.v3')
+                  ? body
+                  : projectChatEventBodyToV2(body)
+                return this.sendEvent(
                   'chat.event',
                   this.hasFeature('chat.images.v1')
-                    ? body
-                    : { ...body, event: downgradeChatEventImages(body.event) },
-                ),
+                    ? projected
+                    : { ...projected, event: downgradeChatEventImages(projected.event) },
+                )
+              },
               ...(this.onChatsChanged !== undefined
                 ? { onChatsChanged: this.onChatsChanged }
                 : {}),
@@ -553,7 +580,9 @@ export class BrokerClient {
     const features: BrokerFeature[] = []
     if (this.agentConfig !== null) features.push('agentConfig.v1')
     if (this.engines !== null) features.push('engines.v1')
-    if (this.chatSupported && this.chat !== null) features.push('chat.v2', 'chat.images.v1')
+    if (this.chatSupported && this.chat !== null) {
+      features.push('chat.v2', 'chat.v3', 'chat.images.v1')
+    }
     return features
   }
 
@@ -1234,6 +1263,16 @@ export class BrokerClient {
             throw new BrokerRequestError(
               'UNSUPPORTED_BY_DEVICE',
               `${frame.op} requires chat.v2 negotiation`,
+            )
+          }
+          // v3 专属 op 只在本次连接协商 chat.v3 后可用（gateway 正常不会转发）。
+          if (
+            (frame.op === 'chat.catalog' || frame.op === 'chat.blobGet') &&
+            !this.hasFeature('chat.v3')
+          ) {
+            throw new BrokerRequestError(
+              'UNSUPPORTED_BY_DEVICE',
+              `${frame.op} requires chat.v3 negotiation`,
             )
           }
           return this.chat.dispatch(frame.op, frame.body)

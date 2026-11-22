@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { chatEventSchemaV2 } from '@starhive/protocol'
 import type {
   ChatApprovalDecision,
   ChatEngine,
@@ -118,8 +119,11 @@ function brokerOptions(context: Omit<Context, 'broker'>) {
   }
 }
 
-async function setup(adapterFactory?: EngineAdapterFactory): Promise<Context> {
-  const gateway = new FakeGateway({ features: ['chat.v2', 'agentConfig.v1', 'engines.v1'] })
+async function setup(
+  adapterFactory?: EngineAdapterFactory,
+  features: string[] = ['chat.v2', 'agentConfig.v1', 'engines.v1'],
+): Promise<Context> {
+  const gateway = new FakeGateway({ features })
   gateways.push(gateway)
   const url = await gateway.start()
 
@@ -707,3 +711,113 @@ describe('chat 全链路（stub 引擎）', () => {
 // 让类型检查确认 decision 类型只允许三值（编译期约束）。
 const _decision: ChatApprovalDecision = 'once'
 void _decision
+
+/** 一次性发出第一批 v3 状态事件的适配器。 */
+class V3StatusAdapter implements EngineAdapter {
+  readonly engine: ChatEngine
+  private readonly queue = new AsyncQueue<AdapterEvent>()
+  private turn = 0
+
+  constructor(engine: ChatEngine) {
+    this.engine = engine
+  }
+
+  async start(_options: EngineStartOptions): Promise<void> {}
+
+  events(): AsyncIterable<AdapterEvent> {
+    return this.queue.iterator()
+  }
+
+  async send(): Promise<void> {
+    const id = `turn-${++this.turn}`
+    this.queue.push({ type: 'turn_started', turnId: id })
+    this.queue.push({ type: 'reasoning_delta', text: '想一想', blockId: 'r1' })
+    this.queue.push({ type: 'reasoning_end', blockId: 'r1', durationMs: 5 })
+    this.queue.push({
+      type: 'tool_call',
+      id: 'tool-1',
+      name: 'bash',
+      status: 'succeeded',
+      summary: '运行 ls',
+      kind: 'shell',
+      detail: { command: 'ls' },
+      output: 'out',
+    })
+    this.queue.push({ type: 'tool_output', id: 'tool-1', cursor: 3, text: 'out' })
+    this.queue.push({ type: 'todo', items: [{ text: '任务', status: 'pending' }] })
+    this.queue.push({ type: 'usage', turn: { totalTokens: 5 } })
+    this.queue.push({ type: 'model_changed', model: 'group/main' })
+    this.queue.push({ type: 'assistant_message', text: 'done' })
+    this.queue.push({ type: 'turn_finished', turnId: id, state: 'completed' })
+  }
+
+  async interrupt(): Promise<void> {}
+
+  async setMode(): Promise<void> {}
+
+  async answer(): Promise<void> {}
+
+  async close(): Promise<void> {
+    this.queue.close()
+  }
+}
+
+describe('chat.v3 连接层投影', () => {
+  it('未协商 chat.v3：所有出站 chat.event 都是 v2 合法帧', async () => {
+    const context = await setup(engine => new V3StatusAdapter(engine))
+    const connection = await connect(context)
+    const chatId = await createChat(connection, context.home)
+    await connection.request('chat.send', { chatId, text: 'hi' })
+    await waitForIdle(connection, chatId)
+
+    const frames = chatFrames(connection, chatId)
+    expect(frames.length).toBeGreaterThan(0)
+    // 用 v2 事件解析器（chatEventSchemaV2 与冻结的 v2ce78432 fixture 同形）逐帧校验。
+    for (const frame of frames) {
+      expect(chatEventSchemaV2.safeParse(frame.event).success).toBe(true)
+    }
+    const types = frames.map(frame => frame.event.type)
+    expect(types).not.toContain('todo')
+    expect(types).not.toContain('usage')
+    expect(types).not.toContain('reasoning_end')
+    expect(types).not.toContain('tool_output')
+    expect(types).not.toContain('model_changed')
+    expect(types).toContain('gap')
+    for (const frame of frames) {
+      if (frame.event.type === 'message') {
+        expect(frame.event.message).not.toHaveProperty('id')
+        expect(frame.event.message).not.toHaveProperty('clientMessageId')
+      }
+      if (frame.event.type === 'tool_call') {
+        expect(frame.event).not.toHaveProperty('kind')
+        expect(frame.event).not.toHaveProperty('detail')
+      }
+    }
+  })
+
+  it('协商 chat.v3：原样下发状态事件与消息 id', async () => {
+    const context = await setup(engine => new V3StatusAdapter(engine), [
+      'chat.v2',
+      'chat.v3',
+      'agentConfig.v1',
+      'engines.v1',
+    ])
+    const connection = await connect(context)
+    const chatId = await createChat(connection, context.home)
+    await connection.request('chat.send', { chatId, text: 'hi' })
+    await waitForIdle(connection, chatId)
+
+    const frames = chatFrames(connection, chatId)
+    const types = frames.map(frame => frame.event.type)
+    expect(types).toContain('todo')
+    expect(types).toContain('usage')
+    expect(types).toContain('reasoning_end')
+    expect(types).toContain('tool_output')
+    expect(types).toContain('model_changed')
+    const assistant = frames.find(
+      frame => frame.event.type === 'message' && frame.event.message.role === 'assistant',
+    )
+    if (assistant?.event.type !== 'message') throw new Error('expected assistant message')
+    expect(assistant.event.message.id).toMatch(/^m\d+$/)
+  })
+})
