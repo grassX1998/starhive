@@ -2,7 +2,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { ChatEvent } from '@starhive/protocol'
 
@@ -405,6 +405,59 @@ describe('chat log 兼容与 seq 不变量', () => {
         'three',
       ])
     } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('并发写盘', () => {
+  function userMessage(text: string): ChatEvent {
+    return {
+      type: 'message',
+      message: { role: 'user', text, at: '2026-11-21T00:00:00.000Z' },
+    }
+  }
+
+  it('固定同一毫秒并发写 meta：无 ENOENT，两次读改写都保留', async () => {
+    const root = await newRoot()
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000)
+    try {
+      const meta = baseMeta()
+      // 模拟 host 内两个并发 persistMeta：锁保证第二个写先读到第一个的结果，
+      // 各自新增的可选字段不会互相覆盖。
+      await Promise.all([
+        writeChatMeta(root, { ...meta, title: '并发标题' }),
+        writeChatMeta(root, { ...meta, resumeId: 'resume-concurrent' }),
+      ])
+      const stored = await readChatMeta(root, CHAT_ID)
+      expect(stored?.title).toBe('并发标题')
+      expect(stored?.resumeId).toBe('resume-concurrent')
+      expect((await readdir(chatPaths(root, CHAT_ID).dir)).filter(name => name.includes('.tmp-'))).toEqual([])
+    } finally {
+      nowSpy.mockRestore()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('固定同一毫秒并发写 snapshot：临时名唯一，两个写都不失败', async () => {
+    const root = await newRoot()
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000)
+    try {
+      const meta = baseMeta()
+      const first = reconstructChat(meta, [{ seq: 1, event: userMessage('one') }])
+      const second = reconstructChat(meta, [
+        { seq: 1, event: userMessage('one') },
+        { seq: 2, event: userMessage('two') },
+      ])
+      await expect(
+        Promise.all([
+          writeChatSnapshot(root, CHAT_ID, buildChatSnapshot(meta, first, { baseSeq: 1 })),
+          writeChatSnapshot(root, CHAT_ID, buildChatSnapshot(meta, second, { baseSeq: 2 })),
+        ]),
+      ).resolves.toHaveLength(2)
+      expect((await readChatSnapshot(root, CHAT_ID)).snapshot?.baseSeq).toBeGreaterThan(0)
+    } finally {
+      nowSpy.mockRestore()
       await rm(root, { recursive: true, force: true })
     }
   })

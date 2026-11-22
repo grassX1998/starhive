@@ -50,7 +50,9 @@ import {
   ensureChatDir,
   isApprovalDecision,
   loadChatState,
+  readChatLog,
   readChatMeta,
+  unsupportedEventGap,
   writeChatMeta,
   type ChatApprovalRequestEvent,
   type ChatMeta,
@@ -60,12 +62,14 @@ import {
 import { chatSocketPath } from './socket-path.js'
 import { createEngineAdapter } from './adapters/index.js'
 import {
+  MAX_SNAPSHOT_REPLAY_BYTES,
   decodeHostLines,
   encodeHostLine,
   isRecord,
   type BrokerToHostMessage,
   type ChatApproveInput,
   type ChatHostOp,
+  type ChatReplayEvent,
   type ChatSendInput,
   type ChatSetModeInput,
   type ChatSnapshotResult,
@@ -267,6 +271,28 @@ class AgentHostRuntime {
     await writeChatMeta(this.options.root, this.meta)
   }
 
+  /**
+   * 屏障外修改 meta 后的落盘：与日志写入/压缩串行，读到的是最新的 this.meta，
+   * 不会用压缩前的旧快照把 baseSeq 等字段写回去。
+   * （`record` 已在屏障内，直接调用 `persistMeta`，不要走这里。）
+   */
+  private persistMetaInBarrier(): Promise<void> {
+    return this.runInWriteBarrier(() => this.persistMeta())
+  }
+
+  /**
+   * 日志写入、压缩与回放读取共用同一屏障：host 是唯一写者，屏障内的读取
+   * 不会看到压缩「写了快照/推进 meta、还没截断日志」的中间态。
+   */
+  private runInWriteBarrier<T>(action: () => Promise<T>): Promise<T> {
+    const run = this.writeChain.then(action, action)
+    this.writeChain = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
+  }
+
   // -------------------------------------------------------------------------
   // 事件写入与发布
   // -------------------------------------------------------------------------
@@ -320,7 +346,7 @@ class AgentHostRuntime {
   }
 
   private record(event: ChatEvent): Promise<void> {
-    const run = async (): Promise<void> => {
+    return this.runInWriteBarrier(async () => {
       if (this.state === null || this.meta === null) return
       const seq = this.lastSeq + 1
       await appendChatEvent(this.options.root, this.options.chatId, seq, event)
@@ -336,10 +362,7 @@ class AgentHostRuntime {
         await this.persistMeta()
       }
       this.publish({ t: 'event', seq, event })
-    }
-    const next = this.writeChain.then(run, run)
-    this.writeChain = next.catch(() => undefined)
-    return next
+    })
   }
 
   private publish(message: HostToBrokerMessage): void {
@@ -512,7 +535,7 @@ class AgentHostRuntime {
       case 'engine_session': {
         if (this.meta === null) return
         this.meta.resumeId = event.resumeId
-        await this.persistMeta()
+        await this.persistMetaInBarrier()
         return
       }
       case 'turn_started':
@@ -567,7 +590,8 @@ class AgentHostRuntime {
           ...(event.reason !== undefined ? { reason: event.reason } : {}),
           turnId: event.turnId,
         })
-        await this.maybeCompact()
+        // 压缩与回放读取同在写屏障里排队，避免回放读到「快照已写、日志未截断」的中间态。
+        await this.runInWriteBarrier(() => this.maybeCompact())
         return
       case 'error':
         await this.record({ type: 'error', kind: event.kind, message: event.message })
@@ -707,7 +731,7 @@ class AgentHostRuntime {
           this.socket?.end()
           return
         case 'snapshot': {
-          const result = this.opSnapshot(body)
+          const result = await this.opSnapshot(body)
           this.respond(id, result)
           return
         }
@@ -788,7 +812,7 @@ class AgentHostRuntime {
     this.pending.delete(input.requestId)
     if (this.meta !== null) {
       this.meta.pendingNativeConfirms.push(input.requestId)
-      await this.persistMeta()
+      await this.persistMetaInBarrier()
     }
     try {
       // 只有原生回传成功后才写 approval_res(decided) 并 ACK。
@@ -800,7 +824,7 @@ class AgentHostRuntime {
         this.meta.pendingNativeConfirms = this.meta.pendingNativeConfirms.filter(
           requestId => requestId !== input.requestId,
         )
-        await this.persistMeta()
+        await this.persistMetaInBarrier()
       }
       await this.recordAnswerFailure(error)
       throw new ChatOpError('INTERNAL', `审批回传失败：${(error as Error).message}`)
@@ -816,7 +840,7 @@ class AgentHostRuntime {
       this.meta.pendingNativeConfirms = this.meta.pendingNativeConfirms.filter(
         requestId => requestId !== input.requestId,
       )
-      await this.persistMeta()
+      await this.persistMetaInBarrier()
     }
   }
 
@@ -837,7 +861,7 @@ class AgentHostRuntime {
     this.meta.mode = mode
     this.meta.updatedAt = nowIso()
     if (this.state !== null) this.state.mode = mode
-    await this.persistMeta()
+    await this.persistMetaInBarrier()
     await this.record({ type: 'mode_changed', mode })
   }
 
@@ -879,11 +903,18 @@ class AgentHostRuntime {
     }
     this.meta.closedAt = nowIso()
     this.meta.updatedAt = this.meta.closedAt
-    await this.persistMeta()
+    await this.persistMetaInBarrier()
     this.options.onClosed?.()
   }
 
-  private opSnapshot(body: unknown): ChatSnapshotResult {
+  /**
+   * 回放数据与屏障一次性捕获。
+   *
+   * host 是日志唯一写者：这里在写屏障内同步读取，拿到的是截止 `replayTo` 的一致前缀，
+   * 不会与自己的压缩（写快照 → 写 meta → 截断）交错，因此 manager 无需二次读盘。
+   * 尾部事件超过 IPC 余量时改发快照（快照受消息预算约束，体积有界）。
+   */
+  private async opSnapshot(body: unknown): Promise<ChatSnapshotResult> {
     if (this.meta === null || this.state === null) {
       throw new ChatOpError('INTERNAL', 'chat state missing')
     }
@@ -891,18 +922,46 @@ class AgentHostRuntime {
       isRecord(body) && typeof body.fromSeq === 'number' && Number.isFinite(body.fromSeq)
         ? body.fromSeq
         : 0
-    const summary = this.summary(true)
-    const replayTo = this.lastSeq
-    if (fromSeq < this.meta.baseSeq) {
-      // 快照代表「到当前 lastSeq 为止」的内存状态：标 baseSeq = lastSeq，
-      // 这样 manager 不会再从旧 baseSeq 回放尾部（那会重复已含在快照里的内容）。
-      return {
+    return this.runInWriteBarrier(async () => {
+      const meta = this.meta
+      const state = this.state
+      if (meta === null || state === null) {
+        throw new ChatOpError('INTERNAL', 'chat state missing')
+      }
+      const summary = buildChatSummary(meta, state, { hostAlive: true })
+      const replayTo = this.lastSeq
+      const snapshot = (): ChatSnapshotResult => ({
         summary,
         replayTo,
-        snapshot: buildChatSnapshot(this.meta, this.state, { baseSeq: this.lastSeq }),
+        // 快照代表「到当前 lastSeq 为止」的内存状态：标 baseSeq = lastSeq，
+        // 这样 manager 不会再从旧 baseSeq 重放尾部（那会重复已含在快照里的内容）。
+        snapshot: buildChatSnapshot(meta, state, { baseSeq: this.lastSeq }),
+      })
+      if (fromSeq < meta.baseSeq) return snapshot()
+      // 已追平屏障：无需读盘（常见于重连时 fromSeq = lastSeq）。
+      if (fromSeq >= replayTo) return { summary, replayTo, events: [] }
+
+      const log = await readChatLog(this.options.root, this.options.chatId)
+      const events: ChatReplayEvent[] = []
+      let bytes = 0
+      const push = (entry: ChatReplayEvent): boolean => {
+        bytes += Buffer.byteLength(JSON.stringify(entry), 'utf8')
+        if (bytes > MAX_SNAPSHOT_REPLAY_BYTES) return false
+        events.push(entry)
+        return true
       }
-    }
-    return { summary, replayTo }
+      for (const entry of log.events) {
+        if (entry.seq <= fromSeq || entry.seq > replayTo) continue
+        if (!push(entry)) return snapshot()
+      }
+      // 未来格式事件在回放里以同 seq 的 gap 出现，保证 Web 端 seq 连续。
+      for (const seq of log.unknownSeqs) {
+        if (seq <= fromSeq || seq > replayTo) continue
+        if (!push({ seq, event: unsupportedEventGap(seq) })) return snapshot()
+      }
+      events.sort((left, right) => left.seq - right.seq)
+      return { summary, replayTo, events }
+    })
   }
 
   private summary(hostAlive: boolean): ChatSummary {
@@ -924,7 +983,7 @@ class AgentHostRuntime {
           : item,
       )
       this.meta.pendingNativeConfirms = []
-      await this.persistMeta().catch(() => undefined)
+      await this.persistMetaInBarrier().catch(() => undefined)
     }
     await this.removeLock().catch(() => undefined)
     this.socket?.destroy()

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { open, readFile, readdir, rename, truncate, unlink, writeFile } from 'node:fs/promises'
 import { mkdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -74,6 +75,14 @@ export interface LoggedChatEvent {
   event: ChatEvent
 }
 
+/**
+ * 未来格式事件在回放/转发时投影成同 seq 的 gap：Web 端会按 seq 连续应用，
+ * 既不会断流重订阅，也不会把未知事件误当成已知内容。
+ */
+export function unsupportedEventGap(seq: number): ChatEvent {
+  return { type: 'gap', fromSeq: seq, toSeq: seq, reason: 'unsupported_event' }
+}
+
 export interface ChatPathSet {
   dir: string
   metaPath: string
@@ -98,9 +107,28 @@ export async function ensureChatDir(root: string, chatId: string): Promise<ChatP
 }
 
 async function writeJsonAtomic(path: string, value: unknown): Promise<void> {
-  const temp = `${path}.tmp-${process.pid}-${Date.now().toString(36)}`
+  // 临时名必须逐次唯一：同一毫秒内并发写同一路径时，固定名会让后一个 rename 撞 ENOENT。
+  const temp = `${path}.tmp-${process.pid}-${randomUUID()}`
   await writeFile(temp, `${JSON.stringify(value)}\n`, { mode: 0o600 })
   await rename(temp, path)
+}
+
+/** 进程内按目标路径串行化「读-改-写」，避免并发调用互相覆盖。 */
+const jsonWriteChains = new Map<string, Promise<unknown>>()
+
+async function withPathWriteLock<T>(path: string, action: () => Promise<T>): Promise<T> {
+  const previous = jsonWriteChains.get(path) ?? Promise.resolve()
+  const run = previous.then(action, action)
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
+  )
+  jsonWriteChains.set(path, settled)
+  try {
+    return await run
+  } finally {
+    if (jsonWriteChains.get(path) === settled) jsonWriteChains.delete(path)
+  }
 }
 
 async function readRawObject(path: string): Promise<Record<string, unknown> | null> {
@@ -116,11 +144,16 @@ async function readRawObject(path: string): Promise<Record<string, unknown> | nu
 /**
  * 写 meta。先读磁盘上的原始对象，再把已知字段覆盖上去，从而保留未来版本写入的
  * 未知字段——回滚到本版本后再升级，这些字段不会丢失。
+ *
+ * 读改写按 metaPath 串行化：并发调用（例如 host 内 engine_session 与 setMode）的
+ * 后者一定在前者落盘之后才读盘，不会用旧快照覆盖先写的字段。
  */
 export async function writeChatMeta(root: string, meta: ChatMeta): Promise<void> {
   const paths = await ensureChatDir(root, meta.chatId)
-  const existing = await readRawObject(paths.metaPath)
-  await writeJsonAtomic(paths.metaPath, existing === null ? meta : { ...existing, ...meta })
+  await withPathWriteLock(paths.metaPath, async () => {
+    const existing = await readRawObject(paths.metaPath)
+    await writeJsonAtomic(paths.metaPath, existing === null ? meta : { ...existing, ...meta })
+  })
 }
 
 export async function readChatMeta(root: string, chatId: string): Promise<ChatMeta | null> {

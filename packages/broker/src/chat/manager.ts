@@ -37,7 +37,9 @@ import {
   loadChatState,
   readChatLog,
   readChatMeta,
+  unsupportedEventGap,
   writeChatMeta,
+  type ChatLogReadResult,
   type ChatMeta,
   type LoggedChatEvent,
 } from './log.js'
@@ -49,6 +51,7 @@ import {
   type BrokerToHostMessage,
   type ChatApproveInput,
   type ChatHostOp,
+  type ChatReplayEvent,
   type ChatSendInput,
   type ChatSetModeInput,
   type ChatSnapshotInput,
@@ -115,14 +118,6 @@ interface ChatRuntime {
 }
 
 const CHAT_EVENT_RING_LIMIT = 10_000
-
-/**
- * 未来格式事件在回放/转发时投影成同 seq 的 gap：Web 端会按 seq 连续应用，
- * 既不会断流重订阅，也不会把未知事件误当成已知内容。
- */
-function unsupportedEventGap(seq: number): ChatEvent {
-  return { type: 'gap', fromSeq: seq, toSeq: seq, reason: 'unsupported_event' }
-}
 
 export function createChatManager(options: ChatManagerOptions): ChatManager {
   const logger = options.logger ?? silentLogger
@@ -647,6 +642,29 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   // 订阅回放
   // -------------------------------------------------------------------------
 
+  /** 从日志读取回放帧：顺带把未来格式事件投影为同 seq 的 gap。 */
+  function eventsFromLog(
+    log: Pick<ChatLogReadResult, 'events' | 'unknownSeqs'>,
+    fromSeq: number,
+    replayTo: number,
+  ): ChatReplayEvent[] {
+    const frames: ChatReplayEvent[] = []
+    for (const entry of log.events) {
+      if (entry.seq > fromSeq && entry.seq <= replayTo) frames.push(entry)
+    }
+    for (const seq of log.unknownSeqs) {
+      if (seq > fromSeq && seq <= replayTo) frames.push({ seq, event: unsupportedEventGap(seq) })
+    }
+    frames.sort((left, right) => left.seq - right.seq)
+    return frames
+  }
+
+  /**
+   * 捕获回放数据与屏障。返回的快照/尾部事件在订阅回执前已经确定；
+   * scheduleReplay 只按序发送，不再读盘——host 在这之后压缩也不会造成缺帧。
+   * 活 host 路径由 host 在自身写屏障内返回尾部事件；离线路径复用本次
+   * loadChatState 读到的快照与日志。
+   */
   async function collectSnapshot(
     runtime: ChatRuntime,
     meta: ChatMeta,
@@ -655,7 +673,8 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     if (runtime.connected) {
       try {
         const input: ChatSnapshotInput = { fromSeq }
-        return (await requestHost(runtime, 'snapshot', input)) as ChatSnapshotResult
+        const result = (await requestHost(runtime, 'snapshot', input)) as ChatSnapshotResult
+        return await normalizeLegacyHostSnapshot(meta, fromSeq, result)
       } catch (error) {
         logger.warn(`host snapshot failed, falling back to log: ${(error as Error).message}`)
       }
@@ -669,58 +688,68 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         loaded.base.snapshot !== null && loaded.base.snapshot.baseSeq >= meta.baseSeq
           ? loaded.base.snapshot
           : null
+      // 存储快照不可读时用重建状态构造，并标 baseSeq = 当前 lastSeq，
+      // 使回放从 lastSeq 之后开始，不会重复快照已覆盖的内容。
+      const snapshot = stored ?? buildChatSnapshot(meta, state, { baseSeq: state.lastSeq })
       return {
         summary,
         replayTo,
-        // 存储快照不可读时用重建状态构造，并标 baseSeq = 当前 lastSeq，
-        // 使回放从 lastSeq 之后开始，不会重复快照已覆盖的内容。
-        snapshot: stored ?? buildChatSnapshot(meta, state, { baseSeq: state.lastSeq }),
+        snapshot,
+        events: eventsFromLog(loaded.log, snapshot.baseSeq, replayTo),
       }
     }
-    return { summary, replayTo }
+    return { summary, replayTo, events: eventsFromLog(loaded.log, fromSeq, replayTo) }
+  }
+
+  /**
+   * 跨 broker 升级存活的旧版 host 不回 `events`：
+   * - 带快照：旧 host 的快照是「到 replayTo 为止」的内存状态，却标着旧 meta.baseSeq；
+   *   改标为 replayTo，避免 Web 等不到 replayTo 卡在回放中，也避免尾部重复应用。
+   * - 不带快照：退回由 manager 读日志取 (fromSeq, replayTo]（旧 host 下仍有压缩竞态，重启 host 后消失）。
+   */
+  async function normalizeLegacyHostSnapshot(
+    meta: ChatMeta,
+    fromSeq: number,
+    result: ChatSnapshotResult,
+  ): Promise<ChatSnapshotResult> {
+    if (result.events !== undefined) return result
+    if (result.snapshot !== undefined) {
+      return { ...result, snapshot: { ...result.snapshot, baseSeq: result.replayTo } }
+    }
+    const loaded = await loadChatState(root, meta)
+    return { ...result, events: eventsFromLog(loaded.log, fromSeq, result.replayTo) }
+  }
+
+  /** 把捕获结果展开成不可变帧列表：快照在前，尾部事件按 seq 升序。 */
+  function replayFrames(fromSeq: number, result: ChatSnapshotResult): ChatReplayEvent[] {
+    const frames: ChatReplayEvent[] = []
+    const snapshot = result.snapshot
+    if (snapshot !== undefined) frames.push({ seq: snapshot.baseSeq, event: snapshot })
+    const covered = snapshot === undefined ? fromSeq : Math.max(fromSeq, snapshot.baseSeq)
+    for (const entry of result.events ?? []) {
+      if (entry.seq > covered && entry.seq <= result.replayTo) frames.push(entry)
+    }
+    frames.sort((left, right) => left.seq - right.seq)
+    return frames
   }
 
   function scheduleReplay(
     runtime: ChatRuntime,
-    fromSeq: number,
-    replayTo: number,
     subscriptionId: string,
-    snapshot: ChatEvent | undefined,
+    frames: readonly ChatReplayEvent[],
+    replayTo: number,
   ): void {
     runtime.replayDepth += 1
     setTimeout(() => {
-      void (async () => {
-        try {
-          if (snapshot !== undefined && snapshot.type === 'snapshot') {
-            emit(runtime.chatId, snapshot.baseSeq, snapshot, subscriptionId)
-          }
-          const meta = await readChatMeta(root, runtime.chatId)
-          if (meta !== null) {
-            const log = await readChatLog(root, runtime.chatId)
-            // 起点必须越过「快照实际覆盖到」的 seq：活 host 的快照标的是当前 lastSeq，
-            // 离线快照标的是存储的 baseSeq；两者都不能再从旧 meta.baseSeq 重放尾部。
-            const baseSeq =
-              snapshot !== undefined && snapshot.type === 'snapshot'
-                ? Math.max(snapshot.baseSeq, meta.baseSeq)
-                : meta.baseSeq
-            const start = Math.max(fromSeq, baseSeq)
-            const frames: LoggedChatEvent[] = []
-            for (const entry of log.events) {
-              if (entry.seq > start && entry.seq <= replayTo) frames.push(entry)
-            }
-            // 未来格式事件在回放里以同 seq 的 gap 出现，保证 Web 端 seq 连续。
-            for (const seq of log.unknownSeqs) {
-              if (seq > start && seq <= replayTo) frames.push({ seq, event: unsupportedEventGap(seq) })
-            }
-            frames.sort((left, right) => left.seq - right.seq)
-            for (const frame of frames) emit(runtime.chatId, frame.seq, frame.event, subscriptionId)
-          }
-          runtime.maxReplayTo = Math.max(runtime.maxReplayTo, replayTo)
-        } finally {
-          runtime.replayDepth = Math.max(0, runtime.replayDepth - 1)
-          if (runtime.replayDepth === 0) flushLiveBuffer(runtime)
+      try {
+        for (const frame of frames) {
+          emit(runtime.chatId, frame.seq, frame.event, subscriptionId)
         }
-      })()
+        runtime.maxReplayTo = Math.max(runtime.maxReplayTo, replayTo)
+      } finally {
+        runtime.replayDepth = Math.max(0, runtime.replayDepth - 1)
+        if (runtime.replayDepth === 0) flushLiveBuffer(runtime)
+      }
     }, 0)
   }
 
@@ -894,7 +923,8 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         : randomUUID()
     const runtime = runtimeFor(body.chatId)
     const result = await collectSnapshot(runtime, meta, fromSeq)
-    scheduleReplay(runtime, fromSeq, result.replayTo, subscriptionId, result.snapshot)
+    // 回执返回前冻结回放帧：此后 host 压缩/截断日志都不会影响这次回放。
+    scheduleReplay(runtime, subscriptionId, replayFrames(fromSeq, result), result.replayTo)
     return {
       subscriptionId,
       summary: result.summary,
