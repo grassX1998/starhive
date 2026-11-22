@@ -612,6 +612,109 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
   - stage 之后发的下一条 prompt（包括被并入当前轮的插话）会让回退定稿，被回退的消息永久消失，不产生 git 提交 → 印证了 V1 `revertVersion` 前置条件的必要性；stage 期间 queue 和 steer 也受同一约束。
 - **OpenCode 表单**（V4）：表单输出强制 `value := label`，模型给的 value 会被丢弃 → `question_req.options[].value` 取表单的 value（即 label），回复用它。
 
+## agy 系统引擎（`engines.v2`，2026-11-22 定稿，oracle 一审 BLOCK 后修订）
+
+Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引擎接入。与另外三个引擎不同，它是**系统引擎**：
+二进制由设备自己安装并自我更新，凭据是设备本机的 agy 登录。以下条款覆盖 M4/M5/V5/V6/V7 中与之冲突的部分，**仅对 agy 生效**。
+
+### A1 引擎集合与系统引擎
+- `ENGINE_NAMES = ['claude','codex','opencode','agy']`（`CHAT_ENGINES` 同源）。新增
+  `MANAGED_ENGINES = ['claude','codex','opencode']`（锁表、安装器、Agent 配置按引擎 map 的键集合）与
+  `SYSTEM_ENGINES = ['agy']`，以及 `managedEngineNameSchema`。
+- `ENGINE_LOCK` 改为 `satisfies Record<ManagedEngine, …>`；`enginesEnsureBodySchema.engine` 用
+  `managedEngineNameSchema`；安装器、gateway `engineService`（缺失统计、自动安装）、REST ensure 只遍历
+  `MANAGED_ENGINES`。
+- broker 用登录 shell 解析 `agy` 路径（同 `tools.ts` 的 `commandExists`），`agy --version` 取版本：
+  找到即 `{status:'ready', activeVersion}`，否则 `{status:'missing'}`；探测失败写 `error`。启动时探测，
+  之后在 `resolveRuntime('agy')` 时与每 10 分钟各重探一次，变化经 `engines.status` 上报。
+- 界面把系统引擎显示为「系统安装 · v<版本>」，不给安装/更新按钮；缺失时提示「在设备上安装 agy 并登录」。
+- gateway 回滚到旧版时，设备行里带 `agy` 的 `engines` 被旧 `asEngines` 严格解析判为 null，直到下次 hello
+  （旧 broker 协商不到 `engines.v2` 不会再带 agy）——无害，记录在此。
+
+### A2 凭据与网络（覆盖 M5「绝不回退本机凭据」与 V6 末句「也不回落到本机凭据」）
+- agy 只用设备本机登录（`~/.gemini/antigravity-cli/`），broker **不注入、不读取、不记录**其凭据；
+  模型服务（`config.model`）与密钥对 agy 不是必需项。
+- 未登录或配额耗尽：ACP 不报 JSON-RPC 错误，而是以 `agent_message_chunk` 文本（`⚠` 开头）+ `end_turn`
+  结束。适配器识别后：未登录/凭据失效 → `error{kind:'auth'}`；配额 → `error{kind:'engine'}` +
+  `notice{level:'warn', code:'agy_quota'}`。**不新增** `CHAT_ERROR_KINDS` 取值。文本照常保留为助手消息。
+- 网络：broker 以 systemd 运行时没有用户的代理变量。broker 用交互登录 shell（`$SHELL -lic`，无 TTY、
+  stdin 为 /dev/null、5 s 超时、进程级缓存），在前后哨兵行之间用 `env -0` 输出，只抽取
+  `http_proxy/https_proxy/all_proxy/no_proxy`（大小写两种）注入 agy 子进程；失败视为无代理，不阻断启动。
+
+### A3 Agent 配置（不改按引擎 map）
+- **agy 的开关不进入 `engines` / 条目 `engines` / `deviceOverrides`**：这些 map 的键集合固定为
+  `MANAGED_ENGINES`（`engineUseMapSchema` 不变；所有「遍历 `CHAT_ENGINES` 生成按引擎 map」的代码改为遍历
+  `MANAGED_ENGINES`）。原因：旧 gateway 的兼容读者对设备覆盖里的未知键报 `custom` 错误会整体退化为空配置，
+  `mergePreservedFields` 也只保留顶层与 `model` 下的未知键。
+- 新增**顶层**可选键 `systemEngines?: { agy?: { enabled: boolean, devices?: Record<deviceId, {enabled: boolean}> } }`
+  （旧 gateway 读时剥离、存时保留）。缺省 = 启用。effective config 增加可选
+  `systemEngines?: { agy?: { enabled: boolean } }`（已按设备解析）。
+- agy 的 MCP 集合**派生**而非单独存储：条目对任一托管引擎启用，且 `engineCompat` 对 agy 不为 off
+  （SSE → 新理由 `agy.mcp.sse-unsupported`）。Skills / Subagents 本期不下发（理由 `agy.unsupported`，仅展示）。
+  指令只用全局正文（不进 `instructions.byEngine`）。agy 不进 `defaultModels` / `models`。
+- 未协商 `engines.v2` 的 broker：`agentConfig.apply` 投影掉 effective 的 `systemEngines`。
+  未协商的 Web：`GET /api/agent-config` 投影掉 `systemEngines`；`PUT` 时 gateway 从磁盘**保留**
+  `systemEngines`，并删掉已不存在的设备键。
+
+### A4 协商与混版（feature `engines.v2`）
+- `engines.v2` 表示「引擎集合可能含系统引擎 agy」，只在同时协商了 `engines.v1` 时生效。broker
+  （`BROKER_FEATURES`）与 Web（`UI_FEATURES`；REST 经 `x-starhive-features` 自动带上）各自协商。
+  这是一条**独立于** `chat.v2`/`engines.v1` 旧形状投影的新投影轴：当前线上的 Web（chat.v3 + engines.v1）
+  就是「未协商 `engines.v2`」的旧端。
+- `engineStatusMapSchema.agy` 可选；缺失 = `missing`。agy 不进入 `deviceToolsSchema`、`SESSION_KINDS`。
+- **broker → 未协商 gateway**：hello/heartbeat/`engines.status` 不带 `agy` 键；`chat.list` 过滤 agy 对话；
+  agy 对话的 `chat.subscribe` 在登记订阅前回 `PROTOCOL_UNSUPPORTED`；agy `chat.create` 回 `PROTOCOL_UNSUPPORTED`。
+- **gateway → 未协商 broker**：A3 的 apply 投影；agy `chat.create` 回 `UNSUPPORTED_BY_DEVICE`（同图片附件门控）。
+- **gateway → 未协商 Web**（WS 与 REST，REST 以请求头含 `engines.v2` 为准）：
+  - 设备摘要（`GET /api/devices`、`/ws/ui` 设备事件、`resume`）与 `engines.status` 去掉 `agy`；
+  - `GET /api/devices/:id/engines` 去掉 `agy`（目前完全没有投影，需新增）；
+  - `chat.list` 过滤 agy 对话；`chat.subscribe` 命中 agy 对话回 `PROTOCOL_UNSUPPORTED` 并向 broker 退订；
+    `resume.chats` 中的 agy 对话列入 `failedChats{code:'PROTOCOL_UNSUPPORTED'}`，不静默丢弃；
+  - `GET/PUT /api/agent-config` 见 A3。（`chats.changed` 只有 `{deviceId}`，无需处理。）
+- 新 Web 不知道 gateway 协商结果，agy 入口一律以 `device.engines?.agy` 存在为门控（两跳都协商才会出现）。
+- **broker 回滚**：agy 对话 meta 经 `serializeChatMeta` 落盘：系统引擎**不写** `engine` 键，改写
+  `engineExt:'agy'`，并显式删除磁盘上已有的 `engine` 键（`writeChatMeta` 的 `{...existing, ...meta}` 合并
+  不得把它带回）。旧 broker 的 `normalizeMeta` 因缺 `engine` 跳过该对话，不会在 `isChatModeFor` 上崩溃；
+  新 broker 读 `engine ?? engineExt` 并校验属于 `CHAT_ENGINES`。三个托管引擎的 meta 形状不变。
+  测试断言：agy 对话在 create、bind、engine_session、setMode、rename、close 之后 meta.json 都不含 `engine`。
+- 回滚后仍在 tmux 里运行的 agy agent-host 连不上 broker 时，10 分钟后自行退出（同时结束 `agy acp`）。
+- **兼容测试**：新增 `__fixtures__/v271c0c5/`（当前 HEAD 协议原样复制）与当前 gateway
+  `lenientParseAgentConfig`/`mergePreservedFields` 副本；用新端实际构造的 UI/REST/broker 帧验证投影后可被旧解析器接受，
+  并验证「新 gateway 写的配置 → 旧 gateway 读、存 → 新 gateway 读」往返不丢 `systemEngines`、不退化为空配置。
+
+### A5 运行时与传输（ACP）
+- `resolveRuntime('agy')` 顺序：系统探测（非 ready → `not-installed`）→ 配置可选（无配置时 `configRev=0`、
+  MCP 与指令为空）→ `systemEngines.agy.enabled`（false → `no-config`「已被 Agent 配置停用」）→ 不检查模型服务与密钥。
+  返回值无渲染目录（`configDir` 不使用）；MCP 与指令取自 `meta.configRev` 对应的已保留 rev（`retainRev`），
+  不取最新配置（V6）。
+- 适配器 `chat/adapters/agy.ts` 启动 `agy acp`（stdio JSON-RPC 2.0，按行分帧），cwd = `meta.cwd`（用户项目目录），
+  env = `process.env` + A2 代理变量 + MCP 引用的密钥变量。不用 stream-json 打印模式（不能审批、不能中断）。
+- 启动：`initialize{protocolVersion:1, clientCapabilities:{fs:{readTextFile:false,writeTextFile:false},terminal:false}}`
+  → 新对话 `session/new{cwd, mcpServers}`；恢复 `session/resume{sessionId, cwd, mcpServers}`（不回放，历史以 broker
+  日志为准），失败则新建会话并发 `notice{code:'agy_resume_failed'}`。`sessionId` 经 `engine_session{resumeId}`
+  持久化。全局指令经 `_meta.antigravity.systemPrompt.append` 注入（实现时探针确认字段形状；不可用则不注入）。
+- MCP 用 ACP 形状：stdio `{name,command,args,env:[{name,value}]}`、http `{type:'http',name,url,headers:[{name,value}]}`。
+- 事件映射：`agent_message_chunk`→`text_delta`；`agent_thought_chunk`→`reasoning_delta`（段落级，可能早于
+  对应工具调用）；`tool_call`/`tool_call_update`→`tool_call`（`kind` edit/execute/read/search/fetch 映射到既有
+  工具类型，`content[].diff`→`file_diff`，`rawOutput.output`→输出）；`usage_update` 与 `stopReason.usage`→`usage`；
+  `session_info_update.title`→标题；`current_mode_update`、`config_option_update`→同步模式/模型并发 `catalog_changed`。
+  `stopReason` `end_turn|cancelled` → `turn_finished`。
+- 发送：`session/prompt{prompt:[{type:'text'},{type:'image'}…]}`；送达口径 = 该 JSON-RPC 请求写入 stdin 的回调成功。
+  中断：`session/cancel` 通知，进程保留。
+- **命令**：本期**不公布** `commands`。agy 的 `/plan`、`/compact`、`/schedule`、`/swarm` 等会绕过类型化 op（V5），
+  因此首个非空白字符为 `/` 的普通 prompt 必须按纯文本送达：实现时探针确认一种不触发命令展开的转义
+  （如前置空格）；找不到可靠转义则 broker 拒绝该 prompt（`BAD_REQUEST`，界面提示）。
+
+### A6 模式、模型与审批
+- `CHAT_ENGINE_MODES.agy = {modes:['default','accept-edits','plan'], default:'default'}`（原生同名）；
+  `auto` 需要 OS 终端沙箱，不公布。`session/set_mode` 即时生效（运行中允许）。
+- 模型目录取 `session/new.models.availableModels`（agy 原生、走设备订阅，覆盖 V5「只能从 magpie 目录选」）；
+  `chat.setModel` → `session/set_model{modelId}`，下一轮生效；对话 meta 记最后选中的模型，恢复后重设。
+- 审批：`session/request_permission` → `approval`；agy 只给 `allow_once`/`reject_once`，因此
+  `choices` 为 `once|reject`，**不公布 `session`**；host 回 `{outcome:{outcome:'selected',optionId}}`，
+  中断/过期回 `{outcome:{outcome:'cancelled'}}`。请求 id 可能是字符串，原样回传。M1 其余语义不变。
+- catalog features（本期）：`usage`、`toolOutput`、`interrupt`、`setModel`；其余不公布。
+
 ## 脚本
 
 ```bash
