@@ -82,6 +82,7 @@ record({
   kind: 'start',
   argv: process.argv.slice(1),
   configDir: process.env.CLAUDE_CONFIG_DIR || null,
+  checkpointEnv: process.env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING || null,
   hasToken: typeof process.env.ANTHROPIC_AUTH_TOKEN === 'string',
   nestedClaude: process.env.CLAUDECODE || null,
   nestedEntrypoint: process.env.CLAUDE_CODE_ENTRYPOINT || null,
@@ -436,6 +437,30 @@ function editFlow(tool) {
   )
 }
 
+function planFlow(kind) {
+  const configDir = process.env.CLAUDE_CONFIG_DIR || '/tmp'
+  const planPath = path.join(configDir, 'plans', 'test-plan.md')
+  if (kind === 'ok') {
+    requestApproval(
+      'req-plan',
+      'ExitPlanMode',
+      { plan: '# 计划正文\n\n1. 步骤 A', planFilePath: planPath },
+      [],
+      { requires_user_interaction: true },
+    )
+  } else if (kind === 'bad-path') {
+    requestApproval(
+      'req-plan',
+      'ExitPlanMode',
+      { plan: '# 计划正文', planFilePath: '/etc/shadow' },
+      [],
+      { requires_user_interaction: true },
+    )
+  } else {
+    requestApproval('req-plan', 'ExitPlanMode', {}, [], { requires_user_interaction: true })
+  }
+}
+
 let queueActive = null
 let queueTimer = null
 const pendingQueue = []
@@ -593,6 +618,74 @@ function handle(frame) {
         },
       })
       emitLifecycle(uuid, 'cancelled')
+    } else if (subtype === 'rewind_files') {
+      const uid = frame.request.user_message_id
+      if (uid === 'rewind-disabled') {
+        send({
+          type: 'control_response',
+          response: {
+            subtype: 'success',
+            request_id: frame.request_id,
+            response: { canRewind: false, error: 'File rewinding is not enabled' },
+          },
+        })
+      } else if (uid === 'rewind-empty') {
+        send({
+          type: 'control_response',
+          response: {
+            subtype: 'success',
+            request_id: frame.request_id,
+            response: { canRewind: true, filesChanged: [] },
+          },
+        })
+      } else if (uid === 'rewind-partial') {
+        send({
+          type: 'control_response',
+          response: {
+            subtype: 'success',
+            request_id: frame.request_id,
+            response: frame.request.dry_run
+              ? { canRewind: true, filesChanged: ['a.ts', 'b.ts'] }
+              : { canRewind: true, filesChanged: ['a.ts'], failed: ['b.ts'], error: 'permission denied' },
+          },
+        })
+      } else {
+        send({
+          type: 'control_response',
+          response: {
+            subtype: 'success',
+            request_id: frame.request_id,
+            response: { canRewind: true, filesChanged: ['note.txt'] },
+          },
+        })
+      }
+    } else if (subtype === 'mcp_toggle') {
+      const name = frame.request.serverName || frame.request.name
+      const enabled = frame.request.enabled
+      for (const item of mcpStatus) {
+        if (item.name === name) item.status = enabled ? 'connected' : 'disabled'
+      }
+      send({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: frame.request_id,
+          response: { mcpServers: mcpStatus },
+        },
+      })
+    } else if (subtype === 'mcp_reconnect') {
+      const name = frame.request.serverName || frame.request.name
+      for (const item of mcpStatus) {
+        if (item.name === name) item.status = 'connected'
+      }
+      send({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: frame.request_id,
+          response: { mcpServers: mcpStatus },
+        },
+      })
     }
     return
   }
@@ -603,6 +696,7 @@ function handle(frame) {
     if (typeof id === 'string' && id === 'req-suppress') result('抑制审批完成', false)
     else if (typeof id === 'string' && id === 'req-ask') result('问题完成', false)
     else if (typeof id === 'string' && id === 'req-edit-once') result('提案完成', false)
+    else if (typeof id === 'string' && id === 'req-plan') result('计划审阅完成', false)
     else if (typeof id === 'string' && id.startsWith('req-scope-')) nextScope()
     else if (typeof id === 'string' && id.startsWith('req-')) nextApproval()
     return
@@ -618,6 +712,9 @@ function handle(frame) {
     else if (text.includes('SCOPES')) nextScope()
     else if (text.includes('SUPPRESS')) suppressFlow()
     else if (queueActive !== null || pendingQueue.length > 0) queueFlow(frame)
+    else if (text.includes('PLAN_OK')) planFlow('ok')
+    else if (text.includes('PLAN_BAD_PATH')) planFlow('bad-path')
+    else if (text.includes('PLAN_EMPTY')) planFlow('empty')
     else if (text.includes('ASKMULTI')) askFlow('multi')
     else if (text.includes('ASKINVALID')) askFlow('invalid')
     else if (text.includes('ASKCOMMA')) askFlow('comma')
@@ -628,7 +725,7 @@ function handle(frame) {
     else if (text.includes('CATALOG')) commandsChangedFlow()
     else if (text.includes('THINKING')) thinkingFlow()
     else if (text.includes('TOOLS')) toolsFlow()
-    else if (text.includes('COMPACT')) compactFlow()
+    else if (text.includes('COMPACT') || text.trim().toLowerCase().startsWith('/compact')) compactFlow()
     else if (text.includes('MODEL')) modelFlow()
     else if (text.includes('USAGE')) usageFlow()
     else if (text.includes('INTERRUPT')) interruptFlow()
@@ -656,6 +753,7 @@ interface LogEntry {
   kind: string
   argv?: string[]
   configDir?: string | null
+  checkpointEnv?: string | null
   hasToken?: boolean
   nestedClaude?: string | null
   nestedEntrypoint?: string | null
@@ -1278,11 +1376,16 @@ describe('claude adapter', () => {
       'question',
       'proposalReview',
       'proposalEdit',
+      'planReview',
       'setModel',
       'commands',
       'mentions',
       'queue',
       'interrupt',
+      'fork',
+      'rewindFiles',
+      'compact',
+      'mcpControl',
       'queueCancel',
     ])
     const commands = catalog?.commands ?? []
@@ -1854,5 +1957,131 @@ describe('claude adapter', () => {
     expect(textOf(frames[1] as Record<string, unknown>)).toBe(
       '看这个\n\n@src/a.ts#L3-5 @b.ts',
     )
+  })
+
+  it('ExitPlanMode：归属到 configDir/plans/ 时发 kind=plan 并支持编辑计划后批准；空输入或非法路径退回普通权限卡', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness, 'plan')
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await collectUntil(iterator, event => event.type === 'engine_session')
+
+    // 1. 合法计划：发 kind=plan，编辑后批准通过 updatedInput.plan 回传
+    await harness.adapter.send({ text: 'PLAN_OK' })
+    const planEvents = await collectUntil(iterator, event => event.type === 'approval')
+    const planApproval = byType(planEvents, 'approval')[0]
+    expect(planApproval).toMatchObject({
+      nativeRef: 'req-plan',
+      kind: 'plan',
+      tool: 'ExitPlanMode',
+      choices: ['once', 'reject'],
+    })
+    expect(planApproval?.plan).toMatchObject({
+      text: '# 计划正文\n\n1. 步骤 A',
+      editable: true,
+    })
+    await harness.adapter.answer('req-plan', 'once', { editedText: '# 编辑后的计划' })
+    await collectUntil(iterator, event => event.type === 'turn_finished')
+
+    const planResp = (await readLog(harness))
+      .filter(entry => entry.kind === 'control_response' && entry.requestId === 'req-plan')
+      .at(-1)?.response
+    expect(planResp).toMatchObject({
+      behavior: 'allow',
+      updatedInput: {
+        plan: '# 编辑后的计划',
+      },
+    })
+
+    // 2. input:{} 时退回普通 tool 权限卡
+    await harness.adapter.send({ text: 'PLAN_EMPTY' })
+    const emptyEvents = await collectUntil(iterator, event => event.type === 'approval')
+    expect(byType(emptyEvents, 'approval')[0]).toMatchObject({
+      nativeRef: 'req-plan',
+      kind: 'tool',
+      tool: 'ExitPlanMode',
+    })
+    expect(byType(emptyEvents, 'approval')[0]?.plan).toBeUndefined()
+    await harness.adapter.answer('req-plan', 'once')
+    await collectUntil(iterator, event => event.type === 'turn_finished')
+
+    // 3. 计划路径不在 configDir/plans/ 下且非本轮写入时退回普通 tool 权限卡
+    await harness.adapter.send({ text: 'PLAN_BAD_PATH' })
+    const badPathEvents = await collectUntil(iterator, event => event.type === 'approval')
+    expect(byType(badPathEvents, 'approval')[0]).toMatchObject({
+      nativeRef: 'req-plan',
+      kind: 'tool',
+      tool: 'ExitPlanMode',
+    })
+    expect(byType(badPathEvents, 'approval')[0]?.plan).toBeUndefined()
+    await harness.adapter.answer('req-plan', 'reject', { message: '路径不合法' })
+    await collectUntil(iterator, event => event.type === 'turn_finished')
+  })
+
+  it('检查点与会话操作：注入 CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1、rewindFiles、fork 参数与 mcp/compact', async () => {
+    const harness = await createHarness()
+    await harness.adapter.start({
+      chatId: 'abcdefghijkl',
+      cwd: harness.dir,
+      mode: 'default',
+      runtime: harness.runtime,
+      forkFrom: { resumeId: 'sess-parent', prevUuid: 'uuid-prev-1' },
+      signal: harness.controller.signal,
+    })
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await collectUntil(iterator, event => event.type === 'engine_session')
+
+    const startEntry = (await readLog(harness)).find(entry => entry.kind === 'start')
+    expect(startEntry?.checkpointEnv).toBe('1')
+    expect(startEntry?.argv).toEqual(
+      expect.arrayContaining([
+        '--resume',
+        'sess-parent',
+        '--fork-session',
+        '--resume-session-at',
+        'uuid-prev-1',
+      ]),
+    )
+
+    // prepareUserAnchor：首条无 prevUuid，第二条带 prevUuid
+    const anchor1 = harness.adapter.prepareUserAnchor?.({ text: 'first', clientMessageId: 'u-1' })
+    expect(anchor1?.claude).toEqual({ userUuid: 'u-1' })
+    const anchor2 = harness.adapter.prepareUserAnchor?.({ text: 'second', clientMessageId: 'u-2' })
+    expect(anchor2?.claude).toEqual({ userUuid: 'u-2', prevUuid: 'u-1' })
+
+    // rewindFiles：ok / skipped / partial / failed
+    await expect(harness.adapter.rewindFiles?.({ userUuid: 'u-ok' })).resolves.toEqual({
+      status: 'ok',
+      filesChanged: ['note.txt'],
+    })
+    await expect(harness.adapter.rewindFiles?.({ userUuid: 'rewind-empty' })).resolves.toEqual({
+      status: 'skipped',
+      filesChanged: [],
+    })
+    await expect(harness.adapter.rewindFiles?.({ userUuid: 'rewind-partial' })).resolves.toEqual({
+      status: 'partial',
+      filesChanged: ['a.ts', 'b.ts'],
+      failed: ['b.ts'],
+      error: 'permission denied',
+    })
+    await expect(harness.adapter.rewindFiles?.({ userUuid: 'rewind-disabled' })).resolves.toEqual({
+      status: 'failed',
+      error: 'File rewinding is not enabled',
+    })
+
+    // mcp toggle & reconnect
+    const toggled = await harness.adapter.mcp?.({ op: 'toggle', name: 'probe', enabled: false })
+    expect(toggled?.[0]?.state).toBe('disabled')
+    const reconnected = await harness.adapter.mcp?.({ op: 'reconnect', name: 'probe' })
+    expect(reconnected?.[0]?.state).toBe('connected')
+
+    // compact 触发 manual compaction
+    await harness.adapter.compact?.()
+    const compactEvents = await collectUntil(iterator, event => event.type === 'turn_finished')
+    expect(byType(compactEvents, 'compaction')).toContainEqual({
+      type: 'compaction',
+      phase: 'completed',
+      trigger: 'manual',
+      preTokens: 82000,
+    })
   })
 })
