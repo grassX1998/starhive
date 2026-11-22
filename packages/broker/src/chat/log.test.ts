@@ -14,6 +14,7 @@ import {
   ensureChatDir,
   loadChatState,
   readChatLog,
+  readChatLogPage,
   readChatMeta,
   readChatSnapshot,
   reconstructChat,
@@ -458,6 +459,68 @@ describe('并发写盘', () => {
       expect((await readChatSnapshot(root, CHAT_ID)).snapshot?.baseSeq).toBeGreaterThan(0)
     } finally {
       nowSpy.mockRestore()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('readChatLogPage：从尾部按轮次逆向分页，保留工具卡与精简 patch，连续翻页直到 seq=1 不丢不重', async () => {
+    const root = await newRoot()
+    try {
+      let seq = 0
+      const hugePatch = `${'a'.repeat(120)}\n`.repeat(120)
+      for (let turn = 1; turn <= 5; turn += 1) {
+        await appendChatEvent(root, CHAT_ID, ++seq, userMessage(`问题 ${turn}`))
+        await appendChatEvent(root, CHAT_ID, ++seq, {
+          type: 'tool_call',
+          id: `tool-${turn}`,
+          name: 'Edit',
+          status: 'succeeded',
+          summary: `修改 file-${turn}.ts`,
+        })
+        await appendChatEvent(root, CHAT_ID, ++seq, {
+          type: 'file_diff',
+          path: `file-${turn}.ts`,
+          added: 10,
+          removed: 2,
+          patch: hugePatch,
+        })
+        await appendChatEvent(root, CHAT_ID, ++seq, {
+          type: 'message',
+          message: {
+            id: `a-${turn}`,
+            role: 'assistant',
+            text: `回答 ${turn}`,
+            at: '2026-11-21T00:00:01.000Z',
+          },
+        })
+      }
+
+      const page1 = await readChatLogPage(root, CHAT_ID, {
+        beforeSeq: seq + 1,
+        maxTurns: 2,
+      })
+      expect(page1.hasMore).toBe(true)
+      expect(page1.oldestSeq).toBe(13) // 第 4 轮起点
+      expect(page1.events.map(e => e.seq)).toEqual([13, 14, 15, 16, 17, 18, 19, 20])
+      const diffEvent = page1.events.find(e => e.event.type === 'file_diff')
+      expect(diffEvent?.event.type === 'file_diff' && (diffEvent.event.patch?.length ?? 0)).toBeLessThanOrEqual(8192)
+
+      const page2 = await readChatLogPage(root, CHAT_ID, {
+        beforeSeq: page1.oldestSeq,
+        maxTurns: 2,
+      })
+      expect(page2.hasMore).toBe(true)
+      expect(page2.oldestSeq).toBe(5)
+      expect(page2.events.map(e => e.seq)).toEqual([5, 6, 7, 8, 9, 10, 11, 12])
+
+      const page3 = await readChatLogPage(root, CHAT_ID, {
+        beforeSeq: page2.oldestSeq,
+        maxTurns: 2,
+      })
+      expect(page3.hasMore).toBe(false)
+      expect(page3.oldestSeq).toBe(1)
+      expect(page3.events.map(e => e.seq)).toEqual([1, 2, 3, 4])
+    } finally {
       await rm(root, { recursive: true, force: true })
     }
   })

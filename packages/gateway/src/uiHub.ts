@@ -154,6 +154,7 @@ const UI_CHAT_V3_ONLY_OPS = new Set([
   'chat.export',
   'chat.diff',
   'chat.childHistory',
+  'chat.history',
 ])
 
 /**

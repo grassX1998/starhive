@@ -13,6 +13,7 @@ import {
   chatDiffBodySchema,
   chatExportBodySchema,
   chatForkBodySchema,
+  chatHistoryBodySchema,
   chatMcpBodySchema,
   chatRenameBodySchema,
   chatRevertBodySchema,
@@ -30,6 +31,7 @@ import {
   type ChatCatalogResponse,
   type ChatEngine,
   type ChatForkResponse,
+  type ChatHistoryResponse,
   type ChatMessage,
   type ChatMode,
   type ChatRevertState,
@@ -49,9 +51,12 @@ import type {
 import { ChatOpError } from './errors.js'
 import { agentHostSessionName, type AgentHostLauncher } from './launcher.js'
 import {
+  HISTORY_PAGE_DEFAULT_BYTES,
+  HISTORY_PAGE_DEFAULT_TURNS,
   appendChatEvents,
   buildChatSnapshot,
   buildChatSummary,
+  chatLogSize,
   chatPaths,
   ensureChatDir,
   ensureOpencodeFamilyDir,
@@ -59,6 +64,7 @@ import {
   loadChatState,
   readChatBlobChunk,
   readChatLog,
+  readChatLogPage,
   readChatMeta,
   unsupportedEventGap,
   withFamilyLock,
@@ -842,6 +848,34 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         events: eventsFromLog(loaded.log, snapshot.baseSeq, replayTo),
       }
     }
+    if (fromSeq === 0) {
+      const size = await chatLogSize(root, meta.chatId)
+      if (size > HISTORY_PAGE_DEFAULT_BYTES) {
+        const page = await readChatLogPage(root, meta.chatId, {
+          beforeSeq: replayTo + 1,
+          minSeq: meta.baseSeq + 1,
+          maxTurns: HISTORY_PAGE_DEFAULT_TURNS,
+          maxBytes: HISTORY_PAGE_DEFAULT_BYTES,
+        })
+        const events: ChatReplayEvent[] = [
+          ...page.events,
+          ...page.unknownSeqs.map(seq => ({ seq, event: unsupportedEventGap(seq) })),
+        ]
+        events.sort((left, right) => left.seq - right.seq)
+        if (page.hasMore && page.oldestSeq !== undefined && page.oldestSeq > meta.baseSeq + 1) {
+          return {
+            summary,
+            replayTo,
+            snapshot: buildChatSnapshot(meta, state, {
+              baseSeq: page.oldestSeq - 1,
+              omitMessages: true,
+            }),
+            events,
+          }
+        }
+        return { summary, replayTo, events }
+      }
+    }
     return { summary, replayTo, events: eventsFromLog(loaded.log, fromSeq, replayTo) }
   }
 
@@ -1338,6 +1372,36 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     })) as { messages: ChatMessage[]; nextCursor?: string }
   }
 
+  /** chat.history：直接逆向分页读盘（不依赖活 host，已关闭/离线对话也可完整回溯）。 */
+  async function handleHistory(body: unknown): Promise<ChatHistoryResponse> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.history body')
+    }
+    requireV3Client(body)
+    const parsed = chatHistoryBodySchema.safeParse(body)
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.history body')
+    const meta = await requireMeta(parsed.data.chatId)
+    if (isSystemEngine(meta.engine) && !systemEnginesAllowed()) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${meta.engine} 对话需要协商 engines.v2`)
+    }
+    const page = await readChatLogPage(root, meta.chatId, {
+      beforeSeq: parsed.data.beforeSeq,
+      minSeq: meta.baseSeq + 1,
+      maxTurns: parsed.data.limitTurns ?? HISTORY_PAGE_DEFAULT_TURNS,
+      maxBytes: HISTORY_PAGE_DEFAULT_BYTES,
+    })
+    const events: ChatHistoryResponse['events'] = [
+      ...page.events,
+      ...page.unknownSeqs.map(seq => ({ seq, event: unsupportedEventGap(seq) })),
+    ]
+    events.sort((left, right) => left.seq - right.seq)
+    return {
+      events,
+      hasMore: page.hasMore,
+      ...(page.hasMore && page.oldestSeq !== undefined ? { nextBeforeSeq: page.oldestSeq } : {}),
+    }
+  }
+
   async function handleSubscribe(body: unknown): Promise<{
     subscriptionId: string
     summary: ChatSummary
@@ -1549,6 +1613,8 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         return handleDiff(body)
       case 'chat.childHistory':
         return handleChildHistory(body)
+      case 'chat.history':
+        return handleHistory(body)
       case 'chat.close':
         return handleClose(body)
       default:

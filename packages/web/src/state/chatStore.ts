@@ -180,6 +180,8 @@ export interface ChatState {
   queue?: ChatQueueItem[]
   /** chat.v3 第三批：OpenCode 暂存回退状态。 */
   revert?: ChatRevertState
+  /** 服务端仍有更早事件可按 seq 向前分页加载（`chat.history` 的 `beforeSeq` 游标）。 */
+  historyBeforeSeq?: number
 }
 
 export interface ChatInit {
@@ -196,6 +198,12 @@ export type ChatAction =
   | { type: 'summary'; summary: ChatSummary }
   | { type: 'event'; seq: number; event: ChatStreamEvent }
   | { type: 'batch-events'; events: ReadonlyArray<{ seq: number; event: ChatStreamEvent }> }
+  | {
+      type: 'prepend-history'
+      events: ReadonlyArray<{ seq: number; event: ChatStreamEvent }>
+      hasMore: boolean
+      nextBeforeSeq?: number
+    }
   | { type: 'send'; text: string; attachments?: ChatAttachment[]; at?: string; clientMessageId?: string }
   | { type: 'local-notice'; tone: 'warn' | 'info' | 'error'; text: string }
   | { type: 'clear-error' }
@@ -604,6 +612,12 @@ function applySnapshot(
     items.push({ ...item, id: `answered-${nextItemId}` })
     nextItemId += 1
   }
+  // 尾部渐进回放边界快照：baseSeq > 0、messages 为空且未截断，说明更早历史留在磁盘日志里，
+  // 可经 chat.history(beforeSeq = baseSeq + 1) 向上按页补拉。
+  const historyBeforeSeq =
+    event.messages.length === 0 && event.baseSeq > 0 && !event.truncated
+      ? event.baseSeq + 1
+      : undefined
   let next: ChatState = {
     ...state,
     items,
@@ -620,6 +634,7 @@ function applySnapshot(
     queue: v3.queue?.items,
     questions: v3.questions?.map(request => ({ request, status: 'pending' })),
     revert: v3.revert,
+    historyBeforeSeq,
   }
   if (event.truncated) next = appendNotice(next, 'info', CHAT_UI.historyTruncated)
   if (event.draft?.truncated === true) next = appendNotice(next, 'warn', CHAT_UI.draftTruncated)
@@ -945,6 +960,63 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         current = applySingleSequencedEvent(current, entry.seq, entry.event)
       }
       return current
+    }
+    case 'prepend-history': {
+      const nextBefore = action.hasMore ? action.nextBeforeSeq : undefined
+      if (action.events.length === 0) {
+        return { ...state, historyBeforeSeq: nextBefore }
+      }
+      let pageState = createChatState({
+        deviceId: state.deviceId,
+        chatId: state.chatId,
+        engine: state.engine,
+        mode: state.mode,
+      })
+      for (let i = 0; i < action.events.length; i += 1) {
+        const entry = action.events[i]
+        if (entry === undefined) continue
+        if (entry.event.type === 'text_delta') {
+          let text = entry.event.text
+          while (i + 1 < action.events.length && action.events[i + 1]?.event.type === 'text_delta') {
+            text += (action.events[i + 1]!.event as Extract<ChatStreamEvent, { type: 'text_delta' }>).text
+            i += 1
+          }
+          pageState = applyEventBody(pageState, { type: 'text_delta', text })
+          continue
+        }
+        if (entry.event.type === 'reasoning_delta') {
+          let text = entry.event.text
+          const blockId = entry.event.blockId
+          while (
+            i + 1 < action.events.length &&
+            action.events[i + 1]?.event.type === 'reasoning_delta' &&
+            (action.events[i + 1]!.event as Extract<ChatStreamEvent, { type: 'reasoning_delta' }>).blockId ===
+              blockId
+          ) {
+            text += (action.events[i + 1]!.event as Extract<ChatStreamEvent, { type: 'reasoning_delta' }>).text
+            i += 1
+          }
+          pageState = applyEventBody(pageState, {
+            type: 'reasoning_delta',
+            text,
+            ...(blockId === undefined ? {} : { blockId }),
+          })
+          continue
+        }
+        pageState = applyEventBody(pageState, entry.event)
+      }
+      pageState = finalizeDrafts(pageState)
+      const prefix = `hist-${action.events[0]?.seq ?? 0}-`
+      const existingIds = new Set(state.items.map(item => item.id))
+      const olderItems = pageState.items.map((item, idx) => {
+        const candidate = `${prefix}${item.id}`
+        return existingIds.has(candidate) ? { ...item, id: `${prefix}${idx}-${item.id}` } : { ...item, id: candidate }
+      })
+      return {
+        ...state,
+        items: [...olderItems, ...state.items],
+        historyBeforeSeq: nextBefore,
+      }
     }
     case 'send': {
       if (action.text === '' && !hasImageAttachment(action.attachments)) return state

@@ -153,6 +153,10 @@ export interface ChatViewProps {
   ) => Promise<boolean>
   onSetMode: (mode: ChatMode) => void
   onOpenDiff: (path: string) => void
+  /** 服务端仍有更早事件可按页向上加载（`chat.history`）。 */
+  hasMoreHistory?: boolean
+  loadingOlderHistory?: boolean
+  onLoadOlderHistory?: () => Promise<void> | void
 }
 
 export function chatErrorText(kind: ChatErrorKind): string {
@@ -170,10 +174,10 @@ export function chatErrorText(kind: ChatErrorKind): string {
   }
 }
 
-/** 初次打开只渲染尾部最新的若干视觉块，往上滚动时按批渐进加载更早历史。 */
-const INITIAL_VISIBLE_BLOCKS = 4
-const LOAD_OLDER_BLOCKS = 6
-const AUTO_FILL_STEP_BLOCKS = 2
+/** 服务端已按尾部轮次分页；本地窗口保持宽松（仅在单页极大时按批展开），向上滚到顶时自动拉取服务端更早历史页。 */
+const INITIAL_VISIBLE_BLOCKS = 40
+const LOAD_OLDER_BLOCKS = 20
+const AUTO_FILL_STEP_BLOCKS = 4
 const STICKY_BOTTOM_THRESHOLD_PX = 48
 const LOAD_OLDER_TOP_THRESHOLD_PX = 140
 
@@ -192,7 +196,12 @@ export function ChatView(props: ChatViewProps): ReactNode {
   const listRef = useRef<HTMLDivElement>(null)
   const olderSentinelRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(true)
-  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
+  const prependAnchorRef = useRef<{
+    scrollHeight: number
+    scrollTop: number
+    firstItemId: string | undefined
+    async: boolean
+  } | null>(null)
   const loadingOlderRef = useRef(false)
   const viewKey = inChildView ? `child:${props.childView!.childRef}` : `chat:${state.deviceId}:${state.chatId}`
   const prevViewKeyRef = useRef(viewKey)
@@ -223,45 +232,73 @@ export function ChatView(props: ChatViewProps): ReactNode {
   const startIndex = blockStarts[visibleStartBlock] ?? 0
   const hiddenCount = visibleStartBlock
   const visibleItems = startIndex === 0 ? displayItems : displayItems.slice(startIndex)
+  const hasRemoteOlder = !inChildView && props.hasMoreHistory === true && props.onLoadOlderHistory !== undefined
+  const canLoadOlder = hiddenCount > 0 || hasRemoteOlder
+  const firstVisibleId = visibleItems[0]?.id
   const lastText = displayItems[itemCount - 1]
-  const signature = `${viewKey}:${itemCount}:${lastText?.kind ?? ''}:${lastText !== undefined && 'text' in lastText ? lastText.text.length : 0}:${props.synced ? 1 : 0}`
+  const signature = `${viewKey}:${itemCount}:${firstVisibleId ?? ''}:${lastText?.kind ?? ''}:${lastText !== undefined && 'text' in lastText ? lastText.text.length : 0}:${props.synced ? 1 : 0}`
 
   const loadOlder = useCallback((): void => {
-    if (hiddenCount <= 0 || loadingOlderRef.current) return
+    if (hiddenCount > 0) {
+      if (loadingOlderRef.current) return
+      const node = listRef.current
+      if (node !== null) {
+        prependAnchorRef.current = {
+          scrollHeight: node.scrollHeight,
+          scrollTop: node.scrollTop,
+          firstItemId: firstVisibleId,
+          async: false,
+        }
+      }
+      loadingOlderRef.current = true
+      setVisibleBlocks(count => count + LOAD_OLDER_BLOCKS)
+      return
+    }
+    if (!hasRemoteOlder || props.loadingOlderHistory === true || loadingOlderRef.current) return
     const node = listRef.current
     if (node !== null) {
-      prependAnchorRef.current = { scrollHeight: node.scrollHeight, scrollTop: node.scrollTop }
+      prependAnchorRef.current = {
+        scrollHeight: node.scrollHeight,
+        scrollTop: node.scrollTop,
+        firstItemId: firstVisibleId,
+        async: true,
+      }
     }
     loadingOlderRef.current = true
-    setVisibleBlocks(count => count + LOAD_OLDER_BLOCKS)
-  }, [hiddenCount])
+    setVisibleBlocks(count => Math.max(count, totalBlocks) + 120)
+    void Promise.resolve(props.onLoadOlderHistory?.()).finally(() => {
+      loadingOlderRef.current = false
+    })
+  }, [hiddenCount, hasRemoteOlder, props.loadingOlderHistory, props.onLoadOlderHistory, firstVisibleId, totalBlocks])
 
   useLayoutEffect(() => {
     const node = listRef.current
     if (node === null) return
     const anchor = prependAnchorRef.current
     if (anchor !== null) {
+      if (anchor.async && firstVisibleId === anchor.firstItemId && props.loadingOlderHistory === true) {
+        return
+      }
       prependAnchorRef.current = null
       loadingOlderRef.current = false
       const delta = node.scrollHeight - anchor.scrollHeight
-      node.scrollTop = anchor.scrollTop + delta
+      if (delta > 0) node.scrollTop = anchor.scrollTop + delta
       return
     }
     loadingOlderRef.current = false
     if (pinnedRef.current) {
       node.scrollTop = node.scrollHeight
-      // 若最新几条高度不足以产生滚动条，只小步补 2 块，刚好可往上滚，不一次全量加载。
       if (hiddenCount > 0 && node.clientHeight > 0 && node.scrollHeight <= node.clientHeight + 16) {
         setVisibleBlocks(count => count + AUTO_FILL_STEP_BLOCKS)
       }
     }
-  }, [signature, visibleBlocks, hiddenCount])
+  }, [signature, visibleBlocks, hiddenCount, firstVisibleId, props.loadingOlderHistory])
 
   // 顶部的加载哨兵进入视口（且用户已离开底部）时自动渐进加载更早历史。
   useEffect(() => {
     const root = listRef.current
     const sentinel = olderSentinelRef.current
-    if (root === null || sentinel === null || hiddenCount <= 0 || typeof IntersectionObserver === 'undefined') {
+    if (root === null || sentinel === null || !canLoadOlder || typeof IntersectionObserver === 'undefined') {
       return
     }
     const observer = new IntersectionObserver(
@@ -274,7 +311,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
     )
     observer.observe(sentinel)
     return () => observer.disconnect()
-  }, [hiddenCount, loadOlder])
+  }, [canLoadOlder, loadOlder])
 
   const handleScroll = useCallback((): void => {
     const node = listRef.current
@@ -287,12 +324,13 @@ export function ChatView(props: ChatViewProps): ReactNode {
       !nearBottom &&
       node.scrollHeight > node.clientHeight + 40 &&
       node.scrollTop <= LOAD_OLDER_TOP_THRESHOLD_PX &&
-      hiddenCount > 0 &&
-      !loadingOlderRef.current
+      canLoadOlder &&
+      !loadingOlderRef.current &&
+      props.loadingOlderHistory !== true
     ) {
       loadOlder()
     }
-  }, [hiddenCount, loadOlder])
+  }, [canLoadOlder, loadOlder, props.loadingOlderHistory])
 
   const jumpToBottom = useCallback((): void => {
     const node = listRef.current
@@ -495,10 +533,24 @@ export function ChatView(props: ChatViewProps): ReactNode {
             </div>
           ) : (
             <>
-              {hiddenCount > 0 ? (
+              {canLoadOlder ? (
                 <div className="cload-older" ref={olderSentinelRef}>
-                  <button type="button" className="btn sm" onClick={loadOlder}>
-                    {CHAT_UI.loadOlderCount(hiddenCount)}
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={props.loadingOlderHistory === true}
+                    onClick={loadOlder}
+                  >
+                    {props.loadingOlderHistory === true ? (
+                      <>
+                        <span className="spin" aria-hidden="true" />
+                        {CHAT_UI.loadOlderLoading}
+                      </>
+                    ) : hiddenCount > 0 ? (
+                      CHAT_UI.loadOlderCount(hiddenCount)
+                    ) : (
+                      CHAT_UI.loadOlder
+                    )}
                   </button>
                 </div>
               ) : null}

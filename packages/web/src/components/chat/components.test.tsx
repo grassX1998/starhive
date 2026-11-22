@@ -339,7 +339,7 @@ describe('ChatView / MessageList', () => {
 
   it('长对话默认窗口化只渲染最新的若干条，往上滚动或点击可渐进加载更早记录', () => {
     const state = createChatState({ deviceId: 'd-1', chatId: 'long-chat', engine: 'claude', mode: 'default' })
-    state.items = Array.from({ length: 14 }, (_, index) => ({
+    state.items = Array.from({ length: 65 }, (_, index) => ({
       kind: 'user' as const,
       id: `u-${index}`,
       text: `消息编号-${index}`,
@@ -361,16 +361,16 @@ describe('ChatView / MessageList', () => {
         onOpenDiff={vi.fn()}
       />,
     )
-    // 初次打开只渲染最新 4 条。
-    expect(screen.getByText('消息编号-13')).toBeInTheDocument()
-    expect(screen.getByText('消息编号-10')).toBeInTheDocument()
-    expect(screen.queryByText('消息编号-9')).toBeNull()
+    // 初次打开渲染最新 40 条（25..64）。
+    expect(screen.getByText('消息编号-64')).toBeInTheDocument()
+    expect(screen.getByText('消息编号-25')).toBeInTheDocument()
+    expect(screen.queryByText('消息编号-24')).toBeNull()
     expect(screen.queryByText('消息编号-0')).toBeNull()
 
-    // 第一批渐进加载 6 条（看到 4..13，0..3 仍待加载）。
+    // 第一批渐进加载 20 条（看到 5..64，0..4 仍待加载）。
     fireEvent.click(screen.getByRole('button', { name: /加载更早的记录/ }))
-    expect(screen.getByText('消息编号-4')).toBeInTheDocument()
-    expect(screen.queryByText('消息编号-3')).toBeNull()
+    expect(screen.getByText('消息编号-5')).toBeInTheDocument()
+    expect(screen.queryByText('消息编号-4')).toBeNull()
 
     // 第二批加载完剩余全部历史记录。
     fireEvent.click(screen.getByRole('button', { name: /加载更早的记录/ }))
@@ -378,19 +378,22 @@ describe('ChatView / MessageList', () => {
     expect(screen.queryByRole('button', { name: /加载更早的记录/ })).toBeNull()
   })
 
-  it('往上滚动到顶部附近自动渐进加载更早历史，不需手动点击', () => {
+  it('往上滚动到顶部附近自动触发服务端更早历史分页加载（hasMoreHistory）', () => {
     const state = createChatState({ deviceId: 'd-1', chatId: 'scroll-chat', engine: 'claude', mode: 'default' })
-    state.items = Array.from({ length: 14 }, (_, index) => ({
+    state.items = Array.from({ length: 8 }, (_, index) => ({
       kind: 'user' as const,
       id: `u-${index}`,
       text: `滚动消息-${index}`,
     }))
+    const onLoadOlderHistory = vi.fn()
     const { container } = render(
       <ChatView
         state={state}
         connectionOpen
         deviceOnline
         synced
+        hasMoreHistory
+        onLoadOlderHistory={onLoadOlderHistory}
         attachments={[]}
         submittingApproval={null}
         onAttach={vi.fn()}
@@ -402,7 +405,7 @@ describe('ChatView / MessageList', () => {
         onOpenDiff={vi.fn()}
       />,
     )
-    expect(screen.queryByText('滚动消息-5')).toBeNull()
+    expect(screen.getByRole('button', { name: /加载更早的记录/ })).toBeInTheDocument()
 
     const scroller = container.querySelector('.cscroll') as HTMLElement
     Object.defineProperty(scroller, 'clientHeight', { value: 400, configurable: true })
@@ -410,7 +413,7 @@ describe('ChatView / MessageList', () => {
     Object.defineProperty(scroller, 'scrollTop', { value: 40, writable: true, configurable: true })
     fireEvent.scroll(scroller)
 
-    expect(screen.getByText('滚动消息-5')).toBeInTheDocument()
+    expect(onLoadOlderHistory).toHaveBeenCalledTimes(1)
   })
 
   it('batch-events 合并连续 text_delta 与同 blockId reasoning_delta 并保持最新 seq', () => {

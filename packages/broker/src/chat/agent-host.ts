@@ -85,6 +85,8 @@ import {
 import { ChatOpError } from './errors.js'
 import {
   ANCHOR_GENERATION_MARKER_ID,
+  HISTORY_PAGE_DEFAULT_BYTES,
+  HISTORY_PAGE_DEFAULT_TURNS,
   appendChatAnchor,
   appendChatAnchors,
   appendChatEvent,
@@ -105,6 +107,7 @@ import {
   putChatBlob,
   readChatAnchors,
   readChatLog,
+  readChatLogPage,
   readChatMeta,
   unsupportedEventGap,
   writeChatMeta,
@@ -2903,13 +2906,51 @@ class AgentHostRuntime {
         // 这样 manager 不会再从旧 baseSeq 重放尾部（那会重复已含在快照里的内容）。
         snapshot: buildChatSnapshot(meta, state, { baseSeq: this.lastSeq }),
       })
+      const refreshEntry = (entry: LoggedChatEvent): ChatReplayEvent =>
+        entry.event.type === 'message'
+          ? {
+              seq: entry.seq,
+              event: {
+                type: 'message',
+                message: this.refreshMessageAction(entry.event.message),
+              },
+            }
+          : entry
+      const tailPageResult = async (): Promise<ChatSnapshotResult> => {
+        const page = await readChatLogPage(this.options.root, this.options.chatId, {
+          beforeSeq: replayTo + 1,
+          minSeq: meta.baseSeq + 1,
+          maxTurns: HISTORY_PAGE_DEFAULT_TURNS,
+          maxBytes: HISTORY_PAGE_DEFAULT_BYTES,
+        })
+        const events: ChatReplayEvent[] = [
+          ...page.events.map(refreshEntry),
+          ...page.unknownSeqs.map(seq => ({ seq, event: unsupportedEventGap(seq) })),
+        ]
+        events.sort((left, right) => left.seq - right.seq)
+        if (!page.hasMore || page.oldestSeq === undefined || page.oldestSeq <= meta.baseSeq + 1) {
+          return { summary, replayTo, events }
+        }
+        // 只回放最近若干轮完整事件，并在前缘下发不含重复 messages 的状态边界快照；
+        // 前端识别 baseSeq > 0 且 messages 为空时，可通过 chat.history 向上按页加载更早历史。
+        return {
+          summary,
+          replayTo,
+          snapshot: buildChatSnapshot(meta, state, {
+            baseSeq: page.oldestSeq - 1,
+            omitMessages: true,
+          }),
+          events,
+        }
+      }
+
       if (fromSeq < meta.baseSeq) return snapshot()
       // 已追平屏障：无需读盘（常见于重连时 fromSeq = lastSeq）。
       if (fromSeq >= replayTo) return { summary, replayTo, events: [] }
-      // 从头订阅且日志体积已超过回放上限时，直接返回内存快照，避免解析数万行历史事件。
+      // 从头订阅（首次打开或刷新页面）：优先逆向取尾部完整事件页，既快又不丢工具卡/改动/思考块。
       if (fromSeq === 0) {
         const size = await chatLogSize(this.options.root, this.options.chatId)
-        if (size > MAX_SNAPSHOT_REPLAY_BYTES) return snapshot()
+        if (size > HISTORY_PAGE_DEFAULT_BYTES) return tailPageResult()
       }
 
       const log = await readChatLog(this.options.root, this.options.chatId)
@@ -2923,22 +2964,12 @@ class AgentHostRuntime {
       }
       for (const entry of log.events) {
         if (entry.seq <= fromSeq || entry.seq > replayTo) continue
-        const refreshed: ChatReplayEvent =
-          entry.event.type === 'message'
-            ? {
-                seq: entry.seq,
-                event: {
-                  type: 'message',
-                  message: this.refreshMessageAction(entry.event.message),
-                },
-              }
-            : entry
-        if (!push(refreshed)) return snapshot()
+        if (!push(refreshEntry(entry))) return tailPageResult()
       }
       // 未来格式事件在回放里以同 seq 的 gap 出现，保证 Web 端 seq 连续。
       for (const seq of log.unknownSeqs) {
         if (seq <= fromSeq || seq > replayTo) continue
-        if (!push({ seq, event: unsupportedEventGap(seq) })) return snapshot()
+        if (!push({ seq, event: unsupportedEventGap(seq) })) return tailPageResult()
       }
       events.sort((left, right) => left.seq - right.seq)
       return { summary, replayTo, events }

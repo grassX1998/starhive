@@ -840,6 +840,8 @@ export const CHAT_UI = {
   collapse: '收起对话列',
   pendingBadge: '等待确认',
   loadOlder: '加载更早的记录',
+  loadOlderLoading: '正在加载更早历史…',
+  historyLoadFailed: '加载更早历史失败，请重试',
   loadOlderCount: (count: number): string => `加载更早的记录（还有 ${count} 条）`,
   jumpToBottom: '回到底部',
   terminalModeBadge: '终端',

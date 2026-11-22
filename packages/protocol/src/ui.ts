@@ -34,6 +34,8 @@ import {
   chatCreateResponseSchema,
   chatDiffBodySchema,
   chatDiffResponseSchema,
+  chatHistoryBodySchema,
+  chatHistoryResponseSchema,
   chatEventBodySchema,
   chatExportBodySchema,
   chatExportResponseSchema,
@@ -429,6 +431,8 @@ export const uiChatDiffBodySchema = withDeviceIdChat(chatDiffBodySchema)
 export const uiChatDiffResponseSchema = chatDiffResponseSchema
 export const uiChatChildHistoryBodySchema = withDeviceIdChat(chatChildHistoryBodySchema)
 export const uiChatChildHistoryResponseSchema = chatChildHistoryResponseSchema
+export const uiChatHistoryBodySchema = withDeviceIdChat(chatHistoryBodySchema)
+export const uiChatHistoryResponseSchema = chatHistoryResponseSchema
 
 /**
  * gateway→browser 的对话事件：追加 deviceId。subscriptionId 已由共享
@@ -810,6 +814,12 @@ export const uiOps = {
     direction: 'browser->gateway',
     body: uiChatChildHistoryBodySchema,
     response: uiChatChildHistoryResponseSchema,
+  },
+  'chat.history': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatHistoryBodySchema,
+    response: uiChatHistoryResponseSchema,
   },
   'chat.event': {
     kind: 'evt',

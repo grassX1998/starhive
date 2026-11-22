@@ -164,6 +164,86 @@ describe('chatStore：chat.v3 状态', () => {
     expect(state.items[2]).toMatchObject({ kind: 'reasoning', draft: false })
   })
 
+  it('尾部边界快照记录 historyBeforeSeq，prepend-history 按顺序前置更早完整事件（保留工具卡与改动）', () => {
+    let state = initial()
+    state = chatReducer(state, {
+      type: 'batch-events',
+      events: [
+        {
+          seq: 10,
+          event: {
+            type: 'snapshot',
+            baseSeq: 10,
+            messages: [],
+            pending: [],
+            turnState: 'idle',
+            mode: 'default',
+            truncated: false,
+            usage: { context: { usedTokens: 1200, limitTokens: 10000 } },
+          },
+        },
+        {
+          seq: 11,
+          event: {
+            type: 'message',
+            message: { id: 'u-2', role: 'user', text: '最新提问', at: '2026-11-23T00:00:02.000Z' },
+          },
+        },
+        {
+          seq: 12,
+          event: {
+            type: 'tool_call',
+            id: 't-new',
+            name: 'Read',
+            status: 'succeeded',
+            summary: '读取 new.ts',
+          },
+        },
+      ],
+    })
+    expect(state.historyBeforeSeq).toBe(11)
+    expect(state.usage?.context?.usedTokens).toBe(1200)
+    expect(state.items).toHaveLength(2)
+
+    state = chatReducer(state, {
+      type: 'prepend-history',
+      events: [
+        {
+          seq: 1,
+          event: {
+            type: 'message',
+            message: { id: 'u-1', role: 'user', text: '更早提问', at: '2026-11-23T00:00:01.000Z' },
+          },
+        },
+        {
+          seq: 2,
+          event: {
+            type: 'tool_call',
+            id: 't-old',
+            name: 'Edit',
+            status: 'succeeded',
+            summary: '修改 old.ts',
+          },
+        },
+        {
+          seq: 3,
+          event: {
+            type: 'file_diff',
+            path: 'old.ts',
+            added: 2,
+            removed: 1,
+            patch: '-a\n+b\n+c\n',
+          },
+        },
+      ],
+      hasMore: false,
+    })
+
+    expect(state.historyBeforeSeq).toBeUndefined()
+    expect(state.items.map(item => item.kind)).toEqual(['user', 'tool', 'diff', 'user', 'tool'])
+    expect(new Set(state.items.map(item => item.id)).size).toBe(5)
+  })
+
   it('todo / usage / model_changed 全量替换状态；context 上限保留', () => {
     let state = initial()
     state = apply(state, 1, {

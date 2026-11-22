@@ -1080,6 +1080,20 @@ export class UiConnection {
     })
   }
 
+  /** chat.v3：按 seq 向前分页加载更早的完整事件流（不丢工具卡、改动与思考块）。 */
+  async chatHistory(
+    deviceId: string,
+    chatId: string,
+    body: { beforeSeq: number; limitTurns?: number },
+  ): Promise<UiResBody<'chat.history'>> {
+    return this.request('chat.history', {
+      deviceId,
+      chatId,
+      beforeSeq: body.beforeSeq,
+      ...(body.limitTurns === undefined ? {} : { limitTurns: body.limitTurns }),
+    })
+  }
+
   async getChatBlobChunk(
     deviceId: string,
     chatId: string,

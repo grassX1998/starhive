@@ -353,6 +353,194 @@ function parseLoggedLine(line: string): ParsedLogLine {
   return { kind: 'event', entry: { seq, event: parsed.data } }
 }
 
+/** 历史分页与回放时单个 file_diff.patch 预览上限（完整 diff 由 Monaco 经 git.diffBase 打开）。 */
+const REPLAY_DIFF_PATCH_LIMIT = 8 * 1024
+/** 逆向分页读盘块大小（2 MiB）：保证大日志只需读尾部少量字节即可返回最近若干轮。 */
+const HISTORY_READ_CHUNK_BYTES = 2 * 1024 * 1024
+export const HISTORY_PAGE_DEFAULT_TURNS = 8
+export const HISTORY_PAGE_DEFAULT_BYTES = 512 * 1024
+const HISTORY_PAGE_HARD_MAX_BYTES = 2 * 1024 * 1024
+
+export interface ChatLogPageResult {
+  events: LoggedChatEvent[]
+  unknownSeqs: number[]
+  hasMore: boolean
+  oldestSeq?: number
+}
+
+/** 回放/历史分页时裁剪超长内联 patch，避免单条 file_diff 撑爆单页预算。 */
+export function compactEventForReplay(event: ChatStreamEvent): ChatStreamEvent {
+  if (
+    event.type === 'file_diff' &&
+    event.patch !== undefined &&
+    event.patch.length > REPLAY_DIFF_PATCH_LIMIT
+  ) {
+    const slice = event.patch.slice(0, REPLAY_DIFF_PATCH_LIMIT)
+    const cut = slice.lastIndexOf('\n')
+    return { ...event, patch: cut > 256 ? slice.slice(0, cut + 1) : slice }
+  }
+  return event
+}
+
+function extractQuickSeq(line: string): number | undefined {
+  const match = /^\{\s*"seq"\s*:\s*(\d+)/.exec(line)
+  if (match?.[1] === undefined) return undefined
+  const value = Number(match[1])
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
+/**
+ * 从 events.jsonl 尾部逆向按轮次/字节分页读取事件（不加载整文件到内存、不截断 UTF-8 多字节字符）。
+ *
+ * - 只返回 `seq < beforeSeq` 且 `seq >= minSeq` 的事件，最终按 seq 升序输出。
+ * - 默认最多取 `maxTurns` 个用户轮次或 `maxBytes`（尽量对齐到用户消息边界，避免把单轮拆半）。
+ * - `hasMore` 精确指示在 `oldestSeq` 之前是否仍有满足 `seq >= minSeq` 的有效历史行。
+ */
+export async function readChatLogPage(
+  root: string,
+  chatId: string,
+  options: {
+    beforeSeq?: number
+    minSeq?: number
+    maxTurns?: number
+    maxBytes?: number
+  } = {},
+): Promise<ChatLogPageResult> {
+  const beforeSeq = options.beforeSeq
+  const minSeq = options.minSeq ?? 1
+  const maxTurns = options.maxTurns ?? HISTORY_PAGE_DEFAULT_TURNS
+  const maxBytes = options.maxBytes ?? HISTORY_PAGE_DEFAULT_BYTES
+  const hardMaxBytes = Math.max(maxBytes * 2, HISTORY_PAGE_HARD_MAX_BYTES)
+  const paths = chatPaths(root, chatId)
+
+  let handle
+  try {
+    handle = await open(paths.eventsPath, 'r')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { events: [], unknownSeqs: [], hasMore: false }
+    }
+    throw error
+  }
+
+  const revEvents: LoggedChatEvent[] = []
+  const revUnknownSeqs: number[] = []
+  let oldestSeq: number | undefined
+  let hasMore = false
+  let bytes = 0
+  let userTurns = 0
+  let reachedLimit = false
+  let stopReading = false
+
+  try {
+    const fileSize = (await handle.stat()).size
+    if (fileSize === 0) return { events: [], unknownSeqs: [], hasMore: false }
+
+    let pos = fileSize
+    let trailing: Buffer = Buffer.alloc(0)
+
+    while (pos > 0 && !stopReading) {
+      const readLen = Math.min(HISTORY_READ_CHUNK_BYTES, pos)
+      const chunkStart = pos - readLen
+      const chunk = Buffer.allocUnsafe(readLen)
+      let filled = 0
+      while (filled < readLen) {
+        const { bytesRead } = await handle.read(chunk, filled, readLen - filled, chunkStart + filled)
+        if (bytesRead <= 0) break
+        filled += bytesRead
+      }
+      pos = chunkStart
+      const slice = filled === readLen ? chunk : chunk.subarray(0, filled)
+      const combined = trailing.length > 0 ? Buffer.concat([slice, trailing]) : slice
+
+      let complete: Buffer
+      if (chunkStart > 0) {
+        const firstNl = combined.indexOf(0x0a)
+        if (firstNl < 0) {
+          trailing = combined
+          continue
+        }
+        trailing = combined.subarray(0, firstNl)
+        complete = combined.subarray(firstNl + 1)
+      } else {
+        trailing = Buffer.alloc(0)
+        complete = combined
+      }
+
+      const lines = complete.toString('utf8').split('\n')
+      for (let index = lines.length - 1; index >= 0; index -= 1) {
+        const line = lines[index]
+        if (line === undefined || line.trim().length === 0) continue
+        const quickSeq = extractQuickSeq(line)
+        if (quickSeq !== undefined) {
+          if (beforeSeq !== undefined && quickSeq >= beforeSeq) continue
+          if (quickSeq < minSeq) {
+            stopReading = true
+            break
+          }
+          if (oldestSeq !== undefined && quickSeq >= oldestSeq) continue
+        }
+        if (reachedLimit) {
+          const probe = parseLoggedLine(line)
+          if (probe.kind === 'bad') continue
+          const probeSeq = probe.kind === 'event' ? probe.entry.seq : probe.seq
+          if (beforeSeq !== undefined && probeSeq >= beforeSeq) continue
+          if (probeSeq < minSeq) {
+            stopReading = true
+            break
+          }
+          hasMore = true
+          stopReading = true
+          break
+        }
+
+        const parsed = parseLoggedLine(line)
+        if (parsed.kind === 'bad') continue
+        const seq = parsed.kind === 'event' ? parsed.entry.seq : parsed.seq
+        if (beforeSeq !== undefined && seq >= beforeSeq) continue
+        if (seq < minSeq) {
+          stopReading = true
+          break
+        }
+        if (oldestSeq !== undefined && seq >= oldestSeq) continue
+
+        oldestSeq = seq
+        if (parsed.kind === 'event') {
+          const compactEvent = compactEventForReplay(parsed.entry.event)
+          const entry: LoggedChatEvent = { seq, event: compactEvent }
+          revEvents.push(entry)
+          bytes += Buffer.byteLength(JSON.stringify(entry), 'utf8')
+          const isUserMsg =
+            compactEvent.type === 'message' && compactEvent.message.role === 'user'
+          if (isUserMsg) userTurns += 1
+          if (
+            userTurns >= maxTurns ||
+            (bytes >= maxBytes && isUserMsg) ||
+            bytes >= hardMaxBytes
+          ) {
+            reachedLimit = true
+          }
+        } else {
+          revUnknownSeqs.push(seq)
+          bytes += 64
+          if (bytes >= hardMaxBytes) reachedLimit = true
+        }
+      }
+    }
+  } finally {
+    await handle.close()
+  }
+
+  revEvents.reverse()
+  revUnknownSeqs.reverse()
+  return {
+    events: revEvents,
+    unknownSeqs: revUnknownSeqs,
+    hasMore,
+    ...(oldestSeq !== undefined ? { oldestSeq } : {}),
+  }
+}
+
 function corruptBackupPath(eventsPath: string): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   return `${eventsPath}.corrupt-${stamp}`
@@ -882,11 +1070,11 @@ export function isApprovalDecision(value: unknown): value is ChatApprovalDecisio
 export function buildChatSnapshot(
   meta: ChatMeta,
   state: ReconstructedChat,
-  options: { budgetBytes?: number; baseSeq?: number } = {},
+  options: { budgetBytes?: number; baseSeq?: number; omitMessages?: boolean } = {},
 ): ChatSnapshotEvent {
-  let messages = state.messages.slice(-CHAT_SNAPSHOT_MAX_MESSAGES)
-  let preTrimmed = messages.length < state.messages.length
-  if (options.budgetBytes !== undefined) {
+  let messages = options.omitMessages === true ? [] : state.messages.slice(-CHAT_SNAPSHOT_MAX_MESSAGES)
+  let preTrimmed = options.omitMessages === true ? false : messages.length < state.messages.length
+  if (options.omitMessages !== true && options.budgetBytes !== undefined) {
     const kept: ChatMessage[] = []
     let used = 0
     for (let index = messages.length - 1; index >= 0; index -= 1) {
