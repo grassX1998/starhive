@@ -364,7 +364,11 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
 
   async function resolveRuntimeFor(meta: ChatMeta): Promise<ChatRuntime['runtime']> {
     try {
-      const result = await options.runtimeProvider.resolve(meta.engine)
+      // 已绑定 rev 的对话按其 rev 解析（系统引擎据此取 MCP 与指令，A5/V6）。
+      const result = await options.runtimeProvider.resolve(
+        meta.engine,
+        meta.configRev > 0 ? { configRev: meta.configRev } : undefined,
+      )
       return 'unavailable' in result ? { unavailable: result.unavailable } : result
     } catch (error) {
       return {

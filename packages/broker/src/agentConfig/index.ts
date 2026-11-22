@@ -7,12 +7,14 @@ export type { AgentConfigManager, AgentConfigManagerOptions } from './manager.js
 export { BlobError, collectBlobRefs, fetchBlob, fetchBlobs, sha256Hex } from './blobs.js'
 export type { BlobChunk, BlobGetter, BlobRef } from './blobs.js'
 export {
+  buildAcpMcpServers,
   buildEngineEnv,
   renderAllEngines,
   renderClaude,
   renderCodex,
   renderEngine,
   renderOpencode,
+  renderSystemInstructions,
   safeName,
   secretEnvName,
   uniqueSafeNames,

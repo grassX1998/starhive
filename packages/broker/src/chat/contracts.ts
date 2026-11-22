@@ -67,6 +67,34 @@ export interface EngineRuntime {
    * `chat.setModel` 白名单校验。
    */
   models?: ModelEntry[]
+  /**
+   * 系统引擎（agy，A5）：会话级 MCP 服务器（ACP 形状，取自对话绑定 rev 的派生集合）。
+   * 值里可能含密钥明文，与 `env` 同等对待：只经私有 IPC，不落盘、不进日志。
+   */
+  mcpServers?: AcpMcpServer[]
+  /** 系统引擎（agy，A5）：全局指令正文（绑定 rev）；空/缺省不注入。 */
+  instructions?: string
+}
+
+/** ACP `session/new.mcpServers` 条目（stdio / http；SSE 不下发）。 */
+export type AcpMcpServer =
+  | {
+      name: string
+      command: string
+      args: string[]
+      env: Array<{ name: string; value: string }>
+    }
+  | {
+      type: 'http'
+      name: string
+      url: string
+      headers: Array<{ name: string; value: string }>
+    }
+
+/** 解析运行时的对话上下文：系统引擎按对话绑定的配置 rev 取 MCP 与指令（V6/A5）。 */
+export interface EngineRuntimePin {
+  /** 对话 `meta.configRev`；0/缺省表示尚未绑定，取当前配置。 */
+  configRev?: number
 }
 
 export type EngineRuntimeUnavailable =
@@ -75,7 +103,10 @@ export type EngineRuntimeUnavailable =
 
 export interface AgentRuntimeProvider {
   /** 取某引擎当前可用的运行时；不可用时返回原因（host 据此发 `error{kind}`）。 */
-  resolve(engine: ChatEngine): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable }>
+  resolve(
+    engine: ChatEngine,
+    pin?: EngineRuntimePin,
+  ): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable }>
 }
 
 // ---------------------------------------------------------------------------

@@ -692,7 +692,11 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
 - 启动：`initialize{protocolVersion:1, clientCapabilities:{fs:{readTextFile:false,writeTextFile:false},terminal:false}}`
   → 新对话 `session/new{cwd, mcpServers}`；恢复 `session/resume{sessionId, cwd, mcpServers}`（不回放，历史以 broker
   日志为准），失败则新建会话并发 `notice{code:'agy_resume_failed'}`。`sessionId` 经 `engine_session{resumeId}`
-  持久化。全局指令经 `_meta.antigravity.systemPrompt.append` 注入（实现时探针确认字段形状；不可用则不注入）。
+  持久化。全局指令经 `session/new._meta.antigravity.systemPrompt.append`（字符串）注入：仅当 `initialize` 公布
+  `agentCapabilities._meta.antigravity.systemPrompt.append: true` 时注入，否则不注入（1.5.14 实测生效，且随会话保存，
+  `session/resume` 后仍生效、无需重传；resume 不带 `_meta`）。指令正文由 apply 写入 rev 目录根 `agy-instructions.md`。
+- 对话绑定的 rev（`meta.configRev > 0`）经 `resolve(engine, {configRev})` 取用；agy 解析过的 rev 在 broker 存活期间
+  `retainRev` 保留；该 rev 已不可恢复时返回 `no-config`（不回落到最新配置）。
 - MCP 用 ACP 形状：stdio `{name,command,args,env:[{name,value}]}`、http `{type:'http',name,url,headers:[{name,value}]}`。
 - 事件映射：`agent_message_chunk`→`text_delta`；`agent_thought_chunk`→`reasoning_delta`（段落级，可能早于
   对应工具调用）；`tool_call`/`tool_call_update`→`tool_call`（`kind` edit/execute/read/search/fetch 映射到既有

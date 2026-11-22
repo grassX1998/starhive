@@ -262,6 +262,54 @@ export function buildEngineEnv(
   return { env, ...(model !== undefined ? { model } : {}) }
 }
 
+/**
+ * 系统引擎 agy 的全局指令正文（A3/A5）：只用全局正文与本设备追加，不读 `instructions.byEngine`。
+ * 由 apply 写入 rev 目录（`SYSTEM_INSTRUCTIONS_FILE`），会话启动时经
+ * `_meta.antigravity.systemPrompt.append` 注入。
+ */
+export function renderSystemInstructions(
+  config: EffectiveAgentConfig,
+  blobs: ReadonlyMap<string, Buffer>,
+): string {
+  return engineInstructionsFromBlobs(config, 'agy', blobs)
+}
+
+/** ACP `mcpServers` 条目（与 chat/contracts 的 `AcpMcpServer` 同形）。 */
+export type AcpMcpServerEntry =
+  | { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }
+  | { type: 'http'; name: string; url: string; headers: Array<{ name: string; value: string }> }
+
+/**
+ * agy 的 MCP 集合（A3 派生）→ ACP 形状（A5）：stdio `{name,command,args,env:[{name,value}]}`、
+ * http `{type:'http',name,url,headers:[{name,value}]}`；SSE 已由派生排除，这里兜底跳过。
+ * 不依赖引擎的变量展开，密钥按值放入（只经私有 IPC 交给 host）；缺少的密钥省略该项。
+ */
+export function buildAcpMcpServers(
+  servers: readonly McpServer[],
+  secrets: SecretValueLookup,
+): AcpMcpServerEntry[] {
+  const names = uniqueSafeNames(servers.map(server => server.name))
+  const result: AcpMcpServerEntry[] = []
+  servers.forEach((server, index) => {
+    const name = names[index] ?? safeName(server.id)
+    const transport = server.transport
+    const pairs = (values: Record<string, { literal: string } | { secret: { secretId: string } }> | undefined) => {
+      const entries: Array<{ name: string; value: string }> = []
+      for (const [key, value] of Object.entries(values ?? {})) {
+        const resolved = 'literal' in value ? value.literal : secrets(value.secret.secretId)
+        if (resolved !== undefined) entries.push({ name: key, value: resolved })
+      }
+      return entries
+    }
+    if (transport.type === 'stdio') {
+      result.push({ name, command: transport.command, args: [...(transport.args ?? [])], env: pairs(transport.env) })
+    } else if (transport.type === 'http') {
+      result.push({ type: 'http', name, url: transport.url, headers: pairs(transport.headers) })
+    }
+  })
+  return result
+}
+
 /** Claude：CLAUDE_CONFIG_DIR。 */
 export function renderClaude(context: RenderContext): RenderedEngine {
   const { config, blobs, secrets } = context

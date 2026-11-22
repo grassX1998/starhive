@@ -46,6 +46,7 @@ import { ChatOpError } from './chat/errors.js'
 import { createTmuxAgentHostLauncher, type AgentHostLauncher } from './chat/launcher.js'
 import { createChatManager, type ChatManager } from './chat/manager.js'
 import { createEngineManager, EngineError } from './engines/index.js'
+import { createSystemEngineProbe, type SystemEngineProbe } from './engines/system.js'
 import type { EngineManager } from './engines/index.js'
 
 import type { Credentials } from './enroll.js'
@@ -178,6 +179,11 @@ export interface BrokerClientOptions {
   toolsDetector?: () => Promise<DeviceTools>
   /** 直接注入 tailnet 身份探测（测试/嵌入式使用）。 */
   tailnetDetector?: () => Promise<TailnetInfo | null>
+  /**
+   * 系统引擎（agy）探测（A1/A2）。缺省按 `toolsEnv` 用登录 shell 探测；注入了
+   * `toolsDetector`（测试/嵌入式）时缺省不探测（agy 保持 missing），可显式注入。
+   */
+  systemEngines?: SystemEngineProbe | null
   timeouts?: Partial<ClientTimeouts>
   updaterTimeouts?: Partial<UpdaterTimeouts>
   version: string
@@ -334,6 +340,7 @@ export class BrokerClient {
   private readonly git: GitManager
   private readonly engines: EngineManager | null
   private readonly agentConfig: AgentConfigManager | null
+  private readonly systemEngines: SystemEngineProbe | null
   private readonly chat: ChatManager | null
   private readonly chatSupported: boolean
   private pendingUpdateReceipt: PendingUpdateReceipt | null
@@ -467,6 +474,19 @@ export class BrokerClient {
     const root = this.root
     this.engines =
       options.engines ?? (root === null ? null : createEngineManager({ root, logger: this.logger }))
+    const engines = this.engines
+    this.systemEngines =
+      engines === null
+        ? null
+        : options.systemEngines !== undefined
+          ? options.systemEngines
+          : options.toolsDetector !== undefined
+            ? null
+            : createSystemEngineProbe({
+                env: this.toolsEnv,
+                logger: this.logger,
+                onStatus: (engine, status) => engines.setSystemStatus(engine, status),
+              })
     this.agentConfig =
       root === null || this.engines === null
         ? null
@@ -474,6 +494,7 @@ export class BrokerClient {
             root,
             home: this.home,
             engines: this.engines,
+            ...(this.systemEngines !== null ? { system: this.systemEngines } : {}),
             requestBlob: (sha256, offset, length) =>
               this.request('agentConfig.blobGet', { sha256, offset, length }),
             logger: this.logger,
@@ -614,6 +635,8 @@ export class BrokerClient {
     if (this.started) return
     this.started = true
     this.logger.info(`connecting to gateway as ${this.deviceId}`)
+    // A1：启动时探测系统引擎，之后每 10 分钟重探（变化经 engines.status 上报）。
+    this.systemEngines?.start()
     void this.chat?.start().catch(error => {
       this.logger.warn(`chat manager start failed: ${(error as Error).message}`)
     })
@@ -629,6 +652,7 @@ export class BrokerClient {
 
   private async doStop(): Promise<void> {
     this.stopping = true
+    this.systemEngines?.stop()
     this.clearReconnectTimer()
     this.clearHeartbeatTimer()
     this.clearTmuxProbeTimer()
