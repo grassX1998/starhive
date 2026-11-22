@@ -19,8 +19,18 @@ export const FEATURE_QUERY = 'features'
  * - chat.images.v1：对话图片附件（ChatAttachment.kind === 'image'）。未协商的连接上，
  *   发送端必须把 chat.event 里的图片附件降级为 file（downgradeChatEventImages），
  *   gateway 也不得把带图片的 chat.send 转给未协商的 broker。
+ * - chat.v3：对话事件 v3 形状（新事件类型与可选字段）与 chat.catalog / chat.blobGet。
+ *   未协商的连接由 gateway 逐连接投影为 v2（projectChatFrameToV2）。
+ * - agentConfig.v2：Agent 配置模型目录（ModelService.models），独立于 chat.v3 协商。
  */
-export const BROKER_FEATURES = ['chat.v2', 'agentConfig.v1', 'engines.v1', 'chat.images.v1'] as const
+export const BROKER_FEATURES = [
+  'chat.v2',
+  'chat.v3',
+  'agentConfig.v1',
+  'agentConfig.v2',
+  'engines.v1',
+  'chat.images.v1',
+] as const
 
 export type BrokerFeature = (typeof BROKER_FEATURES)[number]
 

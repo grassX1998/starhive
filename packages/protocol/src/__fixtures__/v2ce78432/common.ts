@@ -1,0 +1,327 @@
+import { z } from 'zod'
+
+import { MAX_BASE64_CHUNK_CHARS, MAX_PATH_CHARS, MAX_U32 } from './constants.js'
+import { engineStatusMapSchema } from './engines.js'
+
+/** 非空字符串。 */
+export const nonEmptyStringSchema = z.string().min(1)
+
+/** 文件系统路径：非空、长度受限（不在此处判断绝对/相对，由 broker 结合 root 解析）。 */
+export const filePathSchema = z.string().min(1).max(MAX_PATH_CHARS)
+
+/**
+ * 安全相对路径（Skill 附件等）：不得绝对、不得含 NUL/反斜杠/空段、
+ * 不得含 `.` 或 `..` 段。是否为符号链接由 broker 写入时另做 lstat 拒绝。
+ * 放在 common 供 rest 与 agentConfig 共用，避免两者互相引用。
+ */
+export const safeRelativePathSchema = z
+  .string()
+  .min(1)
+  .max(MAX_PATH_CHARS)
+  .refine(path => !path.startsWith('/'), { message: 'path must be relative' })
+  .refine(path => !path.includes('\0'), { message: 'path must not contain NUL' })
+  .refine(path => !path.includes('\\'), { message: 'path must use POSIX separators' })
+  .refine(path => path.split('/').every(segment => segment.length > 0), {
+    message: 'path must not contain empty segments',
+  })
+  .refine(path => path.split('/').every(segment => segment !== '.' && segment !== '..'), {
+    message: 'path must not contain . or .. segments',
+  })
+
+/** 不透明 id（uploadId / watchId / requestId / toolCallId）：非空、长度受限。 */
+export const opaqueIdSchema = z.string().min(1).max(128)
+
+/** sha256：64 位小写十六进制（fs.stat.sha256、fs.writeCommit.sha256 与制品 sha256 共用）。 */
+export const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/, 'sha256 must be 64 lowercase hex chars')
+
+/**
+ * 标准 base64（含 padding）且编码后长度不超过分块预算。
+ * 用于 fs.read.data / fs.writeChunk.data / git.diffBase.data；允许空串（EOF 处读取）。
+ */
+export const base64DataSchema = z
+  .string()
+  .max(MAX_BASE64_CHUNK_CHARS)
+  .refine(isStandardBase64, 'data must be standard base64')
+
+/** fs.read / git.diffBase / agentConfig.blobGet 共用的分块响应。 */
+export const chunkedDataResponseSchema = z
+  .object({
+    data: base64DataSchema,
+    eof: z.boolean(),
+    totalSize: z.number().int().nonnegative(),
+  })
+  .strict()
+
+/** 不用字面量字符集，避免正则转义歧义：A-Z a-z 0-9 + /，末尾最多两个 =。 */
+export function isStandardBase64(value: string): boolean {
+  if (value.length % 4 !== 0) return false
+  let bodyEnd = value.length
+  while (bodyEnd > 0 && value[bodyEnd - 1] === '=') bodyEnd -= 1
+  if (value.length - bodyEnd > 2) return false
+  for (let index = 0; index < bodyEnd; index += 1) {
+    const code = value.charCodeAt(index)
+    const alphanumeric =
+      (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+    if (!alphanumeric && code !== 43 && code !== 47) return false
+  }
+  return true
+}
+
+
+/** 无字段 body（ack）；strict，任何多余字段都会被拒绝。 */
+export const emptyObjectSchema = z.object({}).strict()
+
+/** ISO 8601 时间戳（UTC，带 Z）；协议内所有时间统一用它。 */
+export const timestampSchema = z.string().datetime()
+
+/** u32：channelId / connGen。 */
+export const u32Schema = z.number().int().min(0).max(MAX_U32)
+
+/** 心跳 metrics：cpu load、内存、磁盘、uptime。 */
+export const metricsSchema = z
+  .object({
+    cpuLoad: z
+      .object({
+        load1: z.number().finite().nonnegative(),
+        load5: z.number().finite().nonnegative(),
+        load15: z.number().finite().nonnegative(),
+      })
+      .strict(),
+    mem: z
+      .object({
+        totalBytes: z.number().int().nonnegative(),
+        usedBytes: z.number().int().nonnegative(),
+      })
+      .strict(),
+    disk: z
+      .object({
+        totalBytes: z.number().int().nonnegative(),
+        usedBytes: z.number().int().nonnegative(),
+      })
+      .strict(),
+    uptimeSec: z.number().finite().nonnegative(),
+  })
+  .strict()
+
+export type Metrics = z.infer<typeof metricsSchema>
+
+/**
+ * tmux 会话类型。opencode 与 codex/claude 并列，是托管在 tmux 里的 TUI 会话；
+ * 旧数据里的 shell/codex/claude 不受影响。
+ */
+export const SESSION_KINDS = ['shell', 'codex', 'claude', 'opencode'] as const
+
+export const sessionKindSchema = z.enum(SESSION_KINDS)
+
+export type SessionKind = z.infer<typeof sessionKindSchema>
+
+/**
+ * 允许从 Web 新建的会话类型。Phase C 起图形对话是唯一 agent 入口，
+ * 终端只用于新建 shell；claude/codex/opencode 仍保留在 SESSION_KINDS 里识别存量会话。
+ */
+export const CREATABLE_SESSION_KINDS = ['shell'] as const
+
+export const creatableSessionKindSchema = z.enum(CREATABLE_SESSION_KINDS)
+
+export type CreatableSessionKind = z.infer<typeof creatableSessionKindSchema>
+
+/** tmux 会话描述（broker 侧 tmux -L starhive2）。 */
+export const sessionInfoSchema = z
+  .object({
+    name: nonEmptyStringSchema,
+    kind: sessionKindSchema,
+    cwd: nonEmptyStringSchema,
+    createdAt: timestampSchema,
+    pid: z.number().int().positive().nullable(),
+    attachedClients: z.number().int().nonnegative(),
+  })
+  .strict()
+
+export type SessionInfo = z.infer<typeof sessionInfoSchema>
+
+export const EXEC_STREAMS = ['stdout', 'stderr'] as const
+
+export const execStreamSchema = z.enum(EXEC_STREAMS)
+
+export type ExecStream = z.infer<typeof execStreamSchema>
+
+/** exec 退出原因；broker_offline 表示 WS 断线导致的进程组清理。 */
+export const EXEC_EXIT_REASONS = ['exited', 'killed', 'timeout', 'broker_offline', 'error'] as const
+
+export const execExitReasonSchema = z.enum(EXEC_EXIT_REASONS)
+
+export type ExecExitReason = z.infer<typeof execExitReasonSchema>
+
+/** 终端 channel 关闭原因（architecture.md §2 背压/断线语义）。 */
+export const TERM_CLOSED_REASONS = [
+  'client_closed',
+  'broker_offline',
+  'slow_consumer',
+  'session_gone',
+  'broker_updating',
+  'error',
+] as const
+
+export const termClosedReasonSchema = z.enum(TERM_CLOSED_REASONS)
+
+export type TermClosedReason = z.infer<typeof termClosedReasonSchema>
+
+/**
+ * 升级事务 phase。前 6 个是 broker 执行中的细化阶段，
+ * 后 4 个沿用 architecture.md §3 事务文件的 phase 名。
+ */
+export const UPDATE_PHASES = [
+  'prepared',
+  'downloading',
+  'verifying',
+  'draining',
+  'switching',
+  'confirming',
+  'committed',
+  'rolling_back',
+  'rolled_back',
+  'halted',
+] as const
+
+export const updatePhaseSchema = z.enum(UPDATE_PHASES)
+
+export type UpdatePhase = z.infer<typeof updatePhaseSchema>
+
+/** hello 对账结果；unknown 用于 broker 离线超过 10 分钟未对账。 */
+export const UPDATE_RESULTS = ['succeeded', 'rolled_back', 'halted', 'unknown'] as const
+
+export const updateResultSchema = z.enum(UPDATE_RESULTS)
+
+export type UpdateResult = z.infer<typeof updateResultSchema>
+
+/** hello 携带的升级回执，gateway 据此对账 updates 行。 */
+export const updateReceiptSchema = z
+  .object({
+    updateId: nonEmptyStringSchema,
+    phase: updatePhaseSchema,
+    result: updateResultSchema,
+  })
+  .strict()
+
+export type UpdateReceipt = z.infer<typeof updateReceiptSchema>
+
+/** updates 表对外状态。 */
+export const UPDATE_STATUSES = [
+  'pending',
+  'running',
+  'succeeded',
+  'failed',
+  'rolled_back',
+  'halted',
+  'unknown',
+] as const
+
+export const updateStatusSchema = z.enum(UPDATE_STATUSES)
+
+export type UpdateStatus = z.infer<typeof updateStatusSchema>
+
+/** 升级记录（GET /api/updates 与 /ws/ui 推送共用）。target 为 'gateway' 或 deviceId。 */
+export const updateRecordSchema = z
+  .object({
+    updateId: nonEmptyStringSchema,
+    target: nonEmptyStringSchema,
+    from: nonEmptyStringSchema,
+    to: nonEmptyStringSchema,
+    status: updateStatusSchema,
+    createdAt: timestampSchema,
+    finishedAt: timestampSchema.optional(),
+    detail: z.string().optional(),
+  })
+  .strict()
+
+export type UpdateRecord = z.infer<typeof updateRecordSchema>
+
+export const DEVICE_STATUSES = ['online', 'offline'] as const
+
+export const deviceStatusSchema = z.enum(DEVICE_STATUSES)
+
+export type DeviceStatus = z.infer<typeof deviceStatusSchema>
+
+/** 服务端判定的可用更新（制品仓库中比当前运行版本更新、协议兼容的最新版本）。 */
+export const updateAvailableSchema = z.object({ version: nonEmptyStringSchema }).strict()
+
+export type UpdateAvailable = z.infer<typeof updateAvailableSchema>
+
+/** 设备能力协商（hello.caps）。旧 broker 不上报，视为不支持任何新能力。 */
+export const DEVICE_CAPS = ['fs', 'git', 'chat'] as const
+
+export const deviceCapSchema = z.enum(DEVICE_CAPS)
+
+export type DeviceCap = z.infer<typeof deviceCapSchema>
+
+/** caps 列表；元素不重复，长度不超过全集。 */
+export const deviceCapsSchema = z
+  .array(deviceCapSchema)
+  .max(DEVICE_CAPS.length)
+  .refine(caps => new Set(caps).size === caps.length, 'caps must not repeat')
+
+/** 设备是否声明了某项能力；caps 缺失（旧 broker）一律 false。 */
+export function deviceHasCap(caps: readonly DeviceCap[] | undefined, cap: DeviceCap): boolean {
+  return caps?.includes(cap) ?? false
+}
+
+/**
+ * 设备上可用的 agent 工具（broker 用登录 shell 的 PATH 检测）。
+ * opencode 为 v2 新增可选字段：旧 broker 只上报 {codex,claude}，必须能正常解析。
+ */
+export const deviceToolsSchema = z
+  .object({
+    codex: z.boolean(),
+    claude: z.boolean(),
+    opencode: z.boolean().optional(),
+  })
+  .strict()
+
+export type DeviceTools = z.infer<typeof deviceToolsSchema>
+
+/** 设备在 tailnet 中的身份（broker 读取 `tailscale status --json` 的 Self）。 */
+export const tailnetInfoSchema = z
+  .object({ ip: nonEmptyStringSchema, name: nonEmptyStringSchema })
+  .strict()
+
+export type TailnetInfo = z.infer<typeof tailnetInfoSchema>
+
+/** 设备列表项（GET /api/devices 与 /ws/ui 推送共用）。 */
+export const deviceSummarySchema = z
+  .object({
+    deviceId: nonEmptyStringSchema,
+    hostname: nonEmptyStringSchema,
+    os: nonEmptyStringSchema,
+    arch: nonEmptyStringSchema,
+    version: nonEmptyStringSchema,
+    protocol: z.number().int().positive().optional(),
+    status: deviceStatusSchema,
+    lastSeenAt: timestampSchema.nullable(),
+    metrics: metricsSchema.optional(),
+    configRev: z.number().int().nonnegative().optional(),
+    update: updateReceiptSchema.optional(),
+    home: nonEmptyStringSchema.optional(),
+    updateAvailable: updateAvailableSchema.optional(),
+    tools: deviceToolsSchema.optional(),
+    /** broker hello 上报的能力集合；旧 broker 省略（视为不支持 fs/git/chat）。 */
+    caps: deviceCapsSchema.optional(),
+    /** broker hello 上报的 tailnet 身份；未入网或旧 broker 时省略。 */
+    tailnet: tailnetInfoSchema.optional(),
+    /** broker 上报的三引擎安装状态；旧 broker 省略。 */
+    engines: engineStatusMapSchema.optional(),
+  })
+  .strict()
+
+export type DeviceSummary = z.infer<typeof deviceSummarySchema>
+
+/** 项目 = 设备 + 文件夹绝对路径（v2 项目工作区；GET /api/projects 与 /ws/ui 推送共用）。 */
+export const projectSchema = z
+  .object({
+    deviceId: nonEmptyStringSchema,
+    /** 规范化绝对路径：已去尾部 `/`（根 `/` 保留），`~` 不展开。 */
+    path: nonEmptyStringSchema,
+    addedAt: timestampSchema,
+  })
+  .strict()
+
+export type Project = z.infer<typeof projectSchema>

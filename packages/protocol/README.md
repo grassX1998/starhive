@@ -512,10 +512,17 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
   - 模型只能从本对话的 magpie 目录里选。
 
 ### V6 目录与模型
-- `chat.catalog{chatId}` 返回：
-  - `{configRev, features[], commands[], models[], current, agents[], skills[], mcp[]}`（每项字段同 r1）；
+- `chat.catalog{chatId}` 返回 `chatCatalogResponseSchema`：
+  - `configRev`、`features[]`；
+  - `commands[{name, description?, source?:'builtin'|'project'|'skill'|'server'|'client', args?}]`，已排除 `CHAT_COMMAND_DENYLIST` 和终端专属命令；
+  - `models[{id, label?, note?, thinking?, efforts?, variants?, contextWindow?, default?}]`，其中 `default` 由 `defaultModels` 推导，仅供展示；
+  - `current{model, variant?, effort?, thinking?, agent?, mode?}`；
+  - `agents[{name, description?, mode?}]`：OpenCode 的自定义 primary agent 不带 `mode`；
+  - `skills[{name, description?, source?}]`；
+  - `mcp[{name, state:'connected'|'pending'|'failed'|'disabled', tools?, error?}]`：`needs-auth` 不对外公布（不做 OAuth），映射为 `failed` 并在 `error` 说明。
   - 只公布锁定版本验证过的组合（effort/thinking/variant、MCP 动作等）；
   - 事件 `catalog_changed{}` 提示 Web 重新拉取。
+- `chat.mcp{chatId, op:'status'|'toggle'|'reconnect', name?, enabled?}`：Claude 对应 `mcp_status` / `mcp_toggle` / `mcp_reconnect`；OpenCode 的 toggle 对应 connect/disconnect，reconnect 是 disconnect 后再 connect。
 - `chat.setModel`：失败时不改 current；运行中提交的，下一轮起生效。
 - `chat.setMode`：v3 下放开运行中切换，按引擎能力公布：
   - Claude `set_permission_mode` 即时生效；
@@ -537,7 +544,20 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
   - OpenCode 按 shell 字节 cursor 读取；
   - Claude 只有后台任务 `get_task_output` 的尾部，标记为受限；
   - 补不回来的瞬时输出给出受限提示，不伪造完整输出。
-- `todo`、`usage`、`compaction`、`revert_state{staged, version, messageId?, files?}`、`notice{level, code, message}`：形状同 r1。
+- 其余事件（形状以 `chat.ts` 为准）：
+  - `todo{items:[{id?, text, status:'pending'|'in_progress'|'completed'|'cancelled'}]}`；
+  - `usage{turn?, context?, costUsd?, model?}`；
+  - `compaction{phase:'started'|'completed'|'failed', trigger:'auto'|'manual', preTokens?}`；
+  - `revert_state{staged, version, messageId?, files?}`；
+  - `notice{level, code, message}`；
+  - `model_changed{model, variant?, effort?, thinking?}`；
+  - 队列项状态：`queued|sending|delivered|cancelled|failed`。
+- **类型分层**（实现约定）：
+  - `ChatEvent`（`chatEventSchemaV2`）保持 v2 类型面，旧组件的穷尽 switch 不受影响；
+  - `ChatStreamEvent`（`chatStreamEventSchema`）是 v2+v3 的完整联合；
+  - `chatEventSchema` 在运行时接受 v3，但类型面仍是 v2；
+  - 新代码改用 `ChatStreamEvent`；
+  - snapshot 分为 `chatSnapshotEventSchema`（v2）和 `chatSnapshotEventV3Schema`。
 - usage 口径：
   - Claude：单轮用 `result.usage`，累计费用用 `total_cost_usd`，上下文用轮末一次 `get_context_usage{detail:'summary'}`；
   - OpenCode：取有效边界内最近一个 assistant 步骤的用量，除以该步模型的上限，上限未知时不给百分比。
