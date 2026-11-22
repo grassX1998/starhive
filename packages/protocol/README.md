@@ -582,6 +582,21 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
 - **第二批**：问题卡；单次提案的接受和拒绝（编辑后接受要等探针）；模型目录和 setModel；Claude 排队加立即发送、OpenCode 排队和插话；命令发现与执行端校验。每项都要用原生结果、文件最终字节、断线重试、双窗口竞争做验收。
 - **第三批**：OpenCode 家族存储，然后 fork、rewindFiles、revert（stage/clear/commit）、组合回退、queue replace、计划批准。每一项各自通过失败路径测试后再放行。
 
+### V12 探针定稿（238de95，`.tmp/engine-probes/*.json`，覆盖上文对应「待探针」条款）
+- **计划正文**（V4）：plan 模式下，CLI 在注入消息里指定计划文件 `<CLAUDE_CONFIG_DIR>/plans/<name>.md`；写这个文件不经过 `can_use_tool`。之后 ExitPlanMode 的 `can_use_tool.input` 带 `{plan, planFilePath}`，没有计划文件时为 `{}`。
+  - 正文直接用 `input.plan` 冻结成 blob，以 `planFilePath` 和本轮 Write 记录做归属校验，不读「最近写入的文件」。
+  - `input:{}` 时退回普通权限卡。
+  - 批准时带 `updatedInput.plan` 会改写计划文件，并记 `planWasEdited`。这是「编辑计划后批准」的原生通道，可以公布。
+- **Edit 陈旧写**（V4）：审批期间文件被外部改动，导致 `old_string` 不再匹配时，CLI 拒绝执行（`String not found in file`），文件保持外部内容。所以 Edit 的 `editable`（改 `new_string`）可以开放。
+  - **Write 没有陈旧写保护**：目标文件在审批期间被外部创建或修改，照样会被覆盖。因此 Write 提案在 host 回传 allow 前必须再比对一次底稿（`baseState`、哈希），变了就作废并重新提案。这一步只缩小窗口、不能完全消除，`editable` 依然开放，在卡片上说明这一点。
+- **运行中切模式**（V6）：Claude `set_permission_mode` 在等待审批和流式输出期间都即时生效，后续工具按新模式处理 → v3 允许运行中切换。
+- **`@path` 展开**（V5）：Claude CLI 会把 `@file` 和 `@file#Lx-y` 展开成 Read 结果注入给模型 → Claude 的 `mentions` 就以 `@path[#Lx-y]` 文本形式发出，不设 `client_composed`。
+- **排队取消**（V5）：`init.capabilities` 含 `interrupt_cancel_queued_v1`。`cancel_async_message{message_uuid}` 可以取消单个排队项，`interrupt{cancel_queued:true}` 停止当前轮并取消全部排队，两者的生命周期都是 `queued → cancelled` → Claude 的 `queueEdit.cancel` 可以公布。
+- **OpenCode revert**（V9）：
+  - 非 git 目录 stage 返回 `files:[]`，文件不变 → host 以「cwd 不是 git 仓库」判定，发 `notice{code:'revert_files_unsupported'}`，只回退对话。
+  - stage 之后发的下一条 prompt（包括被并入当前轮的插话）会让回退定稿，被回退的消息永久消失，不产生 git 提交 → 印证了 V1 `revertVersion` 前置条件的必要性；stage 期间 queue 和 steer 也受同一约束。
+- **OpenCode 表单**（V4）：表单输出强制 `value := label`，模型给的 value 会被丢弃 → `question_req.options[].value` 取表单的 value（即 label），回复用它。
+
 ## 脚本
 
 ```bash
