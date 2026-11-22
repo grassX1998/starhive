@@ -284,7 +284,7 @@ describe('codex 引擎适配器', () => {
       { kind: 'file', path: 'src/app.ts' },
       { kind: 'selection', path: 'src/app.ts', startLine: 2, endLine: 4, text: 'const x = 1' },
     ]
-    await adapter.send('stream', attachments)
+    await adapter.send({ text: 'stream', attachments: attachments })
     const events = await eventCursor(adapter).until('turn_finished')
 
     expect(findEvent(events, 'turn_started')).toEqual({ type: 'turn_started', turnId: 'turn-1' })
@@ -354,7 +354,7 @@ describe('codex 引擎适配器', () => {
     for (const [decision, expected] of cases) {
       const context = await newFakeContext()
       const adapter = await startAdapter(context, 'auto')
-      await adapter.send('approval', [])
+      await adapter.send({ text: 'approval', attachments: [] })
       const cursor = eventCursor(adapter)
       const events = await cursor.until('approval')
       const approval = findEvent(events, 'approval')
@@ -381,7 +381,7 @@ describe('codex 引擎适配器', () => {
   it('文件审批：kind=file，session 应答 acceptForSession', async () => {
     const context = await newFakeContext()
     const adapter = await startAdapter(context, 'auto')
-    await adapter.send('file-approval', [])
+    await adapter.send({ text: 'file-approval', attachments: [] })
     const cursor = eventCursor(adapter)
     const events = await cursor.until('approval')
     const approval = findEvent(events, 'approval')
@@ -405,7 +405,7 @@ describe('codex 引擎适配器', () => {
   it('serverRequest/resolved → approval_cancelled，之后 answer 报错', async () => {
     const context = await newFakeContext()
     const adapter = await startAdapter(context, 'auto')
-    await adapter.send('resolved', [])
+    await adapter.send({ text: 'resolved', attachments: [] })
     const cursor = eventCursor(adapter)
     const events = await cursor.until('approval_cancelled')
     const approval = findEvent(events, 'approval')
@@ -422,7 +422,7 @@ describe('codex 引擎适配器', () => {
     const adapter = await startAdapter(context, 'full-access')
     const cursor = eventCursor(adapter)
 
-    await adapter.send('early-complete', [])
+    await adapter.send({ text: 'early-complete', attachments: [] })
     const first = await cursor.until('turn_finished')
     // turn_started 必须先于本轮其他事件发出（即使通知早于 turn/start 响应）。
     const turnEvents = first.filter(event => event.type !== 'engine_session')
@@ -431,7 +431,7 @@ describe('codex 引擎适配器', () => {
     expect(findEvent(first, 'turn_finished')).toMatchObject({ state: 'completed', turnId: 'turn-1' })
 
     // 若残留 activeTurnId，这里会抛出「already has an active turn」。
-    await adapter.send('stream', [])
+    await adapter.send({ text: 'stream', attachments: [] })
     const second = await cursor.until('turn_finished')
     expect(findEvent(second, 'turn_finished')).toMatchObject({ state: 'completed', turnId: 'turn-2' })
   })
@@ -442,11 +442,11 @@ describe('codex 引擎适配器', () => {
     const cursor = eventCursor(adapter)
 
     await adapter.setMode('read-only')
-    await adapter.send('stream', [])
+    await adapter.send({ text: 'stream', attachments: [] })
     await cursor.until('turn_finished')
 
     await adapter.setMode('auto')
-    await adapter.send('hold', [])
+    await adapter.send({ text: 'hold', attachments: [] })
     await cursor.until('turn_started')
     await adapter.interrupt()
     const interrupted = await cursor.until('turn_finished')
@@ -477,7 +477,7 @@ describe('codex 引擎适配器', () => {
   it('失败轮次先发脱敏 error；进程异常退出先发脱敏 error 再发 exited', async () => {
     const failed = await newFakeContext()
     const failedAdapter = await startAdapter(failed, 'full-access')
-    await failedAdapter.send('fail', [])
+    await failedAdapter.send({ text: 'fail', attachments: [] })
     const failedEvents = await eventCursor(failedAdapter).until('turn_finished')
     const error = findEvent(failedEvents, 'error')
     expect(error).toMatchObject({ kind: 'auth' })
@@ -487,7 +487,7 @@ describe('codex 引擎适配器', () => {
 
     const crashed = await newFakeContext()
     const crashedAdapter = await startAdapter(crashed, 'full-access')
-    await crashedAdapter.send('crash', [])
+    await crashedAdapter.send({ text: 'crash', attachments: [] })
     const crashEvents = await eventCursor(crashedAdapter).until('exited')
     const crashError = findEvent(crashEvents, 'error')
     expect(crashError).toMatchObject({ kind: 'engine' })

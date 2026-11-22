@@ -1,6 +1,5 @@
 import type {
   ChatApprovalDecision,
-  ChatApprovalKind,
   ChatAttachment,
   ChatBlobRef,
   ChatCatalogAgent,
@@ -11,16 +10,21 @@ import type {
   ChatCatalogModel,
   ChatCatalogSkill,
   ChatEngine,
+  ChatInteractionRequestKind,
+  ChatMention,
   ChatMode,
   ChatModelState,
+  ChatQuestion,
   ChatQueueState,
   ChatRevertState,
+  ChatSendDelivery,
   ChatTodoItem,
   ChatTodoState,
   ChatToolDetail,
   ChatToolStatus,
   ChatTurnReason,
   ChatUsageState,
+  ModelEntry,
 } from '@starhive/protocol'
 
 /**
@@ -54,6 +58,13 @@ export interface EngineRuntime {
   env: Record<string, string>
   /** 各引擎默认模型（magpie 别名，如 `group/main`）；未配置则交给引擎默认。 */
   model?: string
+  /**
+   * chat.v3 / agentConfig.v2（V7）：本对话绑定的模型目录，取自该对话 `meta.configRev`
+   * 对应的 `ModelService.models[engine]`。空/缺省表示只公布默认模型。
+   * 默认模型仍只由 `model`（defaultModels）决定，本字段只供 `chat.catalog.models` 展示与
+   * `chat.setModel` 白名单校验。
+   */
+  models?: ModelEntry[]
 }
 
 export type EngineRuntimeUnavailable =
@@ -113,7 +124,8 @@ export interface EngineStartOptions {
  *   `CHAT_CATALOG_FEATURES`（第一批候选：usage / todo / compaction / toolOutput /
  *   reasoningEnd / subagents / mcpStatus / skills）。host 会再与已知名取交集，
  *   Web 不得按引擎名推断能力。
- * - `models` 第一批不使用：默认模型只由运行时 `defaultModels` 决定。
+ * - `models` 不由 adapter 提供：默认模型只由运行时 `defaultModels` 推导，可选目录由
+ *   `EngineRuntime.models`（agentConfig.v2）提供（host 合成 catalog.models）。
  * - `mcp.state` 不公布 `needs-auth`（不做 OAuth），映射为 `failed` 并在 `error` 说明。
  */
 export interface AdapterCatalog {
@@ -124,6 +136,101 @@ export interface AdapterCatalog {
   agents?: ChatCatalogAgent[]
   skills?: ChatCatalogSkill[]
   mcp?: ChatCatalogMcp[]
+}
+
+// ---------------------------------------------------------------------------
+// 第二批：交互确认、输入、模型与队列
+// ---------------------------------------------------------------------------
+
+/**
+ * V4 适配器确认语义的分类错误：host 据此决定「恢复 pending 可重试」还是「记 expired」。
+ *
+ * - `not-sent`：确定未发出（写入/连接在发送前失败）→ host 恢复 pending，用户可重试。
+ * - `unknown`：可能已送达（发送后才出错）→ host 记 `expired`、note「结果未知」，不自动重发。
+ *
+ * 适配器抛出的其他错误一律按 `unknown` 处理（宁可让用户重问，也不自动重发）。
+ * 各引擎口径：Claude `control_response` 写入 stdin 的回调成功即送达、回调报错算未发出；
+ * OpenCode HTTP 2xx 算送达、连接在发送前被拒算未发出、其余网络错误算结果未知。
+ */
+export class AdapterConfirmError extends Error {
+  readonly delivery: 'not-sent' | 'unknown'
+
+  constructor(delivery: 'not-sent' | 'unknown', message: string) {
+    super(message)
+    this.name = 'AdapterConfirmError'
+    this.delivery = delivery
+  }
+}
+
+/**
+ * v3 `chat.send` 归一化后的结构化输入（V5）。
+ *
+ * - `text`：prompt 正文；command/shell 时为空串（真实载荷见 `command` / `shell`）。
+ *   旧适配器只读 `text` + `attachments`，自定义输入由 host 先按能力门控，不会流到旧适配器。
+ * - `command` / `shell` 与 `text` 互斥由 host 保证；适配器只处理自己声明支持的一种。
+ */
+export interface SendPayload {
+  text: string
+  attachments?: ChatAttachment[]
+  mentions?: ChatMention[]
+  delivery?: ChatSendDelivery
+  clientMessageId?: string
+  /** 归一化命令输入（已过 host 的 denylist 与类型化 op 校验）。 */
+  command?: { name: string; args?: string }
+  /** 归一化 shell 输入（仅声明支持 `shell` 的适配器会收到）。 */
+  shell?: { command: string }
+}
+
+/** V4 `answer` 的补充信息：编辑后接受的正文，或拒绝批注。 */
+export interface AnswerExtra {
+  /** 编辑后接受（仅 `editable: true` 的提案）时的新正文。 */
+  editedText?: string
+  /** 拒绝理由 / 批注；批准时的批注不承诺送达模型。 */
+  message?: string
+}
+
+/** V4 问题卡的回答（`answerQuestion` 入参）。取消时 answers 缺省。 */
+export interface AdapterQuestionAnswer {
+  status: 'answered' | 'cancelled'
+  answers?: Record<string, string[]>
+}
+
+/** V6 `chat.setModel` 的适配器入参（已过 host 的目录白名单校验）。 */
+export interface SetModelRequest {
+  model: string
+  variant?: string
+  effort?: string
+  thinking?: boolean
+}
+
+/** V5 `chat.queueEdit` 的适配器入参（已过 host 的版本与能力校验）。 */
+export interface QueueEditRequest {
+  clientMessageId: string
+  version: number
+  op: 'cancel' | 'steer' | 'replace'
+  text?: string
+}
+
+/**
+ * 编辑提案的原始描述（V4）。adapter 把引擎原生的 Edit/Write 参数归一化成它；
+ * host 负责生成 `proposalId`、把完整 `patch` 存 blob 填 `patchRef`，并保存底稿状态与哈希。
+ *
+ * - `patch` 可选：过大时省略，Web 走 `git.diffBase` 取全文；`preview` 有界展示。
+ * - `baseState` / `baseHash` 是 host 判断「底稿是否已变化」的依据；`present` 时应给 `baseHash`
+ *   （缺省时 host 在收到审批时读盘补齐）。
+ * - `editable` 只有锁定版本探针证明陈旧写保护后才可为 true（V12）。
+ */
+export interface AdapterApprovalProposal {
+  path: string
+  /** 原生工具名；Edit 只允许改 new_string，Write 只允许改 content（由适配器锁定）。 */
+  tool: string
+  added: number
+  removed: number
+  patch?: string
+  preview?: string
+  baseState: 'absent' | 'present'
+  baseHash?: string
+  editable: boolean
 }
 
 /**
@@ -166,15 +273,34 @@ export type AdapterEvent =
       type: 'approval'
       /** adapter 内部用于回答原生请求的引用；host 另生成对外的 requestId。 */
       nativeRef: string
-      kind: ChatApprovalKind
+      /** chat.v3 第二批允许 `edit`（计划 `plan` 留第三批）。 */
+      kind: ChatInteractionRequestKind
       tool: string
       summary: string
       target?: string
       command?: string
       choices: ChatApprovalDecision[]
+      /**
+       * chat.v3 第二批：kind='edit' 时提供的提案描述；host 生成 proposalId / patchRef。
+       * kind!=='edit' 时忽略。
+       */
+      proposal?: AdapterApprovalProposal
     }
   /** 引擎侧取消/失效了某个原生审批（例如 Codex serverRequest/resolved、中断）。 */
   | { type: 'approval_cancelled'; nativeRef: string }
+  /**
+   * chat.v3 第二批：引擎提问（V4）。host 生成 requestId、校验 8 KiB 预算后转
+   * `question_req`；超限时取消原生请求并写有界 `notice`。
+   */
+  | {
+      type: 'question'
+      nativeRef: string
+      /** 问题归属的 session（子会话下钻时用于路由回所属 session）。 */
+      ownerRef: string
+      questions: ChatQuestion[]
+    }
+  /** 引擎侧取消/失效了一个原生问题请求（中断、表单关闭等）。 */
+  | { type: 'question_cancelled'; nativeRef: string }
   | { type: 'assistant_message'; text: string }
   /** 待办列表（Claude TodoWrite / OpenCode todowrite）；每次全量替换。 */
   | { type: 'todo'; items: ChatTodoItem[] }
@@ -212,12 +338,45 @@ export interface EngineAdapter {
   /** 启动（或恢复）引擎会话；之后事件经 `events` 推送。 */
   start(options: EngineStartOptions): Promise<void>
   events(): AsyncIterable<AdapterEvent>
-  send(text: string, attachments: ChatAttachment[]): Promise<void>
+  /**
+   * 发送（V5）。host 已按目录/能力做门控：`command` / `shell` / `mentions` / `delivery`
+   * 只会在适配器声明对应 catalog feature 后出现；普通 prompt 的首字符 `/`/`!` 已按纯文本处理。
+   * 适配器负责把它映射到引擎原生输入（Claude stream-json / OpenCode prompt / Codex turn）。
+   */
+  send(payload: SendPayload): Promise<void>
   interrupt(): Promise<void>
-  /** 只在空闲时调用（host 保证）。 */
+  /** 只在空闲时调用（v2）；v3 允许运行中切换，按适配器原生语义即时或下一轮生效。 */
   setMode(mode: ChatMode): Promise<void>
-  /** 回答原生审批；adapter 负责把 once/session/reject 映射为引擎原生决定。 */
-  answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void>
+  /**
+   * 回答原生审批；adapter 负责把 once/session/reject 映射为引擎原生决定。
+   * `extra.editedText` 用于编辑后接受（构造 updatedInput），`extra.message` 为拒绝批注。
+   *
+   * 确认语义（V4）：确定未发出时抛 `AdapterConfirmError('not-sent', ...)`；发送后才出错时
+   * 抛 `AdapterConfirmError('unknown', ...)`。host 据此决定恢复 pending 还是记 expired。
+   */
+  answer(nativeRef: string, decision: ChatApprovalDecision, extra?: AnswerExtra): Promise<void>
+  /**
+   * 可选（第二批）：回答引擎问题卡（V4）。未实现时 host 不公布 `question` 能力，
+   * 收到 adapter 的 `question` 事件也只按「不支持」取消原生请求并写 notice。
+   * 取消（用户点取消或 host 超限拒绝）时 `status: 'cancelled'`。
+   */
+  answerQuestion?(nativeRef: string, response: AdapterQuestionAnswer): Promise<void>
+  /**
+   * 可选（第二批）：切换模型（V6）。host 已校验目标在本对话目录内；失败时抛错即可，
+   * host 不会改动 current。运行中调用按适配器语义下一轮生效。
+   */
+  setModel?(req: SetModelRequest): Promise<void>
+  /**
+   * 可选（第二批）：编辑排队项（V5）。host 已校验 clientMessageId、version 与 op 能力。
+   * `replace` 目前只在适配器明确支持时才会被转发（第三批）。
+   */
+  queueEdit?(req: QueueEditRequest): Promise<void>
+  /**
+   * 可选：底稿变化后重新生成编辑提案（V4）。返回新提案则 host 用新 requestId/proposalId
+   * 重新发起审批；返回 null 或未实现时 host 将旧请求记为 expired（note「文件已变化」）
+   * 并写 notice，不自动重发。
+   */
+  repropose?(nativeRef: string): Promise<AdapterApprovalProposal | null>
   /**
    * 可选：返回当前 catalog 片段；host 在 `chat.catalog` 时调用并合成响应。
    * 变化时也可以推 `{type:'catalog'}` 事件通知 host 发 `catalog_changed`。

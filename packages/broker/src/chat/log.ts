@@ -13,6 +13,7 @@ import {
   chatApprovalRequestEventAnySchema,
   chatMessageSchema,
   chatModeSchema,
+  chatQuestionRequestEventSchema,
   chatStreamEventSchema,
   chatTodoSnapshotSchema,
   chatTurnStateSchema,
@@ -56,6 +57,7 @@ export const CHAT_SNAPSHOT_MAX_MESSAGES = 200
 
 export type ChatApprovalRequestEvent = Extract<ChatStreamEvent, { type: 'approval_req' }>
 export type ChatApprovalResponseEvent = Extract<ChatStreamEvent, { type: 'approval_res' }>
+export type ChatQuestionRequestEvent = Extract<ChatStreamEvent, { type: 'question_req' }>
 
 export interface ChatHostInstanceRecord {
   instance: string
@@ -449,6 +451,19 @@ function parseSnapshotLoose(value: unknown): ChatSnapshotEvent | null {
     filtered = true
   }
 
+  const questions: ChatQuestionRequestEvent[] = []
+  if (Array.isArray(record.questions)) {
+    for (const item of record.questions) {
+      const parsed = chatQuestionRequestEventSchema.safeParse(item)
+      if (parsed.success) {
+        if (questions.length < MAX_PENDING_APPROVALS) questions.push(parsed.data)
+        else filtered = true
+      } else {
+        filtered = true
+      }
+    }
+  }
+
   const turnState = chatTurnStateSchema.safeParse(record.turnState)
   const mode = chatModeSchema.safeParse(record.mode)
   const snapshot: ChatSnapshotEvent = {
@@ -460,6 +475,7 @@ function parseSnapshotLoose(value: unknown): ChatSnapshotEvent | null {
     mode: mode.success ? mode.data : 'default',
     truncated: typeof record.truncated === 'boolean' ? record.truncated || filtered : filtered,
   }
+  if (questions.length > 0) snapshot.questions = questions
   const draft = parseDraftLoose(record.draft)
   if (draft !== undefined) snapshot.draft = draft
   const todo = chatTodoSnapshotSchema.safeParse(record.todo)
@@ -523,6 +539,8 @@ export async function chatLogSize(root: string, chatId: string): Promise<number>
 export interface ReconstructedChat {
   messages: ChatMessage[]
   pending: Map<string, ChatApprovalRequestEvent>
+  /** chat.v3 第二批：未回答的问题卡（V4）。 */
+  questions: Map<string, ChatQuestionRequestEvent>
   turnState: ChatTurnState
   turnId?: string
   mode: ChatMode
@@ -575,6 +593,13 @@ export function applyChatStateEvent(state: ReconstructedChat, event: ChatStreamE
     }
     case 'approval_res':
       state.pending.delete(event.requestId)
+      break
+    case 'question_req':
+      state.questions.set(event.requestId, event)
+      state.approvalPrefixes.add(event.requestId.slice(0, 8))
+      break
+    case 'question_res':
+      state.questions.delete(event.requestId)
       break
     case 'turn_state':
       state.turnState = event.state
@@ -641,6 +666,7 @@ export function reconstructChat(
   const state: ReconstructedChat = {
     messages: snapshot === null ? [] : [...snapshot.messages],
     pending: new Map<string, ChatApprovalRequestEvent>(),
+    questions: new Map<string, ChatQuestionRequestEvent>(),
     turnState: snapshot?.turnState ?? 'idle',
     turnId: snapshot?.draft?.turnId,
     mode: snapshot?.mode ?? meta.mode,
@@ -655,6 +681,10 @@ export function reconstructChat(
     for (const request of snapshot.pending) {
       state.pending.set(request.requestId, request)
       state.approvalPrefixes.add(request.requestId.slice(0, 8))
+    }
+    for (const question of snapshot.questions ?? []) {
+      state.questions.set(question.requestId, question)
+      state.approvalPrefixes.add(question.requestId.slice(0, 8))
     }
     // 快照里的状态分区去掉 truncated 标记后作为当前值。
     if (snapshot.todo !== undefined) {
@@ -726,7 +756,9 @@ export async function loadChatState(
 export function collectApprovalPrefixes(events: readonly LoggedChatEvent[]): Set<string> {
   const prefixes = new Set<string>()
   for (const { event } of events) {
-    if (event.type === 'approval_req') prefixes.add(event.requestId.slice(0, 8))
+    if (event.type === 'approval_req' || event.type === 'question_req') {
+      prefixes.add(event.requestId.slice(0, 8))
+    }
   }
   return prefixes
 }
@@ -798,6 +830,7 @@ export function buildChatSnapshot(
     ...(state.queue !== undefined ? { queue: state.queue } : {}),
     ...(state.model !== undefined ? { model: state.model } : {}),
     ...(state.revert !== undefined ? { revert: state.revert } : {}),
+    ...(state.questions.size > 0 ? { questions: [...state.questions.values()] } : {}),
   })
   if (!result.ok) throw new Error(`build chat snapshot failed: ${result.error.message}`)
   const event = result.frame.event as ChatSnapshotEvent

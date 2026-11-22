@@ -18,6 +18,7 @@ import {
   parseBrokerResponse,
   parseFeatureHeader,
   projectChatFrameToV2,
+  projectEffectiveAgentConfigWithoutModels,
   protocolError,
   type BrokerEvtBody,
   type BrokerEvtOp,
@@ -578,7 +579,7 @@ export class BrokerClient {
   /** 升级握手请求的候选特性。chat.v2 只在本 broker 具备 chat 能力时请求。 */
   private requestedFeatures(): BrokerFeature[] {
     const features: BrokerFeature[] = []
-    if (this.agentConfig !== null) features.push('agentConfig.v1')
+    if (this.agentConfig !== null) features.push('agentConfig.v1', 'agentConfig.v2')
     if (this.engines !== null) features.push('engines.v1')
     if (this.chatSupported && this.chat !== null) {
       features.push('chat.v2', 'chat.v3', 'chat.images.v1')
@@ -1229,10 +1230,15 @@ export class BrokerClient {
         this.requireFeature('agentConfig.v1')
         const agentConfig = this.requireAgentConfig()
         const body = frame.body
+        // V7：未协商 agentConfig.v2 的 broker 投影掉模型目录（默认模型不受影响）。
+        const appliedBody =
+          this.hasFeature('agentConfig.v2') || body.config.model === null
+            ? body
+            : { ...body, config: projectEffectiveAgentConfigWithoutModels(body.config) }
         // ACK 先回，实际应用（含 blob 拉取与渲染）在后台完成，结果经 applied 事件上报。
         setImmediate(() => {
           void agentConfig
-            .apply(body)
+            .apply(appliedBody)
             .then(applied => {
               if (this.hasFeature('agentConfig.v1')) {
                 this.sendEvent('agentConfig.applied', applied)
@@ -1267,7 +1273,11 @@ export class BrokerClient {
           }
           // v3 专属 op 只在本次连接协商 chat.v3 后可用（gateway 正常不会转发）。
           if (
-            (frame.op === 'chat.catalog' || frame.op === 'chat.blobGet') &&
+            (frame.op === 'chat.catalog' ||
+              frame.op === 'chat.blobGet' ||
+              frame.op === 'chat.answer' ||
+              frame.op === 'chat.setModel' ||
+              frame.op === 'chat.queueEdit') &&
             !this.hasFeature('chat.v3')
           ) {
             throw new BrokerRequestError(

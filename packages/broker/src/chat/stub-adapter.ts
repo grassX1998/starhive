@@ -1,12 +1,22 @@
 import type {
   ChatApprovalDecision,
-  ChatAttachment,
   ChatEngine,
   ChatMode,
+  ChatQueueItem,
 } from '@starhive/protocol'
 
 import { AsyncQueue } from './async-queue.js'
-import type { AdapterCatalog, AdapterEvent, EngineAdapter, EngineStartOptions } from './contracts.js'
+import type {
+  AdapterApprovalProposal,
+  AdapterCatalog,
+  AdapterEvent,
+  AdapterQuestionAnswer,
+  EngineAdapter,
+  EngineStartOptions,
+  QueueEditRequest,
+  SendPayload,
+  SetModelRequest,
+} from './contracts.js'
 
 interface StubTurn {
   id: string
@@ -23,7 +33,9 @@ interface StubTurn {
  * 2. 发一个工具调用（running）与文件 diff；
  * 3. 请求一次审批（once/session/reject），等 `answer` 后补 tool_call 结果、
  *    assistant_message 与 turn_finished；
- * 4. 文本含 `exit` 时在流式输出后直接发 `exited`。
+ * 4. 文本含 `exit` 时在流式输出后直接发 `exited`；
+ * 5. chat.v3 第二批：文本含 `question` 时发问题卡；含 `edit` 时发编辑提案；
+ *    command / shell / delivery 输入走确定性短路径，供 host/manager 端到端测试。
  *
  * 中断会把当前审批记为 approval_cancelled 并结束本轮（interrupted）。
  */
@@ -36,6 +48,16 @@ export class StubEngineAdapter implements EngineAdapter {
   private turnCounter = 0
   private turn: StubTurn | null = null
   private closed = false
+  private lastProposal: AdapterApprovalProposal | null = null
+  private queueItems: ChatQueueItem[] = []
+
+  /** 测试断言用：适配器收到的第二批操作。 */
+  readonly received: {
+    setModel: SetModelRequest[]
+    queueEdit: QueueEditRequest[]
+    answers: Array<{ nativeRef: string; response: AdapterQuestionAnswer }>
+    send: SendPayload[]
+  } = { setModel: [], queueEdit: [], answers: [], send: [] }
 
   constructor(engine: ChatEngine) {
     this.engine = engine
@@ -51,13 +73,110 @@ export class StubEngineAdapter implements EngineAdapter {
     return this.queue.iterator()
   }
 
-  async send(text: string, attachments: ChatAttachment[]): Promise<void> {
+  async send(payload: SendPayload): Promise<void> {
     if (this.closed) throw new Error('stub adapter is closed')
     if (this.turn !== null) throw new Error('stub adapter already has an active turn')
+    this.received.send.push(payload)
+
+    const text = payload.text
+    const attachments = payload.attachments ?? []
+
+    if (payload.command !== undefined) {
+      const id = `turn-${++this.turnCounter}`
+      this.queue.push({ type: 'turn_started', turnId: id })
+      this.queue.push({
+        type: 'assistant_message',
+        text: `执行命令 /${payload.command.name}${payload.command.args !== undefined ? ` ${payload.command.args}` : ''}`,
+      })
+      this.queue.push({ type: 'turn_finished', turnId: id, state: 'completed' })
+      return
+    }
+    if (payload.shell !== undefined) {
+      const id = `turn-${++this.turnCounter}`
+      this.queue.push({ type: 'turn_started', turnId: id })
+      this.queue.push({ type: 'assistant_message', text: `执行 shell：${payload.shell.command}` })
+      this.queue.push({ type: 'turn_finished', turnId: id, state: 'completed' })
+      return
+    }
+    if (payload.delivery !== undefined) {
+      // 排队/插话：发一条排队项，供 host 维护 snapshot.queue 与 queueEdit 测试。
+      const clientMessageId = payload.clientMessageId ?? `q-${++this.turnCounter}`
+      this.queueItems = [
+        {
+          clientMessageId,
+          preview: text.slice(0, 500),
+          delivery: payload.delivery,
+          state: 'queued',
+          version: 1,
+          actions: ['cancel', 'steer'],
+        },
+      ]
+      this.queue.push({ type: 'queue', items: this.queueItems })
+      return
+    }
 
     const id = `turn-${++this.turnCounter}`
     const nativeRef = `native-${id}`
     this.queue.push({ type: 'turn_started', turnId: id })
+
+    if (/(^|\s)question(\s|$)/i.test(text)) {
+      this.queue.push({
+        type: 'question',
+        nativeRef,
+        ownerRef: `owner-${this.engine}`,
+        questions: [
+          {
+            key: 'q1',
+            header: '选择',
+            question: '请选择',
+            multiSelect: false,
+            allowOther: false,
+            required: true,
+            options: [
+              { value: 'a', label: 'A' },
+              { value: 'b', label: 'B' },
+            ],
+          },
+          {
+            key: 'q2',
+            header: '补充',
+            question: '补充说明（可选）',
+            multiSelect: false,
+            allowOther: true,
+            required: false,
+            options: [],
+          },
+        ],
+      })
+      this.turn = { id, text, nativeRef, approved: false }
+      return
+    }
+    if (/(^|\s)edit(\s|$)/i.test(text)) {
+      const proposal: AdapterApprovalProposal = {
+        path: 'stub-edit.txt',
+        tool: 'Edit',
+        added: 1,
+        removed: 0,
+        patch: '+new line\n',
+        preview: '+new line',
+        baseState: 'absent',
+        editable: true,
+      }
+      this.lastProposal = proposal
+      this.queue.push({
+        type: 'approval',
+        nativeRef,
+        kind: 'edit',
+        tool: 'Edit',
+        summary: '修改文件 stub-edit.txt',
+        target: proposal.path,
+        choices: ['once', 'reject'],
+        proposal,
+      })
+      this.turn = { id, text, nativeRef, approved: false }
+      return
+    }
+
     this.queue.push({ type: 'reasoning_delta', text: `模式 ${this.mode}：分析请求。` })
     const reply = `收到：${text}`
     for (const chunk of chunkText(reply)) {
@@ -110,6 +229,7 @@ export class StubEngineAdapter implements EngineAdapter {
     const turn = this.turn
     if (turn === null) return
     this.queue.push({ type: 'approval_cancelled', nativeRef: turn.nativeRef })
+    this.queue.push({ type: 'question_cancelled', nativeRef: turn.nativeRef })
     this.queue.push({
       type: 'turn_finished',
       turnId: turn.id,
@@ -124,7 +244,7 @@ export class StubEngineAdapter implements EngineAdapter {
   }
 
   /**
-   * stub 的 catalog：覆盖 denylist 与终端专属命令过滤、状态类 features。
+   * stub 的 catalog：覆盖 denylist 与终端专属命令过滤、状态类与第二批能力。
    * 真实引擎 adapter 由各自车道实现同名可选方法。
    */
   async catalog(): Promise<AdapterCatalog> {
@@ -138,6 +258,17 @@ export class StubEngineAdapter implements EngineAdapter {
         'subagents',
         'mcpStatus',
         'skills',
+        'question',
+        'proposalReview',
+        'proposalEdit',
+        'queue',
+        'queueCancel',
+        'steer',
+        'interrupt',
+        'setModel',
+        'commands',
+        'shell',
+        'mentions',
       ],
       commands: [
         { name: 'help', description: '显示可用命令', source: 'builtin' },
@@ -151,7 +282,11 @@ export class StubEngineAdapter implements EngineAdapter {
     }
   }
 
-  async answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void> {
+  async answer(
+    nativeRef: string,
+    decision: ChatApprovalDecision,
+    extra?: { editedText?: string; message?: string },
+  ): Promise<void> {
     const turn = this.turn
     if (turn === null || turn.nativeRef !== nativeRef) {
       throw new Error(`stub adapter has no pending approval ${nativeRef}`)
@@ -164,11 +299,13 @@ export class StubEngineAdapter implements EngineAdapter {
       name: 'bash',
       status: rejected ? 'failed' : 'succeeded',
       summary: rejected ? '已拒绝命令' : `命令完成：echo ${turn.text}`,
-      output: rejected ? undefined : turn.text,
+      output: rejected ? undefined : (extra?.editedText ?? turn.text),
     })
     this.queue.push({
       type: 'assistant_message',
-      text: rejected ? '已拒绝该操作。' : `已完成：${turn.text}`,
+      text: rejected
+        ? `已拒绝该操作。${extra?.message ?? ''}`.trim()
+        : `已完成：${extra?.editedText ?? turn.text}`,
     })
     this.queue.push({
       type: 'turn_finished',
@@ -176,6 +313,42 @@ export class StubEngineAdapter implements EngineAdapter {
       state: rejected ? 'failed' : 'completed',
       ...(rejected ? { reason: 'rejected' as const } : {}),
     })
+  }
+
+  async answerQuestion(nativeRef: string, response: AdapterQuestionAnswer): Promise<void> {
+    this.received.answers.push({ nativeRef, response })
+    this.turn = null
+    this.queue.push({
+      type: 'assistant_message',
+      text:
+        response.status === 'answered'
+          ? `已回答问题：${Object.values(response.answers ?? {}).flat().join(', ')}`
+          : '已取消问题',
+    })
+  }
+
+  async setModel(req: SetModelRequest): Promise<void> {
+    this.received.setModel.push(req)
+  }
+
+  async queueEdit(req: QueueEditRequest): Promise<void> {
+    this.received.queueEdit.push(req)
+    this.queueItems = this.queueItems.map(item => {
+      if (item.clientMessageId !== req.clientMessageId) return item
+      if (req.op === 'cancel') return { ...item, state: 'cancelled', version: item.version + 1 }
+      if (req.op === 'steer') return { ...item, delivery: 'steer', version: item.version + 1 }
+      return {
+        ...item,
+        preview: (req.text ?? item.preview).slice(0, 500),
+        version: item.version + 1,
+      }
+    })
+    this.queue.push({ type: 'queue', items: this.queueItems })
+  }
+
+  /** 底稿变化后重新提案：返回同一提案（新 requestId/proposalId 由 host 分配）。 */
+  async repropose(): Promise<AdapterApprovalProposal | null> {
+    return this.lastProposal
   }
 
   async close(): Promise<void> {

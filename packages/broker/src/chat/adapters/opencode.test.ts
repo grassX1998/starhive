@@ -758,7 +758,7 @@ describe('createOpenCodeAdapter', () => {
     const harness = await setup()
     await waitFor(harness.items, 'engine_session')
     const start = harness.items.length
-    await harness.adapter.send('hello', [])
+    await harness.adapter.send({ text: 'hello', attachments: [] })
 
     const started = await waitFor(harness.items, 'turn_started', () => true, 8_000, start)
     expect(started.turnId).toMatch(/^turn-/)
@@ -808,7 +808,7 @@ describe('createOpenCodeAdapter', () => {
     const harness = await setup()
     await waitFor(harness.items, 'engine_session')
     const start = harness.items.length
-    await harness.adapter.send('parts', [])
+    await harness.adapter.send({ text: 'parts', attachments: [] })
     await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
 
     const deltas = harness.items
@@ -825,7 +825,7 @@ describe('createOpenCodeAdapter', () => {
 
     // once
     let start = harness.items.length
-    await harness.adapter.send('approve-once', [])
+    await harness.adapter.send({ text: 'approve-once', attachments: [] })
     const once = await waitFor(
       harness.items,
       'approval',
@@ -849,7 +849,7 @@ describe('createOpenCodeAdapter', () => {
 
     // session -> 原生只回 once（绝不回 always）
     start = harness.items.length
-    await harness.adapter.send('approve-session', [])
+    await harness.adapter.send({ text: 'approve-session', attachments: [] })
     const session = await waitFor(
       harness.items,
       'approval',
@@ -868,7 +868,7 @@ describe('createOpenCodeAdapter', () => {
 
     // reject
     start = harness.items.length
-    await harness.adapter.send('approve-reject', [])
+    await harness.adapter.send({ text: 'approve-reject', attachments: [] })
     const reject = await waitFor(
       harness.items,
       'approval',
@@ -893,7 +893,7 @@ describe('createOpenCodeAdapter', () => {
     await waitFor(harness.items, 'engine_session')
 
     const start = harness.items.length
-    await harness.adapter.send('approve-rules', [])
+    await harness.adapter.send({ text: 'approve-rules', attachments: [] })
     const first = await waitFor(
       harness.items,
       'approval',
@@ -940,7 +940,7 @@ describe('createOpenCodeAdapter', () => {
     await waitFor(harness.items, 'engine_session')
 
     let start = harness.items.length
-    await harness.adapter.send('slow', [])
+    await harness.adapter.send({ text: 'slow', attachments: [] })
     const partial = await waitFor(
       harness.items,
       'text_delta',
@@ -956,7 +956,7 @@ describe('createOpenCodeAdapter', () => {
 
     await harness.adapter.setMode('plan')
     start = harness.items.length
-    await harness.adapter.send('hello', [])
+    await harness.adapter.send({ text: 'hello', attachments: [] })
     const finished = await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
     expect(finished.state).toBe('completed')
 
@@ -972,7 +972,7 @@ describe('createOpenCodeAdapter', () => {
     await waitFor(harness.items, 'engine_session')
 
     let start = harness.items.length
-    await harness.adapter.send('fail', [])
+    await harness.adapter.send({ text: 'fail', attachments: [] })
     const error = await waitFor(harness.items, 'error', () => true, 8_000, start)
     expect(error.kind).toBe('engine')
     expect(error.message).toContain('boom')
@@ -984,7 +984,7 @@ describe('createOpenCodeAdapter', () => {
     expect(JSON.stringify(harness.items)).not.toContain(RUNTIME_SECRET)
 
     start = harness.items.length
-    await harness.adapter.send('exit', [])
+    await harness.adapter.send({ text: 'exit', attachments: [] })
     const exited = await waitFor(harness.items, 'exited', () => true, 8_000, start)
     expect(exited.code).toBe(7)
   })
@@ -1035,7 +1035,7 @@ describe('createOpenCodeAdapter', () => {
   it('tool_call v3：kind/detail/durationMs、待办与子代理父子关联', async () => {
     const harness = await setup()
     const start = harness.items.length
-    await harness.adapter.send('v3-tools', [])
+    await harness.adapter.send({ text: 'v3-tools', attachments: [] })
     await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
     const events = harness.items.slice(start)
 
@@ -1106,7 +1106,7 @@ describe('createOpenCodeAdapter', () => {
   it('shell tool_output：按字节 cursor 增量拉取且不重复', async () => {
     const harness = await setup()
     const start = harness.items.length
-    await harness.adapter.send('v3-shell', [])
+    await harness.adapter.send({ text: 'v3-shell', attachments: [] })
     await waitFor(
       harness.items,
       'tool_output',
@@ -1129,7 +1129,7 @@ describe('createOpenCodeAdapter', () => {
   it('usage 取最新 assistant 步骤；模型上限未知时不填 limitTokens', async () => {
     const harness = await setup()
     const start = harness.items.length
-    await harness.adapter.send('v3-usage', [])
+    await harness.adapter.send({ text: 'v3-usage', attachments: [] })
     await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
 
     const usage = harness.items
@@ -1170,7 +1170,7 @@ describe('createOpenCodeAdapter', () => {
   it('compaction：started/completed/failed 与 trigger、preTokens', async () => {
     const harness = await setup()
     const start = harness.items.length
-    await harness.adapter.send('v3-compaction', [])
+    await harness.adapter.send({ text: 'v3-compaction', attachments: [] })
     await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
 
     const compactions = harness.items
@@ -1191,7 +1191,7 @@ describe('createOpenCodeAdapter', () => {
   it('模型切换发 model_changed 并刷新 catalog', async () => {
     const harness = await setup()
     const start = harness.items.length
-    await harness.adapter.send('v3-model', [])
+    await harness.adapter.send({ text: 'v3-model', attachments: [] })
     await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
 
     const models = harness.items
@@ -1207,7 +1207,7 @@ describe('createOpenCodeAdapter', () => {
   it('catalog/MCP 信号变化时重新推 catalog 事件', async () => {
     const harness = await setup()
     const start = harness.items.length
-    await harness.adapter.send('catalog-change', [])
+    await harness.adapter.send({ text: 'catalog-change', attachments: [] })
     await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
     await waitFor(harness.items, 'catalog', () => true, 8_000, start)
     const catalogs = harness.items

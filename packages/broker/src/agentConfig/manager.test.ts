@@ -167,6 +167,35 @@ describe('agent config apply', () => {
     }
   })
 
+  it('EngineRuntime 携带 agentConfig.v2 的按引擎模型目录', async () => {
+    const root = await tempDir()
+    const { manager } = makeManager({ root })
+    const config = makeConfig(1, {
+      model: {
+        name: 'magpie',
+        baseUrl: 'https://magpie.example',
+        keySecret: { secretId: 'magpie-key' },
+        defaultModels: { claude: 'group/claude', codex: 'group/codex', opencode: 'group/opencode' },
+        models: {
+          claude: [{ id: 'group/alt', variants: ['fast'], efforts: ['low'], thinking: true }],
+        },
+      },
+    })
+    await manager.apply({ deliveryId: 'd1', config, secrets: { 'magpie-key': 'K' } })
+
+    const runtime = await manager.resolve('claude')
+    expect('unavailable' in runtime).toBe(false)
+    if (!('unavailable' in runtime)) {
+      expect(runtime.model).toBe('group/claude')
+      expect(runtime.models).toEqual([
+        { id: 'group/alt', variants: ['fast'], efforts: ['low'], thinking: true },
+      ])
+    }
+    // 未配置目录的引擎不带 models。
+    const codex = await manager.resolve('codex')
+    if (!('unavailable' in codex)) expect(codex.models).toBeUndefined()
+  })
+
   it('分块拉取 blob 并校验 sha256；篡改时失败且保留旧配置', async () => {
     const root = await tempDir()
     const bigText = `${'A'.repeat(600 * 1024)}TAIL-MARKER`

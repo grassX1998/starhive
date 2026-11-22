@@ -16,6 +16,7 @@ import type {
   AdapterEvent,
   EngineAdapter,
   EngineStartOptions,
+  SendPayload,
 } from '../contracts.js'
 import { ensureCodexModelCatalog } from './codexCatalog.js'
 
@@ -171,7 +172,10 @@ class CodexEngineAdapter implements EngineAdapter {
     return this.queue.iterator()
   }
 
-  async send(text: string, attachments: ChatAttachment[]): Promise<void> {
+  async send(payload: SendPayload): Promise<void> {
+    // 第二批只接线接口签名；Codex 不在 v3 第二批放行范围，保持既有行为。
+    const text = payload.text
+    const attachments = payload.attachments ?? []
     if (this.closed) throw new Error('codex adapter is closed')
     if (this.threadId === undefined) throw new Error('codex adapter is not started')
     if (this.activeTurnId !== undefined) throw new Error('codex adapter already has an active turn')

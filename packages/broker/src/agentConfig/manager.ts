@@ -363,6 +363,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       return { unavailable: { reason: 'missing-secret', message: '缺少模型服务密钥' } }
     }
     const base = buildEngineEnv(config, engine, secretValue)
+    const models = config.model.models?.[engine]
     return {
       engine,
       version: installed.version,
@@ -371,6 +372,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       configRev: currentRev,
       env: base.env,
       ...(base.model !== undefined ? { model: base.model } : {}),
+      ...(models !== undefined ? { models } : {}),
     }
   }
 

@@ -49,6 +49,7 @@ import {
 } from './log.js'
 import { chatSocketPath, ensureSocketDir, removeSocketFile } from './socket-path.js'
 import {
+  HOST_CAP_INTERACTIONS2,
   decodeHostLines,
   encodeHostLine,
   isRecord,
@@ -893,10 +894,71 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       await waitForConnection(runtime)
     }
     const forward: Record<string, unknown> = { chatId: body.chatId }
-    for (const key of ['requestId', 'decision', 'message', 'edited', 'nextMode', 'clientProto']) {
+    for (const key of [
+      'requestId',
+      'decision',
+      'proposalId',
+      'message',
+      'edited',
+      'nextMode',
+      'clientProto',
+    ]) {
       if (key in body) forward[key] = body[key]
     }
     await requestHost(runtime, 'approve', forward)
+    return {}
+  }
+
+  /** 第二批 v3 专属 op 的公共前置：协商 chat.v3 + host 声明 interactions2。 */
+  async function ensureInteractionsHost(chatId: string): Promise<ChatRuntime> {
+    await ensureHost(chatId)
+    const runtime = runtimeFor(chatId)
+    if (!runtime.hostCaps.includes(HOST_CAP_INTERACTIONS2)) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '对话服务版本过旧，不支持该操作')
+    }
+    return runtime
+  }
+
+  async function handleAnswer(body: unknown): Promise<Record<string, never>> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.answer body')
+    }
+    requireV3Client(body)
+    const runtime = await ensureInteractionsHost(body.chatId)
+    const forward: Record<string, unknown> = { chatId: body.chatId }
+    for (const key of ['requestId', 'answers', 'cancel', 'clientProto']) {
+      if (key in body) forward[key] = body[key]
+    }
+    await requestHost(runtime, 'answer', forward)
+    return {}
+  }
+
+  async function handleSetModel(body: unknown): Promise<Record<string, never>> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.setModel body')
+    }
+    requireV3Client(body)
+    const runtime = await ensureInteractionsHost(body.chatId)
+    const forward: Record<string, unknown> = { chatId: body.chatId }
+    for (const key of ['model', 'variant', 'effort', 'thinking', 'clientProto']) {
+      if (key in body) forward[key] = body[key]
+    }
+    await requestHost(runtime, 'setModel', forward)
+    options.sink.onChatsChanged?.()
+    return {}
+  }
+
+  async function handleQueueEdit(body: unknown): Promise<Record<string, never>> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.queueEdit body')
+    }
+    requireV3Client(body)
+    const runtime = await ensureInteractionsHost(body.chatId)
+    const forward: Record<string, unknown> = { chatId: body.chatId }
+    for (const key of ['clientMessageId', 'version', 'op', 'text', 'clientProto']) {
+      if (key in body) forward[key] = body[key]
+    }
+    await requestHost(runtime, 'queueEdit', forward)
     return {}
   }
 
@@ -912,7 +974,11 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     const ensured = await ensureHost(body.chatId)
     const runtime = runtimeFor(body.chatId)
     const input: ChatSetModeInput = { mode }
-    await requestHost(runtime, 'setMode', { chatId: ensured.chatId, ...input })
+    await requestHost(runtime, 'setMode', {
+      chatId: ensured.chatId,
+      ...input,
+      ...(body.clientProto === 3 ? { clientProto: 3 } : {}),
+    })
     options.sink.onChatsChanged?.()
     return {}
   }
@@ -1087,6 +1153,12 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         return handleInterrupt(body)
       case 'chat.approve':
         return handleApprove(body)
+      case 'chat.answer':
+        return handleAnswer(body)
+      case 'chat.setModel':
+        return handleSetModel(body)
+      case 'chat.queueEdit':
+        return handleQueueEdit(body)
       case 'chat.setMode':
         return handleSetMode(body)
       case 'chat.subscribe':
