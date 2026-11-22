@@ -108,6 +108,7 @@ class RealLauncher implements AgentHostLauncher {
       connectRetryMs: 20,
     })
     this.hosts.set(input.chatId, host)
+    activeHosts.push(host)
   }
 
   async stop(chatId: string): Promise<void> {
@@ -120,6 +121,7 @@ class RealLauncher implements AgentHostLauncher {
   }
 }
 
+const activeHosts: AgentHostHandle[] = []
 const managers: ChatManager[] = []
 const roots: string[] = []
 const sockets: Socket[] = []
@@ -197,9 +199,15 @@ async function connectFakeHost(
 }
 
 afterEach(async () => {
+  for (const host of activeHosts.splice(0)) {
+    host.hardStop()
+    await host.done.catch(() => undefined)
+  }
   for (const manager of managers.splice(0)) await manager.stop().catch(() => undefined)
   for (const socket of sockets.splice(0)) socket.destroy()
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+  for (const root of roots.splice(0)) {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
 })
 
 // ---------------------------------------------------------------------------
