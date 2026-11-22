@@ -3,35 +3,90 @@ import { useState, type ReactNode } from 'react'
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ChatToolItem } from '../../state/chatStore'
+import {
+  inferToolKind,
+  parseExitCode,
+  toolCommand,
+  toolTarget,
+  type ToolCardKind,
+} from './toolKind'
 
-const STATUS_ICON = {
+export const TOOL_STATUS_ICON = {
   started: 'refresh',
   running: 'refresh',
   succeeded: 'check',
   failed: 'x',
 } as const
 
-const STATUS_TEXT = {
+export const TOOL_STATUS_TEXT = {
   started: CHAT_UI.toolStarted,
   running: CHAT_UI.toolRunning,
   succeeded: CHAT_UI.toolSucceeded,
   failed: CHAT_UI.toolFailed,
 } as const
 
-/** 工具调用卡片：默认折叠为一行去技术化摘要，点击展开参数与输出。 */
-export function ToolCard({ item }: { item: ChatToolItem }): ReactNode {
+export function toolStatusTone(status: ChatToolItem['status']): 'ok' | 'err' | 'run' | 'idle' {
+  if (status === 'succeeded') return 'ok'
+  if (status === 'failed') return 'err'
+  if (status === 'running' || status === 'started') return 'run'
+  return 'idle'
+}
+
+export type ToolDetail = { label?: string; text: string }
+
+export interface ToolCardProps {
+  item: ChatToolItem
+  /** 协议提供 `tool_call.kind` 后直接使用，不再按工具名推断。 */
+  kind?: ToolCardKind
+  /** 协议提供结构化详情后使用；省略时按 input/summary 推断。 */
+  detail?: readonly ToolDetail[]
+  /** 协议提供耗时后使用；没有数据时不显示。 */
+  durationMs?: number
+}
+
+function durationText(durationMs: number | undefined): string | undefined {
+  if (durationMs === undefined) return undefined
+  return CHAT_UI.toolSeconds(Math.max(1, Math.round(durationMs / 1000)))
+}
+
+function statusText(item: ChatToolItem, kind: ToolCardKind, duration: string | undefined): string {
+  const base =
+    kind === 'shell' && item.status === 'succeeded'
+      ? CHAT_UI.toolDone
+      : kind === 'shell' && item.status === 'failed'
+        ? CHAT_UI.toolFailed
+        : TOOL_STATUS_TEXT[item.status]
+  const exitCode = kind === 'shell' ? parseExitCode(item.output, item.summary) : undefined
+  const withExit =
+    exitCode === undefined || (item.status !== 'succeeded' && item.status !== 'failed')
+      ? base
+      : `${base} · ${CHAT_UI.toolExitCode(exitCode)}`
+  return duration === undefined ? withExit : `${withExit} · ${duration}`
+}
+
+function inferredDetails(item: ChatToolItem, kind: ToolCardKind): ToolDetail[] {
+  if (kind !== 'read' && kind !== 'search') return []
+  return [{ label: kind === 'read' ? CHAT_UI.toolRead : CHAT_UI.toolSearch, text: toolTarget(item) }]
+}
+
+/** 工具调用卡片：按类型给出外观，默认折叠为一行摘要，点击展开命令/详情/输出。 */
+export function ToolCard({ item, kind, detail, durationMs }: ToolCardProps): ReactNode {
   const [open, setOpen] = useState(false)
-  const hasDetail = item.input !== undefined || item.output !== undefined
-  const statusTone =
-    item.status === 'succeeded'
-      ? 'ok'
-      : item.status === 'failed'
-        ? 'err'
-        : item.status === 'running' || item.status === 'started'
-          ? 'run'
-          : 'idle'
+  const resolvedKind = kind ?? inferToolKind(item.name, item.summary)
+  const tone = toolStatusTone(item.status)
+  const duration = durationText(durationMs)
+  const details = detail === undefined ? inferredDetails(item, resolvedKind) : detail
+  const command = resolvedKind === 'shell' ? toolCommand(item) : undefined
+
+  const hasDetail =
+    resolvedKind === 'shell'
+      ? command !== undefined || item.output !== undefined
+      : resolvedKind === 'read' || resolvedKind === 'search'
+        ? details.length > 0 || item.output !== undefined
+        : item.input !== undefined || item.output !== undefined
+
   return (
-    <div className={`ctool${open ? ' open' : ''}`}>
+    <div className={`ctool${open ? ' open' : ''}${resolvedKind === 'other' ? ' unknown' : ''}`}>
       <button
         type="button"
         className="ctool-head"
@@ -39,28 +94,64 @@ export function ToolCard({ item }: { item: ChatToolItem }): ReactNode {
         disabled={!hasDetail}
         onClick={() => setOpen(value => !value)}
       >
-        <span className={`ctool-st spin-${statusTone}`} aria-hidden="true">
-          <Icon name={STATUS_ICON[item.status]} />
+        <span className={`ctool-st spin-${tone}`} aria-hidden="true">
+          <Icon name={TOOL_STATUS_ICON[item.status]} />
         </span>
         <span className="ctool-title" title={item.summary}>
           {item.summary}
         </span>
-        <span className="ctool-status">{STATUS_TEXT[item.status]}</span>
+        {resolvedKind === 'other' ? <span className="ckind">{CHAT_UI.toolUnknown}</span> : null}
+        <span className="ctool-status">{statusText(item, resolvedKind, duration)}</span>
         {hasDetail ? <Icon name="chev" className={open ? 'chev open' : 'chev'} /> : null}
       </button>
       {open && hasDetail ? (
         <div className="ctool-body">
-          {item.input === undefined ? null : (
-            <div className="ctool-sec">
-              <div className="ctool-label">{CHAT_UI.toolParams}</div>
-              <pre>{item.input}</pre>
-            </div>
-          )}
-          {item.output === undefined ? null : (
-            <div className="ctool-sec">
-              <div className="ctool-label">{CHAT_UI.toolOutput}</div>
-              <pre>{item.output}</pre>
-            </div>
+          {resolvedKind === 'shell' ? (
+            <pre className="cterm">
+              {command === undefined ? null : (
+                <>
+                  <span className="cmd">$</span> <span className="cterm-cmd">{command}</span>
+                  {'\n'}
+                </>
+              )}
+              {item.output ?? ''}
+            </pre>
+          ) : resolvedKind === 'read' || resolvedKind === 'search' ? (
+            <>
+              {details.length === 0 ? null : (
+                <div className="ctool-list">
+                  {details.map((entry, index) => (
+                    <div className="ctool-li" key={`${entry.text}-${index}`}>
+                      {entry.label === undefined ? null : <span className="ckind">{entry.label}</span>}
+                      <span className="p" title={entry.text}>
+                        {entry.text}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {item.output === undefined ? null : (
+                <div className="ctool-sec">
+                  <div className="ctool-label">{CHAT_UI.toolOutput}</div>
+                  <pre>{item.output}</pre>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {item.input === undefined ? null : (
+                <div className="ctool-sec">
+                  <div className="ctool-label">{CHAT_UI.toolParams}</div>
+                  <pre>{item.input}</pre>
+                </div>
+              )}
+              {item.output === undefined ? null : (
+                <div className="ctool-sec">
+                  <div className="ctool-label">{CHAT_UI.toolOutput}</div>
+                  <pre>{item.output}</pre>
+                </div>
+              )}
+            </>
           )}
         </div>
       ) : null}

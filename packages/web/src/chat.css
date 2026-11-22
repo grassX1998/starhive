@@ -240,7 +240,7 @@
   white-space: nowrap;
 }
 .ctool-status {
-  color: var(--faint);
+  color: var(--muted);
   font-size: 11.5px;
   white-space: nowrap;
 }
@@ -251,7 +251,7 @@
   gap: 8px;
 }
 .ctool-label {
-  color: var(--faint);
+  color: var(--muted);
   font-size: 11.5px;
   margin-bottom: 3px;
 }
@@ -591,4 +591,250 @@ html[data-scheme='dark'] .cdiff-line.del {
 }
 .chat-col .cempty .btn {
   margin-top: 4px;
+}
+
+/* —— 对话展示增强（chat-parity 纯前端批次）：代码块 / 数学 / 思考 / 工具卡 —— */
+
+/* 承载文字的小字统一用 --muted（DESIGN §6 / S10）；--faint 只留给装饰元素。 */
+.cmenu .mi small {
+  color: var(--muted);
+}
+
+/* 代码块：语言标签 + 复制按钮 + highlight.js 主题（跟随浅色 / 深色变量）。 */
+.ccode {
+  --hl-keyword: #8a3ab9;
+  --hl-string: #1f7a47;
+  --hl-comment: #8c8c98;
+  --hl-func: #2f4f9a;
+  --hl-number: #9a6412;
+  --hl-type: #8a5a12;
+  --hl-attr: #2f4f9a;
+  --hl-meta: #6c6c74;
+  --hl-tag: #b3362c;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  margin: 0 0 8px;
+  background: var(--term);
+}
+html[data-scheme='dark'] .ccode {
+  --hl-keyword: #c9a1f0;
+  --hl-string: #7ee2a8;
+  --hl-comment: #8c8c98;
+  --hl-func: #9fb4ea;
+  --hl-number: #e3ad5c;
+  --hl-type: #e3ad5c;
+  --hl-attr: #9fb4ea;
+  --hl-meta: #9a9aa4;
+  --hl-tag: #f28a80;
+}
+.ccode-h {
+  display: flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 4px 0 10px;
+  background: var(--ed-subbar, var(--sub));
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--muted);
+}
+.ccode-lang {
+  font-family: var(--mono);
+  letter-spacing: 0.02em;
+}
+.ccode-grow {
+  flex: 1;
+  min-width: 0;
+}
+.ccode-copy {
+  height: 20px;
+  padding: 0 6px;
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+.ccode-copy:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.ccode-copy.ok {
+  color: var(--ok);
+}
+.ccode pre,
+.md .ccode pre {
+  margin: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 0;
+  max-height: 360px;
+  overflow: auto;
+  background: var(--term);
+  color: var(--termtx);
+}
+.ccode pre code,
+.md .ccode pre code {
+  display: block;
+  background: none;
+  padding: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-section,
+.hljs-doctag,
+.hljs-name {
+  color: var(--hl-keyword);
+}
+.hljs-string,
+.hljs-regexp,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-addition,
+.hljs-template-variable,
+.hljs-attribute {
+  color: var(--hl-string);
+}
+.hljs-comment,
+.hljs-quote {
+  color: var(--hl-comment);
+  font-style: italic;
+}
+.hljs-title,
+.hljs-title.function_,
+.hljs-function .hljs-title,
+.hljs-selector-id,
+.hljs-selector-class {
+  color: var(--hl-func);
+}
+.hljs-number,
+.hljs-built_in,
+.hljs-params {
+  color: var(--hl-number);
+}
+.hljs-type,
+.hljs-title.class_,
+.hljs-class .hljs-title,
+.hljs-variable.language_ {
+  color: var(--hl-type);
+}
+.hljs-attr,
+.hljs-variable,
+.hljs-property,
+.hljs-operator,
+.hljs-punctuation {
+  color: var(--hl-attr);
+}
+.hljs-meta,
+.hljs-meta .hljs-keyword {
+  color: var(--hl-meta);
+}
+.hljs-tag {
+  color: var(--hl-tag);
+}
+.hljs-deletion {
+  color: var(--hl-tag);
+}
+
+/* 数学：KaTeX 样式按需加载；块级公式在窄列里横向滚动，不撑破对话列。 */
+.md .katex {
+  font-size: 1.1em;
+}
+.md .katex-display {
+  margin: 6px 0 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 0;
+}
+.md .katex-error {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+/* 思考块：一行标签；有正文才可展开。 */
+.creason {
+  padding: 0;
+}
+.creason-h {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.creason-h {
+  cursor: pointer;
+}
+button.creason-h:hover {
+  background: var(--hover);
+}
+.creason-body {
+  margin-top: 0;
+  border-top: 1px solid var(--line);
+  padding: 7px 10px;
+  font-family: var(--mono);
+  font-size: 12px;
+  max-height: 200px;
+  overflow: auto;
+}
+
+/* 工具卡：类型标签 / 命令终端 / 读搜分组。 */
+.ckind {
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.ctool-kind {
+  color: var(--muted);
+}
+.ctool .cterm,
+.ctool-body .cterm {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  background: var(--chat-bg);
+  border-radius: 6px;
+  padding: 7px 9px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cterm-cmd {
+  color: var(--text);
+  font-weight: 600;
+}
+.ctool-list {
+  display: grid;
+  gap: 2px;
+}
+.ctool-li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  color: var(--text);
+}
+.ctool-li .p {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11.5px;
 }
