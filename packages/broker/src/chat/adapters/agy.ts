@@ -60,6 +60,8 @@ const STDERR_TAIL_CHARS = 4_096
 const SUMMARY_LIMIT = 200
 const OUTPUT_LIMIT = 256 * 1024
 const DIFF_LINE_LIMIT = 2_000
+const DIFF_CONTEXT_LINES = 3
+const MAX_DIFF_PATCH_CHARS = 8_192
 
 /** 已公布的原生模式（A6）；`auto` 需要 OS 终端沙箱，不公布。 */
 const AGY_NATIVE_MODES = ['default', 'accept-edits', 'plan'] as const
@@ -1164,7 +1166,7 @@ interface DiffSummary {
   patch: string
 }
 
-/** ACP diff 内容（oldText 缺省 = 新文件）→ 统一 diff 与增删行数。 */
+/** ACP diff 内容（oldText 缺省 = 新文件）→ 精简上下文统一 diff 与增删行数（≤8 KiB）。 */
 function diffOf(item: Record<string, unknown>): DiffSummary {
   const path = item.path as string
   const oldText = typeof item.oldText === 'string' ? item.oldText : null
@@ -1175,8 +1177,67 @@ function diffOf(item: Record<string, unknown>): DiffSummary {
   const added = ops.filter(op => op.startsWith('+')).length
   const removed = ops.filter(op => op.startsWith('-')).length
   const header = `--- ${oldText === null ? '/dev/null' : `a${path}`}\n+++ b${path}\n`
-  const hunk = `@@ -${oldLines.length === 0 ? 0 : 1},${oldLines.length} +${newLines.length === 0 ? 0 : 1},${newLines.length} @@\n`
-  return { path, added, removed, patch: `${header}${hunk}${ops.join('\n')}${ops.length > 0 ? '\n' : ''}` }
+  const hunks = formatUnifiedHunks(ops, DIFF_CONTEXT_LINES)
+  let patch = `${header}${hunks}`
+  if (patch.length > MAX_DIFF_PATCH_CHARS) {
+    const slice = patch.slice(0, MAX_DIFF_PATCH_CHARS)
+    const cut = slice.lastIndexOf('\n')
+    patch = cut > header.length ? slice.slice(0, cut + 1) : slice
+  }
+  return { path, added, removed, patch }
+}
+
+/** 将行级 diff 压缩为带前后 context 行的标准 unified hunk，避免把整个未改动文件写入事件日志。 */
+function formatUnifiedHunks(ops: readonly string[], context: number): string {
+  const changed: number[] = []
+  for (let i = 0; i < ops.length; i += 1) {
+    const line = ops[i]!
+    if (!line.startsWith(' ')) changed.push(i)
+  }
+  if (changed.length === 0) return ''
+  const ranges: Array<[number, number]> = []
+  for (const idx of changed) {
+    const start = Math.max(0, idx - context)
+    const end = Math.min(ops.length - 1, idx + context)
+    const prev = ranges[ranges.length - 1]
+    if (prev !== undefined && start <= prev[1] + 1) {
+      prev[1] = Math.max(prev[1], end)
+    } else {
+      ranges.push([start, end])
+    }
+  }
+  const chunks: string[] = []
+  let oldLine = 1
+  let newLine = 1
+  let cursor = 0
+  for (const [start, end] of ranges) {
+    while (cursor < start) {
+      const op = ops[cursor++]!
+      if (!op.startsWith('+')) oldLine += 1
+      if (!op.startsWith('-')) newLine += 1
+    }
+    const hunkOldStart = oldLine
+    const hunkNewStart = newLine
+    let hunkOldCount = 0
+    let hunkNewCount = 0
+    const body: string[] = []
+    while (cursor <= end) {
+      const op = ops[cursor++]!
+      body.push(op)
+      if (!op.startsWith('+')) {
+        hunkOldCount += 1
+        oldLine += 1
+      }
+      if (!op.startsWith('-')) {
+        hunkNewCount += 1
+        newLine += 1
+      }
+    }
+    const oldHeader = `${hunkOldCount === 0 ? 0 : hunkOldStart},${hunkOldCount}`
+    const newHeader = `${hunkNewCount === 0 ? 0 : hunkNewStart},${hunkNewCount}`
+    chunks.push(`@@ -${oldHeader} +${newHeader} @@\n${body.join('\n')}\n`)
+  }
+  return chunks.join('')
 }
 
 function splitLines(text: string): string[] {

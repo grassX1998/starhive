@@ -1335,7 +1335,8 @@ export class BrokerClient {
               frame.op === 'chat.mcp' ||
               frame.op === 'chat.export' ||
               frame.op === 'chat.diff' ||
-              frame.op === 'chat.childHistory') &&
+              frame.op === 'chat.childHistory' ||
+              frame.op === 'chat.history') &&
             !this.hasFeature('chat.v3')
           ) {
             throw new BrokerRequestError(

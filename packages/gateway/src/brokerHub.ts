@@ -147,6 +147,7 @@ const CHAT_V3_ONLY_OPS = new Set([
   'chat.export',
   'chat.diff',
   'chat.childHistory',
+  'chat.history',
 ])
 
 function featureForBrokerOp(op: string, body?: unknown): BrokerFeature | undefined {

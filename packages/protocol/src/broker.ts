@@ -71,6 +71,8 @@ import {
   chatCreateResponseSchema,
   chatDiffBodySchema,
   chatDiffResponseSchema,
+  chatHistoryBodySchema,
+  chatHistoryResponseSchema,
   chatEventBodySchema,
   chatExportBodySchema,
   chatExportResponseSchema,
@@ -1009,6 +1011,12 @@ export const brokerOps = {
     direction: 'gateway->broker',
     body: chatChildHistoryBodySchema,
     response: chatChildHistoryResponseSchema,
+  },
+  'chat.history': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatHistoryBodySchema,
+    response: chatHistoryResponseSchema,
   },
   'chat.event': {
     kind: 'evt',

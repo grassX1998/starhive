@@ -1351,6 +1351,8 @@ function ChatSession(props: ChatSessionProps): ReactNode {
   const [submittingProposal, setSubmittingProposal] = useState<string | null>(null)
   const [submittingPlan, setSubmittingPlan] = useState<string | null>(null)
   const [compacting, setCompacting] = useState(false)
+  const [loadingOlderHistory, setLoadingOlderHistory] = useState(false)
+  const loadingOlderHistoryRef = useRef(false)
   const [rewindFailedFiles, setRewindFailedFiles] = useState<string[]>([])
   const [changesScope, setChangesScope] = useState<'turn' | 'chat'>('chat')
   const [changesDiff, setChangesDiff] = useState<ChangesDiffData>({
@@ -1989,6 +1991,52 @@ function ChatSession(props: ChatSessionProps): ReactNode {
     }
   }
 
+  const loadOlderHistory = useCallback(async (): Promise<void> => {
+    const beforeSeq = state.historyBeforeSeq
+    const connection = props.connection
+    if (
+      beforeSeq === undefined ||
+      connection === null ||
+      !props.connectionOpen ||
+      !props.deviceOnline ||
+      loadingOlderHistoryRef.current ||
+      typeof connection.chatHistory !== 'function'
+    ) {
+      return
+    }
+    loadingOlderHistoryRef.current = true
+    setLoadingOlderHistory(true)
+    try {
+      const page = await connection.chatHistory(props.deviceId, props.chatId, { beforeSeq })
+      dispatch({
+        type: 'prepend-history',
+        events: page.events,
+        hasMore: page.hasMore,
+        ...(page.nextBeforeSeq === undefined ? {} : { nextBeforeSeq: page.nextBeforeSeq }),
+      })
+    } catch (error) {
+      if (
+        error instanceof ConnectionError &&
+        (error.code === 'UNSUPPORTED_BY_DEVICE' || error.code === 'PROTOCOL_UNSUPPORTED')
+      ) {
+        dispatch({ type: 'prepend-history', events: [], hasMore: false })
+      } else {
+        props.onNotice(CHAT_UI.historyLoadFailed)
+      }
+    } finally {
+      loadingOlderHistoryRef.current = false
+      setLoadingOlderHistory(false)
+    }
+  }, [
+    state.historyBeforeSeq,
+    props.connection,
+    props.connectionOpen,
+    props.deviceOnline,
+    props.deviceId,
+    props.chatId,
+    props.onNotice,
+  ])
+
   const loadBlob: BlobLoader = useCallback(
     (blobRef, onProgress, signal) => {
       const connection = props.connection
@@ -2101,6 +2149,9 @@ function ChatSession(props: ChatSessionProps): ReactNode {
       onQueueEdit={queueEdit}
       onSetMode={setMode}
       onOpenDiff={props.onOpenDiff}
+      hasMoreHistory={state.historyBeforeSeq !== undefined}
+      loadingOlderHistory={loadingOlderHistory}
+      onLoadOlderHistory={loadOlderHistory}
     />
   )
 }

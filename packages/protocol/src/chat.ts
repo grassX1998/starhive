@@ -2045,6 +2045,34 @@ export const chatChildHistoryResponseSchema = z
   })
   .strict()
 
+/** chat.v3：按 seq 向前分页加载更早的完整事件流（用于大对话渐进式回溯，不丢工具卡与改动）。 */
+export const chatHistoryBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    beforeSeq: chatEventSeqSchema,
+    limitTurns: z.number().int().min(1).max(50).optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export const chatHistoryEntrySchema = z
+  .object({
+    seq: chatEventSeqSchema,
+    event: chatStreamEventSchema,
+  })
+  .strict()
+
+export const chatHistoryResponseSchema = z
+  .object({
+    events: z.array(chatHistoryEntrySchema),
+    hasMore: z.boolean(),
+    nextBeforeSeq: chatEventSeqSchema.optional(),
+  })
+  .strict()
+
+export type ChatHistoryBody = z.infer<typeof chatHistoryBodySchema>
+export type ChatHistoryResponse = z.infer<typeof chatHistoryResponseSchema>
+
 /**
  * broker→gateway 的 chat.event；gateway 转发给 Web 时在 ui.ts 里追加 deviceId
  * 与可选 subscriptionId。
