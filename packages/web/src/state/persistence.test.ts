@@ -5,10 +5,12 @@ import {
   DOCK_DEFAULT_WIDTH,
   DOCK_MAX_WIDTH,
   DOCK_MIN_WIDTH,
+  readChatDraft,
   readDockPrefs,
   readSchemePref,
   readTabs,
   resolveScheme,
+  writeChatDraft,
   writeDockPrefs,
   writeSchemePref,
   writeTabs,
@@ -202,5 +204,25 @@ describe('停靠面板偏好', () => {
     expect(readDockPrefs('tab-b')).toEqual({ open: false, width: DOCK_MAX_WIDTH })
     expect(window.localStorage.getItem('starhive.editorDock')).toContain('tab-a')
     expect(window.sessionStorage.getItem('starhive.editorDock')).toBeNull()
+  })
+})
+
+describe('对话草稿持久化', () => {
+  it('按对话键存取草稿，清空时删除条目，超出上限淘汰最久未用项', () => {
+    expect(readChatDraft('d-1:c-1')).toBe('')
+    writeChatDraft('d-1:c-1', '继续修 bug')
+    writeChatDraft('d-1:c-2', '另一条草稿')
+    expect(readChatDraft('d-1:c-1')).toBe('继续修 bug')
+    expect(readChatDraft('d-1:c-2')).toBe('另一条草稿')
+
+    writeChatDraft('d-1:c-1', '')
+    expect(readChatDraft('d-1:c-1')).toBe('')
+    expect(window.localStorage.getItem('starhive.chat.drafts')).not.toContain('d-1:c-1')
+
+    for (let i = 0; i < 60; i += 1) {
+      writeChatDraft(`d-1:chat-${i}`, `draft-${i}`)
+    }
+    expect(readChatDraft('d-1:chat-0')).toBe('')
+    expect(readChatDraft('d-1:chat-59')).toBe('draft-59')
   })
 })

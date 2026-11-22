@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { CHAT_UI } from '../../copy'
-import { createChatState } from '../../state/chatStore'
+import { chatReducer, createChatState } from '../../state/chatStore'
 import { ApprovalBar } from './ApprovalBar'
 import { ChatComposer } from './ChatComposer'
 import { ChatView } from './ChatView'
@@ -227,6 +227,38 @@ describe('ChatComposer', () => {
     fireEvent.click(screen.getByRole('button', { name: CHAT_UI.send }))
     expect(props.onSend).toHaveBeenCalledWith('')
   })
+
+  it('带 draftKey 时草稿在卸载重挂后保留，发送后清空', () => {
+    window.localStorage.clear()
+    const draftKey = 'd-1:chat-draft-1'
+    const baseProps = {
+      engine: 'claude' as const,
+      mode: 'bypassPermissions' as const,
+      modes: ['default', 'acceptEdits', 'plan', 'bypassPermissions'] as const,
+      busy: false,
+      connectionOpen: true,
+      deviceOnline: true,
+      attachments: [],
+      draftKey,
+      onAttach: vi.fn(),
+      onRemoveAttachment: vi.fn(),
+      onSend: vi.fn(),
+      onInterrupt: vi.fn(),
+      onSetMode: vi.fn(),
+    }
+    const first = render(<ChatComposer {...baseProps} />)
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '未发送的草稿' } })
+    first.unmount()
+
+    render(<ChatComposer {...baseProps} />)
+    const restored = screen.getByRole('textbox') as HTMLTextAreaElement
+    expect(restored.value).toBe('未发送的草稿')
+
+    fireEvent.keyDown(restored, { key: 'Enter' })
+    expect(baseProps.onSend).toHaveBeenCalledWith('未发送的草稿')
+    expect(restored.value).toBe('')
+  })
 })
 
 describe('ChatView / MessageList', () => {
@@ -303,5 +335,98 @@ describe('ChatView / MessageList', () => {
     expect(screen.queryByText('pnpm test')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /运行命令 pnpm test/ }))
     expect(screen.getByText('pnpm test')).toBeInTheDocument()
+  })
+
+  it('长对话默认窗口化只渲染最新的若干条，往上滚动或点击可渐进加载更早记录', () => {
+    const state = createChatState({ deviceId: 'd-1', chatId: 'long-chat', engine: 'claude', mode: 'default' })
+    state.items = Array.from({ length: 24 }, (_, index) => ({
+      kind: 'user' as const,
+      id: `u-${index}`,
+      text: `消息编号-${index}`,
+    }))
+    render(
+      <ChatView
+        state={state}
+        connectionOpen
+        deviceOnline
+        synced
+        attachments={[]}
+        submittingApproval={null}
+        onAttach={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+        onSend={vi.fn()}
+        onInterrupt={vi.fn()}
+        onDecide={vi.fn()}
+        onSetMode={vi.fn()}
+        onOpenDiff={vi.fn()}
+      />,
+    )
+    // 初次打开只渲染最新 8 条。
+    expect(screen.getByText('消息编号-23')).toBeInTheDocument()
+    expect(screen.getByText('消息编号-16')).toBeInTheDocument()
+    expect(screen.queryByText('消息编号-15')).toBeNull()
+    expect(screen.queryByText('消息编号-0')).toBeNull()
+
+    // 第一批渐进加载 10 条（看到 6..23，0..5 仍待加载）。
+    fireEvent.click(screen.getByRole('button', { name: /加载更早的记录/ }))
+    expect(screen.getByText('消息编号-6')).toBeInTheDocument()
+    expect(screen.queryByText('消息编号-5')).toBeNull()
+
+    // 第二批加载完剩余全部历史记录。
+    fireEvent.click(screen.getByRole('button', { name: /加载更早的记录/ }))
+    expect(screen.getByText('消息编号-0')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /加载更早的记录/ })).toBeNull()
+  })
+
+  it('往上滚动到顶部附近自动渐进加载更早历史，不需手动点击', () => {
+    const state = createChatState({ deviceId: 'd-1', chatId: 'scroll-chat', engine: 'claude', mode: 'default' })
+    state.items = Array.from({ length: 24 }, (_, index) => ({
+      kind: 'user' as const,
+      id: `u-${index}`,
+      text: `滚动消息-${index}`,
+    }))
+    const { container } = render(
+      <ChatView
+        state={state}
+        connectionOpen
+        deviceOnline
+        synced
+        attachments={[]}
+        submittingApproval={null}
+        onAttach={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+        onSend={vi.fn()}
+        onInterrupt={vi.fn()}
+        onDecide={vi.fn()}
+        onSetMode={vi.fn()}
+        onOpenDiff={vi.fn()}
+      />,
+    )
+    expect(screen.queryByText('滚动消息-10')).toBeNull()
+
+    const scroller = container.querySelector('.cscroll') as HTMLElement
+    Object.defineProperty(scroller, 'clientHeight', { value: 400, configurable: true })
+    Object.defineProperty(scroller, 'scrollHeight', { value: 1400, configurable: true })
+    Object.defineProperty(scroller, 'scrollTop', { value: 40, writable: true, configurable: true })
+    fireEvent.scroll(scroller)
+
+    expect(screen.getByText('滚动消息-10')).toBeInTheDocument()
+  })
+
+  it('batch-events 合并连续 text_delta 与同 blockId reasoning_delta 并保持最新 seq', () => {
+    const initial = createChatState({ deviceId: 'd-1', chatId: 'batch-1', engine: 'claude', mode: 'default' })
+    const next = chatReducer(initial, {
+      type: 'batch-events',
+      events: [
+        { seq: 1, event: { type: 'reasoning_delta', text: '先', blockId: 'b1' } },
+        { seq: 2, event: { type: 'reasoning_delta', text: '分析', blockId: 'b1' } },
+        { seq: 3, event: { type: 'text_delta', text: '你' } },
+        { seq: 4, event: { type: 'text_delta', text: '好，世界' } },
+      ],
+    })
+    expect(next.lastSeq).toBe(4)
+    expect(next.items).toHaveLength(2)
+    expect(next.items[0]).toMatchObject({ kind: 'reasoning', text: '先分析', blockId: 'b1' })
+    expect(next.items[1]).toMatchObject({ kind: 'assistant', text: '你好，世界' })
   })
 })

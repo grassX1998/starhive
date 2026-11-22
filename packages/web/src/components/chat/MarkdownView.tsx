@@ -1,6 +1,6 @@
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Children, isValidElement, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Children, isValidElement, memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import { CodeBlock } from './CodeBlock'
 
@@ -49,7 +49,7 @@ function MarkdownPre({ children }: { children?: ReactNode }): ReactNode {
  * 对话 Markdown 渲染：启用 GFM 表格/任务列表与行内/块级数学，**不渲染原始 HTML**。
  * 代码块由 CodeBlock 统一出语言标签与复制按钮；KaTeX 样式按需加载。
  */
-export function MarkdownView({ text }: { text: string }): ReactNode {
+export const MarkdownView = memo(function MarkdownView({ text }: { text: string }): ReactNode {
   const [math, setMath] = useState<MathModules | null>(null)
   const needsMath = text.includes('$')
 
@@ -97,4 +97,4 @@ export function MarkdownView({ text }: { text: string }): ReactNode {
       </ReactMarkdown>
     </div>
   )
-}
+})

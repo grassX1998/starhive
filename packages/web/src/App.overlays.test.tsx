@@ -67,15 +67,16 @@ describe('快捷键与浮层', () => {
   })
 
   it('Alt+T 项目内直接新建 shell；Alt+W 收起当前 shell', async () => {
+    const shell = makeSession({ name: 'shell-mi3x8k-a1b2c3', kind: 'shell' })
     const api = createFakeApi({
       devices: [DEVICE],
-      sessions: { 'd-1': [SESSION] },
+      sessions: { 'd-1': [shell] },
       projects: [{ deviceId: 'd-1', path: '/home/alpha/projects/starhive', addedAt: '2026-11-20T00:00:00.000Z' }],
     })
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [DEVICE])
-    await openFirstSession(sockets, /Claude · starhive/, 1)
+    await openFirstSession(sockets, /Shell · starhive/, 1)
 
     press(document.body, 't', 'KeyT', { altKey: true })
     await waitFor(() =>

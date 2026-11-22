@@ -176,10 +176,11 @@ export function FileTree(props: FileTreeProps): ReactNode {
           </div>
         )
       }
+      const gitMark = !isDir ? gitChangeMark(props.gitKinds[path]) : undefined
       return (
         <div key={path} className="ft-item">
           <div
-            className={`ft-row${isDir ? ' dir' : ''}`}
+            className={`ft-row${isDir ? ' dir' : ''}${gitMark === undefined ? '' : ` git-${gitMark.tone}`}`}
             style={{ paddingLeft: 10 + depth * 14 }}
             role="treeitem"
             aria-expanded={isDir ? open : undefined}

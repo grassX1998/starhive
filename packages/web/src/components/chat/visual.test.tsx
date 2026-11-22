@@ -146,6 +146,45 @@ describe('工具卡类型', () => {
     expect(screen.getByText('a.ts')).toBeInTheDocument()
     expect(screen.getByText('refresh')).toBeInTheDocument()
   })
+
+  it('连续运行命令 / 读文件 / 搜索合并为分组卡，展开后可逐条查看命令输出', () => {
+    expect(inferToolKind('unknown', '运行命令 pnpm test')).toBe('shell')
+    expect(inferToolKind('unknown', '读取文件 a.ts')).toBe('read')
+
+    const items: ChatItem[] = [
+      tool({
+        id: 'cmd-1',
+        name: 'run_command',
+        summary: '运行命令 git status',
+        input: '{"CommandLine":"git status"}',
+        output: 'On branch chat-parity',
+      }),
+      tool({
+        id: 'read-1',
+        name: 'read_file',
+        summary: '读取文件 src/App.tsx',
+        input: '{"Path":"src/App.tsx"}',
+        output: 'export function App() {}',
+      }),
+      tool({
+        id: 'cmd-2',
+        name: 'Bash',
+        summary: '运行命令 pnpm typecheck',
+        input: '{"command":"pnpm typecheck"}',
+        output: 'Done in 2s',
+      }),
+    ]
+    render(<MessageList items={items} />)
+    const summary = CHAT_UI.toolGroupSummary(1, 0, 2)
+    expect(screen.getByText(summary)).toBeInTheDocument()
+    expect(screen.queryByText('On branch chat-parity')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(summary) }))
+    const cmdRow = screen.getByRole('button', { name: /git status/ })
+    expect(cmdRow).toBeInTheDocument()
+    fireEvent.click(cmdRow)
+    expect(screen.getByText('On branch chat-parity')).toBeInTheDocument()
+  })
 })
 
 describe('MessageList 思考时长', () => {

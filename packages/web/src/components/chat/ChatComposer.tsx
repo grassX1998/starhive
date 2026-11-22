@@ -23,6 +23,7 @@ import {
 import { CHAT_MODE_LABELS, CHAT_UI, KIND_LABEL } from '../../copy'
 import { isMac } from '../../hooks/useHotkeys'
 import { Icon } from '../../icons'
+import { readChatDraft, writeChatDraft } from '../../state/persistence'
 import { imagesFromClipboard, type PendingChatImage } from './chatImages'
 import { ContextRing } from './ContextRing'
 import type { CatalogSheetKind } from './CatalogSheet'
@@ -97,6 +98,8 @@ export interface ChatComposerProps {
   /** chat.v3 第三批：主动压缩上下文。 */
   compacting?: boolean
   onCompact?: () => void
+  /** 草稿持久化键（deviceId:chatId）；刷新页面或切换对话后自动恢复。 */
+  draftKey?: string
 }
 
 type Pop = 'slash' | 'mention' | 'model' | 'send' | null
@@ -148,7 +151,8 @@ export function newClientMessageId(): string {
 
 /** 输入与控制区：Enter 发送 / Shift+Enter 换行、引用芯片、模式、模型、排队与命令。 */
 export function ChatComposer(props: ChatComposerProps): ReactNode {
-  const [text, setText] = useState('')
+  const [text, setText] = useState(() => (props.draftKey ? readChatDraft(props.draftKey) : ''))
+  const prevDraftKeyRef = useRef(props.draftKey)
   const [shell, setShell] = useState(false)
   const [pop, setPop] = useState<Pop>(null)
   const [popQuery, setPopQuery] = useState('')
@@ -175,6 +179,7 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
   const canQueue = features.has('queue')
   const canSteer = features.has('steer')
   const canInterrupt = features.has('interrupt')
+  const canSendWhileBusy = canQueue || canSteer || canInterrupt
   const shellEnabled = features.has('shell')
   const currentModelId = modelChoice ?? props.model?.model ?? props.catalog?.current.model
   const currentModel = modelCatalog.find(model => model.id === currentModelId) ?? modelCatalog[0]
@@ -195,7 +200,17 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
       : CHAT_UI.modeBusy
     : CHAT_UI.modeLabel
   const canSend =
-    !offline && !uploading && (text.trim() !== '' || readyImages > 0) && (!props.busy || canQueue || shell)
+    !offline && !uploading && (text.trim() !== '' || readyImages > 0) && (!props.busy || canSendWhileBusy || shell)
+
+  // 切换对话键时载入对应草稿，并在每次输入变更后落盘（刷新页面不丢）。
+  useEffect(() => {
+    if (prevDraftKeyRef.current !== props.draftKey) {
+      prevDraftKeyRef.current = props.draftKey
+      setText(props.draftKey ? readChatDraft(props.draftKey) : '')
+      return
+    }
+    if (props.draftKey) writeChatDraft(props.draftKey, text)
+  }, [props.draftKey, text])
 
   // 队列 / 模型选择变化时同步本地草稿，避免切换对话后仍显示旧值。
   useEffect(() => {
@@ -390,7 +405,8 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
       event.preventDefault()
       if (props.busy && !shell) {
         if (event.metaKey || event.ctrlKey) {
-          deliver(canSteer ? 'steer' : canInterrupt ? 'interrupt' : 'queue')
+          const delivery = canSteer ? 'steer' : canInterrupt ? 'interrupt' : canQueue ? 'queue' : undefined
+          if (delivery !== undefined) deliver(delivery)
         } else if (canQueue) {
           deliver('queue')
         }
@@ -669,28 +685,32 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         {CHAT_UI.sendMenuTitle}
       </div>,
     )
-    popItems.push(
-      <button
-        key="queue"
-        type="button"
-        className="mi"
-        onClick={() => {
-          closePop()
-          deliver('queue')
-        }}
-      >
-        <Icon name="clock" />
-        <span className="grow">
-          {CHAT_UI.sendQueue}
-          <small>{CHAT_UI.sendQueueDesc}</small>
-        </span>
-      </button>,
-    )
+    if (canQueue) {
+      popItems.push(
+        <button
+          key="queue"
+          type="button"
+          role="menuitem"
+          className="mi"
+          onClick={() => {
+            closePop()
+            deliver('queue')
+          }}
+        >
+          <Icon name="clock" />
+          <span className="grow">
+            {CHAT_UI.sendQueue}
+            <small>{CHAT_UI.sendQueueDesc}</small>
+          </span>
+        </button>,
+      )
+    }
     if (canSteer) {
       popItems.push(
         <button
           key="steer"
           type="button"
+          role="menuitem"
           className="mi"
           onClick={() => {
             closePop()
@@ -710,6 +730,7 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         <button
           key="now"
           type="button"
+          role="menuitem"
           className="mi danger"
           onClick={() => {
             closePop()
@@ -920,12 +941,16 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
           <span>{CHAT_UI.shellHint}</span>
         ) : props.busy ? (
           <span>
-            {CHAT_UI.composerHintRunning}
-            {canSteer
-              ? ` · ${CHAT_UI.composerHintSteer(MOD)}`
-              : canInterrupt
-                ? ` · ${CHAT_UI.composerHintNow(MOD)}`
-                : ''}
+            {[
+              canQueue ? CHAT_UI.composerHintRunning : '',
+              canSteer
+                ? CHAT_UI.composerHintSteer(MOD)
+                : canInterrupt
+                  ? CHAT_UI.composerHintNow(MOD)
+                  : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </span>
         ) : (
           <>
@@ -1041,6 +1066,18 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
                   <Icon name="chev" className="chev dn" />
                 </button>
               </span>
+            ) : canSteer || canInterrupt ? (
+              <button
+                type="button"
+                className="btn sm pri"
+                title={canSteer ? CHAT_UI.sendSteerDesc : CHAT_UI.sendNowDesc}
+                aria-label={canSteer ? CHAT_UI.sendSteer : CHAT_UI.sendNow}
+                disabled={!canSend}
+                onClick={() => deliver(canSteer ? 'steer' : 'interrupt')}
+              >
+                <Icon name="send" />
+                <span className="lbl">{canSteer ? CHAT_UI.sendSteer : CHAT_UI.sendNow}</span>
+              </button>
             ) : null}
           </>
         ) : (

@@ -12,7 +12,7 @@ import {
   type ChatModelState,
   type ChatSendV3Input,
 } from '@starhive/protocol'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CHAT_UI, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
@@ -33,7 +33,7 @@ import { ApprovalBar } from './ApprovalBar'
 import { CatalogSheet, type CatalogSheetKind, type ChangesDiffData } from './CatalogSheet'
 import { ChatComposer, type ComposerSendOptions } from './ChatComposer'
 import type { PendingChatImage } from './chatImages'
-import { MessageList } from './MessageList'
+import { MessageList, computeVisualBlockStarts } from './MessageList'
 import { PlanCard, type PlanDecision } from './PlanCard'
 import { ProposalCard, type ProposalDecision } from './ProposalCard'
 import { QuestionCard } from './QuestionCard'
@@ -169,6 +169,12 @@ export function chatErrorText(kind: ChatErrorKind): string {
   }
 }
 
+/** 初次打开只渲染尾部最新的若干视觉块，往上滚动时按批渐进加载更早历史。 */
+const INITIAL_VISIBLE_BLOCKS = 8
+const LOAD_OLDER_BLOCKS = 10
+const STICKY_BOTTOM_THRESHOLD_PX = 48
+const LOAD_OLDER_TOP_THRESHOLD_PX = 160
+
 /** 单个对话的完整视图：断线条 / 错误条 / 消息流 / 审批条 / 输入区。 */
 export function ChatView(props: ChatViewProps): ReactNode {
   const { state } = props
@@ -180,16 +186,116 @@ export function ChatView(props: ChatViewProps): ReactNode {
     setInternalSheet(next)
     props.onSetSheet?.(next)
   }
+  const inChildView = props.childView !== null && props.childView !== undefined
   const listRef = useRef<HTMLDivElement>(null)
-  const displayItems = props.childView !== null && props.childView !== undefined ? props.childView.items : state.items
-  const itemCount = displayItems.length
-  const lastText = displayItems[itemCount - 1]
-  const signature = `${itemCount}:${lastText?.kind ?? ''}:${lastText !== undefined && 'text' in lastText ? lastText.text.length : 0}`
+  const pinnedRef = useRef(true)
+  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
+  const loadingOlderRef = useRef(false)
+  const viewKey = inChildView ? `child:${props.childView!.childRef}` : `chat:${state.deviceId}:${state.chatId}`
+  const prevViewKeyRef = useRef(viewKey)
+  const [visibleBlocks, setVisibleBlocks] = useState(INITIAL_VISIBLE_BLOCKS)
+  const [showJumpBottom, setShowJumpBottom] = useState(false)
 
+  // 切换对话或进出子会话时重置窗口与置底状态。
   useEffect(() => {
+    if (prevViewKeyRef.current === viewKey) return
+    prevViewKeyRef.current = viewKey
+    setVisibleBlocks(INITIAL_VISIBLE_BLOCKS)
+    pinnedRef.current = true
+    prependAnchorRef.current = null
+    loadingOlderRef.current = false
+    setShowJumpBottom(false)
+  }, [viewKey])
+
+  const displayItems = inChildView ? props.childView!.items : state.items
+  const itemCount = displayItems.length
+  const blockStarts = computeVisualBlockStarts(
+    displayItems,
+    v3,
+    features.has('subagents'),
+    features.has('toolOutput'),
+  )
+  const totalBlocks = blockStarts.length
+  const visibleStartBlock = Math.max(0, totalBlocks - visibleBlocks)
+  const startIndex = blockStarts[visibleStartBlock] ?? 0
+  const hiddenCount = visibleStartBlock
+  const visibleItems = startIndex === 0 ? displayItems : displayItems.slice(startIndex)
+  const lastText = displayItems[itemCount - 1]
+  const signature = `${viewKey}:${itemCount}:${lastText?.kind ?? ''}:${lastText !== undefined && 'text' in lastText ? lastText.text.length : 0}:${props.synced ? 1 : 0}`
+
+  const loadOlder = useCallback((): void => {
+    if (hiddenCount <= 0 || loadingOlderRef.current) return
     const node = listRef.current
+    if (node !== null) {
+      prependAnchorRef.current = { scrollHeight: node.scrollHeight, scrollTop: node.scrollTop }
+    }
+    loadingOlderRef.current = true
+    setVisibleBlocks(count => count + LOAD_OLDER_BLOCKS)
+  }, [hiddenCount])
+
+  useLayoutEffect(() => {
+    const node = listRef.current
+    if (node === null) return
+    const anchor = prependAnchorRef.current
+    if (anchor !== null) {
+      prependAnchorRef.current = null
+      loadingOlderRef.current = false
+      const delta = node.scrollHeight - anchor.scrollHeight
+      node.scrollTop = anchor.scrollTop + delta
+      return
+    }
+    loadingOlderRef.current = false
+    if (pinnedRef.current) {
+      node.scrollTop = node.scrollHeight
+      // 若最新几条高度不足以填满视口，自动再补一批，保证用户可以直接往上滚动查看更早记录。
+      if (hiddenCount > 0 && node.clientHeight > 0 && node.scrollHeight <= node.clientHeight + 80) {
+        setVisibleBlocks(count => count + LOAD_OLDER_BLOCKS)
+      }
+    }
+  }, [signature, visibleBlocks, hiddenCount])
+
+  const handleScroll = useCallback((): void => {
+    const node = listRef.current
+    if (node === null) return
+    const distance = node.scrollHeight - node.scrollTop - node.clientHeight
+    const nearBottom = distance <= STICKY_BOTTOM_THRESHOLD_PX
+    pinnedRef.current = nearBottom
+    setShowJumpBottom(!nearBottom && node.scrollHeight > node.clientHeight + 120)
+    if (
+      !nearBottom &&
+      node.scrollHeight > node.clientHeight + 40 &&
+      node.scrollTop <= LOAD_OLDER_TOP_THRESHOLD_PX &&
+      hiddenCount > 0 &&
+      !loadingOlderRef.current
+    ) {
+      loadOlder()
+    }
+  }, [hiddenCount, loadOlder])
+
+  const jumpToBottom = useCallback((): void => {
+    const node = listRef.current
+    pinnedRef.current = true
+    setShowJumpBottom(false)
     if (node !== null) node.scrollTop = node.scrollHeight
-  }, [signature])
+  }, [])
+
+  const handleSend = useCallback(
+    (text: string): void => {
+      pinnedRef.current = true
+      setShowJumpBottom(false)
+      props.onSend(text)
+    },
+    [props.onSend],
+  )
+
+  const handleSendV3 = useCallback(
+    (input: ChatSendV3Input, options: ComposerSendOptions): Promise<boolean> => {
+      pinnedRef.current = true
+      setShowJumpBottom(false)
+      return props.onSendV3 ? props.onSendV3(input, options) : Promise.resolve(false)
+    },
+    [props.onSendV3],
+  )
 
   const offline = !props.connectionOpen || !props.deviceOnline
   const pending = pendingApprovals(state).filter(entry => isGenericApprovalRequest(entry.request))
@@ -230,9 +336,14 @@ export function ChatView(props: ChatViewProps): ReactNode {
   if (features.has('skills')) sheetKinds.push('skills')
   if (v3) sheetKinds.push('changes')
   const activeSheet = sheet !== null && sheetKinds.includes(sheet) ? sheet : null
-  const inChildView = props.childView !== null && props.childView !== undefined
   const revertedMessageId =
     !inChildView && state.revert?.staged === true ? state.revert.messageId : undefined
+  const initialDimmed =
+    revertedMessageId !== undefined &&
+    startIndex > 0 &&
+    displayItems
+      .slice(0, startIndex)
+      .some(item => item.kind === 'user' && item.id === revertedMessageId)
   const rewindFailed = props.rewindFailedFiles ?? []
 
   return (
@@ -301,80 +412,108 @@ export function ChatView(props: ChatViewProps): ReactNode {
           </span>
         </div>
       )}
-      <div className="cscroll" ref={listRef}>
-        {inChildView && props.childView!.loading ? (
-          <div className="cthinking">
-            <span className="spin" aria-hidden="true" />
-            {CHAT_UI.childLoading}
-          </div>
-        ) : inChildView && props.childView!.error === true ? (
-          <div className="cnotice error" role="status">
-            {CHAT_UI.childFailed}
-          </div>
-        ) : empty ? (
-          <div className="cempty-chat">
-            <Icon name={state.engine} />
-            <b>{KIND_LABEL[state.engine]}</b>
-            <p>{inChildView ? CHAT_UI.childEmpty : CHAT_UI.placeholder(KIND_LABEL[state.engine])}</p>
-          </div>
-        ) : (
-          <MessageList
-            items={displayItems}
-            engine={state.engine}
-            {...(revertedMessageId === undefined ? {} : { revertedMessageId })}
-            onOpenDiff={props.onOpenDiff}
-            {...(!inChildView && props.onUserAction !== undefined
-              ? { onUserAction: props.onUserAction }
-              : {})}
-            {...(!inChildView && props.onOpenChildSession !== undefined
-              ? { onOpenChildSession: props.onOpenChildSession }
-              : {})}
-            loadImage={props.loadImage}
-            {...(v3 && props.loadBlob !== undefined ? { loadBlob: props.loadBlob } : {})}
-            v3={v3}
-            features={features}
-          />
-        )}
-        {unsupportedPlan ? (
-          <div className="cnotice warn" role="status">
-            {CHAT_UI.unsupportedInteraction}
-          </div>
-        ) : null}
-        {rewindFailed.length > 0 ? (
-          <div className="cnotice warn" role="status">
-            <div>
-              {CHAT_UI.msgRewoundPartial(0, rewindFailed.length)}
+      <div className="cscroll-wrap">
+        <div className="cscroll" ref={listRef} onScroll={handleScroll}>
+          {inChildView && props.childView!.loading ? (
+            <div className="cthinking">
+              <span className="spin" aria-hidden="true" />
+              {CHAT_UI.childLoading}
             </div>
-            <ul className="crewind-fails">
-              {rewindFailed.map(filePath => (
-                <li key={filePath}>
-                  <span className="mono">{filePath}</span>{' '}
-                  <button
-                    type="button"
-                    className="btn sm"
-                    onClick={() => props.onOpenDiff(filePath)}
-                  >
-                    {CHAT_UI.diffOpen}
+          ) : inChildView && props.childView!.error === true ? (
+            <div className="cnotice error" role="status">
+              {CHAT_UI.childFailed}
+            </div>
+          ) : !inChildView && empty && reconcile ? (
+            <div className="cthinking">
+              <span className="spin" aria-hidden="true" />
+              {CHAT_UI.syncingBar}
+            </div>
+          ) : empty ? (
+            <div className="cempty-chat">
+              <Icon name={state.engine} />
+              <b>{KIND_LABEL[state.engine]}</b>
+              <p>{inChildView ? CHAT_UI.childEmpty : CHAT_UI.placeholder(KIND_LABEL[state.engine])}</p>
+            </div>
+          ) : (
+            <>
+              {hiddenCount > 0 ? (
+                <div className="cload-older">
+                  <button type="button" className="btn sm" onClick={loadOlder}>
+                    {CHAT_UI.loadOlderCount(hiddenCount)}
                   </button>
-                </li>
-              ))}
-            </ul>
-            {props.onDismissRewindFiles !== undefined ? (
-              <button
-                type="button"
-                className="btn sm ghost"
-                onClick={props.onDismissRewindFiles}
-              >
-                {CHAT_UI.sheetClose}
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-        {!inChildView && busy && state.items.length === 0 ? (
-          <div className="cthinking">
-            <span className="spin" aria-hidden="true" />
-            {CHAT_UI.thinking}
-          </div>
+                </div>
+              ) : null}
+              <MessageList
+                items={visibleItems}
+                engine={state.engine}
+                {...(revertedMessageId === undefined ? {} : { revertedMessageId })}
+                initialDimmed={initialDimmed}
+                onOpenDiff={props.onOpenDiff}
+                {...(!inChildView && props.onUserAction !== undefined
+                  ? { onUserAction: props.onUserAction }
+                  : {})}
+                {...(!inChildView && props.onOpenChildSession !== undefined
+                  ? { onOpenChildSession: props.onOpenChildSession }
+                  : {})}
+                loadImage={props.loadImage}
+                {...(v3 && props.loadBlob !== undefined ? { loadBlob: props.loadBlob } : {})}
+                v3={v3}
+                features={features}
+              />
+            </>
+          )}
+          {unsupportedPlan ? (
+            <div className="cnotice warn" role="status">
+              {CHAT_UI.unsupportedInteraction}
+            </div>
+          ) : null}
+          {rewindFailed.length > 0 ? (
+            <div className="cnotice warn" role="status">
+              <div>
+                {CHAT_UI.msgRewoundPartial(0, rewindFailed.length)}
+              </div>
+              <ul className="crewind-fails">
+                {rewindFailed.map(filePath => (
+                  <li key={filePath}>
+                    <span className="mono">{filePath}</span>{' '}
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => props.onOpenDiff(filePath)}
+                    >
+                      {CHAT_UI.diffOpen}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {props.onDismissRewindFiles !== undefined ? (
+                <button
+                  type="button"
+                  className="btn sm ghost"
+                  onClick={props.onDismissRewindFiles}
+                >
+                  {CHAT_UI.sheetClose}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {!inChildView && busy && state.items.length === 0 ? (
+            <div className="cthinking">
+              <span className="spin" aria-hidden="true" />
+              {CHAT_UI.thinking}
+            </div>
+          ) : null}
+        </div>
+        {showJumpBottom ? (
+          <button
+            type="button"
+            className="btn sm cscroll-bottom"
+            aria-label={CHAT_UI.jumpToBottom}
+            onClick={jumpToBottom}
+          >
+            <Icon name="chev" className="chev dn" />
+            {CHAT_UI.jumpToBottom}
+          </button>
         ) : null}
       </div>
       {!inChildView && features.has('todo') && state.todo !== undefined ? (
@@ -453,6 +592,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
         connectionOpen={props.connectionOpen}
         deviceOnline={props.deviceOnline}
         readonly={inChildView}
+        {...(inChildView ? {} : { draftKey: `${state.deviceId}:${state.chatId}` })}
         {...(props.prefill === undefined ? {} : { prefill: props.prefill })}
         {...(props.compacting === undefined ? {} : { compacting: props.compacting })}
         {...(props.onCompact === undefined ? {} : { onCompact: props.onCompact })}
@@ -462,8 +602,8 @@ export function ChatView(props: ChatViewProps): ReactNode {
         images={props.images}
         onPasteImages={props.onPasteImages}
         onRemoveImage={props.onRemoveImage}
-        onSend={props.onSend}
-        {...(props.onSendV3 === undefined ? {} : { onSendV3: props.onSendV3 })}
+        onSend={handleSend}
+        {...(props.onSendV3 === undefined ? {} : { onSendV3: handleSendV3 })}
         onInterrupt={props.onInterrupt}
         onSetMode={props.onSetMode}
         features={features}

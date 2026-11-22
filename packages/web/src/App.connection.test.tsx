@@ -15,7 +15,7 @@ import {
 } from './test/harness'
 
 const DEVICE = makeDevice({ deviceId: 'd-1', hostname: 'alpha' })
-const SESSION = makeSession()
+const SESSION = makeSession({ name: 'shell-mi3x8k-a1b2c3', kind: 'shell' })
 
 describe('连接状态机与终端', () => {
   it('断线显示「重连中…」，resume 后恢复终端', async () => {

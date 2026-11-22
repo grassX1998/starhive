@@ -594,9 +594,15 @@ export const CHAT_UI = {
   toolSeconds: (seconds: number): string => `${seconds} 秒`,
   toolRead: '读取',
   toolSearch: '搜索',
+  toolShell: '命令',
   toolUnknown: '未识别工具',
-  toolGroupSummary: (files: number, searches: number): string =>
-    `读取 ${files} 个文件${searches > 0 ? `，搜索 ${searches} 次` : ''}`,
+  toolGroupSummary: (files: number, searches: number, commands = 0): string => {
+    const parts: string[] = []
+    if (commands > 0) parts.push(`运行 ${commands} 条命令`)
+    if (files > 0) parts.push(`读取 ${files} 个文件`)
+    if (searches > 0) parts.push(`搜索 ${searches} 次`)
+    return parts.length > 0 ? parts.join('，') : '读取 0 个文件'
+  },
   toolParams: '参数',
   toolOutput: '输出',
   toolOutputFull: '查看完整输出',
@@ -817,6 +823,14 @@ export const CHAT_UI = {
   collapse: '收起对话列',
   pendingBadge: '等待确认',
   loadOlder: '加载更早的记录',
+  loadOlderCount: (count: number): string => `加载更早的记录（还有 ${count} 条）`,
+  jumpToBottom: '回到底部',
+  terminalModeBadge: '终端',
+  terminalChats: '终端模式对话',
+  newTerminalChatInProject: (name: string): string => `终端模式（在 ${name} 中）`,
+  terminalModeEmptyHint: '或使用终端模式',
+  exitTerminalView: '切回图形对话',
+  endTerminalSession: '结束当前终端会话',
   /** chat.v3 第三批：计划审阅卡。 */
   planTitle: '计划待审阅',
   planTag: '只做计划',
