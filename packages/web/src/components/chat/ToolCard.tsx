@@ -49,6 +49,8 @@ export interface ToolCardProps {
   loadBlob?: BlobLoader
   /** 只有协商 chat.v3 后才显示 v3 专属输出。 */
   v3?: boolean
+  /** chat.v3 第三批：点击带有 childRef 的子代理卡片进入只读子会话。 */
+  onOpenChildSession?: (childRef: string, summary: string) => void
 }
 
 function durationText(durationMs: number | undefined): string | undefined {
@@ -85,6 +87,7 @@ export function ToolCard({
   children,
   loadBlob,
   v3 = false,
+  onOpenChildSession,
 }: ToolCardProps): ReactNode {
   const [open, setOpen] = useState(false)
   const resolvedKind = kind ?? inferToolKind(item.name, item.summary)
@@ -123,6 +126,20 @@ export function ToolCard({
       {!v3 || item.outputRef === undefined ? null : (
         <ToolBlobOutput blobRef={item.outputRef} {...(loadBlob === undefined ? {} : { load: loadBlob })} />
       )}
+      {v3 && item.childRef !== undefined && onOpenChildSession !== undefined ? (
+        <div className="cchild">
+          <Icon name="agent" />
+          <span className="grow">{item.summary}</span>
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => onOpenChildSession(item.childRef!, item.summary)}
+          >
+            {CHAT_UI.childEnter}
+            <Icon name="chev" />
+          </button>
+        </div>
+      ) : null}
       {open && hasDetail ? (
         <div className="ctool-body">
           {resolvedKind === 'shell' ? (

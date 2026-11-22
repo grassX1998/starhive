@@ -1,9 +1,19 @@
-import type { ChatAttachment, ChatCatalogFeature } from '@starhive/protocol'
+import type {
+  ChatAttachment,
+  ChatCatalogFeature,
+  ChatEngine,
+  ChatMessageAction,
+} from '@starhive/protocol'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
-import type { ChatItem, ChatAnsweredItem, ChatToolItem } from '../../state/chatStore'
+import type {
+  ChatAnsweredItem,
+  ChatItem,
+  ChatToolItem,
+  ChatUserItem,
+} from '../../state/chatStore'
 import { DiffPreviewCard } from './DiffPreviewCard'
 import { formatTokenCount } from './formatTokens'
 import { MarkdownView } from './MarkdownView'
@@ -63,19 +73,200 @@ function MessageImage({
   )
 }
 
+function filterAllowedUserActions(
+  actions: readonly ChatMessageAction[] | undefined,
+  features: ReadonlySet<ChatCatalogFeature> | undefined,
+  v3: boolean,
+): ChatMessageAction[] {
+  if (!v3 || actions === undefined || features === undefined) return []
+  return actions.filter(action => {
+    switch (action) {
+      case 'fork':
+        return features.has('fork')
+      case 'rewindFiles':
+        return features.has('rewindFiles')
+      case 'forkAndRewind':
+        return features.has('fork') && features.has('rewindFiles')
+      case 'revert':
+        return features.has('revert')
+    }
+  })
+}
+
 function UserMessage({
-  text,
-  attachments,
+  item,
+  engine,
+  v3,
+  features,
   loadImage,
+  onUserAction,
 }: {
-  text: string
-  attachments: readonly ChatAttachment[]
+  item: ChatUserItem
+  engine?: ChatEngine
+  v3: boolean
+  features?: ReadonlySet<ChatCatalogFeature>
   loadImage?: (path: string, mimeType: string) => Promise<string>
+  onUserAction?: (item: ChatUserItem, action: ChatMessageAction) => void
 }): ReactNode {
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [confirmAction, setConfirmAction] = useState<'rewindFiles' | 'forkAndRewind' | null>(null)
+  const menuWrapRef = useRef<HTMLDivElement>(null)
+  const attachments = item.attachments ?? []
   const images = attachments.filter(attachment => attachment.kind === 'image')
   const others = attachments.filter(attachment => attachment.kind !== 'image')
+  const allowedActions = filterAllowedUserActions(item.actions, features, v3)
+  const hasBashWarn =
+    allowedActions.includes('rewindFiles') || allowedActions.includes('forkAndRewind')
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const close = (event: MouseEvent): void => {
+      if (menuWrapRef.current?.contains(event.target as Node) === true) return
+      setMenuOpen(false)
+      setConfirmAction(null)
+    }
+    const escape = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setMenuOpen(false)
+        setConfirmAction(null)
+      }
+    }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [menuOpen])
+
+  const copyText = (): void => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
+      void navigator.clipboard.writeText(item.text).catch(() => undefined)
+    }
+    setMenuOpen(false)
+    setConfirmAction(null)
+  }
+
+  const triggerAction = (action: ChatMessageAction): void => {
+    if (action === 'rewindFiles' || action === 'forkAndRewind') {
+      setConfirmAction(action)
+      return
+    }
+    setMenuOpen(false)
+    setConfirmAction(null)
+    onUserAction?.(item, action)
+  }
+
   return (
     <div className="cmsg user">
+      <div className={`cacts${menuOpen ? ' open' : ''}`} ref={menuWrapRef}>
+        <button
+          type="button"
+          className="ib"
+          title={CHAT_UI.msgActions}
+          aria-label={CHAT_UI.msgActions}
+          aria-expanded={menuOpen}
+          onClick={() => {
+            setMenuOpen(open => !open)
+            setConfirmAction(null)
+          }}
+        >
+          <Icon name="more" />
+        </button>
+        {menuOpen ? (
+          <div className="menu cmenu-msg" role="menu">
+            {confirmAction !== null ? (
+              <>
+                <div className="foot" style={{ color: 'var(--text)', fontSize: 12 }}>
+                  {confirmAction === 'forkAndRewind'
+                    ? CHAT_UI.msgConfirmForkRewind
+                    : CHAT_UI.msgConfirmRewind}
+                </div>
+                <div className="ccard-acts" style={{ padding: '4px 6px 6px' }}>
+                  <span className="grow" />
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => setConfirmAction(null)}
+                  >
+                    {CHAT_UI.msgConfirmCancel}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm pri"
+                    onClick={() => {
+                      const act = confirmAction
+                      setConfirmAction(null)
+                      setMenuOpen(false)
+                      onUserAction?.(item, act)
+                    }}
+                  >
+                    {CHAT_UI.msgConfirmYes}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <button type="button" role="menuitem" className="mi" onClick={copyText}>
+                  <b>{CHAT_UI.msgCopy}</b>
+                </button>
+                {allowedActions.length > 0 && onUserAction !== undefined ? (
+                  <>
+                    <div className="msep" />
+                    {allowedActions.includes('fork') ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="mi"
+                        onClick={() => triggerAction('fork')}
+                      >
+                        <b>{CHAT_UI.msgFork}</b>
+                        <span>
+                          {engine === 'opencode' ? CHAT_UI.msgForkOcDesc : CHAT_UI.msgForkDesc}
+                        </span>
+                      </button>
+                    ) : null}
+                    {allowedActions.includes('rewindFiles') ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="mi"
+                        onClick={() => triggerAction('rewindFiles')}
+                      >
+                        <b>{CHAT_UI.msgRewindFiles}</b>
+                        <span>{CHAT_UI.msgRewindFilesDesc}</span>
+                      </button>
+                    ) : null}
+                    {allowedActions.includes('forkAndRewind') ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="mi"
+                        onClick={() => triggerAction('forkAndRewind')}
+                      >
+                        <b>{CHAT_UI.msgForkAndRewind}</b>
+                        <span>{CHAT_UI.msgForkAndRewindDesc}</span>
+                      </button>
+                    ) : null}
+                    {allowedActions.includes('revert') ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="mi"
+                        onClick={() => triggerAction('revert')}
+                      >
+                        <b>{CHAT_UI.msgRevert}</b>
+                        <span>{CHAT_UI.msgRevertDesc}</span>
+                      </button>
+                    ) : null}
+                    {hasBashWarn ? <div className="foot">{CHAT_UI.msgBashWarn}</div> : null}
+                  </>
+                ) : null}
+              </>
+            )}
+          </div>
+        ) : null}
+      </div>
       {images.length === 0 ? null : (
         <div className="cimages">
           {images.map((attachment, index) => (
@@ -98,7 +289,7 @@ function UserMessage({
           ))}
         </div>
       )}
-      {text === '' ? null : <div className="cbubble">{text}</div>}
+      {item.text === '' ? null : <div className="cbubble">{item.text}</div>}
     </div>
   )
 }
@@ -239,14 +430,23 @@ function AnsweredRecord({ item }: { item: ChatAnsweredItem }): ReactNode {
 /** 消息流：用户卡片、助手 Markdown、思考、按类型的工具卡、子代理树、压缩线与提示条。 */
 export function MessageList({
   items,
+  engine,
+  revertedMessageId,
   onOpenDiff,
+  onUserAction,
+  onOpenChildSession,
   loadImage,
   loadBlob,
   v3 = false,
   features,
 }: {
   items: readonly ChatItem[]
+  engine?: ChatEngine
+  /** chat.v3 第三批：OpenCode 已暂存回退的目标消息 ID；该条及之后的消息变暗。 */
+  revertedMessageId?: string
   onOpenDiff?: (path: string) => void
+  onUserAction?: (item: ChatUserItem, action: ChatMessageAction) => void
+  onOpenChildSession?: (childRef: string, summary: string) => void
   loadImage?: (path: string, mimeType: string) => Promise<string>
   loadBlob?: BlobLoader
   v3?: boolean
@@ -256,6 +456,7 @@ export function MessageList({
   const durations = useReasoningDurations(items)
   const subagents = features?.has('subagents') === true
   const showToolOutput = features?.has('toolOutput') === true
+  const showChildHistory = features?.has('childHistory') === true
   const toolItems = items.filter((item): item is ChatToolItem => item.kind === 'tool')
   const toolIds = new Set(toolItems.map(item => item.toolId))
   const childrenByParent = new Map<string, ChatToolItem[]>()
@@ -296,6 +497,9 @@ export function MessageList({
         {...(v3 && item.durationMs !== undefined ? { durationMs: item.durationMs } : {})}
         {...(nested === undefined ? {} : { children: nested })}
         {...(loadBlob === undefined ? {} : { loadBlob })}
+        {...(showChildHistory && onOpenChildSession !== undefined
+          ? { onOpenChildSession }
+          : {})}
         v3={v3}
       />
     )
@@ -304,7 +508,16 @@ export function MessageList({
   function renderItem(item: ChatItem): ReactNode {
     switch (item.kind) {
       case 'user':
-        return <UserMessage text={item.text} attachments={item.attachments ?? []} loadImage={loadImage} />
+        return (
+          <UserMessage
+            item={item}
+            {...(engine === undefined ? {} : { engine })}
+            v3={v3}
+            {...(features === undefined ? {} : { features })}
+            loadImage={loadImage}
+            {...(onUserAction === undefined ? {} : { onUserAction })}
+          />
+        )
       case 'assistant':
         return (
           <div className={`cmsg assistant${item.draft ? ' draft' : ''}`}>
@@ -339,9 +552,13 @@ export function MessageList({
   }
 
   const rendered: ReactNode[] = []
+  let dimmed = false
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]
     if (item === undefined) continue
+    if (revertedMessageId !== undefined && item.kind === 'user' && item.id === revertedMessageId) {
+      dimmed = true
+    }
     if (subagents && item.kind === 'tool' && childIds.has(item.toolId)) continue
     if (isGroupableTool(item, v3, subagents) && (childrenByParent.get(item.toolId)?.length ?? 0) === 0) {
       const run: ChatToolItem[] = [item]
@@ -355,12 +572,30 @@ export function MessageList({
         end = next
       }
       if (run.length > 1) {
-        rendered.push(<ToolGroup key={`group-${item.id}`} items={run} v3={v3} />)
+        const groupNode = <ToolGroup key={`group-${item.id}`} items={run} v3={v3} />
+        rendered.push(
+          dimmed ? (
+            <div key={`dim-group-${item.id}`} className="cmsg dim">
+              {groupNode}
+            </div>
+          ) : (
+            groupNode
+          ),
+        )
         index = end
         continue
       }
     }
-    rendered.push(<Fragment key={item.id}>{renderItem(item)}</Fragment>)
+    const node = renderItem(item)
+    rendered.push(
+      dimmed ? (
+        <div key={item.id} className="cmsg dim">
+          {node}
+        </div>
+      ) : (
+        <Fragment key={item.id}>{node}</Fragment>
+      ),
+    )
   }
 
   return (

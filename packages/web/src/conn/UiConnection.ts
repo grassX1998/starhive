@@ -811,10 +811,11 @@ export class UiConnection {
 
   async listChats(
     deviceId: string,
-    options: { includeClosed?: boolean; cursor?: string } = {},
+    options: { includeClosed?: boolean; includeArchived?: boolean; cursor?: string } = {},
   ): Promise<UiResBody<'chat.list'>> {
     const body: UiReqBody<'chat.list'> = { deviceId }
     if (options.includeClosed !== undefined) body.includeClosed = options.includeClosed
+    if (options.includeArchived !== undefined) body.includeArchived = options.includeArchived
     if (options.cursor !== undefined) body.cursor = options.cursor
     return this.request('chat.list', body)
   }
@@ -857,6 +858,8 @@ export class UiConnection {
       message?: string
       /** chat.v3：编辑后接受；只允许改提案开放编辑的正文。 */
       edited?: { proposalId: string; text: string }
+      /** chat.v3 第三批：计划审阅批准后要切换到的目标模式。 */
+      nextMode?: ChatMode
     } = {},
   ): Promise<void> {
     const body = {
@@ -867,6 +870,7 @@ export class UiConnection {
       ...(options.proposalId === undefined ? {} : { proposalId: options.proposalId }),
       ...(options.message === undefined ? {} : { message: options.message }),
       ...(options.edited === undefined ? {} : { edited: options.edited }),
+      ...(options.nextMode === undefined ? {} : { nextMode: options.nextMode }),
     } as UiReqBody<'chat.approve'>
     await this.request('chat.approve', body)
   }
@@ -952,6 +956,118 @@ export class UiConnection {
   /** chat.v3：只读目录；调用方据此判断当前对话支持哪些能力。 */
   async catalogChat(deviceId: string, chatId: string): Promise<UiResBody<'chat.catalog'>> {
     return this.request('chat.catalog', { deviceId, chatId })
+  }
+
+  /** chat.v3 第三批：从指定用户消息锚点分叉新对话（可选同时回退文件）。 */
+  async chatFork(
+    deviceId: string,
+    chatId: string,
+    body: { messageId: string; rewindFiles?: boolean },
+  ): Promise<UiResBody<'chat.fork'>> {
+    return this.request('chat.fork', {
+      deviceId,
+      chatId,
+      messageId: body.messageId,
+      ...(body.rewindFiles === undefined ? {} : { rewindFiles: body.rewindFiles }),
+    })
+  }
+
+  /** chat.v3 第三批：仅回退文件到指定用户消息之前（Claude 检查点）。 */
+  async chatRewindFiles(
+    deviceId: string,
+    chatId: string,
+    messageId: string,
+  ): Promise<UiResBody<'chat.rewindFiles'>> {
+    return this.request('chat.rewindFiles', { deviceId, chatId, messageId })
+  }
+
+  /** chat.v3 第三批：OpenCode 暂存 / 撤销 / 提交回退。 */
+  async chatRevert(
+    deviceId: string,
+    chatId: string,
+    body: { op: 'stage' | 'clear' | 'commit'; messageId?: string },
+  ): Promise<UiResBody<'chat.revert'>> {
+    return this.request('chat.revert', {
+      deviceId,
+      chatId,
+      op: body.op,
+      ...(body.messageId === undefined ? {} : { messageId: body.messageId }),
+    })
+  }
+
+  /** chat.v3 第三批：主动触发上下文压缩。 */
+  async chatCompact(deviceId: string, chatId: string): Promise<UiResBody<'chat.compact'>> {
+    return this.request('chat.compact', { deviceId, chatId })
+  }
+
+  /** chat.v3 第三批：重命名对话。 */
+  async chatRename(
+    deviceId: string,
+    chatId: string,
+    title: string,
+  ): Promise<UiResBody<'chat.rename'>> {
+    return this.request('chat.rename', { deviceId, chatId, title })
+  }
+
+  /** chat.v3 第三批：归档 / 取消归档已结束的对话。 */
+  async chatArchive(
+    deviceId: string,
+    chatId: string,
+    archived: boolean,
+  ): Promise<UiResBody<'chat.archive'>> {
+    return this.request('chat.archive', { deviceId, chatId, archived })
+  }
+
+  /** chat.v3 第三批：会话内 MCP 状态查询、启停与重连。 */
+  async chatMcp(
+    deviceId: string,
+    chatId: string,
+    body: { op: 'status' | 'toggle' | 'reconnect'; name?: string; enabled?: boolean },
+  ): Promise<UiResBody<'chat.mcp'>> {
+    return this.request('chat.mcp', {
+      deviceId,
+      chatId,
+      op: body.op,
+      ...(body.name === undefined ? {} : { name: body.name }),
+      ...(body.enabled === undefined ? {} : { enabled: body.enabled }),
+    })
+  }
+
+  /** chat.v3 第三批：导出当前对话为 blob，再经 fetchChatBlobText 下载。 */
+  async chatExport(
+    deviceId: string,
+    chatId: string,
+    format: 'markdown' | 'json',
+  ): Promise<UiResBody<'chat.export'>> {
+    return this.request('chat.export', { deviceId, chatId, format })
+  }
+
+  /** chat.v3 第三批：按轮次或整会话汇总文件 diff。 */
+  async chatDiff(
+    deviceId: string,
+    chatId: string,
+    body: { scope: 'turn' | 'chat'; messageId?: string },
+  ): Promise<UiResBody<'chat.diff'>> {
+    return this.request('chat.diff', {
+      deviceId,
+      chatId,
+      scope: body.scope,
+      ...(body.messageId === undefined ? {} : { messageId: body.messageId }),
+    })
+  }
+
+  /** chat.v3 第三批：只读分页拉取子会话历史消息。 */
+  async chatChildHistory(
+    deviceId: string,
+    chatId: string,
+    body: { childRef: string; cursor?: string },
+  ): Promise<UiResBody<'chat.childHistory'>> {
+    return this.request('chat.childHistory', {
+      deviceId,
+      chatId,
+      childRef: body.childRef,
+      ...(body.cursor === undefined ? {} : { cursor: body.cursor }),
+    })
   }
 
   async getChatBlobChunk(

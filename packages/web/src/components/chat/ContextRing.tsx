@@ -8,6 +8,10 @@ export interface ContextRingProps {
   usage?: ChatUsageState
   /** catalog 里当前模型的 contextWindow；usage.context.limitTokens 优先。 */
   contextLimit?: number
+  /** chat.v3 第三批：是否支持主动压缩（catalog.features 含 compact）。 */
+  canCompact?: boolean
+  compacting?: boolean
+  onCompact?: () => void
 }
 
 function toneFor(percent: number | undefined): 'warn' | 'err' | '' {
@@ -18,7 +22,13 @@ function toneFor(percent: number | undefined): 'warn' | 'err' | '' {
 }
 
 /** 上下文环：<50% 只画环不显示数字；上限未知时只显示 token 数；点开是详情。 */
-export function ContextRing({ usage, contextLimit }: ContextRingProps): ReactNode {
+export function ContextRing({
+  usage,
+  contextLimit,
+  canCompact,
+  compacting,
+  onCompact,
+}: ContextRingProps): ReactNode {
   const [open, setOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
   const used = usage?.context?.usedTokens
@@ -100,6 +110,21 @@ export function ContextRing({ usage, contextLimit }: ContextRingProps): ReactNod
             <dd>{usage?.costUsd === undefined ? '—' : CHAT_UI.contextCostValue(usage.costUsd)}</dd>
           </dl>
           <div className="ctx-foot">{CHAT_UI.contextCostNote}</div>
+          {canCompact === true && onCompact !== undefined ? (
+            <div className="ccard-acts" style={{ padding: '4px 6px 2px' }}>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={compacting === true}
+                onClick={() => {
+                  setOpen(false)
+                  onCompact()
+                }}
+              >
+                {compacting === true ? CHAT_UI.contextCompactRunning : CHAT_UI.contextCompact}
+              </button>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>

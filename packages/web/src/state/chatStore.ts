@@ -5,11 +5,13 @@ import type {
   ChatBlobRef,
   ChatEngine,
   ChatErrorKind,
+  ChatMessageAction,
   ChatMode,
   ChatModelState,
   ChatQueueItem,
   ChatQuestionRequestEvent,
   ChatQuestionStatus,
+  ChatRevertState,
   ChatSnapshotEventV3,
   ChatStreamEvent,
   ChatSummary,
@@ -56,6 +58,8 @@ export type ChatUserItem = {
   attachments?: ChatAttachment[]
   /** chat.v3：本地发送时生成的 UUID；host 回显同一条消息时原样带回。 */
   clientMessageId?: string
+  /** chat.v3 第三批：该条用户消息当前允许执行的锚点动作。 */
+  actions?: ChatMessageAction[]
   /** 本地先渲染的用户消息；收到同文事件后转为最终态。 */
   optimistic?: boolean
 }
@@ -174,6 +178,8 @@ export interface ChatState {
   questions?: ChatQuestionState[]
   /** chat.v3：待发送队列；每次 queue 事件全量替换。 */
   queue?: ChatQueueItem[]
+  /** chat.v3 第三批：OpenCode 暂存回退状态。 */
+  revert?: ChatRevertState
 }
 
 export interface ChatInit {
@@ -450,33 +456,40 @@ function applyMessage(
     for (let cursor = state.items.length - 1; cursor >= 0; cursor -= 1) {
       const item = state.items[cursor]
       if (item === undefined) continue
-      if (
+      const sameId = message.id !== '' && item.kind === 'user' && item.id === message.id
+      const sameClientMsg =
+        item.kind === 'user' &&
+        message.clientMessageId !== undefined &&
+        item.clientMessageId === message.clientMessageId
+      const sameOptimisticText =
         item.kind === 'user' &&
         item.optimistic === true &&
-        ((message.clientMessageId !== undefined &&
-          item.clientMessageId === message.clientMessageId) ||
-          (message.clientMessageId === undefined && item.text === message.text))
-      ) {
+        message.clientMessageId === undefined &&
+        item.text === message.text
+      if (item.kind === 'user' && (sameId || sameClientMsg || sameOptimisticText)) {
         const items = [...state.items]
         items[cursor] = {
           ...item,
+          id: message.id || item.id,
           at: message.at,
           optimistic: false,
           ...(message.clientMessageId === undefined ? {} : { clientMessageId: message.clientMessageId }),
           ...(message.attachments === undefined ? {} : { attachments: message.attachments }),
+          ...(message.actions === undefined ? {} : { actions: message.actions }),
         }
         return { ...state, items }
       }
-      if (item.kind === 'user' || item.kind === 'assistant') break
+      if (!sameId && !sameClientMsg && (item.kind === 'user' || item.kind === 'assistant')) break
     }
     const { id, next } = itemId(state, 'user')
     const item: ChatUserItem = {
       kind: 'user',
-      id,
+      id: message.id || id,
       text: message.text,
       at: message.at,
       ...(message.clientMessageId === undefined ? {} : { clientMessageId: message.clientMessageId }),
       ...(message.attachments === undefined ? {} : { attachments: message.attachments }),
+      ...(message.actions === undefined ? {} : { actions: message.actions }),
     }
     return pushItem(state, item, next)
   }
@@ -508,15 +521,17 @@ function applySnapshot(
     if (message.role === 'user') {
       items.push({
         kind: 'user',
-        id: `user-${nextItemId}`,
+        id: message.id || `user-${nextItemId}`,
         text: message.text,
         at: message.at,
+        ...(message.clientMessageId === undefined ? {} : { clientMessageId: message.clientMessageId }),
+        ...(message.actions === undefined ? {} : { actions: message.actions }),
         ...attachments,
       })
     } else {
       items.push({
         kind: 'assistant',
-        id: `assistant-${nextItemId}`,
+        id: message.id || `assistant-${nextItemId}`,
         text: message.text,
         draft: false,
       })
@@ -533,13 +548,9 @@ function applySnapshot(
     nextItemId += 1
   }
 
-  // v3 快照携带 todo/usage/model/queue/questions；v2 快照没有这些字段，按全量状态清空。
+  // v3 快照携带 todo/usage/model/queue/questions/revert；v2 快照没有这些字段，按全量状态清空。
   const v3 = event as typeof event &
-    Partial<Pick<ChatSnapshotEventV3, 'todo' | 'usage' | 'model' | 'questions' | 'queue'>>
-  // 计划审阅留到第三批：仍只给不可操作提示，不进入审批卡片。
-  const retainedPending = event.pending.filter(request => request.kind !== 'plan')
-  const unsupportedInteractions =
-    event.pending.length - retainedPending.length
+    Partial<Pick<ChatSnapshotEventV3, 'todo' | 'usage' | 'model' | 'questions' | 'queue' | 'revert'>>
   // 已回答记录是本地摘要，快照不携带；重连时保留在消息流里。
   for (const item of state.items) {
     if (item.kind !== 'answered') continue
@@ -549,7 +560,7 @@ function applySnapshot(
   let next: ChatState = {
     ...state,
     items,
-    approvals: retainedPending.map(request => ({ request, status: 'pending' })),
+    approvals: event.pending.map(request => ({ request, status: 'pending' })),
     turnState: event.turnState,
     mode: event.mode,
     truncated: event.truncated,
@@ -561,13 +572,21 @@ function applySnapshot(
     model: v3.model,
     queue: v3.queue?.items,
     questions: v3.questions?.map(request => ({ request, status: 'pending' })),
+    revert: v3.revert,
   }
   if (event.truncated) next = appendNotice(next, 'info', CHAT_UI.historyTruncated)
   if (event.draft?.truncated === true) next = appendNotice(next, 'warn', CHAT_UI.draftTruncated)
-  if (unsupportedInteractions > 0) {
-    next = appendNotice(next, 'warn', CHAT_UI.unsupportedInteraction)
-  }
   return next
+}
+
+function clearPriorUserActions(items: readonly ChatItem[]): ChatItem[] {
+  return items.map(item => {
+    if (item.kind === 'user' && item.actions !== undefined) {
+      const { actions: _removed, ...rest } = item
+      return rest
+    }
+    return item
+  })
 }
 
 function applyCompaction(
@@ -588,30 +607,34 @@ function applyCompaction(
       next,
     )
   }
-  const index = state.items.length - 1
-  const last = state.items[index]
+  const baseItems =
+    event.phase === 'completed' ? clearPriorUserActions(state.items) : [...state.items]
+  const index = baseItems.length - 1
+  const last = baseItems[index]
   if (last !== undefined && last.kind === 'compaction' && last.phase === 'started') {
-    const items = [...state.items]
-    items[index] = {
+    baseItems[index] = {
       ...last,
       phase: event.phase,
       trigger: event.trigger,
       ...(event.preTokens === undefined ? {} : { preTokens: event.preTokens }),
     }
-    return { ...state, items }
+    return { ...state, items: baseItems }
   }
   const { id, next } = itemId(state, 'compaction')
-  return pushItem(
-    state,
-    {
-      kind: 'compaction',
-      id,
-      phase: event.phase,
-      trigger: event.trigger,
-      ...(event.preTokens === undefined ? {} : { preTokens: event.preTokens }),
-    },
-    next,
-  )
+  return {
+    ...state,
+    nextItemId: next,
+    items: [
+      ...baseItems,
+      {
+        kind: 'compaction',
+        id,
+        phase: event.phase,
+        trigger: event.trigger,
+        ...(event.preTokens === undefined ? {} : { preTokens: event.preTokens }),
+      },
+    ],
+  }
 }
 
 function upsertQuestion(
@@ -632,7 +655,26 @@ function resolveQuestion(
 ): ChatState {
   const questions = [...(state.questions ?? [])]
   const index = questions.findIndex(entry => entry.request.requestId === event.requestId)
-  if (index < 0) return state
+  if (index < 0) {
+    // 回放时若 question_req 已被快照裁剪，仍根据 question_res 恢复一条已答摘要记录。
+    if (state.items.some(item => item.kind === 'answered' && item.requestId === event.requestId)) {
+      return state
+    }
+    const { id, next } = itemId(state, 'answered')
+    const fallbackRecord: ChatAnsweredItem = {
+      kind: 'answered',
+      id,
+      requestId: event.requestId,
+      status: event.status,
+      ...(event.summary === undefined ? {} : { summary: event.summary }),
+      questions: [],
+    }
+    return {
+      ...state,
+      nextItemId: next,
+      items: [...state.items, fallbackRecord],
+    }
+  }
   const current = questions[index]!
   questions[index] = {
     ...current,
@@ -672,11 +714,7 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
     case 'file_diff':
       return upsertDiff(state, event)
     case 'approval_req':
-      if (event.kind === 'plan') {
-        // 计划审阅留到第三批：不给出允许/拒绝按钮，只说明需要用更新后的界面。
-        return appendNotice(state, 'warn', CHAT_UI.unsupportedInteraction)
-      }
-      return isGenericApprovalRequest(event) || event.kind === 'edit'
+      return isGenericApprovalRequest(event) || event.kind === 'edit' || event.kind === 'plan'
         ? upsertApproval(state, event)
         : appendNotice(state, 'warn', CHAT_UI.unsupportedInteraction)
     case 'approval_res': {
@@ -726,9 +764,17 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
     case 'queue':
       return { ...state, queue: event.items }
     case 'catalog_changed':
-    case 'revert_state':
-      // 回退状态留给后续批次；catalog_changed 由订阅方重新拉取目录。
       return state
+    case 'revert_state':
+      return {
+        ...state,
+        revert: {
+          staged: event.staged,
+          version: event.version,
+          ...(event.messageId === undefined ? {} : { messageId: event.messageId }),
+          ...(event.files === undefined ? {} : { files: event.files }),
+        },
+      }
     case 'turn_state': {
       const next = finalizeDrafts({
         ...state,
@@ -837,6 +883,17 @@ export function pendingProposals(state: ChatState): ChatApprovalState[] {
 export function recentlyExpiredProposal(state: ChatState): ChatApprovalState | undefined {
   const entry = recentlyExpiredApproval(state)
   return entry !== undefined && entry.request.kind === 'edit' ? entry : undefined
+}
+
+/** 待审阅的计划请求（approval_req.kind === 'plan'）。 */
+export function pendingPlans(state: ChatState): ChatApprovalState[] {
+  return pendingApprovals(state).filter(entry => entry.request.kind === 'plan')
+}
+
+/** 最近一条已失效的计划审阅。 */
+export function recentlyExpiredPlan(state: ChatState): ChatApprovalState | undefined {
+  const entry = recentlyExpiredApproval(state)
+  return entry !== undefined && entry.request.kind === 'plan' ? entry : undefined
 }
 
 /** 对话标题：优先摘要标题，其次首条用户消息，最后回退到「新对话」。 */

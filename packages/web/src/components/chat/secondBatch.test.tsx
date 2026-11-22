@@ -200,7 +200,7 @@ describe('chat.v3 提案审阅卡', () => {
     expect(onDecide).toHaveBeenCalledWith({ decision: 'reject', proposalId: 'p-1', message: '先补测试' })
   })
 
-  it('plan 请求仍不给出允许/拒绝按钮', () => {
+  it('未声明 planReview 能力时 plan 请求仍不给出允许/拒绝按钮', () => {
     let state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'claude', mode: 'plan' })
     state = chatReducer(state, {
       type: 'event',
@@ -222,7 +222,7 @@ describe('chat.v3 提案审阅卡', () => {
         deviceOnline
         synced
         v3
-        catalog={{ ...catalog, features: ['proposalReview', 'planReview'] }}
+        catalog={{ ...catalog, features: ['proposalReview'] }}
         catalogStatus="ready"
         attachments={[]}
         submittingApproval={null}
