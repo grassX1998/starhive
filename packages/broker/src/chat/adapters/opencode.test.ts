@@ -1,10 +1,11 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import type { AdapterEvent, EngineRuntime } from '../contracts.js'
+import { AdapterConfirmError, type AdapterEvent, type EngineRuntime } from '../contracts.js'
 import { createOpenCodeAdapter, OpencodeStartError } from './opencode.js'
 
 /**
@@ -58,6 +59,8 @@ log({
 let sessionId = ''
 let sessionSeq = 0
 let currentAgent = 'build'
+let currentModel = { id: 'group/main', providerID: 'magpie', variant: 'default' }
+let inboxSeq = 0
 const childSessionId = 'ses_child_1'
 const streams = new Set()
 let replyHandler = null
@@ -360,6 +363,95 @@ function runScenario(text) {
     send('session.execution.succeeded', {})
     return
   }
+  if (text === 'ask') {
+    send('form.created', {
+      form: {
+        id: 'frm_ask',
+        sessionID: sessionId,
+        title: 'Questions',
+        metadata: { kind: 'question', tool: { messageID: 'msg_q', id: 'toolu_q' } },
+        fields: [
+          {
+            key: 'q0',
+            title: 'Pick',
+            description: 'Pick one?',
+            type: 'string',
+            required: true,
+            custom: true,
+            options: [
+              { value: 'A', label: 'A', description: 'first' },
+              { value: 'B', label: 'B', description: 'second' },
+            ],
+          },
+          {
+            key: 'q1',
+            title: 'Tags',
+            description: 'Pick many',
+            type: 'multiselect',
+            custom: false,
+            options: [
+              { value: 'X', label: 'X' },
+              { value: 'Y', label: 'Y' },
+            ],
+          },
+        ],
+      },
+    })
+    return
+  }
+  if (text === 'ask-child') {
+    sendSession(childSessionId, 'form.created', {
+      form: {
+        id: 'frm_child',
+        sessionID: childSessionId,
+        title: 'Questions',
+        fields: [
+          { key: 'q0', type: 'string', description: '子会话问题？', custom: true },
+        ],
+      },
+    })
+    return
+  }
+  if (text === 'ask-bad') {
+    send('form.created', {
+      form: {
+        id: 'frm_bad',
+        sessionID: sessionId,
+        title: 'Questions',
+        fields: [{ key: 'n', type: 'number', description: '数字' }],
+      },
+    })
+    send('session.execution.succeeded', {})
+    return
+  }
+  if (text === 'ask-native-cancel') {
+    send('form.created', {
+      form: {
+        id: 'frm_native',
+        sessionID: sessionId,
+        title: 'Questions',
+        fields: [{ key: 'q0', type: 'string', description: '会被撤销？', custom: true }],
+      },
+    })
+    setTimeout(function () {
+      send('form.cancelled', { id: 'frm_native', sessionID: sessionId })
+      send('session.execution.succeeded', {})
+    }, 100)
+    return
+  }
+  if (text === 'stop-listen') {
+    send('permission.asked', {
+      id: 'per-stop',
+      action: 'shell',
+      resources: ['ls'],
+      source: { type: 'tool', messageID: 'msg_x', id: 'tool-stop' },
+    })
+    setTimeout(function () {
+      server.close()
+      setTimeout(function () { log({ kind: 'listen-closed' }) }, 100)
+    }, 300)
+    return
+  }
   if (text === 'catalog-change') {
     send('mcp.status.changed', { server: 'demo' })
     send('session.execution.succeeded', {})
@@ -494,9 +586,90 @@ const server = http.createServer(async function (req, res) {
         data: {
           id: sid,
           agent: currentAgent,
-          model: { id: 'group/main', providerID: 'magpie', variant: 'default' },
+          model: currentModel,
         },
       }); return
+    }
+    if (req.method === 'POST' && rest === 'model') {
+      const body = await readBody(req)
+      const target = body && body.model ? body.model : {}
+      log({ kind: 'model', body })
+      if (target.id === 'bad-model') { json(res, 500, { error: 'model rejected' }); return }
+      currentModel = {
+        id: target.id,
+        providerID: target.providerID,
+        ...(target.variant ? { variant: target.variant } : {}),
+      }
+      res.writeHead(204)
+      res.end()
+      return
+    }
+    if (req.method === 'POST' && rest === 'command') {
+      const body = await readBody(req)
+      log({ kind: 'command', body })
+      res.writeHead(204)
+      res.end()
+      setTimeout(function () { runScenario(body.text || '') }, 10)
+      return
+    }
+    if (req.method === 'POST' && rest === 'shell') {
+      const body = await readBody(req)
+      log({ kind: 'shell', body })
+      res.writeHead(204)
+      res.end()
+      return
+    }
+    const formMatch = rest.match(/^form\/([^/]+)(\/reply)?$/)
+    if (formMatch) {
+      const formID = decodeURIComponent(formMatch[1])
+      if (req.method === 'DELETE' && !formMatch[2]) {
+        const body = await readBody(req)
+        log({ kind: 'form-cancel', formID, sessionID: sid, body })
+        res.writeHead(204)
+        res.end()
+        setTimeout(function () {
+          sendSession(sid, 'form.cancelled', { id: formID, sessionID: sid })
+        }, 10)
+        return
+      }
+      if (req.method === 'POST' && formMatch[2]) {
+        const body = await readBody(req)
+        log({ kind: 'form-reply', formID, sessionID: sid, body })
+        res.writeHead(204)
+        res.end()
+        setTimeout(function () {
+          sendSession(sid, 'form.replied', { id: formID, sessionID: sid, answer: body.answer })
+          send('session.execution.succeeded', {})
+        }, 10)
+        return
+      }
+    }
+    const inboxMatch = rest.match(/^inbox\/([^/]+)$/)
+    if (inboxMatch) {
+      const inboxID = decodeURIComponent(inboxMatch[1])
+      if (req.method === 'PATCH') {
+        const body = await readBody(req)
+        log({ kind: 'inbox-update', inboxID, body })
+        res.writeHead(204)
+        res.end()
+        setTimeout(function () {
+          send('session.inbox.delivery.changed', {
+            sessionID: sessionId,
+            inboxID,
+            delivery: body.delivery,
+          })
+        }, 10)
+        return
+      }
+      if (req.method === 'DELETE') {
+        log({ kind: 'inbox-cancel', inboxID })
+        res.writeHead(204)
+        res.end()
+        setTimeout(function () {
+          send('session.inbox.cancelled', { sessionID: sessionId, inboxID })
+        }, 10)
+        return
+      }
     }
     if (req.method === 'POST' && rest === 'agent') {
       const body = await readBody(req)
@@ -519,7 +692,25 @@ const server = http.createServer(async function (req, res) {
     }
     if (req.method === 'POST' && rest === 'prompt') {
       const body = await readBody(req)
-      log({ kind: 'prompt', text: body.text, currentAgent })
+      log({ kind: 'prompt', text: body.text, currentAgent, body })
+      if (body.delivery) {
+        inboxSeq += 1
+        const inboxID = 'inbox_' + inboxSeq
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ data: { id: inboxID } }))
+        setTimeout(function () {
+          send('session.inbox.enqueued', {
+            sessionID: sessionId,
+            inboxID,
+            item: {
+              type: 'user',
+              delivery: body.delivery,
+              payload: { text: body.text || '', metadata: body.metadata || {} },
+            },
+          })
+        }, 10)
+        return
+      }
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ data: { id: 'msg_' + Date.now() } }))
       setTimeout(function () { runScenario(body.text || '') }, 10)
@@ -530,6 +721,14 @@ const server = http.createServer(async function (req, res) {
       const body = await readBody(req)
       const rid = decodeURIComponent(replyMatch[1])
       log({ kind: 'reply', requestID: rid, decision: body.decision })
+      if (rid === 'per-drop') {
+        req.socket.destroy()
+        return
+      }
+      if (rid === 'http-fail' || rid === 'per-http-fail') {
+        json(res, 409, { error: 'already settled' })
+        return
+      }
       res.writeHead(204)
       res.end()
       if (replyHandler) {
@@ -593,6 +792,26 @@ async function waitFor<T extends AdapterEvent['type']>(
   throw new Error(
     `timed out waiting for ${type}; recent events: ${JSON.stringify(items.slice(-12))}`,
   )
+}
+
+async function waitForLog(
+  harness: Harness,
+  predicate: (entry: LogEntry) => boolean,
+  timeoutMs = 8_000,
+): Promise<LogEntry> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const entry = (await harness.readLog()).find(predicate)
+    if (entry !== undefined) return entry
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  throw new Error('timed out waiting for log entry')
+}
+
+function bodyOf(entry: LogEntry): Record<string, unknown> {
+  return typeof entry.body === 'object' && entry.body !== null
+    ? (entry.body as Record<string, unknown>)
+    : {}
 }
 
 async function prepare(): Promise<Harness> {
@@ -1005,6 +1224,15 @@ describe('createOpenCodeAdapter', () => {
       'subagents',
       'mcpStatus',
       'skills',
+      'question',
+      'setModel',
+      'commands',
+      'shell',
+      'mentions',
+      'queue',
+      'queueCancel',
+      'steer',
+      'interrupt',
     ])
 
     const catalogFn = harness.adapter.catalog
@@ -1215,5 +1443,411 @@ describe('createOpenCodeAdapter', () => {
       .filter((event): event is Extract<AdapterEvent, { type: 'catalog' }> => event.type === 'catalog')
     expect(catalogs.length).toBeGreaterThan(0)
     expect(catalogs[0]?.catalog.features).toContain('mcpStatus')
+  })
+
+  it('setModel：成功发 model_changed，失败不改 current', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    const catalogFn = harness.adapter.catalog
+    const setModel = harness.adapter.setModel
+    if (catalogFn === undefined || setModel === undefined) {
+      throw new Error('opencode adapter must expose catalog()/setModel()')
+    }
+    expect((await catalogFn.call(harness.adapter)).current?.model).toBe('group/main')
+
+    const start = harness.items.length
+    await setModel.call(harness.adapter, { model: 'group/alt', variant: 'fast' })
+    const changed = await waitFor(
+      harness.items,
+      'model_changed',
+      event => event.model === 'group/alt',
+      8_000,
+      start,
+    )
+    expect(changed.variant).toBe('fast')
+    const log = await harness.readLog()
+    const modelEntry = log.filter(entry => entry.kind === 'model').at(-1)
+    expect(bodyOf(modelEntry ?? { kind: '' })).toEqual({
+      model: { id: 'group/alt', providerID: 'magpie', variant: 'fast' },
+    })
+
+    await expect(setModel.call(harness.adapter, { model: 'bad-model' })).rejects.toThrow(/HTTP 500/)
+    expect((await catalogFn.call(harness.adapter)).current?.model).toBe('group/alt')
+  })
+
+  it('运行中 setMode 只记录，下一轮消息生效', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'slow', attachments: [] })
+    await waitFor(harness.items, 'text_delta', event => event.text === 'partial', 8_000, start)
+
+    await harness.adapter.setMode('plan')
+    let log = await harness.readLog()
+    expect(log.some(entry => entry.kind === 'agent')).toBe(false)
+
+    await harness.adapter.interrupt()
+    await waitFor(harness.items, 'turn_finished', event => event.state === 'interrupted', 8_000, start)
+
+    const next = harness.items.length
+    await harness.adapter.send({ text: 'hello', attachments: [] })
+    await waitFor(harness.items, 'turn_finished', event => event.state === 'completed', 8_000, next)
+
+    log = await harness.readLog()
+    const agentIndex = log.findIndex(entry => entry.kind === 'agent' && entry.agent === 'plan')
+    const prompt = log.filter(entry => entry.kind === 'prompt').at(-1)
+    expect(agentIndex).toBeGreaterThanOrEqual(0)
+    expect(prompt?.currentAgent).toBe('plan')
+    expect(agentIndex).toBeLessThan(log.indexOf(prompt as LogEntry))
+  })
+
+  it('inbox：queue/steer/cancel 与手动中断保留队列', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'slow', attachments: [] })
+    await waitFor(harness.items, 'text_delta', event => event.text === 'partial', 8_000, start)
+
+    await harness.adapter.send({
+      text: 'queued one',
+      delivery: 'queue',
+      clientMessageId: 'c1',
+    })
+    const queued = await waitFor(
+      harness.items,
+      'queue',
+      event => event.items.some(item => item.clientMessageId === 'c1' && item.state === 'queued'),
+      8_000,
+      start,
+    )
+    const item1 = queued.items.find(item => item.clientMessageId === 'c1')
+    expect(item1?.delivery).toBe('queue')
+    expect(item1?.actions).toEqual(['cancel', 'steer'])
+    const promptEntry = await waitForLog(
+      harness,
+      entry => entry.kind === 'prompt' && bodyOf(entry).delivery === 'queue',
+    )
+    expect(bodyOf(promptEntry).metadata).toEqual({ clientMessageId: 'c1' })
+
+    const queueEdit = harness.adapter.queueEdit
+    if (queueEdit === undefined || item1 === undefined) throw new Error('queueEdit missing')
+    await queueEdit.call(harness.adapter, {
+      clientMessageId: 'c1',
+      version: item1.version,
+      op: 'steer',
+    })
+    const steered = await waitFor(
+      harness.items,
+      'queue',
+      event =>
+        event.items.some(
+          item => item.clientMessageId === 'c1' && item.state === 'queued' && item.delivery === 'steer',
+        ),
+      8_000,
+      start,
+    )
+    const item1b = steered.items.find(item => item.clientMessageId === 'c1')
+    expect(item1b?.actions).toEqual(['cancel'])
+    await waitForLog(harness, entry => entry.kind === 'inbox-update')
+    if (item1b === undefined) throw new Error('queue item missing')
+
+    await queueEdit.call(harness.adapter, {
+      clientMessageId: 'c1',
+      version: item1b.version,
+      op: 'cancel',
+    })
+    await waitFor(
+      harness.items,
+      'queue',
+      event =>
+        event.items.some(item => item.clientMessageId === 'c1' && item.state === 'cancelled'),
+      8_000,
+      start,
+    )
+    await waitForLog(harness, entry => entry.kind === 'inbox-cancel')
+
+    await harness.adapter.send({
+      text: 'queued two',
+      delivery: 'queue',
+      clientMessageId: 'c2',
+    })
+    await waitFor(
+      harness.items,
+      'queue',
+      event => event.items.some(item => item.clientMessageId === 'c2' && item.state === 'queued'),
+      8_000,
+      start,
+    )
+    await harness.adapter.interrupt()
+    await waitFor(harness.items, 'turn_finished', event => event.state === 'interrupted', 8_000, start)
+
+    const lastQueue = harness.items
+      .filter(
+        (event): event is Extract<AdapterEvent, { type: 'queue' }> => event.type === 'queue',
+      )
+      .at(-1)
+    expect(lastQueue?.items.find(item => item.clientMessageId === 'c2')?.state).toBe('queued')
+
+    const c2 = lastQueue?.items.find(item => item.clientMessageId === 'c2')
+    if (c2 === undefined) throw new Error('queue item c2 missing')
+    await expect(
+      queueEdit.call(harness.adapter, {
+        clientMessageId: 'c2',
+        version: c2.version,
+        op: 'replace',
+      }),
+    ).rejects.toThrow(/替换/)
+  })
+
+  it('delivery interrupt：先中断当前轮，等 idle 后再发送', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'slow', attachments: [] })
+    await waitFor(harness.items, 'text_delta', event => event.text === 'partial', 8_000, start)
+
+    await harness.adapter.send({ text: 'now', delivery: 'interrupt' })
+    await waitFor(harness.items, 'turn_finished', event => event.state === 'interrupted', 8_000, start)
+    await waitFor(harness.items, 'turn_finished', event => event.state === 'completed', 8_000, start)
+
+    const log = await harness.readLog()
+    const interruptIndex = log.findIndex(entry => entry.kind === 'interrupt')
+    const promptIndex = log.findIndex(entry => entry.kind === 'prompt' && entry.text === 'now')
+    expect(interruptIndex).toBeGreaterThanOrEqual(0)
+    expect(promptIndex).toBeGreaterThan(interruptIndex)
+  })
+
+  it('command：走原生命令端点并驱动一轮', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    const start = harness.items.length
+    await harness.adapter.send({ text: '', command: { name: 'review', args: 'hello' } })
+    await waitFor(harness.items, 'turn_finished', event => event.state === 'completed', 8_000, start)
+
+    const entry = await waitForLog(harness, item => item.kind === 'command')
+    expect(bodyOf(entry)).toEqual({ name: 'review', text: 'hello' })
+    const log = await harness.readLog()
+    expect(log.some(item => item.kind === 'prompt')).toBe(false)
+  })
+
+  it('shell：走原生 shell 端点', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    await harness.adapter.send({ text: '', shell: { command: 'echo hi' } })
+    const entry = await waitForLog(harness, item => item.kind === 'shell')
+    expect(bodyOf(entry)).toEqual({ command: 'echo hi' })
+  })
+
+  it('mentions：转换为 OpenCode 文件引用 part', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    const fileA = join(harness.cwd, 'src/a.ts')
+    const fileB = join(harness.cwd, 'src/b.ts')
+    const start = harness.items.length
+    await harness.adapter.send({
+      text: `看 @${fileA} 和 @${fileB}#L2-4`,
+      mentions: [{ path: fileA }, { path: fileB, startLine: 2, endLine: 4 }],
+    })
+    await waitFor(harness.items, 'turn_finished', event => event.state === 'completed', 8_000, start)
+
+    const entry = await waitForLog(
+      harness,
+      item => item.kind === 'prompt' && Array.isArray(bodyOf(item).files),
+    )
+    const files = bodyOf(entry).files as Array<Record<string, unknown>>
+    expect(files).toHaveLength(2)
+    expect(files[0]).toMatchObject({
+      uri: pathToFileURL(fileA).href,
+      mention: { text: `@${fileA}` },
+    })
+    expect(files[1]).toMatchObject({
+      uri: pathToFileURL(fileB).href,
+      description: '第 2-4 行',
+      mention: { text: `@${fileB}#L2-4` },
+    })
+  })
+
+  it('question：表单映射为问题卡并按 ownerRef 回答', async () => {
+    const harness = await setup()
+    const session = await waitFor(harness.items, 'engine_session')
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'ask', attachments: [] })
+    const question = await waitFor(
+      harness.items,
+      'question',
+      event => event.nativeRef === 'frm_ask',
+      8_000,
+      start,
+    )
+    expect(question.ownerRef).toBe(session.resumeId)
+    expect(question.questions).toHaveLength(2)
+    expect(question.questions[0]).toMatchObject({
+      key: 'q0',
+      question: 'Pick one?',
+      multiSelect: false,
+      allowOther: true,
+      required: true,
+      options: [
+        { value: 'A', label: 'A', description: 'first' },
+        { value: 'B', label: 'B', description: 'second' },
+      ],
+    })
+    expect(question.questions[1]).toMatchObject({
+      key: 'q1',
+      multiSelect: true,
+      allowOther: false,
+      options: [
+        { value: 'X', label: 'X' },
+        { value: 'Y', label: 'Y' },
+      ],
+    })
+
+    const answerQuestion = harness.adapter.answerQuestion
+    if (answerQuestion === undefined) throw new Error('answerQuestion missing')
+    await answerQuestion.call(harness.adapter, 'frm_ask', {
+      status: 'answered',
+      answers: { q0: ['A'], q1: ['X', 'Y'] },
+    })
+    await waitFor(harness.items, 'turn_finished', event => event.state === 'completed', 8_000, start)
+
+    const reply = await waitForLog(harness, entry => entry.kind === 'form-reply')
+    expect(reply.formID).toBe('frm_ask')
+    expect(reply.sessionID).toBe(session.resumeId)
+    expect(bodyOf(reply).answer).toEqual({ q0: 'A', q1: ['X', 'Y'] })
+    expect(harness.items.slice(start).some(event => event.type === 'question_cancelled')).toBe(false)
+  })
+
+  it('question：子会话表单用 ownerRef 路由回答', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'ask-child', attachments: [] })
+    const question = await waitFor(
+      harness.items,
+      'question',
+      event => event.nativeRef === 'frm_child',
+      8_000,
+      start,
+    )
+    expect(question.ownerRef).toBe('ses_child_1')
+
+    const answerQuestion = harness.adapter.answerQuestion
+    if (answerQuestion === undefined) throw new Error('answerQuestion missing')
+    await answerQuestion.call(harness.adapter, 'frm_child', {
+      status: 'answered',
+      answers: { q0: ['自由文本'] },
+    })
+    const reply = await waitForLog(
+      harness,
+      entry => entry.kind === 'form-reply' && entry.formID === 'frm_child',
+    )
+    expect(reply.sessionID).toBe('ses_child_1')
+    expect(bodyOf(reply).answer).toEqual({ q0: '自由文本' })
+  })
+
+  it('question：取消回答调用表单取消接口', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'ask', attachments: [] })
+    await waitFor(harness.items, 'question', event => event.nativeRef === 'frm_ask', 8_000, start)
+
+    const answerQuestion = harness.adapter.answerQuestion
+    if (answerQuestion === undefined) throw new Error('answerQuestion missing')
+    await answerQuestion.call(harness.adapter, 'frm_ask', { status: 'cancelled' })
+
+    const cancel = await waitForLog(
+      harness,
+      entry => entry.kind === 'form-cancel' && entry.formID === 'frm_ask',
+    )
+    expect(bodyOf(cancel).message).toBe('用户取消')
+    expect((await harness.readLog()).some(entry => entry.kind === 'form-reply')).toBe(false)
+  })
+
+  it('question：不支持的表单类型显式取消并写 notice', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'ask-bad', attachments: [] })
+    const notice = await waitFor(
+      harness.items,
+      'notice',
+      event => event.code === 'question_unsupported',
+      8_000,
+      start,
+    )
+    expect(notice.level).toBe('warn')
+    const cancel = await waitForLog(
+      harness,
+      entry => entry.kind === 'form-cancel' && entry.formID === 'frm_bad',
+    )
+    expect(String(bodyOf(cancel).message)).toContain('不支持')
+    expect(
+      harness.items.slice(start).some(event => event.type === 'question'),
+    ).toBe(false)
+  })
+
+  it('question：原生撤销表单时发 question_cancelled', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'ask-native-cancel', attachments: [] })
+    await waitFor(harness.items, 'question', event => event.nativeRef === 'frm_native', 8_000, start)
+    const cancelled = await waitFor(
+      harness.items,
+      'question_cancelled',
+      event => event.nativeRef === 'frm_native',
+      8_000,
+      start,
+    )
+    expect(cancelled.nativeRef).toBe('frm_native')
+  })
+
+  it('确认语义：连接已建立后断开算 unknown，HTTP 拒绝算 not-sent', async () => {
+    const dropped = await setup()
+    await waitFor(dropped.items, 'engine_session')
+    let start = dropped.items.length
+    await dropped.adapter.send({ text: 'approve-drop', attachments: [] })
+    await waitFor(dropped.items, 'approval', event => event.nativeRef === 'per-drop', 8_000, start)
+    const unknown = await dropped.adapter.answer('per-drop', 'once').then(
+      () => null,
+      (reason: unknown) => reason,
+    )
+    expect(unknown).toBeInstanceOf(AdapterConfirmError)
+    expect((unknown as AdapterConfirmError).delivery).toBe('unknown')
+
+    const rejected = await setup()
+    await waitFor(rejected.items, 'engine_session')
+    start = rejected.items.length
+    await rejected.adapter.send({ text: 'approve-http-fail', attachments: [] })
+    await waitFor(
+      rejected.items,
+      'approval',
+      event => event.nativeRef === 'per-http-fail',
+      8_000,
+      start,
+    )
+    const notSent = await rejected.adapter.answer('per-http-fail', 'once').then(
+      () => null,
+      (reason: unknown) => reason,
+    )
+    expect(notSent).toBeInstanceOf(AdapterConfirmError)
+    expect((notSent as AdapterConfirmError).delivery).toBe('not-sent')
+  })
+
+  it('确认语义：连接在发送前被拒算 not-sent', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'stop-listen', attachments: [] })
+    await waitFor(harness.items, 'approval', event => event.nativeRef === 'per-stop', 8_000, start)
+    await waitForLog(harness, entry => entry.kind === 'listen-closed')
+
+    const error = await harness.adapter.answer('per-stop', 'once').then(
+      () => null,
+      (reason: unknown) => reason,
+    )
+    expect(error).toBeInstanceOf(AdapterConfirmError)
+    expect((error as AdapterConfirmError).delivery).toBe('not-sent')
   })
 })
