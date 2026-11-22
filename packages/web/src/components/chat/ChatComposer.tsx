@@ -165,7 +165,9 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
   const features = props.features ?? new Set<ChatCatalogFeature>()
   const commands = features.has('commands') ? (props.catalog?.commands ?? []) : []
   const modelCatalog = features.has('setModel') ? (props.catalog?.models ?? []) : []
-  const queue = features.has('queue') ? (props.queue ?? []) : []
+  const queue = features.has('queue')
+    ? (props.queue ?? []).filter(item => item.state === 'queued' || item.state === 'sending')
+    : []
   const canQueue = features.has('queue')
   const canSteer = features.has('steer')
   const canInterrupt = features.has('interrupt')

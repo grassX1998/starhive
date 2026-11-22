@@ -1640,12 +1640,15 @@ html[data-scheme='dark'] .cdl.del {
   opacity: 0.38;
 }
 .cmenu-msg {
-  right: 0;
-  left: auto;
-  top: 24px;
+  position: absolute;
+  left: 0;
+  right: auto;
+  top: 26px;
   width: 268px;
 }
 .cmenu-msg .mi {
+  height: auto;
+  min-height: 28px;
   align-items: flex-start;
   padding: 6px 8px;
   flex-direction: column;
