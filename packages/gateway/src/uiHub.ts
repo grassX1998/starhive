@@ -11,6 +11,7 @@ import {
   MAX_WS_BUFFERED_BYTES,
   parseUiFrame,
   projectChatFrameToV2,
+  projectChatSummaryToV2,
   projectLegacyDeviceStatusBody,
   projectLegacyDeviceSummary,
   protocolError,
@@ -131,6 +132,24 @@ function capabilityForOp(op: string): DeviceCap | undefined {
   if (op.startsWith('chat.')) return 'chat'
   return undefined
 }
+
+const UI_CHAT_V3_ONLY_OPS = new Set([
+  'chat.catalog',
+  'chat.blobGet',
+  'chat.answer',
+  'chat.setModel',
+  'chat.queueEdit',
+  'chat.fork',
+  'chat.rewindFiles',
+  'chat.revert',
+  'chat.compact',
+  'chat.rename',
+  'chat.archive',
+  'chat.mcp',
+  'chat.export',
+  'chat.diff',
+  'chat.childHistory',
+])
 
 /**
  * 浏览器实时通道。
@@ -550,7 +569,9 @@ export class UiHub {
               deviceId: chat.deviceId,
               chatId: chat.chatId,
               subscriptionId: response.subscriptionId,
-              summary: response.summary,
+              summary: conn.features.has('chat.v3')
+                ? response.summary
+                : projectChatSummaryToV2(response.summary),
               replayTo: response.replayTo,
             })
           } catch (error) {
@@ -625,12 +646,16 @@ export class UiHub {
         }
         // B2：未协商 chat.v2 的 UI 连接不建立 v2 聊天订阅，回旧形状空回执。
         if (!conn.features.has('chat.v2')) return {}
-        return (await this.subscribeChat(
+        const subscribed = await this.subscribeChat(
           conn,
           body.deviceId,
           body.chatId,
           body.fromSeq,
-        )) as UiResBody<'chat.subscribe'>
+        )
+        const projected = conn.features.has('chat.v3')
+          ? subscribed
+          : { ...subscribed, summary: projectChatSummaryToV2(subscribed.summary) }
+        return projected as UiResBody<'chat.subscribe'>
       }
       case 'chat.unsubscribe': {
         const body = frame.body as unknown as { deviceId: string; chatId: string }
@@ -646,13 +671,10 @@ export class UiHub {
           deviceId: string
           [field: string]: unknown
         }
-        // chat.v3 专属 op：Web 未协商 chat.v3 时不可用。
+        // chat.v3 专属 op（及 chat.list.includeArchived）：Web 未协商 chat.v3 时不可用。
         if (
-          (frame.op === 'chat.catalog' ||
-            frame.op === 'chat.blobGet' ||
-            frame.op === 'chat.answer' ||
-            frame.op === 'chat.setModel' ||
-            frame.op === 'chat.queueEdit') &&
+          (UI_CHAT_V3_ONLY_OPS.has(frame.op) ||
+            (frame.op === 'chat.list' && 'includeArchived' in body)) &&
           !conn.features.has('chat.v3')
         ) {
           throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate chat.v3 for ${frame.op}`)
@@ -675,13 +697,23 @@ export class UiHub {
           frame.op as BrokerReqOp,
           body,
         )
-        // 列表级变化提示窗口重新拉取 chat.list（新建/关闭/切换模式）。
+        // 列表级变化提示窗口重新拉取 chat.list（新建/关闭/切换模式/重命名/归档/分叉）。
         if (
           frame.op === 'chat.create' ||
           frame.op === 'chat.close' ||
-          frame.op === 'chat.setMode'
+          frame.op === 'chat.setMode' ||
+          frame.op === 'chat.rename' ||
+          frame.op === 'chat.archive' ||
+          frame.op === 'chat.fork'
         ) {
           this.chatsChanged(deviceId)
+        }
+        if (frame.op === 'chat.list' && !conn.features.has('chat.v3')) {
+          const listResult = result as BrokerResBody<'chat.list'>
+          return {
+            ...listResult,
+            chats: listResult.chats.map(projectChatSummaryToV2),
+          } as UiResBody<typeof frame.op>
         }
         return result as UiResBody<typeof frame.op>
       }

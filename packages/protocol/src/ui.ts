@@ -20,19 +20,36 @@ import {
   chatAnswerCancelBodyObjectSchema,
   chatApproveBodySchema,
   chatApproveV3BodyObjectSchema,
+  chatArchiveBodySchema,
   chatBlobGetBodySchema,
   chatBlobGetResponseSchema,
   chatCatalogBodySchema,
   chatCatalogResponseSchema,
+  chatChildHistoryBodySchema,
+  chatChildHistoryResponseSchema,
   chatCloseBodySchema,
+  chatCompactBodySchema,
   chatCreateBodyForUiObjectSchema,
   chatCreateResponseSchema,
+  chatDiffBodySchema,
+  chatDiffResponseSchema,
   chatEventBodySchema,
+  chatExportBodySchema,
+  chatExportResponseSchema,
+  chatForkBodySchema,
+  chatForkResponseSchema,
   chatIdSchema,
   chatInterruptBodySchema,
   chatListBodySchema,
   chatListResponseSchema,
+  chatMcpBodyObjectSchema,
+  chatMcpResponseSchema,
   chatQueueEditBodyObjectSchema,
+  chatRenameBodySchema,
+  chatRevertBodySchema,
+  chatRevertResponseSchema,
+  chatRewindFilesBodySchema,
+  chatRewindFilesResponseSchema,
   chatSendBodyObjectSchema,
   chatSendV3BodySchema,
   chatSeqSchema,
@@ -45,6 +62,7 @@ import {
   validateChatAnswerAnswers,
   validateChatApproveV3Body,
   validateChatEngineMode,
+  validateChatMcpBody,
   validateChatQueueEditBody,
   validateChatSendBody,
   type ChatSubscribeResponse,
@@ -384,6 +402,28 @@ export const uiChatCatalogResponseSchema = chatCatalogResponseSchema
 export const uiChatBlobGetBodySchema = withDeviceIdChat(chatBlobGetBodySchema)
 export const uiChatBlobGetResponseSchema = chatBlobGetResponseSchema
 
+/** chat.v3 第三批：会话操作、MCP 控制、导出、diff 与子会话历史。浏览器必须协商 chat.v3。 */
+export const uiChatForkBodySchema = withDeviceIdChat(chatForkBodySchema)
+export const uiChatForkResponseSchema = chatForkResponseSchema
+export const uiChatRewindFilesBodySchema = withDeviceIdChat(chatRewindFilesBodySchema)
+export const uiChatRewindFilesResponseSchema = chatRewindFilesResponseSchema
+export const uiChatRevertBodySchema = withDeviceIdChat(chatRevertBodySchema)
+export const uiChatRevertResponseSchema = chatRevertResponseSchema
+export const uiChatCompactBodySchema = withDeviceIdChat(chatCompactBodySchema)
+export const uiChatRenameBodySchema = withDeviceIdChat(chatRenameBodySchema)
+export const uiChatArchiveBodySchema = withDeviceIdChat(chatArchiveBodySchema)
+export const uiChatMcpBodySchema = chatMcpBodyObjectSchema
+  .extend({ deviceId: nonEmptyStringSchema })
+  .omit({ clientProto: true })
+  .superRefine(validateChatMcpBody)
+export const uiChatMcpResponseSchema = chatMcpResponseSchema
+export const uiChatExportBodySchema = withDeviceIdChat(chatExportBodySchema)
+export const uiChatExportResponseSchema = chatExportResponseSchema
+export const uiChatDiffBodySchema = withDeviceIdChat(chatDiffBodySchema)
+export const uiChatDiffResponseSchema = chatDiffResponseSchema
+export const uiChatChildHistoryBodySchema = withDeviceIdChat(chatChildHistoryBodySchema)
+export const uiChatChildHistoryResponseSchema = chatChildHistoryResponseSchema
+
 /**
  * gateway→browser 的对话事件：追加 deviceId。subscriptionId 已由共享
  * chatEventBodySchema 定义（定向回放帧必带，实时帧不带）。
@@ -704,6 +744,66 @@ export const uiOps = {
     direction: 'browser->gateway',
     body: uiChatBlobGetBodySchema,
     response: uiChatBlobGetResponseSchema,
+  },
+  'chat.fork': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatForkBodySchema,
+    response: uiChatForkResponseSchema,
+  },
+  'chat.rewindFiles': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatRewindFilesBodySchema,
+    response: uiChatRewindFilesResponseSchema,
+  },
+  'chat.revert': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatRevertBodySchema,
+    response: uiChatRevertResponseSchema,
+  },
+  'chat.compact': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatCompactBodySchema,
+    response: emptyObjectSchema,
+  },
+  'chat.rename': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatRenameBodySchema,
+    response: emptyObjectSchema,
+  },
+  'chat.archive': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatArchiveBodySchema,
+    response: emptyObjectSchema,
+  },
+  'chat.mcp': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatMcpBodySchema,
+    response: uiChatMcpResponseSchema,
+  },
+  'chat.export': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatExportBodySchema,
+    response: uiChatExportResponseSchema,
+  },
+  'chat.diff': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatDiffBodySchema,
+    response: uiChatDiffResponseSchema,
+  },
+  'chat.childHistory': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatChildHistoryBodySchema,
+    response: uiChatChildHistoryResponseSchema,
   },
   'chat.event': {
     kind: 'evt',

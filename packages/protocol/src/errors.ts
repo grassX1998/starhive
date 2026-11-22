@@ -20,6 +20,8 @@ export const ERROR_CODES = [
   'APPROVAL_STALE',
   /** Agent 配置清单在 blob 化后仍超过单帧预算；调用方不得发送该帧。 */
   'AGENT_CONFIG_TOO_LARGE',
+  /** OpenCode 存在暂存回退时，未带匹配 revertVersion 的发送（或 v2 发送）被拒绝（V1/V9）。 */
+  'REVERT_STAGED',
 ] as const
 
 export type ErrorCode = (typeof ERROR_CODES)[number]

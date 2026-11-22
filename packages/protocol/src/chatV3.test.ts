@@ -43,10 +43,22 @@ import {
   negotiateFeatures,
   parseFeatureHeader,
   projectChatFrameToV2,
+  projectChatSummaryToV2,
+  ERROR_CODES,
   uiChatAnswerBodySchema,
   uiChatApproveBodySchema,
+  uiChatArchiveBodySchema,
   uiChatCatalogBodySchema,
+  uiChatChildHistoryBodySchema,
+  uiChatCompactBodySchema,
+  uiChatDiffBodySchema,
+  uiChatExportBodySchema,
+  uiChatForkBodySchema,
+  uiChatMcpBodySchema,
   uiChatQueueEditBodySchema,
+  uiChatRenameBodySchema,
+  uiChatRevertBodySchema,
+  uiChatRewindFilesBodySchema,
   uiChatSendBodySchema,
   uiChatSetModelBodySchema,
   uiOps,
@@ -904,5 +916,121 @@ describe('chat.v3 第二批：上行 op 与快照 pending', () => {
       ],
     })
     expect(result.ok).toBe(false)
+  })
+})
+
+describe('chat.v3 第三批：会话操作、MCP、导出、diff 与子会话历史', () => {
+  it('registers all third-batch ops on brokerOps and uiOps and strips clientProto on UI', () => {
+    const ops = [
+      'chat.fork',
+      'chat.rewindFiles',
+      'chat.revert',
+      'chat.compact',
+      'chat.rename',
+      'chat.archive',
+      'chat.mcp',
+      'chat.export',
+      'chat.diff',
+      'chat.childHistory',
+    ] as const
+    for (const op of ops) {
+      expect(brokerOps[op].direction).toBe('gateway->broker')
+      expect(uiOps[op].direction).toBe('browser->gateway')
+    }
+    expect(ERROR_CODES).toContain('REVERT_STAGED')
+
+    expect(
+      uiChatForkBodySchema.safeParse({
+        deviceId: 'd1',
+        chatId: CHAT_ID,
+        opId: 'o1',
+        messageId: 'm1',
+        files: true,
+      }).success,
+    ).toBe(true)
+    expect(
+      uiChatForkBodySchema.safeParse({
+        deviceId: 'd1',
+        chatId: CHAT_ID,
+        opId: 'o1',
+        messageId: 'm1',
+        clientProto: 3,
+      }).success,
+    ).toBe(false)
+    expect(
+      uiChatRewindFilesBodySchema.safeParse({
+        deviceId: 'd1',
+        chatId: CHAT_ID,
+        opId: 'o1',
+        messageId: 'm1',
+      }).success,
+    ).toBe(true)
+    expect(
+      uiChatRevertBodySchema.safeParse({
+        deviceId: 'd1',
+        chatId: CHAT_ID,
+        opId: 'o1',
+        op: 'stage',
+        messageId: 'm1',
+      }).success,
+    ).toBe(true)
+    expect(uiChatCompactBodySchema.safeParse({ deviceId: 'd1', chatId: CHAT_ID }).success).toBe(true)
+    expect(
+      uiChatRenameBodySchema.safeParse({ deviceId: 'd1', chatId: CHAT_ID, title: '新标题' }).success,
+    ).toBe(true)
+    expect(
+      uiChatArchiveBodySchema.safeParse({ deviceId: 'd1', chatId: CHAT_ID, archived: true }).success,
+    ).toBe(true)
+    expect(
+      uiChatMcpBodySchema.safeParse({
+        deviceId: 'd1',
+        chatId: CHAT_ID,
+        op: 'toggle',
+        name: 'github',
+        enabled: false,
+      }).success,
+    ).toBe(true)
+    expect(
+      uiChatMcpBodySchema.safeParse({
+        deviceId: 'd1',
+        chatId: CHAT_ID,
+        op: 'toggle',
+        name: 'github',
+      }).success,
+    ).toBe(false)
+    expect(
+      uiChatExportBodySchema.safeParse({ deviceId: 'd1', chatId: CHAT_ID, format: 'markdown' })
+        .success,
+    ).toBe(true)
+    expect(
+      uiChatDiffBodySchema.safeParse({ deviceId: 'd1', chatId: CHAT_ID, scope: 'turn', messageId: 'm1' })
+        .success,
+    ).toBe(true)
+    expect(
+      uiChatChildHistoryBodySchema.safeParse({
+        deviceId: 'd1',
+        chatId: CHAT_ID,
+        childRef: 'sub-1',
+        cursor: 'c1',
+      }).success,
+    ).toBe(true)
+  })
+
+  it('projects ChatSummary.archived away for v2 connections', () => {
+    const base = {
+      chatId: CHAT_ID,
+      engine: 'claude' as const,
+      cwd: '/repo',
+      mode: 'default',
+      turnState: 'idle' as const,
+      pendingApprovals: 0,
+      createdAt: AT,
+      updatedAt: AT,
+      lastSeq: 1,
+    }
+    expect(projectChatSummaryToV2(base)).toBe(base)
+    const archived = { ...base, archived: true }
+    expect(projectChatSummaryToV2(archived)).toEqual(base)
+    expect(projectChatSummaryToV2(archived)).not.toHaveProperty('archived')
   })
 })

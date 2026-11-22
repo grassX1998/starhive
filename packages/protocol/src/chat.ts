@@ -597,6 +597,8 @@ const chatSummaryObjectSchema = z
     engineVersion: z.string().min(1).max(64).optional(),
     /** chat.close 后写入；列表默认不返回已关闭对话。 */
     closedAt: timestampSchema.optional(),
+    /** chat.v3：chat.archive 设置；仅当协商了 chat.v3 的连接在摘要中看到（旧连接由 gateway 投影剥离）。 */
+    archived: z.boolean().optional(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
     /** 已写入 jsonl 的最后一条事件 seq；新对话为 0 表示尚无事件。 */
@@ -1198,6 +1200,13 @@ function projectMessageToV2(message: ChatMessage): ChatMessage {
   return rest
 }
 
+/** 把 ChatSummary 投影成 v2 形状（剥离 archived 等 v3 新增可选字段）。 */
+export function projectChatSummaryToV2(summary: ChatSummary): ChatSummary {
+  if (summary.archived === undefined) return summary
+  const { archived: _archived, ...rest } = summary
+  return rest
+}
+
 function projectApprovalRequestToV2(
   event: ChatApprovalRequestEventV3,
 ): Extract<ChatStreamEvent, { type: 'approval_req' }> {
@@ -1338,6 +1347,7 @@ export const chatCreateResponseSchema = z.object({ chatId: chatIdSchema }).stric
 export const chatListBodySchema = z
   .object({
     includeClosed: z.boolean().optional(),
+    includeArchived: z.boolean().optional(),
     cursor: nonEmptyStringSchema.max(256).optional(),
     clientProto: chatClientProtoSchema.optional(),
   })
@@ -1937,7 +1947,7 @@ export const CHAT_MCP_OPS = ['status', 'toggle', 'reconnect'] as const
 
 export const chatMcpOpSchema = z.enum(CHAT_MCP_OPS)
 
-export const chatMcpBodySchema = z
+export const chatMcpBodyObjectSchema = z
   .object({
     chatId: chatIdSchema,
     op: chatMcpOpSchema,
@@ -1946,14 +1956,20 @@ export const chatMcpBodySchema = z
     clientProto: chatClientProtoSchema.optional(),
   })
   .strict()
-  .superRefine((value, ctx) => {
-    if (value.op === 'toggle' && (value.name === undefined || value.enabled === undefined)) {
-      ctx.addIssue({ code: 'custom', path: ['name'], message: 'toggle requires name and enabled' })
-    }
-    if (value.op === 'reconnect' && value.name === undefined) {
-      ctx.addIssue({ code: 'custom', path: ['name'], message: 'reconnect requires name' })
-    }
-  })
+
+export function validateChatMcpBody(
+  value: { op: 'status' | 'toggle' | 'reconnect'; name?: string | undefined; enabled?: boolean | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  if (value.op === 'toggle' && (value.name === undefined || value.enabled === undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['name'], message: 'toggle requires name and enabled' })
+  }
+  if (value.op === 'reconnect' && value.name === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['name'], message: 'reconnect requires name' })
+  }
+}
+
+export const chatMcpBodySchema = chatMcpBodyObjectSchema.superRefine(validateChatMcpBody)
 
 export const chatMcpResponseSchema = z
   .object({ servers: z.array(chatCatalogMcpSchema).max(256) })
@@ -2155,7 +2171,10 @@ export interface ChatSnapshotBuildInput {
 export function buildChatSnapshotEvent(
   input: ChatSnapshotBuildInput,
 ): ChatFrameBuildResult<ChatEventBody> {
-  if (input.pending.length > MAX_PENDING_APPROVALS) {
+  if (
+    input.pending.length > MAX_PENDING_APPROVALS ||
+    (input.questions?.length ?? 0) > MAX_PENDING_APPROVALS
+  ) {
     return {
       ok: false,
       error: protocolError('BAD_REQUEST', `pending exceeds ${MAX_PENDING_APPROVALS} items`),
