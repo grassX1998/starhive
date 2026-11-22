@@ -2,7 +2,8 @@ import { useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
-import type { ChatToolItem } from '../../state/chatStore'
+import type { ChatDiffItem, ChatToolItem } from '../../state/chatStore'
+import { DiffPreviewCard } from './DiffPreviewCard'
 import { ToolBlobOutput, type BlobLoader } from './ToolBlobOutput'
 import { TOOL_STATUS_ICON, TOOL_STATUS_TEXT, toolStatusTone } from './ToolCard'
 import {
@@ -25,9 +26,20 @@ function kindOf(item: ChatToolItem, v3: boolean): ToolCardKind {
   return (v3 ? protocolToolKind(item.toolKind) : undefined) ?? inferToolKind(item.name, item.summary)
 }
 
-function labelOf(kind: ToolCardKind): string {
+function isWriteCreation(item: ChatToolItem): boolean {
+  if (item.toolKind === 'write') return true
+  if (item.toolKind === 'edit') return false
+  const lower = item.name.toLowerCase()
+  if (lower === 'write' || lower === 'write_file' || lower === 'write_to_file' || lower === 'create') {
+    return true
+  }
+  return item.summary.startsWith('写入')
+}
+
+function labelOf(item: ChatToolItem, kind: ToolCardKind): string {
   if (kind === 'shell') return CHAT_UI.toolShell
   if (kind === 'read') return CHAT_UI.toolRead
+  if (kind === 'write') return isWriteCreation(item) ? CHAT_UI.toolWrite : CHAT_UI.toolEdit
   return CHAT_UI.toolSearch
 }
 
@@ -40,28 +52,38 @@ function targetOf(item: ChatToolItem, kind: ToolCardKind, v3: boolean): string {
   return detail?.[0]?.text ?? toolTarget(item)
 }
 
-/** 连续运行命令 / 读文件 / 搜索调用的分组卡；单条调用仍走普通工具卡。 */
+/** 连续运行命令 / 读文件 / 搜索 / 写入与修改文件调用的分组卡；单条调用仍走普通工具卡。 */
 export function ToolGroup({
   items,
+  diffsByToolId,
   v3 = false,
   showToolOutput = false,
   loadBlob,
+  onOpenDiff,
 }: {
   items: readonly ChatToolItem[]
+  /** 紧跟在写入/修改工具后的配对文件改动卡（按 toolId 索引）。 */
+  diffsByToolId?: ReadonlyMap<string, readonly ChatDiffItem[]>
   v3?: boolean
   showToolOutput?: boolean
   loadBlob?: BlobLoader
+  onOpenDiff?: (path: string) => void
 }): ReactNode {
   const [open, setOpen] = useState(false)
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
   let readCount = 0
   let searchCount = 0
   let shellCount = 0
+  let writeCount = 0
+  let editCount = 0
   for (const item of items) {
     const kind = kindOf(item, v3)
     if (kind === 'read') readCount += 1
     else if (kind === 'shell') shellCount += 1
-    else searchCount += 1
+    else if (kind === 'write') {
+      if (isWriteCreation(item)) writeCount += 1
+      else editCount += 1
+    } else searchCount += 1
   }
   const status = groupStatus(items)
   const tone = toolStatusTone(status)
@@ -70,7 +92,9 @@ export function ToolGroup({
     durationMs > 0
       ? `${TOOL_STATUS_TEXT[status]} · ${CHAT_UI.toolSeconds(Math.max(1, Math.round(durationMs / 1000)))}`
       : TOOL_STATUS_TEXT[status]
-  const groupIcon = shellCount > 0 && readCount === 0 && searchCount === 0 ? 'shell' : 'search'
+  const onlyShell = shellCount > 0 && readCount === 0 && searchCount === 0 && writeCount === 0 && editCount === 0
+  const onlyWriteEdit = (writeCount > 0 || editCount > 0) && readCount === 0 && searchCount === 0 && shellCount === 0
+  const groupIcon = onlyShell ? 'shell' : onlyWriteEdit ? 'diff' : 'search'
 
   const toggleItem = (id: string): void => {
     setExpandedIds(current => ({ ...current, [id]: !current[id] }))
@@ -88,7 +112,9 @@ export function ToolGroup({
           <Icon name={TOOL_STATUS_ICON[status]} />
         </span>
         <Icon name={groupIcon} className="ctool-kind" />
-        <span className="ctool-title">{CHAT_UI.toolGroupSummary(readCount, searchCount, shellCount)}</span>
+        <span className="ctool-title">
+          {CHAT_UI.toolGroupSummary(readCount, searchCount, shellCount, writeCount, editCount)}
+        </span>
         <span className="ctool-status">{statusLabel}</span>
         <Icon name="chev" className={open ? 'chev open' : 'chev'} />
       </button>
@@ -98,19 +124,23 @@ export function ToolGroup({
             {items.map(item => {
               const kind = kindOf(item, v3)
               const target = targetOf(item, kind, v3)
+              const pairedDiffs = diffsByToolId?.get(item.toolId) ?? []
               const output =
                 showToolOutput && item.streamOutput !== undefined
                   ? `${item.output ?? ''}${item.streamOutput}`
                   : item.output
               const hasDetail =
+                pairedDiffs.length > 0 ||
                 output !== undefined ||
                 (v3 && item.outputRef !== undefined) ||
                 (kind === 'shell' && target !== '')
               const itemOpen = expandedIds[item.id] === true
               const itemTone = toolStatusTone(item.status)
               const exitCode = kind === 'shell' ? parseExitCode(output, item.summary) : undefined
+              const totalAdded = pairedDiffs.reduce((sum, diff) => sum + diff.added, 0)
+              const totalRemoved = pairedDiffs.reduce((sum, diff) => sum + diff.removed, 0)
               return (
-                <div className="ctool-li-wrap" key={item.id}>
+                <div className="ctool-li-wrap" key={item.id} data-tool-id={item.toolId}>
                   <button
                     type="button"
                     className={`ctool-li ctool-li-btn${itemOpen ? ' open' : ''}`}
@@ -121,10 +151,16 @@ export function ToolGroup({
                     <span className={`ctool-st spin-${itemTone}`} aria-hidden="true">
                       <Icon name={TOOL_STATUS_ICON[item.status]} />
                     </span>
-                    <span className="ckind">{labelOf(kind)}</span>
+                    <span className="ckind">{labelOf(item, kind)}</span>
                     <span className="p" title={target}>
                       {target}
                     </span>
+                    {pairedDiffs.length > 0 ? (
+                      <span className="cdiff-stat">
+                        <span className="add">+{totalAdded}</span>
+                        <span className="del">-{totalRemoved}</span>
+                      </span>
+                    ) : null}
                     {exitCode !== undefined && (item.status === 'succeeded' || item.status === 'failed') ? (
                       <span className="ctool-status">{CHAT_UI.toolExitCode(exitCode)}</span>
                     ) : null}
@@ -132,6 +168,9 @@ export function ToolGroup({
                   </button>
                   {itemOpen && hasDetail ? (
                     <div className="ctool-li-detail">
+                      {pairedDiffs.map(diff => (
+                        <DiffPreviewCard key={diff.id} item={diff} onOpen={onOpenDiff} />
+                      ))}
                       {kind === 'shell' ? (
                         <pre className="cterm">
                           <span className="cmd">$</span> <span className="cterm-cmd">{target}</span>

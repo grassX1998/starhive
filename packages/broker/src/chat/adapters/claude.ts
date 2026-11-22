@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { closeSync, createReadStream, fstatSync, openSync, readSync } from 'node:fs'
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -202,14 +202,20 @@ interface ToolDetail {
   detail?: ChatToolDetail
 }
 
+/** 后台非子代理任务（如 local_bash）完成时最多从 output_file 尾部读取的字节数。 */
+const TASK_OUTPUT_TAIL_BYTES = 64 * 1024
+
 /**
- * 一次 Agent/Task 工具调用对应的子代理。前台子代理以 tool_result 为准；后台子代理
- * （启动即返回 async_launched）由 task_notification / background_tasks_changed 收尾。
+ * 一次工具调用对应的受跟踪任务（子代理 `local_agent` 与后台命令/监控等 `local_bash` 等）。
+ * 前台任务以 tool_result 为准；后台任务（启动即返回 async_launched / backgroundTaskId，
+ * 或通过 is_backgrounded 转入后台）由 task_notification / background_tasks_changed 收尾。
  */
 interface SubagentRecord {
   toolUseId: string
   agentId?: string
   childRef?: string
+  taskType: string
+  isAgent: boolean
   background: boolean
   done: boolean
   name: string
@@ -220,6 +226,7 @@ interface SubagentRecord {
   seenInTasks: boolean
   /** task_updated.patch.status 的最后取值。 */
   lastStatus?: string
+  outputFile?: string
   lastProgressAt: number
   reconcileTimer?: NodeJS.Timeout
 }
@@ -863,7 +870,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
       }
       this.child = null
     }
-    this.failRunningSubagents('对话已关闭，子代理未完成')
+    this.failRunningSubagents('对话已关闭，子代理未完成', '对话已关闭，后台任务未完成')
     this.queue.close()
   }
 
@@ -925,7 +932,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.deliveryOrder.length = 0
     this.flushThinkingBlocks()
     this.resolveControlWaiters()
-    this.failRunningSubagents('引擎已退出，子代理未完成')
+    this.failRunningSubagents('引擎已退出，子代理未完成', '引擎已退出，后台任务未完成')
     if (!this.exitedSent) {
       this.exitedSent = true
       this.emit({ type: 'exited', code })
@@ -1074,25 +1081,41 @@ class ClaudeEngineAdapter implements EngineAdapter {
   }
 
   // -------------------------------------------------------------------------
-  // 子代理（Agent/Task 工具）
+  // 子代理与后台任务（local_agent / local_bash 等）
   // -------------------------------------------------------------------------
 
-  /** task_started(local_agent)：登记子代理并在父卡上补发带 childRef 的 running。 */
+  /**
+   * task_started：登记子代理（local_agent）及非子代理后台任务（local_bash / monitor 等）。
+   * 子代理始终补发带 childRef 的 running；其他任务在进入后台（is_backgrounded 或已在
+   * background_tasks_changed 列表中）时保持卡片 running，等 task_notification 收尾。
+   */
   private handleTaskStarted(frame: Record<string, unknown>): void {
-    if (frame['task_type'] !== 'local_agent') return
-    const agentId = stringField(frame, 'task_id')
-    const toolUseId = stringField(frame, 'tool_use_id')
-    if (agentId === undefined || toolUseId === undefined) return
-    const record = this.ensureSubagent(toolUseId, frame)
+    if (frame['ambient'] === true) return
+    const taskType = stringField(frame, 'task_type') ?? 'unknown'
+    const isAgent = taskType === 'local_agent'
+    const taskId = stringField(frame, 'task_id')
+    if (taskId === undefined) return
+    // 子代理内部的前台命令由其自身 tool_result 正常收尾，不作为顶层后台任务追踪。
+    if (!isAgent && frame['owned_by_subagent'] === true && frame['is_backgrounded'] !== true) return
+    const isBackgrounded = frame['is_backgrounded'] === true || this.backgroundTaskIds.has(taskId)
+    const rawToolUseId = stringField(frame, 'tool_use_id')
+    const toolUseId = rawToolUseId ?? (!isAgent && isBackgrounded ? `bg-${taskId}` : undefined)
+    if (toolUseId === undefined) return
+    const record = this.ensureSubagent(toolUseId, frame, taskType)
     if (record.done) return
-    if (frame['is_backgrounded'] === true) record.background = true
-    this.bindSubagent(record, agentId)
-    this.emitSubagentCall(record, 'running')
+    if (isBackgrounded) record.background = true
+    const outputFile = stringField(frame, 'output_file')
+    if (outputFile !== undefined) record.outputFile = outputFile
+    this.bindSubagent(record, taskId)
+    if (record.isAgent || record.background) {
+      this.emitSubagentCall(record, 'running')
+    }
   }
 
   private handleTaskProgress(frame: Record<string, unknown>): void {
     const record = this.findSubagent(frame)
     if (record === undefined || record.done) return
+    if (!record.isAgent && !record.background) return
     const now = Date.now()
     if (now - record.lastProgressAt < SUBAGENT_PROGRESS_THROTTLE_MS) return
     record.lastProgressAt = now
@@ -1107,33 +1130,43 @@ class ClaudeEngineAdapter implements EngineAdapter {
     const record = this.findSubagent(frame)
     if (record === undefined) return
     const patch = isObject(frame['patch']) ? frame['patch'] : {}
-    if (patch['is_backgrounded'] === true) record.background = true
+    if (patch['is_backgrounded'] === true && !record.background) {
+      record.background = true
+      if (!record.done) this.emitSubagentCall(record, 'running')
+    }
     const status = stringField(patch, 'status')
     if (status !== undefined) record.lastStatus = status
   }
 
-  /** 后台子代理的权威结束信号；前台子代理以 tool_result 为准，忽略其通知。 */
+  /** 后台任务（子代理与后台命令等）的权威结束信号；前台任务以 tool_result 为准，忽略其通知。 */
   private handleTaskNotification(frame: Record<string, unknown>): void {
     const record = this.findSubagent(frame)
     if (record === undefined || record.done || !record.background) return
     const status = frame['status']
     const summary = stringField(frame, 'summary')
+    const outputFile = stringField(frame, 'output_file') ?? record.outputFile
+    if (outputFile !== undefined) record.outputFile = outputFile
     const usage = isObject(frame['usage']) ? frame['usage'] : {}
     const durationMs = nonNegativeInt(usage['duration_ms']) ?? elapsedMs(record.startedAt)
+    const fileTail = !record.isAgent && outputFile !== undefined ? readTaskOutputTail(outputFile) : undefined
+    const resolvedOutput =
+      fileTail !== undefined && fileTail.length > 0 ? this.redact(fileTail) : summary
     if (status === 'completed') {
       this.finishSubagent(record, 'succeeded', {
-        ...(summary !== undefined ? { output: summary } : {}),
+        ...(resolvedOutput !== undefined ? { output: resolvedOutput } : {}),
         durationMs,
       })
       return
     }
+    const stoppedLabel = record.isAgent ? '子代理已停止' : '后台任务已停止'
+    const failedFallback = record.isAgent ? '子代理执行失败' : '后台任务执行失败'
     this.finishSubagent(record, 'failed', {
-      output: status === 'stopped' ? '子代理已停止' : summary ?? '子代理执行失败',
+      output: status === 'stopped' ? stoppedLabel : resolvedOutput ?? failedFallback,
       durationMs,
     })
   }
 
-  /** 对账：登记过的后台子代理从列表里消失且迟迟没有通知，按已结束收尾。 */
+  /** 对账：登记过的后台任务从列表里消失且迟迟没有通知，按已结束收尾。 */
   private handleBackgroundTasksChanged(value: unknown): void {
     if (!Array.isArray(value)) return
     const ids = new Set<string>()
@@ -1157,11 +1190,27 @@ class ClaudeEngineAdapter implements EngineAdapter {
       record.reconcileTimer = setTimeout(() => {
         record.reconcileTimer = undefined
         if (record.done || this.closed || this.exitedSent) return
+        const fileTail =
+          !record.isAgent && record.outputFile !== undefined
+            ? readTaskOutputTail(record.outputFile)
+            : undefined
         if (record.lastStatus === 'completed') {
-          this.finishSubagent(record, 'succeeded', { durationMs: elapsedMs(record.startedAt) })
+          this.finishSubagent(record, 'succeeded', {
+            ...(fileTail !== undefined && fileTail.length > 0 ? { output: this.redact(fileTail) } : {}),
+            durationMs: elapsedMs(record.startedAt),
+          })
         } else {
+          const stoppedText = record.isAgent ? '子代理已停止' : '后台任务已停止'
+          const missingText = record.isAgent
+            ? '后台子代理已结束（未收到完成通知）'
+            : '后台任务已结束（未收到完成通知）'
           this.finishSubagent(record, 'failed', {
-            output: record.lastStatus === 'killed' ? '子代理已停止' : '后台子代理已结束（未收到完成通知）',
+            output:
+              record.lastStatus === 'killed'
+                ? stoppedText
+                : fileTail !== undefined && fileTail.length > 0
+                  ? this.redact(fileTail)
+                  : missingText,
             durationMs: elapsedMs(record.startedAt),
           })
         }
@@ -1170,9 +1219,29 @@ class ClaudeEngineAdapter implements EngineAdapter {
     }
   }
 
-  private ensureSubagent(toolUseId: string, frame?: Record<string, unknown>): SubagentRecord {
+  private ensureSubagent(
+    toolUseId: string,
+    frame?: Record<string, unknown>,
+    taskType?: string,
+  ): SubagentRecord {
     const existing = this.subagents.get(toolUseId)
-    if (existing !== undefined) return existing
+    if (existing !== undefined) {
+      if (taskType !== undefined && existing.taskType === 'unknown') {
+        existing.taskType = taskType
+        existing.isAgent = taskType === 'local_agent'
+      }
+      return existing
+    }
+    const knownName = this.toolNames.get(toolUseId)
+    const resolvedType =
+      taskType ??
+      (knownName === 'Agent' || knownName === 'Task'
+        ? 'local_agent'
+        : knownName === 'Bash'
+          ? 'local_bash'
+          : 'unknown')
+    const isAgent = resolvedType === 'local_agent' || knownName === 'Agent' || knownName === 'Task'
+    const fallbackName = isAgent ? 'Agent' : resolvedType === 'local_bash' ? 'Bash' : resolvedType
     const knownInput = this.toolInputs.get(toolUseId)
     let input: Record<string, unknown>
     if (isObject(knownInput)) {
@@ -1181,15 +1250,20 @@ class ClaudeEngineAdapter implements EngineAdapter {
       input = {}
       const description = frame !== undefined ? stringField(frame, 'description') : undefined
       const subagentType = frame !== undefined ? stringField(frame, 'subagent_type') : undefined
-      if (description !== undefined) input['description'] = description
+      if (description !== undefined) {
+        if (resolvedType === 'local_bash') input['command'] = description
+        else input['description'] = description
+      }
       if (subagentType !== undefined) input['subagent_type'] = subagentType
     }
     const parentId = this.toolParents.get(toolUseId)
     const record: SubagentRecord = {
       toolUseId,
+      taskType: resolvedType,
+      isAgent,
       background: false,
       done: false,
-      name: this.toolNames.get(toolUseId) ?? 'Agent',
+      name: knownName ?? fallbackName,
       input,
       ...(parentId !== undefined ? { parentId } : {}),
       startedAt: this.toolStartedAt.get(toolUseId) ?? Date.now(),
@@ -1207,7 +1281,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
       // 实测 background_tasks_changed 先于 task_started 到达。
       if (this.backgroundTaskIds.has(agentId)) record.seenInTasks = true
     }
-    if (record.childRef === undefined && this.sessionId !== undefined) {
+    if (record.isAgent && record.childRef === undefined && this.sessionId !== undefined) {
       const childRef = `${this.sessionId}:${record.agentId}`
       if (CLAUDE_CHILD_REF_RE.test(childRef)) record.childRef = childRef
     }
@@ -1263,11 +1337,15 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.emitSubagentCall(record, status, extra)
   }
 
-  /** 进程退出 / 关闭：仍在运行的子代理不会再有通知，按失败收尾。 */
-  private failRunningSubagents(message: string): void {
+  /** 进程退出 / 关闭：仍在运行的子代理与后台任务不会再有通知，按失败收尾。 */
+  private failRunningSubagents(agentMessage: string, taskMessage: string = agentMessage): void {
     for (const record of this.subagents.values()) {
       if (record.done) continue
-      this.finishSubagent(record, 'failed', { output: message, durationMs: elapsedMs(record.startedAt) })
+      if (!record.isAgent && !record.background) continue
+      this.finishSubagent(record, 'failed', {
+        output: record.isAgent ? agentMessage : taskMessage,
+        durationMs: elapsedMs(record.startedAt),
+      })
     }
   }
 
@@ -1486,14 +1564,17 @@ class ClaudeEngineAdapter implements EngineAdapter {
       const startedAt = this.toolStartedAt.get(toolUseId)
       const failed = block['is_error'] === true
       const subagent = this.subagents.get(toolUseId)
-      if (
+      const isAsyncLaunch =
         !failed &&
-        toolUseResult !== undefined &&
-        toolUseResult['status'] === 'async_launched' &&
-        (subagent !== undefined || name === 'Agent' || name === 'Task')
-      ) {
-        // 后台子代理：tool_result 只表示「已启动」，卡片保持 running，等 task_notification 收尾。
-        this.handleAsyncLaunched(toolUseId, toolUseResult)
+        ((toolUseResult !== undefined &&
+          (toolUseResult['status'] === 'async_launched' ||
+            typeof toolUseResult['backgroundTaskId'] === 'string' ||
+            toolUseResult['backgrounded'] === true ||
+            toolUseResult['isAsync'] === true)) ||
+          (subagent !== undefined && subagent.background && !subagent.done))
+      if (isAsyncLaunch) {
+        // 后台任务（子代理、后台 Bash 等）：tool_result 只表示「已启动/已转后台」，卡片保持 running，等 task_notification 收尾。
+        this.handleAsyncLaunched(toolUseId, toolUseResult ?? {})
         continue
       }
       if (subagent !== undefined) {
@@ -1543,11 +1624,16 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.toolInputs.delete(toolUseId)
     this.toolParents.delete(toolUseId)
     this.toolStartedAt.delete(toolUseId)
-    // 极快结束的后台子代理可能已先收到通知：不再退回 running。
+    // 极快结束的后台任务可能已先收到通知：不再退回 running。
     if (record.done) return
     record.background = true
-    const agentId = stringField(result, 'agentId')
-    if (agentId !== undefined) this.bindSubagent(record, agentId)
+    const taskId =
+      stringField(result, 'agentId') ??
+      stringField(result, 'backgroundTaskId') ??
+      stringField(result, 'taskId')
+    if (taskId !== undefined) this.bindSubagent(record, taskId)
+    const outputFile = stringField(result, 'outputFile') ?? stringField(result, 'output_file')
+    if (outputFile !== undefined) record.outputFile = outputFile
     this.emitSubagentCall(record, 'running')
   }
 
@@ -2773,6 +2859,34 @@ function summarizeToolCall(name: string, input: Record<string, unknown>): string
 function summarizeToolResult(name: string, failed: boolean): string {
   if (failed) return `工具 ${name} 执行失败`
   return `工具 ${name} 执行完成`
+}
+
+/** 读取后台任务 output_file 尾部（有界 ≤64 KiB），失败或空文件返回 undefined。 */
+function readTaskOutputTail(filePath: string): string | undefined {
+  if (filePath.length === 0) return undefined
+  let fd: number | undefined
+  try {
+    fd = openSync(filePath, 'r')
+    const size = fstatSync(fd).size
+    if (size <= 0) return undefined
+    const readLen = Math.min(size, TASK_OUTPUT_TAIL_BYTES)
+    const offset = Math.max(0, size - readLen)
+    const buf = Buffer.allocUnsafe(readLen)
+    const bytes = readSync(fd, buf, 0, readLen, offset)
+    if (bytes <= 0) return undefined
+    const text = buf.subarray(0, bytes).toString('utf8').trimEnd()
+    return text.length > 0 ? text : undefined
+  } catch {
+    return undefined
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd)
+      } catch {
+        // ignore close error
+      }
+    }
+  }
 }
 
 /** 在 `<configDir>/projects/*\/<sessionId>/subagents/` 下找子代理转录；调用方已校验两段 id。 */

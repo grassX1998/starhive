@@ -185,6 +185,58 @@ describe('工具卡类型', () => {
     fireEvent.click(cmdRow)
     expect(screen.getByText('On branch chat-parity')).toBeInTheDocument()
   })
+
+  it('连续写文件 / 修改文件（含中间穿插的 file_diff）合并为分组卡，展开后可看改动并跳转编辑器', () => {
+    const onOpenDiff = vi.fn()
+    const items: ChatItem[] = [
+      tool({
+        id: 'w-1',
+        toolId: 'w-1',
+        name: 'write_file',
+        toolKind: 'write',
+        summary: '写入文件 src/a.ts',
+        input: '{"Path":"src/a.ts"}',
+      }),
+      {
+        kind: 'diff',
+        id: 'd-1',
+        path: 'src/a.ts',
+        added: 12,
+        removed: 0,
+        patch: '+export const a = 1',
+      },
+      tool({
+        id: 'e-1',
+        toolId: 'e-1',
+        name: 'edit_file',
+        toolKind: 'edit',
+        summary: '修改文件 src/b.ts',
+        input: '{"Path":"src/b.ts"}',
+      }),
+      {
+        kind: 'diff',
+        id: 'd-2',
+        path: 'src/b.ts',
+        added: 3,
+        removed: 1,
+        patch: '-old\n+new',
+      },
+    ]
+    render(<MessageList items={items} v3 onOpenDiff={onOpenDiff} />)
+    const summary = CHAT_UI.toolGroupSummary(0, 0, 0, 1, 1)
+    expect(screen.getByText(summary)).toBeInTheDocument()
+    expect(screen.queryByText('+export const a = 1')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(summary) }))
+    expect(screen.getByText('+12')).toBeInTheDocument()
+    expect(screen.getByText('-1')).toBeInTheDocument()
+
+    const editRow = screen.getByRole('button', { name: /src\/b\.ts/ })
+    fireEvent.click(editRow)
+    expect(screen.getByText('+new')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.diffOpen }))
+    expect(onOpenDiff).toHaveBeenCalledWith('src/b.ts')
+  })
 })
 
 describe('MessageList 思考时长', () => {

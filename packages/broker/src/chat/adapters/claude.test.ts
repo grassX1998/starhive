@@ -2468,4 +2468,196 @@ describe('claude adapter：子代理', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('后台 Bash 任务（local_bash）：tool_result 后保持 running 且不设 childRef，task_notification 回填 output_file 尾部并收尾', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'claude-bg-bash-'))
+    const outputFile = join(dir, 'task-bg1.output')
+    await writeFile(outputFile, 'building...\nALL TESTS PASSED\n', 'utf8')
+    const session = await startFakeSession()
+    try {
+      const toolId = 'toolu_bg_bash_1'
+      const taskId = 'b98765432'
+      await session.adapter.send({ text: 'run build in background', attachments: [] })
+      emitAll(session.fake, [
+        { type: 'system', subtype: 'init', session_id: BG.session, model: 'group/main' },
+        {
+          type: 'assistant',
+          session_id: BG.session,
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool_use',
+                id: toolId,
+                name: 'Bash',
+                input: { command: 'pnpm test', run_in_background: true },
+              },
+            ],
+          },
+        },
+        {
+          type: 'system',
+          subtype: 'background_tasks_changed',
+          session_id: BG.session,
+          tasks: [{ task_id: taskId, task_type: 'local_bash', description: 'pnpm test' }],
+        },
+        {
+          type: 'system',
+          subtype: 'task_started',
+          session_id: BG.session,
+          task_id: taskId,
+          tool_use_id: toolId,
+          task_type: 'local_bash',
+          is_backgrounded: true,
+          description: 'pnpm test',
+          output_file: outputFile,
+        },
+        {
+          type: 'user',
+          session_id: BG.session,
+          message: {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: toolId,
+                content: 'Command running in background with ID: b98765432',
+              },
+            ],
+          },
+          tool_use_result: {
+            backgroundTaskId: taskId,
+            outputFile,
+          },
+        },
+        {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          result: 'started',
+          session_id: BG.session,
+        },
+      ])
+      const turnEvents = await collectUntil(session.iterator, event => event.type === 'turn_finished')
+      const bashEvents = toolCallsOf(turnEvents, toolId)
+      expect(bashEvents.length).toBeGreaterThanOrEqual(2)
+      // 启动阶段不得被 tool_result 提前标记为 succeeded，也不得绑定 childRef。
+      expect(bashEvents.every(event => event.status === 'started' || event.status === 'running')).toBe(true)
+      expect(bashEvents.every(event => event.childRef === undefined)).toBe(true)
+      expect(bashEvents.at(-1)).toMatchObject({ name: 'Bash', kind: 'shell', status: 'running' })
+
+      session.fake.emitFrame({
+        type: 'system',
+        subtype: 'task_notification',
+        session_id: BG.session,
+        task_id: taskId,
+        tool_use_id: toolId,
+        status: 'completed',
+        output_file: outputFile,
+        summary: 'pnpm test completed',
+        usage: { duration_ms: 8200 },
+      })
+      const doneEvents = await collectUntil(
+        session.iterator,
+        event => event.type === 'tool_call' && event.id === toolId && event.status === 'succeeded',
+      )
+      const done = toolCallsOf(doneEvents, toolId).at(-1)
+      expect(done).toMatchObject({
+        name: 'Bash',
+        kind: 'shell',
+        status: 'succeeded',
+        durationMs: 8200,
+      })
+      expect(done?.childRef).toBeUndefined()
+      expect(done?.output).toContain('ALL TESTS PASSED')
+    } finally {
+      await stopFakeSession(session)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('前台 Bash 中途通过 task_updated(is_backgrounded: true) 转入后台，并在列表消失后对账收尾', async () => {
+    const session = await startFakeSession()
+    try {
+      const toolId = 'toolu_promote_bash'
+      const taskId = 'b11223344'
+      await session.adapter.send({ text: 'slow cmd', attachments: [] })
+      emitAll(session.fake, [
+        { type: 'system', subtype: 'init', session_id: BG.session, model: 'group/main' },
+        {
+          type: 'assistant',
+          session_id: BG.session,
+          message: {
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: toolId, name: 'Bash', input: { command: 'sleep 60' } }],
+          },
+        },
+        {
+          type: 'system',
+          subtype: 'task_started',
+          session_id: BG.session,
+          task_id: taskId,
+          tool_use_id: toolId,
+          task_type: 'local_bash',
+          is_backgrounded: false,
+          description: 'sleep 60',
+        },
+        {
+          type: 'system',
+          subtype: 'task_updated',
+          session_id: BG.session,
+          task_id: taskId,
+          patch: { is_backgrounded: true },
+        },
+        {
+          type: 'system',
+          subtype: 'background_tasks_changed',
+          session_id: BG.session,
+          tasks: [{ task_id: taskId, task_type: 'local_bash', description: 'sleep 60' }],
+        },
+        {
+          type: 'user',
+          session_id: BG.session,
+          message: {
+            role: 'user',
+            content: [{ type: 'tool_result', tool_use_id: toolId, content: 'moved to background' }],
+          },
+          tool_use_result: { backgroundTaskId: taskId },
+        },
+        {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          result: 'moved',
+          session_id: BG.session,
+        },
+      ])
+      const turnEvents = await collectUntil(session.iterator, event => event.type === 'turn_finished')
+      expect(toolCallsOf(turnEvents, toolId).at(-1)?.status).toBe('running')
+
+      session.fake.emitFrame({
+        type: 'system',
+        subtype: 'task_updated',
+        session_id: BG.session,
+        task_id: taskId,
+        patch: { status: 'killed' },
+      })
+      session.fake.emitFrame({
+        type: 'system',
+        subtype: 'background_tasks_changed',
+        session_id: BG.session,
+        tasks: [],
+      })
+      const reconciled = await collectUntil(
+        session.iterator,
+        event => event.type === 'tool_call' && event.id === toolId && event.status === 'failed',
+      )
+      expect(toolCallsOf(reconciled, toolId).at(-1)).toMatchObject({
+        status: 'failed',
+        output: '后台任务已停止',
+      })
+    } finally {
+      await stopFakeSession(session)
+    }
+  })
 })

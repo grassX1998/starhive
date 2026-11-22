@@ -271,17 +271,28 @@ export function ScmView(props: ScmViewProps): ReactNode {
   return (
     <div className="scm" aria-label={SCM_UI.label}>
       <div className="scm-branch">
-        <button
-          type="button"
-          className="scm-branch-btn"
-          aria-label={SCM_UI.branchSwitch}
-          aria-expanded={branchOpen}
-          onClick={() => setBranchOpen(open => !open)}
-        >
-          <Icon name="branch" />
-          <span className="name">{status?.branch ?? SCM_UI.noRepo}</span>
-          <Icon name="chev" className={`chev${branchOpen ? ' open' : ''}`} />
-        </button>
+        <div className="scm-head">
+          <button
+            type="button"
+            className="scm-branch-btn"
+            aria-label={SCM_UI.branchSwitch}
+            aria-expanded={branchOpen}
+            onClick={() => setBranchOpen(open => !open)}
+          >
+            <Icon name="branch" />
+            <span className="name">{status?.branch ?? SCM_UI.noRepo}</span>
+            <Icon name="chev" className={`chev${branchOpen ? ' open' : ''}`} />
+          </button>
+          <button
+            type="button"
+            className="ib scm-refresh"
+            title={SCM_UI.refresh}
+            aria-label={SCM_UI.refresh}
+            onClick={() => void load()}
+          >
+            <Icon name="refresh" />
+          </button>
+        </div>
         {branchOpen ? (
           <div className="scm-branches" role="dialog" aria-label={SCM_UI.branchDialog}>
             <input
@@ -377,9 +388,6 @@ export function ScmView(props: ScmViewProps): ReactNode {
           unstaged.map(change => renderRow(change, 'unstaged'))
         )}
       </div>
-      <button type="button" className="ib scm-refresh" title={SCM_UI.refresh} aria-label={SCM_UI.refresh} onClick={() => void load()}>
-        <Icon name="refresh" />
-      </button>
     </div>
   )
 }

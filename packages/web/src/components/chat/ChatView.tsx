@@ -30,6 +30,7 @@ import {
   type ChatUserItem,
 } from '../../state/chatStore'
 import { ApprovalBar } from './ApprovalBar'
+import { BackgroundTasksBar, activeBackgroundTasks } from './BackgroundTasksBar'
 import { CatalogSheet, type CatalogSheetKind, type ChangesDiffData } from './CatalogSheet'
 import { ChatComposer, type ComposerSendOptions } from './ChatComposer'
 import type { PendingChatImage } from './chatImages'
@@ -300,6 +301,42 @@ export function ChatView(props: ChatViewProps): ReactNode {
     if (node !== null) node.scrollTop = node.scrollHeight
   }, [])
 
+  const focusTool = useCallback(
+    (toolId: string): void => {
+      const targetIndex = displayItems.findIndex(
+        item => item.kind === 'tool' && item.toolId === toolId,
+      )
+      if (targetIndex >= 0 && targetIndex < startIndex) {
+        let blockIdx = 0
+        for (let i = 0; i < blockStarts.length; i += 1) {
+          if (blockStarts[i]! <= targetIndex) blockIdx = i
+          else break
+        }
+        pinnedRef.current = false
+        setVisibleBlocks(Math.max(visibleBlocks, totalBlocks - blockIdx))
+      }
+      const scrollToNode = (): void => {
+        const root = listRef.current
+        if (root === null) return
+        const escaped =
+          typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+            ? CSS.escape(toolId)
+            : toolId.replace(/["\\]/g, '\\$&')
+        const el = root.querySelector(`[data-tool-id="${escaped}"]`)
+        if (el !== null && typeof el.scrollIntoView === 'function') {
+          pinnedRef.current = false
+          el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        }
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => requestAnimationFrame(scrollToNode))
+      } else {
+        scrollToNode()
+      }
+    },
+    [displayItems, startIndex, blockStarts, visibleBlocks, totalBlocks],
+  )
+
   const handleSend = useCallback(
     (text: string): void => {
       pinnedRef.current = true
@@ -366,6 +403,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
       .slice(0, startIndex)
       .some(item => item.kind === 'user' && item.id === revertedMessageId)
   const rewindFailed = props.rewindFailedFiles ?? []
+  const bgTasks = inChildView ? [] : activeBackgroundTasks(state.items, state.turnState, v3)
 
   return (
     <div className="chat-view">
@@ -537,6 +575,16 @@ export function ChatView(props: ChatViewProps): ReactNode {
           </button>
         ) : null}
       </div>
+      {!inChildView && bgTasks.length > 0 ? (
+        <BackgroundTasksBar
+          tasks={bgTasks}
+          v3={v3}
+          {...(props.onOpenChildSession === undefined
+            ? {}
+            : { onOpenChildSession: props.onOpenChildSession })}
+          onFocusTool={focusTool}
+        />
+      ) : null}
       {!inChildView && features.has('todo') && state.todo !== undefined ? (
         <TodoBar todo={state.todo} />
       ) : null}

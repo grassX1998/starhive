@@ -301,7 +301,7 @@ describe('agy 引擎适配器', () => {
     expect(events[0]).toEqual({ type: 'engine_session', resumeId: 'ses-1' })
     const catalog = findEvent(events, 'catalog')?.catalog
     expect(catalog).toEqual({
-      features: ['usage', 'toolOutput', 'interrupt', 'setModel', 'queue', 'queueCancel'],
+      features: ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel'],
       models: [
         { id: 'm-high', label: 'M (High)' },
         { id: 'm-low', label: 'M (Low)' },
@@ -374,7 +374,15 @@ describe('agy 引擎适配器', () => {
 
     expect(events[0]).toEqual({ type: 'turn_started', turnId: 'turn-1' })
     expect(findEvent(events, 'title')).toEqual({ type: 'title', title: 'Fake Title' })
-    expect(findEvent(events, 'reasoning_delta')).toEqual({ type: 'reasoning_delta', text: '先想一想' })
+    expect(findEvent(events, 'reasoning_delta')).toEqual({
+      type: 'reasoning_delta',
+      text: '先想一想',
+      blockId: 'think-1',
+    })
+    expect(findEvent(events, 'reasoning_end')).toMatchObject({
+      type: 'reasoning_end',
+      blockId: 'think-1',
+    })
     expect(filterEvents(events, 'text_delta').map(event => event.text)).toEqual(['你好', '，世界'])
 
     const tools = filterEvents(events, 'tool_call')

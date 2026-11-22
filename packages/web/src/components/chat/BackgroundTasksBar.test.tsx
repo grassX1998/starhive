@@ -1,0 +1,141 @@
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+
+import { CHAT_UI } from '../../copy'
+import type { ChatItem, ChatToolItem } from '../../state/chatStore'
+import {
+  BackgroundTasksBar,
+  activeBackgroundTasks,
+  isExplicitBackgroundTool,
+} from './BackgroundTasksBar'
+import { MessageList } from './MessageList'
+
+function tool(overrides: Partial<ChatToolItem> = {}): ChatToolItem {
+  return {
+    kind: 'tool',
+    id: 'tool-1',
+    toolId: 'toolu_1',
+    name: 'Bash',
+    toolKind: 'shell',
+    status: 'running',
+    summary: '运行命令 pnpm test',
+    ...overrides,
+  }
+}
+
+describe('BackgroundTasksBar 与运行中后台任务提取', () => {
+  it('区分后台任务、子代理与普通前台工具', () => {
+    const fgRead = tool({ id: 'r1', toolId: 'r1', name: 'Read', toolKind: 'read', summary: '读取 a.ts' })
+    const fgBash = tool({ id: 'b1', toolId: 'b1', name: 'Bash', toolKind: 'shell', input: '{"command":"ls"}' })
+    const bgBash = tool({
+      id: 'b2',
+      toolId: 'b2',
+      name: 'Bash',
+      toolKind: 'shell',
+      input: '{"command":"pnpm test","run_in_background":true}',
+    })
+    const subagent = tool({
+      id: 'a1',
+      toolId: 'a1',
+      name: 'Agent',
+      toolKind: 'task',
+      childRef: 'sess:agent1',
+      summary: '委派子任务 排查构建',
+    })
+    const nested = tool({
+      id: 'n1',
+      toolId: 'n1',
+      parentId: 'a1',
+      name: 'Bash',
+      toolKind: 'shell',
+      summary: '子代理内命令',
+    })
+    const doneBg = tool({
+      id: 'd1',
+      toolId: 'd1',
+      status: 'succeeded',
+      input: '{"command":"pnpm build","run_in_background":true}',
+    })
+
+    const items: ChatItem[] = [fgRead, fgBash, bgBash, subagent, nested, doneBg]
+
+    expect(isExplicitBackgroundTool(bgBash)).toBe(true)
+    expect(isExplicitBackgroundTool(fgBash)).toBe(false)
+
+    // 轮次运行中：只展示子代理与显式后台任务，不因瞬时前台 Read/Bash 闪烁。
+    expect(activeBackgroundTasks(items, 'running', true).map(item => item.id)).toEqual(['b2', 'a1'])
+
+    // 轮次空闲时仍处于 running 的工具（例如 Agy 异步 run_command）全部展示为后台任务。
+    expect(activeBackgroundTasks([fgBash, subagent, doneBg], 'idle', true).map(item => item.id)).toEqual([
+      'b1',
+      'a1',
+    ])
+  })
+
+  it('同时展示子代理（进入子会话）与后台命令（定位卡片），并支持折叠', () => {
+    const onOpenChild = vi.fn()
+    const onFocus = vi.fn()
+    const tasks = [
+      tool({
+        id: 't-agent',
+        toolId: 'toolu_agent',
+        name: 'Agent',
+        toolKind: 'task',
+        childRef: 's1:a1',
+        summary: '委派子任务 代码审查',
+      }),
+      tool({
+        id: 't-bash',
+        toolId: 'toolu_bash',
+        name: 'Bash',
+        toolKind: 'shell',
+        summary: '运行命令 pnpm test',
+        input: '{"command":"pnpm test","run_in_background":true}',
+      }),
+    ]
+
+    render(
+      <BackgroundTasksBar
+        tasks={tasks}
+        v3
+        onOpenChildSession={onOpenChild}
+        onFocusTool={onFocus}
+      />,
+    )
+
+    expect(screen.getByText(CHAT_UI.bgTasksTitle(2))).toBeInTheDocument()
+    expect(screen.getByText(CHAT_UI.bgTaskAgent)).toBeInTheDocument()
+    expect(screen.getByText(CHAT_UI.bgTaskShell)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.bgTaskView }))
+    expect(onOpenChild).toHaveBeenCalledWith('s1:a1', '委派子任务 代码审查')
+
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.bgTaskLocate }))
+    expect(onFocus).toHaveBeenCalledWith('toolu_bash')
+
+    // 点击标题栏可折叠列表。
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(CHAT_UI.bgTasksTitle(2)) }))
+    expect(screen.queryByRole('button', { name: CHAT_UI.bgTaskLocate })).toBeNull()
+  })
+
+  it('运行中的命令卡片不被折叠进 ToolGroup，完成后恢复聚合', () => {
+    const runningCmd = tool({
+      id: 'c1',
+      toolId: 'c1',
+      name: 'run_command',
+      status: 'running',
+      summary: '运行命令 pnpm build',
+    })
+    const doneRead = tool({
+      id: 'r1',
+      toolId: 'r1',
+      name: 'read_file',
+      toolKind: 'read',
+      status: 'succeeded',
+      summary: '读取文件 a.ts',
+    })
+    const { container } = render(<MessageList items={[doneRead, runningCmd]} v3 />)
+    expect(container.querySelector('.ctool-group')).toBeNull()
+    expect(container.querySelector('[data-tool-id="c1"]')).not.toBeNull()
+  })
+})

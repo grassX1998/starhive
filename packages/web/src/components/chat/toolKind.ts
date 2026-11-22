@@ -111,6 +111,7 @@ export function inferToolKind(name: string, summary = ''): ToolCardKind {
   if (/^(?:运行命令|(?:run command|execute)\b)/.test(lowered)) return 'shell'
   if (/^(?:读取|(?:read|view)\b)/.test(lowered)) return 'read'
   if (/^(?:搜索|查找|(?:search|grep|glob)\b)/.test(lowered)) return 'search'
+  if (/^(?:写入|修改|更新|编辑|删除|(?:write|edit|update)\b)/.test(lowered)) return 'write'
   return 'other'
 }
 

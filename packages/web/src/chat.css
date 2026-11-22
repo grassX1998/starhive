@@ -1029,6 +1029,22 @@ button.creason-h:hover {
   color: var(--faint);
 }
 
+.cbgtasks .cbgtask-row {
+  min-height: 24px;
+}
+.cbgtasks .cbgtask-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.cbgtasks .cbgtask-act {
+  flex: none;
+  margin-left: auto;
+}
+
 .ccompact {
   display: flex;
   align-items: center;
