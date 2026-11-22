@@ -755,16 +755,25 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
       return applyToolOutput(state, event)
     case 'todo':
       return { ...state, todo: { items: event.items } }
-    case 'usage':
+    case 'usage': {
+      const prev = state.usage
+      const nextContext =
+        event.context === undefined
+          ? prev?.context
+          : event.context.usedTokens === 0 && prev?.context !== undefined && prev.context.usedTokens > 0
+            ? prev.context
+            : event.context
       return {
         ...state,
         usage: {
+          ...(prev ?? {}),
           ...(event.turn === undefined ? {} : { turn: event.turn }),
-          ...(event.context === undefined ? {} : { context: event.context }),
+          ...(nextContext === undefined ? {} : { context: nextContext }),
           ...(event.costUsd === undefined ? {} : { costUsd: event.costUsd }),
           ...(event.model === undefined ? {} : { model: event.model }),
         },
       }
+    }
     case 'model_changed':
       return {
         ...state,
