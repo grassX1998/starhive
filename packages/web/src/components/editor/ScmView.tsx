@@ -196,7 +196,7 @@ export function ScmView(props: ScmViewProps): ReactNode {
         ) : (
           <button
             type="button"
-            className="scm-row"
+            className={`scm-row${mark === undefined ? '' : ` git-${mark.tone}`}${change.kind === 'deleted' ? ' git-del' : ''}`}
             title={change.path}
             onClick={() => props.onOpenDiff(change.path, group === 'staged' ? 'HEAD' : 'INDEX')}
           >

@@ -136,11 +136,14 @@ describe('添加设备安装命令', () => {
 describe('移除设备', () => {
   it('二次确认后调用移除接口，侧栏与相关标签一起消失', async () => {
     const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha' })
-    const api = createFakeApi({ devices: [device], sessions: { 'd-1': [makeSession()] } })
+    const api = createFakeApi({
+      devices: [device],
+      sessions: { 'd-1': [makeSession({ name: 'shell-mi3x8k-a1b2c3', kind: 'shell' })] },
+    })
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [device])
-    await openFirstSession(sockets, /Claude · starhive/, 1)
+    await openFirstSession(sockets, /Shell · starhive/, 1)
 
     fireEvent.click(screen.getByRole('button', { name: 'alpha 的设备信息' }))
     const info = await screen.findByRole('dialog', { name: 'alpha 的设备信息' })
@@ -166,11 +169,14 @@ describe('移除设备', () => {
 
   it('收到 device.removed 推送后侧栏与相关标签一起消失', async () => {
     const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha' })
-    const api = createFakeApi({ devices: [device], sessions: { 'd-1': [makeSession()] } })
+    const api = createFakeApi({
+      devices: [device],
+      sessions: { 'd-1': [makeSession({ name: 'shell-mi3x8k-a1b2c3', kind: 'shell' })] },
+    })
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [device])
-    await openFirstSession(sockets, /Claude · starhive/, 1)
+    await openFirstSession(sockets, /Shell · starhive/, 1)
     expect(screen.getByRole('tablist', { name: '项目终端' })).toBeInTheDocument()
 
     act(() => socket.event('device.removed', { deviceId: 'd-1' }))

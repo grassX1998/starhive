@@ -125,7 +125,7 @@ describe('ShellPanel：底部终端', () => {
     expect(props.onPatch).toHaveBeenCalledWith({ layout: { shellCollapsed: false } })
   })
 
-  it('类型菜单列出 Claude / OpenCode / Antigravity / Codex，点击直接创建对应 tmux 会话', () => {
+  it('底部终端只保留普通 shell 入口，不再展示 AI 终端类型菜单', () => {
     const device = makeDevice({
       deviceId: 'd-1',
       hostname: 'alpha',
@@ -134,14 +134,8 @@ describe('ShellPanel：底部终端', () => {
     const props = makeProps({ device })
     render(<ShellPanel {...props} />)
 
-    fireEvent.click(screen.getByRole('button', { name: SHELL_UI.engineMenu }))
-    const menu = screen.getByRole('menu', { name: SHELL_UI.engineMenu })
-    expect(within(menu).getByRole('menuitem', { name: SHELL_UI.create('Claude') })).toBeEnabled()
-    expect(within(menu).getByRole('menuitem', { name: SHELL_UI.create('OpenCode') })).toBeEnabled()
-    expect(within(menu).getByRole('menuitem', { name: SHELL_UI.create('Antigravity') })).toBeEnabled()
-    expect(within(menu).getByRole('menuitem', { name: /Codex/ })).toBeDisabled()
-
-    fireEvent.click(within(menu).getByRole('menuitem', { name: SHELL_UI.create('Antigravity') }))
-    expect(props.onCreate).toHaveBeenCalledWith('agy')
+    expect(screen.queryByRole('button', { name: SHELL_UI.engineMenu })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: SHELL_UI.newShell }))
+    expect(props.onCreate).toHaveBeenCalledWith('shell')
   })
 })

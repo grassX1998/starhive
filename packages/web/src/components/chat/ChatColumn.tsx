@@ -7,9 +7,12 @@ import {
   type ChatMessageAction,
   type ChatMode,
   type ChatSendV3Input,
+  type ChatStreamEvent,
   type ChatSummary,
   type DeviceSummary,
   type Project,
+  type SessionInfo,
+  type SessionKind,
 } from '@starhive/protocol'
 import {
   forwardRef,
@@ -19,6 +22,7 @@ import {
   useReducer,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react'
 
@@ -28,20 +32,27 @@ import {
   CHAT_ENGINE_DESCRIPTION,
   CHAT_UI,
   KIND_LABEL,
+  SHELL_UI,
   deviceCapAvailable,
   relativeTime,
+  sessionDisplayName,
   sessionKindAvailable,
 } from '../../copy'
 import { Icon } from '../../icons'
 import { Modal } from '../Modal'
-import { projectForCwd } from '../../state/projects'
+import { TerminalHost } from '../project/TerminalHost'
+import { TerminalStatusStrip } from '../project/TerminalStatusStrip'
+import { terminalTabFor, type TerminalRuntime } from '../project/terminalTab'
+import { projectForCwd, type ShellIdentity } from '../../state/projects'
 import {
   chatReducer,
   chatTitle,
   createChatState,
   type ChatItem,
+  type ChatState,
   type ChatUserItem,
 } from '../../state/chatStore'
+import { terminalKey } from '../../state/terminalKey'
 import { keyForProject, type WorkspacePatch } from '../../state/workspaceState'
 import type { CatalogSheetKind, ChangesDiffData } from './CatalogSheet'
 import { ChatView, type ChatCatalogStatus } from './ChatView'
@@ -53,6 +64,54 @@ import type { BlobLoader } from './ToolBlobOutput'
 
 /** 新建对话的托管引擎（由 starhive 安装，缺失时去「引擎版本」处理）。 */
 const MANAGED_CHAT_ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
+/** 对话列内支持的终端模式引擎顺序。 */
+const CHAT_TERMINAL_KINDS: readonly ChatEngine[] = ['claude', 'opencode', 'agy', 'codex']
+/** 最近访问的对话状态内存缓存上限（同连接切换对话秒开，仅增量订阅）。 */
+const MAX_CACHED_CHAT_STATES = 12
+
+interface CachedChatEntry {
+  connection: UiConnection
+  state: ChatState
+}
+
+const chatStateCache = new Map<string, CachedChatEntry>()
+
+function chatCacheKey(deviceId: string, chatId: string): string {
+  return `${deviceId}\u0000${chatId}`
+}
+
+function readCachedChatState(
+  connection: UiConnection | null,
+  deviceId: string,
+  chatId: string,
+  engine: ChatEngine,
+): ChatState | undefined {
+  if (connection === null) return undefined
+  const key = chatCacheKey(deviceId, chatId)
+  const entry = chatStateCache.get(key)
+  if (entry === undefined || entry.connection !== connection || entry.state.engine !== engine) {
+    return undefined
+  }
+  // 命中后移至末尾以维持 LRU 顺序。
+  chatStateCache.delete(key)
+  chatStateCache.set(key, entry)
+  return entry.state
+}
+
+function writeCachedChatState(connection: UiConnection | null, state: ChatState): void {
+  if (connection === null || state.lastSeq <= 0) return
+  const key = chatCacheKey(state.deviceId, state.chatId)
+  chatStateCache.delete(key)
+  chatStateCache.set(key, { connection, state })
+  if (chatStateCache.size > MAX_CACHED_CHAT_STATES) {
+    const oldest = chatStateCache.keys().next().value
+    if (oldest !== undefined) chatStateCache.delete(oldest)
+  }
+}
+
+function sameShellIdentity(session: SessionInfo, identity: ShellIdentity): boolean {
+  return session.name === identity.name && session.createdAt === identity.createdAt
+}
 
 /**
  * 新建对话可列出的引擎：系统引擎 agy 只在设备上报了 `engines.agy` 时出现（A4：两跳都协商
@@ -182,7 +241,16 @@ export interface ChatColumnProps {
   sidebarVisible: boolean
   connection: UiConnection | null
   connectionOpen: boolean
+  canWrite?: boolean
   activeChatId: string | null
+  /** 对话列中当前激活的终端模式会话。 */
+  activeChatTerminal?: ShellIdentity | null
+  /** 归属本项目的终端模式会话（claude / opencode / agy / codex）。 */
+  terminalSessions?: readonly SessionInfo[]
+  labels?: Map<string, string>
+  runtime?: Record<string, TerminalRuntime>
+  /** 对话列当前是否真实可见（非活跃项目/收起/窄屏其他页签为 false）。 */
+  chatVisible?: boolean
   onPatch: (patch: WorkspacePatch) => void
   onShowSidebar: () => void
   onNotice: (message: string) => void
@@ -190,6 +258,9 @@ export interface ChatColumnProps {
   onOpenEngineSettings: () => void
   onOpenUpdates: () => void
   onDeviceUpdate: (deviceId: string, version: string) => void
+  onCreateTerminal?: (kind: SessionKind) => void
+  onReconnectTerminal?: (key: string) => void
+  onTerminalMenu?: (event: ReactMouseEvent, session: SessionInfo) => void
   /** 读取编辑器当前文件/选区（含未保存内容）；没有可引用内容时返回 null。 */
   requestAttachment: () => ChatAttachment | null
   /** 已加载的项目文件路径，用于输入区的 @ 提及补全。 */
@@ -219,6 +290,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     const [renameDraft, setRenameDraft] = useState('')
     const [sheet, setSheet] = useState<CatalogSheetKind | null>(null)
     const [prefill, setPrefill] = useState<{ seq: number; text: string } | null>(null)
+    const [terminalDismissed, setTerminalDismissed] = useState(false)
     const prefillSeq = useRef(0)
     const menuRef = useRef<HTMLDivElement>(null)
     const newMenuRef = useRef<HTMLDivElement>(null)
@@ -290,15 +362,37 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       })
     }, [props.connection, props.deviceId, refreshList])
 
+    useEffect(() => {
+      if (props.activeChatTerminal != null) setTerminalDismissed(false)
+    }, [props.activeChatTerminal])
+
+    useEffect(() => {
+      setTerminalDismissed(false)
+    }, [props.deviceId, props.projectPath])
+
     const active = chats.find(chat => chat.chatId === props.activeChatId)
     const activeChats = chats.filter(chat => chat.archived !== true)
     const archivedChats = chats.filter(chat => chat.archived === true)
+    const terminalSessions = props.terminalSessions ?? []
+    const explicitTerminal =
+      props.activeChatTerminal == null
+        ? undefined
+        : terminalSessions.find(session => sameShellIdentity(session, props.activeChatTerminal!))
+    const autoTerminal =
+      explicitTerminal === undefined &&
+      !terminalDismissed &&
+      terminalSessions.length > 0 &&
+      (!chatCapable || (loaded && active === undefined && activeChats.length === 0))
+        ? terminalSessions[0]
+        : undefined
+    const activeTerminal = explicitTerminal ?? autoTerminal
+    const canWriteTerminal = (props.canWrite ?? true) && props.connectionOpen && online
 
     useEffect(() => {
-      if (active !== undefined) {
+      if (active !== undefined && activeTerminal === undefined) {
         writeChatSeenSeq(active.chatId, active.lastSeq)
       }
-    }, [active])
+    }, [active, activeTerminal])
 
     // 列表到位后修复持久化的 activeChatId：不存在就清空，空项目有对话则选最近一条非归档对话。
     useEffect(() => {
@@ -310,10 +404,10 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         return
       }
       if (props.activeChatId !== null) pendingActive.current = null
-      if (props.activeChatId === null && activeChats.length > 0) {
+      if (props.activeChatId === null && props.activeChatTerminal == null && activeChats.length > 0) {
         props.onPatch({ activeChatId: activeChats[0]?.chatId ?? null })
       }
-    }, [loaded, chats, activeChats, props.activeChatId, props.onPatch])
+    }, [loaded, chats, activeChats, props.activeChatId, props.activeChatTerminal, props.onPatch])
 
     useEffect(() => {
       if (!menuOpen && !newMenuOpen) return
@@ -388,13 +482,28 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           .then(result => {
             writeLastEngine(engine)
             pendingActive.current = result.chatId
-            props.onPatch({ activeChatId: result.chatId })
+            setTerminalDismissed(true)
+            props.onPatch(
+              props.activeChatTerminal != null
+                ? { activeChatId: result.chatId, activeChatTerminal: null }
+                : { activeChatId: result.chatId },
+            )
             void refreshList()
           })
           .catch(() => props.onNotice(CHAT_UI.createFailed))
           .finally(() => setCreating(null))
       },
-      [props.connection, props.device, props.deviceId, props.onNotice, props.onPatch, props.projectPath, ready, refreshList],
+      [
+        props.activeChatTerminal,
+        props.connection,
+        props.device,
+        props.deviceId,
+        props.onNotice,
+        props.onPatch,
+        props.projectPath,
+        ready,
+        refreshList,
+      ],
     )
 
     const engineItem = (
@@ -446,6 +555,37 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     const pending = chats.some(chat => chat.pendingApprovals > 0)
     const lastEngine = readLastEngine()
 
+    const terminalMenuSection = (): ReactNode => {
+      if (props.onCreateTerminal === undefined) return null
+      return (
+        <>
+          <div className="msep" />
+          <div className="mg">{CHAT_UI.newTerminalChatInProject(props.projectName)}</div>
+          {CHAT_TERMINAL_KINDS.map(kind => {
+            const installed = sessionKindAvailable(props.device, kind)
+            return (
+              <button
+                key={`term-${kind}`}
+                type="button"
+                role="menuitem"
+                className="mi"
+                disabled={!canWriteTerminal || !installed}
+                onClick={() => {
+                  setMenuOpen(false)
+                  setNewMenuOpen(false)
+                  props.onCreateTerminal?.(kind)
+                }}
+              >
+                <Icon name={kind} />
+                {SHELL_UI.create(KIND_LABEL[kind])}
+                {installed ? <span className="ckind">{CHAT_UI.terminalModeBadge}</span> : <small>未安装</small>}
+              </button>
+            )
+          })}
+        </>
+      )
+    }
+
     const newMenu = (): ReactNode => (
       <div className="menu cmenu" role="menu" aria-label={CHAT_UI.newChat}>
         <div className="mg">{CHAT_UI.newChatInProject(props.projectName)}</div>
@@ -454,11 +594,12 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         ) : (
           <div className="mg muted">{CHAT_UI.oldDeviceTitle}</div>
         )}
+        {terminalMenuSection()}
       </div>
     )
 
     if (props.collapsed) {
-      const engine = active?.engine ?? lastEngine
+      const engine = activeTerminal?.kind ?? active?.engine ?? lastEngine
       return (
         <aside className="chat-col rail" style={{ width: 36 }} aria-label={CHAT_COLUMN_UI.label}>
           {props.sidebarVisible ? null : (
@@ -486,8 +627,48 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       )
     }
 
+    const activeTerminalLabel =
+      activeTerminal === undefined
+        ? undefined
+        : props.labels?.get(terminalKey(props.deviceId, activeTerminal.name)) ??
+          props.labels?.get(activeTerminal.name) ??
+          sessionDisplayName(activeTerminal)
+    const activeTerminalTab =
+      activeTerminal === undefined
+        ? undefined
+        : terminalTabFor(
+            props.deviceId,
+            activeTerminal,
+            activeTerminalLabel ?? sessionDisplayName(activeTerminal),
+            props.runtime?.[terminalKey(props.deviceId, activeTerminal.name)],
+            online,
+            props.connectionOpen,
+          )
+
     let body: ReactNode
-    if (!chatCapable) {
+    if (activeTerminal !== undefined && activeTerminalTab !== undefined) {
+      body = (
+        <div className="chat-term-body">
+          <TerminalStatusStrip
+            tab={activeTerminalTab}
+            connectionOpen={props.connectionOpen}
+            device={props.device}
+            onReconnect={() => props.onReconnectTerminal?.(activeTerminalTab.key)}
+            onClose={() => {
+              setTerminalDismissed(true)
+              if (props.activeChatTerminal != null) props.onPatch({ activeChatTerminal: null })
+            }}
+          />
+          {props.connection === null ? null : (
+            <TerminalHost
+              tab={activeTerminalTab}
+              connection={props.connection}
+              visible={props.chatVisible ?? true}
+            />
+          )}
+        </div>
+      )
+    } else if (!chatCapable) {
       const update = props.device?.updateAvailable
       body = (
         <div className="cempty">
@@ -590,6 +771,28 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             {pickerEngines(props.device).map(engine => engineItem(engine, { inMenu: false, disabledByCap: false }))}
           </div>
           <p>{CHAT_COLUMN_UI.emptyHint(props.projectPath)}</p>
+          {props.onCreateTerminal === undefined ? null : (
+            <div className="cempty-term">
+              <span className="cempty-term-title">{CHAT_UI.terminalModeEmptyHint}</span>
+              <div className="cempty-term-row">
+                {CHAT_TERMINAL_KINDS.map(kind => {
+                  const installed = sessionKindAvailable(props.device, kind)
+                  return (
+                    <button
+                      key={`empty-term-${kind}`}
+                      type="button"
+                      className="btn sm"
+                      disabled={!canWriteTerminal || !installed}
+                      onClick={() => props.onCreateTerminal?.(kind)}
+                    >
+                      <Icon name={kind} />
+                      {KIND_LABEL[kind]}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
           {notReady.length === 0 ? null : (
             <button type="button" className="btn sm" onClick={props.onOpenEngineSettings}>
               {CHAT_UI.openEngineSettings}
@@ -707,12 +910,28 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               title={CHAT_COLUMN_UI.switchTitle}
               aria-haspopup="menu"
               aria-expanded={menuOpen}
-              disabled={!chatCapable}
+              disabled={!chatCapable && terminalSessions.length === 0 && props.onCreateTerminal === undefined}
               onClick={() => setMenuOpen(open => !open)}
+              onContextMenu={event => {
+                if (activeTerminal !== undefined) props.onTerminalMenu?.(event, activeTerminal)
+              }}
             >
-              <Icon name={current?.engine ?? lastEngine} />
-              <b>{current === undefined ? CHAT_COLUMN_UI.title : KIND_LABEL[current.engine]}</b>
-              {current === undefined ? null : <span className="t">{currentTitle}</span>}
+              <Icon name={activeTerminal?.kind ?? current?.engine ?? lastEngine} />
+              <b>
+                {activeTerminal !== undefined
+                  ? KIND_LABEL[activeTerminal.kind]
+                  : current === undefined
+                    ? CHAT_COLUMN_UI.title
+                    : KIND_LABEL[current.engine]}
+              </b>
+              {activeTerminal !== undefined ? (
+                <>
+                  <span className="t">{activeTerminalLabel}</span>
+                  <span className="ckind">{CHAT_UI.terminalModeBadge}</span>
+                </>
+              ) : current === undefined ? null : (
+                <span className="t">{currentTitle}</span>
+              )}
               {otherUnread ? (
                 <span className="dot unread" title={CHAT_UI.historyUnread} aria-label={CHAT_UI.historyUnread} />
               ) : null}
@@ -720,6 +939,69 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             </button>
             {menuOpen ? (
               <div className="menu cmenu chist" role="menu" aria-label={CHAT_COLUMN_UI.switchTitle}>
+                {terminalSessions.length > 0 ? (
+                  <>
+                    <div className="mg">{CHAT_UI.terminalChats}</div>
+                    {terminalSessions.map(session => {
+                      const label =
+                        props.labels?.get(terminalKey(props.deviceId, session.name)) ??
+                        props.labels?.get(session.name) ??
+                        sessionDisplayName(session)
+                      const selected =
+                        activeTerminal !== undefined &&
+                        sameShellIdentity(session, {
+                          name: activeTerminal.name,
+                          createdAt: activeTerminal.createdAt,
+                        })
+                      return (
+                        <div
+                          key={`${session.name}\u0000${session.createdAt}`}
+                          className={`chi${selected ? ' on' : ''}`}
+                          onContextMenu={event => props.onTerminalMenu?.(event, session)}
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={`mi${selected ? ' on' : ''}`}
+                            style={{ flex: 1, minWidth: 0 }}
+                              onClick={() => {
+                                setMenuOpen(false)
+                                setTerminalDismissed(false)
+                                props.onPatch({
+                                  activeChatTerminal: {
+                                    name: session.name,
+                                    createdAt: session.createdAt,
+                                  },
+                                })
+                              }}
+                          >
+                            <Icon name={session.kind} />
+                            <span className="grow">{label}</span>
+                            <span className="ckind">{CHAT_UI.terminalModeBadge}</span>
+                          </button>
+                          {props.onTerminalMenu === undefined ? null : (
+                            <span className="acts">
+                              <button
+                                type="button"
+                                className="ib"
+                                title={CHAT_UI.endTerminalSession}
+                                aria-label={`${CHAT_UI.endTerminalSession} ${label}`}
+                                onClick={event => {
+                                  event.stopPropagation()
+                                  setMenuOpen(false)
+                                  props.onTerminalMenu?.(event, session)
+                                }}
+                              >
+                                <Icon name="more" />
+                              </button>
+                            </span>
+                          )}
+                        </div>
+                      )
+                    })}
+                    <div className="msep" />
+                  </>
+                ) : null}
                 {chats.length > 0 ? (
                   <>
                     <div className="search">
@@ -808,8 +1090,13 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                               style={{ flex: 1, minWidth: 0 }}
                               onClick={() => {
                                 setMenuOpen(false)
+                                setTerminalDismissed(true)
                                 writeChatSeenSeq(chat.chatId, chat.lastSeq)
-                                props.onPatch({ activeChatId: chat.chatId })
+                                props.onPatch(
+                                  props.activeChatTerminal != null
+                                    ? { activeChatId: chat.chatId, activeChatTerminal: null }
+                                    : { activeChatId: chat.chatId },
+                                )
                               }}
                             >
                               <Icon name={chat.engine} />
@@ -864,7 +1151,38 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                     <div className="msep" />
                   </>
                 ) : null}
-                {props.activeChatId !== null && ready ? (
+                {activeTerminal !== undefined ? (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="mi"
+                      onClick={() => {
+                        setMenuOpen(false)
+                        setTerminalDismissed(true)
+                        if (props.activeChatTerminal != null) props.onPatch({ activeChatTerminal: null })
+                      }}
+                    >
+                      <Icon name={current?.engine ?? lastEngine} />
+                      <span className="grow">{CHAT_UI.exitTerminalView}</span>
+                    </button>
+                    {props.onTerminalMenu !== undefined ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="mi"
+                        onClick={event => {
+                          setMenuOpen(false)
+                          props.onTerminalMenu?.(event, activeTerminal)
+                        }}
+                      >
+                        <Icon name="more" />
+                        <span className="grow">{CHAT_UI.endTerminalSession}</span>
+                      </button>
+                    ) : null}
+                    <div className="msep" />
+                  </>
+                ) : props.activeChatId !== null && ready ? (
                   <>
                     <button
                       type="button"
@@ -897,10 +1215,11 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                 ) : (
                   <div className="mg muted">{CHAT_UI.oldDeviceTitle}</div>
                 )}
+                {terminalMenuSection()}
               </div>
             ) : null}
           </div>
-          {current !== undefined && ready ? (
+          {activeTerminal === undefined && current !== undefined && ready ? (
             <button
               type="button"
               className="cchg"
@@ -920,7 +1239,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               aria-label={CHAT_UI.newChat}
               aria-haspopup="menu"
               aria-expanded={newMenuOpen}
-              disabled={!chatCapable || !ready}
+              disabled={(!chatCapable || !ready) && (!canWriteTerminal || props.onCreateTerminal === undefined)}
               onClick={() => setNewMenuOpen(open => !open)}
             >
               <Icon name="plus" />
@@ -1019,6 +1338,7 @@ function ChatSession(props: ChatSessionProps): ReactNode {
     chatReducer,
     undefined,
     () =>
+      readCachedChatState(props.connection, props.deviceId, props.chatId, props.engine) ??
       createChatState({
         deviceId: props.deviceId,
         chatId: props.chatId,
@@ -1061,6 +1381,13 @@ function ChatSession(props: ChatSessionProps): ReactNode {
   const lastSeq = useRef(state.lastSeq)
   lastSeq.current = state.lastSeq
   const titleRef = useRef<string>('')
+  const replayingRef = useRef(false)
+  const replayBufferRef = useRef<Array<{ seq: number; event: ChatStreamEvent }>>([])
+  const replayCatalogChangedRef = useRef(false)
+
+  useEffect(() => {
+    writeCachedChatState(props.connection, state)
+  }, [props.connection, state])
 
   useEffect(() => {
     if (state.lastSeq > 0) {
@@ -1138,8 +1465,25 @@ function ChatSession(props: ChatSessionProps): ReactNode {
   useEffect(() => {
     const connection = props.connection
     if (connection === null) return
-    return connection.subscribe(event => {
+    const flushReplay = (): void => {
+      replayingRef.current = false
+      const buffered = replayBufferRef.current
+      if (buffered.length > 0) {
+        replayBufferRef.current = []
+        dispatch({ type: 'batch-events', events: buffered })
+      }
+      if (replayCatalogChangedRef.current) {
+        replayCatalogChangedRef.current = false
+        loadCatalog()
+      }
+    }
+    const unsub = connection.subscribe(event => {
       if (event.type === 'chat-event' && event.deviceId === props.deviceId && event.chatId === props.chatId) {
+        if (replayingRef.current) {
+          replayBufferRef.current.push({ seq: event.seq, event: event.event })
+          if (event.event.type === 'catalog_changed') replayCatalogChangedRef.current = true
+          return
+        }
         dispatch({ type: 'event', seq: event.seq, event: event.event })
         if (event.event.type === 'catalog_changed') loadCatalog()
         return
@@ -1150,6 +1494,10 @@ function ChatSession(props: ChatSessionProps): ReactNode {
         event.chatId === props.chatId
       ) {
         dispatch({ type: 'summary', summary: event.summary })
+        const needsReplay = event.replayTo > lastSeq.current
+        replayingRef.current = needsReplay
+        replayBufferRef.current = []
+        replayCatalogChangedRef.current = false
         setSynced(false)
         return
       }
@@ -1158,6 +1506,7 @@ function ChatSession(props: ChatSessionProps): ReactNode {
         event.deviceId === props.deviceId &&
         event.chatId === props.chatId
       ) {
+        flushReplay()
         setSynced(true)
         return
       }
@@ -1166,9 +1515,16 @@ function ChatSession(props: ChatSessionProps): ReactNode {
         event.deviceId === props.deviceId &&
         event.chatId === props.chatId
       ) {
+        flushReplay()
         props.onNotice(CHAT_UI.listFailed)
       }
     })
+    return () => {
+      replayingRef.current = false
+      replayBufferRef.current = []
+      replayCatalogChangedRef.current = false
+      unsub()
+    }
   }, [props.connection, props.deviceId, props.chatId, props.onNotice, loadCatalog])
 
   const title = chatTitle(state)

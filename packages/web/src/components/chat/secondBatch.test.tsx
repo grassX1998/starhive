@@ -446,4 +446,65 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onSend).toHaveBeenCalledWith('/compact')
   })
+
+  it('Antigravity 运行中支持排队与立即发送（interrupt）', async () => {
+    const onSendV3 = vi.fn(async () => true)
+    render(
+      <ChatComposer
+        {...composerProps({
+          engine: 'agy',
+          mode: 'default',
+          modes: ['default', 'accept-edits', 'plan'],
+          busy: true,
+          features: features('usage', 'toolOutput', 'interrupt', 'setModel', 'queue', 'queueCancel'),
+          onSendV3,
+        })}
+      />,
+    )
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '先排队这条' } })
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.sendQueue }))
+    await waitFor(() =>
+      expect(onSendV3).toHaveBeenCalledWith(
+        { kind: 'prompt', text: '先排队这条' },
+        expect.objectContaining({ delivery: 'queue' }),
+      ),
+    )
+
+    onSendV3.mockClear()
+    fireEvent.change(input, { target: { value: '马上插话' } })
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.sendMenuTitle }))
+    fireEvent.click(screen.getByRole('menuitem', { name: new RegExp(CHAT_UI.sendNow) }))
+    await waitFor(() =>
+      expect(onSendV3).toHaveBeenCalledWith(
+        { kind: 'prompt', text: '马上插话' },
+        expect.objectContaining({ delivery: 'interrupt' }),
+      ),
+    )
+  })
+
+  it('仅支持 interrupt（不含 queue）时运行中仍可立即发送', async () => {
+    const onSendV3 = vi.fn(async () => true)
+    render(
+      <ChatComposer
+        {...composerProps({
+          engine: 'agy',
+          busy: true,
+          features: features('interrupt'),
+          onSendV3,
+        })}
+      />,
+    )
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '打断重来' } })
+    const btn = screen.getByRole('button', { name: CHAT_UI.sendNow })
+    expect(btn).toBeEnabled()
+    fireEvent.click(btn)
+    await waitFor(() =>
+      expect(onSendV3).toHaveBeenCalledWith(
+        { kind: 'prompt', text: '打断重来' },
+        expect.objectContaining({ delivery: 'interrupt' }),
+      ),
+    )
+  })
 })

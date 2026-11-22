@@ -3,11 +3,8 @@ import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type R
 
 import type { UiConnection } from '../../conn/UiConnection'
 import {
-  KIND_LABEL,
-  SESSION_KIND_ORDER,
   SHELL_UI,
   sessionDisplayName,
-  sessionKindAvailable,
 } from '../../copy'
 import { Icon } from '../../icons'
 import type { TabStatus } from '../../state/appState'
@@ -79,9 +76,7 @@ export interface ShellPanelProps {
 export function ShellPanel(props: ShellPanelProps): ReactNode {
   const { sessions, shellPrefs, runtime, connection } = props
   const [moreOpen, setMoreOpen] = useState(false)
-  const [engineOpen, setEngineOpen] = useState(false)
   const moreRef = useRef<HTMLDivElement>(null)
-  const engineRef = useRef<HTMLDivElement>(null)
 
   const { visible, active } = visibleShells(sessions, shellPrefs)
   const hidden = sessions.filter(
@@ -91,17 +86,15 @@ export function ShellPanel(props: ShellPanelProps): ReactNode {
   const deviceOnline = props.device?.status === 'online'
 
   useEffect(() => {
-    if (!moreOpen && !engineOpen) return
+    if (!moreOpen) return
     const close = (event: MouseEvent): void => {
       const target = event.target as Node
       if (moreRef.current?.contains(target) === true) return
-      if (engineRef.current?.contains(target) === true) return
       setMoreOpen(false)
-      setEngineOpen(false)
     }
     document.addEventListener('mousedown', close)
     return () => document.removeEventListener('mousedown', close)
-  }, [moreOpen, engineOpen])
+  }, [moreOpen])
 
   const activate = (session: SessionInfo): void => {
     props.onPatch({
@@ -136,7 +129,6 @@ export function ShellPanel(props: ShellPanelProps): ReactNode {
   }
 
   const create = (kind: SessionKind): void => {
-    setEngineOpen(false)
     if (!props.canWrite || !deviceOnline) return
     props.onCreate(kind)
   }
@@ -195,7 +187,7 @@ export function ShellPanel(props: ShellPanelProps): ReactNode {
           </div>
         )
       })}
-      <div className="shell-plus" ref={engineRef}>
+      <div className="shell-plus">
         <button
           type="button"
           className="ib"
@@ -206,38 +198,6 @@ export function ShellPanel(props: ShellPanelProps): ReactNode {
         >
           <Icon name="plus" />
         </button>
-        <button
-          type="button"
-          className="ib chev-btn"
-          title={SHELL_UI.engineMenu}
-          aria-label={SHELL_UI.engineMenu}
-          aria-expanded={engineOpen}
-          disabled={!props.canWrite || !deviceOnline}
-          onClick={() => setEngineOpen(open => !open)}
-        >
-          <Icon name="chev" className={engineOpen ? 'chev open' : 'chev'} />
-        </button>
-        {engineOpen ? (
-          <div className="shell-menu" role="menu" aria-label={SHELL_UI.engineMenu}>
-            {SESSION_KIND_ORDER.map(kind => {
-              const installed = sessionKindAvailable(props.device, kind)
-              return (
-                <button
-                  key={kind}
-                  type="button"
-                  role="menuitem"
-                  className="mi"
-                  disabled={!installed}
-                  onClick={() => create(kind)}
-                >
-                  <Icon name={kind} />
-                  {SHELL_UI.create(KIND_LABEL[kind])}
-                  {installed ? null : <small className="grow-end">未安装</small>}
-                </button>
-              )
-            })}
-          </div>
-        ) : null}
       </div>
       {hidden.length > 0 ? (
         <div className="shell-more" ref={moreRef}>

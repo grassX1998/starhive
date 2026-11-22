@@ -195,6 +195,7 @@ export type ChatAction =
   | { type: 'reset'; init: ChatInit }
   | { type: 'summary'; summary: ChatSummary }
   | { type: 'event'; seq: number; event: ChatStreamEvent }
+  | { type: 'batch-events'; events: ReadonlyArray<{ seq: number; event: ChatStreamEvent }> }
   | { type: 'send'; text: string; attachments?: ChatAttachment[]; at?: string; clientMessageId?: string }
   | { type: 'local-notice'; tone: 'warn' | 'info' | 'error'; text: string }
   | { type: 'clear-error' }
@@ -830,6 +831,22 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
   }
 }
 
+function applySingleSequencedEvent(
+  state: ChatState,
+  seq: number,
+  event: ChatStreamEvent,
+): ChatState {
+  if (event.type === 'snapshot') {
+    // 快照压缩了 seq ≤ baseSeq 的历史；不比当前进度新的快照直接丢弃。
+    if (event.baseSeq <= state.lastSeq) return state
+    const next = applySnapshot(state, event)
+    return { ...next, lastSeq: Math.max(state.lastSeq, seq, event.baseSeq) }
+  }
+  if (seq <= state.lastSeq) return state
+  const next = applyEventBody(state, event)
+  return { ...next, lastSeq: seq }
+}
+
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case 'reset':
@@ -844,16 +861,56 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       }
     }
     case 'event': {
-      const { seq, event } = action
-      if (event.type === 'snapshot') {
-        // 快照压缩了 seq ≤ baseSeq 的历史；不比当前进度新的快照直接丢弃。
-        if (event.baseSeq <= state.lastSeq) return state
-        const next = applySnapshot(state, event)
-        return { ...next, lastSeq: Math.max(state.lastSeq, seq, event.baseSeq) }
+      return applySingleSequencedEvent(state, action.seq, action.event)
+    }
+    case 'batch-events': {
+      let current = state
+      const events = action.events
+      for (let i = 0; i < events.length; i += 1) {
+        const entry = events[i]
+        if (entry === undefined) continue
+        // 批量回放时先合并连续的 text_delta / 同 blockId reasoning_delta，避免大量逐字数组拷贝。
+        if (entry.event.type === 'text_delta' && entry.seq > current.lastSeq) {
+          let text = entry.event.text
+          let endSeq = entry.seq
+          while (i + 1 < events.length) {
+            const next = events[i + 1]
+            if (next === undefined || next.event.type !== 'text_delta' || next.seq <= endSeq) break
+            text += next.event.text
+            endSeq = next.seq
+            i += 1
+          }
+          current = applySingleSequencedEvent(current, endSeq, { type: 'text_delta', text })
+          continue
+        }
+        if (entry.event.type === 'reasoning_delta' && entry.seq > current.lastSeq) {
+          let text = entry.event.text
+          let endSeq = entry.seq
+          const blockId = entry.event.blockId
+          while (i + 1 < events.length) {
+            const next = events[i + 1]
+            if (
+              next === undefined ||
+              next.event.type !== 'reasoning_delta' ||
+              next.event.blockId !== blockId ||
+              next.seq <= endSeq
+            ) {
+              break
+            }
+            text += next.event.text
+            endSeq = next.seq
+            i += 1
+          }
+          current = applySingleSequencedEvent(current, endSeq, {
+            type: 'reasoning_delta',
+            text,
+            ...(blockId === undefined ? {} : { blockId }),
+          })
+          continue
+        }
+        current = applySingleSequencedEvent(current, entry.seq, entry.event)
       }
-      if (seq <= state.lastSeq) return state
-      const next = applyEventBody(state, event)
-      return { ...next, lastSeq: seq }
+      return current
     }
     case 'send': {
       if (action.text === '' && !hasImageAttachment(action.attachments)) return state

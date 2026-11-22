@@ -806,14 +806,22 @@ export function App(props: AppProps): ReactNode {
           result.session,
         ]
         wsDispatch({ type: 'sessions', deviceId, sessions: list })
-        const hidden = (wsRef.current.workspaces[key]?.hiddenShells ?? []).filter(
-          shell => !(shell.name === result.session.name && shell.createdAt === result.session.createdAt),
-        )
-        patchProject(key, {
-          activeShell: { name: result.session.name, createdAt: result.session.createdAt },
-          hiddenShells: hidden,
-          layout: { shellCollapsed: false },
-        })
+        const identity = { name: result.session.name, createdAt: result.session.createdAt }
+        if (result.session.kind === 'shell') {
+          const hidden = (wsRef.current.workspaces[key]?.hiddenShells ?? []).filter(
+            shell => !(shell.name === result.session.name && shell.createdAt === result.session.createdAt),
+          )
+          patchProject(key, {
+            activeShell: identity,
+            hiddenShells: hidden,
+            layout: { shellCollapsed: false },
+          })
+        } else {
+          patchProject(key, {
+            activeChatTerminal: identity,
+            layout: { chatCollapsed: false },
+          })
+        }
         return result.session
       } catch (error) {
         showToast(humanError(error))
@@ -1340,13 +1348,21 @@ export function App(props: AppProps): ReactNode {
       }
       const key = keyForProject(project)
       activateProject(key)
-      patchProject(key, {
-        activeShell: { name: session.name, createdAt: session.createdAt },
-        hiddenShells: (wsRef.current.workspaces[key]?.hiddenShells ?? []).filter(
-          shell => !(shell.name === session.name && shell.createdAt === session.createdAt),
-        ),
-        layout: { shellCollapsed: false },
-      })
+      const identity = { name: session.name, createdAt: session.createdAt }
+      if (session.kind === 'shell') {
+        patchProject(key, {
+          activeShell: identity,
+          hiddenShells: (wsRef.current.workspaces[key]?.hiddenShells ?? []).filter(
+            shell => !(shell.name === session.name && shell.createdAt === session.createdAt),
+          ),
+          layout: { shellCollapsed: false },
+        })
+      } else {
+        patchProject(key, {
+          activeChatTerminal: identity,
+          layout: { chatCollapsed: false },
+        })
+      }
     },
     [activateLoose, activateProject, patchProject, showToast],
   )

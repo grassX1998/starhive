@@ -83,7 +83,7 @@ describe('侧栏项目分组与 shell', () => {
 
   it('项目内「+」直接在项目路径新建 shell，不询问目录', async () => {
     const api = createFakeApi({
-      sessions: { 'd-1': [makeSession({ cwd: PROJECT_A })] },
+      sessions: { 'd-1': [makeSession({ name: 'shell-a0', kind: 'shell', cwd: PROJECT_A })] },
     })
     const { sockets } = renderApp(api)
     await waitForMain()
@@ -156,7 +156,7 @@ describe('侧栏项目分组与 shell', () => {
   })
 
   it('收起 shell 只发 term.close，不结束会话；结束会话需要二次确认', async () => {
-    const session = makeSession()
+    const session = makeSession({ name: 'shell-mi3x8k-a1b2c3', kind: 'shell' })
     const api = createFakeApi({ devices: [makeDevice()], sessions: { 'd-1': [session] } })
     const { sockets } = renderApp(api)
     await waitForMain()
@@ -171,8 +171,8 @@ describe('侧栏项目分组与 shell', () => {
 
     // 从「更多」恢复后，右键标签结束会话。
     fireEvent.click(screen.getByRole('button', { name: '更多 1' }))
-    fireEvent.click(await screen.findByRole('menuitem', { name: /打开 Claude · starhive/ }))
-    const tab = await screen.findByRole('tab', { name: /Claude · starhive/ })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /打开 Shell · starhive/ }))
+    const tab = await screen.findByRole('tab', { name: /Shell · starhive/ })
     fireEvent.contextMenu(tab)
     fireEvent.click(await screen.findByRole('menuitem', { name: /在设备上结束会话/ }))
     const dialog = await screen.findByRole('dialog', { name: '结束会话' })
@@ -180,7 +180,7 @@ describe('侧栏项目分组与 shell', () => {
 
     fireEvent.click(within(dialog).getByRole('button', { name: '结束会话' }))
     await waitFor(() =>
-      expect(api.killSession).toHaveBeenCalledWith('d-1', 'claude-mi3x8k-a1b2c3'),
+      expect(api.killSession).toHaveBeenCalledWith('d-1', 'shell-mi3x8k-a1b2c3'),
     )
     expect(await screen.findByText('会话已结束')).toBeInTheDocument()
   })

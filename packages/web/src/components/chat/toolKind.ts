@@ -108,9 +108,9 @@ export function inferToolKind(name: string, summary = ''): ToolCardKind {
     if (matches(normalized, WRITE_NAMES)) return 'write'
   }
   const lowered = summary.toLowerCase()
-  if (/^(运行命令|run command|execute)\b/.test(lowered)) return 'shell'
-  if (/^(读取|read|view)\b/.test(lowered)) return 'read'
-  if (/^(搜索|查找|search|grep|glob)\b/.test(lowered)) return 'search'
+  if (/^(?:运行命令|(?:run command|execute)\b)/.test(lowered)) return 'shell'
+  if (/^(?:读取|(?:read|view)\b)/.test(lowered)) return 'read'
+  if (/^(?:搜索|查找|(?:search|grep|glob)\b)/.test(lowered)) return 'search'
   return 'other'
 }
 
@@ -137,7 +137,7 @@ export function readInputField(input: string | undefined, keys: readonly string[
 
 /** 命令卡的命令行：优先取参数里的 command，其次把纯文本参数当作命令。 */
 export function toolCommand(item: Pick<ChatToolItem, 'summary' | 'input'>): string | undefined {
-  const fromInput = readInputField(item.input, ['command', 'cmd', 'script'])
+  const fromInput = readInputField(item.input, ['command', 'CommandLine', 'cmd', 'script'])
   if (fromInput !== undefined) return fromInput
   const input = item.input?.trim()
   if (input !== undefined && input !== '' && !input.startsWith('{') && !input.startsWith('[')) return input
@@ -147,7 +147,20 @@ export function toolCommand(item: Pick<ChatToolItem, 'summary' | 'input'>): stri
 
 /** 读文件 / 搜索卡的目标（路径、模式或查询词）。 */
 export function toolTarget(item: Pick<ChatToolItem, 'summary' | 'input'>): string {
-  const fromField = readInputField(item.input, ['file_path', 'path', 'pattern', 'query', 'glob', 'url'])
+  const fromField = readInputField(item.input, [
+    'file_path',
+    'path',
+    'Path',
+    'TargetFile',
+    'AbsolutePath',
+    'DirectoryPath',
+    'pattern',
+    'Pattern',
+    'query',
+    'Query',
+    'glob',
+    'url',
+  ])
   if (fromField !== undefined) return fromField
   const input = item.input?.trim()
   if (input !== undefined && input !== '' && !input.startsWith('{') && !input.startsWith('[')) return input

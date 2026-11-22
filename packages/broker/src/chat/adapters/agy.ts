@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { StringDecoder } from 'node:string_decoder'
 
@@ -10,6 +11,8 @@ import {
   type ChatCatalogModel,
   type ChatEngine,
   type ChatMode,
+  type ChatQueueItem,
+  type ChatSendDelivery,
   type ChatToolDetail,
   type ChatToolStatus,
   type ChatUsageState,
@@ -22,6 +25,7 @@ import {
   type AdapterEvent,
   type EngineAdapter,
   type EngineStartOptions,
+  type QueueEditRequest,
   type SendPayload,
   type SetModelRequest,
 } from '../contracts.js'
@@ -65,10 +69,20 @@ const AGY_NATIVE_MODES = ['default', 'accept-edits', 'plan'] as const
  * 等价 CLI `--dangerously-skip-permissions`）。
  */
 const AGY_MODES = [...AGY_NATIVE_MODES, 'bypassPermissions'] as const
-/** A6：本期只公布这四项。 */
-const AGY_FEATURES = ['usage', 'toolOutput', 'interrupt', 'setModel'] as const
+/** A6：本期公布的能力（含适配层队列与中断立即发送）。 */
+const AGY_FEATURES = ['usage', 'toolOutput', 'interrupt', 'setModel', 'queue', 'queueCancel'] as const
+const QUEUE_PREVIEW_LIMIT = 500
 /** 首个非空白字符 `/` 前插入的零宽空格：agy 不再把它当作命令展开（实测）。 */
 export const AGY_SLASH_ESCAPE = '\u200b'
+
+interface AgyQueuedItem {
+  clientMessageId: string
+  version: number
+  preview: string
+  delivery: ChatSendDelivery
+  payload: SendPayload
+  state: 'queued' | 'sending'
+}
 
 interface PendingRequest {
   resolve(value: unknown): void
@@ -119,6 +133,12 @@ class AgyEngineAdapter implements EngineAdapter {
   private models: ChatCatalogModel[] = []
   private currentModel: string | undefined
   private active: ActiveTurn | null = null
+  /** 适配层待发送队列（ACP session/prompt 一次仅一轮；轮末按序出队，支持 cancel/replace/interrupt）。 */
+  private readonly pendingQueue: AgyQueuedItem[] = []
+  /** 正在为「立即发送」取消当前轮：当前轮以 cancelled 结束后立刻派发队首 interrupt 项。 */
+  private interruptingForSend = false
+  /** 用户主动停止后暂停自动出队，避免排队的旧消息继续自动发送。 */
+  private autoDrainPaused = false
   /** 会话建立完成前不推 catalog（启动末尾统一推一次）。 */
   private ready = false
   private closing = false
@@ -172,11 +192,101 @@ class AgyEngineAdapter implements EngineAdapter {
   async send(payload: SendPayload): Promise<void> {
     if (this.closed) throw new Error('agy adapter is closed')
     if (this.sessionId === undefined) throw new Error('agy adapter is not started')
-    if (this.active !== null) throw new Error('agy adapter already has an active turn')
     if (payload.command !== undefined || payload.shell !== undefined) {
       // catalog 未公布 commands / shell，host 不会转发；兜底拒绝。
       throw new Error('agy adapter does not accept command or shell input')
     }
+    if (payload.delivery === 'steer' || payload.delivery === 'next') {
+      throw new Error(`agy adapter does not support delivery ${payload.delivery}`)
+    }
+
+    const attachments = payload.attachments ?? []
+    const text = escapeLeadingSlash(formatPrompt(payload.text, attachments.filter(item => item.kind !== 'image')))
+    const hasImages = attachments.some(item => item.kind === 'image' && item.mimeType !== undefined)
+    if (text.length === 0 && !hasImages) throw new Error('agy prompt is empty')
+
+    if (this.active !== null) {
+      if (payload.delivery === undefined) {
+        throw new Error('agy adapter already has an active turn')
+      }
+      const item: AgyQueuedItem = {
+        clientMessageId: payload.clientMessageId ?? randomUUID(),
+        version: 1,
+        preview: queuePreview(payload.text),
+        delivery: payload.delivery,
+        payload: { ...payload },
+        state: 'queued',
+      }
+      if (payload.delivery === 'interrupt') {
+        // 立即发送：插在普通排队项之前（紧随已有 interrupt 项），恢复自动出队并取消当前轮。
+        const insertAt = this.pendingQueue.findIndex(entry => entry.delivery !== 'interrupt')
+        if (insertAt < 0) this.pendingQueue.push(item)
+        else this.pendingQueue.splice(insertAt, 0, item)
+        this.autoDrainPaused = false
+        this.interruptingForSend = true
+        this.emitQueue()
+        this.cancelActiveTurn()
+        return
+      }
+      // 排队：追加到队尾；若之前处于暂停状态，新排队表示用户希望继续执行。
+      this.pendingQueue.push(item)
+      this.autoDrainPaused = false
+      this.emitQueue()
+      return
+    }
+
+    this.autoDrainPaused = false
+    await this.startTurn(payload)
+  }
+
+  async interrupt(): Promise<void> {
+    this.interruptingForSend = false
+    if (this.pendingQueue.length > 0) this.autoDrainPaused = true
+    if (this.sessionId === undefined || this.active === null) return
+    this.cancelActiveTurn()
+  }
+
+  async queueEdit(req: QueueEditRequest): Promise<void> {
+    if (this.closed) throw new Error('agy adapter is closed')
+    const index = this.pendingQueue.findIndex(item => item.clientMessageId === req.clientMessageId)
+    if (index < 0) {
+      throw new Error(`agy adapter has no queued message ${req.clientMessageId}`)
+    }
+    const item = this.pendingQueue[index]!
+    if (item.state !== 'queued') {
+      throw new Error(`agy queued message ${req.clientMessageId} is already sending`)
+    }
+    if (req.op === 'cancel') {
+      this.pendingQueue.splice(index, 1)
+      if (!this.pendingQueue.some(entry => entry.delivery === 'interrupt')) {
+        this.interruptingForSend = false
+      }
+      this.emitQueue()
+      return
+    }
+    if (req.op === 'replace') {
+      const nextText = req.text ?? ''
+      item.payload = { ...item.payload, text: nextText }
+      item.preview = queuePreview(nextText)
+      item.version += 1
+      this.emitQueue()
+      return
+    }
+    throw new Error(`agy adapter does not support queueEdit ${req.op}`)
+  }
+
+  private cancelActiveTurn(): void {
+    if (this.sessionId === undefined || this.active === null) return
+    this.cancelPermissions()
+    if (!this.writeLine({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.sessionId } })) {
+      throw new Error('agy session/cancel 写入失败')
+    }
+  }
+
+  private async startTurn(payload: SendPayload): Promise<void> {
+    if (this.closed) throw new Error('agy adapter is closed')
+    if (this.sessionId === undefined) throw new Error('agy adapter is not started')
+    if (this.active !== null) throw new Error('agy adapter already has an active turn')
 
     const attachments = payload.attachments ?? []
     const prompt: unknown[] = []
@@ -204,12 +314,42 @@ class AgyEngineAdapter implements EngineAdapter {
     )
   }
 
-  async interrupt(): Promise<void> {
-    if (this.sessionId === undefined || this.active === null) return
-    this.cancelPermissions()
-    if (!this.writeLine({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.sessionId } })) {
-      throw new Error('agy session/cancel 写入失败')
+  private emitQueue(): void {
+    const items: ChatQueueItem[] = this.pendingQueue.map(item => ({
+      clientMessageId: item.clientMessageId,
+      preview: item.preview,
+      delivery: item.delivery,
+      state: item.state,
+      version: item.version,
+      actions: item.state === 'queued' ? ['cancel', 'replace'] : [],
+    }))
+    this.queue.push({ type: 'queue', items })
+  }
+
+  private async drainNextQueued(): Promise<void> {
+    if (this.closed || this.exitEmitted || this.active !== null) return
+    const next = this.pendingQueue[0]
+    if (next === undefined) return
+    next.state = 'sending'
+    this.emitQueue()
+    try {
+      await this.startTurn(next.payload)
+    } catch (error) {
+      const idx = this.pendingQueue.indexOf(next)
+      if (idx >= 0) this.pendingQueue.splice(idx, 1)
+      this.emitQueue()
+      if (!this.closed && !this.exitEmitted) {
+        this.queue.push({
+          type: 'error',
+          kind: 'engine',
+          message: this.redact(`排队消息发送失败：${(error as Error).message}`),
+        })
+      }
+      return
     }
+    const idx = this.pendingQueue.indexOf(next)
+    if (idx >= 0) this.pendingQueue.splice(idx, 1)
+    this.emitQueue()
   }
 
   async setMode(mode: ChatMode): Promise<void> {
@@ -571,6 +711,11 @@ class AgyEngineAdapter implements EngineAdapter {
     this.exitEmitted = true
     this.rejectAllRequests(new Error('agy engine exited'))
     this.pendingPermissions.clear()
+    this.interruptingForSend = false
+    if (this.pendingQueue.length > 0) {
+      this.pendingQueue.length = 0
+      this.emitQueue()
+    }
     if (!this.closing && (code === null || code !== 0)) {
       const detail = this.spawnError !== null ? this.spawnError.message : this.stderrTail.trim()
       const suffix = detail.length > 0 ? `：${detail.slice(-2000)}` : ''
@@ -755,6 +900,27 @@ class AgyEngineAdapter implements EngineAdapter {
       state,
       ...(state === 'interrupted' ? { reason: 'user_interrupt' as const } : {}),
     })
+
+    if (this.closed || this.exitEmitted || this.pendingQueue.length === 0) {
+      this.interruptingForSend = false
+      return
+    }
+    if (state === 'completed' && !this.autoDrainPaused) {
+      this.interruptingForSend = false
+      void this.drainNextQueued()
+      return
+    }
+    if (state === 'interrupted' && this.interruptingForSend) {
+      this.interruptingForSend = false
+      if (this.pendingQueue[0]?.delivery === 'interrupt') {
+        void this.drainNextQueued()
+      }
+      return
+    }
+    if (state === 'failed') {
+      this.interruptingForSend = false
+      this.autoDrainPaused = true
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1137,6 +1303,11 @@ function classifyError(message: string): 'auth' | 'network' | 'engine' {
 
 function truncate(value: string, limit: number): string {
   return value.length > limit ? value.slice(0, limit) : value
+}
+
+function queuePreview(text: string): string {
+  const singleLine = text.replace(/\s+/g, ' ').trim()
+  return truncate(singleLine, QUEUE_PREVIEW_LIMIT)
 }
 
 function safeJson(value: unknown): string {

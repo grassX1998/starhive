@@ -301,7 +301,7 @@ describe('agy 引擎适配器', () => {
     expect(events[0]).toEqual({ type: 'engine_session', resumeId: 'ses-1' })
     const catalog = findEvent(events, 'catalog')?.catalog
     expect(catalog).toEqual({
-      features: ['usage', 'toolOutput', 'interrupt', 'setModel'],
+      features: ['usage', 'toolOutput', 'interrupt', 'setModel', 'queue', 'queueCancel'],
       models: [
         { id: 'm-high', label: 'M (High)' },
         { id: 'm-low', label: 'M (Low)' },
@@ -563,6 +563,107 @@ describe('agy 引擎适配器', () => {
     await adapter.interrupt()
     await cursor.until('turn_finished')
     expect(paramsOf(await readMessages(context), 'session/cancel')).toHaveLength(1)
+  })
+
+  it('运行中支持排队（FIFO 自动出队）与 queueEdit（替换 / 取消）', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    // 用 permission 卡住第一轮，方便排队后再正常完成第一轮触发自动出队。
+    await adapter.send({ text: 'permission' })
+    const before = await cursor.until('approval')
+    const approval = findEvent(before, 'approval')!
+
+    await adapter.send({ text: 'first-queued', delivery: 'queue', clientMessageId: 'q-1' })
+    const q1 = findEvent(await cursor.until('queue'), 'queue')
+    expect(q1?.items).toEqual([
+      {
+        clientMessageId: 'q-1',
+        preview: 'first-queued',
+        delivery: 'queue',
+        state: 'queued',
+        version: 1,
+        actions: ['cancel', 'replace'],
+      },
+    ])
+
+    await adapter.send({ text: 'second-queued', delivery: 'queue', clientMessageId: 'q-2' })
+    const q2 = findEvent(await cursor.until('queue'), 'queue')
+    expect(q2?.items.map(item => item.clientMessageId)).toEqual(['q-1', 'q-2'])
+
+    await adapter.queueEdit!({ clientMessageId: 'q-1', version: 1, op: 'replace', text: 'edited-queued' })
+    const qReplaced = findEvent(await cursor.until('queue'), 'queue')
+    expect(qReplaced?.items[0]).toMatchObject({
+      clientMessageId: 'q-1',
+      preview: 'edited-queued',
+      version: 2,
+    })
+
+    await adapter.queueEdit!({ clientMessageId: 'q-2', version: 1, op: 'cancel' })
+    const qCancelled = findEvent(await cursor.until('queue'), 'queue')
+    expect(qCancelled?.items.map(item => item.clientMessageId)).toEqual(['q-1'])
+
+    // 批准第一轮，完成后自动发送排队中的 q-1 并清空队列。
+    await adapter.answer(approval.nativeRef, 'once')
+    const turn1 = await cursor.until('turn_finished')
+    expect(turn1.at(-1)).toMatchObject({ turnId: 'turn-1', state: 'completed' })
+
+    const turn2 = await cursor.until('turn_finished')
+    expect(turn2.at(-1)).toMatchObject({ turnId: 'turn-2', state: 'completed' })
+    const prompts = paramsOf(await readMessages(context), 'session/prompt')
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]?.prompt).toEqual([{ type: 'text', text: 'edited-queued' }])
+  })
+
+  it('运行中立即发送（delivery=interrupt）先取消当前轮，再插队立即执行', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'hold' })
+    await cursor.until('text_delta')
+
+    await adapter.send({ text: 'normal-queued', delivery: 'queue', clientMessageId: 'q-normal' })
+    await cursor.until('queue')
+
+    await adapter.send({ text: 'urgent-now', delivery: 'interrupt', clientMessageId: 'q-urgent' })
+    const interrupted = await cursor.until('turn_finished')
+    expect(interrupted.at(-1)).toMatchObject({ turnId: 'turn-1', state: 'interrupted' })
+
+    // 取消完成后立即发送 urgent-now，再顺序执行 normal-queued。
+    const turn2 = await cursor.until('turn_finished')
+    expect(turn2.at(-1)).toMatchObject({ turnId: 'turn-2', state: 'completed' })
+    const turn3 = await cursor.until('turn_finished')
+    expect(turn3.at(-1)).toMatchObject({ turnId: 'turn-3', state: 'completed' })
+
+    const prompts = paramsOf(await readMessages(context), 'session/prompt')
+    expect(prompts.map(p => (p.prompt as Array<{ text: string }>)[0]?.text)).toEqual([
+      'hold',
+      'urgent-now',
+      'normal-queued',
+    ])
+  })
+
+  it('用户主动 interrupt 暂停剩余队列自动出队，直到下次发送恢复', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'hold' })
+    await cursor.until('text_delta')
+    await adapter.send({ text: 'later', delivery: 'queue', clientMessageId: 'q-later' })
+    await cursor.until('queue')
+
+    await adapter.interrupt()
+    const finished = await cursor.until('turn_finished')
+    expect(finished.at(-1)).toMatchObject({ turnId: 'turn-1', state: 'interrupted' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    const prompts = paramsOf(await readMessages(context), 'session/prompt')
+    expect(prompts).toHaveLength(1)
   })
 
   it('setMode → session/set_mode（auto 不公布）；setModel → session/set_model 并推 catalog', async () => {

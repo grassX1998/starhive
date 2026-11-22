@@ -358,13 +358,67 @@ function isGroupableTool(
   item: ChatItem | undefined,
   v3: boolean,
   subagents: boolean,
+  showToolOutput: boolean,
 ): item is ChatToolItem {
   if (item === undefined || item.kind !== 'tool') return false
-  // 带完整输出、实时输出或子调用的卡片必须单独展示，不能折叠进读/搜分组。
-  if (item.outputRef !== undefined || item.streamOutput !== undefined) return false
+  // 正在实时流式输出的命令或带子会话下钻的卡片单独展示；其余连续命令/读/搜归入分组卡。
+  if (item.childRef !== undefined) return false
+  if (
+    (item.status === 'running' || item.status === 'started') &&
+    showToolOutput &&
+    item.streamOutput !== undefined &&
+    item.streamOutput !== ''
+  ) {
+    return false
+  }
   if (subagents && item.parentId !== undefined) return false
   const kind = toolKindOf(item, v3)
-  return kind === 'read' || kind === 'search'
+  return kind === 'read' || kind === 'search' || kind === 'shell'
+}
+
+/**
+ * 计算消息流中每个视觉块的起始索引（连续可聚合工具调用合并为 1 块，子代理嵌套项跟随父卡片）。
+ * 供 ChatView 做按视觉块的尾部窗口化与向上渐进加载，避免把同一个工具分组拆成两半。
+ */
+export function computeVisualBlockStarts(
+  items: readonly ChatItem[],
+  v3: boolean,
+  subagents: boolean,
+  showToolOutput: boolean,
+): number[] {
+  const toolItems = items.filter((item): item is ChatToolItem => item.kind === 'tool')
+  const toolIds = new Set(toolItems.map(item => item.toolId))
+  const parentHasChild = new Set<string>()
+  const childIds = new Set<string>()
+  if (subagents) {
+    for (const item of toolItems) {
+      if (item.parentId === undefined || !toolIds.has(item.parentId)) continue
+      childIds.add(item.toolId)
+      parentHasChild.add(item.parentId)
+    }
+  }
+  const starts: number[] = []
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]
+    if (item === undefined) continue
+    if (subagents && item.kind === 'tool' && childIds.has(item.toolId)) continue
+    starts.push(index)
+    if (
+      isGroupableTool(item, v3, subagents, showToolOutput) &&
+      !parentHasChild.has(item.toolId)
+    ) {
+      let end = index
+      for (let next = index + 1; next < items.length; next += 1) {
+        const candidate = items[next]
+        if (!isGroupableTool(candidate, v3, subagents, showToolOutput)) break
+        if (subagents && childIds.has(candidate.toolId)) continue
+        if (parentHasChild.has(candidate.toolId)) break
+        end = next
+      }
+      index = end
+    }
+  }
+  return starts
 }
 
 function CompactionDivider({ item }: { item: Extract<ChatItem, { kind: 'compaction' }> }): ReactNode {
@@ -432,6 +486,7 @@ export function MessageList({
   items,
   engine,
   revertedMessageId,
+  initialDimmed = false,
   onOpenDiff,
   onUserAction,
   onOpenChildSession,
@@ -444,6 +499,8 @@ export function MessageList({
   engine?: ChatEngine
   /** chat.v3 第三批：OpenCode 已暂存回退的目标消息 ID；该条及之后的消息变暗。 */
   revertedMessageId?: string
+  /** 窗口化截取时，若回退目标位于未展开的更早记录中，本窗口从开头即处于变暗态。 */
+  initialDimmed?: boolean
   onOpenDiff?: (path: string) => void
   onUserAction?: (item: ChatUserItem, action: ChatMessageAction) => void
   onOpenChildSession?: (childRef: string, summary: string) => void
@@ -552,7 +609,7 @@ export function MessageList({
   }
 
   const rendered: ReactNode[] = []
-  let dimmed = false
+  let dimmed = initialDimmed
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]
     if (item === undefined) continue
@@ -560,19 +617,30 @@ export function MessageList({
       dimmed = true
     }
     if (subagents && item.kind === 'tool' && childIds.has(item.toolId)) continue
-    if (isGroupableTool(item, v3, subagents) && (childrenByParent.get(item.toolId)?.length ?? 0) === 0) {
+    if (
+      isGroupableTool(item, v3, subagents, showToolOutput) &&
+      (childrenByParent.get(item.toolId)?.length ?? 0) === 0
+    ) {
       const run: ChatToolItem[] = [item]
       let end = index
       for (let next = index + 1; next < items.length; next += 1) {
         const candidate = items[next]
-        if (!isGroupableTool(candidate, v3, subagents)) break
+        if (!isGroupableTool(candidate, v3, subagents, showToolOutput)) break
         if (subagents && childIds.has(candidate.toolId)) continue
         if ((childrenByParent.get(candidate.toolId)?.length ?? 0) > 0) break
         run.push(candidate)
         end = next
       }
       if (run.length > 1) {
-        const groupNode = <ToolGroup key={`group-${item.id}`} items={run} v3={v3} />
+        const groupNode = (
+          <ToolGroup
+            key={`group-${item.id}`}
+            items={run}
+            v3={v3}
+            showToolOutput={showToolOutput}
+            {...(loadBlob === undefined ? {} : { loadBlob })}
+          />
+        )
         rendered.push(
           dimmed ? (
             <div key={`dim-group-${item.id}`} className="cmsg dim">

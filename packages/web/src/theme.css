@@ -1466,10 +1466,16 @@ dd {
   --ed-line: #e2e2e6;
   --ed-muted: #5e5e66;
   --tree-bg: #f6f6f8;
-  --diff-add-bg: rgba(47, 154, 94, 0.12);
-  --diff-add-tx: #116a3a;
-  --diff-del-bg: rgba(179, 54, 44, 0.1);
-  --diff-del-tx: #a3261d;
+  --diff-add-bg: rgba(155, 185, 85, 0.18);
+  --diff-add-tx: #1f5c2e;
+  --diff-del-bg: rgba(255, 0, 0, 0.1);
+  --diff-del-tx: #a31515;
+  --git-modified: #895503;
+  --git-added: #587c0c;
+  --git-untracked: #007100;
+  --git-deleted: #ad0707;
+  --git-conflict: #ad0707;
+  --git-ignored: #8e8e90;
   --chat-bg: #fafafb;
   --chat-user: #efeff1;
 }
@@ -1481,10 +1487,16 @@ html[data-scheme='dark'] {
   --ed-line: #303038;
   --ed-muted: #9a9aa4;
   --tree-bg: #1f1f24;
-  --diff-add-bg: rgba(47, 154, 94, 0.16);
-  --diff-add-tx: #7ee2a8;
-  --diff-del-bg: rgba(179, 54, 44, 0.18);
-  --diff-del-tx: #f59b94;
+  --diff-add-bg: rgba(155, 185, 85, 0.18);
+  --diff-add-tx: #b5cea8;
+  --diff-del-bg: rgba(255, 0, 0, 0.18);
+  --diff-del-tx: #f48771;
+  --git-modified: #e2c08d;
+  --git-added: #81b88b;
+  --git-untracked: #73c991;
+  --git-deleted: #c74e39;
+  --git-conflict: #e4676b;
+  --git-ignored: #8c8c8c;
   --chat-bg: #1b1b1f;
   --chat-user: #2a2a31;
 }
@@ -1737,28 +1749,43 @@ html[data-scheme='dark'] {
   text-overflow: ellipsis;
 }
 .git-mark {
-  font: 600 10px var(--mono);
+  font: 600 10.5px var(--mono);
   min-width: 12px;
   text-align: center;
 }
 .git-mark.warn {
-  color: var(--warn);
+  color: var(--git-modified);
 }
 .git-mark.ok {
-  color: var(--ok);
+  color: var(--git-untracked);
 }
 .git-mark.err {
-  color: var(--err);
+  color: var(--git-deleted);
 }
 .git-mark.muted {
-  color: var(--faint);
+  color: var(--git-ignored);
+}
+.ft-row.git-warn .ft-name,
+.scm-row.git-warn .name {
+  color: var(--git-modified);
+}
+.ft-row.git-ok .ft-name,
+.scm-row.git-ok .name {
+  color: var(--git-untracked);
+}
+.ft-row.git-err .ft-name,
+.scm-row.git-err .name {
+  color: var(--git-deleted);
+}
+.scm-row.git-del .name {
+  text-decoration: line-through;
 }
 .git-dot {
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: var(--warn);
-  opacity: 0.7;
+  background: var(--git-modified);
+  opacity: 0.85;
 }
 
 .editor-area {

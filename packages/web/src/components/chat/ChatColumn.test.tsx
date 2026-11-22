@@ -3,8 +3,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { describe, expect, it, vi } from 'vitest'
 
 import { ConnectionError, type ConnectionEvent } from '../../conn/UiConnection'
-import { CHAT_UI } from '../../copy'
-import { makeDevice, iso } from '../../test/fixtures'
+import { CHAT_UI, SHELL_UI } from '../../copy'
+import { makeDevice, makeSession, iso } from '../../test/fixtures'
 import { DEFAULT_WORKSPACE_LAYOUT } from '../../state/workspaceState'
 import { ChatColumn, type ChatColumnProps } from './ChatColumn'
 
@@ -588,5 +588,101 @@ describe('ChatColumn：对话列', () => {
     expect(screen.queryByRole('dialog', { name: CHAT_UI.historyArchiveConfirmTitle })).toBeNull()
     expect(connection.closeChat).not.toHaveBeenCalled()
     await waitFor(() => expect(connection.chatArchive).toHaveBeenCalledWith('d-1', closed.chatId, true))
+  })
+
+  it('对话列支持创建和展示终端模式会话（Claude / Antigravity 等）', async () => {
+    const onCreateTerminal = vi.fn()
+    const termSession = makeSession({
+      name: 'claude-term-1',
+      kind: 'claude',
+      cwd: '/home/alpha/projects/starhive',
+    })
+    const connection = {
+      ...makeConnection([]),
+      writeTerminal: vi.fn(),
+      resizeTerminal: vi.fn(),
+      addTerminal: vi.fn(),
+      attachTerminal: vi.fn(),
+      detachTerminal: vi.fn(),
+    }
+    const device = makeDevice({
+      caps: ['chat'],
+      tools: { claude: true, opencode: true, agy: true, codex: false },
+    })
+    const props = makeProps({
+      device,
+      connection: connection as unknown as ChatColumnProps['connection'],
+      terminalSessions: [termSession],
+      activeChatTerminal: { name: termSession.name, createdAt: termSession.createdAt },
+      onCreateTerminal,
+    })
+    render(<ChatColumn {...props} />)
+
+    expect(screen.getByText(CHAT_UI.terminalModeBadge)).toBeInTheDocument()
+    expect(screen.getByRole('application', { name: /终端：claude-term-1/ })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.newChat }))
+    const menu = screen.getByRole('menu', { name: CHAT_UI.newChat })
+    fireEvent.click(within(menu).getByRole('menuitem', { name: new RegExp(SHELL_UI.create('Antigravity')) }))
+    expect(onCreateTerminal).toHaveBeenCalledWith('agy')
+  })
+
+  it('回放期间（chat-subscribed 到 chat-live）的事件批量合并后再一次性提交', async () => {
+    const mine = makeSummary({ lastSeq: 2 })
+    const connection = makeConnection([mine])
+    let handler: ((event: ConnectionEvent) => void) | undefined
+    connection.subscribe = vi.fn((listener: (event: ConnectionEvent) => void) => {
+      handler = listener
+      return () => undefined
+    })
+    const props = makeProps({
+      connection: connection as unknown as ChatColumnProps['connection'],
+      activeChatId: mine.chatId,
+    })
+    render(<ChatColumn {...props} />)
+    await waitFor(() => expect(connection.subscribeChat).toHaveBeenCalled())
+
+    act(() => {
+      handler?.({
+        type: 'chat-subscribed',
+        deviceId: 'd-1',
+        chatId: mine.chatId,
+        subscriptionId: 'sub-1',
+        summary: mine,
+        replayTo: 2,
+      })
+      handler?.({
+        type: 'chat-event',
+        deviceId: 'd-1',
+        chatId: mine.chatId,
+        seq: 1,
+        event: {
+          type: 'message',
+          message: { id: 'm1', role: 'user', text: '回放第一条', at: iso(-5_000) },
+        },
+      })
+      handler?.({
+        type: 'chat-event',
+        deviceId: 'd-1',
+        chatId: mine.chatId,
+        seq: 2,
+        event: {
+          type: 'message',
+          message: { id: 'm2', role: 'assistant', text: '回放回复', at: iso(-4_000) },
+        },
+      })
+    })
+    // 尚未收到 chat-live，回放事件还在缓冲区内。
+    expect(screen.queryByText('回放第一条')).toBeNull()
+
+    act(() => {
+      handler?.({
+        type: 'chat-live',
+        deviceId: 'd-1',
+        chatId: mine.chatId,
+      })
+    })
+    expect(screen.getByText('回放第一条')).toBeInTheDocument()
+    expect(screen.getByText('回放回复')).toBeInTheDocument()
   })
 })
