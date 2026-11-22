@@ -1,8 +1,12 @@
 import type {
   ChatApprovalDecision,
+  ChatCatalogMcp,
   ChatEngine,
+  ChatMessage,
   ChatMode,
   ChatQueueItem,
+  ChatRevertState,
+  ChatRewindFilesResponse,
 } from '@starhive/protocol'
 
 import { AsyncQueue } from './async-queue.js'
@@ -46,18 +50,44 @@ export class StubEngineAdapter implements EngineAdapter {
   private mode: ChatMode = 'default'
   private resumeId: string | undefined
   private turnCounter = 0
+  private msgCounter = 0
+  private lastMessageUuid: string | undefined
+  private revertVersion = 0
+  private stagedRevert: ChatRevertState = { staged: false, version: 0 }
+  private mcpServers: ChatCatalogMcp[] = [
+    { name: 'stub-mcp', state: 'connected', tools: 2 },
+  ]
   private turn: StubTurn | null = null
   private closed = false
   private lastProposal: AdapterApprovalProposal | null = null
   private queueItems: ChatQueueItem[] = []
 
-  /** 测试断言用：适配器收到的第二批操作。 */
+  /** 测试断言用：适配器收到的第二批/第三批操作。 */
   readonly received: {
     setModel: SetModelRequest[]
     queueEdit: QueueEditRequest[]
     answers: Array<{ nativeRef: string; response: AdapterQuestionAnswer }>
     send: SendPayload[]
-  } = { setModel: [], queueEdit: [], answers: [], send: [] }
+    fork: Array<{
+      nativeSession: string
+      userUuid?: string
+      prevUuid?: string
+      messageId?: string
+      familyDir?: string
+    }>
+    rewindFiles: Array<{ userUuid: string }>
+    revert: Array<{ op: 'stage' | 'clear' | 'commit'; messageId?: string }>
+    compact: number
+  } = {
+    setModel: [],
+    queueEdit: [],
+    answers: [],
+    send: [],
+    fork: [],
+    rewindFiles: [],
+    revert: [],
+    compact: 0,
+  }
 
   constructor(engine: ChatEngine) {
     this.engine = engine
@@ -71,6 +101,30 @@ export class StubEngineAdapter implements EngineAdapter {
 
   events(): AsyncIterable<AdapterEvent> {
     return this.queue.iterator()
+  }
+
+  prepareUserAnchor(payload: SendPayload) {
+    const nativeSession = this.resumeId ?? ''
+    if (this.engine === 'claude') {
+      const userUuid = payload.clientMessageId ?? `stub-u-${++this.msgCounter}`
+      const prevUuid = this.lastMessageUuid
+      this.lastMessageUuid = userUuid
+      return {
+        nativeSession,
+        claude: {
+          userUuid,
+          ...(prevUuid !== undefined ? { prevUuid } : {}),
+        },
+      }
+    }
+    if (this.engine === 'opencode') {
+      const messageId = `stub-oc-${++this.msgCounter}`
+      return {
+        nativeSession,
+        opencode: { messageId },
+      }
+    }
+    return undefined
   }
 
   async send(payload: SendPayload): Promise<void> {
@@ -108,7 +162,8 @@ export class StubEngineAdapter implements EngineAdapter {
           delivery: payload.delivery,
           state: 'queued',
           version: 1,
-          actions: ['cancel', 'steer'],
+          actions:
+            this.engine === 'opencode' ? ['cancel', 'steer', 'replace'] : ['cancel', 'steer'],
         },
       ]
       this.queue.push({ type: 'queue', items: this.queueItems })
@@ -118,6 +173,25 @@ export class StubEngineAdapter implements EngineAdapter {
     const id = `turn-${++this.turnCounter}`
     const nativeRef = `native-${id}`
     this.queue.push({ type: 'turn_started', turnId: id })
+
+    if (/(^|\s)plan(\s|$)/i.test(text)) {
+      this.queue.push({
+        type: 'approval',
+        nativeRef,
+        kind: 'plan',
+        tool: 'ExitPlanMode',
+        summary: '审阅实现计划',
+        target: '.claude/plans/stub-plan.md',
+        choices: ['once', 'reject'],
+        plan: {
+          text: '# 实现计划\n\n1. 编写模块\n2. 补充单测\n',
+          path: '.claude/plans/stub-plan.md',
+          editable: true,
+        },
+      })
+      this.turn = { id, text, nativeRef, approved: false }
+      return
+    }
 
     if (/(^|\s)question(\s|$)/i.test(text)) {
       this.queue.push({
@@ -261,6 +335,7 @@ export class StubEngineAdapter implements EngineAdapter {
         'question',
         'proposalReview',
         'proposalEdit',
+        'planReview',
         'queue',
         'queueCancel',
         'steer',
@@ -269,6 +344,13 @@ export class StubEngineAdapter implements EngineAdapter {
         'commands',
         'shell',
         'mentions',
+        'fork',
+        'rewindFiles',
+        'revert',
+        'compact',
+        'export',
+        'mcpControl',
+        'childHistory',
       ],
       commands: [
         { name: 'help', description: '显示可用命令', source: 'builtin' },
@@ -278,7 +360,7 @@ export class StubEngineAdapter implements EngineAdapter {
       ],
       agents: [],
       skills: [],
-      mcp: [],
+      mcp: [...this.mcpServers],
     }
   }
 
@@ -292,6 +374,7 @@ export class StubEngineAdapter implements EngineAdapter {
       throw new Error(`stub adapter has no pending approval ${nativeRef}`)
     }
     this.turn = null
+    this.lastMessageUuid = `stub-a-${++this.msgCounter}`
     const rejected = decision === 'reject'
     this.queue.push({
       type: 'tool_call',
@@ -318,6 +401,7 @@ export class StubEngineAdapter implements EngineAdapter {
   async answerQuestion(nativeRef: string, response: AdapterQuestionAnswer): Promise<void> {
     this.received.answers.push({ nativeRef, response })
     this.turn = null
+    this.lastMessageUuid = `stub-a-${++this.msgCounter}`
     this.queue.push({
       type: 'assistant_message',
       text:
@@ -349,6 +433,102 @@ export class StubEngineAdapter implements EngineAdapter {
   /** 底稿变化后重新提案：返回同一提案（新 requestId/proposalId 由 host 分配）。 */
   async repropose(): Promise<AdapterApprovalProposal | null> {
     return this.lastProposal
+  }
+
+  async fork(req: {
+    nativeSession: string
+    userUuid?: string
+    prevUuid?: string
+    messageId?: string
+    familyDir?: string
+  }): Promise<{
+    resumeId: string
+    forkFrom?: { resumeId: string; prevUuid?: string; messageId?: string }
+  }> {
+    this.received.fork.push(req)
+    const resumeId = `${req.nativeSession}-fork-${this.received.fork.length}`
+    return {
+      resumeId,
+      forkFrom: {
+        resumeId: req.nativeSession,
+        ...(req.prevUuid !== undefined ? { prevUuid: req.prevUuid } : {}),
+        ...(req.messageId !== undefined ? { messageId: req.messageId } : {}),
+      },
+    }
+  }
+
+  async rewindFiles(req: { userUuid: string }): Promise<ChatRewindFilesResponse> {
+    this.received.rewindFiles.push(req)
+    return {
+      status: 'ok',
+      filesChanged: ['stub-output.txt'],
+    }
+  }
+
+  async revert(req: { op: 'stage' | 'clear' | 'commit'; messageId?: string }): Promise<ChatRevertState> {
+    this.received.revert.push(req)
+    if (req.op === 'stage') {
+      this.revertVersion += 1
+      this.stagedRevert = {
+        staged: true,
+        version: this.revertVersion,
+        ...(req.messageId !== undefined ? { messageId: req.messageId } : {}),
+        files: ['stub-output.txt'],
+      }
+      return this.stagedRevert
+    }
+    this.stagedRevert = {
+      staged: false,
+      version: this.revertVersion,
+    }
+    return this.stagedRevert
+  }
+
+  async compact(): Promise<void> {
+    this.received.compact += 1
+    this.queue.push({ type: 'compaction', phase: 'started', trigger: 'manual', preTokens: 1200 })
+    this.queue.push({ type: 'compaction', phase: 'completed', trigger: 'manual', preTokens: 1200 })
+  }
+
+  async mcp(req: {
+    op: 'status' | 'toggle' | 'reconnect'
+    name?: string
+    enabled?: boolean
+  }): Promise<ChatCatalogMcp[]> {
+    if (req.op === 'toggle' && req.name !== undefined) {
+      this.mcpServers = this.mcpServers.map(server =>
+        server.name === req.name
+          ? { ...server, state: req.enabled === false ? 'disabled' : 'connected' }
+          : server,
+      )
+    } else if (req.op === 'reconnect' && req.name !== undefined) {
+      this.mcpServers = this.mcpServers.map(server =>
+        server.name === req.name ? { ...server, state: 'connected' } : server,
+      )
+    }
+    return [...this.mcpServers]
+  }
+
+  async childHistory(req: {
+    childRef: string
+    cursor?: string
+  }): Promise<{ messages: ChatMessage[]; nextCursor?: string }> {
+    return {
+      messages: [
+        {
+          id: `${req.childRef}-m1`,
+          role: 'user',
+          text: `子会话 ${req.childRef} 任务`,
+          at: new Date().toISOString(),
+        },
+        {
+          id: `${req.childRef}-m2`,
+          role: 'assistant',
+          text: `子会话 ${req.childRef} 完成`,
+          at: new Date().toISOString(),
+        },
+      ],
+    }
   }
 
   async close(): Promise<void> {

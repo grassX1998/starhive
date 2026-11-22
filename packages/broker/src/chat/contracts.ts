@@ -12,11 +12,13 @@ import type {
   ChatEngine,
   ChatInteractionRequestKind,
   ChatMention,
+  ChatMessage,
   ChatMode,
   ChatModelState,
   ChatQuestion,
   ChatQueueState,
   ChatRevertState,
+  ChatRewindFilesResponse,
   ChatSendDelivery,
   ChatTodoItem,
   ChatTodoState,
@@ -112,6 +114,10 @@ export interface EngineStartOptions {
   runtime: EngineRuntime
   /** 恢复已有引擎会话（Claude session_id / Codex threadId / OpenCode sessionID）。 */
   resumeId?: string
+  /** OpenCode fork 家族共享数据目录（`<chatDir(familyRoot)>/opencode`，V10）。 */
+  familyDir?: string
+  /** Claude 子会话首次启动时的 fork 参数（`--resume <resumeId> --fork-session --resume-session-at <prevUuid>`）。 */
+  forkFrom?: { resumeId: string; prevUuid?: string; messageId?: string }
   signal: AbortSignal
   /** host 提供给 adapter 的主动能力（如把完整工具输出存 blob）。 */
   host?: AdapterHostApi
@@ -234,6 +240,16 @@ export interface AdapterApprovalProposal {
 }
 
 /**
+ * 计划审阅描述（V4/V12）。adapter 把 ExitPlanMode 的 `input.plan` 与 `planFilePath`
+ * 经归属校验后交由 host 冻结成 blob 并生成 `approval_req{kind:'plan'}`。
+ */
+export interface AdapterApprovalPlan {
+  text: string
+  path?: string
+  editable: boolean
+}
+
+/**
  * adapter 发给 host 的归一化事件；host 分配 seq 并转成协议 `chat.event`。
  *
  * 字段归属约定：
@@ -245,6 +261,20 @@ export interface AdapterApprovalProposal {
  */
 export type AdapterEvent =
   | { type: 'engine_session'; resumeId: string }
+  | {
+      /** V2 原生锚点上报：只进 host 私有 `anchors.jsonl`，绝不上线。 */
+      type: 'message_anchor'
+      role: 'user' | 'assistant'
+      clientMessageId?: string
+      nativeSession?: string
+      claude?: { userUuid: string; prevUuid?: string }
+      opencode?: { messageId: string }
+    }
+  | {
+      /** V2 锚点代际递增（原生压缩、上下文重建、回退定稿）。 */
+      type: 'anchor_generation'
+      reason: 'compaction' | 'rebuild' | 'revert_commit'
+    }
   | { type: 'turn_started'; turnId: string }
   | { type: 'text_delta'; text: string }
   | { type: 'reasoning_delta'; text: string; blockId?: string }
@@ -273,7 +303,7 @@ export type AdapterEvent =
       type: 'approval'
       /** adapter 内部用于回答原生请求的引用；host 另生成对外的 requestId。 */
       nativeRef: string
-      /** chat.v3 第二批允许 `edit`（计划 `plan` 留第三批）。 */
+      /** chat.v3 支持 `edit`（第二批）与 `plan`（第三批）。 */
       kind: ChatInteractionRequestKind
       tool: string
       summary: string
@@ -285,6 +315,10 @@ export type AdapterEvent =
        * kind!=='edit' 时忽略。
        */
       proposal?: AdapterApprovalProposal
+      /**
+       * chat.v3 第三批：kind='plan' 时提供的计划描述；host 把全文冻结为 blob 并填 plan.ref。
+       */
+      plan?: AdapterApprovalPlan
     }
   /** 引擎侧取消/失效了某个原生审批（例如 Codex serverRequest/resolved、中断）。 */
   | { type: 'approval_cancelled'; nativeRef: string }
@@ -382,6 +416,65 @@ export interface EngineAdapter {
    * 变化时也可以推 `{type:'catalog'}` 事件通知 host 发 `catalog_changed`。
    */
   catalog?(): Promise<AdapterCatalog>
+  /**
+   * 可选（第三批）：在发送普通用户消息前预取/登记该条消息的原生锚点（V2）。
+   * 立即已知锚点的引擎（如 Claude 的客户端 uuid + 上一条 uuid）可同步返回，
+   * 使首条写盘的 `message` 事件直接携带准确的 `actions`。
+   */
+  prepareUserAnchor?(payload: SendPayload): {
+    nativeSession: string
+    claude?: { userUuid: string; prevUuid?: string }
+    opencode?: { messageId: string }
+  } | undefined
+  /**
+   * 可选（第三批）：在指定锚点分叉会话（V9）。
+   * - Claude：返回 `{ resumeId, forkFrom: { resumeId, prevUuid } }`，子 chat 首次启动时传入 `--resume --fork-session --resume-session-at`。
+   * - OpenCode：调用 `POST /api/session/:id/fork` `{before: messageId}`，返回新 session 的 `resumeId`、`restoredInput` 以及子会话真实消息 `initialMessages`。
+   */
+  fork?(req: {
+    nativeSession: string
+    userUuid?: string
+    prevUuid?: string
+    messageId?: string
+    familyDir?: string
+  }): Promise<{
+    resumeId: string
+    forkFrom?: { resumeId: string; prevUuid?: string; messageId?: string }
+    restoredInput?: string
+    initialMessages?: Array<{
+      role: 'user' | 'assistant'
+      text: string
+      at?: string
+      claude?: { userUuid: string; prevUuid?: string }
+      opencode?: { messageId: string }
+    }>
+  }>
+  /** 可选（第三批）：Claude 文件检查点回退（先 dry-run 再执行，V9）。 */
+  rewindFiles?(req: { userUuid: string }): Promise<ChatRewindFilesResponse>
+  /** 可选（第三批）：OpenCode 暂存/撤销/提交回退（V9）。 */
+  revert?(req: { op: 'stage' | 'clear' | 'commit'; messageId?: string }): Promise<ChatRevertState>
+  /** 可选（第三批）：主动触发上下文压缩（V9）。 */
+  compact?(): Promise<void>
+  /** 可选（第三批）：会话内 MCP 状态查询、临时启停与重连（V6/V9）。 */
+  mcp?(req: {
+    op: 'status' | 'toggle' | 'reconnect'
+    name?: string
+    enabled?: boolean
+  }): Promise<ChatCatalogMcp[]>
+  /** 可选（第三批）：导出当前会话内容（OpenCode，V9）。 */
+  export?(req: { format: 'markdown' | 'json' }): Promise<{ content: string; mime: string }>
+  /** 可选（第三批）：按轮次或整会话汇总文件 diff（V9）。 */
+  diff?(req: {
+    scope: 'turn' | 'chat'
+    messageId?: string
+    claude?: { userUuid?: string; prevUuid?: string }
+    opencode?: { messageId?: string; nextMessageId?: string }
+  }): Promise<{ patch: string; added: number; removed: number; truncated?: boolean }>
+  /** 可选（第三批）：只读分页读取子会话历史（V8）。 */
+  childHistory?(req: {
+    childRef: string
+    cursor?: string
+  }): Promise<{ messages: ChatMessage[]; nextCursor?: string }>
   close(): Promise<void>
 }
 
