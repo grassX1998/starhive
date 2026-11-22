@@ -17,6 +17,10 @@ import {
 import { agentConfigAppliedErrorSchema } from './agentConfig.js'
 import {
   chatApproveBodySchema,
+  chatBlobGetBodySchema,
+  chatBlobGetResponseSchema,
+  chatCatalogBodySchema,
+  chatCatalogResponseSchema,
   chatCloseBodySchema,
   chatCreateBodyForUiObjectSchema,
   chatCreateResponseSchema,
@@ -266,6 +270,10 @@ export const uiProjectsBodySchema = z.object({ projects: z.array(projectSchema) 
 const withDeviceId = <T extends z.ZodObject<z.ZodRawShape>>(schema: T) =>
   schema.extend({ deviceId: nonEmptyStringSchema })
 
+/** UI 侧不允许浏览器自带 clientProto：gateway 按本连接的协商结果填写。 */
+const withDeviceIdChat = <T extends z.ZodObject<z.ZodRawShape>>(schema: T) =>
+  withDeviceId(schema).omit({ clientProto: true })
+
 export const uiFsListBodySchema = withDeviceId(fsListBodySchema)
 export const uiFsListResponseSchema = fsListResponseSchema
 
@@ -312,22 +320,33 @@ export const uiGitCheckoutBodySchema = withDeviceId(gitCheckoutBodySchema)
 
 export const uiChatCreateBodySchema = chatCreateBodyForUiObjectSchema
   .extend({ deviceId: nonEmptyStringSchema })
+  .omit({ clientProto: true })
   .superRefine(validateChatEngineMode)
 export const uiChatCreateResponseSchema = chatCreateResponseSchema
 
-export const uiChatListBodySchema = withDeviceId(chatListBodySchema)
+export const uiChatListBodySchema = withDeviceIdChat(chatListBodySchema)
 export const uiChatListResponseSchema = chatListResponseSchema
 
 export const uiChatSendBodySchema = chatSendBodyObjectSchema
   .extend({ deviceId: nonEmptyStringSchema })
+  .omit({ clientProto: true })
   .superRefine(validateChatSendBody)
-export const uiChatInterruptBodySchema = withDeviceId(chatInterruptBodySchema)
-export const uiChatApproveBodySchema = withDeviceId(chatApproveBodySchema)
-export const uiChatSetModeBodySchema = withDeviceId(chatSetModeBodySchema)
-export const uiChatSubscribeBodySchema = withDeviceId(chatSubscribeBodySchema)
+export const uiChatInterruptBodySchema = withDeviceIdChat(chatInterruptBodySchema)
+export const uiChatApproveBodySchema = withDeviceIdChat(chatApproveBodySchema)
+export const uiChatSetModeBodySchema = withDeviceIdChat(chatSetModeBodySchema)
+export const uiChatSubscribeBodySchema = withDeviceIdChat(chatSubscribeBodySchema)
 export const uiChatSubscribeResponseSchema = chatSubscribeResponseSchema
-export const uiChatUnsubscribeBodySchema = withDeviceId(chatUnsubscribeBodySchema)
-export const uiChatCloseBodySchema = withDeviceId(chatCloseBodySchema)
+export const uiChatUnsubscribeBodySchema = withDeviceIdChat(chatUnsubscribeBodySchema)
+export const uiChatCloseBodySchema = withDeviceIdChat(chatCloseBodySchema)
+
+/**
+ * chat.v3 第一批：只读目录与 blob 读取。浏览器必须协商 chat.v3；
+ * gateway 在转发前按连接协商结果校验并附 clientProto。
+ */
+export const uiChatCatalogBodySchema = withDeviceIdChat(chatCatalogBodySchema)
+export const uiChatCatalogResponseSchema = chatCatalogResponseSchema
+export const uiChatBlobGetBodySchema = withDeviceIdChat(chatBlobGetBodySchema)
+export const uiChatBlobGetResponseSchema = chatBlobGetResponseSchema
 
 /**
  * gateway→browser 的对话事件：追加 deviceId。subscriptionId 已由共享
@@ -619,6 +638,18 @@ export const uiOps = {
     direction: 'browser->gateway',
     body: uiChatCloseBodySchema,
     response: emptyObjectSchema,
+  },
+  'chat.catalog': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatCatalogBodySchema,
+    response: uiChatCatalogResponseSchema,
+  },
+  'chat.blobGet': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatBlobGetBodySchema,
+    response: uiChatBlobGetResponseSchema,
   },
   'chat.event': {
     kind: 'evt',

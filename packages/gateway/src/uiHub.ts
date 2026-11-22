@@ -10,6 +10,7 @@ import {
   isUiOpFrom,
   MAX_WS_BUFFERED_BYTES,
   parseUiFrame,
+  projectChatFrameToV2,
   projectLegacyDeviceStatusBody,
   projectLegacyDeviceSummary,
   protocolError,
@@ -18,7 +19,7 @@ import {
   type BrokerReqOp,
   type BrokerResBody,
   type ChatAttachment,
-  type ChatEvent,
+  type ChatStreamEvent,
   type DeviceCap,
   type DeviceSummary,
   type EngineStatusMap,
@@ -40,8 +41,23 @@ import { asProtocolError, type Logger } from './types.js'
 
 const WS_OPEN = 1
 
-/** 未协商 chat.images.v1 的旧 Web 只认识 file/selection 附件：图片降级成 file。 */
-function chatEventFor(conn: { features: ReadonlySet<string> }, event: ChatEvent): ChatEvent {
+/**
+ * 按每个 Web 连接投影 chat.event（V1）：
+ * - 未协商 chat.v3：projectChatFrameToV2 去掉 v3 字段，不支持的事件投影成同 seq 的 gap；
+ * - 已协商：原样。
+ * 之后再按 chat.images.v1 降级图片附件。投影产出新对象，不改 broker 广播对象。
+ */
+function chatEventFor(
+  conn: { features: ReadonlySet<string> },
+  frame: { seq: number; event: ChatStreamEvent; subscriptionId?: string },
+): ChatStreamEvent {
+  const event = conn.features.has('chat.v3')
+    ? frame.event
+    : projectChatFrameToV2({
+        seq: frame.seq,
+        event: frame.event,
+        ...(frame.subscriptionId === undefined ? {} : { subscriptionId: frame.subscriptionId }),
+      }).event
   return conn.features.has('chat.images.v1') ? event : downgradeChatEventImages(event)
 }
 
@@ -312,7 +328,11 @@ export class UiHub {
         deviceId,
         chatId: body.chatId,
         seq: body.seq,
-        event: chatEventFor(owner, body.event),
+        event: chatEventFor(owner, {
+          seq: body.seq,
+          event: body.event,
+          subscriptionId: body.subscriptionId,
+        }),
         subscriptionId: body.subscriptionId,
       })
       return
@@ -324,7 +344,7 @@ export class UiHub {
         deviceId,
         chatId: body.chatId,
         seq: body.seq,
-        event: chatEventFor(conn, body.event),
+        event: chatEventFor(conn, { seq: body.seq, event: body.event }),
       })
     }
   }
@@ -626,6 +646,13 @@ export class UiHub {
           deviceId: string
           [field: string]: unknown
         }
+        // chat.v3 第一批新 op：Web 未协商 chat.v3 时不可用。
+        if (
+          (frame.op === 'chat.catalog' || frame.op === 'chat.blobGet') &&
+          !conn.features.has('chat.v3')
+        ) {
+          throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate chat.v3 for ${frame.op}`)
+        }
         // 图片附件只转给协商了 chat.images.v1 的 broker；旧 broker 会按 strict schema 拒绝。
         if (
           frame.op === 'chat.send' &&
@@ -639,6 +666,7 @@ export class UiHub {
           )
         }
         const result = await this.forwardOp(
+          conn,
           deviceId,
           frame.op as BrokerReqOp,
           body,
@@ -695,6 +723,7 @@ export class UiHub {
   }
 
   private async forwardOp(
+    conn: UiConnection,
     deviceId: string,
     op: BrokerReqOp,
     body: Record<string, unknown>,
@@ -704,7 +733,28 @@ export class UiHub {
       throw protocolError('BAD_REQUEST', `op ${op} is not forwardable`)
     }
     this.requireCapability(deviceId, cap)
-    return this.deps.brokerHub.request(deviceId, op, body as BrokerReqBody<BrokerReqOp>)
+    return this.deps.brokerHub.request(
+      deviceId,
+      op,
+      this.withClientProto(conn, deviceId, op, body) as BrokerReqBody<BrokerReqOp>,
+    )
+  }
+
+  /**
+   * chat.* 转发时附 clientProto（V1）：仅当 broker 协商了 chat.v3 才附，
+   * 避免旧 broker 的 strict schema 拒绝；值由本 Web 连接的协商结果决定。
+   * 浏览器自带的值一律丢弃。
+   */
+  private withClientProto(
+    conn: UiConnection,
+    deviceId: string,
+    op: string,
+    body: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const { clientProto: _clientProto, ...rest } = body
+    if (!op.startsWith('chat.')) return rest
+    if (!this.deps.brokerHub.hasFeature(deviceId, 'chat.v3')) return rest
+    return { ...rest, clientProto: conn.features.has('chat.v3') ? 3 : 2 }
   }
 
   private async openWatch(conn: UiConnection, deviceId: string, path: string): Promise<string> {
@@ -767,11 +817,15 @@ export class UiHub {
     try {
       // B3：同一窗口再次订阅也要用新的 fromSeq 重新取屏障，不能直接返回空。
       // gateway 分配 subscriptionId；broker 回放帧原样带回，用于定向路由到本窗口。
-      const response = await this.deps.brokerHub.request(deviceId, 'chat.subscribe', {
-        chatId,
-        fromSeq,
-        subscriptionId,
-      })
+      const response = await this.deps.brokerHub.request(
+        deviceId,
+        'chat.subscribe',
+        this.withClientProto(conn, deviceId, 'chat.subscribe', {
+          chatId,
+          fromSeq,
+          subscriptionId,
+        }) as BrokerReqBody<'chat.subscribe'>,
+      )
       this.registerSubscription(conn, key, response.subscriptionId)
       return response
     } catch (error) {
@@ -836,7 +890,11 @@ export class UiHub {
     const chatId = key.slice(separator + 1)
     if (!this.deps.brokerHub.isOnline(deviceId)) return
     void this.deps.brokerHub
-      .request(deviceId, 'chat.unsubscribe', { chatId })
+      .request(
+        deviceId,
+        'chat.unsubscribe',
+        this.withClientProto(conn, deviceId, 'chat.unsubscribe', { chatId }) as BrokerReqBody<'chat.unsubscribe'>,
+      )
       .catch(() => {
         // broker 已离线时订阅已随连接清理。
       })

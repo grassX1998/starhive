@@ -1,21 +1,32 @@
 import { z } from 'zod'
 
 import {
+  base64DataSchema,
   filePathSchema,
   nonEmptyStringSchema,
   opaqueIdSchema,
+  sha256HexSchema,
   timestampSchema,
 } from './common.js'
 import {
+  CHAT_ENVELOPE_RESERVE,
   MAX_APPROVAL_REQUEST_BYTES,
+  MAX_CHAT_APPROVAL_EDITED_BYTES,
+  MAX_CHAT_BLOB_CHUNK_BYTES,
   MAX_CHAT_DELTA_CHARS,
   MAX_CHAT_IMAGES_PER_MESSAGE,
+  MAX_CHAT_INTERACTION_EVENT_BYTES,
   MAX_CHAT_LIST_ITEMS,
+  MAX_CHAT_QUEUE_ITEMS,
+  MAX_CHAT_SNAPSHOT_DRAFT_BYTES,
+  MAX_CHAT_SNAPSHOT_PART_BYTES,
   MAX_CHAT_TEXT_CHARS,
   MAX_PENDING_APPROVALS,
+  MAX_TEXT_FRAME_BYTES,
 } from './constants.js'
 import { ENGINE_NAMES, engineNameSchema, type EngineName } from './engines.js'
-import { encodedJsonBytes } from './frames.js'
+import { protocolError, type ProtocolError } from './errors.js'
+import { encodedFrameBytes, encodedJsonBytes } from './frames.js'
 
 /**
  * broker ⇄ agent-host 私有的 socket 握手版本。
@@ -160,6 +171,23 @@ export const chatApprovalKindSchema = z.enum(CHAT_APPROVAL_KINDS)
 
 export type ChatApprovalKind = z.infer<typeof chatApprovalKindSchema>
 
+/**
+ * chat.v3 交互请求的持久分类。edit/plan 是新增的审批子类型；question_res 自身没有
+ * kind 字段，投影按事件类型判定，不依赖「该连接是否见过请求」。
+ */
+export const CHAT_INTERACTION_REQUEST_KINDS = [...CHAT_APPROVAL_KINDS, 'edit', 'plan'] as const
+
+export const chatInteractionRequestKindSchema = z.enum(CHAT_INTERACTION_REQUEST_KINDS)
+
+export type ChatInteractionRequestKind = z.infer<typeof chatInteractionRequestKindSchema>
+
+/** Web 连接协商出的协议代际；gateway 转发 chat.* 时写入 clientProto。 */
+export const CHAT_CLIENT_PROTOS = [2, 3] as const
+
+export const chatClientProtoSchema = z.union([z.literal(2), z.literal(3)])
+
+export type ChatClientProto = z.infer<typeof chatClientProtoSchema>
+
 /** 审批结果状态；expired 表示请求已失效（不是拒绝，界面显示「已失效」）。 */
 export const CHAT_APPROVAL_STATUSES = ['decided', 'expired'] as const
 
@@ -264,7 +292,7 @@ function downgradeMessageImages(message: ChatMessage): ChatMessage {
  * 给未协商 `chat.images.v1` 的对端（旧 gateway / 旧 Web）降级事件：message 与 snapshot
  * 里的图片附件改为 file 附件。无图片时原样返回同一对象。
  */
-export function downgradeChatEventImages(event: ChatEvent): ChatEvent {
+export function downgradeChatEventImages(event: ChatStreamEvent): ChatStreamEvent {
   if (event.type === 'message') {
     const message = downgradeMessageImages(event.message)
     return message === event.message ? event : { ...event, message }
@@ -281,6 +309,262 @@ export function downgradeChatEventImages(event: ChatEvent): ChatEvent {
   return event
 }
 
+/**
+ * chat.v3 内容 blob 引用（V3）。blobId 只能通过本对话的 blobs/index.jsonl 解析；
+ * 知道 sha256 不等于有读取权限。单 blob ≤ MAX_CHAT_BLOB_BYTES，单对话 ≤
+ * MAX_CHAT_BLOBS_BYTES_PER_CHAT。
+ */
+export const chatBlobRefSchema = z
+  .object({
+    blobId: opaqueIdSchema,
+    bytes: z.number().int().nonnegative(),
+    sha256: sha256HexSchema,
+    mime: nonEmptyStringSchema.max(200),
+  })
+  .strict()
+
+export type ChatBlobRef = z.infer<typeof chatBlobRefSchema>
+
+/** 消息上可执行的破坏性动作；host 在执行前必须重新校验锚点。 */
+export const CHAT_MESSAGE_ACTIONS = ['fork', 'rewindFiles', 'forkAndRewind', 'revert'] as const
+
+export const chatMessageActionSchema = z.enum(CHAT_MESSAGE_ACTIONS)
+
+export type ChatMessageAction = z.infer<typeof chatMessageActionSchema>
+
+/**
+ * tool_call.detail 的有界结构（V8 第一批）。
+ * detail 必须与 tool_call.kind 匹配；其余 kind 不带 detail。
+ */
+export const CHAT_TOOL_DETAIL_KINDS = ['shell', 'edit', 'write', 'read', 'search', 'web', 'task'] as const
+
+export const chatToolShellDetailSchema = z
+  .object({
+    command: z.string().min(1).max(MAX_CHAT_TEXT_CHARS),
+    cwd: filePathSchema.optional(),
+    exitCode: z.number().int().optional(),
+  })
+  .strict()
+
+export const chatToolEditDetailSchema = z
+  .object({
+    path: filePathSchema,
+    added: z.number().int().nonnegative().optional(),
+    removed: z.number().int().nonnegative().optional(),
+  })
+  .strict()
+
+export const chatToolReadDetailSchema = z.object({ path: filePathSchema }).strict()
+
+export const chatToolSearchDetailSchema = z
+  .object({
+    pattern: z.string().min(1).max(MAX_CHAT_TEXT_CHARS),
+    matches: z.number().int().nonnegative().optional(),
+  })
+  .strict()
+
+export const chatToolWebDetailSchema = z.object({ url: nonEmptyStringSchema.max(4096) }).strict()
+
+export const chatToolTaskDetailSchema = z
+  .object({
+    description: z.string().min(1).max(MAX_CHAT_TEXT_CHARS),
+    subagentType: nonEmptyStringSchema.max(128).optional(),
+  })
+  .strict()
+
+export const chatToolDetailSchema = z.union([
+  chatToolShellDetailSchema,
+  chatToolEditDetailSchema,
+  chatToolReadDetailSchema,
+  chatToolSearchDetailSchema,
+  chatToolWebDetailSchema,
+  chatToolTaskDetailSchema,
+])
+
+export type ChatToolDetail = z.infer<typeof chatToolDetailSchema>
+
+const CHAT_TOOL_DETAIL_SCHEMAS: Record<
+  (typeof CHAT_TOOL_DETAIL_KINDS)[number],
+  z.ZodTypeAny
+> = {
+  shell: chatToolShellDetailSchema,
+  edit: chatToolEditDetailSchema,
+  write: chatToolEditDetailSchema,
+  read: chatToolReadDetailSchema,
+  search: chatToolSearchDetailSchema,
+  web: chatToolWebDetailSchema,
+  task: chatToolTaskDetailSchema,
+}
+
+export function validateToolCallDetail(
+  value: { kind?: string | undefined; detail?: unknown },
+  ctx: z.RefinementCtx,
+): void {
+  if (value.detail === undefined) return
+  const kind = value.kind
+  const schema =
+    kind === undefined ? undefined : CHAT_TOOL_DETAIL_SCHEMAS[kind as keyof typeof CHAT_TOOL_DETAIL_SCHEMAS]
+  if (schema === undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['detail'],
+      message: `tool_call detail is not allowed for kind ${kind ?? '<missing>'}`,
+    })
+    return
+  }
+  const parsed = schema.safeParse(value.detail)
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['detail', ...issue.path],
+        message: issue.message,
+      })
+    }
+  }
+}
+
+/**
+ * todo/usage/compaction/queue/revert/model 等状态载荷（V8）。
+ * snapshot 复用同一载荷并允许带 truncated 标记。
+ */
+export const CHAT_TODO_STATUSES = ['pending', 'in_progress', 'completed', 'cancelled'] as const
+
+export const chatTodoStatusSchema = z.enum(CHAT_TODO_STATUSES)
+
+export const chatTodoItemSchema = z
+  .object({
+    id: opaqueIdSchema.optional(),
+    text: z.string().min(1).max(4000),
+    status: chatTodoStatusSchema,
+  })
+  .strict()
+
+export type ChatTodoItem = z.infer<typeof chatTodoItemSchema>
+
+export const chatTodoStateSchema = z
+  .object({ items: z.array(chatTodoItemSchema).max(200) })
+  .strict()
+
+export type ChatTodoState = z.infer<typeof chatTodoStateSchema>
+
+/** snapshot 可以带截断标记；事件体不带。 */
+export const chatTodoSnapshotSchema = chatTodoStateSchema
+  .extend({ truncated: z.boolean().optional() })
+  .strict()
+
+export type ChatTodoSnapshot = z.infer<typeof chatTodoSnapshotSchema>
+
+export const chatUsageTurnSchema = z
+  .object({
+    inputTokens: z.number().int().nonnegative().optional(),
+    outputTokens: z.number().int().nonnegative().optional(),
+    thinkingTokens: z.number().int().nonnegative().optional(),
+    cacheReadTokens: z.number().int().nonnegative().optional(),
+    cacheWriteTokens: z.number().int().nonnegative().optional(),
+    totalTokens: z.number().int().nonnegative().optional(),
+  })
+  .strict()
+
+export const chatUsageContextSchema = z
+  .object({
+    usedTokens: z.number().int().nonnegative(),
+    limitTokens: z.number().int().positive().optional(),
+  })
+  .strict()
+
+export const chatUsageStateSchema = z
+  .object({
+    turn: chatUsageTurnSchema.optional(),
+    context: chatUsageContextSchema.optional(),
+    costUsd: z.number().finite().nonnegative().optional(),
+    model: nonEmptyStringSchema.max(200).optional(),
+  })
+  .strict()
+
+export type ChatUsageState = z.infer<typeof chatUsageStateSchema>
+
+export const chatUsageSnapshotSchema = chatUsageStateSchema
+  .extend({ truncated: z.boolean().optional() })
+  .strict()
+
+export type ChatUsageSnapshot = z.infer<typeof chatUsageSnapshotSchema>
+
+export const CHAT_COMPACTION_PHASES = ['started', 'completed', 'failed'] as const
+
+export const chatCompactionPhaseSchema = z.enum(CHAT_COMPACTION_PHASES)
+
+export const CHAT_COMPACTION_TRIGGERS = ['auto', 'manual'] as const
+
+export const chatCompactionTriggerSchema = z.enum(CHAT_COMPACTION_TRIGGERS)
+
+export const chatModelStateSchema = z
+  .object({
+    model: nonEmptyStringSchema.max(200),
+    variant: nonEmptyStringSchema.max(64).optional(),
+    effort: nonEmptyStringSchema.max(64).optional(),
+    thinking: z.boolean().optional(),
+  })
+  .strict()
+
+export type ChatModelState = z.infer<typeof chatModelStateSchema>
+
+export const chatModelSnapshotSchema = chatModelStateSchema
+  .extend({ truncated: z.boolean().optional() })
+  .strict()
+
+export type ChatModelSnapshot = z.infer<typeof chatModelSnapshotSchema>
+
+export const chatRevertStateSchema = z
+  .object({
+    staged: z.boolean(),
+    version: z.number().int().nonnegative(),
+    messageId: opaqueIdSchema.optional(),
+    files: z.array(filePathSchema).max(1024).optional(),
+  })
+  .strict()
+
+export type ChatRevertState = z.infer<typeof chatRevertStateSchema>
+
+export const chatRevertSnapshotSchema = chatRevertStateSchema
+  .extend({ truncated: z.boolean().optional() })
+  .strict()
+
+export type ChatRevertSnapshot = z.infer<typeof chatRevertSnapshotSchema>
+
+export const CHAT_QUEUE_STATES = ['queued', 'sending', 'delivered', 'cancelled', 'failed'] as const
+
+export const chatQueueItemStateSchema = z.enum(CHAT_QUEUE_STATES)
+
+export const CHAT_QUEUE_ACTIONS = ['cancel', 'steer', 'replace'] as const
+
+export const chatQueueActionSchema = z.enum(CHAT_QUEUE_ACTIONS)
+
+export const chatQueueItemSchema = z
+  .object({
+    clientMessageId: nonEmptyStringSchema.max(128),
+    preview: z.string().max(500),
+    delivery: z.enum(['queue', 'steer', 'interrupt', 'next']),
+    state: chatQueueItemStateSchema,
+    version: z.number().int().nonnegative(),
+    actions: z.array(chatQueueActionSchema).max(CHAT_QUEUE_ACTIONS.length),
+  })
+  .strict()
+
+export type ChatQueueItem = z.infer<typeof chatQueueItemSchema>
+
+export const chatQueueStateSchema = z
+  .object({ items: z.array(chatQueueItemSchema).max(MAX_CHAT_QUEUE_ITEMS) })
+  .strict()
+
+export type ChatQueueState = z.infer<typeof chatQueueStateSchema>
+
+export const chatQueueSnapshotSchema = chatQueueStateSchema
+  .extend({ truncated: z.boolean().optional() })
+  .strict()
+
+export type ChatQueueSnapshot = z.infer<typeof chatQueueSnapshotSchema>
+
 /** 完整消息（回放与快照共用）；内容超长时由 agent-host 截断后放入摘要。 */
 export const chatMessageSchema = z
   .object({
@@ -288,6 +572,12 @@ export const chatMessageSchema = z
     text: z.string().max(MAX_CHAT_TEXT_CHARS),
     at: timestampSchema,
     attachments: z.array(chatAttachmentSchema).max(32).optional(),
+    /** chat.v3：host 分配、对话内唯一、跨压缩稳定。 */
+    id: opaqueIdSchema.optional(),
+    /** chat.v3：Web 生成的 UUID；用户消息回显时原样带回。 */
+    clientMessageId: nonEmptyStringSchema.max(128).optional(),
+    /** chat.v3：此刻可执行的破坏性动作；无锚点或前置条件时省略。 */
+    actions: z.array(chatMessageActionSchema).max(CHAT_MESSAGE_ACTIONS.length).optional(),
   })
   .strict()
 
@@ -334,6 +624,17 @@ export const chatReasoningDeltaEventSchema = z
   .object({
     type: z.literal('reasoning_delta'),
     text: z.string().min(1).max(MAX_CHAT_DELTA_CHARS),
+    /** chat.v3：同一思考块内的增量共用一个 blockId。 */
+    blockId: opaqueIdSchema.optional(),
+  })
+  .strict()
+
+/** chat.v3：一个思考块结束；durationMs 用于展示耗时。 */
+export const chatReasoningEndEventSchema = z
+  .object({
+    type: z.literal('reasoning_end'),
+    blockId: opaqueIdSchema,
+    durationMs: z.number().int().nonnegative(),
   })
   .strict()
 
@@ -348,6 +649,27 @@ export const chatToolCallEventSchema = z
     /** 参数与输出以文本形式携带，Web 端等宽展示。 */
     input: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
     output: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+    /** chat.v3：工具类别；detail 必须与它匹配。 */
+    kind: nonEmptyStringSchema.max(64).optional(),
+    /** chat.v3：子会话/嵌套工具调用的父工具 id。 */
+    parentId: opaqueIdSchema.optional(),
+    /** chat.v3：指向子会话的引用（chat.childHistory 用）。 */
+    childRef: opaqueIdSchema.optional(),
+    /** chat.v3：按 kind 的有界结构（V8）。 */
+    detail: chatToolDetailSchema.optional(),
+    durationMs: z.number().int().nonnegative().optional(),
+    /** chat.v3：完整输出以 blob 引用，避免撑爆帧。 */
+    outputRef: chatBlobRefSchema.optional(),
+  })
+  .strict()
+
+/** chat.v3：工具输出续读（OpenCode 按字节 cursor；Claude 仅后台任务尾部）。 */
+export const chatToolOutputEventSchema = z
+  .object({
+    type: z.literal('tool_output'),
+    id: opaqueIdSchema,
+    cursor: z.number().int().nonnegative(),
+    text: z.string().max(MAX_CHAT_TEXT_CHARS),
   })
   .strict()
 
@@ -363,9 +685,40 @@ export const chatFileDiffEventSchema = z
   .strict()
 
 /**
- * 单个 approval_req 编码后不超过 8 KiB；同对话待审批请求上限 MAX_PENDING_APPROVALS。
- * 超过上限时 host 直接以 reject 拒绝新请求（by: 'host'，note 写「待确认请求过多」），
- * 从而保证 snapshot.pending 有界且永不截断。
+ * chat.v3 提案审阅（approval_req.kind='edit'，V4）。
+ * 客户端只回 proposalId；底稿哈希与提案版本由 host 保存，避免越权改写。
+ */
+export const chatApprovalProposalSchema = z
+  .object({
+    proposalId: opaqueIdSchema,
+    path: filePathSchema,
+    added: z.number().int().nonnegative(),
+    removed: z.number().int().nonnegative(),
+    preview: z.string().max(MAX_CHAT_TEXT_CHARS),
+    patchRef: chatBlobRefSchema.optional(),
+    baseState: z.enum(['absent', 'present']),
+    editable: z.boolean(),
+  })
+  .strict()
+
+export type ChatApprovalProposal = z.infer<typeof chatApprovalProposalSchema>
+
+/** chat.v3 计划审阅（approval_req.kind='plan'，V4）。正文冻结成 blob 后由 ref 引用。 */
+export const chatApprovalPlanSchema = z
+  .object({
+    text: z.string().max(MAX_CHAT_TEXT_CHARS),
+    ref: chatBlobRefSchema.optional(),
+    path: filePathSchema.optional(),
+    editable: z.boolean(),
+  })
+  .strict()
+
+export type ChatApprovalPlan = z.infer<typeof chatApprovalPlanSchema>
+
+/**
+ * v2 审批请求：kind 只有 command/file/tool/other。
+ * chat.v3 的 edit/plan 见 chatApprovalRequestEventV3ObjectSchema；两者在事件联合里
+ * 通过 z.union 合并，避免同一 type 判别值在一个 discriminatedUnion 中重复。
  */
 export const chatApprovalRequestEventObjectSchema = z
   .object({
@@ -383,6 +736,46 @@ export const chatApprovalRequestEventObjectSchema = z
   })
   .strict()
 
+/** chat.v3 审批请求：在 v2 形状上加入 edit/plan 与提案/计划字段。 */
+export const chatApprovalRequestEventV3ObjectSchema = chatApprovalRequestEventObjectSchema
+  .extend({
+    kind: chatInteractionRequestKindSchema,
+    /** chat.v3：仅 kind='edit'。 */
+    proposal: chatApprovalProposalSchema.optional(),
+    /** chat.v3：仅 kind='plan'。 */
+    plan: chatApprovalPlanSchema.optional(),
+    /** chat.v3：原生给出的决策理由（脱敏后展示）。 */
+    reason: z.string().max(4000).optional(),
+    /** chat.v3：默认聚焦「拒绝」。 */
+    defaultToNo: z.boolean().optional(),
+  })
+  .strict()
+
+export type ChatApprovalRequestEventV3 = z.infer<typeof chatApprovalRequestEventV3ObjectSchema>
+
+/** approval_req 的 kind 与 proposal/plan 互斥校验（联合级 superRefine 复用）。 */
+export function validateApprovalRequestShape(
+  value: {
+    kind: ChatInteractionRequestKind
+    proposal?: unknown
+    plan?: unknown
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (value.kind === 'edit' && value.proposal === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['proposal'], message: 'edit approval requires proposal' })
+  }
+  if (value.kind !== 'edit' && value.proposal !== undefined) {
+    ctx.addIssue({ code: 'custom', path: ['proposal'], message: 'proposal is only allowed for kind edit' })
+  }
+  if (value.kind === 'plan' && value.plan === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['plan'], message: 'plan approval requires plan' })
+  }
+  if (value.kind !== 'plan' && value.plan !== undefined) {
+    ctx.addIssue({ code: 'custom', path: ['plan'], message: 'plan is only allowed for kind plan' })
+  }
+}
+
 export function validateApprovalRequestSize(
   value: unknown,
   ctx: z.RefinementCtx,
@@ -396,10 +789,28 @@ export function validateApprovalRequestSize(
   }
 }
 
-export const chatApprovalRequestEventSchema = chatApprovalRequestEventObjectSchema.refine(
-  value => encodedJsonBytes(value) <= MAX_APPROVAL_REQUEST_BYTES,
-  { message: `approval_req must not exceed ${MAX_APPROVAL_REQUEST_BYTES} bytes` },
+/**
+ * 单个 approval_req 编码后不超过 8 KiB；同对话待审批请求上限 MAX_PENDING_APPROVALS。
+ * 超过上限时 host 直接以 reject 拒绝新请求（by: 'host'，note 写「待确认请求过多」），
+ * 从而保证 snapshot.pending 有界且永不截断。
+ */
+export const chatApprovalRequestEventSchema = chatApprovalRequestEventObjectSchema.superRefine(
+  validateApprovalRequestSize,
 )
+
+export const chatApprovalRequestEventV3Schema =
+  chatApprovalRequestEventV3ObjectSchema.superRefine((value, ctx) => {
+    validateApprovalRequestSize(value, ctx)
+    validateApprovalRequestShape(value, ctx)
+  })
+
+/** 快照 pending 同时接受 v2 普通审批与 v3 edit/plan。 */
+export const chatApprovalRequestEventAnySchema = z.union([
+  chatApprovalRequestEventSchema,
+  chatApprovalRequestEventV3Schema,
+])
+
+export type ChatApprovalRequestEventAny = z.infer<typeof chatApprovalRequestEventAnySchema>
 
 export const chatApprovalResponseEventObjectSchema = z
   .object({
@@ -410,6 +821,11 @@ export const chatApprovalResponseEventObjectSchema = z
     decision: chatApprovalDecisionSchema.optional(),
     by: chatApprovalBySchema,
     note: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+    /**
+     * chat.v3：结果自带持久分类，投影不依赖「该连接是否见过 req」。
+     * edit/plan 的结果投影为 gap；普通审批结果照常下发。
+     */
+    requestKind: chatInteractionRequestKindSchema.optional(),
   })
   .strict()
 
@@ -449,6 +865,134 @@ export function validateApprovalResponse(
 export const chatApprovalResponseEventSchema =
   chatApprovalResponseEventObjectSchema.superRefine(validateApprovalResponse)
 
+/**
+ * chat.v3：单个问题请求（V4）。questions ≤4，每个问题 options ≤8；
+ * 整个事件编码后 ≤ MAX_CHAT_INTERACTION_EVENT_BYTES。
+ */
+export const chatQuestionOptionSchema = z
+  .object({
+    value: z.string().min(1).max(4000),
+    label: z.string().min(1).max(4000),
+    description: z.string().max(4000).optional(),
+  })
+  .strict()
+
+export const chatQuestionSchema = z
+  .object({
+    key: nonEmptyStringSchema.max(128),
+    header: z.string().max(200).optional(),
+    question: z.string().min(1).max(4000),
+    multiSelect: z.boolean(),
+    allowOther: z.boolean(),
+    required: z.boolean(),
+    options: z.array(chatQuestionOptionSchema).max(8),
+  })
+  .strict()
+
+export type ChatQuestion = z.infer<typeof chatQuestionSchema>
+
+export const chatQuestionRequestEventObjectSchema = z
+  .object({
+    type: z.literal('question_req'),
+    requestId: chatApprovalRequestIdSchema,
+    /** 交互请求归属的 session（子会话下钻时用于路由回所属 session）。 */
+    ownerRef: opaqueIdSchema,
+    questions: z.array(chatQuestionSchema).min(1).max(4),
+  })
+  .strict()
+
+export type ChatQuestionRequestEvent = z.infer<typeof chatQuestionRequestEventObjectSchema>
+
+export function validateInteractionEventSize(value: unknown, ctx: z.RefinementCtx): void {
+  if (encodedJsonBytes(value) > MAX_CHAT_INTERACTION_EVENT_BYTES) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: [],
+      message: `interaction event must not exceed ${MAX_CHAT_INTERACTION_EVENT_BYTES} bytes`,
+    })
+  }
+}
+
+export const chatQuestionRequestEventSchema = chatQuestionRequestEventObjectSchema.superRefine(
+  validateInteractionEventSize,
+)
+
+export const CHAT_QUESTION_STATUSES = ['answered', 'cancelled', 'expired'] as const
+
+export const chatQuestionStatusSchema = z.enum(CHAT_QUESTION_STATUSES)
+
+export type ChatQuestionStatus = z.infer<typeof chatQuestionStatusSchema>
+
+/** chat.v3：问题结果；summary 是有界答案摘要，供重连后恢复「已回答」状态。 */
+export const chatQuestionResponseEventSchema = z
+  .object({
+    type: z.literal('question_res'),
+    requestId: chatApprovalRequestIdSchema,
+    status: chatQuestionStatusSchema,
+    by: chatApprovalBySchema,
+    summary: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+  })
+  .strict()
+
+/** chat.v3：每次全量替换的待发送队列（V5）。 */
+export const chatQueueEventSchema = z
+  .object({ type: z.literal('queue') })
+  .extend(chatQueueStateSchema.shape)
+  .strict()
+
+/** chat.v3：待办列表；来自 Claude TodoWrite 或 OpenCode todowrite。 */
+export const chatTodoEventSchema = z
+  .object({ type: z.literal('todo') })
+  .extend(chatTodoStateSchema.shape)
+  .strict()
+
+/** chat.v3：用量（单轮/累计/上下文）与费用。 */
+export const chatUsageEventSchema = z
+  .object({ type: z.literal('usage') })
+  .extend(chatUsageStateSchema.shape)
+  .strict()
+
+/** chat.v3：上下文压缩。 */
+export const chatCompactionEventSchema = z
+  .object({
+    type: z.literal('compaction'),
+    phase: chatCompactionPhaseSchema,
+    trigger: chatCompactionTriggerSchema,
+    preTokens: z.number().int().nonnegative().optional(),
+  })
+  .strict()
+
+/** chat.v3：catalog 已变化，Web 应重新拉取 chat.catalog。 */
+export const chatCatalogChangedEventSchema = z
+  .object({ type: z.literal('catalog_changed') })
+  .strict()
+
+/** chat.v3：暂存回退状态；version 在 stage 时递增。 */
+export const chatRevertStateEventSchema = z
+  .object({ type: z.literal('revert_state') })
+  .extend(chatRevertStateSchema.shape)
+  .strict()
+
+export const CHAT_NOTICE_LEVELS = ['info', 'warn', 'error'] as const
+
+export const chatNoticeLevelSchema = z.enum(CHAT_NOTICE_LEVELS)
+
+/** chat.v3：有界的面向人提示（不替代 error 事件）。 */
+export const chatNoticeEventSchema = z
+  .object({
+    type: z.literal('notice'),
+    level: chatNoticeLevelSchema,
+    code: nonEmptyStringSchema.max(128),
+    message: z.string().min(1).max(MAX_CHAT_TEXT_CHARS),
+  })
+  .strict()
+
+/** chat.v3：当前模型/变体/力度/思考开关变化。 */
+export const chatModelChangedEventSchema = z
+  .object({ type: z.literal('model_changed') })
+  .extend(chatModelStateSchema.shape)
+  .strict()
+
 export const chatTurnStateEventSchema = z
   .object({
     type: z.literal('turn_state'),
@@ -481,7 +1025,7 @@ export const chatGapEventSchema = z
   .strict()
 
 /**
- * 快照：fromSeq < baseSeq（jsonl 已截断）时下发。
+ * v2 快照：fromSeq < baseSeq（jsonl 已截断）时下发。
  *
  * - messages 按编码后的字节预算截断，最多 200 条；truncated 标出是否截断过。
  * - pending 为待审批请求（approval_req 事件体），最多 MAX_PENDING_APPROVALS 条，**不得截断**。
@@ -506,6 +1050,21 @@ export const chatSnapshotEventSchema = z
       .optional(),
   })
   .strict()
+
+/** chat.v3 快照：pending 接受 edit/plan，并带 todo/usage/queue/model/revert/questions。 */
+export const chatSnapshotEventV3Schema = chatSnapshotEventSchema
+  .extend({
+    pending: z.array(chatApprovalRequestEventAnySchema).max(MAX_PENDING_APPROVALS),
+    todo: chatTodoSnapshotSchema.optional(),
+    usage: chatUsageSnapshotSchema.optional(),
+    queue: chatQueueSnapshotSchema.optional(),
+    model: chatModelSnapshotSchema.optional(),
+    revert: chatRevertSnapshotSchema.optional(),
+    questions: z.array(chatQuestionRequestEventSchema).max(MAX_PENDING_APPROVALS).optional(),
+  })
+  .strict()
+
+export type ChatSnapshotEventV3 = z.infer<typeof chatSnapshotEventV3Schema>
 
 /** 完整消息事件：用于按 seq 回放，Web 直接渲染而不必自己拼增量。 */
 export const chatMessageEventSchema = z
@@ -545,7 +1104,11 @@ export const chatErrorEventSchema = z
  * 事件联合恢复为 discriminatedUnion：approval_res 的条件校验在基础对象之外
  * 用联合级 superRefine 统一处理（同时保留单独导出的 approval_res schema）。
  */
-export const chatEventSchema = z
+/**
+ * v2 事件联合：Web 当前使用的类型面（ChatEvent）。approval_req 的 kind 不含 edit/plan，
+ * 因此旧 UI 的审批分类映射与 switch 仍然穷尽。v3 独有事件不会进入这个联合。
+ */
+export const chatEventSchemaV2 = z
   .discriminatedUnion('type', [
     chatTextDeltaEventSchema,
     chatReasoningDeltaEventSchema,
@@ -563,9 +1126,189 @@ export const chatEventSchema = z
   .superRefine((event, ctx) => {
     if (event.type === 'approval_req') validateApprovalRequestSize(event, ctx)
     if (event.type === 'approval_res') validateApprovalResponse(event, ctx)
+    if (event.type === 'tool_call') validateToolCallDetail(event, ctx)
   })
 
-export type ChatEvent = z.infer<typeof chatEventSchema>
+/** chat.v3 独有事件（判别值与 v2 不重叠，可单独判别）。 */
+export const chatEventSchemaV3 = z
+  .discriminatedUnion('type', [
+    chatReasoningEndEventSchema,
+    chatToolOutputEventSchema,
+    chatApprovalRequestEventV3ObjectSchema,
+    chatQuestionRequestEventObjectSchema,
+    chatQuestionResponseEventSchema,
+    chatQueueEventSchema,
+    chatTodoEventSchema,
+    chatUsageEventSchema,
+    chatCompactionEventSchema,
+    chatCatalogChangedEventSchema,
+    chatRevertStateEventSchema,
+    chatNoticeEventSchema,
+    chatModelChangedEventSchema,
+    chatSnapshotEventV3Schema,
+  ])
+  .superRefine((event, ctx) => {
+    if (event.type === 'approval_req') {
+      validateApprovalRequestSize(event, ctx)
+      validateApprovalRequestShape(event, ctx)
+    }
+    if (event.type === 'question_req') validateInteractionEventSize(event, ctx)
+  })
+
+/**
+ * 运行期接受 v2 + v3 的完整事件联合（broker/gateway 解析用）。
+ * 旧 Web 使用 ChatEvent（= chatEventSchemaV2 的推断类型），不会被 v3 事件类型打破穷尽。
+ */
+export const chatStreamEventSchema = z.union([chatEventSchemaV2, chatEventSchemaV3])
+
+/** v2 事件类型：当前 Web 的穷尽 switch 与审批分类只认识这些。 */
+export type ChatEvent = z.infer<typeof chatEventSchemaV2>
+
+/** chat.v3 完整事件类型（broker 车道、投影与预算构建使用）。 */
+export type ChatStreamEvent = z.infer<typeof chatStreamEventSchema>
+
+/**
+ * 旧调用方的解析入口：运行期接受 v2 + v3，类型面暂时保持 v2。
+ * broker 车道迁移到 chatStreamEventSchema 后再收窄这里。
+ */
+export const chatEventSchema = chatStreamEventSchema as unknown as z.ZodType<ChatEvent>
+
+// ---------------------------------------------------------------------------
+// chat.v3 → v2 下行投影（V1）
+// ---------------------------------------------------------------------------
+
+/** 投影输入/输出：与 chat.event body 的事件部分同形（chatId/deviceId 由调用方补回）。 */
+export interface ChatFramePayload {
+  seq: number
+  event: ChatStreamEvent
+  subscriptionId?: string
+}
+
+function unsupportedEventGap(seq: number): ChatStreamEvent {
+  return { type: 'gap', fromSeq: seq, toSeq: seq, reason: 'unsupported_event' }
+}
+
+function projectMessageToV2(message: ChatMessage): ChatMessage {
+  const {
+    id: _id,
+    clientMessageId: _clientMessageId,
+    actions: _actions,
+    ...rest
+  } = message
+  return rest
+}
+
+function projectApprovalRequestToV2(
+  event: ChatApprovalRequestEventV3,
+): Extract<ChatStreamEvent, { type: 'approval_req' }> {
+  const {
+    proposal: _proposal,
+    plan: _plan,
+    reason: _reason,
+    defaultToNo: _defaultToNo,
+    ...rest
+  } = event
+  return rest
+}
+
+function projectSnapshotToV2(event: ChatSnapshotEventV3): ChatStreamEvent {
+  const {
+    todo: _todo,
+    usage: _usage,
+    queue: _queue,
+    model: _model,
+    revert: _revert,
+    questions: _questions,
+    pending,
+    messages,
+    ...rest
+  } = event
+  return {
+    ...rest,
+    messages: messages.map(projectMessageToV2),
+    pending: pending
+      .filter(request => request.kind !== 'edit' && request.kind !== 'plan')
+      .map(projectApprovalRequestToV2),
+  }
+}
+
+/**
+ * 把一个 chat.v3 事件帧投影成 v2 合法帧（V1）。
+ *
+ * - 每个不受支持的事件恰好产出一个同 seq 的 `gap{reason:'unsupported_event'}`；
+ *   `subscriptionId` 原样保留。
+ * - message / tool_call / 普通 approval_req 去掉 v3 字段后照常下发。
+ * - edit/plan 审批、question 请求与对应结果投影为 gap；结果按自带持久分类判定，
+ *   不依赖该连接是否见过 req。
+ * - snapshot 递归投影：messages 去 v3 字段、pending 只留普通审批、新字段删除。
+ *
+ * 纯函数：不修改输入，返回新对象。
+ */
+export function projectChatFrameToV2(frame: ChatFramePayload): ChatFramePayload {
+  const { seq, event } = frame
+  const projected = projectChatEventToV2(seq, event)
+  return {
+    seq,
+    event: projected,
+    ...(frame.subscriptionId === undefined ? {} : { subscriptionId: frame.subscriptionId }),
+  }
+}
+
+function projectChatEventToV2(seq: number, event: ChatStreamEvent): ChatStreamEvent {
+  switch (event.type) {
+    case 'message':
+      return { ...event, message: projectMessageToV2(event.message) }
+    case 'tool_call': {
+      const {
+        kind: _kind,
+        parentId: _parentId,
+        childRef: _childRef,
+        detail: _detail,
+        durationMs: _durationMs,
+        outputRef: _outputRef,
+        ...rest
+      } = event
+      return rest
+    }
+    case 'reasoning_delta': {
+      const { blockId: _blockId, ...rest } = event
+      return rest
+    }
+    case 'approval_req':
+      if (event.kind === 'edit' || event.kind === 'plan') return unsupportedEventGap(seq)
+      return projectApprovalRequestToV2(event)
+    case 'approval_res': {
+      if (event.requestKind === 'edit' || event.requestKind === 'plan') {
+        return unsupportedEventGap(seq)
+      }
+      const { requestKind: _requestKind, ...rest } = event
+      return rest
+    }
+    case 'snapshot':
+      return projectSnapshotToV2(event)
+    case 'text_delta':
+    case 'file_diff':
+    case 'turn_state':
+    case 'mode_changed':
+    case 'gap':
+    case 'error':
+      return event
+    // chat.v3 新增事件：v2 端不认识，逐个投影为 gap。
+    case 'reasoning_end':
+    case 'tool_output':
+    case 'question_req':
+    case 'question_res':
+    case 'queue':
+    case 'todo':
+    case 'usage':
+    case 'compaction':
+    case 'catalog_changed':
+    case 'revert_state':
+    case 'notice':
+    case 'model_changed':
+      return unsupportedEventGap(seq)
+  }
+}
 
 // ---------------------------------------------------------------------------
 // chat.* op body / response（broker 侧；UI 侧在 ui.ts 里追加 deviceId）
@@ -577,6 +1320,8 @@ const chatCreateBodyObjectSchema = z
     cwd: filePathSchema,
     /** 省略时取该引擎默认模式（defaultChatModeFor）。 */
     mode: chatModeSchema.optional(),
+    /** gateway 按 Web 连接的 chat.v3 协商结果填入（broker 只读）。 */
+    clientProto: chatClientProtoSchema.optional(),
   })
   .strict()
 
@@ -594,6 +1339,7 @@ export const chatListBodySchema = z
   .object({
     includeClosed: z.boolean().optional(),
     cursor: nonEmptyStringSchema.max(256).optional(),
+    clientProto: chatClientProtoSchema.optional(),
   })
   .strict()
 
@@ -611,6 +1357,7 @@ export const chatSendBodyObjectSchema = z
     /** 可为空串，但此时必须至少带一张图片（纯图片消息）。 */
     text: z.string().max(MAX_CHAT_TEXT_CHARS),
     attachments: z.array(chatAttachmentSchema).max(32).optional(),
+    clientProto: chatClientProtoSchema.optional(),
   })
   .strict()
 
@@ -633,21 +1380,25 @@ export function validateChatSendBody(
 
 export const chatSendBodySchema = chatSendBodyObjectSchema.superRefine(validateChatSendBody)
 
-export const chatInterruptBodySchema = z.object({ chatId: chatIdSchema }).strict()
+export const chatInterruptBodySchema = z
+  .object({ chatId: chatIdSchema, clientProto: chatClientProtoSchema.optional() })
+  .strict()
 
 export const chatApproveBodySchema = z
   .object({
     chatId: chatIdSchema,
     requestId: chatApprovalRequestIdSchema,
     decision: chatApprovalDecisionSchema,
+    clientProto: chatClientProtoSchema.optional(),
   })
   .strict()
 
-/** 只允许在 turnState 为 idle 时调用，否则 broker 返回 CHAT_BUSY。 */
+/** 只允许在 turnState 为 idle 时调用，否则 broker 返回 CHAT_BUSY（v2 端）。 */
 export const chatSetModeBodySchema = z
   .object({
     chatId: chatIdSchema,
     mode: chatModeSchema,
+    clientProto: chatClientProtoSchema.optional(),
   })
   .strict()
 
@@ -661,6 +1412,7 @@ export const chatSubscribeBodySchema = z
      * 实时帧（seq > replayTo）不带。可选是为了兼容旧 gateway。
      */
     subscriptionId: opaqueIdSchema.optional(),
+    clientProto: chatClientProtoSchema.optional(),
   })
   .strict()
 
@@ -682,13 +1434,481 @@ export const chatSubscribeResponseSchema = z
 export type ChatSubscribeResponse = z.infer<typeof chatSubscribeResponseSchema>
 
 /** 只停止推送，不影响 host；再次订阅可继续。 */
-export const chatUnsubscribeBodySchema = z.object({ chatId: chatIdSchema }).strict()
+export const chatUnsubscribeBodySchema = z
+  .object({ chatId: chatIdSchema, clientProto: chatClientProtoSchema.optional() })
+  .strict()
 
 /**
  * chat.close：运行中的轮次视为中断（reason user_close），所有 pending 置为 expired，
  * 然后停止 host。日志保留，ChatSummary.closedAt 记录关闭时间；重复调用幂等。
  */
-export const chatCloseBodySchema = z.object({ chatId: chatIdSchema }).strict()
+export const chatCloseBodySchema = z
+  .object({ chatId: chatIdSchema, clientProto: chatClientProtoSchema.optional() })
+  .strict()
+
+// ---------------------------------------------------------------------------
+// chat.v3 第一批：只读 catalog 与 blob（V3 / V6）
+// ---------------------------------------------------------------------------
+
+export const chatCatalogBodySchema = z
+  .object({ chatId: chatIdSchema, clientProto: chatClientProtoSchema.optional() })
+  .strict()
+
+export const CHAT_CATALOG_COMMAND_SOURCES = [
+  'builtin',
+  'project',
+  'skill',
+  'server',
+  'client',
+] as const
+
+export const chatCatalogCommandSchema = z
+  .object({
+    name: nonEmptyStringSchema.max(128),
+    description: z.string().max(2000).optional(),
+    source: z.enum(CHAT_CATALOG_COMMAND_SOURCES).optional(),
+    args: z.string().max(2000).optional(),
+  })
+  .strict()
+
+export type ChatCatalogCommand = z.infer<typeof chatCatalogCommandSchema>
+
+export const chatCatalogModelSchema = z
+  .object({
+    id: nonEmptyStringSchema.max(200),
+    label: z.string().max(200).optional(),
+    note: z.string().max(2000).optional(),
+    thinking: z.boolean().optional(),
+    efforts: z.array(nonEmptyStringSchema.max(64)).max(16).optional(),
+    variants: z.array(nonEmptyStringSchema.max(64)).max(32).optional(),
+    contextWindow: z.number().int().positive().optional(),
+    default: z.boolean().optional(),
+  })
+  .strict()
+
+export type ChatCatalogModel = z.infer<typeof chatCatalogModelSchema>
+
+export const chatCatalogCurrentSchema = z
+  .object({
+    model: nonEmptyStringSchema.max(200),
+    variant: nonEmptyStringSchema.max(64).optional(),
+    effort: nonEmptyStringSchema.max(64).optional(),
+    thinking: z.boolean().optional(),
+    agent: nonEmptyStringSchema.max(128).optional(),
+    mode: chatModeSchema.optional(),
+  })
+  .strict()
+
+export type ChatCatalogCurrent = z.infer<typeof chatCatalogCurrentSchema>
+
+export const chatCatalogAgentSchema = z
+  .object({
+    name: nonEmptyStringSchema.max(128),
+    description: z.string().max(2000).optional(),
+    mode: chatModeSchema.optional(),
+  })
+  .strict()
+
+export type ChatCatalogAgent = z.infer<typeof chatCatalogAgentSchema>
+
+export const chatCatalogSkillSchema = z
+  .object({
+    name: nonEmptyStringSchema.max(128),
+    description: z.string().max(2000).optional(),
+    source: z.enum(['global', 'device']).optional(),
+  })
+  .strict()
+
+export type ChatCatalogSkill = z.infer<typeof chatCatalogSkillSchema>
+
+/** needs-auth 不公布（不做 OAuth）：适配器映射为 failed 并在 error 里说明。 */
+export const CHAT_MCP_STATES = ['connected', 'pending', 'failed', 'disabled'] as const
+
+export const chatMcpStateSchema = z.enum(CHAT_MCP_STATES)
+
+export const chatCatalogMcpSchema = z
+  .object({
+    name: nonEmptyStringSchema.max(128),
+    state: chatMcpStateSchema,
+    tools: z.number().int().nonnegative().optional(),
+    error: z.string().max(4000).optional(),
+  })
+  .strict()
+
+export type ChatCatalogMcp = z.infer<typeof chatCatalogMcpSchema>
+
+/** chat.catalog 响应（V6）。每项都按 r1 的公开字段裁剪；只公布锁定版本验证过的组合。 */
+export const chatCatalogResponseSchema = z
+  .object({
+    configRev: z.number().int().nonnegative(),
+    features: z.array(nonEmptyStringSchema.max(64)).max(64),
+    commands: z.array(chatCatalogCommandSchema).max(256),
+    models: z.array(chatCatalogModelSchema).max(256),
+    current: chatCatalogCurrentSchema,
+    agents: z.array(chatCatalogAgentSchema).max(256),
+    skills: z.array(chatCatalogSkillSchema).max(256),
+    mcp: z.array(chatCatalogMcpSchema).max(256),
+  })
+  .strict()
+
+export type ChatCatalogResponse = z.infer<typeof chatCatalogResponseSchema>
+
+/** chat.blobGet：只接受本对话 index 内的 blobId；单块原始数据 ≤ MAX_CHAT_BLOB_CHUNK_BYTES。 */
+export const chatBlobGetBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    blobId: opaqueIdSchema,
+    offset: z.number().int().nonnegative(),
+    length: z.number().int().positive().max(MAX_CHAT_BLOB_CHUNK_BYTES),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export const chatBlobGetResponseSchema = z
+  .object({
+    data: base64DataSchema,
+    eof: z.boolean(),
+  })
+  .strict()
+
+export type ChatBlobGetResponse = z.infer<typeof chatBlobGetResponseSchema>
+
+// ---------------------------------------------------------------------------
+// chat.v3 第二批/第三批预留 schema（只定义 + 测试，不接线）
+// ---------------------------------------------------------------------------
+
+export const CHAT_SEND_DELIVERIES = ['queue', 'steer', 'interrupt', 'next'] as const
+
+export const chatSendDeliverySchema = z.enum(CHAT_SEND_DELIVERIES)
+
+export type ChatSendDelivery = z.infer<typeof chatSendDeliverySchema>
+
+/** v3 提及：Claude 以 `@path[#Lx-y]` 文本发出；OpenCode 走原生 file part。 */
+export const chatMentionSchema = z
+  .object({
+    path: filePathSchema,
+    startLine: z.number().int().positive().optional(),
+    endLine: z.number().int().positive().optional(),
+  })
+  .strict()
+
+export type ChatMention = z.infer<typeof chatMentionSchema>
+
+export const chatSendV3PromptInputSchema = z
+  .object({
+    kind: z.literal('prompt'),
+    text: z.string().max(MAX_CHAT_TEXT_CHARS),
+    attachments: z.array(chatAttachmentSchema).max(32).optional(),
+    mentions: z.array(chatMentionSchema).max(64).optional(),
+  })
+  .strict()
+
+export const chatSendV3CommandInputSchema = z
+  .object({
+    kind: z.literal('command'),
+    name: nonEmptyStringSchema.max(128),
+    args: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+  })
+  .strict()
+
+export const chatSendV3ShellInputSchema = z
+  .object({
+    kind: z.literal('shell'),
+    command: z.string().min(1).max(MAX_CHAT_TEXT_CHARS),
+  })
+  .strict()
+
+/** `chat.send.input` 严格互斥联合（V5）。 */
+export const chatSendV3InputSchema = z.union([
+  chatSendV3PromptInputSchema,
+  chatSendV3CommandInputSchema,
+  chatSendV3ShellInputSchema,
+])
+
+export type ChatSendV3Input = z.infer<typeof chatSendV3InputSchema>
+
+/**
+ * v3 chat.send（V5）。v2 形状 `{chatId,text,attachments?}` 继续由
+ * chatSendBodySchema 接受；broker 车道接线时两者取并集。
+ */
+export const chatSendV3BodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    clientMessageId: nonEmptyStringSchema.max(128),
+    input: chatSendV3InputSchema,
+    delivery: chatSendDeliverySchema.optional(),
+    /** OpenCode 有暂存回退时必须等于当前 revert_state.version。 */
+    revertVersion: z.number().int().nonnegative().optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export type ChatSendV3Body = z.infer<typeof chatSendV3BodySchema>
+
+/** v3 chat.approve：message 用于拒绝批注；edited 仅改允许字段；nextMode 用于计划批准。 */
+export const chatApproveEditedSchema = z
+  .object({
+    proposalId: opaqueIdSchema,
+    text: z.string().max(MAX_CHAT_TEXT_CHARS),
+  })
+  .strict()
+
+export const chatApproveV3BodyObjectSchema = z
+  .object({
+    chatId: chatIdSchema,
+    requestId: chatApprovalRequestIdSchema,
+    decision: chatApprovalDecisionSchema,
+    message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+    edited: chatApproveEditedSchema.optional(),
+    nextMode: chatModeSchema.optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export const chatApproveV3BodySchema = chatApproveV3BodyObjectSchema.superRefine((value, ctx) => {
+  if (value.edited !== undefined && encodedJsonBytes(value.edited.text) > MAX_CHAT_APPROVAL_EDITED_BYTES) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['edited', 'text'],
+      message: `edited text must not exceed ${MAX_CHAT_APPROVAL_EDITED_BYTES} bytes`,
+    })
+  }
+})
+
+export type ChatApproveV3Body = z.infer<typeof chatApproveV3BodySchema>
+
+const chatAnswerValuesSchema = z
+  .array(z.string().min(1).max(4000))
+  .max(8)
+
+/** chat.answer 严格互斥联合（V4）：逐题回答或取消，不允许同时出现。 */
+export const chatAnswerBodySchema = z.union([
+  z
+    .object({
+      chatId: chatIdSchema,
+      requestId: chatApprovalRequestIdSchema,
+      answers: z.record(nonEmptyStringSchema.max(128), chatAnswerValuesSchema),
+      clientProto: chatClientProtoSchema.optional(),
+    })
+    .strict()
+    .superRefine((value, ctx) => {
+      if (Object.keys(value.answers).length > 4) {
+        ctx.addIssue({ code: 'custom', path: ['answers'], message: 'answers must have at most 4 keys' })
+      }
+    }),
+  z
+    .object({
+      chatId: chatIdSchema,
+      requestId: chatApprovalRequestIdSchema,
+      cancel: z.literal(true),
+      clientProto: chatClientProtoSchema.optional(),
+    })
+    .strict(),
+])
+
+export type ChatAnswerBody = z.infer<typeof chatAnswerBodySchema>
+
+/** chat.queueEdit（V5）。replace 必须带新文本，其余 op 不得带。 */
+export const CHAT_QUEUE_EDIT_OPS = ['cancel', 'steer', 'replace'] as const
+
+export const chatQueueEditOpSchema = z.enum(CHAT_QUEUE_EDIT_OPS)
+
+export const chatQueueEditBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    clientMessageId: nonEmptyStringSchema.max(128),
+    version: z.number().int().nonnegative(),
+    op: chatQueueEditOpSchema,
+    text: z.string().min(1).max(MAX_CHAT_TEXT_CHARS).optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.op === 'replace' && value.text === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['text'], message: 'replace requires text' })
+    }
+    if (value.op !== 'replace' && value.text !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['text'], message: 'text is only allowed for replace' })
+    }
+  })
+
+export type ChatQueueEditBody = z.infer<typeof chatQueueEditBodySchema>
+
+/** chat.setModel（V6）：失败时不改 current；运行中提交的下一轮起生效。 */
+export const chatSetModelBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    model: nonEmptyStringSchema.max(200),
+    variant: nonEmptyStringSchema.max(64).optional(),
+    effort: nonEmptyStringSchema.max(64).optional(),
+    thinking: z.boolean().optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export const CHAT_REWIND_STATUSES = ['skipped', 'ok', 'partial', 'unknown', 'failed'] as const
+
+export const chatRewindStatusSchema = z.enum(CHAT_REWIND_STATUSES)
+
+/** chat.fork（V9）：分阶段结果；files 缺失表示未请求文件回退。 */
+export const chatForkBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    opId: opaqueIdSchema,
+    messageId: opaqueIdSchema,
+    files: z.boolean().optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export const chatForkFilesResultSchema = z
+  .object({
+    status: chatRewindStatusSchema,
+    failed: z.array(filePathSchema).max(1024).optional(),
+  })
+  .strict()
+
+export const chatForkResponseSchema = z
+  .object({
+    child: z.object({ chatId: chatIdSchema }).strict().optional(),
+    files: chatForkFilesResultSchema.optional(),
+    restoredInput: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+    error: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+  })
+  .strict()
+
+export type ChatForkResponse = z.infer<typeof chatForkResponseSchema>
+
+export const chatRewindFilesBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    opId: opaqueIdSchema,
+    messageId: opaqueIdSchema,
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export const chatRewindFilesResponseSchema = z
+  .object({
+    status: chatRewindStatusSchema,
+    filesChanged: z.array(filePathSchema).max(1024).optional(),
+    failed: z.array(filePathSchema).max(1024).optional(),
+    error: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+  })
+  .strict()
+
+export type ChatRewindFilesResponse = z.infer<typeof chatRewindFilesResponseSchema>
+
+export const CHAT_REVERT_OPS = ['stage', 'clear', 'commit'] as const
+
+export const chatRevertOpSchema = z.enum(CHAT_REVERT_OPS)
+
+export const chatRevertBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    opId: opaqueIdSchema,
+    op: chatRevertOpSchema,
+    messageId: opaqueIdSchema.optional(),
+    version: z.number().int().nonnegative().optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export const chatRevertResponseSchema = chatRevertStateSchema
+
+export const chatCompactBodySchema = z
+  .object({ chatId: chatIdSchema, clientProto: chatClientProtoSchema.optional() })
+  .strict()
+
+export const chatRenameBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    title: z.string().min(1).max(200),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export const chatArchiveBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    archived: z.boolean(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export const CHAT_MCP_OPS = ['status', 'toggle', 'reconnect'] as const
+
+export const chatMcpOpSchema = z.enum(CHAT_MCP_OPS)
+
+export const chatMcpBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    op: chatMcpOpSchema,
+    name: nonEmptyStringSchema.max(128).optional(),
+    enabled: z.boolean().optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.op === 'toggle' && (value.name === undefined || value.enabled === undefined)) {
+      ctx.addIssue({ code: 'custom', path: ['name'], message: 'toggle requires name and enabled' })
+    }
+    if (value.op === 'reconnect' && value.name === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['name'], message: 'reconnect requires name' })
+    }
+  })
+
+export const chatMcpResponseSchema = z
+  .object({ servers: z.array(chatCatalogMcpSchema).max(256) })
+  .strict()
+
+export const CHAT_EXPORT_FORMATS = ['markdown', 'json'] as const
+
+export const chatExportBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    format: z.enum(CHAT_EXPORT_FORMATS).optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export const chatExportResponseSchema = z.object({ blob: chatBlobRefSchema }).strict()
+
+export const CHAT_DIFF_SCOPES = ['turn', 'chat'] as const
+
+export const chatDiffBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    scope: z.enum(CHAT_DIFF_SCOPES),
+    messageId: opaqueIdSchema.optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export const chatDiffResponseSchema = z
+  .object({
+    patch: z.string().max(MAX_CHAT_TEXT_CHARS),
+    added: z.number().int().nonnegative(),
+    removed: z.number().int().nonnegative(),
+    truncated: z.boolean().optional(),
+  })
+  .strict()
+
+export const chatChildHistoryBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    childRef: opaqueIdSchema,
+    cursor: nonEmptyStringSchema.max(256).optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export const chatChildHistoryResponseSchema = z
+  .object({
+    messages: z.array(chatMessageSchema).max(200),
+    nextCursor: nonEmptyStringSchema.max(256).optional(),
+  })
+  .strict()
 
 /**
  * broker→gateway 的 chat.event；gateway 转发给 Web 时在 ui.ts 里追加 deviceId
@@ -701,7 +1921,7 @@ export const chatEventBodySchema = z
   .object({
     chatId: chatIdSchema,
     seq: chatEventSeqSchema,
-    event: chatEventSchema,
+    event: chatStreamEventSchema,
     /**
      * 定向回放帧：gateway 在 chat.subscribe 里下发，broker 回放（seq <= replayTo）
      * 必须原样带上；实时帧不带。gateway→UI 时用于路由到发起订阅的那个窗口。
@@ -711,6 +1931,253 @@ export const chatEventBodySchema = z
   .strict()
 
 export type ChatEventBody = z.infer<typeof chatEventBodySchema>
+
+export type ChatApprovalRequestEvent = Extract<ChatStreamEvent, { type: 'approval_req' }>
+
+// ---------------------------------------------------------------------------
+// chat.v3 帧预算构建（V3）
+// ---------------------------------------------------------------------------
+
+/** 单帧可用预算：1 MiB 减去给下游两跳信封预留的 CHAT_ENVELOPE_RESERVE。 */
+export const CHAT_FRAME_BUDGET_BYTES = MAX_TEXT_FRAME_BYTES - CHAT_ENVELOPE_RESERVE
+
+export type ChatFrameBuildResult<T> =
+  | { ok: true; frame: T }
+  | { ok: false; error: ProtocolError }
+
+export interface ChatEventBuildInput {
+  chatId: string
+  seq: number
+  event: ChatStreamEvent
+  subscriptionId?: string
+}
+
+function encodedChatEventFrameBytes(body: ChatEventBody): number {
+  return encodedFrameBytes({ t: 'evt', op: 'chat.event', body })
+}
+
+/** approval_req / question_req 自身编码是否 ≤ MAX_CHAT_INTERACTION_EVENT_BYTES。 */
+export function chatInteractionEventFitsBytes(event: ChatStreamEvent): boolean {
+  if (event.type !== 'approval_req' && event.type !== 'question_req') return true
+  return encodedJsonBytes(event) <= MAX_CHAT_INTERACTION_EVENT_BYTES
+}
+
+/**
+ * 构建一个完整的 broker→gateway chat.event 帧（V3）。
+ * 完整信封加 CHAT_ENVELOPE_RESERVE 超过 1 MiB 时返回错误，绝不产出超限帧。
+ */
+export function buildChatEventFrame(input: ChatEventBuildInput): ChatFrameBuildResult<ChatEventBody> {
+  const parsed = chatEventSchema.safeParse(input.event)
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error: protocolError('BAD_REQUEST', `chat event is invalid: ${formatChatIssues(parsed.error)}`),
+    }
+  }
+  const event = parsed.data
+  if (!chatInteractionEventFitsBytes(event)) {
+    return {
+      ok: false,
+      error: protocolError(
+        'BAD_REQUEST',
+        `${event.type} must not exceed ${MAX_CHAT_INTERACTION_EVENT_BYTES} bytes`,
+      ),
+    }
+  }
+  const body: ChatEventBody = {
+    chatId: input.chatId,
+    seq: input.seq,
+    event,
+    ...(input.subscriptionId === undefined ? {} : { subscriptionId: input.subscriptionId }),
+  }
+  if (encodedChatEventFrameBytes(body) > CHAT_FRAME_BUDGET_BYTES) {
+    return {
+      ok: false,
+      error: protocolError('BAD_REQUEST', `chat.event frame exceeds ${CHAT_FRAME_BUDGET_BYTES} bytes`),
+    }
+  }
+  return { ok: true, frame: body }
+}
+
+function formatChatIssues(error: z.ZodError): string {
+  return error.issues
+    .map(issue => `${issue.path.length > 0 ? issue.path.join('.') : '<root>'}: ${issue.message}`)
+    .join('; ')
+}
+
+function truncateTextToFit(text: string, fits: (candidate: string) => boolean): string {
+  if (fits(text)) return text
+  let low = 0
+  let high = text.length
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (fits(text.slice(0, mid))) low = mid
+    else high = mid - 1
+  }
+  return text.slice(0, low)
+}
+
+function fitArrayPart<T>(
+  items: readonly T[],
+  truncated: boolean | undefined,
+  fits: (candidate: { items: T[]; truncated: boolean }) => boolean,
+): { items: T[]; truncated: boolean } | undefined {
+  let kept = [...items]
+  if (fits({ items: kept, truncated: truncated ?? false })) {
+    return { items: kept, truncated: truncated ?? false }
+  }
+  while (kept.length > 0) {
+    kept = kept.slice(0, -1)
+    if (fits({ items: kept, truncated: true })) return { items: kept, truncated: true }
+  }
+  return fits({ items: [], truncated: true }) ? { items: [], truncated: true } : undefined
+}
+
+export interface ChatSnapshotBuildInput {
+  chatId: string
+  baseSeq: number
+  messages: readonly ChatMessage[]
+  pending: readonly ChatApprovalRequestEvent[]
+  turnState: ChatTurnState
+  mode: ChatMode
+  draft?: { turnId: string; text: string; truncated: boolean }
+  todo?: ChatTodoSnapshot
+  usage?: ChatUsageSnapshot
+  queue?: ChatQueueSnapshot
+  model?: ChatModelSnapshot
+  revert?: ChatRevertSnapshot
+  questions?: readonly ChatQuestionRequestEvent[]
+  subscriptionId?: string
+}
+
+/**
+ * 构建 snapshot 事件并按 V3 顺序分配预算：
+ * pending（审批 + 问题，永不截断）→ draft ≤64 KiB → todo/queue/usage/model/revert 各 ≤16 KiB
+ * → messages 用剩余空间（旧→新丢弃）。整体帧（含预留）超限时返回错误。
+ */
+export function buildChatSnapshotEvent(
+  input: ChatSnapshotBuildInput,
+): ChatFrameBuildResult<ChatEventBody> {
+  if (input.pending.length > MAX_PENDING_APPROVALS) {
+    return {
+      ok: false,
+      error: protocolError('BAD_REQUEST', `pending exceeds ${MAX_PENDING_APPROVALS} items`),
+    }
+  }
+  for (const request of input.pending) {
+    const parsed = chatApprovalRequestEventSchema.safeParse(request)
+    if (!parsed.success) {
+      return {
+        ok: false,
+        error: protocolError('BAD_REQUEST', `pending request is invalid: ${formatChatIssues(parsed.error)}`),
+      }
+    }
+  }
+  for (const question of input.questions ?? []) {
+    if (!chatInteractionEventFitsBytes(question)) {
+      return {
+        ok: false,
+        error: protocolError('BAD_REQUEST', `question_req must not exceed ${MAX_CHAT_INTERACTION_EVENT_BYTES} bytes`),
+      }
+    }
+  }
+
+  let frameTruncated = false
+  const snapshot: ChatSnapshotEventV3 = {
+    type: 'snapshot',
+    baseSeq: input.baseSeq,
+    messages: [],
+    pending: [...input.pending],
+    turnState: input.turnState,
+    mode: input.mode,
+    truncated: false,
+    ...(input.questions === undefined ? {} : { questions: [...input.questions] }),
+  }
+
+  if (input.draft !== undefined) {
+    const draftInput = input.draft
+    const draftFits = (candidate: string): boolean =>
+      encodedJsonBytes({ turnId: draftInput.turnId, text: candidate, truncated: true }) <=
+      MAX_CHAT_SNAPSHOT_DRAFT_BYTES
+    if (draftFits(draftInput.text)) {
+      snapshot.draft = { ...draftInput }
+      if (draftInput.truncated) frameTruncated = true
+    } else {
+      snapshot.draft = {
+        turnId: draftInput.turnId,
+        text: truncateTextToFit(draftInput.text, draftFits),
+        truncated: true,
+      }
+      frameTruncated = true
+    }
+  }
+
+  const partFits = (value: unknown): boolean =>
+    encodedJsonBytes(value) <= MAX_CHAT_SNAPSHOT_PART_BYTES
+
+  if (input.todo !== undefined) {
+    const fitted = fitArrayPart(input.todo.items, input.todo.truncated, candidate =>
+      partFits({ ...input.todo, items: candidate.items, truncated: candidate.truncated }),
+    )
+    if (fitted === undefined) frameTruncated = true
+    else {
+      snapshot.todo = { ...input.todo, ...fitted }
+      if (fitted.truncated) frameTruncated = true
+    }
+  }
+  if (input.queue !== undefined) {
+    const fitted = fitArrayPart(input.queue.items, input.queue.truncated, candidate =>
+      partFits({ ...input.queue, items: candidate.items, truncated: candidate.truncated }),
+    )
+    if (fitted === undefined) frameTruncated = true
+    else {
+      snapshot.queue = { ...input.queue, ...fitted }
+      if (fitted.truncated) frameTruncated = true
+    }
+  }
+  if (input.usage !== undefined) {
+    if (partFits(input.usage)) snapshot.usage = input.usage
+    else frameTruncated = true
+  }
+  if (input.model !== undefined) {
+    if (partFits(input.model)) snapshot.model = input.model
+    else frameTruncated = true
+  }
+  if (input.revert !== undefined) {
+    if (partFits(input.revert)) snapshot.revert = input.revert
+    else frameTruncated = true
+  }
+
+  const messages = input.messages.slice(-200)
+  frameTruncated = frameTruncated || messages.length !== input.messages.length
+  let keptMessages = messages
+  const buildBody = (candidateMessages: readonly ChatMessage[]): ChatEventBody => ({
+    chatId: input.chatId,
+    seq: input.baseSeq,
+    event: { ...snapshot, messages: [...candidateMessages], truncated: frameTruncated },
+    ...(input.subscriptionId === undefined ? {} : { subscriptionId: input.subscriptionId }),
+  })
+
+  while (keptMessages.length > 0 && encodedChatEventFrameBytes(buildBody(keptMessages)) > CHAT_FRAME_BUDGET_BYTES) {
+    keptMessages = keptMessages.slice(1)
+    frameTruncated = true
+  }
+  const body = buildBody(keptMessages)
+  const parsed = chatEventBodySchema.safeParse(body)
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error: protocolError('BAD_REQUEST', `snapshot frame is invalid: ${formatChatIssues(parsed.error)}`),
+    }
+  }
+  if (encodedChatEventFrameBytes(parsed.data) > CHAT_FRAME_BUDGET_BYTES) {
+    return {
+      ok: false,
+      error: protocolError('BAD_REQUEST', `snapshot frame exceeds ${CHAT_FRAME_BUDGET_BYTES} bytes`),
+    }
+  }
+  return { ok: true, frame: parsed.data }
+}
 
 /**
  * broker↔agent-host 的 socket 握手。

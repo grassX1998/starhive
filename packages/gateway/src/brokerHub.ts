@@ -126,6 +126,7 @@ function execKey(deviceId: string, execId: string): string {
  * 这里不再叠加 chat.v2 门槛，避免旧 chat 路径需要双重协商。
  */
 function featureForBrokerOp(op: string): BrokerFeature | undefined {
+  if (op === 'chat.catalog' || op === 'chat.blobGet') return 'chat.v3'
   if (op.startsWith('agentConfig.')) return 'agentConfig.v1'
   if (op.startsWith('engines.')) return 'engines.v1'
   return undefined

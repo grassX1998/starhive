@@ -1,0 +1,380 @@
+import { describe, expect, it } from 'vitest'
+
+import { brokerHello, connectBroker, connectUi, enrollDevice, loginCookie, startGateway } from './test-utils.js'
+
+const CHAT_ID = 'abcdef012345'
+const AT = '2026-11-21T00:00:00.000Z'
+const REQUEST_ID = 'abcdefgh-1'
+
+function summary(lastSeq = 0) {
+  return {
+    chatId: CHAT_ID,
+    engine: 'claude',
+    cwd: '/repo',
+    mode: 'default',
+    turnState: 'idle',
+    pendingApprovals: 0,
+    createdAt: AT,
+    updatedAt: AT,
+    lastSeq,
+  }
+}
+
+function subscribeResponse(subscriptionId: string, replayTo = 0) {
+  return { subscriptionId, summary: summary(replayTo), replayTo }
+}
+
+async function subscribe(
+  ui: Awaited<ReturnType<typeof connectUi>>,
+  broker: Awaited<ReturnType<typeof connectBroker>>,
+  requestId: string,
+  deviceId: string,
+  fromSeq: number,
+): Promise<string> {
+  ui.sendRequest(requestId, 'chat.subscribe', { deviceId, chatId: CHAT_ID, fromSeq })
+  const request = await broker.nextRequest('chat.subscribe')
+  const subscriptionId = request.body.subscriptionId as string
+  broker.sendResponse(request.id, subscribeResponse(subscriptionId, fromSeq))
+  await ui.nextResponse(requestId)
+  return subscriptionId
+}
+
+const editApproval = {
+  type: 'approval_req',
+  requestId: REQUEST_ID,
+  kind: 'edit',
+  tool: 'Edit',
+  summary: '修改文件',
+  choices: ['once', 'reject'],
+  proposal: {
+    proposalId: 'p1',
+    path: '/repo/a.ts',
+    added: 2,
+    removed: 1,
+    preview: '@@ -1 +1 @@',
+    baseState: 'present',
+    editable: true,
+  },
+}
+
+const questionRequest = {
+  type: 'question_req',
+  requestId: REQUEST_ID,
+  ownerRef: 'owner-1',
+  questions: [
+    {
+      key: 'scope',
+      question: '覆盖哪些页面？',
+      multiSelect: true,
+      allowOther: false,
+      required: true,
+      options: [{ value: 'login', label: '登录页' }],
+    },
+  ],
+}
+
+describe('chat.v3 per-connection projection', () => {
+  it('sends raw v3 to v3 windows and v2 projection to v2 windows on the same chat', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const credentials = await enrollDevice(test.gateway, cookie)
+      const broker = await connectBroker(test.gateway, credentials, ['chat.v2', 'chat.v3'])
+      const v3ui = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2', 'chat.v3'])
+      const v2ui = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2'])
+      try {
+        await brokerHello(broker, { protocol: 2, caps: ['chat'] })
+        await subscribe(v3ui, broker, 'v3-sub', credentials.deviceId, 0)
+        await subscribe(v2ui, broker, 'v2-sub', credentials.deviceId, 0)
+        const v2Seqs: number[] = []
+
+        // 1) 消息关联字段：v3 原样，v2 去掉 id/clientMessageId/actions。
+        broker.sendEvent('chat.event', {
+          chatId: CHAT_ID,
+          seq: 1,
+          event: {
+            type: 'message',
+            message: {
+              role: 'user',
+              text: '你好',
+              at: AT,
+              id: 'm1',
+              clientMessageId: 'c1',
+              actions: ['fork', 'revert'],
+            },
+          },
+        })
+        const v3Message = await v3ui.nextEvent('chat.event')
+        expect(v3Message.body.event.message).toMatchObject({ id: 'm1', actions: ['fork', 'revert'] })
+        const v2Message = await v2ui.nextEvent('chat.event')
+        v2Seqs.push(v2Message.body.seq)
+        expect(v2Message.body.seq).toBe(1)
+        expect(v2Message.body.event.message).toEqual({ role: 'user', text: '你好', at: AT })
+
+        // 2) edit 审批：v3 原样，v2 投影成同 seq 的 gap，不可点击。
+        broker.sendEvent('chat.event', { chatId: CHAT_ID, seq: 2, event: editApproval })
+        expect((await v3ui.nextEvent('chat.event')).body.event.kind).toBe('edit')
+        const editGap = await v2ui.nextEvent('chat.event')
+        v2Seqs.push(editGap.body.seq)
+        expect(editGap.body.seq).toBe(2)
+        expect(editGap.body.event).toEqual({
+          type: 'gap',
+          fromSeq: 2,
+          toSeq: 2,
+          reason: 'unsupported_event',
+        })
+
+        // 3) 普通审批：v2 保留 requestId/kind/choices，v3 的 reason/defaultToNo 被去掉。
+        broker.sendEvent('chat.event', {
+          chatId: CHAT_ID,
+          seq: 3,
+          event: {
+            type: 'approval_req',
+            requestId: REQUEST_ID,
+            kind: 'command',
+            tool: 'Bash',
+            summary: '运行测试',
+            choices: ['once', 'reject'],
+            reason: '因为',
+            defaultToNo: true,
+          },
+        })
+        const v2Approval = await v2ui.nextEvent('chat.event')
+        v2Seqs.push(v2Approval.body.seq)
+        expect(v2Approval.body.event).toMatchObject({
+          type: 'approval_req',
+          requestId: REQUEST_ID,
+          kind: 'command',
+          choices: ['once', 'reject'],
+        })
+        expect(v2Approval.body.event).not.toHaveProperty('reason')
+        expect(v2Approval.body.event).not.toHaveProperty('defaultToNo')
+        await v3ui.nextEvent('chat.event')
+
+        // 4) question_req：v2 为 gap。
+        broker.sendEvent('chat.event', { chatId: CHAT_ID, seq: 4, event: questionRequest })
+        expect((await v3ui.nextEvent('chat.event')).body.event.type).toBe('question_req')
+        const questionGap = await v2ui.nextEvent('chat.event')
+        v2Seqs.push(questionGap.body.seq)
+        expect(questionGap.body.event.type).toBe('gap')
+
+        // 5) 从 req 之后回放的 res：自带 requestKind，v2 不需要见过 req 也能判定为 gap。
+        broker.sendEvent('chat.event', {
+          chatId: CHAT_ID,
+          seq: 5,
+          event: {
+            type: 'approval_res',
+            requestId: REQUEST_ID,
+            status: 'decided',
+            decision: 'once',
+            by: 'user',
+            requestKind: 'plan',
+          },
+        })
+        expect((await v3ui.nextEvent('chat.event')).body.event.requestKind).toBe('plan')
+        const resultGap = await v2ui.nextEvent('chat.event')
+        v2Seqs.push(resultGap.body.seq)
+        expect(resultGap.body.event.type).toBe('gap')
+
+        // 6) snapshot 递归投影：v3 原样保留新字段，v2 删掉并只留普通审批。
+        const snapshot = {
+          type: 'snapshot',
+          baseSeq: 6,
+          messages: [
+            { role: 'assistant', text: 'hi', at: AT, id: 'm2', clientMessageId: 'c2', actions: ['fork'] },
+          ],
+          pending: [
+            {
+              type: 'approval_req',
+              requestId: REQUEST_ID,
+              kind: 'command',
+              tool: 'Bash',
+              summary: '运行测试',
+              choices: ['once'],
+              reason: 'r',
+            },
+            editApproval,
+          ],
+          turnState: 'idle',
+          mode: 'default',
+          truncated: false,
+          todo: { items: [{ text: '任务', status: 'pending' }] },
+          usage: { costUsd: 1 },
+          queue: { items: [] },
+          model: { model: 'group/main' },
+          revert: { staged: true, version: 1 },
+          questions: [questionRequest],
+        }
+        broker.sendEvent('chat.event', { chatId: CHAT_ID, seq: 6, event: snapshot })
+        const v3Snapshot = await v3ui.nextEvent('chat.event')
+        expect(v3Snapshot.body.event).toMatchObject({
+          type: 'snapshot',
+          todo: { items: [{ text: '任务', status: 'pending' }] },
+        })
+        expect(v3Snapshot.body.event.questions).toHaveLength(1)
+        const v2Snapshot = await v2ui.nextEvent('chat.event')
+        v2Seqs.push(v2Snapshot.body.seq)
+        expect(v2Snapshot.body.event.type).toBe('snapshot')
+        expect(v2Snapshot.body.event.messages).toEqual([{ role: 'assistant', text: 'hi', at: AT }])
+        expect(v2Snapshot.body.event.pending).toHaveLength(1)
+        expect(v2Snapshot.body.event.pending[0]).not.toHaveProperty('reason')
+        for (const field of ['todo', 'usage', 'queue', 'model', 'revert', 'questions']) {
+          expect(v2Snapshot.body.event).not.toHaveProperty(field)
+        }
+
+        // seq 连续，无缺口（投影只发生在单个事件内部）。
+        expect(v2Seqs).toEqual([1, 2, 3, 4, 5, 6])
+      } finally {
+        broker.close()
+        v3ui.close()
+        v2ui.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
+
+  it('delivers projected snapshots to a v2 window that only enters via snapshot', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const credentials = await enrollDevice(test.gateway, cookie)
+      const broker = await connectBroker(test.gateway, credentials, ['chat.v2', 'chat.v3'])
+      const v2ui = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2'])
+      try {
+        await brokerHello(broker, { protocol: 2, caps: ['chat'] })
+        v2ui.sendRequest('late-sub', 'chat.subscribe', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          fromSeq: 100,
+        })
+        const request = await broker.nextRequest('chat.subscribe')
+        broker.sendResponse(request.id, subscribeResponse(request.body.subscriptionId as string, 100))
+        await v2ui.nextResponse('late-sub')
+
+        broker.sendEvent('chat.event', {
+          chatId: CHAT_ID,
+          seq: 100,
+          event: {
+            type: 'snapshot',
+            baseSeq: 100,
+            messages: [{ role: 'user', text: '旧消息', at: AT, id: 'm1', actions: ['revert'] }],
+            pending: [editApproval],
+            turnState: 'running',
+            mode: 'default',
+            truncated: false,
+            todo: { items: [{ text: 't', status: 'pending' }] },
+          },
+        })
+        const projected = await v2ui.nextEvent('chat.event')
+        expect(projected.body.event).toMatchObject({
+          type: 'snapshot',
+          pending: [],
+          messages: [{ role: 'user', text: '旧消息', at: AT }],
+        })
+        expect(projected.body.event).not.toHaveProperty('todo')
+      } finally {
+        broker.close()
+        v2ui.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
+})
+
+describe('chat.v3 uplink constraints', () => {
+  it('attaches clientProto only to v3 brokers and derives it from the Web connection', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const credentials = await enrollDevice(test.gateway, cookie)
+      const broker = await connectBroker(test.gateway, credentials, ['chat.v2', 'chat.v3'])
+      const v3ui = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2', 'chat.v3'])
+      const v2ui = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2'])
+      try {
+        await brokerHello(broker, { protocol: 2, caps: ['chat'] })
+
+        v3ui.sendRequest('v3-send', 'chat.send', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          text: 'hi',
+        })
+        const v3Send = await broker.nextRequest('chat.send')
+        expect(v3Send.body).toMatchObject({ chatId: CHAT_ID, text: 'hi', clientProto: 3 })
+        broker.sendResponse(v3Send.id, {})
+        await v3ui.nextResponse('v3-send')
+
+        v2ui.sendRequest('v2-send', 'chat.send', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          text: 'hi',
+        })
+        const v2Send = await broker.nextRequest('chat.send')
+        expect(v2Send.body.clientProto).toBe(2)
+        broker.sendResponse(v2Send.id, {})
+        await v2ui.nextResponse('v2-send')
+
+        // v3 Web 的 catalog 转发；v2 Web 在 gateway 处即被拒绝。
+        v3ui.sendRequest('v3-catalog', 'chat.catalog', { deviceId: credentials.deviceId, chatId: CHAT_ID })
+        const catalogRequest = await broker.nextRequest('chat.catalog')
+        expect(catalogRequest.body).toEqual({ chatId: CHAT_ID, clientProto: 3 })
+        broker.sendResponse(catalogRequest.id, {
+          configRev: 1,
+          features: [],
+          commands: [],
+          models: [],
+          current: { model: 'group/main' },
+          agents: [],
+          skills: [],
+          mcp: [],
+        })
+        expect((await v3ui.nextResponse('v3-catalog')).ok).toBe(true)
+
+        v2ui.sendRequest('v2-catalog', 'chat.catalog', { deviceId: credentials.deviceId, chatId: CHAT_ID })
+        const v2CatalogResponse = await v2ui.nextResponse('v2-catalog')
+        expect(v2CatalogResponse.ok).toBe(false)
+        expect(v2CatalogResponse.error.code).toBe('PROTOCOL_UNSUPPORTED')
+      } finally {
+        broker.close()
+        v3ui.close()
+        v2ui.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
+
+  it('rejects chat.catalog and omits clientProto when the broker did not negotiate chat.v3', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const credentials = await enrollDevice(test.gateway, cookie)
+      const broker = await connectBroker(test.gateway, credentials, ['chat.v2'])
+      const v3ui = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2', 'chat.v3'])
+      try {
+        await brokerHello(broker, { protocol: 2, caps: ['chat'] })
+
+        v3ui.sendRequest('catalog', 'chat.catalog', { deviceId: credentials.deviceId, chatId: CHAT_ID })
+        const response = await v3ui.nextResponse('catalog')
+        expect(response.ok).toBe(false)
+        expect(response.error.code).toBe('UNSUPPORTED_BY_DEVICE')
+
+        v3ui.sendRequest('send', 'chat.send', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          text: 'hi',
+        })
+        const send = await broker.nextRequest('chat.send')
+        expect(send.body).not.toHaveProperty('clientProto')
+        broker.sendResponse(send.id, {})
+        await v3ui.nextResponse('send')
+      } finally {
+        broker.close()
+        v3ui.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
+})

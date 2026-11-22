@@ -55,6 +55,10 @@ import {
 import { isBrokerFeature, type BrokerFeature } from './features.js'
 import {
   chatApproveBodySchema,
+  chatBlobGetBodySchema,
+  chatBlobGetResponseSchema,
+  chatCatalogBodySchema,
+  chatCatalogResponseSchema,
   chatCloseBodySchema,
   chatCreateBodySchema,
   chatCreateResponseSchema,
@@ -140,7 +144,8 @@ export function buildBrokerHelloBody(
   const has = (feature: BrokerFeature): boolean =>
     negotiated.some(value => value === feature && isBrokerFeature(value))
   const caps = new Set<DeviceCap>(data.caps ?? [])
-  if (has('chat.v2')) caps.add('chat')
+  // chat.v3 表示能解析 v3 形状，隐含支持对话能力。
+  if (has('chat.v2') || has('chat.v3')) caps.add('chat')
   const body: BrokerHelloBody = {
     protocol: data.protocol,
     version: data.version,
@@ -872,6 +877,18 @@ export const brokerOps = {
     direction: 'gateway->broker',
     body: chatCloseBodySchema,
     response: ackBodySchema,
+  },
+  'chat.catalog': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatCatalogBodySchema,
+    response: chatCatalogResponseSchema,
+  },
+  'chat.blobGet': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatBlobGetBodySchema,
+    response: chatBlobGetResponseSchema,
   },
   'chat.event': {
     kind: 'evt',
