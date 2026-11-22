@@ -14,7 +14,7 @@ import type {
   Skill,
   Subagent,
 } from '@starhive/protocol'
-import { ENGINE_LOCK, engineCompat } from '@starhive/protocol'
+import { ENGINE_LOCK, engineCompat, engineStatusOf } from '@starhive/protocol'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import { AGENT_UI, relativeTime } from '../../copy'
@@ -52,6 +52,9 @@ import {
   overrideFor,
   recordToRows,
   rowsToRecord,
+  systemEngineDeviceChoice,
+  systemEngineEnabledIn,
+  systemEngineGlobalEnabled,
   textValue,
   withDefaultModel,
   withEngineToggle,
@@ -66,10 +69,13 @@ import {
   withOverrideMode,
   withoutItem,
   withoutOverrideField,
+  withSystemEngineDevice,
+  withSystemEngineEnabled,
   type AgentItem,
   type AgentSection,
   type EffectiveMode,
   type Scope,
+  type SystemEngineDeviceChoice,
 } from './agentModel'
 
 export interface AgentPanelContext {
@@ -851,7 +857,29 @@ function engineSection(
           }
         }}
       />
+      {systemEngineCompatNote(ctx, kind, item, override)}
     </>
+  )
+}
+
+/**
+ * 系统引擎 agy 不在按引擎开关里（A3）：它的 MCP 集合由托管引擎的开关派生，Skills / Subagents
+ * 本期不下发。这里只给只读提示，且只在本范围启用了 Antigravity 时出现。
+ */
+function systemEngineCompatNote(
+  ctx: AgentPanelContext,
+  kind: 'skill' | 'mcp' | 'agent',
+  item: AgentItem,
+  override: DeviceOverride | undefined,
+): ReactNode {
+  if (!systemEngineEnabledIn(ctx.config, 'agy', ctx.scope)) return null
+  const compat = engineCompat(kind, mergedItem(item, override), 'agy')
+  if (compat.level === 'full') return null
+  const reasons = compat.reasons.map(code => AGENT_UI.compat.reasons[code] ?? code).join('；')
+  return (
+    <p className="muted small sysnote" role="note">
+      <Icon name="agy" /> {reasons}
+    </p>
   )
 }
 
@@ -1770,6 +1798,56 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
     )
   }
 
+  /** 系统引擎：只显示检测结果，没有安装/更新按钮（A1）。 */
+  const systemCell = (device: DeviceSummary): ReactNode => {
+    const live = ctx.liveEngines[device.deviceId] ?? device.engines
+    if (live === undefined) {
+      return (
+        <>
+          <span className="pill na">{AGENT_UI.engines.deviceOutdated}</span>
+          <span className="sub">{AGENT_UI.engines.deviceOutdatedHint}</span>
+        </>
+      )
+    }
+    const status = engineStatusOf(live, 'agy') ?? { status: 'missing' as const }
+    const enabled = systemEngineEnabledIn(ctx.config, 'agy', device.deviceId)
+    const disabledNote = enabled ? null : (
+      <span className="sub">{AGENT_UI.engines.statusSystemDisabled}</span>
+    )
+    if (status.status === 'ready') {
+      return (
+        <>
+          <span className="pill ok">
+            <Icon name="check" />
+            {AGENT_UI.engines.statusSystem(status.activeVersion)}
+          </span>
+          {disabledNote}
+        </>
+      )
+    }
+    if (status.status === 'failed') {
+      return (
+        <>
+          <span className="pill fail">
+            <Icon name="warn" />
+            {AGENT_UI.engines.statusSystemFailed}
+          </span>
+          <span className="sub">{status.error ?? AGENT_UI.engines.statusSystemMissingHint}</span>
+          {disabledNote}
+        </>
+      )
+    }
+    return (
+      <>
+        <span className="pill na">{AGENT_UI.engines.statusSystemMissing}</span>
+        <span className="sub">{AGENT_UI.engines.statusSystemMissingHint}</span>
+        {disabledNote}
+      </>
+    )
+  }
+
+  const globalSystemEnabled = systemEngineGlobalEnabled(ctx.config, 'agy')
+
   return (
     <>
       <h2>
@@ -1804,6 +1882,25 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
               onChange={value => void toggleAuto(value === 'on')}
             />
           </div>
+          <div className="gi">
+            <Icon name="agy" />
+            <div className="l">
+              {AGENT_UI.engines.systemTitle}
+              <small>{AGENT_UI.engines.systemHint}</small>
+            </div>
+            <SegControl
+              value={globalSystemEnabled ? 'on' : 'off'}
+              options={[
+                ['on', AGENT_UI.engines.systemOn],
+                ['off', AGENT_UI.engines.systemOff],
+              ]}
+              disabled={!ctx.canWrite}
+              label={AGENT_UI.engines.systemTitle}
+              onChange={value =>
+                ctx.patch(draft => withSystemEngineEnabled(draft, 'agy', value === 'on'))
+              }
+            />
+          </div>
         </div>
       ) : (
         <div className="grp">
@@ -1824,6 +1921,26 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
               onChange={value => void setPolicy(ctx.scope, value)}
             />
           </div>
+          <div className="gi">
+            <Icon name="agy" />
+            <div className="l">
+              {AGENT_UI.engines.systemDevice(ctx.host)}
+              <small>{AGENT_UI.engines.systemDeviceHint}</small>
+            </div>
+            <SegControl<SystemEngineDeviceChoice>
+              value={systemEngineDeviceChoice(ctx.config, 'agy', ctx.scope)}
+              options={[
+                ['inherit', AGENT_UI.engines.systemInherit(globalSystemEnabled)],
+                ['on', AGENT_UI.engines.systemOn],
+                ['off', AGENT_UI.engines.systemOff],
+              ]}
+              disabled={!ctx.canWrite}
+              label={AGENT_UI.engines.systemDevice(ctx.host)}
+              onChange={value =>
+                ctx.patch(draft => withSystemEngineDevice(draft, 'agy', ctx.scope, value))
+              }
+            />
+          </div>
         </div>
       )}
       <div className="sect">
@@ -1840,6 +1957,10 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
                 <small>{lockedVersion(engine)}</small>
               </th>
             ))}
+            <th>
+              <Icon name="agy" /> {ENGINE_LABEL.agy}
+              <small>{AGENT_UI.engines.systemColumn}</small>
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -1861,12 +1982,14 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
               {ENGINES.map(engine => (
                 <td key={engine}>{cell(device, engine)}</td>
               ))}
+              <td>{systemCell(device)}</td>
             </tr>
           ))}
         </tbody>
       </table>
       <p className="muted small" style={{ marginTop: 10 }}>
         {AGENT_UI.engines.legend}
+        {AGENT_UI.engines.systemLegend}
         {loadFailed ? ' 安装策略暂时读不到，显示默认值。' : ''}
       </p>
     </>

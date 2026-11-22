@@ -65,6 +65,7 @@ describe('Agent 配置 REST 客户端', () => {
     expect(headers[FEATURE_HEADER]).toContain('agentConfig.v1')
     expect(headers[FEATURE_HEADER]).toContain('agentConfig.v2')
     expect(headers[FEATURE_HEADER]).toContain('engines.v1')
+    expect(headers[FEATURE_HEADER]).toContain('engines.v2')
     expect(fake.calls[0]?.init?.credentials).toBe('include')
   })
 

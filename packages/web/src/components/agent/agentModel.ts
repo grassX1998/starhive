@@ -1,4 +1,4 @@
-import { MANAGED_ENGINES } from '@starhive/protocol'
+import { MANAGED_ENGINES, resolveSystemEngineEnabled } from '@starhive/protocol'
 import type {
   AgentConfig,
   AgentConfigItemKind,
@@ -13,6 +13,7 @@ import type {
   ModelEntry,
   Skill,
   Subagent,
+  SystemEngine,
 } from '@starhive/protocol'
 
 /** 设备覆盖三态（protocol 只导出 schema，这里给本地类型别名）。 */
@@ -268,6 +269,72 @@ export function withOverrideMode(
   return { ...config, deviceOverrides }
 }
 
+/** 某设备上系统引擎的覆盖三态：跟随全局 / 启用 / 停用。 */
+export type SystemEngineDeviceChoice = 'inherit' | 'on' | 'off'
+
+/** 系统引擎全局开关（缺省 = 启用，A3）。 */
+export function systemEngineGlobalEnabled(config: AgentConfig, engine: SystemEngine): boolean {
+  return config.systemEngines?.[engine]?.enabled ?? true
+}
+
+/** 系统引擎在某设备上的覆盖选择；没有写覆盖即跟随全局。 */
+export function systemEngineDeviceChoice(
+  config: AgentConfig,
+  engine: SystemEngine,
+  deviceId: string,
+): SystemEngineDeviceChoice {
+  const enabled = config.systemEngines?.[engine]?.devices?.[deviceId]?.enabled
+  if (enabled === undefined) return 'inherit'
+  return enabled ? 'on' : 'off'
+}
+
+/** 系统引擎在某个范围上的实际启停：全局范围看全局开关，设备范围按「设备覆盖 → 全局 → 启用」。 */
+export function systemEngineEnabledIn(config: AgentConfig, engine: SystemEngine, scope: Scope): boolean {
+  return isGlobalScope(scope)
+    ? systemEngineGlobalEnabled(config, engine)
+    : resolveSystemEngineEnabled(config, engine, scope)
+}
+
+/** 设置系统引擎全局开关；保留已有的设备覆盖。 */
+export function withSystemEngineEnabled(
+  config: AgentConfig,
+  engine: SystemEngine,
+  enabled: boolean,
+): AgentConfig {
+  const current = config.systemEngines?.[engine]
+  return {
+    ...config,
+    systemEngines: {
+      ...(config.systemEngines ?? {}),
+      [engine]: { ...(current ?? {}), enabled },
+    },
+  }
+}
+
+/**
+ * 设置系统引擎在某设备上的覆盖；`inherit` 删掉该设备键。尚未写过全局开关时按缺省启用补上，
+ * 这样存下的结构总是完整的 `{ enabled, devices? }`。
+ */
+export function withSystemEngineDevice(
+  config: AgentConfig,
+  engine: SystemEngine,
+  deviceId: string,
+  choice: SystemEngineDeviceChoice,
+): AgentConfig {
+  const current = config.systemEngines?.[engine]
+  const devices = { ...(current?.devices ?? {}) }
+  if (choice === 'inherit') delete devices[deviceId]
+  else devices[deviceId] = { enabled: choice === 'on' }
+  const { devices: _previous, ...rest } = current ?? { enabled: true }
+  return {
+    ...config,
+    systemEngines: {
+      ...(config.systemEngines ?? {}),
+      [engine]: { ...rest, ...(Object.keys(devices).length === 0 ? {} : { devices }) },
+    },
+  }
+}
+
 /** 设为某个引擎启用/停用；设备范围自定义时写设备字段补丁。 */
 export function withEngineToggle(
   config: AgentConfig,
@@ -483,6 +550,7 @@ export function changedKeys(saved: AgentConfig, draft: AgentConfig): string[] {
     JSON.stringify(left) === JSON.stringify(right)
   if (!equal(saved.model, draft.model)) keys.add('model')
   if (!equal(saved.instructions, draft.instructions)) keys.add('instructions')
+  if (!equal(saved.systemEngines, draft.systemEngines)) keys.add('systemEngines')
   for (const kind of ['skill', 'mcp', 'agent'] as const) {
     const before = listFor(saved, kind)
     const after = listFor(draft, kind)

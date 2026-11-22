@@ -420,6 +420,112 @@ describe('ChatColumn：对话列', () => {
     }
   })
 
+  it('设备没有上报 agy 时不列出 Antigravity（未协商 engines.v2 或旧 broker）', async () => {
+    const device = makeDevice({
+      caps: ['chat'],
+      tools: { claude: true, codex: true, opencode: true },
+      engines: {
+        claude: { status: 'ready' },
+        codex: { status: 'ready' },
+        opencode: { status: 'ready' },
+      },
+    })
+    render(<ChatColumn {...makeProps({ device })} />)
+    await screen.findByRole('button', { name: /Claude/ })
+    expect(screen.queryByRole('button', { name: /Antigravity/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.newChat }))
+    const menu = screen.getByRole('menu', { name: CHAT_UI.newChat })
+    expect(within(menu).queryByRole('menuitem', { name: /Antigravity/ })).toBeNull()
+    expect(within(menu).getAllByRole('menuitem')).toHaveLength(3)
+  })
+
+  it('agy 就绪时可新建 Antigravity 对话，并记住上次引擎', async () => {
+    const connection = makeConnection([])
+    const device = makeDevice({
+      caps: ['chat'],
+      tools: { claude: true, codex: true, opencode: true },
+      engines: {
+        claude: { status: 'ready' },
+        codex: { status: 'ready' },
+        opencode: { status: 'ready' },
+        agy: { status: 'ready', activeVersion: '1.5.14' },
+      },
+    })
+    const props = makeProps({ device, connection: connection as unknown as ChatColumnProps['connection'] })
+    const view = render(<ChatColumn {...props} />)
+
+    const card = await screen.findByRole('button', { name: /Antigravity/ })
+    expect(card).toBeEnabled()
+    expect(card).toHaveAttribute('title', 'Google Antigravity，使用设备上的 agy 登录')
+    fireEvent.click(card)
+    await waitFor(() =>
+      expect(connection.createChat).toHaveBeenCalledWith('d-1', 'agy', '/home/alpha/projects/starhive'),
+    )
+    await waitFor(() => expect(window.localStorage.getItem('starhive.chat.lastEngine')).toBe('agy'))
+    view.unmount()
+
+    // 持久化接受 agy：新建按钮的标题沿用上次的 Antigravity。
+    render(<ChatColumn {...makeProps({ device })} />)
+    expect(await screen.findByRole('button', { name: CHAT_UI.newChat })).toHaveAttribute(
+      'title',
+      CHAT_UI.newChatTitle('Antigravity'),
+    )
+  })
+
+  it('agy 缺失时禁用并提示去设备上安装登录，不给安装入口', async () => {
+    const connection = makeConnection([])
+    const device = makeDevice({
+      caps: ['chat'],
+      tools: { claude: true, codex: true, opencode: true },
+      engines: {
+        claude: { status: 'ready' },
+        codex: { status: 'ready' },
+        opencode: { status: 'ready' },
+        agy: { status: 'missing' },
+      },
+    })
+    const props = makeProps({ device, connection: connection as unknown as ChatColumnProps['connection'] })
+    render(<ChatColumn {...props} />)
+
+    const card = await screen.findByRole('button', { name: /Antigravity/ })
+    expect(card).toBeDisabled()
+    expect(card).toHaveAttribute('title', CHAT_UI.systemEngineMissing)
+    expect(within(card).getByText('在设备上安装 agy 并登录后可用')).toBeInTheDocument()
+    // 托管引擎都就绪：不出现「引擎版本」入口（那里装不了 agy）。
+    expect(screen.queryByRole('button', { name: CHAT_UI.openEngineSettings })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.newChat }))
+    const item = within(screen.getByRole('menu', { name: CHAT_UI.newChat })).getByRole('menuitem', {
+      name: /Antigravity/,
+    })
+    expect(item).toBeDisabled()
+    expect(connection.createChat).not.toHaveBeenCalled()
+  })
+
+  it('已打开的 Antigravity 对话在 agy 缺失时提示去设备上处理，不给引擎设置按钮', async () => {
+    const mine = makeSummary({ chatId: 'agychat12345', engine: 'agy', mode: 'default', title: 'agy 对话' })
+    const connection = makeConnection([mine])
+    const device = makeDevice({
+      caps: ['chat'],
+      tools: { claude: true, codex: true, opencode: true },
+      engines: {
+        claude: { status: 'ready' },
+        codex: { status: 'ready' },
+        opencode: { status: 'ready' },
+        agy: { status: 'missing' },
+      },
+    })
+    const props = makeProps({
+      device,
+      connection: connection as unknown as ChatColumnProps['connection'],
+      activeChatId: mine.chatId,
+    })
+    render(<ChatColumn {...props} />)
+    const banner = await screen.findByText(CHAT_UI.systemEngineMissing, { selector: '.cbreak span' })
+    expect(banner).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: CHAT_UI.openEngineSettings })).toBeNull()
+  })
+
   it('折叠为 36px 轨道后可展开', () => {
     const props = makeProps({ collapsed: true, connection: null })
     render(<ChatColumn {...props} />)

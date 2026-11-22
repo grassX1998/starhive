@@ -322,6 +322,116 @@ describe('AgentConfigView', () => {
     await waitFor(() => expect(api.ensureDeviceEngine).toHaveBeenCalled())
   })
 
+  it('引擎表把 Antigravity 显示为系统安装或未安装，没有安装/更新按钮', async () => {
+    const api = makeFakeApi(makeConfig())
+    const devices = makeDevices()
+    devices[0] = {
+      ...devices[0]!,
+      engines: { ...devices[0]!.engines!, agy: { status: 'ready', activeVersion: '1.5.14' } },
+    }
+    devices.push(
+      makeDevice({
+        deviceId: 'd-3',
+        hostname: 'gamma',
+        status: 'online',
+        engines: {
+          claude: { status: 'ready', activeVersion: '2.1.330' },
+          codex: { status: 'ready', activeVersion: '0.162.1' },
+          opencode: { status: 'ready', activeVersion: '2.2.1' },
+        },
+      }),
+    )
+    render(
+      <AgentConfigView
+        api={api}
+        devices={devices}
+        connection={null}
+        connectionPhase="open"
+        canWrite
+        onToast={vi.fn()}
+        onDirtyChange={() => undefined}
+      />,
+    )
+    await waitForView()
+    fireEvent.click(screen.getByRole('button', { name: /^引擎版本/ }))
+    const table = await screen.findByRole('table')
+    expect(within(table).getByRole('columnheader', { name: /Antigravity/ })).toHaveTextContent('系统安装')
+    const rows = within(table).getAllByRole('row')
+    const alpha = rows.find(row => row.textContent?.includes('alpha'))!
+    const gamma = rows.find(row => row.textContent?.includes('gamma'))!
+    const alphaAgy = within(alpha).getAllByRole('cell').at(-1)!
+    const gammaAgy = within(gamma).getAllByRole('cell').at(-1)!
+    expect(alphaAgy).toHaveTextContent('系统安装 · v1.5.14')
+    expect(gammaAgy).toHaveTextContent('未安装')
+    expect(gammaAgy).toHaveTextContent('在设备上安装 agy 并登录后可用')
+    expect(within(alphaAgy).queryByRole('button')).toBeNull()
+    expect(within(gammaAgy).queryByRole('button')).toBeNull()
+  })
+
+  it('Antigravity（系统安装）全局开关与设备覆盖随保存写入 systemEngines', async () => {
+    const api = makeFakeApi(makeConfig())
+    renderView(api)
+    await waitForView()
+    fireEvent.click(screen.getByRole('button', { name: /^引擎版本/ }))
+
+    const global = await screen.findByRole('group', { name: 'Antigravity（系统安装）' })
+    expect(within(global).getByRole('button', { name: '启用' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(within(global).getByRole('button', { name: '停用' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(1))
+    expect(api.lastPut?.systemEngines).toEqual({ agy: { enabled: false } })
+
+    fireEvent.click(screen.getByRole('button', { name: '范围' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /alpha/ }))
+    const device = await screen.findByRole('group', { name: 'Antigravity（系统安装）在 alpha 上' })
+    expect(within(device).getByRole('button', { name: '跟随全局（停用）' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    fireEvent.click(within(device).getByRole('button', { name: '启用' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(2))
+    expect(api.lastPut?.systemEngines).toEqual({
+      agy: { enabled: false, devices: { 'd-1': { enabled: true } } },
+    })
+
+    fireEvent.click(within(device).getByRole('button', { name: '跟随全局（停用）' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(3))
+    expect(api.lastPut?.systemEngines).toEqual({ agy: { enabled: false } })
+  })
+
+  it('读到的 systemEngines 在修改别处后原样保存', async () => {
+    const stored = { agy: { enabled: true, devices: { 'd-2': { enabled: false } } } }
+    const api = makeFakeApi(makeConfig({ systemEngines: stored }))
+    renderView(api)
+    await waitForView()
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'magpie2' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(1))
+    expect(api.lastPut?.systemEngines).toEqual(stored)
+  })
+
+  it('MCP 条目是 SSE 时只读提示 Antigravity 不可用；停用 Antigravity 后不再提示', async () => {
+    const api = makeFakeApi(makeConfig())
+    renderView(api)
+    await waitForView()
+    fireEvent.click(screen.getByRole('button', { name: /^MCP 服务/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^wolai/ }))
+    const note = screen.getByRole('note')
+    expect(note).toHaveTextContent('Antigravity 不支持旧式 SSE 连接')
+    expect(within(note).queryByRole('button')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^fs/ }))
+    expect(screen.queryByRole('note')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /^引擎版本/ }))
+    const global = await screen.findByRole('group', { name: 'Antigravity（系统安装）' })
+    fireEvent.click(within(global).getByRole('button', { name: '停用' }))
+    fireEvent.click(screen.getByRole('button', { name: /^MCP 服务/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^wolai/ }))
+    expect(screen.queryByRole('note')).toBeNull()
+  })
+
   it('只读时隐藏保存条与新建入口', async () => {
     const api = makeFakeApi(makeConfig())
     renderView(api, { canWrite: false })

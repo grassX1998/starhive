@@ -376,6 +376,47 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
     )
   })
 
+  it('Antigravity 的模型目录只有 id 与名称：走非 Claude 路径，无变体/力度也能切换', async () => {
+    const agyCatalog: ChatCatalogResponse = {
+      configRev: 0,
+      features: ['usage', 'toolOutput', 'interrupt', 'setModel'],
+      commands: [],
+      models: [
+        { id: 'gemini-3-pro', label: 'Gemini 3 Pro' },
+        { id: 'gemini-3-flash', label: 'Gemini 3 Flash' },
+      ],
+      current: { model: 'gemini-3-pro' },
+      agents: [],
+      skills: [],
+      mcp: [],
+    }
+    const onSetModel = vi.fn(async () => true)
+    render(
+      <ChatComposer
+        {...composerProps({
+          engine: 'agy',
+          mode: 'default',
+          modes: ['default', 'accept-edits', 'plan'],
+          features: features('usage', 'toolOutput', 'interrupt', 'setModel'),
+          catalog: agyCatalog,
+          model: { model: 'gemini-3-pro' },
+          onSetModel,
+        })}
+      />,
+    )
+    const pill = screen.getByRole('button', { name: CHAT_UI.modelMenuTitle })
+    expect(pill).toHaveTextContent(/^Gemini 3 Pro$/)
+    fireEvent.click(pill)
+    expect(screen.getByText(CHAT_UI.modelNoVariant)).toBeInTheDocument()
+    expect(screen.queryByText(/思考（Thinking）/)).toBeNull()
+    expect(screen.queryByText(/力度（Effort）/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Gemini 3 Flash/ }))
+    expect(onSetModel).toHaveBeenCalledWith({ model: 'gemini-3-flash' })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: CHAT_UI.modelMenuTitle })).toHaveTextContent(/^Gemini 3 Flash$/),
+    )
+  })
+
   it('v3 运行中允许切模式；v2 运行中仍禁用', () => {
     const { rerender } = render(
       <ChatComposer {...composerProps({ busy: true, features: features('queue'), allowRuntimeMode: true })} />,

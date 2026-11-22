@@ -105,6 +105,29 @@ describe('标签持久化', () => {
     expect(restored[2]).toMatchObject({ engine: 'codex', chatId: 'abcdefghijkl' })
   })
 
+  it('Antigravity（agy）对话标签可以恢复', () => {
+    const chat: ChatTab = {
+      type: 'chat',
+      key: 'chat\u0000d-1\u0000agychat12345',
+      deviceId: 'd-1',
+      chatId: 'agychat12345',
+      engine: 'agy',
+      cwd: '/srv',
+      label: 'Antigravity · srv',
+    }
+    writeTabs([chat])
+    expect(readTabs()).toEqual([
+      {
+        type: 'chat',
+        deviceId: 'd-1',
+        chatId: 'agychat12345',
+        engine: 'agy',
+        cwd: '/srv',
+        label: 'Antigravity · srv',
+      },
+    ])
+  })
+
   it('非法条目被过滤，不拖垮整次恢复', () => {
     window.sessionStorage.setItem(
       TABS_KEY,
