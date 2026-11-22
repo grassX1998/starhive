@@ -332,6 +332,22 @@ class AgentHostRuntime {
       })
     }
 
+    // 上个 host 退出时仍处于 started/running 的工具卡（含后台任务）不会再有后续事件：按失败收尾。
+    for (const tool of [...this.state.runningTools.values()]) {
+      await this.record({
+        type: 'tool_call',
+        id: tool.id,
+        name: tool.name,
+        status: 'failed',
+        summary: tool.summary,
+        output: '服务已重启，任务未完成',
+        ...(tool.kind !== undefined ? { kind: tool.kind } : {}),
+        ...(tool.detail !== undefined ? { detail: tool.detail } : {}),
+        ...(tool.parentId !== undefined ? { parentId: tool.parentId } : {}),
+        ...(tool.childRef !== undefined ? { childRef: tool.childRef } : {}),
+      })
+    }
+
     meta.pendingNativeConfirms = recovery.pendingNativeConfirms
     meta.hostInstances.push({ instance: this.instance, startedAt: new Date().toISOString() })
     meta.updatedAt = new Date().toISOString()
@@ -1495,7 +1511,10 @@ class AgentHostRuntime {
           this.respond(id, await this.buildCatalog())
           return
         case 'state':
-          this.respond(id, { summary: this.summary(true) })
+          this.respond(id, {
+            summary: this.summary(true),
+            runningTools: this.state?.runningTools.size ?? 0,
+          })
           return
         default:
           this.respondError(id, 'BAD_REQUEST', `unknown chat host op: ${String(op)}`)
