@@ -707,8 +707,19 @@ export function applyChatStateEvent(state: ReconstructedChat, event: ChatStreamE
       state.todo = { items: event.items }
       break
     case 'usage': {
-      const { type: _type, ...usage } = event
-      state.usage = usage
+      const { type: _type, ...patch } = event
+      const prev = state.usage
+      const nextContext =
+        patch.context === undefined
+          ? prev?.context
+          : patch.context.usedTokens === 0 && prev?.context !== undefined && prev.context.usedTokens > 0
+            ? prev.context
+            : patch.context
+      state.usage = {
+        ...(prev ?? {}),
+        ...patch,
+        ...(nextContext === undefined ? {} : { context: nextContext }),
+      }
       break
     }
     case 'queue':

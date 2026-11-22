@@ -429,4 +429,31 @@ describe('ChatView / MessageList', () => {
     expect(next.items[0]).toMatchObject({ kind: 'reasoning', text: '先分析', blockId: 'b1' })
     expect(next.items[1]).toMatchObject({ kind: 'assistant', text: '你好，世界' })
   })
+
+  it('usage 事件分两次推送 context 与 turn 时合并保留上下文用量，不被后者清零', () => {
+    let state = createChatState({ deviceId: 'd-1', chatId: 'usage-1', engine: 'agy', mode: 'default' })
+    state = chatReducer(state, {
+      type: 'event',
+      seq: 1,
+      event: {
+        type: 'usage',
+        context: { usedTokens: 497000, limitTokens: 1048576 },
+        model: 'gemini-4-neon-high',
+      },
+    })
+    state = chatReducer(state, {
+      type: 'event',
+      seq: 2,
+      event: {
+        type: 'usage',
+        turn: { inputTokens: 2000, outputTokens: 150, totalTokens: 497000 },
+        model: 'gemini-4-neon-high',
+      },
+    })
+    expect(state.usage).toEqual({
+      context: { usedTokens: 497000, limitTokens: 1048576 },
+      turn: { inputTokens: 2000, outputTokens: 150, totalTokens: 497000 },
+      model: 'gemini-4-neon-high',
+    })
+  })
 })
