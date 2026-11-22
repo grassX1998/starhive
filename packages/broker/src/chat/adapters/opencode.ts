@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { request as httpRequest, type ClientRequest, type IncomingMessage } from 'node:http'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import {
   MAX_CHAT_DELTA_CHARS,
@@ -358,7 +359,22 @@ class OpencodeEngineAdapter implements EngineAdapter {
     this.activeTurn = turn
     this.queue.push({ type: 'turn_started', turnId })
 
-    const body = { text: formatPrompt(text, attachments) }
+    // 图片走 PromptInput.files（file:// URI，由 opencode 自行读取并按 MIME 识别为图片）。
+    const images = attachments.filter(attachment => attachment.kind === 'image')
+    const body = {
+      text: formatPrompt(
+        text,
+        attachments.filter(attachment => attachment.kind !== 'image'),
+      ),
+      ...(images.length > 0
+        ? {
+            files: images.map(attachment => ({
+              uri: pathToFileURL(attachment.path).href,
+              name: basename(attachment.path),
+            })),
+          }
+        : {}),
+    }
     try {
       const response = await this.request('POST', `/api/session/${encodeURIComponent(this.sessionId)}/prompt`, body)
       if (response.status < 200 || response.status >= 300) {

@@ -13,8 +13,14 @@ export const FEATURE_HEADER = 'x-starhive-features'
 /** Web 用查询参数 opt-in（浏览器 WebSocket 不能自定义头）。 */
 export const FEATURE_QUERY = 'features'
 
-/** gateway 支持的全部特性；也是 broker 请求升级时携带的候选集合。 */
-export const BROKER_FEATURES = ['chat.v2', 'agentConfig.v1', 'engines.v1'] as const
+/**
+ * gateway 支持的全部特性；也是 broker 请求升级时携带的候选集合。
+ *
+ * - chat.images.v1：对话图片附件（ChatAttachment.kind === 'image'）。未协商的连接上，
+ *   发送端必须把 chat.event 里的图片附件降级为 file（downgradeChatEventImages），
+ *   gateway 也不得把带图片的 chat.send 转给未协商的 broker。
+ */
+export const BROKER_FEATURES = ['chat.v2', 'agentConfig.v1', 'engines.v1', 'chat.images.v1'] as const
 
 export type BrokerFeature = (typeof BROKER_FEATURES)[number]
 

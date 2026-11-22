@@ -9,6 +9,7 @@ import {
 import {
   MAX_APPROVAL_REQUEST_BYTES,
   MAX_CHAT_DELTA_CHARS,
+  MAX_CHAT_IMAGES_PER_MESSAGE,
   MAX_CHAT_LIST_ITEMS,
   MAX_CHAT_TEXT_CHARS,
   MAX_PENDING_APPROVALS,
@@ -182,15 +183,31 @@ export const chatApprovalChoicesSchema = z
   .max(CHAT_APPROVAL_DECISIONS.length)
   .refine(choices => new Set(choices).size === choices.length, 'choices must not repeat')
 
-export const CHAT_ATTACHMENT_KINDS = ['file', 'selection'] as const
+/**
+ * 附件类型。`image` 需双方协商 `chat.images.v1`：未协商的对端只认识 file/selection，
+ * 发送端须用 downgradeChatEventImages 降级后再发。
+ */
+export const CHAT_ATTACHMENT_KINDS = ['file', 'selection', 'image'] as const
 
 export const chatAttachmentKindSchema = z.enum(CHAT_ATTACHMENT_KINDS)
+
+/** 图片附件允许的 MIME（四个引擎的公共子集）。 */
+export const CHAT_IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
+
+export const chatImageMimeTypeSchema = z.enum(CHAT_IMAGE_MIME_TYPES)
+
+export type ChatImageMimeType = z.infer<typeof chatImageMimeTypeSchema>
 
 export const CHAT_MESSAGE_ROLES = ['user', 'assistant'] as const
 
 export const chatMessageRoleSchema = z.enum(CHAT_MESSAGE_ROLES)
 
-/** 随消息附带的上下文引用（文件或代码选区）。 */
+/**
+ * 随消息附带的上下文引用（文件、代码选区或图片）。
+ *
+ * 图片不内联：Web 先经 fs.write* 把字节上传到设备，再以 `{kind:'image', path, mimeType}`
+ * 引用，避免 base64 撑爆 1 MiB 帧、jsonl 日志与快照。path 为设备上的绝对路径或 `~/` 开头。
+ */
 export const chatAttachmentSchema = z
   .object({
     kind: chatAttachmentKindSchema,
@@ -199,10 +216,70 @@ export const chatAttachmentSchema = z
     endLine: z.number().int().positive().optional(),
     /** 选区或文件内容摘要；完整内容由 agent-host 按 path 自行读取。 */
     text: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+    /** 仅 image：图片 MIME。 */
+    mimeType: chatImageMimeTypeSchema.optional(),
   })
   .strict()
+  .superRefine((attachment, ctx) => {
+    if (attachment.kind === 'image') {
+      if (attachment.mimeType === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['mimeType'], message: 'image attachment requires mimeType' })
+      }
+      if (!attachment.path.startsWith('/') && !attachment.path.startsWith('~/')) {
+        ctx.addIssue({ code: 'custom', path: ['path'], message: 'image path must be absolute or start with ~/' })
+      }
+      if (
+        attachment.startLine !== undefined ||
+        attachment.endLine !== undefined ||
+        attachment.text !== undefined
+      ) {
+        ctx.addIssue({ code: 'custom', message: 'image attachment must not carry lines or text' })
+      }
+    } else if (attachment.mimeType !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['mimeType'], message: 'mimeType is only allowed on image attachments' })
+    }
+  })
 
 export type ChatAttachment = z.infer<typeof chatAttachmentSchema>
+
+/** 是否含图片附件。 */
+export function hasImageAttachment(attachments: readonly ChatAttachment[] | undefined): boolean {
+  return attachments?.some(attachment => attachment.kind === 'image') ?? false
+}
+
+/** 把图片附件降级成旧端认识的 `{kind:'file', path}`；无图片时原样返回同一数组。 */
+export function downgradeImageAttachments(attachments: ChatAttachment[]): ChatAttachment[] {
+  if (!hasImageAttachment(attachments)) return attachments
+  return attachments.map(attachment =>
+    attachment.kind === 'image' ? { kind: 'file', path: attachment.path } : attachment,
+  )
+}
+
+function downgradeMessageImages(message: ChatMessage): ChatMessage {
+  if (message.attachments === undefined || !hasImageAttachment(message.attachments)) return message
+  return { ...message, attachments: downgradeImageAttachments(message.attachments) }
+}
+
+/**
+ * 给未协商 `chat.images.v1` 的对端（旧 gateway / 旧 Web）降级事件：message 与 snapshot
+ * 里的图片附件改为 file 附件。无图片时原样返回同一对象。
+ */
+export function downgradeChatEventImages(event: ChatEvent): ChatEvent {
+  if (event.type === 'message') {
+    const message = downgradeMessageImages(event.message)
+    return message === event.message ? event : { ...event, message }
+  }
+  if (event.type === 'snapshot') {
+    let changed = false
+    const messages = event.messages.map(message => {
+      const next = downgradeMessageImages(message)
+      if (next !== message) changed = true
+      return next
+    })
+    return changed ? { ...event, messages } : event
+  }
+  return event
+}
 
 /** 完整消息（回放与快照共用）；内容超长时由 agent-host 截断后放入摘要。 */
 export const chatMessageSchema = z
@@ -527,13 +604,34 @@ export const chatListResponseSchema = z
   })
   .strict()
 
-export const chatSendBodySchema = z
+/** 不含联合级校验的对象形状，供 UI 侧 extend deviceId 后再套 validateChatSendBody。 */
+export const chatSendBodyObjectSchema = z
   .object({
     chatId: chatIdSchema,
-    text: z.string().min(1).max(MAX_CHAT_TEXT_CHARS),
+    /** 可为空串，但此时必须至少带一张图片（纯图片消息）。 */
+    text: z.string().max(MAX_CHAT_TEXT_CHARS),
     attachments: z.array(chatAttachmentSchema).max(32).optional(),
   })
   .strict()
+
+export function validateChatSendBody(
+  body: { text: string; attachments?: ChatAttachment[] | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  const images = body.attachments?.filter(attachment => attachment.kind === 'image').length ?? 0
+  if (body.text.length === 0 && images === 0) {
+    ctx.addIssue({ code: 'custom', path: ['text'], message: 'text must not be empty without images' })
+  }
+  if (images > MAX_CHAT_IMAGES_PER_MESSAGE) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['attachments'],
+      message: `at most ${MAX_CHAT_IMAGES_PER_MESSAGE} images per message`,
+    })
+  }
+}
+
+export const chatSendBodySchema = chatSendBodyObjectSchema.superRefine(validateChatSendBody)
 
 export const chatInterruptBodySchema = z.object({ chatId: chatIdSchema }).strict()
 

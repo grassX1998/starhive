@@ -3,10 +3,18 @@ import type {
   ChatEngine,
   ChatMode,
 } from '@starhive/protocol'
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
 
 import { CHAT_MODE_LABELS, CHAT_UI, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
+import { imagesFromClipboard, type PendingChatImage } from './chatImages'
 
 export interface ComposerModeOption {
   value: ChatMode
@@ -23,6 +31,10 @@ export interface ChatComposerProps {
   attachments: readonly ChatAttachment[]
   onAttach: () => void
   onRemoveAttachment: (index: number) => void
+  /** 待发送的粘贴图片；省略表示不支持图片。 */
+  images?: readonly PendingChatImage[]
+  onPasteImages?: (files: File[]) => void
+  onRemoveImage?: (id: string) => void
   onSend: (text: string) => void
   onInterrupt: () => void
   onSetMode: (mode: ChatMode) => void
@@ -47,7 +59,11 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const options = modeOptions(props.engine, props.modes)
   const offline = !props.connectionOpen || !props.deviceOnline
-  const canSend = !props.busy && !offline && text.trim() !== ''
+  const images = props.images ?? []
+  const uploading = images.some(image => image.status === 'uploading')
+  const readyImages = images.filter(image => image.status === 'ready').length
+  const canSend =
+    !props.busy && !offline && !uploading && (text.trim() !== '' || readyImages > 0)
 
   useEffect(() => {
     const node = textareaRef.current
@@ -58,9 +74,17 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
 
   const submit = (): void => {
     const value = text.trim()
-    if (!canSend || value === '') return
+    if (!canSend) return
     props.onSend(value)
     setText('')
+  }
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
+    if (props.onPasteImages === undefined) return
+    const files = imagesFromClipboard(event.clipboardData)
+    if (files.length === 0) return
+    event.preventDefault()
+    props.onPasteImages(files)
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -73,6 +97,41 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
 
   return (
     <div className="ccomposer">
+      {images.length === 0 ? null : (
+        <div className="cimages">
+          {images.map(image => (
+            <span
+              className={`cimage ${image.status}`}
+              key={image.id}
+              title={image.error ?? (image.status === 'uploading' ? CHAT_UI.imageUploading : image.name)}
+            >
+              {image.previewUrl === undefined ? (
+                <Icon name="image" />
+              ) : (
+                <img src={image.previewUrl} alt={image.name} />
+              )}
+              {image.status === 'uploading' ? (
+                <span className="cimage-state" role="status" aria-label={CHAT_UI.imageUploading}>
+                  <span className="spin" aria-hidden="true" />
+                </span>
+              ) : null}
+              {image.status === 'error' ? (
+                <span className="cimage-state" role="alert" aria-label={image.error}>
+                  <Icon name="alert" />
+                </span>
+              ) : null}
+              <button
+                type="button"
+                className="ib x"
+                aria-label={CHAT_UI.removeImage}
+                onClick={() => props.onRemoveImage?.(image.id)}
+              >
+                <Icon name="x" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       {props.attachments.length === 0 ? null : (
         <div className="cchips">
           {props.attachments.map((attachment, index) => (
@@ -102,6 +161,7 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
           disabled={offline}
           onChange={event => setText(event.target.value)}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
         />
       </div>
       <div className="cbar">
@@ -148,6 +208,7 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
           <button
             type="button"
             className="btn sm pri"
+            title={uploading ? CHAT_UI.imageWaitUpload : undefined}
             disabled={!canSend}
             onClick={submit}
           >

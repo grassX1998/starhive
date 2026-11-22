@@ -139,6 +139,58 @@ describe('ChatComposer', () => {
     expect(screen.getByRole('textbox')).toBeDisabled()
     expect(screen.getByRole('button', { name: CHAT_UI.send })).toBeDisabled()
   })
+
+  function clipboard(files: File[], text = ''): Partial<DataTransfer> {
+    return {
+      getData: (type: string) => (type === 'text/plain' ? text : ''),
+      items: files.map(file => ({ kind: 'file', type: file.type, getAsFile: () => file })) as unknown as DataTransferItemList,
+      files: files as unknown as FileList,
+    }
+  }
+
+  it('粘贴图片交给 onPasteImages 并阻止默认粘贴；带纯文本时按文本粘贴', () => {
+    const onPasteImages = vi.fn()
+    renderComposer({ onPasteImages, images: [] })
+    const input = screen.getByRole('textbox')
+    const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', { type: 'image/png' })
+
+    const imagePaste = fireEvent.paste(input, { clipboardData: clipboard([png]) })
+    expect(imagePaste).toBe(false)
+    expect(onPasteImages).toHaveBeenCalledWith([png])
+
+    onPasteImages.mockClear()
+    const textPaste = fireEvent.paste(input, { clipboardData: clipboard([png], '表格文字') })
+    expect(textPaste).toBe(true)
+    expect(onPasteImages).not.toHaveBeenCalled()
+  })
+
+  it('已上传图片可单独发送；上传中禁止发送；可移除图片', () => {
+    const onRemoveImage = vi.fn()
+    const uploading = renderComposer({
+      images: [{ id: 'img-1', name: 'a.png', status: 'uploading' }],
+      onRemoveImage,
+    })
+    expect(screen.getByRole('button', { name: CHAT_UI.send })).toBeDisabled()
+    expect(screen.getByRole('status', { name: CHAT_UI.imageUploading })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.removeImage }))
+    expect(onRemoveImage).toHaveBeenCalledWith('img-1')
+    expect(uploading.onSend).not.toHaveBeenCalled()
+  })
+
+  it('只有已上传图片、没有文字时也能发送（发送空文本）', () => {
+    const props = renderComposer({
+      images: [
+        {
+          id: 'img-1',
+          name: 'a.png',
+          status: 'ready',
+          attachment: { kind: 'image', path: '/h/a.png', mimeType: 'image/png' },
+        },
+      ],
+    })
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.send }))
+    expect(props.onSend).toHaveBeenCalledWith('')
+  })
 })
 
 describe('ChatView / MessageList', () => {
@@ -164,6 +216,26 @@ describe('ChatView / MessageList', () => {
     )
     expect(screen.getByText(CHAT_UI.reconnectBar)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: CHAT_UI.approvalChoices.once })).toBeDisabled()
+  })
+
+  it('用户消息里的图片按路径加载缩略图，纯图片消息不渲染空气泡', async () => {
+    const loadImage = vi.fn().mockResolvedValue('blob:preview-1')
+    const { container } = render(
+      <MessageList
+        loadImage={loadImage}
+        items={[
+          {
+            kind: 'user',
+            id: 'user-1',
+            text: '',
+            attachments: [{ kind: 'image', path: '/h/.cache/a.png', mimeType: 'image/png' }],
+          },
+        ]}
+      />,
+    )
+    expect(loadImage).toHaveBeenCalledWith('/h/.cache/a.png', 'image/png')
+    expect(await screen.findByRole('img', { name: 'a.png' })).toHaveAttribute('src', 'blob:preview-1')
+    expect(container.querySelector('.cbubble')).toBeNull()
   })
 
   it('用户卡片显示引用芯片，工具卡默认折叠单行', () => {

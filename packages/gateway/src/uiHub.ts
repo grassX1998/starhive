@@ -4,7 +4,9 @@ import type { RawData, WebSocket } from 'ws'
 
 import {
   decodeTerminalFrame,
+  downgradeChatEventImages,
   encodeTerminalFrame,
+  hasImageAttachment,
   isUiOpFrom,
   MAX_WS_BUFFERED_BYTES,
   parseUiFrame,
@@ -15,6 +17,8 @@ import {
   type BrokerReqBody,
   type BrokerReqOp,
   type BrokerResBody,
+  type ChatAttachment,
+  type ChatEvent,
   type DeviceCap,
   type DeviceSummary,
   type EngineStatusMap,
@@ -35,6 +39,11 @@ import type { BrokerConfig } from './config.js'
 import { asProtocolError, type Logger } from './types.js'
 
 const WS_OPEN = 1
+
+/** 未协商 chat.images.v1 的旧 Web 只认识 file/selection 附件：图片降级成 file。 */
+function chatEventFor(conn: { features: ReadonlySet<string> }, event: ChatEvent): ChatEvent {
+  return conn.features.has('chat.images.v1') ? event : downgradeChatEventImages(event)
+}
 
 export interface UiHubDeps {
   brokerHub: BrokerHub
@@ -303,7 +312,7 @@ export class UiHub {
         deviceId,
         chatId: body.chatId,
         seq: body.seq,
-        event: body.event,
+        event: chatEventFor(owner, body.event),
         subscriptionId: body.subscriptionId,
       })
       return
@@ -315,7 +324,7 @@ export class UiHub {
         deviceId,
         chatId: body.chatId,
         seq: body.seq,
-        event: body.event,
+        event: chatEventFor(conn, body.event),
       })
     }
   }
@@ -616,6 +625,18 @@ export class UiHub {
         const { deviceId, ...body } = frame.body as unknown as {
           deviceId: string
           [field: string]: unknown
+        }
+        // 图片附件只转给协商了 chat.images.v1 的 broker；旧 broker 会按 strict schema 拒绝。
+        if (
+          frame.op === 'chat.send' &&
+          hasImageAttachment((body as { attachments?: ChatAttachment[] }).attachments) &&
+          this.deps.brokerHub.isOnline(deviceId) &&
+          !this.deps.brokerHub.hasFeature(deviceId, 'chat.images.v1')
+        ) {
+          throw protocolError(
+            'UNSUPPORTED_BY_DEVICE',
+            `device ${deviceId} does not support image attachments (broker too old)`,
+          )
         }
         const result = await this.forwardOp(
           deviceId,

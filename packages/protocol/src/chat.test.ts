@@ -6,8 +6,13 @@ import {
   HOST_PROTO,
   MAX_APPROVAL_REQUEST_BYTES,
   MAX_CHAT_DELTA_CHARS,
+  MAX_CHAT_IMAGES_PER_MESSAGE,
   MAX_PENDING_APPROVALS,
   chatApprovalRequestEventSchema,
+  chatAttachmentSchema,
+  chatSendBodySchema,
+  downgradeChatEventImages,
+  uiChatSendBodySchema,
   chatApprovalResponseEventSchema,
   chatCreateBodySchema,
   chatEventBodySchema,
@@ -591,5 +596,77 @@ describe('snapshot 与订阅响应', () => {
       chatSubscribeResponseSchema.safeParse({ subscriptionId: 'sub-1', summary, replayTo: -1 })
         .success,
     ).toBe(false)
+  })
+})
+
+describe('图片附件（chat.images.v1）', () => {
+  const image = { kind: 'image', path: '/home/user/.cache/starhive/chat-images/a.png', mimeType: 'image/png' }
+
+  it('chat.send 接受图片附件，且纯图片消息允许空文本', () => {
+    expect(chatSendBodySchema.safeParse({ chatId, text: '看图', attachments: [image] }).success).toBe(true)
+    expect(chatSendBodySchema.safeParse({ chatId, text: '', attachments: [image] }).success).toBe(true)
+    expect(
+      chatSendBodySchema.safeParse({ chatId, text: '', attachments: [{ ...image, path: '~/a.png' }] })
+        .success,
+    ).toBe(true)
+    expect(
+      uiChatSendBodySchema.safeParse({ deviceId: 'dev-1', chatId, text: '', attachments: [image] }).success,
+    ).toBe(true)
+  })
+
+  it('无图片时文本仍不得为空；图片数量有上限', () => {
+    expect(chatSendBodySchema.safeParse({ chatId, text: '' }).success).toBe(false)
+    expect(
+      chatSendBodySchema.safeParse({ chatId, text: '', attachments: [{ kind: 'file', path: 'a.ts' }] })
+        .success,
+    ).toBe(false)
+    expect(
+      uiChatSendBodySchema.safeParse({ deviceId: 'dev-1', chatId, text: '' }).success,
+    ).toBe(false)
+    const many = Array.from({ length: MAX_CHAT_IMAGES_PER_MESSAGE + 1 }, () => image)
+    expect(chatSendBodySchema.safeParse({ chatId, text: 'x', attachments: many }).success).toBe(false)
+  })
+
+  it('图片附件必须带 mimeType 与绝对路径，且不得带行号/文本；非图片不得带 mimeType', () => {
+    const { mimeType: _omit, ...noMime } = image
+    expect(chatAttachmentSchema.safeParse(noMime).success).toBe(false)
+    expect(chatAttachmentSchema.safeParse({ ...image, path: 'rel/a.png' }).success).toBe(false)
+    expect(chatAttachmentSchema.safeParse({ ...image, mimeType: 'image/svg+xml' }).success).toBe(false)
+    expect(chatAttachmentSchema.safeParse({ ...image, startLine: 1 }).success).toBe(false)
+    expect(chatAttachmentSchema.safeParse({ ...image, text: 'x' }).success).toBe(false)
+    expect(
+      chatAttachmentSchema.safeParse({ kind: 'file', path: 'a.png', mimeType: 'image/png' }).success,
+    ).toBe(false)
+  })
+
+  it('downgradeChatEventImages 把 message/snapshot 里的图片降级为 file，其余原样返回', () => {
+    const message = { role: 'user', text: '', at, attachments: [image, { kind: 'file', path: 'a.ts' }] } as const
+    const event = chatEventSchema.parse({ type: 'message', message })
+    const downgraded = downgradeChatEventImages(event)
+    expect(downgraded).toEqual({
+      type: 'message',
+      message: { ...message, attachments: [{ kind: 'file', path: image.path }, { kind: 'file', path: 'a.ts' }] },
+    })
+    // 降级结果不含任何新字段/新枚举，旧 schema（只认 file/selection）可解析。
+    expect(JSON.stringify(downgraded)).not.toContain('"kind":"image"')
+    expect(JSON.stringify(downgraded)).not.toContain('mimeType')
+
+    const snapshot = chatEventSchema.parse({
+      type: 'snapshot',
+      baseSeq: 3,
+      messages: [message],
+      pending: [],
+      turnState: 'idle',
+      mode: 'bypassPermissions',
+      truncated: false,
+    })
+    const downgradedSnapshot = downgradeChatEventImages(snapshot)
+    expect(downgradedSnapshot.type === 'snapshot' && downgradedSnapshot.messages[0]?.attachments).toEqual([
+      { kind: 'file', path: image.path },
+      { kind: 'file', path: 'a.ts' },
+    ])
+
+    const plain = chatEventSchema.parse({ type: 'message', message: { role: 'user', text: 'hi', at } })
+    expect(downgradeChatEventImages(plain)).toBe(plain)
   })
 })

@@ -163,13 +163,21 @@ class ClaudeEngineAdapter implements EngineAdapter {
     if (this.child === null) throw new Error('claude adapter is not started')
     if (this.activeTurn !== null) throw new Error('claude adapter already has an active turn')
 
+    // 图片以 base64 content block 内联（stream-json 的 user message 即 Anthropic MessageParam）。
+    const images = await readImageBlocks(attachments)
+    if (this.closed) throw new Error('claude adapter is closed')
+    if (this.activeTurn !== null) throw new Error('claude adapter already has an active turn')
+
     const turnId = `turn-${++this.turnCounter}`
     this.activeTurn = { id: turnId }
     this.interruptRequested = false
     const composed = composeUserText(text, attachments)
+    const content: unknown[] = [...images]
+    // API 拒绝空 text block；纯图片消息只发图片。
+    if (composed.length > 0) content.push({ type: 'text', text: composed })
     const frame = {
       type: 'user',
-      message: { role: 'user', content: [{ type: 'text', text: composed }] },
+      message: { role: 'user', content },
       parent_tool_use_id: null,
       session_id: this.sessionId ?? '',
     }
@@ -715,7 +723,21 @@ function buildArgs(options: EngineStartOptions, runtime: EngineRuntime): string[
   return args
 }
 
-function composeUserText(text: string, attachments: ChatAttachment[]): string {
+async function readImageBlocks(attachments: ChatAttachment[]): Promise<unknown[]> {
+  const blocks: unknown[] = []
+  for (const attachment of attachments) {
+    if (attachment.kind !== 'image' || attachment.mimeType === undefined) continue
+    const data = await readFile(attachment.path)
+    blocks.push({
+      type: 'image',
+      source: { type: 'base64', media_type: attachment.mimeType, data: data.toString('base64') },
+    })
+  }
+  return blocks
+}
+
+function composeUserText(text: string, allAttachments: ChatAttachment[]): string {
+  const attachments = allAttachments.filter(attachment => attachment.kind !== 'image')
   if (attachments.length === 0) return text
   const blocks = attachments.map(attachment => {
     const label = attachment.kind === 'selection' ? '选区' : '文件'

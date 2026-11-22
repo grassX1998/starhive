@@ -13,6 +13,7 @@ import { Icon } from '../../icons'
 import { pendingApprovals, recentlyExpiredApproval, type ChatState } from '../../state/chatStore'
 import { ApprovalBar } from './ApprovalBar'
 import { ChatComposer } from './ChatComposer'
+import type { PendingChatImage } from './chatImages'
 import { MessageList } from './MessageList'
 
 export interface ChatViewProps {
@@ -24,6 +25,12 @@ export interface ChatViewProps {
   /** 曾经断线、现已重连但仍在对账。 */
   reconnected?: boolean
   attachments: readonly ChatAttachment[]
+  /** 待发送的粘贴图片；省略时输入区不接收图片粘贴。 */
+  images?: readonly PendingChatImage[]
+  onPasteImages?: (files: File[]) => void
+  onRemoveImage?: (id: string) => void
+  /** 按设备路径加载历史消息里的图片（返回可用作 img src 的 URL）。 */
+  loadImage?: (path: string, mimeType: string) => Promise<string>
   submittingApproval: string | null
   onAttach: () => void
   onRemoveAttachment: (index: number) => void
@@ -107,7 +114,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
             <p>{CHAT_UI.placeholder(KIND_LABEL[state.engine])}</p>
           </div>
         ) : (
-          <MessageList items={state.items} onOpenDiff={props.onOpenDiff} />
+          <MessageList items={state.items} onOpenDiff={props.onOpenDiff} loadImage={props.loadImage} />
         )}
         {busy && state.items.length === 0 ? (
           <div className="cthinking">
@@ -134,6 +141,9 @@ export function ChatView(props: ChatViewProps): ReactNode {
         attachments={props.attachments}
         onAttach={props.onAttach}
         onRemoveAttachment={props.onRemoveAttachment}
+        images={props.images}
+        onPasteImages={props.onPasteImages}
+        onRemoveImage={props.onRemoveImage}
         onSend={props.onSend}
         onInterrupt={props.onInterrupt}
         onSetMode={props.onSetMode}

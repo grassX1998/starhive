@@ -32,6 +32,7 @@ import {
   type AdapterApprovalEvent,
   type HostLockFile,
 } from './approvals.js'
+import { prepareImageAttachments } from './images.js'
 import type {
   AdapterEvent,
   EngineAdapter,
@@ -762,7 +763,11 @@ class AgentHostRuntime {
     if (this.state !== null && this.state.turnState === 'running') {
       throw new ChatOpError('CHAT_BUSY', '对话正在生成中')
     }
-    const { text, attachments } = parsed.data
+    const { text } = parsed.data
+    const attachments =
+      parsed.data.attachments === undefined
+        ? undefined
+        : await prepareImageAttachments(parsed.data.attachments)
     const message: ChatMessage = {
       role: 'user',
       text,
