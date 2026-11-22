@@ -123,6 +123,8 @@ export interface ProjectFilesApi {
 
   entries: Record<string, FsEntry[] | undefined>
   expanded: Record<string, boolean>
+  /** 已加载目录里出现过的文件路径，供对话输入区 @ 提及补全。 */
+  knownFilePaths: () => string[]
   loadDir: (path: string, reportError: boolean) => Promise<void>
   toggleDir: (path: string) => void
   gitKinds: Record<string, string>
@@ -823,6 +825,21 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
     [addWatch, connection, connectionOpen, deviceId, hasFs],
   )
 
+  const knownFilePaths = useCallback((): string[] => {
+    const paths = new Set<string>()
+    const join = (dir: string, name: string): string =>
+      dir.endsWith('/') ? `${dir}${name}` : `${dir}/${name}`
+    for (const [dir, list] of Object.entries(entriesRef.current)) {
+      for (const entry of list ?? []) {
+        if (entry.type === 'file') paths.add(join(dir, entry.name))
+      }
+    }
+    for (const doc of docsRef.current) {
+      if (doc.kind === 'file') paths.add(doc.path)
+    }
+    return [...paths]
+  }, [])
+
   return useMemo<ProjectFilesApi>(
     () => ({
       hasFs,
@@ -831,6 +848,7 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
       setView,
       entries,
       expanded,
+      knownFilePaths,
       loadDir,
       toggleDir,
       gitKinds,
@@ -886,6 +904,7 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
       hasDirty,
       hasFs,
       hasGit,
+      knownFilePaths,
       loadDir,
       onGitStatus,
       openDiff,

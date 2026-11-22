@@ -36,6 +36,7 @@ function makeConnection(chats: ChatSummary[]) {
     })),
     unsubscribeChat: vi.fn(async () => undefined),
     sendChat: vi.fn(async () => undefined),
+    sendChatV3: vi.fn(async () => undefined),
     interruptChat: vi.fn(async () => undefined),
     approveChat: vi.fn(async () => undefined),
     setChatMode: vi.fn(async () => undefined),
@@ -309,7 +310,16 @@ describe('ChatColumn：对话列', () => {
     fireEvent.change(input, { target: { value: '/mcp' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(screen.queryByRole('dialog', { name: CHAT_UI.sheetMcpTitle })).not.toBeInTheDocument()
-    await waitFor(() => expect(connection.sendChat).toHaveBeenCalledWith('d-1', mine.chatId, '/mcp', []))
+    await waitFor(() =>
+      expect(connection.sendChatV3).toHaveBeenCalledWith(
+        'd-1',
+        mine.chatId,
+        expect.objectContaining({
+          input: { kind: 'prompt', text: '/mcp' },
+          clientMessageId: expect.any(String),
+        }),
+      ),
+    )
   })
 
   it('旧 hub 不认识 catalog（BAD_REQUEST）时也整套隐藏 v3 UI', async () => {

@@ -10,6 +10,7 @@ import type {
   EngineUseMap,
   McpServer,
   McpTransport,
+  ModelEntry,
   Skill,
   Subagent,
 } from '@starhive/protocol'
@@ -57,6 +58,7 @@ import {
   withInstructionEngineAppend,
   withInstructions,
   withItemField,
+  withModelCatalog,
   withModelField,
   withNewItem,
   withOnlyDevice,
@@ -248,6 +250,146 @@ function setModelField(ctx: AgentPanelContext, field: string, value: unknown): v
 
 function resetModelField(ctx: AgentPanelContext, field: string): void {
   ctx.patch(draft => withoutOverrideField(draft, ctx.scope, 'model', field))
+}
+
+function modelList(value: string | undefined): string[] | undefined {
+  if (value === undefined) return undefined
+  const list = value
+    .split(',')
+    .map(item => item.trim())
+    .filter(item => item !== '')
+  return list.length === 0 ? undefined : list
+}
+
+/** agentConfig.v2：可选模型目录；只在全局维护，设备范围只改默认模型。 */
+function ModelCatalogSection({ ctx }: { ctx: AgentPanelContext }): ReactNode {
+  const editable = ctx.canWrite && isGlobalScope(ctx.scope)
+  const models = ctx.config.model.models ?? {}
+  return (
+    <>
+      <div className="sect">
+        {AGENT_UI.model.catalogTitle}
+        <span className="grow" />
+      </div>
+      <p className="lead">{AGENT_UI.model.catalogLead}</p>
+      {ENGINES.map(engine => {
+        const entries = models[engine] ?? []
+        const ids = entries.map(entry => entry.id)
+        const duplicates = new Set(ids.filter((id, index) => id !== '' && ids.indexOf(id) !== index))
+        const update = (next: readonly ModelEntry[]): void => {
+          ctx.patch(draft => withModelCatalog(draft, engine, next))
+        }
+        const patchEntry = (index: number, patch: Partial<ModelEntry>): void => {
+          update(entries.map((entry, cursor) => (cursor === index ? { ...entry, ...patch } : entry)))
+        }
+        return (
+          <div key={engine} className="sect-card">
+            <div className="sect">
+              <Icon name={engine} />
+              {ENGINE_LABEL[engine]}
+              <span className="grow" />
+              <button
+                type="button"
+                className="btn sm"
+                disabled={!editable}
+                onClick={() => update([...entries, { id: '' }])}
+              >
+                {AGENT_UI.model.catalogAdd(ENGINE_LABEL[engine])}
+              </button>
+            </div>
+            {entries.length === 0 ? (
+              <p className="lead muted">{AGENT_UI.model.catalogEmpty}</p>
+            ) : (
+              entries.map((entry, index) => (
+                <FieldRow
+                  key={`${engine}-${index}`}
+                  label={
+                    duplicates.has(entry.id) ? (
+                      <span style={{ color: 'var(--err)' }}>{AGENT_UI.model.catalogDuplicate}</span>
+                    ) : (
+                      entry.label ?? entry.id
+                    )
+                  }
+                >
+                  <div className="catalog-row">
+                    <input
+                      className="inp mono"
+                      aria-label={`${ENGINE_LABEL[engine]} ${AGENT_UI.model.catalogId}`}
+                      placeholder={AGENT_UI.model.catalogIdPlaceholder}
+                      value={entry.id}
+                      disabled={!editable}
+                      onChange={event => patchEntry(index, { id: event.target.value })}
+                    />
+                    <input
+                      className="inp"
+                      aria-label={`${ENGINE_LABEL[engine]} ${AGENT_UI.model.catalogLabel}`}
+                      placeholder={AGENT_UI.model.catalogLabelPlaceholder}
+                      value={entry.label ?? ''}
+                      disabled={!editable}
+                      onChange={event =>
+                        patchEntry(index, event.target.value === '' ? { label: undefined } : { label: event.target.value })
+                      }
+                    />
+                    <input
+                      className="inp mono"
+                      aria-label={`${ENGINE_LABEL[engine]} ${AGENT_UI.model.catalogVariants}`}
+                      placeholder={AGENT_UI.model.catalogVariantsHint}
+                      value={(entry.variants ?? []).join(',')}
+                      disabled={!editable}
+                      onChange={event => patchEntry(index, { variants: modelList(event.target.value) })}
+                    />
+                    <input
+                      className="inp mono"
+                      aria-label={`${ENGINE_LABEL[engine]} ${AGENT_UI.model.catalogEfforts}`}
+                      placeholder={AGENT_UI.model.catalogEffortsHint}
+                      value={(entry.efforts ?? []).join(',')}
+                      disabled={!editable}
+                      onChange={event => patchEntry(index, { efforts: modelList(event.target.value) })}
+                    />
+                    <input
+                      className="inp mono"
+                      aria-label={`${ENGINE_LABEL[engine]} ${AGENT_UI.model.catalogContext}`}
+                      placeholder={AGENT_UI.model.catalogContextPlaceholder}
+                      value={entry.contextWindow === undefined ? '' : String(entry.contextWindow)}
+                      disabled={!editable}
+                      onChange={event => {
+                        const value = Number(event.target.value)
+                        patchEntry(index, {
+                          contextWindow:
+                            event.target.value === '' || !Number.isFinite(value) || value <= 0
+                              ? undefined
+                              : Math.round(value),
+                        })
+                      }}
+                    />
+                    <label className="small">
+                      <input
+                        type="checkbox"
+                        checked={entry.thinking === true}
+                        disabled={!editable}
+                        onChange={event =>
+                          patchEntry(index, event.target.checked ? { thinking: true } : { thinking: undefined })
+                        }
+                      />
+                      {AGENT_UI.model.catalogThinking}
+                    </label>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={!editable}
+                      onClick={() => update(entries.filter((_, cursor) => cursor !== index))}
+                    >
+                      {AGENT_UI.model.catalogRemove}
+                    </button>
+                  </div>
+                </FieldRow>
+              ))
+            )}
+          </div>
+        )
+      })}
+    </>
+  )
 }
 
 export function ModelPanel(ctx: AgentPanelContext): ReactNode {
@@ -482,6 +624,7 @@ export function ModelPanel(ctx: AgentPanelContext): ReactNode {
           />
         </FieldRow>
       ))}
+      <ModelCatalogSection ctx={ctx} />
     </>
   )
 }

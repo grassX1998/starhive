@@ -7,6 +7,9 @@ import type {
   ChatErrorKind,
   ChatMode,
   ChatModelState,
+  ChatQueueItem,
+  ChatQuestionRequestEvent,
+  ChatQuestionStatus,
   ChatSnapshotEventV3,
   ChatStreamEvent,
   ChatSummary,
@@ -34,6 +37,15 @@ export type ChatApprovalState = {
   status: 'pending' | 'decided' | 'expired'
   decision?: ChatApprovalDecision
   by?: 'user' | 'host'
+  /** chat.v3：结果说明（如提案底稿变化时 host 写的「文件已变化」）。 */
+  note?: string
+}
+
+/** chat.v3 问题请求：已回答/取消后仍保留摘要，便于消息流展示记录。 */
+export type ChatQuestionState = {
+  request: ChatQuestionRequestEvent
+  status: 'pending' | ChatQuestionStatus
+  summary?: string
 }
 
 export type ChatUserItem = {
@@ -42,6 +54,8 @@ export type ChatUserItem = {
   text: string
   at?: string
   attachments?: ChatAttachment[]
+  /** chat.v3：本地发送时生成的 UUID；host 回显同一条消息时原样带回。 */
+  clientMessageId?: string
   /** 本地先渲染的用户消息；收到同文事件后转为最终态。 */
   optimistic?: boolean
 }
@@ -116,6 +130,16 @@ export type ChatCompactionItem = {
   preTokens?: number
 }
 
+/** chat.v3：问题处理后的可展开记录（“你回答了 N 个问题”）。 */
+export type ChatAnsweredItem = {
+  kind: 'answered'
+  id: string
+  requestId: string
+  status: ChatQuestionStatus
+  summary?: string
+  questions: { header?: string; question: string }[]
+}
+
 export type ChatItem =
   | ChatUserItem
   | ChatAssistantItem
@@ -124,6 +148,7 @@ export type ChatItem =
   | ChatDiffItem
   | ChatNoticeItem
   | ChatCompactionItem
+  | ChatAnsweredItem
 
 export interface ChatState {
   deviceId: string
@@ -145,6 +170,10 @@ export interface ChatState {
   todo?: ChatTodoState
   usage?: ChatUsageState
   model?: ChatModelState
+  /** chat.v3：待回答的问题请求；回答后保留结果摘要。 */
+  questions?: ChatQuestionState[]
+  /** chat.v3：待发送队列；每次 queue 事件全量替换。 */
+  queue?: ChatQueueItem[]
 }
 
 export interface ChatInit {
@@ -160,7 +189,7 @@ export type ChatAction =
   | { type: 'reset'; init: ChatInit }
   | { type: 'summary'; summary: ChatSummary }
   | { type: 'event'; seq: number; event: ChatStreamEvent }
-  | { type: 'send'; text: string; attachments?: ChatAttachment[]; at?: string }
+  | { type: 'send'; text: string; attachments?: ChatAttachment[]; at?: string; clientMessageId?: string }
   | { type: 'local-notice'; tone: 'warn' | 'info' | 'error'; text: string }
   | { type: 'clear-error' }
 
@@ -393,6 +422,7 @@ function resolveApproval(
     status: event.status,
     ...(event.decision === undefined ? {} : { decision: event.decision }),
     by: event.by,
+    ...(event.note === undefined ? {} : { note: event.note }),
   }
   const resolved: ChatState = { ...state, approvals }
   // 「已失效」由审批条统一呈现（不当作拒绝），事件流里不再重复插一条提示。
@@ -420,12 +450,19 @@ function applyMessage(
     for (let cursor = state.items.length - 1; cursor >= 0; cursor -= 1) {
       const item = state.items[cursor]
       if (item === undefined) continue
-      if (item.kind === 'user' && item.optimistic === true && item.text === message.text) {
+      if (
+        item.kind === 'user' &&
+        item.optimistic === true &&
+        ((message.clientMessageId !== undefined &&
+          item.clientMessageId === message.clientMessageId) ||
+          (message.clientMessageId === undefined && item.text === message.text))
+      ) {
         const items = [...state.items]
         items[cursor] = {
           ...item,
           at: message.at,
           optimistic: false,
+          ...(message.clientMessageId === undefined ? {} : { clientMessageId: message.clientMessageId }),
           ...(message.attachments === undefined ? {} : { attachments: message.attachments }),
         }
         return { ...state, items }
@@ -438,6 +475,7 @@ function applyMessage(
       id,
       text: message.text,
       at: message.at,
+      ...(message.clientMessageId === undefined ? {} : { clientMessageId: message.clientMessageId }),
       ...(message.attachments === undefined ? {} : { attachments: message.attachments }),
     }
     return pushItem(state, item, next)
@@ -495,16 +533,23 @@ function applySnapshot(
     nextItemId += 1
   }
 
-  // v3 快照携带 todo/usage/model/questions；v2 快照没有这些字段，按全量状态清空。
+  // v3 快照携带 todo/usage/model/queue/questions；v2 快照没有这些字段，按全量状态清空。
   const v3 = event as typeof event &
-    Partial<Pick<ChatSnapshotEventV3, 'todo' | 'usage' | 'model' | 'questions'>>
-  const supportedPending = event.pending.filter(isGenericApprovalRequest)
+    Partial<Pick<ChatSnapshotEventV3, 'todo' | 'usage' | 'model' | 'questions' | 'queue'>>
+  // 计划审阅留到第三批：仍只给不可操作提示，不进入审批卡片。
+  const retainedPending = event.pending.filter(request => request.kind !== 'plan')
   const unsupportedInteractions =
-    event.pending.length - supportedPending.length + (v3.questions?.length ?? 0)
+    event.pending.length - retainedPending.length
+  // 已回答记录是本地摘要，快照不携带；重连时保留在消息流里。
+  for (const item of state.items) {
+    if (item.kind !== 'answered') continue
+    items.push({ ...item, id: `answered-${nextItemId}` })
+    nextItemId += 1
+  }
   let next: ChatState = {
     ...state,
     items,
-    approvals: supportedPending.map(request => ({ request, status: 'pending' })),
+    approvals: retainedPending.map(request => ({ request, status: 'pending' })),
     turnState: event.turnState,
     mode: event.mode,
     truncated: event.truncated,
@@ -514,6 +559,8 @@ function applySnapshot(
     todo: v3.todo,
     usage: v3.usage,
     model: v3.model,
+    queue: v3.queue?.items,
+    questions: v3.questions?.map(request => ({ request, status: 'pending' })),
   }
   if (event.truncated) next = appendNotice(next, 'info', CHAT_UI.historyTruncated)
   if (event.draft?.truncated === true) next = appendNotice(next, 'warn', CHAT_UI.draftTruncated)
@@ -567,6 +614,51 @@ function applyCompaction(
   )
 }
 
+function upsertQuestion(
+  state: ChatState,
+  request: ChatQuestionRequestEvent,
+): ChatState {
+  const questions = [...(state.questions ?? [])]
+  const index = questions.findIndex(entry => entry.request.requestId === request.requestId)
+  const entry: ChatQuestionState = { request, status: 'pending' }
+  if (index >= 0) questions[index] = entry
+  else questions.push(entry)
+  return { ...state, questions }
+}
+
+function resolveQuestion(
+  state: ChatState,
+  event: Extract<ChatStreamEvent, { type: 'question_res' }>,
+): ChatState {
+  const questions = [...(state.questions ?? [])]
+  const index = questions.findIndex(entry => entry.request.requestId === event.requestId)
+  if (index < 0) return state
+  const current = questions[index]!
+  questions[index] = {
+    ...current,
+    status: event.status,
+    ...(event.summary === undefined ? {} : { summary: event.summary }),
+  }
+  const { id, next } = itemId(state, 'answered')
+  const record: ChatAnsweredItem = {
+    kind: 'answered',
+    id,
+    requestId: event.requestId,
+    status: event.status,
+    ...(event.summary === undefined ? {} : { summary: event.summary }),
+    questions: current.request.questions.map(question => ({
+      ...(question.header === undefined ? {} : { header: question.header }),
+      question: question.question,
+    })),
+  }
+  return {
+    ...state,
+    questions,
+    nextItemId: next,
+    items: [...state.items, record],
+  }
+}
+
 function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
   switch (event.type) {
     case 'text_delta':
@@ -580,9 +672,25 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
     case 'file_diff':
       return upsertDiff(state, event)
     case 'approval_req':
-      return isGenericApprovalRequest(event) ? upsertApproval(state, event) : appendNotice(state, 'warn', CHAT_UI.unsupportedInteraction)
-    case 'approval_res':
-      return resolveApproval(state, event)
+      if (event.kind === 'plan') {
+        // 计划审阅留到第三批：不给出允许/拒绝按钮，只说明需要用更新后的界面。
+        return appendNotice(state, 'warn', CHAT_UI.unsupportedInteraction)
+      }
+      return isGenericApprovalRequest(event) || event.kind === 'edit'
+        ? upsertApproval(state, event)
+        : appendNotice(state, 'warn', CHAT_UI.unsupportedInteraction)
+    case 'approval_res': {
+      const resolved = resolveApproval(state, event)
+      if (
+        resolved !== state &&
+        event.status === 'expired' &&
+        event.note !== undefined &&
+        event.note.includes('文件已变化')
+      ) {
+        return appendNotice(resolved, 'warn', CHAT_UI.proposalFileChanged)
+      }
+      return resolved
+    }
     case 'tool_output':
       return applyToolOutput(state, event)
     case 'todo':
@@ -612,13 +720,14 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
     case 'compaction':
       return applyCompaction(state, event)
     case 'question_req':
-      // 问题卡留给第二批；先提示，绝不落到通用审批条。
-      return appendNotice(state, 'warn', CHAT_UI.unsupportedInteraction)
-    case 'catalog_changed':
-    case 'queue':
-    case 'revert_state':
+      return upsertQuestion(state, event)
     case 'question_res':
-      // 第一批只做只读状态展示；排队、回退、问题结果留给后续批次。
+      return resolveQuestion(state, event)
+    case 'queue':
+      return { ...state, queue: event.items }
+    case 'catalog_changed':
+    case 'revert_state':
+      // 回退状态留给后续批次；catalog_changed 由订阅方重新拉取目录。
       return state
     case 'turn_state': {
       const next = finalizeDrafts({
@@ -690,6 +799,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           text: action.text,
           ...(action.at === undefined ? {} : { at: action.at }),
           ...(action.attachments === undefined ? {} : { attachments: action.attachments }),
+          ...(action.clientMessageId === undefined ? {} : { clientMessageId: action.clientMessageId }),
           optimistic: true,
         },
         next,
@@ -711,6 +821,22 @@ export function pendingApprovals(state: ChatState): ChatApprovalState[] {
 export function recentlyExpiredApproval(state: ChatState): ChatApprovalState | undefined {
   const entry = state.approvals[state.approvals.length - 1]
   return entry !== undefined && entry.status === 'expired' ? entry : undefined
+}
+
+/** 待回答的问题请求（按收到顺序）。 */
+export function pendingQuestions(state: ChatState): ChatQuestionState[] {
+  return (state.questions ?? []).filter(entry => entry.status === 'pending')
+}
+
+/** 待审阅的单次提案（approval_req.kind === 'edit'）。 */
+export function pendingProposals(state: ChatState): ChatApprovalState[] {
+  return pendingApprovals(state).filter(entry => entry.request.kind === 'edit')
+}
+
+/** 最近一条已失效的提案：底稿变化时提示「文件已变化」。 */
+export function recentlyExpiredProposal(state: ChatState): ChatApprovalState | undefined {
+  const entry = recentlyExpiredApproval(state)
+  return entry !== undefined && entry.request.kind === 'edit' ? entry : undefined
 }
 
 /** 对话标题：优先摘要标题，其次首条用户消息，最后回退到「新对话」。 */

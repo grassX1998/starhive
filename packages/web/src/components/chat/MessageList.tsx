@@ -3,7 +3,7 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
-import type { ChatItem, ChatToolItem } from '../../state/chatStore'
+import type { ChatItem, ChatAnsweredItem, ChatToolItem } from '../../state/chatStore'
 import { DiffPreviewCard } from './DiffPreviewCard'
 import { formatTokenCount } from './formatTokens'
 import { MarkdownView } from './MarkdownView'
@@ -200,6 +200,42 @@ function CompactionDivider({ item }: { item: Extract<ChatItem, { kind: 'compacti
   )
 }
 
+/** chat.v3：问题处理后的记录；可展开查看题目与有界答案摘要。 */
+function AnsweredRecord({ item }: { item: ChatAnsweredItem }): ReactNode {
+  const [open, setOpen] = useState(false)
+  const title =
+    item.status === 'answered'
+      ? CHAT_UI.answeredTitle(item.questions.length)
+      : item.status === 'cancelled'
+        ? CHAT_UI.questionCancelled
+        : CHAT_UI.questionExpired
+  return (
+    <div className="crecord">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+        <Icon name="check" className="ok" />
+        <span className="grow">{title}</span>
+        {item.summary === undefined ? null : <Icon name="chev" className={`chev${open ? ' open' : ''}`} />}
+      </button>
+      {open ? (
+        <dl>
+          {item.questions.map((question, index) => (
+            <Fragment key={`${question.question}-${index}`}>
+              <dt>{question.header ?? CHAT_UI.questionFallbackTitle(index + 1)}</dt>
+              <dd>{question.question}</dd>
+            </Fragment>
+          ))}
+          {item.summary === undefined ? null : (
+            <>
+              <dt>{CHAT_UI.answeredSummary}</dt>
+              <dd>{item.summary}</dd>
+            </>
+          )}
+        </dl>
+      ) : null}
+    </div>
+  )
+}
+
 /** 消息流：用户卡片、助手 Markdown、思考、按类型的工具卡、子代理树、压缩线与提示条。 */
 export function MessageList({
   items,
@@ -297,6 +333,8 @@ export function MessageList({
         )
       case 'compaction':
         return features?.has('compaction') === true ? <CompactionDivider item={item} /> : null
+      case 'answered':
+        return <AnsweredRecord item={item} />
     }
   }
 

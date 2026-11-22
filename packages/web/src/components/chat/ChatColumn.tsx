@@ -4,8 +4,9 @@ import {
   type ChatApprovalDecision,
   type ChatCatalogResponse,
   type ChatEngine,
-  type ChatSummary,
   type ChatMode,
+  type ChatSendV3Input,
+  type ChatSummary,
   type DeviceSummary,
   type Project,
 } from '@starhive/protocol'
@@ -39,6 +40,8 @@ import {
 import { keyForProject, type WorkspacePatch } from '../../state/workspaceState'
 import { ChatView, type ChatCatalogStatus } from './ChatView'
 import { loadChatImagePreview, useChatImages } from './chatImages'
+import { newClientMessageId, type ComposerSendOptions } from './ChatComposer'
+import type { ProposalDecision } from './ProposalCard'
 import type { BlobLoader } from './ToolBlobOutput'
 
 const ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
@@ -113,6 +116,8 @@ export interface ChatColumnProps {
   onDeviceUpdate: (deviceId: string, version: string) => void
   /** 读取编辑器当前文件/选区（含未保存内容）；没有可引用内容时返回 null。 */
   requestAttachment: () => ChatAttachment | null
+  /** 已加载的项目文件路径，用于输入区的 @ 提及补全。 */
+  listMentionFiles?: () => readonly string[]
 }
 
 /**
@@ -448,6 +453,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             onOpenDiff={props.onOpenDiff}
             onOpenEngineSettings={props.onOpenEngineSettings}
             onNotice={props.onNotice}
+            mentionFiles={props.listMentionFiles?.() ?? []}
           />
         </>
       )
@@ -629,6 +635,7 @@ interface ChatSessionProps {
   onOpenDiff: (path: string) => void
   onOpenEngineSettings: () => void
   onNotice: (message: string) => void
+  mentionFiles?: readonly string[]
 }
 
 function ChatSession(props: ChatSessionProps): ReactNode {
@@ -644,6 +651,8 @@ function ChatSession(props: ChatSessionProps): ReactNode {
       }),
   )
   const [submittingApproval, setSubmittingApproval] = useState<string | null>(null)
+  const [submittingQuestion, setSubmittingQuestion] = useState<string | null>(null)
+  const [submittingProposal, setSubmittingProposal] = useState<string | null>(null)
   const [synced, setSynced] = useState(false)
   const [catalog, setCatalog] = useState<ChatCatalogResponse | null>(null)
   const [catalogStatus, setCatalogStatus] = useState<ChatCatalogStatus>('loading')
@@ -800,6 +809,158 @@ function ChatSession(props: ChatSessionProps): ReactNode {
     })
   }
 
+  /** chat.v3 发送：input 联合 + delivery；失败时保留草稿与图片。 */
+  const sendV3 = async (
+    input: ChatSendV3Input,
+    options: ComposerSendOptions,
+  ): Promise<boolean> => {
+    const connection = props.connection
+    if (connection === null) return false
+    if (images.uploading) {
+      props.onNotice(CHAT_UI.imageWaitUpload)
+      return false
+    }
+    const imageAttachments = images.attachments
+    const attachments = [...props.attachments, ...imageAttachments]
+    if (
+      input.kind === 'prompt' &&
+      input.text === '' &&
+      imageAttachments.length === 0 &&
+      (input.mentions?.length ?? 0) === 0
+    ) {
+      return false
+    }
+    const clientMessageId = newClientMessageId()
+    const promptInput: ChatSendV3Input =
+      input.kind === 'prompt' && attachments.length > 0
+        ? { ...input, attachments }
+        : input
+    // 立即发送/排队由 host 回执与 queue 事件表达；空闲时先本地回显用户消息。
+    if (options.delivery === undefined && promptInput.kind === 'prompt') {
+      dispatch({
+        type: 'send',
+        text: promptInput.text,
+        at: new Date().toISOString(),
+        clientMessageId,
+        ...(attachments.length > 0 ? { attachments } : {}),
+      })
+    }
+    try {
+      await connection.sendChatV3(props.deviceId, props.chatId, {
+        clientMessageId,
+        input: promptInput,
+        ...(options.delivery === undefined ? {} : { delivery: options.delivery }),
+      })
+      props.onClearAttachments()
+      images.clear()
+      if (options.delivery === 'queue') props.onNotice(CHAT_UI.sendQueued)
+      if (options.delivery === 'steer') props.onNotice(CHAT_UI.sendSteerQueued)
+      if (options.delivery === 'interrupt') props.onNotice(CHAT_UI.sendNowStarted)
+      return true
+    } catch {
+      dispatch({ type: 'local-notice', tone: 'error', text: CHAT_UI.sendFailed })
+      props.onNotice(CHAT_UI.sendFailed)
+      return false
+    }
+  }
+
+  /** APPROVAL_STALE：先提示，再从最后已应用 seq 重新订阅，刷新 pending 状态。 */
+  const refreshAfterStale = (): void => {
+    const connection = props.connection
+    if (connection === null) return
+    props.onNotice(CHAT_UI.approvalStale)
+    void connection
+      .subscribeChat(props.deviceId, props.chatId, lastSeq.current)
+      .catch(() => undefined)
+    loadCatalog()
+  }
+
+  const answerQuestion = (requestId: string, answers: Record<string, string[]>): void => {
+    const connection = props.connection
+    if (connection === null) return
+    setSubmittingQuestion(requestId)
+    void connection
+      .chatAnswer(props.deviceId, props.chatId, requestId, { answers })
+      .catch((error: unknown) => {
+        if (error instanceof ConnectionError && error.code === 'APPROVAL_STALE') {
+          refreshAfterStale()
+          return
+        }
+        props.onNotice(CHAT_UI.approveFailed)
+      })
+      .finally(() => setSubmittingQuestion(null))
+  }
+
+  const cancelQuestion = (requestId: string): void => {
+    const connection = props.connection
+    if (connection === null) return
+    setSubmittingQuestion(requestId)
+    void connection
+      .chatAnswer(props.deviceId, props.chatId, requestId, { cancel: true })
+      .catch((error: unknown) => {
+        if (error instanceof ConnectionError && error.code === 'APPROVAL_STALE') {
+          refreshAfterStale()
+          return
+        }
+        props.onNotice(CHAT_UI.approveFailed)
+      })
+      .finally(() => setSubmittingQuestion(null))
+  }
+
+  const decideProposal = (requestId: string, decision: ProposalDecision): void => {
+    const connection = props.connection
+    if (connection === null) return
+    setSubmittingProposal(requestId)
+    void connection
+      .approveChat(props.deviceId, props.chatId, requestId, decision.decision, {
+        ...(decision.proposalId === undefined ? {} : { proposalId: decision.proposalId }),
+        ...(decision.message === undefined ? {} : { message: decision.message }),
+        ...(decision.edited === undefined ? {} : { edited: decision.edited }),
+      })
+      .catch((error: unknown) => {
+        if (error instanceof ConnectionError && error.code === 'APPROVAL_STALE') {
+          refreshAfterStale()
+          return
+        }
+        props.onNotice(CHAT_UI.approveFailed)
+      })
+      .finally(() => setSubmittingProposal(null))
+  }
+
+  const setModel = async (patch: {
+    model: string
+    variant?: string
+    effort?: string
+    thinking?: boolean
+  }): Promise<boolean> => {
+    const connection = props.connection
+    if (connection === null) return false
+    try {
+      await connection.chatSetModel(props.deviceId, props.chatId, patch)
+      return true
+    } catch {
+      props.onNotice(CHAT_UI.modelFailed)
+      return false
+    }
+  }
+
+  const queueEdit = async (
+    clientMessageId: string,
+    version: number,
+    op: 'cancel' | 'steer' | 'replace',
+    text?: string,
+  ): Promise<boolean> => {
+    const connection = props.connection
+    if (connection === null) return false
+    try {
+      await connection.chatQueueEdit(props.deviceId, props.chatId, clientMessageId, version, op, text)
+      return true
+    } catch {
+      props.onNotice(op === 'cancel' ? CHAT_UI.queueCancelFailed : CHAT_UI.queueSteerFailed)
+      return false
+    }
+  }
+
   const loadBlob: BlobLoader = useCallback(
     (blobRef, onProgress, signal) => {
       const connection = props.connection
@@ -846,7 +1007,8 @@ function ChatSession(props: ChatSessionProps): ReactNode {
   const setMode = (mode: ChatMode): void => {
     const connection = props.connection
     if (connection === null) return
-    if (state.turnState !== 'idle') {
+    // chat.v3 允许运行中切换；v2 / 旧 host 保持空闲才可切换。
+    if (catalogStatus !== 'ready' && state.turnState !== 'idle') {
       props.onNotice(CHAT_UI.modeBusy)
       return
     }
@@ -876,11 +1038,20 @@ function ChatSession(props: ChatSessionProps): ReactNode {
       onRemoveImage={images.remove}
       loadImage={loadImage}
       submittingApproval={submittingApproval}
+      submittingQuestion={submittingQuestion}
+      submittingProposal={submittingProposal}
+      {...(props.mentionFiles === undefined ? {} : { mentionFiles: props.mentionFiles })}
       onAttach={props.onAttach}
       onRemoveAttachment={props.onRemoveAttachment}
       onSend={send}
+      {...(catalogStatus === 'ready' ? { onSendV3: sendV3 } : {})}
       onInterrupt={interrupt}
       onDecide={decide}
+      onAnswer={answerQuestion}
+      onCancelQuestion={cancelQuestion}
+      onDecideProposal={decideProposal}
+      onSetModel={setModel}
+      onQueueEdit={queueEdit}
       onSetMode={setMode}
       onOpenDiff={props.onOpenDiff}
     />
