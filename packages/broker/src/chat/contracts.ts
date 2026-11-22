@@ -150,6 +150,11 @@ export interface EngineStartOptions {
   /** Claude 子会话首次启动时的 fork 参数（`--resume <resumeId> --fork-session --resume-session-at <prevUuid>`）。 */
   forkFrom?: { resumeId: string; prevUuid?: string; messageId?: string }
   signal: AbortSignal
+  /**
+   * 本对话最后选中的模型（`chat.setModel` 记入日志状态的 `model_changed`）；恢复时由
+   * 适配器重新设置（agy `session/set_model`，A6）。不支持重设的适配器忽略。
+   */
+  model?: string
   /** host 提供给 adapter 的主动能力（如把完整工具输出存 blob）。 */
   host?: AdapterHostApi
 }
@@ -382,6 +387,8 @@ export type AdapterEvent =
   /** 待发送队列（后批次接线）；host 预留状态位。 */
   | ({ type: 'queue' } & ChatQueueState)
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; code: string; message: string }
+  /** 引擎生成的会话标题（agy `session_info_update.title`）；host 只在用户未命名时采用。 */
+  | { type: 'title'; title: string }
   | ({ type: 'model_changed' } & ChatModelState)
   /**
    * catalog 变化通知：host 更新缓存并（首次之后）写 `catalog_changed` 事件。

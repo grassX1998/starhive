@@ -240,7 +240,16 @@ export type {
   TmuxManager,
   TmuxManagerOptions,
 } from './tmux.js'
-export type { AcpMcpServer, EngineRuntime, EngineRuntimePin } from './chat/contracts.js'
+export { createAgyAdapter, createEngineAdapter } from './chat/adapters/index.js'
+export { AGY_SLASH_ESCAPE, escapeLeadingSlash } from './chat/adapters/agy.js'
+export type {
+  AcpMcpServer,
+  AdapterEvent,
+  EngineAdapter,
+  EngineRuntime,
+  EngineRuntimePin,
+  EngineStartOptions,
+} from './chat/contracts.js'
 export { detectTools } from './tools.js'
 export type { DetectToolsOptions } from './tools.js'
 export { gatewayCaPath, isSecureGatewayUrl, loadGatewayCa, strictTlsOptions } from './tls.js'

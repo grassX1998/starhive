@@ -30,6 +30,7 @@ import {
   chatSetModelBodySchema,
   isChatCommandDenied,
   isChatModeFor,
+  isSystemEngine,
   type ChatApprovalDecision,
   type ChatAttachment,
   type ChatBlobRef,
@@ -618,6 +619,8 @@ class AgentHostRuntime {
         ...(this.meta.resumeId !== undefined ? { resumeId: this.meta.resumeId } : {}),
         ...(familyDir !== undefined ? { familyDir } : {}),
         ...(this.meta.forkFrom !== undefined ? { forkFrom: this.meta.forkFrom } : {}),
+        // A6：恢复后重设本对话最后选中的模型（日志状态 model_changed）。
+        ...(this.state.model?.model !== undefined ? { model: this.state.model.model } : {}),
         signal: this.abort.signal,
         host: this.adapterHostApi(),
       })
@@ -806,6 +809,9 @@ class AgentHostRuntime {
       case 'catalog':
         await this.handleAdapterCatalog(event.catalog)
         return
+      case 'title':
+        await this.handleAdapterTitle(event.title)
+        return
       case 'turn_finished':
         this.turnId = undefined
         await this.record({
@@ -866,6 +872,16 @@ class AgentHostRuntime {
       ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
       ...(outputRef !== undefined ? { outputRef } : {}),
     }
+  }
+
+  /** 引擎生成的标题（agy session_info_update，A5）：只在用户/首条消息未命名时采用并落盘。 */
+  private async handleAdapterTitle(title: string): Promise<void> {
+    if (this.meta === null || this.meta.title !== undefined) return
+    const trimmed = title.trim().slice(0, 200)
+    if (trimmed.length === 0) return
+    this.meta.title = trimmed
+    this.touchMeta()
+    await this.persistMetaInBarrier()
   }
 
   /** adapter 推来 catalog：缓存；首次之后变化时写 catalog_changed 提示 Web 重新拉取。 */
@@ -3005,6 +3021,14 @@ class AgentHostRuntime {
       if (seen.has(entry.id)) continue
       seen.add(entry.id)
       result.push({ ...entry })
+    }
+    // A6：系统引擎（agy）的模型目录取引擎原生 availableModels（走设备订阅，不经 magpie 目录）。
+    if (this.meta !== null && isSystemEngine(this.meta.engine)) {
+      for (const entry of this.adapterCatalog?.models ?? []) {
+        if (seen.has(entry.id)) continue
+        seen.add(entry.id)
+        result.push({ ...entry })
+      }
     }
     return result.slice(0, 256)
   }
