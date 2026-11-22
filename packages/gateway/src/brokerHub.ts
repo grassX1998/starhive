@@ -128,9 +128,29 @@ function execKey(deviceId: string, execId: string): string {
  * 这里不再叠加 chat.v2 门槛，避免旧 chat 路径需要双重协商。
  * chat.v3 专属 op 与 v3 形状的 chat.send / chat.approve 必须协商 chat.v3。
  */
+const CHAT_V3_ONLY_OPS = new Set([
+  'chat.catalog',
+  'chat.blobGet',
+  'chat.answer',
+  'chat.setModel',
+  'chat.queueEdit',
+  'chat.fork',
+  'chat.rewindFiles',
+  'chat.revert',
+  'chat.compact',
+  'chat.rename',
+  'chat.archive',
+  'chat.mcp',
+  'chat.export',
+  'chat.diff',
+  'chat.childHistory',
+])
+
 function featureForBrokerOp(op: string, body?: unknown): BrokerFeature | undefined {
-  if (op === 'chat.catalog' || op === 'chat.blobGet') return 'chat.v3'
-  if (op === 'chat.answer' || op === 'chat.setModel' || op === 'chat.queueEdit') return 'chat.v3'
+  if (CHAT_V3_ONLY_OPS.has(op)) return 'chat.v3'
+  if (op === 'chat.list' && typeof body === 'object' && body !== null && 'includeArchived' in body) {
+    return 'chat.v3'
+  }
   if (op === 'chat.send' && body !== undefined && isChatSendV3Body(body)) return 'chat.v3'
   if (op === 'chat.approve' && body !== undefined && isChatApproveV3Body(body)) return 'chat.v3'
   if (op.startsWith('agentConfig.')) return 'agentConfig.v1'

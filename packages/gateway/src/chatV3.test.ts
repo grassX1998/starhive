@@ -550,3 +550,242 @@ describe('chat.v3 第二批上行转发', () => {
     }
   })
 })
+
+describe('chat.v3 第三批上行转发与摘要投影', () => {
+  it('forwards third-batch ops with clientProto 3 and broadcasts chats.changed on fork/rename/archive', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const credentials = await enrollDevice(test.gateway, cookie)
+      const broker = await connectBroker(test.gateway, credentials, ['chat.v2', 'chat.v3'])
+      const ui = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2', 'chat.v3'])
+      const v2ui = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2'])
+      try {
+        await brokerHello(broker, { protocol: 2, caps: ['chat'] })
+
+        ui.sendRequest('fork', 'chat.fork', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          opId: 'op-1',
+          messageId: 'm1',
+          files: true,
+        })
+        const forkReq = await broker.nextRequest('chat.fork')
+        expect(forkReq.body).toEqual({
+          chatId: CHAT_ID,
+          opId: 'op-1',
+          messageId: 'm1',
+          files: true,
+          clientProto: 3,
+        })
+        broker.sendResponse(forkReq.id, {
+          child: { chatId: '123456abcdef' },
+          files: { status: 'ok' },
+        })
+        expect((await ui.nextResponse('fork')).body).toEqual({
+          child: { chatId: '123456abcdef' },
+          files: { status: 'ok' },
+        })
+        expect((await ui.nextEvent('chats.changed')).body.deviceId).toBe(credentials.deviceId)
+        expect((await v2ui.nextEvent('chats.changed')).body.deviceId).toBe(credentials.deviceId)
+
+        ui.sendRequest('rewind', 'chat.rewindFiles', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          opId: 'op-2',
+          messageId: 'm1',
+        })
+        const rewindReq = await broker.nextRequest('chat.rewindFiles')
+        expect(rewindReq.body).toEqual({
+          chatId: CHAT_ID,
+          opId: 'op-2',
+          messageId: 'm1',
+          clientProto: 3,
+        })
+        broker.sendResponse(rewindReq.id, { status: 'ok', filesChanged: ['/repo/a.ts'] })
+        expect((await ui.nextResponse('rewind')).body).toEqual({
+          status: 'ok',
+          filesChanged: ['/repo/a.ts'],
+        })
+
+        ui.sendRequest('revert', 'chat.revert', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          opId: 'op-3',
+          op: 'stage',
+          messageId: 'm1',
+        })
+        const revertReq = await broker.nextRequest('chat.revert')
+        expect(revertReq.body).toEqual({
+          chatId: CHAT_ID,
+          opId: 'op-3',
+          op: 'stage',
+          messageId: 'm1',
+          clientProto: 3,
+        })
+        broker.sendResponse(revertReq.id, { staged: true, version: 1, messageId: 'm1' })
+        expect((await ui.nextResponse('revert')).body).toEqual({
+          staged: true,
+          version: 1,
+          messageId: 'm1',
+        })
+
+        ui.sendRequest('compact', 'chat.compact', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+        })
+        const compactReq = await broker.nextRequest('chat.compact')
+        expect(compactReq.body).toEqual({ chatId: CHAT_ID, clientProto: 3 })
+        broker.sendResponse(compactReq.id, {})
+        expect((await ui.nextResponse('compact')).ok).toBe(true)
+
+        ui.sendRequest('rename', 'chat.rename', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          title: '新名称',
+        })
+        const renameReq = await broker.nextRequest('chat.rename')
+        expect(renameReq.body).toEqual({ chatId: CHAT_ID, title: '新名称', clientProto: 3 })
+        broker.sendResponse(renameReq.id, {})
+        expect((await ui.nextResponse('rename')).ok).toBe(true)
+        await ui.nextEvent('chats.changed')
+        await v2ui.nextEvent('chats.changed')
+
+        ui.sendRequest('archive', 'chat.archive', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          archived: true,
+        })
+        const archiveReq = await broker.nextRequest('chat.archive')
+        expect(archiveReq.body).toEqual({ chatId: CHAT_ID, archived: true, clientProto: 3 })
+        broker.sendResponse(archiveReq.id, {})
+        expect((await ui.nextResponse('archive')).ok).toBe(true)
+        await ui.nextEvent('chats.changed')
+        await v2ui.nextEvent('chats.changed')
+
+        ui.sendRequest('mcp', 'chat.mcp', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          op: 'toggle',
+          name: 'github',
+          enabled: false,
+        })
+        const mcpReq = await broker.nextRequest('chat.mcp')
+        expect(mcpReq.body).toEqual({
+          chatId: CHAT_ID,
+          op: 'toggle',
+          name: 'github',
+          enabled: false,
+          clientProto: 3,
+        })
+        broker.sendResponse(mcpReq.id, { servers: [{ name: 'github', state: 'disabled' }] })
+        expect((await ui.nextResponse('mcp')).body).toEqual({
+          servers: [{ name: 'github', state: 'disabled' }],
+        })
+
+        ui.sendRequest('export', 'chat.export', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          format: 'markdown',
+        })
+        const exportReq = await broker.nextRequest('chat.export')
+        expect(exportReq.body).toEqual({ chatId: CHAT_ID, format: 'markdown', clientProto: 3 })
+        const blob = { blobId: 'b1', bytes: 10, sha256: 'a'.repeat(64), mime: 'text/markdown' }
+        broker.sendResponse(exportReq.id, { blob })
+        expect((await ui.nextResponse('export')).body).toEqual({ blob })
+
+        ui.sendRequest('diff', 'chat.diff', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          scope: 'turn',
+        })
+        const diffReq = await broker.nextRequest('chat.diff')
+        expect(diffReq.body).toEqual({ chatId: CHAT_ID, scope: 'turn', clientProto: 3 })
+        broker.sendResponse(diffReq.id, { patch: '+x', added: 1, removed: 0 })
+        expect((await ui.nextResponse('diff')).body).toEqual({ patch: '+x', added: 1, removed: 0 })
+
+        ui.sendRequest('child', 'chat.childHistory', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          childRef: 'sub-1',
+        })
+        const childReq = await broker.nextRequest('chat.childHistory')
+        expect(childReq.body).toEqual({ chatId: CHAT_ID, childRef: 'sub-1', clientProto: 3 })
+        broker.sendResponse(childReq.id, { messages: [] })
+        expect((await ui.nextResponse('child')).body).toEqual({ messages: [] })
+
+        // chat.list 带 archived 字段：v3 窗口原样保留，v2 窗口剥离 archived。
+        ui.sendRequest('v3-list', 'chat.list', {
+          deviceId: credentials.deviceId,
+          includeArchived: true,
+        })
+        const v3ListReq = await broker.nextRequest('chat.list')
+        expect(v3ListReq.body).toEqual({ includeArchived: true, clientProto: 3 })
+        broker.sendResponse(v3ListReq.id, {
+          chats: [{ ...summary(1), archived: true }],
+        })
+        expect((await ui.nextResponse('v3-list')).body.chats[0]).toMatchObject({ archived: true })
+
+        v2ui.sendRequest('v2-list', 'chat.list', { deviceId: credentials.deviceId })
+        const v2ListReq = await broker.nextRequest('chat.list')
+        expect(v2ListReq.body).toEqual({ clientProto: 2 })
+        broker.sendResponse(v2ListReq.id, {
+          chats: [{ ...summary(1), archived: true }],
+        })
+        const v2ListRes = await v2ui.nextResponse('v2-list')
+        expect(v2ListRes.ok).toBe(true)
+        expect(v2ListRes.body.chats[0]).not.toHaveProperty('archived')
+      } finally {
+        broker.close()
+        ui.close()
+        v2ui.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
+
+  it('rejects third-batch ops for v2 Web or non-v3 broker', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const credentials = await enrollDevice(test.gateway, cookie)
+      const broker = await connectBroker(test.gateway, credentials, ['chat.v2'])
+      const v3ui = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2', 'chat.v3'])
+      const v2ui = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2'])
+      try {
+        await brokerHello(broker, { protocol: 2, caps: ['chat'] })
+
+        for (const [id, op, body] of [
+          ['fork', 'chat.fork', { chatId: CHAT_ID, opId: 'o1', messageId: 'm1' }],
+          ['rewind', 'chat.rewindFiles', { chatId: CHAT_ID, opId: 'o1', messageId: 'm1' }],
+          ['revert', 'chat.revert', { chatId: CHAT_ID, opId: 'o1', op: 'clear' }],
+          ['compact', 'chat.compact', { chatId: CHAT_ID }],
+          ['rename', 'chat.rename', { chatId: CHAT_ID, title: 'x' }],
+          ['archive', 'chat.archive', { chatId: CHAT_ID, archived: true }],
+          ['mcp', 'chat.mcp', { chatId: CHAT_ID, op: 'status' }],
+          ['export', 'chat.export', { chatId: CHAT_ID }],
+          ['diff', 'chat.diff', { chatId: CHAT_ID, scope: 'turn' }],
+          ['child', 'chat.childHistory', { chatId: CHAT_ID, childRef: 's1' }],
+          ['list-arch', 'chat.list', { includeArchived: true }],
+        ] as const) {
+          v3ui.sendRequest(`b-${id}`, op, { deviceId: credentials.deviceId, ...body })
+          const bRes = await v3ui.nextResponse(`b-${id}`)
+          expect(bRes.ok, op).toBe(false)
+          expect(bRes.error.code, op).toBe('UNSUPPORTED_BY_DEVICE')
+
+          v2ui.sendRequest(`u-${id}`, op, { deviceId: credentials.deviceId, ...body })
+          const uRes = await v2ui.nextResponse(`u-${id}`)
+          expect(uRes.ok, op).toBe(false)
+          expect(uRes.error.code, op).toBe('PROTOCOL_UNSUPPORTED')
+        }
+      } finally {
+        broker.close()
+        v3ui.close()
+        v2ui.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
+})
