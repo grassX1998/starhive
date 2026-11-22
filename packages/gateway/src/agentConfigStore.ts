@@ -317,7 +317,7 @@ const AGENT_CONFIG_KNOWN_KEYS = new Set([
   'deviceOverrides',
 ])
 
-const MODEL_SERVICE_KNOWN_KEYS = new Set(['name', 'baseUrl', 'keySecret', 'defaultModels'])
+const MODEL_SERVICE_KNOWN_KEYS = new Set(['name', 'baseUrl', 'keySecret', 'defaultModels', 'models'])
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

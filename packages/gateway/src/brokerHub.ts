@@ -6,6 +6,8 @@ import {
   encodeTerminalFrame,
   formatIssues,
   isBrokerOpFrom,
+  isChatApproveV3Body,
+  isChatSendV3Body,
   MAX_U32,
   normalizePlatform,
   parseBrokerFrame,
@@ -124,9 +126,13 @@ function execKey(deviceId: string, execId: string): string {
  *
  * chat.* 仍按 hello.caps（'chat'）判定是否可转发：Phase C 前就有 chat 能力协商，
  * 这里不再叠加 chat.v2 门槛，避免旧 chat 路径需要双重协商。
+ * chat.v3 专属 op 与 v3 形状的 chat.send / chat.approve 必须协商 chat.v3。
  */
-function featureForBrokerOp(op: string): BrokerFeature | undefined {
+function featureForBrokerOp(op: string, body?: unknown): BrokerFeature | undefined {
   if (op === 'chat.catalog' || op === 'chat.blobGet') return 'chat.v3'
+  if (op === 'chat.answer' || op === 'chat.setModel' || op === 'chat.queueEdit') return 'chat.v3'
+  if (op === 'chat.send' && body !== undefined && isChatSendV3Body(body)) return 'chat.v3'
+  if (op === 'chat.approve' && body !== undefined && isChatApproveV3Body(body)) return 'chat.v3'
   if (op.startsWith('agentConfig.')) return 'agentConfig.v1'
   if (op.startsWith('engines.')) return 'engines.v1'
   return undefined
@@ -308,7 +314,7 @@ export class BrokerHub {
     }
 
     // Phase C：未协商的连接绝不发送新 op（保持旧 broker 行为）。
-    const required = featureForBrokerOp(op)
+    const required = featureForBrokerOp(op, body)
     if (required !== undefined && !conn.features.has(required)) {
       return Promise.reject(
         protocolError(

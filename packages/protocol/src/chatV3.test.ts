@@ -17,7 +17,9 @@ import {
   MAX_TEXT_FRAME_BYTES,
   buildChatEventFrame,
   buildChatSnapshotEvent,
+  brokerOps,
   chatAnswerBodySchema,
+  chatApproveAnyBodySchema,
   chatApproveV3BodySchema,
   chatBlobGetBodySchema,
   chatCatalogResponseSchema,
@@ -31,19 +33,29 @@ import {
   chatRenameBodySchema,
   chatRevertBodySchema,
   chatRewindFilesBodySchema,
+  chatSendAnyBodySchema,
   chatSendV3BodySchema,
   chatSetModelBodySchema,
   encodedJsonBytes,
+  isChatApproveV3Body,
   isChatCommandDenied,
+  isChatSendV3Body,
   negotiateFeatures,
   parseFeatureHeader,
   projectChatFrameToV2,
+  uiChatAnswerBodySchema,
+  uiChatApproveBodySchema,
   uiChatCatalogBodySchema,
+  uiChatQueueEditBodySchema,
+  uiChatSendBodySchema,
+  uiChatSetModelBodySchema,
+  uiOps,
   type ChatStreamEvent,
   type ChatApprovalRequestEvent,
   type ChatApprovalRequestEventV3,
   type ChatSnapshotEventV3,
   type ChatMessage,
+  type ChatQuestionRequestEvent,
 } from './index.js'
 import { chatEventSchema as legacyV2ChatEventSchema } from './__fixtures__/v2ce78432/chat.js'
 
@@ -669,5 +681,228 @@ describe('chat.v3 catalog / blob / reserved schemas', () => {
     expect(chatMcpBodySchema.safeParse({ chatId: CHAT_ID, op: 'toggle', name: 'github' }).success).toBe(
       false,
     )
+  })
+})
+
+describe('chat.v3 第二批：上行 op 与快照 pending', () => {
+  it('accepts v2 and v3 chat.send shapes and rejects mixing them', () => {
+    const v2 = { chatId: CHAT_ID, text: 'hi' }
+    const v3 = {
+      chatId: CHAT_ID,
+      clientMessageId: 'c1',
+      input: { kind: 'prompt', text: 'hi', mentions: [{ path: '/repo/a.ts' }] },
+      delivery: 'queue',
+      revertVersion: 1,
+    }
+    expect(chatSendAnyBodySchema.safeParse(v2).success).toBe(true)
+    expect(chatSendAnyBodySchema.safeParse(v3).success).toBe(true)
+    expect(isChatSendV3Body(v2)).toBe(false)
+    expect(isChatSendV3Body(v3)).toBe(true)
+    expect(
+      chatSendAnyBodySchema.safeParse({
+        chatId: CHAT_ID,
+        text: 'hi',
+        clientMessageId: 'c1',
+        input: { kind: 'prompt', text: 'hi' },
+      }).success,
+    ).toBe(false)
+    // brokerOps / uiOps 已接线到联合；浏览器不得自带 clientProto。
+    expect(brokerOps['chat.send'].body.safeParse(v3).success).toBe(true)
+    expect(
+      uiChatSendBodySchema.safeParse({ deviceId: 'd1', ...v3 }).success,
+    ).toBe(true)
+    expect(
+      uiChatSendBodySchema.safeParse({ deviceId: 'd1', ...v3, clientProto: 3 }).success,
+    ).toBe(false)
+  })
+
+  it('accepts v3 chat.approve fields, bounds edited.text, and distinguishes v3 shape', () => {
+    const v2 = { chatId: CHAT_ID, requestId: REQUEST_ID, decision: 'reject' }
+    const v3 = {
+      chatId: CHAT_ID,
+      requestId: REQUEST_ID,
+      decision: 'once',
+      proposalId: 'p1',
+      message: '接受这次修改',
+      nextMode: 'acceptEdits',
+      edited: { proposalId: 'p1', text: 'new content' },
+    }
+    expect(isChatApproveV3Body(v2)).toBe(false)
+    expect(isChatApproveV3Body(v3)).toBe(true)
+    expect(chatApproveAnyBodySchema.safeParse(v2).success).toBe(true)
+    expect(chatApproveAnyBodySchema.safeParse(v3).success).toBe(true)
+    expect(brokerOps['chat.approve'].body.safeParse(v3).success).toBe(true)
+    expect(
+      uiChatApproveBodySchema.safeParse({ deviceId: 'd1', ...v3 }).success,
+    ).toBe(true)
+    expect(
+      uiChatApproveBodySchema.safeParse({ deviceId: 'd1', ...v3, clientProto: 3 }).success,
+    ).toBe(false)
+    // edited.text 编码后 ≤ 256 KiB；超一个字节即拒绝。
+    expect(
+      chatApproveV3BodySchema.safeParse({
+        chatId: CHAT_ID,
+        requestId: REQUEST_ID,
+        decision: 'once',
+        edited: { proposalId: 'p1', text: 'x'.repeat(MAX_CHAT_APPROVAL_EDITED_BYTES) },
+      }).success,
+    ).toBe(false)
+  })
+
+  it('registers the second-batch ops on both broker and UI tables', () => {
+    for (const op of ['chat.answer', 'chat.setModel', 'chat.queueEdit'] as const) {
+      expect(brokerOps[op].direction).toBe('gateway->broker')
+      expect(uiOps[op].direction).toBe('browser->gateway')
+    }
+    expect(
+      uiChatAnswerBodySchema.safeParse({
+        deviceId: 'd1',
+        chatId: CHAT_ID,
+        requestId: REQUEST_ID,
+        answers: { k: ['v'] },
+      }).success,
+    ).toBe(true)
+    expect(
+      uiChatAnswerBodySchema.safeParse({
+        deviceId: 'd1',
+        chatId: CHAT_ID,
+        requestId: REQUEST_ID,
+        answers: { k: ['v'] },
+        cancel: true,
+      }).success,
+    ).toBe(false)
+    expect(
+      uiChatSetModelBodySchema.safeParse({ deviceId: 'd1', chatId: CHAT_ID, model: 'group/main' })
+        .success,
+    ).toBe(true)
+    expect(
+      uiChatQueueEditBodySchema.safeParse({
+        deviceId: 'd1',
+        chatId: CHAT_ID,
+        clientMessageId: 'c1',
+        version: 1,
+        op: 'replace',
+        text: '新内容',
+      }).success,
+    ).toBe(true)
+  })
+
+  function fullQuestion(): ChatStreamEvent {
+    let questionLength = 3000
+    for (;;) {
+      const event = {
+        type: 'question_req',
+        requestId: 'abcdefgh-9',
+        ownerRef: 'owner-1',
+        questions: [
+          {
+            key: 'k',
+            question: 'q'.repeat(questionLength),
+            multiSelect: false,
+            allowOther: false,
+            required: true,
+            options: [{ value: 'v'.repeat(1000), label: 'l'.repeat(1000) }],
+          },
+        ],
+      }
+      if (encodedJsonBytes(event) <= MAX_CHAT_INTERACTION_EVENT_BYTES) return parseEvent(event)
+      questionLength -= 100
+      if (questionLength <= 0) throw new Error('cannot build a full question')
+    }
+  }
+
+  function fullEditApproval(): ChatStreamEvent {
+    let previewLength = 6000
+    for (;;) {
+      const event = {
+        type: 'approval_req',
+        requestId: 'abcdefgh-8',
+        kind: 'edit',
+        tool: 'Edit',
+        summary: '修改文件',
+        choices: ['once', 'reject'],
+        proposal: {
+          proposalId: 'p1',
+          path: '/repo/a.ts',
+          added: 2,
+          removed: 1,
+          preview: 'x'.repeat(previewLength),
+          baseState: 'present',
+          editable: true,
+        },
+      }
+      if (encodedJsonBytes(event) <= MAX_APPROVAL_REQUEST_BYTES) return parseEvent(event)
+      previewLength -= 100
+      if (previewLength <= 0) throw new Error('cannot build a full edit approval')
+    }
+  }
+
+  it('builds a snapshot with 32 full pending (incl. edit) + question within budget and projects to v2', () => {
+    const pending = [
+      ...Array.from({ length: MAX_PENDING_APPROVALS - 1 }, (_, index) => fullApproval(index)),
+      fullEditApproval(),
+    ]
+    const question = fullQuestion()
+    const result = buildChatSnapshotEvent({
+      chatId: CHAT_ID,
+      baseSeq: 20,
+      messages: Array.from({ length: 20 }, (_, index) => ({
+        role: index % 2 === 0 ? ('user' as const) : ('assistant' as const),
+        text: '多字节文本'.repeat(500),
+        at: AT,
+      })),
+      pending: pending as ChatApprovalRequestEvent[],
+      turnState: 'running',
+      mode: 'default',
+      draft: { turnId: 'turn-1', text: '\u0000'.repeat(20000), truncated: false },
+      questions: [question as ChatQuestionRequestEvent],
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(encodedJsonBytes({ t: 'evt', op: 'chat.event', body: result.frame })).toBeLessThanOrEqual(
+      CHAT_FRAME_BUDGET_BYTES,
+    )
+    const event = result.frame.event as ChatSnapshotEventV3
+    expect(event.pending).toHaveLength(MAX_PENDING_APPROVALS)
+    expect(event.pending.at(-1)?.kind).toBe('edit')
+    expect(event.questions).toHaveLength(1)
+    expect(event.draft?.truncated).toBe(true)
+
+    const projected = projectChatFrameToV2({ seq: 20, event })
+    expect(projected.event.type).toBe('snapshot')
+    if (projected.event.type !== 'snapshot') return
+    expect(projected.event.pending).toHaveLength(MAX_PENDING_APPROVALS - 1)
+    expect(projected.event.pending.some(request => request.kind === 'edit')).toBe(false)
+    expect(projected.event).not.toHaveProperty('questions')
+    expect(legacyV2ChatEventSchema.safeParse(projected.event).success).toBe(true)
+  })
+
+  it('rejects a question_req in snapshot when it is structurally invalid', () => {
+    const result = buildChatSnapshotEvent({
+      chatId: CHAT_ID,
+      baseSeq: 1,
+      messages: [],
+      pending: [],
+      turnState: 'idle',
+      mode: 'default',
+      questions: [
+        {
+          type: 'question_req',
+          requestId: REQUEST_ID,
+          ownerRef: 'owner-1',
+          questions: [
+            {
+              key: 'k',
+              question: '',
+              multiSelect: false,
+              allowOther: false,
+              required: true,
+              options: [],
+            },
+          ],
+        },
+      ],
+    })
+    expect(result.ok).toBe(false)
   })
 })
