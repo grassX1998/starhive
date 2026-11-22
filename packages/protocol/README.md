@@ -587,20 +587,15 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
 - 每个 fork 家族共用一份数据：`<chatDir(familyRoot)>/opencode/`，包含 DB、WAL 和 `XDG_DATA_HOME`；子 chat 的 meta 记 `familyRoot`。家族成员表的增删由 manager 级的家族锁保护，防止「最后一个成员删除」和「新建 fork」并发。
 - 关闭、归档时保留数据；家族最后一个成员删除时才清理。开放 fork 之前必须先验证「父对话先删，子对话仍能恢复」。
 
-### V11 分批放行
-- **现在**：
+### V11 分批放行（已全部完成）
+- **前置底座（P1a/P1b/P1c）**：
   - P1a/P1b 加上 gateway 配置兼容读者，用真实制品验证发布和回滚；
   - 不需要新协议的展示改进；
   - 混版和预算测试夹具；
-  - 补齐缺证据的探针：计划正文来源、非 git 目录的 revert、Edit 陈旧写窗口、运行中 setMode、stream-json 里 `@path` 是否展开。
-- **第一批 v3**：V0、V1、V3 加只读 catalog、blob 读取、状态展示（V8 除下钻外）。放行测试必须覆盖：
-  - 同一 hub 的新旧窗口同时订阅；
-  - 只从快照进入；
-  - 从 req 之后开始回放 res；
-  - 运行中 broker 升降级、留下旧版活 host；
-  - 32 个满额 pending 加高转义 draft。
-- **第二批**：问题卡；单次提案的接受和拒绝（编辑后接受要等探针）；模型目录和 setModel；Claude 排队加立即发送、OpenCode 排队和插话；命令发现与执行端校验。每项都要用原生结果、文件最终字节、断线重试、双窗口竞争做验收。
-- **第三批**：OpenCode 家族存储，然后 fork、rewindFiles、revert（stage/clear/commit）、组合回退、queue replace、计划批准。每一项各自通过失败路径测试后再放行。
+  - 锁定版本真实二进制探针（见 V12）。
+- **第一批 v3（已上线）**：V0、V1、V3 加只读 catalog、blob 读取、状态展示（V8 除下钻外）。
+- **第二批（已上线）**：问题卡；单次提案的接受、拒绝与编辑后接受；模型目录（`agentConfig.v2`）和 `chat.setModel`；Claude 排队加立即发送、OpenCode 排队和插话；命令发现与执行端校验。
+- **第三批（已完成）**：OpenCode 家族存储（`<chatDir(familyRoot)>/opencode/`），消息锚点与代际失效，`chat.fork`、`chat.rewindFiles`、`chat.revert`（stage/clear/commit + `revertVersion` 门控）、`chat.queueEdit` `replace`、ExitPlanMode 计划审阅与批准切模式、`chat.compact`、`chat.rename`、`chat.archive`、`chat.mcp`、`chat.export`、`chat.diff`、`chat.childHistory` 及 OpenCode SSE 断线重连对账。
 
 ### V12 探针定稿（238de95，`.tmp/engine-probes/*.json`，覆盖上文对应「待探针」条款）
 - **计划正文**（V4）：plan 模式下，CLI 在注入消息里指定计划文件 `<CLAUDE_CONFIG_DIR>/plans/<name>.md`；写这个文件不经过 `can_use_tool`。之后 ExitPlanMode 的 `can_use_tool.input` 带 `{plan, planFilePath}`，没有计划文件时为 `{}`。
