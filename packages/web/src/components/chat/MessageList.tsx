@@ -10,10 +10,12 @@ import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type {
   ChatAnsweredItem,
+  ChatDiffItem,
   ChatItem,
   ChatToolItem,
   ChatUserItem,
 } from '../../state/chatStore'
+import { isExplicitBackgroundTool } from './BackgroundTasksBar'
 import { DiffPreviewCard } from './DiffPreviewCard'
 import { formatTokenCount } from './formatTokens'
 import { MarkdownView } from './MarkdownView'
@@ -361,19 +363,66 @@ function isGroupableTool(
   showToolOutput: boolean,
 ): item is ChatToolItem {
   if (item === undefined || item.kind !== 'tool') return false
-  // 正在实时流式输出的命令或带子会话下钻的卡片单独展示；其余连续命令/读/搜归入分组卡。
+  // 正在运行中的命令/后台任务或带子会话下钻的卡片单独展示；其余连续命令/读/搜/写改归入分组卡。
   if (item.childRef !== undefined) return false
-  if (
-    (item.status === 'running' || item.status === 'started') &&
-    showToolOutput &&
-    item.streamOutput !== undefined &&
-    item.streamOutput !== ''
-  ) {
+  if (isExplicitBackgroundTool(item)) return false
+  const running = item.status === 'running' || item.status === 'started'
+  if (running && showToolOutput && item.streamOutput !== undefined && item.streamOutput !== '') {
     return false
   }
   if (subagents && item.parentId !== undefined) return false
   const kind = toolKindOf(item, v3)
-  return kind === 'read' || kind === 'search' || kind === 'shell'
+  if (running && kind === 'shell') return false
+  return kind === 'read' || kind === 'search' || kind === 'shell' || kind === 'write'
+}
+
+/**
+ * 扫描从 `start` 开始的一段连续可聚合工具（包含紧跟在写入/修改工具后的配对 file_diff）。
+ * 只有包含 ≥2 条可聚合工具时才形成分组；单条写文件 + diff 保持原样单独展示。
+ */
+function scanToolGroupRun(
+  items: readonly ChatItem[],
+  start: number,
+  v3: boolean,
+  subagents: boolean,
+  showToolOutput: boolean,
+  childIds: ReadonlySet<string>,
+  parentHasChild: ReadonlySet<string>,
+): {
+  tools: ChatToolItem[]
+  diffsByToolId: Map<string, ChatDiffItem[]>
+  end: number
+} | null {
+  const first = items[start]
+  if (!isGroupableTool(first, v3, subagents, showToolOutput)) return null
+  if (parentHasChild.has(first.toolId)) return null
+  const tools: ChatToolItem[] = [first]
+  const diffsByToolId = new Map<string, ChatDiffItem[]>()
+  let lastWriteToolId: string | null = toolKindOf(first, v3) === 'write' ? first.toolId : null
+  let end = start
+  let pendingDiffEnd = start
+  for (let next = start + 1; next < items.length; next += 1) {
+    const candidate = items[next]
+    if (candidate === undefined) break
+    if (subagents && candidate.kind === 'tool' && childIds.has(candidate.toolId)) continue
+    if (candidate.kind === 'diff' && lastWriteToolId !== null) {
+      const list = diffsByToolId.get(lastWriteToolId)
+      if (list === undefined) diffsByToolId.set(lastWriteToolId, [candidate])
+      else list.push(candidate)
+      pendingDiffEnd = next
+      continue
+    }
+    if (!isGroupableTool(candidate, v3, subagents, showToolOutput)) break
+    if (parentHasChild.has(candidate.toolId)) break
+    tools.push(candidate)
+    lastWriteToolId = toolKindOf(candidate, v3) === 'write' ? candidate.toolId : null
+    end = next
+    pendingDiffEnd = next
+  }
+  if (tools.length < 2) return null
+  // 把紧跟在最后一条写/改工具之后的配对 diff 也收进同一个分组末尾。
+  end = Math.max(end, pendingDiffEnd)
+  return { tools, diffsByToolId, end }
 }
 
 /**
@@ -403,19 +452,17 @@ export function computeVisualBlockStarts(
     if (item === undefined) continue
     if (subagents && item.kind === 'tool' && childIds.has(item.toolId)) continue
     starts.push(index)
-    if (
-      isGroupableTool(item, v3, subagents, showToolOutput) &&
-      !parentHasChild.has(item.toolId)
-    ) {
-      let end = index
-      for (let next = index + 1; next < items.length; next += 1) {
-        const candidate = items[next]
-        if (!isGroupableTool(candidate, v3, subagents, showToolOutput)) break
-        if (subagents && childIds.has(candidate.toolId)) continue
-        if (parentHasChild.has(candidate.toolId)) break
-        end = next
-      }
-      index = end
+    const run = scanToolGroupRun(
+      items,
+      index,
+      v3,
+      subagents,
+      showToolOutput,
+      childIds,
+      parentHasChild,
+    )
+    if (run !== null) {
+      index = run.end
     }
   }
   return starts
@@ -609,6 +656,7 @@ export function MessageList({
   }
 
   const rendered: ReactNode[] = []
+  const parentHasChild = new Set(childrenByParent.keys())
   let dimmed = initialDimmed
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]
@@ -617,42 +665,38 @@ export function MessageList({
       dimmed = true
     }
     if (subagents && item.kind === 'tool' && childIds.has(item.toolId)) continue
-    if (
-      isGroupableTool(item, v3, subagents, showToolOutput) &&
-      (childrenByParent.get(item.toolId)?.length ?? 0) === 0
-    ) {
-      const run: ChatToolItem[] = [item]
-      let end = index
-      for (let next = index + 1; next < items.length; next += 1) {
-        const candidate = items[next]
-        if (!isGroupableTool(candidate, v3, subagents, showToolOutput)) break
-        if (subagents && childIds.has(candidate.toolId)) continue
-        if ((childrenByParent.get(candidate.toolId)?.length ?? 0) > 0) break
-        run.push(candidate)
-        end = next
-      }
-      if (run.length > 1) {
-        const groupNode = (
-          <ToolGroup
-            key={`group-${item.id}`}
-            items={run}
-            v3={v3}
-            showToolOutput={showToolOutput}
-            {...(loadBlob === undefined ? {} : { loadBlob })}
-          />
-        )
-        rendered.push(
-          dimmed ? (
-            <div key={`dim-group-${item.id}`} className="cmsg dim">
-              {groupNode}
-            </div>
-          ) : (
-            groupNode
-          ),
-        )
-        index = end
-        continue
-      }
+    const run = scanToolGroupRun(
+      items,
+      index,
+      v3,
+      subagents,
+      showToolOutput,
+      childIds,
+      parentHasChild,
+    )
+    if (run !== null) {
+      const groupNode = (
+        <ToolGroup
+          key={`group-${item.id}`}
+          items={run.tools}
+          diffsByToolId={run.diffsByToolId}
+          v3={v3}
+          showToolOutput={showToolOutput}
+          {...(loadBlob === undefined ? {} : { loadBlob })}
+          {...(onOpenDiff === undefined ? {} : { onOpenDiff })}
+        />
+      )
+      rendered.push(
+        dimmed ? (
+          <div key={`dim-group-${item.id}`} className="cmsg dim">
+            {groupNode}
+          </div>
+        ) : (
+          groupNode
+        ),
+      )
+      index = run.end
+      continue
     }
     const node = renderItem(item)
     rendered.push(

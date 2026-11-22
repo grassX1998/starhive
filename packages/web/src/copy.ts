@@ -595,12 +595,22 @@ export const CHAT_UI = {
   toolRead: '读取',
   toolSearch: '搜索',
   toolShell: '命令',
+  toolWrite: '写入',
+  toolEdit: '修改',
   toolUnknown: '未识别工具',
-  toolGroupSummary: (files: number, searches: number, commands = 0): string => {
+  toolGroupSummary: (
+    files: number,
+    searches: number,
+    commands = 0,
+    writes = 0,
+    edits = 0,
+  ): string => {
     const parts: string[] = []
     if (commands > 0) parts.push(`运行 ${commands} 条命令`)
     if (files > 0) parts.push(`读取 ${files} 个文件`)
     if (searches > 0) parts.push(`搜索 ${searches} 次`)
+    if (writes > 0) parts.push(`写入 ${writes} 个文件`)
+    if (edits > 0) parts.push(`修改 ${edits} 处文件`)
     return parts.length > 0 ? parts.join('，') : '读取 0 个文件'
   },
   toolParams: '参数',
@@ -618,6 +628,13 @@ export const CHAT_UI = {
   todoTitle: (done: number, total: number): string => `待办 ${done}/${total}`,
   todoNow: (text: string): string => `正在：${text}`,
   todoDone: '全部完成',
+  /** 运行中后台任务条（子代理 + 后台命令/任务）。 */
+  bgTasksTitle: (count: number): string => `后台任务（${count}）`,
+  bgTaskAgent: '子代理',
+  bgTaskShell: '后台命令',
+  bgTaskOther: '后台任务',
+  bgTaskView: '查看',
+  bgTaskLocate: '定位',
   /** chat.v3：上下文环与详情。 */
   contextTitle: '上下文',
   contextUsage: (percent: number): string => `已用 ${percent}%`,

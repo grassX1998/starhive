@@ -105,7 +105,10 @@ export function ToolCard({
         : item.input !== undefined || item.output !== undefined)
 
   return (
-    <div className={`ctool${open ? ' open' : ''}${resolvedKind === 'other' ? ' unknown' : ''}`}>
+    <div
+      className={`ctool${open ? ' open' : ''}${resolvedKind === 'other' ? ' unknown' : ''}`}
+      data-tool-id={item.toolId}
+    >
       <button
         type="button"
         className="ctool-head"

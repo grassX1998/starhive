@@ -130,6 +130,40 @@ describe('chatStore：chat.v3 状态', () => {
     })
   })
 
+  it('新工具调用、正文输出与消息到达时自动结束此前的思考草稿，不跨过工具卡回写旧思考块', () => {
+    let state = initial()
+    state = apply(state, 1, { type: 'reasoning_delta', text: '第一步思考' })
+    expect(state.items[0]).toMatchObject({ kind: 'reasoning', draft: true })
+
+    // 新工具调用开始后，前面的思考草稿立即结束（不再一直显示「正在思考…」）。
+    state = apply(state, 2, {
+      type: 'tool_call',
+      id: 't-1',
+      name: 'run_command',
+      status: 'running',
+      summary: '运行命令 ls',
+    })
+    expect(state.items[0]).toMatchObject({ kind: 'reasoning', text: '第一步思考', draft: false })
+
+    // 工具后的新一轮思考不会回写进第一块，而是新建独立思考块；正文到达后自动结束。
+    state = apply(state, 3, { type: 'reasoning_delta', text: '第二步思考' })
+    expect(state.items.filter(item => item.kind === 'reasoning')).toHaveLength(2)
+    expect(state.items[2]).toMatchObject({ kind: 'reasoning', text: '第二步思考', draft: true })
+
+    // 旧工具的状态更新不会打断当前思考草稿。
+    state = apply(state, 4, {
+      type: 'tool_call',
+      id: 't-1',
+      name: 'run_command',
+      status: 'succeeded',
+      summary: '运行命令 ls',
+    })
+    expect(state.items[2]).toMatchObject({ kind: 'reasoning', draft: true })
+
+    state = apply(state, 5, { type: 'text_delta', text: '完成' })
+    expect(state.items[2]).toMatchObject({ kind: 'reasoning', draft: false })
+  })
+
   it('todo / usage / model_changed 全量替换状态；context 上限保留', () => {
     let state = initial()
     state = apply(state, 1, {

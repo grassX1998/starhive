@@ -2020,11 +2020,17 @@ html[data-scheme='dark'] {
 .scm-branch {
   position: relative;
 }
+.scm-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
 .scm-branch-btn {
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   height: 28px;
   padding: 0 7px;
   border: 0;
@@ -2169,9 +2175,9 @@ html[data-scheme='dark'] {
   font-size: 12px;
 }
 .scm-refresh {
-  position: absolute;
-  right: 6px;
-  bottom: 6px;
+  flex: none;
+  width: 26px;
+  height: 26px;
 }
 
 .dock-chat {

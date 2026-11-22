@@ -249,15 +249,28 @@ function pushItem(state: ChatState, item: ChatItem, next: number): ChatState {
   return { ...state, nextItemId: next, items: [...state.items, item] }
 }
 
+function finalizeReasoningDrafts(state: ChatState): ChatState {
+  let changed = false
+  const items = state.items.map(item => {
+    if (item.kind === 'reasoning' && item.draft) {
+      changed = true
+      return { ...item, draft: false }
+    }
+    return item
+  })
+  return changed ? { ...state, items } : state
+}
+
 function appendTextDelta(state: ChatState, text: string): ChatState {
-  const last = state.items[state.items.length - 1]
+  const base = finalizeReasoningDrafts(state)
+  const last = base.items[base.items.length - 1]
   if (last !== undefined && last.kind === 'assistant' && last.draft) {
-    const items = [...state.items]
+    const items = [...base.items]
     items[items.length - 1] = { ...last, text: last.text + text }
-    return { ...state, items }
+    return { ...base, items }
   }
-  const { id, next } = itemId(state, 'assistant')
-  return pushItem(state, { kind: 'assistant', id, text, draft: true }, next)
+  const { id, next } = itemId(base, 'assistant')
+  return pushItem(base, { kind: 'assistant', id, text, draft: true }, next)
 }
 
 function appendReasoningDelta(
@@ -265,23 +278,32 @@ function appendReasoningDelta(
   text: string,
   blockId?: string,
 ): ChatState {
-  // v3 用 blockId 区分多个思考块；没有 blockId 时沿用「追加到最后一条草稿」的 v2 行为。
+  // v3 用 blockId 区分多个思考块；没有 blockId 时只追加到紧邻的思考草稿，不跨过工具卡或消息回写旧思考块。
+  if (blockId === undefined) {
+    const last = state.items[state.items.length - 1]
+    if (last !== undefined && last.kind === 'reasoning' && last.draft) {
+      const items = [...state.items]
+      items[items.length - 1] = { ...last, text: last.text + text }
+      return { ...state, items }
+    }
+    const { id, next } = itemId(state, 'reasoning')
+    return pushItem(state, { kind: 'reasoning', id, text, draft: true }, next)
+  }
   for (let cursor = state.items.length - 1; cursor >= 0; cursor -= 1) {
     const item = state.items[cursor]
     if (item === undefined) continue
     if (item.kind === 'reasoning' && item.draft) {
-      if (blockId !== undefined && item.blockId !== blockId) break
+      if (item.blockId !== blockId) break
       const items = [...state.items]
-      items[cursor] = { ...item, text: item.text + text, ...(blockId === undefined ? {} : { blockId }) }
+      items[cursor] = { ...item, text: item.text + text, blockId }
       return { ...state, items }
     }
-    if (blockId === undefined && (item.kind === 'user' || item.kind === 'assistant')) break
-    if (blockId !== undefined && item.kind === 'reasoning' && item.blockId === blockId) break
+    if (item.kind === 'reasoning' && item.blockId === blockId) break
   }
   const { id, next } = itemId(state, 'reasoning')
   return pushItem(
     state,
-    { kind: 'reasoning', id, text, draft: true, ...(blockId === undefined ? {} : { blockId }) },
+    { kind: 'reasoning', id, text, draft: true, blockId },
     next,
   )
 }
@@ -324,7 +346,9 @@ function upsertTool(state: ChatState, event: Extract<ChatStreamEvent, { type: 't
     }
     return { ...state, items }
   }
-  const { id, next } = itemId(state, 'tool')
+  // 新工具开始调用说明此前的思考阶段已结束，先收尾思考草稿，避免旧「正在思考…」一直转圈。
+  const base = finalizeReasoningDrafts(state)
+  const { id, next } = itemId(base, 'tool')
   const item: ChatToolItem = {
     kind: 'tool',
     id,
@@ -341,7 +365,7 @@ function upsertTool(state: ChatState, event: Extract<ChatStreamEvent, { type: 't
     ...(event.durationMs === undefined ? {} : { durationMs: event.durationMs }),
     ...(event.outputRef === undefined ? {} : { outputRef: event.outputRef }),
   }
-  return pushItem(state, item, next)
+  return pushItem(base, item, next)
 }
 
 function applyToolOutput(
@@ -449,9 +473,10 @@ function finalizeDrafts(state: ChatState): ChatState {
 }
 
 function applyMessage(
-  state: ChatState,
+  rawState: ChatState,
   event: Extract<ChatStreamEvent, { type: 'message' }>,
 ): ChatState {
+  const state = finalizeReasoningDrafts(rawState)
   const message = event.message
   if (message.role === 'user') {
     let matchIndex = -1

@@ -69,8 +69,8 @@ const AGY_NATIVE_MODES = ['default', 'accept-edits', 'plan'] as const
  * 等价 CLI `--dangerously-skip-permissions`）。
  */
 const AGY_MODES = [...AGY_NATIVE_MODES, 'bypassPermissions'] as const
-/** A6：本期公布的能力（含适配层队列与中断立即发送）。 */
-const AGY_FEATURES = ['usage', 'toolOutput', 'interrupt', 'setModel', 'queue', 'queueCancel'] as const
+/** A6：本期公布的能力（含适配层队列与中断立即发送、思考结束时长）。 */
+const AGY_FEATURES = ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel'] as const
 const QUEUE_PREVIEW_LIMIT = 500
 /** 首个非空白字符 `/` 前插入的零宽空格：agy 不再把它当作命令展开（实测）。 */
 export const AGY_SLASH_ESCAPE = '\u200b'
@@ -133,6 +133,8 @@ class AgyEngineAdapter implements EngineAdapter {
   private models: ChatCatalogModel[] = []
   private currentModel: string | undefined
   private active: ActiveTurn | null = null
+  private reasoningCounter = 0
+  private activeReasoning: { blockId: string; startedAt: number } | null = null
   /** 适配层待发送队列（ACP session/prompt 一次仅一轮；轮末按序出队，支持 cancel/replace/interrupt）。 */
   private readonly pendingQueue: AgyQueuedItem[] = []
   /** 正在为「立即发送」取消当前轮：当前轮以 cancelled 结束后立刻派发队首 interrupt 项。 */
@@ -712,6 +714,22 @@ class AgyEngineAdapter implements EngineAdapter {
     this.rejectAllRequests(new Error('agy engine exited'))
     this.pendingPermissions.clear()
     this.interruptingForSend = false
+    this.flushReasoning()
+    for (const [id, state] of this.tools) {
+      if (state.reported !== 'running') continue
+      const presentation = toolPresentation(state, undefined, undefined)
+      this.queue.push({
+        type: 'tool_call',
+        id,
+        name: truncate(state.name, 128),
+        status: 'failed',
+        summary: this.redact(truncate(presentation.summary, SUMMARY_LIMIT)),
+        output: '引擎已退出，任务未完成',
+        ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
+        ...(presentation.detail !== undefined ? { detail: this.redactDetail(presentation.detail) } : {}),
+      })
+    }
+    this.tools.clear()
     if (this.pendingQueue.length > 0) {
       this.pendingQueue.length = 0
       this.emitQueue()
@@ -749,6 +767,7 @@ class AgyEngineAdapter implements EngineAdapter {
     if (update === null) return
     switch (update.sessionUpdate) {
       case 'agent_message_chunk': {
+        this.flushReasoning()
         const text = contentText(update.content)
         if (text.length === 0) return
         if (this.active !== null) this.active.text += text
@@ -757,7 +776,19 @@ class AgyEngineAdapter implements EngineAdapter {
       }
       case 'agent_thought_chunk': {
         const text = contentText(update.content)
-        if (text.length > 0) this.queue.push({ type: 'reasoning_delta', text })
+        if (text.length > 0) {
+          if (this.activeReasoning === null) {
+            this.activeReasoning = {
+              blockId: `think-${++this.reasoningCounter}`,
+              startedAt: Date.now(),
+            }
+          }
+          this.queue.push({
+            type: 'reasoning_delta',
+            text,
+            blockId: this.activeReasoning.blockId,
+          })
+        }
         return
       }
       case 'tool_call':
@@ -802,10 +833,22 @@ class AgyEngineAdapter implements EngineAdapter {
     }
   }
 
+  private flushReasoning(): void {
+    const active = this.activeReasoning
+    if (active === null) return
+    this.activeReasoning = null
+    this.queue.push({
+      type: 'reasoning_end',
+      blockId: active.blockId,
+      durationMs: Math.max(0, Date.now() - active.startedAt),
+    })
+  }
+
   private onToolCall(update: Record<string, unknown>): void {
     const id = typeof update.toolCallId === 'string' ? update.toolCallId : ''
     if (id.length === 0) return
     const previous = this.tools.get(id)
+    if (previous === undefined) this.flushReasoning()
     const rawInput = isRecord(update.rawInput)
       ? update.rawInput
       : isRecord(update.args)
@@ -858,6 +901,7 @@ class AgyEngineAdapter implements EngineAdapter {
   private finishTurn(turn: ActiveTurn, result: unknown, error: Error | undefined): void {
     if (this.active !== turn) return
     this.active = null
+    this.flushReasoning()
     this.cancelPermissions()
     if (this.exitEmitted) return
 
@@ -1187,6 +1231,21 @@ interface ToolPresentation {
 function toolPresentation(state: ToolState, rawOutput: unknown, diff: DiffSummary | undefined): ToolPresentation {
   const input = state.rawInput
   const title = state.title
+  if (state.name === 'invoke_subagent' || state.kind === 'subagent' || state.kind === 'task') {
+    const description =
+      stringField(input.Role) ??
+      stringField(input.description) ??
+      (title.length > 0 ? title : '子代理任务')
+    const subagentType = stringField(input.TypeName) ?? stringField(input.subagent_type)
+    return {
+      summary: `委派子任务 ${description}`,
+      kind: 'task',
+      detail: {
+        description: description.slice(0, MAX_CHAT_TEXT_CHARS),
+        ...(subagentType !== undefined && subagentType.length <= 128 ? { subagentType } : {}),
+      },
+    }
+  }
   switch (state.kind) {
     case 'execute': {
       const command = stringField(input.CommandLine) ?? stringField(input.command) ?? (title.length > 0 ? title : undefined)
