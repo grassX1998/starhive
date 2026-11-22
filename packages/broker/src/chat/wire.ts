@@ -31,20 +31,31 @@ export type ChatHostOp =
   | 'setMode'
   | 'setModel'
   | 'queueEdit'
+  | 'fork'
+  | 'rewindFiles'
+  | 'revert'
+  | 'compact'
+  | 'rename'
+  | 'mcp'
+  | 'export'
+  | 'diff'
+  | 'childHistory'
   | 'close'
   | 'snapshot'
   | 'state'
   | 'catalog'
 
 /**
- * host 在 hello.caps 里声明的能力。旧 host 省略；manager 据此决定第二批 op 是否可用。
+ * host 在 hello.caps 里声明的能力。旧 host 省略；manager 据此决定第二批/第三批 op 是否可用。
  * - `catalog` / `blob` / `v3events`：第一批。
  * - `interactions2`：第二批（问题卡、单次提案审阅、setModel、queueEdit、运行中 setMode）。
+ * - `sessionOps3`：第三批（计划审阅、fork、rewindFiles、revert、compact、mcp、export、diff、childHistory）。
  */
 export const HOST_CAP_CATALOG = 'catalog'
 export const HOST_CAP_BLOB = 'blob'
 export const HOST_CAP_V3_EVENTS = 'v3events'
 export const HOST_CAP_INTERACTIONS2 = 'interactions2'
+export const HOST_CAP_SESSION_OPS3 = 'sessionOps3'
 
 export interface ChatSendInput {
   text: string

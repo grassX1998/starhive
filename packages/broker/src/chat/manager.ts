@@ -5,7 +5,17 @@ import { createServer, connect, type Server, type Socket } from 'node:net'
 import {
   HOST_PROTO,
   MAX_CHAT_LIST_ITEMS,
+  chatArchiveBodySchema,
   chatBlobGetBodySchema,
+  chatChildHistoryBodySchema,
+  chatCompactBodySchema,
+  chatDiffBodySchema,
+  chatExportBodySchema,
+  chatForkBodySchema,
+  chatMcpBodySchema,
+  chatRenameBodySchema,
+  chatRevertBodySchema,
+  chatRewindFilesBodySchema,
   chatStreamEventSchema,
   chatIdSchema,
   defaultChatModeFor,
@@ -13,9 +23,15 @@ import {
   isChatModeFor,
   type BrokerEvtBody,
   type ChatBlobGetResponse,
+  type ChatBlobRef,
+  type ChatCatalogMcp,
   type ChatCatalogResponse,
   type ChatEngine,
+  type ChatForkResponse,
+  type ChatMessage,
   type ChatMode,
+  type ChatRevertState,
+  type ChatRewindFilesResponse,
   type ChatStreamEvent,
   type ChatSummary,
   type ErrorCode,
@@ -36,12 +52,14 @@ import {
   buildChatSummary,
   chatPaths,
   ensureChatDir,
+  ensureOpencodeFamilyDir,
   listChatMetas,
   loadChatState,
   readChatBlobChunk,
   readChatLog,
   readChatMeta,
   unsupportedEventGap,
+  withFamilyLock,
   writeChatMeta,
   type ChatLogReadResult,
   type ChatMeta,
@@ -50,6 +68,7 @@ import {
 import { chatSocketPath, ensureSocketDir, removeSocketFile } from './socket-path.js'
 import {
   HOST_CAP_INTERACTIONS2,
+  HOST_CAP_SESSION_OPS3,
   decodeHostLines,
   encodeHostLine,
   isRecord,
@@ -129,7 +148,24 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   const connectTimeoutMs = options.hostConnectTimeoutMs ?? 10_000
   const opTimeoutMs = options.hostOpTimeoutMs ?? 15_000
   const runtimes = new Map<string, ChatRuntime>()
+  /** V9：同 cwd 的兄弟对话做文件类破坏性操作（rewindFiles / fork+files / revert）时按 cwd 互斥。 */
+  const cwdLocks = new Map<string, Promise<unknown>>()
   let stopping = false
+
+  async function withCwdLock<T>(cwd: string, action: () => Promise<T>): Promise<T> {
+    const previous = cwdLocks.get(cwd) ?? Promise.resolve()
+    const run = previous.then(action, action)
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    cwdLocks.set(cwd, settled)
+    try {
+      return await run
+    } finally {
+      if (cwdLocks.get(cwd) === settled) cwdLocks.delete(cwd)
+    }
+  }
 
   function runtimeFor(chatId: string): ChatRuntime {
     let runtime = runtimes.get(chatId)
@@ -797,8 +833,12 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       baseSeq: 0,
       hostInstances: [],
       pendingNativeConfirms: [],
+      ...(engine === 'opencode' ? { familyRoot: chatId } : {}),
     }
     await ensureChatDir(root, chatId)
+    if (engine === 'opencode') {
+      await ensureOpencodeFamilyDir(root, chatId)
+    }
     await writeChatMeta(root, meta)
     try {
       await ensureHost(chatId)
@@ -812,11 +852,19 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
 
   async function handleList(body: unknown): Promise<{ chats: ChatSummary[]; nextCursor?: string }> {
     const includeClosed = isRecord(body) && body.includeClosed === true
+    const includeArchived = isRecord(body) && body.includeArchived === true
+    if (includeArchived && (!isRecord(body) || body.clientProto !== 3)) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'includeArchived 需要协商 chat.v3')
+    }
     const cursor = isRecord(body) && typeof body.cursor === 'string' ? body.cursor : undefined
     const metas = await listChatMetas(root)
     const entries: ChatSummary[] = []
     for (const meta of metas) {
-      if (!includeClosed && meta.closedAt !== undefined) continue
+      if (meta.archived === true) {
+        if (!includeArchived) continue
+      } else if (!includeClosed && meta.closedAt !== undefined) {
+        continue
+      }
       const { state } = await loadChatState(root, meta)
       const hostAlive = runtimes.get(meta.chatId)?.connected ?? false
       entries.push(buildChatSummary(meta, state, { hostAlive }))
@@ -981,6 +1029,202 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     })
     options.sink.onChatsChanged?.()
     return {}
+  }
+
+  /** 第三批 v3 专属 op 的公共前置：协商 chat.v3 + host 声明 sessionOps3。 */
+  async function ensureSessionOps3Host(
+    chatId: string,
+  ): Promise<{ meta: ChatMeta; runtime: ChatRuntime }> {
+    const meta = await ensureHost(chatId)
+    const runtime = runtimeFor(chatId)
+    if (!runtime.hostCaps.includes(HOST_CAP_SESSION_OPS3)) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '对话服务版本过旧，不支持该操作')
+    }
+    return { meta, runtime }
+  }
+
+  async function handleFork(body: unknown): Promise<ChatForkResponse> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.fork body')
+    }
+    requireV3Client(body)
+    const parsed = chatForkBodySchema.safeParse(body)
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.fork body')
+    const meta = await requireMeta(parsed.data.chatId)
+    const cached = meta.opRecords?.[parsed.data.opId]
+    if (cached !== undefined) return cached as ChatForkResponse
+
+    const familyRoot = meta.familyRoot ?? meta.chatId
+    const execute = async (): Promise<ChatForkResponse> =>
+      withFamilyLock(root, familyRoot, async () => {
+        const latest = await requireMeta(parsed.data.chatId)
+        const latestCached = latest.opRecords?.[parsed.data.opId]
+        if (latestCached !== undefined) return latestCached as ChatForkResponse
+        const { runtime } = await ensureSessionOps3Host(parsed.data.chatId)
+        const childChatId = await allocateChatId()
+        const response = (await requestHost(runtime, 'fork', {
+          ...parsed.data,
+          childChatId,
+          clientProto: 3,
+        })) as ChatForkResponse
+        options.sink.onChatsChanged?.()
+        return response
+      })
+
+    return parsed.data.files === true ? withCwdLock(meta.cwd, execute) : execute()
+  }
+
+  async function handleRewindFiles(body: unknown): Promise<ChatRewindFilesResponse> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.rewindFiles body')
+    }
+    requireV3Client(body)
+    const parsed = chatRewindFilesBodySchema.safeParse(body)
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.rewindFiles body')
+    const meta = await requireMeta(parsed.data.chatId)
+    const cached = meta.opRecords?.[parsed.data.opId]
+    if (cached !== undefined) return cached as ChatRewindFilesResponse
+
+    return withCwdLock(meta.cwd, async () => {
+      const { runtime } = await ensureSessionOps3Host(parsed.data.chatId)
+      return (await requestHost(runtime, 'rewindFiles', {
+        ...parsed.data,
+        clientProto: 3,
+      })) as ChatRewindFilesResponse
+    })
+  }
+
+  async function handleRevert(body: unknown): Promise<ChatRevertState> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.revert body')
+    }
+    requireV3Client(body)
+    const parsed = chatRevertBodySchema.safeParse(body)
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.revert body')
+    const meta = await requireMeta(parsed.data.chatId)
+    const cached = meta.opRecords?.[parsed.data.opId]
+    if (cached !== undefined) return cached as ChatRevertState
+
+    return withCwdLock(meta.cwd, async () => {
+      const { runtime } = await ensureSessionOps3Host(parsed.data.chatId)
+      return (await requestHost(runtime, 'revert', {
+        ...parsed.data,
+        clientProto: 3,
+      })) as ChatRevertState
+    })
+  }
+
+  async function handleCompact(body: unknown): Promise<Record<string, never>> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.compact body')
+    }
+    requireV3Client(body)
+    const parsed = chatCompactBodySchema.safeParse(body)
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.compact body')
+    const { runtime } = await ensureSessionOps3Host(parsed.data.chatId)
+    await requestHost(runtime, 'compact', { ...parsed.data, clientProto: 3 })
+    return {}
+  }
+
+  async function handleRename(body: unknown): Promise<Record<string, never>> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.rename body')
+    }
+    requireV3Client(body)
+    const parsed = chatRenameBodySchema.safeParse(body)
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.rename body')
+    const meta = await requireMeta(parsed.data.chatId)
+    meta.title = parsed.data.title
+    meta.updatedAt = now().toISOString()
+    await writeChatMeta(root, meta)
+    const runtime = runtimes.get(parsed.data.chatId)
+    if (runtime?.connected === true && runtime.hostCaps.includes(HOST_CAP_SESSION_OPS3)) {
+      await requestHost(runtime, 'rename', { ...parsed.data, clientProto: 3 }).catch(() => undefined)
+    }
+    options.sink.onChatsChanged?.()
+    return {}
+  }
+
+  async function handleArchive(body: unknown): Promise<Record<string, never>> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.archive body')
+    }
+    requireV3Client(body)
+    const parsed = chatArchiveBodySchema.safeParse(body)
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.archive body')
+    const meta = await requireMeta(parsed.data.chatId)
+    if (meta.closedAt === undefined) {
+      throw new ChatOpError('BAD_REQUEST', '须先结束对话才能归档')
+    }
+    meta.archived = parsed.data.archived
+    meta.updatedAt = now().toISOString()
+    await writeChatMeta(root, meta)
+    options.sink.onChatsChanged?.()
+    return {}
+  }
+
+  async function handleMcp(body: unknown): Promise<{ servers: ChatCatalogMcp[] }> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.mcp body')
+    }
+    requireV3Client(body)
+    const parsed = chatMcpBodySchema.safeParse(body)
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.mcp body')
+    const { runtime } = await ensureSessionOps3Host(parsed.data.chatId)
+    return (await requestHost(runtime, 'mcp', {
+      ...parsed.data,
+      clientProto: 3,
+    })) as { servers: ChatCatalogMcp[] }
+  }
+
+  async function handleExport(body: unknown): Promise<{ blob: ChatBlobRef }> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.export body')
+    }
+    requireV3Client(body)
+    const parsed = chatExportBodySchema.safeParse(body)
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.export body')
+    const { runtime } = await ensureSessionOps3Host(parsed.data.chatId)
+    return (await requestHost(runtime, 'export', {
+      ...parsed.data,
+      clientProto: 3,
+    })) as { blob: ChatBlobRef }
+  }
+
+  async function handleDiff(body: unknown): Promise<{
+    patch: string
+    added: number
+    removed: number
+    truncated?: boolean
+  }> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.diff body')
+    }
+    requireV3Client(body)
+    const parsed = chatDiffBodySchema.safeParse(body)
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.diff body')
+    const { runtime } = await ensureSessionOps3Host(parsed.data.chatId)
+    return (await requestHost(runtime, 'diff', {
+      ...parsed.data,
+      clientProto: 3,
+    })) as { patch: string; added: number; removed: number; truncated?: boolean }
+  }
+
+  async function handleChildHistory(body: unknown): Promise<{
+    messages: ChatMessage[]
+    nextCursor?: string
+  }> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.childHistory body')
+    }
+    requireV3Client(body)
+    const parsed = chatChildHistoryBodySchema.safeParse(body)
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.childHistory body')
+    const { runtime } = await ensureSessionOps3Host(parsed.data.chatId)
+    return (await requestHost(runtime, 'childHistory', {
+      ...parsed.data,
+      clientProto: 3,
+    })) as { messages: ChatMessage[]; nextCursor?: string }
   }
 
   async function handleSubscribe(body: unknown): Promise<{
@@ -1169,6 +1413,26 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         return handleCatalog(body)
       case 'chat.blobGet':
         return handleBlobGet(body)
+      case 'chat.fork':
+        return handleFork(body)
+      case 'chat.rewindFiles':
+        return handleRewindFiles(body)
+      case 'chat.revert':
+        return handleRevert(body)
+      case 'chat.compact':
+        return handleCompact(body)
+      case 'chat.rename':
+        return handleRename(body)
+      case 'chat.archive':
+        return handleArchive(body)
+      case 'chat.mcp':
+        return handleMcp(body)
+      case 'chat.export':
+        return handleExport(body)
+      case 'chat.diff':
+        return handleDiff(body)
+      case 'chat.childHistory':
+        return handleChildHistory(body)
       case 'chat.close':
         return handleClose(body)
       default:

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { readFile, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { connect, type Socket } from 'node:net'
 import { isAbsolute, join, resolve as resolvePath } from 'node:path'
 
@@ -12,9 +12,18 @@ import {
   CHAT_CATALOG_FEATURES,
   chatAnswerBodySchema,
   chatApproveV3BodySchema,
+  chatChildHistoryBodySchema,
+  chatCompactBodySchema,
+  chatDiffBodySchema,
+  chatExportBodySchema,
+  chatForkBodySchema,
   chatIdSchema,
+  chatMcpBodySchema,
   chatQuestionRequestEventSchema,
   chatQueueEditBodySchema,
+  chatRenameBodySchema,
+  chatRevertBodySchema,
+  chatRewindFilesBodySchema,
   chatSendBodySchema,
   chatSendV3BodySchema,
   chatSetModeBodySchema,
@@ -25,12 +34,17 @@ import {
   type ChatAttachment,
   type ChatBlobRef,
   type ChatCatalogCurrent,
+  type ChatCatalogMcp,
   type ChatCatalogModel,
   type ChatCatalogResponse,
   type ChatEngine,
+  type ChatForkResponse,
+  type ChatMessage,
   type ChatMode,
   type ChatQuestion,
   type ChatQuestionRequestEvent,
+  type ChatRevertState,
+  type ChatRewindFilesResponse,
   type ChatSendDelivery,
   type ChatSendV3Body,
   type ChatStreamEvent,
@@ -52,6 +66,7 @@ import {
 import { prepareImageAttachments } from './images.js'
 import {
   AdapterConfirmError,
+  type AdapterApprovalPlan,
   type AdapterApprovalProposal,
   type AdapterCatalog,
   type AdapterEvent,
@@ -67,21 +82,31 @@ import {
 } from './contracts.js'
 import { ChatOpError } from './errors.js'
 import {
+  ANCHOR_GENERATION_MARKER_ID,
+  appendChatAnchor,
+  appendChatAnchors,
   appendChatEvent,
   appendChatEvents,
   applyChatStateEvent,
   buildChatSnapshot,
   buildChatSummary,
   chatLogSize,
+  chatPaths,
   compactChatLog,
+  computeMessageActions,
   ensureChatDir,
+  ensureOpencodeFamilyDir,
+  inheritChatBlobs,
   isApprovalDecision,
   loadChatState,
+  opencodeFamilyDir,
   putChatBlob,
+  readChatAnchors,
   readChatLog,
   readChatMeta,
   unsupportedEventGap,
   writeChatMeta,
+  type ChatAnchorEntry,
   type ChatApprovalRequestEvent,
   type ChatMeta,
   type LoggedChatEvent,
@@ -94,6 +119,7 @@ import {
   HOST_CAP_BLOB,
   HOST_CAP_CATALOG,
   HOST_CAP_INTERACTIONS2,
+  HOST_CAP_SESSION_OPS3,
   HOST_CAP_V3_EVENTS,
   decodeHostLines,
   encodeHostLine,
@@ -164,6 +190,7 @@ const HOST_CAPS = [
   HOST_CAP_BLOB,
   HOST_CAP_V3_EVENTS,
   HOST_CAP_INTERACTIONS2,
+  HOST_CAP_SESSION_OPS3,
 ] as const
 
 /**
@@ -219,6 +246,9 @@ class AgentHostRuntime {
   private runtime: EngineRuntime | null = null
   /** adapter 最近一次声明的 catalog 片段；变化时写 catalog_changed。 */
   private adapterCatalog: AdapterCatalog | null = null
+  /** V2：本对话已登记的原生锚点（`<chatDir>/anchors.jsonl`）与当前代际。 */
+  private anchors = new Map<string, ChatAnchorEntry>()
+  private anchorGeneration = 0
   private socket: Socket | null = null
   private writeChain: Promise<void> = Promise.resolve()
   private opChain: Promise<void> = Promise.resolve()
@@ -255,6 +285,9 @@ class AgentHostRuntime {
     const loaded = await loadChatState(this.options.root, meta)
     this.state = loaded.state
     this.lastSeq = loaded.state.lastSeq
+    const loadedAnchors = await readChatAnchors(this.options.root, meta.chatId)
+    this.anchors = loadedAnchors.anchors
+    this.anchorGeneration = loadedAnchors.generation
     for (const [requestId, request] of this.state.pending) {
       this.pending.set(requestId, { request, nativeRef: '' })
     }
@@ -568,12 +601,23 @@ class AgentHostRuntime {
     const adapter = factory(this.meta.engine)
     this.adapter = adapter
     try {
+      let familyDir: string | undefined
+      if (this.meta.engine === 'opencode') {
+        const familyRoot = this.meta.familyRoot ?? this.meta.chatId
+        if (this.meta.familyRoot === undefined) {
+          this.meta.familyRoot = familyRoot
+          await this.persistMetaInBarrier()
+        }
+        familyDir = await ensureOpencodeFamilyDir(this.options.root, familyRoot)
+      }
       await adapter.start({
         chatId: this.meta.chatId,
         cwd: this.meta.cwd,
         mode: this.meta.mode,
         runtime,
         ...(this.meta.resumeId !== undefined ? { resumeId: this.meta.resumeId } : {}),
+        ...(familyDir !== undefined ? { familyDir } : {}),
+        ...(this.meta.forkFrom !== undefined ? { forkFrom: this.meta.forkFrom } : {}),
         signal: this.abort.signal,
         host: this.adapterHostApi(),
       })
@@ -608,8 +652,39 @@ class AgentHostRuntime {
     switch (event.type) {
       case 'engine_session': {
         if (this.meta === null) return
+        const previousSession = this.meta.resumeId
         this.meta.resumeId = event.resumeId
+        if (this.meta.forkFrom !== undefined) {
+          delete this.meta.forkFrom
+        }
         await this.persistMetaInBarrier()
+        // 首轮尚未拿到 sessionId 时写入的锚点（或 fork 子会话首启切换出新 sessionId）：回填当前 resumeId。
+        const updates: ChatAnchorEntry[] = []
+        for (const [id, entry] of this.anchors) {
+          if (
+            entry.nativeSession === '' ||
+            (previousSession !== undefined &&
+              previousSession !== event.resumeId &&
+              entry.nativeSession === previousSession &&
+              entry.generation === 0)
+          ) {
+            const updated: ChatAnchorEntry = { ...entry, nativeSession: event.resumeId }
+            this.anchors.set(id, updated)
+            updates.push(updated)
+          }
+        }
+        if (updates.length > 0) {
+          await appendChatAnchors(this.options.root, this.options.chatId, updates)
+        }
+        this.refreshStateMessageActions()
+        return
+      }
+      case 'message_anchor': {
+        await this.handleMessageAnchor(event)
+        return
+      }
+      case 'anchor_generation': {
+        await this.bumpAnchorGeneration()
         return
       }
       case 'turn_started':
@@ -695,6 +770,9 @@ class AgentHostRuntime {
           trigger: event.trigger,
           ...(event.preTokens !== undefined ? { preTokens: event.preTokens } : {}),
         })
+        if (event.phase === 'completed') {
+          await this.bumpAnchorGeneration()
+        }
         return
       case 'revert_state':
         await this.record({
@@ -794,9 +872,78 @@ class AgentHostRuntime {
   private async handleAdapterCatalog(catalog: AdapterCatalog): Promise<void> {
     const previous = this.adapterCatalog
     this.adapterCatalog = catalog
+    this.refreshStateMessageActions()
     if (previous === null) return
     if (JSON.stringify(previous) === JSON.stringify(catalog)) return
     await this.record({ type: 'catalog_changed' })
+  }
+
+  /** V2：登记原生锚点到 `anchors.jsonl` 并重算该条消息的破坏性动作。 */
+  private async handleMessageAnchor(
+    event: Extract<AdapterEvent, { type: 'message_anchor' }>,
+  ): Promise<void> {
+    if (this.state === null || this.meta === null) return
+    let target: ChatMessage | undefined
+    if (event.clientMessageId !== undefined) {
+      target = this.state.messages.find(item => item.clientMessageId === event.clientMessageId)
+    }
+    if (target === undefined) {
+      for (let index = this.state.messages.length - 1; index >= 0; index -= 1) {
+        const candidate = this.state.messages[index]
+        if (candidate !== undefined && candidate.role === event.role) {
+          target = candidate
+          break
+        }
+      }
+    }
+    if (target?.id === undefined) return
+    const entry: ChatAnchorEntry = {
+      id: target.id,
+      nativeSession: event.nativeSession ?? this.meta.resumeId ?? '',
+      generation: this.anchorGeneration,
+      ...(event.claude !== undefined ? { claude: event.claude } : {}),
+      ...(event.opencode !== undefined ? { opencode: event.opencode } : {}),
+    }
+    this.anchors.set(target.id, entry)
+    await appendChatAnchor(this.options.root, this.options.chatId, entry)
+    this.refreshStateMessageActions()
+  }
+
+  /** V2：压缩完成、上下文重建或回退定稿时递增锚点代际，使旧代际锚点失效。 */
+  private async bumpAnchorGeneration(): Promise<void> {
+    this.anchorGeneration += 1
+    await appendChatAnchor(this.options.root, this.options.chatId, {
+      id: ANCHOR_GENERATION_MARKER_ID,
+      nativeSession: this.meta?.resumeId ?? '',
+      generation: this.anchorGeneration,
+    })
+    this.refreshStateMessageActions()
+  }
+
+  private currentFeatures(): ReadonlySet<string> {
+    const allowed = CHAT_CATALOG_FEATURES as readonly string[]
+    return new Set((this.adapterCatalog?.features ?? []).filter(item => allowed.includes(item)))
+  }
+
+  private refreshMessageAction(message: ChatMessage): ChatMessage {
+    if (this.meta === null || message.id === undefined) return message
+    const actions = computeMessageActions(message, this.anchors.get(message.id), {
+      engine: this.meta.engine,
+      nativeSession: this.meta.resumeId,
+      generation: this.anchorGeneration,
+      features: this.currentFeatures(),
+    })
+    if (actions === undefined) {
+      if (message.actions === undefined) return message
+      const { actions: _removed, ...rest } = message
+      return rest
+    }
+    return { ...message, actions }
+  }
+
+  private refreshStateMessageActions(): void {
+    if (this.state === null) return
+    this.state.messages = this.state.messages.map(message => this.refreshMessageAction(message))
   }
 
   private adapterHostApi(): AdapterHostApi {
@@ -821,16 +968,32 @@ class AgentHostRuntime {
     const requestId = nextApprovalRequestId(this.instance, ++this.approvalCounter)
 
     if (approval.kind === 'plan') {
-      // 计划审阅留第三批：不让 plan 请求停在无解 pending。
-      await this.answerAdapter(approval.nativeRef, 'reject').catch(error =>
-        this.recordAnswerFailure(error),
-      )
-      await this.record({
-        type: 'notice',
-        level: 'warn',
-        code: 'plan_unsupported',
-        message: '计划审阅将在第三批提供，已拒绝该请求',
+      // V4/V12：无计划文件或归属不明（无 plan 描述或正文为空）时，不出「已审阅该计划」的批准，退回普通权限卡。
+      if (approval.plan === undefined || approval.plan.text.trim().length === 0) {
+        return this.handleAdapterApproval({ ...approval, kind: 'tool', plan: undefined })
+      }
+      const built = await this.buildPlanApproval(requestId, approval, approval.plan)
+      if (
+        built === null ||
+        this.pending.size + this.pendingQuestions.size >= MAX_PENDING_APPROVALS ||
+        Buffer.byteLength(JSON.stringify(built), 'utf8') > MAX_APPROVAL_REQUEST_BYTES
+      ) {
+        await this.answerAdapter(approval.nativeRef, 'reject').catch(error =>
+          this.recordAnswerFailure(error),
+        )
+        await this.record({
+          type: 'notice',
+          level: 'warn',
+          code: 'plan_rejected',
+          message: '计划审阅请求过大或待确认请求过多，已取消',
+        })
+        return
+      }
+      this.pending.set(requestId, {
+        request: built,
+        nativeRef: approval.nativeRef,
       })
+      await this.record(built)
       return
     }
 
@@ -971,6 +1134,59 @@ class AgentHostRuntime {
         editable: source.editable,
       },
     }
+  }
+
+  /**
+   * 把 adapter 的计划描述转成协议 `approval_req{kind:'plan'}`（V4/V12）：
+   * 完整正文冻结为 blob 填 `plan.ref`，内联 `plan.text` 裁剪到 8 KiB 事件预算内。
+   */
+  private async buildPlanApproval(
+    requestId: string,
+    approval: AdapterApprovalEvent,
+    source: AdapterApprovalPlan,
+  ): Promise<ChatApprovalRequestEvent | null> {
+    const tool = approval.tool.slice(0, 128)
+    const path = source.path !== undefined && source.path.length > 0 ? source.path.slice(0, 2000) : undefined
+    let ref: ChatBlobRef | undefined
+    if (source.text.length > 0) {
+      try {
+        ref = await this.putBlobToChat(
+          Buffer.from(source.text, 'utf8'),
+          'text/markdown; charset=utf-8',
+          { requestId },
+        )
+      } catch (error) {
+        this.logger.warn(`failed to store plan as blob: ${(error as Error).message}`)
+      }
+    }
+    let preview = source.text.slice(0, 4000)
+    const build = (): ChatApprovalRequestEvent => ({
+      type: 'approval_req',
+      requestId,
+      kind: 'plan',
+      tool,
+      summary: approval.summary.slice(0, 500) || '审阅实现计划',
+      ...(path !== undefined ? { target: path } : {}),
+      choices: [...approval.choices],
+      plan: {
+        text: preview,
+        ...(ref !== undefined ? { ref } : {}),
+        ...(path !== undefined ? { path } : {}),
+        editable: source.editable,
+      },
+    })
+    let request = build()
+    while (
+      Buffer.byteLength(JSON.stringify(request), 'utf8') > MAX_APPROVAL_REQUEST_BYTES &&
+      preview.length > 0
+    ) {
+      preview = preview.slice(0, Math.floor(preview.length / 2))
+      request = build()
+    }
+    if (Buffer.byteLength(JSON.stringify(request), 'utf8') > MAX_APPROVAL_REQUEST_BYTES) {
+      return null
+    }
+    return request
   }
 
   private proposalPath(path: string): string {
@@ -1186,6 +1402,35 @@ class AgentHostRuntime {
           await this.opQueueEdit(body)
           this.respond(id, {})
           return
+        case 'fork':
+          this.respond(id, await this.opFork(body))
+          return
+        case 'rewindFiles':
+          this.respond(id, await this.opRewindFiles(body))
+          return
+        case 'revert':
+          this.respond(id, await this.opRevert(body))
+          return
+        case 'compact':
+          await this.opCompact(body)
+          this.respond(id, {})
+          return
+        case 'rename':
+          await this.opRename(body)
+          this.respond(id, {})
+          return
+        case 'mcp':
+          this.respond(id, await this.opMcp(body))
+          return
+        case 'export':
+          this.respond(id, await this.opExport(body))
+          return
+        case 'diff':
+          this.respond(id, await this.opDiff(body))
+          return
+        case 'childHistory':
+          this.respond(id, await this.opChildHistory(body))
+          return
         case 'close':
           await this.opClose()
           this.respond(id, {})
@@ -1246,13 +1491,12 @@ class AgentHostRuntime {
       displayText = parsed.data.text
     }
 
-    // OpenCode 有暂存回退时：v2 / 缺 revertVersion 的 v3 发送被拒，防止拿过期横幅提交。
-    // （协议暂无 REVERT_STAGED 错误码，用 CONFLICT 表达同一前置条件冲突。）
+    // OpenCode 有暂存回退时：v2 / 缺 revertVersion 的 v3 发送被拒（REVERT_STAGED），防止拿过期横幅提交。
     const revert = this.state?.revert
     if (revert?.staged === true) {
       const supplied = isRecord(body) && typeof body.revertVersion === 'number' ? body.revertVersion : undefined
       if (clientProto === 2 || supplied !== revert.version) {
-        throw new ChatOpError('CONFLICT', '存在暂存回退：发送必须携带当前 revertVersion')
+        throw new ChatOpError('REVERT_STAGED', '存在暂存回退：发送必须携带当前 revertVersion')
       }
     }
 
@@ -1285,19 +1529,60 @@ class AgentHostRuntime {
         : { attachments: undefined }),
     }
     if (outgoing.attachments === undefined) delete outgoing.attachments
-    await this.record(seq => ({
-      type: 'message',
-      message: {
+
+    // V12：携带匹配 revertVersion 的下一条发送会让暂存回退定稿，代际递增并清掉 staged。
+    if (revert?.staged === true) {
+      await this.bumpAnchorGeneration()
+      await this.record({
+        type: 'revert_state',
+        staged: false,
+        version: revert.version,
+      })
+    }
+
+    await this.ensureAdapterCatalog()
+    const preAnchor =
+      payload.delivery === undefined ? this.adapter.prepareUserAnchor?.(outgoing) : undefined
+    let recordedAnchor: ChatAnchorEntry | undefined
+    await this.record(seq => {
+      const messageId = `m${seq}`
+      const baseMessage: ChatMessage = {
         role: 'user',
         text: displayText,
         at: nowIso(),
-        id: `m${seq}`,
+        id: messageId,
         ...(clientMessageId !== undefined ? { clientMessageId } : {}),
         ...(attachments !== undefined && attachments.length > 0
           ? { attachments: attachments.map(item => withoutEmpty(item)) }
           : {}),
-      },
-    }))
+      }
+      if (preAnchor !== undefined && this.meta !== null) {
+        const nativeSession =
+          preAnchor.nativeSession.length > 0 ? preAnchor.nativeSession : (this.meta.resumeId ?? '')
+        recordedAnchor = {
+          id: messageId,
+          nativeSession,
+          generation: this.anchorGeneration,
+          ...(preAnchor.claude !== undefined ? { claude: preAnchor.claude } : {}),
+          ...(preAnchor.opencode !== undefined ? { opencode: preAnchor.opencode } : {}),
+        }
+        this.anchors.set(messageId, recordedAnchor)
+        const actions = computeMessageActions(baseMessage, recordedAnchor, {
+          engine: this.meta.engine,
+          nativeSession: nativeSession.length > 0 ? nativeSession : undefined,
+          generation: this.anchorGeneration,
+          features: this.currentFeatures(),
+        })
+        if (actions !== undefined) baseMessage.actions = actions
+      }
+      return {
+        type: 'message',
+        message: baseMessage,
+      }
+    })
+    if (recordedAnchor !== undefined) {
+      await appendChatAnchor(this.options.root, this.options.chatId, recordedAnchor)
+    }
     try {
       await this.adapter.send(outgoing)
     } catch (error) {
@@ -1419,6 +1704,7 @@ class AgentHostRuntime {
     let note: string | undefined
     let proposalId: string | undefined
     let editedText: string | undefined
+    let nextMode: ChatMode | undefined
     const v3Shape =
       clientProto === 3 ||
       'message' in body ||
@@ -1432,13 +1718,11 @@ class AgentHostRuntime {
         // V1 上行约束：v2 窗口不得使用 v3 专属字段。
         throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
       }
-      if (parsed.data.nextMode !== undefined) {
-        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '计划批准将在第三批提供')
-      }
       requestId = parsed.data.requestId
       decision = parsed.data.decision
       proposalId = parsed.data.proposalId
       editedText = parsed.data.edited?.text
+      nextMode = parsed.data.nextMode
       if (parsed.data.message !== undefined) note = parsed.data.message.slice(0, MAX_CHAT_TEXT_CHARS)
     } else {
       const input = body as unknown as ChatApproveInput
@@ -1460,6 +1744,33 @@ class AgentHostRuntime {
     if (!entry.request.choices.includes(decision)) {
       // 非法 choice 不消费。
       throw new ChatOpError('BAD_REQUEST', `decision ${decision} is not offered`)
+    }
+
+    // 计划审阅（V4/V12）：支持编辑计划后批准（updatedInput.plan）与串行段原子切换 nextMode。
+    if (entry.request.kind === 'plan') {
+      if (editedText !== undefined) {
+        if (entry.request.plan?.editable !== true) {
+          throw new ChatOpError('BAD_REQUEST', '该计划不允许编辑后批准')
+        }
+        if (decision === 'reject') {
+          throw new ChatOpError('BAD_REQUEST', '拒绝时不能携带编辑内容')
+        }
+      }
+      if (nextMode !== undefined) {
+        if (decision === 'reject') {
+          throw new ChatOpError('BAD_REQUEST', '拒绝计划时不能指定 nextMode')
+        }
+        const allowedPlanModes =
+          this.meta.engine === 'claude' ? ['default', 'acceptEdits'] : []
+        if (
+          !isChatModeFor(this.meta.engine, nextMode) ||
+          (allowedPlanModes.length > 0 && !allowedPlanModes.includes(nextMode))
+        ) {
+          throw new ChatOpError('BAD_REQUEST', `计划批准不支持切换到模式 ${nextMode}`)
+        }
+      }
+    } else if (nextMode !== undefined) {
+      throw new ChatOpError('BAD_REQUEST', 'nextMode 仅适用于计划审阅批准')
     }
 
     // 单次提案审阅（V4）：proposalId 必须匹配；编辑后接受只在 editable:true 时允许。
@@ -1523,6 +1834,21 @@ class AgentHostRuntime {
       ...this.requestKindField(entry.request),
     })
     await this.clearNativeConfirm(requestId)
+    // V4：计划批准带 nextMode 时，在串行段内把回传和切换模式一起原子完成。
+    if (
+      entry.request.kind === 'plan' &&
+      decision !== 'reject' &&
+      nextMode !== undefined &&
+      this.adapter !== null &&
+      this.meta !== null
+    ) {
+      await this.adapter.setMode(nextMode)
+      this.meta.mode = nextMode
+      this.meta.updatedAt = nowIso()
+      if (this.state !== null) this.state.mode = nextMode
+      await this.persistMetaInBarrier()
+      await this.record({ type: 'mode_changed', mode: nextMode })
+    }
   }
 
   private requestKindField(request: ChatApprovalRequestEvent): { requestKind?: 'edit' | 'plan' } {
@@ -1720,8 +2046,15 @@ class AgentHostRuntime {
     await this.ensureAdapterCatalog()
     const features = new Set(this.adapterCatalog?.features ?? [])
     if (parsed.data.op === 'replace') {
-      // V5：replace 在证明「原项已送达、替代项又送达」不会发生之前不公布（第三批）。
-      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', 'queueEdit replace 将在第三批提供')
+      if (!item.actions.includes('replace')) {
+        throw new ChatOpError(
+          'UNSUPPORTED_BY_DEVICE',
+          '该排队项不支持替换编辑（第三批仅对声明 replace 的队列项开放）',
+        )
+      }
+      if (item.state !== 'queued') {
+        throw new ChatOpError('CONFLICT', '排队项已开始发送，无法替换')
+      }
     }
     if (parsed.data.op === 'cancel' && !features.has('queueCancel')) {
       throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持取消排队项')
@@ -1736,6 +2069,651 @@ class AgentHostRuntime {
       ...(parsed.data.text !== undefined ? { text: parsed.data.text } : {}),
     }
     await adapter.queueEdit(request)
+  }
+
+  /**
+   * V9 破坏性操作公共排他段前置：
+   * 1. 确认对话处于空闲（非 running）；
+   * 2. 确认无活跃待发送排队项（queued / sending）。
+   */
+  private requireDestructiveIdle(): void {
+    if (this.state === null || this.meta === null) {
+      throw new ChatOpError('INTERNAL', 'chat state missing')
+    }
+    if (this.meta.closedAt !== undefined) {
+      throw new ChatOpError('BAD_REQUEST', '对话已关闭')
+    }
+    if (this.state.turnState === 'running') {
+      throw new ChatOpError('CHAT_BUSY', '对话正在生成中，请先停止')
+    }
+    const hasActiveQueue =
+      this.state.queue?.items.some(item => item.state === 'queued' || item.state === 'sending') ??
+      false
+    if (hasActiveQueue) {
+      throw new ChatOpError('CHAT_BUSY', '存在待发送排队项，请先取消或等待完成')
+    }
+  }
+
+  /** V2/V9：重新校验消息及其原生锚点仍属于当前 nativeSession 与当前 generation。 */
+  private requireValidUserAnchor(messageId: string): {
+    message: ChatMessage
+    index: number
+    anchor: ChatAnchorEntry
+  } {
+    if (this.state === null || this.meta === null) {
+      throw new ChatOpError('INTERNAL', 'chat state missing')
+    }
+    const index = this.state.messages.findIndex(item => item.id === messageId)
+    const message = index >= 0 ? this.state.messages[index] : undefined
+    if (message === undefined || message.role !== 'user') {
+      throw new ChatOpError('BAD_REQUEST', '未找到对应的用户消息')
+    }
+    const anchor = this.anchors.get(messageId)
+    if (
+      anchor === undefined ||
+      this.meta.resumeId === undefined ||
+      this.meta.resumeId.length === 0 ||
+      anchor.nativeSession !== this.meta.resumeId ||
+      anchor.generation !== this.anchorGeneration
+    ) {
+      throw new ChatOpError('CONFLICT', '该消息缺少有效锚点或锚点已过期，无法执行此操作')
+    }
+    return { message, index, anchor }
+  }
+
+  /** V9 `chat.fork`：分叉对话（可选先在原会话回退文件）。支持 opId 幂等与 blob 硬链接继承。 */
+  private async opFork(body: unknown): Promise<ChatForkResponse> {
+    if (this.meta === null || this.state === null) {
+      throw new ChatOpError('INTERNAL', 'chat state missing')
+    }
+    if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.fork body')
+    if (body.clientProto !== 3) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
+    }
+    const childChatId = typeof body.childChatId === 'string' ? body.childChatId : ''
+    if (!chatIdSchema.safeParse(childChatId).success) {
+      throw new ChatOpError('INTERNAL', 'missing childChatId for chat.fork')
+    }
+    const { childChatId: _c, ...restBody } = body
+    const parsed = chatForkBodySchema.safeParse({ chatId: this.meta.chatId, ...restBody })
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.fork body')
+
+    const existingRecord = this.meta.opRecords?.[parsed.data.opId]
+    if (existingRecord !== undefined) {
+      return existingRecord as ChatForkResponse
+    }
+
+    await this.ensureAdapterCatalog()
+    const features = this.currentFeatures()
+    const adapter = this.adapter
+    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+    if (!features.has('fork') || adapter.fork === undefined) {
+      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持分叉对话')
+    }
+    if (parsed.data.files === true && (!features.has('rewindFiles') || adapter.rewindFiles === undefined)) {
+      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持回退文件')
+    }
+
+    this.requireDestructiveIdle()
+    const { message: targetMessage, index: msgIndex, anchor } = this.requireValidUserAnchor(
+      parsed.data.messageId,
+    )
+
+    if (this.meta.engine === 'claude') {
+      if (anchor.claude?.userUuid === undefined) {
+        throw new ChatOpError('CONFLICT', '该消息缺少 Claude 原生锚点')
+      }
+      // V2：首条输入没有 prevUuid，绝不省略参数从最新位置分叉。
+      if (anchor.claude.prevUuid === undefined || anchor.claude.prevUuid.length === 0) {
+        throw new ChatOpError('BAD_REQUEST', '首条消息之前没有可分叉的历史锚点')
+      }
+    } else if (this.meta.engine === 'opencode') {
+      if (anchor.opencode?.messageId === undefined || anchor.opencode.messageId.length === 0) {
+        throw new ChatOpError('CONFLICT', '该消息缺少 OpenCode 原生锚点')
+      }
+    }
+
+    let filesResult: ChatForkResponse['files']
+    let rewindError: string | undefined
+    if (parsed.data.files === true) {
+      if (this.meta.engine !== 'claude' || anchor.claude === undefined || adapter.rewindFiles === undefined) {
+        throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持分叉并回退文件')
+      }
+      const rewind = await adapter.rewindFiles({ userUuid: anchor.claude.userUuid })
+      filesResult = {
+        status: rewind.status,
+        ...(rewind.failed !== undefined && rewind.failed.length > 0 ? { failed: rewind.failed } : {}),
+      }
+      if (rewind.error !== undefined) rewindError = rewind.error
+      if (rewind.status === 'failed') {
+        const failedResponse: ChatForkResponse = {
+          files: filesResult,
+          ...(rewindError !== undefined ? { error: rewindError } : { error: '文件回退失败' }),
+        }
+        this.meta.opRecords = { ...(this.meta.opRecords ?? {}), [parsed.data.opId]: failedResponse }
+        await this.persistMetaInBarrier()
+        return failedResponse
+      }
+    }
+
+    const familyRoot = this.meta.familyRoot ?? this.meta.chatId
+    const familyDir =
+      this.meta.engine === 'opencode' ? opencodeFamilyDir(this.options.root, familyRoot) : undefined
+    const forkResult = await adapter.fork({
+      nativeSession: this.meta.resumeId!,
+      ...(anchor.claude?.userUuid !== undefined ? { userUuid: anchor.claude.userUuid } : {}),
+      ...(anchor.claude?.prevUuid !== undefined ? { prevUuid: anchor.claude.prevUuid } : {}),
+      ...(anchor.opencode?.messageId !== undefined ? { messageId: anchor.opencode.messageId } : {}),
+      ...(familyDir !== undefined ? { familyDir } : {}),
+    })
+
+    const stamp = nowIso()
+    try {
+      await ensureChatDir(this.options.root, childChatId)
+      await inheritChatBlobs(this.options.root, this.meta.chatId, childChatId)
+
+      const childEvents: LoggedChatEvent[] = []
+      const childAnchors: ChatAnchorEntry[] = []
+
+      if (forkResult.initialMessages !== undefined) {
+        for (const [idx, item] of forkResult.initialMessages.entries()) {
+          const seq = idx + 1
+          const id = `m${seq}`
+          const entry: ChatAnchorEntry | undefined =
+            item.claude !== undefined || item.opencode !== undefined
+              ? {
+                  id,
+                  nativeSession: forkResult.resumeId,
+                  generation: 0,
+                  ...(item.claude !== undefined ? { claude: item.claude } : {}),
+                  ...(item.opencode !== undefined ? { opencode: item.opencode } : {}),
+                }
+              : undefined
+          if (entry !== undefined) childAnchors.push(entry)
+          const msg: ChatMessage = {
+            role: item.role,
+            text: item.text.slice(0, MAX_CHAT_TEXT_CHARS),
+            at: item.at ?? stamp,
+            id,
+          }
+          const actions = computeMessageActions(msg, entry, {
+            engine: this.meta.engine,
+            nativeSession: forkResult.resumeId,
+            generation: 0,
+            features,
+          })
+          if (actions !== undefined) msg.actions = actions
+          childEvents.push({ seq, event: { type: 'message', message: msg } })
+        }
+      } else {
+        const inheritedMessages = this.state.messages.slice(0, msgIndex)
+        for (const [idx, original] of inheritedMessages.entries()) {
+          const seq = idx + 1
+          const id = `m${seq}`
+          const origAnchor = original.id !== undefined ? this.anchors.get(original.id) : undefined
+          const entry: ChatAnchorEntry | undefined =
+            origAnchor !== undefined
+              ? {
+                  ...origAnchor,
+                  id,
+                  nativeSession: forkResult.resumeId,
+                  generation: 0,
+                }
+              : undefined
+          if (entry !== undefined) childAnchors.push(entry)
+          const msg: ChatMessage = {
+            role: original.role,
+            text: original.text,
+            at: original.at,
+            id,
+            ...(original.attachments !== undefined ? { attachments: original.attachments } : {}),
+          }
+          const actions = computeMessageActions(msg, entry, {
+            engine: this.meta.engine,
+            nativeSession: forkResult.resumeId,
+            generation: 0,
+            features,
+          })
+          if (actions !== undefined) msg.actions = actions
+          childEvents.push({ seq, event: { type: 'message', message: msg } })
+        }
+      }
+
+      if (childEvents.length > 0) {
+        await appendChatEvents(this.options.root, childChatId, childEvents)
+      }
+      if (childAnchors.length > 0) {
+        await appendChatAnchors(this.options.root, childChatId, childAnchors)
+      }
+
+      const baseTitle = this.meta.title ?? targetMessage.text.split('\n')[0]?.trim().slice(0, 32)
+      const childMeta: ChatMeta = {
+        chatId: childChatId,
+        engine: this.meta.engine,
+        cwd: this.meta.cwd,
+        mode: this.meta.mode,
+        ...(baseTitle !== undefined && baseTitle.length > 0
+          ? { title: `${baseTitle} (分支)`.slice(0, 200) }
+          : {}),
+        createdAt: stamp,
+        updatedAt: stamp,
+        resumeId: forkResult.resumeId,
+        configRev: this.meta.configRev,
+        ...(this.meta.engineVersion !== undefined ? { engineVersion: this.meta.engineVersion } : {}),
+        baseSeq: 0,
+        hostInstances: [],
+        pendingNativeConfirms: [],
+        ...(this.meta.engine === 'opencode' ? { familyRoot } : {}),
+        ...(forkResult.forkFrom !== undefined ? { forkFrom: forkResult.forkFrom } : {}),
+      }
+      await writeChatMeta(this.options.root, childMeta)
+    } catch (error) {
+      // V3：创建失败时清理孤儿目录。
+      await rm(chatPaths(this.options.root, childChatId).dir, { recursive: true, force: true }).catch(
+        () => undefined,
+      )
+      throw error
+    }
+
+    const response: ChatForkResponse = {
+      child: { chatId: childChatId },
+      ...(filesResult !== undefined ? { files: filesResult } : {}),
+      restoredInput: forkResult.restoredInput ?? targetMessage.text,
+      ...(rewindError !== undefined ? { error: rewindError } : {}),
+    }
+    this.meta.opRecords = { ...(this.meta.opRecords ?? {}), [parsed.data.opId]: response }
+    await this.persistMetaInBarrier()
+    return response
+  }
+
+  /** V9 `chat.rewindFiles`：Claude 文件检查点回退（支持 opId 幂等）。 */
+  private async opRewindFiles(body: unknown): Promise<ChatRewindFilesResponse> {
+    if (this.meta === null || this.state === null) {
+      throw new ChatOpError('INTERNAL', 'chat state missing')
+    }
+    if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.rewindFiles body')
+    if (body.clientProto !== 3) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
+    }
+    const parsed = chatRewindFilesBodySchema.safeParse({ chatId: this.meta.chatId, ...body })
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.rewindFiles body')
+
+    const existingRecord = this.meta.opRecords?.[parsed.data.opId]
+    if (existingRecord !== undefined) {
+      return existingRecord as ChatRewindFilesResponse
+    }
+
+    await this.ensureAdapterCatalog()
+    const features = this.currentFeatures()
+    const adapter = this.adapter
+    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+    if (!features.has('rewindFiles') || adapter.rewindFiles === undefined) {
+      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持回退文件')
+    }
+
+    this.requireDestructiveIdle()
+    const { anchor } = this.requireValidUserAnchor(parsed.data.messageId)
+    if (anchor.claude?.userUuid === undefined || anchor.claude.userUuid.length === 0) {
+      throw new ChatOpError('CONFLICT', '该消息缺少文件检查点锚点')
+    }
+
+    const result = await adapter.rewindFiles({ userUuid: anchor.claude.userUuid })
+    this.meta.opRecords = { ...(this.meta.opRecords ?? {}), [parsed.data.opId]: result }
+    await this.persistMetaInBarrier()
+    return result
+  }
+
+  /** V9 `chat.revert`：OpenCode 暂存 / 取消 / 提交回退（支持 opId 幂等与 version 递增）。 */
+  private async opRevert(body: unknown): Promise<ChatRevertState> {
+    if (this.meta === null || this.state === null) {
+      throw new ChatOpError('INTERNAL', 'chat state missing')
+    }
+    if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.revert body')
+    if (body.clientProto !== 3) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
+    }
+    const parsed = chatRevertBodySchema.safeParse({ chatId: this.meta.chatId, ...body })
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.revert body')
+
+    const existingRecord = this.meta.opRecords?.[parsed.data.opId]
+    if (existingRecord !== undefined) {
+      return existingRecord as ChatRevertState
+    }
+
+    await this.ensureAdapterCatalog()
+    const features = this.currentFeatures()
+    const adapter = this.adapter
+    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+    if (!features.has('revert') || adapter.revert === undefined) {
+      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持暂存回退')
+    }
+
+    this.requireDestructiveIdle()
+    const currentRevert = this.state.revert
+    let nativeMessageId: string | undefined
+    if (parsed.data.op === 'stage') {
+      if (parsed.data.messageId === undefined) {
+        throw new ChatOpError('BAD_REQUEST', 'revert stage 需要指定 messageId')
+      }
+      const { anchor } = this.requireValidUserAnchor(parsed.data.messageId)
+      if (anchor.opencode?.messageId === undefined || anchor.opencode.messageId.length === 0) {
+        throw new ChatOpError('CONFLICT', '该消息缺少 OpenCode 原生锚点')
+      }
+      nativeMessageId = anchor.opencode.messageId
+    } else {
+      if (currentRevert?.staged !== true) {
+        throw new ChatOpError('CONFLICT', '当前没有暂存回退')
+      }
+      if (parsed.data.version !== undefined && parsed.data.version !== currentRevert.version) {
+        throw new ChatOpError('CONFLICT', '暂存回退版本不匹配')
+      }
+    }
+
+    const adapterResult = await adapter.revert({
+      op: parsed.data.op,
+      ...(nativeMessageId !== undefined ? { messageId: nativeMessageId } : {}),
+    })
+    const prevVersion = currentRevert?.version ?? 0
+    const nextVersion =
+      parsed.data.op === 'stage'
+        ? Math.max(prevVersion + 1, adapterResult.version)
+        : Math.max(prevVersion, adapterResult.version)
+    const nextRevert: ChatRevertState =
+      parsed.data.op === 'stage'
+        ? {
+            staged: true,
+            version: nextVersion,
+            ...(parsed.data.messageId !== undefined ? { messageId: parsed.data.messageId } : {}),
+            ...(adapterResult.files !== undefined ? { files: adapterResult.files } : {}),
+          }
+        : {
+            staged: false,
+            version: nextVersion,
+          }
+
+    if (parsed.data.op === 'commit') {
+      await this.bumpAnchorGeneration()
+    }
+    await this.record({
+      type: 'revert_state',
+      ...nextRevert,
+    })
+    this.meta.opRecords = { ...(this.meta.opRecords ?? {}), [parsed.data.opId]: nextRevert }
+    await this.persistMetaInBarrier()
+    return nextRevert
+  }
+
+  /** V9 `chat.compact`：主动触发上下文压缩。 */
+  private async opCompact(body: unknown): Promise<void> {
+    if (this.meta === null || this.state === null) {
+      throw new ChatOpError('INTERNAL', 'chat state missing')
+    }
+    if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.compact body')
+    if (body.clientProto !== 3) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
+    }
+    const parsed = chatCompactBodySchema.safeParse({ chatId: this.meta.chatId, ...body })
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.compact body')
+
+    await this.ensureAdapterCatalog()
+    const features = this.currentFeatures()
+    const adapter = this.adapter
+    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+    if (!features.has('compact') || adapter.compact === undefined) {
+      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持手动压缩上下文')
+    }
+    if (this.state.turnState === 'running') {
+      throw new ChatOpError('CHAT_BUSY', '对话正在生成中')
+    }
+    await adapter.compact()
+  }
+
+  /** V9 `chat.rename`：同步更新活 host 内存中的标题并落盘。 */
+  private async opRename(body: unknown): Promise<void> {
+    if (this.meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
+    if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.rename body')
+    const parsed = chatRenameBodySchema.safeParse({ chatId: this.meta.chatId, ...body })
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.rename body')
+    this.meta.title = parsed.data.title
+    this.touchMeta()
+    await this.persistMetaInBarrier()
+  }
+
+  /** V6/V9 `chat.mcp`：会话内 MCP 状态查询、临时启停与重连。 */
+  private async opMcp(body: unknown): Promise<{ servers: ChatCatalogMcp[] }> {
+    if (this.meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
+    if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.mcp body')
+    if (body.clientProto !== 3) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
+    }
+    const parsed = chatMcpBodySchema.safeParse({ chatId: this.meta.chatId, ...body })
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.mcp body')
+
+    await this.ensureAdapterCatalog()
+    const features = this.currentFeatures()
+    const adapter = this.adapter
+    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+
+    if (parsed.data.op === 'status') {
+      if (adapter.mcp !== undefined) {
+        const servers = (await adapter.mcp({ op: 'status' })).slice(0, 256)
+        this.adapterCatalog = { ...(this.adapterCatalog ?? {}), mcp: servers }
+        return { servers }
+      }
+      if (features.has('mcpStatus')) {
+        return { servers: (this.adapterCatalog?.mcp ?? []).slice(0, 256) }
+      }
+      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持 MCP 状态查询')
+    }
+
+    if (!features.has('mcpControl') || adapter.mcp === undefined) {
+      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持会话内 MCP 控制')
+    }
+    const servers = (
+      await adapter.mcp({
+        op: parsed.data.op,
+        ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+        ...(parsed.data.enabled !== undefined ? { enabled: parsed.data.enabled } : {}),
+      })
+    ).slice(0, 256)
+    this.adapterCatalog = { ...(this.adapterCatalog ?? {}), mcp: servers }
+    await this.record({ type: 'catalog_changed' })
+    return { servers }
+  }
+
+  /** V9 `chat.export`：将会话内容导出为绑定本对话的 blob。 */
+  private async opExport(body: unknown): Promise<{ blob: ChatBlobRef }> {
+    if (this.meta === null || this.state === null) {
+      throw new ChatOpError('INTERNAL', 'chat state missing')
+    }
+    if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.export body')
+    if (body.clientProto !== 3) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
+    }
+    const parsed = chatExportBodySchema.safeParse({ chatId: this.meta.chatId, ...body })
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.export body')
+
+    await this.ensureAdapterCatalog()
+    const features = this.currentFeatures()
+    if (!features.has('export')) {
+      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持导出会话')
+    }
+    const format = parsed.data.format ?? 'markdown'
+    let content: string
+    let mime: string
+    if (this.adapter?.export !== undefined) {
+      const result = await this.adapter.export({ format })
+      content = result.content
+      mime = result.mime
+    } else if (format === 'json') {
+      content = JSON.stringify(
+        {
+          chatId: this.meta.chatId,
+          engine: this.meta.engine,
+          cwd: this.meta.cwd,
+          title: this.meta.title,
+          messages: this.state.messages,
+        },
+        null,
+        2,
+      )
+      mime = 'application/json; charset=utf-8'
+    } else {
+      const title = this.meta.title ?? this.meta.chatId
+      const sections = [`# ${title}\n`]
+      for (const message of this.state.messages) {
+        const heading = message.role === 'user' ? '## 用户' : '## 助手'
+        sections.push(`${heading}\n\n${message.text}\n`)
+      }
+      content = sections.join('\n')
+      mime = 'text/markdown; charset=utf-8'
+    }
+    const blob = await this.putBlobToChat(Buffer.from(content, 'utf8'), mime)
+    return { blob }
+  }
+
+  /** V9 `chat.diff`：按轮次或整会话汇总文件 diff。优先调 adapter.diff，回退汇总日志 file_diff。 */
+  private async opDiff(body: unknown): Promise<{
+    patch: string
+    added: number
+    removed: number
+    truncated?: boolean
+  }> {
+    if (this.meta === null || this.state === null) {
+      throw new ChatOpError('INTERNAL', 'chat state missing')
+    }
+    if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.diff body')
+    if (body.clientProto !== 3) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
+    }
+    const parsed = chatDiffBodySchema.safeParse({ chatId: this.meta.chatId, ...body })
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.diff body')
+
+    if (this.adapter?.diff !== undefined) {
+      const anchor =
+        parsed.data.messageId !== undefined ? this.anchors.get(parsed.data.messageId) : undefined
+      let nextMessageId: string | undefined
+      if (parsed.data.scope === 'turn' && parsed.data.messageId !== undefined) {
+        const idx = this.state.messages.findIndex(item => item.id === parsed.data.messageId)
+        if (idx >= 0) {
+          for (let cursor = idx + 1; cursor < this.state.messages.length; cursor += 1) {
+            const candidate = this.state.messages[cursor]
+            if (candidate?.role === 'user' && candidate.id !== undefined) {
+              nextMessageId = this.anchors.get(candidate.id)?.opencode?.messageId
+              break
+            }
+          }
+        }
+      }
+      const res = await this.adapter.diff({
+        scope: parsed.data.scope,
+        ...(parsed.data.messageId !== undefined ? { messageId: parsed.data.messageId } : {}),
+        ...(anchor?.claude !== undefined ? { claude: anchor.claude } : {}),
+        ...(anchor?.opencode !== undefined
+          ? {
+              opencode: {
+                messageId: anchor.opencode.messageId,
+                ...(nextMessageId !== undefined ? { nextMessageId } : {}),
+              },
+            }
+          : {}),
+      })
+      const truncated = res.truncated === true || res.patch.length > MAX_CHAT_TEXT_CHARS
+      return {
+        patch: res.patch.slice(0, MAX_CHAT_TEXT_CHARS),
+        added: res.added,
+        removed: res.removed,
+        ...(truncated ? { truncated: true } : {}),
+      }
+    }
+
+    return this.collectLogDiff(parsed.data.scope, parsed.data.messageId)
+  }
+
+  private async collectLogDiff(
+    scope: 'turn' | 'chat',
+    messageId?: string,
+  ): Promise<{ patch: string; added: number; removed: number; truncated?: boolean }> {
+    const log = await readChatLog(this.options.root, this.options.chatId)
+    let startSeq = 0
+    let endSeq = Number.POSITIVE_INFINITY
+    if (scope === 'turn') {
+      const userEntries = log.events.filter(
+        entry => entry.event.type === 'message' && entry.event.message.role === 'user',
+      )
+      if (messageId !== undefined) {
+        const index = userEntries.findIndex(
+          entry => entry.event.type === 'message' && entry.event.message.id === messageId,
+        )
+        if (index >= 0) {
+          startSeq = userEntries[index]!.seq
+          const next = userEntries[index + 1]
+          if (next !== undefined) endSeq = next.seq
+        }
+      } else if (userEntries.length > 0) {
+        startSeq = userEntries[userEntries.length - 1]!.seq
+      }
+    }
+    const byPath = new Map<string, { added: number; removed: number; patch?: string }>()
+    for (const entry of log.events) {
+      if (entry.seq < startSeq || entry.seq >= endSeq) continue
+      if (entry.event.type !== 'file_diff') continue
+      byPath.set(entry.event.path, {
+        added: entry.event.added,
+        removed: entry.event.removed,
+        ...(entry.event.patch !== undefined ? { patch: entry.event.patch } : {}),
+      })
+    }
+    let added = 0
+    let removed = 0
+    const patches: string[] = []
+    for (const [path, diff] of byPath) {
+      added += diff.added
+      removed += diff.removed
+      if (diff.patch !== undefined && diff.patch.length > 0) {
+        patches.push(`--- a/${path}\n+++ b/${path}\n${diff.patch}`)
+      } else {
+        patches.push(`--- a/${path}\n+++ b/${path}\n@@ +${diff.added} -${diff.removed} @@`)
+      }
+    }
+    const rawPatch = patches.join('\n')
+    const truncated = rawPatch.length > MAX_CHAT_TEXT_CHARS
+    return {
+      patch: rawPatch.slice(0, MAX_CHAT_TEXT_CHARS),
+      added,
+      removed,
+      ...(truncated ? { truncated: true } : {}),
+    }
+  }
+
+  /** V8 `chat.childHistory`：分页只读读取子会话历史。 */
+  private async opChildHistory(body: unknown): Promise<{
+    messages: ChatMessage[]
+    nextCursor?: string
+  }> {
+    if (this.meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
+    if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.childHistory body')
+    if (body.clientProto !== 3) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
+    }
+    const parsed = chatChildHistoryBodySchema.safeParse({ chatId: this.meta.chatId, ...body })
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.childHistory body')
+
+    await this.ensureAdapterCatalog()
+    const features = this.currentFeatures()
+    const adapter = this.adapter
+    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+    if (!features.has('childHistory') || adapter.childHistory === undefined) {
+      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持查看子会话历史')
+    }
+    const result = await adapter.childHistory({
+      childRef: parsed.data.childRef,
+      ...(parsed.data.cursor !== undefined ? { cursor: parsed.data.cursor } : {}),
+    })
+    return {
+      messages: result.messages.slice(0, 200),
+      ...(result.nextCursor !== undefined ? { nextCursor: result.nextCursor } : {}),
+    }
   }
 
   /** V4：问题卡回答（严格互斥联合）；单写者消费，第二窗口 APPROVAL_STALE。 */
@@ -1863,6 +2841,8 @@ class AgentHostRuntime {
         ? body.fromSeq
         : 0
     return this.runInWriteBarrier(async () => {
+      await this.ensureAdapterCatalog()
+      this.refreshStateMessageActions()
       const meta = this.meta
       const state = this.state
       if (meta === null || state === null) {
@@ -1892,7 +2872,17 @@ class AgentHostRuntime {
       }
       for (const entry of log.events) {
         if (entry.seq <= fromSeq || entry.seq > replayTo) continue
-        if (!push(entry)) return snapshot()
+        const refreshed: ChatReplayEvent =
+          entry.event.type === 'message'
+            ? {
+                seq: entry.seq,
+                event: {
+                  type: 'message',
+                  message: this.refreshMessageAction(entry.event.message),
+                },
+              }
+            : entry
+        if (!push(refreshed)) return snapshot()
       }
       // 未来格式事件在回放里以同 seq 的 gap 出现，保证 Web 端 seq 连续。
       for (const seq of log.unknownSeqs) {

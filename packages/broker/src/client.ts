@@ -1277,7 +1277,17 @@ export class BrokerClient {
               frame.op === 'chat.blobGet' ||
               frame.op === 'chat.answer' ||
               frame.op === 'chat.setModel' ||
-              frame.op === 'chat.queueEdit') &&
+              frame.op === 'chat.queueEdit' ||
+              frame.op === 'chat.fork' ||
+              frame.op === 'chat.rewindFiles' ||
+              frame.op === 'chat.revert' ||
+              frame.op === 'chat.compact' ||
+              frame.op === 'chat.rename' ||
+              frame.op === 'chat.archive' ||
+              frame.op === 'chat.mcp' ||
+              frame.op === 'chat.export' ||
+              frame.op === 'chat.diff' ||
+              frame.op === 'chat.childHistory') &&
             !this.hasFeature('chat.v3')
           ) {
             throw new BrokerRequestError(

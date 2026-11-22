@@ -1,6 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { open, readFile, readdir, rename, rm, truncate, unlink, writeFile } from 'node:fs/promises'
-import { mkdir, stat } from 'node:fs/promises'
+import {
+  copyFile,
+  link,
+  mkdir,
+  open,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  truncate,
+  unlink,
+  writeFile,
+} from 'node:fs/promises'
 import { join } from 'node:path'
 
 import {
@@ -28,6 +40,7 @@ import {
   type ChatBlobRef,
   type ChatEngine,
   type ChatMessage,
+  type ChatMessageAction,
   type ChatMode,
   type ChatModelState,
   type ChatQueueState,
@@ -82,12 +95,20 @@ export interface ChatMeta {
   createdAt: string
   updatedAt: string
   closedAt?: string
+  /** chat.v3：归档标记（必须已关闭才能归档）。 */
+  archived?: boolean
   resumeId?: string
   configRev: number
   engineVersion?: string
   baseSeq: number
   hostInstances: ChatHostInstanceRecord[]
   pendingNativeConfirms: string[]
+  /** chat.v3（V10）：OpenCode fork 家族的根 chatId；数据共享在 `<chatDir(familyRoot)>/opencode/`。 */
+  familyRoot?: string
+  /** chat.v3（V9）：Claude 子会话首次启动时的 fork 参数；启动成功后清除。 */
+  forkFrom?: { resumeId: string; prevUuid?: string; messageId?: string }
+  /** chat.v3（V9）：破坏性操作 opId 幂等记录。 */
+  opRecords?: Record<string, unknown>
 }
 
 export interface LoggedChatEvent {
@@ -108,6 +129,7 @@ export interface ChatPathSet {
   metaPath: string
   eventsPath: string
   snapshotPath: string
+  anchorsPath: string
   blobsDir: string
   blobsIndexPath: string
 }
@@ -120,6 +142,7 @@ export function chatPaths(root: string, chatId: string): ChatPathSet {
     metaPath: join(dir, 'meta.json'),
     eventsPath: join(dir, 'events.jsonl'),
     snapshotPath: join(dir, 'snapshot.json'),
+    anchorsPath: join(dir, 'anchors.jsonl'),
     blobsDir,
     blobsIndexPath: join(blobsDir, 'index.jsonl'),
   }
@@ -222,8 +245,33 @@ function normalizeMeta(value: unknown): ChatMeta | null {
   }
   if (typeof record.title === 'string') meta.title = record.title
   if (typeof record.closedAt === 'string') meta.closedAt = record.closedAt
+  if (typeof record.archived === 'boolean') meta.archived = record.archived
   if (typeof record.resumeId === 'string') meta.resumeId = record.resumeId
   if (typeof record.engineVersion === 'string') meta.engineVersion = record.engineVersion
+  if (typeof record.familyRoot === 'string' && record.familyRoot.length > 0) {
+    meta.familyRoot = record.familyRoot
+  }
+  if (
+    typeof record.forkFrom === 'object' &&
+    record.forkFrom !== null &&
+    !Array.isArray(record.forkFrom)
+  ) {
+    const forkObj = record.forkFrom as Record<string, unknown>
+    if (typeof forkObj.resumeId === 'string' && forkObj.resumeId.length > 0) {
+      meta.forkFrom = {
+        resumeId: forkObj.resumeId,
+        ...(typeof forkObj.prevUuid === 'string' ? { prevUuid: forkObj.prevUuid } : {}),
+        ...(typeof forkObj.messageId === 'string' ? { messageId: forkObj.messageId } : {}),
+      }
+    }
+  }
+  if (
+    typeof record.opRecords === 'object' &&
+    record.opRecords !== null &&
+    !Array.isArray(record.opRecords)
+  ) {
+    meta.opRecords = { ...(record.opRecords as Record<string, unknown>) }
+  }
   return meta
 }
 
@@ -583,9 +631,17 @@ export interface ReconstructChatOptions {
  */
 export function applyChatStateEvent(state: ReconstructedChat, event: ChatStreamEvent): void {
   switch (event.type) {
-    case 'message':
+    case 'message': {
+      if (event.message.id !== undefined) {
+        const index = state.messages.findIndex(item => item.id === event.message.id)
+        if (index >= 0) {
+          state.messages[index] = event.message
+          break
+        }
+      }
       state.messages.push(event.message)
       break
+    }
     case 'approval_req': {
       state.pending.set(event.requestId, event)
       state.approvalPrefixes.add(event.requestId.slice(0, 8))
@@ -864,6 +920,7 @@ export function buildChatSummary(
   if (meta.title !== undefined) summary.title = meta.title
   if (meta.engineVersion !== undefined) summary.engineVersion = meta.engineVersion
   if (meta.closedAt !== undefined) summary.closedAt = meta.closedAt
+  if (meta.archived !== undefined) summary.archived = meta.archived
   return summary
 }
 
@@ -899,17 +956,65 @@ export async function compactChatLog(
   return nextMeta
 }
 
-export async function removeChatFiles(root: string, chatId: string): Promise<void> {
-  const paths = chatPaths(root, chatId)
-  for (const path of [paths.eventsPath, paths.snapshotPath, paths.metaPath]) {
-    try {
-      await unlink(path)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
+/** 进程内按 OpenCode fork 家族（`<root>::<familyRoot>`）串行化成员增删与目录清理（V10）。 */
+const familyLocks = new Map<string, Promise<unknown>>()
+
+export async function withFamilyLock<T>(
+  root: string,
+  familyRoot: string,
+  action: () => Promise<T>,
+): Promise<T> {
+  const key = `${root}::${familyRoot}`
+  const previous = familyLocks.get(key) ?? Promise.resolve()
+  const run = previous.then(action, action)
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
+  )
+  familyLocks.set(key, settled)
+  try {
+    return await run
+  } finally {
+    if (familyLocks.get(key) === settled) familyLocks.delete(key)
   }
-  // 删除对话时连同 blob 目录一起清理（fork 继承留到第三批）。
-  await rm(paths.blobsDir, { recursive: true, force: true })
+}
+
+export function opencodeFamilyDir(root: string, familyRoot: string): string {
+  return join(chatPaths(root, familyRoot).dir, 'opencode')
+}
+
+export async function ensureOpencodeFamilyDir(root: string, familyRoot: string): Promise<string> {
+  const dir = opencodeFamilyDir(root, familyRoot)
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  await Promise.all(
+    ['config', 'data', 'state', 'cache'].map(sub =>
+      mkdir(join(dir, sub), { recursive: true, mode: 0o700 }),
+    ),
+  )
+  return dir
+}
+
+export async function removeChatFiles(root: string, chatId: string): Promise<void> {
+  const meta = await readChatMeta(root, chatId)
+  const familyRoot = meta?.familyRoot ?? chatId
+  await withFamilyLock(root, familyRoot, async () => {
+    const paths = chatPaths(root, chatId)
+    for (const path of [paths.eventsPath, paths.snapshotPath, paths.metaPath, paths.anchorsPath]) {
+      try {
+        await unlink(path)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+    }
+    await rm(paths.blobsDir, { recursive: true, force: true })
+
+    // OpenCode fork 家族数据：只有当家族内已无任何成员（meta.json）时才清理 <familyRoot>/opencode/。
+    const remaining = await listChatMetas(root)
+    const familyStillActive = remaining.some(item => (item.familyRoot ?? item.chatId) === familyRoot)
+    if (!familyStillActive) {
+      await rm(opencodeFamilyDir(root, familyRoot), { recursive: true, force: true })
+    }
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -1096,4 +1201,221 @@ export async function readChatBlobChunk(
   } finally {
     await handle.close()
   }
+}
+
+/**
+ * fork 继承 blob（V3）：在子 chat 对外可见之前，把父 chat 的全部 blob 硬链接
+ * （跨文件系统 EXDEV 时退回复制）进子 chat 的 blobs/ 并写入子 chat 的 index.jsonl。
+ * 每个 chat 持有独立引用，删除父 chat 或压缩父日志都不影响子 chat。
+ */
+export async function inheritChatBlobs(
+  root: string,
+  parentChatId: string,
+  childChatId: string,
+): Promise<void> {
+  const entries = await readChatBlobIndex(root, parentChatId)
+  if (entries.length === 0) return
+  const parentPaths = chatPaths(root, parentChatId)
+  const childPaths = await ensureChatDir(root, childChatId)
+  await mkdir(childPaths.blobsDir, { recursive: true, mode: 0o700 })
+  const linked = new Set<string>()
+  for (const entry of entries) {
+    if (linked.has(entry.sha256)) continue
+    linked.add(entry.sha256)
+    const src = join(parentPaths.blobsDir, entry.sha256)
+    const dst = join(childPaths.blobsDir, entry.sha256)
+    try {
+      await link(src, dst)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'EEXIST') continue
+      if (code === 'EXDEV') {
+        await copyFile(src, dst)
+        continue
+      }
+      if (code === 'ENOENT') continue
+      throw error
+    }
+  }
+  const handle = await open(childPaths.blobsIndexPath, 'w', 0o600)
+  try {
+    for (const entry of entries) {
+      await handle.write(`${JSON.stringify(entry)}\n`)
+    }
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+}
+
+// ---------------------------------------------------------------------------
+// chat.v3 原生锚点（V2）：只追加写入 `<chatDir>/anchors.jsonl`，绝不上线
+// ---------------------------------------------------------------------------
+
+export const ANCHOR_GENERATION_MARKER_ID = '__gen__'
+
+export interface ChatAnchorEntry {
+  /** 对应 ChatMessage.id（如 m12）；代际推进标记行使用 `__gen__`。 */
+  id: string
+  nativeSession: string
+  generation: number
+  claude?: { userUuid: string; prevUuid?: string }
+  opencode?: { messageId: string }
+}
+
+export async function appendChatAnchor(
+  root: string,
+  chatId: string,
+  entry: ChatAnchorEntry,
+): Promise<void> {
+  const paths = await ensureChatDir(root, chatId)
+  const handle = await open(paths.anchorsPath, 'a', 0o600)
+  try {
+    await handle.write(`${JSON.stringify(entry)}\n`)
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+}
+
+export async function appendChatAnchors(
+  root: string,
+  chatId: string,
+  entries: readonly ChatAnchorEntry[],
+): Promise<void> {
+  if (entries.length === 0) return
+  const paths = await ensureChatDir(root, chatId)
+  const handle = await open(paths.anchorsPath, 'a', 0o600)
+  try {
+    for (const entry of entries) {
+      await handle.write(`${JSON.stringify(entry)}\n`)
+    }
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+}
+
+function parseAnchorLine(line: string): ChatAnchorEntry | null {
+  let raw: unknown
+  try {
+    raw = JSON.parse(line) as unknown
+  } catch {
+    return null
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const record = raw as Record<string, unknown>
+  if (
+    typeof record.id !== 'string' ||
+    record.id.length === 0 ||
+    typeof record.nativeSession !== 'string' ||
+    typeof record.generation !== 'number' ||
+    !Number.isSafeInteger(record.generation) ||
+    record.generation < 0
+  ) {
+    return null
+  }
+  const entry: ChatAnchorEntry = {
+    id: record.id,
+    nativeSession: record.nativeSession,
+    generation: record.generation,
+  }
+  if (
+    typeof record.claude === 'object' &&
+    record.claude !== null &&
+    !Array.isArray(record.claude)
+  ) {
+    const claude = record.claude as Record<string, unknown>
+    if (typeof claude.userUuid === 'string' && claude.userUuid.length > 0) {
+      entry.claude = {
+        userUuid: claude.userUuid,
+        ...(typeof claude.prevUuid === 'string' && claude.prevUuid.length > 0
+          ? { prevUuid: claude.prevUuid }
+          : {}),
+      }
+    }
+  }
+  if (
+    typeof record.opencode === 'object' &&
+    record.opencode !== null &&
+    !Array.isArray(record.opencode)
+  ) {
+    const opencode = record.opencode as Record<string, unknown>
+    if (typeof opencode.messageId === 'string' && opencode.messageId.length > 0) {
+      entry.opencode = { messageId: opencode.messageId }
+    }
+  }
+  return entry
+}
+
+export async function readChatAnchors(
+  root: string,
+  chatId: string,
+): Promise<{ anchors: Map<string, ChatAnchorEntry>; generation: number }> {
+  let text: string
+  try {
+    text = await readFile(chatPaths(root, chatId).anchorsPath, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { anchors: new Map(), generation: 0 }
+    }
+    throw error
+  }
+  const anchors = new Map<string, ChatAnchorEntry>()
+  let generation = 0
+  for (const line of text.split('\n')) {
+    if (line.trim().length === 0) continue
+    const entry = parseAnchorLine(line)
+    if (entry === null) continue
+    generation = Math.max(generation, entry.generation)
+    if (entry.id !== ANCHOR_GENERATION_MARKER_ID) {
+      anchors.set(entry.id, entry)
+    }
+  }
+  return { anchors, generation }
+}
+
+/**
+ * 按 V2/V9 规则计算一条消息此刻可执行的破坏性动作：
+ * - 仅 user 消息且有稳定 id 与锚点；
+ * - 锚点的 nativeSession 与当前会话一致，且 generation 与当前代际一致；
+ * - Claude 首条输入无 prevUuid，因此不提供 fork / forkAndRewind；
+ * - 按引擎当前公布的 catalog features 门控。
+ */
+export function computeMessageActions(
+  message: ChatMessage,
+  anchor: ChatAnchorEntry | undefined,
+  context: {
+    engine: ChatEngine
+    nativeSession: string | undefined
+    generation: number
+    features: ReadonlySet<string>
+  },
+): ChatMessageAction[] | undefined {
+  if (message.role !== 'user' || message.id === undefined || anchor === undefined) return undefined
+  if (
+    context.nativeSession === undefined ||
+    context.nativeSession.length === 0 ||
+    anchor.nativeSession !== context.nativeSession ||
+    anchor.generation !== context.generation
+  ) {
+    return undefined
+  }
+  const actions: ChatMessageAction[] = []
+  if (context.engine === 'claude') {
+    const claude = anchor.claude
+    if (claude === undefined || claude.userUuid.length === 0) return undefined
+    const hasPrev = claude.prevUuid !== undefined && claude.prevUuid.length > 0
+    const canFork = hasPrev && context.features.has('fork')
+    const canRewind = context.features.has('rewindFiles')
+    if (canFork) actions.push('fork')
+    if (canRewind) actions.push('rewindFiles')
+    if (canFork && canRewind) actions.push('forkAndRewind')
+  } else if (context.engine === 'opencode') {
+    const opencode = anchor.opencode
+    if (opencode === undefined || opencode.messageId.length === 0) return undefined
+    if (context.features.has('fork')) actions.push('fork')
+    if (context.features.has('revert')) actions.push('revert')
+  }
+  return actions.length > 0 ? actions : undefined
 }
