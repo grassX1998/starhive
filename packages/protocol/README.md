@@ -706,8 +706,10 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
 - 发送：`session/prompt{prompt:[{type:'text'},{type:'image'}…]}`；送达口径 = 该 JSON-RPC 请求写入 stdin 的回调成功。
   中断：`session/cancel` 通知，进程保留。
 - **命令**：本期**不公布** `commands`。agy 的 `/plan`、`/compact`、`/schedule`、`/swarm` 等会绕过类型化 op（V5），
-  因此首个非空白字符为 `/` 的普通 prompt 必须按纯文本送达：实现时探针确认一种不触发命令展开的转义
-  （如前置空格）；找不到可靠转义则 broker 拒绝该 prompt（`BAD_REQUEST`，界面提示）。
+  因此首个非空白字符为 `/` 的普通 prompt 必须按纯文本送达。1.5.14 探针：agy 会忽略前导空格/换行后仍展开命令
+  （` /plan …` 与 `\n/plan …` 的输入 token 与 `/plan …` 相同），而在 `/` 前插入 U+200B（零宽空格）后按纯文本送达
+  （`/compact …` 不再触发、模型原样看到文本）。适配器据此在首个非空白 `/` 前插入 U+200B；若后续版本失效，
+  改为 broker 拒绝该 prompt（`BAD_REQUEST`，界面提示）。
 
 ### A6 模式、模型与审批
 - `CHAT_ENGINE_MODES.agy = {modes:['default','accept-edits','plan'], default:'default'}`（原生同名）；

@@ -1,0 +1,608 @@
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import type { AdapterEvent, EngineAdapter, EngineRuntime } from '../contracts.js'
+import { AdapterConfirmError } from '../contracts.js'
+import { AGY_SLASH_ESCAPE, classifyWarning, createAgyAdapter, escapeLeadingSlash } from './agy.js'
+
+/**
+ * 用 fake node 脚本模拟 agy 1.5.14 `agy acp`（ACP，按行 JSON-RPC 2.0）：
+ * 记录客户端消息到 FAKE_AGY_LOG，并按 prompt 关键字回放场景（形状取自 /tmp/agy-probe 实测日志）。
+ */
+const FAKE_AGY_SERVER = String.raw`#!/usr/bin/env node
+'use strict'
+const fs = require('node:fs')
+const readline = require('node:readline')
+
+const logPath = process.env.FAKE_AGY_LOG
+const secret = process.env.STARHIVE_SECRET_TEST || 'missing-secret'
+const models = {
+  availableModels: [
+    { modelId: 'm-high', name: 'M (High)' },
+    { modelId: 'm-low', name: 'M (Low)' },
+    { modelId: 'flash', name: 'Flash' },
+  ],
+  currentModelId: 'm-high',
+}
+const modes = {
+  currentModeId: 'default',
+  availableModes: [
+    { id: 'default', name: 'Default' },
+    { id: 'accept-edits', name: 'Accept edits' },
+    { id: 'plan', name: 'Plan' },
+  ],
+}
+let sessionId = null
+let held = null
+let waitingPermission = null
+
+function append(value) {
+  if (logPath) fs.appendFileSync(logPath, JSON.stringify(value) + '\n')
+}
+function send(value) {
+  process.stdout.write(JSON.stringify(Object.assign({ jsonrpc: '2.0' }, value)) + '\n')
+}
+function update(value) {
+  send({ method: 'session/update', params: { sessionId, update: value } })
+}
+function chunk(kind, text) {
+  update({ sessionUpdate: kind, content: { type: 'text', text } })
+}
+const usage = { inputTokens: 10, outputTokens: 2, cachedReadTokens: 3, cachedWriteTokens: 0, thoughtTokens: 1, totalTokens: 12 }
+function endTurn(id, withUsage) {
+  send({ id, result: withUsage === false ? { stopReason: 'end_turn' } : { stopReason: 'end_turn', usage } })
+}
+function tool(kind, id, extra) {
+  update(Object.assign({ toolCallId: id, sessionUpdate: kind }, extra))
+}
+
+const rl = readline.createInterface({ input: process.stdin })
+rl.on('line', function (line) {
+  if (!line.trim()) return
+  const message = JSON.parse(line)
+  append(message)
+  const params = message.params || {}
+  if (message.method === 'initialize') {
+    const meta = process.env.FAKE_AGY_NO_APPEND ? {} : { antigravity: { systemPrompt: { append: true } } }
+    send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, _meta: meta }, agentInfo: { name: 'fake', version: '1.5.14' } } })
+    return
+  }
+  if (message.method === 'session/new') {
+    sessionId = 'ses-1'
+    send({ id: message.id, result: { sessionId, models, modes } })
+    return
+  }
+  if (message.method === 'session/resume') {
+    if (params.sessionId === 'gone') {
+      send({ id: message.id, error: { code: -32603, message: 'Failed to read session gone' } })
+      return
+    }
+    sessionId = params.sessionId
+    send({ id: message.id, result: { sessionId, models, modes } })
+    return
+  }
+  if (message.method === 'session/set_mode') {
+    if (params.modeId === 'auto') {
+      send({ id: message.id, error: { code: -32602, message: 'Auto mode is not available' } })
+      return
+    }
+    update({ sessionUpdate: 'current_mode_update', currentModeId: params.modeId })
+    send({ id: message.id, result: {} })
+    return
+  }
+  if (message.method === 'session/set_model') {
+    const parts = /^(.*)-(high|low)$/.exec(params.modelId)
+    update({ sessionUpdate: 'config_option_update', configOptions: [
+      { id: 'model', currentValue: parts ? parts[1] : params.modelId },
+      { id: 'thought_level', currentValue: parts ? parts[2] : 'high' },
+    ] })
+    send({ id: message.id, result: {} })
+    return
+  }
+  if (message.method === 'session/cancel') {
+    if (held !== null) {
+      send({ id: held, result: { stopReason: 'cancelled' } })
+      held = null
+    }
+    return
+  }
+  if (message.method === 'session/prompt') {
+    const text = (params.prompt || []).filter(function (b) { return b.type === 'text' }).map(function (b) { return b.text }).join('\n')
+    update({ sessionUpdate: 'usage_update', used: 0, size: 1000 })
+    if (text.indexOf('crash') >= 0) {
+      process.stderr.write('crash ' + secret + '\n')
+      process.exit(3)
+    }
+    if (text.indexOf('stream') >= 0) {
+      update({ sessionUpdate: 'session_info_update', title: 'Fake Title' })
+      chunk('agent_thought_chunk', '先想一想')
+      tool('tool_call', 'call_1', { name: 'write_file', kind: 'edit', status: 'in_progress', title: 'File a.txt', locations: [{ path: '/w/a.txt' }], rawInput: { Path: '/w/a.txt', Content: 'x' } })
+      tool('tool_call_update', 'call_1', { name: 'write_file', kind: 'edit', status: 'in_progress', title: 'File a.txt' })
+      tool('tool_call_update', 'call_1', { name: 'write_file', kind: 'edit', status: 'completed', title: 'File a.txt', rawOutput: {}, content: [{ type: 'diff', path: '/w/a.txt', oldText: 'a\nb\n', newText: 'a\nc\nd\n' }] })
+      chunk('agent_message_chunk', '你好')
+      chunk('agent_message_chunk', '，世界')
+      update({ sessionUpdate: 'usage_update', used: 50, size: 1000 })
+      endTurn(message.id)
+      return
+    }
+    if (text.indexOf('permission') >= 0) {
+      tool('tool_call', 'call_2', { name: 'run_command', kind: 'execute', status: 'in_progress', title: 'ls -la', rawInput: { CommandLine: 'ls -la ' + secret, Cwd: '/w' } })
+      tool('tool_call_update', 'call_2', { name: 'run_command', kind: 'execute', status: 'pending', title: 'ls -la' })
+      waitingPermission = message.id
+      send({ id: '1', method: 'session/request_permission', params: { sessionId, toolCall: { toolCallId: 'call_2', name: 'run_command', kind: 'execute', title: 'ls -la', rawInput: { CommandLine: 'ls -la', Cwd: '/w' } }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }] } })
+      return
+    }
+    if (text.indexOf('hold') >= 0) {
+      chunk('agent_message_chunk', 'partial')
+      held = message.id
+      return
+    }
+    if (text.indexOf('quota') >= 0) {
+      chunk('agent_message_chunk', '\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 92h9m12s.\n')
+      endTurn(message.id, false)
+      return
+    }
+    if (text.indexOf('login') >= 0) {
+      chunk('agent_message_chunk', '⚠ You are not logged in. Run agy and sign in again.')
+      endTurn(message.id, false)
+      return
+    }
+    chunk('agent_message_chunk', 'ok')
+    endTurn(message.id)
+    return
+  }
+  if (message.id !== undefined && message.method === undefined && waitingPermission !== null) {
+    const outcome = message.result && message.result.outcome
+    if (outcome && outcome.outcome === 'cancelled') {
+      // 实测：取消的审批让工具失败；随后的 session/cancel 以 cancelled 结束本轮。
+      tool('tool_call_update', 'call_2', { name: 'run_command', kind: 'execute', status: 'failed', title: 'ls -la', rawOutput: { output: '' } })
+      held = waitingPermission
+      waitingPermission = null
+      return
+    }
+    const allowed = outcome && outcome.outcome === 'selected' && outcome.optionId === 'allow'
+    tool('tool_call_update', 'call_2', { name: 'run_command', kind: 'execute', status: allowed ? 'completed' : 'failed', title: 'ls -la', rawOutput: { output: allowed ? 'hi\n' : '', exit_code: allowed ? 0 : 1 } })
+    chunk('agent_message_chunk', allowed ? 'done' : 'denied')
+    endTurn(waitingPermission)
+    waitingPermission = null
+    return
+  }
+  if (message.id !== undefined && message.method !== undefined) {
+    send({ id: message.id, error: { code: -32601, message: 'unknown method ' + message.method } })
+  }
+})
+`
+
+// 运行时拼出假密钥，避免看起来像真实凭据被扫描器误报。
+const SECRET = ['fake', 'agy', 'secret', 'value', '0123456789'].join('-')
+const CHAT_ID = 'chat00000001'
+
+interface FakeContext {
+  dir: string
+  cwd: string
+  binPath: string
+  logPath: string
+}
+
+interface EventCursor {
+  next(): Promise<AdapterEvent>
+  until(type: AdapterEvent['type']): Promise<AdapterEvent[]>
+}
+
+const dirs: string[] = []
+const adapters: EngineAdapter[] = []
+
+async function newFakeContext(): Promise<FakeContext> {
+  const dir = await mkdtemp(join(tmpdir(), 'agy-adapter-'))
+  dirs.push(dir)
+  const cwd = join(dir, 'work')
+  await mkdir(cwd, { recursive: true })
+  const binPath = join(dir, 'fake-agy')
+  await writeFile(binPath, FAKE_AGY_SERVER, { mode: 0o755 })
+  await chmod(binPath, 0o755)
+  return { dir, cwd, binPath, logPath: join(dir, 'messages.jsonl') }
+}
+
+function runtimeFor(context: FakeContext, extra: Partial<EngineRuntime> = {}): EngineRuntime {
+  return {
+    engine: 'agy',
+    version: '1.5.14',
+    binPath: context.binPath,
+    configDir: '',
+    configRev: 1,
+    env: { STARHIVE_SECRET_TEST: SECRET, FAKE_AGY_LOG: context.logPath, https_proxy: 'http://proxy.example:1' },
+    mcpServers: [{ name: 'files', command: 'mcp-files', args: ['--ro'], env: [{ name: 'TOKEN', value: SECRET }] }],
+    instructions: '全局指令',
+    ...extra,
+  }
+}
+
+async function startAdapter(
+  context: FakeContext,
+  options: { mode?: string; resumeId?: string; model?: string; runtime?: Partial<EngineRuntime> } = {},
+): Promise<EngineAdapter> {
+  const adapter = createAgyAdapter()
+  adapters.push(adapter)
+  await adapter.start({
+    chatId: CHAT_ID,
+    cwd: context.cwd,
+    mode: options.mode ?? 'default',
+    runtime: runtimeFor(context, options.runtime),
+    ...(options.resumeId !== undefined ? { resumeId: options.resumeId } : {}),
+    ...(options.model !== undefined ? { model: options.model } : {}),
+    signal: new AbortController().signal,
+  })
+  return adapter
+}
+
+function eventCursor(adapter: EngineAdapter): EventCursor {
+  const iterator = adapter.events()[Symbol.asyncIterator]()
+  const next = async (): Promise<AdapterEvent> => {
+    const result = await iterator.next()
+    if (result.done === true) throw new Error('adapter event stream ended')
+    return result.value
+  }
+  const until = async (type: AdapterEvent['type']): Promise<AdapterEvent[]> => {
+    const seen: AdapterEvent[] = []
+    for (;;) {
+      const event = await next()
+      seen.push(event)
+      if (event.type === type) return seen
+    }
+  }
+  return { next, until }
+}
+
+function findEvent<T extends AdapterEvent['type']>(
+  events: readonly AdapterEvent[],
+  type: T,
+): Extract<AdapterEvent, { type: T }> | undefined {
+  return events.find((event): event is Extract<AdapterEvent, { type: T }> => event.type === type)
+}
+
+function filterEvents<T extends AdapterEvent['type']>(
+  events: readonly AdapterEvent[],
+  type: T,
+): Array<Extract<AdapterEvent, { type: T }>> {
+  return events.filter((event): event is Extract<AdapterEvent, { type: T }> => event.type === type)
+}
+
+async function readMessages(context: FakeContext): Promise<Record<string, unknown>[]> {
+  const text = await readFile(context.logPath, 'utf8')
+  return text
+    .split('\n')
+    .filter(line => line.trim().length > 0)
+    .map(line => JSON.parse(line) as Record<string, unknown>)
+}
+
+function paramsOf(messages: readonly Record<string, unknown>[], method: string): Record<string, unknown>[] {
+  return messages
+    .filter(message => message.method === method)
+    .map(message => message.params as Record<string, unknown>)
+}
+
+afterEach(async () => {
+  for (const adapter of adapters.splice(0)) {
+    await adapter.close().catch(() => undefined)
+  }
+  for (const dir of dirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+describe('agy 引擎适配器', () => {
+  it('initialize → session/new（cwd、ACP 形状 MCP、_meta 系统提示）→ engine_session 与 catalog', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const events = await eventCursor(adapter).until('catalog')
+    expect(events[0]).toEqual({ type: 'engine_session', resumeId: 'ses-1' })
+    const catalog = findEvent(events, 'catalog')?.catalog
+    expect(catalog).toEqual({
+      features: ['usage', 'toolOutput', 'interrupt', 'setModel'],
+      models: [
+        { id: 'm-high', label: 'M (High)' },
+        { id: 'm-low', label: 'M (Low)' },
+        { id: 'flash', label: 'Flash' },
+      ],
+      current: { model: 'm-high', mode: 'default' },
+    })
+    expect(catalog?.commands).toBeUndefined()
+
+    const messages = await readMessages(context)
+    expect(messages[0]).toMatchObject({
+      jsonrpc: '2.0',
+      method: 'initialize',
+      params: {
+        protocolVersion: 1,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      },
+    })
+    expect(paramsOf(messages, 'session/new')[0]).toEqual({
+      cwd: context.cwd,
+      mcpServers: [{ name: 'files', command: 'mcp-files', args: ['--ro'], env: [{ name: 'TOKEN', value: SECRET }] }],
+      _meta: { antigravity: { systemPrompt: { append: '全局指令' } } },
+    })
+    // 默认模式与当前模型一致时不发 set_mode / set_model。
+    expect(paramsOf(messages, 'session/set_mode')).toEqual([])
+    expect(paramsOf(messages, 'session/set_model')).toEqual([])
+  })
+
+  it('initialize 未公布 systemPrompt.append 时不注入指令', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, {
+      runtime: { env: { FAKE_AGY_LOG: context.logPath, FAKE_AGY_NO_APPEND: '1' } },
+    })
+    await eventCursor(adapter).until('catalog')
+    const created = paramsOf(await readMessages(context), 'session/new')[0]
+    expect(created).toBeDefined()
+    expect('_meta' in (created ?? {})).toBe(false)
+  })
+
+  it('resumeId 走 session/resume，并重设非默认模式与最后选中的模型', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, { resumeId: 'ses-old', mode: 'plan', model: 'flash' })
+    const events = await eventCursor(adapter).until('catalog')
+    expect(events[0]).toEqual({ type: 'engine_session', resumeId: 'ses-old' })
+    expect(findEvent(events, 'catalog')?.catalog.current).toEqual({ model: 'flash', mode: 'plan' })
+
+    const messages = await readMessages(context)
+    expect(paramsOf(messages, 'session/resume')[0]).toMatchObject({ sessionId: 'ses-old', cwd: context.cwd })
+    expect(paramsOf(messages, 'session/new')).toEqual([])
+    expect(paramsOf(messages, 'session/set_mode')).toEqual([{ sessionId: 'ses-old', modeId: 'plan' }])
+    expect(paramsOf(messages, 'session/set_model')).toEqual([{ sessionId: 'ses-old', modelId: 'flash' }])
+  })
+
+  it('session/resume 失败：新建会话并发 agy_resume_failed', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, { resumeId: 'gone' })
+    const events = await eventCursor(adapter).until('catalog')
+    expect(events[0]).toMatchObject({ type: 'notice', level: 'warn', code: 'agy_resume_failed' })
+    expect(findEvent(events, 'engine_session')).toEqual({ type: 'engine_session', resumeId: 'ses-1' })
+    expect(paramsOf(await readMessages(context), 'session/new')).toHaveLength(1)
+  })
+
+  it('send：流式文本/思考、标题、工具卡与 diff、usage、最终消息与 turn_finished', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+    await adapter.send({ text: 'stream please' })
+    const events = await cursor.until('turn_finished')
+
+    expect(events[0]).toEqual({ type: 'turn_started', turnId: 'turn-1' })
+    expect(findEvent(events, 'title')).toEqual({ type: 'title', title: 'Fake Title' })
+    expect(findEvent(events, 'reasoning_delta')).toEqual({ type: 'reasoning_delta', text: '先想一想' })
+    expect(filterEvents(events, 'text_delta').map(event => event.text)).toEqual(['你好', '，世界'])
+
+    const tools = filterEvents(events, 'tool_call')
+    // 同状态的重复 update 不再发工具卡。
+    expect(tools.map(event => event.status)).toEqual(['running', 'succeeded'])
+    expect(tools[1]).toMatchObject({
+      id: 'call_1',
+      name: 'write_file',
+      kind: 'write',
+      summary: '写入文件 /w/a.txt',
+      detail: { path: '/w/a.txt', added: 2, removed: 1 },
+    })
+    const diff = findEvent(events, 'file_diff')
+    expect(diff).toMatchObject({ path: '/w/a.txt', added: 2, removed: 1 })
+    expect(diff?.patch).toContain('-b\n+c\n+d\n')
+
+    const usages = filterEvents(events, 'usage')
+    expect(usages[0]).toEqual({ type: 'usage', context: { usedTokens: 0, limitTokens: 1000 }, model: 'm-high' })
+    expect(usages.at(-1)).toEqual({
+      type: 'usage',
+      turn: {
+        inputTokens: 10,
+        outputTokens: 2,
+        thinkingTokens: 1,
+        cacheReadTokens: 3,
+        cacheWriteTokens: 0,
+        totalTokens: 12,
+      },
+      model: 'm-high',
+    })
+    expect(findEvent(events, 'assistant_message')).toEqual({ type: 'assistant_message', text: '你好，世界' })
+    expect(events.at(-1)).toEqual({ type: 'turn_finished', turnId: 'turn-1', state: 'completed' })
+  })
+
+  it('图片附件以 base64 image 块发送，非图片附件拼进正文', async () => {
+    const context = await newFakeContext()
+    const imagePath = join(context.dir, 'shot.png')
+    await writeFile(imagePath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2]))
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+    await adapter.send({
+      text: '看图',
+      attachments: [
+        { kind: 'image', path: imagePath, mimeType: 'image/png' },
+        { kind: 'selection', path: '/w/a.ts', startLine: 2, endLine: 3, text: 'const a = 1' },
+      ],
+    })
+    await cursor.until('turn_finished')
+    const prompt = paramsOf(await readMessages(context), 'session/prompt')[0]?.prompt as unknown[]
+    expect(prompt).toEqual([
+      { type: 'text', text: '看图\n\n附加的上下文：\n- /w/a.ts:2-3\n```\nconst a = 1\n```' },
+      { type: 'image', mimeType: 'image/png', data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2]).toString('base64') },
+    ])
+  })
+
+  it('审批：字符串 id 原样回传，once → allow、reject → deny，只公布 once|reject', async () => {
+    for (const [decision, optionId, status] of [
+      ['once', 'allow', 'succeeded'],
+      ['reject', 'deny', 'failed'],
+    ] as const) {
+      const context = await newFakeContext()
+      const adapter = await startAdapter(context)
+      const cursor = eventCursor(adapter)
+      await cursor.until('catalog')
+      await adapter.send({ text: 'permission' })
+      const before = await cursor.until('approval')
+      const approval = findEvent(before, 'approval')
+      expect(approval).toMatchObject({
+        kind: 'command',
+        tool: 'run_command',
+        command: 'ls -la',
+        target: '/w',
+        choices: ['once', 'reject'],
+      })
+      // 工具卡输入里的密钥值被脱敏。
+      const running = findEvent(before, 'tool_call')
+      expect(running?.input).toContain('[REDACTED]')
+      expect(running?.input).not.toContain(SECRET)
+      await expect(adapter.answer(approval!.nativeRef, 'session')).rejects.toBeInstanceOf(AdapterConfirmError)
+      await adapter.answer(approval!.nativeRef, decision)
+      const after = await cursor.until('turn_finished')
+      expect(findEvent(after, 'tool_call')).toMatchObject({ id: 'call_2', status, kind: 'shell' })
+      expect(after.at(-1)).toMatchObject({ type: 'turn_finished', state: 'completed' })
+      const reply = (await readMessages(context)).find(message => message.id === '1' && message.method === undefined)
+      expect(reply).toEqual({ jsonrpc: '2.0', id: '1', result: { outcome: { outcome: 'selected', optionId } } })
+      await expect(adapter.answer(approval!.nativeRef, decision)).rejects.toMatchObject({ delivery: 'not-sent' })
+      if (decision === 'once') {
+        expect(findEvent(after, 'tool_call')?.output).toBe('hi\n')
+        expect(findEvent(after, 'tool_call')?.detail).toEqual({ command: 'ls -la [REDACTED]', cwd: '/w', exitCode: 0 })
+      }
+    }
+  })
+
+  it('中断：未答复的审批回 cancelled 并失效，session/cancel 结束本轮为 interrupted', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+    await adapter.send({ text: 'permission' })
+    const approval = findEvent(await cursor.until('approval'), 'approval')
+    await adapter.interrupt()
+    const events = await cursor.until('turn_finished')
+    expect(events[0]).toEqual({ type: 'approval_cancelled', nativeRef: approval!.nativeRef })
+    const messages = await readMessages(context)
+    expect(messages.find(message => message.id === '1' && message.method === undefined)).toEqual({
+      jsonrpc: '2.0',
+      id: '1',
+      result: { outcome: { outcome: 'cancelled' } },
+    })
+    expect(messages.some(message => message.method === 'session/cancel' && message.id === undefined)).toBe(true)
+
+    // 无审批的长轮次：cancel → stopReason cancelled → interrupted；进程与会话继续可用。
+    await adapter.send({ text: 'hold' })
+    await cursor.until('text_delta')
+    await adapter.interrupt()
+    const held = await cursor.until('turn_finished')
+    expect(findEvent(held, 'assistant_message')).toEqual({ type: 'assistant_message', text: 'partial' })
+    expect(held.at(-1)).toEqual({ type: 'turn_finished', turnId: 'turn-2', state: 'interrupted', reason: 'user_interrupt' })
+    await adapter.send({ text: 'again' })
+    expect((await cursor.until('turn_finished')).at(-1)).toMatchObject({ turnId: 'turn-3', state: 'completed' })
+  })
+
+  it('空闲时 interrupt 不发 session/cancel；运行中再次 send 报错', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+    await adapter.interrupt()
+    await adapter.send({ text: 'hold' })
+    await expect(adapter.send({ text: 'second' })).rejects.toThrow(/active turn/)
+    await adapter.interrupt()
+    await cursor.until('turn_finished')
+    expect(paramsOf(await readMessages(context), 'session/cancel')).toHaveLength(1)
+  })
+
+  it('setMode → session/set_mode（auto 不公布）；setModel → session/set_model 并推 catalog', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.setMode('plan')
+    expect(findEvent(await cursor.until('catalog'), 'catalog')?.catalog.current).toEqual({ model: 'm-high', mode: 'plan' })
+    await expect(adapter.setMode('auto')).rejects.toThrow(/not supported/)
+    await expect(adapter.setMode('read-only')).rejects.toThrow(/not supported/)
+    await adapter.setModel!({ model: 'm-low' })
+    const events = await cursor.until('catalog')
+    expect(findEvent(events, 'catalog')?.catalog.current).toEqual({ model: 'm-low', mode: 'plan' })
+    expect(await adapter.catalog!()).toMatchObject({ current: { model: 'm-low', mode: 'plan' } })
+
+    const messages = await readMessages(context)
+    expect(paramsOf(messages, 'session/set_mode')).toEqual([{ sessionId: 'ses-1', modeId: 'plan' }])
+    expect(paramsOf(messages, 'session/set_model')).toEqual([{ sessionId: 'ses-1', modelId: 'm-low' }])
+  })
+
+  it('⚠ 配额文本：保留为助手消息，error{engine} + notice{agy_quota}；未登录 → error{auth}', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'quota' })
+    const quota = await cursor.until('turn_finished')
+    expect(findEvent(quota, 'assistant_message')?.text).toContain('Individual quota reached')
+    expect(findEvent(quota, 'error')).toMatchObject({ kind: 'engine' })
+    expect(findEvent(quota, 'notice')).toMatchObject({ level: 'warn', code: 'agy_quota' })
+    expect(quota.at(-1)).toMatchObject({ type: 'turn_finished', state: 'failed' })
+
+    await adapter.send({ text: 'login' })
+    const auth = await cursor.until('turn_finished')
+    expect(findEvent(auth, 'assistant_message')?.text).toContain('not logged in')
+    expect(findEvent(auth, 'error')).toMatchObject({ kind: 'auth' })
+    expect(findEvent(auth, 'notice')).toBeUndefined()
+
+    // 普通 ⚠ 以外的文本 + 有 usage 不当作错误。
+    await adapter.send({ text: 'plain' })
+    const plain = await cursor.until('turn_finished')
+    expect(findEvent(plain, 'error')).toBeUndefined()
+  })
+
+  it('首个非空白字符为 / 的 prompt 在 / 前插入 U+200B 按纯文本送达', async () => {
+    expect(AGY_SLASH_ESCAPE).toBe('​')
+    expect(escapeLeadingSlash('/plan x')).toBe('​/plan x')
+    expect(escapeLeadingSlash('  \n/compact')).toBe('  \n​/compact')
+    expect(escapeLeadingSlash('a /b')).toBe('a /b')
+    expect(escapeLeadingSlash('')).toBe('')
+
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+    await adapter.send({ text: ' /plan reply ok' })
+    await cursor.until('turn_finished')
+    const prompt = paramsOf(await readMessages(context), 'session/prompt')[0]?.prompt
+    expect(prompt).toEqual([{ type: 'text', text: ' ​/plan reply ok' }])
+  })
+
+  it('⚠ 文本分类：配额优先于登录', () => {
+    expect(classifyWarning('⚠ Individual quota reached. Please upgrade your subscription. Resets in 1h.')).toBe('quota')
+    expect(classifyWarning('⚠ Please sign in again')).toBe('auth')
+    expect(classifyWarning('⚠ something else')).toBe('other')
+  })
+
+  it('进程异常退出：先发脱敏 error 再发 exited；close 幂等', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+    await adapter.send({ text: 'crash' })
+    const events = await cursor.until('exited')
+    const error = filterEvents(events, 'error').at(-1)
+    expect(error?.kind).toBe('engine')
+    expect(error?.message).toContain('[REDACTED]')
+    expect(error?.message).not.toContain(SECRET)
+    expect(events.at(-1)).toEqual({ type: 'exited', code: 3 })
+    await adapter.close()
+    await adapter.close()
+    await expect(adapter.send({ text: 'after' })).rejects.toThrow(/closed/)
+  })
+
+  it('close：stdin 结束后进程退出，事件流以 exited 结束', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+    await adapter.close()
+    expect(await cursor.until('exited')).toEqual([{ type: 'exited', code: 0 }])
+    await expect(cursor.next()).rejects.toThrow(/ended/)
+  })
+})
