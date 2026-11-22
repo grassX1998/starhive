@@ -202,7 +202,7 @@ describe('chat.v3 展示组件', () => {
     expect(container.querySelector('.ccompact')).toBeNull()
   })
 
-  it('edit/plan 与 question 请求不出现通用审批按钮，只显示不可操作提示', () => {
+  it('edit 请求显示提案卡而不是通用审批按钮；plan 仍只给不可操作提示', () => {
     let state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'claude', mode: 'default' })
     state = chatReducer(state, {
       type: 'event',
@@ -234,7 +234,7 @@ describe('chat.v3 展示组件', () => {
         v3
         catalog={{
           configRev: 1,
-          features: ['usage', 'todo'],
+          features: ['usage', 'todo', 'proposalReview', 'proposalEdit', 'question'],
           commands: [],
           models: [],
           current: { model: 'claude-sonnet' },
@@ -254,7 +254,8 @@ describe('chat.v3 展示组件', () => {
         onOpenDiff={vi.fn()}
       />,
     )
-    expect(screen.getByText(CHAT_UI.unsupportedInteraction)).toBeInTheDocument()
+    expect(screen.getByText(CHAT_UI.proposalAccept)).toBeInTheDocument()
+    expect(screen.getByText(CHAT_UI.proposalEditAccept)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: CHAT_UI.approvalChoices.once })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: CHAT_UI.approvalChoices.reject })).not.toBeInTheDocument()
   })

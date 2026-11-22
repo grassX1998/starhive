@@ -1,0 +1,408 @@
+import type {
+  ChatCatalogFeature,
+  ChatCatalogResponse,
+  ChatQuestionRequestEvent,
+  ChatStreamEvent,
+} from '@starhive/protocol'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+
+import { CHAT_UI } from '../../copy'
+import { chatReducer, createChatState } from '../../state/chatStore'
+import { ChatComposer, type ChatComposerProps } from './ChatComposer'
+import { ChatView } from './ChatView'
+import { ProposalCard } from './ProposalCard'
+import { QuestionCard } from './QuestionCard'
+
+const features = (...names: ChatCatalogFeature[]): ReadonlySet<ChatCatalogFeature> => new Set(names)
+
+const catalog: ChatCatalogResponse = {
+  configRev: 1,
+  features: ['commands', 'mentions', 'shell', 'queue', 'queueCancel', 'steer', 'interrupt', 'setModel'],
+  commands: [
+    { name: 'compact', description: '压缩上下文', source: 'builtin' },
+    { name: 'review', description: '审查改动', args: '[分支]' },
+  ],
+  models: [
+    { id: 'group/main', label: 'main', note: '主力', thinking: true, efforts: ['low', 'high'], contextWindow: 200000 },
+    { id: 'group/flash', label: 'flash', note: '快速', contextWindow: 128000 },
+  ],
+  current: { model: 'group/main', effort: 'high' },
+  agents: [],
+  skills: [],
+  mcp: [],
+}
+
+function composerProps(overrides: Partial<ChatComposerProps> = {}): ChatComposerProps {
+  return {
+    engine: 'claude',
+    mode: 'default',
+    modes: ['default', 'acceptEdits', 'plan', 'bypassPermissions'],
+    busy: false,
+    connectionOpen: true,
+    deviceOnline: true,
+    attachments: [],
+    onAttach: vi.fn(),
+    onRemoveAttachment: vi.fn(),
+    onSend: vi.fn(),
+    onSendV3: vi.fn(async () => true),
+    onInterrupt: vi.fn(),
+    onSetMode: vi.fn(),
+    features: features('commands', 'mentions', 'setModel', 'queue', 'queueCancel', 'steer'),
+    catalog,
+    model: { model: 'group/main', effort: 'high' },
+    mentionFiles: ['/r/src/App.tsx', '/r/src/session.ts'],
+    queue: [],
+    onQueueEdit: vi.fn(async () => true),
+    onSetModel: vi.fn(async () => true),
+    ...overrides,
+  }
+}
+
+function questionRequest(): ChatQuestionRequestEvent {
+  return {
+    type: 'question_req',
+    requestId: 'q-1',
+    ownerRef: 'owner-1',
+    questions: [
+      {
+        key: 'scope',
+        header: '范围',
+        question: '修复哪些页面？',
+        multiSelect: true,
+        allowOther: true,
+        required: true,
+        options: [
+          { value: 'login', label: '登录页', description: '只修登录' },
+          { value: 'register', label: '注册页' },
+        ],
+      },
+      {
+        key: 'retry',
+        header: '重试',
+        question: '刷新失败怎么处理？',
+        multiSelect: false,
+        allowOther: false,
+        required: true,
+        options: [
+          { value: 'backoff', label: '指数退避' },
+          { value: 'fail', label: '立即失败' },
+        ],
+      },
+    ],
+  }
+}
+
+describe('chat.v3 问题卡', () => {
+  it('多选 + allowOther + 必答校验，提交逐题答案', () => {
+    const onAnswer = vi.fn()
+    render(<QuestionCard request={questionRequest()} engineLabel="Claude" disabled={false} onAnswer={onAnswer} onCancel={vi.fn()} />)
+    const submit = screen.getByRole('button', { name: CHAT_UI.questionSubmit })
+    expect(submit).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: /登录页/ }))
+    fireEvent.click(screen.getByRole('button', { name: /其他/ }))
+    fireEvent.change(screen.getByPlaceholderText(CHAT_UI.questionOtherPlaceholder), {
+      target: { value: '找回密码页' },
+    })
+    expect(submit).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: /重试/ }))
+    fireEvent.click(screen.getByRole('button', { name: /指数退避/ }))
+    expect(submit).toBeEnabled()
+    fireEvent.click(submit)
+    expect(onAnswer).toHaveBeenCalledWith({ scope: ['login', '找回密码页'], retry: ['backoff'] })
+  })
+
+  it('取消回答走独立回调', () => {
+    const onCancel = vi.fn()
+    render(<QuestionCard request={questionRequest()} engineLabel="Claude" disabled={false} onAnswer={vi.fn()} onCancel={onCancel} />)
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.questionCancel }))
+    expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+})
+
+const editEvent: Extract<ChatStreamEvent, { type: 'approval_req' }> = {
+  type: 'approval_req',
+  requestId: 'edit-1',
+  kind: 'edit',
+  tool: 'Edit',
+  summary: '修复刷新竞态',
+  choices: ['once', 'reject'],
+  proposal: {
+    proposalId: 'p-1',
+    path: '/r/src/session.ts',
+    added: 2,
+    removed: 1,
+    preview: '@@ -1,2 +1,3 @@\n-old\n+new\n+extra',
+    baseState: 'present',
+    editable: true,
+  },
+}
+
+describe('chat.v3 提案审阅卡', () => {
+  it('接受只回 proposalId', () => {
+    const onDecide = vi.fn()
+    render(
+      <ProposalCard
+        request={editEvent}
+        engineLabel="Claude"
+        features={features('proposalReview')}
+        disabled={false}
+        onDecide={onDecide}
+        onOpenDiff={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.proposalAccept }))
+    expect(onDecide).toHaveBeenCalledWith({ decision: 'once', proposalId: 'p-1' })
+    expect(screen.queryByRole('button', { name: CHAT_UI.proposalEditAccept })).not.toBeInTheDocument()
+  })
+
+  it('有 proposalEdit 时编辑后接受提交 edited', () => {
+    const onDecide = vi.fn()
+    render(
+      <ProposalCard
+        request={editEvent}
+        engineLabel="Claude"
+        features={features('proposalReview', 'proposalEdit')}
+        disabled={false}
+        onDecide={onDecide}
+        onOpenDiff={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.proposalEditAccept }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'new\nchanged' } })
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.proposalSaveAndAccept }))
+    expect(onDecide).toHaveBeenCalledWith({
+      decision: 'once',
+      proposalId: 'p-1',
+      edited: { proposalId: 'p-1', text: 'new\nchanged' },
+    })
+  })
+
+  it('拒绝可附带修改意见', () => {
+    const onDecide = vi.fn()
+    render(
+      <ProposalCard
+        request={editEvent}
+        engineLabel="Claude"
+        features={features('proposalReview')}
+        disabled={false}
+        onDecide={onDecide}
+        onOpenDiff={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.proposalReject }))
+    fireEvent.change(screen.getByPlaceholderText(CHAT_UI.proposalRejectPlaceholder), {
+      target: { value: '先补测试' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.proposalRejectSend }))
+    expect(onDecide).toHaveBeenCalledWith({ decision: 'reject', proposalId: 'p-1', message: '先补测试' })
+  })
+
+  it('plan 请求仍不给出允许/拒绝按钮', () => {
+    let state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'claude', mode: 'plan' })
+    state = chatReducer(state, {
+      type: 'event',
+      seq: 1,
+      event: {
+        type: 'approval_req',
+        requestId: 'plan-1',
+        kind: 'plan',
+        tool: 'ExitPlanMode',
+        summary: '计划待审阅',
+        choices: ['once', 'reject'],
+        plan: { text: '计划正文', editable: false },
+      },
+    })
+    render(
+      <ChatView
+        state={state}
+        connectionOpen
+        deviceOnline
+        synced
+        v3
+        catalog={{ ...catalog, features: ['proposalReview', 'planReview'] }}
+        catalogStatus="ready"
+        attachments={[]}
+        submittingApproval={null}
+        onAttach={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+        onSend={vi.fn()}
+        onInterrupt={vi.fn()}
+        onDecide={vi.fn()}
+        onSetMode={vi.fn()}
+        onOpenDiff={vi.fn()}
+      />,
+    )
+    expect(screen.getByText(CHAT_UI.unsupportedInteraction)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: CHAT_UI.proposalAccept })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: CHAT_UI.approvalChoices.once })).not.toBeInTheDocument()
+  })
+})
+
+describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => {
+  it('斜杠菜单选中命令后按 args 发送 command；未知命令仍走 prompt', async () => {
+    const onSendV3 = vi.fn(async () => true)
+    render(<ChatComposer {...composerProps({ onSendV3 })} />)
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '/' } })
+    expect(screen.getByText('/compact')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('/compact'))
+    fireEvent.change(input, { target: { value: '/compact 保留测试' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() =>
+      expect(onSendV3).toHaveBeenCalledWith(
+        { kind: 'command', name: 'compact', args: '保留测试' },
+        expect.objectContaining({ displayText: '/compact 保留测试' }),
+      ),
+    )
+
+    onSendV3.mockClear()
+    fireEvent.change(input, { target: { value: '/unknown' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() =>
+      expect(onSendV3).toHaveBeenCalledWith(
+        { kind: 'prompt', text: '/unknown' },
+        expect.objectContaining({ displayText: '/unknown' }),
+      ),
+    )
+  })
+
+  it('@ 提及带入 input.mentions', async () => {
+    const onSendV3 = vi.fn(async () => true)
+    render(<ChatComposer {...composerProps({ onSendV3 })} />)
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: '看看 @sess' } })
+    input.setSelectionRange(8, 8)
+    fireEvent.change(input, { target: { value: '看看 @sess' } })
+    fireEvent.click(screen.getByText('session.ts'))
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() =>
+      expect(onSendV3).toHaveBeenCalledWith(
+        { kind: 'prompt', text: '看看 @/r/src/session.ts', mentions: [{ path: '/r/src/session.ts' }] },
+        expect.objectContaining({ displayText: '看看 @/r/src/session.ts' }),
+      ),
+    )
+  })
+
+  it('! 首字符进入 shell 模式并发送 shell input', async () => {
+    const onSendV3 = vi.fn(async () => true)
+    render(
+      <ChatComposer
+        {...composerProps({
+          engine: 'opencode',
+          features: features('shell'),
+          onSendV3,
+        })}
+      />,
+    )
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '!git status' } })
+    expect(screen.getByPlaceholderText(CHAT_UI.shellPlaceholder)).toBeInTheDocument()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() =>
+      expect(onSendV3).toHaveBeenCalledWith(
+        { kind: 'shell', command: 'git status' },
+        expect.objectContaining({ displayText: 'git status' }),
+      ),
+    )
+  })
+
+  it('运行中 Enter 排队；排队条按 item.actions 显示动作并调用 queueEdit', async () => {
+    const onSendV3 = vi.fn(async () => true)
+    const onQueueEdit = vi.fn(async () => true)
+    render(
+      <ChatComposer
+        {...composerProps({
+          busy: true,
+          onSendV3,
+          onQueueEdit,
+          queue: [
+            {
+              clientMessageId: 'c1',
+              preview: '继续查',
+              delivery: 'queue',
+              state: 'queued',
+              version: 3,
+              actions: ['cancel', 'steer'],
+            },
+            {
+              clientMessageId: 'c2',
+              preview: '补充测试',
+              delivery: 'steer',
+              state: 'queued',
+              version: 1,
+              actions: ['cancel'],
+            },
+          ],
+        })}
+      />,
+    )
+    expect(screen.getByText(CHAT_UI.queueTitle(2))).toBeInTheDocument()
+    fireEvent.click(screen.getAllByRole('button', { name: CHAT_UI.queueSteer })[0]!)
+    expect(onQueueEdit).toHaveBeenCalledWith('c1', 3, 'steer')
+    fireEvent.click(screen.getAllByRole('button', { name: CHAT_UI.queueCancel })[0]!)
+    expect(onQueueEdit).toHaveBeenCalledWith('c1', 3, 'cancel')
+
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '下一轮再问' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() =>
+      expect(onSendV3).toHaveBeenCalledWith(
+        { kind: 'prompt', text: '下一轮再问' },
+        expect.objectContaining({ delivery: 'queue', displayText: '下一轮再问' }),
+      ),
+    )
+  })
+
+  it('模型选择器切换模型；失败时回退到原显示', async () => {
+    const onSetModel = vi.fn(async () => true)
+    const first = render(<ChatComposer {...composerProps({ onSetModel })} />)
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.modelMenuTitle }))
+    fireEvent.click(screen.getByRole('button', { name: /flash/ }))
+    expect(onSetModel).toHaveBeenCalledWith({ model: 'group/flash' })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: CHAT_UI.modelMenuTitle })).toHaveTextContent('flash'),
+    )
+    first.unmount()
+
+    const failing = vi.fn(async () => false)
+    render(<ChatComposer {...composerProps({ onSetModel: failing })} />)
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.modelMenuTitle }))
+    fireEvent.click(screen.getByRole('button', { name: /flash/ }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: CHAT_UI.modelMenuTitle })).toHaveTextContent('main'),
+    )
+  })
+
+  it('v3 运行中允许切模式；v2 运行中仍禁用', () => {
+    const { rerender } = render(
+      <ChatComposer {...composerProps({ busy: true, features: features('queue'), allowRuntimeMode: true })} />,
+    )
+    expect(screen.getByRole('combobox', { name: CHAT_UI.modeLabel })).toBeEnabled()
+    rerender(
+      <ChatComposer {...composerProps({ busy: true, features: features('queue'), allowRuntimeMode: false })} />,
+    )
+    expect(screen.getByRole('combobox', { name: CHAT_UI.modeLabel })).toBeDisabled()
+  })
+
+  it('未协商 v3 能力时整套输入增强隐藏，保持 v2 文本发送', () => {
+    const onSend = vi.fn()
+    render(
+      <ChatComposer
+        {...composerProps({
+          features: features(),
+          catalog: null,
+          onSend,
+          onSendV3: undefined,
+        })}
+      />,
+    )
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '/compact' } })
+    expect(screen.queryByText(CHAT_UI.slashTitle)).not.toBeInTheDocument()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSend).toHaveBeenCalledWith('/compact')
+  })
+})

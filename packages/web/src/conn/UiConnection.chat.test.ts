@@ -187,6 +187,123 @@ describe('UiConnection chat.v3 catalog / blob', () => {
   })
 })
 
+describe('UiConnection chat.v3 第二批 op', () => {
+  it('sendChatV3 带 clientMessageId、input 与 delivery', async () => {
+    const { connection, socket } = await connect()
+    const promise = connection.sendChatV3('d-1', CHAT_ID, {
+      clientMessageId: 'cm-1',
+      input: { kind: 'command', name: 'compact', args: '保留测试' },
+      delivery: 'queue',
+    })
+    await tick()
+    expect(socket.pending('chat.send')?.body).toMatchObject({
+      deviceId: 'd-1',
+      chatId: CHAT_ID,
+      clientMessageId: 'cm-1',
+      input: { kind: 'command', name: 'compact', args: '保留测试' },
+      delivery: 'queue',
+    })
+    socket.respond('chat.send', {})
+    await expect(promise).resolves.toBeUndefined()
+    connection.dispose()
+  })
+
+  it('chatAnswer 支持逐题答案与取消', async () => {
+    const { connection, socket } = await connect()
+    const answer = connection.chatAnswer('d-1', CHAT_ID, 'q-1', { answers: { scope: ['login'] } })
+    await tick()
+    expect(socket.pending('chat.answer')?.body).toEqual({
+      deviceId: 'd-1',
+      chatId: CHAT_ID,
+      requestId: 'q-1',
+      answers: { scope: ['login'] },
+    })
+    socket.respond('chat.answer', {})
+    await expect(answer).resolves.toBeUndefined()
+
+    const cancel = connection.chatAnswer('d-1', CHAT_ID, 'q-1', { cancel: true })
+    await tick()
+    expect(socket.pending('chat.answer')?.body).toEqual({
+      deviceId: 'd-1',
+      chatId: CHAT_ID,
+      requestId: 'q-1',
+      cancel: true,
+    })
+    socket.respond('chat.answer', {})
+    await expect(cancel).resolves.toBeUndefined()
+    connection.dispose()
+  })
+
+  it('chatSetModel 只带提供的可调项', async () => {
+    const { connection, socket } = await connect()
+    const promise = connection.chatSetModel('d-1', CHAT_ID, {
+      model: 'group/main',
+      effort: 'high',
+      thinking: true,
+    })
+    await tick()
+    expect(socket.pending('chat.setModel')?.body).toEqual({
+      deviceId: 'd-1',
+      chatId: CHAT_ID,
+      model: 'group/main',
+      effort: 'high',
+      thinking: true,
+    })
+    socket.respond('chat.setModel', {})
+    await expect(promise).resolves.toBeUndefined()
+    connection.dispose()
+  })
+
+  it('chatQueueEdit 带 version 与 op', async () => {
+    const { connection, socket } = await connect()
+    const promise = connection.chatQueueEdit('d-1', CHAT_ID, 'cm-1', 3, 'cancel')
+    await tick()
+    expect(socket.pending('chat.queueEdit')?.body).toEqual({
+      deviceId: 'd-1',
+      chatId: CHAT_ID,
+      clientMessageId: 'cm-1',
+      version: 3,
+      op: 'cancel',
+    })
+    socket.respond('chat.queueEdit', {})
+    await expect(promise).resolves.toBeUndefined()
+    connection.dispose()
+  })
+
+  it('approveChat 支持 proposalId、message 与 edited', async () => {
+    const { connection, socket } = await connect()
+    const promise = connection.approveChat('d-1', CHAT_ID, 'edit-1', 'once', {
+      proposalId: 'p-1',
+      edited: { proposalId: 'p-1', text: 'new content' },
+    })
+    await tick()
+    expect(socket.pending('chat.approve')?.body).toMatchObject({
+      deviceId: 'd-1',
+      chatId: CHAT_ID,
+      requestId: 'edit-1',
+      decision: 'once',
+      proposalId: 'p-1',
+      edited: { proposalId: 'p-1', text: 'new content' },
+    })
+    socket.respond('chat.approve', {})
+    await expect(promise).resolves.toBeUndefined()
+
+    const reject = connection.approveChat('d-1', CHAT_ID, 'edit-1', 'reject', {
+      proposalId: 'p-1',
+      message: '先补测试',
+    })
+    await tick()
+    expect(socket.pending('chat.approve')?.body).toMatchObject({
+      decision: 'reject',
+      proposalId: 'p-1',
+      message: '先补测试',
+    })
+    socket.respond('chat.approve', {})
+    await expect(reject).resolves.toBeUndefined()
+    connection.dispose()
+  })
+})
+
 describe('UiConnection chat 订阅屏障', () => {
   it('回执前的实时帧暂存；回放应用到 replayTo 后再合并，重复 seq 不重复', async () => {
     const { connection, socket } = await connect()

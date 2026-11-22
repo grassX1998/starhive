@@ -243,6 +243,7 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
             onOpenUpdates={props.onOpenUpdates}
             onDeviceUpdate={props.onDeviceUpdate}
             requestAttachment={() => areaRef.current?.getAttachment() ?? null}
+            listMentionFiles={() => areaRef.current?.listFiles() ?? []}
           />
           {chatCollapsed || narrow ? null : (
             <Splitter

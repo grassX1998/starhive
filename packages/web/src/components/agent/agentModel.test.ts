@@ -19,6 +19,7 @@ import {
   withInstructionEngineAppend,
   withInstructions,
   withItemField,
+  withModelCatalog,
   withNewItem,
   withOnlyDevice,
   withOverrideField,
@@ -172,6 +173,17 @@ describe('Agent 配置纯数据', () => {
     })
     expect(textValue({ blob: 'a'.repeat(64), size: 10 })).toBe('')
     expect(textValue('inline')).toBe('inline')
+  })
+
+  it('agentConfig.v2 模型目录按引擎替换，空列表删除该引擎条目', () => {
+    const config = sampleConfig()
+    const added = withModelCatalog(config, 'claude', [
+      { id: 'group/main', label: 'main', efforts: ['low', 'high'], thinking: true, contextWindow: 200000 },
+    ])
+    expect(added.model.models?.claude?.[0]?.id).toBe('group/main')
+    expect(config.model.models).toBeUndefined()
+    const removed = withModelCatalog(added, 'claude', [])
+    expect(removed.model.models).toBeUndefined()
   })
 })
 

@@ -7,6 +7,8 @@ import {
   chatTitle,
   createChatState,
   pendingApprovals,
+  pendingProposals,
+  pendingQuestions,
   recentlyExpiredApproval,
   type ChatAction,
 } from './chatStore'
@@ -171,7 +173,7 @@ describe('chatStore：chat.v3 状态', () => {
     expect(state.items).toMatchObject([{ kind: 'notice', tone: 'warn', text: '请检查模型配置' }])
   })
 
-  it('v3 snapshot 恢复 todo/usage/model；edit/plan pending 不进入通用审批条', () => {
+  it('v3 snapshot 恢复 todo/usage/model；edit pending 进入提案卡，plan 仍只提示', () => {
     let state = initial()
     state = apply(state, 1, {
       type: 'snapshot',
@@ -206,13 +208,15 @@ describe('chatStore：chat.v3 状态', () => {
     expect(state.todo?.items[0]?.text).toBe('执行计划')
     expect(state.usage?.context?.usedTokens).toBe(1200)
     expect(state.model?.model).toBe('claude-sonnet')
-    expect(pendingApprovals(state)).toHaveLength(0)
+    expect(pendingApprovals(state).filter(entry => entry.request.kind !== 'edit')).toHaveLength(0)
+    expect(pendingProposals(state)).toHaveLength(1)
+    expect(pendingQuestions(state)).toHaveLength(0)
     expect(
       state.items.some(item => item.kind === 'notice' && item.text === CHAT_UI.unsupportedInteraction),
-    ).toBe(true)
+    ).toBe(false)
   })
 
-  it('v3 快照里的 question 也只提示，不进入通用审批条', () => {
+  it('v3 快照里的 question 进入问题卡，不进入通用审批条', () => {
     let state = initial()
     state = apply(state, 1, {
       type: 'snapshot',
@@ -234,12 +238,13 @@ describe('chatStore：chat.v3 状态', () => {
       truncated: false,
     })
     expect(pendingApprovals(state)).toHaveLength(0)
+    expect(pendingQuestions(state)).toHaveLength(1)
     expect(
       state.items.filter(item => item.kind === 'notice' && item.text === CHAT_UI.unsupportedInteraction),
-    ).toHaveLength(1)
+    ).toHaveLength(0)
   })
 
-  it('edit / plan approval_req 与 question_req 不进入审批条，只留下不可操作提示', () => {
+  it('edit approval_req 进入提案卡，question_req 进入问题卡；plan 仍只留不可操作提示', () => {
     let state = initial()
     state = apply(state, 1, {
       type: 'approval_req',
@@ -266,10 +271,106 @@ describe('chatStore：chat.v3 状态', () => {
         { key: 'scope', question: '修复范围？', multiSelect: false, allowOther: false, required: true, options: [{ value: 'a', label: 'A' }] },
       ],
     })
-    expect(pendingApprovals(state)).toHaveLength(0)
+    state = apply(state, 3, {
+      type: 'approval_req',
+      requestId: 'plan-1',
+      kind: 'plan',
+      tool: 'ExitPlanMode',
+      summary: '计划待审阅',
+      choices: ['once', 'reject'],
+      plan: { text: '计划正文', editable: false },
+    })
+    expect(pendingProposals(state)).toHaveLength(1)
+    expect(pendingQuestions(state)).toHaveLength(1)
+    expect(pendingApprovals(state).filter(entry => entry.request.kind === 'plan')).toHaveLength(0)
     expect(
       state.items.filter(item => item.kind === 'notice' && item.text === CHAT_UI.unsupportedInteraction),
     ).toHaveLength(1)
+  })
+
+  it('question_res 把问题转为已回答记录并保留摘要', () => {
+    let state = initial()
+    state = apply(state, 1, {
+      type: 'question_req',
+      requestId: 'q-1',
+      ownerRef: 'owner-1',
+      questions: [
+        {
+          key: 'scope',
+          header: '范围',
+          question: '修复哪些页面？',
+          multiSelect: true,
+          allowOther: true,
+          required: true,
+          options: [{ value: 'login', label: '登录页' }],
+        },
+      ],
+    })
+    state = apply(state, 2, {
+      type: 'question_res',
+      requestId: 'q-1',
+      status: 'answered',
+      by: 'user',
+      summary: '登录页',
+    })
+    expect(pendingQuestions(state)).toHaveLength(0)
+    expect(state.questions?.[0]).toMatchObject({ status: 'answered', summary: '登录页' })
+    expect(state.items.at(-1)).toMatchObject({
+      kind: 'answered',
+      status: 'answered',
+      summary: '登录页',
+      questions: [{ header: '范围', question: '修复哪些页面？' }],
+    })
+  })
+
+  it('queue 事件每次全量替换队列', () => {
+    let state = initial()
+    state = apply(state, 1, {
+      type: 'queue',
+      items: [
+        { clientMessageId: 'c1', preview: '继续查', delivery: 'queue', state: 'queued', version: 1, actions: ['cancel'] },
+      ],
+    })
+    expect(state.queue).toHaveLength(1)
+    state = apply(state, 2, {
+      type: 'queue',
+      items: [
+        { clientMessageId: 'c1', preview: '继续查', delivery: 'queue', state: 'delivered', version: 2, actions: [] },
+        { clientMessageId: 'c2', preview: '补充测试', delivery: 'steer', state: 'sending', version: 1, actions: ['steer'] },
+      ],
+    })
+    expect(state.queue?.map(item => item.clientMessageId)).toEqual(['c1', 'c2'])
+    expect(state.queue?.[0]?.state).toBe('delivered')
+  })
+
+  it('approval_res 带「文件已变化」时留下提示并保留 note', () => {
+    let state = initial()
+    state = apply(state, 1, {
+      type: 'approval_req',
+      requestId: 'edit-1',
+      kind: 'edit',
+      tool: 'Edit',
+      summary: '修改文件',
+      choices: ['once', 'reject'],
+      proposal: {
+        proposalId: 'p-1',
+        path: '/r/a.ts',
+        added: 1,
+        removed: 0,
+        preview: '+x',
+        baseState: 'present',
+        editable: true,
+      },
+    })
+    state = apply(state, 2, {
+      type: 'approval_res',
+      requestId: 'edit-1',
+      status: 'expired',
+      by: 'host',
+      note: '文件已变化',
+    })
+    expect(state.approvals[0]).toMatchObject({ status: 'expired', note: '文件已变化' })
+    expect(state.items.at(-1)).toMatchObject({ kind: 'notice', text: CHAT_UI.proposalFileChanged })
   })
 })
 

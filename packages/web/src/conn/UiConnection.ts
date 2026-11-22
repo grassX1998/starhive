@@ -17,6 +17,8 @@ import {
   type ChatBlobRef,
   type ChatEngine,
   type ChatMode,
+  type ChatSendDelivery,
+  type ChatSendV3Input,
   type ChatStreamEvent,
   type ChatSummary,
   type ChatSubscribeResponse,
@@ -848,8 +850,99 @@ export class UiConnection {
     chatId: string,
     requestId: string,
     decision: UiReqBody<'chat.approve'>['decision'],
+    options: {
+      /** chat.v3：提案审阅只回 proposalId，不回哈希。 */
+      proposalId?: string
+      /** chat.v3：拒绝时的修改意见。 */
+      message?: string
+      /** chat.v3：编辑后接受；只允许改提案开放编辑的正文。 */
+      edited?: { proposalId: string; text: string }
+    } = {},
   ): Promise<void> {
-    await this.request('chat.approve', { deviceId, chatId, requestId, decision })
+    const body = {
+      deviceId,
+      chatId,
+      requestId,
+      decision,
+      ...(options.proposalId === undefined ? {} : { proposalId: options.proposalId }),
+      ...(options.message === undefined ? {} : { message: options.message }),
+      ...(options.edited === undefined ? {} : { edited: options.edited }),
+    } as UiReqBody<'chat.approve'>
+    await this.request('chat.approve', body)
+  }
+
+  /**
+   * chat.v3 发送：clientMessageId 由 Web 生成，input 是 prompt / command / shell 互斥联合。
+   * 排队与中断通过 `delivery` 表达；未协商 chat.v3 时调用方必须走 {@link sendChat}。
+   */
+  async sendChatV3(
+    deviceId: string,
+    chatId: string,
+    body: {
+      clientMessageId: string
+      input: ChatSendV3Input
+      delivery?: ChatSendDelivery
+      revertVersion?: number
+    },
+  ): Promise<void> {
+    const request: UiReqBody<'chat.send'> = {
+      deviceId,
+      chatId,
+      clientMessageId: body.clientMessageId,
+      input: body.input,
+    }
+    if (body.delivery !== undefined) request.delivery = body.delivery
+    if (body.revertVersion !== undefined) request.revertVersion = body.revertVersion
+    await this.request('chat.send', request)
+  }
+
+  /** chat.v3：回答问题（逐题选择）或取消回答。 */
+  async chatAnswer(
+    deviceId: string,
+    chatId: string,
+    requestId: string,
+    answer: { answers: Record<string, string[]> } | { cancel: true },
+  ): Promise<void> {
+    const body: UiReqBody<'chat.answer'> = { deviceId, chatId, requestId, ...answer }
+    await this.request('chat.answer', body)
+  }
+
+  /** chat.v3：切换模型与可调项；失败时不改 current。 */
+  async chatSetModel(
+    deviceId: string,
+    chatId: string,
+    model: {
+      model: string
+      variant?: string
+      effort?: string
+      thinking?: boolean
+    },
+  ): Promise<void> {
+    const body: UiReqBody<'chat.setModel'> = { deviceId, chatId, model: model.model }
+    if (model.variant !== undefined) body.variant = model.variant
+    if (model.effort !== undefined) body.effort = model.effort
+    if (model.thinking !== undefined) body.thinking = model.thinking
+    await this.request('chat.setModel', body)
+  }
+
+  /** chat.v3：编辑待发送队列项（cancel / steer / replace）。 */
+  async chatQueueEdit(
+    deviceId: string,
+    chatId: string,
+    clientMessageId: string,
+    version: number,
+    op: 'cancel' | 'steer' | 'replace',
+    text?: string,
+  ): Promise<void> {
+    const body: UiReqBody<'chat.queueEdit'> = {
+      deviceId,
+      chatId,
+      clientMessageId,
+      version,
+      op,
+    }
+    if (text !== undefined) body.text = text
+    await this.request('chat.queueEdit', body)
   }
 
   async setChatMode(deviceId: string, chatId: string, mode: ChatMode): Promise<void> {

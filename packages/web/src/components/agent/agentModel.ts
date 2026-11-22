@@ -8,6 +8,7 @@ import type {
   EngineStatusMap,
   EngineUseMap,
   McpServer,
+  ModelEntry,
   Skill,
   Subagent,
 } from '@starhive/protocol'
@@ -359,6 +360,25 @@ export function withDefaultModel(
   if (alias === undefined || alias === '') delete defaultModels[engine]
   else defaultModels[engine] = alias
   return { ...config, model: { ...config.model, defaultModels } }
+}
+
+/** agentConfig.v2：替换某个引擎的可选模型目录；空数组等价于删除该引擎的条目。 */
+export function withModelCatalog(
+  config: AgentConfig,
+  engine: ChatEngine,
+  entries: readonly ModelEntry[],
+): AgentConfig {
+  const models = { ...(config.model.models ?? {}) }
+  if (entries.length === 0) delete models[engine]
+  else models[engine] = [...entries]
+  const { models: _previous, ...rest } = config.model
+  return {
+    ...config,
+    model: {
+      ...rest,
+      ...(Object.keys(models).length === 0 ? {} : { models }),
+    } as AgentConfig['model'],
+  }
 }
 
 export function withNewItem(

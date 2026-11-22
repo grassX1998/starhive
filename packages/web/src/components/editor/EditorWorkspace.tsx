@@ -34,6 +34,8 @@ export interface EditorWorkspaceHandle {
   openDiff: (path: string, ref: 'HEAD' | 'INDEX') => void
   /** 当前文件/选区的引用，含未保存内容。 */
   getAttachment: () => ChatAttachment | null
+  /** 已加载目录里的文件路径，供对话输入区 @ 提及。 */
+  listFiles: () => string[]
 }
 
 export interface EditorWorkspaceProps {
@@ -83,6 +85,7 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
           void files.openDiff(path, diffRef)
         },
         getAttachment: () => areaRef.current?.getAttachment() ?? null,
+        listFiles: () => files.knownFilePaths(),
       }),
       [files],
     )
