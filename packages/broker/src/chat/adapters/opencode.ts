@@ -64,6 +64,22 @@ interface PermissionChoice {
   summary: string
   target?: string
   command?: string
+  /** 本对话内「同规则」匹配键；session 决定只记在 adapter 内存里，不回原生 always。 */
+  ruleKey: string
+}
+
+/**
+ * start 阶段的失败分类。contracts.ts 的 `EngineAdapter.start` 只能抛 Error，
+ * agent-host 目前统一记成 kind:'engine'；带上 kind 便于调用方/后续版本还原真实原因。
+ */
+export class OpencodeStartError extends Error {
+  readonly kind: 'auth' | 'engine' | 'network'
+
+  constructor(kind: 'auth' | 'engine' | 'network', message: string) {
+    super(message)
+    this.name = 'OpencodeStartError'
+    this.kind = kind
+  }
 }
 
 interface OpencodeFileDiff {
@@ -185,12 +201,23 @@ function diffFiles(value: unknown): OpencodeFileDiff[] {
   return result
 }
 
+function permissionRuleKey(
+  action: string,
+  resources: readonly string[],
+  files: readonly OpencodeFileDiff[],
+): string {
+  const targets = resources.length > 0 ? resources : files.map(item => item.file)
+  // 同 action + 同一组资源才视为「本对话的同一规则」。顺序无关，避免引擎重排导致漏匹配。
+  return `${action}\u0000${[...targets].sort().join('\u0000')}`
+}
+
 function mapPermission(
   action: string,
   resources: readonly string[],
   files: readonly OpencodeFileDiff[],
 ): PermissionChoice {
   const first = resources[0]
+  const ruleKey = permissionRuleKey(action, resources, files)
   if (action === 'shell' || action === 'bash') {
     const command = resources.join(' ')
     return {
@@ -198,6 +225,7 @@ function mapPermission(
       tool: 'shell',
       summary: truncate(`运行命令 ${command || '（未知命令）'}`, MAX_SUMMARY_CHARS),
       ...(command.length > 0 ? { command } : {}),
+      ruleKey,
     }
   }
   if (action === 'edit' || action === 'write' || action === 'patch') {
@@ -207,6 +235,7 @@ function mapPermission(
       tool: action,
       summary: truncate(`修改文件 ${target ?? '（未知文件）'}`, MAX_SUMMARY_CHARS),
       ...(target !== undefined ? { target } : {}),
+      ruleKey,
     }
   }
   if (
@@ -222,6 +251,7 @@ function mapPermission(
       tool: action,
       summary: truncate(`调用工具 ${action}${first !== undefined ? `：${first}` : ''}`, MAX_SUMMARY_CHARS),
       ...(first !== undefined ? { target: first } : {}),
+      ruleKey,
     }
   }
   return {
@@ -229,6 +259,7 @@ function mapPermission(
     tool: action,
     summary: truncate(`工具请求：${action}${first !== undefined ? ` ${first}` : ''}`, MAX_SUMMARY_CHARS),
     ...(first !== undefined ? { target: first } : {}),
+    ruleKey,
   }
 }
 
@@ -238,6 +269,8 @@ class OpencodeEngineAdapter implements EngineAdapter {
   private readonly queue = new AsyncQueue<AdapterEvent>()
   private readonly pendingApprovals = new Map<string, PermissionChoice>()
   private readonly answeredRefs = new Set<string>()
+  /** 「本对话都允许」的规则只存在 adapter 内存里；绝不回原生 `always`（会写进项目）。 */
+  private readonly sessionRules = new Set<string>()
   private readonly toolNames = new Map<string, string>()
   private readonly toolInputs = new Map<string, unknown>()
   private readonly emittedDiffs = new Set<string>()
@@ -363,7 +396,9 @@ class OpencodeEngineAdapter implements EngineAdapter {
 
   async answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void> {
     if (this.sessionId === null) throw new Error('opencode session is not started')
-    const reply = decision === 'session' ? 'always' : decision
+    // 原生的 `always` 会持久写进项目（影响其他对话），本对话允许只回 `once` 并记在内存里。
+    const reply = decision === 'session' ? 'once' : decision
+    const pending = this.pendingApprovals.get(nativeRef)
     this.answeredRefs.add(nativeRef)
     if (decision === 'reject' && this.activeTurn !== null) this.activeTurn.rejected = true
     try {
@@ -375,6 +410,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
       if (response.status < 200 || response.status >= 300) {
         throw new Error(`opencode permission reply failed with HTTP ${response.status}`)
       }
+      if (decision === 'session' && pending !== undefined) this.sessionRules.add(pending.ruleKey)
       this.pendingApprovals.delete(nativeRef)
     } catch (error) {
       this.answeredRefs.delete(nativeRef)
@@ -387,6 +423,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
     this.closing = true
     this.signal?.removeEventListener('abort', this.abortListener)
     this.activeTurn = null
+    this.sessionRules.clear()
     this.destroyEventStream()
     if (this.child !== null && !this.childExited) {
       this.child.kill('SIGTERM')
@@ -550,13 +587,38 @@ class OpencodeEngineAdapter implements EngineAdapter {
 
   private async resolveSession(resumeId: string | undefined): Promise<string> {
     if (resumeId !== undefined && resumeId.length > 0) {
-      const existing = await this.request('GET', `/api/session/${encodeURIComponent(resumeId)}`)
+      let existing: { status: number; body: string }
+      try {
+        existing = await this.request('GET', `/api/session/${encodeURIComponent(resumeId)}`)
+      } catch (error) {
+        throw new OpencodeStartError('network', `恢复 OpenCode 会话失败：${describe(error)}`)
+      }
       if (existing.status >= 200 && existing.status < 300) {
         const parsed = this.parseJson(existing.body)
         const id = isRecord(parsed) && isRecord(parsed.data) ? stringField(parsed.data.id) : undefined
         return id ?? resumeId
       }
+      if (existing.status === 404) {
+        // 当前临时 DB 设计下重启必然丢上下文（根治见 P3 持久化）；但要明确告诉用户，
+        // 不能静默换成一个全新对话。
+        const created = await this.createSession()
+        this.queue.push({
+          type: 'error',
+          kind: 'engine',
+          message: '引擎原有上下文已丢失，已开始新的上下文',
+        })
+        return created
+      }
+      if (existing.status === 401 || existing.status === 403) {
+        throw new OpencodeStartError('auth', `OpenCode 鉴权失败（HTTP ${existing.status}）`)
+      }
+      // 5xx / 其他非 404 失败都不新建会话：上下文是否丢失未知，静默新建会丢历史。
+      throw new OpencodeStartError('engine', `恢复 OpenCode 会话失败（HTTP ${existing.status}）`)
     }
+    return this.createSession()
+  }
+
+  private async createSession(): Promise<string> {
     const runtime = this.runtime as EngineRuntime
     const response = await this.request('POST', '/api/session', {
       title: 'starhive',
@@ -566,12 +628,15 @@ class OpencodeEngineAdapter implements EngineAdapter {
         ? { model: { id: runtime.model, providerID: 'magpie' } }
         : {}),
     })
+    if (response.status === 401 || response.status === 403) {
+      throw new OpencodeStartError('auth', `OpenCode 鉴权失败（HTTP ${response.status}）`)
+    }
     if (response.status < 200 || response.status >= 300) {
-      throw new Error(`创建 OpenCode 会话失败（HTTP ${response.status}）`)
+      throw new OpencodeStartError('engine', `创建 OpenCode 会话失败（HTTP ${response.status}）`)
     }
     const parsed = this.parseJson(response.body)
     const id = isRecord(parsed) && isRecord(parsed.data) ? stringField(parsed.data.id) : undefined
-    if (id === undefined) throw new Error('创建 OpenCode 会话失败：响应缺少 session id')
+    if (id === undefined) throw new OpencodeStartError('engine', '创建 OpenCode 会话失败：响应缺少 session id')
     return id
   }
 
@@ -856,7 +921,16 @@ class OpencodeEngineAdapter implements EngineAdapter {
     const files = diffFiles(data.metadata)
     if (files.length > 0) this.emitDiffs(files)
     const choice = mapPermission(action, resources, files)
+    if (this.sessionRules.has(choice.ruleKey)) {
+      // 本对话已允许过同一规则：直接回 once；不打扰用户，也不回原生 always。
+      void this.autoAnswerPermission(id, choice)
+      return
+    }
     this.pendingApprovals.set(id, choice)
+    this.emitApproval(id, choice)
+  }
+
+  private emitApproval(id: string, choice: PermissionChoice): void {
     this.queue.push({
       type: 'approval',
       nativeRef: id,
@@ -867,6 +941,27 @@ class OpencodeEngineAdapter implements EngineAdapter {
       ...(choice.command !== undefined ? { command: choice.command } : {}),
       choices: ['once', 'session', 'reject'],
     })
+  }
+
+  private async autoAnswerPermission(id: string, choice: PermissionChoice): Promise<void> {
+    const sessionId = this.sessionId
+    if (sessionId === null) return
+    this.answeredRefs.add(id)
+    try {
+      const response = await this.request(
+        'POST',
+        `/api/session/${encodeURIComponent(sessionId)}/permission/${encodeURIComponent(id)}/reply`,
+        { decision: 'once' },
+      )
+      if (response.status < 200 || response.status >= 300) {
+        throw new Error(`opencode permission reply failed with HTTP ${response.status}`)
+      }
+    } catch {
+      // 自动回传失败：退回人工确认，避免引擎侧请求一直挂着。
+      this.answeredRefs.delete(id)
+      this.pendingApprovals.set(id, choice)
+      this.emitApproval(id, choice)
+    }
   }
 
   private handlePermissionReplied(data: Record<string, unknown>): void {
@@ -1016,6 +1111,11 @@ class OpencodeEngineAdapter implements EngineAdapter {
   }
 
   private redactError(error: unknown): Error {
+    if (error instanceof OpencodeStartError) {
+      const message = this.redactText(error.message)
+      if (message === error.message) return error
+      return new OpencodeStartError(error.kind, message)
+    }
     if (error instanceof Error) {
       const message = this.redactText(error.message)
       if (message === error.message) return error

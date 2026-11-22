@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { AdapterEvent, EngineRuntime } from '../contracts.js'
-import { createOpenCodeAdapter } from './opencode.js'
+import { createOpenCodeAdapter, OpencodeStartError } from './opencode.js'
 
 /**
  * 用可执行的假 `opencode serve` 验证适配器：v2 HTTP/SSE、Basic Auth、
@@ -109,6 +109,37 @@ function runScenario(text) {
     send('session.execution.succeeded', {})
     return
   }
+  if (text === 'approve-rules') {
+    send('session.text.delta', { delta: 'Checking' })
+    let stage = 0
+    let activeId = ''
+    function handleAnswer(decision) {
+      send('permission.replied', { requestID: activeId, reply: decision })
+      stage += 1
+      if (stage === 1) {
+        ask('per-auto-2', 'ls')
+      } else if (stage === 2) {
+        ask('per-auto-3', 'pwd')
+      } else {
+        send('session.tool.success', { id: 'tool-1', content: [{ type: 'text', text: 'ok' }] })
+        send('session.text.delta', { delta: 'done' })
+        send('session.text.ended', { text: 'Checkingdone' })
+        send('session.execution.succeeded', {})
+      }
+    }
+    function ask(id, command) {
+      activeId = id
+      replyHandler = handleAnswer
+      send('permission.asked', {
+        id,
+        action: 'shell',
+        resources: [command],
+        source: { type: 'tool', messageID: 'msg_x', id: 'tool-1' },
+      })
+    }
+    ask('per-auto-1', 'ls')
+    return
+  }
   if (text.indexOf('approve-') === 0) {
     send('session.text.delta', { delta: 'Checking' })
     const rid = 'per-' + text.slice('approve-'.length)
@@ -127,7 +158,7 @@ function runScenario(text) {
     send('permission.asked', {
       id: rid,
       action: 'shell',
-      resources: ['ls'],
+      resources: [text === 'approve-reject' ? 'false' : 'ls'],
       save: ['ls *'],
       source: { type: 'tool', messageID: 'msg_x', id: 'tool-1' },
     })
@@ -208,7 +239,12 @@ const server = http.createServer(async function (req, res) {
     const sid = decodeURIComponent(match[1])
     if (!sessionId) sessionId = sid
     const rest = match[2] || ''
-    if (req.method === 'GET' && rest === '') { json(res, 200, { data: { id: sid } }); return }
+    if (req.method === 'GET' && rest === '') {
+      if (sid.indexOf('gone-') === 0) { json(res, 404, { error: 'not found' }); return }
+      if (sid.indexOf('auth-') === 0) { json(res, 401, { error: 'unauthorized' }); return }
+      if (sid.indexOf('boom-') === 0) { json(res, 500, { error: 'boom' }); return }
+      json(res, 200, { data: { id: sid } }); return
+    }
     if (req.method === 'POST' && rest === 'agent') {
       const body = await readBody(req)
       currentAgent = body.agent || currentAgent
@@ -270,6 +306,7 @@ interface Harness {
   items: AdapterEvent[]
   runtime: EngineRuntime
   cwd: string
+  controller: AbortController
   readLog: () => Promise<LogEntry[]>
 }
 
@@ -305,7 +342,7 @@ async function waitFor<T extends AdapterEvent['type']>(
   )
 }
 
-async function setup(options: { resumeId?: string; mode?: 'build' | 'plan' } = {}): Promise<Harness> {
+async function prepare(): Promise<Harness> {
   const base = await mkdtemp(join(tmpdir(), 'opencode-adapter-test-'))
   const configDir = join(base, 'managed')
   const cwd = join(base, 'work')
@@ -334,14 +371,6 @@ async function setup(options: { resumeId?: string; mode?: 'build' | 'plan' } = {
     for await (const event of adapter.events()) items.push(event)
   })()
   const controller = new AbortController()
-  await adapter.start({
-    chatId: CHAT_ID,
-    cwd,
-    mode: options.mode ?? 'build',
-    runtime,
-    ...(options.resumeId !== undefined ? { resumeId: options.resumeId } : {}),
-    signal: controller.signal,
-  })
 
   cleanups.push(async () => {
     await adapter.close()
@@ -355,6 +384,7 @@ async function setup(options: { resumeId?: string; mode?: 'build' | 'plan' } = {
     items,
     runtime,
     cwd,
+    controller,
     readLog: async () => {
       try {
         const raw = await readFile(logPath, 'utf8')
@@ -367,6 +397,26 @@ async function setup(options: { resumeId?: string; mode?: 'build' | 'plan' } = {
       }
     },
   }
+}
+
+async function startHarness(
+  harness: Harness,
+  options: { resumeId?: string; mode?: 'build' | 'plan' } = {},
+): Promise<void> {
+  await harness.adapter.start({
+    chatId: CHAT_ID,
+    cwd: harness.cwd,
+    mode: options.mode ?? 'build',
+    runtime: harness.runtime,
+    ...(options.resumeId !== undefined ? { resumeId: options.resumeId } : {}),
+    signal: harness.controller.signal,
+  })
+}
+
+async function setup(options: { resumeId?: string; mode?: 'build' | 'plan' } = {}): Promise<Harness> {
+  const harness = await prepare()
+  await startHarness(harness, options)
+  return harness
 }
 
 describe('createOpenCodeAdapter', () => {
@@ -411,6 +461,43 @@ describe('createOpenCodeAdapter', () => {
     const log = await harness.readLog()
     const gets = log.filter(entry => entry.kind === 'http' && entry.path === '/api/session/ses_resume1')
     expect(gets.length).toBeGreaterThan(0)
+    expect(log.some(entry => entry.kind === 'session.create')).toBe(false)
+  })
+
+  it('resumeId 在引擎侧不存在（404）时新建会话并发可见 error', async () => {
+    const harness = await setup({ resumeId: 'gone-1' })
+    const error = await waitFor(harness.items, 'error', event => event.kind === 'engine')
+    expect(error.message).toContain('上下文')
+    expect(error.message).toContain('新的上下文')
+
+    const session = await waitFor(harness.items, 'engine_session')
+    expect(session.resumeId).toMatch(/^ses_test_/)
+
+    const log = await harness.readLog()
+    expect(log.some(entry => entry.kind === 'session.create')).toBe(true)
+  })
+
+  it('resumeId 鉴权失败（401）时抛出 auth 错误且不新建会话', async () => {
+    const harness = await prepare()
+    const error = await startHarness(harness, { resumeId: 'auth-1' }).then(
+      () => null,
+      (reason: unknown) => reason,
+    )
+    expect(error).toBeInstanceOf(OpencodeStartError)
+    expect((error as OpencodeStartError).kind).toBe('auth')
+    const log = await harness.readLog()
+    expect(log.some(entry => entry.kind === 'session.create')).toBe(false)
+  })
+
+  it('resumeId 查询 5xx 时抛出 engine 错误且不新建会话', async () => {
+    const harness = await prepare()
+    const error = await startHarness(harness, { resumeId: 'boom-1' }).then(
+      () => null,
+      (reason: unknown) => reason,
+    )
+    expect(error).toBeInstanceOf(OpencodeStartError)
+    expect((error as OpencodeStartError).kind).toBe('engine')
+    const log = await harness.readLog()
     expect(log.some(entry => entry.kind === 'session.create')).toBe(false)
   })
 
@@ -507,7 +594,7 @@ describe('createOpenCodeAdapter', () => {
     )
     expect(onceFinished.state).toBe('completed')
 
-    // session -> always
+    // session -> 原生只回 once（绝不回 always）
     start = harness.items.length
     await harness.adapter.send('approve-session', [])
     const session = await waitFor(
@@ -543,8 +630,56 @@ describe('createOpenCodeAdapter', () => {
 
     const log = await harness.readLog()
     const replies = log.filter(entry => entry.kind === 'reply')
-    expect(replies.map(entry => entry.decision)).toEqual(['once', 'always', 'reject'])
+    expect(replies.map(entry => entry.decision)).toEqual(['once', 'once', 'reject'])
+    expect(replies.some(entry => entry.decision === 'always')).toBe(false)
     expect(harness.items.some(event => event.type === 'approval_cancelled')).toBe(false)
+  })
+
+  it('session 只记本对话规则：同规则自动 once，不同规则仍询问，从不发送 always', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+
+    const start = harness.items.length
+    await harness.adapter.send('approve-rules', [])
+    const first = await waitFor(
+      harness.items,
+      'approval',
+      event => event.nativeRef === 'per-auto-1',
+      8_000,
+      start,
+    )
+    expect(first.choices).toEqual(['once', 'session', 'reject'])
+    await harness.adapter.answer('per-auto-1', 'session')
+
+    // per-auto-2 与 per-auto-1 规则相同：适配器自动回 once，不产生审批事件。
+    // per-auto-3 规则不同（ls -> pwd）：仍要询问用户。
+    const third = await waitFor(
+      harness.items,
+      'approval',
+      event => event.nativeRef === 'per-auto-3',
+      8_000,
+      start,
+    )
+    expect(third.command).toBe('pwd')
+    const sliced = harness.items.slice(start)
+    expect(
+      sliced.some(event => event.type === 'approval' && event.nativeRef === 'per-auto-2'),
+    ).toBe(false)
+
+    await harness.adapter.answer('per-auto-3', 'once')
+    const finished = await waitFor(
+      harness.items,
+      'turn_finished',
+      event => event.state === 'completed',
+      8_000,
+      start,
+    )
+    expect(finished.state).toBe('completed')
+
+    const log = await harness.readLog()
+    const replies = log.filter(entry => entry.kind === 'reply')
+    expect(replies.map(entry => entry.decision)).toEqual(['once', 'once', 'once'])
+    expect(replies.some(entry => entry.decision === 'always')).toBe(false)
   })
 
   it('interrupt 调用原生端点，setMode 切换 primary agent', async () => {

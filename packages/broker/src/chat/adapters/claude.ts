@@ -58,6 +58,8 @@ interface PendingApproval {
   input: Record<string, unknown>
   suggestions: unknown[]
   toolUseID: string | undefined
+  /** CLI 明确要求本次不提供「本对话都允许」（会写出比本次更宽的持久规则）。 */
+  suppressAlwaysAllow: boolean
 }
 
 interface ApprovalDescription {
@@ -216,9 +218,14 @@ class ClaudeEngineAdapter implements EngineAdapter {
       response = { behavior: 'deny', message: '用户已拒绝该操作' }
     } else {
       response = { behavior: 'allow', updatedInput: pending.input }
-      if (decision === 'session') {
-        if (pending.suggestions.length > 0) {
-          response.updatedPermissions = pending.suggestions
+      if (decision === 'session' && !pending.suppressAlwaysAllow) {
+        // 只回传 session 作用域建议；localSettings/projectSettings/userSettings/cliArg
+        // 会把「本对话」的允许写成跨对话的持久规则。
+        const sessionSuggestions = pending.suggestions.filter(
+          suggestion => isObject(suggestion) && suggestion['destination'] === 'session',
+        )
+        if (sessionSuggestions.length > 0) {
+          response.updatedPermissions = sessionSuggestions
         } else {
           // CLI 没给 session 作用域建议时，adapter 自己记住同一操作，后续请求直接放行。
           this.sessionAllowed.add(approvalKey(pending.tool, pending.input))
@@ -374,11 +381,21 @@ class ClaudeEngineAdapter implements EngineAdapter {
     if (event['type'] !== 'content_block_delta') return
     const delta = event['delta']
     if (!isObject(delta)) return
-    const text = delta['text']
-    if (typeof text !== 'string' || text.length === 0) return
     const deltaType = delta['type']
-    if (deltaType === 'text_delta') this.emit({ type: 'text_delta', text })
-    else if (deltaType === 'thinking_delta') this.emit({ type: 'reasoning_delta', text })
+    if (deltaType === 'text_delta') {
+      const text = delta['text']
+      if (typeof text === 'string' && text.length > 0) this.emit({ type: 'text_delta', text })
+      return
+    }
+    if (deltaType === 'thinking_delta') {
+      // 真实帧（2.1.330）正文在 delta.thinking；text 仅兼容旧的假形状/旧版本。
+      const thinking = typeof delta['thinking'] === 'string' ? delta['thinking'] : delta['text']
+      if (typeof thinking === 'string' && thinking.length > 0) {
+        this.emit({ type: 'reasoning_delta', text: thinking })
+      }
+      return
+    }
+    // signature_delta 等只补充块元数据，不产生正文增量。
   }
 
   private handleAssistant(message: unknown): void {
@@ -449,6 +466,11 @@ class ClaudeEngineAdapter implements EngineAdapter {
       ? request['permission_suggestions']
       : []
     const toolUseId = typeof request['tool_use_id'] === 'string' ? request['tool_use_id'] : undefined
+    // 2.1.330 的 can_use_tool 请求字段：为 true 时连 session 规则都不能写（会写出比本次更宽
+    // 的整工具允许规则），因此本次不提供「本对话都允许」。
+    const suppressAlwaysAllow = request['suppress_always_allow_rule'] === true
+    // TODO(P3)：default_to_no 要求默认焦点落在拒绝；当前 approval_req 协议无法表达默认焦点，
+    // 先记录需求，后续协议版本再补。
 
     if (this.sessionAllowed.has(approvalKey(tool, input))) {
       this.writeControlResponse(requestId, {
@@ -465,6 +487,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
       input,
       suggestions,
       toolUseID: toolUseId,
+      suppressAlwaysAllow,
     })
     const description = describeApproval(tool, input)
     this.emit({
@@ -475,7 +498,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
       summary: description.summary,
       ...(description.target !== undefined ? { target: description.target } : {}),
       ...(description.command !== undefined ? { command: description.command } : {}),
-      choices: ['once', 'session', 'reject'],
+      choices: suppressAlwaysAllow ? ['once', 'reject'] : ['once', 'session', 'reject'],
     })
   }
 
