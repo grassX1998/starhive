@@ -52,7 +52,7 @@ export function NewSessionDialog(props: NewSessionDialogProps): ReactNode {
   useEffect(() => {
     const handler = (event: KeyboardEvent): void => {
       if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
-      if (!/^Digit[1-3]$/.test(event.code)) return
+      if (!/^Digit[1-9]$/.test(event.code)) return
       const target = event.target
       if (
         target instanceof HTMLElement &&

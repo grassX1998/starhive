@@ -24,10 +24,14 @@ async function newDir(prefix: string): Promise<string> {
 }
 
 /** 受控环境：HOME 为空目录，登录 shell 不会找回用户级 ~/.local/bin。 */
-async function fakeToolEnv(tool: 'codex' | 'claude'): Promise<NodeJS.ProcessEnv> {
+async function fakeToolEnv(
+  ...tools: Array<'codex' | 'claude' | 'opencode' | 'agy'>
+): Promise<NodeJS.ProcessEnv> {
   const bin = await newDir('starhive-broker-tools-bin-')
   const home = await newDir('starhive-broker-tools-home-')
-  await writeFile(join(bin, tool), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  for (const tool of tools) {
+    await writeFile(join(bin, tool), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  }
   return {
     ...process.env,
     HOME: home,
@@ -45,12 +49,17 @@ afterEach(async () => {
 })
 
 describe('detectTools', () => {
-  it('用登录 shell 的 PATH 检测 codex/claude（临时 PATH 中的假 codex）', async () => {
-    const env = await fakeToolEnv('codex')
-    expect(await detectTools({ env })).toEqual({ codex: true, claude: false, opencode: false })
+  it('用登录 shell 的 PATH 检测 codex/claude/opencode/agy', async () => {
+    const env = await fakeToolEnv('codex', 'agy')
+    expect(await detectTools({ env })).toEqual({
+      codex: true,
+      claude: false,
+      opencode: false,
+      agy: true,
+    })
   })
 
-  it('PATH 中没有工具时两者都是 false，且不抛错', async () => {
+  it('PATH 中没有工具时全部为 false，且不抛错', async () => {
     const home = await newDir('starhive-broker-tools-home-')
     const emptyPath = await newDir('starhive-broker-tools-empty-')
     const env = {
@@ -59,13 +68,18 @@ describe('detectTools', () => {
       PATH: emptyPath,
       SHELL: '/bin/bash',
     }
-    expect(await detectTools({ env })).toEqual({ codex: false, claude: false, opencode: false })
+    expect(await detectTools({ env })).toEqual({
+      codex: false,
+      claude: false,
+      opencode: false,
+      agy: false,
+    })
   })
 })
 
 describe('hello.tools', () => {
-  it('broker 启动时把工具可用性放进 hello', async () => {
-    const env = await fakeToolEnv('codex')
+  it('broker 启动时把工具可用性放进 hello（未协商 engines.v2 时剥离 agy）', async () => {
+    const env = await fakeToolEnv('codex', 'agy')
     const gateway = new FakeGateway()
     gateways.push(gateway)
     const url = await gateway.start()

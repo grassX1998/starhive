@@ -22,6 +22,7 @@ import {
   projectEffectiveAgentConfigWithoutModels,
   projectEffectiveAgentConfigWithoutSystemEngines,
   projectEnginesForNegotiated,
+  projectSessionsWithoutSystemEngines,
   protocolError,
   type BrokerEvtBody,
   type BrokerEvtOp,
@@ -805,7 +806,7 @@ export class BrokerClient {
             })
     } catch (error) {
       this.logger.warn(`tool detection failed: ${(error as Error).message}`)
-      tools = { codex: false, claude: false }
+      tools = { codex: false, claude: false, opencode: false, agy: false }
     }
 
     let tailnet: TailnetInfo | null
@@ -1133,8 +1134,14 @@ export class BrokerClient {
         }
         return {}
       }
-      case 'session.list':
-        return { sessions: await this.tmux.list() }
+      case 'session.list': {
+        const sessions = await this.tmux.list()
+        return {
+          sessions: hasEnginesV2(this.negotiated)
+            ? sessions
+            : projectSessionsWithoutSystemEngines(sessions),
+        }
+      }
       case 'session.create': {
         if (frame.body.name !== undefined && isInternalSessionName(frame.body.name)) {
           throw new BrokerRequestError('BAD_REQUEST', '不能在内部对话会话上执行该操作')

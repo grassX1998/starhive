@@ -106,20 +106,20 @@ export const metricsSchema = z
 export type Metrics = z.infer<typeof metricsSchema>
 
 /**
- * tmux 会话类型。opencode 与 codex/claude 并列，是托管在 tmux 里的 TUI 会话；
+ * tmux 会话类型。opencode / agy 与 codex / claude 并列，是托管在 tmux 里的 TUI 会话；
  * 旧数据里的 shell/codex/claude 不受影响。
  */
-export const SESSION_KINDS = ['shell', 'codex', 'claude', 'opencode'] as const
+export const SESSION_KINDS = ['shell', 'codex', 'claude', 'opencode', 'agy'] as const
 
 export const sessionKindSchema = z.enum(SESSION_KINDS)
 
 export type SessionKind = z.infer<typeof sessionKindSchema>
 
 /**
- * 允许从 Web 新建的会话类型。Phase C 起图形对话是唯一 agent 入口，
- * 终端只用于新建 shell；claude/codex/opencode 仍保留在 SESSION_KINDS 里识别存量会话。
+ * 允许从 Web 新建的 tmux 会话类型：除 shell 外，同时支持 claude / opencode / agy / codex
+ * 的 TUI 会话作为图形对话的备用入口。
  */
-export const CREATABLE_SESSION_KINDS = ['shell'] as const
+export const CREATABLE_SESSION_KINDS = ['shell', 'codex', 'claude', 'opencode', 'agy'] as const
 
 export const creatableSessionKindSchema = z.enum(CREATABLE_SESSION_KINDS)
 
@@ -267,17 +267,38 @@ export function deviceHasCap(caps: readonly DeviceCap[] | undefined, cap: Device
 
 /**
  * 设备上可用的 agent 工具（broker 用登录 shell 的 PATH 检测）。
- * opencode 为 v2 新增可选字段：旧 broker 只上报 {codex,claude}，必须能正常解析。
+ * opencode 为 v2 新增可选字段，agy 为 engines.v2 新增可选字段；旧 broker 只上报 {codex,claude}。
  */
 export const deviceToolsSchema = z
   .object({
     codex: z.boolean(),
     claude: z.boolean(),
     opencode: z.boolean().optional(),
+    agy: z.boolean().optional(),
   })
   .strict()
 
 export type DeviceTools = z.infer<typeof deviceToolsSchema>
+
+/** 未协商 engines.v2 的对端不认识 tools.agy（strict schema），投影时剥离。 */
+export function projectDeviceToolsWithoutSystemEngines(tools: DeviceTools): DeviceTools {
+  if (tools.agy === undefined) return tools
+  const { agy: _agy, ...rest } = tools
+  return rest
+}
+
+/** 未协商 engines.v2 的对端不认识 session.kind === 'agy'，降级投影为 shell 以保持可见与可关闭。 */
+export function projectSessionsWithoutSystemEngines(
+  sessions: readonly SessionInfo[],
+): SessionInfo[] {
+  let changed = false
+  const projected = sessions.map(session => {
+    if (session.kind !== 'agy') return session
+    changed = true
+    return { ...session, kind: 'shell' as const }
+  })
+  return changed ? projected : [...sessions]
+}
 
 /** 设备在 tailnet 中的身份（broker 读取 `tailscale status --json` 的 Self）。 */
 export const tailnetInfoSchema = z

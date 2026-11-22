@@ -15,6 +15,7 @@ import {
   parseBrokerResponse,
   PROTOCOL_MIN_SUPPORTED,
   PROTOCOL_VERSION,
+  projectDeviceToolsWithoutSystemEngines,
   projectEngineStatusMapWithoutSystemEngines,
   protocolError,
   type BrokerEvtBody,
@@ -716,7 +717,13 @@ export class BrokerHub {
         arch: body.arch,
         lastSeenAt: new Date(conn.lastHeartbeatAt).toISOString(),
         ...(body.home !== undefined ? { home: body.home } : {}),
-        ...(body.tools !== undefined ? { tools: body.tools } : {}),
+        ...(body.tools !== undefined
+          ? {
+              tools: hasEnginesV2(conn.features)
+                ? body.tools
+                : projectDeviceToolsWithoutSystemEngines(body.tools),
+            }
+          : {}),
         // 旧 broker 不带 caps：显式清空，避免展示过期的能力声明。
         caps: body.caps ?? null,
         engines: conn.engines ?? null,

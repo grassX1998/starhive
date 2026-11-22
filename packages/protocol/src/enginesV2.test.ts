@@ -16,9 +16,12 @@ import {
   projectChatListResponseWithoutSystemEngines,
   projectDeviceEnginesResponseWithoutSystemEngines,
   projectDeviceSummaryWithoutSystemEngines,
+  projectDeviceToolsWithoutSystemEngines,
   projectEffectiveAgentConfigWithoutSystemEngines,
   projectEnginesForNegotiated,
+  projectLegacyDeviceSummary,
   projectResumeResponseWithoutSystemEngines,
+  projectSessionsWithoutSystemEngines,
   projectUiEnginesStatusBodyWithoutSystemEngines,
   pruneSystemEngineDevices,
   resolveAgentConfig,
@@ -140,14 +143,17 @@ describe('broker → 未协商 engines.v2 的 gateway', () => {
       hostname: 'devbox',
       os: 'linux',
       arch: 'x64',
+      tools: { codex: true, claude: true, opencode: true, agy: true },
       engines: enginesWithAgy,
     }
     const v1 = buildBrokerHelloBody(['chat.v2', 'chat.v3', 'engines.v1'], data)
     expect(v1.engines).toEqual(managedEngines)
+    expect(v1.tools).toEqual({ codex: true, claude: true, opencode: true })
     expect(oldParseBrokerFrame(brokerReq('hello', v1)).ok).toBe(true)
 
     const v2 = buildBrokerHelloBody(['chat.v2', 'engines.v1', 'engines.v2'], data)
     expect(v2.engines?.agy).toEqual({ status: 'ready', activeVersion: '1.5.14' })
+    expect(v2.tools?.agy).toBe(true)
     expect(oldParseBrokerFrame(brokerReq('hello', v2)).ok).toBe(false)
 
     // engines.v2 单独协商（缺 engines.v1）不生效：连 engines 都不报。
@@ -235,9 +241,44 @@ describe('gateway → 未协商 engines.v2 的 Web（WS 与 REST）', () => {
     expect(oldParseUiResponse('chat.list', uiRes(projected)).ok).toBe(true)
   })
 
-  it('REST：GET /api/devices 与 GET /api/devices/:id/engines 去掉 agy', () => {
-    const devices = { devices: [device].map(projectDeviceSummaryWithoutSystemEngines) }
+  it('REST：GET /api/devices 与 GET /api/devices/:id/engines 与 session.list 去掉 agy', () => {
+    const deviceWithTools: DeviceSummary = {
+      ...device,
+      tools: { codex: true, claude: true, opencode: true, agy: true },
+    }
+    const devices = { devices: [deviceWithTools].map(projectDeviceSummaryWithoutSystemEngines) }
+    expect(devices.devices[0]?.tools).toEqual({ codex: true, claude: true, opencode: true })
     expect(oldDeviceListResponseSchema.safeParse(devices).success).toBe(true)
+    expect(projectLegacyDeviceSummary(deviceWithTools).tools).toEqual({
+      codex: true,
+      claude: true,
+      opencode: true,
+    })
+    expect(projectDeviceToolsWithoutSystemEngines({ codex: true, claude: false, agy: true })).toEqual({
+      codex: true,
+      claude: false,
+    })
+
+    const sessions = projectSessionsWithoutSystemEngines([
+      {
+        name: 'agy-abc123-def456',
+        kind: 'agy',
+        cwd: '/home/user/project',
+        createdAt: at,
+        pid: 123,
+        attachedClients: 0,
+      },
+      {
+        name: 'claude-abc123-def456',
+        kind: 'claude',
+        cwd: '/home/user/project',
+        createdAt: at,
+        pid: 124,
+        attachedClients: 0,
+      },
+    ])
+    expect(sessions.map(s => s.kind)).toEqual(['shell', 'claude'])
+    expect(oldParseBrokerResponse('session.list', brokerRes({ sessions })).ok).toBe(true)
 
     const engines = projectDeviceEnginesResponseWithoutSystemEngines({
       policy: 'auto',

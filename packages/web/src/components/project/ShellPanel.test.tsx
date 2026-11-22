@@ -124,4 +124,24 @@ describe('ShellPanel：底部终端', () => {
     fireEvent.click(screen.getByRole('button', { name: SHELL_UI.expand }))
     expect(props.onPatch).toHaveBeenCalledWith({ layout: { shellCollapsed: false } })
   })
+
+  it('类型菜单列出 Claude / OpenCode / Antigravity / Codex，点击直接创建对应 tmux 会话', () => {
+    const device = makeDevice({
+      deviceId: 'd-1',
+      hostname: 'alpha',
+      tools: { claude: true, opencode: true, agy: true, codex: false },
+    })
+    const props = makeProps({ device })
+    render(<ShellPanel {...props} />)
+
+    fireEvent.click(screen.getByRole('button', { name: SHELL_UI.engineMenu }))
+    const menu = screen.getByRole('menu', { name: SHELL_UI.engineMenu })
+    expect(within(menu).getByRole('menuitem', { name: SHELL_UI.create('Claude') })).toBeEnabled()
+    expect(within(menu).getByRole('menuitem', { name: SHELL_UI.create('OpenCode') })).toBeEnabled()
+    expect(within(menu).getByRole('menuitem', { name: SHELL_UI.create('Antigravity') })).toBeEnabled()
+    expect(within(menu).getByRole('menuitem', { name: /Codex/ })).toBeDisabled()
+
+    fireEvent.click(within(menu).getByRole('menuitem', { name: SHELL_UI.create('Antigravity') }))
+    expect(props.onCreate).toHaveBeenCalledWith('agy')
+  })
 })

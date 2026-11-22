@@ -91,20 +91,32 @@ describe('TmuxManager', () => {
     await expect(manager.kill(session.name)).rejects.toBeInstanceOf(TmuxSessionNotFoundError)
   })
 
-  it('codex 命令可替换为替身，kind/cwd 记录正确', async () => {
+  it('codex/claude/opencode/agy 命令可替换为替身，kind/cwd 记录正确', async () => {
     const cwd = await newDir()
-    const { manager } = setup({ codex: 'sleep 3600' })
+    const { manager } = setup({
+      codex: 'sleep 3600',
+      claude: 'sleep 3600',
+      opencode: 'sleep 3600',
+      agy: 'sleep 3600',
+    })
 
-    const session = await manager.create({ kind: 'codex', cwd, name: 'codex-test' })
-    expect(session.name).toBe('codex-test')
-    expect(session.kind).toBe('codex')
-    expect(session.cwd).toBe(cwd)
-    expect(session.pid as number).toBeGreaterThan(0)
+    for (const kind of ['codex', 'claude', 'opencode', 'agy'] as const) {
+      const session = await manager.create({ kind, cwd, name: `${kind}-test` })
+      expect(session.name).toBe(`${kind}-test`)
+      expect(session.kind).toBe(kind)
+      expect(session.cwd).toBe(cwd)
+      expect(session.pid as number).toBeGreaterThan(0)
+    }
 
-    const listed = (await manager.list()).find(item => item.name === 'codex-test')
-    expect(listed).toMatchObject({ name: 'codex-test', kind: 'codex', cwd })
-
-    await manager.kill(session.name)
+    const listed = await manager.list()
+    for (const kind of ['codex', 'claude', 'opencode', 'agy'] as const) {
+      expect(listed.find(item => item.name === `${kind}-test`)).toMatchObject({
+        name: `${kind}-test`,
+        kind,
+        cwd,
+      })
+      await manager.kill(`${kind}-test`)
+    }
     expect(await manager.list()).toHaveLength(0)
   })
 

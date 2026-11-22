@@ -185,7 +185,7 @@ export const killExecResponseSchema = z.object({ ok: z.literal(true) }).strict()
 
 export type KillExecResponse = z.infer<typeof killExecResponseSchema>
 
-/** POST /api/devices/:deviceId/sessions（新建路径只允许 shell）。 */
+/** POST /api/devices/:deviceId/sessions */
 export const createSessionRequestSchema = z
   .object({
     kind: creatableSessionKindSchema,
