@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -12,10 +12,13 @@ import {
   chatPaths,
   compactChatLog,
   ensureChatDir,
+  loadChatState,
   readChatLog,
+  readChatMeta,
   readChatSnapshot,
   reconstructChat,
   writeChatMeta,
+  writeChatSnapshot,
   type ChatMeta,
 } from './log.js'
 import { chatSocketPath, ensureSocketDir, isFallbackSocketPath, socketFileUid } from './socket-path.js'
@@ -110,7 +113,7 @@ describe('chat log', () => {
 
       const compacted = await compactChatLog(root, meta, state)
       expect(compacted.baseSeq).toBe(5)
-      const stored = await readChatSnapshot(root, CHAT_ID)
+      const stored = (await readChatSnapshot(root, CHAT_ID)).snapshot
       expect(stored?.baseSeq).toBe(5)
       expect(stored?.messages.map(message => message.text)).toEqual(['hello', 'done'])
       expect(stored?.pending).toHaveLength(1)
@@ -141,6 +144,269 @@ describe('chat log', () => {
     expect(snapshot.truncated).toBe(true)
     expect(snapshot.messages.length).toBeLessThan(30)
     expect(snapshot.messages.length).toBeGreaterThan(0)
+  })
+})
+
+describe('chat log 兼容与 seq 不变量', () => {
+  function messageEvent(text: string, at = '2026-11-21T00:00:00.000Z'): ChatEvent {
+    return { type: 'message', message: { role: 'user', text, at } }
+  }
+
+  function line(seq: number, event: unknown): string {
+    return `${JSON.stringify({ seq, event })}\n`
+  }
+
+  async function writeRawLog(root: string, text: string): Promise<string> {
+    const paths = await ensureChatDir(root, CHAT_ID)
+    await writeFile(paths.eventsPath, text, { mode: 0o600 })
+    return paths.eventsPath
+  }
+
+  it('未知事件行原样保留、不应用但计入 lastSeq，文件字节不变', async () => {
+    const root = await newRoot()
+    try {
+      const original =
+        line(1, messageEvent('one')) +
+        line(2, { type: 'future_event', payload: 'x' }) +
+        // 已知 type + 未知字段也属于未来格式
+        `${JSON.stringify({ seq: 3, event: { type: 'message', message: { role: 'user', text: 'three', at: '2026-11-21T00:00:00.000Z' }, futureField: true } })}\n` +
+        line(4, messageEvent('four'))
+      const path = await writeRawLog(root, original)
+
+      const log = await readChatLog(root, CHAT_ID)
+      expect(log.truncated).toBe(false)
+      expect(log.lastSeq).toBe(4)
+      expect(log.events.map(entry => entry.seq)).toEqual([1, 4])
+      expect(log.unknownSeqs).toEqual([2, 3])
+      expect(log.unknownCount).toBe(2)
+      expect(await readFile(path, 'utf8')).toBe(original)
+
+      const state = reconstructChat(
+        baseMeta(),
+        log.events,
+        { unknownFormat: log.unknownCount > 0 },
+      )
+      expect(state.messages.map(message => message.text)).toEqual(['one', 'four'])
+      expect(state.lastSeq).toBe(4)
+      expect(state.unknownFormat).toBe(true)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('中间坏行跳过继续读，不重写文件', async () => {
+    const root = await newRoot()
+    try {
+      const original =
+        line(1, messageEvent('one')) + '{"seq":2,"event":\n' + line(3, messageEvent('three'))
+      const path = await writeRawLog(root, original)
+
+      const log = await readChatLog(root, CHAT_ID)
+      expect(log.truncated).toBe(false)
+      expect(log.events.map(entry => entry.seq)).toEqual([1, 3])
+      expect(log.lastSeq).toBe(3)
+      expect(await readFile(path, 'utf8')).toBe(original)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('坏尾截断、备份原始文件为 events.jsonl.corrupt-*', async () => {
+    const root = await newRoot()
+    try {
+      const valid = line(1, messageEvent('one'))
+      const original = `${valid}{"seq":2,"event":{"type":"mess`
+      const path = await writeRawLog(root, original)
+
+      const log = await readChatLog(root, CHAT_ID)
+      expect(log.truncated).toBe(true)
+      expect(log.lastSeq).toBe(1)
+      expect(log.events.map(entry => entry.seq)).toEqual([1])
+      expect(await readFile(path, 'utf8')).toBe(valid)
+
+      const files = await readdir(chatPaths(root, CHAT_ID).dir)
+      const backup = files.find(name => name.startsWith('events.jsonl.corrupt-'))
+      expect(backup).toBeDefined()
+      expect(
+        await readFile(join(chatPaths(root, CHAT_ID).dir, backup as string), 'utf8'),
+      ).toBe(original)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('snapshot 严格解析失败时宽松解析：过滤非法条目、保留 baseSeq 并标 unknownFormat', async () => {
+    const root = await newRoot()
+    try {
+      const paths = await ensureChatDir(root, CHAT_ID)
+      const raw = {
+        type: 'snapshot',
+        baseSeq: 10,
+        messages: [
+          { role: 'user', text: 'kept', at: '2026-11-21T00:00:00.000Z' },
+          { role: 'assistant', text: 42 },
+        ],
+        pending: [{ type: 'approval_req' }],
+        turnState: 'running',
+        mode: 'plan',
+        truncated: false,
+        draft: { turnId: 'turn-1', text: '草稿', truncated: false },
+        futureField: { nested: true },
+      }
+      await writeFile(paths.snapshotPath, `${JSON.stringify(raw)}\n`, 'utf8')
+
+      const read = await readChatSnapshot(root, CHAT_ID)
+      expect(read.unknownFormat).toBe(true)
+      expect(read.snapshot?.baseSeq).toBe(10)
+      expect(read.snapshot?.messages.map(message => message.text)).toEqual(['kept'])
+      expect(read.snapshot?.pending).toEqual([])
+      expect(read.snapshot?.turnState).toBe('running')
+      expect(read.snapshot?.draft?.text).toBe('草稿')
+      // 读不出也不改写原文件。
+      expect(JSON.parse(await readFile(paths.snapshotPath, 'utf8')).baseSeq).toBe(10)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('snapshot JSON 损坏时返回 null 且不删除/覆盖文件', async () => {
+    const root = await newRoot()
+    try {
+      const paths = await ensureChatDir(root, CHAT_ID)
+      const broken = '{"type":"snapshot","baseSeq":'
+      await writeFile(paths.snapshotPath, broken, 'utf8')
+      const read = await readChatSnapshot(root, CHAT_ID)
+      expect(read.snapshot).toBeNull()
+      expect(read.unknownFormat).toBe(true)
+      expect(await readFile(paths.snapshotPath, 'utf8')).toBe(broken)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('meta 写回保留未来版本写入的未知字段', async () => {
+    const root = await newRoot()
+    try {
+      const meta = baseMeta()
+      await writeChatMeta(root, meta)
+      const paths = chatPaths(root, CHAT_ID)
+      const raw = JSON.parse(await readFile(paths.metaPath, 'utf8')) as Record<string, unknown>
+      raw.futureField = { keep: true }
+      raw.anotherFuture = 7
+      await writeFile(paths.metaPath, `${JSON.stringify(raw)}\n`, 'utf8')
+
+      const loaded = await readChatMeta(root, CHAT_ID)
+      expect(loaded).not.toBeNull()
+      await writeChatMeta(root, { ...(loaded as ChatMeta), baseSeq: 3 })
+
+      const rewritten = JSON.parse(await readFile(paths.metaPath, 'utf8')) as Record<string, unknown>
+      expect(rewritten.futureField).toEqual({ keep: true })
+      expect(rewritten.anotherFuture).toBe(7)
+      expect(rewritten.baseSeq).toBe(3)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('unknownFormat 的对话不压缩（不写快照、不动日志）', async () => {
+    const root = await newRoot()
+    try {
+      const meta = baseMeta()
+      await writeChatMeta(root, meta)
+      const text = line(1, messageEvent('one'))
+      const path = await writeRawLog(root, text)
+      const state = reconstructChat(meta, [{ seq: 1, event: messageEvent('one') }], {
+        unknownFormat: true,
+      })
+      const next = await compactChatLog(root, meta, state)
+      expect(next.baseSeq).toBe(0)
+      expect(await readFile(path, 'utf8')).toBe(text)
+      const read = await readChatSnapshot(root, CHAT_ID)
+      expect(read.snapshot).toBeNull()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('压缩崩溃窗口：快照已写但 meta/日志未动 → 以快照为基底且不丢不重', async () => {
+    const root = await newRoot()
+    try {
+      const meta = baseMeta()
+      await writeChatMeta(root, meta)
+      for (const [index, text] of ['one', 'two', 'three'].entries()) {
+        await appendChatEvent(root, CHAT_ID, index + 1, messageEvent(text))
+      }
+      const before = reconstructChat(meta, [
+        { seq: 1, event: messageEvent('one') },
+        { seq: 2, event: messageEvent('two') },
+        { seq: 3, event: messageEvent('three') },
+      ])
+      await writeChatSnapshot(root, CHAT_ID, buildChatSnapshot(meta, before, { baseSeq: 3 }))
+
+      const loaded = await loadChatState(root, meta)
+      expect(loaded.baseSeq).toBe(3)
+      expect(loaded.state.lastSeq).toBe(3)
+      expect(loaded.state.messages.map(message => message.text)).toEqual(['one', 'two', 'three'])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('压缩崩溃窗口：meta 已写但日志未截断 → 跳过 ≤ baseSeq 的旧事件', async () => {
+    const root = await newRoot()
+    try {
+      const meta = baseMeta()
+      await writeChatMeta(root, meta)
+      for (const [index, text] of ['one', 'two', 'three'].entries()) {
+        await appendChatEvent(root, CHAT_ID, index + 1, messageEvent(text))
+      }
+      const before = reconstructChat(meta, [
+        { seq: 1, event: messageEvent('one') },
+        { seq: 2, event: messageEvent('two') },
+        { seq: 3, event: messageEvent('three') },
+      ])
+      await writeChatSnapshot(root, CHAT_ID, buildChatSnapshot(meta, before, { baseSeq: 3 }))
+      await writeChatMeta(root, { ...meta, baseSeq: 3 })
+
+      const loaded = await loadChatState(root, meta)
+      expect(loaded.state.lastSeq).toBe(3)
+      expect(loaded.state.messages.map(message => message.text)).toEqual(['one', 'two', 'three'])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('压缩后立即重启：下一条 seq = baseSeq + 1（不重用）', async () => {
+    const root = await newRoot()
+    try {
+      const meta = baseMeta()
+      await writeChatMeta(root, meta)
+      for (const [index, text] of ['one', 'two'].entries()) {
+        await appendChatEvent(root, CHAT_ID, index + 1, messageEvent(text))
+      }
+      const state = reconstructChat(meta, [
+        { seq: 1, event: messageEvent('one') },
+        { seq: 2, event: messageEvent('two') },
+      ])
+      const compacted = await compactChatLog(root, meta, state)
+      expect(compacted.baseSeq).toBe(2)
+
+      const loaded = await loadChatState(root, compacted)
+      expect(loaded.state.lastSeq).toBe(2)
+      // host 的 record 用 lastSeq + 1 续写。
+      const nextSeq = loaded.state.lastSeq + 1
+      expect(nextSeq).toBe(3)
+      await appendChatEvent(root, CHAT_ID, nextSeq, messageEvent('three'))
+      const reloaded = await loadChatState(root, compacted)
+      expect(reloaded.state.lastSeq).toBe(3)
+      expect(reloaded.state.messages.map(message => message.text)).toEqual([
+        'one',
+        'two',
+        'three',
+      ])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })
 

@@ -49,9 +49,8 @@ import {
   compactChatLog,
   ensureChatDir,
   isApprovalDecision,
-  readChatLog,
+  loadChatState,
   readChatMeta,
-  reconstructChat,
   writeChatMeta,
   type ChatApprovalRequestEvent,
   type ChatMeta,
@@ -161,9 +160,10 @@ class AgentHostRuntime {
     const meta = await readChatMeta(this.options.root, this.options.chatId)
     if (meta === null) throw new Error(`chat meta not found: ${this.options.chatId}`)
     this.meta = meta
-    const log = await readChatLog(this.options.root, meta.chatId)
-    this.state = reconstructChat(meta, log.events)
-    this.lastSeq = log.lastSeq
+    // 快照基底 + 尾日志：压缩崩溃窗口里快照可能领先于 meta，也可能尾部仍含 ≤ baseSeq 的旧事件。
+    const loaded = await loadChatState(this.options.root, meta)
+    this.state = loaded.state
+    this.lastSeq = loaded.state.lastSeq
     for (const [requestId, request] of this.state.pending) {
       this.pending.set(requestId, { request, nativeRef: '' })
     }
@@ -485,7 +485,7 @@ class AgentHostRuntime {
       this.adapterStarted = false
       await this.record({
         type: 'error',
-        kind: 'engine',
+        kind: startErrorKind(error),
         message: `引擎启动失败：${(error as Error).message}`,
       })
       return
@@ -598,7 +598,9 @@ class AgentHostRuntime {
         by: 'host',
         note: '待确认请求过多',
       })
-      await this.answerAdapter(approval.nativeRef, 'reject')
+      await this.answerAdapter(approval.nativeRef, 'reject').catch(error =>
+        this.recordAnswerFailure(error),
+      )
       return
     }
     this.pending.set(requestId, { request, nativeRef: approval.nativeRef })
@@ -645,25 +647,28 @@ class AgentHostRuntime {
     await adapter?.close().catch(() => undefined)
   }
 
+  /** 原生回传给引擎；失败必须抛给调用方，由调用方决定是否保留 pending。 */
   private async answerAdapter(
     nativeRef: string,
     decision: ChatApprovalDecision,
   ): Promise<void> {
     const adapter = this.adapter
-    if (adapter === null) return
-    try {
-      await adapter.answer(nativeRef, decision)
-    } catch (error) {
-      await this.record({
-        type: 'error',
-        kind: 'engine',
-        message: `审批回传失败：${(error as Error).message}`,
-      })
-    }
+    if (adapter === null) throw new Error('引擎运行时不可用')
+    await adapter.answer(nativeRef, decision)
+  }
+
+  private async recordAnswerFailure(error: unknown): Promise<void> {
+    await this.record({
+      type: 'error',
+      kind: 'engine',
+      message: `审批回传失败：${(error as Error).message}`,
+    })
   }
 
   private async maybeCompact(): Promise<void> {
     if (this.meta === null || this.state === null) return
+    // 读到未来格式时不压缩：旧形状快照会覆盖新版本写下的状态。
+    if (this.state.unknownFormat) return
     if (this.state.turnState !== 'idle') return
     const size = await chatLogSize(this.options.root, this.options.chatId)
     if (size < (this.options.compactBytes ?? 32 * 1024 * 1024)) return
@@ -785,6 +790,21 @@ class AgentHostRuntime {
       this.meta.pendingNativeConfirms.push(input.requestId)
       await this.persistMeta()
     }
+    try {
+      // 只有原生回传成功后才写 approval_res(decided) 并 ACK。
+      await this.answerAdapter(entry.nativeRef, input.decision)
+    } catch (error) {
+      // 原生回传失败：请求并未被消费——恢复 pending（用户可重试）并清掉未确认标记。
+      this.pending.set(input.requestId, entry)
+      if (this.meta !== null) {
+        this.meta.pendingNativeConfirms = this.meta.pendingNativeConfirms.filter(
+          requestId => requestId !== input.requestId,
+        )
+        await this.persistMeta()
+      }
+      await this.recordAnswerFailure(error)
+      throw new ChatOpError('INTERNAL', `审批回传失败：${(error as Error).message}`)
+    }
     await this.record({
       type: 'approval_res',
       requestId: input.requestId,
@@ -792,7 +812,6 @@ class AgentHostRuntime {
       decision: input.decision,
       by: 'user',
     })
-    await this.answerAdapter(entry.nativeRef, input.decision)
     if (this.meta !== null) {
       this.meta.pendingNativeConfirms = this.meta.pendingNativeConfirms.filter(
         requestId => requestId !== input.requestId,
@@ -875,10 +894,12 @@ class AgentHostRuntime {
     const summary = this.summary(true)
     const replayTo = this.lastSeq
     if (fromSeq < this.meta.baseSeq) {
+      // 快照代表「到当前 lastSeq 为止」的内存状态：标 baseSeq = lastSeq，
+      // 这样 manager 不会再从旧 baseSeq 回放尾部（那会重复已含在快照里的内容）。
       return {
         summary,
         replayTo,
-        snapshot: buildChatSnapshot(this.meta, this.state),
+        snapshot: buildChatSnapshot(this.meta, this.state, { baseSeq: this.lastSeq }),
       }
     }
     return { summary, replayTo }
@@ -931,6 +952,12 @@ class AgentHostRuntime {
 
 function nowIso(): string {
   return new Date().toISOString()
+}
+
+/** 适配器 start 失败可带 `kind`（如 OpencodeStartError）；否则按引擎错误处理。 */
+function startErrorKind(error: unknown): 'auth' | 'network' | 'engine' {
+  const kind = (error as { kind?: unknown } | null)?.kind
+  return kind === 'auth' || kind === 'network' ? kind : 'engine'
 }
 
 function withoutEmpty<T extends object>(value: T): T {

@@ -53,7 +53,10 @@ export interface ChatSnapshotResult {
   summary: ChatSummary
   /** 订阅屏障：此刻已写入日志的最后 seq，回放到此为止。 */
   replayTo: number
-  /** fromSeq < baseSeq 时给出的快照；否则省略。 */
+  /**
+   * fromSeq < baseSeq 时给出的快照。活 host 的快照标 baseSeq = 当前 lastSeq
+   * （状态已含全部尾日志），manager 不得再从旧 baseSeq 重放尾部。
+   */
   snapshot?: ChatSnapshotEvent
 }
 

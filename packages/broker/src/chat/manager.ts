@@ -34,10 +34,9 @@ import {
   chatPaths,
   ensureChatDir,
   listChatMetas,
+  loadChatState,
   readChatLog,
   readChatMeta,
-  readChatSnapshot,
-  reconstructChat,
   writeChatMeta,
   type ChatMeta,
   type LoggedChatEvent,
@@ -111,9 +110,19 @@ interface ChatRuntime {
   liveBuffer: LoggedChatEvent[]
   replayDepth: number
   maxReplayTo: number
+  /** host hello 里声明的能力（本期只记录，不外露）。 */
+  hostCaps: string[]
 }
 
 const CHAT_EVENT_RING_LIMIT = 10_000
+
+/**
+ * 未来格式事件在回放/转发时投影成同 seq 的 gap：Web 端会按 seq 连续应用，
+ * 既不会断流重订阅，也不会把未知事件误当成已知内容。
+ */
+function unsupportedEventGap(seq: number): ChatEvent {
+  return { type: 'gap', fromSeq: seq, toSeq: seq, reason: 'unsupported_event' }
+}
 
 export function createChatManager(options: ChatManagerOptions): ChatManager {
   const logger = options.logger ?? silentLogger
@@ -143,6 +152,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         liveBuffer: [],
         replayDepth: 0,
         maxReplayTo: 0,
+        hostCaps: [],
       }
       runtimes.set(chatId, runtime)
     }
@@ -432,16 +442,27 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       return false
     }
 
+    // hello 允许带未来版本的额外字段（如可选 caps）；只取已知字段，多出的字段忽略。
+    runtime.hostCaps = Array.isArray(value.caps)
+      ? value.caps.filter((item): item is string => typeof item === 'string')
+      : []
+
     runtime.socket = socket
     runtime.connected = true
     runtime.unoperable = false
-    void readChatLog(root, runtime.chatId)
-      .then(log => {
-        sendHostMessage(runtime, { t: 'welcome', hostProto: HOST_PROTO, lastSeq: log.lastSeq })
-      })
-      .catch(() => {
-        sendHostMessage(runtime, { t: 'welcome', hostProto: HOST_PROTO, lastSeq: 0 })
-      })
+    void (async () => {
+      let lastSeq = 0
+      try {
+        const meta = await readChatMeta(root, runtime.chatId)
+        lastSeq =
+          meta === null
+            ? (await readChatLog(root, runtime.chatId)).lastSeq
+            : (await loadChatState(root, meta)).state.lastSeq
+      } catch {
+        lastSeq = 0
+      }
+      sendHostMessage(runtime, { t: 'welcome', hostProto: HOST_PROTO, lastSeq })
+    })()
     void sendRuntime(runtime).catch(error => {
       logger.warn(`failed to send runtime: ${(error as Error).message}`)
     })
@@ -451,19 +472,22 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
 
   function handleHostMessage(runtime: ChatRuntime, socket: Socket, value: unknown): void {
     if (runtime.socket !== socket) return
+    // 未知 `t` 类型直接忽略：未来 host 可能新增消息，回滚到本版本时不应断流。
     if (!isRecord(value) || typeof value.t !== 'string') return
     if (value.t === 'event') {
-      const parsed = chatEventSchema.safeParse(value.event)
-      if (
-        !parsed.success ||
-        typeof value.seq !== 'number' ||
-        !Number.isSafeInteger(value.seq) ||
-        value.seq <= 0
-      ) {
-        logger.warn(`chat host ${runtime.chatId} sent invalid event; ignored`)
+      const seq = value.seq
+      if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq <= 0) {
+        logger.warn(`chat host ${runtime.chatId} sent event without a valid seq; ignored`)
         return
       }
-      onHostEvent(runtime, value.seq, parsed.data)
+      const parsed = chatEventSchema.safeParse(value.event)
+      if (!parsed.success) {
+        // 未来格式事件：保留 seq，以同 seq 的 gap 投影（不吞 seq、不崩溃）。
+        logger.warn(`chat host ${runtime.chatId} sent unsupported event; projected as gap`)
+        onHostEvent(runtime, seq, unsupportedEventGap(seq))
+        return
+      }
+      onHostEvent(runtime, seq, parsed.data)
       return
     }
     if (value.t === 'res') {
@@ -524,14 +548,13 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   async function recoverAfterHostDeath(runtime: ChatRuntime): Promise<void> {
     const meta = await readChatMeta(root, runtime.chatId)
     if (meta === null || meta.closedAt !== undefined) return
-    const log = await readChatLog(root, runtime.chatId)
-    const state = reconstructChat(meta, log.events)
+    const { state } = await loadChatState(root, meta)
     if (state.pending.size === 0 && meta.pendingNativeConfirms.length === 0) {
       await markInstancesEnded(meta)
       return
     }
     const plan = planRecoveryExpirations({
-      startSeq: log.lastSeq,
+      startSeq: state.lastSeq,
       pending: state.pending,
       pendingNativeConfirms: meta.pendingNativeConfirms,
       note: 'host 已退出',
@@ -637,18 +660,24 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         logger.warn(`host snapshot failed, falling back to log: ${(error as Error).message}`)
       }
     }
-    const log = await readChatLog(root, meta.chatId)
-    const state = reconstructChat(meta, log.events)
+    const loaded = await loadChatState(root, meta)
+    const state = loaded.state
     const summary = buildChatSummary(meta, state, { hostAlive: false })
-    if (fromSeq < meta.baseSeq) {
-      const stored = await readChatSnapshot(root, meta.chatId)
+    const replayTo = state.lastSeq
+    if (fromSeq < loaded.baseSeq) {
+      const stored =
+        loaded.base.snapshot !== null && loaded.base.snapshot.baseSeq >= meta.baseSeq
+          ? loaded.base.snapshot
+          : null
       return {
         summary,
-        replayTo: log.lastSeq,
-        snapshot: stored ?? buildChatSnapshot(meta, state),
+        replayTo,
+        // 存储快照不可读时用重建状态构造，并标 baseSeq = 当前 lastSeq，
+        // 使回放从 lastSeq 之后开始，不会重复快照已覆盖的内容。
+        snapshot: stored ?? buildChatSnapshot(meta, state, { baseSeq: state.lastSeq }),
       }
     }
-    return { summary, replayTo: log.lastSeq }
+    return { summary, replayTo }
   }
 
   function scheduleReplay(
@@ -668,11 +697,23 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
           const meta = await readChatMeta(root, runtime.chatId)
           if (meta !== null) {
             const log = await readChatLog(root, runtime.chatId)
-            const start = Math.max(fromSeq, meta.baseSeq)
+            // 起点必须越过「快照实际覆盖到」的 seq：活 host 的快照标的是当前 lastSeq，
+            // 离线快照标的是存储的 baseSeq；两者都不能再从旧 meta.baseSeq 重放尾部。
+            const baseSeq =
+              snapshot !== undefined && snapshot.type === 'snapshot'
+                ? Math.max(snapshot.baseSeq, meta.baseSeq)
+                : meta.baseSeq
+            const start = Math.max(fromSeq, baseSeq)
+            const frames: LoggedChatEvent[] = []
             for (const entry of log.events) {
-              if (entry.seq <= start || entry.seq > replayTo) continue
-              emit(runtime.chatId, entry.seq, entry.event, subscriptionId)
+              if (entry.seq > start && entry.seq <= replayTo) frames.push(entry)
             }
+            // 未来格式事件在回放里以同 seq 的 gap 出现，保证 Web 端 seq 连续。
+            for (const seq of log.unknownSeqs) {
+              if (seq > start && seq <= replayTo) frames.push({ seq, event: unsupportedEventGap(seq) })
+            }
+            frames.sort((left, right) => left.seq - right.seq)
+            for (const frame of frames) emit(runtime.chatId, frame.seq, frame.event, subscriptionId)
           }
           runtime.maxReplayTo = Math.max(runtime.maxReplayTo, replayTo)
         } finally {
@@ -744,8 +785,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     const entries: ChatSummary[] = []
     for (const meta of metas) {
       if (!includeClosed && meta.closedAt !== undefined) continue
-      const log = await readChatLog(root, meta.chatId)
-      const state = reconstructChat(meta, log.events)
+      const { state } = await loadChatState(root, meta)
       const hostAlive = runtimes.get(meta.chatId)?.connected ?? false
       entries.push(buildChatSummary(meta, state, { hostAlive }))
     }
@@ -881,10 +921,9 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         logger.warn(`chat.close host call failed: ${(error as Error).message}`)
       }
     } else {
-      const log = await readChatLog(root, chatId)
-      const state = reconstructChat(meta, log.events)
+      const { state } = await loadChatState(root, meta)
       const plan = planRecoveryExpirations({
-        startSeq: log.lastSeq,
+        startSeq: state.lastSeq,
         pending: state.pending,
         pendingNativeConfirms: meta.pendingNativeConfirms,
         note: '对话已关闭',
