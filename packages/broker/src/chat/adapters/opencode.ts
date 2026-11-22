@@ -149,6 +149,15 @@ interface ShellPoll {
   cursor: number
   timer: NodeJS.Timeout | null
   stopped: boolean
+  /** 本 poll 已发出的字节（用于显式 shell 的最终 output）。 */
+  outputText: string
+}
+
+/** 用户显式执行的 shell（`!cmd`）；原生事件里没有 assistant tool id，用合成 id 呈现。 */
+interface ExplicitShell {
+  toolId: string
+  command: string
+  startedAt: number
 }
 
 /** 已映射的原生表单（OpenCode form）。nativeRef 用 formID。 */
@@ -693,6 +702,9 @@ class OpencodeEngineAdapter implements EngineAdapter {
   /** 子会话 ID → 父工具调用 ID（OpenCode subagent 的 metadata.sessionID）。 */
   private readonly childParents = new Map<string, string>()
   private readonly shellPolls = new Map<string, ShellPoll>()
+  /** 显式 shell（`!cmd`）的 shellID → 合成 tool 呈现。 */
+  private readonly explicitShells = new Map<string, ExplicitShell>()
+  private readonly pendingShellCommands: string[] = []
   /** `/api/model` 的上下文上限：同时按 `provider/id` 与 `id` 登记。 */
   private readonly modelLimits = new Map<string, number>()
   /** 原生表单（问题卡）：nativeRef(formID) → 已映射的问题与所属 session。 */
@@ -702,6 +714,12 @@ class OpencodeEngineAdapter implements EngineAdapter {
   /** OpenCode inbox 全量队列（按 inboxID 去重）。 */
   private readonly queueItems = new Map<string, QueueEntry>()
   private readonly clientQueueIds = new Map<string, string>()
+  /** 命令端点不返回 inbox id；enqueued 事件按入队顺序补 clientMessageId。 */
+  private readonly pendingQueueSends: Array<{
+    clientMessageId: string
+    preview: string
+    delivery: QueueDelivery
+  }> = []
   private idleWaiters: Array<() => void> = []
 
   private runtime: EngineRuntime | null = null
@@ -859,11 +877,20 @@ class OpencodeEngineAdapter implements EngineAdapter {
       name: command.name,
       text: command.args ?? '',
       ...(queued && delivery !== undefined ? { delivery } : {}),
-      ...(payload.clientMessageId !== undefined
-        ? { metadata: { clientMessageId: payload.clientMessageId } }
-        : {}),
     }
     const turn = queued ? null : this.beginTurn()
+    const pendingSend =
+      queued && payload.clientMessageId !== undefined
+        ? {
+            clientMessageId: payload.clientMessageId,
+            preview: previewOf(`/${command.name}${command.args !== undefined ? ` ${command.args}` : ''}`),
+            delivery: delivery as QueueDelivery,
+          }
+        : undefined
+    if (pendingSend !== undefined) {
+      this.pendingQueueSends.push(pendingSend)
+      if (this.pendingQueueSends.length > 64) this.pendingQueueSends.shift()
+    }
     try {
       const response = await this.request(
         'POST',
@@ -881,6 +908,10 @@ class OpencodeEngineAdapter implements EngineAdapter {
         throw new Error(`opencode command failed with HTTP ${response.status}`)
       }
     } catch (error) {
+      if (pendingSend !== undefined) {
+        const index = this.pendingQueueSends.indexOf(pendingSend)
+        if (index >= 0) this.pendingQueueSends.splice(index, 1)
+      }
       if (turn !== null && this.activeTurn === turn) {
         this.failActiveTurn('failed', 'network', describe(error))
       }
@@ -889,16 +920,28 @@ class OpencodeEngineAdapter implements EngineAdapter {
   }
 
   private async sendShell(sessionId: string, command: string): Promise<void> {
-    const response = await this.request(
-      'POST',
-      `/api/session/${encodeURIComponent(sessionId)}/shell`,
-      { command },
-    ).catch(error => {
+    this.pendingShellCommands.push(command)
+    if (this.pendingShellCommands.length > 64) this.pendingShellCommands.shift()
+    let response: { status: number; body: string }
+    try {
+      response = await this.request(
+        'POST',
+        `/api/session/${encodeURIComponent(sessionId)}/shell`,
+        { command },
+      )
+    } catch (error) {
+      this.removePendingShell(command)
       throw this.redactError(error)
-    })
+    }
     if (response.status < 200 || response.status >= 300) {
+      this.removePendingShell(command)
       throw new Error(`opencode shell failed with HTTP ${response.status}`)
     }
+  }
+
+  private removePendingShell(command: string): void {
+    const index = this.pendingShellCommands.indexOf(command)
+    if (index >= 0) this.pendingShellCommands.splice(index, 1)
   }
 
   private beginTurn(): ActiveTurn {
@@ -1288,6 +1331,9 @@ class OpencodeEngineAdapter implements EngineAdapter {
     this.answeredForms.clear()
     this.queueItems.clear()
     this.clientQueueIds.clear()
+    this.pendingQueueSends.length = 0
+    this.explicitShells.clear()
+    this.pendingShellCommands.length = 0
     this.sessionRules.clear()
     this.finishReasoning()
     this.stopAllShellPolls()
@@ -1703,7 +1749,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
 
   private startShellPoll(toolId: string, shellID: string): void {
     if (this.closing || this.shellPolls.has(toolId)) return
-    const poll: ShellPoll = { shellID, cursor: 0, timer: null, stopped: false }
+    const poll: ShellPoll = { shellID, cursor: 0, timer: null, stopped: false, outputText: '' }
     this.shellPolls.set(toolId, poll)
     this.scheduleShellPoll(toolId, 0)
   }
@@ -1756,6 +1802,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
       }
       const text = output.slice(0, MAX_CHAT_TEXT_CHARS)
       poll.cursor = nextCursor
+      poll.outputText = `${poll.outputText}${text}`.slice(0, MAX_CHAT_TEXT_CHARS)
       this.queue.push({ type: 'tool_output', id: toolId, cursor: nextCursor, text })
     } else if (serverCursor !== undefined && nextCursor > poll.cursor) {
       poll.cursor = nextCursor
@@ -1784,6 +1831,57 @@ class OpencodeEngineAdapter implements EngineAdapter {
 
   private stopAllShellPolls(): void {
     for (const toolId of [...this.shellPolls.keys()]) this.stopShellPoll(toolId)
+  }
+
+  /** `payload.shell` 的原生开始事件：用合成 tool id 呈现并开始字节 cursor 轮询。 */
+  private handleExplicitShellStarted(data: Record<string, unknown>): void {
+    const shell = isRecord(data.shell) ? data.shell : data
+    const shellID = stringField(shell.id)
+    const command = stringField(shell.command)
+    if (shellID === undefined || command === undefined) return
+    const index = this.pendingShellCommands.indexOf(command)
+    if (index < 0) return
+    this.pendingShellCommands.splice(index, 1)
+    const toolId = `shell-${shellID}`
+    this.explicitShells.set(shellID, { toolId, command, startedAt: Date.now() })
+    this.queue.push({
+      type: 'tool_call',
+      id: toolId,
+      name: 'shell',
+      status: 'running',
+      summary: truncate(`运行命令 ${command}`, MAX_SUMMARY_CHARS),
+      input: truncate(JSON.stringify({ command }), MAX_CHAT_TEXT_CHARS),
+      kind: 'shell',
+      detail: { command: command.slice(0, MAX_CHAT_TEXT_CHARS) },
+    })
+    this.startShellPoll(toolId, shellID)
+  }
+
+  private handleShellEnded(data: Record<string, unknown>): void {
+    const shell = isRecord(data.shell) ? data.shell : data
+    const shellID = stringField(shell.id)
+    if (shellID === undefined) return
+    const explicit = this.explicitShells.get(shellID)
+    const output = explicit !== undefined ? this.shellPolls.get(explicit.toolId)?.outputText : undefined
+    this.stopShellPollForShell(shellID)
+    if (explicit === undefined) return
+    this.explicitShells.delete(shellID)
+    const exit = nonNegativeIntField(shell.exit)
+    const command = stringField(shell.command) ?? explicit.command
+    this.queue.push({
+      type: 'tool_call',
+      id: explicit.toolId,
+      name: 'shell',
+      status: exit === undefined || exit === 0 ? 'succeeded' : 'failed',
+      summary: truncate(`运行命令 ${command}`, MAX_SUMMARY_CHARS),
+      ...(output !== undefined && output.length > 0 ? { output } : {}),
+      kind: 'shell',
+      detail: {
+        command: command.slice(0, MAX_CHAT_TEXT_CHARS),
+        ...(exit !== undefined ? { exitCode: exit } : {}),
+      },
+      durationMs: Math.max(0, Date.now() - explicit.startedAt),
+    })
   }
 
   // -------------------------------------------------------------------------
@@ -1831,7 +1929,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
       this.stepModel = this.currentModel
     }
     const agent = stringField(data.agent)
-    if (agent !== undefined && agent !== this.currentAgent) {
+    if (agent !== undefined && agent !== this.currentAgent && this.pendingAgent === null) {
       this.currentAgent = agent
       this.scheduleCatalogRefresh()
     }
@@ -1904,7 +2002,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
     if (type === 'session.agent.selected') {
       if (!fromRoot) return
       const agent = stringField(data.agent)
-      if (agent !== undefined) {
+      if (agent !== undefined && this.pendingAgent === null) {
         this.currentAgent = agent
         this.scheduleCatalogRefresh()
       }
@@ -1922,10 +2020,12 @@ class OpencodeEngineAdapter implements EngineAdapter {
       if (fromRoot) this.handleCompaction('failed', data)
       return
     }
+    if (type === 'session.shell.started') {
+      if (fromRoot) this.handleExplicitShellStarted(data)
+      return
+    }
     if (type === 'session.shell.ended') {
-      const shell = isRecord(data.shell) ? data.shell : {}
-      const shellID = stringField(shell.id)
-      if (shellID !== undefined) this.stopShellPollForShell(shellID)
+      if (fromRoot) this.handleShellEnded(data)
       return
     }
 
@@ -2471,30 +2571,45 @@ class OpencodeEngineAdapter implements EngineAdapter {
       const item = isRecord(data.item) ? data.item : {}
       const payload = isRecord(item.payload) ? item.payload : {}
       const metadata = isRecord(payload.metadata) ? payload.metadata : {}
-      const delivery = stringField(item.delivery) === 'steer' ? 'steer' : 'queue'
       const text = stringField(payload.text) ?? ''
-      const clientMessageId =
-        stringField(metadata.clientMessageId) ?? this.clientQueueIds.get(inboxID) ?? inboxID
+      let delivery: QueueDelivery = stringField(item.delivery) === 'steer' ? 'steer' : 'queue'
+      let preview = previewOf(text)
+      let clientMessageId =
+        stringField(metadata.clientMessageId) ?? this.clientQueueIds.get(inboxID)
+      if (clientMessageId === undefined) {
+        // 命令端点没有 metadata：按入队顺序认领 clientMessageId。
+        const index = this.pendingQueueSends.findIndex(pending => pending.preview === preview)
+        const pending =
+          index >= 0
+            ? this.pendingQueueSends.splice(index, 1)[0]
+            : this.pendingQueueSends.shift()
+        if (pending !== undefined) {
+          clientMessageId = pending.clientMessageId
+          delivery = pending.delivery
+          preview = pending.preview
+        }
+      }
+      const resolvedId = clientMessageId ?? inboxID
       const entry = this.queueItems.get(inboxID)
       if (entry === undefined) {
         this.queueItems.set(inboxID, {
           inboxID,
-          clientMessageId,
-          preview: previewOf(text),
+          clientMessageId: resolvedId,
+          preview,
           delivery,
           state: 'queued',
           version: 1,
         })
       } else {
-        entry.clientMessageId = clientMessageId
-        entry.preview = previewOf(text)
+        entry.clientMessageId = resolvedId
+        entry.preview = preview
         entry.delivery = delivery
         if (entry.state === 'delivered' || entry.state === 'cancelled') {
           entry.state = 'queued'
           entry.version += 1
         }
       }
-      this.clientQueueIds.set(clientMessageId, inboxID)
+      this.clientQueueIds.set(resolvedId, inboxID)
       this.trimQueue()
       this.emitQueue()
       return
