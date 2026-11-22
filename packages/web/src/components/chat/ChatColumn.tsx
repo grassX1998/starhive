@@ -25,6 +25,7 @@ import {
 import { ConnectionError, type ConnectionEvent, type UiConnection } from '../../conn/UiConnection'
 import {
   CHAT_COLUMN_UI,
+  CHAT_ENGINE_DESCRIPTION,
   CHAT_UI,
   KIND_LABEL,
   deviceCapAvailable,
@@ -49,8 +50,16 @@ import type { PlanDecision } from './PlanCard'
 import type { ProposalDecision } from './ProposalCard'
 import type { BlobLoader } from './ToolBlobOutput'
 
-/** 新建对话的引擎选择器：暂只列托管引擎；agy 入口由 B3 以 `device.engines?.agy` 门控开放。 */
-const ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
+/** 新建对话的托管引擎（由 starhive 安装，缺失时去「引擎版本」处理）。 */
+const MANAGED_CHAT_ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
+
+/**
+ * 新建对话可列出的引擎：系统引擎 agy 只在设备上报了 `engines.agy` 时出现（A4：两跳都协商
+ * `engines.v2` 才会带上，新 Web 不知道 gateway 的协商结果，只看这个字段）。
+ */
+function pickerEngines(device: DeviceSummary | undefined): readonly ChatEngine[] {
+  return device?.engines?.agy === undefined ? MANAGED_CHAT_ENGINES : [...MANAGED_CHAT_ENGINES, 'agy']
+}
 const LAST_ENGINE_KEY = 'starhive.chat.lastEngine'
 const READ_SEQ_KEY_PREFIX = 'starhive.chat.readSeq.'
 /** 子会话下钻：父工具卡仍在运行时重新拉取子会话历史的间隔。 */
@@ -120,8 +129,10 @@ function engineState(device: DeviceSummary | undefined, engine: ChatEngine): Eng
   return sessionKindAvailable(device, engine) ? 'ready' : 'missing'
 }
 
-function engineStateHint(state: EngineState): string | undefined {
+function engineStateHint(state: EngineState, engine: ChatEngine): string | undefined {
   if (state === 'ready') return undefined
+  // 系统引擎由设备自己安装与登录，没有安装按钮，只提示去设备上处理。
+  if (engine === 'agy') return CHAT_UI.systemEngineMissing
   if (state === 'installing') return CHAT_UI.engineInstalling
   if (state === 'failed') return CHAT_UI.engineFailed
   return CHAT_UI.engineMissing
@@ -130,7 +141,7 @@ function engineStateHint(state: EngineState): string | undefined {
 function readLastEngine(): ChatEngine {
   try {
     const value = window.localStorage.getItem(LAST_ENGINE_KEY)
-    if (value === 'claude' || value === 'codex' || value === 'opencode') return value
+    if (value === 'claude' || value === 'codex' || value === 'opencode' || value === 'agy') return value
   } catch {
     // 隐私模式下 localStorage 可能不可用。
   }
@@ -393,9 +404,9 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         ? CHAT_UI.oldDeviceTitle
         : state === 'ready'
           ? ready
-            ? undefined
+            ? CHAT_ENGINE_DESCRIPTION[engine]
             : CHAT_UI.offlineBar
-          : engineStateHint(state)
+          : engineStateHint(state, engine)
       if (options.inMenu) {
         return (
           <button
@@ -409,7 +420,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           >
             <Icon name={engine} />
             {KIND_LABEL[engine]}
-            {state === 'ready' ? null : <small>{engineStateHint(state)}</small>}
+            {state === 'ready' ? null : <small>{engineStateHint(state, engine)}</small>}
           </button>
         )
       }
@@ -424,7 +435,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         >
           <Icon name={engine} />
           {KIND_LABEL[engine]}
-          {state === 'ready' ? null : <small>{engineStateHint(state)}</small>}
+          {state === 'ready' ? null : <small>{engineStateHint(state, engine)}</small>}
         </button>
       )
     }
@@ -436,7 +447,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       <div className="menu cmenu" role="menu" aria-label={CHAT_UI.newChat}>
         <div className="mg">{CHAT_UI.newChatInProject(props.projectName)}</div>
         {chatCapable ? (
-          ENGINES.map(engine => engineItem(engine, { inMenu: true, disabledByCap: false }))
+          pickerEngines(props.device).map(engine => engineItem(engine, { inMenu: true, disabledByCap: false }))
         ) : (
           <div className="mg muted">{CHAT_UI.oldDeviceTitle}</div>
         )}
@@ -502,15 +513,19 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             <div className="cbreak warn" role="status">
               <Icon name="warn" />
               <span className="grow">
-                {activeState === 'failed'
-                  ? CHAT_UI.engineFailedHint
-                  : activeState === 'installing'
-                    ? CHAT_UI.engineInstallingHint
-                    : CHAT_UI.engineFailedHint}
+                {active.engine === 'agy'
+                  ? CHAT_UI.systemEngineMissing
+                  : activeState === 'failed'
+                    ? CHAT_UI.engineFailedHint
+                    : activeState === 'installing'
+                      ? CHAT_UI.engineInstallingHint
+                      : CHAT_UI.engineFailedHint}
               </span>
-              <button type="button" className="btn sm" onClick={props.onOpenEngineSettings}>
-                {CHAT_UI.openEngineSettings}
-              </button>
+              {active.engine === 'agy' ? null : (
+                <button type="button" className="btn sm" onClick={props.onOpenEngineSettings}>
+                  {CHAT_UI.openEngineSettings}
+                </button>
+              )}
             </div>
           )}
           <ChatSession
@@ -562,13 +577,14 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         </div>
       )
     } else {
-      const notReady = ENGINES.filter(engine => engineState(props.device, engine) !== 'ready')
+      // 「引擎版本」只能处理托管引擎；系统引擎缺失时不给这个入口。
+      const notReady = MANAGED_CHAT_ENGINES.filter(engine => engineState(props.device, engine) !== 'ready')
       body = (
         <div className="cempty">
           <Icon name="claude" />
           <b>{CHAT_COLUMN_UI.emptyTitle}</b>
           <div className="ecards">
-            {ENGINES.map(engine => engineItem(engine, { inMenu: false, disabledByCap: false }))}
+            {pickerEngines(props.device).map(engine => engineItem(engine, { inMenu: false, disabledByCap: false }))}
           </div>
           <p>{CHAT_COLUMN_UI.emptyHint(props.projectPath)}</p>
           {notReady.length === 0 ? null : (
@@ -848,7 +864,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                 ) : null}
                 <div className="mg">{CHAT_UI.newChatInProject(props.projectName)}</div>
                 {chatCapable ? (
-                  ENGINES.map(engine => engineItem(engine, { inMenu: true, disabledByCap: false }))
+                  pickerEngines(props.device).map(engine => engineItem(engine, { inMenu: true, disabledByCap: false }))
                 ) : (
                   <div className="mg muted">{CHAT_UI.oldDeviceTitle}</div>
                 )}

@@ -33,6 +33,14 @@ export const KIND_DESCRIPTION: Record<SessionKind, string> = {
   opencode: '在目录里启动 OpenCode',
 }
 
+/** 新建对话时各图形对话引擎的说明（悬停提示）。 */
+export const CHAT_ENGINE_DESCRIPTION: Record<ChatEngine, string> = {
+  claude: '在项目里和 Claude 对话',
+  codex: '在项目里和 Codex 对话',
+  opencode: '在项目里和 OpenCode 对话',
+  agy: 'Google Antigravity，使用设备上的 agy 登录',
+}
+
 export const SESSION_KIND_ORDER: readonly SessionKind[] = ['shell']
 
 /** 新会话类型是否可用：broker 未上报 tools 时按可用处理（向后兼容）。 */
@@ -787,6 +795,8 @@ export const CHAT_UI = {
   engineFailedHint: '引擎没有装好，去「Agent 配置 › 引擎版本」看看原因',
   engineMissing: '未安装',
   engineNotReady: '引擎还没有准备好',
+  /** 系统引擎（Antigravity）由设备自己安装与登录，界面不提供安装。 */
+  systemEngineMissing: '在设备上安装 agy 并登录后可用',
   openEngineSettings: '打开 Agent 配置 › 引擎版本',
   newChat: '新建对话',
   newChatTitle: (engine: string): string => `新建 ${engine} 对话`,
@@ -919,9 +929,9 @@ export const CHAT_MODE_LABELS: Record<string, Record<string, string>> = {
     plan: '规划',
   },
   agy: {
-    default: '询问',
+    default: '默认（逐项确认）',
     'accept-edits': '自动接受编辑',
-    plan: '只规划',
+    plan: '规划',
   },
 }
 
@@ -1421,6 +1431,22 @@ export const AGENT_UI = {
     legend:
       '已就绪 = 版本一致可用 · 安装中 = 正在下载或安装 · 需安装 = 缺失或版本不一致 · 失败 = 可查看原因后重试，原有版本不受影响。',
     sections: '安装状态',
+    /** 系统引擎（Antigravity）：设备自己安装与登录，这里只有启停与状态，没有安装/更新。 */
+    systemTitle: 'Antigravity（系统安装）',
+    systemHint: '使用设备上自己安装并登录的 agy，starhive 不安装也不更新。停用后不能新建 Antigravity 对话。',
+    systemOn: '启用',
+    systemOff: '停用',
+    systemDevice: (host: string): string => `Antigravity（系统安装）在 ${host} 上`,
+    systemDeviceHint: '可以只在这台设备上启用或停用',
+    systemInherit: (enabled: boolean): string => `跟随全局（${enabled ? '启用' : '停用'}）`,
+    systemColumn: '系统安装',
+    statusSystem: (version: string | undefined): string =>
+      version === undefined ? '系统安装' : `系统安装 · v${version.replace(/^v/i, '')}`,
+    statusSystemMissing: '未安装',
+    statusSystemMissingHint: '在设备上安装 agy 并登录后可用',
+    statusSystemFailed: '检测失败',
+    statusSystemDisabled: '已在 Agent 配置中停用',
+    systemLegend: 'Antigravity 由设备自己安装与更新，这里只显示检测到的版本。',
   },
 
   wizard: {

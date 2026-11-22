@@ -47,7 +47,7 @@ import { terminalKey } from '../state/terminalKey'
  *
  * 浏览器 WebSocket 不能自定义头，用查询参数 opt-in；未带时 gateway 投影成旧形状。
  */
-export const UI_FEATURES = 'chat.v2,chat.v3,agentConfig.v1,engines.v1,chat.images.v1'
+export const UI_FEATURES = 'chat.v2,chat.v3,agentConfig.v1,engines.v1,engines.v2,chat.images.v1'
 
 export type FsEntry = UiResBody<'fs.list'>['entries'][number]
 export type FsStat = UiResBody<'fs.stat'>

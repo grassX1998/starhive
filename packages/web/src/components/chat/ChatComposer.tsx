@@ -116,6 +116,9 @@ function attachmentLabel(attachment: ChatAttachment): string {
   return CHAT_UI.fileAttachment(name)
 }
 
+/** 运行中切换权限模式即时生效的引擎（Claude 的 setPermissionMode、Antigravity 的 session/set_mode）。 */
+const IMMEDIATE_MODE_ENGINES: ReadonlySet<ChatEngine> = new Set<ChatEngine>(['claude', 'agy'])
+
 function modeOptions(engine: ChatEngine, modes: readonly ChatMode[]): ComposerModeOption[] {
   const labels = CHAT_MODE_LABELS[engine] ?? {}
   return modes.map(value => ({ value, label: labels[value] ?? value }))
@@ -186,7 +189,7 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
   const modelRunningHint = props.busy ? CHAT_UI.modelRunningHint : CHAT_UI.modelIdleHint
   const modeHint = props.busy
     ? props.allowRuntimeMode === true
-      ? props.engine === 'claude'
+      ? IMMEDIATE_MODE_ENGINES.has(props.engine)
         ? CHAT_UI.modeRunningNow
         : CHAT_UI.modeRunningNext
       : CHAT_UI.modeBusy

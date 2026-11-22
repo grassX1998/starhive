@@ -1,7 +1,8 @@
 import type { ChatEvent, ChatSummary, DeviceSummary } from '@starhive/protocol'
+import { FEATURE_QUERY, hasEnginesV2, parseFeatureHeader } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
-import { bytesToBase64, UiConnection, type ConnectionEvent, type SocketLike } from './UiConnection'
+import { bytesToBase64, UI_FEATURES, UiConnection, type ConnectionEvent, type SocketLike } from './UiConnection'
 
 const DEVICE: DeviceSummary = {
   deviceId: 'd-1',
@@ -136,6 +137,23 @@ function chatEvents(events: ConnectionEvent[]) {
     (event): event is Extract<ConnectionEvent, { type: 'chat-event' }> => event.type === 'chat-event',
   )
 }
+
+describe('UI_FEATURES 协商', () => {
+  it('Web 声明 engines.v2（同时带 engines.v1），gateway 读到的第一个 features 参数里就有', () => {
+    expect(hasEnginesV2(parseFeatureHeader(UI_FEATURES))).toBe(true)
+    ChatSocket.instances = []
+    const connection = new UiConnection({
+      url: `ws://test/ws/ui?features=${UI_FEATURES}`,
+      createSocket: url => new ChatSocket(url),
+    })
+    connection.connect()
+    const socket = ChatSocket.instances.at(-1)
+    if (socket === undefined) throw new Error('socket missing')
+    const query = new URL(socket.url).searchParams.get(FEATURE_QUERY)
+    expect(hasEnginesV2(parseFeatureHeader(query))).toBe(true)
+    connection.dispose()
+  })
+})
 
 describe('UiConnection chat.v3 catalog / blob', () => {
   it('请求 chat.catalog 并原样返回目录', async () => {

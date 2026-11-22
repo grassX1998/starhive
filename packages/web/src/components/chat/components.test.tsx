@@ -49,6 +49,31 @@ describe('ApprovalBar', () => {
     expect(screen.queryByRole('button', { name: CHAT_UI.approvalChoices.session })).toBeNull()
   })
 
+  it('Antigravity 审批只给「允许一次 / 拒绝」：没有 session 选项时按钮正常排列与回传', () => {
+    const onDecide = vi.fn<(requestId: string, decision: ChatApprovalDecision) => void>()
+    const agyRequest: Extract<ChatEvent, { type: 'approval_req' }> = {
+      type: 'approval_req',
+      requestId: 'agy-perm-7',
+      kind: 'file',
+      tool: 'edit',
+      summary: 'Antigravity 想修改 src/App.tsx',
+      target: 'src/App.tsx',
+      choices: ['once', 'reject'],
+    }
+    const { container } = render(
+      <ApprovalBar approvals={[{ request: agyRequest, status: 'pending' }]} disabled={false} onDecide={onDecide} />,
+    )
+    const buttons = container.querySelectorAll('.capprove-actions button')
+    expect([...buttons].map(button => button.textContent)).toEqual([
+      CHAT_UI.approvalChoices.once,
+      CHAT_UI.approvalChoices.reject,
+    ])
+    expect(screen.queryByRole('button', { name: CHAT_UI.approvalChoices.session })).toBeNull()
+    expect(screen.getByText('src/App.tsx')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.approvalChoices.reject }))
+    expect(onDecide).toHaveBeenCalledWith('agy-perm-7', 'reject')
+  })
+
   it('断线时保持可见但所有按钮禁用', () => {
     render(
       <ApprovalBar
@@ -114,6 +139,17 @@ describe('ChatComposer', () => {
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(props.onSend).toHaveBeenCalledWith('你好')
     expect((input as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('Antigravity 的三个原生模式显示人话文案', () => {
+    const props = renderComposer({ engine: 'agy', mode: 'default', modes: ['default', 'accept-edits', 'plan'] })
+    const select = screen.getByRole('combobox', { name: CHAT_UI.modeLabel })
+    expect(select).toHaveValue('default')
+    expect(screen.getByRole('option', { name: '默认（逐项确认）' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: '自动接受编辑' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: '规划' })).toBeInTheDocument()
+    fireEvent.change(select, { target: { value: 'plan' } })
+    expect(props.onSetMode).toHaveBeenCalledWith('plan')
   })
 
   it('模式选择按引擎列出原生模式', () => {
