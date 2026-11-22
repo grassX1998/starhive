@@ -1619,6 +1619,149 @@ html[data-scheme='dark'] .cdl.del {
 .ctog.on::after {
   left: 14px;
 }
+
+/* chat.v3 第三批：计划审阅 / 消息操作菜单 / 历史面板 / 子会话 / 排队编辑 */
+.cmsg.user {
+  position: relative;
+}
+.cmsg.user .cacts {
+  position: absolute;
+  left: -30px;
+  top: 2px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.cmsg.user:hover .cacts,
+.cmsg.user:focus-within .cacts,
+.cmsg.user .cacts.open {
+  opacity: 1;
+}
+.cmsg.dim {
+  opacity: 0.38;
+}
+.cmenu-msg {
+  right: 0;
+  left: auto;
+  top: 24px;
+  width: 268px;
+}
+.cmenu-msg .mi {
+  align-items: flex-start;
+  padding: 6px 8px;
+  flex-direction: column;
+  gap: 1px;
+}
+.cmenu-msg .mi span {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.cmenu-msg .mi:hover span {
+  color: inherit;
+  opacity: 0.8;
+}
+.cmenu-msg .foot {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 6px 8px 4px;
+  line-height: 1.45;
+}
+.cplan {
+  max-height: 240px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: var(--sub);
+  user-select: text;
+}
+.cchild {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+}
+.cchg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.cchg:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.cbreak.info {
+  background: var(--sub);
+}
+.cqi-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  padding: 0 6px;
+  background: var(--card);
+}
+.chist {
+  min-width: 260px;
+  max-height: min(520px, calc(100vh - 80px));
+  overflow: auto;
+}
+.chist .search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  margin-bottom: 6px;
+}
+.chist .search input {
+  flex: 1;
+  border: 0;
+  outline: none;
+  background: none;
+}
+.chi {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+}
+.chi .acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.chi input {
+  flex: 1;
+  height: 24px;
+  border: 1px solid var(--pri);
+  border-radius: 5px;
+  padding: 0 6px;
+}
+.dot.unread {
+  background: var(--pri);
+  width: 7px;
+  height: 7px;
+}
+.crewind-fails {
+  margin: 4px 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+}
+
 .split {
   display: inline-flex;
 }

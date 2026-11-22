@@ -7,6 +7,7 @@ import {
   chatTitle,
   createChatState,
   pendingApprovals,
+  pendingPlans,
   pendingProposals,
   pendingQuestions,
   recentlyExpiredApproval,
@@ -244,7 +245,7 @@ describe('chatStore：chat.v3 状态', () => {
     ).toHaveLength(0)
   })
 
-  it('edit approval_req 进入提案卡，question_req 进入问题卡；plan 仍只留不可操作提示', () => {
+  it('edit approval_req 进入提案卡，question_req 进入问题卡，plan 进入计划审阅卡', () => {
     let state = initial()
     state = apply(state, 1, {
       type: 'approval_req',
@@ -282,10 +283,10 @@ describe('chatStore：chat.v3 状态', () => {
     })
     expect(pendingProposals(state)).toHaveLength(1)
     expect(pendingQuestions(state)).toHaveLength(1)
-    expect(pendingApprovals(state).filter(entry => entry.request.kind === 'plan')).toHaveLength(0)
+    expect(pendingPlans(state)).toHaveLength(1)
     expect(
       state.items.filter(item => item.kind === 'notice' && item.text === CHAT_UI.unsupportedInteraction),
-    ).toHaveLength(1)
+    ).toHaveLength(0)
   })
 
   it('question_res 把问题转为已回答记录并保留摘要', () => {

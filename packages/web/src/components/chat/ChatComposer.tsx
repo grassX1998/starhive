@@ -89,6 +89,13 @@ export interface ChatComposerProps {
   onOpenSheet?: (kind: CatalogSheetKind) => void
   /** catalog.features 允许的抽屉；未列出的命令不拦截。 */
   sheetKinds?: readonly CatalogSheetKind[]
+  /** chat.v3 第三批：只读模式（子会话查看时禁用输入）。 */
+  readonly?: boolean
+  /** chat.v3 第三批：分叉/回退后预填输入框文本。 */
+  prefill?: { seq: number; text: string } | null
+  /** chat.v3 第三批：主动压缩上下文。 */
+  compacting?: boolean
+  onCompact?: () => void
 }
 
 type Pop = 'slash' | 'mention' | 'model' | 'send' | null
@@ -147,9 +154,11 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
   const [variant, setVariant] = useState<string | undefined>(undefined)
   const [effort, setEffort] = useState<string | undefined>(undefined)
   const [thinking, setThinking] = useState<boolean | undefined>(undefined)
+  const [editingQueueId, setEditingQueueId] = useState<string | null>(null)
+  const [editingQueueText, setEditingQueueText] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const options = modeOptions(props.engine, props.modes)
-  const offline = !props.connectionOpen || !props.deviceOnline
+  const offline = !props.connectionOpen || !props.deviceOnline || props.readonly === true
   const images = props.images ?? []
   const uploading = images.some(image => image.status === 'uploading')
   const readyImages = images.filter(image => image.status === 'ready').length
@@ -189,6 +198,12 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
     setEffort(undefined)
     setThinking(undefined)
   }, [props.catalog?.current.model, props.model?.model])
+
+  useEffect(() => {
+    if (props.prefill === undefined || props.prefill === null) return
+    setText(props.prefill.text)
+    textareaRef.current?.focus()
+  }, [props.prefill])
 
   useEffect(() => {
     const node = textareaRef.current
@@ -705,13 +720,16 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
     }
   }
 
-  const placeholder = shell
-    ? CHAT_UI.shellPlaceholder
-    : offline
-      ? CHAT_UI.offlineBar
-      : props.busy && canQueue
-        ? '继续输入，会排队到这一轮结束后发送…'
-        : CHAT_UI.placeholder(KIND_LABEL[props.engine])
+  const placeholder =
+    props.readonly === true
+      ? CHAT_UI.childReadonlyPlaceholder
+      : shell
+        ? CHAT_UI.shellPlaceholder
+        : !props.connectionOpen || !props.deviceOnline
+          ? CHAT_UI.offlineBar
+          : props.busy && canQueue
+            ? '继续输入，会排队到这一轮结束后发送…'
+            : CHAT_UI.placeholder(KIND_LABEL[props.engine])
 
   return (
     <div className="ccomposer">
@@ -728,28 +746,92 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
               <span className="ckind">
                 {item.delivery === 'steer' ? CHAT_UI.queueSteer : item.delivery === 'interrupt' ? CHAT_UI.sendNow : CHAT_UI.sendQueue}
               </span>
-              <span className="t" title={item.preview}>
-                {item.preview === '' ? CHAT_UI.queueEmptyPreview : item.preview}
-              </span>
-              <span className="faint small">{CHAT_UI.queueState[item.state]}</span>
-              {!offline && item.actions.includes('steer') && props.onQueueEdit !== undefined ? (
-                <button
-                  type="button"
-                  className="btn sm ghost"
-                  onClick={() => void props.onQueueEdit?.(item.clientMessageId, item.version, 'steer')}
-                >
-                  {CHAT_UI.queueSteer}
-                </button>
-              ) : null}
-              {!offline && item.actions.includes('cancel') && props.onQueueEdit !== undefined ? (
-                <button
-                  type="button"
-                  className="btn sm ghost"
-                  onClick={() => void props.onQueueEdit?.(item.clientMessageId, item.version, 'cancel')}
-                >
-                  {CHAT_UI.queueCancel}
-                </button>
-              ) : null}
+              {editingQueueId === item.clientMessageId ? (
+                <>
+                  <input
+                    type="text"
+                    className="cqi-input"
+                    aria-label={CHAT_UI.queueEdit}
+                    value={editingQueueText}
+                    onChange={event => setEditingQueueText(event.target.value)}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault()
+                        const nextText = editingQueueText.trim()
+                        if (nextText === '' || props.onQueueEdit === undefined) return
+                        void props
+                          .onQueueEdit(item.clientMessageId, item.version, 'replace', nextText)
+                          .then(ok => {
+                            if (ok) setEditingQueueId(null)
+                          })
+                      } else if (event.key === 'Escape') {
+                        event.preventDefault()
+                        setEditingQueueId(null)
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn sm pri"
+                    disabled={editingQueueText.trim() === ''}
+                    onClick={() => {
+                      const nextText = editingQueueText.trim()
+                      if (nextText === '' || props.onQueueEdit === undefined) return
+                      void props
+                        .onQueueEdit(item.clientMessageId, item.version, 'replace', nextText)
+                        .then(ok => {
+                          if (ok) setEditingQueueId(null)
+                        })
+                    }}
+                  >
+                    {CHAT_UI.queueEditSave}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    onClick={() => setEditingQueueId(null)}
+                  >
+                    {CHAT_UI.queueEditCancel}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="t" title={item.preview}>
+                    {item.preview === '' ? CHAT_UI.queueEmptyPreview : item.preview}
+                  </span>
+                  <span className="faint small">{CHAT_UI.queueState[item.state]}</span>
+                  {!offline && item.actions.includes('replace') && props.onQueueEdit !== undefined ? (
+                    <button
+                      type="button"
+                      className="btn sm ghost"
+                      onClick={() => {
+                        setEditingQueueId(item.clientMessageId)
+                        setEditingQueueText(item.preview)
+                      }}
+                    >
+                      {CHAT_UI.queueEdit}
+                    </button>
+                  ) : null}
+                  {!offline && item.actions.includes('steer') && props.onQueueEdit !== undefined ? (
+                    <button
+                      type="button"
+                      className="btn sm ghost"
+                      onClick={() => void props.onQueueEdit?.(item.clientMessageId, item.version, 'steer')}
+                    >
+                      {CHAT_UI.queueSteer}
+                    </button>
+                  ) : null}
+                  {!offline && item.actions.includes('cancel') && props.onQueueEdit !== undefined ? (
+                    <button
+                      type="button"
+                      className="btn sm ghost"
+                      onClick={() => void props.onQueueEdit?.(item.clientMessageId, item.version, 'cancel')}
+                    >
+                      {CHAT_UI.queueCancel}
+                    </button>
+                  ) : null}
+                </>
+              )}
             </div>
           ))}
         </div>
@@ -902,7 +984,13 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
           </span>
         )}
         <span className="grow" />
-        <ContextRing usage={props.usage} contextLimit={props.contextLimit} />
+        <ContextRing
+          usage={props.usage}
+          contextLimit={props.contextLimit}
+          canCompact={features.has('compact')}
+          {...(props.compacting === undefined ? {} : { compacting: props.compacting })}
+          {...(props.onCompact === undefined ? {} : { onCompact: props.onCompact })}
+        />
         {props.busy ? (
           <>
             <button

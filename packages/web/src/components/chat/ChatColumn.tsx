@@ -4,6 +4,7 @@ import {
   type ChatApprovalDecision,
   type ChatCatalogResponse,
   type ChatEngine,
+  type ChatMessageAction,
   type ChatMode,
   type ChatSendV3Input,
   type ChatSummary,
@@ -36,16 +37,44 @@ import {
   chatReducer,
   chatTitle,
   createChatState,
+  type ChatItem,
+  type ChatUserItem,
 } from '../../state/chatStore'
 import { keyForProject, type WorkspacePatch } from '../../state/workspaceState'
+import type { CatalogSheetKind, ChangesDiffData } from './CatalogSheet'
 import { ChatView, type ChatCatalogStatus } from './ChatView'
 import { loadChatImagePreview, useChatImages } from './chatImages'
 import { newClientMessageId, type ComposerSendOptions } from './ChatComposer'
+import type { PlanDecision } from './PlanCard'
 import type { ProposalDecision } from './ProposalCard'
 import type { BlobLoader } from './ToolBlobOutput'
 
 const ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
 const LAST_ENGINE_KEY = 'starhive.chat.lastEngine'
+const READ_SEQ_KEY_PREFIX = 'starhive.chat.readSeq.'
+
+function readChatSeenSeq(chatId: string): number {
+  try {
+    const raw = window.localStorage.getItem(`${READ_SEQ_KEY_PREFIX}${chatId}`)
+    if (raw === null) return 0
+    const parsed = Number.parseInt(raw, 10)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+  } catch {
+    return 0
+  }
+}
+
+function writeChatSeenSeq(chatId: string, seq: number): void {
+  if (seq <= 0) return
+  try {
+    const prev = readChatSeenSeq(chatId)
+    if (seq > prev) {
+      window.localStorage.setItem(`${READ_SEQ_KEY_PREFIX}${chatId}`, String(seq))
+    }
+  } catch {
+    // 忽略。
+  }
+}
 
 type EngineState = 'ready' | 'installing' | 'failed' | 'missing'
 
@@ -135,6 +164,13 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     const [menuOpen, setMenuOpen] = useState(false)
     const [newMenuOpen, setNewMenuOpen] = useState(false)
     const [creating, setCreating] = useState<ChatEngine | null>(null)
+    const [historySearch, setHistorySearch] = useState('')
+    const [historyTab, setHistoryTab] = useState<'active' | 'archived'>('active')
+    const [renamingId, setRenamingId] = useState<string | null>(null)
+    const [renameDraft, setRenameDraft] = useState('')
+    const [sheet, setSheet] = useState<CatalogSheetKind | null>(null)
+    const [prefill, setPrefill] = useState<{ seq: number; text: string } | null>(null)
+    const prefillSeq = useRef(0)
     const menuRef = useRef<HTMLDivElement>(null)
     const newMenuRef = useRef<HTMLDivElement>(null)
     const listGen = useRef(0)
@@ -161,10 +197,11 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         const all: ChatSummary[] = []
         let cursor: string | undefined
         for (let page = 0; page < 20; page += 1) {
-          const result = await connection.listChats(
-            props.deviceId,
-            cursor === undefined ? {} : { cursor },
-          )
+          const result = await connection.listChats(props.deviceId, {
+            includeClosed: true,
+            includeArchived: true,
+            ...(cursor === undefined ? {} : { cursor }),
+          })
           all.push(...result.chats)
           cursor = result.nextCursor
           if (cursor === undefined) break
@@ -205,21 +242,29 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     }, [props.connection, props.deviceId, refreshList])
 
     const active = chats.find(chat => chat.chatId === props.activeChatId)
+    const activeChats = chats.filter(chat => chat.archived !== true)
+    const archivedChats = chats.filter(chat => chat.archived === true)
 
-    // 列表到位后修复持久化的 activeChatId：不存在就清空，空项目有对话则选最近一条。
+    useEffect(() => {
+      if (active !== undefined) {
+        writeChatSeenSeq(active.chatId, active.lastSeq)
+      }
+    }, [active])
+
+    // 列表到位后修复持久化的 activeChatId：不存在就清空，空项目有对话则选最近一条非归档对话。
     useEffect(() => {
       if (!loaded) return
       if (props.activeChatId !== null && !chats.some(chat => chat.chatId === props.activeChatId)) {
         // 刚创建的对话可能还没出现在列表里：不要在这段窗口把它清掉。
         if (pendingActive.current === props.activeChatId) return
-        props.onPatch({ activeChatId: chats[0]?.chatId ?? null })
+        props.onPatch({ activeChatId: activeChats[0]?.chatId ?? null })
         return
       }
       if (props.activeChatId !== null) pendingActive.current = null
-      if (props.activeChatId === null && chats.length > 0) {
-        props.onPatch({ activeChatId: chats[0]?.chatId ?? null })
+      if (props.activeChatId === null && activeChats.length > 0) {
+        props.onPatch({ activeChatId: activeChats[0]?.chatId ?? null })
       }
-    }, [loaded, chats, props.activeChatId, props.onPatch])
+    }, [loaded, chats, activeChats, props.activeChatId, props.onPatch])
 
     useEffect(() => {
       if (!menuOpen && !newMenuOpen) return
@@ -454,6 +499,22 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             onOpenEngineSettings={props.onOpenEngineSettings}
             onNotice={props.onNotice}
             mentionFiles={props.listMentionFiles?.() ?? []}
+            sheet={sheet}
+            onSetSheet={setSheet}
+            prefill={prefill}
+            onPrefill={text => {
+              prefillSeq.current += 1
+              setPrefill({ seq: prefillSeq.current, text })
+            }}
+            onSelectChat={(nextChatId, restoredInput) => {
+              pendingActive.current = nextChatId
+              if (restoredInput !== undefined && restoredInput !== '') {
+                prefillSeq.current += 1
+                setPrefill({ seq: prefillSeq.current, text: restoredInput })
+              }
+              props.onPatch({ activeChatId: nextChatId })
+              void refreshList()
+            }}
           />
         </>
       )
@@ -490,6 +551,53 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       current === undefined
         ? CHAT_COLUMN_UI.title
         : titles[current.chatId] ?? current.title ?? KIND_LABEL[current.engine]
+    const otherUnread = chats.some(
+      chat =>
+        chat.chatId !== props.activeChatId &&
+        chat.archived !== true &&
+        (chat.pendingApprovals > 0 || chat.lastSeq > readChatSeenSeq(chat.chatId)),
+    )
+    const tabList = historyTab === 'archived' ? archivedChats : activeChats
+    const query = historySearch.trim().toLowerCase()
+    const visibleChats = tabList.filter(chat => {
+      if (query === '') return true
+      const label = (titles[chat.chatId] ?? chat.title ?? KIND_LABEL[chat.engine]).toLowerCase()
+      return label.includes(query) || KIND_LABEL[chat.engine].toLowerCase().includes(query)
+    })
+
+    const submitRename = (chatId: string): void => {
+      const connection = props.connection
+      const nextTitle = renameDraft.trim()
+      setRenamingId(null)
+      if (connection === null || nextTitle === '') return
+      void connection
+        .chatRename(props.deviceId, chatId, nextTitle)
+        .then(() => {
+          setTitles(prev => ({ ...prev, [chatId]: nextTitle }))
+          void refreshList()
+        })
+        .catch(() => props.onNotice(CHAT_UI.historyRenameFailed))
+    }
+
+    const toggleArchive = (chat: ChatSummary): void => {
+      const connection = props.connection
+      if (connection === null) return
+      const targetArchived = chat.archived !== true
+      if (targetArchived && chat.closedAt === undefined) {
+        props.onNotice(CHAT_UI.historyArchiveNeedClose)
+        return
+      }
+      void connection
+        .chatArchive(props.deviceId, chat.chatId, targetArchived)
+        .then(() => {
+          if (targetArchived && props.activeChatId === chat.chatId) {
+            props.onPatch({ activeChatId: null })
+          }
+          void refreshList()
+        })
+        .catch(() => props.onNotice(CHAT_UI.historyArchiveFailed))
+    }
+
     return (
       <aside
         className="chat-col"
@@ -523,30 +631,156 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               <Icon name={current?.engine ?? lastEngine} />
               <b>{current === undefined ? CHAT_COLUMN_UI.title : KIND_LABEL[current.engine]}</b>
               {current === undefined ? null : <span className="t">{currentTitle}</span>}
+              {otherUnread ? (
+                <span className="dot unread" title={CHAT_UI.historyUnread} aria-label={CHAT_UI.historyUnread} />
+              ) : null}
               <Icon name="chev" className={menuOpen ? 'chev open' : 'chev'} />
             </button>
             {menuOpen ? (
-              <div className="menu cmenu" role="menu" aria-label={CHAT_COLUMN_UI.switchTitle}>
+              <div className="menu cmenu chist" role="menu" aria-label={CHAT_COLUMN_UI.switchTitle}>
                 {chats.length > 0 ? (
                   <>
+                    <div className="search">
+                      <Icon name="search" />
+                      <input
+                        type="search"
+                        value={historySearch}
+                        placeholder={CHAT_UI.historySearchPlaceholder}
+                        aria-label={CHAT_UI.historySearchPlaceholder}
+                        onChange={event => setHistorySearch(event.target.value)}
+                      />
+                    </div>
+                    <div className="ccard-acts" style={{ padding: '2px 4px 6px' }}>
+                      <span className="cseg">
+                        <button
+                          type="button"
+                          className={historyTab === 'active' ? 'on' : ''}
+                          onClick={() => setHistoryTab('active')}
+                        >
+                          {CHAT_UI.historyActiveTab} ({activeChats.length})
+                        </button>
+                        <button
+                          type="button"
+                          className={historyTab === 'archived' ? 'on' : ''}
+                          onClick={() => setHistoryTab('archived')}
+                        >
+                          {CHAT_UI.historyArchivedTab} ({archivedChats.length})
+                        </button>
+                      </span>
+                    </div>
                     <div className="mg">{CHAT_UI.projectChats}</div>
-                    {chats.map(chat => (
-                      <button
-                        key={chat.chatId}
-                        type="button"
-                        role="menuitem"
-                        className={`mi${chat.chatId === props.activeChatId ? ' on' : ''}`}
-                        onClick={() => {
-                          setMenuOpen(false)
-                          props.onPatch({ activeChatId: chat.chatId })
-                        }}
-                      >
-                        <Icon name={chat.engine} />
-                        <span className="grow">{titles[chat.chatId] ?? chat.title ?? KIND_LABEL[chat.engine]}</span>
-                        <small>{relativeTime(chat.updatedAt)}</small>
-                        {chat.pendingApprovals > 0 ? <span className="dot warn pulse" /> : null}
-                      </button>
-                    ))}
+                    {visibleChats.length === 0 ? (
+                      <div className="mg muted">{CHAT_UI.historyNoMatch}</div>
+                    ) : (
+                      visibleChats.map(chat => {
+                        const chatLabel =
+                          titles[chat.chatId] ?? chat.title ?? KIND_LABEL[chat.engine]
+                        const unread =
+                          chat.chatId !== props.activeChatId &&
+                          chat.lastSeq > readChatSeenSeq(chat.chatId)
+                        if (renamingId === chat.chatId) {
+                          return (
+                            <div className="chi" key={chat.chatId}>
+                              <Icon name={chat.engine} />
+                              <input
+                                type="text"
+                                value={renameDraft}
+                                aria-label={CHAT_UI.historyRename}
+                                onChange={event => setRenameDraft(event.target.value)}
+                                onKeyDown={event => {
+                                  if (event.key === 'Enter') {
+                                    event.preventDefault()
+                                    submitRename(chat.chatId)
+                                  } else if (event.key === 'Escape') {
+                                    event.preventDefault()
+                                    setRenamingId(null)
+                                  }
+                                }}
+                              />
+                              <button
+                                type="button"
+                                className="btn sm pri"
+                                onClick={() => submitRename(chat.chatId)}
+                              >
+                                {CHAT_UI.historyRenameSave}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn sm ghost"
+                                onClick={() => setRenamingId(null)}
+                              >
+                                {CHAT_UI.historyRenameCancel}
+                              </button>
+                            </div>
+                          )
+                        }
+                        return (
+                          <div
+                            key={chat.chatId}
+                            className={`chi${chat.chatId === props.activeChatId ? ' on' : ''}`}
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className={`mi${chat.chatId === props.activeChatId ? ' on' : ''}`}
+                              style={{ flex: 1, minWidth: 0 }}
+                              onClick={() => {
+                                setMenuOpen(false)
+                                writeChatSeenSeq(chat.chatId, chat.lastSeq)
+                                props.onPatch({ activeChatId: chat.chatId })
+                              }}
+                            >
+                              <Icon name={chat.engine} />
+                              <span className="grow">{chatLabel}</span>
+                              {unread ? (
+                                <span
+                                  className="dot unread"
+                                  title={CHAT_UI.historyUnread}
+                                  aria-label={CHAT_UI.historyUnread}
+                                />
+                              ) : null}
+                              <small>{relativeTime(chat.updatedAt)}</small>
+                              {chat.pendingApprovals > 0 ? <span className="dot warn pulse" /> : null}
+                            </button>
+                            {typeof props.connection?.chatRename === 'function' ? (
+                              <span className="acts">
+                                <button
+                                  type="button"
+                                  className="ib"
+                                  title={CHAT_UI.historyRename}
+                                  aria-label={`${CHAT_UI.historyRename} ${chatLabel}`}
+                                  onClick={event => {
+                                    event.stopPropagation()
+                                    setRenamingId(chat.chatId)
+                                    setRenameDraft(chatLabel)
+                                  }}
+                                >
+                                  <Icon name="pencil" />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ib"
+                                  title={
+                                    chat.archived === true
+                                      ? CHAT_UI.historyUnarchive
+                                      : chat.closedAt === undefined
+                                        ? CHAT_UI.historyArchiveNeedClose
+                                        : CHAT_UI.historyArchive
+                                  }
+                                  aria-label={`${chat.archived === true ? CHAT_UI.historyUnarchive : CHAT_UI.historyArchive} ${chatLabel}`}
+                                  onClick={event => {
+                                    event.stopPropagation()
+                                    toggleArchive(chat)
+                                  }}
+                                >
+                                  <Icon name="archive" />
+                                </button>
+                              </span>
+                            ) : null}
+                          </div>
+                        )
+                      })
+                    )}
                     <div className="msep" />
                   </>
                 ) : null}
@@ -586,6 +820,18 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               </div>
             ) : null}
           </div>
+          {current !== undefined && ready ? (
+            <button
+              type="button"
+              className="cchg"
+              title={CHAT_UI.sheetChangesTitle}
+              aria-label={CHAT_UI.changesButton}
+              onClick={() => setSheet(prev => (prev === 'changes' ? null : 'changes'))}
+            >
+              <Icon name="diff" />
+              {CHAT_UI.changesButton}
+            </button>
+          ) : null}
           <div className="cnew-wrap" ref={newMenuRef}>
             <button
               type="button"
@@ -636,6 +882,11 @@ interface ChatSessionProps {
   onOpenEngineSettings: () => void
   onNotice: (message: string) => void
   mentionFiles?: readonly string[]
+  sheet?: CatalogSheetKind | null
+  onSetSheet?: (sheet: CatalogSheetKind | null) => void
+  prefill?: { seq: number; text: string } | null
+  onPrefill?: (text: string) => void
+  onSelectChat?: (chatId: string, restoredInput?: string) => void
 }
 
 function ChatSession(props: ChatSessionProps): ReactNode {
@@ -653,6 +904,23 @@ function ChatSession(props: ChatSessionProps): ReactNode {
   const [submittingApproval, setSubmittingApproval] = useState<string | null>(null)
   const [submittingQuestion, setSubmittingQuestion] = useState<string | null>(null)
   const [submittingProposal, setSubmittingProposal] = useState<string | null>(null)
+  const [submittingPlan, setSubmittingPlan] = useState<string | null>(null)
+  const [compacting, setCompacting] = useState(false)
+  const [rewindFailedFiles, setRewindFailedFiles] = useState<string[]>([])
+  const [changesScope, setChangesScope] = useState<'turn' | 'chat'>('chat')
+  const [changesDiff, setChangesDiff] = useState<ChangesDiffData>({
+    patch: '',
+    added: 0,
+    removed: 0,
+    loading: false,
+  })
+  const [childView, setChildView] = useState<{
+    childRef: string
+    title: string
+    items: readonly ChatItem[]
+    loading: boolean
+    error?: boolean
+  } | null>(null)
   const [synced, setSynced] = useState(false)
   const [catalog, setCatalog] = useState<ChatCatalogResponse | null>(null)
   const [catalogStatus, setCatalogStatus] = useState<ChatCatalogStatus>('loading')
@@ -668,6 +936,12 @@ function ChatSession(props: ChatSessionProps): ReactNode {
   const lastSeq = useRef(state.lastSeq)
   lastSeq.current = state.lastSeq
   const titleRef = useRef<string>('')
+
+  useEffect(() => {
+    if (state.lastSeq > 0) {
+      writeChatSeenSeq(props.chatId, state.lastSeq)
+    }
+  }, [props.chatId, state.lastSeq])
 
   useEffect(() => {
     if (props.connectionOpen && props.deviceOnline) return
@@ -850,6 +1124,7 @@ function ChatSession(props: ChatSessionProps): ReactNode {
         clientMessageId,
         input: promptInput,
         ...(options.delivery === undefined ? {} : { delivery: options.delivery }),
+        ...(state.revert?.staged === true ? { revertVersion: state.revert.version } : {}),
       })
       props.onClearAttachments()
       images.clear()
@@ -857,7 +1132,15 @@ function ChatSession(props: ChatSessionProps): ReactNode {
       if (options.delivery === 'steer') props.onNotice(CHAT_UI.sendSteerQueued)
       if (options.delivery === 'interrupt') props.onNotice(CHAT_UI.sendNowStarted)
       return true
-    } catch {
+    } catch (error: unknown) {
+      if (error instanceof ConnectionError && error.code === 'REVERT_STAGED') {
+        dispatch({ type: 'local-notice', tone: 'warn', text: CHAT_UI.revertStagedError })
+        props.onNotice(CHAT_UI.revertStagedError)
+        void connection
+          .subscribeChat(props.deviceId, props.chatId, lastSeq.current)
+          .catch(() => undefined)
+        return false
+      }
       dispatch({ type: 'local-notice', tone: 'error', text: CHAT_UI.sendFailed })
       props.onNotice(CHAT_UI.sendFailed)
       return false
@@ -925,6 +1208,229 @@ function ChatSession(props: ChatSessionProps): ReactNode {
         props.onNotice(CHAT_UI.approveFailed)
       })
       .finally(() => setSubmittingProposal(null))
+  }
+
+  const decidePlan = (requestId: string, decision: PlanDecision): void => {
+    const connection = props.connection
+    if (connection === null) return
+    setSubmittingPlan(requestId)
+    void connection
+      .approveChat(props.deviceId, props.chatId, requestId, decision.decision, {
+        ...(decision.nextMode === undefined ? {} : { nextMode: decision.nextMode }),
+        ...(decision.message === undefined ? {} : { message: decision.message }),
+        ...(decision.edited === undefined ? {} : { edited: decision.edited }),
+      })
+      .catch((error: unknown) => {
+        if (error instanceof ConnectionError && error.code === 'APPROVAL_STALE') {
+          refreshAfterStale()
+          return
+        }
+        props.onNotice(CHAT_UI.approveFailed)
+      })
+      .finally(() => setSubmittingPlan(null))
+  }
+
+  const handleUserAction = (item: ChatUserItem, action: ChatMessageAction): void => {
+    const connection = props.connection
+    if (connection === null) return
+    if (action === 'fork' || action === 'forkAndRewind') {
+      void connection
+        .chatFork(props.deviceId, props.chatId, {
+          messageId: item.id,
+          ...(action === 'forkAndRewind' ? { rewindFiles: true } : {}),
+        })
+        .then(result => {
+          props.onNotice(CHAT_UI.msgForked)
+          if (result.files !== undefined) {
+            if ((result.files.failed?.length ?? 0) > 0) {
+              setRewindFailedFiles(result.files.failed ?? [])
+            } else {
+              props.onNotice(CHAT_UI.msgRewound(0))
+            }
+          }
+          if (result.child !== undefined) {
+            props.onSelectChat?.(result.child.chatId, result.restoredInput)
+          }
+        })
+        .catch(() => props.onNotice(CHAT_UI.msgActionFailed))
+      return
+    }
+    if (action === 'rewindFiles') {
+      void connection
+        .chatRewindFiles(props.deviceId, props.chatId, item.id)
+        .then(result => {
+          const failed = result.failed ?? []
+          const restoredCount = result.filesChanged?.length ?? 0
+          setRewindFailedFiles(failed)
+          dispatch({
+            type: 'local-notice',
+            tone: failed.length > 0 ? 'warn' : 'info',
+            text: CHAT_UI.msgRewound(restoredCount),
+          })
+          props.onNotice(CHAT_UI.msgRewound(restoredCount))
+        })
+        .catch(() => props.onNotice(CHAT_UI.msgActionFailed))
+      return
+    }
+    if (action === 'revert') {
+      void connection
+        .chatRevert(props.deviceId, props.chatId, { op: 'stage', messageId: item.id })
+        .then(() => {
+          props.onPrefill?.(item.text)
+          props.onNotice(CHAT_UI.msgReverted)
+        })
+        .catch(() => props.onNotice(CHAT_UI.msgActionFailed))
+    }
+  }
+
+  const handleRevertClear = (): void => {
+    const connection = props.connection
+    if (connection === null) return
+    void connection
+      .chatRevert(props.deviceId, props.chatId, { op: 'clear' })
+      .then(() => props.onNotice(CHAT_UI.revertRestored))
+      .catch(() => props.onNotice(CHAT_UI.msgActionFailed))
+  }
+
+  const handleCompact = (): void => {
+    const connection = props.connection
+    if (connection === null) return
+    setCompacting(true)
+    void connection
+      .chatCompact(props.deviceId, props.chatId)
+      .catch(() => props.onNotice(CHAT_UI.contextCompactFailed))
+      .finally(() => setCompacting(false))
+  }
+
+  const handleMcpAction = (
+    op: 'toggle' | 'reconnect',
+    name: string,
+    enabled?: boolean,
+  ): void => {
+    const connection = props.connection
+    if (connection === null) return
+    void connection
+      .chatMcp(props.deviceId, props.chatId, {
+        op,
+        name,
+        ...(enabled === undefined ? {} : { enabled }),
+      })
+      .then(result => {
+        setCatalog(prev => (prev === null ? prev : { ...prev, mcp: result.servers }))
+      })
+      .catch(() => props.onNotice(CHAT_UI.mcpControlFailed))
+  }
+
+  const loadChangesDiff = useCallback(
+    (scope: 'turn' | 'chat'): void => {
+      const connection = props.connection
+      if (connection === null || typeof connection.chatDiff !== 'function') return
+      const lastUser = [...state.items]
+        .reverse()
+        .find((it): it is ChatUserItem => it.kind === 'user')
+      setChangesDiff(prev => ({ ...prev, loading: true, error: false }))
+      void connection
+        .chatDiff(props.deviceId, props.chatId, {
+          scope,
+          ...(scope === 'turn' && lastUser !== undefined ? { messageId: lastUser.id } : {}),
+        })
+        .then(result => {
+          setChangesDiff({
+            patch: result.patch,
+            added: result.added,
+            removed: result.removed,
+            loading: false,
+          })
+        })
+        .catch(() => {
+          setChangesDiff({
+            patch: '',
+            added: 0,
+            removed: 0,
+            loading: false,
+            error: true,
+          })
+        })
+    },
+    [props.connection, props.deviceId, props.chatId, state.items],
+  )
+
+  useEffect(() => {
+    if (props.sheet === 'changes') {
+      loadChangesDiff(changesScope)
+    }
+  }, [props.sheet, changesScope, loadChangesDiff])
+
+  const handleExport = (format: 'markdown' | 'json'): void => {
+    const connection = props.connection
+    if (connection === null) return
+    void connection
+      .chatExport(props.deviceId, props.chatId, format)
+      .then(async result => {
+        const content = await connection.fetchChatBlobText(
+          props.deviceId,
+          props.chatId,
+          result.blob,
+        )
+        if (typeof document !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          const blob = new Blob([content], { type: result.blob.mime })
+          const url = URL.createObjectURL(blob)
+          const link = document.createElement('a')
+          link.href = url
+          link.download = `chat-${props.chatId}.${format === 'json' ? 'json' : 'md'}`
+          document.body.appendChild(link)
+          link.click()
+          link.remove()
+          URL.revokeObjectURL(url)
+        }
+        props.onNotice(CHAT_UI.exportDone)
+      })
+      .catch(() => props.onNotice(CHAT_UI.exportFailed))
+  }
+
+  const handleOpenChildSession = (childRef: string, summaryText: string): void => {
+    const connection = props.connection
+    if (connection === null) return
+    setChildView({
+      childRef,
+      title: summaryText,
+      items: [],
+      loading: true,
+    })
+    void connection
+      .chatChildHistory(props.deviceId, props.chatId, { childRef })
+      .then(result => {
+        const items: ChatItem[] = result.messages.map((msg, idx) =>
+          msg.role === 'user'
+            ? {
+                kind: 'user',
+                id: msg.id || `cuser-${idx}`,
+                text: msg.text,
+                at: msg.at,
+              }
+            : {
+                kind: 'assistant',
+                id: msg.id || `casst-${idx}`,
+                text: msg.text,
+                draft: false,
+              },
+        )
+        setChildView({
+          childRef,
+          title: summaryText,
+          items,
+          loading: false,
+        })
+      })
+      .catch(() => {
+        setChildView({
+          childRef,
+          title: summaryText,
+          items: [],
+          loading: false,
+          error: true,
+        })
+      })
   }
 
   const setModel = async (patch: {
@@ -1040,6 +1546,7 @@ function ChatSession(props: ChatSessionProps): ReactNode {
       submittingApproval={submittingApproval}
       submittingQuestion={submittingQuestion}
       submittingProposal={submittingProposal}
+      submittingPlan={submittingPlan}
       {...(props.mentionFiles === undefined ? {} : { mentionFiles: props.mentionFiles })}
       onAttach={props.onAttach}
       onRemoveAttachment={props.onRemoveAttachment}
@@ -1050,6 +1557,24 @@ function ChatSession(props: ChatSessionProps): ReactNode {
       onAnswer={answerQuestion}
       onCancelQuestion={cancelQuestion}
       onDecideProposal={decideProposal}
+      onDecidePlan={decidePlan}
+      onUserAction={handleUserAction}
+      onRevertClear={handleRevertClear}
+      rewindFailedFiles={rewindFailedFiles}
+      onDismissRewindFiles={() => setRewindFailedFiles([])}
+      {...(props.prefill === undefined ? {} : { prefill: props.prefill })}
+      compacting={compacting}
+      onCompact={handleCompact}
+      onMcpAction={handleMcpAction}
+      {...(props.sheet === undefined ? {} : { sheet: props.sheet })}
+      {...(props.onSetSheet === undefined ? {} : { onSetSheet: props.onSetSheet })}
+      changesScope={changesScope}
+      changesDiff={changesDiff}
+      onChangesScope={scope => setChangesScope(scope)}
+      onExport={handleExport}
+      childView={childView}
+      onOpenChildSession={handleOpenChildSession}
+      onCloseChildSession={() => setChildView(null)}
       onSetModel={setModel}
       onQueueEdit={queueEdit}
       onSetMode={setMode}
