@@ -4,8 +4,8 @@ starhive gateway、broker 与 Web UI 共用的协议定义：zod schema、帧编
 纯函数包，不碰 IO，不 import 其他 `@starhive/*`（eslint 包边界强制）。
 
 架构事实源：仓库根 `docs/architecture.md` §2（协议、生命周期与鉴权）、§3（升级与热加载）。
-Phase C W1.1 的权威规格是本文件的「Phase C W1.1（评审修订）」一节：`docs/design/agent-config/CONTRACT.md`
-§8 的裁决已全部并入；两者冲突时以本文件为准，改协议先改本文件再改实现。
+Phase C W1.1 的权威规格是本文件的「Phase C W1.1（评审修订）」一节（原契约稿的裁决已全部并入，
+契约稿已删除）；改协议先改本文件再改实现。
 
 ## 常量
 
@@ -245,7 +245,7 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
 
 ## Phase C W1.1（评审修订，权威规格）
 
-本节合并 `docs/design/agent-config/CONTRACT.md` §8 的全部裁决（B1–B6、M1–M8、N1）。
+本节合并原 Phase C 契约稿 §8 的全部裁决（B1–B6、M1–M8、N1；契约稿已删除）。
 实现或联调遇到歧义时以本节为准。
 
 ### B1 broker 能力协商（WS 升级握手）
