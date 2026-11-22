@@ -400,6 +400,188 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
   联合之外用 `superRefine`，同时保留单独导出的 schema 与错误路径。
 - 引擎集合、平台集合、按引擎模型 schema 各只保留一份定义，避免循环引用。
 
+## chat.v3（修订稿 r2，已过两轮 oracle；对齐 OpenCode v2.2.1 Web 与 VS Code Claude Code 2.1.330 面板）
+
+目标与证据见计划 `~/.claude/plans/opencode-opencode-claude-vscode-cryptic-crane.md`（含锁定版本探针结论）。
+交互以 `docs/design/chat-parity/`（2026-11-22 批准）为准。本节定协议形状与不变量；实现前先改本节。
+**不是一个开关整包放行**：按 V11 分批，每批各自通过失败路径验收后才对外公布对应能力。
+
+### V0 前提与分层
+- **回滚下限**：P1a 上线后才允许写入任何 v3 事件。P1a 读到未知事件时保留原行，并投影为同 seq 的 `gap{reason:'unsupported_event'}`。gateway 的 `agent-config.json` 同样要先有兼容读者：未知字段保留，绝不退化成空配置；这一条随 P1a 一起发布，之后才允许写 `models`。
+- v3 只追加新事件类型和新的可选字段，不改既有字段的语义。
+- **三层能力**：
+  1. 连接层：feature `chat.v3`，只表示「能解析 v3 形状」。
+  2. 会话层：`chat.catalog` 表示本对话（绑定的引擎和配置）允许什么。
+  3. 对象层：消息 `actions`、请求 `choices`、队列项 `actions`，表示此刻能做什么。没有可证实的锚点或前置条件，就不给破坏性动作。Web 不得按引擎名推断能力。
+- `agentConfig.v2` 单独协商（见 V7）。
+
+### V1 混版：下行投影 + 上行约束
+- **下行投影**用纯函数 `projectChatFrameToV2({seq, event, subscriptionId?})`，输入是完整信封。规则：
+  - **每个**不受支持的事件恰好产出一个 `gap{fromSeq:seq, toSeq:seq, reason:'unsupported_event'}`；`subscriptionId`、`replayTo`、`baseSeq` 原样保留。
+  - `message` / `tool_call` / 普通 `approval_req` 去掉 v3 字段后照常下发。
+  - `approval_req{kind:'edit'|'plan'}`、`question_req` 一律投影为 gap。
+  - 结果事件**自带持久分类**：`approval_res.requestKind?`、`question_res`。投影不依赖「这个连接见过 req」。edit/plan/question 的结果投影为 gap，普通审批结果照常下发，这样能清掉旧窗口的 pending。
+  - `snapshot` 递归投影：messages 去字段；pending 只保留普通审批；新字段删掉。只从快照进入的旧窗口不保证能看到升级提示。
+- **职责**：
+  - broker 按本次 broker↔gateway 连接投影；
+  - gateway 在 B3 路由**之后**按每个 Web 连接分别投影；
+  - 两处都不改日志、不改共享广播对象，也不按最老窗口取全局交集。
+  - 无 `chat.v2` 时仍按 B2 处理；图片仍按 `chat.images.v1`。
+- **上行约束**（隐藏按钮不算授权检查）：
+  - gateway 转发 op 时附 `clientProto: 2|3`（由本 Web 连接的协商结果决定），host 据此校验：
+  - `clientProto:2` 的 `chat.approve` 命中 edit/plan 请求 → `UNSUPPORTED`，不消费；问题请求只能经 `chat.answer` 处理。
+  - OpenCode 有暂存回退时，`clientProto:2` 的 `chat.send` 被拒（`REVERT_STAGED`）。v3 的 send 必须带 `revertVersion` 等于当前暂存版本，否则同样被拒，防止拿过期横幅提交别人暂存的回退。
+  - 目标 broker 或活 host 不支持的 v3 字段（queue、mentions、command、shell）一律拒绝，不静默降级成普通 prompt。v2 形状的 `chat.send{chatId,text,attachments}` 继续接受。
+
+### V2 消息关联与锚点
+- `ChatMessage` 增加可选字段：
+  - `id`：host 分配，对话内唯一，跨压缩稳定；
+  - `clientMessageId`：Web 生成的 UUID，用户消息会回显；
+  - `actions?: ('fork'|'rewindFiles'|'forkAndRewind'|'revert')[]`。
+- 幂等：同一 `(chatId, clientMessageId)` 重试同样内容不重复发送；内容不同则返回 `CONFLICT`。
+- **原生锚点不上线**。host 在对话目录维护 `anchors.jsonl`，只追加，记录：
+  - `{id, nativeSession, generation, claude?:{userUuid, prevUuid?}, opencode?:{messageId}}`；
+  - `generation` 在原生压缩、上下文重建、revert commit 时递增。
+- 执行破坏性操作前要**重新校验**锚点仍属于当前原生 session 和当前 generation，校验不过就不给这个 action：
+  - 首条输入没有 `prevUuid`，所以不给 fork；
+  - 绝不省略参数，避免意外从最新位置分叉。
+- 子 chat 用子 session 的真实消息重建映射，不按文本或 `_seq` 后缀推导。子 chat 不继承活着的 pending、队列和本对话授权。
+
+### V3 帧预算与 blob
+- **预算算法**（构建函数统一实现，产不出合法帧就在发布 seq 或产生副作用**之前**拒绝）：
+  - 单帧上限：1 MiB 减去每跳信封预留 `CHAT_ENVELOPE_RESERVE = 8 KiB`（覆盖 deviceId、subscriptionId、id 两跳的差异）。
+  - `approval_req`、`question_req` 事件自身编码 ≤8 KiB（只约束这两类事件，不约束所有 RPC）。
+  - **snapshot 按序分配**：
+    1. pending（审批 + 问题，上限 32 × 8 KiB）先预留，绝不截断；
+    2. draft 按**编码字节**限 64 KiB，超出带 `truncated`；
+    3. todo / queue / usage / model / revert 各 16 KiB 上限，超出带 `truncated` 和分页；
+    4. 剩余空间给 messages（从旧到新丢弃，带 `truncated`）。
+  - 测试覆盖：32 个满额 pending、高转义 draft、多字节字符。
+  - 发出的 op 同样计量。`chat.approve.edited.text` 编码后 ≤256 KiB；超出时该提案 `editable:false`。
+- **超限的原生请求**（问题或表单编码后超过 8 KiB）：host 取消或拒绝原生请求，并写一条有界的 `notice`。不丢事件、不截选项、不留无解的 pending。
+- **blob**：
+  - 引用形状：`ChatBlobRef{blobId, bytes, sha256, mime}`。
+  - **按对话授权**：对话目录有 `blobs/index.jsonl`，登记 blobId 到 sha256 和来源 seq/requestId 的映射。`chat.blobGet{chatId, blobId, offset, length}` 只接受本对话 index 里的 blobId，知道哈希不等于能读。`offset`、`length` 要校验，单块原始数据 ≤512 KiB。
+  - 配额：单个 blob ≤32 MiB，单个对话 ≤512 MiB。
+  - **fork**：子 chat 对外可见**之前**，把继承的 blob 硬链接（跨文件系统时复制）进自己的目录并登记。每个 chat 持有独立引用，所以删除父 chat 或压缩父日志都不影响子 chat。创建失败时清理孤儿。
+
+### V4 交互请求
+- **确认语义按适配器定义**（扩展 M1）：
+  1. 非法输入不消费；
+  2. 第一个有效决定占用该请求，占用期间第二个窗口返回 `APPROVAL_STALE`；
+  3. **确定未发出**（写入或连接在发送前失败）→ 恢复 pending，可以重试；
+  4. **可能已送达**（发送后才出错）→ 记 `expired`，note「结果未知」，不自动重发；
+  5. 确定送达后才写终态并 ACK。
+
+  传输断线不取消请求；原生侧撤销、host 或引擎死亡时结束 pending。各引擎的「送达」口径：
+  - Claude：`control_response` 写入 stdin 的回调成功即算送达；回调报错算未发出。适配器要在写入成功**之后**才删除自己的原生 pending（修 `claude.ts` 先删后写的问题）。
+  - OpenCode：HTTP 2xx 算送达；连接在发送前就被拒算未发出；其余网络错误算结果未知。
+- **提案审阅**（`approval_req{kind:'edit'}`，Claude default/acceptEdits/plan 模式下的 Edit 和 Write）：
+  - 字段：`proposal{proposalId, path, added, removed, preview, patchRef, baseState:'absent'|'present', editable}`。host 保存原请求、提案版本和底稿哈希；**客户端只回 `proposalId`**，不回哈希。
+  - 普通接受：host 先重新比对底稿；底稿变了就把旧请求记为 `expired`（note「文件已变化」），并发起一个新 requestId 的新提案，所有窗口同步更新。
+  - 编辑后接受：`edited{proposalId, text}`。Edit 只允许改 `new_string`，`file_path`、`old_string`、`replace_all` 锁住不动；Write 只允许改 `content`，路径锁住；新建文件的前置状态是「原先不存在」。**不允许**把 Edit 改成 Write。
+  - 从 host 校验底稿到 CLI 真正落盘之间有个窗口。只有锁定版本的「最终文件字节」契约测试证明原生的陈旧写保护覆盖这个窗口后，才把该工具的 `editable` 置 true；在那之前只提供接受和拒绝。
+- **计划审阅**（`approval_req{kind:'plan'}`，只在 plan 模式下触发，`input:{}`）：
+  - 正文只取**能归属到本 session、本轮**的来源：本轮由本 session 的 Write/Edit 工具写入隔离配置目录 `plans/` 的文件内容（host 在工具调用时冻结成 blob）。
+  - 没有文件、有多个候选或归属不明时，不出「已审阅该计划」的批准，退回普通权限卡。
+  - 批准时带 `nextMode`（`default` 或 `acceptEdits`），host 在串行段内把回传和切换模式一起原子完成。
+  - 「要求修改」的批注走拒绝 `message` 发出；批准时的批注不承诺送达模型。
+- **问题**：
+  - 事件：`question_req{requestId, ownerRef, questions:[{key, header?, question, multiSelect, allowOther, required, options:[{value, label, description?}]≤8}]≤4}`。
+  - 回答：`chat.answer` 是严格互斥联合，`{chatId, requestId, answers: Record<key, string[]>}` 或 `{chatId, requestId, cancel:true}`。host 逐题校验必答、单选/多选、未知或重复的 key、`allowOther`。
+  - 结果：`question_res{requestId, status, by, summary?}`，`summary` 是有界答案摘要，供重连后恢复「已回答」状态。
+  - Claude 以问题文本作原生 key，多选用 `", "` 拼接。问题文本重复、或选项值里含 `", "` 的情况不能无歧义编码，这类请求退回为不支持：host 拒绝工具并写 `notice`。
+  - OpenCode 用选项的 `value` 往返，回复发到 `ownerRef` 对应的 session 和 form。不支持的表单类型明确取消。
+
+### V5 发送、排队、命令
+- v3 `chat.send{chatId, clientMessageId, input, delivery?, revertVersion?}`。`input` 是互斥联合：`prompt{text, attachments?, mentions?}`、`command{name, args?}`、`shell{command}`。
+- **delivery**：
+  - Claude：`queue` 映射 `priority:'later'`，`interrupt` 映射 `'now'`。第一批只公布这两种，原型里没有 Claude 插话；`next` 是注入当前轮而不是新的一轮，不对外公布。
+  - OpenCode：`queue`、`steer` 走 inbox；`interrupt` 是先中断、等 idle 再发。
+- **送达口径**：
+  - Claude 以 `command_lifecycle{command_uuid}` 为准：`started` 算 delivered，`completed` 收尾，`cancelled` 归到实际被取消的那个 uuid。不能从写入 ACK、用户回显或第一条 `result` 推断。
+  - 队列事件：`queue{items:[{clientMessageId, preview, delivery, state, version, actions}]}`，每次全量替换。
+  - 手动停止后，队列项保留，等用户处理。
+- **queueEdit**：`chat.queueEdit{chatId, clientMessageId, version, op:'cancel'|'steer'|'replace', text?}`。
+  - `replace`（OpenCode 的「重投后段 + 取消原项」）在证明不会出现「原项已送达、替代项又送达」之前不公布。
+  - Claude 的 `cancel` 只有在锁定版本有可证实的取消通道时才公布。
+- **执行端校验**：v2 文本和 v3 联合走同一套规范化和白名单。
+  - 会改变模型、权限、会话状态的命令（如 `/model`、`/permissions`、`/clear`）不能绕过对应的类型化 op，要么映射过去，要么拒绝。
+  - 普通 prompt 首字符是 `/` 或 `!` 时按纯文本处理，不当作命令。
+  - 黑名单常量 `CHAT_COMMAND_DENYLIST`（login/logout/账号/provider 类）在 broker 端生效。
+  - 模型只能从本对话的 magpie 目录里选。
+
+### V6 目录与模型
+- `chat.catalog{chatId}` 返回：
+  - `{configRev, features[], commands[], models[], current, agents[], skills[], mcp[]}`（每项字段同 r1）；
+  - 只公布锁定版本验证过的组合（effort/thinking/variant、MCP 动作等）；
+  - 事件 `catalog_changed{}` 提示 Web 重新拉取。
+- `chat.setModel`：失败时不改 current；运行中提交的，下一轮起生效。
+- `chat.setMode`：v3 下放开运行中切换，按引擎能力公布：
+  - Claude `set_permission_mode` 即时生效；
+  - OpenCode 切 agent，下一条消息起生效；
+  - v2 端仍只能在空闲时切换。
+- **配置 rev 钉住**：catalog 和执行端使用的，必须是该对话 `meta.configRev` 对应的那一份有效配置。broker 保留仍被活着的对话引用的 rev 渲染目录。旧 rev 已不可恢复时，对话进入「配置已变化」状态，用户明确点「按当前配置继续」才更新 `configRev`。不回落到最新配置，也不回落到本机凭据。
+
+### V7 模型目录（`agentConfig.v2`）
+- `ModelService.models?: {claude?, codex?, opencode?: ModelEntry[]}`，`ModelEntry{id, label?, variants?, efforts?, thinking?}`。**默认模型仍只由 `defaultModels` 决定**，只保留这一个真值。
+- 未协商 `agentConfig.v2` 的 broker：收到的配置投影掉 `models`，catalog 只列默认模型。
+- 未协商的 Web：GET 时投影掉 `models`；PUT 时 gateway **保留**磁盘上已有的 `models`，旧页面保存不会删掉目录。
+- gateway 读 `agent-config.json` 用兼容读者（见 V0）。
+- 设备覆盖只能改默认模型。
+
+### V8 状态事件
+- `tool_call` 新增可选字段：`kind`、`parentId`、`childRef`、`detail`（按 kind 的有界结构）、`durationMs`、`outputRef`。
+- `reasoning_delta` 新增可选 `blockId`；`reasoning_end{blockId, durationMs}`。
+- `tool_output{id, cursor, text}`：
+  - OpenCode 按 shell 字节 cursor 读取；
+  - Claude 只有后台任务 `get_task_output` 的尾部，标记为受限；
+  - 补不回来的瞬时输出给出受限提示，不伪造完整输出。
+- `todo`、`usage`、`compaction`、`revert_state{staged, version, messageId?, files?}`、`notice{level, code, message}`：形状同 r1。
+- usage 口径：
+  - Claude：单轮用 `result.usage`，累计费用用 `total_cost_usd`，上下文用轮末一次 `get_context_usage{detail:'summary'}`；
+  - OpenCode：取有效边界内最近一个 assistant 步骤的用量，除以该步模型的上限，上限未知时不给百分比。
+- **子会话下钻**：`chat.childHistory{chatId, childRef, cursor?}` 分页读取子会话历史，只读。子会话里的交互请求以父对话的 `question_req` / `approval_req` 发出，用 `ownerRef` 路由回所属 session。
+- **OpenCode 断线恢复**：先重新订阅并缓存事件，再按所属 session 补拉权威状态（消息、permission、form、inbox），然后按 ID 加状态/修订号合并。列表里消失的 pending 记为 `expired`。
+
+### V9 会话操作（破坏性操作统一规则）
+- **统一规则**：
+  - 默认要求空闲，忙时返回 `BUSY`（UI 先提供「停止」）。
+  - 在排他段内依次执行：确认 idle → 冻结队列 → 重新校验锚点和前置条件 → 执行。dry-run 的结果不等于稍后写入的许可。
+  - 同一工作目录的兄弟对话做文件类破坏性操作时，manager 按 cwd 加锁。
+  - 所有操作带 `opId` 实现幂等，断线重试不会多建一个子 chat。
+- **`chat.fork{chatId, opId, messageId, files?: boolean}`** 返回分阶段结果：
+  `{child?:{chatId}, files?:{status:'skipped'|'ok'|'partial'|'unknown', failed?: string[]}, restoredInput?: string, error?}`
+  - Claude：`--resume <sid> --fork-session --resume-session-at <prevUuid>`。`files:true` 时先在原会话执行 `rewind_files(userUuid)`，结果如实写入 `files`；Bash 造成的改动不在回退范围内。
+  - OpenCode：`fork{before}`，在同一个 fork 家族里进行，`restoredInput` 带回原消息给输入框。
+  - 分批上线：纯对话分叉先于文件回退，单独回退先于 `forkAndRewind`。
+- `chat.rewindFiles{chatId, opId, messageId}` 返回 `{status, filesChanged?, failed?, error?}`（Claude；需要设 `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1`）。
+- `chat.revert{chatId, opId, op:'stage'|'clear'|'commit', messageId?, version?}`（OpenCode）：
+  - stage 会改文件，并递增 `revert_state.version`；
+  - 下一次发送就会提交，见 V1 的 `revertVersion` 前置条件；
+  - 非 git 目录、commit 失败、下次发送失败、队列自动发送这几种情况，要单独探针后才放行。
+- 其余：`chat.compact`、`chat.rename`、`chat.archive`（须先结束对话；列表和恢复要支持已归档）、`chat.mcp`、`chat.export`（OpenCode）、`chat.diff{chatId, scope:'turn'|'chat', messageId?}`。
+  - btw 能用已验证的命令表达，就不单设 op；skills 并入 catalog。
+
+### V10 OpenCode 存储
+- 每个 fork 家族共用一份数据：`<chatDir(familyRoot)>/opencode/`，包含 DB、WAL 和 `XDG_DATA_HOME`；子 chat 的 meta 记 `familyRoot`。家族成员表的增删由 manager 级的家族锁保护，防止「最后一个成员删除」和「新建 fork」并发。
+- 关闭、归档时保留数据；家族最后一个成员删除时才清理。开放 fork 之前必须先验证「父对话先删，子对话仍能恢复」。
+
+### V11 分批放行
+- **现在**：
+  - P1a/P1b 加上 gateway 配置兼容读者，用真实制品验证发布和回滚；
+  - 不需要新协议的展示改进；
+  - 混版和预算测试夹具；
+  - 补齐缺证据的探针：计划正文来源、非 git 目录的 revert、Edit 陈旧写窗口、运行中 setMode、stream-json 里 `@path` 是否展开。
+- **第一批 v3**：V0、V1、V3 加只读 catalog、blob 读取、状态展示（V8 除下钻外）。放行测试必须覆盖：
+  - 同一 hub 的新旧窗口同时订阅；
+  - 只从快照进入；
+  - 从 req 之后开始回放 res；
+  - 运行中 broker 升降级、留下旧版活 host；
+  - 32 个满额 pending 加高转义 draft。
+- **第二批**：问题卡；单次提案的接受和拒绝（编辑后接受要等探针）；模型目录和 setModel；Claude 排队加立即发送、OpenCode 排队和插话；命令发现与执行端校验。每项都要用原生结果、文件最终字节、断线重试、双窗口竞争做验收。
+- **第三批**：OpenCode 家族存储，然后 fork、rewindFiles、revert（stage/clear/commit）、组合回退、queue replace、计划批准。每一项各自通过失败路径测试后再放行。
+
 ## 脚本
 
 ```bash
