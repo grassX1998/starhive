@@ -58,18 +58,39 @@ log({
 let sessionId = ''
 let sessionSeq = 0
 let currentAgent = 'build'
+const childSessionId = 'ses_child_1'
 const streams = new Set()
 let replyHandler = null
 let interruptHandler = null
 
 const expectedAuth = 'Basic ' + Buffer.from('opencode:' + password).toString('base64')
 
-function send(type, data) {
-  const payload = Object.assign({ sessionID: sessionId }, data || {})
+const shellPayloads = {
+  sh_test_1: 'hello\nworld\n',
+}
+
+function shellChunk(shellID, cursor) {
+  const full = Buffer.from(shellPayloads[shellID] || '')
+  const start = Math.max(0, Math.min(cursor, full.length))
+  const end = Math.min(start + 6, full.length)
+  return {
+    output: full.subarray(start, end).toString('utf8'),
+    cursor: end,
+    size: full.length,
+    truncated: end < full.length,
+  }
+}
+
+function sendSession(sid, type, data) {
+  const payload = Object.assign({ sessionID: sid }, data || {})
   const frame = 'data: ' + JSON.stringify({ type, data: payload }) + '\n\n'
   for (const res of streams) {
     try { res.write(frame) } catch {}
   }
+}
+
+function send(type, data) {
+  sendSession(sessionId, type, data)
 }
 
 function readBody(req) {
@@ -179,6 +200,171 @@ function runScenario(text) {
     send('session.execution.succeeded', {})
     return
   }
+  if (text === 'v3-tools') {
+    send('session.reasoning.started', { assistantMessageID: 'msg_r', ordinal: 0 })
+    send('session.reasoning.delta', { assistantMessageID: 'msg_r', ordinal: 0, delta: '思考中' })
+    send('session.reasoning.ended', { assistantMessageID: 'msg_r', ordinal: 0, text: '思考中' })
+    send('session.tool.input.started', { id: 'tool-shell', name: 'shell' })
+    send('session.tool.called', { id: 'tool-shell', input: { command: 'echo hi', workdir: '/tmp/work' } })
+    send('session.tool.success', {
+      id: 'tool-shell',
+      content: [{ type: 'text', text: 'hi\n' }],
+      metadata: { status: 'completed', exit: 0 },
+    })
+    send('session.tool.input.started', { id: 'tool-edit', name: 'edit' })
+    send('session.tool.called', {
+      id: 'tool-edit',
+      input: { path: 'README.md', oldString: 'a', newString: 'b' },
+    })
+    send('session.tool.success', {
+      id: 'tool-edit',
+      content: [{ type: 'text', text: 'Edited README.md' }],
+      metadata: {
+        files: [
+          { file: 'README.md', patch: '@@ -1 +1 @@\n-a\n+b\n', additions: 2, deletions: 1 },
+        ],
+      },
+    })
+    send('session.tool.input.started', { id: 'tool-read', name: 'read' })
+    send('session.tool.called', { id: 'tool-read', input: { path: 'src/a.ts' } })
+    send('session.tool.success', { id: 'tool-read', content: [{ type: 'text', text: 'file' }] })
+    send('session.tool.input.started', { id: 'tool-todo', name: 'todowrite' })
+    send('session.tool.called', {
+      id: 'tool-todo',
+      input: {
+        todos: [
+          { content: '写测试', status: 'in_progress' },
+          { content: '跑测试', status: 'pending' },
+        ],
+      },
+    })
+    send('session.tool.success', {
+      id: 'tool-todo',
+      content: [{ type: 'text', text: 'Todos updated' }],
+      metadata: {
+        todos: [
+          { content: '写测试', status: 'completed' },
+          { content: '跑测试', status: 'in_progress' },
+        ],
+      },
+    })
+    send('session.tool.input.started', { id: 'tool-sub', name: 'subagent' })
+    send('session.tool.called', {
+      id: 'tool-sub',
+      input: { description: '查代码', prompt: 'find foo', agent: 'explore' },
+    })
+    send('session.tool.progress', {
+      id: 'tool-sub',
+      metadata: { sessionID: childSessionId, status: 'running' },
+    })
+    sendSession(childSessionId, 'session.tool.input.started', { id: 'tool-child', name: 'grep' })
+    sendSession(childSessionId, 'session.tool.called', { id: 'tool-child', input: { pattern: 'foo' } })
+    sendSession(childSessionId, 'session.tool.success', {
+      id: 'tool-child',
+      content: [{ type: 'text', text: 'match' }],
+    })
+    send('session.tool.success', {
+      id: 'tool-sub',
+      content: [{ type: 'text', text: '<subagent sessionID="' + childSessionId + '"/>' }],
+      metadata: { sessionID: childSessionId, status: 'completed' },
+    })
+    send('session.text.delta', { delta: 'done' })
+    send('session.text.ended', { text: 'done' })
+    send('session.execution.succeeded', {})
+    return
+  }
+  if (text === 'v3-shell') {
+    send('session.tool.input.started', { id: 'tool-shell', name: 'shell' })
+    send('session.tool.called', { id: 'tool-shell', input: { command: 'echo hello' } })
+    send('session.tool.progress', { id: 'tool-shell', metadata: { shellID: 'sh_test_1' } })
+    setTimeout(function () {
+      send('session.tool.success', {
+        id: 'tool-shell',
+        content: [{ type: 'text', text: 'hello\nworld\n' }],
+        metadata: { status: 'completed', exit: 0 },
+      })
+      send('session.execution.succeeded', {})
+    }, 1500)
+    return
+  }
+  if (text === 'v3-usage') {
+    send('session.step.started', {
+      assistantMessageID: 'msg_u1',
+      agent: 'build',
+      model: { id: 'group/main', providerID: 'magpie', variant: 'default' },
+      started: 1,
+    })
+    send('session.step.ended', {
+      assistantMessageID: 'msg_u1',
+      finish: 'stop',
+      tokens: { input: 10, output: 5, reasoning: 2, cache: { read: 3, write: 1 } },
+      cost: 0,
+    })
+    send('session.step.started', {
+      assistantMessageID: 'msg_u2',
+      agent: 'build',
+      model: { id: 'no-limit', providerID: 'magpie' },
+      started: 2,
+    })
+    send('session.step.ended', {
+      assistantMessageID: 'msg_u2',
+      finish: 'stop',
+      tokens: { input: 7, output: 3, reasoning: 0, cache: { read: 0, write: 0 } },
+      cost: 0,
+    })
+    send('session.execution.succeeded', {})
+    return
+  }
+  if (text === 'v3-compaction') {
+    send('session.step.started', {
+      assistantMessageID: 'msg_c1',
+      agent: 'build',
+      model: { id: 'group/main', providerID: 'magpie' },
+    })
+    send('session.step.ended', {
+      assistantMessageID: 'msg_c1',
+      tokens: { input: 100, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+    })
+    send('session.compaction.started', { reason: 'auto' })
+    send('session.compaction.ended', {
+      reason: 'auto',
+      model: { id: 'group/main', providerID: 'magpie' },
+      text: 'summary',
+      cost: 0,
+      tokens: { input: 100, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+    })
+    send('session.compaction.started', { reason: 'manual' })
+    send('session.compaction.failed', {
+      reason: 'manual',
+      error: { message: 'compaction boom' },
+      cost: 0,
+      tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+    })
+    send('session.execution.succeeded', {})
+    return
+  }
+  if (text === 'v3-model') {
+    send('session.step.started', {
+      assistantMessageID: 'msg_m1',
+      agent: 'build',
+      model: { id: 'group/main', providerID: 'magpie', variant: 'default' },
+    })
+    send('session.step.ended', {
+      assistantMessageID: 'msg_m1',
+      tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+    })
+    send('session.model.selected', {
+      model: { id: 'other-model', providerID: 'magpie' },
+      previous: { id: 'group/main', providerID: 'magpie' },
+    })
+    send('session.execution.succeeded', {})
+    return
+  }
+  if (text === 'catalog-change') {
+    send('mcp.status.changed', { server: 'demo' })
+    send('session.execution.succeeded', {})
+    return
+  }
   if (text === 'slow') {
     send('session.text.delta', { delta: 'partial' })
     interruptHandler = function () {
@@ -234,6 +420,67 @@ const server = http.createServer(async function (req, res) {
     req.on('close', function () { streams.delete(res) })
     return
   }
+  if (req.method === 'GET' && url === '/api/command') {
+    json(res, 200, {
+      location: { directory: process.cwd() },
+      data: [
+        { name: 'init', description: '初始化项目' },
+        { name: 'review', description: '审阅改动' },
+      ],
+    })
+    return
+  }
+  if (req.method === 'GET' && url === '/api/agent') {
+    json(res, 200, {
+      location: { directory: process.cwd() },
+      data: [
+        { id: 'build', name: 'Build', mode: 'primary', hidden: false, description: '默认代理' },
+        { id: 'plan', name: 'Plan', mode: 'primary', hidden: false, description: '计划代理' },
+        { id: 'custom', name: '自定义代理', hidden: false, description: '自定义 primary' },
+        { id: 'general', name: 'General', mode: 'subagent', hidden: false },
+        { id: 'secret', name: 'Secret', mode: 'primary', hidden: true },
+      ],
+    })
+    return
+  }
+  if (req.method === 'GET' && url === '/api/skill') {
+    json(res, 200, {
+      location: { directory: process.cwd() },
+      data: [{ id: 'skill-1', name: 'Skill One', description: '一个技能' }],
+    })
+    return
+  }
+  if (req.method === 'GET' && url === '/api/mcp') {
+    json(res, 200, {
+      location: { directory: process.cwd() },
+      data: [
+        { name: 'connected-one', status: 'connected' },
+        { name: 'auth-one', status: 'needs_auth', error: 'oauth required' },
+        { name: 'failed-one', status: 'failed', error: 'spawn failed' },
+        { name: 'off-one', status: 'disabled' },
+      ],
+    })
+    return
+  }
+  if (req.method === 'GET' && url === '/api/model') {
+    json(res, 200, {
+      location: { directory: process.cwd() },
+      data: [
+        { id: 'group/main', providerID: 'magpie', type: 'chat', limit: { context: 1000 } },
+        { id: 'no-limit', providerID: 'magpie', type: 'chat', limit: {} },
+      ],
+    })
+    return
+  }
+  const shellOutputMatch = url.match(/^\/api\/shell\/([^/]+)\/output$/)
+  if (req.method === 'GET' && shellOutputMatch) {
+    const query = new URLSearchParams((req.url || '').split('?')[1] || '')
+    const cursor = Number(query.get('cursor') || '0')
+    json(res, 200, {
+      data: shellChunk(decodeURIComponent(shellOutputMatch[1]), cursor),
+    })
+    return
+  }
   const match = url.match(/^\/api\/session\/([^/]+)(?:\/(.*))?$/)
   if (match) {
     const sid = decodeURIComponent(match[1])
@@ -243,7 +490,13 @@ const server = http.createServer(async function (req, res) {
       if (sid.indexOf('gone-') === 0) { json(res, 404, { error: 'not found' }); return }
       if (sid.indexOf('auth-') === 0) { json(res, 401, { error: 'unauthorized' }); return }
       if (sid.indexOf('boom-') === 0) { json(res, 500, { error: 'boom' }); return }
-      json(res, 200, { data: { id: sid } }); return
+      json(res, 200, {
+        data: {
+          id: sid,
+          agent: currentAgent,
+          model: { id: 'group/main', providerID: 'magpie', variant: 'default' },
+        },
+      }); return
     }
     if (req.method === 'POST' && rest === 'agent') {
       const body = await readBody(req)
@@ -734,5 +987,233 @@ describe('createOpenCodeAdapter', () => {
     await harness.adapter.send('exit', [])
     const exited = await waitFor(harness.items, 'exited', () => true, 8_000, start)
     expect(exited.code).toBe(7)
+  })
+
+  it('catalog：commands/agents/skills/mcp/current，needs-auth 映射为 failed', async () => {
+    const harness = await setup()
+    const event = await waitFor(
+      harness.items,
+      'catalog',
+      catalogEvent => catalogEvent.catalog.features?.includes('usage') === true,
+    )
+    expect(event.catalog.features).toEqual([
+      'usage',
+      'todo',
+      'compaction',
+      'toolOutput',
+      'reasoningEnd',
+      'subagents',
+      'mcpStatus',
+      'skills',
+    ])
+
+    const catalogFn = harness.adapter.catalog
+    if (catalogFn === undefined) throw new Error('opencode adapter must expose catalog()')
+    const catalog = await catalogFn.call(harness.adapter)
+    expect(catalog.commands?.map(command => command.name)).toEqual(['init', 'review'])
+    expect(catalog.agents?.map(agent => agent.name)).toEqual(['Build', 'Plan', '自定义代理'])
+    expect(catalog.agents?.find(agent => agent.name === 'Build')?.mode).toBe('build')
+    expect(catalog.agents?.find(agent => agent.name === 'Plan')?.mode).toBe('plan')
+    // 自定义 primary agent 不带 mode。
+    expect(catalog.agents?.find(agent => agent.name === '自定义代理')?.mode).toBeUndefined()
+    expect(catalog.skills).toEqual([{ name: 'Skill One', description: '一个技能' }])
+
+    const mcp = new Map(catalog.mcp?.map(item => [item.name, item]))
+    expect(mcp.get('connected-one')?.state).toBe('connected')
+    expect(mcp.get('off-one')?.state).toBe('disabled')
+    expect(mcp.get('failed-one')?.state).toBe('failed')
+    expect(mcp.get('failed-one')?.error).toContain('spawn failed')
+    expect(mcp.get('auth-one')?.state).toBe('failed')
+    expect(mcp.get('auth-one')?.error).toContain('不支持')
+
+    expect(catalog.current?.model).toBe('group/main')
+    expect(catalog.current?.variant).toBe('default')
+    expect(catalog.current?.agent).toBe('build')
+    expect(catalog.current?.mode).toBe('build')
+  })
+
+  it('tool_call v3：kind/detail/durationMs、待办与子代理父子关联', async () => {
+    const harness = await setup()
+    const start = harness.items.length
+    await harness.adapter.send('v3-tools', [])
+    await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
+    const events = harness.items.slice(start)
+
+    const reasoning = events.filter(
+      (event): event is Extract<AdapterEvent, { type: 'reasoning_delta' }> =>
+        event.type === 'reasoning_delta',
+    )
+    expect(reasoning.map(event => event.text).join('')).toBe('思考中')
+    expect(reasoning.every(event => event.blockId !== undefined)).toBe(true)
+    const reasoningEnd = await waitFor(harness.items, 'reasoning_end', () => true, 8_000, start)
+    expect(reasoningEnd.blockId).toBe(reasoning[0]?.blockId)
+    expect(reasoningEnd.durationMs).toBeGreaterThanOrEqual(0)
+
+    const shell = events.filter(
+      (event): event is Extract<AdapterEvent, { type: 'tool_call' }> =>
+        event.type === 'tool_call' && event.id === 'tool-shell',
+    )
+    const shellDone = shell[shell.length - 1]
+    expect(shellDone?.kind).toBe('shell')
+    expect(shellDone?.detail).toEqual({ command: 'echo hi', cwd: '/tmp/work', exitCode: 0 })
+    expect(shellDone?.durationMs).toBeGreaterThanOrEqual(0)
+    expect(shellDone?.output).toBe('hi\n')
+
+    const edit = events.filter(
+      (event): event is Extract<AdapterEvent, { type: 'tool_call' }> =>
+        event.type === 'tool_call' && event.id === 'tool-edit',
+    )
+    const editDone = edit[edit.length - 1]
+    expect(editDone?.kind).toBe('edit')
+    expect(editDone?.detail).toEqual({ path: 'README.md', added: 2, removed: 1 })
+
+    const read = events.filter(
+      (event): event is Extract<AdapterEvent, { type: 'tool_call' }> =>
+        event.type === 'tool_call' && event.id === 'tool-read',
+    )
+    expect(read[read.length - 1]?.kind).toBe('read')
+    expect(read[read.length - 1]?.detail).toEqual({ path: 'src/a.ts' })
+
+    const todos = events.filter(
+      (event): event is Extract<AdapterEvent, { type: 'todo' }> => event.type === 'todo',
+    )
+    expect(todos[todos.length - 1]?.items).toEqual([
+      { text: '写测试', status: 'completed' },
+      { text: '跑测试', status: 'in_progress' },
+    ])
+
+    const subagent = events.filter(
+      (event): event is Extract<AdapterEvent, { type: 'tool_call' }> =>
+        event.type === 'tool_call' && event.id === 'tool-sub',
+    )
+    const subagentDone = subagent[subagent.length - 1]
+    expect(subagentDone?.status).toBe('succeeded')
+    expect(subagentDone?.kind).toBe('task')
+    expect(subagentDone?.childRef).toBe('ses_child_1')
+    expect(subagentDone?.detail).toEqual({ description: '查代码', subagentType: 'explore' })
+    expect(subagent.some(event => event.childRef === 'ses_child_1')).toBe(true)
+
+    const child = events.filter(
+      (event): event is Extract<AdapterEvent, { type: 'tool_call' }> =>
+        event.type === 'tool_call' && event.id === 'tool-child',
+    )
+    expect(child.length).toBeGreaterThan(0)
+    expect(child.every(event => event.parentId === 'tool-sub')).toBe(true)
+    expect(child[child.length - 1]?.kind).toBe('search')
+    expect(child[child.length - 1]?.detail).toEqual({ pattern: 'foo' })
+  })
+
+  it('shell tool_output：按字节 cursor 增量拉取且不重复', async () => {
+    const harness = await setup()
+    const start = harness.items.length
+    await harness.adapter.send('v3-shell', [])
+    await waitFor(
+      harness.items,
+      'tool_output',
+      event => event.cursor === 12,
+      8_000,
+      start,
+    )
+    await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
+
+    const outputs = harness.items
+      .slice(start)
+      .filter(
+        (event): event is Extract<AdapterEvent, { type: 'tool_output' }> =>
+          event.type === 'tool_output',
+      )
+    expect(outputs.map(event => event.text).join('')).toBe('hello\nworld\n')
+    expect(outputs.map(event => event.cursor)).toEqual([6, 12])
+  })
+
+  it('usage 取最新 assistant 步骤；模型上限未知时不填 limitTokens', async () => {
+    const harness = await setup()
+    const start = harness.items.length
+    await harness.adapter.send('v3-usage', [])
+    await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
+
+    const usage = harness.items
+      .slice(start)
+      .filter(
+        (event): event is Extract<AdapterEvent, { type: 'usage' }> => event.type === 'usage',
+      )
+    expect(usage).toHaveLength(2)
+    expect(usage[0]).toMatchObject({
+      turn: {
+        inputTokens: 10,
+        outputTokens: 5,
+        thinkingTokens: 2,
+        cacheReadTokens: 3,
+        cacheWriteTokens: 1,
+        totalTokens: 21,
+      },
+      context: { usedTokens: 21, limitTokens: 1000 },
+      model: 'group/main',
+    })
+    expect(usage[1]).toMatchObject({
+      turn: { inputTokens: 7, outputTokens: 3, totalTokens: 10 },
+      context: { usedTokens: 10 },
+      model: 'no-limit',
+    })
+    expect(usage[1]?.context?.limitTokens).toBeUndefined()
+
+    const models = harness.items
+      .filter(
+        (event): event is Extract<AdapterEvent, { type: 'model_changed' }> =>
+          event.type === 'model_changed',
+      )
+      .map(event => event.model)
+    expect(models).toContain('group/main')
+    expect(models).toContain('no-limit')
+  })
+
+  it('compaction：started/completed/failed 与 trigger、preTokens', async () => {
+    const harness = await setup()
+    const start = harness.items.length
+    await harness.adapter.send('v3-compaction', [])
+    await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
+
+    const compactions = harness.items
+      .slice(start)
+      .filter(
+        (event): event is Extract<AdapterEvent, { type: 'compaction' }> =>
+          event.type === 'compaction',
+      )
+    expect(compactions.map(event => [event.phase, event.trigger])).toEqual([
+      ['started', 'auto'],
+      ['completed', 'auto'],
+      ['started', 'manual'],
+      ['failed', 'manual'],
+    ])
+    expect(compactions[0]?.preTokens).toBe(110)
+  })
+
+  it('模型切换发 model_changed 并刷新 catalog', async () => {
+    const harness = await setup()
+    const start = harness.items.length
+    await harness.adapter.send('v3-model', [])
+    await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
+
+    const models = harness.items
+      .filter(
+        (event): event is Extract<AdapterEvent, { type: 'model_changed' }> =>
+          event.type === 'model_changed',
+      )
+      .map(event => event.model)
+    expect(models).toContain('group/main')
+    expect(models).toContain('other-model')
+  })
+
+  it('catalog/MCP 信号变化时重新推 catalog 事件', async () => {
+    const harness = await setup()
+    const start = harness.items.length
+    await harness.adapter.send('catalog-change', [])
+    await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
+    await waitFor(harness.items, 'catalog', () => true, 8_000, start)
+    const catalogs = harness.items
+      .slice(start)
+      .filter((event): event is Extract<AdapterEvent, { type: 'catalog' }> => event.type === 'catalog')
+    expect(catalogs.length).toBeGreaterThan(0)
+    expect(catalogs[0]?.catalog.features).toContain('mcpStatus')
   })
 })

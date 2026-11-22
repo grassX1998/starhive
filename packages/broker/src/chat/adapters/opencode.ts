@@ -8,18 +8,29 @@ import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import {
+  CHAT_ENGINE_MODES,
   MAX_CHAT_DELTA_CHARS,
   MAX_CHAT_TEXT_CHARS,
   type ChatApprovalDecision,
   type ChatApprovalKind,
   type ChatAttachment,
+  type ChatCatalogAgent,
+  type ChatCatalogCommand,
+  type ChatCatalogCurrent,
+  type ChatCatalogFeature,
+  type ChatCatalogMcp,
+  type ChatCatalogSkill,
   type ChatEngine,
   type ChatMode,
+  type ChatTodoItem,
+  type ChatToolDetail,
   type ChatToolStatus,
+  type ChatUsageState,
 } from '@starhive/protocol'
 
 import { AsyncQueue } from '../async-queue.js'
 import type {
+  AdapterCatalog,
   AdapterEvent,
   EngineAdapter,
   EngineRuntime,
@@ -47,6 +58,34 @@ const SERVER_USERNAME = 'opencode'
 const MAX_SUMMARY_CHARS = 500
 const READY_TIMEOUT_MS = 30_000
 const TERMINATE_GRACE_MS = 3_000
+const CATALOG_REFRESH_DEBOUNCE_MS = 120
+const SHELL_OUTPUT_POLL_MS = 250
+const SHELL_OUTPUT_FAST_MS = 10
+/** 单次 shell 输出读取上限；远小于 MAX_CHAT_TEXT_CHARS，保证一帧放得下。 */
+const SHELL_OUTPUT_LIMIT_BYTES = 64 * 1024
+const SHELL_OUTPUT_MAX_BYTES = 32 * 1024 * 1024
+/** OpenCode 的 primary agent 中可作为对话模式的取值（见协议 CHAT_ENGINE_MODES.opencode）。 */
+const OPENCODE_CHAT_MODES = new Set<string>(CHAT_ENGINE_MODES.opencode.modes)
+const OPENCODE_CATALOG_FEATURES: ChatCatalogFeature[] = [
+  'usage',
+  'todo',
+  'compaction',
+  'toolOutput',
+  'reasoningEnd',
+  'subagents',
+  'mcpStatus',
+  'skills',
+]
+const CATALOG_SIGNAL_EVENTS = new Set([
+  'agent.updated',
+  'command.updated',
+  'skill.updated',
+  'config.updated',
+  'mcp.status.changed',
+  'mcp.tools.changed',
+  'model.updated',
+  'provider.updated',
+])
 
 interface ActiveTurn {
   id: string
@@ -67,6 +106,34 @@ interface PermissionChoice {
   command?: string
   /** 本对话内「同规则」匹配键；session 决定只记在 adapter 内存里，不回原生 always。 */
   ruleKey: string
+}
+
+interface OpencodeModelRef {
+  id: string
+  providerID?: string
+  variant?: string
+}
+
+interface OpencodeTokenUsage {
+  input?: number
+  output?: number
+  reasoning?: number
+  cacheRead?: number
+  cacheWrite?: number
+  total: number
+}
+
+interface ReasoningBlock {
+  blockId: string
+  startedAt: number
+  hadDelta: boolean
+}
+
+interface ShellPoll {
+  shellID: string
+  cursor: number
+  timer: NodeJS.Timeout | null
+  stopped: boolean
 }
 
 /**
@@ -100,6 +167,13 @@ function stringField(value: unknown): string | undefined {
 
 function numberField(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function nonNegativeIntField(value: unknown): number | undefined {
+  const parsed = numberField(value)
+  if (parsed === undefined) return undefined
+  const integer = Math.trunc(parsed)
+  return integer >= 0 ? integer : undefined
 }
 
 function truncate(value: string, limit: number): string {
@@ -144,6 +218,16 @@ function formatPrompt(text: string, attachments: readonly ChatAttachment[]): str
 
 function summariseTool(name: string, input: unknown): string {
   const record = isRecord(input) ? input : {}
+  const lower = name.toLowerCase()
+  if (lower === 'subagent' || lower === 'task') {
+    const description = stringField(record.description) ?? stringField(record.prompt)
+    return truncate(
+      `子代理${description !== undefined ? `：${description}` : ''}`,
+      MAX_SUMMARY_CHARS,
+    )
+  }
+  if (lower === 'todowrite') return '更新待办'
+  if (lower === 'question') return '向你确认问题'
   const command = stringField(record.command)
   if (command !== undefined) return truncate(`运行命令 ${command}`, MAX_SUMMARY_CHARS)
   const path = stringField(record.path) ?? stringField(record.filePath) ?? stringField(record.file)
@@ -153,6 +237,8 @@ function summariseTool(name: string, input: unknown): string {
   }
   const pattern = stringField(record.pattern)
   if (pattern !== undefined) return truncate(`搜索 ${pattern}`, MAX_SUMMARY_CHARS)
+  const query = stringField(record.query)
+  if (query !== undefined) return truncate(`搜索网页 ${query}`, MAX_SUMMARY_CHARS)
   const url = stringField(record.url)
   if (url !== undefined) return truncate(`访问 ${url}`, MAX_SUMMARY_CHARS)
   return truncate(`调用工具 ${name}`, MAX_SUMMARY_CHARS)
@@ -167,7 +253,8 @@ function toolOutputOf(data: Record<string, unknown>): string | undefined {
       const text = stringField(part.text)
       if (text !== undefined) pieces.push(text)
     }
-    if (pieces.length > 0) return truncate(pieces.join('\n'), MAX_CHAT_TEXT_CHARS)
+    // 完整输出交给 host；超过内联阈值时 host 会存 blob 并填 outputRef。
+    if (pieces.length > 0) return pieces.join('\n')
   }
   const error = data.error
   if (isRecord(error)) {
@@ -176,6 +263,106 @@ function toolOutputOf(data: Record<string, unknown>): string | undefined {
   }
   const message = stringField(data.message)
   return message !== undefined ? truncate(message, MAX_CHAT_TEXT_CHARS) : undefined
+}
+
+function modelRefOf(value: unknown): OpencodeModelRef | undefined {
+  if (!isRecord(value)) return undefined
+  const id = stringField(value.id)
+  if (id === undefined) return undefined
+  const providerID = stringField(value.providerID)
+  const variant = stringField(value.variant)
+  return {
+    id,
+    ...(providerID !== undefined ? { providerID } : {}),
+    ...(variant !== undefined ? { variant } : {}),
+  }
+}
+
+function tokenCount(value: unknown): number | undefined {
+  const parsed = numberField(value)
+  if (parsed === undefined) return undefined
+  return Math.max(0, Math.trunc(parsed))
+}
+
+function tokenUsageOf(value: unknown): OpencodeTokenUsage | undefined {
+  if (!isRecord(value)) return undefined
+  const input = tokenCount(value.input)
+  const output = tokenCount(value.output)
+  const reasoning = tokenCount(value.reasoning)
+  const cache = isRecord(value.cache) ? value.cache : {}
+  const cacheRead = tokenCount(cache.read)
+  const cacheWrite = tokenCount(cache.write)
+  const total =
+    (input ?? 0) + (output ?? 0) + (reasoning ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0)
+  if (
+    input === undefined &&
+    output === undefined &&
+    reasoning === undefined &&
+    cacheRead === undefined &&
+    cacheWrite === undefined
+  ) {
+    return undefined
+  }
+  return {
+    ...(input !== undefined ? { input } : {}),
+    ...(output !== undefined ? { output } : {}),
+    ...(reasoning !== undefined ? { reasoning } : {}),
+    ...(cacheRead !== undefined ? { cacheRead } : {}),
+    ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+    total,
+  }
+}
+
+function usageTurnOf(tokens: OpencodeTokenUsage): ChatUsageState['turn'] {
+  return {
+    ...(tokens.input !== undefined ? { inputTokens: tokens.input } : {}),
+    ...(tokens.output !== undefined ? { outputTokens: tokens.output } : {}),
+    ...(tokens.reasoning !== undefined ? { thinkingTokens: tokens.reasoning } : {}),
+    ...(tokens.cacheRead !== undefined ? { cacheReadTokens: tokens.cacheRead } : {}),
+    ...(tokens.cacheWrite !== undefined ? { cacheWriteTokens: tokens.cacheWrite } : {}),
+    totalTokens: tokens.total,
+  }
+}
+
+function dataArrayOf(value: unknown): unknown[] {
+  if (!isRecord(value) || !Array.isArray(value.data)) return []
+  return value.data
+}
+
+function mcpStateOf(record: Record<string, unknown>): ChatCatalogMcp | undefined {
+  const name = stringField(record.name)
+  if (name === undefined) return undefined
+  const status = stringField(record.status)
+  if (status === 'connected' || status === 'pending' || status === 'disabled') {
+    return { name, state: status }
+  }
+  if (status === 'needs_auth' || status === 'needs-auth') {
+    // 不做 OAuth：needs-auth 对外映射为 failed，并说明原因。
+    return { name, state: 'failed', error: '不支持 OAuth 认证。' }
+  }
+  const error = stringField(record.error)
+  return {
+    name,
+    state: 'failed',
+    ...(error !== undefined ? { error: truncate(error, 4000) } : {}),
+  }
+}
+
+function todoItemsOf(value: unknown): ChatTodoItem[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const items: ChatTodoItem[] = []
+  for (const item of value) {
+    if (!isRecord(item)) continue
+    const text = stringField(item.content) ?? stringField(item.text)
+    const status = stringField(item.status)
+    if (text === undefined || status === undefined) continue
+    if (status !== 'pending' && status !== 'in_progress' && status !== 'completed' && status !== 'cancelled') {
+      continue
+    }
+    items.push({ text: text.slice(0, 4000), status })
+    if (items.length >= 200) break
+  }
+  return items
 }
 
 function diffFiles(value: unknown): OpencodeFileDiff[] {
@@ -190,8 +377,8 @@ function diffFiles(value: unknown): OpencodeFileDiff[] {
     const file = stringField(item.file) ?? stringField(item.path)
     if (file === undefined) continue
     const patch = stringField(item.patch)
-    const additions = numberField(item.additions)
-    const deletions = numberField(item.deletions)
+    const additions = nonNegativeIntField(item.additions)
+    const deletions = nonNegativeIntField(item.deletions)
     result.push({
       file,
       ...(patch !== undefined ? { patch } : {}),
@@ -264,6 +451,92 @@ function mapPermission(
   }
 }
 
+interface ToolPresentation {
+  kind?: string
+  detail?: ChatToolDetail
+}
+
+/** 把工具名与输入映射到 chat.v3 的 kind/detail；detail 必须与协议 schema 完全匹配。 */
+function toolPresentation(name: string, input: unknown, metadata?: unknown): ToolPresentation {
+  const record = isRecord(input) ? input : {}
+  const meta = isRecord(metadata) ? metadata : {}
+  const lower = name.toLowerCase()
+  const files = diffFiles(meta)
+  const target =
+    stringField(record.path) ?? stringField(record.filePath) ?? stringField(record.file)
+  const file = files.find(item => item.file === target) ?? files[0]
+
+  if (lower === 'shell' || lower === 'bash') {
+    const command = stringField(record.command)
+    if (command === undefined) return { kind: 'shell' }
+    const cwd = stringField(record.workdir) ?? stringField(record.cwd)
+    const exitCode = nonNegativeIntField(meta.exit)
+    return {
+      kind: 'shell',
+      detail: {
+        command: command.slice(0, MAX_CHAT_TEXT_CHARS),
+        ...(cwd !== undefined ? { cwd } : {}),
+        ...(exitCode !== undefined ? { exitCode } : {}),
+      },
+    }
+  }
+  if (lower === 'edit' || lower === 'write' || lower === 'patch') {
+    if (target === undefined) return {}
+    return {
+      kind: lower === 'write' ? 'write' : 'edit',
+      detail: {
+        path: target,
+        ...(file?.additions !== undefined ? { added: file.additions } : {}),
+        ...(file?.deletions !== undefined ? { removed: file.deletions } : {}),
+      },
+    }
+  }
+  if (lower === 'read' || lower === 'list' || lower === 'lsp') {
+    if (target === undefined) return {}
+    return { kind: 'read', detail: { path: target } }
+  }
+  if (lower === 'grep' || lower === 'glob') {
+    const pattern = stringField(record.pattern)
+    if (pattern === undefined) return {}
+    const matches = nonNegativeIntField(meta.matches)
+    return {
+      kind: 'search',
+      detail: {
+        pattern: pattern.slice(0, MAX_CHAT_TEXT_CHARS),
+        ...(matches !== undefined ? { matches } : {}),
+      },
+    }
+  }
+  if (lower === 'webfetch') {
+    const url = stringField(record.url)
+    return url === undefined
+      ? { kind: 'web' }
+      : { kind: 'web', detail: { url: url.slice(0, 4096) } }
+  }
+  if (lower === 'websearch') return { kind: 'web' }
+  if (lower === 'subagent' || lower === 'task') {
+    const description = stringField(record.description) ?? '子代理任务'
+    const subagentType = stringField(record.agent)
+    return {
+      kind: 'task',
+      detail: {
+        description: description.slice(0, MAX_CHAT_TEXT_CHARS),
+        ...(subagentType !== undefined ? { subagentType: subagentType.slice(0, 128) } : {}),
+      },
+    }
+  }
+  if (lower === 'todowrite') return { kind: 'todo' }
+  if (lower === 'question') return { kind: 'question' }
+  if (lower === 'batch') return { kind: 'batch' }
+  return {}
+}
+
+/** 子代理工具（OpenCode 的 subagent）通过 metadata.sessionID 绑定子会话。 */
+function isSubagentTool(name: string): boolean {
+  const lower = name.toLowerCase()
+  return lower === 'subagent' || lower === 'task'
+}
+
 class OpencodeEngineAdapter implements EngineAdapter {
   readonly engine: ChatEngine = 'opencode'
 
@@ -275,6 +548,13 @@ class OpencodeEngineAdapter implements EngineAdapter {
   private readonly toolNames = new Map<string, string>()
   private readonly toolInputs = new Map<string, unknown>()
   private readonly emittedDiffs = new Set<string>()
+  /** 工具开始时间（本地计时，用于 chat.v3 durationMs）。 */
+  private readonly toolStartedAt = new Map<string, number>()
+  /** 子会话 ID → 父工具调用 ID（OpenCode subagent 的 metadata.sessionID）。 */
+  private readonly childParents = new Map<string, string>()
+  private readonly shellPolls = new Map<string, ShellPoll>()
+  /** `/api/model` 的上下文上限：同时按 `provider/id` 与 `id` 登记。 */
+  private readonly modelLimits = new Map<string, number>()
 
   private runtime: EngineRuntime | null = null
   private cwd = ''
@@ -296,6 +576,16 @@ class OpencodeEngineAdapter implements EngineAdapter {
   private sseRes: IncomingMessage | null = null
   private signal: AbortSignal | null = null
   private readonly abortListener: () => void
+
+  private currentModel: OpencodeModelRef | null = null
+  private currentAgent: string | null = null
+  private stepModel: OpencodeModelRef | null = null
+  private lastModelSignature: string | null = null
+  private lastUsageTokens: number | null = null
+  private reasoningBlock: ReasoningBlock | null = null
+  private catalogTimer: NodeJS.Timeout | null = null
+  private catalogBusy = false
+  private catalogDirty = false
 
   constructor() {
     this.abortListener = () => {
@@ -330,6 +620,10 @@ class OpencodeEngineAdapter implements EngineAdapter {
       this.sessionId = await this.resolveSession(options.resumeId)
       if (options.resumeId !== undefined) await this.applyMode(this.mode)
       this.queue.push({ type: 'engine_session', resumeId: this.sessionId })
+      await this.loadModelLimits()
+      await this.refreshSessionState()
+      // 目录读取不阻塞启动；稍后推 catalog，host 也会在 chat.catalog 时按需调用。
+      void this.refreshCatalogAndEmit()
     } catch (error) {
       options.signal.removeEventListener('abort', this.abortListener)
       await this.terminateChild()
@@ -434,12 +728,103 @@ class OpencodeEngineAdapter implements EngineAdapter {
     }
   }
 
+  async catalog(): Promise<AdapterCatalog> {
+    const [commandsRaw, agentsRaw, skillsRaw, mcpRaw, sessionRaw] = await Promise.all([
+      this.getJson('/api/command'),
+      this.getJson('/api/agent'),
+      this.getJson('/api/skill'),
+      this.getJson('/api/mcp'),
+      this.sessionId === null
+        ? Promise.resolve(undefined)
+        : this.getJson(`/api/session/${encodeURIComponent(this.sessionId)}`),
+    ])
+
+    const commands: ChatCatalogCommand[] = []
+    for (const item of dataArrayOf(commandsRaw)) {
+      if (!isRecord(item)) continue
+      const name = stringField(item.name)
+      if (name === undefined) continue
+      const description = stringField(item.description)
+      commands.push({
+        name: name.slice(0, 128),
+        ...(description !== undefined ? { description: description.slice(0, 2000) } : {}),
+      })
+      if (commands.length >= 256) break
+    }
+
+    const agents: ChatCatalogAgent[] = []
+    for (const item of dataArrayOf(agentsRaw)) {
+      if (!isRecord(item)) continue
+      if (item.hidden === true) continue
+      if (item.mode === 'subagent') continue
+      const id = stringField(item.id)
+      const name = stringField(item.name) ?? id
+      if (id === undefined || name === undefined) continue
+      const description = stringField(item.description)
+      agents.push({
+        name: name.slice(0, 128),
+        ...(description !== undefined ? { description: description.slice(0, 2000) } : {}),
+        // 自定义 primary agent 不带 mode；只有可切换的引擎模式才公布 mode。
+        ...(OPENCODE_CHAT_MODES.has(id) ? { mode: id } : {}),
+      })
+      if (agents.length >= 256) break
+    }
+
+    const skills: ChatCatalogSkill[] = []
+    for (const item of dataArrayOf(skillsRaw)) {
+      if (!isRecord(item)) continue
+      const id = stringField(item.id)
+      const name = stringField(item.name) ?? id
+      if (name === undefined) continue
+      const description = stringField(item.description)
+      skills.push({
+        name: name.slice(0, 128),
+        ...(description !== undefined ? { description: description.slice(0, 2000) } : {}),
+      })
+      if (skills.length >= 256) break
+    }
+
+    const mcp: ChatCatalogMcp[] = []
+    for (const item of dataArrayOf(mcpRaw)) {
+      if (!isRecord(item)) continue
+      const state = mcpStateOf(item)
+      if (state === undefined) continue
+      mcp.push(state)
+      if (mcp.length >= 256) break
+    }
+
+    const sessionInfo = isRecord(sessionRaw) && isRecord(sessionRaw.data) ? sessionRaw.data : null
+    const sessionModel = sessionInfo !== null ? modelRefOf(sessionInfo.model) : undefined
+    const sessionAgent = sessionInfo !== null ? stringField(sessionInfo.agent) : undefined
+    if (sessionModel !== undefined) this.noteCurrentModel(sessionModel, false)
+    if (sessionAgent !== undefined) this.currentAgent = sessionAgent
+
+    const model = sessionModel ?? this.currentModel
+    const current: ChatCatalogCurrent = {
+      model: (model?.id ?? this.runtime?.model ?? 'default').slice(0, 200),
+      ...(model?.variant !== undefined ? { variant: model.variant.slice(0, 64) } : {}),
+      ...(this.currentAgent !== null ? { agent: this.currentAgent.slice(0, 128) } : {}),
+      mode: this.mode,
+    }
+    return {
+      features: [...OPENCODE_CATALOG_FEATURES],
+      commands,
+      current,
+      agents,
+      skills,
+      mcp,
+    }
+  }
+
   async close(): Promise<void> {
     if (this.closing) return
     this.closing = true
     this.signal?.removeEventListener('abort', this.abortListener)
     this.activeTurn = null
     this.sessionRules.clear()
+    this.finishReasoning()
+    this.stopAllShellPolls()
+    this.clearCatalogTimer()
     this.destroyEventStream()
     if (this.child !== null && !this.childExited) {
       this.child.kill('SIGTERM')
@@ -724,6 +1109,281 @@ class OpencodeEngineAdapter implements EngineAdapter {
     }
   }
 
+  /** 读取只读目录端点；失败一律返回 undefined（目录缺项不阻断对话）。 */
+  private async getJson(path: string): Promise<unknown> {
+    try {
+      const response = await this.request('GET', path)
+      if (response.status < 200 || response.status >= 300) return undefined
+      return this.parseJson(response.body)
+    } catch {
+      return undefined
+    }
+  }
+
+  private async loadModelLimits(): Promise<void> {
+    const raw = await this.getJson('/api/model')
+    const list = dataArrayOf(raw)
+    if (list.length === 0) return
+    this.modelLimits.clear()
+    for (const item of list) {
+      if (!isRecord(item)) continue
+      const id = stringField(item.id)
+      if (id === undefined) continue
+      const providerID = stringField(item.providerID)
+      const limit = isRecord(item.limit) ? numberField(item.limit.context) : undefined
+      if (limit === undefined || limit <= 0) continue
+      const context = Math.trunc(limit)
+      this.modelLimits.set(id, context)
+      if (providerID !== undefined) this.modelLimits.set(`${providerID}/${id}`, context)
+    }
+  }
+
+  private modelLimitFor(model: OpencodeModelRef | null): number | undefined {
+    if (model === null) return undefined
+    if (model.providerID !== undefined) {
+      const byProvider = this.modelLimits.get(`${model.providerID}/${model.id}`)
+      if (byProvider !== undefined) return byProvider
+    }
+    return this.modelLimits.get(model.id)
+  }
+
+  /** 记录当前模型；签名变化时发 model_changed（未确定模型时什么也不发）。 */
+  private noteCurrentModel(model: OpencodeModelRef, emit: boolean): void {
+    this.currentModel = model
+    const signature = `${model.providerID ?? ''}/${model.id}#${model.variant ?? ''}`
+    if (!emit || signature === this.lastModelSignature) return
+    this.lastModelSignature = signature
+    this.queue.push({
+      type: 'model_changed',
+      model: model.id.slice(0, 200),
+      ...(model.variant !== undefined ? { variant: model.variant.slice(0, 64) } : {}),
+    })
+  }
+
+  private async refreshSessionState(): Promise<void> {
+    if (this.sessionId === null) return
+    const raw = await this.getJson(`/api/session/${encodeURIComponent(this.sessionId)}`)
+    const info = isRecord(raw) && isRecord(raw.data) ? raw.data : null
+    const model = info !== null ? modelRefOf(info.model) : undefined
+    if (model !== undefined) {
+      this.noteCurrentModel(model, true)
+    } else if (this.runtime?.model !== undefined) {
+      this.noteCurrentModel({ id: this.runtime.model }, true)
+    }
+    const agent = info !== null ? stringField(info.agent) : undefined
+    if (agent !== undefined) this.currentAgent = agent
+  }
+
+  private scheduleCatalogRefresh(): void {
+    if (this.closing) return
+    if (this.catalogTimer !== null) clearTimeout(this.catalogTimer)
+    this.catalogTimer = setTimeout(() => {
+      this.catalogTimer = null
+      void this.refreshCatalogAndEmit()
+    }, CATALOG_REFRESH_DEBOUNCE_MS)
+    this.catalogTimer.unref()
+  }
+
+  private clearCatalogTimer(): void {
+    if (this.catalogTimer !== null) {
+      clearTimeout(this.catalogTimer)
+      this.catalogTimer = null
+    }
+  }
+
+  private async refreshCatalogAndEmit(): Promise<void> {
+    if (this.closing) return
+    if (this.catalogBusy) {
+      this.catalogDirty = true
+      return
+    }
+    this.catalogBusy = true
+    try {
+      const catalog = await this.catalog()
+      if (!this.closing) this.queue.push({ type: 'catalog', catalog })
+    } catch {
+      // 目录读取失败不影响对话；host 仍可按需调用 catalog()。
+    } finally {
+      this.catalogBusy = false
+      if (this.catalogDirty && !this.closing) {
+        this.catalogDirty = false
+        this.scheduleCatalogRefresh()
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // shell 实时输出（按字节 cursor 增量读取）
+  // -------------------------------------------------------------------------
+
+  private startShellPoll(toolId: string, shellID: string): void {
+    if (this.closing || this.shellPolls.has(toolId)) return
+    const poll: ShellPoll = { shellID, cursor: 0, timer: null, stopped: false }
+    this.shellPolls.set(toolId, poll)
+    this.scheduleShellPoll(toolId, 0)
+  }
+
+  private scheduleShellPoll(toolId: string, delayMs: number): void {
+    const poll = this.shellPolls.get(toolId)
+    if (poll === undefined || poll.stopped || this.closing) return
+    if (poll.timer !== null) clearTimeout(poll.timer)
+    poll.timer = setTimeout(() => {
+      poll.timer = null
+      void this.pollShell(toolId)
+    }, delayMs)
+    poll.timer.unref()
+  }
+
+  private async pollShell(toolId: string): Promise<void> {
+    const poll = this.shellPolls.get(toolId)
+    if (poll === undefined || poll.stopped || this.closing) return
+    let response: { status: number; body: string }
+    try {
+      response = await this.request(
+        'GET',
+        `/api/shell/${encodeURIComponent(poll.shellID)}/output?cursor=${poll.cursor}&limit=${SHELL_OUTPUT_LIMIT_BYTES}`,
+      )
+    } catch {
+      // 接口失败时降级：停止轮询，不打断对话。
+      this.stopShellPoll(toolId)
+      return
+    }
+    if (poll.stopped || this.closing) return
+    if (response.status < 200 || response.status >= 300) {
+      this.stopShellPoll(toolId)
+      return
+    }
+    const parsed = this.parseJson(response.body)
+    const data = isRecord(parsed) && isRecord(parsed.data) ? parsed.data : null
+    if (data === null) {
+      this.stopShellPoll(toolId)
+      return
+    }
+    const output = stringField(data.output) ?? ''
+    const serverCursor = numberField(data.cursor)
+    const nextCursor =
+      serverCursor !== undefined ? Math.trunc(serverCursor) : poll.cursor + Buffer.byteLength(output, 'utf8')
+    if (output.length > 0) {
+      if (nextCursor <= poll.cursor) {
+        // cursor 没有前进：不再重复发送相同字节。
+        this.stopShellPoll(toolId)
+        return
+      }
+      const text = output.slice(0, MAX_CHAT_TEXT_CHARS)
+      poll.cursor = nextCursor
+      this.queue.push({ type: 'tool_output', id: toolId, cursor: nextCursor, text })
+    } else if (serverCursor !== undefined && nextCursor > poll.cursor) {
+      poll.cursor = nextCursor
+    }
+    if (poll.cursor >= SHELL_OUTPUT_MAX_BYTES) {
+      this.stopShellPoll(toolId)
+      return
+    }
+    this.scheduleShellPoll(toolId, data.truncated === true ? SHELL_OUTPUT_FAST_MS : SHELL_OUTPUT_POLL_MS)
+  }
+
+  private stopShellPoll(toolId: string): void {
+    const poll = this.shellPolls.get(toolId)
+    if (poll === undefined) return
+    poll.stopped = true
+    if (poll.timer !== null) clearTimeout(poll.timer)
+    poll.timer = null
+    this.shellPolls.delete(toolId)
+  }
+
+  private stopShellPollForShell(shellID: string): void {
+    for (const [toolId, poll] of this.shellPolls) {
+      if (poll.shellID === shellID) this.stopShellPoll(toolId)
+    }
+  }
+
+  private stopAllShellPolls(): void {
+    for (const toolId of [...this.shellPolls.keys()]) this.stopShellPoll(toolId)
+  }
+
+  // -------------------------------------------------------------------------
+  // 思考块 / 待办 / 用量
+  // -------------------------------------------------------------------------
+
+  private reasoningKey(data: Record<string, unknown>): string | undefined {
+    const messageID = stringField(data.assistantMessageID)
+    if (messageID === undefined) return undefined
+    const ordinal = numberField(data.ordinal) ?? 0
+    return `reason-${messageID}-${Math.trunc(ordinal)}`
+  }
+
+  private beginReasoning(key: string): ReasoningBlock {
+    this.finishReasoning()
+    const block: ReasoningBlock = { blockId: key, startedAt: Date.now(), hadDelta: false }
+    this.reasoningBlock = block
+    return block
+  }
+
+  private finishReasoning(): void {
+    const block = this.reasoningBlock
+    this.reasoningBlock = null
+    if (block === null || !block.hadDelta) return
+    this.queue.push({
+      type: 'reasoning_end',
+      blockId: block.blockId,
+      durationMs: Math.max(0, Math.floor(Date.now() - block.startedAt)),
+    })
+  }
+
+  private emitTodo(items: ChatTodoItem[] | undefined): void {
+    if (items === undefined) return
+    if (this.activeTurn === null) return
+    this.queue.push({ type: 'todo', items })
+  }
+
+  private handleStepStarted(data: Record<string, unknown>): void {
+    this.finishReasoning()
+    const model = modelRefOf(data.model)
+    if (model !== undefined) {
+      this.stepModel = model
+      this.noteCurrentModel(model, true)
+    } else {
+      this.stepModel = this.currentModel
+    }
+    const agent = stringField(data.agent)
+    if (agent !== undefined && agent !== this.currentAgent) {
+      this.currentAgent = agent
+      this.scheduleCatalogRefresh()
+    }
+  }
+
+  private handleStepFinished(data: Record<string, unknown>): void {
+    this.finishReasoning()
+    const tokens = tokenUsageOf(data.tokens)
+    if (tokens === undefined) return
+    this.lastUsageTokens = tokens.total
+    const model = this.stepModel ?? this.currentModel
+    const limit = this.modelLimitFor(model)
+    const usage: ChatUsageState = {
+      turn: usageTurnOf(tokens),
+      context: {
+        usedTokens: tokens.total,
+        ...(limit !== undefined ? { limitTokens: limit } : {}),
+      },
+      ...(model !== null ? { model: model.id.slice(0, 200) } : {}),
+    }
+    this.queue.push({ type: 'usage', ...usage })
+  }
+
+  private handleCompaction(
+    phase: 'started' | 'completed' | 'failed',
+    data: Record<string, unknown>,
+  ): void {
+    const trigger = data.reason === 'manual' ? 'manual' : 'auto'
+    const preTokens = phase === 'started' ? this.lastUsageTokens : null
+    this.queue.push({
+      type: 'compaction',
+      phase,
+      trigger,
+      ...(preTokens !== null ? { preTokens } : {}),
+    })
+  }
+
   // -------------------------------------------------------------------------
   // 事件映射
   // -------------------------------------------------------------------------
@@ -734,38 +1394,120 @@ class OpencodeEngineAdapter implements EngineAdapter {
     if (type === undefined) return
     const data = isRecord(raw.data) ? raw.data : {}
     const sessionID = stringField(data.sessionID)
+    const fromRoot =
+      sessionID === undefined || this.sessionId === null || sessionID === this.sessionId
+    const childParent =
+      sessionID !== undefined && this.sessionId !== null && sessionID !== this.sessionId
+        ? this.childParents.get(sessionID)
+        : undefined
+
+    // 目录 / MCP / 模型来源变化的全局信号（不带 sessionID 也会到达）。
+    if (CATALOG_SIGNAL_EVENTS.has(type)) {
+      this.scheduleCatalogRefresh()
+      if (type === 'model.updated' || type === 'provider.updated' || type === 'config.updated') {
+        void this.loadModelLimits()
+      }
+    }
+
+    if (type === 'session.model.selected') {
+      if (!fromRoot) return
+      const model = modelRefOf(data.model)
+      if (model !== undefined) this.noteCurrentModel(model, true)
+      this.scheduleCatalogRefresh()
+      return
+    }
+    if (type === 'session.agent.selected') {
+      if (!fromRoot) return
+      const agent = stringField(data.agent)
+      if (agent !== undefined) {
+        this.currentAgent = agent
+        this.scheduleCatalogRefresh()
+      }
+      return
+    }
+    if (type === 'session.compaction.started') {
+      if (fromRoot) this.handleCompaction('started', data)
+      return
+    }
+    if (type === 'session.compaction.ended') {
+      if (fromRoot) this.handleCompaction('completed', data)
+      return
+    }
+    if (type === 'session.compaction.failed') {
+      if (fromRoot) this.handleCompaction('failed', data)
+      return
+    }
+    if (type === 'session.shell.ended') {
+      const shell = isRecord(data.shell) ? data.shell : {}
+      const shellID = stringField(shell.id)
+      if (shellID !== undefined) this.stopShellPollForShell(shellID)
+      return
+    }
 
     if (type === 'permission.asked') {
-      if (sessionID !== undefined && sessionID !== this.sessionId) return
+      if (!fromRoot) return
       this.handlePermissionAsked(data)
       return
     }
     if (type === 'permission.replied') {
-      if (sessionID !== undefined && sessionID !== this.sessionId) return
+      if (!fromRoot) return
       this.handlePermissionReplied(data)
       return
     }
     if (type === 'session.error') {
-      if (sessionID !== undefined && sessionID !== this.sessionId) return
+      if (!fromRoot) return
       this.handleSessionError(data)
       return
     }
     if (type === 'session.idle') {
-      if (sessionID !== undefined && sessionID !== this.sessionId) return
+      if (!fromRoot) return
       this.finishTurn('completed')
       return
     }
     if (type === 'session.status') {
-      if (sessionID !== undefined && sessionID !== this.sessionId) return
+      if (!fromRoot) return
       const status = isRecord(data.status) ? data.status : null
       const state = stringField(data.status) ?? (status !== null ? stringField(status.type) : undefined)
       if (state === 'idle') this.finishTurn('completed')
       return
     }
-    if (sessionID !== this.sessionId) return
+
+    if (!fromRoot) {
+      // 子会话：只做工具调用的父子关联，不混入父对话的文本/用量/待办。
+      if (childParent === undefined) return
+      switch (type) {
+        case 'session.tool.input.started':
+          this.handleToolInputStarted(data, childParent)
+          break
+        case 'session.tool.called':
+          this.handleToolCalled(data, childParent)
+          break
+        case 'session.tool.progress':
+          this.handleToolProgress(data, childParent)
+          break
+        case 'session.tool.success':
+          this.handleToolFinished(data, 'succeeded', childParent)
+          break
+        case 'session.tool.failed':
+          this.handleToolFinished(data, 'failed', childParent)
+          break
+        default:
+          break
+      }
+      return
+    }
 
     switch (type) {
       case 'session.step.started':
+        this.handleStepStarted(data)
+        this.resetTextPart()
+        break
+      case 'session.step.ended':
+        this.handleStepFinished(data)
+        break
+      case 'session.step.failed':
+        this.handleStepFinished(data)
+        break
       case 'session.text.started':
         this.resetTextPart()
         break
@@ -775,8 +1517,14 @@ class OpencodeEngineAdapter implements EngineAdapter {
       case 'session.text.ended':
         this.handleTextEnded(data)
         break
+      case 'session.reasoning.started':
+        this.handleReasoningStarted(data)
+        break
       case 'session.reasoning.delta':
         this.handleReasoningDelta(data)
+        break
+      case 'session.reasoning.ended':
+        this.handleReasoningEnded(data)
         break
       case 'session.tool.input.started':
         this.handleToolInputStarted(data)
@@ -785,6 +1533,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
         this.handleToolCalled(data)
         break
       case 'session.tool.progress':
+        this.handleToolProgress(data)
         break
       case 'session.tool.success':
         this.handleToolFinished(data, 'succeeded')
@@ -843,36 +1592,81 @@ class OpencodeEngineAdapter implements EngineAdapter {
     turn.text = `${prefix}${full}`.slice(0, MAX_CHAT_TEXT_CHARS)
   }
 
+  private handleReasoningStarted(data: Record<string, unknown>): void {
+    if (this.activeTurn === null) return
+    const key = this.reasoningKey(data)
+    if (key === undefined) return
+    this.beginReasoning(key)
+  }
+
   private handleReasoningDelta(data: Record<string, unknown>): void {
     if (this.activeTurn === null) return
     const delta = stringField(data.delta)
     if (delta === undefined) return
     const text = delta.slice(0, MAX_CHAT_DELTA_CHARS)
-    if (text.length > 0) this.queue.push({ type: 'reasoning_delta', text })
+    if (text.length === 0) return
+    const key = this.reasoningKey(data)
+    if (key === undefined) {
+      this.queue.push({ type: 'reasoning_delta', text })
+      return
+    }
+    const block =
+      this.reasoningBlock !== null && this.reasoningBlock.blockId === key
+        ? this.reasoningBlock
+        : this.beginReasoning(key)
+    block.hadDelta = true
+    this.queue.push({ type: 'reasoning_delta', text, blockId: block.blockId })
   }
 
-  private handleToolInputStarted(data: Record<string, unknown>): void {
+  private handleReasoningEnded(data: Record<string, unknown>): void {
+    if (this.activeTurn === null) return
+    const key = this.reasoningKey(data)
+    const block = this.reasoningBlock
+    if (block === null) return
+    if (key !== undefined && block.blockId !== key) return
+    const full = stringField(data.text)
+    if (!block.hadDelta && full !== undefined && full.length > 0) {
+      block.hadDelta = true
+      this.queue.push({
+        type: 'reasoning_delta',
+        text: full.slice(0, MAX_CHAT_DELTA_CHARS),
+        blockId: block.blockId,
+      })
+    }
+    this.finishReasoning()
+  }
+
+  private handleToolInputStarted(data: Record<string, unknown>, parentId?: string): void {
     const turn = this.activeTurn
     const id = stringField(data.id)
     const name = stringField(data.name)
     if (turn === null || id === undefined || name === undefined) return
     this.toolNames.set(id, name)
+    if (!this.toolStartedAt.has(id)) this.toolStartedAt.set(id, Date.now())
     this.queue.push({
       type: 'tool_call',
       id,
       name,
       status: 'started',
       summary: summariseTool(name, undefined),
+      ...(parentId !== undefined ? { parentId } : {}),
     })
   }
 
-  private handleToolCalled(data: Record<string, unknown>): void {
+  private handleToolCalled(data: Record<string, unknown>, parentId?: string): void {
     const turn = this.activeTurn
     const id = stringField(data.id)
     if (turn === null || id === undefined) return
     const name = this.toolNames.get(id) ?? 'tool'
     const input = data.input
     this.toolInputs.set(id, input)
+    if (!this.toolStartedAt.has(id)) this.toolStartedAt.set(id, Date.now())
+    const presentation = toolPresentation(name, input)
+    if (parentId === undefined && isSubagentTool(name)) {
+      const childSession = isRecord(input) ? stringField(input.sessionID) : undefined
+      if (childSession !== undefined) this.bindChild(id, childSession)
+    }
+    const childRef = this.childRefFor(id)
     this.queue.push({
       type: 'tool_call',
       id,
@@ -880,16 +1674,51 @@ class OpencodeEngineAdapter implements EngineAdapter {
       status: 'running',
       summary: summariseTool(name, input),
       ...(input !== undefined ? { input: truncate(JSON.stringify(input), MAX_CHAT_TEXT_CHARS) } : {}),
+      ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
+      ...(presentation.detail !== undefined ? { detail: presentation.detail } : {}),
+      ...(parentId !== undefined ? { parentId } : {}),
+      ...(childRef !== undefined ? { childRef } : {}),
     })
+    if (parentId === undefined && name.toLowerCase() === 'todowrite') {
+      this.emitTodo(todoItemsOf(isRecord(input) ? input.todos : undefined))
+    }
   }
 
-  private handleToolFinished(data: Record<string, unknown>, status: ChatToolStatus): void {
+  private handleToolProgress(data: Record<string, unknown>, parentId?: string): void {
+    const turn = this.activeTurn
+    const id = stringField(data.id)
+    if (turn === null || id === undefined) return
+    const metadata = isRecord(data.metadata) ? data.metadata : {}
+    const childSession = stringField(metadata.sessionID)
+    if (parentId === undefined && childSession !== undefined) this.bindChild(id, childSession)
+    const shellID = stringField(metadata.shellID)
+    if (parentId === undefined && shellID !== undefined) this.startShellPoll(id, shellID)
+  }
+
+  private handleToolFinished(
+    data: Record<string, unknown>,
+    status: ChatToolStatus,
+    parentId?: string,
+  ): void {
     const turn = this.activeTurn
     const id = stringField(data.id)
     if (turn === null || id === undefined) return
     const name = this.toolNames.get(id) ?? 'tool'
     const input = this.toolInputs.get(id)
+    const metadata = data.metadata
     const output = toolOutputOf(data)
+    const presentation = toolPresentation(name, input, metadata)
+    const startedAt = this.toolStartedAt.get(id)
+    const durationMs =
+      startedAt !== undefined ? Math.max(0, Math.floor(Date.now() - startedAt)) : undefined
+    this.toolStartedAt.delete(id)
+    this.stopShellPoll(id)
+    const childSession = isRecord(metadata) ? stringField(metadata.sessionID) : undefined
+    if (parentId === undefined && childSession !== undefined) this.bindChild(id, childSession)
+    const childRef = this.childRefFor(id)
+    if (parentId === undefined && isRecord(metadata)) {
+      this.emitTodo(todoItemsOf(metadata.todos))
+    }
     this.queue.push({
       type: 'tool_call',
       id,
@@ -897,8 +1726,42 @@ class OpencodeEngineAdapter implements EngineAdapter {
       status,
       summary: summariseTool(name, input),
       ...(output !== undefined ? { output } : {}),
+      ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
+      ...(presentation.detail !== undefined ? { detail: presentation.detail } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(parentId !== undefined ? { parentId } : {}),
+      ...(childRef !== undefined ? { childRef } : {}),
     })
-    if (status === 'succeeded') this.emitDiffs(diffFiles(data.metadata))
+    if (parentId === undefined && status === 'succeeded') this.emitDiffs(diffFiles(metadata))
+  }
+
+  private childRefFor(toolId: string): string | undefined {
+    for (const [childSession, parentId] of this.childParents) {
+      if (parentId === toolId) return childSession
+    }
+    return undefined
+  }
+
+  /** 把子会话绑定到父工具调用，并在父卡上补发一次带 childRef 的更新。 */
+  private bindChild(parentId: string, childSession: string): void {
+    if (this.sessionId === null || childSession === this.sessionId) return
+    const existing = this.childParents.get(childSession)
+    this.childParents.set(childSession, parentId)
+    if (existing === parentId) return
+    const name = this.toolNames.get(parentId) ?? 'subagent'
+    const input = this.toolInputs.get(parentId)
+    const presentation = toolPresentation(name, input)
+    this.queue.push({
+      type: 'tool_call',
+      id: parentId,
+      name,
+      status: 'running',
+      summary: summariseTool(name, input),
+      ...(input !== undefined ? { input: truncate(JSON.stringify(input), MAX_CHAT_TEXT_CHARS) } : {}),
+      ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
+      ...(presentation.detail !== undefined ? { detail: presentation.detail } : {}),
+      childRef: childSession,
+    })
   }
 
   private handleDiffEvent(data: Record<string, unknown>): void {
@@ -1025,6 +1888,8 @@ class OpencodeEngineAdapter implements EngineAdapter {
     state: 'completed' | 'interrupted' | 'failed',
     reason?: 'rejected' | 'host_restart' | 'engine_exit' | 'user_interrupt' | 'user_close',
   ): void {
+    this.finishReasoning()
+    this.stopAllShellPolls()
     const turn = this.activeTurn
     if (turn === null) return
     this.activeTurn = null
@@ -1039,6 +1904,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
     })
     this.toolNames.clear()
     this.toolInputs.clear()
+    this.toolStartedAt.clear()
   }
 
   private failActiveTurn(
