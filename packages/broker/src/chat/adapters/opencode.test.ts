@@ -61,7 +61,22 @@ let sessionSeq = 0
 let currentAgent = 'build'
 let currentModel = { id: 'group/main', providerID: 'magpie', variant: 'default' }
 let inboxSeq = 0
+let msgSeq = 0
+const sessionMessages = {}
+const mcpStates = [
+  { name: 'connected-one', status: 'connected' },
+  { name: 'auth-one', status: 'needs_auth', error: 'oauth required' },
+  { name: 'failed-one', status: 'failed', error: 'spawn failed' },
+  { name: 'off-one', status: 'disabled' },
+]
+let activePermissions = []
+let activeForms = []
+let activeInbox = []
 const childSessionId = 'ses_child_1'
+sessionMessages[childSessionId] = [
+  { id: 'cmsg_1', type: 'user', parts: [{ type: 'text', text: 'child prompt' }] },
+  { id: 'cmsg_2', type: 'assistant', parts: [{ type: 'text', text: 'child reply' }] },
+]
 const streams = new Set()
 let replyHandler = null
 let interruptHandler = null
@@ -475,6 +490,38 @@ function runScenario(text) {
     setTimeout(function () { send('session.execution.failed', {}) }, 20)
     return
   }
+  if (text === 'drop-sse') {
+    activePermissions = [
+      {
+        id: 'per-survive',
+        action: 'shell',
+        resources: ['echo survive'],
+        source: { type: 'tool', messageID: 'msg_x', id: 'tool-survive' },
+      },
+    ]
+    activeForms = []
+    send('permission.asked', {
+      id: 'per-vanish',
+      action: 'shell',
+      resources: ['echo vanish'],
+      source: { type: 'tool', messageID: 'msg_x', id: 'tool-vanish' },
+    })
+    send('form.created', {
+      form: {
+        id: 'frm_vanish',
+        sessionID: sessionId,
+        title: 'Vanish',
+        fields: [{ key: 'q0', type: 'string', description: 'will vanish', custom: true }],
+      },
+    })
+    setTimeout(function () {
+      for (const s of [...streams]) {
+        try { s.end() } catch {}
+        streams.delete(s)
+      }
+    }, 80)
+    return
+  }
   send('session.text.delta', { delta: 'ok' })
   send('session.text.ended', { text: 'ok' })
   send('session.execution.succeeded', {})
@@ -546,13 +593,22 @@ const server = http.createServer(async function (req, res) {
   if (req.method === 'GET' && url === '/api/mcp') {
     json(res, 200, {
       location: { directory: process.cwd() },
-      data: [
-        { name: 'connected-one', status: 'connected' },
-        { name: 'auth-one', status: 'needs_auth', error: 'oauth required' },
-        { name: 'failed-one', status: 'failed', error: 'spawn failed' },
-        { name: 'off-one', status: 'disabled' },
-      ],
+      data: mcpStates,
     })
+    return
+  }
+  const mcpActionMatch = url.match(/^\/api\/mcp\/([^/]+)\/(connect|disconnect|reconnect)$/)
+  if (req.method === 'POST' && mcpActionMatch) {
+    const name = decodeURIComponent(mcpActionMatch[1])
+    const action = mcpActionMatch[2]
+    log({ kind: 'mcp-action', name, action })
+    const item = mcpStates.find(m => m.name === name)
+    if (item) {
+      item.status = action === 'disconnect' ? 'disabled' : 'connected'
+      delete item.error
+    }
+    res.writeHead(204)
+    res.end()
     return
   }
   if (req.method === 'GET' && url === '/api/model') {
@@ -722,9 +778,110 @@ const server = http.createServer(async function (req, res) {
         }, 10)
         return
       }
+      msgSeq += 1
+      const userMsgId = 'msg_u_' + msgSeq
+      const asstMsgId = 'msg_a_' + msgSeq
+      if (!sessionMessages[sid]) sessionMessages[sid] = []
+      sessionMessages[sid].push({
+        id: userMsgId,
+        type: 'user',
+        parts: [{ type: 'text', text: body.text || '' }],
+      })
+      sessionMessages[sid].push({
+        id: asstMsgId,
+        type: 'assistant',
+        parts: [{ type: 'text', text: 'reply:' + (body.text || '') }],
+      })
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ data: { id: 'msg_' + Date.now() } }))
+      res.end(JSON.stringify({ data: { id: userMsgId } }))
       setTimeout(function () { runScenario(body.text || '') }, 10)
+      return
+    }
+    if (req.method === 'GET' && rest === 'message') {
+      json(res, 200, { data: sessionMessages[sid] || [] })
+      return
+    }
+    if (req.method === 'GET' && rest === 'permission') {
+      json(res, 200, { data: activePermissions })
+      return
+    }
+    if (req.method === 'GET' && rest === 'form') {
+      json(res, 200, { data: activeForms })
+      return
+    }
+    if (req.method === 'GET' && rest === 'inbox') {
+      json(res, 200, { data: activeInbox })
+      return
+    }
+    if (req.method === 'POST' && rest === 'fork') {
+      const body = await readBody(req)
+      sessionSeq += 1
+      const forkedId = 'ses_fork_' + sessionSeq
+      log({ kind: 'fork', sessionID: sid, body, forkedId })
+      const list = sessionMessages[sid] || []
+      const idx = list.findIndex(m => m.id === body.before)
+      const slice = idx >= 0 ? list.slice(0, idx) : list
+      sessionMessages[forkedId] = slice.map((m, i) => ({
+        id: 'fmsg_' + (i + 1),
+        type: m.type,
+        parts: m.parts,
+      }))
+      json(res, 200, {
+        data: {
+          id: forkedId,
+          fork: { boundary: { type: 'before', messageID: body.before } },
+        },
+      })
+      return
+    }
+    if (req.method === 'POST' && rest === 'revert/stage') {
+      const body = await readBody(req)
+      log({ kind: 'revert-stage', sessionID: sid, body })
+      json(res, 200, {
+        data: {
+          messageID: body.messageID,
+          files: [{ file: 'note.txt', additions: 1, deletions: 0 }],
+        },
+      })
+      return
+    }
+    if (req.method === 'DELETE' && rest === 'revert') {
+      log({ kind: 'revert-clear', sessionID: sid })
+      res.writeHead(204)
+      res.end()
+      return
+    }
+    if (req.method === 'POST' && rest === 'revert/commit') {
+      log({ kind: 'revert-commit', sessionID: sid })
+      res.writeHead(204)
+      res.end()
+      return
+    }
+    if (req.method === 'POST' && rest === 'compact') {
+      log({ kind: 'compact', sessionID: sid })
+      res.writeHead(204)
+      res.end()
+      setTimeout(function () {
+        send('session.compaction.started', { reason: 'manual' })
+        send('session.compaction.ended', { reason: 'manual', text: 'compacted' })
+      }, 10)
+      return
+    }
+    if (req.method === 'GET' && rest === 'diff') {
+      const query = new URLSearchParams((req.url || '').split('?')[1] || '')
+      const from = query.get('from')
+      const to = query.get('to')
+      log({ kind: 'diff', sessionID: sid, from, to })
+      json(res, 200, {
+        data: [
+          {
+            file: 'src/demo.ts',
+            patch: '@@ -1 +1,2 @@\n-old\n+new1\n+new2',
+            additions: 2,
+            deletions: 1,
+          },
+        ],
+      })
       return
     }
     const replyMatch = rest.match(/^permission\/([^/]+)\/reply$/)
@@ -1244,6 +1401,12 @@ describe('createOpenCodeAdapter', () => {
       'queueCancel',
       'steer',
       'interrupt',
+      'fork',
+      'revert',
+      'compact',
+      'export',
+      'mcpControl',
+      'childHistory',
     ])
 
     const catalogFn = harness.adapter.catalog
@@ -1533,7 +1696,7 @@ describe('createOpenCodeAdapter', () => {
     )
     const item1 = queued.items.find(item => item.clientMessageId === 'c1')
     expect(item1?.delivery).toBe('queue')
-    expect(item1?.actions).toEqual(['cancel', 'steer'])
+    expect(item1?.actions).toEqual(['cancel', 'steer', 'replace'])
     const promptEntry = await waitForLog(
       harness,
       entry => entry.kind === 'prompt' && bodyOf(entry).delivery === 'queue',
@@ -1558,7 +1721,7 @@ describe('createOpenCodeAdapter', () => {
       start,
     )
     const item1b = steered.items.find(item => item.clientMessageId === 'c1')
-    expect(item1b?.actions).toEqual(['cancel'])
+    expect(item1b?.actions).toEqual(['cancel', 'replace'])
     await waitForLog(harness, entry => entry.kind === 'inbox-update')
     if (item1b === undefined) throw new Error('queue item missing')
 
@@ -1889,5 +2052,256 @@ describe('createOpenCodeAdapter', () => {
     )
     expect(error).toBeInstanceOf(AdapterConfirmError)
     expect((error as AdapterConfirmError).delivery).toBe('not-sent')
+  })
+
+  it('familyDir：XDG 与 OPENCODE_DB 落入家族目录，关闭适配器后仍保留', async () => {
+    const harness = await prepare()
+    const familyDir = await mkdtemp(join(tmpdir(), 'opencode-family-test-'))
+    cleanups.push(async () => {
+      await rm(familyDir, { recursive: true, force: true })
+    })
+    await harness.adapter.start({
+      chatId: CHAT_ID,
+      cwd: harness.cwd,
+      mode: 'build',
+      runtime: harness.runtime,
+      familyDir,
+      signal: harness.controller.signal,
+    })
+    await waitFor(harness.items, 'engine_session')
+
+    const log = await harness.readLog()
+    const env = log.find(entry => entry.kind === 'env')
+    expect(env?.data).toBe(join(familyDir, 'data'))
+    expect(env?.state).toBe(join(familyDir, 'state'))
+    expect(env?.cache).toBe(join(familyDir, 'cache'))
+    expect(env?.db).toBe(join(familyDir, 'state', 'opencode.db'))
+
+    await writeFile(join(familyDir, 'state', 'opencode.db'), 'sqlite-bytes', 'utf8')
+    await harness.adapter.close()
+    const kept = await readFile(join(familyDir, 'state', 'opencode.db'), 'utf8')
+    expect(kept).toBe('sqlite-bytes')
+  })
+
+  it('message_anchor、fork、revert（非 git 告警）、compact、mcp、export、diff、childHistory 与 queue replace', async () => {
+    const harness = await setup()
+    const session = await waitFor(harness.items, 'engine_session')
+
+    // 1. 发送两条消息，验证 message_anchor
+    let start = harness.items.length
+    await harness.adapter.send({ text: 'first turn', clientMessageId: 'cm-1' })
+    const anchor1 = await waitFor(
+      harness.items,
+      'message_anchor',
+      event => event.clientMessageId === 'cm-1',
+      8_000,
+      start,
+    )
+    expect(anchor1.opencode?.messageId).toBe('msg_u_1')
+    await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
+
+    start = harness.items.length
+    await harness.adapter.send({ text: 'second turn', clientMessageId: 'cm-2' })
+    const anchor2 = await waitFor(
+      harness.items,
+      'message_anchor',
+      event => event.clientMessageId === 'cm-2',
+      8_000,
+      start,
+    )
+    expect(anchor2.opencode?.messageId).toBe('msg_u_2')
+    await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
+
+    // 2. fork（在第二条用户消息处分叉：保留第一轮并回填第二条输入）
+    const forkFn = harness.adapter.fork
+    if (forkFn === undefined) throw new Error('fork missing')
+    const forked = await forkFn.call(harness.adapter, {
+      nativeSession: session.resumeId,
+      messageId: 'msg_u_2',
+    })
+    expect(forked.resumeId).toMatch(/^ses_fork_/)
+    expect(forked.restoredInput).toBe('second turn')
+    expect(forked.initialMessages).toEqual([
+      { role: 'user', text: 'first turn', opencode: { messageId: 'fmsg_1' } },
+      { role: 'assistant', text: 'reply:first turn' },
+    ])
+
+    // 3. revert：stage（非 git 目录发 revert_files_unsupported 告警）-> clear -> commit
+    const revertFn = harness.adapter.revert
+    if (revertFn === undefined) throw new Error('revert missing')
+    start = harness.items.length
+    const staged = await revertFn.call(harness.adapter, {
+      op: 'stage',
+      messageId: 'msg_u_2',
+    })
+    expect(staged).toEqual({
+      staged: true,
+      version: 1,
+      messageId: 'msg_u_2',
+      files: ['note.txt'],
+    })
+    const revertNotice = await waitFor(
+      harness.items,
+      'notice',
+      event => event.code === 'revert_files_unsupported',
+      8_000,
+      start,
+    )
+    expect(revertNotice.level).toBe('warn')
+
+    const cleared = await revertFn.call(harness.adapter, { op: 'clear' })
+    expect(cleared).toEqual({ staged: false, version: 2 })
+
+    const committed = await revertFn.call(harness.adapter, { op: 'commit' })
+    expect(committed).toEqual({ staged: false, version: 3 })
+
+    // 4. compact
+    const compactFn = harness.adapter.compact
+    if (compactFn === undefined) throw new Error('compact missing')
+    start = harness.items.length
+    await compactFn.call(harness.adapter)
+    await waitFor(
+      harness.items,
+      'compaction',
+      event => event.phase === 'completed' && event.trigger === 'manual',
+      8_000,
+      start,
+    )
+
+    // 5. mcp（toggle + reconnect + status）
+    const mcpFn = harness.adapter.mcp
+    if (mcpFn === undefined) throw new Error('mcp missing')
+    const afterEnable = await mcpFn.call(harness.adapter, {
+      op: 'toggle',
+      name: 'off-one',
+      enabled: true,
+    })
+    expect(afterEnable.find(item => item.name === 'off-one')?.state).toBe('connected')
+    const afterReconnect = await mcpFn.call(harness.adapter, {
+      op: 'reconnect',
+      name: 'failed-one',
+    })
+    expect(afterReconnect.find(item => item.name === 'failed-one')?.state).toBe('connected')
+
+    // 6. export（markdown & json）
+    const exportFn = harness.adapter.export
+    if (exportFn === undefined) throw new Error('export missing')
+    const mdExport = await exportFn.call(harness.adapter, { format: 'markdown' })
+    expect(mdExport.mime).toBe('text/markdown')
+    expect(mdExport.content).toContain('first turn')
+    expect(mdExport.content).toContain('reply:first turn')
+    const jsonExport = await exportFn.call(harness.adapter, { format: 'json' })
+    expect(jsonExport.mime).toBe('application/json')
+    expect(JSON.parse(jsonExport.content).messages).toHaveLength(4)
+
+    // 7. diff（turn & chat）
+    const diffFn = harness.adapter.diff
+    if (diffFn === undefined) throw new Error('diff missing')
+    const turnDiff = await diffFn.call(harness.adapter, {
+      scope: 'turn',
+      opencode: { messageId: 'msg_u_1', nextMessageId: 'msg_u_2' },
+    })
+    expect(turnDiff.added).toBe(2)
+    expect(turnDiff.removed).toBe(1)
+    expect(turnDiff.patch).toContain('+new1')
+    const diffLog = await waitForLog(harness, entry => entry.kind === 'diff')
+    expect(diffLog.from).toBe('msg_u_1')
+    expect(diffLog.to).toBe('msg_u_2')
+
+    // 8. childHistory
+    const childHistoryFn = harness.adapter.childHistory
+    if (childHistoryFn === undefined) throw new Error('childHistory missing')
+    const childHist = await childHistoryFn.call(harness.adapter, { childRef: 'ses_child_1' })
+    expect(childHist.messages.map(m => [m.role, m.text])).toEqual([
+      ['user', 'child prompt'],
+      ['assistant', 'child reply'],
+    ])
+
+    // 9. queueEdit replace（先删旧项再补发新项）
+    start = harness.items.length
+    await harness.adapter.send({ text: 'slow', attachments: [] })
+    await waitFor(harness.items, 'text_delta', event => event.text === 'partial', 8_000, start)
+    await harness.adapter.send({
+      text: 'before replace',
+      delivery: 'queue',
+      clientMessageId: 'rep-1',
+    })
+    const qBefore = await waitFor(
+      harness.items,
+      'queue',
+      event => event.items.some(item => item.clientMessageId === 'rep-1' && item.state === 'queued'),
+      8_000,
+      start,
+    )
+    const repItem = qBefore.items.find(item => item.clientMessageId === 'rep-1')
+    if (repItem === undefined || harness.adapter.queueEdit === undefined) {
+      throw new Error('repItem missing')
+    }
+    await harness.adapter.queueEdit({
+      clientMessageId: 'rep-1',
+      version: repItem.version,
+      op: 'replace',
+      text: 'after replace',
+    })
+    const qAfter = await waitFor(
+      harness.items,
+      'queue',
+      event =>
+        event.items.some(
+          item =>
+            item.clientMessageId === 'rep-1' &&
+            item.preview === 'after replace' &&
+            item.version === repItem.version + 1,
+        ),
+      8_000,
+      start,
+    )
+    expect(qAfter.items.find(item => item.clientMessageId === 'rep-1')?.state).toBe('queued')
+  })
+
+  it('SSE 断线重连：自动拉权威快照，消失的未决项发 cancelled，新增项补齐', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'drop-sse', attachments: [] })
+
+    await waitFor(
+      harness.items,
+      'approval',
+      event => event.nativeRef === 'per-vanish',
+      8_000,
+      start,
+    )
+    await waitFor(
+      harness.items,
+      'question',
+      event => event.nativeRef === 'frm_vanish',
+      8_000,
+      start,
+    )
+
+    // SSE 断开并重连后，权威快照里 per-vanish / frm_vanish 已消失，per-survive 新增
+    await waitFor(
+      harness.items,
+      'approval_cancelled',
+      event => event.nativeRef === 'per-vanish',
+      8_000,
+      start,
+    )
+    await waitFor(
+      harness.items,
+      'question_cancelled',
+      event => event.nativeRef === 'frm_vanish',
+      8_000,
+      start,
+    )
+    const survived = await waitFor(
+      harness.items,
+      'approval',
+      event => event.nativeRef === 'per-survive',
+      8_000,
+      start,
+    )
+    expect(survived.command).toBe('echo survive')
   })
 })

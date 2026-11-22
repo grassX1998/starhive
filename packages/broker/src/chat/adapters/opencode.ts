@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { request as httpRequest, type ClientRequest, type IncomingMessage } from 'node:http'
@@ -21,8 +21,10 @@ import {
   type ChatCatalogMcp,
   type ChatCatalogSkill,
   type ChatEngine,
+  type ChatMessage,
   type ChatMode,
   type ChatQuestion,
+  type ChatRevertState,
   type ChatTodoItem,
   type ChatToolDetail,
   type ChatToolStatus,
@@ -90,6 +92,12 @@ const OPENCODE_CATALOG_FEATURES: ChatCatalogFeature[] = [
   'queueCancel',
   'steer',
   'interrupt',
+  'fork',
+  'revert',
+  'compact',
+  'export',
+  'mcpControl',
+  'childHistory',
 ]
 const CATALOG_SIGNAL_EVENTS = new Set([
   'agent.updated',
@@ -686,6 +694,79 @@ function buildFormAnswer(
   return result
 }
 
+function isGitWorktree(cwd: string): Promise<boolean> {
+  return new Promise(resolve => {
+    execFile(
+      'git',
+      ['rev-parse', '--is-inside-work-tree'],
+      { cwd, timeout: 2_000 },
+      (error, stdout) => {
+        resolve(error === null && stdout.trim() === 'true')
+      },
+    )
+  })
+}
+
+interface ExtractedSessionMessage {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  createdAt?: string
+}
+
+function extractMessageText(record: Record<string, unknown>): string {
+  const direct = stringField(record.text)
+  if (direct !== undefined) return direct
+  const parts = Array.isArray(record.parts)
+    ? record.parts
+    : Array.isArray(record.content)
+      ? record.content
+      : []
+  const chunks: string[] = []
+  for (const part of parts) {
+    if (!isRecord(part)) continue
+    const partType = stringField(part.type)
+    if (partType !== undefined && partType !== 'text') continue
+    const text = stringField(part.text)
+    if (text !== undefined) chunks.push(text)
+  }
+  if (chunks.length > 0) return chunks.join('\n')
+  const payload = isRecord(record.payload) ? record.payload : null
+  if (payload !== null) {
+    const payloadText = stringField(payload.text)
+    if (payloadText !== undefined) return payloadText
+  }
+  return ''
+}
+
+function extractSessionMessages(raw: unknown): ExtractedSessionMessage[] {
+  const list = Array.isArray(raw) ? raw : dataArrayOf(raw)
+  const result: ExtractedSessionMessage[] = []
+  for (const item of list) {
+    if (!isRecord(item)) continue
+    const info = isRecord(item.info) ? item.info : null
+    const id = stringField(item.id) ?? (info !== null ? stringField(info.id) : undefined)
+    if (id === undefined) continue
+    const rawRole =
+      stringField(item.role) ??
+      stringField(item.type) ??
+      (info !== null ? (stringField(info.role) ?? stringField(info.type)) : undefined)
+    if (rawRole !== 'user' && rawRole !== 'assistant') continue
+    const text = extractMessageText(item)
+    const createdAt =
+      stringField(item.createdAt) ??
+      stringField(item.at) ??
+      (info !== null ? stringField(info.createdAt) : undefined)
+    result.push({
+      id,
+      role: rawRole,
+      text,
+      ...(createdAt !== undefined ? { createdAt } : {}),
+    })
+  }
+  return result
+}
+
 class OpencodeEngineAdapter implements EngineAdapter {
   readonly engine: ChatEngine = 'opencode'
 
@@ -720,6 +801,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
     preview: string
     delivery: QueueDelivery
   }> = []
+  private readonly anchoredUserMessageIds = new Set<string>()
   private idleWaiters: Array<() => void> = []
 
   private runtime: EngineRuntime | null = null
@@ -732,6 +814,11 @@ class OpencodeEngineAdapter implements EngineAdapter {
   private serverPassword = ''
   private secrets: string[] = []
   private tempDir: string | null = null
+  private familyDir: string | null = null
+  private revertVersion = 0
+  private reconcilingSse = false
+  private reconnectingSse = false
+  private bufferedSseEvents: unknown[] = []
   private child: ChildProcess | null = null
   private childExited = false
   private exitedEmitted = false
@@ -767,16 +854,20 @@ class OpencodeEngineAdapter implements EngineAdapter {
     this.runtime = options.runtime
     this.cwd = options.cwd
     this.mode = options.mode
+    this.familyDir = options.familyDir ?? null
     this.serverPassword = randomBytes(24).toString('hex')
     this.secrets = Object.values(options.runtime.env).filter(value => value.length > 0)
     this.secrets.push(this.serverPassword)
 
     this.tempDir = await mkdtemp(join(tmpdir(), `starhive-opencode-${options.chatId}-`))
-    await Promise.all(
-      ['home', 'tmp', 'config', 'data', 'state', 'cache'].map(name =>
-        mkdir(join(this.tempDir as string, name), { recursive: true, mode: 0o700 }),
+    const storageDir = this.familyDir ?? this.tempDir
+    await Promise.all([
+      mkdir(join(this.tempDir, 'home'), { recursive: true, mode: 0o700 }),
+      mkdir(join(this.tempDir, 'tmp'), { recursive: true, mode: 0o700 }),
+      ...['config', 'data', 'state', 'cache'].map(name =>
+        mkdir(join(storageDir, name), { recursive: true, mode: 0o700 }),
       ),
-    )
+    ])
 
     options.signal.addEventListener('abort', this.abortListener, { once: true })
     this.signal = options.signal
@@ -786,7 +877,10 @@ class OpencodeEngineAdapter implements EngineAdapter {
       await this.waitReady()
       await this.openEventStream()
       this.sessionId = await this.resolveSession(options.resumeId)
-      if (options.resumeId !== undefined) await this.applyMode(this.mode)
+      if (options.resumeId !== undefined) {
+        await this.applyMode(this.mode)
+        await this.preloadAnchoredMessages(this.sessionId)
+      }
       this.queue.push({ type: 'engine_session', resumeId: this.sessionId })
       await this.loadModelLimits()
       await this.refreshSessionState()
@@ -851,6 +945,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
         )
         throw new Error(`opencode prompt failed with HTTP ${response.status}`)
       }
+      await this.syncLatestUserAnchor(sessionId, payload.clientMessageId, response.body)
     } catch (error) {
       if (this.activeTurn === turn) {
         this.failActiveTurn('failed', 'network', describe(error))
@@ -1127,13 +1222,58 @@ class OpencodeEngineAdapter implements EngineAdapter {
     if (this.closing) throw new Error('opencode adapter is closed')
     const sessionId = this.sessionId
     if (sessionId === null) throw new Error('opencode session is not started')
-    if (req.op === 'replace') throw new Error('OpenCode 暂不支持替换排队项')
+    if (req.op === 'replace' && (req.text === undefined || req.text.trim().length === 0)) {
+      throw new Error('替换排队项缺少文本')
+    }
     const entry = this.queueEntryFor(req.clientMessageId)
     if (entry === undefined) throw new Error('排队项已失效')
     if (entry.state === 'delivered' || entry.state === 'cancelled' || entry.state === 'failed') {
       throw new Error('排队项已结束')
     }
     const path = `/api/session/${encodeURIComponent(sessionId)}/inbox/${encodeURIComponent(entry.inboxID)}`
+    if (req.op === 'replace') {
+      const nextText = req.text as string
+      // V5：先删除原排队项，确认 2xx 后才补发新项，保证绝不会「原项与新项双送达」。
+      const delRes = await this.request('DELETE', path).catch(error => {
+        throw this.redactError(error)
+      })
+      if (delRes.status < 200 || delRes.status >= 300) {
+        throw new Error(`原排队项已送达或无法取消，替换已中止（HTTP ${delRes.status}）`)
+      }
+      const oldInboxID = entry.inboxID
+      const nextVersion = entry.version + 1
+      const delivery = entry.delivery
+      this.queueItems.delete(oldInboxID)
+      const postRes = await this.postPrompt(
+        sessionId,
+        { text: nextText, delivery, clientMessageId: req.clientMessageId },
+        delivery,
+      ).catch(error => {
+        this.clientQueueIds.delete(req.clientMessageId)
+        this.emitQueue()
+        throw this.redactError(error)
+      })
+      if (postRes.status < 200 || postRes.status >= 300) {
+        this.clientQueueIds.delete(req.clientMessageId)
+        this.emitQueue()
+        throw new Error(`替换 OpenCode 排队项失败（HTTP ${postRes.status}）`)
+      }
+      const parsed = this.parseJson(postRes.body)
+      const newInboxID =
+        (isRecord(parsed) && isRecord(parsed.data) ? stringField(parsed.data.id) : undefined) ??
+        `${oldInboxID}-r${nextVersion}`
+      this.queueItems.set(newInboxID, {
+        inboxID: newInboxID,
+        clientMessageId: req.clientMessageId,
+        preview: previewOf(nextText),
+        delivery,
+        state: 'queued',
+        version: nextVersion,
+      })
+      this.clientQueueIds.set(req.clientMessageId, newInboxID)
+      this.emitQueue()
+      return
+    }
     const response =
       req.op === 'cancel'
         ? await this.request('DELETE', path).catch(error => {
@@ -1153,6 +1293,320 @@ class OpencodeEngineAdapter implements EngineAdapter {
       entry.version += 1
     }
     this.emitQueue()
+  }
+
+  async fork(req: {
+    nativeSession: string
+    userUuid?: string
+    prevUuid?: string
+    messageId?: string
+    familyDir?: string
+  }): Promise<{
+    resumeId: string
+    restoredInput?: string
+    initialMessages?: Array<{
+      role: 'user' | 'assistant'
+      text: string
+      at?: string
+      opencode?: { messageId: string }
+    }>
+  }> {
+    if (this.closing) throw new Error('opencode adapter is closed')
+    const messageId = req.messageId
+    if (messageId === undefined || messageId.length === 0) {
+      throw new Error('缺少 OpenCode 分叉消息锚点')
+    }
+    const parentMessagesRaw = await this.getJson(
+      `/api/session/${encodeURIComponent(req.nativeSession)}/message`,
+    )
+    const parentMessages = extractSessionMessages(parentMessagesRaw)
+    const targetMessage = parentMessages.find(item => item.id === messageId)
+    const restoredInput =
+      targetMessage !== undefined && targetMessage.text.length > 0 ? targetMessage.text : undefined
+
+    const response = await this.request(
+      'POST',
+      `/api/session/${encodeURIComponent(req.nativeSession)}/fork`,
+      { before: messageId },
+    ).catch(error => {
+      throw this.redactError(error)
+    })
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`分叉 OpenCode 会话失败（HTTP ${response.status}）`)
+    }
+    const parsed = this.parseJson(response.body)
+    const forkedId =
+      isRecord(parsed) && isRecord(parsed.data) ? stringField(parsed.data.id) : undefined
+    if (forkedId === undefined) {
+      throw new Error('分叉 OpenCode 会话失败：响应缺少会话 ID')
+    }
+
+    const childMessagesRaw = await this.getJson(
+      `/api/session/${encodeURIComponent(forkedId)}/message`,
+    )
+    const childMessages = extractSessionMessages(childMessagesRaw)
+    const initialMessages = childMessages.map(item => ({
+      role: item.role,
+      text: item.text,
+      ...(item.createdAt !== undefined ? { at: item.createdAt } : {}),
+      ...(item.role === 'user' ? { opencode: { messageId: item.id } } : {}),
+    }))
+
+    return {
+      resumeId: forkedId,
+      ...(restoredInput !== undefined ? { restoredInput } : {}),
+      initialMessages,
+    }
+  }
+
+  async revert(req: {
+    op: 'stage' | 'clear' | 'commit'
+    messageId?: string
+  }): Promise<ChatRevertState> {
+    if (this.closing) throw new Error('opencode adapter is closed')
+    const sessionId = this.sessionId
+    if (sessionId === null) throw new Error('opencode session is not started')
+    if (req.op === 'stage') {
+      if (req.messageId === undefined || req.messageId.length === 0) {
+        throw new Error('暂存回退缺少消息锚点')
+      }
+      const inGit = await isGitWorktree(this.cwd)
+      const response = await this.request(
+        'POST',
+        `/api/session/${encodeURIComponent(sessionId)}/revert/stage`,
+        { messageID: req.messageId, files: true },
+      ).catch(error => {
+        throw this.redactError(error)
+      })
+      if (response.status < 200 || response.status >= 300) {
+        throw new Error(`暂存 OpenCode 回退失败（HTTP ${response.status}）`)
+      }
+      const parsed = this.parseJson(response.body)
+      const data = isRecord(parsed) && isRecord(parsed.data) ? parsed.data : parsed
+      const files = diffFiles(data).map(item => item.file)
+      if (!inGit) {
+        this.queue.push({
+          type: 'notice',
+          level: 'warn',
+          code: 'revert_files_unsupported',
+          message: '非 git 目录不支持回退代码文件，仅回退对话历史',
+        })
+      }
+      this.revertVersion += 1
+      return {
+        staged: true,
+        version: this.revertVersion,
+        messageId: req.messageId,
+        ...(files.length > 0 ? { files } : {}),
+      }
+    }
+    if (req.op === 'clear') {
+      const response = await this.request(
+        'DELETE',
+        `/api/session/${encodeURIComponent(sessionId)}/revert`,
+      ).catch(error => {
+        throw this.redactError(error)
+      })
+      if (response.status < 200 || response.status >= 300) {
+        throw new Error(`撤销 OpenCode 回退失败（HTTP ${response.status}）`)
+      }
+      this.revertVersion += 1
+      return { staged: false, version: this.revertVersion }
+    }
+    const response = await this.request(
+      'POST',
+      `/api/session/${encodeURIComponent(sessionId)}/revert/commit`,
+      {},
+    ).catch(error => {
+      throw this.redactError(error)
+    })
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`提交 OpenCode 回退失败（HTTP ${response.status}）`)
+    }
+    this.revertVersion += 1
+    return { staged: false, version: this.revertVersion }
+  }
+
+  async compact(): Promise<void> {
+    if (this.closing) throw new Error('opencode adapter is closed')
+    const sessionId = this.sessionId
+    if (sessionId === null) throw new Error('opencode session is not started')
+    const response = await this.request(
+      'POST',
+      `/api/session/${encodeURIComponent(sessionId)}/compact`,
+      {},
+    ).catch(error => {
+      throw this.redactError(error)
+    })
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`触发 OpenCode 压缩失败（HTTP ${response.status}）`)
+    }
+  }
+
+  async mcp(req: {
+    op: 'status' | 'toggle' | 'reconnect'
+    name?: string
+    enabled?: boolean
+  }): Promise<ChatCatalogMcp[]> {
+    if (this.closing) throw new Error('opencode adapter is closed')
+    if (req.op === 'toggle') {
+      if (req.name === undefined || req.name.length === 0 || typeof req.enabled !== 'boolean') {
+        throw new Error('MCP 启停缺少名称或目标状态')
+      }
+      const action = req.enabled ? 'connect' : 'disconnect'
+      const response = await this.request(
+        'POST',
+        `/api/mcp/${encodeURIComponent(req.name)}/${action}`,
+        {},
+      ).catch(error => {
+        throw this.redactError(error)
+      })
+      if (response.status < 200 || response.status >= 300) {
+        throw new Error(`切换 OpenCode MCP 失败（HTTP ${response.status}）`)
+      }
+    } else if (req.op === 'reconnect') {
+      if (req.name === undefined || req.name.length === 0) {
+        throw new Error('MCP 重连缺少名称')
+      }
+      const response = await this.request(
+        'POST',
+        `/api/mcp/${encodeURIComponent(req.name)}/reconnect`,
+        {},
+      ).catch(error => {
+        throw this.redactError(error)
+      })
+      if (response.status < 200 || response.status >= 300) {
+        throw new Error(`重连 OpenCode MCP 失败（HTTP ${response.status}）`)
+      }
+    }
+    const mcpRaw = await this.getJson('/api/mcp')
+    const list: ChatCatalogMcp[] = []
+    for (const item of dataArrayOf(mcpRaw)) {
+      if (!isRecord(item)) continue
+      const state = mcpStateOf(item)
+      if (state === undefined) continue
+      list.push(state)
+      if (list.length >= 256) break
+    }
+    this.scheduleCatalogRefresh()
+    return list
+  }
+
+  async export(req: { format: 'markdown' | 'json' }): Promise<{ content: string; mime: string }> {
+    if (this.closing) throw new Error('opencode adapter is closed')
+    const sessionId = this.sessionId
+    if (sessionId === null) throw new Error('opencode session is not started')
+    const [sessionRaw, messagesRaw] = await Promise.all([
+      this.getJson(`/api/session/${encodeURIComponent(sessionId)}`),
+      this.getJson(`/api/session/${encodeURIComponent(sessionId)}/message`),
+    ])
+    const sessionData = isRecord(sessionRaw) && isRecord(sessionRaw.data) ? sessionRaw.data : sessionRaw
+    const messages = extractSessionMessages(messagesRaw)
+    if (req.format === 'json') {
+      return {
+        content: JSON.stringify(
+          {
+            session: sessionData ?? { id: sessionId },
+            messages,
+          },
+          null,
+          2,
+        ),
+        mime: 'application/json',
+      }
+    }
+    const title =
+      (isRecord(sessionData) ? stringField(sessionData.title) : undefined) ?? `对话 ${sessionId}`
+    const lines: string[] = [`# ${title}`, '']
+    for (const msg of messages) {
+      lines.push(`## ${msg.role === 'user' ? '用户' : '助手'}`)
+      lines.push('')
+      lines.push(msg.text)
+      lines.push('')
+    }
+    return {
+      content: lines.join('\n'),
+      mime: 'text/markdown',
+    }
+  }
+
+  async diff(req: {
+    scope: 'turn' | 'chat'
+    messageId?: string
+    opencode?: { messageId?: string; nextMessageId?: string }
+  }): Promise<{ patch: string; added: number; removed: number; truncated?: boolean }> {
+    if (this.closing) throw new Error('opencode adapter is closed')
+    const sessionId = this.sessionId
+    if (sessionId === null) throw new Error('opencode session is not started')
+    const params = new URLSearchParams()
+    if (req.scope === 'turn' && req.opencode?.messageId !== undefined) {
+      params.set('from', req.opencode.messageId)
+      if (req.opencode.nextMessageId !== undefined) {
+        params.set('to', req.opencode.nextMessageId)
+      }
+    }
+    const query = params.size > 0 ? `?${params.toString()}` : ''
+    const response = await this.request(
+      'GET',
+      `/api/session/${encodeURIComponent(sessionId)}/diff${query}`,
+    ).catch(error => {
+      throw this.redactError(error)
+    })
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`读取 OpenCode diff 失败（HTTP ${response.status}）`)
+    }
+    const parsed = this.parseJson(response.body)
+    const files = diffFiles(isRecord(parsed) && parsed.data !== undefined ? parsed.data : parsed)
+    let added = 0
+    let removed = 0
+    const patches: string[] = []
+    for (const file of files) {
+      added += file.additions ?? 0
+      removed += file.deletions ?? 0
+      if (file.patch !== undefined && file.patch.length > 0) {
+        patches.push(file.patch)
+      } else {
+        patches.push(`--- a/${file.file}\n+++ b/${file.file}`)
+      }
+    }
+    return {
+      patch: patches.join('\n'),
+      added,
+      removed,
+    }
+  }
+
+  async childHistory(req: {
+    childRef: string
+    cursor?: string
+  }): Promise<{ messages: ChatMessage[]; nextCursor?: string }> {
+    if (this.closing) throw new Error('opencode adapter is closed')
+    const response = await this.request(
+      'GET',
+      `/api/session/${encodeURIComponent(req.childRef)}/message`,
+    ).catch(error => {
+      throw this.redactError(error)
+    })
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`读取子会话历史失败（HTTP ${response.status}）`)
+    }
+    const all = extractSessionMessages(this.parseJson(response.body))
+    const offset =
+      req.cursor !== undefined && /^\d+$/.test(req.cursor) ? Number.parseInt(req.cursor, 10) : 0
+    const pageSize = 50
+    const slice = all.slice(offset, offset + pageSize)
+    const now = new Date().toISOString()
+    const messages: ChatMessage[] = slice.map(item => ({
+      id: item.id,
+      role: item.role,
+      text: item.text,
+      at: item.createdAt ?? now,
+    }))
+    const nextOffset = offset + slice.length
+    return {
+      messages,
+      ...(nextOffset < all.length ? { nextCursor: String(nextOffset) } : {}),
+    }
   }
 
   async answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void> {
@@ -1359,6 +1813,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
   private async spawnServer(options: EngineStartOptions): Promise<void> {
     const runtime = options.runtime
     const tempDir = this.tempDir as string
+    const storageDir = this.familyDir ?? tempDir
     const env: NodeJS.ProcessEnv = {
       PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
       ...(process.env.LANG !== undefined ? { LANG: process.env.LANG } : {}),
@@ -1366,13 +1821,13 @@ class OpencodeEngineAdapter implements EngineAdapter {
       ...runtime.env,
       HOME: join(tempDir, 'home'),
       TMPDIR: join(tempDir, 'tmp'),
-      XDG_CONFIG_HOME: join(tempDir, 'config'),
-      XDG_DATA_HOME: join(tempDir, 'data'),
-      XDG_STATE_HOME: join(tempDir, 'state'),
-      XDG_CACHE_HOME: join(tempDir, 'cache'),
+      XDG_CONFIG_HOME: join(storageDir, 'config'),
+      XDG_DATA_HOME: join(storageDir, 'data'),
+      XDG_STATE_HOME: join(storageDir, 'state'),
+      XDG_CACHE_HOME: join(storageDir, 'cache'),
       OPENCODE_CONFIG_DIR: runtime.configDir,
       OPENCODE_CONFIG: join(runtime.configDir, 'opencode.json'),
-      OPENCODE_DB: join(tempDir, 'state', 'opencode.db'),
+      OPENCODE_DB: join(storageDir, 'state', 'opencode.db'),
       OPENCODE_SERVER_PASSWORD: this.serverPassword,
       OPENCODE_DISABLE_CLAUDE_CODE: '1',
       OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: '1',
@@ -1463,7 +1918,12 @@ class OpencodeEngineAdapter implements EngineAdapter {
                 const payload = line.slice(5).trim()
                 if (payload.length > 0) {
                   try {
-                    this.handleEvent(JSON.parse(payload))
+                    const parsed: unknown = JSON.parse(payload)
+                    if (this.reconcilingSse) {
+                      this.bufferedSseEvents.push(parsed)
+                    } else {
+                      this.handleEvent(parsed)
+                    }
                   } catch {
                     // 非 JSON 帧忽略。
                   }
@@ -1473,10 +1933,14 @@ class OpencodeEngineAdapter implements EngineAdapter {
             }
           })
           response.on('error', () => {
-            if (!this.closing && !this.childExited) this.failNetwork('OpenCode 事件流异常中断')
+            if (!this.closing && !this.childExited) {
+              void this.recoverEventStream('OpenCode 事件流异常中断')
+            }
           })
           response.on('end', () => {
-            if (!this.closing && !this.childExited) this.failNetwork('OpenCode 事件流已断开')
+            if (!this.closing && !this.childExited) {
+              void this.recoverEventStream('OpenCode 事件流已断开')
+            }
           })
           resolve()
         },
@@ -1484,6 +1948,254 @@ class OpencodeEngineAdapter implements EngineAdapter {
       request.on('error', error => reject(this.redactError(error)))
       request.end()
       this.sseReq = request
+    })
+  }
+
+  /**
+   * V8 SSE 断线重连与状态恢复：
+   * 1. 重建 `/api/event` 连接，重连期间到达的新 SSE 帧先入缓冲队列；
+   * 2. 并行拉取 session / message / permission / form / inbox 权威快照；
+   * 3. 权威快照中已消失的未决 permission/form 发 cancelled（由 host 置 expired），
+   *    新出现的按 ID + 状态/版本去重补齐；
+   * 4. 放行缓冲的 SSE 帧。
+   */
+  private async recoverEventStream(fallbackMessage: string): Promise<void> {
+    if (this.closing || this.childExited || this.reconnectingSse) return
+    this.reconnectingSse = true
+    this.reconcilingSse = true
+    this.bufferedSseEvents = []
+    this.destroyEventStream()
+
+    let reconnected = false
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      if (this.closing || this.childExited) break
+      await delay(50 * (attempt + 1))
+      if (this.closing || this.childExited) break
+      try {
+        await this.openEventStream()
+        reconnected = true
+        break
+      } catch {
+        // 继续重试。
+      }
+    }
+
+    if (!reconnected) {
+      this.reconcilingSse = false
+      this.reconnectingSse = false
+      this.bufferedSseEvents = []
+      if (!this.closing && !this.childExited) {
+        this.failNetwork(fallbackMessage)
+      }
+      return
+    }
+
+    try {
+      await this.reconcileAfterSseReconnect()
+    } finally {
+      this.reconcilingSse = false
+      this.reconnectingSse = false
+      const pending = this.bufferedSseEvents
+      this.bufferedSseEvents = []
+      for (const frame of pending) {
+        if (this.closing || this.childExited) break
+        this.handleEvent(frame)
+      }
+    }
+  }
+
+  private async reconcileAfterSseReconnect(): Promise<void> {
+    const sessionId = this.sessionId
+    if (sessionId === null || this.closing || this.childExited) return
+    const encoded = encodeURIComponent(sessionId)
+    const [sessionRes, messagesRes, permissionsRes, formsRes, inboxRes] = await Promise.all([
+      this.request('GET', `/api/session/${encoded}`).catch(() => null),
+      this.request('GET', `/api/session/${encoded}/message`).catch(() => null),
+      this.request('GET', `/api/session/${encoded}/permission`).catch(() => null),
+      this.request('GET', `/api/session/${encoded}/form`).catch(() => null),
+      this.request('GET', `/api/session/${encoded}/inbox`).catch(() => null),
+    ])
+
+    if (this.closing || this.childExited) return
+
+    // 1. Permission 对账：已消失的未决审批置 cancelled（host 转 expired），新增的按 id 去重。
+    if (permissionsRes !== null && permissionsRes.status >= 200 && permissionsRes.status < 300) {
+      const list = dataArrayOf(this.parseJson(permissionsRes.body))
+      const activeIds = new Set<string>()
+      for (const item of list) {
+        if (!isRecord(item)) continue
+        const id = stringField(item.id)
+        if (id === undefined) continue
+        activeIds.add(id)
+        if (!this.pendingApprovals.has(id) && !this.answeredRefs.has(id)) {
+          this.handlePermissionAsked(item)
+        }
+      }
+      for (const existingId of [...this.pendingApprovals.keys()]) {
+        if (!activeIds.has(existingId)) {
+          this.pendingApprovals.delete(existingId)
+          this.queue.push({ type: 'approval_cancelled', nativeRef: existingId })
+        }
+      }
+    }
+
+    // 2. Form（问题卡）对账：已消失的未决问题置 cancelled（host 转 expired），新增的按 id 去重。
+    if (formsRes !== null && formsRes.status >= 200 && formsRes.status < 300) {
+      const list = dataArrayOf(this.parseJson(formsRes.body))
+      const activeFormIds = new Set<string>()
+      for (const item of list) {
+        if (!isRecord(item)) continue
+        const form = isRecord(item.form) ? item.form : item
+        const id = stringField(form.id)
+        if (id === undefined) continue
+        activeFormIds.add(id)
+        if (!this.pendingForms.has(id) && !this.answeredForms.has(id)) {
+          this.handleFormCreated({
+            form: {
+              ...form,
+              sessionID: stringField(form.sessionID) ?? sessionId,
+            },
+          })
+        }
+      }
+      for (const existingId of [...this.pendingForms.keys()]) {
+        if (!activeFormIds.has(existingId)) {
+          this.pendingForms.delete(existingId)
+          this.queue.push({ type: 'question_cancelled', nativeRef: existingId })
+        }
+      }
+    }
+
+    // 3. Inbox（排队项）对账：按 inboxID + state/delivery 去重更新。
+    if (inboxRes !== null && inboxRes.status >= 200 && inboxRes.status < 300) {
+      const list = dataArrayOf(this.parseJson(inboxRes.body))
+      const activeInboxIds = new Set<string>()
+      let changed = false
+      for (const item of list) {
+        if (!isRecord(item)) continue
+        const inboxID = stringField(item.id) ?? stringField(item.inboxID)
+        if (inboxID === undefined) continue
+        activeInboxIds.add(inboxID)
+        const payload = isRecord(item.payload) ? item.payload : item
+        const metadata = isRecord(payload.metadata) ? payload.metadata : {}
+        const text = stringField(payload.text) ?? ''
+        const delivery: QueueDelivery = stringField(item.delivery) === 'steer' ? 'steer' : 'queue'
+        const rawState = stringField(item.state) ?? stringField(item.status)
+        const state: QueueEntry['state'] =
+          rawState === 'sending' ||
+          rawState === 'delivered' ||
+          rawState === 'cancelled' ||
+          rawState === 'failed'
+            ? rawState
+            : 'queued'
+        const existing = this.queueItems.get(inboxID)
+        if (existing === undefined) {
+          const clientMessageId = stringField(metadata.clientMessageId) ?? inboxID
+          this.queueItems.set(inboxID, {
+            inboxID,
+            clientMessageId,
+            preview: previewOf(text),
+            delivery,
+            state,
+            version: 1,
+          })
+          this.clientQueueIds.set(clientMessageId, inboxID)
+          changed = true
+        } else if (existing.state !== state || existing.delivery !== delivery) {
+          existing.state = state
+          existing.delivery = delivery
+          existing.version += 1
+          changed = true
+        }
+      }
+      for (const [inboxID, entry] of this.queueItems) {
+        if (!activeInboxIds.has(inboxID) && entry.state === 'queued') {
+          entry.state = 'delivered'
+          entry.version += 1
+          changed = true
+        }
+      }
+      if (changed) this.emitQueue()
+    }
+
+    // 4. Message 对账：补齐断线期间新增的用户消息锚点，并在轮次已结束时恢复最新助手回复。
+    let latestAssistantText: string | undefined
+    if (messagesRes !== null && messagesRes.status >= 200 && messagesRes.status < 300) {
+      const messages = extractSessionMessages(this.parseJson(messagesRes.body))
+      for (const msg of messages) {
+        if (msg.role === 'user' && !this.anchoredUserMessageIds.has(msg.id)) {
+          this.anchoredUserMessageIds.add(msg.id)
+          this.queue.push({
+            type: 'message_anchor',
+            role: 'user',
+            nativeSession: sessionId,
+            opencode: { messageId: msg.id },
+          })
+        }
+        if (msg.role === 'assistant' && msg.text.length > 0) {
+          latestAssistantText = msg.text
+        }
+      }
+    }
+
+    // 5. Session 状态对账：若断线期间轮次已完成（idle），补齐缺失文本并结束本地 turn。
+    if (sessionRes !== null && sessionRes.status >= 200 && sessionRes.status < 300) {
+      const parsed = this.parseJson(sessionRes.body)
+      const info = isRecord(parsed) && isRecord(parsed.data) ? parsed.data : null
+      if (info !== null) {
+        const statusObj = isRecord(info.status) ? info.status : null
+        const status =
+          stringField(info.status) ?? (statusObj !== null ? stringField(statusObj.type) : undefined)
+        if (status === 'idle' && this.activeTurn !== null) {
+          if (this.activeTurn.text.length === 0 && latestAssistantText !== undefined) {
+            this.activeTurn.text = latestAssistantText.slice(0, MAX_CHAT_TEXT_CHARS)
+          }
+          this.finishTurn('completed')
+        }
+      }
+    }
+  }
+
+  private async preloadAnchoredMessages(sessionId: string): Promise<void> {
+    const raw = await this.getJson(`/api/session/${encodeURIComponent(sessionId)}/message`)
+    for (const msg of extractSessionMessages(raw)) {
+      if (msg.role === 'user') this.anchoredUserMessageIds.add(msg.id)
+    }
+  }
+
+  private async syncLatestUserAnchor(
+    sessionId: string,
+    clientMessageId?: string,
+    responseBody?: string,
+  ): Promise<void> {
+    let messageId: string | undefined
+    const raw = await this.getJson(`/api/session/${encodeURIComponent(sessionId)}/message`)
+    const messages = extractSessionMessages(raw)
+    for (const msg of messages) {
+      if (msg.role === 'user' && !this.anchoredUserMessageIds.has(msg.id)) {
+        messageId = msg.id
+      }
+    }
+    if (messageId === undefined && responseBody !== undefined) {
+      const parsed = this.parseJson(responseBody)
+      const data = isRecord(parsed) && isRecord(parsed.data) ? parsed.data : null
+      const directId =
+        data !== null
+          ? (stringField(data.id) ??
+            (isRecord(data.message) ? stringField(data.message.id) : undefined))
+          : undefined
+      if (directId !== undefined && !this.anchoredUserMessageIds.has(directId)) {
+        messageId = directId
+      }
+    }
+    if (messageId === undefined) return
+    this.anchoredUserMessageIds.add(messageId)
+    this.queue.push({
+      type: 'message_anchor',
+      role: 'user',
+      ...(clientMessageId !== undefined ? { clientMessageId } : {}),
+      nativeSession: sessionId,
+      opencode: { messageId },
     })
   }
 
@@ -2646,6 +3358,9 @@ class OpencodeEngineAdapter implements EngineAdapter {
         entry.version += 1
         this.emitQueue()
       }
+      if (this.sessionId !== null) {
+        void this.syncLatestUserAnchor(this.sessionId, entry.clientMessageId)
+      }
       // 排队项开始执行时若没有本地 turn，补一个以接收后续文本/工具事件。
       if (this.activeTurn === null) this.beginTurn()
       return
@@ -2694,12 +3409,12 @@ class OpencodeEngineAdapter implements EngineAdapter {
 
   private emitQueue(): void {
     const items = [...this.queueItems.values()].slice(-64).map(entry => {
-      const actions: Array<'cancel' | 'steer'> =
+      const actions: Array<'cancel' | 'steer' | 'replace'> =
         entry.state !== 'queued'
           ? []
           : entry.delivery === 'steer'
-            ? ['cancel']
-            : ['cancel', 'steer']
+            ? ['cancel', 'replace']
+            : ['cancel', 'steer', 'replace']
       return {
         clientMessageId: entry.clientMessageId.slice(0, 128),
         preview: entry.preview,
