@@ -7,7 +7,15 @@ import { PassThrough } from 'node:stream'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import type { ChatMode } from '@starhive/protocol'
+import {
+  chatCompactionEventSchema,
+  chatModelChangedEventSchema,
+  chatReasoningEndEventSchema,
+  chatTodoEventSchema,
+  chatToolDetailSchema,
+  chatUsageEventSchema,
+  type ChatMode,
+} from '@starhive/protocol'
 
 import type { AdapterEvent, EngineRuntime } from '../contracts.js'
 import { waitFor } from '../../test-helpers.js'
@@ -29,6 +37,38 @@ const record = value => {
 }
 const send = value => process.stdout.write(JSON.stringify(value) + '\n')
 const session = 'sess-fake-1'
+const skipContextUsage = process.env.FAKE_CLAUDE_CONTEXT_USAGE === 'none'
+const failContextUsage = process.env.FAKE_CLAUDE_CONTEXT_USAGE === 'error'
+const mcpStatus = process.env.FAKE_CLAUDE_MCP_STATUS
+  ? JSON.parse(process.env.FAKE_CLAUDE_MCP_STATUS)
+  : [{ name: 'probe', status: 'connected', tools: [{ name: 'a' }, { name: 'b' }] }]
+
+const initFrame = {
+  type: 'system',
+  subtype: 'init',
+  session_id: session,
+  model: 'group/main',
+  slash_commands: ['deep-research', 'compact', 'doctor', 'focus', 'review'],
+  terminal_slash_commands: ['doctor', 'focus'],
+  tools: ['Bash', 'Read', 'Edit', 'Write', 'TodoWrite', 'Task'],
+  skills: ['dataviz', 'review'],
+  agents: ['Explore', 'general-purpose'],
+  permissionMode: 'bypassPermissions',
+}
+
+const initializeResponse = {
+  commands: [
+    { name: 'deep-research', description: '深度调研', argumentHint: '<query>', builtin: true },
+    { name: 'compact', description: '压缩上下文', builtin: true },
+    { name: 'doctor', description: '终端诊断', builtin: true },
+    { name: 'focus', description: '终端焦点', builtin: true },
+    { name: 'review', description: '评审改动', builtin: false },
+  ],
+  agents: [
+    { name: 'Explore', description: '探索代码' },
+    { name: 'general-purpose', description: '通用任务' },
+  ],
+}
 
 record({
   kind: 'start',
@@ -196,6 +236,140 @@ function basicFlow() {
   result('完成', false)
 }
 
+function commandsChangedFlow() {
+  send({
+    type: 'system',
+    subtype: 'commands_changed',
+    session_id: session,
+    commands: [
+      { name: 'new-cmd', description: '新命令', argumentHint: '[arg]', builtin: false },
+      { name: 'doctor', description: '终端诊断', builtin: true },
+    ],
+  })
+  result('目录已更新', false)
+}
+
+function thinkingFlow() {
+  send({
+    type: 'stream_event',
+    session_id: session,
+    event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
+  })
+  send({
+    type: 'stream_event',
+    session_id: session,
+    event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '思考一' } },
+  })
+  send({
+    type: 'stream_event',
+    session_id: session,
+    event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '思考二' } },
+  })
+  send({
+    type: 'stream_event',
+    session_id: session,
+    event: { type: 'content_block_stop', index: 0 },
+  })
+  result('思考完成', false)
+}
+
+function toolsFlow() {
+  send({
+    type: 'assistant',
+    session_id: session,
+    parent_tool_use_id: 'toolu_parent',
+    message: {
+      role: 'assistant',
+      content: [
+        {
+          type: 'tool_use',
+          id: 'toolu_sub',
+          name: 'Bash',
+          input: { command: 'echo sub', cwd: '/tmp' },
+        },
+      ],
+    },
+  })
+  send({
+    type: 'user',
+    session_id: session,
+    parent_tool_use_id: 'toolu_parent',
+    message: {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'toolu_sub', content: 'sub output\n', is_error: false }],
+    },
+  })
+  send({
+    type: 'assistant',
+    session_id: session,
+    message: {
+      role: 'assistant',
+      content: [
+        {
+          type: 'tool_use',
+          id: 'toolu_todo',
+          name: 'TodoWrite',
+          input: {
+            todos: [
+              { content: '第一步', status: 'completed', activeForm: '做完第一步' },
+              { content: '第二步', status: 'in_progress', activeForm: '正在第二步' },
+              { content: '第三步', status: 'pending', activeForm: '等待第三步' },
+            ],
+          },
+        },
+      ],
+    },
+  })
+  send({
+    type: 'user',
+    session_id: session,
+    message: {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'toolu_todo', content: 'ok', is_error: false }],
+    },
+  })
+  result('工具完成', false)
+}
+
+function compactFlow() {
+  send({ type: 'sdk_status', status: 'compacting' })
+  send({
+    type: 'compact_progress',
+    event: { type: 'compact_start', hint_text: null },
+    session_id: session,
+  })
+  send({
+    type: 'system',
+    subtype: 'compact_boundary',
+    session_id: session,
+    compact_metadata: { trigger: 'manual', pre_tokens: 82000, post_tokens: 12000 },
+  })
+  result('压缩完成', false)
+}
+
+function modelFlow() {
+  send({ ...initFrame, model: 'group/flash' })
+  result('模型已切换', false)
+}
+
+function usageFlow() {
+  send({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    result: '用量完成',
+    session_id: session,
+    total_cost_usd: 0.0123,
+    usage: {
+      input_tokens: 10,
+      output_tokens: 5,
+      output_tokens_details: { thinking_tokens: 2 },
+      cache_read_input_tokens: 3,
+      cache_creation_input_tokens: 4,
+    },
+  })
+}
+
 function interruptFlow() {
   send({
     type: 'stream_event',
@@ -215,11 +389,45 @@ function handle(frame) {
   if (frame.type === 'control_request') {
     const subtype = frame.request && frame.request.subtype
     if (subtype === 'initialize') {
-      send({ type: 'system', subtype: 'init', session_id: session, tools: [] })
+      send(initFrame)
       send({
         type: 'control_response',
-        response: { subtype: 'success', request_id: frame.request_id, response: {} },
+        response: {
+          subtype: 'success',
+          request_id: frame.request_id,
+          response: initializeResponse,
+        },
       })
+    } else if (subtype === 'mcp_status') {
+      send({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: frame.request_id,
+          response: { mcpServers: mcpStatus },
+        },
+      })
+    } else if (subtype === 'get_context_usage') {
+      if (skipContextUsage) return
+      if (failContextUsage) {
+        send({
+          type: 'control_response',
+          response: {
+            subtype: 'error',
+            request_id: frame.request_id,
+            error: 'context usage unavailable',
+          },
+        })
+      } else {
+        send({
+          type: 'control_response',
+          response: {
+            subtype: 'success',
+            request_id: frame.request_id,
+            response: { totalTokens: 1234, maxTokens: 200000, model: 'group/main' },
+          },
+        })
+      }
     } else if (subtype === 'interrupt') {
       send({
         type: 'control_response',
@@ -253,6 +461,12 @@ function handle(frame) {
     if (text.includes('APPROVALS')) nextApproval()
     else if (text.includes('SCOPES')) nextScope()
     else if (text.includes('SUPPRESS')) suppressFlow()
+    else if (text.includes('CATALOG')) commandsChangedFlow()
+    else if (text.includes('THINKING')) thinkingFlow()
+    else if (text.includes('TOOLS')) toolsFlow()
+    else if (text.includes('COMPACT')) compactFlow()
+    else if (text.includes('MODEL')) modelFlow()
+    else if (text.includes('USAGE')) usageFlow()
     else if (text.includes('INTERRUPT')) interruptFlow()
     else if (text.includes('EXIT')) exitFlow()
     else basicFlow()
@@ -302,6 +516,9 @@ async function createHarness(input: {
   mcp?: boolean
   model?: string
   env?: Record<string, string>
+  mcpStatus?: unknown[]
+  contextUsage?: 'none' | 'error'
+  contextUsageTimeoutMs?: number
 } = {}): Promise<Harness> {
   const dir = await mkdtemp(join(tmpdir(), 'claude-adapter-'))
   const configDir = join(dir, 'config')
@@ -345,7 +562,14 @@ async function createHarness(input: {
       CLAUDECODE: 'nested',
       CLAUDE_CODE_ENTRYPOINT: 'nested-entry',
       FAKE_CLAUDE_LOG: logPath,
+      ...(input.mcpStatus !== undefined
+        ? { FAKE_CLAUDE_MCP_STATUS: JSON.stringify(input.mcpStatus) }
+        : {}),
+      ...(input.contextUsage !== undefined ? { FAKE_CLAUDE_CONTEXT_USAGE: input.contextUsage } : {}),
     },
+    ...(input.contextUsageTimeoutMs !== undefined
+      ? { contextUsageTimeoutMs: input.contextUsageTimeoutMs }
+      : {}),
   })
   const harness: Harness = { dir, configDir, logPath, runtime, adapter, controller: new AbortController() }
   harnesses.push(harness)
@@ -829,5 +1053,211 @@ describe('claude adapter', () => {
     expect(errors[0]?.message).toContain('[REDACTED]')
     expect(errors[0]?.message).not.toContain(AUTH_SECRET)
     expect(byType(events, 'exited')[0]?.code).toBe(3)
+  })
+
+  it('只读 catalog：命令/技能/代理/MCP 与 features，needs-auth 映射为 failed', async () => {
+    const harness = await createHarness({
+      mcpStatus: [
+        { name: 'local', status: 'connected', tools: [{ name: 'a' }, { name: 'b' }] },
+        { name: 'cloud', status: 'needs-auth' },
+        { name: 'off', status: 'disabled' },
+      ],
+    })
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    const events = await collectUntil(
+      iterator,
+      event => event.type === 'catalog' && (event.catalog.mcp?.length ?? 0) === 3,
+    )
+    const catalog = byType(events, 'catalog').at(-1)?.catalog
+    expect(catalog?.features).toEqual([
+      'usage',
+      'todo',
+      'compaction',
+      'reasoningEnd',
+      'subagents',
+      'mcpStatus',
+      'skills',
+    ])
+    const commands = catalog?.commands ?? []
+    expect(commands.map(command => command.name)).toEqual(['deep-research', 'compact', 'review'])
+    expect(commands.find(command => command.name === 'deep-research')).toMatchObject({
+      description: '深度调研',
+      args: '<query>',
+      source: 'builtin',
+    })
+    // terminal_slash_commands 里的命令不进入 catalog。
+    expect(commands.some(command => command.name === 'doctor' || command.name === 'focus')).toBe(false)
+    expect(catalog?.current?.model).toBe('group/main')
+    expect((catalog?.skills ?? []).map(skill => skill.name)).toEqual(['dataviz', 'review'])
+    expect(catalog?.agents?.[0]).toMatchObject({ name: 'Explore', description: '探索代码' })
+    expect(catalog?.mcp).toEqual([
+      { name: 'local', state: 'connected', tools: 2 },
+      { name: 'cloud', state: 'failed', error: '不支持 OAuth 认证' },
+      { name: 'off', state: 'disabled' },
+    ])
+
+    // catalog() 直接返回同一份缓存。
+    await expect(harness.adapter.catalog?.()).resolves.toMatchObject({
+      features: catalog?.features,
+      mcp: catalog?.mcp,
+    })
+  })
+
+  it('目录变化：commands_changed 全量替换并推 catalog', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await harness.adapter.send('CATALOG', [])
+    const events = await collectUntil(iterator, event => event.type === 'turn_finished')
+    const catalogs = byType(events, 'catalog')
+    const latest = catalogs.at(-1)?.catalog
+    expect((latest?.commands ?? []).map(command => command.name)).toEqual(['new-cmd'])
+    expect(latest?.commands?.[0]).toMatchObject({ description: '新命令', args: '[arg]' })
+  })
+
+  it('thinking 块：reasoning_delta 共用 blockId，结束时发 reasoning_end', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await harness.adapter.send('THINKING', [])
+    const events = await collectUntil(iterator, event => event.type === 'turn_finished')
+
+    const deltas = byType(events, 'reasoning_delta')
+    expect(deltas.map(delta => delta.text)).toEqual(['思考一', '思考二'])
+    const blockId = deltas[0]?.blockId
+    expect(blockId).toBeDefined()
+    expect(deltas.every(delta => delta.blockId === blockId)).toBe(true)
+    const ends = byType(events, 'reasoning_end')
+    expect(ends).toHaveLength(1)
+    expect(ends[0]?.blockId).toBe(blockId)
+    expect(ends[0]?.durationMs).toBeGreaterThanOrEqual(0)
+    expect(chatReasoningEndEventSchema.safeParse(ends[0]).success).toBe(true)
+  })
+
+  it('tool_call v3：kind/detail/parentId/durationMs 与 TodoWrite 待办', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await harness.adapter.send('TOOLS', [])
+    const events = await collectUntil(iterator, event => event.type === 'turn_finished')
+
+    const toolCalls = byType(events, 'tool_call')
+    for (const event of toolCalls) {
+      if (event.detail !== undefined) {
+        expect(chatToolDetailSchema.safeParse(event.detail).success).toBe(true)
+      }
+    }
+    const subStarted = toolCalls.find(event => event.id === 'toolu_sub' && event.status === 'started')
+    expect(subStarted).toMatchObject({
+      kind: 'shell',
+      detail: { command: 'echo sub', cwd: '/tmp' },
+      parentId: 'toolu_parent',
+    })
+    const subDone = toolCalls.find(event => event.id === 'toolu_sub' && event.status === 'succeeded')
+    expect(subDone).toMatchObject({
+      kind: 'shell',
+      parentId: 'toolu_parent',
+      output: 'sub output\n',
+    })
+    expect(subDone?.durationMs).toBeGreaterThanOrEqual(0)
+
+    const todo = byType(events, 'todo')[0]
+    expect(todo?.items).toEqual([
+      { text: '第一步', status: 'completed' },
+      { text: '第二步', status: 'in_progress' },
+      { text: '第三步', status: 'pending' },
+    ])
+    expect(chatTodoEventSchema.safeParse(todo).success).toBe(true)
+  })
+
+  it('usage：单轮用量 + total_cost_usd + get_context_usage 上下文合并', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await harness.adapter.send('USAGE', [])
+    const events = await collectUntil(iterator, event => event.type === 'turn_finished')
+
+    const usage = byType(events, 'usage')[0]
+    expect(usage).toMatchObject({
+      turn: {
+        inputTokens: 10,
+        outputTokens: 5,
+        thinkingTokens: 2,
+        cacheReadTokens: 3,
+        cacheWriteTokens: 4,
+        totalTokens: 22,
+      },
+      context: { usedTokens: 1234, limitTokens: 200000 },
+      costUsd: 0.0123,
+      model: 'group/main',
+    })
+    expect(chatUsageEventSchema.safeParse(usage).success).toBe(true)
+
+    const requests = (await readLog(harness))
+      .filter(entry => entry.kind === 'frame' && entry.frame?.['type'] === 'control_request')
+      .map(entry => entry.frame?.['request'] as Record<string, unknown>)
+    expect(requests.find(request => request['subtype'] === 'get_context_usage')).toMatchObject({
+      detail: 'summary',
+    })
+    expect(requests.some(request => request['subtype'] === 'mcp_status')).toBe(true)
+  })
+
+  it('get_context_usage 超时：只发单轮用量，本轮仍正常结束', async () => {
+    const harness = await createHarness({ contextUsage: 'none', contextUsageTimeoutMs: 120 })
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await harness.adapter.send('USAGE', [])
+    const events = await collectUntil(iterator, event => event.type === 'turn_finished')
+
+    const usage = byType(events, 'usage')[0]
+    expect(usage?.turn).toMatchObject({ inputTokens: 10, outputTokens: 5 })
+    expect(usage?.context).toBeUndefined()
+    expect(byType(events, 'turn_finished')[0]?.state).toBe('completed')
+  })
+
+  it('get_context_usage 报错：降级为单轮用量', async () => {
+    const harness = await createHarness({ contextUsage: 'error', contextUsageTimeoutMs: 500 })
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await harness.adapter.send('USAGE', [])
+    const events = await collectUntil(iterator, event => event.type === 'turn_finished')
+
+    const usage = byType(events, 'usage')[0]
+    expect(usage?.turn).toMatchObject({ inputTokens: 10, outputTokens: 5 })
+    expect(usage?.context).toBeUndefined()
+  })
+
+  it('压缩：sdk_status/compact_progress 开始，compact_boundary 完成并带 trigger/preTokens', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await harness.adapter.send('COMPACT', [])
+    const events = await collectUntil(iterator, event => event.type === 'turn_finished')
+
+    expect(byType(events, 'compaction')).toEqual([
+      { type: 'compaction', phase: 'started', trigger: 'auto' },
+      { type: 'compaction', phase: 'completed', trigger: 'manual', preTokens: 82000 },
+    ])
+    for (const event of byType(events, 'compaction')) {
+      expect(chatCompactionEventSchema.safeParse(event).success).toBe(true)
+    }
+  })
+
+  it('model_changed：system/init 模型信息出现/变化时发出', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await harness.adapter.send('MODEL', [])
+    const events = await collectUntil(
+      iterator,
+      event => event.type === 'model_changed' && event.model === 'group/flash',
+    )
+    const models = byType(events, 'model_changed').map(event => event.model)
+    expect(models).toContain('group/main')
+    expect(models).toContain('group/flash')
+    for (const event of byType(events, 'model_changed')) {
+      expect(chatModelChangedEventSchema.safeParse(event).success).toBe(true)
+    }
   })
 })

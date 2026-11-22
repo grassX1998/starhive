@@ -7,13 +7,27 @@ import type {
   ChatApprovalDecision,
   ChatApprovalKind,
   ChatAttachment,
+  ChatCatalogAgent,
+  ChatCatalogCommand,
+  ChatCatalogFeature,
+  ChatCatalogMcp,
+  ChatCatalogSkill,
   ChatEngine,
   ChatMode,
+  ChatTodoItem,
+  ChatToolDetail,
   ChatToolStatus,
+  ChatUsageState,
 } from '@starhive/protocol'
 
 import { AsyncQueue } from '../async-queue.js'
-import type { AdapterEvent, EngineAdapter, EngineStartOptions, EngineRuntime } from '../contracts.js'
+import type {
+  AdapterCatalog,
+  AdapterEvent,
+  EngineAdapter,
+  EngineStartOptions,
+  EngineRuntime,
+} from '../contracts.js'
 
 /**
  * W3 Claude Code 引擎适配器。
@@ -34,6 +48,21 @@ const INTERRUPT_TIMEOUT_MS = 2_000
 const CLOSE_TIMEOUT_MS = 1_500
 /** stderr 只保留尾部，避免无限增长。 */
 const STDERR_LIMIT = 8_192
+/** 轮末取上下文用量；失败/超时只降级为单轮用量，不阻塞结束本轮。 */
+const CONTEXT_USAGE_TIMEOUT_MS = 1_500
+/** tool_call.detail 内文本字段的有界长度（schema 上限更大，这里只保留可展示的部分）。 */
+const TOOL_DETAIL_TEXT_LIMIT = 4_000
+
+/** 本适配器第一批实际支持的能力；toolOutput（后台任务尾部）未实现，不声明。 */
+const CLAUDE_CATALOG_FEATURES: ChatCatalogFeature[] = [
+  'usage',
+  'todo',
+  'compaction',
+  'reasoningEnd',
+  'subagents',
+  'mcpStatus',
+  'skills',
+]
 
 type SpawnLike = (
   command: string,
@@ -46,6 +75,8 @@ export interface ClaudeAdapterOptions {
   env?: NodeJS.ProcessEnv
   /** 测试注入的 spawn；默认 node:child_process.spawn。 */
   spawn?: SpawnLike
+  /** 轮末 `get_context_usage` 超时；超时只降级为单轮用量（测试注入用）。 */
+  contextUsageTimeoutMs?: number
 }
 
 interface ActiveTurn {
@@ -67,6 +98,29 @@ interface ApprovalDescription {
   summary: string
   target?: string
   command?: string
+}
+
+interface ControlWaiter {
+  resolve(response: Record<string, unknown> | undefined): void
+  timer: NodeJS.Timeout
+}
+
+/** 解析后的命令条目；构建 catalog 时再决定 source。 */
+interface CommandEntry {
+  name: string
+  description?: string
+  argumentHint?: string
+  builtin?: boolean
+}
+
+interface ThinkingBlock {
+  id: string
+  startedAt: number
+}
+
+interface ToolDetail {
+  kind?: string
+  detail?: ChatToolDetail
 }
 
 export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): EngineAdapter {
@@ -99,11 +153,38 @@ class ClaudeEngineAdapter implements EngineAdapter {
 
   private readonly toolNames = new Map<string, string>()
   private readonly toolInputs = new Map<string, unknown>()
+  private readonly toolParents = new Map<string, string>()
+  private readonly toolStartedAt = new Map<string, number>()
   private readonly pendingApprovals = new Map<string, PendingApproval>()
   private readonly sessionAllowed = new Set<string>()
 
+  /** chat.v3：目录与状态展示的本地缓存。 */
+  private readonly commandEntries = new Map<string, CommandEntry>()
+  private readonly terminalCommands = new Set<string>()
+  private readonly agentEntries = new Map<string, ChatCatalogAgent>()
+  private readonly skillSources = new Map<string, ChatCatalogSkill['source']>()
+  private skillNames: string[] = []
+  private mcpServers: ChatCatalogMcp[] = []
+  private currentModel: string | undefined
+  private lastCatalogJson = ''
+  private mcpStatusRequested = false
+
+  /** chat.v3：思考块（按 content block index 归属）。 */
+  private readonly thinkingBlocks = new Map<number, ThinkingBlock>()
+  private thinkingCounter = 0
+
+  /** chat.v3：压缩状态。 */
+  private compactionActive = false
+  private compactionTrigger: 'auto' | 'manual' = 'auto'
+  private manualCompactionPending = false
+
+  private readonly controlWaiters = new Map<string, ControlWaiter>()
+  private readonly contextUsageTimeoutMs: number
+  private resultChain: Promise<void> = Promise.resolve()
+
   constructor(options: ClaudeAdapterOptions) {
     this.baseEnv = options.env ?? process.env
+    this.contextUsageTimeoutMs = options.contextUsageTimeoutMs ?? CONTEXT_USAGE_TIMEOUT_MS
     this.spawnImpl =
       options.spawn ??
       ((command, args, spawnOptions) =>
@@ -158,10 +239,18 @@ class ClaudeEngineAdapter implements EngineAdapter {
     return this.queue.iterator()
   }
 
+  /** chat.v3 只读 catalog：返回已从 initialize / system/init / commands_changed / mcp_status 收集的片段。 */
+  async catalog(): Promise<AdapterCatalog> {
+    return this.buildCatalog()
+  }
+
   async send(text: string, attachments: ChatAttachment[]): Promise<void> {
     if (this.closed) throw new Error('claude adapter is closed')
     if (this.child === null) throw new Error('claude adapter is not started')
     if (this.activeTurn !== null) throw new Error('claude adapter already has an active turn')
+
+    // 手动 /compact 仍按普通文本发出；这里只记录触发来源，供压缩 started 事件标注。
+    if (text.trim().toLowerCase().startsWith('/compact')) this.manualCompactionPending = true
 
     // 图片以 base64 content block 内联（stream-json 的 user message 即 Anthropic MessageParam）。
     const images = await readImageBlocks(attachments)
@@ -262,6 +351,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.closing = true
     this.closed = true
     this.clearInterruptTimer()
+    this.resolveControlWaiters()
     if (this.abortSignal !== undefined) {
       this.abortSignal.removeEventListener('abort', this.onAbort)
       this.abortSignal = undefined
@@ -335,6 +425,8 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private finishExit(code: number | null): void {
     this.activeTurn = null
     this.pendingApprovals.clear()
+    this.flushThinkingBlocks()
+    this.resolveControlWaiters()
     if (!this.exitedSent) {
       this.exitedSent = true
       this.emit({ type: 'exited', code })
@@ -355,7 +447,15 @@ class ClaudeEngineAdapter implements EngineAdapter {
 
     const type = frame['type']
     if (type === 'system') {
-      if (frame['subtype'] === 'init') this.noteSession(frame['session_id'])
+      this.handleSystemFrame(frame)
+      return
+    }
+    if (type === 'sdk_status') {
+      this.handleStatusFrame(frame['status'], frame['metadata'])
+      return
+    }
+    if (type === 'compact_progress') {
+      this.handleCompactProgress(frame['event'])
       return
     }
     if (type === 'stream_event') {
@@ -363,15 +463,19 @@ class ClaudeEngineAdapter implements EngineAdapter {
       return
     }
     if (type === 'assistant') {
-      this.handleAssistant(frame['message'])
+      this.handleAssistant(frame)
       return
     }
     if (type === 'user') {
-      this.handleToolResults(frame['message'])
+      this.handleToolResults(frame)
       return
     }
     if (type === 'result') {
-      this.handleResult(frame)
+      this.resultChain = this.resultChain
+        .then(() => this.handleResult(frame))
+        .catch(error => {
+          this.emit({ type: 'error', kind: 'internal', message: this.redact(errorMessage(error)) })
+        })
       return
     }
     if (type === 'control_request') {
@@ -390,6 +494,29 @@ class ClaudeEngineAdapter implements EngineAdapter {
     }
   }
 
+  /** `system` 帧：init / commands_changed / compact_boundary / status 参与 v3 catalog 与状态。 */
+  private handleSystemFrame(frame: Record<string, unknown>): void {
+    const subtype = frame['subtype']
+    if (subtype === 'init') {
+      this.noteSession(frame['session_id'])
+      this.handleSystemInit(frame)
+      return
+    }
+    if (subtype === 'commands_changed') {
+      this.handleCommandsChanged(frame)
+      return
+    }
+    if (subtype === 'compact_boundary') {
+      this.handleCompactBoundary(frame)
+      return
+    }
+    if (subtype === 'status') {
+      this.handleStatusFrame(frame['status'], frame['metadata'])
+      return
+    }
+    this.noteSession(frame['session_id'])
+  }
+
   private noteSession(value: unknown): void {
     if (typeof value !== 'string' || value.length === 0) return
     if (value === this.sessionId) return
@@ -399,7 +526,20 @@ class ClaudeEngineAdapter implements EngineAdapter {
 
   private handleStreamEvent(event: unknown): void {
     if (!isObject(event)) return
-    if (event['type'] !== 'content_block_delta') return
+    const eventType = event['type']
+    if (eventType === 'content_block_start') {
+      this.startThinkingBlock(event)
+      return
+    }
+    if (eventType === 'content_block_stop') {
+      this.stopThinkingBlock(event['index'])
+      return
+    }
+    if (eventType === 'message_stop') {
+      this.flushThinkingBlocks()
+      return
+    }
+    if (eventType !== 'content_block_delta') return
     const delta = event['delta']
     if (!isObject(delta)) return
     const deltaType = delta['type']
@@ -412,17 +552,124 @@ class ClaudeEngineAdapter implements EngineAdapter {
       // 真实帧（2.1.330）正文在 delta.thinking；text 仅兼容旧的假形状/旧版本。
       const thinking = typeof delta['thinking'] === 'string' ? delta['thinking'] : delta['text']
       if (typeof thinking === 'string' && thinking.length > 0) {
-        this.emit({ type: 'reasoning_delta', text: thinking })
+        const block = this.ensureThinkingBlock(event['index'])
+        this.emit({ type: 'reasoning_delta', text: thinking, blockId: block.id })
       }
       return
     }
     // signature_delta 等只补充块元数据，不产生正文增量。
   }
 
-  private handleAssistant(message: unknown): void {
+  private startThinkingBlock(event: Record<string, unknown>): void {
+    const block = event['content_block']
+    if (!isObject(block) || block['type'] !== 'thinking') return
+    const index = blockIndex(event['index'])
+    if (index === undefined) return
+    if (!this.thinkingBlocks.has(index)) {
+      this.thinkingBlocks.set(index, this.newThinkingBlock())
+    }
+  }
+
+  private ensureThinkingBlock(index: unknown): ThinkingBlock {
+    const key = blockIndex(index) ?? -1
+    let block = this.thinkingBlocks.get(key)
+    if (block === undefined) {
+      block = this.newThinkingBlock()
+      this.thinkingBlocks.set(key, block)
+    }
+    return block
+  }
+
+  private stopThinkingBlock(index: unknown): void {
+    const key = blockIndex(index)
+    if (key === undefined) return
+    const block = this.thinkingBlocks.get(key)
+    if (block === undefined) return
+    this.thinkingBlocks.delete(key)
+    this.emitThinkingEnd(block)
+  }
+
+  private newThinkingBlock(): ThinkingBlock {
+    this.thinkingCounter += 1
+    return { id: `think-${this.thinkingCounter}`, startedAt: Date.now() }
+  }
+
+  private emitThinkingEnd(block: ThinkingBlock): void {
+    this.emit({
+      type: 'reasoning_end',
+      blockId: block.id,
+      durationMs: elapsedMs(block.startedAt),
+    })
+  }
+
+  /** 消息结束/退出时兜底关闭所有未收到 content_block_stop 的思考块。 */
+  private flushThinkingBlocks(): void {
+    const blocks = [...this.thinkingBlocks.values()]
+    this.thinkingBlocks.clear()
+    for (const block of blocks) this.emitThinkingEnd(block)
+  }
+
+  private handleSystemInit(frame: Record<string, unknown>): void {
+    this.setTerminalCommands(frame['terminal_slash_commands'])
+    const slashCommands = stringArray(frame['slash_commands'])
+    if (slashCommands.length > 0) this.mergeCommandNames(slashCommands)
+    this.applyModel(frame['model'])
+    const skills = stringArray(frame['skills'])
+    if (skills.length > 0) this.setSkillNames(skills)
+    this.mergeAgentNames(stringArray(frame['agents']))
+    this.emitCatalog()
+  }
+
+  private handleCommandsChanged(frame: Record<string, unknown>): void {
+    const commands = frame['commands']
+    if (Array.isArray(commands)) this.setRichCommands(commands)
+    this.emitCatalog()
+  }
+
+  private handleStatusFrame(status: unknown, metadata: unknown): void {
+    if (status === 'compacting') {
+      this.startCompaction()
+      return
+    }
+    if (status === null && isObject(metadata) && metadata['compactResult'] === 'failed') {
+      this.compactionActive = false
+      this.emit({ type: 'compaction', phase: 'failed', trigger: this.compactionTrigger })
+    }
+  }
+
+  private handleCompactProgress(event: unknown): void {
+    if (!isObject(event)) return
+    if (event['type'] === 'compact_start') this.startCompaction()
+  }
+
+  private startCompaction(): void {
+    if (this.compactionActive) return
+    this.compactionActive = true
+    this.compactionTrigger = this.manualCompactionPending ? 'manual' : 'auto'
+    this.manualCompactionPending = false
+    this.emit({ type: 'compaction', phase: 'started', trigger: this.compactionTrigger })
+  }
+
+  private handleCompactBoundary(frame: Record<string, unknown>): void {
+    const metadata = isObject(frame['compact_metadata']) ? frame['compact_metadata'] : {}
+    const trigger = metadata['trigger'] === 'manual' ? 'manual' : 'auto'
+    const preTokens = nonNegativeInt(metadata['pre_tokens'])
+    this.compactionActive = false
+    this.compactionTrigger = trigger
+    this.emit({
+      type: 'compaction',
+      phase: 'completed',
+      trigger,
+      ...(preTokens !== undefined ? { preTokens } : {}),
+    })
+  }
+
+  private handleAssistant(frame: Record<string, unknown>): void {
+    const message = frame['message']
     if (!isObject(message)) return
     const content = message['content']
     if (!Array.isArray(content)) return
+    const parentId = parentToolUseId(frame)
     for (const block of content) {
       if (!isObject(block) || block['type'] !== 'tool_use') continue
       const id = block['id']
@@ -431,6 +678,9 @@ class ClaudeEngineAdapter implements EngineAdapter {
       const input = isObject(block['input']) ? block['input'] : {}
       this.toolNames.set(id, name)
       this.toolInputs.set(id, input)
+      this.toolStartedAt.set(id, Date.now())
+      if (parentId !== undefined) this.toolParents.set(id, parentId)
+      const described = describeTool(name, input)
       this.emit({
         type: 'tool_call',
         id,
@@ -438,23 +688,34 @@ class ClaudeEngineAdapter implements EngineAdapter {
         status: 'started',
         summary: summarizeToolCall(name, input),
         input: stringifyTruncated(input),
+        ...(described.kind !== undefined ? { kind: described.kind } : {}),
+        ...(described.detail !== undefined ? { detail: described.detail } : {}),
+        ...(parentId !== undefined ? { parentId } : {}),
       })
+      if (name === 'TodoWrite') this.applyTodo(input)
     }
   }
 
-  private handleToolResults(message: unknown): void {
+  private handleToolResults(frame: Record<string, unknown>): void {
+    const message = frame['message']
     if (!isObject(message)) return
     const content = message['content']
     if (!Array.isArray(content)) return
+    const frameParent = parentToolUseId(frame)
     for (const block of content) {
       if (!isObject(block) || block['type'] !== 'tool_result') continue
       const toolUseId = block['tool_use_id']
       if (typeof toolUseId !== 'string') continue
       const name = this.toolNames.get(toolUseId) ?? 'tool'
       const input = this.toolInputs.get(toolUseId)
+      const parentId = this.toolParents.get(toolUseId) ?? frameParent
+      const startedAt = this.toolStartedAt.get(toolUseId)
       const failed = block['is_error'] === true
       const status: ChatToolStatus = failed ? 'failed' : 'succeeded'
       const output = contentToText(block['content'])
+      const described =
+        input !== undefined && isObject(input) ? describeTool(name, input) : {}
+      const durationMs = startedAt !== undefined ? elapsedMs(startedAt) : undefined
       this.emit({
         type: 'tool_call',
         id: toolUseId,
@@ -464,7 +725,12 @@ class ClaudeEngineAdapter implements EngineAdapter {
           input !== undefined && isObject(input)
             ? summarizeToolCall(name, input)
             : summarizeToolResult(name, failed),
-        ...(output.length > 0 ? { output: truncate(output, 4_000) } : {}),
+        // 完整输出交给 host；超过内联阈值时 host 会存 blob 并只留预览。
+        ...(output.length > 0 ? { output } : {}),
+        ...(described.kind !== undefined ? { kind: described.kind } : {}),
+        ...(described.detail !== undefined ? { detail: described.detail } : {}),
+        ...(parentId !== undefined ? { parentId } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
       })
       if (!failed) {
         const diff = computeFileDiff(name, input)
@@ -472,7 +738,25 @@ class ClaudeEngineAdapter implements EngineAdapter {
       }
       this.toolNames.delete(toolUseId)
       this.toolInputs.delete(toolUseId)
+      this.toolParents.delete(toolUseId)
+      this.toolStartedAt.delete(toolUseId)
     }
+  }
+
+  private applyTodo(input: Record<string, unknown>): void {
+    const todos = input['todos']
+    if (!Array.isArray(todos)) return
+    const items: ChatTodoItem[] = []
+    for (const raw of todos.slice(0, 200)) {
+      if (!isObject(raw)) continue
+      const text = stringField(raw, 'content') ?? stringField(raw, 'text')
+      if (text === undefined) continue
+      items.push({
+        text: text.slice(0, 4_000),
+        status: todoStatus(raw['status']),
+      })
+    }
+    if (items.length > 0) this.emit({ type: 'todo', items })
   }
 
   private handleControlRequest(frame: Record<string, unknown>): void {
@@ -529,19 +813,110 @@ class ClaudeEngineAdapter implements EngineAdapter {
     if (typeof requestId !== 'string') return
     const kind = this.controlRequests.get(requestId)
     this.controlRequests.delete(requestId)
-    if (response['subtype'] !== 'error') return
-    const error = response['error']
-    const message = typeof error === 'string' ? error : stringifyTruncated(error)
+    const waiter = this.controlWaiters.get(requestId)
+    if (waiter !== undefined) {
+      this.controlWaiters.delete(requestId)
+      clearTimeout(waiter.timer)
+      waiter.resolve(
+        response['subtype'] === 'error'
+          ? undefined
+          : isObject(response['response'])
+            ? response['response']
+            : {},
+      )
+    }
+    if (response['subtype'] === 'error') {
+      const error = response['error']
+      const message = typeof error === 'string' ? error : stringifyTruncated(error)
+      if (kind === 'initialize') {
+        this.emit({
+          type: 'error',
+          kind: 'unsupported',
+          message: this.redact(message.length > 0 ? message : '引擎不支持 initialize 控制请求'),
+        })
+      }
+      return
+    }
+    const payload = isObject(response['response']) ? response['response'] : {}
     if (kind === 'initialize') {
-      this.emit({
-        type: 'error',
-        kind: 'unsupported',
-        message: this.redact(message.length > 0 ? message : '引擎不支持 initialize 控制请求'),
-      })
+      this.applyInitialize(payload)
+      return
+    }
+    if (kind === 'mcp_status') {
+      if (this.applyMcpStatus(payload)) this.emitCatalog()
     }
   }
 
-  private handleResult(frame: Record<string, unknown>): void {
+  private applyInitialize(payload: Record<string, unknown>): void {
+    const commands = payload['commands']
+    if (Array.isArray(commands)) this.setRichCommands(commands)
+    const agents = payload['agents']
+    if (Array.isArray(agents)) this.mergeAgentObjects(agents)
+    this.emitCatalog()
+    this.requestMcpStatus()
+  }
+
+  private requestMcpStatus(): void {
+    if (this.mcpStatusRequested || this.closed || this.child === null) return
+    this.mcpStatusRequested = true
+    try {
+      this.registerControlRequest(
+        'mcp_status',
+        this.writeControlRequest({ subtype: 'mcp_status' }),
+      )
+    } catch {
+      // 进程已退出：catalog 保持在 initialize 收集到的部分，不影响对话。
+    }
+  }
+
+  private async fetchContextUsage(): Promise<ChatUsageState['context'] | undefined> {
+    if (this.closed || this.exitedSent || this.child === null) return undefined
+    let requestId: string
+    try {
+      requestId = this.writeControlRequest({
+        subtype: 'get_context_usage',
+        detail: 'summary',
+      })
+    } catch {
+      return undefined
+    }
+    this.controlRequests.set(requestId, 'get_context_usage')
+    const payload = await this.awaitControlResponse(requestId, this.contextUsageTimeoutMs)
+    if (payload === undefined) return undefined
+    this.applyModel(payload['model'])
+    this.enrichSkills(payload['skills'])
+    const usedTokens = nonNegativeInt(payload['totalTokens'])
+    if (usedTokens === undefined) return undefined
+    const limitTokens = positiveInt(payload['maxTokens'])
+    return {
+      usedTokens,
+      ...(limitTokens !== undefined ? { limitTokens } : {}),
+    }
+  }
+
+  private awaitControlResponse(
+    requestId: string,
+    timeoutMs: number,
+  ): Promise<Record<string, unknown> | undefined> {
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        this.controlWaiters.delete(requestId)
+        resolve(undefined)
+      }, timeoutMs)
+      timer.unref?.()
+      this.controlWaiters.set(requestId, { resolve, timer })
+    })
+  }
+
+  private resolveControlWaiters(): void {
+    for (const waiter of this.controlWaiters.values()) {
+      clearTimeout(waiter.timer)
+      waiter.resolve(undefined)
+    }
+    this.controlWaiters.clear()
+  }
+
+  private async handleResult(frame: Record<string, unknown>): Promise<void> {
     const isError = frame['is_error'] === true
     const rawText = typeof frame['result'] === 'string' ? frame['result'] : undefined
     const interruptedBeforeResult = this.interruptRequested
@@ -556,11 +931,18 @@ class ClaudeEngineAdapter implements EngineAdapter {
     if (rawText !== undefined && rawText.length > 0) {
       this.emit({ type: 'assistant_message', text: rawText })
     }
+    this.flushThinkingBlocks()
 
     const turn = this.activeTurn
-    this.activeTurn = null
     const interrupted = this.interruptRequested
+    // 轮末取一次上下文用量；失败/超时只降级为单轮用量，不打断本轮结束。
+    const context = await this.fetchContextUsage()
+    const usage = this.buildUsageState(frame, context)
+    if (usage !== undefined) this.emit({ type: 'usage', ...usage })
+
+    this.activeTurn = null
     this.interruptRequested = false
+    this.manualCompactionPending = false
     this.clearInterruptTimer()
     if (turn === null) return
     this.emit({
@@ -569,6 +951,224 @@ class ClaudeEngineAdapter implements EngineAdapter {
       state: interrupted ? 'interrupted' : isError ? 'failed' : 'completed',
       ...(interrupted ? { reason: 'user_interrupt' as const } : {}),
     })
+  }
+
+  private buildUsageState(
+    frame: Record<string, unknown>,
+    context: ChatUsageState['context'] | undefined,
+  ): ChatUsageState | undefined {
+    const rawUsage = isObject(frame['usage']) ? frame['usage'] : undefined
+    let turn: ChatUsageState['turn'] | undefined
+    if (rawUsage !== undefined) {
+      const inputTokens = nonNegativeInt(rawUsage['input_tokens'])
+      const outputTokens = nonNegativeInt(rawUsage['output_tokens'])
+      const thinking = thinkingTokens(rawUsage)
+      const cacheReadTokens = nonNegativeInt(rawUsage['cache_read_input_tokens'])
+      const cacheWrite = cacheWriteTokens(rawUsage)
+      turn = {
+        ...(inputTokens !== undefined ? { inputTokens } : {}),
+        ...(outputTokens !== undefined ? { outputTokens } : {}),
+        ...(thinking !== undefined ? { thinkingTokens: thinking } : {}),
+        ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+        ...(cacheWrite !== undefined ? { cacheWriteTokens: cacheWrite } : {}),
+      }
+      if (Object.keys(turn).length === 0) turn = undefined
+    }
+    const total =
+      turn === undefined
+        ? undefined
+        : sumTokens([
+            turn.inputTokens,
+            turn.outputTokens,
+            turn.cacheReadTokens,
+            turn.cacheWriteTokens,
+          ])
+    const costUsd = nonNegativeNumber(frame['total_cost_usd'])
+    const state: ChatUsageState = {
+      ...(turn !== undefined
+        ? { turn: { ...turn, ...(total !== undefined ? { totalTokens: total } : {}) } }
+        : {}),
+      ...(context !== undefined ? { context } : {}),
+      ...(costUsd !== undefined ? { costUsd } : {}),
+      ...(this.currentModel !== undefined ? { model: this.currentModel } : {}),
+    }
+    return Object.keys(state).length > 0 ? state : undefined
+  }
+
+  // -------------------------------------------------------------------------
+  // chat.v3 目录（V6/V8）
+  // -------------------------------------------------------------------------
+
+  private buildCatalog(): AdapterCatalog {
+    const skills: ChatCatalogSkill[] = this.skillNames
+      .map(name => {
+        const command = this.commandEntries.get(name)
+        const source = this.skillSources.get(name)
+        return {
+          name: name.slice(0, 128),
+          ...(command?.description !== undefined
+            ? { description: command.description.slice(0, 2_000) }
+            : {}),
+          ...(source !== undefined ? { source } : {}),
+        }
+      })
+      .slice(0, 256)
+    const skillNames = new Set(skills.map(skill => skill.name))
+    const commands: ChatCatalogCommand[] = []
+    for (const entry of this.commandEntries.values()) {
+      if (this.terminalCommands.has(entry.name.toLowerCase())) continue
+      commands.push({
+        name: entry.name.slice(0, 128),
+        ...(entry.description !== undefined
+          ? { description: entry.description.slice(0, 2_000) }
+          : {}),
+        ...(entry.argumentHint !== undefined ? { args: entry.argumentHint.slice(0, 2_000) } : {}),
+        ...(entry.builtin === true
+          ? { source: 'builtin' as const }
+          : skillNames.has(entry.name)
+            ? { source: 'skill' as const }
+            : {}),
+      })
+    }
+    return {
+      features: CLAUDE_CATALOG_FEATURES,
+      commands: commands.slice(0, 256),
+      ...(this.currentModel !== undefined
+        ? { current: { model: this.currentModel.slice(0, 200) } }
+        : {}),
+      agents: [...this.agentEntries.values()].slice(0, 256),
+      skills,
+      mcp: this.mcpServers.slice(0, 256),
+    }
+  }
+
+  private emitCatalog(): void {
+    const catalog = this.buildCatalog()
+    const json = JSON.stringify(catalog)
+    if (json === this.lastCatalogJson) return
+    this.lastCatalogJson = json
+    this.emit({ type: 'catalog', catalog })
+  }
+
+  private setTerminalCommands(value: unknown): void {
+    const names = stringArray(value)
+    if (names.length === 0) return
+    this.terminalCommands.clear()
+    for (const name of names) this.terminalCommands.add(name.toLowerCase())
+  }
+
+  private setRichCommands(commands: unknown[]): void {
+    this.commandEntries.clear()
+    for (const raw of commands) {
+      if (!isObject(raw)) continue
+      const name = stringField(raw, 'name')
+      if (name === undefined) continue
+      this.commandEntries.set(name, {
+        name,
+        ...(stringField(raw, 'description') !== undefined
+          ? { description: stringField(raw, 'description')! }
+          : {}),
+        ...(stringField(raw, 'argumentHint') !== undefined
+          ? { argumentHint: stringField(raw, 'argumentHint')! }
+          : {}),
+        ...(raw['builtin'] === true ? { builtin: true } : {}),
+      })
+    }
+  }
+
+  private mergeCommandNames(names: string[]): void {
+    for (const name of names) {
+      if (name.length === 0 || this.commandEntries.has(name)) continue
+      this.commandEntries.set(name, { name })
+    }
+  }
+
+  private setSkillNames(names: string[]): void {
+    const next: string[] = []
+    const seen = new Set<string>()
+    for (const name of names) {
+      if (name.length === 0 || seen.has(name)) continue
+      seen.add(name)
+      next.push(name)
+    }
+    this.skillNames = next
+  }
+
+  private mergeAgentObjects(agents: unknown[]): void {
+    for (const raw of agents) {
+      if (!isObject(raw)) continue
+      const name = stringField(raw, 'name')
+      if (name === undefined) continue
+      this.agentEntries.set(name, {
+        name: name.slice(0, 128),
+        ...(stringField(raw, 'description') !== undefined
+          ? { description: stringField(raw, 'description')!.slice(0, 2_000) }
+          : {}),
+      })
+    }
+  }
+
+  private mergeAgentNames(names: string[]): void {
+    for (const name of names) {
+      if (name.length === 0 || this.agentEntries.has(name)) continue
+      this.agentEntries.set(name, { name: name.slice(0, 128) })
+    }
+  }
+
+  private applyModel(value: unknown): void {
+    if (typeof value !== 'string' || value.length === 0 || value === '*') return
+    const model = value.slice(0, 200)
+    if (model === this.currentModel) return
+    this.currentModel = model
+    this.emit({ type: 'model_changed', model })
+  }
+
+  private enrichSkills(value: unknown): void {
+    if (!isObject(value) || !Array.isArray(value['skillFrontmatter'])) return
+    let changed = false
+    for (const raw of value['skillFrontmatter']) {
+      if (!isObject(raw)) continue
+      const name = stringField(raw, 'name')
+      if (name === undefined) continue
+      const rawSource = stringField(raw, 'source')
+      if (rawSource === undefined) continue
+      const source: ChatCatalogSkill['source'] = rawSource === 'built-in' ? 'global' : 'device'
+      if (this.skillSources.get(name) === source) continue
+      this.skillSources.set(name, source)
+      changed = true
+    }
+    if (changed) this.emitCatalog()
+  }
+
+  /** 返回 MCP 列表是否变化。needs-auth 不公布：映射为 failed 并说明不支持 OAuth。 */
+  private applyMcpStatus(payload: Record<string, unknown>): boolean {
+    const rows = payload['mcpServers']
+    if (!Array.isArray(rows)) return false
+    const next: ChatCatalogMcp[] = []
+    for (const raw of rows) {
+      if (!isObject(raw)) continue
+      const name = stringField(raw, 'name')
+      if (name === undefined) continue
+      const rawStatus = raw['status']
+      const state = mcpState(rawStatus)
+      if (state === undefined) continue
+      const tools = mcpToolCount(raw)
+      const rawError = stringField(raw, 'error')
+      const error =
+        rawStatus === 'needs-auth'
+          ? `不支持 OAuth 认证${rawError !== undefined ? `：${rawError}` : ''}`
+          : rawError
+      next.push({
+        name: name.slice(0, 128),
+        state,
+        ...(tools !== undefined ? { tools } : {}),
+        ...(error !== undefined ? { error: error.slice(0, 4_000) } : {}),
+      })
+    }
+    const json = JSON.stringify(next)
+    if (json === JSON.stringify(this.mcpServers)) return false
+    this.mcpServers = next
+    return true
   }
 
   // -------------------------------------------------------------------------
@@ -696,6 +1296,173 @@ function controlResponseFrame(
     type: 'control_response',
     response: { subtype: 'success', request_id: requestId, response },
   }
+}
+
+/** 把工具名与输入映射成 v3 的 kind / detail（必须符合 chatToolDetailSchema）。 */
+function describeTool(name: string, input: Record<string, unknown>): ToolDetail {
+  const path = stringField(input, 'file_path') ?? stringField(input, 'notebook_path')
+  if (name === 'Bash') {
+    const command = stringField(input, 'command')
+    if (command === undefined) return { kind: 'shell' }
+    const cwd = stringField(input, 'cwd')
+    return {
+      kind: 'shell',
+      detail: {
+        command: truncate(command, TOOL_DETAIL_TEXT_LIMIT),
+        ...(cwd !== undefined ? { cwd } : {}),
+      },
+    }
+  }
+  if (name === 'Read') {
+    return path !== undefined ? { kind: 'read', detail: { path } } : { kind: 'read' }
+  }
+  if (name === 'Write' || name === 'Edit' || name === 'MultiEdit' || name === 'NotebookEdit') {
+    const kind = name === 'Write' ? 'write' : 'edit'
+    if (path === undefined) return { kind }
+    const diff = computeFileDiff(name, input)
+    return {
+      kind,
+      detail: {
+        path,
+        ...(diff !== undefined ? { added: diff.added, removed: diff.removed } : {}),
+      },
+    }
+  }
+  if (name === 'Grep' || name === 'Glob') {
+    const pattern = stringField(input, 'pattern')
+    return pattern !== undefined
+      ? { kind: 'search', detail: { pattern: truncate(pattern, TOOL_DETAIL_TEXT_LIMIT) } }
+      : { kind: 'search' }
+  }
+  if (name === 'WebSearch') {
+    const query = stringField(input, 'query')
+    return query !== undefined
+      ? { kind: 'search', detail: { pattern: truncate(query, TOOL_DETAIL_TEXT_LIMIT) } }
+      : { kind: 'search' }
+  }
+  if (name === 'WebFetch') {
+    const url = stringField(input, 'url')
+    return url !== undefined
+      ? { kind: 'web', detail: { url: url.slice(0, 4_096) } }
+      : { kind: 'web' }
+  }
+  if (name === 'Task' || name === 'Agent') {
+    const description = stringField(input, 'description')
+    if (description === undefined) return { kind: 'task' }
+    const subagentType = stringField(input, 'subagent_type') ?? stringField(input, 'subagentType')
+    return {
+      kind: 'task',
+      detail: {
+        description: truncate(description, TOOL_DETAIL_TEXT_LIMIT),
+        ...(subagentType !== undefined && subagentType.length <= 128 ? { subagentType } : {}),
+      },
+    }
+  }
+  return {}
+}
+
+function parentToolUseId(frame: Record<string, unknown>): string | undefined {
+  const value = frame['parent_tool_use_id']
+  if (typeof value !== 'string' || value.length === 0 || value.length > 128) return undefined
+  return value
+}
+
+function blockIndex(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined
+}
+
+function elapsedMs(startedAt: number): number {
+  return Math.max(0, Math.round(Date.now() - startedAt))
+}
+
+function nonNegativeInt(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined
+  return Math.trunc(value)
+}
+
+function positiveInt(value: unknown): number | undefined {
+  const parsed = nonNegativeInt(value)
+  return parsed !== undefined && parsed > 0 ? parsed : undefined
+}
+
+function nonNegativeNumber(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined
+  return value
+}
+
+function sumTokens(values: Array<number | undefined>): number | undefined {
+  let total = 0
+  let seen = false
+  for (const value of values) {
+    if (value === undefined) continue
+    total += value
+    seen = true
+  }
+  return seen ? total : undefined
+}
+
+function thinkingTokens(usage: Record<string, unknown>): number | undefined {
+  const details = isObject(usage['output_tokens_details']) ? usage['output_tokens_details'] : undefined
+  return (
+    (details !== undefined ? nonNegativeInt(details['thinking_tokens']) : undefined) ??
+    nonNegativeInt(usage['thinking_tokens'])
+  )
+}
+
+function cacheWriteTokens(usage: Record<string, unknown>): number | undefined {
+  const direct = nonNegativeInt(usage['cache_creation_input_tokens'])
+  if (direct !== undefined) return direct
+  const creation = isObject(usage['cache_creation']) ? usage['cache_creation'] : undefined
+  if (creation === undefined) return undefined
+  return sumTokens([
+    nonNegativeInt(creation['ephemeral_5m_input_tokens']),
+    nonNegativeInt(creation['ephemeral_1h_input_tokens']),
+  ])
+}
+
+function mcpState(value: unknown): ChatCatalogMcp['state'] | undefined {
+  switch (value) {
+    case 'connected':
+    case 'pending':
+    case 'failed':
+    case 'disabled':
+      return value
+    case 'needs-auth':
+      // 不做 OAuth：不对外公布 needs-auth，按 failed 展示并在 error 说明。
+      return 'failed'
+    default:
+      return undefined
+  }
+}
+
+function mcpToolCount(row: Record<string, unknown>): number | undefined {
+  const tools = row['tools']
+  if (Array.isArray(tools)) return tools.length
+  return nonNegativeInt(row['toolCount'])
+}
+
+function todoStatus(value: unknown): ChatTodoItem['status'] {
+  switch (value) {
+    case 'in_progress':
+      return 'in_progress'
+    case 'completed':
+      return 'completed'
+    case 'cancelled':
+    case 'canceled':
+      return 'cancelled'
+    default:
+      return 'pending'
+  }
+}
+
+function stringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : []
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 function buildArgs(options: EngineStartOptions, runtime: EngineRuntime): string[] {
@@ -923,7 +1690,16 @@ function contentToText(content: unknown): string {
       .filter(text => text.length > 0)
       .join('\n')
   }
-  return isObject(content) ? stringifyTruncated(content) : ''
+  return isObject(content) ? stringifyFull(content) : ''
+}
+
+/** 完整序列化（不截断）；超长时由 host 存 blob。 */
+function stringifyFull(value: unknown): string {
+  try {
+    return JSON.stringify(value, null, 2)
+  } catch {
+    return String(value)
+  }
 }
 
 function stringifyTruncated(value: unknown): string {
