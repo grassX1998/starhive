@@ -551,4 +551,48 @@ describe('chatStore：事件折叠', () => {
     expect(chatTitle(state)).toBe('第一行')
     expect(chatTitle(initial(makeSummary({ title: undefined })))).toBe(CHAT_UI.untitled)
   })
+
+  it('用户消息在后续轮次收到锚点或代际失效时原地更新 actions，不产生重复消息', () => {
+    let state = initial()
+    state = apply(state, 1, {
+      type: 'message',
+      message: {
+        role: 'user',
+        id: 'm1',
+        clientMessageId: 'c1',
+        text: 'PONG',
+        at: '2026-11-22T00:00:01.000Z',
+      },
+    })
+    state = apply(state, 2, textDelta('PONG'))
+    state = apply(state, 3, {
+      type: 'message',
+      message: {
+        role: 'user',
+        id: 'm1',
+        clientMessageId: 'c1',
+        text: 'PONG',
+        at: '2026-11-22T00:00:01.000Z',
+        actions: ['fork', 'revert'],
+      },
+    })
+    const users = state.items.filter(item => item.kind === 'user')
+    expect(users).toHaveLength(1)
+    expect(users[0]).toMatchObject({ id: 'm1', actions: ['fork', 'revert'] })
+
+    // 压缩后代际递增：收到不带 actions 的同 id 更新时清除旧 actions。
+    state = apply(state, 4, {
+      type: 'message',
+      message: {
+        role: 'user',
+        id: 'm1',
+        clientMessageId: 'c1',
+        text: 'PONG',
+        at: '2026-11-22T00:00:01.000Z',
+      },
+    })
+    const usersAfterCompact = state.items.filter(item => item.kind === 'user')
+    expect(usersAfterCompact).toHaveLength(1)
+    expect((usersAfterCompact[0] as { actions?: unknown }).actions).toBeUndefined()
+  })
 })
