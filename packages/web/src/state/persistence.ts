@@ -136,7 +136,7 @@ export type PersistedTab =
     }
 
 const SESSION_KINDS: readonly SessionKind[] = ['shell', 'codex', 'claude', 'opencode']
-const CHAT_ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
+const CHAT_ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode', 'agy']
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null

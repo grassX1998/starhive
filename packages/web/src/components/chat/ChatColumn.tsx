@@ -49,6 +49,7 @@ import type { PlanDecision } from './PlanCard'
 import type { ProposalDecision } from './ProposalCard'
 import type { BlobLoader } from './ToolBlobOutput'
 
+/** 新建对话的引擎选择器：暂只列托管引擎；agy 入口由 B3 以 `device.engines?.agy` 门控开放。 */
 const ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
 const LAST_ENGINE_KEY = 'starhive.chat.lastEngine'
 const READ_SEQ_KEY_PREFIX = 'starhive.chat.readSeq.'
@@ -81,6 +82,8 @@ type EngineState = 'ready' | 'installing' | 'failed' | 'missing'
 function engineState(device: DeviceSummary | undefined, engine: ChatEngine): EngineState {
   const status = device?.engines?.[engine]
   if (status !== undefined) return status.status
+  // 系统引擎（agy）没有上报即视为缺失（A4）；它不在 tools 里，不能退回工具判断。
+  if (engine === 'agy') return 'missing'
   // 旧 broker 没有 engines 字段：退回工具可用性判断。
   return sessionKindAvailable(device, engine) ? 'ready' : 'missing'
 }

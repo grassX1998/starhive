@@ -1,3 +1,4 @@
+import { MANAGED_ENGINES } from '@starhive/protocol'
 import type {
   AgentConfig,
   AgentConfigItemKind,
@@ -7,6 +8,7 @@ import type {
   DeviceOverride,
   EngineStatusMap,
   EngineUseMap,
+  ManagedEngine,
   McpServer,
   ModelEntry,
   Skill,
@@ -23,12 +25,17 @@ export type DeviceOverrideMode = 'inherit' | 'custom' | 'off'
  * `deviceOverrides[deviceId][itemKey].fields` 的字段补丁，未写的字段继续跟随全局。
  */
 
-export const ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
+/**
+ * Agent 配置按引擎 map 的键集合：只含托管引擎（A3）。系统引擎 agy 的开关在顶层
+ * `systemEngines`，不进入 engines / defaultModels / models / byEngine。
+ */
+export const ENGINES: readonly ManagedEngine[] = MANAGED_ENGINES
 
 export const ENGINE_LABEL: Record<ChatEngine, string> = {
   claude: 'Claude',
   codex: 'Codex',
   opencode: 'OpenCode',
+  agy: 'Antigravity',
 }
 
 /** 默认模型别名（与三个引擎文档里的通用叫法一致）。 */
@@ -266,7 +273,7 @@ export function withEngineToggle(
   config: AgentConfig,
   scope: Scope,
   key: string,
-  engine: ChatEngine,
+  engine: ManagedEngine,
   enabled: boolean,
   confirmed?: boolean,
 ): AgentConfig {
@@ -332,7 +339,7 @@ export function withInstructions(
 
 export function withInstructionEngineAppend(
   config: AgentConfig,
-  engine: ChatEngine,
+  engine: ManagedEngine,
   text: string,
 ): AgentConfig {
   const byEngine = { ...(config.instructions.byEngine ?? {}) }
@@ -353,7 +360,7 @@ export function withModelField(config: AgentConfig, field: string, value: unknow
 
 export function withDefaultModel(
   config: AgentConfig,
-  engine: ChatEngine,
+  engine: ManagedEngine,
   alias: string | undefined,
 ): AgentConfig {
   const defaultModels = { ...config.model.defaultModels }
@@ -365,7 +372,7 @@ export function withDefaultModel(
 /** agentConfig.v2：替换某个引擎的可选模型目录；空数组等价于删除该引擎的条目。 */
 export function withModelCatalog(
   config: AgentConfig,
-  engine: ChatEngine,
+  engine: ManagedEngine,
   entries: readonly ModelEntry[],
 ): AgentConfig {
   const models = { ...(config.model.models ?? {}) }

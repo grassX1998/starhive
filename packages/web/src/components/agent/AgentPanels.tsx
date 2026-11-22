@@ -2,12 +2,12 @@ import type {
   AgentConfig,
   AgentConfigSecretStatus,
   AgentConfigValue,
-  ChatEngine,
   DeviceOverride,
   DeviceSummary,
   EngineInstallPolicy,
   EngineStatusMap,
   EngineUseMap,
+  ManagedEngine,
   McpServer,
   McpTransport,
   ModelEntry,
@@ -117,9 +117,9 @@ export function compatFor(
   kind: 'skill' | 'mcp' | 'agent',
   item: AgentItem,
   override: DeviceOverride | undefined,
-): Record<ChatEngine, CompatView> {
+): Record<ManagedEngine, CompatView> {
   const merged = mergedItem(item, override)
-  const result = {} as Record<ChatEngine, CompatView>
+  const result = {} as Record<ManagedEngine, CompatView>
   for (const engine of ENGINES) {
     result[engine] = engineCompat(kind, merged, engine)
   }
@@ -636,7 +636,7 @@ export function ModelPanel(ctx: AgentPanelContext): ReactNode {
 export function InstructionsPanel(ctx: AgentPanelContext): ReactNode {
   const override = overrideOf(ctx, 'instructions')
   const mode = override?.mode ?? 'global'
-  const [tab, setTab] = useState<'common' | ChatEngine>('common')
+  const [tab, setTab] = useState<'common' | ManagedEngine>('common')
   const [showGlobal, setShowGlobal] = useState(false)
   const editable =
     ctx.canWrite &&
@@ -1595,7 +1595,7 @@ export function SubagentsPanel(ctx: AgentPanelContext): ReactNode {
 // 6. 引擎版本
 // ---------------------------------------------------------------------------
 
-function lockedVersion(engine: ChatEngine): string {
+function lockedVersion(engine: ManagedEngine): string {
   const entry = ENGINE_LOCK[engine]['linux-x64']
   return entry.version
 }
@@ -1648,7 +1648,7 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
     await Promise.all(ctx.devices.map(device => setPolicy(device.deviceId, on ? 'auto' : 'off')))
   }
 
-  const ensure = async (device: DeviceSummary, engine: ChatEngine): Promise<void> => {
+  const ensure = async (device: DeviceSummary, engine: ManagedEngine): Promise<void> => {
     const key = `${device.deviceId}:${engine}`
     setPending(current => ({ ...current, [key]: true }))
     try {
@@ -1665,7 +1665,7 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
     ? ctx.devices
     : ctx.devices.filter(device => device.deviceId === ctx.scope)
 
-  const cell = (device: DeviceSummary, engine: ChatEngine): ReactNode => {
+  const cell = (device: DeviceSummary, engine: ManagedEngine): ReactNode => {
     const policy = policies[device.deviceId] ?? 'auto'
     const status = (ctx.liveEngines[device.deviceId] ?? device.engines)?.[engine]
     if (device.engines === undefined && ctx.liveEngines[device.deviceId] === undefined) {
