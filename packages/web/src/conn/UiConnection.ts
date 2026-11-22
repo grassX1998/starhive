@@ -43,7 +43,7 @@ import { terminalKey } from '../state/terminalKey'
  *
  * 浏览器 WebSocket 不能自定义头，用查询参数 opt-in；未带时 gateway 投影成旧形状。
  */
-export const UI_FEATURES = 'chat.v2,agentConfig.v1,engines.v1'
+export const UI_FEATURES = 'chat.v2,agentConfig.v1,engines.v1,chat.images.v1'
 
 export type FsEntry = UiResBody<'fs.list'>['entries'][number]
 export type FsStat = UiResBody<'fs.stat'>
@@ -566,6 +566,15 @@ export class UiConnection {
 
   /** 按 512 KiB 分块拉取后一次性按 UTF-8 解码，跨块的多字节字符保持完整。 */
   async readFile(deviceId: string, path: string): Promise<{ content: string; totalSize: number }> {
+    const merged = await this.readFileBytes(deviceId, path)
+    return { content: new TextDecoder().decode(merged), totalSize: merged.byteLength }
+  }
+
+  /**
+   * 按 512 KiB 分块拉取原始字节。maxBytes 给出时读到超过上限即抛 BAD_REQUEST，
+   * 避免把意外的大文件整个拉进内存（如对话图片缩略图）。
+   */
+  async readFileBytes(deviceId: string, path: string, maxBytes?: number): Promise<Uint8Array> {
     const parts: Uint8Array[] = []
     let offset = 0
     for (;;) {
@@ -573,11 +582,13 @@ export class UiConnection {
       const bytes = base64ToBytes(chunk.data)
       parts.push(bytes)
       offset += bytes.byteLength
+      if (maxBytes !== undefined && offset > maxBytes) {
+        throw new ConnectionError('BAD_REQUEST', 'file is too large to read')
+      }
       if (chunk.eof) break
       if (bytes.byteLength === 0) break
     }
-    const merged = concatBytes(parts)
-    return { content: new TextDecoder().decode(merged), totalSize: merged.byteLength }
+    return concatBytes(parts)
   }
 
   /**
@@ -590,7 +601,16 @@ export class UiConnection {
     content: string,
     baseSha256: string | null,
   ): Promise<{ sha256: string; mtimeMs: number }> {
-    const bytes = new TextEncoder().encode(content)
+    return this.writeFileBytes(deviceId, path, new TextEncoder().encode(content), baseSha256)
+  }
+
+  /** 同 writeFile，但直接写原始字节（对话图片上传）；baseSha256 为 null 表示新建、已存在即 CONFLICT。 */
+  async writeFileBytes(
+    deviceId: string,
+    path: string,
+    bytes: Uint8Array,
+    baseSha256: string | null,
+  ): Promise<{ sha256: string; mtimeMs: number }> {
     if (bytes.byteLength > MAX_EDITABLE_FILE_BYTES) {
       throw new ConnectionError('BAD_REQUEST', 'file is too large to save')
     }

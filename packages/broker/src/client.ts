@@ -10,6 +10,7 @@ import {
   buildBrokerHeartbeatBody,
   buildBrokerHelloBody,
   decodeTerminalFrame,
+  downgradeChatEventImages,
   formatFeatureHeader,
   frameIdSchema,
   normalizePlatform,
@@ -476,7 +477,14 @@ export class BrokerClient {
                 logger: this.logger,
               }),
             sink: {
-              sendEvent: body => this.sendEvent('chat.event', body),
+              // 旧 gateway 未协商 chat.images.v1：图片附件降级为 file，避免其 strict 解析断连。
+              sendEvent: body =>
+                this.sendEvent(
+                  'chat.event',
+                  this.hasFeature('chat.images.v1')
+                    ? body
+                    : { ...body, event: downgradeChatEventImages(body.event) },
+                ),
               ...(this.onChatsChanged !== undefined
                 ? { onChatsChanged: this.onChatsChanged }
                 : {}),
@@ -545,7 +553,7 @@ export class BrokerClient {
     const features: BrokerFeature[] = []
     if (this.agentConfig !== null) features.push('agentConfig.v1')
     if (this.engines !== null) features.push('engines.v1')
-    if (this.chatSupported && this.chat !== null) features.push('chat.v2')
+    if (this.chatSupported && this.chat !== null) features.push('chat.v2', 'chat.images.v1')
     return features
   }
 

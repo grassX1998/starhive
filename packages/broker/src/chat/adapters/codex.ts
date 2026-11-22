@@ -182,7 +182,7 @@ class CodexEngineAdapter implements EngineAdapter {
     const settings = modeSettings(this.mode)
     const result = await this.request('turn/start', {
       threadId: this.threadId,
-      input: [{ type: 'text', text: formatUserInput(text, attachments) }],
+      input: buildUserInput(text, attachments),
       approvalPolicy: settings.approvalPolicy,
       sandboxPolicy: settings.sandboxPolicy,
     })
@@ -774,6 +774,22 @@ function modeSettings(mode: ChatMode): ModeSettings {
     return MODE_SETTINGS[mode]
   }
   throw new Error(`mode ${mode} is not supported by codex`)
+}
+
+/**
+ * app-server v2 UserInput：图片走 `localImage{path}`（host 与引擎同机，由 codex 自行读取），
+ * 文本与其余附件拼成一个 text 项；纯图片消息不发空 text。
+ */
+function buildUserInput(text: string, attachments: readonly ChatAttachment[]): unknown[] {
+  const input: unknown[] = attachments
+    .filter(attachment => attachment.kind === 'image')
+    .map(attachment => ({ type: 'localImage', path: attachment.path }))
+  const composed = formatUserInput(
+    text,
+    attachments.filter(attachment => attachment.kind !== 'image'),
+  )
+  if (composed.length > 0 || input.length === 0) input.push({ type: 'text', text: composed })
+  return input
 }
 
 /** 附件按「路径（+行号）」列表拼进文本；有内容时附 fenced 代码块。 */

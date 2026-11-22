@@ -25,7 +25,8 @@ import {
   chatInterruptBodySchema,
   chatListBodySchema,
   chatListResponseSchema,
-  chatSendBodySchema,
+  chatSendBodyObjectSchema,
+  validateChatSendBody,
   chatSeqSchema,
   chatSetModeBodySchema,
   chatSubscribeBodySchema,
@@ -317,7 +318,9 @@ export const uiChatCreateResponseSchema = chatCreateResponseSchema
 export const uiChatListBodySchema = withDeviceId(chatListBodySchema)
 export const uiChatListResponseSchema = chatListResponseSchema
 
-export const uiChatSendBodySchema = withDeviceId(chatSendBodySchema)
+export const uiChatSendBodySchema = chatSendBodyObjectSchema
+  .extend({ deviceId: nonEmptyStringSchema })
+  .superRefine(validateChatSendBody)
 export const uiChatInterruptBodySchema = withDeviceId(chatInterruptBodySchema)
 export const uiChatApproveBodySchema = withDeviceId(chatApproveBodySchema)
 export const uiChatSetModeBodySchema = withDeviceId(chatSetModeBodySchema)

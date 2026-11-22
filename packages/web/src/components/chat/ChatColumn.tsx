@@ -37,6 +37,7 @@ import {
 } from '../../state/chatStore'
 import { keyForProject, type WorkspacePatch } from '../../state/workspaceState'
 import { ChatView } from './ChatView'
+import { loadChatImagePreview, useChatImages } from './chatImages'
 
 const ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
 const LAST_ENGINE_KEY = 'starhive.chat.lastEngine'
@@ -434,6 +435,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             summary={active}
             connectionOpen={props.connectionOpen}
             deviceOnline={online}
+            deviceHome={props.device?.home}
             attachments={attachments}
             onClearAttachments={() => setAttachments([])}
             onRemoveAttachment={index =>
@@ -615,6 +617,8 @@ interface ChatSessionProps {
   summary: ChatSummary
   connectionOpen: boolean
   deviceOnline: boolean
+  /** 设备 home（DeviceSummary.home）；用于图片上传路径，旧 broker 省略时退回 `~/`。 */
+  deviceHome: string | undefined
   attachments: readonly ChatAttachment[]
   onClearAttachments: () => void
   onRemoveAttachment: (index: number) => void
@@ -639,6 +643,13 @@ function ChatSession(props: ChatSessionProps): ReactNode {
   )
   const [submittingApproval, setSubmittingApproval] = useState<string | null>(null)
   const [synced, setSynced] = useState(false)
+  const images = useChatImages({
+    connection: props.connection,
+    deviceId: props.deviceId,
+    chatId: props.chatId,
+    home: props.deviceHome,
+    onNotice: props.onNotice,
+  })
   const wasDisconnected = useRef(false)
   const lastSeq = useRef(state.lastSeq)
   lastSeq.current = state.lastSeq
@@ -707,14 +718,41 @@ function ChatSession(props: ChatSessionProps): ReactNode {
   const send = (text: string): void => {
     const connection = props.connection
     if (connection === null) return
-    const attachments = [...props.attachments]
-    dispatch({ type: 'send', text, at: new Date().toISOString() })
+    if (images.uploading) {
+      props.onNotice(CHAT_UI.imageWaitUpload)
+      return
+    }
+    const imageAttachments = images.attachments
+    const attachments = [...props.attachments, ...imageAttachments]
+    if (text === '' && imageAttachments.length === 0) return
+    dispatch({
+      type: 'send',
+      text,
+      at: new Date().toISOString(),
+      ...(attachments.length > 0 ? { attachments } : {}),
+    })
     props.onClearAttachments()
-    void connection.sendChat(props.deviceId, props.chatId, text, attachments).catch(() => {
-      dispatch({ type: 'local-notice', tone: 'error', text: CHAT_UI.sendFailed })
-      props.onNotice(CHAT_UI.sendFailed)
+    images.clear()
+    void connection.sendChat(props.deviceId, props.chatId, text, attachments).catch((error: unknown) => {
+      const message =
+        imageAttachments.length > 0 &&
+        error instanceof ConnectionError &&
+        error.code === 'UNSUPPORTED_BY_DEVICE'
+          ? CHAT_UI.imageUnsupportedDevice
+          : CHAT_UI.sendFailed
+      dispatch({ type: 'local-notice', tone: 'error', text: message })
+      props.onNotice(message)
     })
   }
+
+  const loadImage = useCallback(
+    (path: string, mimeType: string): Promise<string> => {
+      const connection = props.connection
+      if (connection === null) return Promise.reject(new Error('not connected'))
+      return loadChatImagePreview(connection, props.deviceId, path, mimeType)
+    },
+    [props.connection, props.deviceId],
+  )
 
   const interrupt = (): void => {
     const connection = props.connection
@@ -762,6 +800,10 @@ function ChatSession(props: ChatSessionProps): ReactNode {
       synced={synced}
       reconnected={wasDisconnected.current}
       attachments={props.attachments}
+      images={images.images}
+      onPasteImages={images.add}
+      onRemoveImage={images.remove}
+      loadImage={loadImage}
       submittingApproval={submittingApproval}
       onAttach={props.onAttach}
       onRemoveAttachment={props.onRemoveAttachment}

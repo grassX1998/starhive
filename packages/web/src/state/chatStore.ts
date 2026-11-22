@@ -1,3 +1,4 @@
+import { hasImageAttachment } from '@starhive/protocol'
 import type {
   ChatApprovalDecision,
   ChatAttachment,
@@ -472,7 +473,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { ...next, lastSeq: seq }
     }
     case 'send': {
-      if (action.text === '') return state
+      if (action.text === '' && !hasImageAttachment(action.attachments)) return state
       const { id, next } = itemId(state, 'user')
       return pushItem(
         { ...state, error: undefined },

@@ -52,6 +52,15 @@ export const MAX_CHAT_DELTA_CHARS = 64 * 1024
  */
 export const MAX_CHAT_TEXT_CHARS = 192 * 1024
 
+/**
+ * 对话图片附件单张上限（原始字节）。取 Claude 单图 base64 上限 5 MiB 的 3/4，
+ * 保证 base64 编码后不超过引擎限制；Web 粘贴时超限会先缩放/重编码。
+ */
+export const MAX_CHAT_IMAGE_BYTES = (5 * 1024 * 1024 * 3) / 4
+
+/** 单条消息最多携带的图片数。 */
+export const MAX_CHAT_IMAGES_PER_MESSAGE = 8
+
 /** Agent 配置 Skill 单个附件上限（5 MiB，按解码后的原始字节计）。 */
 export const MAX_AGENT_SKILL_FILE_BYTES = 5 * 1024 * 1024
 
