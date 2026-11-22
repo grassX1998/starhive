@@ -16,7 +16,10 @@ import {
 } from './common.js'
 import { agentConfigAppliedErrorSchema } from './agentConfig.js'
 import {
+  chatAnswerAnswersBodyObjectSchema,
+  chatAnswerCancelBodyObjectSchema,
   chatApproveBodySchema,
+  chatApproveV3BodyObjectSchema,
   chatBlobGetBodySchema,
   chatBlobGetResponseSchema,
   chatCatalogBodySchema,
@@ -29,15 +32,21 @@ import {
   chatInterruptBodySchema,
   chatListBodySchema,
   chatListResponseSchema,
+  chatQueueEditBodyObjectSchema,
   chatSendBodyObjectSchema,
-  validateChatSendBody,
+  chatSendV3BodySchema,
   chatSeqSchema,
   chatSetModeBodySchema,
+  chatSetModelBodySchema,
   chatSubscribeBodySchema,
   chatSubscribeResponseSchema,
   chatSummarySchema,
   chatUnsubscribeBodySchema,
+  validateChatAnswerAnswers,
+  validateChatApproveV3Body,
   validateChatEngineMode,
+  validateChatQueueEditBody,
+  validateChatSendBody,
   type ChatSubscribeResponse,
 } from './chat.js'
 import { enginesStatusBodySchema } from './engines.js'
@@ -327,17 +336,44 @@ export const uiChatCreateResponseSchema = chatCreateResponseSchema
 export const uiChatListBodySchema = withDeviceIdChat(chatListBodySchema)
 export const uiChatListResponseSchema = chatListResponseSchema
 
-export const uiChatSendBodySchema = chatSendBodyObjectSchema
-  .extend({ deviceId: nonEmptyStringSchema })
-  .omit({ clientProto: true })
-  .superRefine(validateChatSendBody)
+/**
+ * chat.send / chat.approve 的 UI 联合：v2 形状原样接受，v3 形状由 gateway 按
+ * 本连接的 chat.v3 协商结果附 clientProto 后转发。浏览器不得自带 clientProto。
+ */
+export const uiChatSendBodySchema = z.union([
+  chatSendBodyObjectSchema
+    .extend({ deviceId: nonEmptyStringSchema })
+    .omit({ clientProto: true })
+    .superRefine(validateChatSendBody),
+  chatSendV3BodySchema.extend({ deviceId: nonEmptyStringSchema }).omit({ clientProto: true }),
+])
 export const uiChatInterruptBodySchema = withDeviceIdChat(chatInterruptBodySchema)
-export const uiChatApproveBodySchema = withDeviceIdChat(chatApproveBodySchema)
+export const uiChatApproveBodySchema = z.union([
+  chatApproveBodySchema.extend({ deviceId: nonEmptyStringSchema }).omit({ clientProto: true }),
+  chatApproveV3BodyObjectSchema
+    .extend({ deviceId: nonEmptyStringSchema })
+    .omit({ clientProto: true })
+    .superRefine(validateChatApproveV3Body),
+])
 export const uiChatSetModeBodySchema = withDeviceIdChat(chatSetModeBodySchema)
 export const uiChatSubscribeBodySchema = withDeviceIdChat(chatSubscribeBodySchema)
 export const uiChatSubscribeResponseSchema = chatSubscribeResponseSchema
 export const uiChatUnsubscribeBodySchema = withDeviceIdChat(chatUnsubscribeBodySchema)
 export const uiChatCloseBodySchema = withDeviceIdChat(chatCloseBodySchema)
+
+/** chat.v3 第二批：问题回答、模型切换、队列编辑。浏览器必须协商 chat.v3。 */
+export const uiChatAnswerBodySchema = z.union([
+  chatAnswerAnswersBodyObjectSchema
+    .extend({ deviceId: nonEmptyStringSchema })
+    .omit({ clientProto: true })
+    .superRefine(validateChatAnswerAnswers),
+  chatAnswerCancelBodyObjectSchema.extend({ deviceId: nonEmptyStringSchema }).omit({ clientProto: true }),
+])
+export const uiChatSetModelBodySchema = withDeviceIdChat(chatSetModelBodySchema)
+export const uiChatQueueEditBodySchema = chatQueueEditBodyObjectSchema
+  .extend({ deviceId: nonEmptyStringSchema })
+  .omit({ clientProto: true })
+  .superRefine(validateChatQueueEditBody)
 
 /**
  * chat.v3 第一批：只读目录与 blob 读取。浏览器必须协商 chat.v3；
@@ -613,6 +649,24 @@ export const uiOps = {
     kind: 'req',
     direction: 'browser->gateway',
     body: uiChatApproveBodySchema,
+    response: emptyObjectSchema,
+  },
+  'chat.answer': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatAnswerBodySchema,
+    response: emptyObjectSchema,
+  },
+  'chat.setModel': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatSetModelBodySchema,
+    response: emptyObjectSchema,
+  },
+  'chat.queueEdit': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatQueueEditBodySchema,
     response: emptyObjectSchema,
   },
   'chat.setMode': {

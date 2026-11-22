@@ -8,6 +8,7 @@ import {
   MAX_AGENT_BLOB_CHUNK_BYTES,
   MAX_AGENT_SKILL_FILE_BYTES,
   protocolError,
+  projectEffectiveAgentConfigWithoutModels,
   resolveAgentConfig,
   validateAgentConfig,
   type AgentConfig,
@@ -360,7 +361,11 @@ export class AgentConfigService {
     if (gen === undefined) return
 
     const config = this.deps.store.getConfig()
-    const effective = resolveAgentConfig(config, deviceId)
+    const resolved = resolveAgentConfig(config, deviceId)
+    // agentConfig.v2：未协商的 broker 投影掉模型目录（不改磁盘，不影响已协商的设备）。
+    const effective = this.deps.brokerHub.hasFeature(deviceId, 'agentConfig.v2')
+      ? resolved
+      : projectEffectiveAgentConfigWithoutModels(resolved)
     const secrets: Record<string, string> = {}
     for (const secretId of collectSecretRefs(effective)) {
       const record = this.deps.store.getSecret(secretId)

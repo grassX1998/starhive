@@ -1682,6 +1682,23 @@ export const chatSendV3BodySchema = z
 
 export type ChatSendV3Body = z.infer<typeof chatSendV3BodySchema>
 
+/** 该 chat.send body 是否为 v3 形状（含 input 或 clientMessageId）。 */
+export function isChatSendV3Body(body: unknown): boolean {
+  return (
+    typeof body === 'object' &&
+    body !== null &&
+    ('input' in body || 'clientMessageId' in body)
+  )
+}
+
+/**
+ * brokerOps / uiOps 的 chat.send 联合（V5）：v2 `{chatId,text,attachments?}` 继续接受，
+ * v3 形状走 clientMessageId + input。两者互斥（strict 多余字段）。
+ */
+export const chatSendAnyBodySchema = z.union([chatSendBodySchema, chatSendV3BodySchema])
+
+export type ChatSendAnyBody = z.infer<typeof chatSendAnyBodySchema>
+
 /** v3 chat.approve：message 用于拒绝批注；edited 仅改允许字段；nextMode 用于计划批准。 */
 export const chatApproveEditedSchema = z
   .object({
@@ -1695,6 +1712,8 @@ export const chatApproveV3BodyObjectSchema = z
     chatId: chatIdSchema,
     requestId: chatApprovalRequestIdSchema,
     decision: chatApprovalDecisionSchema,
+    /** 审批本身不重复回传提案哈希；客户端只回 proposalId（V4）。 */
+    proposalId: opaqueIdSchema.optional(),
     message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
     edited: chatApproveEditedSchema.optional(),
     nextMode: chatModeSchema.optional(),
@@ -1702,7 +1721,10 @@ export const chatApproveV3BodyObjectSchema = z
   })
   .strict()
 
-export const chatApproveV3BodySchema = chatApproveV3BodyObjectSchema.superRefine((value, ctx) => {
+export function validateChatApproveV3Body(
+  value: { edited?: { text: string } | undefined },
+  ctx: z.RefinementCtx,
+): void {
   if (value.edited !== undefined && encodedJsonBytes(value.edited.text) > MAX_CHAT_APPROVAL_EDITED_BYTES) {
     ctx.addIssue({
       code: 'custom',
@@ -1710,37 +1732,67 @@ export const chatApproveV3BodySchema = chatApproveV3BodyObjectSchema.superRefine
       message: `edited text must not exceed ${MAX_CHAT_APPROVAL_EDITED_BYTES} bytes`,
     })
   }
-})
+}
+
+export const chatApproveV3BodySchema = chatApproveV3BodyObjectSchema.superRefine(
+  validateChatApproveV3Body,
+)
 
 export type ChatApproveV3Body = z.infer<typeof chatApproveV3BodySchema>
 
-const chatAnswerValuesSchema = z
+/** 该 chat.approve body 是否使用了 v3 专属字段（v2 形状是 v3 的子集）。 */
+export function isChatApproveV3Body(body: unknown): boolean {
+  return (
+    typeof body === 'object' &&
+    body !== null &&
+    ('edited' in body || 'message' in body || 'proposalId' in body || 'nextMode' in body)
+  )
+}
+
+/** brokerOps / uiOps 的 chat.approve 联合：v2 原样接受，v3 字段只在协商后放行。 */
+export const chatApproveAnyBodySchema = z.union([chatApproveBodySchema, chatApproveV3BodySchema])
+
+export type ChatApproveAnyBody = z.infer<typeof chatApproveAnyBodySchema>
+
+export const chatAnswerValuesSchema = z
   .array(z.string().min(1).max(4000))
   .max(8)
 
+export const chatAnswerAnswersBodyObjectSchema = z
+  .object({
+    chatId: chatIdSchema,
+    requestId: chatApprovalRequestIdSchema,
+    answers: z.record(nonEmptyStringSchema.max(128), chatAnswerValuesSchema),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export function validateChatAnswerAnswers(
+  value: { answers: Record<string, unknown> },
+  ctx: z.RefinementCtx,
+): void {
+  if (Object.keys(value.answers).length > 4) {
+    ctx.addIssue({ code: 'custom', path: ['answers'], message: 'answers must have at most 4 keys' })
+  }
+}
+
+export const chatAnswerAnswersBodySchema = chatAnswerAnswersBodyObjectSchema.superRefine(
+  validateChatAnswerAnswers,
+)
+
+export const chatAnswerCancelBodyObjectSchema = z
+  .object({
+    chatId: chatIdSchema,
+    requestId: chatApprovalRequestIdSchema,
+    cancel: z.literal(true),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
 /** chat.answer 严格互斥联合（V4）：逐题回答或取消，不允许同时出现。 */
 export const chatAnswerBodySchema = z.union([
-  z
-    .object({
-      chatId: chatIdSchema,
-      requestId: chatApprovalRequestIdSchema,
-      answers: z.record(nonEmptyStringSchema.max(128), chatAnswerValuesSchema),
-      clientProto: chatClientProtoSchema.optional(),
-    })
-    .strict()
-    .superRefine((value, ctx) => {
-      if (Object.keys(value.answers).length > 4) {
-        ctx.addIssue({ code: 'custom', path: ['answers'], message: 'answers must have at most 4 keys' })
-      }
-    }),
-  z
-    .object({
-      chatId: chatIdSchema,
-      requestId: chatApprovalRequestIdSchema,
-      cancel: z.literal(true),
-      clientProto: chatClientProtoSchema.optional(),
-    })
-    .strict(),
+  chatAnswerAnswersBodySchema,
+  chatAnswerCancelBodyObjectSchema,
 ])
 
 export type ChatAnswerBody = z.infer<typeof chatAnswerBodySchema>
@@ -1750,7 +1802,7 @@ export const CHAT_QUEUE_EDIT_OPS = ['cancel', 'steer', 'replace'] as const
 
 export const chatQueueEditOpSchema = z.enum(CHAT_QUEUE_EDIT_OPS)
 
-export const chatQueueEditBodySchema = z
+export const chatQueueEditBodyObjectSchema = z
   .object({
     chatId: chatIdSchema,
     clientMessageId: nonEmptyStringSchema.max(128),
@@ -1760,14 +1812,22 @@ export const chatQueueEditBodySchema = z
     clientProto: chatClientProtoSchema.optional(),
   })
   .strict()
-  .superRefine((value, ctx) => {
-    if (value.op === 'replace' && value.text === undefined) {
-      ctx.addIssue({ code: 'custom', path: ['text'], message: 'replace requires text' })
-    }
-    if (value.op !== 'replace' && value.text !== undefined) {
-      ctx.addIssue({ code: 'custom', path: ['text'], message: 'text is only allowed for replace' })
-    }
-  })
+
+export function validateChatQueueEditBody(
+  value: { op: 'cancel' | 'steer' | 'replace'; text?: string | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  if (value.op === 'replace' && value.text === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['text'], message: 'replace requires text' })
+  }
+  if (value.op !== 'replace' && value.text !== undefined) {
+    ctx.addIssue({ code: 'custom', path: ['text'], message: 'text is only allowed for replace' })
+  }
+}
+
+export const chatQueueEditBodySchema = chatQueueEditBodyObjectSchema.superRefine(
+  validateChatQueueEditBody,
+)
 
 export type ChatQueueEditBody = z.infer<typeof chatQueueEditBodySchema>
 
@@ -2102,7 +2162,7 @@ export function buildChatSnapshotEvent(
     }
   }
   for (const request of input.pending) {
-    const parsed = chatApprovalRequestEventSchema.safeParse(request)
+    const parsed = chatApprovalRequestEventAnySchema.safeParse(request)
     if (!parsed.success) {
       return {
         ok: false,
@@ -2111,10 +2171,11 @@ export function buildChatSnapshotEvent(
     }
   }
   for (const question of input.questions ?? []) {
-    if (!chatInteractionEventFitsBytes(question)) {
+    const parsed = chatQuestionRequestEventSchema.safeParse(question)
+    if (!parsed.success) {
       return {
         ok: false,
-        error: protocolError('BAD_REQUEST', `question_req must not exceed ${MAX_CHAT_INTERACTION_EVENT_BYTES} bytes`),
+        error: protocolError('BAD_REQUEST', `question request is invalid: ${formatChatIssues(parsed.error)}`),
       }
     }
   }

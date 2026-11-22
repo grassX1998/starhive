@@ -54,7 +54,8 @@ import {
 } from './engines.js'
 import { isBrokerFeature, type BrokerFeature } from './features.js'
 import {
-  chatApproveBodySchema,
+  chatAnswerBodySchema,
+  chatApproveAnyBodySchema,
   chatBlobGetBodySchema,
   chatBlobGetResponseSchema,
   chatCatalogBodySchema,
@@ -66,8 +67,10 @@ import {
   chatInterruptBodySchema,
   chatListBodySchema,
   chatListResponseSchema,
-  chatSendBodySchema,
+  chatQueueEditBodySchema,
+  chatSendAnyBodySchema,
   chatSetModeBodySchema,
+  chatSetModelBodySchema,
   chatSubscribeBodySchema,
   chatSubscribeResponseSchema,
   chatUnsubscribeBodySchema,
@@ -839,7 +842,7 @@ export const brokerOps = {
   'chat.send': {
     kind: 'req',
     direction: 'gateway->broker',
-    body: chatSendBodySchema,
+    body: chatSendAnyBodySchema,
     response: ackBodySchema,
   },
   'chat.interrupt': {
@@ -851,7 +854,25 @@ export const brokerOps = {
   'chat.approve': {
     kind: 'req',
     direction: 'gateway->broker',
-    body: chatApproveBodySchema,
+    body: chatApproveAnyBodySchema,
+    response: ackBodySchema,
+  },
+  'chat.answer': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatAnswerBodySchema,
+    response: ackBodySchema,
+  },
+  'chat.setModel': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatSetModelBodySchema,
+    response: ackBodySchema,
+  },
+  'chat.queueEdit': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatQueueEditBodySchema,
     response: ackBodySchema,
   },
   'chat.setMode': {

@@ -66,6 +66,7 @@ import {
   MAX_TEXT_FRAME_BYTES,
   negotiateFeatures,
   parseFeatureHeader,
+  projectAgentConfigWithoutModels,
   projectLegacyDeviceSummary,
   PROTOCOL_VERSION,
   createSessionResponseSchema,
@@ -999,13 +1000,30 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
     if (pathname === '/api/agent-config') {
       ensureMethod(method, ['GET', 'PUT'])
       requireAdmin(req, deps.auth)
+      // agentConfig.v2 单独协商：未声明的旧页面对模型目录无感。
+      const supportsModelCatalog = parseFeatureHeader(headerValue(req, FEATURE_HEADER)).includes(
+        'agentConfig.v2',
+      )
       if (method === 'GET') {
-        const payload = deps.agentConfig.getResponse()
+        const full = deps.agentConfig.getResponse()
+        const payload = supportsModelCatalog
+          ? full
+          : { ...full, config: projectAgentConfigWithoutModels(full.config) }
         assertDto(agentConfigGetResponseSchema, payload)
         sendJson(res, 200, payload)
         return
       }
       const body = parsePayload(agentConfigPutRequestSchema, await readJsonBody(req))
+      // 旧页面保存时保留磁盘上已有的模型目录，避免把 models 删掉。
+      if (!supportsModelCatalog) {
+        const existing = deps.agentConfig.getConfig()
+        if (existing.model.models !== undefined) {
+          body.config = {
+            ...body.config,
+            model: { ...body.config.model, models: existing.model.models },
+          }
+        }
+      }
       const result = deps.agentConfig.put(body)
       if (!result.ok) {
         const payload = { error: 'CONFLICT' as const, rev: result.rev }

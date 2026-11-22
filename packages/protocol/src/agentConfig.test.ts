@@ -26,7 +26,10 @@ import {
   importScanSchema,
   instructionsSchema,
   mcpServerSchema,
+  modelEntrySchema,
   modelServiceSchema,
+  projectAgentConfigWithoutModels,
+  projectEffectiveAgentConfigWithoutModels,
   resolveAgentConfig,
   secretRefSchema,
   skillFileSchema,
@@ -815,5 +818,75 @@ describe('apply / applied / 导入选择', () => {
     expect('byEngine' in effective).toBe(false)
     expect(effective.skills).toHaveLength(1)
     expect(effective.skills[0]!.engines.claude.enabled).toBe(true)
+  })
+})
+
+describe('agentConfig.v2 模型目录（V7）', () => {
+  const models = {
+    claude: [
+      {
+        id: 'group/main',
+        label: 'main',
+        variants: ['fast'],
+        efforts: ['low', 'high'],
+        thinking: true,
+        contextWindow: 200000,
+      },
+    ],
+    codex: [{ id: 'group/main' }],
+  }
+
+  it('validates the bounded model catalog and keeps defaultModels as the only default truth', () => {
+    expect(modelEntrySchema.safeParse({ id: 'm' }).success).toBe(true)
+    expect(modelEntrySchema.safeParse({ id: '' }).success).toBe(false)
+    expect(modelEntrySchema.safeParse({ id: 'm', unknown: true }).success).toBe(false)
+    expect(modelEntrySchema.safeParse({ id: 'm', contextWindow: 0 }).success).toBe(false)
+    expect(
+      modelEntrySchema.safeParse({ id: 'm', variants: Array.from({ length: 33 }, () => 'v') }).success,
+    ).toBe(false)
+
+    expect(modelServiceSchema.safeParse({ ...model, models }).success).toBe(true)
+    expect(
+      modelServiceSchema.safeParse({ ...model, models: { claude: [{ id: 'm', label: 1 }] } }).success,
+    ).toBe(false)
+    expect(modelServiceSchema.safeParse({ ...model, models: { unknown: [{ id: 'm' }] } }).success).toBe(
+      false,
+    )
+  })
+
+  it('forbids overriding the model catalog per device (default models only)', () => {
+    const parsed = agentConfigSchema.safeParse(
+      makeConfig({
+        deviceOverrides: {
+          dev1: { model: { mode: 'custom', fields: { models: { claude: [{ id: 'x' }] } } } },
+        },
+      }),
+    )
+    expect(parsed.success).toBe(false)
+
+    const allowed = agentConfigSchema.safeParse(
+      makeConfig({
+        deviceOverrides: {
+          dev1: { model: { mode: 'custom', fields: { defaultModels: { claude: 'group/main' } } } },
+        },
+      }),
+    )
+    expect(allowed.success).toBe(true)
+  })
+
+  it('strips models from AgentConfig / EffectiveAgentConfig without touching defaultModels', () => {
+    const config = makeConfig({ model: { ...model, models } })
+    const projected = projectAgentConfigWithoutModels(config)
+    expect(projected.model.models).toBeUndefined()
+    expect(projected.model.defaultModels).toEqual(model.defaultModels)
+    // 纯函数：输入不被修改。
+    expect(config.model.models).toEqual(models)
+
+    const effective = resolveAgentConfig(config, 'dev1')
+    expect(effective.model?.models).toEqual(models)
+    const projectedEffective = projectEffectiveAgentConfigWithoutModels(effective)
+    expect(projectedEffective.model?.models).toBeUndefined()
+    expect(projectedEffective.model?.defaultModels).toEqual(model.defaultModels)
+    expect(effective.model?.models).toEqual(models)
   })
 })

@@ -378,3 +378,175 @@ describe('chat.v3 uplink constraints', () => {
     }
   })
 })
+
+describe('chat.v3 第二批上行转发', () => {
+  it('forwards chat.answer / chat.setModel / chat.queueEdit with clientProto 3', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const credentials = await enrollDevice(test.gateway, cookie)
+      const broker = await connectBroker(test.gateway, credentials, ['chat.v2', 'chat.v3'])
+      const ui = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2', 'chat.v3'])
+      try {
+        await brokerHello(broker, { protocol: 2, caps: ['chat'] })
+
+        ui.sendRequest('answer', 'chat.answer', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          requestId: REQUEST_ID,
+          answers: { scope: ['login'] },
+        })
+        const answer = await broker.nextRequest('chat.answer')
+        expect(answer.body).toEqual({
+          chatId: CHAT_ID,
+          requestId: REQUEST_ID,
+          answers: { scope: ['login'] },
+          clientProto: 3,
+        })
+        broker.sendResponse(answer.id, {})
+        expect((await ui.nextResponse('answer')).ok).toBe(true)
+
+        ui.sendRequest('set-model', 'chat.setModel', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          model: 'group/main',
+          effort: 'high',
+          thinking: true,
+        })
+        const setModel = await broker.nextRequest('chat.setModel')
+        expect(setModel.body).toEqual({
+          chatId: CHAT_ID,
+          model: 'group/main',
+          effort: 'high',
+          thinking: true,
+          clientProto: 3,
+        })
+        broker.sendResponse(setModel.id, {})
+        expect((await ui.nextResponse('set-model')).ok).toBe(true)
+
+        ui.sendRequest('queue-edit', 'chat.queueEdit', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          clientMessageId: 'c1',
+          version: 2,
+          op: 'cancel',
+        })
+        const queueEdit = await broker.nextRequest('chat.queueEdit')
+        expect(queueEdit.body).toEqual({
+          chatId: CHAT_ID,
+          clientMessageId: 'c1',
+          version: 2,
+          op: 'cancel',
+          clientProto: 3,
+        })
+        broker.sendResponse(queueEdit.id, {})
+        expect((await ui.nextResponse('queue-edit')).ok).toBe(true)
+
+        // v3 形状的 send / approve 也按 clientProto 3 转发。
+        ui.sendRequest('send-v3', 'chat.send', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          clientMessageId: 'c2',
+          input: { kind: 'prompt', text: 'hi' },
+        })
+        const sendV3 = await broker.nextRequest('chat.send')
+        expect(sendV3.body).toMatchObject({ chatId: CHAT_ID, clientMessageId: 'c2', clientProto: 3 })
+        broker.sendResponse(sendV3.id, {})
+        expect((await ui.nextResponse('send-v3')).ok).toBe(true)
+
+        ui.sendRequest('approve-v3', 'chat.approve', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          requestId: REQUEST_ID,
+          decision: 'once',
+          edited: { proposalId: 'p1', text: 'new' },
+        })
+        const approveV3 = await broker.nextRequest('chat.approve')
+        expect(approveV3.body).toMatchObject({
+          chatId: CHAT_ID,
+          requestId: REQUEST_ID,
+          decision: 'once',
+          edited: { proposalId: 'p1', text: 'new' },
+          clientProto: 3,
+        })
+        broker.sendResponse(approveV3.id, {})
+        expect((await ui.nextResponse('approve-v3')).ok).toBe(true)
+      } finally {
+        broker.close()
+        ui.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
+
+  it('rejects v3-only ops and v3-shaped send/approve for a broker without chat.v3', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const credentials = await enrollDevice(test.gateway, cookie)
+      const broker = await connectBroker(test.gateway, credentials, ['chat.v2'])
+      const ui = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2', 'chat.v3'])
+      try {
+        await brokerHello(broker, { protocol: 2, caps: ['chat'] })
+
+        for (const [id, op, body] of [
+          ['answer', 'chat.answer', { chatId: CHAT_ID, requestId: REQUEST_ID, cancel: true }],
+          ['set-model', 'chat.setModel', { chatId: CHAT_ID, model: 'group/main' }],
+          [
+            'queue-edit',
+            'chat.queueEdit',
+            { chatId: CHAT_ID, clientMessageId: 'c1', version: 0, op: 'cancel' },
+          ],
+          [
+            'send-v3',
+            'chat.send',
+            { chatId: CHAT_ID, clientMessageId: 'c1', input: { kind: 'prompt', text: 'hi' } },
+          ],
+          [
+            'approve-v3',
+            'chat.approve',
+            { chatId: CHAT_ID, requestId: REQUEST_ID, decision: 'reject', message: '不' },
+          ],
+        ] as const) {
+          ui.sendRequest(id, op, { deviceId: credentials.deviceId, ...body })
+          const response = await ui.nextResponse(id)
+          expect(response.ok, op).toBe(false)
+          expect(response.error.code, op).toBe('UNSUPPORTED_BY_DEVICE')
+        }
+      } finally {
+        broker.close()
+        ui.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
+
+  it('rejects v3-only ops for a Web that did not negotiate chat.v3', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const credentials = await enrollDevice(test.gateway, cookie)
+      const broker = await connectBroker(test.gateway, credentials, ['chat.v2', 'chat.v3'])
+      const ui = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2'])
+      try {
+        await brokerHello(broker, { protocol: 2, caps: ['chat'] })
+        ui.sendRequest('answer', 'chat.answer', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          requestId: REQUEST_ID,
+          cancel: true,
+        })
+        const response = await ui.nextResponse('answer')
+        expect(response.ok).toBe(false)
+        expect(response.error.code).toBe('PROTOCOL_UNSUPPORTED')
+      } finally {
+        broker.close()
+        ui.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
+})

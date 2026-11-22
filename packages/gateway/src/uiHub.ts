@@ -646,9 +646,13 @@ export class UiHub {
           deviceId: string
           [field: string]: unknown
         }
-        // chat.v3 第一批新 op：Web 未协商 chat.v3 时不可用。
+        // chat.v3 专属 op：Web 未协商 chat.v3 时不可用。
         if (
-          (frame.op === 'chat.catalog' || frame.op === 'chat.blobGet') &&
+          (frame.op === 'chat.catalog' ||
+            frame.op === 'chat.blobGet' ||
+            frame.op === 'chat.answer' ||
+            frame.op === 'chat.setModel' ||
+            frame.op === 'chat.queueEdit') &&
           !conn.features.has('chat.v3')
         ) {
           throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate chat.v3 for ${frame.op}`)

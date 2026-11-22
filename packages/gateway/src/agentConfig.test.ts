@@ -5,6 +5,8 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
+import { FEATURE_HEADER } from '@starhive/protocol'
+
 import { emptyAgentConfig } from './agentConfigStore.js'
 import {
   api,
@@ -492,6 +494,127 @@ describe('agent config blobs', () => {
         body: { relativePath: '../evil.sh', dataBase64: 'YQ==' },
       })
       expect(traversal.status).toBe(400)
+    } finally {
+      await test.cleanup()
+    }
+  })
+})
+
+describe('agentConfig.v2 模型目录投影', () => {
+  const models = {
+    claude: [{ id: 'group/main', label: 'main', efforts: ['low', 'high'], thinking: true, contextWindow: 200000 }],
+    opencode: [{ id: 'group/main' }],
+  }
+
+  function modelConfig() {
+    return configBody({
+      model: { ...emptyAgentConfig().model, models },
+    })
+  }
+
+  async function getWithFeatures(
+    gateway: Parameters<typeof api>[0],
+    cookie: string,
+    features: string[],
+  ): Promise<any> {
+    const response = await api(gateway, '/api/agent-config', {
+      cookie,
+      headers: { [FEATURE_HEADER]: features.join(',') },
+    })
+    expect(response.status).toBe(200)
+    return response.json()
+  }
+
+  it('projects models out of the Web GET unless agentConfig.v2 is declared', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const seed = await api(test.gateway, '/api/agent-config', {
+        method: 'PUT',
+        cookie,
+        headers: { [FEATURE_HEADER]: 'agentConfig.v2' },
+        body: { rev: 0, config: modelConfig() },
+      })
+      expect(seed.status).toBe(200)
+
+      const legacy = await getAgentConfig(test.gateway, cookie)
+      expect(legacy.config.model.models).toBeUndefined()
+      expect(legacy.config.model.defaultModels).toEqual(emptyAgentConfig().model.defaultModels)
+
+      const modern = await getWithFeatures(test.gateway, cookie, ['agentConfig.v2'])
+      expect(modern.config.model.models).toEqual(models)
+    } finally {
+      await test.cleanup()
+    }
+  })
+
+  it('preserves existing models when a legacy Web saves the config', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      await api(test.gateway, '/api/agent-config', {
+        method: 'PUT',
+        cookie,
+        headers: { [FEATURE_HEADER]: 'agentConfig.v2' },
+        body: { rev: 0, config: modelConfig() },
+      })
+
+      const legacy = await getAgentConfig(test.gateway, cookie)
+      expect(legacy.config.model.models).toBeUndefined()
+      const saved = await api(test.gateway, '/api/agent-config', {
+        method: 'PUT',
+        cookie,
+        body: {
+          rev: legacy.config.rev,
+          config: { ...legacy.config, model: { ...legacy.config.model, name: '旧页面保存' } },
+        },
+      })
+      expect(saved.status).toBe(200)
+
+      const modern = await getWithFeatures(test.gateway, cookie, ['agentConfig.v2'])
+      expect(modern.config.model.name).toBe('旧页面保存')
+      expect(modern.config.model.models).toEqual(models)
+    } finally {
+      await test.cleanup()
+    }
+  })
+
+  it('delivers apply with models only to brokers that negotiated agentConfig.v2', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const legacyCredentials = await enrollDevice(test.gateway, cookie)
+      const modernCredentials = await enrollDevice(test.gateway, cookie)
+      const legacyBroker = await connectBroker(test.gateway, legacyCredentials, ['agentConfig.v1'])
+      const modernBroker = await connectBroker(test.gateway, modernCredentials, [
+        'agentConfig.v1',
+        'agentConfig.v2',
+      ])
+      try {
+        await brokerHello(legacyBroker)
+        await brokerHello(modernBroker)
+        await waitDeviceStatus(test.gateway, cookie, legacyCredentials.deviceId, 'online')
+        await waitDeviceStatus(test.gateway, cookie, modernCredentials.deviceId, 'online')
+
+        await api(test.gateway, '/api/agent-config', {
+          method: 'PUT',
+          cookie,
+          headers: { [FEATURE_HEADER]: 'agentConfig.v2' },
+          body: { rev: 0, config: modelConfig() },
+        })
+
+        const legacyApply = await receiveApply(legacyBroker)
+        expect(legacyApply.config.model.models).toBeUndefined()
+        expect(legacyApply.config.model.defaultModels).toEqual(
+          emptyAgentConfig().model.defaultModels,
+        )
+
+        const modernApply = await receiveApply(modernBroker)
+        expect(modernApply.config.model.models).toEqual(models)
+      } finally {
+        legacyBroker.close()
+        modernBroker.close()
+      }
     } finally {
       await test.cleanup()
     }

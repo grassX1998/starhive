@@ -120,12 +120,42 @@ export const engineUseMapPatchSchema = z
 
 export type EngineUseMapPatch = z.infer<typeof engineUseMapPatchSchema>
 
+/**
+ * chat.v3 / agentConfig.v2：单个可选的模型目录条目（V7）。
+ * 只描述展示与可选参数；默认模型仍只由 `defaultModels` 决定。
+ */
+export const modelEntrySchema = z
+  .object({
+    id: nonEmptyStringSchema.max(200),
+    label: z.string().max(200).optional(),
+    variants: z.array(nonEmptyStringSchema.max(64)).max(32).optional(),
+    efforts: z.array(nonEmptyStringSchema.max(64)).max(16).optional(),
+    thinking: z.boolean().optional(),
+    contextWindow: z.number().int().positive().optional(),
+  })
+  .strict()
+
+export type ModelEntry = z.infer<typeof modelEntrySchema>
+
+/** 按引擎区分的模型目录；未列出的引擎表示没有额外条目（只列默认模型）。 */
+export const modelCatalogSchema = z
+  .object({
+    claude: z.array(modelEntrySchema).max(256).optional(),
+    codex: z.array(modelEntrySchema).max(256).optional(),
+    opencode: z.array(modelEntrySchema).max(256).optional(),
+  })
+  .strict()
+
+export type ModelCatalog = z.infer<typeof modelCatalogSchema>
+
 const modelServiceObjectSchema = z
   .object({
     name: nonEmptyStringSchema.max(128),
     baseUrl: z.string().url(),
     keySecret: secretRefSchema,
     defaultModels: engineModelMapSchema,
+    /** agentConfig.v2：可选模型目录；未协商的 broker/Web 投影掉。 */
+    models: modelCatalogSchema.optional(),
   })
   .strict()
 
@@ -286,7 +316,8 @@ export const agentConfigItemKeySchema = z
   .string()
   .regex(/^(model|instructions|(?:skill|mcp|agent):[^:\s]+)$/, 'invalid agent config item key')
 
-const modelOverrideFieldsSchema = modelServiceObjectSchema.partial().strict()
+/** 设备覆盖只能改默认模型（V7）：models 目录不允许按设备覆盖。 */
+const modelOverrideFieldsSchema = modelServiceObjectSchema.omit({ models: true }).partial().strict()
 
 const skillOverrideFieldsSchema = skillObjectSchema
   .omit({ id: true, onlyDevice: true, engines: true })
@@ -689,7 +720,31 @@ export function resolveAgentConfig(config: AgentConfig, deviceId: string): Effec
   }
 }
 
-/** 单个引擎合并后的指令字节数（含段间 "\n\n"）。 */
+/**
+ * 投影掉模型目录（agentConfig.v2 未协商的对端）。
+ * 默认模型 `defaultModels` 不受影响；返回新对象，不修改输入。
+ */
+export function projectModelServiceWithoutModels(model: ModelService): ModelService {
+  if (model.models === undefined) return model
+  const { models: _models, ...rest } = model
+  return rest
+}
+
+/** 未协商 agentConfig.v2 的 Web GET：配置里去掉 models。 */
+export function projectAgentConfigWithoutModels(config: AgentConfig): AgentConfig {
+  if (config.model.models === undefined) return config
+  return { ...config, model: projectModelServiceWithoutModels(config.model) }
+}
+
+/** 未协商 agentConfig.v2 的 broker：下发的有效配置去掉 models。 */
+export function projectEffectiveAgentConfigWithoutModels(
+  config: EffectiveAgentConfig,
+): EffectiveAgentConfig {
+  if (config.model === null || config.model.models === undefined) return config
+  return { ...config, model: projectModelServiceWithoutModels(config.model) }
+}
+
+
 function effectiveInstructionBytes(
   config: AgentConfig,
   effective: EffectiveAgentConfig,
