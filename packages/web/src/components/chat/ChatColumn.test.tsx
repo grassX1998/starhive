@@ -204,7 +204,7 @@ describe('ChatColumn：对话列', () => {
     const connection = makeConnection([mine])
     const catalogChat = vi.fn(async () => ({
       configRev: 1,
-      features: ['chat.v3'],
+      features: ['chat.v3', 'mcpStatus', 'skills', 'usage', 'todo'],
       commands: [],
       models: [{ id: 'claude-sonnet', label: 'Claude Sonnet', contextWindow: 200000 }],
       current: { model: 'claude-sonnet' },
@@ -282,6 +282,34 @@ describe('ChatColumn：对话列', () => {
       })
     })
     await waitFor(() => expect(catalogChat).toHaveBeenCalledTimes(2))
+  })
+
+  it('catalog 不含 mcpStatus 时 /mcp 不被抽屉拦截，仍按普通消息发送', async () => {
+    const mine = makeSummary()
+    const connection = makeConnection([mine])
+    const catalogChat = vi.fn(async () => ({
+      configRev: 1,
+      features: ['chat.v3'],
+      commands: [],
+      models: [{ id: 'claude-sonnet', label: 'Claude Sonnet' }],
+      current: { model: 'claude-sonnet' },
+      agents: [],
+      skills: [],
+      mcp: [{ name: 'github', state: 'connected', tools: 14 }],
+    }))
+    ;(connection as unknown as { catalogChat: typeof catalogChat }).catalogChat = catalogChat
+    const props = makeProps({
+      connection: connection as unknown as ChatColumnProps['connection'],
+      activeChatId: mine.chatId,
+    })
+    render(<ChatColumn {...props} />)
+    await waitFor(() => expect(catalogChat).toHaveBeenCalled())
+
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '/mcp' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(screen.queryByRole('dialog', { name: CHAT_UI.sheetMcpTitle })).not.toBeInTheDocument()
+    await waitFor(() => expect(connection.sendChat).toHaveBeenCalledWith('d-1', mine.chatId, '/mcp', []))
   })
 
   it('旧 hub 不认识 catalog（BAD_REQUEST）时也整套隐藏 v3 UI', async () => {

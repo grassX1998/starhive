@@ -85,7 +85,7 @@ describe('chatStore：chat.v3 状态', () => {
     // 重放同一段：cursor 已应用，跳过。
     state = apply(state, 4, { type: 'tool_output', id: 'tool-1', cursor: 3, text: 'done' })
     tool = state.items.find(item => item.kind === 'tool')
-    expect(tool).toMatchObject({ output: 'ok\ndone', outputCursor: 7 })
+    expect(tool).toMatchObject({ streamOutput: 'ok\ndone', outputCursor: 7 })
   })
 
   it('子代理 parentId 透传，供消息流缩进渲染', () => {
@@ -171,7 +171,7 @@ describe('chatStore：chat.v3 状态', () => {
     expect(state.items).toMatchObject([{ kind: 'notice', tone: 'warn', text: '请检查模型配置' }])
   })
 
-  it('v3 snapshot 恢复 todo/usage/model 与 edit/plan pending', () => {
+  it('v3 snapshot 恢复 todo/usage/model；edit/plan pending 不进入通用审批条', () => {
     let state = initial()
     state = apply(state, 1, {
       type: 'snapshot',
@@ -206,7 +206,70 @@ describe('chatStore：chat.v3 状态', () => {
     expect(state.todo?.items[0]?.text).toBe('执行计划')
     expect(state.usage?.context?.usedTokens).toBe(1200)
     expect(state.model?.model).toBe('claude-sonnet')
-    expect(pendingApprovals(state)[0]?.request.kind).toBe('edit')
+    expect(pendingApprovals(state)).toHaveLength(0)
+    expect(
+      state.items.some(item => item.kind === 'notice' && item.text === CHAT_UI.unsupportedInteraction),
+    ).toBe(true)
+  })
+
+  it('v3 快照里的 question 也只提示，不进入通用审批条', () => {
+    let state = initial()
+    state = apply(state, 1, {
+      type: 'snapshot',
+      baseSeq: 5,
+      messages: [],
+      pending: [],
+      questions: [
+        {
+          type: 'question_req',
+          requestId: 'q-1',
+          ownerRef: 'owner-1',
+          questions: [
+            { key: 'scope', question: '修复范围？', multiSelect: false, allowOther: false, required: true, options: [{ value: 'a', label: 'A' }] },
+          ],
+        },
+      ],
+      turnState: 'running',
+      mode: 'plan',
+      truncated: false,
+    })
+    expect(pendingApprovals(state)).toHaveLength(0)
+    expect(
+      state.items.filter(item => item.kind === 'notice' && item.text === CHAT_UI.unsupportedInteraction),
+    ).toHaveLength(1)
+  })
+
+  it('edit / plan approval_req 与 question_req 不进入审批条，只留下不可操作提示', () => {
+    let state = initial()
+    state = apply(state, 1, {
+      type: 'approval_req',
+      requestId: 'edit-1',
+      kind: 'edit',
+      tool: 'Edit',
+      summary: '修改文件',
+      choices: ['once', 'reject'],
+      proposal: {
+        proposalId: 'p-1',
+        path: '/r/a.ts',
+        added: 1,
+        removed: 0,
+        preview: '+x',
+        baseState: 'present',
+        editable: true,
+      },
+    })
+    state = apply(state, 2, {
+      type: 'question_req',
+      requestId: 'q-1',
+      ownerRef: 'owner-1',
+      questions: [
+        { key: 'scope', question: '修复范围？', multiSelect: false, allowOther: false, required: true, options: [{ value: 'a', label: 'A' }] },
+      ],
+    })
+    expect(pendingApprovals(state)).toHaveLength(0)
+    expect(
+      state.items.filter(item => item.kind === 'notice' && item.text === CHAT_UI.unsupportedInteraction),
+    ).toHaveLength(1)
   })
 })
 

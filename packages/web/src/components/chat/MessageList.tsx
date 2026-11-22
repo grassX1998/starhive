@@ -1,4 +1,4 @@
-import type { ChatAttachment } from '@starhive/protocol'
+import type { ChatAttachment, ChatCatalogFeature } from '@starhive/protocol'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
@@ -163,10 +163,15 @@ function toolKindOf(item: ChatToolItem, v3: boolean): ToolCardKind {
   return (v3 ? protocolToolKind(item.toolKind) : undefined) ?? inferToolKind(item.name, item.summary)
 }
 
-function isGroupableTool(item: ChatItem | undefined, v3: boolean): item is ChatToolItem {
+function isGroupableTool(
+  item: ChatItem | undefined,
+  v3: boolean,
+  subagents: boolean,
+): item is ChatToolItem {
   if (item === undefined || item.kind !== 'tool') return false
-  // 带完整输出或子调用的卡片必须单独展示，不能折叠进读/搜分组。
-  if (item.outputRef !== undefined || item.parentId !== undefined) return false
+  // 带完整输出、实时输出或子调用的卡片必须单独展示，不能折叠进读/搜分组。
+  if (item.outputRef !== undefined || item.streamOutput !== undefined) return false
+  if (subagents && item.parentId !== undefined) return false
   const kind = toolKindOf(item, v3)
   return kind === 'read' || kind === 'search'
 }
@@ -202,27 +207,40 @@ export function MessageList({
   loadImage,
   loadBlob,
   v3 = false,
+  features,
 }: {
   items: readonly ChatItem[]
   onOpenDiff?: (path: string) => void
   loadImage?: (path: string, mimeType: string) => Promise<string>
   loadBlob?: BlobLoader
   v3?: boolean
+  /** catalog.features；v3 状态事件按能力逐项显示。 */
+  features?: ReadonlySet<ChatCatalogFeature>
 }): ReactNode {
   const durations = useReasoningDurations(items)
+  const subagents = features?.has('subagents') === true
+  const showToolOutput = features?.has('toolOutput') === true
   const toolItems = items.filter((item): item is ChatToolItem => item.kind === 'tool')
   const toolIds = new Set(toolItems.map(item => item.toolId))
   const childrenByParent = new Map<string, ChatToolItem[]>()
   const childIds = new Set<string>()
-  for (const item of toolItems) {
-    if (item.parentId === undefined || !toolIds.has(item.parentId)) continue
-    childIds.add(item.toolId)
-    const list = childrenByParent.get(item.parentId)
-    if (list === undefined) childrenByParent.set(item.parentId, [item])
-    else list.push(item)
+  if (subagents) {
+    for (const item of toolItems) {
+      if (item.parentId === undefined || !toolIds.has(item.parentId)) continue
+      childIds.add(item.toolId)
+      const list = childrenByParent.get(item.parentId)
+      if (list === undefined) childrenByParent.set(item.parentId, [item])
+      else list.push(item)
+    }
   }
 
-  function renderToolTree(item: ChatToolItem): ReactNode {
+  function displayTool(item: ChatToolItem): ChatToolItem {
+    if (!showToolOutput || item.streamOutput === undefined) return item
+    return { ...item, output: `${item.output ?? ''}${item.streamOutput}` }
+  }
+
+  function renderToolTree(source: ChatToolItem): ReactNode {
+    const item = displayTool(source)
     const children = childrenByParent.get(item.toolId) ?? []
     const nested =
       children.length === 0 ? undefined : (
@@ -258,7 +276,7 @@ export function MessageList({
           </div>
         )
       case 'reasoning': {
-        const duration = (v3 ? item.durationMs : undefined) ?? durations[item.id]
+        const duration = (features?.has('reasoningEnd') === true ? item.durationMs : undefined) ?? durations[item.id]
         return (
           <ReasoningBlock
             text={item.text}
@@ -278,7 +296,7 @@ export function MessageList({
           </div>
         )
       case 'compaction':
-        return v3 ? <CompactionDivider item={item} /> : null
+        return features?.has('compaction') === true ? <CompactionDivider item={item} /> : null
     }
   }
 
@@ -286,14 +304,14 @@ export function MessageList({
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]
     if (item === undefined) continue
-    if (item.kind === 'tool' && childIds.has(item.toolId)) continue
-    if (isGroupableTool(item, v3) && (childrenByParent.get(item.toolId)?.length ?? 0) === 0) {
+    if (subagents && item.kind === 'tool' && childIds.has(item.toolId)) continue
+    if (isGroupableTool(item, v3, subagents) && (childrenByParent.get(item.toolId)?.length ?? 0) === 0) {
       const run: ChatToolItem[] = [item]
       let end = index
       for (let next = index + 1; next < items.length; next += 1) {
         const candidate = items[next]
-        if (!isGroupableTool(candidate, v3)) break
-        if (childIds.has(candidate.toolId)) continue
+        if (!isGroupableTool(candidate, v3, subagents)) break
+        if (subagents && childIds.has(candidate.toolId)) continue
         if ((childrenByParent.get(candidate.toolId)?.length ?? 0) > 0) break
         run.push(candidate)
         end = next

@@ -74,10 +74,10 @@ export function ToolBlobOutput({
   }
 
   if (status.state === 'ready') {
+    // 与原型 shell 卡一致：输出区占满卡片整宽，不再另起左侧标签列。
     return (
-      <div className="ctool-sec ctool-blob">
-        <div className="ctool-label">{CHAT_UI.toolOutput}</div>
-        <pre>{status.text}</pre>
+      <div className="ctool-body ctool-blob-ready">
+        <pre className="cterm">{status.text}</pre>
       </div>
     )
   }

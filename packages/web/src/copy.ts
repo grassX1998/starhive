@@ -619,6 +619,7 @@ export const CHAT_UI = {
   compactionFailed: '上下文压缩失败',
   /** chat.v3：catalog 不可用 / 旧 host。 */
   catalogReopen: '这个对话在设备更新前就开始了，重新打开后才能用排队、问题卡等新功能。对话记录不受影响。',
+  unsupportedInteraction: '此请求需要更新后的界面处理，当前不会执行',
   sheetClose: '关闭',
   sheetMcpTitle: 'MCP 服务 · 本对话',
   sheetSkillsTitle: 'Skills（只读）',

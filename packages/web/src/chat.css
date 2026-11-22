@@ -1180,3 +1180,9 @@ button.creason-h:hover {
 .cpill.err .cring-t {
   color: var(--err);
 }
+.ctool-blob-ready {
+  display: block;
+}
+.ctool-blob-ready .cterm {
+  width: 100%;
+}

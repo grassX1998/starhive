@@ -87,6 +87,8 @@ export type ChatToolItem = {
   outputRef?: ChatBlobRef
   /** tool_output 已应用到该字节位置；用于去重。 */
   outputCursor?: number
+  /** chat.v3 tool_output 追加的实时输出；catalog 无 toolOutput 能力时不显示。 */
+  streamOutput?: string
 }
 
 export type ChatDiffItem = {
@@ -321,7 +323,7 @@ function applyToolOutput(
   const items = [...state.items]
   items[index] = {
     ...previous,
-    output: (previous.output ?? '') + event.text,
+    streamOutput: (previous.streamOutput ?? '') + event.text,
     outputCursor: event.cursor + length,
   }
   return { ...state, items }
@@ -358,6 +360,11 @@ function upsertDiff(state: ChatState, event: Extract<ChatStreamEvent, { type: 'f
     { kind: 'diff', id, path: event.path, added: event.added, removed: event.removed, ...(event.patch === undefined ? {} : { patch: event.patch }) },
     next,
   )
+}
+
+/** 第一批只支持通用权限审批；edit/plan 需要专用卡片，不能落到通用审批条。 */
+export function isGenericApprovalRequest(request: ChatApprovalRequest): boolean {
+  return request.kind !== 'edit' && request.kind !== 'plan'
 }
 
 function upsertApproval(
@@ -488,12 +495,16 @@ function applySnapshot(
     nextItemId += 1
   }
 
-  // v3 快照携带 todo/usage/model；v2 快照没有这些字段，按全量状态清空。
-  const v3 = event as typeof event & Partial<Pick<ChatSnapshotEventV3, 'todo' | 'usage' | 'model'>>
+  // v3 快照携带 todo/usage/model/questions；v2 快照没有这些字段，按全量状态清空。
+  const v3 = event as typeof event &
+    Partial<Pick<ChatSnapshotEventV3, 'todo' | 'usage' | 'model' | 'questions'>>
+  const supportedPending = event.pending.filter(isGenericApprovalRequest)
+  const unsupportedInteractions =
+    event.pending.length - supportedPending.length + (v3.questions?.length ?? 0)
   let next: ChatState = {
     ...state,
     items,
-    approvals: event.pending.map(request => ({ request, status: 'pending' })),
+    approvals: supportedPending.map(request => ({ request, status: 'pending' })),
     turnState: event.turnState,
     mode: event.mode,
     truncated: event.truncated,
@@ -506,6 +517,9 @@ function applySnapshot(
   }
   if (event.truncated) next = appendNotice(next, 'info', CHAT_UI.historyTruncated)
   if (event.draft?.truncated === true) next = appendNotice(next, 'warn', CHAT_UI.draftTruncated)
+  if (unsupportedInteractions > 0) {
+    next = appendNotice(next, 'warn', CHAT_UI.unsupportedInteraction)
+  }
   return next
 }
 
@@ -566,7 +580,7 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
     case 'file_diff':
       return upsertDiff(state, event)
     case 'approval_req':
-      return upsertApproval(state, event)
+      return isGenericApprovalRequest(event) ? upsertApproval(state, event) : appendNotice(state, 'warn', CHAT_UI.unsupportedInteraction)
     case 'approval_res':
       return resolveApproval(state, event)
     case 'tool_output':
@@ -597,12 +611,14 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
       return appendNotice(state, event.level, event.message)
     case 'compaction':
       return applyCompaction(state, event)
+    case 'question_req':
+      // 问题卡留给第二批；先提示，绝不落到通用审批条。
+      return appendNotice(state, 'warn', CHAT_UI.unsupportedInteraction)
     case 'catalog_changed':
     case 'queue':
     case 'revert_state':
-    case 'question_req':
     case 'question_res':
-      // 第一批只做只读状态展示；排队、回退、问题卡留给后续批次。
+      // 第一批只做只读状态展示；排队、回退、问题结果留给后续批次。
       return state
     case 'turn_state': {
       const next = finalizeDrafts({
