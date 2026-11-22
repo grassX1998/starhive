@@ -1,32 +1,50 @@
-import { randomUUID } from 'node:crypto'
-import { open, readFile, readdir, rename, truncate, unlink, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { open, readFile, readdir, rename, rm, truncate, unlink, writeFile } from 'node:fs/promises'
 import { mkdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import {
+  MAX_CHAT_BLOB_BYTES,
+  MAX_CHAT_BLOB_CHUNK_BYTES,
+  MAX_CHAT_BLOBS_BYTES_PER_CHAT,
   MAX_CHAT_TEXT_CHARS,
   MAX_PENDING_APPROVALS,
-  chatApprovalRequestEventSchema,
-  chatEventSchema,
+  buildChatSnapshotEvent,
+  chatApprovalRequestEventAnySchema,
   chatMessageSchema,
   chatModeSchema,
+  chatStreamEventSchema,
+  chatTodoSnapshotSchema,
   chatTurnStateSchema,
+  chatUsageSnapshotSchema,
+  chatRevertSnapshotSchema,
+  chatModelSnapshotSchema,
+  chatQueueSnapshotSchema,
   defaultChatModeFor,
   isChatModeFor,
   type ChatApprovalDecision,
   type ChatApprovalKind,
+  type ChatBlobRef,
   type ChatEngine,
-  type ChatEvent,
   type ChatMessage,
   type ChatMode,
+  type ChatModelState,
+  type ChatQueueState,
+  type ChatRevertState,
+  type ChatSnapshotEventV3,
+  type ChatStreamEvent,
   type ChatSummary,
+  type ChatTodoState,
   type ChatTurnReason,
   type ChatTurnState,
+  type ChatUsageState,
 } from '@starhive/protocol'
 
+import { ChatOpError } from './errors.js'
 import { chatStateDir } from './socket-path.js'
 
-export type ChatSnapshotEvent = Extract<ChatEvent, { type: 'snapshot' }>
+/** chat.v3 快照（写入 snapshot.json 并回放）。v2 快照是它的子集。 */
+export type ChatSnapshotEvent = ChatSnapshotEventV3
 
 /** 日志超过该大小后，在已完成轮次边界压缩（生成 snapshot，清空已覆盖事件）。 */
 export const CHAT_LOG_COMPACT_BYTES = 32 * 1024 * 1024
@@ -36,8 +54,8 @@ export const CHAT_SNAPSHOT_MESSAGE_BUDGET_BYTES = 256 * 1024
 
 export const CHAT_SNAPSHOT_MAX_MESSAGES = 200
 
-export type ChatApprovalRequestEvent = Extract<ChatEvent, { type: 'approval_req' }>
-export type ChatApprovalResponseEvent = Extract<ChatEvent, { type: 'approval_res' }>
+export type ChatApprovalRequestEvent = Extract<ChatStreamEvent, { type: 'approval_req' }>
+export type ChatApprovalResponseEvent = Extract<ChatStreamEvent, { type: 'approval_res' }>
 
 export interface ChatHostInstanceRecord {
   instance: string
@@ -72,14 +90,14 @@ export interface ChatMeta {
 
 export interface LoggedChatEvent {
   seq: number
-  event: ChatEvent
+  event: ChatStreamEvent
 }
 
 /**
  * 未来格式事件在回放/转发时投影成同 seq 的 gap：Web 端会按 seq 连续应用，
  * 既不会断流重订阅，也不会把未知事件误当成已知内容。
  */
-export function unsupportedEventGap(seq: number): ChatEvent {
+export function unsupportedEventGap(seq: number): ChatStreamEvent {
   return { type: 'gap', fromSeq: seq, toSeq: seq, reason: 'unsupported_event' }
 }
 
@@ -88,15 +106,20 @@ export interface ChatPathSet {
   metaPath: string
   eventsPath: string
   snapshotPath: string
+  blobsDir: string
+  blobsIndexPath: string
 }
 
 export function chatPaths(root: string, chatId: string): ChatPathSet {
   const dir = chatStateDir(root, chatId)
+  const blobsDir = join(dir, 'blobs')
   return {
     dir,
     metaPath: join(dir, 'meta.json'),
     eventsPath: join(dir, 'events.jsonl'),
     snapshotPath: join(dir, 'snapshot.json'),
+    blobsDir,
+    blobsIndexPath: join(blobsDir, 'index.jsonl'),
   }
 }
 
@@ -248,7 +271,7 @@ function parseLoggedLine(line: string): ParsedLogLine {
   const event = record.event
   if (typeof event !== 'object' || event === null || Array.isArray(event)) return { kind: 'bad' }
   if (typeof (event as Record<string, unknown>).type !== 'string') return { kind: 'bad' }
-  const parsed = chatEventSchema.safeParse(event)
+  const parsed = chatStreamEventSchema.safeParse(event)
   // 未来版本写的未知 type / 未知字段：保留原行、计入 seq，但不应用。
   if (!parsed.success) return { kind: 'unknown', seq }
   return { kind: 'event', entry: { seq, event: parsed.data } }
@@ -333,7 +356,7 @@ export async function appendChatEvent(
   root: string,
   chatId: string,
   seq: number,
-  event: ChatEvent,
+  event: ChatStreamEvent,
 ): Promise<void> {
   const paths = await ensureChatDir(root, chatId)
   const handle = await open(paths.eventsPath, 'a', 0o600)
@@ -414,7 +437,7 @@ function parseSnapshotLoose(value: unknown): ChatSnapshotEvent | null {
   const pending: ChatApprovalRequestEvent[] = []
   if (Array.isArray(record.pending)) {
     for (const item of record.pending) {
-      const parsed = chatApprovalRequestEventSchema.safeParse(item)
+      const parsed = chatApprovalRequestEventAnySchema.safeParse(item)
       if (parsed.success) {
         if (pending.length < MAX_PENDING_APPROVALS) pending.push(parsed.data)
         else filtered = true
@@ -439,6 +462,16 @@ function parseSnapshotLoose(value: unknown): ChatSnapshotEvent | null {
   }
   const draft = parseDraftLoose(record.draft)
   if (draft !== undefined) snapshot.draft = draft
+  const todo = chatTodoSnapshotSchema.safeParse(record.todo)
+  if (todo.success) snapshot.todo = todo.data
+  const usage = chatUsageSnapshotSchema.safeParse(record.usage)
+  if (usage.success) snapshot.usage = usage.data
+  const queue = chatQueueSnapshotSchema.safeParse(record.queue)
+  if (queue.success) snapshot.queue = queue.data
+  const model = chatModelSnapshotSchema.safeParse(record.model)
+  if (model.success) snapshot.model = model.data
+  const revert = chatRevertSnapshotSchema.safeParse(record.revert)
+  if (revert.success) snapshot.revert = revert.data
   return snapshot
 }
 
@@ -459,9 +492,9 @@ export async function readChatSnapshot(
     // 文件在但读不出：保留原文件、不覆盖，只标记格式未知。
     return { snapshot: null, unknownFormat: true }
   }
-  const strict = chatEventSchema.safeParse(raw)
+  const strict = chatStreamEventSchema.safeParse(raw)
   if (strict.success && strict.data.type === 'snapshot') {
-    return { snapshot: strict.data, unknownFormat: false }
+    return { snapshot: strict.data as ChatSnapshotEvent, unknownFormat: false }
   }
   return { snapshot: parseSnapshotLoose(raw), unknownFormat: true }
 }
@@ -500,6 +533,12 @@ export interface ReconstructedChat {
   /** 日志里出现过的 host 实例前缀（requestId 的前 8 字符）。 */
   approvalPrefixes: Set<string>
   resumeId?: string
+  /** chat.v3 状态：todo / usage / model / revert 各保留最新值；queue 预留（后续批次接线）。 */
+  todo?: ChatTodoState
+  usage?: ChatUsageState
+  model?: ChatModelState
+  revert?: ChatRevertState
+  queue?: ChatQueueState
   /** 读到未来格式（未知事件行或宽松解析的快照）；此时禁止压缩。 */
   unknownFormat: boolean
 }
@@ -519,6 +558,74 @@ export interface ReconstructChatOptions {
 }
 
 /**
+ * 把一条已写入日志的协议事件应用到重建状态。host 的实时 applyEvent 与
+ * reconstructChat 共用同一套状态迁移，避免两条路径漂移。
+ *
+ * 不处理 lastSeq（调用方负责推进）。
+ */
+export function applyChatStateEvent(state: ReconstructedChat, event: ChatStreamEvent): void {
+  switch (event.type) {
+    case 'message':
+      state.messages.push(event.message)
+      break
+    case 'approval_req': {
+      state.pending.set(event.requestId, event)
+      state.approvalPrefixes.add(event.requestId.slice(0, 8))
+      break
+    }
+    case 'approval_res':
+      state.pending.delete(event.requestId)
+      break
+    case 'turn_state':
+      state.turnState = event.state
+      state.turnId = event.state === 'running' ? event.turnId : undefined
+      if (event.state !== 'running') {
+        state.draftText = ''
+        state.draftTruncated = false
+      }
+      break
+    case 'mode_changed':
+      state.mode = event.mode
+      break
+    case 'text_delta':
+      if (state.turnState === 'running') {
+        state.draftText += event.text
+        if (state.draftText.length > MAX_CHAT_TEXT_CHARS) {
+          state.draftText = state.draftText.slice(-MAX_CHAT_TEXT_CHARS)
+          state.draftTruncated = true
+        }
+      }
+      break
+    case 'todo':
+      state.todo = { items: event.items }
+      break
+    case 'usage': {
+      const { type: _type, ...usage } = event
+      state.usage = usage
+      break
+    }
+    case 'queue':
+      state.queue = { items: event.items }
+      break
+    case 'model_changed': {
+      const { type: _type, ...model } = event
+      state.model = model
+      break
+    }
+    case 'revert_state': {
+      const { type: _type, ...revert } = event
+      state.revert = revert
+      break
+    }
+    case 'snapshot':
+      // snapshot 事件不写入日志。
+      break
+    default:
+      break
+  }
+}
+
+/**
  * 从「快照基底 + 尾日志」重建状态。
  *
  * 不变量：snapshot 恰好覆盖到 S（= snapshot.baseSeq）；这里只应用 seq > S 的事件，
@@ -531,80 +638,55 @@ export function reconstructChat(
 ): ReconstructedChat {
   const snapshot = options.snapshot ?? null
   const baseSeq = snapshot?.baseSeq ?? 0
-  const messages: ChatMessage[] = snapshot === null ? [] : [...snapshot.messages]
-  const pending = new Map<string, ChatApprovalRequestEvent>()
-  const approvalPrefixes = new Set<string>()
+  const state: ReconstructedChat = {
+    messages: snapshot === null ? [] : [...snapshot.messages],
+    pending: new Map<string, ChatApprovalRequestEvent>(),
+    turnState: snapshot?.turnState ?? 'idle',
+    turnId: snapshot?.draft?.turnId,
+    mode: snapshot?.mode ?? meta.mode,
+    draftText: snapshot?.draft?.text ?? '',
+    draftTruncated: snapshot?.draft?.truncated ?? false,
+    lastSeq: baseSeq,
+    approvalPrefixes: new Set<string>(),
+    ...(meta.resumeId !== undefined ? { resumeId: meta.resumeId } : {}),
+    unknownFormat: options.unknownFormat === true,
+  }
   if (snapshot !== null) {
     for (const request of snapshot.pending) {
-      pending.set(request.requestId, request)
-      approvalPrefixes.add(request.requestId.slice(0, 8))
+      state.pending.set(request.requestId, request)
+      state.approvalPrefixes.add(request.requestId.slice(0, 8))
+    }
+    // 快照里的状态分区去掉 truncated 标记后作为当前值。
+    if (snapshot.todo !== undefined) {
+      const { truncated: _t, ...todo } = snapshot.todo
+      state.todo = { items: todo.items }
+    }
+    if (snapshot.usage !== undefined) {
+      const { truncated: _t, ...usage } = snapshot.usage
+      state.usage = usage
+    }
+    if (snapshot.queue !== undefined) {
+      const { truncated: _t, ...queue } = snapshot.queue
+      state.queue = { items: queue.items }
+    }
+    if (snapshot.model !== undefined) {
+      const { truncated: _t, ...model } = snapshot.model
+      state.model = model
+    }
+    if (snapshot.revert !== undefined) {
+      const { truncated: _t, ...revert } = snapshot.revert
+      state.revert = revert
     }
   }
-  let turnState: ChatTurnState = snapshot?.turnState ?? 'idle'
-  let turnId: string | undefined = snapshot?.draft?.turnId
-  let mode: ChatMode = snapshot?.mode ?? meta.mode
-  let draftText = snapshot?.draft?.text ?? ''
-  let draftTruncated = snapshot?.draft?.truncated ?? false
-  let lastSeq = baseSeq
-  let resumeId = meta.resumeId
 
   for (const { seq, event } of events) {
     // 快照覆盖的事件（含压缩崩溃窗口里尚未截断的旧事件）一律跳过。
     if (seq <= baseSeq) continue
-    lastSeq = Math.max(lastSeq, seq)
-    switch (event.type) {
-      case 'message':
-        messages.push(event.message)
-        break
-      case 'approval_req': {
-        pending.set(event.requestId, event)
-        approvalPrefixes.add(event.requestId.slice(0, 8))
-        break
-      }
-      case 'approval_res':
-        pending.delete(event.requestId)
-        break
-      case 'turn_state':
-        turnState = event.state
-        turnId = event.state === 'running' ? event.turnId : undefined
-        if (event.state !== 'running') {
-          draftText = ''
-          draftTruncated = false
-        }
-        break
-      case 'mode_changed':
-        mode = event.mode
-        break
-      case 'text_delta':
-        if (turnState === 'running') {
-          draftText += event.text
-          if (draftText.length > MAX_CHAT_TEXT_CHARS) {
-            draftText = draftText.slice(-MAX_CHAT_TEXT_CHARS)
-            draftTruncated = true
-          }
-        }
-        break
-      case 'snapshot':
-        // snapshot 事件不写入日志。
-        break
-      default:
-        break
-    }
+    state.lastSeq = Math.max(state.lastSeq, seq)
+    applyChatStateEvent(state, event)
   }
 
-  return {
-    messages,
-    pending,
-    turnState,
-    ...(turnId !== undefined ? { turnId } : {}),
-    mode,
-    draftText,
-    draftTruncated,
-    lastSeq,
-    approvalPrefixes,
-    ...(resumeId !== undefined ? { resumeId } : {}),
-    unknownFormat: options.unknownFormat === true,
-  }
+  return state
 }
 
 /**
@@ -665,46 +747,61 @@ export function isApprovalDecision(value: unknown): value is ChatApprovalDecisio
 // snapshot / summary / 压缩
 // ---------------------------------------------------------------------------
 
+/**
+ * 构造 v3 快照事件，帧预算交给 protocol 的 `buildChatSnapshotEvent`
+ *（pending 永不截断 → draft ≤64 KiB → todo/queue/usage/model/revert 各 ≤16 KiB →
+ * messages 用剩余空间、旧→新丢弃）。整体帧超过 1 MiB 预算时抛错，绝不产出超限帧。
+ *
+ * `budgetBytes` 只用于测试/嵌入方预先裁剪 messages；默认交给 protocol 按完整信封计量。
+ */
 export function buildChatSnapshot(
   meta: ChatMeta,
   state: ReconstructedChat,
   options: { budgetBytes?: number; baseSeq?: number } = {},
 ): ChatSnapshotEvent {
-  const budget = options.budgetBytes ?? CHAT_SNAPSHOT_MESSAGE_BUDGET_BYTES
-  const recent = state.messages.slice(-CHAT_SNAPSHOT_MAX_MESSAGES)
-  const kept: ChatMessage[] = []
-  let used = 0
-  let truncated = recent.length < state.messages.length
-  for (let index = recent.length - 1; index >= 0; index -= 1) {
-    const message = recent[index]
-    if (message === undefined) continue
-    const bytes = Buffer.byteLength(JSON.stringify(message), 'utf8')
-    if (used + bytes > budget) {
-      truncated = true
-      break
+  let messages = state.messages.slice(-CHAT_SNAPSHOT_MAX_MESSAGES)
+  let preTrimmed = messages.length < state.messages.length
+  if (options.budgetBytes !== undefined) {
+    const kept: ChatMessage[] = []
+    let used = 0
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index]
+      if (message === undefined) continue
+      const bytes = Buffer.byteLength(JSON.stringify(message), 'utf8')
+      if (used + bytes > options.budgetBytes) break
+      used += bytes
+      kept.unshift(message)
     }
-    used += bytes
-    kept.unshift(message)
+    preTrimmed = preTrimmed || kept.length < messages.length
+    messages = kept
   }
 
   const baseSeq = options.baseSeq ?? meta.baseSeq
-  const snapshot: ChatSnapshotEvent = {
-    type: 'snapshot',
+  const result = buildChatSnapshotEvent({
+    chatId: meta.chatId,
     baseSeq: baseSeq > 0 ? baseSeq : state.lastSeq > 0 ? state.lastSeq : 1,
-    messages: kept,
+    messages,
     pending: [...state.pending.values()],
     turnState: state.turnState,
     mode: state.mode,
-    truncated,
-  }
-  if (state.turnState === 'running' && state.turnId !== undefined) {
-    snapshot.draft = {
-      turnId: state.turnId,
-      text: state.draftText.slice(0, MAX_CHAT_TEXT_CHARS),
-      truncated: state.draftTruncated || state.draftText.length > MAX_CHAT_TEXT_CHARS,
-    }
-  }
-  return snapshot
+    ...(state.turnState === 'running' && state.turnId !== undefined
+      ? {
+          draft: {
+            turnId: state.turnId,
+            text: state.draftText.slice(0, MAX_CHAT_TEXT_CHARS),
+            truncated: state.draftTruncated || state.draftText.length > MAX_CHAT_TEXT_CHARS,
+          },
+        }
+      : {}),
+    ...(state.todo !== undefined ? { todo: state.todo } : {}),
+    ...(state.usage !== undefined ? { usage: state.usage } : {}),
+    ...(state.queue !== undefined ? { queue: state.queue } : {}),
+    ...(state.model !== undefined ? { model: state.model } : {}),
+    ...(state.revert !== undefined ? { revert: state.revert } : {}),
+  })
+  if (!result.ok) throw new Error(`build chat snapshot failed: ${result.error.message}`)
+  const event = result.frame.event as ChatSnapshotEvent
+  return preTrimmed && !event.truncated ? { ...event, truncated: true } : event
 }
 
 export function buildChatSummary(
@@ -777,5 +874,193 @@ export async function removeChatFiles(root: string, chatId: string): Promise<voi
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
+  }
+  // 删除对话时连同 blob 目录一起清理（fork 继承留到第三批）。
+  await rm(paths.blobsDir, { recursive: true, force: true })
+}
+
+// ---------------------------------------------------------------------------
+// chat.v3 内容 blob（V3）
+// ---------------------------------------------------------------------------
+
+/** `<chatDir>/blobs/index.jsonl` 的一行：按对话授权，知道 sha256 不等于能读。 */
+export interface ChatBlobIndexEntry {
+  blobId: string
+  sha256: string
+  bytes: number
+  mime: string
+  seq?: number
+  requestId?: string
+}
+
+export interface ChatBlobLimits {
+  maxBlobBytes: number
+  maxTotalBytes: number
+}
+
+const DEFAULT_CHAT_BLOB_LIMITS: ChatBlobLimits = {
+  maxBlobBytes: MAX_CHAT_BLOB_BYTES,
+  maxTotalBytes: MAX_CHAT_BLOBS_BYTES_PER_CHAT,
+}
+
+/** 配额判定（纯函数，便于用小阈值测试）：'blob-too-large' | 'chat-quota-exceeded' | null。 */
+export function blobQuotaViolation(
+  newBytes: number,
+  existingUniqueBytes: number,
+  limits: ChatBlobLimits = DEFAULT_CHAT_BLOB_LIMITS,
+): 'blob-too-large' | 'chat-quota-exceeded' | null {
+  if (newBytes > limits.maxBlobBytes) return 'blob-too-large'
+  if (existingUniqueBytes + newBytes > limits.maxTotalBytes) return 'chat-quota-exceeded'
+  return null
+}
+
+function parseBlobIndexLine(line: string): ChatBlobIndexEntry | null {
+  let raw: unknown
+  try {
+    raw = JSON.parse(line) as unknown
+  } catch {
+    return null
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const record = raw as Record<string, unknown>
+  if (
+    typeof record.blobId !== 'string' ||
+    record.blobId.length === 0 ||
+    typeof record.sha256 !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(record.sha256) ||
+    typeof record.bytes !== 'number' ||
+    !Number.isSafeInteger(record.bytes) ||
+    record.bytes < 0 ||
+    typeof record.mime !== 'string' ||
+    record.mime.length === 0
+  ) {
+    return null
+  }
+  const entry: ChatBlobIndexEntry = {
+    blobId: record.blobId,
+    sha256: record.sha256,
+    bytes: record.bytes,
+    mime: record.mime,
+  }
+  if (typeof record.seq === 'number' && Number.isSafeInteger(record.seq)) entry.seq = record.seq
+  if (typeof record.requestId === 'string' && record.requestId.length > 0) {
+    entry.requestId = record.requestId
+  }
+  return entry
+}
+
+export async function readChatBlobIndex(root: string, chatId: string): Promise<ChatBlobIndexEntry[]> {
+  let text: string
+  try {
+    text = await readFile(chatPaths(root, chatId).blobsIndexPath, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+  const entries: ChatBlobIndexEntry[] = []
+  for (const line of text.split('\n')) {
+    if (line.trim().length === 0) continue
+    const entry = parseBlobIndexLine(line)
+    if (entry !== null) entries.push(entry)
+  }
+  return entries
+}
+
+function uniqueBlobBytes(entries: readonly ChatBlobIndexEntry[]): number {
+  const seen = new Map<string, number>()
+  for (const entry of entries) seen.set(entry.sha256, entry.bytes)
+  let total = 0
+  for (const bytes of seen.values()) total += bytes
+  return total
+}
+
+/**
+ * 写入一个内容寻址 blob：`blobs/<sha256>`（0600）+ `blobs/index.jsonl` 一行。
+ * 同 sha256 已存在时复用其文件与 blobId，不重复计费。配额不足时抛
+ * `ChatOpError('BAD_REQUEST')`。
+ */
+export async function putChatBlob(
+  root: string,
+  chatId: string,
+  bytes: Uint8Array,
+  mime: string,
+  source: { seq?: number; requestId?: string } = {},
+  limits: ChatBlobLimits = DEFAULT_CHAT_BLOB_LIMITS,
+): Promise<ChatBlobRef> {
+  if (mime.length === 0 || mime.length > 200) {
+    throw new ChatOpError('BAD_REQUEST', 'blob mime 必须为 1..200 字符')
+  }
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  const paths = chatPaths(root, chatId)
+  const entries = await readChatBlobIndex(root, chatId)
+  const existing = entries.find(entry => entry.sha256 === sha256)
+  if (existing !== undefined) {
+    return { blobId: existing.blobId, bytes: existing.bytes, sha256, mime: existing.mime }
+  }
+
+  const violation = blobQuotaViolation(bytes.byteLength, uniqueBlobBytes(entries), limits)
+  if (violation === 'blob-too-large') {
+    throw new ChatOpError('BAD_REQUEST', `单个 blob 超过上限 ${limits.maxBlobBytes} 字节`)
+  }
+  if (violation === 'chat-quota-exceeded') {
+    throw new ChatOpError('BAD_REQUEST', `对话 blob 总量超过上限 ${limits.maxTotalBytes} 字节`)
+  }
+
+  await mkdir(paths.blobsDir, { recursive: true, mode: 0o700 })
+  const blobPath = join(paths.blobsDir, sha256)
+  try {
+    await stat(blobPath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    // 内容寻址：临时名 + rename，写失败不会留下半截文件。
+    const temp = `${blobPath}.tmp-${process.pid}-${randomUUID()}`
+    await writeFile(temp, bytes, { mode: 0o600 })
+    await rename(temp, blobPath)
+  }
+
+  const blobId = `bl${randomUUID().replace(/-/g, '')}`
+  const entry: ChatBlobIndexEntry = {
+    blobId,
+    sha256,
+    bytes: bytes.byteLength,
+    mime,
+    ...(source.seq !== undefined ? { seq: source.seq } : {}),
+    ...(source.requestId !== undefined ? { requestId: source.requestId } : {}),
+  }
+  const handle = await open(paths.blobsIndexPath, 'a', 0o600)
+  try {
+    await handle.write(`${JSON.stringify(entry)}\n`)
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+  return { blobId, bytes: bytes.byteLength, sha256, mime }
+}
+
+/**
+ * 读取 blob 分块。只接受本对话 index 里的 blobId；offset 越界或单块超限返回
+ * `BAD_REQUEST`，未知 blobId 返回 `NOT_FOUND`。
+ */
+export async function readChatBlobChunk(
+  root: string,
+  chatId: string,
+  blobId: string,
+  offset: number,
+  length: number,
+): Promise<{ data: Buffer; eof: boolean }> {
+  const entry = (await readChatBlobIndex(root, chatId)).find(item => item.blobId === blobId)
+  if (entry === undefined) throw new ChatOpError('NOT_FOUND', `blob 不存在：${blobId}`)
+  const blobPath = join(chatPaths(root, chatId).blobsDir, entry.sha256)
+  const handle = await open(blobPath, 'r')
+  try {
+    const { size } = await handle.stat()
+    if (offset > size) throw new ChatOpError('BAD_REQUEST', `blob offset 越界：${offset} > ${size}`)
+    const requested = Math.min(length, MAX_CHAT_BLOB_CHUNK_BYTES)
+    const end = Math.min(offset + requested, size)
+    const data = Buffer.alloc(end - offset)
+    if (data.length > 0) await handle.read(data, 0, data.length, offset)
+    return { data, eof: end >= size }
+  } finally {
+    await handle.close()
   }
 }
