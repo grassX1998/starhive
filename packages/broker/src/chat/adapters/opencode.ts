@@ -1765,9 +1765,12 @@ class OpencodeEngineAdapter implements EngineAdapter {
     poll.timer.unref()
   }
 
-  private async pollShell(toolId: string): Promise<void> {
-    const poll = this.shellPolls.get(toolId)
-    if (poll === undefined || poll.stopped || this.closing) return
+  private async fetchShellOutputChunk(
+    toolId: string,
+    poll: ShellPoll,
+    ignoreStopped = false,
+  ): Promise<'more' | 'idle' | 'stop'> {
+    if ((!ignoreStopped && poll.stopped) || this.closing) return 'stop'
     let response: { status: number; body: string }
     try {
       response = await this.request(
@@ -1775,21 +1778,13 @@ class OpencodeEngineAdapter implements EngineAdapter {
         `/api/shell/${encodeURIComponent(poll.shellID)}/output?cursor=${poll.cursor}&limit=${SHELL_OUTPUT_LIMIT_BYTES}`,
       )
     } catch {
-      // 接口失败时降级：停止轮询，不打断对话。
-      this.stopShellPoll(toolId)
-      return
+      return 'stop'
     }
-    if (poll.stopped || this.closing) return
-    if (response.status < 200 || response.status >= 300) {
-      this.stopShellPoll(toolId)
-      return
-    }
+    if ((!ignoreStopped && poll.stopped) || this.closing) return 'stop'
+    if (response.status < 200 || response.status >= 300) return 'stop'
     const parsed = this.parseJson(response.body)
     const data = isRecord(parsed) && isRecord(parsed.data) ? parsed.data : null
-    if (data === null) {
-      this.stopShellPoll(toolId)
-      return
-    }
+    if (data === null) return 'stop'
     const output = stringField(data.output) ?? ''
     const serverCursor = numberField(data.cursor)
     const nextCursor =
@@ -1797,8 +1792,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
     if (output.length > 0) {
       if (nextCursor <= poll.cursor) {
         // cursor 没有前进：不再重复发送相同字节。
-        this.stopShellPoll(toolId)
-        return
+        return 'stop'
       }
       const text = output.slice(0, MAX_CHAT_TEXT_CHARS)
       poll.cursor = nextCursor
@@ -1807,11 +1801,20 @@ class OpencodeEngineAdapter implements EngineAdapter {
     } else if (serverCursor !== undefined && nextCursor > poll.cursor) {
       poll.cursor = nextCursor
     }
-    if (poll.cursor >= SHELL_OUTPUT_MAX_BYTES) {
+    if (poll.cursor >= SHELL_OUTPUT_MAX_BYTES) return 'stop'
+    return data.truncated === true ? 'more' : 'idle'
+  }
+
+  private async pollShell(toolId: string): Promise<void> {
+    const poll = this.shellPolls.get(toolId)
+    if (poll === undefined || poll.stopped || this.closing) return
+    const state = await this.fetchShellOutputChunk(toolId, poll)
+    if (poll.stopped || this.closing) return
+    if (state === 'stop') {
       this.stopShellPoll(toolId)
       return
     }
-    this.scheduleShellPoll(toolId, data.truncated === true ? SHELL_OUTPUT_FAST_MS : SHELL_OUTPUT_POLL_MS)
+    this.scheduleShellPoll(toolId, state === 'more' ? SHELL_OUTPUT_FAST_MS : SHELL_OUTPUT_POLL_MS)
   }
 
   private stopShellPoll(toolId: string): void {
@@ -1862,19 +1865,40 @@ class OpencodeEngineAdapter implements EngineAdapter {
     const shellID = stringField(shell.id)
     if (shellID === undefined) return
     const explicit = this.explicitShells.get(shellID)
-    const output = explicit !== undefined ? this.shellPolls.get(explicit.toolId)?.outputText : undefined
+    const poll = explicit !== undefined ? this.shellPolls.get(explicit.toolId) : undefined
     this.stopShellPollForShell(shellID)
     if (explicit === undefined) return
     this.explicitShells.delete(shellID)
     const exit = nonNegativeIntField(shell.exit)
     const command = stringField(shell.command) ?? explicit.command
+    void this.finishExplicitShell(explicit, poll, command, exit)
+  }
+
+  /**
+   * 显式 shell 秒退时，`session.shell.ended` 可能早于首次轮询返回；
+   * 结束前从当前 cursor 做最终补拉，避免短命令丢失输出。
+   */
+  private async finishExplicitShell(
+    explicit: ExplicitShell,
+    poll: ShellPoll | undefined,
+    command: string,
+    exit: number | undefined,
+  ): Promise<void> {
+    const finalPoll = poll ?? { shellID: explicit.toolId.slice('shell-'.length), cursor: 0, timer: null, stopped: true, outputText: '' }
+    for (let round = 0; round < 4; round += 1) {
+      if (this.closing) return
+      const state = await this.fetchShellOutputChunk(explicit.toolId, finalPoll, true)
+      if (state !== 'more') break
+    }
+    if (this.closing) return
+    const output = finalPoll.outputText
     this.queue.push({
       type: 'tool_call',
       id: explicit.toolId,
       name: 'shell',
       status: exit === undefined || exit === 0 ? 'succeeded' : 'failed',
       summary: truncate(`运行命令 ${command}`, MAX_SUMMARY_CHARS),
-      ...(output !== undefined && output.length > 0 ? { output } : {}),
+      ...(output.length > 0 ? { output } : {}),
       kind: 'shell',
       detail: {
         command: command.slice(0, MAX_CHAT_TEXT_CHARS),
