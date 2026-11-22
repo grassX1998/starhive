@@ -67,7 +67,12 @@ import {
   validateChatSendBody,
   type ChatSubscribeResponse,
 } from './chat.js'
-import { enginesStatusBodySchema } from './engines.js'
+import {
+  enginesStatusBodySchema,
+  isSystemEngine,
+  projectEngineStatusMapWithoutSystemEngines,
+  type EngineStatusMap,
+} from './engines.js'
 import {
   fsChangedBodySchema,
   fsDeleteBodySchema,
@@ -1026,4 +1031,49 @@ export function projectLegacyUiEventBody(op: string, body: unknown): unknown | n
     return projectLegacyDeviceStatusBody(body as { device: DeviceSummary })
   }
   return body
+}
+
+// ---------------------------------------------------------------------------
+// 系统引擎投影（A4，engines.v2 轴；独立于上面的 chat.v2/engines.v1 旧形状投影）
+// ---------------------------------------------------------------------------
+
+/** 未协商 engines.v2 的 Web：设备摘要的 engines 去掉系统引擎键。 */
+export function projectDeviceSummaryWithoutSystemEngines(device: DeviceSummary): DeviceSummary {
+  if (device.engines === undefined) return device
+  const engines = projectEngineStatusMapWithoutSystemEngines(device.engines)
+  return engines === device.engines ? device : { ...device, engines }
+}
+
+/** 未协商 engines.v2 的 Web：`engines.status` 事件去掉系统引擎键。 */
+export function projectUiEnginesStatusBodyWithoutSystemEngines(body: {
+  deviceId: string
+  engines: EngineStatusMap
+}): { deviceId: string; engines: EngineStatusMap } {
+  return { ...body, engines: projectEngineStatusMapWithoutSystemEngines(body.engines) }
+}
+
+/**
+ * 未协商 engines.v2 的 Web：resume 回执的设备去掉系统引擎键；系统引擎对话不静默丢弃，
+ * 改列入 `failedChats{code:'PROTOCOL_UNSUPPORTED'}`（gateway 另需向 broker 退订）。
+ */
+export function projectResumeResponseWithoutSystemEngines(response: ResumeResponse): ResumeResponse {
+  const devices = response.devices.map(projectDeviceSummaryWithoutSystemEngines)
+  if (response.chats === undefined) return { ...response, devices }
+  const chats: NonNullable<ResumeResponse['chats']> = []
+  const failedChats: NonNullable<ResumeResponse['failedChats']> = [...(response.failedChats ?? [])]
+  for (const chat of response.chats) {
+    if (isSystemEngine(chat.summary.engine)) {
+      failedChats.push({
+        deviceId: chat.deviceId,
+        chatId: chat.chatId,
+        error: {
+          code: 'PROTOCOL_UNSUPPORTED',
+          message: `UI did not negotiate engines.v2 (chat engine ${chat.summary.engine})`,
+        },
+      })
+    } else {
+      chats.push(chat)
+    }
+  }
+  return { ...response, devices, chats, ...(failedChats.length > 0 ? { failedChats } : {}) }
 }

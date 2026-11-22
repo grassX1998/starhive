@@ -1,11 +1,6 @@
 import { z } from 'zod'
 
-import {
-  CHAT_ENGINES,
-  chatEngineSchema,
-  chatErrorKindSchema,
-  type ChatEngine,
-} from './chat.js'
+import { chatErrorKindSchema, type ChatEngine } from './chat.js'
 import {
   chunkedDataResponseSchema,
   filePathSchema,
@@ -22,7 +17,7 @@ import {
   MAX_EFFECTIVE_INSTRUCTIONS,
   MAX_TEXT_FRAME_BYTES,
 } from './constants.js'
-import { engineModelMapSchema } from './engines.js'
+import { engineModelMapSchema, MANAGED_ENGINES, type ManagedEngine } from './engines.js'
 import type { ProtocolError } from './errors.js'
 import { encodedFrameBytes, encodedJsonBytes, type FrameId } from './frames.js'
 
@@ -364,6 +359,41 @@ const deviceOverridesSchema = z.record(
   z.record(agentConfigItemKeySchema, deviceOverrideSchema),
 )
 
+/** 单台设备对系统引擎的开关覆盖。 */
+export const systemEngineDeviceSettingSchema = z.object({ enabled: z.boolean() }).strict()
+
+/** 单个系统引擎的全局开关与按设备覆盖。 */
+export const systemEngineSettingSchema = z
+  .object({
+    enabled: z.boolean(),
+    devices: z.record(nonEmptyStringSchema.max(128), systemEngineDeviceSettingSchema).optional(),
+  })
+  .strict()
+
+export type SystemEngineSetting = z.infer<typeof systemEngineSettingSchema>
+
+/**
+ * 系统引擎开关（A3，顶层可选键）。agy 的开关**不进入** `engines` / 条目 `engines` /
+ * `deviceOverrides`：旧 gateway 的兼容读者对这些 map 里的未知键会整体退化为空配置，
+ * 而顶层未知键会被剥离读取、写回时保留。缺省 = 启用。
+ */
+export const systemEnginesConfigSchema = z
+  .object({
+    agy: systemEngineSettingSchema.optional(),
+  })
+  .strict()
+
+export type SystemEnginesConfig = z.infer<typeof systemEnginesConfigSchema>
+
+/** 有效配置里的系统引擎开关（已按设备解析）。 */
+export const effectiveSystemEnginesSchema = z
+  .object({
+    agy: z.object({ enabled: z.boolean() }).strict().optional(),
+  })
+  .strict()
+
+export type EffectiveSystemEngines = z.infer<typeof effectiveSystemEnginesSchema>
+
 const agentConfigObjectSchema = z
   .object({
     rev: z.number().int().nonnegative(),
@@ -375,6 +405,8 @@ const agentConfigObjectSchema = z
     agents: z.array(subagentSchema),
     engines: engineUseMapSchema,
     deviceOverrides: deviceOverridesSchema,
+    /** engines.v2：系统引擎开关；未协商的 Web GET 时投影掉、PUT 时从磁盘保留（A3）。 */
+    systemEngines: systemEnginesConfigSchema.optional(),
   })
   .strict()
 
@@ -429,6 +461,10 @@ export const ENGINE_COMPAT_REASONS = {
   codexMcpSse: 'codex.mcp.sse-unsupported',
   /** OpenCode 不支持旧式 SSE 远程 MCP。 */
   opencodeMcpSse: 'opencode.mcp.sse-unsupported',
+  /** agy（ACP）不支持旧式 SSE 远程 MCP。 */
+  agyMcpSse: 'agy.mcp.sse-unsupported',
+  /** agy 本期不下发 Skills / Subagents（仅展示）。 */
+  agyUnsupported: 'agy.unsupported',
 } as const
 
 export type EngineCompatReason = (typeof ENGINE_COMPAT_REASONS)[keyof typeof ENGINE_COMPAT_REASONS]
@@ -443,6 +479,14 @@ export function engineCompat(
   item: Skill | McpServer | Subagent,
   engine: ChatEngine,
 ): EngineCompatResult {
+  if (engine === 'agy') {
+    // A3：Skills / Subagents 本期不下发；MCP 只拒绝 SSE。
+    if (kind !== 'mcp') return { level: 'off', reasons: [ENGINE_COMPAT_REASONS.agyUnsupported] }
+    if ((item as McpServer).transport.type === 'sse') {
+      return { level: 'off', reasons: [ENGINE_COMPAT_REASONS.agyMcpSse] }
+    }
+    return { level: 'full', reasons: [] }
+  }
   if (kind === 'agent' && engine === 'codex') {
     const agent = item as Subagent
     if (agent.tools !== 'all') {
@@ -486,6 +530,8 @@ const effectiveAgentConfigObjectSchema = z
     skills: z.array(skillSchema),
     mcp: z.array(mcpServerSchema),
     agents: z.array(subagentSchema),
+    /** engines.v2：系统引擎开关（已按设备解析）；未协商的 broker 投影掉，缺省 = 启用。 */
+    systemEngines: effectiveSystemEnginesSchema.optional(),
   })
   .strict()
 
@@ -518,7 +564,7 @@ function mergeEngineModelMap(
 function mergeEngineUseMap(base: EngineUseMap, patch: unknown): EngineUseMap {
   if (patch === undefined || patch === null || typeof patch !== 'object') return base
   const merged = { ...base } as Record<string, EngineUse>
-  for (const engine of CHAT_ENGINES) {
+  for (const engine of MANAGED_ENGINES) {
     const value = (patch as Record<string, unknown>)[engine]
     if (value === undefined || value === null || typeof value !== 'object') continue
     merged[engine] = { ...merged[engine], ...(value as EngineUse) }
@@ -614,7 +660,7 @@ function resolveEffectiveItems<T extends Skill | McpServer | Subagent>(
       entry.fields === undefined ? entry.item : mergeItemFields(kind, entry.item, entry.fields)
     const engines = { ...merged.engines } as Record<string, EngineUse>
     let anyEnabled = false
-    for (const engine of CHAT_ENGINES) {
+    for (const engine of MANAGED_ENGINES) {
       const compat = engineCompat(kind, merged, engine)
       const enabled =
         globalEngines[engine].enabled &&
@@ -706,6 +752,7 @@ export function resolveAgentConfig(config: AgentConfig, deviceId: string): Effec
   const skills = resolveItemList('skill', config.skills, deviceId, overrides)
   const mcp = resolveItemList('mcp', config.mcp, deviceId, overrides)
   const agents = resolveItemList('agent', config.agents, deviceId, overrides)
+  const systemEngines = resolveEffectiveSystemEngines(config, deviceId)
 
   return {
     rev: config.rev,
@@ -717,7 +764,55 @@ export function resolveAgentConfig(config: AgentConfig, deviceId: string): Effec
     skills: resolveEffectiveItems('skill', skills, config.engines),
     mcp: resolveEffectiveItems('mcp', mcp, config.engines),
     agents: resolveEffectiveItems('agent', agents, config.engines),
+    ...(systemEngines === undefined ? {} : { systemEngines }),
   }
+}
+
+/**
+ * 系统引擎在某设备上是否启用（A3）：设备覆盖 → 全局 enabled → 缺省启用。
+ */
+export function resolveSystemEngineEnabled(
+  config: Pick<AgentConfig, 'systemEngines'>,
+  engine: SystemEngineKey,
+  deviceId: string,
+): boolean {
+  const setting = config.systemEngines?.[engine]
+  if (setting === undefined) return true
+  return setting.devices?.[deviceId]?.enabled ?? setting.enabled
+}
+
+type SystemEngineKey = keyof SystemEnginesConfig
+
+/**
+ * 有效配置的 systemEngines：只有存储里写过对应引擎才输出（缺省 = 启用，省略不改变语义，
+ * 也让未写过 systemEngines 的配置保持旧的有效配置形状）。
+ */
+function resolveEffectiveSystemEngines(
+  config: AgentConfig,
+  deviceId: string,
+): EffectiveSystemEngines | undefined {
+  if (config.systemEngines?.agy === undefined) return undefined
+  return { agy: { enabled: resolveSystemEngineEnabled(config, 'agy', deviceId) } }
+}
+
+/** 有效配置下系统引擎是否启用；缺省 = 启用（A3/A5）。 */
+export function isSystemEngineEnabled(
+  config: Pick<EffectiveAgentConfig, 'systemEngines'>,
+  engine: SystemEngineKey,
+): boolean {
+  return config.systemEngines?.[engine]?.enabled ?? true
+}
+
+/**
+ * agy 的 MCP 集合（A3，派生而非单独存储）：有效配置里对任一托管引擎启用的条目，
+ * 且 `engineCompat(mcp, agy)` 不为 off（SSE → `agy.mcp.sse-unsupported`）。保持输入顺序。
+ */
+export function resolveAgyMcpServers(config: Pick<EffectiveAgentConfig, 'mcp'>): McpServer[] {
+  return config.mcp.filter(
+    item =>
+      MANAGED_ENGINES.some(engine => item.engines[engine].enabled) &&
+      engineCompat('mcp', item, 'agy').level !== 'off',
+  )
 }
 
 /**
@@ -744,11 +839,69 @@ export function projectEffectiveAgentConfigWithoutModels(
   return { ...config, model: projectModelServiceWithoutModels(config.model) }
 }
 
+/** 未协商 engines.v2 的 Web GET：配置里去掉顶层 systemEngines（A3）。 */
+export function projectAgentConfigWithoutSystemEngines(config: AgentConfig): AgentConfig {
+  if (config.systemEngines === undefined) return config
+  const { systemEngines: _systemEngines, ...rest } = config
+  return rest
+}
+
+/** 未协商 engines.v2 的 broker：apply 的有效配置去掉 systemEngines（A3/A4）。 */
+export function projectEffectiveAgentConfigWithoutSystemEngines(
+  config: EffectiveAgentConfig,
+): EffectiveAgentConfig {
+  if (config.systemEngines === undefined) return config
+  const { systemEngines: _systemEngines, ...rest } = config
+  return rest
+}
+
+/**
+ * 删掉 systemEngines 里已不存在的设备键（A3）。`knownDeviceIds` 为 gateway 当前设备集合；
+ * devices 变空时去掉该字段。返回新对象，不修改输入。
+ */
+export function pruneSystemEngineDevices(
+  systemEngines: SystemEnginesConfig,
+  knownDeviceIds: Iterable<string>,
+): SystemEnginesConfig {
+  const known = new Set(knownDeviceIds)
+  const result: SystemEnginesConfig = {}
+  for (const [engine, setting] of Object.entries(systemEngines) as [
+    SystemEngineKey,
+    SystemEngineSetting | undefined,
+  ][]) {
+    if (setting === undefined) continue
+    if (setting.devices === undefined) {
+      result[engine] = { ...setting }
+      continue
+    }
+    const devices = Object.fromEntries(
+      Object.entries(setting.devices).filter(([deviceId]) => known.has(deviceId)),
+    )
+    const { devices: _devices, ...rest } = setting
+    result[engine] = Object.keys(devices).length > 0 ? { ...rest, devices } : rest
+  }
+  return result
+}
+
+/**
+ * 未协商 engines.v2 的 Web PUT（A3）：旧页面不认识 systemEngines，gateway 从磁盘配置保留，
+ * 并删掉已不存在的设备键。磁盘上没有时保持缺省（不写入）。返回新对象，不修改输入。
+ */
+export function preserveSystemEnginesOnLegacyPut(
+  incoming: AgentConfig,
+  stored: Pick<AgentConfig, 'systemEngines'>,
+  knownDeviceIds: Iterable<string>,
+): AgentConfig {
+  const { systemEngines: _dropped, ...rest } = incoming
+  if (stored.systemEngines === undefined) return rest
+  return { ...rest, systemEngines: pruneSystemEngineDevices(stored.systemEngines, knownDeviceIds) }
+}
+
 
 function effectiveInstructionBytes(
   config: AgentConfig,
   effective: EffectiveAgentConfig,
-  engine: ChatEngine,
+  engine: ManagedEngine,
 ): number {
   const parts: AgentText[] = [effective.instructions.text]
   if (effective.instructions.deviceAppend !== undefined) {
@@ -802,7 +955,8 @@ export function validateAgentConfig(value: unknown): AgentConfigValidationResult
       }
       continue
     }
-    for (const engine of CHAT_ENGINES) {
+    // agy 只用全局正文（A3），合并长度不超过任何托管引擎，只需检查托管引擎。
+    for (const engine of MANAGED_ENGINES) {
       const bytes = effectiveInstructionBytes(config, effective, engine)
       if (bytes > MAX_EFFECTIVE_INSTRUCTIONS) {
         errors.push({
@@ -1153,7 +1307,7 @@ function effectiveTextSlots(config: EffectiveAgentConfig): InlineTextSlot[] {
       },
     })
   }
-  for (const engine of CHAT_ENGINES) {
+  for (const engine of MANAGED_ENGINES) {
     const append = config.instructions.byEngine?.[engine]
     if (append === undefined || typeof append.append !== 'string') continue
     slots.push({
@@ -1195,7 +1349,7 @@ function scanTextSlots(scan: ImportScan): InlineTextSlot[] {
     })
   }
   if (scan.instructions !== undefined) {
-    for (const engine of CHAT_ENGINES) {
+    for (const engine of MANAGED_ENGINES) {
       const append = scan.instructions.byEngine?.[engine]
       if (append === undefined || typeof append.append !== 'string') continue
       slots.push({

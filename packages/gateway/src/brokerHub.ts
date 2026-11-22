@@ -5,6 +5,7 @@ import {
   decodeTerminalFrame,
   encodeTerminalFrame,
   formatIssues,
+  hasEnginesV2,
   isBrokerOpFrom,
   isChatApproveV3Body,
   isChatSendV3Body,
@@ -14,6 +15,7 @@ import {
   parseBrokerResponse,
   PROTOCOL_MIN_SUPPORTED,
   PROTOCOL_VERSION,
+  projectEngineStatusMapWithoutSystemEngines,
   protocolError,
   type BrokerEvtBody,
   type BrokerFeature,
@@ -158,6 +160,18 @@ function featureForBrokerOp(op: string, body?: unknown): BrokerFeature | undefin
   return undefined
 }
 
+/**
+ * 只有协商了 engines.v2 的 broker 才可能上报系统引擎 agy；未协商时即便收到也剥掉
+ * （gateway 只按请求头协商结果使用新形状，B1/A4）。
+ */
+function enginesForConnection<T extends EngineStatusMap | undefined>(
+  conn: { features: ReadonlySet<string> },
+  engines: T,
+): T {
+  if (engines === undefined || hasEnginesV2(conn.features)) return engines
+  return projectEngineStatusMapWithoutSystemEngines(engines) as T
+}
+
 function rawDataToBytes(data: RawData): Uint8Array {
   if (Array.isArray(data)) return new Uint8Array(Buffer.concat(data))
   if (data instanceof ArrayBuffer) return new Uint8Array(data)
@@ -244,6 +258,13 @@ export class BrokerHub {
     const conn = this.connections.get(deviceId)
     if (conn === undefined || !conn.helloDone || conn.closed) return false
     return conn.features.has(feature)
+  }
+
+  /** engines.v2（A4）：只在同时协商 engines.v1 时生效。 */
+  hasEnginesV2(deviceId: string): boolean {
+    const conn = this.connections.get(deviceId)
+    if (conn === undefined || !conn.helloDone || conn.closed) return false
+    return hasEnginesV2(conn.features)
   }
 
   /** 当前连接的 feature 集合（诊断/测试用）。 */
@@ -603,9 +624,9 @@ export class BrokerHub {
         this.deps.onChatEvent(conn.deviceId, frame.body)
         return
       case 'engines.status':
-        conn.engines = frame.body.engines
+        conn.engines = enginesForConnection(conn, frame.body.engines)
         if (!this.inMaintenance()) {
-          this.deps.store.setDeviceEngines(conn.deviceId, frame.body.engines)
+          this.deps.store.setDeviceEngines(conn.deviceId, conn.engines)
         }
         this.deps.onEnginesUpdated?.(conn.deviceId, conn.gen)
         return
@@ -681,7 +702,9 @@ export class BrokerHub {
     conn.protocol = body.protocol
     conn.caps = new Set(body.caps ?? [])
     // 只有升级头协商了 engines.v1 才读取 engines；未协商时清掉旧值。
-    conn.engines = conn.features.has('engines.v1') ? body.engines : undefined
+    conn.engines = conn.features.has('engines.v1')
+      ? enginesForConnection(conn, body.engines)
+      : undefined
     conn.update = body.update
     conn.tailnet = body.tailnet ?? undefined
     conn.lastHeartbeatAt = this.deps.clock()
@@ -725,15 +748,16 @@ export class BrokerHub {
     }
     conn.lastHeartbeatAt = this.deps.clock()
     conn.metrics = body.metrics
+    const engines = enginesForConnection(conn, body.engines)
     const enginesChanged =
       conn.features.has('engines.v1') &&
-      body.engines !== undefined &&
-      JSON.stringify(conn.engines) !== JSON.stringify(body.engines)
-    if (conn.features.has('engines.v1')) conn.engines = body.engines
+      engines !== undefined &&
+      JSON.stringify(conn.engines) !== JSON.stringify(engines)
+    if (conn.features.has('engines.v1')) conn.engines = engines
     if (!this.inMaintenance()) {
       this.deps.store.touchDevice(conn.deviceId, new Date(conn.lastHeartbeatAt).toISOString())
       if (conn.features.has('engines.v1')) {
-        this.deps.store.setDeviceEngines(conn.deviceId, body.engines ?? null)
+        this.deps.store.setDeviceEngines(conn.deviceId, engines ?? null)
       }
     }
     this.sendResponse(conn, id, { ok: true, body: {} })

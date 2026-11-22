@@ -50,9 +50,10 @@ import {
   enginesEnsureBodySchema,
   enginesStatusBodySchema,
   engineStatusMapSchema,
+  projectEngineStatusMapWithoutSystemEngines,
   type EngineStatusMap,
 } from './engines.js'
-import { isBrokerFeature, type BrokerFeature } from './features.js'
+import { hasEnginesV2, isBrokerFeature, type BrokerFeature } from './features.js'
 import {
   chatAnswerBodySchema,
   chatApproveAnyBodySchema,
@@ -154,7 +155,7 @@ export interface BrokerHelloData {
  * 按 WS 升级头协商结果构造首个 hello body（发送端与兼容测试共用）。
  *
  * - `chat.v2`：才在 caps 里声明 `chat`（并允许后续 chat op）。
- * - `engines.v1`：才上报 `engines`。
+ * - `engines.v1`：才上报 `engines`；再协商 `engines.v2` 才带系统引擎 `agy` 键（A4）。
  * - 未协商时输出与旧 broker 完全一致（无 engines、caps 不含新增能力）。
  */
 export function buildBrokerHelloBody(
@@ -177,7 +178,9 @@ export function buildBrokerHelloBody(
     ...(caps.size === 0 ? {} : { caps: [...caps] }),
     ...(data.tailnet === undefined ? {} : { tailnet: data.tailnet }),
     ...(data.update === undefined ? {} : { update: data.update }),
-    ...(has('engines.v1') && data.engines !== undefined ? { engines: data.engines } : {}),
+    ...(has('engines.v1') && data.engines !== undefined
+      ? { engines: projectEnginesForNegotiated(negotiated, data.engines) }
+      : {}),
   }
   return helloBodySchema.parse(body)
 }
@@ -189,6 +192,17 @@ export interface BrokerHeartbeatData {
   engines?: EngineStatusMap
 }
 
+/**
+ * 按协商结果裁剪引擎状态：未协商 `engines.v2` 时去掉系统引擎键（A4）。
+ * hello / heartbeat / `engines.status` 共用。
+ */
+export function projectEnginesForNegotiated(
+  negotiated: readonly string[],
+  engines: EngineStatusMap,
+): EngineStatusMap {
+  return hasEnginesV2(negotiated) ? engines : projectEngineStatusMapWithoutSystemEngines(engines)
+}
+
 /** 按协商结果构造 heartbeat body；未协商 engines.v1 时保持旧形状。 */
 export function buildBrokerHeartbeatBody(
   negotiated: readonly string[],
@@ -197,7 +211,9 @@ export function buildBrokerHeartbeatBody(
   const reportEngines = negotiated.includes('engines.v1')
   const body: BrokerHeartbeatBody = {
     metrics: data.metrics,
-    ...(reportEngines && data.engines !== undefined ? { engines: data.engines } : {}),
+    ...(reportEngines && data.engines !== undefined
+      ? { engines: projectEnginesForNegotiated(negotiated, data.engines) }
+      : {}),
   }
   return heartbeatBodySchema.parse(body)
 }

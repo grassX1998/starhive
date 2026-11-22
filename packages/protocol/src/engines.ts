@@ -9,12 +9,37 @@ import { DEVICE_PLATFORMS, type DevicePlatform } from './platform.js'
  * 避免与 common.ts / chat.ts 形成运行时循环。
  */
 
-/** 引擎集合（唯一来源）。 */
-export const ENGINE_NAMES = ['claude', 'codex', 'opencode'] as const
+/**
+ * 引擎集合（唯一来源）。agy 是系统引擎（A1）：二进制与凭据都由设备自管，
+ * 只在协商了 `engines.v2` 的连接上出现。
+ */
+export const ENGINE_NAMES = ['claude', 'codex', 'opencode', 'agy'] as const
 
 export const engineNameSchema = z.enum(ENGINE_NAMES)
 
 export type EngineName = z.infer<typeof engineNameSchema>
+
+/** 托管引擎：锁表、安装器与 Agent 配置按引擎 map 的键集合（A1/A3）。 */
+export const MANAGED_ENGINES = ['claude', 'codex', 'opencode'] as const satisfies readonly EngineName[]
+
+export const managedEngineNameSchema = z.enum(MANAGED_ENGINES)
+
+export type ManagedEngine = z.infer<typeof managedEngineNameSchema>
+
+/** 系统引擎：设备自己安装并自我更新，凭据是设备本机登录（A1/A2）。 */
+export const SYSTEM_ENGINES = ['agy'] as const satisfies readonly EngineName[]
+
+export const systemEngineNameSchema = z.enum(SYSTEM_ENGINES)
+
+export type SystemEngine = z.infer<typeof systemEngineNameSchema>
+
+export function isManagedEngine(engine: string): engine is ManagedEngine {
+  return (MANAGED_ENGINES as readonly string[]).includes(engine)
+}
+
+export function isSystemEngine(engine: string): engine is SystemEngine {
+  return (SYSTEM_ENGINES as readonly string[]).includes(engine)
+}
 
 /** 按引擎区分的模型别名（defaultModels / modelByEngine 共用）。 */
 export const engineModelMapSchema = z
@@ -52,16 +77,35 @@ export const engineStatusSchema = z
 
 export type EngineStatus = z.infer<typeof engineStatusSchema>
 
-/** 三引擎状态；整体可选，挂在 hello / heartbeat / DeviceSummary 上。 */
+/**
+ * 引擎状态；整体可选，挂在 hello / heartbeat / DeviceSummary 上。
+ * 三个托管引擎必填；系统引擎 agy 可选（缺失 = missing），只在两跳都协商
+ * `engines.v2` 时出现（A4）。
+ */
 export const engineStatusMapSchema = z
   .object({
     claude: engineStatusSchema,
     codex: engineStatusSchema,
     opencode: engineStatusSchema,
+    agy: engineStatusSchema.optional(),
   })
   .strict()
 
 export type EngineStatusMap = z.infer<typeof engineStatusMapSchema>
+
+/** 未协商 `engines.v2` 的对端：去掉系统引擎键（返回新对象，不修改输入）。 */
+export function projectEngineStatusMapWithoutSystemEngines(map: EngineStatusMap): EngineStatusMap {
+  if (!SYSTEM_ENGINES.some(engine => engine in map)) return map
+  const copy: Record<string, unknown> = { ...map }
+  for (const engine of SYSTEM_ENGINES) delete copy[engine]
+  return copy as EngineStatusMap
+}
+
+/** 系统引擎的状态；缺失按 missing 处理（A4）。 */
+export function engineStatusOf(map: EngineStatusMap | undefined, engine: EngineName): EngineStatus | undefined {
+  if (map === undefined) return undefined
+  return map[engine] ?? (isSystemEngine(engine) ? { status: 'missing' } : undefined)
+}
 
 /** 按设备的引擎安装策略；默认 auto。 */
 export const ENGINE_INSTALL_POLICIES = ['auto', 'manual', 'off'] as const
@@ -122,7 +166,7 @@ export const engineLockEntrySchema = z
 export type EngineLock = EngineLockEntry
 
 /**
- * 引擎锁定清单：三个引擎 × 三个平台。数值来自 `npm view <pkg>@<ver> dist --json`
+ * 引擎锁定清单：三个托管引擎 × 三个平台（系统引擎不进锁表）。数值来自 `npm view <pkg>@<ver> dist --json`
  * 现场核对（2026-11-21）。本常量编进已签名的 broker 制品；gateway 只下发
  * `engines.ensure{engine, version}`，broker 只接受与自己锁表一致的版本。
  */
@@ -209,7 +253,7 @@ export const ENGINE_LOCK = {
       unpackedSize: 234739277,
     },
   },
-} as const satisfies Record<EngineName, Record<EnginePlatform, EngineLockEntry>>
+} as const satisfies Record<ManagedEngine, Record<EnginePlatform, EngineLockEntry>>
 
 /**
  * `engines.ensure`：gateway → broker。
@@ -221,7 +265,7 @@ export const ENGINE_LOCK = {
  */
 export const enginesEnsureBodySchema = z
   .object({
-    engine: engineNameSchema,
+    engine: managedEngineNameSchema,
     version: z.string().min(1).max(64),
   })
   .strict()

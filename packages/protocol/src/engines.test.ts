@@ -6,6 +6,13 @@ import {
   ENGINE_LOCK,
   ENGINE_NAMES,
   ENGINE_PLATFORMS,
+  engineStatusOf,
+  isManagedEngine,
+  isSystemEngine,
+  MANAGED_ENGINES,
+  managedEngineNameSchema,
+  projectEngineStatusMapWithoutSystemEngines,
+  SYSTEM_ENGINES,
   engineInstallPolicySchema,
   engineLockEntrySchema,
   engineStatusMapSchema,
@@ -34,16 +41,27 @@ const expectedBins: Record<string, Record<EnginePlatform, string>> = {
 }
 
 describe('ENGINE_LOCK（随签名 broker 制品发布）', () => {
-  it('覆盖三个引擎 × 三个平台', () => {
-    expect(ENGINE_NAMES).toEqual(['claude', 'codex', 'opencode'])
+  it('覆盖三个托管引擎 × 三个平台；系统引擎不进锁表', () => {
+    expect(ENGINE_NAMES).toEqual(['claude', 'codex', 'opencode', 'agy'])
+    expect(MANAGED_ENGINES).toEqual(['claude', 'codex', 'opencode'])
+    expect(SYSTEM_ENGINES).toEqual(['agy'])
     expect(ENGINE_PLATFORMS).toEqual(['linux-x64', 'darwin-arm64', 'darwin-x64'])
-    expect(Object.keys(ENGINE_LOCK)).toEqual([...ENGINE_NAMES])
-    for (const engine of ENGINE_NAMES) {
+    expect(Object.keys(ENGINE_LOCK)).toEqual([...MANAGED_ENGINES])
+    for (const engine of MANAGED_ENGINES) {
       expect(Object.keys(ENGINE_LOCK[engine])).toEqual([...ENGINE_PLATFORMS])
     }
   })
 
-  it.each(ENGINE_NAMES.flatMap(engine => ENGINE_PLATFORMS.map(platform => [engine, platform] as const)))(
+  it('托管/系统引擎判定与 schema', () => {
+    expect(isManagedEngine('claude')).toBe(true)
+    expect(isManagedEngine('agy')).toBe(false)
+    expect(isSystemEngine('agy')).toBe(true)
+    expect(isSystemEngine('codex')).toBe(false)
+    expect(managedEngineNameSchema.safeParse('agy').success).toBe(false)
+    expect(managedEngineNameSchema.safeParse('opencode').success).toBe(true)
+  })
+
+  it.each(MANAGED_ENGINES.flatMap(engine => ENGINE_PLATFORMS.map(platform => [engine, platform] as const)))(
     '%s@%s 字段齐全且可被 schema 校验',
     (engine, platform) => {
       const entry = ENGINE_LOCK[engine][platform]
@@ -117,6 +135,23 @@ describe('引擎安装状态与策略', () => {
     expect(engineStatusMapSchema.safeParse({ claude: all.claude }).success).toBe(false)
   })
 
+  it('engineStatusMap.agy 可选；缺失按 missing；投影去掉 agy', () => {
+    const managed = {
+      claude: { status: 'ready', activeVersion: '2.1.330' },
+      codex: { status: 'missing' },
+      opencode: { status: 'missing' },
+    } as const
+    const withAgy = { ...managed, agy: { status: 'ready', activeVersion: '1.5.14' } } as const
+    expect(engineStatusMapSchema.safeParse(withAgy).success).toBe(true)
+    expect(engineStatusOf(managed, 'agy')).toEqual({ status: 'missing' })
+    expect(engineStatusOf(withAgy, 'agy')).toEqual({ status: 'ready', activeVersion: '1.5.14' })
+    expect(engineStatusOf(undefined, 'agy')).toBeUndefined()
+    const projected = projectEngineStatusMapWithoutSystemEngines(withAgy)
+    expect(projected).toEqual(managed)
+    expect(withAgy.agy).toBeDefined()
+    expect(projectEngineStatusMapWithoutSystemEngines(managed)).toBe(managed)
+  })
+
   it('engines.ensure 只带 {engine, version}', () => {
     expect(enginesEnsureBodySchema.safeParse({ engine: 'codex', version: '0.162.1' }).success).toBe(
       true,
@@ -129,6 +164,8 @@ describe('引擎安装状态与策略', () => {
       }).success,
     ).toBe(false)
     expect(enginesEnsureBodySchema.safeParse({ engine: 'gemini', version: '1' }).success).toBe(false)
+    // 系统引擎不由 broker 安装。
+    expect(enginesEnsureBodySchema.safeParse({ engine: 'agy', version: '1.5.14' }).success).toBe(false)
   })
 
   it('engines.status 事件 body', () => {

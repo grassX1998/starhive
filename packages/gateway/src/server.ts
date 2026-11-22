@@ -55,6 +55,8 @@ import {
   formatFeatureHeader,
   formatIssues,
   gatewayInfoResponseSchema,
+  hasEnginesV2,
+  isManagedEngine,
   isDevicePlatform,
   killExecResponseSchema,
   killSessionResponseSchema,
@@ -66,8 +68,13 @@ import {
   MAX_TEXT_FRAME_BYTES,
   negotiateFeatures,
   parseFeatureHeader,
+  preserveSystemEnginesOnLegacyPut,
   projectAgentConfigWithoutModels,
+  projectAgentConfigWithoutSystemEngines,
+  projectDeviceEnginesResponseWithoutSystemEngines,
+  projectDeviceSummaryWithoutSystemEngines,
   projectLegacyDeviceSummary,
+  pruneSystemEngineDevices,
   PROTOCOL_VERSION,
   createSessionResponseSchema,
   projectListResponseSchema,
@@ -77,7 +84,6 @@ import {
   updateResponseSchema,
   updatesQuerySchema,
   type DeviceSummary,
-  type EngineName,
   type ErrorCode,
 } from '@starhive/protocol'
 import { WebSocketServer } from 'ws'
@@ -292,6 +298,11 @@ function headerValue(req: IncomingMessage, name: string): string | undefined {
   const raw = req.headers[name]
   if (raw === undefined) return undefined
   return Array.isArray(raw) ? raw.join(',') : raw
+}
+
+/** REST 请求头 x-starhive-features 是否声明 engines.v2（且同时声明 engines.v1，A4）。 */
+function restHasEnginesV2(req: IncomingMessage): boolean {
+  return hasEnginesV2(parseFeatureHeader(headerValue(req, FEATURE_HEADER)))
 }
 
 /** broker 升级请求声明的 feature 与 gateway 支持集的交集。 */
@@ -890,6 +901,9 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
       if (!restFeatures.includes('engines.v1')) {
         devices = devices.map(projectLegacyDeviceSummary) as unknown as DeviceSummary[]
+      } else if (!hasEnginesV2(restFeatures)) {
+        // A4：未声明 engines.v2 的 Web 不认识系统引擎 agy。
+        devices = devices.map(projectDeviceSummaryWithoutSystemEngines)
       }
       const payload = { devices }
       assertDto(deviceListResponseSchema, payload)
@@ -1004,11 +1018,13 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       const supportsModelCatalog = parseFeatureHeader(headerValue(req, FEATURE_HEADER)).includes(
         'agentConfig.v2',
       )
+      // A3：systemEngines 按 engines.v2 协商，独立于 agentConfig.v2。
+      const supportsSystemEngines = restHasEnginesV2(req)
       if (method === 'GET') {
         const full = deps.agentConfig.getResponse()
-        const payload = supportsModelCatalog
-          ? full
-          : { ...full, config: projectAgentConfigWithoutModels(full.config) }
+        let config = supportsModelCatalog ? full.config : projectAgentConfigWithoutModels(full.config)
+        if (!supportsSystemEngines) config = projectAgentConfigWithoutSystemEngines(config)
+        const payload = config === full.config ? full : { ...full, config }
         assertDto(agentConfigGetResponseSchema, payload)
         sendJson(res, 200, payload)
         return
@@ -1022,6 +1038,20 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
             ...body.config,
             model: { ...body.config.model, models: existing.model.models },
           }
+        }
+      }
+      // A3：旧页面不认识 systemEngines，从磁盘保留；两种页面都删掉已不存在的设备键。
+      const knownDeviceIds = deps.store.listDevices().map(row => row.id)
+      if (!supportsSystemEngines) {
+        body.config = preserveSystemEnginesOnLegacyPut(
+          body.config,
+          deps.agentConfig.getConfig(),
+          knownDeviceIds,
+        )
+      } else if (body.config.systemEngines !== undefined) {
+        body.config = {
+          ...body.config,
+          systemEngines: pruneSystemEngineDevices(body.config.systemEngines, knownDeviceIds),
         }
       }
       const result = deps.agentConfig.put(body)
@@ -1133,11 +1163,12 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       if (deps.store.getDevice(deviceId) === undefined) {
         throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
       }
-      if (engine !== 'claude' && engine !== 'codex' && engine !== 'opencode') {
+      // 只有托管引擎可安装；系统引擎（agy）由设备自管（A1）。
+      if (!isManagedEngine(engine)) {
         throw new HttpError(404, 'NOT_FOUND', `unknown engine ${engine}`)
       }
       parsePayload(engineEnsureRequestSchema, (await readJsonBody(req)) ?? {})
-      const payload = await deps.engines.ensure(deviceId, engine as EngineName)
+      const payload = await deps.engines.ensure(deviceId, engine)
       assertDto(engineEnsureResponseSchema, payload)
       sendJson(res, 200, payload)
       return
@@ -1151,7 +1182,9 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
       if (deps.store.getDevice(deviceId) === undefined) {
         throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
       }
-      const payload = deps.engines.getResponse(deviceId)
+      const full = deps.engines.getResponse(deviceId)
+      // A4：未声明 engines.v2 的 Web 看不到系统引擎 agy。
+      const payload = restHasEnginesV2(req) ? full : projectDeviceEnginesResponseWithoutSystemEngines(full)
       assertDto(deviceEnginesResponseSchema, payload)
       sendJson(res, 200, payload)
       return

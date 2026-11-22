@@ -8,7 +8,9 @@ import {
   MAX_AGENT_BLOB_CHUNK_BYTES,
   MAX_AGENT_SKILL_FILE_BYTES,
   protocolError,
+  MANAGED_ENGINES,
   projectEffectiveAgentConfigWithoutModels,
+  projectEffectiveAgentConfigWithoutSystemEngines,
   resolveAgentConfig,
   validateAgentConfig,
   type AgentConfig,
@@ -363,9 +365,13 @@ export class AgentConfigService {
     const config = this.deps.store.getConfig()
     const resolved = resolveAgentConfig(config, deviceId)
     // agentConfig.v2：未协商的 broker 投影掉模型目录（不改磁盘，不影响已协商的设备）。
-    const effective = this.deps.brokerHub.hasFeature(deviceId, 'agentConfig.v2')
+    const withModels = this.deps.brokerHub.hasFeature(deviceId, 'agentConfig.v2')
       ? resolved
       : projectEffectiveAgentConfigWithoutModels(resolved)
+    // engines.v2（A3/A4）：未协商的 broker 投影掉 systemEngines。
+    const effective = this.deps.brokerHub.hasEnginesV2(deviceId)
+      ? withModels
+      : projectEffectiveAgentConfigWithoutSystemEngines(withModels)
     const secrets: Record<string, string> = {}
     for (const secretId of collectSecretRefs(effective)) {
       const record = this.deps.store.getSecret(secretId)
@@ -506,7 +512,7 @@ function collectBlobRefs(config: EffectiveAgentConfig): Set<string> {
   }
   addText(config.instructions.text)
   addText(config.instructions.deviceAppend)
-  for (const engine of ['claude', 'codex', 'opencode'] as const) {
+  for (const engine of MANAGED_ENGINES) {
     addText(config.instructions.byEngine?.[engine]?.append)
   }
   for (const skill of config.skills) {
@@ -527,7 +533,7 @@ function collectImportScanBlobs(scan: ImportScan): Set<string> {
   }
   if (scan.instructions !== undefined) {
     addText(scan.instructions.text)
-    for (const engine of ['claude', 'codex', 'opencode'] as const) {
+    for (const engine of MANAGED_ENGINES) {
       addText(scan.instructions.byEngine?.[engine]?.append)
     }
   }

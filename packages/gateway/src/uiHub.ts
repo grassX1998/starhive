@@ -6,14 +6,19 @@ import {
   decodeTerminalFrame,
   downgradeChatEventImages,
   encodeTerminalFrame,
+  hasEnginesV2,
   hasImageAttachment,
+  isSystemEngine,
   isUiOpFrom,
   MAX_WS_BUFFERED_BYTES,
   parseUiFrame,
   projectChatFrameToV2,
+  projectChatListResponseWithoutSystemEngines,
   projectChatSummaryToV2,
+  projectDeviceSummaryWithoutSystemEngines,
   projectLegacyDeviceStatusBody,
   projectLegacyDeviceSummary,
+  projectUiEnginesStatusBodyWithoutSystemEngines,
   protocolError,
   type BrokerEvtBody,
   type BrokerReqBody,
@@ -201,10 +206,13 @@ export class UiHub {
   deviceStatus(device: DeviceSummary): void {
     for (const conn of this.connections) {
       if (!this.subscribes(conn, device.deviceId)) continue
-      // 未协商 engines.v1 的旧 Web 不认识 engines 字段，投影成旧形状。
-      const body = conn.features.has('engines.v1')
-        ? { device }
-        : projectLegacyDeviceStatusBody({ device })
+      // 未协商 engines.v1 的旧 Web 不认识 engines 字段，投影成旧形状；
+      // 未协商 engines.v2 的 Web 不认识系统引擎 agy（A4）。
+      const body = !conn.features.has('engines.v1')
+        ? projectLegacyDeviceStatusBody({ device })
+        : hasEnginesV2(conn.features)
+          ? { device }
+          : { device: projectDeviceSummaryWithoutSystemEngines(device) }
       this.sendEvent(conn, 'device.status', body)
     }
   }
@@ -223,7 +231,10 @@ export class UiHub {
     for (const conn of this.connections) {
       if (!conn.features.has('engines.v1')) continue
       if (!this.subscribes(conn, deviceId)) continue
-      this.sendEvent(conn, 'engines.status', { deviceId, engines })
+      const body = hasEnginesV2(conn.features)
+        ? { deviceId, engines }
+        : projectUiEnginesStatusBodyWithoutSystemEngines({ deviceId, engines })
+      this.sendEvent(conn, 'engines.status', body)
     }
   }
 
@@ -679,6 +690,24 @@ export class UiHub {
         ) {
           throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate chat.v3 for ${frame.op}`)
         }
+        // A4：系统引擎（agy）对话只在两跳都协商 engines.v2 时可建。
+        if (
+          frame.op === 'chat.create' &&
+          isSystemEngine((body as { engine?: string }).engine ?? '')
+        ) {
+          if (!hasEnginesV2(conn.features)) {
+            throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate engines.v2')
+          }
+          if (
+            this.deps.brokerHub.isOnline(deviceId) &&
+            !this.deps.brokerHub.hasEnginesV2(deviceId)
+          ) {
+            throw protocolError(
+              'UNSUPPORTED_BY_DEVICE',
+              `device ${deviceId} does not support system engines (broker too old)`,
+            )
+          }
+        }
         // 图片附件只转给协商了 chat.images.v1 的 broker；旧 broker 会按 strict schema 拒绝。
         if (
           frame.op === 'chat.send' &&
@@ -708,12 +737,16 @@ export class UiHub {
         ) {
           this.chatsChanged(deviceId)
         }
-        if (frame.op === 'chat.list' && !conn.features.has('chat.v3')) {
-          const listResult = result as BrokerResBody<'chat.list'>
-          return {
-            ...listResult,
-            chats: listResult.chats.map(projectChatSummaryToV2),
-          } as UiResBody<typeof frame.op>
+        if (frame.op === 'chat.list') {
+          let listResult = result as BrokerResBody<'chat.list'>
+          // A4：未协商 engines.v2 的 Web 看不到 agy 对话。
+          if (!hasEnginesV2(conn.features)) {
+            listResult = projectChatListResponseWithoutSystemEngines(listResult)
+          }
+          if (!conn.features.has('chat.v3')) {
+            listResult = { ...listResult, chats: listResult.chats.map(projectChatSummaryToV2) }
+          }
+          return listResult as UiResBody<typeof frame.op>
         }
         return result as UiResBody<typeof frame.op>
       }
@@ -862,10 +895,19 @@ export class UiHub {
           subscriptionId,
         }) as BrokerReqBody<'chat.subscribe'>,
       )
+      // A4：未协商 engines.v2 的 Web 订阅到 agy 对话 → 不登记订阅、向 broker 退订、
+      // 回 PROTOCOL_UNSUPPORTED（resume.chats 经调用方列入 failedChats）。
+      if (isSystemEngine(response.summary.engine) && !hasEnginesV2(conn.features)) {
+        this.removeChatOwner(conn, key, true)
+        throw protocolError(
+          'PROTOCOL_UNSUPPORTED',
+          `UI did not negotiate engines.v2 (chat engine ${response.summary.engine})`,
+        )
+      }
       this.registerSubscription(conn, key, response.subscriptionId)
       return response
     } catch (error) {
-      this.removeChatOwner(conn, key, false)
+      if (conn.chats.has(key)) this.removeChatOwner(conn, key, false)
       throw error
     }
   }
@@ -1030,8 +1072,12 @@ export class UiHub {
       ? devices
       : devices.filter(device => conn.devices.has(device.deviceId))
     // B2：未协商 engines.v1 的旧 Web 不认识 DeviceSummary.engines。
-    if (conn.features.has('engines.v1')) return visible
-    return visible.map(projectLegacyDeviceSummary) as unknown as DeviceSummary[]
+    if (!conn.features.has('engines.v1')) {
+      return visible.map(projectLegacyDeviceSummary) as unknown as DeviceSummary[]
+    }
+    // A4：未协商 engines.v2 的 Web 不认识系统引擎 agy。
+    if (hasEnginesV2(conn.features)) return visible
+    return visible.map(projectDeviceSummaryWithoutSystemEngines)
   }
 
   private subscribes(conn: UiConnection, deviceId: string): boolean {
