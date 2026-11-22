@@ -29,6 +29,8 @@ export type FakeScenario =
   | { kind: 'text'; text: string }
   | { kind: 'thinking'; thinking: string; text: string }
   | { kind: 'tool_use'; name: string; input: JsonRecord }
+  /** 分段慢速输出的文本，用于在“流式输出期间”发控制请求的探针。 */
+  | { kind: 'stream_text'; chunks: readonly string[]; delayMs: number }
 
 export type ScenarioResolver = (body: unknown, requestIndex: number) => FakeScenario
 
@@ -57,7 +59,7 @@ function stringField(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
-function lastUserBlocks(body: unknown): unknown {
+export function lastUserBlocks(body: unknown): unknown {
   if (!isRecord(body) || !Array.isArray(body['messages'])) return undefined
   const messages = body['messages']
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -67,7 +69,7 @@ function lastUserBlocks(body: unknown): unknown {
   return undefined
 }
 
-function textOf(blocks: unknown): string {
+export function textOf(blocks: unknown): string {
   if (!Array.isArray(blocks)) return ''
   const parts: string[] = []
   for (const block of blocks) {
@@ -79,8 +81,52 @@ function textOf(blocks: unknown): string {
   return parts.join('\n')
 }
 
-function hasToolResult(blocks: unknown): boolean {
+export function hasToolResult(blocks: unknown): boolean {
   return Array.isArray(blocks) && blocks.some(block => isRecord(block) && block['type'] === 'tool_result')
+}
+
+/** 请求体里出现过的 tool_result 总数，用来驱动多步场景。 */
+export function toolResultCount(body: unknown): number {
+  if (!isRecord(body) || !Array.isArray(body['messages'])) return 0
+  let count = 0
+  for (const message of body['messages']) {
+    if (!isRecord(message) || !Array.isArray(message['content'])) continue
+    for (const block of message['content']) {
+      if (isRecord(block) && block['type'] === 'tool_result') count += 1
+    }
+  }
+  return count
+}
+
+/** 把 system 与 messages 里所有文本拼起来，供关键字场景与请求体取证使用。 */
+export function allMessageText(body: unknown): string {
+  const parts: string[] = []
+  if (isRecord(body)) {
+    const system = body['system']
+    if (typeof system === 'string') parts.push(system)
+    else if (Array.isArray(system)) {
+      for (const block of system) {
+        if (isRecord(block) && typeof block['text'] === 'string') parts.push(block['text'])
+      }
+    }
+    const messages = body['messages']
+    if (Array.isArray(messages)) {
+      for (const message of messages) {
+        if (!isRecord(message)) continue
+        const content = message['content']
+        if (typeof content === 'string') {
+          parts.push(content)
+          continue
+        }
+        if (!Array.isArray(content)) continue
+        for (const block of content) {
+          if (typeof block === 'string') parts.push(block)
+          else if (isRecord(block) && typeof block['text'] === 'string') parts.push(block['text'])
+        }
+      }
+    }
+  }
+  return parts.join('\n')
 }
 
 /**
@@ -277,12 +323,16 @@ function writeToolUseBlock(
   context.send('content_block_stop', { type: 'content_block_stop', index })
 }
 
-function streamScenario(
+function delay(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+async function streamScenario(
   response: ServerResponse,
   body: unknown,
   scenario: FakeScenario,
   context: Pick<StreamContext, 'nextId' | 'recordToolUse'>,
-): void {
+): Promise<void> {
   response.writeHead(200, {
     'content-type': 'text/event-stream',
     'cache-control': 'no-cache',
@@ -316,6 +366,30 @@ function streamScenario(
       type: 'message_delta',
       delta: { stop_reason: 'end_turn', stop_sequence: null },
       usage: { output_tokens: 8 },
+    })
+    send('message_stop', { type: 'message_stop' })
+    response.end()
+    return
+  }
+  if (scenario.kind === 'stream_text') {
+    streamContext.send('content_block_start', {
+      type: 'content_block_start',
+      index,
+      content_block: { type: 'text', text: '' },
+    })
+    for (const chunk of scenario.chunks) {
+      await delay(scenario.delayMs)
+      streamContext.send('content_block_delta', {
+        type: 'content_block_delta',
+        index,
+        delta: { type: 'text_delta', text: chunk },
+      })
+    }
+    streamContext.send('content_block_stop', { type: 'content_block_stop', index })
+    send('message_delta', {
+      type: 'message_delta',
+      delta: { stop_reason: 'end_turn', stop_sequence: null },
+      usage: { output_tokens: 5 },
     })
     send('message_stop', { type: 'message_stop' })
     response.end()
@@ -359,6 +433,9 @@ function jsonScenario(
     stopReason = 'end_turn'
   } else if (scenario.kind === 'text') {
     content = [{ type: 'text', text: scenario.text }]
+    stopReason = 'end_turn'
+  } else if (scenario.kind === 'stream_text') {
+    content = [{ type: 'text', text: scenario.chunks.join('') }]
     stopReason = 'end_turn'
   } else {
     const id = context.nextId(`toolu_${scenario.name}`)
@@ -456,7 +533,7 @@ export async function startFakeAnthropicServer(options: { canary?: string } = {}
       if (url.includes('messages')) {
         const scenario = resolver(body, requests.length - 1)
         const context = { nextId, recordToolUse }
-        if (stream) streamScenario(response, body, scenario, context)
+        if (stream) await streamScenario(response, body, scenario, context)
         else jsonScenario(response, body, scenario, context)
         return
       }
