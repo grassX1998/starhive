@@ -22,6 +22,7 @@ import {
   type ChatCatalogSkill,
   type ChatEngine,
   type ChatMode,
+  type ChatQuestion,
   type ChatTodoItem,
   type ChatToolDetail,
   type ChatToolStatus,
@@ -29,13 +30,17 @@ import {
 } from '@starhive/protocol'
 
 import { AsyncQueue } from '../async-queue.js'
-import type {
-  AdapterCatalog,
-  AdapterEvent,
-  EngineAdapter,
-  EngineRuntime,
-  EngineStartOptions,
-  SendPayload,
+import {
+  AdapterConfirmError,
+  type AdapterCatalog,
+  type AdapterEvent,
+  type AdapterQuestionAnswer,
+  type EngineAdapter,
+  type EngineRuntime,
+  type EngineStartOptions,
+  type QueueEditRequest,
+  type SendPayload,
+  type SetModelRequest,
 } from '../contracts.js'
 
 /**
@@ -76,6 +81,15 @@ const OPENCODE_CATALOG_FEATURES: ChatCatalogFeature[] = [
   'subagents',
   'mcpStatus',
   'skills',
+  'question',
+  'setModel',
+  'commands',
+  'shell',
+  'mentions',
+  'queue',
+  'queueCancel',
+  'steer',
+  'interrupt',
 ]
 const CATALOG_SIGNAL_EVENTS = new Set([
   'agent.updated',
@@ -135,6 +149,35 @@ interface ShellPoll {
   cursor: number
   timer: NodeJS.Timeout | null
   stopped: boolean
+}
+
+/** 已映射的原生表单（OpenCode form）。nativeRef 用 formID。 */
+interface PendingForm {
+  formID: string
+  sessionID: string
+  questions: ChatQuestion[]
+}
+
+type QueueDelivery = 'queue' | 'steer'
+
+interface QueueEntry {
+  inboxID: string
+  clientMessageId: string
+  preview: string
+  delivery: QueueDelivery
+  state: 'queued' | 'sending' | 'delivered' | 'cancelled' | 'failed'
+  version: number
+}
+
+/** HTTP 请求失败时记录连接是否已建立，用于 V4 的送达分类。 */
+class OpencodeRequestError extends Error {
+  readonly sent: boolean
+
+  constructor(message: string, sent: boolean) {
+    super(message)
+    this.name = 'OpencodeRequestError'
+    this.sent = sent
+  }
 }
 
 /**
@@ -538,6 +581,102 @@ function isSubagentTool(name: string): boolean {
   return lower === 'subagent' || lower === 'task'
 }
 
+type FormMapping = { questions: ChatQuestion[] } | { unsupported: string }
+
+/**
+ * 把 OpenCode form 映射成协议问题（V4/V12）。
+ *
+ * 锁定版本只验证了 string / multiselect 两类问题字段；number/integer/boolean/external、
+ * 条件字段和隐藏字段一律按「不支持」取消原生表单，避免把无法正确往返的输入展示给用户。
+ * 选项值强制取表单的 value（V12：OpenCode 已把它固定成 label）。
+ */
+function mapFormQuestions(form: Record<string, unknown>): FormMapping {
+  const fields = Array.isArray(form.fields) ? form.fields : []
+  if (fields.length === 0) return { unsupported: '表单没有可回答的问题' }
+  if (fields.length > 4) return { unsupported: '表单问题数量超过上限' }
+  const questions: ChatQuestion[] = []
+  const keys = new Set<string>()
+  for (const item of fields) {
+    if (!isRecord(item)) return { unsupported: '表单字段格式无法识别' }
+    const key = stringField(item.key)
+    if (key === undefined || key.length > 128) return { unsupported: '表单字段缺少有效 key' }
+    if (keys.has(key)) return { unsupported: '表单字段 key 重复' }
+    keys.add(key)
+    if (item.hidden === true || Array.isArray(item.when)) {
+      return { unsupported: '表单包含隐藏或条件字段' }
+    }
+    const type = stringField(item.type)
+    const title = stringField(item.title)
+    const description = stringField(item.description)
+    const questionText = description ?? title ?? key
+    if (questionText.length > 4000) return { unsupported: '表单问题正文过长' }
+    const optionsRaw = Array.isArray(item.options) ? item.options : []
+    if (optionsRaw.length > 8) return { unsupported: '表单选项数量超过上限' }
+    const options: ChatQuestion['options'] = []
+    for (const option of optionsRaw) {
+      if (!isRecord(option)) return { unsupported: '表单选项格式无法识别' }
+      const value = stringField(option.value) ?? stringField(option.label)
+      const label = stringField(option.label) ?? value
+      if (value === undefined || label === undefined) return { unsupported: '表单选项缺少取值' }
+      if (value.length > 4000 || label.length > 4000) return { unsupported: '表单选项过长' }
+      const optionDescription = stringField(option.description)
+      options.push({
+        value,
+        label,
+        ...(optionDescription !== undefined ? { description: optionDescription.slice(0, 4000) } : {}),
+      })
+    }
+    const custom = item.custom === true
+    if (type === 'string') {
+      questions.push({
+        key,
+        ...(title !== undefined ? { header: title.slice(0, 200) } : {}),
+        question: questionText,
+        multiSelect: false,
+        allowOther: options.length === 0 || custom,
+        required: item.required === true,
+        options,
+      })
+      continue
+    }
+    if (type === 'multiselect') {
+      if (options.length === 0) return { unsupported: '多选表单缺少选项' }
+      questions.push({
+        key,
+        ...(title !== undefined ? { header: title.slice(0, 200) } : {}),
+        question: questionText,
+        multiSelect: true,
+        allowOther: custom,
+        required: item.required === true,
+        options,
+      })
+      continue
+    }
+    return { unsupported: `不支持的表单字段类型：${type ?? '未知'}` }
+  }
+  return { questions }
+}
+
+function previewOf(text: string): string {
+  const compact = text.replace(/\s+/g, ' ').trim()
+  return truncate(compact, 500)
+}
+
+/** 协议问题回答 → OpenCode form reply 的 answer（单选取单值，多选取数组）。 */
+function buildFormAnswer(
+  questions: readonly ChatQuestion[],
+  answers: Record<string, string[]>,
+): Record<string, string | string[]> {
+  const result: Record<string, string | string[]> = {}
+  for (const question of questions) {
+    const values = answers[question.key]
+    const first = values?.[0]
+    if (values === undefined || first === undefined) continue
+    result[question.key] = question.multiSelect ? [...values] : first
+  }
+  return result
+}
+
 class OpencodeEngineAdapter implements EngineAdapter {
   readonly engine: ChatEngine = 'opencode'
 
@@ -556,6 +695,14 @@ class OpencodeEngineAdapter implements EngineAdapter {
   private readonly shellPolls = new Map<string, ShellPoll>()
   /** `/api/model` 的上下文上限：同时按 `provider/id` 与 `id` 登记。 */
   private readonly modelLimits = new Map<string, number>()
+  /** 原生表单（问题卡）：nativeRef(formID) → 已映射的问题与所属 session。 */
+  private readonly pendingForms = new Map<string, PendingForm>()
+  /** 适配器已主动回答/取消的表单；原生回执用来区分「自己做的」和「别处撤销的」。 */
+  private readonly answeredForms = new Set<string>()
+  /** OpenCode inbox 全量队列（按 inboxID 去重）。 */
+  private readonly queueItems = new Map<string, QueueEntry>()
+  private readonly clientQueueIds = new Map<string, string>()
+  private idleWaiters: Array<() => void> = []
 
   private runtime: EngineRuntime | null = null
   private cwd = ''
@@ -580,6 +727,8 @@ class OpencodeEngineAdapter implements EngineAdapter {
 
   private currentModel: OpencodeModelRef | null = null
   private currentAgent: string | null = null
+  /** 运行中切换的模式：下一条消息发出前再应用。 */
+  private pendingAgent: string | null = null
   private stepModel: OpencodeModelRef | null = null
   private lastModelSignature: string | null = null
   private lastUsageTokens: number | null = null
@@ -638,13 +787,121 @@ class OpencodeEngineAdapter implements EngineAdapter {
   }
 
   async send(payload: SendPayload): Promise<void> {
-    // 第二批只接线接口签名；命令/mention/排队语义由 OpenCode 适配器车道实现。
-    const text = payload.text
-    const attachments = payload.attachments ?? []
     if (this.closing) throw new Error('opencode adapter is closed')
-    if (this.sessionId === null) throw new Error('opencode session is not started')
-    if (this.activeTurn !== null) throw new Error('opencode adapter already has an active turn')
+    const sessionId = this.sessionId
+    if (sessionId === null) throw new Error('opencode session is not started')
 
+    const delivery = payload.delivery
+
+    if (payload.command !== undefined) {
+      await this.sendCommand(sessionId, payload)
+      return
+    }
+    if (payload.shell !== undefined) {
+      await this.sendShell(sessionId, payload.shell.command)
+      return
+    }
+
+    if (this.activeTurn !== null && delivery === 'interrupt') {
+      await this.interruptForSend()
+    }
+
+    if (this.activeTurn !== null) {
+      if (delivery !== 'queue' && delivery !== 'steer') {
+        throw new Error('opencode adapter already has an active turn')
+      }
+      await this.flushPendingAgent()
+      const response = await this.postPrompt(sessionId, payload, delivery)
+      if (response.status < 200 || response.status >= 300) {
+        throw this.redactError(
+          new Error(`opencode prompt failed with HTTP ${response.status}`),
+        )
+      }
+      this.noteQueuedPrompt(response.body, payload, delivery)
+      return
+    }
+
+    await this.flushPendingAgent()
+    const turn = this.beginTurn()
+    try {
+      const response = await this.postPrompt(sessionId, payload)
+      if (response.status < 200 || response.status >= 300) {
+        this.failActiveTurn(
+          'failed',
+          responseErrorKind(response.status),
+          `发送消息失败（HTTP ${response.status}）`,
+        )
+        throw new Error(`opencode prompt failed with HTTP ${response.status}`)
+      }
+    } catch (error) {
+      if (this.activeTurn === turn) {
+        this.failActiveTurn('failed', 'network', describe(error))
+      }
+      throw this.redactError(error)
+    }
+  }
+
+  private async sendCommand(sessionId: string, payload: SendPayload): Promise<void> {
+    const command = payload.command
+    if (command === undefined) return
+    const delivery = payload.delivery
+    if (this.activeTurn !== null && delivery === 'interrupt') {
+      await this.interruptForSend()
+    }
+    const queued =
+      this.activeTurn !== null &&
+      (delivery === 'queue' || delivery === 'steer')
+    if (this.activeTurn !== null && !queued) {
+      throw new Error('opencode adapter already has an active turn')
+    }
+    await this.flushPendingAgent()
+    const body: Record<string, unknown> = {
+      name: command.name,
+      text: command.args ?? '',
+      ...(queued && delivery !== undefined ? { delivery } : {}),
+      ...(payload.clientMessageId !== undefined
+        ? { metadata: { clientMessageId: payload.clientMessageId } }
+        : {}),
+    }
+    const turn = queued ? null : this.beginTurn()
+    try {
+      const response = await this.request(
+        'POST',
+        `/api/session/${encodeURIComponent(sessionId)}/command`,
+        body,
+      )
+      if (response.status < 200 || response.status >= 300) {
+        if (turn !== null) {
+          this.failActiveTurn(
+            'failed',
+            responseErrorKind(response.status),
+            `执行命令失败（HTTP ${response.status}）`,
+          )
+        }
+        throw new Error(`opencode command failed with HTTP ${response.status}`)
+      }
+    } catch (error) {
+      if (turn !== null && this.activeTurn === turn) {
+        this.failActiveTurn('failed', 'network', describe(error))
+      }
+      throw this.redactError(error)
+    }
+  }
+
+  private async sendShell(sessionId: string, command: string): Promise<void> {
+    const response = await this.request(
+      'POST',
+      `/api/session/${encodeURIComponent(sessionId)}/shell`,
+      { command },
+    ).catch(error => {
+      throw this.redactError(error)
+    })
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`opencode shell failed with HTTP ${response.status}`)
+    }
+  }
+
+  private beginTurn(): ActiveTurn {
     const turnId = `turn-${++this.turnCounter}`
     const turn: ActiveTurn = {
       id: turnId,
@@ -656,35 +913,103 @@ class OpencodeEngineAdapter implements EngineAdapter {
     }
     this.activeTurn = turn
     this.queue.push({ type: 'turn_started', turnId })
+    return turn
+  }
 
+  private buildPromptBody(
+    payload: SendPayload,
+    delivery?: QueueDelivery,
+  ): Record<string, unknown> {
+    const text = payload.text
+    const attachments = payload.attachments ?? []
     // 图片走 PromptInput.files（file:// URI，由 opencode 自行读取并按 MIME 识别为图片）。
-    const images = attachments.filter(attachment => attachment.kind === 'image')
-    const body = {
+    const files: Array<Record<string, unknown>> = []
+    for (const attachment of attachments) {
+      if (attachment.kind !== 'image') continue
+      files.push({ uri: pathToFileURL(attachment.path).href, name: basename(attachment.path) })
+    }
+    for (const mention of payload.mentions ?? []) {
+      const range =
+        mention.startLine !== undefined
+          ? `#L${mention.startLine}${mention.endLine !== undefined ? `-${mention.endLine}` : ''}`
+          : ''
+      const token = `@${mention.path}${range}`
+      const index = text.indexOf(token)
+      files.push({
+        uri: pathToFileURL(mention.path).href,
+        name: basename(mention.path),
+        ...(mention.startLine !== undefined
+          ? {
+              description: `第 ${mention.startLine}-${mention.endLine ?? mention.startLine} 行`,
+            }
+          : {}),
+        ...(index >= 0
+          ? { mention: { start: index, end: index + token.length, text: token } }
+          : {}),
+      })
+    }
+    return {
       text: formatPrompt(
         text,
         attachments.filter(attachment => attachment.kind !== 'image'),
       ),
-      ...(images.length > 0
-        ? {
-            files: images.map(attachment => ({
-              uri: pathToFileURL(attachment.path).href,
-              name: basename(attachment.path),
-            })),
-          }
+      ...(files.length > 0 ? { files } : {}),
+      ...(delivery !== undefined ? { delivery } : {}),
+      ...(payload.clientMessageId !== undefined
+        ? { metadata: { clientMessageId: payload.clientMessageId } }
         : {}),
     }
+  }
+
+  private postPrompt(
+    sessionId: string,
+    payload: SendPayload,
+    delivery?: QueueDelivery,
+  ): Promise<{ status: number; body: string }> {
+    return this.request(
+      'POST',
+      `/api/session/${encodeURIComponent(sessionId)}/prompt`,
+      this.buildPromptBody(payload, delivery),
+    )
+  }
+
+  private async flushPendingAgent(): Promise<void> {
+    const agent = this.pendingAgent
+    if (agent === null) return
+    await this.applyMode(agent)
+    this.pendingAgent = null
+  }
+
+  private async interruptForSend(): Promise<void> {
+    const idle = this.waitForIdle()
     try {
-      const response = await this.request('POST', `/api/session/${encodeURIComponent(this.sessionId)}/prompt`, body)
-      if (response.status < 200 || response.status >= 300) {
-        this.failActiveTurn('failed', responseErrorKind(response.status), `发送消息失败（HTTP ${response.status}）`)
-        throw new Error(`opencode prompt failed with HTTP ${response.status}`)
-      }
+      await this.interrupt()
     } catch (error) {
-      if (this.activeTurn === turn) {
-        this.failActiveTurn('failed', 'network', describe(error))
-      }
-      throw this.redactError(error)
+      await idle.catch(() => undefined)
+      throw error
     }
+    await idle
+  }
+
+  private waitForIdle(timeoutMs = 30_000): Promise<void> {
+    if (this.activeTurn === null) return Promise.resolve()
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.idleWaiters = this.idleWaiters.filter(item => item !== done)
+        reject(new Error('等待 OpenCode 空闲超时'))
+      }, timeoutMs)
+      const done = (): void => {
+        clearTimeout(timer)
+        resolve()
+      }
+      this.idleWaiters.push(done)
+    })
+  }
+
+  private resolveIdleWaiters(): void {
+    const waiters = this.idleWaiters
+    this.idleWaiters = []
+    for (const waiter of waiters) waiter()
   }
 
   async interrupt(): Promise<void> {
@@ -704,8 +1029,87 @@ class OpencodeEngineAdapter implements EngineAdapter {
   }
 
   async setMode(mode: ChatMode): Promise<void> {
+    if (this.sessionId === null) {
+      this.mode = mode
+      this.currentAgent = mode
+      return
+    }
+    if (this.activeTurn !== null) {
+      // 运行中只记录目标 agent；下一条消息发出前再落原生切换（V6）。
+      this.mode = mode
+      this.currentAgent = mode
+      this.pendingAgent = mode
+      this.scheduleCatalogRefresh()
+      return
+    }
+    await this.applyMode(mode)
     this.mode = mode
-    if (this.sessionId !== null) await this.applyMode(mode)
+    this.currentAgent = mode
+    this.pendingAgent = null
+    this.scheduleCatalogRefresh()
+  }
+
+  async setModel(req: SetModelRequest): Promise<void> {
+    if (this.closing) throw new Error('opencode adapter is closed')
+    const sessionId = this.sessionId
+    if (sessionId === null) throw new Error('opencode session is not started')
+    // 当前所有模型都经 magpie 目录下发；id 即模型别名（可能含 `/`）。
+    const model: OpencodeModelRef = {
+      id: req.model,
+      providerID: 'magpie',
+      ...(req.variant !== undefined ? { variant: req.variant } : {}),
+    }
+    const response = await this.request(
+      'POST',
+      `/api/session/${encodeURIComponent(sessionId)}/model`,
+      {
+        model: {
+          id: model.id,
+          providerID: model.providerID,
+          ...(model.variant !== undefined ? { variant: model.variant } : {}),
+        },
+      },
+    ).catch(error => {
+      throw this.redactError(error)
+    })
+    if (response.status < 200 || response.status >= 300) {
+      // 失败不改 current：只有 2xx 才更新本地模型并通知。
+      throw new Error(`切换 OpenCode 模型失败（HTTP ${response.status}）`)
+    }
+    this.noteCurrentModel(model, true)
+    this.scheduleCatalogRefresh()
+  }
+
+  async queueEdit(req: QueueEditRequest): Promise<void> {
+    if (this.closing) throw new Error('opencode adapter is closed')
+    const sessionId = this.sessionId
+    if (sessionId === null) throw new Error('opencode session is not started')
+    if (req.op === 'replace') throw new Error('OpenCode 暂不支持替换排队项')
+    const entry = this.queueEntryFor(req.clientMessageId)
+    if (entry === undefined) throw new Error('排队项已失效')
+    if (entry.state === 'delivered' || entry.state === 'cancelled' || entry.state === 'failed') {
+      throw new Error('排队项已结束')
+    }
+    const path = `/api/session/${encodeURIComponent(sessionId)}/inbox/${encodeURIComponent(entry.inboxID)}`
+    const response =
+      req.op === 'cancel'
+        ? await this.request('DELETE', path).catch(error => {
+            throw this.redactError(error)
+          })
+        : await this.request('PATCH', path, { delivery: 'steer' }).catch(error => {
+            throw this.redactError(error)
+          })
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`编辑 OpenCode 排队项失败（HTTP ${response.status}）`)
+    }
+    if (req.op === 'cancel') {
+      entry.state = 'cancelled'
+      entry.version += 1
+    } else {
+      entry.delivery = 'steer'
+      entry.version += 1
+    }
+    this.emitQueue()
   }
 
   async answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void> {
@@ -715,21 +1119,74 @@ class OpencodeEngineAdapter implements EngineAdapter {
     const pending = this.pendingApprovals.get(nativeRef)
     this.answeredRefs.add(nativeRef)
     if (decision === 'reject' && this.activeTurn !== null) this.activeTurn.rejected = true
+    let response: { status: number; body: string }
     try {
-      const response = await this.request(
+      response = await this.request(
         'POST',
         `/api/session/${encodeURIComponent(this.sessionId)}/permission/${encodeURIComponent(nativeRef)}/reply`,
         { decision: reply },
       )
-      if (response.status < 200 || response.status >= 300) {
-        throw new Error(`opencode permission reply failed with HTTP ${response.status}`)
-      }
-      if (decision === 'session' && pending !== undefined) this.sessionRules.add(pending.ruleKey)
-      this.pendingApprovals.delete(nativeRef)
     } catch (error) {
       this.answeredRefs.delete(nativeRef)
-      throw this.redactError(error)
+      if (decision === 'reject' && this.activeTurn !== null) this.activeTurn.rejected = false
+      throw this.confirmError(error)
     }
+    if (response.status < 200 || response.status >= 300) {
+      this.answeredRefs.delete(nativeRef)
+      if (decision === 'reject' && this.activeTurn !== null) this.activeTurn.rejected = false
+      // 服务端明确拒绝：确定未生效，允许用户重试。
+      throw new AdapterConfirmError(
+        'not-sent',
+        `opencode permission reply failed with HTTP ${response.status}`,
+      )
+    }
+    if (decision === 'session' && pending !== undefined) this.sessionRules.add(pending.ruleKey)
+    this.pendingApprovals.delete(nativeRef)
+  }
+
+  async answerQuestion(nativeRef: string, response: AdapterQuestionAnswer): Promise<void> {
+    const pending = this.pendingForms.get(nativeRef)
+    if (pending === undefined) {
+      throw new AdapterConfirmError('not-sent', '问题已失效或已被回答')
+    }
+    if (response.status === 'answered' && response.answers === undefined) {
+      throw new AdapterConfirmError('not-sent', '问题回答缺少答案')
+    }
+    this.answeredForms.add(nativeRef)
+    const path = `/api/session/${encodeURIComponent(pending.sessionID)}/form/${encodeURIComponent(pending.formID)}`
+    let result: { status: number; body: string }
+    try {
+      if (response.status === 'cancelled') {
+        result = await this.request('DELETE', path, { message: '用户取消' })
+      } else {
+        const answer = buildFormAnswer(pending.questions, response.answers ?? {})
+        result = await this.request('POST', `${path}/reply`, { answer })
+      }
+    } catch (error) {
+      this.answeredForms.delete(nativeRef)
+      const confirm = this.confirmError(error)
+      // 结果未知时 host 会记 expired、不再重试；丢掉本地 pending，避免原生回执再发一次撤销。
+      if (confirm.delivery === 'unknown') this.pendingForms.delete(nativeRef)
+      throw confirm
+    }
+    if (result.status < 200 || result.status >= 300) {
+      this.answeredForms.delete(nativeRef)
+      throw new AdapterConfirmError(
+        'not-sent',
+        `opencode form reply failed with HTTP ${result.status}`,
+      )
+    }
+    this.pendingForms.delete(nativeRef)
+  }
+
+  private confirmError(error: unknown): AdapterConfirmError {
+    if (error instanceof AdapterConfirmError) return error
+    const message = this.redactText(describe(error))
+    if (error instanceof OpencodeRequestError && !error.sent) {
+      // 连接在发送前就被拒：确定未发出，host 会恢复 pending 供用户重试。
+      return new AdapterConfirmError('not-sent', message)
+    }
+    return new AdapterConfirmError('unknown', message)
   }
 
   async catalog(): Promise<AdapterCatalog> {
@@ -801,7 +1258,8 @@ class OpencodeEngineAdapter implements EngineAdapter {
     const sessionModel = sessionInfo !== null ? modelRefOf(sessionInfo.model) : undefined
     const sessionAgent = sessionInfo !== null ? stringField(sessionInfo.agent) : undefined
     if (sessionModel !== undefined) this.noteCurrentModel(sessionModel, false)
-    if (sessionAgent !== undefined) this.currentAgent = sessionAgent
+    // 运行中切换的目标 agent 还没落到原生；先展示目标，下一轮发送前再落盘。
+    if (sessionAgent !== undefined && this.pendingAgent === null) this.currentAgent = sessionAgent
 
     const model = sessionModel ?? this.currentModel
     const current: ChatCatalogCurrent = {
@@ -825,6 +1283,11 @@ class OpencodeEngineAdapter implements EngineAdapter {
     this.closing = true
     this.signal?.removeEventListener('abort', this.abortListener)
     this.activeTurn = null
+    this.resolveIdleWaiters()
+    this.pendingForms.clear()
+    this.answeredForms.clear()
+    this.queueItems.clear()
+    this.clientQueueIds.clear()
     this.sessionRules.clear()
     this.finishReasoning()
     this.stopAllShellPolls()
@@ -896,6 +1359,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
     child.once('exit', code => {
       this.childExited = true
       this.activeTurn = null
+      this.resolveIdleWaiters()
       this.emitExited(code)
       this.queue.close()
     })
@@ -1066,12 +1530,21 @@ class OpencodeEngineAdapter implements EngineAdapter {
   }
 
   private request(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
     path: string,
     body?: unknown,
   ): Promise<{ status: number; body: string }> {
     return new Promise((resolve, reject) => {
       const payload = body === undefined ? undefined : JSON.stringify(body)
+      // 连接建立（或请求写完）之后出错算「可能已送达」，否则算「确定未发出」。
+      let sent = false
+      let settled = false
+      const fail = (error: unknown): void => {
+        if (settled) return
+        settled = true
+        if (error instanceof OpencodeRequestError) reject(error)
+        else reject(new OpencodeRequestError(describe(error), sent))
+      }
       const request = httpRequest(
         {
           host: '127.0.0.1',
@@ -1089,16 +1562,24 @@ class OpencodeEngineAdapter implements EngineAdapter {
           },
         },
         response => {
+          sent = true
           const chunks: Buffer[] = []
           response.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
           response.on('end', () => {
+            if (settled) return
+            settled = true
             resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') })
           })
-          response.on('error', error => reject(error))
+          response.on('error', fail)
         },
       )
+      request.once('socket', socket => {
+        if (socket.connecting) socket.once('connect', () => { sent = true })
+        else sent = true
+      })
+      request.once('finish', () => { sent = true })
       request.setTimeout(30_000, () => request.destroy(new Error('OpenCode 请求超时')))
-      request.on('error', error => reject(error))
+      request.on('error', fail)
       if (payload !== undefined) request.write(payload)
       request.end()
     })
@@ -1458,6 +1939,28 @@ class OpencodeEngineAdapter implements EngineAdapter {
       this.handlePermissionReplied(data)
       return
     }
+    // 表单可能来自子会话（ownerRef 记所属 sessionID），不能按 fromRoot 过滤。
+    if (type === 'form.created') {
+      this.handleFormCreated(data)
+      return
+    }
+    if (type === 'form.replied') {
+      this.handleFormReplied(data)
+      return
+    }
+    if (type === 'form.cancelled') {
+      this.handleFormCancelled(data)
+      return
+    }
+    if (
+      type === 'session.inbox.enqueued' ||
+      type === 'session.inbox.delivered' ||
+      type === 'session.inbox.cancelled' ||
+      type === 'session.inbox.delivery.changed'
+    ) {
+      if (fromRoot) this.handleInboxEvent(type, data)
+      return
+    }
     if (type === 'session.error') {
       if (!fromRoot) return
       this.handleSessionError(data)
@@ -1550,6 +2053,10 @@ class OpencodeEngineAdapter implements EngineAdapter {
         break
       case 'session.execution.succeeded':
         this.finishTurn('completed')
+        break
+      case 'session.execution.started':
+        // 排队项/插话落到引擎后可能没有本地 turn：由执行开始事件补一个。
+        if (this.activeTurn === null) this.beginTurn()
         break
       case 'session.execution.interrupted':
         this.finishInterrupted()
@@ -1855,6 +2362,217 @@ class OpencodeEngineAdapter implements EngineAdapter {
     this.queue.push({ type: 'approval_cancelled', nativeRef: requestID })
   }
 
+  // -------------------------------------------------------------------------
+  // 问题卡（OpenCode form）
+  // -------------------------------------------------------------------------
+
+  private handleFormCreated(data: Record<string, unknown>): void {
+    const form = isRecord(data.form) ? data.form : null
+    if (form === null) return
+    const formID = stringField(form.id)
+    const sessionID = stringField(form.sessionID)
+    if (formID === undefined || sessionID === undefined) return
+    if (this.pendingForms.has(formID)) return
+    const mapping = mapFormQuestions(form)
+    if ('unsupported' in mapping) {
+      this.queue.push({
+        type: 'notice',
+        level: 'warn',
+        code: 'question_unsupported',
+        message: truncate(`该问题卡暂不支持：${mapping.unsupported}`, 500),
+      })
+      void this.cancelForm(sessionID, formID)
+      return
+    }
+    this.pendingForms.set(formID, { formID, sessionID, questions: mapping.questions })
+    this.queue.push({
+      type: 'question',
+      nativeRef: formID,
+      ownerRef: sessionID,
+      questions: mapping.questions,
+    })
+  }
+
+  private handleFormReplied(data: Record<string, unknown>): void {
+    const formID = stringField(data.id)
+    if (formID === undefined) return
+    if (this.answeredForms.delete(formID)) {
+      this.pendingForms.delete(formID)
+      return
+    }
+    if (this.pendingForms.delete(formID)) {
+      this.queue.push({ type: 'question_cancelled', nativeRef: formID })
+    }
+  }
+
+  private handleFormCancelled(data: Record<string, unknown>): void {
+    const formID = stringField(data.id)
+    if (formID === undefined) return
+    if (this.answeredForms.delete(formID)) {
+      this.pendingForms.delete(formID)
+      return
+    }
+    if (this.pendingForms.delete(formID)) {
+      this.queue.push({ type: 'question_cancelled', nativeRef: formID })
+    }
+  }
+
+  private async cancelForm(sessionID: string, formID: string): Promise<void> {
+    try {
+      await this.request(
+        'DELETE',
+        `/api/session/${encodeURIComponent(sessionID)}/form/${encodeURIComponent(formID)}`,
+        { message: '该问题卡暂不支持' },
+      )
+    } catch {
+      // 原生表单取消是尽力而为；失败时不打断对话。
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 排队（OpenCode inbox）
+  // -------------------------------------------------------------------------
+
+  private noteQueuedPrompt(
+    body: string,
+    payload: SendPayload,
+    delivery: QueueDelivery,
+  ): void {
+    const parsed = this.parseJson(body)
+    const inboxID =
+      isRecord(parsed) && isRecord(parsed.data) ? stringField(parsed.data.id) : undefined
+    if (inboxID === undefined) return
+    const clientMessageId = payload.clientMessageId ?? inboxID
+    const preview = previewOf(payload.text)
+    const existing = this.queueItems.get(inboxID)
+    if (existing !== undefined) {
+      existing.clientMessageId = clientMessageId
+      existing.preview = preview
+      existing.delivery = delivery
+      this.clientQueueIds.set(clientMessageId, inboxID)
+    } else {
+      this.queueItems.set(inboxID, {
+        inboxID,
+        clientMessageId,
+        preview,
+        delivery,
+        state: 'queued',
+        version: 1,
+      })
+      this.clientQueueIds.set(clientMessageId, inboxID)
+    }
+    this.emitQueue()
+  }
+
+  private handleInboxEvent(type: string, data: Record<string, unknown>): void {
+    const inboxID = stringField(data.inboxID)
+    if (inboxID === undefined) return
+    if (type === 'session.inbox.enqueued') {
+      const item = isRecord(data.item) ? data.item : {}
+      const payload = isRecord(item.payload) ? item.payload : {}
+      const metadata = isRecord(payload.metadata) ? payload.metadata : {}
+      const delivery = stringField(item.delivery) === 'steer' ? 'steer' : 'queue'
+      const text = stringField(payload.text) ?? ''
+      const clientMessageId =
+        stringField(metadata.clientMessageId) ?? this.clientQueueIds.get(inboxID) ?? inboxID
+      const entry = this.queueItems.get(inboxID)
+      if (entry === undefined) {
+        this.queueItems.set(inboxID, {
+          inboxID,
+          clientMessageId,
+          preview: previewOf(text),
+          delivery,
+          state: 'queued',
+          version: 1,
+        })
+      } else {
+        entry.clientMessageId = clientMessageId
+        entry.preview = previewOf(text)
+        entry.delivery = delivery
+        if (entry.state === 'delivered' || entry.state === 'cancelled') {
+          entry.state = 'queued'
+          entry.version += 1
+        }
+      }
+      this.clientQueueIds.set(clientMessageId, inboxID)
+      this.trimQueue()
+      this.emitQueue()
+      return
+    }
+    const entry = this.queueItems.get(inboxID)
+    if (entry === undefined) return
+    if (type === 'session.inbox.delivered') {
+      if (entry.state !== 'delivered') {
+        entry.state = 'delivered'
+        entry.version += 1
+        this.emitQueue()
+      }
+      // 排队项开始执行时若没有本地 turn，补一个以接收后续文本/工具事件。
+      if (this.activeTurn === null) this.beginTurn()
+      return
+    }
+    if (type === 'session.inbox.cancelled') {
+      if (entry.state !== 'cancelled') {
+        entry.state = 'cancelled'
+        entry.version += 1
+        this.emitQueue()
+      }
+      return
+    }
+    const nextDelivery = stringField(data.delivery) === 'steer' ? 'steer' : 'queue'
+    if (entry.delivery !== nextDelivery) {
+      entry.delivery = nextDelivery
+      entry.version += 1
+      this.emitQueue()
+    }
+  }
+
+  private queueEntryFor(clientMessageId: string): QueueEntry | undefined {
+    const inboxID = this.clientQueueIds.get(clientMessageId)
+    return inboxID !== undefined ? this.queueItems.get(inboxID) : undefined
+  }
+
+  private trimQueue(): void {
+    while (this.queueItems.size > 64) {
+      let victim: QueueEntry | undefined
+      for (const entry of this.queueItems.values()) {
+        if (entry.state !== 'queued' && entry.state !== 'sending') {
+          victim = entry
+          break
+        }
+      }
+      if (victim === undefined) {
+        const first = this.queueItems.values().next()
+        if (first.done) return
+        victim = first.value
+      }
+      this.queueItems.delete(victim.inboxID)
+      if (this.clientQueueIds.get(victim.clientMessageId) === victim.inboxID) {
+        this.clientQueueIds.delete(victim.clientMessageId)
+      }
+    }
+  }
+
+  private emitQueue(): void {
+    const items = [...this.queueItems.values()].slice(-64).map(entry => {
+      const actions: Array<'cancel' | 'steer'> =
+        entry.state !== 'queued'
+          ? []
+          : entry.delivery === 'steer'
+            ? ['cancel']
+            : ['cancel', 'steer']
+      return {
+        clientMessageId: entry.clientMessageId.slice(0, 128),
+        preview: entry.preview,
+        delivery: entry.delivery,
+        state: entry.state,
+        version: entry.version,
+        actions,
+      }
+    })
+    this.queue.push({ type: 'queue', items })
+  }
+
   private handleSessionError(data: Record<string, unknown>): void {
     const turn = this.activeTurn
     if (turn === null) return
@@ -1897,6 +2615,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
     const turn = this.activeTurn
     if (turn === null) return
     this.activeTurn = null
+    this.resolveIdleWaiters()
     if (turn.text.length > 0) {
       this.queue.push({ type: 'assistant_message', text: turn.text })
     }
