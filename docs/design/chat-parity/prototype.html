@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>starhive · 图形对话列能力对齐原型 · 2026-11-22 v1</title>
+<link rel="stylesheet" href="proto.css">
+<style>
+/* 可读性修正：承载文字的地方不用 --faint（#9a9aa2 对白底约 2.8:1），统一 --muted（约 5.3:1）。
+   现有 chat.css 的 .ctool-status / .cmenu .mi small / .cdiff-more 等也建议同样处理（见 DESIGN.md §6）。 */
+.faint,.chi .tm,.mi small,.cpop .src,.ctodo li.done,.ckind{color:var(--muted)}
+.cpop .src{opacity:1}
+.mi:hover small,.mi.on small,.mi:hover .faint,.mi.on .faint,.mi:hover .src,.mi.on .src{color:inherit;opacity:.85}
+</style>
+</head>
+<body>
+<div class="frame">
+  <!-- 原型控制条（不是产品界面） -->
+  <div class="demo" id="demobar">
+    <b>对话列原型 v1</b>
+    <span>引擎</span>
+    <span class="seg2" id="engineSeg">
+      <button type="button" data-a="engine" data-v="claude" class="on">Claude</button>
+      <button type="button" data-a="engine" data-v="opencode">OpenCode</button>
+    </span>
+    <span>场景</span>
+    <select id="scenarioSel" aria-label="演示场景"></select>
+    <button type="button" class="dbtn" data-a="endTurn" title="模拟引擎结束当前这一轮">模拟本轮结束</button>
+    <label><input type="checkbox" id="ctxUnknown"> 上下文上限未知</label>
+    <span>列宽</span>
+    <span class="seg2" id="widthSeg">
+      <button type="button" data-a="width" data-v="360" class="on">360</button>
+      <button type="button" data-a="width" data-v="480">480</button>
+    </span>
+    <span class="grow"></span>
+    <a href="agent-models.html" target="_blank" rel="noopener">第 21 项：可选模型目录 ↗</a>
+    <button type="button" class="dbtn" data-a="notes">设计说明（1–21）</button>
+  </div>
+
+  <div class="app">
+    <!-- 侧栏：只做位置示意 -->
+    <nav class="side" aria-label="设备与项目（示意）">
+      <div class="slabel">设备</div>
+      <div class="row"><span class="dot"></span>hub-node</div>
+      <div class="row sub sel">starhive</div>
+      <div class="row sub">notes</div>
+      <div class="row"><span class="dot"></span>gpu-node</div>
+    </nav>
+
+    <!-- 对话列：本原型的全部设计对象（默认宽 360，与 workspaceState.chatWidth 一致，范围 300–560） -->
+    <aside class="chat-col" id="chat" style="width:360px" aria-label="对话">
+      <div class="chead" id="chead"></div>
+      <div id="cbanner"></div>
+      <div class="cscroll" id="cscroll"></div>
+      <div class="cdock" id="cdock"></div>
+      <div class="ccomposer" id="ccomposer">
+        <div class="cpop" id="cpop"></div>
+        <div class="cqueue" id="cqueue"></div>
+        <div id="cattach" style="display:grid;gap:6px"></div>
+        <div class="cinput" id="cinput">
+          <span class="pfx">$</span>
+          <textarea id="ta" rows="1" aria-label="对话输入"></textarea>
+        </div>
+        <div class="chint" id="chint"></div>
+        <div class="cbar" id="cbar"></div>
+      </div>
+      <div id="csheet"></div>
+      <div class="cdrop" id="cdrop">
+        <svg class="i" viewBox="0 0 16 16" style="width:26px;height:26px"><rect x="2" y="3" width="12" height="10" rx="1.8"/><circle cx="5.8" cy="6.5" r="1.2"/><path d="M2.5 12l3.8-3.6 2.6 2.4 2-1.8 2.6 2.4"/></svg>
+        <b>松开即可添加图片</b>
+        <span class="muted small">PNG / JPEG / GIF / WebP，一条消息最多 8 张</span>
+      </div>
+    </aside>
+
+    <!-- 右侧：文件树 + 编辑器 + 底部终端（只做联动示意） -->
+    <div class="ws-right">
+      <div class="ws-upper">
+        <div class="tree" id="tree"></div>
+        <div class="editor" id="editor"></div>
+      </div>
+      <div class="shell">
+        <div class="sht"><b style="color:var(--text)">终端</b><span>zsh · starhive</span></div>
+        <pre>~/workspace/projects/starhive $ pnpm dev
+  ➜  Local:   http://127.0.0.1:18080/</pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<aside class="notes" id="notes" aria-label="设计说明"></aside>
+<div class="toasts" id="toasts"></div>
+
+<script src="proto-data.js"></script>
+<script src="proto-core.js"></script>
+<script src="proto-flow.js"></script>
+<script src="proto-cards.js"></script>
+<script src="proto-composer.js"></script>
+<script src="proto-menus.js"></script>
+<script src="proto-panels.js"></script>
+<script src="proto-notes.js"></script>
+<script>window.P.boot()</script>
+</body>
+</html>
