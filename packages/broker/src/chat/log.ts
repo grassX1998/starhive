@@ -4,7 +4,14 @@ import { join } from 'node:path'
 
 import {
   MAX_CHAT_TEXT_CHARS,
+  MAX_PENDING_APPROVALS,
+  chatApprovalRequestEventSchema,
   chatEventSchema,
+  chatMessageSchema,
+  chatModeSchema,
+  chatTurnStateSchema,
+  defaultChatModeFor,
+  isChatModeFor,
   type ChatApprovalDecision,
   type ChatApprovalKind,
   type ChatEngine,
@@ -96,9 +103,24 @@ async function writeJsonAtomic(path: string, value: unknown): Promise<void> {
   await rename(temp, path)
 }
 
+async function readRawObject(path: string): Promise<Record<string, unknown> | null> {
+  try {
+    const raw = JSON.parse(await readFile(path, 'utf8')) as unknown
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+    return raw as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 写 meta。先读磁盘上的原始对象，再把已知字段覆盖上去，从而保留未来版本写入的
+ * 未知字段——回滚到本版本后再升级，这些字段不会丢失。
+ */
 export async function writeChatMeta(root: string, meta: ChatMeta): Promise<void> {
   const paths = await ensureChatDir(root, meta.chatId)
-  await writeJsonAtomic(paths.metaPath, meta)
+  const existing = await readRawObject(paths.metaPath)
+  await writeJsonAtomic(paths.metaPath, existing === null ? meta : { ...existing, ...meta })
 }
 
 export async function readChatMeta(root: string, chatId: string): Promise<ChatMeta | null> {
@@ -165,60 +187,112 @@ export async function listChatMetas(root: string): Promise<ChatMeta[]> {
   return metas
 }
 
-function parseLoggedLine(line: string): LoggedChatEvent | null {
+export interface ChatLogReadResult {
+  events: LoggedChatEvent[]
+  lastSeq: number
+  truncated: boolean
+  /** 未来格式事件（schema 校验失败）的 seq；保留在文件里，但不应用到状态。 */
+  unknownSeqs: number[]
+  unknownCount: number
+}
+
+type ParsedLogLine =
+  | { kind: 'event'; entry: LoggedChatEvent }
+  | { kind: 'unknown'; seq: number }
+  | { kind: 'bad' }
+
+function parseLoggedLine(line: string): ParsedLogLine {
   let raw: unknown
   try {
     raw = JSON.parse(line) as unknown
   } catch {
-    return null
+    return { kind: 'bad' }
   }
-  if (typeof raw !== 'object' || raw === null) return null
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { kind: 'bad' }
   const record = raw as Record<string, unknown>
-  if (Object.keys(record).some(key => key !== 'seq' && key !== 'event')) return null
   const seq = record.seq
-  if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq <= 0) return null
-  const event = chatEventSchema.safeParse(record.event)
-  if (!event.success) return null
-  return { seq, event: event.data }
+  if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq <= 0) return { kind: 'bad' }
+  const event = record.event
+  if (typeof event !== 'object' || event === null || Array.isArray(event)) return { kind: 'bad' }
+  if (typeof (event as Record<string, unknown>).type !== 'string') return { kind: 'bad' }
+  const parsed = chatEventSchema.safeParse(event)
+  // 未来版本写的未知 type / 未知字段：保留原行、计入 seq，但不应用。
+  if (!parsed.success) return { kind: 'unknown', seq }
+  return { kind: 'event', entry: { seq, event: parsed.data } }
+}
+
+function corruptBackupPath(eventsPath: string): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  return `${eventsPath}.corrupt-${stamp}`
 }
 
 /**
- * 读取 jsonl。遇到坏尾行（进程在写一半时崩溃）时截断到最后一条合法记录，
- * 返回 `truncated: true`，并把文件重写为合法前缀，后续 append 从干净位置续写。
+ * 读取 jsonl，容忍未来格式并修复真正的坏尾巴。
+ *
+ * 行分三类：
+ * (a) 合法已知事件 → 应用；
+ * (b) JSON 合法、seq 为正安全整数且单调、`event` 是带字符串 `type` 的对象，但
+ *     chatEventSchema 校验失败 → 未知事件：原样保留、不应用、计入 lastSeq；
+ * (c) JSON 损坏或 seq 不单调 → 坏行。只有坏行构成文件尾部（其后没有任何合法行）时
+ *     才截断，截断前把原文件备份为 `events.jsonl.corrupt-<时间戳>`；坏行在中间时跳过
+ *     继续读，不重写文件。
+ *
+ * 除 (c) 的坏尾截断外，任何读取路径都不重写 events.jsonl。
  */
 export async function readChatLog(
   root: string,
   chatId: string,
-): Promise<{ events: LoggedChatEvent[]; lastSeq: number; truncated: boolean }> {
+): Promise<ChatLogReadResult> {
   const paths = await ensureChatDir(root, chatId)
-  let text: string
+  let buffer: Buffer
   try {
-    text = await readFile(paths.eventsPath, 'utf8')
+    buffer = await readFile(paths.eventsPath)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { events: [], lastSeq: 0, truncated: false }
+      return { events: [], lastSeq: 0, truncated: false, unknownSeqs: [], unknownCount: 0 }
     }
     throw error
   }
   const events: LoggedChatEvent[] = []
-  let truncated = false
+  const unknownSeqs: number[] = []
+  const keptLines: string[] = []
+  const lines = buffer.toString('utf8').split('\n')
   let previousSeq = 0
-  for (const line of text.split('\n')) {
-    if (line.trim().length === 0) continue
+  let lastAccepted = -1
+  let lastBad = -1
+  for (const [index, line] of lines.entries()) {
+    if (line === undefined || line.trim().length === 0) continue
     const parsed = parseLoggedLine(line)
-    if (parsed === null || parsed.seq <= previousSeq) {
-      // 坏尾行/乱序都从这里截断，保留此前的合法前缀。
-      truncated = true
-      break
+    const seq = parsed.kind === 'bad' ? null : parsed.kind === 'event' ? parsed.entry.seq : parsed.seq
+    if (seq === null || seq <= previousSeq) {
+      lastBad = index
+      continue
     }
-    previousSeq = parsed.seq
-    events.push(parsed)
+    if (parsed.kind === 'event') {
+      previousSeq = seq
+      events.push(parsed.entry)
+    } else {
+      previousSeq = seq
+      unknownSeqs.push(seq)
+    }
+    keptLines.push(line)
+    lastAccepted = index
   }
+  const truncated = lastBad > lastAccepted
   if (truncated) {
-    const valid = events.map(entry => JSON.stringify(entry)).join('\n')
-    await writeFile(paths.eventsPath, valid.length > 0 ? `${valid}\n` : '', { mode: 0o600 })
+    // 先备份原始字节（含中间坏行），再只保留合法前缀。
+    await writeFile(corruptBackupPath(paths.eventsPath), buffer, { mode: 0o600 })
+    await writeFile(paths.eventsPath, keptLines.length > 0 ? `${keptLines.join('\n')}\n` : '', {
+      mode: 0o600,
+    })
   }
-  return { events, lastSeq: previousSeq, truncated }
+  return {
+    events,
+    lastSeq: previousSeq,
+    truncated,
+    unknownSeqs,
+    unknownCount: unknownSeqs.length,
+  }
 }
 
 /** 先写日志（fsync）再发布；调用方保证 seq 单调。 */
@@ -256,18 +330,107 @@ export async function appendChatEvents(
   }
 }
 
+export interface ChatSnapshotRead {
+  snapshot: ChatSnapshotEvent | null
+  /** snapshot.json 存在但严格解析失败，已用宽松解析恢复；此时禁止压缩。 */
+  unknownFormat: boolean
+}
+
+function parseDraftLoose(
+  value: unknown,
+): { turnId: string; text: string; truncated: boolean } | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (typeof record.turnId !== 'string' || record.turnId.length === 0 || record.turnId.length > 128) {
+    return undefined
+  }
+  if (typeof record.text !== 'string') return undefined
+  return {
+    turnId: record.turnId,
+    text: record.text.slice(0, MAX_CHAT_TEXT_CHARS),
+    truncated: record.truncated === true,
+  }
+}
+
+/**
+ * 宽松解析：逐条用 chatMessageSchema / approval_req schema 过滤，turnState/mode 回退到
+ * 合理值，保留 baseSeq。读不出的条目宁可丢弃也不让整份快照失效。
+ */
+function parseSnapshotLoose(value: unknown): ChatSnapshotEvent | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const baseSeq = record.baseSeq
+  if (typeof baseSeq !== 'number' || !Number.isSafeInteger(baseSeq) || baseSeq <= 0) return null
+
+  const messages: ChatMessage[] = []
+  let filtered = false
+  if (Array.isArray(record.messages)) {
+    for (const item of record.messages) {
+      const parsed = chatMessageSchema.safeParse(item)
+      if (parsed.success) {
+        if (messages.length < 200) messages.push(parsed.data)
+        else filtered = true
+      } else {
+        filtered = true
+      }
+    }
+  } else {
+    filtered = true
+  }
+
+  const pending: ChatApprovalRequestEvent[] = []
+  if (Array.isArray(record.pending)) {
+    for (const item of record.pending) {
+      const parsed = chatApprovalRequestEventSchema.safeParse(item)
+      if (parsed.success) {
+        if (pending.length < MAX_PENDING_APPROVALS) pending.push(parsed.data)
+        else filtered = true
+      } else {
+        filtered = true
+      }
+    }
+  } else {
+    filtered = true
+  }
+
+  const turnState = chatTurnStateSchema.safeParse(record.turnState)
+  const mode = chatModeSchema.safeParse(record.mode)
+  const snapshot: ChatSnapshotEvent = {
+    type: 'snapshot',
+    baseSeq,
+    messages,
+    pending,
+    turnState: turnState.success ? turnState.data : 'unknown',
+    mode: mode.success ? mode.data : 'default',
+    truncated: typeof record.truncated === 'boolean' ? record.truncated || filtered : filtered,
+  }
+  const draft = parseDraftLoose(record.draft)
+  if (draft !== undefined) snapshot.draft = draft
+  return snapshot
+}
+
 export async function readChatSnapshot(
   root: string,
   chatId: string,
-): Promise<ChatSnapshotEvent | null> {
+): Promise<ChatSnapshotRead> {
+  let rawText: string
   try {
-    const raw = await readFile(chatPaths(root, chatId).snapshotPath, 'utf8')
-    const event = chatEventSchema.safeParse(JSON.parse(raw) as unknown)
-    if (!event.success || event.data.type !== 'snapshot') return null
-    return event.data
+    rawText = await readFile(chatPaths(root, chatId).snapshotPath, 'utf8')
   } catch {
-    return null
+    return { snapshot: null, unknownFormat: false }
   }
+  let raw: unknown
+  try {
+    raw = JSON.parse(rawText) as unknown
+  } catch {
+    // 文件在但读不出：保留原文件、不覆盖，只标记格式未知。
+    return { snapshot: null, unknownFormat: true }
+  }
+  const strict = chatEventSchema.safeParse(raw)
+  if (strict.success && strict.data.type === 'snapshot') {
+    return { snapshot: strict.data, unknownFormat: false }
+  }
+  return { snapshot: parseSnapshotLoose(raw), unknownFormat: true }
 }
 
 export async function writeChatSnapshot(
@@ -304,6 +467,8 @@ export interface ReconstructedChat {
   /** 日志里出现过的 host 实例前缀（requestId 的前 8 字符）。 */
   approvalPrefixes: Set<string>
   resumeId?: string
+  /** 读到未来格式（未知事件行或宽松解析的快照）；此时禁止压缩。 */
+  unknownFormat: boolean
 }
 
 const TURN_REASONS: readonly ChatTurnReason[] = [
@@ -314,22 +479,45 @@ const TURN_REASONS: readonly ChatTurnReason[] = [
   'user_close',
 ]
 
+export interface ReconstructChatOptions {
+  /** 压缩点基底：状态从该快照起，只应用 seq > snapshot.baseSeq 的日志事件。 */
+  snapshot?: ChatSnapshotEvent | null
+  unknownFormat?: boolean
+}
+
+/**
+ * 从「快照基底 + 尾日志」重建状态。
+ *
+ * 不变量：snapshot 恰好覆盖到 S（= snapshot.baseSeq）；这里只应用 seq > S 的事件，
+ * 且每条一次；返回的 lastSeq 永远 >= S。
+ */
 export function reconstructChat(
   meta: ChatMeta,
   events: readonly LoggedChatEvent[],
+  options: ReconstructChatOptions = {},
 ): ReconstructedChat {
-  const messages: ChatMessage[] = []
+  const snapshot = options.snapshot ?? null
+  const baseSeq = snapshot?.baseSeq ?? 0
+  const messages: ChatMessage[] = snapshot === null ? [] : [...snapshot.messages]
   const pending = new Map<string, ChatApprovalRequestEvent>()
   const approvalPrefixes = new Set<string>()
-  let turnState: ChatTurnState = 'idle'
-  let turnId: string | undefined
-  let mode: ChatMode = meta.mode
-  let draftText = ''
-  let draftTruncated = false
-  let lastSeq = 0
+  if (snapshot !== null) {
+    for (const request of snapshot.pending) {
+      pending.set(request.requestId, request)
+      approvalPrefixes.add(request.requestId.slice(0, 8))
+    }
+  }
+  let turnState: ChatTurnState = snapshot?.turnState ?? 'idle'
+  let turnId: string | undefined = snapshot?.draft?.turnId
+  let mode: ChatMode = snapshot?.mode ?? meta.mode
+  let draftText = snapshot?.draft?.text ?? ''
+  let draftTruncated = snapshot?.draft?.truncated ?? false
+  let lastSeq = baseSeq
   let resumeId = meta.resumeId
 
   for (const { seq, event } of events) {
+    // 快照覆盖的事件（含压缩崩溃窗口里尚未截断的旧事件）一律跳过。
+    if (seq <= baseSeq) continue
     lastSeq = Math.max(lastSeq, seq)
     switch (event.type) {
       case 'message':
@@ -346,7 +534,10 @@ export function reconstructChat(
       case 'turn_state':
         turnState = event.state
         turnId = event.state === 'running' ? event.turnId : undefined
-        if (event.state !== 'running') draftText = ''
+        if (event.state !== 'running') {
+          draftText = ''
+          draftTruncated = false
+        }
         break
       case 'mode_changed':
         mode = event.mode
@@ -379,7 +570,41 @@ export function reconstructChat(
     lastSeq,
     approvalPrefixes,
     ...(resumeId !== undefined ? { resumeId } : {}),
+    unknownFormat: options.unknownFormat === true,
   }
+}
+
+/**
+ * 统一读取入口：快照基底 + 尾日志。所有 reconstruct 调用点都应走这里，
+ * 保证 lastSeq 不低于压缩点、且不会把快照已覆盖的事件重复应用。
+ */
+export async function loadChatState(
+  root: string,
+  meta: ChatMeta,
+): Promise<{
+  state: ReconstructedChat
+  log: ChatLogReadResult
+  base: ChatSnapshotRead
+  /** 实际生效的压缩点 max(meta.baseSeq, 可用快照的 baseSeq)。 */
+  baseSeq: number
+}> {
+  const log = await readChatLog(root, meta.chatId)
+  const base = await readChatSnapshot(root, meta.chatId)
+  // 快照领先于 meta（压缩中途崩溃）时以快照为准；快照落后于 meta 则说明快照不可用。
+  let snapshot =
+    base.snapshot !== null && base.snapshot.baseSeq >= meta.baseSeq ? base.snapshot : null
+  if (snapshot !== null && !isChatModeFor(meta.engine, snapshot.mode)) {
+    // 未来版本可能新增引擎模式；旧版本回落后摘要 schema 只接受本引擎已知模式。
+    const mode = isChatModeFor(meta.engine, meta.mode) ? meta.mode : defaultChatModeFor(meta.engine)
+    snapshot = { ...snapshot, mode }
+  }
+  const baseSeq = Math.max(meta.baseSeq, snapshot?.baseSeq ?? 0)
+  const state = reconstructChat(meta, log.events, {
+    snapshot,
+    unknownFormat: log.unknownCount > 0 || base.unknownFormat,
+  })
+  state.lastSeq = Math.max(state.lastSeq, baseSeq)
+  return { state, log, base, baseSeq }
 }
 
 /** 仅从日志文本中提取已出现过的 host 实例前缀（含坏尾行之前的合法部分）。 */
@@ -456,11 +681,17 @@ export function buildChatSummary(
 ): ChatSummary {
   const turnState =
     !options.hostAlive && meta.closedAt === undefined ? 'unknown' : state.turnState
+  // 未来版本可能写入本版本不认识的模式；摘要 schema 要求 mode 与 engine 匹配。
+  const mode = isChatModeFor(meta.engine, state.mode)
+    ? state.mode
+    : isChatModeFor(meta.engine, meta.mode)
+      ? meta.mode
+      : defaultChatModeFor(meta.engine)
   const summary: ChatSummary = {
     chatId: meta.chatId,
     engine: meta.engine,
     cwd: meta.cwd,
-    mode: state.mode,
+    mode,
     turnState,
     pendingApprovals: state.pending.size,
     createdAt: meta.createdAt,
@@ -474,26 +705,34 @@ export function buildChatSummary(
 }
 
 /**
- * 已完成轮次边界压缩日志：把当前状态写成 snapshot.json，清空 jsonl，
- * 并把 meta.baseSeq 推进到 lastSeq。调用方保证 turnState 为 idle。
+ * 已完成轮次边界压缩日志：把当前状态写成 snapshot.json，推进 meta.baseSeq，再清空 jsonl。
+ *
+ * 顺序刻意是「快照 → meta → 截断」，每个崩溃窗口都可被 `loadChatState` 覆盖：
+ * 1. 快照已写、meta/日志未动：尾日志仍完整；loadChatState 以 baseSeq >= meta.baseSeq 的
+ *    快照为基底，只应用 seq > S 的事件（快照已覆盖的旧事件被跳过），不丢不重。
+ * 2. meta 已写、日志未截断：同样以快照为基底并跳过 seq <= S 的旧事件。
+ * 3. 日志已截断：meta 已在前一步落盘，lastSeq = max(S, 尾日志) = S。
+ *
+ * 读到未来格式（unknownFormat）时禁止压缩，避免用旧形状快照覆盖新状态。
  */
 export async function compactChatLog(
   root: string,
   meta: ChatMeta,
   state: ReconstructedChat,
 ): Promise<ChatMeta> {
+  if (state.unknownFormat) return meta
   const baseSeq = Math.max(meta.baseSeq, state.lastSeq)
   if (baseSeq <= 0) return meta
   const snapshot = buildChatSnapshot(meta, state, { baseSeq })
   await writeChatSnapshot(root, meta.chatId, snapshot)
-  const paths = await ensureChatDir(root, meta.chatId)
-  await truncate(paths.eventsPath, 0)
   const nextMeta: ChatMeta = {
     ...meta,
     baseSeq,
     updatedAt: new Date().toISOString(),
   }
   await writeChatMeta(root, nextMeta)
+  const paths = await ensureChatDir(root, meta.chatId)
+  await truncate(paths.eventsPath, 0)
   return nextMeta
 }
 

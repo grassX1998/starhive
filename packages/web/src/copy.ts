@@ -546,6 +546,7 @@ export const CHAT_UI = {
   historyTruncated: '较早的记录已折叠',
   draftTruncated: '当前回复较长，只显示了最近的内容',
   eventGap: '有一段内容未能同步，正在重新整理…',
+  unsupportedEvent: '部分内容来自更新的版本，当前页面无法显示',
   turnRejected: '已拒绝，本轮已停止',
   turnInterrupted: '已停止生成',
   reasoning: '思考过程',

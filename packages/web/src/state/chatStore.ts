@@ -429,6 +429,13 @@ function applyEventBody(state: ChatState, event: ChatEvent): ChatState {
     case 'mode_changed':
       return { ...state, mode: event.mode }
     case 'gap':
+      if (event.reason === 'unsupported_event') {
+        // 未来版本的事件：只提示一次，不进入「正在重新整理」告警态（seq 仍然连续）。
+        const alreadyShown = state.items.some(
+          item => item.kind === 'notice' && item.text === CHAT_UI.unsupportedEvent,
+        )
+        return alreadyShown ? state : appendNotice(state, 'info', CHAT_UI.unsupportedEvent)
+      }
       return appendNotice({ ...state, gap: true }, 'warn', CHAT_UI.eventGap)
     case 'snapshot':
       return applySnapshot(state, event)

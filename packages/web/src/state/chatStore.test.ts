@@ -206,6 +206,27 @@ describe('chatStore：事件折叠', () => {
     expect((state.items[0] as { optimistic?: boolean }).optimistic).toBe(false)
   })
 
+  it('gap(unsupported_event) 只提示一次且不置告警态；其他 reason 维持告警', () => {
+    let state = initial()
+    state = apply(state, 1, { type: 'gap', fromSeq: 1, toSeq: 1, reason: 'unsupported_event' })
+    expect(state.gap).toBe(false)
+    expect(
+      state.items.filter(item => item.kind === 'notice' && item.text === CHAT_UI.unsupportedEvent),
+    ).toHaveLength(1)
+
+    state = apply(state, 2, { type: 'gap', fromSeq: 2, toSeq: 2, reason: 'unsupported_event' })
+    expect(
+      state.items.filter(item => item.kind === 'notice' && item.text === CHAT_UI.unsupportedEvent),
+    ).toHaveLength(1)
+    expect(state.gap).toBe(false)
+
+    state = apply(state, 3, { type: 'gap', fromSeq: 3, toSeq: 4, reason: '断线' })
+    expect(state.gap).toBe(true)
+    expect(
+      state.items.some(item => item.kind === 'notice' && item.text === CHAT_UI.eventGap),
+    ).toBe(true)
+  })
+
   it('标题优先摘要，其次首条用户消息，最后回退「新对话」', () => {
     expect(chatTitle(initial(makeSummary({ title: '标题' })))).toBe('标题')
     let state = initial(makeSummary({ title: undefined }))
