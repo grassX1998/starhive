@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
+  copyFileSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -86,6 +87,8 @@ export class AgentConfigStore {
   readonly secretsFile: string
   readonly blobDir: string
   private configCache: AgentConfig | undefined
+  /** 磁盘原始对象：保留本版本 schema 不认识的字段，写回时原样合并。 */
+  private configRaw: Record<string, unknown> | undefined
   private configPresent = false
   private readonly secrets = new Map<string, SecretRecord>()
   private readonly scans = new Map<string, ImportScanRecord>()
@@ -114,11 +117,18 @@ export class AgentConfigStore {
   }
 
   saveConfig(config: AgentConfig): void {
+    // 旧版本回滚场景：磁盘上可能有更新版本写入的字段（如 model.models）。
+    // 本版本认识的字段以入参为准，不认识的字段按位置合回，避免保存时抹掉。
+    const merged =
+      this.configRaw === undefined
+        ? (config as unknown as Record<string, unknown>)
+        : mergePreservedFields(config, this.configRaw)
     const tmp = this.tmpPath(this.configFile)
-    writeFileSync(tmp, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 })
+    writeFileSync(tmp, `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 })
     renameSync(tmp, this.configFile)
     chmodSync(this.configFile, 0o600)
     this.configCache = structuredClone(config)
+    this.configRaw = structuredClone(merged)
     this.configPresent = true
   }
 
@@ -204,16 +214,50 @@ export class AgentConfigStore {
       this.logger.warn(`failed to read agent config: ${String(error)}; using empty config`)
       return
     }
+
+    let parsed: unknown
     try {
-      const parsed = agentConfigSchema.safeParse(JSON.parse(text) as unknown)
-      if (!parsed.success) {
-        this.logger.warn('agent config file is invalid; using empty config')
+      parsed = JSON.parse(text) as unknown
+    } catch {
+      this.backupInvalidConfig()
+      this.logger.warn('agent config file is not valid JSON; using empty config')
+      return
+    }
+
+    const strict = agentConfigSchema.safeParse(parsed)
+    if (strict.success) {
+      this.configCache = strict.data
+      this.configRaw = isPlainObject(parsed) ? structuredClone(parsed) : undefined
+      this.configPresent = true
+      return
+    }
+
+    // 回滚下限（README V0/V7）：新版本可能写入本版本不认识的字段。
+    // 只剔除 schema 判定的「多余字段」后重试；未知字段留在 configRaw 里供写回合并。
+    if (isPlainObject(parsed)) {
+      const lenient = lenientParseAgentConfig(parsed)
+      if (lenient !== undefined) {
+        this.configCache = lenient
+        this.configRaw = structuredClone(parsed)
+        this.configPresent = true
         return
       }
-      this.configCache = parsed.data
-      this.configPresent = true
-    } catch {
-      this.logger.warn('agent config file is not valid JSON; using empty config')
+    }
+
+    // 结构性损坏：备份原文件，且绝不写空配置覆盖。
+    this.backupInvalidConfig()
+    this.logger.warn('agent config file is invalid; using empty config')
+  }
+
+  /** 备份损坏的配置文件；保留原路径内容不动，避免被空配置覆盖。 */
+  private backupInvalidConfig(): void {
+    const backup = `${this.configFile}.corrupt-${Date.now()}-${randomUUID()}`
+    try {
+      copyFileSync(this.configFile, backup)
+      chmodSync(backup, 0o600)
+      this.logger.warn(`backed up invalid agent config to ${backup}`)
+    } catch (error) {
+      this.logger.warn(`failed to back up invalid agent config: ${String(error)}`)
     }
   }
 
@@ -259,6 +303,84 @@ export class AgentConfigStore {
   private tmpPath(target: string): string {
     return `${target}.tmp-${process.pid}-${randomUUID()}`
   }
+}
+
+const AGENT_CONFIG_KNOWN_KEYS = new Set([
+  'rev',
+  'updatedAt',
+  'model',
+  'instructions',
+  'skills',
+  'mcp',
+  'agents',
+  'engines',
+  'deviceOverrides',
+])
+
+const MODEL_SERVICE_KNOWN_KEYS = new Set(['name', 'baseUrl', 'keySecret', 'defaultModels'])
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * 宽松读取：反复剔除 schema 判为 `unrecognized_keys` 的多余字段后重试。
+ * 只要出现任何其它结构错误就返回 undefined（调用方按损坏文件处理），
+ * 以免把形状未知、无法安全合并的配置当成可用配置使用。
+ */
+function lenientParseAgentConfig(value: Record<string, unknown>): AgentConfig | undefined {
+  const candidate = structuredClone(value) as unknown
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const parsed = agentConfigSchema.safeParse(candidate)
+    if (parsed.success) return parsed.data
+    const issues = parsed.error.issues
+    if (issues.length === 0) return undefined
+    if (issues.some(issue => issue.code !== 'unrecognized_keys')) return undefined
+    for (const issue of issues) {
+      if (issue.code !== 'unrecognized_keys') continue
+      const target = valueAtPath(candidate, issue.path)
+      if (!isPlainObject(target)) return undefined
+      for (const key of issue.keys) delete target[key]
+    }
+  }
+  return undefined
+}
+
+function valueAtPath(root: unknown, path: readonly (string | number)[]): unknown {
+  let current: unknown = root
+  for (const segment of path) {
+    if (typeof segment === 'number') {
+      if (!Array.isArray(current) || segment < 0 || segment >= current.length) return undefined
+      current = current[segment]
+    } else {
+      if (!isPlainObject(current) || !(segment in current)) return undefined
+      current = current[segment]
+    }
+  }
+  return current
+}
+
+/**
+ * 写回合并：本版本认识的字段以 `config` 为准，磁盘原始对象里的未知字段按位置保留。
+ * 当前至少覆盖顶层与 `model` 对象（例如未来版本写入的 `model.models`）。
+ */
+function mergePreservedFields(
+  config: AgentConfig,
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...config }
+  for (const [key, value] of Object.entries(raw)) {
+    if (!AGENT_CONFIG_KNOWN_KEYS.has(key)) merged[key] = structuredClone(value)
+  }
+  const rawModel = raw['model']
+  if (isPlainObject(rawModel)) {
+    const model: Record<string, unknown> = { ...config.model }
+    for (const [key, value] of Object.entries(rawModel)) {
+      if (!MODEL_SERVICE_KNOWN_KEYS.has(key)) model[key] = structuredClone(value)
+    }
+    merged['model'] = model
+  }
+  return merged
 }
 
 function fileSize(path: string): number | undefined {

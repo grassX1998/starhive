@@ -211,9 +211,9 @@ class ClaudeEngineAdapter implements EngineAdapter {
     if (pending === undefined) {
       throw new Error(`claude adapter has no pending approval ${nativeRef}`)
     }
-    this.pendingApprovals.delete(nativeRef)
 
     let response: Record<string, unknown>
+    let rememberSession = false
     if (decision === 'reject') {
       response = { behavior: 'deny', message: '用户已拒绝该操作' }
     } else {
@@ -228,12 +228,25 @@ class ClaudeEngineAdapter implements EngineAdapter {
           response.updatedPermissions = sessionSuggestions
         } else {
           // CLI 没给 session 作用域建议时，adapter 自己记住同一操作，后续请求直接放行。
-          this.sessionAllowed.add(approvalKey(pending.tool, pending.input))
+          rememberSession = true
         }
       }
     }
     if (pending.toolUseID !== undefined) response.toolUseID = pending.toolUseID
-    this.writeControlResponse(nativeRef, response)
+
+    // 送达口径（README V4）：stdin 写入回调成功才算送达；回调报错说明确定未发出，
+    // 此时恢复原生 pending，让用户重试。写入成功后才消费 pending、记 session 规则。
+    try {
+      await this.writeControlResponseAwait(nativeRef, response)
+    } catch (error) {
+      // 进程已退出/已关闭时 pending 由 finishExit/close 口径处理，不再恢复。
+      if (this.child !== null && !this.closed && !this.exitedSent) {
+        this.pendingApprovals.set(nativeRef, pending)
+      }
+      throw error
+    }
+    this.pendingApprovals.delete(nativeRef)
+    if (rememberSession) this.sessionAllowed.add(approvalKey(pending.tool, pending.input))
   }
 
   async close(): Promise<void> {
@@ -567,10 +580,18 @@ class ClaudeEngineAdapter implements EngineAdapter {
   }
 
   private writeControlResponse(requestId: string, response: Record<string, unknown>): void {
-    this.writeJson({
-      type: 'control_response',
-      response: { subtype: 'success', request_id: requestId, response },
-    })
+    this.writeJson(controlResponseFrame(requestId, response))
+  }
+
+  /**
+   * 等待 stdin 写入回调的控制响应。回调报错即「确定未发出」，由调用方恢复 pending；
+   * stdin 已关闭或进程已退出同样按未发出处理。
+   */
+  private writeControlResponseAwait(
+    requestId: string,
+    response: Record<string, unknown>,
+  ): Promise<void> {
+    return this.writeJsonAwait(controlResponseFrame(requestId, response))
   }
 
   private writeJson(frame: unknown): void {
@@ -579,6 +600,19 @@ class ClaudeEngineAdapter implements EngineAdapter {
       throw new Error('claude adapter stdin is not writable')
     }
     child.stdin.write(`${JSON.stringify(frame)}\n`)
+  }
+
+  private writeJsonAwait(frame: unknown): Promise<void> {
+    const child = this.child
+    if (this.closed || child === null || child.stdin.destroyed || !child.stdin.writable) {
+      return Promise.reject(new Error('claude adapter stdin is not writable'))
+    }
+    return new Promise<void>((resolve, reject) => {
+      child.stdin.write(`${JSON.stringify(frame)}\n`, error => {
+        if (error) reject(error)
+        else resolve()
+      })
+    })
   }
 
   // -------------------------------------------------------------------------
@@ -645,6 +679,16 @@ class ClaudeEngineAdapter implements EngineAdapter {
 // ---------------------------------------------------------------------------
 // 纯函数辅助
 // ---------------------------------------------------------------------------
+
+function controlResponseFrame(
+  requestId: string,
+  response: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    type: 'control_response',
+    response: { subtype: 'success', request_id: requestId, response },
+  }
+}
 
 function buildArgs(options: EngineStartOptions, runtime: EngineRuntime): string[] {
   const args = [
