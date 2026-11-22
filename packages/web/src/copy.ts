@@ -932,6 +932,7 @@ export const CHAT_MODE_LABELS: Record<string, Record<string, string>> = {
     default: '默认（逐项确认）',
     'accept-edits': '自动接受编辑',
     plan: '规划',
+    bypassPermissions: '全部放行',
   },
 }
 

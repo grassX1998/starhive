@@ -469,6 +469,60 @@ describe('agy 引擎适配器', () => {
     }
   })
 
+  it('bypassPermissions（适配层）：不弹审批直接放行，且不向引擎发 set_mode', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, { mode: 'bypassPermissions' })
+    const cursor = eventCursor(adapter)
+    const start = await cursor.until('catalog')
+    expect(findEvent(start, 'catalog')?.catalog.current).toMatchObject({ mode: 'bypassPermissions' })
+
+    await adapter.send({ text: 'permission' })
+    const events = await cursor.until('turn_finished')
+    expect(findEvent(events, 'approval')).toBeUndefined()
+    expect(events.filter(event => event.type === 'tool_call').at(-1)).toMatchObject({
+      id: 'call_2',
+      status: 'succeeded',
+      kind: 'shell',
+    })
+    expect(events.at(-1)).toMatchObject({ type: 'turn_finished', state: 'completed' })
+    const messages = await readMessages(context)
+    expect(paramsOf(messages, 'session/set_mode')).toEqual([])
+    expect(messages.find(message => message.id === '1' && message.method === undefined)).toEqual({
+      jsonrpc: '2.0',
+      id: '1',
+      result: { outcome: { outcome: 'selected', optionId: 'allow' } },
+    })
+  })
+
+  it('bypassPermissions 切换：进入不发 set_mode，切回原生模式按引擎实际模式补发', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.setMode('bypassPermissions')
+    expect(findEvent(await cursor.until('catalog'), 'catalog')?.catalog.current).toMatchObject({
+      mode: 'bypassPermissions',
+    })
+    await adapter.send({ text: 'permission' })
+    const events = await cursor.until('turn_finished')
+    expect(findEvent(events, 'approval')).toBeUndefined()
+
+    // 引擎仍处于 default：切到 accept-edits 需要补发一次 set_mode。
+    await adapter.setMode('accept-edits')
+    expect(paramsOf(await readMessages(context), 'session/set_mode')).toEqual([
+      { sessionId: 'ses-1', modeId: 'accept-edits' },
+    ])
+  })
+
+  it('resume 逻辑模式 bypassPermissions：不重设引擎模式，引擎回执不覆盖', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, { resumeId: 'ses-old', mode: 'bypassPermissions' })
+    const events = await eventCursor(adapter).until('catalog')
+    expect(findEvent(events, 'catalog')?.catalog.current).toMatchObject({ mode: 'bypassPermissions' })
+    expect(paramsOf(await readMessages(context), 'session/set_mode')).toEqual([])
+  })
+
   it('中断：未答复的审批回 cancelled 并失效，session/cancel 结束本轮为 interrupted', async () => {
     const context = await newFakeContext()
     const adapter = await startAdapter(context)

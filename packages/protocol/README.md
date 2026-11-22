@@ -712,8 +712,11 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
   改为 broker 拒绝该 prompt（`BAD_REQUEST`，界面提示）。
 
 ### A6 模式、模型与审批
-- `CHAT_ENGINE_MODES.agy = {modes:['default','accept-edits','plan'], default:'default'}`（原生同名）；
+- `CHAT_ENGINE_MODES.agy = {modes:['default','accept-edits','plan','bypassPermissions'], default:'bypassPermissions'}`
+  （原生三项同名 + 适配层 `bypassPermissions`，用户 11-22 指定默认）；
   `auto` 需要 OS 终端沙箱，不公布。`session/set_mode` 即时生效（运行中允许）。
+  `bypassPermissions` 引擎无原生对应：适配器不发 `set_mode`，对 `session/request_permission`
+  直接回 allow_once（等价 CLI `--dangerously-skip-permissions`）；切回原生模式恢复逐项审批。
 - 模型目录取 `session/new.models.availableModels`（agy 原生、走设备订阅，覆盖 V5「只能从 magpie 目录选」）；
   `chat.setModel` → `session/set_model{modelId}`，下一轮生效；对话 meta 记最后选中的模型，恢复后重设。
 - 审批：`session/request_permission` → `approval`；agy 只给 `allow_once`/`reject_once`，因此

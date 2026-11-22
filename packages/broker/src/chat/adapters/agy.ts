@@ -37,7 +37,8 @@ import { PROXY_ENV_NAMES } from '../../engines/system.js'
  *   `agentCapabilities._meta.antigravity.systemPrompt.append` 时；实测随会话保存，resume 不必重传）。
  * - `session/update`：message/thought chunk、tool_call(_update)、usage_update、session_info_update、
  *   current_mode_update、config_option_update；`session/prompt` 的结果 `stopReason` 结束本轮。
- * - 审批：`session/request_permission`（id 可能是字符串，原样回传），只有 allow_once / reject_once。
+ * - 审批：`session/request_permission`（id 可能是字符串，原样回传），只有 allow_once / reject_once；
+ *   逻辑模式为 bypassPermissions（适配层，引擎无原生对应）时直接回 allow_once，不弹审批。
  * - 首个非空白字符为 `/` 的 prompt 会被 agy 展开为命令（前置空格/换行都无效）；实测在 `/` 前插入
  *   U+200B（零宽空格）即按纯文本送达，模型看到的仍是原文。
  * - 未登录 / 配额耗尽：`⚠` 开头的 agent_message_chunk + 无 usage 的 end_turn（A2）。
@@ -57,7 +58,13 @@ const OUTPUT_LIMIT = 256 * 1024
 const DIFF_LINE_LIMIT = 2_000
 
 /** 已公布的原生模式（A6）；`auto` 需要 OS 终端沙箱，不公布。 */
-const AGY_MODES = ['default', 'accept-edits', 'plan'] as const
+const AGY_NATIVE_MODES = ['default', 'accept-edits', 'plan'] as const
+/**
+ * 公开的模式集合：原生三项 + 适配层 `bypassPermissions`（引擎无此模式，不发
+ * `session/set_mode`，由本适配器对 `session/request_permission` 直接回 allow，
+ * 等价 CLI `--dangerously-skip-permissions`）。
+ */
+const AGY_MODES = [...AGY_NATIVE_MODES, 'bypassPermissions'] as const
 /** A6：本期只公布这四项。 */
 const AGY_FEATURES = ['usage', 'toolOutput', 'interrupt', 'setModel'] as const
 /** 首个非空白字符 `/` 前插入的零宽空格：agy 不再把它当作命令展开（实测）。 */
@@ -105,7 +112,10 @@ class AgyEngineAdapter implements EngineAdapter {
   private nextRequestId = 0
   private turnCounter = 0
   private sessionId: string | undefined
+  /** 逻辑模式（对外公布，可为适配层 `bypassPermissions`）。 */
   private mode: ChatMode = 'default'
+  /** 引擎会话实际处于的原生模式（`session/set_mode` / `current_mode_update` 维护）。 */
+  private engineMode: ChatMode = 'default'
   private models: ChatCatalogModel[] = []
   private currentModel: string | undefined
   private active: ActiveTurn | null = null
@@ -204,10 +214,17 @@ class AgyEngineAdapter implements EngineAdapter {
 
   async setMode(mode: ChatMode): Promise<void> {
     if (!isAgyMode(mode)) throw new Error(`mode ${mode} is not supported by agy`)
-    if (this.sessionId !== undefined && mode !== this.mode) {
+    if (mode === this.mode) return
+    if (this.sessionId !== undefined && isAgyNativeMode(mode) && mode !== this.engineMode) {
+      // 原生模式切换：引擎回 current_mode_update 时推 catalog，此处不重复推。
       await this.request('session/set_mode', { sessionId: this.sessionId, modeId: mode })
+      this.engineMode = mode
+      this.mode = mode
+      return
     }
     this.mode = mode
+    // 无引擎回执（bypassPermissions，或引擎已处于目标原生模式）：主动补发一次目录。
+    if (this.ready) this.queue.push({ type: 'catalog', catalog: this.catalogSnapshot() })
   }
 
   async setModel(req: SetModelRequest): Promise<void> {
@@ -311,16 +328,21 @@ class AgyEngineAdapter implements EngineAdapter {
     this.applySessionState(result)
     this.queue.push({ type: 'engine_session', resumeId: sessionId })
 
-    const currentMode = modeOf(result) ?? 'default'
-    if (this.mode !== currentMode) {
-      await this.request('session/set_mode', { sessionId, modeId: this.mode }).catch((error: Error) => {
-        this.queue.push({
-          type: 'notice',
-          level: 'warn',
-          code: 'agy_mode_restore_failed',
-          message: this.redact(`恢复模式 ${this.mode} 失败：${error.message}`).slice(0, 2000),
-        })
-      })
+    this.engineMode = modeOf(result) ?? 'default'
+    if (isAgyNativeMode(this.mode) && this.mode !== this.engineMode) {
+      await this.request('session/set_mode', { sessionId, modeId: this.mode }).then(
+        () => {
+          this.engineMode = this.mode
+        },
+        (error: Error) => {
+          this.queue.push({
+            type: 'notice',
+            level: 'warn',
+            code: 'agy_mode_restore_failed',
+            message: this.redact(`恢复模式 ${this.mode} 失败：${error.message}`).slice(0, 2000),
+          })
+        },
+      )
     }
     const model = options.model
     if (model !== undefined && model !== this.currentModel) {
@@ -615,7 +637,10 @@ class AgyEngineAdapter implements EngineAdapter {
       }
       case 'current_mode_update': {
         const modeId = update.currentModeId
-        if (typeof modeId === 'string' && isAgyMode(modeId) && modeId !== this.mode) {
+        if (typeof modeId !== 'string' || !isAgyNativeMode(modeId) || modeId === this.engineMode) return
+        this.engineMode = modeId
+        // 逻辑模式为 bypassPermissions 时保留适配层模式，只记引擎原生模式。
+        if (this.mode !== modeId && isAgyNativeMode(this.mode)) {
           this.mode = modeId
           if (this.ready) this.queue.push({ type: 'catalog', catalog: this.catalogSnapshot() })
         }
@@ -749,6 +774,12 @@ class AgyEngineAdapter implements EngineAdapter {
     }
     const allowOptionId = optionOf('allow_once')
     const rejectOptionId = optionOf('reject_once')
+    // bypassPermissions（适配层模式）：直接选 allow_once，不向用户弹审批；
+    // 等价 CLI `--dangerously-skip-permissions`。无 allow_once 时退回正常审批流。
+    if (this.mode === 'bypassPermissions' && allowOptionId !== undefined) {
+      this.writeLine({ jsonrpc: '2.0', id, result: { outcome: { outcome: 'selected', optionId: allowOptionId } } })
+      return
+    }
     const key = `${typeof id}:${String(id)}`
     if (allowOptionId === undefined && rejectOptionId === undefined) {
       this.writeLine({ jsonrpc: '2.0', id, result: { outcome: { outcome: 'cancelled' } } })
@@ -828,6 +859,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isAgyMode(mode: string): mode is ChatMode {
   return (AGY_MODES as readonly string[]).includes(mode)
+}
+
+/** 是否为 agy 引擎原生模式（可经 `session/set_mode` 下发；bypassPermissions 不是）。 */
+function isAgyNativeMode(mode: string): mode is ChatMode {
+  return (AGY_NATIVE_MODES as readonly string[]).includes(mode)
 }
 
 function modeOf(result: unknown): string | undefined {

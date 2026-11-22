@@ -66,8 +66,12 @@ export type ChatEngine = EngineName
  *   approvalsReviewer 固定 `user`。
  * - opencode：OpenCode 原生 primary agent。
  * - agy：ACP `session/set_mode` 原生同名（A6）；`auto` 需要 OS 终端沙箱，不公布。
+ *   `bypassPermissions` 是适配层模式：引擎无原生对应，不发 `session/set_mode`，
+ *   由适配器对 `session/request_permission` 直接回 allow（等价 CLI
+ *   `--dangerously-skip-permissions` 的"自动批准全部工具权限请求"）。
  *
- * 默认值由用户 11-21 指定：Claude `bypassPermissions`、Codex `full-access`、OpenCode `build`。
+ * 默认值由用户 11-21 指定：Claude `bypassPermissions`、Codex `full-access`、OpenCode `build`；
+ * agy `bypassPermissions` 由用户 11-22 指定。
  */
 export const CHAT_ENGINE_MODES = {
   claude: {
@@ -83,8 +87,8 @@ export const CHAT_ENGINE_MODES = {
     default: 'build',
   },
   agy: {
-    modes: ['default', 'accept-edits', 'plan'],
-    default: 'default',
+    modes: ['default', 'accept-edits', 'plan', 'bypassPermissions'],
+    default: 'bypassPermissions',
   },
 } as const satisfies Record<ChatEngine, { modes: readonly ChatMode[]; default: ChatMode }>
 
