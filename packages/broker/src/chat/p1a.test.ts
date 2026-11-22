@@ -3,7 +3,7 @@ import { connect, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatEngine, ChatEvent } from '@starhive/protocol'
 
@@ -22,7 +22,9 @@ import type { AgentHostLaunchInput, AgentHostLauncher } from './launcher.js'
 import {
   appendChatEvents,
   buildChatSnapshot,
+  buildChatSummary,
   chatPaths,
+  compactChatLog,
   ensureChatDir,
   loadChatState,
   readChatMeta,
@@ -235,31 +237,24 @@ async function connectFakeHost(
   return socket
 }
 
-/**
- * host 连接是异步的：反复用新的 subscriptionId 订阅，直到某一轮由活 host 提供快照
- * （baseSeq = 当前 lastSeq）。离线路径会给出存储快照 + 尾部事件，两者形状不同。
- */
-async function subscribeUntilHostSnapshot(
-  manager: ChatManager,
-  frames: Frame[],
-  chatId: string,
-  expectedBaseSeq: number,
-): Promise<Frame[]> {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    const subscriptionId = `sub-live-${attempt}`
-    await manager.dispatch('chat.subscribe', { chatId, fromSeq: 0, subscriptionId })
-    await delay(30)
-    const replay = frames
-      .filter(frame => frame.subscriptionId === subscriptionId)
-      .sort((left, right) => left.seq - right.seq)
-    if (
-      replay[0]?.event.type === 'snapshot' &&
-      replay[0].event.baseSeq === expectedBaseSeq
-    ) {
-      return replay
+/** 解析 manager 下发给 host 的行消息（测试扮演 host 时用）。 */
+function onHostLines(
+  socket: Socket,
+  handler: (value: Record<string, unknown>) => void,
+): void {
+  let buffer = ''
+  socket.on('data', chunk => {
+    buffer += chunk.toString('utf8')
+    for (;;) {
+      const newline = buffer.indexOf('\n')
+      if (newline < 0) break
+      const line = buffer.slice(0, newline)
+      buffer = buffer.slice(newline + 1)
+      if (line.length === 0) continue
+      const value = JSON.parse(line) as unknown
+      if (typeof value === 'object' && value !== null) handler(value as Record<string, unknown>)
     }
-  }
-  throw new Error('agent-host did not connect before timeout')
+  })
 }
 
 afterEach(async () => {
@@ -385,10 +380,33 @@ describe('P1a 兼容底座', () => {
     const snapshotState = reconstructChat(meta, [message('one', 1), message('two', 2)])
     await writeChatSnapshot(root, CHAT_ID, buildChatSnapshot(meta, snapshotState, { baseSeq: 2 }))
     await appendChatEvents(root, CHAT_ID, [message('three', 3), message('four', 4)])
-    // 通过 setMode 走 ensureHost 拉起真实 agent-host；它会写一条 mode_changed（seq 5）。
+    // 成功的 setMode 回执意味着 host 已连接、mode_changed（seq 5）已落盘；
+    // 之后再订阅一次，快照必然由活 host 提供（不再轮询重订阅）。
     await manager.dispatch('chat.setMode', { chatId: CHAT_ID, mode: 'bypassPermissions' })
 
-    const replay = await subscribeUntilHostSnapshot(manager, frames, CHAT_ID, 5)
+    const subscription = (await manager.dispatch('chat.subscribe', {
+      chatId: CHAT_ID,
+      fromSeq: 0,
+      subscriptionId: 'sub-live-once',
+    })) as {
+      summary: { chatId: string; mode: string; lastSeq: number }
+      replayTo: number
+    }
+    expect(subscription.replayTo).toBe(5)
+    expect(subscription.summary).toMatchObject({
+      chatId: CHAT_ID,
+      mode: 'bypassPermissions',
+      lastSeq: 5,
+    })
+
+    await waitFor(
+      () => frames.some(frame => frame.subscriptionId === 'sub-live-once'),
+      5_000,
+      'live snapshot replay',
+    )
+    const replay = frames
+      .filter(frame => frame.subscriptionId === 'sub-live-once')
+      .sort((left, right) => left.seq - right.seq)
     // 旧实现会用 meta.baseSeq=2 作快照 baseSeq，再从 3 回放 → 3/4/5 重复。
     expect(replay.map(frame => frame.seq)).toEqual([5])
     expect(replay[0]?.event.type).toBe('snapshot')
@@ -400,6 +418,174 @@ describe('P1a 兼容底座', () => {
         'three',
         'four',
       ])
+    }
+  })
+
+  it('订阅回放（活 host）：host 在返回快照结果前压缩日志，仍按捕获的尾部帧回放到 replayTo', async () => {
+    const root = await newRoot()
+    const frames: Frame[] = []
+    const manager = makeManager(root, new NoopLauncher(), frames)
+    await manager.start()
+    await writeChatMeta(root, baseMeta({ cwd: root }))
+    await appendChatEvents(root, CHAT_ID, [
+      message('one', 1),
+      message('two', 2),
+      message('three', 3),
+      message('four', 4),
+      message('five', 5),
+    ])
+    await startServerWithoutHost(manager, CHAT_ID)
+    const socket = await connectFakeHost(root, CHAT_ID, {
+      t: 'hello',
+      hostProto: 1,
+      chatId: CHAT_ID,
+      engine: 'claude',
+      lastSeq: 5,
+    })
+    // 扮演 host：在气泡里读到 snapshot op 时，先完成一次压缩（写快照 → 推进
+    // baseSeq → 截断日志），再连同尾部事件一起回复——模拟屏障在采集之后落地。
+    onHostLines(socket, value => {
+      if (value.t !== 'op' || value.op !== 'snapshot') return
+      void (async () => {
+        const current = await readChatMeta(root, CHAT_ID)
+        if (current === null) throw new Error('chat meta missing')
+        const loaded = await loadChatState(root, current)
+        const compacted = await compactChatLog(root, current, loaded.state)
+        const body = {
+          summary: buildChatSummary(compacted, loaded.state, { hostAlive: true }),
+          replayTo: 5,
+          events: [message('three', 3), message('four', 4), message('five', 5)],
+        }
+        socket.write(`${JSON.stringify({ t: 'res', id: value.id, ok: true, body })}\n`)
+      })()
+    })
+
+    const subscription = (await manager.dispatch('chat.subscribe', {
+      chatId: CHAT_ID,
+      fromSeq: 2,
+      subscriptionId: 'sub-live-toctou',
+    })) as { replayTo: number }
+    expect(subscription.replayTo).toBe(5)
+    // 日志此刻已被截断：旧实现会二次读盘，尾部 3/4/5 全部丢失。
+    const latest = (await readChatMeta(root, CHAT_ID)) as ChatMeta
+    expect(latest.baseSeq).toBe(5)
+    expect((await loadChatState(root, latest)).state.lastSeq).toBe(5)
+
+    await waitFor(
+      () => frames.filter(frame => frame.subscriptionId === 'sub-live-toctou').length >= 3,
+      5_000,
+      'live replay frames after compaction',
+    )
+    const replay = frames
+      .filter(frame => frame.subscriptionId === 'sub-live-toctou')
+      .sort((left, right) => left.seq - right.seq)
+    expect(replay.map(frame => frame.seq)).toEqual([3, 4, 5])
+    expect(replay.map(frame => frame.event.type)).toEqual(['message', 'message', 'message'])
+    const texts = replay.map(frame =>
+      frame.event.type === 'message' ? frame.event.message.text : undefined,
+    )
+    expect(texts).toEqual(['three', 'four', 'five'])
+    expect(replay[replay.length - 1]?.seq).toBe(subscription.replayTo)
+  })
+
+  it('旧版活 host（回复不带 events）：无快照时 manager 读日志补尾部，有快照时改标到 replayTo', async () => {
+    const root = await newRoot()
+    const frames: Frame[] = []
+    const manager = makeManager(root, new NoopLauncher(), frames)
+    await manager.start()
+    await writeChatMeta(root, baseMeta({ cwd: root, baseSeq: 2 }))
+    await appendChatEvents(root, CHAT_ID, [message('three', 3), message('four', 4)])
+    await startServerWithoutHost(manager, CHAT_ID)
+    const socket = await connectFakeHost(root, CHAT_ID, {
+      t: 'hello',
+      hostProto: 1,
+      chatId: CHAT_ID,
+      engine: 'claude',
+      lastSeq: 4,
+    })
+    // 扮演升级前的 host：fromSeq < baseSeq 时回「当前状态」快照却标旧 baseSeq，否则只回屏障。
+    onHostLines(socket, value => {
+      if (value.t !== 'op' || value.op !== 'snapshot') return
+      void (async () => {
+        const current = (await readChatMeta(root, CHAT_ID)) as ChatMeta
+        const loaded = await loadChatState(root, current)
+        const fromSeq = (value.body as { fromSeq: number }).fromSeq
+        const body: Record<string, unknown> = {
+          summary: buildChatSummary(current, loaded.state, { hostAlive: true }),
+          replayTo: 4,
+        }
+        if (fromSeq < current.baseSeq) {
+          body.snapshot = buildChatSnapshot(current, loaded.state, { baseSeq: current.baseSeq })
+        }
+        socket.write(`${JSON.stringify({ t: 'res', id: value.id, ok: true, body })}\n`)
+      })()
+    })
+
+    await manager.dispatch('chat.subscribe', { chatId: CHAT_ID, fromSeq: 2, subscriptionId: 'legacy-tail' })
+    await waitFor(
+      () => frames.filter(frame => frame.subscriptionId === 'legacy-tail').length >= 2,
+      5_000,
+      'legacy tail frames',
+    )
+    expect(
+      frames.filter(frame => frame.subscriptionId === 'legacy-tail').map(frame => frame.seq).sort(),
+    ).toEqual([3, 4])
+
+    await manager.dispatch('chat.subscribe', { chatId: CHAT_ID, fromSeq: 0, subscriptionId: 'legacy-snap' })
+    await waitFor(
+      () => frames.some(frame => frame.subscriptionId === 'legacy-snap'),
+      5_000,
+      'legacy snapshot frame',
+    )
+    await delay(50)
+    const snap = frames.filter(frame => frame.subscriptionId === 'legacy-snap')
+    expect(snap).toHaveLength(1)
+    expect(snap[0]?.seq).toBe(4)
+    expect(snap[0]?.event).toMatchObject({ type: 'snapshot', baseSeq: 4 })
+  })
+
+  it('订阅回放（离线）：collect 与发送之间压缩日志，仍按当次快照+尾部回放到 replayTo', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    const root = await newRoot()
+    try {
+      const frames: Frame[] = []
+      const manager = makeManager(root, new NoopLauncher(), frames)
+      await manager.start()
+      const meta = baseMeta({ cwd: root, baseSeq: 2 })
+      await writeChatMeta(root, meta)
+      const snapshotState = reconstructChat(meta, [message('one', 1), message('two', 2)])
+      await writeChatSnapshot(root, CHAT_ID, buildChatSnapshot(meta, snapshotState, { baseSeq: 2 }))
+      await appendChatEvents(root, CHAT_ID, [message('three', 3), message('four', 4)])
+
+      const subscription = (await manager.dispatch('chat.subscribe', {
+        chatId: CHAT_ID,
+        fromSeq: 0,
+        subscriptionId: 'sub-offline-toctou',
+      })) as { replayTo: number }
+      expect(subscription.replayTo).toBe(4)
+      // 回放 timer 尚未触发：压缩可以完整落在 collect 与发送之间。
+      expect(frames.filter(frame => frame.subscriptionId === 'sub-offline-toctou')).toHaveLength(0)
+
+      const current = (await readChatMeta(root, CHAT_ID)) as ChatMeta
+      const loaded = await loadChatState(root, current)
+      await compactChatLog(root, current, loaded.state)
+      const afterCompact = (await readChatMeta(root, CHAT_ID)) as ChatMeta
+      expect(afterCompact.baseSeq).toBe(4)
+      expect((await loadChatState(root, afterCompact)).state.lastSeq).toBe(4)
+
+      await vi.runAllTimersAsync()
+      const replay = frames
+        .filter(frame => frame.subscriptionId === 'sub-offline-toctou')
+        .sort((left, right) => left.seq - right.seq)
+      expect(replay.map(frame => frame.seq)).toEqual([2, 3, 4])
+      expect(replay.map(frame => frame.event.type)).toEqual(['snapshot', 'message', 'message'])
+      const texts = replay.map(frame =>
+        frame.event.type === 'message' ? frame.event.message.text : undefined,
+      )
+      expect(texts).toEqual([undefined, 'three', 'four'])
+      expect(replay[replay.length - 1]?.seq).toBe(subscription.replayTo)
+    } finally {
+      vi.useRealTimers()
     }
   })
 

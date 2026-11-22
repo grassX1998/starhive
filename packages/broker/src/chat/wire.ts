@@ -49,6 +49,18 @@ export interface ChatSnapshotInput {
   fromSeq: number
 }
 
+/** 回放帧：seq 单调、事件已按 chatEventSchema 过滤（未知事件已投影为 gap）。 */
+export interface ChatReplayEvent {
+  seq: number
+  event: ChatEvent
+}
+
+/**
+ * host 随 snapshot 响应返回的尾部事件字节上限。留出余量低于
+ * `MAX_HOST_LINE_BYTES`；超限时改发快照（快照受消息预算约束，体积有界）。
+ */
+export const MAX_SNAPSHOT_REPLAY_BYTES = 4 * 1024 * 1024
+
 export interface ChatSnapshotResult {
   summary: ChatSummary
   /** 订阅屏障：此刻已写入日志的最后 seq，回放到此为止。 */
@@ -58,6 +70,11 @@ export interface ChatSnapshotResult {
    * （状态已含全部尾日志），manager 不得再从旧 baseSeq 重放尾部。
    */
   snapshot?: ChatSnapshotEvent
+  /**
+   * 无快照时需要补发的尾部事件（seq 在 (fromSeq, replayTo]）。host 在自己的写屏障里
+   * 同步读取，天然不会与 host 压缩交错，manager 不得再自行读盘。
+   */
+  events?: ChatReplayEvent[]
 }
 
 export type HostToBrokerMessage =
