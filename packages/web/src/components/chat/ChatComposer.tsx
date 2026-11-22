@@ -21,6 +21,7 @@ import {
 } from 'react'
 
 import { CHAT_MODE_LABELS, CHAT_UI, KIND_LABEL } from '../../copy'
+import { isMac } from '../../hooks/useHotkeys'
 import { Icon } from '../../icons'
 import { imagesFromClipboard, type PendingChatImage } from './chatImages'
 import { ContextRing } from './ContextRing'
@@ -917,7 +918,11 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         ) : props.busy ? (
           <span>
             {CHAT_UI.composerHintRunning}
-            {canSteer ? ` · ${CHAT_UI.composerHintSteer}` : canInterrupt ? ` · ${CHAT_UI.composerHintNow}` : ''}
+            {canSteer
+              ? ` · ${CHAT_UI.composerHintSteer(MOD)}`
+              : canInterrupt
+                ? ` · ${CHAT_UI.composerHintNow(MOD)}`
+                : ''}
           </span>
         ) : (
           <>
@@ -999,11 +1004,12 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
               type="button"
               className="btn sm danger"
               title={CHAT_UI.stopTitle}
+              aria-label={CHAT_UI.stop}
               disabled={offline}
               onClick={props.onInterrupt}
             >
               <Icon name="stop" />
-              {CHAT_UI.stop}
+              <span className="lbl">{CHAT_UI.stop}</span>
             </button>
             {canQueue ? (
               <span className="split">
@@ -1011,11 +1017,12 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
                   type="button"
                   className="btn sm pri"
                   title={CHAT_UI.sendQueueDesc}
+                  aria-label={CHAT_UI.sendQueue}
                   disabled={!canSend}
                   onClick={() => deliver('queue')}
                 >
                   <Icon name="clock" />
-                  {CHAT_UI.sendQueue}
+                  <span className="lbl">{CHAT_UI.sendQueue}</span>
                 </button>
                 <button
                   type="button"
@@ -1038,17 +1045,20 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
             type="button"
             className="btn sm pri"
             title={uploading ? CHAT_UI.imageWaitUpload : undefined}
+            aria-label={shell ? '运行' : CHAT_UI.send}
             disabled={!canSend}
             onClick={() => deliver()}
           >
             <Icon name={shell ? 'run' : 'send'} />
-            {shell ? '运行' : CHAT_UI.send}
+            <span className="lbl">{shell ? '运行' : CHAT_UI.send}</span>
           </button>
         )}
       </div>
     </div>
   )
 }
+
+const MOD = isMac() ? '⌘' : 'Ctrl+'
 
 /** 把输入文本解析成 v3 input；`/` 与 `!` 只在确实匹配目录/命令模式时才类型化。 */
 export function buildInput(

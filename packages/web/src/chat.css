@@ -425,7 +425,19 @@ html[data-scheme='dark'] .cdiff-line.del {
   background: var(--card);
   padding: 8px 12px 10px;
   display: grid;
+  /* 隐式列默认按 max-content 撑开，底栏按钮不换行时会把整个输入区顶出对话列。 */
+  grid-template-columns: minmax(0, 1fr);
   gap: 7px;
+  container-type: inline-size;
+}
+/* 窄列（含移动端）时发送类按钮只留图标，把宽度让给模式与模型；文字仍在 title/aria 里。 */
+@container (max-width: 460px) {
+  .cbar .btn .lbl {
+    display: none;
+  }
+  .cbar .btn {
+    padding-inline: 7px;
+  }
 }
 .cchips {
   display: flex;
@@ -537,14 +549,32 @@ html[data-scheme='dark'] .cdiff-line.del {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
+/* 窄列时先收缩模式与模型（省略号），按钮始终完整可见。 */
 .cmode {
   position: relative;
   display: inline-flex;
   align-items: center;
+  flex: 0 1 auto;
+  min-width: 56px;
+}
+.cbar > .cpill:not(.cctx) {
+  flex: 0 1 auto;
+  min-width: 64px;
+}
+.cbar > .cpill:not(.cctx) > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cbar > .cpill:not(.cctx) > .chev {
+  flex: none;
 }
 .cmode select {
   appearance: none;
+  max-width: 100%;
+  text-overflow: ellipsis;
   height: 24px;
   padding: 0 22px 0 8px;
   border: 1px solid var(--line);
