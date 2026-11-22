@@ -5,11 +5,13 @@ import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ChatItem, ChatToolItem } from '../../state/chatStore'
 import { DiffPreviewCard } from './DiffPreviewCard'
+import { formatTokenCount } from './formatTokens'
 import { MarkdownView } from './MarkdownView'
 import { ReasoningBlock } from './ReasoningBlock'
+import type { BlobLoader } from './ToolBlobOutput'
 import { ToolCard } from './ToolCard'
 import { ToolGroup } from './ToolGroup'
-import { inferToolKind } from './toolKind'
+import { inferToolKind, protocolToolKind, toolDetailLines, type ToolCardKind } from './toolKind'
 
 function attachmentName(path: string): string {
   return path.split('/').pop() ?? path
@@ -157,23 +159,93 @@ function useReasoningDurations(items: readonly ChatItem[]): Record<string, numbe
   return durations
 }
 
-function isGroupableTool(item: ChatItem | undefined): item is ChatToolItem {
+function toolKindOf(item: ChatToolItem, v3: boolean): ToolCardKind {
+  return (v3 ? protocolToolKind(item.toolKind) : undefined) ?? inferToolKind(item.name, item.summary)
+}
+
+function isGroupableTool(item: ChatItem | undefined, v3: boolean): item is ChatToolItem {
   if (item === undefined || item.kind !== 'tool') return false
-  const kind = inferToolKind(item.name, item.summary)
+  // 带完整输出或子调用的卡片必须单独展示，不能折叠进读/搜分组。
+  if (item.outputRef !== undefined || item.parentId !== undefined) return false
+  const kind = toolKindOf(item, v3)
   return kind === 'read' || kind === 'search'
 }
 
-/** 消息流：用户卡片、助手 Markdown、思考、按类型的工具卡、Diff 卡与提示条。 */
+function CompactionDivider({ item }: { item: Extract<ChatItem, { kind: 'compaction' }> }): ReactNode {
+  const text =
+    item.phase === 'failed'
+      ? CHAT_UI.compactionFailed
+      : item.phase === 'started'
+        ? CHAT_UI.compactionStarted
+        : CHAT_UI.compactionDone(item.trigger)
+  return (
+    <div className={`ccompact${item.phase === 'failed' ? ' failed' : ''}`} role="status">
+      {item.phase === 'started' ? (
+        <span className="spin" aria-hidden="true" />
+      ) : item.phase === 'failed' ? (
+        <Icon name="warn" />
+      ) : (
+        <Icon name="layers" />
+      )}
+      <span>{text}</span>
+      {item.preTokens === undefined ? null : (
+        <span className="ccompact-pre">{formatTokenCount(item.preTokens)} tokens</span>
+      )}
+    </div>
+  )
+}
+
+/** 消息流：用户卡片、助手 Markdown、思考、按类型的工具卡、子代理树、压缩线与提示条。 */
 export function MessageList({
   items,
   onOpenDiff,
   loadImage,
+  loadBlob,
+  v3 = false,
 }: {
   items: readonly ChatItem[]
   onOpenDiff?: (path: string) => void
   loadImage?: (path: string, mimeType: string) => Promise<string>
+  loadBlob?: BlobLoader
+  v3?: boolean
 }): ReactNode {
   const durations = useReasoningDurations(items)
+  const toolItems = items.filter((item): item is ChatToolItem => item.kind === 'tool')
+  const toolIds = new Set(toolItems.map(item => item.toolId))
+  const childrenByParent = new Map<string, ChatToolItem[]>()
+  const childIds = new Set<string>()
+  for (const item of toolItems) {
+    if (item.parentId === undefined || !toolIds.has(item.parentId)) continue
+    childIds.add(item.toolId)
+    const list = childrenByParent.get(item.parentId)
+    if (list === undefined) childrenByParent.set(item.parentId, [item])
+    else list.push(item)
+  }
+
+  function renderToolTree(item: ChatToolItem): ReactNode {
+    const children = childrenByParent.get(item.toolId) ?? []
+    const nested =
+      children.length === 0 ? undefined : (
+        <>
+          {children.map(child => (
+            <Fragment key={child.id}>{renderToolTree(child)}</Fragment>
+          ))}
+        </>
+      )
+    return (
+      <ToolCard
+        item={item}
+        kind={v3 ? protocolToolKind(item.toolKind) : undefined}
+        {...(v3 && item.detail !== undefined
+          ? { detail: toolDetailLines(item.toolKind, item.detail) }
+          : {})}
+        {...(v3 && item.durationMs !== undefined ? { durationMs: item.durationMs } : {})}
+        {...(nested === undefined ? {} : { children: nested })}
+        {...(loadBlob === undefined ? {} : { loadBlob })}
+        v3={v3}
+      />
+    )
+  }
 
   function renderItem(item: ChatItem): ReactNode {
     switch (item.kind) {
@@ -186,7 +258,7 @@ export function MessageList({
           </div>
         )
       case 'reasoning': {
-        const duration = durations[item.id]
+        const duration = (v3 ? item.durationMs : undefined) ?? durations[item.id]
         return (
           <ReasoningBlock
             text={item.text}
@@ -196,7 +268,7 @@ export function MessageList({
         )
       }
       case 'tool':
-        return <ToolCard item={item} />
+        return renderToolTree(item)
       case 'diff':
         return <DiffPreviewCard item={item} onOpen={onOpenDiff} />
       case 'notice':
@@ -205,6 +277,8 @@ export function MessageList({
             {item.text}
           </div>
         )
+      case 'compaction':
+        return v3 ? <CompactionDivider item={item} /> : null
     }
   }
 
@@ -212,17 +286,20 @@ export function MessageList({
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]
     if (item === undefined) continue
-    if (isGroupableTool(item)) {
+    if (item.kind === 'tool' && childIds.has(item.toolId)) continue
+    if (isGroupableTool(item, v3) && (childrenByParent.get(item.toolId)?.length ?? 0) === 0) {
       const run: ChatToolItem[] = [item]
       let end = index
       for (let next = index + 1; next < items.length; next += 1) {
         const candidate = items[next]
-        if (!isGroupableTool(candidate)) break
+        if (!isGroupableTool(candidate, v3)) break
+        if (childIds.has(candidate.toolId)) continue
+        if ((childrenByParent.get(candidate.toolId)?.length ?? 0) > 0) break
         run.push(candidate)
         end = next
       }
       if (run.length > 1) {
-        rendered.push(<ToolGroup key={`group-${item.id}`} items={run} />)
+        rendered.push(<ToolGroup key={`group-${item.id}`} items={run} v3={v3} />)
         index = end
         continue
       }

@@ -1,4 +1,4 @@
-import type { ChatEvent, ChatSummary } from '@starhive/protocol'
+import type { ChatStreamEvent, ChatSummary } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
 import { CHAT_UI } from '../copy'
@@ -35,18 +35,18 @@ function initial(summary: ChatSummary = makeSummary()) {
   })
 }
 
-function apply(state: ReturnType<typeof initial>, seq: number, event: ChatEvent) {
+function apply(state: ReturnType<typeof initial>, seq: number, event: ChatStreamEvent) {
   return chatReducer(state, { type: 'event', seq, event } as ChatAction)
 }
 
-function textDelta(text: string): ChatEvent {
+function textDelta(text: string): ChatStreamEvent {
   return { type: 'text_delta', text }
 }
 
 function approvalRequest(
   requestId: string,
   choices: Array<'once' | 'session' | 'reject'>,
-): ChatEvent {
+): ChatStreamEvent {
   return {
     type: 'approval_req' as const,
     requestId,
@@ -57,6 +57,158 @@ function approvalRequest(
     choices,
   }
 }
+
+describe('chatStore：chat.v3 状态', () => {
+  it('tool_call 的 v3 字段透传；tool_output 按 cursor 去重后追加', () => {
+    let state = initial()
+    state = apply(state, 1, {
+      type: 'tool_call',
+      id: 'tool-1',
+      name: 'Bash',
+      status: 'running',
+      summary: '运行命令 pnpm test',
+      kind: 'shell',
+      detail: { command: 'pnpm test', cwd: '/r/project' },
+      durationMs: 1200,
+      outputRef: { blobId: 'blob-1', bytes: 20, sha256: 'a'.repeat(64), mime: 'text/plain' },
+    })
+    let tool = state.items.find(item => item.kind === 'tool')
+    expect(tool).toMatchObject({
+      toolKind: 'shell',
+      detail: { command: 'pnpm test' },
+      durationMs: 1200,
+      outputRef: { blobId: 'blob-1' },
+    })
+
+    state = apply(state, 2, { type: 'tool_output', id: 'tool-1', cursor: 0, text: 'ok\n' })
+    state = apply(state, 3, { type: 'tool_output', id: 'tool-1', cursor: 3, text: 'done' })
+    // 重放同一段：cursor 已应用，跳过。
+    state = apply(state, 4, { type: 'tool_output', id: 'tool-1', cursor: 3, text: 'done' })
+    tool = state.items.find(item => item.kind === 'tool')
+    expect(tool).toMatchObject({ output: 'ok\ndone', outputCursor: 7 })
+  })
+
+  it('子代理 parentId 透传，供消息流缩进渲染', () => {
+    let state = initial()
+    state = apply(state, 1, {
+      type: 'tool_call',
+      id: 'parent',
+      name: 'Task',
+      status: 'running',
+      summary: '子代理 explorer · 定位白屏',
+      kind: 'task',
+      detail: { description: '定位白屏', subagentType: 'explorer' },
+    })
+    state = apply(state, 2, {
+      type: 'tool_call',
+      id: 'child',
+      name: 'Read',
+      status: 'succeeded',
+      summary: '读取 Router.tsx',
+      kind: 'read',
+      parentId: 'parent',
+      detail: { path: '/r/Router.tsx' },
+    })
+    const child = state.items.find(item => item.kind === 'tool' && item.toolId === 'child')
+    expect(child).toMatchObject({ parentId: 'parent', toolKind: 'read' })
+  })
+
+  it('reasoning blockId 分组，reasoning_end 写入真实时长', () => {
+    let state = initial()
+    state = apply(state, 1, { type: 'reasoning_delta', text: '先看', blockId: 'b1' })
+    state = apply(state, 2, { type: 'reasoning_delta', text: '刷新', blockId: 'b1' })
+    state = apply(state, 3, { type: 'reasoning_delta', text: '第二个块', blockId: 'b2' })
+    expect(state.items.filter(item => item.kind === 'reasoning')).toHaveLength(2)
+    state = apply(state, 4, { type: 'reasoning_end', blockId: 'b1', durationMs: 6200 })
+    const first = state.items.find(item => item.kind === 'reasoning' && item.blockId === 'b1')
+    expect(first).toMatchObject({ text: '先看刷新', draft: false, durationMs: 6200 })
+    expect(state.items.find(item => item.kind === 'reasoning' && item.blockId === 'b2')).toMatchObject({
+      draft: true,
+    })
+  })
+
+  it('todo / usage / model_changed 全量替换状态；context 上限保留', () => {
+    let state = initial()
+    state = apply(state, 1, {
+      type: 'todo',
+      items: [
+        { text: '复现', status: 'completed' },
+        { text: '修复', status: 'in_progress' },
+      ],
+    })
+    state = apply(state, 2, {
+      type: 'usage',
+      context: { usedTokens: 52000, limitTokens: 200000 },
+      turn: { inputTokens: 1200, outputTokens: 300 },
+      costUsd: 0.42,
+    })
+    state = apply(state, 3, { type: 'model_changed', model: 'claude-sonnet', effort: 'high' })
+    expect(state.todo?.items).toHaveLength(2)
+    expect(state.usage?.context).toEqual({ usedTokens: 52000, limitTokens: 200000 })
+    expect(state.usage?.costUsd).toBe(0.42)
+    expect(state.model).toEqual({ model: 'claude-sonnet', effort: 'high' })
+  })
+
+  it('compaction started → completed 更新同一条分隔线；failed 显示失败', () => {
+    let state = initial()
+    state = apply(state, 1, { type: 'compaction', phase: 'started', trigger: 'auto', preTokens: 80000 })
+    state = apply(state, 2, { type: 'compaction', phase: 'completed', trigger: 'auto' })
+    let lines = state.items.filter(item => item.kind === 'compaction')
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatchObject({ phase: 'completed', trigger: 'auto', preTokens: 80000 })
+
+    state = apply(state, 3, { type: 'compaction', phase: 'started', trigger: 'manual' })
+    state = apply(state, 4, { type: 'compaction', phase: 'failed', trigger: 'manual' })
+    lines = state.items.filter(item => item.kind === 'compaction')
+    expect(lines).toHaveLength(2)
+    expect(lines[1]).toMatchObject({ phase: 'failed', trigger: 'manual' })
+  })
+
+  it('notice 进入消息流；catalog_changed 不改变消息', () => {
+    let state = initial()
+    state = apply(state, 1, { type: 'notice', level: 'warn', code: 'x', message: '请检查模型配置' })
+    state = apply(state, 2, { type: 'catalog_changed' })
+    expect(state.items).toMatchObject([{ kind: 'notice', tone: 'warn', text: '请检查模型配置' }])
+  })
+
+  it('v3 snapshot 恢复 todo/usage/model 与 edit/plan pending', () => {
+    let state = initial()
+    state = apply(state, 1, {
+      type: 'snapshot',
+      baseSeq: 10,
+      messages: [{ role: 'user', text: '你好', at: '2026-11-21T10:00:00.000Z' }],
+      pending: [
+        {
+          type: 'approval_req',
+          requestId: 'edit-1',
+          kind: 'edit',
+          tool: 'Edit',
+          summary: '修改文件',
+          choices: ['once', 'reject'],
+          proposal: {
+            proposalId: 'p-1',
+            path: '/r/a.ts',
+            added: 1,
+            removed: 0,
+            preview: '+x',
+            baseState: 'present',
+            editable: true,
+          },
+        },
+      ],
+      turnState: 'running',
+      mode: 'plan',
+      truncated: false,
+      todo: { items: [{ text: '执行计划', status: 'pending' }] },
+      usage: { context: { usedTokens: 1200 } },
+      model: { model: 'claude-sonnet' },
+    })
+    expect(state.todo?.items[0]?.text).toBe('执行计划')
+    expect(state.usage?.context?.usedTokens).toBe(1200)
+    expect(state.model?.model).toBe('claude-sonnet')
+    expect(pendingApprovals(state)[0]?.request.kind).toBe('edit')
+  })
+})
 
 describe('chatStore：事件折叠', () => {
   it('text_delta 累积草稿，assistant message 用最终全文替换而不是追加', () => {

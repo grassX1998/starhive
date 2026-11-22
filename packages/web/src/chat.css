@@ -838,3 +838,345 @@ button.creason-h:hover {
   font-family: var(--mono);
   font-size: 11.5px;
 }
+
+/* ------------------------------------------------------------------------- */
+/* chat.v3 第一批：待办条、上下文环、压缩线、MCP / Skills 抽屉、子代理缩进 */
+/* ------------------------------------------------------------------------- */
+
+.chat-view {
+  position: relative;
+}
+.cdock {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 12px;
+  max-height: 62%;
+  overflow: auto;
+}
+.cdock:empty {
+  display: none;
+}
+.cdock > :first-child {
+  margin-top: 6px;
+}
+.cdock > :last-child {
+  margin-bottom: 6px;
+}
+
+.ctodo {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--card);
+  font-size: 12.5px;
+  flex: none;
+}
+.ctodo-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ctodo-h:hover {
+  background: var(--hover);
+}
+.ctodo-now {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cprog {
+  width: 44px;
+  height: 4px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+  flex: none;
+}
+.cprog i {
+  display: block;
+  height: 100%;
+  background: var(--ok);
+}
+.ctodo ul {
+  list-style: none;
+  margin: 0;
+  padding: 0 10px 8px;
+  display: grid;
+  gap: 3px;
+  max-height: 180px;
+  overflow: auto;
+}
+.ctodo li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ctodo li.done {
+  color: var(--faint);
+  text-decoration: line-through;
+}
+.ctodo li.done .ok {
+  color: var(--ok);
+}
+.ctodo li.now {
+  font-weight: 600;
+}
+.ctodo li.cancelled {
+  color: var(--faint);
+}
+
+.ccompact {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.ccompact::before,
+.ccompact::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.ccompact.failed {
+  color: var(--err);
+}
+.ccompact-pre {
+  color: var(--faint);
+}
+
+.cring {
+  width: 16px;
+  height: 16px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+.cring i {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: block;
+  -webkit-mask: radial-gradient(circle, transparent 4.2px, #000 4.6px);
+  mask: radial-gradient(circle, transparent 4.2px, #000 4.6px);
+}
+.cring-t {
+  font-size: 11px;
+  color: var(--muted);
+}
+.cpill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.cpill:hover {
+  background: var(--hover);
+}
+.cpill.warn {
+  color: var(--warn-dot);
+}
+.cpill.err {
+  color: var(--err);
+}
+.cctx {
+  border-color: transparent;
+  background: none;
+}
+.cmodel {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.cpop-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.cpop {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  min-width: 270px;
+  max-width: 340px;
+  padding: 6px;
+  z-index: 50;
+}
+.cctx-pop .mg {
+  padding: 4px 6px;
+}
+.ctx-summary {
+  display: grid;
+  gap: 2px;
+  padding: 4px 6px 7px;
+}
+.ctx-summary small {
+  color: var(--muted);
+}
+.cbigbar {
+  height: 5px;
+  margin: 0 6px 8px;
+  border-radius: 4px;
+  background: var(--line);
+  overflow: hidden;
+}
+.cbigbar i {
+  display: block;
+  height: 100%;
+  background: var(--warn-dot);
+}
+.cstat {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 3px 12px;
+  margin: 0;
+  padding: 5px 6px 7px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.cstat dt {
+  color: var(--muted);
+}
+.cstat dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.ctx-foot {
+  padding: 2px 6px 5px;
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.ctool-blob {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+.ctool-children {
+  display: grid;
+  gap: 6px;
+  margin: 8px -4px 0 14px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+}
+
+.csheet {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  background: var(--chat-bg);
+  border-left: 1px solid var(--line);
+}
+.csheet-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--card);
+  font-weight: 600;
+  flex: none;
+}
+.csheet-b {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px;
+  display: grid;
+  align-content: start;
+  gap: 2px;
+}
+.crow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 8px;
+}
+.crow:hover {
+  background: var(--hover);
+}
+.crow > svg {
+  margin-top: 2px;
+  flex: none;
+  color: var(--muted);
+}
+.crow .l {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.crow .l small,
+.crow .l .small {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.crow .l small.err {
+  color: var(--err);
+}
+.ccard-note {
+  padding: 8px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
+}
+.cnote {
+  padding: 8px;
+  font-size: 12.5px;
+}
+.ctodo-h > svg,
+.ctodo-h b,
+.ctodo-h .cprog {
+  flex: none;
+}
+.ctodo-h b {
+  white-space: nowrap;
+}
+.cbar .btn {
+  flex: none;
+  white-space: nowrap;
+}
+.cpill.warn .cring-t {
+  color: var(--warn-dot);
+}
+.cpill.err .cring-t {
+  color: var(--err);
+}

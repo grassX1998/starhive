@@ -2,19 +2,33 @@ import {
   CHAT_ENGINE_MODES,
   type ChatApprovalDecision,
   type ChatAttachment,
+  type ChatCatalogResponse,
   type ChatEngine,
   type ChatErrorKind,
   type ChatMode,
 } from '@starhive/protocol'
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CHAT_UI, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
 import { pendingApprovals, recentlyExpiredApproval, type ChatState } from '../../state/chatStore'
 import { ApprovalBar } from './ApprovalBar'
+import { CatalogSheet, type CatalogSheetKind } from './CatalogSheet'
 import { ChatComposer } from './ChatComposer'
 import type { PendingChatImage } from './chatImages'
 import { MessageList } from './MessageList'
+import type { BlobLoader } from './ToolBlobOutput'
+import { TodoBar } from './TodoBar'
+
+/** chat.v3 协商结果：只有 ready 时才显示 v3 专属 UI。 */
+export type ChatCatalogStatus =
+  | 'loading'
+  | 'ready'
+  /** catalog 明确不可用（旧 host）：显示「需重新打开」限制态。 */
+  | 'host-unsupported'
+  /** 设备 / broker 未协商 chat.v3：整套 v3 UI 隐藏。 */
+  | 'device-unsupported'
+  | 'error'
 
 export interface ChatViewProps {
   state: ChatState
@@ -22,6 +36,11 @@ export interface ChatViewProps {
   deviceOnline: boolean
   /** 订阅回放与 pending 对账完成；未完成时审批按钮保持禁用。 */
   synced: boolean
+  /** chat.v3 是否可用（catalog 成功）。 */
+  v3?: boolean
+  catalog?: ChatCatalogResponse | null
+  catalogStatus?: ChatCatalogStatus
+  loadBlob?: BlobLoader
   /** 曾经断线、现已重连但仍在对账。 */
   reconnected?: boolean
   attachments: readonly ChatAttachment[]
@@ -59,6 +78,8 @@ export function chatErrorText(kind: ChatErrorKind): string {
 /** 单个对话的完整视图：断线条 / 错误条 / 消息流 / 审批条 / 输入区。 */
 export function ChatView(props: ChatViewProps): ReactNode {
   const { state } = props
+  const v3 = props.v3 === true
+  const [sheet, setSheet] = useState<CatalogSheetKind | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const itemCount = state.items.length
   const lastText = state.items[itemCount - 1]
@@ -76,6 +97,15 @@ export function ChatView(props: ChatViewProps): ReactNode {
   const modes = CHAT_ENGINE_MODES[state.engine as ChatEngine]?.modes ?? []
   const empty = state.items.length === 0
   const reconcile = props.connectionOpen && props.deviceOnline && !props.synced
+  const currentModelId = state.model?.model ?? props.catalog?.current.model
+  const currentModel =
+    currentModelId === undefined
+      ? undefined
+      : props.catalog?.models.find(model => model.id === currentModelId)
+  const modelLabel = v3
+    ? currentModel?.label ?? currentModelId ?? undefined
+    : undefined
+  const contextLimit = currentModel?.contextWindow
 
   return (
     <div className="chat-view">
@@ -93,6 +123,12 @@ export function ChatView(props: ChatViewProps): ReactNode {
         <div className="cbreak" role="status">
           <span className="spin" aria-hidden="true" />
           {CHAT_UI.syncingBar}
+        </div>
+      ) : null}
+      {props.catalogStatus === 'host-unsupported' ? (
+        <div className="cbreak warn" role="status">
+          <Icon name="refresh" />
+          <span className="grow">{CHAT_UI.catalogReopen}</span>
         </div>
       ) : null}
       {state.error === undefined ? null : (
@@ -114,7 +150,13 @@ export function ChatView(props: ChatViewProps): ReactNode {
             <p>{CHAT_UI.placeholder(KIND_LABEL[state.engine])}</p>
           </div>
         ) : (
-          <MessageList items={state.items} onOpenDiff={props.onOpenDiff} loadImage={props.loadImage} />
+          <MessageList
+            items={state.items}
+            onOpenDiff={props.onOpenDiff}
+            loadImage={props.loadImage}
+            {...(v3 && props.loadBlob !== undefined ? { loadBlob: props.loadBlob } : {})}
+            v3={v3}
+          />
         )}
         {busy && state.items.length === 0 ? (
           <div className="cthinking">
@@ -123,6 +165,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
           </div>
         ) : null}
       </div>
+      {v3 && state.todo !== undefined ? <TodoBar todo={state.todo} /> : null}
       <ApprovalBar
         approvals={pending}
         expired={expired}
@@ -147,7 +190,16 @@ export function ChatView(props: ChatViewProps): ReactNode {
         onSend={props.onSend}
         onInterrupt={props.onInterrupt}
         onSetMode={props.onSetMode}
+        {...(modelLabel === undefined ? {} : { modelLabel })}
+        {...(v3 && state.usage !== undefined ? { usage: state.usage } : {})}
+        {...(contextLimit === undefined ? {} : { contextLimit })}
+        {...(v3 && props.catalog !== null && props.catalog !== undefined
+          ? { onOpenSheet: (kind: CatalogSheetKind) => setSheet(kind) }
+          : {})}
       />
+      {v3 && props.catalog !== null && props.catalog !== undefined ? (
+        <CatalogSheet kind={sheet} catalog={props.catalog} onClose={() => setSheet(null)} />
+      ) : null}
     </div>
   )
 }

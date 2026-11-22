@@ -2,6 +2,7 @@ import type {
   ChatAttachment,
   ChatEngine,
   ChatMode,
+  ChatUsageState,
 } from '@starhive/protocol'
 import {
   useEffect,
@@ -15,6 +16,8 @@ import {
 import { CHAT_MODE_LABELS, CHAT_UI, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
 import { imagesFromClipboard, type PendingChatImage } from './chatImages'
+import { ContextRing } from './ContextRing'
+import type { CatalogSheetKind } from './CatalogSheet'
 
 export interface ComposerModeOption {
   value: ChatMode
@@ -38,6 +41,12 @@ export interface ChatComposerProps {
   onSend: (text: string) => void
   onInterrupt: () => void
   onSetMode: (mode: ChatMode) => void
+  /** chat.v3：当前模型名（catalog 里的别名优先）。 */
+  modelLabel?: string
+  usage?: ChatUsageState
+  contextLimit?: number
+  /** chat.v3：输入 `/mcp` 或 `/skills` 时打开只读抽屉。 */
+  onOpenSheet?: (kind: CatalogSheetKind) => void
 }
 
 function attachmentLabel(attachment: ChatAttachment): string {
@@ -74,6 +83,14 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
 
   const submit = (): void => {
     const value = text.trim()
+    // 第一批没有完整斜杠菜单；只接管两个只读 catalog 入口。
+    const sheet: CatalogSheetKind | null =
+      value === '/mcp' ? 'mcp' : value === '/skills' ? 'skills' : null
+    if (sheet !== null && props.onOpenSheet !== undefined) {
+      props.onOpenSheet(sheet)
+      setText('')
+      return
+    }
     if (!canSend) return
     props.onSend(value)
     setText('')
@@ -192,7 +209,13 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
           </select>
           <Icon name="chev" className="chev" />
         </label>
+        {props.modelLabel === undefined || props.modelLabel === '' ? null : (
+          <span className="cmodel" title={props.modelLabel}>
+            {props.modelLabel}
+          </span>
+        )}
         <span className="grow" />
+        <ContextRing usage={props.usage} contextLimit={props.contextLimit} />
         {props.busy ? (
           <button
             type="button"

@@ -2,19 +2,25 @@ import { hasImageAttachment } from '@starhive/protocol'
 import type {
   ChatApprovalDecision,
   ChatAttachment,
+  ChatBlobRef,
   ChatEngine,
   ChatErrorKind,
-  ChatEvent,
   ChatMode,
+  ChatModelState,
+  ChatSnapshotEventV3,
+  ChatStreamEvent,
   ChatSummary,
+  ChatTodoState,
+  ChatToolDetail,
   ChatToolStatus,
   ChatTurnReason,
   ChatTurnState,
+  ChatUsageState,
 } from '@starhive/protocol'
 
 import { CHAT_UI } from '../copy'
 
-type ChatApprovalRequest = Extract<ChatEvent, { type: 'approval_req' }>
+type ChatApprovalRequest = Extract<ChatStreamEvent, { type: 'approval_req' }>
 
 /**
  * 单个对话的折叠状态（Phase C W2）。
@@ -53,6 +59,10 @@ export type ChatReasoningItem = {
   id: string
   text: string
   draft: boolean
+  /** chat.v3：同一思考块内的增量共用一个 blockId。 */
+  blockId?: string
+  /** chat.v3 reasoning_end.durationMs；没有事件时由前端估算。 */
+  durationMs?: number
 }
 
 export type ChatToolItem = {
@@ -65,6 +75,18 @@ export type ChatToolItem = {
   summary: string
   input?: string
   output?: string
+  /** chat.v3：工具类别（shell/edit/read/search/web/task 等）。 */
+  toolKind?: string
+  /** chat.v3：子代理 / 嵌套工具调用的父工具 id。 */
+  parentId?: string
+  childRef?: string
+  /** chat.v3：按 kind 的有界结构。 */
+  detail?: ChatToolDetail
+  durationMs?: number
+  /** chat.v3：完整输出 blob；点开后再分块拉取。 */
+  outputRef?: ChatBlobRef
+  /** tool_output 已应用到该字节位置；用于去重。 */
+  outputCursor?: number
 }
 
 export type ChatDiffItem = {
@@ -83,6 +105,15 @@ export type ChatNoticeItem = {
   text: string
 }
 
+/** chat.v3：消息流里的上下文压缩分隔线。 */
+export type ChatCompactionItem = {
+  kind: 'compaction'
+  id: string
+  phase: 'started' | 'completed' | 'failed'
+  trigger: 'auto' | 'manual'
+  preTokens?: number
+}
+
 export type ChatItem =
   | ChatUserItem
   | ChatAssistantItem
@@ -90,6 +121,7 @@ export type ChatItem =
   | ChatToolItem
   | ChatDiffItem
   | ChatNoticeItem
+  | ChatCompactionItem
 
 export interface ChatState {
   deviceId: string
@@ -107,6 +139,10 @@ export interface ChatState {
   summary?: ChatSummary
   gap: boolean
   nextItemId: number
+  /** chat.v3 状态载荷（事件或快照全量替换）。 */
+  todo?: ChatTodoState
+  usage?: ChatUsageState
+  model?: ChatModelState
 }
 
 export interface ChatInit {
@@ -121,10 +157,16 @@ export interface ChatInit {
 export type ChatAction =
   | { type: 'reset'; init: ChatInit }
   | { type: 'summary'; summary: ChatSummary }
-  | { type: 'event'; seq: number; event: ChatEvent }
+  | { type: 'event'; seq: number; event: ChatStreamEvent }
   | { type: 'send'; text: string; attachments?: ChatAttachment[]; at?: string }
   | { type: 'local-notice'; tone: 'warn' | 'info' | 'error'; text: string }
   | { type: 'clear-error' }
+
+const textEncoder = new TextEncoder()
+
+function utf8Length(text: string): number {
+  return textEncoder.encode(text).byteLength
+}
 
 function itemId(state: ChatState, prefix: string): { id: string; next: number } {
   const id = `${prefix}-${state.nextItemId}`
@@ -180,18 +222,48 @@ function appendTextDelta(state: ChatState, text: string): ChatState {
   return pushItem(state, { kind: 'assistant', id, text, draft: true }, next)
 }
 
-function appendReasoningDelta(state: ChatState, text: string): ChatState {
-  const last = state.items[state.items.length - 1]
-  if (last !== undefined && last.kind === 'reasoning' && last.draft) {
-    const items = [...state.items]
-    items[items.length - 1] = { ...last, text: last.text + text }
-    return { ...state, items }
+function appendReasoningDelta(
+  state: ChatState,
+  text: string,
+  blockId?: string,
+): ChatState {
+  // v3 用 blockId 区分多个思考块；没有 blockId 时沿用「追加到最后一条草稿」的 v2 行为。
+  for (let cursor = state.items.length - 1; cursor >= 0; cursor -= 1) {
+    const item = state.items[cursor]
+    if (item === undefined) continue
+    if (item.kind === 'reasoning' && item.draft) {
+      if (blockId !== undefined && item.blockId !== blockId) break
+      const items = [...state.items]
+      items[cursor] = { ...item, text: item.text + text, ...(blockId === undefined ? {} : { blockId }) }
+      return { ...state, items }
+    }
+    if (blockId === undefined && (item.kind === 'user' || item.kind === 'assistant')) break
+    if (blockId !== undefined && item.kind === 'reasoning' && item.blockId === blockId) break
   }
   const { id, next } = itemId(state, 'reasoning')
-  return pushItem(state, { kind: 'reasoning', id, text, draft: true }, next)
+  return pushItem(
+    state,
+    { kind: 'reasoning', id, text, draft: true, ...(blockId === undefined ? {} : { blockId }) },
+    next,
+  )
 }
 
-function upsertTool(state: ChatState, event: Extract<ChatEvent, { type: 'tool_call' }>): ChatState {
+function finalizeReasoning(
+  state: ChatState,
+  event: Extract<ChatStreamEvent, { type: 'reasoning_end' }>,
+): ChatState {
+  for (let cursor = state.items.length - 1; cursor >= 0; cursor -= 1) {
+    const item = state.items[cursor]
+    if (item === undefined || item.kind !== 'reasoning') continue
+    if (item.blockId !== event.blockId) continue
+    const items = [...state.items]
+    items[cursor] = { ...item, draft: false, durationMs: event.durationMs }
+    return { ...state, items }
+  }
+  return state
+}
+
+function upsertTool(state: ChatState, event: Extract<ChatStreamEvent, { type: 'tool_call' }>): ChatState {
   const index = state.items.findIndex(item => item.kind === 'tool' && item.toolId === event.id)
   if (index >= 0) {
     const items = [...state.items]
@@ -203,7 +275,13 @@ function upsertTool(state: ChatState, event: Extract<ChatEvent, { type: 'tool_ca
         status: event.status,
         summary: event.summary,
         ...(event.input === undefined ? {} : { input: event.input }),
-        ...(event.output === undefined ? {} : { output: event.output }),
+        ...(event.output === undefined ? {} : { output: event.output, outputCursor: undefined }),
+        ...(event.kind === undefined ? {} : { toolKind: event.kind }),
+        ...(event.parentId === undefined ? {} : { parentId: event.parentId }),
+        ...(event.childRef === undefined ? {} : { childRef: event.childRef }),
+        ...(event.detail === undefined ? {} : { detail: event.detail }),
+        ...(event.durationMs === undefined ? {} : { durationMs: event.durationMs }),
+        ...(event.outputRef === undefined ? {} : { outputRef: event.outputRef }),
       }
     }
     return { ...state, items }
@@ -218,11 +296,38 @@ function upsertTool(state: ChatState, event: Extract<ChatEvent, { type: 'tool_ca
     summary: event.summary,
     ...(event.input === undefined ? {} : { input: event.input }),
     ...(event.output === undefined ? {} : { output: event.output }),
+    ...(event.kind === undefined ? {} : { toolKind: event.kind }),
+    ...(event.parentId === undefined ? {} : { parentId: event.parentId }),
+    ...(event.childRef === undefined ? {} : { childRef: event.childRef }),
+    ...(event.detail === undefined ? {} : { detail: event.detail }),
+    ...(event.durationMs === undefined ? {} : { durationMs: event.durationMs }),
+    ...(event.outputRef === undefined ? {} : { outputRef: event.outputRef }),
   }
   return pushItem(state, item, next)
 }
 
-function upsertDiff(state: ChatState, event: Extract<ChatEvent, { type: 'file_diff' }>): ChatState {
+function applyToolOutput(
+  state: ChatState,
+  event: Extract<ChatStreamEvent, { type: 'tool_output' }>,
+): ChatState {
+  const index = state.items.findIndex(item => item.kind === 'tool' && item.toolId === event.id)
+  if (index < 0) return state
+  const previous = state.items[index]
+  if (previous === undefined || previous.kind !== 'tool') return state
+  // cursor 是字节偏移；已应用过的片段直接跳过（重复帧/重放）。
+  const applied = previous.outputCursor ?? 0
+  if (event.cursor < applied) return state
+  const length = utf8Length(event.text)
+  const items = [...state.items]
+  items[index] = {
+    ...previous,
+    output: (previous.output ?? '') + event.text,
+    outputCursor: event.cursor + length,
+  }
+  return { ...state, items }
+}
+
+function upsertDiff(state: ChatState, event: Extract<ChatStreamEvent, { type: 'file_diff' }>): ChatState {
   // 同一文件在本轮多次改动时更新同一张卡片；跨轮次保留历史卡片。
   let index = -1
   for (let cursor = state.items.length - 1; cursor >= 0; cursor -= 1) {
@@ -271,7 +376,7 @@ function upsertApproval(
 
 function resolveApproval(
   state: ChatState,
-  event: Extract<ChatEvent, { type: 'approval_res' }>,
+  event: Extract<ChatStreamEvent, { type: 'approval_res' }>,
 ): ChatState {
   const index = state.approvals.findIndex(entry => entry.request.requestId === event.requestId)
   if (index < 0) return state
@@ -301,7 +406,7 @@ function finalizeDrafts(state: ChatState): ChatState {
 
 function applyMessage(
   state: ChatState,
-  event: Extract<ChatEvent, { type: 'message' }>,
+  event: Extract<ChatStreamEvent, { type: 'message' }>,
 ): ChatState {
   const message = event.message
   if (message.role === 'user') {
@@ -348,7 +453,7 @@ function applyMessage(
 
 function applySnapshot(
   state: ChatState,
-  event: Extract<ChatEvent, { type: 'snapshot' }>,
+  event: Extract<ChatStreamEvent, { type: 'snapshot' }>,
 ): ChatState {
   let nextItemId = 1
   const items: ChatItem[] = []
@@ -383,6 +488,8 @@ function applySnapshot(
     nextItemId += 1
   }
 
+  // v3 快照携带 todo/usage/model；v2 快照没有这些字段，按全量状态清空。
+  const v3 = event as typeof event & Partial<Pick<ChatSnapshotEventV3, 'todo' | 'usage' | 'model'>>
   let next: ChatState = {
     ...state,
     items,
@@ -393,18 +500,67 @@ function applySnapshot(
     gap: false,
     error: undefined,
     nextItemId,
+    todo: v3.todo,
+    usage: v3.usage,
+    model: v3.model,
   }
   if (event.truncated) next = appendNotice(next, 'info', CHAT_UI.historyTruncated)
   if (event.draft?.truncated === true) next = appendNotice(next, 'warn', CHAT_UI.draftTruncated)
   return next
 }
 
-function applyEventBody(state: ChatState, event: ChatEvent): ChatState {
+function applyCompaction(
+  state: ChatState,
+  event: Extract<ChatStreamEvent, { type: 'compaction' }>,
+): ChatState {
+  if (event.phase === 'started') {
+    const { id, next } = itemId(state, 'compaction')
+    return pushItem(
+      state,
+      {
+        kind: 'compaction',
+        id,
+        phase: event.phase,
+        trigger: event.trigger,
+        ...(event.preTokens === undefined ? {} : { preTokens: event.preTokens }),
+      },
+      next,
+    )
+  }
+  const index = state.items.length - 1
+  const last = state.items[index]
+  if (last !== undefined && last.kind === 'compaction' && last.phase === 'started') {
+    const items = [...state.items]
+    items[index] = {
+      ...last,
+      phase: event.phase,
+      trigger: event.trigger,
+      ...(event.preTokens === undefined ? {} : { preTokens: event.preTokens }),
+    }
+    return { ...state, items }
+  }
+  const { id, next } = itemId(state, 'compaction')
+  return pushItem(
+    state,
+    {
+      kind: 'compaction',
+      id,
+      phase: event.phase,
+      trigger: event.trigger,
+      ...(event.preTokens === undefined ? {} : { preTokens: event.preTokens }),
+    },
+    next,
+  )
+}
+
+function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
   switch (event.type) {
     case 'text_delta':
       return appendTextDelta(state, event.text)
     case 'reasoning_delta':
-      return appendReasoningDelta(state, event.text)
+      return appendReasoningDelta(state, event.text, event.blockId)
+    case 'reasoning_end':
+      return finalizeReasoning(state, event)
     case 'tool_call':
       return upsertTool(state, event)
     case 'file_diff':
@@ -413,6 +569,41 @@ function applyEventBody(state: ChatState, event: ChatEvent): ChatState {
       return upsertApproval(state, event)
     case 'approval_res':
       return resolveApproval(state, event)
+    case 'tool_output':
+      return applyToolOutput(state, event)
+    case 'todo':
+      return { ...state, todo: { items: event.items } }
+    case 'usage':
+      return {
+        ...state,
+        usage: {
+          ...(event.turn === undefined ? {} : { turn: event.turn }),
+          ...(event.context === undefined ? {} : { context: event.context }),
+          ...(event.costUsd === undefined ? {} : { costUsd: event.costUsd }),
+          ...(event.model === undefined ? {} : { model: event.model }),
+        },
+      }
+    case 'model_changed':
+      return {
+        ...state,
+        model: {
+          model: event.model,
+          ...(event.variant === undefined ? {} : { variant: event.variant }),
+          ...(event.effort === undefined ? {} : { effort: event.effort }),
+          ...(event.thinking === undefined ? {} : { thinking: event.thinking }),
+        },
+      }
+    case 'notice':
+      return appendNotice(state, event.level, event.message)
+    case 'compaction':
+      return applyCompaction(state, event)
+    case 'catalog_changed':
+    case 'queue':
+    case 'revert_state':
+    case 'question_req':
+    case 'question_res':
+      // 第一批只做只读状态展示；排队、回退、问题卡留给后续批次。
+      return state
     case 'turn_state': {
       const next = finalizeDrafts({
         ...state,

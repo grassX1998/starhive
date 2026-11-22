@@ -1537,6 +1537,43 @@ export const chatCatalogMcpSchema = z
 
 export type ChatCatalogMcp = z.infer<typeof chatCatalogMcpSchema>
 
+/**
+ * catalog.features 的已知取值。Web 按此逐项门控（不按引擎名推断）；schema 仍接受任意字符串，
+ * 未来新增能力不会让旧 Web 解析失败。第一批：usage/todo/compaction/toolOutput/reasoningEnd/
+ * subagents/mcpStatus/skills；之后批次按 V11 逐项公布。
+ */
+export const CHAT_CATALOG_FEATURES = [
+  'usage',
+  'todo',
+  'compaction',
+  'toolOutput',
+  'reasoningEnd',
+  'subagents',
+  'mcpStatus',
+  'skills',
+  'question',
+  'proposalReview',
+  'proposalEdit',
+  'planReview',
+  'queue',
+  'queueCancel',
+  'steer',
+  'interrupt',
+  'setModel',
+  'commands',
+  'shell',
+  'mentions',
+  'fork',
+  'rewindFiles',
+  'revert',
+  'compact',
+  'export',
+  'mcpControl',
+  'childHistory',
+] as const
+
+export type ChatCatalogFeature = (typeof CHAT_CATALOG_FEATURES)[number]
+
 /** chat.catalog 响应（V6）。每项都按 r1 的公开字段裁剪；只公布锁定版本验证过的组合。 */
 export const chatCatalogResponseSchema = z
   .object({

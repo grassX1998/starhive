@@ -2,6 +2,7 @@ import {
   CHAT_ENGINE_MODES,
   type ChatAttachment,
   type ChatApprovalDecision,
+  type ChatCatalogResponse,
   type ChatEngine,
   type ChatSummary,
   type ChatMode,
@@ -36,8 +37,9 @@ import {
   createChatState,
 } from '../../state/chatStore'
 import { keyForProject, type WorkspacePatch } from '../../state/workspaceState'
-import { ChatView } from './ChatView'
+import { ChatView, type ChatCatalogStatus } from './ChatView'
 import { loadChatImagePreview, useChatImages } from './chatImages'
+import type { BlobLoader } from './ToolBlobOutput'
 
 const ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
 const LAST_ENGINE_KEY = 'starhive.chat.lastEngine'
@@ -643,6 +645,9 @@ function ChatSession(props: ChatSessionProps): ReactNode {
   )
   const [submittingApproval, setSubmittingApproval] = useState<string | null>(null)
   const [synced, setSynced] = useState(false)
+  const [catalog, setCatalog] = useState<ChatCatalogResponse | null>(null)
+  const [catalogStatus, setCatalogStatus] = useState<ChatCatalogStatus>('loading')
+  const catalogGen = useRef(0)
   const images = useChatImages({
     connection: props.connection,
     deviceId: props.deviceId,
@@ -660,6 +665,55 @@ function ChatSession(props: ChatSessionProps): ReactNode {
     wasDisconnected.current = true
     setSynced(false)
   }, [props.connectionOpen, props.deviceOnline])
+
+  const loadCatalog = useCallback((): void => {
+    const connection = props.connection
+    if (connection === null || !props.connectionOpen || !props.deviceOnline) {
+      setCatalogStatus('loading')
+      return
+    }
+    if (typeof connection.catalogChat !== 'function') {
+      // 旧 hub 没有该 op / 测试替身：整套 v3 UI 保持隐藏。
+      setCatalogStatus('device-unsupported')
+      return
+    }
+    const gen = ++catalogGen.current
+    void connection.catalogChat(props.deviceId, props.chatId).then(
+      response => {
+        if (catalogGen.current !== gen) return
+        setCatalog(response)
+        setCatalogStatus('ready')
+      },
+      (error: unknown) => {
+        if (catalogGen.current !== gen) return
+        if (!(error instanceof ConnectionError)) {
+          setCatalogStatus('error')
+          return
+        }
+        if (error.code === 'UNSUPPORTED_BY_DEVICE' || error.code === 'BAD_REQUEST') {
+          // 设备 / broker / 旧 hub 不认识 catalog：整套 v3 UI 隐藏，行为保持旧版。
+          setCatalogStatus('device-unsupported')
+          return
+        }
+        if (error.code === 'PROTOCOL_UNSUPPORTED') {
+          // gateway 支持 chat.v3、但对话的 host 还是旧版：显示「需重新打开」。
+          setCatalogStatus('host-unsupported')
+          return
+        }
+        setCatalogStatus('error')
+      },
+    )
+  }, [
+    props.connection,
+    props.connectionOpen,
+    props.deviceOnline,
+    props.deviceId,
+    props.chatId,
+  ])
+
+  useEffect(() => {
+    loadCatalog()
+  }, [loadCatalog])
 
   useEffect(() => {
     if (props.connection === null || !props.connectionOpen || !props.deviceOnline) return
@@ -679,6 +733,7 @@ function ChatSession(props: ChatSessionProps): ReactNode {
     return connection.subscribe(event => {
       if (event.type === 'chat-event' && event.deviceId === props.deviceId && event.chatId === props.chatId) {
         dispatch({ type: 'event', seq: event.seq, event: event.event })
+        if (event.event.type === 'catalog_changed') loadCatalog()
         return
       }
       if (
@@ -706,7 +761,7 @@ function ChatSession(props: ChatSessionProps): ReactNode {
         props.onNotice(CHAT_UI.listFailed)
       }
     })
-  }, [props.connection, props.deviceId, props.chatId, props.onNotice])
+  }, [props.connection, props.deviceId, props.chatId, props.onNotice, loadCatalog])
 
   const title = chatTitle(state)
   useEffect(() => {
@@ -744,6 +799,18 @@ function ChatSession(props: ChatSessionProps): ReactNode {
       props.onNotice(message)
     })
   }
+
+  const loadBlob: BlobLoader = useCallback(
+    (blobRef, onProgress, signal) => {
+      const connection = props.connection
+      if (connection === null) return Promise.reject(new Error('not connected'))
+      return connection.fetchChatBlobText(props.deviceId, props.chatId, blobRef, {
+        onProgress,
+        signal,
+      })
+    },
+    [props.connection, props.deviceId, props.chatId],
+  )
 
   const loadImage = useCallback(
     (path: string, mimeType: string): Promise<string> => {
@@ -799,6 +866,10 @@ function ChatSession(props: ChatSessionProps): ReactNode {
       deviceOnline={props.deviceOnline}
       synced={synced}
       reconnected={wasDisconnected.current}
+      v3={catalogStatus === 'ready'}
+      catalog={catalog}
+      catalogStatus={catalogStatus}
+      loadBlob={loadBlob}
       attachments={props.attachments}
       images={images.images}
       onPasteImages={images.add}
