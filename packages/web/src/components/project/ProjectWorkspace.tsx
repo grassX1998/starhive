@@ -304,7 +304,7 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                 onToast={props.onToast}
                 onReferenceFile={(attachment: ChatAttachment | null) => {
                   if (attachment === null) {
-                    props.onToast(APP_UI.referenceHint)
+                    props.onToast(APP_UI.referenceUnavailable)
                     return
                   }
                   chatRef.current?.attach(attachment)

@@ -95,7 +95,6 @@ export const EDITOR_FILE_TOO_LARGE_TEXT = '文件过大或不是纯文本，暂�
 export const EDITOR_EXTERNAL_CHANGED_TEXT = '此文件已在设备上被其他程序修改'
 export const EDITOR_SAVE_CONFLICT_TEXT = '保存未完成：文件在你编辑期间已被修改'
 export const EDITOR_OFFLINE_SAVE_TEXT = '设备离线，恢复后可保存'
-export const CHAT_PLACEHOLDER_TEXT = '图形对话即将上线'
 export const CHAT_DEVICE_OUTDATED_TEXT = '这台设备需要更新以使用图形对话'
 export const GIT_INDEX_LOCK_TEXT = '另一个 Git 操作正在进行，请稍候再试'
 export const GIT_COMMIT_EMPTY_TEXT = '请先填写提交说明'
@@ -754,11 +753,8 @@ export const CHAT_COLUMN_UI = {
   projectChats: '本项目的对话',
   newInProject: (name: string): string => `新建对话（在 ${name} 中）`,
   notInstalled: '前往「Agent 配置 › 引擎版本」安装',
-  needsUpdateGroup: '图形对话即将上线，暂时可以在底部终端里运行',
   emptyTitle: '和 AI 一起处理这个项目',
   emptyHint: (path: string): string => `对话在 ${path} 中进行`,
-  comingSoon: '图形对话即将上线',
-  comingSoonBody: '上线后可以在这里阅读分析、审查改动，并把建议一键应用到编辑器。',
   unavailableBody: '暂时可以在底部终端里运行 Claude、Codex 或 OpenCode，文件和编辑照常可用。',
   agentRunning: '对话进行中',
   pendingApproval: '有对话等待你的确认',
@@ -794,7 +790,8 @@ export const APP_UI = {
   reloadedRemote: '已重新加载设备上的版本',
   watchUnavailable: '文件变化提醒暂时不可用，保存时仍会检查冲突',
   deleteDirty: '先保存或关闭正在编辑的文件，再删除',
-  referenceHint: '图形对话即将上线，引用会随对话一起上线',
+  referenceUnavailable: '先打开一个可编辑的文件，再引用到对话',
+  referenceNoChat: '这里没有可用的对话，无法引用',
   folderPathCopied: (path: string): string => `已复制 ${path}`,
   copyFolderPath: '复制文件夹路径',
   closeTab: '关闭标签',
