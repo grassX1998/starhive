@@ -8,13 +8,17 @@ import { dirname, join, resolve } from 'node:path'
 import {
   DEFAULT_ARTIFACT_PLATFORM,
   ENGINE_LOCK,
-  ENGINE_NAMES,
+  isSystemEngine,
+  MANAGED_ENGINES,
   normalizePlatform,
+  SYSTEM_ENGINES,
   type EngineLockEntry,
   type EngineName,
   type EnginePlatform,
   type EngineStatus,
   type EngineStatusMap,
+  type ManagedEngine,
+  type SystemEngine,
 } from '@starhive/protocol'
 import { extractTarGzStrict } from '@starhive/release'
 
@@ -31,6 +35,8 @@ import { silentLogger, type Logger } from '../log.js'
  * - 失败清理临时目录与下载文件，activeVersion 保持不变。
  * - 同目标在途请求合并；ACK 只表示已受理。
  * - GC 只保留锁定版本与仍被 `retain` 引用的版本。
+ * - 只管托管引擎（`MANAGED_ENGINES`）；系统引擎（agy）不安装，状态由外部探测经
+ *   `setSystemStatus` 写入，随 `status()` / `onChange` 一并上报（A1）。
  */
 
 export class EngineError extends Error {
@@ -49,7 +55,7 @@ export interface EngineManagerOptions {
   /** 本机平台；缺省由 process 推出。未知平台时所有 ensure 返回 BAD_REQUEST。 */
   platform?: EnginePlatform
   /** 测试可注入锁表（默认 ENGINE_LOCK）。 */
-  lock?: Partial<Record<EngineName, Partial<Record<EnginePlatform, EngineLockEntry>>>>
+  lock?: Partial<Record<ManagedEngine, Partial<Record<EnginePlatform, EngineLockEntry>>>>
   logger?: Logger
   /** 单个下载的超时，默认 10 分钟。 */
   downloadTimeoutMs?: number
@@ -66,18 +72,23 @@ interface EngineRuntimeState {
 }
 
 export interface EngineManager {
-  /** 当前三引擎状态（始终包含三项）。 */
+  /** 当前引擎状态（始终包含三个托管引擎与系统引擎）。是否上报 agy 由发送端按协商裁剪。 */
   status(): EngineStatusMap
   statusOf(engine: EngineName): EngineStatus
+  /**
+   * 写入系统引擎状态（A1：broker 用登录 shell 探测 `agy --version`）。
+   * 未写入前为 `{status:'missing'}`；变化时触发 onChange。
+   */
+  setSystemStatus(engine: SystemEngine, status: EngineStatus): void
   /** 受理安装；返回 accepted。版本不在锁表返回 EngineError(BAD_REQUEST)。 */
-  ensure(engine: EngineName, version: string): Promise<'accepted'>
+  ensure(engine: ManagedEngine, version: string): Promise<'accepted'>
   /** 已安装且通过校验的版本与可执行文件路径；未安装返回 null。 */
-  installed(engine: EngineName): { version: string; binPath: string } | null
+  installed(engine: ManagedEngine): { version: string; binPath: string } | null
   /** 启动时扫描 `<root>/engines/` 下已安装版本。 */
   scan(): Promise<void>
   /** 运行中对话引用某版本；GC 不会删除被引用的版本。 */
-  retain(engine: EngineName, version: string): void
-  release(engine: EngineName, version: string): void
+  retain(engine: ManagedEngine, version: string): void
+  release(engine: ManagedEngine, version: string): void
   /** 删除锁定版本与引用版本之外的所有版本（含残留临时目录）。 */
   gc(): Promise<void>
   /** 测试等待所有在途安装结束。 */
@@ -85,7 +96,7 @@ export interface EngineManager {
   onChange(listener: EngineStatusListener): () => void
 }
 
-const ENGINE_DIR_NAME: Record<EngineName, string> = {
+const ENGINE_DIR_NAME: Record<ManagedEngine, string> = {
   claude: 'claude',
   codex: 'codex',
   opencode: 'opencode',
@@ -121,7 +132,7 @@ function decodeIntegrity(integrity: string): Buffer {
 
 function normalizeLock(
   lock: EngineManagerOptions['lock'],
-): Partial<Record<EngineName, Partial<Record<EnginePlatform, EngineLockEntry>>>> {
+): Partial<Record<ManagedEngine, Partial<Record<EnginePlatform, EngineLockEntry>>>> {
   return lock ?? ENGINE_LOCK
 }
 
@@ -136,8 +147,10 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
   const maxDownloadFactor = options.maxDownloadFactor ?? 2
   const allowTestUrls = options.allowTestUrls === true
 
-  const states = new Map<EngineName, EngineRuntimeState>()
-  for (const engine of ENGINE_NAMES) states.set(engine, { status: { status: 'missing' } })
+  const states = new Map<ManagedEngine, EngineRuntimeState>()
+  for (const engine of MANAGED_ENGINES) states.set(engine, { status: { status: 'missing' } })
+  const systemStates = new Map<SystemEngine, EngineStatus>()
+  for (const engine of SYSTEM_ENGINES) systemStates.set(engine, { status: 'missing' })
 
   const retained = new Map<string, number>()
   const inflight = new Map<string, Promise<void>>()
@@ -146,7 +159,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
   const listeners = new Set<EngineStatusListener>()
   let scanned = false
 
-  function entryFor(engine: EngineName): EngineLockEntry {
+  function entryFor(engine: ManagedEngine): EngineLockEntry {
     const entry = lock[engine]?.[platform]
     if (entry === undefined) {
       throw new EngineError(
@@ -157,24 +170,39 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     return entry
   }
 
-  function engineDir(engine: EngineName): string {
+  function engineDir(engine: ManagedEngine): string {
     return join(enginesRoot, ENGINE_DIR_NAME[engine])
   }
 
-  function versionDir(engine: EngineName, version: string): string {
+  function versionDir(engine: ManagedEngine, version: string): string {
     return join(engineDir(engine), version)
   }
 
-  function binPathFor(engine: EngineName, version: string, entry: EngineLockEntry): string {
+  function binPathFor(engine: ManagedEngine, version: string, entry: EngineLockEntry): string {
     return join(versionDir(engine, version), ...entry.bin.split('/'))
   }
 
   function statusMap(): EngineStatusMap {
     const map: Partial<Record<EngineName, EngineStatus>> = {}
-    for (const engine of ENGINE_NAMES) {
+    for (const engine of MANAGED_ENGINES) {
       map[engine] = { ...(states.get(engine)?.status ?? { status: 'missing' }) }
     }
+    for (const engine of SYSTEM_ENGINES) {
+      map[engine] = { ...(systemStates.get(engine) ?? { status: 'missing' }) }
+    }
     return map as EngineStatusMap
+  }
+
+  function statusOf(engine: EngineName): EngineStatus {
+    if (isSystemEngine(engine)) return { ...(systemStates.get(engine) ?? { status: 'missing' }) }
+    return { ...(states.get(engine)?.status ?? { status: 'missing' }) }
+  }
+
+  function setSystemStatus(engine: SystemEngine, status: EngineStatus): void {
+    const previous = systemStates.get(engine)
+    if (previous !== undefined && JSON.stringify(previous) === JSON.stringify(status)) return
+    systemStates.set(engine, { ...status })
+    notify()
   }
 
   function notify(): void {
@@ -189,7 +217,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     }
   }
 
-  function setStatus(engine: EngineName, status: EngineStatus): void {
+  function setStatus(engine: ManagedEngine, status: EngineStatus): void {
     states.set(engine, { status })
     notify()
   }
@@ -206,7 +234,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
   }
 
   async function readInstalledVersion(
-    engine: EngineName,
+    engine: ManagedEngine,
     version: string,
   ): Promise<boolean> {
     if (!VERSION_PATTERN.test(version)) return false
@@ -215,7 +243,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     return isExecutableFile(binPathFor(engine, version, entry))
   }
 
-  async function listInstalledVersions(engine: EngineName): Promise<string[]> {
+  async function listInstalledVersions(engine: ManagedEngine): Promise<string[]> {
     const dir = engineDir(engine)
     let entries
     try {
@@ -250,7 +278,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     return 0
   }
 
-  async function scanEngine(engine: EngineName): Promise<void> {
+  async function scanEngine(engine: ManagedEngine): Promise<void> {
     const versions = await listInstalledVersions(engine)
     const locked = lock[engine]?.[platform]?.version
     const active = locked !== undefined && versions.includes(locked) ? locked : versions[0]
@@ -264,7 +292,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
   async function scan(): Promise<void> {
     if (scanned) return
     scanned = true
-    for (const engine of ENGINE_NAMES) {
+    for (const engine of MANAGED_ENGINES) {
       try {
         await scanEngine(engine)
       } catch (error) {
@@ -297,7 +325,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
   }
 
   async function downloadAndHash(
-    engine: EngineName,
+    engine: ManagedEngine,
     entry: EngineLockEntry,
     destPath: string,
     expected: Buffer,
@@ -380,7 +408,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     })
   }
 
-  async function performInstall(engine: EngineName, entry: EngineLockEntry): Promise<void> {
+  async function performInstall(engine: ManagedEngine, entry: EngineLockEntry): Promise<void> {
     const version = entry.version
     const dir = engineDir(engine)
     const finalDir = versionDir(engine, version)
@@ -463,7 +491,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     }
   }
 
-  function ensure(engine: EngineName, version: string): Promise<'accepted'> {
+  function ensure(engine: ManagedEngine, version: string): Promise<'accepted'> {
     let entry: EngineLockEntry
     try {
       entry = entryFor(engine)
@@ -492,7 +520,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     return Promise.resolve('accepted' as const)
   }
 
-  function installed(engine: EngineName): { version: string; binPath: string } | null {
+  function installed(engine: ManagedEngine): { version: string; binPath: string } | null {
     const status = states.get(engine)?.status
     if (status === undefined) return null
     const version = status.activeVersion
@@ -502,12 +530,12 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     return { version, binPath: binPathFor(engine, version, entry) }
   }
 
-  function retain(engine: EngineName, version: string): void {
+  function retain(engine: ManagedEngine, version: string): void {
     const key = `${engine}:${version}`
     retained.set(key, (retained.get(key) ?? 0) + 1)
   }
 
-  function release(engine: EngineName, version: string): void {
+  function release(engine: ManagedEngine, version: string): void {
     const key = `${engine}:${version}`
     const current = retained.get(key) ?? 0
     if (current <= 1) retained.delete(key)
@@ -515,7 +543,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
   }
 
   async function gc(): Promise<void> {
-    for (const engine of ENGINE_NAMES) {
+    for (const engine of MANAGED_ENGINES) {
       const dir = engineDir(engine)
       let entries
       try {
@@ -550,7 +578,8 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
 
   return {
     status: statusMap,
-    statusOf: engine => ({ ...(states.get(engine)?.status ?? { status: 'missing' }) }),
+    statusOf,
+    setSystemStatus,
     ensure,
     installed,
     scan,

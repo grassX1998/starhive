@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises'
 import { createServer, connect, type Server, type Socket } from 'node:net'
 
 import {
+  CHAT_ENGINES,
   HOST_PROTO,
   MAX_CHAT_LIST_ITEMS,
   chatArchiveBodySchema,
@@ -21,6 +22,7 @@ import {
   defaultChatModeFor,
   hostHelloSchema,
   isChatModeFor,
+  isSystemEngine,
   type BrokerEvtBody,
   type ChatBlobGetResponse,
   type ChatBlobRef,
@@ -99,6 +101,12 @@ export interface ChatManagerOptions {
   /** 单个 host op 超时；默认 15s。 */
   hostOpTimeoutMs?: number
   now?: () => Date
+  /**
+   * 当前 gateway 连接是否协商了 engines.v2（A4）。为 false 时：chat.list 过滤系统引擎（agy）
+   * 对话，agy 的 chat.subscribe 在登记订阅前、chat.create 一律回 PROTOCOL_UNSUPPORTED。
+   * 缺省 false（按未协商处理）。
+   */
+  systemEnginesAllowed?: () => boolean
 }
 
 export interface ChatManager {
@@ -147,6 +155,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   const now = options.now ?? (() => new Date())
   const connectTimeoutMs = options.hostConnectTimeoutMs ?? 10_000
   const opTimeoutMs = options.hostOpTimeoutMs ?? 15_000
+  const systemEnginesAllowed = options.systemEnginesAllowed ?? (() => false)
   const runtimes = new Map<string, ChatRuntime>()
   /** V9：同 cwd 的兄弟对话做文件类破坏性操作（rewindFiles / fork+files / revert）时按 cwd 互斥。 */
   const cwdLocks = new Map<string, Promise<unknown>>()
@@ -809,8 +818,11 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   async function handleCreate(body: unknown): Promise<{ chatId: string }> {
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.create body')
     const engine = body.engine as ChatEngine
-    if (engine !== 'claude' && engine !== 'codex' && engine !== 'opencode') {
+    if (!(CHAT_ENGINES as readonly string[]).includes(engine)) {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.create engine')
+    }
+    if (isSystemEngine(engine) && !systemEnginesAllowed()) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${engine} 需要协商 engines.v2`)
     }
     const cwdRaw = typeof body.cwd === 'string' ? body.cwd : ''
     if (cwdRaw.length === 0) throw new ChatOpError('BAD_REQUEST', 'invalid chat.create cwd')
@@ -859,7 +871,10 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     const cursor = isRecord(body) && typeof body.cursor === 'string' ? body.cursor : undefined
     const metas = await listChatMetas(root)
     const entries: ChatSummary[] = []
+    const hideSystemEngines = !systemEnginesAllowed()
     for (const meta of metas) {
+      // A4：未协商 engines.v2 的 gateway 看不到系统引擎对话（分页前过滤）。
+      if (hideSystemEngines && isSystemEngine(meta.engine)) continue
       if (meta.archived === true) {
         if (!includeArchived) continue
       } else if (!includeClosed && meta.closedAt !== undefined) {
@@ -1236,6 +1251,10 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.subscribe body')
     }
     const meta = await requireMeta(body.chatId)
+    // A4：在登记订阅/冻结回放之前拒绝，未协商 engines.v2 的 gateway 收不到 agy 对话帧。
+    if (isSystemEngine(meta.engine) && !systemEnginesAllowed()) {
+      throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${meta.engine} 对话需要协商 engines.v2`)
+    }
     const fromSeq = typeof body.fromSeq === 'number' && body.fromSeq >= 0 ? body.fromSeq : 0
     const subscriptionId =
       typeof body.subscriptionId === 'string' && body.subscriptionId.length > 0

@@ -15,6 +15,10 @@ export function createEngineAdapter(engine: ChatEngine): EngineAdapter {
       return createCodexAdapter()
     case 'opencode':
       return createOpenCodeAdapter()
+    case 'agy':
+      // B1 地基：agy（ACP）适配器在 B2 接入（chat/adapters/agy.ts）。在此之前
+      // resolveRuntime('agy') 返回 not-installed，host 不会走到这里。
+      throw new Error('Antigravity 适配器尚未接入')
   }
 }
 

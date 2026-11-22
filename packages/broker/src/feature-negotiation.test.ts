@@ -32,13 +32,18 @@ function stubEngines(): StubEngines {
     claude: { status: 'missing' },
     codex: { status: 'missing' },
     opencode: { status: 'missing' },
+    // 系统引擎状态：只有协商 engines.v2 时才上报（A4）。
+    agy: { status: 'ready', activeVersion: '1.5.14' },
   }
   const ensureCalls: [EngineName, string][] = []
   return {
     ensureCalls,
     manager: {
       status: () => map,
-      statusOf: (engine): EngineStatus => map[engine],
+      statusOf: (engine): EngineStatus => map[engine] ?? { status: 'missing' },
+      setSystemStatus: (engine, status) => {
+        map[engine] = status
+      },
       ensure: async (engine, version) => {
         ensureCalls.push([engine, version])
         return 'accepted'
@@ -188,6 +193,42 @@ describe('broker feature negotiation', () => {
       rev: 1,
       ok: true,
     })
+  })
+
+  it('engines.v2：只有协商后 hello/heartbeat/engines.status 才带 agy', async () => {
+    const { gateway } = await setup({
+      features: ['chat.v2', 'agentConfig.v1', 'engines.v1', 'engines.v2'],
+      chatSupported: true,
+    })
+    const connection = await gateway.waitForConnection(0)
+    const hello = await connection.waitForHello()
+    expect(gateway.featureRequests[0]).toContain('engines.v2')
+    expect(hello.engines?.agy).toEqual({ status: 'ready', activeVersion: '1.5.14' })
+    await connection.waitForHeartbeats(1)
+    expect(connection.heartbeatBodies[0]?.engines?.agy).toBeDefined()
+    const status = await connection.waitForEvent('engines.status')
+    expect((status.body as { engines: EngineStatusMap }).engines.agy).toBeDefined()
+
+    // 未协商 engines.v1 时 engines.v2 不生效（A4）。
+    const second = await setup({ features: ['chat.v2', 'engines.v2'], chatSupported: true })
+    const secondHello = await (await second.gateway.waitForConnection(0)).waitForHello()
+    expect(secondHello.engines).toBeUndefined()
+  })
+
+  it('engines.v1 但未协商 engines.v2：上报不含 agy', async () => {
+    const { gateway } = await setup({
+      features: ['chat.v2', 'agentConfig.v1', 'engines.v1'],
+      chatSupported: true,
+    })
+    const connection = await gateway.waitForConnection(0)
+    const hello = await connection.waitForHello()
+    expect(hello.engines).toBeDefined()
+    expect(hello.engines?.agy).toBeUndefined()
+    await connection.waitForHeartbeats(1)
+    expect(connection.heartbeatBodies[0]?.engines).toBeDefined()
+    expect(connection.heartbeatBodies[0]?.engines?.agy).toBeUndefined()
+    const status = await connection.waitForEvent('engines.status')
+    expect('agy' in (status.body as { engines: EngineStatusMap }).engines).toBe(false)
   })
 
   it('chat.v2 只在本 broker 具备 chat 能力时请求', async () => {

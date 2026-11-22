@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto'
 
-import type {
-  AgentText,
-  ChatEngine,
-  EffectiveAgentConfig,
-  McpServer,
-  Skill,
-  Subagent,
+import {
+  isManagedEngine,
+  resolveAgyMcpServers,
+  type AgentText,
+  type ChatEngine,
+  type EffectiveAgentConfig,
+  type ManagedEngine,
+  type McpServer,
+  type Skill,
+  type Subagent,
 } from '@starhive/protocol'
 
 /**
@@ -21,6 +24,8 @@ import type {
  *   `skills/`、`agents/<name>.toml`（`model-catalog.json` 由适配器启动时生成）。
  * - OpenCode（OPENCODE_CONFIG_DIR / OPENCODE_CONFIG）：`opencode.json`、
  *   `AGENTS.md`、`skills/`、`agents/<name>.md`。
+ *
+ * 系统引擎 agy 没有渲染目录（A5）：MCP 与指令由适配器从有效配置直接取用。
  */
 
 export type SecretValueLookup = (secretId: string) => string | undefined
@@ -34,7 +39,7 @@ export interface RenderedFile {
 }
 
 export interface RenderedEngine {
-  engine: ChatEngine
+  engine: ManagedEngine
   files: RenderedFile[]
   env: Record<string, string>
   model?: string
@@ -100,7 +105,8 @@ function engineInstructionsFromBlobs(
   if (config.instructions.deviceAppend !== undefined) {
     parts.push(textOf(config.instructions.deviceAppend, blobs))
   }
-  const append = config.instructions.byEngine?.[engine]?.append
+  // agy 只用全局正文（A3），不读 instructions.byEngine。
+  const append = isManagedEngine(engine) ? config.instructions.byEngine?.[engine]?.append : undefined
   if (append !== undefined) parts.push(textOf(append, blobs))
   return joinInstructions(parts)
 }
@@ -214,7 +220,10 @@ function renderClaudeMcp(
   return { mcpServers }
 }
 
-/** 单引擎运行环境（模型服务地址/密钥与 MCP 引用到的密钥变量）；值只在内存。 */
+/**
+ * 单引擎运行环境（模型服务地址/密钥与 MCP 引用到的密钥变量）；值只在内存。
+ * 系统引擎 agy 用设备本机登录（A2）：不注入模型服务变量，只注入其派生 MCP 集合引用的密钥变量。
+ */
 export function buildEngineEnv(
   config: EffectiveAgentConfig,
   engine: ChatEngine,
@@ -225,18 +234,21 @@ export function buildEngineEnv(
     claude: { baseUrl: 'ANTHROPIC_BASE_URL', key: 'ANTHROPIC_AUTH_TOKEN', model: 'ANTHROPIC_MODEL' },
     codex: { key: 'MAGPIE_API_KEY' },
     opencode: { key: 'MAGPIE_KEY' },
+    agy: {},
   }
   const names = sets[engine]
   let model: string | undefined
-  if (config.model !== null) {
+  if (config.model !== null && isManagedEngine(engine)) {
     if (names.baseUrl !== undefined) env[names.baseUrl] = config.model.baseUrl
     const key = secrets(config.model.keySecret.secretId)
     if (key !== undefined && names.key !== undefined) env[names.key] = key
     model = config.model.defaultModels[engine]
     if (model !== undefined && names.model !== undefined) env[names.model] = model
   }
-  for (const server of config.mcp) {
-    if (!server.engines[engine].enabled) continue
+  const servers = isManagedEngine(engine)
+    ? config.mcp.filter(server => server.engines[engine].enabled)
+    : resolveAgyMcpServers(config)
+  for (const server of servers) {
     const values =
       server.transport.type === 'stdio' ? server.transport.env : server.transport.headers
     if (values === undefined) continue
@@ -626,7 +638,7 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
   }
 }
 
-export function renderEngine(context: RenderContext, engine: ChatEngine): RenderedEngine {
+export function renderEngine(context: RenderContext, engine: ManagedEngine): RenderedEngine {
   if (engine === 'claude') return renderClaude(context)
   if (engine === 'codex') return renderCodex(context)
   return renderOpencode(context)

@@ -16,8 +16,10 @@ import {
 import { join } from 'node:path'
 
 import {
+  CHAT_ENGINES,
   MAX_CHAT_BLOB_BYTES,
   MAX_CHAT_BLOB_CHUNK_BYTES,
+  isSystemEngine,
   MAX_CHAT_BLOBS_BYTES_PER_CHAT,
   MAX_CHAT_TEXT_CHARS,
   MAX_PENDING_APPROVALS,
@@ -190,17 +192,36 @@ async function readRawObject(path: string): Promise<Record<string, unknown> | nu
 }
 
 /**
+ * meta 落盘形状（A4 broker 回滚保护）：系统引擎（agy）**不写** `engine` 键，改写
+ * `engineExt`。旧 broker 的 normalizeMeta 因缺 `engine` 跳过该对话，不会在
+ * `isChatModeFor` 上崩溃。三个托管引擎的形状不变。
+ */
+export function serializeChatMeta(meta: ChatMeta): Record<string, unknown> {
+  if (!isSystemEngine(meta.engine)) return { ...meta }
+  const { engine, ...rest } = meta
+  return { ...rest, engineExt: engine }
+}
+
+/**
  * 写 meta。先读磁盘上的原始对象，再把已知字段覆盖上去，从而保留未来版本写入的
  * 未知字段——回滚到本版本后再升级，这些字段不会丢失。
  *
  * 读改写按 metaPath 串行化：并发调用（例如 host 内 engine_session 与 setMode）的
  * 后者一定在前者落盘之后才读盘，不会用旧快照覆盖先写的字段。
+ *
+ * 引擎键互斥：系统引擎显式删掉磁盘上已有的 `engine`（合并不得把它带回），
+ * 托管引擎删掉残留的 `engineExt`。
  */
 export async function writeChatMeta(root: string, meta: ChatMeta): Promise<void> {
   const paths = await ensureChatDir(root, meta.chatId)
   await withPathWriteLock(paths.metaPath, async () => {
     const existing = await readRawObject(paths.metaPath)
-    await writeJsonAtomic(paths.metaPath, existing === null ? meta : { ...existing, ...meta })
+    const serialized = serializeChatMeta(meta)
+    const merged: Record<string, unknown> =
+      existing === null ? serialized : { ...existing, ...serialized }
+    if (isSystemEngine(meta.engine)) delete merged.engine
+    else delete merged.engineExt
+    await writeJsonAtomic(paths.metaPath, merged)
   })
 }
 
@@ -216,9 +237,14 @@ export async function readChatMeta(root: string, chatId: string): Promise<ChatMe
 function normalizeMeta(value: unknown): ChatMeta | null {
   if (typeof value !== 'object' || value === null) return null
   const record = value as Record<string, unknown>
-  const required = ['chatId', 'engine', 'cwd', 'mode', 'createdAt', 'updatedAt']
+  const required = ['chatId', 'cwd', 'mode', 'createdAt', 'updatedAt']
   for (const key of required) {
     if (typeof record[key] !== 'string' || (record[key] as string).length === 0) return null
+  }
+  // A4：系统引擎写在 engineExt；只接受已知引擎（未知引擎的对话跳过）。
+  const engine = record.engine ?? record.engineExt
+  if (typeof engine !== 'string' || !(CHAT_ENGINES as readonly string[]).includes(engine)) {
+    return null
   }
   const baseSeq = typeof record.baseSeq === 'number' ? record.baseSeq : 0
   const hostInstances = Array.isArray(record.hostInstances)
@@ -233,7 +259,7 @@ function normalizeMeta(value: unknown): ChatMeta | null {
     : []
   const meta: ChatMeta = {
     chatId: record.chatId as string,
-    engine: record.engine as ChatEngine,
+    engine: engine as ChatEngine,
     cwd: record.cwd as string,
     mode: record.mode as string,
     createdAt: record.createdAt as string,
