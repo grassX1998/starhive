@@ -53,6 +53,38 @@ import type { BlobLoader } from './ToolBlobOutput'
 const ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
 const LAST_ENGINE_KEY = 'starhive.chat.lastEngine'
 const READ_SEQ_KEY_PREFIX = 'starhive.chat.readSeq.'
+/** 子会话下钻：父工具卡仍在运行时重新拉取子会话历史的间隔。 */
+const CHILD_LIVE_REFRESH_MS = 3_000
+/** 子会话历史最多跟随的页数（每页由引擎决定，Claude/OpenCode 为 50 条）。 */
+const CHILD_HISTORY_MAX_PAGES = 20
+
+/** 拉取子会话历史（跟随 nextCursor 分页）并映射为只读消息项。 */
+async function loadChildItems(
+  connection: UiConnection,
+  deviceId: string,
+  chatId: string,
+  childRef: string,
+): Promise<ChatItem[]> {
+  const items: ChatItem[] = []
+  let cursor: string | undefined
+  for (let page = 0; page < CHILD_HISTORY_MAX_PAGES; page += 1) {
+    const result = await connection.chatChildHistory(deviceId, chatId, {
+      childRef,
+      ...(cursor === undefined ? {} : { cursor }),
+    })
+    for (const msg of result.messages) {
+      const idx = items.length
+      items.push(
+        msg.role === 'user'
+          ? { kind: 'user', id: msg.id || `cuser-${idx}`, text: msg.text, at: msg.at }
+          : { kind: 'assistant', id: msg.id || `casst-${idx}`, text: msg.text, draft: false },
+      )
+    }
+    cursor = result.nextCursor
+    if (cursor === undefined) break
+  }
+  return items
+}
 
 function readChatSeenSeq(chatId: string): number {
   try {
@@ -1403,24 +1435,8 @@ function ChatSession(props: ChatSessionProps): ReactNode {
       items: [],
       loading: true,
     })
-    void connection
-      .chatChildHistory(props.deviceId, props.chatId, { childRef })
-      .then(result => {
-        const items: ChatItem[] = result.messages.map((msg, idx) =>
-          msg.role === 'user'
-            ? {
-                kind: 'user',
-                id: msg.id || `cuser-${idx}`,
-                text: msg.text,
-                at: msg.at,
-              }
-            : {
-                kind: 'assistant',
-                id: msg.id || `casst-${idx}`,
-                text: msg.text,
-                draft: false,
-              },
-        )
+    void loadChildItems(connection, props.deviceId, props.chatId, childRef)
+      .then(items => {
         setChildView({
           childRef,
           title: summaryText,
@@ -1438,6 +1454,60 @@ function ChatSession(props: ChatSessionProps): ReactNode {
         })
       })
   }
+
+  // 父工具卡仍在运行（如 Claude 后台子代理）时定时刷新子会话；卡片结束后再补拉一次最终内容。
+  const childRef = childView?.childRef
+  const childParentRunning =
+    childRef !== undefined &&
+    state.items.some(
+      item =>
+        item.kind === 'tool' &&
+        item.childRef === childRef &&
+        (item.status === 'running' || item.status === 'started'),
+    )
+  const childLiveRef = useRef<string | null>(null)
+  useEffect(() => {
+    const connection = props.connection
+    if (childRef === undefined || connection === null) {
+      childLiveRef.current = null
+      return
+    }
+    let cancelled = false
+    const refresh = (): Promise<void> =>
+      loadChildItems(connection, props.deviceId, props.chatId, childRef)
+        .then(items => {
+          if (cancelled) return
+          setChildView(prev =>
+            prev === null || prev.childRef !== childRef
+              ? prev
+              : { childRef, title: prev.title, items, loading: false },
+          )
+        })
+        .catch(() => undefined)
+    if (!childParentRunning) {
+      if (childLiveRef.current === childRef) {
+        childLiveRef.current = null
+        void refresh()
+      }
+      return () => {
+        cancelled = true
+      }
+    }
+    childLiveRef.current = childRef
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const schedule = (): void => {
+      timer = setTimeout(() => {
+        void refresh().finally(() => {
+          if (!cancelled) schedule()
+        })
+      }, CHILD_LIVE_REFRESH_MS)
+    }
+    schedule()
+    return () => {
+      cancelled = true
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, [childRef, childParentRunning, props.connection, props.deviceId, props.chatId])
 
   const setModel = async (patch: {
     model: string
