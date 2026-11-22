@@ -17,6 +17,7 @@ import type {
   ChatMode,
   ChatQuestion,
   ChatQueueItem,
+  ChatRewindFilesResponse,
   ChatSendDelivery,
   ChatTodoItem,
   ChatToolDetail,
@@ -27,6 +28,7 @@ import type {
 import { AsyncQueue } from '../async-queue.js'
 import {
   AdapterConfirmError,
+  type AdapterApprovalPlan,
   type AdapterApprovalProposal,
   type AdapterCatalog,
   type AdapterEvent,
@@ -85,11 +87,16 @@ const CLAUDE_CATALOG_FEATURES: ChatCatalogFeature[] = [
   'question',
   'proposalReview',
   'proposalEdit',
+  'planReview',
   'setModel',
   'commands',
   'mentions',
   'queue',
   'interrupt',
+  'fork',
+  'rewindFiles',
+  'compact',
+  'mcpControl',
 ]
 
 type SpawnLike = (
@@ -191,6 +198,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private resumeId: string | undefined
   private chatId = ''
   private cwd: string = process.cwd()
+  private configDir = ''
   private abortSignal: AbortSignal | undefined
   private closed = false
   private closing = false
@@ -200,6 +208,12 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private activeTurn: ActiveTurn | null = null
   private interruptRequested = false
   private interruptTimer: NodeJS.Timeout | null = null
+
+  /** V2：上一条已知消息的原生 uuid（供下一条用户消息作为 prevUuid 分叉锚点）。 */
+  private lastMessageUuid: string | undefined
+  private preparedUserUuid: string | undefined
+  /** V4/V12：本轮写入过的计划文件路径（用于 ExitPlanMode 归属校验）。 */
+  private turnWrittenPlanPath: string | undefined
 
   private stderrText = ''
   private redactValues: string[] = []
@@ -256,6 +270,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.resumeId = options.resumeId
     this.chatId = options.chatId
     this.cwd = options.cwd
+    this.configDir = options.runtime.configDir
     this.abortSignal = options.signal
     this.redactValues = collectRedactValues(options.runtime.env)
     if (options.signal.aborted) {
@@ -273,6 +288,8 @@ class ClaudeEngineAdapter implements EngineAdapter {
       }
     }
     env.CLAUDE_CONFIG_DIR = options.runtime.configDir
+    // V9：开启 SDK 文件检查点以支持 rewind_files。
+    env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING = '1'
     Object.assign(env, options.runtime.env)
 
     const args = buildArgs(options, options.runtime)
@@ -305,6 +322,21 @@ class ClaudeEngineAdapter implements EngineAdapter {
     return this.buildCatalog()
   }
 
+  /** V2：在发送普通用户消息前预生成 userUuid 并关联上一条消息的 prevUuid。 */
+  prepareUserAnchor(payload: SendPayload) {
+    const userUuid = payload.clientMessageId ?? randomUUID()
+    const prevUuid = this.lastMessageUuid
+    this.preparedUserUuid = userUuid
+    this.lastMessageUuid = userUuid
+    return {
+      nativeSession: this.sessionId ?? this.resumeId ?? '',
+      claude: {
+        userUuid,
+        ...(prevUuid !== undefined ? { prevUuid } : {}),
+      },
+    }
+  }
+
   async send(payload: SendPayload): Promise<void> {
     if (this.closed) throw new Error('claude adapter is closed')
     if (this.child === null) throw new Error('claude adapter is not started')
@@ -334,7 +366,9 @@ class ClaudeEngineAdapter implements EngineAdapter {
       throw new Error('claude adapter already has an active turn')
     }
 
-    const uuid = payload.clientMessageId ?? randomUUID()
+    const wasPrepared = this.preparedUserUuid !== undefined
+    const uuid = this.preparedUserUuid ?? payload.clientMessageId ?? randomUUID()
+    this.preparedUserUuid = undefined
     const composed = composeUserText(text, attachments)
     const content: unknown[] = [...images]
     // API 拒绝空 text block；纯图片消息只发图片。
@@ -375,8 +409,25 @@ class ClaudeEngineAdapter implements EngineAdapter {
       throw error
     }
     if (!queued) {
+      if (!wasPrepared) {
+        const prevUuid = this.lastMessageUuid
+        this.lastMessageUuid = uuid
+        this.emit({
+          type: 'message_anchor',
+          role: 'user',
+          ...(payload.clientMessageId !== undefined
+            ? { clientMessageId: payload.clientMessageId }
+            : {}),
+          nativeSession: this.sessionId ?? this.resumeId ?? '',
+          claude: {
+            userUuid: uuid,
+            ...(prevUuid !== undefined ? { prevUuid } : {}),
+          },
+        })
+      }
       const turnId = `turn-${++this.turnCounter}`
       this.activeTurn = { id: turnId, commandUuid: uuid }
+      this.turnWrittenPlanPath = undefined
       this.interruptRequested = false
       this.emit({ type: 'turn_started', turnId })
     }
@@ -422,13 +473,15 @@ class ClaudeEngineAdapter implements EngineAdapter {
           : '用户已拒绝该操作'
       response = { behavior: 'deny', message }
     } else {
-      // 编辑后接受（V4）：Edit 只改 new_string，Write 只改 content，路径与匹配条件锁死。
+      // 编辑后接受（V4/V12）：Edit 只改 new_string，Write 只改 content，ExitPlanMode 只改 plan。
       let updatedInput = pending.input
       if (extra?.editedText !== undefined) {
         if (pending.tool === 'Edit') {
           updatedInput = { ...pending.input, new_string: extra.editedText }
         } else if (pending.tool === 'Write') {
           updatedInput = { ...pending.input, content: extra.editedText }
+        } else if (pending.tool === 'ExitPlanMode') {
+          updatedInput = { ...pending.input, plan: extra.editedText }
         }
       }
       response = { behavior: 'allow', updatedInput }
@@ -548,6 +601,140 @@ class ClaudeEngineAdapter implements EngineAdapter {
     if (pending === undefined) return null
     if (pending.tool !== 'Edit' && pending.tool !== 'Write') return null
     return this.buildApprovalProposal(pending.tool, pending.input, true)
+  }
+
+  /** V9：分叉 Claude 会话（返回 `--resume <sid> --fork-session --resume-session-at <prevUuid>` 所需参数）。 */
+  async fork(req: {
+    nativeSession: string
+    userUuid?: string
+    prevUuid?: string
+  }): Promise<{
+    resumeId: string
+    forkFrom?: { resumeId: string; prevUuid?: string }
+  }> {
+    if (req.prevUuid === undefined || req.prevUuid.length === 0) {
+      throw new Error('claude fork requires prevUuid')
+    }
+    return {
+      resumeId: req.nativeSession,
+      forkFrom: {
+        resumeId: req.nativeSession,
+        prevUuid: req.prevUuid,
+      },
+    }
+  }
+
+  /** V9：先 dry-run 再执行 rewind_files，如实返回回退结果与部分失败文件列表。 */
+  async rewindFiles(req: { userUuid: string }): Promise<ChatRewindFilesResponse> {
+    if (this.closed || this.child === null) throw new Error('claude adapter is not started')
+    const dryId = this.writeControlRequest({
+      subtype: 'rewind_files',
+      user_message_id: req.userUuid,
+      dry_run: true,
+    })
+    this.controlRequests.set(dryId, 'rewind_files')
+    const dryPayload = await this.awaitControlResponse(dryId, CONTROL_REQUEST_TIMEOUT_MS)
+    if (dryPayload === undefined) {
+      return { status: 'failed', error: '文件检查点预检失败' }
+    }
+    if (dryPayload['canRewind'] === false) {
+      const errText =
+        typeof dryPayload['error'] === 'string' && dryPayload['error'].length > 0
+          ? dryPayload['error']
+          : '无法回退到该消息的文件检查点'
+      return { status: 'failed', error: this.redact(errText) }
+    }
+    const filesChanged = stringArray(dryPayload['filesChanged']).slice(0, 1024)
+    if (filesChanged.length === 0) {
+      return { status: 'skipped', filesChanged: [] }
+    }
+
+    const execId = this.writeControlRequest({
+      subtype: 'rewind_files',
+      user_message_id: req.userUuid,
+      dry_run: false,
+    })
+    this.controlRequests.set(execId, 'rewind_files')
+    const execPayload = await this.awaitControlResponse(execId, CONTROL_REQUEST_TIMEOUT_MS)
+    if (execPayload === undefined || execPayload['canRewind'] === false) {
+      const errText =
+        execPayload !== undefined && typeof execPayload['error'] === 'string'
+          ? execPayload['error']
+          : '文件回退执行失败'
+      return {
+        status: 'failed',
+        filesChanged,
+        error: this.redact(errText),
+      }
+    }
+    const failed = stringArray(execPayload['failed']).slice(0, 1024)
+    if (failed.length > 0) {
+      return {
+        status: 'partial',
+        filesChanged,
+        failed,
+        ...(typeof execPayload['error'] === 'string'
+          ? { error: this.redact(execPayload['error']) }
+          : {}),
+      }
+    }
+    return {
+      status: 'ok',
+      filesChanged,
+    }
+  }
+
+  /** V9：主动触发上下文压缩（等价于发送 `/compact`）。 */
+  async compact(): Promise<void> {
+    await this.send({ text: '', command: { name: 'compact' } })
+  }
+
+  /** V6/V9：会话内 MCP 状态查询、临时启停与重连。 */
+  async mcp(req: {
+    op: 'status' | 'toggle' | 'reconnect'
+    name?: string
+    enabled?: boolean
+  }): Promise<ChatCatalogMcp[]> {
+    if (this.closed || this.child === null) throw new Error('claude adapter is not started')
+    if (req.op === 'toggle' && req.name !== undefined && req.enabled !== undefined) {
+      const toggleId = this.writeControlRequest({
+        subtype: 'mcp_toggle',
+        serverName: req.name,
+        name: req.name,
+        enabled: req.enabled,
+      })
+      this.controlRequests.set(toggleId, 'mcp_toggle')
+      const payload = await this.awaitControlResponse(toggleId, CONTROL_REQUEST_TIMEOUT_MS)
+      if (payload !== undefined && !this.applyMcpStatus(payload)) {
+        this.mcpServers = this.mcpServers.map(item =>
+          item.name === req.name
+            ? { ...item, state: req.enabled ? 'connected' : 'disabled' }
+            : item,
+        )
+      }
+    } else if (req.op === 'reconnect' && req.name !== undefined) {
+      const reconnectId = this.writeControlRequest({
+        subtype: 'mcp_reconnect',
+        serverName: req.name,
+        name: req.name,
+      })
+      this.controlRequests.set(reconnectId, 'mcp_reconnect')
+      const payload = await this.awaitControlResponse(reconnectId, CONTROL_REQUEST_TIMEOUT_MS)
+      if (payload !== undefined && !this.applyMcpStatus(payload)) {
+        this.mcpServers = this.mcpServers.map(item =>
+          item.name === req.name ? { ...item, state: 'connected' } : item,
+        )
+      }
+    }
+
+    const statusId = this.writeControlRequest({ subtype: 'mcp_status' })
+    this.controlRequests.set(statusId, 'mcp_status')
+    const statusPayload = await this.awaitControlResponse(statusId, CONTROL_REQUEST_TIMEOUT_MS)
+    if (statusPayload !== undefined) {
+      this.applyMcpStatus(statusPayload)
+    }
+    this.emitCatalog()
+    return [...this.mcpServers]
   }
 
   async close(): Promise<void> {
@@ -883,8 +1070,14 @@ class ClaudeEngineAdapter implements EngineAdapter {
   }
 
   private handleAssistant(frame: Record<string, unknown>): void {
+    const frameUuid = stringField(frame, 'uuid')
+    if (frameUuid !== undefined) this.lastMessageUuid = frameUuid
     const message = frame['message']
     if (!isObject(message)) return
+    if (frameUuid === undefined) {
+      const msgId = stringField(message, 'id')
+      if (msgId !== undefined) this.lastMessageUuid = msgId
+    }
     const content = message['content']
     if (!Array.isArray(content)) return
     const parentId = parentToolUseId(frame)
@@ -898,6 +1091,12 @@ class ClaudeEngineAdapter implements EngineAdapter {
       this.toolInputs.set(id, input)
       this.toolStartedAt.set(id, Date.now())
       if (parentId !== undefined) this.toolParents.set(id, parentId)
+      if (name === 'Write' || name === 'Edit') {
+        const filePath = stringField(input, 'file_path')
+        if (filePath !== undefined && isPlanFileInConfig(filePath, this.configDir)) {
+          this.turnWrittenPlanPath = filePath
+        }
+      }
       const described = describeTool(name, input)
       this.emit({
         type: 'tool_call',
@@ -915,6 +1114,10 @@ class ClaudeEngineAdapter implements EngineAdapter {
   }
 
   private handleToolResults(frame: Record<string, unknown>): void {
+    const frameUuid = stringField(frame, 'uuid')
+    if (frameUuid !== undefined && frame['isReplay'] !== true) {
+      this.lastMessageUuid = frameUuid
+    }
     const message = frame['message']
     if (!isObject(message)) return
     const content = message['content']
@@ -1017,6 +1220,27 @@ class ClaudeEngineAdapter implements EngineAdapter {
       toolUseID: toolUseId,
       suppressAlwaysAllow,
     }
+    if (tool === 'ExitPlanMode') {
+      this.pendingApprovals.set(requestId, pending)
+      const plan = this.buildPlanApproval(input)
+      if (plan !== null) {
+        this.emit({
+          type: 'approval',
+          nativeRef: requestId,
+          kind: 'plan',
+          tool,
+          summary: '审阅实现计划',
+          ...(plan.path !== undefined ? { target: plan.path } : {}),
+          choices: ['once', 'reject'],
+          plan,
+        })
+        return
+      }
+      // V4/V12：input:{} 或计划路径归属不明时，退回普通权限卡。
+      this.emitApproval(pending)
+      return
+    }
+
     if (tool === 'Edit' || tool === 'Write') {
       // V4：提案需要读底稿并算哈希，异步完成；pending 先登记，取消时不会漏发。
       this.pendingApprovals.set(requestId, pending)
@@ -1100,6 +1324,32 @@ class ClaudeEngineAdapter implements EngineAdapter {
     })
   }
 
+  /**
+   * V4/V12 ExitPlanMode 计划归属校验：
+   * - `input.plan` 必须是非空字符串（`input:{}` 时返回 null，退回普通权限卡）；
+   * - 若带 `planFilePath`（或 `file_path`），必须位于本对话 `<configDir>/plans/` 下或与本轮写入的计划文件一致。
+   */
+  private buildPlanApproval(input: Record<string, unknown>): AdapterApprovalPlan | null {
+    const text = stringField(input, 'plan')
+    if (text === undefined || text.trim().length === 0) return null
+    const rawPath = stringField(input, 'planFilePath') ?? stringField(input, 'file_path')
+    if (rawPath !== undefined) {
+      const underConfigPlans = isPlanFileInConfig(rawPath, this.configDir)
+      const matchesTurnWrite =
+        this.turnWrittenPlanPath !== undefined &&
+        resolveUserPath(rawPath, this.cwd) === resolveUserPath(this.turnWrittenPlanPath, this.cwd)
+      if (!underConfigPlans && !matchesTurnWrite) {
+        return null
+      }
+    }
+    const path = rawPath ?? this.turnWrittenPlanPath
+    return {
+      text,
+      ...(path !== undefined ? { path } : {}),
+      editable: true,
+    }
+  }
+
   /** 计算 Edit/Write 提案；`strict` 用于 repropose（Edit 的 old_string 必须仍匹配）。 */
   private async buildApprovalProposal(
     tool: string,
@@ -1179,9 +1429,22 @@ class ClaudeEngineAdapter implements EngineAdapter {
         if (this.activeTurn !== null) {
           this.finishTurn(this.activeTurn, 'interrupted', 'user_interrupt')
         }
+        const prevUuid = this.lastMessageUuid
+        this.lastMessageUuid = uuid
+        this.emit({
+          type: 'message_anchor',
+          role: 'user',
+          clientMessageId: record.clientMessageId,
+          nativeSession: this.sessionId ?? this.resumeId ?? '',
+          claude: {
+            userUuid: uuid,
+            ...(prevUuid !== undefined ? { prevUuid } : {}),
+          },
+        })
         const turnId = `turn-${++this.turnCounter}`
         record.turnId = turnId
         this.activeTurn = { id: turnId, commandUuid: uuid }
+        this.turnWrittenPlanPath = undefined
         this.interruptRequested = false
         this.emit({ type: 'turn_started', turnId })
       }
@@ -2046,8 +2309,22 @@ function buildArgs(options: EngineStartOptions, runtime: EngineRuntime): string[
     '--await-initialize',
   ]
   if (runtime.model !== undefined) args.push('--model', runtime.model)
-  if (options.resumeId !== undefined) args.push('--resume', options.resumeId)
+  if (options.forkFrom !== undefined) {
+    args.push('--resume', options.forkFrom.resumeId, '--fork-session')
+    if (options.forkFrom.prevUuid !== undefined && options.forkFrom.prevUuid.length > 0) {
+      args.push('--resume-session-at', options.forkFrom.prevUuid)
+    }
+  } else if (options.resumeId !== undefined) {
+    args.push('--resume', options.resumeId)
+  }
   return args
+}
+
+function isPlanFileInConfig(filePath: string, configDir: string): boolean {
+  if (configDir.length === 0) return false
+  const plansDir = resolve(configDir, 'plans')
+  const resolved = isAbsolute(filePath) ? resolve(filePath) : resolve(configDir, filePath)
+  return resolved.startsWith(`${plansDir}/`)
 }
 
 async function readImageBlocks(attachments: ChatAttachment[]): Promise<unknown[]> {
