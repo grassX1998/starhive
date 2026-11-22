@@ -48,21 +48,48 @@ function result(text, isError) {
 }
 
 const approvalSteps = [
-  () => requestApproval('req-1', 'Bash', { command: 'echo one' }, [
-    {
-      type: 'addRules',
-      behavior: 'allow',
-      destination: 'session',
-      rules: [{ toolName: 'Bash', ruleContent: 'echo one' }],
-    },
-  ]),
+  () =>
+    requestApproval('req-1', 'Bash', { command: 'echo one' }, [
+      {
+        type: 'addRules',
+        behavior: 'allow',
+        destination: 'session',
+        rules: [{ toolName: 'Bash', ruleContent: 'echo one' }],
+      },
+      {
+        type: 'addRules',
+        behavior: 'allow',
+        destination: 'localSettings',
+        rules: [{ toolName: 'Bash', ruleContent: 'echo one' }],
+      },
+      {
+        type: 'addRules',
+        behavior: 'allow',
+        destination: 'userSettings',
+        rules: [{ toolName: 'Bash', ruleContent: 'echo one' }],
+      },
+    ]),
   () => requestApproval('req-2', 'Bash', { command: 'echo two' }, []),
   () => requestApproval('req-3', 'Bash', { command: 'echo two' }, []),
   () => requestApproval('req-4', 'Write', { file_path: '/tmp/fake/b.ts', content: 'x' }, []),
 ]
 let approvalStep = 0
 
-function requestApproval(id, tool, input, suggestions) {
+const scopeSteps = [
+  () =>
+    requestApproval('req-scope-1', 'Bash', { command: 'echo scope' }, [
+      {
+        type: 'addRules',
+        behavior: 'allow',
+        destination: 'localSettings',
+        rules: [{ toolName: 'Bash', ruleContent: 'echo scope' }],
+      },
+    ]),
+  () => requestApproval('req-scope-2', 'Bash', { command: 'echo scope' }, []),
+]
+let scopeStep = 0
+
+function requestApproval(id, tool, input, suggestions, extra) {
   send({
     type: 'control_request',
     request_id: id,
@@ -72,6 +99,7 @@ function requestApproval(id, tool, input, suggestions) {
       input,
       tool_use_id: 'toolu_' + id,
       permission_suggestions: suggestions,
+      ...(extra || {}),
     },
   })
 }
@@ -83,6 +111,30 @@ function nextApproval() {
   else result('审批完成', false)
 }
 
+function nextScope() {
+  const step = scopeSteps[scopeStep]
+  scopeStep += 1
+  if (step) step()
+  else result('范围审批完成', false)
+}
+
+function suppressFlow() {
+  requestApproval(
+    'req-suppress',
+    'Bash',
+    { command: 'echo suppress' },
+    [
+      {
+        type: 'addRules',
+        behavior: 'allow',
+        destination: 'session',
+        rules: [{ toolName: 'Bash', ruleContent: 'echo suppress' }],
+      },
+    ],
+    { suppress_always_allow_rule: true },
+  )
+}
+
 function basicFlow() {
   send({
     type: 'stream_event',
@@ -92,7 +144,12 @@ function basicFlow() {
   send({
     type: 'stream_event',
     session_id: session,
-    event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', text: '想' } },
+    event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '想' } },
+  })
+  send({
+    type: 'stream_event',
+    session_id: session,
+    event: { type: 'content_block_delta', index: 1, delta: { type: 'signature_delta', signature: 'sig-1' } },
   })
   send({
     type: 'assistant',
@@ -178,7 +235,9 @@ function handle(frame) {
   if (frame.type === 'control_response') {
     const id = frame.response && frame.response.request_id
     record({ kind: 'control_response', requestId: id, response: frame.response && frame.response.response })
-    if (typeof id === 'string' && id.startsWith('req-')) nextApproval()
+    if (typeof id === 'string' && id === 'req-suppress') result('抑制审批完成', false)
+    else if (typeof id === 'string' && id.startsWith('req-scope-')) nextScope()
+    else if (typeof id === 'string' && id.startsWith('req-')) nextApproval()
     return
   }
 
@@ -189,6 +248,8 @@ function handle(frame) {
       .map(block => block.text)
       .join('\n')
     if (text.includes('APPROVALS')) nextApproval()
+    else if (text.includes('SCOPES')) nextScope()
+    else if (text.includes('SUPPRESS')) suppressFlow()
     else if (text.includes('INTERRUPT')) interruptFlow()
     else if (text.includes('EXIT')) exitFlow()
     else basicFlow()
@@ -485,6 +546,56 @@ describe('claude adapter', () => {
     expect(response3).toMatchObject({ behavior: 'allow' })
     const response4 = responses.find(entry => entry.requestId === 'req-4')?.response
     expect(response4).toMatchObject({ behavior: 'deny' })
+  })
+
+  it('无 session 级建议时只记内存规则，后续同一操作自动放行', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await harness.adapter.send('SCOPES', [])
+
+    const first = await collectUntil(iterator, event => event.type === 'approval')
+    const approval = byType(first, 'approval')[0]
+    expect(approval).toMatchObject({ nativeRef: 'req-scope-1', tool: 'Bash', command: 'echo scope' })
+    await harness.adapter.answer('req-scope-1', 'session')
+
+    // req-scope-2 与 req-scope-1 是同一操作，应在内存里放行，不再发审批事件。
+    const rest = await collectUntil(iterator, event => event.type === 'turn_finished')
+    expect(byType(rest, 'approval')).toHaveLength(0)
+    expect(byType(rest, 'turn_finished')[0]?.state).toBe('completed')
+
+    const entries = await readLog(harness)
+    const responses = entries.filter(entry => entry.kind === 'control_response')
+    const response1 = responses.find(entry => entry.requestId === 'req-scope-1')?.response
+    expect(response1).toMatchObject({ behavior: 'allow' })
+    expect(response1?.['updatedPermissions']).toBeUndefined()
+    expect(responses.some(entry => entry.requestId === 'req-scope-2')).toBe(true)
+  })
+
+  it('suppress_always_allow_rule=true 的请求不提供 session 选项', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await harness.adapter.send('SUPPRESS', [])
+
+    const events = await collectUntil(iterator, event => event.type === 'approval')
+    const approval = byType(events, 'approval')[0]
+    expect(approval).toMatchObject({
+      nativeRef: 'req-suppress',
+      tool: 'Bash',
+      command: 'echo suppress',
+      choices: ['once', 'reject'],
+    })
+    await harness.adapter.answer('req-suppress', 'once')
+    const finished = await collectUntil(iterator, event => event.type === 'turn_finished')
+    expect(byType(finished, 'turn_finished')[0]?.state).toBe('completed')
+
+    const entries = await readLog(harness)
+    const response = entries
+      .filter(entry => entry.kind === 'control_response')
+      .find(entry => entry.requestId === 'req-suppress')?.response
+    expect(response).toMatchObject({ behavior: 'allow' })
+    expect(response?.['updatedPermissions']).toBeUndefined()
   })
 
   it('interrupt 与 setMode 走控制请求，interrupt 结束本轮为 interrupted', async () => {
