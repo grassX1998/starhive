@@ -1,7 +1,153 @@
-import type { ChatAttachment, ChatEngine, ChatMention, ChatMode, ChatSendDelivery, ChatSendV3Input } from '@starhive/protocol'
+import type {
+  ChatAttachment,
+  ChatCatalogResponse,
+  ChatEngine,
+  ChatMention,
+  ChatMode,
+  ChatSendDelivery,
+  ChatSendV3Input,
+} from '@starhive/protocol'
 
 import { CHAT_MODE_LABELS, CHAT_UI } from '../../copy'
 import { isMac } from '../../hooks/useHotkeys'
+
+export type CatalogModelItem = NonNullable<ChatCatalogResponse['models']>[number]
+
+export interface GroupedModelOption {
+  key: string
+  /** 展示给用户的纯模型名（不含尾部 `(High)` 等力度后缀）。 */
+  label: string
+  /** 组内默认选中的模型 id（无分组时就是原始 model.id）。 */
+  defaultModelId: string
+  note?: string
+  contextWindow?: number
+  thinking?: boolean
+  efforts?: readonly string[]
+  variants?: readonly string[]
+  /** 当模型目录把同一模型的不同 effort 拆成多条 `(Low)/(Medium)/(High)/(XHigh)` 时，按规范化 effort 键映射到真实 modelId。 */
+  effortModelIds?: Record<string, string>
+  /** 从低到高排序的分组 effort 列表。 */
+  groupedEfforts?: readonly string[]
+  modelIds: readonly string[]
+}
+
+const EFFORT_SUFFIX_RE = /^(.*?)\s*\((minimal|low|medium|high|xhigh|extra\s*high|max)\)$/i
+
+const EFFORT_ORDER: Record<string, number> = {
+  minimal: 0,
+  low: 1,
+  medium: 2,
+  high: 3,
+  xhigh: 4,
+  max: 5,
+}
+
+export const GROUPED_EFFORT_LABEL: Record<string, string> = {
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'XHigh',
+  max: 'Max',
+}
+
+function normalizeEffortKey(raw: string): string {
+  const lower = raw.trim().toLowerCase().replace(/\s+/g, '')
+  if (lower === 'extrahigh') return 'xhigh'
+  return lower
+}
+
+export function parseModelEffortLabel(label: string): { base: string; effort: string } | null {
+  const match = EFFORT_SUFFIX_RE.exec(label.trim())
+  if (match === null) return null
+  const base = match[1]?.trim() ?? ''
+  const rawEffort = match[2] ?? ''
+  if (base === '' || rawEffort === '') return null
+  return { base, effort: normalizeEffortKey(rawEffort) }
+}
+
+/**
+ * 将后端平铺的 `Model Name (Low/Medium/High/XHigh)` 条目按纯模型名聚合，
+ * 使「模型」与「Effort」可以独立选择；普通模型条目原样透传。
+ */
+export function groupModelCatalog(models: readonly CatalogModelItem[]): {
+  groups: GroupedModelOption[]
+  byModelId: Map<string, { group: GroupedModelOption; effort?: string }>
+} {
+  const groups: GroupedModelOption[] = []
+  const byBase = new Map<string, GroupedModelOption>()
+  const byModelId = new Map<string, { group: GroupedModelOption; effort?: string }>()
+
+  for (const model of models) {
+    const display = model.label ?? model.id
+    const parsed = parseModelEffortLabel(display)
+    if (parsed !== null && (model.efforts?.length ?? 0) === 0 && (model.variants?.length ?? 0) === 0) {
+      let group = byBase.get(parsed.base)
+      if (group === undefined) {
+        group = {
+          key: `group:${parsed.base}`,
+          label: parsed.base,
+          defaultModelId: model.id,
+          ...(model.note === undefined ? {} : { note: model.note }),
+          ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
+          ...(model.thinking === undefined ? {} : { thinking: model.thinking }),
+          effortModelIds: { [parsed.effort]: model.id },
+          groupedEfforts: [parsed.effort],
+          modelIds: [model.id],
+        }
+        byBase.set(parsed.base, group)
+        groups.push(group)
+      } else {
+        const effortMap = group.effortModelIds!
+        if (effortMap[parsed.effort] === undefined) {
+          effortMap[parsed.effort] = model.id
+          group.groupedEfforts = Object.keys(effortMap).sort(
+            (a, b) => (EFFORT_ORDER[a] ?? 99) - (EFFORT_ORDER[b] ?? 99),
+          )
+        }
+        group.modelIds = [...group.modelIds, model.id]
+        if (group.note === undefined && model.note !== undefined) group.note = model.note
+        if (group.contextWindow === undefined && model.contextWindow !== undefined) {
+          group.contextWindow = model.contextWindow
+        }
+      }
+      byModelId.set(model.id, { group, effort: parsed.effort })
+      continue
+    }
+
+    const single: GroupedModelOption = {
+      key: model.id,
+      label: display,
+      defaultModelId: model.id,
+      ...(model.note === undefined ? {} : { note: model.note }),
+      ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
+      ...(model.thinking === undefined ? {} : { thinking: model.thinking }),
+      ...(model.efforts === undefined ? {} : { efforts: model.efforts }),
+      ...(model.variants === undefined ? {} : { variants: model.variants }),
+      modelIds: [model.id],
+    }
+    groups.push(single)
+    byModelId.set(model.id, { group: single })
+  }
+
+  return { groups, byModelId }
+}
+
+/** 切换到目标模型组时，尽量保留当前 effort；否则优先 high → medium → 默认条目。 */
+export function resolveGroupedModelId(
+  group: GroupedModelOption,
+  preferredEffort: string | undefined,
+): string {
+  const map = group.effortModelIds
+  if (map === undefined) return group.defaultModelId
+  if (preferredEffort !== undefined && map[preferredEffort] !== undefined) {
+    return map[preferredEffort]
+  }
+  if (map.high !== undefined) return map.high
+  if (map.medium !== undefined) return map.medium
+  const firstKey = group.groupedEfforts?.[0]
+  return firstKey !== undefined && map[firstKey] !== undefined ? map[firstKey] : group.defaultModelId
+}
 
 export interface ComposerModeOption {
   value: ChatMode
@@ -15,12 +161,14 @@ export interface ComposerSendOptions {
   mentions?: readonly ChatMention[]
 }
 
-export type ComposerPop = 'slash' | 'mention' | 'model' | 'send' | null
+export type ComposerPop = 'slash' | 'mention' | 'model' | 'effort' | 'send' | null
 
 export const EFFORT_LABEL: Record<string, string> = {
+  minimal: '极低',
   low: CHAT_UI.effortLow,
   medium: CHAT_UI.effortMedium,
   high: CHAT_UI.effortHigh,
+  xhigh: '极高',
   max: CHAT_UI.effortMax,
 }
 

@@ -13,6 +13,7 @@ import type {
 } from '@starhive/protocol'
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ClipboardEvent,
@@ -32,13 +33,17 @@ import {
   buildInput,
   EFFORT_LABEL,
   fuzzy,
+  GROUPED_EFFORT_LABEL,
+  groupModelCatalog,
   IMMEDIATE_MODE_ENGINES,
   MOD,
   modeOptions,
   newClientMessageId,
+  resolveGroupedModelId,
   type ComposerModeOption,
   type ComposerPop,
   type ComposerSendOptions,
+  type GroupedModelOption,
 } from './composerUtils'
 import { ContextRing } from './ContextRing'
 
@@ -139,7 +144,13 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
   const currentModelId = modelChoice ?? props.model?.model ?? props.catalog?.current.model
   const currentModel = modelCatalog.find(model => model.id === currentModelId) ?? modelCatalog[0]
   const activeModelId = currentModel?.id
-  const modelTitle = currentModel?.label ?? currentModel?.id ?? props.modelLabel
+  const { groups: modelGroups, byModelId } = useMemo(
+    () => groupModelCatalog(modelCatalog),
+    [modelCatalog],
+  )
+  const activeModelEntry = activeModelId === undefined ? undefined : byModelId.get(activeModelId)
+  const activeGroup = activeModelEntry?.group
+  const modelTitle = activeGroup?.label ?? currentModel?.label ?? currentModel?.id ?? props.modelLabel
   const allowedVariants = currentModel?.variants ?? []
   const allowedEfforts = currentModel?.efforts ?? []
   const modelSupportsThinking = currentModel?.thinking === true
@@ -148,6 +159,30 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
   const activeEffort =
     effort ?? (allowedEfforts.includes(props.model?.effort ?? '') ? props.model?.effort : undefined)
   const activeThinking = thinking ?? props.model?.thinking
+  const groupedEfforts = activeGroup?.groupedEfforts ?? []
+  const groupedEffort = activeModelEntry?.effort
+  const hasGroupedEfforts = groupedEfforts.length > 0
+  const effortIsVariant = !hasGroupedEfforts && allowedEfforts.length === 0 && allowedVariants.length > 0
+  const effortOptions = useMemo(() => {
+    if (hasGroupedEfforts) {
+      return groupedEfforts.map(value => ({ value, label: GROUPED_EFFORT_LABEL[value] ?? value }))
+    }
+    if (allowedEfforts.length > 0) {
+      return allowedEfforts.map(value => ({ value, label: EFFORT_LABEL[value] ?? value }))
+    }
+    if (allowedVariants.length > 0) {
+      return allowedVariants.map(value => ({ value, label: value }))
+    }
+    return []
+  }, [hasGroupedEfforts, groupedEfforts, allowedEfforts, allowedVariants])
+  const activeEffortValue = hasGroupedEfforts
+    ? groupedEffort
+    : allowedEfforts.length > 0
+      ? activeEffort
+      : activeVariant
+  const activeEffortLabel =
+    effortOptions.find(option => option.value === activeEffortValue)?.label ??
+    effortOptions[0]?.label
   const modelRunningHint = props.busy ? CHAT_UI.modelRunningHint : CHAT_UI.modelIdleHint
   const modeHint = props.busy
     ? props.allowRuntimeMode === true
@@ -455,6 +490,26 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
     })
   }
 
+  const pickModelGroup = (group: GroupedModelOption): void => {
+    const targetId = resolveGroupedModelId(group, groupedEffort)
+    pickModel(targetId)
+  }
+
+  const pickEffortOption = (value: string): void => {
+    if (hasGroupedEfforts) {
+      const targetId = activeGroup?.effortModelIds?.[value]
+      if (targetId !== undefined) pickModel(targetId)
+      return
+    }
+    if (allowedEfforts.length > 0) {
+      pickEffort(value)
+      return
+    }
+    if (allowedVariants.length > 0) {
+      pickVariant(value)
+    }
+  }
+
   const placeholder =
     props.readonly === true
       ? CHAT_UI.childReadonlyPlaceholder
@@ -486,24 +541,22 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         engine={props.engine}
         commandMatches={commandMatches}
         mentionMatches={mentionMatches}
-        modelCatalog={modelCatalog}
-        activeModelId={activeModelId}
+        modelGroups={modelGroups}
+        activeGroupKey={activeGroup?.key}
         modelSupportsThinking={modelSupportsThinking}
         activeThinking={activeThinking}
-        allowedEfforts={allowedEfforts}
-        activeEffort={activeEffort}
-        allowedVariants={allowedVariants}
-        activeVariant={activeVariant}
+        effortOptions={effortOptions}
+        activeEffortValue={activeEffortValue}
+        effortIsVariant={effortIsVariant}
         modelRunningHint={modelRunningHint}
         canQueue={canQueue}
         canSteer={canSteer}
         canInterrupt={canInterrupt}
         onApplyPop={applyPop}
         onClosePop={closePop}
-        onPickModel={pickModel}
+        onPickModelGroup={pickModelGroup}
         onToggleThinking={toggleThinking}
-        onPickEffort={pickEffort}
-        onPickVariant={pickVariant}
+        onPickEffortOption={pickEffortOption}
         onDeliver={deliver}
       />
       <div className={`cinput${shell ? ' shell' : ''}`}>
@@ -575,29 +628,43 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
           <Icon name="chev" className="chev" />
         </label>
         {features.has('setModel') && modelTitle !== undefined ? (
-          <button
-            type="button"
-            className="cpill"
-            title={CHAT_UI.modelMenuTitle}
-            aria-label={CHAT_UI.modelMenuTitle}
-            disabled={offline}
-            onClick={() => {
-              setPop(pop === 'model' ? null : 'model')
-              setPopIndex(0)
-            }}
-          >
-            <span>
-              {modelTitle}
-              {props.engine === 'claude'
-                ? modelSupportsThinking && activeThinking === true
-                  ? ` · ${CHAT_UI.modelCapThinking}${allowedEfforts.length > 0 && activeEffort !== undefined ? ` ${EFFORT_LABEL[activeEffort] ?? activeEffort}` : ''}`
-                  : ''
-                : activeVariant !== undefined && activeVariant !== CHAT_UI.modelDefaultVariant
-                  ? ` · ${activeVariant}`
+          <>
+            <button
+              type="button"
+              className="cpill"
+              title={CHAT_UI.modelMenuTitle}
+              aria-label={CHAT_UI.modelMenuTitle}
+              disabled={offline}
+              onClick={() => {
+                setPop(pop === 'model' ? null : 'model')
+                setPopIndex(0)
+              }}
+            >
+              <span>
+                {modelTitle}
+                {props.engine === 'claude' && modelSupportsThinking && activeThinking === true
+                  ? ` · ${CHAT_UI.modelCapThinking}`
                   : ''}
-            </span>
-            <Icon name="chev" className="chev" />
-          </button>
+              </span>
+              <Icon name="chev" className="chev" />
+            </button>
+            {effortOptions.length > 0 && activeEffortLabel !== undefined ? (
+              <button
+                type="button"
+                className="cpill"
+                title={effortIsVariant ? '切换 Variant' : '切换思考力度（Effort）'}
+                aria-label={effortIsVariant ? 'Variant' : '思考力度'}
+                disabled={offline}
+                onClick={() => {
+                  setPop(pop === 'effort' ? null : 'effort')
+                  setPopIndex(0)
+                }}
+              >
+                <span>{activeEffortLabel}</span>
+                <Icon name="chev" className="chev" />
+              </button>
+            ) : null}
+          </>
         ) : props.modelLabel === undefined || props.modelLabel === '' ? null : (
           <span className="cmodel" title={props.modelLabel}>
             {props.modelLabel}
