@@ -1,8 +1,10 @@
-import type { DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
+import type { ChatEngine, ChatSummary, DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 
 import { ApiClient } from './api/client'
 import type { AgentSection } from './components/agent/agentModel'
+import { ChatArchiveConfirmModal } from './components/chat/ChatColumnViews'
+import { engineState, writeLastEngine } from './components/chat/chatCache'
 import { CommandPalette } from './components/CommandPalette'
 import { ContextMenu, type MenuState } from './components/ContextMenu'
 import type { EditorGuard } from './components/editor/EditorWorkspace'
@@ -16,7 +18,7 @@ import { Sidebar } from './components/Sidebar'
 import { StatusBar } from './components/StatusBar'
 import { ToastList } from './components/Toasts'
 import { ConnectionError, type SocketFactory, type UiConnection } from './conn/UiConnection'
-import { AGENT_UI, APP_UI, type ConnectionPhase } from './copy'
+import { AGENT_UI, APP_UI, CHAT_UI, KIND_LABEL, type ConnectionPhase } from './copy'
 import { useAppConnection } from './hooks/useAppConnection'
 import { useAppWorkspaceDerived } from './hooks/useAppWorkspaceDerived'
 import { useDeviceChats } from './hooks/useDeviceChats'
@@ -35,6 +37,7 @@ import {
   writeAgentConfigSection,
   writeProjectHints,
 } from './state/persistence'
+import { parseProjectKey } from './state/projects'
 import {
   initialWorkspaceV2State,
   keyForProject,
@@ -395,12 +398,114 @@ export function App(props: AppProps): ReactNode {
     [],
   )
 
-  const { projectChatsByKey } = useDeviceChats({
+  const { projectChatsByKey, refreshDeviceChats, removeChat } = useDeviceChats({
     connection,
     connectionOpen: state.connection === 'open',
     devices: ws.devices,
     projects: ws.projects,
   })
+  const [archiveConfirm, setArchiveConfirm] = useState<{
+    key: string
+    deviceId: string
+    chat: ChatSummary
+    label: string
+  } | null>(null)
+  const [archivingChat, setArchivingChat] = useState(false)
+
+  const handleCreateProjectChat = useCallback(
+    (key: string, engine: ChatEngine): void => {
+      const conn = connectionRef.current
+      const ref = parseProjectKey(key)
+      if (conn === null || ref === undefined) return
+      const device = wsRef.current.devices.find(item => item.deviceId === ref.deviceId)
+      if (device === undefined || device.status !== 'online') return
+      if (engineState(device, engine) !== 'ready') {
+        showToast(CHAT_UI.engineNotReady)
+        return
+      }
+      void conn
+        .createChat(ref.deviceId, engine, ref.path)
+        .then(result => {
+          writeLastEngine(engine)
+          activateProject(key)
+          patchProject(key, {
+            activeChatId: result.chatId,
+            activeChatTerminal: null,
+            layout: { chatCollapsed: false },
+          })
+          refreshDeviceChats(ref.deviceId)
+        })
+        .catch(() => showToast(CHAT_UI.createFailed))
+    },
+    [activateProject, connectionRef, patchProject, refreshDeviceChats, showToast, wsRef],
+  )
+
+  const handleCreateProjectTerminal = useCallback(
+    (key: string, kind: SessionKind): void => {
+      const ref = parseProjectKey(key)
+      if (ref === undefined) return
+      activateProject(key)
+      void ops.createProjectShell(ref.deviceId, ref.path, kind, key)
+    },
+    [activateProject, ops],
+  )
+
+  const performArchiveChat = useCallback(
+    async (key: string, deviceId: string, chat: ChatSummary): Promise<void> => {
+      const conn = connectionRef.current
+      if (conn === null) return
+      if (chat.closedAt === undefined) {
+        try {
+          await conn.closeChat(deviceId, chat.chatId)
+        } catch {
+          showToast(CHAT_UI.closeChatFailed)
+          return
+        }
+      }
+      try {
+        await conn.chatArchive(deviceId, chat.chatId, true)
+      } catch {
+        showToast(CHAT_UI.historyArchiveFailed)
+        return
+      }
+      removeChat(deviceId, chat.chatId)
+      const currentActive = wsRef.current.workspaces[key]?.activeChatId
+      if (currentActive === chat.chatId) {
+        const remaining = (projectChatsByKey[key] ?? []).filter(
+          item => item.chatId !== chat.chatId && item.archived !== true,
+        )
+        patchProject(key, { activeChatId: remaining[0]?.chatId ?? null })
+      }
+      refreshDeviceChats(deviceId)
+    },
+    [connectionRef, patchProject, projectChatsByKey, refreshDeviceChats, removeChat, showToast, wsRef],
+  )
+
+  const handleArchiveProjectChat = useCallback(
+    (key: string, chat: ChatSummary): void => {
+      const ref = parseProjectKey(key)
+      if (ref === undefined) return
+      const label = chat.title ?? KIND_LABEL[chat.engine]
+      if (chat.closedAt === undefined && (chat.turnState === 'running' || chat.pendingApprovals > 0)) {
+        setArchiveConfirm({ key, deviceId: ref.deviceId, chat, label })
+        return
+      }
+      void performArchiveChat(key, ref.deviceId, chat)
+    },
+    [performArchiveChat],
+  )
+
+  const confirmArchiveChat = useCallback(async (): Promise<void> => {
+    const target = archiveConfirm
+    if (target === null || archivingChat) return
+    setArchivingChat(true)
+    try {
+      await performArchiveChat(target.key, target.deviceId, target.chat)
+      setArchiveConfirm(null)
+    } finally {
+      setArchivingChat(false)
+    }
+  }, [archiveConfirm, archivingChat, performArchiveChat])
 
   const {
     showAgentConfig,
@@ -521,6 +626,9 @@ export function App(props: AppProps): ReactNode {
               layout: { chatCollapsed: false },
             })
           }}
+          onCreateProjectChat={handleCreateProjectChat}
+          onCreateProjectTerminal={handleCreateProjectTerminal}
+          onArchiveProjectChat={handleArchiveProjectChat}
           onActivateLoose={activateLoose}
           onOpenFolder={deviceId => openFolderDialog(deviceId)}
           onAddProject={(deviceId, path) => ops.addProject(deviceId, path)}
@@ -656,6 +764,17 @@ export function App(props: AppProps): ReactNode {
         onOpenAgentConfig={openAgentConfig}
         onEndSession={ops.endSession}
       />
+
+      {archiveConfirm === null ? null : (
+        <ChatArchiveConfirmModal
+          label={archiveConfirm.label}
+          archiving={archivingChat}
+          onCancel={() => setArchiveConfirm(null)}
+          onConfirm={() => {
+            void confirmArchiveChat()
+          }}
+        />
+      )}
 
       <ToastList toasts={state.toasts} onDismiss={id => dispatch({ type: 'dismiss-toast', id })} />
     </>

@@ -33,6 +33,8 @@ export function useDeviceChats(options: {
 }): {
   chatsByDevice: Record<string, ChatSummary[]>
   projectChatsByKey: Record<string, ChatSummary[]>
+  refreshDeviceChats: (deviceId: string) => void
+  removeChat: (deviceId: string, chatId: string) => void
 } {
   const { connection, connectionOpen, devices, projects } = options
   const [chatsByDevice, setChatsByDevice] = useState<Record<string, ChatSummary[]>>({})
@@ -186,5 +188,21 @@ export function useDeviceChats(options: {
     return result
   }, [chatsByDevice, devices, projects])
 
-  return { chatsByDevice, projectChatsByKey }
+  const refreshDeviceChats = useCallback(
+    (deviceId: string): void => {
+      void fetchDeviceChats(deviceId)
+    },
+    [fetchDeviceChats],
+  )
+
+  const removeChat = useCallback((deviceId: string, chatId: string): void => {
+    setChatsByDevice(current => {
+      const list = current[deviceId]
+      if (list === undefined) return current
+      const next = list.filter(item => item.chatId !== chatId)
+      return next.length === list.length ? current : { ...current, [deviceId]: next }
+    })
+  }, [])
+
+  return { chatsByDevice, projectChatsByKey, refreshDeviceChats, removeChat }
 }

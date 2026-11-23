@@ -298,4 +298,80 @@ describe('Sidebar：设备 → 项目', () => {
     fireEvent.click(screen.getByText('终端').closest('.row') as HTMLElement)
     expect(onActivateProjectTerminal).toHaveBeenCalledWith(key, termSession)
   })
+
+  it('打开其他项目不自动折叠已展开项目，且支持项目加号新建与会话行归档', () => {
+    window.localStorage.removeItem('starhive.v2.projectOpen')
+    const device = makeDevice({
+      deviceId: 'd-1',
+      hostname: 'alpha',
+      caps: ['fs', 'git', 'chat'],
+      tools: { claude: true, codex: true, opencode: true, agy: true },
+      engines: {
+        claude: { status: 'ready' },
+        codex: { status: 'ready' },
+        opencode: { status: 'ready' },
+        agy: { status: 'ready', activeVersion: '1.5.14' },
+      },
+    })
+    const k1 = projectKey('d-1', '/home/alpha/work/starhive')
+    const k2 = projectKey('d-1', '/home/alpha/work/glu_exec')
+    const chat1 = {
+      chatId: 'starhive0001',
+      engine: 'agy' as const,
+      cwd: '/home/alpha/work/starhive',
+      mode: 'default',
+      title: '会话一',
+      turnState: 'idle' as const,
+      pendingApprovals: 0,
+      createdAt: '2026-11-23T06:00:00Z',
+      updatedAt: '2026-11-23T06:10:00Z',
+      lastSeq: 2,
+    }
+    const chat2 = {
+      chatId: 'gluexec00001',
+      engine: 'claude' as const,
+      cwd: '/home/alpha/work/glu_exec',
+      mode: 'default',
+      title: '会话二',
+      turnState: 'idle' as const,
+      pendingApprovals: 0,
+      createdAt: '2026-11-23T06:00:00Z',
+      updatedAt: '2026-11-23T06:09:00Z',
+      lastSeq: 1,
+    }
+    const onCreateProjectChat = vi.fn()
+    const onArchiveProjectChat = vi.fn()
+    const baseProps = makeProps(device, {
+      active: { type: 'project', key: k1 },
+      groups: [
+        makeGroups(device, {
+          groups: [
+            { key: k1, path: '/home/alpha/work/starhive', project: makeProject('d-1', '/home/alpha/work/starhive'), sessions: [] },
+            { key: k2, path: '/home/alpha/work/glu_exec', project: makeProject('d-1', '/home/alpha/work/glu_exec'), sessions: [] },
+          ],
+        }),
+      ],
+      projectChats: { [k1]: [chat1], [k2]: [chat2] },
+      onCreateProjectChat,
+      onArchiveProjectChat,
+    })
+
+    const { rerender } = render(<Sidebar {...baseProps} />)
+    expect(screen.getByText('会话一')).toBeInTheDocument()
+
+    // 打开第二个项目后，第一个项目保持展开不自动折叠。
+    fireEvent.click(screen.getByText('glu_exec'))
+    rerender(<Sidebar {...baseProps} active={{ type: 'project', key: k2 }} />)
+    expect(screen.getByText('会话一')).toBeInTheDocument()
+    expect(screen.getByText('会话二')).toBeInTheDocument()
+
+    // 项目行加号打开引擎菜单并创建会话。
+    fireEvent.click(screen.getByRole('button', { name: '在 starhive 中新建对话' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Antigravity' }))
+    expect(onCreateProjectChat).toHaveBeenCalledWith(k1, 'agy')
+
+    // 会话行归档按钮触发归档且不冒泡切换。
+    fireEvent.click(screen.getByRole('button', { name: '归档 会话一' }))
+    expect(onArchiveProjectChat).toHaveBeenCalledWith(k1, chat1)
+  })
 })
