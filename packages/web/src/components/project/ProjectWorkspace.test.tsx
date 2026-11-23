@@ -137,12 +137,12 @@ describe('ProjectWorkspace：布局与折叠', () => {
     fireEvent.pointerDown(splitter, { clientX: 400 })
     fireEvent.pointerMove(window, { clientX: 460 })
     fireEvent.pointerUp(window)
-    expect(props.onPatch).toHaveBeenCalledWith({ layout: { chatWidth: 420 } })
+    expect(props.onPatch).toHaveBeenCalledWith({ layout: { chatWidth: 580 } })
 
     fireEvent.pointerDown(splitter, { clientX: 400 })
     fireEvent.pointerMove(window, { clientX: 900 })
     fireEvent.pointerUp(window)
-    expect(props.onPatch).toHaveBeenCalledWith({ layout: { chatWidth: 560 } })
+    expect(props.onPatch).toHaveBeenCalledWith({ layout: { chatWidth: 820 } })
   })
 
   it('视口 <760 时切成对话/文件/终端单列切换', () => {

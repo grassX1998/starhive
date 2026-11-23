@@ -179,7 +179,14 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
             : undefined
     const bannerTone = workspace.localReason === 'device-deleted' ? 'err' : 'warn'
 
-    const chatWidth = layout.chatWidth
+    const maxChatWidth =
+      mainWidth > 0
+        ? Math.max(
+            WORKSPACE_LIMITS.chatWidth.min,
+            Math.min(WORKSPACE_LIMITS.chatWidth.max, mainWidth - 260),
+          )
+        : WORKSPACE_LIMITS.chatWidth.max
+    const chatWidth = Math.min(layout.chatWidth, maxChatWidth)
     const treeWidth = layout.treeWidth
     const shellHeight = layout.shellHeight
 
@@ -249,7 +256,7 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
               orientation="vertical"
               value={chatWidth}
               min={WORKSPACE_LIMITS.chatWidth.min}
-              max={WORKSPACE_LIMITS.chatWidth.max}
+              max={maxChatWidth}
               onChange={width => setLayout({ chatWidth: width })}
               label="调整对话列宽度"
             />

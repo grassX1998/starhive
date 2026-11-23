@@ -8,6 +8,7 @@
   background: var(--card);
   box-shadow: 0 4px 16px rgba(20, 20, 28, 0.06);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 10px 12px;
   font-size: 12.5px;
@@ -102,6 +103,7 @@
 }
 .copts {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
 }
 .copt {
@@ -565,6 +567,7 @@
   margin: 4px 0;
   padding-left: 18px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
 }
 

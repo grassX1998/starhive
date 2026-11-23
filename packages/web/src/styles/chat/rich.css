@@ -201,9 +201,11 @@ button.creason-h:hover {
   border: 1px solid var(--line);
   color: var(--muted);
   white-space: nowrap;
+  flex: none;
 }
 .ctool-kind {
   color: var(--muted);
+  flex: none;
 }
 .ctool .cterm,
 .ctool-body .cterm {
@@ -225,21 +227,28 @@ button.creason-h:hover {
 }
 .ctool-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
+  min-width: 0;
 }
 .ctool-li-wrap {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
+  min-width: 0;
 }
 .ctool-li {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
   min-height: 22px;
   color: var(--text);
 }
 .ctool-li-btn {
   width: 100%;
+  min-width: 0;
   padding: 2px 4px;
   border: 0;
   border-radius: 5px;
@@ -257,10 +266,16 @@ button.creason-h:hover {
   width: 13px;
   height: 13px;
 }
+.ctool-li .chev,
+.ctool-li .cdiff-stat {
+  flex: none;
+}
 .ctool-li-detail {
   padding: 2px 0 4px 20px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
+  min-width: 0;
 }
 .ctool-li .p {
   flex: 1;

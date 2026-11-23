@@ -83,7 +83,7 @@ export interface WorkspacePatch {
 }
 
 export const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayout = {
-  chatWidth: 360,
+  chatWidth: 520,
   chatCollapsed: false,
   treeWidth: 236,
   treeCollapsed: false,
@@ -92,7 +92,7 @@ export const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayout = {
 }
 
 export const WORKSPACE_LIMITS = {
-  chatWidth: { min: 300, max: 560 },
+  chatWidth: { min: 300, max: 820 },
   treeWidth: { min: 180, max: 360 },
   shellHeight: { min: 120, max: 2000 },
 } as const
