@@ -5,7 +5,6 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
-  readFileSync,
   rmSync,
   statSync,
 } from 'node:fs'
@@ -13,7 +12,6 @@ import { cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import {
-  atomicWriteFile,
   currentLink,
   getCurrentRef,
   prepareSwitch,
@@ -27,26 +25,16 @@ import {
 } from '@starhive/launcher/txn'
 import {
   extractTarGzStrict,
-  fingerprintPublicKey,
   ReleaseError,
   verifyArtifact,
-  verifyManifest,
 } from '@starhive/release'
 import {
   ANY_PLATFORM,
-  artifactKindOfName,
-  artifactManifestSchema,
   DEFAULT_ARTIFACT_PLATFORM,
-  isArtifactPlatform,
   normalizePlatform,
-  platformMatches,
   PROTOCOL_VERSION,
-  type ArtifactInfo,
   type ArtifactKind,
-  type ArtifactManifest,
-  type ArtifactPlatform,
   type DevicePlatform,
-  type ErrorCode,
   type UpdateAvailable,
   type UpdateReceipt,
   type UpdateRecord,
@@ -54,8 +42,45 @@ import {
 } from '@starhive/protocol'
 
 import type { BrokerHub } from './brokerHub.js'
+import {
+  HUB_ARTIFACT_KINDS,
+  ReleasesError,
+  artifactDirFor,
+  artifactInfo,
+  artifactKindOf,
+  artifactMatches,
+  artifactsDir,
+  assertSafePlatform,
+  assertSafeVersion,
+  hostArtifactPlatform,
+  platformArtifactsDir,
+  readArtifactMeta,
+  verifiedArtifactPin,
+  type HubArtifactKind,
+  type StoredArtifact,
+  type VerifiedInstallPin,
+} from './releases/paths.js'
+import { addTrustedKey, readCurrentVersion, readTrustedKeys, type TrustedKey } from './releases/trust.js'
 import type { Store, UpdateRow } from './store.js'
 import { nowIso, type Clock, type Logger } from './types.js'
+
+export {
+  HUB_ARTIFACT_KINDS,
+  ReleasesError,
+  addTrustedKey,
+  artifactInfo,
+  artifactKindOf,
+  assertSafePlatform,
+  assertSafeVersion,
+  hostArtifactPlatform,
+  readCurrentVersion,
+  readTrustedKeys,
+  verifiedArtifactPin,
+  type HubArtifactKind,
+  type StoredArtifact,
+  type TrustedKey,
+  type VerifiedInstallPin,
+}
 
 export const DEFAULT_UPDATE_TIMEOUTS = {
   /** broker 离线超过该时长仍未对账 → unknown。 */
@@ -75,261 +100,6 @@ export interface UpdateTimeouts {
   gatewayConfirmPollMs: number
   gatewayConfirmTimeoutMs: number
   snapshotKeep: number
-}
-
-export interface TrustedKey {
-  publicKeyPem: string
-  fingerprint: string
-  addedAt: string
-}
-
-/** 安装脚本代验数据：生成脚本时现场验签 manifest 得到的版本与 tgz 摘要。 */
-export interface VerifiedInstallPin {
-  version: string
-  sha256: string
-}
-
-interface TrustFile {
-  keys: TrustedKey[]
-}
-
-/** 制品仓库接受 gateway/broker/runtime/launcher 四类安装制品。 */
-export const HUB_ARTIFACT_KINDS = ['gateway', 'broker', 'runtime', 'launcher'] as const
-
-export type HubArtifactKind = (typeof HUB_ARTIFACT_KINDS)[number]
-
-export interface StoredArtifact extends ArtifactManifest {
-  kind: HubArtifactKind
-  signerFingerprint: string
-  uploadedAt: string
-  sizeBytes: number
-  /** 旧布局：`<root>/state/artifacts/<name>-<version>`；非 linux-x64：`<root>/state/artifacts/platforms/<platform>/<name>-<version>`。 */
-  dir: string
-  tgzPath: string
-  manifestPath: string
-  signaturePath: string
-}
-
-export class ReleasesError extends Error {
-  readonly code: ErrorCode
-
-  constructor(code: ErrorCode, message: string) {
-    super(message)
-    this.name = 'ReleasesError'
-    this.code = code
-  }
-}
-
-/** 对外 DTO（不含本地路径）。 */
-export function artifactInfo(artifact: StoredArtifact): ArtifactInfo {
-  const kind: ArtifactKind = artifact.kind
-  return {
-    name: artifact.name,
-    kind,
-    version: artifact.version,
-    protocol: artifact.protocol,
-    sha256: artifact.sha256,
-    signerFingerprint: artifact.signerFingerprint,
-    uploadedAt: artifact.uploadedAt,
-    sizeBytes: artifact.sizeBytes,
-    platform: artifact.platform,
-  }
-}
-
-function trustPath(root: string): string {
-  return join(stateDir(root), 'trust.json')
-}
-
-function artifactsDir(root: string): string {
-  return join(stateDir(root), 'artifacts')
-}
-
-/**
- * 非 linux-x64 制品的存储根。旧版 gateway 只扫描 `state/artifacts` 的直接子目录并读取
- * 其中的 meta.json，因此回退到 N-1 时看不到这个目录下的制品。
- */
-function platformArtifactsDir(root: string): string {
-  return join(artifactsDir(root), 'platforms')
-}
-
-function platformDirName(platform: string): string {
-  return platform
-}
-
-/** manifest.name 归一化为制品 kind；runtime/launcher 也作为签名制品管理。 */
-export function artifactKindOf(name: string): HubArtifactKind | undefined {
-  return artifactKindOfName(name)
-}
-
-/** 新制品按 manifest.platform 落盘：linux-x64 保持旧布局，其余进旧 gateway 扫描不到的子目录。 */
-function artifactDirFor(root: string, manifest: ArtifactManifest): string {
-  const name = `${safeDirectoryName(manifest.name)}-${manifest.version}`
-  if (manifest.platform === DEFAULT_ARTIFACT_PLATFORM) return join(artifactsDir(root), name)
-  return join(platformArtifactsDir(root), platformDirName(manifest.platform), name)
-}
-
-/** 平台标识会拼进目录名，只接受受控取值。 */
-export function assertSafePlatform(platform: string): asserts platform is ArtifactPlatform {
-  if (!isArtifactPlatform(platform)) {
-    throw new ReleasesError(
-      'BAD_REQUEST',
-      `unsupported artifact platform: ${JSON.stringify(platform)}`,
-    )
-  }
-}
-
-/** gateway 自升级只看 hub 自身平台。 */
-export function hostArtifactPlatform(): DevicePlatform {
-  return normalizePlatform(process.platform, process.arch) ?? DEFAULT_ARTIFACT_PLATFORM
-}
-
-/** launcher 是纯 JS，制品可为 any；其他制品种类不允许 any。 */
-function artifactMatches(
-  kind: HubArtifactKind,
-  artifactPlatform: string,
-  devicePlatform: string | undefined,
-): boolean {
-  return platformMatches(artifactPlatform, devicePlatform, { allowAny: kind === 'launcher' })
-}
-
-function safeDirectoryName(name: string): string {
-  return name.replace(/^@/, '').replace(/[/\\]/g, '-')
-}
-
-/** 版本号会拼进目录名，必须是单个安全路径段。 */
-export function assertSafeVersion(version: string): void {
-  if (
-    version === '' ||
-    version === '.' ||
-    version === '..' ||
-    /[/\\\0]/.test(version) ||
-    version.length > 128
-  ) {
-    throw new ReleasesError('BAD_REQUEST', `unsafe artifact version: ${JSON.stringify(version)}`)
-  }
-}
-
-export function readTrustedKeys(root: string): TrustedKey[] {
-  let raw: string
-  try {
-    raw = readFileSync(trustPath(root), 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
-    throw error
-  }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw) as unknown
-  } catch {
-    return []
-  }
-  if (typeof parsed !== 'object' || parsed === null) return []
-  const keys = (parsed as Partial<TrustFile>).keys
-  if (!Array.isArray(keys)) return []
-  return keys.filter(
-    (key): key is TrustedKey =>
-      typeof key === 'object' &&
-      key !== null &&
-      typeof (key as TrustedKey).publicKeyPem === 'string' &&
-      typeof (key as TrustedKey).fingerprint === 'string',
-  )
-}
-
-/** 安装受信公钥（幂等）。仅接受 ed25519 公钥 PEM。 */
-export function addTrustedKey(root: string, publicKeyPem: string): TrustedKey {
-  const fingerprint = fingerprintPublicKey(publicKeyPem)
-  const existing = readTrustedKeys(root)
-  const found = existing.find(key => key.fingerprint === fingerprint)
-  if (found !== undefined) return found
-  const key: TrustedKey = {
-    publicKeyPem,
-    fingerprint,
-    addedAt: new Date().toISOString(),
-  }
-  const next: TrustFile = { keys: [...existing, key] }
-  mkdirSync(stateDir(root), { recursive: true, mode: 0o700 })
-  atomicWriteFile(trustPath(root), `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
-  return key
-}
-
-/** 当前 gateway 版本：优先构建注入，否则读 `<root>/current/manifest.json`，最后退到包版本。 */
-export function readCurrentVersion(root: string): string {
-  const injected = process.env.STARHIVE_GATEWAY_VERSION
-  if (injected !== undefined && injected.length > 0) return injected
-  try {
-    const manifest = artifactManifestSchema.safeParse(
-      JSON.parse(readFileSync(join(currentLink(root), 'manifest.json'), 'utf8')) as unknown,
-    )
-    if (manifest.success) return manifest.data.version
-  } catch {
-    // 没有 current/manifest.json 时退回包版本。
-  }
-  try {
-    // src 与 lib 都位于 packages/gateway/ 下一层；发布制品内找不到时退回占位版本。
-    const raw = readFileSync(new URL('../package.json', import.meta.url), 'utf8')
-    const parsed = JSON.parse(raw) as { version?: unknown }
-    if (typeof parsed.version === 'string' && parsed.version.length > 0) return parsed.version
-  } catch {
-    // 裸进程以外（发布制品）由 current/manifest.json 提供版本。
-  }
-  return '0.0.0'
-}
-
-function readArtifactMeta(dir: string): StoredArtifact | undefined {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8')) as unknown
-  } catch {
-    return undefined
-  }
-  if (typeof parsed !== 'object' || parsed === null) return undefined
-  const meta = parsed as Record<string, unknown>
-  const manifest = artifactManifestSchema.safeParse(meta.manifest)
-  if (!manifest.success) return undefined
-  const kind = artifactKindOf(manifest.data.name)
-  if (kind === undefined) return undefined
-  return {
-    ...manifest.data,
-    kind,
-    signerFingerprint: String(meta.signerFingerprint ?? ''),
-    uploadedAt: String(meta.uploadedAt ?? ''),
-    sizeBytes: Number(meta.sizeBytes ?? 0),
-    dir,
-    tgzPath: join(dir, 'artifact.tgz'),
-    manifestPath: join(dir, 'manifest.json'),
-    signaturePath: join(dir, 'manifest.sig'),
-  }
-}
-
-/**
- * 安装脚本代验用只读查询：读取磁盘上的原始 manifest.json + manifest.sig 现场验签，
- * 不信任可变的 meta.json。只有当验签通过的 manifest 与制品元数据完全一致时才返回
- * 钉扎值，避免 meta 被改后把设备引到另一份制品。
- */
-export function verifiedArtifactPin(
-  artifact: StoredArtifact,
-  trustedKeys: readonly string[],
-): VerifiedInstallPin | undefined {
-  let manifestBytes: Buffer
-  let signature: string
-  try {
-    manifestBytes = readFileSync(artifact.manifestPath)
-    signature = readFileSync(artifact.signaturePath, 'utf8')
-  } catch {
-    return undefined
-  }
-  const verified = verifyManifest(manifestBytes, signature, trustedKeys)
-  if (!verified.ok) return undefined
-  const manifest = verified.manifest
-  if (
-    manifest.name !== artifact.name ||
-    manifest.version !== artifact.version ||
-    manifest.platform !== artifact.platform ||
-    manifest.sha256 !== artifact.sha256
-  ) {
-    return undefined
-  }
-  return { version: manifest.version, sha256: manifest.sha256 }
 }
 
 function toUpdateRecord(row: UpdateRow): UpdateRecord {  const record: UpdateRecord = {

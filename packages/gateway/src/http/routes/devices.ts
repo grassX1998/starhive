@@ -1,0 +1,324 @@
+import { randomUUID } from 'node:crypto'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+
+import {
+  createProjectResponseSchema,
+  createSessionRequestSchema,
+  createSessionResponseSchema,
+  deleteProjectResponseSchema,
+  deviceEnginesResponseSchema,
+  deviceListQuerySchema,
+  deviceListResponseSchema,
+  engineEnsureRequestSchema,
+  engineEnsureResponseSchema,
+  enginePolicyUpdateRequestSchema,
+  enginePolicyUpdateResponseSchema,
+  execRequestSchema,
+  execResponseSchema,
+  FEATURE_HEADER,
+  formatIssues,
+  hasEnginesV2,
+  isManagedEngine,
+  killExecResponseSchema,
+  killSessionResponseSchema,
+  listSessionsResponseSchema,
+  parseFeatureHeader,
+  projectDeviceEnginesResponseWithoutSystemEngines,
+  projectDeviceSummaryWithoutSystemEngines,
+  projectLegacyDeviceSummary,
+  projectListResponseSchema,
+  projectRequestSchema,
+  projectSessionsWithoutSystemEngines,
+  removeDeviceResponseSchema,
+  type DeviceSummary,
+} from '@starhive/protocol'
+
+import type { Auth } from '../../auth.js'
+import type { BrokerHub } from '../../brokerHub.js'
+import type { EngineService } from '../../engineService.js'
+import type { NetService } from '../../net.js'
+import { normalizeProjectPath, projectDto, projectDtos } from '../../projects.js'
+import type { Store } from '../../store.js'
+import type { Clock, Logger } from '../../types.js'
+import type { UiHub } from '../../uiHub.js'
+import {
+  HttpError,
+  assertDto,
+  decodeParam,
+  ensureMethod,
+  headerValue,
+  parsePayload,
+  readJsonBody,
+  requireAdmin,
+  restHasEnginesV2,
+  sendJson,
+} from '../helpers.js'
+
+export interface DeviceRouteDeps {
+  auth: Auth
+  store: Store
+  brokerHub: BrokerHub
+  uiHub: UiHub
+  engines: EngineService
+  net?: NetService
+  logger: Logger
+  clock: Clock
+}
+
+/**
+ * 处理 `/api/devices*` 与 `/api/projects` 路由；命中返回 `true`。
+ */
+export async function handleDeviceRoutes(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  method: string,
+  deps: DeviceRouteDeps,
+): Promise<boolean> {
+  const pathname = url.pathname
+
+  if (pathname === '/api/devices') {
+    ensureMethod(method, ['GET'])
+    requireAdmin(req, deps.auth)
+    const query: Record<string, string> = {}
+    for (const [key, value] of url.searchParams) {
+      if (key in query) {
+        throw new HttpError(400, 'BAD_REQUEST', `duplicate query parameter: ${key}`)
+      }
+      query[key] = value
+    }
+    const parsedQuery = deviceListQuerySchema.safeParse(query)
+    if (!parsedQuery.success) {
+      throw new HttpError(400, 'BAD_REQUEST', formatIssues(parsedQuery.error))
+    }
+    let devices = deps.brokerHub.listSummaries()
+    if (parsedQuery.data.status !== undefined) {
+      devices = devices.filter(device => device.status === parsedQuery.data.status)
+    }
+    // B2：REST 新字段仅在请求头声明 engines.v1 时返回（旧 Web 不认识 engines）。
+    const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
+    if (!restFeatures.includes('engines.v1')) {
+      devices = devices.map(projectLegacyDeviceSummary) as unknown as DeviceSummary[]
+    } else if (!hasEnginesV2(restFeatures)) {
+      // A4：未声明 engines.v2 的 Web 不认识系统引擎 agy。
+      devices = devices.map(projectDeviceSummaryWithoutSystemEngines)
+    }
+    const payload = { devices }
+    assertDto(deviceListResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  if (pathname === '/api/projects') {
+    ensureMethod(method, ['GET', 'POST', 'DELETE'])
+    requireAdmin(req, deps.auth)
+    if (method === 'GET') {
+      const payload = { projects: projectDtos(deps.store.listProjects()) }
+      assertDto(projectListResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return true
+    }
+    const body = parsePayload(projectRequestSchema, await readJsonBody(req))
+    const path = normalizeProjectPath(body.path)
+    if (method === 'POST') {
+      if (deps.store.getDevice(body.deviceId) === undefined) {
+        throw new HttpError(404, 'NOT_FOUND', `unknown device ${body.deviceId}`)
+      }
+      // 幂等：已存在时 addProject 返回原记录（addedAt 不变）。
+      const project = projectDto(deps.store.addProject(body.deviceId, path, deps.clock()))
+      deps.uiHub.projectsChanged(projectDtos(deps.store.listProjects()))
+      const payload = { project }
+      assertDto(createProjectResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return true
+    }
+    // 只解除项目归属，不碰会话/对话；不存在也返回 ok。
+    deps.store.deleteProject(body.deviceId, path)
+    deps.uiHub.projectsChanged(projectDtos(deps.store.listProjects()))
+    const payload = { ok: true as const }
+    assertDto(deleteProjectResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  const deviceMatch = /^\/api\/devices\/([^/]+)$/.exec(pathname)
+  if (deviceMatch !== null) {
+    ensureMethod(method, ['DELETE'])
+    requireAdmin(req, deps.auth)
+    const deviceId = decodeParam(deviceMatch[1] as string)
+    if (!deps.store.deleteDevice(deviceId)) {
+      throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+    }
+    deps.brokerHub.removeDevice(deviceId)
+    deps.uiHub.deviceRemoved(deviceId)
+    deps.uiHub.projectsChanged(projectDtos(deps.store.listProjects()))
+    if (deps.net !== undefined) {
+      void deps.net.removeDeviceNode(deviceId).catch(error => {
+        deps.logger.warn(`tailnet node cleanup failed for device ${deviceId}: ${String(error)}`)
+      })
+    }
+    const payload = { removed: true as const }
+    assertDto(removeDeviceResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  const execMatch = /^\/api\/devices\/([^/]+)\/exec$/.exec(pathname)
+  if (execMatch !== null) {
+    ensureMethod(method, ['POST'])
+    requireAdmin(req, deps.auth)
+    const deviceId = decodeParam(execMatch[1] as string)
+    if (deps.store.getDevice(deviceId) === undefined) {
+      throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+    }
+    const body = parsePayload(execRequestSchema, await readJsonBody(req))
+    if (!deps.brokerHub.isOnline(deviceId)) {
+      throw new HttpError(409, 'BROKER_DISCONNECTED', `device ${deviceId} is offline`)
+    }
+    const execId = randomUUID()
+    await deps.brokerHub.startExec(deviceId, execId, { execId, ...body })
+    const payload = { execId }
+    assertDto(execResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  const execKillMatch = /^\/api\/devices\/([^/]+)\/exec\/([^/]+)\/kill$/.exec(pathname)
+  if (execKillMatch !== null) {
+    ensureMethod(method, ['POST'])
+    requireAdmin(req, deps.auth)
+    const deviceId = decodeParam(execKillMatch[1] as string)
+    const execId = decodeParam(execKillMatch[2] as string)
+    if (deps.store.getDevice(deviceId) === undefined) {
+      throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+    }
+    if (!deps.brokerHub.isOnline(deviceId)) {
+      throw new HttpError(409, 'BROKER_DISCONNECTED', `device ${deviceId} is offline`)
+    }
+    if (!deps.brokerHub.hasActiveExec(deviceId, execId)) {
+      throw new HttpError(404, 'NOT_FOUND', `exec ${execId} is not running on ${deviceId}`)
+    }
+    await deps.brokerHub.request(deviceId, 'exec.kill', { execId })
+    const payload = { ok: true as const }
+    assertDto(killExecResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  const enginePolicyMatch = /^\/api\/devices\/([^/]+)\/engines\/policy$/.exec(pathname)
+  if (enginePolicyMatch !== null) {
+    ensureMethod(method, ['PUT'])
+    requireAdmin(req, deps.auth)
+    const deviceId = decodeParam(enginePolicyMatch[1] as string)
+    if (deps.store.getDevice(deviceId) === undefined) {
+      throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+    }
+    const body = parsePayload(enginePolicyUpdateRequestSchema, await readJsonBody(req))
+    const payload = deps.engines.setPolicy(deviceId, body.policy)
+    assertDto(enginePolicyUpdateResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  const engineEnsureMatch = /^\/api\/devices\/([^/]+)\/engines\/([^/]+)\/ensure$/.exec(pathname)
+  if (engineEnsureMatch !== null) {
+    ensureMethod(method, ['POST'])
+    requireAdmin(req, deps.auth)
+    const deviceId = decodeParam(engineEnsureMatch[1] as string)
+    const engine = decodeParam(engineEnsureMatch[2] as string)
+    if (deps.store.getDevice(deviceId) === undefined) {
+      throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+    }
+    // 只有托管引擎可安装；系统引擎（agy）由设备自管（A1）。
+    if (!isManagedEngine(engine)) {
+      throw new HttpError(404, 'NOT_FOUND', `unknown engine ${engine}`)
+    }
+    parsePayload(engineEnsureRequestSchema, (await readJsonBody(req)) ?? {})
+    const payload = await deps.engines.ensure(deviceId, engine)
+    assertDto(engineEnsureResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  const deviceEnginesMatch = /^\/api\/devices\/([^/]+)\/engines$/.exec(pathname)
+  if (deviceEnginesMatch !== null) {
+    ensureMethod(method, ['GET'])
+    requireAdmin(req, deps.auth)
+    const deviceId = decodeParam(deviceEnginesMatch[1] as string)
+    if (deps.store.getDevice(deviceId) === undefined) {
+      throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+    }
+    const full = deps.engines.getResponse(deviceId)
+    // A4：未声明 engines.v2 的 Web 看不到系统引擎 agy。
+    const payload = restHasEnginesV2(req)
+      ? full
+      : projectDeviceEnginesResponseWithoutSystemEngines(full)
+    assertDto(deviceEnginesResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  const sessionsMatch = /^\/api\/devices\/([^/]+)\/sessions$/.exec(pathname)
+  if (sessionsMatch !== null) {
+    ensureMethod(method, ['GET', 'POST'])
+    requireAdmin(req, deps.auth)
+    const deviceId = decodeParam(sessionsMatch[1] as string)
+    if (deps.store.getDevice(deviceId) === undefined) {
+      throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+    }
+    if (!deps.brokerHub.isOnline(deviceId)) {
+      throw new HttpError(409, 'BROKER_DISCONNECTED', `device ${deviceId} is offline`)
+    }
+    if (method === 'GET') {
+      const result = await deps.brokerHub.request(deviceId, 'session.list', {})
+      const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
+      const sessions = hasEnginesV2(restFeatures)
+        ? result.sessions
+        : projectSessionsWithoutSystemEngines(result.sessions)
+      const payload = { sessions }
+      assertDto(listSessionsResponseSchema, payload)
+      sendJson(res, 200, payload)
+      return true
+    }
+    const body = parsePayload(createSessionRequestSchema, await readJsonBody(req))
+    if (
+      body.kind === 'agy' &&
+      !(
+        deps.brokerHub.hasFeature(deviceId, 'engines.v1') &&
+        deps.brokerHub.hasFeature(deviceId, 'engines.v2')
+      )
+    ) {
+      throw new HttpError(
+        501,
+        'UNSUPPORTED_BY_DEVICE',
+        'device does not support agy terminal sessions',
+      )
+    }
+    const result = await deps.brokerHub.request(deviceId, 'session.create', body)
+    const payload = { session: result.session }
+    assertDto(createSessionResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  const sessionMatch = /^\/api\/devices\/([^/]+)\/sessions\/([^/]+)$/.exec(pathname)
+  if (sessionMatch !== null) {
+    ensureMethod(method, ['DELETE'])
+    requireAdmin(req, deps.auth)
+    const deviceId = decodeParam(sessionMatch[1] as string)
+    const name = decodeParam(sessionMatch[2] as string)
+    if (deps.store.getDevice(deviceId) === undefined) {
+      throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+    }
+    if (!deps.brokerHub.isOnline(deviceId)) {
+      throw new HttpError(409, 'BROKER_DISCONNECTED', `device ${deviceId} is offline`)
+    }
+    await deps.brokerHub.request(deviceId, 'session.kill', { name })
+    const payload = { ok: true as const }
+    assertDto(killSessionResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  return false
+}
