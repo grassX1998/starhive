@@ -12,7 +12,35 @@ export type ToolCardKind = 'shell' | 'read' | 'search' | 'agent' | 'web' | 'writ
 const SHELL_NAMES = ['bash', 'shell', 'sh', 'zsh', 'command', 'exec', 'terminal', 'run', 'powershell', 'cmd']
 const READ_NAMES = ['read', 'readfile', 'view', 'cat', 'open', 'file_read', 'notebookread']
 const SEARCH_NAMES = ['grep', 'search', 'glob', 'find', 'ripgrep', 'list', 'ls', 'codebase_search']
-const AGENT_NAMES = ['agent', 'task', 'subagent', 'delegate']
+const AGENT_NAMES = ['agent', 'subagent', 'delegate']
+const EXACT_AGENT_NAMES = new Set([
+  'task',
+  'agent',
+  'subagent',
+  'invoke_subagent',
+  'dispatch_agent',
+  'spawn_agent',
+  'run_subagent',
+  'delegate',
+  'delegate_task',
+])
+const NON_SUBAGENT_NAMES = new Set([
+  'manage_task',
+  'manage_subagents',
+  'define_subagent',
+  'taskoutput',
+  'task_output',
+  'taskstop',
+  'task_stop',
+  'tasklist',
+  'task_list',
+  'taskget',
+  'task_get',
+  'taskcreate',
+  'task_create',
+  'taskupdate',
+  'task_update',
+])
 const WEB_NAMES = ['web', 'webfetch', 'fetch', 'browse', 'http']
 const WRITE_NAMES = ['write', 'edit', 'multiedit', 'apply_patch', 'patch', 'notebookedit', 'create']
 
@@ -41,6 +69,7 @@ export function protocolToolKind(kind: string | undefined): ToolCardKind | undef
     case 'write':
       return 'write'
     case 'task':
+    case 'agent':
       return 'agent'
     default:
       return undefined
@@ -100,10 +129,11 @@ export function toolDetailLines(
 export function inferToolKind(name: string, summary = ''): ToolCardKind {
   const normalized = normalize(name)
   if (normalized !== '') {
+    if (NON_SUBAGENT_NAMES.has(normalized)) return 'other'
     if (matches(normalized, SHELL_NAMES)) return 'shell'
     if (matches(normalized, READ_NAMES)) return 'read'
     if (matches(normalized, SEARCH_NAMES)) return 'search'
-    if (matches(normalized, AGENT_NAMES)) return 'agent'
+    if (EXACT_AGENT_NAMES.has(normalized) || matches(normalized, AGENT_NAMES)) return 'agent'
     if (matches(normalized, WEB_NAMES)) return 'web'
     if (matches(normalized, WRITE_NAMES)) return 'write'
   }
