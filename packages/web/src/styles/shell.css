@@ -208,6 +208,106 @@ button.row {
   border-radius: 50%;
   background: var(--muted);
 }
+/* 左侧项目折叠按钮与第三层 Session 列表。 */
+.prj-chev {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--faint);
+  flex: none;
+}
+.prj-chev:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.prj-chev-gap {
+  width: 16px;
+  flex: none;
+}
+.prj-cnt {
+  font-size: 11px;
+  color: var(--faint);
+  flex: none;
+}
+.row.prj-ses {
+  padding-left: 34px;
+  height: 27px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.row.prj-ses.sel {
+  color: var(--text);
+  font-weight: 500;
+}
+.row.prj-ses.dis {
+  color: var(--faint);
+}
+.row.prj-ses .eng {
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+  opacity: 0.85;
+}
+.row.prj-ses.sel .eng {
+  color: var(--text);
+  opacity: 1;
+}
+.tag-term {
+  font-size: 10px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--faint);
+  white-space: nowrap;
+  flex: none;
+}
+/* 会话三态状态图标：正在工作 / 待人工介入 / 已完成。 */
+.sst {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 50%;
+}
+.sst.run .ring {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.7px solid color-mix(in srgb, var(--run) 28%, transparent);
+  border-top-color: var(--run);
+  animation: s 0.9s linear infinite;
+}
+.row.prj .spin.muted {
+  border-color: color-mix(in srgb, var(--run) 28%, transparent);
+  border-top-color: var(--run);
+}
+.sst.wait {
+  width: 17px;
+  height: 17px;
+  color: var(--warn);
+  background: var(--warnbg);
+}
+.sst.wait svg.i {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2;
+}
+.sst.done {
+  color: var(--ok);
+  opacity: 0.88;
+}
+.sst.done svg.i {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2;
+}
 .mark-warn {
   color: var(--warn);
 }

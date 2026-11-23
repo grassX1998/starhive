@@ -1,11 +1,13 @@
-import type { DeviceSummary, SessionInfo, UpdateRecord } from '@starhive/protocol'
+import type { ChatSummary, DeviceSummary, SessionInfo, UpdateRecord } from '@starhive/protocol'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { useState } from 'react'
 
 import {
   AGENT_UI,
   APP_UI,
+  CHAT_UI,
   DEVICE_NEEDS_UPDATE_TEXT,
+  KIND_LABEL,
   PROJECT_UI,
   SIDEBAR_UI,
   basename,
@@ -21,6 +23,9 @@ import { isMac } from '../hooks/useHotkeys'
 import type { ActiveSelection, DeviceGroups, WorkspaceState } from '../state/workspaceState'
 import { parseProjectKey } from '../state/projects'
 import { projectHintKey } from '../state/persistence'
+import { terminalKey } from '../state/terminalKey'
+import { sameShellIdentity } from './chat/chatCache'
+import { SessionStatusIcon } from './chat/SessionStatusIcon'
 import { ProjectStatusDot, projectMarksTitle, type ProjectMark } from './ProjectStatusDot'
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
@@ -142,6 +147,12 @@ export interface SidebarProps {
   canWrite: boolean
   active: ActiveSelection
   projectMarks: Record<string, ProjectMark[]>
+  /** 各项目下未归档的图形对话列表（按项目键索引）。 */
+  projectChats?: Record<string, ChatSummary[]>
+  /** 各项目工作区状态，用于高亮当前激活的对话/终端会话。 */
+  workspaces?: Record<string, WorkspaceState>
+  /** 终端会话展示名（key 为 `deviceId\0name`）。 */
+  sessionLabels?: Map<string, string>
   /** ⌥1–9 对应的项目键；顺序与项目行一致。 */
   projectOrder: string[]
   /** 已忽略的建议键（`deviceId\0path`）。 */
@@ -149,6 +160,8 @@ export interface SidebarProps {
   orphans: OrphanWorkspace[]
   onToggleDevice: (deviceId: string) => void
   onActivateProject: (key: string) => void
+  onActivateProjectChat?: (key: string, chatId: string) => void
+  onActivateProjectTerminal?: (key: string, session: SessionInfo) => void
   onActivateLoose: (deviceId: string, session: SessionInfo) => void
   onOpenFolder: (deviceId: string) => void
   onAddProject: (deviceId: string, path: string) => void
@@ -167,6 +180,7 @@ export interface SidebarProps {
 
 export function Sidebar(props: SidebarProps): ReactNode {
   const [looseOpen, setLooseOpen] = useState<Record<string, boolean>>({})
+  const [projectOpen, setProjectOpen] = useState<Record<string, boolean>>({})
 
   const byDevice = new Map(props.groups.map(group => [group.device.deviceId, group]))
 
@@ -309,33 +323,150 @@ export function Sidebar(props: SidebarProps): ReactNode {
                       const name = basename(item.path)
                       const duplicate = (basenames.get(name) ?? 0) > 1
                       const parent = basename(item.path.slice(0, item.path.lastIndexOf('/')))
+                      const chats = props.projectChats?.[item.key] ?? []
+                      const termChats = item.sessions.filter(session => session.kind !== 'shell')
+                      const totalSessions = chats.length + termChats.length
+                      const hasSessions = totalSessions > 0
+                      const expandedProject =
+                        hasSessions && (projectOpen[item.key] ?? selected)
+                      const ws = props.workspaces?.[item.key]
+                      const activeChatId = ws?.activeChatId ?? null
+                      const activeChatTerminal = ws?.activeChatTerminal ?? null
+                      const toggleProjectExpand = (): void => {
+                        if (!hasSessions) return
+                        setProjectOpen(current => ({
+                          ...current,
+                          [item.key]: !expandedProject,
+                        }))
+                      }
                       return (
-                        <div
-                          key={item.key}
-                          className={`row prj${offline ? ' dis' : ''}${selected ? ' sel' : ''}`}
-                          role="treeitem"
-                          aria-selected={selected}
-                          tabIndex={0}
-                          title={`${item.path}${marks.length > 0 ? ` · ${projectMarksTitle(marks)}` : ''}`}
-                          onClick={() => {
-                            if (!offline) props.onActivateProject(item.key)
-                          }}
-                          onKeyDown={event => {
-                            if (event.key === 'Enter' && !offline) props.onActivateProject(item.key)
-                          }}
-                          onContextMenu={event => props.onProjectMenu(event, item.key)}
-                        >
-                          <Icon name="folder" />
-                          <span className="lbl">
-                            {name}
-                            {duplicate ? <small>{parent}</small> : null}
-                          </span>
-                          <ProjectStatusDot marks={marks} />
-                          {index >= 0 && index < 9 ? (
-                            <kbd className="alt-num">
-                              {ALT}
-                              {index + 1}
-                            </kbd>
+                        <div key={item.key}>
+                          <div
+                            className={`row prj${offline ? ' dis' : ''}${selected ? ' sel' : ''}`}
+                            role="treeitem"
+                            aria-expanded={hasSessions ? expandedProject : undefined}
+                            aria-selected={selected}
+                            tabIndex={0}
+                            title={`${item.path}${marks.length > 0 ? ` · ${projectMarksTitle(marks)}` : ''}`}
+                            onClick={() => {
+                              if (!offline) props.onActivateProject(item.key)
+                            }}
+                            onKeyDown={event => {
+                              if (event.key === 'Enter' && !offline) props.onActivateProject(item.key)
+                            }}
+                            onContextMenu={event => props.onProjectMenu(event, item.key)}
+                          >
+                            {hasSessions ? (
+                              <button
+                                type="button"
+                                className="prj-chev"
+                                aria-label={expandedProject ? `折叠 ${name} 会话` : `展开 ${name} 会话`}
+                                onClick={event => {
+                                  event.stopPropagation()
+                                  toggleProjectExpand()
+                                }}
+                              >
+                                <Icon name="chev" className={`chev${expandedProject ? ' open' : ''}`} />
+                              </button>
+                            ) : (
+                              <span className="prj-chev-gap" aria-hidden="true" />
+                            )}
+                            <Icon name="folder" />
+                            <span className="lbl">
+                              {name}
+                              {duplicate ? <small>{parent}</small> : null}
+                            </span>
+                            {expandedProject ? (
+                              <span className="prj-cnt">{totalSessions}</span>
+                            ) : (
+                              <ProjectStatusDot marks={marks} />
+                            )}
+                            {index >= 0 && index < 9 ? (
+                              <kbd className="alt-num">
+                                {ALT}
+                                {index + 1}
+                              </kbd>
+                            ) : null}
+                          </div>
+                          {expandedProject ? (
+                            <div className="prj-sessions" role="group" aria-label={`${name} 会话`}>
+                              {chats.map(chat => {
+                                const chatLabel = chat.title ?? KIND_LABEL[chat.engine]
+                                const chatSelected =
+                                  selected &&
+                                  activeChatTerminal == null &&
+                                  activeChatId === chat.chatId
+                                return (
+                                  <div
+                                    key={chat.chatId}
+                                    className={`row prj-ses${offline ? ' dis' : ''}${chatSelected ? ' sel' : ''}`}
+                                    role="treeitem"
+                                    aria-selected={chatSelected}
+                                    tabIndex={0}
+                                    title={`${KIND_LABEL[chat.engine]} · ${chatLabel}`}
+                                    onClick={() => {
+                                      if (offline) return
+                                      if (props.onActivateProjectChat !== undefined) {
+                                        props.onActivateProjectChat(item.key, chat.chatId)
+                                      } else {
+                                        props.onActivateProject(item.key)
+                                      }
+                                    }}
+                                    onKeyDown={event => {
+                                      if (event.key !== 'Enter' || offline) return
+                                      if (props.onActivateProjectChat !== undefined) {
+                                        props.onActivateProjectChat(item.key, chat.chatId)
+                                      } else {
+                                        props.onActivateProject(item.key)
+                                      }
+                                    }}
+                                  >
+                                    <Icon name={chat.engine} className="eng" />
+                                    <span className="lbl">{chatLabel}</span>
+                                    <SessionStatusIcon chat={chat} />
+                                  </div>
+                                )
+                              })}
+                              {termChats.map(session => {
+                                const label =
+                                  props.sessionLabels?.get(terminalKey(device.deviceId, session.name)) ??
+                                  sessionDisplayName(session)
+                                const termSelected =
+                                  selected &&
+                                  activeChatTerminal != null &&
+                                  sameShellIdentity(session, activeChatTerminal)
+                                return (
+                                  <div
+                                    key={`${session.name}\u0000${session.createdAt}`}
+                                    className={`row prj-ses${offline ? ' dis' : ''}${termSelected ? ' sel' : ''}`}
+                                    role="treeitem"
+                                    aria-selected={termSelected}
+                                    tabIndex={0}
+                                    title={label}
+                                    onClick={() => {
+                                      if (offline) return
+                                      if (props.onActivateProjectTerminal !== undefined) {
+                                        props.onActivateProjectTerminal(item.key, session)
+                                      } else {
+                                        props.onActivateProject(item.key)
+                                      }
+                                    }}
+                                    onKeyDown={event => {
+                                      if (event.key !== 'Enter' || offline) return
+                                      if (props.onActivateProjectTerminal !== undefined) {
+                                        props.onActivateProjectTerminal(item.key, session)
+                                      } else {
+                                        props.onActivateProject(item.key)
+                                      }
+                                    }}
+                                  >
+                                    <Icon name={session.kind} className="eng" />
+                                    <span className="lbl">{label}</span>
+                                    <span className="tag-term">{CHAT_UI.terminalModeBadge}</span>
+                                  </div>
+                                )
+                              })}
+                            </div>
                           ) : null}
                         </div>
                       )

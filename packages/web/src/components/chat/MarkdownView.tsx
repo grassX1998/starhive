@@ -1,6 +1,16 @@
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Children, isValidElement, memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  Children,
+  isValidElement,
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type ReactNode,
+} from 'react'
 
 import { EDITOR_UI } from '../../copy'
 import {
@@ -58,28 +68,40 @@ function MarkdownPre({ children }: { children?: ReactNode }): ReactNode {
   return <CodeBlock code={textOf(first.props.children)} language={match?.[1]} />
 }
 
+/** 同步缓存已解析的本地图片 object URL，避免重渲染时退回「加载中」导致页面闪烁跳动。 */
+const resolvedMarkdownImages = new Map<string, string>()
+
 /** 加载远程设备上的 Markdown 内嵌本地图片；点击可在编辑器以原图打开。 */
 function RemoteMarkdownImage({
   path,
   alt,
-  loadImage,
-  onOpenFile,
+  loadImageRef,
+  onOpenFileRef,
 }: {
   path: string
   alt: string
-  loadImage: (path: string, mimeType: string) => Promise<string>
-  onOpenFile?: (path: string, line?: number) => void
+  loadImageRef: MutableRefObject<((path: string, mimeType: string) => Promise<string>) | undefined>
+  onOpenFileRef: MutableRefObject<((path: string, line?: number) => void) | undefined>
 }): ReactNode {
-  const [url, setUrl] = useState<string | null>(null)
+  const [url, setUrl] = useState<string | null>(() => resolvedMarkdownImages.get(path) ?? null)
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
+    const cached = resolvedMarkdownImages.get(path)
+    if (cached !== undefined) {
+      setUrl(cached)
+      setFailed(false)
+      return
+    }
+    const loader = loadImageRef.current
+    if (loader === undefined) return
     let alive = true
     setUrl(null)
     setFailed(false)
     const mime = imageMimeForPath(path) ?? 'image/png'
-    loadImage(path, mime).then(
+    loader(path, mime).then(
       loaded => {
+        resolvedMarkdownImages.set(path, loaded)
         if (alive) setUrl(loaded)
       },
       () => {
@@ -89,7 +111,7 @@ function RemoteMarkdownImage({
     return () => {
       alive = false
     }
-  }, [path, loadImage])
+  }, [path, loadImageRef])
 
   if (failed) {
     return (
@@ -105,13 +127,14 @@ function RemoteMarkdownImage({
       </span>
     )
   }
+  const hasOpen = onOpenFileRef.current !== undefined
   return (
     <img
       src={url}
       alt={alt}
       title={path}
-      className={onOpenFile === undefined ? 'md-img' : 'md-img clickable'}
-      onClick={onOpenFile === undefined ? undefined : () => onOpenFile(path)}
+      className={hasOpen ? 'md-img clickable' : 'md-img'}
+      onClick={hasOpen ? () => onOpenFileRef.current?.(path) : undefined}
     />
   )
 }
@@ -134,6 +157,12 @@ export const MarkdownView = memo(function MarkdownView({
 }): ReactNode {
   const [math, setMath] = useState<MathModules | null>(null)
   const needsMath = text.includes('$')
+  const onOpenFileRef = useRef(onOpenFile)
+  onOpenFileRef.current = onOpenFile
+  const loadImageRef = useRef(loadImage)
+  loadImageRef.current = loadImage
+  const hasOpenFile = onOpenFile !== undefined
+  const hasLoadImage = loadImage !== undefined
 
   useEffect(() => {
     if (!needsMath || math !== null) return
@@ -155,6 +184,55 @@ export const MarkdownView = memo(function MarkdownView({
   )
   const rehypePlugins = useMemo(() => (math === null ? [] : [math.rehypeKatex]), [math])
 
+  const components = useMemo(
+    () => ({
+      a: ({ children, href }: { children?: ReactNode; href?: string }) => {
+        const local = parseFileLinkHref(href, baseDir)
+        if (local !== null && hasOpenFile) {
+          return (
+            <a
+              href={href}
+              className="md-file-link"
+              title={local.line === undefined ? local.path : `${local.path}:${local.line}`}
+              onClick={event => {
+                event.preventDefault()
+                onOpenFileRef.current?.(local.path, local.line)
+              }}
+            >
+              {children}
+            </a>
+          )
+        }
+        return (
+          <a href={href} target="_blank" rel="noreferrer noopener">
+            {children}
+          </a>
+        )
+      },
+      img: ({ src, alt }: { src?: string; alt?: string }) => {
+        const localPath = resolveLocalImagePath(src, baseDir)
+        if (localPath !== null && hasLoadImage) {
+          return (
+            <RemoteMarkdownImage
+              path={localPath}
+              alt={alt ?? ''}
+              loadImageRef={loadImageRef}
+              onOpenFileRef={onOpenFileRef}
+            />
+          )
+        }
+        return <img src={src} alt={alt ?? ''} className="md-img" />
+      },
+      table: ({ children }: { children?: ReactNode }) => (
+        <div className="md-table">
+          <table>{children}</table>
+        </div>
+      ),
+      pre: MarkdownPre,
+    }),
+    [baseDir, hasOpenFile, hasLoadImage],
+  )
+
   return (
     <div className="md">
       <ReactMarkdown
@@ -162,51 +240,7 @@ export const MarkdownView = memo(function MarkdownView({
         rehypePlugins={rehypePlugins}
         urlTransform={markdownUrlTransform}
         skipHtml
-        components={{
-          a: ({ children, href }) => {
-            const local = parseFileLinkHref(href, baseDir)
-            if (local !== null && onOpenFile !== undefined) {
-              return (
-                <a
-                  href={href}
-                  className="md-file-link"
-                  title={local.line === undefined ? local.path : `${local.path}:${local.line}`}
-                  onClick={event => {
-                    event.preventDefault()
-                    onOpenFile(local.path, local.line)
-                  }}
-                >
-                  {children}
-                </a>
-              )
-            }
-            return (
-              <a href={href} target="_blank" rel="noreferrer noopener">
-                {children}
-              </a>
-            )
-          },
-          img: ({ src, alt }) => {
-            const localPath = resolveLocalImagePath(src, baseDir)
-            if (localPath !== null && loadImage !== undefined) {
-              return (
-                <RemoteMarkdownImage
-                  path={localPath}
-                  alt={alt ?? ''}
-                  loadImage={loadImage}
-                  {...(onOpenFile === undefined ? {} : { onOpenFile })}
-                />
-              )
-            }
-            return <img src={src} alt={alt ?? ''} className="md-img" />
-          },
-          table: ({ children }) => (
-            <div className="md-table">
-              <table>{children}</table>
-            </div>
-          ),
-          pre: MarkdownPre,
-        }}
+        components={components}
       >
         {text}
       </ReactMarkdown>

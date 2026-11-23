@@ -1,4 +1,4 @@
-import type { DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
+import type { ChatSummary, DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
 import {
   useMemo,
   type Dispatch,
@@ -28,6 +28,7 @@ export interface UseAppWorkspaceDerivedParams {
   state: AppState
   ws: WorkspaceV2State
   groupsCache: DeviceGroups[]
+  projectChatsByKey?: Record<string, ChatSummary[]>
   terminalRuntime: Record<string, TerminalRuntime>
   menu: MenuState | null
   setMenu: (menu: MenuState | null) => void
@@ -58,6 +59,7 @@ export function useAppWorkspaceDerived({
   state,
   ws,
   groupsCache,
+  projectChatsByKey,
   terminalRuntime,
   menu,
   setMenu,
@@ -125,14 +127,17 @@ export function useAppWorkspaceDerived({
           const runtime = terminalRuntime[terminalKey(device.deviceId, session.name)]
           return runtime !== undefined && (runtime.status === 'slow' || runtime.status === 'error')
         })
-        result[group.key] = projectMarks({ dirty, disconnected })
+        const chats = projectChatsByKey?.[group.key] ?? []
+        const pending = chats.some(chat => chat.pendingApprovals > 0)
+        const running = chats.some(chat => chat.turnState === 'running')
+        result[group.key] = projectMarks({ pending, disconnected, dirty, running })
       }
     }
     for (const orphan of selectOrphanWorkspaces(ws)) {
       result[orphan.key] = projectMarks({ dirty: orphan.workspace.dirty })
     }
     return result
-  }, [ws, terminalRuntime])
+  }, [ws, terminalRuntime, projectChatsByKey])
 
   const projectOrder = useMemo(() => {
     const groups = groupsCache.filter(group => state.expanded[group.device.deviceId] === true)

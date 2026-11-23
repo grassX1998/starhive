@@ -1,20 +1,15 @@
-import type { ChatEngine, ChatSummary, DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
+import type { ChatEngine, ChatSummary, SessionInfo } from '@starhive/protocol'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 
 import { CHAT_COLUMN_UI, CHAT_UI, KIND_LABEL, relativeTime, sessionDisplayName } from '../../copy'
 import { Icon } from '../../icons'
 import { terminalKey } from '../../state/terminalKey'
-import { EnginePickerButton, TerminalMenuSection } from './ChatColumnViews'
-import { pickerEngines, readChatSeenSeq, sameShellIdentity } from './chatCache'
+import { sameShellIdentity } from './chatCache'
+import { SessionStatusIcon } from './SessionStatusIcon'
 
 export interface ChatHistoryMenuProps {
   deviceId: string
-  projectName: string
-  device: DeviceSummary | undefined
-  chatCapable: boolean
   ready: boolean
-  creating: ChatEngine | null
-  canWriteTerminal: boolean
   canRenameOrArchive: boolean
   chats: readonly ChatSummary[]
   activeChats: readonly ChatSummary[]
@@ -42,8 +37,6 @@ export interface ChatHistoryMenuProps {
   onToggleArchive: (chat: ChatSummary, label: string) => void
   onExitTerminalView: () => void
   onCloseActiveChat: () => void
-  onCreateChat: (engine: ChatEngine) => void
-  onCreateTerminal?: (kind: SessionKind) => void
   onTerminalMenu?: (event: ReactMouseEvent, session: SessionInfo) => void
   onCloseMenus: () => void
 }
@@ -142,8 +135,6 @@ export function ChatHistoryMenu(props: ChatHistoryMenuProps): ReactNode {
           ) : (
             props.visibleChats.map(chat => {
               const chatLabel = props.titles[chat.chatId] ?? chat.title ?? KIND_LABEL[chat.engine]
-              const unread =
-                chat.chatId !== props.activeChatId && chat.lastSeq > readChatSeenSeq(chat.chatId)
               if (props.renamingId === chat.chatId) {
                 return (
                   <div className="chi" key={chat.chatId}>
@@ -190,15 +181,8 @@ export function ChatHistoryMenu(props: ChatHistoryMenuProps): ReactNode {
                   >
                     <Icon name={chat.engine} />
                     <span className="grow">{chatLabel}</span>
-                    {unread ? (
-                      <span
-                        className="dot unread"
-                        title={CHAT_UI.historyUnread}
-                        aria-label={CHAT_UI.historyUnread}
-                      />
-                    ) : null}
+                    <SessionStatusIcon chat={chat} />
                     <small>{relativeTime(chat.updatedAt)}</small>
-                    {chat.pendingApprovals > 0 ? <span className="dot warn pulse" /> : null}
                   </button>
                   {props.canRenameOrArchive ? (
                     <span className="acts">
@@ -269,38 +253,12 @@ export function ChatHistoryMenu(props: ChatHistoryMenuProps): ReactNode {
         </>
       ) : props.activeChatId !== null && props.ready ? (
         <>
-          <button type="button" role="menuitem" className="mi" onClick={props.onCloseActiveChat}>
+          <button type="button" role="menuitem" className="mi danger" onClick={props.onCloseActiveChat}>
             <Icon name="x" />
             <span className="grow">{CHAT_UI.closeChat}</span>
           </button>
-          <div className="msep" />
         </>
       ) : null}
-
-      <div className="mg">{CHAT_UI.newChatInProject(props.projectName)}</div>
-      {props.chatCapable ? (
-        pickerEngines(props.device).map(engine => (
-          <EnginePickerButton
-            key={engine}
-            engine={engine}
-            device={props.device}
-            ready={props.ready}
-            creating={props.creating}
-            inMenu
-            disabledByCap={false}
-            onCreate={props.onCreateChat}
-          />
-        ))
-      ) : (
-        <div className="mg muted">{CHAT_UI.oldDeviceTitle}</div>
-      )}
-      <TerminalMenuSection
-        projectName={props.projectName}
-        device={props.device}
-        canWriteTerminal={props.canWriteTerminal}
-        onCreateTerminal={props.onCreateTerminal}
-        onCloseMenus={props.onCloseMenus}
-      />
     </div>
   )
 }
