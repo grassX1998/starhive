@@ -244,12 +244,17 @@ export function useAppWorkspaceDerived({
     )
   }
 
-  const shellMenu = (event: ReactMouseEvent, session: SessionInfo): void => {
+  const shellMenu = (
+    event: ReactMouseEvent,
+    session: SessionInfo,
+    projectKeyOverride?: string,
+  ): void => {
     event.preventDefault()
     if (state.modal !== null) dispatch({ type: 'modal', modal: null })
-    const active = wsRef.current.active
-    if (active?.type !== 'project') return
-    const ref = parseProjectKey(active.key)
+    const key =
+      projectKeyOverride ?? (wsRef.current.active?.type === 'project' ? wsRef.current.active.key : undefined)
+    if (key === undefined) return
+    const ref = parseProjectKey(key)
     if (ref === undefined) return
     const device = wsRef.current.devices.find(item => item.deviceId === ref.deviceId)
     setMenu(

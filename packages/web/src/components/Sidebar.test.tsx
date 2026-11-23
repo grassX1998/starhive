@@ -211,6 +211,7 @@ describe('Sidebar：设备 → 项目', () => {
     })
     const onActivateProjectChat = vi.fn()
     const onActivateProjectTerminal = vi.fn()
+    const onCloseProjectTerminal = vi.fn()
     const props = makeProps(device, {
       active: { type: 'project', key },
       groups: [
@@ -273,6 +274,7 @@ describe('Sidebar：设备 → 项目', () => {
       },
       onActivateProjectChat,
       onActivateProjectTerminal,
+      onCloseProjectTerminal,
     })
 
     render(<Sidebar {...props} />)
@@ -293,10 +295,13 @@ describe('Sidebar：设备 → 项目', () => {
     expect(screen.queryByText('正在工作的会话')).toBeNull()
     expect(screen.getByLabelText('有对话等待你的确认')).toBeInTheDocument()
 
-    // 再次展开并点击终端会话。
+    // 再次展开并点击终端会话，以及关闭终端会话按钮。
     fireEvent.click(screen.getByRole('button', { name: '展开 starhive 会话' }))
     fireEvent.click(screen.getByText('终端').closest('.row') as HTMLElement)
     expect(onActivateProjectTerminal).toHaveBeenCalledWith(key, termSession)
+
+    fireEvent.click(screen.getByRole('button', { name: /结束当前终端会话/ }))
+    expect(onCloseProjectTerminal).toHaveBeenCalledWith(key, termSession)
   })
 
   it('打开其他项目不自动折叠已展开项目，且支持项目加号新建与会话行归档', () => {

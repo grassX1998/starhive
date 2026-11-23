@@ -207,6 +207,8 @@ export interface SidebarProps {
   onCreateProjectChat?: (key: string, engine: ChatEngine) => void
   onCreateProjectTerminal?: (key: string, kind: SessionKind) => void
   onArchiveProjectChat?: (key: string, chat: ChatSummary) => void
+  onCloseProjectTerminal?: (key: string, session: SessionInfo) => void
+  onProjectTerminalMenu?: (event: ReactMouseEvent, key: string, session: SessionInfo) => void
   onActivateLoose: (deviceId: string, session: SessionInfo) => void
   onOpenFolder: (deviceId: string) => void
   onAddProject: (deviceId: string, path: string) => void
@@ -640,9 +642,28 @@ export function Sidebar(props: SidebarProps): ReactNode {
                                         props.onActivateProject(item.key)
                                       }
                                     }}
+                                    onContextMenu={event => {
+                                      if (props.onProjectTerminalMenu !== undefined) {
+                                        props.onProjectTerminalMenu(event, item.key, session)
+                                      }
+                                    }}
                                   >
                                     <Icon name={session.kind} className="eng" />
                                     <span className="lbl">{label}</span>
+                                    {!offline && props.onCloseProjectTerminal !== undefined ? (
+                                      <button
+                                        type="button"
+                                        className="ib ses-arch"
+                                        title={CHAT_UI.endTerminalSession}
+                                        aria-label={`${CHAT_UI.endTerminalSession} ${label}`}
+                                        onClick={event => {
+                                          event.stopPropagation()
+                                          props.onCloseProjectTerminal?.(item.key, session)
+                                        }}
+                                      >
+                                        <Icon name="x" />
+                                      </button>
+                                    ) : null}
                                     <span className="tag-term">{CHAT_UI.terminalModeBadge}</span>
                                   </div>
                                 )
