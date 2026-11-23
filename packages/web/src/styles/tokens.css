@@ -130,6 +130,11 @@ svg.i {
   stroke-linejoin: round;
 }
 
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+
 .btn {
   display: inline-flex;
   align-items: center;
@@ -140,6 +145,8 @@ svg.i {
   border-radius: 7px;
   background: var(--card);
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .btn:hover {
   background: var(--hover);
@@ -173,6 +180,7 @@ svg.i {
   place-items: center;
   width: 26px;
   height: 26px;
+  flex-shrink: 0;
   border: 0;
   border-radius: 6px;
   background: none;

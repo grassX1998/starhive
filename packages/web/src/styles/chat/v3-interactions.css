@@ -17,13 +17,18 @@
 .ccard-h {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 7px;
+  min-width: 0;
   font-size: 13px;
 }
 .ccard-h b {
   font-weight: 600;
+  white-space: nowrap;
 }
 .ccard-name {
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 160px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -38,6 +43,7 @@
   padding: 0 7px;
   opacity: 0.85;
   white-space: nowrap;
+  flex: none;
   color: var(--muted);
 }
 .ccard-why {
@@ -212,12 +218,18 @@
   align-items: center;
   gap: 6px;
   width: 100%;
+  min-width: 0;
   min-height: 30px;
   padding: 0 10px;
   border: 0;
   background: none;
   color: inherit;
   text-align: left;
+}
+.crecord > button .grow {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .crecord dl {
   margin: 0;
@@ -253,6 +265,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   padding: 4px 4px 4px 8px;
   border-top: 1px solid var(--line);
 }
@@ -270,6 +283,7 @@
   border: 1px solid var(--line);
   color: var(--muted);
   white-space: nowrap;
+  flex: none;
 }
 
 /* 输入区 shell 态与快捷提示 */
@@ -487,9 +501,15 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   padding: 8px 10px;
   border-top: 1px solid var(--line);
   font-size: 12.5px;
+}
+.cchild .grow {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cchg {
   display: inline-flex;
@@ -502,6 +522,8 @@
   background: var(--card);
   color: var(--muted);
   font-size: 11.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .cchg:hover {
   color: var(--text);
@@ -569,6 +591,19 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 4px;
+}
+.crewind-fails li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.crewind-fails .mono {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .split {
