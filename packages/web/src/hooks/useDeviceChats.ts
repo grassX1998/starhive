@@ -1,0 +1,190 @@
+import type { ChatSummary, DeviceSummary } from '@starhive/protocol'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+
+import type { ConnectionEvent, UiConnection } from '../conn/UiConnection'
+import { deviceCapAvailable } from '../copy'
+import { projectForCwd, type ProjectRef } from '../state/projects'
+import { keyForProject } from '../state/workspaceState'
+
+function sortChats(chats: readonly ChatSummary[]): ChatSummary[] {
+  return [...chats].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+}
+
+function upsertSummary(list: readonly ChatSummary[], next: ChatSummary): ChatSummary[] {
+  if (next.archived === true) return list.filter(item => item.chatId !== next.chatId)
+  const exists = list.some(item => item.chatId === next.chatId)
+  const merged = exists
+    ? list.map(item => (item.chatId === next.chatId ? next : item))
+    : [next, ...list]
+  return sortChats(merged)
+}
+
+/**
+ * 设备级未归档会话缓存：
+ * - 设备在线且支持 chat 时自动拉取未归档列表（含已结束但未归档的会话）；
+ * - 监听 `chats-changed` / `device` 防抖刷新，并对活跃订阅的 `chat-event` / `chat-subscribed` 做 0 延迟状态回写；
+ * - 按 `projectForCwd` 归类到各个项目键，驱动左侧栏第三层 Session 列表与折叠态项目状态点。
+ */
+export function useDeviceChats(options: {
+  connection: UiConnection | null
+  connectionOpen: boolean
+  devices: readonly DeviceSummary[]
+  projects: readonly ProjectRef[]
+}): {
+  chatsByDevice: Record<string, ChatSummary[]>
+  projectChatsByKey: Record<string, ChatSummary[]>
+} {
+  const { connection, connectionOpen, devices, projects } = options
+  const [chatsByDevice, setChatsByDevice] = useState<Record<string, ChatSummary[]>>({})
+  const gensRef = useRef<Record<string, number>>({})
+  const timersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
+  const devicesRef = useRef(devices)
+  devicesRef.current = devices
+
+  const fetchDeviceChats = useCallback(
+    async (deviceId: string): Promise<void> => {
+      if (connection === null || !connectionOpen) return
+      const device = devicesRef.current.find(item => item.deviceId === deviceId)
+      if (device === undefined || device.status !== 'online' || !deviceCapAvailable(device, 'chat')) {
+        return
+      }
+      const gen = (gensRef.current[deviceId] ?? 0) + 1
+      gensRef.current[deviceId] = gen
+      try {
+        const all: ChatSummary[] = []
+        let cursor: string | undefined
+        for (let page = 0; page < 10; page += 1) {
+          const result = await connection.listChats(deviceId, {
+            includeClosed: true,
+            ...(cursor === undefined ? {} : { cursor }),
+          })
+          all.push(...result.chats)
+          cursor = result.nextCursor
+          if (cursor === undefined) break
+        }
+        if (gensRef.current[deviceId] !== gen) return
+        const activeOnly = sortChats(all.filter(chat => chat.archived !== true))
+        setChatsByDevice(current => ({ ...current, [deviceId]: activeOnly }))
+      } catch {
+        // 静默容错；单项目 ChatColumn 仍有独立提示。
+      }
+    },
+    [connection, connectionOpen],
+  )
+
+  const scheduleFetch = useCallback(
+    (deviceId: string): void => {
+      const existing = timersRef.current[deviceId]
+      if (existing !== undefined) clearTimeout(existing)
+      timersRef.current[deviceId] = setTimeout(() => {
+        delete timersRef.current[deviceId]
+        void fetchDeviceChats(deviceId)
+      }, 120)
+    },
+    [fetchDeviceChats],
+  )
+
+  const onlineChatDeviceKey = useMemo(
+    () =>
+      devices
+        .filter(device => device.status === 'online' && deviceCapAvailable(device, 'chat'))
+        .map(device => device.deviceId)
+        .sort()
+        .join('\0'),
+    [devices],
+  )
+
+  useEffect(() => {
+    if (!connectionOpen || connection === null) return
+    const ids = onlineChatDeviceKey === '' ? [] : onlineChatDeviceKey.split('\0')
+    for (const id of ids) void fetchDeviceChats(id)
+  }, [connection, connectionOpen, fetchDeviceChats, onlineChatDeviceKey])
+
+  useEffect(() => {
+    if (connection === null) return
+    return connection.subscribe((event: ConnectionEvent) => {
+      if (event.type === 'chats-changed') {
+        scheduleFetch(event.deviceId)
+        return
+      }
+      if (event.type === 'device' && event.device.status === 'online') {
+        scheduleFetch(event.device.deviceId)
+        return
+      }
+      if (event.type === 'chat-subscribed') {
+        setChatsByDevice(current => ({
+          ...current,
+          [event.deviceId]: upsertSummary(current[event.deviceId] ?? [], event.summary),
+        }))
+        return
+      }
+      if (event.type === 'chat-event') {
+        const inner = event.event
+        if (
+          inner.type !== 'turn_state' &&
+          inner.type !== 'approval_req' &&
+          inner.type !== 'approval_res' &&
+          inner.type !== 'question_req' &&
+          inner.type !== 'question_res'
+        ) {
+          return
+        }
+        setChatsByDevice(current => {
+          const list = current[event.deviceId]
+          if (list === undefined) return current
+          let changed = false
+          const next = list.map(chat => {
+            if (chat.chatId !== event.chatId) return chat
+            if (inner.type === 'turn_state') {
+              const turnState: ChatSummary['turnState'] =
+                inner.state === 'running' ? 'running' : 'idle'
+              if (chat.turnState === turnState) return chat
+              changed = true
+              return { ...chat, turnState }
+            }
+            if (inner.type === 'approval_req' || inner.type === 'question_req') {
+              changed = true
+              return { ...chat, pendingApprovals: chat.pendingApprovals + 1 }
+            }
+            if (inner.type === 'approval_res' || inner.type === 'question_res') {
+              const count = Math.max(0, chat.pendingApprovals - 1)
+              if (count === chat.pendingApprovals) return chat
+              changed = true
+              return { ...chat, pendingApprovals: count }
+            }
+            return chat
+          })
+          return changed ? { ...current, [event.deviceId]: next } : current
+        })
+      }
+    })
+  }, [connection, scheduleFetch])
+
+  useEffect(
+    () => () => {
+      for (const timer of Object.values(timersRef.current)) clearTimeout(timer)
+      timersRef.current = {}
+    },
+    [],
+  )
+
+  const projectChatsByKey = useMemo(() => {
+    const result: Record<string, ChatSummary[]> = {}
+    const deviceHome = new Map(devices.map(device => [device.deviceId, device.home]))
+    for (const [deviceId, chats] of Object.entries(chatsByDevice)) {
+      const home = deviceHome.get(deviceId)
+      for (const chat of chats) {
+        if (chat.archived === true) continue
+        const owner = projectForCwd(projects, deviceId, chat.cwd, home)
+        if (owner === undefined) continue
+        const key = keyForProject(owner)
+        const bucket = result[key]
+        if (bucket === undefined) result[key] = [chat]
+        else bucket.push(chat)
+      }
+    }
+    return result
+  }, [chatsByDevice, devices, projects])
+
+  return { chatsByDevice, projectChatsByKey }
+}

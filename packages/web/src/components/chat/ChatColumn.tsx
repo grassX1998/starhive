@@ -38,11 +38,11 @@ import {
 } from './ChatColumnViews'
 import { ChatHistoryMenu } from './ChatHistoryMenu'
 import { ChatSession } from './ChatSession'
+import { SessionStatusIcon } from './SessionStatusIcon'
 import {
   engineState,
   modesForEngine,
   pickerEngines,
-  readChatSeenSeq,
   readLastEngine,
   sameShellIdentity,
   writeChatSeenSeq,
@@ -495,12 +495,6 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       current === undefined
         ? CHAT_COLUMN_UI.title
         : titles[current.chatId] ?? current.title ?? KIND_LABEL[current.engine]
-    const otherUnread = chats.some(
-      chat =>
-        chat.chatId !== props.activeChatId &&
-        chat.archived !== true &&
-        (chat.pendingApprovals > 0 || chat.lastSeq > readChatSeenSeq(chat.chatId)),
-    )
     const tabList = historyTab === 'archived' ? archivedChats : activeChats
     const query = historySearch.trim().toLowerCase()
     const visibleChats = tabList.filter(chat => {
@@ -604,35 +598,26 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               }}
             >
               <Icon name={activeTerminal?.kind ?? current?.engine ?? lastEngine} />
-              <b>
-                {activeTerminal !== undefined
-                  ? KIND_LABEL[activeTerminal.kind]
-                  : current === undefined
-                    ? CHAT_COLUMN_UI.title
-                    : KIND_LABEL[current.engine]}
-              </b>
               {activeTerminal !== undefined ? (
                 <>
+                  <b>{KIND_LABEL[activeTerminal.kind]}</b>
                   <span className="t">{activeTerminalLabel}</span>
                   <span className="ckind">{CHAT_UI.terminalModeBadge}</span>
                 </>
-              ) : current === undefined ? null : (
-                <span className="t">{currentTitle}</span>
+              ) : current === undefined ? (
+                <b>{CHAT_COLUMN_UI.title}</b>
+              ) : (
+                <>
+                  <span className="t strong">{currentTitle}</span>
+                  <SessionStatusIcon chat={current} />
+                </>
               )}
-              {otherUnread ? (
-                <span className="dot unread" title={CHAT_UI.historyUnread} aria-label={CHAT_UI.historyUnread} />
-              ) : null}
               <Icon name="chev" className={menuOpen ? 'chev open' : 'chev'} />
             </button>
             {menuOpen ? (
               <ChatHistoryMenu
                 deviceId={props.deviceId}
-                projectName={props.projectName}
-                device={props.device}
-                chatCapable={chatCapable}
                 ready={ready}
-                creating={creating}
-                canWriteTerminal={canWriteTerminal}
                 canRenameOrArchive={typeof props.connection?.chatRename === 'function'}
                 chats={chats}
                 activeChats={activeChats}
@@ -695,25 +680,11 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                     })
                     .catch(() => props.onNotice(CHAT_UI.closeChatFailed))
                 }}
-                onCreateChat={createChat}
-                onCreateTerminal={props.onCreateTerminal}
                 onTerminalMenu={props.onTerminalMenu}
                 onCloseMenus={closeMenus}
               />
             ) : null}
           </div>
-          {activeTerminal === undefined && current !== undefined && ready ? (
-            <button
-              type="button"
-              className="cchg"
-              title={CHAT_UI.sheetChangesTitle}
-              aria-label={CHAT_UI.changesButton}
-              onClick={() => setSheet(prev => (prev === 'changes' ? null : 'changes'))}
-            >
-              <Icon name="diff" />
-              {CHAT_UI.changesButton}
-            </button>
-          ) : null}
           <div className="cnew-wrap" ref={newMenuRef}>
             <button
               type="button"

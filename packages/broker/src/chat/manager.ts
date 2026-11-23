@@ -471,6 +471,16 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     }
     emit(runtime.chatId, seq, event)
     if (
+      event.type === 'turn_state' ||
+      event.type === 'approval_req' ||
+      event.type === 'approval_res' ||
+      event.type === 'question_req' ||
+      event.type === 'question_res'
+    ) {
+      listSummaryCache.delete(runtime.chatId)
+      options.sink.onChatsChanged?.()
+    }
+    if (
       event.type === 'turn_state' &&
       (event.state === 'idle' || event.state === 'interrupted') &&
       brokerVersion !== undefined &&

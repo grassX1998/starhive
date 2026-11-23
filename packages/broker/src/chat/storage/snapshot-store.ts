@@ -277,7 +277,7 @@ export function buildChatSummary(
     cwd: meta.cwd,
     mode,
     turnState,
-    pendingApprovals: state.pending.size,
+    pendingApprovals: Math.min(MAX_PENDING_APPROVALS, state.pending.size + state.questions.size),
     createdAt: meta.createdAt,
     updatedAt: meta.updatedAt,
     lastSeq: state.lastSeq,

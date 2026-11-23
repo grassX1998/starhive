@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import {
   CHAT_ENGINES,
   MAX_CHAT_LIST_ITEMS,
+  MAX_PENDING_APPROVALS,
   chatArchiveBodySchema,
   chatBlobGetBodySchema,
   chatChildHistoryBodySchema,
@@ -163,7 +164,10 @@ export function createChatOpDispatcher(
           sig,
           turnState: state.turnState,
           mode: state.mode,
-          pendingApprovals: state.pending.size,
+          pendingApprovals: Math.min(
+            MAX_PENDING_APPROVALS,
+            state.pending.size + state.questions.size,
+          ),
           lastSeq: state.lastSeq,
         }
         listSummaryCache.set(meta.chatId, cached)

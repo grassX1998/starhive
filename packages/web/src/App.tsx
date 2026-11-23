@@ -19,6 +19,7 @@ import { ConnectionError, type SocketFactory, type UiConnection } from './conn/U
 import { AGENT_UI, APP_UI, type ConnectionPhase } from './copy'
 import { useAppConnection } from './hooks/useAppConnection'
 import { useAppWorkspaceDerived } from './hooks/useAppWorkspaceDerived'
+import { useDeviceChats } from './hooks/useDeviceChats'
 import { useDeviceOperations } from './hooks/useDeviceOperations'
 import { useWorkspaceBootstrap } from './hooks/useV1Migration'
 import { initialAppState, reducer, type PrefsPane } from './state/appState'
@@ -394,6 +395,13 @@ export function App(props: AppProps): ReactNode {
     [],
   )
 
+  const { projectChatsByKey } = useDeviceChats({
+    connection,
+    connectionOpen: state.connection === 'open',
+    devices: ws.devices,
+    projects: ws.projects,
+  })
+
   const {
     showAgentConfig,
     activePath,
@@ -412,6 +420,7 @@ export function App(props: AppProps): ReactNode {
     state,
     ws,
     groupsCache,
+    projectChatsByKey,
     terminalRuntime,
     menu,
     setMenu,
@@ -486,6 +495,9 @@ export function App(props: AppProps): ReactNode {
           canWrite={canWrite}
           active={ws.active}
           projectMarks={projectMarksByKey}
+          projectChats={projectChatsByKey}
+          workspaces={ws.workspaces}
+          sessionLabels={sessionLabels}
           projectOrder={projectOrder}
           hints={hints}
           orphans={selectOrphanWorkspaces(ws).map(orphan => ({
@@ -494,6 +506,21 @@ export function App(props: AppProps): ReactNode {
           }))}
           onToggleDevice={toggleDevice}
           onActivateProject={activateProject}
+          onActivateProjectChat={(key, chatId) => {
+            activateProject(key)
+            patchProject(key, {
+              activeChatId: chatId,
+              activeChatTerminal: null,
+              layout: { chatCollapsed: false },
+            })
+          }}
+          onActivateProjectTerminal={(key, session) => {
+            activateProject(key)
+            patchProject(key, {
+              activeChatTerminal: { name: session.name, createdAt: session.createdAt },
+              layout: { chatCollapsed: false },
+            })
+          }}
           onActivateLoose={activateLoose}
           onOpenFolder={deviceId => openFolderDialog(deviceId)}
           onAddProject={(deviceId, path) => ops.addProject(deviceId, path)}

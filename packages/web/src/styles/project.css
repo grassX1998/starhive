@@ -235,6 +235,12 @@
   min-width: 0;
   font-size: 12.5px;
 }
+.csw .t.strong {
+  flex: 1;
+  color: var(--text);
+  font-weight: 550;
+  font-size: 13px;
+}
 .cmenu {
   position: absolute;
   left: 0;

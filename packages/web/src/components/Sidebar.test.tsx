@@ -200,4 +200,102 @@ describe('Sidebar：设备 → 项目', () => {
     fireEvent.click(screen.getByTitle(/项目已从列表移除/))
     expect(props.onActivateProject).toHaveBeenCalledWith(key)
   })
+
+  it('项目下展示第三层 Session（三态图标与终端会话），支持按项目折叠与直接切换', () => {
+    const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['fs', 'git', 'chat'] })
+    const key = projectKey('d-1', '/home/alpha/work/starhive')
+    const termSession = makeSession({
+      name: 'claude-term-1',
+      kind: 'claude',
+      cwd: '/home/alpha/work/starhive',
+    })
+    const onActivateProjectChat = vi.fn()
+    const onActivateProjectTerminal = vi.fn()
+    const props = makeProps(device, {
+      active: { type: 'project', key },
+      groups: [
+        makeGroups(device, {
+          groups: [
+            {
+              key,
+              path: '/home/alpha/work/starhive',
+              project: makeProject('d-1', '/home/alpha/work/starhive'),
+              sessions: [termSession],
+            },
+          ],
+        }),
+      ],
+      projectMarks: {
+        [key]: projectMarks({ pending: true, running: true }),
+      },
+      projectChats: {
+        [key]: [
+          {
+            chatId: 'c-run',
+            engine: 'agy',
+            cwd: '/home/alpha/work/starhive',
+            mode: 'default',
+            title: '正在工作的会话',
+            turnState: 'running',
+            pendingApprovals: 0,
+            createdAt: '2026-11-23T06:00:00Z',
+            updatedAt: '2026-11-23T06:10:00Z',
+            lastSeq: 5,
+          },
+          {
+            chatId: 'c-wait',
+            engine: 'claude',
+            cwd: '/home/alpha/work/starhive',
+            mode: 'default',
+            title: '待人工确认会话',
+            turnState: 'idle',
+            pendingApprovals: 1,
+            createdAt: '2026-11-23T06:00:00Z',
+            updatedAt: '2026-11-23T06:08:00Z',
+            lastSeq: 4,
+          },
+          {
+            chatId: 'c-done',
+            engine: 'codex',
+            cwd: '/home/alpha/work/starhive',
+            mode: 'auto',
+            title: '已完成会话',
+            turnState: 'idle',
+            pendingApprovals: 0,
+            createdAt: '2026-11-23T06:00:00Z',
+            updatedAt: '2026-11-23T06:05:00Z',
+            lastSeq: 3,
+          },
+        ],
+      },
+      workspaces: {
+        [key]: createWorkspaceState({ activeChatId: 'c-run' }),
+      },
+      onActivateProjectChat,
+      onActivateProjectTerminal,
+    })
+
+    render(<Sidebar {...props} />)
+    expect(screen.getByText('正在工作的会话')).toBeInTheDocument()
+    expect(screen.getByText('待人工确认会话')).toBeInTheDocument()
+    expect(screen.getByText('已完成会话')).toBeInTheDocument()
+    expect(screen.getByLabelText('正在工作')).toBeInTheDocument()
+    expect(screen.getByLabelText('等待确认或回答问题')).toBeInTheDocument()
+    expect(screen.getByLabelText('已完成')).toBeInTheDocument()
+    expect(screen.getByText('终端')).toBeInTheDocument()
+
+    // 点击某个图形会话直接切到对应项目+会话。
+    fireEvent.click(screen.getByText('待人工确认会话'))
+    expect(onActivateProjectChat).toHaveBeenCalledWith(key, 'c-wait')
+
+    // 点击折叠按钮隐藏该项目下的会话，并在项目行聚合显示最高优先级状态点。
+    fireEvent.click(screen.getByRole('button', { name: '折叠 starhive 会话' }))
+    expect(screen.queryByText('正在工作的会话')).toBeNull()
+    expect(screen.getByLabelText('有对话等待你的确认')).toBeInTheDocument()
+
+    // 再次展开并点击终端会话。
+    fireEvent.click(screen.getByRole('button', { name: '展开 starhive 会话' }))
+    fireEvent.click(screen.getByText('终端').closest('.row') as HTMLElement)
+    expect(onActivateProjectTerminal).toHaveBeenCalledWith(key, termSession)
+  })
 })

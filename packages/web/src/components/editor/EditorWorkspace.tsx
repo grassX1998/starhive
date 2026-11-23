@@ -98,6 +98,13 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
       [files],
     )
 
+    const openLinkedFile = useCallback(
+      (path: string, line?: number): void => {
+        void files.openFile(path, { ...(line === undefined ? {} : { line }), preview: true })
+      },
+      [files.openFile],
+    )
+
     const loadImage = useCallback(
       (path: string, mimeType: string): Promise<string> => {
         if (connection === null || !connectionOpen) {
@@ -282,7 +289,7 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
             onRevertDoc={files.revertDoc}
             onToggleDiffMode={files.toggleDiffMode}
             onToggleViewMode={files.toggleFileViewMode}
-            onOpenFile={(path, line) => void files.openFile(path, { ...(line === undefined ? {} : { line }), preview: true })}
+            onOpenFile={openLinkedFile}
             loadImage={loadImage}
             onExternalViewDiff={files.externalViewDiff}
             onExternalReload={files.externalReload}

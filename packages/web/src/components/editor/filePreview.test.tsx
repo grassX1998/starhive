@@ -93,6 +93,31 @@ describe('MarkdownView 本地文件链接拦截与远程图片渲染', () => {
     fireEvent.click(img)
     expect(onOpenFile).toHaveBeenCalledWith('/home/u/.gemini/demo.png')
   })
+
+  it('父组件重渲染传入新回调时，内嵌本地图片不会重新加载或闪烁', async () => {
+    const loadImage1 = vi.fn(async () => 'blob:stable-img')
+    const loadImage2 = vi.fn(async () => 'blob:stable-img')
+    const { rerender } = render(
+      <MarkdownView
+        text={'![稳定图](/home/u/.gemini/stable.png)'}
+        loadImage={loadImage1}
+        onOpenFile={() => undefined}
+      />,
+    )
+    const img1 = await waitFor(() => screen.getByRole('img', { name: '稳定图' }))
+    expect(loadImage1).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <MarkdownView
+        text={'![稳定图](/home/u/.gemini/stable.png)'}
+        loadImage={loadImage2}
+        onOpenFile={() => undefined}
+      />,
+    )
+    expect(screen.getByRole('img', { name: '稳定图' })).toBe(img1)
+    expect(screen.queryByText(EDITOR_UI.imageLoading)).toBeNull()
+    expect(loadImage2).not.toHaveBeenCalled()
+  })
 })
 
 describe('EditorArea 工作区外 Markdown 与图片预览', () => {
