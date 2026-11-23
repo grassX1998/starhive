@@ -1,11 +1,7 @@
 import type {
   ChatAttachment,
-  ChatApprovalDecision,
   ChatCatalogResponse,
   ChatEngine,
-  ChatMessageAction,
-  ChatMode,
-  ChatSendV3Input,
   ChatStreamEvent,
   ChatSummary,
 } from '@starhive/protocol'
@@ -21,7 +17,6 @@ import {
   type ChatUserItem,
 } from '../../state/chatStore'
 import type { CatalogSheetKind, ChangesDiffData } from './CatalogSheet'
-import { newClientMessageId, type ComposerSendOptions } from './ChatComposer'
 import { ChatView, type ChatCatalogStatus } from './ChatView'
 import {
   CHILD_LIVE_REFRESH_MS,
@@ -31,9 +26,8 @@ import {
   writeChatSeenSeq,
 } from './chatCache'
 import { loadChatImagePreview, useChatImages } from './chatImages'
-import type { PlanDecision } from './PlanCard'
-import type { ProposalDecision } from './ProposalCard'
 import type { BlobLoader } from './ToolBlobOutput'
+import { useChatSessionActions } from './useChatSessionActions'
 
 export interface ChatSessionProps {
   connection: UiConnection | null
@@ -74,14 +68,8 @@ export function ChatSession(props: ChatSessionProps): ReactNode {
         summary: props.summary,
       }),
   )
-  const [submittingApproval, setSubmittingApproval] = useState<string | null>(null)
-  const [submittingQuestion, setSubmittingQuestion] = useState<string | null>(null)
-  const [submittingProposal, setSubmittingProposal] = useState<string | null>(null)
-  const [submittingPlan, setSubmittingPlan] = useState<string | null>(null)
-  const [compacting, setCompacting] = useState(false)
   const [loadingOlderHistory, setLoadingOlderHistory] = useState(false)
   const loadingOlderHistoryRef = useRef(false)
-  const [rewindFailedFiles, setRewindFailedFiles] = useState<string[]>([])
   const [changesScope, setChangesScope] = useState<'turn' | 'chat'>('chat')
   const [changesDiff, setChangesDiff] = useState<ChangesDiffData>({
     patch: '',
@@ -272,273 +260,23 @@ export function ChatSession(props: ChatSessionProps): ReactNode {
     props.onTitle(title)
   }, [title, props.onTitle])
 
-  const send = (text: string): void => {
-    const connection = props.connection
-    if (connection === null) return
-    if (images.uploading) {
-      props.onNotice(CHAT_UI.imageWaitUpload)
-      return
-    }
-    const imageAttachments = images.attachments
-    const attachments = [...props.attachments, ...imageAttachments]
-    if (text === '' && imageAttachments.length === 0) return
-    dispatch({
-      type: 'send',
-      text,
-      at: new Date().toISOString(),
-      ...(attachments.length > 0 ? { attachments } : {}),
-    })
-    props.onClearAttachments()
-    images.clear()
-    void connection.sendChat(props.deviceId, props.chatId, text, attachments).catch((error: unknown) => {
-      const message =
-        imageAttachments.length > 0 &&
-        error instanceof ConnectionError &&
-        error.code === 'UNSUPPORTED_BY_DEVICE'
-          ? CHAT_UI.imageUnsupportedDevice
-          : CHAT_UI.sendFailed
-      dispatch({ type: 'local-notice', tone: 'error', text: message })
-      props.onNotice(message)
-    })
-  }
-
-  const sendV3 = async (
-    input: ChatSendV3Input,
-    options: ComposerSendOptions,
-  ): Promise<boolean> => {
-    const connection = props.connection
-    if (connection === null) return false
-    if (images.uploading) {
-      props.onNotice(CHAT_UI.imageWaitUpload)
-      return false
-    }
-    const imageAttachments = images.attachments
-    const attachments = [...props.attachments, ...imageAttachments]
-    if (
-      input.kind === 'prompt' &&
-      input.text === '' &&
-      imageAttachments.length === 0 &&
-      (input.mentions?.length ?? 0) === 0
-    ) {
-      return false
-    }
-    const clientMessageId = newClientMessageId()
-    const promptInput: ChatSendV3Input =
-      input.kind === 'prompt' && attachments.length > 0
-        ? { ...input, attachments }
-        : input
-    if (options.delivery === undefined && promptInput.kind === 'prompt') {
-      dispatch({
-        type: 'send',
-        text: promptInput.text,
-        at: new Date().toISOString(),
-        clientMessageId,
-        ...(attachments.length > 0 ? { attachments } : {}),
-      })
-    }
-    try {
-      await connection.sendChatV3(props.deviceId, props.chatId, {
-        clientMessageId,
-        input: promptInput,
-        ...(options.delivery === undefined ? {} : { delivery: options.delivery }),
-        ...(state.revert?.staged === true ? { revertVersion: state.revert.version } : {}),
-      })
-      props.onClearAttachments()
-      images.clear()
-      if (options.delivery === 'queue') props.onNotice(CHAT_UI.sendQueued)
-      if (options.delivery === 'steer') props.onNotice(CHAT_UI.sendSteerQueued)
-      if (options.delivery === 'interrupt') props.onNotice(CHAT_UI.sendNowStarted)
-      return true
-    } catch (error: unknown) {
-      if (error instanceof ConnectionError && error.code === 'REVERT_STAGED') {
-        dispatch({ type: 'local-notice', tone: 'warn', text: CHAT_UI.revertStagedError })
-        props.onNotice(CHAT_UI.revertStagedError)
-        void connection
-          .subscribeChat(props.deviceId, props.chatId, lastSeq.current)
-          .catch(() => undefined)
-        return false
-      }
-      dispatch({ type: 'local-notice', tone: 'error', text: CHAT_UI.sendFailed })
-      props.onNotice(CHAT_UI.sendFailed)
-      return false
-    }
-  }
-
-  const refreshAfterStale = (): void => {
-    const connection = props.connection
-    if (connection === null) return
-    props.onNotice(CHAT_UI.approvalStale)
-    void connection
-      .subscribeChat(props.deviceId, props.chatId, lastSeq.current)
-      .catch(() => undefined)
-    loadCatalog()
-  }
-
-  const answerQuestion = (requestId: string, answers: Record<string, string[]>): void => {
-    const connection = props.connection
-    if (connection === null) return
-    setSubmittingQuestion(requestId)
-    void connection
-      .chatAnswer(props.deviceId, props.chatId, requestId, { answers })
-      .catch((error: unknown) => {
-        if (error instanceof ConnectionError && error.code === 'APPROVAL_STALE') {
-          refreshAfterStale()
-          return
-        }
-        props.onNotice(CHAT_UI.approveFailed)
-      })
-      .finally(() => setSubmittingQuestion(null))
-  }
-
-  const cancelQuestion = (requestId: string): void => {
-    const connection = props.connection
-    if (connection === null) return
-    setSubmittingQuestion(requestId)
-    void connection
-      .chatAnswer(props.deviceId, props.chatId, requestId, { cancel: true })
-      .catch((error: unknown) => {
-        if (error instanceof ConnectionError && error.code === 'APPROVAL_STALE') {
-          refreshAfterStale()
-          return
-        }
-        props.onNotice(CHAT_UI.approveFailed)
-      })
-      .finally(() => setSubmittingQuestion(null))
-  }
-
-  const decideProposal = (requestId: string, decision: ProposalDecision): void => {
-    const connection = props.connection
-    if (connection === null) return
-    setSubmittingProposal(requestId)
-    void connection
-      .approveChat(props.deviceId, props.chatId, requestId, decision.decision, {
-        ...(decision.proposalId === undefined ? {} : { proposalId: decision.proposalId }),
-        ...(decision.message === undefined ? {} : { message: decision.message }),
-        ...(decision.edited === undefined ? {} : { edited: decision.edited }),
-      })
-      .catch((error: unknown) => {
-        if (error instanceof ConnectionError && error.code === 'APPROVAL_STALE') {
-          refreshAfterStale()
-          return
-        }
-        props.onNotice(CHAT_UI.approveFailed)
-      })
-      .finally(() => setSubmittingProposal(null))
-  }
-
-  const decidePlan = (requestId: string, decision: PlanDecision): void => {
-    const connection = props.connection
-    if (connection === null) return
-    setSubmittingPlan(requestId)
-    void connection
-      .approveChat(props.deviceId, props.chatId, requestId, decision.decision, {
-        ...(decision.nextMode === undefined ? {} : { nextMode: decision.nextMode }),
-        ...(decision.message === undefined ? {} : { message: decision.message }),
-        ...(decision.edited === undefined ? {} : { edited: decision.edited }),
-      })
-      .catch((error: unknown) => {
-        if (error instanceof ConnectionError && error.code === 'APPROVAL_STALE') {
-          refreshAfterStale()
-          return
-        }
-        props.onNotice(CHAT_UI.approveFailed)
-      })
-      .finally(() => setSubmittingPlan(null))
-  }
-
-  const handleUserAction = (item: ChatUserItem, action: ChatMessageAction): void => {
-    const connection = props.connection
-    if (connection === null) return
-    if (action === 'fork' || action === 'forkAndRewind') {
-      void connection
-        .chatFork(props.deviceId, props.chatId, {
-          messageId: item.id,
-          ...(action === 'forkAndRewind' ? { rewindFiles: true } : {}),
-        })
-        .then(result => {
-          props.onNotice(CHAT_UI.msgForked)
-          if (result.files !== undefined) {
-            if ((result.files.failed?.length ?? 0) > 0) {
-              setRewindFailedFiles(result.files.failed ?? [])
-            } else {
-              props.onNotice(CHAT_UI.msgRewound(0))
-            }
-          }
-          if (result.child !== undefined) {
-            props.onSelectChat?.(result.child.chatId, result.restoredInput)
-          }
-        })
-        .catch(() => props.onNotice(CHAT_UI.msgActionFailed))
-      return
-    }
-    if (action === 'rewindFiles') {
-      void connection
-        .chatRewindFiles(props.deviceId, props.chatId, item.id)
-        .then(result => {
-          const failed = result.failed ?? []
-          const restoredCount = result.filesChanged?.length ?? 0
-          setRewindFailedFiles(failed)
-          dispatch({
-            type: 'local-notice',
-            tone: failed.length > 0 ? 'warn' : 'info',
-            text: CHAT_UI.msgRewound(restoredCount),
-          })
-          props.onNotice(CHAT_UI.msgRewound(restoredCount))
-        })
-        .catch(() => props.onNotice(CHAT_UI.msgActionFailed))
-      return
-    }
-    if (action === 'revert') {
-      void connection
-        .chatRevert(props.deviceId, props.chatId, { op: 'stage', messageId: item.id })
-        .then(() => {
-          props.onPrefill?.(item.text)
-          props.onNotice(CHAT_UI.msgReverted)
-        })
-        .catch(() => props.onNotice(CHAT_UI.msgActionFailed))
-    }
-  }
-
-  const handleRevertClear = (): void => {
-    const connection = props.connection
-    if (connection === null) return
-    void connection
-      .chatRevert(props.deviceId, props.chatId, {
-        op: 'clear',
-        ...(state.revert?.version === undefined ? {} : { version: state.revert.version }),
-      })
-      .then(() => props.onNotice(CHAT_UI.revertRestored))
-      .catch(() => props.onNotice(CHAT_UI.msgActionFailed))
-  }
-
-  const handleCompact = (): void => {
-    const connection = props.connection
-    if (connection === null) return
-    setCompacting(true)
-    void connection
-      .chatCompact(props.deviceId, props.chatId)
-      .catch(() => props.onNotice(CHAT_UI.contextCompactFailed))
-      .finally(() => setCompacting(false))
-  }
-
-  const handleMcpAction = (
-    op: 'toggle' | 'reconnect',
-    name: string,
-    enabled?: boolean,
-  ): void => {
-    const connection = props.connection
-    if (connection === null) return
-    void connection
-      .chatMcp(props.deviceId, props.chatId, {
-        op,
-        name,
-        ...(enabled === undefined ? {} : { enabled }),
-      })
-      .then(result => {
-        setCatalog(prev => (prev === null ? prev : { ...prev, mcp: result.servers }))
-      })
-      .catch(() => props.onNotice(CHAT_UI.mcpControlFailed))
-  }
+  const actions = useChatSessionActions({
+    connection: props.connection,
+    deviceId: props.deviceId,
+    chatId: props.chatId,
+    state,
+    dispatch,
+    lastSeq,
+    catalogStatus,
+    setCatalog,
+    loadCatalog,
+    attachments: props.attachments,
+    onClearAttachments: props.onClearAttachments,
+    images,
+    onNotice: props.onNotice,
+    ...(props.onPrefill === undefined ? {} : { onPrefill: props.onPrefill }),
+    ...(props.onSelectChat === undefined ? {} : { onSelectChat: props.onSelectChat }),
+  })
 
   const loadChangesDiff = useCallback(
     (scope: 'turn' | 'chat'): void => {
@@ -579,33 +317,6 @@ export function ChatSession(props: ChatSessionProps): ReactNode {
       loadChangesDiff(changesScope)
     }
   }, [props.sheet, changesScope, loadChangesDiff])
-
-  const handleExport = (format: 'markdown' | 'json'): void => {
-    const connection = props.connection
-    if (connection === null) return
-    void connection
-      .chatExport(props.deviceId, props.chatId, format)
-      .then(async result => {
-        const content = await connection.fetchChatBlobText(
-          props.deviceId,
-          props.chatId,
-          result.blob,
-        )
-        if (typeof document !== 'undefined' && typeof URL.createObjectURL === 'function') {
-          const blob = new Blob([content], { type: result.blob.mime })
-          const url = URL.createObjectURL(blob)
-          const link = document.createElement('a')
-          link.href = url
-          link.download = `chat-${props.chatId}.${format === 'json' ? 'json' : 'md'}`
-          document.body.appendChild(link)
-          link.click()
-          link.remove()
-          URL.revokeObjectURL(url)
-        }
-        props.onNotice(CHAT_UI.exportDone)
-      })
-      .catch(() => props.onNotice(CHAT_UI.exportFailed))
-  }
 
   const handleOpenChildSession = (childRef: string, summaryText: string): void => {
     const connection = props.connection
@@ -689,47 +400,6 @@ export function ChatSession(props: ChatSessionProps): ReactNode {
     }
   }, [childRef, childParentRunning, props.connection, props.deviceId, props.chatId])
 
-  const setModel = async (patch: {
-    model: string
-    variant?: string
-    effort?: string
-    thinking?: boolean
-  }): Promise<boolean> => {
-    const connection = props.connection
-    if (connection === null) return false
-    try {
-      await connection.chatSetModel(props.deviceId, props.chatId, patch)
-      return true
-    } catch {
-      props.onNotice(CHAT_UI.modelFailed)
-      return false
-    }
-  }
-
-  const queueEdit = async (
-    clientMessageId: string,
-    version: number,
-    op: 'cancel' | 'steer' | 'replace',
-    text?: string,
-  ): Promise<boolean> => {
-    const connection = props.connection
-    if (connection === null) return false
-    try {
-      await connection.chatQueueEdit(
-        props.deviceId,
-        props.chatId,
-        clientMessageId,
-        version,
-        op,
-        text,
-      )
-      return true
-    } catch {
-      props.onNotice(op === 'cancel' ? CHAT_UI.queueCancelFailed : CHAT_UI.queueSteerFailed)
-      return false
-    }
-  }
-
   const loadOlderHistory = useCallback(async (): Promise<void> => {
     const beforeSeq = state.historyBeforeSeq
     const connection = props.connection
@@ -797,46 +467,6 @@ export function ChatSession(props: ChatSessionProps): ReactNode {
     [props.connection, props.deviceId],
   )
 
-  const interrupt = (): void => {
-    const connection = props.connection
-    if (connection === null) return
-    void connection
-      .interruptChat(props.deviceId, props.chatId)
-      .catch(() => props.onNotice(CHAT_UI.interruptFailed))
-  }
-
-  const decide = (requestId: string, decision: ChatApprovalDecision): void => {
-    const connection = props.connection
-    if (connection === null) return
-    setSubmittingApproval(requestId)
-    void connection
-      .approveChat(props.deviceId, props.chatId, requestId, decision)
-      .catch((error: unknown) => {
-        if (error instanceof ConnectionError && error.code === 'APPROVAL_STALE') {
-          props.onNotice(CHAT_UI.approvalStale)
-          return
-        }
-        props.onNotice(CHAT_UI.approveFailed)
-      })
-      .finally(() => setSubmittingApproval(null))
-  }
-
-  const setMode = (mode: ChatMode): void => {
-    const connection = props.connection
-    if (connection === null) return
-    if (catalogStatus !== 'ready' && state.turnState !== 'idle') {
-      props.onNotice(CHAT_UI.modeBusy)
-      return
-    }
-    void connection.setChatMode(props.deviceId, props.chatId, mode).catch((error: unknown) => {
-      if (error instanceof ConnectionError && error.code === 'CHAT_BUSY') {
-        props.onNotice(CHAT_UI.modeBusy)
-        return
-      }
-      props.onNotice(CHAT_UI.modeFailed)
-    })
-  }
-
   return (
     <ChatView
       state={state}
@@ -853,41 +483,41 @@ export function ChatSession(props: ChatSessionProps): ReactNode {
       onPasteImages={images.add}
       onRemoveImage={images.remove}
       loadImage={loadImage}
-      submittingApproval={submittingApproval}
-      submittingQuestion={submittingQuestion}
-      submittingProposal={submittingProposal}
-      submittingPlan={submittingPlan}
+      submittingApproval={actions.submittingApproval}
+      submittingQuestion={actions.submittingQuestion}
+      submittingProposal={actions.submittingProposal}
+      submittingPlan={actions.submittingPlan}
       {...(props.mentionFiles === undefined ? {} : { mentionFiles: props.mentionFiles })}
       onAttach={props.onAttach}
       onRemoveAttachment={props.onRemoveAttachment}
-      onSend={send}
-      {...(catalogStatus === 'ready' ? { onSendV3: sendV3 } : {})}
-      onInterrupt={interrupt}
-      onDecide={decide}
-      onAnswer={answerQuestion}
-      onCancelQuestion={cancelQuestion}
-      onDecideProposal={decideProposal}
-      onDecidePlan={decidePlan}
-      onUserAction={handleUserAction}
-      onRevertClear={handleRevertClear}
-      rewindFailedFiles={rewindFailedFiles}
-      onDismissRewindFiles={() => setRewindFailedFiles([])}
+      onSend={actions.send}
+      {...(catalogStatus === 'ready' ? { onSendV3: actions.sendV3 } : {})}
+      onInterrupt={actions.interrupt}
+      onDecide={actions.decide}
+      onAnswer={actions.answerQuestion}
+      onCancelQuestion={actions.cancelQuestion}
+      onDecideProposal={actions.decideProposal}
+      onDecidePlan={actions.decidePlan}
+      onUserAction={actions.handleUserAction}
+      onRevertClear={actions.handleRevertClear}
+      rewindFailedFiles={actions.rewindFailedFiles}
+      onDismissRewindFiles={actions.dismissRewindFiles}
       {...(props.prefill === undefined ? {} : { prefill: props.prefill })}
-      compacting={compacting}
-      onCompact={handleCompact}
-      onMcpAction={handleMcpAction}
+      compacting={actions.compacting}
+      onCompact={actions.handleCompact}
+      onMcpAction={actions.handleMcpAction}
       {...(props.sheet === undefined ? {} : { sheet: props.sheet })}
       {...(props.onSetSheet === undefined ? {} : { onSetSheet: props.onSetSheet })}
       changesScope={changesScope}
       changesDiff={changesDiff}
       onChangesScope={scope => setChangesScope(scope)}
-      onExport={handleExport}
+      onExport={actions.handleExport}
       childView={childView}
       onOpenChildSession={handleOpenChildSession}
       onCloseChildSession={() => setChildView(null)}
-      onSetModel={setModel}
-      onQueueEdit={queueEdit}
-      onSetMode={setMode}
+      onSetModel={actions.setModel}
+      onQueueEdit={actions.queueEdit}
+      onSetMode={actions.setMode}
       onOpenDiff={props.onOpenDiff}
       hasMoreHistory={state.historyBeforeSeq !== undefined}
       loadingOlderHistory={loadingOlderHistory}

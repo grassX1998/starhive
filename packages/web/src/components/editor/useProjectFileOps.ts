@@ -1,0 +1,422 @@
+import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+
+import { ConnectionError, type UiConnection } from '../../conn/UiConnection'
+import { APP_UI, EDITOR_OFFLINE_SAVE_TEXT, EDITOR_PANE_UI } from '../../copy'
+import {
+  isFileDirty,
+  joinRemotePath,
+  remoteBasename,
+  remoteDirname,
+  type DiffDoc,
+  type FileConflict,
+  type FileDoc,
+  type OpenDoc,
+} from './editorTypes'
+import { fileId, isUnder, operationError } from './projectFilesHelpers'
+
+export interface UseProjectFileOpsOptions {
+  connection: UiConnection | null
+  connectionOpen: boolean
+  deviceId: string
+  rootPath: string
+  hasFs: boolean
+  hasGit: boolean
+  activeDocId: string | null
+  docsRef: MutableRefObject<OpenDoc[]>
+  watchedRef: MutableRefObject<Set<string>>
+  setDocs: Dispatch<SetStateAction<OpenDoc[]>>
+  setActiveDocId: Dispatch<SetStateAction<string | null>>
+  setSavingCount: Dispatch<SetStateAction<number>>
+  bumpGitToken: () => void
+  updateDoc: (id: string, patch: Partial<FileDoc>) => void
+  readRemote: (path: string) => Promise<{ content: string; sha256: string | null }>
+  loadDir: (path: string, reportError: boolean) => Promise<void>
+  openFile: (path: string) => Promise<void>
+  addWatch: (path: string) => Promise<void>
+  onToast: (message: string) => void
+}
+
+/** 文件保存、冲突解决、Diff 视图与远程 FS CRUD 操作。 */
+export function useProjectFileOps(options: UseProjectFileOpsOptions) {
+  const {
+    connection,
+    connectionOpen,
+    deviceId,
+    rootPath,
+    hasFs,
+    hasGit,
+    activeDocId,
+    docsRef,
+    watchedRef,
+    setDocs,
+    setActiveDocId,
+    setSavingCount,
+    bumpGitToken,
+    updateDoc,
+    readRemote,
+    loadDir,
+    openFile,
+    addWatch,
+    onToast,
+  } = options
+
+  const saveDoc = useCallback(
+    async (id: string): Promise<boolean> => {
+      const doc = docsRef.current.find(item => item.id === id)
+      if (doc === undefined || doc.kind !== 'file') return true
+      if (doc.readOnly) return false
+      if (!hasFs) return false
+      if (connection === null || !connectionOpen) {
+        onToast(EDITOR_OFFLINE_SAVE_TEXT)
+        return false
+      }
+      setSavingCount(count => count + 1)
+      try {
+        const result = await connection.writeFile(deviceId, doc.path, doc.content, doc.baseSha256)
+        updateDoc(id, {
+          savedContent: doc.content,
+          baseSha256: result.sha256,
+          externalChanged: false,
+          conflict: undefined,
+        })
+        bumpGitToken()
+        onToast(APP_UI.saved)
+        return true
+      } catch (error) {
+        if (error instanceof ConnectionError && error.code === 'CONFLICT') {
+          try {
+            const remote = await readRemote(doc.path)
+            const conflict: FileConflict = {
+              remoteContent: remote.content,
+              remoteSha256: remote.sha256,
+            }
+            updateDoc(id, { conflict })
+            onToast(APP_UI.saveFailed)
+          } catch {
+            onToast(APP_UI.saveFailed)
+          }
+          return false
+        }
+        onToast(operationError(error))
+        return false
+      } finally {
+        setSavingCount(count => Math.max(0, count - 1))
+      }
+    },
+    [
+      bumpGitToken,
+      connection,
+      connectionOpen,
+      deviceId,
+      docsRef,
+      hasFs,
+      onToast,
+      readRemote,
+      setSavingCount,
+      updateDoc,
+    ],
+  )
+
+  const resolveMine = useCallback(
+    async (id: string): Promise<boolean> => {
+      const doc = docsRef.current.find(item => item.id === id)
+      if (doc === undefined || doc.kind !== 'file' || doc.conflict === undefined) return false
+      if (!hasFs) return false
+      if (connection === null || !connectionOpen) {
+        onToast(EDITOR_OFFLINE_SAVE_TEXT)
+        return false
+      }
+      if (doc.conflict.remoteSha256 === null) {
+        onToast(APP_UI.remoteShaUnknown)
+        return false
+      }
+      setSavingCount(count => count + 1)
+      try {
+        const result = await connection.writeFile(
+          deviceId,
+          doc.path,
+          doc.content,
+          doc.conflict.remoteSha256,
+        )
+        updateDoc(id, {
+          savedContent: doc.content,
+          baseSha256: result.sha256,
+          externalChanged: false,
+          conflict: undefined,
+        })
+        bumpGitToken()
+        onToast(APP_UI.saved)
+        return true
+      } catch (error) {
+        onToast(operationError(error))
+        return false
+      } finally {
+        setSavingCount(count => Math.max(0, count - 1))
+      }
+    },
+    [
+      bumpGitToken,
+      connection,
+      connectionOpen,
+      deviceId,
+      docsRef,
+      hasFs,
+      onToast,
+      setSavingCount,
+      updateDoc,
+    ],
+  )
+
+  const resolveTheirs = useCallback(
+    (id: string): void => {
+      const doc = docsRef.current.find(item => item.id === id)
+      if (doc === undefined || doc.kind !== 'file' || doc.conflict === undefined) return
+      updateDoc(id, {
+        content: doc.conflict.remoteContent,
+        savedContent: doc.conflict.remoteContent,
+        baseSha256: doc.conflict.remoteSha256,
+        externalChanged: false,
+        conflict: undefined,
+      })
+      onToast(APP_UI.adoptedRemote)
+    },
+    [docsRef, onToast, updateDoc],
+  )
+
+  const externalReload = useCallback(
+    (id: string): void => {
+      const doc = docsRef.current.find(item => item.id === id)
+      if (doc === undefined || doc.kind !== 'file' || !hasFs) return
+      void readRemote(doc.path)
+        .then(remote => {
+          updateDoc(id, {
+            content: remote.content,
+            savedContent: remote.content,
+            baseSha256: remote.sha256,
+            externalChanged: false,
+            conflict: undefined,
+          })
+          onToast(APP_UI.reloadedRemote)
+        })
+        .catch(error => onToast(operationError(error)))
+    },
+    [docsRef, hasFs, onToast, readRemote, updateDoc],
+  )
+
+  const externalViewDiff = useCallback(
+    (id: string): void => {
+      const doc = docsRef.current.find(item => item.id === id)
+      if (doc === undefined || doc.kind !== 'file' || !hasFs) return
+      void readRemote(doc.path)
+        .then(remote => {
+          const diff: DiffDoc = {
+            kind: 'diff',
+            id: `diff:DEVICE:${doc.path}`,
+            path: doc.path,
+            name: EDITOR_PANE_UI.deviceCompare(doc.name),
+            baseContent: remote.content,
+            modifiedContent: doc.content,
+            mode: 'side',
+          }
+          setDocs(current => {
+            const others = current.filter(item => item.id !== diff.id)
+            return [...others, diff]
+          })
+          setActiveDocId(diff.id)
+        })
+        .catch(error => onToast(operationError(error)))
+    },
+    [docsRef, hasFs, onToast, readRemote, setActiveDocId, setDocs],
+  )
+
+  const openDiff = useCallback(
+    async (relativePath: string, ref: 'HEAD' | 'INDEX'): Promise<void> => {
+      if (connection === null || !connectionOpen || !hasFs || !hasGit) return
+      const path = joinRemotePath(rootPath, relativePath)
+      const id = `diff:${ref}:${path}`
+      try {
+        const base = await connection.gitDiffBase(deviceId, rootPath, relativePath, ref)
+        const open = docsRef.current.find(item => item.kind === 'file' && item.path === path)
+        let modified = open?.kind === 'file' ? open.content : ''
+        if (open === undefined) {
+          try {
+            modified = (await connection.readFile(deviceId, path)).content
+          } catch {
+            modified = ''
+          }
+        }
+        const diff: DiffDoc = {
+          kind: 'diff',
+          id,
+          path,
+          name: remoteBasename(path),
+          baseContent: base,
+          modifiedContent: modified,
+          mode: 'inline',
+        }
+        setDocs(current => [...current.filter(item => item.id !== id), diff])
+        setActiveDocId(id)
+      } catch (error) {
+        onToast(operationError(error))
+      }
+    },
+    [connection, connectionOpen, deviceId, docsRef, hasFs, hasGit, onToast, rootPath, setActiveDocId, setDocs],
+  )
+
+  const refreshParents = useCallback(
+    (path: string): void => {
+      const parent = remoteDirname(path)
+      void loadDir(parent, true)
+      if (parent !== rootPath) void loadDir(rootPath, false)
+    },
+    [loadDir, rootPath],
+  )
+
+  const createFile = useCallback(
+    async (path: string): Promise<void> => {
+      if (!hasFs) return
+      if (connection === null || !connectionOpen) {
+        onToast(EDITOR_OFFLINE_SAVE_TEXT)
+        return
+      }
+      await connection.writeFile(deviceId, path, '', null)
+      refreshParents(path)
+      await openFile(path)
+      bumpGitToken()
+    },
+    [bumpGitToken, connection, connectionOpen, deviceId, hasFs, onToast, openFile, refreshParents],
+  )
+
+  const createDir = useCallback(
+    async (path: string): Promise<void> => {
+      if (!hasFs) return
+      if (connection === null || !connectionOpen) {
+        onToast(EDITOR_OFFLINE_SAVE_TEXT)
+        return
+      }
+      await connection.makeDirectory(deviceId, path)
+      refreshParents(path)
+      bumpGitToken()
+    },
+    [bumpGitToken, connection, connectionOpen, deviceId, hasFs, onToast, refreshParents],
+  )
+
+  const rename = useCallback(
+    async (from: string, to: string): Promise<void> => {
+      if (!hasFs) return
+      if (connection === null || !connectionOpen) {
+        onToast(EDITOR_OFFLINE_SAVE_TEXT)
+        return
+      }
+      await connection.renamePath(deviceId, from, to)
+      const wasWatched = watchedRef.current.has(from)
+      if (wasWatched) {
+        await connection.unwatchFile(deviceId, from)
+        watchedRef.current.delete(from)
+      }
+      const activeBefore = docsRef.current.find(item => item.id === activeDocId)
+      setDocs(current =>
+        current.map(doc => {
+          if (!isUnder(doc.path, from)) return doc
+          const nextPath = `${to}${doc.path.slice(from.length)}`
+          const nextId =
+            doc.kind === 'file' ? fileId(nextPath) : doc.id.replace(doc.path, nextPath)
+          return { ...doc, path: nextPath, id: nextId, name: remoteBasename(nextPath) }
+        }),
+      )
+      if (activeBefore !== undefined && isUnder(activeBefore.path, from)) {
+        const nextPath = `${to}${activeBefore.path.slice(from.length)}`
+        setActiveDocId(
+          activeBefore.kind === 'file'
+            ? fileId(nextPath)
+            : activeBefore.id.replace(activeBefore.path, nextPath),
+        )
+      }
+      if (wasWatched) void addWatch(to)
+      refreshParents(from)
+      refreshParents(to)
+      bumpGitToken()
+    },
+    [
+      activeDocId,
+      addWatch,
+      bumpGitToken,
+      connection,
+      connectionOpen,
+      deviceId,
+      docsRef,
+      hasFs,
+      onToast,
+      refreshParents,
+      setActiveDocId,
+      setDocs,
+      watchedRef,
+    ],
+  )
+
+  const remove = useCallback(
+    async (path: string): Promise<void> => {
+      if (!hasFs) return
+      if (connection === null || !connectionOpen) {
+        onToast(EDITOR_OFFLINE_SAVE_TEXT)
+        return
+      }
+      const dirtyNow = docsRef.current.some(doc => isFileDirty(doc) && isUnder(doc.path, path))
+      if (dirtyNow) {
+        onToast(APP_UI.deleteDirty)
+        return
+      }
+      await connection.deletePath(deviceId, path, true)
+      for (const watched of [...watchedRef.current]) {
+        if (isUnder(watched, path)) {
+          void connection.unwatchFile(deviceId, watched).catch(() => undefined)
+          watchedRef.current.delete(watched)
+        }
+      }
+      const next = docsRef.current.filter(doc => !isUnder(doc.path, path))
+      setDocs(next)
+      if (!next.some(item => item.id === activeDocId)) {
+        setActiveDocId(next.at(-1)?.id ?? null)
+      }
+      refreshParents(path)
+      bumpGitToken()
+    },
+    [
+      activeDocId,
+      bumpGitToken,
+      connection,
+      connectionOpen,
+      deviceId,
+      docsRef,
+      hasFs,
+      onToast,
+      refreshParents,
+      setActiveDocId,
+      setDocs,
+      watchedRef,
+    ],
+  )
+
+  const saveAll = useCallback(async (): Promise<boolean> => {
+    for (const doc of docsRef.current) {
+      if (!isFileDirty(doc)) continue
+      const ok = await saveDoc(doc.id)
+      if (!ok) return false
+    }
+    return true
+  }, [docsRef, saveDoc])
+
+  return {
+    saveDoc,
+    saveAll,
+    resolveMine,
+    resolveTheirs,
+    externalReload,
+    externalViewDiff,
+    openDiff,
+    createFile,
+    createDir,
+    rename,
+    remove,
+  }
+}
