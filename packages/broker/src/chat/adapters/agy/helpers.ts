@@ -9,6 +9,7 @@ import {
   type ChatMode,
   type ChatQuestion,
   type ChatSendDelivery,
+  type ChatTodoItem,
   type ChatToolDetail,
   type ChatToolStatus,
   type ChatUsageState,
@@ -38,8 +39,8 @@ export const AGY_NATIVE_MODES = ['default', 'accept-edits', 'plan'] as const
  * 等价 CLI `--dangerously-skip-permissions`）。
  */
 export const AGY_MODES = [...AGY_NATIVE_MODES, 'bypassPermissions'] as const
-/** A6：公布的能力（含 ACP slash commands、问题卡、适配层队列与中断立即发送、思考结束时长）。 */
-export const AGY_FEATURES = ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel', 'commands', 'question'] as const
+/** A6：公布的能力（含 ACP slash commands、问题卡、适配层队列与中断立即发送、思考结束时长与计划清单）。 */
+export const AGY_FEATURES = ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel', 'commands', 'question', 'todo'] as const
 export const QUEUE_PREVIEW_LIMIT = 500
 /** 首个非空白字符 `/` 前插入的零宽空格：agy 不再把它当作命令展开（实测）。 */
 export const AGY_SLASH_ESCAPE = '\u200b'
@@ -333,6 +334,19 @@ export function toolPresentation(
 ): ToolPresentation {
   const input = state.rawInput
   const title = state.title
+  if (state.name.toLowerCase() === 'exit_plan_mode') {
+    const planText = stringField(input.plan)
+    const firstLine = planText
+      ?.split(/\r?\n/)
+      .map(line => line.trim())
+      .find(line => line.length > 0)
+    const heading = firstLine?.replace(/^#{1,6}\s+/, '').trim()
+    const cleanHeading = heading !== undefined && heading.length > 0 ? truncate(heading, 120) : undefined
+    return {
+      summary: cleanHeading !== undefined ? `提交执行计划：${cleanHeading}` : '提交执行计划',
+      kind: 'plan',
+    }
+  }
   if (state.name === 'invoke_subagent' || state.kind === 'subagent' || state.kind === 'task') {
     const description =
       stringField(input.Role) ??
@@ -446,6 +460,35 @@ export function currentModelFromOptions(options: unknown, models: readonly ChatC
   const ids = new Set(models.map(model => model.id))
   if (level !== undefined && ids.has(`${base}-${level}`)) return `${base}-${level}`
   return ids.has(base) ? base : undefined
+}
+
+/** 解析 ACP `sessionUpdate: 'plan'` 的 entries 为标准 ChatTodoItem[]。 */
+export function parseAgyPlanEntries(raw: unknown): ChatTodoItem[] {
+  if (!Array.isArray(raw)) return []
+  const items: ChatTodoItem[] = []
+  for (const entry of raw) {
+    if (!isRecord(entry)) continue
+    const rawText = stringField(entry.content) ?? stringField(entry.text) ?? stringField(entry.title)
+    if (rawText === undefined) continue
+    const trimmed = rawText.trim()
+    if (trimmed.length === 0) continue
+    const text = truncate(trimmed, 2000)
+    const rawStatus = typeof entry.status === 'string' ? entry.status : ''
+    const status: ChatTodoItem['status'] =
+      rawStatus === 'completed'
+        ? 'completed'
+        : rawStatus === 'in_progress' || rawStatus === 'inProgress'
+          ? 'in_progress'
+          : 'pending'
+    const rawId = typeof entry.id === 'string' ? entry.id.trim() : ''
+    items.push({
+      ...(rawId.length > 0 && rawId.length <= 128 ? { id: rawId } : {}),
+      text,
+      status,
+    })
+    if (items.length >= 200) break
+  }
+  return items
 }
 
 /** A2：`⚠` 文本归类（配额优先于登录，配额提示里也会提到订阅）。 */

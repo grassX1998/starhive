@@ -28,6 +28,7 @@ import {
   type ChatUserItem,
 } from '../../state/chatStore'
 import type { AgentRuntimeSnapshot } from '../editor/AgentInspectorPanel'
+import { extractAgentPlan } from '../editor/agentPlan'
 import { isExplicitBackgroundTool, isSubagentTool } from './BackgroundTasksBar'
 import type { CatalogSheetKind, ChangesDiffData } from './CatalogSheet'
 import { ChatView, type ChatCatalogStatus } from './ChatView'
@@ -556,6 +557,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     const effectiveRunningBgTasks = synced
       ? runningBgTasks
       : Math.max(runningBgTasks, props.summary.runningBgTasks ?? 0)
+    const { latestPlan, artifacts: planArtifacts } = extractAgentPlan(state.items)
     return {
       deviceId: props.deviceId,
       chatId: props.chatId,
@@ -570,6 +572,8 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       pendingApprovals,
       pendingQuestionsCount,
       ...(state.todo === undefined ? {} : { todo: state.todo }),
+      ...(latestPlan === undefined ? {} : { latestPlan }),
+      ...(planArtifacts.length === 0 ? {} : { planArtifacts }),
       subagents,
       bgTasks,
       runningSubagents: effectiveRunningSubagents,
