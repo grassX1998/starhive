@@ -1,0 +1,581 @@
+/* chat.v3 第二批：交互卡 / 排队 / 命令与模型选择器（对照 docs/design/chat-parity） */
+.cdock .ccard {
+  margin: 2px 0 8px;
+}
+.ccard {
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: 0 4px 16px rgba(20, 20, 28, 0.06);
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  position: relative;
+}
+.ccard-h {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+}
+.ccard-h b {
+  font-weight: 600;
+}
+.ccard-name {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+.ctagw {
+  font-size: 11px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 0 7px;
+  opacity: 0.85;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.ccard-why {
+  font-size: 12px;
+  line-height: 1.5;
+}
+.ccard-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ccard-acts .grow {
+  flex: 1;
+}
+.ccard textarea {
+  width: 100%;
+  min-height: 52px;
+  resize: vertical;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  padding: 6px 8px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 12.5px;
+}
+.ccard .ccard-note {
+  padding: 0;
+  border-top: 0;
+  margin-top: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.cqtabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.cqtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.cqtab.on {
+  border-color: var(--pri);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--pri);
+}
+.cqtab.done svg {
+  color: var(--ok);
+}
+.cq {
+  font-weight: 600;
+  font-size: 13px;
+}
+.copts {
+  display: grid;
+  gap: 4px;
+}
+.copt {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  text-align: left;
+}
+.copt:hover {
+  border-color: var(--line-strong);
+}
+.copt.on {
+  border-color: var(--pri);
+  box-shadow: inset 0 0 0 1px var(--pri);
+}
+.copt .bx {
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--line-strong);
+  margin-top: 2px;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+.copt .bx.r {
+  border-radius: 50%;
+}
+.copt .bx.c {
+  border-radius: 3px;
+}
+.copt.on .bx {
+  border-color: var(--pri);
+  background: var(--pri);
+  color: var(--on-pri);
+}
+.copt .bx svg {
+  width: 10px;
+  height: 10px;
+}
+.copt b {
+  font-weight: 550;
+  display: block;
+}
+.copt small {
+  display: block;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.copt input {
+  margin-top: 5px;
+  width: 100%;
+  height: 26px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 0 7px;
+}
+.copt-other {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  color: inherit;
+}
+.cdl {
+  display: flex;
+  white-space: pre;
+  padding-right: 10px;
+}
+.cdl i {
+  width: 20px;
+  text-align: right;
+  padding-right: 8px;
+  color: var(--faint);
+  font-style: normal;
+  flex: none;
+}
+.cdl.add {
+  background: var(--diff-add-bg);
+  color: var(--diff-add-tx);
+}
+.cdl.del {
+  background: var(--diff-del-bg);
+  color: var(--diff-del-tx);
+}
+.cdl.meta {
+  color: var(--ed-muted, #8c8c98);
+}
+.crecord {
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  background: var(--card);
+  font-size: 12px;
+  color: var(--muted);
+}
+.crecord > button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+.crecord dl {
+  margin: 0;
+  padding: 4px 10px 8px;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 10px;
+}
+.crecord dt {
+  color: var(--muted);
+}
+.crecord dd {
+  margin: 0;
+  color: var(--text);
+}
+
+/* 排队面板 */
+.cqueue {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--sub);
+  font-size: 12px;
+}
+.cqueue-h {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.cqi {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 4px 8px;
+  border-top: 1px solid var(--line);
+}
+.cqi .t {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ckind {
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* 输入区 shell 态与快捷提示 */
+.cinput.shell {
+  background: var(--okbg);
+  border-color: var(--okbd);
+}
+.cinput.shell .pfx {
+  display: block;
+  font: 600 13px/22px var(--mono);
+  color: var(--ok);
+}
+.cinput .pfx {
+  display: none;
+}
+.cinput.shell textarea {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.chint {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--muted);
+}
+.chint.warn {
+  color: var(--warn);
+}
+
+/* 输入区弹出层：仅作用于直系 .cpop（slash / 提及 / 模型 / 发送菜单），不影响 .cpop-wrap 内的上下文环浮层 */
+.ccomposer {
+  position: relative;
+}
+.ccomposer > .cpop {
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% - 4px);
+  max-height: 340px;
+  overflow: auto;
+  min-width: 0;
+  max-width: none;
+  padding: 5px;
+}
+.ccomposer > .cpop.narrow {
+  right: auto;
+  width: min(300px, calc(100% - 24px));
+}
+.ccomposer > .cpop .mi {
+  min-height: 30px;
+}
+.ccomposer > .cpop .mi .nm {
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ccomposer > .cpop .mi .ds {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+.ccomposer > .cpop .mi.on .ds,
+.ccomposer > .cpop .mi:hover .ds {
+  color: inherit;
+  opacity: 0.8;
+}
+.ccomposer > .cpop .foot {
+  display: flex;
+  gap: 10px;
+  padding: 6px 8px 3px;
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.ccomposer > .cpop .src {
+  font-size: 10.5px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  padding: 0 4px;
+  opacity: 0.6;
+  white-space: nowrap;
+}
+.ccomposer > .cpop .opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  font-size: 12.5px;
+}
+.ccomposer > .cpop .opt .grow small {
+  display: block;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.ccap {
+  font-size: 10.5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.cseg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--bar);
+}
+.cseg button {
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.cseg button.on {
+  background: var(--card);
+  color: var(--text);
+  box-shadow: 0 0 0 1px var(--line);
+}
+.ctog {
+  width: 28px;
+  height: 16px;
+  border-radius: 8px;
+  background: var(--line-strong);
+  border: 0;
+  position: relative;
+  padding: 0;
+  flex: none;
+}
+.ctog::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+  transition: left 0.15s;
+}
+.ctog.on {
+  background: var(--pri);
+}
+.ctog.on::after {
+  left: 14px;
+}
+
+/* chat.v3 第三批：计划审阅 / 消息操作菜单 / 历史面板 / 子会话 / 排队编辑 */
+.cmsg.user {
+  position: relative;
+}
+.cmsg.user .cacts {
+  position: absolute;
+  left: -30px;
+  top: 2px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.cmsg.user:hover .cacts,
+.cmsg.user:focus-within .cacts,
+.cmsg.user .cacts.open {
+  opacity: 1;
+}
+.cmsg.dim {
+  opacity: 0.38;
+}
+.cmenu-msg {
+  position: absolute;
+  left: 0;
+  right: auto;
+  top: 26px;
+  width: 268px;
+}
+.cmenu-msg .mi {
+  height: auto;
+  min-height: 28px;
+  align-items: flex-start;
+  padding: 6px 8px;
+  flex-direction: column;
+  gap: 1px;
+}
+.cmenu-msg .mi span {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.cmenu-msg .mi:hover span {
+  color: inherit;
+  opacity: 0.8;
+}
+.cmenu-msg .foot {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 6px 8px 4px;
+  line-height: 1.45;
+}
+.cplan {
+  max-height: 240px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: var(--sub);
+  user-select: text;
+}
+.cchild {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+}
+.cchg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.cchg:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.cbreak.info {
+  background: var(--sub);
+}
+.cqi-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  padding: 0 6px;
+  background: var(--card);
+}
+.chist {
+  min-width: 260px;
+  max-height: min(520px, calc(100vh - 80px));
+  overflow: auto;
+}
+.chist .search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  margin-bottom: 6px;
+}
+.chist .search input {
+  flex: 1;
+  border: 0;
+  outline: none;
+  background: none;
+}
+.chi {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+}
+.chi .acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.chi input {
+  flex: 1;
+  height: 24px;
+  border: 1px solid var(--pri);
+  border-radius: 5px;
+  padding: 0 6px;
+}
+.dot.unread {
+  background: var(--pri);
+  width: 7px;
+  height: 7px;
+}
+.crewind-fails {
+  margin: 4px 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+}
+
+.split {
+  display: inline-flex;
+}
+.split .btn:first-child {
+  border-radius: 6px 0 0 6px;
+}
+.split .btn:last-child {
+  border-radius: 0 6px 6px 0;
+  border-left: 1px solid rgba(255, 255, 255, 0.25);
+  padding: 0 5px;
+}
