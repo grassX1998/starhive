@@ -14,6 +14,7 @@ import {
   instructionsObjectSchema,
   mcpServerSchema,
   modelServiceSchema,
+  opencodePluginConfigSchema,
   providerConfigSchema,
   skillSchema,
   subagentSchema,
@@ -63,9 +64,10 @@ const effectiveAgentConfigObjectSchema = z
     agents: z.array(subagentSchema),
     /** engines.v2：系统引擎开关（已按设备解析）；未协商的 broker 投影掉，缺省 = 启用。 */
     systemEngines: effectiveSystemEnginesSchema.optional(),
-    /** agentConfig.v3：可用 Provider 清单与本设备解析后的按引擎接入方式。 */
+    /** agentConfig.v3：可用 Provider 清单、本设备解析后的按引擎接入方式与 OpenCode 插件配置。 */
     providers: z.array(providerConfigSchema).max(32).optional(),
     engineAuth: engineAuthMapSchema.optional(),
+    opencode: opencodePluginConfigSchema.optional(),
   })
   .strict()
 
@@ -302,6 +304,7 @@ export function resolveAgentConfig(config: AgentConfig, deviceId: string): Effec
     ...(systemEngines === undefined ? {} : { systemEngines }),
     ...(config.providers === undefined ? {} : { providers: config.providers }),
     ...(engineAuth === undefined ? {} : { engineAuth }),
+    ...(config.opencode === undefined ? {} : { opencode: config.opencode }),
   }
 }
 
@@ -514,13 +517,14 @@ function projectModelServiceWithoutPricing(model: ModelService): ModelService {
   return models === undefined ? model : { ...model, models }
 }
 
-/** 未协商 agentConfig.v3 的 Web GET：剥离 providers / engineAuth / engineVersions 与模型 pricing。 */
+/** 未协商 agentConfig.v3 的 Web GET：剥离 providers / engineAuth / engineVersions / opencode 与模型 pricing。 */
 export function projectAgentConfigWithoutV3(config: AgentConfig): AgentConfig {
   const model = projectModelServiceWithoutPricing(config.model)
   const hasV3Top =
     config.providers !== undefined ||
     config.engineAuth !== undefined ||
-    config.engineVersions !== undefined
+    config.engineVersions !== undefined ||
+    config.opencode !== undefined
   const hasEngineAuthOverride = Object.values(config.deviceOverrides).some(map =>
     Object.keys(map).some(key => key.startsWith('engineAuth:')),
   )
@@ -529,6 +533,7 @@ export function projectAgentConfigWithoutV3(config: AgentConfig): AgentConfig {
     providers: _providers,
     engineAuth: _engineAuth,
     engineVersions: _engineVersions,
+    opencode: _opencode,
     ...rest
   } = config
   const deviceOverrides: AgentConfig['deviceOverrides'] = {}
@@ -541,18 +546,21 @@ export function projectAgentConfigWithoutV3(config: AgentConfig): AgentConfig {
   return { ...rest, model, deviceOverrides }
 }
 
-/** 未协商 agentConfig.v3 的 broker：剥离 providers / engineAuth 与模型 pricing。 */
+/** 未协商 agentConfig.v3 的 broker：剥离 providers / engineAuth / opencode 与模型 pricing。 */
 export function projectEffectiveAgentConfigWithoutV3(
   config: EffectiveAgentConfig,
 ): EffectiveAgentConfig {
   const model = config.model === null ? null : projectModelServiceWithoutPricing(config.model)
-  const hasV3Top = config.providers !== undefined || config.engineAuth !== undefined
+  const hasV3Top =
+    config.providers !== undefined ||
+    config.engineAuth !== undefined ||
+    config.opencode !== undefined
   if (!hasV3Top && model === config.model) return config
-  const { providers: _providers, engineAuth: _engineAuth, ...rest } = config
+  const { providers: _providers, engineAuth: _engineAuth, opencode: _opencode, ...rest } = config
   return { ...rest, model }
 }
 
-/** 未协商 agentConfig.v3 的 Web PUT：从磁盘保留 providers / engineAuth / engineVersions 及 pricing。 */
+/** 未协商 agentConfig.v3 的 Web PUT：从磁盘保留 providers / engineAuth / engineVersions / opencode 及 pricing。 */
 export function preserveAgentConfigV3OnLegacyPut(
   incoming: AgentConfig,
   stored: AgentConfig,
@@ -561,6 +569,7 @@ export function preserveAgentConfigV3OnLegacyPut(
   if (stored.providers !== undefined) next = { ...next, providers: stored.providers }
   if (stored.engineAuth !== undefined) next = { ...next, engineAuth: stored.engineAuth }
   if (stored.engineVersions !== undefined) next = { ...next, engineVersions: stored.engineVersions }
+  if (stored.opencode !== undefined) next = { ...next, opencode: stored.opencode }
   // 保留磁盘模型目录上的 pricing。
   if (next.model.models !== undefined && stored.model.models !== undefined) {
     const updatedCatalog: ModelCatalog = { ...next.model.models }

@@ -718,6 +718,7 @@ function collectBlobRefs(config: EffectiveAgentConfig): Set<string> {
     for (const file of skill.files) refs.add(file.sha256)
   }
   for (const agent of config.agents) addText(agent.prompt)
+  addText(config.opencode?.omoSlim?.orchestratorAppend)
   return refs
 }
 

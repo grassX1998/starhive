@@ -663,3 +663,69 @@ export async function syncOpencodeSubscriptionAuth(
   await mkdir(dirname(linkPath), { recursive: true, mode: 0o700 })
   await symlink(hostAuth, linkPath)
 }
+
+const PROXY_ENV_KEYS = [
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'all_proxy',
+] as const
+
+export function buildOpencodeSpawnEnv(params: {
+  runtime: EngineRuntime
+  tempDir: string
+  storageDir: string
+  dataDir: string
+  cacheDir: string
+  serverPassword: string
+}): NodeJS.ProcessEnv {
+  const { runtime, tempDir, storageDir, dataDir, cacheDir, serverPassword } = params
+  const proxyEnv: Record<string, string> = {}
+  const needsProxy = runtime.authMode === 'subscription' || runtime.hasPlugins === true
+  if (needsProxy) {
+    for (const name of PROXY_ENV_KEYS) {
+      const value = process.env[name]
+      if (value !== undefined && value.length > 0) proxyEnv[name] = value
+    }
+  }
+  const noProxyEntries = ['127.0.0.1', 'localhost', '::1', '100.64.0.0/10']
+  if (runtime.providerBaseUrl !== undefined) {
+    try {
+      const parsed = new URL(runtime.providerBaseUrl)
+      if (parsed.hostname.length > 0 && !noProxyEntries.includes(parsed.hostname)) {
+        noProxyEntries.push(parsed.hostname)
+      }
+    } catch {
+      // ignore invalid providerBaseUrl
+    }
+  }
+  const noProxyValue = needsProxy ? noProxyEntries.join(',') : '*'
+  return {
+    PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+    ...(process.env.LANG !== undefined ? { LANG: process.env.LANG } : {}),
+    ...(process.env.SHELL !== undefined ? { SHELL: process.env.SHELL } : {}),
+    ...proxyEnv,
+    ...runtime.env,
+    HOME: join(tempDir, 'home'),
+    TMPDIR: join(tempDir, 'tmp'),
+    XDG_CONFIG_HOME: join(storageDir, 'config'),
+    XDG_DATA_HOME: dataDir,
+    XDG_STATE_HOME: join(storageDir, 'state'),
+    XDG_CACHE_HOME: cacheDir,
+    OPENCODE_CONFIG_DIR: runtime.configDir,
+    OPENCODE_CONFIG: join(runtime.configDir, 'opencode.json'),
+    OPENCODE_DB: join(storageDir, 'state', 'opencode.db'),
+    OPENCODE_SERVER_PASSWORD: serverPassword,
+    OPENCODE_DISABLE_CLAUDE_CODE: '1',
+    OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: '1',
+    OPENCODE_CONFIG_PROJECT_DISABLE: '1',
+    OPENCODE_DISABLE_PROJECT_CONFIG: '1',
+    OPENCODE_DISABLE_MODELS_FETCH: '1',
+    OPENCODE_DISABLE_AUTOUPDATE: '1',
+    OPENCODE_DISABLE_FILEWATCHER: '1',
+    NO_PROXY: noProxyValue,
+    no_proxy: noProxyValue,
+  }
+}

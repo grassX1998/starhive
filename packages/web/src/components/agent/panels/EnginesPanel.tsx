@@ -34,6 +34,7 @@ import {
   type SystemEngineDeviceChoice,
 } from '../agentModel'
 import { EngineVersionsCard } from './EngineVersionsCard'
+import { OpencodePluginsCard } from './OpencodePluginsCard'
 import type { AgentPanelContext } from './shared'
 
 function lockedVersion(engine: ManagedEngine): string {
@@ -837,6 +838,7 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
         })}
       </div>
 
+      {isGlobalScope(ctx.scope) ? <OpencodePluginsCard ctx={ctx} providers={providers} /> : null}
       {isGlobalScope(ctx.scope) ? (
         <div className="grp">
           <div className="gi">

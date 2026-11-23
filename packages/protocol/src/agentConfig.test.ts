@@ -33,6 +33,7 @@ import {
   projectAgentConfigWithoutModels,
   projectAgentConfigWithoutV3,
   projectEffectiveAgentConfigWithoutModels,
+  projectEffectiveAgentConfigWithoutV3,
   resolveAgentConfig,
   secretRefSchema,
   skillFileSchema,
@@ -1017,5 +1018,43 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
       inputPer1M: 3,
       outputPer1M: 15,
     })
+  })
+
+  it('OpenCode 插件配置（smallModel / omoSlim / dcp）校验、解析与 v3 降级投影保留', () => {
+    const cfg = makeConfig({
+      opencode: {
+        smallModel: 'group/flash',
+        omoSlim: {
+          enabled: true,
+          version: '3.0.7',
+          disabledAgents: ['observer'],
+          orchestratorMcps: ['*', '!context7'],
+          orchestratorAppend: 'Delegate debugging to @debugger.',
+          agentOverrides: {
+            debugger: { editDeny: true },
+            explorer: { mcps: ['context7', 'gh_grep'] },
+          },
+        },
+        dcp: {
+          enabled: true,
+          version: 'latest',
+          allowSubAgents: true,
+          minContextLimit: 80_000,
+          maxContextLimit: 180_000,
+        },
+      },
+    })
+    expect(agentConfigSchema.safeParse(cfg).success).toBe(true)
+
+    const effective = resolveAgentConfig(cfg, 'dev-1')
+    expect(effective.opencode).toEqual(cfg.opencode)
+
+    const projectedWeb = projectAgentConfigWithoutV3(cfg)
+    expect(projectedWeb.opencode).toBeUndefined()
+    const projectedBroker = projectEffectiveAgentConfigWithoutV3(effective)
+    expect(projectedBroker.opencode).toBeUndefined()
+
+    const preserved = preserveAgentConfigV3OnLegacyPut(projectedWeb, cfg)
+    expect(preserved.opencode).toEqual(cfg.opencode)
   })
 })

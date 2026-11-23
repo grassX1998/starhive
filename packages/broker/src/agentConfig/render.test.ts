@@ -337,4 +337,142 @@ describe('render OpenCode config', () => {
     expect(opencodeJson.providers).toBeUndefined()
     expect(opencodeRendered.env.MAGPIE_KEY).toBeUndefined()
   })
+
+  it('renderOpencode 支持 oh-my-opencode-slim + opencode-dcp 插件合成、模型 limit 与前缀归一化', () => {
+    const pluginConfig: EffectiveAgentConfig = {
+      ...config,
+      mcp: [
+        {
+          id: 'serena',
+          name: 'serena',
+          transport: { type: 'stdio', command: '/home/u/.local/bin/serena', args: ['start-mcp-server'] },
+          startupTimeoutSec: 120,
+          toolTimeoutSec: 30,
+          engines: { claude: { enabled: false }, codex: { enabled: false }, opencode: { enabled: true } },
+        },
+      ],
+      providers: [
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: 'http://192.0.2.23:3425',
+          keySecret: { secretId: 'magpie-key' },
+          models: {
+            opencode: [
+              { id: 'group/orchestrator', label: 'Magpie orchestrator', contextWindow: 1_000_000 },
+              { id: 'group/flash', label: 'Magpie flash', contextWindow: 1_000_000 },
+              { id: 'group/debugger', label: 'Magpie debugger', contextWindow: 922_000 },
+              { id: 'group/oracle', label: 'Magpie oracle', contextWindow: 922_000 },
+            ],
+          },
+        },
+      ],
+      engineAuth: {
+        claude: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
+        codex: { mode: 'provider', providerId: 'magpie', defaultModel: 'codex/gpt-6.2-sol' },
+        opencode: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/orchestrator' },
+      },
+      agents: [
+        {
+          id: 'oracle',
+          name: 'oracle',
+          description: '方案评审代理',
+          prompt: '只读评审',
+          model: 'group/oracle',
+          tools: 'all',
+          engines: { claude: { enabled: true }, codex: { enabled: false }, opencode: { enabled: true } },
+        },
+        {
+          id: 'debugger',
+          name: 'debugger',
+          description: '根因诊断代理',
+          prompt: '只诊断不修改',
+          model: 'group/debugger',
+          tools: 'all',
+          engines: { claude: { enabled: true }, codex: { enabled: false }, opencode: { enabled: true } },
+        },
+      ],
+      opencode: {
+        smallModel: 'group/flash',
+        omoSlim: {
+          enabled: true,
+          version: '3.0.7',
+          disabledAgents: ['observer'],
+          orchestratorMcps: ['*', '!context7'],
+          orchestratorAppend: 'Delegate debugging to @debugger.',
+          agentOverrides: {
+            oracle: { skills: ['simplify'] },
+            debugger: { editDeny: true },
+          },
+        },
+        dcp: {
+          enabled: true,
+          version: 'latest',
+          allowSubAgents: true,
+          minContextLimit: 80_000,
+          maxContextLimit: 180_000,
+        },
+      },
+    }
+
+    const rendered = renderOpencode({
+      ...context('/root/agent-config/9/opencode'),
+      config: pluginConfig,
+    })
+    const files = fileMap(rendered.files)
+    const opencodeJson = JSON.parse(files.get('opencode.json') ?? '{}') as {
+      small_model?: string
+      plugins?: string[]
+      agent?: unknown
+      providers?: Record<string, { models?: Record<string, { limit?: { context?: number; output?: number } }> }>
+      mcp?: { servers?: Record<string, { timeout?: { startup?: number; catalog?: number } }> }
+    }
+    expect(opencodeJson.small_model).toBe('magpie/group/flash')
+    expect(opencodeJson.plugins).toEqual([
+      'oh-my-opencode-slim@3.0.7',
+      '@tarquinen/opencode-dcp@latest',
+    ])
+    expect(opencodeJson.agent).toBeUndefined()
+    expect(files.has('agents/oracle.md')).toBe(false)
+    expect(opencodeJson.providers?.magpie?.models?.['group/debugger']?.limit).toEqual({
+      context: 922_000,
+      output: 32_000,
+    })
+    expect(opencodeJson.mcp?.servers?.serena?.timeout).toEqual({
+      startup: 120_000,
+      catalog: 30_000,
+    })
+
+    const omoJson = JSON.parse(files.get('oh-my-opencode-slim.json') ?? '{}') as {
+      preset?: string
+      disabled_agents?: string[]
+      presets?: Record<string, Record<string, { model?: string; skills?: string[]; mcps?: string[] }>>
+      agents?: Record<string, { model?: string; permission?: { edit?: string }; orchestratorPrompt?: string }>
+    }
+    expect(omoJson.preset).toBe('magpie')
+    expect(omoJson.disabled_agents).toEqual(['observer'])
+    expect(omoJson.presets?.magpie?.orchestrator?.model).toBe('magpie/group/orchestrator')
+    expect(omoJson.presets?.magpie?.oracle?.model).toBe('magpie/group/oracle')
+    expect(omoJson.presets?.magpie?.oracle?.skills).toEqual(['simplify'])
+    expect(omoJson.agents?.debugger?.model).toBe('magpie/group/debugger')
+    expect(omoJson.agents?.debugger?.permission).toEqual({ edit: 'deny' })
+    expect(omoJson.agents?.debugger?.orchestratorPrompt).toContain('@debugger')
+
+    expect(files.get('oh-my-opencode-slim/orchestrator_append.md')).toBe(
+      'Delegate debugging to @debugger.\n',
+    )
+    const dcpJson = JSON.parse(files.get('dcp.jsonc') ?? '{}') as {
+      enabled?: boolean
+      autoUpdate?: boolean
+      experimental?: { allowSubAgents?: boolean }
+      compress?: { minContextLimit?: number; maxContextLimit?: number }
+    }
+    expect(dcpJson).toEqual({
+      enabled: true,
+      autoUpdate: false,
+      experimental: { allowSubAgents: true },
+      compress: { minContextLimit: 80_000, maxContextLimit: 180_000 },
+    })
+    expectNoSecrets(rendered.files)
+  })
 })
