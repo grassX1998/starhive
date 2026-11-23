@@ -36,6 +36,7 @@
   align-items: center;
   gap: 8px;
   width: 100%;
+  min-width: 0;
   min-height: 32px;
   padding: 0 10px;
   border: 0;
@@ -44,6 +45,11 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+.ctodo-h b,
+.ctodo-h .cprog {
+  flex: none;
+  white-space: nowrap;
 }
 .ctodo-h:hover {
   background: var(--hover);
@@ -81,6 +87,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 .ctodo li.done {
   color: var(--faint);
@@ -257,6 +264,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
   min-height: 30px;
   padding: 0 10px;
   border-top: 1px solid var(--line);
@@ -286,6 +294,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   height: 40px;
   padding: 0 10px;
   border-bottom: 1px solid var(--line);
