@@ -74,4 +74,40 @@ export default [
     files: ['packages/broker/src/chat/adapters/shared/**/*.ts'],
     rules: ban(['../claude', '../claude.*', '../codex', '../codex.*', '../opencode', '../opencode.*', '../agy', '../agy.*', '../../agent-host', '../../agent-host.*', '../../manager', '../../manager.*'], 'chat/adapters/shared primitives must stay adapter-agnostic.'),
   },
+  {
+    files: ['packages/protocol/src/chatSchemas/**/*.ts'],
+    rules: ban(['../chat', '../chat.*'], 'chatSchemas submodules must not import the ../chat barrel.'),
+  },
+  {
+    files: ['packages/protocol/src/agentConfigSchemas/**/*.ts'],
+    rules: ban(['../agentConfig', '../agentConfig.*'], 'agentConfigSchemas submodules must not import the ../agentConfig barrel.'),
+  },
+  {
+    files: ['packages/gateway/src/storeRepos/**/*.ts'],
+    rules: ban(['../store', '../store.*', '../server', '../server.*', '../uiHub', '../uiHub.*', '../ui/*', '../brokerHub', '../brokerHub.*'], 'gateway/storeRepos persistence layer must not import facades, HTTP servers, or hubs.'),
+  },
+  {
+    files: ['packages/gateway/src/ui/**/*.ts'],
+    rules: ban(['../uiHub', '../uiHub.*', '../server', '../server.*'], 'gateway/ui helpers must not import back into uiHub or server.'),
+  },
+  {
+    files: ['packages/broker/src/chat/managerParts/**/*.ts'],
+    rules: ban(['../manager', '../manager.*'], 'chat/managerParts must not import back into ../manager.'),
+  },
+  {
+    files: ['packages/broker/src/chat/host/**/*.ts'],
+    rules: ban(['../agent-host', '../agent-host.*'], 'chat/host controllers must not import back into ../agent-host.'),
+  },
+  {
+    files: ['packages/broker/src/chat/adapters/claude/**/*.ts'],
+    rules: ban(['../claude', '../claude.*'], 'claude adapter submodules must not import back into ../claude.'),
+  },
+  {
+    files: ['packages/broker/src/chat/adapters/opencode/**/*.ts'],
+    rules: ban(['../opencode', '../opencode.*'], 'opencode adapter submodules must not import back into ../opencode.'),
+  },
+  {
+    files: ['packages/broker/src/chat/adapters/agy/**/*.ts'],
+    rules: ban(['../agy', '../agy.*'], 'agy adapter submodules must not import back into ../agy.'),
+  },
 ]
