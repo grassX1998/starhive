@@ -15,23 +15,17 @@ import {
   type ProtocolError,
 } from '@starhive/protocol'
 
-import { AgentConfigError, type AgentConfigManager } from '../agentConfig/index.js'
-import { ChatOpError } from '../chat/errors.js'
+import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { ChatManager } from '../chat/manager.js'
-import { EngineError, type EngineManager } from '../engines/index.js'
+import type { EngineManager } from '../engines/index.js'
 import type { ExecManager } from '../exec.js'
-import { FsError, type FsManager } from '../fs.js'
-import { GitError, type GitManager } from '../git/runner.js'
+import type { FsManager } from '../fs.js'
+import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
-import { TerminalChannelBusyError, TerminalSessionGoneError, type TerminalManager } from '../terminal.js'
-import {
-  TmuxServerUnavailableError,
-  TmuxSessionExitedError,
-  TmuxSessionNotFoundError,
-  isInternalSessionName,
-  type TmuxManager,
-} from '../tmux.js'
-import { UpdateInProgressError, UpdateInvalidError, type Updater } from '../updater.js'
+import { isBrokerDomainError } from '../shared/errors.js'
+import type { TerminalManager } from '../terminal.js'
+import { isInternalSessionName, type TmuxManager } from '../tmux.js'
+import type { Updater } from '../updater.js'
 
 export class BrokerRequestError extends Error {
   readonly code: ErrorCode
@@ -44,17 +38,7 @@ export class BrokerRequestError extends Error {
 }
 
 export function toProtocolError(error: unknown): ProtocolError {
-  if (error instanceof BrokerRequestError) return protocolError(error.code, error.message)
-  if (error instanceof ChatOpError) return protocolError(error.code, error.message)
-  if (error instanceof EngineError) return protocolError(error.code, error.message)
-  if (error instanceof AgentConfigError) return protocolError(error.code, error.message)
-  if (error instanceof FsError) return protocolError(error.code, error.message)
-  if (error instanceof GitError) return protocolError(error.code, error.message)
-  if (error instanceof TmuxSessionNotFoundError) return protocolError('NOT_FOUND', error.message)
-  if (error instanceof TmuxServerUnavailableError) return protocolError('BAD_REQUEST', error.message)
-  if (error instanceof TmuxSessionExitedError) return protocolError('BAD_REQUEST', error.message)
-  if (error instanceof TerminalSessionGoneError) return protocolError('NOT_FOUND', error.message)
-  if (error instanceof TerminalChannelBusyError) return protocolError('CONFLICT', error.message)
+  if (isBrokerDomainError(error)) return protocolError(error.code, error.message)
   if (error instanceof Error) return protocolError('INTERNAL', error.message)
   return protocolError('INTERNAL', String(error))
 }
@@ -181,17 +165,7 @@ export async function dispatchBrokerRequest(
           'broker.update requires a root directory (updates are not configured)',
         )
       }
-      try {
-        ctx.updater.start(frame.body)
-      } catch (error) {
-        if (error instanceof UpdateInProgressError) {
-          throw new BrokerRequestError('CONFLICT', error.message)
-        }
-        if (error instanceof UpdateInvalidError) {
-          throw new BrokerRequestError('BAD_REQUEST', error.message)
-        }
-        throw error
-      }
+      ctx.updater.start(frame.body)
       return {}
     }
     case 'hello':

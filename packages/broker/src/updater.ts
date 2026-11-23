@@ -52,6 +52,8 @@ export const DEFAULT_UPDATER_TIMEOUTS: UpdaterTimeouts = {
 
 /** 同一时刻只能有一个升级；不同 updateId 触发时由 client 映射成 CONFLICT。 */
 export class UpdateInProgressError extends Error {
+  readonly code = 'CONFLICT' as const
+
   constructor(activeUpdateId: string) {
     super(`another update is in progress: ${activeUpdateId}`)
     this.name = 'UpdateInProgressError'
@@ -60,6 +62,8 @@ export class UpdateInProgressError extends Error {
 
 /** updateId/version 不合法，由 client 映射成 BAD_REQUEST。 */
 export class UpdateInvalidError extends Error {
+  readonly code = 'BAD_REQUEST' as const
+
   constructor(message: string) {
     super(message)
     this.name = 'UpdateInvalidError'

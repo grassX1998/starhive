@@ -7,6 +7,8 @@ import { silentLogger, type Logger } from './log.js'
 
 /** tmux 会话不存在（list/kill/has 的调用方可映射成 NOT_FOUND）。 */
 export class TmuxSessionNotFoundError extends Error {
+  readonly code = 'NOT_FOUND' as const
+
   constructor(name: string) {
     super(`会话不存在：${name}`)
     this.name = 'TmuxSessionNotFoundError'
@@ -15,6 +17,8 @@ export class TmuxSessionNotFoundError extends Error {
 
 /** 托管模式下 tmux server 未运行（systemd 负责拉起）；对用户给可读恢复提示。 */
 export class TmuxServerUnavailableError extends Error {
+  readonly code = 'BAD_REQUEST' as const
+
   constructor() {
     super('终端服务未运行，正在恢复')
     this.name = 'TmuxServerUnavailableError'
@@ -26,6 +30,8 @@ export class TmuxServerUnavailableError extends Error {
  * message 面向用户，不包含原始 tmux 命令或 stderr。
  */
 export class TmuxSessionExitedError extends Error {
+  readonly code = 'BAD_REQUEST' as const
+
   constructor(kind: SessionKind, command: string) {
     super(`${kind} 启动后立即退出，请确认该设备上已安装并能在登录 shell 中运行 \`${command}\``)
     this.name = 'TmuxSessionExitedError'
@@ -34,6 +40,8 @@ export class TmuxSessionExitedError extends Error {
 
 /** tmux 操作失败的对外错误：只给可读提示，原始命令/stderr 仅写 broker 日志。 */
 export class TmuxOperationError extends Error {
+  readonly code = 'INTERNAL' as const
+
   constructor(message = '终端操作失败，请稍后重试') {
     super(message)
     this.name = 'TmuxOperationError'

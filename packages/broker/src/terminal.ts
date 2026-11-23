@@ -15,6 +15,8 @@ import type { TmuxManager } from './tmux.js'
 
 /** 会话在 attach 前/后消失。 */
 export class TerminalSessionGoneError extends Error {
+  readonly code = 'NOT_FOUND' as const
+
   constructor(session: string) {
     super(`tmux session gone: ${session}`)
     this.name = 'TerminalSessionGoneError'
@@ -23,6 +25,8 @@ export class TerminalSessionGoneError extends Error {
 
 /** 同一 channel 已经打开。 */
 export class TerminalChannelBusyError extends Error {
+  readonly code = 'CONFLICT' as const
+
   constructor(channel: number) {
     super(`terminal channel already open: ${channel}`)
     this.name = 'TerminalChannelBusyError'
