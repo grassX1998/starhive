@@ -133,13 +133,18 @@ export function ShellPanel(props: ShellPanelProps): ReactNode {
     props.onCreate(kind)
   }
 
+  const labelOf = (session: SessionInfo): string =>
+    props.labels.get(terminalKey(props.deviceId, session.name)) ??
+    props.labels.get(session.name) ??
+    sessionDisplayName(session)
+
   const activeTab =
     active === undefined
       ? undefined
       : terminalTabFor(
           props.deviceId,
           active,
-          props.labels.get(active.name) ?? sessionDisplayName(active),
+          labelOf(active),
           runtime[terminalKey(props.deviceId, active.name)],
           deviceOnline,
           props.connectionOpen,
@@ -149,7 +154,7 @@ export function ShellPanel(props: ShellPanelProps): ReactNode {
     <div className="sht" role="tablist" aria-label={SHELL_UI.tablist}>
       <span className="lab">{SHELL_UI.label}</span>
       {visible.map(session => {
-        const label = props.labels.get(session.name) ?? sessionDisplayName(session)
+        const label = labelOf(session)
         const status = runtime[terminalKey(props.deviceId, session.name)]?.status
         const selected = active !== undefined && sameShell(session, identityOf(active))
         return (
@@ -213,7 +218,7 @@ export function ShellPanel(props: ShellPanelProps): ReactNode {
           {moreOpen ? (
             <div className="shell-menu" role="menu" aria-label={SHELL_UI.moreTitle}>
               {hidden.map(session => {
-                const label = props.labels.get(session.name) ?? sessionDisplayName(session)
+                const label = labelOf(session)
                 return (
                   <button
                     key={`${session.name}\u0000${session.createdAt}`}

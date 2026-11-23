@@ -1662,12 +1662,13 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
   }, [ctx.devices, policies])
 
   const setPolicy = async (deviceId: string, policy: EngineInstallPolicy): Promise<void> => {
+    const previous = policies[deviceId] ?? 'auto'
     setPolicies(current => ({ ...current, [deviceId]: policy }))
     try {
       await ctx.api.updateDeviceEnginePolicy(deviceId, policy)
       ctx.onToast(policy === 'auto' ? AGENT_UI.engines.autoOnToast : AGENT_UI.engines.autoOffToast)
     } catch {
-      setPolicies(current => ({ ...current, [deviceId]: current[deviceId] ?? 'auto' }))
+      setPolicies(current => ({ ...current, [deviceId]: previous }))
       ctx.onToast(AGENT_UI.errors.loadBody)
     }
   }

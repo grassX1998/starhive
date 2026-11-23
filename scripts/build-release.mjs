@@ -31,7 +31,7 @@ import {
 } from 'node:fs/promises'
 import { existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { build } from 'tsup'
@@ -570,7 +570,7 @@ async function readManifestPayload(kind, version, platform) {
   return manifest
 }
 
-async function buildGateway({ version, platform, stagingRoot, privateKeyPem }) {
+async function buildGateway({ version, platform, stagingRoot, outDir, privateKeyPem }) {
   const payload = join(stagingRoot, `gateway-${platform}`)
   await mkdir(payload, { recursive: true })
   const bundle = await bundleEntry({
@@ -589,6 +589,7 @@ async function buildGateway({ version, platform, stagingRoot, privateKeyPem }) {
     platform,
     tgz,
     payload,
+    outDir,
     privateKeyPem,
   })
   return { kind: 'gateway', platform, manifest, tgz, webInfo }
@@ -598,6 +599,7 @@ async function buildBroker({
   version,
   platform,
   stagingRoot,
+  outDir,
   privateKeyPem,
   cacheDir,
   bundle,
@@ -644,6 +646,7 @@ async function buildBroker({
     platform,
     tgz,
     payload,
+    outDir,
     privateKeyPem,
   })
   return { kind: 'broker', platform, manifest, tgz, nodePty }
@@ -655,7 +658,7 @@ async function buildBroker({
  * - darwin：从 nodejs.org 下载固定版本 tarball（sha256 写死），只取 bin/node。
  * 不随 broker 热更新，只在安装脚本重跑时更新。
  */
-async function buildRuntime({ version, platform, stagingRoot, privateKeyPem, cacheDir }) {
+async function buildRuntime({ version, platform, stagingRoot, outDir, privateKeyPem, cacheDir }) {
   const payload = join(stagingRoot, `runtime-${platform}`)
   await mkdir(payload, { recursive: true })
   let nodeSource
@@ -689,13 +692,14 @@ async function buildRuntime({ version, platform, stagingRoot, privateKeyPem, cac
     platform,
     tgz,
     payload,
+    outDir,
     privateKeyPem,
   })
   return { kind: 'runtime', platform, manifest, tgz, nodeSource }
 }
 
 /** launcher 制品：单文件 lib/launcher.mjs（不随业务版本更新，安装脚本重跑时更新）。 */
-async function buildLauncher({ version, stagingRoot, privateKeyPem }) {
+async function buildLauncher({ version, stagingRoot, outDir, privateKeyPem }) {
   const libFile = join(repoRoot, 'packages/launcher/lib/launcher.mjs')
   if (!existsSync(libFile)) {
     execFileSync('pnpm', ['--filter', '@starhive/launcher', 'build'], {
@@ -714,25 +718,23 @@ async function buildLauncher({ version, stagingRoot, privateKeyPem }) {
     platform: ANY_PLATFORM,
     tgz,
     payload,
+    outDir,
     privateKeyPem,
   })
   return { kind: 'launcher', platform: ANY_PLATFORM, manifest, tgz }
 }
 
-async function finalizeArtifact({ kind, version, platform, tgz, payload, privateKeyPem }) {
+async function finalizeArtifact({ kind, version, platform, tgz, outDir, privateKeyPem }) {
   const manifest = await readManifestPayload(kind, version, platform)
   manifest.sha256 = releaseApi.sha256Hex(tgz)
   const manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2))
   const signature = releaseApi.signManifest(manifestBytes, privateKeyPem)
   const base = artifactBaseName(kind, version, manifest.platform)
-  const out = options.outDir
-  await writeFile(join(out, `${base}.tgz`), tgz)
-  await writeFile(join(out, `${base}.manifest.json`), manifestBytes)
-  await writeFile(join(out, `${base}.manifest.sig`), `${signature}\n`)
+  await writeFile(join(outDir, `${base}.tgz`), tgz)
+  await writeFile(join(outDir, `${base}.manifest.json`), manifestBytes)
+  await writeFile(join(outDir, `${base}.manifest.sig`), `${signature}\n`)
   return manifest
 }
-
-let options
 
 /** runtime 版本号带上目标 Node 版本与平台；linux-x64 沿用构建机 Node。 */
 function runtimeVersion(platform, suffix) {
@@ -743,9 +745,9 @@ function runtimeVersion(platform, suffix) {
   return suffix === undefined ? base : `${base}-${sanitizeSuffix(suffix)}`
 }
 
-async function reportBuilt(result) {
+async function reportBuilt(result, outDir) {
   const name = `${artifactBaseName(result.kind, result.manifest.version, result.platform)}.tgz`
-  const size = (await stat(join(options.outDir, name))).size
+  const size = (await stat(join(outDir, name))).size
   process.stdout.write(
     `built ${name} (${size} bytes, platform ${result.platform}, sha256 ${result.manifest.sha256})\n`,
   )
@@ -766,7 +768,6 @@ async function main() {
   }
   const outDir = resolve(repoRoot, parsed.out)
   await mkdir(outDir, { recursive: true })
-  options = { ...parsed, outDir }
   const platforms =
     parsed.platforms.length === 0 ? [...TARGET_PLATFORMS] : [...new Set(parsed.platforms)]
   const cacheDir = resolve(expandHome(parsed.cacheDir))
@@ -818,7 +819,14 @@ async function main() {
           parsed.suffix,
         )
         await reportBuilt(
-          await buildGateway({ version, platform: GATEWAY_PLATFORM, stagingRoot, privateKeyPem }),
+          await buildGateway({
+            version,
+            platform: GATEWAY_PLATFORM,
+            stagingRoot,
+            outDir,
+            privateKeyPem,
+          }),
+          outDir,
         )
         continue
       }
@@ -827,7 +835,10 @@ async function main() {
           await readPackageVersion(join(repoRoot, 'packages/launcher')),
           parsed.suffix,
         )
-        await reportBuilt(await buildLauncher({ version, stagingRoot, privateKeyPem }))
+        await reportBuilt(
+          await buildLauncher({ version, stagingRoot, outDir, privateKeyPem }),
+          outDir,
+        )
         continue
       }
       for (const platform of platforms) {
@@ -838,12 +849,20 @@ async function main() {
                 version,
                 platform,
                 stagingRoot,
+                outDir,
                 privateKeyPem,
                 cacheDir,
                 bundle: brokerBundle,
               })
-            : await buildRuntime({ version, platform, stagingRoot, privateKeyPem, cacheDir })
-        await reportBuilt(result)
+            : await buildRuntime({
+                version,
+                platform,
+                stagingRoot,
+                outDir,
+                privateKeyPem,
+                cacheDir,
+              })
+        await reportBuilt(result, outDir)
       }
     }
   } finally {

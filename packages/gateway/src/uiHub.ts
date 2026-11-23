@@ -8,6 +8,7 @@ import {
   encodeTerminalFrame,
   hasEnginesV2,
   hasImageAttachment,
+  isChatV3OnlyOp,
   isSystemEngine,
   isUiOpFrom,
   MAX_WS_BUFFERED_BYTES,
@@ -137,25 +138,6 @@ function capabilityForOp(op: string): DeviceCap | undefined {
   if (op.startsWith('chat.')) return 'chat'
   return undefined
 }
-
-const UI_CHAT_V3_ONLY_OPS = new Set([
-  'chat.catalog',
-  'chat.blobGet',
-  'chat.answer',
-  'chat.setModel',
-  'chat.queueEdit',
-  'chat.fork',
-  'chat.rewindFiles',
-  'chat.revert',
-  'chat.compact',
-  'chat.rename',
-  'chat.archive',
-  'chat.mcp',
-  'chat.export',
-  'chat.diff',
-  'chat.childHistory',
-  'chat.history',
-])
 
 /**
  * 浏览器实时通道。
@@ -685,7 +667,7 @@ export class UiHub {
         }
         // chat.v3 专属 op（及 chat.list.includeArchived）：Web 未协商 chat.v3 时不可用。
         if (
-          (UI_CHAT_V3_ONLY_OPS.has(frame.op) ||
+          (isChatV3OnlyOp(frame.op) ||
             (frame.op === 'chat.list' && 'includeArchived' in body)) &&
           !conn.features.has('chat.v3')
         ) {

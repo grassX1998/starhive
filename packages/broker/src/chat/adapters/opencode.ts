@@ -856,8 +856,13 @@ class OpencodeEngineAdapter implements EngineAdapter {
     this.mode = options.mode
     this.familyDir = options.familyDir ?? null
     this.serverPassword = randomBytes(24).toString('hex')
-    this.secrets = Object.values(options.runtime.env).filter(value => value.length > 0)
-    this.secrets.push(this.serverPassword)
+    this.secrets = [
+      ...new Set(
+        [...Object.values(options.runtime.env), this.serverPassword].filter(
+          value => value.length >= 8,
+        ),
+      ),
+    ].sort((a, b) => b.length - a.length)
 
     this.tempDir = await mkdtemp(join(tmpdir(), `starhive-opencode-${options.chatId}-`))
     const storageDir = this.familyDir ?? this.tempDir

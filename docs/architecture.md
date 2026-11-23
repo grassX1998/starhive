@@ -28,7 +28,7 @@ broker（每台设备）──WS──▶ gateway
 ```
 
 ### 包结构（全部新建）
-- `packages/protocol`：zod schema、帧编解码、协议版本常量 `PROTOCOL=1`。纯函数，不碰 IO。
+- `packages/protocol`：zod schema、帧编解码、协议版本常量（当前 `PROTOCOL_VERSION = 2`，特性协商见 `packages/protocol/README.md`）。纯函数，不碰 IO。
 - `packages/launcher`：gateway 和 broker 共用的常驻小进程，见 §3。尽量少改，**不随业务版本更新**。
 - `packages/gateway`：
   - `server.ts`、`store.ts`（node:sqlite + 只进不退的迁移）、`auth.ts`

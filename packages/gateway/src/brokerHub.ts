@@ -9,6 +9,7 @@ import {
   isBrokerOpFrom,
   isChatApproveV3Body,
   isChatSendV3Body,
+  isChatV3OnlyOp,
   MAX_U32,
   normalizePlatform,
   parseBrokerFrame,
@@ -131,27 +132,8 @@ function execKey(deviceId: string, execId: string): string {
  * 这里不再叠加 chat.v2 门槛，避免旧 chat 路径需要双重协商。
  * chat.v3 专属 op 与 v3 形状的 chat.send / chat.approve 必须协商 chat.v3。
  */
-const CHAT_V3_ONLY_OPS = new Set([
-  'chat.catalog',
-  'chat.blobGet',
-  'chat.answer',
-  'chat.setModel',
-  'chat.queueEdit',
-  'chat.fork',
-  'chat.rewindFiles',
-  'chat.revert',
-  'chat.compact',
-  'chat.rename',
-  'chat.archive',
-  'chat.mcp',
-  'chat.export',
-  'chat.diff',
-  'chat.childHistory',
-  'chat.history',
-])
-
 function featureForBrokerOp(op: string, body?: unknown): BrokerFeature | undefined {
-  if (CHAT_V3_ONLY_OPS.has(op)) return 'chat.v3'
+  if (isChatV3OnlyOp(op)) return 'chat.v3'
   if (op === 'chat.list' && typeof body === 'object' && body !== null && 'includeArchived' in body) {
     return 'chat.v3'
   }

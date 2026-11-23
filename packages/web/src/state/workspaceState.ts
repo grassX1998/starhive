@@ -1,4 +1,4 @@
-import type { DeviceSummary, Project, SessionInfo } from '@starhive/protocol'
+import type { DeviceSummary, Project, SessionInfo, UpdateRecord } from '@starhive/protocol'
 
 import {
   groupSessions,
@@ -285,6 +285,7 @@ export type WorkspaceV2Action =
   /** DELETE /api/projects 的回包；若期间有更新的推送则忽略。 */
   | { type: 'project-removed'; deviceId: string; path: string; pushSeq: number }
   | { type: 'devices'; devices: DeviceSummary[] }
+  | { type: 'device-update'; update: UpdateRecord }
   | { type: 'device-removed'; deviceId: string }
   | { type: 'sessions'; deviceId: string; sessions: SessionInfo[] }
   | { type: 'sessions-stale'; deviceId?: string }
@@ -538,6 +539,16 @@ export function workspaceV2Reducer(
         authoritative: state.projectsSync === 'ready',
         removedDevices,
       })
+    }
+    case 'device-update': {
+      if (action.update.status !== 'succeeded') return state
+      let changed = false
+      const devices = state.devices.map(device => {
+        if (device.deviceId !== action.update.target) return device
+        changed = true
+        return { ...device, version: action.update.to, updateAvailable: undefined }
+      })
+      return changed ? { ...state, devices } : state
     }
     case 'device-removed': {
       const removedDevices = new Set([action.deviceId])
