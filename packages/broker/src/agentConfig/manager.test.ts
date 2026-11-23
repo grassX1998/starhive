@@ -106,6 +106,7 @@ function makeManager(options: {
   home?: string
   engines?: Pick<EngineManager, 'statusOf' | 'installed'>
   system?: Pick<SystemEngineProbe, 'probe' | 'proxyEnv'>
+  pinnedRevs?: () => Promise<Iterable<number>> | Iterable<number>
   blobs?: Map<string, Buffer>
   modelTestFetch?: typeof fetch
 }): { manager: AgentConfigManager; calls: { sha256: string; offset: number; length: number }[] } {
@@ -115,6 +116,7 @@ function makeManager(options: {
     ...(options.home !== undefined ? { home: options.home } : {}),
     engines: options.engines ?? readyEngines(),
     ...(options.system !== undefined ? { system: options.system } : {}),
+    ...(options.pinnedRevs !== undefined ? { pinnedRevs: options.pinnedRevs } : {}),
     requestBlob: getter,
     logger: silentLogger,
     ...(options.modelTestFetch !== undefined ? { modelTestFetch: options.modelTestFetch } : {}),
@@ -499,12 +501,97 @@ describe('system engine runtime (agy, A5)', () => {
     expect(latest.instructions).toBe('new instructions')
     expect(latest.mcpServers).toEqual([])
 
-    // 第三次 apply 后 rev 1 仍被保留（GC 不删除），rev 不存在则不可恢复。
-    await manager.apply({ deliveryId: 'd3', config: agyConfig(3, { mcp: [] }), secrets: {} })
-    expect(await readState(root, 1, 'agy-instructions.md')).toBe('global instructions')
-    expect(await manager.resolve('agy', { configRev: 9 })).toEqual({
-      unavailable: { reason: 'no-config', message: '对话绑定的 Agent 配置 rev 9 已不可恢复' },
+    // 第三次 apply 后 rev 1 仍被保留（GC 不删除），缺失的 rev 回落到当前配置（不拒启）。
+    await manager.apply({
+      deliveryId: 'd3',
+      config: agyConfig(3, { instructions: { text: 'latest v3' }, mcp: [] }),
+      secrets: {},
     })
+    expect(await readState(root, 1, 'agy-instructions.md')).toBe('global instructions')
+    const fallback = await manager.resolve('agy', { configRev: 9 })
+    if ('unavailable' in fallback) throw new Error(fallback.unavailable.message)
+    expect(fallback.configRev).toBe(3)
+    expect(fallback.instructions).toBe('latest v3')
+    expect(fallback.mcpServers).toEqual([])
+  })
+
+  it('旧 rev 丢失回落：无当前配置回落为空配置；当前配置停用 agy 仍返回 no-config', async () => {
+    const root = await tempDir()
+    const { manager } = makeManager({ root, system: fakeSystem() })
+    const emptyFallback = await manager.resolve('agy', { configRev: 5 })
+    if ('unavailable' in emptyFallback) throw new Error(emptyFallback.unavailable.message)
+    expect(emptyFallback.configRev).toBe(0)
+    expect(emptyFallback.mcpServers).toEqual([])
+    expect(emptyFallback.instructions).toBeUndefined()
+
+    await manager.apply({
+      deliveryId: 'd1',
+      config: agyConfig(6, { systemEngines: { agy: { enabled: false } }, mcp: [] }),
+      secrets: {},
+    })
+    expect(await manager.resolve('agy', { configRev: 5 })).toEqual({
+      unavailable: { reason: 'no-config', message: 'Antigravity 已被 Agent 配置停用' },
+    })
+  })
+
+  it('pinnedRevs 跨 broker 重启保活未关闭对话引用的 rev，且读取异常时不误删', async () => {
+    const root = await tempDir()
+    const { manager: beforeRestart } = makeManager({ root, system: fakeSystem() })
+    await beforeRestart.apply({
+      deliveryId: 'd1',
+      config: agyConfig(2, { instructions: { text: 'rev2 instructions' }, mcp: [] }),
+      secrets: {},
+    })
+
+    // 模拟 broker 重启：全新的 AgentConfigManager（内存 retained/systemPinned 为空），
+    // 通过 pinnedRevs 报告磁盘上未关闭会话仍引用 rev 2。
+    let activeRevs: number[] = [2]
+    let shouldThrow = false
+    const { manager: afterRestart } = makeManager({
+      root,
+      system: fakeSystem(),
+      pinnedRevs: async () => {
+        if (shouldThrow) throw new Error('fs hiccup')
+        return activeRevs
+      },
+    })
+    await afterRestart.apply({
+      deliveryId: 'd2',
+      config: agyConfig(6, { instructions: { text: 'rev6 instructions' }, mcp: [] }),
+      secrets: {},
+    })
+    expect(await readState(root, 2, 'agy-instructions.md')).toBe('rev2 instructions')
+    const pinned = await afterRestart.resolve('agy', { configRev: 2 })
+    if ('unavailable' in pinned) throw new Error(pinned.unavailable.message)
+    expect(pinned.configRev).toBe(2)
+    expect(pinned.instructions).toBe('rev2 instructions')
+
+    // pinnedRevs 抛错时跳过本次 GC，不误删已有目录（如 rev 6）。
+    shouldThrow = true
+    await afterRestart.apply({
+      deliveryId: 'd3',
+      config: agyConfig(7, { instructions: { text: 'rev7 instructions' }, mcp: [] }),
+      secrets: {},
+    })
+    expect(await readState(root, 6, 'agy-instructions.md')).toBe('rev6 instructions')
+
+    // 当未关闭会话不再引用 rev 6，且不再引用 rev 2（新实例），GC 清理无引用的旧目录。
+    shouldThrow = false
+    activeRevs = []
+    const { manager: cleanRestart } = makeManager({
+      root,
+      system: fakeSystem(),
+      pinnedRevs: () => activeRevs,
+    })
+    await cleanRestart.apply({
+      deliveryId: 'd4',
+      config: agyConfig(8, { instructions: { text: 'rev8 instructions' }, mcp: [] }),
+      secrets: {},
+    })
+    const remaining = (await readdir(join(root, 'state', 'agent-config'))).filter(name =>
+      /^\d+$/.test(name),
+    )
+    expect(remaining).toEqual(['8'])
   })
 })
 

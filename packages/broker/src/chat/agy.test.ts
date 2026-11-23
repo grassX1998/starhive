@@ -217,6 +217,37 @@ describe('agy 对话 meta 全链路不含 engine', () => {
     await expectNoEngineKey(root, chatId)
     expect((await readChatMeta(root, chatId))?.engine).toBe('agy')
   })
+
+  it('旧 agy 对话绑定的 configRev 回落到当前 rev 时，自动重绑 meta.configRev 且保持不含 engine', async () => {
+    const { root, home, connection } = await setup(V2)
+    const chatId = 'agyfallback1'
+    await writeChatMeta(root, {
+      chatId,
+      engine: 'agy',
+      cwd: home,
+      mode: 'bypassPermissions',
+      createdAt: '2026-11-22T00:00:00.000Z',
+      updatedAt: '2026-11-22T00:00:00.000Z',
+      configRev: 2,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+
+    // runtimeProvider 返回 configRev=3（模拟 rev 2 缺失回落到当前 rev 3）。
+    await connection.request('chat.subscribe', { chatId, fromSeq: 0, clientProto: 3 })
+    await connection.request('chat.send', { chatId, text: 'hello' })
+
+    await waitFor(
+      async () => {
+        const raw = await rawMeta(root, chatId)
+        return raw.configRev === 3 ? raw : undefined
+      },
+      10_000,
+      'agy chat rebound configRev after fallback',
+    )
+    await expectNoEngineKey(root, chatId)
+  })
 })
 
 describe('gateway 未协商 engines.v2', () => {
