@@ -1,8 +1,7 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { request as httpRequest, type ClientRequest, type IncomingMessage } from 'node:http'
-import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -12,7 +11,6 @@ import {
   MAX_CHAT_DELTA_CHARS,
   MAX_CHAT_TEXT_CHARS,
   type ChatApprovalDecision,
-  type ChatApprovalKind,
   type ChatAttachment,
   type ChatCatalogAgent,
   type ChatCatalogCommand,
@@ -26,12 +24,42 @@ import {
   type ChatQuestion,
   type ChatRevertState,
   type ChatTodoItem,
-  type ChatToolDetail,
   type ChatToolStatus,
   type ChatUsageState,
 } from '@starhive/protocol'
 
 import { AsyncQueue } from '../async-queue.js'
+import {
+  MAX_SUMMARY_CHARS,
+  buildFormAnswer,
+  dataArrayOf,
+  delay,
+  diffFiles,
+  extractSessionMessages,
+  findFreePort,
+  formatPrompt,
+  isGitWorktree,
+  isRecord,
+  isSubagentTool,
+  mapFormQuestions,
+  mapPermission,
+  mcpStateOf,
+  modelRefOf,
+  nonNegativeIntField,
+  numberField,
+  previewOf,
+  stringField,
+  summariseTool,
+  todoItemsOf,
+  tokenUsageOf,
+  toolOutputOf,
+  toolPresentation,
+  truncate,
+  usageTurnOf,
+  type OpencodeFileDiff,
+  type OpencodeModelRef,
+  type PermissionChoice,
+} from './opencode/helpers.js'
 import { collectSecretValues, redactSecrets } from './shared/redactor.js'
 import {
   AdapterConfirmError,
@@ -64,7 +92,6 @@ import {
 
 const API_PREFIX = '/api'
 const SERVER_USERNAME = 'opencode'
-const MAX_SUMMARY_CHARS = 500
 const READY_TIMEOUT_MS = 30_000
 const TERMINATE_GRACE_MS = 3_000
 const CATALOG_REFRESH_DEBOUNCE_MS = 120
@@ -120,31 +147,6 @@ interface ActiveTurn {
   partText: string
   rejected: boolean
   errorEmitted: boolean
-}
-
-interface PermissionChoice {
-  kind: ChatApprovalKind
-  tool: string
-  summary: string
-  target?: string
-  command?: string
-  /** 本对话内「同规则」匹配键；session 决定只记在 adapter 内存里，不回原生 always。 */
-  ruleKey: string
-}
-
-interface OpencodeModelRef {
-  id: string
-  providerID?: string
-  variant?: string
-}
-
-interface OpencodeTokenUsage {
-  input?: number
-  output?: number
-  reasoning?: number
-  cacheRead?: number
-  cacheWrite?: number
-  total: number
 }
 
 interface ReasoningBlock {
@@ -210,562 +212,6 @@ export class OpencodeStartError extends Error {
     this.name = 'OpencodeStartError'
     this.kind = kind
   }
-}
-
-interface OpencodeFileDiff {
-  file: string
-  patch?: string
-  additions?: number
-  deletions?: number
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function stringField(value: unknown): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? value : undefined
-}
-
-function numberField(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-}
-
-function nonNegativeIntField(value: unknown): number | undefined {
-  const parsed = numberField(value)
-  if (parsed === undefined) return undefined
-  const integer = Math.trunc(parsed)
-  return integer >= 0 ? integer : undefined
-}
-
-function truncate(value: string, limit: number): string {
-  return value.length > limit ? `${value.slice(0, limit - 1)}…` : value
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms))
-}
-
-function findFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createNetServer()
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      const port = typeof address === 'object' && address !== null ? address.port : 0
-      server.close(() => {
-        if (port > 0) resolve(port)
-        else reject(new Error('failed to allocate a local port'))
-      })
-    })
-  })
-}
-
-function formatPrompt(text: string, attachments: readonly ChatAttachment[]): string {
-  if (attachments.length === 0) return text
-  const parts = [text]
-  for (const attachment of attachments) {
-    const range =
-      attachment.startLine !== undefined
-        ? `（第 ${attachment.startLine}-${attachment.endLine ?? attachment.startLine} 行）`
-        : ''
-    const body =
-      attachment.text !== undefined && attachment.text.length > 0
-        ? attachment.text
-        : '（内容未随消息提供，请读取该文件）'
-    parts.push(`\n\n--- 附件：${attachment.path}${range} ---\n${body}`)
-  }
-  return parts.join('')
-}
-
-function summariseTool(name: string, input: unknown): string {
-  const record = isRecord(input) ? input : {}
-  const lower = name.toLowerCase()
-  if (lower === 'subagent' || lower === 'task') {
-    const description = stringField(record.description) ?? stringField(record.prompt)
-    return truncate(
-      `子代理${description !== undefined ? `：${description}` : ''}`,
-      MAX_SUMMARY_CHARS,
-    )
-  }
-  if (lower === 'todowrite') return '更新待办'
-  if (lower === 'question') return '向你确认问题'
-  const command = stringField(record.command)
-  if (command !== undefined) return truncate(`运行命令 ${command}`, MAX_SUMMARY_CHARS)
-  const path = stringField(record.path) ?? stringField(record.filePath) ?? stringField(record.file)
-  if (path !== undefined) {
-    if (name === 'read') return truncate(`读取文件 ${path}`, MAX_SUMMARY_CHARS)
-    return truncate(`修改文件 ${path}`, MAX_SUMMARY_CHARS)
-  }
-  const pattern = stringField(record.pattern)
-  if (pattern !== undefined) return truncate(`搜索 ${pattern}`, MAX_SUMMARY_CHARS)
-  const query = stringField(record.query)
-  if (query !== undefined) return truncate(`搜索网页 ${query}`, MAX_SUMMARY_CHARS)
-  const url = stringField(record.url)
-  if (url !== undefined) return truncate(`访问 ${url}`, MAX_SUMMARY_CHARS)
-  return truncate(`调用工具 ${name}`, MAX_SUMMARY_CHARS)
-}
-
-function toolOutputOf(data: Record<string, unknown>): string | undefined {
-  const content = data.content
-  if (Array.isArray(content)) {
-    const pieces: string[] = []
-    for (const part of content) {
-      if (!isRecord(part)) continue
-      const text = stringField(part.text)
-      if (text !== undefined) pieces.push(text)
-    }
-    // 完整输出交给 host；超过内联阈值时 host 会存 blob 并填 outputRef。
-    if (pieces.length > 0) return pieces.join('\n')
-  }
-  const error = data.error
-  if (isRecord(error)) {
-    const message = stringField(error.message)
-    if (message !== undefined) return truncate(message, MAX_CHAT_TEXT_CHARS)
-  }
-  const message = stringField(data.message)
-  return message !== undefined ? truncate(message, MAX_CHAT_TEXT_CHARS) : undefined
-}
-
-function modelRefOf(value: unknown): OpencodeModelRef | undefined {
-  if (!isRecord(value)) return undefined
-  const id = stringField(value.id)
-  if (id === undefined) return undefined
-  const providerID = stringField(value.providerID)
-  const variant = stringField(value.variant)
-  return {
-    id,
-    ...(providerID !== undefined ? { providerID } : {}),
-    ...(variant !== undefined ? { variant } : {}),
-  }
-}
-
-function tokenCount(value: unknown): number | undefined {
-  const parsed = numberField(value)
-  if (parsed === undefined) return undefined
-  return Math.max(0, Math.trunc(parsed))
-}
-
-function tokenUsageOf(value: unknown): OpencodeTokenUsage | undefined {
-  if (!isRecord(value)) return undefined
-  const input = tokenCount(value.input)
-  const output = tokenCount(value.output)
-  const reasoning = tokenCount(value.reasoning)
-  const cache = isRecord(value.cache) ? value.cache : {}
-  const cacheRead = tokenCount(cache.read)
-  const cacheWrite = tokenCount(cache.write)
-  const total =
-    (input ?? 0) + (output ?? 0) + (reasoning ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0)
-  if (
-    input === undefined &&
-    output === undefined &&
-    reasoning === undefined &&
-    cacheRead === undefined &&
-    cacheWrite === undefined
-  ) {
-    return undefined
-  }
-  return {
-    ...(input !== undefined ? { input } : {}),
-    ...(output !== undefined ? { output } : {}),
-    ...(reasoning !== undefined ? { reasoning } : {}),
-    ...(cacheRead !== undefined ? { cacheRead } : {}),
-    ...(cacheWrite !== undefined ? { cacheWrite } : {}),
-    total,
-  }
-}
-
-function usageTurnOf(tokens: OpencodeTokenUsage): ChatUsageState['turn'] {
-  return {
-    ...(tokens.input !== undefined ? { inputTokens: tokens.input } : {}),
-    ...(tokens.output !== undefined ? { outputTokens: tokens.output } : {}),
-    ...(tokens.reasoning !== undefined ? { thinkingTokens: tokens.reasoning } : {}),
-    ...(tokens.cacheRead !== undefined ? { cacheReadTokens: tokens.cacheRead } : {}),
-    ...(tokens.cacheWrite !== undefined ? { cacheWriteTokens: tokens.cacheWrite } : {}),
-    totalTokens: tokens.total,
-  }
-}
-
-function dataArrayOf(value: unknown): unknown[] {
-  if (!isRecord(value) || !Array.isArray(value.data)) return []
-  return value.data
-}
-
-function mcpStateOf(record: Record<string, unknown>): ChatCatalogMcp | undefined {
-  const name = stringField(record.name)
-  if (name === undefined) return undefined
-  const status = stringField(record.status)
-  if (status === 'connected' || status === 'pending' || status === 'disabled') {
-    return { name, state: status }
-  }
-  if (status === 'needs_auth' || status === 'needs-auth') {
-    // 不做 OAuth：needs-auth 对外映射为 failed，并说明原因。
-    return { name, state: 'failed', error: '不支持 OAuth 认证。' }
-  }
-  const error = stringField(record.error)
-  return {
-    name,
-    state: 'failed',
-    ...(error !== undefined ? { error: truncate(error, 4000) } : {}),
-  }
-}
-
-function todoItemsOf(value: unknown): ChatTodoItem[] | undefined {
-  if (!Array.isArray(value)) return undefined
-  const items: ChatTodoItem[] = []
-  for (const item of value) {
-    if (!isRecord(item)) continue
-    const text = stringField(item.content) ?? stringField(item.text)
-    const status = stringField(item.status)
-    if (text === undefined || status === undefined) continue
-    if (status !== 'pending' && status !== 'in_progress' && status !== 'completed' && status !== 'cancelled') {
-      continue
-    }
-    items.push({ text: text.slice(0, 4000), status })
-    if (items.length >= 200) break
-  }
-  return items
-}
-
-function diffFiles(value: unknown): OpencodeFileDiff[] {
-  const list = Array.isArray(value)
-    ? value
-    : isRecord(value) && Array.isArray(value.files)
-      ? value.files
-      : []
-  const result: OpencodeFileDiff[] = []
-  for (const item of list) {
-    if (!isRecord(item)) continue
-    const file = stringField(item.file) ?? stringField(item.path)
-    if (file === undefined) continue
-    const patch = stringField(item.patch)
-    const additions = nonNegativeIntField(item.additions)
-    const deletions = nonNegativeIntField(item.deletions)
-    result.push({
-      file,
-      ...(patch !== undefined ? { patch } : {}),
-      ...(additions !== undefined ? { additions } : {}),
-      ...(deletions !== undefined ? { deletions } : {}),
-    })
-  }
-  return result
-}
-
-function permissionRuleKey(
-  action: string,
-  resources: readonly string[],
-  files: readonly OpencodeFileDiff[],
-): string {
-  const targets = resources.length > 0 ? resources : files.map(item => item.file)
-  // 同 action + 同一组资源才视为「本对话的同一规则」。顺序无关，避免引擎重排导致漏匹配。
-  return `${action}\u0000${[...targets].sort().join('\u0000')}`
-}
-
-function mapPermission(
-  action: string,
-  resources: readonly string[],
-  files: readonly OpencodeFileDiff[],
-): PermissionChoice {
-  const first = resources[0]
-  const ruleKey = permissionRuleKey(action, resources, files)
-  if (action === 'shell' || action === 'bash') {
-    const command = resources.join(' ')
-    return {
-      kind: 'command',
-      tool: 'shell',
-      summary: truncate(`运行命令 ${command || '（未知命令）'}`, MAX_SUMMARY_CHARS),
-      ...(command.length > 0 ? { command } : {}),
-      ruleKey,
-    }
-  }
-  if (action === 'edit' || action === 'write' || action === 'patch') {
-    const target = files[0]?.file ?? first
-    return {
-      kind: 'file',
-      tool: action,
-      summary: truncate(`修改文件 ${target ?? '（未知文件）'}`, MAX_SUMMARY_CHARS),
-      ...(target !== undefined ? { target } : {}),
-      ruleKey,
-    }
-  }
-  if (
-    action === 'read' ||
-    action === 'glob' ||
-    action === 'grep' ||
-    action === 'webfetch' ||
-    action === 'websearch' ||
-    action === 'skill'
-  ) {
-    return {
-      kind: 'tool',
-      tool: action,
-      summary: truncate(`调用工具 ${action}${first !== undefined ? `：${first}` : ''}`, MAX_SUMMARY_CHARS),
-      ...(first !== undefined ? { target: first } : {}),
-      ruleKey,
-    }
-  }
-  return {
-    kind: 'other',
-    tool: action,
-    summary: truncate(`工具请求：${action}${first !== undefined ? ` ${first}` : ''}`, MAX_SUMMARY_CHARS),
-    ...(first !== undefined ? { target: first } : {}),
-    ruleKey,
-  }
-}
-
-interface ToolPresentation {
-  kind?: string
-  detail?: ChatToolDetail
-}
-
-/** 把工具名与输入映射到 chat.v3 的 kind/detail；detail 必须与协议 schema 完全匹配。 */
-function toolPresentation(name: string, input: unknown, metadata?: unknown): ToolPresentation {
-  const record = isRecord(input) ? input : {}
-  const meta = isRecord(metadata) ? metadata : {}
-  const lower = name.toLowerCase()
-  const files = diffFiles(meta)
-  const target =
-    stringField(record.path) ?? stringField(record.filePath) ?? stringField(record.file)
-  const file = files.find(item => item.file === target) ?? files[0]
-
-  if (lower === 'shell' || lower === 'bash') {
-    const command = stringField(record.command)
-    if (command === undefined) return { kind: 'shell' }
-    const cwd = stringField(record.workdir) ?? stringField(record.cwd)
-    const exitCode = nonNegativeIntField(meta.exit)
-    return {
-      kind: 'shell',
-      detail: {
-        command: command.slice(0, MAX_CHAT_TEXT_CHARS),
-        ...(cwd !== undefined ? { cwd } : {}),
-        ...(exitCode !== undefined ? { exitCode } : {}),
-      },
-    }
-  }
-  if (lower === 'edit' || lower === 'write' || lower === 'patch') {
-    if (target === undefined) return {}
-    return {
-      kind: lower === 'write' ? 'write' : 'edit',
-      detail: {
-        path: target,
-        ...(file?.additions !== undefined ? { added: file.additions } : {}),
-        ...(file?.deletions !== undefined ? { removed: file.deletions } : {}),
-      },
-    }
-  }
-  if (lower === 'read' || lower === 'list' || lower === 'lsp') {
-    if (target === undefined) return {}
-    return { kind: 'read', detail: { path: target } }
-  }
-  if (lower === 'grep' || lower === 'glob') {
-    const pattern = stringField(record.pattern)
-    if (pattern === undefined) return {}
-    const matches = nonNegativeIntField(meta.matches)
-    return {
-      kind: 'search',
-      detail: {
-        pattern: pattern.slice(0, MAX_CHAT_TEXT_CHARS),
-        ...(matches !== undefined ? { matches } : {}),
-      },
-    }
-  }
-  if (lower === 'webfetch') {
-    const url = stringField(record.url)
-    return url === undefined
-      ? { kind: 'web' }
-      : { kind: 'web', detail: { url: url.slice(0, 4096) } }
-  }
-  if (lower === 'websearch') return { kind: 'web' }
-  if (lower === 'subagent' || lower === 'task') {
-    const description = stringField(record.description) ?? '子代理任务'
-    const subagentType = stringField(record.agent)
-    return {
-      kind: 'task',
-      detail: {
-        description: description.slice(0, MAX_CHAT_TEXT_CHARS),
-        ...(subagentType !== undefined ? { subagentType: subagentType.slice(0, 128) } : {}),
-      },
-    }
-  }
-  if (lower === 'todowrite') return { kind: 'todo' }
-  if (lower === 'question') return { kind: 'question' }
-  if (lower === 'batch') return { kind: 'batch' }
-  return {}
-}
-
-/** 子代理工具（OpenCode 的 subagent）通过 metadata.sessionID 绑定子会话。 */
-function isSubagentTool(name: string): boolean {
-  const lower = name.toLowerCase()
-  return lower === 'subagent' || lower === 'task'
-}
-
-type FormMapping = { questions: ChatQuestion[] } | { unsupported: string }
-
-/**
- * 把 OpenCode form 映射成协议问题（V4/V12）。
- *
- * 锁定版本只验证了 string / multiselect 两类问题字段；number/integer/boolean/external、
- * 条件字段和隐藏字段一律按「不支持」取消原生表单，避免把无法正确往返的输入展示给用户。
- * 选项值强制取表单的 value（V12：OpenCode 已把它固定成 label）。
- */
-function mapFormQuestions(form: Record<string, unknown>): FormMapping {
-  const fields = Array.isArray(form.fields) ? form.fields : []
-  if (fields.length === 0) return { unsupported: '表单没有可回答的问题' }
-  if (fields.length > 4) return { unsupported: '表单问题数量超过上限' }
-  const questions: ChatQuestion[] = []
-  const keys = new Set<string>()
-  for (const item of fields) {
-    if (!isRecord(item)) return { unsupported: '表单字段格式无法识别' }
-    const key = stringField(item.key)
-    if (key === undefined || key.length > 128) return { unsupported: '表单字段缺少有效 key' }
-    if (keys.has(key)) return { unsupported: '表单字段 key 重复' }
-    keys.add(key)
-    if (item.hidden === true || Array.isArray(item.when)) {
-      return { unsupported: '表单包含隐藏或条件字段' }
-    }
-    const type = stringField(item.type)
-    const title = stringField(item.title)
-    const description = stringField(item.description)
-    const questionText = description ?? title ?? key
-    if (questionText.length > 4000) return { unsupported: '表单问题正文过长' }
-    const optionsRaw = Array.isArray(item.options) ? item.options : []
-    if (optionsRaw.length > 8) return { unsupported: '表单选项数量超过上限' }
-    const options: ChatQuestion['options'] = []
-    for (const option of optionsRaw) {
-      if (!isRecord(option)) return { unsupported: '表单选项格式无法识别' }
-      const value = stringField(option.value) ?? stringField(option.label)
-      const label = stringField(option.label) ?? value
-      if (value === undefined || label === undefined) return { unsupported: '表单选项缺少取值' }
-      if (value.length > 4000 || label.length > 4000) return { unsupported: '表单选项过长' }
-      const optionDescription = stringField(option.description)
-      options.push({
-        value,
-        label,
-        ...(optionDescription !== undefined ? { description: optionDescription.slice(0, 4000) } : {}),
-      })
-    }
-    const custom = item.custom === true
-    if (type === 'string') {
-      questions.push({
-        key,
-        ...(title !== undefined ? { header: title.slice(0, 200) } : {}),
-        question: questionText,
-        multiSelect: false,
-        allowOther: options.length === 0 || custom,
-        required: item.required === true,
-        options,
-      })
-      continue
-    }
-    if (type === 'multiselect') {
-      if (options.length === 0) return { unsupported: '多选表单缺少选项' }
-      questions.push({
-        key,
-        ...(title !== undefined ? { header: title.slice(0, 200) } : {}),
-        question: questionText,
-        multiSelect: true,
-        allowOther: custom,
-        required: item.required === true,
-        options,
-      })
-      continue
-    }
-    return { unsupported: `不支持的表单字段类型：${type ?? '未知'}` }
-  }
-  return { questions }
-}
-
-function previewOf(text: string): string {
-  const compact = text.replace(/\s+/g, ' ').trim()
-  return truncate(compact, 500)
-}
-
-/** 协议问题回答 → OpenCode form reply 的 answer（单选取单值，多选取数组）。 */
-function buildFormAnswer(
-  questions: readonly ChatQuestion[],
-  answers: Record<string, string[]>,
-): Record<string, string | string[]> {
-  const result: Record<string, string | string[]> = {}
-  for (const question of questions) {
-    const values = answers[question.key]
-    const first = values?.[0]
-    if (values === undefined || first === undefined) continue
-    result[question.key] = question.multiSelect ? [...values] : first
-  }
-  return result
-}
-
-function isGitWorktree(cwd: string): Promise<boolean> {
-  return new Promise(resolve => {
-    execFile(
-      'git',
-      ['rev-parse', '--is-inside-work-tree'],
-      { cwd, timeout: 2_000 },
-      (error, stdout) => {
-        resolve(error === null && stdout.trim() === 'true')
-      },
-    )
-  })
-}
-
-interface ExtractedSessionMessage {
-  id: string
-  role: 'user' | 'assistant'
-  text: string
-  createdAt?: string
-}
-
-function extractMessageText(record: Record<string, unknown>): string {
-  const direct = stringField(record.text)
-  if (direct !== undefined) return direct
-  const parts = Array.isArray(record.parts)
-    ? record.parts
-    : Array.isArray(record.content)
-      ? record.content
-      : []
-  const chunks: string[] = []
-  for (const part of parts) {
-    if (!isRecord(part)) continue
-    const partType = stringField(part.type)
-    if (partType !== undefined && partType !== 'text') continue
-    const text = stringField(part.text)
-    if (text !== undefined) chunks.push(text)
-  }
-  if (chunks.length > 0) return chunks.join('\n')
-  const payload = isRecord(record.payload) ? record.payload : null
-  if (payload !== null) {
-    const payloadText = stringField(payload.text)
-    if (payloadText !== undefined) return payloadText
-  }
-  return ''
-}
-
-function extractSessionMessages(raw: unknown): ExtractedSessionMessage[] {
-  const list = Array.isArray(raw) ? raw : dataArrayOf(raw)
-  const result: ExtractedSessionMessage[] = []
-  for (const item of list) {
-    if (!isRecord(item)) continue
-    const info = isRecord(item.info) ? item.info : null
-    const id = stringField(item.id) ?? (info !== null ? stringField(info.id) : undefined)
-    if (id === undefined) continue
-    const rawRole =
-      stringField(item.role) ??
-      stringField(item.type) ??
-      (info !== null ? (stringField(info.role) ?? stringField(info.type)) : undefined)
-    if (rawRole !== 'user' && rawRole !== 'assistant') continue
-    const text = extractMessageText(item)
-    const createdAt =
-      stringField(item.createdAt) ??
-      stringField(item.at) ??
-      (info !== null ? stringField(info.createdAt) : undefined)
-    result.push({
-      id,
-      role: rawRole,
-      text,
-      ...(createdAt !== undefined ? { createdAt } : {}),
-    })
-  }
-  return result
 }
 
 class OpencodeEngineAdapter implements EngineAdapter {

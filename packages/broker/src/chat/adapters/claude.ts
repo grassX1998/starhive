@@ -1,15 +1,11 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process'
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { closeSync, createReadStream, fstatSync, openSync, readSync } from 'node:fs'
-import { readFile, readdir, stat } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
 import { MAX_CHAT_TEXT_CHARS } from '@starhive/protocol'
 import type {
   ChatApprovalDecision,
-  ChatApprovalKind,
   ChatAttachment,
   ChatCatalogAgent,
   ChatCatalogCommand,
@@ -24,13 +20,60 @@ import type {
   ChatRewindFilesResponse,
   ChatSendDelivery,
   ChatTodoItem,
-  ChatToolDetail,
   ChatToolStatus,
   ChatUsageState,
 } from '@starhive/protocol'
 
 import { AsyncQueue } from '../async-queue.js'
-import { buildUnifiedDiff, splitDiffLines } from './shared/diff.js'
+import {
+  QUEUE_PREVIEW_LIMIT,
+  TOOL_DETAIL_TEXT_LIMIT,
+  approvalKey,
+  blockIndex,
+  buildArgs,
+  buildClaudeQuestions,
+  buildSendText,
+  cacheWriteTokens,
+  classifyError,
+  composeUserText,
+  computeFileDiff,
+  contentToText,
+  controlResponseFrame,
+  describeApproval,
+  describeTool,
+  elapsedMs,
+  errorMessage,
+  isNodeError,
+  isObject,
+  isPlanFileInConfig,
+  locateSubagentTranscript,
+  mcpState,
+  mcpToolCount,
+  nonNegativeInt,
+  nonNegativeNumber,
+  parentToolUseId,
+  positiveInt,
+  previewText,
+  readImageBlocks,
+  readSubagentTranscript,
+  readTaskOutputTail,
+  resolveUserPath,
+  sha256Hex,
+  splitLines,
+  stringArray,
+  stringField,
+  stringifyFull,
+  stringifyTruncated,
+  substituteEnv,
+  sumTokens,
+  summarizeToolCall,
+  summarizeToolResult,
+  thinkingTokens,
+  todoStatus,
+  truncate,
+  waitForExit,
+} from './claude/helpers.js'
+import { buildUnifiedDiff } from './shared/diff.js'
 import { collectSecretValues, redactSecrets } from './shared/redactor.js'
 import {
   AdapterConfirmError,
@@ -69,14 +112,8 @@ const CLOSE_TIMEOUT_MS = 1_500
 const STDERR_LIMIT = 8_192
 /** 轮末取上下文用量；失败/超时只降级为单轮用量，不阻塞结束本轮。 */
 const CONTEXT_USAGE_TIMEOUT_MS = 1_500
-/** tool_call.detail 内文本字段的有界长度（schema 上限更大，这里只保留可展示的部分）。 */
-const TOOL_DETAIL_TEXT_LIMIT = 4_000
 /** set_model / cancel_async_message 等控制请求的等待上限。 */
 const CONTROL_REQUEST_TIMEOUT_MS = 10_000
-/** 队列项预览长度（协议 chatQueueItemSchema.preview ≤ 500）。 */
-const QUEUE_PREVIEW_LIMIT = 500
-/** 问题卡与提案正文的有界长度。 */
-const QUESTION_TEXT_LIMIT = 4_000
 /** 子代理 task_progress 刷新父卡摘要的最小间隔。 */
 const SUBAGENT_PROGRESS_THROTTLE_MS = 1_000
 /**
@@ -174,13 +211,6 @@ interface CommandRecord {
   finished: boolean
 }
 
-interface ApprovalDescription {
-  kind: ChatApprovalKind
-  summary: string
-  target?: string
-  command?: string
-}
-
 interface ControlWaiter {
   resolve(response: Record<string, unknown> | undefined): void
   timer: NodeJS.Timeout
@@ -198,14 +228,6 @@ interface ThinkingBlock {
   id: string
   startedAt: number
 }
-
-interface ToolDetail {
-  kind?: string
-  detail?: ChatToolDetail
-}
-
-/** 后台非子代理任务（如 local_bash）完成时最多从 output_file 尾部读取的字节数。 */
-const TASK_OUTPUT_TAIL_BYTES = 64 * 1024
 
 /**
  * 一次工具调用对应的受跟踪任务（子代理 `local_agent` 与后台命令/监控等 `local_bash` 等）。
@@ -2485,702 +2507,4 @@ class ClaudeEngineAdapter implements EngineAdapter {
       // 进程已退出。
     }
   }
-}
-
-// ---------------------------------------------------------------------------
-// 纯函数辅助
-// ---------------------------------------------------------------------------
-
-function controlResponseFrame(
-  requestId: string,
-  response: Record<string, unknown>,
-): Record<string, unknown> {
-  return {
-    type: 'control_response',
-    response: { subtype: 'success', request_id: requestId, response },
-  }
-}
-
-/** 把工具名与输入映射成 v3 的 kind / detail（必须符合 chatToolDetailSchema）。 */
-function describeTool(name: string, input: Record<string, unknown>): ToolDetail {
-  const path = stringField(input, 'file_path') ?? stringField(input, 'notebook_path')
-  if (name === 'Bash') {
-    const command = stringField(input, 'command')
-    if (command === undefined) return { kind: 'shell' }
-    const cwd = stringField(input, 'cwd')
-    return {
-      kind: 'shell',
-      detail: {
-        command: truncate(command, TOOL_DETAIL_TEXT_LIMIT),
-        ...(cwd !== undefined ? { cwd } : {}),
-      },
-    }
-  }
-  if (name === 'Read') {
-    return path !== undefined ? { kind: 'read', detail: { path } } : { kind: 'read' }
-  }
-  if (name === 'Write' || name === 'Edit' || name === 'MultiEdit' || name === 'NotebookEdit') {
-    const kind = name === 'Write' ? 'write' : 'edit'
-    if (path === undefined) return { kind }
-    const diff = computeFileDiff(name, input)
-    return {
-      kind,
-      detail: {
-        path,
-        ...(diff !== undefined ? { added: diff.added, removed: diff.removed } : {}),
-      },
-    }
-  }
-  if (name === 'Grep' || name === 'Glob') {
-    const pattern = stringField(input, 'pattern')
-    return pattern !== undefined
-      ? { kind: 'search', detail: { pattern: truncate(pattern, TOOL_DETAIL_TEXT_LIMIT) } }
-      : { kind: 'search' }
-  }
-  if (name === 'WebSearch') {
-    const query = stringField(input, 'query')
-    return query !== undefined
-      ? { kind: 'search', detail: { pattern: truncate(query, TOOL_DETAIL_TEXT_LIMIT) } }
-      : { kind: 'search' }
-  }
-  if (name === 'WebFetch') {
-    const url = stringField(input, 'url')
-    return url !== undefined
-      ? { kind: 'web', detail: { url: url.slice(0, 4_096) } }
-      : { kind: 'web' }
-  }
-  if (name === 'Task' || name === 'Agent') {
-    const description = stringField(input, 'description')
-    if (description === undefined) return { kind: 'task' }
-    const subagentType = stringField(input, 'subagent_type') ?? stringField(input, 'subagentType')
-    return {
-      kind: 'task',
-      detail: {
-        description: truncate(description, TOOL_DETAIL_TEXT_LIMIT),
-        ...(subagentType !== undefined && subagentType.length <= 128 ? { subagentType } : {}),
-      },
-    }
-  }
-  return {}
-}
-
-function parentToolUseId(frame: Record<string, unknown>): string | undefined {
-  const value = frame['parent_tool_use_id']
-  if (typeof value !== 'string' || value.length === 0 || value.length > 128) return undefined
-  return value
-}
-
-function blockIndex(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined
-}
-
-function elapsedMs(startedAt: number): number {
-  return Math.max(0, Math.round(Date.now() - startedAt))
-}
-
-function nonNegativeInt(value: unknown): number | undefined {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined
-  return Math.trunc(value)
-}
-
-function positiveInt(value: unknown): number | undefined {
-  const parsed = nonNegativeInt(value)
-  return parsed !== undefined && parsed > 0 ? parsed : undefined
-}
-
-function nonNegativeNumber(value: unknown): number | undefined {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined
-  return value
-}
-
-function sumTokens(values: Array<number | undefined>): number | undefined {
-  let total = 0
-  let seen = false
-  for (const value of values) {
-    if (value === undefined) continue
-    total += value
-    seen = true
-  }
-  return seen ? total : undefined
-}
-
-function thinkingTokens(usage: Record<string, unknown>): number | undefined {
-  const details = isObject(usage['output_tokens_details']) ? usage['output_tokens_details'] : undefined
-  return (
-    (details !== undefined ? nonNegativeInt(details['thinking_tokens']) : undefined) ??
-    nonNegativeInt(usage['thinking_tokens'])
-  )
-}
-
-function cacheWriteTokens(usage: Record<string, unknown>): number | undefined {
-  const direct = nonNegativeInt(usage['cache_creation_input_tokens'])
-  if (direct !== undefined) return direct
-  const creation = isObject(usage['cache_creation']) ? usage['cache_creation'] : undefined
-  if (creation === undefined) return undefined
-  return sumTokens([
-    nonNegativeInt(creation['ephemeral_5m_input_tokens']),
-    nonNegativeInt(creation['ephemeral_1h_input_tokens']),
-  ])
-}
-
-function mcpState(value: unknown): ChatCatalogMcp['state'] | undefined {
-  switch (value) {
-    case 'connected':
-    case 'pending':
-    case 'failed':
-    case 'disabled':
-      return value
-    case 'needs-auth':
-      // 不做 OAuth：不对外公布 needs-auth，按 failed 展示并在 error 说明。
-      return 'failed'
-    default:
-      return undefined
-  }
-}
-
-function mcpToolCount(row: Record<string, unknown>): number | undefined {
-  const tools = row['tools']
-  if (Array.isArray(tools)) return tools.length
-  return nonNegativeInt(row['toolCount'])
-}
-
-function todoStatus(value: unknown): ChatTodoItem['status'] {
-  switch (value) {
-    case 'in_progress':
-      return 'in_progress'
-    case 'completed':
-      return 'completed'
-    case 'cancelled':
-    case 'canceled':
-      return 'cancelled'
-    default:
-      return 'pending'
-  }
-}
-
-function stringArray(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === 'string' && item.length > 0)
-    : []
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
-/** V5：命令按 `/name args` 发送；mention 以 `@path[#Lx-y]` 追加到文本。 */
-function buildSendText(payload: SendPayload): string {
-  let text = payload.text
-  if (payload.command !== undefined) {
-    const args = payload.command.args
-    text = `/${payload.command.name}${args !== undefined && args.length > 0 ? ` ${args}` : ''}`
-  }
-  const mentions = payload.mentions ?? []
-  if (mentions.length > 0) {
-    const tokens = mentions.map(formatMention).join(' ')
-    text = text.length > 0 ? `${text}\n\n${tokens}` : tokens
-  }
-  return text
-}
-
-function formatMention(mention: NonNullable<SendPayload['mentions']>[number]): string {
-  if (mention.startLine === undefined) return `@${mention.path}`
-  const end =
-    mention.endLine !== undefined && mention.endLine !== mention.startLine
-      ? `-${mention.endLine}`
-      : ''
-  return `@${mention.path}#L${mention.startLine}${end}`
-}
-
-function previewText(text: string): string {
-  return text.replace(/\s+/g, ' ').trim().slice(0, QUEUE_PREVIEW_LIMIT)
-}
-
-function resolveUserPath(path: string, cwd: string): string {
-  if (path.startsWith('~/')) return join(homedir(), path.slice(2))
-  return isAbsolute(path) ? path : resolve(cwd, path)
-}
-
-function sha256Hex(data: Uint8Array): string {
-  return createHash('sha256').update(data).digest('hex')
-}
-
-type BuiltQuestions = { questions: ChatQuestion[]; questionTexts: string[] } | { error: string }
-
-/**
- * AskUserQuestion.input.questions → 协议 ChatQuestion。
- * 原生以问题文本为 key，因此文本必须唯一，且任何选项值都不能包含 `", "`（多选拼接分隔符）。
- */
-function buildClaudeQuestions(value: unknown): BuiltQuestions {
-  if (!Array.isArray(value) || value.length === 0) return { error: '缺少 questions' }
-  if (value.length > 4) return { error: '问题数量超过 4 个' }
-  const questions: ChatQuestion[] = []
-  const questionTexts: string[] = []
-  const seen = new Set<string>()
-  for (const raw of value) {
-    if (!isObject(raw)) return { error: '问题不是对象' }
-    const text = raw['question']
-    if (typeof text !== 'string' || text.length === 0) return { error: '问题文本为空' }
-    if (text.length > QUESTION_TEXT_LIMIT) return { error: '问题文本过长' }
-    if (seen.has(text)) return { error: `问题文本重复：${text}` }
-    seen.add(text)
-
-    const optionsRaw = raw['options']
-    if (optionsRaw !== undefined && !Array.isArray(optionsRaw)) return { error: 'options 不是数组' }
-    const options = optionsRaw ?? []
-    if (options.length > 8) return { error: '选项数量超过 8 个' }
-    const builtOptions: ChatQuestion['options'] = []
-    for (const option of options) {
-      if (!isObject(option)) return { error: '选项不是对象' }
-      const label = option['label']
-      if (typeof label !== 'string' || label.length === 0) return { error: '选项缺少 label' }
-      if (label.length > QUESTION_TEXT_LIMIT) return { error: '选项 label 过长' }
-      if (label.includes(', ')) return { error: `选项值含 ", "：${label}` }
-      const description = option['description']
-      builtOptions.push({
-        value: label,
-        label,
-        ...(typeof description === 'string' && description.length > 0
-          ? { description: description.slice(0, QUESTION_TEXT_LIMIT) }
-          : {}),
-      })
-    }
-    const header = raw['header']
-    if (builtOptions.length === 0) return { error: '问题缺少选项' }
-    questions.push({
-      key: text,
-      ...(typeof header === 'string' && header.length > 0 ? { header: header.slice(0, 200) } : {}),
-      question: text,
-      multiSelect: raw['multiSelect'] === true,
-      allowOther: false,
-      required: true,
-      options: builtOptions,
-    })
-    questionTexts.push(text)
-  }
-  return { questions, questionTexts }
-}
-
-function buildArgs(options: EngineStartOptions, runtime: EngineRuntime): string[] {
-  const args = [
-    '--print',
-    '--input-format',
-    'stream-json',
-    '--output-format',
-    'stream-json',
-    '--verbose',
-    '--include-partial-messages',
-    '--permission-prompt-tool',
-    'stdio',
-    '--permission-mode',
-    options.mode,
-    // 允许运行中切到 bypassPermissions；真正生效仍取决于 permission-mode。
-    '--allow-dangerously-skip-permissions',
-    // MCP 只来自 initialize，忽略其他来源，避免配置叠加。
-    '--strict-mcp-config',
-    // 等 initialize 应用 mcpServers 后再开始首轮，否则首个 turn 可能没有 MCP 工具。
-    '--await-initialize',
-  ]
-  if (runtime.model !== undefined) args.push('--model', runtime.model)
-  if (options.forkFrom !== undefined) {
-    args.push('--resume', options.forkFrom.resumeId, '--fork-session')
-    if (options.forkFrom.prevUuid !== undefined && options.forkFrom.prevUuid.length > 0) {
-      args.push('--resume-session-at', options.forkFrom.prevUuid)
-    }
-  } else if (options.resumeId !== undefined) {
-    args.push('--resume', options.resumeId)
-  }
-  return args
-}
-
-function isPlanFileInConfig(filePath: string, configDir: string): boolean {
-  if (configDir.length === 0) return false
-  const plansDir = resolve(configDir, 'plans')
-  const resolved = isAbsolute(filePath) ? resolve(filePath) : resolve(configDir, filePath)
-  return resolved.startsWith(`${plansDir}/`)
-}
-
-async function readImageBlocks(attachments: ChatAttachment[]): Promise<unknown[]> {
-  const blocks: unknown[] = []
-  for (const attachment of attachments) {
-    if (attachment.kind !== 'image' || attachment.mimeType === undefined) continue
-    const data = await readFile(attachment.path)
-    blocks.push({
-      type: 'image',
-      source: { type: 'base64', media_type: attachment.mimeType, data: data.toString('base64') },
-    })
-  }
-  return blocks
-}
-
-function composeUserText(text: string, allAttachments: ChatAttachment[]): string {
-  const attachments = allAttachments.filter(attachment => attachment.kind !== 'image')
-  if (attachments.length === 0) return text
-  const blocks = attachments.map(attachment => {
-    const label = attachment.kind === 'selection' ? '选区' : '文件'
-    const lines = formatLineRange(attachment)
-    const header = `[附加${label}：${attachment.path}${lines}]`
-    if (attachment.text === undefined || attachment.text.length === 0) return header
-    return `${header}\n\`\`\`\n${attachment.text}\n\`\`\``
-  })
-  return `${blocks.join('\n\n')}\n\n${text}`
-}
-
-function formatLineRange(attachment: ChatAttachment): string {
-  const { startLine, endLine } = attachment
-  if (startLine === undefined) return ''
-  if (endLine !== undefined && endLine !== startLine) return `（第 ${startLine}-${endLine} 行）`
-  return `（第 ${startLine} 行）`
-}
-
-function summarizeToolCall(name: string, input: Record<string, unknown>): string {
-  const path = stringField(input, 'file_path') ?? stringField(input, 'notebook_path')
-  if (name === 'Bash') {
-    const command = stringField(input, 'command')
-    return truncate(command !== undefined ? `运行命令 ${command}` : '运行命令', 200)
-  }
-  if (name === 'Write') return path !== undefined ? `写入文件 ${path}` : '写入文件'
-  if (name === 'Edit' || name === 'MultiEdit') {
-    return path !== undefined ? `修改文件 ${path}` : '修改文件'
-  }
-  if (name === 'Read') return path !== undefined ? `读取文件 ${path}` : '读取文件'
-  if (name === 'Grep' || name === 'Glob') {
-    const pattern = stringField(input, 'pattern')
-    return truncate(pattern !== undefined ? `搜索 ${pattern}` : '搜索文件', 200)
-  }
-  if (name === 'Task' || name === 'Agent') {
-    const description = stringField(input, 'description')
-    return truncate(description !== undefined ? `委派子任务 ${description}` : '委派子任务', 200)
-  }
-  if (name.startsWith('mcp__')) return `调用 MCP 工具 ${name}`
-  return `调用工具 ${name}`
-}
-
-function summarizeToolResult(name: string, failed: boolean): string {
-  if (failed) return `工具 ${name} 执行失败`
-  return `工具 ${name} 执行完成`
-}
-
-/** 读取后台任务 output_file 尾部（有界 ≤64 KiB），失败或空文件返回 undefined。 */
-function readTaskOutputTail(filePath: string): string | undefined {
-  if (filePath.length === 0) return undefined
-  let fd: number | undefined
-  try {
-    fd = openSync(filePath, 'r')
-    const size = fstatSync(fd).size
-    if (size <= 0) return undefined
-    const readLen = Math.min(size, TASK_OUTPUT_TAIL_BYTES)
-    const offset = Math.max(0, size - readLen)
-    const buf = Buffer.allocUnsafe(readLen)
-    const bytes = readSync(fd, buf, 0, readLen, offset)
-    if (bytes <= 0) return undefined
-    const text = buf.subarray(0, bytes).toString('utf8').trimEnd()
-    return text.length > 0 ? text : undefined
-  } catch {
-    return undefined
-  } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd)
-      } catch {
-        // ignore close error
-      }
-    }
-  }
-}
-
-/** 在 `<configDir>/projects/*\/<sessionId>/subagents/` 下找子代理转录；调用方已校验两段 id。 */
-async function locateSubagentTranscript(
-  configDir: string,
-  sessionId: string,
-  agentId: string,
-): Promise<string | undefined> {
-  const projectsDir = join(configDir, 'projects')
-  let entries: Array<{ name: string; isDirectory(): boolean }>
-  try {
-    entries = await readdir(projectsDir, { withFileTypes: true })
-  } catch {
-    return undefined
-  }
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue
-    const candidate = join(projectsDir, entry.name, sessionId, 'subagents', `agent-${agentId}.jsonl`)
-    try {
-      if ((await stat(candidate)).isFile()) return candidate
-    } catch {
-      // 不在这个项目目录下。
-    }
-  }
-  return undefined
-}
-
-/**
- * 逐行解析子代理转录为纯文本消息：只看 user/assistant 行；user 字符串内容（首条即 prompt）
- * 或文本块成为用户消息，只有 tool_result 的行跳过；assistant 按 message.id 合并多行，
- * 保留文本、tool_use 渲染为一行摘要、丢弃 thinking。
- */
-async function readSubagentTranscript(file: string): Promise<ChatMessage[]> {
-  const entries: TranscriptEntry[] = []
-  const byMessageId = new Map<string, TranscriptEntry>()
-  const lines = createInterface({
-    input: createReadStream(file, { encoding: 'utf8' }),
-    crlfDelay: Infinity,
-  })
-  for await (const line of lines) {
-    // api-request 等大行不含这些标记，先粗筛再 JSON.parse。
-    if (!line.includes('"user"') && !line.includes('"assistant"')) continue
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(line)
-    } catch {
-      continue
-    }
-    if (!isObject(parsed) || parsed['isMeta'] === true) continue
-    const type = parsed['type']
-    if (type !== 'user' && type !== 'assistant') continue
-    const message = parsed['message']
-    if (!isObject(message)) continue
-    const at = transcriptTimestamp(parsed['timestamp'])
-    const uuid = stringField(parsed, 'uuid')
-    const fallbackId = `line-${entries.length}`
-    const id = uuid !== undefined && uuid.length <= 128 ? uuid : fallbackId
-    if (type === 'user') {
-      const text = transcriptUserText(message['content'])
-      if (text === undefined) continue
-      entries.push({ id, role: 'user', parts: [text], at })
-      continue
-    }
-    const parts = transcriptAssistantParts(message['content'])
-    const messageId = stringField(message, 'id')
-    const existing = messageId !== undefined ? byMessageId.get(messageId) : undefined
-    if (existing !== undefined) {
-      existing.parts.push(...parts)
-      continue
-    }
-    const entry: TranscriptEntry = { id, role: 'assistant', parts, at }
-    entries.push(entry)
-    if (messageId !== undefined) byMessageId.set(messageId, entry)
-  }
-  const messages: ChatMessage[] = []
-  for (const entry of entries) {
-    if (entry.parts.length === 0) continue
-    messages.push({
-      id: entry.id,
-      role: entry.role,
-      text: entry.parts.join('\n\n').slice(0, MAX_CHAT_TEXT_CHARS),
-      at: entry.at,
-    })
-  }
-  return messages
-}
-
-function transcriptUserText(content: unknown): string | undefined {
-  if (typeof content === 'string') return content.length > 0 ? content : undefined
-  if (!Array.isArray(content)) return undefined
-  const texts: string[] = []
-  for (const block of content) {
-    if (isObject(block) && block['type'] === 'text' && typeof block['text'] === 'string') {
-      if (block['text'].length > 0) texts.push(block['text'])
-    }
-  }
-  return texts.length > 0 ? texts.join('\n\n') : undefined
-}
-
-function transcriptAssistantParts(content: unknown): string[] {
-  if (typeof content === 'string') return content.length > 0 ? [content] : []
-  if (!Array.isArray(content)) return []
-  const parts: string[] = []
-  for (const block of content) {
-    if (!isObject(block)) continue
-    if (block['type'] === 'text' && typeof block['text'] === 'string' && block['text'].length > 0) {
-      parts.push(block['text'])
-    } else if (block['type'] === 'tool_use' && typeof block['name'] === 'string') {
-      const input = isObject(block['input']) ? block['input'] : {}
-      parts.push(`[${block['name']}] ${summarizeToolCall(block['name'], input)}`)
-    }
-  }
-  return parts
-}
-
-function transcriptTimestamp(value: unknown): string {
-  if (typeof value === 'string') {
-    const ms = Date.parse(value)
-    if (!Number.isNaN(ms)) return new Date(ms).toISOString()
-  }
-  return new Date().toISOString()
-}
-
-function computeFileDiff(
-  name: string,
-  input: unknown,
-): { path: string; added: number; removed: number; patch?: string } | undefined {
-  if (!isObject(input)) return undefined
-  if (name !== 'Edit' && name !== 'MultiEdit' && name !== 'Write') return undefined
-  const path = stringField(input, 'file_path')
-  if (path === undefined) return undefined
-
-  let oldText = ''
-  let newText = ''
-  if (typeof input['old_string'] === 'string' && typeof input['new_string'] === 'string') {
-    oldText = input['old_string']
-    newText = input['new_string']
-  } else if (Array.isArray(input['edits'])) {
-    const olds: string[] = []
-    const news: string[] = []
-    for (const edit of input['edits']) {
-      if (!isObject(edit)) continue
-      if (typeof edit['old_string'] === 'string') olds.push(edit['old_string'])
-      if (typeof edit['new_string'] === 'string') news.push(edit['new_string'])
-    }
-    oldText = olds.join('\n')
-    newText = news.join('\n')
-  } else if (typeof input['content'] === 'string') {
-    newText = input['content']
-  } else {
-    return undefined
-  }
-
-  const diff = buildUnifiedDiff(path, oldText.length === 0 ? null : oldText, newText, {
-    maxPatchChars: 4_000,
-    oldIsNewFile: false,
-  })
-  if (diff.added === 0 && diff.removed === 0) return undefined
-  return {
-    path,
-    added: diff.added,
-    removed: diff.removed,
-    patch: diff.patch,
-  }
-}
-
-function splitLines(text: string): string[] {
-  return splitDiffLines(text)
-}
-
-function describeApproval(tool: string, input: Record<string, unknown>): ApprovalDescription {
-  if (tool === 'Bash') {
-    const command = stringField(input, 'command')
-    return {
-      kind: 'command',
-      summary: truncate(command !== undefined ? `运行命令 ${command}` : '运行命令', 500),
-      ...(command !== undefined ? { command: truncate(command, 4_000) } : {}),
-    }
-  }
-  const path = stringField(input, 'file_path') ?? stringField(input, 'notebook_path')
-  if (tool === 'Write' || tool === 'Edit' || tool === 'MultiEdit' || tool === 'NotebookEdit') {
-    return {
-      kind: 'file',
-      summary: truncate(path !== undefined ? `修改文件 ${path}` : '修改文件', 500),
-      ...(path !== undefined ? { target: path } : {}),
-    }
-  }
-  if (tool.startsWith('mcp__')) {
-    return { kind: 'tool', summary: truncate(`调用 MCP 工具 ${tool}`, 500) }
-  }
-  return { kind: 'tool', summary: truncate(`调用工具 ${tool}`, 500) }
-}
-
-function approvalKey(tool: string, input: Record<string, unknown>): string {
-  const target =
-    stringField(input, 'command') ??
-    stringField(input, 'file_path') ??
-    stringField(input, 'url') ??
-    ''
-  return `${tool}\u0000${target}`
-}
-
-function classifyError(text: string): 'auth' | 'network' | 'engine' {
-  if (
-    /(authentication|authorization|unauthorized|forbidden|invalid[ _-]?(api[ _-]?)?(key|token)|api[ _-]?key|401|403|billing|credit|permission denied)/i.test(
-      text,
-    )
-  ) {
-    return 'auth'
-  }
-  if (/(network|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|fetch failed|socket|timed? ?out|DNS)/i.test(text)) {
-    return 'network'
-  }
-  return 'engine'
-}
-
-function substituteEnv(value: unknown, env: Record<string, string>): unknown {
-  if (typeof value === 'string') {
-    return value.replace(/\$\{([A-Za-z_][0-9A-Za-z_]*)\}/g, (whole, name: string) => {
-      const replacement = env[name]
-      return replacement !== undefined ? replacement : whole
-    })
-  }
-  if (Array.isArray(value)) return value.map(item => substituteEnv(item, env))
-  if (isObject(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, substituteEnv(item, env)]),
-    )
-  }
-  return value
-}
-
-function contentToText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (Array.isArray(content)) {
-    return content
-      .map(block => {
-        if (typeof block === 'string') return block
-        if (isObject(block) && typeof block['text'] === 'string') return block['text']
-        return ''
-      })
-      .filter(text => text.length > 0)
-      .join('\n')
-  }
-  return isObject(content) ? stringifyFull(content) : ''
-}
-
-/** 完整序列化（不截断）；超长时由 host 存 blob。 */
-function stringifyFull(value: unknown): string {
-  try {
-    return JSON.stringify(value, null, 2)
-  } catch {
-    return String(value)
-  }
-}
-
-function stringifyTruncated(value: unknown): string {
-  let text: string
-  try {
-    text = JSON.stringify(value, null, 2)
-  } catch {
-    text = String(value)
-  }
-  return truncate(text, 4_000)
-}
-
-function truncate(text: string, limit: number): string {
-  return text.length > limit ? `${text.slice(0, limit)}\n…` : text
-}
-
-function stringField(input: Record<string, unknown>, key: string): string | undefined {
-  const value = input[key]
-  return typeof value === 'string' && value.length > 0 ? value : undefined
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isNodeError(error: unknown): error is NodeJS.ErrnoException {
-  return error instanceof Error && 'code' in error
-}
-
-function waitForExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): Promise<boolean> {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true)
-  return new Promise<boolean>(resolve => {
-    const onExit = (): void => {
-      clearTimeout(timer)
-      resolve(true)
-    }
-    const timer = setTimeout(() => {
-      child.off('close', onExit)
-      resolve(false)
-    }, timeoutMs)
-    child.once('close', onExit)
-  })
 }
