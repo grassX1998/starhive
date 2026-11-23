@@ -100,8 +100,8 @@ export interface PendingQuestion {
   input: Record<string, unknown>
   toolUseID: string | undefined
   questions: ChatQuestion[]
-  /** 原生以问题文本作 key；重复文本已在拦截时拒绝。 */
-  questionTexts: string[]
+  /** ChatQuestion.key（≤128 字符）→ Claude 原生问题文本。 */
+  questionEntries: Array<{ key: string; text: string }>
 }
 
 /** 待发送队列项的本适配器记录；状态只跟随 `command_lifecycle` 变化。 */

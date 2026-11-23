@@ -7,10 +7,11 @@ import type {
   ChatCatalogCommand,
   ChatCatalogSkill,
   ChatMode,
+  ChatQuestion,
   ChatToolStatus,
 } from '@starhive/protocol'
 
-import type { AdapterCatalog, AdapterEvent } from '../../contracts.js'
+import type { AdapterCatalog, AdapterEvent, AdapterQuestionAnswer } from '../../contracts.js'
 
 export const CODEX_APP_SERVER_ARGS = ['app-server', '--listen', 'stdio://']
 export const CLIENT_INFO = { name: 'starhive', version: '0.1.0' } as const
@@ -22,7 +23,15 @@ export const SECRET_MIN_LENGTH = 8
 export const STDERR_TAIL_CHARS = 4_096
 export const SUMMARY_LIMIT = 200
 
-export const CODEX_FEATURES = ['commands', 'skills', 'compact'] as const
+export const CODEX_FEATURES = ['commands', 'skills', 'compact', 'question'] as const
+export const USER_INPUT_REQUEST = 'item/tool/requestUserInput'
+
+export interface CodexPendingQuestion {
+  id: string | number
+  questions: ChatQuestion[]
+  /** ChatQuestion.key → Codex 原生 question.id。 */
+  keyToNativeId: Map<string, string>
+}
 
 export const CODEX_BUILTIN_COMMANDS: readonly ChatCatalogCommand[] = [
   { name: 'compact', description: '压缩当前对话上下文', source: 'builtin' },
@@ -176,6 +185,76 @@ export function parseCodexReviewTarget(args?: string): Record<string, unknown> {
   const trimmed = args?.trim() ?? ''
   if (trimmed.length === 0) return { type: 'uncommittedChanges' }
   return { type: 'custom', instructions: trimmed }
+}
+
+/** 解析 Codex `item/tool/requestUserInput` 服务端请求为标准 ChatQuestion[]。 */
+export function buildCodexQuestions(
+  params: Record<string, unknown>,
+): { questions: ChatQuestion[]; keyToNativeId: Map<string, string> } | null {
+  if (!Array.isArray(params.questions) || params.questions.length === 0) return null
+  const questions: ChatQuestion[] = []
+  const keyToNativeId = new Map<string, string>()
+  const usedKeys = new Set<string>()
+  const slice = params.questions.slice(0, 4)
+  for (let index = 0; index < slice.length; index += 1) {
+    const raw = slice[index]
+    if (!isRecord(raw)) continue
+    const nativeId = typeof raw.id === 'string' && raw.id.length > 0 ? raw.id : `q${index + 1}`
+    const questionText = typeof raw.question === 'string' ? raw.question.trim().slice(0, 2000) : ''
+    if (questionText.length === 0) continue
+    const header =
+      typeof raw.header === 'string' && raw.header.trim().length > 0
+        ? raw.header.trim().slice(0, 200)
+        : undefined
+    let key = nativeId.length <= 128 && !usedKeys.has(nativeId) ? nativeId : `q${index + 1}`
+    while (usedKeys.has(key)) key = `${key}_`
+    usedKeys.add(key)
+    keyToNativeId.set(key, nativeId)
+
+    const rawOptions = Array.isArray(raw.options) ? raw.options.slice(0, 8) : []
+    const options: ChatQuestion['options'] = []
+    const seenLabels = new Set<string>()
+    for (const rawOpt of rawOptions) {
+      if (!isRecord(rawOpt)) continue
+      const label = typeof rawOpt.label === 'string' ? rawOpt.label.trim().slice(0, 1000) : ''
+      if (label.length === 0 || seenLabels.has(label)) continue
+      seenLabels.add(label)
+      const description =
+        typeof rawOpt.description === 'string' && rawOpt.description.trim().length > 0
+          ? rawOpt.description.trim().slice(0, 1000)
+          : undefined
+      options.push({
+        value: label,
+        label,
+        ...(description !== undefined ? { description } : {}),
+      })
+    }
+    questions.push({
+      key,
+      ...(header !== undefined ? { header } : {}),
+      question: questionText,
+      multiSelect: false,
+      allowOther: raw.isOther === true || options.length === 0,
+      required: true,
+      options,
+    })
+  }
+  return questions.length > 0 ? { questions, keyToNativeId } : null
+}
+
+/** 构造 Codex `ToolRequestUserInputResponse`。 */
+export function formatCodexQuestionResponse(
+  pending: CodexPendingQuestion,
+  response: AdapterQuestionAnswer,
+): { answers: Record<string, { answers: string[] }> } {
+  if (response.status === 'cancelled') return { answers: {} }
+  const answers: Record<string, { answers: string[] }> = {}
+  for (const question of pending.questions) {
+    const nativeId = pending.keyToNativeId.get(question.key) ?? question.key
+    const values = response.answers?.[question.key]
+    answers[nativeId] = { answers: values !== undefined ? [...values] : [] }
+  }
+  return { answers }
 }
 
 /**

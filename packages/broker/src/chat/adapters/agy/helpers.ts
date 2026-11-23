@@ -7,6 +7,7 @@ import {
   type ChatCatalogCommand,
   type ChatCatalogModel,
   type ChatMode,
+  type ChatQuestion,
   type ChatSendDelivery,
   type ChatToolDetail,
   type ChatToolStatus,
@@ -37,8 +38,8 @@ export const AGY_NATIVE_MODES = ['default', 'accept-edits', 'plan'] as const
  * 等价 CLI `--dangerously-skip-permissions`）。
  */
 export const AGY_MODES = [...AGY_NATIVE_MODES, 'bypassPermissions'] as const
-/** A6：公布的能力（含 ACP slash commands、适配层队列与中断立即发送、思考结束时长）。 */
-export const AGY_FEATURES = ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel', 'commands'] as const
+/** A6：公布的能力（含 ACP slash commands、问题卡、适配层队列与中断立即发送、思考结束时长）。 */
+export const AGY_FEATURES = ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel', 'commands', 'question'] as const
 export const QUEUE_PREVIEW_LIMIT = 500
 /** 首个非空白字符 `/` 前插入的零宽空格：agy 不再把它当作命令展开（实测）。 */
 export const AGY_SLASH_ESCAPE = '\u200b'
@@ -56,6 +57,11 @@ export interface PendingPermission {
   id: string | number
   allowOptionId: string | undefined
   rejectOptionId: string | undefined
+}
+
+export interface AgyPendingQuestion {
+  toolCallId: string
+  questions: ChatQuestion[]
 }
 
 export interface ToolState {
@@ -161,6 +167,94 @@ export function parseAvailableCommands(raw: unknown): ChatCatalogCommand[] {
     if (commands.length >= 256) break
   }
   return commands
+}
+
+const AGY_QUESTION_BUDGET_BYTES = 6_400
+
+function trimTextBudget(text: string, maxChars: number): string {
+  const trimmed = text.trim()
+  return trimmed.length > maxChars ? `${trimmed.slice(0, Math.max(1, maxChars - 1))}…` : trimmed
+}
+
+/** 解析 Antigravity `ask_question` 工具入参为标准 ChatQuestion[]（控制总字节 ≤ 8 KiB）。 */
+export function buildAgyQuestions(rawInput: Record<string, unknown>): ChatQuestion[] | null {
+  const rawList = rawInput.questions
+  if (!Array.isArray(rawList) || rawList.length === 0) return null
+  const slice = rawList.slice(0, 4)
+  const buildWithCap = (questionCap: number, optionCap: number): ChatQuestion[] => {
+    const result: ChatQuestion[] = []
+    for (let index = 0; index < slice.length; index += 1) {
+      const entry = slice[index]
+      if (!isRecord(entry)) continue
+      const qText = typeof entry.question === 'string' ? trimTextBudget(entry.question, questionCap) : ''
+      if (qText.length === 0) continue
+      const header =
+        typeof entry.header === 'string' && entry.header.trim().length > 0
+          ? trimTextBudget(entry.header, 120)
+          : undefined
+      const rawOptions = Array.isArray(entry.options) ? entry.options.slice(0, 8) : []
+      const options: ChatQuestion['options'] = []
+      const seenValues = new Set<string>()
+      for (const rawOpt of rawOptions) {
+        let label = ''
+        let description: string | undefined
+        if (typeof rawOpt === 'string') {
+          label = trimTextBudget(rawOpt, optionCap)
+        } else if (isRecord(rawOpt)) {
+          if (typeof rawOpt.label === 'string') label = trimTextBudget(rawOpt.label, optionCap)
+          if (typeof rawOpt.description === 'string' && rawOpt.description.trim().length > 0) {
+            description = trimTextBudget(rawOpt.description, optionCap)
+          }
+        }
+        if (label.length === 0 || seenValues.has(label)) continue
+        seenValues.add(label)
+        options.push({
+          value: label,
+          label,
+          ...(description !== undefined ? { description } : {}),
+        })
+      }
+      result.push({
+        key: `q${index + 1}`,
+        ...(header !== undefined ? { header } : {}),
+        question: qText,
+        multiSelect: entry.is_multi_select === true || entry.multiSelect === true,
+        allowOther: true,
+        required: true,
+        options,
+      })
+    }
+    return result
+  }
+
+  let built = buildWithCap(1200, 600)
+  if (built.length === 0) return null
+  if (Buffer.byteLength(JSON.stringify(built), 'utf8') > AGY_QUESTION_BUDGET_BYTES) {
+    built = buildWithCap(400, 200)
+  }
+  if (Buffer.byteLength(JSON.stringify(built), 'utf8') > AGY_QUESTION_BUDGET_BYTES) {
+    built = buildWithCap(160, 80)
+  }
+  return built.length > 0 ? built : null
+}
+
+/** 将问题卡选择格式化为下一轮发给 `agy` 的自然语言回复。 */
+export function formatAgyQuestionAnswer(
+  questions: readonly ChatQuestion[],
+  answers: Record<string, string[]>,
+): string {
+  if (questions.length === 1) {
+    const only = questions[0]!
+    const values = answers[only.key] ?? []
+    return values.join('；')
+  }
+  const lines: string[] = []
+  questions.forEach((question, index) => {
+    const values = answers[question.key]
+    if (values === undefined || values.length === 0) return
+    lines.push(`${index + 1}. ${question.header ?? question.question}：${values.join('；')}`)
+  })
+  return lines.join('\n')
 }
 
 /** 非图片附件按「路径（+行号）」拼到正文之后（正文在前，转义规则只看首字符）。 */

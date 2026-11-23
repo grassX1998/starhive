@@ -643,6 +643,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
       {!inChildView && question !== undefined ? (
         <div className="cdock">
           <QuestionCard
+            key={question.request.requestId}
             request={question.request}
             engineLabel={KIND_LABEL[state.engine]}
             disabled={offline || !props.synced}

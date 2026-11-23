@@ -16,6 +16,7 @@ import {
   AdapterConfirmError,
   type AdapterCatalog,
   type AdapterEvent,
+  type AdapterQuestionAnswer,
   type EngineAdapter,
   type EngineStartOptions,
   type QueueEditRequest,
@@ -35,6 +36,7 @@ import {
   SIGTERM_GRACE_MS,
   STDERR_TAIL_CHARS,
   SUMMARY_LIMIT,
+  buildAgyQuestions,
   buildAgySendText,
   classifyError,
   classifyWarning,
@@ -42,6 +44,7 @@ import {
   currentModelFromOptions,
   diffOf,
   escapeLeadingSlash,
+  formatAgyQuestionAnswer,
   isAgyMode,
   isAgyNativeMode,
   isRecord,
@@ -61,6 +64,7 @@ import {
   usageFromResult,
   withCwd,
   type ActiveTurn,
+  type AgyPendingQuestion,
   type AgyQueuedItem,
   type PendingPermission,
   type ToolState,
@@ -79,6 +83,8 @@ class AgyEngineAdapter implements EngineAdapter {
     redact: text => this.redact(text),
   })
   private readonly pendingPermissions = new Map<string, PendingPermission>()
+  private readonly pendingQuestions = new Map<string, AgyPendingQuestion>()
+  private readonly emittedQuestionIds = new Set<string>()
   private readonly tools = new Map<string, ToolState>()
   private child: ChildProcessWithoutNullStreams | null = null
   private stderrTail = ''
@@ -164,6 +170,11 @@ class AgyEngineAdapter implements EngineAdapter {
     const hasImages = attachments.some(item => item.kind === 'image' && item.mimeType !== undefined)
     if (text.length === 0 && !hasImages) throw new Error('agy prompt is empty')
 
+    this.cancelQuestions()
+    await this.dispatchSend(payload)
+  }
+
+  private async dispatchSend(payload: SendPayload): Promise<void> {
     if (this.active !== null) {
       if (payload.delivery === undefined) {
         throw new Error('agy adapter already has an active turn')
@@ -200,6 +211,26 @@ class AgyEngineAdapter implements EngineAdapter {
 
     this.autoDrainPaused = false
     await this.startTurn(payload)
+  }
+
+  async answerQuestion(nativeRef: string, response: AdapterQuestionAnswer): Promise<void> {
+    const pending = this.pendingQuestions.get(nativeRef)
+    if (pending === undefined) {
+      throw new AdapterConfirmError('not-sent', '问题已失效或已被回答')
+    }
+    this.pendingQuestions.delete(nativeRef)
+    if (response.status === 'cancelled') return
+    const text = formatAgyQuestionAnswer(pending.questions, response.answers ?? {})
+    if (text.length === 0) return
+    try {
+      await this.dispatchSend({
+        text,
+        ...(this.active !== null ? { delivery: 'queue' as const } : {}),
+      })
+    } catch (error) {
+      if (!this.closed && !this.exitEmitted) this.pendingQuestions.set(nativeRef, pending)
+      throw new AdapterConfirmError('not-sent', `问题回答未发出：${(error as Error).message}`)
+    }
   }
 
   async interrupt(): Promise<void> {
@@ -552,6 +583,8 @@ class AgyEngineAdapter implements EngineAdapter {
     this.rpc.markClosed()
     this.rpc.rejectAllRequests(new Error('agy engine exited'))
     this.pendingPermissions.clear()
+    this.pendingQuestions.clear()
+    this.emittedQuestionIds.clear()
     this.interruptingForSend = false
     this.flushReasoning()
     for (const [id, state] of this.tools) {
@@ -703,6 +736,35 @@ class AgyEngineAdapter implements EngineAdapter {
       reported: previous?.reported,
     }
     this.tools.set(id, state)
+
+    // Antigravity 的 ask_question 以 tool_call(in_progress/pending) 推送并在 turn 结束后等待用户回复：
+    // 直接转为标准问题卡，并避免把 ask_question 留在 running 状态被后台任务条误判。
+    if (state.name.toLowerCase() === 'ask_question') {
+      const questions = buildAgyQuestions(rawInput)
+      if (questions !== null && !this.emittedQuestionIds.has(id)) {
+        this.emittedQuestionIds.add(id)
+        this.pendingQuestions.set(id, { toolCallId: id, questions })
+        this.queue.push({
+          type: 'question',
+          nativeRef: id,
+          ownerRef: this.sessionId ?? 'agy-session',
+          questions,
+        })
+      }
+      if (state.reported !== 'succeeded') {
+        state.reported = 'succeeded'
+        this.queue.push({
+          type: 'tool_call',
+          id,
+          name: truncate(state.name, 128),
+          status: 'succeeded',
+          summary: '等待用户回答问题',
+          kind: 'question',
+        })
+      }
+      this.tools.delete(id)
+      return
+    }
 
     const status = toolStatus(update.status)
     if (status === state.reported) return
@@ -873,6 +935,14 @@ class AgyEngineAdapter implements EngineAdapter {
       ...(command !== undefined ? { command: this.redact(command) } : {}),
       choices,
     })
+  }
+
+  /** 用户在输入框直接发新消息时，自动撤销尚未回答的 ask_question 卡片。 */
+  private cancelQuestions(): void {
+    for (const key of this.pendingQuestions.keys()) {
+      this.pendingQuestions.delete(key)
+      this.queue.push({ type: 'question_cancelled', nativeRef: key })
+    }
   }
 
   /** 中断 / 轮次结束时，未答复的原生审批回 cancelled（A6），并通知 host 失效。 */

@@ -126,6 +126,41 @@ rl.on('line', function (line) {
       process.stderr.write('crash ' + secret + '\n')
       process.exit(3)
     }
+    if (text.indexOf('ask-q') >= 0) {
+      tool('tool_call', 'call_ask_1', {
+        name: 'ask_question',
+        kind: 'other',
+        status: 'in_progress',
+        title: 'Run ask_question',
+        rawInput: {
+          questions: [
+            {
+              question: '纵轴希望怎么处理？',
+              is_multi_select: false,
+              options: ['方案一：聚焦阈值', '方案二：分段压缩'],
+            },
+          ],
+        },
+      })
+      tool('tool_call_update', 'call_ask_1', {
+        name: 'ask_question',
+        kind: 'other',
+        status: 'pending',
+        title: 'Run ask_question',
+        rawInput: {
+          questions: [
+            {
+              question: '纵轴希望怎么处理？',
+              is_multi_select: false,
+              options: ['方案一：聚焦阈值', '方案二：分段压缩'],
+            },
+          ],
+        },
+      })
+      chunk('agent_message_chunk', '请选择方案')
+      endTurn(message.id)
+      return
+    }
     if (text.indexOf('stream') >= 0) {
       update({ sessionUpdate: 'session_info_update', title: 'Fake Title' })
       chunk('agent_thought_chunk', '先想一想')
@@ -311,7 +346,7 @@ describe('agy 引擎适配器', () => {
     expect(events[0]).toEqual({ type: 'engine_session', resumeId: 'ses-1' })
     const catalog = findEvent(events, 'catalog')?.catalog
     expect(catalog).toEqual({
-      features: ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel', 'commands'],
+      features: ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel', 'commands', 'question'],
       models: [
         { id: 'm-high', label: 'M (High)' },
         { id: 'm-low', label: 'M (Low)' },
@@ -768,6 +803,46 @@ describe('agy 引擎适配器', () => {
     await cursor.until('turn_finished')
     const prompt = paramsOf(await readMessages(context), 'session/prompt')[0]?.prompt
     expect(prompt).toEqual([{ type: 'text', text: '/goal fix all tests' }])
+  })
+
+  it('ask_question 转为标准问题卡，不卡在 running，回答后经下一轮 session/prompt 提交', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'ask-q' })
+    const events = await cursor.until('turn_finished')
+    const question = findEvent(events, 'question')
+    expect(question).toEqual({
+      type: 'question',
+      nativeRef: 'call_ask_1',
+      ownerRef: 'ses-1',
+      questions: [
+        {
+          key: 'q1',
+          question: '纵轴希望怎么处理？',
+          multiSelect: false,
+          allowOther: true,
+          required: true,
+          options: [
+            { value: '方案一：聚焦阈值', label: '方案一：聚焦阈值' },
+            { value: '方案二：分段压缩', label: '方案二：分段压缩' },
+          ],
+        },
+      ],
+    })
+    // ask_question 工具卡不应停留在 running，避免触发后台任务误报。
+    const toolEvents = filterEvents(events, 'tool_call').filter(item => item.id === 'call_ask_1')
+    expect(toolEvents.every(item => item.status === 'succeeded')).toBe(true)
+
+    await adapter.answerQuestion!('call_ask_1', {
+      status: 'answered',
+      answers: { q1: ['方案一：聚焦阈值'] },
+    })
+    await cursor.until('turn_finished')
+    const prompts = paramsOf(await readMessages(context), 'session/prompt')
+    expect(prompts[1]?.prompt).toEqual([{ type: 'text', text: '方案一：聚焦阈值' }])
   })
 
   it('⚠ 文本分类：配额优先于登录', () => {

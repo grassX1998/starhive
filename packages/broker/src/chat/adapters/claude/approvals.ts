@@ -122,10 +122,10 @@ export class ClaudeApprovalManager {
       native = { behavior: 'deny', message: '用户已取消该问题' }
     } else {
       const answers: Record<string, string> = {}
-      for (const text of pending.questionTexts) {
-        const values = response.answers?.[text]
+      for (const entry of pending.questionEntries) {
+        const values = response.answers?.[entry.key]
         if (values === undefined || values.length === 0) continue
-        answers[text] = values.join(', ')
+        answers[entry.text] = values.join(', ')
       }
       native = {
         behavior: 'allow',
@@ -279,7 +279,7 @@ export class ClaudeApprovalManager {
       input,
       toolUseID: toolUseId,
       questions: built.questions,
-      questionTexts: built.questionTexts,
+      questionEntries: built.questionEntries,
     })
     this.deps.emit({
       type: 'question',

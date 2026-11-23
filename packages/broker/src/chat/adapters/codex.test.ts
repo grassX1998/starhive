@@ -129,6 +129,32 @@ rl.on('line', function (line) {
       send({ id: 7, method: 'item/fileChange/requestApproval', params: { itemId: 'file-1', startedAtMs: Date.now(), threadId, turnId, reason: '需要写入 README.md', grantRoot: null } })
       return
     }
+    if (text.indexOf('ask-user') >= 0) {
+      waitingTurn = turnId
+      send({
+        id: 11,
+        method: 'item/tool/requestUserInput',
+        params: {
+          threadId,
+          turnId,
+          itemId: 'ask-1',
+          isBlocking: true,
+          questions: [
+            {
+              id: 'axis_mode',
+              header: '纵轴模式',
+              question: '希望哪种纵轴方案？',
+              isOther: true,
+              options: [
+                { label: '聚焦阈值', description: '默认聚焦主区间' },
+                { label: '分段压缩', description: '保留极值不截断' },
+              ],
+            },
+          ],
+        },
+      })
+      return
+    }
     if (text.indexOf('approval') >= 0) {
       waitingTurn = turnId
       send({ id: 0, method: 'item/commandExecution/requestApproval', params: { kind: 'command', threadId, turnId, itemId: 'cmd-approval', startedAtMs: Date.now(), environmentId: null, command: 'rm -rf build', cwd: '/tmp/work', commandActions: [], proposedExecpolicyAmendment: null, availableDecisions: ['accept', 'acceptForSession', 'decline'] } })
@@ -559,7 +585,7 @@ describe('codex 引擎适配器', () => {
     const adapter = await startAdapter(context, 'full-access')
     const cursor = eventCursor(adapter)
     const catalog = await adapter.catalog!()
-    expect(catalog.features).toEqual(['commands', 'skills', 'compact'])
+    expect(catalog.features).toEqual(['commands', 'skills', 'compact', 'question'])
     expect(catalog.skills).toEqual([
       { name: 'refactor', description: '结构化重构代码', source: 'device' },
     ])
@@ -602,6 +628,47 @@ describe('codex 引擎适配器', () => {
       threadId: 'thr-1',
       target: { type: 'custom', instructions: '检查鉴权逻辑' },
       delivery: 'inline',
+    })
+  })
+
+  it('item/tool/requestUserInput 转为标准问题卡，answerQuestion 按原生格式回传', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access')
+    const cursor = eventCursor(adapter)
+
+    await adapter.send({ text: 'ask-user', attachments: [] })
+    const asked = await cursor.until('question')
+    const question = findEvent(asked, 'question')
+    expect(question).toEqual({
+      type: 'question',
+      nativeRef: '11',
+      ownerRef: 'thr-1',
+      questions: [
+        {
+          key: 'axis_mode',
+          header: '纵轴模式',
+          question: '希望哪种纵轴方案？',
+          multiSelect: false,
+          allowOther: true,
+          required: true,
+          options: [
+            { value: '聚焦阈值', label: '聚焦阈值', description: '默认聚焦主区间' },
+            { value: '分段压缩', label: '分段压缩', description: '保留极值不截断' },
+          ],
+        },
+      ],
+    })
+
+    await adapter.answerQuestion!('11', {
+      status: 'answered',
+      answers: { axis_mode: ['分段压缩'] },
+    })
+    await cursor.until('turn_finished')
+    const messages = await readMessages(context)
+    const reply = messages.find(message => message.id === 11 && message.method === undefined)
+    expect(reply).toEqual({
+      id: 11,
+      result: { answers: { axis_mode: { answers: ['分段压缩'] } } },
     })
   })
 })
