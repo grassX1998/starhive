@@ -1,0 +1,596 @@
+import { execFile } from 'node:child_process'
+import { createServer as createNetServer } from 'node:net'
+
+import {
+  MAX_CHAT_TEXT_CHARS,
+  type ChatApprovalKind,
+  type ChatAttachment,
+  type ChatCatalogMcp,
+  type ChatQuestion,
+  type ChatTodoItem,
+  type ChatToolDetail,
+  type ChatUsageState,
+} from '@starhive/protocol'
+
+export const MAX_SUMMARY_CHARS = 500
+
+export interface PermissionChoice {
+  kind: ChatApprovalKind
+  tool: string
+  summary: string
+  target?: string
+  command?: string
+  /** 本对话内「同规则」匹配键；session 决定只记在 adapter 内存里，不回原生 always。 */
+  ruleKey: string
+}
+
+export interface OpencodeModelRef {
+  id: string
+  providerID?: string
+  variant?: string
+}
+
+export interface OpencodeTokenUsage {
+  input?: number
+  output?: number
+  reasoning?: number
+  cacheRead?: number
+  cacheWrite?: number
+  total: number
+}
+
+export interface OpencodeFileDiff {
+  file: string
+  patch?: string
+  additions?: number
+  deletions?: number
+}
+
+export interface ToolPresentation {
+  kind?: string
+  detail?: ChatToolDetail
+}
+
+export type FormMapping = { questions: ChatQuestion[] } | { unsupported: string }
+
+export interface ExtractedSessionMessage {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  createdAt?: string
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function stringField(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+export function numberField(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+export function nonNegativeIntField(value: unknown): number | undefined {
+  const parsed = numberField(value)
+  if (parsed === undefined) return undefined
+  const integer = Math.trunc(parsed)
+  return integer >= 0 ? integer : undefined
+}
+
+export function truncate(value: string, limit: number): string {
+  return value.length > limit ? `${value.slice(0, limit - 1)}…` : value
+}
+
+export function delay(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+export function findFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createNetServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      const port = typeof address === 'object' && address !== null ? address.port : 0
+      server.close(() => {
+        if (port > 0) resolve(port)
+        else reject(new Error('failed to allocate a local port'))
+      })
+    })
+  })
+}
+
+export function formatPrompt(text: string, attachments: readonly ChatAttachment[]): string {
+  if (attachments.length === 0) return text
+  const parts = [text]
+  for (const attachment of attachments) {
+    const range =
+      attachment.startLine !== undefined
+        ? `（第 ${attachment.startLine}-${attachment.endLine ?? attachment.startLine} 行）`
+        : ''
+    const body =
+      attachment.text !== undefined && attachment.text.length > 0
+        ? attachment.text
+        : '（内容未随消息提供，请读取该文件）'
+    parts.push(`\n\n--- 附件：${attachment.path}${range} ---\n${body}`)
+  }
+  return parts.join('')
+}
+
+export function summariseTool(name: string, input: unknown): string {
+  const record = isRecord(input) ? input : {}
+  const lower = name.toLowerCase()
+  if (lower === 'subagent' || lower === 'task') {
+    const description = stringField(record.description) ?? stringField(record.prompt)
+    return truncate(
+      `子代理${description !== undefined ? `：${description}` : ''}`,
+      MAX_SUMMARY_CHARS,
+    )
+  }
+  if (lower === 'todowrite') return '更新待办'
+  if (lower === 'question') return '向你确认问题'
+  const command = stringField(record.command)
+  if (command !== undefined) return truncate(`运行命令 ${command}`, MAX_SUMMARY_CHARS)
+  const path = stringField(record.path) ?? stringField(record.filePath) ?? stringField(record.file)
+  if (path !== undefined) {
+    if (name === 'read') return truncate(`读取文件 ${path}`, MAX_SUMMARY_CHARS)
+    return truncate(`修改文件 ${path}`, MAX_SUMMARY_CHARS)
+  }
+  const pattern = stringField(record.pattern)
+  if (pattern !== undefined) return truncate(`搜索 ${pattern}`, MAX_SUMMARY_CHARS)
+  const query = stringField(record.query)
+  if (query !== undefined) return truncate(`搜索网页 ${query}`, MAX_SUMMARY_CHARS)
+  const url = stringField(record.url)
+  if (url !== undefined) return truncate(`访问 ${url}`, MAX_SUMMARY_CHARS)
+  return truncate(`调用工具 ${name}`, MAX_SUMMARY_CHARS)
+}
+
+export function toolOutputOf(data: Record<string, unknown>): string | undefined {
+  const content = data.content
+  if (Array.isArray(content)) {
+    const pieces: string[] = []
+    for (const part of content) {
+      if (!isRecord(part)) continue
+      const text = stringField(part.text)
+      if (text !== undefined) pieces.push(text)
+    }
+    if (pieces.length > 0) return pieces.join('\n')
+  }
+  const error = data.error
+  if (isRecord(error)) {
+    const message = stringField(error.message)
+    if (message !== undefined) return truncate(message, MAX_CHAT_TEXT_CHARS)
+  }
+  const message = stringField(data.message)
+  return message !== undefined ? truncate(message, MAX_CHAT_TEXT_CHARS) : undefined
+}
+
+export function modelRefOf(value: unknown): OpencodeModelRef | undefined {
+  if (!isRecord(value)) return undefined
+  const id = stringField(value.id)
+  if (id === undefined) return undefined
+  const providerID = stringField(value.providerID)
+  const variant = stringField(value.variant)
+  return {
+    id,
+    ...(providerID !== undefined ? { providerID } : {}),
+    ...(variant !== undefined ? { variant } : {}),
+  }
+}
+
+function tokenCount(value: unknown): number | undefined {
+  const parsed = numberField(value)
+  if (parsed === undefined) return undefined
+  return Math.max(0, Math.trunc(parsed))
+}
+
+export function tokenUsageOf(value: unknown): OpencodeTokenUsage | undefined {
+  if (!isRecord(value)) return undefined
+  const input = tokenCount(value.input)
+  const output = tokenCount(value.output)
+  const reasoning = tokenCount(value.reasoning)
+  const cache = isRecord(value.cache) ? value.cache : {}
+  const cacheRead = tokenCount(cache.read)
+  const cacheWrite = tokenCount(cache.write)
+  const total =
+    (input ?? 0) + (output ?? 0) + (reasoning ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0)
+  if (
+    input === undefined &&
+    output === undefined &&
+    reasoning === undefined &&
+    cacheRead === undefined &&
+    cacheWrite === undefined
+  ) {
+    return undefined
+  }
+  return {
+    ...(input !== undefined ? { input } : {}),
+    ...(output !== undefined ? { output } : {}),
+    ...(reasoning !== undefined ? { reasoning } : {}),
+    ...(cacheRead !== undefined ? { cacheRead } : {}),
+    ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+    total,
+  }
+}
+
+export function usageTurnOf(tokens: OpencodeTokenUsage): ChatUsageState['turn'] {
+  return {
+    ...(tokens.input !== undefined ? { inputTokens: tokens.input } : {}),
+    ...(tokens.output !== undefined ? { outputTokens: tokens.output } : {}),
+    ...(tokens.reasoning !== undefined ? { thinkingTokens: tokens.reasoning } : {}),
+    ...(tokens.cacheRead !== undefined ? { cacheReadTokens: tokens.cacheRead } : {}),
+    ...(tokens.cacheWrite !== undefined ? { cacheWriteTokens: tokens.cacheWrite } : {}),
+    totalTokens: tokens.total,
+  }
+}
+
+export function dataArrayOf(value: unknown): unknown[] {
+  if (!isRecord(value) || !Array.isArray(value.data)) return []
+  return value.data
+}
+
+export function mcpStateOf(record: Record<string, unknown>): ChatCatalogMcp | undefined {
+  const name = stringField(record.name)
+  if (name === undefined) return undefined
+  const status = stringField(record.status)
+  if (status === 'connected' || status === 'pending' || status === 'disabled') {
+    return { name, state: status }
+  }
+  if (status === 'needs_auth' || status === 'needs-auth') {
+    return { name, state: 'failed', error: '不支持 OAuth 认证。' }
+  }
+  const error = stringField(record.error)
+  return {
+    name,
+    state: 'failed',
+    ...(error !== undefined ? { error: truncate(error, 4000) } : {}),
+  }
+}
+
+export function todoItemsOf(value: unknown): ChatTodoItem[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const items: ChatTodoItem[] = []
+  for (const item of value) {
+    if (!isRecord(item)) continue
+    const text = stringField(item.content) ?? stringField(item.text)
+    const status = stringField(item.status)
+    if (text === undefined || status === undefined) continue
+    if (
+      status !== 'pending' &&
+      status !== 'in_progress' &&
+      status !== 'completed' &&
+      status !== 'cancelled'
+    ) {
+      continue
+    }
+    items.push({ text: text.slice(0, 4000), status })
+    if (items.length >= 200) break
+  }
+  return items
+}
+
+export function diffFiles(value: unknown): OpencodeFileDiff[] {
+  const list = Array.isArray(value)
+    ? value
+    : isRecord(value) && Array.isArray(value.files)
+      ? value.files
+      : []
+  const result: OpencodeFileDiff[] = []
+  for (const item of list) {
+    if (!isRecord(item)) continue
+    const file = stringField(item.file) ?? stringField(item.path)
+    if (file === undefined) continue
+    const patch = stringField(item.patch)
+    const additions = nonNegativeIntField(item.additions)
+    const deletions = nonNegativeIntField(item.deletions)
+    result.push({
+      file,
+      ...(patch !== undefined ? { patch } : {}),
+      ...(additions !== undefined ? { additions } : {}),
+      ...(deletions !== undefined ? { deletions } : {}),
+    })
+  }
+  return result
+}
+
+function permissionRuleKey(
+  action: string,
+  resources: readonly string[],
+  files: readonly OpencodeFileDiff[],
+): string {
+  const targets = resources.length > 0 ? resources : files.map(item => item.file)
+  return `${action}\u0000${[...targets].sort().join('\u0000')}`
+}
+
+export function mapPermission(
+  action: string,
+  resources: readonly string[],
+  files: readonly OpencodeFileDiff[],
+): PermissionChoice {
+  const first = resources[0]
+  const ruleKey = permissionRuleKey(action, resources, files)
+  if (action === 'shell' || action === 'bash') {
+    const command = resources.join(' ')
+    return {
+      kind: 'command',
+      tool: 'shell',
+      summary: truncate(`运行命令 ${command || '（未知命令）'}`, MAX_SUMMARY_CHARS),
+      ...(command.length > 0 ? { command } : {}),
+      ruleKey,
+    }
+  }
+  if (action === 'edit' || action === 'write' || action === 'patch') {
+    const target = files[0]?.file ?? first
+    return {
+      kind: 'file',
+      tool: action,
+      summary: truncate(`修改文件 ${target ?? '（未知文件）'}`, MAX_SUMMARY_CHARS),
+      ...(target !== undefined ? { target } : {}),
+      ruleKey,
+    }
+  }
+  if (
+    action === 'read' ||
+    action === 'glob' ||
+    action === 'grep' ||
+    action === 'webfetch' ||
+    action === 'websearch' ||
+    action === 'skill'
+  ) {
+    return {
+      kind: 'tool',
+      tool: action,
+      summary: truncate(
+        `调用工具 ${action}${first !== undefined ? `：${first}` : ''}`,
+        MAX_SUMMARY_CHARS,
+      ),
+      ...(first !== undefined ? { target: first } : {}),
+      ruleKey,
+    }
+  }
+  return {
+    kind: 'other',
+    tool: action,
+    summary: truncate(
+      `工具请求：${action}${first !== undefined ? ` ${first}` : ''}`,
+      MAX_SUMMARY_CHARS,
+    ),
+    ...(first !== undefined ? { target: first } : {}),
+    ruleKey,
+  }
+}
+
+export function toolPresentation(name: string, input: unknown, metadata?: unknown): ToolPresentation {
+  const record = isRecord(input) ? input : {}
+  const meta = isRecord(metadata) ? metadata : {}
+  const lower = name.toLowerCase()
+  const files = diffFiles(meta)
+  const target =
+    stringField(record.path) ?? stringField(record.filePath) ?? stringField(record.file)
+  const file = files.find(item => item.file === target) ?? files[0]
+
+  if (lower === 'shell' || lower === 'bash') {
+    const command = stringField(record.command)
+    if (command === undefined) return { kind: 'shell' }
+    const cwd = stringField(record.workdir) ?? stringField(record.cwd)
+    const exitCode = nonNegativeIntField(meta.exit)
+    return {
+      kind: 'shell',
+      detail: {
+        command: command.slice(0, MAX_CHAT_TEXT_CHARS),
+        ...(cwd !== undefined ? { cwd } : {}),
+        ...(exitCode !== undefined ? { exitCode } : {}),
+      },
+    }
+  }
+  if (lower === 'edit' || lower === 'write' || lower === 'patch') {
+    if (target === undefined) return {}
+    return {
+      kind: lower === 'write' ? 'write' : 'edit',
+      detail: {
+        path: target,
+        ...(file?.additions !== undefined ? { added: file.additions } : {}),
+        ...(file?.deletions !== undefined ? { removed: file.deletions } : {}),
+      },
+    }
+  }
+  if (lower === 'read' || lower === 'list' || lower === 'lsp') {
+    if (target === undefined) return {}
+    return { kind: 'read', detail: { path: target } }
+  }
+  if (lower === 'grep' || lower === 'glob') {
+    const pattern = stringField(record.pattern)
+    if (pattern === undefined) return {}
+    const matches = nonNegativeIntField(meta.matches)
+    return {
+      kind: 'search',
+      detail: {
+        pattern: pattern.slice(0, MAX_CHAT_TEXT_CHARS),
+        ...(matches !== undefined ? { matches } : {}),
+      },
+    }
+  }
+  if (lower === 'webfetch') {
+    const url = stringField(record.url)
+    return url === undefined
+      ? { kind: 'web' }
+      : { kind: 'web', detail: { url: url.slice(0, 4096) } }
+  }
+  if (lower === 'websearch') return { kind: 'web' }
+  if (lower === 'subagent' || lower === 'task') {
+    const description = stringField(record.description) ?? '子代理任务'
+    const subagentType = stringField(record.agent)
+    return {
+      kind: 'task',
+      detail: {
+        description: description.slice(0, MAX_CHAT_TEXT_CHARS),
+        ...(subagentType !== undefined ? { subagentType: subagentType.slice(0, 128) } : {}),
+      },
+    }
+  }
+  if (lower === 'todowrite') return { kind: 'todo' }
+  if (lower === 'question') return { kind: 'question' }
+  if (lower === 'batch') return { kind: 'batch' }
+  return {}
+}
+
+export function isSubagentTool(name: string): boolean {
+  const lower = name.toLowerCase()
+  return lower === 'subagent' || lower === 'task'
+}
+
+export function mapFormQuestions(form: Record<string, unknown>): FormMapping {
+  const fields = Array.isArray(form.fields) ? form.fields : []
+  if (fields.length === 0) return { unsupported: '表单没有可回答的问题' }
+  if (fields.length > 4) return { unsupported: '表单问题数量超过上限' }
+  const questions: ChatQuestion[] = []
+  const keys = new Set<string>()
+  for (const item of fields) {
+    if (!isRecord(item)) return { unsupported: '表单字段格式无法识别' }
+    const key = stringField(item.key)
+    if (key === undefined || key.length > 128) return { unsupported: '表单字段缺少有效 key' }
+    if (keys.has(key)) return { unsupported: '表单字段 key 重复' }
+    keys.add(key)
+    if (item.hidden === true || Array.isArray(item.when)) {
+      return { unsupported: '表单包含隐藏或条件字段' }
+    }
+    const type = stringField(item.type)
+    const title = stringField(item.title)
+    const description = stringField(item.description)
+    const questionText = description ?? title ?? key
+    if (questionText.length > 4000) return { unsupported: '表单问题正文过长' }
+    const optionsRaw = Array.isArray(item.options) ? item.options : []
+    if (optionsRaw.length > 8) return { unsupported: '表单选项数量超过上限' }
+    const options: ChatQuestion['options'] = []
+    for (const option of optionsRaw) {
+      if (!isRecord(option)) return { unsupported: '表单选项格式无法识别' }
+      const value = stringField(option.value) ?? stringField(option.label)
+      const label = stringField(option.label) ?? value
+      if (value === undefined || label === undefined) return { unsupported: '表单选项缺少取值' }
+      if (value.length > 4000 || label.length > 4000) return { unsupported: '表单选项过长' }
+      const optionDescription = stringField(option.description)
+      options.push({
+        value,
+        label,
+        ...(optionDescription !== undefined
+          ? { description: optionDescription.slice(0, 4000) }
+          : {}),
+      })
+    }
+    const custom = item.custom === true
+    if (type === 'string') {
+      questions.push({
+        key,
+        ...(title !== undefined ? { header: title.slice(0, 200) } : {}),
+        question: questionText,
+        multiSelect: false,
+        allowOther: options.length === 0 || custom,
+        required: item.required === true,
+        options,
+      })
+      continue
+    }
+    if (type === 'multiselect') {
+      if (options.length === 0) return { unsupported: '多选表单缺少选项' }
+      questions.push({
+        key,
+        ...(title !== undefined ? { header: title.slice(0, 200) } : {}),
+        question: questionText,
+        multiSelect: true,
+        allowOther: custom,
+        required: item.required === true,
+        options,
+      })
+      continue
+    }
+    return { unsupported: `不支持的表单字段类型：${type ?? '未知'}` }
+  }
+  return { questions }
+}
+
+export function previewOf(text: string): string {
+  const compact = text.replace(/\s+/g, ' ').trim()
+  return truncate(compact, 500)
+}
+
+export function buildFormAnswer(
+  questions: readonly ChatQuestion[],
+  answers: Record<string, string[]>,
+): Record<string, string | string[]> {
+  const result: Record<string, string | string[]> = {}
+  for (const question of questions) {
+    const values = answers[question.key]
+    const first = values?.[0]
+    if (values === undefined || first === undefined) continue
+    result[question.key] = question.multiSelect ? [...values] : first
+  }
+  return result
+}
+
+export function isGitWorktree(cwd: string): Promise<boolean> {
+  return new Promise(resolve => {
+    execFile(
+      'git',
+      ['rev-parse', '--is-inside-work-tree'],
+      { cwd, timeout: 2_000 },
+      (error, stdout) => {
+        resolve(error === null && stdout.trim() === 'true')
+      },
+    )
+  })
+}
+
+function extractMessageText(record: Record<string, unknown>): string {
+  const direct = stringField(record.text)
+  if (direct !== undefined) return direct
+  const parts = Array.isArray(record.parts)
+    ? record.parts
+    : Array.isArray(record.content)
+      ? record.content
+      : []
+  const chunks: string[] = []
+  for (const part of parts) {
+    if (!isRecord(part)) continue
+    const partType = stringField(part.type)
+    if (partType !== undefined && partType !== 'text') continue
+    const text = stringField(part.text)
+    if (text !== undefined) chunks.push(text)
+  }
+  if (chunks.length > 0) return chunks.join('\n')
+  const payload = isRecord(record.payload) ? record.payload : null
+  if (payload !== null) {
+    const payloadText = stringField(payload.text)
+    if (payloadText !== undefined) return payloadText
+  }
+  return ''
+}
+
+export function extractSessionMessages(raw: unknown): ExtractedSessionMessage[] {
+  const list = Array.isArray(raw) ? raw : dataArrayOf(raw)
+  const result: ExtractedSessionMessage[] = []
+  for (const item of list) {
+    if (!isRecord(item)) continue
+    const info = isRecord(item.info) ? item.info : null
+    const id = stringField(item.id) ?? (info !== null ? stringField(info.id) : undefined)
+    if (id === undefined) continue
+    const rawRole =
+      stringField(item.role) ??
+      stringField(item.type) ??
+      (info !== null ? (stringField(info.role) ?? stringField(info.type)) : undefined)
+    if (rawRole !== 'user' && rawRole !== 'assistant') continue
+    const text = extractMessageText(item)
+    const createdAt =
+      stringField(item.createdAt) ??
+      stringField(item.at) ??
+      (info !== null ? stringField(info.createdAt) : undefined)
+    result.push({
+      id,
+      role: rawRole,
+      text,
+      ...(createdAt !== undefined ? { createdAt } : {}),
+    })
+  }
+  return result
+}
