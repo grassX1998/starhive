@@ -20,25 +20,29 @@ import {
   type ReactNode,
 } from 'react'
 
-import { CHAT_MODE_LABELS, CHAT_UI, KIND_LABEL } from '../../copy'
-import { isMac } from '../../hooks/useHotkeys'
+import { CHAT_UI, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
 import { readChatDraft, writeChatDraft } from '../../state/persistence'
-import { imagesFromClipboard, type PendingChatImage } from './chatImages'
-import { ContextRing } from './ContextRing'
 import type { CatalogSheetKind } from './CatalogSheet'
+import { imagesFromClipboard, type PendingChatImage } from './chatImages'
+import { ComposerAttachments } from './ComposerAttachments'
+import { ComposerPopMenu } from './ComposerPopMenu'
+import { ComposerQueueBar } from './ComposerQueueBar'
+import {
+  buildInput,
+  EFFORT_LABEL,
+  fuzzy,
+  IMMEDIATE_MODE_ENGINES,
+  MOD,
+  modeOptions,
+  newClientMessageId,
+  type ComposerModeOption,
+  type ComposerPop,
+  type ComposerSendOptions,
+} from './composerUtils'
+import { ContextRing } from './ContextRing'
 
-export interface ComposerModeOption {
-  value: ChatMode
-  label: string
-}
-
-export interface ComposerSendOptions {
-  delivery?: ChatSendDelivery
-  /** 排队条与本地回显用的预览文本。 */
-  displayText: string
-  mentions?: readonly ChatMention[]
-}
+export { buildInput, newClientMessageId, type ComposerModeOption, type ComposerSendOptions }
 
 export interface ChatComposerProps {
   engine: ChatEngine
@@ -102,59 +106,12 @@ export interface ChatComposerProps {
   draftKey?: string
 }
 
-type Pop = 'slash' | 'mention' | 'model' | 'send' | null
-
-const EFFORT_LABEL: Record<string, string> = {
-  low: CHAT_UI.effortLow,
-  medium: CHAT_UI.effortMedium,
-  high: CHAT_UI.effortHigh,
-  max: CHAT_UI.effortMax,
-}
-
-function attachmentLabel(attachment: ChatAttachment): string {
-  const name = attachment.path.split('/').pop() ?? attachment.path
-  if (attachment.kind === 'selection' && attachment.startLine !== undefined) {
-    return CHAT_UI.selectionAttachment(name, attachment.startLine, attachment.endLine ?? attachment.startLine)
-  }
-  return CHAT_UI.fileAttachment(name)
-}
-
-/** 运行中切换权限模式即时生效的引擎（Claude 的 setPermissionMode、Antigravity 的 session/set_mode）。 */
-const IMMEDIATE_MODE_ENGINES: ReadonlySet<ChatEngine> = new Set<ChatEngine>(['claude', 'agy'])
-
-function modeOptions(engine: ChatEngine, modes: readonly ChatMode[]): ComposerModeOption[] {
-  const labels = CHAT_MODE_LABELS[engine] ?? {}
-  return modes.map(value => ({ value, label: labels[value] ?? value }))
-}
-
-function fuzzy(text: string, query: string): boolean {
-  if (query === '') return true
-  const target = text.toLowerCase()
-  const needle = query.toLowerCase()
-  if (target.includes(needle)) return true
-  let index = 0
-  for (const char of target) {
-    if (char === needle[index]) index += 1
-    if (index === needle.length) return true
-  }
-  return index === needle.length
-}
-
-/** UUID 用于 v3 消息关联；环境不支持时退回随机字符串。 */
-export function newClientMessageId(): string {
-  const cryptoApi = globalThis.crypto
-  if (cryptoApi !== undefined && typeof cryptoApi.randomUUID === 'function') {
-    return cryptoApi.randomUUID()
-  }
-  return `cm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-}
-
 /** 输入与控制区：Enter 发送 / Shift+Enter 换行、引用芯片、模式、模型、排队与命令。 */
 export function ChatComposer(props: ChatComposerProps): ReactNode {
   const [text, setText] = useState(() => (props.draftKey ? readChatDraft(props.draftKey) : ''))
   const prevDraftKeyRef = useRef(props.draftKey)
   const [shell, setShell] = useState(false)
-  const [pop, setPop] = useState<Pop>(null)
+  const [pop, setPop] = useState<ComposerPop>(null)
   const [popQuery, setPopQuery] = useState('')
   const [popIndex, setPopIndex] = useState(0)
   const [mentions, setMentions] = useState<ChatMention[]>([])
@@ -162,8 +119,6 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
   const [variant, setVariant] = useState<string | undefined>(undefined)
   const [effort, setEffort] = useState<string | undefined>(undefined)
   const [thinking, setThinking] = useState<boolean | undefined>(undefined)
-  const [editingQueueId, setEditingQueueId] = useState<string | null>(null)
-  const [editingQueueText, setEditingQueueText] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const options = modeOptions(props.engine, props.modes)
   const offline = !props.connectionOpen || !props.deviceOnline || props.readonly === true
@@ -188,8 +143,10 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
   const allowedVariants = currentModel?.variants ?? []
   const allowedEfforts = currentModel?.efforts ?? []
   const modelSupportsThinking = currentModel?.thinking === true
-  const activeVariant = variant ?? (allowedVariants.includes(props.model?.variant ?? '') ? props.model?.variant : undefined)
-  const activeEffort = effort ?? (allowedEfforts.includes(props.model?.effort ?? '') ? props.model?.effort : undefined)
+  const activeVariant =
+    variant ?? (allowedVariants.includes(props.model?.variant ?? '') ? props.model?.variant : undefined)
+  const activeEffort =
+    effort ?? (allowedEfforts.includes(props.model?.effort ?? '') ? props.model?.effort : undefined)
   const activeThinking = thinking ?? props.model?.thinking
   const modelRunningHint = props.busy ? CHAT_UI.modelRunningHint : CHAT_UI.modelIdleHint
   const modeHint = props.busy
@@ -233,13 +190,14 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
     node.style.height = `${Math.min(node.scrollHeight, 132)}px`
   }, [text])
 
-  const commandMatches = pop === 'slash'
-    ? commands.filter(command => fuzzy(command.name, popQuery) || fuzzy(command.description ?? '', popQuery))
-    : []
-  const mentionMatches = pop === 'mention'
-    ? (props.mentionFiles ?? []).filter(path => fuzzy(path, popQuery)).slice(0, 12)
-    : []
-  const popItems: ReactNode[] = []
+  const commandMatches =
+    pop === 'slash'
+      ? commands.filter(command => fuzzy(command.name, popQuery) || fuzzy(command.description ?? '', popQuery))
+      : []
+  const mentionMatches =
+    pop === 'mention'
+      ? (props.mentionFiles ?? []).filter(path => fuzzy(path, popQuery)).slice(0, 12)
+      : []
 
   const closePop = (): void => {
     setPop(null)
@@ -495,258 +453,6 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
     })
   }
 
-  if (pop === 'slash') {
-    popItems.push(
-      <div className="mg" key="mg">
-        {CHAT_UI.slashTitle}
-      </div>,
-    )
-    if (commandMatches.length === 0) {
-      popItems.push(
-        <div className="mg muted" key="empty">
-          {CHAT_UI.slashNoMatch}
-        </div>,
-      )
-    }
-    commandMatches.slice(0, 12).forEach((command, index) => {
-      popItems.push(
-        <button
-          key={command.name}
-          type="button"
-          className={`mi${index === popIndex ? ' on' : ''}`}
-          onClick={() => applyPop(index)}
-        >
-          <span className="nm">/{command.name}</span>
-          {command.args === undefined ? null : <span className="faint mono small">{command.args}</span>}
-          <span className="ds">{command.description ?? ''}</span>
-          {command.source === undefined ? null : <span className="src">{command.source}</span>}
-        </button>,
-      )
-    })
-    popItems.push(
-      <div className="foot" key="foot">
-        {CHAT_UI.slashHint}
-      </div>,
-    )
-  } else if (pop === 'mention') {
-    popItems.push(
-      <div className="mg" key="mg">
-        {CHAT_UI.mentionTitle}
-      </div>,
-    )
-    if (mentionMatches.length === 0) {
-      popItems.push(
-        <div className="mg muted" key="empty">
-          {CHAT_UI.mentionNoMatch}
-        </div>,
-      )
-    }
-    mentionMatches.forEach((path, index) => {
-      const name = path.split('/').pop() ?? path
-      popItems.push(
-        <button
-          key={path}
-          type="button"
-          className={`mi${index === popIndex ? ' on' : ''}`}
-          onClick={() => applyPop(index)}
-        >
-          <Icon name="file" />
-          <span className="nm">{name}</span>
-          <span className="ds">{path}</span>
-        </button>,
-      )
-    })
-    popItems.push(
-      <div className="foot" key="foot">
-        {CHAT_UI.mentionHint}
-      </div>,
-    )
-  } else if (pop === 'model') {
-    popItems.push(
-      <div className="mg" key="mg">
-        {CHAT_UI.modelMenuTitle}
-      </div>,
-    )
-    if (modelCatalog.length === 0) {
-      popItems.push(
-        <div className="mg muted" key="empty">
-          {CHAT_UI.modelUnavailable}
-        </div>,
-      )
-    }
-    modelCatalog.forEach(model => {
-      const caps: string[] = []
-      if (model.thinking === true) caps.push(CHAT_UI.modelCapThinking)
-      if ((model.efforts?.length ?? 0) > 0) caps.push(CHAT_UI.modelCapEffort)
-      if ((model.variants?.length ?? 0) > 0) caps.push(CHAT_UI.modelCapVariant)
-      caps.push(model.contextWindow === undefined ? CHAT_UI.modelCapUnknownLimit : `${Math.round(model.contextWindow / 1000)}k`)
-      popItems.push(
-        <button
-          key={model.id}
-          type="button"
-          className={`mi${model.id === activeModelId ? ' on' : ''}`}
-          onClick={() => {
-            pickModel(model.id)
-            closePop()
-          }}
-        >
-          {model.id === activeModelId ? <Icon name="check" /> : <span style={{ width: 16 }} />}
-          <span className="nm">{model.label ?? model.id}</span>
-          <span className="ds">{model.note ?? ''}</span>
-          {caps.map(cap => (
-            <span className="ccap" key={cap}>
-              {cap}
-            </span>
-          ))}
-        </button>,
-      )
-    })
-    popItems.push(<div className="msep" key="sep" />)
-    if (props.engine === 'claude') {
-      if (modelSupportsThinking) {
-        popItems.push(
-          <div className="opt" key="thinking">
-            <span className="grow">
-              思考（Thinking）<small>{CHAT_UI.modelThinkingHint}</small>
-            </span>
-            <button
-              type="button"
-              className={`ctog${activeThinking === true ? ' on' : ''}`}
-              aria-label={CHAT_UI.modelThinking}
-              aria-pressed={activeThinking === true}
-              onClick={toggleThinking}
-            />
-          </div>,
-        )
-      }
-      if (allowedEfforts.length > 0) {
-        popItems.push(
-          <div className="opt" key="effort">
-            <span className="grow">
-              力度（Effort）<small>{CHAT_UI.modelEffortHint}</small>
-            </span>
-            <span className="cseg">
-              {allowedEfforts.map(value => (
-                <button
-                  key={value}
-                  type="button"
-                  className={activeEffort === value ? 'on' : ''}
-                  onClick={() => pickEffort(value)}
-                >
-                  {EFFORT_LABEL[value] ?? value}
-                </button>
-              ))}
-            </span>
-          </div>,
-        )
-      }
-      if (!modelSupportsThinking && allowedEfforts.length === 0) {
-        popItems.push(
-          <div className="opt muted small" key="none">
-            {CHAT_UI.modelNoOptions}
-          </div>,
-        )
-      }
-    } else if (allowedVariants.length > 0) {
-      popItems.push(
-        <div className="opt" key="variant">
-          <span className="grow">
-            Variant<small>{CHAT_UI.modelVariantHint}</small>
-          </span>
-          <span className="cseg">
-            {allowedVariants.map(value => (
-              <button
-                key={value}
-                type="button"
-                className={activeVariant === value ? 'on' : ''}
-                onClick={() => pickVariant(value)}
-              >
-                {value}
-              </button>
-            ))}
-          </span>
-        </div>,
-      )
-    } else {
-      popItems.push(
-        <div className="opt muted small" key="none">
-          {CHAT_UI.modelNoVariant}
-        </div>,
-      )
-    }
-    popItems.push(
-      <div className="foot" key="foot">
-        {modelRunningHint}
-      </div>,
-    )
-  } else if (pop === 'send') {
-    popItems.push(
-      <div className="mg" key="mg">
-        {CHAT_UI.sendMenuTitle}
-      </div>,
-    )
-    if (canQueue) {
-      popItems.push(
-        <button
-          key="queue"
-          type="button"
-          role="menuitem"
-          className="mi"
-          onClick={() => {
-            closePop()
-            deliver('queue')
-          }}
-        >
-          <Icon name="clock" />
-          <span className="grow">
-            {CHAT_UI.sendQueue}
-            <small>{CHAT_UI.sendQueueDesc}</small>
-          </span>
-        </button>,
-      )
-    }
-    if (canSteer) {
-      popItems.push(
-        <button
-          key="steer"
-          type="button"
-          role="menuitem"
-          className="mi"
-          onClick={() => {
-            closePop()
-            deliver('steer')
-          }}
-        >
-          <Icon name="send" />
-          <span className="grow">
-            {CHAT_UI.sendSteer}
-            <small>{CHAT_UI.sendSteerDesc}</small>
-          </span>
-        </button>,
-      )
-    }
-    if (canInterrupt) {
-      popItems.push(
-        <button
-          key="now"
-          type="button"
-          role="menuitem"
-          className="mi danger"
-          onClick={() => {
-            closePop()
-            deliver('interrupt')
-          }}
-        >
-          <Icon name="stop" />
-          <span className="grow">
-            {CHAT_UI.sendNow}
-            <small>{CHAT_UI.sendNowDesc}</small>
-          </span>
-        </button>,
-      )
-    }
-  }
-
   const placeholder =
     props.readonly === true
       ? CHAT_UI.childReadonlyPlaceholder
@@ -760,167 +466,44 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
 
   return (
     <div className="ccomposer">
-      {queue.length === 0 ? null : (
-        <div className="cqueue">
-          <div className="cqueue-h">
-            <Icon name="clock" />
-            <span className="grow">
-              {props.busy ? CHAT_UI.queueTitle(queue.length) : CHAT_UI.queueStopped(queue.length)}
-            </span>
-          </div>
-          {queue.map(item => (
-            <div className="cqi" key={item.clientMessageId}>
-              <span className="ckind">
-                {item.delivery === 'steer' ? CHAT_UI.queueSteer : item.delivery === 'interrupt' ? CHAT_UI.sendNow : CHAT_UI.sendQueue}
-              </span>
-              {editingQueueId === item.clientMessageId ? (
-                <>
-                  <input
-                    type="text"
-                    className="cqi-input"
-                    aria-label={CHAT_UI.queueEdit}
-                    value={editingQueueText}
-                    onChange={event => setEditingQueueText(event.target.value)}
-                    onKeyDown={event => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault()
-                        const nextText = editingQueueText.trim()
-                        if (nextText === '' || props.onQueueEdit === undefined) return
-                        void props
-                          .onQueueEdit(item.clientMessageId, item.version, 'replace', nextText)
-                          .then(ok => {
-                            if (ok) setEditingQueueId(null)
-                          })
-                      } else if (event.key === 'Escape') {
-                        event.preventDefault()
-                        setEditingQueueId(null)
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="btn sm pri"
-                    disabled={editingQueueText.trim() === ''}
-                    onClick={() => {
-                      const nextText = editingQueueText.trim()
-                      if (nextText === '' || props.onQueueEdit === undefined) return
-                      void props
-                        .onQueueEdit(item.clientMessageId, item.version, 'replace', nextText)
-                        .then(ok => {
-                          if (ok) setEditingQueueId(null)
-                        })
-                    }}
-                  >
-                    {CHAT_UI.queueEditSave}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn sm ghost"
-                    onClick={() => setEditingQueueId(null)}
-                  >
-                    {CHAT_UI.queueEditCancel}
-                  </button>
-                </>
-              ) : (
-                <>
-                  <span className="t" title={item.preview}>
-                    {item.preview === '' ? CHAT_UI.queueEmptyPreview : item.preview}
-                  </span>
-                  <span className="faint small">{CHAT_UI.queueState[item.state]}</span>
-                  {!offline && item.actions.includes('replace') && props.onQueueEdit !== undefined ? (
-                    <button
-                      type="button"
-                      className="btn sm ghost"
-                      onClick={() => {
-                        setEditingQueueId(item.clientMessageId)
-                        setEditingQueueText(item.preview)
-                      }}
-                    >
-                      {CHAT_UI.queueEdit}
-                    </button>
-                  ) : null}
-                  {!offline && item.actions.includes('steer') && props.onQueueEdit !== undefined ? (
-                    <button
-                      type="button"
-                      className="btn sm ghost"
-                      onClick={() => void props.onQueueEdit?.(item.clientMessageId, item.version, 'steer')}
-                    >
-                      {CHAT_UI.queueSteer}
-                    </button>
-                  ) : null}
-                  {!offline && item.actions.includes('cancel') && props.onQueueEdit !== undefined ? (
-                    <button
-                      type="button"
-                      className="btn sm ghost"
-                      onClick={() => void props.onQueueEdit?.(item.clientMessageId, item.version, 'cancel')}
-                    >
-                      {CHAT_UI.queueCancel}
-                    </button>
-                  ) : null}
-                </>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-      {images.length === 0 ? null : (
-        <div className="cimages">
-          {images.map(image => (
-            <span
-              className={`cimage ${image.status}`}
-              key={image.id}
-              title={image.error ?? (image.status === 'uploading' ? CHAT_UI.imageUploading : image.name)}
-            >
-              {image.previewUrl === undefined ? (
-                <Icon name="image" />
-              ) : (
-                <img src={image.previewUrl} alt={image.name} />
-              )}
-              {image.status === 'uploading' ? (
-                <span className="cimage-state" role="status" aria-label={CHAT_UI.imageUploading}>
-                  <span className="spin" aria-hidden="true" />
-                </span>
-              ) : null}
-              {image.status === 'error' ? (
-                <span className="cimage-state" role="alert" aria-label={image.error}>
-                  <Icon name="alert" />
-                </span>
-              ) : null}
-              <button
-                type="button"
-                className="ib x"
-                aria-label={CHAT_UI.removeImage}
-                onClick={() => props.onRemoveImage?.(image.id)}
-              >
-                <Icon name="x" />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
-      {props.attachments.length === 0 ? null : (
-        <div className="cchips">
-          {props.attachments.map((attachment, index) => (
-            <span className="cchip" key={`${attachment.path}-${index}`} title={attachment.path}>
-              <Icon name={attachment.kind === 'selection' ? 'code' : 'file'} />
-              {attachmentLabel(attachment)}
-              <button
-                type="button"
-                className="ib x"
-                aria-label={CHAT_UI.removeAttachment}
-                onClick={() => props.onRemoveAttachment(index)}
-              >
-                <Icon name="x" />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
-      {popItems.length === 0 ? null : (
-        <div className={`menu cpop${pop === 'model' || pop === 'send' ? ' narrow' : ''}`} role="menu">
-          {popItems}
-        </div>
-      )}
+      <ComposerQueueBar
+        queue={queue}
+        busy={props.busy}
+        offline={offline}
+        {...(props.onQueueEdit === undefined ? {} : { onQueueEdit: props.onQueueEdit })}
+      />
+      <ComposerAttachments
+        images={images}
+        attachments={props.attachments}
+        {...(props.onRemoveImage === undefined ? {} : { onRemoveImage: props.onRemoveImage })}
+        onRemoveAttachment={props.onRemoveAttachment}
+      />
+      <ComposerPopMenu
+        pop={pop}
+        popIndex={popIndex}
+        engine={props.engine}
+        commandMatches={commandMatches}
+        mentionMatches={mentionMatches}
+        modelCatalog={modelCatalog}
+        activeModelId={activeModelId}
+        modelSupportsThinking={modelSupportsThinking}
+        activeThinking={activeThinking}
+        allowedEfforts={allowedEfforts}
+        activeEffort={activeEffort}
+        allowedVariants={allowedVariants}
+        activeVariant={activeVariant}
+        modelRunningHint={modelRunningHint}
+        canQueue={canQueue}
+        canSteer={canSteer}
+        canInterrupt={canInterrupt}
+        onApplyPop={applyPop}
+        onClosePop={closePop}
+        onPickModel={pickModel}
+        onToggleThinking={toggleThinking}
+        onPickEffort={pickEffort}
+        onPickVariant={pickVariant}
+        onDeliver={deliver}
+      />
       <div className={`cinput${shell ? ' shell' : ''}`}>
         {shell ? <span className="pfx">!</span> : null}
         <textarea
@@ -1096,31 +679,4 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
       </div>
     </div>
   )
-}
-
-const MOD = isMac() ? '⌘' : 'Ctrl+'
-
-/** 把输入文本解析成 v3 input；`/` 与 `!` 只在确实匹配目录/命令模式时才类型化。 */
-export function buildInput(
-  text: string,
-  shell: boolean,
-  commands: readonly { name: string }[],
-  mentions: readonly ChatMention[],
-): ChatSendV3Input | null {
-  if (shell) {
-    return text === '' ? null : { kind: 'shell', command: text }
-  }
-  if (text.startsWith('/')) {
-    const match = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text)
-    const name = match?.[1]
-    if (name !== undefined && commands.some(command => command.name === name)) {
-      const args = match?.[2]?.trim()
-      return args === undefined || args === '' ? { kind: 'command', name } : { kind: 'command', name, args }
-    }
-  }
-  return {
-    kind: 'prompt',
-    text,
-    ...(mentions.length === 0 ? {} : { mentions: [...mentions] }),
-  }
 }

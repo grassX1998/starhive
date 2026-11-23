@@ -3,23 +3,9 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ChatDiffItem } from '../../state/chatStore'
+import { parseUnifiedDiff } from './unifiedDiff'
 
 const PREVIEW_LINES = 12
-
-interface PatchLine {
-  text: string
-  tone: 'add' | 'del' | 'meta' | 'same'
-}
-
-function patchLines(patch: string): PatchLine[] {
-  return patch.split('\n').map(line => {
-    if (line.startsWith('+++') || line.startsWith('---')) return { text: line, tone: 'meta' }
-    if (line.startsWith('@@')) return { text: line, tone: 'meta' }
-    if (line.startsWith('+')) return { text: line, tone: 'add' }
-    if (line.startsWith('-')) return { text: line, tone: 'del' }
-    return { text: line, tone: 'same' }
-  })
-}
 
 /** 内联文件改动卡片；「在编辑器打开」交给项目工作区打开 Diff 子标签。 */
 export function DiffPreviewCard({
@@ -30,7 +16,10 @@ export function DiffPreviewCard({
   onOpen?: (path: string) => void
 }): ReactNode {
   const [expanded, setExpanded] = useState(false)
-  const lines = useMemo(() => (item.patch === undefined ? [] : patchLines(item.patch)), [item.patch])
+  const lines = useMemo(
+    () => (item.patch === undefined ? [] : parseUnifiedDiff(item.patch)),
+    [item.patch],
+  )
   const shown = expanded ? lines : lines.slice(0, PREVIEW_LINES)
   const name = item.path.split('/').pop() ?? item.path
   return (
@@ -56,8 +45,8 @@ export function DiffPreviewCard({
         <div className="cdiff-body">
           <pre>
             {shown.map((line, index) => (
-              <div key={`${index}-${line.text.slice(0, 8)}`} className={`cdiff-line ${line.tone}`}>
-                {line.text === '' ? ' ' : line.text}
+              <div key={`${index}-${line.raw.slice(0, 8)}`} className={`cdiff-line ${line.kind}`}>
+                {line.raw === '' ? ' ' : line.raw}
               </div>
             ))}
           </pre>
