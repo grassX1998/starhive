@@ -9,6 +9,18 @@ import type { AdapterCatalog, AdapterEvent } from '../../contracts.js'
 import { isObject, mcpState, mcpToolCount, stringArray, stringField } from './helpers.js'
 import { CLAUDE_CATALOG_FEATURES, type CommandEntry } from './types.js'
 
+/** 仅支持交互式终端 TUI、在 headless stream-json 模式下不可用或会报错退出的内置命令。 */
+const HEADLESS_UNSUPPORTED_COMMANDS = new Set([
+  'resume',
+  'login',
+  'logout',
+  'vim',
+  'theme',
+  'terminal-setup',
+  'exit',
+  'quit',
+])
+
 /** 管理 Claude chat.v3 catalog 缓存、去重发布与模型/命令/Skill/Agent/MCP 增量更新。 */
 export class ClaudeCatalogStore {
   private readonly commandEntries = new Map<string, CommandEntry>()
@@ -40,7 +52,8 @@ export class ClaudeCatalogStore {
     const skillNames = new Set(skills.map(skill => skill.name))
     const commands: ChatCatalogCommand[] = []
     for (const entry of this.commandEntries.values()) {
-      if (this.terminalCommands.has(entry.name.toLowerCase())) continue
+      const lower = entry.name.toLowerCase()
+      if (this.terminalCommands.has(lower) || HEADLESS_UNSUPPORTED_COMMANDS.has(lower)) continue
       commands.push({
         name: entry.name.slice(0, 128),
         ...(entry.description !== undefined

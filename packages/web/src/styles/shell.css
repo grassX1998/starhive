@@ -267,7 +267,7 @@ button.row {
 .prj-sessions::before {
   content: '';
   position: absolute;
-  left: 22.5px;
+  left: 42px;
   top: 2px;
   bottom: 4px;
   width: 1px;
@@ -295,7 +295,7 @@ button.row {
   width: 224px;
 }
 .row.prj-ses {
-  padding-left: 37px;
+  padding-left: 52px;
   height: 27px;
   font-size: 12.5px;
   color: var(--muted);

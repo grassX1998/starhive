@@ -3,7 +3,7 @@
 --------------------------------------------------------------------------- */
 
 .row.prj {
-  padding-left: 16px;
+  padding-left: 14px;
 }
 .row.prj.dis {
   color: var(--faint);
@@ -189,6 +189,11 @@
 }
 .chat-float-collapse:hover {
   opacity: 1 !important;
+}
+.chat-float-collapse + .cbreak,
+.chat-float-collapse + .chat-view > .cbreak:first-child,
+.chat-float-collapse + .chat-view > .cerror:first-child {
+  padding-right: 40px;
 }
 .chat-col.rail {
   width: 36px !important;
