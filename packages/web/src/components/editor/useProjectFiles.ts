@@ -1,171 +1,34 @@
 import { deviceHasCap, MAX_EDITABLE_FILE_BYTES } from '@starhive/protocol'
-import type { DeviceSummary } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { ConnectionError, type FsEntry, type GitChange, type UiConnection } from '../../conn/UiConnection'
+import { ConnectionError, type FsEntry, type GitChange } from '../../conn/UiConnection'
 import {
   APP_UI,
-  DEVICE_NEEDS_UPDATE_TEXT,
   EDITOR_FILE_TOO_LARGE_TEXT,
   EDITOR_OFFLINE_SAVE_TEXT,
-  EDITOR_PANE_UI,
-  apiErrorText,
   formatMegabytes,
 } from '../../copy'
+import { isFileDirty, joinRemotePath, type FileDoc, type OpenDoc } from './editorTypes'
 import {
-  isFileDirty,
-  joinRemotePath,
-  remoteBasename,
-  remoteDirname,
-  type DiffDoc,
-  type FileConflict,
-  type FileDoc,
-  type OpenDoc,
-} from './editorTypes'
+  editableDoc,
+  fileId,
+  operationError,
+  readOnlyDoc,
+  type LeftPaneView,
+  type ProjectFilesApi,
+  type UseProjectFilesOptions,
+} from './projectFilesHelpers'
+import { useProjectFileOps } from './useProjectFileOps'
+import { useProjectScene } from './useProjectScene'
 
-/** 工作区指向：v1 用编辑器标签 key，v2 用 projectKey；只依赖设备与根目录。 */
-export interface ProjectFilesTarget {
-  key: string
-  deviceId: string
-  rootPath: string
-}
-
-export type LeftPaneView = 'files' | 'scm'
-
-/**
- * 工作区的可序列化现场：只存描述符，不存正文、冲突、channel 或临时响应式折叠。
- * 用于 v2 按项目分键持久化，以及卸载后恢复。
- */
-export interface ProjectFilesScene {
-  version: 1
-  view: LeftPaneView
-  /** 关闭时激活的文件路径（若无则为 null）。 */
-  activePath: string | null
-  /** 打开的文件路径，按标签顺序。 */
-  openFiles: string[]
-}
-
-export interface SceneRestoreResult {
-  /** 成功读入的文件数（含只读大文件）。 */
-  opened: number
-  /** 明确 NOT_FOUND（或已变成目录）而剔除的路径。 */
-  pruned: string[]
-  /** 超时/离线/权限等暂态失败、按现场保留的路径。 */
-  retained: string[]
-}
-
-export interface UseProjectFilesOptions {
-  project: ProjectFilesTarget
-  connection: UiConnection | null
-  connectionOpen: boolean
-  device: DeviceSummary | undefined
-  onToast: (message: string) => void
-}
-
-function fileId(path: string): string {
-  return `file:${path}`
-}
-
-function operationError(error: unknown): string {
-  if (error instanceof ConnectionError) {
-    if (error.code === 'UNSUPPORTED_BY_DEVICE') return DEVICE_NEEDS_UPDATE_TEXT
-    if (error.code === 'CONFLICT') return APP_UI.saveFailed
-    return apiErrorText(0, error.code)
-  }
-  return APP_UI.operationFailed
-}
-
-function isUnder(path: string, root: string): boolean {
-  return path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`)
-}
-
-/** 现场恢复时暂态失败的文件：保留标签，可再次打开重试。 */
-const SCENE_UNAVAILABLE_TEXT = '暂时无法读取，连接恢复后可重新打开'
-
-function readOnlyDoc(path: string, reason: string): FileDoc {
-  return {
-    kind: 'file',
-    id: fileId(path),
-    path,
-    name: remoteBasename(path),
-    content: '',
-    savedContent: '',
-    baseSha256: null,
-    readOnly: true,
-    readOnlyReason: reason,
-    externalChanged: false,
-  }
-}
-
-function pendingDoc(path: string): FileDoc {
-  return { ...readOnlyDoc(path, SCENE_UNAVAILABLE_TEXT), pendingRead: true }
-}
-
-function editableDoc(path: string, content: string, sha256: string | null): FileDoc {
-  return {
-    kind: 'file',
-    id: fileId(path),
-    path,
-    name: remoteBasename(path),
-    content,
-    savedContent: content,
-    baseSha256: sha256,
-    readOnly: false,
-    externalChanged: false,
-  }
-}
-
-export interface ProjectFilesApi {
-  /** 设备是否声明 fs / git；缺能力时只封锁对应 RPC 与入口。 */
-  hasFs: boolean
-  hasGit: boolean
-
-  view: LeftPaneView
-  setView: (view: LeftPaneView) => void
-
-  entries: Record<string, FsEntry[] | undefined>
-  expanded: Record<string, boolean>
-  /** 已加载目录里出现过的文件路径，供对话输入区 @ 提及补全。 */
-  knownFilePaths: () => string[]
-  loadDir: (path: string, reportError: boolean) => Promise<void>
-  toggleDir: (path: string) => void
-  gitKinds: Record<string, string>
-  gitCount: number
-  setGitCount: (count: number) => void
-  gitToken: number
-  onGitStatus: (changes: GitChange[]) => void
-
-  docs: OpenDoc[]
-  activeDocId: string | null
-  effectiveActiveDocId: string | null
-  activeDoc: OpenDoc | undefined
-  dirty: boolean
-  saving: boolean
-
-  setActiveDocId: (id: string | null) => void
-  openFile: (path: string) => Promise<void>
-  closeDoc: (id: string) => void
-  updateDocContent: (id: string, content: string) => void
-  revertDoc: (id: string) => void
-  saveDoc: (id: string) => Promise<boolean>
-  saveAll: () => Promise<boolean>
-  hasDirty: () => boolean
-  toggleDiffMode: (id: string) => void
-  externalViewDiff: (id: string) => void
-  externalReload: (id: string) => void
-  externalKeep: (id: string) => void
-  resolveMine: (id: string) => Promise<boolean>
-  resolveTheirs: (id: string) => void
-  openDiff: (relativePath: string, ref: 'HEAD' | 'INDEX') => Promise<void>
-
-  createFile: (path: string) => Promise<void>
-  createDir: (path: string) => Promise<void>
-  rename: (from: string, to: string) => Promise<void>
-  remove: (path: string) => Promise<void>
-
-  captureScene: () => ProjectFilesScene
-  restoreScene: (scene: ProjectFilesScene | null | undefined) => Promise<SceneRestoreResult>
-}
+export type {
+  LeftPaneView,
+  ProjectFilesApi,
+  ProjectFilesScene,
+  ProjectFilesTarget,
+  SceneRestoreResult,
+  UseProjectFilesOptions,
+} from './projectFilesHelpers'
 
 /**
  * 文件夹工作区的文件 / 编辑 / Git 状态容器。
@@ -204,6 +67,10 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
       : (docs.at(-1)?.id ?? null)
   const activeDoc = docs.find(doc => doc.id === effectiveActiveDocId)
   const dirty = docs.some(isFileDirty)
+
+  const bumpGitToken = useCallback((): void => {
+    setGitToken(token => token + 1)
+  }, [])
 
   const updateDoc = useCallback((id: string, patch: Partial<FileDoc>): void => {
     setDocs(current =>
@@ -322,7 +189,10 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
           // 不依赖时间窗口，一次保存产生多个事件也不会误报。
           void connection
             .statFile(deviceId, event.path)
-            .then(stat => stat.sha256 ?? null, () => undefined)
+            .then(
+              stat => stat.sha256 ?? null,
+              () => undefined,
+            )
             .then(remoteSha => {
               setDocs(current =>
                 current.map(doc =>
@@ -336,13 +206,13 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
               )
             })
         }
-        setGitToken(token => token + 1)
+        bumpGitToken()
       }
       if (event.type === 'fs-watch-failed' && event.deviceId === deviceId) {
         onToast(APP_UI.watchUnavailable)
       }
     })
-  }, [connection, deviceId, hasFs, onToast])
+  }, [bumpGitToken, connection, deviceId, hasFs, onToast])
 
   // 解绑所有 watch；连接重建时也按旧连接清理（与 v1 行为一致）。
   useEffect(() => {
@@ -355,293 +225,41 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
     }
   }, [connection, deviceId])
 
-  const saveDoc = useCallback(
-    async (id: string): Promise<boolean> => {
-      const doc = docsRef.current.find(item => item.id === id)
-      if (doc === undefined || doc.kind !== 'file') return true
-      if (doc.readOnly) return false
-      if (!hasFs) return false
-      if (connection === null || !connectionOpen) {
-        onToast(EDITOR_OFFLINE_SAVE_TEXT)
-        return false
-      }
-      setSavingCount(count => count + 1)
-      try {
-        const result = await connection.writeFile(deviceId, doc.path, doc.content, doc.baseSha256)
-        updateDoc(id, {
-          savedContent: doc.content,
-          baseSha256: result.sha256,
-          externalChanged: false,
-          conflict: undefined,
-        })
-        setGitToken(token => token + 1)
-        onToast(APP_UI.saved)
-        return true
-      } catch (error) {
-        if (error instanceof ConnectionError && error.code === 'CONFLICT') {
-          try {
-            const remote = await readRemote(doc.path)
-            const conflict: FileConflict = {
-              remoteContent: remote.content,
-              remoteSha256: remote.sha256,
-            }
-            updateDoc(id, { conflict })
-            onToast(APP_UI.saveFailed)
-          } catch {
-            onToast(APP_UI.saveFailed)
-          }
-          return false
-        }
-        onToast(operationError(error))
-        return false
-      } finally {
-        setSavingCount(count => Math.max(0, count - 1))
-      }
-    },
-    [connection, connectionOpen, deviceId, hasFs, onToast, readRemote, updateDoc],
-  )
+  const fileOps = useProjectFileOps({
+    connection,
+    connectionOpen,
+    deviceId,
+    rootPath,
+    hasFs,
+    hasGit,
+    activeDocId,
+    docsRef,
+    watchedRef,
+    setDocs,
+    setActiveDocId,
+    setSavingCount,
+    bumpGitToken,
+    updateDoc,
+    readRemote,
+    loadDir,
+    openFile,
+    addWatch,
+    onToast,
+  })
 
-  const resolveMine = useCallback(
-    async (id: string): Promise<boolean> => {
-      const doc = docsRef.current.find(item => item.id === id)
-      if (doc === undefined || doc.kind !== 'file' || doc.conflict === undefined) return false
-      if (!hasFs) return false
-      if (connection === null || !connectionOpen) {
-        onToast(EDITOR_OFFLINE_SAVE_TEXT)
-        return false
-      }
-      if (doc.conflict.remoteSha256 === null) {
-        onToast(APP_UI.remoteShaUnknown)
-        return false
-      }
-      setSavingCount(count => count + 1)
-      try {
-        const result = await connection.writeFile(
-          deviceId,
-          doc.path,
-          doc.content,
-          doc.conflict.remoteSha256,
-        )
-        updateDoc(id, {
-          savedContent: doc.content,
-          baseSha256: result.sha256,
-          externalChanged: false,
-          conflict: undefined,
-        })
-        setGitToken(token => token + 1)
-        onToast(APP_UI.saved)
-        return true
-      } catch (error) {
-        onToast(operationError(error))
-        return false
-      } finally {
-        setSavingCount(count => Math.max(0, count - 1))
-      }
-    },
-    [connection, connectionOpen, deviceId, hasFs, onToast, updateDoc],
-  )
-
-  const resolveTheirs = useCallback(
-    (id: string): void => {
-      const doc = docsRef.current.find(item => item.id === id)
-      if (doc === undefined || doc.kind !== 'file' || doc.conflict === undefined) return
-      updateDoc(id, {
-        content: doc.conflict.remoteContent,
-        savedContent: doc.conflict.remoteContent,
-        baseSha256: doc.conflict.remoteSha256,
-        externalChanged: false,
-        conflict: undefined,
-      })
-      onToast(APP_UI.adoptedRemote)
-    },
-    [onToast, updateDoc],
-  )
-
-  const externalReload = useCallback(
-    (id: string): void => {
-      const doc = docsRef.current.find(item => item.id === id)
-      if (doc === undefined || doc.kind !== 'file' || !hasFs) return
-      void readRemote(doc.path)
-        .then(remote => {
-          updateDoc(id, {
-            content: remote.content,
-            savedContent: remote.content,
-            baseSha256: remote.sha256,
-            externalChanged: false,
-            conflict: undefined,
-          })
-          onToast(APP_UI.reloadedRemote)
-        })
-        .catch(error => onToast(operationError(error)))
-    },
-    [hasFs, onToast, readRemote, updateDoc],
-  )
-
-  const externalViewDiff = useCallback(
-    (id: string): void => {
-      const doc = docsRef.current.find(item => item.id === id)
-      if (doc === undefined || doc.kind !== 'file' || !hasFs) return
-      void readRemote(doc.path)
-        .then(remote => {
-          const diff: DiffDoc = {
-            kind: 'diff',
-            id: `diff:DEVICE:${doc.path}`,
-            path: doc.path,
-            name: EDITOR_PANE_UI.deviceCompare(doc.name),
-            baseContent: remote.content,
-            modifiedContent: doc.content,
-            mode: 'side',
-          }
-          setDocs(current => {
-            const others = current.filter(item => item.id !== diff.id)
-            return [...others, diff]
-          })
-          setActiveDocId(diff.id)
-        })
-        .catch(error => onToast(operationError(error)))
-    },
-    [hasFs, onToast, readRemote],
-  )
-
-  const openDiff = useCallback(
-    async (relativePath: string, ref: 'HEAD' | 'INDEX'): Promise<void> => {
-      if (connection === null || !connectionOpen || !hasFs || !hasGit) return
-      const path = joinRemotePath(rootPath, relativePath)
-      const id = `diff:${ref}:${path}`
-      try {
-        const base = await connection.gitDiffBase(deviceId, rootPath, relativePath, ref)
-        const open = docsRef.current.find(item => item.kind === 'file' && item.path === path)
-        let modified = open?.kind === 'file' ? open.content : ''
-        if (open === undefined) {
-          try {
-            modified = (await connection.readFile(deviceId, path)).content
-          } catch {
-            modified = ''
-          }
-        }
-        const diff: DiffDoc = {
-          kind: 'diff',
-          id,
-          path,
-          name: remoteBasename(path),
-          baseContent: base,
-          modifiedContent: modified,
-          mode: 'inline',
-        }
-        setDocs(current => [...current.filter(item => item.id !== id), diff])
-        setActiveDocId(id)
-      } catch (error) {
-        onToast(operationError(error))
-      }
-    },
-    [connection, connectionOpen, deviceId, hasFs, hasGit, onToast, rootPath],
-  )
-
-  const refreshParents = useCallback(
-    (path: string): void => {
-      const parent = remoteDirname(path)
-      void loadDir(parent, true)
-      if (parent !== rootPath) void loadDir(rootPath, false)
-    },
-    [loadDir, rootPath],
-  )
-
-  const createFile = useCallback(
-    async (path: string): Promise<void> => {
-      if (!hasFs) return
-      if (connection === null || !connectionOpen) {
-        onToast(EDITOR_OFFLINE_SAVE_TEXT)
-        return
-      }
-      await connection.writeFile(deviceId, path, '', null)
-      refreshParents(path)
-      await openFile(path)
-      setGitToken(token => token + 1)
-    },
-    [connection, connectionOpen, deviceId, hasFs, onToast, openFile, refreshParents],
-  )
-
-  const createDir = useCallback(
-    async (path: string): Promise<void> => {
-      if (!hasFs) return
-      if (connection === null || !connectionOpen) {
-        onToast(EDITOR_OFFLINE_SAVE_TEXT)
-        return
-      }
-      await connection.makeDirectory(deviceId, path)
-      refreshParents(path)
-      setGitToken(token => token + 1)
-    },
-    [connection, connectionOpen, deviceId, hasFs, onToast, refreshParents],
-  )
-
-  const rename = useCallback(
-    async (from: string, to: string): Promise<void> => {
-      if (!hasFs) return
-      if (connection === null || !connectionOpen) {
-        onToast(EDITOR_OFFLINE_SAVE_TEXT)
-        return
-      }
-      await connection.renamePath(deviceId, from, to)
-      const wasWatched = watchedRef.current.has(from)
-      if (wasWatched) {
-        await connection.unwatchFile(deviceId, from)
-        watchedRef.current.delete(from)
-      }
-      const activeBefore = docsRef.current.find(item => item.id === activeDocId)
-      setDocs(current =>
-        current.map(doc => {
-          if (!isUnder(doc.path, from)) return doc
-          const nextPath = `${to}${doc.path.slice(from.length)}`
-          const nextId = doc.kind === 'file' ? fileId(nextPath) : doc.id.replace(doc.path, nextPath)
-          return { ...doc, path: nextPath, id: nextId, name: remoteBasename(nextPath) }
-        }),
-      )
-      if (activeBefore !== undefined && isUnder(activeBefore.path, from)) {
-        const nextPath = `${to}${activeBefore.path.slice(from.length)}`
-        setActiveDocId(
-          activeBefore.kind === 'file'
-            ? fileId(nextPath)
-            : activeBefore.id.replace(activeBefore.path, nextPath),
-        )
-      }
-      if (wasWatched) void addWatch(to)
-      refreshParents(from)
-      refreshParents(to)
-      setGitToken(token => token + 1)
-    },
-    [activeDocId, addWatch, connection, connectionOpen, deviceId, hasFs, onToast, refreshParents],
-  )
-
-  const remove = useCallback(
-    async (path: string): Promise<void> => {
-      if (!hasFs) return
-      if (connection === null || !connectionOpen) {
-        onToast(EDITOR_OFFLINE_SAVE_TEXT)
-        return
-      }
-      const dirtyNow = docsRef.current.some(doc => isFileDirty(doc) && isUnder(doc.path, path))
-      if (dirtyNow) {
-        onToast(APP_UI.deleteDirty)
-        return
-      }
-      await connection.deletePath(deviceId, path, true)
-      for (const watched of [...watchedRef.current]) {
-        if (isUnder(watched, path)) {
-          void connection.unwatchFile(deviceId, watched).catch(() => undefined)
-          watchedRef.current.delete(watched)
-        }
-      }
-      const next = docsRef.current.filter(doc => !isUnder(doc.path, path))
-      setDocs(next)
-      if (!next.some(item => item.id === activeDocId)) {
-        setActiveDocId(next.at(-1)?.id ?? null)
-      }
-      refreshParents(path)
-      setGitToken(token => token + 1)
-    },
-    [activeDocId, connection, connectionOpen, deviceId, hasFs, onToast, refreshParents],
-  )
+  const { captureScene, restoreScene } = useProjectScene({
+    connection,
+    connectionOpen,
+    deviceId,
+    hasFs,
+    view,
+    setView,
+    effectiveActiveDocId,
+    setActiveDocId,
+    docsRef,
+    setDocs,
+    addWatch,
+  })
 
   const closeDoc = useCallback(
     (id: string): void => {
@@ -665,15 +283,6 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
     },
     [connection, deviceId],
   )
-
-  const saveAll = useCallback(async (): Promise<boolean> => {
-    for (const doc of docsRef.current) {
-      if (!isFileDirty(doc)) continue
-      const ok = await saveDoc(doc.id)
-      if (!ok) return false
-    }
-    return true
-  }, [saveDoc])
 
   const hasDirty = useCallback((): boolean => docsRef.current.some(isFileDirty), [])
 
@@ -710,121 +319,13 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
       const map: Record<string, string> = {}
       for (const change of changes) {
         map[joinRemotePath(rootPath, change.path)] = change.kind
-        if (change.origPath !== undefined) map[joinRemotePath(rootPath, change.origPath)] = change.kind
+        if (change.origPath !== undefined) {
+          map[joinRemotePath(rootPath, change.origPath)] = change.kind
+        }
       }
       setGitKinds(map)
     },
     [rootPath],
-  )
-
-  const captureScene = useCallback((): ProjectFilesScene => {
-    const current = docsRef.current
-    return {
-      version: 1,
-      view,
-      activePath: current.find(doc => doc.id === effectiveActiveDocId)?.path ?? null,
-      openFiles: current.filter((doc): doc is FileDoc => doc.kind === 'file').map(doc => doc.path),
-    }
-  }, [effectiveActiveDocId, view])
-
-  const restoreScene = useCallback(
-    async (scene: ProjectFilesScene | null | undefined): Promise<SceneRestoreResult> => {
-      const result: SceneRestoreResult = { opened: 0, pruned: [], retained: [] }
-      if (scene === null || scene === undefined) return result
-      setView(scene.view === 'scm' ? 'scm' : 'files')
-      const wanted = [...new Set(scene.openFiles.filter(path => typeof path === 'string' && path !== ''))]
-      const known = docsRef.current.filter((doc): doc is FileDoc => doc.kind === 'file')
-      const alreadyOpen = new Set(
-        known.filter(doc => doc.pendingRead !== true).map(doc => doc.path),
-      )
-      // 上次恢复留下的暂态占位也重新尝试，成功则替换、明确 NOT_FOUND 则剔除。
-      const pending = wanted.filter(path => !alreadyOpen.has(path))
-      if (pending.length === 0) {
-        if (scene.activePath !== null) {
-          const activeId = fileId(scene.activePath)
-          if (docsRef.current.some(doc => doc.id === activeId)) setActiveDocId(activeId)
-        }
-        return result
-      }
-
-      if (!hasFs || connection === null || !connectionOpen) {
-        // 离线或设备缺 fs：按现场保留（可再次恢复），不做剔除。
-        const placeholders = pending.map(pendingDoc)
-        setDocs(current => {
-          const ids = new Set(placeholders.map(doc => doc.id))
-          return [...current.filter(doc => !ids.has(doc.id)), ...placeholders]
-        })
-        result.retained.push(...pending)
-        if (scene.activePath !== null) {
-          const activeId = fileId(scene.activePath)
-          if (
-            placeholders.some(doc => doc.id === activeId) ||
-            docsRef.current.some(doc => doc.id === activeId)
-          ) {
-            setActiveDocId(activeId)
-          }
-        }
-        return result
-      }
-
-      const restored: OpenDoc[] = []
-      for (const path of pending) {
-        try {
-          const stat = await connection.statFile(deviceId, path)
-          if (stat.type === 'dir') {
-            result.pruned.push(path)
-            continue
-          }
-          if (stat.isBinary || stat.size > MAX_EDITABLE_FILE_BYTES || stat.sha256 === undefined) {
-            restored.push(
-              readOnlyDoc(path, `${EDITOR_FILE_TOO_LARGE_TEXT}（${formatMegabytes(stat.size)}）`),
-            )
-            result.opened += 1
-            continue
-          }
-          const read = await connection.readFile(deviceId, path)
-          restored.push(editableDoc(path, read.content, stat.sha256))
-          result.opened += 1
-        } catch (error) {
-          if (error instanceof ConnectionError && error.code === 'NOT_FOUND') {
-            result.pruned.push(path)
-            continue
-          }
-          // 超时/离线/权限等：保留现场，不剔除。
-          restored.push(pendingDoc(path))
-          result.retained.push(path)
-        }
-      }
-
-      if (restored.length > 0) {
-        setDocs(current => {
-          const ids = new Set(restored.map(doc => doc.id))
-          return [...current.filter(doc => !ids.has(doc.id)), ...restored]
-        })
-        for (const doc of restored) {
-          if (doc.kind === 'file' && doc.readOnly !== true) void addWatch(doc.path)
-        }
-      }
-      const prunedSet = new Set(result.pruned)
-      if (prunedSet.size > 0) {
-        setDocs(current => current.filter(doc => !prunedSet.has(doc.path)))
-      }
-
-      const activeId = scene.activePath === null ? null : fileId(scene.activePath)
-      const activeKnown =
-        activeId !== null &&
-        !prunedSet.has(scene.activePath ?? '') &&
-        (restored.some(doc => doc.id === activeId) ||
-          docsRef.current.some(doc => doc.id === activeId && !prunedSet.has(doc.path)))
-      const remaining = docsRef.current.filter(doc => !prunedSet.has(doc.path))
-      setActiveDocId(
-        activeId !== null && activeKnown
-          ? activeId
-          : (restored.at(-1)?.id ?? remaining.at(-1)?.id ?? null),
-      )
-      return result
-    },
-    [addWatch, connection, connectionOpen, deviceId, hasFs],
   )
 
   const knownFilePaths = useCallback((): string[] => {
@@ -869,20 +370,20 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
       closeDoc,
       updateDocContent,
       revertDoc,
-      saveDoc,
-      saveAll,
+      saveDoc: fileOps.saveDoc,
+      saveAll: fileOps.saveAll,
       hasDirty,
       toggleDiffMode,
-      externalViewDiff,
-      externalReload,
+      externalViewDiff: fileOps.externalViewDiff,
+      externalReload: fileOps.externalReload,
       externalKeep,
-      resolveMine,
-      resolveTheirs,
-      openDiff,
-      createFile,
-      createDir,
-      rename,
-      remove,
+      resolveMine: fileOps.resolveMine,
+      resolveTheirs: fileOps.resolveTheirs,
+      openDiff: fileOps.openDiff,
+      createFile: fileOps.createFile,
+      createDir: fileOps.createDir,
+      rename: fileOps.rename,
+      remove: fileOps.remove,
       captureScene,
       restoreScene,
     }),
@@ -890,16 +391,23 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
       activeDoc,
       captureScene,
       closeDoc,
-      createDir,
-      createFile,
       dirty,
       docs,
       effectiveActiveDocId,
       entries,
       expanded,
       externalKeep,
-      externalReload,
-      externalViewDiff,
+      fileOps.createDir,
+      fileOps.createFile,
+      fileOps.externalReload,
+      fileOps.externalViewDiff,
+      fileOps.openDiff,
+      fileOps.remove,
+      fileOps.rename,
+      fileOps.resolveMine,
+      fileOps.resolveTheirs,
+      fileOps.saveAll,
+      fileOps.saveDoc,
       gitCount,
       gitKinds,
       gitToken,
@@ -909,16 +417,9 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
       knownFilePaths,
       loadDir,
       onGitStatus,
-      openDiff,
       openFile,
-      remove,
-      rename,
-      resolveMine,
-      resolveTheirs,
       restoreScene,
       revertDoc,
-      saveAll,
-      saveDoc,
       savingCount,
       toggleDiffMode,
       toggleDir,
