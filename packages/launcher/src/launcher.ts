@@ -8,29 +8,22 @@
  * `<root>/launcher.mjs`.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-} from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, renameSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+
 import { parseArgs, USAGE, type LauncherOptions } from './cli'
+import { killGroup, sleep } from './processControl'
+import { runRollbackHook } from './rollbackHook'
 import {
-  captureChildIdentity,
-  isDarwinProcessModel,
-  isOurChild,
-  isPidAlive,
-  killGroup,
-  readChildIdentity,
-  sleep,
-} from './processControl'
+  allocateGen,
+  clearChildPid,
+  killStaleChild,
+  readPersistedGen,
+  writeChildPid,
+} from './staleChild'
 import {
   atomicSymlink,
-  atomicWriteFile,
   currentLink,
   currentReleasePath,
   readTxn,
@@ -51,9 +44,6 @@ export { parseArgs, USAGE, type LauncherOptions }
 const EXIT_HALTED = 78
 /** launchd 的 KeepAlive=SuccessfulExit:false 不重启成功退出的进程，halted 时退 0。 */
 const EXIT_HALTED_LAUNCHD = 0
-
-const CHILD_PID_FILE = 'launcher-child.json'
-const GEN_FILE = 'launch-gen.json'
 
 type RunMode = 'normal' | 'confirming' | 'post_rollback' | 'rolling_back' | 'halted'
 
@@ -115,165 +105,6 @@ export class Launcher {
   }
 
   // ---------------------------------------------------------------------------
-  // generation / pid bookkeeping
-  // ---------------------------------------------------------------------------
-
-  private genFile(): string {
-    return path.join(stateDir(this.root), GEN_FILE)
-  }
-
-  private childPidFile(): string {
-    return path.join(stateDir(this.root), CHILD_PID_FILE)
-  }
-
-  private readPersistedGen(): number {
-    try {
-      const parsed = JSON.parse(readFileSync(this.genFile(), 'utf8')) as { gen?: unknown }
-      return typeof parsed.gen === 'number' && Number.isFinite(parsed.gen) && parsed.gen >= 0
-        ? parsed.gen
-        : 0
-    } catch {
-      return 0
-    }
-  }
-
-  private allocateGen(floor = 0): number {
-    const gen = Math.max(this.readPersistedGen(), Number.isFinite(floor) ? floor : 0) + 1
-    atomicWriteFile(this.genFile(), `${JSON.stringify({ gen })}\n`, { mode: 0o600 })
-    return gen
-  }
-
-  private writeChildPid(state: ChildState): void {
-    const identity = captureChildIdentity(state.pid)
-    const record: Record<string, unknown> = {
-      pid: state.pid,
-      gen: state.gen,
-      entry: state.entry,
-      // 仅用于展示/日志；进程身份判断只认 bootId + pidStart。
-      startedAt: new Date().toISOString(),
-    }
-    if (identity !== null) {
-      record.bootId = identity.bootId
-      record.pidStart = identity.pidStart
-    }
-    atomicWriteFile(this.childPidFile(), `${JSON.stringify(record)}\n`, { mode: 0o600 })
-  }
-
-  private clearChildPid(pid: number): void {
-    try {
-      const parsed = JSON.parse(readFileSync(this.childPidFile(), 'utf8')) as { pid?: unknown }
-      if (parsed.pid === pid) unlinkSync(this.childPidFile())
-    } catch {
-      // missing or unreadable: nothing to clear
-    }
-  }
-
-  /** 身份无法确认：不发信号也不重复启动，记告警后等待它自己退出。 */
-  private async waitForUnknownStaleChild(pid: number): Promise<void> {
-    this.log('stale_child_unknown_identity', { pid, reason: 'identity_unverifiable' })
-    this.warn(
-      `cannot verify stale child pid ${pid}; not signalling it and not starting a duplicate`,
-    )
-    while (!this.shuttingDown && isPidAlive(pid)) await sleep(250)
-    if (this.shuttingDown) return
-    try {
-      unlinkSync(this.childPidFile())
-    } catch {
-      // ignore
-    }
-  }
-
-  /** Kill a child left behind when the previous launcher was SIGKILLed. */
-  private async killStaleChild(): Promise<void> {
-    let record: { pid?: unknown; bootId?: unknown; pidStart?: unknown }
-    try {
-      record = JSON.parse(readFileSync(this.childPidFile(), 'utf8')) as typeof record
-    } catch {
-      return
-    }
-    const pid = typeof record.pid === 'number' ? record.pid : 0
-    if (pid <= 0) {
-      try {
-        unlinkSync(this.childPidFile())
-      } catch {
-        // ignore
-      }
-      return
-    }
-    if (pid === process.pid || !isPidAlive(pid)) {
-      try {
-        unlinkSync(this.childPidFile())
-      } catch {
-        // ignore
-      }
-      return
-    }
-    const persistedBootId =
-      typeof record.bootId === 'string' && record.bootId !== '' ? record.bootId : null
-    const persistedPidStart =
-      typeof record.pidStart === 'string' && record.pidStart !== '' ? record.pidStart : null
-
-    let ours = false
-    if (persistedBootId !== null && persistedPidStart !== null) {
-      const identity = readChildIdentity(pid)
-      if (identity === null) {
-        // 无法读取当前身份：既不能确认也不能否认，等待而不是猜测。
-        await this.waitForUnknownStaleChild(pid)
-        return
-      }
-      if (identity.bootId !== persistedBootId) {
-        this.log('stale_child_skipped', { pid, reason: 'boot_mismatch' })
-        try {
-          unlinkSync(this.childPidFile())
-        } catch {
-          // ignore
-        }
-        return
-      }
-      if (identity.pidStart !== persistedPidStart) {
-        this.log('stale_child_skipped', { pid, reason: 'pid_start_mismatch' })
-        try {
-          unlinkSync(this.childPidFile())
-        } catch {
-          // ignore
-        }
-        return
-      }
-      ours = true
-    } else if (isDarwinProcessModel()) {
-      // 旧记录没有身份信息，darwin 上又没有 /proc 可佐证：按身份不明处理。
-      await this.waitForUnknownStaleChild(pid)
-      return
-    } else {
-      // Linux 兼容旧记录：仍用 /proc cmdline 判定（旧 launcher 的行为）。
-      ours = isOurChild(pid, this.root)
-    }
-    if (!ours) {
-      this.log('stale_child_skipped', { pid, reason: 'not_our_child' })
-      try {
-        unlinkSync(this.childPidFile())
-      } catch {
-        // ignore
-      }
-      return
-    }
-    this.log('stale_child_kill', { pid })
-    killGroup(pid, 'SIGTERM')
-    const deadline = Date.now() + this.options.termGraceMs
-    while (Date.now() < deadline && isPidAlive(pid)) await sleep(25)
-    if (isPidAlive(pid)) {
-      killGroup(pid, 'SIGKILL')
-      const hardDeadline = Date.now() + 1_000
-      while (Date.now() < hardDeadline && isPidAlive(pid)) await sleep(25)
-    }
-    try {
-      unlinkSync(this.childPidFile())
-    } catch {
-      // ignore
-    }
-  }
-
-  // ---------------------------------------------------------------------------
   // transaction reads
   // ---------------------------------------------------------------------------
 
@@ -314,7 +145,13 @@ export class Launcher {
       backoffMs: this.options.backoffMs,
       backoffMaxMs: this.options.backoffMaxMs,
     })
-    await this.killStaleChild()
+    await killStaleChild({
+      root: this.root,
+      termGraceMs: this.options.termGraceMs,
+      isShuttingDown: () => this.shuttingDown,
+      log: (event, fields) => this.log(event, fields),
+      warn: msg => this.warn(msg),
+    })
     if (this.shuttingDown) return
 
     let txn: UpdateTxn | null
@@ -412,7 +249,7 @@ export class Launcher {
   private beginConfirm(txn: UpdateTxn): void {
     if (txn.to === null) this.halt('txn_missing_to', txn)
     if (!existsSync(releasePath(this.root, txn.to))) this.halt('candidate_missing', txn)
-    const gen = this.allocateGen(txn.gen)
+    const gen = allocateGen(this.root, txn.gen)
     const next = writeTxn(this.root, { ...txn, phase: 'confirming', gen })
     this.spawnCurrent('confirming', { gen, txn: next })
     this.armConfirmTimer()
@@ -471,7 +308,7 @@ export class Launcher {
     if (!existsSync(entry)) {
       this.halt('no_current_entry', txn)
     }
-    const gen = opts.gen ?? this.allocateGen(txn?.gen ?? 0)
+    const gen = opts.gen ?? allocateGen(this.root, txn?.gen ?? 0)
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       STARHIVE_ROOT: this.root,
@@ -503,7 +340,7 @@ export class Launcher {
     this.mode = mode
     if (pid > 0) {
       try {
-        this.writeChildPid(state)
+        writeChildPid(this.root, state)
       } catch (error) {
         this.log('child_pid_write_failed', { pid, error: String(error) })
       }
@@ -515,7 +352,7 @@ export class Launcher {
     child.on('exit', (code, signal) => {
       void this.onChildExit(state, code, signal)
     })
-    child.on('error', (error) => {
+    child.on('error', error => {
       this.log('child_error', { pid, gen, error: String(error) })
       if (this.child === state && !this.shuttingDown) {
         this.halt(`child_error: ${String(error)}`, txn)
@@ -576,7 +413,7 @@ export class Launcher {
     state.signal = signal
     this.clearStableTimer()
     if (this.child === state) this.child = null
-    if (state.pid > 0) this.clearChildPid(state.pid)
+    if (state.pid > 0) clearChildPid(this.root, state.pid)
     const suppressed = this.suppressExit
     this.log('child_exited', { pid: state.pid, gen: state.gen, code, signal, suppressed })
     if (suppressed) return
@@ -656,7 +493,7 @@ export class Launcher {
   }
 
   // ---------------------------------------------------------------------------
-  // confirm timeout / rollback
+  // confirm timeout / rollback / halt / shutdown
   // ---------------------------------------------------------------------------
 
   private async onConfirmTimeout(): Promise<void> {
@@ -681,7 +518,12 @@ export class Launcher {
 
     this.log('rollback_start', { txnId: txn.txnId, reason, exitCode })
     const rolling = writeTxn(this.root, { ...txn, phase: 'rolling_back', reason })
-    await this.runRollbackHook(rolling)
+    await runRollbackHook({
+      root: this.root,
+      txn: rolling,
+      hookTimeoutMs: this.options.hookTimeoutMs,
+      log: (event, fields) => this.log(event, fields),
+    })
     if (!existsSync(releasePath(this.root, from))) {
       this.halt('from_missing_during_rollback', rolling)
     }
@@ -691,67 +533,6 @@ export class Launcher {
     this.mode = 'post_rollback'
     this.spawnCurrent('post_rollback', { txn: rolled })
   }
-
-  /**
-   * Hook convention: `<from>/rollback-hook.mjs` first (the old, known-good
-   * release owns the DB snapshot restore), falling back to
-   * `<root>/current/rollback-hook.mjs` (the failed candidate) for older
-   * releases that predate the convention.
-   */
-  private resolveRollbackHook(txn: UpdateTxn): string | null {
-    if (txn.from !== null) {
-      const candidate = path.join(releasePath(this.root, txn.from), 'rollback-hook.mjs')
-      if (existsSync(candidate)) return candidate
-    }
-    const current = path.join(currentLink(this.root), 'rollback-hook.mjs')
-    if (existsSync(current)) return current
-    return null
-  }
-
-  private async runRollbackHook(txn: UpdateTxn): Promise<void> {
-    const hook = this.resolveRollbackHook(txn)
-    if (hook === null) {
-      this.log('rollback_hook_absent', { txnId: txn.txnId })
-      return
-    }
-    this.log('rollback_hook_start', { hook, txnId: txn.txnId })
-    const context = {
-      root: this.root,
-      txn,
-      from: txn.from,
-      to: txn.to,
-      log: (event: string, fields: Record<string, unknown> = {}) => {
-        this.log(`hook:${event}`, fields)
-      },
-    }
-    let timer: NodeJS.Timeout | undefined
-    try {
-      const mod = (await import(`${pathToFileURL(hook).href}?t=${Date.now()}`)) as {
-        default?: unknown
-        onRollback?: unknown
-      }
-      const fn = typeof mod.default === 'function' ? mod.default : mod.onRollback
-      if (typeof fn !== 'function') {
-        this.log('rollback_hook_invalid', { hook })
-        return
-      }
-      const timeout = new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error(`rollback hook timed out after ${this.options.hookTimeoutMs}ms`))
-        }, this.options.hookTimeoutMs)
-      })
-      await Promise.race([(fn as (ctx: typeof context) => unknown)(context), timeout])
-      this.log('rollback_hook_done', { hook })
-    } catch (error) {
-      this.log('rollback_hook_error', { hook, error: String(error) })
-    } finally {
-      if (timer !== undefined) clearTimeout(timer)
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // halt / shutdown
-  // ---------------------------------------------------------------------------
 
   /**
    * halted 的退出码：systemd 下用 78 配合 RestartPreventExitStatus，
@@ -771,7 +552,7 @@ export class Launcher {
       from: null,
       to: null,
       phase: 'halted',
-      gen: this.readPersistedGen(),
+      gen: readPersistedGen(this.root),
       startedAt: new Date().toISOString(),
     }
     const halted: UpdateTxn = { ...record, phase: 'halted', reason }

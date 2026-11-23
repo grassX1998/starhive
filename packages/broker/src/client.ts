@@ -3,13 +3,9 @@ import { arch as osArch, homedir as osHomedir, hostname as osHostname, platform 
 import {
   FEATURE_HEADER,
   MAX_TEXT_FRAME_BYTES,
-  PROTOCOL_VERSION,
-  buildBrokerHeartbeatBody,
-  buildBrokerHelloBody,
   decodeTerminalFrame,
   formatFeatureHeader,
   frameIdSchema,
-  hasEnginesV2,
   parseBrokerFrame,
   parseBrokerResponse,
   parseFeatureHeader,
@@ -41,7 +37,6 @@ import type { ExecManager } from './exec.js'
 import type { FsManager } from './fs.js'
 import type { GitManager } from './git/runner.js'
 import { silentLogger, type Logger } from './log.js'
-import { collectMetrics } from './metrics.js'
 import { createBrokerServices } from './rpc/clientServices.js'
 import {
   DEFAULT_CHAT_SUPPORTED,
@@ -49,7 +44,6 @@ import {
   pendingKey,
   rawToBuffer,
   resolveSessionCwd,
-  type BrokerChatOptions,
   type BrokerClientOptions,
   type BrokerClientState,
   type ClientTimeouts,
@@ -57,15 +51,15 @@ import {
   type PendingRequest,
   type ReadyInfo,
 } from './rpc/clientTypes.js'
+import { HeartbeatController, collectBrokerHelloBody } from './rpc/helloAndHeartbeat.js'
 import {
   BrokerRequestError,
   dispatchBrokerRequest,
   toProtocolError,
 } from './rpc/router.js'
-import { detectTailnet } from './tailnet.js'
+import { TmuxProbe } from './rpc/tmuxProbe.js'
 import type { TerminalManager } from './terminal.js'
 import type { TmuxManager } from './tmux.js'
-import { detectTools } from './tools.js'
 import type { PendingUpdateReceipt } from './update-receipt.js'
 import type { Updater } from './updater.js'
 import { brokerUrl } from './url.js'
@@ -125,6 +119,8 @@ export class BrokerClient {
   private readonly systemEngines: SystemEngineProbe | null
   private readonly chat: ChatManager | null
   private readonly chatSupported: boolean
+  private readonly tmuxProbe: TmuxProbe
+  private readonly heartbeat: HeartbeatController
   private pendingUpdateReceipt: PendingUpdateReceipt | null
 
   /** 当前连接协商到的特性；断线清空，重连重新协商。 */
@@ -142,18 +138,9 @@ export class BrokerClient {
   private readonly pending = new Map<string, PendingRequest>()
   private nextRequestId = 0
 
-  private heartbeatTimer: NodeJS.Timeout | null = null
-  private heartbeatInFlight = false
-  private heartbeatIntervalMs: number
-  private onlineTimeoutMs: number
-  private maxWsBufferedBytes: number
   private configParams: ConfigParams = {}
   private configRev = 0
   private connGen = 0
-
-  private tmuxProbeTimer: NodeJS.Timeout | null = null
-  private tmuxProbeDelayMs: number
-  private tmuxUnavailableWarned = false
 
   constructor(options: BrokerClientOptions) {
     this.credentials = options.credentials
@@ -181,10 +168,6 @@ export class BrokerClient {
     this.chatSupported = options.chatSupported ?? DEFAULT_CHAT_SUPPORTED
 
     this.reconnectDelay = this.timeouts.reconnectMinMs
-    this.heartbeatIntervalMs = this.timeouts.heartbeatIntervalMs
-    this.onlineTimeoutMs = this.timeouts.onlineTimeoutMs
-    this.maxWsBufferedBytes = this.timeouts.maxWsBufferedBytes
-    this.tmuxProbeDelayMs = this.timeouts.tmuxProbeMinMs
 
     const services = createBrokerServices({
       options,
@@ -199,11 +182,11 @@ export class BrokerClient {
       tmuxManaged: this.tmuxManaged,
       ca: this.ca,
       toolsEnv: this.toolsEnv,
-      maxWsBufferedBytes: this.maxWsBufferedBytes,
+      maxWsBufferedBytes: this.timeouts.maxWsBufferedBytes,
       logger: this.logger,
       random: this.random,
       ...(this.onChatsChanged !== undefined ? { onChatsChanged: this.onChatsChanged } : {}),
-      scheduleTmuxProbe: () => this.scheduleTmuxProbe(),
+      scheduleTmuxProbe: () => this.tmuxProbe.schedule(),
       hasFeature: feature => this.hasFeature(feature),
       getNegotiated: () => this.negotiated,
       getWsBufferedAmount: () => this.ws?.bufferedAmount ?? 0,
@@ -221,6 +204,24 @@ export class BrokerClient {
     this.systemEngines = services.systemEngines
     this.agentConfig = services.agentConfig
     this.chat = services.chat
+
+    this.tmuxProbe = new TmuxProbe({
+      tmux: this.tmux,
+      logger: this.logger,
+      managed: this.tmuxManaged,
+      minDelayMs: this.timeouts.tmuxProbeMinMs,
+      maxDelayMs: this.timeouts.tmuxProbeMaxMs,
+      isStopping: () => this.stopping,
+    })
+    this.heartbeat = new HeartbeatController({
+      intervalMs: this.timeouts.heartbeatIntervalMs,
+      isOpen: () => this.isOpen,
+      isStopping: () => this.stopping,
+      getNegotiated: () => this.negotiated,
+      engines: this.engines,
+      logger: this.logger,
+      sendHeartbeat: body => this.request('heartbeat', body),
+    })
   }
 
   /** 给 agent-host 车道取引擎运行时（引擎未安装/无配置/缺密钥时返回 unavailable）。 */
@@ -312,7 +313,7 @@ export class BrokerClient {
     void this.chat?.start().catch(error => {
       this.logger.warn(`chat manager start failed: ${(error as Error).message}`)
     })
-    if (this.tmuxManaged) void this.probeTmuxServer()
+    if (this.tmuxManaged) void this.tmuxProbe.probe()
     this.connect()
   }
 
@@ -326,8 +327,8 @@ export class BrokerClient {
     this.stopping = true
     this.systemEngines?.stop()
     this.clearReconnectTimer()
-    this.clearHeartbeatTimer()
-    this.clearTmuxProbeTimer()
+    this.heartbeat.clear()
+    this.tmuxProbe.clear()
     this.exec.killAll('broker_offline')
     this.terminal.closeAll('broker_offline')
     this.rejectPending('BROKER_DISCONNECTED', 'broker stopped')
@@ -444,7 +445,22 @@ export class BrokerClient {
 
   private sendHello(ws: WebSocket): void {
     // 启动与每次重连都要按当时的安装状态重新检测工具。
-    void this.buildHelloBody()
+    void collectBrokerHelloBody({
+      negotiated: this.negotiated,
+      version: this.version,
+      hostname: this.hostname,
+      os: this.os,
+      arch: this.arch,
+      home: this.home,
+      toolsEnv: this.toolsEnv,
+      toolsTimeoutMs: this.timeouts.toolsTimeoutMs,
+      tailnetTimeoutMs: this.timeouts.tailnetTimeoutMs,
+      ...(this.toolsDetector !== undefined ? { toolsDetector: this.toolsDetector } : {}),
+      ...(this.tailnetDetector !== undefined ? { tailnetDetector: this.tailnetDetector } : {}),
+      engines: this.engines,
+      pendingUpdateReceipt: this.pendingUpdateReceipt,
+      logger: this.logger,
+    })
       .then(body => {
         if (this.ws !== ws || !this.isOpen) return
         void this.request('hello', body)
@@ -460,56 +476,6 @@ export class BrokerClient {
       .catch((error: unknown) => {
         this.logger.warn(`failed to build hello: ${(error as Error).message}`)
       })
-  }
-
-  private async buildHelloBody(): Promise<BrokerReqBody<'hello'>> {
-    // 首次 hello 前扫描已安装引擎版本；之后安装状态由安装器维护。
-    await this.engines?.scan()
-
-    let tools: DeviceTools
-    try {
-      tools =
-        this.toolsDetector !== undefined
-          ? await this.toolsDetector()
-          : await detectTools({
-              env: this.toolsEnv,
-              timeoutMs: this.timeouts.toolsTimeoutMs,
-            })
-    } catch (error) {
-      this.logger.warn(`tool detection failed: ${(error as Error).message}`)
-      tools = { codex: false, claude: false, opencode: false, agy: false }
-    }
-
-    let tailnet: TailnetInfo | null
-    try {
-      tailnet =
-        this.tailnetDetector !== undefined
-          ? await this.tailnetDetector()
-          : await detectTailnet({
-              env: this.toolsEnv,
-              timeoutMs: this.timeouts.tailnetTimeoutMs,
-            })
-    } catch (error) {
-      this.logger.warn(`tailnet detection failed: ${(error as Error).message}`)
-      tailnet = null
-    }
-
-    return buildBrokerHelloBody(this.negotiated, {
-      protocol: PROTOCOL_VERSION,
-      version: this.version,
-      hostname: this.hostname,
-      os: this.os,
-      arch: this.arch,
-      home: this.home,
-      tools,
-      // chat 能力由 chatSupported + 升级握手协商决定；buildBrokerHelloBody 按协商结果追加。
-      caps: ['fs', 'git'],
-      tailnet,
-      ...(this.pendingUpdateReceipt !== null
-        ? { update: this.pendingUpdateReceipt.receipt }
-        : {}),
-      ...(this.engines !== null ? { engines: this.engines.status() } : {}),
-    })
   }
 
   private onHelloAccepted(response: BrokerResBody<'hello'>): void {
@@ -535,7 +501,7 @@ export class BrokerClient {
     this.logger.info(
       `hello accepted: connGen=${this.connGen} configRev=${this.configRev} version=${this.version}`,
     )
-    this.rescheduleHeartbeat()
+    this.heartbeat.reschedule()
     this.onReady?.({ connGen: this.connGen, configRev: this.configRev })
     this.sendEvent('config.applied', { rev: this.configRev })
     if (this.engines !== null && this.hasFeature('engines.v1')) {
@@ -576,7 +542,7 @@ export class BrokerClient {
   private onConnectionClosed(code: number, reason: string): void {
     this.isOpen = false
     this.negotiated = []
-    this.clearHeartbeatTimer()
+    this.heartbeat.clear()
     this.rejectPending(
       'BROKER_DISCONNECTED',
       `connection closed (${code}${reason.length > 0 ? `: ${reason}` : ''})`,
@@ -636,59 +602,6 @@ export class BrokerClient {
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
-    }
-  }
-
-  /**
-   * 托管模式探测：tmux server 当前是否存活。server 不在时按 1s→30s 退避重试，
-   * 恢复后记一条 info，后续操作正常。探测命令带 -N，绝不自行拉起 server。
-   */
-  private async probeTmuxServer(): Promise<void> {
-    if (!this.tmuxManaged || this.stopping) return
-    let alive: boolean
-    try {
-      alive = await this.tmux.hasServer()
-    } catch (error) {
-      this.logger.warn(`tmux server probe failed: ${(error as Error).message}`)
-      this.scheduleTmuxProbe()
-      return
-    }
-    if (this.stopping) return
-
-    if (!alive) {
-      if (!this.tmuxUnavailableWarned) {
-        this.logger.warn('tmux server is not running; waiting for systemd to restore it')
-        this.tmuxUnavailableWarned = true
-      }
-      this.scheduleTmuxProbe()
-      return
-    }
-
-    if (this.tmuxUnavailableWarned) {
-      this.logger.info('tmux server recovered')
-    }
-    this.tmuxUnavailableWarned = false
-    this.tmuxProbeDelayMs = this.timeouts.tmuxProbeMinMs
-  }
-
-  private scheduleTmuxProbe(): void {
-    if (!this.tmuxManaged || this.stopping || this.tmuxProbeTimer !== null) return
-    const delay = this.tmuxProbeDelayMs
-    this.tmuxProbeDelayMs = Math.min(
-      this.timeouts.tmuxProbeMaxMs,
-      Math.max(this.timeouts.tmuxProbeMinMs, delay * 2),
-    )
-    this.tmuxProbeTimer = setTimeout(() => {
-      this.tmuxProbeTimer = null
-      void this.probeTmuxServer()
-    }, delay)
-    this.tmuxProbeTimer.unref?.()
-  }
-
-  private clearTmuxProbeTimer(): void {
-    if (this.tmuxProbeTimer !== null) {
-      clearTimeout(this.tmuxProbeTimer)
-      this.tmuxProbeTimer = null
     }
   }
 
@@ -806,7 +719,7 @@ export class BrokerClient {
         this.configRev = rev
         this.configParams = { ...this.configParams, ...params }
         this.applyConfig()
-        this.rescheduleHeartbeat()
+        this.heartbeat.reschedule()
         this.sendEvent('config.applied', { rev })
       },
       sendEvent: (op, body) => this.sendEvent(op, body),
@@ -816,54 +729,10 @@ export class BrokerClient {
   private applyConfig(): void {
     const params = this.configParams
     if (params.heartbeatIntervalMs !== undefined) {
-      this.heartbeatIntervalMs = params.heartbeatIntervalMs
-    }
-    if (params.onlineTimeoutMs !== undefined) {
-      this.onlineTimeoutMs = params.onlineTimeoutMs
+      this.heartbeat.setIntervalMs(params.heartbeatIntervalMs)
     }
     if (params.maxWsBufferedBytes !== undefined) {
-      this.maxWsBufferedBytes = params.maxWsBufferedBytes
       this.terminal.setMaxBufferedBytes(params.maxWsBufferedBytes)
-    }
-  }
-
-  private rescheduleHeartbeat(): void {
-    this.clearHeartbeatTimer()
-    if (!this.isOpen || this.stopping) return
-    this.heartbeatTimer = setTimeout(() => {
-      this.heartbeatTimer = null
-      void this.heartbeatTick()
-    }, this.heartbeatIntervalMs)
-  }
-
-  private async heartbeatTick(): Promise<void> {
-    if (!this.isOpen || this.stopping) return
-    if (this.heartbeatInFlight) {
-      this.rescheduleHeartbeat()
-      return
-    }
-    this.heartbeatInFlight = true
-    try {
-      const metrics = await collectMetrics()
-      await this.request(
-        'heartbeat',
-        buildBrokerHeartbeatBody(this.negotiated, {
-          metrics,
-          ...(this.engines !== null ? { engines: this.engines.status() } : {}),
-        }),
-      )
-    } catch (error) {
-      this.logger.warn(`heartbeat failed: ${(error as Error).message}`)
-    } finally {
-      this.heartbeatInFlight = false
-      this.rescheduleHeartbeat()
-    }
-  }
-
-  private clearHeartbeatTimer(): void {
-    if (this.heartbeatTimer !== null) {
-      clearTimeout(this.heartbeatTimer)
-      this.heartbeatTimer = null
     }
   }
 

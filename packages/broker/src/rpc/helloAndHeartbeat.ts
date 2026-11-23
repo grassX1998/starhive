@@ -1,0 +1,146 @@
+import {
+  PROTOCOL_VERSION,
+  buildBrokerHeartbeatBody,
+  buildBrokerHelloBody,
+  type BrokerFeature,
+  type BrokerReqBody,
+  type DeviceTools,
+  type TailnetInfo,
+} from '@starhive/protocol'
+
+import type { EngineManager } from '../engines/index.js'
+import type { Logger } from '../log.js'
+import { collectMetrics } from '../metrics.js'
+import { detectTailnet } from '../tailnet.js'
+import { detectTools } from '../tools.js'
+import type { PendingUpdateReceipt } from '../update-receipt.js'
+
+export interface HelloPayloadOptions {
+  negotiated: readonly BrokerFeature[]
+  version: string
+  hostname: string
+  os: string
+  arch: string
+  home: string
+  toolsEnv: NodeJS.ProcessEnv
+  toolsTimeoutMs: number
+  tailnetTimeoutMs: number
+  toolsDetector?: () => Promise<DeviceTools>
+  tailnetDetector?: () => Promise<TailnetInfo | null>
+  engines: EngineManager | null
+  pendingUpdateReceipt: PendingUpdateReceipt | null
+  logger: Logger
+}
+
+export async function collectBrokerHelloBody(
+  opts: HelloPayloadOptions,
+): Promise<BrokerReqBody<'hello'>> {
+  // 首次 hello 前扫描已安装引擎版本；之后安装状态由安装器维护。
+  await opts.engines?.scan()
+
+  let tools: DeviceTools
+  try {
+    tools =
+      opts.toolsDetector !== undefined
+        ? await opts.toolsDetector()
+        : await detectTools({
+            env: opts.toolsEnv,
+            timeoutMs: opts.toolsTimeoutMs,
+          })
+  } catch (error) {
+    opts.logger.warn(`tool detection failed: ${(error as Error).message}`)
+    tools = { codex: false, claude: false, opencode: false, agy: false }
+  }
+
+  let tailnet: TailnetInfo | null
+  try {
+    tailnet =
+      opts.tailnetDetector !== undefined
+        ? await opts.tailnetDetector()
+        : await detectTailnet({
+            env: opts.toolsEnv,
+            timeoutMs: opts.tailnetTimeoutMs,
+          })
+  } catch (error) {
+    opts.logger.warn(`tailnet detection failed: ${(error as Error).message}`)
+    tailnet = null
+  }
+
+  return buildBrokerHelloBody(opts.negotiated, {
+    protocol: PROTOCOL_VERSION,
+    version: opts.version,
+    hostname: opts.hostname,
+    os: opts.os,
+    arch: opts.arch,
+    home: opts.home,
+    tools,
+    // chat 能力由 chatSupported + 升级握手协商决定；buildBrokerHelloBody 按协商结果追加。
+    caps: ['fs', 'git'],
+    tailnet,
+    ...(opts.pendingUpdateReceipt !== null ? { update: opts.pendingUpdateReceipt.receipt } : {}),
+    ...(opts.engines !== null ? { engines: opts.engines.status() } : {}),
+  })
+}
+
+export interface HeartbeatControllerDeps {
+  intervalMs: number
+  isOpen: () => boolean
+  isStopping: () => boolean
+  getNegotiated: () => readonly BrokerFeature[]
+  engines: EngineManager | null
+  logger: Logger
+  sendHeartbeat: (body: BrokerReqBody<'heartbeat'>) => Promise<unknown>
+}
+
+export class HeartbeatController {
+  private timer: NodeJS.Timeout | null = null
+  private inFlight = false
+  private intervalMs: number
+
+  constructor(private readonly deps: HeartbeatControllerDeps) {
+    this.intervalMs = deps.intervalMs
+  }
+
+  setIntervalMs(intervalMs: number): void {
+    this.intervalMs = intervalMs
+  }
+
+  reschedule(): void {
+    this.clear()
+    if (!this.deps.isOpen() || this.deps.isStopping()) return
+    this.timer = setTimeout(() => {
+      this.timer = null
+      void this.tick()
+    }, this.intervalMs)
+  }
+
+  clear(): void {
+    if (this.timer !== null) {
+      clearTimeout(this.timer)
+      this.timer = null
+    }
+  }
+
+  private async tick(): Promise<void> {
+    if (!this.deps.isOpen() || this.deps.isStopping()) return
+    if (this.inFlight) {
+      this.reschedule()
+      return
+    }
+    this.inFlight = true
+    try {
+      const metrics = await collectMetrics()
+      await this.deps.sendHeartbeat(
+        buildBrokerHeartbeatBody(this.deps.getNegotiated(), {
+          metrics,
+          ...(this.deps.engines !== null ? { engines: this.deps.engines.status() } : {}),
+        }),
+      )
+    } catch (error) {
+      this.deps.logger.warn(`heartbeat failed: ${(error as Error).message}`)
+    } finally {
+      this.inFlight = false
+      this.reschedule()
+    }
+  }
+}
