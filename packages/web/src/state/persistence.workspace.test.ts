@@ -84,7 +84,7 @@ describe('v2 现场：按项目分键', () => {
       activeShell: null,
       activeChatId: 'chat-1',
     })
-    expect(readWorkspace(KEY_A)?.layout.chatWidth).toBe(360)
+    expect(readWorkspace(KEY_A)?.layout.chatWidth).toBe(520)
     expect(readWorkspace(KEY_A)?.layout.treeWidth).toBe(360)
 
     window.localStorage.setItem(workspaceStorageKey(KEY_A), '{not json')
