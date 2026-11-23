@@ -10,12 +10,12 @@ import type {
 } from '@starhive/protocol'
 
 import type { GatewayInfoResponse } from '../api/types'
+import type { ConnectionState, TabStatus } from '../conn/types'
 import { execExitStatus } from '../copy'
 import { terminalKey } from './terminalKey'
 
+export type { ConnectionState, TabStatus }
 export type AuthState = 'checking' | 'login' | 'authed'
-export type ConnectionState = 'idle' | 'connecting' | 'open' | 'reconnecting'
-export type TabStatus = 'connecting' | 'ok' | 'reconnecting' | 'offline' | 'slow' | 'gone' | 'error'
 
 export interface TerminalTab {
   /** 判别字段：终端标签（会话在设备上持续运行）。 */
