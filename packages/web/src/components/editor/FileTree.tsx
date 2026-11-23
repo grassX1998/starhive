@@ -4,31 +4,15 @@ import { useRef, useState } from 'react'
 import type { FsEntry } from '../../conn/UiConnection'
 import { FILE_TREE_UI, gitChangeMark } from '../../copy'
 import { Icon } from '../../icons'
+import { joinRemotePath, remoteBasename, remoteDirname } from './editorTypes'
+
+export { joinRemotePath, remoteBasename, remoteDirname }
 
 /** 与 VS Code 默认 `files.exclude` 一致：版本库元数据与系统杂项不进文件树。 */
 const HIDDEN_ENTRY_NAMES = new Set(['.git', '.svn', '.hg', 'CVS', '.DS_Store', 'Thumbs.db'])
 
 export function visibleEntries(entries: FsEntry[]): FsEntry[] {
   return entries.filter(entry => !HIDDEN_ENTRY_NAMES.has(entry.name))
-}
-
-export function joinRemotePath(base: string, name: string): string {
-  if (name.startsWith('/')) return name
-  if (base.endsWith('/')) return `${base}${name}`
-  return `${base}/${name}`
-}
-
-export function remoteBasename(path: string): string {
-  const trimmed = path.replace(/\/+$/, '')
-  const name = trimmed.split('/').pop()
-  return name === undefined || name === '' ? path : name
-}
-
-export function remoteDirname(path: string): string {
-  const trimmed = path.replace(/\/+$/, '')
-  const index = trimmed.lastIndexOf('/')
-  if (index <= 0) return '/'
-  return trimmed.slice(0, index)
 }
 
 export interface FileTreeProps {

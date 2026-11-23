@@ -12,7 +12,16 @@ import {
 import { Icon } from '../../icons'
 import { isMac } from '../../hooks/useHotkeys'
 import { Modal } from '../Modal'
+import {
+  isFileDirty,
+  type DiffDoc,
+  type FileConflict,
+  type FileDoc,
+  type OpenDoc,
+} from './editorTypes'
 import type { MonacoSelection } from './MonacoPane'
+
+export { isFileDirty, type DiffDoc, type FileConflict, type FileDoc, type OpenDoc }
 
 const MAX_ATTACHMENT_TEXT = 192 * 1024
 const MAX_ATTACHMENT_TOTAL = 192 * 1024
@@ -20,46 +29,6 @@ const MAX_ATTACHMENT_TOTAL = 192 * 1024
 const MonacoPane = lazy(() => import('./MonacoPane'))
 
 const SAVE_KEY = isMac() ? '⌘S' : 'Ctrl+S'
-
-export interface FileConflict {
-  remoteContent: string
-  remoteSha256: string | null
-}
-
-export interface FileDoc {
-  kind: 'file'
-  id: string
-  path: string
-  name: string
-  content: string
-  savedContent: string
-  baseSha256: string | null
-  readOnly: boolean
-  /** 只读说明（大文件/二进制）。 */
-  readOnlyReason?: string
-  /** 现场恢复时暂态失败：保留标签，再次打开会重试读取。 */
-  pendingRead?: boolean
-  externalChanged: boolean
-  conflict?: FileConflict
-}
-
-export interface DiffDoc {
-  kind: 'diff'
-  id: string
-  path: string
-  name: string
-  baseContent: string
-  modifiedContent: string
-  mode: 'inline' | 'side'
-  /** 冲突对比会额外给出解决按钮。 */
-  conflict?: boolean
-}
-
-export type OpenDoc = FileDoc | DiffDoc
-
-export function isFileDirty(doc: OpenDoc): boolean {
-  return doc.kind === 'file' && !doc.readOnly && doc.content !== doc.savedContent
-}
 
 export interface EditorAreaProps {
   rootPath: string
