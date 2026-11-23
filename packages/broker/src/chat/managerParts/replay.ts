@@ -1,0 +1,213 @@
+import { stat } from 'node:fs/promises'
+
+import {
+  defaultChatModeFor,
+  isChatModeFor,
+  type ChatStreamEvent,
+  type ChatSummary,
+} from '@starhive/protocol'
+
+import type { Logger } from '../../log.js'
+import {
+  HISTORY_PAGE_DEFAULT_BYTES,
+  HISTORY_PAGE_DEFAULT_TURNS,
+  buildChatSnapshot,
+  buildChatSummary,
+  chatLogSize,
+  chatPaths,
+  loadChatState,
+  readChatLogPage,
+  unsupportedEventGap,
+  type ChatLogReadResult,
+  type ChatMeta,
+} from '../log.js'
+import type { ChatHostOp, ChatReplayEvent, ChatSnapshotInput, ChatSnapshotResult } from '../wire.js'
+import type { CachedListSummary, ChatRuntime } from './types.js'
+
+export async function listSummarySignature(root: string, meta: ChatMeta): Promise<string> {
+  const paths = chatPaths(root, meta.chatId)
+  const [eventsInfo, snapshotInfo] = await Promise.all([
+    stat(paths.eventsPath).catch(() => null),
+    stat(paths.snapshotPath).catch(() => null),
+  ])
+  const ev = eventsInfo === null ? '-' : `${eventsInfo.size}:${Math.trunc(eventsInfo.mtimeMs)}`
+  const sn =
+    snapshotInfo === null ? '-' : `${snapshotInfo.size}:${Math.trunc(snapshotInfo.mtimeMs)}`
+  return `${meta.updatedAt}|${meta.baseSeq}|${meta.mode}|${meta.closedAt ?? ''}|${ev}|${sn}`
+}
+
+export function buildSummaryFromCached(
+  meta: ChatMeta,
+  cached: CachedListSummary,
+  hostAlive: boolean,
+): ChatSummary {
+  const turnState = !hostAlive && meta.closedAt === undefined ? 'unknown' : cached.turnState
+  const mode = isChatModeFor(meta.engine, cached.mode)
+    ? cached.mode
+    : isChatModeFor(meta.engine, meta.mode)
+      ? meta.mode
+      : defaultChatModeFor(meta.engine)
+  const summary: ChatSummary = {
+    chatId: meta.chatId,
+    engine: meta.engine,
+    cwd: meta.cwd,
+    mode,
+    turnState,
+    pendingApprovals: cached.pendingApprovals,
+    createdAt: meta.createdAt,
+    updatedAt: meta.updatedAt,
+    lastSeq: cached.lastSeq,
+  }
+  if (meta.title !== undefined) summary.title = meta.title
+  if (meta.engineVersion !== undefined) summary.engineVersion = meta.engineVersion
+  if (meta.closedAt !== undefined) summary.closedAt = meta.closedAt
+  if (meta.archived !== undefined) summary.archived = meta.archived
+  return summary
+}
+
+/** 从日志读取回放帧：顺带把未来格式事件投影为同 seq 的 gap。 */
+export function eventsFromLog(
+  log: Pick<ChatLogReadResult, 'events' | 'unknownSeqs'>,
+  fromSeq: number,
+  replayTo: number,
+): ChatReplayEvent[] {
+  const frames: ChatReplayEvent[] = []
+  for (const entry of log.events) {
+    if (entry.seq > fromSeq && entry.seq <= replayTo) frames.push(entry)
+  }
+  for (const seq of log.unknownSeqs) {
+    if (seq > fromSeq && seq <= replayTo) frames.push({ seq, event: unsupportedEventGap(seq) })
+  }
+  frames.sort((left, right) => left.seq - right.seq)
+  return frames
+}
+
+async function normalizeLegacyHostSnapshot(
+  root: string,
+  meta: ChatMeta,
+  fromSeq: number,
+  result: ChatSnapshotResult,
+): Promise<ChatSnapshotResult> {
+  if (result.events !== undefined) return result
+  if (result.snapshot !== undefined) {
+    return { ...result, snapshot: { ...result.snapshot, baseSeq: result.replayTo } }
+  }
+  const loaded = await loadChatState(root, meta)
+  return { ...result, events: eventsFromLog(loaded.log, fromSeq, result.replayTo) }
+}
+
+/**
+ * 捕获回放数据与屏障。返回的快照/尾部事件在订阅回执前已经确定；
+ * scheduleReplay 只按序发送，不再读盘——host 在这之后压缩也不会造成缺帧。
+ */
+export async function collectSnapshot(
+  deps: {
+    root: string
+    logger: Logger
+    requestHost: (runtime: ChatRuntime, op: ChatHostOp, body: unknown) => Promise<unknown>
+  },
+  runtime: ChatRuntime,
+  meta: ChatMeta,
+  fromSeq: number,
+): Promise<ChatSnapshotResult> {
+  if (runtime.connected) {
+    try {
+      const input: ChatSnapshotInput = { fromSeq }
+      const result = (await deps.requestHost(runtime, 'snapshot', input)) as ChatSnapshotResult
+      return await normalizeLegacyHostSnapshot(deps.root, meta, fromSeq, result)
+    } catch (error) {
+      deps.logger.warn(`host snapshot failed, falling back to log: ${(error as Error).message}`)
+    }
+  }
+  const loaded = await loadChatState(deps.root, meta)
+  const state = loaded.state
+  const summary = buildChatSummary(meta, state, { hostAlive: false })
+  const replayTo = state.lastSeq
+  if (fromSeq < loaded.baseSeq) {
+    const stored =
+      loaded.base.snapshot !== null && loaded.base.snapshot.baseSeq >= meta.baseSeq
+        ? loaded.base.snapshot
+        : null
+    const snapshot = stored ?? buildChatSnapshot(meta, state, { baseSeq: state.lastSeq })
+    return {
+      summary,
+      replayTo,
+      snapshot,
+      events: eventsFromLog(loaded.log, snapshot.baseSeq, replayTo),
+    }
+  }
+  if (fromSeq === 0) {
+    const size = await chatLogSize(deps.root, meta.chatId)
+    if (size > HISTORY_PAGE_DEFAULT_BYTES) {
+      const page = await readChatLogPage(deps.root, meta.chatId, {
+        beforeSeq: replayTo + 1,
+        minSeq: meta.baseSeq + 1,
+        maxTurns: HISTORY_PAGE_DEFAULT_TURNS,
+        maxBytes: HISTORY_PAGE_DEFAULT_BYTES,
+      })
+      const events: ChatReplayEvent[] = [
+        ...page.events,
+        ...page.unknownSeqs.map(seq => ({ seq, event: unsupportedEventGap(seq) })),
+      ]
+      events.sort((left, right) => left.seq - right.seq)
+      if (page.hasMore && page.oldestSeq !== undefined && page.oldestSeq > meta.baseSeq + 1) {
+        return {
+          summary,
+          replayTo,
+          snapshot: buildChatSnapshot(meta, state, {
+            baseSeq: page.oldestSeq - 1,
+            omitMessages: true,
+          }),
+          events,
+        }
+      }
+      return { summary, replayTo, events }
+    }
+  }
+  return { summary, replayTo, events: eventsFromLog(loaded.log, fromSeq, replayTo) }
+}
+
+/** 把捕获结果展开成不可变帧列表：快照在前，尾部事件按 seq 升序。 */
+export function replayFrames(fromSeq: number, result: ChatSnapshotResult): ChatReplayEvent[] {
+  const frames: ChatReplayEvent[] = []
+  const snapshot = result.snapshot
+  if (snapshot !== undefined) frames.push({ seq: snapshot.baseSeq, event: snapshot })
+  const covered = snapshot === undefined ? fromSeq : Math.max(fromSeq, snapshot.baseSeq)
+  for (const entry of result.events ?? []) {
+    if (entry.seq > covered && entry.seq <= result.replayTo) frames.push(entry)
+  }
+  frames.sort((left, right) => left.seq - right.seq)
+  return frames
+}
+
+export function flushLiveBuffer(
+  runtime: ChatRuntime,
+  emit: (chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string) => void,
+): void {
+  const buffered = runtime.liveBuffer
+  runtime.liveBuffer = []
+  for (const entry of buffered) {
+    emit(runtime.chatId, entry.seq, entry.event)
+  }
+}
+
+export function scheduleReplay(
+  runtime: ChatRuntime,
+  subscriptionId: string,
+  frames: readonly ChatReplayEvent[],
+  replayTo: number,
+  emit: (chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string) => void,
+): void {
+  runtime.replayDepth += 1
+  setTimeout(() => {
+    try {
+      for (const frame of frames) {
+        emit(runtime.chatId, frame.seq, frame.event, subscriptionId)
+      }
+      runtime.maxReplayTo = Math.max(runtime.maxReplayTo, replayTo)
+    } finally {
+      runtime.replayDepth = Math.max(0, runtime.replayDepth - 1)
+      if (runtime.replayDepth === 0) flushLiveBuffer(runtime, emit)
+    }
+  }, 0)
+}
