@@ -152,70 +152,6 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
 
   return (
     <section className="editor-area" aria-label={EDITOR_UI.areaLabel}>
-      <div className="ed-subtabs" role="tablist" aria-label={EDITOR_UI.openFiles}>
-        {props.treeHidden === true && props.onShowTree !== undefined ? (
-          <button
-            type="button"
-            className="ib tree-btn"
-            title={EDITOR_UI.showTree}
-            aria-label={EDITOR_UI.showTree}
-            onClick={props.onShowTree}
-          >
-            <Icon name="folder" />
-          </button>
-        ) : null}
-        {props.docs.map(item => {
-          const active = item.id === props.activeDocId
-          const itemDirty = isFileDirty(item)
-          return (
-            <div
-              key={item.id}
-              className={`ed-subtab${active ? ' on' : ''}`}
-              role="tab"
-              aria-selected={active}
-              tabIndex={0}
-              title={item.path}
-              onClick={() => props.onActivateDoc(item.id)}
-              onKeyDown={event => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault()
-                  props.onActivateDoc(item.id)
-                }
-              }}
-            >
-              <Icon name={item.kind === 'diff' ? 'diff' : item.imageUrl !== undefined ? 'image' : 'file'} />
-              <span className="t">{item.name}</span>
-              {item.kind === 'diff' ? <span className="badge">{EDITOR_UI.diffBadge}</span> : null}
-              {itemDirty ? <span className="dirty-dot" title={EDITOR_UI.unsavedMark} aria-label={EDITOR_UI.unsavedMark} /> : null}
-              <button
-                type="button"
-                className="ib x"
-                title={`${EDITOR_UI.close} ${item.name}`}
-                aria-label={`${EDITOR_UI.close} ${item.name}`}
-                onClick={event => {
-                  event.stopPropagation()
-                  requestClose(item)
-                }}
-              >
-                <Icon name="x" />
-              </button>
-            </div>
-          )
-        })}
-        <span className="grow" />
-        <button
-          type="button"
-          className={`btn sm${doc?.kind === 'file' && isFileDirty(doc) ? ' pri' : ''}`}
-          disabled={doc?.kind !== 'file' || !isFileDirty(doc) || !props.connectionOpen || !props.canWrite || saving}
-          title={props.connectionOpen ? `${EDITOR_UI.save}（${SAVE_KEY}）` : EDITOR_OFFLINE_SAVE_TEXT}
-          onClick={() => void save()}
-        >
-          <Icon name={saving ? 'refresh' : 'save'} />
-          {EDITOR_UI.save}
-          <kbd>{SAVE_KEY}</kbd>
-        </button>
-      </div>
-
       <div className="ed-pathbar">
         <span className="crumbs" title={doc?.path}>
           {doc === undefined
@@ -227,26 +163,36 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
                 </span>
               ))}
         </span>
+        {doc?.kind === 'file' && isFileDirty(doc) ? (
+          <span
+            className="dirty-dot"
+            title={EDITOR_UI.unsavedMark}
+            aria-label={EDITOR_UI.unsavedMark}
+          />
+        ) : null}
         {isExternal ? <span className="ed-ext-badge">{EDITOR_UI.externalBadge}</span> : null}
         {doc?.kind === 'diff' ? (
-          <span className="diff-toggle" role="group" aria-label={EDITOR_UI.diffMode}>
-            <button
-              type="button"
-              className={`btn sm${doc.mode === 'inline' ? ' on' : ''}`}
-              aria-pressed={doc.mode === 'inline'}
-              onClick={() => props.onToggleDiffMode(doc.id)}
-            >
-              {EDITOR_UI.inlineDiff}
-            </button>
-            <button
-              type="button"
-              className={`btn sm${doc.mode === 'side' ? ' on' : ''}`}
-              aria-pressed={doc.mode === 'side'}
-              onClick={() => props.onToggleDiffMode(doc.id)}
-            >
-              {EDITOR_UI.sideDiff}
-            </button>
-          </span>
+          <>
+            <span className="diff-badge">{EDITOR_UI.diffBadge}</span>
+            <span className="diff-toggle" role="group" aria-label={EDITOR_UI.diffMode}>
+              <button
+                type="button"
+                className={`btn sm${doc.mode === 'inline' ? ' on' : ''}`}
+                aria-pressed={doc.mode === 'inline'}
+                onClick={() => props.onToggleDiffMode(doc.id)}
+              >
+                {EDITOR_UI.inlineDiff}
+              </button>
+              <button
+                type="button"
+                className={`btn sm${doc.mode === 'side' ? ' on' : ''}`}
+                aria-pressed={doc.mode === 'side'}
+                onClick={() => props.onToggleDiffMode(doc.id)}
+              >
+                {EDITOR_UI.sideDiff}
+              </button>
+            </span>
+          </>
         ) : isMarkdownDoc && props.onToggleViewMode !== undefined ? (
           <span className="diff-toggle" role="group" aria-label={EDITOR_UI.viewMode}>
             <button
@@ -287,15 +233,31 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
         ) : null}
         <span className="grow" />
         {doc?.kind === 'file' && !doc.readOnly ? (
-          <button
-            type="button"
-            className="btn sm"
-            title={EDITOR_UI.referenceHint}
-            onClick={() => props.onReferenceFile(doc)}
-          >
-            <Icon name="copy" />
-            {EDITOR_UI.reference}
-          </button>
+          <>
+            <button
+              type="button"
+              className={`btn sm${isFileDirty(doc) ? ' pri' : ''}`}
+              disabled={!isFileDirty(doc) || !props.connectionOpen || !props.canWrite || saving}
+              title={
+                props.connectionOpen
+                  ? `${EDITOR_UI.save}（${SAVE_KEY}）`
+                  : EDITOR_OFFLINE_SAVE_TEXT
+              }
+              onClick={() => void save()}
+            >
+              <Icon name={saving ? 'refresh' : 'save'} />
+              {EDITOR_UI.save}
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              title={EDITOR_UI.referenceHint}
+              onClick={() => props.onReferenceFile(doc)}
+            >
+              <Icon name="copy" />
+              {EDITOR_UI.reference}
+            </button>
+          </>
         ) : null}
       </div>
 

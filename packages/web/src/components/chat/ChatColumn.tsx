@@ -33,7 +33,8 @@ import {
   ChatEmptyPicker,
   ChatOldDeviceEmpty,
 } from './ChatColumnViews'
-import { ChatSession } from './ChatSession'
+import type { AgentRuntimeSnapshot } from '../editor/AgentInspectorPanel'
+import { ChatSession, type ChatSessionHandle } from './ChatSession'
 import { SessionStatusIcon } from './SessionStatusIcon'
 import {
   engineState,
@@ -57,6 +58,10 @@ export interface ChatListEntry {
 export interface ChatColumnHandle {
   /** 从编辑器「引用此文件 / 引用选区」加入当前对话的输入区。 */
   attach: (attachment: ChatAttachment) => void
+  /** 从右侧 Agent 状态面板打开子会话下钻抽屉。 */
+  openChildSession: (childRef: string, title: string) => void
+  /** 从右侧 Agent 状态面板定位并展开对应工具卡片。 */
+  focusTool: (toolId: string) => void
 }
 
 export interface ChatColumnProps {
@@ -96,6 +101,8 @@ export interface ChatColumnProps {
   requestAttachment: () => ChatAttachment | null
   /** 已加载的项目文件路径，用于输入区的 @ 提及补全。 */
   listMentionFiles?: () => readonly string[]
+  /** 上报当前活跃对话的 Agent 运行态，驱动右侧 Agent 状态面板与侧栏子任务态。 */
+  onAgentRuntime?: (snapshot: AgentRuntimeSnapshot | null) => void
 }
 
 /**
@@ -118,6 +125,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     const listGen = useRef(0)
     const pendingActive = useRef<string | null>(null)
     const syncedActiveRef = useRef<string | null>(null)
+    const sessionRef = useRef<ChatSessionHandle>(null)
 
     const chatCapable = deviceCapAvailable(props.device, 'chat')
     const online = props.device?.status === 'online'
@@ -253,7 +261,21 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       [props.onPatch],
     )
 
-    useImperativeHandle(ref, () => ({ attach: addAttachment }), [addAttachment])
+    useImperativeHandle(
+      ref,
+      () => ({
+        attach: addAttachment,
+        openChildSession: (childRef, title) => {
+          props.onPatch({ layout: { chatCollapsed: false } })
+          sessionRef.current?.openChildSession(childRef, title)
+        },
+        focusTool: toolId => {
+          props.onPatch({ layout: { chatCollapsed: false } })
+          sessionRef.current?.focusTool(toolId)
+        },
+      }),
+      [addAttachment, props.onPatch],
+    )
 
     const attachFromEditor = useCallback(() => {
       const attachment = props.requestAttachment()
@@ -389,6 +411,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             </div>
           )}
           <ChatSession
+            ref={sessionRef}
             key={`${active.chatId}:${active.engine}`}
             connection={props.connection}
             deviceId={props.deviceId}
@@ -407,6 +430,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             onTitle={title => setTitles(current => ({ ...current, [active.chatId]: title }))}
             onOpenDiff={props.onOpenDiff}
             {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
+            {...(props.onAgentRuntime === undefined ? {} : { onAgentRuntime: props.onAgentRuntime })}
             onOpenEngineSettings={props.onOpenEngineSettings}
             onNotice={props.onNotice}
             mentionFiles={props.listMentionFiles?.() ?? []}

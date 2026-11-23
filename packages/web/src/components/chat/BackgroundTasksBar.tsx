@@ -35,7 +35,7 @@ export function isExplicitBackgroundTool(item: ChatToolItem): boolean {
   }
 }
 
-function isSubagentTool(item: ChatToolItem, v3: boolean): boolean {
+export function isSubagentTool(item: ChatToolItem, v3: boolean): boolean {
   if (item.childRef !== undefined) return true
   const kind = (v3 ? protocolToolKind(item.toolKind) : undefined) ?? inferToolKind(item.name, item.summary)
   return kind === 'agent'

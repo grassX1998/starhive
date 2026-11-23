@@ -113,6 +113,7 @@ export interface ChatViewProps {
   /** chat.v3 第三批：回退文件部分失败的文件路径列表（可在编辑器查看）。 */
   rewindFailedFiles?: readonly string[]
   onDismissRewindFiles?: () => void
+  externalFocusTool?: { toolId: string; seq: number }
   /** chat.v3 第三批：预填输入框文本（分叉/回退恢复原输入）。 */
   prefill?: { seq: number; text: string } | null
   /** chat.v3 第三批：主动触发上下文压缩。 */
@@ -341,6 +342,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
   }, [])
 
   const [focusTarget, setFocusTarget] = useState<{ toolId: string; seq: number } | undefined>(undefined)
+  const externalFocusTool = props.externalFocusTool
 
   const focusTool = useCallback(
     (toolId: string): void => {
@@ -378,6 +380,12 @@ export function ChatView(props: ChatViewProps): ReactNode {
     },
     [displayItems, startIndex, blockStarts, visibleBlocks, totalBlocks],
   )
+
+  useEffect(() => {
+    if (externalFocusTool !== undefined) {
+      focusTool(externalFocusTool.toolId)
+    }
+  }, [externalFocusTool, focusTool])
 
   const handleSend = useCallback(
     (text: string): void => {

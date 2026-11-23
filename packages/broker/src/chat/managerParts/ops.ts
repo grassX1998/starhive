@@ -57,6 +57,7 @@ import {
   isRecord,
   type ChatSetModeInput,
 } from '../wire.js'
+import { countRunningTasks } from '../storage/state-reducer.js'
 import {
   buildSummaryFromCached,
   collectSnapshot,
@@ -160,6 +161,10 @@ export function createChatOpDispatcher(
       let cached = listSummaryCache.get(meta.chatId)
       if (cached === undefined || cached.sig !== sig) {
         const { state } = await loadChatState(root, meta)
+        const { runningSubagents, runningBgTasks } = countRunningTasks(
+          state.runningTools,
+          state.turnState,
+        )
         cached = {
           sig,
           turnState: state.turnState,
@@ -168,6 +173,8 @@ export function createChatOpDispatcher(
             MAX_PENDING_APPROVALS,
             state.pending.size + state.questions.size,
           ),
+          runningSubagents,
+          runningBgTasks,
           lastSeq: state.lastSeq,
         }
         listSummaryCache.set(meta.chatId, cached)

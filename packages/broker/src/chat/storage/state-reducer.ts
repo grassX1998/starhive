@@ -49,6 +49,74 @@ export interface ReconstructedChat {
   unknownFormat: boolean
 }
 
+const EXPLICIT_BG_TOOL_NAMES = new Set(['schedule', 'monitor', 'croncreate'])
+const INTERACTIVE_QUESTION_TOOL_NAMES = new Set([
+  'ask_question',
+  'askuserquestion',
+  'request_user_input',
+])
+const SUBAGENT_TOOL_NAMES = new Set([
+  'task',
+  'agent',
+  'subagent',
+  'invoke_subagent',
+  'dispatch_agent',
+])
+
+export type RunningToolEvent = Extract<ChatStreamEvent, { type: 'tool_call' }>
+
+export function isSubagentToolEvent(event: RunningToolEvent): boolean {
+  if (event.childRef !== undefined) return true
+  if (event.kind === 'agent') return true
+  const lower = event.name.toLowerCase()
+  return SUBAGENT_TOOL_NAMES.has(lower) || lower.includes('subagent')
+}
+
+export function isExplicitBgToolEvent(event: RunningToolEvent): boolean {
+  const lower = event.name.toLowerCase()
+  if (EXPLICIT_BG_TOOL_NAMES.has(lower)) return true
+  const raw = event.input
+  if (raw === undefined || raw.length === 0) return false
+  if (
+    !raw.includes('run_in_background') &&
+    !raw.includes('IsDaemon') &&
+    !raw.includes('"background"')
+  ) {
+    return false
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false
+    const record = parsed as Record<string, unknown>
+    return (
+      record['run_in_background'] === true ||
+      record['IsDaemon'] === true ||
+      record['background'] === true
+    )
+  } catch {
+    return false
+  }
+}
+
+/** 统计当前运行中的子 Agent 与后台任务数量（用于 ChatSummary 驱动左侧四态状态图标）。 */
+export function countRunningTasks(
+  runningTools: ReadonlyMap<string, RunningToolEvent>,
+  turnState: ChatTurnState,
+): { runningSubagents: number; runningBgTasks: number } {
+  let runningSubagents = 0
+  let runningBgTasks = 0
+  for (const tool of runningTools.values()) {
+    if (tool.parentId !== undefined) continue
+    if (INTERACTIVE_QUESTION_TOOL_NAMES.has(tool.name.toLowerCase())) continue
+    if (isSubagentToolEvent(tool)) {
+      runningSubagents += 1
+    } else if (turnState !== 'running' || isExplicitBgToolEvent(tool)) {
+      runningBgTasks += 1
+    }
+  }
+  return { runningSubagents, runningBgTasks }
+}
+
 const TURN_REASONS: readonly ChatTurnReason[] = [
   'rejected',
   'host_restart',

@@ -551,6 +551,10 @@ const chatSummaryObjectSchema = z
     turnState: chatTurnStateSchema,
     /** 当前待审批请求数；界面用于提示，不替代事件流。 */
     pendingApprovals: z.number().int().nonnegative(),
+    /** 当前运行中的子 Agent 数（主回合空闲等待子代理时仍 > 0）；0 时省略。 */
+    runningSubagents: z.number().int().nonnegative().optional(),
+    /** 当前运行中的后台任务数（非子 Agent 的后台命令/定时器）；0 时省略。 */
+    runningBgTasks: z.number().int().nonnegative().optional(),
     /** 引擎版本（锁定的制品版本）；未知时省略。 */
     engineVersion: z.string().min(1).max(64).optional(),
     /** chat.close 后写入；列表默认不返回已关闭对话。 */

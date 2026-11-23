@@ -11,7 +11,7 @@ export interface ProjectFilesTarget {
   rootPath: string
 }
 
-export type LeftPaneView = 'files' | 'scm'
+export type LeftPaneView = 'files' | 'scm' | 'agent'
 
 /**
  * 工作区的可序列化现场：只存描述符，不存正文、冲突、channel 或临时响应式折叠。

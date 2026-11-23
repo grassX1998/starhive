@@ -70,7 +70,7 @@ export function useProjectScene(options: UseProjectSceneOptions): {
     async (scene: ProjectFilesScene | null | undefined): Promise<SceneRestoreResult> => {
       const result: SceneRestoreResult = { opened: 0, pruned: [], retained: [] }
       if (scene === null || scene === undefined) return result
-      setView(scene.view === 'scm' ? 'scm' : 'files')
+      setView(scene.view === 'scm' ? 'scm' : scene.view === 'agent' ? 'agent' : 'files')
       const wanted = [
         ...new Set(scene.openFiles.filter(path => typeof path === 'string' && path !== '')),
       ]

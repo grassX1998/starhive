@@ -5,19 +5,33 @@ import type {
   ChatStreamEvent,
   ChatSummary,
 } from '@starhive/protocol'
-import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 
 import { ConnectionError, type UiConnection } from '../../conn/UiConnection'
-import { CHAT_UI } from '../../copy'
+import { CHAT_UI, KIND_LABEL } from '../../copy'
 import {
   chatReducer,
   chatTitle,
   createChatState,
   type ChatItem,
+  type ChatToolItem,
   type ChatUserItem,
 } from '../../state/chatStore'
+import type { AgentRuntimeSnapshot } from '../editor/AgentInspectorPanel'
+import { isExplicitBackgroundTool, isSubagentTool } from './BackgroundTasksBar'
 import type { CatalogSheetKind, ChangesDiffData } from './CatalogSheet'
 import { ChatView, type ChatCatalogStatus } from './ChatView'
+import { EFFORT_LABEL, GROUPED_EFFORT_LABEL, groupModelCatalog } from './composerUtils'
 import {
   CHILD_LIVE_REFRESH_MS,
   loadChildItems,
@@ -28,6 +42,11 @@ import {
 import { loadChatImagePreview, useChatImages } from './chatImages'
 import type { BlobLoader } from './ToolBlobOutput'
 import { useChatSessionActions } from './useChatSessionActions'
+
+export interface ChatSessionHandle {
+  openChildSession: (childRef: string, title: string) => void
+  focusTool: (toolId: string) => void
+}
 
 export interface ChatSessionProps {
   connection: UiConnection | null
@@ -54,9 +73,13 @@ export interface ChatSessionProps {
   prefill?: { seq: number; text: string } | null
   onPrefill?: (text: string) => void
   onSelectChat?: (chatId: string, restoredInput?: string) => void
+  onAgentRuntime?: (snapshot: AgentRuntimeSnapshot | null) => void
 }
 
-export function ChatSession(props: ChatSessionProps): ReactNode {
+export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(function ChatSession(
+  props,
+  ref,
+): ReactNode {
   const [state, dispatch] = useReducer(
     chatReducer,
     undefined,
@@ -468,6 +491,118 @@ export function ChatSession(props: ChatSessionProps): ReactNode {
     [props.connection, props.deviceId],
   )
 
+  const [externalFocusTool, setExternalFocusTool] = useState<{ toolId: string; seq: number } | undefined>(
+    undefined,
+  )
+  const v3Ready = catalogStatus === 'ready'
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      openChildSession: (targetRef, title) => handleOpenChildSession(targetRef, title),
+      focusTool: toolId => {
+        setChildView(null)
+        setExternalFocusTool(prev => ({ toolId, seq: (prev?.seq ?? 0) + 1 }))
+      },
+    }),
+    [handleOpenChildSession],
+  )
+
+  const runtimeSnapshot = useMemo<AgentRuntimeSnapshot>(() => {
+    const subagents: ChatToolItem[] = []
+    const bgTasks: ChatToolItem[] = []
+    let runningSubagents = 0
+    let runningBgTasks = 0
+    for (const item of state.items) {
+      if (item.kind !== 'tool') continue
+      if (item.parentId !== undefined) continue
+      const lowerName = item.name.toLowerCase()
+      if (
+        lowerName === 'ask_question' ||
+        lowerName === 'askuserquestion' ||
+        lowerName === 'request_user_input'
+      ) {
+        continue
+      }
+      const isRunning = item.status === 'running' || item.status === 'started'
+      if (isSubagentTool(item, v3Ready)) {
+        subagents.push(item)
+        if (isRunning) runningSubagents += 1
+      } else if (isExplicitBackgroundTool(item) || (isRunning && state.turnState !== 'running')) {
+        bgTasks.push(item)
+        if (isRunning) runningBgTasks += 1
+      }
+    }
+    const models = catalog?.models ?? []
+    const { byModelId } = groupModelCatalog(models)
+    const activeModelId = state.model?.model ?? catalog?.current.model
+    const modelMeta = activeModelId === undefined ? undefined : models.find(m => m.id === activeModelId)
+    const grouped = activeModelId === undefined ? undefined : byModelId.get(activeModelId)
+    const modelLabel = grouped?.group.label ?? modelMeta?.label ?? activeModelId
+    const effortRaw = grouped?.effort ?? state.model?.effort ?? state.model?.variant
+    const effortLabel =
+      effortRaw === undefined
+        ? undefined
+        : grouped?.effort !== undefined
+          ? (GROUPED_EFFORT_LABEL[effortRaw] ?? effortRaw)
+          : (EFFORT_LABEL[effortRaw] ?? effortRaw)
+    const title = props.summary.title ?? chatTitle(state) ?? KIND_LABEL[props.engine]
+    const pendingApprovals = state.approvals.filter(a => a.status === 'pending')
+    const pendingQuestionsCount = (state.questions ?? []).filter(q => q.status === 'pending').length
+    const contextLimit = modelMeta?.contextWindow
+    const effectiveRunningSubagents = synced
+      ? runningSubagents
+      : Math.max(runningSubagents, props.summary.runningSubagents ?? 0)
+    const effectiveRunningBgTasks = synced
+      ? runningBgTasks
+      : Math.max(runningBgTasks, props.summary.runningBgTasks ?? 0)
+    return {
+      deviceId: props.deviceId,
+      chatId: props.chatId,
+      engine: props.engine,
+      title,
+      turnState: state.turnState,
+      mode: state.mode ?? props.summary.mode,
+      ...(modelLabel === undefined ? {} : { modelLabel }),
+      ...(effortLabel === undefined ? {} : { effortLabel }),
+      ...(state.usage === undefined ? {} : { usage: state.usage }),
+      ...(contextLimit === undefined ? {} : { contextLimit }),
+      pendingApprovals,
+      pendingQuestionsCount,
+      ...(state.todo === undefined ? {} : { todo: state.todo }),
+      subagents,
+      bgTasks,
+      runningSubagents: effectiveRunningSubagents,
+      runningBgTasks: effectiveRunningBgTasks,
+    }
+  }, [
+    catalog,
+    props.chatId,
+    props.deviceId,
+    props.engine,
+    props.summary.mode,
+    props.summary.runningBgTasks,
+    props.summary.runningSubagents,
+    props.summary.title,
+    state,
+    synced,
+    v3Ready,
+  ])
+
+  const onAgentRuntimeRef = useRef(props.onAgentRuntime)
+  onAgentRuntimeRef.current = props.onAgentRuntime
+
+  useEffect(() => {
+    onAgentRuntimeRef.current?.(runtimeSnapshot)
+  }, [runtimeSnapshot])
+
+  useEffect(
+    () => () => {
+      onAgentRuntimeRef.current?.(null)
+    },
+    [],
+  )
+
   return (
     <ChatView
       state={state}
@@ -475,7 +610,7 @@ export function ChatSession(props: ChatSessionProps): ReactNode {
       deviceOnline={props.deviceOnline}
       synced={synced}
       reconnected={wasDisconnected.current}
-      v3={catalogStatus === 'ready'}
+      v3={v3Ready}
       catalog={catalog}
       catalogStatus={catalogStatus}
       loadBlob={loadBlob}
@@ -492,7 +627,7 @@ export function ChatSession(props: ChatSessionProps): ReactNode {
       onAttach={props.onAttach}
       onRemoveAttachment={props.onRemoveAttachment}
       onSend={actions.send}
-      {...(catalogStatus === 'ready' ? { onSendV3: actions.sendV3 } : {})}
+      {...(v3Ready ? { onSendV3: actions.sendV3 } : {})}
       onInterrupt={actions.interrupt}
       onDecide={actions.decide}
       onAnswer={actions.answerQuestion}
@@ -521,9 +656,10 @@ export function ChatSession(props: ChatSessionProps): ReactNode {
       onSetMode={actions.setMode}
       onOpenDiff={props.onOpenDiff}
       {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
+      {...(externalFocusTool === undefined ? {} : { externalFocusTool })}
       hasMoreHistory={state.historyBeforeSeq !== undefined}
       loadingOlderHistory={loadingOlderHistory}
       onLoadOlderHistory={loadOlderHistory}
     />
   )
-}
+})

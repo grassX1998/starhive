@@ -359,9 +359,32 @@ button.row {
   border-top-color: var(--run);
   animation: s 0.9s linear infinite;
 }
+.sst.subrun {
+  position: relative;
+}
+.sst.subrun .ring {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.7px dashed color-mix(in srgb, var(--subrun) 42%, transparent);
+  border-top: 1.7px solid var(--subrun);
+  border-right: 1.7px solid var(--subrun);
+  animation: s 1.2s linear infinite;
+}
+.sst.subrun .core {
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--subrun);
+}
 .row.prj .spin.muted {
   border-color: color-mix(in srgb, var(--run) 28%, transparent);
   border-top-color: var(--run);
+}
+.row.prj .spin.subrun {
+  border-color: color-mix(in srgb, var(--subrun) 35%, transparent);
+  border-top-color: var(--subrun);
 }
 .sst.wait {
   width: 17px;

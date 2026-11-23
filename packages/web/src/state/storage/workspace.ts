@@ -56,7 +56,12 @@ function parseWorkspace(value: unknown): SerializableWorkspace | undefined {
   return {
     openFiles: parseFiles(value.openFiles),
     activeFile: typeof value.activeFile === 'string' ? value.activeFile : null,
-    treeView: value.treeView === 'changes' ? 'changes' : 'files',
+    treeView:
+      value.treeView === 'changes'
+        ? 'changes'
+        : value.treeView === 'agent'
+          ? 'agent'
+          : 'files',
     layout: clampLayout(
       isRecord(value.layout) ? (value.layout as Partial<WorkspaceLayout>) : {},
     ),

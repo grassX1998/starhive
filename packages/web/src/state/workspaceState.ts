@@ -34,7 +34,7 @@ export type ProjectsSyncState = 'unloaded' | 'loading' | 'ready' | 'unsupported'
 /** 本地游离工作区的保留原因。 */
 export type LocalWorkspaceReason = 'removed' | 'device-offline' | 'device-deleted'
 
-export type TreeView = 'files' | 'changes'
+export type TreeView = 'files' | 'changes' | 'agent'
 
 /** 打开的文件描述符。首版只需要路径，后续可在此扩展 diff 等字段。 */
 export interface WorkspaceFile {
@@ -166,7 +166,9 @@ export function applyWorkspacePatch(base: WorkspaceState, patch: WorkspacePatch)
   }
   if (patch.openFiles !== undefined) next.openFiles = sanitizeFiles(patch.openFiles)
   if (patch.activeFile !== undefined) next.activeFile = patch.activeFile
-  if (patch.treeView === 'files' || patch.treeView === 'changes') next.treeView = patch.treeView
+  if (patch.treeView === 'files' || patch.treeView === 'changes' || patch.treeView === 'agent') {
+    next.treeView = patch.treeView
+  }
   if (patch.layout !== undefined) next.layout = clampLayout({ ...base.layout, ...patch.layout })
   if (patch.hiddenShells !== undefined) next.hiddenShells = sanitizeShells(patch.hiddenShells)
   if (patch.activeShell !== undefined) {

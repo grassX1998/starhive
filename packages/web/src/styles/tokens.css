@@ -18,6 +18,7 @@
   --pri-hover: #2c2c31;
   --on-pri: #fff;
   --run: #2563eb;
+  --subrun: #7c3aed;
   --ok: #1f7a47;
   --okbg: #eef7f1;
   --okbd: #a9d8bd;
@@ -63,6 +64,7 @@ html[data-scheme='dark'] {
   --pri-hover: #fff;
   --on-pri: #1b1b1f;
   --run: #60a5fa;
+  --subrun: #a78bfa;
   --ok: #4fbb7e;
   --okbg: #1d2e24;
   --okbd: #2f5a40;

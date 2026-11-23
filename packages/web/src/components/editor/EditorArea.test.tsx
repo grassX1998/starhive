@@ -1,7 +1,8 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { createRef } from 'react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import type { EditorAreaProps, FileDoc } from './EditorArea'
+import type { EditorAreaHandle, EditorAreaProps, FileDoc } from './EditorArea'
 import { EditorArea } from './EditorArea'
 
 vi.mock('./MonacoPane', () => ({
@@ -64,26 +65,33 @@ describe('EditorArea 三种编辑状态', () => {
     expect(crumbs).toHaveTextContent(/^repo\/src\/a\.ts$/)
   })
 
-  it('有未保存修改时显示保存/还原，并拦截关闭前确认', async () => {
+  it('无顶部文件子标签栏，有未保存修改时在路径条显示保存并拦截关闭前确认', async () => {
+    const ref = createRef<EditorAreaHandle>()
     const props = makeProps({ docs: [makeDoc({ content: 'const a = 2' })] })
-    render(<EditorArea {...props} />)
+    const { container } = render(<EditorArea ref={ref} {...props} />)
 
+    expect(container.querySelector('.ed-subtabs')).toBeNull()
     expect(screen.getByText('有未保存的更改')).toBeInTheDocument()
     const save = screen.getAllByRole('button', { name: /保存/ })[0]
     expect(save).toBeEnabled()
     fireEvent.click(save!)
     expect(props.onSaveDoc).toHaveBeenCalledWith('file:/r/a.ts')
 
-    fireEvent.click(screen.getByRole('button', { name: '关闭 a.ts' }))
+    act(() => {
+      ref.current?.requestCloseActive()
+    })
     expect(await screen.findByRole('dialog', { name: '未保存的更改' })).toBeInTheDocument()
     expect(props.onCloseDoc).not.toHaveBeenCalled()
   })
 
   it('关闭未保存文件时「不保存」才真正关闭', async () => {
+    const ref = createRef<EditorAreaHandle>()
     const props = makeProps({ docs: [makeDoc({ content: 'changed' })] })
-    render(<EditorArea {...props} />)
-    fireEvent.click(screen.getByRole('button', { name: '关闭 a.ts' }))
-    const dialog = await screen.findByRole('dialog', { name: '未保存的更改' })
+    render(<EditorArea ref={ref} {...props} />)
+    act(() => {
+      ref.current?.requestCloseActive()
+    })
+    await screen.findByRole('dialog', { name: '未保存的更改' })
     fireEvent.click(screen.getByRole('button', { name: '不保存' }))
     expect(props.onCloseDoc).toHaveBeenCalledWith('file:/r/a.ts')
   })

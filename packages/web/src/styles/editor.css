@@ -358,20 +358,35 @@ html[data-scheme='dark'] {
 .ed-pathbar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 28px;
-  padding: 0 10px;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
   background: var(--ed-subbar);
   border-bottom: 1px solid var(--ed-line);
   color: var(--ed-muted);
   font: 11.5px var(--mono);
   flex: none;
 }
+.ed-pathbar .dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  flex: none;
+}
+.ed-pathbar .btn.sm {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+  flex: none;
+  white-space: nowrap;
+}
 .crumbs {
   display: flex;
   align-items: center;
   gap: 3px;
-  min-width: 0;
+  flex: 1 1 auto;
+  min-width: 80px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -766,5 +781,320 @@ html[data-scheme='dark'] {
   background: var(--card);
   border-bottom: 1px solid var(--line);
   flex: none;
+}
+
+/* VS Code 风格垂直 Activity Bar + Agent 状态面板 */
+.ed-actbar {
+  width: 40px;
+  flex: none;
+  background: var(--side);
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px 0;
+  gap: 6px;
+}
+.ed-actbtn {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--faint);
+  display: grid;
+  place-items: center;
+}
+.ed-actbtn:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--hover);
+}
+.ed-actbtn.on {
+  color: var(--text);
+  background: var(--sel);
+}
+.ed-actbtn.on::before {
+  content: '';
+  position: absolute;
+  left: -5px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--run);
+}
+.ed-actbtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.ed-actbtn svg.i {
+  width: 16px;
+  height: 16px;
+}
+.ed-act-badge {
+  position: absolute;
+  right: 1px;
+  top: 1px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 99px;
+  background: var(--run);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+}
+.ed-act-dot {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid var(--side);
+}
+.ed-act-dot.running {
+  background: var(--run);
+}
+.ed-act-dot.subrunning {
+  background: var(--subrun);
+}
+.ed-act-dot.waiting {
+  background: var(--warn-dot);
+}
+.ed-side-head {
+  height: 34px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  flex: none;
+}
+
+.agent-insp {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.agent-insp.empty {
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  color: var(--muted);
+  padding: 24px 16px;
+}
+.agent-insp.empty svg.i {
+  width: 24px;
+  height: 24px;
+  opacity: 0.5;
+}
+.ai-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.ai-card-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.03em;
+}
+.ai-state.running {
+  color: var(--run);
+}
+.ai-state.subrunning {
+  color: var(--subrun);
+}
+.ai-state.waiting {
+  color: var(--warn);
+}
+.ai-state.done {
+  color: var(--ok);
+}
+.ai-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--sub);
+  border: 1px solid var(--line);
+  color: var(--text);
+}
+.ai-banner.running {
+  background: color-mix(in srgb, var(--run) 12%, transparent);
+  border-color: color-mix(in srgb, var(--run) 30%, transparent);
+}
+.ai-banner.subrunning {
+  background: color-mix(in srgb, var(--subrun) 12%, transparent);
+  border-color: color-mix(in srgb, var(--subrun) 30%, transparent);
+}
+.ai-banner.waiting {
+  background: var(--warnbg);
+  border-color: var(--warnbd);
+  color: var(--warn-tx);
+}
+.ai-banner .lbl {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.ai-kv span {
+  flex: none;
+}
+.ai-kv b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-weight: 500;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.ai-plan-wait {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--warnbg);
+  color: var(--warn-tx);
+  font-size: 11.5px;
+}
+.ai-pbar {
+  height: 4px;
+  border-radius: 99px;
+  background: var(--line);
+  overflow: hidden;
+}
+.ai-pbar i {
+  display: block;
+  height: 100%;
+  background: var(--ok);
+}
+.ai-todos {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ai-todos li {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text);
+}
+.ai-todos li.completed {
+  color: var(--faint);
+  text-decoration: line-through;
+}
+.ai-todos li.in_progress {
+  font-weight: 550;
+}
+.ai-todo-mark {
+  flex: none;
+  width: 12px;
+  text-align: center;
+  color: var(--muted);
+}
+.ai-todos li.completed .ai-todo-mark {
+  color: var(--ok);
+}
+.ai-todos li.in_progress .ai-todo-mark {
+  color: var(--run);
+}
+.ai-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ai-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 7px;
+  border-radius: 6px;
+  background: var(--sub);
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+.ai-item svg.ok {
+  color: var(--ok);
+  flex: none;
+}
+.ai-item svg.err {
+  color: var(--err);
+  flex: none;
+}
+.ai-item-body {
+  flex: 1;
+  min-width: 0;
+}
+.ai-item-title {
+  font-size: 11.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-item-meta {
+  font-size: 10.5px;
+  color: var(--faint);
+}
+.ai-act {
+  flex: none;
+  border: 0;
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 10.5px;
+  background: color-mix(in srgb, var(--run) 14%, transparent);
+  color: var(--run);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ai-act.sub {
+  background: color-mix(in srgb, var(--subrun) 14%, transparent);
+  color: var(--subrun);
+}
+.ai-act:hover {
+  filter: brightness(1.15);
 }
 
