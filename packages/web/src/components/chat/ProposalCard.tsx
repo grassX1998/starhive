@@ -4,6 +4,7 @@ import { useState, type ReactNode } from 'react'
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { BlobLoader } from './ToolBlobOutput'
+import { editableUnifiedDiffText, parseUnifiedDiff } from './unifiedDiff'
 
 type ApprovalRequest = Extract<ChatStreamEvent, { type: 'approval_req' }>
 
@@ -25,30 +26,6 @@ export interface ProposalCardProps {
   onOpenDiff: (path: string) => void
 }
 
-type DiffKind = 'add' | 'del' | 'same' | 'meta'
-
-interface DiffLine {
-  kind: DiffKind
-  text: string
-}
-
-function classify(line: string): DiffLine {
-  if (line.startsWith('@@') || line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff ')) {
-    return { kind: 'meta', text: line }
-  }
-  if (line.startsWith('+')) return { kind: 'add', text: line.slice(1) }
-  if (line.startsWith('-')) return { kind: 'del', text: line.slice(1) }
-  return { kind: 'same', text: line.startsWith(' ') ? line.slice(1) : line }
-}
-
-/** 编辑后接受：只让用户改新增/保留行；删掉的行不会写回。 */
-function editableText(lines: readonly DiffLine[]): string {
-  return lines
-    .filter(line => line.kind !== 'del' && line.kind !== 'meta')
-    .map(line => line.text)
-    .join('\n')
-}
-
 /**
  * chat.v3 单次提案审阅卡（V4 / 门控 `proposalReview`，编辑后接受另需 `proposalEdit`）。
  * 客户端只回 proposalId；接受前 host 会再比对底稿。
@@ -64,7 +41,7 @@ export function ProposalCard(props: ProposalCardProps): ReactNode {
   const [edited, setEdited] = useState('')
   if (proposal === undefined) return null
 
-  const lines = (fullPatch ?? proposal.preview).split('\n').map(classify)
+  const lines = parseUnifiedDiff(fullPatch ?? proposal.preview)
   const shown = expanded ? lines : lines.slice(0, 12)
   const rest = lines.length - 12
   const canEdit = proposal.editable && props.features.has('proposalEdit')
@@ -90,7 +67,7 @@ export function ProposalCard(props: ProposalCardProps): ReactNode {
   }
 
   const startEdit = (): void => {
-    setEdited(editableText(lines))
+    setEdited(editableUnifiedDiffText(lines))
     setView('edit')
   }
 
