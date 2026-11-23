@@ -192,6 +192,55 @@ button.creason-h:hover {
   max-height: 200px;
   overflow: auto;
 }
+.creason-rounds {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  max-height: 260px;
+}
+.creason-round {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+}
+.creason-round + .creason-round {
+  border-top: 1px dashed var(--line);
+  padding-top: 7px;
+}
+.creason-round-h {
+  font-family: var(--font);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.creason-round-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* 同一工作段（上栏思考汇总 + 下栏工具汇总）：合并成一张双栏卡片。 */
+.cwork {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+}
+.cwork > .creason,
+.cwork > .ctool,
+.cwork > .cdiff {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.cwork > * + * {
+  border-top: 1px solid var(--line);
+}
+.ctool-status.err {
+  color: var(--err);
+}
 
 /* 工具卡：类型标签 / 命令终端 / 读搜分组。 */
 .ckind {

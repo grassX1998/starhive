@@ -1,0 +1,120 @@
+import type { ChatCatalogFeature } from '@starhive/protocol'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+
+import { CHAT_UI } from '../../copy'
+import type { ChatItem, ChatToolItem } from '../../state/chatStore'
+import { MessageList, computeVisualBlockStarts } from './MessageList'
+
+function tool(overrides: Partial<ChatToolItem> = {}): ChatToolItem {
+  return {
+    kind: 'tool',
+    id: 'tool-1',
+    toolId: 'toolu_1',
+    name: 'Read',
+    toolKind: 'read',
+    status: 'succeeded',
+    summary: '读取 a.ts',
+    ...overrides,
+  }
+}
+
+const FEATURES_V3 = new Set<ChatCatalogFeature>(['reasoningEnd', 'subagents', 'toolOutput'])
+
+describe('工作段聚合（思考上栏 + 工具下栏）', () => {
+  it('把两段可见消息之间交错的多轮思考与多种工具调用聚合为上/下两栏，并在正文回复后重新分段', () => {
+    const items: ChatItem[] = [
+      { kind: 'reasoning', id: 'r1', text: '第一轮思路', draft: false, durationMs: 14_000 },
+      tool({ id: 't1', toolId: 't1', name: 'Read', toolKind: 'read', input: '{"file_path":"a.ts"}' }),
+      { kind: 'reasoning', id: 'r2', text: '第二轮深入分析', draft: false, durationMs: 111_000 },
+      tool({ id: 't2', toolId: 't2', name: 'Bash', toolKind: 'shell', input: '{"command":"pnpm test"}', output: 'ok' }),
+      tool({ id: 't3', toolId: 't3', name: 'Read', toolKind: 'read', input: '{"file_path":"b.ts"}' }),
+      tool({ id: 't4', toolId: 't4', name: 'webfetch', toolKind: 'web', input: '{"url":"https://example.com"}' }),
+      tool({
+        id: 't5',
+        toolId: 't5',
+        name: 'mcp__gh__issues',
+        toolKind: 'other',
+        summary: '查询 issue',
+        input: '{"repo":"starhive"}',
+        output: '[]',
+      }),
+      { kind: 'assistant', id: 'a1', text: '第一阶段结论', draft: false },
+      { kind: 'reasoning', id: 'r3', text: '第二阶段思考', draft: false, durationMs: 3_000 },
+      tool({ id: 't6', toolId: 't6', name: 'Read', toolKind: 'read', input: '{"file_path":"c.ts"}' }),
+    ]
+
+    expect(computeVisualBlockStarts(items, true, true, true)).toEqual([0, 7, 8])
+
+    const { container } = render(<MessageList items={items} v3 features={FEATURES_V3} />)
+    expect(container.querySelectorAll('.cwork')).toHaveLength(2)
+
+    // 第一段上栏：2 轮共 125 秒 -> 2 分 5 秒
+    const reasonBtn = screen.getByRole('button', { name: /思考 2 轮 · 共 2 分 5 秒/ })
+    expect(reasonBtn).toBeInTheDocument()
+    fireEvent.click(reasonBtn)
+    expect(screen.getByText('第 1 轮 · 14 秒')).toBeInTheDocument()
+    expect(screen.getByText('第一轮思路')).toBeInTheDocument()
+    expect(screen.getByText('第 2 轮 · 1 分 51 秒')).toBeInTheDocument()
+    expect(screen.getByText('第二轮深入分析')).toBeInTheDocument()
+
+    // 第一段下栏：1 命令 + 2 读取 + 1 网页 + 1 其他工具
+    const expectedTools = CHAT_UI.toolGroupSummary(2, 0, 1, 0, 0, 1, 1)
+    const toolBtn = screen.getByRole('button', { name: new RegExp(expectedTools) })
+    expect(toolBtn).toBeInTheDocument()
+    fireEvent.click(toolBtn)
+    expect(screen.getByText('a.ts')).toBeInTheDocument()
+    expect(screen.getByText('https://example.com')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /查询 issue/ }))
+    expect(screen.getByText('{"repo":"starhive"}')).toBeInTheDocument()
+
+    // 第二段只有 1 轮思考 + 1 条工具，不显示冗余「1 轮」
+    expect(screen.getByText('思考了 3 秒')).toBeInTheDocument()
+    expect(screen.getByText('第一阶段结论')).toBeInTheDocument()
+  })
+
+  it('思考进行中显示当前轮次；失败工具标红计数；运行中命令与子代理独立露出但不切碎聚合', () => {
+    const items: ChatItem[] = [
+      { kind: 'reasoning', id: 'r1', text: '先查日志', draft: false, durationMs: 5_000 },
+      tool({ id: 't1', toolId: 't1', name: 'Read', toolKind: 'read', status: 'failed', summary: '读取 missing.ts' }),
+      tool({
+        id: 'agent-1',
+        toolId: 'agent-1',
+        name: 'Agent',
+        toolKind: 'task',
+        childRef: 'sess:child1',
+        summary: '子代理排查',
+      }),
+      { kind: 'reasoning', id: 'r2', text: '继续分析', draft: true, durationMs: 2_000 },
+      tool({ id: 't2', toolId: 't2', name: 'Read', toolKind: 'read', summary: '读取 ok.ts' }),
+      tool({
+        id: 'cmd-run',
+        toolId: 'cmd-run',
+        name: 'Bash',
+        toolKind: 'shell',
+        status: 'running',
+        summary: '运行命令 pnpm test',
+      }),
+    ]
+
+    const { container } = render(<MessageList items={items} v3 features={FEATURES_V3} />)
+    expect(container.querySelectorAll('.cwork')).toHaveLength(1)
+    expect(screen.getByText(/正在思考（第 2 轮 · 已用 7 秒）/)).toBeInTheDocument()
+    expect(screen.getByText(CHAT_UI.toolGroupFailed(1))).toHaveClass('ctool-status', 'err')
+    // 子代理与运行中命令保留为独立卡片露出
+    expect(container.querySelector('[data-tool-id="agent-1"]')).not.toBeNull()
+    expect(container.querySelector('[data-tool-id="cmd-run"]')).not.toBeNull()
+  })
+
+  it('传入 focusTarget 时自动展开包含目标工具的折叠分组', () => {
+    const items: ChatItem[] = [
+      tool({ id: 't1', toolId: 'tool-a', name: 'Read', toolKind: 'read', input: '{"file_path":"a.ts"}' }),
+      tool({ id: 't2', toolId: 'tool-b', name: 'Read', toolKind: 'read', input: '{"file_path":"b.ts"}' }),
+    ]
+    const { container, rerender } = render(<MessageList items={items} v3 />)
+    expect(container.querySelector('[data-tool-id="tool-b"]')).toBeNull()
+
+    rerender(<MessageList items={items} v3 focusTarget={{ toolId: 'tool-b', seq: 1 }} />)
+    expect(container.querySelector('[data-tool-id="tool-b"]')).not.toBeNull()
+  })
+})
