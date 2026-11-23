@@ -2,12 +2,11 @@ import { hasImageAttachment } from '@starhive/protocol'
 import type {
   ChatApprovalDecision,
   ChatQuestionRequestEvent,
-  ChatSnapshotEventV3,
   ChatStreamEvent,
 } from '@starhive/protocol'
 
-import { CHAT_UI } from '../copy'
 import { coalesceStreamEvents } from './chat/coalesce'
+import { applyMessageEvent, applySnapshotEvent, type ChatItemHelpers } from './chat/snapshot'
 import type {
   ChatAction,
   ChatAnsweredItem,
@@ -16,11 +15,11 @@ import type {
   ChatCompactionItem,
   ChatInit,
   ChatItem,
+  ChatNoticeCode,
   ChatNoticeItem,
   ChatQuestionState,
   ChatState,
   ChatToolItem,
-  ChatUserItem,
 } from './chat/types'
 
 export * from './chat/types'
@@ -58,17 +57,35 @@ function appendNotice(
   state: ChatState,
   tone: ChatNoticeItem['tone'],
   text: string,
+  code?: ChatNoticeCode,
 ): ChatState {
   const last = state.items[state.items.length - 1]
-  if (last !== undefined && last.kind === 'notice' && last.text === text && last.tone === tone) {
+  if (
+    last !== undefined &&
+    last.kind === 'notice' &&
+    last.tone === tone &&
+    last.code === code &&
+    last.text === text
+  ) {
     return state
   }
   const { id, next } = itemId(state, 'notice')
   return {
     ...state,
     nextItemId: next,
-    items: [...state.items, { kind: 'notice', id, tone, text }],
+    items: [
+      ...state.items,
+      { kind: 'notice', id, tone, text, ...(code === undefined ? {} : { code }) },
+    ],
   }
+}
+
+function appendCodedNotice(
+  state: ChatState,
+  tone: ChatNoticeItem['tone'],
+  code: ChatNoticeCode,
+): ChatState {
+  return appendNotice(state, tone, '', code)
 }
 
 function pushItem(state: ChatState, item: ChatItem, next: number): ChatState {
@@ -298,165 +315,25 @@ function finalizeDrafts(state: ChatState): ChatState {
   return changed ? { ...state, items } : state
 }
 
+const itemHelpers: ChatItemHelpers = {
+  itemId,
+  pushItem,
+  finalizeReasoningDrafts,
+  appendCodedNotice,
+}
+
 function applyMessage(
   rawState: ChatState,
   event: Extract<ChatStreamEvent, { type: 'message' }>,
 ): ChatState {
-  const state = finalizeReasoningDrafts(rawState)
-  const message = event.message
-  if (message.role === 'user') {
-    let matchIndex = -1
-    for (let cursor = state.items.length - 1; cursor >= 0; cursor -= 1) {
-      const item = state.items[cursor]
-      if (item?.kind !== 'user') continue
-      const sameId = message.id !== undefined && message.id !== '' && item.id === message.id
-      const sameClientMsg =
-        message.clientMessageId !== undefined && item.clientMessageId === message.clientMessageId
-      if (sameId || sameClientMsg) {
-        matchIndex = cursor
-        break
-      }
-    }
-    if (matchIndex < 0) {
-      for (let cursor = state.items.length - 1; cursor >= 0; cursor -= 1) {
-        const item = state.items[cursor]
-        if (item === undefined) continue
-        if (
-          item.kind === 'user' &&
-          item.optimistic === true &&
-          message.clientMessageId === undefined &&
-          item.text === message.text
-        ) {
-          matchIndex = cursor
-          break
-        }
-        if (item.kind === 'user' || item.kind === 'assistant') break
-      }
-    }
-    if (matchIndex >= 0) {
-      const item = state.items[matchIndex] as ChatUserItem
-      const items = [...state.items]
-      const updated: ChatUserItem = {
-        ...item,
-        id: message.id || item.id,
-        at: message.at,
-        optimistic: false,
-        ...(message.clientMessageId === undefined
-          ? {}
-          : { clientMessageId: message.clientMessageId }),
-        ...(message.attachments === undefined ? {} : { attachments: message.attachments }),
-      }
-      if (message.actions !== undefined) {
-        updated.actions = message.actions
-      } else {
-        delete updated.actions
-      }
-      items[matchIndex] = updated
-      return { ...state, items }
-    }
-    const { id, next } = itemId(state, 'user')
-    const item: ChatUserItem = {
-      kind: 'user',
-      id: message.id || id,
-      text: message.text,
-      at: message.at,
-      ...(message.clientMessageId === undefined ? {} : { clientMessageId: message.clientMessageId }),
-      ...(message.attachments === undefined ? {} : { attachments: message.attachments }),
-      ...(message.actions === undefined ? {} : { actions: message.actions }),
-    }
-    return pushItem(state, item, next)
-  }
-
-  // assistant message 是本轮最终全文：替换之前累积的 text_delta 草稿。
-  for (let cursor = state.items.length - 1; cursor >= 0; cursor -= 1) {
-    const item = state.items[cursor]
-    if (item === undefined) continue
-    if (item.kind === 'assistant' && item.draft) {
-      const items = [...state.items]
-      items[cursor] = { ...item, text: message.text, draft: false }
-      return { ...state, items }
-    }
-    if (item.kind === 'user') break
-  }
-  const { id, next } = itemId(state, 'assistant')
-  return pushItem(state, { kind: 'assistant', id, text: message.text, draft: false }, next)
+  return applyMessageEvent(rawState, event, itemHelpers)
 }
 
 function applySnapshot(
   state: ChatState,
   event: Extract<ChatStreamEvent, { type: 'snapshot' }>,
 ): ChatState {
-  let nextItemId = 1
-  const items: ChatItem[] = []
-  for (const message of event.messages) {
-    const attachments =
-      message.attachments === undefined ? {} : { attachments: message.attachments }
-    if (message.role === 'user') {
-      items.push({
-        kind: 'user',
-        id: message.id || `user-${nextItemId}`,
-        text: message.text,
-        at: message.at,
-        ...(message.clientMessageId === undefined ? {} : { clientMessageId: message.clientMessageId }),
-        ...(message.actions === undefined ? {} : { actions: message.actions }),
-        ...attachments,
-      })
-    } else {
-      items.push({
-        kind: 'assistant',
-        id: message.id || `assistant-${nextItemId}`,
-        text: message.text,
-        draft: false,
-      })
-    }
-    nextItemId += 1
-  }
-  if (event.draft !== undefined && event.draft.text !== '') {
-    items.push({
-      kind: 'assistant',
-      id: `assistant-${nextItemId}`,
-      text: event.draft.text,
-      draft: true,
-    })
-    nextItemId += 1
-  }
-
-  // v3 快照携带 todo/usage/model/queue/questions/revert；v2 快照没有这些字段，按全量状态清空。
-  const v3 = event as typeof event &
-    Partial<Pick<ChatSnapshotEventV3, 'todo' | 'usage' | 'model' | 'questions' | 'queue' | 'revert'>>
-  // 已回答记录是本地摘要，快照不携带；重连时保留在消息流里。
-  for (const item of state.items) {
-    if (item.kind !== 'answered') continue
-    items.push({ ...item, id: `answered-${nextItemId}` })
-    nextItemId += 1
-  }
-  // 尾部渐进回放边界快照：baseSeq > 0、messages 为空且未截断，说明更早历史留在磁盘日志里，
-  // 可经 chat.history(beforeSeq = baseSeq + 1) 向上按页补拉。
-  const historyBeforeSeq =
-    event.messages.length === 0 && event.baseSeq > 0 && !event.truncated
-      ? event.baseSeq + 1
-      : undefined
-  let next: ChatState = {
-    ...state,
-    items,
-    approvals: event.pending.map(request => ({ request, status: 'pending' })),
-    turnState: event.turnState,
-    mode: event.mode,
-    truncated: event.truncated,
-    gap: false,
-    error: undefined,
-    nextItemId,
-    todo: v3.todo,
-    usage: v3.usage,
-    model: v3.model,
-    queue: v3.queue?.items,
-    questions: v3.questions?.map(request => ({ request, status: 'pending' })),
-    revert: v3.revert,
-    historyBeforeSeq,
-  }
-  if (event.truncated) next = appendNotice(next, 'info', CHAT_UI.historyTruncated)
-  if (event.draft?.truncated === true) next = appendNotice(next, 'warn', CHAT_UI.draftTruncated)
-  return next
+  return applySnapshotEvent(state, event, itemHelpers)
 }
 
 function clearPriorUserActions(items: readonly ChatItem[]): ChatItem[] {
@@ -596,7 +473,7 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
     case 'approval_req':
       return isGenericApprovalRequest(event) || event.kind === 'edit' || event.kind === 'plan'
         ? upsertApproval(state, event)
-        : appendNotice(state, 'warn', CHAT_UI.unsupportedInteraction)
+        : appendCodedNotice(state, 'warn', 'unsupportedInteraction')
     case 'approval_res': {
       const resolved = resolveApproval(state, event)
       if (
@@ -605,7 +482,7 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
         event.note !== undefined &&
         event.note.includes('文件已变化')
       ) {
-        return appendNotice(resolved, 'warn', CHAT_UI.proposalFileChanged)
+        return appendCodedNotice(resolved, 'warn', 'proposalFileChanged')
       }
       return resolved
     }
@@ -671,10 +548,10 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
         ...(event.reason === undefined ? { turnReason: undefined } : { turnReason: event.reason }),
       })
       if (event.reason === 'rejected') {
-        return appendNotice(next, 'warn', CHAT_UI.turnRejected)
+        return appendCodedNotice(next, 'warn', 'turnRejected')
       }
       if (event.reason === 'user_interrupt') {
-        return appendNotice(next, 'info', CHAT_UI.turnInterrupted)
+        return appendCodedNotice(next, 'info', 'turnInterrupted')
       }
       return next
     }
@@ -684,11 +561,11 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
       if (event.reason === 'unsupported_event') {
         // 未来版本的事件：只提示一次，不进入「正在重新整理」告警态（seq 仍然连续）。
         const alreadyShown = state.items.some(
-          item => item.kind === 'notice' && item.text === CHAT_UI.unsupportedEvent,
+          item => item.kind === 'notice' && item.code === 'unsupportedEvent',
         )
-        return alreadyShown ? state : appendNotice(state, 'info', CHAT_UI.unsupportedEvent)
+        return alreadyShown ? state : appendCodedNotice(state, 'info', 'unsupportedEvent')
       }
-      return appendNotice({ ...state, gap: true }, 'warn', CHAT_UI.eventGap)
+      return appendCodedNotice({ ...state, gap: true }, 'warn', 'eventGap')
     case 'snapshot':
       return applySnapshot(state, event)
     case 'message':

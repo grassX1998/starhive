@@ -1,14 +1,5 @@
 import type { DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useReducer,
-  useRef,
-  useState,
-  type MouseEvent as ReactMouseEvent,
-  type ReactNode,
-} from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 
 import { ApiClient } from './api/client'
 import type { AgentSection } from './components/agent/agentModel'
@@ -18,19 +9,17 @@ import type { EditorGuard } from './components/editor/EditorWorkspace'
 import { Login } from './components/Login'
 import type { ProjectWorkspaceHandle } from './components/project/ProjectWorkspace'
 import type { TerminalRuntime } from './components/project/terminalTab'
-import { projectMarks, type ProjectMark } from './components/ProjectStatusDot'
 import { seedWorkspaceState } from './components/shell/appHelpers'
 import { AppMainContent } from './components/shell/AppMainContent'
-import { buildDeviceMenu, buildProjectMenu, buildShellMenu } from './components/shell/appMenus'
 import { AppModals } from './components/shell/AppModals'
 import { Sidebar } from './components/Sidebar'
 import { StatusBar } from './components/StatusBar'
 import { ToastList } from './components/Toasts'
 import { ConnectionError, type SocketFactory, type UiConnection } from './conn/UiConnection'
-import { AGENT_UI, APP_UI, PROJECT_UI, sessionDisplayNames, type ConnectionPhase } from './copy'
+import { AGENT_UI, APP_UI, type ConnectionPhase } from './copy'
 import { useAppConnection } from './hooks/useAppConnection'
+import { useAppWorkspaceDerived } from './hooks/useAppWorkspaceDerived'
 import { useDeviceOperations } from './hooks/useDeviceOperations'
-import { useHotkeys } from './hooks/useHotkeys'
 import { useWorkspaceBootstrap } from './hooks/useV1Migration'
 import { initialAppState, reducer, type PrefsPane } from './state/appState'
 import {
@@ -45,13 +34,10 @@ import {
   writeAgentConfigSection,
   writeProjectHints,
 } from './state/persistence'
-import { parseProjectKey } from './state/projects'
-import { terminalKey } from './state/terminalKey'
 import {
   initialWorkspaceV2State,
   keyForProject,
   selectAllGroups,
-  selectDeviceGroups,
   selectOrphanWorkspaces,
   workspaceV2Reducer,
   type ActiveSelection,
@@ -396,121 +382,11 @@ export function App(props: AppProps): ReactNode {
     })
   }, [])
 
-  const activeSelection = ws.active
-  const showAgentConfig = activeSelection?.type === 'agent-config'
-  const activeProjectRef =
-    activeSelection?.type === 'project' ? parseProjectKey(activeSelection.key) : undefined
-  const activeProject =
-    activeSelection?.type === 'project'
-      ? ws.projects.find(project => keyForProject(project) === activeSelection.key)
-      : undefined
-  const activePath = activeProject?.path ?? activeProjectRef?.path
-
-  const looseSession =
-    activeSelection?.type === 'loose'
-      ? ws.sessions[activeSelection.deviceId]?.sessions.find(
-          session => session.name === activeSelection.session,
-        )
-      : undefined
-  const looseDevice =
-    activeSelection?.type === 'loose'
-      ? ws.devices.find(device => device.deviceId === activeSelection.deviceId)
-      : undefined
-
-  const sessionLabels = useMemo(() => {
-    const labels = new Map<string, string>()
-    for (const device of ws.devices) {
-      const sessions = ws.sessions[device.deviceId]?.sessions ?? []
-      const names = sessionDisplayNames(sessions)
-      for (const [name, label] of names) labels.set(terminalKey(device.deviceId, name), label)
-    }
-    return labels
-  }, [ws.devices, ws.sessions])
-
-  const sessionsMap = useMemo(() => {
-    const map: Record<string, SessionInfo[]> = {}
-    for (const device of ws.devices) map[device.deviceId] = ws.sessions[device.deviceId]?.sessions ?? []
-    return map
-  }, [ws.devices, ws.sessions])
-
-  const projectMarksByKey = useMemo(() => {
-    const result: Record<string, ProjectMark[]> = {}
-    for (const device of ws.devices) {
-      for (const group of selectDeviceGroups(ws, device.deviceId).groups) {
-        const dirty = ws.workspaces[group.key]?.dirty === true
-        const disconnected = group.sessions.some(session => {
-          const runtime = terminalRuntime[terminalKey(device.deviceId, session.name)]
-          return runtime !== undefined && (runtime.status === 'slow' || runtime.status === 'error')
-        })
-        result[group.key] = projectMarks({ dirty, disconnected })
-      }
-    }
-    for (const orphan of selectOrphanWorkspaces(ws)) {
-      result[orphan.key] = projectMarks({ dirty: orphan.workspace.dirty })
-    }
-    return result
-  }, [ws, terminalRuntime])
-
-  const projectOrder = useMemo(() => {
-    const groups = groupsCache.filter(group => state.expanded[group.device.deviceId] === true)
-    const chosen = groups.length > 0 ? groups : groupsCache
-    return chosen.flatMap(group => group.groups.map(item => item.key))
-  }, [groupsCache, state.expanded])
-
-  const mountedKeys = useMemo(() => {
-    const keys = new Set<string>()
-    if (ws.active?.type === 'project') keys.add(ws.active.key)
-    for (const [key, workspace] of Object.entries(ws.workspaces)) {
-      if (workspace.dirty) keys.add(key)
-    }
-    return [...keys]
-  }, [ws.active, ws.workspaces])
-
   const getActiveHandle = useCallback((): ProjectWorkspaceHandle | undefined => {
     const active = wsRef.current.active
     if (active?.type !== 'project') return undefined
     return workspaceHandles.current.get(active.key)
   }, [])
-
-  useHotkeys({
-    paletteOpen: state.paletteOpen,
-    menuOpen: menu !== null,
-    modalOpen: state.modal !== null,
-    onEscape: closeLayers,
-    onPalette: openPalette,
-    onSettings: () => openSettings('general'),
-    onSelectProject: index => {
-      const key = projectOrder[index]
-      if (key !== undefined) activateProject(key)
-    },
-    onToggleSidebar: () => dispatch({ type: 'sidebar', visible: !stateRef.current.sidebar }),
-    onToggleChat: () => getActiveHandle()?.toggleChat(),
-    onFocusChat: () => getActiveHandle()?.focusChat(),
-    onToggleTree: () => getActiveHandle()?.toggleTree(),
-    onToggleShell: () => {
-      const handle = getActiveHandle()
-      if (handle !== undefined) handle.toggleShell()
-      else togglePanel()
-    },
-    onNewTerminal: () => {
-      const active = wsRef.current.active
-      if (active?.type === 'project') {
-        const ref = parseProjectKey(active.key)
-        const project = wsRef.current.projects.find(item => keyForProject(item) === active.key)
-        if (ref !== undefined && project !== undefined) {
-          void ops.createProjectShell(ref.deviceId, project.path, 'shell', active.key)
-          return
-        }
-      }
-      ops.newSession()
-    },
-    onCloseActive: () => {
-      const focused = document.activeElement
-      const inShell = focused instanceof Element && focused.closest('.shell-panel') !== null
-      if (inShell) getActiveHandle()?.hideActiveShell()
-      else getActiveHandle()?.requestCloseActive()
-    },
-  })
 
   const gatewayLatest = state.gatewayInfo?.updateAvailable?.version
   const availableVersionFor = useCallback(
@@ -518,79 +394,45 @@ export function App(props: AppProps): ReactNode {
     [],
   )
 
-  const deviceMenu = (event: ReactMouseEvent, deviceId: string): void => {
-    event.preventDefault()
-    if (state.modal !== null) dispatch({ type: 'modal', modal: null })
-    const device = wsRef.current.devices.find(item => item.deviceId === deviceId)
-    if (device === undefined) return
-    setMenu(
-      buildDeviceMenu({
-        x: event.clientX,
-        y: event.clientY,
-        device,
-        online: device.status === 'online' && state.connection === 'open',
-        canWrite,
-        gatewayUpdating: state.gatewayUpdating,
-        availableVersion: availableVersionFor(device),
-        onNewSession: () => ops.newSession(deviceId),
-        onOpenFolder: () => openFolderDialog(deviceId),
-        onRunCommand: () => {
-          dispatch({ type: 'exec-device', deviceId })
-          dispatch({ type: 'panel', open: true })
-        },
-        onDeviceInfo: () => dispatch({ type: 'modal', modal: { type: 'device-info', deviceId } }),
-        onDeviceUpdate: version => ops.deviceUpdate(deviceId, version),
-        onCopyId: () => copyText(deviceId, '已复制设备 ID'),
-      }),
-    )
-  }
-
-  const projectMenu = (event: ReactMouseEvent, key: string): void => {
-    event.preventDefault()
-    if (state.modal !== null) dispatch({ type: 'modal', modal: null })
-    const ref = parseProjectKey(key)
-    if (ref === undefined) return
-    const project = wsRef.current.projects.find(item => keyForProject(item) === key)
-    const path = project?.path ?? ref.path
-    const device = wsRef.current.devices.find(item => item.deviceId === ref.deviceId)
-    setMenu(
-      buildProjectMenu({
-        x: event.clientX,
-        y: event.clientY,
-        online: device?.status === 'online' && state.connection === 'open',
-        canWrite,
-        onOpenTerminal: () => {
-          void ops.createProjectShell(ref.deviceId, path, 'shell', key)
-        },
-        onCopyPath: () => copyText(path, PROJECT_UI.copiedPath(path)),
-        onRemoveProject: () => requestRemoveProject(key),
-      }),
-    )
-  }
-
-  const shellMenu = (event: ReactMouseEvent, session: SessionInfo): void => {
-    event.preventDefault()
-    if (state.modal !== null) dispatch({ type: 'modal', modal: null })
-    const active = wsRef.current.active
-    if (active?.type !== 'project') return
-    const ref = parseProjectKey(active.key)
-    if (ref === undefined) return
-    const device = wsRef.current.devices.find(item => item.deviceId === ref.deviceId)
-    setMenu(
-      buildShellMenu({
-        x: event.clientX,
-        y: event.clientY,
-        session,
-        online: device?.status === 'online' && state.connection === 'open',
-        onCopyCwd: () => copyText(session.cwd, PROJECT_UI.copiedPath(session.cwd)),
-        onEndSession: () =>
-          dispatch({
-            type: 'modal',
-            modal: { type: 'end-session', deviceId: ref.deviceId, session: session.name },
-          }),
-      }),
-    )
-  }
+  const {
+    showAgentConfig,
+    activePath,
+    activeDeviceId,
+    looseSession,
+    looseDevice,
+    sessionLabels,
+    sessionsMap,
+    projectMarksByKey,
+    projectOrder,
+    mountedKeys,
+    deviceMenu,
+    projectMenu,
+    shellMenu,
+  } = useAppWorkspaceDerived({
+    state,
+    ws,
+    groupsCache,
+    terminalRuntime,
+    menu,
+    setMenu,
+    canWrite,
+    stateRef,
+    wsRef,
+    dispatch,
+    availableVersionFor,
+    getActiveHandle,
+    activateProject,
+    closeLayers,
+    openPalette,
+    openSettings,
+    openFolderDialog,
+    togglePanel,
+    copyText,
+    requestRemoveProject,
+    onNewSession: ops.newSession,
+    onCreateProjectShell: ops.createProjectShell,
+    onDeviceUpdate: ops.deviceUpdate,
+  })
 
   const registerWorkspaceHandle = useCallback(
     (key: string, handle: ProjectWorkspaceHandle | null): void => {
@@ -627,13 +469,6 @@ export function App(props: AppProps): ReactNode {
     }
     dispatch({ type: 'modal', modal: { type: 'add-device' } })
   }
-
-  const activeDeviceId =
-    ws.active?.type === 'project'
-      ? activeProjectRef?.deviceId
-      : ws.active?.type === 'loose'
-        ? ws.active.deviceId
-        : undefined
 
   return (
     <>
