@@ -2,6 +2,15 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import {
+  JOIN_TOKEN_PATTERN,
+  SHA256_PATTERN,
+  assertHttpsOrigin,
+  assertHttpsUrl,
+  shellLogAndCurlHelpers,
+  shq,
+} from './provisioning/shellHelpers.js'
+
 /**
  * net-front 分发的 join.sh（architecture.md §8 / Phase A3）。
  *
@@ -26,43 +35,9 @@ export interface AccessPayload {
 }
 
 const AUTH_KEY_PATTERN = /^(?:tskey|hskey)-[A-Za-z0-9_-]{8,512}$/
-const JOIN_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,256}$/
 const CONTROL_IP_PATTERN = /^[0-9A-Fa-f:.]+$/
 const PIN_PATTERN = /^sha256\/\/[A-Za-z0-9+/=]+$/
-const SHA256_PATTERN = /^[0-9a-f]{64}$/
 const DNS_NAME_PATTERN = /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/
-
-function shq(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`
-}
-
-function assertHttpsOrigin(value: string, field: string): string {
-  let url: URL
-  try {
-    url = new URL(value)
-  } catch {
-    throw new Error(`refusing to render join script: invalid ${field}`)
-  }
-  if (
-    url.protocol !== 'https:' ||
-    url.username !== '' ||
-    url.password !== '' ||
-    url.search !== '' ||
-    url.hash !== '' ||
-    url.hostname === ''
-  ) {
-    throw new Error(`refusing to render join script: unsafe ${field}`)
-  }
-  return url.origin
-}
-
-/** 同 assertHttpsOrigin，但保留路径（下载地址用）。 */
-function assertHttpsUrl(value: string, field: string): string {
-  assertHttpsOrigin(value, field)
-  const href = new URL(value).href
-  if (/[\s'"\\`$]/.test(href)) throw new Error(`refusing to render join script: unsafe ${field}`)
-  return href
-}
 
 /** macOS 用的 tailscale 包（hub 上由 install-net.mjs macos 从源码交叉编译）。 */
 export const DARWIN_PLATFORMS = ['darwin-arm64', 'darwin-amd64'] as const
@@ -231,37 +206,7 @@ route -q -n add -inet 100.64.0.0/16 -iface "$IFACE" >/dev/null 2>&1 || true
     `HUB_URL=${shq(hubTailnetUrl)}`,
     `HUB_PIN=${shq(input.hubPin)}`,
     '',
-    'STEP_TOTAL=9',
-    'STEP_NO=0',
-    "CURRENT_STEP='启动'",
-    'LOG_FILE=/dev/null',
-    'LOG_TTY=0',
-    'if ( : < /dev/tty ) 2>/dev/null; then LOG_TTY=1; fi',
-    'log() {',
-    '  line=$(printf \'%s\' "$*")',
-    '  printf \'%s\\n\' "$line" >> "$LOG_FILE" 2>/dev/null || true',
-    '  if [ "$LOG_TTY" = "1" ]; then',
-    '    printf \'%s\\n\' "$line" > /dev/tty 2>/dev/null || true',
-    '  else',
-    '    printf \'%s\\n\' "$line" >&2',
-    '  fi',
-    '}',
-    'step() { STEP_NO=$((STEP_NO + 1)); CURRENT_STEP=$1; log \'\'; log "[$STEP_NO/$STEP_TOTAL] $1"; }',
-    'ok() { log "  ✓ $*"; }',
-    'warn() { log "  ! $*"; }',
-    'hint() { log "  怎么办：$*"; }',
-    'die() { log "  ✗ $*"; exit 1; }',
-    'curl_reason() {',
-    '  case "$1" in',
-    "    6) printf '无法解析控制面域名' ;;",
-    "    7) printf '连接被拒绝' ;;",
-    "    22) printf 'HTTP 错误（如 401/403/404）' ;;",
-    "    28) printf '连接超时' ;;",
-    "    35|60) printf 'TLS/证书校验失败' ;;",
-    "    56) printf '接收数据失败' ;;",
-    '    *) printf \'curl 退出码 %s\' "$1" ;;',
-    '  esac',
-    '}',
+    ...shellLogAndCurlHelpers(9, '无法解析控制面域名'),
     'TMP=\'\'',
     'HUB_IP=\'\'',
     'OS=$(uname -s)',

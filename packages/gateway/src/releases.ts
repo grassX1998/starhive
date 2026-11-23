@@ -1,38 +1,7 @@
-import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  rmSync,
-  statSync,
-} from 'node:fs'
-import { cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
 
 import {
-  currentLink,
-  getCurrentRef,
-  prepareSwitch,
-  readLastResult,
-  releasePath,
-  releasesDir,
-  stateDir,
-  switchCurrent,
-  writeTxn,
-  type UpdateTxn,
-} from '@starhive/launcher/txn'
-import {
-  extractTarGzStrict,
-  ReleaseError,
-  verifyArtifact,
-} from '@starhive/release'
-import {
-  ANY_PLATFORM,
-  DEFAULT_ARTIFACT_PLATFORM,
   normalizePlatform,
-  PROTOCOL_VERSION,
   type ArtifactKind,
   type DevicePlatform,
   type UpdateAvailable,
@@ -42,25 +11,27 @@ import {
 } from '@starhive/protocol'
 
 import type { BrokerHub } from './brokerHub.js'
+import { ArtifactStore } from './releases/artifactStore.js'
 import {
   HUB_ARTIFACT_KINDS,
   ReleasesError,
-  artifactDirFor,
   artifactInfo,
   artifactKindOf,
-  artifactMatches,
-  artifactsDir,
   assertSafePlatform,
   assertSafeVersion,
   hostArtifactPlatform,
-  platformArtifactsDir,
-  readArtifactMeta,
   verifiedArtifactPin,
   type HubArtifactKind,
   type StoredArtifact,
   type VerifiedInstallPin,
 } from './releases/paths.js'
-import { addTrustedKey, readCurrentVersion, readTrustedKeys, type TrustedKey } from './releases/trust.js'
+import { GatewaySelfUpdater } from './releases/selfUpdater.js'
+import {
+  addTrustedKey,
+  readCurrentVersion,
+  readTrustedKeys,
+  type TrustedKey,
+} from './releases/trust.js'
 import type { Store, UpdateRow } from './store.js'
 import { nowIso, type Clock, type Logger } from './types.js'
 
@@ -102,7 +73,8 @@ export interface UpdateTimeouts {
   snapshotKeep: number
 }
 
-function toUpdateRecord(row: UpdateRow): UpdateRecord {  const record: UpdateRecord = {
+function toUpdateRecord(row: UpdateRow): UpdateRecord {
+  const record: UpdateRecord = {
     updateId: row.updateId,
     target: row.target,
     from: row.from,
@@ -163,51 +135,49 @@ export interface ReleasesDeps {
  *
  * - 制品：`state/artifacts/<name>-<version>/{artifact.tgz,manifest.json,manifest.sig,meta.json}`。
  * - 更新记录：updates 表；同一 target 至多一个进行中，gateway 自升级与任一 broker 升级互斥。
- * - gateway 自升级在本进程内完成验签/解压/prepare/快照/selfcheck/切链，然后 exit(75)。
+ * - gateway 自升级委托给 `GatewaySelfUpdater`，在进程内完成验签/解压/prepare/快照/selfcheck/切链后 exit(75)。
  * - broker 升级只发 `broker.update`，靠 update.progress/failed 与 hello.update 对账。
  */
 export class ReleasesHub {
   private readonly deps: ReleasesDeps
   private readonly timeouts: UpdateTimeouts
-  private maintenance = false
+  private readonly artifacts: ArtifactStore
+  private readonly selfUpdater: GatewaySelfUpdater
   private closing = false
-  private ready = false
-  private pendingTxnUpdateId: string | undefined
-  private confirmPollTimer: NodeJS.Timeout | undefined
-  private confirmDeadline = 0
   private readonly unknownTimers = new Map<string, UnknownTimer>()
 
   constructor(deps: ReleasesDeps) {
     this.deps = deps
     this.timeouts = { ...DEFAULT_UPDATE_TIMEOUTS, ...(deps.timeouts ?? {}) }
+    this.artifacts = new ArtifactStore({ root: deps.root, clock: deps.clock })
+    this.selfUpdater = new GatewaySelfUpdater({
+      root: deps.root,
+      store: deps.store,
+      clock: deps.clock,
+      logger: deps.logger,
+      timeouts: this.timeouts,
+      emit: updateId => this.emit(updateId),
+      failUpdate: (updateId, status, detail) => this.failUpdate(updateId, status, detail),
+    })
   }
 
   /** 读上一次自升级事务结果，回填 updates 行（新版本启动时调用）。 */
   reconcileStartup(): void {
-    let txn: UpdateTxn | null
-    try {
-      txn = readLastResult(this.deps.root)
-    } catch (error) {
-      this.deps.logger.warn(`cannot read update transaction: ${String(error)}`)
-      return
-    }
-    this.reconcileTxn(txn, 'startup')
+    this.selfUpdater.reconcileStartup()
   }
 
   /** 监听完成且 ready 已上报后调用；launcher 会在 ready 后写 committed。 */
   markReady(): void {
-    this.ready = true
-    if (this.pendingTxnUpdateId !== undefined) this.scheduleConfirmPoll()
+    this.selfUpdater.markReady()
   }
 
   isMaintenance(): boolean {
-    return this.maintenance
+    return this.selfUpdater.isMaintenance()
   }
 
   close(): void {
     this.closing = true
-    if (this.confirmPollTimer !== undefined) clearTimeout(this.confirmPollTimer)
-    this.confirmPollTimer = undefined
+    this.selfUpdater.close()
     for (const entry of this.unknownTimers.values()) clearTimeout(entry.timer)
     this.unknownTimers.clear()
   }
@@ -216,40 +186,8 @@ export class ReleasesHub {
   // artifacts
   // -------------------------------------------------------------------------
 
-  private readArtifactsFrom(dir: string): StoredArtifact[] {
-    let entries: string[]
-    try {
-      entries = readdirSync(dir)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
-      throw error
-    }
-    const artifacts: StoredArtifact[] = []
-    for (const entry of entries) {
-      if (entry.startsWith('.')) continue
-      const meta = readArtifactMeta(join(dir, entry))
-      if (meta !== undefined) artifacts.push(meta)
-    }
-    return artifacts
-  }
-
-  /** 旧布局 + 平台子目录两处合并；按 kind+version+platform 区分。 */
   listArtifacts(): StoredArtifact[] {
-    const artifacts = this.readArtifactsFrom(artifactsDir(this.deps.root))
-    let platforms: string[]
-    try {
-      platforms = readdirSync(platformArtifactsDir(this.deps.root))
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') platforms = []
-      else throw error
-    }
-    for (const platform of platforms) {
-      if (platform.startsWith('.')) continue
-      artifacts.push(
-        ...this.readArtifactsFrom(join(platformArtifactsDir(this.deps.root), platform)),
-      )
-    }
-    return artifacts.sort((a, b) => a.uploadedAt.localeCompare(b.uploadedAt))
+    return this.artifacts.listArtifacts()
   }
 
   getArtifact(
@@ -257,163 +195,31 @@ export class ReleasesHub {
     version: string,
     platform: string | undefined,
   ): StoredArtifact | undefined {
-    return this.listArtifacts().find(
-      artifact =>
-        artifact.kind === kind &&
-        artifact.version === version &&
-        artifactMatches(kind, artifact.platform, platform),
-    )
+    return this.artifacts.getArtifact(kind, version, platform)
   }
 
-  /** 某类制品中最近上传的一个（安装脚本下载最新 runtime/launcher/broker 用）。 */
   latestArtifact(kind: HubArtifactKind, platform: string | undefined): StoredArtifact | undefined {
-    const artifacts = this.listArtifacts().filter(
-      artifact => artifact.kind === kind && artifactMatches(kind, artifact.platform, platform),
-    )
-    return artifacts.at(-1)
+    return this.artifacts.latestArtifact(kind, platform)
   }
 
-  /**
-   * install.sh 的代验数据：取该平台的最新制品，现场验签其原始 manifest。
-   * 验签失败或 manifest 与 meta 不一致时返回 undefined（脚本不会给该平台写钉扎值）。
-   */
   installPin(kind: HubArtifactKind, platform: DevicePlatform): VerifiedInstallPin | undefined {
-    const artifact = this.latestArtifact(kind, platform)
-    if (artifact === undefined) return undefined
-    const trusted = readTrustedKeys(this.deps.root).map(key => key.publicKeyPem)
-    if (trusted.length === 0) return undefined
-    return verifiedArtifactPin(artifact, trusted)
+    return this.artifacts.installPin(kind, platform)
   }
 
-  /**
-   * 服务端判定的可用更新（architecture.md §6 / README）：
-   * - 制品平台适用于该设备（launcher 可匹配 any）；
-   * - 协议区间包含当前 `PROTOCOL_VERSION`；
-   * - 版本号不同于当前运行版本；
-   * - 上传时间严格晚于当前版本对应制品（当前版本不在仓库中视为最早）；
-   * - 满足条件的制品中取最近上传的一个；没有则 undefined。
-   */
   getUpdateAvailable(
     kind: ArtifactKind,
     currentVersion: string,
     platform: string | undefined,
   ): UpdateAvailable | undefined {
-    const artifacts = this.listArtifacts().filter(
-      artifact => artifact.kind === kind && artifactMatches(kind, artifact.platform, platform),
-    )
-    const current = artifacts.find(artifact => artifact.version === currentVersion)
-    const baselineUploadedAt = current?.uploadedAt
-    let candidate: StoredArtifact | undefined
-    for (const artifact of artifacts) {
-      if (artifact.version === currentVersion) continue
-      if (PROTOCOL_VERSION < artifact.protocol.min || PROTOCOL_VERSION > artifact.protocol.max) {
-        continue
-      }
-      // 当前版本不在仓库中：没有上传时间下界，任何兼容版本都算候选。
-      if (baselineUploadedAt !== undefined && artifact.uploadedAt <= baselineUploadedAt) continue
-      if (candidate === undefined || artifact.uploadedAt > candidate.uploadedAt) {
-        candidate = artifact
-      }
-    }
-    return candidate === undefined ? undefined : { version: candidate.version }
+    return this.artifacts.getUpdateAvailable(kind, currentVersion, platform)
   }
 
-  async uploadArtifact(input: {
+  uploadArtifact(input: {
     tgz: Uint8Array
     manifestBytes: Uint8Array
     signature: string
   }): Promise<StoredArtifact> {
-    const trustedKeys = readTrustedKeys(this.deps.root)
-    const staging = join(artifactsDir(this.deps.root), `.upload-${randomUUID()}`)
-    mkdirSync(staging, { recursive: true, mode: 0o700 })
-    const tgzPath = join(staging, 'artifact.tgz')
-    try {
-      await writeFile(tgzPath, input.tgz, { mode: 0o600 })
-      const verified = await verifyArtifact({
-        tgzPath,
-        manifestBytes: input.manifestBytes,
-        sig: input.signature,
-        trustedKeys: trustedKeys.map(key => key.publicKeyPem),
-      })
-      if (!verified.ok) {
-        throw new ReleasesError(
-          'BAD_REQUEST',
-          `${verified.error.code}: ${verified.error.message}`,
-        )
-      }
-      const manifest = verified.manifest
-      const kind = artifactKindOf(manifest.name)
-      if (kind === undefined) {
-        throw new ReleasesError(
-          'BAD_REQUEST',
-          `artifact name ${manifest.name} is not gateway, broker, runtime or launcher`,
-        )
-      }
-      assertSafeVersion(manifest.version)
-      assertSafePlatform(manifest.platform)
-      if (manifest.platform === ANY_PLATFORM && kind !== 'launcher') {
-        throw new ReleasesError(
-          'BAD_REQUEST',
-          `only launcher artifacts may use platform ${ANY_PLATFORM}; ${kind} must name a device platform`,
-        )
-      }
-
-      // 严格解包验证：拒绝 symlink/绝对路径/`..`/设备文件；不留半成品。
-      const verifyDir = join(staging, 'extract')
-      try {
-        await extractTarGzStrict({ archive: tgzPath, destDir: verifyDir })
-      } catch (error) {
-        if (error instanceof ReleaseError) {
-          throw new ReleasesError('BAD_REQUEST', `${error.code}: ${error.message}`)
-        }
-        throw error
-      }
-      await rm(verifyDir, { recursive: true, force: true })
-
-      const dir = artifactDirFor(this.deps.root, manifest)
-      const existing = readArtifactMeta(dir)
-      if (existing !== undefined) {
-        if (existing.sha256 !== manifest.sha256) {
-          throw new ReleasesError(
-            'CONFLICT',
-            `artifact ${manifest.name}@${manifest.version} (${manifest.platform}) already exists with a different sha256`,
-          )
-        }
-        await rm(staging, { recursive: true, force: true })
-        return existing
-      }
-      if (existsSync(dir)) {
-        throw new ReleasesError('CONFLICT', `artifact directory already exists: ${dir}`)
-      }
-
-      const sizeBytes = input.tgz.byteLength
-      await writeFile(join(staging, 'manifest.json'), input.manifestBytes, { mode: 0o600 })
-      await writeFile(join(staging, 'manifest.sig'), `${input.signature.trim()}\n`, { mode: 0o600 })
-      const meta = {
-        manifest,
-        signerFingerprint: verified.signer.fingerprint,
-        uploadedAt: nowIso(this.deps.clock),
-        sizeBytes,
-      }
-      await writeFile(join(staging, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`, { mode: 0o600 })
-      const targetDir = dirname(dir)
-      await mkdir(targetDir, { recursive: true })
-      try {
-        await rename(staging, dir)
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-          throw new ReleasesError('CONFLICT', `artifact directory already exists: ${dir}`)
-        }
-        throw error
-      }
-      const stored = readArtifactMeta(dir)
-      if (stored === undefined) {
-        throw new ReleasesError('INTERNAL', `stored artifact metadata is unreadable: ${dir}`)
-      }
-      return stored
-    } finally {
-      await rm(staging, { recursive: true, force: true }).catch(() => undefined)
-    }
+    return this.artifacts.uploadArtifact(input)
   }
 
   // -------------------------------------------------------------------------
@@ -425,7 +231,9 @@ export class ReleasesHub {
     return row === undefined ? undefined : toUpdateRecord(row)
   }
 
-  listUpdates(query: { target?: string; status?: UpdateStatus; limit?: number } = {}): UpdateRecord[] {
+  listUpdates(
+    query: { target?: string; status?: UpdateStatus; limit?: number } = {},
+  ): UpdateRecord[] {
     return this.deps.store.listUpdates(query).map(toUpdateRecord)
   }
 
@@ -434,7 +242,7 @@ export class ReleasesHub {
    * broker 升级互斥（409）。gateway 目标在后台执行，本方法立即返回记录。
    */
   async requestUpdate(target: string, version: string): Promise<UpdateRecord> {
-    if (this.maintenance) {
+    if (this.isMaintenance()) {
       throw new ReleasesError('SERVICE_UNAVAILABLE', 'gateway is updating')
     }
     if (target === 'gateway') return this.requestGatewayUpdate(version)
@@ -457,7 +265,11 @@ export class ReleasesHub {
         `broker update ${brokerUpdate.updateId} on ${brokerUpdate.target} is in progress`,
       )
     }
-    const artifact = this.requireUpgradeArtifact('gateway', version, hostArtifactPlatform())
+    const artifact = this.artifacts.requireUpgradeArtifact(
+      'gateway',
+      version,
+      hostArtifactPlatform(),
+    )
     const from = this.deps.getGatewayVersion()
     const updateId = randomUUID()
     this.deps.store.createUpdate({
@@ -470,11 +282,7 @@ export class ReleasesHub {
       phase: 'prepared',
     })
     const record = this.emit(updateId)
-    void this.runGatewayUpgrade(updateId, artifact).catch(error => {
-      this.deps.logger.error(`gateway update ${updateId} failed: ${String(error)}`)
-      this.failUpdate(updateId, 'failed', error instanceof Error ? error.message : String(error))
-      this.maintenance = false
-    })
+    this.selfUpdater.startUpgrade(updateId, artifact)
     return record
   }
 
@@ -502,7 +310,7 @@ export class ReleasesHub {
       throw new ReleasesError('BROKER_DISCONNECTED', `device ${deviceId} is offline`)
     }
     const platform = normalizePlatform(device.os, device.arch)
-    const artifact = this.requireUpgradeArtifact('broker', version, platform)
+    const artifact = this.artifacts.requireUpgradeArtifact('broker', version, platform)
     const updateId = randomUUID()
     this.deps.store.createUpdate({
       updateId,
@@ -531,40 +339,17 @@ export class ReleasesHub {
     return this.getUpdate(updateId) as UpdateRecord
   }
 
-  private requireUpgradeArtifact(
-    kind: ArtifactKind,
-    version: string,
-    platform: string | undefined,
-  ): StoredArtifact {
-    const all = this.listArtifacts().filter(
-      artifact => artifact.kind === kind && artifact.version === version,
-    )
-    if (all.length === 0) {
-      throw new ReleasesError('NOT_FOUND', `artifact ${kind}@${version} is not available`)
-    }
-    const artifact = all.find(item => artifactMatches(kind, item.platform, platform))
-    if (artifact === undefined) {
-      const platforms = [...new Set(all.map(item => item.platform))].sort().join(', ')
-      throw new ReleasesError(
-        'CONFLICT',
-        `artifact ${kind}@${version} is not available for platform ${platform ?? 'unknown'}; available: ${platforms}`,
-      )
-    }
-    if (PROTOCOL_VERSION < artifact.protocol.min || PROTOCOL_VERSION > artifact.protocol.max) {
-      throw new ReleasesError(
-        'CONFLICT',
-        `artifact ${kind}@${version} supports protocol [${artifact.protocol.min}, ${artifact.protocol.max}], gateway protocol is ${PROTOCOL_VERSION}`,
-      )
-    }
-    return artifact
-  }
-
   /** broker 事件：update.progress */
-  onUpdateProgress(deviceId: string, body: { updateId: string; phase: string; detail?: string }): void {
-    if (this.maintenance) return
+  onUpdateProgress(
+    deviceId: string,
+    body: { updateId: string; phase: string; detail?: string },
+  ): void {
+    if (this.isMaintenance()) return
     const row = this.deps.store.getUpdate(body.updateId)
     if (row === undefined || row.target !== deviceId) return
-    if (row.status === 'succeeded' || row.status === 'rolled_back' || row.status === 'halted') return
+    if (row.status === 'succeeded' || row.status === 'rolled_back' || row.status === 'halted') {
+      return
+    }
     this.clearUnknownTimer(body.updateId)
     this.deps.store.updateUpdate(body.updateId, {
       status: 'running',
@@ -575,8 +360,11 @@ export class ReleasesHub {
   }
 
   /** broker 事件：update.failed（phase 可能已是 rolled_back/halted）。 */
-  onUpdateFailed(deviceId: string, body: { updateId: string; phase: string; detail?: string }): void {
-    if (this.maintenance) return
+  onUpdateFailed(
+    deviceId: string,
+    body: { updateId: string; phase: string; detail?: string },
+  ): void {
+    if (this.isMaintenance()) return
     const row = this.deps.store.getUpdate(body.updateId)
     if (row === undefined || row.target !== deviceId) return
     this.failUpdate(body.updateId, terminalStatusForPhase(body.phase), body.detail ?? body.phase)
@@ -592,7 +380,7 @@ export class ReleasesHub {
 
   /** broker 重连 hello 携带 update 回执：对账（含 unknown 的补记）。 */
   reconcileBrokerReceipt(deviceId: string, receipt: UpdateReceipt | undefined): void {
-    if (receipt === undefined || this.maintenance) return
+    if (receipt === undefined || this.isMaintenance()) return
     const row = this.deps.store.getUpdate(receipt.updateId)
     if (row === undefined || row.target !== deviceId) return
     this.clearUnknownTimer(receipt.updateId)
@@ -615,264 +403,11 @@ export class ReleasesHub {
 
   /** broker 断线：进行中的升级超过 offlineUnknownMs 仍未对账则记 unknown。 */
   onBrokerDisconnected(deviceId: string): void {
-    if (this.maintenance) return
+    if (this.isMaintenance()) return
     for (const row of this.deps.store.listUpdates({ target: deviceId, limit: 500 })) {
       if (row.status !== 'pending' && row.status !== 'running') continue
       this.scheduleUnknown(deviceId, row.updateId)
     }
-  }
-
-  // -------------------------------------------------------------------------
-  // gateway self-upgrade
-  // -------------------------------------------------------------------------
-
-  private async runGatewayUpgrade(updateId: string, artifact: StoredArtifact): Promise<void> {
-    const root = this.deps.root
-    const version = artifact.version
-    assertSafeVersion(version)
-    const toRef = `releases/${version}`
-    const targetDir = releasePath(root, toRef)
-    const fromRef = getCurrentRef(root)
-    if (fromRef === null) {
-      throw new ReleasesError('CONFLICT', 'gateway is not running under the launcher (current missing)')
-    }
-
-    this.deps.store.updateUpdate(updateId, { status: 'running', phase: 'prepared' })
-    this.emit(updateId)
-
-    await mkdir(releasesDir(root), { recursive: true })
-    await this.materializeRelease(targetDir, toRef, artifact)
-
-    prepareSwitch({
-      root,
-      from: fromRef,
-      to: toRef,
-      txnId: updateId,
-      meta: { updateId, version, kind: 'gateway' },
-    })
-
-    // 维护态：写类 API 503，broker 帧不再落库，直到本进程退出。
-    this.maintenance = true
-    this.deps.store.updateUpdate(updateId, { phase: 'preparing' })
-    this.emit(updateId)
-
-    const prepared = readLastResult(root)
-    try {
-      const snapshot = join(stateDir(root), `db.pre-${updateId}.sqlite`)
-      rmSync(snapshot, { force: true })
-      this.deps.store.vacuumInto(snapshot)
-      this.pruneSnapshots(snapshot)
-
-      const selfCheckDb = join(stateDir(root), `db.selfcheck-${updateId}.sqlite`)
-      copyFileSync(snapshot, selfCheckDb)
-      this.deps.store.updateUpdate(updateId, { phase: 'confirming' })
-      this.emit(updateId)
-      try {
-        await this.runSelfCheck(join(targetDir, 'main.mjs'), selfCheckDb)
-      } finally {
-        rmSync(selfCheckDb, { force: true })
-        rmSync(`${selfCheckDb}-wal`, { force: true })
-        rmSync(`${selfCheckDb}-shm`, { force: true })
-      }
-    } catch (error) {
-      // 未切链：把 prepared 事务收尾为 rolled_back，避免 launcher 下次启动时误做回滚。
-      if (prepared !== null) {
-        writeTxn(root, {
-          ...prepared,
-          phase: 'rolled_back',
-          reason: `selfcheck_failed: ${error instanceof Error ? error.message : String(error)}`,
-        })
-      }
-      throw error
-    }
-
-    this.deps.store.updateUpdate(updateId, { phase: 'switching' })
-    this.emit(updateId)
-    switchCurrent({
-      root,
-      from: fromRef,
-      to: toRef,
-      txnId: updateId,
-      meta: { updateId, version, kind: 'gateway' },
-    })
-    this.deps.logger.info(`gateway switched to ${toRef}; exiting 75 for launcher`)
-    process.exit(75)
-  }
-
-  /**
-   * 把 gateway 制品解压到 `<root>/releases/<version>`。
-   *
-   * install-hub 会先把同版本制品解压到 releases/<version>，再交给 launcher；
-   * 因此目录已存在时若内容与制品一致（manifest.json 与已验签制品的原始 manifest
-   * 逐字节相同，且 main.mjs 存在），视为已安装并继续，避免一键更新因目录已存在
-   * 而失败。内容不一致时仍然拒绝。解压顺序保持「先解压、最后写 manifest.json」，
-   * 所以缺 manifest 的目录一定是未完成的解压，不会被误当成已安装。
-   */
-  private async materializeRelease(
-    targetDir: string,
-    toRef: string,
-    artifact: StoredArtifact,
-  ): Promise<void> {
-    const manifestBytes = await readFile(artifact.manifestPath)
-    if (existsSync(targetDir)) {
-      let existingManifest: Buffer
-      try {
-        existingManifest = await readFile(join(targetDir, 'manifest.json'))
-      } catch {
-        throw new ReleasesError(
-          'CONFLICT',
-          `release directory already exists without a readable manifest.json: ${toRef}`,
-        )
-      }
-      if (!existingManifest.equals(manifestBytes) || !existsSync(join(targetDir, 'main.mjs'))) {
-        throw new ReleasesError(
-          'CONFLICT',
-          `release directory already exists with different contents: ${toRef}`,
-        )
-      }
-      this.deps.logger.info(
-        `release ${toRef} already matches ${artifact.name}@${artifact.version}; reusing it`,
-      )
-      return
-    }
-    await extractTarGzStrict({ archive: artifact.tgzPath, destDir: targetDir })
-    await writeFile(join(targetDir, 'manifest.json'), manifestBytes, { mode: 0o600 })
-  }
-
-  private runSelfCheck(entry: string, dbPath: string): Promise<void> {
-    return new Promise((resolveCheck, rejectCheck) => {
-      const child = spawn(process.execPath, [entry, '--selfcheck', '--db', dbPath], {
-        cwd: this.deps.root,
-        env: { ...process.env, STARHIVE_ROOT: this.deps.root },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      })
-      let stderr = ''
-      child.stderr?.on('data', chunk => {
-        stderr += String(chunk)
-      })
-      const timer = setTimeout(() => {
-        child.kill('SIGKILL')
-        rejectCheck(
-          new ReleasesError(
-            'TIMEOUT',
-            `selfcheck timed out after ${this.timeouts.selfCheckTimeoutMs}ms`,
-          ),
-        )
-      }, this.timeouts.selfCheckTimeoutMs)
-      timer.unref()
-      child.on('error', error => {
-        clearTimeout(timer)
-        rejectCheck(new ReleasesError('INTERNAL', `selfcheck failed to start: ${String(error)}`))
-      })
-      child.on('exit', code => {
-        clearTimeout(timer)
-        if (code === 0) {
-          resolveCheck()
-          return
-        }
-        rejectCheck(
-          new ReleasesError(
-            'BAD_REQUEST',
-            `selfcheck exited with ${String(code)}${stderr === '' ? '' : `: ${stderr.trim()}`}`,
-          ),
-        )
-      })
-    })
-  }
-
-  private pruneSnapshots(keepPath: string): void {
-    const dir = stateDir(this.deps.root)
-    let names: string[]
-    try {
-      names = readdirSync(dir).filter(
-        name => name.startsWith('db.pre-') && name.endsWith('.sqlite'),
-      )
-    } catch {
-      return
-    }
-    const files = names
-      .map(name => join(dir, name))
-      .map(path => ({ path, mtime: statSync(path).mtimeMs }))
-      .sort((a, b) => b.mtime - a.mtime)
-    const keep = new Set(files.slice(0, Math.max(1, this.timeouts.snapshotKeep)).map(file => file.path))
-    keep.add(keepPath)
-    for (const file of files) {
-      if (keep.has(file.path)) continue
-      rmSync(file.path, { force: true })
-    }
-  }
-
-  // -------------------------------------------------------------------------
-  // transaction reconciliation
-  // -------------------------------------------------------------------------
-
-  private reconcileTxn(txn: UpdateTxn | null, reason: string): void {
-    if (txn === null) return
-    const updateId = typeof txn.meta?.updateId === 'string' ? txn.meta.updateId : undefined
-    if (updateId === undefined) return
-    const row = this.deps.store.getUpdate(updateId)
-    if (row === undefined) return
-
-    if (txn.phase === 'committed') {
-      this.applyTxnResult(updateId, 'succeeded', `gateway ${reason}: committed`)
-      return
-    }
-    if (txn.phase === 'rolled_back') {
-      this.applyTxnResult(updateId, 'rolled_back', `gateway ${reason}: rolled_back`)
-      return
-    }
-    if (txn.phase === 'halted') {
-      this.applyTxnResult(updateId, 'halted', `gateway ${reason}: halted`)
-      return
-    }
-    // prepared/switched/confirming：候选版本已交给 launcher，等待 committed。
-    this.pendingTxnUpdateId = updateId
-    this.confirmDeadline = this.deps.clock() + this.timeouts.gatewayConfirmTimeoutMs
-    if (this.ready) this.scheduleConfirmPoll()
-  }
-
-  private applyTxnResult(updateId: string, status: UpdateStatus, detail: string): void {
-    const row = this.deps.store.getUpdate(updateId)
-    if (row === undefined) return
-    if (
-      row.status === 'succeeded' ||
-      row.status === 'failed' ||
-      row.status === 'rolled_back' ||
-      row.status === 'halted'
-    ) {
-      return
-    }
-    this.deps.store.updateUpdate(updateId, {
-      status,
-      detail,
-      finishedAt: nowIso(this.deps.clock),
-    })
-    this.emit(updateId)
-  }
-
-  private scheduleConfirmPoll(): void {
-    if (this.closing || this.pendingTxnUpdateId === undefined) return
-    if (this.confirmPollTimer !== undefined) return
-    this.confirmPollTimer = setTimeout(() => {
-      this.confirmPollTimer = undefined
-      if (this.closing || this.pendingTxnUpdateId === undefined) return
-      let txn: UpdateTxn | null
-      try {
-        txn = readLastResult(this.deps.root)
-      } catch (error) {
-        this.deps.logger.warn(`cannot read update transaction while confirming: ${String(error)}`)
-        return
-      }
-      this.pendingTxnUpdateId = undefined
-      this.reconcileTxn(txn, 'confirm')
-      if (
-        this.pendingTxnUpdateId !== undefined &&
-        this.deps.clock() < this.confirmDeadline
-      ) {
-        this.scheduleConfirmPoll()
-      }
-    }, Math.max(10, this.timeouts.gatewayConfirmPollMs))
-    this.confirmPollTimer.unref()
   }
 
   private scheduleUnknown(deviceId: string, updateId: string): void {
