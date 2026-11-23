@@ -13,16 +13,13 @@
  * 不杀 tmux session。重复运行时复用 root 下的 state，不重复 enroll。
  */
 import { execFileSync, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import {
   closeSync,
   copyFileSync,
   existsSync,
-  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
-  readlinkSync,
   readdirSync,
   rmSync,
   statSync,
@@ -34,6 +31,8 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+
+import { makeVersion } from './lib/git-version.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_ROOT = '.tmp/dev'
@@ -158,77 +157,10 @@ function resetRoot(root) {
   for (const path of paths) rmSync(path, { recursive: true, force: true })
 }
 
-function git(args) {
-  return execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8' }).trim()
-}
-
-function gitBuffer(args) {
-  return execFileSync('git', args, {
-    cwd: repoRoot,
-    encoding: null,
-    maxBuffer: 256 * 1024 * 1024,
-  })
-}
-
-/**
- * 与 build-release.mjs 的 dirtyFingerprint 保持完全一致。
- * 脏工作区版本号追加源码内容指纹（sha256(diff + 未跟踪文件路径/内容) 前 8 位）。
- */
-function dirtyFingerprint() {
-  const hash = createHash('sha256')
-  const diff = gitBuffer(['diff', 'HEAD', '--binary'])
-  hash.update('diff\0')
-  hash.update(String(diff.byteLength))
-  hash.update('\0')
-  hash.update(diff)
-  hash.update('\0')
-
-  const untracked = gitBuffer(['ls-files', '--others', '--exclude-standard', '-z'])
-    .toString('utf8')
-    .split('\0')
-    .filter(Boolean)
-    .sort()
-  for (const relative of untracked) {
-    const absolute = resolve(repoRoot, relative)
-    let info
-    try {
-      info = lstatSync(absolute)
-    } catch {
-      hash.update(`missing\0${relative}\0`)
-      continue
-    }
-    if (info.isSymbolicLink()) {
-      hash.update(`link\0${relative}\0`)
-      hash.update(readlinkSync(absolute))
-      hash.update('\0')
-      continue
-    }
-    if (info.isFile()) {
-      const data = readFileSync(absolute)
-      hash.update(`file\0${relative}\0${data.byteLength}\0`)
-      hash.update(data)
-      hash.update('\0')
-      continue
-    }
-    hash.update(`other\0${relative}\0${info.mode}\0`)
-  }
-  return hash.digest('hex').slice(0, 8)
-}
-
-function dirtySuffix() {
-  let status
-  try {
-    status = git(['status', '--porcelain'])
-  } catch {
-    return ''
-  }
-  return status === '' ? '' : `.dirty.${dirtyFingerprint()}`
-}
-
 /** 与 scripts/build-release.mjs 的 makeVersion 保持一致（无 --version-suffix）。 */
 function expectedVersion(kind) {
   const pkg = JSON.parse(readFileSync(join(repoRoot, 'packages', kind, 'package.json'), 'utf8'))
-  return `${pkg.version}-${git(['rev-parse', '--short=8', 'HEAD'])}${dirtySuffix()}`
+  return makeVersion(repoRoot, pkg.version)
 }
 
 function newestSourceMtime(dir) {

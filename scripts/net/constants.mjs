@@ -1,0 +1,36 @@
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+/** 固定版本（离线安装可用 --headscale-bin / --tailscale-tgz / --derper-bin 覆盖）。 */
+export const HEADSCALE_VERSION = '0.29.7'
+export const TAILSCALE_VERSION = '1.104.4'
+export const DERPER_VERSION = '1.104.4'
+/** macOS 没有官方 tailscaled 静态包，用固定版本 Go 从源码交叉编译（模块经 GOSUMDB 校验）。 */
+export const GO_VERSION = '1.27.4'
+export const GO_SHA256 = '7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840'
+
+export const DEFAULT_NET_ROOT = join(homedir(), '.local', 'share', 'starhive-net')
+export const DEFAULT_HUB_ROOT = join(homedir(), '.local', 'share', 'starhive-hub')
+export const DEFAULT_CA_DIR = join(homedir(), '.config', 'starhive-hub', 'ca')
+export const DEFAULT_CONTROL_HOST = 'control.hive.internal'
+export const DEFAULT_CONTROL_PORT = '8444'
+export const DEFAULT_HUB_TUNNEL_PORT = 8444
+export const DEFAULT_FRONT_LISTEN = '127.0.0.1:18443'
+export const DEFAULT_DERP_PORT = 10443
+export const DEFAULT_STUN_PORT = 3478
+export const DEFAULT_REGION_ID = 900
+export const DEFAULT_TUNNEL_USER = 'starhive-tunnel'
+export const DEFAULT_TUNNEL_KEY = join(homedir(), '.ssh', 'id_ed25519_starhive_tunnel')
+export const DEFAULT_TAILSCALE_PACKAGE = 'tailscale.tgz'
+export const DEFAULT_TAILNET_USER = 'starhive'
+
+export const TAGS = {
+  hub: 'tag:starhive-hub',
+  device: 'tag:starhive-device',
+  admin: 'tag:starhive-admin',
+  relay: 'tag:starhive-relay',
+}
+
+export const PORT_PROBE_BASE = 18080
+export const PIN_PATTERN = /^sha256\/\/[A-Za-z0-9+/=]+$/
+export const DNS_NAME_PATTERN = /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/
