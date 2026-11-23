@@ -346,3 +346,19 @@ export const projectSchema = z
   .strict()
 
 export type Project = z.infer<typeof projectSchema>
+
+/** broker 可调参数（推送到设备并经 config.applied 确认；REST /api/config 与 broker hello 共用）。 */
+export const brokerConfigParamsSchema = z
+  .object({
+    heartbeatIntervalMs: z.number().int().positive().optional(),
+    onlineTimeoutMs: z.number().int().positive().optional(),
+    maxWsBufferedBytes: z.number().int().positive().optional(),
+  })
+  .strict()
+
+export const brokerConfigSchema = z
+  .object({
+    rev: z.number().int().nonnegative(),
+    params: brokerConfigParamsSchema,
+  })
+  .strict()

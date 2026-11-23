@@ -1,22 +1,18 @@
 import { z } from 'zod'
 
 import {
-  base64DataSchema,
-  chunkedDataResponseSchema,
+  brokerConfigParamsSchema,
+  brokerConfigSchema,
   creatableSessionKindSchema,
   deviceCapsSchema,
   deviceToolsSchema,
   emptyObjectSchema,
   execExitReasonSchema,
   execStreamSchema,
-  filePathSchema,
   metricsSchema,
   nonEmptyStringSchema,
-  opaqueIdSchema,
   projectDeviceToolsWithoutSystemEngines,
   sessionInfoSchema,
-  sessionKindSchema,
-  sha256HexSchema,
   tailnetInfoSchema,
   termClosedReasonSchema,
   updatePhaseSchema,
@@ -28,13 +24,39 @@ import {
   type UpdateReceipt,
 } from './common.js'
 import {
-  MAX_BASE64_CHUNK_CHARS,
-  MAX_COMMIT_MESSAGE_CHARS,
-  MAX_EDITABLE_FILE_BYTES,
-  MAX_FS_WATCHES_PER_DEVICE,
-  MAX_GIT_PATHS,
-  FS_CHUNK_BYTES,
-} from './constants.js'
+  fsChangedBodySchema,
+  fsDeleteBodySchema,
+  fsListBodySchema,
+  fsListResponseSchema,
+  fsMkdirBodySchema,
+  fsReadBodySchema,
+  fsReadResponseSchema,
+  fsRenameBodySchema,
+  fsStatBodySchema,
+  fsStatResponseSchema,
+  fsUnwatchBodySchema,
+  fsWatchBodySchema,
+  fsWatchResponseSchema,
+  fsWriteAbortBodySchema,
+  fsWriteBeginBodySchema,
+  fsWriteBeginResponseSchema,
+  fsWriteChunkBodySchema,
+  fsWriteCommitBodySchema,
+  fsWriteCommitResponseSchema,
+} from './fs.js'
+import {
+  gitBranchesBodySchema,
+  gitBranchesResponseSchema,
+  gitCheckoutBodySchema,
+  gitCommitBodySchema,
+  gitDiffBaseBodySchema,
+  gitDiffBaseResponseSchema,
+  gitDiscardBodySchema,
+  gitStageBodySchema,
+  gitStatusBodySchema,
+  gitStatusResponseSchema,
+  gitUnstageBodySchema,
+} from './git.js'
 import {
   agentConfigAppliedBodySchema,
   agentConfigApplyBodySchema,
@@ -97,15 +119,12 @@ import {
   chatUnsubscribeBodySchema,
 } from './chat.js'
 import type { ProtocolError } from './errors.js'
-import {
-  envelopeSchema,
-  formatIssues,
-  parseFailure,
-  parseJson,
-  responseEnvelopeSchema,
-  type FrameId,
-  type ParseResult,
-} from './frames.js'
+import type { FrameId, ParseResult } from './frames.js'
+import { parseChannelFrame, parseChannelResponse } from './opChannel.js'
+
+export { brokerConfigParamsSchema, brokerConfigSchema } from './common.js'
+export * from './fs.js'
+export * from './git.js'
 
 /** 空 ack：broker 对无返回值的 req 回 `{}`。 */
 export const ackBodySchema = emptyObjectSchema
@@ -227,22 +246,6 @@ export function buildBrokerHeartbeatBody(
   return heartbeatBodySchema.parse(body)
 }
 
-/** broker 可调参数（推送到设备并经 config.applied 确认）。 */
-export const brokerConfigParamsSchema = z
-  .object({
-    heartbeatIntervalMs: z.number().int().positive().optional(),
-    onlineTimeoutMs: z.number().int().positive().optional(),
-    maxWsBufferedBytes: z.number().int().positive().optional(),
-  })
-  .strict()
-
-export const brokerConfigSchema = z
-  .object({
-    rev: z.number().int().nonnegative(),
-    params: brokerConfigParamsSchema,
-  })
-  .strict()
-
 /**
  * hello 回执：gateway → broker。形状与旧版一致；能力协商改在 WS 升级头完成
  * （features.ts 的 `x-starhive-features`），不再改动本帧。
@@ -359,269 +362,6 @@ export const configUpdateBodySchema = z
   .strict()
 
 export const configAppliedBodySchema = z.object({ rev: z.number().int().nonnegative() }).strict()
-
-// ---------------------------------------------------------------------------
-// fs.*（broker 侧；UI 侧在 ui.ts 内追加 deviceId）
-// ---------------------------------------------------------------------------
-
-/** 毫秒时间戳（Unix epoch）。 */
-export const mtimeMsSchema = z.number().int().nonnegative()
-
-/** 文件权限位（含 setuid/setgid/sticky）。 */
-export const fileModeSchema = z.number().int().min(0).max(0o7777)
-
-export const FS_ENTRY_TYPES = ['file', 'dir', 'symlink'] as const
-
-export const fsEntryTypeSchema = z.enum(FS_ENTRY_TYPES)
-
-export const fsEntrySchema = z
-  .object({
-    name: nonEmptyStringSchema,
-    type: fsEntryTypeSchema,
-    size: z.number().int().nonnegative(),
-    mtimeMs: mtimeMsSchema,
-  })
-  .strict()
-
-export const fsListBodySchema = z.object({ path: filePathSchema }).strict()
-
-export const fsListResponseSchema = z.object({ entries: z.array(fsEntrySchema) }).strict()
-
-export const fsStatBodySchema = z.object({ path: filePathSchema }).strict()
-
-export const fsStatResponseSchema = z
-  .object({
-    type: fsEntryTypeSchema,
-    size: z.number().int().nonnegative(),
-    mtimeMs: mtimeMsSchema,
-    mode: fileModeSchema,
-    /** 首块含 NUL 或疑似二进制；二进制与超限文件只读。 */
-    isBinary: z.boolean(),
-    /** 仅当 size <= MAX_EDITABLE_FILE_BYTES 时计算，否则省略。 */
-    sha256: sha256HexSchema.optional(),
-  })
-  .strict()
-
-/**
- * 分块读取。offset 省略按 0；length 省略由 broker 取至多 FS_CHUNK_BYTES。
- * data 为原始字节的标准 base64，编码后长度由 schema 限制在帧预算内。
- */
-export const fsReadBodySchema = z
-  .object({
-    path: filePathSchema,
-    offset: z.number().int().nonnegative().optional(),
-    length: z.number().int().positive().max(FS_CHUNK_BYTES).optional(),
-  })
-  .strict()
-
-export const fsReadResponseSchema = chunkedDataResponseSchema
-
-/** 新建的保存上传：baseSha256 为 null 表示新建文件。 */
-export const fsWriteBeginBodySchema = z
-  .object({
-    path: filePathSchema,
-    baseSha256: sha256HexSchema.nullable(),
-    size: z.number().int().nonnegative().max(MAX_EDITABLE_FILE_BYTES),
-  })
-  .strict()
-
-export const fsWriteBeginResponseSchema = z.object({ uploadId: opaqueIdSchema }).strict()
-
-/** 分块上传：offset 为原始字节偏移，data 为 base64（不允许空块）。 */
-export const fsWriteChunkBodySchema = z
-  .object({
-    uploadId: opaqueIdSchema,
-    offset: z.number().int().nonnegative(),
-    data: base64DataSchema.refine(value => value.length > 0, 'chunk must not be empty'),
-  })
-  .strict()
-
-/**
- * 提交：broker 复核当前文件 sha256 与 writeBegin.baseSha256 一致后才原子替换。
- * 不一致返回 CONFLICT（不覆盖），Web 拉远端内容进入冲突对比。
- */
-export const fsWriteCommitBodySchema = z.object({ uploadId: opaqueIdSchema }).strict()
-
-export const fsWriteCommitResponseSchema = z
-  .object({
-    sha256: sha256HexSchema,
-    mtimeMs: mtimeMsSchema,
-  })
-  .strict()
-
-export const fsWriteAbortBodySchema = z.object({ uploadId: opaqueIdSchema }).strict()
-
-export const fsMkdirBodySchema = z
-  .object({
-    path: filePathSchema,
-    recursive: z.boolean().optional(),
-  })
-  .strict()
-
-export const fsRenameBodySchema = z
-  .object({
-    from: filePathSchema,
-    to: filePathSchema,
-  })
-  .strict()
-
-export const fsDeleteBodySchema = z
-  .object({
-    path: filePathSchema,
-    recursive: z.boolean().optional(),
-  })
-  .strict()
-
-/** fs.watch 首版只监听已打开的文件；每设备上限 MAX_FS_WATCHES_PER_DEVICE。 */
-export const fsWatchBodySchema = z.object({ path: filePathSchema }).strict()
-
-export const fsWatchResponseSchema = z.object({ watchId: opaqueIdSchema }).strict()
-
-export const fsUnwatchBodySchema = z.object({ watchId: opaqueIdSchema }).strict()
-
-export const FS_CHANGE_KINDS = ['modified', 'created', 'deleted', 'renamed'] as const
-
-export const fsChangeKindSchema = z.enum(FS_CHANGE_KINDS)
-
-/** 文件变化事件（150ms 防抖后由 broker 推送）。 */
-export const fsChangedBodySchema = z
-  .object({
-    watchId: opaqueIdSchema,
-    path: filePathSchema,
-    kind: fsChangeKindSchema,
-  })
-  .strict()
-
-/** 供实现方断言：base64 分块字符上限由常量统一给出。 */
-export const FS_CHUNK_BASE64_CHARS = MAX_BASE64_CHUNK_CHARS
-
-/** 供实现方断言：单设备 watch 上限。 */
-export const FS_WATCH_LIMIT = MAX_FS_WATCHES_PER_DEVICE
-
-// ---------------------------------------------------------------------------
-// git.*（broker 侧；UI 侧在 ui.ts 内追加 deviceId）
-// ---------------------------------------------------------------------------
-
-/** git 状态项（index / workingTree 各一）。`unmodified` 对应 porcelain 的空格。 */
-export const GIT_STATUSES = [
-  'unmodified',
-  'modified',
-  'added',
-  'deleted',
-  'renamed',
-  'copied',
-  'untracked',
-  'ignored',
-  'conflicted',
-  'typeChanged',
-] as const
-
-export const gitStatusSchema = z.enum(GIT_STATUSES)
-
-export type GitStatus = z.infer<typeof gitStatusSchema>
-
-/** 面向 Web 的变更分类（人话映射的枚举，不含 unmodified/ignored）。 */
-export const GIT_CHANGE_KINDS = [
-  'modified',
-  'added',
-  'deleted',
-  'renamed',
-  'copied',
-  'untracked',
-  'conflicted',
-  'typeChanged',
-] as const
-
-export const gitChangeKindSchema = z.enum(GIT_CHANGE_KINDS)
-
-export const gitChangeSchema = z
-  .object({
-    path: filePathSchema,
-    /** 重命名/复制时的原路径。 */
-    origPath: filePathSchema.optional(),
-    index: gitStatusSchema,
-    workingTree: gitStatusSchema,
-    kind: gitChangeKindSchema,
-  })
-  .strict()
-
-export const gitStatusBodySchema = z.object({ root: filePathSchema }).strict()
-
-export const gitStatusResponseSchema = z
-  .object({
-    /** detached HEAD 时为 null。 */
-    branch: z.string().min(1).nullable(),
-    ahead: z.number().int().nonnegative(),
-    behind: z.number().int().nonnegative(),
-    upstream: nonEmptyStringSchema.optional(),
-    changes: z.array(gitChangeSchema),
-  })
-  .strict()
-
-export const GIT_DIFF_REFS = ['HEAD', 'INDEX'] as const
-
-export const gitDiffRefSchema = z.enum(GIT_DIFF_REFS)
-
-/** 分块 diff：HEAD 为工作区对 HEAD，INDEX 为工作区对暂存区。 */
-export const gitDiffBaseBodySchema = z
-  .object({
-    root: filePathSchema,
-    path: filePathSchema,
-    ref: gitDiffRefSchema,
-    offset: z.number().int().nonnegative().optional(),
-    length: z.number().int().positive().max(FS_CHUNK_BYTES).optional(),
-  })
-  .strict()
-
-export const gitDiffBaseResponseSchema = chunkedDataResponseSchema
-
-export const gitPathsSchema = z.array(filePathSchema).min(1).max(MAX_GIT_PATHS)
-
-export const gitStageBodySchema = z
-  .object({
-    root: filePathSchema,
-    paths: gitPathsSchema,
-  })
-  .strict()
-
-export const gitUnstageBodySchema = gitStageBodySchema
-
-export const gitDiscardBodySchema = gitStageBodySchema
-
-export const gitCommitBodySchema = z
-  .object({
-    root: filePathSchema,
-    message: z.string().min(1).max(MAX_COMMIT_MESSAGE_CHARS),
-  })
-  .strict()
-
-export const gitBranchSchema = z
-  .object({
-    name: nonEmptyStringSchema,
-    current: z.boolean(),
-    /** 远端分支（如 origin/main）。 */
-    remote: z.boolean().optional(),
-  })
-  .strict()
-
-export const gitBranchesBodySchema = z.object({ root: filePathSchema }).strict()
-
-export const gitBranchesResponseSchema = z
-  .object({
-    current: z.string().min(1).nullable(),
-    branches: z.array(gitBranchSchema),
-  })
-  .strict()
-
-export const gitCheckoutBodySchema = z
-  .object({
-    root: filePathSchema,
-    branch: nonEmptyStringSchema,
-  })
-  .strict()
-
-/** 供实现方断言：单次批量 git 操作的路径上限。 */
-export const GIT_PATH_LIMIT = MAX_GIT_PATHS
 
 export const brokerDirections = ['broker->gateway', 'gateway->broker'] as const
 
@@ -1112,10 +852,6 @@ export type BrokerEventFrame<T extends BrokerEvtOp = BrokerEvtOp> = {
 
 export type BrokerFrame = BrokerRequestFrame | BrokerResponseFrame | BrokerEventFrame
 
-function lookupBrokerOp(op: string): BrokerOpDef | undefined {
-  return (brokerOps as Record<string, BrokerOpDef>)[op]
-}
-
 /**
  * 解析 broker⇄gateway 文本帧。
  *
@@ -1125,41 +861,7 @@ function lookupBrokerOp(op: string): BrokerOpDef | undefined {
  * - 未知 op、信封/body 多余字段、类型错误一律拒绝（error.code = BAD_REQUEST）。
  */
 export function parseBrokerFrame(text: string): ParseResult<BrokerFrame> {
-  const raw = parseJson(text)
-  if (raw === undefined) {
-    return parseFailure('frame is not valid JSON')
-  }
-  const envelope = envelopeSchema.safeParse(raw)
-  if (!envelope.success) {
-    return parseFailure(formatIssues(envelope.error))
-  }
-  const frame = envelope.data
-  if (frame.t === 'res') {
-    return { ok: true, frame: frame as BrokerResponseFrame }
-  }
-  const def = lookupBrokerOp(frame.op)
-  if (def === undefined || def.kind !== frame.t) {
-    return parseFailure(`unknown or mismatched broker ${frame.t} op: ${frame.op}`)
-  }
-  const body = def.body.safeParse(frame.body)
-  if (!body.success) {
-    return parseFailure(`${frame.op} body: ${formatIssues(body.error)}`)
-  }
-  if (frame.t === 'req') {
-    return {
-      ok: true,
-      frame: {
-        t: 'req',
-        id: frame.id,
-        op: frame.op as BrokerReqOp,
-        body: body.data,
-      } as BrokerRequestFrame,
-    }
-  }
-  return {
-    ok: true,
-    frame: { t: 'evt', op: frame.op as BrokerEvtOp, body: body.data } as BrokerEventFrame,
-  }
+  return parseChannelFrame<BrokerFrame>('broker', brokerOps, text)
 }
 
 /**
@@ -1170,30 +872,7 @@ export function parseBrokerResponse<T extends BrokerReqOp>(
   op: T,
   text: string,
 ): ParseResult<BrokerResponseFrame<T>> {
-  const raw = parseJson(text)
-  if (raw === undefined) {
-    return parseFailure('frame is not valid JSON')
-  }
-  const envelope = responseEnvelopeSchema.safeParse(raw)
-  if (!envelope.success) {
-    return parseFailure(formatIssues(envelope.error))
-  }
-  if (!envelope.data.ok) {
-    return { ok: true, frame: envelope.data as BrokerResponseFrame<T> }
-  }
-  const body = brokerOps[op].response.safeParse(envelope.data.body)
-  if (!body.success) {
-    return parseFailure(`${op} response body: ${formatIssues(body.error)}`)
-  }
-  return {
-    ok: true,
-    frame: {
-      t: 'res',
-      id: envelope.data.id,
-      ok: true,
-      body: body.data,
-    } as BrokerResponseFrame<T>,
-  }
+  return parseChannelResponse<BrokerResponseFrame<T>>(op, brokerOps[op].response, text)
 }
 
 /** 便于运行期断言：op 是否属于 broker 协议。 */

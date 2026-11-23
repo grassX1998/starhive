@@ -1,6 +1,8 @@
 import { z } from 'zod'
 
 import {
+  brokerConfigParamsSchema,
+  brokerConfigSchema,
   creatableSessionKindSchema,
   deviceStatusSchema,
   deviceSummarySchema,
@@ -22,7 +24,6 @@ import {
   MAX_PATH_CHARS,
 } from './constants.js'
 import { protocolErrorSchema } from './errors.js'
-import { brokerConfigParamsSchema, brokerConfigSchema } from './broker.js'
 import {
   agentConfigAppliedErrorSchema,
   agentConfigImportScopeSchema,
