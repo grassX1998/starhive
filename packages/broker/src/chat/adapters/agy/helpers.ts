@@ -1,0 +1,347 @@
+import { readFile } from 'node:fs/promises'
+
+import {
+  MAX_CHAT_TEXT_CHARS,
+  MAX_PATH_CHARS,
+  type ChatAttachment,
+  type ChatCatalogModel,
+  type ChatMode,
+  type ChatSendDelivery,
+  type ChatToolDetail,
+  type ChatToolStatus,
+  type ChatUsageState,
+} from '@starhive/protocol'
+
+import type { SendPayload } from '../../contracts.js'
+import { buildUnifiedDiff } from '../shared/diff.js'
+
+export const AGY_ARGS = ['acp']
+export const CLIENT_INFO = { name: 'starhive', version: '0.1.0' } as const
+export const PROTOCOL_VERSION = 1
+export const REQUEST_TIMEOUT_MS = 30_000
+export const CLOSE_GRACE_MS = 2_000
+export const SIGTERM_GRACE_MS = 1_000
+export const STDERR_TAIL_CHARS = 4_096
+export const SUMMARY_LIMIT = 200
+export const OUTPUT_LIMIT = 256 * 1024
+export const DIFF_LINE_LIMIT = 2_000
+export const DIFF_CONTEXT_LINES = 3
+export const MAX_DIFF_PATCH_CHARS = 8_192
+
+/** 已公布的原生模式（A6）；`auto` 需要 OS 终端沙箱，不公布。 */
+export const AGY_NATIVE_MODES = ['default', 'accept-edits', 'plan'] as const
+/**
+ * 公开的模式集合：原生三项 + 适配层 `bypassPermissions`（引擎无此模式，不发
+ * `session/set_mode`，由本适配器对 `session/request_permission` 直接回 allow，
+ * 等价 CLI `--dangerously-skip-permissions`）。
+ */
+export const AGY_MODES = [...AGY_NATIVE_MODES, 'bypassPermissions'] as const
+/** A6：本期公布的能力（含适配层队列与中断立即发送、思考结束时长）。 */
+export const AGY_FEATURES = ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel'] as const
+export const QUEUE_PREVIEW_LIMIT = 500
+/** 首个非空白字符 `/` 前插入的零宽空格：agy 不再把它当作命令展开（实测）。 */
+export const AGY_SLASH_ESCAPE = '\u200b'
+
+export interface AgyQueuedItem {
+  clientMessageId: string
+  version: number
+  preview: string
+  delivery: ChatSendDelivery
+  payload: SendPayload
+  state: 'queued' | 'sending'
+}
+
+export interface PendingPermission {
+  id: string | number
+  allowOptionId: string | undefined
+  rejectOptionId: string | undefined
+}
+
+export interface ToolState {
+  name: string
+  kind: string
+  title: string
+  rawInput: Record<string, unknown>
+  path: string | undefined
+  /** 已上报的状态（同状态的重复 update 不再发 tool_call）。 */
+  reported: ChatToolStatus | undefined
+}
+
+export interface ActiveTurn {
+  turnId: string
+  text: string
+}
+
+export interface DiffSummary {
+  path: string
+  added: number
+  removed: number
+  patch: string
+}
+
+export interface ToolPresentation {
+  summary: string
+  kind?: string
+  detail?: ChatToolDetail
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function isAgyMode(mode: string): mode is ChatMode {
+  return (AGY_MODES as readonly string[]).includes(mode)
+}
+
+/** 是否为 agy 引擎原生模式（可经 `session/set_mode` 下发；bypassPermissions 不是）。 */
+export function isAgyNativeMode(mode: string): mode is ChatMode {
+  return (AGY_NATIVE_MODES as readonly string[]).includes(mode)
+}
+
+export function modeOf(result: unknown): string | undefined {
+  if (!isRecord(result) || !isRecord(result.modes)) return undefined
+  return typeof result.modes.currentModeId === 'string' ? result.modes.currentModeId : undefined
+}
+
+export function supportsSystemPromptAppend(init: unknown): boolean {
+  if (!isRecord(init) || !isRecord(init.agentCapabilities)) return false
+  const meta = init.agentCapabilities._meta
+  if (!isRecord(meta) || !isRecord(meta.antigravity)) return false
+  const systemPrompt = meta.antigravity.systemPrompt
+  return isRecord(systemPrompt) && systemPrompt.append === true
+}
+
+/**
+ * 普通 prompt 的首个非空白字符为 `/` 时，在它前面插入 U+200B：agy 会忽略前导空白后展开命令
+ * （`/plan`、`/compact`…绕过类型化 op，V5/A5），零宽空格让它按纯文本送达。
+ */
+export function escapeLeadingSlash(text: string): string {
+  return text.replace(/^(\s*)\//, `$1${AGY_SLASH_ESCAPE}/`)
+}
+
+/** 非图片附件按「路径（+行号）」拼到正文之后（正文在前，转义规则只看首字符）。 */
+export function formatPrompt(text: string, attachments: readonly ChatAttachment[]): string {
+  if (attachments.length === 0) return text
+  const blocks = attachments.map(attachment => {
+    const location =
+      attachment.kind === 'selection' && attachment.startLine !== undefined
+        ? `${attachment.path}:${attachment.startLine}${attachment.endLine !== undefined ? `-${attachment.endLine}` : ''}`
+        : attachment.path
+    if (attachment.text !== undefined && attachment.text.length > 0) {
+      return `- ${location}\n\`\`\`\n${attachment.text}\n\`\`\``
+    }
+    return `- ${location}`
+  })
+  return `${text}\n\n附加的上下文：\n${blocks.join('\n')}`
+}
+
+/** 图片以 ACP image 内容块内联（base64；host 已校验路径与 MIME）。 */
+export async function readImageBlocks(attachments: readonly ChatAttachment[]): Promise<unknown[]> {
+  const blocks: unknown[] = []
+  for (const attachment of attachments) {
+    if (attachment.kind !== 'image' || attachment.mimeType === undefined) continue
+    const data = await readFile(attachment.path)
+    blocks.push({ type: 'image', mimeType: attachment.mimeType, data: data.toString('base64') })
+  }
+  return blocks
+}
+
+export function contentText(content: unknown): string {
+  if (!isRecord(content)) return ''
+  return content.type === 'text' && typeof content.text === 'string' ? content.text : ''
+}
+
+export function stringField(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+export function nonNegativeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+export function positiveInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
+export function withCwd(rawInput: Record<string, unknown>): { target?: string } {
+  const cwd = stringField(rawInput.Cwd) ?? stringField(rawInput.cwd)
+  return cwd !== undefined ? { target: cwd } : {}
+}
+
+/** ACP in_progress → pending（等审批）→ in_progress → completed|failed；非终态都是 running。 */
+export function toolStatus(status: unknown): ChatToolStatus {
+  if (status === 'completed') return 'succeeded'
+  if (status === 'failed') return 'failed'
+  return 'running'
+}
+
+/** ACP diff 内容（oldText 缺省 = 新文件）→ 精简上下文统一 diff 与增删行数（≤8 KiB）。 */
+export function diffOf(item: Record<string, unknown>): DiffSummary {
+  const path = item.path as string
+  const oldText = typeof item.oldText === 'string' ? item.oldText : null
+  const newText = typeof item.newText === 'string' ? item.newText : ''
+  return buildUnifiedDiff(path, oldText, newText, {
+    contextLines: DIFF_CONTEXT_LINES,
+    lineLimit: DIFF_LINE_LIMIT,
+    maxPatchChars: MAX_DIFF_PATCH_CHARS,
+  })
+}
+
+/** ACP 工具 kind → chat.v3 kind/detail（detail 必须与协议 schema 完全匹配）。 */
+export function toolPresentation(
+  state: ToolState,
+  rawOutput: unknown,
+  diff: DiffSummary | undefined,
+): ToolPresentation {
+  const input = state.rawInput
+  const title = state.title
+  if (state.name === 'invoke_subagent' || state.kind === 'subagent' || state.kind === 'task') {
+    const description =
+      stringField(input.Role) ??
+      stringField(input.description) ??
+      (title.length > 0 ? title : '子代理任务')
+    const subagentType = stringField(input.TypeName) ?? stringField(input.subagent_type)
+    return {
+      summary: `委派子任务 ${description}`,
+      kind: 'task',
+      detail: {
+        description: description.slice(0, MAX_CHAT_TEXT_CHARS),
+        ...(subagentType !== undefined && subagentType.length <= 128 ? { subagentType } : {}),
+      },
+    }
+  }
+  switch (state.kind) {
+    case 'execute': {
+      const command = stringField(input.CommandLine) ?? stringField(input.command) ?? (title.length > 0 ? title : undefined)
+      if (command === undefined) return { summary: '运行命令', kind: 'shell' }
+      const cwd = stringField(input.Cwd) ?? stringField(input.cwd)
+      const exitCode = isRecord(rawOutput) && typeof rawOutput.exit_code === 'number' && Number.isSafeInteger(rawOutput.exit_code)
+        ? rawOutput.exit_code
+        : undefined
+      return {
+        summary: `运行命令 ${command}`,
+        kind: 'shell',
+        detail: {
+          command: command.slice(0, MAX_CHAT_TEXT_CHARS),
+          ...(cwd !== undefined && cwd.length <= MAX_PATH_CHARS ? { cwd } : {}),
+          ...(exitCode !== undefined ? { exitCode } : {}),
+        },
+      }
+    }
+    case 'edit':
+    case 'delete':
+    case 'move': {
+      const path = diff?.path ?? state.path
+      const kind = state.name === 'write_file' ? 'write' : 'edit'
+      if (path === undefined) return { summary: title.length > 0 ? title : '修改文件', kind }
+      return {
+        summary: `${kind === 'write' ? '写入文件' : '修改文件'} ${path}`,
+        kind,
+        detail: {
+          path: path.slice(0, MAX_PATH_CHARS),
+          ...(diff !== undefined ? { added: diff.added, removed: diff.removed } : {}),
+        },
+      }
+    }
+    case 'read': {
+      const path = state.path
+      if (path === undefined) return { summary: title.length > 0 ? title : '读取文件', kind: 'read' }
+      return { summary: `读取文件 ${path}`, kind: 'read', detail: { path: path.slice(0, MAX_PATH_CHARS) } }
+    }
+    case 'search': {
+      const pattern = stringField(input.Query) ?? stringField(input.Pattern) ?? stringField(input.query)
+      if (pattern === undefined) return { summary: title.length > 0 ? title : '搜索', kind: 'search' }
+      return { summary: `搜索 ${pattern}`, kind: 'search', detail: { pattern: pattern.slice(0, MAX_CHAT_TEXT_CHARS) } }
+    }
+    case 'fetch': {
+      const url = stringField(input.Url) ?? stringField(input.url)
+      if (url === undefined) return { summary: title.length > 0 ? title : '访问网页', kind: 'web' }
+      return { summary: `访问 ${url}`, kind: 'web', detail: { url: url.slice(0, 4096) } }
+    }
+    default:
+      return { summary: title.length > 0 ? title : `调用工具 ${state.name}` }
+  }
+}
+
+/** `rawOutput.output` 优先，其次 content 里的文本块。 */
+export function toolOutput(rawOutput: unknown, content: Record<string, unknown>[]): string | undefined {
+  if (isRecord(rawOutput) && typeof rawOutput.output === 'string' && rawOutput.output.length > 0) {
+    return truncate(rawOutput.output, OUTPUT_LIMIT)
+  }
+  const texts = content
+    .filter(item => item.type === 'content')
+    .map(item => contentText(item.content))
+    .filter(text => text.length > 0)
+  return texts.length > 0 ? truncate(texts.join('\n'), OUTPUT_LIMIT) : undefined
+}
+
+export function usageFromResult(usage: Record<string, unknown>): Pick<ChatUsageState, 'turn'> | undefined {
+  const turn: NonNullable<ChatUsageState['turn']> = {}
+  const pairs: Array<[keyof NonNullable<ChatUsageState['turn']>, unknown]> = [
+    ['inputTokens', usage.inputTokens],
+    ['outputTokens', usage.outputTokens],
+    ['thinkingTokens', usage.thoughtTokens],
+    ['cacheReadTokens', usage.cachedReadTokens],
+    ['cacheWriteTokens', usage.cachedWriteTokens],
+    ['totalTokens', usage.totalTokens],
+  ]
+  for (const [key, value] of pairs) {
+    const parsed = nonNegativeInt(value)
+    if (parsed !== undefined) turn[key] = parsed
+  }
+  return Object.keys(turn).length > 0 ? { turn } : undefined
+}
+
+/**
+ * config_option_update 只给基础模型（`gemini-3.8-flash`）与思考档（`low`）；目录里是组合 id
+ * （`gemini-3.8-flash-low`）。组合在目录里优先，否则基础 id 在目录里时用基础 id。
+ */
+export function currentModelFromOptions(options: unknown, models: readonly ChatCatalogModel[]): string | undefined {
+  if (!Array.isArray(options)) return undefined
+  const valueOf = (id: string): string | undefined => {
+    const option = options.find(item => isRecord(item) && item.id === id)
+    return isRecord(option) && typeof option.currentValue === 'string' ? option.currentValue : undefined
+  }
+  const base = valueOf('model')
+  if (base === undefined) return undefined
+  const level = valueOf('thought_level')
+  const ids = new Set(models.map(model => model.id))
+  if (level !== undefined && ids.has(`${base}-${level}`)) return `${base}-${level}`
+  return ids.has(base) ? base : undefined
+}
+
+/** A2：`⚠` 文本归类（配额优先于登录，配额提示里也会提到订阅）。 */
+export function classifyWarning(text: string): 'quota' | 'auth' | 'other' {
+  if (/(quota|rate.?limit|limit (reached|exceeded)|resets in|exhausted)/i.test(text)) return 'quota'
+  if (/(log ?in|sign ?in|logged out|not logged|authenticat|credential|unauthori[sz]ed|oauth|re-?auth|token (expired|invalid))/i.test(text)) {
+    return 'auth'
+  }
+  return 'other'
+}
+
+/** 认证错误优先，其次网络，其余归 engine。 */
+export function classifyError(message: string): 'auth' | 'network' | 'engine' {
+  if (/(401|403|unauthori[sz]ed|authenticat|credential|not logged)/i.test(message)) return 'auth'
+  if (/(ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|network|socket|fetch failed|timeout|超时)/i.test(message)) {
+    return 'network'
+  }
+  return 'engine'
+}
+
+export function truncate(value: string, limit: number): string {
+  return value.length > limit ? value.slice(0, limit) : value
+}
+
+export function queuePreview(text: string): string {
+  const singleLine = text.replace(/\s+/g, ' ').trim()
+  return truncate(singleLine, QUEUE_PREVIEW_LIMIT)
+}
+
+export function safeJson(value: unknown): string {
+  try {
+    const text = JSON.stringify(value)
+    return text === undefined ? '' : text
+  } catch {
+    return ''
+  }
+}

@@ -1,19 +1,15 @@
-import { statSync } from 'node:fs'
 import { arch as osArch, homedir as osHomedir, hostname as osHostname, platform as osPlatform } from 'node:os'
 
 import {
   FEATURE_HEADER,
   MAX_TEXT_FRAME_BYTES,
-  MAX_WS_BUFFERED_BYTES,
   PROTOCOL_VERSION,
   buildBrokerHeartbeatBody,
   buildBrokerHelloBody,
   decodeTerminalFrame,
-  downgradeChatEventImages,
   formatFeatureHeader,
   frameIdSchema,
   hasEnginesV2,
-  normalizePlatform,
   parseBrokerFrame,
   parseBrokerResponse,
   parseFeatureHeader,
@@ -35,204 +31,57 @@ import {
 } from '@starhive/protocol'
 import { WebSocket, type RawData } from 'ws'
 
-import { createAgentConfigManager } from './agentConfig/index.js'
 import type { AgentConfigManager } from './agentConfig/index.js'
 import type { AgentRuntimeProvider } from './chat/contracts.js'
-import { createTmuxAgentHostLauncher, type AgentHostLauncher } from './chat/launcher.js'
-import { createChatManager, type ChatManager } from './chat/manager.js'
-import { createEngineManager } from './engines/index.js'
-import { createSystemEngineProbe, type SystemEngineProbe } from './engines/system.js'
+import type { ChatManager } from './chat/manager.js'
 import type { EngineManager } from './engines/index.js'
-
+import type { SystemEngineProbe } from './engines/system.js'
 import type { Credentials } from './enroll.js'
-import { createExecManager, type ExecManager } from './exec.js'
-import { createFsManager, type FsManager } from './fs.js'
-import { createGitManager, type GitManager } from './git/runner.js'
+import type { ExecManager } from './exec.js'
+import type { FsManager } from './fs.js'
+import type { GitManager } from './git/runner.js'
 import { silentLogger, type Logger } from './log.js'
 import { collectMetrics } from './metrics.js'
+import { createBrokerServices } from './rpc/clientServices.js'
+import {
+  DEFAULT_CHAT_SUPPORTED,
+  DEFAULT_TIMEOUTS,
+  pendingKey,
+  rawToBuffer,
+  resolveSessionCwd,
+  type BrokerChatOptions,
+  type BrokerClientOptions,
+  type BrokerClientState,
+  type ClientTimeouts,
+  type ConfigParams,
+  type PendingRequest,
+  type ReadyInfo,
+} from './rpc/clientTypes.js'
 import {
   BrokerRequestError,
   dispatchBrokerRequest,
-  projectChatEventBodyToV2,
   toProtocolError,
 } from './rpc/router.js'
-import { expandHomeCwd } from './shared/paths.js'
-import { createTerminalManager, type TerminalManager } from './terminal.js'
-import { createTmuxManager, type TmuxCommands, type TmuxManager } from './tmux.js'
+import { detectTailnet } from './tailnet.js'
+import type { TerminalManager } from './terminal.js'
+import type { TmuxManager } from './tmux.js'
 import { detectTools } from './tools.js'
 import type { PendingUpdateReceipt } from './update-receipt.js'
-import { createUpdater, type Updater, type UpdaterTimeouts } from './updater.js'
+import type { Updater } from './updater.js'
 import { brokerUrl } from './url.js'
-import { detectTailnet } from './tailnet.js'
 
+export {
+  DEFAULT_CHAT_SUPPORTED,
+  DEFAULT_TIMEOUTS,
+  resolveSessionCwd,
+  type BrokerChatOptions,
+  type BrokerClientOptions,
+  type BrokerClientState,
+  type ClientTimeouts,
+  type ReadyInfo,
+} from './rpc/clientTypes.js'
 export { BrokerRequestError } from './rpc/router.js'
 export { expandHomeCwd } from './shared/paths.js'
-
-/** 所有时限与容量阈值，测试可注入短值。 */
-export interface ClientTimeouts {
-  reconnectMinMs: number
-  reconnectMaxMs: number
-  handshakeFatalBackoffMs: number
-  requestTimeoutMs: number
-  heartbeatIntervalMs: number
-  onlineTimeoutMs: number
-  execKillGraceMs: number
-  execDefaultTimeoutMs: number
-  maxExecOutputBytes: number
-  maxWsBufferedBytes: number
-  ptyBackpressurePollMs: number
-  /** 托管 tmux server 探测退避：1s 起，封顶 30s。 */
-  tmuxProbeMinMs: number
-  tmuxProbeMaxMs: number
-  /** hello.tools 单个 `command -v` 检测超时。 */
-  toolsTimeoutMs: number
-  /** hello.tailnet 探测超时（tailscale status --json）。 */
-  tailnetTimeoutMs: number
-}
-
-export const DEFAULT_TIMEOUTS: ClientTimeouts = {
-  reconnectMinMs: 500,
-  reconnectMaxMs: 30_000,
-  handshakeFatalBackoffMs: 30_000,
-  requestTimeoutMs: 10_000,
-  heartbeatIntervalMs: 5_000,
-  onlineTimeoutMs: 15_000,
-  execKillGraceMs: 2_000,
-  execDefaultTimeoutMs: 0,
-  maxExecOutputBytes: 4 * 1024 * 1024,
-  maxWsBufferedBytes: MAX_WS_BUFFERED_BYTES,
-  ptyBackpressurePollMs: 50,
-  tmuxProbeMinMs: 1_000,
-  tmuxProbeMaxMs: 30_000,
-  toolsTimeoutMs: 3_000,
-  tailnetTimeoutMs: 2_000,
-}
-
-export interface ReadyInfo {
-  connGen: number
-  configRev: number
-}
-
-/** Phase C 对话能力注入点（引擎运行时由 W3/配置车道实现，测试注入假实现）。 */
-export interface BrokerChatOptions {
-  runtimeProvider?: AgentRuntimeProvider
-  launcher?: AgentHostLauncher
-  /** 覆盖 main.mjs 路径（默认 `<root>/current/main.mjs`）。 */
-  agentHostEntry?: string
-  nodePath?: string
-}
-
-/**
- * 真实三引擎适配器已就绪，默认开启 chat.v2 协商（可由 `createBroker({chatSupported})` 覆盖）。
- * 只有为 true 时升级握手才请求 `chat.v2`。
- */
-export const DEFAULT_CHAT_SUPPORTED = true
-
-export interface BrokerClientOptions {
-  credentials: Credentials
-  gatewayUrl: string
-  tmuxSocket: string
-  /** broker root；提供时启用升级（事务/trust/下载目录都在 root 下）。 */
-  root?: string
-  commands?: TmuxCommands
-  /** 托管模式：tmux 命令加 -N，server 由 systemd 管理。 */
-  tmuxManaged?: boolean
-  /** 钉扎的 gateway CA PEM（wss 与 https 请求严格校验）。 */
-  ca?: string
-  /** 工具探测所用环境（默认 process.env）；测试可注入临时 PATH。 */
-  toolsEnv?: NodeJS.ProcessEnv
-  /** 直接注入工具探测结果（测试/嵌入式使用），跳过登录 shell 检测。 */
-  toolsDetector?: () => Promise<DeviceTools>
-  /** 直接注入 tailnet 身份探测（测试/嵌入式使用）。 */
-  tailnetDetector?: () => Promise<TailnetInfo | null>
-  /**
-   * 系统引擎（agy）探测（A1/A2）。缺省按 `toolsEnv` 用登录 shell 探测；注入了
-   * `toolsDetector`（测试/嵌入式）时缺省不探测（agy 保持 missing），可显式注入。
-   */
-  systemEngines?: SystemEngineProbe | null
-  timeouts?: Partial<ClientTimeouts>
-  updaterTimeouts?: Partial<UpdaterTimeouts>
-  version: string
-  hostname?: string
-  os?: string
-  arch?: string
-  /** 设备用户 home；默认 os.homedir()，供 hello 上报与 `~` 展开（测试可注入）。 */
-  home?: string
-  logger?: Logger
-  /** 启动时读取的 hello.update 回执；hello 被接受后视为 gateway 已确认。 */
-  pendingUpdateReceipt?: PendingUpdateReceipt
-  /** hello 被接受、回执已上报后调用（用于本地记录 txnId，避免重复上报）。 */
-  onUpdateReceiptReported?: (txnId: string) => void
-  /** 测试注入：升级完成后的退出函数，默认 process.exit。 */
-  updaterExit?: (code: number) => void
-  /** hello 被网关接受后触发（每次连接成功都会触发）。 */
-  onReady?: (info: ReadyInfo) => void
-  /** 对话列表变化（新建/关闭/模式或标题变化）；gateway 车道据此发 chats.changed。 */
-  onChatsChanged?: () => void
-  /** Phase C 对话能力（缺省时使用本 broker 的 agentConfig 作为运行时 provider）。 */
-  chat?: BrokerChatOptions
-  /** hello 以 PROTOCOL_UNSUPPORTED/UNAUTHORIZED 被拒时触发；用于第二阶段 launcher 判定回滚。 */
-  onHandshakeRejected?: (error: ProtocolError) => void
-  /** 本 broker 是否具备 chat 能力（agent-host 一旦落地即具备）；默认 false，
-   * 只有为 true 时升级握手才请求 `chat.v2`。
-   */
-  chatSupported?: boolean
-  /** 测试/嵌入式：注入引擎安装器（默认按 root 创建）。 */
-  engines?: EngineManager
-  random?: () => number
-}
-
-export interface BrokerClientState {
-  connected: boolean
-  connGen: number
-  configRev: number
-  configParams: ConfigParams
-  activeExecs: number
-  activeTerminals: number[]
-}
-
-type ConfigParams = BrokerResBody<'hello'>['config']['params']
-
-interface PendingRequest {
-  op: BrokerReqOp
-  resolve: (body: unknown) => void
-  reject: (error: Error) => void
-  timer: NodeJS.Timeout
-}
-
-/** W2 缺省运行时：真实引擎运行时由 W3/配置车道注入；未注入时 host 报 auth/unsupported。 */
-const unavailableRuntimeProvider: AgentRuntimeProvider = {
-  async resolve() {
-    return {
-      unavailable: { reason: 'not-installed', message: '引擎尚未安装或未配置' },
-    }
-  },
-}
-
-function pendingKey(id: FrameId): string {
-  return `${typeof id}:${String(id)}`
-}
-
-function rawToBuffer(data: RawData): Buffer {
-  if (Array.isArray(data)) return Buffer.concat(data)
-  if (data instanceof ArrayBuffer) return Buffer.from(data)
-  return Buffer.from(data.buffer, data.byteOffset, data.byteLength)
-}
-
-/** session.create 的工作目录：展开 `~` 并校验目录存在，错误信息面向人。 */
-export function resolveSessionCwd(cwd: string, home: string): string {
-  const expanded = expandHomeCwd(cwd, home)
-  let stats
-  try {
-    stats = statSync(expanded)
-  } catch {
-    throw new BrokerRequestError('BAD_REQUEST', `目录不存在：${expanded}`)
-  }
-  if (!stats.isDirectory()) {
-    throw new BrokerRequestError('BAD_REQUEST', `不是目录：${expanded}`)
-  }
-  return expanded
-}
 
 /**
  * broker 出站客户端：连接 gateway /ws/broker，维护 hello/心跳/配置，
@@ -337,154 +186,41 @@ export class BrokerClient {
     this.maxWsBufferedBytes = this.timeouts.maxWsBufferedBytes
     this.tmuxProbeDelayMs = this.timeouts.tmuxProbeMinMs
 
-    this.tmux = createTmuxManager({
-      socket: options.tmuxSocket,
-      ...(options.commands !== undefined ? { commands: options.commands } : {}),
-      ...(this.tmuxManaged
-        ? {
-            managed: true,
-            onServerUnavailable: () => this.scheduleTmuxProbe(),
-          }
-        : {}),
-      logger: this.logger,
-    })
-    this.exec = createExecManager({
-      send: {
-        output: body => this.sendEvent('exec.output', body),
-        exit: body => this.sendEvent('exec.exit', body),
-      },
-      maxOutputBytes: this.timeouts.maxExecOutputBytes,
-      killGraceMs: this.timeouts.execKillGraceMs,
-      defaultTimeoutMs: this.timeouts.execDefaultTimeoutMs,
-      logger: this.logger,
-    })
-    this.terminal = createTerminalManager({
-      tmux: this.tmux,
-      sink: {
-        sendBinary: frame => this.sendBinary(frame),
-        sendClosed: body => this.sendEvent('term.closed', body),
-        bufferedAmount: () => this.ws?.bufferedAmount ?? 0,
-      },
-      maxBufferedBytes: this.maxWsBufferedBytes,
-      pollIntervalMs: this.timeouts.ptyBackpressurePollMs,
-      logger: this.logger,
-    })
-    this.fs = createFsManager({
+    const services = createBrokerServices({
+      options,
+      credentials: this.credentials,
+      gatewayUrl: this.gatewayUrl,
+      timeouts: this.timeouts,
+      version: this.version,
+      os: this.os,
+      arch: this.arch,
       home: this.home,
-      send: body => {
-        this.sendEvent('fs.changed', body)
-      },
+      root: this.root,
+      tmuxManaged: this.tmuxManaged,
+      ca: this.ca,
+      toolsEnv: this.toolsEnv,
+      maxWsBufferedBytes: this.maxWsBufferedBytes,
       logger: this.logger,
+      random: this.random,
+      ...(this.onChatsChanged !== undefined ? { onChatsChanged: this.onChatsChanged } : {}),
+      scheduleTmuxProbe: () => this.scheduleTmuxProbe(),
+      hasFeature: feature => this.hasFeature(feature),
+      getNegotiated: () => this.negotiated,
+      getWsBufferedAmount: () => this.ws?.bufferedAmount ?? 0,
+      sendBinary: frame => this.sendBinary(frame),
+      sendEvent: (op, body) => this.sendEvent(op, body),
+      request: (op, body) => this.request(op, body),
     })
-    this.git = createGitManager({
-      env: this.toolsEnv,
-      home: this.home,
-      logger: this.logger,
-    })
-    const platform = normalizePlatform(this.os, this.arch)
-    this.updater =
-      this.root === null
-        ? null
-        : createUpdater({
-            root: this.root,
-            gatewayUrl: this.gatewayUrl,
-            credentials: this.credentials,
-            ...(platform !== undefined ? { platform } : {}),
-            ...(this.ca !== null ? { ca: this.ca } : {}),
-            send: {
-              progress: body => this.sendEvent('update.progress', body),
-              failed: body => this.sendEvent('update.failed', body),
-            },
-            exec: this.exec,
-            terminal: this.terminal,
-            ...(options.updaterTimeouts !== undefined
-              ? { timeouts: options.updaterTimeouts }
-              : {}),
-            ...(options.updaterExit !== undefined ? { exit: options.updaterExit } : {}),
-            logger: this.logger,
-          })
-
-    const root = this.root
-    this.engines =
-      options.engines ?? (root === null ? null : createEngineManager({ root, logger: this.logger }))
-    const engines = this.engines
-    this.systemEngines =
-      engines === null
-        ? null
-        : options.systemEngines !== undefined
-          ? options.systemEngines
-          : options.toolsDetector !== undefined
-            ? null
-            : createSystemEngineProbe({
-                env: this.toolsEnv,
-                logger: this.logger,
-                onStatus: (engine, status) => engines.setSystemStatus(engine, status),
-              })
-    this.agentConfig =
-      root === null || this.engines === null
-        ? null
-        : createAgentConfigManager({
-            root,
-            home: this.home,
-            engines: this.engines,
-            ...(this.systemEngines !== null ? { system: this.systemEngines } : {}),
-            requestBlob: (sha256, offset, length) =>
-              this.request('agentConfig.blobGet', { sha256, offset, length }),
-            logger: this.logger,
-          })
-    this.engines?.onChange(map => {
-      if (this.hasFeature('engines.v1')) {
-        // A4：未协商 engines.v2 的 gateway 不认识系统引擎 agy。
-        this.sendEvent('engines.status', { engines: projectEnginesForNegotiated(this.negotiated, map) })
-      }
-    })
-    this.chat =
-      this.root === null
-        ? null
-        : createChatManager({
-            root: this.root,
-            home: this.home,
-            runtimeProvider:
-              options.chat?.runtimeProvider ?? this.agentConfig ?? unavailableRuntimeProvider,
-            launcher:
-              options.chat?.launcher ??
-              createTmuxAgentHostLauncher({
-                tmux: this.tmux,
-                ...(options.chat?.agentHostEntry !== undefined
-                  ? { entryPath: options.chat.agentHostEntry }
-                  : {}),
-                ...(options.chat?.nodePath !== undefined
-                  ? { nodePath: options.chat.nodePath }
-                  : {}),
-                logger: this.logger,
-              }),
-            sink: {
-              // broker 按本次 broker↔gateway 连接协商结果投影：未协商 chat.v3 时
-              // 每个 chat.event 都投影成 v2 合法帧（含回放帧与 snapshot）。
-              // 旧 gateway 未协商 chat.images.v1 时再把图片附件降级为 file。
-              sendEvent: body => {
-                const projected = this.hasFeature('chat.v3')
-                  ? body
-                  : projectChatEventBodyToV2(body)
-                return this.sendEvent(
-                  'chat.event',
-                  this.hasFeature('chat.images.v1')
-                    ? projected
-                    : { ...projected, event: downgradeChatEventImages(projected.event) },
-                )
-              },
-              ...(this.onChatsChanged !== undefined
-                ? { onChatsChanged: this.onChatsChanged }
-                : {}),
-            },
-            // A4：gateway 未协商 engines.v2 时过滤/拒绝系统引擎（agy）对话。
-            systemEnginesAllowed: () => hasEnginesV2(this.negotiated),
-            ...(options.chat?.launcher === undefined && options.chat?.agentHostEntry === undefined
-              ? { brokerVersion: this.version }
-              : {}),
-            logger: this.logger,
-            random: this.random,
-          })
+    this.tmux = services.tmux
+    this.exec = services.exec
+    this.terminal = services.terminal
+    this.fs = services.fs
+    this.git = services.git
+    this.updater = services.updater
+    this.engines = services.engines
+    this.systemEngines = services.systemEngines
+    this.agentConfig = services.agentConfig
+    this.chat = services.chat
   }
 
   /** 给 agent-host 车道取引擎运行时（引擎未安装/无配置/缺密钥时返回 unavailable）。 */

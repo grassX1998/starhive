@@ -1,21 +1,13 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { StringDecoder } from 'node:string_decoder'
 
-import {
-  MAX_CHAT_TEXT_CHARS,
-  MAX_PATH_CHARS,
-  type ChatApprovalDecision,
-  type ChatAttachment,
-  type ChatCatalogModel,
-  type ChatEngine,
-  type ChatMode,
-  type ChatQueueItem,
-  type ChatSendDelivery,
-  type ChatToolDetail,
-  type ChatToolStatus,
-  type ChatUsageState,
+import type {
+  ChatApprovalDecision,
+  ChatCatalogModel,
+  ChatEngine,
+  ChatMode,
+  ChatQueueItem,
+  ChatToolDetail,
 } from '@starhive/protocol'
 
 import { AsyncQueue } from '../async-queue.js'
@@ -29,104 +21,66 @@ import {
   type SendPayload,
   type SetModelRequest,
 } from '../contracts.js'
-import { buildUnifiedDiff } from './shared/diff.js'
 import { terminateChildProcess } from './shared/process.js'
 import { collectSecretValues, redactSecrets } from './shared/redactor.js'
+import {
+  AGY_ARGS,
+  AGY_FEATURES,
+  AGY_MODES,
+  AGY_SLASH_ESCAPE,
+  CLIENT_INFO,
+  CLOSE_GRACE_MS,
+  PROTOCOL_VERSION,
+  SIGTERM_GRACE_MS,
+  STDERR_TAIL_CHARS,
+  SUMMARY_LIMIT,
+  classifyError,
+  classifyWarning,
+  contentText,
+  currentModelFromOptions,
+  diffOf,
+  escapeLeadingSlash,
+  formatPrompt,
+  isAgyMode,
+  isAgyNativeMode,
+  isRecord,
+  modeOf,
+  nonNegativeInt,
+  positiveInt,
+  queuePreview,
+  readImageBlocks,
+  safeJson,
+  stringField,
+  supportsSystemPromptAppend,
+  toolOutput,
+  toolPresentation,
+  toolStatus,
+  truncate,
+  usageFromResult,
+  withCwd,
+  type ActiveTurn,
+  type AgyQueuedItem,
+  type PendingPermission,
+  type ToolState,
+} from './agy/helpers.js'
+import { AgyRpcTransport } from './agy/rpc.js'
 
-/**
- * Antigravity（agy）系统引擎适配器：`agy acp` 的 ACP（stdio JSON-RPC 2.0，按行分帧）→ 归一化事件（A5/A6）。
- *
- * 协议事实源：agy 1.5.14 实测（/tmp/agy-probe.*）。要点：
- * - `initialize` → `session/new{cwd, mcpServers, _meta?}` 或 `session/resume{sessionId, cwd, mcpServers}`
- *   （不回放；失败新建会话并发 `notice{code:'agy_resume_failed'}`）；`sessionId` 经 `engine_session` 持久化。
- * - 全局指令经 `session/new._meta.antigravity.systemPrompt.append` 注入（initialize 公布
- *   `agentCapabilities._meta.antigravity.systemPrompt.append` 时；实测随会话保存，resume 不必重传）。
- * - `session/update`：message/thought chunk、tool_call(_update)、usage_update、session_info_update、
- *   current_mode_update、config_option_update；`session/prompt` 的结果 `stopReason` 结束本轮。
- * - 审批：`session/request_permission`（id 可能是字符串，原样回传），只有 allow_once / reject_once；
- *   逻辑模式为 bypassPermissions（适配层，引擎无原生对应）时直接回 allow_once，不弹审批。
- * - 首个非空白字符为 `/` 的 prompt 会被 agy 展开为命令（前置空格/换行都无效）；实测在 `/` 前插入
- *   U+200B（零宽空格）即按纯文本送达，模型看到的仍是原文。
- * - 未登录 / 配额耗尽：`⚠` 开头的 agent_message_chunk + 无 usage 的 end_turn（A2）。
- * - 密钥只经 env / mcpServers 注入，绝不进 argv、日志或事件文本。
- */
-
-const AGY_ARGS = ['acp']
-const CLIENT_INFO = { name: 'starhive', version: '0.1.0' } as const
-const PROTOCOL_VERSION = 1
-const REQUEST_TIMEOUT_MS = 30_000
-const CLOSE_GRACE_MS = 2_000
-const SIGTERM_GRACE_MS = 1_000
-const STDERR_TAIL_CHARS = 4_096
-const SUMMARY_LIMIT = 200
-const OUTPUT_LIMIT = 256 * 1024
-const DIFF_LINE_LIMIT = 2_000
-const DIFF_CONTEXT_LINES = 3
-const MAX_DIFF_PATCH_CHARS = 8_192
-
-/** 已公布的原生模式（A6）；`auto` 需要 OS 终端沙箱，不公布。 */
-const AGY_NATIVE_MODES = ['default', 'accept-edits', 'plan'] as const
-/**
- * 公开的模式集合：原生三项 + 适配层 `bypassPermissions`（引擎无此模式，不发
- * `session/set_mode`，由本适配器对 `session/request_permission` 直接回 allow，
- * 等价 CLI `--dangerously-skip-permissions`）。
- */
-const AGY_MODES = [...AGY_NATIVE_MODES, 'bypassPermissions'] as const
-/** A6：本期公布的能力（含适配层队列与中断立即发送、思考结束时长）。 */
-const AGY_FEATURES = ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel'] as const
-const QUEUE_PREVIEW_LIMIT = 500
-/** 首个非空白字符 `/` 前插入的零宽空格：agy 不再把它当作命令展开（实测）。 */
-export const AGY_SLASH_ESCAPE = '\u200b'
-
-interface AgyQueuedItem {
-  clientMessageId: string
-  version: number
-  preview: string
-  delivery: ChatSendDelivery
-  payload: SendPayload
-  state: 'queued' | 'sending'
-}
-
-interface PendingRequest {
-  resolve(value: unknown): void
-  reject(error: Error): void
-  timer: NodeJS.Timeout | null
-}
-
-interface PendingPermission {
-  id: string | number
-  allowOptionId: string | undefined
-  rejectOptionId: string | undefined
-}
-
-interface ToolState {
-  name: string
-  kind: string
-  title: string
-  rawInput: Record<string, unknown>
-  path: string | undefined
-  /** 已上报的状态（同状态的重复 update 不再发 tool_call）。 */
-  reported: ChatToolStatus | undefined
-}
-
-interface ActiveTurn {
-  turnId: string
-  text: string
-}
+export { AGY_SLASH_ESCAPE, classifyWarning, escapeLeadingSlash }
 
 class AgyEngineAdapter implements EngineAdapter {
   readonly engine: ChatEngine = 'agy'
 
   private readonly queue = new AsyncQueue<AdapterEvent>()
-  private readonly pendingRequests = new Map<string, PendingRequest>()
+  private readonly rpc = new AgyRpcTransport({
+    onServerRequest: (id, method, params) => this.handleServerRequest(id, method, params),
+    onNotification: (method, params) => this.handleNotification(method, params),
+    redact: text => this.redact(text),
+  })
   private readonly pendingPermissions = new Map<string, PendingPermission>()
   private readonly tools = new Map<string, ToolState>()
-  private readonly stdoutDecoder = new StringDecoder('utf8')
   private child: ChildProcessWithoutNullStreams | null = null
-  private stdoutBuffer = ''
   private stderrTail = ''
   private secretValues: string[] = []
-  private nextRequestId = 0
   private turnCounter = 0
   private sessionId: string | undefined
   /** 逻辑模式（对外公布，可为适配层 `bypassPermissions`）。 */
@@ -165,7 +119,8 @@ class AgyEngineAdapter implements EngineAdapter {
       stdio: 'pipe',
     })
     this.child = child
-    child.stdout.on('data', (chunk: Buffer) => this.onStdout(chunk))
+    this.rpc.attach(child)
+    child.stdout.on('data', (chunk: Buffer) => this.rpc.onStdout(chunk))
     child.stderr.on('data', (chunk: Buffer) => this.onStderr(chunk))
     child.stdin.on('error', () => undefined)
     child.on('error', (error: Error) => this.onProcessError(error))
@@ -385,7 +340,7 @@ class AgyEngineAdapter implements EngineAdapter {
     }
     this.pendingPermissions.delete(nativeRef)
     try {
-      await this.writeLineAwait({
+      await this.rpc.writeLineAwait({
         jsonrpc: '2.0',
         id: pending.id,
         result: { outcome: { outcome: 'selected', optionId } },
@@ -537,17 +492,6 @@ class AgyEngineAdapter implements EngineAdapter {
   // 子进程与行分隔 JSON-RPC
   // -------------------------------------------------------------------------
 
-  private onStdout(chunk: Buffer): void {
-    this.stdoutBuffer += this.stdoutDecoder.write(chunk)
-    for (;;) {
-      const index = this.stdoutBuffer.indexOf('\n')
-      if (index < 0) break
-      const line = this.stdoutBuffer.slice(0, index)
-      this.stdoutBuffer = this.stdoutBuffer.slice(index + 1)
-      this.handleLine(line)
-    }
-  }
-
   private onStderr(chunk: Buffer): void {
     this.stderrTail = `${this.stderrTail}${chunk.toString('utf8')}`.slice(-STDERR_TAIL_CHARS)
   }
@@ -555,131 +499,25 @@ class AgyEngineAdapter implements EngineAdapter {
   private onProcessError(error: Error): void {
     this.spawnError = error
     const message = this.redact(`agy 引擎进程错误：${error.message}`)
-    this.rejectAllRequests(new Error(message))
+    this.rpc.rejectAllRequests(new Error(message))
     if (!this.exitEmitted) this.queue.push({ type: 'error', kind: 'engine', message })
   }
 
   private onProcessClose(code: number | null): void {
-    const rest = `${this.stdoutBuffer}${this.stdoutDecoder.end()}`
-    this.stdoutBuffer = ''
-    if (rest.trim().length > 0) this.handleLine(rest)
+    this.rpc.flushStdout()
     this.emitExit(code)
   }
 
-  private handleLine(line: string): void {
-    const trimmed = line.trim()
-    if (trimmed.length === 0) return
-    let message: unknown
-    try {
-      message = JSON.parse(trimmed)
-    } catch {
-      // 非 JSON 行丢弃；不把原始内容写入事件，避免泄露密钥。
-      return
-    }
-    if (!isRecord(message)) return
-    const id = message.id
-    const hasId = typeof id === 'string' || typeof id === 'number'
-    if (typeof message.method === 'string') {
-      if (hasId) this.handleServerRequest(id, message.method, message.params)
-      else this.handleNotification(message.method, message.params)
-      return
-    }
-    if (hasId) this.handleResponse(String(id), message)
-  }
-
-  private handleResponse(key: string, message: Record<string, unknown>): void {
-    const pending = this.pendingRequests.get(key)
-    if (pending === undefined) return
-    this.pendingRequests.delete(key)
-    if (pending.timer !== null) clearTimeout(pending.timer)
-    const error = message.error
-    if (isRecord(error)) {
-      const code = typeof error.code === 'number' ? error.code : 'error'
-      const text = typeof error.message === 'string' ? error.message : 'unknown error'
-      pending.reject(new Error(this.redact(`agy JSON-RPC ${code}: ${text}`)))
-      return
-    }
-    pending.resolve(message.result)
-  }
-
-  private register(method: string, timeoutMs: number | null): { id: number; result: Promise<unknown> } {
-    const id = ++this.nextRequestId
-    const key = String(id)
-    const result = new Promise<unknown>((resolve, reject) => {
-      const timer =
-        timeoutMs === null
-          ? null
-          : setTimeout(() => {
-              this.pendingRequests.delete(key)
-              reject(new Error(this.redact(`agy ${method} 超时`)))
-            }, timeoutMs)
-      this.pendingRequests.set(key, { resolve, reject, timer })
-    })
-    return { id, result }
-  }
-
-  private unregister(id: number): void {
-    const pending = this.pendingRequests.get(String(id))
-    if (pending === undefined) return
-    this.pendingRequests.delete(String(id))
-    if (pending.timer !== null) clearTimeout(pending.timer)
-  }
-
   private request(method: string, params: unknown): Promise<unknown> {
-    if (this.child === null || this.closed || this.exitEmitted) {
-      return Promise.reject(new Error(`agy engine is not running (${method})`))
-    }
-    const { id, result } = this.register(method, REQUEST_TIMEOUT_MS)
-    if (!this.writeLine({ jsonrpc: '2.0', id, method, params })) {
-      this.unregister(id)
-      return Promise.reject(new Error(`agy ${method} 写入失败`))
-    }
-    return result
+    return this.rpc.request(method, params, !this.closed && !this.exitEmitted)
   }
 
-  /** 写入回调成功才 resolve（送达口径）；返回值是该请求的结果 Promise（不设超时）。 */
-  private async requestDelivered(method: string, params: unknown): Promise<{ result: Promise<unknown> }> {
-    if (this.child === null || this.closed || this.exitEmitted) {
-      throw new Error(`agy engine is not running (${method})`)
-    }
-    const { id, result } = this.register(method, null)
-    result.catch(() => undefined)
-    try {
-      await this.writeLineAwait({ jsonrpc: '2.0', id, method, params })
-    } catch (error) {
-      this.unregister(id)
-      throw new Error(`agy ${method} 写入失败：${(error as Error).message}`)
-    }
-    // 包一层对象：async 函数直接返回 Promise 会等到本轮结束。
-    return { result }
+  private requestDelivered(method: string, params: unknown): Promise<{ result: Promise<unknown> }> {
+    return this.rpc.requestDelivered(method, params, !this.closed && !this.exitEmitted)
   }
 
   private writeLine(message: unknown): boolean {
-    const stdin = this.child?.stdin
-    if (stdin === undefined || stdin === null || stdin.destroyed || !stdin.writable) return false
-    try {
-      stdin.write(`${JSON.stringify(message)}\n`)
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  private writeLineAwait(message: unknown): Promise<void> {
-    const stdin = this.child?.stdin
-    if (this.closed || stdin === undefined || stdin === null || stdin.destroyed || !stdin.writable) {
-      return Promise.reject(new Error('agy adapter stdin is not writable'))
-    }
-    return new Promise<void>((resolve, reject) => {
-      try {
-        stdin.write(`${JSON.stringify(message)}\n`, error => {
-          if (error) reject(error)
-          else resolve()
-        })
-      } catch (error) {
-        reject(error as Error)
-      }
-    })
+    return this.rpc.writeLine(message)
   }
 
   private waitForClose(timeoutMs: number): Promise<boolean> {
@@ -703,7 +541,8 @@ class AgyEngineAdapter implements EngineAdapter {
   private emitExit(code: number | null): void {
     if (this.exitEmitted) return
     this.exitEmitted = true
-    this.rejectAllRequests(new Error('agy engine exited'))
+    this.rpc.markClosed()
+    this.rpc.rejectAllRequests(new Error('agy engine exited'))
     this.pendingPermissions.clear()
     this.interruptingForSend = false
     this.flushReasoning()
@@ -738,14 +577,6 @@ class AgyEngineAdapter implements EngineAdapter {
     }
     this.queue.push({ type: 'exited', code })
     this.queue.close()
-  }
-
-  private rejectAllRequests(error: Error): void {
-    for (const [key, pending] of this.pendingRequests) {
-      this.pendingRequests.delete(key)
-      if (pending.timer !== null) clearTimeout(pending.timer)
-      pending.reject(error)
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -1049,278 +880,4 @@ class AgyEngineAdapter implements EngineAdapter {
 
 export function createAgyAdapter(): EngineAdapter {
   return new AgyEngineAdapter()
-}
-
-// ---------------------------------------------------------------------------
-// 辅助函数
-// ---------------------------------------------------------------------------
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isAgyMode(mode: string): mode is ChatMode {
-  return (AGY_MODES as readonly string[]).includes(mode)
-}
-
-/** 是否为 agy 引擎原生模式（可经 `session/set_mode` 下发；bypassPermissions 不是）。 */
-function isAgyNativeMode(mode: string): mode is ChatMode {
-  return (AGY_NATIVE_MODES as readonly string[]).includes(mode)
-}
-
-function modeOf(result: unknown): string | undefined {
-  if (!isRecord(result) || !isRecord(result.modes)) return undefined
-  return typeof result.modes.currentModeId === 'string' ? result.modes.currentModeId : undefined
-}
-
-function supportsSystemPromptAppend(init: unknown): boolean {
-  if (!isRecord(init) || !isRecord(init.agentCapabilities)) return false
-  const meta = init.agentCapabilities._meta
-  if (!isRecord(meta) || !isRecord(meta.antigravity)) return false
-  const systemPrompt = meta.antigravity.systemPrompt
-  return isRecord(systemPrompt) && systemPrompt.append === true
-}
-
-/**
- * 普通 prompt 的首个非空白字符为 `/` 时，在它前面插入 U+200B：agy 会忽略前导空白后展开命令
- * （`/plan`、`/compact`…绕过类型化 op，V5/A5），零宽空格让它按纯文本送达。
- */
-export function escapeLeadingSlash(text: string): string {
-  return text.replace(/^(\s*)\//, `$1${AGY_SLASH_ESCAPE}/`)
-}
-
-/** 非图片附件按「路径（+行号）」拼到正文之后（正文在前，转义规则只看首字符）。 */
-function formatPrompt(text: string, attachments: readonly ChatAttachment[]): string {
-  if (attachments.length === 0) return text
-  const blocks = attachments.map(attachment => {
-    const location =
-      attachment.kind === 'selection' && attachment.startLine !== undefined
-        ? `${attachment.path}:${attachment.startLine}${attachment.endLine !== undefined ? `-${attachment.endLine}` : ''}`
-        : attachment.path
-    if (attachment.text !== undefined && attachment.text.length > 0) {
-      return `- ${location}\n\`\`\`\n${attachment.text}\n\`\`\``
-    }
-    return `- ${location}`
-  })
-  return `${text}\n\n附加的上下文：\n${blocks.join('\n')}`
-}
-
-/** 图片以 ACP image 内容块内联（base64；host 已校验路径与 MIME）。 */
-async function readImageBlocks(attachments: readonly ChatAttachment[]): Promise<unknown[]> {
-  const blocks: unknown[] = []
-  for (const attachment of attachments) {
-    if (attachment.kind !== 'image' || attachment.mimeType === undefined) continue
-    const data = await readFile(attachment.path)
-    blocks.push({ type: 'image', mimeType: attachment.mimeType, data: data.toString('base64') })
-  }
-  return blocks
-}
-
-function contentText(content: unknown): string {
-  if (!isRecord(content)) return ''
-  return content.type === 'text' && typeof content.text === 'string' ? content.text : ''
-}
-
-function stringField(value: unknown): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? value : undefined
-}
-
-function nonNegativeInt(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
-}
-
-function positiveInt(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
-}
-
-function withCwd(rawInput: Record<string, unknown>): { target?: string } {
-  const cwd = stringField(rawInput.Cwd) ?? stringField(rawInput.cwd)
-  return cwd !== undefined ? { target: cwd } : {}
-}
-
-/** ACP in_progress → pending（等审批）→ in_progress → completed|failed；非终态都是 running。 */
-function toolStatus(status: unknown): ChatToolStatus {
-  if (status === 'completed') return 'succeeded'
-  if (status === 'failed') return 'failed'
-  return 'running'
-}
-
-interface DiffSummary {
-  path: string
-  added: number
-  removed: number
-  patch: string
-}
-
-/** ACP diff 内容（oldText 缺省 = 新文件）→ 精简上下文统一 diff 与增删行数（≤8 KiB）。 */
-function diffOf(item: Record<string, unknown>): DiffSummary {
-  const path = item.path as string
-  const oldText = typeof item.oldText === 'string' ? item.oldText : null
-  const newText = typeof item.newText === 'string' ? item.newText : ''
-  return buildUnifiedDiff(path, oldText, newText, {
-    contextLines: DIFF_CONTEXT_LINES,
-    lineLimit: DIFF_LINE_LIMIT,
-    maxPatchChars: MAX_DIFF_PATCH_CHARS,
-  })
-}
-
-interface ToolPresentation {
-  summary: string
-  kind?: string
-  detail?: ChatToolDetail
-}
-
-/** ACP 工具 kind → chat.v3 kind/detail（detail 必须与协议 schema 完全匹配）。 */
-function toolPresentation(state: ToolState, rawOutput: unknown, diff: DiffSummary | undefined): ToolPresentation {
-  const input = state.rawInput
-  const title = state.title
-  if (state.name === 'invoke_subagent' || state.kind === 'subagent' || state.kind === 'task') {
-    const description =
-      stringField(input.Role) ??
-      stringField(input.description) ??
-      (title.length > 0 ? title : '子代理任务')
-    const subagentType = stringField(input.TypeName) ?? stringField(input.subagent_type)
-    return {
-      summary: `委派子任务 ${description}`,
-      kind: 'task',
-      detail: {
-        description: description.slice(0, MAX_CHAT_TEXT_CHARS),
-        ...(subagentType !== undefined && subagentType.length <= 128 ? { subagentType } : {}),
-      },
-    }
-  }
-  switch (state.kind) {
-    case 'execute': {
-      const command = stringField(input.CommandLine) ?? stringField(input.command) ?? (title.length > 0 ? title : undefined)
-      if (command === undefined) return { summary: '运行命令', kind: 'shell' }
-      const cwd = stringField(input.Cwd) ?? stringField(input.cwd)
-      const exitCode = isRecord(rawOutput) && typeof rawOutput.exit_code === 'number' && Number.isSafeInteger(rawOutput.exit_code)
-        ? rawOutput.exit_code
-        : undefined
-      return {
-        summary: `运行命令 ${command}`,
-        kind: 'shell',
-        detail: {
-          command: command.slice(0, MAX_CHAT_TEXT_CHARS),
-          ...(cwd !== undefined && cwd.length <= MAX_PATH_CHARS ? { cwd } : {}),
-          ...(exitCode !== undefined ? { exitCode } : {}),
-        },
-      }
-    }
-    case 'edit':
-    case 'delete':
-    case 'move': {
-      const path = diff?.path ?? state.path
-      const kind = state.name === 'write_file' ? 'write' : 'edit'
-      if (path === undefined) return { summary: title.length > 0 ? title : '修改文件', kind }
-      return {
-        summary: `${kind === 'write' ? '写入文件' : '修改文件'} ${path}`,
-        kind,
-        detail: {
-          path: path.slice(0, MAX_PATH_CHARS),
-          ...(diff !== undefined ? { added: diff.added, removed: diff.removed } : {}),
-        },
-      }
-    }
-    case 'read': {
-      const path = state.path
-      if (path === undefined) return { summary: title.length > 0 ? title : '读取文件', kind: 'read' }
-      return { summary: `读取文件 ${path}`, kind: 'read', detail: { path: path.slice(0, MAX_PATH_CHARS) } }
-    }
-    case 'search': {
-      const pattern = stringField(input.Query) ?? stringField(input.Pattern) ?? stringField(input.query)
-      if (pattern === undefined) return { summary: title.length > 0 ? title : '搜索', kind: 'search' }
-      return { summary: `搜索 ${pattern}`, kind: 'search', detail: { pattern: pattern.slice(0, MAX_CHAT_TEXT_CHARS) } }
-    }
-    case 'fetch': {
-      const url = stringField(input.Url) ?? stringField(input.url)
-      if (url === undefined) return { summary: title.length > 0 ? title : '访问网页', kind: 'web' }
-      return { summary: `访问 ${url}`, kind: 'web', detail: { url: url.slice(0, 4096) } }
-    }
-    default:
-      return { summary: title.length > 0 ? title : `调用工具 ${state.name}` }
-  }
-}
-
-/** `rawOutput.output` 优先，其次 content 里的文本块。 */
-function toolOutput(rawOutput: unknown, content: Record<string, unknown>[]): string | undefined {
-  if (isRecord(rawOutput) && typeof rawOutput.output === 'string' && rawOutput.output.length > 0) {
-    return truncate(rawOutput.output, OUTPUT_LIMIT)
-  }
-  const texts = content
-    .filter(item => item.type === 'content')
-    .map(item => contentText(item.content))
-    .filter(text => text.length > 0)
-  return texts.length > 0 ? truncate(texts.join('\n'), OUTPUT_LIMIT) : undefined
-}
-
-function usageFromResult(usage: Record<string, unknown>): Pick<ChatUsageState, 'turn'> | undefined {
-  const turn: NonNullable<ChatUsageState['turn']> = {}
-  const pairs: Array<[keyof NonNullable<ChatUsageState['turn']>, unknown]> = [
-    ['inputTokens', usage.inputTokens],
-    ['outputTokens', usage.outputTokens],
-    ['thinkingTokens', usage.thoughtTokens],
-    ['cacheReadTokens', usage.cachedReadTokens],
-    ['cacheWriteTokens', usage.cachedWriteTokens],
-    ['totalTokens', usage.totalTokens],
-  ]
-  for (const [key, value] of pairs) {
-    const parsed = nonNegativeInt(value)
-    if (parsed !== undefined) turn[key] = parsed
-  }
-  return Object.keys(turn).length > 0 ? { turn } : undefined
-}
-
-/**
- * config_option_update 只给基础模型（`gemini-3.8-flash`）与思考档（`low`）；目录里是组合 id
- * （`gemini-3.8-flash-low`）。组合在目录里优先，否则基础 id 在目录里时用基础 id。
- */
-function currentModelFromOptions(options: unknown, models: readonly ChatCatalogModel[]): string | undefined {
-  if (!Array.isArray(options)) return undefined
-  const valueOf = (id: string): string | undefined => {
-    const option = options.find(item => isRecord(item) && item.id === id)
-    return isRecord(option) && typeof option.currentValue === 'string' ? option.currentValue : undefined
-  }
-  const base = valueOf('model')
-  if (base === undefined) return undefined
-  const level = valueOf('thought_level')
-  const ids = new Set(models.map(model => model.id))
-  if (level !== undefined && ids.has(`${base}-${level}`)) return `${base}-${level}`
-  return ids.has(base) ? base : undefined
-}
-
-/** A2：`⚠` 文本归类（配额优先于登录，配额提示里也会提到订阅）。 */
-export function classifyWarning(text: string): 'quota' | 'auth' | 'other' {
-  if (/(quota|rate.?limit|limit (reached|exceeded)|resets in|exhausted)/i.test(text)) return 'quota'
-  if (/(log ?in|sign ?in|logged out|not logged|authenticat|credential|unauthori[sz]ed|oauth|re-?auth|token (expired|invalid))/i.test(text)) {
-    return 'auth'
-  }
-  return 'other'
-}
-
-/** 认证错误优先，其次网络，其余归 engine。 */
-function classifyError(message: string): 'auth' | 'network' | 'engine' {
-  if (/(401|403|unauthori[sz]ed|authenticat|credential|not logged)/i.test(message)) return 'auth'
-  if (/(ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|network|socket|fetch failed|timeout|超时)/i.test(message)) {
-    return 'network'
-  }
-  return 'engine'
-}
-
-function truncate(value: string, limit: number): string {
-  return value.length > limit ? value.slice(0, limit) : value
-}
-
-function queuePreview(text: string): string {
-  const singleLine = text.replace(/\s+/g, ' ').trim()
-  return truncate(singleLine, QUEUE_PREVIEW_LIMIT)
-}
-
-function safeJson(value: unknown): string {
-  try {
-    const text = JSON.stringify(value)
-    return text === undefined ? '' : text
-  } catch {
-    return ''
-  }
 }
