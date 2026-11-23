@@ -12,28 +12,32 @@
  * 前台运行；SIGINT/SIGTERM 按记录的 PID 停止两个 launcher（launcher 转发给子进程），
  * 不杀 tmux session。重复运行时复用 root 下的 state，不重复 enroll。
  */
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import {
-  closeSync,
   copyFileSync,
   existsSync,
   mkdirSync,
-  openSync,
   readFileSync,
   readdirSync,
   readlinkSync,
   rmSync,
   statSync,
   symlinkSync,
-  unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import {
+  DEV_STATE_FILE,
+  readLogTail,
+  startLauncher,
+  stopRecordedPids,
+} from './lib/dev-process.mjs'
 import { makeVersion } from './lib/git-version.mjs'
+import { parseSessionCookie, waitFor } from './lib/hub-client.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_ROOT = '.tmp/dev'
@@ -46,7 +50,7 @@ const DEFAULT_KEY = join(homedir(), '.config', 'starhive-hub', 'release-signing.
 const LAUNCHER_BUNDLE = join(repoRoot, 'packages/launcher/lib/launcher.mjs')
 const RELEASE_LIB = join(repoRoot, 'packages/release/lib/index.js')
 const BUILD_RELEASE = join(repoRoot, 'scripts/build-release.mjs')
-const STATE_FILE = 'dev-local.json'
+const STATE_FILE = DEV_STATE_FILE
 
 const USAGE = `Usage: node scripts/dev-local.mjs [options]
 
@@ -284,173 +288,6 @@ async function installRelease(root, kind, version, distDir, options) {
   return releaseDir
 }
 
-function readStateFile(root) {
-  try {
-    return JSON.parse(readFileSync(join(root, STATE_FILE), 'utf8'))
-  } catch {
-    return undefined
-  }
-}
-
-function pidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error.code === 'EPERM'
-  }
-}
-
-function cmdlineOf(pid) {
-  try {
-    return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean)
-  } catch {
-    return []
-  }
-}
-
-function belongsToRoot(pid, root, entryName) {
-  const parts = cmdlineOf(pid)
-  if (parts.length === 0) return false
-  return parts.some(part => {
-    const absolute = resolve(part)
-    return absolute.endsWith(entryName) && absolute.startsWith(`${root}${process.platform === 'win32' ? '\\' : '/'}`)
-  })
-}
-
-async function waitPidGone(pid, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (!pidAlive(pid)) return true
-    await new Promise(resolveWait => setTimeout(resolveWait, 50))
-  }
-  return !pidAlive(pid)
-}
-
-async function stopPid(pid, root, entryName) {
-  if (!pidAlive(pid)) return
-  if (!belongsToRoot(pid, root, entryName)) {
-    warn(`skip stopping pid ${pid}: cmdline does not belong to ${root}`)
-    return
-  }
-  try {
-    process.kill(pid, 'SIGTERM')
-  } catch {
-    return
-  }
-  if (await waitPidGone(pid, 8000)) return
-  warn(`pid ${pid} did not exit after SIGTERM; sending SIGKILL`)
-  try {
-    process.kill(-pid, 'SIGKILL')
-  } catch {
-    try {
-      process.kill(pid, 'SIGKILL')
-    } catch {
-      // already gone
-    }
-  }
-  await waitPidGone(pid, 3000)
-}
-
-async function stopRecordedPids(root) {
-  const state = readStateFile(root)
-  if (state !== undefined) {
-    // 先停 broker，再停 gateway。
-    if (typeof state.brokerLauncherPid === 'number') {
-      await stopPid(state.brokerLauncherPid, join(root, 'broker'), 'launcher.mjs')
-    }
-    if (typeof state.gatewayLauncherPid === 'number') {
-      await stopPid(state.gatewayLauncherPid, join(root, 'hub'), 'launcher.mjs')
-    }
-  }
-  // launcher 被 SIGKILL 时可能留下孤儿 main.mjs：只按记录到的 PID 与 cmdline 清理。
-  for (const name of ['broker', 'hub']) {
-    const childFile = join(root, name, 'state', 'launcher-child.json')
-    let childPid
-    try {
-      childPid = JSON.parse(readFileSync(childFile, 'utf8')).pid
-    } catch {
-      childPid = undefined
-    }
-    if (typeof childPid !== 'number' || !pidAlive(childPid)) continue
-    if (!belongsToRoot(childPid, join(root, name), 'main.mjs')) continue
-    try {
-      process.kill(-childPid, 'SIGTERM')
-    } catch {
-      try {
-        process.kill(childPid, 'SIGTERM')
-      } catch {
-        // already gone
-      }
-    }
-    if (await waitPidGone(childPid, 5000)) continue
-    try {
-      process.kill(-childPid, 'SIGKILL')
-    } catch {
-      try {
-        process.kill(childPid, 'SIGKILL')
-      } catch {
-        // already gone
-      }
-    }
-    await waitPidGone(childPid, 2000)
-  }
-  try {
-    unlinkSync(join(root, STATE_FILE))
-  } catch {
-    // no state file
-  }
-}
-
-function startLauncher(root, name, env, childArgs) {
-  const logDir = join(root, 'logs')
-  mkdirSync(logDir, { recursive: true })
-  const logFile = join(logDir, `${name}.log`)
-  const fd = openSync(logFile, 'a')
-  let proc
-  try {
-    proc = spawn(
-      process.execPath,
-      [
-        join(root, 'launcher.mjs'),
-        '--root',
-        root,
-        '--confirm-ms',
-        '3000',
-        '--term-grace-ms',
-        '1000',
-        '--backoff-ms',
-        '200',
-        '--backoff-max-ms',
-        '2000',
-        '--hook-timeout-ms',
-        '10000',
-        ...(childArgs.length > 0 ? ['--', ...childArgs] : []),
-      ],
-      {
-        cwd: root,
-        detached: true,
-        env: { ...process.env, STARHIVE_ROOT: root, ...env },
-        stdio: ['ignore', fd, fd],
-      },
-    )
-  } finally {
-    closeSync(fd)
-  }
-  return { pid: proc.pid, logFile }
-}
-
-async function waitFor(probe, timeoutMs, label, intervalMs = 100) {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    const value = await probe()
-    if (value !== undefined) return value
-    if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs}ms waiting for ${label}`)
-    await new Promise(resolveWait => setTimeout(resolveWait, intervalMs))
-  }
-}
-
 async function httpRequest(baseUrl, path, options = {}) {
   const headers = { origin: baseUrl, ...(options.headers ?? {}) }
   if (options.cookie !== undefined) headers.cookie = options.cookie
@@ -480,9 +317,7 @@ async function waitHttp(baseUrl, timeoutMs = 20000) {
 
 function sessionCookie(response) {
   const cookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : []
-  const session = cookies.find(value => value.startsWith('starhive_session='))
-  if (session === undefined) throw new Error('login response did not set starhive_session')
-  return session.split(';')[0]
+  return parseSessionCookie(cookies)
 }
 
 async function loginAdmin(baseUrl, hubRoot) {
@@ -596,14 +431,6 @@ function shellQuote(value) {
   return `'${value.replace(/'/g, `'\\''`)}'`
 }
 
-function readLogTail(path, lines = 40) {
-  try {
-    return readFileSync(path, 'utf8').split('\n').slice(-lines).join('\n').trim()
-  } catch {
-    return ''
-  }
-}
-
 async function runSmoke(baseUrl, cookie, deviceId, root) {
   const marker = join(root, 'smoke.ok')
   rmSync(marker, { force: true })
@@ -643,7 +470,7 @@ async function main() {
   mkdirSync(brokerRoot, { recursive: true })
   mkdirSync(join(root, 'logs'), { recursive: true })
 
-  await stopRecordedPids(root)
+  await stopRecordedPids(root, warn)
   ensureBuildArtifacts()
   const versions = buildReleases(distDir, options)
   const gatewayManifest = readManifest(distDir, 'gateway', versions.gateway)
@@ -674,7 +501,7 @@ async function main() {
     if (shuttingDown) return
     shuttingDown = true
     log(`stopping (${reason})`)
-    await stopRecordedPids(root).catch(error => warn(`stop failed: ${error.message}`))
+    await stopRecordedPids(root, warn).catch(error => warn(`stop failed: ${error.message}`))
   }
 
   process.on('SIGINT', () => {

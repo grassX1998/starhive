@@ -24,19 +24,23 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  readdirSync,
   readlinkSync,
   renameSync,
-  rmSync,
-  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { request as httpsRequest } from 'node:https'
 import { homedir, hostname as osHostname } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+import { expandHome } from './lib/git-version.mjs'
+import {
+  httpsRequestJson,
+  latestArtifact,
+  latestArtifactsByPlatform,
+  parseSessionCookie,
+} from './lib/hub-client.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const BUILD_RELEASE = join(repoRoot, 'scripts', 'build-release.mjs')
@@ -63,12 +67,6 @@ function log(message) {
 
 function warn(message) {
   process.stderr.write(`[install-hub] ${message}\n`)
-}
-
-function expandHome(path) {
-  if (path === '~') return homedir()
-  if (path.startsWith('~/')) return join(homedir(), path.slice(2))
-  return path
 }
 
 // ---------------------------------------------------------------------------
@@ -372,59 +370,6 @@ function unitDir() {
   return join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'systemd', 'user')
 }
 
-function artifactSets(distDir) {
-  let entries
-  try {
-    entries = readdirSync(distDir)
-  } catch {
-    return []
-  }
-  return entries
-    .filter((name) => name.endsWith('.manifest.json'))
-    .map((name) => {
-      const manifestPath = join(distDir, name)
-      const base = name.slice(0, -'.manifest.json'.length)
-      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-      const tgzPath = join(distDir, `${base}.tgz`)
-      const signaturePath = join(distDir, `${base}.manifest.sig`)
-      if (!existsSync(tgzPath) || !existsSync(signaturePath)) return undefined
-      const kind = manifest.name.startsWith('@') ? manifest.name.split('/')[1] : manifest.name
-      return {
-        kind,
-        version: manifest.version,
-        // 平台以 manifest 为准（文件名也含平台）；旧制品没有该字段时按 linux-x64 处理。
-        platform: typeof manifest.platform === 'string' ? manifest.platform : 'linux-x64',
-        manifest,
-        manifestPath,
-        tgzPath,
-        signaturePath,
-        mtime: statSync(tgzPath).mtimeMs,
-      }
-    })
-    .filter((item) => item !== undefined)
-}
-
-function latestArtifact(distDir, kind, platform) {
-  const candidates = artifactSets(distDir)
-    .filter(
-      (item) =>
-        item.kind === kind && (platform === undefined || item.platform === platform),
-    )
-    .sort((left, right) => right.mtime - left.mtime)
-  return candidates[0]
-}
-
-/** 每类制品每个平台各取最新一套；launcher 只有 any。 */
-function latestArtifactsByPlatform(distDir, kind) {
-  const latest = new Map()
-  for (const item of artifactSets(distDir)) {
-    if (item.kind !== kind) continue
-    const current = latest.get(item.platform)
-    if (current === undefined || item.mtime > current.mtime) latest.set(item.platform, item)
-  }
-  return [...latest.values()].sort((left, right) => left.platform.localeCompare(right.platform))
-}
-
 function buildArtifacts(options) {
   mkdirSync(options.dist, { recursive: true })
   const args = [
@@ -512,35 +457,6 @@ function writeUnit(options) {
   execFileSync('systemctl', ['--user', 'restart', 'starhive-hub.service'], { stdio: 'inherit' })
 }
 
-function httpsRequestJson(url, { method = 'GET', headers = {}, body, caPem, timeoutMs = 5000 } = {}) {
-  return new Promise((resolveRequest, rejectRequest) => {
-    const request = httpsRequest(
-      url,
-      {
-        method,
-        headers,
-        ca: caPem,
-        timeout: timeoutMs,
-      },
-      (response) => {
-        const chunks = []
-        response.on('data', (chunk) => chunks.push(chunk))
-        response.on('end', () => {
-          resolveRequest({
-            status: response.statusCode ?? 0,
-            headers: response.headers,
-            body: Buffer.concat(chunks),
-          })
-        })
-      },
-    )
-    request.on('timeout', () => request.destroy(new Error(`request timed out: ${url}`)))
-    request.on('error', rejectRequest)
-    if (body !== undefined) request.write(body)
-    request.end()
-  })
-}
-
 async function waitHealthy(options) {
   const caPem = readFileSync(tlsStatePaths(options.root).ca, 'utf8')
   const deadline = Date.now() + 30_000
@@ -567,11 +483,7 @@ async function uploadArtifacts(options, expectedGatewayVersion) {
     body: JSON.stringify({ token: adminToken }),
   })
   if (login.status !== 200) throw new Error(`admin login failed: HTTP ${login.status}`)
-  const setCookie = login.headers['set-cookie']
-  const cookies = Array.isArray(setCookie) ? setCookie : setCookie === undefined ? [] : [setCookie]
-  const session = cookies.find((value) => value.startsWith('starhive_session='))
-  if (session === undefined) throw new Error('admin login did not set starhive_session')
-  const cookie = session.split(';')[0]
+  const cookie = parseSessionCookie(login.headers['set-cookie'])
 
   // 只向刚装好的 gateway 上传：版本不符说明仍是旧进程，拒绝上传以免制品落进不懂平台隔离的旧版存储。
   const info = await httpsRequestJson(`${options.publicUrl}/api/gateway`, { caPem, headers: { cookie } })
