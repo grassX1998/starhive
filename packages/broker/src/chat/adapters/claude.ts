@@ -30,6 +30,8 @@ import type {
 } from '@starhive/protocol'
 
 import { AsyncQueue } from '../async-queue.js'
+import { buildUnifiedDiff, splitDiffLines } from './shared/diff.js'
+import { collectSecretValues, redactSecrets } from './shared/redactor.js'
 import {
   AdapterConfirmError,
   type AdapterApprovalPlan,
@@ -338,7 +340,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.cwd = options.cwd
     this.configDir = options.runtime.configDir
     this.abortSignal = options.signal
-    this.redactValues = collectRedactValues(options.runtime.env)
+    this.redactValues = collectSecretValues(options.runtime.env, [], { skipProxyEnv: false })
     if (options.signal.aborted) {
       this.closed = true
       this.queue.close()
@@ -1860,9 +1862,11 @@ class ClaudeEngineAdapter implements EngineAdapter {
     if (tool === 'Write') oldText = baseText
     if (strict && tool === 'Edit' && !baseText.includes(oldText)) return null
 
-    const added = countLines(newText)
-    const removed = countLines(oldText)
-    const patch = buildPatch(rawPath, oldText, newText)
+    const diff = buildUnifiedDiff(rawPath, baseBytes === undefined ? null : oldText, newText, {
+      maxPatchChars: 256 * 1024,
+      oldIsNewFile: false,
+    })
+    const { added, removed, patch } = diff
     return {
       path: rawPath,
       tool,
@@ -2464,11 +2468,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
   }
 
   private redact(text: string): string {
-    let value = text
-    for (const secret of this.redactValues) {
-      if (secret.length >= 8) value = value.split(secret).join('[REDACTED]')
-    }
-    return value
+    return redactSecrets(text, this.redactValues)
   }
 
   private clearInterruptTimer(): void {
@@ -3040,33 +3040,21 @@ function computeFileDiff(
     return undefined
   }
 
-  const added = countLines(newText)
-  const removed = countLines(oldText)
-  if (added === 0 && removed === 0) return undefined
+  const diff = buildUnifiedDiff(path, oldText.length === 0 ? null : oldText, newText, {
+    maxPatchChars: 4_000,
+    oldIsNewFile: false,
+  })
+  if (diff.added === 0 && diff.removed === 0) return undefined
   return {
     path,
-    added,
-    removed,
-    patch: truncate(buildPatch(path, oldText, newText), 4_000),
+    added: diff.added,
+    removed: diff.removed,
+    patch: diff.patch,
   }
 }
 
-function buildPatch(path: string, oldText: string, newText: string): string {
-  const lines = [`--- a/${path}`, `+++ b/${path}`, '@@']
-  for (const line of splitLines(oldText)) lines.push(`-${line}`)
-  for (const line of splitLines(newText)) lines.push(`+${line}`)
-  return lines.join('\n')
-}
-
 function splitLines(text: string): string[] {
-  if (text.length === 0) return []
-  const lines = text.split('\n')
-  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
-  return lines
-}
-
-function countLines(text: string): number {
-  return splitLines(text).length
+  return splitDiffLines(text)
 }
 
 function describeApproval(tool: string, input: Record<string, unknown>): ApprovalDescription {
@@ -3113,12 +3101,6 @@ function classifyError(text: string): 'auth' | 'network' | 'engine' {
     return 'network'
   }
   return 'engine'
-}
-
-function collectRedactValues(env: Record<string, string>): string[] {
-  return Object.values(env)
-    .filter(value => typeof value === 'string' && value.length >= 8)
-    .sort((a, b) => b.length - a.length)
 }
 
 function substituteEnv(value: unknown, env: Record<string, string>): unknown {

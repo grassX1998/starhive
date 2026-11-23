@@ -32,6 +32,7 @@ import {
 } from '@starhive/protocol'
 
 import { AsyncQueue } from '../async-queue.js'
+import { collectSecretValues, redactSecrets } from './shared/redactor.js'
 import {
   AdapterConfirmError,
   type AdapterCatalog,
@@ -856,13 +857,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
     this.mode = options.mode
     this.familyDir = options.familyDir ?? null
     this.serverPassword = randomBytes(24).toString('hex')
-    this.secrets = [
-      ...new Set(
-        [...Object.values(options.runtime.env), this.serverPassword].filter(
-          value => value.length >= 8,
-        ),
-      ),
-    ].sort((a, b) => b.length - a.length)
+    this.secrets = collectSecretValues(options.runtime.env, [this.serverPassword])
 
     this.tempDir = await mkdtemp(join(tmpdir(), `starhive-opencode-${options.chatId}-`))
     const storageDir = this.familyDir ?? this.tempDir
@@ -3566,12 +3561,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
   }
 
   private redactText(text: string): string {
-    let result = text
-    for (const secret of this.secrets) {
-      if (secret.length === 0) continue
-      result = result.split(secret).join('[REDACTED]')
-    }
-    return result
+    return redactSecrets(text, this.secrets)
   }
 
   private redactError(error: unknown): Error {
