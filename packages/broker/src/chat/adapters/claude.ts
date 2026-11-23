@@ -1,7 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { randomBytes, randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 
 import type {
   ChatApprovalDecision,
@@ -12,7 +10,6 @@ import type {
   ChatQueueItem,
   ChatRewindFilesResponse,
   ChatSendDelivery,
-  ChatUsageState,
 } from '@starhive/protocol'
 
 import { AsyncQueue } from '../async-queue.js'
@@ -23,7 +20,6 @@ import type {
   AdapterQuestionAnswer,
   AnswerExtra,
   EngineAdapter,
-  EngineRuntime,
   EngineStartOptions,
   QueueEditRequest,
   SendPayload,
@@ -31,43 +27,33 @@ import type {
 } from '../contracts.js'
 import { ClaudeApprovalManager } from './claude/approvals.js'
 import { ClaudeCatalogStore } from './claude/catalog.js'
+import { ClaudeControlChannel, loadClaudeMcpServers } from './claude/control.js'
 import {
   QUEUE_PREVIEW_LIMIT,
   buildArgs,
   buildSendText,
   classifyError,
   composeUserText,
-  controlResponseFrame,
   errorMessage,
-  isNodeError,
   isObject,
-  locateSubagentTranscript,
   nonNegativeInt,
-  positiveInt,
   previewText,
   readImageBlocks,
-  readSubagentTranscript,
   stringArray,
-  stringifyTruncated,
-  substituteEnv,
   waitForExit,
 } from './claude/helpers.js'
 import { ClaudeStreamTracker } from './claude/stream.js'
 import { ClaudeSubagentTracker } from './claude/subagents.js'
 import {
-  CHILD_HISTORY_PAGE_SIZE,
-  CLAUDE_CHILD_REF_RE,
   CLOSE_INTERRUPT_TIMEOUT_MS,
   CLOSE_TIMEOUT_MS,
   CONTEXT_USAGE_TIMEOUT_MS,
-  CONTROL_REQUEST_TIMEOUT_MS,
   ENGINE,
   INTERRUPT_TIMEOUT_MS,
   STDERR_LIMIT,
   type ActiveTurn,
   type ClaudeAdapterOptions,
   type CommandRecord,
-  type ControlWaiter,
   type SpawnLike,
 } from './claude/types.js'
 import { collectSecretValues, redactSecrets } from './shared/redactor.js'
@@ -88,6 +74,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private readonly subagents: ClaudeSubagentTracker
   private readonly stream: ClaudeStreamTracker
   private readonly approvals: ClaudeApprovalManager
+  private readonly control: ClaudeControlChannel
 
   private child: ChildProcessWithoutNullStreams | null = null
   private mode: ChatMode = 'default'
@@ -116,26 +103,33 @@ class ClaudeEngineAdapter implements EngineAdapter {
 
   private readonly deliveryRecords = new Map<string, CommandRecord>()
   private readonly deliveryOrder: string[] = []
-  private mcpStatusRequested = false
 
   private compactionActive = false
   private compactionTrigger: 'auto' | 'manual' = 'auto'
   private manualCompactionPending = false
 
-  private readonly controlRequests = new Map<string, string>()
-  private readonly controlWaiters = new Map<string, ControlWaiter>()
-  private readonly contextUsageTimeoutMs: number
   private resultChain: Promise<void> = Promise.resolve()
 
   constructor(options: ClaudeAdapterOptions) {
     this.baseEnv = options.env ?? process.env
-    this.contextUsageTimeoutMs = options.contextUsageTimeoutMs ?? CONTEXT_USAGE_TIMEOUT_MS
+    const contextUsageTimeoutMs = options.contextUsageTimeoutMs ?? CONTEXT_USAGE_TIMEOUT_MS
     this.spawnImpl =
       options.spawn ??
       ((command, args, spawnOptions) =>
         spawn(command, [...args], spawnOptions) as ChildProcessWithoutNullStreams)
 
     this.catalogStore = new ClaudeCatalogStore(event => this.emit(event))
+    this.control = new ClaudeControlChannel({
+      isRunning: () => !this.closed && this.child !== null,
+      isStopped: () => this.closed || this.exitedSent,
+      getConfigDir: () => this.configDir,
+      contextUsageTimeoutMs,
+      catalogStore: this.catalogStore,
+      writeJson: frame => this.writeJson(frame),
+      writeJsonAwait: frame => this.writeJsonAwait(frame),
+      emit: event => this.emit(event),
+      redact: text => this.redact(text),
+    })
     this.subagents = new ClaudeSubagentTracker({
       getSessionId: () => this.sessionId,
       isStopped: () => this.closed || this.exitedSent,
@@ -165,8 +159,8 @@ class ClaudeEngineAdapter implements EngineAdapter {
       isRunning: () => this.child !== null && !this.closed && !this.exitedSent,
       emit: event => this.emit(event),
       redact: text => this.redact(text),
-      writeControlResponse: (id, response) => this.writeControlResponse(id, response),
-      writeControlResponseAwait: (id, response) => this.writeControlResponseAwait(id, response),
+      writeControlResponse: (id, response) => this.control.writeResponse(id, response),
+      writeControlResponseAwait: (id, response) => this.control.writeResponseAwait(id, response),
     })
   }
 
@@ -185,7 +179,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
       return
     }
 
-    const mcpServers = await this.loadMcpServers(options.runtime)
+    const mcpServers = await loadClaudeMcpServers(options.runtime)
     const env: NodeJS.ProcessEnv = { ...this.baseEnv }
     for (const key of Object.keys(env)) {
       if (key === 'CLAUDECODE' || key.startsWith('CLAUDE_CODE_') || key.startsWith('CLAUDE_AGENT_SDK')) {
@@ -206,9 +200,9 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.attachChild(child)
     options.signal.addEventListener('abort', this.onAbort, { once: true })
 
-    this.registerControlRequest(
+    this.control.registerRequest(
       'initialize',
-      this.writeControlRequest({
+      this.control.writeRequest({
         subtype: 'initialize',
         ...(mcpServers !== undefined ? { mcpServers } : {}),
       }),
@@ -334,7 +328,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     const turn = this.activeTurn
     if (turn === null) return
     this.interruptRequested = true
-    this.registerControlRequest('interrupt', this.writeControlRequest({ subtype: 'interrupt' }))
+    this.control.registerRequest('interrupt', this.control.writeRequest({ subtype: 'interrupt' }))
     this.clearInterruptTimer()
     const turnId = turn.id
     this.interruptTimer = setTimeout(() => {
@@ -346,9 +340,9 @@ class ClaudeEngineAdapter implements EngineAdapter {
   async setMode(mode: ChatMode): Promise<void> {
     this.mode = mode
     if (this.closed || this.child === null) return
-    this.registerControlRequest(
+    this.control.registerRequest(
       'set_permission_mode',
-      this.writeControlRequest({ subtype: 'set_permission_mode', mode }),
+      this.control.writeRequest({ subtype: 'set_permission_mode', mode }),
     )
   }
 
@@ -365,19 +359,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
   }
 
   async setModel(req: SetModelRequest): Promise<void> {
-    if (this.closed || this.child === null) throw new Error('claude adapter is not started')
-    const requestId = this.writeControlRequest({ subtype: 'set_model', model: req.model })
-    this.controlRequests.set(requestId, 'set_model')
-    const payload = await this.awaitControlResponse(requestId, CONTROL_REQUEST_TIMEOUT_MS)
-    if (payload === undefined) throw new Error(`切换模型失败：${req.model}`)
-    const model =
-      typeof payload['model'] === 'string' && payload['model'].length > 0
-        ? payload['model']
-        : req.model
-    if (model !== this.catalogStore.currentModel) {
-      this.catalogStore.currentModel = model.slice(0, 200)
-      this.catalogStore.emitCatalog()
-    }
+    return this.control.setModel(req.model)
   }
 
   async queueEdit(req: QueueEditRequest): Promise<void> {
@@ -391,15 +373,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     if (record === undefined || record.state !== 'queued') {
       throw new Error(`claude adapter has no queued message ${req.clientMessageId}`)
     }
-    const requestId = this.writeControlRequest({
-      subtype: 'cancel_async_message',
-      message_uuid: record.uuid,
-    })
-    this.controlRequests.set(requestId, 'cancel_async_message')
-    const payload = await this.awaitControlResponse(requestId, CONTROL_REQUEST_TIMEOUT_MS)
-    if (payload === undefined || payload['cancelled'] !== true) {
-      throw new Error(`取消排队项失败：${req.clientMessageId}`)
-    }
+    await this.control.cancelQueuedMessage(record.uuid, req.clientMessageId)
   }
 
   async fork(req: {
@@ -417,51 +391,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
   }
 
   async rewindFiles(req: { userUuid: string }): Promise<ChatRewindFilesResponse> {
-    if (this.closed || this.child === null) throw new Error('claude adapter is not started')
-    const dryId = this.writeControlRequest({
-      subtype: 'rewind_files',
-      user_message_id: req.userUuid,
-      dry_run: true,
-    })
-    this.controlRequests.set(dryId, 'rewind_files')
-    const dryPayload = await this.awaitControlResponse(dryId, CONTROL_REQUEST_TIMEOUT_MS)
-    if (dryPayload === undefined) return { status: 'failed', error: '文件检查点预检失败' }
-    if (dryPayload['canRewind'] === false) {
-      const errText =
-        typeof dryPayload['error'] === 'string' && dryPayload['error'].length > 0
-          ? dryPayload['error']
-          : '无法回退到该消息的文件检查点'
-      return { status: 'failed', error: this.redact(errText) }
-    }
-    const filesChanged = stringArray(dryPayload['filesChanged']).slice(0, 1024)
-    if (filesChanged.length === 0) return { status: 'skipped', filesChanged: [] }
-
-    const execId = this.writeControlRequest({
-      subtype: 'rewind_files',
-      user_message_id: req.userUuid,
-      dry_run: false,
-    })
-    this.controlRequests.set(execId, 'rewind_files')
-    const execPayload = await this.awaitControlResponse(execId, CONTROL_REQUEST_TIMEOUT_MS)
-    if (execPayload === undefined || execPayload['canRewind'] === false) {
-      const errText =
-        execPayload !== undefined && typeof execPayload['error'] === 'string'
-          ? execPayload['error']
-          : '文件回退执行失败'
-      return { status: 'failed', filesChanged, error: this.redact(errText) }
-    }
-    const failed = stringArray(execPayload['failed']).slice(0, 1024)
-    if (failed.length > 0) {
-      return {
-        status: 'partial',
-        filesChanged,
-        failed,
-        ...(typeof execPayload['error'] === 'string'
-          ? { error: this.redact(execPayload['error']) }
-          : {}),
-      }
-    }
-    return { status: 'ok', filesChanged }
+    return this.control.rewindFiles(req.userUuid)
   }
 
   async compact(): Promise<void> {
@@ -473,65 +403,14 @@ class ClaudeEngineAdapter implements EngineAdapter {
     name?: string
     enabled?: boolean
   }): Promise<ChatCatalogMcp[]> {
-    if (this.closed || this.child === null) throw new Error('claude adapter is not started')
-    if (req.op === 'toggle' && req.name !== undefined && req.enabled !== undefined) {
-      const toggleId = this.writeControlRequest({
-        subtype: 'mcp_toggle',
-        serverName: req.name,
-        name: req.name,
-        enabled: req.enabled,
-      })
-      this.controlRequests.set(toggleId, 'mcp_toggle')
-      const payload = await this.awaitControlResponse(toggleId, CONTROL_REQUEST_TIMEOUT_MS)
-      if (payload !== undefined && !this.catalogStore.applyMcpStatus(payload)) {
-        this.catalogStore.mcpServers = this.catalogStore.mcpServers.map(item =>
-          item.name === req.name
-            ? { ...item, state: req.enabled ? 'connected' : 'disabled' }
-            : item,
-        )
-      }
-    } else if (req.op === 'reconnect' && req.name !== undefined) {
-      const reconnectId = this.writeControlRequest({
-        subtype: 'mcp_reconnect',
-        serverName: req.name,
-        name: req.name,
-      })
-      this.controlRequests.set(reconnectId, 'mcp_reconnect')
-      const payload = await this.awaitControlResponse(reconnectId, CONTROL_REQUEST_TIMEOUT_MS)
-      if (payload !== undefined && !this.catalogStore.applyMcpStatus(payload)) {
-        this.catalogStore.mcpServers = this.catalogStore.mcpServers.map(item =>
-          item.name === req.name ? { ...item, state: 'connected' } : item,
-        )
-      }
-    }
-
-    const statusId = this.writeControlRequest({ subtype: 'mcp_status' })
-    this.controlRequests.set(statusId, 'mcp_status')
-    const statusPayload = await this.awaitControlResponse(statusId, CONTROL_REQUEST_TIMEOUT_MS)
-    if (statusPayload !== undefined) this.catalogStore.applyMcpStatus(statusPayload)
-    this.catalogStore.emitCatalog()
-    return [...this.catalogStore.mcpServers]
+    return this.control.mcp(req)
   }
 
   async childHistory(req: {
     childRef: string
     cursor?: string
   }): Promise<{ messages: ChatMessage[]; nextCursor?: string }> {
-    const match = CLAUDE_CHILD_REF_RE.exec(req.childRef)
-    if (match === null) throw new Error('无效的子会话引用')
-    if (this.configDir.length === 0) throw new Error('claude adapter is not started')
-    const [, sessionId, agentId] = match as unknown as [string, string, string]
-    const file = await locateSubagentTranscript(this.configDir, sessionId, agentId)
-    if (file === undefined) throw new Error('子会话记录不存在')
-    const all = await readSubagentTranscript(file)
-    const offset =
-      req.cursor !== undefined && /^\d+$/.test(req.cursor) ? Number.parseInt(req.cursor, 10) : 0
-    const slice = all.slice(offset, offset + CHILD_HISTORY_PAGE_SIZE)
-    const nextOffset = offset + slice.length
-    return {
-      messages: slice,
-      ...(nextOffset < all.length ? { nextCursor: String(nextOffset) } : {}),
-    }
+    return this.control.childHistory(req)
   }
 
   async close(): Promise<void> {
@@ -539,7 +418,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.closing = true
     this.closed = true
     this.clearInterruptTimer()
-    this.resolveControlWaiters()
+    this.control.resolveAllWaiters()
     if (this.abortSignal !== undefined) {
       this.abortSignal.removeEventListener('abort', this.onAbort)
       this.abortSignal = undefined
@@ -554,9 +433,9 @@ class ClaudeEngineAdapter implements EngineAdapter {
         child.stdin.writable
       ) {
         try {
-          const requestId = this.writeControlRequest({ subtype: 'interrupt' })
-          this.controlRequests.set(requestId, 'interrupt')
-          await this.awaitControlResponse(requestId, CLOSE_INTERRUPT_TIMEOUT_MS)
+          const requestId = this.control.writeRequest({ subtype: 'interrupt' })
+          this.control.registerRequest('interrupt', requestId)
+          await this.control.awaitResponse(requestId, CLOSE_INTERRUPT_TIMEOUT_MS)
         } catch {
           // stdin 已不可写：照常关闭。
         }
@@ -632,7 +511,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.deliveryRecords.clear()
     this.deliveryOrder.length = 0
     this.stream.flushThinkingBlocks()
-    this.resolveControlWaiters()
+    this.control.resolveAllWaiters()
     this.subagents.failRunning('引擎已退出，子代理未完成', '引擎已退出，后台任务未完成')
     if (!this.exitedSent) {
       this.exitedSent = true
@@ -697,7 +576,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
       return
     }
     if (type === 'control_response') {
-      this.handleControlResponse(frame['response'])
+      this.control.handleResponse(frame['response'])
       return
     }
     if (type === 'control_cancel_request') {
@@ -953,108 +832,6 @@ class ClaudeEngineAdapter implements EngineAdapter {
     return undefined
   }
 
-  private handleControlResponse(response: unknown): void {
-    if (!isObject(response)) return
-    const requestId = response['request_id']
-    if (typeof requestId !== 'string') return
-    const kind = this.controlRequests.get(requestId)
-    this.controlRequests.delete(requestId)
-    const waiter = this.controlWaiters.get(requestId)
-    if (waiter !== undefined) {
-      this.controlWaiters.delete(requestId)
-      clearTimeout(waiter.timer)
-      waiter.resolve(
-        response['subtype'] === 'error'
-          ? undefined
-          : isObject(response['response'])
-            ? response['response']
-            : {},
-      )
-    }
-    if (response['subtype'] === 'error') {
-      const error = response['error']
-      const message = typeof error === 'string' ? error : stringifyTruncated(error)
-      if (kind === 'initialize') {
-        this.emit({
-          type: 'error',
-          kind: 'unsupported',
-          message: this.redact(message.length > 0 ? message : '引擎不支持 initialize 控制请求'),
-        })
-      }
-      return
-    }
-    const payload = isObject(response['response']) ? response['response'] : {}
-    if (kind === 'initialize') {
-      const commands = payload['commands']
-      if (Array.isArray(commands)) this.catalogStore.setRichCommands(commands)
-      const agents = payload['agents']
-      if (Array.isArray(agents)) this.catalogStore.mergeAgentObjects(agents)
-      this.catalogStore.emitCatalog()
-      this.requestMcpStatus()
-      return
-    }
-    if (kind === 'mcp_status') {
-      if (this.catalogStore.applyMcpStatus(payload)) this.catalogStore.emitCatalog()
-    }
-  }
-
-  private requestMcpStatus(): void {
-    if (this.mcpStatusRequested || this.closed || this.child === null) return
-    this.mcpStatusRequested = true
-    try {
-      this.registerControlRequest(
-        'mcp_status',
-        this.writeControlRequest({ subtype: 'mcp_status' }),
-      )
-    } catch {
-      // 进程已退出。
-    }
-  }
-
-  private async fetchContextUsage(): Promise<ChatUsageState['context'] | undefined> {
-    if (this.closed || this.exitedSent || this.child === null) return undefined
-    let requestId: string
-    try {
-      requestId = this.writeControlRequest({ subtype: 'get_context_usage', detail: 'summary' })
-    } catch {
-      return undefined
-    }
-    this.controlRequests.set(requestId, 'get_context_usage')
-    const payload = await this.awaitControlResponse(requestId, this.contextUsageTimeoutMs)
-    if (payload === undefined) return undefined
-    this.catalogStore.applyModel(payload['model'])
-    this.catalogStore.enrichSkills(payload['skills'])
-    const usedTokens = nonNegativeInt(payload['totalTokens'])
-    if (usedTokens === undefined) return undefined
-    const limitTokens = positiveInt(payload['maxTokens'])
-    return {
-      usedTokens,
-      ...(limitTokens !== undefined ? { limitTokens } : {}),
-    }
-  }
-
-  private awaitControlResponse(
-    requestId: string,
-    timeoutMs: number,
-  ): Promise<Record<string, unknown> | undefined> {
-    return new Promise(resolve => {
-      const timer = setTimeout(() => {
-        this.controlWaiters.delete(requestId)
-        resolve(undefined)
-      }, timeoutMs)
-      timer.unref?.()
-      this.controlWaiters.set(requestId, { resolve, timer })
-    })
-  }
-
-  private resolveControlWaiters(): void {
-    for (const waiter of this.controlWaiters.values()) {
-      clearTimeout(waiter.timer)
-      waiter.resolve(undefined)
-    }
-    this.controlWaiters.clear()
-  }
-
   private async handleResult(frame: Record<string, unknown>): Promise<void> {
     const isError = frame['is_error'] === true
     const rawText = typeof frame['result'] === 'string' ? frame['result'] : undefined
@@ -1074,7 +851,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
 
     const turn = this.activeTurn
     const interrupted = this.interruptRequested
-    const context = await this.fetchContextUsage()
+    const context = await this.control.fetchContextUsage()
     const usage = this.stream.buildUsageState(frame, context)
     if (usage !== undefined) this.emit({ type: 'usage', ...usage })
 
@@ -1093,27 +870,6 @@ class ClaudeEngineAdapter implements EngineAdapter {
       state: interrupted ? 'interrupted' : isError ? 'failed' : 'completed',
       ...(interrupted ? { reason: 'user_interrupt' as const } : {}),
     })
-  }
-
-  private registerControlRequest(kind: string, requestId: string): void {
-    this.controlRequests.set(requestId, kind)
-  }
-
-  private writeControlRequest(request: Record<string, unknown>): string {
-    const requestId = randomBytes(8).toString('hex')
-    this.writeJson({ type: 'control_request', request_id: requestId, request })
-    return requestId
-  }
-
-  private writeControlResponse(requestId: string, response: Record<string, unknown>): void {
-    this.writeJson(controlResponseFrame(requestId, response))
-  }
-
-  private writeControlResponseAwait(
-    requestId: string,
-    response: Record<string, unknown>,
-  ): Promise<void> {
-    return this.writeJsonAwait(controlResponseFrame(requestId, response))
   }
 
   private writeJson(frame: unknown): void {
@@ -1135,25 +891,6 @@ class ClaudeEngineAdapter implements EngineAdapter {
         else resolve()
       })
     })
-  }
-
-  private async loadMcpServers(runtime: EngineRuntime): Promise<Record<string, unknown> | undefined> {
-    let raw: string
-    try {
-      raw = await readFile(join(runtime.configDir, 'mcp.json'), 'utf8')
-    } catch (error) {
-      if (isNodeError(error) && error.code === 'ENOENT') return undefined
-      throw error
-    }
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(raw)
-    } catch {
-      return undefined
-    }
-    if (!isObject(parsed) || !isObject(parsed['mcpServers'])) return undefined
-    const expanded = substituteEnv(parsed['mcpServers'], runtime.env)
-    return isObject(expanded) && Object.keys(expanded).length > 0 ? expanded : undefined
   }
 
   private emit(event: AdapterEvent): void {
