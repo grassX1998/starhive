@@ -1,0 +1,277 @@
+import {
+  hasEnginesV2,
+  hasImageAttachment,
+  isChatV3OnlyOp,
+  isSystemEngine,
+  projectChatListResponseWithoutSystemEngines,
+  projectChatSummaryToV2,
+  protocolError,
+  type BrokerReqOp,
+  type BrokerResBody,
+  type ChatAttachment,
+  type DeviceSummary,
+  type ProtocolError,
+  type ResumeResponse,
+  type UiRequestFrame,
+  type UiResBody,
+} from '@starhive/protocol'
+
+import type { BrokerHub } from '../brokerHub.js'
+import { asProtocolError, type Logger } from '../types.js'
+import type { UiSubscriptionManager } from './subscriptions.js'
+import type { UiTerminalManager } from './terminals.js'
+import { capabilityForOp, watchKey, type UiConnection, type UiHubDeps } from './types.js'
+
+export interface UiDispatchContext {
+  deps: UiHubDeps
+  brokerHub: BrokerHub
+  logger: Logger
+  terminals: UiTerminalManager
+  subscriptions: UiSubscriptionManager
+  updateSubscription: (conn: UiConnection, deviceIds: string[] | undefined) => void
+  visibleDevices: (conn: UiConnection) => DeviceSummary[]
+  chatsChanged: (deviceId: string) => void
+  forwardOp: (
+    conn: UiConnection,
+    deviceId: string,
+    op: BrokerReqOp,
+    body: Record<string, unknown>,
+  ) => Promise<unknown>
+}
+
+export async function dispatchUiRequest(
+  ctx: UiDispatchContext,
+  conn: UiConnection,
+  frame: UiRequestFrame,
+): Promise<UiResBody<typeof frame.op>> {
+  switch (frame.op) {
+    case 'devices.subscribe': {
+      ctx.updateSubscription(conn, frame.body.deviceIds)
+      return { devices: ctx.visibleDevices(conn) }
+    }
+    case 'resume': {
+      return handleResume(ctx, conn, frame)
+    }
+    case 'term.open': {
+      const channel = await ctx.terminals.openTerminal(
+        conn,
+        frame.body.deviceId,
+        frame.body.session,
+        frame.body.cols,
+        frame.body.rows,
+      )
+      return { channel }
+    }
+    case 'term.resize': {
+      const channel = ctx.terminals.requireOwnedChannel(conn, frame.body.channel)
+      if (!ctx.brokerHub.isOnline(channel.deviceId)) {
+        throw protocolError('BROKER_DISCONNECTED', `device ${channel.deviceId} is not online`)
+      }
+      await ctx.brokerHub.request(channel.deviceId, 'term.resize', {
+        channel: channel.id,
+        cols: frame.body.cols,
+        rows: frame.body.rows,
+      })
+      return {}
+    }
+    case 'term.close': {
+      const channel = ctx.terminals.requireOwnedChannel(conn, frame.body.channel)
+      ctx.terminals.closeChannel(channel, 'client_closed', false, true)
+      return {}
+    }
+    case 'fs.watch': {
+      const body = frame.body as unknown as { deviceId: string; path: string }
+      const watchId = await ctx.subscriptions.openWatch(conn, body.deviceId, body.path)
+      return { watchId }
+    }
+    case 'fs.unwatch': {
+      const body = frame.body as unknown as { deviceId: string; watchId: string }
+      ctx.subscriptions.releaseWatch(conn, watchKey(body.deviceId, body.watchId), true)
+      return {}
+    }
+    case 'chat.subscribe': {
+      const body = frame.body as unknown as {
+        deviceId: string
+        chatId: string
+        fromSeq: number
+      }
+      if (!conn.features.has('chat.v2')) return {}
+      const subscribed = await ctx.subscriptions.subscribeChat(
+        conn,
+        body.deviceId,
+        body.chatId,
+        body.fromSeq,
+      )
+      const projected = conn.features.has('chat.v3')
+        ? subscribed
+        : { ...subscribed, summary: projectChatSummaryToV2(subscribed.summary) }
+      return projected as UiResBody<'chat.subscribe'>
+    }
+    case 'chat.unsubscribe': {
+      const body = frame.body as unknown as { deviceId: string; chatId: string }
+      ctx.subscriptions.unsubscribeChat(conn, body.deviceId, body.chatId)
+      return {}
+    }
+    default: {
+      return handleForwardedOp(ctx, conn, frame)
+    }
+  }
+}
+
+async function handleResume(
+  ctx: UiDispatchContext,
+  conn: UiConnection,
+  frame: Extract<UiRequestFrame, { op: 'resume' }>,
+): Promise<UiResBody<'resume'>> {
+  ctx.updateSubscription(conn, frame.body.deviceIds)
+  const terminals: { deviceId: string; session: string; channel: number }[] = []
+  const failedTerminals: { deviceId: string; session: string; error: ProtocolError }[] = []
+  for (const terminal of frame.body.terminals ?? []) {
+    try {
+      const channel = await ctx.terminals.openTerminal(
+        conn,
+        terminal.deviceId,
+        terminal.session,
+        terminal.cols,
+        terminal.rows,
+      )
+      terminals.push({ deviceId: terminal.deviceId, session: terminal.session, channel })
+    } catch (error) {
+      const err = asProtocolError(error)
+      failedTerminals.push({ deviceId: terminal.deviceId, session: terminal.session, error: err })
+      ctx.logger.warn(`resume term.open failed for ${terminal.deviceId}/${terminal.session}: ${err.message}`)
+    }
+  }
+
+  const wantsWatches = frame.body.watches !== undefined
+  const wantsChats = frame.body.chats !== undefined
+  const watches: { deviceId: string; path: string; watchId: string }[] = []
+  const failedWatches: { deviceId: string; path: string; error: ProtocolError }[] = []
+  for (const watch of frame.body.watches ?? []) {
+    try {
+      const existing = ctx.subscriptions.findWatch(conn, watch.deviceId, watch.path)
+      const watchId = existing ?? (await ctx.subscriptions.openWatch(conn, watch.deviceId, watch.path))
+      watches.push({ deviceId: watch.deviceId, path: watch.path, watchId })
+    } catch (error) {
+      const err = asProtocolError(error)
+      failedWatches.push({ deviceId: watch.deviceId, path: watch.path, error: err })
+      ctx.logger.warn(`resume fs.watch failed for ${watch.deviceId}:${watch.path}: ${err.message}`)
+    }
+  }
+
+  const chats: {
+    deviceId: string
+    chatId: string
+    subscriptionId: string
+    summary: BrokerResBody<'chat.subscribe'>['summary']
+    replayTo: number
+  }[] = []
+  const failedChats: { deviceId: string; chatId: string; error: ProtocolError }[] = []
+  for (const chat of frame.body.chats ?? []) {
+    if (!conn.features.has('chat.v2')) {
+      failedChats.push({
+        deviceId: chat.deviceId,
+        chatId: chat.chatId,
+        error: protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate chat.v2'),
+      })
+      continue
+    }
+    try {
+      const response = await ctx.subscriptions.subscribeChat(
+        conn,
+        chat.deviceId,
+        chat.chatId,
+        chat.fromSeq,
+      )
+      chats.push({
+        deviceId: chat.deviceId,
+        chatId: chat.chatId,
+        subscriptionId: response.subscriptionId,
+        summary: conn.features.has('chat.v3')
+          ? response.summary
+          : projectChatSummaryToV2(response.summary),
+        replayTo: response.replayTo,
+      })
+    } catch (error) {
+      const err = asProtocolError(error)
+      failedChats.push({ deviceId: chat.deviceId, chatId: chat.chatId, error: err })
+      ctx.logger.warn(`resume chat.subscribe failed for ${chat.deviceId}/${chat.chatId}: ${err.message}`)
+    }
+  }
+
+  const response: ResumeResponse = {
+    devices: ctx.visibleDevices(conn),
+    updates: ctx.deps.listUpdates(frame.body.updateIds),
+    terminals,
+    ...(failedTerminals.length > 0 ? { failedTerminals } : {}),
+    ...(wantsWatches ? { watches } : {}),
+    ...(wantsWatches && failedWatches.length > 0 ? { failedWatches } : {}),
+    ...(wantsChats ? { chats } : {}),
+    ...(wantsChats && failedChats.length > 0 ? { failedChats } : {}),
+  }
+  return response as unknown as UiResBody<'resume'>
+}
+
+async function handleForwardedOp(
+  ctx: UiDispatchContext,
+  conn: UiConnection,
+  frame: UiRequestFrame,
+): Promise<UiResBody<typeof frame.op>> {
+  if (capabilityForOp(frame.op) === undefined) {
+    throw protocolError('BAD_REQUEST', `ui op ${frame.op} is not implemented yet`)
+  }
+  const { deviceId, ...body } = frame.body as unknown as {
+    deviceId: string
+    [field: string]: unknown
+  }
+  if (
+    (isChatV3OnlyOp(frame.op) || (frame.op === 'chat.list' && 'includeArchived' in body)) &&
+    !conn.features.has('chat.v3')
+  ) {
+    throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate chat.v3 for ${frame.op}`)
+  }
+  if (frame.op === 'chat.create' && isSystemEngine((body as { engine?: string }).engine ?? '')) {
+    if (!hasEnginesV2(conn.features)) {
+      throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate engines.v2')
+    }
+    if (ctx.brokerHub.isOnline(deviceId) && !ctx.brokerHub.hasEnginesV2(deviceId)) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} does not support system engines (broker too old)`,
+      )
+    }
+  }
+  if (
+    frame.op === 'chat.send' &&
+    hasImageAttachment((body as { attachments?: ChatAttachment[] }).attachments) &&
+    ctx.brokerHub.isOnline(deviceId) &&
+    !ctx.brokerHub.hasFeature(deviceId, 'chat.images.v1')
+  ) {
+    throw protocolError(
+      'UNSUPPORTED_BY_DEVICE',
+      `device ${deviceId} does not support image attachments (broker too old)`,
+    )
+  }
+  const result = await ctx.forwardOp(conn, deviceId, frame.op as BrokerReqOp, body)
+  if (
+    frame.op === 'chat.create' ||
+    frame.op === 'chat.close' ||
+    frame.op === 'chat.setMode' ||
+    frame.op === 'chat.rename' ||
+    frame.op === 'chat.archive' ||
+    frame.op === 'chat.fork'
+  ) {
+    ctx.chatsChanged(deviceId)
+  }
+  if (frame.op === 'chat.list') {
+    let listResult = result as BrokerResBody<'chat.list'>
+    if (!hasEnginesV2(conn.features)) {
+      listResult = projectChatListResponseWithoutSystemEngines(listResult)
+    }
+    if (!conn.features.has('chat.v3')) {
+      listResult = { ...listResult, chats: listResult.chats.map(projectChatSummaryToV2) }
+    }
+    return listResult as UiResBody<typeof frame.op>
+  }
+  return result as UiResBody<typeof frame.op>
+}

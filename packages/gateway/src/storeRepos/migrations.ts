@@ -1,0 +1,163 @@
+import type { DatabaseSync } from 'node:sqlite'
+
+interface Migration {
+  version: number
+  sql: string
+}
+
+/**
+ * 只进不退的迁移。新增变更时追加新版本，禁止修改已发布版本的 SQL。
+ * schema_version 记录当前已应用的最高版本。
+ */
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    version: 1,
+    sql: `
+      CREATE TABLE devices (
+        id TEXT PRIMARY KEY,
+        hostname TEXT NOT NULL,
+        secret_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        last_seen_at TEXT,
+        version TEXT NOT NULL,
+        os TEXT NOT NULL,
+        arch TEXT NOT NULL,
+        config_rev_applied INTEGER
+      );
+      CREATE INDEX idx_devices_last_seen ON devices(last_seen_at);
+
+      CREATE TABLE join_tokens (
+        hash TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        used_at TEXT,
+        used_by_device TEXT
+      );
+      CREATE INDEX idx_join_tokens_expires ON join_tokens(expires_at);
+
+      CREATE TABLE admin_sessions (
+        id_hash TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_admin_sessions_expires ON admin_sessions(expires_at);
+
+      CREATE TABLE updates (
+        update_id TEXT PRIMARY KEY,
+        target TEXT NOT NULL,
+        from_version TEXT NOT NULL,
+        to_version TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        finished_at TEXT,
+        detail TEXT
+      );
+      CREATE INDEX idx_updates_target ON updates(target);
+    `,
+  },
+  {
+    version: 2,
+    sql: `
+      ALTER TABLE updates ADD COLUMN phase TEXT;
+    `,
+  },
+  {
+    version: 3,
+    sql: `
+      CREATE TABLE state_counters (
+        name TEXT PRIMARY KEY,
+        value INTEGER NOT NULL
+      );
+    `,
+  },
+  {
+    version: 4,
+    sql: `
+      ALTER TABLE devices ADD COLUMN home TEXT;
+    `,
+  },
+  {
+    version: 5,
+    sql: `
+      ALTER TABLE devices ADD COLUMN tools TEXT;
+    `,
+  },
+  {
+    version: 6,
+    sql: `
+      CREATE TABLE net_issuances (
+        id TEXT PRIMARY KEY,
+        key_id TEXT NOT NULL,
+        join_token_hash TEXT,
+        tag TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        node_id TEXT
+      );
+      CREATE INDEX idx_net_issuances_join_token ON net_issuances(join_token_hash);
+      CREATE INDEX idx_net_issuances_node ON net_issuances(node_id);
+    `,
+  },
+  {
+    version: 7,
+    sql: `
+      ALTER TABLE devices ADD COLUMN caps TEXT;
+    `,
+  },
+  {
+    version: 8,
+    sql: `
+      CREATE TABLE projects (
+        device_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        added_at INTEGER NOT NULL,
+        PRIMARY KEY (device_id, path)
+      );
+    `,
+  },
+  {
+    // Phase C：引擎安装状态与按设备的安装策略。旧版 hub 遇到更高 schema 会拒绝启动。
+    version: 9,
+    sql: `
+      ALTER TABLE devices ADD COLUMN engines TEXT;
+      ALTER TABLE devices ADD COLUMN engine_policy TEXT;
+    `,
+  },
+] as const
+
+export function runStoreMigrations(db: DatabaseSync): void {
+  db.prepare('PRAGMA journal_mode = WAL').get()
+  db.exec('PRAGMA busy_timeout = 5000')
+  db.exec('PRAGMA foreign_keys = ON')
+  db.exec('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)')
+
+  const row = db.prepare('SELECT version FROM schema_version ORDER BY version DESC LIMIT 1').get()
+  let current = row === undefined ? 0 : Number(row.version)
+  if (row === undefined) {
+    db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(0)
+  }
+
+  const latest = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0
+  if (current > latest) {
+    throw new Error(
+      `database schema version ${current} is newer than this gateway supports (${latest}); refusing to run`,
+    )
+  }
+
+  for (const migration of MIGRATIONS) {
+    if (migration.version <= current) continue
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec(migration.sql)
+      db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(migration.version)
+      db.exec('COMMIT')
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        // 保留原始迁移错误。
+      }
+      throw error
+    }
+    current = migration.version
+  }
+}
