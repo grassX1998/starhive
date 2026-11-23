@@ -15,6 +15,8 @@ import 'monaco-editor/esm/vs/languages/definitions/rust/register'
 import 'monaco-editor/esm/vs/languages/definitions/go/register'
 import 'monaco-editor/esm/vs/languages/definitions/shell/register'
 import 'monaco-editor/esm/vs/languages/definitions/yaml/register'
+import 'monaco-editor/esm/vs/languages/definitions/cpp/register'
+import 'monaco-editor/esm/vs/languages/definitions/csharp/register'
 
 import { STARHIVE_DARK_THEME, STARHIVE_LIGHT_THEME } from './monacoThemes'
 
@@ -97,6 +99,20 @@ const EXTENSIONS: Record<string, string> = {
   zsh: 'shell',
   yml: 'yaml',
   yaml: 'yaml',
+  c: 'cpp',
+  h: 'cpp',
+  cc: 'cpp',
+  cpp: 'cpp',
+  cxx: 'cpp',
+  'c++': 'cpp',
+  hh: 'cpp',
+  hpp: 'cpp',
+  hxx: 'cpp',
+  'h++': 'cpp',
+  inl: 'cpp',
+  ipp: 'cpp',
+  cs: 'csharp',
+  csx: 'csharp',
 }
 
 export function languageForPath(path: string): string {

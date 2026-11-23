@@ -334,11 +334,32 @@
 }
 .ccomposer > .cpop .mi {
   min-height: 30px;
+  gap: 8px;
+  padding: 0 8px;
+  align-items: center;
+}
+.ccomposer > .cpop .mi svg.i {
+  flex: none;
+}
+.ccomposer > .cpop .mi .mchk {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
 }
 .ccomposer > .cpop .mi .nm {
   font-family: var(--mono);
   font-size: 12px;
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+.ccomposer > .cpop.model-pop .mi .nm,
+.ccomposer > .cpop.effort-pop .mi .nm {
+  flex: 1;
 }
 .ccomposer > .cpop .mi .ds {
   flex: 1;
@@ -348,6 +369,10 @@
   white-space: nowrap;
   font-size: 12px;
   color: var(--muted);
+}
+.ccomposer > .cpop.model-pop .mi .ds {
+  flex: 0 1 auto;
+  max-width: 120px;
 }
 .ccomposer > .cpop .mi.on .ds,
 .ccomposer > .cpop .mi:hover .ds {
@@ -370,6 +395,7 @@
   padding: 0 4px;
   opacity: 0.6;
   white-space: nowrap;
+  flex: none;
 }
 .ccomposer > .cpop .opt {
   display: flex;
@@ -385,10 +411,15 @@
 }
 .ccap {
   font-size: 10.5px;
-  padding: 0 4px;
+  padding: 1px 5px;
   border-radius: 4px;
   border: 1px solid var(--line);
   color: var(--muted);
+  white-space: nowrap;
+  flex: none;
+}
+.cpill .chev {
+  transform: rotate(90deg);
 }
 .cseg {
   display: inline-flex;

@@ -6,6 +6,7 @@ import { CHAT_UI } from '../../copy'
 import { chatReducer, createChatState } from '../../state/chatStore'
 import { ApprovalBar } from './ApprovalBar'
 import { ChatComposer } from './ChatComposer'
+import { CodeBlock } from './CodeBlock'
 import { ChatView } from './ChatView'
 import { MarkdownView } from './MarkdownView'
 import { MessageList } from './MessageList'
@@ -458,5 +459,16 @@ describe('ChatView / MessageList', () => {
       turn: { inputTokens: 2000, outputTokens: 150, totalTokens: 497000 },
       model: 'gemini-4-neon-high',
     })
+  })
+
+  it('CodeBlock 支持 C#（csharp / c# / cs）与 C++（cpp / c++ / hpp）代码高亮', () => {
+    const cs = render(<CodeBlock language="c#" code={'public class App { int x = 1; }\n'} />)
+    expect(cs.container.querySelector('.ccode-lang')).toHaveTextContent('csharp')
+    expect(cs.container.querySelector('code.hljs .hljs-keyword')).toBeTruthy()
+    cs.unmount()
+
+    const cpp = render(<CodeBlock language="c++" code={'#include <vector>\nint main() { return 0; }\n'} />)
+    expect(cpp.container.querySelector('.ccode-lang')).toHaveTextContent('cpp')
+    expect(cpp.container.querySelector('code.hljs .hljs-keyword')).toBeTruthy()
   })
 })

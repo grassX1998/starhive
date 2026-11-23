@@ -114,11 +114,43 @@
 .slabel {
   display: flex;
   align-items: center;
-  padding: 10px 16px 4px;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 10px 4px 16px;
   font-size: 11px;
   font-weight: 600;
   color: var(--muted);
   letter-spacing: 0.04em;
+}
+.slabel-up {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  white-space: nowrap;
+  flex: none;
+  cursor: pointer;
+}
+.slabel-up:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--hover);
+  border-color: var(--line-strong);
+}
+.slabel-up:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.slabel-up svg.i {
+  width: 12px;
+  height: 12px;
 }
 .tree {
   flex: 1;

@@ -417,6 +417,58 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
     )
   })
 
+  it('带 (Low/Medium/High/XHigh) 后缀的模型目录拆分为独立的模型与 Effort 选择器', async () => {
+    const agyEffortCatalog: ChatCatalogResponse = {
+      configRev: 0,
+      features: ['usage', 'toolOutput', 'interrupt', 'setModel'],
+      commands: [],
+      models: [
+        { id: 'neon-high', label: 'Gemini 4 Neon (High)' },
+        { id: 'neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
+        { id: 'neon-medium', label: 'Gemini 4 Neon (Medium)' },
+        { id: 'neon-low', label: 'Gemini 4 Neon (Low)' },
+        { id: 'carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
+        { id: 'carbon-high', label: 'Gemini 4 Carbon (High)' },
+        { id: 'carbon-low', label: 'Gemini 4 Carbon (Low)' },
+      ],
+      current: { model: 'neon-high' },
+      agents: [],
+      skills: [],
+      mcp: [],
+    }
+    const onSetModel = vi.fn(async () => true)
+    render(
+      <ChatComposer
+        {...composerProps({
+          engine: 'agy',
+          mode: 'default',
+          modes: ['default', 'accept-edits', 'plan'],
+          features: features('usage', 'toolOutput', 'interrupt', 'setModel'),
+          catalog: agyEffortCatalog,
+          model: { model: 'neon-high' },
+          onSetModel,
+        })}
+      />,
+    )
+
+    const modelPill = screen.getByRole('button', { name: CHAT_UI.modelMenuTitle })
+    const effortPill = screen.getByRole('button', { name: '思考力度' })
+    expect(modelPill).toHaveTextContent('Gemini 4 Neon')
+    expect(effortPill).toHaveTextContent('High')
+
+    fireEvent.click(modelPill)
+    const menu = screen.getByRole('menu')
+    expect(menu.querySelectorAll('button.mi')).toHaveLength(2)
+    expect(screen.queryByText(CHAT_UI.modelCapUnknownLimit)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Gemini 4 Carbon' }))
+    expect(onSetModel).toHaveBeenCalledWith({ model: 'carbon-high' })
+
+    fireEvent.click(effortPill)
+    fireEvent.click(screen.getByRole('button', { name: 'Medium' }))
+    expect(onSetModel).toHaveBeenCalledWith({ model: 'carbon-medium' })
+  })
+
   it('v3 运行中允许切模式；v2 运行中仍禁用', () => {
     const { rerender } = render(
       <ChatComposer {...composerProps({ busy: true, features: features('queue'), allowRuntimeMode: true })} />,

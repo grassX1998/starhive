@@ -1,5 +1,8 @@
 import hljs from 'highlight.js/lib/core'
 import bash from 'highlight.js/lib/languages/bash'
+import c from 'highlight.js/lib/languages/c'
+import cpp from 'highlight.js/lib/languages/cpp'
+import csharp from 'highlight.js/lib/languages/csharp'
 import css from 'highlight.js/lib/languages/css'
 import diff from 'highlight.js/lib/languages/diff'
 import go from 'highlight.js/lib/languages/go'
@@ -21,6 +24,9 @@ import { Icon } from '../../icons'
 // 语言别名（ts / sh / html / yml …）由 highlight.js 在注册时一并登记。
 for (const [name, language] of [
   ['bash', bash],
+  ['c', c],
+  ['cpp', cpp],
+  ['csharp', csharp],
   ['css', css],
   ['diff', diff],
   ['go', go],
@@ -42,6 +48,18 @@ const LANGUAGE_LABELS: Record<string, string> = {
   sh: 'bash',
   shell: 'bash',
   zsh: 'bash',
+  c: 'c',
+  h: 'c',
+  cc: 'cpp',
+  cpp: 'cpp',
+  cxx: 'cpp',
+  'c++': 'cpp',
+  hh: 'cpp',
+  hpp: 'cpp',
+  hxx: 'cpp',
+  cs: 'csharp',
+  csharp: 'csharp',
+  'c#': 'csharp',
   css: 'css',
   diff: 'diff',
   go: 'go',
@@ -63,6 +81,14 @@ const LANGUAGE_LABELS: Record<string, string> = {
   xml: 'xml',
   yaml: 'yaml',
   yml: 'yaml',
+}
+
+const HIGHLIGHT_ALIASES: Record<string, string> = {
+  'c++': 'cpp',
+  'c#': 'csharp',
+  cs: 'csharp',
+  hh: 'cpp',
+  hxx: 'cpp',
 }
 
 type CopyState = 'idle' | 'copied' | 'failed'
@@ -92,17 +118,18 @@ export function CodeBlock({ code, language }: { code: string; language?: string 
   )
 
   const normalized = language?.trim().toLowerCase() ?? ''
+  const highlightLang = HIGHLIGHT_ALIASES[normalized] ?? normalized
   const label = normalized === '' ? CHAT_UI.codePlain : (LANGUAGE_LABELS[normalized] ?? normalized)
   // 围栏代码的 Markdown 值通常带一个结尾换行；显示与复制都去掉，避免空行。
   const body = code.endsWith('\n') ? code.slice(0, -1) : code
   const html = useMemo(() => {
-    if (normalized === '' || !hljs.getLanguage(normalized)) return null
+    if (highlightLang === '' || !hljs.getLanguage(highlightLang)) return null
     try {
-      return hljs.highlight(body, { language: normalized, ignoreIllegals: true }).value
+      return hljs.highlight(body, { language: highlightLang, ignoreIllegals: true }).value
     } catch {
       return null
     }
-  }, [body, normalized])
+  }, [body, highlightLang])
 
   async function onCopy(): Promise<void> {
     const ok = await copyText(body)

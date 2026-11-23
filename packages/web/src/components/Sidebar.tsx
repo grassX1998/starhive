@@ -273,6 +273,27 @@ export function Sidebar(props: SidebarProps): ReactNode {
   }, [createMenu])
 
   const byDevice = new Map(props.groups.map(group => [group.device.deviceId, group]))
+  const availableFor = (device: DeviceSummary): string | undefined => {
+    const update = latestUpdateFor(props.updates, device.deviceId)
+    const availableVersion = props.availableVersionFor(device)
+    if (
+      update !== undefined &&
+      (update.status === 'succeeded'
+        ? update.to === availableVersion
+        : update.status === 'pending' || update.status === 'running')
+    ) {
+      return undefined
+    }
+    return availableVersion
+  }
+  const updatableDevices =
+    props.connection === 'open'
+      ? props.devices.flatMap(device => {
+          if (device.status !== 'online') return []
+          const version = availableFor(device)
+          return version === undefined ? [] : [{ deviceId: device.deviceId, version }]
+        })
+      : []
 
   return (
     <aside className="side" aria-label="设备与会话">
@@ -288,7 +309,26 @@ export function Sidebar(props: SidebarProps): ReactNode {
         <kbd>{MOD}K</kbd>
       </button>
       <div className="slabel" id="device-tree-label">
-        {PROJECT_UI.deviceTreeLabel}
+        <span>{PROJECT_UI.deviceTreeLabel}</span>
+        {updatableDevices.length > 0 ? (
+          <button
+            type="button"
+            className="slabel-up"
+            disabled={!props.canWrite}
+            title={`一键更新全部 ${updatableDevices.length} 台待更新设备`}
+            aria-label={`一键更新 ${updatableDevices.length} 台设备`}
+            onClick={() => {
+              for (const item of updatableDevices) {
+                props.onDeviceUpdate(item.deviceId, item.version)
+              }
+            }}
+          >
+            <Icon name="up" />
+            <span>
+              一键更新{updatableDevices.length > 1 ? ` (${updatableDevices.length})` : ''}
+            </span>
+          </button>
+        ) : null}
       </div>
       <div className="tree" role="tree" aria-labelledby="device-tree-label">
         {props.devices.map(device => {
@@ -298,14 +338,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
           const isOpen = props.expanded[device.deviceId] ?? false
           const update = latestUpdateFor(props.updates, device.deviceId)
           const acked = update !== undefined && props.ackedUpdates.includes(update.updateId)
-          const availableVersion = props.availableVersionFor(device)
-          const available =
-            update !== undefined &&
-            (update.status === 'succeeded'
-              ? update.to === availableVersion
-              : update.status === 'pending' || update.status === 'running')
-              ? undefined
-              : availableVersion
+          const available = availableFor(device)
           const folderReason = folderEntryUnavailableText(device, props.connection)
           const projects = group?.groups ?? []
           const basenames = new Map<string, number>()
@@ -467,7 +500,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
                             ) : (
                               <span className="prj-chev-gap" aria-hidden="true" />
                             )}
-                            <Icon name="folder" />
+                            <Icon name="project" />
                             <span className="lbl">
                               {name}
                               {duplicate ? <small>{parent}</small> : null}

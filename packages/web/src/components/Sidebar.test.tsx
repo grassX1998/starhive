@@ -374,4 +374,40 @@ describe('Sidebar：设备 → 项目', () => {
     fireEvent.click(screen.getByRole('button', { name: '归档 会话一' }))
     expect(onArchiveProjectChat).toHaveBeenCalledWith(k1, chat1)
   })
+
+  it('有待更新在线设备时在设备栏右侧显示一键更新按钮，点击批量触发更新', () => {
+    const d1 = makeDevice({
+      deviceId: 'd-1',
+      hostname: 'alpha',
+      status: 'online',
+      updateAvailable: { version: '0.2.0' },
+    })
+    const d2 = makeDevice({
+      deviceId: 'd-2',
+      hostname: 'beta',
+      status: 'online',
+      updateAvailable: { version: '0.2.0' },
+    })
+    const d3 = makeDevice({
+      deviceId: 'd-3',
+      hostname: 'gamma',
+      status: 'offline',
+      updateAvailable: { version: '0.2.0' },
+    })
+    const onDeviceUpdate = vi.fn()
+    const props = makeProps(d1, {
+      devices: [d1, d2, d3],
+      groups: [makeGroups(d1), makeGroups(d2), makeGroups(d3)],
+      availableVersionFor: device => device.updateAvailable?.version,
+      onDeviceUpdate,
+    })
+    render(<Sidebar {...props} />)
+
+    const btn = screen.getByRole('button', { name: '一键更新 2 台设备' })
+    expect(btn).toHaveTextContent('一键更新 (2)')
+    fireEvent.click(btn)
+    expect(onDeviceUpdate).toHaveBeenCalledTimes(2)
+    expect(onDeviceUpdate).toHaveBeenCalledWith('d-1', '0.2.0')
+    expect(onDeviceUpdate).toHaveBeenCalledWith('d-2', '0.2.0')
+  })
 })

@@ -3,10 +3,14 @@ import type { ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
-import { EFFORT_LABEL, type ComposerPop } from './composerUtils'
+import { type ComposerPop, type GroupedModelOption } from './composerUtils'
 
 type CatalogCommand = NonNullable<ChatCatalogResponse['commands']>[number]
-type CatalogModel = NonNullable<ChatCatalogResponse['models']>[number]
+
+export interface EffortOption {
+  value: string
+  label: string
+}
 
 const COMMAND_SOURCE_LABEL: Record<string, string> = {
   builtin: '内置',
@@ -22,24 +26,22 @@ export interface ComposerPopMenuProps {
   engine: ChatEngine
   commandMatches: readonly CatalogCommand[]
   mentionMatches: readonly string[]
-  modelCatalog: readonly CatalogModel[]
-  activeModelId: string | undefined
+  modelGroups: readonly GroupedModelOption[]
+  activeGroupKey: string | undefined
   modelSupportsThinking: boolean
   activeThinking: boolean | undefined
-  allowedEfforts: readonly string[]
-  activeEffort: string | undefined
-  allowedVariants: readonly string[]
-  activeVariant: string | undefined
+  effortOptions: readonly EffortOption[]
+  activeEffortValue: string | undefined
+  effortIsVariant: boolean
   modelRunningHint: string
   canQueue: boolean
   canSteer: boolean
   canInterrupt: boolean
   onApplyPop: (index: number) => void
   onClosePop: () => void
-  onPickModel: (id: string) => void
+  onPickModelGroup: (group: GroupedModelOption) => void
   onToggleThinking: () => void
-  onPickEffort: (value: string) => void
-  onPickVariant: (value: string) => void
+  onPickEffortOption: (value: string) => void
   onDeliver: (delivery?: ChatSendDelivery) => void
 }
 
@@ -49,24 +51,22 @@ export function ComposerPopMenu({
   engine,
   commandMatches,
   mentionMatches,
-  modelCatalog,
-  activeModelId,
+  modelGroups,
+  activeGroupKey,
   modelSupportsThinking,
   activeThinking,
-  allowedEfforts,
-  activeEffort,
-  allowedVariants,
-  activeVariant,
+  effortOptions,
+  activeEffortValue,
+  effortIsVariant,
   modelRunningHint,
   canQueue,
   canSteer,
   canInterrupt,
   onApplyPop,
   onClosePop,
-  onPickModel,
+  onPickModelGroup,
   onToggleThinking,
-  onPickEffort,
-  onPickVariant,
+  onPickEffortOption,
   onDeliver,
 }: ComposerPopMenuProps): ReactNode {
   if (pop === null) return null
@@ -147,36 +147,43 @@ export function ComposerPopMenu({
         {CHAT_UI.modelMenuTitle}
       </div>,
     )
-    if (modelCatalog.length === 0) {
+    if (modelGroups.length === 0) {
       items.push(
         <div className="mg muted" key="empty">
           {CHAT_UI.modelUnavailable}
         </div>,
       )
     }
-    modelCatalog.forEach(model => {
+    modelGroups.forEach(group => {
+      const selected = group.key === activeGroupKey
       const caps: string[] = []
-      if (model.thinking === true) caps.push(CHAT_UI.modelCapThinking)
-      if ((model.efforts?.length ?? 0) > 0) caps.push(CHAT_UI.modelCapEffort)
-      if ((model.variants?.length ?? 0) > 0) caps.push(CHAT_UI.modelCapVariant)
-      caps.push(
-        model.contextWindow === undefined
-          ? CHAT_UI.modelCapUnknownLimit
-          : `${Math.round(model.contextWindow / 1000)}k`,
-      )
+      if (group.thinking === true) caps.push(CHAT_UI.modelCapThinking)
+      if (group.contextWindow !== undefined) {
+        caps.push(
+          group.contextWindow >= 1_000_000
+            ? `${Math.round(group.contextWindow / 100_000) / 10}M`
+            : `${Math.round(group.contextWindow / 1000)}k`,
+        )
+      }
       items.push(
         <button
-          key={model.id}
+          key={group.key}
           type="button"
-          className={`mi${model.id === activeModelId ? ' on' : ''}`}
+          className={`mi${selected ? ' on' : ''}`}
           onClick={() => {
-            onPickModel(model.id)
+            onPickModelGroup(group)
             onClosePop()
           }}
         >
-          {model.id === activeModelId ? <Icon name="check" /> : <span style={{ width: 16 }} />}
-          <span className="nm">{model.label ?? model.id}</span>
-          <span className="ds">{model.note ?? ''}</span>
+          <span className="mchk" aria-hidden="true">
+            {selected ? <Icon name="check" /> : null}
+          </span>
+          <span className="nm" title={group.label}>
+            {group.label}
+          </span>
+          {group.note === undefined || group.note === '' ? null : (
+            <span className="ds">{group.note}</span>
+          )}
           {caps.map(cap => (
             <span className="ccap" key={cap}>
               {cap}
@@ -185,79 +192,60 @@ export function ComposerPopMenu({
         </button>,
       )
     })
-    items.push(<div className="msep" key="sep" />)
-    if (engine === 'claude') {
-      if (modelSupportsThinking) {
-        items.push(
-          <div className="opt" key="thinking">
-            <span className="grow">
-              思考（Thinking）<small>{CHAT_UI.modelThinkingHint}</small>
-            </span>
-            <button
-              type="button"
-              className={`ctog${activeThinking === true ? ' on' : ''}`}
-              aria-label={CHAT_UI.modelThinking}
-              aria-pressed={activeThinking === true}
-              onClick={onToggleThinking}
-            />
-          </div>,
-        )
-      }
-      if (allowedEfforts.length > 0) {
-        items.push(
-          <div className="opt" key="effort">
-            <span className="grow">
-              力度（Effort）<small>{CHAT_UI.modelEffortHint}</small>
-            </span>
-            <span className="cseg">
-              {allowedEfforts.map(value => (
-                <button
-                  key={value}
-                  type="button"
-                  className={activeEffort === value ? 'on' : ''}
-                  onClick={() => onPickEffort(value)}
-                >
-                  {EFFORT_LABEL[value] ?? value}
-                </button>
-              ))}
-            </span>
-          </div>,
-        )
-      }
-      if (!modelSupportsThinking && allowedEfforts.length === 0) {
-        items.push(
-          <div className="opt muted small" key="none">
-            {CHAT_UI.modelNoOptions}
-          </div>,
-        )
-      }
-    } else if (allowedVariants.length > 0) {
+    if (engine === 'claude' && modelSupportsThinking) {
+      items.push(<div className="msep" key="sep" />)
       items.push(
-        <div className="opt" key="variant">
+        <div className="opt" key="thinking">
           <span className="grow">
-            Variant<small>{CHAT_UI.modelVariantHint}</small>
+            思考（Thinking）<small>{CHAT_UI.modelThinkingHint}</small>
           </span>
-          <span className="cseg">
-            {allowedVariants.map(value => (
-              <button
-                key={value}
-                type="button"
-                className={activeVariant === value ? 'on' : ''}
-                onClick={() => onPickVariant(value)}
-              >
-                {value}
-              </button>
-            ))}
-          </span>
+          <button
+            type="button"
+            className={`ctog${activeThinking === true ? ' on' : ''}`}
+            aria-label={CHAT_UI.modelThinking}
+            aria-pressed={activeThinking === true}
+            onClick={onToggleThinking}
+          />
         </div>,
       )
-    } else {
+    } else if (engine !== 'claude' && effortOptions.length === 0) {
+      items.push(<div className="msep" key="sep" />)
       items.push(
         <div className="opt muted small" key="none">
           {CHAT_UI.modelNoVariant}
         </div>,
       )
     }
+    items.push(
+      <div className="foot" key="foot">
+        {modelRunningHint}
+      </div>,
+    )
+  } else if (pop === 'effort') {
+    items.push(
+      <div className="mg" key="mg">
+        {effortIsVariant ? 'Variant' : '思考力度（Effort）'}
+      </div>,
+    )
+    effortOptions.forEach(option => {
+      const selected = option.value === activeEffortValue
+      items.push(
+        <button
+          key={option.value}
+          type="button"
+          className={`mi${selected ? ' on' : ''}`}
+          onClick={() => {
+            onPickEffortOption(option.value)
+            onClosePop()
+          }}
+        >
+          <span className="mchk" aria-hidden="true">
+            {selected ? <Icon name="check" /> : null}
+          </span>
+          <span className="nm">{option.label}</span>
+        </button>,
+      )
+    })
     items.push(
       <div className="foot" key="foot">
         {modelRunningHint}
@@ -333,8 +321,17 @@ export function ComposerPopMenu({
 
   if (items.length === 0) return null
 
+  const popClass =
+    pop === 'model'
+      ? ' narrow model-pop'
+      : pop === 'effort'
+        ? ' narrow effort-pop'
+        : pop === 'send'
+          ? ' narrow'
+          : ''
+
   return (
-    <div className={`menu cpop${pop === 'model' || pop === 'send' ? ' narrow' : ''}`} role="menu">
+    <div className={`menu cpop${popClass}`} role="menu">
       {items}
     </div>
   )
