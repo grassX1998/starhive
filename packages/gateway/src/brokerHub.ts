@@ -1,166 +1,39 @@
-import type { RawData, WebSocket } from 'ws'
+import type { WebSocket } from 'ws'
 
 import {
+  MAX_U32,
   brokerOps,
   decodeTerminalFrame,
   encodeTerminalFrame,
   formatIssues,
   hasEnginesV2,
-  isBrokerOpFrom,
-  isChatApproveV3Body,
-  isChatSendV3Body,
-  isChatV3OnlyOp,
-  MAX_U32,
   normalizePlatform,
-  parseBrokerFrame,
-  parseBrokerResponse,
-  PROTOCOL_MIN_SUPPORTED,
-  PROTOCOL_VERSION,
-  projectDeviceToolsWithoutSystemEngines,
-  projectEngineStatusMapWithoutSystemEngines,
   protocolError,
-  type BrokerEvtBody,
   type BrokerFeature,
   type BrokerReqBody,
   type BrokerReqOp,
   type BrokerResBody,
   type DeviceCap,
   type DeviceSummary,
-  type EngineStatusMap,
   type FrameId,
-  type Metrics,
   type ProtocolError,
-  type TailnetInfo,
-  type TermClosedReason,
-  type UpdateAvailable,
-  type UpdateReceipt,
 } from '@starhive/protocol'
 
-import type { BrokerConfig } from './config.js'
-import type { Store } from './store.js'
-import { asProtocolError, type Clock, type Logger } from './types.js'
+import { handleBrokerTextFrame } from './broker/dispatch.js'
+import {
+  execKey,
+  featureForBrokerOp,
+  rawDataToBytes,
+  type BrokerConnection,
+  type BrokerHubDeps,
+  type ExecEntry,
+} from './broker/protocol.js'
+import { asProtocolError } from './types.js'
+
+export type { BrokerHubDeps } from './broker/protocol.js'
 
 const WS_OPEN = 1
 const CONN_GEN_COUNTER = 'conn_gen'
-
-export interface BrokerHubDeps {
-  store: Store
-  getConfig: () => BrokerConfig
-  clock: Clock
-  logger: Logger
-  requestTimeoutMs: number
-  heartbeatCheckIntervalMs: number
-  onDeviceChanged: (device: DeviceSummary) => void
-  onExecOutput: (deviceId: string, body: BrokerEvtBody<'exec.output'>) => void
-  onExecExit: (deviceId: string, body: BrokerEvtBody<'exec.exit'>) => void
-  onFsChanged: (deviceId: string, body: BrokerEvtBody<'fs.changed'>) => void
-  onChatEvent: (deviceId: string, body: BrokerEvtBody<'chat.event'>) => void
-  onTerminalData: (deviceId: string, channel: number, payload: Uint8Array, gen: number) => void
-  onTermClosed: (deviceId: string, channel: number, reason: TermClosedReason, gen: number) => void
-  onBrokerDisconnected: (deviceId: string, gen: number) => void
-  onBrokerHello: (deviceId: string, update: UpdateReceipt | undefined) => void
-  onUpdateProgress: (deviceId: string, body: BrokerEvtBody<'update.progress'>) => void
-  onUpdateFailed: (deviceId: string, body: BrokerEvtBody<'update.failed'>) => void
-  /** hello/heartbeat/engines.status 更新了设备引擎状态（已持久化）。 */
-  onEnginesUpdated?: (deviceId: string, gen: number) => void
-  /** broker 的 agentConfig.applied；调用方按 deliveryId + connGen 判定是否推进。 */
-  onAgentConfigApplied?: (
-    deviceId: string,
-    body: BrokerEvtBody<'agentConfig.applied'>,
-    gen: number,
-  ) => void
-  /** broker 拉取配置引用的 blob（agentConfig.blobGet）。 */
-  onAgentConfigBlobGet?: (
-    deviceId: string,
-    gen: number,
-    body: BrokerReqBody<'agentConfig.blobGet'>,
-  ) => Promise<BrokerResBody<'agentConfig.blobGet'>>
-  /** 服务端判定的 broker 可用更新：当前运行版本 + 设备平台 → 仓库中最近上传的兼容版本。 */
-  getUpdateAvailable: (
-    currentVersion: string,
-    platform: string | undefined,
-  ) => UpdateAvailable | undefined
-  /** 维护态（gateway 自升级前）：停止写 DB，只保留连接与内存事件。 */
-  isMaintenance?: () => boolean
-}
-
-interface PendingRequest {
-  op: BrokerReqOp
-  resolve: (body: unknown) => void
-  reject: (error: ProtocolError) => void
-  timer: NodeJS.Timeout
-}
-
-interface BrokerConnection {
-  ws: WebSocket
-  deviceId: string
-  gen: number
-  helloDone: boolean
-  closed: boolean
-  protocol: number
-  /** WS 升级头协商出的 feature 集合；未协商为空（旧 broker 行为）。 */
-  features: Set<string>
-  /** hello.caps；旧 broker 省略时为空集（视为不支持 fs/git/chat）。 */
-  caps: Set<DeviceCap>
-  metrics?: Metrics
-  /** 最近一次上报的引擎状态（仅协商 engines.v1 时存在）。 */
-  engines?: EngineStatusMap
-  update?: UpdateReceipt
-  tailnet?: TailnetInfo
-  lastHeartbeatAt: number
-  pending: Map<string, PendingRequest>
-  requestSeq: number
-}
-
-interface ExecEntry {
-  deviceId: string
-  execId: string
-  gen: number
-  /** broker 是否已受理 exec.start；未受理的请求断线时只让 REST 以 BROKER_DISCONNECTED 失败。 */
-  accepted: boolean
-}
-
-function execKey(deviceId: string, execId: string): string {
-  return `${deviceId}\u0000${execId}`
-}
-
-/**
- * Phase C 新 op → 协商 feature。gateway 只对协商了对应 feature 的连接
- * 发送这些 op / 接受这些事件；未协商连接保持旧行为。
- *
- * chat.* 仍按 hello.caps（'chat'）判定是否可转发：Phase C 前就有 chat 能力协商，
- * 这里不再叠加 chat.v2 门槛，避免旧 chat 路径需要双重协商。
- * chat.v3 专属 op 与 v3 形状的 chat.send / chat.approve 必须协商 chat.v3。
- */
-function featureForBrokerOp(op: string, body?: unknown): BrokerFeature | undefined {
-  if (isChatV3OnlyOp(op)) return 'chat.v3'
-  if (op === 'chat.list' && typeof body === 'object' && body !== null && 'includeArchived' in body) {
-    return 'chat.v3'
-  }
-  if (op === 'chat.send' && body !== undefined && isChatSendV3Body(body)) return 'chat.v3'
-  if (op === 'chat.approve' && body !== undefined && isChatApproveV3Body(body)) return 'chat.v3'
-  if (op.startsWith('agentConfig.')) return 'agentConfig.v1'
-  if (op.startsWith('engines.')) return 'engines.v1'
-  return undefined
-}
-
-/**
- * 只有协商了 engines.v2 的 broker 才可能上报系统引擎 agy；未协商时即便收到也剥掉
- * （gateway 只按请求头协商结果使用新形状，B1/A4）。
- */
-function enginesForConnection<T extends EngineStatusMap | undefined>(
-  conn: { features: ReadonlySet<string> },
-  engines: T,
-): T {
-  if (engines === undefined || hasEnginesV2(conn.features)) return engines
-  return projectEngineStatusMapWithoutSystemEngines(engines) as T
-}
-
-function rawDataToBytes(data: RawData): Uint8Array {
-  if (Array.isArray(data)) return new Uint8Array(Buffer.concat(data))
-  if (data instanceof ArrayBuffer) return new Uint8Array(data)
-  return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-}
 
 /**
  * 设备接入 hub。
@@ -419,9 +292,7 @@ export class BrokerHub {
     for (const conn of this.connections.values()) {
       for (const pending of conn.pending.values()) {
         clearTimeout(pending.timer)
-        pending.reject(
-          protocolError('BROKER_DISCONNECTED', 'gateway is shutting down'),
-        )
+        pending.reject(protocolError('BROKER_DISCONNECTED', 'gateway is shutting down'))
       }
       conn.pending.clear()
       try {
@@ -493,270 +364,18 @@ export class BrokerHub {
   }
 
   private handleText(conn: BrokerConnection, text: string): void {
-    if (!this.isCurrent(conn)) {
-      this.deps.logger.warn(`dropping frame from stale broker connection ${conn.deviceId}`)
-      return
-    }
-
-    const parsed = parseBrokerFrame(text)
-    if (!parsed.ok) {
-      this.deps.logger.warn(`bad broker frame from ${conn.deviceId}: ${parsed.error.message}`)
-      conn.ws.close(1002, 'BAD_REQUEST')
-      return
-    }
-
-    const frame = parsed.frame
-    if (frame.t === 'res') {
-      this.handleResponse(conn, text, frame.id)
-      return
-    }
-
-    if (!isBrokerOpFrom(frame.op, 'broker')) {
-      if (frame.t === 'req') {
-        this.sendResponse(conn, frame.id, {
-          ok: false,
-          error: protocolError('BAD_REQUEST', `op ${frame.op} is not initiated by broker`),
-        })
-      }
-      return
-    }
-
-    // 未协商的旧 broker 不得使用新 op / 新事件；一律按坏帧处理。
-    const requiredFeature = featureForBrokerOp(frame.op)
-    if (requiredFeature !== undefined && !conn.features.has(requiredFeature)) {
-      if (frame.t === 'req') {
-        this.sendResponse(conn, frame.id, {
-          ok: false,
-          error: protocolError(
-            'BAD_REQUEST',
-            `op ${frame.op} requires negotiated feature ${requiredFeature}`,
-          ),
-        })
-      } else {
-        this.deps.logger.warn(
-          `dropping unnegotiated broker event ${frame.op} from ${conn.deviceId}`,
-        )
-      }
-      return
-    }
-
-    if (frame.t === 'req') {
-      switch (frame.op) {
-        case 'hello':
-          this.handleHello(conn, frame.id, frame.body)
-          return
-        case 'heartbeat':
-          this.handleHeartbeat(conn, frame.id, frame.body)
-          return
-        case 'agentConfig.blobGet': {
-          const handler = this.deps.onAgentConfigBlobGet
-          if (handler === undefined) {
-            this.sendResponse(conn, frame.id, {
-              ok: false,
-              error: protocolError('INTERNAL', 'agentConfig.blobGet is not available'),
-            })
-            return
-          }
-          void handler(conn.deviceId, conn.gen, frame.body).then(
-            body => this.sendResponse(conn, frame.id, { ok: true, body }),
-            error => this.sendResponse(conn, frame.id, { ok: false, error: asProtocolError(error) }),
-          )
-          return
-        }
-        default:
-          this.sendResponse(conn, frame.id, {
-            ok: false,
-            error: protocolError('BAD_REQUEST', `unsupported broker request op: ${frame.op}`),
-          })
-          return
-      }
-    }
-
-    switch (frame.op) {
-      case 'exec.output': {
-        const entry = this.execs.get(execKey(conn.deviceId, frame.body.execId))
-        if (entry === undefined || entry.gen !== conn.gen) {
-          this.deps.logger.warn(
-            `dropping exec.output for unknown/stale exec ${frame.body.execId} on ${conn.deviceId}`,
-          )
-          return
-        }
-        entry.accepted = true
-        this.deps.onExecOutput(conn.deviceId, frame.body)
-        return
-      }
-      case 'exec.exit': {
-        const key = execKey(conn.deviceId, frame.body.execId)
-        const entry = this.execs.get(key)
-        if (entry === undefined || entry.gen !== conn.gen) {
-          this.deps.logger.warn(
-            `dropping exec.exit for unknown/stale exec ${frame.body.execId} on ${conn.deviceId}`,
-          )
-          return
-        }
-        this.execs.delete(key)
-        this.deps.onExecExit(conn.deviceId, frame.body)
-        return
-      }
-      case 'term.closed':
-        this.deps.onTermClosed(conn.deviceId, frame.body.channel, frame.body.reason, conn.gen)
-        return
-      case 'fs.changed':
-        this.deps.onFsChanged(conn.deviceId, frame.body)
-        return
-      case 'chat.event':
-        this.deps.onChatEvent(conn.deviceId, frame.body)
-        return
-      case 'engines.status':
-        conn.engines = enginesForConnection(conn, frame.body.engines)
-        if (!this.inMaintenance()) {
-          this.deps.store.setDeviceEngines(conn.deviceId, conn.engines)
-        }
-        this.deps.onEnginesUpdated?.(conn.deviceId, conn.gen)
-        return
-      case 'agentConfig.applied':
-        this.deps.onAgentConfigApplied?.(conn.deviceId, frame.body, conn.gen)
-        return
-      case 'config.applied':
-        if (this.inMaintenance()) return
-        this.deps.store.setConfigRevApplied(conn.deviceId, frame.body.rev)
-        {
-          const summary = this.getSummary(conn.deviceId)
-          if (summary !== undefined) this.deps.onDeviceChanged(summary)
-        }
-        return
-      case 'update.progress':
-        this.deps.onUpdateProgress(conn.deviceId, frame.body)
-        return
-      case 'update.failed':
-        this.deps.onUpdateFailed(conn.deviceId, frame.body)
-        return
-      default:
-        return
-    }
-  }
-
-  private handleResponse(conn: BrokerConnection, text: string, id: FrameId): void {
-    const pending = conn.pending.get(String(id))
-    if (pending === undefined) {
-      this.deps.logger.warn(`response for unknown broker request id ${String(id)}`)
-      return
-    }
-    clearTimeout(pending.timer)
-    conn.pending.delete(String(id))
-
-    const parsed = parseBrokerResponse(pending.op, text)
-    if (!parsed.ok) {
-      pending.reject(protocolError('BAD_REQUEST', parsed.error.message))
-      return
-    }
-    if (!parsed.frame.ok) {
-      pending.reject(parsed.frame.error)
-      return
-    }
-    pending.resolve(parsed.frame.body)
-  }
-
-  private handleHello(
-    conn: BrokerConnection,
-    id: FrameId,
-    body: BrokerReqBody<'hello'>,
-  ): void {
-    if (conn.helloDone) {
-      this.sendResponse(conn, id, {
-        ok: false,
-        error: protocolError('BAD_REQUEST', 'hello already completed on this connection'),
-      })
-      return
-    }
-
-    if (body.protocol < PROTOCOL_MIN_SUPPORTED || body.protocol > PROTOCOL_VERSION) {
-      this.sendResponse(conn, id, {
-        ok: false,
-        error: protocolError(
-          'PROTOCOL_UNSUPPORTED',
-          `protocol ${body.protocol} is outside [${PROTOCOL_MIN_SUPPORTED}, ${PROTOCOL_VERSION}]`,
-        ),
-      })
-      conn.ws.close(4003, 'PROTOCOL_UNSUPPORTED')
-      return
-    }
-
-    conn.helloDone = true
-    conn.protocol = body.protocol
-    conn.caps = new Set(body.caps ?? [])
-    // 只有升级头协商了 engines.v1 才读取 engines；未协商时清掉旧值。
-    conn.engines = conn.features.has('engines.v1')
-      ? enginesForConnection(conn, body.engines)
-      : undefined
-    conn.update = body.update
-    conn.tailnet = body.tailnet ?? undefined
-    conn.lastHeartbeatAt = this.deps.clock()
-    if (!this.inMaintenance()) {
-      this.deps.store.updateDeviceHello(conn.deviceId, {
-        hostname: body.hostname,
-        version: body.version,
-        os: body.os,
-        arch: body.arch,
-        lastSeenAt: new Date(conn.lastHeartbeatAt).toISOString(),
-        ...(body.home !== undefined ? { home: body.home } : {}),
-        ...(body.tools !== undefined
-          ? {
-              tools: hasEnginesV2(conn.features)
-                ? body.tools
-                : projectDeviceToolsWithoutSystemEngines(body.tools),
-            }
-          : {}),
-        // 旧 broker 不带 caps：显式清空，避免展示过期的能力声明。
-        caps: body.caps ?? null,
-        engines: conn.engines ?? null,
-      })
-    }
-
-    this.sendResponse(conn, id, {
-      ok: true,
-      body: { connGen: conn.gen, config: this.deps.getConfig() },
-    })
-    this.deps.onBrokerHello(conn.deviceId, body.update)
-    if (this.inMaintenance()) return
-    if (conn.engines !== undefined) this.deps.onEnginesUpdated?.(conn.deviceId, conn.gen)
-    const summary = this.getSummary(conn.deviceId)
-    if (summary !== undefined) this.deps.onDeviceChanged(summary)
-  }
-
-  private handleHeartbeat(
-    conn: BrokerConnection,
-    id: FrameId,
-    body: BrokerReqBody<'heartbeat'>,
-  ): void {
-    if (!conn.helloDone) {
-      this.sendResponse(conn, id, {
-        ok: false,
-        error: protocolError('BAD_REQUEST', 'hello must be sent before heartbeat'),
-      })
-      return
-    }
-    conn.lastHeartbeatAt = this.deps.clock()
-    conn.metrics = body.metrics
-    const engines = enginesForConnection(conn, body.engines)
-    const enginesChanged =
-      conn.features.has('engines.v1') &&
-      engines !== undefined &&
-      JSON.stringify(conn.engines) !== JSON.stringify(engines)
-    if (conn.features.has('engines.v1')) conn.engines = engines
-    if (!this.inMaintenance()) {
-      this.deps.store.touchDevice(conn.deviceId, new Date(conn.lastHeartbeatAt).toISOString())
-      if (conn.features.has('engines.v1')) {
-        this.deps.store.setDeviceEngines(conn.deviceId, engines ?? null)
-      }
-    }
-    this.sendResponse(conn, id, { ok: true, body: {} })
-    if (this.inMaintenance()) return
-    if (enginesChanged) {
-      this.deps.onEnginesUpdated?.(conn.deviceId, conn.gen)
-    }
-    const summary = this.getSummary(conn.deviceId)
-    if (summary !== undefined) this.deps.onDeviceChanged(summary)
+    handleBrokerTextFrame(
+      {
+        deps: this.deps,
+        execs: this.execs,
+        isCurrent: c => this.isCurrent(c),
+        inMaintenance: () => this.inMaintenance(),
+        getSummary: deviceId => this.getSummary(deviceId),
+        sendResponse: (c, id, res) => this.sendResponse(c, id, res),
+      },
+      conn,
+      text,
+    )
   }
 
   private handleBinary(conn: BrokerConnection, frame: Uint8Array): void {

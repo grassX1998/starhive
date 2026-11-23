@@ -12,6 +12,18 @@
  *   hub 现场重验过的 manifest 版本与 tgz sha256），再用下载的 runtime 补验签。
  */
 
+import { buildServiceInstallLines } from './provisioning/serviceTemplates.js'
+import {
+  SHA256_PATTERN,
+  isSafeJoinToken,
+  isSafeVersion,
+  normalizePublicUrl,
+  shellLogAndCurlHelpers,
+  shq,
+} from './provisioning/shellHelpers.js'
+
+export { isSafeJoinToken, normalizePublicUrl } from './provisioning/shellHelpers.js'
+
 export const INSTALL_ARTIFACT_KINDS = ['runtime', 'launcher', 'broker'] as const
 
 export type InstallArtifactKind = (typeof INSTALL_ARTIFACT_KINDS)[number]
@@ -29,12 +41,6 @@ export interface InstallArtifactPin {
   sha256: string
 }
 
-const TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,256}$/
-
-/** 与制品版本号校验保持一致：单个安全路径段。 */
-const VERSION_PATTERN = /^[A-Za-z0-9._+-]{1,128}$/
-const SHA256_PATTERN = /^[0-9a-f]{64}$/
-
 /**
  * openssl pkeyutl 自检向量（ed25519）。公钥、消息与签名都是公开测试数据；
  * 带 `tampered` 的消息必须验签失败，防止“命令总是成功”的假阳性。
@@ -47,30 +53,6 @@ const SELFTEST_MESSAGE = 'starhive install self-test v1'
 const SELFTEST_TAMPERED = 'starhive install self-test v1 tampered'
 const SELFTEST_SIGNATURE =
   '3cQ8SlgHQQBPxeAh6IJS3Q1TFE9luz4L8hn3FtF0yhw7MQ7+7g0iDP3JecIMtJg93NZq5lvaHffUEFRdLPXVCw=='
-
-export function isSafeJoinToken(token: string): boolean {
-  return TOKEN_PATTERN.test(token)
-}
-
-/** https origin（可选路径），用于拼安装命令；非法返回 undefined。 */
-export function normalizePublicUrl(raw: string | undefined): string | undefined {
-  if (raw === undefined) return undefined
-  const value = raw.trim()
-  if (value === '' || /[\s'"`\\]/.test(value)) return undefined
-  let parsed: URL
-  try {
-    parsed = new URL(value)
-  } catch {
-    return undefined
-  }
-  if (parsed.protocol !== 'https:') return undefined
-  if (parsed.username !== '' || parsed.password !== '') return undefined
-  if (parsed.search !== '' || parsed.hash !== '') return undefined
-  if (parsed.hostname === '') return undefined
-  // 安装脚本固定挂在根路径（/i/<token>），不接受前缀路径。
-  if (parsed.pathname !== '/' && parsed.pathname !== '') return undefined
-  return parsed.origin
-}
 
 export function installCommand(input: {
   publicUrl: string
@@ -93,14 +75,6 @@ export interface InstallScriptInput {
    * 缺失表示 hub 没有该平台的制品，脚本会在该平台停止。
    */
   pins?: readonly InstallArtifactPin[]
-}
-
-function shq(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`
-}
-
-function isSafeVersion(value: string): boolean {
-  return VERSION_PATTERN.test(value) && value !== '.' && value !== '..'
 }
 
 function sortedPins(input: readonly InstallArtifactPin[]): InstallArtifactPin[] {
@@ -169,37 +143,7 @@ export function buildInstallScript(input: InstallScriptInput): string {
     `TOKEN=${shq(input.token)}`,
     `TMUX_SOCKET=${shq(input.tmuxSocket)}`,
     '',
-    'STEP_TOTAL=11',
-    'STEP_NO=0',
-    "CURRENT_STEP='启动'",
-    'LOG_FILE=/dev/null',
-    'LOG_TTY=0',
-    'if ( : < /dev/tty ) 2>/dev/null; then LOG_TTY=1; fi',
-    'log() {',
-    '  line=$(printf \'%s\' "$*")',
-    '  printf \'%s\\n\' "$line" >> "$LOG_FILE" 2>/dev/null || true',
-    '  if [ "$LOG_TTY" = "1" ]; then',
-    '    printf \'%s\\n\' "$line" > /dev/tty 2>/dev/null || true',
-    '  else',
-    '    printf \'%s\\n\' "$line" >&2',
-    '  fi',
-    '}',
-    'step() { STEP_NO=$((STEP_NO + 1)); CURRENT_STEP=$1; log \'\'; log "[$STEP_NO/$STEP_TOTAL] $1"; }',
-    'ok() { log "  ✓ $*"; }',
-    'warn() { log "  ! $*"; }',
-    'hint() { log "  怎么办：$*"; }',
-    'die() { log "  ✗ $*"; exit 1; }',
-    'curl_reason() {',
-    '  case "$1" in',
-    "    6) printf '无法解析 hub 域名' ;;",
-    "    7) printf '连接被拒绝' ;;",
-    "    22) printf 'HTTP 错误（如 401/403/404）' ;;",
-    "    28) printf '连接超时' ;;",
-    "    35|60) printf 'TLS/证书校验失败' ;;",
-    "    56) printf '接收数据失败' ;;",
-    '    *) printf \'curl 退出码 %s\' "$1" ;;',
-    '  esac',
-    '}',
+    ...shellLogAndCurlHelpers(11, '无法解析 hub 域名'),
     "STAGING=''",
     'OS=$(uname -s)',
     'ARCH=$(uname -m)',
@@ -570,236 +514,7 @@ export function buildInstallScript(input: InstallScriptInput): string {
     '  ok "已有凭据，跳过 enroll"',
     'fi',
     '',
-    '# 9. 托管：macOS 用 LaunchDaemon（开机即运行），Linux 用 systemd user unit',
-    'step "安装并启动设备服务"',
-    'if [ "$OS" = "Darwin" ]; then',
-    '  INSTALL_USER=$(id -un)',
-    '  INSTALL_HOME=$HOME',
-    '  LAUNCHD_DIR="${STARHIVE_LAUNCHD_DIR:-/Library/LaunchDaemons}"',
-    '  [ -d "$LAUNCHD_DIR" ] || die "LaunchDaemon 目录不存在：$LAUNCHD_DIR"',
-    '  INSTALL_SHELL=$(dscl . -read "/Users/$INSTALL_USER" UserShell 2>/dev/null | sed -n \'s/^UserShell:[[:space:]]*//p\')',
-    '  [ -n "$INSTALL_SHELL" ] || INSTALL_SHELL=/bin/zsh',
-    '  TMUX_TMPDIR="$ROOT/tmux"',
-    '  mkdir -p "$TMUX_TMPDIR"',
-    '  chmod 700 "$TMUX_TMPDIR"',
-    '  LOG_DIR="$INSTALL_HOME/Library/Logs/starhive"',
-    '  mkdir -p "$LOG_DIR"',
-    '  chmod 700 "$LOG_DIR"',
-    '  xml_escape() { printf \'%s\' "$1" | sed -e \'s/&/\\&amp;/g\' -e \'s/</\\&lt;/g\' -e \'s/>/\\&gt;/g\'; }',
-    '  XML_ROOT=$(xml_escape "$ROOT")',
-    '  XML_USER=$(xml_escape "$INSTALL_USER")',
-    '  XML_HOME=$(xml_escape "$INSTALL_HOME")',
-    '  XML_SHELL=$(xml_escape "$INSTALL_SHELL")',
-    '  XML_TMUX_BIN=$(xml_escape "$TMUX_BIN")',
-    '  XML_TMUX_TMPDIR=$(xml_escape "$TMUX_TMPDIR")',
-    '  XML_LOG_DIR=$(xml_escape "$LOG_DIR")',
-    '  cat > "$STAGING/com.starhive.tmux.plist" <<EOF',
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
-    '<plist version="1.0">',
-    '<dict>',
-    '  <key>Label</key>',
-    '  <string>com.starhive.tmux</string>',
-    '  <key>ProgramArguments</key>',
-    '  <array>',
-    '    <string>$XML_TMUX_BIN</string>',
-    '    <string>-L</string>',
-    '    <string>$TMUX_SOCKET</string>',
-    '    <string>-f</string>',
-    '    <string>$XML_ROOT/tmux.conf</string>',
-    '    <string>-D</string>',
-    '  </array>',
-    '  <key>UserName</key>',
-    '  <string>$XML_USER</string>',
-    '  <key>EnvironmentVariables</key>',
-    '  <dict>',
-    '    <key>STARHIVE_SUPERVISOR</key>',
-    '    <string>launchd</string>',
-    '    <key>HOME</key>',
-    '    <string>$XML_HOME</string>',
-    '    <key>USER</key>',
-    '    <string>$XML_USER</string>',
-    '    <key>LOGNAME</key>',
-    '    <string>$XML_USER</string>',
-    '    <key>SHELL</key>',
-    '    <string>$XML_SHELL</string>',
-    '    <key>PATH</key>',
-    '    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>',
-    '    <key>TMUX_TMPDIR</key>',
-    '    <string>$XML_TMUX_TMPDIR</string>',
-    '    <key>LANG</key>',
-    '    <string>en_US.UTF-8</string>',
-    '  </dict>',
-    '  <key>RunAtLoad</key>',
-    '  <true/>',
-    '  <key>KeepAlive</key>',
-    '  <true/>',
-    '  <key>StandardOutPath</key>',
-    '  <string>$XML_LOG_DIR/tmux.log</string>',
-    '  <key>StandardErrorPath</key>',
-    '  <string>$XML_LOG_DIR/tmux.log</string>',
-    '</dict>',
-    '</plist>',
-    'EOF',
-    '  cat > "$STAGING/com.starhive.broker.plist" <<EOF',
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
-    '<plist version="1.0">',
-    '<dict>',
-    '  <key>Label</key>',
-    '  <string>com.starhive.broker</string>',
-    '  <key>ProgramArguments</key>',
-    '  <array>',
-    '    <string>$XML_ROOT/runtime/node</string>',
-    '    <string>$XML_ROOT/launcher.mjs</string>',
-    '    <string>--root</string>',
-    '    <string>$XML_ROOT</string>',
-    '    <string>--</string>',
-    '    <string>run</string>',
-    '    <string>--root</string>',
-    '    <string>$XML_ROOT</string>',
-    '    <string>--tmux-socket</string>',
-    '    <string>$TMUX_SOCKET</string>',
-    '    <string>--tmux-managed</string>',
-    '  </array>',
-    '  <key>UserName</key>',
-    '  <string>$XML_USER</string>',
-    '  <key>EnvironmentVariables</key>',
-    '  <dict>',
-    '    <key>STARHIVE_SUPERVISOR</key>',
-    '    <string>launchd</string>',
-    '    <key>HOME</key>',
-    '    <string>$XML_HOME</string>',
-    '    <key>USER</key>',
-    '    <string>$XML_USER</string>',
-    '    <key>LOGNAME</key>',
-    '    <string>$XML_USER</string>',
-    '    <key>SHELL</key>',
-    '    <string>$XML_SHELL</string>',
-    '    <key>PATH</key>',
-    '    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>',
-    '    <key>TMUX_TMPDIR</key>',
-    '    <string>$XML_TMUX_TMPDIR</string>',
-    '    <key>LANG</key>',
-    '    <string>en_US.UTF-8</string>',
-    '  </dict>',
-    '  <key>RunAtLoad</key>',
-    '  <true/>',
-    '  <key>KeepAlive</key>',
-    '  <dict>',
-    '    <key>SuccessfulExit</key>',
-    '    <false/>',
-    '  </dict>',
-    '  <key>ThrottleInterval</key>',
-    '  <integer>5</integer>',
-    '  <key>StandardOutPath</key>',
-    '  <string>$XML_LOG_DIR/broker.log</string>',
-    '  <key>StandardErrorPath</key>',
-    '  <string>$XML_LOG_DIR/broker.log</string>',
-    '</dict>',
-    '</plist>',
-    'EOF',
-    '  sudo install -m 644 -o root -g wheel "$STAGING/com.starhive.tmux.plist" \\',
-    '    "$LAUNCHD_DIR/com.starhive.tmux.plist"',
-    '  sudo install -m 644 -o root -g wheel "$STAGING/com.starhive.broker.plist" \\',
-    '    "$LAUNCHD_DIR/com.starhive.broker.plist"',
-    '  # 修复安装只重载 broker：tmux 已在运行时保持不动，会话不断。',
-    '  RELOAD_TMUX=1',
-    '  if [ "$NEED_ENROLL" = "0" ] && [ -f "$LAUNCHD_DIR/com.starhive.tmux.plist" ] \\',
-    '    && sudo launchctl print system/com.starhive.tmux >/dev/null 2>&1; then',
-    '    RELOAD_TMUX=0',
-    '    echo "tmux 服务已在运行，保持不动"',
-    '  fi',
-    '  if [ "$RELOAD_TMUX" = "1" ]; then',
-    '    log "  加载 tmux 服务（launchctl bootstrap 最多重试 10 秒）…"',
-    '    sudo launchctl bootout system/com.starhive.tmux >/dev/null 2>&1 || true',
-    '    i=0',
-    '    until sudo launchctl bootstrap system "$LAUNCHD_DIR/com.starhive.tmux.plist" >/dev/null 2>&1; do',
-    '      i=$((i + 1))',
-    '      [ "$i" -lt 10 ] || die "超时：启动 tmux 服务在 10 秒内未完成（launchctl bootstrap）" "运行 sudo launchctl print system/com.starhive.tmux 查看"',
-    '      if [ $((i % 5)) -eq 0 ]; then log "  … tmux launchctl bootstrap 重试中（$i/10 秒）"; fi',
-    '      sleep 1',
-    '    done',
-    '    ok "tmux 服务已启动"',
-    '  fi',
-    '  log "  加载 broker 服务（launchctl bootstrap 最多重试 10 秒）…"',
-    '  sudo launchctl bootout system/com.starhive.broker >/dev/null 2>&1 || true',
-    '  i=0',
-    '  until sudo launchctl bootstrap system "$LAUNCHD_DIR/com.starhive.broker.plist" >/dev/null 2>&1; do',
-    '    i=$((i + 1))',
-    '    [ "$i" -lt 10 ] || die "超时：启动 broker 服务在 10 秒内未完成（launchctl bootstrap）" "运行 sudo launchctl print system/com.starhive.broker 查看"',
-    '    if [ $((i % 5)) -eq 0 ]; then log "  … broker launchctl bootstrap 重试中（$i/10 秒）"; fi',
-    '    sleep 1',
-    '  done',
-    '  ok "broker 服务已启动"',
-    'else',
-    '  SYSTEMD=1',
-    '  if [ "${STARHIVE_NO_SYSTEMD:-0}" = "1" ]; then SYSTEMD=0; fi',
-    '  if [ "$SYSTEMD" = "1" ]; then',
-    '    if ! command -v systemctl >/dev/null 2>&1 || ! systemctl --user show-environment >/dev/null 2>&1; then',
-    '      SYSTEMD=0',
-    '      echo "提示：未检测到可用的 systemd user manager，已安装但未创建 unit。"',
-    '    fi',
-    '  fi',
-    '  TMUX_UNIT="$(cat <<EOF',
-    '[Unit]',
-    'Description=starhive tmux server',
-    'After=default.target',
-    '',
-    '[Service]',
-    'Type=simple',
-    'ExecStart="$TMUX_BIN" -L $TMUX_SOCKET -f "$ROOT/tmux.conf" -D',
-    'ExecStop="$TMUX_BIN" -L $TMUX_SOCKET kill-server',
-    'Restart=on-failure',
-    'RestartSec=2',
-    '',
-    '[Install]',
-    'WantedBy=default.target',
-    'EOF',
-    ')"',
-    '  BROKER_UNIT="$(cat <<EOF',
-    '[Unit]',
-    'Description=starhive broker',
-    'Wants=starhive-tmux.service',
-    'After=starhive-tmux.service network-online.target',
-    '',
-    '[Service]',
-    'Type=simple',
-    'ExecStart="$ROOT/runtime/node" "$ROOT/launcher.mjs" --root "$ROOT" -- run --root "$ROOT" --tmux-socket $TMUX_SOCKET --tmux-managed',
-    'Restart=always',
-    'RestartSec=5',
-    'RestartPreventExitStatus=78',
-    'KillMode=mixed',
-    'TimeoutStopSec=30',
-    'UMask=0077',
-    'NoNewPrivileges=true',
-    '',
-    '[Install]',
-    'WantedBy=default.target',
-    'EOF',
-    ')"',
-    '  if [ "$SYSTEMD" = "1" ]; then',
-    '    UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"',
-    '    mkdir -p "$UNIT_DIR"',
-    '    printf \'%s\\n\' "$TMUX_UNIT" > "$UNIT_DIR/starhive-tmux.service"',
-    '    printf \'%s\\n\' "$BROKER_UNIT" > "$UNIT_DIR/starhive-broker.service"',
-    '    log "  启用 starhive-tmux / starhive-broker（systemctl 最多等 60 秒）…"',
-    '    systemctl --user daemon-reload',
-    '    if command -v timeout >/dev/null 2>&1; then',
-    '      timeout 60 systemctl --user enable --now starhive-tmux.service starhive-broker.service \\',
-    '        || die "超时或失败：systemctl enable 在 60 秒内未完成" "已安装文件；运行 systemctl --user status starhive-broker 查看"',
-    '    else',
-    '      systemctl --user enable --now starhive-tmux.service starhive-broker.service \\',
-    '        || die "systemctl enable 失败；已安装文件，请检查 user manager"',
-    '    fi',
-    '    ok "systemd 服务已启用"',
-    '  else',
-    '    echo "----- starhive-tmux.service（未写入） -----"',
-    '    printf \'%s\\n\' "$TMUX_UNIT"',
-    '    echo "----- starhive-broker.service（未写入） -----"',
-    '    printf \'%s\\n\' "$BROKER_UNIT"',
-    '  fi',
-    'fi',
+    ...buildServiceInstallLines(),
     '',
     '# 10. 验证设备服务已连上 hub（最多等 30 秒，失败只告警不中断安装）',
     'VERIFY_SECS=${STARHIVE_INSTALL_VERIFY_SECS:-30}',
