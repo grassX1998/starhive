@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { lstat, readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -6,14 +5,24 @@ import {
   MAX_AGENT_INLINE_CONTENT_BYTES,
   MAX_AGENT_SKILL_FILE_BYTES,
   type AgentText,
-  type ImportKeyValue,
   type ImportMcpServer,
   type ImportScan,
   type ImportSkill,
   type ImportSubagent,
 } from '@starhive/protocol'
 
-import { safeName, uniqueSafeNames } from './render.js'
+import { safeName, sha256Hex, uniqueSafeNames } from './naming.js'
+import { metaString, parseFrontmatter } from './parsers/frontmatter.js'
+import { parseToml } from './parsers/toml.js'
+import {
+  SECRET_KEY_PATTERN,
+  parseClaudeMcp,
+  parseCodexMcp,
+  parseOpencodeMcp,
+} from './scanners/mcp.js'
+
+export { parseFrontmatter } from './parsers/frontmatter.js'
+export { parseToml } from './parsers/toml.js'
 
 /**
  * Agent 配置导入扫描（Phase C W2）。
@@ -25,9 +34,6 @@ import { safeName, uniqueSafeNames } from './render.js'
  * - 大正文与附件转成 blob（sha256 内容寻址），由 gateway 经 `agentConfig.scanBlobGet`
  *   分块拉取；`buildImportScanResponse` 再保证完整帧不超过单帧预算。
  */
-
-const SECRET_KEY_PATTERN = /(TOKEN|KEY|SECRET|AUTH|PASSWORD|PASSWD|CREDENTIAL|BEARER)/i
-const AUTHORIZATION_HEADER = /^authorization$/i
 
 export interface ScanOptions {
   home: string
@@ -128,251 +134,6 @@ async function walkFiles(
 }
 
 // ---------------------------------------------------------------------------
-// 极简 TOML（只覆盖 codex config.toml / agents/*.toml 用到的子集）
-// ---------------------------------------------------------------------------
-
-function stripComment(line: string): string {
-  let inBasic = false
-  let inLiteral = false
-  let escaped = false
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index]
-    if (inBasic) {
-      if (escaped) escaped = false
-      else if (char === '\\') escaped = true
-      else if (char === '"') inBasic = false
-      continue
-    }
-    if (inLiteral) {
-      if (char === "'") inLiteral = false
-      continue
-    }
-    if (char === '"') inBasic = true
-    else if (char === "'") inLiteral = true
-    else if (char === '#') return line.slice(0, index)
-  }
-  return line
-}
-
-function splitTopLevel(text: string, separator: string): string[] {
-  const parts: string[] = []
-  let depth = 0
-  let inBasic = false
-  let inLiteral = false
-  let escaped = false
-  let start = 0
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index]
-    if (inBasic) {
-      if (escaped) escaped = false
-      else if (char === '\\') escaped = true
-      else if (char === '"') inBasic = false
-      continue
-    }
-    if (inLiteral) {
-      if (char === "'") inLiteral = false
-      continue
-    }
-    if (char === '"') inBasic = true
-    else if (char === "'") inLiteral = true
-    else if (char === '[' || char === '{') depth += 1
-    else if (char === ']' || char === '}') depth -= 1
-    else if (char === separator && depth === 0) {
-      parts.push(text.slice(start, index))
-      start = index + 1
-    }
-  }
-  parts.push(text.slice(start))
-  return parts
-}
-
-function parseIntOrFloat(text: string): number | undefined {
-  if (/^[+-]?\d+$/.test(text)) return Number.parseInt(text, 10)
-  if (/^[+-]?\d+\.\d+([eE][+-]?\d+)?$/.test(text)) return Number.parseFloat(text)
-  return undefined
-}
-
-function parseTomlValue(raw: string): unknown {
-  const text = raw.trim()
-  if (text.startsWith('"')) {
-    try {
-      return JSON.parse(text) as unknown
-    } catch {
-      return text.slice(1, -1)
-    }
-  }
-  if (text.startsWith("'")) return text.slice(1, -1)
-  if (text === 'true') return true
-  if (text === 'false') return false
-  if (text.startsWith('[') && text.endsWith(']')) {
-    const inner = text.slice(1, -1).trim()
-    if (inner === '') return []
-    return splitTopLevel(inner, ',').map(part => parseTomlValue(part))
-  }
-  if (text.startsWith('{') && text.endsWith('}')) {
-    const inner = text.slice(1, -1).trim()
-    const result: Record<string, unknown> = {}
-    if (inner === '') return result
-    for (const pair of splitTopLevel(inner, ',')) {
-      const eq = splitTopLevel(pair, '=')[0] ?? ''
-      const index = pair.indexOf('=')
-      if (index === -1) continue
-      const key = unquoteKey(eq.trim())
-      result[key] = parseTomlValue(pair.slice(index + 1))
-    }
-    return result
-  }
-  const numeric = parseIntOrFloat(text)
-  if (numeric !== undefined) return numeric
-  return text
-}
-
-function unquoteKey(key: string): string {
-  if (key.startsWith('"') && key.endsWith('"')) {
-    try {
-      return JSON.parse(key) as string
-    } catch {
-      return key.slice(1, -1)
-    }
-  }
-  if (key.startsWith("'") && key.endsWith("'")) return key.slice(1, -1)
-  return key
-}
-
-function parseTomlKeyPath(raw: string): string[] {
-  return splitTopLevel(raw, '.').map(part => unquoteKey(part.trim()))
-}
-
-function ensureTable(root: Record<string, unknown>, path: string[]): Record<string, unknown> {
-  let current = root
-  for (const key of path) {
-    const next = current[key]
-    if (isRecord(next)) current = next
-    else {
-      const created: Record<string, unknown> = {}
-      current[key] = created
-      current = created
-    }
-  }
-  return current
-}
-
-export function parseToml(text: string): Record<string, unknown> {
-  const root: Record<string, unknown> = {}
-  let current = root
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = stripComment(rawLine).trim()
-    if (line === '') continue
-    if (line.startsWith('[[') && line.endsWith(']]')) {
-      const path = parseTomlKeyPath(line.slice(2, -2))
-      const parent = ensureTable(root, path.slice(0, -1))
-      const last = path[path.length - 1] ?? ''
-      const list = Array.isArray(parent[last]) ? (parent[last] as unknown[]) : []
-      const entry: Record<string, unknown> = {}
-      list.push(entry)
-      parent[last] = list
-      current = entry
-      continue
-    }
-    if (line.startsWith('[') && line.endsWith(']')) {
-      current = ensureTable(root, parseTomlKeyPath(line.slice(1, -1)))
-      continue
-    }
-    const index = splitTopLevel(line, '=')[0]?.length ?? -1
-    if (index <= 0) continue
-    const keyPath = parseTomlKeyPath(line.slice(0, index))
-    const value = parseTomlValue(line.slice(index + 1))
-    let target = current
-    for (const key of keyPath.slice(0, -1)) {
-      const next = target[key]
-      if (isRecord(next)) target = next
-      else {
-        const created: Record<string, unknown> = {}
-        target[key] = created
-        target = created
-      }
-    }
-    const last = keyPath[keyPath.length - 1]
-    if (last !== undefined) target[last] = value
-  }
-  return root
-}
-
-// ---------------------------------------------------------------------------
-// Markdown frontmatter
-// ---------------------------------------------------------------------------
-
-interface Frontmatter {
-  meta: Record<string, string | string[]>
-  body: string
-}
-
-export function parseFrontmatter(text: string): Frontmatter {
-  const normalized = text.replace(/^﻿/, '')
-  if (!normalized.startsWith('---')) return { meta: {}, body: normalized }
-  const end = normalized.indexOf('\n---', 3)
-  if (end === -1) return { meta: {}, body: normalized }
-  const yaml = normalized.slice(3, end)
-  let body = normalized.slice(end + 4)
-  if (body.startsWith('\r\n')) body = body.slice(2)
-  else if (body.startsWith('\n')) body = body.slice(1)
-  else body = body.replace(/^-{3}[ \t]*\r?\n?/, '')
-
-  const meta: Record<string, string | string[]> = {}
-  let lastKey: string | null = null
-  for (const rawLine of yaml.split(/\r?\n/)) {
-    const line = rawLine.replace(/\s+$/, '')
-    if (line.trim() === '' || line.trimStart().startsWith('#')) continue
-    const listItem = /^\s*-\s+(.*)$/.exec(line)
-    if (listItem !== null && lastKey !== null) {
-      const values = Array.isArray(meta[lastKey]) ? (meta[lastKey] as string[]) : []
-      values.push(unquoteScalar(listItem[1] ?? ''))
-      meta[lastKey] = values
-      continue
-    }
-    const match = /^([^:]+):\s*(.*)$/.exec(line)
-    if (match === null) continue
-    const key = (match[1] ?? '').trim()
-    const value = (match[2] ?? '').trim()
-    lastKey = key
-    if (value === '') {
-      meta[key] = []
-      continue
-    }
-    if (value.startsWith('[') && value.endsWith(']')) {
-      meta[key] = value
-        .slice(1, -1)
-        .split(',')
-        .map(part => unquoteScalar(part.trim()))
-        .filter(part => part.length > 0)
-      continue
-    }
-    meta[key] = unquoteScalar(value)
-  }
-  return { meta, body }
-}
-
-function unquoteScalar(value: string): string {
-  const text = value.trim()
-  if (text.startsWith('"') && text.endsWith('"')) {
-    try {
-      return JSON.parse(text) as string
-    } catch {
-      return text.slice(1, -1)
-    }
-  }
-  if (text.startsWith("'") && text.endsWith("'")) return text.slice(1, -1)
-  return text
-}
-
-function metaString(meta: Record<string, string | string[]>, key: string): string | undefined {
-  const value = meta[key]
-  if (typeof value === 'string') return value
-  if (Array.isArray(value)) return value.join(', ')
-  return undefined
-}
-
-// ---------------------------------------------------------------------------
 // 大正文与附件 → blob
 // ---------------------------------------------------------------------------
 
@@ -382,171 +143,15 @@ function blobify(
 ): AgentText {
   const data = Buffer.from(text, 'utf8')
   if (data.byteLength <= MAX_AGENT_INLINE_CONTENT_BYTES) return text
-  const sha256 = createHash('sha256').update(data).digest('hex')
+  const sha256 = sha256Hex(data)
   blobs.set(sha256, data)
   return { blob: sha256, size: data.byteLength }
 }
 
 function storeBlob(data: Buffer, blobs: Map<string, Buffer>): string {
-  const sha256 = createHash('sha256').update(data).digest('hex')
+  const sha256 = sha256Hex(data)
   blobs.set(sha256, data)
   return sha256
-}
-
-// ---------------------------------------------------------------------------
-// MCP
-// ---------------------------------------------------------------------------
-
-function keyValue(key: string, value: unknown, secretHint: boolean): ImportKeyValue {
-  const secret = secretHint || SECRET_KEY_PATTERN.test(key) || AUTHORIZATION_HEADER.test(key)
-  if (secret) return { key, value: { needsSecret: true } }
-  if (typeof value === 'string') return { key, value: { literal: value } }
-  return { key, value: { literal: String(value) } }
-}
-
-function parseClaudeMcp(name: string, entry: Record<string, unknown>): ImportMcpServer | null {
-  const id = `claude-mcp-${safeName(name)}`
-  if (typeof entry.command === 'string') {
-    const args = Array.isArray(entry.args) ? entry.args.filter((v): v is string => typeof v === 'string') : undefined
-    const env = isRecord(entry.env)
-      ? Object.entries(entry.env).map(([key, value]) => keyValue(key, value, false))
-      : undefined
-    return {
-      id,
-      name,
-      transport: {
-        type: 'stdio',
-        command: entry.command,
-        ...(args !== undefined && args.length > 0 ? { args } : {}),
-        ...(typeof entry.cwd === 'string' ? { cwd: entry.cwd } : {}),
-        ...(env !== undefined && env.length > 0 ? { env } : {}),
-      },
-    }
-  }
-  if (typeof entry.url === 'string') {
-    const type = entry.type === 'sse' ? 'sse' : 'http'
-    const headers = isRecord(entry.headers)
-      ? Object.entries(entry.headers).map(([key, value]) => keyValue(key, value, false))
-      : undefined
-    return {
-      id,
-      name,
-      transport: {
-        type,
-        url: entry.url,
-        ...(headers !== undefined && headers.length > 0 ? { headers } : {}),
-      },
-    }
-  }
-  return null
-}
-
-function parseCodexMcp(name: string, entry: Record<string, unknown>): ImportMcpServer | null {
-  const id = `codex-mcp-${safeName(name)}`
-  const timeout = typeof entry.startup_timeout_sec === 'number' ? entry.startup_timeout_sec : undefined
-  const toolTimeout = typeof entry.tool_timeout_sec === 'number' ? entry.tool_timeout_sec : undefined
-  if (typeof entry.command === 'string') {
-    const args = Array.isArray(entry.args) ? entry.args.filter((v): v is string => typeof v === 'string') : undefined
-    const env: ImportKeyValue[] = []
-    if (isRecord(entry.env)) {
-      for (const [key, value] of Object.entries(entry.env)) {
-        env.push(keyValue(key, value, false))
-      }
-    }
-    if (Array.isArray(entry.env_vars)) {
-      for (const key of entry.env_vars) {
-        if (typeof key === 'string') env.push({ key, value: { needsSecret: true } })
-      }
-    }
-    return {
-      id,
-      name,
-      transport: {
-        type: 'stdio',
-        command: entry.command,
-        ...(args !== undefined && args.length > 0 ? { args } : {}),
-        ...(typeof entry.cwd === 'string' ? { cwd: entry.cwd } : {}),
-        ...(env.length > 0 ? { env } : {}),
-      },
-      ...(timeout !== undefined ? { startupTimeoutSec: timeout } : {}),
-      ...(toolTimeout !== undefined ? { toolTimeoutSec: toolTimeout } : {}),
-    }
-  }
-  if (typeof entry.url === 'string') {
-    const headers: ImportKeyValue[] = []
-    if (isRecord(entry.http_headers)) {
-      for (const [key, value] of Object.entries(entry.http_headers)) {
-        headers.push(keyValue(key, value, false))
-      }
-    }
-    if (isRecord(entry.env_http_headers)) {
-      for (const key of Object.keys(entry.env_http_headers)) {
-        headers.push({ key, value: { needsSecret: true } })
-      }
-    }
-    if (typeof entry.bearer_token_env_var === 'string') {
-      headers.push({ key: 'Authorization', value: { needsSecret: true } })
-    }
-    return {
-      id,
-      name,
-      transport: {
-        type: 'http',
-        url: entry.url,
-        ...(headers.length > 0 ? { headers } : {}),
-      },
-      ...(timeout !== undefined ? { startupTimeoutSec: timeout } : {}),
-      ...(toolTimeout !== undefined ? { toolTimeoutSec: toolTimeout } : {}),
-    }
-  }
-  return null
-}
-
-function opencodeValue(key: string, value: unknown): ImportKeyValue {
-  if (typeof value === 'string') {
-    const envRef = /^\{env:([^}]+)\}$/.exec(value)
-    if (envRef !== null) {
-      return { key, value: { needsSecret: true } }
-    }
-  }
-  return keyValue(key, value, false)
-}
-
-function parseOpencodeMcp(name: string, entry: Record<string, unknown>): ImportMcpServer | null {
-  const id = `opencode-mcp-${safeName(name)}`
-  if (entry.type === 'local' && Array.isArray(entry.command)) {
-    const command = entry.command.filter((v): v is string => typeof v === 'string')
-    if (command.length === 0) return null
-    const [first, ...rest] = command
-    const env = isRecord(entry.environment)
-      ? Object.entries(entry.environment).map(([key, value]) => opencodeValue(key, value))
-      : undefined
-    return {
-      id,
-      name,
-      transport: {
-        type: 'stdio',
-        command: first as string,
-        ...(rest.length > 0 ? { args: rest } : {}),
-        ...(env !== undefined && env.length > 0 ? { env } : {}),
-      },
-    }
-  }
-  if (entry.type === 'remote' && typeof entry.url === 'string') {
-    const headers = isRecord(entry.headers)
-      ? Object.entries(entry.headers).map(([key, value]) => opencodeValue(key, value))
-      : undefined
-    return {
-      id,
-      name,
-      transport: {
-        type: 'http',
-        url: entry.url,
-        ...(headers !== undefined && headers.length > 0 ? { headers } : {}),
-      },
-    }
-  }
-  return null
 }
 
 // ---------------------------------------------------------------------------
