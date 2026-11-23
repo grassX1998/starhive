@@ -609,4 +609,27 @@ describe('ChatColumn：对话列', () => {
     expect(screen.getByText('回放第一条')).toBeInTheDocument()
     expect(screen.getByText('回放回复')).toBeInTheDocument()
   })
+
+  it('activeChatId 指向已归档对话时自动切离并展示新建对话入口', async () => {
+    const archived = makeSummary({
+      chatId: 'archived1234',
+      archived: true,
+      closedAt: iso(-10_000),
+    })
+    const connection = makeConnection([archived])
+    const onPatch = vi.fn()
+    render(
+      <ChatColumn
+        {...makeProps({
+          connection: connection as unknown as ChatColumnProps['connection'],
+          activeChatId: archived.chatId,
+          onPatch,
+        })}
+      />,
+    )
+
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ activeChatId: null }))
+    expect(connection.subscribeChat).not.toHaveBeenCalled()
+    expect(await screen.findByRole('button', { name: /Claude/ })).toBeInTheDocument()
+  })
 })

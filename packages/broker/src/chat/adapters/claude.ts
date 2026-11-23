@@ -87,6 +87,13 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private closed = false
   private closing = false
   private exitedSent = false
+  private receivedInit = false
+  private resumeFallbackUsed = false
+  private spawnContext: {
+    options: EngineStartOptions
+    env: NodeJS.ProcessEnv
+    mcpServers: Record<string, unknown> | undefined
+  } | null = null
 
   private turnCounter = 0
   private activeTurn: ActiveTurn | null = null
@@ -98,6 +105,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private turnWrittenPlanPath: string | undefined
 
   private stderrText = ''
+  private startupResumeError = false
   private redactValues: string[] = []
   private resultsInFlight = 0
 
@@ -190,6 +198,18 @@ class ClaudeEngineAdapter implements EngineAdapter {
     env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING = '1'
     Object.assign(env, options.runtime.env)
 
+    this.spawnContext = { options, env, mcpServers }
+    this.receivedInit = false
+    this.resumeFallbackUsed = false
+    options.signal.addEventListener('abort', this.onAbort, { once: true })
+    this.spawnChild(options, env, mcpServers)
+  }
+
+  private spawnChild(
+    options: EngineStartOptions,
+    env: NodeJS.ProcessEnv,
+    mcpServers: Record<string, unknown> | undefined,
+  ): void {
     const args = buildArgs(options, options.runtime)
     const child = this.spawnImpl(options.runtime.binPath, args, {
       cwd: options.cwd,
@@ -198,7 +218,6 @@ class ClaudeEngineAdapter implements EngineAdapter {
     })
     this.child = child
     this.attachChild(child)
-    options.signal.addEventListener('abort', this.onAbort, { once: true })
 
     this.control.registerRequest(
       'initialize',
@@ -482,17 +501,46 @@ class ClaudeEngineAdapter implements EngineAdapter {
     })
 
     child.once('error', error => {
+      if (this.child !== child) return
       this.clearInterruptTimer()
       this.emit({ type: 'error', kind: 'engine', message: this.redact(error.message) })
       this.finishExit(null)
     })
 
     child.once('close', (code, signal) => {
+      if (this.child !== child) return
       this.clearInterruptTimer()
       const interrupted = this.interruptRequested
       this.interruptRequested = false
+      const detail = this.stderrText.trim()
+      // 若带 --resume 启动但磁盘上并无对应会话（如首轮仅执行本地 /resume 命令），自动降级为新会话重拉一次。
+      if (
+        !this.closing &&
+        !interrupted &&
+        !this.exitedSent &&
+        code !== 0 &&
+        !this.receivedInit &&
+        !this.resumeFallbackUsed &&
+        this.resumeId !== undefined &&
+        this.spawnContext !== null &&
+        this.spawnContext.options.forkFrom === undefined &&
+        (this.startupResumeError || /No conversation found with session ID/i.test(detail))
+      ) {
+        this.resumeFallbackUsed = true
+        this.startupResumeError = false
+        this.resumeId = undefined
+        this.sessionId = undefined
+        this.stderrText = ''
+        this.control.resolveAllWaiters()
+        const { options: prevOptions, env, mcpServers } = this.spawnContext
+        const freshOptions: EngineStartOptions = { ...prevOptions }
+        delete freshOptions.resumeId
+        this.spawnContext = { options: freshOptions, env, mcpServers }
+        this.emit({ type: 'anchor_generation', reason: 'rebuild' })
+        this.spawnChild(freshOptions, env, mcpServers)
+        return
+      }
       if (!this.closing && !interrupted && !this.exitedSent && code !== 0) {
-        const detail = this.stderrText.trim()
         const fallback =
           code !== null ? `引擎异常退出（代码 ${code}）` : `引擎异常退出（信号 ${signal ?? 'unknown'}）`
         this.emit({
@@ -657,6 +705,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
   }
 
   private handleSystemInit(frame: Record<string, unknown>): void {
+    this.receivedInit = true
     this.catalogStore.setTerminalCommands(frame['terminal_slash_commands'])
     const slashCommands = stringArray(frame['slash_commands'])
     if (slashCommands.length > 0) this.catalogStore.mergeCommandNames(slashCommands)
@@ -835,13 +884,26 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private async handleResult(frame: Record<string, unknown>): Promise<void> {
     const isError = frame['is_error'] === true
     const rawText = typeof frame['result'] === 'string' ? frame['result'] : undefined
+    const errors = stringArray(frame['errors'])
+    const errorText = rawText ?? errors.join('\n')
     const interruptedBeforeResult = this.interruptRequested
+    if (
+      isError &&
+      !interruptedBeforeResult &&
+      !this.receivedInit &&
+      !this.resumeFallbackUsed &&
+      this.resumeId !== undefined &&
+      this.spawnContext?.options.forkFrom === undefined &&
+      /No conversation found with session ID/i.test(errorText)
+    ) {
+      this.startupResumeError = true
+      return
+    }
     if (isError && !interruptedBeforeResult) {
-      const text = rawText ?? ''
       this.emit({
         type: 'error',
-        kind: classifyError(text),
-        message: this.redact(text.length > 0 ? text : '引擎执行失败'),
+        kind: classifyError(errorText),
+        message: this.redact(errorText.length > 0 ? errorText : '引擎执行失败'),
       })
     }
     if (rawText !== undefined && rawText.length > 0) {

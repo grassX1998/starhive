@@ -200,8 +200,8 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       setTerminalDismissed(false)
     }, [props.deviceId, props.projectPath])
 
-    const active = chats.find(chat => chat.chatId === props.activeChatId)
     const activeChats = chats.filter(chat => chat.archived !== true)
+    const active = activeChats.find(chat => chat.chatId === props.activeChatId)
     const terminalSessions = props.terminalSessions ?? []
     const explicitTerminal =
       props.activeChatTerminal == null
@@ -225,9 +225,12 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
 
     useEffect(() => {
       if (!loaded) return
-      if (props.activeChatId !== null && !chats.some(chat => chat.chatId === props.activeChatId)) {
+      if (props.activeChatId !== null && !activeChats.some(chat => chat.chatId === props.activeChatId)) {
         if (pendingActive.current === props.activeChatId) return
-        if (syncedActiveRef.current !== props.activeChatId) {
+        const isArchivedInList = chats.some(
+          chat => chat.chatId === props.activeChatId && chat.archived === true,
+        )
+        if (!isArchivedInList && syncedActiveRef.current !== props.activeChatId) {
           syncedActiveRef.current = props.activeChatId
           void refreshList()
           return
