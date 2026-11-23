@@ -1,267 +1,78 @@
-import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { MAX_CHAT_TEXT_CHARS } from '@starhive/protocol'
 import type {
   ChatApprovalDecision,
-  ChatAttachment,
-  ChatCatalogAgent,
-  ChatCatalogCommand,
-  ChatCatalogFeature,
   ChatCatalogMcp,
-  ChatCatalogSkill,
   ChatEngine,
   ChatMessage,
   ChatMode,
-  ChatQuestion,
   ChatQueueItem,
   ChatRewindFilesResponse,
   ChatSendDelivery,
-  ChatTodoItem,
-  ChatToolStatus,
   ChatUsageState,
 } from '@starhive/protocol'
 
 import { AsyncQueue } from '../async-queue.js'
+import type {
+  AdapterApprovalProposal,
+  AdapterCatalog,
+  AdapterEvent,
+  AdapterQuestionAnswer,
+  AnswerExtra,
+  EngineAdapter,
+  EngineRuntime,
+  EngineStartOptions,
+  QueueEditRequest,
+  SendPayload,
+  SetModelRequest,
+} from '../contracts.js'
+import { ClaudeApprovalManager } from './claude/approvals.js'
+import { ClaudeCatalogStore } from './claude/catalog.js'
 import {
   QUEUE_PREVIEW_LIMIT,
-  TOOL_DETAIL_TEXT_LIMIT,
-  approvalKey,
-  blockIndex,
   buildArgs,
-  buildClaudeQuestions,
   buildSendText,
-  cacheWriteTokens,
   classifyError,
   composeUserText,
-  computeFileDiff,
-  contentToText,
   controlResponseFrame,
-  describeApproval,
-  describeTool,
-  elapsedMs,
   errorMessage,
   isNodeError,
   isObject,
-  isPlanFileInConfig,
   locateSubagentTranscript,
-  mcpState,
-  mcpToolCount,
   nonNegativeInt,
-  nonNegativeNumber,
-  parentToolUseId,
   positiveInt,
   previewText,
   readImageBlocks,
   readSubagentTranscript,
-  readTaskOutputTail,
-  resolveUserPath,
-  sha256Hex,
-  splitLines,
   stringArray,
-  stringField,
-  stringifyFull,
   stringifyTruncated,
   substituteEnv,
-  sumTokens,
-  summarizeToolCall,
-  summarizeToolResult,
-  thinkingTokens,
-  todoStatus,
-  truncate,
   waitForExit,
 } from './claude/helpers.js'
-import { buildUnifiedDiff } from './shared/diff.js'
-import { collectSecretValues, redactSecrets } from './shared/redactor.js'
+import { ClaudeStreamTracker } from './claude/stream.js'
+import { ClaudeSubagentTracker } from './claude/subagents.js'
 import {
-  AdapterConfirmError,
-  type AdapterApprovalPlan,
-  type AdapterApprovalProposal,
-  type AdapterCatalog,
-  type AdapterEvent,
-  type AdapterQuestionAnswer,
-  type AnswerExtra,
-  type EngineAdapter,
-  type EngineStartOptions,
-  type EngineRuntime,
-  type QueueEditRequest,
-  type SendPayload,
-  type SetModelRequest,
-} from '../contracts.js'
+  CHILD_HISTORY_PAGE_SIZE,
+  CLAUDE_CHILD_REF_RE,
+  CLOSE_INTERRUPT_TIMEOUT_MS,
+  CLOSE_TIMEOUT_MS,
+  CONTEXT_USAGE_TIMEOUT_MS,
+  CONTROL_REQUEST_TIMEOUT_MS,
+  ENGINE,
+  INTERRUPT_TIMEOUT_MS,
+  STDERR_LIMIT,
+  type ActiveTurn,
+  type ClaudeAdapterOptions,
+  type CommandRecord,
+  type ControlWaiter,
+  type SpawnLike,
+} from './claude/types.js'
+import { collectSecretValues, redactSecrets } from './shared/redactor.js'
 
-/**
- * W3 Claude Code 引擎适配器。
- *
- * 直接驱动 Claude Code CLI 的双向 `stream-json` stdio 协议（W0 实测）：
- * - 参数：`--print --input-format stream-json --output-format stream-json ...`
- * - 密钥只经环境变量注入，**绝不进 argv / 日志**；
- * - MCP 配置在内存中把 `${VAR}` 展开后经 `initialize` 控制请求的 `mcpServers` 下发，
- *   不使用会泄漏密钥的 `--mcp-config` 命令行参数；
- * - `can_use_tool` 控制请求映射成审批单，`answer` 写回 `control_response`。
- */
-
-const ENGINE: ChatEngine = 'claude'
-
-/** 等待 interrupt 生效的时间；超时后补发 SIGINT。 */
-const INTERRUPT_TIMEOUT_MS = 2_000
-/** close 时等待优雅退出的时间，随后 SIGTERM / SIGKILL。 */
-const CLOSE_TIMEOUT_MS = 1_500
-/** stderr 只保留尾部，避免无限增长。 */
-const STDERR_LIMIT = 8_192
-/** 轮末取上下文用量；失败/超时只降级为单轮用量，不阻塞结束本轮。 */
-const CONTEXT_USAGE_TIMEOUT_MS = 1_500
-/** set_model / cancel_async_message 等控制请求的等待上限。 */
-const CONTROL_REQUEST_TIMEOUT_MS = 10_000
-/** 子代理 task_progress 刷新父卡摘要的最小间隔。 */
-const SUBAGENT_PROGRESS_THROTTLE_MS = 1_000
-/**
- * background_tasks_changed 里缺失的后台子代理：等这么久仍没收到 task_notification
- * 才按已结束收尾（实测通知先于列表变化到达，留余量避免抢在通知前把卡片判失败）。
- */
-const SUBAGENT_RECONCILE_DELAY_MS = 1_500
-/** close 时为结束后台子代理发出 interrupt 后等待其响应的上限。 */
-const CLOSE_INTERRUPT_TIMEOUT_MS = 1_000
-/** childHistory 每页条数（与 OpenCode 一致，数字偏移游标）。 */
-const CHILD_HISTORY_PAGE_SIZE = 50
-/**
- * Claude 子代理 childRef：`<sessionId>:<agentId>`。agentId 实测（2.1.330）为 `a` + 16 位
- * 十六进制；两段都只含 `[0-9a-f-]`，拼进转录文件路径时不会越界。
- */
-const CLAUDE_CHILD_REF_RE = /^([0-9a-f-]{36}):(a[0-9a-f]{16})$/
-
-/**
- * 本适配器实际支持的能力。第二批增加交互确认、模型、命令、提及与排队；
- * `queueCancel` 依 `init.capabilities` 动态追加，不能静态声明。
- */
-const CLAUDE_CATALOG_FEATURES: ChatCatalogFeature[] = [
-  'usage',
-  'todo',
-  'compaction',
-  'reasoningEnd',
-  'subagents',
-  'mcpStatus',
-  'skills',
-  'question',
-  'proposalReview',
-  'proposalEdit',
-  'planReview',
-  'setModel',
-  'commands',
-  'mentions',
-  'queue',
-  'interrupt',
-  'fork',
-  'rewindFiles',
-  'compact',
-  'mcpControl',
-  'childHistory',
-]
-
-type SpawnLike = (
-  command: string,
-  args: readonly string[],
-  options: SpawnOptions,
-) => ChildProcessWithoutNullStreams
-
-export interface ClaudeAdapterOptions {
-  /** 子进程继承的基础环境；默认 `process.env`（测试注入用）。 */
-  env?: NodeJS.ProcessEnv
-  /** 测试注入的 spawn；默认 node:child_process.spawn。 */
-  spawn?: SpawnLike
-  /** 轮末 `get_context_usage` 超时；超时只降级为单轮用量（测试注入用）。 */
-  contextUsageTimeoutMs?: number
-}
-
-interface ActiveTurn {
-  id: string
-  /** 该轮对应的 user 帧 uuid（排队项才有；用于 command_lifecycle 关联）。 */
-  commandUuid?: string
-}
-
-interface PendingApproval {
-  requestId: string
-  tool: string
-  input: Record<string, unknown>
-  suggestions: unknown[]
-  toolUseID: string | undefined
-  /** CLI 明确要求本次不提供「本对话都允许」（会写出比本次更宽的持久规则）。 */
-  suppressAlwaysAllow: boolean
-}
-
-interface PendingQuestion {
-  requestId: string
-  input: Record<string, unknown>
-  toolUseID: string | undefined
-  questions: ChatQuestion[]
-  /** 原生以问题文本作 key；重复文本已在拦截时拒绝。 */
-  questionTexts: string[]
-}
-
-/** 待发送队列项的本适配器记录；状态只跟随 `command_lifecycle` 变化。 */
-interface CommandRecord {
-  uuid: string
-  clientMessageId: string
-  preview: string
-  delivery: ChatSendDelivery
-  state: 'queued' | 'delivered' | 'cancelled' | 'failed'
-  turnId?: string
-  /** 该 command 的轮次是否已结束（result 或 lifecycle 终态），避免重复发 turn_finished。 */
-  finished: boolean
-}
-
-interface ControlWaiter {
-  resolve(response: Record<string, unknown> | undefined): void
-  timer: NodeJS.Timeout
-}
-
-/** 解析后的命令条目；构建 catalog 时再决定 source。 */
-interface CommandEntry {
-  name: string
-  description?: string
-  argumentHint?: string
-  builtin?: boolean
-}
-
-interface ThinkingBlock {
-  id: string
-  startedAt: number
-}
-
-/**
- * 一次工具调用对应的受跟踪任务（子代理 `local_agent` 与后台命令/监控等 `local_bash` 等）。
- * 前台任务以 tool_result 为准；后台任务（启动即返回 async_launched / backgroundTaskId，
- * 或通过 is_backgrounded 转入后台）由 task_notification / background_tasks_changed 收尾。
- */
-interface SubagentRecord {
-  toolUseId: string
-  agentId?: string
-  childRef?: string
-  taskType: string
-  isAgent: boolean
-  background: boolean
-  done: boolean
-  name: string
-  input: Record<string, unknown>
-  parentId?: string
-  startedAt: number
-  /** 曾出现在 background_tasks_changed 列表里（之后缺失才参与对账）。 */
-  seenInTasks: boolean
-  /** task_updated.patch.status 的最后取值。 */
-  lastStatus?: string
-  outputFile?: string
-  lastProgressAt: number
-  reconcileTimer?: NodeJS.Timeout
-}
-
-/** childHistory 解析中的消息（assistant 按 message.id 合并多行）。 */
-interface TranscriptEntry {
-  id: string
-  role: 'user' | 'assistant'
-  parts: string[]
-  at: string
-}
+export type { ClaudeAdapterOptions }
 
 export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): EngineAdapter {
   return new ClaudeEngineAdapter(options)
@@ -273,6 +84,10 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private readonly queue = new AsyncQueue<AdapterEvent>()
   private readonly baseEnv: NodeJS.ProcessEnv
   private readonly spawnImpl: SpawnLike
+  private readonly catalogStore: ClaudeCatalogStore
+  private readonly subagents: ClaudeSubagentTracker
+  private readonly stream: ClaudeStreamTracker
+  private readonly approvals: ClaudeApprovalManager
 
   private child: ChildProcessWithoutNullStreams | null = null
   private mode: ChatMode = 'default'
@@ -291,56 +106,23 @@ class ClaudeEngineAdapter implements EngineAdapter {
   private interruptRequested = false
   private interruptTimer: NodeJS.Timeout | null = null
 
-  /** V2：上一条已知消息的原生 uuid（供下一条用户消息作为 prevUuid 分叉锚点）。 */
   private lastMessageUuid: string | undefined
   private preparedUserUuid: string | undefined
-  /** V4/V12：本轮写入过的计划文件路径（用于 ExitPlanMode 归属校验）。 */
   private turnWrittenPlanPath: string | undefined
 
   private stderrText = ''
   private redactValues: string[] = []
-
-  private readonly toolNames = new Map<string, string>()
-  private readonly toolInputs = new Map<string, unknown>()
-  private readonly toolParents = new Map<string, string>()
-  private readonly toolStartedAt = new Map<string, number>()
-  private readonly pendingApprovals = new Map<string, PendingApproval>()
-  private readonly pendingQuestions = new Map<string, PendingQuestion>()
-  private readonly sessionAllowed = new Set<string>()
-
-  /** 子代理：toolUseId → 记录；agentId（= task_id）→ toolUseId。 */
-  private readonly subagents = new Map<string, SubagentRecord>()
-  private readonly subagentByAgentId = new Map<string, string>()
-  /** 最近一次 background_tasks_changed 列出的 task_id。 */
-  private backgroundTaskIds = new Set<string>()
-  /** 正在处理（含异步取上下文用量）的 result 帧数。 */
   private resultsInFlight = 0
 
-  /** chat.v3 第二批：待发送队列（只记录 delivery 帧，状态以 command_lifecycle 为准）。 */
   private readonly deliveryRecords = new Map<string, CommandRecord>()
   private readonly deliveryOrder: string[] = []
-  private queueCancelSupported = false
-
-  /** chat.v3：目录与状态展示的本地缓存。 */
-  private readonly commandEntries = new Map<string, CommandEntry>()
-  private readonly terminalCommands = new Set<string>()
-  private readonly agentEntries = new Map<string, ChatCatalogAgent>()
-  private readonly skillSources = new Map<string, ChatCatalogSkill['source']>()
-  private skillNames: string[] = []
-  private mcpServers: ChatCatalogMcp[] = []
-  private currentModel: string | undefined
-  private lastCatalogJson = ''
   private mcpStatusRequested = false
 
-  /** chat.v3：思考块（按 content block index 归属）。 */
-  private readonly thinkingBlocks = new Map<number, ThinkingBlock>()
-  private thinkingCounter = 0
-
-  /** chat.v3：压缩状态。 */
   private compactionActive = false
   private compactionTrigger: 'auto' | 'manual' = 'auto'
   private manualCompactionPending = false
 
+  private readonly controlRequests = new Map<string, string>()
   private readonly controlWaiters = new Map<string, ControlWaiter>()
   private readonly contextUsageTimeoutMs: number
   private resultChain: Promise<void> = Promise.resolve()
@@ -352,6 +134,40 @@ class ClaudeEngineAdapter implements EngineAdapter {
       options.spawn ??
       ((command, args, spawnOptions) =>
         spawn(command, [...args], spawnOptions) as ChildProcessWithoutNullStreams)
+
+    this.catalogStore = new ClaudeCatalogStore(event => this.emit(event))
+    this.subagents = new ClaudeSubagentTracker({
+      getSessionId: () => this.sessionId,
+      isStopped: () => this.closed || this.exitedSent,
+      getToolMeta: id => this.stream.getToolMeta(id),
+      clearToolMeta: id => this.stream.clearToolMeta(id),
+      emit: event => this.emit(event),
+      redact: text => this.redact(text),
+    })
+    this.stream = new ClaudeStreamTracker({
+      getConfigDir: () => this.configDir,
+      getCurrentModel: () => this.catalogStore.currentModel,
+      subagents: this.subagents,
+      onLastMessageUuid: uuid => {
+        this.lastMessageUuid = uuid
+      },
+      onPlanWritten: filePath => {
+        this.turnWrittenPlanPath = filePath
+      },
+      emit: event => this.emit(event),
+    })
+    this.approvals = new ClaudeApprovalManager({
+      getCwd: () => this.cwd,
+      getConfigDir: () => this.configDir,
+      getSessionId: () => this.sessionId,
+      getChatId: () => this.chatId,
+      getTurnWrittenPlanPath: () => this.turnWrittenPlanPath,
+      isRunning: () => this.child !== null && !this.closed && !this.exitedSent,
+      emit: event => this.emit(event),
+      redact: text => this.redact(text),
+      writeControlResponse: (id, response) => this.writeControlResponse(id, response),
+      writeControlResponseAwait: (id, response) => this.writeControlResponseAwait(id, response),
+    })
   }
 
   async start(options: EngineStartOptions): Promise<void> {
@@ -371,14 +187,12 @@ class ClaudeEngineAdapter implements EngineAdapter {
 
     const mcpServers = await this.loadMcpServers(options.runtime)
     const env: NodeJS.ProcessEnv = { ...this.baseEnv }
-    // 清除宿主 Claude Code 的嵌套标记，避免子进程误判自己在某个会话里。
     for (const key of Object.keys(env)) {
       if (key === 'CLAUDECODE' || key.startsWith('CLAUDE_CODE_') || key.startsWith('CLAUDE_AGENT_SDK')) {
         delete env[key]
       }
     }
     env.CLAUDE_CONFIG_DIR = options.runtime.configDir
-    // V9：开启 SDK 文件检查点以支持 rewind_files。
     env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING = '1'
     Object.assign(env, options.runtime.env)
 
@@ -390,10 +204,8 @@ class ClaudeEngineAdapter implements EngineAdapter {
     })
     this.child = child
     this.attachChild(child)
-
     options.signal.addEventListener('abort', this.onAbort, { once: true })
 
-    // 先发 initialize：`--await-initialize` 会让 CLI 在收到它之前不开始首轮。
     this.registerControlRequest(
       'initialize',
       this.writeControlRequest({
@@ -407,12 +219,10 @@ class ClaudeEngineAdapter implements EngineAdapter {
     return this.queue.iterator()
   }
 
-  /** chat.v3 只读 catalog：返回已从 initialize / system/init / commands_changed / mcp_status 收集的片段。 */
   async catalog(): Promise<AdapterCatalog> {
-    return this.buildCatalog()
+    return this.catalogStore.buildCatalog()
   }
 
-  /** V2：在发送普通用户消息前预生成 userUuid 并关联上一条消息的 prevUuid。 */
   prepareUserAnchor(payload: SendPayload) {
     const userUuid = payload.clientMessageId ?? randomUUID()
     const prevUuid = this.lastMessageUuid
@@ -438,17 +248,14 @@ class ClaudeEngineAdapter implements EngineAdapter {
     }
 
     const running = this.activeTurn !== null
-    // 普通发送（无 delivery）仍要求空闲；排队/立即发送允许运行中提交。
     if (running && payload.delivery === undefined) {
       throw new Error('claude adapter already has an active turn')
     }
     const queued = running && payload.delivery !== undefined
 
-    // 命令与 mention 都展开成普通文本：Claude CLI 原生识别 `/${name}`、`@file#Lx-y`。
     const text = buildSendText(payload)
     if (text.trim().toLowerCase().startsWith('/compact')) this.manualCompactionPending = true
 
-    // 图片以 base64 content block 内联（stream-json 的 user message 即 Anthropic MessageParam）。
     const attachments = payload.attachments ?? []
     const images = await readImageBlocks(attachments)
     if (this.closed) throw new Error('claude adapter is closed')
@@ -461,7 +268,6 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.preparedUserUuid = undefined
     const composed = composeUserText(text, attachments)
     const content: unknown[] = [...images]
-    // API 拒绝空 text block；纯图片消息只发图片。
     if (composed.length > 0) content.push({ type: 'text', text: composed })
     const priority =
       payload.delivery === 'queue' ? 'later' : payload.delivery === 'interrupt' ? 'now' : undefined
@@ -526,16 +332,13 @@ class ClaudeEngineAdapter implements EngineAdapter {
   async interrupt(): Promise<void> {
     if (this.closed || this.child === null) return
     const turn = this.activeTurn
-    // 空闲时原生 interrupt 会静默杀掉全部后台子代理，而本对话并没有要打断的轮次：不发。
     if (turn === null) return
     this.interruptRequested = true
     this.registerControlRequest('interrupt', this.writeControlRequest({ subtype: 'interrupt' }))
     this.clearInterruptTimer()
     const turnId = turn.id
     this.interruptTimer = setTimeout(() => {
-      if (this.activeTurn?.id === turnId) {
-        this.killQuietly('SIGINT')
-      }
+      if (this.activeTurn?.id === turnId) this.killQuietly('SIGINT')
     }, INTERRUPT_TIMEOUT_MS)
     this.interruptTimer.unref?.()
   }
@@ -550,103 +353,17 @@ class ClaudeEngineAdapter implements EngineAdapter {
   }
 
   async answer(nativeRef: string, decision: ChatApprovalDecision, extra?: AnswerExtra): Promise<void> {
-    const pending = this.pendingApprovals.get(nativeRef)
-    if (pending === undefined) {
-      throw new Error(`claude adapter has no pending approval ${nativeRef}`)
-    }
-
-    let response: Record<string, unknown>
-    let rememberSession = false
-    if (decision === 'reject') {
-      // 拒绝批注（V4）：传进 deny 的 message，模型能看到修改意见。
-      const message =
-        extra?.message !== undefined && extra.message.trim().length > 0
-          ? extra.message.slice(0, TOOL_DETAIL_TEXT_LIMIT)
-          : '用户已拒绝该操作'
-      response = { behavior: 'deny', message }
-    } else {
-      // 编辑后接受（V4/V12）：Edit 只改 new_string，Write 只改 content，ExitPlanMode 只改 plan。
-      let updatedInput = pending.input
-      if (extra?.editedText !== undefined) {
-        if (pending.tool === 'Edit') {
-          updatedInput = { ...pending.input, new_string: extra.editedText }
-        } else if (pending.tool === 'Write') {
-          updatedInput = { ...pending.input, content: extra.editedText }
-        } else if (pending.tool === 'ExitPlanMode') {
-          updatedInput = { ...pending.input, plan: extra.editedText }
-        }
-      }
-      response = { behavior: 'allow', updatedInput }
-      if (decision === 'session' && !pending.suppressAlwaysAllow) {
-        // 只回传 session 作用域建议；localSettings/projectSettings/userSettings/cliArg
-        // 会把「本对话」的允许写成跨对话的持久规则。
-        const sessionSuggestions = pending.suggestions.filter(
-          suggestion => isObject(suggestion) && suggestion['destination'] === 'session',
-        )
-        if (sessionSuggestions.length > 0) {
-          response.updatedPermissions = sessionSuggestions
-        } else {
-          // CLI 没给 session 作用域建议时，adapter 自己记住同一操作，后续请求直接放行。
-          rememberSession = true
-        }
-      }
-    }
-    if (pending.toolUseID !== undefined) response.toolUseID = pending.toolUseID
-
-    // 送达口径（README V4）：stdin 写入回调成功才算送达；回调报错说明确定未发出，
-    // 此时恢复原生 pending，让用户重试。写入成功后才消费 pending、记 session 规则。
-    try {
-      await this.writeControlResponseAwait(nativeRef, response)
-    } catch (error) {
-      // 进程已退出/已关闭时 pending 由 finishExit/close 口径处理，不再恢复。
-      if (this.child !== null && !this.closed && !this.exitedSent) {
-        this.pendingApprovals.set(nativeRef, pending)
-      }
-      throw new AdapterConfirmError(
-        'not-sent',
-        `审批回传未发出：${errorMessage(error)}`,
-      )
-    }
-    this.pendingApprovals.delete(nativeRef)
-    if (rememberSession) this.sessionAllowed.add(approvalKey(pending.tool, pending.input))
+    return this.approvals.answer(nativeRef, decision, extra)
   }
 
-  /** V4：回答 AskUserQuestion；原生以问题文本为 key，多选以 `", "` 拼接。 */
   async answerQuestion(nativeRef: string, response: AdapterQuestionAnswer): Promise<void> {
-    const pending = this.pendingQuestions.get(nativeRef)
-    if (pending === undefined) {
-      throw new Error(`claude adapter has no pending question ${nativeRef}`)
-    }
-
-    let native: Record<string, unknown>
-    if (response.status === 'cancelled') {
-      native = { behavior: 'deny', message: '用户已取消该问题' }
-    } else {
-      const answers: Record<string, string> = {}
-      for (const text of pending.questionTexts) {
-        const values = response.answers?.[text]
-        if (values === undefined || values.length === 0) continue
-        answers[text] = values.join(', ')
-      }
-      native = {
-        behavior: 'allow',
-        updatedInput: { questions: pending.input['questions'], answers },
-      }
-    }
-    if (pending.toolUseID !== undefined) native.toolUseID = pending.toolUseID
-
-    try {
-      await this.writeControlResponseAwait(nativeRef, native)
-    } catch (error) {
-      if (this.child !== null && !this.closed && !this.exitedSent) {
-        this.pendingQuestions.set(nativeRef, pending)
-      }
-      throw new AdapterConfirmError('not-sent', `问题回答未发出：${errorMessage(error)}`)
-    }
-    this.pendingQuestions.delete(nativeRef)
+    return this.approvals.answerQuestion(nativeRef, response)
   }
 
-  /** V6：运行中/空闲均可用 `set_model`，失败时不改 current。 */
+  async repropose(nativeRef: string): Promise<AdapterApprovalProposal | null> {
+    return this.approvals.repropose(nativeRef)
+  }
+
   async setModel(req: SetModelRequest): Promise<void> {
     if (this.closed || this.child === null) throw new Error('claude adapter is not started')
     const requestId = this.writeControlRequest({ subtype: 'set_model', model: req.model })
@@ -657,19 +374,17 @@ class ClaudeEngineAdapter implements EngineAdapter {
       typeof payload['model'] === 'string' && payload['model'].length > 0
         ? payload['model']
         : req.model
-    if (model !== this.currentModel) {
-      this.currentModel = model.slice(0, 200)
-      // model_changed 由 host 在 opSetModel 成功后写；这里只刷新 catalog.current。
-      this.emitCatalog()
+    if (model !== this.catalogStore.currentModel) {
+      this.catalogStore.currentModel = model.slice(0, 200)
+      this.catalogStore.emitCatalog()
     }
   }
 
-  /** V5：取消排队项。只公布 cancel；steer/replace 不由本适配器支持。 */
   async queueEdit(req: QueueEditRequest): Promise<void> {
     if (req.op !== 'cancel') {
       throw new Error(`claude adapter does not support queueEdit ${req.op}`)
     }
-    if (!this.queueCancelSupported || this.closed || this.child === null) {
+    if (!this.catalogStore.queueCancelSupported || this.closed || this.child === null) {
       throw new Error('claude adapter does not support queue cancel')
     }
     const record = this.findDeliveryByClientMessageId(req.clientMessageId)
@@ -687,36 +402,20 @@ class ClaudeEngineAdapter implements EngineAdapter {
     }
   }
 
-  /** V4/V12：底稿变化后按当前磁盘内容重新计算提案；旧 Edit 匹配不到即返回 null。 */
-  async repropose(nativeRef: string): Promise<AdapterApprovalProposal | null> {
-    const pending = this.pendingApprovals.get(nativeRef)
-    if (pending === undefined) return null
-    if (pending.tool !== 'Edit' && pending.tool !== 'Write') return null
-    return this.buildApprovalProposal(pending.tool, pending.input, true)
-  }
-
-  /** V9：分叉 Claude 会话（返回 `--resume <sid> --fork-session --resume-session-at <prevUuid>` 所需参数）。 */
   async fork(req: {
     nativeSession: string
     userUuid?: string
     prevUuid?: string
-  }): Promise<{
-    resumeId: string
-    forkFrom?: { resumeId: string; prevUuid?: string }
-  }> {
+  }): Promise<{ resumeId: string; forkFrom?: { resumeId: string; prevUuid?: string } }> {
     if (req.prevUuid === undefined || req.prevUuid.length === 0) {
       throw new Error('claude fork requires prevUuid')
     }
     return {
       resumeId: req.nativeSession,
-      forkFrom: {
-        resumeId: req.nativeSession,
-        prevUuid: req.prevUuid,
-      },
+      forkFrom: { resumeId: req.nativeSession, prevUuid: req.prevUuid },
     }
   }
 
-  /** V9：先 dry-run 再执行 rewind_files，如实返回回退结果与部分失败文件列表。 */
   async rewindFiles(req: { userUuid: string }): Promise<ChatRewindFilesResponse> {
     if (this.closed || this.child === null) throw new Error('claude adapter is not started')
     const dryId = this.writeControlRequest({
@@ -726,9 +425,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     })
     this.controlRequests.set(dryId, 'rewind_files')
     const dryPayload = await this.awaitControlResponse(dryId, CONTROL_REQUEST_TIMEOUT_MS)
-    if (dryPayload === undefined) {
-      return { status: 'failed', error: '文件检查点预检失败' }
-    }
+    if (dryPayload === undefined) return { status: 'failed', error: '文件检查点预检失败' }
     if (dryPayload['canRewind'] === false) {
       const errText =
         typeof dryPayload['error'] === 'string' && dryPayload['error'].length > 0
@@ -737,9 +434,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
       return { status: 'failed', error: this.redact(errText) }
     }
     const filesChanged = stringArray(dryPayload['filesChanged']).slice(0, 1024)
-    if (filesChanged.length === 0) {
-      return { status: 'skipped', filesChanged: [] }
-    }
+    if (filesChanged.length === 0) return { status: 'skipped', filesChanged: [] }
 
     const execId = this.writeControlRequest({
       subtype: 'rewind_files',
@@ -753,11 +448,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
         execPayload !== undefined && typeof execPayload['error'] === 'string'
           ? execPayload['error']
           : '文件回退执行失败'
-      return {
-        status: 'failed',
-        filesChanged,
-        error: this.redact(errText),
-      }
+      return { status: 'failed', filesChanged, error: this.redact(errText) }
     }
     const failed = stringArray(execPayload['failed']).slice(0, 1024)
     if (failed.length > 0) {
@@ -770,18 +461,13 @@ class ClaudeEngineAdapter implements EngineAdapter {
           : {}),
       }
     }
-    return {
-      status: 'ok',
-      filesChanged,
-    }
+    return { status: 'ok', filesChanged }
   }
 
-  /** V9：主动触发上下文压缩（等价于发送 `/compact`）。 */
   async compact(): Promise<void> {
     await this.send({ text: '', command: { name: 'compact' } })
   }
 
-  /** V6/V9：会话内 MCP 状态查询、临时启停与重连。 */
   async mcp(req: {
     op: 'status' | 'toggle' | 'reconnect'
     name?: string
@@ -797,8 +483,8 @@ class ClaudeEngineAdapter implements EngineAdapter {
       })
       this.controlRequests.set(toggleId, 'mcp_toggle')
       const payload = await this.awaitControlResponse(toggleId, CONTROL_REQUEST_TIMEOUT_MS)
-      if (payload !== undefined && !this.applyMcpStatus(payload)) {
-        this.mcpServers = this.mcpServers.map(item =>
+      if (payload !== undefined && !this.catalogStore.applyMcpStatus(payload)) {
+        this.catalogStore.mcpServers = this.catalogStore.mcpServers.map(item =>
           item.name === req.name
             ? { ...item, state: req.enabled ? 'connected' : 'disabled' }
             : item,
@@ -812,8 +498,8 @@ class ClaudeEngineAdapter implements EngineAdapter {
       })
       this.controlRequests.set(reconnectId, 'mcp_reconnect')
       const payload = await this.awaitControlResponse(reconnectId, CONTROL_REQUEST_TIMEOUT_MS)
-      if (payload !== undefined && !this.applyMcpStatus(payload)) {
-        this.mcpServers = this.mcpServers.map(item =>
+      if (payload !== undefined && !this.catalogStore.applyMcpStatus(payload)) {
+        this.catalogStore.mcpServers = this.catalogStore.mcpServers.map(item =>
           item.name === req.name ? { ...item, state: 'connected' } : item,
         )
       }
@@ -822,18 +508,11 @@ class ClaudeEngineAdapter implements EngineAdapter {
     const statusId = this.writeControlRequest({ subtype: 'mcp_status' })
     this.controlRequests.set(statusId, 'mcp_status')
     const statusPayload = await this.awaitControlResponse(statusId, CONTROL_REQUEST_TIMEOUT_MS)
-    if (statusPayload !== undefined) {
-      this.applyMcpStatus(statusPayload)
-    }
-    this.emitCatalog()
-    return [...this.mcpServers]
+    if (statusPayload !== undefined) this.catalogStore.applyMcpStatus(statusPayload)
+    this.catalogStore.emitCatalog()
+    return [...this.catalogStore.mcpServers]
   }
 
-  /**
-   * V8：只读分页读取子代理转录。childRef = `<sessionId>:<agentId>`，文件位于
-   * `<configDir>/projects/<cwd-slug>/<sessionId>/subagents/agent-<agentId>.jsonl`
-   * （slug 推导有损，按目录枚举定位）。CLI 增量写入，运行中也能读到已完成的部分。
-   */
   async childHistory(req: {
     childRef: string
     cursor?: string
@@ -867,9 +546,8 @@ class ClaudeEngineAdapter implements EngineAdapter {
     }
     const child = this.child
     if (child !== null) {
-      // 关 stdin 后 CLI 会等后台子代理跑完才退出（只会撞上超时被 SIGTERM）：先 interrupt 结束它们。
       if (
-        this.hasRunningBackgroundSubagents() &&
+        this.subagents.hasRunningBackground() &&
         child.exitCode === null &&
         child.signalCode === null &&
         !child.stdin.destroyed &&
@@ -894,7 +572,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
       }
       this.child = null
     }
-    this.failRunningSubagents('对话已关闭，子代理未完成', '对话已关闭，后台任务未完成')
+    this.subagents.failRunning('对话已关闭，子代理未完成', '对话已关闭，后台任务未完成')
     this.queue.close()
   }
 
@@ -950,13 +628,12 @@ class ClaudeEngineAdapter implements EngineAdapter {
 
   private finishExit(code: number | null): void {
     this.activeTurn = null
-    this.pendingApprovals.clear()
-    this.pendingQuestions.clear()
+    this.approvals.clear()
     this.deliveryRecords.clear()
     this.deliveryOrder.length = 0
-    this.flushThinkingBlocks()
+    this.stream.flushThinkingBlocks()
     this.resolveControlWaiters()
-    this.failRunningSubagents('引擎已退出，子代理未完成', '引擎已退出，后台任务未完成')
+    this.subagents.failRunning('引擎已退出，子代理未完成', '引擎已退出，后台任务未完成')
     if (!this.exitedSent) {
       this.exitedSent = true
       this.emit({ type: 'exited', code })
@@ -969,7 +646,6 @@ class ClaudeEngineAdapter implements EngineAdapter {
     try {
       frame = JSON.parse(line)
     } catch {
-      // CLI 的调试输出可能混在 stdout；忽略非 JSON 行。
       return
     }
     if (!isObject(frame)) return
@@ -993,15 +669,15 @@ class ClaudeEngineAdapter implements EngineAdapter {
       return
     }
     if (type === 'stream_event') {
-      this.handleStreamEvent(frame['event'])
+      this.stream.handleStreamEvent(frame['event'])
       return
     }
     if (type === 'assistant') {
-      this.handleAssistant(frame)
+      this.stream.handleAssistant(frame)
       return
     }
     if (type === 'user') {
-      this.handleToolResults(frame)
+      this.stream.handleToolResults(frame)
       return
     }
     if (type === 'result') {
@@ -1017,7 +693,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
       return
     }
     if (type === 'control_request') {
-      this.handleControlRequest(frame)
+      this.approvals.handleControlRequest(frame)
       return
     }
     if (type === 'control_response') {
@@ -1026,17 +702,10 @@ class ClaudeEngineAdapter implements EngineAdapter {
     }
     if (type === 'control_cancel_request') {
       const requestId = frame['request_id']
-      if (typeof requestId === 'string') {
-        if (this.pendingApprovals.delete(requestId)) {
-          this.emit({ type: 'approval_cancelled', nativeRef: requestId })
-        } else if (this.pendingQuestions.delete(requestId)) {
-          this.emit({ type: 'question_cancelled', nativeRef: requestId })
-        }
-      }
+      if (typeof requestId === 'string') this.approvals.cancel(requestId)
     }
   }
 
-  /** `system` 帧：init / commands_changed / compact_boundary / status 参与 v3 catalog 与状态。 */
   private handleSystemFrame(frame: Record<string, unknown>): void {
     const subtype = frame['subtype']
     if (subtype === 'init') {
@@ -1045,7 +714,9 @@ class ClaudeEngineAdapter implements EngineAdapter {
       return
     }
     if (subtype === 'commands_changed') {
-      this.handleCommandsChanged(frame)
+      const commands = frame['commands']
+      if (Array.isArray(commands)) this.catalogStore.setRichCommands(commands)
+      this.catalogStore.emitCatalog()
       return
     }
     if (subtype === 'compact_boundary') {
@@ -1060,33 +731,28 @@ class ClaudeEngineAdapter implements EngineAdapter {
       return
     }
     if (subtype === 'task_started') {
-      this.handleTaskStarted(frame)
+      this.subagents.handleTaskStarted(frame)
       return
     }
     if (subtype === 'task_progress') {
-      this.handleTaskProgress(frame)
+      this.subagents.handleTaskProgress(frame)
       return
     }
     if (subtype === 'task_updated') {
-      this.handleTaskUpdated(frame)
+      this.subagents.handleTaskUpdated(frame)
       return
     }
     if (subtype === 'task_notification') {
-      this.handleTaskNotification(frame)
+      this.subagents.handleTaskNotification(frame)
       return
     }
     if (subtype === 'background_tasks_changed') {
-      this.handleBackgroundTasksChanged(frame['tasks'])
+      this.subagents.handleBackgroundTasksChanged(frame['tasks'])
       return
     }
     this.noteSession(frame['session_id'])
   }
 
-  /**
-   * 引擎自发轮次：主会话空闲时后台子代理结束，CLI 自己开一轮（`status: requesting` 不带
-   * user_message_uuids，结尾 result 带 origin task-notification）。补发 turn_started，让 UI
-   * 进入忙碌态；收尾沿用 result → turn_finished。上一轮 result 仍在异步收尾时排在它之后。
-   */
   private maybeStartEngineTurn(): void {
     if (this.resultsInFlight > 0) {
       this.resultChain = this.resultChain.then(() => this.startEngineTurn())
@@ -1104,275 +770,6 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.emit({ type: 'turn_started', turnId })
   }
 
-  // -------------------------------------------------------------------------
-  // 子代理与后台任务（local_agent / local_bash 等）
-  // -------------------------------------------------------------------------
-
-  /**
-   * task_started：登记子代理（local_agent）及非子代理后台任务（local_bash / monitor 等）。
-   * 子代理始终补发带 childRef 的 running；其他任务在进入后台（is_backgrounded 或已在
-   * background_tasks_changed 列表中）时保持卡片 running，等 task_notification 收尾。
-   */
-  private handleTaskStarted(frame: Record<string, unknown>): void {
-    if (frame['ambient'] === true) return
-    const taskType = stringField(frame, 'task_type') ?? 'unknown'
-    const isAgent = taskType === 'local_agent'
-    const taskId = stringField(frame, 'task_id')
-    if (taskId === undefined) return
-    // 子代理内部的前台命令由其自身 tool_result 正常收尾，不作为顶层后台任务追踪。
-    if (!isAgent && frame['owned_by_subagent'] === true && frame['is_backgrounded'] !== true) return
-    const isBackgrounded = frame['is_backgrounded'] === true || this.backgroundTaskIds.has(taskId)
-    const rawToolUseId = stringField(frame, 'tool_use_id')
-    const toolUseId = rawToolUseId ?? (!isAgent && isBackgrounded ? `bg-${taskId}` : undefined)
-    if (toolUseId === undefined) return
-    const record = this.ensureSubagent(toolUseId, frame, taskType)
-    if (record.done) return
-    if (isBackgrounded) record.background = true
-    const outputFile = stringField(frame, 'output_file')
-    if (outputFile !== undefined) record.outputFile = outputFile
-    this.bindSubagent(record, taskId)
-    if (record.isAgent || record.background) {
-      this.emitSubagentCall(record, 'running')
-    }
-  }
-
-  private handleTaskProgress(frame: Record<string, unknown>): void {
-    const record = this.findSubagent(frame)
-    if (record === undefined || record.done) return
-    if (!record.isAgent && !record.background) return
-    const now = Date.now()
-    if (now - record.lastProgressAt < SUBAGENT_PROGRESS_THROTTLE_MS) return
-    record.lastProgressAt = now
-    const description = stringField(frame, 'description')
-    const base = summarizeToolCall(record.name, record.input)
-    this.emitSubagentCall(record, 'running', {
-      summary: description !== undefined ? truncate(`${base} · ${description}`, 200) : base,
-    })
-  }
-
-  private handleTaskUpdated(frame: Record<string, unknown>): void {
-    const record = this.findSubagent(frame)
-    if (record === undefined) return
-    const patch = isObject(frame['patch']) ? frame['patch'] : {}
-    if (patch['is_backgrounded'] === true && !record.background) {
-      record.background = true
-      if (!record.done) this.emitSubagentCall(record, 'running')
-    }
-    const status = stringField(patch, 'status')
-    if (status !== undefined) record.lastStatus = status
-  }
-
-  /** 后台任务（子代理与后台命令等）的权威结束信号；前台任务以 tool_result 为准，忽略其通知。 */
-  private handleTaskNotification(frame: Record<string, unknown>): void {
-    const record = this.findSubagent(frame)
-    if (record === undefined || record.done || !record.background) return
-    const status = frame['status']
-    const summary = stringField(frame, 'summary')
-    const outputFile = stringField(frame, 'output_file') ?? record.outputFile
-    if (outputFile !== undefined) record.outputFile = outputFile
-    const usage = isObject(frame['usage']) ? frame['usage'] : {}
-    const durationMs = nonNegativeInt(usage['duration_ms']) ?? elapsedMs(record.startedAt)
-    const fileTail = !record.isAgent && outputFile !== undefined ? readTaskOutputTail(outputFile) : undefined
-    const resolvedOutput =
-      fileTail !== undefined && fileTail.length > 0 ? this.redact(fileTail) : summary
-    if (status === 'completed') {
-      this.finishSubagent(record, 'succeeded', {
-        ...(resolvedOutput !== undefined ? { output: resolvedOutput } : {}),
-        durationMs,
-      })
-      return
-    }
-    const stoppedLabel = record.isAgent ? '子代理已停止' : '后台任务已停止'
-    const failedFallback = record.isAgent ? '子代理执行失败' : '后台任务执行失败'
-    this.finishSubagent(record, 'failed', {
-      output: status === 'stopped' ? stoppedLabel : resolvedOutput ?? failedFallback,
-      durationMs,
-    })
-  }
-
-  /** 对账：登记过的后台任务从列表里消失且迟迟没有通知，按已结束收尾。 */
-  private handleBackgroundTasksChanged(value: unknown): void {
-    if (!Array.isArray(value)) return
-    const ids = new Set<string>()
-    for (const task of value) {
-      if (!isObject(task)) continue
-      const id = stringField(task, 'task_id')
-      if (id !== undefined) ids.add(id)
-    }
-    this.backgroundTaskIds = ids
-    for (const record of this.subagents.values()) {
-      if (record.done || record.agentId === undefined) continue
-      if (ids.has(record.agentId)) {
-        record.seenInTasks = true
-        if (record.reconcileTimer !== undefined) {
-          clearTimeout(record.reconcileTimer)
-          record.reconcileTimer = undefined
-        }
-        continue
-      }
-      if (!record.background || !record.seenInTasks || record.reconcileTimer !== undefined) continue
-      record.reconcileTimer = setTimeout(() => {
-        record.reconcileTimer = undefined
-        if (record.done || this.closed || this.exitedSent) return
-        const fileTail =
-          !record.isAgent && record.outputFile !== undefined
-            ? readTaskOutputTail(record.outputFile)
-            : undefined
-        if (record.lastStatus === 'completed') {
-          this.finishSubagent(record, 'succeeded', {
-            ...(fileTail !== undefined && fileTail.length > 0 ? { output: this.redact(fileTail) } : {}),
-            durationMs: elapsedMs(record.startedAt),
-          })
-        } else {
-          const stoppedText = record.isAgent ? '子代理已停止' : '后台任务已停止'
-          const missingText = record.isAgent
-            ? '后台子代理已结束（未收到完成通知）'
-            : '后台任务已结束（未收到完成通知）'
-          this.finishSubagent(record, 'failed', {
-            output:
-              record.lastStatus === 'killed'
-                ? stoppedText
-                : fileTail !== undefined && fileTail.length > 0
-                  ? this.redact(fileTail)
-                  : missingText,
-            durationMs: elapsedMs(record.startedAt),
-          })
-        }
-      }, SUBAGENT_RECONCILE_DELAY_MS)
-      record.reconcileTimer.unref?.()
-    }
-  }
-
-  private ensureSubagent(
-    toolUseId: string,
-    frame?: Record<string, unknown>,
-    taskType?: string,
-  ): SubagentRecord {
-    const existing = this.subagents.get(toolUseId)
-    if (existing !== undefined) {
-      if (taskType !== undefined && existing.taskType === 'unknown') {
-        existing.taskType = taskType
-        existing.isAgent = taskType === 'local_agent'
-      }
-      return existing
-    }
-    const knownName = this.toolNames.get(toolUseId)
-    const resolvedType =
-      taskType ??
-      (knownName === 'Agent' || knownName === 'Task'
-        ? 'local_agent'
-        : knownName === 'Bash'
-          ? 'local_bash'
-          : 'unknown')
-    const isAgent = resolvedType === 'local_agent' || knownName === 'Agent' || knownName === 'Task'
-    const fallbackName = isAgent ? 'Agent' : resolvedType === 'local_bash' ? 'Bash' : resolvedType
-    const knownInput = this.toolInputs.get(toolUseId)
-    let input: Record<string, unknown>
-    if (isObject(knownInput)) {
-      input = knownInput
-    } else {
-      input = {}
-      const description = frame !== undefined ? stringField(frame, 'description') : undefined
-      const subagentType = frame !== undefined ? stringField(frame, 'subagent_type') : undefined
-      if (description !== undefined) {
-        if (resolvedType === 'local_bash') input['command'] = description
-        else input['description'] = description
-      }
-      if (subagentType !== undefined) input['subagent_type'] = subagentType
-    }
-    const parentId = this.toolParents.get(toolUseId)
-    const record: SubagentRecord = {
-      toolUseId,
-      taskType: resolvedType,
-      isAgent,
-      background: false,
-      done: false,
-      name: knownName ?? fallbackName,
-      input,
-      ...(parentId !== undefined ? { parentId } : {}),
-      startedAt: this.toolStartedAt.get(toolUseId) ?? Date.now(),
-      seenInTasks: false,
-      lastProgressAt: 0,
-    }
-    this.subagents.set(toolUseId, record)
-    return record
-  }
-
-  private bindSubagent(record: SubagentRecord, agentId: string): void {
-    if (record.agentId === undefined) {
-      record.agentId = agentId
-      this.subagentByAgentId.set(agentId, record.toolUseId)
-      // 实测 background_tasks_changed 先于 task_started 到达。
-      if (this.backgroundTaskIds.has(agentId)) record.seenInTasks = true
-    }
-    if (record.isAgent && record.childRef === undefined && this.sessionId !== undefined) {
-      const childRef = `${this.sessionId}:${record.agentId}`
-      if (CLAUDE_CHILD_REF_RE.test(childRef)) record.childRef = childRef
-    }
-  }
-
-  private findSubagent(frame: Record<string, unknown>): SubagentRecord | undefined {
-    const agentId = stringField(frame, 'task_id')
-    const byAgent = agentId !== undefined ? this.subagentByAgentId.get(agentId) : undefined
-    if (byAgent !== undefined) return this.subagents.get(byAgent)
-    return undefined
-  }
-
-  private hasRunningBackgroundSubagents(): boolean {
-    for (const record of this.subagents.values()) {
-      if (record.background && !record.done) return true
-    }
-    return false
-  }
-
-  private emitSubagentCall(
-    record: SubagentRecord,
-    status: ChatToolStatus,
-    extra: { summary?: string; output?: string; durationMs?: number } = {},
-  ): void {
-    const described = describeTool(record.name, record.input)
-    this.emit({
-      type: 'tool_call',
-      id: record.toolUseId,
-      name: record.name,
-      status,
-      summary: extra.summary ?? summarizeToolCall(record.name, record.input),
-      input: stringifyTruncated(record.input),
-      ...(extra.output !== undefined && extra.output.length > 0 ? { output: extra.output } : {}),
-      ...(described.kind !== undefined ? { kind: described.kind } : {}),
-      ...(described.detail !== undefined ? { detail: described.detail } : {}),
-      ...(record.parentId !== undefined ? { parentId: record.parentId } : {}),
-      ...(record.childRef !== undefined ? { childRef: record.childRef } : {}),
-      ...(extra.durationMs !== undefined ? { durationMs: extra.durationMs } : {}),
-    })
-  }
-
-  private finishSubagent(
-    record: SubagentRecord,
-    status: 'succeeded' | 'failed',
-    extra: { output?: string; durationMs?: number },
-  ): void {
-    if (record.done) return
-    record.done = true
-    if (record.reconcileTimer !== undefined) {
-      clearTimeout(record.reconcileTimer)
-      record.reconcileTimer = undefined
-    }
-    this.emitSubagentCall(record, status, extra)
-  }
-
-  /** 进程退出 / 关闭：仍在运行的子代理与后台任务不会再有通知，按失败收尾。 */
-  private failRunningSubagents(agentMessage: string, taskMessage: string = agentMessage): void {
-    for (const record of this.subagents.values()) {
-      if (record.done) continue
-      if (!record.isAgent && !record.background) continue
-      this.finishSubagent(record, 'failed', {
-        output: record.isAgent ? agentMessage : taskMessage,
-        durationMs: elapsedMs(record.startedAt),
-      })
-    }
-  }
-
   private noteSession(value: unknown): void {
     if (typeof value !== 'string' || value.length === 0) return
     if (value === this.sessionId) return
@@ -1380,109 +777,17 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.emit({ type: 'engine_session', resumeId: value })
   }
 
-  private handleStreamEvent(event: unknown): void {
-    if (!isObject(event)) return
-    const eventType = event['type']
-    if (eventType === 'content_block_start') {
-      this.startThinkingBlock(event)
-      return
-    }
-    if (eventType === 'content_block_stop') {
-      this.stopThinkingBlock(event['index'])
-      return
-    }
-    if (eventType === 'message_stop') {
-      this.flushThinkingBlocks()
-      return
-    }
-    if (eventType !== 'content_block_delta') return
-    const delta = event['delta']
-    if (!isObject(delta)) return
-    const deltaType = delta['type']
-    if (deltaType === 'text_delta') {
-      const text = delta['text']
-      if (typeof text === 'string' && text.length > 0) this.emit({ type: 'text_delta', text })
-      return
-    }
-    if (deltaType === 'thinking_delta') {
-      // 真实帧（2.1.330）正文在 delta.thinking；text 仅兼容旧的假形状/旧版本。
-      const thinking = typeof delta['thinking'] === 'string' ? delta['thinking'] : delta['text']
-      if (typeof thinking === 'string' && thinking.length > 0) {
-        const block = this.ensureThinkingBlock(event['index'])
-        this.emit({ type: 'reasoning_delta', text: thinking, blockId: block.id })
-      }
-      return
-    }
-    // signature_delta 等只补充块元数据，不产生正文增量。
-  }
-
-  private startThinkingBlock(event: Record<string, unknown>): void {
-    const block = event['content_block']
-    if (!isObject(block) || block['type'] !== 'thinking') return
-    const index = blockIndex(event['index'])
-    if (index === undefined) return
-    if (!this.thinkingBlocks.has(index)) {
-      this.thinkingBlocks.set(index, this.newThinkingBlock())
-    }
-  }
-
-  private ensureThinkingBlock(index: unknown): ThinkingBlock {
-    const key = blockIndex(index) ?? -1
-    let block = this.thinkingBlocks.get(key)
-    if (block === undefined) {
-      block = this.newThinkingBlock()
-      this.thinkingBlocks.set(key, block)
-    }
-    return block
-  }
-
-  private stopThinkingBlock(index: unknown): void {
-    const key = blockIndex(index)
-    if (key === undefined) return
-    const block = this.thinkingBlocks.get(key)
-    if (block === undefined) return
-    this.thinkingBlocks.delete(key)
-    this.emitThinkingEnd(block)
-  }
-
-  private newThinkingBlock(): ThinkingBlock {
-    this.thinkingCounter += 1
-    return { id: `think-${this.thinkingCounter}`, startedAt: Date.now() }
-  }
-
-  private emitThinkingEnd(block: ThinkingBlock): void {
-    this.emit({
-      type: 'reasoning_end',
-      blockId: block.id,
-      durationMs: elapsedMs(block.startedAt),
-    })
-  }
-
-  /** 消息结束/退出时兜底关闭所有未收到 content_block_stop 的思考块。 */
-  private flushThinkingBlocks(): void {
-    const blocks = [...this.thinkingBlocks.values()]
-    this.thinkingBlocks.clear()
-    for (const block of blocks) this.emitThinkingEnd(block)
-  }
-
   private handleSystemInit(frame: Record<string, unknown>): void {
-    this.setTerminalCommands(frame['terminal_slash_commands'])
+    this.catalogStore.setTerminalCommands(frame['terminal_slash_commands'])
     const slashCommands = stringArray(frame['slash_commands'])
-    if (slashCommands.length > 0) this.mergeCommandNames(slashCommands)
-    this.applyModel(frame['model'])
+    if (slashCommands.length > 0) this.catalogStore.mergeCommandNames(slashCommands)
+    this.catalogStore.applyModel(frame['model'])
     const capabilities = stringArray(frame['capabilities'])
-    // V5/V12：只有锁定版本声明该能力时才公布 queueCancel。
-    this.queueCancelSupported = capabilities.includes('interrupt_cancel_queued_v1')
+    this.catalogStore.queueCancelSupported = capabilities.includes('interrupt_cancel_queued_v1')
     const skills = stringArray(frame['skills'])
-    if (skills.length > 0) this.setSkillNames(skills)
-    this.mergeAgentNames(stringArray(frame['agents']))
-    this.emitCatalog()
-  }
-
-  private handleCommandsChanged(frame: Record<string, unknown>): void {
-    const commands = frame['commands']
-    if (Array.isArray(commands)) this.setRichCommands(commands)
-    this.emitCatalog()
+    if (skills.length > 0) this.catalogStore.setSkillNames(skills)
+    this.catalogStore.mergeAgentNames(stringArray(frame['agents']))
+    this.catalogStore.emitCatalog()
   }
 
   private handleStatusFrame(status: unknown, metadata: unknown): void {
@@ -1523,387 +828,6 @@ class ClaudeEngineAdapter implements EngineAdapter {
     })
   }
 
-  private handleAssistant(frame: Record<string, unknown>): void {
-    const frameUuid = stringField(frame, 'uuid')
-    if (frameUuid !== undefined) this.lastMessageUuid = frameUuid
-    const message = frame['message']
-    if (!isObject(message)) return
-    if (frameUuid === undefined) {
-      const msgId = stringField(message, 'id')
-      if (msgId !== undefined) this.lastMessageUuid = msgId
-    }
-    const content = message['content']
-    if (!Array.isArray(content)) return
-    const parentId = parentToolUseId(frame)
-    for (const block of content) {
-      if (!isObject(block) || block['type'] !== 'tool_use') continue
-      const id = block['id']
-      const name = block['name']
-      if (typeof id !== 'string' || typeof name !== 'string') continue
-      const input = isObject(block['input']) ? block['input'] : {}
-      this.toolNames.set(id, name)
-      this.toolInputs.set(id, input)
-      this.toolStartedAt.set(id, Date.now())
-      if (parentId !== undefined) this.toolParents.set(id, parentId)
-      if (name === 'Write' || name === 'Edit') {
-        const filePath = stringField(input, 'file_path')
-        if (filePath !== undefined && isPlanFileInConfig(filePath, this.configDir)) {
-          this.turnWrittenPlanPath = filePath
-        }
-      }
-      const described = describeTool(name, input)
-      this.emit({
-        type: 'tool_call',
-        id,
-        name,
-        status: 'started',
-        summary: summarizeToolCall(name, input),
-        input: stringifyTruncated(input),
-        ...(described.kind !== undefined ? { kind: described.kind } : {}),
-        ...(described.detail !== undefined ? { detail: described.detail } : {}),
-        ...(parentId !== undefined ? { parentId } : {}),
-      })
-      if (name === 'TodoWrite') this.applyTodo(input)
-    }
-  }
-
-  private handleToolResults(frame: Record<string, unknown>): void {
-    const frameUuid = stringField(frame, 'uuid')
-    if (frameUuid !== undefined && frame['isReplay'] !== true) {
-      this.lastMessageUuid = frameUuid
-    }
-    const message = frame['message']
-    if (!isObject(message)) return
-    const content = message['content']
-    if (!Array.isArray(content)) return
-    const frameParent = parentToolUseId(frame)
-    const toolUseResult = isObject(frame['tool_use_result']) ? frame['tool_use_result'] : undefined
-    for (const block of content) {
-      if (!isObject(block) || block['type'] !== 'tool_result') continue
-      const toolUseId = block['tool_use_id']
-      if (typeof toolUseId !== 'string') continue
-      const name = this.toolNames.get(toolUseId) ?? 'tool'
-      const input = this.toolInputs.get(toolUseId)
-      const parentId = this.toolParents.get(toolUseId) ?? frameParent
-      const startedAt = this.toolStartedAt.get(toolUseId)
-      const failed = block['is_error'] === true
-      const subagent = this.subagents.get(toolUseId)
-      const isAsyncLaunch =
-        !failed &&
-        ((toolUseResult !== undefined &&
-          (toolUseResult['status'] === 'async_launched' ||
-            typeof toolUseResult['backgroundTaskId'] === 'string' ||
-            toolUseResult['backgrounded'] === true ||
-            toolUseResult['isAsync'] === true)) ||
-          (subagent !== undefined && subagent.background && !subagent.done))
-      if (isAsyncLaunch) {
-        // 后台任务（子代理、后台 Bash 等）：tool_result 只表示「已启动/已转后台」，卡片保持 running，等 task_notification 收尾。
-        this.handleAsyncLaunched(toolUseId, toolUseResult ?? {})
-        continue
-      }
-      if (subagent !== undefined) {
-        subagent.done = true
-        if (subagent.reconcileTimer !== undefined) {
-          clearTimeout(subagent.reconcileTimer)
-          subagent.reconcileTimer = undefined
-        }
-      }
-      const childRef = subagent?.childRef
-      const status: ChatToolStatus = failed ? 'failed' : 'succeeded'
-      const output = contentToText(block['content'])
-      const described =
-        input !== undefined && isObject(input) ? describeTool(name, input) : {}
-      const durationMs = startedAt !== undefined ? elapsedMs(startedAt) : undefined
-      this.emit({
-        type: 'tool_call',
-        id: toolUseId,
-        name,
-        status,
-        summary:
-          input !== undefined && isObject(input)
-            ? summarizeToolCall(name, input)
-            : summarizeToolResult(name, failed),
-        // 完整输出交给 host；超过内联阈值时 host 会存 blob 并只留预览。
-        ...(output.length > 0 ? { output } : {}),
-        ...(described.kind !== undefined ? { kind: described.kind } : {}),
-        ...(described.detail !== undefined ? { detail: described.detail } : {}),
-        ...(parentId !== undefined ? { parentId } : {}),
-        ...(childRef !== undefined ? { childRef } : {}),
-        ...(durationMs !== undefined ? { durationMs } : {}),
-      })
-      if (!failed) {
-        const diff = computeFileDiff(name, input)
-        if (diff !== undefined) this.emit({ type: 'file_diff', ...diff })
-      }
-      this.toolNames.delete(toolUseId)
-      this.toolInputs.delete(toolUseId)
-      this.toolParents.delete(toolUseId)
-      this.toolStartedAt.delete(toolUseId)
-    }
-  }
-
-  private handleAsyncLaunched(toolUseId: string, result: Record<string, unknown>): void {
-    const record = this.ensureSubagent(toolUseId)
-    this.toolNames.delete(toolUseId)
-    this.toolInputs.delete(toolUseId)
-    this.toolParents.delete(toolUseId)
-    this.toolStartedAt.delete(toolUseId)
-    // 极快结束的后台任务可能已先收到通知：不再退回 running。
-    if (record.done) return
-    record.background = true
-    const taskId =
-      stringField(result, 'agentId') ??
-      stringField(result, 'backgroundTaskId') ??
-      stringField(result, 'taskId')
-    if (taskId !== undefined) this.bindSubagent(record, taskId)
-    const outputFile = stringField(result, 'outputFile') ?? stringField(result, 'output_file')
-    if (outputFile !== undefined) record.outputFile = outputFile
-    this.emitSubagentCall(record, 'running')
-  }
-
-  private applyTodo(input: Record<string, unknown>): void {
-    const todos = input['todos']
-    if (!Array.isArray(todos)) return
-    const items: ChatTodoItem[] = []
-    for (const raw of todos.slice(0, 200)) {
-      if (!isObject(raw)) continue
-      const text = stringField(raw, 'content') ?? stringField(raw, 'text')
-      if (text === undefined) continue
-      items.push({
-        text: text.slice(0, 4_000),
-        status: todoStatus(raw['status']),
-      })
-    }
-    if (items.length > 0) this.emit({ type: 'todo', items })
-  }
-
-  private handleControlRequest(frame: Record<string, unknown>): void {
-    const requestId = frame['request_id']
-    const request = frame['request']
-    if (typeof requestId !== 'string' || !isObject(request)) return
-    if (request['subtype'] !== 'can_use_tool') return
-
-    const tool = typeof request['tool_name'] === 'string' ? request['tool_name'] : 'unknown'
-    const input = isObject(request['input']) ? request['input'] : {}
-    const suggestions = Array.isArray(request['permission_suggestions'])
-      ? request['permission_suggestions']
-      : []
-    const toolUseId = typeof request['tool_use_id'] === 'string' ? request['tool_use_id'] : undefined
-    // 2.1.330 的 can_use_tool 请求字段：为 true 时连 session 规则都不能写（会写出比本次更宽
-    // 的整工具允许规则），因此本次不提供「本对话都允许」。
-    const suppressAlwaysAllow = request['suppress_always_allow_rule'] === true
-    // TODO(P3)：default_to_no 要求默认焦点落在拒绝；当前 approval_req 协议无法表达默认焦点，
-    // 先记录需求，后续协议版本再补。
-
-    if (this.sessionAllowed.has(approvalKey(tool, input))) {
-      this.writeControlResponse(requestId, {
-        behavior: 'allow',
-        updatedInput: input,
-        ...(toolUseId !== undefined ? { toolUseID: toolUseId } : {}),
-      })
-      return
-    }
-
-    if (tool === 'AskUserQuestion') {
-      this.handleAskUserQuestion(requestId, input, toolUseId)
-      return
-    }
-
-    const pending: PendingApproval = {
-      requestId,
-      tool,
-      input,
-      suggestions,
-      toolUseID: toolUseId,
-      suppressAlwaysAllow,
-    }
-    if (tool === 'ExitPlanMode') {
-      this.pendingApprovals.set(requestId, pending)
-      const plan = this.buildPlanApproval(input)
-      if (plan !== null) {
-        this.emit({
-          type: 'approval',
-          nativeRef: requestId,
-          kind: 'plan',
-          tool,
-          summary: '审阅实现计划',
-          ...(plan.path !== undefined ? { target: plan.path } : {}),
-          choices: ['once', 'reject'],
-          plan,
-        })
-        return
-      }
-      // V4/V12：input:{} 或计划路径归属不明时，退回普通权限卡。
-      this.emitApproval(pending)
-      return
-    }
-
-    if (tool === 'Edit' || tool === 'Write') {
-      // V4：提案需要读底稿并算哈希，异步完成；pending 先登记，取消时不会漏发。
-      this.pendingApprovals.set(requestId, pending)
-      void this.handleEditApproval(pending).catch(error => {
-        this.emit({ type: 'error', kind: 'internal', message: this.redact(errorMessage(error)) })
-      })
-      return
-    }
-
-    this.pendingApprovals.set(requestId, pending)
-    this.emitApproval(pending)
-  }
-
-  private emitApproval(pending: PendingApproval, proposal?: AdapterApprovalProposal): void {
-    const description = describeApproval(pending.tool, pending.input)
-    this.emit({
-      type: 'approval',
-      nativeRef: pending.requestId,
-      kind: proposal !== undefined ? 'edit' : description.kind,
-      tool: pending.tool,
-      summary: description.summary,
-      ...(description.target !== undefined ? { target: description.target } : {}),
-      ...(description.command !== undefined ? { command: description.command } : {}),
-      choices: pending.suppressAlwaysAllow ? ['once', 'reject'] : ['once', 'session', 'reject'],
-      ...(proposal !== undefined ? { proposal } : {}),
-    })
-  }
-
-  private async handleEditApproval(pending: PendingApproval): Promise<void> {
-    let proposal: AdapterApprovalProposal | null = null
-    try {
-      proposal = await this.buildApprovalProposal(pending.tool, pending.input, false)
-    } catch {
-      proposal = null
-    }
-    // 等待读盘期间原生请求可能已被取消。
-    if (!this.pendingApprovals.has(pending.requestId)) return
-    this.emitApproval(pending, proposal ?? undefined)
-  }
-
-  /**
-   * V4 AskUserQuestion：用问题文本作原生 key；问题文本重复或选项值含 `", "` 时无法
-   * 无歧义编码，直接拒绝工具并写 notice。
-   */
-  private handleAskUserQuestion(
-    nativeRef: string,
-    input: Record<string, unknown>,
-    toolUseId: string | undefined,
-  ): void {
-    const built = buildClaudeQuestions(input['questions'])
-    if ('error' in built) {
-      try {
-        this.writeControlResponse(nativeRef, {
-          behavior: 'deny',
-          message: `问题格式无法安全编码：${built.error}`,
-          ...(toolUseId !== undefined ? { toolUseID: toolUseId } : {}),
-        })
-      } catch {
-        // 进程已退出：由 exited 路径收尾。
-      }
-      this.emit({
-        type: 'notice',
-        level: 'warn',
-        code: 'question_unsupported',
-        message: `问题格式无法安全编码，已拒绝工具：${built.error}`,
-      })
-      return
-    }
-    this.pendingQuestions.set(nativeRef, {
-      requestId: nativeRef,
-      input,
-      toolUseID: toolUseId,
-      questions: built.questions,
-      questionTexts: built.questionTexts,
-    })
-    this.emit({
-      type: 'question',
-      nativeRef,
-      ownerRef: this.sessionId ?? this.chatId ?? 'claude-session',
-      questions: built.questions,
-    })
-  }
-
-  /**
-   * V4/V12 ExitPlanMode 计划归属校验：
-   * - `input.plan` 必须是非空字符串（`input:{}` 时返回 null，退回普通权限卡）；
-   * - 若带 `planFilePath`（或 `file_path`），必须位于本对话 `<configDir>/plans/` 下或与本轮写入的计划文件一致。
-   */
-  private buildPlanApproval(input: Record<string, unknown>): AdapterApprovalPlan | null {
-    const text = stringField(input, 'plan')
-    if (text === undefined || text.trim().length === 0) return null
-    const rawPath = stringField(input, 'planFilePath') ?? stringField(input, 'file_path')
-    if (rawPath !== undefined) {
-      const underConfigPlans = isPlanFileInConfig(rawPath, this.configDir)
-      const matchesTurnWrite =
-        this.turnWrittenPlanPath !== undefined &&
-        resolveUserPath(rawPath, this.cwd) === resolveUserPath(this.turnWrittenPlanPath, this.cwd)
-      if (!underConfigPlans && !matchesTurnWrite) {
-        return null
-      }
-    }
-    const path = rawPath ?? this.turnWrittenPlanPath
-    return {
-      text,
-      ...(path !== undefined ? { path } : {}),
-      editable: true,
-    }
-  }
-
-  /** 计算 Edit/Write 提案；`strict` 用于 repropose（Edit 的 old_string 必须仍匹配）。 */
-  private async buildApprovalProposal(
-    tool: string,
-    input: Record<string, unknown>,
-    strict: boolean,
-  ): Promise<AdapterApprovalProposal | null> {
-    if (tool !== 'Edit' && tool !== 'Write') return null
-    const rawPath = stringField(input, 'file_path')
-    if (rawPath === undefined) return null
-    let oldText: string
-    let newText: string
-    if (tool === 'Edit') {
-      if (typeof input['old_string'] !== 'string' || typeof input['new_string'] !== 'string') {
-        return null
-      }
-      oldText = input['old_string']
-      newText = input['new_string']
-    } else {
-      if (typeof input['content'] !== 'string') return null
-      newText = input['content']
-      oldText = ''
-    }
-
-    const resolvedPath = resolveUserPath(rawPath, this.cwd)
-    let baseBytes: Buffer | undefined
-    try {
-      baseBytes = await readFile(resolvedPath)
-    } catch (error) {
-      if (!(isNodeError(error) && error.code === 'ENOENT')) return null
-      baseBytes = undefined
-    }
-    // Edit 只能作用于已存在的文件；底稿缺失时退回普通审批。
-    if (tool === 'Edit' && baseBytes === undefined) return null
-    const baseText = baseBytes?.toString('utf8') ?? ''
-    if (tool === 'Write') oldText = baseText
-    if (strict && tool === 'Edit' && !baseText.includes(oldText)) return null
-
-    const diff = buildUnifiedDiff(rawPath, baseBytes === undefined ? null : oldText, newText, {
-      maxPatchChars: 256 * 1024,
-      oldIsNewFile: false,
-    })
-    const { added, removed, patch } = diff
-    return {
-      path: rawPath,
-      tool,
-      added,
-      removed,
-      patch,
-      preview: patch.slice(0, TOOL_DETAIL_TEXT_LIMIT),
-      baseState: baseBytes !== undefined ? 'present' : 'absent',
-      ...(baseBytes !== undefined ? { baseHash: sha256Hex(baseBytes) } : {}),
-      // V12：Edit 有原生陈旧写保护；Write 由 host allow 前重比底稿。
-      editable: true,
-    }
-  }
-
-  /** V5：只从 `command_lifecycle{command_uuid}` 推进队列状态与轮次边界。 */
   private handleCommandLifecycle(frame: Record<string, unknown>): void {
     const uuid = frame['command_uuid']
     const state = frame['state']
@@ -1924,7 +848,6 @@ class ClaudeEngineAdapter implements EngineAdapter {
         this.emitQueue()
       }
       if (record.turnId === undefined) {
-        // 立即发送（interrupt）可能与上一轮重叠：上一轮尚未收到 result 时按中断收尾。
         if (this.activeTurn !== null) {
           this.finishTurn(this.activeTurn, 'interrupted', 'user_interrupt')
         }
@@ -2012,7 +935,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
         state: record.state,
         version: 1,
         actions:
-          record.state === 'queued' && this.queueCancelSupported ? ['cancel'] : [],
+          record.state === 'queued' && this.catalogStore.queueCancelSupported ? ['cancel'] : [],
       })
     }
     this.emit({ type: 'queue', items: items.slice(-64) })
@@ -2062,21 +985,17 @@ class ClaudeEngineAdapter implements EngineAdapter {
     }
     const payload = isObject(response['response']) ? response['response'] : {}
     if (kind === 'initialize') {
-      this.applyInitialize(payload)
+      const commands = payload['commands']
+      if (Array.isArray(commands)) this.catalogStore.setRichCommands(commands)
+      const agents = payload['agents']
+      if (Array.isArray(agents)) this.catalogStore.mergeAgentObjects(agents)
+      this.catalogStore.emitCatalog()
+      this.requestMcpStatus()
       return
     }
     if (kind === 'mcp_status') {
-      if (this.applyMcpStatus(payload)) this.emitCatalog()
+      if (this.catalogStore.applyMcpStatus(payload)) this.catalogStore.emitCatalog()
     }
-  }
-
-  private applyInitialize(payload: Record<string, unknown>): void {
-    const commands = payload['commands']
-    if (Array.isArray(commands)) this.setRichCommands(commands)
-    const agents = payload['agents']
-    if (Array.isArray(agents)) this.mergeAgentObjects(agents)
-    this.emitCatalog()
-    this.requestMcpStatus()
   }
 
   private requestMcpStatus(): void {
@@ -2088,7 +1007,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
         this.writeControlRequest({ subtype: 'mcp_status' }),
       )
     } catch {
-      // 进程已退出：catalog 保持在 initialize 收集到的部分，不影响对话。
+      // 进程已退出。
     }
   }
 
@@ -2096,18 +1015,15 @@ class ClaudeEngineAdapter implements EngineAdapter {
     if (this.closed || this.exitedSent || this.child === null) return undefined
     let requestId: string
     try {
-      requestId = this.writeControlRequest({
-        subtype: 'get_context_usage',
-        detail: 'summary',
-      })
+      requestId = this.writeControlRequest({ subtype: 'get_context_usage', detail: 'summary' })
     } catch {
       return undefined
     }
     this.controlRequests.set(requestId, 'get_context_usage')
     const payload = await this.awaitControlResponse(requestId, this.contextUsageTimeoutMs)
     if (payload === undefined) return undefined
-    this.applyModel(payload['model'])
-    this.enrichSkills(payload['skills'])
+    this.catalogStore.applyModel(payload['model'])
+    this.catalogStore.enrichSkills(payload['skills'])
     const usedTokens = nonNegativeInt(payload['totalTokens'])
     if (usedTokens === undefined) return undefined
     const limitTokens = positiveInt(payload['maxTokens'])
@@ -2154,13 +1070,12 @@ class ClaudeEngineAdapter implements EngineAdapter {
     if (rawText !== undefined && rawText.length > 0) {
       this.emit({ type: 'assistant_message', text: rawText })
     }
-    this.flushThinkingBlocks()
+    this.stream.flushThinkingBlocks()
 
     const turn = this.activeTurn
     const interrupted = this.interruptRequested
-    // 轮末取一次上下文用量；失败/超时只降级为单轮用量，不打断本轮结束。
     const context = await this.fetchContextUsage()
-    const usage = this.buildUsageState(frame, context)
+    const usage = this.stream.buildUsageState(frame, context)
     if (usage !== undefined) this.emit({ type: 'usage', ...usage })
 
     this.activeTurn = null
@@ -2180,232 +1095,6 @@ class ClaudeEngineAdapter implements EngineAdapter {
     })
   }
 
-  private buildUsageState(
-    frame: Record<string, unknown>,
-    context: ChatUsageState['context'] | undefined,
-  ): ChatUsageState | undefined {
-    const rawUsage = isObject(frame['usage']) ? frame['usage'] : undefined
-    let turn: ChatUsageState['turn'] | undefined
-    if (rawUsage !== undefined) {
-      const inputTokens = nonNegativeInt(rawUsage['input_tokens'])
-      const outputTokens = nonNegativeInt(rawUsage['output_tokens'])
-      const thinking = thinkingTokens(rawUsage)
-      const cacheReadTokens = nonNegativeInt(rawUsage['cache_read_input_tokens'])
-      const cacheWrite = cacheWriteTokens(rawUsage)
-      turn = {
-        ...(inputTokens !== undefined ? { inputTokens } : {}),
-        ...(outputTokens !== undefined ? { outputTokens } : {}),
-        ...(thinking !== undefined ? { thinkingTokens: thinking } : {}),
-        ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
-        ...(cacheWrite !== undefined ? { cacheWriteTokens: cacheWrite } : {}),
-      }
-      if (Object.keys(turn).length === 0) turn = undefined
-    }
-    const total =
-      turn === undefined
-        ? undefined
-        : sumTokens([
-            turn.inputTokens,
-            turn.outputTokens,
-            turn.cacheReadTokens,
-            turn.cacheWriteTokens,
-          ])
-    const costUsd = nonNegativeNumber(frame['total_cost_usd'])
-    const state: ChatUsageState = {
-      ...(turn !== undefined
-        ? { turn: { ...turn, ...(total !== undefined ? { totalTokens: total } : {}) } }
-        : {}),
-      ...(context !== undefined ? { context } : {}),
-      ...(costUsd !== undefined ? { costUsd } : {}),
-      ...(this.currentModel !== undefined ? { model: this.currentModel } : {}),
-    }
-    return Object.keys(state).length > 0 ? state : undefined
-  }
-
-  // -------------------------------------------------------------------------
-  // chat.v3 目录（V6/V8）
-  // -------------------------------------------------------------------------
-
-  private buildCatalog(): AdapterCatalog {
-    const skills: ChatCatalogSkill[] = this.skillNames
-      .map(name => {
-        const command = this.commandEntries.get(name)
-        const source = this.skillSources.get(name)
-        return {
-          name: name.slice(0, 128),
-          ...(command?.description !== undefined
-            ? { description: command.description.slice(0, 2_000) }
-            : {}),
-          ...(source !== undefined ? { source } : {}),
-        }
-      })
-      .slice(0, 256)
-    const skillNames = new Set(skills.map(skill => skill.name))
-    const commands: ChatCatalogCommand[] = []
-    for (const entry of this.commandEntries.values()) {
-      if (this.terminalCommands.has(entry.name.toLowerCase())) continue
-      commands.push({
-        name: entry.name.slice(0, 128),
-        ...(entry.description !== undefined
-          ? { description: entry.description.slice(0, 2_000) }
-          : {}),
-        ...(entry.argumentHint !== undefined ? { args: entry.argumentHint.slice(0, 2_000) } : {}),
-        ...(entry.builtin === true
-          ? { source: 'builtin' as const }
-          : skillNames.has(entry.name)
-            ? { source: 'skill' as const }
-            : {}),
-      })
-    }
-    return {
-      features: this.queueCancelSupported
-        ? [...CLAUDE_CATALOG_FEATURES, 'queueCancel' as const]
-        : [...CLAUDE_CATALOG_FEATURES],
-      commands: commands.slice(0, 256),
-      ...(this.currentModel !== undefined
-        ? { current: { model: this.currentModel.slice(0, 200) } }
-        : {}),
-      agents: [...this.agentEntries.values()].slice(0, 256),
-      skills,
-      mcp: this.mcpServers.slice(0, 256),
-    }
-  }
-
-  private emitCatalog(): void {
-    const catalog = this.buildCatalog()
-    const json = JSON.stringify(catalog)
-    if (json === this.lastCatalogJson) return
-    this.lastCatalogJson = json
-    this.emit({ type: 'catalog', catalog })
-  }
-
-  private setTerminalCommands(value: unknown): void {
-    const names = stringArray(value)
-    if (names.length === 0) return
-    this.terminalCommands.clear()
-    for (const name of names) this.terminalCommands.add(name.toLowerCase())
-  }
-
-  private setRichCommands(commands: unknown[]): void {
-    this.commandEntries.clear()
-    for (const raw of commands) {
-      if (!isObject(raw)) continue
-      const name = stringField(raw, 'name')
-      if (name === undefined) continue
-      this.commandEntries.set(name, {
-        name,
-        ...(stringField(raw, 'description') !== undefined
-          ? { description: stringField(raw, 'description')! }
-          : {}),
-        ...(stringField(raw, 'argumentHint') !== undefined
-          ? { argumentHint: stringField(raw, 'argumentHint')! }
-          : {}),
-        ...(raw['builtin'] === true ? { builtin: true } : {}),
-      })
-    }
-  }
-
-  private mergeCommandNames(names: string[]): void {
-    for (const name of names) {
-      if (name.length === 0 || this.commandEntries.has(name)) continue
-      this.commandEntries.set(name, { name })
-    }
-  }
-
-  private setSkillNames(names: string[]): void {
-    const next: string[] = []
-    const seen = new Set<string>()
-    for (const name of names) {
-      if (name.length === 0 || seen.has(name)) continue
-      seen.add(name)
-      next.push(name)
-    }
-    this.skillNames = next
-  }
-
-  private mergeAgentObjects(agents: unknown[]): void {
-    for (const raw of agents) {
-      if (!isObject(raw)) continue
-      const name = stringField(raw, 'name')
-      if (name === undefined) continue
-      this.agentEntries.set(name, {
-        name: name.slice(0, 128),
-        ...(stringField(raw, 'description') !== undefined
-          ? { description: stringField(raw, 'description')!.slice(0, 2_000) }
-          : {}),
-      })
-    }
-  }
-
-  private mergeAgentNames(names: string[]): void {
-    for (const name of names) {
-      if (name.length === 0 || this.agentEntries.has(name)) continue
-      this.agentEntries.set(name, { name: name.slice(0, 128) })
-    }
-  }
-
-  private applyModel(value: unknown): void {
-    if (typeof value !== 'string' || value.length === 0 || value === '*') return
-    const model = value.slice(0, 200)
-    if (model === this.currentModel) return
-    this.currentModel = model
-    this.emit({ type: 'model_changed', model })
-  }
-
-  private enrichSkills(value: unknown): void {
-    if (!isObject(value) || !Array.isArray(value['skillFrontmatter'])) return
-    let changed = false
-    for (const raw of value['skillFrontmatter']) {
-      if (!isObject(raw)) continue
-      const name = stringField(raw, 'name')
-      if (name === undefined) continue
-      const rawSource = stringField(raw, 'source')
-      if (rawSource === undefined) continue
-      const source: ChatCatalogSkill['source'] = rawSource === 'built-in' ? 'global' : 'device'
-      if (this.skillSources.get(name) === source) continue
-      this.skillSources.set(name, source)
-      changed = true
-    }
-    if (changed) this.emitCatalog()
-  }
-
-  /** 返回 MCP 列表是否变化。needs-auth 不公布：映射为 failed 并说明不支持 OAuth。 */
-  private applyMcpStatus(payload: Record<string, unknown>): boolean {
-    const rows = payload['mcpServers']
-    if (!Array.isArray(rows)) return false
-    const next: ChatCatalogMcp[] = []
-    for (const raw of rows) {
-      if (!isObject(raw)) continue
-      const name = stringField(raw, 'name')
-      if (name === undefined) continue
-      const rawStatus = raw['status']
-      const state = mcpState(rawStatus)
-      if (state === undefined) continue
-      const tools = mcpToolCount(raw)
-      const rawError = stringField(raw, 'error')
-      const error =
-        rawStatus === 'needs-auth'
-          ? `不支持 OAuth 认证${rawError !== undefined ? `：${rawError}` : ''}`
-          : rawError
-      next.push({
-        name: name.slice(0, 128),
-        state,
-        ...(tools !== undefined ? { tools } : {}),
-        ...(error !== undefined ? { error: error.slice(0, 4_000) } : {}),
-      })
-    }
-    const json = JSON.stringify(next)
-    if (json === JSON.stringify(this.mcpServers)) return false
-    this.mcpServers = next
-    return true
-  }
-
-  // -------------------------------------------------------------------------
-  // 写 stdio
-  // -------------------------------------------------------------------------
-
-  private readonly controlRequests = new Map<string, string>()
-
   private registerControlRequest(kind: string, requestId: string): void {
     this.controlRequests.set(requestId, kind)
   }
@@ -2420,10 +1109,6 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.writeJson(controlResponseFrame(requestId, response))
   }
 
-  /**
-   * 等待 stdin 写入回调的控制响应。回调报错即「确定未发出」，由调用方恢复 pending；
-   * stdin 已关闭或进程已退出同样按未发出处理。
-   */
   private writeControlResponseAwait(
     requestId: string,
     response: Record<string, unknown>,
@@ -2452,19 +1137,10 @@ class ClaudeEngineAdapter implements EngineAdapter {
     })
   }
 
-  // -------------------------------------------------------------------------
-  // 杂项
-  // -------------------------------------------------------------------------
-
-  private readonly onAbort = (): void => {
-    void this.close()
-  }
-
   private async loadMcpServers(runtime: EngineRuntime): Promise<Record<string, unknown> | undefined> {
-    const file = join(runtime.configDir, 'mcp.json')
     let raw: string
     try {
-      raw = await readFile(file, 'utf8')
+      raw = await readFile(join(runtime.configDir, 'mcp.json'), 'utf8')
     } catch (error) {
       if (isNodeError(error) && error.code === 'ENOENT') return undefined
       throw error
@@ -2473,16 +1149,11 @@ class ClaudeEngineAdapter implements EngineAdapter {
     try {
       parsed = JSON.parse(raw)
     } catch {
-      this.emit({
-        type: 'error',
-        kind: 'internal',
-        message: `MCP 配置不是合法 JSON：${file}`,
-      })
       return undefined
     }
     if (!isObject(parsed) || !isObject(parsed['mcpServers'])) return undefined
-    const substituted = substituteEnv(parsed['mcpServers'], runtime.env)
-    return isObject(substituted) ? substituted : undefined
+    const expanded = substituteEnv(parsed['mcpServers'], runtime.env)
+    return isObject(expanded) && Object.keys(expanded).length > 0 ? expanded : undefined
   }
 
   private emit(event: AdapterEvent): void {
@@ -2506,5 +1177,9 @@ class ClaudeEngineAdapter implements EngineAdapter {
     } catch {
       // 进程已退出。
     }
+  }
+
+  private readonly onAbort = (): void => {
+    void this.close()
   }
 }
