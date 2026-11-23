@@ -1,0 +1,495 @@
+import { z } from 'zod'
+import { nonEmptyStringSchema, timestampSchema } from '../common.js'
+import { MAX_AGENT_INLINE_CONTENT_BYTES, MAX_EFFECTIVE_INSTRUCTIONS } from '../constants.js'
+import { MANAGED_ENGINES, type ManagedEngine } from '../engines.js'
+import {
+  agentConfigSchema,
+  agentTextSchema,
+  agentTextSize,
+  effectiveSystemEnginesSchema,
+  engineCompat,
+  engineUseMapSchema,
+  instructionsObjectSchema,
+  mcpServerSchema,
+  modelServiceSchema,
+  skillSchema,
+  subagentSchema,
+  utf8ByteLength,
+  type AgentConfig,
+  type AgentConfigItemKind,
+  type AgentText,
+  type DeviceOverride,
+  type EffectiveSystemEngines,
+  type EngineUse,
+  type EngineUseMap,
+  type Instructions,
+  type McpServer,
+  type ModelService,
+  type SecretRef,
+  type Skill,
+  type Subagent,
+  type SystemEngineSetting,
+  type SystemEnginesConfig,
+} from './model.js'
+
+// ---------------------------------------------------------------------------
+// 有效配置（resolveAgentConfig 输出；broker 按引擎转换成原生格式）
+// ---------------------------------------------------------------------------
+
+/** 有效配置的指令：设备追加若无法与内联正文直接拼接，则以 deviceAppend 保留（broker 拉 blob 后合并）。 */
+export const effectiveInstructionsSchema = instructionsObjectSchema
+  .extend({ deviceAppend: agentTextSchema.optional() })
+  .strict()
+
+const effectiveAgentConfigObjectSchema = z
+  .object({
+    rev: z.number().int().nonnegative(),
+    updatedAt: timestampSchema,
+    deviceId: nonEmptyStringSchema.max(128),
+    /** 设备级模型服务；设备覆盖为 off 时为 null。 */
+    model: modelServiceSchema.nullable(),
+    instructions: effectiveInstructionsSchema,
+    engines: engineUseMapSchema,
+    /** 三个引擎共用一份条目；每条目用 engines 标志表示生效引擎。 */
+    skills: z.array(skillSchema),
+    mcp: z.array(mcpServerSchema),
+    agents: z.array(subagentSchema),
+    /** engines.v2：系统引擎开关（已按设备解析）；未协商的 broker 投影掉，缺省 = 启用。 */
+    systemEngines: effectiveSystemEnginesSchema.optional(),
+  })
+  .strict()
+
+export const effectiveAgentConfigSchema = effectiveAgentConfigObjectSchema
+
+export type EffectiveAgentConfig = z.infer<typeof effectiveAgentConfigSchema>
+
+const ITEM_FIELD_KEYS: Record<AgentConfigItemKind, readonly string[]> = {
+  skill: ['name', 'description', 'body', 'files', 'engines'],
+  mcp: ['name', 'transport', 'startupTimeoutSec', 'toolTimeoutSec', 'engines'],
+  agent: [
+    'name',
+    'description',
+    'prompt',
+    'model',
+    'modelByEngine',
+    'tools',
+    'engines',
+  ],
+}
+
+function mergeEngineModelMap(
+  base: Record<string, string | undefined> | undefined,
+  patch: Record<string, string | undefined> | undefined,
+): Record<string, string | undefined> | undefined {
+  if (patch === undefined) return base
+  return { ...(base ?? {}), ...patch }
+}
+
+function mergeEngineUseMap(base: EngineUseMap, patch: unknown): EngineUseMap {
+  if (patch === undefined || patch === null || typeof patch !== 'object') return base
+  const merged = { ...base } as Record<string, EngineUse>
+  for (const engine of MANAGED_ENGINES) {
+    const value = (patch as Record<string, unknown>)[engine]
+    if (value === undefined || value === null || typeof value !== 'object') continue
+    merged[engine] = { ...merged[engine], ...(value as EngineUse) }
+  }
+  return merged as EngineUseMap
+}
+
+/**
+ * 字段级合并。只复制白名单字段；与全局值按引擎键合并 modelByEngine / defaultModels / engines，
+ * 未知键（可能误放明文）不会进入有效配置。
+ */
+function mergeItemFields<T extends Skill | McpServer | Subagent>(
+  kind: AgentConfigItemKind,
+  item: T,
+  fields: Record<string, unknown>,
+): T {
+  const allowed = ITEM_FIELD_KEYS[kind]
+  const copy = { ...item } as unknown as Record<string, unknown>
+  for (const [key, value] of Object.entries(fields)) {
+    if (!allowed.includes(key)) continue
+    if (key === 'engines') {
+      copy.engines = mergeEngineUseMap((item as { engines: EngineUseMap }).engines, value)
+      continue
+    }
+    if (key === 'modelByEngine' || key === 'defaultModels') {
+      copy[key] = mergeEngineModelMap(
+        (item as unknown as Record<string, Record<string, string | undefined> | undefined>)[key],
+        value as Record<string, string | undefined> | undefined,
+      )
+      continue
+    }
+    copy[key] = value
+  }
+  return copy as T
+}
+
+function mergeModelFields(
+  model: ModelService,
+  fields: Record<string, unknown>,
+): ModelService {
+  const copy = { ...model } as unknown as Record<string, unknown>
+  for (const [key, value] of Object.entries(fields)) {
+    if (key === 'defaultModels') {
+      copy.defaultModels = mergeEngineModelMap(
+        model.defaultModels as Record<string, string | undefined>,
+        value as Record<string, string | undefined> | undefined,
+      )
+      continue
+    }
+    if (key === 'name' || key === 'baseUrl' || key === 'keySecret') copy[key] = value
+  }
+  return copy as unknown as ModelService
+}
+
+interface ResolvedItem<T> {
+  item: T
+  fields?: Record<string, unknown>
+}
+
+function resolveItemList<T extends Skill | McpServer | Subagent>(
+  kind: AgentConfigItemKind,
+  items: readonly T[],
+  deviceId: string,
+  overrides: Record<string, DeviceOverride>,
+): ResolvedItem<T>[] {
+  const resolved: ResolvedItem<T>[] = []
+  for (const item of items) {
+    if (item.onlyDevice !== undefined && item.onlyDevice !== deviceId) continue
+    const override = overrides[`${kind}:${item.id}`]
+    if (override?.mode === 'off') continue
+    if (override?.mode === 'custom' && override.fields !== undefined) {
+      resolved.push({ item, fields: override.fields })
+    } else {
+      resolved.push({ item })
+    }
+  }
+  return resolved
+}
+
+/**
+ * 固定顺序：通用值 → 设备字段 patch → 引擎专属值（modelByEngine 按引擎键合并）
+ * → enabled / confirmed（设备级 engines 设置生效）→ 兼容裁决。
+ * 输出保持输入数组顺序，确保同一输入产生同一结果。
+ */
+function resolveEffectiveItems<T extends Skill | McpServer | Subagent>(
+  kind: AgentConfigItemKind,
+  resolved: readonly ResolvedItem<T>[],
+  globalEngines: EngineUseMap,
+): T[] {
+  const items: T[] = []
+  for (const entry of resolved) {
+    const merged =
+      entry.fields === undefined ? entry.item : mergeItemFields(kind, entry.item, entry.fields)
+    const engines = { ...merged.engines } as Record<string, EngineUse>
+    let anyEnabled = false
+    for (const engine of MANAGED_ENGINES) {
+      const compat = engineCompat(kind, merged, engine)
+      const enabled =
+        globalEngines[engine].enabled &&
+        merged.engines[engine].enabled &&
+        compat.level !== 'off' &&
+        !(compat.level === 'confirm' && merged.engines[engine].confirmed !== true)
+      if (enabled) anyEnabled = true
+      engines[engine] = {
+        enabled,
+        ...(merged.engines[engine].confirmed !== undefined
+          ? { confirmed: merged.engines[engine].confirmed }
+          : {}),
+      }
+    }
+    if (!anyEnabled) continue
+    const effective = { ...merged, engines: engines as EngineUseMap } as T
+    if (kind === 'agent') {
+      const agent = effective as Subagent
+      if (agent.modelByEngine !== undefined) {
+        // 保留 modelByEngine 供 broker 按引擎取值；model 仍是通用值。
+      }
+    }
+    items.push(effective)
+  }
+  return items
+}
+
+const INSTRUCTIONS_JOIN = '\n\n'
+
+function joinInlineInstructions(base: string, extra: string): string {
+  return [base, extra].filter(part => part.length > 0).join(INSTRUCTIONS_JOIN)
+}
+
+interface ResolvedInstructions {
+  text: AgentText
+  byEngine?: Instructions['byEngine']
+  deviceAppend?: AgentText
+}
+
+function resolveInstructions(
+  config: AgentConfig,
+  override: DeviceOverride | undefined,
+): ResolvedInstructions {
+  if (override?.mode === 'off') return { text: '' }
+  if (override?.mode !== 'custom' || override.fields === undefined) {
+    return { text: config.instructions.text, byEngine: config.instructions.byEngine }
+  }
+  const fields = override.fields
+  const text = (fields.text as AgentText | undefined) ?? ''
+  const operation = fields.operation === 'replace' ? 'replace' : 'append'
+  if (operation === 'replace') {
+    return { text, byEngine: config.instructions.byEngine }
+  }
+  if (typeof config.instructions.text === 'string' && typeof text === 'string') {
+    const joined = joinInlineInstructions(config.instructions.text, text)
+    // 拼接后仍在内联限额内才内联；否则保留 deviceAppend，由 broker 拉 blob 后合并。
+    if (utf8ByteLength(joined) <= MAX_AGENT_INLINE_CONTENT_BYTES) {
+      return { text: joined, byEngine: config.instructions.byEngine }
+    }
+  }
+  // 至少一侧是 blob 或拼接后超限：保留全局正文，由 effective.deviceAppend 指示追加内容。
+  return {
+    text: config.instructions.text,
+    byEngine: config.instructions.byEngine,
+    deviceAppend: text,
+  }
+}
+
+/**
+ * 解析设备的有效 Agent 配置。
+ *
+ * - inherit 继承全局；custom 做字段级合并；off 剔除。
+ * - onlyDevice 条目不出现在其他设备上。
+ * - 兼容为 off 的项把对应引擎置为 enabled:false；confirm 未确认同理。
+ * - 输出只含 SecretRef，不读取、不生成任何明文密钥；条目只保留一份，用 engines 标志区分。
+ */
+export function resolveAgentConfig(config: AgentConfig, deviceId: string): EffectiveAgentConfig {
+  const overrides = config.deviceOverrides[deviceId] ?? {}
+
+  const modelOverride = overrides.model
+  let model: ModelService | null = config.model
+  if (modelOverride?.mode === 'off') model = null
+  else if (modelOverride?.mode === 'custom' && modelOverride.fields !== undefined) {
+    model = mergeModelFields(config.model, modelOverride.fields)
+  }
+
+  const instructions = resolveInstructions(config, overrides.instructions)
+
+  const skills = resolveItemList('skill', config.skills, deviceId, overrides)
+  const mcp = resolveItemList('mcp', config.mcp, deviceId, overrides)
+  const agents = resolveItemList('agent', config.agents, deviceId, overrides)
+  const systemEngines = resolveEffectiveSystemEngines(config, deviceId)
+
+  return {
+    rev: config.rev,
+    updatedAt: config.updatedAt,
+    deviceId,
+    model,
+    instructions,
+    engines: config.engines,
+    skills: resolveEffectiveItems('skill', skills, config.engines),
+    mcp: resolveEffectiveItems('mcp', mcp, config.engines),
+    agents: resolveEffectiveItems('agent', agents, config.engines),
+    ...(systemEngines === undefined ? {} : { systemEngines }),
+  }
+}
+
+/**
+ * 系统引擎在某设备上是否启用（A3）：设备覆盖 → 全局 enabled → 缺省启用。
+ */
+export function resolveSystemEngineEnabled(
+  config: Pick<AgentConfig, 'systemEngines'>,
+  engine: SystemEngineKey,
+  deviceId: string,
+): boolean {
+  const setting = config.systemEngines?.[engine]
+  if (setting === undefined) return true
+  return setting.devices?.[deviceId]?.enabled ?? setting.enabled
+}
+
+type SystemEngineKey = keyof SystemEnginesConfig
+
+/**
+ * 有效配置的 systemEngines：只有存储里写过对应引擎才输出（缺省 = 启用，省略不改变语义，
+ * 也让未写过 systemEngines 的配置保持旧的有效配置形状）。
+ */
+function resolveEffectiveSystemEngines(
+  config: AgentConfig,
+  deviceId: string,
+): EffectiveSystemEngines | undefined {
+  if (config.systemEngines?.agy === undefined) return undefined
+  return { agy: { enabled: resolveSystemEngineEnabled(config, 'agy', deviceId) } }
+}
+
+/** 有效配置下系统引擎是否启用；缺省 = 启用（A3/A5）。 */
+export function isSystemEngineEnabled(
+  config: Pick<EffectiveAgentConfig, 'systemEngines'>,
+  engine: SystemEngineKey,
+): boolean {
+  return config.systemEngines?.[engine]?.enabled ?? true
+}
+
+/**
+ * agy 的 MCP 集合（A3，派生而非单独存储）：有效配置里对任一托管引擎启用的条目，
+ * 且 `engineCompat(mcp, agy)` 不为 off（SSE → `agy.mcp.sse-unsupported`）。保持输入顺序。
+ */
+export function resolveAgyMcpServers(config: Pick<EffectiveAgentConfig, 'mcp'>): McpServer[] {
+  return config.mcp.filter(
+    item =>
+      MANAGED_ENGINES.some(engine => item.engines[engine].enabled) &&
+      engineCompat('mcp', item, 'agy').level !== 'off',
+  )
+}
+
+/**
+ * 投影掉模型目录（agentConfig.v2 未协商的对端）。
+ * 默认模型 `defaultModels` 不受影响；返回新对象，不修改输入。
+ */
+export function projectModelServiceWithoutModels(model: ModelService): ModelService {
+  if (model.models === undefined) return model
+  const { models: _models, ...rest } = model
+  return rest
+}
+
+/** 未协商 agentConfig.v2 的 Web GET：配置里去掉 models。 */
+export function projectAgentConfigWithoutModels(config: AgentConfig): AgentConfig {
+  if (config.model.models === undefined) return config
+  return { ...config, model: projectModelServiceWithoutModels(config.model) }
+}
+
+/** 未协商 agentConfig.v2 的 broker：下发的有效配置去掉 models。 */
+export function projectEffectiveAgentConfigWithoutModels(
+  config: EffectiveAgentConfig,
+): EffectiveAgentConfig {
+  if (config.model === null || config.model.models === undefined) return config
+  return { ...config, model: projectModelServiceWithoutModels(config.model) }
+}
+
+/** 未协商 engines.v2 的 Web GET：配置里去掉顶层 systemEngines（A3）。 */
+export function projectAgentConfigWithoutSystemEngines(config: AgentConfig): AgentConfig {
+  if (config.systemEngines === undefined) return config
+  const { systemEngines: _systemEngines, ...rest } = config
+  return rest
+}
+
+/** 未协商 engines.v2 的 broker：apply 的有效配置去掉 systemEngines（A3/A4）。 */
+export function projectEffectiveAgentConfigWithoutSystemEngines(
+  config: EffectiveAgentConfig,
+): EffectiveAgentConfig {
+  if (config.systemEngines === undefined) return config
+  const { systemEngines: _systemEngines, ...rest } = config
+  return rest
+}
+
+/**
+ * 删掉 systemEngines 里已不存在的设备键（A3）。`knownDeviceIds` 为 gateway 当前设备集合；
+ * devices 变空时去掉该字段。返回新对象，不修改输入。
+ */
+export function pruneSystemEngineDevices(
+  systemEngines: SystemEnginesConfig,
+  knownDeviceIds: Iterable<string>,
+): SystemEnginesConfig {
+  const known = new Set(knownDeviceIds)
+  const result: SystemEnginesConfig = {}
+  for (const [engine, setting] of Object.entries(systemEngines) as [
+    SystemEngineKey,
+    SystemEngineSetting | undefined,
+  ][]) {
+    if (setting === undefined) continue
+    if (setting.devices === undefined) {
+      result[engine] = { ...setting }
+      continue
+    }
+    const devices = Object.fromEntries(
+      Object.entries(setting.devices).filter(([deviceId]) => known.has(deviceId)),
+    )
+    const { devices: _devices, ...rest } = setting
+    result[engine] = Object.keys(devices).length > 0 ? { ...rest, devices } : rest
+  }
+  return result
+}
+
+/**
+ * 未协商 engines.v2 的 Web PUT（A3）：旧页面不认识 systemEngines，gateway 从磁盘配置保留，
+ * 并删掉已不存在的设备键。磁盘上没有时保持缺省（不写入）。返回新对象，不修改输入。
+ */
+export function preserveSystemEnginesOnLegacyPut(
+  incoming: AgentConfig,
+  stored: Pick<AgentConfig, 'systemEngines'>,
+  knownDeviceIds: Iterable<string>,
+): AgentConfig {
+  const { systemEngines: _dropped, ...rest } = incoming
+  if (stored.systemEngines === undefined) return rest
+  return { ...rest, systemEngines: pruneSystemEngineDevices(stored.systemEngines, knownDeviceIds) }
+}
+
+
+function effectiveInstructionBytes(
+  config: AgentConfig,
+  effective: EffectiveAgentConfig,
+  engine: ManagedEngine,
+): number {
+  const parts: AgentText[] = [effective.instructions.text]
+  if (effective.instructions.deviceAppend !== undefined) {
+    parts.push(effective.instructions.deviceAppend)
+  }
+  const append = effective.instructions.byEngine?.[engine]?.append
+  if (append !== undefined) parts.push(append)
+  const nonEmpty = parts.filter(part =>
+    typeof part === 'string' ? part.length > 0 : part.size > 0,
+  )
+  const separators = Math.max(0, nonEmpty.length - 1) * INSTRUCTIONS_JOIN.length
+  return nonEmpty.reduce((sum, part) => sum + agentTextSize(part), separators)
+}
+
+export interface AgentConfigValidationError {
+  path: string
+  message: string
+}
+
+export type AgentConfigValidationResult =
+  | { ok: true }
+  | { ok: false; errors: AgentConfigValidationError[] }
+
+/**
+ * gateway 写库前的总校验：解析全局配置与每台有覆盖的设备，再用最终 schema 校验输出，
+ * 并检查单引擎合并指令 ≤ MAX_EFFECTIVE_INSTRUCTIONS。返回结构化错误（不抛异常）。
+ */
+export function validateAgentConfig(value: unknown): AgentConfigValidationResult {
+  const parsed = agentConfigSchema.safeParse(value)
+  if (!parsed.success) {
+    return {
+      ok: false,
+      errors: parsed.error.issues.map(issue => ({
+        path: issue.path.join('.'),
+        message: issue.message,
+      })),
+    }
+  }
+  const config = parsed.data
+  const errors: AgentConfigValidationError[] = []
+  const deviceIds = ['__global__', ...Object.keys(config.deviceOverrides)]
+  for (const deviceId of deviceIds) {
+    const effective = resolveAgentConfig(config, deviceId)
+    const checked = effectiveAgentConfigSchema.safeParse(effective)
+    if (!checked.success) {
+      for (const issue of checked.error.issues) {
+        errors.push({
+          path: `devices.${deviceId}.${issue.path.join('.')}`,
+          message: issue.message,
+        })
+      }
+      continue
+    }
+    // agy 只用全局正文（A3），合并长度不超过任何托管引擎，只需检查托管引擎。
+    for (const engine of MANAGED_ENGINES) {
+      const bytes = effectiveInstructionBytes(config, effective, engine)
+      if (bytes > MAX_EFFECTIVE_INSTRUCTIONS) {
+        errors.push({
+          path: `devices.${deviceId}.instructions.${engine}`,
+          message: `effective instructions exceed ${MAX_EFFECTIVE_INSTRUCTIONS} bytes`,
+        })
+      }
+    }
+  }
+  return errors.length === 0 ? { ok: true } : { ok: false, errors }
+}
+
