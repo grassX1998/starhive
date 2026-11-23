@@ -34,6 +34,7 @@ import {
   formatCodexQuestionResponse,
   isRecord,
   modeSettings,
+  parseCodexPlanUpdate,
   parseCodexReviewTarget,
   parseCodexSkillsList,
   referencesModelCatalog,
@@ -563,6 +564,11 @@ class CodexEngineAdapter implements EngineAdapter {
       case 'turn/completed':
         this.onTurnCompleted(record)
         return
+      case 'turn/plan/updated': {
+        const items = parseCodexPlanUpdate(record)
+        if (items !== null) this.queue.push({ type: 'todo', items })
+        return
+      }
       case 'serverRequest/resolved':
         this.onServerRequestResolved(record)
         return

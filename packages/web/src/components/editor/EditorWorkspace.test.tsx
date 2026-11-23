@@ -328,4 +328,63 @@ describe('EditorWorkspace 编辑闭环', () => {
     fireEvent.click(agentTab)
     expect(container.querySelector('.ed-side')).not.toBeNull()
   })
+
+  it('Agent 状态面板支持展示 exit_plan_mode 计划与 Artifact 文档并一键打开或定位', async () => {
+    const fake = makeConnection()
+    const onFocusTool = vi.fn()
+    render(
+      <EditorWorkspace
+        {...makeProps()}
+        connection={fake.connection}
+        agentRuntime={{
+          deviceId: 'd-1',
+          chatId: 'chat-1',
+          title: 'Agent 配置中心 v2',
+          engine: 'agy',
+          mode: 'bypassPermissions',
+          turnState: 'idle',
+          pendingApprovals: [],
+          pendingQuestionsCount: 0,
+          latestPlan: {
+            toolId: 'plan-1',
+            title: 'Stage 1 Plan: Agent 配置中心 v2',
+            steps: ['Step 1: 设计文档', 'Step 2: Demo 截图'],
+            status: 'succeeded',
+          },
+          planArtifacts: [
+            {
+              path: '/home/u/.gemini/brain/conv-1/agent_center_v2_design.md',
+              name: 'agent_center_v2_design.md',
+              summary: '架构与原型方案',
+              awaitingFeedback: true,
+              toolId: 'doc-1',
+            },
+          ],
+          subagents: [],
+          bgTasks: [],
+          runningSubagents: 0,
+          runningBgTasks: 0,
+        }}
+        onFocusTool={onFocusTool}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Agent 运行状态' }))
+    expect(screen.getByText('Stage 1 Plan: Agent 配置中心 v2')).toBeInTheDocument()
+    expect(screen.getByText('Step 1: 设计文档')).toBeInTheDocument()
+    expect(screen.getByText('agent_center_v2_design.md')).toBeInTheDocument()
+    expect(screen.getByText('待确认')).toBeInTheDocument()
+    expect(screen.queryByText('当前对话暂无计划步骤')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '定位' }))
+    expect(onFocusTool).toHaveBeenCalledWith('plan-1')
+
+    fireEvent.click(screen.getByRole('button', { name: '打开' }))
+    await waitFor(() =>
+      expect(fake.raw.statFile).toHaveBeenCalledWith(
+        'd-1',
+        '/home/u/.gemini/brain/conv-1/agent_center_v2_design.md',
+      ),
+    )
+  })
 })

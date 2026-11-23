@@ -8,6 +8,7 @@ import type {
   ChatCatalogSkill,
   ChatMode,
   ChatQuestion,
+  ChatTodoItem,
   ChatToolStatus,
 } from '@starhive/protocol'
 
@@ -23,7 +24,7 @@ export const SECRET_MIN_LENGTH = 8
 export const STDERR_TAIL_CHARS = 4_096
 export const SUMMARY_LIMIT = 200
 
-export const CODEX_FEATURES = ['commands', 'skills', 'compact', 'question'] as const
+export const CODEX_FEATURES = ['commands', 'skills', 'compact', 'question', 'todo'] as const
 export const USER_INPUT_REQUEST = 'item/tool/requestUserInput'
 
 export interface CodexPendingQuestion {
@@ -442,6 +443,33 @@ export function buildCodexApproval(
     }
   }
   return null
+}
+
+/** 解析 Codex `turn/plan/updated` 通知的 plan 列表为标准 ChatTodoItem[]。 */
+export function parseCodexPlanUpdate(params: Record<string, unknown>): ChatTodoItem[] | null {
+  if (!Array.isArray(params.plan)) return null
+  const items: ChatTodoItem[] = []
+  for (const entry of params.plan) {
+    if (!isRecord(entry)) continue
+    const rawText =
+      typeof entry.step === 'string'
+        ? entry.step
+        : typeof entry.text === 'string'
+          ? entry.text
+          : ''
+    const trimmed = rawText.trim()
+    if (trimmed.length === 0) continue
+    const rawStatus = typeof entry.status === 'string' ? entry.status : ''
+    const status: ChatTodoItem['status'] =
+      rawStatus === 'completed'
+        ? 'completed'
+        : rawStatus === 'inProgress' || rawStatus === 'in_progress'
+          ? 'in_progress'
+          : 'pending'
+    items.push({ text: truncate(trimmed, 2000), status })
+    if (items.length >= 200) break
+  }
+  return items
 }
 
 export function extractErrorMessage(params: Record<string, unknown>): string | undefined {

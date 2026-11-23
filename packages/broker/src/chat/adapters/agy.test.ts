@@ -126,6 +126,33 @@ rl.on('line', function (line) {
       process.stderr.write('crash ' + secret + '\n')
       process.exit(3)
     }
+    if (text.indexOf('plan-steps') >= 0) {
+      update({
+        sessionUpdate: 'plan',
+        entries: [
+          { id: 'p1', content: '检查现状', status: 'completed' },
+          { content: '实现修复', status: 'inProgress' },
+          { title: '运行验证', status: 'unknown' },
+        ],
+      })
+      tool('tool_call', 'call_plan_1', {
+        name: 'exit_plan_mode',
+        kind: 'other',
+        status: 'in_progress',
+        title: 'Run exit_plan_mode',
+        rawInput: { plan: '# 修复计划\n\n## Step 1: 修改\n' },
+      })
+      tool('tool_call_update', 'call_plan_1', {
+        name: 'exit_plan_mode',
+        kind: 'other',
+        status: 'completed',
+        title: 'Run exit_plan_mode',
+        rawInput: { plan: '# 修复计划\n\n## Step 1: 修改\n' },
+      })
+      chunk('agent_message_chunk', 'plan ready')
+      endTurn(message.id)
+      return
+    }
     if (text.indexOf('ask-q') >= 0) {
       tool('tool_call', 'call_ask_1', {
         name: 'ask_question',
@@ -346,7 +373,7 @@ describe('agy 引擎适配器', () => {
     expect(events[0]).toEqual({ type: 'engine_session', resumeId: 'ses-1' })
     const catalog = findEvent(events, 'catalog')?.catalog
     expect(catalog).toEqual({
-      features: ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel', 'commands', 'question'],
+      features: ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel', 'commands', 'question', 'todo'],
       models: [
         { id: 'm-high', label: 'M (High)' },
         { id: 'm-low', label: 'M (Low)' },
@@ -843,6 +870,30 @@ describe('agy 引擎适配器', () => {
     await cursor.until('turn_finished')
     const prompts = paramsOf(await readMessages(context), 'session/prompt')
     expect(prompts[1]?.prompt).toEqual([{ type: 'text', text: '方案一：聚焦阈值' }])
+  })
+
+  it('session/update plan 转为 todo 事件，exit_plan_mode 摘要提取计划标题', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'plan-steps' })
+    const events = await cursor.until('turn_finished')
+    expect(findEvent(events, 'todo')).toEqual({
+      type: 'todo',
+      items: [
+        { id: 'p1', text: '检查现状', status: 'completed' },
+        { text: '实现修复', status: 'in_progress' },
+        { text: '运行验证', status: 'pending' },
+      ],
+    })
+    const exitPlanCalls = filterEvents(events, 'tool_call').filter(item => item.id === 'call_plan_1')
+    expect(exitPlanCalls.at(-1)).toMatchObject({
+      status: 'succeeded',
+      summary: '提交执行计划：修复计划',
+      kind: 'plan',
+    })
   })
 
   it('⚠ 文本分类：配额优先于登录', () => {

@@ -327,6 +327,7 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                 <div className={`ed-side-pane${files.view === 'agent' ? '' : ' hidden'}`}>
                   <AgentInspectorPanel
                     snapshot={props.agentRuntime ?? null}
+                    onOpenFile={path => openLinkedFile(path)}
                     {...(props.onOpenChildSession === undefined
                       ? {}
                       : { onOpenChildSession: props.onOpenChildSession })}

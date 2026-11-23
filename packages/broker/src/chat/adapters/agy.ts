@@ -50,6 +50,7 @@ import {
   isRecord,
   modeOf,
   nonNegativeInt,
+  parseAgyPlanEntries,
   parseAvailableCommands,
   positiveInt,
   queuePreview,
@@ -696,6 +697,11 @@ class AgyEngineAdapter implements EngineAdapter {
         if (JSON.stringify(next) === JSON.stringify(this.commands)) return
         this.commands = next
         if (this.ready) this.queue.push({ type: 'catalog', catalog: this.catalogSnapshot() })
+        return
+      }
+      case 'plan': {
+        if (!Array.isArray(update.entries)) return
+        this.queue.push({ type: 'todo', items: parseAgyPlanEntries(update.entries) })
         return
       }
       default:

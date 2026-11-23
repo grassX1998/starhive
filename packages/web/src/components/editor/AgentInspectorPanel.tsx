@@ -10,6 +10,7 @@ import { CHAT_MODE_LABELS, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
 import type { ChatApprovalState, ChatToolItem } from '../../state/chatStore'
 import { SessionStatusIcon, sessionStatusDetail, sessionStatusOf } from '../chat/SessionStatusIcon'
+import type { AgentPlanArtifact, AgentPlanSummary } from './agentPlan'
 
 export interface AgentRuntimeSnapshot {
   deviceId: string
@@ -25,6 +26,8 @@ export interface AgentRuntimeSnapshot {
   pendingApprovals: readonly ChatApprovalState[]
   pendingQuestionsCount: number
   todo?: ChatTodoState
+  latestPlan?: AgentPlanSummary
+  planArtifacts?: readonly AgentPlanArtifact[]
   subagents: readonly ChatToolItem[]
   bgTasks: readonly ChatToolItem[]
   runningSubagents: number
@@ -49,6 +52,7 @@ export interface AgentInspectorPanelProps {
   snapshot: AgentRuntimeSnapshot | null
   onOpenChildSession?: (childRef: string, title: string) => void
   onFocusTool?: (toolId: string) => void
+  onOpenFile?: (path: string) => void
 }
 
 /**
@@ -59,6 +63,7 @@ export function AgentInspectorPanel({
   snapshot,
   onOpenChildSession,
   onFocusTool,
+  onOpenFile,
 }: AgentInspectorPanelProps): ReactNode {
   if (snapshot === null) {
     return (
@@ -92,6 +97,21 @@ export function AgentInspectorPanel({
   const todoDone = todoItems.filter(item => item.status === 'completed').length
   const todoPercent = todoItems.length > 0 ? Math.round((todoDone / todoItems.length) * 100) : 0
   const pendingPlan = snapshot.pendingApprovals.find(item => item.request.kind === 'plan')
+  const latestPlan = snapshot.latestPlan
+  const planArtifacts = snapshot.planArtifacts ?? []
+  const planBadge =
+    todoItems.length > 0
+      ? `${todoDone} / ${todoItems.length}`
+      : planArtifacts.length > 0
+        ? `${planArtifacts.length} 份文档`
+        : latestPlan !== undefined && latestPlan.steps.length > 0
+          ? `${latestPlan.steps.length} 步`
+          : undefined
+  const hasAnyPlan =
+    todoItems.length > 0 ||
+    pendingPlan !== undefined ||
+    latestPlan !== undefined ||
+    planArtifacts.length > 0
 
   const runningSub = snapshot.subagents.filter(
     item => item.status === 'running' || item.status === 'started',
@@ -148,11 +168,7 @@ export function AgentInspectorPanel({
       <div className="ai-card">
         <div className="ai-card-h">
           <span>PLAN / 计划进度</span>
-          {todoItems.length > 0 ? (
-            <span>
-              {todoDone} / {todoItems.length}
-            </span>
-          ) : null}
+          {planBadge === undefined ? null : <span>{planBadge}</span>}
         </div>
         {pendingPlan === undefined ? null : (
           <div className="ai-plan-wait">
@@ -176,9 +192,85 @@ export function AgentInspectorPanel({
               ))}
             </ul>
           </>
-        ) : pendingPlan === undefined ? (
-          <div className="muted small">当前对话暂无计划步骤</div>
+        ) : latestPlan !== undefined ? (
+          <div className="ai-plan-box">
+            <div className="ai-plan-head">
+              <span className="ai-plan-title" title={latestPlan.title}>
+                {latestPlan.title}
+              </span>
+              {latestPlan.filePath !== undefined && onOpenFile !== undefined ? (
+                <button
+                  type="button"
+                  className="ai-act"
+                  onClick={() => onOpenFile(latestPlan.filePath!)}
+                >
+                  打开
+                </button>
+              ) : null}
+              {onFocusTool !== undefined ? (
+                <button
+                  type="button"
+                  className="ai-act"
+                  onClick={() => onFocusTool(latestPlan.toolId)}
+                >
+                  定位
+                </button>
+              ) : null}
+            </div>
+            {latestPlan.steps.length > 0 ? (
+              <ol className="ai-plan-steps">
+                {latestPlan.steps.map((step, idx) => (
+                  <li key={`${idx}-${step}`}>{step}</li>
+                ))}
+              </ol>
+            ) : null}
+          </div>
         ) : null}
+        {planArtifacts.length > 0 ? (
+          <>
+            {todoItems.length > 0 || latestPlan !== undefined ? (
+              <div className="ai-subh">计划 / 设计文档</div>
+            ) : null}
+            <div className="ai-list">
+              {planArtifacts.map(artifact => (
+                <div key={artifact.path} className="ai-item">
+                  <Icon name="file" />
+                  <div className="ai-item-body">
+                    <div className="ai-item-title" title={artifact.path}>
+                      {artifact.name}
+                      {artifact.awaitingFeedback ? (
+                        <span className="ai-badge warn">待确认</span>
+                      ) : null}
+                    </div>
+                    {artifact.summary === undefined ? null : (
+                      <div className="ai-item-meta" title={artifact.summary}>
+                        {artifact.summary}
+                      </div>
+                    )}
+                  </div>
+                  {onOpenFile !== undefined ? (
+                    <button
+                      type="button"
+                      className="ai-act"
+                      onClick={() => onOpenFile(artifact.path)}
+                    >
+                      打开
+                    </button>
+                  ) : onFocusTool !== undefined ? (
+                    <button
+                      type="button"
+                      className="ai-act"
+                      onClick={() => onFocusTool(artifact.toolId)}
+                    >
+                      定位
+                    </button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </>
+        ) : null}
+        {!hasAnyPlan ? <div className="muted small">当前对话暂无计划步骤</div> : null}
       </div>
 
       <div className="ai-card">

@@ -166,6 +166,22 @@ rl.on('line', function (line) {
       complete(turnId)
       return
     }
+    if (text.indexOf('plan-update') >= 0) {
+      send({
+        method: 'turn/plan/updated',
+        params: {
+          threadId,
+          turnId,
+          plan: [
+            { step: '检查协议', status: 'completed' },
+            { step: '更新适配器', status: 'inProgress' },
+            { step: '跑全量测试', status: 'pending' },
+          ],
+        },
+      })
+      complete(turnId)
+      return
+    }
     if (text.indexOf('hold') >= 0) {
       waitingTurn = turnId
       return
@@ -585,7 +601,7 @@ describe('codex 引擎适配器', () => {
     const adapter = await startAdapter(context, 'full-access')
     const cursor = eventCursor(adapter)
     const catalog = await adapter.catalog!()
-    expect(catalog.features).toEqual(['commands', 'skills', 'compact', 'question'])
+    expect(catalog.features).toEqual(['commands', 'skills', 'compact', 'question', 'todo'])
     expect(catalog.skills).toEqual([
       { name: 'refactor', description: '结构化重构代码', source: 'device' },
     ])
@@ -669,6 +685,24 @@ describe('codex 引擎适配器', () => {
     expect(reply).toEqual({
       id: 11,
       result: { answers: { axis_mode: { answers: ['分段压缩'] } } },
+    })
+  })
+
+  it('turn/plan/updated 转为 todo 事件并归一化 inProgress 状态', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access')
+    const cursor = eventCursor(adapter)
+
+    await adapter.send({ text: 'plan-update', attachments: [] })
+    const events = await cursor.until('turn_finished')
+    const todo = findEvent(events, 'todo')
+    expect(todo).toEqual({
+      type: 'todo',
+      items: [
+        { text: '检查协议', status: 'completed' },
+        { text: '更新适配器', status: 'in_progress' },
+        { text: '跑全量测试', status: 'pending' },
+      ],
     })
   })
 })
