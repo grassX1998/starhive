@@ -107,11 +107,23 @@ export type ChatDiffItem = {
   patch?: string
 }
 
+export type ChatNoticeCode =
+  | 'historyTruncated'
+  | 'draftTruncated'
+  | 'unsupportedInteraction'
+  | 'proposalFileChanged'
+  | 'turnRejected'
+  | 'turnInterrupted'
+  | 'unsupportedEvent'
+  | 'eventGap'
+
 export type ChatNoticeItem = {
   kind: 'notice'
   id: string
   tone: 'warn' | 'info' | 'error'
   text: string
+  /** 语义提示码；存在时由展示层按 CHAT_UI[code] 渲染，避免纯状态层反向依赖文案表。 */
+  code?: ChatNoticeCode
 }
 
 /** chat.v3：消息流里的上下文压缩分隔线。 */

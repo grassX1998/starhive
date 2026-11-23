@@ -327,7 +327,7 @@ describe('chatStore：chat.v3 状态', () => {
     expect(pendingProposals(state)).toHaveLength(1)
     expect(pendingQuestions(state)).toHaveLength(0)
     expect(
-      state.items.some(item => item.kind === 'notice' && item.text === CHAT_UI.unsupportedInteraction),
+      state.items.some(item => item.kind === 'notice' && item.code === 'unsupportedInteraction'),
     ).toBe(false)
   })
 
@@ -355,7 +355,7 @@ describe('chatStore：chat.v3 状态', () => {
     expect(pendingApprovals(state)).toHaveLength(0)
     expect(pendingQuestions(state)).toHaveLength(1)
     expect(
-      state.items.filter(item => item.kind === 'notice' && item.text === CHAT_UI.unsupportedInteraction),
+      state.items.filter(item => item.kind === 'notice' && item.code === 'unsupportedInteraction'),
     ).toHaveLength(0)
   })
 
@@ -399,7 +399,7 @@ describe('chatStore：chat.v3 状态', () => {
     expect(pendingQuestions(state)).toHaveLength(1)
     expect(pendingPlans(state)).toHaveLength(1)
     expect(
-      state.items.filter(item => item.kind === 'notice' && item.text === CHAT_UI.unsupportedInteraction),
+      state.items.filter(item => item.kind === 'notice' && item.code === 'unsupportedInteraction'),
     ).toHaveLength(0)
   })
 
@@ -485,7 +485,7 @@ describe('chatStore：chat.v3 状态', () => {
       note: '文件已变化',
     })
     expect(state.approvals[0]).toMatchObject({ status: 'expired', note: '文件已变化' })
-    expect(state.items.at(-1)).toMatchObject({ kind: 'notice', text: CHAT_UI.proposalFileChanged })
+    expect(state.items.at(-1)).toMatchObject({ kind: 'notice', code: 'proposalFileChanged' })
   })
 })
 
@@ -619,7 +619,7 @@ describe('chatStore：事件折叠', () => {
     expect(state.turnState).toBe('interrupted')
     expect(state.turnReason).toBe('rejected')
     expect(state.items[0]).toMatchObject({ kind: 'assistant', draft: false })
-    expect(state.items.some(item => item.kind === 'notice' && item.text === CHAT_UI.turnRejected)).toBe(true)
+    expect(state.items.some(item => item.kind === 'notice' && item.code === 'turnRejected')).toBe(true)
   })
 
   it('本地乐观用户消息会被随后同文事件转成最终态，不重复', () => {
@@ -642,19 +642,19 @@ describe('chatStore：事件折叠', () => {
     state = apply(state, 1, { type: 'gap', fromSeq: 1, toSeq: 1, reason: 'unsupported_event' })
     expect(state.gap).toBe(false)
     expect(
-      state.items.filter(item => item.kind === 'notice' && item.text === CHAT_UI.unsupportedEvent),
+      state.items.filter(item => item.kind === 'notice' && item.code === 'unsupportedEvent'),
     ).toHaveLength(1)
 
     state = apply(state, 2, { type: 'gap', fromSeq: 2, toSeq: 2, reason: 'unsupported_event' })
     expect(
-      state.items.filter(item => item.kind === 'notice' && item.text === CHAT_UI.unsupportedEvent),
+      state.items.filter(item => item.kind === 'notice' && item.code === 'unsupportedEvent'),
     ).toHaveLength(1)
     expect(state.gap).toBe(false)
 
     state = apply(state, 3, { type: 'gap', fromSeq: 3, toSeq: 4, reason: '断线' })
     expect(state.gap).toBe(true)
     expect(
-      state.items.some(item => item.kind === 'notice' && item.text === CHAT_UI.eventGap),
+      state.items.some(item => item.kind === 'notice' && item.code === 'eventGap'),
     ).toBe(true)
   })
 

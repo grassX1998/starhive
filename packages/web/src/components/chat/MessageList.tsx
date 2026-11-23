@@ -645,7 +645,7 @@ export function MessageList({
       case 'notice':
         return (
           <div className={`cnotice ${item.tone}`} role="status">
-            {item.text}
+            {item.code !== undefined ? CHAT_UI[item.code] : item.text}
           </div>
         )
       case 'compaction':
