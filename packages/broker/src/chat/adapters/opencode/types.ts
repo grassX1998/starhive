@@ -7,6 +7,8 @@ import {
 export const API_PREFIX = '/api'
 export const SERVER_USERNAME = 'opencode'
 export const READY_TIMEOUT_MS = 30_000
+/** 启用 npm 插件（oh-my-opencode-slim / opencode-dcp）时的冷启动就绪超时。 */
+export const READY_TIMEOUT_WITH_PLUGINS_MS = 90_000
 export const TERMINATE_GRACE_MS = 3_000
 export const CATALOG_REFRESH_DEBOUNCE_MS = 120
 export const SHELL_OUTPUT_POLL_MS = 250

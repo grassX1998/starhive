@@ -580,6 +580,7 @@ export function changedKeys(saved: AgentConfig, draft: AgentConfig): string[] {
   if (!equal(saved.engineAuth, draft.engineAuth)) keys.add('engineAuth')
   if (!equal(saved.engines, draft.engines)) keys.add('engines')
   if (!equal(saved.engineVersions, draft.engineVersions)) keys.add('engineVersions')
+  if (!equal(saved.opencode, draft.opencode)) keys.add('opencode')
   if (!equal(saved.instructions, draft.instructions)) keys.add('instructions')
   if (!equal(saved.systemEngines, draft.systemEngines)) keys.add('systemEngines')
   for (const kind of ['skill', 'mcp', 'agent'] as const) {
@@ -611,6 +612,7 @@ export function isEmptyConfig(config: AgentConfig): boolean {
     (config.providers === undefined || config.providers.length === 0) &&
     config.engineAuth === undefined &&
     config.engineVersions === undefined &&
+    config.opencode === undefined &&
     config.skills.length === 0 &&
     config.mcp.length === 0 &&
     config.agents.length === 0 &&

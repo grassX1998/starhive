@@ -524,6 +524,9 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       resolvedProvider.mode === 'provider'
         ? (resolvedProvider.provider?.models?.[engine] ?? config.model?.models?.[engine])
         : undefined
+    const hasPlugins =
+      engine === 'opencode' &&
+      Boolean(config.opencode?.omoSlim?.enabled || config.opencode?.dcp?.enabled)
     return {
       engine,
       version: installed.version,
@@ -534,6 +537,15 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       authMode: resolvedProvider.mode,
       ...(resolvedProvider.mode === 'provider' && resolvedProvider.providerId !== undefined
         ? { providerId: resolvedProvider.providerId }
+        : {}),
+      ...(engine === 'opencode'
+        ? {
+            sharedCacheDir: join(root, 'state', 'opencode-cache'),
+            ...(resolvedProvider.mode === 'provider' && resolvedProvider.provider?.baseUrl !== undefined
+              ? { providerBaseUrl: resolvedProvider.provider.baseUrl }
+              : {}),
+            ...(hasPlugins ? { hasPlugins: true } : {}),
+          }
         : {}),
       ...(base.model !== undefined ? { model: base.model } : {}),
       ...(models !== undefined ? { models } : {}),

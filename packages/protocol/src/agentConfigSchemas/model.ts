@@ -477,6 +477,56 @@ export const effectiveSystemEnginesSchema = z
 
 export type EffectiveSystemEngines = z.infer<typeof effectiveSystemEnginesSchema>
 
+/** oh-my-opencode-slim 单角色附加选项（skills/mcps 白名单、只读禁编辑、orchestrator 提示）。 */
+export const opencodeOmoAgentOverrideSchema = z
+  .object({
+    skills: z.array(nonEmptyStringSchema.max(128)).max(64).optional(),
+    mcps: z.array(nonEmptyStringSchema.max(128)).max(64).optional(),
+    editDeny: z.boolean().optional(),
+    orchestratorPrompt: z.string().max(4000).optional(),
+  })
+  .strict()
+
+export type OpencodeOmoAgentOverride = z.infer<typeof opencodeOmoAgentOverrideSchema>
+
+/** OpenCode oh-my-opencode-slim 插件配置。 */
+export const opencodeOmoSlimConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    version: nonEmptyStringSchema.max(64).optional(),
+    orchestratorAppend: agentTextSchema.optional(),
+    disabledAgents: z.array(nonEmptyStringSchema.max(128)).max(64).optional(),
+    orchestratorMcps: z.array(nonEmptyStringSchema.max(128)).max(64).optional(),
+    agentOverrides: z.record(nonEmptyStringSchema.max(128), opencodeOmoAgentOverrideSchema).optional(),
+  })
+  .strict()
+
+export type OpencodeOmoSlimConfig = z.infer<typeof opencodeOmoSlimConfigSchema>
+
+/** OpenCode @tarquinen/opencode-dcp 动态上下文裁剪插件配置。 */
+export const opencodeDcpConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    version: nonEmptyStringSchema.max(64).optional(),
+    allowSubAgents: z.boolean().optional(),
+    minContextLimit: z.number().int().positive().max(10_000_000).optional(),
+    maxContextLimit: z.number().int().positive().max(10_000_000).optional(),
+  })
+  .strict()
+
+export type OpencodeDcpConfig = z.infer<typeof opencodeDcpConfigSchema>
+
+/** OpenCode 引擎扩展配置（small_model、oh-my-opencode-slim、opencode-dcp）。 */
+export const opencodePluginConfigSchema = z
+  .object({
+    smallModel: nonEmptyStringSchema.max(128).optional(),
+    omoSlim: opencodeOmoSlimConfigSchema.optional(),
+    dcp: opencodeDcpConfigSchema.optional(),
+  })
+  .strict()
+
+export type OpencodePluginConfig = z.infer<typeof opencodePluginConfigSchema>
+
 const agentConfigObjectSchema = z
   .object({
     rev: z.number().int().nonnegative(),
@@ -490,10 +540,11 @@ const agentConfigObjectSchema = z
     deviceOverrides: deviceOverridesSchema,
     /** engines.v2：系统引擎开关；未协商的 Web GET 时投影掉、PUT 时从磁盘保留（A3）。 */
     systemEngines: systemEnginesConfigSchema.optional(),
-    /** agentConfig.v3：多 Provider 列表、按引擎接入方式与动态版本目标。 */
+    /** agentConfig.v3：多 Provider 列表、按引擎接入方式、动态版本目标与 OpenCode 插件配置。 */
     providers: z.array(providerConfigSchema).max(32).optional(),
     engineAuth: engineAuthMapSchema.optional(),
     engineVersions: engineVersionTargetMapSchema.optional(),
+    opencode: opencodePluginConfigSchema.optional(),
   })
   .strict()
 

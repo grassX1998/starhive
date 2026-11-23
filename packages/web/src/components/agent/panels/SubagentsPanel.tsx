@@ -15,6 +15,7 @@ import {
   ENGINES,
   fieldValue,
   isFieldOverridden,
+  isGlobalScope,
   listFor,
   nameError,
   textValue,
@@ -186,6 +187,81 @@ export function SubagentsPanel(ctx: AgentPanelContext): ReactNode {
               placeholder={AGENT_UI.agents.promptPlaceholder}
               onChange={value => setItemField(ctx, key, 'prompt', value)}
             />
+            {isGlobalScope(ctx.scope) &&
+            ctx.config.opencode?.omoSlim?.enabled === true &&
+            item.engines.opencode.enabled ? (() => {
+              const omo = ctx.config.opencode.omoSlim
+              const roleKey = name.trim() || item.id
+              const roleCfg = omo.agentOverrides?.[roleKey] ?? omo.agentOverrides?.[item.id] ?? {}
+              const splitList = (raw: string): string[] =>
+                raw
+                  .split(',')
+                  .map(s => s.trim())
+                  .filter(s => s.length > 0)
+              const patchRole = (patch: Partial<typeof roleCfg>): void => {
+                ctx.patch(draft => {
+                  const curOmo = draft.opencode?.omoSlim
+                  if (curOmo === undefined) return draft
+                  const nextMap = { ...(curOmo.agentOverrides ?? {}) }
+                  const merged = { ...(nextMap[roleKey] ?? nextMap[item.id] ?? {}), ...patch }
+                  if (merged.skills !== undefined && merged.skills.length === 0) delete merged.skills
+                  if (merged.mcps !== undefined && merged.mcps.length === 0) delete merged.mcps
+                  if (merged.editDeny !== true) delete merged.editDeny
+                  if (Object.keys(merged).length === 0) {
+                    delete nextMap[roleKey]
+                    delete nextMap[item.id]
+                  } else {
+                    if (roleKey !== item.id) delete nextMap[item.id]
+                    nextMap[roleKey] = merged
+                  }
+                  const nextOmo = { ...curOmo }
+                  if (Object.keys(nextMap).length === 0) delete nextOmo.agentOverrides
+                  else nextOmo.agentOverrides = nextMap
+                  return {
+                    ...draft,
+                    opencode: { ...(draft.opencode ?? {}), omoSlim: nextOmo },
+                  }
+                })
+              }
+              return (
+                <>
+                  <div className="sect">
+                    {AGENT_UI.agents.omoSection}
+                    <span className="grow" />
+                  </div>
+                  <FieldRow label={AGENT_UI.agents.omoSkills} hint={AGENT_UI.agents.omoSkillsHint}>
+                    <input
+                      className="inp mono"
+                      aria-label={AGENT_UI.agents.omoSkills}
+                      value={(roleCfg.skills ?? []).join(', ')}
+                      disabled={!editable}
+                      onChange={event => patchRole({ skills: splitList(event.target.value) })}
+                    />
+                  </FieldRow>
+                  <FieldRow label={AGENT_UI.agents.omoMcps} hint={AGENT_UI.agents.omoMcpsHint}>
+                    <input
+                      className="inp mono"
+                      aria-label={AGENT_UI.agents.omoMcps}
+                      value={(roleCfg.mcps ?? []).join(', ')}
+                      disabled={!editable}
+                      onChange={event => patchRole({ mcps: splitList(event.target.value) })}
+                    />
+                  </FieldRow>
+                  <FieldRow label={AGENT_UI.agents.omoEditDeny} hint={AGENT_UI.agents.omoEditDenyHint}>
+                    <SegControl
+                      value={roleCfg.editDeny === true ? 'on' : 'off'}
+                      options={[
+                        ['off', AGENT_UI.engines.autoOff],
+                        ['on', AGENT_UI.engines.autoOn],
+                      ]}
+                      disabled={!editable}
+                      label={AGENT_UI.agents.omoEditDeny}
+                      onChange={choice => patchRole({ editDeny: choice === 'on' })}
+                    />
+                  </FieldRow>
+                </>
+              )
+            })() : null}
             {deleteButton(ctx, 'agent', item)}
           </>
         )

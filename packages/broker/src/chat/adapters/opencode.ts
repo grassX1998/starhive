@@ -30,6 +30,7 @@ import { collectSecretValues } from './shared/redactor.js'
 import { OpencodeEventRouter } from './opencode/events.js'
 import {
   buildOpencodeModelRef,
+  buildOpencodeSpawnEnv,
   dataArrayOf,
   delay,
   findFreePort,
@@ -51,6 +52,7 @@ import {
   CATALOG_REFRESH_DEBOUNCE_MS,
   OpencodeStartError,
   READY_TIMEOUT_MS,
+  READY_TIMEOUT_WITH_PLUGINS_MS,
   TERMINATE_GRACE_MS,
   describe,
   responseErrorKind,
@@ -110,6 +112,8 @@ class OpencodeEngineAdapter implements EngineAdapter {
 
   private currentModel: OpencodeModelRef | null = null
   private currentAgent: string | null = null
+  /** 启用 oh-my-opencode-slim 时，默认 build 模式映射到的原生 primary agent（orchestrator 或 build）。 */
+  private buildAgentName = 'build'
   /** 运行中切换的模式：下一条消息发出前再应用。 */
   private pendingAgent: string | null = null
   private lastModelSignature: string | null = null
@@ -224,6 +228,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
       this.http.configure({ port })
       await this.spawnServer(options)
       await this.waitReady()
+      await this.detectBuildAgent()
       await this.sse.openEventStream()
       this.sessionId = await this.resolveSession(options.resumeId)
       if (options.resumeId !== undefined) {
@@ -490,22 +495,23 @@ class OpencodeEngineAdapter implements EngineAdapter {
   }
 
   async setMode(mode: ChatMode): Promise<void> {
+    const resolvedAgent = this.resolveAgentForMode(mode)
     if (this.sessionId === null) {
       this.mode = mode
-      this.currentAgent = mode
+      this.currentAgent = resolvedAgent
       return
     }
     if (this.activeTurn !== null) {
       // 运行中只记录目标 agent；下一条消息发出前再落原生切换（V6）。
       this.mode = mode
-      this.currentAgent = mode
+      this.currentAgent = resolvedAgent
       this.pendingAgent = mode
       this.scheduleCatalogRefresh()
       return
     }
     await this.applyMode(mode)
     this.mode = mode
-    this.currentAgent = mode
+    this.currentAgent = resolvedAgent
     this.pendingAgent = null
     this.scheduleCatalogRefresh()
   }
@@ -640,46 +646,18 @@ class OpencodeEngineAdapter implements EngineAdapter {
     const hostDataHome = process.env.XDG_DATA_HOME ?? join(hostHome, '.local', 'share')
     const dataDir = join(storageDir, 'data')
     await syncOpencodeSubscriptionAuth(dataDir, hostDataHome, runtime.authMode === 'subscription')
-    const proxyEnv: Record<string, string> = {}
-    if (runtime.authMode === 'subscription') {
-      for (const name of [
-        'HTTP_PROXY',
-        'HTTPS_PROXY',
-        'ALL_PROXY',
-        'http_proxy',
-        'https_proxy',
-        'all_proxy',
-      ]) {
-        const value = process.env[name]
-        if (value !== undefined && value.length > 0) proxyEnv[name] = value
-      }
+    const cacheDir = runtime.sharedCacheDir ?? join(storageDir, 'cache')
+    if (runtime.sharedCacheDir !== undefined) {
+      await mkdir(runtime.sharedCacheDir, { recursive: true, mode: 0o700 })
     }
-    const env: NodeJS.ProcessEnv = {
-      PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
-      ...(process.env.LANG !== undefined ? { LANG: process.env.LANG } : {}),
-      ...(process.env.SHELL !== undefined ? { SHELL: process.env.SHELL } : {}),
-      ...proxyEnv,
-      ...runtime.env,
-      HOME: join(tempDir, 'home'),
-      TMPDIR: join(tempDir, 'tmp'),
-      XDG_CONFIG_HOME: join(storageDir, 'config'),
-      XDG_DATA_HOME: dataDir,
-      XDG_STATE_HOME: join(storageDir, 'state'),
-      XDG_CACHE_HOME: join(storageDir, 'cache'),
-      OPENCODE_CONFIG_DIR: runtime.configDir,
-      OPENCODE_CONFIG: join(runtime.configDir, 'opencode.json'),
-      OPENCODE_DB: join(storageDir, 'state', 'opencode.db'),
-      OPENCODE_SERVER_PASSWORD: this.serverPassword,
-      OPENCODE_DISABLE_CLAUDE_CODE: '1',
-      OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: '1',
-      OPENCODE_CONFIG_PROJECT_DISABLE: '1',
-      OPENCODE_DISABLE_PROJECT_CONFIG: '1',
-      OPENCODE_DISABLE_MODELS_FETCH: '1',
-      OPENCODE_DISABLE_AUTOUPDATE: '1',
-      OPENCODE_DISABLE_FILEWATCHER: '1',
-      NO_PROXY: runtime.authMode === 'subscription' ? '127.0.0.1,localhost' : '*',
-      no_proxy: runtime.authMode === 'subscription' ? '127.0.0.1,localhost' : '*',
-    }
+    const env = buildOpencodeSpawnEnv({
+      runtime,
+      tempDir,
+      storageDir,
+      dataDir,
+      cacheDir,
+      serverPassword: this.serverPassword,
+    })
 
     const child = spawn(
       runtime.binPath,
@@ -708,7 +686,9 @@ class OpencodeEngineAdapter implements EngineAdapter {
   }
 
   private async waitReady(): Promise<void> {
-    const deadline = Date.now() + READY_TIMEOUT_MS
+    const timeoutMs =
+      this.runtime?.hasPlugins === true ? READY_TIMEOUT_WITH_PLUGINS_MS : READY_TIMEOUT_MS
+    const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
       if (this.childExited) {
         throw new Error(`OpenCode 启动失败：${this.stderrTail.trim() || '进程已退出'}`)
@@ -761,6 +741,28 @@ class OpencodeEngineAdapter implements EngineAdapter {
     return this.createSession()
   }
 
+  private resolveAgentForMode(mode: ChatMode): string {
+    return mode === 'build' ? this.buildAgentName : mode
+  }
+
+  /** 启用插件时探测原生 primary agent：若 oh-my-opencode-slim 注册了 orchestrator，将默认 build 模式映射到它。 */
+  private async detectBuildAgent(): Promise<void> {
+    if (this.runtime?.hasPlugins !== true) return
+    try {
+      const raw = await this.http.getJson('/api/agent')
+      const hasOrchestrator = dataArrayOf(raw).some(
+        item =>
+          isRecord(item) &&
+          item.hidden !== true &&
+          item.mode !== 'subagent' &&
+          stringField(item.id) === 'orchestrator',
+      )
+      this.buildAgentName = hasOrchestrator ? 'orchestrator' : 'build'
+    } catch {
+      this.buildAgentName = 'build'
+    }
+  }
+
   private async createSession(): Promise<string> {
     const runtime = this.runtime as EngineRuntime
     const initialModel =
@@ -768,7 +770,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
     const response = await this.http.request('POST', '/api/session', {
       title: 'starhive',
       location: { directory: this.cwd },
-      agent: this.mode,
+      agent: this.resolveAgentForMode(this.mode),
       ...(initialModel !== null
         ? {
             model: {
@@ -797,7 +799,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
     const response = await this.http.request(
       'POST',
       `/api/session/${encodeURIComponent(this.sessionId)}/agent`,
-      { agent: mode },
+      { agent: this.resolveAgentForMode(mode) },
     )
     if (response.status < 200 || response.status >= 300) {
       throw new Error(`切换 OpenCode 模式失败（HTTP ${response.status}）`)

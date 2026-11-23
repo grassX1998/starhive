@@ -617,6 +617,16 @@ function renderOpencodeMcp(
           ]),
         )
       }
+      if (server.startupTimeoutSec !== undefined || server.toolTimeoutSec !== undefined) {
+        entry.timeout = {
+          ...(server.startupTimeoutSec !== undefined
+            ? { startup: server.startupTimeoutSec * 1000 }
+            : {}),
+          ...(server.toolTimeoutSec !== undefined
+            ? { catalog: server.toolTimeoutSec * 1000 }
+            : {}),
+        }
+      }
       return { name, config: entry }
     }
     const entry: Record<string, unknown> = { type: 'remote', url: transport.url, enabled: true }
@@ -628,8 +638,32 @@ function renderOpencodeMcp(
         ]),
       )
     }
+    if (server.startupTimeoutSec !== undefined || server.toolTimeoutSec !== undefined) {
+      entry.timeout = {
+        ...(server.startupTimeoutSec !== undefined
+          ? { startup: server.startupTimeoutSec * 1000 }
+          : {}),
+        ...(server.toolTimeoutSec !== undefined
+          ? { catalog: server.toolTimeoutSec * 1000 }
+          : {}),
+      }
+    }
     return { name, config: entry }
   })
+}
+
+const OMO_SLIM_BUILTIN_ROLES = new Set(['oracle', 'explorer', 'designer', 'fixer', 'observer'])
+
+function qualifyOpencodeModel(model: string, providerId: string | undefined): string {
+  if (providerId === undefined || model.startsWith(`${providerId}/`)) return model
+  return `${providerId}/${model}`
+}
+
+function stripOpencodeProviderPrefix(model: string, providerId: string | undefined): string {
+  if (providerId !== undefined && model.startsWith(`${providerId}/`)) {
+    return model.slice(providerId.length + 1)
+  }
+  return model
 }
 
 /** OpenCode：OPENCODE_CONFIG_DIR + OPENCODE_CONFIG。 */
@@ -644,18 +678,49 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
     warming: false,
   }
 
+  const opencodeCfg = config.opencode
+  const omoSlim = opencodeCfg?.omoSlim
+  const dcp = opencodeCfg?.dcp
+  const omoSlimEnabled = omoSlim?.enabled === true
+  const dcpEnabled = dcp?.enabled === true
+
+  const enabledAgents = config.agents.filter(agent => agent.engines.opencode.enabled)
+  const agentNames = uniqueSafeNames(enabledAgents.map(agent => agent.name))
+
   const resolved = resolveEngineProvider(config, 'opencode')
+  const providerId = resolved.mode === 'provider' ? resolved.provider?.id : undefined
   if (resolved.mode === 'provider' && resolved.provider !== undefined) {
-    const models: Record<string, unknown> = {}
+    const models: Record<string, Record<string, unknown>> = {}
+    const registerModel = (rawId: string, label?: string, contextWindow?: number): void => {
+      const id = stripOpencodeProviderPrefix(rawId, resolved.provider!.id)
+      const existing = models[id]
+      const entry: Record<string, unknown> = { ...(existing ?? {}), name: label ?? existing?.name ?? id }
+      if (contextWindow !== undefined) {
+        entry.limit = {
+          context: contextWindow,
+          output: 32_000,
+        }
+      }
+      models[id] = entry
+    }
     if (resolved.defaultModel !== undefined) {
-      models[resolved.defaultModel] = { name: resolved.defaultModel }
+      registerModel(resolved.defaultModel)
     }
     for (const item of resolved.provider.models?.opencode ?? []) {
-      models[item.id] = { name: item.label ?? item.id }
+      registerModel(item.id, item.label ?? item.id, item.contextWindow)
+    }
+    if (opencodeCfg?.smallModel !== undefined) {
+      registerModel(opencodeCfg.smallModel)
+    }
+    if (omoSlimEnabled) {
+      for (const agent of enabledAgents) {
+        const agentModel = agent.modelByEngine?.opencode ?? agent.model
+        if (agentModel !== undefined) registerModel(agentModel)
+      }
     }
     if (config.providers === undefined && config.model !== null) {
       for (const alias of Object.values(config.model.defaultModels)) {
-        if (typeof alias === 'string') models[alias] = { name: alias }
+        if (typeof alias === 'string') registerModel(alias)
       }
     } else if (config.engineAuth !== undefined) {
       for (const item of Object.values(config.engineAuth)) {
@@ -665,7 +730,7 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
           (item.providerId ?? resolved.provider.id) === resolved.provider.id &&
           item.defaultModel !== undefined
         ) {
-          models[item.defaultModel] = { name: item.defaultModel }
+          registerModel(item.defaultModel)
         }
       }
     }
@@ -677,6 +742,21 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
         ...(Object.keys(models).length > 0 ? { models } : {}),
       },
     }
+  }
+
+  if (opencodeCfg?.smallModel !== undefined) {
+    json.small_model = qualifyOpencodeModel(opencodeCfg.smallModel, providerId)
+  }
+
+  const plugins: string[] = []
+  if (omoSlimEnabled) {
+    plugins.push(`oh-my-opencode-slim@${omoSlim.version ?? '3.0.7'}`)
+  }
+  if (dcpEnabled) {
+    plugins.push(`@tarquinen/opencode-dcp@${dcp.version ?? 'latest'}`)
+  }
+  if (plugins.length > 0) {
+    json.plugins = plugins
   }
 
   const instructions = engineInstructionsFromBlobs(config, 'opencode', blobs)
@@ -717,9 +797,73 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
   })
 
   const opencodeModel = resolved.defaultModel
-  const enabledAgents = config.agents.filter(agent => agent.engines.opencode.enabled)
-  const agentNames = uniqueSafeNames(enabledAgents.map(agent => agent.name))
-  if (enabledAgents.length > 0) {
+  if (omoSlimEnabled) {
+    // 启用 oh-my-opencode-slim 时，由单一事实源 agents[] 自动合成 oh-my-opencode-slim.json，
+    // 不再重复写原生 agents/*.md 与 opencode.json#agent，避免重复注册冲突。
+    const presetName = providerId ?? 'default'
+    const presetAgents: Record<string, unknown> = {
+      orchestrator: {
+        ...(opencodeModel !== undefined
+          ? { model: qualifyOpencodeModel(opencodeModel, providerId) }
+          : {}),
+        skills: ['*'],
+        mcps: omoSlim.orchestratorMcps ?? ['*', '!context7'],
+      },
+    }
+    const customAgents: Record<string, unknown> = {}
+    enabledAgents.forEach((agent, index) => {
+      const name = agentNames[index] ?? safeName(agent.name)
+      const rawModel = agent.modelByEngine?.opencode ?? agent.model ?? opencodeModel
+      const qualifiedModel =
+        rawModel !== undefined ? qualifyOpencodeModel(rawModel, providerId) : undefined
+      const override = omoSlim.agentOverrides?.[name] ?? omoSlim.agentOverrides?.[agent.id]
+      const prompt = textOf(agent.prompt, blobs)
+      if (OMO_SLIM_BUILTIN_ROLES.has(name)) {
+        presetAgents[name] = {
+          ...(qualifiedModel !== undefined ? { model: qualifiedModel } : {}),
+          description: agent.description,
+          prompt,
+          skills: override?.skills ?? [],
+          mcps: override?.mcps ?? [],
+          ...(override?.editDeny === true ? { permission: { edit: 'deny' } } : {}),
+        }
+      } else {
+        customAgents[name] = {
+          ...(qualifiedModel !== undefined ? { model: qualifiedModel } : {}),
+          description: agent.description,
+          prompt,
+          orchestratorPrompt: override?.orchestratorPrompt ?? `@${name}\n${agent.description}`,
+          skills: override?.skills ?? [],
+          mcps: override?.mcps ?? [],
+          ...(override?.editDeny === true ? { permission: { edit: 'deny' } } : {}),
+        }
+      }
+    })
+    const omoJson: Record<string, unknown> = {
+      preset: presetName,
+      autoUpdate: false,
+      ...(omoSlim.disabledAgents !== undefined && omoSlim.disabledAgents.length > 0
+        ? { disabled_agents: omoSlim.disabledAgents }
+        : {}),
+      multiplexer: { type: 'none' },
+      companion: { enabled: false },
+      presets: { [presetName]: presetAgents },
+      ...(Object.keys(customAgents).length > 0 ? { agents: customAgents } : {}),
+    }
+    files.push({
+      path: 'oh-my-opencode-slim.json',
+      data: Buffer.from(`${JSON.stringify(omoJson, null, 2)}\n`, 'utf8'),
+      executable: false,
+    })
+    const orchestratorAppend = textOf(omoSlim.orchestratorAppend, blobs)
+    if (orchestratorAppend.length > 0) {
+      files.push({
+        path: 'oh-my-opencode-slim/orchestrator_append.md',
+        data: Buffer.from(`${orchestratorAppend}\n`, 'utf8'),
+        executable: false,
+      })
+    }
+  } else if (enabledAgents.length > 0) {
     const agents: Record<string, unknown> = {}
     enabledAgents.forEach((agent, index) => {
       const name = agentNames[index] ?? safeName(agent.name)
@@ -734,6 +878,25 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
       })
     })
     json.agent = agents
+  }
+
+  if (dcpEnabled) {
+    const dcpJson = {
+      enabled: true,
+      autoUpdate: false,
+      experimental: {
+        allowSubAgents: dcp.allowSubAgents ?? true,
+      },
+      compress: {
+        minContextLimit: dcp.minContextLimit ?? 80_000,
+        maxContextLimit: dcp.maxContextLimit ?? 180_000,
+      },
+    }
+    files.push({
+      path: 'dcp.jsonc',
+      data: Buffer.from(`${JSON.stringify(dcpJson, null, 2)}\n`, 'utf8'),
+      executable: false,
+    })
   }
 
   files.push({

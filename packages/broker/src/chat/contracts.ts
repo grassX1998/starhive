@@ -77,6 +77,10 @@ export interface EngineRuntime {
   /** agentConfig.v3：本会话启用的鉴权通道与 Provider Id（用于用量归属）。 */
   authMode?: 'provider' | 'subscription'
   providerId?: string
+  /** OpenCode 插件与缓存支持：设备级共享缓存目录、Provider baseUrl（NO_PROXY 白名单）与插件开关标记。 */
+  sharedCacheDir?: string
+  providerBaseUrl?: string
+  hasPlugins?: boolean
 }
 
 /** ACP `session/new.mcpServers` 条目（stdio / http；SSE 不下发）。 */
