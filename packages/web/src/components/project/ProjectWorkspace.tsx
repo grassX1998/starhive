@@ -241,7 +241,17 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
             onPatch={props.onPatch}
             onShowSidebar={props.onShowSidebar}
             onNotice={props.onToast}
-            onOpenDiff={path => areaRef.current?.openDiff(path, 'HEAD')}
+            onOpenDiff={path => {
+              areaRef.current?.openDiff(path, 'HEAD')
+              if (narrow) setMobile('files')
+            }}
+            onOpenFile={(path, line) => {
+              areaRef.current?.openFile(path, {
+                ...(line === undefined ? {} : { line }),
+                preview: true,
+              })
+              if (narrow) setMobile('files')
+            }}
             onOpenEngineSettings={props.onOpenEngineSettings}
             onOpenUpdates={props.onOpenUpdates}
             onDeviceUpdate={props.onDeviceUpdate}

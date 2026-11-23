@@ -1,8 +1,21 @@
-import ReactMarkdown from 'react-markdown'
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Children, isValidElement, memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 
+import { EDITOR_UI } from '../../copy'
+import {
+  imageMimeForPath,
+  parseFileLinkHref,
+  resolveLocalImagePath,
+} from '../editor/filePreviewUtils'
 import { CodeBlock } from './CodeBlock'
+
+/** 放行 `file://` 交由组件拦截到右侧编辑器，同时保留 react-markdown 对 `javascript:` 等危险协议的过滤。 */
+function markdownUrlTransform(url: string): string {
+  const trimmed = url.trim()
+  if (/^file:\/\//i.test(trimmed)) return trimmed
+  return defaultUrlTransform(url)
+}
 
 /**
  * 拉取数学渲染所需模块：remark-math / rehype-katex / KaTeX 样式。
@@ -45,11 +58,80 @@ function MarkdownPre({ children }: { children?: ReactNode }): ReactNode {
   return <CodeBlock code={textOf(first.props.children)} language={match?.[1]} />
 }
 
+/** 加载远程设备上的 Markdown 内嵌本地图片；点击可在编辑器以原图打开。 */
+function RemoteMarkdownImage({
+  path,
+  alt,
+  loadImage,
+  onOpenFile,
+}: {
+  path: string
+  alt: string
+  loadImage: (path: string, mimeType: string) => Promise<string>
+  onOpenFile?: (path: string, line?: number) => void
+}): ReactNode {
+  const [url, setUrl] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    setUrl(null)
+    setFailed(false)
+    const mime = imageMimeForPath(path) ?? 'image/png'
+    loadImage(path, mime).then(
+      loaded => {
+        if (alive) setUrl(loaded)
+      },
+      () => {
+        if (alive) setFailed(true)
+      },
+    )
+    return () => {
+      alive = false
+    }
+  }, [path, loadImage])
+
+  if (failed) {
+    return (
+      <span className="md-img-state err" title={path}>
+        {EDITOR_UI.imageFailed}：{alt || path.split('/').pop() || path}
+      </span>
+    )
+  }
+  if (url === null) {
+    return (
+      <span className="md-img-state" title={path}>
+        {EDITOR_UI.imageLoading}
+      </span>
+    )
+  }
+  return (
+    <img
+      src={url}
+      alt={alt}
+      title={path}
+      className={onOpenFile === undefined ? 'md-img' : 'md-img clickable'}
+      onClick={onOpenFile === undefined ? undefined : () => onOpenFile(path)}
+    />
+  )
+}
+
 /**
- * 对话 Markdown 渲染：启用 GFM 表格/任务列表与行内/块级数学，**不渲染原始 HTML**。
- * 代码块由 CodeBlock 统一出语言标签与复制按钮；KaTeX 样式按需加载。
+ * 对话与编辑器 Markdown 渲染：启用 GFM 表格/任务列表与行内/块级数学，**不渲染原始 HTML**。
+ * - `file://` 本地文件链接（以及提供了 `baseDir` 时的相对文件链接）交给 `onOpenFile` 在右侧编辑器打开；
+ * - 本地图片路径经 `loadImage` 从设备实时拉取渲染。
  */
-export const MarkdownView = memo(function MarkdownView({ text }: { text: string }): ReactNode {
+export const MarkdownView = memo(function MarkdownView({
+  text,
+  baseDir,
+  onOpenFile,
+  loadImage,
+}: {
+  text: string
+  baseDir?: string
+  onOpenFile?: (path: string, line?: number) => void
+  loadImage?: (path: string, mimeType: string) => Promise<string>
+}): ReactNode {
   const [math, setMath] = useState<MathModules | null>(null)
   const needsMath = text.includes('$')
 
@@ -78,13 +160,46 @@ export const MarkdownView = memo(function MarkdownView({ text }: { text: string 
       <ReactMarkdown
         remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}
+        urlTransform={markdownUrlTransform}
         skipHtml
         components={{
-          a: ({ children, href }) => (
-            <a href={href} target="_blank" rel="noreferrer noopener">
-              {children}
-            </a>
-          ),
+          a: ({ children, href }) => {
+            const local = parseFileLinkHref(href, baseDir)
+            if (local !== null && onOpenFile !== undefined) {
+              return (
+                <a
+                  href={href}
+                  className="md-file-link"
+                  title={local.line === undefined ? local.path : `${local.path}:${local.line}`}
+                  onClick={event => {
+                    event.preventDefault()
+                    onOpenFile(local.path, local.line)
+                  }}
+                >
+                  {children}
+                </a>
+              )
+            }
+            return (
+              <a href={href} target="_blank" rel="noreferrer noopener">
+                {children}
+              </a>
+            )
+          },
+          img: ({ src, alt }) => {
+            const localPath = resolveLocalImagePath(src, baseDir)
+            if (localPath !== null && loadImage !== undefined) {
+              return (
+                <RemoteMarkdownImage
+                  path={localPath}
+                  alt={alt ?? ''}
+                  loadImage={loadImage}
+                  {...(onOpenFile === undefined ? {} : { onOpenFile })}
+                />
+              )
+            }
+            return <img src={src} alt={alt ?? ''} className="md-img" />
+          },
           table: ({ children }) => (
             <div className="md-table">
               <table>{children}</table>

@@ -43,6 +43,13 @@ export interface UseProjectFilesOptions {
   onToast: (message: string) => void
 }
 
+export interface OpenFileOptions {
+  /** 指定跳转行号（例如从 `file://...#L10-L20` 打开）。 */
+  line?: number
+  /** 对 Markdown 文件优先以渲染预览方式打开（例如从对话链接点击）。 */
+  preview?: boolean
+}
+
 export interface ProjectFilesApi {
   /** 设备是否声明 fs / git；缺能力时只封锁对应 RPC 与入口。 */
   hasFs: boolean
@@ -71,7 +78,7 @@ export interface ProjectFilesApi {
   saving: boolean
 
   setActiveDocId: (id: string | null) => void
-  openFile: (path: string) => Promise<void>
+  openFile: (path: string, options?: OpenFileOptions) => Promise<void>
   closeDoc: (id: string) => void
   updateDocContent: (id: string, content: string) => void
   revertDoc: (id: string) => void
@@ -79,6 +86,7 @@ export interface ProjectFilesApi {
   saveAll: () => Promise<boolean>
   hasDirty: () => boolean
   toggleDiffMode: (id: string) => void
+  toggleFileViewMode: (id: string) => void
   externalViewDiff: (id: string) => void
   externalReload: (id: string) => void
   externalKeep: (id: string) => void
@@ -134,7 +142,29 @@ export function pendingDoc(path: string): FileDoc {
   return { ...readOnlyDoc(path, SCENE_UNAVAILABLE_TEXT), pendingRead: true }
 }
 
-export function editableDoc(path: string, content: string, sha256: string | null): FileDoc {
+export function imageDoc(path: string, imageUrl: string, imageSize: number): FileDoc {
+  return {
+    kind: 'file',
+    id: fileId(path),
+    path,
+    name: remoteBasename(path),
+    content: '',
+    savedContent: '',
+    baseSha256: null,
+    readOnly: true,
+    viewMode: 'preview',
+    imageUrl,
+    imageSize,
+    externalChanged: false,
+  }
+}
+
+export function editableDoc(
+  path: string,
+  content: string,
+  sha256: string | null,
+  extra?: Pick<FileDoc, 'viewMode' | 'revealLine'>,
+): FileDoc {
   return {
     kind: 'file',
     id: fileId(path),
@@ -145,5 +175,7 @@ export function editableDoc(path: string, content: string, sha256: string | null
     baseSha256: sha256,
     readOnly: false,
     externalChanged: false,
+    ...(extra?.viewMode === undefined ? {} : { viewMode: extra.viewMode }),
+    ...(extra?.revealLine === undefined ? {} : { revealLine: extra.revealLine }),
   }
 }

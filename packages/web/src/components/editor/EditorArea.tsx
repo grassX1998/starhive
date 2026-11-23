@@ -8,17 +8,22 @@ import {
   EDITOR_OFFLINE_SAVE_TEXT,
   EDITOR_SAVE_CONFLICT_TEXT,
   EDITOR_UI,
+  formatMegabytes,
 } from '../../copy'
 import { Icon } from '../../icons'
 import { isMac } from '../../hooks/useHotkeys'
+import { MarkdownView } from '../chat/MarkdownView'
 import { Modal } from '../Modal'
 import {
   isFileDirty,
+  remoteDirname,
   type DiffDoc,
   type FileConflict,
   type FileDoc,
   type OpenDoc,
 } from './editorTypes'
+import { isMarkdownPath } from './filePreviewUtils'
+import { isUnder } from './projectFilesHelpers'
 import type { MonacoSelection } from './MonacoPane'
 
 export { isFileDirty, type DiffDoc, type FileConflict, type FileDoc, type OpenDoc }
@@ -46,6 +51,9 @@ export interface EditorAreaProps {
   onSaveDoc: (id: string) => Promise<boolean>
   onRevertDoc: (id: string) => void
   onToggleDiffMode: (id: string) => void
+  onToggleViewMode?: (id: string) => void
+  onOpenFile?: (path: string, line?: number) => void
+  loadImage?: (path: string, mimeType: string) => Promise<string>
   onExternalViewDiff: (id: string) => void
   onExternalReload: (id: string) => void
   onExternalKeep: (id: string) => void
@@ -77,9 +85,13 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
 ): ReactNode {
   const [confirmClose, setConfirmClose] = useState<FileDoc | null>(null)
   const [saving, setSaving] = useState(false)
+  const [imageActualSize, setImageActualSize] = useState(false)
   const selectionRef = useRef<{ docId: string; selection: MonacoSelection } | null>(null)
   const doc = props.docs.find(item => item.id === props.activeDocId)
   const dirty = props.docs.some(isFileDirty)
+  const isExternal = doc !== undefined && !isUnder(doc.path, props.rootPath)
+  const isMarkdownDoc = doc?.kind === 'file' && !doc.readOnly && isMarkdownPath(doc.path)
+  const isImageDoc = doc?.kind === 'file' && doc.imageUrl !== undefined
 
   const requestClose = (item: OpenDoc): void => {
     if (item.kind === 'file' && isFileDirty(item)) {
@@ -171,7 +183,7 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
                 }
               }}
             >
-              <Icon name={item.kind === 'diff' ? 'diff' : 'file'} />
+              <Icon name={item.kind === 'diff' ? 'diff' : item.imageUrl !== undefined ? 'image' : 'file'} />
               <span className="t">{item.name}</span>
               {item.kind === 'diff' ? <span className="badge">{EDITOR_UI.diffBadge}</span> : null}
               {itemDirty ? <span className="dirty-dot" title={EDITOR_UI.unsavedMark} aria-label={EDITOR_UI.unsavedMark} /> : null}
@@ -215,6 +227,7 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
                 </span>
               ))}
         </span>
+        {isExternal ? <span className="ed-ext-badge">{EDITOR_UI.externalBadge}</span> : null}
         {doc?.kind === 'diff' ? (
           <span className="diff-toggle" role="group" aria-label={EDITOR_UI.diffMode}>
             <button
@@ -234,6 +247,43 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
               {EDITOR_UI.sideDiff}
             </button>
           </span>
+        ) : isMarkdownDoc && props.onToggleViewMode !== undefined ? (
+          <span className="diff-toggle" role="group" aria-label={EDITOR_UI.viewMode}>
+            <button
+              type="button"
+              className={`btn sm${doc.viewMode === 'preview' ? ' on' : ''}`}
+              aria-pressed={doc.viewMode === 'preview'}
+              onClick={() => {
+                if (doc.viewMode !== 'preview') props.onToggleViewMode?.(doc.id)
+              }}
+            >
+              {EDITOR_UI.preview}
+            </button>
+            <button
+              type="button"
+              className={`btn sm${doc.viewMode !== 'preview' ? ' on' : ''}`}
+              aria-pressed={doc.viewMode !== 'preview'}
+              onClick={() => {
+                if (doc.viewMode === 'preview') props.onToggleViewMode?.(doc.id)
+              }}
+            >
+              {EDITOR_UI.source}
+            </button>
+          </span>
+        ) : isImageDoc ? (
+          <>
+            {doc.imageSize === undefined ? null : (
+              <span className="ed-img-meta">{formatMegabytes(doc.imageSize)}</span>
+            )}
+            <button
+              type="button"
+              className={`btn sm${imageActualSize ? ' on' : ''}`}
+              aria-pressed={imageActualSize}
+              onClick={() => setImageActualSize(value => !value)}
+            >
+              {imageActualSize ? EDITOR_UI.imageFit : EDITOR_UI.imageActual}
+            </button>
+          </>
         ) : null}
         <span className="grow" />
         {doc?.kind === 'file' && !doc.readOnly ? (
@@ -304,11 +354,29 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
             <Icon name="file" />
             <p>{EDITOR_UI.pickFile}</p>
           </div>
+        ) : isImageDoc ? (
+          <div className={`ed-img-view${imageActualSize ? ' actual' : ''}`}>
+            <img
+              src={doc.imageUrl}
+              alt={doc.name}
+              title={doc.path}
+              onClick={() => setImageActualSize(value => !value)}
+            />
+          </div>
         ) : doc.kind === 'file' && doc.readOnly ? (
           <div className="ed-readonly" role="note">
             <Icon name="file" />
             <b>{doc.name}</b>
             <p>{doc.readOnlyReason ?? EDITOR_FILE_TOO_LARGE_TEXT}</p>
+          </div>
+        ) : isMarkdownDoc && doc.viewMode === 'preview' ? (
+          <div className="ed-md-preview">
+            <MarkdownView
+              text={doc.content}
+              baseDir={remoteDirname(doc.path)}
+              {...(props.loadImage === undefined ? {} : { loadImage: props.loadImage })}
+              {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
+            />
           </div>
         ) : (
           <Suspense
@@ -336,6 +404,7 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
                 path={doc.path}
                 value={doc.content}
                 readOnly={doc.readOnly}
+                {...(doc.revealLine === undefined ? {} : { revealLine: doc.revealLine })}
                 active
                 onChange={value => props.onChangeDoc(doc.id, value)}
                 onSelectionChange={selection => {

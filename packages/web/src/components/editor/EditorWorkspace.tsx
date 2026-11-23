@@ -15,9 +15,12 @@ import type { UiConnection } from '../../conn/UiConnection'
 import { isMac } from '../../hooks/useHotkeys'
 import type { EditorTab } from '../../state/appState'
 import { deviceHasCap, type ChatAttachment, type DeviceSummary } from '@starhive/protocol'
+import { loadChatImagePreview } from '../chat/chatImages'
 import { Splitter } from '../project/Splitter'
 import { EditorArea, isFileDirty, type EditorAreaHandle } from './EditorArea'
+import { MAX_PREVIEW_IMAGE_BYTES } from './filePreviewUtils'
 import { FileTree } from './FileTree'
+import type { OpenFileOptions } from './projectFilesHelpers'
 import { ScmView } from './ScmView'
 import { useProjectFiles, type ProjectFilesScene } from './useProjectFiles'
 
@@ -30,6 +33,8 @@ export interface EditorGuard {
 /** 快捷键等外部入口用：请求关闭当前文件（未保存时先确认）。 */
 export interface EditorWorkspaceHandle {
   requestCloseActive: () => void
+  /** 打开任意设备文件（含工作区外的 Markdown 预览 / 图片预览）。 */
+  openFile: (path: string, options?: OpenFileOptions) => void
   /** 打开某文件的 Diff 子标签（对话 Diff 卡「在编辑器打开」）。 */
   openDiff: (path: string, ref: 'HEAD' | 'INDEX') => void
   /** 当前文件/选区的引用，含未保存内容。 */
@@ -81,6 +86,9 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
       ref,
       () => ({
         requestCloseActive: () => areaRef.current?.requestCloseActive(),
+        openFile: (path, options) => {
+          void files.openFile(path, options)
+        },
         openDiff: (path, diffRef) => {
           void files.openDiff(path, diffRef)
         },
@@ -88,6 +96,22 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
         listFiles: () => files.knownFilePaths(),
       }),
       [files],
+    )
+
+    const loadImage = useCallback(
+      (path: string, mimeType: string): Promise<string> => {
+        if (connection === null || !connectionOpen) {
+          return Promise.reject(new Error('offline'))
+        }
+        return loadChatImagePreview(
+          connection,
+          tab.deviceId,
+          path,
+          mimeType,
+          MAX_PREVIEW_IMAGE_BYTES,
+        )
+      },
+      [connection, connectionOpen, tab.deviceId],
     )
 
     useEffect(() => {
@@ -257,6 +281,9 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
             onSaveDoc={files.saveDoc}
             onRevertDoc={files.revertDoc}
             onToggleDiffMode={files.toggleDiffMode}
+            onToggleViewMode={files.toggleFileViewMode}
+            onOpenFile={(path, line) => void files.openFile(path, { ...(line === undefined ? {} : { line }), preview: true })}
+            loadImage={loadImage}
             onExternalViewDiff={files.externalViewDiff}
             onExternalReload={files.externalReload}
             onExternalKeep={files.externalKeep}

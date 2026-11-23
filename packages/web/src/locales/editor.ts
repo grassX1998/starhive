@@ -40,6 +40,14 @@ export const EDITOR_UI = {
   referenceHint: '在左侧对话中引用当前文件',
   showTree: '显示文件树',
   hideTree: '隐藏文件树',
+  viewMode: '显示方式',
+  preview: '预览',
+  source: '源码',
+  externalBadge: '工作区外',
+  imageFit: '适应窗口',
+  imageActual: '原始尺寸',
+  imageLoading: '正在加载图片…',
+  imageFailed: '图片加载失败',
 } as const
 
 export const FILE_TREE_UI = {

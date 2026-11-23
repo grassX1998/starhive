@@ -14,6 +14,14 @@ export interface FileDoc {
   readOnly: boolean
   /** 只读说明（大文件/二进制）。 */
   readOnlyReason?: string
+  /** Markdown 等文档视图模式：预览或源码编辑。 */
+  viewMode?: 'edit' | 'preview'
+  /** 图片文件预览的 object URL。 */
+  imageUrl?: string
+  /** 图片文件字节大小（用于路径条展示）。 */
+  imageSize?: number
+  /** 从对话链接（如 `#L12`）跳转时的目标行号。 */
+  revealLine?: { line: number; seq: number }
   /** 现场恢复时暂态失败：保留标签，再次打开会重试读取。 */
   pendingRead?: boolean
   externalChanged: boolean
