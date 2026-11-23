@@ -7,6 +7,7 @@ import {
   type EngineInstallPolicy,
   type EngineName,
   type EngineStatus,
+  type ProviderConfig,
   type EngineVersionsCheckResponse,
   type ManagedEngine,
 } from '@starhive/protocol'
@@ -16,6 +17,7 @@ import { AGENT_UI, relativeTime } from '../../../copy'
 import { Icon } from '../../../icons'
 import { SegControl } from '../AgentConfigFields'
 import {
+  defaultModelOptionsFor,
   ENGINE_LABEL,
   ENGINES,
   engineAuthInScope,
@@ -26,10 +28,12 @@ import {
   systemEngineGlobalEnabled,
   withEngineAuthDeviceMode,
   withEngineAuthInScope,
+  withProviderModelsSynced,
   withSystemEngineDevice,
   withSystemEngineEnabled,
   type SystemEngineDeviceChoice,
 } from '../agentModel'
+import { EngineVersionsCard } from './EngineVersionsCard'
 import type { AgentPanelContext } from './shared'
 
 function lockedVersion(engine: ManagedEngine): string {
@@ -57,6 +61,8 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
   const [checkError, setCheckError] = useState('')
   const [targetInputs, setTargetInputs] = useState<Partial<Record<ManagedEngine, string>>>({})
   const [applyingEngine, setApplyingEngine] = useState<ManagedEngine | undefined>(undefined)
+  const [updatingAllAgy, setUpdatingAllAgy] = useState(false)
+  const [syncingModels, setSyncingModels] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -159,6 +165,40 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
     }
   }
 
+  const handleUpdateAllAgy = async (): Promise<void> => {
+    if (updatingAllAgy) return
+    setUpdatingAllAgy(true)
+    try {
+      const res = await ctx.api.updateSystemEngineAll({ engine: 'agy' })
+      const failed = res.results.filter(item => item.status === 'failed').length
+      if (res.dispatched.length === 0 && failed === 0) {
+        ctx.onToast(AGENT_UI.enginesV2.agyNoOnlineInstalled)
+      } else if (failed > 0) {
+        ctx.onToast(AGENT_UI.enginesV2.agyUpdateAllPartial(res.dispatched.length, failed))
+      } else {
+        ctx.onToast(AGENT_UI.enginesV2.agyUpdateAllDone(res.dispatched.length))
+      }
+    } catch {
+      ctx.onToast(AGENT_UI.engines.updateSystemFailed)
+    } finally {
+      setUpdatingAllAgy(false)
+    }
+  }
+
+  const handleUpdateSystemEngine = async (device: DeviceSummary): Promise<void> => {
+    const key = `${device.deviceId}:agy`
+    if (pending[key] === true) return
+    setPending(current => ({ ...current, [key]: true }))
+    try {
+      await ctx.api.updateDeviceSystemEngine(device.deviceId, 'agy')
+      ctx.onToast(AGENT_UI.engines.updateSystemToast(device.hostname))
+    } catch {
+      ctx.onToast(AGENT_UI.engines.updateSystemFailed)
+    } finally {
+      setPending(current => ({ ...current, [key]: false }))
+    }
+  }
+
   const handleProbeAuth = async (device: DeviceSummary): Promise<void> => {
     setProbingDevice(prev => ({ ...prev, [device.deviceId]: true }))
     try {
@@ -169,6 +209,80 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
       ctx.onToast(AGENT_UI.enginesV2.probeAuthFailed)
     } finally {
       setProbingDevice(prev => ({ ...prev, [device.deviceId]: false }))
+    }
+  }
+
+  const handleSyncProviderModels = async (targetProvider?: ProviderConfig): Promise<void> => {
+    if (syncingModels) return
+    if (targetProvider !== undefined) {
+      if (ctx.secrets[targetProvider.keySecret.secretId]?.set !== true) {
+        ctx.onToast(AGENT_UI.model.testNoKey)
+        return
+      }
+      if (!/^https?:\/\/\S+$/i.test(targetProvider.baseUrl.trim())) {
+        ctx.onToast(AGENT_UI.model.testNoUrl)
+        return
+      }
+    }
+    setSyncingModels(true)
+    try {
+      const persist = !ctx.dirty
+      const req =
+        targetProvider !== undefined
+          ? persist
+            ? { providerId: targetProvider.id, persist: true }
+            : {
+                providerId: targetProvider.id,
+                baseUrl: targetProvider.baseUrl,
+                secretId: targetProvider.keySecret.secretId,
+                persist: false,
+              }
+          : { persist }
+      const res = await ctx.api.syncAgentConfigProviderModels(req)
+      const results = [...res.results]
+      if (!persist && targetProvider === undefined) {
+        const covered = new Set(results.map(item => item.providerId))
+        for (const extra of providers) {
+          if (covered.has(extra.id) || !/^https?:\/\/\S+$/i.test(extra.baseUrl.trim())) continue
+          const extraRes = await ctx.api.syncAgentConfigProviderModels({
+            providerId: extra.id,
+            baseUrl: extra.baseUrl,
+            secretId: extra.keySecret.secretId,
+            persist: false,
+          })
+          results.push(...extraRes.results)
+        }
+      }
+      const okItems = results.filter(item => item.ok)
+      const failItems = results.filter(item => !item.ok)
+      if (okItems.length === 0) {
+        ctx.onToast(AGENT_UI.providers.syncModelsFailed(failItems[0]?.error))
+        return
+      }
+      const totalCount = okItems.reduce((sum, item) => sum + item.count, 0)
+      if (persist) {
+        if (res.changed) await ctx.onReloadConfig()
+        ctx.onToast(
+          res.changed
+            ? AGENT_UI.providers.syncModelsOk(totalCount)
+            : AGENT_UI.providers.syncModelsNoChange(totalCount),
+        )
+      } else {
+        ctx.patch(draft => {
+          let next = draft
+          for (const item of okItems) {
+            if (item.models !== undefined && item.models.length > 0) {
+              next = withProviderModelsSynced(next, item.providerId, item.models)
+            }
+          }
+          return next
+        })
+        ctx.onToast(AGENT_UI.providers.syncModelsOkDraft(totalCount))
+      }
+    } catch {
+      ctx.onToast(AGENT_UI.providers.syncModelsFailed())
+    } finally {
+      setSyncingModels(false)
     }
   }
 
@@ -348,7 +462,7 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
     )
   }
 
-  /** 系统引擎：只显示检测结果，没有安装/更新按钮（A1）。 */
+  /** 系统引擎：检测状态并支持对在线已安装设备触发 `agy update`。 */
   const systemCell = (device: DeviceSummary): ReactNode => {
     const live = ctx.liveEngines[device.deviceId] ?? device.engines
     if (live === undefined) {
@@ -364,6 +478,24 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
     const disabledNote = enabled ? null : (
       <span className="sub">{AGENT_UI.engines.statusSystemDisabled}</span>
     )
+    const key = `${device.deviceId}:agy`
+    if (status.status === 'installing') {
+      return (
+        <>
+          <span className="pill run">
+            <span className="spin" />
+            {AGENT_UI.engines.statusSystemUpdating}
+          </span>
+          <span className="sub mono">
+            {status.activeVersion !== undefined
+              ? `${AGENT_UI.engines.statusCurrent(status.activeVersion)} · agy update`
+              : 'agy update'}
+          </span>
+          {renderAuthStatus(device, 'agy', status)}
+          {disabledNote}
+        </>
+      )
+    }
     if (status.status === 'ready') {
       return (
         <>
@@ -371,6 +503,20 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
             <Icon name="check" />
             {AGENT_UI.engines.statusSystem(status.activeVersion)}
           </span>
+          {ctx.canWrite && device.status === 'online' ? (
+            <div className="chips" style={{ marginTop: 4 }}>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={pending[key] === true}
+                onClick={() => void handleUpdateSystemEngine(device)}
+              >
+                {pending[key] === true
+                  ? AGENT_UI.engines.updatingSystem
+                  : AGENT_UI.engines.updateSystem}
+              </button>
+            </div>
+          ) : null}
           {renderAuthStatus(device, 'agy', status)}
           {disabledNote}
         </>
@@ -383,7 +529,40 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
             <Icon name="warn" />
             {AGENT_UI.engines.statusSystemFailed}
           </span>
-          <span className="sub">{status.error ?? AGENT_UI.engines.statusSystemMissingHint}</span>
+          {status.activeVersion !== undefined ? (
+            <span className="sub mono">
+              {AGENT_UI.engines.statusCurrent(status.activeVersion)}
+            </span>
+          ) : null}
+          {status.error !== undefined ? <span className="sub">{status.error}</span> : null}
+          {ctx.canWrite && device.status === 'online' ? (
+            <div className="chips" style={{ marginTop: 4 }}>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={pending[key] === true}
+                onClick={() => void handleUpdateSystemEngine(device)}
+              >
+                {pending[key] === true
+                  ? AGENT_UI.engines.updatingSystem
+                  : AGENT_UI.engines.retry}
+              </button>
+              {status.error !== undefined ? (
+                <button
+                  type="button"
+                  className="btn sm ghost"
+                  onClick={() => setExpanded(current => ({ ...current, [key]: !current[key] }))}
+                >
+                  {expanded[key] === true
+                    ? AGENT_UI.common.collapse
+                    : AGENT_UI.engines.viewReason}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {expanded[key] === true && status.error !== undefined ? (
+            <div className="log">{status.error}</div>
+          ) : null}
           {renderAuthStatus(device, 'agy', status)}
           {disabledNote}
         </>
@@ -408,85 +587,43 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
       <p className="lead">{AGENT_UI.engines.lead}</p>
 
       {isGlobalScope(ctx.scope) ? (
-        <div className="grp version-card">
-          <div className="gi version-hd-row">
-            <div className="l">
-              {AGENT_UI.enginesV2.versionTitle}
-              <small>{AGENT_UI.engines.lockHint}</small>
-            </div>
-            <button
-              type="button"
-              className="btn sm"
-              disabled={checkingUpdates}
-              onClick={() => void handleCheckUpdates()}
-            >
-              <Icon name="refresh" />
-              {checkingUpdates
-                ? AGENT_UI.enginesV2.checkingUpdates
-                : AGENT_UI.enginesV2.checkUpdates}
-            </button>
-          </div>
-          {checkError !== '' ? (
-            <div className="gi">
-              <div className="ferr">{checkError}</div>
-            </div>
-          ) : null}
-          {ENGINES.map(engine => {
-            const targetVer =
-              ctx.config.engineVersions?.[engine]?.version ?? lockedVersion(engine)
-            const checkedItem = updates?.engines.find(item => item.engine === engine)
-            const latest = checkedItem?.latestVersion
-            const inputVal = targetInputs[engine] ?? latest ?? targetVer
-            const hasUpdate = latest !== undefined && latest !== targetVer
-            return (
-              <div className="gi version-row" key={engine}>
-                <div className="ver-engine">
-                  <Icon name={engine} />
-                  <span>{ENGINE_LABEL[engine]}</span>
-                </div>
-                <div className="ver-meta">
-                  <span className="pill na">{AGENT_UI.enginesV2.currentLock(targetVer)}</span>
-                  {checkedItem?.error !== undefined ? (
-                    <span className="pill fail">{checkedItem.error}</span>
-                  ) : latest !== undefined ? (
-                    <span className={`pill ${hasUpdate ? 'run' : 'ok'}`}>
-                      {hasUpdate
-                        ? AGENT_UI.enginesV2.latestNpm(latest)
-                        : AGENT_UI.enginesV2.upToDate}
-                    </span>
-                  ) : null}
-                </div>
-                {ctx.canWrite ? (
-                  <div className="ver-apply">
-                    <input
-                      className="inp mono ver-inp"
-                      aria-label={`${ENGINE_LABEL[engine]} 目标版本`}
-                      value={inputVal}
-                      onChange={event =>
-                        setTargetInputs(prev => ({ ...prev, [engine]: event.target.value }))
-                      }
-                    />
-                    <button
-                      type="button"
-                      className={`btn sm${hasUpdate ? ' pri' : ''}`}
-                      disabled={applyingEngine === engine || inputVal.trim() === ''}
-                      onClick={() => void handleApplyVersion(engine)}
-                    >
-                      {applyingEngine === engine
-                        ? AGENT_UI.enginesV2.applyingVersion
-                        : AGENT_UI.enginesV2.applyVersion}
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            )
-          })}
-        </div>
+        <EngineVersionsCard
+          config={ctx.config}
+          devices={ctx.devices}
+          liveEngines={ctx.liveEngines}
+          canWrite={ctx.canWrite}
+          updates={updates}
+          checkingUpdates={checkingUpdates}
+          checkError={checkError}
+          targetInputs={targetInputs}
+          applyingEngine={applyingEngine}
+          updatingAllAgy={updatingAllAgy}
+          lockedVersion={lockedVersion}
+          onCheckUpdates={() => void handleCheckUpdates()}
+          onTargetInputChange={(engine, value) =>
+            setTargetInputs(prev => ({ ...prev, [engine]: value }))
+          }
+          onApplyVersion={engine => void handleApplyVersion(engine)}
+          onUpdateAllAgy={() => void handleUpdateAllAgy()}
+        />
       ) : null}
 
       <div className="sect">
         {AGENT_UI.enginesV2.authTitle}
         <span className="grow" />
+        {ctx.canWrite && providers.length > 0 ? (
+          <button
+            type="button"
+            className="btn sm"
+            disabled={syncingModels}
+            onClick={() => void handleSyncProviderModels()}
+          >
+            <Icon name="refresh" />
+            {syncingModels
+              ? AGENT_UI.enginesV2.syncingAllModels
+              : AGENT_UI.enginesV2.syncAllModelsButton}
+          </button>
+        ) : null}
       </div>
       <p className="lead">{AGENT_UI.enginesV2.authLead}</p>
 
@@ -498,8 +635,18 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
             providers.find(item => item.id === auth.providerId) ?? providers[0]
           const globalProvider =
             providers.find(item => item.id === globalAuth.providerId) ?? providers[0]
-          const catalogModels = selectedProvider?.models?.[engine] ?? []
-          const datalistId = `eng-models-${engine}-${ctx.scope}`
+          const isGlobal = isGlobalScope(ctx.scope)
+          const selectValue = isGlobal ? (auth.defaultModel ?? '') : (auth.ownDefaultModel ?? '')
+          const emptyOptionLabel =
+            !isGlobal && auth.mode === globalAuth.mode && globalAuth.defaultModel !== undefined
+              ? AGENT_UI.enginesV2.defaultModelInheritGlobal(globalAuth.defaultModel)
+              : AGENT_UI.enginesV2.defaultModelPlaceholder
+          const modelChoice = defaultModelOptionsFor({
+            mode: auth.mode,
+            engine,
+            provider: selectedProvider,
+            currentModel: selectValue === '' ? undefined : selectValue,
+          })
           const globalSummary =
             globalAuth.mode === 'subscription'
               ? AGENT_UI.enginesV2.modeSubscription
@@ -623,12 +770,10 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
 
                     <label className="auth-field">
                       <span className="muted small">{AGENT_UI.enginesV2.defaultModelSelect}</span>
-                      <input
-                        className="inp mono"
-                        list={datalistId}
+                      <select
+                        className="sel mono"
                         aria-label={`${ENGINE_LABEL[engine]} ${AGENT_UI.enginesV2.defaultModelSelect}`}
-                        placeholder={AGENT_UI.enginesV2.defaultModelPlaceholder}
-                        value={auth.defaultModel ?? ''}
+                        value={selectValue}
                         disabled={!ctx.canWrite}
                         onChange={event => {
                           const v = event.target.value
@@ -638,14 +783,51 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
                             }),
                           )
                         }}
-                      />
-                      <datalist id={datalistId}>
-                        {catalogModels.map(m => (
-                          <option key={m.id} value={m.id}>
-                            {m.label ?? m.id}
+                      >
+                        <option value="">{emptyOptionLabel}</option>
+                        {modelChoice.currentOutsideList && selectValue !== '' ? (
+                          <option value={selectValue}>
+                            {modelChoice.hasCatalog
+                              ? AGENT_UI.enginesV2.defaultModelOutsideCatalog(selectValue)
+                              : selectValue}
+                          </option>
+                        ) : null}
+                        {modelChoice.options.map(opt => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
                           </option>
                         ))}
-                      </datalist>
+                      </select>
+                      {auth.mode === 'provider' && !modelChoice.hasCatalog ? (
+                        <span className="auth-field-hint muted small">
+                          {AGENT_UI.enginesV2.defaultModelEmptyCatalogHint}
+                          {ctx.canWrite && selectedProvider !== undefined ? (
+                            <>
+                              {' · '}
+                              <button
+                                type="button"
+                                className="lnk"
+                                disabled={syncingModels}
+                                onClick={() => void handleSyncProviderModels(selectedProvider)}
+                              >
+                                {AGENT_UI.enginesV2.syncModelsNow}
+                              </button>
+                            </>
+                          ) : null}
+                          {ctx.onGoProviders !== undefined ? (
+                            <>
+                              {' · '}
+                              <button
+                                type="button"
+                                className="lnk"
+                                onClick={() => ctx.onGoProviders?.()}
+                              >
+                                {AGENT_UI.enginesV2.goConfigProviderModels}
+                              </button>
+                            </>
+                          ) : null}
+                        </span>
+                      ) : null}
                     </label>
                   </div>
                 </div>

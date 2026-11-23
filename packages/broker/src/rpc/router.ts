@@ -18,7 +18,11 @@ import {
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { ChatManager } from '../chat/manager.js'
-import { probeAllLocalEngineAuth, type EngineManager } from '../engines/index.js'
+import {
+  probeAllLocalEngineAuth,
+  type EngineManager,
+  type SystemEngineProbe,
+} from '../engines/index.js'
 import type { ExecManager } from '../exec.js'
 import type { FsManager } from '../fs.js'
 import type { GitManager } from '../git/runner.js'
@@ -79,6 +83,7 @@ export interface BrokerDispatchContext {
   git: GitManager
   updater: Updater | null
   chat: ChatManager | null
+  systemEngines: SystemEngineProbe | null
   hasFeature(feature: BrokerFeature): boolean
   requireFeature(feature: BrokerFeature): void
   requireEngines(): EngineManager
@@ -232,6 +237,18 @@ export async function dispatchBrokerRequest(
     case 'engines.ensure': {
       ctx.requireFeature('engines.v1')
       await ctx.requireEngines().ensure(frame.body.engine, frame.body.version, frame.body.lockEntry)
+      return {}
+    }
+    case 'engines.updateSystem': {
+      ctx.requireFeature('engines.v1')
+      ctx.requireFeature('engines.v2')
+      if (ctx.systemEngines === null) {
+        throw new BrokerRequestError(
+          'UNSUPPORTED_BY_DEVICE',
+          'system engine management is not enabled on this broker',
+        )
+      }
+      await ctx.systemEngines.update(frame.body.engine)
       return {}
     }
     case 'engines.probeAuth': {

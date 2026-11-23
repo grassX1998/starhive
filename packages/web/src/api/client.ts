@@ -7,11 +7,14 @@ import {
   agentConfigSecretPutResponseSchema,
   agentConfigSkillFileUploadResponseSchema,
   agentConfigModelTestResponseSchema,
+  agentConfigSyncProviderModelsResponseSchema,
   agentConfigImportScanResponseSchema,
   agentConfigImportApplyResponseSchema,
   deviceEnginesResponseSchema,
   enginePolicyUpdateResponseSchema,
   engineEnsureResponseSchema,
+  engineSystemUpdateResponseSchema,
+  agentConfigSystemEngineUpdateResponseSchema,
   apiErrorResponseSchema,
   artifactListResponseSchema,
   artifactUploadResponseSchema,
@@ -50,6 +53,10 @@ import {
   type AgentConfigSecretPutResponse,
   type AgentConfigSkillFileUploadRequest,
   type AgentConfigSkillFileUploadResponse,
+  type AgentConfigSyncProviderModelsRequest,
+  type AgentConfigSyncProviderModelsResponse,
+  type AgentConfigSystemEngineUpdateRequest,
+  type AgentConfigSystemEngineUpdateResponse,
   type ConfigResponse,
   type CreateJoinTokenRequest,
   type CreateJoinTokenResponse,
@@ -60,6 +67,7 @@ import {
   type EngineInstallPolicy,
   type EngineName,
   type EnginePolicyUpdateResponse,
+  type EngineSystemUpdateResponse,
   type EngineVersionsCheckResponse,
   type EngineVersionsPutRequest,
   type EngineVersionsPutResponse,
@@ -67,6 +75,7 @@ import {
   type LoginResponse,
   type SessionInfo,
   type SessionKind,
+  type SystemEngine,
   type UpdateRecord,
   type UsageAuthMode,
   type UsageQueryResponse,
@@ -355,6 +364,17 @@ export class ApiClient {
     )
   }
 
+  syncAgentConfigProviderModels(
+    body: AgentConfigSyncProviderModelsRequest = {},
+  ): Promise<AgentConfigSyncProviderModelsResponse> {
+    return this.request(
+      'POST',
+      '/api/agent-config/providers/sync-models',
+      agentConfigSyncProviderModelsResponseSchema,
+      body,
+    )
+  }
+
   scanAgentConfigImport(
     body: AgentConfigImportScanRequest,
   ): Promise<AgentConfigImportScanResponse> {
@@ -406,6 +426,29 @@ export class ApiClient {
       `/api/devices/${encodeURIComponent(deviceId)}/engines/${encodeURIComponent(engine)}/ensure`,
       engineEnsureResponseSchema,
       {},
+    )
+  }
+
+  updateDeviceSystemEngine(
+    deviceId: string,
+    engine: SystemEngine,
+  ): Promise<EngineSystemUpdateResponse> {
+    return this.request(
+      'POST',
+      `/api/devices/${encodeURIComponent(deviceId)}/engines/${encodeURIComponent(engine)}/update`,
+      engineSystemUpdateResponseSchema,
+      {},
+    )
+  }
+
+  updateSystemEngineAll(
+    body: AgentConfigSystemEngineUpdateRequest,
+  ): Promise<AgentConfigSystemEngineUpdateResponse> {
+    return this.request(
+      'POST',
+      '/api/agent-config/engines/system-update',
+      agentConfigSystemEngineUpdateResponseSchema,
+      body,
     )
   }
 

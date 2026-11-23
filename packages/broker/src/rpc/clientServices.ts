@@ -168,6 +168,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
         })
 
   const engines = options.engines ?? (root === null ? null : createEngineManager({ root, logger }))
+  let triggerAuthProbe: (() => void) | undefined
   const systemEngines =
     engines === null
       ? null
@@ -179,6 +180,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
               env: toolsEnv,
               logger,
               onStatus: (engine, status) => engines.setSystemStatus(engine, status),
+              onUpdated: () => triggerAuthProbe?.(),
             })
   const agentConfig =
     root === null || engines === null
@@ -227,6 +229,13 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             authProbeTimer = null
           },
         }
+  if (authProbe !== null) {
+    triggerAuthProbe = () => {
+      void authProbe.probeNow().catch(error => {
+        logger.warn(`engine auth probe after system update failed: ${String(error)}`)
+      })
+    }
+  }
   const usage: UsageReporter | null =
     root === null
       ? null

@@ -956,7 +956,7 @@
 }
 .acv .pricing-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px 10px;
   align-items: end;
   padding-top: 8px;
@@ -966,6 +966,157 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
+}
+.acv .prov-proto-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.acv .prov-proto-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--card);
+}
+.acv .prov-proto-row.off {
+  opacity: 0.62;
+  background: var(--sub);
+}
+.acv .prov-proto-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.acv .prov-proto-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.acv .prov-proto-right {
+  display: flex;
+  align-items: center;
+  padding-left: 20px;
+  min-width: 0;
+}
+.acv .prov-proto-url {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.acv .proto-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 500;
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+  background: var(--sub);
+  white-space: nowrap;
+}
+.acv .proto-pill.anthropic-messages {
+  color: var(--anno);
+  border-color: var(--annobd);
+}
+.acv .proto-pill.openai-responses {
+  color: var(--ok);
+  border-color: var(--okbd);
+  background: var(--okbg);
+}
+.acv .proto-pill.openai-chat {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+.acv .prov-empty-catalog {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: var(--sub);
+}
+.acv .prov-empty-catalog .lead {
+  margin: 0;
+}
+.acv .prov-model-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.acv .prov-model-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.acv .prov-model-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.acv .prov-model-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.acv .prov-model-id {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.acv .prov-model-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.acv .prov-model-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.acv .prov-model-price {
+  font-size: 11.5px;
+  color: var(--text);
+  white-space: nowrap;
+  padding-right: 4px;
+}
+.acv .prov-model-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+.acv .prov-model-proto-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.acv .prov-model-proto-checks {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 /* 引擎与版本 v2 */
@@ -1047,12 +1198,17 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px 12px;
+  align-items: start;
 }
 .acv .auth-field {
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+}
+.acv .auth-field-hint {
+  font-size: 11px;
+  line-height: 1.4;
 }
 .acv .auth-line {
   display: flex;

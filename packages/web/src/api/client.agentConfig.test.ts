@@ -189,6 +189,19 @@ describe('Agent 配置 REST 客户端', () => {
           },
         }
       }
+      if (url === '/api/devices/d-1/engines/agy/update' && init?.method === 'POST') {
+        return { status: 200, body: { engine: 'agy', accepted: true } }
+      }
+      if (url === '/api/agent-config/engines/system-update' && init?.method === 'POST') {
+        return {
+          status: 200,
+          body: {
+            engine: 'agy',
+            dispatched: ['d-1'],
+            results: [{ deviceId: 'd-1', hostname: 'alpha', status: 'accepted' }],
+          },
+        }
+      }
       if (url.startsWith('/api/usage')) {
         return {
           status: 200,
@@ -223,6 +236,10 @@ describe('Agent 配置 REST 客户端', () => {
     expect(putVer.rev).toBe(6)
     const probed = await client.probeDeviceEngineAuth('d-1')
     expect(probed.engines.claude.auth?.loggedIn).toBe(true)
+    const sysOne = await client.updateDeviceSystemEngine('d-1', 'agy')
+    expect(sysOne).toEqual({ engine: 'agy', accepted: true })
+    const sysAll = await client.updateSystemEngineAll({ engine: 'agy' })
+    expect(sysAll.dispatched).toEqual(['d-1'])
     const usage = await client.getUsage({ range: '7d', deviceId: 'd-1', engine: 'claude', authMode: 'provider' })
     expect(usage.totals.providerCostUsd).toBe(1.25)
     expect(fake.calls.some(call => call.url === '/api/usage?range=7d&deviceId=d-1&engine=claude&authMode=provider')).toBe(true)

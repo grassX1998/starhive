@@ -20,6 +20,7 @@ import {
   collectSecretRefs,
   deviceOverrideSchema,
   effectiveAgentConfigSchema,
+  effectiveEngineAuthOf,
   encodedFrameBytes,
   engineCompat,
   engineUseSchema,
@@ -28,13 +29,16 @@ import {
   mcpServerSchema,
   modelEntrySchema,
   modelServiceSchema,
+  preserveAgentConfigV3OnLegacyPut,
   projectAgentConfigWithoutModels,
+  projectAgentConfigWithoutV3,
   projectEffectiveAgentConfigWithoutModels,
   resolveAgentConfig,
   secretRefSchema,
   skillFileSchema,
   skillSchema,
   subagentSchema,
+  syncLegacyModelFromProviders,
   validateAgentConfig,
   type AgentConfig,
   type ImportScan,
@@ -888,5 +892,130 @@ describe('agentConfig.v2 模型目录（V7）', () => {
     expect(projectedEffective.model?.models).toBeUndefined()
     expect(projectedEffective.model?.defaultModels).toEqual(model.defaultModels)
     expect(effective.model?.models).toEqual(models)
+  })
+})
+
+describe('agentConfig.v3 默认模型与设备模式隔离', () => {
+  it('显式 engineAuth 省略 defaultModel 时，effectiveEngineAuthOf 与 syncLegacyModelFromProviders 不再回退 legacy defaultModels', () => {
+    const cfg = makeConfig({
+      model: {
+        ...model,
+        defaultModels: { claude: 'group/main', codex: 'group/codex' },
+      },
+      providers: [
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: model.baseUrl,
+          keySecret: model.keySecret,
+        },
+      ],
+      engineAuth: {
+        claude: { mode: 'provider', providerId: 'magpie' },
+      },
+    })
+
+    const auth = effectiveEngineAuthOf(cfg)
+    expect(auth.claude).toEqual({ mode: 'provider', providerId: 'magpie' })
+    expect(auth.claude.defaultModel).toBeUndefined()
+    // 未显式配置 engineAuth.codex 时保持旧兼容回退。
+    expect(auth.codex).toEqual({
+      mode: 'provider',
+      providerId: 'magpie',
+      defaultModel: 'group/codex',
+    })
+
+    const synced = syncLegacyModelFromProviders(cfg)
+    expect(synced.model.defaultModels).toEqual({ codex: 'group/codex' })
+  })
+
+  it('设备覆盖切换 mode 与全局不同时，resolveAgentConfig 不继承全局 providerId 与 defaultModel', () => {
+    const cfg = makeConfig({
+      providers: [
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: model.baseUrl,
+          keySecret: model.keySecret,
+        },
+      ],
+      engineAuth: {
+        claude: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
+        codex: { mode: 'subscription', defaultModel: 'gpt-5.3-codex' },
+      },
+      deviceOverrides: {
+        'dev-1': {
+          'engineAuth:claude': { mode: 'custom', fields: { mode: 'subscription' } },
+          'engineAuth:codex': {
+            mode: 'custom',
+            fields: { mode: 'provider', providerId: 'magpie' },
+          },
+        },
+      },
+    })
+
+    const effective = resolveAgentConfig(cfg, 'dev-1')
+    expect(effective.engineAuth?.claude).toEqual({ mode: 'subscription' })
+    expect(effective.engineAuth?.codex).toEqual({ mode: 'provider', providerId: 'magpie' })
+
+    // 同模式未写 defaultModel 时仍继承全局同模式默认值。
+    const cfgSameMode = makeConfig({
+      providers: cfg.providers,
+      engineAuth: cfg.engineAuth,
+      deviceOverrides: {
+        'dev-1': {
+          'engineAuth:claude': { mode: 'custom', fields: { mode: 'provider' } },
+        },
+      },
+    })
+    const effectiveSameMode = resolveAgentConfig(cfgSameMode, 'dev-1')
+    expect(effectiveSameMode.engineAuth?.claude).toEqual({
+      mode: 'provider',
+      providerId: 'magpie',
+      defaultModel: 'group/main',
+    })
+  })
+
+  it('protocols 校验与非 v3 投影/保留兼容', () => {
+    const cfg = makeConfig({
+      model: {
+        ...model,
+        models: {
+          claude: [
+            {
+              id: 'claude-sonnet',
+              protocols: ['anthropic-messages'],
+              pricing: { inputPer1M: 3, outputPer1M: 15 },
+            },
+          ],
+        },
+      },
+      providers: [
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: model.baseUrl,
+          keySecret: model.keySecret,
+          protocols: ['anthropic-messages', 'openai-responses'],
+        },
+      ],
+    })
+    expect(agentConfigSchema.safeParse(cfg).success).toBe(true)
+
+    const projected = projectAgentConfigWithoutV3(cfg)
+    expect(projected.providers).toBeUndefined()
+    expect(projected.model.models?.claude?.[0]?.pricing).toBeUndefined()
+    expect(projected.model.models?.claude?.[0]?.protocols).toBeUndefined()
+
+    const preserved = preserveAgentConfigV3OnLegacyPut(projected, cfg)
+    expect(preserved.providers?.[0]?.protocols).toEqual([
+      'anthropic-messages',
+      'openai-responses',
+    ])
+    expect(preserved.model.models?.claude?.[0]?.protocols).toEqual(['anthropic-messages'])
+    expect(preserved.model.models?.claude?.[0]?.pricing).toEqual({
+      inputPer1M: 3,
+      outputPer1M: 15,
+    })
   })
 })

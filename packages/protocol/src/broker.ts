@@ -71,7 +71,11 @@ import {
   agentConfigScanBodySchema,
   importScanSchema,
 } from './agentConfig.js'
-import { enginesEnsureBodySchema, enginesStatusBodySchema } from './engines.js'
+import {
+  enginesEnsureBodySchema,
+  enginesStatusBodySchema,
+  enginesUpdateSystemBodySchema,
+} from './engines.js'
 import { emptyObjectSchema } from './common.js'
 import { usageReportBodySchema, usageReportResponseSchema } from './usage.js'
 import {
@@ -528,6 +532,12 @@ export const brokerOps = {
     kind: 'req',
     direction: 'gateway->broker',
     body: enginesEnsureBodySchema,
+    response: ackBodySchema,
+  },
+  'engines.updateSystem': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: enginesUpdateSystemBodySchema,
     response: ackBodySchema,
   },
   'agentConfig.scan': {

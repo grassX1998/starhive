@@ -72,6 +72,43 @@ export const AGENT_UI = {
     deleteLastBlocked: '至少保留 1 个 Provider',
     engineBadgeProvider: 'Provider',
     modelCount: (n: number): string => `${n} 个模型`,
+    protocolsLabel: '支持协议',
+    protocolsHint: '各托管引擎按协议自动路由到对应接口地址；可按上游能力勾选支持的协议。',
+    protocolNames: {
+      'anthropic-messages': 'Anthropic Messages',
+      'openai-responses': 'OpenAI Responses',
+      'openai-chat': 'OpenAI Chat',
+    },
+    protocolShort: {
+      'anthropic-messages': 'Messages',
+      'openai-responses': 'Responses',
+      'openai-chat': 'Chat',
+    },
+    protocolPaths: {
+      'anthropic-messages': '/v1/messages',
+      'openai-responses': '/v1/responses',
+      'openai-chat': '/v1/chat/completions',
+    },
+    protocolEngines: {
+      'anthropic-messages': 'Claude · OpenCode',
+      'openai-responses': 'Codex',
+      'openai-chat': '兼容对话',
+    },
+    protocolAllBadge: '全协议',
+    protocolNativeCount: (n: number): string => `${n} 原生`,
+    modelProtocolsLabel: '支持协议',
+    modelProtocolsAllHint: '不勾选则表示遵循 Provider 全协议转发',
+    editModel: '编辑',
+    doneEditModel: '收起',
+    pricingUnset: '未设单价',
+    pricingSummary: (input: number, output: number): string => `$${input} / $${output}`,
+    syncModelsButton: '同步模型',
+    syncingModels: '正在同步模型…',
+    syncModelsOk: (count: number): string => `已从接口同步 ${count} 个模型`,
+    syncModelsOkDraft: (count: number): string => `已拉取 ${count} 个模型，保存后生效`,
+    syncModelsNoChange: (count: number): string => `模型目录已是最新（共 ${count} 个）`,
+    syncModelsFailed: (reason?: string): string =>
+      reason === undefined || reason === '' ? '同步模型失败' : `同步模型失败：${reason}`,
   },
 
   usage: {
@@ -137,6 +174,13 @@ export const AGENT_UI = {
     providerSelect: '选用 Provider',
     defaultModelSelect: '默认模型',
     defaultModelPlaceholder: '未指定（跟随后端默认）',
+    defaultModelInheritGlobal: (model: string): string => `跟随全局（${model}）`,
+    defaultModelOutsideCatalog: (model: string): string => `${model}（不在当前目录中）`,
+    defaultModelEmptyCatalogHint: '当前 Provider 暂未配置该引擎的模型目录',
+    goConfigProviderModels: '去 Provider 添加',
+    syncAllModelsButton: '同步 Provider 模型',
+    syncingAllModels: '正在同步模型…',
+    syncModelsNow: '立即同步模型',
     deviceInherit: (summary: string): string => `跟随全局（${summary}）`,
     deviceCustom: '本机单独配置',
     deviceOff: '在这台设备上停用',
@@ -153,6 +197,22 @@ export const AGENT_UI = {
     agyAuthHint: '请在设备上打开 Antigravity 完成官方账号登录后点「刷新登录态」',
     systemLabel: '系统引擎 · 官方订阅托管',
     deviceDisabled: '已停用',
+    agySelfUpdateBadge: '本机自更新',
+    agyUpdateAll: '更新全部在线设备',
+    agyUpdatingAll: '正在更新…',
+    agyNoOnlineInstalled: '没有已安装 Antigravity 的在线设备',
+    agyVersionSummary: (version: string, ready: number, online: number): string =>
+      `v${version.replace(/^v/i, '')} · ${ready}/${online} 在线已装`,
+    agyOfflineVersionSummary: (version: string, count: number): string =>
+      `v${version.replace(/^v/i, '')} · ${count} 台已装`,
+    agyMultiVersion: (versions: readonly string[]): string =>
+      `多版本 (${versions.map(v => `v${v.replace(/^v/i, '')}`).join(' / ')})`,
+    agyUpdatingCount: (count: number): string => `正在更新 ${count} 台设备`,
+    agyNotDetected: '在线设备未检测到',
+    agyUpdateAllDone: (count: number): string =>
+      `已通知 ${count} 台在线设备执行 agy update`,
+    agyUpdateAllPartial: (ok: number, failed: number): string =>
+      `已通知 ${ok} 台设备更新，${failed} 台触发失败`,
   },
 
   override: {
@@ -400,7 +460,7 @@ export const AGENT_UI = {
   engines: {
     title: '引擎版本',
     lead: '图形对话用到的引擎由 starhive 统一安装到各设备，只在版本变化或缺失时安装。',
-    lockHint: '锁定版本 · 所有设备统一',
+    lockHint: '托管引擎锁定版本 · 系统引擎支持设备本机自更新',
     autoInstall: '自动安装',
     autoInstallHint:
       '设备上线、锁定版本变化或发现缺失时自动安装；已就绪的不会重装，进行中的对话不受影响。',
@@ -440,9 +500,9 @@ export const AGENT_UI = {
     legend:
       '已就绪 = 版本一致可用 · 安装中 = 正在下载或安装 · 需安装 = 缺失或版本不一致 · 失败 = 可查看原因后重试，原有版本不受影响。',
     sections: '安装状态',
-    /** 系统引擎（Antigravity）：设备自己安装与登录，这里只有启停与状态，没有安装/更新。 */
+    /** 系统引擎（Antigravity）：设备本机安装与登录，支持一键触发 agy update 自更新。 */
     systemTitle: 'Antigravity（系统安装）',
-    systemHint: '使用设备上自己安装并登录的 agy，starhive 不安装也不更新。停用后不能新建 Antigravity 对话。',
+    systemHint: '使用设备本机安装并登录的 agy，可在此一键触发 agy update 自更新。停用后不能新建 Antigravity 对话。',
     systemOn: '启用',
     systemOff: '停用',
     systemDevice: (host: string): string => `Antigravity（系统安装）在 ${host} 上`,
@@ -453,9 +513,14 @@ export const AGENT_UI = {
       version === undefined ? '系统安装' : `系统安装 · v${version.replace(/^v/i, '')}`,
     statusSystemMissing: '未安装',
     statusSystemMissingHint: '在设备上安装 agy 并登录后可用',
-    statusSystemFailed: '检测失败',
+    statusSystemFailed: '更新失败',
+    statusSystemUpdating: '更新中',
+    updateSystem: '更新',
+    updatingSystem: '更新中…',
+    updateSystemToast: (host: string): string => `已通知 ${host} 执行 agy update`,
+    updateSystemFailed: '触发 agy update 失败',
     statusSystemDisabled: '已在 Agent 配置中停用',
-    systemLegend: 'Antigravity 由设备自己安装与更新，这里只显示检测到的版本。',
+    systemLegend: 'Antigravity 支持从版本管理或表格触发 agy update 自更新。',
   },
 
   wizard: {

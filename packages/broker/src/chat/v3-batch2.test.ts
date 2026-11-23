@@ -698,6 +698,40 @@ describe('chat.v3 第二批：模型目录与 setModel', () => {
       { id: 'group/alt', variants: ['fast'], efforts: ['low'], thinking: true },
     ])
 
+    // 验证 runtime.models 带 pricing / protocols 等扩展元信息时被严格白名单投影，不污染 chat.catalog
+    const richRoot = await newRoot()
+    const richFrames: Frame[] = []
+    const richModels: ModelEntry[] = [
+      {
+        id: 'group/main',
+        label: '主力',
+        pricing: { inputPer1M: 4, outputPer1M: 20 },
+        protocols: ['anthropic-messages', 'openai-responses'],
+      },
+      {
+        id: 'vm2apicc/claude-fable-5-2',
+        label: 'Claude Fable 5.2',
+        pricing: { inputPer1M: 8, outputPer1M: 40 },
+        protocols: ['anthropic-messages'],
+      },
+    ]
+    const richManager = makeManager(
+      richRoot,
+      new RealLauncher(createStubAdapter),
+      richFrames,
+      runtimeProvider(richModels),
+    )
+    await richManager.start()
+    const richChatId = await createChat(richManager, richRoot)
+    const richCatalog = (await richManager.dispatch('chat.catalog', {
+      chatId: richChatId,
+      clientProto: 3,
+    })) as { models: unknown[] }
+    expect(richCatalog.models).toEqual([
+      { id: 'group/main', label: '主力', default: true },
+      { id: 'vm2apicc/claude-fable-5-2', label: 'Claude Fable 5.2' },
+    ])
+
     await expect(
       manager.dispatch('chat.setModel', {
         chatId,

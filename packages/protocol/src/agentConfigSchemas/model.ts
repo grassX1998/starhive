@@ -113,6 +113,16 @@ export const modelPricingSchema = z
 
 export type ModelPricing = z.infer<typeof modelPricingSchema>
 
+export const MODEL_PROTOCOLS = [
+  'anthropic-messages',
+  'openai-responses',
+  'openai-chat',
+] as const
+
+export const modelProtocolSchema = z.enum(MODEL_PROTOCOLS)
+
+export type ModelProtocol = z.infer<typeof modelProtocolSchema>
+
 export const modelEntrySchema = z
   .object({
     id: nonEmptyStringSchema.max(200),
@@ -122,6 +132,7 @@ export const modelEntrySchema = z
     thinking: z.boolean().optional(),
     contextWindow: z.number().int().positive().optional(),
     pricing: modelPricingSchema.optional(),
+    protocols: z.array(modelProtocolSchema).max(8).optional(),
   })
   .strict()
 
@@ -147,6 +158,7 @@ export const providerConfigSchema = z
     anthropicBaseUrl: z.string().url().optional(),
     openaiBaseUrl: z.string().url().optional(),
     keySecret: secretRefSchema,
+    protocols: z.array(modelProtocolSchema).max(8).optional(),
     models: modelCatalogSchema.optional(),
   })
   .strict()
@@ -566,11 +578,7 @@ export function effectiveEngineAuthOf(
         ...(explicit.mode === 'provider' && (explicit.providerId ?? primaryId) !== undefined
           ? { providerId: explicit.providerId ?? primaryId }
           : {}),
-        ...(explicit.defaultModel !== undefined
-          ? { defaultModel: explicit.defaultModel }
-          : explicit.mode === 'provider' && config.model.defaultModels[engine] !== undefined
-            ? { defaultModel: config.model.defaultModels[engine] }
-            : {}),
+        ...(explicit.defaultModel !== undefined ? { defaultModel: explicit.defaultModel } : {}),
       }
       continue
     }
@@ -599,9 +607,12 @@ export function syncLegacyModelFromProviders(config: AgentConfig): AgentConfig {
   const defaultModels: AgentConfig['model']['defaultModels'] = {}
   for (const engine of MANAGED_ENGINES) {
     const entry = auth[engine]
-    if (entry.mode === 'provider' && entry.providerId === primary.id && entry.defaultModel !== undefined) {
-      defaultModels[engine] = entry.defaultModel
-    } else if (config.model.defaultModels[engine] !== undefined) {
+    if (entry.mode === 'provider' && entry.providerId === primary.id) {
+      if (entry.defaultModel !== undefined) defaultModels[engine] = entry.defaultModel
+    } else if (
+      config.engineAuth?.[engine] === undefined &&
+      config.model.defaultModels[engine] !== undefined
+    ) {
       defaultModels[engine] = config.model.defaultModels[engine]
     }
   }

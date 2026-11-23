@@ -2,7 +2,9 @@ import type { AgentConfig, McpServer, Skill, Subagent } from '@starhive/protocol
 import { describe, expect, it } from 'vitest'
 
 import {
+  SUBSCRIPTION_MODEL_PRESETS,
   changedKeys,
+  defaultModelOptionsFor,
   defaultProviderSecretId,
   emptyAgentConfig,
   engineAuthInScope,
@@ -33,6 +35,7 @@ import {
   withoutProvider,
   withOverrideField,
   withOverrideMode,
+  withProviderModelsSynced,
   withUpsertedProvider,
   withoutOverrideField,
 } from './agentModel'
@@ -255,6 +258,141 @@ describe('Agent 配置纯数据', () => {
       overrideMode: 'inherit',
       mode: 'subscription',
     })
+  })
+
+  it('defaultModelOptionsFor 与跨模式/清空 defaultModel 处理', () => {
+    const provModels = {
+      claude: [
+        { id: 'group/main', label: '主力' },
+        { id: 'group/main', label: '重复项' },
+        { id: 'group/fast' },
+        { id: '   ' },
+      ],
+    }
+    const withCatalog = defaultModelOptionsFor({
+      mode: 'provider',
+      engine: 'claude',
+      provider: {
+        id: 'magpie',
+        name: 'magpie',
+        baseUrl: 'http://10.0.0.1:3425',
+        keySecret: { secretId: 'model.key' },
+        models: provModels,
+      },
+      currentModel: 'legacy-unknown',
+    })
+    expect(withCatalog.hasCatalog).toBe(true)
+    expect(withCatalog.currentOutsideList).toBe(true)
+    expect(withCatalog.options).toEqual([
+      { value: 'group/main', label: '主力 (group/main)' },
+      { value: 'group/fast', label: 'group/fast' },
+    ])
+
+    const emptyCatalog = defaultModelOptionsFor({
+      mode: 'provider',
+      engine: 'codex',
+      provider: {
+        id: 'magpie',
+        name: 'magpie',
+        baseUrl: 'http://10.0.0.1:3425',
+        keySecret: { secretId: 'model.key' },
+      },
+      currentModel: 'group/main',
+    })
+    expect(emptyCatalog.hasCatalog).toBe(false)
+    expect(emptyCatalog.currentOutsideList).toBe(true)
+    expect(emptyCatalog.options).toEqual([])
+
+    const sub = defaultModelOptionsFor({
+      mode: 'subscription',
+      engine: 'claude',
+      currentModel: 'sonnet',
+    })
+    expect(sub.hasCatalog).toBe(true)
+    expect(sub.currentOutsideList).toBe(false)
+    expect(sub.options).toEqual([...SUBSCRIPTION_MODEL_PRESETS.claude])
+
+    // 1. 从 legacy defaultModels 清空 defaultModel 后，不得弹回旧值
+    let cfg = sampleConfig()
+    cfg = {
+      ...cfg,
+      model: {
+        ...cfg.model,
+        defaultModels: { claude: 'group/main', codex: 'group/main', opencode: 'group/main' },
+        models: provModels,
+      },
+    }
+    const cleared = withEngineAuthInScope(cfg, 'global', 'claude', { defaultModel: undefined })
+    expect(engineAuthInScope(cleared, 'global', 'claude').defaultModel).toBeUndefined()
+
+    // 2. 从 provider (group/main) 切到 subscription 时清理不兼容的 provider 模型
+    const switchedSub = withEngineAuthInScope(cfg, 'global', 'claude', { mode: 'subscription' })
+    expect(engineAuthInScope(switchedSub, 'global', 'claude')).toMatchObject({
+      mode: 'subscription',
+    })
+    expect(engineAuthInScope(switchedSub, 'global', 'claude').defaultModel).toBeUndefined()
+
+    // 3. 从 subscription (gpt-5.4) 切回带目录或默认模式的 provider 时清理订阅模型
+    let subCodex = withEngineAuthInScope(cfg, 'global', 'codex', {
+      mode: 'subscription',
+      defaultModel: 'gpt-5.4',
+    })
+    subCodex = withEngineAuthInScope(subCodex, 'global', 'codex', { mode: 'provider' })
+    expect(engineAuthInScope(subCodex, 'global', 'codex').defaultModel).toBeUndefined()
+
+    // 4. 设备范围自定义切换 mode 不继承全局不同模式的 defaultModel，也不保留旧字段
+    let devCfg = withEngineAuthInScope(cfg, 'global', 'claude', {
+      mode: 'provider',
+      providerId: 'magpie',
+      defaultModel: 'group/main',
+    })
+    devCfg = withEngineAuthInScope(devCfg, 'd-1', 'claude', { mode: 'subscription' })
+    expect(engineAuthInScope(devCfg, 'd-1', 'claude')).toMatchObject({
+      overrideMode: 'custom',
+      mode: 'subscription',
+    })
+    expect(engineAuthInScope(devCfg, 'd-1', 'claude').defaultModel).toBeUndefined()
+    expect(engineAuthInScope(devCfg, 'd-1', 'claude').ownDefaultModel).toBeUndefined()
+  })
+
+  it('withProviderModelsSynced 写入三引擎并保留已有自定义单价与 variants', () => {
+    const base = {
+      ...sampleConfig(),
+      providers: [
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: 'http://10.0.0.1:3425',
+          keySecret: { secretId: 'model.key' },
+          models: {
+            claude: [
+              {
+                id: 'group/oracle',
+                variants: ['fast'],
+                pricing: { inputPer1M: 9, outputPer1M: 45 },
+              },
+            ],
+          },
+        },
+      ],
+    }
+
+    const synced = withProviderModelsSynced(base, 'magpie', [
+      { id: 'group/main', label: 'main', pricing: { inputPer1M: 4, outputPer1M: 20 } },
+      { id: 'group/oracle', label: 'oracle' },
+    ])
+    const provider = providersOf(synced)[0]!
+    expect(provider.models?.claude).toEqual([
+      { id: 'group/main', label: 'main', pricing: { inputPer1M: 4, outputPer1M: 20 } },
+      {
+        id: 'group/oracle',
+        label: 'oracle',
+        variants: ['fast'],
+        pricing: { inputPer1M: 9, outputPer1M: 45 },
+      },
+    ])
+    expect(provider.models?.codex).toEqual(provider.models?.claude)
+    expect(provider.models?.opencode).toEqual(provider.models?.claude)
   })
 })
 

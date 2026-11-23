@@ -282,6 +282,12 @@ function makeFakeApi(
       file: { path: 'a.sh', size: 3, sha256: 'a'.repeat(64), executable: true },
     })),
     testAgentConfigModel: vi.fn(async () => ({ ok: true, latencyMs: 400 })),
+    syncAgentConfigProviderModels: vi.fn(async () => ({
+      rev: config.rev,
+      updatedAt: NOW,
+      changed: false,
+      results: [{ providerId: 'magpie', ok: true, count: 0, models: [] }],
+    })),
     scanAgentConfigImport: vi.fn(async () => {
       calls.scan += 1
       return SCAN
@@ -296,6 +302,12 @@ function makeFakeApi(
     })),
     updateDeviceEnginePolicy: vi.fn(async () => ({ policy: 'auto' as const })),
     ensureDeviceEngine: vi.fn(async () => ({ engine: 'codex' as const, version: '0.162.1' })),
+    updateDeviceSystemEngine: vi.fn(async () => ({ engine: 'agy' as const, accepted: true as const })),
+    updateSystemEngineAll: vi.fn(async () => ({
+      engine: 'agy' as const,
+      dispatched: ['d-1'],
+      results: [{ deviceId: 'd-1', hostname: 'alpha', status: 'accepted' as const }],
+    })),
     checkEngineUpdates: vi.fn(async () => DEFAULT_UPDATES),
     updateEngineVersions: vi.fn(async body => ({
       rev: 6,
@@ -466,7 +478,7 @@ describe('AgentConfigView', () => {
     await waitFor(() => expect(api.ensureDeviceEngine).toHaveBeenCalled())
   })
 
-  it('引擎表把 Antigravity 显示为系统安装或未安装，没有安装/更新按钮', async () => {
+  it('统一版本管理与引擎表展示 Antigravity 版本，支持一键触发 agy update（未安装设备不显示）', async () => {
     const api = makeFakeApi(makeConfig())
     const devices = makeDevices()
     devices[0] = {
@@ -485,6 +497,7 @@ describe('AgentConfigView', () => {
         },
       }),
     )
+    const onToast = vi.fn()
     render(
       <AgentConfigView
         api={api}
@@ -492,12 +505,21 @@ describe('AgentConfigView', () => {
         connection={null}
         connectionPhase="open"
         canWrite
-        onToast={vi.fn()}
+        onToast={onToast}
         onDirtyChange={() => undefined}
       />,
     )
     await waitForView()
     fireEvent.click(screen.getByRole('button', { name: /^引擎与版本/ }))
+
+    // 统一版本管理显示 Antigravity 汇总版本与一键更新全部在线设备按钮
+    expect(await screen.findByText('v1.5.14 · 1/2 在线已装')).toBeInTheDocument()
+    expect(screen.getByText('本机自更新 · agy update')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '更新全部在线设备' }))
+    await waitFor(() => expect(api.updateSystemEngineAll).toHaveBeenCalledWith({ engine: 'agy' }))
+    expect(onToast).toHaveBeenCalledWith('已通知 1 台在线设备执行 agy update')
+
+    // 安装状态表中：已安装在线设备有「更新」按钮；未安装设备保持无按钮
     const table = await screen.findByRole('table')
     expect(within(table).getByRole('columnheader', { name: /Antigravity/ })).toHaveTextContent('系统安装')
     const rows = within(table).getAllByRole('row')
@@ -508,8 +530,11 @@ describe('AgentConfigView', () => {
     expect(alphaAgy).toHaveTextContent('系统安装 · v1.5.14')
     expect(gammaAgy).toHaveTextContent('未安装')
     expect(gammaAgy).toHaveTextContent('在设备上安装 agy 并登录后可用')
-    expect(within(alphaAgy).queryByRole('button')).toBeNull()
     expect(within(gammaAgy).queryByRole('button')).toBeNull()
+
+    fireEvent.click(within(alphaAgy).getByRole('button', { name: '更新' }))
+    await waitFor(() => expect(api.updateDeviceSystemEngine).toHaveBeenCalledWith('d-1', 'agy'))
+    expect(onToast).toHaveBeenCalledWith('已通知 alpha 执行 agy update')
   })
 
   it('Antigravity（系统安装）全局开关与设备覆盖随保存写入 systemEngines', async () => {
@@ -650,6 +675,70 @@ describe('AgentConfigView', () => {
     )
   })
 
+  it('v2 引擎默认模型走下拉选择：展示 Provider 目录、空目录提示跳转、切换官方订阅预设并可清空', async () => {
+    const cfg = makeConfig({
+      model: {
+        name: 'magpie',
+        baseUrl: 'http://10.0.0.1:3425',
+        keySecret: { secretId: 'model.key' },
+        defaultModels: { claude: 'group/main', codex: 'group/main', opencode: 'group/main' },
+        models: {
+          claude: [
+            { id: 'group/main', label: '主力模型' },
+            { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+          ],
+        },
+      },
+    })
+    const api = makeFakeApi(cfg)
+    renderView(api)
+    await waitForView()
+
+    fireEvent.click(screen.getByRole('button', { name: /^引擎与版本/ }))
+
+    // Claude 的默认模型应为 <select>（combobox）且包含 Provider 目录项
+    const claudeSelect = (await screen.findByRole('combobox', {
+      name: 'Claude 默认模型',
+    })) as HTMLSelectElement
+    expect(claudeSelect.tagName).toBe('SELECT')
+    expect(claudeSelect.value).toBe('group/main')
+    const claudeOptionLabels = Array.from(claudeSelect.options).map(o => o.textContent)
+    expect(claudeOptionLabels).toContain('未指定（跟随后端默认）')
+    expect(claudeOptionLabels).toContain('主力模型 (group/main)')
+    expect(claudeOptionLabels).toContain('Claude Sonnet 4.6 (claude-sonnet-4-6)')
+
+    // 选择目录中另一个模型，再切回「未指定（跟随后端默认）」清空，确保不会弹回 legacy defaultModels
+    fireEvent.change(claudeSelect, { target: { value: 'claude-sonnet-4-6' } })
+    expect(claudeSelect.value).toBe('claude-sonnet-4-6')
+    fireEvent.change(claudeSelect, { target: { value: '' } })
+    expect(claudeSelect.value).toBe('')
+
+    // Codex 无目录但保留原值 group/main，并显示「去 Provider 添加」跳转入口
+    const codexSelect = screen.getByRole('combobox', { name: 'Codex 默认模型' }) as HTMLSelectElement
+    expect(codexSelect.value).toBe('group/main')
+    expect(screen.getAllByText(/当前 Provider 暂未配置该引擎的模型目录/).length).toBeGreaterThan(0)
+
+    // 切换 Codex 为官方订阅登录，下拉列表切换为 Codex 官方订阅预设，原 group/main 被清理
+    const codexMode = screen.getByRole('group', { name: 'Codex 鉴权方式' })
+    fireEvent.click(within(codexMode).getByRole('button', { name: '官方订阅登录' }))
+    expect(codexSelect.value).toBe('')
+    const subOptionValues = Array.from(codexSelect.options).map(o => o.value)
+    expect(subOptionValues).toContain('gpt-5.4')
+    expect(subOptionValues).toContain('gpt-5.3-codex')
+    fireEvent.change(codexSelect, { target: { value: 'gpt-5.4' } })
+    expect(codexSelect.value).toBe('gpt-5.4')
+
+    // 保存校验
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(1))
+    expect(api.lastPut?.engineAuth?.claude).toEqual({ mode: 'provider', providerId: 'magpie' })
+    expect(api.lastPut?.engineAuth?.codex).toEqual({ mode: 'subscription', defaultModel: 'gpt-5.4' })
+
+    // 点击「去 Provider 添加」可跳回 Provider 页
+    fireEvent.click(screen.getAllByRole('button', { name: '去 Provider 添加' })[0]!)
+    expect(await screen.findByLabelText('Base URL')).toBeInTheDocument()
+  })
+
   it('v2 用量与费用面板展示双栏账单、设备→项目树及筛选条件', async () => {
     const api = makeFakeApi(makeConfig())
     renderView(api)
@@ -673,5 +762,158 @@ describe('AgentConfigView', () => {
     await waitFor(() =>
       expect(api.getUsage).toHaveBeenCalledWith({ range: '30d', authMode: 'subscription' }),
     )
+  })
+
+  it('ProvidersPanel 点「同步模型」直接展示模型与支持协议，可勾选协议与展开编辑保存', async () => {
+    let current = makeConfig()
+    const syncedModels = [
+      {
+        id: 'group/main',
+        label: 'main',
+        contextWindow: 1000000,
+        thinking: true,
+        efforts: ['high'],
+        pricing: { inputPer1M: 4, outputPer1M: 20 },
+      },
+      {
+        id: 'vm2apicc/claude-fable-5-2',
+        label: 'Claude Fable 5.2',
+        contextWindow: 1000000,
+        protocols: ['anthropic-messages' as const],
+        pricing: { inputPer1M: 8, outputPer1M: 40 },
+      },
+      {
+        id: 'deepseek/deepseek-flash',
+        label: 'DeepSeek-V4.1-Flash',
+        protocols: ['anthropic-messages' as const, 'openai-responses' as const],
+        pricing: { inputPer1M: 0.15, outputPer1M: 0.6 },
+      },
+    ]
+    const api = makeFakeApi(current)
+    api.getAgentConfig = vi.fn(async () => ({
+      config: JSON.parse(JSON.stringify(current)) as AgentConfig,
+      secrets: { 'model.key': { set: true, updatedAt: NOW } },
+      devices: {},
+    }))
+    api.syncAgentConfigProviderModels = vi.fn(async () => {
+      current = {
+        ...current,
+        rev: current.rev + 1,
+        providers: [
+          {
+            id: 'magpie',
+            name: 'magpie',
+            baseUrl: current.model.baseUrl,
+            keySecret: current.model.keySecret,
+            protocols: ['anthropic-messages', 'openai-responses', 'openai-chat'],
+            models: { claude: syncedModels, codex: syncedModels, opencode: syncedModels },
+          },
+        ],
+      }
+      return {
+        rev: current.rev,
+        updatedAt: NOW,
+        changed: true,
+        results: [{ providerId: 'magpie', ok: true, count: 3, models: syncedModels }],
+      }
+    })
+
+    const { onToast } = renderView(api)
+    await waitForView()
+
+    // 直接展示「支持协议」区域与对应端点 URL
+    const protoGroup = screen.getByRole('group', { name: '支持协议' })
+    expect(within(protoGroup).getByText('Anthropic Messages')).toBeInTheDocument()
+    expect(within(protoGroup).getByText('http://10.0.0.1:3425/v1/messages')).toBeInTheDocument()
+    expect(within(protoGroup).getByText('http://10.0.0.1:3425/v1/responses')).toBeInTheDocument()
+    expect(within(protoGroup).getByText('http://10.0.0.1:3425/v1/chat/completions')).toBeInTheDocument()
+
+    // 点「同步模型」后直接在摘要列表展示模型名、ID、协议标签与单价
+    fireEvent.click(screen.getAllByRole('button', { name: '同步模型' })[0]!)
+    await waitFor(() =>
+      expect(api.syncAgentConfigProviderModels).toHaveBeenCalledWith({
+        providerId: 'magpie',
+        persist: true,
+      }),
+    )
+    expect(await screen.findByText('DeepSeek-V4.1-Flash')).toBeInTheDocument()
+    expect(screen.getByText('deepseek/deepseek-flash')).toBeInTheDocument()
+    expect(screen.getByText('$0.15 / $0.6')).toBeInTheDocument()
+    expect(screen.getAllByText('Messages').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Responses').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('全协议').length).toBeGreaterThan(0)
+    expect(onToast).toHaveBeenCalledWith('已从接口同步 3 个模型')
+
+    // 点「编辑」可展开表单修改，取消勾选 OpenAI Chat 并保存
+    fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[0]!)
+    expect(screen.getByLabelText('Claude 模型 ID 1')).toHaveValue('group/main')
+    fireEvent.click(within(protoGroup).getByLabelText('OpenAI Chat'))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(1))
+    expect(api.lastPut?.providers?.[0]?.protocols).toEqual([
+      'anthropic-messages',
+      'openai-responses',
+    ])
+  })
+
+  it('EnginesPanel 点「同步 Provider 模型」后三个引擎的默认模型下拉立即出现同步模型并可保存', async () => {
+    const cfg = makeConfig({
+      providers: [
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: 'http://10.0.0.1:3425',
+          keySecret: { secretId: 'model.key' },
+        },
+      ],
+    })
+    let stored = cfg
+    const syncedModels = [
+      { id: 'group/main', label: 'main' },
+      { id: 'zhipu/glm-5.4', label: 'GLM-5.4' },
+    ]
+    const api = makeFakeApi(cfg)
+    api.getAgentConfig = vi.fn(async () => ({
+      config: JSON.parse(JSON.stringify(stored)) as AgentConfig,
+      secrets: { 'model.key': { set: true, updatedAt: NOW } },
+      devices: {},
+    }))
+    api.syncAgentConfigProviderModels = vi.fn(async () => {
+      stored = {
+        ...stored,
+        rev: stored.rev + 1,
+        providers: [
+          {
+            ...stored.providers![0]!,
+            models: { claude: syncedModels, codex: syncedModels, opencode: syncedModels },
+          },
+        ],
+      }
+      return {
+        rev: stored.rev,
+        updatedAt: NOW,
+        changed: true,
+        results: [{ providerId: 'magpie', ok: true, count: 2, models: syncedModels }],
+      }
+    })
+
+    renderView(api)
+    await waitForView()
+
+    fireEvent.click(screen.getByRole('button', { name: /^引擎与版本/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '同步 Provider 模型' }))
+    await waitFor(() => expect(api.syncAgentConfigProviderModels).toHaveBeenCalledWith({ persist: true }))
+
+    const codexSelect = (await screen.findByRole('combobox', {
+      name: 'Codex 默认模型',
+    })) as HTMLSelectElement
+    await waitFor(() => {
+      expect(Array.from(codexSelect.options).map(o => o.value)).toContain('zhipu/glm-5.4')
+    })
+
+    fireEvent.change(codexSelect, { target: { value: 'zhipu/glm-5.4' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(1))
+    expect(api.lastPut?.engineAuth?.codex?.defaultModel).toBe('zhipu/glm-5.4')
   })
 })

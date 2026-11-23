@@ -16,6 +16,10 @@ import {
   agentConfigSecretPutResponseSchema,
   agentConfigSkillFileUploadRequestSchema,
   agentConfigSkillFileUploadResponseSchema,
+  agentConfigSyncProviderModelsRequestSchema,
+  agentConfigSyncProviderModelsResponseSchema,
+  agentConfigSystemEngineUpdateRequestSchema,
+  agentConfigSystemEngineUpdateResponseSchema,
   engineVersionsCheckResponseSchema,
   engineVersionsPutRequestSchema,
   engineVersionsPutResponseSchema,
@@ -32,6 +36,7 @@ import {
 
 import type { AgentConfigService } from '../../agentConfigService.js'
 import type { Auth } from '../../auth.js'
+import type { EngineService } from '../../engineService.js'
 import type { Store } from '../../store.js'
 import {
   assertDto,
@@ -56,6 +61,7 @@ export interface AgentConfigRouteDeps {
   auth: Auth
   store: Store
   agentConfig: AgentConfigService
+  engines: EngineService
 }
 
 /**
@@ -169,6 +175,17 @@ export async function handleAgentConfigRoutes(
     return true
   }
 
+  if (pathname === '/api/agent-config/providers/sync-models') {
+    ensureMethod(method, ['POST'])
+    requireAdmin(req, deps.auth)
+    const raw = await readJsonBody(req)
+    const body = parsePayload(agentConfigSyncProviderModelsRequestSchema, raw ?? {})
+    const payload = await deps.agentConfig.syncProviderModels(body)
+    assertDto(agentConfigSyncProviderModelsResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
   if (pathname === '/api/agent-config/import/scan') {
     ensureMethod(method, ['POST'])
     requireAdmin(req, deps.auth)
@@ -211,6 +228,17 @@ export async function handleAgentConfigRoutes(
     const body = parsePayload(engineVersionsPutRequestSchema, await readJsonBody(req))
     const payload = await deps.agentConfig.updateEngineVersions(body)
     assertDto(engineVersionsPutResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  if (pathname === '/api/agent-config/engines/system-update') {
+    ensureMethod(method, ['POST'])
+    requireAdmin(req, deps.auth)
+    const raw = await readJsonBody(req)
+    const body = parsePayload(agentConfigSystemEngineUpdateRequestSchema, raw ?? { engine: 'agy' })
+    const payload = await deps.engines.updateSystemAllOnline(body.engine)
+    assertDto(agentConfigSystemEngineUpdateResponseSchema, payload)
     sendJson(res, 200, payload)
     return true
   }

@@ -31,6 +31,7 @@ import {
   agentConfigSchema,
   engineVersionTargetMapSchema,
   importScanSchema,
+  modelEntrySchema,
   projectAgentConfigWithoutSystemEngines,
   skillFileSchema,
 } from './agentConfig.js'
@@ -40,6 +41,7 @@ import {
   managedEngineNameSchema,
   projectEngineStatusMapWithoutAuth,
   projectEngineStatusMapWithoutSystemEngines,
+  systemEngineNameSchema,
 } from './engines.js'
 
 /** GET /api/gateway：gateway 当前运行版本与可用更新（管理员）。 */
@@ -609,6 +611,59 @@ export const engineEnsureResponseSchema = z
 
 export type EngineEnsureResponse = z.infer<typeof engineEnsureResponseSchema>
 
+/**
+ * POST /api/devices/:id/engines/:engine/update：触发系统引擎自更新（当前为 agy update）。
+ * 响应只表示已受理；同一设备在途请求合并，结果以 engines.status 为准。
+ */
+export const engineSystemUpdateRequestSchema = z.object({}).strict()
+
+export type EngineSystemUpdateRequest = z.infer<typeof engineSystemUpdateRequestSchema>
+
+export const engineSystemUpdateResponseSchema = z
+  .object({
+    engine: systemEngineNameSchema,
+    accepted: z.literal(true),
+  })
+  .strict()
+
+export type EngineSystemUpdateResponse = z.infer<typeof engineSystemUpdateResponseSchema>
+
+/** POST /api/agent-config/engines/system-update：向全部在线已安装设备派发系统引擎自更新。 */
+export const agentConfigSystemEngineUpdateRequestSchema = z
+  .object({
+    engine: systemEngineNameSchema,
+  })
+  .strict()
+
+export type AgentConfigSystemEngineUpdateRequest = z.infer<
+  typeof agentConfigSystemEngineUpdateRequestSchema
+>
+
+export const agentConfigSystemEngineUpdateItemSchema = z
+  .object({
+    deviceId: nonEmptyStringSchema,
+    hostname: nonEmptyStringSchema,
+    status: z.enum(['accepted', 'skipped', 'failed']),
+    reason: z.string().min(1).max(500).optional(),
+  })
+  .strict()
+
+export type AgentConfigSystemEngineUpdateItem = z.infer<
+  typeof agentConfigSystemEngineUpdateItemSchema
+>
+
+export const agentConfigSystemEngineUpdateResponseSchema = z
+  .object({
+    engine: systemEngineNameSchema,
+    dispatched: z.array(nonEmptyStringSchema),
+    results: z.array(agentConfigSystemEngineUpdateItemSchema),
+  })
+  .strict()
+
+export type AgentConfigSystemEngineUpdateResponse = z.infer<
+  typeof agentConfigSystemEngineUpdateResponseSchema
+>
+
 /** POST /api/devices/:id/engines/probe-auth：立即探测该设备四引擎官方订阅登录态。 */
 export const deviceEnginesProbeAuthResponseSchema = z
   .object({
@@ -682,3 +737,44 @@ export const engineVersionsPutResponseSchema = z
   .strict()
 
 export type EngineVersionsPutResponse = z.infer<typeof engineVersionsPutResponseSchema>
+
+/** POST /api/agent-config/providers/sync-models：从 Provider 的 /v1/models 同步模型目录。 */
+export const agentConfigSyncProviderModelsRequestSchema = z
+  .object({
+    providerId: nonEmptyStringSchema.max(64).optional(),
+    baseUrl: z.string().url().optional(),
+    secretId: nonEmptyStringSchema.max(128).optional(),
+    persist: z.boolean().optional(),
+  })
+  .strict()
+
+export type AgentConfigSyncProviderModelsRequest = z.infer<
+  typeof agentConfigSyncProviderModelsRequestSchema
+>
+
+export const agentConfigSyncProviderModelsItemSchema = z
+  .object({
+    providerId: nonEmptyStringSchema.max(64),
+    ok: z.boolean(),
+    count: z.number().int().nonnegative(),
+    models: z.array(modelEntrySchema).max(256).optional(),
+    error: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+  })
+  .strict()
+
+export type AgentConfigSyncProviderModelsItem = z.infer<
+  typeof agentConfigSyncProviderModelsItemSchema
+>
+
+export const agentConfigSyncProviderModelsResponseSchema = z
+  .object({
+    rev: z.number().int().nonnegative().optional(),
+    updatedAt: timestampSchema.optional(),
+    changed: z.boolean(),
+    results: z.array(agentConfigSyncProviderModelsItemSchema),
+  })
+  .strict()
+
+export type AgentConfigSyncProviderModelsResponse = z.infer<
+  typeof agentConfigSyncProviderModelsResponseSchema
+>

@@ -308,3 +308,16 @@ export type EnginesEnsureBody = z.infer<typeof enginesEnsureBodySchema>
 export const enginesStatusBodySchema = z.object({ engines: engineStatusMapSchema }).strict()
 
 export type EnginesStatusBody = z.infer<typeof enginesStatusBodySchema>
+
+/**
+ * `engines.updateSystem`：gateway → broker。
+ * 通知设备触发系统引擎自更新（如 `agy update`）；ACK 只表示已受理，
+ * 进度与最新版本号经 `engines.status` 上报。
+ */
+export const enginesUpdateSystemBodySchema = z
+  .object({
+    engine: systemEngineNameSchema,
+  })
+  .strict()
+
+export type EnginesUpdateSystemBody = z.infer<typeof enginesUpdateSystemBodySchema>

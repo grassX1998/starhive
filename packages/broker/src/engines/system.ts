@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import type { EngineStatus, SystemEngine } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
+import { EngineError } from './installer.js'
 
 /**
  * 系统引擎探测（A1/A2）：agy 由设备自己安装并自我更新，broker 只探测、不安装。
@@ -21,6 +22,8 @@ export interface SystemExecResult {
   /** 退出码；被信号结束或启动失败时为 null。 */
   code: number | null
   stdout: string
+  /** 标准错误（仅 `captureStderr: true` 时收集）。 */
+  stderr?: string
   /** 启动失败或超时的原因。 */
   error?: string
 }
@@ -29,7 +32,7 @@ export interface SystemExecResult {
 export type SystemExec = (
   file: string,
   args: readonly string[],
-  options: { env: NodeJS.ProcessEnv; timeoutMs: number },
+  options: { env: NodeJS.ProcessEnv; timeoutMs: number; captureStderr?: boolean },
 ) => Promise<SystemExecResult>
 
 export interface SystemProbeResult {
@@ -45,6 +48,10 @@ export interface SystemEngineProbe {
   current(engine: SystemEngine): SystemProbeResult
   /** A2 代理变量（进程级缓存；失败为空对象）。 */
   proxyEnv(): Promise<Record<string, string>>
+  /** 触发系统引擎自更新（异步后台执行，合并在途更新；结果经 `onStatus` 推送）。 */
+  update(engine: SystemEngine): Promise<'accepted'>
+  /** 测试辅助：等待后台更新任务结束。 */
+  waitForUpdate(): Promise<void>
   /** 启动探测并开始周期重探。 */
   start(): void
   stop(): void
@@ -56,13 +63,18 @@ export interface SystemEngineProbeOptions {
   exec?: SystemExec
   /** 单条命令超时，默认 5 s。 */
   timeoutMs?: number
+  /** 系统引擎自更新命令超时，默认 5 分钟。 */
+  updateTimeoutMs?: number
   /** 周期重探间隔，默认 10 分钟。 */
   intervalMs?: number
   onStatus?: (engine: SystemEngine, status: EngineStatus) => void
+  /** 自更新完成且就绪时通知调用方（如重探登录态）。 */
+  onUpdated?: (engine: SystemEngine) => void
   logger?: Logger
 }
 
 export const SYSTEM_PROBE_TIMEOUT_MS = 5_000
+export const SYSTEM_UPDATE_TIMEOUT_MS = 5 * 60 * 1000
 export const SYSTEM_PROBE_INTERVAL_MS = 10 * 60 * 1000
 const MAX_EXEC_OUTPUT_BYTES = 1024 * 1024
 const BEGIN_SENTINEL = '__STARHIVE_PROBE_BEGIN__'
@@ -88,7 +100,22 @@ export const defaultSystemExec: SystemExec = (file, args, options) =>
   new Promise(resolve => {
     let settled = false
     let size = 0
+    let stderrSize = 0
     const chunks: Buffer[] = []
+    const stderrChunks: Buffer[] = []
+    const captureStderr = options.captureStderr === true
+    const buildResult = (code: number | null, error?: string): SystemExecResult => {
+      const stderrText =
+        captureStderr && stderrChunks.length > 0
+          ? Buffer.concat(stderrChunks).toString('utf8')
+          : undefined
+      return {
+        code,
+        stdout: Buffer.concat(chunks).toString('utf8'),
+        ...(stderrText !== undefined ? { stderr: stderrText } : {}),
+        ...(error !== undefined ? { error } : {}),
+      }
+    }
     const finish = (result: SystemExecResult): void => {
       if (settled) return
       settled = true
@@ -99,7 +126,7 @@ export const defaultSystemExec: SystemExec = (file, args, options) =>
     try {
       child = spawn(file, [...args], {
         env: options.env,
-        stdio: ['ignore', 'pipe', 'ignore'],
+        stdio: captureStderr ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'ignore'],
         detached: true,
       })
     } catch (error) {
@@ -115,15 +142,22 @@ export const defaultSystemExec: SystemExec = (file, args, options) =>
     }
     const timer = setTimeout(() => {
       killGroup()
-      finish({ code: null, stdout: Buffer.concat(chunks).toString('utf8'), error: `超时（${options.timeoutMs} ms）` })
+      finish(buildResult(null, `超时（${options.timeoutMs} ms）`))
     }, options.timeoutMs)
     child.stdout?.on('data', (chunk: Buffer) => {
       if (size >= MAX_EXEC_OUTPUT_BYTES) return
       size += chunk.byteLength
       chunks.push(chunk)
     })
-    child.on('error', error => finish({ code: null, stdout: '', error: error.message }))
-    child.on('close', code => finish({ code, stdout: Buffer.concat(chunks).toString('utf8') }))
+    if (captureStderr) {
+      child.stderr?.on('data', (chunk: Buffer) => {
+        if (stderrSize >= MAX_EXEC_OUTPUT_BYTES) return
+        stderrSize += chunk.byteLength
+        stderrChunks.push(chunk)
+      })
+    }
+    child.on('error', error => finish(buildResult(null, error.message)))
+    child.on('close', code => finish(buildResult(code)))
   })
 
 /** 取前后哨兵行之间的输出（登录 shell 的 rc 文件可能往 stdout 打印杂项）。 */
@@ -163,17 +197,50 @@ function sentinelScript(body: string): string {
   return `printf '\\n%s\\n' '${BEGIN_SENTINEL}'; ${body}; printf '\\n%s\\n' '${END_SENTINEL}'`
 }
 
+const ANSI_ESCAPE_RE = /\u001b\[[0-9;]*[A-Za-z]/g
+const SECRET_BEARER_RE = /(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi
+const SECRET_KV_RE = /((?:api[_-]?key|token|secret|password)\s*[:=]\s*)[^\s,;]+/gi
+
+function sanitizeUpdateError(raw: string): string {
+  const cleaned = raw
+    .replace(ANSI_ESCAPE_RE, '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(SECRET_BEARER_RE, '$1***')
+    .replace(SECRET_KV_RE, '$1***')
+    .trim()
+  return cleaned.length > 500 ? `${cleaned.slice(0, 499)}…` : cleaned
+}
+
+function formatUpdateError(engine: SystemEngine, res: SystemExecResult): string {
+  const detail = [res.error, res.stderr, res.stdout]
+    .map(part => (part === undefined ? '' : sanitizeUpdateError(part)))
+    .find(part => part.length > 0)
+  if (detail !== undefined) return detail
+  return `${BINARY_NAME[engine]} update 失败（退出码 ${res.code ?? '未知'}）`
+}
+
 export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}): SystemEngineProbe {
   const env = options.env ?? process.env
   const exec = options.exec ?? defaultSystemExec
   const timeoutMs = options.timeoutMs ?? SYSTEM_PROBE_TIMEOUT_MS
+  const updateTimeoutMs = options.updateTimeoutMs ?? SYSTEM_UPDATE_TIMEOUT_MS
   const intervalMs = options.intervalMs ?? SYSTEM_PROBE_INTERVAL_MS
   const logger = options.logger ?? silentLogger
 
   const results = new Map<SystemEngine, SystemProbeResult>()
   const inflight = new Map<SystemEngine, Promise<SystemProbeResult>>()
+  const updating = new Map<SystemEngine, Promise<void>>()
   let proxyCache: Promise<Record<string, string>> | null = null
   let timer: NodeJS.Timeout | null = null
+
+  function publishResult(engine: SystemEngine, result: SystemProbeResult): void {
+    const previous = results.get(engine)
+    results.set(engine, result)
+    if (previous === undefined || JSON.stringify(previous) !== JSON.stringify(result)) {
+      logger.info(`system engine ${engine}: ${JSON.stringify(result.status)}`)
+      options.onStatus?.(engine, { ...result.status })
+    }
+  }
 
   async function resolveBinary(engine: SystemEngine): Promise<SystemProbeResult> {
     const name = BINARY_NAME[engine]
@@ -204,6 +271,7 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
   }
 
   function probe(engine: SystemEngine): Promise<SystemProbeResult> {
+    if (updating.has(engine)) return Promise.resolve(current(engine))
     const running = inflight.get(engine)
     if (running !== undefined) return running
     const next = resolveBinary(engine)
@@ -211,17 +279,91 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
         status: { status: 'missing', error: `探测失败：${(error as Error).message}` },
       }))
       .then(result => {
-        const previous = results.get(engine)
-        results.set(engine, result)
-        if (previous === undefined || JSON.stringify(previous) !== JSON.stringify(result)) {
-          logger.info(`system engine ${engine}: ${JSON.stringify(result.status)}`)
-          options.onStatus?.(engine, { ...result.status })
-        }
+        if (updating.has(engine)) return current(engine)
+        publishResult(engine, result)
         return current(engine)
       })
       .finally(() => inflight.delete(engine))
     inflight.set(engine, next)
     return next
+  }
+
+  async function performUpdate(
+    engine: SystemEngine,
+    binPath: string,
+    prevVersion: string | undefined,
+  ): Promise<void> {
+    try {
+      const proxy = await proxyEnv()
+      const updateEnv = { ...env, ...proxy }
+      const res = await exec(binPath, ['update'], {
+        env: updateEnv,
+        timeoutMs: updateTimeoutMs,
+        captureStderr: true,
+      })
+      if (res.error !== undefined || res.code !== 0) {
+        const error = formatUpdateError(engine, res)
+        publishResult(engine, {
+          status: {
+            status: 'failed',
+            ...(prevVersion !== undefined ? { activeVersion: prevVersion } : {}),
+            error,
+          },
+          binPath,
+        })
+        logger.warn(`system engine ${engine} update failed: ${error}`)
+        return
+      }
+      const fresh = await resolveBinary(engine)
+      publishResult(engine, fresh)
+      if (fresh.status.status === 'ready') {
+        options.onUpdated?.(engine)
+      }
+    } catch (error) {
+      const reason = sanitizeUpdateError(error instanceof Error ? error.message : String(error))
+      publishResult(engine, {
+        status: {
+          status: 'failed',
+          ...(prevVersion !== undefined ? { activeVersion: prevVersion } : {}),
+          error: reason || `${BINARY_NAME[engine]} update failed`,
+        },
+        binPath,
+      })
+      logger.warn(`system engine ${engine} update threw: ${reason}`)
+    }
+  }
+
+  async function update(engine: SystemEngine): Promise<'accepted'> {
+    if (updating.has(engine)) return 'accepted'
+    let known = results.get(engine)
+    if (known?.binPath === undefined) {
+      known = await probe(engine)
+    }
+    const binPath = known.binPath
+    if (binPath === undefined) {
+      throw new EngineError('BAD_REQUEST', `未在设备上检测到 ${BINARY_NAME[engine]}，请先安装后再更新`)
+    }
+    if (updating.has(engine)) return 'accepted'
+
+    const prevVersion = known.status.activeVersion
+    const installing: EngineStatus = {
+      status: 'installing',
+      ...(prevVersion !== undefined ? { activeVersion: prevVersion } : {}),
+      progress: 0,
+    }
+    publishResult(engine, { status: installing, binPath })
+
+    const task = performUpdate(engine, binPath, prevVersion).finally(() => {
+      updating.delete(engine)
+    })
+    updating.set(engine, task)
+    return 'accepted'
+  }
+
+  async function waitForUpdate(): Promise<void> {
+    while (updating.size > 0) {
+      await Promise.allSettled([...updating.values()])
+    }
   }
 
   async function captureProxyEnv(): Promise<Record<string, string>> {
@@ -252,6 +394,8 @@ export function createSystemEngineProbe(options: SystemEngineProbeOptions = {}):
     probe,
     current,
     proxyEnv,
+    update,
+    waitForUpdate,
     start() {
       if (timer !== null) return
       probeAll()
