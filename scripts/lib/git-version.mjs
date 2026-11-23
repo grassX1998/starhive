@@ -77,7 +77,7 @@ export function dirtySuffix(repoRoot) {
   return status === '' ? '' : `.dirty.${dirtyFingerprint(repoRoot)}`
 }
 
-function sanitizeSuffix(value) {
+export function sanitizeSuffix(value) {
   return value.replace(/[^A-Za-z0-9._+-]/g, '-')
 }
 

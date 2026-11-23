@@ -36,7 +36,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { build } from 'tsup'
 
-import { expandHome, makeVersion as makeRepoVersion } from './lib/git-version.mjs'
+import { expandHome, makeVersion as makeRepoVersion, sanitizeSuffix } from './lib/git-version.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
