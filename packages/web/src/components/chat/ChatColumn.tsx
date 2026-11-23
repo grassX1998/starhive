@@ -90,6 +90,7 @@ export interface ChatColumnProps {
   onShowSidebar: () => void
   onNotice: (message: string) => void
   onOpenDiff: (path: string) => void
+  onOpenFile?: (path: string, line?: number) => void
   onOpenEngineSettings: () => void
   onOpenUpdates: () => void
   onDeviceUpdate: (deviceId: string, version: string) => void
@@ -442,6 +443,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             onAttach={attachFromEditor}
             onTitle={title => setTitles(current => ({ ...current, [active.chatId]: title }))}
             onOpenDiff={props.onOpenDiff}
+            {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
             onOpenEngineSettings={props.onOpenEngineSettings}
             onNotice={props.onNotice}
             mentionFiles={props.listMentionFiles?.() ?? []}

@@ -153,6 +153,7 @@ export interface ChatViewProps {
   ) => Promise<boolean>
   onSetMode: (mode: ChatMode) => void
   onOpenDiff: (path: string) => void
+  onOpenFile?: (path: string, line?: number) => void
   /** 服务端仍有更早事件可按页向上加载（`chat.history`）。 */
   hasMoreHistory?: boolean
   loadingOlderHistory?: boolean
@@ -563,6 +564,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
                 {...(revertedMessageId === undefined ? {} : { revertedMessageId })}
                 initialDimmed={initialDimmed}
                 onOpenDiff={props.onOpenDiff}
+                {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
                 {...(!inChildView && props.onUserAction !== undefined
                   ? { onUserAction: props.onUserAction }
                   : {})}

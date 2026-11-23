@@ -45,6 +45,7 @@ export interface ChatSessionProps {
   onAttach: () => void
   onTitle: (title: string) => void
   onOpenDiff: (path: string) => void
+  onOpenFile?: (path: string, line?: number) => void
   onOpenEngineSettings: () => void
   onNotice: (message: string) => void
   mentionFiles?: readonly string[]
@@ -519,6 +520,7 @@ export function ChatSession(props: ChatSessionProps): ReactNode {
       onQueueEdit={actions.queueEdit}
       onSetMode={actions.setMode}
       onOpenDiff={props.onOpenDiff}
+      {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
       hasMoreHistory={state.historyBeforeSeq !== undefined}
       loadingOlderHistory={loadingOlderHistory}
       onLoadOlderHistory={loadOlderHistory}

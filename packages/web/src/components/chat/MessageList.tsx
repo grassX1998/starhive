@@ -461,6 +461,7 @@ export function MessageList({
   revertedMessageId,
   initialDimmed = false,
   onOpenDiff,
+  onOpenFile,
   onUserAction,
   onOpenChildSession,
   loadImage,
@@ -476,6 +477,7 @@ export function MessageList({
   /** 窗口化截取时，若回退目标位于未展开的更早记录中，本窗口从开头即处于变暗态。 */
   initialDimmed?: boolean
   onOpenDiff?: (path: string) => void
+  onOpenFile?: (path: string, line?: number) => void
   onUserAction?: (item: ChatUserItem, action: ChatMessageAction) => void
   onOpenChildSession?: (childRef: string, summary: string) => void
   loadImage?: (path: string, mimeType: string) => Promise<string>
@@ -554,7 +556,11 @@ export function MessageList({
       case 'assistant':
         return (
           <div className={`cmsg assistant${item.draft ? ' draft' : ''}`}>
-            <MarkdownView text={item.text} />
+            <MarkdownView
+              text={item.text}
+              {...(onOpenFile === undefined ? {} : { onOpenFile })}
+              {...(loadImage === undefined ? {} : { loadImage })}
+            />
           </div>
         )
       case 'reasoning': {

@@ -8,13 +8,22 @@ import {
   EDITOR_OFFLINE_SAVE_TEXT,
   formatMegabytes,
 } from '../../copy'
+import { loadChatImagePreview } from '../chat/chatImages'
 import { isFileDirty, joinRemotePath, type FileDoc, type OpenDoc } from './editorTypes'
+import {
+  MAX_PREVIEW_IMAGE_BYTES,
+  imageMimeForPath,
+  isMarkdownPath,
+} from './filePreviewUtils'
 import {
   editableDoc,
   fileId,
+  imageDoc,
+  isUnder,
   operationError,
   readOnlyDoc,
   type LeftPaneView,
+  type OpenFileOptions,
   type ProjectFilesApi,
   type UseProjectFilesOptions,
 } from './projectFilesHelpers'
@@ -135,9 +144,19 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
   )
 
   const openFile = useCallback(
-    async (path: string): Promise<void> => {
+    async (path: string, options?: OpenFileOptions): Promise<void> => {
       const existing = docsRef.current.find(doc => doc.kind === 'file' && doc.path === path)
       if (existing !== undefined && existing.kind === 'file' && existing.pendingRead !== true) {
+        if (options?.line !== undefined || (options?.preview === true && isMarkdownPath(path))) {
+          updateDoc(existing.id, {
+            ...(options.line !== undefined
+              ? {
+                  viewMode: 'edit',
+                  revealLine: { line: options.line, seq: (existing.revealLine?.seq ?? 0) + 1 },
+                }
+              : { viewMode: 'preview' }),
+          })
+        }
         setActiveDocId(existing.id)
         return
       }
@@ -153,6 +172,28 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
           return
         }
         const id = fileId(path)
+        const imageMime = imageMimeForPath(path)
+        if (imageMime !== undefined && (stat.isBinary || imageMime !== 'image/svg+xml')) {
+          if (stat.size <= MAX_PREVIEW_IMAGE_BYTES) {
+            const url = await loadChatImagePreview(
+              connection,
+              deviceId,
+              path,
+              imageMime,
+              MAX_PREVIEW_IMAGE_BYTES,
+            )
+            setDocs(current => [...current.filter(item => item.id !== id), imageDoc(path, url, stat.size)])
+            setActiveDocId(id)
+            return
+          }
+          const doc = readOnlyDoc(
+            path,
+            `${EDITOR_FILE_TOO_LARGE_TEXT}（${formatMegabytes(stat.size)}）`,
+          )
+          setDocs(current => [...current.filter(item => item.id !== id), doc])
+          setActiveDocId(id)
+          return
+        }
         if (stat.isBinary || stat.size > MAX_EDITABLE_FILE_BYTES || stat.sha256 === undefined) {
           const doc = readOnlyDoc(
             path,
@@ -164,9 +205,20 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
         }
         const result = await connection.readFile(deviceId, path)
         const sha = stat.sha256
+        const viewMode = isMarkdownPath(path)
+          ? options?.line !== undefined
+            ? 'edit'
+            : options?.preview === true || !isUnder(path, rootPath)
+              ? 'preview'
+              : 'edit'
+          : undefined
+        const revealLine = options?.line === undefined ? undefined : { line: options.line, seq: 1 }
         setDocs(current => [
           ...current.filter(item => item.id !== id),
-          editableDoc(path, result.content, sha),
+          editableDoc(path, result.content, sha, {
+            ...(viewMode === undefined ? {} : { viewMode }),
+            ...(revealLine === undefined ? {} : { revealLine }),
+          }),
         ])
         setActiveDocId(id)
         void addWatch(path)
@@ -174,7 +226,7 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
         onToast(operationError(error))
       }
     },
-    [addWatch, connection, connectionOpen, deviceId, hasFs, onToast, toggleDir],
+    [addWatch, connection, connectionOpen, deviceId, hasFs, onToast, rootPath, toggleDir, updateDoc],
   )
 
   useEffect(() => {
@@ -251,6 +303,7 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
     connection,
     connectionOpen,
     deviceId,
+    rootPath,
     hasFs,
     view,
     setView,
@@ -304,6 +357,16 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
       current.map(doc =>
         doc.id === id && doc.kind === 'diff'
           ? { ...doc, mode: doc.mode === 'inline' ? 'side' : 'inline' }
+          : doc,
+      ),
+    )
+  }, [])
+
+  const toggleFileViewMode = useCallback((id: string): void => {
+    setDocs(current =>
+      current.map(doc =>
+        doc.id === id && doc.kind === 'file' && !doc.readOnly
+          ? { ...doc, viewMode: doc.viewMode === 'preview' ? 'edit' : 'preview' }
           : doc,
       ),
     )
@@ -374,6 +437,7 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
       saveAll: fileOps.saveAll,
       hasDirty,
       toggleDiffMode,
+      toggleFileViewMode,
       externalViewDiff: fileOps.externalViewDiff,
       externalReload: fileOps.externalReload,
       externalKeep,
@@ -422,6 +486,7 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
       revertDoc,
       savingCount,
       toggleDiffMode,
+      toggleFileViewMode,
       toggleDir,
       updateDocContent,
       view,

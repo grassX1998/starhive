@@ -3,10 +3,18 @@ import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction 
 
 import { ConnectionError, type UiConnection } from '../../conn/UiConnection'
 import { EDITOR_FILE_TOO_LARGE_TEXT, formatMegabytes } from '../../copy'
+import { loadChatImagePreview } from '../chat/chatImages'
 import type { FileDoc, OpenDoc } from './editorTypes'
+import {
+  MAX_PREVIEW_IMAGE_BYTES,
+  imageMimeForPath,
+  isMarkdownPath,
+} from './filePreviewUtils'
 import {
   editableDoc,
   fileId,
+  imageDoc,
+  isUnder,
   pendingDoc,
   readOnlyDoc,
   type LeftPaneView,
@@ -18,6 +26,7 @@ export interface UseProjectSceneOptions {
   connection: UiConnection | null
   connectionOpen: boolean
   deviceId: string
+  rootPath: string
   hasFs: boolean
   view: LeftPaneView
   setView: Dispatch<SetStateAction<LeftPaneView>>
@@ -36,6 +45,7 @@ export function useProjectScene(options: UseProjectSceneOptions): {
     connection,
     connectionOpen,
     deviceId,
+    rootPath,
     hasFs,
     view,
     setView,
@@ -106,6 +116,21 @@ export function useProjectScene(options: UseProjectSceneOptions): {
             result.pruned.push(path)
             continue
           }
+          const imageMime = imageMimeForPath(path)
+          if (imageMime !== undefined && (stat.isBinary || imageMime !== 'image/svg+xml')) {
+            if (stat.size <= MAX_PREVIEW_IMAGE_BYTES) {
+              const url = await loadChatImagePreview(
+                connection,
+                deviceId,
+                path,
+                imageMime,
+                MAX_PREVIEW_IMAGE_BYTES,
+              )
+              restored.push(imageDoc(path, url, stat.size))
+              result.opened += 1
+              continue
+            }
+          }
           if (stat.isBinary || stat.size > MAX_EDITABLE_FILE_BYTES || stat.sha256 === undefined) {
             restored.push(
               readOnlyDoc(path, `${EDITOR_FILE_TOO_LARGE_TEXT}（${formatMegabytes(stat.size)}）`),
@@ -114,7 +139,16 @@ export function useProjectScene(options: UseProjectSceneOptions): {
             continue
           }
           const read = await connection.readFile(deviceId, path)
-          restored.push(editableDoc(path, read.content, stat.sha256))
+          const viewMode =
+            isMarkdownPath(path) && !isUnder(path, rootPath) ? 'preview' : undefined
+          restored.push(
+            editableDoc(
+              path,
+              read.content,
+              stat.sha256,
+              viewMode === undefined ? undefined : { viewMode },
+            ),
+          )
           result.opened += 1
         } catch (error) {
           if (error instanceof ConnectionError && error.code === 'NOT_FOUND') {
@@ -155,7 +189,18 @@ export function useProjectScene(options: UseProjectSceneOptions): {
       )
       return result
     },
-    [addWatch, connection, connectionOpen, deviceId, docsRef, hasFs, setActiveDocId, setDocs, setView],
+    [
+      addWatch,
+      connection,
+      connectionOpen,
+      deviceId,
+      docsRef,
+      hasFs,
+      rootPath,
+      setActiveDocId,
+      setDocs,
+      setView,
+    ],
   )
 
   return { captureScene, restoreScene }

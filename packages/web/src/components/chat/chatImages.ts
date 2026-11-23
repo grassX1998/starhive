@@ -174,12 +174,13 @@ export function loadChatImagePreview(
   deviceId: string,
   path: string,
   mimeType: string,
+  maxBytes = MAX_CHAT_IMAGE_BYTES,
 ): Promise<string> {
   const key = previewKey(deviceId, path)
   const cached = previews.get(key)
   if (cached !== undefined) return cached
   const loading = connection
-    .readFileBytes(deviceId, path, MAX_CHAT_IMAGE_BYTES)
+    .readFileBytes(deviceId, path, maxBytes)
     .then(bytes => {
       const url = createObjectUrl(new Blob([bytes as BlobPart], { type: mimeType }))
       if (url === null) throw new Error('object URL unsupported')

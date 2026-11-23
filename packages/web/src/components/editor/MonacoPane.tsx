@@ -17,6 +17,8 @@ export interface MonacoPaneProps {
   modified?: string
   readOnly?: boolean
   renderSideBySide?: boolean
+  /** 跳转到指定行号（如 `file://...#L42`）。 */
+  revealLine?: { line: number; seq: number }
   active: boolean
   onChange?: (value: string) => void
   /** 代码选区变化；没有选区（或 diff 画布）时传 null。 */
@@ -154,6 +156,14 @@ export default function MonacoPane(props: MonacoPaneProps): ReactNode {
   useEffect(() => {
     diffRef.current?.updateOptions({ renderSideBySide: props.renderSideBySide ?? true })
   }, [props.renderSideBySide])
+
+  useEffect(() => {
+    const editor = editorRef.current
+    const target = props.revealLine
+    if (editor === null || target === undefined) return
+    editor.revealLineInCenter(target.line)
+    editor.setPosition({ lineNumber: target.line, column: 1 })
+  }, [props.revealLine])
 
   useEffect(() => {
     if (!props.active) return
