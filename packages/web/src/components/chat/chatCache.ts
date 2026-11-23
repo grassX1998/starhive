@@ -3,13 +3,14 @@ import {
   type ChatEngine,
   type ChatMode,
   type DeviceSummary,
-  type SessionInfo,
 } from '@starhive/protocol'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI, sessionKindAvailable } from '../../copy'
 import type { ChatItem, ChatState } from '../../state/chatStore'
-import type { ShellIdentity } from '../../state/projects'
+import { sameShell } from '../../state/projects'
+
+export { sameShell as sameShellIdentity }
 
 /** 新建对话的托管引擎（由 starhive 安装，缺失时去「引擎版本」处理）。 */
 export const MANAGED_CHAT_ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
@@ -61,10 +62,6 @@ export function writeCachedChatState(connection: UiConnection | null, state: Cha
     const oldest = chatStateCache.keys().next().value
     if (oldest !== undefined) chatStateCache.delete(oldest)
   }
-}
-
-export function sameShellIdentity(session: SessionInfo, identity: ShellIdentity): boolean {
-  return session.name === identity.name && session.createdAt === identity.createdAt
 }
 
 /**
