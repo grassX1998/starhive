@@ -61,15 +61,37 @@ const SUBAGENT_TOOL_NAMES = new Set([
   'subagent',
   'invoke_subagent',
   'dispatch_agent',
+  'spawn_agent',
+  'run_subagent',
+  'delegate',
+  'delegate_task',
+])
+const NON_SUBAGENT_TOOL_NAMES = new Set([
+  'manage_task',
+  'manage_subagents',
+  'define_subagent',
+  'taskoutput',
+  'task_output',
+  'taskstop',
+  'task_stop',
+  'tasklist',
+  'task_list',
+  'taskget',
+  'task_get',
+  'taskcreate',
+  'task_create',
+  'taskupdate',
+  'task_update',
 ])
 
 export type RunningToolEvent = Extract<ChatStreamEvent, { type: 'tool_call' }>
 
 export function isSubagentToolEvent(event: RunningToolEvent): boolean {
   if (event.childRef !== undefined) return true
-  if (event.kind === 'agent') return true
   const lower = event.name.toLowerCase()
-  return SUBAGENT_TOOL_NAMES.has(lower) || lower.includes('subagent')
+  if (NON_SUBAGENT_TOOL_NAMES.has(lower)) return false
+  if (event.kind === 'agent' || event.kind === 'task') return true
+  return SUBAGENT_TOOL_NAMES.has(lower)
 }
 
 export function isExplicitBgToolEvent(event: RunningToolEvent): boolean {

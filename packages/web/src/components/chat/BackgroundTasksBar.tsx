@@ -9,9 +9,10 @@ import { inferToolKind, protocolToolKind } from './toolKind'
 const EXPLICIT_BG_TOOL_NAMES = new Set(['schedule', 'monitor', 'croncreate'])
 const INTERACTIVE_QUESTION_TOOL_NAMES = new Set(['ask_question', 'askuserquestion', 'request_user_input'])
 
-/** 判断工具输入是否显式声明后台运行（Claude run_in_background / Agy IsDaemon 等）。 */
+/** 判断工具输入或输出是否显式声明后台运行（Claude run_in_background / Agy IsDaemon 或异步转后台等）。 */
 export function isExplicitBackgroundTool(item: ChatToolItem): boolean {
   if (EXPLICIT_BG_TOOL_NAMES.has(item.name.toLowerCase())) return true
+  if (item.output !== undefined && item.output.includes('running as a background task')) return true
   const raw = item.input
   if (raw === undefined || raw.length === 0) return false
   if (
@@ -35,8 +36,28 @@ export function isExplicitBackgroundTool(item: ChatToolItem): boolean {
   }
 }
 
+const NON_SUBAGENT_TOOL_NAMES = new Set([
+  'manage_task',
+  'manage_subagents',
+  'define_subagent',
+  'taskoutput',
+  'task_output',
+  'taskstop',
+  'task_stop',
+  'tasklist',
+  'task_list',
+  'taskget',
+  'task_get',
+  'taskcreate',
+  'task_create',
+  'taskupdate',
+  'task_update',
+])
+
 export function isSubagentTool(item: ChatToolItem, v3: boolean): boolean {
   if (item.childRef !== undefined) return true
+  const normalized = item.name.toLowerCase().replace(/[^a-z0-9_]/g, '')
+  if (NON_SUBAGENT_TOOL_NAMES.has(normalized)) return false
   const kind = (v3 ? protocolToolKind(item.toolKind) : undefined) ?? inferToolKind(item.name, item.summary)
   return kind === 'agent'
 }

@@ -7,6 +7,7 @@ import {
   BackgroundTasksBar,
   activeBackgroundTasks,
   isExplicitBackgroundTool,
+  isSubagentTool,
 } from './BackgroundTasksBar'
 import { MessageList } from './MessageList'
 
@@ -61,6 +62,35 @@ describe('BackgroundTasksBar 与运行中后台任务提取', () => {
 
     expect(isExplicitBackgroundTool(bgBash)).toBe(true)
     expect(isExplicitBackgroundTool(fgBash)).toBe(false)
+
+    // manage_task / manage_subagents / define_subagent 等管理工具不应误判为子 Agent。
+    const manageTask = tool({
+      id: 'mt1',
+      toolId: 'mt1',
+      name: 'manage_task',
+      toolKind: undefined,
+      summary: 'Run manage_task',
+    })
+    const manageSub = tool({
+      id: 'ms1',
+      toolId: 'ms1',
+      name: 'manage_subagents',
+      toolKind: undefined,
+      summary: 'Run manage_subagents',
+    })
+    const autoBgCmd = tool({
+      id: 'abg1',
+      toolId: 'abg1',
+      name: 'run_command',
+      toolKind: 'shell',
+      status: 'succeeded',
+      summary: 'pnpm test',
+      output: 'Tool is running as a background task with task id: task-123',
+    })
+    expect(isSubagentTool(manageTask, true)).toBe(false)
+    expect(isSubagentTool(manageSub, true)).toBe(false)
+    expect(isSubagentTool(subagent, true)).toBe(true)
+    expect(isExplicitBackgroundTool(autoBgCmd)).toBe(true)
 
     // 轮次运行中：只展示子代理与显式后台任务，不因瞬时前台 Read/Bash 闪烁。
     expect(activeBackgroundTasks(items, 'running', true).map(item => item.id)).toEqual(['b2', 'a1'])

@@ -381,11 +381,16 @@ export function ChatView(props: ChatViewProps): ReactNode {
     [displayItems, startIndex, blockStarts, visibleBlocks, totalBlocks],
   )
 
+  const focusToolRef = useRef(focusTool)
+  focusToolRef.current = focusTool
+  const handledExternalFocusSeqRef = useRef<number | null>(null)
+
   useEffect(() => {
-    if (externalFocusTool !== undefined) {
-      focusTool(externalFocusTool.toolId)
-    }
-  }, [externalFocusTool, focusTool])
+    if (externalFocusTool === undefined) return
+    if (handledExternalFocusSeqRef.current === externalFocusTool.seq) return
+    handledExternalFocusSeqRef.current = externalFocusTool.seq
+    focusToolRef.current(externalFocusTool.toolId)
+  }, [externalFocusTool])
 
   const handleSend = useCallback(
     (text: string): void => {
