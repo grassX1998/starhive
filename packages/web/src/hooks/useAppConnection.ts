@@ -1,0 +1,433 @@
+import type { DeviceSummary, UpdateRecord } from '@starhive/protocol'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+} from 'react'
+
+import { ApiClient, isApiError } from '../api/client'
+import type { TerminalRuntime } from '../components/project/terminalTab'
+import { findSessionByKey } from '../components/shell/appHelpers'
+import {
+  UiConnection,
+  defaultSocketFactory,
+  type ConnectionEvent,
+  type SocketFactory,
+} from '../conn/UiConnection'
+import {
+  networkErrorText,
+  terminalClosedText,
+  terminalFailureText,
+  updateHeadline,
+} from '../copy'
+import type { Action, AppState } from '../state/appState'
+import type { WorkspaceV2Action, WorkspaceV2State } from '../state/workspaceState'
+
+export interface UseAppConnectionParams {
+  api: ApiClient
+  auth: AppState['auth']
+  createSocket?: SocketFactory
+  fetch?: (input: string, init?: RequestInit) => Promise<Response>
+  reconnectBaseMs?: number
+  now: () => number
+  stateRef: MutableRefObject<AppState>
+  wsRef: MutableRefObject<WorkspaceV2State>
+  connectionRef: MutableRefObject<UiConnection | null>
+  connGenRef: MutableRefObject<number>
+  dispatch: Dispatch<Action>
+  wsDispatch: Dispatch<WorkspaceV2Action>
+  setTerminalRuntime: Dispatch<SetStateAction<Record<string, TerminalRuntime>>>
+  showToast: (message: string, actionLabel?: string, action?: () => void) => void
+  clearMenu: () => void
+}
+
+export function useAppConnection(params: UseAppConnectionParams) {
+  const {
+    api,
+    auth,
+    createSocket,
+    fetch,
+    reconnectBaseMs,
+    now,
+    stateRef,
+    wsRef,
+    connectionRef,
+    connGenRef,
+    dispatch,
+    wsDispatch,
+    setTerminalRuntime,
+    showToast,
+    clearMenu,
+  } = params
+
+  const [connection, setConnection] = useState<UiConnection | null>(null)
+  const [loginError, setLoginError] = useState('')
+  const [loginBusy, setLoginBusy] = useState(false)
+  const notifiedRef = useRef(new Set<string>())
+  const inFlightSessions = useRef(new Set<string>())
+
+  const loadProjects = useCallback(
+    (gen: number): void => {
+      const conn = connectionRef.current
+      if (conn === null || !conn.isOpen) return
+      wsDispatch({ type: 'projects-load-start', connectionGen: gen })
+      void conn
+        .listProjects()
+        .then(result => {
+          if (connGenRef.current !== gen) return
+          const pushSeq = wsRef.current.pushSeq
+          if (result.supported) {
+            wsDispatch({
+              type: 'projects-loaded',
+              connectionGen: gen,
+              pushSeq,
+              projects: result.projects,
+            })
+          } else {
+            wsDispatch({ type: 'projects-unsupported', connectionGen: gen, pushSeq })
+          }
+        })
+        .catch(() => {
+          if (connGenRef.current !== gen) return
+          wsDispatch({ type: 'projects-load-failed', connectionGen: gen })
+        })
+    },
+    [connGenRef, connectionRef, wsDispatch, wsRef],
+  )
+
+  const refreshSessions = useCallback(
+    async (device: DeviceSummary, force: boolean): Promise<void> => {
+      if (device.status !== 'online') return
+      if (inFlightSessions.current.has(device.deviceId)) return
+      const freshness = wsRef.current.sessions[device.deviceId]?.freshness
+      if (!force && freshness === 'fresh') return
+      inFlightSessions.current.add(device.deviceId)
+      try {
+        const result = await api.listSessions(device.deviceId)
+        wsDispatch({ type: 'sessions', deviceId: device.deviceId, sessions: result.sessions })
+      } catch {
+        // 离线/暂不可用时不打扰用户；恢复后由 device.status 再次触发。
+      } finally {
+        inFlightSessions.current.delete(device.deviceId)
+      }
+    },
+    [api, wsDispatch, wsRef],
+  )
+
+  const refreshOnline = useCallback(
+    (devices: DeviceSummary[], force: boolean): void => {
+      for (const device of devices) {
+        if (device.status === 'online') void refreshSessions(device, force)
+      }
+    },
+    [refreshSessions],
+  )
+
+  const refreshMeta = useCallback((): void => {
+    void api.getGatewayInfo().then(info => dispatch({ type: 'gateway-info', info })).catch(() => undefined)
+    void api.listUpdates({ limit: 100 }).then(result => dispatch({ type: 'updates', updates: result.updates })).catch(() => undefined)
+    void api.listArtifacts().then(result => dispatch({ type: 'artifacts', artifacts: result.artifacts })).catch(() => undefined)
+    void api.getConfig().then(config => dispatch({ type: 'config', config })).catch(() => undefined)
+  }, [api, dispatch])
+
+  const handleUnauthorized = useCallback(() => {
+    connectionRef.current?.dispose()
+    connectionRef.current = null
+    setConnection(null)
+    dispatch({ type: 'auth', auth: 'login', expired: true })
+    setLoginError('')
+  }, [connectionRef, dispatch])
+
+  useEffect(() => {
+    api.setUnauthorizedHandler(handleUnauthorized)
+    return () => api.setUnauthorizedHandler(undefined)
+  }, [api, handleUnauthorized])
+
+  useEffect(() => {
+    let disposed = false
+    void api
+      .getDevices()
+      .then(result => {
+        if (disposed) return
+        dispatch({ type: 'auth', auth: 'authed' })
+        dispatch({ type: 'devices', devices: result.devices })
+        wsDispatch({ type: 'devices', devices: result.devices })
+        refreshMeta()
+        refreshOnline(result.devices, true)
+      })
+      .catch((error: unknown) => {
+        if (disposed) return
+        if (isApiError(error) && error.status === 401) {
+          dispatch({ type: 'auth', auth: 'login', expired: true })
+          return
+        }
+        dispatch({ type: 'auth', auth: 'login' })
+        setLoginError(networkErrorText())
+      })
+    return () => {
+      disposed = true
+    }
+  }, [api, dispatch, refreshMeta, refreshOnline, wsDispatch])
+
+  const login = useCallback(
+    (token: string): void => {
+      if (token === '') {
+        setLoginError('请输入访问令牌。')
+        return
+      }
+      setLoginBusy(true)
+      setLoginError('')
+      void api
+        .login(token)
+        .then(async () => {
+          const result = await api.getDevices()
+          dispatch({ type: 'auth', auth: 'authed', expired: false })
+          dispatch({ type: 'devices', devices: result.devices })
+          wsDispatch({ type: 'devices', devices: result.devices })
+          refreshMeta()
+          refreshOnline(result.devices, true)
+        })
+        .catch((error: unknown) => {
+          dispatch({ type: 'auth', auth: 'login', expired: false })
+          setLoginError(
+            isApiError(error) && error.status === 401
+              ? '令牌不正确，请检查后重试。'
+              : networkErrorText(),
+          )
+        })
+        .finally(() => setLoginBusy(false))
+    },
+    [api, dispatch, refreshMeta, refreshOnline, wsDispatch],
+  )
+
+  const logout = useCallback((): void => {
+    void api.logout().catch(() => undefined)
+    connectionRef.current?.dispose()
+    connectionRef.current = null
+    setConnection(null)
+    notifiedRef.current.clear()
+    clearMenu()
+    dispatch({ type: 'reset' })
+    setLoginError('')
+  }, [api, clearMenu, connectionRef, dispatch])
+
+  const applyUpdateSideEffects = useCallback(
+    (update: UpdateRecord): void => {
+      if (update.target === 'gateway') {
+        dispatch({
+          type: 'gateway-updating',
+          value: update.status === 'pending' || update.status === 'running',
+        })
+      }
+      if (
+        update.status !== 'succeeded' &&
+        update.status !== 'rolled_back' &&
+        update.status !== 'failed' &&
+        update.status !== 'halted' &&
+        update.status !== 'unknown'
+      ) {
+        return
+      }
+      const key = `${update.updateId}\u0000${update.status}`
+      if (notifiedRef.current.has(key)) return
+      notifiedRef.current.add(key)
+      if (update.target === 'gateway') {
+        if (update.status === 'succeeded') {
+          showToast(`starhive 已更新到 ${update.to}`, '刷新页面', () => window.location.reload())
+        } else {
+          showToast(updateHeadline(update))
+        }
+        return
+      }
+      const hostname = wsRef.current.devices.find(
+        device => device.deviceId === update.target,
+      )?.hostname
+      showToast(updateHeadline(update, hostname))
+    },
+    [dispatch, showToast, wsRef],
+  )
+
+  const applyDeviceRemoved = useCallback(
+    (deviceId: string): void => {
+      const modal = stateRef.current.modal
+      if (modal !== null && 'deviceId' in modal && modal.deviceId === deviceId) {
+        dispatch({ type: 'modal', modal: null })
+      }
+      dispatch({ type: 'remove-device', deviceId })
+      wsDispatch({ type: 'device-removed', deviceId })
+      setTerminalRuntime(current => {
+        let changed = false
+        const next: Record<string, TerminalRuntime> = {}
+        for (const [key, value] of Object.entries(current)) {
+          if (key.includes(`\u0000${deviceId}\u0000`)) changed = true
+          else next[key] = value
+        }
+        return changed ? next : current
+      })
+    },
+    [dispatch, setTerminalRuntime, stateRef, wsDispatch],
+  )
+
+  const handleConnectionEvent = useCallback(
+    (event: ConnectionEvent): void => {
+      switch (event.type) {
+        case 'state': {
+          dispatch({ type: 'connection', connection: event.state })
+          if (event.state === 'open') {
+            connGenRef.current += 1
+            wsDispatch({ type: 'connection-open', connectionGen: connGenRef.current })
+            loadProjects(connGenRef.current)
+          } else if (event.state === 'reconnecting' || event.state === 'idle') {
+            wsDispatch({ type: 'connection-closed' })
+          }
+          break
+        }
+        case 'devices': {
+          dispatch({ type: 'devices', devices: event.devices })
+          wsDispatch({ type: 'devices', devices: event.devices })
+          refreshOnline(event.devices, true)
+          break
+        }
+        case 'device': {
+          const previous = wsRef.current.devices.find(
+            device => device.deviceId === event.device.deviceId,
+          )
+          if (previous === undefined) {
+            showToast(`新设备 ${event.device.hostname} 已上线`)
+            dispatch({ type: 'clear-new', deviceId: event.device.deviceId })
+          }
+          dispatch({ type: 'device', device: event.device })
+          wsDispatch({ type: 'device-upsert', device: event.device })
+          if (previous?.status !== 'online' && event.device.status === 'online') {
+            void refreshSessions(event.device, true)
+          }
+          break
+        }
+        case 'device-removed': {
+          applyDeviceRemoved(event.deviceId)
+          break
+        }
+        case 'engines-status': {
+          wsDispatch({ type: 'device-engines', deviceId: event.deviceId, engines: event.engines })
+          break
+        }
+        case 'projects': {
+          wsDispatch({ type: 'projects-push', projects: event.projects })
+          break
+        }
+        case 'updates': {
+          dispatch({ type: 'updates', updates: event.updates })
+          for (const update of event.updates) applyUpdateSideEffects(update)
+          break
+        }
+        case 'update': {
+          dispatch({ type: 'update', update: event.update })
+          wsDispatch({ type: 'device-update', update: event.update })
+          applyUpdateSideEffects(event.update)
+          break
+        }
+        case 'terminal': {
+          const found = findSessionByKey(wsRef.current, event.key)
+          const hostname = wsRef.current.devices.find(
+            device => device.deviceId === found?.deviceId,
+          )?.hostname
+          let notice: string | undefined
+          if (event.reason !== undefined) {
+            notice = terminalClosedText(event.reason, hostname ?? '设备')
+          } else if (event.error !== undefined) {
+            notice = terminalFailureText(event.error)
+          }
+          if (event.status === 'ok' || event.status === 'connecting') notice = undefined
+          setTerminalRuntime(current => ({
+            ...current,
+            [event.key]: {
+              status: event.status,
+              channel: event.channel ?? null,
+              ...(notice === undefined ? {} : { notice }),
+            },
+          }))
+          break
+        }
+        case 'exec-output': {
+          dispatch({
+            type: 'exec-output',
+            deviceId: event.deviceId,
+            execId: event.execId,
+            stream: event.stream,
+            data: event.data,
+            truncated: event.truncated,
+            at: now(),
+          })
+          break
+        }
+        case 'exec-exit': {
+          dispatch({
+            type: 'exec-exit',
+            deviceId: event.deviceId,
+            execId: event.execId,
+            code: event.code,
+            signal: event.signal,
+            reason: event.reason,
+            at: now(),
+          })
+          break
+        }
+        case 'terminal-data':
+          break
+      }
+    },
+    [
+      applyDeviceRemoved,
+      applyUpdateSideEffects,
+      connGenRef,
+      dispatch,
+      loadProjects,
+      now,
+      refreshOnline,
+      refreshSessions,
+      setTerminalRuntime,
+      showToast,
+      wsDispatch,
+      wsRef,
+    ],
+  )
+  const connectionEventHandler = useRef(handleConnectionEvent)
+  connectionEventHandler.current = handleConnectionEvent
+
+  useEffect(() => {
+    if (auth !== 'authed') return
+    const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
+    const conn = new UiConnection({
+      url: `${scheme}://${window.location.host}/ws/ui`,
+      createSocket: createSocket ?? defaultSocketFactory,
+      ...(fetch === undefined ? {} : { fetchImpl: fetch }),
+      reconnectBaseMs: reconnectBaseMs ?? 500,
+    })
+    const unsubscribe = conn.subscribe(event => connectionEventHandler.current(event))
+    connectionRef.current = conn
+    setConnection(conn)
+    conn.connect()
+    return () => {
+      unsubscribe()
+      conn.dispose()
+      connectionRef.current = null
+      setConnection(null)
+    }
+  }, [auth, connectionRef, createSocket, fetch, reconnectBaseMs])
+
+  return {
+    connection,
+    loginError,
+    loginBusy,
+    login,
+    logout,
+    loadProjects,
+    refreshSessions,
+    applyUpdateSideEffects,
+    applyDeviceRemoved,
+  }
+}

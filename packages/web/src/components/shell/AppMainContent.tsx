@@ -1,0 +1,203 @@
+import type { DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
+import type { MouseEvent as ReactMouseEvent, MutableRefObject, ReactNode } from 'react'
+
+import type { ApiClient } from '../../api/client'
+import { AgentConfigView } from '../agent/AgentConfigView'
+import type { AgentSection } from '../agent/agentModel'
+import type { EditorGuard } from '../editor/EditorWorkspace'
+import { EmptyState } from '../EmptyState'
+import { ExecPanel } from '../ExecPanel'
+import { LooseSessionView } from '../project/LooseSessionView'
+import { ProjectWorkspace, type ProjectWorkspaceHandle } from '../project/ProjectWorkspace'
+import type { TerminalRuntime } from '../project/terminalTab'
+import type { UiConnection } from '../../conn/UiConnection'
+import { basename, sessionDisplayName, type ConnectionPhase } from '../../copy'
+import type { AppState, ExecRun } from '../../state/appState'
+import { parseProjectKey } from '../../state/projects'
+import { terminalKey } from '../../state/terminalKey'
+import {
+  createWorkspaceState,
+  keyForProject,
+  selectDeviceGroups,
+  type WorkspacePatch,
+  type WorkspaceV2State,
+} from '../../state/workspaceState'
+
+export interface AppMainContentProps {
+  api: ApiClient
+  ws: WorkspaceV2State
+  state: AppState
+  connection: UiConnection | null
+  connectionPhase: ConnectionPhase
+  canWrite: boolean
+  showAgentConfig: boolean
+  looseSession: SessionInfo | undefined
+  looseDevice: DeviceSummary | undefined
+  sessionLabels: Map<string, string>
+  sessionsMap: Record<string, SessionInfo[]>
+  terminalRuntime: Record<string, TerminalRuntime>
+  mountedKeys: readonly string[]
+  agentConfigDirtyRef: MutableRefObject<boolean>
+  cwdForDevice: (deviceId: string) => string
+  onRegisterWorkspaceHandle: (key: string, handle: ProjectWorkspaceHandle | null) => void
+  onPatchProject: (key: string, patch: WorkspacePatch) => void
+  onDirtyChange: (key: string, dirty: boolean) => void
+  onRegisterEditorGuard: (key: string, guard: EditorGuard | null) => void
+  onToast: (message: string, actionLabel?: string, action?: () => void) => void
+  onCreateProjectShell: (deviceId: string, path: string, kind: SessionKind, key: string) => void
+  onReconnectTerminal: (key: string) => void
+  onShellMenu: (event: ReactMouseEvent, session: SessionInfo) => void
+  onShowSidebar: () => void
+  onAddProject: (deviceId: string, path: string) => void
+  onOpenSessionAnywhere: (deviceId: string, session: SessionInfo) => void
+  onCreateFromEmpty: (deviceId: string, kind: SessionKind) => void
+  onAddDevice: () => void
+  onMoreSessionOptions: (deviceId: string) => void
+  onDeviceUpdate: (deviceId: string, version: string) => void
+  onOpenUpdates: () => void
+  onOpenEngineSettings: (section?: AgentSection) => void
+  onCloseExecPanel: () => void
+  onSelectExec: (id: string | null) => void
+  onExecDeviceChange: (deviceId: string | null) => void
+  onRunExec: (cmd: string) => void
+  onKillExec: (run: ExecRun) => void
+}
+
+export function AppMainContent(props: AppMainContentProps): ReactNode {
+  const { ws, state } = props
+
+  const renderProjectWorkspace = (key: string, active: boolean): ReactNode => {
+    const ref = parseProjectKey(key)
+    if (ref === undefined) return null
+    const project = ws.projects.find(item => keyForProject(item) === key)
+    const path = project?.path ?? ref.path
+    const name = basename(path)
+    const device = ws.devices.find(item => item.deviceId === ref.deviceId)
+    const scene = ws.workspaces[key] ?? createWorkspaceState()
+    const group = selectDeviceGroups(ws, ref.deviceId).groups.find(item => item.key === key)
+    const sessions = group?.sessions ?? []
+    const writable =
+      props.canWrite && device?.status === 'online' && scene.localReason !== 'device-deleted'
+    return (
+      <ProjectWorkspace
+        key={key}
+        ref={handle => props.onRegisterWorkspaceHandle(key, handle)}
+        projectKey={key}
+        project={project}
+        deviceId={ref.deviceId}
+        path={path}
+        name={name}
+        device={device}
+        scene={scene}
+        sessions={sessions}
+        projects={ws.projects}
+        labels={props.sessionLabels}
+        runtime={props.terminalRuntime}
+        connection={props.connection}
+        connectionOpen={state.connection === 'open'}
+        canWrite={writable}
+        sidebarVisible={state.sidebar}
+        active={active}
+        onPatch={patch => props.onPatchProject(key, patch)}
+        onDirtyChange={props.onDirtyChange}
+        registerGuard={props.onRegisterEditorGuard}
+        onToast={props.onToast}
+        onCreateShell={kind => props.onCreateProjectShell(ref.deviceId, path, kind, key)}
+        onReconnect={props.onReconnectTerminal}
+        onShellMenu={props.onShellMenu}
+        onShowSidebar={props.onShowSidebar}
+        onDeviceUpdate={props.onDeviceUpdate}
+        onOpenUpdates={props.onOpenUpdates}
+        onOpenEngineSettings={() => props.onOpenEngineSettings('engines')}
+      />
+    )
+  }
+
+  return (
+    <main className="main">
+      <div className="work">
+        {ws.active?.type === 'loose' && props.looseSession !== undefined ? (
+          <LooseSessionView
+            deviceId={ws.active.deviceId}
+            session={props.looseSession}
+            device={props.looseDevice}
+            label={
+              props.sessionLabels.get(terminalKey(ws.active.deviceId, props.looseSession.name)) ??
+              sessionDisplayName(props.looseSession)
+            }
+            connection={props.connection}
+            connectionOpen={state.connection === 'open'}
+            runtime={props.terminalRuntime[terminalKey(ws.active.deviceId, props.looseSession.name)]}
+            sidebarVisible={state.sidebar}
+            onShowSidebar={props.onShowSidebar}
+            onOpenAsProject={props.onAddProject}
+            onReconnect={props.onReconnectTerminal}
+          />
+        ) : null}
+        {props.showAgentConfig ? (
+          <AgentConfigView
+            api={props.api}
+            devices={ws.devices}
+            connection={props.connection}
+            connectionPhase={props.connectionPhase}
+            canWrite={props.canWrite}
+            sidebarVisible={state.sidebar}
+            onShowSidebar={props.onShowSidebar}
+            onToast={props.onToast}
+            onDirtyChange={dirty => {
+              props.agentConfigDirtyRef.current = dirty
+            }}
+          />
+        ) : null}
+        {ws.active?.type === 'project' ||
+        props.showAgentConfig ||
+        (ws.active?.type === 'loose' && props.looseSession !== undefined) ? null : (
+          <EmptyState
+            devices={ws.devices}
+            sessions={props.sessionsMap}
+            connection={props.connectionPhase}
+            canWrite={props.canWrite}
+            sidebarVisible={state.sidebar}
+            creatingKind={null}
+            creatingDeviceId={null}
+            cwdForDevice={props.cwdForDevice}
+            onSelectDevice={() => undefined}
+            onOpenSession={props.onOpenSessionAnywhere}
+            onCreate={props.onCreateFromEmpty}
+            onAddDevice={props.onAddDevice}
+            onShowSidebar={props.onShowSidebar}
+            onMoreOptions={props.onMoreSessionOptions}
+          />
+        )}
+        {props.mountedKeys.length > 0 ? (
+          <div
+            className="workspace-stack"
+            style={ws.active?.type === 'project' ? undefined : { display: 'none' }}
+          >
+            {props.mountedKeys.map(key =>
+              renderProjectWorkspace(
+                key,
+                ws.active?.type === 'project' && ws.active.key === key,
+              ),
+            )}
+          </div>
+        ) : null}
+      </div>
+      {state.panel ? (
+        <ExecPanel
+          execs={state.execs}
+          selectedId={state.execSelected}
+          execDevice={state.execDevice}
+          devices={ws.devices}
+          connection={props.connectionPhase}
+          canWrite={props.canWrite}
+          onClose={props.onCloseExecPanel}
+          onSelect={props.onSelectExec}
+          onDeviceChange={props.onExecDeviceChange}
+          onRun={props.onRunExec}
+          onKill={props.onKillExec}
+        />
+      ) : null}
+    </main>
+  )
+}

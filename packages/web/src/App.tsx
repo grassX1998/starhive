@@ -1,4 +1,4 @@
-import type { DeviceSummary, SessionInfo, SessionKind, UpdateRecord } from '@starhive/protocol'
+import type { DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
 import {
   useCallback,
   useEffect,
@@ -10,48 +10,25 @@ import {
   type ReactNode,
 } from 'react'
 
-import { ApiClient, isApiError } from './api/client'
-import { AgentConfigView } from './components/agent/AgentConfigView'
+import { ApiClient } from './api/client'
 import type { AgentSection } from './components/agent/agentModel'
 import { CommandPalette } from './components/CommandPalette'
 import { ContextMenu, type MenuState } from './components/ContextMenu'
 import type { EditorGuard } from './components/editor/EditorWorkspace'
-import { EmptyState } from './components/EmptyState'
-import { ExecPanel } from './components/ExecPanel'
 import { Login } from './components/Login'
-import { LooseSessionView } from './components/project/LooseSessionView'
-import {
-  ProjectWorkspace,
-  type ProjectWorkspaceHandle,
-} from './components/project/ProjectWorkspace'
+import type { ProjectWorkspaceHandle } from './components/project/ProjectWorkspace'
 import type { TerminalRuntime } from './components/project/terminalTab'
 import { projectMarks, type ProjectMark } from './components/ProjectStatusDot'
-import { findSessionByKey, seedWorkspaceState } from './components/shell/appHelpers'
+import { seedWorkspaceState } from './components/shell/appHelpers'
+import { AppMainContent } from './components/shell/AppMainContent'
 import { buildDeviceMenu, buildProjectMenu, buildShellMenu } from './components/shell/appMenus'
 import { AppModals } from './components/shell/AppModals'
 import { Sidebar } from './components/Sidebar'
 import { StatusBar } from './components/StatusBar'
 import { ToastList } from './components/Toasts'
-import {
-  ConnectionError,
-  UiConnection,
-  defaultSocketFactory,
-  type ConnectionEvent,
-  type SocketFactory,
-} from './conn/UiConnection'
-import {
-  AGENT_UI,
-  APP_UI,
-  PROJECT_UI,
-  basename,
-  networkErrorText,
-  sessionDisplayName,
-  sessionDisplayNames,
-  terminalClosedText,
-  terminalFailureText,
-  updateHeadline,
-  type ConnectionPhase,
-} from './copy'
+import { ConnectionError, type SocketFactory, type UiConnection } from './conn/UiConnection'
+import { AGENT_UI, APP_UI, PROJECT_UI, sessionDisplayNames, type ConnectionPhase } from './copy'
+import { useAppConnection } from './hooks/useAppConnection'
 import { useDeviceOperations } from './hooks/useDeviceOperations'
 import { useHotkeys } from './hooks/useHotkeys'
 import { useWorkspaceBootstrap } from './hooks/useV1Migration'
@@ -71,7 +48,6 @@ import {
 import { parseProjectKey } from './state/projects'
 import { terminalKey } from './state/terminalKey'
 import {
-  createWorkspaceState,
   initialWorkspaceV2State,
   keyForProject,
   selectAllGroups,
@@ -101,10 +77,7 @@ export function App(props: AppProps): ReactNode {
     initialWorkspaceV2State,
     seedWorkspaceState,
   )
-  const [loginError, setLoginError] = useState('')
-  const [loginBusy, setLoginBusy] = useState(false)
   const [menu, setMenu] = useState<MenuState | null>(null)
-  const [connection, setConnection] = useState<UiConnection | null>(null)
   const [terminalRuntime, setTerminalRuntime] = useState<Record<string, TerminalRuntime>>({})
   const [hints, setHints] = useState<string[]>(() => {
     try {
@@ -125,8 +98,6 @@ export function App(props: AppProps): ReactNode {
   const wsRef = useRef(ws)
   wsRef.current = ws
   const connectionRef = useRef<UiConnection | null>(null)
-  const notifiedRef = useRef(new Set<string>())
-  const inFlightSessions = useRef(new Set<string>())
   const editorGuards = useRef(new Map<string, EditorGuard>())
   const workspaceHandles = useRef(new Map<string, ProjectWorkspaceHandle>())
   const connGenRef = useRef(0)
@@ -139,6 +110,8 @@ export function App(props: AppProps): ReactNode {
     },
     [],
   )
+
+  const clearMenu = useCallback(() => setMenu(null), [])
 
   const registerEditorGuard = useCallback((key: string, guard: EditorGuard | null): void => {
     if (guard === null) editorGuards.current.delete(key)
@@ -161,7 +134,6 @@ export function App(props: AppProps): ReactNode {
     [showToast],
   )
 
-  /** 离开 Agent 配置前确认未保存更改；返回 false 表示用户取消。 */
   const confirmLeaveAgentConfig = useCallback((): boolean => {
     if (wsRef.current.active?.type !== 'agent-config') return true
     if (!agentConfigDirtyRef.current) return true
@@ -233,349 +205,33 @@ export function App(props: AppProps): ReactNode {
     return () => clearInterval(timer)
   }, [now])
 
-  const loadProjects = useCallback((gen: number): void => {
-    const conn = connectionRef.current
-    if (conn === null || !conn.isOpen) return
-    wsDispatch({ type: 'projects-load-start', connectionGen: gen })
-    void conn
-      .listProjects()
-      .then(result => {
-        if (connGenRef.current !== gen) return
-        const pushSeq = wsRef.current.pushSeq
-        if (result.supported) {
-          wsDispatch({
-            type: 'projects-loaded',
-            connectionGen: gen,
-            pushSeq,
-            projects: result.projects,
-          })
-        } else {
-          wsDispatch({ type: 'projects-unsupported', connectionGen: gen, pushSeq })
-        }
-      })
-      .catch(() => {
-        if (connGenRef.current !== gen) return
-        wsDispatch({ type: 'projects-load-failed', connectionGen: gen })
-      })
-  }, [])
-
-  const refreshSessions = useCallback(
-    async (device: DeviceSummary, force: boolean): Promise<void> => {
-      if (device.status !== 'online') return
-      if (inFlightSessions.current.has(device.deviceId)) return
-      const freshness = wsRef.current.sessions[device.deviceId]?.freshness
-      if (!force && freshness === 'fresh') return
-      inFlightSessions.current.add(device.deviceId)
-      try {
-        const result = await api.listSessions(device.deviceId)
-        dispatch({ type: 'sessions', deviceId: device.deviceId, sessions: result.sessions })
-        wsDispatch({ type: 'sessions', deviceId: device.deviceId, sessions: result.sessions })
-      } catch {
-        // 离线/暂不可用时不打扰用户；恢复后由 device.status 再次触发。
-      } finally {
-        inFlightSessions.current.delete(device.deviceId)
-      }
-    },
-    [api],
-  )
-
-  const refreshOnline = useCallback(
-    (devices: DeviceSummary[], force: boolean): void => {
-      for (const device of devices) {
-        if (device.status === 'online') void refreshSessions(device, force)
-      }
-    },
-    [refreshSessions],
-  )
-
-  const refreshMeta = useCallback((): void => {
-    void api.getGatewayInfo().then(info => dispatch({ type: 'gateway-info', info })).catch(() => undefined)
-    void api.listUpdates({ limit: 100 }).then(result => dispatch({ type: 'updates', updates: result.updates })).catch(() => undefined)
-    void api.listArtifacts().then(result => dispatch({ type: 'artifacts', artifacts: result.artifacts })).catch(() => undefined)
-    void api.getConfig().then(config => dispatch({ type: 'config', config })).catch(() => undefined)
-  }, [api])
-
-  const handleUnauthorized = useCallback(() => {
-    connectionRef.current?.dispose()
-    connectionRef.current = null
-    setConnection(null)
-    dispatch({ type: 'auth', auth: 'login', expired: true })
-    setLoginError('')
-  }, [])
-
-  useEffect(() => {
-    api.setUnauthorizedHandler(handleUnauthorized)
-    return () => api.setUnauthorizedHandler(undefined)
-  }, [api, handleUnauthorized])
-
-  useEffect(() => {
-    let disposed = false
-    void api
-      .getDevices()
-      .then(result => {
-        if (disposed) return
-        dispatch({ type: 'auth', auth: 'authed' })
-        dispatch({ type: 'devices', devices: result.devices })
-        wsDispatch({ type: 'devices', devices: result.devices })
-        refreshMeta()
-        refreshOnline(result.devices, true)
-      })
-      .catch((error: unknown) => {
-        if (disposed) return
-        if (isApiError(error) && error.status === 401) {
-          dispatch({ type: 'auth', auth: 'login', expired: true })
-          return
-        }
-        dispatch({ type: 'auth', auth: 'login' })
-        setLoginError(networkErrorText())
-      })
-    return () => {
-      disposed = true
-    }
-  }, [api, refreshMeta, refreshOnline])
-
-  const login = (token: string): void => {
-    if (token === '') {
-      setLoginError('请输入访问令牌。')
-      return
-    }
-    setLoginBusy(true)
-    setLoginError('')
-    void api
-      .login(token)
-      .then(async () => {
-        const result = await api.getDevices()
-        dispatch({ type: 'auth', auth: 'authed', expired: false })
-        dispatch({ type: 'devices', devices: result.devices })
-        wsDispatch({ type: 'devices', devices: result.devices })
-        refreshMeta()
-        refreshOnline(result.devices, true)
-      })
-      .catch((error: unknown) => {
-        dispatch({ type: 'auth', auth: 'login', expired: false })
-        setLoginError(
-          isApiError(error) && error.status === 401
-            ? '令牌不正确，请检查后重试。'
-            : networkErrorText(),
-        )
-      })
-      .finally(() => setLoginBusy(false))
-  }
-
-  const applyUpdateSideEffects = useCallback(
-    (update: UpdateRecord): void => {
-      if (update.target === 'gateway') {
-        dispatch({
-          type: 'gateway-updating',
-          value: update.status === 'pending' || update.status === 'running',
-        })
-      }
-      if (
-        update.status !== 'succeeded' &&
-        update.status !== 'rolled_back' &&
-        update.status !== 'failed' &&
-        update.status !== 'halted' &&
-        update.status !== 'unknown'
-      ) {
-        return
-      }
-      const key = `${update.updateId}\u0000${update.status}`
-      if (notifiedRef.current.has(key)) return
-      notifiedRef.current.add(key)
-      if (update.target === 'gateway') {
-        if (update.status === 'succeeded') {
-          showToast(`starhive 已更新到 ${update.to}`, '刷新页面', () => window.location.reload())
-        } else {
-          showToast(updateHeadline(update))
-        }
-        return
-      }
-      const hostname = stateRef.current.devices.find(
-        device => device.deviceId === update.target,
-      )?.hostname
-      showToast(updateHeadline(update, hostname))
-    },
-    [showToast],
-  )
-
-  const applyDeviceRemoved = useCallback((deviceId: string): void => {
-    const modal = stateRef.current.modal
-    if (modal !== null && 'deviceId' in modal && modal.deviceId === deviceId) {
-      dispatch({ type: 'modal', modal: null })
-    }
-    dispatch({ type: 'remove-device', deviceId })
-    wsDispatch({ type: 'device-removed', deviceId })
-    setTerminalRuntime(current => {
-      let changed = false
-      const next: Record<string, TerminalRuntime> = {}
-      for (const [key, value] of Object.entries(current)) {
-        if (key.includes(`\u0000${deviceId}\u0000`)) changed = true
-        else next[key] = value
-      }
-      return changed ? next : current
-    })
-  }, [])
-
-  const handleConnectionEvent = useCallback(
-    (event: ConnectionEvent): void => {
-      switch (event.type) {
-        case 'state': {
-          dispatch({ type: 'connection', connection: event.state })
-          if (event.state === 'open') {
-            connGenRef.current += 1
-            wsDispatch({ type: 'connection-open', connectionGen: connGenRef.current })
-            loadProjects(connGenRef.current)
-          } else if (event.state === 'reconnecting' || event.state === 'idle') {
-            wsDispatch({ type: 'connection-closed' })
-          }
-          break
-        }
-        case 'devices': {
-          dispatch({ type: 'devices', devices: event.devices })
-          wsDispatch({ type: 'devices', devices: event.devices })
-          refreshOnline(event.devices, true)
-          break
-        }
-        case 'device': {
-          const previous = stateRef.current.devices.find(
-            device => device.deviceId === event.device.deviceId,
-          )
-          if (previous === undefined) {
-            showToast(`新设备 ${event.device.hostname} 已上线`)
-            dispatch({ type: 'clear-new', deviceId: event.device.deviceId })
-          }
-          dispatch({ type: 'device', device: event.device })
-          const list = wsRef.current.devices.some(
-            device => device.deviceId === event.device.deviceId,
-          )
-            ? wsRef.current.devices.map(device =>
-                device.deviceId === event.device.deviceId ? event.device : device,
-              )
-            : [...wsRef.current.devices, event.device]
-          wsDispatch({ type: 'devices', devices: list })
-          if (previous?.status !== 'online' && event.device.status === 'online') {
-            void refreshSessions(event.device, true)
-          }
-          break
-        }
-        case 'device-removed': {
-          applyDeviceRemoved(event.deviceId)
-          break
-        }
-        case 'engines-status': {
-          const current = stateRef.current.devices.find(
-            device => device.deviceId === event.deviceId,
-          )
-          if (current !== undefined) {
-            const updated = { ...current, engines: event.engines }
-            dispatch({ type: 'device', device: updated })
-            wsDispatch({
-              type: 'devices',
-              devices: wsRef.current.devices.map(device =>
-                device.deviceId === event.deviceId ? updated : device,
-              ),
-            })
-          }
-          break
-        }
-        case 'projects': {
-          wsDispatch({ type: 'projects-push', projects: event.projects })
-          break
-        }
-        case 'updates': {
-          dispatch({ type: 'updates', updates: event.updates })
-          for (const update of event.updates) applyUpdateSideEffects(update)
-          break
-        }
-        case 'update': {
-          dispatch({ type: 'update', update: event.update })
-          wsDispatch({ type: 'device-update', update: event.update })
-          applyUpdateSideEffects(event.update)
-          break
-        }
-        case 'terminal': {
-          const found = findSessionByKey(wsRef.current, event.key)
-          const hostname = wsRef.current.devices.find(
-            device => device.deviceId === found?.deviceId,
-          )?.hostname
-          let notice: string | undefined
-          if (event.reason !== undefined) {
-            notice = terminalClosedText(event.reason, hostname ?? '设备')
-          } else if (event.error !== undefined) {
-            notice = terminalFailureText(event.error)
-          }
-          if (event.status === 'ok' || event.status === 'connecting') notice = undefined
-          setTerminalRuntime(current => ({
-            ...current,
-            [event.key]: {
-              status: event.status,
-              channel: event.channel ?? null,
-              ...(notice === undefined ? {} : { notice }),
-            },
-          }))
-          break
-        }
-        case 'exec-output': {
-          dispatch({
-            type: 'exec-output',
-            deviceId: event.deviceId,
-            execId: event.execId,
-            stream: event.stream,
-            data: event.data,
-            truncated: event.truncated,
-            at: now(),
-          })
-          break
-        }
-        case 'exec-exit': {
-          dispatch({
-            type: 'exec-exit',
-            deviceId: event.deviceId,
-            execId: event.execId,
-            code: event.code,
-            signal: event.signal,
-            reason: event.reason,
-            at: now(),
-          })
-          break
-        }
-        case 'terminal-data':
-          break
-      }
-    },
-    [
-      applyDeviceRemoved,
-      applyUpdateSideEffects,
-      loadProjects,
-      now,
-      refreshOnline,
-      refreshSessions,
-      showToast,
-    ],
-  )
-  const connectionEventHandler = useRef(handleConnectionEvent)
-  connectionEventHandler.current = handleConnectionEvent
-
-  useEffect(() => {
-    if (state.auth !== 'authed') return
-    const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
-    const conn = new UiConnection({
-      url: `${scheme}://${window.location.host}/ws/ui`,
-      createSocket: props.createSocket ?? defaultSocketFactory,
-      ...(props.fetch === undefined ? {} : { fetchImpl: props.fetch }),
-      reconnectBaseMs: props.reconnectBaseMs ?? 500,
-    })
-    const unsubscribe = conn.subscribe(event => connectionEventHandler.current(event))
-    connectionRef.current = conn
-    setConnection(conn)
-    conn.connect()
-    return () => {
-      unsubscribe()
-      conn.dispose()
-      connectionRef.current = null
-      setConnection(null)
-    }
-  }, [state.auth, props.createSocket, props.fetch, props.reconnectBaseMs])
+  const {
+    connection,
+    loginError,
+    loginBusy,
+    login,
+    logout,
+    loadProjects,
+    refreshSessions,
+    applyUpdateSideEffects,
+    applyDeviceRemoved,
+  } = useAppConnection({
+    api,
+    auth: state.auth,
+    createSocket: props.createSocket,
+    fetch: props.fetch,
+    reconnectBaseMs: props.reconnectBaseMs,
+    now,
+    stateRef,
+    wsRef,
+    connectionRef,
+    connGenRef,
+    dispatch,
+    wsDispatch,
+    setTerminalRuntime,
+    showToast,
+    clearMenu,
+  })
 
   useEffect(() => {
     writeAckedUpdates(state.ackedUpdates)
@@ -583,7 +239,7 @@ export function App(props: AppProps): ReactNode {
 
   useWorkspaceBootstrap({
     auth: state.auth,
-    devices: state.devices,
+    devices: ws.devices,
     ws,
     wsRef,
     connectionRef,
@@ -596,13 +252,13 @@ export function App(props: AppProps): ReactNode {
   const cwdForDevice = useCallback((deviceId: string): string => {
     const remembered = readCwd(deviceId)
     if (remembered !== undefined) return remembered
-    const device = stateRef.current.devices.find(item => item.deviceId === deviceId)
+    const device = wsRef.current.devices.find(item => item.deviceId === deviceId)
     if (device?.home !== undefined) return device.home
     return wsRef.current.sessions[deviceId]?.sessions[0]?.cwd ?? ''
   }, [])
 
   const homeForDevice = useCallback((deviceId: string): string => {
-    const device = stateRef.current.devices.find(item => item.deviceId === deviceId)
+    const device = wsRef.current.devices.find(item => item.deviceId === deviceId)
     if (device?.home !== undefined) return device.home
     return wsRef.current.sessions[deviceId]?.sessions[0]?.cwd ?? ''
   }, [])
@@ -644,17 +300,6 @@ export function App(props: AppProps): ReactNode {
       return
     }
     void ops.createLooseSession(deviceId, kind, cwd)
-  }
-
-  const logout = (): void => {
-    void api.logout().catch(() => undefined)
-    connectionRef.current?.dispose()
-    connectionRef.current = null
-    setConnection(null)
-    notifiedRef.current.clear()
-    setMenu(null)
-    dispatch({ type: 'reset' })
-    setLoginError('')
   }
 
   const togglePanel = useCallback((): void => {
@@ -876,7 +521,7 @@ export function App(props: AppProps): ReactNode {
   const deviceMenu = (event: ReactMouseEvent, deviceId: string): void => {
     event.preventDefault()
     if (state.modal !== null) dispatch({ type: 'modal', modal: null })
-    const device = stateRef.current.devices.find(item => item.deviceId === deviceId)
+    const device = wsRef.current.devices.find(item => item.deviceId === deviceId)
     if (device === undefined) return
     setMenu(
       buildDeviceMenu({
@@ -983,55 +628,6 @@ export function App(props: AppProps): ReactNode {
     dispatch({ type: 'modal', modal: { type: 'add-device' } })
   }
 
-  const renderProjectWorkspace = (key: string, active: boolean): ReactNode => {
-    const ref = parseProjectKey(key)
-    if (ref === undefined) return null
-    const project = ws.projects.find(item => keyForProject(item) === key)
-    const path = project?.path ?? ref.path
-    const name = basename(path)
-    const device = ws.devices.find(item => item.deviceId === ref.deviceId)
-    const scene = ws.workspaces[key] ?? createWorkspaceState()
-    const group = selectDeviceGroups(ws, ref.deviceId).groups.find(item => item.key === key)
-    const sessions = group?.sessions ?? []
-    const writable =
-      canWrite && device?.status === 'online' && scene.localReason !== 'device-deleted'
-    return (
-      <ProjectWorkspace
-        key={key}
-        ref={handle => registerWorkspaceHandle(key, handle)}
-        projectKey={key}
-        project={project}
-        deviceId={ref.deviceId}
-        path={path}
-        name={name}
-        device={device}
-        scene={scene}
-        sessions={sessions}
-        projects={ws.projects}
-        labels={sessionLabels}
-        runtime={terminalRuntime}
-        connection={connection}
-        connectionOpen={state.connection === 'open'}
-        canWrite={writable}
-        sidebarVisible={state.sidebar}
-        active={active}
-        onPatch={patch => patchProject(key, patch)}
-        onDirtyChange={handleDirtyChange}
-        registerGuard={registerEditorGuard}
-        onToast={showToast}
-        onCreateShell={kind => {
-          void ops.createProjectShell(ref.deviceId, path, kind, key)
-        }}
-        onReconnect={terminalKeyValue => connectionRef.current?.reopenTerminal(terminalKeyValue)}
-        onShellMenu={shellMenu}
-        onShowSidebar={() => dispatch({ type: 'sidebar', visible: true })}
-        onDeviceUpdate={(deviceId, version) => ops.deviceUpdate(deviceId, version)}
-        onOpenUpdates={() => openSettings('updates')}
-        onOpenEngineSettings={() => openAgentConfig('engines')}
-      />
-    )
-  }
-
   const activeDeviceId =
     ws.active?.type === 'project'
       ? activeProjectRef?.deviceId
@@ -1081,93 +677,49 @@ export function App(props: AppProps): ReactNode {
           onUnsupported={message => showToast(message)}
         />
 
-        <main className="main">
-          <div className="work">
-            {ws.active?.type === 'loose' && looseSession !== undefined ? (
-              <LooseSessionView
-                deviceId={ws.active.deviceId}
-                session={looseSession}
-                device={looseDevice}
-                label={
-                  sessionLabels.get(terminalKey(ws.active.deviceId, looseSession.name)) ??
-                  sessionDisplayName(looseSession)
-                }
-                connection={connection}
-                connectionOpen={state.connection === 'open'}
-                runtime={terminalRuntime[terminalKey(ws.active.deviceId, looseSession.name)]}
-                sidebarVisible={state.sidebar}
-                onShowSidebar={() => dispatch({ type: 'sidebar', visible: true })}
-                onOpenAsProject={(deviceId, path) => ops.addProject(deviceId, path)}
-                onReconnect={key => connectionRef.current?.reopenTerminal(key)}
-              />
-            ) : null}
-            {showAgentConfig ? (
-              <AgentConfigView
-                api={api}
-                devices={ws.devices}
-                connection={connection}
-                connectionPhase={connectionPhase}
-                canWrite={canWrite}
-                sidebarVisible={state.sidebar}
-                onShowSidebar={() => dispatch({ type: 'sidebar', visible: true })}
-                onToast={showToast}
-                onDirtyChange={dirty => {
-                  agentConfigDirtyRef.current = dirty
-                }}
-              />
-            ) : null}
-            {ws.active?.type === 'project' ||
-            showAgentConfig ||
-            (ws.active?.type === 'loose' && looseSession !== undefined) ? null : (
-              <EmptyState
-                devices={ws.devices}
-                sessions={sessionsMap}
-                connection={connectionPhase}
-                canWrite={canWrite}
-                sidebarVisible={state.sidebar}
-                creatingKind={null}
-                creatingDeviceId={null}
-                cwdForDevice={cwdForDevice}
-                onSelectDevice={() => undefined}
-                onOpenSession={ops.openSessionAnywhere}
-                onCreate={createFromEmpty}
-                onAddDevice={openAddDevice}
-                onShowSidebar={() => dispatch({ type: 'sidebar', visible: true })}
-                onMoreOptions={deviceId =>
-                  dispatch({ type: 'modal', modal: { type: 'new-session', deviceId } })
-                }
-              />
-            )}
-            {mountedKeys.length > 0 ? (
-              <div
-                className="workspace-stack"
-                style={ws.active?.type === 'project' ? undefined : { display: 'none' }}
-              >
-                {mountedKeys.map(key =>
-                  renderProjectWorkspace(
-                    key,
-                    ws.active?.type === 'project' && ws.active.key === key,
-                  ),
-                )}
-              </div>
-            ) : null}
-          </div>
-          {state.panel ? (
-            <ExecPanel
-              execs={state.execs}
-              selectedId={state.execSelected}
-              execDevice={state.execDevice}
-              devices={ws.devices}
-              connection={connectionPhase}
-              canWrite={canWrite}
-              onClose={() => dispatch({ type: 'panel', open: false })}
-              onSelect={id => dispatch({ type: 'exec-select', id })}
-              onDeviceChange={deviceId => dispatch({ type: 'exec-device', deviceId })}
-              onRun={ops.runExec}
-              onKill={ops.killExec}
-            />
-          ) : null}
-        </main>
+        <AppMainContent
+          api={api}
+          ws={ws}
+          state={state}
+          connection={connection}
+          connectionPhase={connectionPhase}
+          canWrite={canWrite}
+          showAgentConfig={showAgentConfig}
+          looseSession={looseSession}
+          looseDevice={looseDevice}
+          sessionLabels={sessionLabels}
+          sessionsMap={sessionsMap}
+          terminalRuntime={terminalRuntime}
+          mountedKeys={mountedKeys}
+          agentConfigDirtyRef={agentConfigDirtyRef}
+          cwdForDevice={cwdForDevice}
+          onRegisterWorkspaceHandle={registerWorkspaceHandle}
+          onPatchProject={patchProject}
+          onDirtyChange={handleDirtyChange}
+          onRegisterEditorGuard={registerEditorGuard}
+          onToast={showToast}
+          onCreateProjectShell={(deviceId, path, kind, key) => {
+            void ops.createProjectShell(deviceId, path, kind, key)
+          }}
+          onReconnectTerminal={key => connectionRef.current?.reopenTerminal(key)}
+          onShellMenu={shellMenu}
+          onShowSidebar={() => dispatch({ type: 'sidebar', visible: true })}
+          onAddProject={(deviceId, path) => ops.addProject(deviceId, path)}
+          onOpenSessionAnywhere={ops.openSessionAnywhere}
+          onCreateFromEmpty={createFromEmpty}
+          onAddDevice={openAddDevice}
+          onMoreSessionOptions={deviceId =>
+            dispatch({ type: 'modal', modal: { type: 'new-session', deviceId } })
+          }
+          onDeviceUpdate={(deviceId, version) => ops.deviceUpdate(deviceId, version)}
+          onOpenUpdates={() => openSettings('updates')}
+          onOpenEngineSettings={openAgentConfig}
+          onCloseExecPanel={() => dispatch({ type: 'panel', open: false })}
+          onSelectExec={id => dispatch({ type: 'exec-select', id })}
+          onExecDeviceChange={deviceId => dispatch({ type: 'exec-device', deviceId })}
+          onRunExec={ops.runExec}
+          onKillExec={ops.killExec}
+        />
 
         <StatusBar
           connection={connectionPhase}
@@ -1182,7 +734,7 @@ export function App(props: AppProps): ReactNode {
         />
       </div>
 
-      <ContextMenu menu={menu} onClose={() => setMenu(null)} />
+      <ContextMenu menu={menu} onClose={clearMenu} />
 
       {state.paletteOpen ? (
         <CommandPalette

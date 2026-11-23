@@ -1,4 +1,10 @@
-import type { DeviceSummary, Project, SessionInfo, UpdateRecord } from '@starhive/protocol'
+import type {
+  DeviceSummary,
+  EngineStatusMap,
+  Project,
+  SessionInfo,
+  UpdateRecord,
+} from '@starhive/protocol'
 
 import {
   groupSessions,
@@ -285,6 +291,8 @@ export type WorkspaceV2Action =
   /** DELETE /api/projects 的回包；若期间有更新的推送则忽略。 */
   | { type: 'project-removed'; deviceId: string; path: string; pushSeq: number }
   | { type: 'devices'; devices: DeviceSummary[] }
+  | { type: 'device-upsert'; device: DeviceSummary }
+  | { type: 'device-engines'; deviceId: string; engines: EngineStatusMap }
   | { type: 'device-update'; update: UpdateRecord }
   | { type: 'device-removed'; deviceId: string }
   | { type: 'sessions'; deviceId: string; sessions: SessionInfo[] }
@@ -539,6 +547,34 @@ export function workspaceV2Reducer(
         authoritative: state.projectsSync === 'ready',
         removedDevices,
       })
+    }
+    case 'device-upsert': {
+      const exists = state.devices.some(device => device.deviceId === action.device.deviceId)
+      const devices = exists
+        ? state.devices.map(device =>
+            device.deviceId === action.device.deviceId ? action.device : device,
+          )
+        : [...state.devices, action.device]
+      const sessions = { ...state.sessions }
+      const snap = sessions[action.device.deviceId]
+      if (snap !== undefined && action.device.status !== 'online' && snap.freshness === 'fresh') {
+        sessions[action.device.deviceId] = { ...snap, freshness: 'stale' }
+      }
+      return {
+        ...state,
+        devices,
+        sessions,
+        removedDeviceIds: state.removedDeviceIds.filter(id => id !== action.device.deviceId),
+      }
+    }
+    case 'device-engines': {
+      let changed = false
+      const devices = state.devices.map(device => {
+        if (device.deviceId !== action.deviceId) return device
+        changed = true
+        return { ...device, engines: action.engines }
+      })
+      return changed ? { ...state, devices } : state
     }
     case 'device-update': {
       if (action.update.status !== 'succeeded') return state
