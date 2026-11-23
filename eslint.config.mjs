@@ -110,4 +110,41 @@ export default [
     files: ['packages/broker/src/chat/adapters/agy/**/*.ts'],
     rules: ban(['../agy', '../agy.*'], 'agy adapter submodules must not import back into ../agy.'),
   },
+  // Phase 3 intra-package layering guardrails
+  {
+    files: ['packages/gateway/src/releases/**/*.ts'],
+    rules: ban(['../releases', '../releases.*'], 'gateway/releases submodules must not import back into ../releases.'),
+  },
+  {
+    files: ['packages/gateway/src/broker/**/*.ts'],
+    rules: ban(['../brokerHub', '../brokerHub.*'], 'gateway/broker submodules must not import back into ../brokerHub.'),
+  },
+  {
+    files: ['packages/gateway/src/provisioning/**/*.ts'],
+    rules: ban(['../install-script', '../install-script.*', '../join-script', '../join-script.*'], 'gateway/provisioning helpers must not import back into install-script or join-script.'),
+  },
+  {
+    files: ['packages/broker/src/chat/adapters/codex/**/*.ts'],
+    rules: ban(['../codex', '../codex.*'], 'codex adapter submodules must not import back into ../codex.'),
+  },
+  {
+    files: ['packages/broker/src/rpc/**/*.ts'],
+    rules: ban(['../client', '../client.*'], 'broker/rpc submodules must not import back into ../client.'),
+  },
+  {
+    files: ['packages/launcher/src/staleChild.ts', 'packages/launcher/src/rollbackHook.ts', 'packages/launcher/src/processControl.ts', 'packages/launcher/src/cli.ts'],
+    rules: ban(['./launcher', './launcher.*'], 'launcher helper modules must not import back into ./launcher.'),
+  },
+  {
+    files: [
+      'packages/web/src/components/editor/projectFilesHelpers.ts',
+      'packages/web/src/components/editor/useProjectFileOps.ts',
+      'packages/web/src/components/editor/useProjectScene.ts',
+    ],
+    rules: ban(['./useProjectFiles', './useProjectFiles.*'], 'editor project-file submodules must not import back into ./useProjectFiles.'),
+  },
+  {
+    files: ['packages/web/src/components/chat/useChatSessionActions.ts'],
+    rules: ban(['./ChatSession', './ChatSession.*'], 'useChatSessionActions must not import back into ./ChatSession.'),
+  },
 ]
