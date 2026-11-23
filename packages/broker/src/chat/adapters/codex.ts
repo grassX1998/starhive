@@ -1,15 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 
-import type {
-  ChatApprovalDecision,
-  ChatAttachment,
-  ChatEngine,
-  ChatMode,
-  ChatToolStatus,
-} from '@starhive/protocol'
+import type { ChatApprovalDecision, ChatEngine, ChatMode } from '@starhive/protocol'
 
 import { AsyncQueue } from '../async-queue.js'
 import {
@@ -19,18 +11,28 @@ import {
   type EngineStartOptions,
   type SendPayload,
 } from '../contracts.js'
+import {
+  CLIENT_INFO,
+  CLOSE_GRACE_MS,
+  CODEX_APP_SERVER_ARGS,
+  REQUEST_TIMEOUT_MS,
+  SECRET_MIN_LENGTH,
+  SIGTERM_GRACE_MS,
+  STDERR_TAIL_CHARS,
+  approvalResult,
+  buildCodexApproval,
+  buildUserInput,
+  classifyError,
+  extractErrorMessage,
+  extractTurnError,
+  isRecord,
+  modeSettings,
+  referencesModelCatalog,
+} from './codex/helpers.js'
+import { mapCodexItem } from './codex/items.js'
 import { ensureCodexModelCatalog } from './codexCatalog.js'
 import { terminateChildProcess } from './shared/process.js'
 import { collectSecretValues, redactSecrets } from './shared/redactor.js'
-
-async function referencesModelCatalog(configDir: string): Promise<boolean> {
-  try {
-    const toml = await readFile(join(configDir, 'config.toml'), 'utf8')
-    return /^\s*model_catalog_json\s*=/m.test(toml)
-  } catch {
-    return false
-  }
-}
 
 /**
  * Codex 引擎适配器：把 `codex app-server` 的 v2 JSON-RPC 协议映射成归一化 AdapterEvent。
@@ -45,20 +47,6 @@ async function referencesModelCatalog(configDir: string): Promise<boolean> {
  * - 密钥只经 env 注入，绝不进 argv、日志或事件文本。
  */
 
-const CODEX_APP_SERVER_ARGS = ['app-server', '--listen', 'stdio://']
-const CLIENT_INFO = { name: 'starhive', version: '0.1.0' } as const
-const REQUEST_TIMEOUT_MS = 15_000
-const CLOSE_GRACE_MS = 2_000
-const SIGTERM_GRACE_MS = 1_000
-const SECRET_MIN_LENGTH = 8
-const STDERR_TAIL_CHARS = 4_096
-const SUMMARY_LIMIT = 200
-
-const COMMAND_APPROVAL = 'item/commandExecution/requestApproval'
-const FILE_APPROVAL = 'item/fileChange/requestApproval'
-const LEGACY_EXEC_APPROVAL = 'execCommandApproval'
-const LEGACY_PATCH_APPROVAL = 'applyPatchApproval'
-
 interface PendingRequest {
   resolve(value: unknown): void
   reject(error: Error): void
@@ -68,31 +56,6 @@ interface PendingRequest {
 interface PendingApproval {
   id: string | number
   method: string
-}
-
-interface ModeSettings {
-  approvalPolicy: 'on-request' | 'never'
-  sandbox: 'read-only' | 'workspace-write' | 'danger-full-access'
-  sandboxPolicy: Record<string, unknown>
-}
-
-/** 协议层三种 Codex 模式 → app-server 的审批策略与沙箱。 */
-const MODE_SETTINGS: Record<'read-only' | 'auto' | 'full-access', ModeSettings> = {
-  'read-only': {
-    approvalPolicy: 'on-request',
-    sandbox: 'read-only',
-    sandboxPolicy: { type: 'readOnly', networkAccess: false },
-  },
-  auto: {
-    approvalPolicy: 'on-request',
-    sandbox: 'workspace-write',
-    sandboxPolicy: { type: 'workspaceWrite', writableRoots: [], networkAccess: false },
-  },
-  'full-access': {
-    approvalPolicy: 'never',
-    sandbox: 'danger-full-access',
-    sandboxPolicy: { type: 'dangerFullAccess' },
-  },
 }
 
 class CodexEngineAdapter implements EngineAdapter {
@@ -139,7 +102,10 @@ class CodexEngineAdapter implements EngineAdapter {
     })
 
     // config.toml 引用了 model_catalog_json 时，用锁定版本自己的内置目录生成匹配条目。
-    if (options.runtime.model !== undefined && (await referencesModelCatalog(options.runtime.configDir))) {
+    if (
+      options.runtime.model !== undefined &&
+      (await referencesModelCatalog(options.runtime.configDir))
+    ) {
       const catalog = await ensureCodexModelCatalog({
         binPath: options.runtime.binPath,
         configDir: options.runtime.configDir,
@@ -252,7 +218,7 @@ class CodexEngineAdapter implements EngineAdapter {
   }
 
   // -------------------------------------------------------------------------
-  // 子进程与 行分隔 JSON
+  // 子进程与行分隔 JSON
   // -------------------------------------------------------------------------
 
   private async initializeSession(options: EngineStartOptions): Promise<void> {
@@ -437,7 +403,7 @@ class CodexEngineAdapter implements EngineAdapter {
   }
 
   // -------------------------------------------------------------------------
-  // 通知映射：item / turn / 审批取消 / error
+  // 通知与服务端审批请求映射
   // -------------------------------------------------------------------------
 
   private handleNotification(method: string, params: unknown): void {
@@ -454,18 +420,26 @@ class CodexEngineAdapter implements EngineAdapter {
     }
     switch (method) {
       case 'item/agentMessage/delta':
-        this.onAgentMessageDelta(record)
+        if (typeof record.delta === 'string' && record.delta.length > 0) {
+          this.deltaText += record.delta
+          this.queue.push({ type: 'text_delta', text: record.delta })
+        }
         return
       case 'item/reasoning/summaryTextDelta':
       case 'item/reasoning/textDelta':
-        this.onReasoningDelta(record)
+        if (typeof record.delta === 'string' && record.delta.length > 0) {
+          this.queue.push({ type: 'reasoning_delta', text: record.delta })
+        }
         return
       case 'item/started':
-        this.onItem(record, false)
+      case 'item/completed': {
+        const mapped = mapCodexItem(record, method === 'item/completed')
+        if (mapped.finalAssistantText !== undefined) {
+          this.finalAssistantText = mapped.finalAssistantText
+        }
+        for (const event of mapped.events) this.queue.push(event)
         return
-      case 'item/completed':
-        this.onItem(record, true)
-        return
+      }
       case 'turn/completed':
         this.onTurnCompleted(record)
         return
@@ -480,162 +454,21 @@ class CodexEngineAdapter implements EngineAdapter {
     }
   }
 
-  private onAgentMessageDelta(params: Record<string, unknown>): void {
-    if (typeof params.delta !== 'string' || params.delta.length === 0) return
-    this.deltaText += params.delta
-    this.queue.push({ type: 'text_delta', text: params.delta })
-  }
-
-  private onReasoningDelta(params: Record<string, unknown>): void {
-    if (typeof params.delta !== 'string' || params.delta.length === 0) return
-    this.queue.push({ type: 'reasoning_delta', text: params.delta })
-  }
-
-  private onItem(params: Record<string, unknown>, completed: boolean): void {
-    const item = isRecord(params.item) ? params.item : null
-    if (item === null || typeof item.type !== 'string' || typeof item.id !== 'string') return
-    switch (item.type) {
-      case 'agentMessage':
-        if (completed && typeof item.text === 'string' && item.text.length > 0) {
-          this.finalAssistantText = item.text
-        }
-        return
-      case 'commandExecution':
-        this.onCommandItem(item, completed)
-        return
-      case 'fileChange':
-        this.onFileChangeItem(item, completed)
-        return
-      case 'mcpToolCall':
-        this.onMcpToolItem(item, completed)
-        return
-      case 'dynamicToolCall':
-        this.onDynamicToolItem(item, completed)
-        return
-      case 'collabAgentToolCall':
-        this.onCollabToolItem(item, completed)
-        return
-      default:
-        return
-    }
-  }
-
-  private onCommandItem(item: Record<string, unknown>, completed: boolean): void {
-    const command = typeof item.command === 'string' ? item.command : ''
-    const cwd = typeof item.cwd === 'string' ? item.cwd : undefined
-    const output =
-      completed && typeof item.aggregatedOutput === 'string' && item.aggregatedOutput.length > 0
-        ? item.aggregatedOutput
-        : undefined
-    const input = JSON.stringify({ command, ...(cwd !== undefined ? { cwd } : {}) })
-    this.queue.push({
-      type: 'tool_call',
-      id: item.id as string,
-      name: 'exec_command',
-      status: toolStatus(item.status, completed),
-      summary: command.length > 0 ? `运行命令 ${truncate(command, SUMMARY_LIMIT)}` : '运行命令',
-      input,
-      ...(output !== undefined ? { output } : {}),
-    })
-  }
-
-  private onFileChangeItem(item: Record<string, unknown>, completed: boolean): void {
-    const changes = Array.isArray(item.changes) ? item.changes.filter(isRecord) : []
-    const paths = changes
-      .map(change => (typeof change.path === 'string' ? change.path : ''))
-      .filter(path => path.length > 0)
-    const summary =
-      paths.length === 0
-        ? '修改文件'
-        : paths.length === 1
-          ? `修改文件 ${truncate(paths[0] as string, SUMMARY_LIMIT)}`
-          : `修改 ${paths.length} 个文件`
-    this.queue.push({
-      type: 'tool_call',
-      id: item.id as string,
-      name: 'apply_patch',
-      status: toolStatus(item.status, completed),
-      summary,
-      ...(paths.length > 0 ? { input: JSON.stringify({ paths }) } : {}),
-    })
-    if (!completed) return
-    for (const change of changes) {
-      const path = typeof change.path === 'string' ? change.path : ''
-      const diff = typeof change.diff === 'string' ? change.diff : ''
-      if (path.length === 0 || diff.length === 0) continue
-      const counts = countDiff(diff)
-      this.queue.push({
-        type: 'file_diff',
-        path,
-        added: counts.added,
-        removed: counts.removed,
-        patch: diff,
-      })
-    }
-  }
-
-  private onMcpToolItem(item: Record<string, unknown>, completed: boolean): void {
-    const server = typeof item.server === 'string' ? item.server : 'mcp'
-    const tool = typeof item.tool === 'string' ? item.tool : 'tool'
-    const name = truncate(`${server}/${tool}`, 128)
-    const error = isRecord(item.error) && typeof item.error.message === 'string'
-      ? item.error.message
-      : undefined
-    const result = completed && item.result !== undefined ? safeJson(item.result) : undefined
-    this.queue.push({
-      type: 'tool_call',
-      id: item.id as string,
-      name,
-      status: toolStatus(item.status, completed),
-      summary: `调用工具 ${name}`,
-      ...(item.arguments !== undefined ? { input: safeJson(item.arguments) } : {}),
-      ...(error !== undefined ? { output: error } : result !== undefined ? { output: truncate(result, 4000) } : {}),
-    })
-  }
-
-  private onDynamicToolItem(item: Record<string, unknown>, completed: boolean): void {
-    const tool = typeof item.tool === 'string' ? item.tool : 'tool'
-    const name = truncate(tool, 128)
-    const success = item.success
-    const status: ChatToolStatus = completed
-      ? success === false
-        ? 'failed'
-        : 'succeeded'
-      : 'running'
-    this.queue.push({
-      type: 'tool_call',
-      id: item.id as string,
-      name,
-      status,
-      summary: `调用工具 ${name}`,
-      ...(item.arguments !== undefined ? { input: safeJson(item.arguments) } : {}),
-    })
-  }
-
-  private onCollabToolItem(item: Record<string, unknown>, completed: boolean): void {
-    const tool = typeof item.tool === 'string' ? item.tool : 'agent'
-    this.queue.push({
-      type: 'tool_call',
-      id: item.id as string,
-      name: truncate(`collab/${tool}`, 128),
-      status: toolStatus(item.status, completed),
-      summary: `协调子代理（${tool}）`,
-    })
-  }
-
   private onTurnCompleted(params: Record<string, unknown>): void {
     const turn = isRecord(params.turn) ? params.turn : {}
     const turnId =
-      typeof turn.id === 'string' && turn.id.length > 0
-        ? turn.id
-        : this.activeTurnId ?? ''
+      typeof turn.id === 'string' && turn.id.length > 0 ? turn.id : (this.activeTurnId ?? '')
     const status = typeof turn.status === 'string' ? turn.status : 'failed'
     const state: 'completed' | 'interrupted' | 'failed' =
       status === 'completed' ? 'completed' : status === 'interrupted' ? 'interrupted' : 'failed'
 
     if (state === 'failed') {
       const message = extractTurnError(turn) ?? this.lastError ?? 'codex 本轮生成失败'
-      this.queue.push({ type: 'error', kind: classifyError(message), message: this.redact(message) })
+      this.queue.push({
+        type: 'error',
+        kind: classifyError(message),
+        message: this.redact(message),
+      })
     }
 
     const finalText = this.finalAssistantText.length > 0 ? this.finalAssistantText : this.deltaText
@@ -664,89 +497,20 @@ class CodexEngineAdapter implements EngineAdapter {
     this.queue.push({ type: 'approval_cancelled', nativeRef: key })
   }
 
-  // -------------------------------------------------------------------------
-  // 服务端审批请求
-  // -------------------------------------------------------------------------
-
   private handleServerRequest(id: string | number, method: string, params: unknown): void {
     const record = isRecord(params) ? params : {}
     const key = String(id)
-    const approval = this.buildApproval(key, method, record)
+    const approval = buildCodexApproval(key, method, record)
     if (approval === null) {
       // 非审批类服务端请求（用户输入、MCP elicitation 等）当前不支持：显式回错误，避免引擎悬挂。
-      this.writeLine({ id, error: { code: -32601, message: `unsupported server request: ${method}` } })
+      this.writeLine({
+        id,
+        error: { code: -32601, message: `unsupported server request: ${method}` },
+      })
       return
     }
     this.pendingApprovals.set(key, { id, method })
     this.queue.push(approval)
-  }
-
-  private buildApproval(
-    nativeRef: string,
-    method: string,
-    params: Record<string, unknown>,
-  ): Extract<AdapterEvent, { type: 'approval' }> | null {
-    if (method === COMMAND_APPROVAL) {
-      const command = typeof params.command === 'string' ? params.command : undefined
-      const writeStdin = params.kind === 'writeStdin'
-      return {
-        type: 'approval',
-        nativeRef,
-        kind: writeStdin ? 'other' : 'command',
-        tool: writeStdin ? 'write_stdin' : 'exec_command',
-        summary: command !== undefined
-          ? `运行命令 ${truncate(command, SUMMARY_LIMIT)}`
-          : '请求运行命令',
-        ...(typeof params.cwd === 'string' && params.cwd.length > 0 ? { target: params.cwd } : {}),
-        ...(command !== undefined ? { command } : {}),
-        choices: approvalChoices(params.availableDecisions),
-      }
-    }
-    if (method === FILE_APPROVAL) {
-      const reason = typeof params.reason === 'string' ? params.reason : ''
-      return {
-        type: 'approval',
-        nativeRef,
-        kind: 'file',
-        tool: 'apply_patch',
-        summary: reason.length > 0 ? truncate(reason, SUMMARY_LIMIT) : '请求修改文件',
-        ...(typeof params.grantRoot === 'string' && params.grantRoot.length > 0
-          ? { target: params.grantRoot }
-          : {}),
-        choices: ['once', 'session', 'reject'],
-      }
-    }
-    if (method === LEGACY_EXEC_APPROVAL) {
-      const parts = Array.isArray(params.command)
-        ? params.command.filter((part): part is string => typeof part === 'string')
-        : []
-      const command = parts.join(' ')
-      return {
-        type: 'approval',
-        nativeRef,
-        kind: 'command',
-        tool: 'exec_command',
-        summary: command.length > 0 ? `运行命令 ${truncate(command, SUMMARY_LIMIT)}` : '请求运行命令',
-        ...(typeof params.cwd === 'string' && params.cwd.length > 0 ? { target: params.cwd } : {}),
-        ...(command.length > 0 ? { command } : {}),
-        choices: ['once', 'session', 'reject'],
-      }
-    }
-    if (method === LEGACY_PATCH_APPROVAL) {
-      const reason = typeof params.reason === 'string' ? params.reason : ''
-      return {
-        type: 'approval',
-        nativeRef,
-        kind: 'file',
-        tool: 'apply_patch',
-        summary: reason.length > 0 ? truncate(reason, SUMMARY_LIMIT) : '请求修改文件',
-        ...(typeof params.grantRoot === 'string' && params.grantRoot.length > 0
-          ? { target: params.grantRoot }
-          : {}),
-        choices: ['once', 'session', 'reject'],
-      }
-    }
-    return null
   }
 
   private redact(text: string): string {
@@ -756,156 +520,4 @@ class CodexEngineAdapter implements EngineAdapter {
 
 export function createCodexAdapter(): EngineAdapter {
   return new CodexEngineAdapter()
-}
-
-// ---------------------------------------------------------------------------
-// 辅助函数
-// ---------------------------------------------------------------------------
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function modeSettings(mode: ChatMode): ModeSettings {
-  if (mode === 'read-only' || mode === 'auto' || mode === 'full-access') {
-    return MODE_SETTINGS[mode]
-  }
-  throw new Error(`mode ${mode} is not supported by codex`)
-}
-
-/**
- * app-server v2 UserInput：图片走 `localImage{path}`（host 与引擎同机，由 codex 自行读取），
- * 文本与其余附件拼成一个 text 项；纯图片消息不发空 text。
- */
-function buildUserInput(text: string, attachments: readonly ChatAttachment[]): unknown[] {
-  const input: unknown[] = attachments
-    .filter(attachment => attachment.kind === 'image')
-    .map(attachment => ({ type: 'localImage', path: attachment.path }))
-  const composed = formatUserInput(
-    text,
-    attachments.filter(attachment => attachment.kind !== 'image'),
-  )
-  if (composed.length > 0 || input.length === 0) input.push({ type: 'text', text: composed })
-  return input
-}
-
-/** 附件按「路径（+行号）」列表拼进文本；有内容时附 fenced 代码块。 */
-function formatUserInput(text: string, attachments: readonly ChatAttachment[]): string {
-  if (attachments.length === 0) return text
-  const blocks = attachments.map(attachment => {
-    const location = attachmentLocation(attachment)
-    if (attachment.text !== undefined && attachment.text.length > 0) {
-      return `- ${location}\n\`\`\`\n${attachment.text}\n\`\`\``
-    }
-    return `- ${location}`
-  })
-  return `${text}\n\n附加的上下文：\n${blocks.join('\n')}`
-}
-
-function attachmentLocation(attachment: ChatAttachment): string {
-  if (attachment.kind === 'selection' && attachment.startLine !== undefined) {
-    const end = attachment.endLine !== undefined ? `-${attachment.endLine}` : ''
-    return `${attachment.path}:${attachment.startLine}${end}`
-  }
-  return attachment.path
-}
-
-function toolStatus(status: unknown, completed: boolean): ChatToolStatus {
-  if (status === 'completed') return 'succeeded'
-  if (
-    status === 'failed' ||
-    status === 'declined' ||
-    status === 'errored' ||
-    status === 'interrupted'
-  ) {
-    return 'failed'
-  }
-  return completed ? 'succeeded' : 'running'
-}
-
-function approvalChoices(available: unknown): ChatApprovalDecision[] {
-  if (!Array.isArray(available)) return ['once', 'session', 'reject']
-  const values = new Set(available.filter((value): value is string => typeof value === 'string'))
-  const choices: ChatApprovalDecision[] = []
-  if (values.has('accept') || values.has('approved')) choices.push('once')
-  if (values.has('acceptForSession') || values.has('approved_for_session')) choices.push('session')
-  if (
-    values.has('decline') ||
-    values.has('cancel') ||
-    values.has('denied') ||
-    values.has('abort')
-  ) {
-    choices.push('reject')
-  }
-  return choices.length > 0 ? choices : ['reject']
-}
-
-function approvalResult(
-  method: string,
-  decision: ChatApprovalDecision,
-): Record<string, unknown> {
-  if (method === COMMAND_APPROVAL || method === FILE_APPROVAL) {
-    return {
-      decision:
-        decision === 'once' ? 'accept' : decision === 'session' ? 'acceptForSession' : 'decline',
-    }
-  }
-  // 旧版 execCommandApproval / applyPatchApproval 使用 ReviewDecision。
-  return {
-    decision:
-      decision === 'once'
-        ? 'approved'
-        : decision === 'session'
-          ? 'approved_for_session'
-          : { denied: { rejection: '用户拒绝' } },
-  }
-}
-
-function extractErrorMessage(params: Record<string, unknown>): string | undefined {
-  const error = isRecord(params.error) ? params.error : params
-  return typeof error.message === 'string' ? error.message : undefined
-}
-
-function extractTurnError(turn: Record<string, unknown>): string | undefined {
-  if (!isRecord(turn.error)) return undefined
-  return typeof turn.error.message === 'string' ? turn.error.message : undefined
-}
-
-/** 认证错误优先，其次网络，其余归 engine。 */
-function classifyError(message: string): 'auth' | 'network' | 'engine' {
-  if (/(401|403|unauthor|invalid_api_key|authentication|api key|credential)/i.test(message)) {
-    return 'auth'
-  }
-  if (
-    /(ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|network|socket|connection|fetch failed|stream disconnected|timeout)/i.test(
-      message,
-    )
-  ) {
-    return 'network'
-  }
-  return 'engine'
-}
-
-function countDiff(diff: string): { added: number; removed: number } {
-  let added = 0
-  let removed = 0
-  for (const line of diff.split('\n')) {
-    if (line.startsWith('+++') || line.startsWith('---')) continue
-    if (line.startsWith('+')) added += 1
-    else if (line.startsWith('-')) removed += 1
-  }
-  return { added, removed }
-}
-
-function truncate(value: string, limit: number): string {
-  return value.length > limit ? value.slice(0, limit) : value
-}
-
-function safeJson(value: unknown): string {
-  try {
-    const text = JSON.stringify(value)
-    return text === undefined ? '' : text
-  } catch {
-    return ''
-  }
 }
