@@ -14,12 +14,14 @@ import {
 } from '../../copy'
 import {
   isFileDirty,
+  joinRemotePath,
+  remoteBasename,
+  remoteDirname,
   type DiffDoc,
   type FileConflict,
   type FileDoc,
   type OpenDoc,
-} from './EditorArea'
-import { joinRemotePath, remoteBasename, remoteDirname } from './FileTree'
+} from './editorTypes'
 
 /** 工作区指向：v1 用编辑器标签 key，v2 用 projectKey；只依赖设备与根目录。 */
 export interface ProjectFilesTarget {

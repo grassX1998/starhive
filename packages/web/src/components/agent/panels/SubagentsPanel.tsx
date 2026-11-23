@@ -1,0 +1,195 @@
+import type { Subagent } from '@starhive/protocol'
+import type { ReactNode } from 'react'
+
+import { AGENT_UI } from '../../../copy'
+import { Icon } from '../../../icons'
+import {
+  AliasSelect,
+  FieldRow,
+  MarkdownField,
+  SegControl,
+  ToolPicker,
+} from '../AgentConfigFields'
+import {
+  ENGINE_LABEL,
+  ENGINES,
+  fieldValue,
+  isFieldOverridden,
+  listFor,
+  nameError,
+  textValue,
+  withoutOverrideField,
+} from '../agentModel'
+import {
+  deleteButton,
+  engineSection,
+  itemEditable,
+  ListPanel,
+  overrideOf,
+  setItemField,
+  type AgentPanelContext,
+} from './shared'
+
+export function SubagentsPanel(ctx: AgentPanelContext): ReactNode {
+  return (
+    <ListPanel
+      ctx={ctx}
+      kind="agent"
+      title={AGENT_UI.agents.title}
+      newLabel={AGENT_UI.agents.newAgent}
+      baseId="new-agent"
+      icon="agent"
+      emptyIcon="agent"
+      emptyTitle={AGENT_UI.agents.emptyTitle}
+      emptyBody={AGENT_UI.agents.emptyBody}
+      description={item => (item as Subagent).description}
+      render={(raw, key) => {
+        const item = raw as Subagent
+        const override = overrideOf(ctx, key)
+        const editable = itemEditable(ctx, item, key)
+        const name = fieldValue(item, override, 'name')
+        const description = fieldValue(item, override, 'description')
+        const model = fieldValue(item, override, 'model')
+        const modelByEngine = fieldValue(item, override, 'modelByEngine') ?? {}
+        const tools = fieldValue(item, override, 'tools')
+        const prompt = textValue(fieldValue(item, override, 'prompt'))
+        const perEngineSet = ENGINES.some(engine => modelByEngine?.[engine] !== undefined)
+        const error = nameError('agent', name, listFor(ctx.config, 'agent'), item.id, {
+          empty: AGENT_UI.skills.nameErrorEmpty,
+          format: AGENT_UI.skills.nameErrorFormat,
+          duplicate: AGENT_UI.skills.nameErrorDuplicate,
+        })
+        return (
+          <>
+            {engineSection(ctx, 'agent', item)}
+            <div className="sect">
+              基本信息
+              <span className="grow" />
+            </div>
+            <FieldRow
+              label={AGENT_UI.agents.name}
+              extra={error === '' ? null : <div className="ferr">{error}</div>}
+              overridden={isFieldOverridden(override, 'name')}
+              onReset={() => ctx.patch(draft => withoutOverrideField(draft, ctx.scope, key, 'name'))}
+            >
+              <input
+                className={`inp mono${error === '' ? '' : ' bad'}`}
+                aria-label={AGENT_UI.agents.name}
+                value={name}
+                disabled={!editable}
+                onChange={event => setItemField(ctx, key, 'name', event.target.value)}
+              />
+            </FieldRow>
+            <FieldRow
+              label={AGENT_UI.agents.description}
+              hint={AGENT_UI.agents.descriptionHint}
+              overridden={isFieldOverridden(override, 'description')}
+              onReset={() =>
+                ctx.patch(draft => withoutOverrideField(draft, ctx.scope, key, 'description'))
+              }
+            >
+              <input
+                className="inp"
+                aria-label={AGENT_UI.agents.description}
+                placeholder={AGENT_UI.agents.descriptionPlaceholder}
+                value={description}
+                disabled={!editable}
+                onChange={event => setItemField(ctx, key, 'description', event.target.value)}
+              />
+            </FieldRow>
+            <FieldRow
+              label={AGENT_UI.agents.model}
+              overridden={isFieldOverridden(override, 'model')}
+              onReset={() =>
+                ctx.patch(draft => withoutOverrideField(draft, ctx.scope, key, 'model'))
+              }
+              extra={
+                <>
+                  <div style={{ marginTop: 8, display: 'grid', gap: 6 }}>
+                    {ENGINES.map(engine => (
+                      <div
+                        key={engine}
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: '110px 1fr',
+                          gap: 8,
+                          alignItems: 'center',
+                        }}
+                      >
+                        <span className="small">
+                          <Icon name={engine} /> {ENGINE_LABEL[engine]}
+                        </span>
+                        <AliasSelect
+                          label={`${ENGINE_LABEL[engine]} ${AGENT_UI.agents.model}`}
+                          value={modelByEngine?.[engine]}
+                          disabled={!editable}
+                          allowEmpty
+                          emptyLabel={AGENT_UI.agents.modelByEngineSame}
+                          onChange={value => {
+                            const next = { ...(modelByEngine ?? {}) }
+                            if (value === undefined) delete next[engine]
+                            else next[engine] = value
+                            setItemField(ctx, key, 'modelByEngine', next)
+                          }}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                  {perEngineSet ? <div className="hint">{AGENT_UI.agents.modelByEngineSet}</div> : null}
+                </>
+              }
+            >
+              <AliasSelect
+                label={AGENT_UI.agents.model}
+                value={model}
+                disabled={!editable}
+                allowEmpty
+                emptyLabel={AGENT_UI.agents.modelFollow}
+                onChange={value => setItemField(ctx, key, 'model', value)}
+              />
+            </FieldRow>
+            <FieldRow
+              label={AGENT_UI.agents.tools}
+              small={AGENT_UI.agents.toolsSub}
+              hint={tools !== 'all' ? AGENT_UI.agents.toolsLimitHint : undefined}
+              overridden={isFieldOverridden(override, 'tools')}
+              onReset={() =>
+                ctx.patch(draft => withoutOverrideField(draft, ctx.scope, key, 'tools'))
+              }
+            >
+              <SegControl
+                value={tools === 'all' ? 'all' : 'some'}
+                options={[
+                  ['all', AGENT_UI.agents.toolAll],
+                  ['some', AGENT_UI.agents.toolSome],
+                ]}
+                disabled={!editable}
+                label={AGENT_UI.agents.tools}
+                onChange={value =>
+                  setItemField(ctx, key, 'tools', value === 'all' ? 'all' : [])
+                }
+              />
+              <ToolPicker
+                value={tools}
+                disabled={!editable}
+                onChange={value => setItemField(ctx, key, 'tools', value)}
+              />
+            </FieldRow>
+            <div className="sect">
+              {AGENT_UI.agents.prompt}
+              <span className="grow" />
+            </div>
+            <MarkdownField
+              label={AGENT_UI.agents.prompt}
+              value={prompt}
+              disabled={!editable}
+              placeholder={AGENT_UI.agents.promptPlaceholder}
+              onChange={value => setItemField(ctx, key, 'prompt', value)}
+            />
+            {deleteButton(ctx, 'agent', item)}
+          </>
+        )
+      }}
+    />
+  )
+}
