@@ -745,22 +745,25 @@ class OpencodeEngineAdapter implements EngineAdapter {
     return mode === 'build' ? this.buildAgentName : mode
   }
 
-  /** 启用插件时探测原生 primary agent：若 oh-my-opencode-slim 注册了 orchestrator，将默认 build 模式映射到它。 */
+  /** 启用插件时等待插件加载完成并探测原生 primary agent：若 omo-slim 注册了 orchestrator，将 build 映射到它。 */
   private async detectBuildAgent(): Promise<void> {
     if (this.runtime?.hasPlugins !== true) return
-    try {
-      const raw = await this.http.getJson('/api/agent')
-      const hasOrchestrator = dataArrayOf(raw).some(
-        item =>
-          isRecord(item) &&
-          item.hidden !== true &&
-          item.mode !== 'subagent' &&
-          stringField(item.id) === 'orchestrator',
-      )
-      this.buildAgentName = hasOrchestrator ? 'orchestrator' : 'build'
-    } catch {
-      this.buildAgentName = 'build'
+    const expectOrchestrator = this.runtime.omoSlimEnabled === true
+    const deadline = Date.now() + 60_000
+    while (Date.now() < deadline && !this.childExited && !this.closing) {
+      try {
+        const list = dataArrayOf(await this.http.getJson('/api/agent')).filter(isRecord)
+        if (list.some(a => a.hidden !== true && a.mode !== 'subagent' && stringField(a.id) === 'orchestrator')) {
+          this.buildAgentName = 'orchestrator'
+          return
+        }
+        if (!expectOrchestrator && list.length > 0) return
+      } catch {
+        // 插件冷安装期间可能尚未就绪，稍后重试
+      }
+      await delay(300)
     }
+    this.buildAgentName = 'build'
   }
 
   private async createSession(): Promise<string> {
