@@ -3,6 +3,7 @@ import type {
   AgentConfigSecretStatus,
   DeviceOverride,
   DeviceSummary,
+  ChatEngine,
   EngineStatusMap,
   EngineUseMap,
   ManagedEngine,
@@ -60,6 +61,9 @@ export interface AgentPanelContext {
   deleteSecret: (secretId: string) => Promise<boolean>
   onToast: (message: string) => void
   onOpenWizard: () => void
+  onReloadConfig: () => Promise<void>
+  onOpenLoginTerminal?: (deviceId: string, engine: ChatEngine, cmd: string) => Promise<void>
+  onGoProviders?: () => void
   onRetryLoad: () => void
 }
 

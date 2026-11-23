@@ -19,7 +19,7 @@ export interface ImportWizardProps {
   expectedRev: number
   canWrite: boolean
   onClose: () => void
-  onImported: (options: { focus: 'model' }) => void
+  onImported: (options: { focus: 'providers' }) => void
   onToast: (message: string) => void
 }
 
@@ -40,16 +40,16 @@ function buildGroups(scan: ImportScan, config: AgentConfig): ScanGroup[] {
   const groups: ScanGroup[] = []
   if (scan.model !== undefined) {
     groups.push({
-      title: AGENT_UI.sections.model,
+      title: AGENT_UI.sections.providers,
       rows: [
         {
           key: 'model',
           label:
             scan.model.name === undefined
-              ? AGENT_UI.sections.model
+              ? AGENT_UI.sections.providers
               : `${scan.model.name}${scan.model.baseUrl === undefined ? '' : ` · ${scan.model.baseUrl.replace(/^https?:\/\//, '')}`}`,
           tag: scan.model.needsSecret ? AGENT_UI.wizard.modelKeyNeeded : undefined,
-          existing: config.model.baseUrl !== '',
+          existing: config.model.baseUrl !== '' || (config.providers?.length ?? 0) > 0,
         },
       ],
     })
@@ -237,7 +237,7 @@ export function ImportWizard(props: ImportWizardProps): ReactNode {
         ),
       )
       props.onClose()
-      props.onImported({ focus: 'model' })
+      props.onImported({ focus: 'providers' })
     } catch {
       props.onToast(AGENT_UI.wizard.applyFailed)
     } finally {
@@ -551,7 +551,7 @@ export function ImportWizard(props: ImportWizardProps): ReactNode {
         <div className="chips">
           {(
             [
-              [AGENT_UI.sections.model, countOf(AGENT_UI.sections.model)],
+              [AGENT_UI.sections.providers, countOf(AGENT_UI.sections.providers)],
               [AGENT_UI.sections.instructions, countOf(AGENT_UI.sections.instructions)],
               [AGENT_UI.sections.skills, countOf(AGENT_UI.sections.skills)],
               [AGENT_UI.sections.agents, countOf(AGENT_UI.sections.agents)],

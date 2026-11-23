@@ -375,4 +375,77 @@ describe('engine installer', () => {
     expect(manager.statusOf('claude')).toMatchObject({ status: 'ready', activeVersion: '1.0.0' })
     expect(await listEngineDir(root, 'codex')).toEqual(['2.0.0'])
   })
+
+  it('支持动态 lockEntry 安装不同版本并持久化 .active-target.json 与 .starhive-meta.json', async () => {
+    const customTgz = await makeEngineTgz('package/bin/custom-claude')
+    const server = await serve(customTgz)
+    const root = await tempDir()
+    const manager = createEngineManager({
+      root,
+      platform: 'linux-x64',
+      lock: {},
+      allowTestUrls: true,
+      logger: silentLogger,
+      downloadTimeoutMs: 5_000,
+    })
+
+    await manager.ensure('claude', '2.5.0', {
+      version: '2.5.0',
+      tarballUrl: server.url,
+      integrity: integrityOf(customTgz),
+      bin: 'package/bin/custom-claude',
+      unpackedSize: 4096,
+    })
+    await manager.waitForIdle()
+    expect(manager.statusOf('claude')).toMatchObject({ status: 'ready', activeVersion: '2.5.0' })
+    expect(manager.installed('claude')).toEqual({
+      version: '2.5.0',
+      binPath: join(root, 'engines', 'claude', '2.5.0', 'package', 'bin', 'custom-claude'),
+    })
+
+    // 重建 manager 模拟重启：scan() 保留 .active-target.json 对应的动态版本与可执行路径
+    const restarted = createEngineManager({
+      root,
+      platform: 'linux-x64',
+      lock: {},
+      allowTestUrls: true,
+      logger: silentLogger,
+    })
+    await restarted.scan()
+    expect(restarted.statusOf('claude')).toMatchObject({ status: 'ready', activeVersion: '2.5.0' })
+    expect(restarted.installed('claude')?.binPath).toContain('custom-claude')
+    await restarted.gc()
+    expect(await listEngineDir(root, 'claude')).toContain('2.5.0')
+  })
+
+  it('setAuthStatuses 合并各引擎登录态并在变化时触发 onChange', async () => {
+    const root = await tempDir()
+    const manager = createEngineManager({
+      root,
+      platform: 'linux-x64',
+      lock: {},
+      allowTestUrls: true,
+      logger: silentLogger,
+    })
+    const seen: unknown[] = []
+    manager.onChange(map => seen.push(map))
+
+    manager.setAuthStatuses({
+      claude: { loggedIn: true, account: 'dev@example.com', source: 'host-credentials' },
+      agy: { loggedIn: false },
+    })
+    expect(manager.statusOf('claude').auth).toEqual({
+      loggedIn: true,
+      account: 'dev@example.com',
+      source: 'host-credentials',
+    })
+    expect(manager.statusOf('agy').auth).toEqual({ loggedIn: false })
+    expect(seen).toHaveLength(1)
+
+    // 幂等重复写入不触发冗余通知
+    manager.setAuthStatuses({
+      claude: { loggedIn: true, account: 'dev@example.com', source: 'host-credentials' },
+    })
+    expect(seen).toHaveLength(1)
+  })
 })

@@ -269,4 +269,72 @@ describe('render OpenCode config', () => {
     expect(env.MAGPIE_API_KEY).toBe(MAGPIE_SECRET)
     expect(JSON.stringify(env)).not.toContain(secretEnvName('wolai-token'))
   })
+
+  it('多 Provider 与官方订阅模式：Codex 切换新 Provider，Claude 切为官方订阅不注入代理 env', () => {
+    const multiConfig: EffectiveAgentConfig = {
+      ...config,
+      providers: [
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: 'https://magpie.example',
+          keySecret: { secretId: 'magpie-key' },
+        },
+        {
+          id: 'alt',
+          name: 'Alt Proxy',
+          baseUrl: 'https://alt.example',
+          keySecret: { secretId: 'alt-key' },
+          models: {
+            codex: [{ id: 'gpt-5-alt', label: 'GPT-5 Alt' }],
+          },
+        },
+      ],
+      engineAuth: {
+        claude: { mode: 'subscription', defaultModel: 'claude-sonnet-4-6' },
+        codex: { mode: 'provider', providerId: 'alt', defaultModel: 'gpt-5-alt' },
+        opencode: { mode: 'subscription' },
+      },
+    }
+    const secretsLookup = (secretId: string): string | undefined => {
+      if (secretId === 'magpie-key') return MAGPIE_SECRET
+      if (secretId === 'alt-key') return 'SENTINEL-ALT'
+      if (secretId === 'wolai-token') return MCP_SECRET
+      if (secretId === 'remote-token') return MCP_SECRET
+      return undefined
+    }
+
+    const claudeRendered = renderClaude({
+      ...context('/root/agent-config/8/claude'),
+      config: multiConfig,
+      secrets: secretsLookup,
+    })
+    expect(claudeRendered.env.ANTHROPIC_BASE_URL).toBeUndefined()
+    expect(claudeRendered.env.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
+    expect(claudeRendered.env[secretEnvName('wolai-token')]).toBe(MCP_SECRET)
+    expect(claudeRendered.model).toBe('claude-sonnet-4-6')
+
+    const codexRendered = renderCodex({
+      ...context('/root/agent-config/8/codex'),
+      config: multiConfig,
+      secrets: secretsLookup,
+    })
+    const codexToml = fileMap(codexRendered.files).get('config.toml') ?? ''
+    expect(codexToml).toContain('model = "gpt-5-alt"')
+    expect(codexToml).toContain('model_provider = "alt"')
+    expect(codexToml).toContain('[model_providers.alt]')
+    expect(codexToml).toContain('env_key = "STARHIVE_PROVIDER_KEY_ALT"')
+    expect(codexRendered.env.STARHIVE_PROVIDER_KEY_ALT).toBe('SENTINEL-ALT')
+
+    const opencodeRendered = renderOpencode({
+      ...context('/root/agent-config/8/opencode'),
+      config: multiConfig,
+      secrets: secretsLookup,
+    })
+    const opencodeJson = JSON.parse(fileMap(opencodeRendered.files).get('opencode.json') ?? '{}') as {
+      providers?: unknown
+    }
+    expect(opencodeJson.providers).toBeUndefined()
+    expect(opencodeRendered.env.MAGPIE_KEY).toBeUndefined()
+  })
 })

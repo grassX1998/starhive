@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
-import { access, lstat, mkdir, readdir, rename, rm, stat } from 'node:fs/promises'
+import { access, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { dirname, join, resolve } from 'node:path'
@@ -8,10 +8,13 @@ import { dirname, join, resolve } from 'node:path'
 import {
   DEFAULT_ARTIFACT_PLATFORM,
   ENGINE_LOCK,
+  ENGINE_NAMES,
+  engineLockEntrySchema,
   isSystemEngine,
   MANAGED_ENGINES,
   normalizePlatform,
   SYSTEM_ENGINES,
+  type EngineAuthStatus,
   type EngineLockEntry,
   type EngineName,
   type EnginePlatform,
@@ -72,7 +75,7 @@ interface EngineRuntimeState {
 }
 
 export interface EngineManager {
-  /** 当前引擎状态（始终包含三个托管引擎与系统引擎）。是否上报 agy 由发送端按协商裁剪。 */
+  /** 当前引擎状态（始终包含三个托管引擎与系统引擎）。是否上报 agy / auth 由发送端按协商裁剪。 */
   status(): EngineStatusMap
   statusOf(engine: EngineName): EngineStatus
   /**
@@ -80,8 +83,10 @@ export interface EngineManager {
    * 未写入前为 `{status:'missing'}`；变化时触发 onChange。
    */
   setSystemStatus(engine: SystemEngine, status: EngineStatus): void
-  /** 受理安装；返回 accepted。版本不在锁表返回 EngineError(BAD_REQUEST)。 */
-  ensure(engine: ManagedEngine, version: string): Promise<'accepted'>
+  /** 更新各引擎本机官方订阅登录态探测结果；变化时触发 onChange。 */
+  setAuthStatuses(map: Partial<Record<EngineName, EngineAuthStatus>>): void
+  /** 受理安装；返回 accepted。版本或自定义 lockEntry 非法返回 EngineError(BAD_REQUEST)。 */
+  ensure(engine: ManagedEngine, version: string, lockEntry?: EngineLockEntry): Promise<'accepted'>
   /** 已安装且通过校验的版本与可执行文件路径；未安装返回 null。 */
   installed(engine: ManagedEngine): { version: string; binPath: string } | null
   /** 启动时扫描 `<root>/engines/` 下已安装版本。 */
@@ -89,7 +94,7 @@ export interface EngineManager {
   /** 运行中对话引用某版本；GC 不会删除被引用的版本。 */
   retain(engine: ManagedEngine, version: string): void
   release(engine: ManagedEngine, version: string): void
-  /** 删除锁定版本与引用版本之外的所有版本（含残留临时目录）。 */
+  /** 删除锁定/活跃目标版本与引用版本之外的所有版本（含残留临时目录）。 */
   gc(): Promise<void>
   /** 测试等待所有在途安装结束。 */
   waitForIdle(): Promise<void>
@@ -118,6 +123,13 @@ function sanitizeError(message: string): string {
 
 /** 版本目录名只允许安全字符，杜绝 `..` / 路径分隔符。 */
 const VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/
+const TARGET_META_FILE = '.starhive-meta.json'
+const ACTIVE_TARGET_FILE = '.active-target.json'
+
+function isSafeRelativeBin(bin: string): boolean {
+  if (bin.length === 0 || bin.startsWith('/')) return false
+  return bin.split('/').every(part => part.length > 0 && part !== '.' && part !== '..')
+}
 
 function decodeIntegrity(integrity: string): Buffer {
   if (!integrity.startsWith(INTEGRITY_PREFIX)) {
@@ -151,6 +163,8 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
   for (const engine of MANAGED_ENGINES) states.set(engine, { status: { status: 'missing' } })
   const systemStates = new Map<SystemEngine, EngineStatus>()
   for (const engine of SYSTEM_ENGINES) systemStates.set(engine, { status: 'missing' })
+  const authMap = new Map<EngineName, EngineAuthStatus>()
+  const activeBins = new Map<ManagedEngine, { version: string; binPath: string }>()
 
   const retained = new Map<string, number>()
   const inflight = new Map<string, Promise<void>>()
@@ -182,20 +196,27 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     return join(versionDir(engine, version), ...entry.bin.split('/'))
   }
 
+  function withAuth(engine: EngineName, base: EngineStatus): EngineStatus {
+    const auth = authMap.get(engine)
+    return auth !== undefined ? { ...base, auth: { ...auth } } : { ...base }
+  }
+
   function statusMap(): EngineStatusMap {
     const map: Partial<Record<EngineName, EngineStatus>> = {}
     for (const engine of MANAGED_ENGINES) {
-      map[engine] = { ...(states.get(engine)?.status ?? { status: 'missing' }) }
+      map[engine] = withAuth(engine, states.get(engine)?.status ?? { status: 'missing' })
     }
     for (const engine of SYSTEM_ENGINES) {
-      map[engine] = { ...(systemStates.get(engine) ?? { status: 'missing' }) }
+      map[engine] = withAuth(engine, systemStates.get(engine) ?? { status: 'missing' })
     }
     return map as EngineStatusMap
   }
 
   function statusOf(engine: EngineName): EngineStatus {
-    if (isSystemEngine(engine)) return { ...(systemStates.get(engine) ?? { status: 'missing' }) }
-    return { ...(states.get(engine)?.status ?? { status: 'missing' }) }
+    if (isSystemEngine(engine)) {
+      return withAuth(engine, systemStates.get(engine) ?? { status: 'missing' })
+    }
+    return withAuth(engine, states.get(engine)?.status ?? { status: 'missing' })
   }
 
   function setSystemStatus(engine: SystemEngine, status: EngineStatus): void {
@@ -203,6 +224,20 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     if (previous !== undefined && JSON.stringify(previous) === JSON.stringify(status)) return
     systemStates.set(engine, { ...status })
     notify()
+  }
+
+  function setAuthStatuses(map: Partial<Record<EngineName, EngineAuthStatus>>): void {
+    let changed = false
+    for (const engine of ENGINE_NAMES) {
+      if (!Object.prototype.hasOwnProperty.call(map, engine)) continue
+      const next = map[engine]
+      if (next === undefined) continue
+      const prev = authMap.get(engine)
+      if (prev !== undefined && JSON.stringify(prev) === JSON.stringify(next)) continue
+      authMap.set(engine, { ...next })
+      changed = true
+    }
+    if (changed) notify()
   }
 
   function notify(): void {
@@ -233,17 +268,65 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     }
   }
 
+  async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
+    const tmp = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
+    await writeFile(tmp, `${JSON.stringify(data)}\n`, { mode: 0o600 })
+    await rename(tmp, filePath)
+  }
+
+  async function readJsonSafe(filePath: string): Promise<unknown | null> {
+    try {
+      const raw = await readFile(filePath, 'utf8')
+      return JSON.parse(raw) as unknown
+    } catch {
+      return null
+    }
+  }
+
+  async function readVersionMeta(
+    engine: ManagedEngine,
+    version: string,
+  ): Promise<{ version: string; bin: string } | null> {
+    const raw = await readJsonSafe(join(versionDir(engine, version), TARGET_META_FILE))
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+    const record = raw as Record<string, unknown>
+    if (record.version !== version || typeof record.bin !== 'string' || !isSafeRelativeBin(record.bin)) {
+      return null
+    }
+    return { version: record.version, bin: record.bin }
+  }
+
+  async function readActiveTarget(engine: ManagedEngine): Promise<EngineLockEntry | null> {
+    const raw = await readJsonSafe(join(engineDir(engine), ACTIVE_TARGET_FILE))
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+    const record = raw as Record<string, unknown>
+    const parsed = engineLockEntrySchema.safeParse(record.entry)
+    if (!parsed.success) return null
+    if (record.version !== parsed.data.version || !isSafeRelativeBin(parsed.data.bin)) return null
+    return parsed.data
+  }
+
   async function readInstalledVersion(
     engine: ManagedEngine,
     version: string,
-  ): Promise<boolean> {
-    if (!VERSION_PATTERN.test(version)) return false
-    const entry = lock[engine]?.[platform]
-    if (entry === undefined) return false
-    return isExecutableFile(binPathFor(engine, version, entry))
+    activeTarget?: EngineLockEntry | null,
+  ): Promise<string | null> {
+    if (!VERSION_PATTERN.test(version)) return null
+    const meta = await readVersionMeta(engine, version)
+    const relBin =
+      meta?.bin ??
+      (activeTarget !== undefined && activeTarget !== null && activeTarget.version === version
+        ? activeTarget.bin
+        : lock[engine]?.[platform]?.bin)
+    if (relBin === undefined || !isSafeRelativeBin(relBin)) return null
+    const binPath = join(versionDir(engine, version), ...relBin.split('/'))
+    return (await isExecutableFile(binPath)) ? binPath : null
   }
 
-  async function listInstalledVersions(engine: ManagedEngine): Promise<string[]> {
+  async function listInstalledVersions(
+    engine: ManagedEngine,
+    activeTarget: EngineLockEntry | null,
+  ): Promise<Array<{ version: string; binPath: string }>> {
     const dir = engineDir(engine)
     let entries
     try {
@@ -252,13 +335,14 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
       throw error
     }
-    const versions: string[] = []
+    const versions: Array<{ version: string; binPath: string }> = []
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
       if (!VERSION_PATTERN.test(entry.name)) continue
-      if (await readInstalledVersion(engine, entry.name)) versions.push(entry.name)
+      const binPath = await readInstalledVersion(engine, entry.name, activeTarget)
+      if (binPath !== null) versions.push({ version: entry.name, binPath })
     }
-    versions.sort(compareVersions)
+    versions.sort((left, right) => compareVersions(left.version, right.version))
     return versions
   }
 
@@ -279,14 +363,21 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
   }
 
   async function scanEngine(engine: ManagedEngine): Promise<void> {
-    const versions = await listInstalledVersions(engine)
+    const activeTarget = await readActiveTarget(engine)
+    const versions = await listInstalledVersions(engine, activeTarget)
+    const targetVer = activeTarget?.version
     const locked = lock[engine]?.[platform]?.version
-    const active = locked !== undefined && versions.includes(locked) ? locked : versions[0]
+    const active =
+      (targetVer !== undefined ? versions.find(v => v.version === targetVer) : undefined) ??
+      (locked !== undefined ? versions.find(v => v.version === locked) : undefined) ??
+      versions[0]
     if (active === undefined) {
+      activeBins.delete(engine)
       setStatus(engine, { status: 'missing' })
       return
     }
-    setStatus(engine, { status: 'ready', activeVersion: active })
+    activeBins.set(engine, active)
+    setStatus(engine, { status: 'ready', activeVersion: active.version })
   }
 
   async function scan(): Promise<void> {
@@ -408,7 +499,11 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     })
   }
 
-  async function performInstall(engine: ManagedEngine, entry: EngineLockEntry): Promise<void> {
+  async function performInstall(
+    engine: ManagedEngine,
+    entry: EngineLockEntry,
+    customTarget: boolean,
+  ): Promise<void> {
     const version = entry.version
     const dir = engineDir(engine)
     const finalDir = versionDir(engine, version)
@@ -450,24 +545,32 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
         },
       })
 
-      const binPath = join(tmpDir, ...entry.bin.split('/'))
-      if (!(await isExecutableFile(binPath))) {
+      const tmpBinPath = join(tmpDir, ...entry.bin.split('/'))
+      if (!(await isExecutableFile(tmpBinPath))) {
         throw new EngineError(
           'INTERNAL',
           `engine archive does not contain an executable ${entry.bin}`,
         )
       }
+      await writeJsonAtomic(join(tmpDir, TARGET_META_FILE), { version, bin: entry.bin })
 
       // 已有同版本目录（并发/半成品）先清理；此时 activeVersion 尚未指向它。
       await rm(finalDir, { recursive: true, force: true })
       await rename(tmpDir, finalDir)
 
       // 再校验一次落位后的 bin；失败则回滚刚发布的目录。
-      if (!(await isExecutableFile(binPathFor(engine, version, entry)))) {
+      const finalBinPath = binPathFor(engine, version, entry)
+      if (!(await isExecutableFile(finalBinPath))) {
         await rm(finalDir, { recursive: true, force: true })
         throw new EngineError('INTERNAL', `published engine ${engine} ${version} is not executable`)
       }
 
+      if (customTarget) {
+        await writeJsonAtomic(join(dir, ACTIVE_TARGET_FILE), { version, entry })
+      } else {
+        await rm(join(dir, ACTIVE_TARGET_FILE), { force: true }).catch(() => undefined)
+      }
+      activeBins.set(engine, { version, binPath: finalBinPath })
       setStatus(engine, { status: 'ready', activeVersion: version })
       logger.info(`engine ${engine} ${version} installed`)
       await gc().catch(error => {
@@ -491,20 +594,73 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     }
   }
 
-  function ensure(engine: ManagedEngine, version: string): Promise<'accepted'> {
+  function validateCustomLockEntry(
+    engine: ManagedEngine,
+    version: string,
+    lockEntry: EngineLockEntry,
+  ): EngineLockEntry {
     let entry: EngineLockEntry
+    if (allowTestUrls) {
+      if (
+        typeof lockEntry !== 'object' ||
+        lockEntry === null ||
+        typeof lockEntry.version !== 'string' ||
+        typeof lockEntry.tarballUrl !== 'string' ||
+        typeof lockEntry.integrity !== 'string' ||
+        typeof lockEntry.bin !== 'string' ||
+        typeof lockEntry.unpackedSize !== 'number' ||
+        !Number.isSafeInteger(lockEntry.unpackedSize) ||
+        lockEntry.unpackedSize <= 0
+      ) {
+        throw new EngineError('BAD_REQUEST', `invalid engine lock entry for ${engine}`)
+      }
+      entry = lockEntry
+    } else {
+      const parsed = engineLockEntrySchema.safeParse(lockEntry)
+      if (!parsed.success) {
+        throw new EngineError('BAD_REQUEST', `invalid engine lock entry for ${engine}`)
+      }
+      entry = parsed.data
+    }
+    if (entry.version !== version) {
+      throw new EngineError(
+        'BAD_REQUEST',
+        `engine ${engine} lockEntry version ${entry.version} does not match ${version}`,
+      )
+    }
+    if (!isSafeRelativeBin(entry.bin)) {
+      throw new EngineError('BAD_REQUEST', `invalid engine bin path ${entry.bin}`)
+    }
+    validateUrl(entry.tarballUrl)
     try {
-      entry = entryFor(engine)
+      decodeIntegrity(entry.integrity)
+    } catch {
+      throw new EngineError('BAD_REQUEST', `invalid sha512 integrity for ${engine} ${version}`)
+    }
+    return entry
+  }
+
+  function ensure(
+    engine: ManagedEngine,
+    version: string,
+    lockEntry?: EngineLockEntry,
+  ): Promise<'accepted'> {
+    let entry: EngineLockEntry
+    const customTarget = lockEntry !== undefined
+    try {
+      if (lockEntry !== undefined) {
+        entry = validateCustomLockEntry(engine, version, lockEntry)
+      } else {
+        entry = entryFor(engine)
+        if (version !== entry.version) {
+          throw new EngineError(
+            'BAD_REQUEST',
+            `engine ${engine} version ${version} is not in the lock table (expected ${entry.version})`,
+          )
+        }
+      }
     } catch (error) {
       return Promise.reject(error)
-    }
-    if (version !== entry.version) {
-      return Promise.reject(
-        new EngineError(
-          'BAD_REQUEST',
-          `engine ${engine} version ${version} is not in the lock table (expected ${entry.version})`,
-        ),
-      )
     }
     const key = `${engine}:${version}`
     if (inflight.has(key)) return Promise.resolve('accepted' as const)
@@ -513,7 +669,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     if (active === version) return Promise.resolve('accepted' as const)
 
     // ACK 只表示已受理：安装继续在后台执行，结果经 engines.status 上报。
-    const task = performInstall(engine, entry)
+    const task = performInstall(engine, entry, customTarget)
       .catch(() => undefined)
       .finally(() => inflight.delete(key))
     inflight.set(key, task)
@@ -525,6 +681,10 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     if (status === undefined) return null
     const version = status.activeVersion
     if (version === undefined) return null
+    const cached = activeBins.get(engine)
+    if (cached !== undefined && cached.version === version) {
+      return { ...cached }
+    }
     const entry = lock[engine]?.[platform]
     if (entry === undefined) return null
     return { version, binPath: binPathFor(engine, version, entry) }
@@ -552,11 +712,15 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
         throw error
       }
-      const locked = lock[engine]?.[platform]?.version
+      const activeTarget = await readActiveTarget(engine)
+      const targetVersion = activeTarget?.version ?? lock[engine]?.[platform]?.version
+      const activeVersion = states.get(engine)?.status.activeVersion
       for (const item of entries) {
+        if (item.name === ACTIVE_TARGET_FILE) continue
         const key = `${engine}:${item.name}`
         const keep =
-          item.name === locked ||
+          item.name === targetVersion ||
+          item.name === activeVersion ||
           (retained.get(key) ?? 0) > 0 ||
           inflightTmpNames.has(item.name)
         if (keep) continue
@@ -580,6 +744,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     status: statusMap,
     statusOf,
     setSystemStatus,
+    setAuthStatuses,
     ensure,
     installed,
     scan,

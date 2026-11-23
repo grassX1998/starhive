@@ -22,7 +22,8 @@ import type { ExecManager } from './exec.js'
 import type { FsManager } from './fs.js'
 import type { GitManager } from './git/runner.js'
 import { silentLogger, type Logger } from './log.js'
-import { createBrokerServices } from './rpc/clientServices.js'
+import { createBrokerServices, type EngineAuthProbeController } from './rpc/clientServices.js'
+import type { UsageReporter } from './usage/reporter.js'
 import {
   DEFAULT_CHAT_SUPPORTED,
   DEFAULT_TIMEOUTS,
@@ -99,6 +100,8 @@ export class BrokerClient {
   private readonly engines: EngineManager | null
   private readonly agentConfig: AgentConfigManager | null
   private readonly systemEngines: SystemEngineProbe | null
+  private readonly authProbe: EngineAuthProbeController | null
+  private readonly usage: UsageReporter | null
   private readonly chat: ChatManager | null
   private readonly chatSupported: boolean
   private readonly tmuxProbe: TmuxProbe
@@ -196,6 +199,8 @@ export class BrokerClient {
     this.updater = services.updater
     this.engines = services.engines
     this.systemEngines = services.systemEngines
+    this.authProbe = services.authProbe
+    this.usage = services.usage
     this.agentConfig = services.agentConfig
     this.chat = services.chat
 
@@ -275,11 +280,12 @@ export class BrokerClient {
   /** 升级握手请求的候选特性。chat.v2 只在本 broker 具备 chat 能力时请求。 */
   private requestedFeatures(): BrokerFeature[] {
     const features: BrokerFeature[] = []
-    if (this.agentConfig !== null) features.push('agentConfig.v1', 'agentConfig.v2')
+    if (this.agentConfig !== null) features.push('agentConfig.v1', 'agentConfig.v2', 'agentConfig.v3')
     if (this.engines !== null) features.push('engines.v1', 'engines.v2')
     if (this.chatSupported && this.chat !== null) {
       features.push('chat.v2', 'chat.v3', 'chat.images.v1')
     }
+    if (this.usage !== null) features.push('usage.v1')
     return features
   }
 
@@ -304,6 +310,7 @@ export class BrokerClient {
     this.logger.info(`connecting to gateway as ${this.deviceId}`)
     // A1：启动时探测系统引擎，之后每 10 分钟重探（变化经 engines.status 上报）。
     this.systemEngines?.start()
+    this.authProbe?.start()
     void this.chat?.start().catch(error => {
       this.logger.warn(`chat manager start failed: ${(error as Error).message}`)
     })
@@ -320,6 +327,7 @@ export class BrokerClient {
   private async doStop(): Promise<void> {
     this.stopping = true
     this.systemEngines?.stop()
+    this.authProbe?.stop()
     this.transport.clearReconnectTimer()
     this.heartbeat.clear()
     this.tmuxProbe.clear()
@@ -329,6 +337,9 @@ export class BrokerClient {
     // 只断开 broker↔host 的 socket/回放；tmux 里的 agent-host 不随 broker 重启退出。
     await this.chat?.stop().catch(error => {
       this.logger.warn(`chat manager stop failed: ${(error as Error).message}`)
+    })
+    await this.usage?.stop().catch(error => {
+      this.logger.warn(`usage reporter stop failed: ${(error as Error).message}`)
     })
     await this.fs.reset()
 
@@ -407,6 +418,14 @@ export class BrokerClient {
         engines: projectEnginesForNegotiated(this.transport.negotiatedFeatures, this.engines.status()),
       })
     }
+    if (this.usage !== null && this.hasFeature('usage.v1')) {
+      void this.usage
+        .backfillOnce()
+        .then(() => this.usage?.flush())
+        .catch(error => {
+          this.logger.warn(`usage backfill/flush failed: ${(error as Error).message}`)
+        })
+    }
   }
 
   private onHelloRejected(error: unknown): void {
@@ -454,6 +473,7 @@ export class BrokerClient {
   private async dispatch(frame: BrokerRequestFrame): Promise<unknown> {
     return dispatchBrokerRequest(frame, {
       home: this.home,
+      toolsEnv: this.toolsEnv,
       logger: this.logger,
       negotiated: this.transport.negotiatedFeatures,
       chatCapable: this.chatCapable,

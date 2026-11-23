@@ -22,6 +22,9 @@ import {
   deviceListResponseSchema,
   execResponseSchema,
   formatFeatureHeader,
+  deviceEnginesProbeAuthResponseSchema,
+  engineVersionsCheckResponseSchema,
+  engineVersionsPutResponseSchema,
   gatewayInfoResponseSchema,
   killExecResponseSchema,
   killSessionResponseSchema,
@@ -31,6 +34,7 @@ import {
   removeDeviceResponseSchema,
   updateListResponseSchema,
   updateResponseSchema,
+  usageQueryResponseSchema,
   type ArtifactInfo,
   type ArtifactUploadRequest,
   type AgentConfigGetResponse,
@@ -49,17 +53,24 @@ import {
   type ConfigResponse,
   type CreateJoinTokenRequest,
   type CreateJoinTokenResponse,
+  type DeviceEnginesProbeAuthResponse,
   type DeviceEnginesResponse,
   type DeviceSummary,
   type EngineEnsureResponse,
   type EngineInstallPolicy,
   type EngineName,
   type EnginePolicyUpdateResponse,
+  type EngineVersionsCheckResponse,
+  type EngineVersionsPutRequest,
+  type EngineVersionsPutResponse,
   type ExecRequest,
   type LoginResponse,
   type SessionInfo,
   type SessionKind,
   type UpdateRecord,
+  type UsageAuthMode,
+  type UsageQueryResponse,
+  type UsageRange,
 } from '@starhive/protocol'
 
 import type { BrokerConfigParams, GatewayInfoResponse } from './types'
@@ -396,6 +407,53 @@ export class ApiClient {
       engineEnsureResponseSchema,
       {},
     )
+  }
+
+  checkEngineUpdates(): Promise<EngineVersionsCheckResponse> {
+    return this.request(
+      'GET',
+      '/api/agent-config/engines/check-updates',
+      engineVersionsCheckResponseSchema,
+    )
+  }
+
+  updateEngineVersions(body: EngineVersionsPutRequest): Promise<EngineVersionsPutResponse> {
+    return this.request(
+      'PUT',
+      '/api/agent-config/engines/versions',
+      engineVersionsPutResponseSchema,
+      body,
+    )
+  }
+
+  probeDeviceEngineAuth(deviceId: string): Promise<DeviceEnginesProbeAuthResponse> {
+    return this.request(
+      'POST',
+      `/api/devices/${encodeURIComponent(deviceId)}/engines/probe-auth`,
+      deviceEnginesProbeAuthResponseSchema,
+      {},
+    )
+  }
+
+  getUsage(
+    query: {
+      range?: UsageRange
+      deviceId?: string
+      projectPath?: string
+      engine?: EngineName
+      authMode?: UsageAuthMode
+    } = {},
+  ): Promise<UsageQueryResponse> {
+    const params = new URLSearchParams()
+    if (query.range !== undefined) params.set('range', query.range)
+    if (query.deviceId !== undefined && query.deviceId !== '') params.set('deviceId', query.deviceId)
+    if (query.projectPath !== undefined && query.projectPath !== '') {
+      params.set('projectPath', query.projectPath)
+    }
+    if (query.engine !== undefined) params.set('engine', query.engine)
+    if (query.authMode !== undefined) params.set('authMode', query.authMode)
+    const search = params.toString()
+    return this.request('GET', search ? `/api/usage?${search}` : '/api/usage', usageQueryResponseSchema)
   }
 }
 

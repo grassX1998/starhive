@@ -5,6 +5,7 @@ import type {
   ChatMode,
   ChatStreamEvent,
   ChatTurnState,
+  UsageLedgerRecord,
 } from '@starhive/protocol'
 
 import type { Logger } from '../../log.js'
@@ -44,6 +45,8 @@ export interface ChatManagerOptions {
   systemEnginesAllowed?: () => boolean
   /** 当前运行的 broker 版本；提供后会在空闲时自动重启旧版 agent-host 以启用新版适配器。 */
   brokerVersion?: string
+  /** 每轮带 token 明细的 usage 事件回调（供 UsageReporter 异步落盘与批量上报）。 */
+  onUsage?: (record: UsageLedgerRecord) => void
 }
 
 export interface ChatManager {

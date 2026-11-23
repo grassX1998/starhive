@@ -1,4 +1,6 @@
 import {
+  effectiveEngineAuthOf,
+  effectiveProvidersOf,
   isManagedEngine,
   resolveAgyMcpServers,
   type AgentText,
@@ -6,6 +8,7 @@ import {
   type EffectiveAgentConfig,
   type ManagedEngine,
   type McpServer,
+  type ProviderConfig,
   type Skill,
   type Subagent,
 } from '@starhive/protocol'
@@ -41,6 +44,59 @@ export interface RenderedEngine {
   files: RenderedFile[]
   env: Record<string, string>
   model?: string
+}
+
+export interface ResolvedEngineProvider {
+  mode: 'provider' | 'subscription'
+  providerId?: string
+  provider?: ProviderConfig
+  defaultModel?: string
+}
+
+const UNCONFIGURED_FALLBACK_MODEL = {
+  name: '未配置',
+  baseUrl: 'https://unused.invalid',
+  keySecret: { secretId: 'unused' },
+  defaultModels: {},
+} as const
+
+/** 为多 Provider（除 legacy magpie 保持旧名外）生成环境变量名。 */
+export function providerEnvKey(providerId: string, engine: 'codex' | 'opencode'): string {
+  if (providerId === 'magpie') return engine === 'codex' ? 'MAGPIE_API_KEY' : 'MAGPIE_KEY'
+  const safe = providerId
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+  return `STARHIVE_PROVIDER_KEY_${safe.length > 0 ? safe : 'CUSTOM'}`
+}
+
+/** 解析单个托管引擎生效的鉴权通道（Provider / 官方订阅）与默认模型。 */
+export function resolveEngineProvider(
+  config: EffectiveAgentConfig,
+  engine: ManagedEngine,
+): ResolvedEngineProvider {
+  const resolveInput = {
+    model: config.model ?? UNCONFIGURED_FALLBACK_MODEL,
+    ...(config.providers !== undefined ? { providers: config.providers } : {}),
+    ...(config.engineAuth !== undefined ? { engineAuth: config.engineAuth } : {}),
+  }
+  const providers = effectiveProvidersOf(resolveInput)
+  const auth = effectiveEngineAuthOf(resolveInput)[engine]
+  if (auth.mode === 'subscription') {
+    return {
+      mode: 'subscription',
+      ...(auth.defaultModel !== undefined ? { defaultModel: auth.defaultModel } : {}),
+    }
+  }
+  const provider =
+    (auth.providerId !== undefined
+      ? providers.find(item => item.id === auth.providerId)
+      : undefined) ?? providers[0]
+  return {
+    mode: 'provider',
+    ...(provider !== undefined ? { providerId: provider.id, provider } : {}),
+    ...(auth.defaultModel !== undefined ? { defaultModel: auth.defaultModel } : {}),
+  }
 }
 
 export interface RenderContext {
@@ -204,7 +260,7 @@ function renderClaudeMcp(
 
 /**
  * 单引擎运行环境（模型服务地址/密钥与 MCP 引用到的密钥变量）；值只在内存。
- * 系统引擎 agy 用设备本机登录（A2）：不注入模型服务变量，只注入其派生 MCP 集合引用的密钥变量。
+ * 系统引擎 agy 用设备本机登录（A2）；托管引擎选择 `subscription` 时同样不注入模型服务环境变量。
  */
 export function buildEngineEnv(
   config: EffectiveAgentConfig,
@@ -212,20 +268,20 @@ export function buildEngineEnv(
   secrets: SecretValueLookup,
 ): { env: Record<string, string>; model?: string } {
   const env: Record<string, string> = {}
-  const sets: Record<ChatEngine, { baseUrl?: string; key?: string; model?: string }> = {
-    claude: { baseUrl: 'ANTHROPIC_BASE_URL', key: 'ANTHROPIC_AUTH_TOKEN', model: 'ANTHROPIC_MODEL' },
-    codex: { key: 'MAGPIE_API_KEY' },
-    opencode: { key: 'MAGPIE_KEY' },
-    agy: {},
-  }
-  const names = sets[engine]
   let model: string | undefined
-  if (config.model !== null && isManagedEngine(engine)) {
-    if (names.baseUrl !== undefined) env[names.baseUrl] = config.model.baseUrl
-    const key = secrets(config.model.keySecret.secretId)
-    if (key !== undefined && names.key !== undefined) env[names.key] = key
-    model = config.model.defaultModels[engine]
-    if (model !== undefined && names.model !== undefined) env[names.model] = model
+  if (isManagedEngine(engine)) {
+    const resolved = resolveEngineProvider(config, engine)
+    model = resolved.defaultModel
+    if (resolved.mode === 'provider' && resolved.provider !== undefined) {
+      const key = secrets(resolved.provider.keySecret.secretId)
+      if (engine === 'claude') {
+        env.ANTHROPIC_BASE_URL = resolved.provider.baseUrl
+        if (key !== undefined) env.ANTHROPIC_AUTH_TOKEN = key
+        if (model !== undefined) env.ANTHROPIC_MODEL = model
+      } else if (key !== undefined) {
+        env[providerEnvKey(resolved.provider.id, engine)] = key
+      }
+    }
   }
   const servers = isManagedEngine(engine)
     ? config.mcp.filter(server => server.engines[engine].enabled)
@@ -304,7 +360,7 @@ export function renderClaude(context: RenderContext): RenderedEngine {
     files.push({ path: 'CLAUDE.md', data: Buffer.from(`${instructions}\n`, 'utf8'), executable: false })
   }
 
-  const claudeModel = config.model?.defaultModels.claude
+  const claudeModel = resolveEngineProvider(config, 'claude').defaultModel
   const enabledSkills = config.skills.filter(skill => skill.engines.claude.enabled)
   const skillNames = uniqueSafeNames(enabledSkills.map(skill => skill.name))
   enabledSkills.forEach((skill, index) => {
@@ -429,10 +485,13 @@ export function renderCodex(context: RenderContext): RenderedEngine {
   const files: RenderedFile[] = []
   const lines: string[] = []
 
-  const codexModel = config.model?.defaultModels.codex
-  if (config.model !== null) {
-    if (codexModel !== undefined) lines.push(`model = ${tomlString(codexModel)}`)
-    lines.push('model_provider = "magpie"')
+  const resolved = resolveEngineProvider(config, 'codex')
+  const codexModel = resolved.defaultModel
+  if (codexModel !== undefined) lines.push(`model = ${tomlString(codexModel)}`)
+  if (resolved.mode === 'provider' && resolved.provider !== undefined) {
+    lines.push(`model_provider = ${tomlString(resolved.provider.id)}`)
+  }
+  if (resolved.provider !== undefined || config.model !== null) {
     lines.push('approvals_reviewer = "user"')
   }
 
@@ -451,12 +510,15 @@ export function renderCodex(context: RenderContext): RenderedEngine {
     lines.push(`model_catalog_json = ${tomlString(`${configDir}/model-catalog.json`)}`)
   }
 
-  if (config.model !== null) {
+  if (resolved.mode === 'provider' && resolved.provider !== undefined) {
+    const providerKey = /^[A-Za-z0-9_-]+$/.test(resolved.provider.id)
+      ? resolved.provider.id
+      : tomlString(resolved.provider.id)
     lines.push('')
-    lines.push('[model_providers.magpie]')
-    lines.push('name = "magpie"')
-    lines.push(`base_url = ${tomlString(`${config.model.baseUrl.replace(/\/+$/, '')}/v1`)}`)
-    lines.push('env_key = "MAGPIE_API_KEY"')
+    lines.push(`[model_providers.${providerKey}]`)
+    lines.push(`name = ${tomlString(resolved.provider.id)}`)
+    lines.push(`base_url = ${tomlString(`${resolved.provider.baseUrl.replace(/\/+$/, '')}/v1`)}`)
+    lines.push(`env_key = ${tomlString(providerEnvKey(resolved.provider.id, 'codex'))}`)
     lines.push('wire_api = "responses"')
     lines.push('requires_openai_auth = false')
     lines.push('request_max_retries = 1')
@@ -582,16 +644,36 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
     warming: false,
   }
 
-  if (config.model !== null) {
+  const resolved = resolveEngineProvider(config, 'opencode')
+  if (resolved.mode === 'provider' && resolved.provider !== undefined) {
     const models: Record<string, unknown> = {}
-    for (const alias of Object.values(config.model.defaultModels)) {
-      if (typeof alias === 'string') models[alias] = { name: alias }
+    if (resolved.defaultModel !== undefined) {
+      models[resolved.defaultModel] = { name: resolved.defaultModel }
+    }
+    for (const item of resolved.provider.models?.opencode ?? []) {
+      models[item.id] = { name: item.label ?? item.id }
+    }
+    if (config.providers === undefined && config.model !== null) {
+      for (const alias of Object.values(config.model.defaultModels)) {
+        if (typeof alias === 'string') models[alias] = { name: alias }
+      }
+    } else if (config.engineAuth !== undefined) {
+      for (const item of Object.values(config.engineAuth)) {
+        if (
+          item !== undefined &&
+          item.mode === 'provider' &&
+          (item.providerId ?? resolved.provider.id) === resolved.provider.id &&
+          item.defaultModel !== undefined
+        ) {
+          models[item.defaultModel] = { name: item.defaultModel }
+        }
+      }
     }
     json.providers = {
-      magpie: {
+      [resolved.provider.id]: {
         package: '@opencode/ai/providers/anthropic-compatible',
-        env: ['MAGPIE_KEY'],
-        settings: { baseURL: config.model.baseUrl },
+        env: [providerEnvKey(resolved.provider.id, 'opencode')],
+        settings: { baseURL: resolved.provider.baseUrl },
         ...(Object.keys(models).length > 0 ? { models } : {}),
       },
     }
@@ -634,7 +716,7 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
     }
   })
 
-  const opencodeModel = config.model?.defaultModels.opencode
+  const opencodeModel = resolved.defaultModel
   const enabledAgents = config.agents.filter(agent => agent.engines.opencode.enabled)
   const agentNames = uniqueSafeNames(enabledAgents.map(agent => agent.name))
   if (enabledAgents.length > 0) {

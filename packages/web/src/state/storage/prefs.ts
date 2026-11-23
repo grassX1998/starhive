@@ -65,16 +65,25 @@ export function resolveScheme(pref: SchemePref, prefersDark: boolean): ResolvedS
   return pref
 }
 
-const AGENT_SECTIONS = ['model', 'instructions', 'skills', 'mcp', 'agents', 'engines'] as const
+const AGENT_SECTIONS = [
+  'providers',
+  'engines',
+  'instructions',
+  'skills',
+  'mcp',
+  'agents',
+  'usage',
+] as const
 
 export type PersistedAgentSection = (typeof AGENT_SECTIONS)[number]
 
-/** Agent 配置视图的当前分区；刷新后恢复。坏值回落到模型服务。 */
+/** Agent 配置视图的当前分区；刷新后恢复，兼容旧值 'model'，坏值回落到 Provider。 */
 export function readAgentConfigSection(): PersistedAgentSection {
   const value = storage('local')?.getItem(AGENT_SECTION_KEY)
+  if (value === 'model') return 'providers'
   return (AGENT_SECTIONS as readonly string[]).includes(value ?? '')
     ? (value as PersistedAgentSection)
-    : 'model'
+    : 'providers'
 }
 
 export function writeAgentConfigSection(section: PersistedAgentSection): void {

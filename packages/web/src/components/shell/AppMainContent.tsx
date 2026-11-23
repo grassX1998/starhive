@@ -1,4 +1,4 @@
-import type { DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
+import type { ChatEngine, DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
 import type { MouseEvent as ReactMouseEvent, MutableRefObject, ReactNode } from 'react'
 
 import type { ApiClient } from '../../api/client'
@@ -56,6 +56,7 @@ export interface AppMainContentProps {
   onDeviceUpdate: (deviceId: string, version: string) => void
   onOpenUpdates: () => void
   onOpenEngineSettings: (section?: AgentSection) => void
+  onOpenLoginTerminal?: (deviceId: string, engine: ChatEngine, cmd: string) => Promise<void>
   onReportChatTasks?: (
     deviceId: string,
     chatId: string,
@@ -156,6 +157,9 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
             onDirtyChange={dirty => {
               props.agentConfigDirtyRef.current = dirty
             }}
+            {...(props.onOpenLoginTerminal === undefined
+              ? {}
+              : { onOpenLoginTerminal: props.onOpenLoginTerminal })}
           />
         ) : null}
         {ws.active?.type === 'project' ||

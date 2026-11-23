@@ -16,12 +16,17 @@ import {
   agentConfigSecretPutResponseSchema,
   agentConfigSkillFileUploadRequestSchema,
   agentConfigSkillFileUploadResponseSchema,
+  engineVersionsCheckResponseSchema,
+  engineVersionsPutRequestSchema,
+  engineVersionsPutResponseSchema,
   FEATURE_HEADER,
   MAX_AGENT_SKILL_FILE_BASE64_CHARS,
   parseFeatureHeader,
+  preserveAgentConfigV3OnLegacyPut,
   preserveSystemEnginesOnLegacyPut,
   projectAgentConfigWithoutModels,
   projectAgentConfigWithoutSystemEngines,
+  projectAgentConfigWithoutV3,
   pruneSystemEngineDevices,
 } from '@starhive/protocol'
 
@@ -36,6 +41,7 @@ import {
   parsePayload,
   readJsonBody,
   requireAdmin,
+  restHasAgentConfigV3,
   restHasEnginesV2,
   sendJson,
 } from '../helpers.js'
@@ -69,10 +75,12 @@ export async function handleAgentConfigRoutes(
       'agentConfig.v2',
     )
     const supportsSystemEngines = restHasEnginesV2(req)
+    const supportsAgentConfigV3 = restHasAgentConfigV3(req)
     if (method === 'GET') {
       const full = deps.agentConfig.getResponse()
       let config = supportsModelCatalog ? full.config : projectAgentConfigWithoutModels(full.config)
       if (!supportsSystemEngines) config = projectAgentConfigWithoutSystemEngines(config)
+      if (!supportsAgentConfigV3) config = projectAgentConfigWithoutV3(config)
       const payload = config === full.config ? full : { ...full, config }
       assertDto(agentConfigGetResponseSchema, payload)
       sendJson(res, 200, payload)
@@ -100,6 +108,9 @@ export async function handleAgentConfigRoutes(
         ...body.config,
         systemEngines: pruneSystemEngineDevices(body.config.systemEngines, knownDeviceIds),
       }
+    }
+    if (!supportsAgentConfigV3) {
+      body.config = preserveAgentConfigV3OnLegacyPut(body.config, deps.agentConfig.getConfig())
     }
     const result = deps.agentConfig.put(body)
     if (!result.ok) {
@@ -181,6 +192,25 @@ export async function handleAgentConfigRoutes(
     }
     const payload = { ok: true as const }
     assertDto(agentConfigImportApplyResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  if (pathname === '/api/agent-config/engines/check-updates') {
+    ensureMethod(method, ['GET'])
+    requireAdmin(req, deps.auth)
+    const payload = await deps.agentConfig.checkEngineUpdates()
+    assertDto(engineVersionsCheckResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  if (pathname === '/api/agent-config/engines/versions') {
+    ensureMethod(method, ['PUT'])
+    requireAdmin(req, deps.auth)
+    const body = parsePayload(engineVersionsPutRequestSchema, await readJsonBody(req))
+    const payload = await deps.agentConfig.updateEngineVersions(body)
+    assertDto(engineVersionsPutResponseSchema, payload)
     sendJson(res, 200, payload)
     return true
   }

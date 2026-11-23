@@ -42,6 +42,7 @@ type BrokerHubCallbackFields = Pick<
   | 'onBrokerHello'
   | 'onEnginesUpdated'
   | 'onAgentConfigApplied'
+  | 'onUsageReport'
   | 'onAgentConfigBlobGet'
   | 'onUpdateProgress'
   | 'onUpdateFailed'
@@ -55,6 +56,7 @@ type BrokerHubCallbackFields = Pick<
  */
 export class BrokerEventBus {
   private readonly listeners = new Map<BrokerEventKey, Set<BrokerEventListener<never>>>()
+  private usageReportHandler?: BrokerHubDeps['onUsageReport']
   private blobGetHandler?: BrokerHubDeps['onAgentConfigBlobGet']
   private updateAvailableProvider?: BrokerHubDeps['getUpdateAvailable']
   private maintenanceProvider?: BrokerHubDeps['isMaintenance']
@@ -77,6 +79,10 @@ export class BrokerEventBus {
     for (const listener of set) {
       ;(listener as BrokerEventListener<K>)(...args)
     }
+  }
+
+  setUsageReportHandler(handler: NonNullable<BrokerHubDeps['onUsageReport']>): void {
+    this.usageReportHandler = handler
   }
 
   setBlobGetHandler(handler: NonNullable<BrokerHubDeps['onAgentConfigBlobGet']>): void {
@@ -108,6 +114,15 @@ export class BrokerEventBus {
       onEnginesUpdated: (deviceId, gen) => this.emit('enginesUpdated', deviceId, gen),
       onAgentConfigApplied: (deviceId, body, gen) =>
         this.emit('agentConfigApplied', deviceId, body, gen),
+      onUsageReport: async (
+        deviceId: string,
+        body: BrokerReqBody<'usage.report'>,
+      ): Promise<BrokerResBody<'usage.report'>> => {
+        if (this.usageReportHandler === undefined) {
+          throw new Error('usage service is not ready')
+        }
+        return this.usageReportHandler(deviceId, body)
+      },
       onAgentConfigBlobGet: async (
         deviceId: string,
         gen: number,

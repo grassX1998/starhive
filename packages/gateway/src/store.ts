@@ -1,6 +1,12 @@
 import { DatabaseSync } from 'node:sqlite'
 
-import type { EngineInstallPolicy, EngineStatusMap } from '@starhive/protocol'
+import type {
+  EngineInstallPolicy,
+  EngineName,
+  EngineStatusMap,
+  UsageAuthMode,
+  UsageLedgerRecord,
+} from '@starhive/protocol'
 
 import { AuthAndNetRepo } from './storeRepos/authAndNetRepo.js'
 import { DevicesAndProjectsRepo } from './storeRepos/devicesRepo.js'
@@ -18,6 +24,7 @@ import type {
   UpdateRow,
 } from './storeRepos/types.js'
 import { UpdatesRepo } from './storeRepos/updatesRepo.js'
+import { UsageRepo, type UsageLedgerFilter, type UsageLedgerRow } from './storeRepos/usageRepo.js'
 
 export type {
   DeviceHelloUpdate,
@@ -31,6 +38,7 @@ export type {
   UpdateQuery,
   UpdateRow,
 } from './storeRepos/types.js'
+export type { UsageLedgerFilter, UsageLedgerRow } from './storeRepos/usageRepo.js'
 
 /** node:sqlite 状态库。所有方法同步；gateway 单进程内无需额外锁。 */
 export class Store {
@@ -38,12 +46,14 @@ export class Store {
   private readonly devicesRepo: DevicesAndProjectsRepo
   private readonly authAndNetRepo: AuthAndNetRepo
   private readonly updatesRepo: UpdatesRepo
+  private readonly usageRepo: UsageRepo
 
   constructor(dbPath: string) {
     this.db = new DatabaseSync(dbPath)
     this.devicesRepo = new DevicesAndProjectsRepo(this.db)
     this.authAndNetRepo = new AuthAndNetRepo(this.db, this.devicesRepo)
     this.updatesRepo = new UpdatesRepo(this.db)
+    this.usageRepo = new UsageRepo(this.db)
   }
 
   migrate(): void {
@@ -198,6 +208,23 @@ export class Store {
 
   updateUpdate(updateId: string, patch: UpdatePatch): void {
     this.updatesRepo.updateUpdate(updateId, patch)
+  }
+
+  insertUsageBatch(deviceId: string, records: readonly UsageLedgerRecord[]): number {
+    return this.usageRepo.insertBatch(deviceId, records)
+  }
+
+  queryUsage(filter: UsageLedgerFilter = {}): UsageLedgerRow[] {
+    return this.usageRepo.query(filter)
+  }
+
+  queryUsageByRange(args: {
+    sinceMs?: number
+    deviceId?: string
+    engine?: EngineName
+    authMode?: UsageAuthMode
+  }): UsageLedgerRow[] {
+    return this.usageRepo.query(args)
   }
 
   /**

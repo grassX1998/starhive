@@ -31,9 +31,11 @@ export const BROKER_FEATURES = [
   'chat.v3',
   'agentConfig.v1',
   'agentConfig.v2',
+  'agentConfig.v3',
   'engines.v1',
   'engines.v2',
   'chat.images.v1',
+  'usage.v1',
 ] as const
 
 export type BrokerFeature = (typeof BROKER_FEATURES)[number]
@@ -42,6 +44,18 @@ export type BrokerFeature = (typeof BROKER_FEATURES)[number]
 export function hasEnginesV2(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('engines.v1') && set.has('engines.v2')
+}
+
+/** 是否协商 agentConfig.v3（多 Provider、接入模式区分、动态版本、订阅登录态）。 */
+export function hasAgentConfigV3(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return set.has('agentConfig.v3')
+}
+
+/** 是否协商 usage.v1（Token 与费用账本上报）。 */
+export function hasUsageV1(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return set.has('usage.v1')
 }
 
 /** 已知 feature 名。 */

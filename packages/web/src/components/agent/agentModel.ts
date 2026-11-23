@@ -1,4 +1,9 @@
-import { MANAGED_ENGINES, resolveSystemEngineEnabled } from '@starhive/protocol'
+import {
+  effectiveEngineAuthOf,
+  effectiveProvidersOf,
+  MANAGED_ENGINES,
+  resolveSystemEngineEnabled,
+} from '@starhive/protocol'
 import type {
   AgentConfig,
   AgentConfigItemKind,
@@ -6,11 +11,14 @@ import type {
   AgentText,
   ChatEngine,
   DeviceOverride,
+  EngineAuthConfig,
+  EngineAuthMode,
   EngineStatusMap,
   EngineUseMap,
   ManagedEngine,
   McpServer,
   ModelEntry,
+  ProviderConfig,
   Skill,
   Subagent,
   SystemEngine,
@@ -55,16 +63,256 @@ export const MODEL_ALIASES: readonly string[] = [
 /** 子代理工具六类；broker 负责映射到各引擎真实权限键。 */
 export const TOOL_KEYS: readonly string[] = ['read', 'search', 'edit', 'run', 'web', 'mcp']
 
-export type AgentSection = 'model' | 'instructions' | 'skills' | 'mcp' | 'agents' | 'engines'
+export type AgentSection =
+  | 'providers'
+  | 'engines'
+  | 'instructions'
+  | 'skills'
+  | 'mcp'
+  | 'agents'
+  | 'usage'
 
 export const AGENT_SECTIONS: readonly AgentSection[] = [
-  'model',
+  'providers',
+  'engines',
   'instructions',
   'skills',
   'mcp',
   'agents',
-  'engines',
+  'usage',
 ]
+
+export function providersOf(config: AgentConfig): ProviderConfig[] {
+  return effectiveProvidersOf(config)
+}
+
+export function defaultProviderSecretId(providerId: string): string {
+  return providerId === 'magpie' ? 'model.key' : `provider.${providerId}.key`
+}
+
+export function nextProviderId(
+  providers: readonly ProviderConfig[],
+  baseName: string,
+): string {
+  const slug = baseName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  const seed = slug.length > 0 ? slug.slice(0, 48) : 'provider'
+  const existing = new Set(providers.map(item => item.id))
+  if (!existing.has(seed)) return seed
+  let n = 2
+  while (existing.has(`${seed}-${n}`)) n += 1
+  return `${seed}-${n}`
+}
+
+export function withProviders(
+  config: AgentConfig,
+  providers: readonly ProviderConfig[],
+): AgentConfig {
+  const nextProviders = [...providers]
+  const validIds = new Set(nextProviders.map(item => item.id))
+  const firstId = nextProviders[0]?.id
+  let nextAuth = config.engineAuth
+  if (nextAuth !== undefined) {
+    const updatedAuth: Partial<Record<ManagedEngine, EngineAuthConfig>> = { ...nextAuth }
+    let changed = false
+    for (const engine of MANAGED_ENGINES) {
+      const entry = updatedAuth[engine]
+      if (
+        entry?.mode === 'provider' &&
+        entry.providerId !== undefined &&
+        !validIds.has(entry.providerId)
+      ) {
+        const nextEntry: EngineAuthConfig = { mode: 'provider' }
+        if (firstId !== undefined) nextEntry.providerId = firstId
+        if (entry.defaultModel !== undefined) nextEntry.defaultModel = entry.defaultModel
+        updatedAuth[engine] = nextEntry
+        changed = true
+      }
+    }
+    if (changed) nextAuth = updatedAuth
+  }
+  return {
+    ...config,
+    providers: nextProviders,
+    ...(nextAuth === undefined ? {} : { engineAuth: nextAuth }),
+  }
+}
+
+export function withUpsertedProvider(
+  config: AgentConfig,
+  provider: ProviderConfig,
+): AgentConfig {
+  const current = providersOf(config)
+  const index = current.findIndex(item => item.id === provider.id)
+  const next =
+    index === -1
+      ? [...current, provider]
+      : current.map((item, idx) => (idx === index ? provider : item))
+  return withProviders(config, next)
+}
+
+export function withoutProvider(config: AgentConfig, providerId: string): AgentConfig {
+  return withProviders(
+    config,
+    providersOf(config).filter(item => item.id !== providerId),
+  )
+}
+
+export function engineAuthInScope(
+  config: AgentConfig,
+  scope: Scope,
+  engine: ManagedEngine,
+): {
+  overrideMode: DeviceOverrideMode
+  enabled: boolean
+  mode: EngineAuthMode
+  providerId?: string
+  defaultModel?: string
+} {
+  const base = effectiveEngineAuthOf(config)[engine]
+  const baseEnabled = config.engines[engine].enabled
+  if (isGlobalScope(scope)) {
+    return {
+      overrideMode: 'inherit',
+      enabled: baseEnabled,
+      mode: base.mode,
+      ...(base.providerId === undefined ? {} : { providerId: base.providerId }),
+      ...(base.defaultModel === undefined ? {} : { defaultModel: base.defaultModel }),
+    }
+  }
+  const override = config.deviceOverrides[scope]?.[`engineAuth:${engine}`]
+  if (override?.mode === 'off') {
+    return {
+      overrideMode: 'off',
+      enabled: false,
+      mode: base.mode,
+      ...(base.providerId === undefined ? {} : { providerId: base.providerId }),
+      ...(base.defaultModel === undefined ? {} : { defaultModel: base.defaultModel }),
+    }
+  }
+  const fields = override?.mode === 'custom' ? override.fields : undefined
+  const mode = (fields?.mode as EngineAuthMode | undefined) ?? base.mode
+  const providerId = (fields?.providerId as string | undefined) ?? base.providerId
+  const defaultModel = (fields?.defaultModel as string | undefined) ?? base.defaultModel
+  const enabled = typeof fields?.enabled === 'boolean' ? fields.enabled : baseEnabled
+  return {
+    overrideMode: override?.mode === 'custom' ? 'custom' : 'inherit',
+    enabled,
+    mode,
+    ...(mode === 'provider' && providerId !== undefined ? { providerId } : {}),
+    ...(defaultModel === undefined ? {} : { defaultModel }),
+  }
+}
+
+export function withEngineAuthInScope(
+  config: AgentConfig,
+  scope: Scope,
+  engine: ManagedEngine,
+  patch: {
+    mode?: EngineAuthMode
+    providerId?: string | undefined
+    defaultModel?: string | undefined
+    enabled?: boolean
+  },
+): AgentConfig {
+  const current = engineAuthInScope(config, scope, engine)
+  const nextMode = patch.mode ?? current.mode
+  const fallbackProviderId = providersOf(config)[0]?.id
+  const nextProviderId =
+    nextMode === 'provider'
+      ? ('providerId' in patch ? patch.providerId : current.providerId) ?? fallbackProviderId
+      : undefined
+  const nextDefaultModel = 'defaultModel' in patch ? patch.defaultModel : current.defaultModel
+  const nextEnabled = patch.enabled ?? current.enabled
+
+  if (isGlobalScope(scope)) {
+    const baseAuth = effectiveEngineAuthOf(config)
+    const entry: EngineAuthConfig = { mode: nextMode }
+    if (nextProviderId !== undefined) entry.providerId = nextProviderId
+    if (nextDefaultModel !== undefined && nextDefaultModel !== '') {
+      entry.defaultModel = nextDefaultModel
+    }
+    return {
+      ...config,
+      engines: {
+        ...config.engines,
+        [engine]: { ...config.engines[engine], enabled: nextEnabled },
+      },
+      engineAuth: {
+        ...baseAuth,
+        [engine]: entry,
+      },
+    }
+  }
+
+  const key = `engineAuth:${engine}`
+  const deviceMap = { ...(config.deviceOverrides[scope] ?? {}) }
+  const prevOverride = deviceMap[key]
+  const fields: Record<string, unknown> = {
+    ...(prevOverride?.mode === 'custom' ? prevOverride.fields : {}),
+    ...(patch.mode === undefined ? {} : { mode: nextMode }),
+    ...(nextMode === 'subscription'
+      ? { providerId: undefined }
+      : nextProviderId !== undefined
+        ? { providerId: nextProviderId }
+        : {}),
+    ...('defaultModel' in patch
+      ? { defaultModel: nextDefaultModel === '' ? undefined : nextDefaultModel }
+      : {}),
+    ...(patch.enabled === undefined ? {} : { enabled: nextEnabled }),
+  }
+  for (const fieldKey of Object.keys(fields)) {
+    if (fields[fieldKey] === undefined) delete fields[fieldKey]
+  }
+  deviceMap[key] = { mode: 'custom', fields }
+  return {
+    ...config,
+    deviceOverrides: {
+      ...config.deviceOverrides,
+      [scope]: deviceMap,
+    },
+  }
+}
+
+export function withEngineAuthDeviceMode(
+  config: AgentConfig,
+  deviceId: string,
+  engine: ManagedEngine,
+  overrideMode: DeviceOverrideMode,
+): AgentConfig {
+  const key = `engineAuth:${engine}`
+  const deviceMap = { ...(config.deviceOverrides[deviceId] ?? {}) }
+  if (overrideMode === 'inherit') {
+    delete deviceMap[key]
+    const nextOverrides = { ...config.deviceOverrides }
+    if (Object.keys(deviceMap).length === 0) delete nextOverrides[deviceId]
+    else nextOverrides[deviceId] = deviceMap
+    return { ...config, deviceOverrides: nextOverrides }
+  }
+  if (overrideMode === 'off') {
+    deviceMap[key] = { mode: 'off' }
+  } else {
+    const base = effectiveEngineAuthOf(config)[engine]
+    deviceMap[key] = {
+      mode: 'custom',
+      fields: {
+        mode: base.mode,
+        ...(base.providerId !== undefined ? { providerId: base.providerId } : {}),
+        ...(base.defaultModel !== undefined ? { defaultModel: base.defaultModel } : {}),
+      },
+    }
+  }
+  return {
+    ...config,
+    deviceOverrides: {
+      ...config.deviceOverrides,
+      [deviceId]: deviceMap,
+    },
+  }
+}
 
 export type Scope = 'global' | string
 
@@ -549,6 +797,10 @@ export function changedKeys(saved: AgentConfig, draft: AgentConfig): string[] {
   const equal = (left: unknown, right: unknown): boolean =>
     JSON.stringify(left) === JSON.stringify(right)
   if (!equal(saved.model, draft.model)) keys.add('model')
+  if (!equal(saved.providers, draft.providers)) keys.add('providers')
+  if (!equal(saved.engineAuth, draft.engineAuth)) keys.add('engineAuth')
+  if (!equal(saved.engines, draft.engines)) keys.add('engines')
+  if (!equal(saved.engineVersions, draft.engineVersions)) keys.add('engineVersions')
   if (!equal(saved.instructions, draft.instructions)) keys.add('instructions')
   if (!equal(saved.systemEngines, draft.systemEngines)) keys.add('systemEngines')
   for (const kind of ['skill', 'mcp', 'agent'] as const) {
@@ -577,6 +829,9 @@ export function isEmptyConfig(config: AgentConfig): boolean {
     config.rev === 0 &&
     config.model.name === '' &&
     config.model.baseUrl === '' &&
+    (config.providers === undefined || config.providers.length === 0) &&
+    config.engineAuth === undefined &&
+    config.engineVersions === undefined &&
     config.skills.length === 0 &&
     config.mcp.length === 0 &&
     config.agents.length === 0 &&
@@ -654,6 +909,9 @@ export function rowsToRecord(rows: readonly KeyValueRow[]): Record<string, Agent
 export function secretRefsOf(config: AgentConfig): string[] {
   const ids = new Set<string>()
   ids.add(config.model.keySecret.secretId)
+  for (const provider of config.providers ?? []) {
+    ids.add(provider.keySecret.secretId)
+  }
   for (const server of config.mcp) {
     const values =
       server.transport.type === 'stdio' ? server.transport.env : server.transport.headers
@@ -663,6 +921,21 @@ export function secretRefsOf(config: AgentConfig): string[] {
     }
   }
   return [...ids].sort()
+}
+
+/** 当前作用域内被选为 `provider` 模式且启用的引擎所引用的密钥 ID（用于缺失密钥提示）。 */
+export function requiredProviderSecretIds(config: AgentConfig, scope: Scope): string[] {
+  const providers = providersOf(config)
+  if (providers.length === 0) return [config.model.keySecret.secretId]
+  const used = new Set<string>()
+  for (const engine of ENGINES) {
+    const auth = engineAuthInScope(config, scope, engine)
+    if (!auth.enabled || auth.mode !== 'provider') continue
+    const provider =
+      providers.find(item => item.id === auth.providerId) ?? providers[0]
+    if (provider !== undefined) used.add(provider.keySecret.secretId)
+  }
+  return [...used]
 }
 
 export function engineStatusOf(

@@ -6,6 +6,7 @@ import {
   createSessionRequestSchema,
   createSessionResponseSchema,
   deleteProjectResponseSchema,
+  deviceEnginesProbeAuthResponseSchema,
   deviceEnginesResponseSchema,
   deviceListQuerySchema,
   deviceListResponseSchema,
@@ -17,14 +18,19 @@ import {
   execResponseSchema,
   FEATURE_HEADER,
   formatIssues,
+  hasAgentConfigV3,
   hasEnginesV2,
   isManagedEngine,
   killExecResponseSchema,
   killSessionResponseSchema,
   listSessionsResponseSchema,
   parseFeatureHeader,
+  projectDeviceEnginesResponseWithoutAuth,
   projectDeviceEnginesResponseWithoutSystemEngines,
+  projectDeviceSummaryWithoutEngineAuth,
   projectDeviceSummaryWithoutSystemEngines,
+  projectEngineStatusMapWithoutAuth,
+  projectEngineStatusMapWithoutSystemEngines,
   projectLegacyDeviceSummary,
   projectListResponseSchema,
   projectRequestSchema,
@@ -50,6 +56,7 @@ import {
   parsePayload,
   readJsonBody,
   requireAdmin,
+  restHasAgentConfigV3,
   restHasEnginesV2,
   sendJson,
 } from '../helpers.js'
@@ -99,9 +106,14 @@ export async function handleDeviceRoutes(
     const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
     if (!restFeatures.includes('engines.v1')) {
       devices = devices.map(projectLegacyDeviceSummary) as unknown as DeviceSummary[]
-    } else if (!hasEnginesV2(restFeatures)) {
-      // A4：未声明 engines.v2 的 Web 不认识系统引擎 agy。
-      devices = devices.map(projectDeviceSummaryWithoutSystemEngines)
+    } else {
+      if (!hasEnginesV2(restFeatures)) {
+        // A4：未声明 engines.v2 的 Web 不认识系统引擎 agy。
+        devices = devices.map(projectDeviceSummaryWithoutSystemEngines)
+      }
+      if (!hasAgentConfigV3(restFeatures)) {
+        devices = devices.map(projectDeviceSummaryWithoutEngineAuth)
+      }
     }
     const payload = { devices }
     assertDto(deviceListResponseSchema, payload)
@@ -240,6 +252,24 @@ export async function handleDeviceRoutes(
     return true
   }
 
+  const engineProbeAuthMatch = /^\/api\/devices\/([^/]+)\/engines\/probe-auth$/.exec(pathname)
+  if (engineProbeAuthMatch !== null) {
+    ensureMethod(method, ['POST'])
+    requireAdmin(req, deps.auth)
+    const deviceId = decodeParam(engineProbeAuthMatch[1] as string)
+    const probed = await deps.engines.probeAuth(deviceId)
+    let engines = restHasEnginesV2(req)
+      ? probed.engines
+      : projectEngineStatusMapWithoutSystemEngines(probed.engines)
+    if (!restHasAgentConfigV3(req)) {
+      engines = projectEngineStatusMapWithoutAuth(engines)
+    }
+    const payload = { engines }
+    assertDto(deviceEnginesProbeAuthResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
   const deviceEnginesMatch = /^\/api\/devices\/([^/]+)\/engines$/.exec(pathname)
   if (deviceEnginesMatch !== null) {
     ensureMethod(method, ['GET'])
@@ -250,9 +280,12 @@ export async function handleDeviceRoutes(
     }
     const full = deps.engines.getResponse(deviceId)
     // A4：未声明 engines.v2 的 Web 看不到系统引擎 agy。
-    const payload = restHasEnginesV2(req)
+    let payload = restHasEnginesV2(req)
       ? full
       : projectDeviceEnginesResponseWithoutSystemEngines(full)
+    if (!restHasAgentConfigV3(req)) {
+      payload = projectDeviceEnginesResponseWithoutAuth(payload)
+    }
     assertDto(deviceEnginesResponseSchema, payload)
     sendJson(res, 200, payload)
     return true

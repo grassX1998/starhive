@@ -3,18 +3,26 @@ import { describe, expect, it } from 'vitest'
 
 import {
   changedKeys,
+  defaultProviderSecretId,
   emptyAgentConfig,
+  engineAuthInScope,
   fieldValue,
   isFieldOverridden,
   isEmptyConfig,
   itemKey,
   nameError,
   nextItemId,
+  nextProviderId,
+  providersOf,
   recordToRows,
+  requiredProviderSecretIds,
   rowsToRecord,
+  secretRefsOf,
   textValue,
   visibleItems,
   withDefaultModel,
+  withEngineAuthDeviceMode,
+  withEngineAuthInScope,
   withEngineToggle,
   withInstructionEngineAppend,
   withInstructions,
@@ -22,8 +30,10 @@ import {
   withModelCatalog,
   withNewItem,
   withOnlyDevice,
+  withoutProvider,
   withOverrideField,
   withOverrideMode,
+  withUpsertedProvider,
   withoutOverrideField,
 } from './agentModel'
 
@@ -184,6 +194,67 @@ describe('Agent 配置纯数据', () => {
     expect(config.model.models).toBeUndefined()
     const removed = withModelCatalog(added, 'claude', [])
     expect(removed.model.models).toBeUndefined()
+  })
+
+  it('v2 多 Provider 管理、密钥采集与删除回退', () => {
+    const config = sampleConfig()
+    const initial = providersOf(config)
+    expect(initial.map(item => item.id)).toEqual(['magpie'])
+
+    const secondId = nextProviderId(initial, 'anthropic-direct')
+    expect(defaultProviderSecretId(secondId)).toBe('provider.anthropic-direct.key')
+    let next = withUpsertedProvider(config, {
+      id: secondId,
+      name: 'anthropic-direct',
+      baseUrl: 'https://api.anthropic.com',
+      keySecret: { secretId: defaultProviderSecretId(secondId) },
+    })
+    expect(providersOf(next)).toHaveLength(2)
+    expect(secretRefsOf(next)).toContain('provider.anthropic-direct.key')
+    expect(changedKeys(config, next)).toContain('providers')
+
+    next = withEngineAuthInScope(next, 'global', 'codex', {
+      mode: 'provider',
+      providerId: secondId,
+      defaultModel: 'gpt-5',
+    })
+    expect(engineAuthInScope(next, 'global', 'codex')).toMatchObject({
+      mode: 'provider',
+      providerId: secondId,
+      defaultModel: 'gpt-5',
+    })
+
+    const afterDelete = withoutProvider(next, secondId)
+    expect(providersOf(afterDelete).map(item => item.id)).toEqual(['magpie'])
+    expect(engineAuthInScope(afterDelete, 'global', 'codex').providerId).toBe('magpie')
+  })
+
+  it('v2 引擎鉴权通道与设备覆盖 / requiredProviderSecretIds', () => {
+    let config = sampleConfig()
+    config = withEngineAuthInScope(config, 'global', 'claude', { mode: 'subscription' })
+    config = withEngineAuthInScope(config, 'global', 'codex', { mode: 'subscription' })
+    config = withEngineAuthInScope(config, 'global', 'opencode', { mode: 'subscription' })
+    expect(requiredProviderSecretIds(config, 'global')).toEqual([])
+
+    config = withEngineAuthDeviceMode(config, 'd-1', 'claude', 'custom')
+    config = withEngineAuthInScope(config, 'd-1', 'claude', {
+      mode: 'provider',
+      providerId: 'magpie',
+    })
+    expect(engineAuthInScope(config, 'd-1', 'claude')).toMatchObject({
+      overrideMode: 'custom',
+      mode: 'provider',
+      providerId: 'magpie',
+    })
+    expect(requiredProviderSecretIds(config, 'd-1')).toEqual(['model.key'])
+
+    const off = withEngineAuthDeviceMode(config, 'd-1', 'claude', 'off')
+    expect(engineAuthInScope(off, 'd-1', 'claude').enabled).toBe(false)
+    const inherited = withEngineAuthDeviceMode(off, 'd-1', 'claude', 'inherit')
+    expect(engineAuthInScope(inherited, 'd-1', 'claude')).toMatchObject({
+      overrideMode: 'inherit',
+      mode: 'subscription',
+    })
   })
 })
 

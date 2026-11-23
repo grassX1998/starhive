@@ -9,16 +9,24 @@ export type { BlobChunk, BlobGetter, BlobRef } from './blobs.js'
 export {
   buildAcpMcpServers,
   buildEngineEnv,
+  providerEnvKey,
   renderAllEngines,
   renderClaude,
   renderCodex,
   renderEngine,
   renderOpencode,
   renderSystemInstructions,
+  resolveEngineProvider,
   safeName,
   secretEnvName,
   uniqueSafeNames,
 } from './render.js'
-export type { RenderContext, RenderedEngine, RenderedFile, SecretValueLookup } from './render.js'
+export type {
+  RenderContext,
+  RenderedEngine,
+  RenderedFile,
+  ResolvedEngineProvider,
+  SecretValueLookup,
+} from './render.js'
 export { parseFrontmatter, parseToml, scanLocalConfigs } from './scan.js'
 export type { ScanOptions, ScanResult } from './scan.js'

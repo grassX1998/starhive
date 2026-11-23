@@ -14,7 +14,11 @@ import {
 import { createAgentConfigManager, type AgentConfigManager } from '../agentConfig/index.js'
 import { createTmuxAgentHostLauncher } from '../chat/launcher.js'
 import { createChatManager, type ChatManager } from '../chat/manager.js'
-import { createEngineManager, type EngineManager } from '../engines/index.js'
+import {
+  createEngineManager,
+  probeAllLocalEngineAuth,
+  type EngineManager,
+} from '../engines/index.js'
 import { createSystemEngineProbe, type SystemEngineProbe } from '../engines/system.js'
 import type { Credentials } from '../enroll.js'
 import { createExecManager, type ExecManager } from '../exec.js'
@@ -24,12 +28,19 @@ import type { Logger } from '../log.js'
 import { createTerminalManager, type TerminalManager } from '../terminal.js'
 import { createTmuxManager, type TmuxManager } from '../tmux.js'
 import { createUpdater, type Updater } from '../updater.js'
+import { createUsageReporter, type UsageReporter } from '../usage/reporter.js'
 import {
   unavailableRuntimeProvider,
   type BrokerClientOptions,
   type ClientTimeouts,
 } from './clientTypes.js'
 import { projectChatEventBodyToV2 } from './router.js'
+
+export interface EngineAuthProbeController {
+  start(): void
+  stop(): void
+  probeNow(): Promise<void>
+}
 
 export interface BrokerServices {
   tmux: TmuxManager
@@ -40,6 +51,8 @@ export interface BrokerServices {
   updater: Updater | null
   engines: EngineManager | null
   systemEngines: SystemEngineProbe | null
+  authProbe: EngineAuthProbeController | null
+  usage: UsageReporter | null
   agentConfig: AgentConfigManager | null
   chat: ChatManager | null
 }
@@ -186,6 +199,43 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
       })
     }
   })
+
+  let authProbeTimer: ReturnType<typeof setInterval> | null = null
+  const authProbe: EngineAuthProbeController | null =
+    engines === null
+      ? null
+      : {
+          async probeNow(): Promise<void> {
+            const auth = await probeAllLocalEngineAuth(home, toolsEnv)
+            engines.setAuthStatuses(auth)
+          },
+          start(): void {
+            if (authProbeTimer !== null) return
+            void this.probeNow().catch(error => {
+              logger.warn(`engine auth probe failed: ${String(error)}`)
+            })
+            authProbeTimer = setInterval(() => {
+              void this.probeNow().catch(error => {
+                logger.warn(`engine auth probe failed: ${String(error)}`)
+              })
+            }, 60_000)
+            authProbeTimer.unref?.()
+          },
+          stop(): void {
+            if (authProbeTimer === null) return
+            clearInterval(authProbeTimer)
+            authProbeTimer = null
+          },
+        }
+  const usage: UsageReporter | null =
+    root === null
+      ? null
+      : createUsageReporter({
+          root,
+          logger,
+          canReport: () => params.hasFeature('usage.v1'),
+          sendBatch: records => params.request('usage.report', { records }),
+        })
   const chat =
     root === null
       ? null
@@ -221,6 +271,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           ...(options.chat?.launcher === undefined && options.chat?.agentHostEntry === undefined
             ? { brokerVersion: version }
             : {}),
+          ...(usage !== null ? { onUsage: record => usage.record(record) } : {}),
           logger,
           random,
         })
@@ -234,6 +285,8 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     updater,
     engines,
     systemEngines,
+    authProbe,
+    usage,
     agentConfig,
     chat,
   }

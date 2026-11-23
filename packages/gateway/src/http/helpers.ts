@@ -5,6 +5,7 @@ import {
   BROKER_FEATURES,
   DEFAULT_ARTIFACT_PLATFORM,
   FEATURE_HEADER,
+  hasAgentConfigV3,
   hasEnginesV2,
   isDevicePlatform,
   negotiateFeatures,
@@ -126,6 +127,11 @@ export function headerValue(req: IncomingMessage, name: string): string | undefi
 /** REST 请求头 x-starhive-features 是否声明 engines.v2（且同时声明 engines.v1，A4）。 */
 export function restHasEnginesV2(req: IncomingMessage): boolean {
   return hasEnginesV2(parseFeatureHeader(headerValue(req, FEATURE_HEADER)))
+}
+
+/** REST 请求头 x-starhive-features 是否声明 agentConfig.v3。 */
+export function restHasAgentConfigV3(req: IncomingMessage): boolean {
+  return hasAgentConfigV3(parseFeatureHeader(headerValue(req, FEATURE_HEADER)))
 }
 
 /** broker 升级请求声明的 feature 与 gateway 支持集的交集。 */

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
@@ -77,10 +77,13 @@ export function ToolGroup({
 }): ReactNode {
   const [open, setOpen] = useState(false)
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
+  const handledFocusSeqRef = useRef<number | null>(null)
 
   useEffect(() => {
     if (focusTarget === undefined) return
+    if (handledFocusSeqRef.current === focusTarget.seq) return
     if (items.some(item => item.toolId === focusTarget.toolId)) {
+      handledFocusSeqRef.current = focusTarget.seq
       setOpen(true)
     }
   }, [focusTarget, items])

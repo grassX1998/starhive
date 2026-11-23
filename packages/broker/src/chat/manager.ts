@@ -6,6 +6,7 @@ import {
   chatIdSchema,
   chatStreamEventSchema,
   hostHelloSchema,
+  isSystemEngine,
   type ChatStreamEvent,
   type ChatSummary,
   type ErrorCode,
@@ -273,14 +274,29 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     }
   }
 
-  /** 首次解析到可用运行时后，把配置 rev/引擎版本绑定到该对话（之后不随配置变化）。 */
+  /** 首次解析到可用运行时后，把配置 rev/引擎版本与鉴权来源绑定到该对话。 */
   async function bindRuntimeMeta(
     meta: ChatMeta,
     result: ChatRuntime['runtime'],
   ): Promise<void> {
-    if (result === null || 'unavailable' in result || meta.configRev > 0) return
-    meta.configRev = result.configRev
-    meta.engineVersion = result.version
+    if (result === null || 'unavailable' in result) return
+    const needsRev = meta.configRev === 0
+    const needsAuth =
+      meta.authMode === undefined &&
+      result.authMode !== undefined
+    if (!needsRev && !needsAuth) return
+    if (needsRev) {
+      meta.configRev = result.configRev
+      meta.engineVersion = result.version
+    }
+    if (result.authMode !== undefined) {
+      meta.authMode = result.authMode
+      if (result.authMode === 'provider' && result.providerId !== undefined) {
+        meta.providerId = result.providerId
+      } else {
+        delete meta.providerId
+      }
+    }
     meta.updatedAt = now().toISOString()
     await writeChatMeta(root, meta)
   }
@@ -463,6 +479,51 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     }
   }
 
+  async function reportUsageEvent(
+    chatId: string,
+    seq: number,
+    event: Extract<ChatStreamEvent, { type: 'usage' }>,
+    cachedRuntime: ChatRuntime['runtime'],
+  ): Promise<void> {
+    if (options.onUsage === undefined || event.turn === undefined) return
+    const meta = await readChatMeta(root, chatId)
+    if (meta === null) return
+    const rt = cachedRuntime !== null && !('unavailable' in cachedRuntime) ? cachedRuntime : null
+    const authMode =
+      meta.authMode ?? rt?.authMode ?? (isSystemEngine(meta.engine) ? 'subscription' : 'unknown')
+    const providerId = authMode === 'provider' ? (meta.providerId ?? rt?.providerId) : undefined
+    const turn = event.turn
+    const inputTokens = Math.max(0, Math.floor(turn.inputTokens ?? 0))
+    const outputTokens = Math.max(0, Math.floor(turn.outputTokens ?? 0))
+    const reasoningTokens = Math.max(0, Math.floor(turn.thinkingTokens ?? 0))
+    const cacheReadTokens = Math.max(0, Math.floor(turn.cacheReadTokens ?? 0))
+    const cacheWriteTokens = Math.max(0, Math.floor(turn.cacheWriteTokens ?? 0))
+    const rawTotal = Math.max(0, Math.floor(turn.totalTokens ?? 0))
+    const totalTokens =
+      rawTotal > 0 ? rawTotal : inputTokens + outputTokens + reasoningTokens + cacheReadTokens + cacheWriteTokens
+    options.onUsage({
+      chatId,
+      seq,
+      ts: now().toISOString(),
+      cwd: meta.cwd,
+      engine: meta.engine,
+      authMode,
+      ...(providerId !== undefined ? { providerId } : {}),
+      ...(event.model !== undefined && event.model.trim().length > 0
+        ? { model: event.model.trim().slice(0, 200) }
+        : {}),
+      inputTokens,
+      outputTokens,
+      reasoningTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+      totalTokens,
+      ...(event.costUsd !== undefined && Number.isFinite(event.costUsd) && event.costUsd >= 0
+        ? { nativeCostUsd: event.costUsd }
+        : {}),
+    })
+  }
+
   function onHostEvent(runtime: ChatRuntime, seq: number, event: ChatStreamEvent): void {
     if (runtime.replayDepth > 0) {
       runtime.liveBuffer.push({ seq, event })
@@ -470,6 +531,11 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       return
     }
     emit(runtime.chatId, seq, event)
+    if (event.type === 'usage' && event.turn !== undefined && options.onUsage !== undefined) {
+      void reportUsageEvent(runtime.chatId, seq, event, runtime.runtime).catch(error => {
+        logger.warn(`failed to report usage for ${runtime.chatId}: ${(error as Error).message}`)
+      })
+    }
     if (
       event.type === 'turn_state' ||
       event.type === 'approval_req' ||

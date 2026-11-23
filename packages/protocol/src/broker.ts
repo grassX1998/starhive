@@ -72,6 +72,8 @@ import {
   importScanSchema,
 } from './agentConfig.js'
 import { enginesEnsureBodySchema, enginesStatusBodySchema } from './engines.js'
+import { emptyObjectSchema } from './common.js'
+import { usageReportBodySchema, usageReportResponseSchema } from './usage.js'
 import {
   chatAnswerBodySchema,
   chatApproveAnyBodySchema,
@@ -567,6 +569,18 @@ export const brokerOps = {
     kind: 'evt',
     direction: 'broker->gateway',
     body: agentConfigAppliedBodySchema,
+  },
+  'engines.probeAuth': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: emptyObjectSchema,
+    response: enginesStatusBodySchema,
+  },
+  'usage.report': {
+    kind: 'req',
+    direction: 'broker->gateway',
+    body: usageReportBodySchema,
+    response: usageReportResponseSchema,
   },
 } as const satisfies Record<string, BrokerOpDef>
 

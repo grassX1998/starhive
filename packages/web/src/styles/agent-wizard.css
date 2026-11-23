@@ -196,24 +196,7 @@
   box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
-/* agentConfig.v2：可选模型目录（chat.v3 第二批） */
+/* agentConfig.v2：设置卡片 */
 .acv .sect-card {
   margin-bottom: 14px;
-}
-.acv .catalog-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-}
-.acv .catalog-row .inp {
-  flex: 1 1 120px;
-  min-width: 96px;
-}
-.acv .catalog-row label.small {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--muted);
-  white-space: nowrap;
 }

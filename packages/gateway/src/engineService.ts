@@ -2,12 +2,17 @@ import {
   ENGINE_LOCK,
   MANAGED_ENGINES,
   normalizePlatform,
+  projectEngineStatusMapWithoutSystemEngines,
   protocolError,
+  type DeviceEnginesProbeAuthResponse,
   type DeviceEnginesResponse,
-  type EngineInstallPolicy,
-  type ManagedEngine,
-  type EngineStatusMap,
   type EngineEnsureResponse,
+  type EngineInstallPolicy,
+  type EngineLockEntry,
+  type EnginePlatform,
+  type EngineStatusMap,
+  type EngineVersionTargetMap,
+  type ManagedEngine,
 } from '@starhive/protocol'
 
 import type { BrokerHub } from './brokerHub.js'
@@ -20,6 +25,7 @@ export interface EngineServiceDeps {
   brokerHub: BrokerHub
   uiHub: () => UiHub | undefined
   logger: Logger
+  getEngineVersions?: () => EngineVersionTargetMap | undefined
 }
 
 function missingEngines(): EngineStatusMap {
@@ -59,6 +65,15 @@ export class EngineService {
     return { policy }
   }
 
+  private targetLockFor(
+    engine: ManagedEngine,
+    platform: EnginePlatform,
+  ): { lock: EngineLockEntry; custom: boolean } {
+    const customEntry = this.deps.getEngineVersions?.()?.[engine]?.entries[platform]
+    if (customEntry !== undefined) return { lock: customEntry, custom: true }
+    return { lock: ENGINE_LOCK[engine][platform], custom: false }
+  }
+
   /** 手动安装/重试：ACK 只表示已受理；同一目标在途请求合并。 */
   ensure(deviceId: string, engine: ManagedEngine): Promise<EngineEnsureResponse> {
     const row = this.deps.store.getDevice(deviceId)
@@ -79,19 +94,80 @@ export class EngineService {
         protocolError('BAD_REQUEST', `device ${deviceId} platform ${row.os}/${row.arch} has no engine lock`),
       )
     }
-    const version = ENGINE_LOCK[engine][platform].version
+    const { lock, custom } = this.targetLockFor(engine, platform)
+    if (custom && !this.deps.brokerHub.hasFeature(deviceId, 'agentConfig.v3')) {
+      return Promise.reject(
+        protocolError(
+          'UNSUPPORTED_BY_DEVICE',
+          `device ${deviceId} did not negotiate agentConfig.v3 for custom engine versions`,
+        ),
+      )
+    }
+    const version = lock.version
     const key = `${deviceId}\u0000${engine}\u0000${version}`
     const existing = this.pending.get(key)
     if (existing !== undefined) return existing
 
+    const body = custom ? { engine, version, lockEntry: lock } : { engine, version }
     const request = this.deps.brokerHub
-      .request(deviceId, 'engines.ensure', { engine, version })
+      .request(deviceId, 'engines.ensure', body)
       .then(() => ({ engine, version }))
       .finally(() => {
         this.pending.delete(key)
       })
     this.pending.set(key, request)
     return request
+  }
+
+  /** 向全部在线且支持的目标设备派发目标版本升级。 */
+  ensureAllOnline(
+    enginesFilter: readonly ManagedEngine[] = MANAGED_ENGINES,
+  ): Array<{ deviceId: string; engine: ManagedEngine; version: string }> {
+    const dispatched: Array<{ deviceId: string; engine: ManagedEngine; version: string }> = []
+    for (const row of this.deps.store.listDevices()) {
+      if (!this.deps.brokerHub.isOnline(row.id)) continue
+      if (!this.deps.brokerHub.hasFeature(row.id, 'engines.v1')) continue
+      if (this.deps.store.getEnginePolicy(row.id) === 'off') continue
+      const platform = normalizePlatform(row.os, row.arch)
+      if (platform === undefined) continue
+      const engines = row.engines ?? missingEngines()
+      for (const engine of enginesFilter) {
+        const { lock, custom } = this.targetLockFor(engine, platform)
+        if (custom && !this.deps.brokerHub.hasFeature(row.id, 'agentConfig.v3')) continue
+        const status = engines[engine]
+        if (status.activeVersion === lock.version || status.targetVersion === lock.version) continue
+        dispatched.push({ deviceId: row.id, engine, version: lock.version })
+        void this.ensure(row.id, engine).catch(error => {
+          this.deps.logger.warn(
+            `engines.ensure(${engine}) for ${row.id} failed: ${asProtocolError(error).message}`,
+          )
+        })
+      }
+    }
+    return dispatched
+  }
+
+  /** 立即触发设备官方订阅登录态探测，并持久化与广播结果。 */
+  async probeAuth(deviceId: string): Promise<DeviceEnginesProbeAuthResponse> {
+    if (this.deps.store.getDevice(deviceId) === undefined) {
+      throw protocolError('NOT_FOUND', `unknown device ${deviceId}`)
+    }
+    if (!this.deps.brokerHub.isOnline(deviceId)) {
+      throw protocolError('BROKER_DISCONNECTED', `device ${deviceId} is offline`)
+    }
+    if (!this.deps.brokerHub.hasFeature(deviceId, 'engines.v1')) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} did not negotiate engines.v1`,
+      )
+    }
+    const response = await this.deps.brokerHub.request(deviceId, 'engines.probeAuth', {})
+    const engines = this.deps.brokerHub.hasEnginesV2(deviceId)
+      ? response.engines
+      : projectEngineStatusMapWithoutSystemEngines(response.engines)
+    this.deps.store.setDeviceEngines(deviceId, engines)
+    this.deps.uiHub()?.enginesStatus(deviceId, engines)
+    return { engines }
   }
 
   /** 设备上线（hello 完成）。 */
@@ -125,7 +201,8 @@ export class EngineService {
     const engines = row.engines ?? missingEngines()
     // 系统引擎（agy）由设备自管，不进锁表、不自动安装（A1）。
     for (const engine of MANAGED_ENGINES) {
-      const lock = ENGINE_LOCK[engine][platform]
+      const { lock, custom } = this.targetLockFor(engine, platform)
+      if (custom && !this.deps.brokerHub.hasFeature(deviceId, 'agentConfig.v3')) continue
       const status = engines[engine]
       if (status.status === 'installing' || status.status === 'failed') continue
       if (status.activeVersion === lock.version) continue

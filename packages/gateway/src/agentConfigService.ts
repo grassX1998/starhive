@@ -5,13 +5,17 @@ import { request as httpsRequest } from 'node:https'
 import {
   buildAgentConfigApplyFrame,
   collectSecretRefs,
+  effectiveEngineAuthOf,
+  effectiveProvidersOf,
   MAX_AGENT_BLOB_CHUNK_BYTES,
   MAX_AGENT_SKILL_FILE_BYTES,
   protocolError,
   MANAGED_ENGINES,
   projectEffectiveAgentConfigWithoutModels,
   projectEffectiveAgentConfigWithoutSystemEngines,
+  projectEffectiveAgentConfigWithoutV3,
   resolveAgentConfig,
+  syncLegacyModelFromProviders,
   validateAgentConfig,
   type AgentConfig,
   type AgentConfigApplyBody,
@@ -32,11 +36,16 @@ import {
   type ChatErrorKind,
   type EffectiveAgentConfig,
   type EngineUseMap,
+  type EngineVersionsCheckResponse,
+  type EngineVersionsPutRequest,
+  type EngineVersionsPutResponse,
+  type EngineVersionTargetMap,
   type ImportKeyValue,
   type ImportMcpServer,
   type ImportScan,
   type ImportSkill,
   type ImportSubagent,
+  type ManagedEngine,
   type McpServer,
   type McpTransport,
   type ModelService,
@@ -46,6 +55,7 @@ import {
 
 import type { BrokerHub } from './brokerHub.js'
 import type { AgentConfigStore, ImportScanRecord } from './agentConfigStore.js'
+import { createEngineRegistry, type EngineRegistryService } from './engineRegistry.js'
 import type { Store } from './store.js'
 import type { UiHub } from './uiHub.js'
 import { asProtocolError, type Clock, type Logger } from './types.js'
@@ -63,6 +73,10 @@ export interface AgentConfigServiceDeps {
   logger: Logger
   requestTimeoutMs: number
   modelTestTimeoutMs?: number
+  engineRegistry?: EngineRegistryService
+  onEngineVersionsUpdated?: (
+    engines: readonly ManagedEngine[],
+  ) => Array<{ deviceId: string; engine: ManagedEngine; version: string }>
 }
 
 interface DeliveryRecord {
@@ -100,9 +114,11 @@ export class AgentConfigService {
   private readonly deps: AgentConfigServiceDeps
   private readonly deliveries = new Map<string, DeliveryRecord>()
   private readonly status = new Map<string, DeviceConfigStatus>()
+  private readonly engineRegistry: EngineRegistryService
 
   constructor(deps: AgentConfigServiceDeps) {
     this.deps = deps
+    this.engineRegistry = deps.engineRegistry ?? createEngineRegistry({ clock: deps.clock })
   }
 
   getConfig(): AgentConfig {
@@ -150,12 +166,69 @@ export class AgentConfigService {
     }
     const rev = current.rev + 1
     const updatedAt = new Date(this.deps.clock()).toISOString()
-    const config: AgentConfig = { ...request.config, rev, updatedAt }
+    const normalized =
+      request.config.providers !== undefined && request.config.providers.length > 0
+        ? syncLegacyModelFromProviders(request.config)
+        : request.config
+    const config: AgentConfig = { ...normalized, rev, updatedAt }
     this.deps.store.saveConfig(config)
     this.deps.uiHub()?.agentConfigChanged(rev)
     this.scheduleDeliverAll()
     const response: AgentConfigPutResponse = { rev, updatedAt }
     return { ok: true, ...response }
+  }
+
+  checkEngineUpdates(): Promise<EngineVersionsCheckResponse> {
+    const config = this.deps.store.getConfig()
+    return this.engineRegistry.checkLatestVersions(config.engineVersions)
+  }
+
+  async updateEngineVersions(
+    request: EngineVersionsPutRequest,
+  ): Promise<EngineVersionsPutResponse> {
+    const current = this.deps.store.getConfig()
+    const nextVersions: EngineVersionTargetMap = { ...(current.engineVersions ?? {}) }
+    const changedEngines: ManagedEngine[] = []
+
+    for (const engine of MANAGED_ENGINES) {
+      const target = request.targets[engine]
+      if (target === undefined) continue
+      changedEngines.push(engine)
+      if (target === null) {
+        delete nextVersions[engine]
+        continue
+      }
+      try {
+        nextVersions[engine] = await this.engineRegistry.resolveEngineVersionTarget(engine, target)
+      } catch (error) {
+        throw protocolError('BAD_REQUEST', asProtocolError(error).message)
+      }
+    }
+
+    const rev = current.rev + 1
+    const updatedAt = new Date(this.deps.clock()).toISOString()
+    const hasCustom = Object.keys(nextVersions).length > 0
+    const nextConfig: AgentConfig = {
+      ...current,
+      rev,
+      updatedAt,
+      ...(hasCustom ? { engineVersions: nextVersions } : {}),
+    }
+    if (!hasCustom) delete nextConfig.engineVersions
+
+    this.deps.store.saveConfig(nextConfig)
+    this.deps.uiHub()?.agentConfigChanged(rev)
+
+    const dispatched =
+      request.applyOnline !== false && changedEngines.length > 0
+        ? (this.deps.onEngineVersionsUpdated?.(changedEngines) ?? [])
+        : []
+    return {
+      rev,
+      updatedAt,
+      ...(hasCustom ? { engineVersions: nextVersions } : {}),
+      dispatched,
+    }
   }
 
   setSecret(secretId: string, value: string): AgentConfigSecretPutResponse {
@@ -194,7 +267,7 @@ export class AgentConfigService {
     }
   }
 
-  async modelTest(request: { deviceId?: string }): Promise<AgentConfigModelTestResponse> {
+  async modelTest(request: { deviceId?: string; providerId?: string }): Promise<AgentConfigModelTestResponse> {
     if (request.deviceId !== undefined) {
       const deviceId = request.deviceId
       if (this.deps.deviceStore.getDevice(deviceId) === undefined) {
@@ -206,9 +279,18 @@ export class AgentConfigService {
       if (!this.deps.brokerHub.hasFeature(deviceId, 'agentConfig.v1')) {
         throw protocolError('UNSUPPORTED_BY_DEVICE', `device ${deviceId} did not negotiate agentConfig.v1`)
       }
-      return this.deps.brokerHub.request(deviceId, 'agentConfig.modelTest', {}, this.modelTestTimeout())
+      const sendProviderId =
+        request.providerId !== undefined && this.deps.brokerHub.hasFeature(deviceId, 'agentConfig.v3')
+          ? request.providerId
+          : undefined
+      return this.deps.brokerHub.request(
+        deviceId,
+        'agentConfig.modelTest',
+        sendProviderId !== undefined ? { providerId: sendProviderId } : {},
+        this.modelTestTimeout(),
+      )
     }
-    return this.modelTestFromGateway()
+    return this.modelTestFromGateway(request.providerId)
   }
 
   /**
@@ -369,9 +451,13 @@ export class AgentConfigService {
       ? resolved
       : projectEffectiveAgentConfigWithoutModels(resolved)
     // engines.v2（A3/A4）：未协商的 broker 投影掉 systemEngines。
-    const effective = this.deps.brokerHub.hasEnginesV2(deviceId)
+    const withSystem = this.deps.brokerHub.hasEnginesV2(deviceId)
       ? withModels
       : projectEffectiveAgentConfigWithoutSystemEngines(withModels)
+    // agentConfig.v3：未协商的 broker 投影掉多 Provider 与 engineAuth（同时避免派发未引用的密钥）。
+    const effective = this.deps.brokerHub.hasFeature(deviceId, 'agentConfig.v3')
+      ? withSystem
+      : projectEffectiveAgentConfigWithoutV3(withSystem)
     const secrets: Record<string, string> = {}
     for (const secretId of collectSecretRefs(effective)) {
       const record = this.deps.store.getSecret(secretId)
@@ -453,20 +539,43 @@ export class AgentConfigService {
   }
 
   /** 无 deviceId：gateway 自己用配置的 baseUrl + 密钥发一个最小 Anthropic Messages 请求。 */
-  private async modelTestFromGateway(): Promise<AgentConfigModelTestResponse> {
+  private async modelTestFromGateway(providerId?: string): Promise<AgentConfigModelTestResponse> {
     const config = this.deps.store.getConfig()
-    const secret = this.deps.store.getSecret(config.model.keySecret.secretId)
+    const providers = effectiveProvidersOf(config)
+    const targetProvider =
+      providerId !== undefined
+        ? providers.find(item => item.id === providerId)
+        : providers[0]
+    if (providerId !== undefined && targetProvider === undefined) {
+      return { ok: false, kind: 'internal', message: `Provider ${providerId} 未配置` }
+    }
+    const baseUrl = targetProvider?.baseUrl ?? config.model.baseUrl
+    const secretId = targetProvider?.keySecret.secretId ?? config.model.keySecret.secretId
+    const secret = this.deps.store.getSecret(secretId)
     if (secret === undefined) {
       return { ok: false, kind: 'auth', message: '模型服务密钥未设置' }
     }
+    const authMap = effectiveEngineAuthOf(config)
+    const authDefault = MANAGED_ENGINES.map(engine => authMap[engine]).find(
+      item =>
+        item.mode === 'provider' &&
+        (targetProvider === undefined || item.providerId === targetProvider.id) &&
+        item.defaultModel !== undefined,
+    )?.defaultModel
+    const catalogDefault =
+      targetProvider?.models?.claude?.[0]?.id ??
+      targetProvider?.models?.codex?.[0]?.id ??
+      targetProvider?.models?.opencode?.[0]?.id
     const model =
+      authDefault ??
+      catalogDefault ??
       config.model.defaultModels.claude ??
       config.model.defaultModels.codex ??
       config.model.defaultModels.opencode
     if (model === undefined) {
       return { ok: false, kind: 'internal', message: '模型服务未配置默认模型' }
     }
-    const url = `${config.model.baseUrl.replace(/\/+$/, '')}/v1/messages`
+    const url = `${baseUrl.replace(/\/+$/, '')}/v1/messages`
     const payload = JSON.stringify({
       model,
       max_tokens: 1,

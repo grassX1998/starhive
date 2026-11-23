@@ -2,10 +2,12 @@ import type {
   AgentConfig,
   AgentConfigSecretStatus,
   DeviceSummary,
+  EngineVersionsCheckResponse,
   ImportScan,
+  UsageQueryResponse,
 } from '@starhive/protocol'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '../../api/client'
 import { makeDevice } from '../../test/fixtures'
@@ -135,11 +137,125 @@ interface FakeApi extends AgentConfigApi {
   lastPut: AgentConfig | undefined
 }
 
+const DEFAULT_UPDATES: EngineVersionsCheckResponse = {
+  checkedAt: NOW,
+  engines: [
+    { engine: 'claude', lockedVersion: '2.1.330', configuredVersion: '2.1.330', latestVersion: '2.1.400' },
+    { engine: 'codex', lockedVersion: '0.162.1', configuredVersion: '0.162.1', latestVersion: '0.162.1' },
+    { engine: 'opencode', lockedVersion: '1.2.15', configuredVersion: '1.2.15', latestVersion: '1.2.15' },
+  ],
+}
+
+const DEFAULT_USAGE: UsageQueryResponse = {
+  generatedAt: NOW,
+  range: '7d',
+  totals: {
+    inputTokens: 1_200_000,
+    outputTokens: 300_000,
+    reasoningTokens: 0,
+    cacheReadTokens: 200_000,
+    cacheWriteTokens: 0,
+    totalTokens: 1_700_000,
+    providerCostUsd: 8.4,
+    subscriptionValueUsd: 5.25,
+    chats: 4,
+    turns: 11,
+  },
+  devices: [
+    {
+      deviceId: 'd-1',
+      hostname: 'alpha',
+      os: 'linux',
+      inputTokens: 1_200_000,
+      outputTokens: 300_000,
+      reasoningTokens: 0,
+      cacheReadTokens: 200_000,
+      cacheWriteTokens: 0,
+      totalTokens: 1_700_000,
+      providerCostUsd: 8.4,
+      subscriptionValueUsd: 5.25,
+      chats: 4,
+      turns: 11,
+      projects: [
+        {
+          projectKey: 'd-1:/work/starhive',
+          projectPath: '/work/starhive',
+          projectName: 'starhive',
+          matched: true,
+          engines: ['claude'],
+          inputTokens: 900_000,
+          outputTokens: 200_000,
+          reasoningTokens: 0,
+          cacheReadTokens: 150_000,
+          cacheWriteTokens: 0,
+          totalTokens: 1_250_000,
+          providerCostUsd: 8.4,
+          subscriptionValueUsd: 0,
+          chats: 3,
+          turns: 8,
+        },
+        {
+          projectKey: 'd-1:__unmatched__',
+          projectPath: '__unmatched__',
+          projectName: '其他目录',
+          matched: false,
+          engines: ['claude'],
+          inputTokens: 300_000,
+          outputTokens: 100_000,
+          reasoningTokens: 0,
+          cacheReadTokens: 50_000,
+          cacheWriteTokens: 0,
+          totalTokens: 450_000,
+          providerCostUsd: 0,
+          subscriptionValueUsd: 5.25,
+          chats: 1,
+          turns: 3,
+        },
+      ],
+    },
+  ],
+  byEngine: [
+    {
+      engine: 'claude',
+      authMode: 'provider',
+      inputTokens: 1_200_000,
+      outputTokens: 300_000,
+      reasoningTokens: 0,
+      cacheReadTokens: 200_000,
+      cacheWriteTokens: 0,
+      totalTokens: 1_700_000,
+      providerCostUsd: 8.4,
+      subscriptionValueUsd: 5.25,
+      chats: 4,
+      turns: 11,
+    },
+  ],
+  byModel: [
+    {
+      engine: 'claude',
+      authMode: 'provider',
+      model: 'claude-sonnet-4-6',
+      pricingSource: 'custom',
+      inputTokens: 900_000,
+      outputTokens: 200_000,
+      reasoningTokens: 0,
+      cacheReadTokens: 150_000,
+      cacheWriteTokens: 0,
+      totalTokens: 1_250_000,
+      providerCostUsd: 8.4,
+      subscriptionValueUsd: 0,
+      chats: 3,
+      turns: 8,
+    },
+  ],
+}
+
 function makeFakeApi(
   config: AgentConfig,
   options: {
     secrets?: Record<string, AgentConfigSecretStatus>
     putError?: Error
+    usageReport?: UsageQueryResponse
   } = {},
 ): FakeApi {
   const calls = { get: 0, put: 0, scan: 0, apply: 0 }
@@ -180,11 +296,31 @@ function makeFakeApi(
     })),
     updateDeviceEnginePolicy: vi.fn(async () => ({ policy: 'auto' as const })),
     ensureDeviceEngine: vi.fn(async () => ({ engine: 'codex' as const, version: '0.162.1' })),
+    checkEngineUpdates: vi.fn(async () => DEFAULT_UPDATES),
+    updateEngineVersions: vi.fn(async body => ({
+      rev: 6,
+      updatedAt: NOW,
+      dispatched: body.targets.claude ? [{ deviceId: 'd-1', engine: 'claude' as const, version: body.targets.claude }] : [],
+      engineVersions: {
+        ...(body.targets.claude ? { claude: { version: body.targets.claude, entries: {} } } : {}),
+      },
+    })),
+    probeDeviceEngineAuth: vi.fn(async () => ({
+      engines: {
+        claude: { status: 'ready' as const, activeVersion: '2.1.330', auth: { loggedIn: true, account: 'alice@example.com' } },
+        codex: { status: 'ready' as const, activeVersion: '0.162.1', auth: { loggedIn: false } },
+        opencode: { status: 'missing' as const },
+      },
+    })),
+    getUsage: vi.fn(async () => options.usageReport ?? DEFAULT_USAGE),
   }
   return fake
 }
 
-function renderView(api: FakeApi, options: { canWrite?: boolean } = {}): {
+function renderView(
+  api: FakeApi,
+  options: { canWrite?: boolean; onOpenLoginTerminal?: ReturnType<typeof vi.fn> } = {},
+): {
   onToast: ReturnType<typeof vi.fn>
   unmount: () => void
 } {
@@ -198,39 +334,47 @@ function renderView(api: FakeApi, options: { canWrite?: boolean } = {}): {
       canWrite={options.canWrite ?? true}
       onToast={onToast}
       onDirtyChange={() => undefined}
+      {...(options.onOpenLoginTerminal === undefined
+        ? {}
+        : { onOpenLoginTerminal: options.onOpenLoginTerminal })}
     />,
   )
   return { onToast, unmount: view.unmount }
 }
 
 async function waitForView(): Promise<void> {
-  await screen.findByRole('heading', { name: /模型服务/ })
+  await screen.findByRole('heading', { name: /magpie|Provider/ })
 }
 
 describe('AgentConfigView', () => {
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
   it('作用域切换：单独设置写字段补丁，圆点可恢复为全局值', async () => {
     const api = makeFakeApi(makeConfig())
     renderView(api)
     await waitForView()
 
+    fireEvent.click(screen.getByRole('button', { name: /^Skills/ }))
     fireEvent.click(screen.getByRole('button', { name: '范围' }))
     fireEvent.click(screen.getByRole('menuitemradio', { name: /alpha/ }))
     expect(await screen.findByText('沿用全局')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '单独设置' }))
 
     const name = screen.getByLabelText('名称') as HTMLInputElement
-    expect(name.value).toBe('magpie')
+    expect(name.value).toBe('commit-zh')
     expect(name.disabled).toBe(false)
-    fireEvent.change(name, { target: { value: 'magpie-dev' } })
+    fireEvent.change(name, { target: { value: 'commit-zh2' } })
     expect(screen.getByText('有 1 处未保存的更改（切换条目或范围不会丢失）')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '恢复为全局值' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '恢复为全局值' }))
-    expect((screen.getByLabelText('名称') as HTMLInputElement).value).toBe('magpie')
+    expect((screen.getByLabelText('名称') as HTMLInputElement).value).toBe('commit-zh')
 
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(1))
-    expect(api.lastPut?.deviceOverrides['d-1']?.model?.mode).toBe('custom')
+    expect(api.lastPut?.deviceOverrides['d-1']?.['skill:commit-zh']?.mode).toBe('custom')
   })
 
   it('兼容卡：Codex 工具限制待确认、Claude MCP 工作目录部分生效、SSE 不可用', async () => {
@@ -312,7 +456,7 @@ describe('AgentConfigView', () => {
     renderView(api)
     await waitForView()
 
-    fireEvent.click(screen.getByRole('button', { name: /^引擎版本/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^引擎与版本/ }))
     expect((await screen.findAllByText('已就绪')).length).toBeGreaterThan(0)
     expect(screen.getAllByText('需安装').length).toBeGreaterThan(0)
     expect(screen.getAllByText('失败').length).toBeGreaterThan(0)
@@ -353,7 +497,7 @@ describe('AgentConfigView', () => {
       />,
     )
     await waitForView()
-    fireEvent.click(screen.getByRole('button', { name: /^引擎版本/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^引擎与版本/ }))
     const table = await screen.findByRole('table')
     expect(within(table).getByRole('columnheader', { name: /Antigravity/ })).toHaveTextContent('系统安装')
     const rows = within(table).getAllByRole('row')
@@ -372,7 +516,7 @@ describe('AgentConfigView', () => {
     const api = makeFakeApi(makeConfig())
     renderView(api)
     await waitForView()
-    fireEvent.click(screen.getByRole('button', { name: /^引擎版本/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^引擎与版本/ }))
 
     const global = await screen.findByRole('group', { name: 'Antigravity（系统安装）' })
     expect(within(global).getByRole('button', { name: '启用' })).toHaveAttribute('aria-pressed', 'true')
@@ -424,7 +568,7 @@ describe('AgentConfigView', () => {
     fireEvent.click(screen.getByRole('button', { name: /^fs/ }))
     expect(screen.queryByRole('note')).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: /^引擎版本/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^引擎与版本/ }))
     const global = await screen.findByRole('group', { name: 'Antigravity（系统安装）' })
     fireEvent.click(within(global).getByRole('button', { name: '停用' }))
     fireEvent.click(screen.getByRole('button', { name: /^MCP 服务/ }))
@@ -439,5 +583,95 @@ describe('AgentConfigView', () => {
     expect(screen.getByText('你当前只能查看，修改需要管理员登录。')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '保存' })).toBeNull()
     expect(screen.getByLabelText('名称')).toBeDisabled()
+  })
+
+  it('v2 Provider 新增、模型单价编辑与指定 providerId 连通测试', async () => {
+    const api = makeFakeApi(makeConfig())
+    renderView(api)
+    await waitForView()
+
+    fireEvent.click(screen.getByRole('button', { name: '新增 Provider' }))
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'anthropic-direct' } })
+    fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'https://api.anthropic.com' } })
+    fireEvent.click(screen.getByRole('button', { name: /为 Claude 添加模型/ }))
+    fireEvent.change(screen.getByLabelText('Claude 模型 ID 1'), { target: { value: 'claude-sonnet-4-6' } })
+    fireEvent.change(screen.getByLabelText('Claude 输入 $/1M 1'), { target: { value: '3' } })
+    fireEvent.change(screen.getByLabelText('Claude 输出 $/1M 1'), { target: { value: '15' } })
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(1))
+    const savedProviders = api.lastPut?.providers ?? []
+    expect(savedProviders.map(p => p.name)).toEqual(['magpie', 'anthropic-direct'])
+    expect(savedProviders[1]?.models?.claude?.[0]?.pricing).toEqual({
+      inputPer1M: 3,
+      outputPer1M: 15,
+    })
+
+    // 切回 magpie 测试连通性，传出对应 providerId
+    fireEvent.click(screen.getByRole('button', { name: /magpie/ }))
+    fireEvent.click(screen.getByRole('button', { name: '测试连通性' }))
+    await waitFor(() => expect(api.testAgentConfigModel).toHaveBeenCalledWith({ providerId: 'magpie' }))
+  })
+
+  it('v2 引擎鉴权切换、npm 检查升级与设备官方订阅探测/终端登录', async () => {
+    const onOpenLoginTerminal = vi.fn(async () => undefined)
+    const api = makeFakeApi(makeConfig())
+    renderView(api, { onOpenLoginTerminal })
+    await waitForView()
+
+    fireEvent.click(screen.getByRole('button', { name: /^引擎与版本/ }))
+
+    // 1. npm 检查与目标版本应用
+    fireEvent.click(await screen.findByRole('button', { name: '检查 npm 最新版本' }))
+    expect(await screen.findByText('npm 最新 2.1.400')).toBeInTheDocument()
+    const applyBtns = screen.getAllByRole('button', { name: '设为目标版本并同步' })
+    fireEvent.click(applyBtns[0]!)
+    await waitFor(() =>
+      expect(api.updateEngineVersions).toHaveBeenCalledWith({
+        targets: { claude: '2.1.400' },
+        applyOnline: true,
+      }),
+    )
+
+    // 2. 切换 Codex 到官方订阅登录并保存
+    const codexMode = screen.getByRole('group', { name: 'Codex 鉴权方式' })
+    fireEvent.click(within(codexMode).getByRole('button', { name: '官方订阅登录' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(1))
+    expect(api.lastPut?.engineAuth?.codex?.mode).toBe('subscription')
+
+    // 3. 探测登录态并点开未登录引擎的「终端登录」
+    fireEvent.click(screen.getByRole('button', { name: '刷新登录态' }))
+    await waitFor(() => expect(api.probeDeviceEngineAuth).toHaveBeenCalledWith('d-1'))
+    expect(await screen.findByText(/alice@example\.com/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '终端登录' }))
+    await waitFor(() =>
+      expect(onOpenLoginTerminal).toHaveBeenCalledWith('d-1', 'codex', 'codex login'),
+    )
+  })
+
+  it('v2 用量与费用面板展示双栏账单、设备→项目树及筛选条件', async () => {
+    const api = makeFakeApi(makeConfig())
+    renderView(api)
+    await waitForView()
+
+    fireEvent.click(screen.getByRole('button', { name: /^用量与费用/ }))
+    expect((await screen.findAllByText('1.70M')).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('$8.40').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('$5.25').length).toBeGreaterThan(0)
+    expect(screen.getByText('starhive')).toBeInTheDocument()
+    expect(screen.getByText('其他目录')).toBeInTheDocument()
+    expect(screen.getByText('自定义单价')).toBeInTheDocument()
+
+    // 折叠 alpha 设备下的项目
+    fireEvent.click(screen.getByRole('button', { name: /alpha/ }))
+    expect(screen.queryByText('/work/starhive')).toBeNull()
+
+    // 切换时间范围、设备、通道筛选
+    fireEvent.click(screen.getByRole('button', { name: '近 30 天' }))
+    fireEvent.change(screen.getByLabelText('全部通道'), { target: { value: 'subscription' } })
+    await waitFor(() =>
+      expect(api.getUsage).toHaveBeenCalledWith({ range: '30d', authMode: 'subscription' }),
+    )
   })
 })

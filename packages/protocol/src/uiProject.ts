@@ -2,6 +2,7 @@ import type { ChatSubscribeResponse } from './chat.js'
 import { projectDeviceToolsWithoutSystemEngines, type DeviceSummary } from './common.js'
 import {
   isSystemEngine,
+  projectEngineStatusMapWithoutAuth,
   projectEngineStatusMapWithoutSystemEngines,
   type EngineStatusMap,
 } from './engines.js'
@@ -127,4 +128,26 @@ export function projectResumeResponseWithoutSystemEngines(response: ResumeRespon
     }
   }
   return { ...response, devices, chats, ...(failedChats.length > 0 ? { failedChats } : {}) }
+}
+
+/** 未协商 agentConfig.v3 的 Web：设备摘要去掉 engines[*].auth。 */
+export function projectDeviceSummaryWithoutEngineAuth(device: DeviceSummary): DeviceSummary {
+  if (device.engines === undefined) return device
+  const engines = projectEngineStatusMapWithoutAuth(device.engines)
+  return engines === device.engines ? device : { ...device, engines }
+}
+
+/** 未协商 agentConfig.v3 的 Web：`engines.status` 事件去掉 auth。 */
+export function projectUiEnginesStatusBodyWithoutAuth(body: {
+  deviceId: string
+  engines: EngineStatusMap
+}): { deviceId: string; engines: EngineStatusMap } {
+  const engines = projectEngineStatusMapWithoutAuth(body.engines)
+  return engines === body.engines ? body : { ...body, engines }
+}
+
+/** 未协商 agentConfig.v3 的 Web：resume 回执去掉 engines[*].auth。 */
+export function projectResumeResponseWithoutEngineAuth(response: ResumeResponse): ResumeResponse {
+  const devices = response.devices.map(projectDeviceSummaryWithoutEngineAuth)
+  return { ...response, devices }
 }

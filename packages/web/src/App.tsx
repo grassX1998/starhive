@@ -292,6 +292,16 @@ export function App(props: AppProps): ReactNode {
     void ops.createLooseSession(deviceId, kind, cwd)
   }
 
+  const handleOpenLoginTerminal = useCallback(
+    async (deviceId: string, _engine: ChatEngine, cmd: string): Promise<void> => {
+      const targetDevice = wsRef.current.devices.find(item => item.deviceId === deviceId)
+      const cwd = cwdForDevice(deviceId) || '~'
+      await ops.createSession(deviceId, 'shell', cwd, undefined, false)
+      showToast(AGENT_UI.enginesV2.loginToast(targetDevice?.hostname ?? deviceId, cmd))
+    },
+    [cwdForDevice, ops, showToast],
+  )
+
   const togglePanel = useCallback((): void => {
     const open = !stateRef.current.panel
     if (open) {
@@ -714,6 +724,7 @@ export function App(props: AppProps): ReactNode {
           onDeviceUpdate={(deviceId, version) => ops.deviceUpdate(deviceId, version)}
           onOpenUpdates={() => openSettings('updates')}
           onOpenEngineSettings={openAgentConfig}
+          onOpenLoginTerminal={handleOpenLoginTerminal}
           onReportChatTasks={reportChatTasks}
           onCloseExecPanel={() => dispatch({ type: 'panel', open: false })}
           onSelectExec={id => dispatch({ type: 'exec-select', id })}

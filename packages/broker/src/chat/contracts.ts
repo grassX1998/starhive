@@ -72,8 +72,11 @@ export interface EngineRuntime {
    * 值里可能含密钥明文，与 `env` 同等对待：只经私有 IPC，不落盘、不进日志。
    */
   mcpServers?: AcpMcpServer[]
-  /** 系统引擎（agy，A5）：全局指令正文（绑定 rev）；空/缺省不注入。 */
+  /** agy（A5）：全局指令正文（绑定 rev）；空/缺省不注入。 */
   instructions?: string
+  /** agentConfig.v3：本会话启用的鉴权通道与 Provider Id（用于用量归属）。 */
+  authMode?: 'provider' | 'subscription'
+  providerId?: string
 }
 
 /** ACP `session/new.mcpServers` 条目（stdio / http；SSE 不下发）。 */

@@ -29,6 +29,7 @@ import {
   agentConfigImportScopeSchema,
   agentConfigImportSelectionSchema,
   agentConfigSchema,
+  engineVersionTargetMapSchema,
   importScanSchema,
   projectAgentConfigWithoutSystemEngines,
   skillFileSchema,
@@ -37,6 +38,7 @@ import {
   engineInstallPolicySchema,
   engineStatusMapSchema,
   managedEngineNameSchema,
+  projectEngineStatusMapWithoutAuth,
   projectEngineStatusMapWithoutSystemEngines,
 } from './engines.js'
 
@@ -525,10 +527,11 @@ export type AgentConfigSkillFileUploadResponse = z.infer<
   typeof agentConfigSkillFileUploadResponseSchema
 >
 
-/** POST /api/agent-config/model-test：省略 deviceId 时由 gateway 发起，否则由该设备发起。 */
+/** POST /api/agent-config/model-test：省略 deviceId 时由 gateway 发起，否则由该设备发起；可指定 providerId。 */
 export const agentConfigModelTestRequestSchema = z
   .object({
     deviceId: nonEmptyStringSchema.optional(),
+    providerId: nonEmptyStringSchema.max(64).optional(),
   })
   .strict()
 
@@ -605,3 +608,77 @@ export const engineEnsureResponseSchema = z
   .strict()
 
 export type EngineEnsureResponse = z.infer<typeof engineEnsureResponseSchema>
+
+/** POST /api/devices/:id/engines/probe-auth：立即探测该设备四引擎官方订阅登录态。 */
+export const deviceEnginesProbeAuthResponseSchema = z
+  .object({
+    engines: engineStatusMapSchema,
+  })
+  .strict()
+
+export type DeviceEnginesProbeAuthResponse = z.infer<typeof deviceEnginesProbeAuthResponseSchema>
+
+/** 未协商 agentConfig.v3 的 Web GET：去掉每个引擎上的 auth 登录态字段。 */
+export function projectDeviceEnginesResponseWithoutAuth(
+  response: DeviceEnginesResponse,
+): DeviceEnginesResponse {
+  const engines = projectEngineStatusMapWithoutAuth(response.engines)
+  return engines === response.engines ? response : { ...response, engines }
+}
+
+/** GET /api/agent-config/engines/check-updates：检查 npm 最新版与当前配置目标版本。 */
+export const engineVersionCheckItemSchema = z
+  .object({
+    engine: managedEngineNameSchema,
+    lockedVersion: z.string().min(1).max(64),
+    configuredVersion: z.string().min(1).max(64),
+    latestVersion: z.string().min(1).max(64).optional(),
+    error: z.string().min(1).max(500).optional(),
+  })
+  .strict()
+
+export type EngineVersionCheckItem = z.infer<typeof engineVersionCheckItemSchema>
+
+export const engineVersionsCheckResponseSchema = z
+  .object({
+    checkedAt: timestampSchema,
+    engines: z.array(engineVersionCheckItemSchema),
+  })
+  .strict()
+
+export type EngineVersionsCheckResponse = z.infer<typeof engineVersionsCheckResponseSchema>
+
+/** PUT /api/agent-config/engines/versions：锁定目标版本并可选下发在线设备升级。 */
+export const engineVersionsPutRequestSchema = z
+  .object({
+    targets: z
+      .object({
+        claude: z.string().min(1).max(64).nullable().optional(),
+        codex: z.string().min(1).max(64).nullable().optional(),
+        opencode: z.string().min(1).max(64).nullable().optional(),
+      })
+      .strict(),
+    applyOnline: z.boolean().optional(),
+  })
+  .strict()
+
+export type EngineVersionsPutRequest = z.infer<typeof engineVersionsPutRequestSchema>
+
+export const engineVersionsPutResponseSchema = z
+  .object({
+    rev: z.number().int().nonnegative(),
+    updatedAt: timestampSchema,
+    engineVersions: engineVersionTargetMapSchema.optional(),
+    dispatched: z.array(
+      z
+        .object({
+          deviceId: nonEmptyStringSchema,
+          engine: managedEngineNameSchema,
+          version: z.string().min(1).max(64),
+        })
+        .strict(),
+    ),
+  })
+  .strict()
+
+export type EngineVersionsPutResponse = z.infer<typeof engineVersionsPutResponseSchema>

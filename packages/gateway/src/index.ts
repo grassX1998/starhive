@@ -17,6 +17,7 @@ import { Store } from './store.js'
 import { TlsManager, type RenewalResult, type TlsMaterial } from './tls.js'
 import { consoleLogger, nowIso, type Clock, type Logger } from './types.js'
 import { UiHub } from './uiHub.js'
+import { UsageService } from './usageService.js'
 
 export const DEFAULT_HOST = '127.0.0.1'
 export const DEFAULT_PORT = 18080
@@ -239,6 +240,10 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
     )
     brokerEvents.on('brokerDisconnected', (deviceId, gen) => uiHub.brokerDisconnected(deviceId, gen))
 
+    let ensureAllOnline: (
+      engines?: readonly ('claude' | 'codex' | 'opencode')[],
+    ) => Array<{ deviceId: string; engine: 'claude' | 'codex' | 'opencode'; version: string }> = () => []
+
     const agentConfigStore = new AgentConfigStore(root, logger)
     const agentConfigService = new AgentConfigService({
       store: agentConfigStore,
@@ -248,6 +253,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       clock,
       logger,
       requestTimeoutMs: timeouts.requestTimeoutMs,
+      onEngineVersionsUpdated: engines => ensureAllOnline(engines),
     })
     brokerEvents.on('brokerDisconnected', (deviceId, gen) =>
       agentConfigService.onBrokerDisconnected(deviceId, gen),
@@ -261,12 +267,23 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       agentConfigService.blobGet(deviceId, gen, body),
     )
 
+    const usageService = new UsageService({
+      store,
+      agentConfigStore,
+      clock,
+    })
+    brokerEvents.setUsageReportHandler((deviceId, body) => ({
+      accepted: store.insertUsageBatch(deviceId, body.records),
+    }))
+
     const engineService = new EngineService({
       store,
       brokerHub,
       uiHub: () => uiHub,
       logger,
+      getEngineVersions: () => agentConfigStore.getConfig().engineVersions,
     })
+    ensureAllOnline = engines => engineService.ensureAllOnline(engines)
     brokerEvents.on('brokerHello', deviceId => engineService.onHello(deviceId))
     brokerEvents.on('enginesUpdated', (deviceId, gen) => engineService.onEnginesUpdated(deviceId, gen))
 
@@ -320,6 +337,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       releases: releasesHub,
       agentConfig: agentConfigService,
       engines: engineService,
+      usage: usageService,
       isMaintenance: () => releasesHub?.isMaintenance() ?? false,
       getGatewayVersion,
       startedAt,

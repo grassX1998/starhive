@@ -54,6 +54,8 @@ export interface ChatMeta {
   resumeId?: string
   configRev: number
   engineVersion?: string
+  authMode?: 'provider' | 'subscription'
+  providerId?: string
   baseSeq: number
   hostInstances: ChatHostInstanceRecord[]
   pendingNativeConfirms: string[]

@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process'
+import { lstat, mkdir, readlink, stat, symlink, unlink } from 'node:fs/promises'
 import { createServer as createNetServer } from 'node:net'
+import { dirname, join } from 'node:path'
 
 import {
   MAX_CHAT_TEXT_CHARS,
@@ -11,6 +13,8 @@ import {
   type ChatToolDetail,
   type ChatUsageState,
 } from '@starhive/protocol'
+
+import type { EngineRuntime } from '../../contracts.js'
 
 export const MAX_SUMMARY_CHARS = 500
 
@@ -593,4 +597,69 @@ export function extractSessionMessages(raw: unknown): ExtractedSessionMessage[] 
     })
   }
   return result
+}
+
+export function buildOpencodeModelRef(
+  rawModel: string,
+  variant: string | undefined,
+  runtime: EngineRuntime | null,
+): OpencodeModelRef {
+  if (runtime?.authMode === 'subscription') {
+    const slash = rawModel.indexOf('/')
+    if (slash > 0) {
+      const providerID = rawModel.slice(0, slash)
+      const id = rawModel.slice(slash + 1)
+      return {
+        id,
+        providerID,
+        ...(variant !== undefined ? { variant } : {}),
+      }
+    }
+    return {
+      id: rawModel,
+      ...(variant !== undefined ? { variant } : {}),
+    }
+  }
+  return {
+    id: rawModel,
+    providerID: runtime?.providerId ?? 'magpie',
+    ...(variant !== undefined ? { variant } : {}),
+  }
+}
+
+export async function syncOpencodeSubscriptionAuth(
+  dataDir: string,
+  hostDataHome: string,
+  enabled: boolean,
+): Promise<void> {
+  const linkPath = join(dataDir, 'opencode', 'auth.json')
+  if (!enabled) {
+    try {
+      const st = await lstat(linkPath)
+      if (st.isSymbolicLink()) await unlink(linkPath)
+    } catch {
+      // ignore
+    }
+    return
+  }
+  const hostAuth = join(hostDataHome, 'opencode', 'auth.json')
+  const exists = await stat(hostAuth).then(
+    s => s.isFile(),
+    () => false,
+  )
+  if (!exists) return
+  try {
+    const st = await lstat(linkPath)
+    if (st.isSymbolicLink()) {
+      const target = await readlink(linkPath)
+      if (target === hostAuth) return
+      await unlink(linkPath)
+    } else {
+      return
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  await mkdir(dirname(linkPath), { recursive: true, mode: 0o700 })
+  await symlink(hostAuth, linkPath)
 }

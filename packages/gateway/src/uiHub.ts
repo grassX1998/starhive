@@ -5,9 +5,11 @@ import {
   isUiOpFrom,
   MAX_WS_BUFFERED_BYTES,
   parseUiFrame,
+  projectDeviceSummaryWithoutEngineAuth,
   projectDeviceSummaryWithoutSystemEngines,
   projectLegacyDeviceStatusBody,
   projectLegacyDeviceSummary,
+  projectUiEnginesStatusBodyWithoutAuth,
   projectUiEnginesStatusBodyWithoutSystemEngines,
   protocolError,
   type BrokerEvtBody,
@@ -100,12 +102,17 @@ export class UiHub {
   deviceStatus(device: DeviceSummary): void {
     for (const conn of this.connections) {
       if (!this.subscribes(conn, device.deviceId)) continue
-      const body = !conn.features.has('engines.v1')
-        ? projectLegacyDeviceStatusBody({ device })
-        : hasEnginesV2(conn.features)
-          ? { device }
-          : { device: projectDeviceSummaryWithoutSystemEngines(device) }
-      this.sendEvent(conn, 'device.status', body)
+      if (!conn.features.has('engines.v1')) {
+        this.sendEvent(conn, 'device.status', projectLegacyDeviceStatusBody({ device }))
+        continue
+      }
+      let nextDevice = hasEnginesV2(conn.features)
+        ? device
+        : projectDeviceSummaryWithoutSystemEngines(device)
+      if (!conn.features.has('agentConfig.v3')) {
+        nextDevice = projectDeviceSummaryWithoutEngineAuth(nextDevice)
+      }
+      this.sendEvent(conn, 'device.status', { device: nextDevice })
     }
   }
 
@@ -121,9 +128,12 @@ export class UiHub {
     for (const conn of this.connections) {
       if (!conn.features.has('engines.v1')) continue
       if (!this.subscribes(conn, deviceId)) continue
-      const body = hasEnginesV2(conn.features)
+      let body = hasEnginesV2(conn.features)
         ? { deviceId, engines }
         : projectUiEnginesStatusBodyWithoutSystemEngines({ deviceId, engines })
+      if (!conn.features.has('agentConfig.v3')) {
+        body = projectUiEnginesStatusBodyWithoutAuth(body)
+      }
       this.sendEvent(conn, 'engines.status', body)
     }
   }
@@ -355,8 +365,13 @@ export class UiHub {
     if (!conn.features.has('engines.v1')) {
       return visible.map(projectLegacyDeviceSummary) as unknown as DeviceSummary[]
     }
-    if (hasEnginesV2(conn.features)) return visible
-    return visible.map(projectDeviceSummaryWithoutSystemEngines)
+    let projected = hasEnginesV2(conn.features)
+      ? visible
+      : visible.map(projectDeviceSummaryWithoutSystemEngines)
+    if (!conn.features.has('agentConfig.v3')) {
+      projected = projected.map(projectDeviceSummaryWithoutEngineAuth)
+    }
+    return projected
   }
 
   private subscribes(conn: UiConnection, deviceId: string): boolean {
