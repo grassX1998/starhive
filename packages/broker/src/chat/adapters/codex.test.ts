@@ -58,6 +58,46 @@ rl.on('line', function (line) {
     return
   }
   if (message.method === 'initialized') return
+  if (message.method === 'skills/list') {
+    send({
+      id: message.id,
+      result: {
+        data: [
+          {
+            cwd: (message.params && message.params.cwds && message.params.cwds[0]) || '/tmp/work',
+            errors: [],
+            skills: [
+              {
+                name: 'refactor',
+                path: '/home/user/.codex/skills/refactor/SKILL.md',
+                description: '结构化重构代码',
+                enabled: true,
+                scope: 'user',
+              },
+              {
+                name: 'disabled-skill',
+                path: '/home/user/.codex/skills/disabled/SKILL.md',
+                description: '已禁用技能',
+                enabled: false,
+                scope: 'user',
+              },
+            ],
+          },
+        ],
+      },
+    })
+    return
+  }
+  if (message.method === 'thread/compact/start') {
+    send({ id: message.id, result: {} })
+    return
+  }
+  if (message.method === 'review/start') {
+    const turnId = 'turn-' + (++turnCounter)
+    send({ id: message.id, result: { turn: { id: turnId, status: 'inProgress', items: [] } } })
+    complete(turnId)
+    return
+  }
   if (message.method === 'thread/start' || message.method === 'thread/resume') {
     const id = message.method === 'thread/resume' ? message.params.threadId : threadId
     send({ id: message.id, result: { thread: { id }, approvalPolicy: message.params.approvalPolicy, approvalsReviewer: 'user', cwd: message.params.cwd, model: message.params.model || 'group/main', modelProvider: 'magpie', sandbox: message.params.sandbox } })
@@ -425,7 +465,9 @@ describe('codex 引擎适配器', () => {
     await adapter.send({ text: 'early-complete', attachments: [] })
     const first = await cursor.until('turn_finished')
     // turn_started 必须先于本轮其他事件发出（即使通知早于 turn/start 响应）。
-    const turnEvents = first.filter(event => event.type !== 'engine_session')
+    const turnEvents = first.filter(
+      event => event.type !== 'engine_session' && event.type !== 'catalog',
+    )
     expect(turnEvents[0]).toEqual({ type: 'turn_started', turnId: 'turn-1' })
     expect(first.filter(event => event.type === 'turn_started')).toHaveLength(1)
     expect(findEvent(first, 'turn_finished')).toMatchObject({ state: 'completed', turnId: 'turn-1' })
@@ -510,5 +552,56 @@ describe('codex 引擎适配器', () => {
       remaining.push(result.value)
     }
     expect(remaining.some(event => event.type === 'exited')).toBe(true)
+  })
+
+  it('catalog 拉取 skills/list 并统一经 / 命令与 $skill 原生执行，支持 /compact 与 /review', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access')
+    const cursor = eventCursor(adapter)
+    const catalog = await adapter.catalog!()
+    expect(catalog.features).toEqual(['commands', 'skills', 'compact'])
+    expect(catalog.skills).toEqual([
+      { name: 'refactor', description: '结构化重构代码', source: 'device' },
+    ])
+    expect(catalog.commands).toEqual([
+      { name: 'compact', description: '压缩当前对话上下文', source: 'builtin' },
+      { name: 'review', description: '审查当前工作区改动或指定目标', source: 'builtin', args: '[说明或目标]' },
+      { name: 'refactor', description: '结构化重构代码', source: 'skill' },
+    ])
+
+    // 1. 统一 `/` 触发 Codex skill → 转为原生 SkillUserInput + 文本
+    await adapter.send({ text: '', command: { name: 'refactor', args: '拆分 client.ts' } })
+    await cursor.until('turn_finished')
+
+    // 2. 普通文本手写 `$skill` 也自动附带原生 SkillUserInput
+    await adapter.send({ text: '请用 $refactor 检查一下' })
+    await cursor.until('turn_finished')
+
+    // 3. `/compact` → thread/compact/start；`/review` → review/start
+    await adapter.send({ text: '', command: { name: 'compact' } })
+    await adapter.send({ text: '', command: { name: 'review', args: '检查鉴权逻辑' } })
+    await cursor.until('turn_finished')
+
+    const messages = await readMessages(context)
+    const turnStarts = messages.filter(message => message.method === 'turn/start')
+    expect(turnStarts[0]?.params).toMatchObject({
+      input: [
+        { type: 'skill', name: 'refactor', path: '/home/user/.codex/skills/refactor/SKILL.md' },
+        { type: 'text', text: '拆分 client.ts' },
+      ],
+    })
+    expect(turnStarts[1]?.params).toMatchObject({
+      input: [
+        { type: 'skill', name: 'refactor', path: '/home/user/.codex/skills/refactor/SKILL.md' },
+        { type: 'text', text: '请用 $refactor 检查一下' },
+      ],
+    })
+    expect(messages.some(message => message.method === 'thread/compact/start')).toBe(true)
+    const reviewReq = messages.find(message => message.method === 'review/start')
+    expect(reviewReq?.params).toEqual({
+      threadId: 'thr-1',
+      target: { type: 'custom', instructions: '检查鉴权逻辑' },
+      delivery: 'inline',
+    })
   })
 })

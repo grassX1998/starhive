@@ -4,6 +4,7 @@ import {
   MAX_CHAT_TEXT_CHARS,
   MAX_PATH_CHARS,
   type ChatAttachment,
+  type ChatCatalogCommand,
   type ChatCatalogModel,
   type ChatMode,
   type ChatSendDelivery,
@@ -36,8 +37,8 @@ export const AGY_NATIVE_MODES = ['default', 'accept-edits', 'plan'] as const
  * 等价 CLI `--dangerously-skip-permissions`）。
  */
 export const AGY_MODES = [...AGY_NATIVE_MODES, 'bypassPermissions'] as const
-/** A6：本期公布的能力（含适配层队列与中断立即发送、思考结束时长）。 */
-export const AGY_FEATURES = ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel'] as const
+/** A6：公布的能力（含 ACP slash commands、适配层队列与中断立即发送、思考结束时长）。 */
+export const AGY_FEATURES = ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel', 'commands'] as const
 export const QUEUE_PREVIEW_LIMIT = 500
 /** 首个非空白字符 `/` 前插入的零宽空格：agy 不再把它当作命令展开（实测）。 */
 export const AGY_SLASH_ESCAPE = '\u200b'
@@ -117,6 +118,49 @@ export function supportsSystemPromptAppend(init: unknown): boolean {
  */
 export function escapeLeadingSlash(text: string): string {
   return text.replace(/^(\s*)\//, `$1${AGY_SLASH_ESCAPE}/`)
+}
+
+/** 组装发给 ACP `session/prompt` 的正文：显式命令保留前导 `/`，普通 prompt 转义前导 `/`。 */
+export function buildAgySendText(payload: SendPayload): string {
+  const nonImageAttachments = (payload.attachments ?? []).filter(item => item.kind !== 'image')
+  if (payload.command !== undefined) {
+    const rawName = payload.command.name.replace(/^\/+/, '')
+    const args = payload.command.args?.trim()
+    const commandLine = `/${rawName}${args !== undefined && args.length > 0 ? ` ${args}` : ''}`
+    return formatPrompt(commandLine, nonImageAttachments)
+  }
+  return escapeLeadingSlash(formatPrompt(payload.text, nonImageAttachments))
+}
+
+/** 解析 ACP `available_commands_update.availableCommands`。 */
+export function parseAvailableCommands(raw: unknown): ChatCatalogCommand[] {
+  if (!Array.isArray(raw)) return []
+  const commands: ChatCatalogCommand[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (!isRecord(item)) continue
+    const rawName = typeof item.name === 'string' ? item.name.trim().replace(/^\/+/, '') : ''
+    if (rawName.length === 0) continue
+    const name = rawName.slice(0, 128)
+    if (seen.has(name)) continue
+    seen.add(name)
+    const description =
+      typeof item.description === 'string' && item.description.trim().length > 0
+        ? item.description.trim().slice(0, 2000)
+        : undefined
+    const input = isRecord(item.input) ? item.input : undefined
+    const hint =
+      input !== undefined && typeof input.hint === 'string' && input.hint.trim().length > 0
+        ? input.hint.trim().slice(0, 2000)
+        : undefined
+    commands.push({
+      name,
+      ...(description !== undefined ? { description } : {}),
+      ...(hint !== undefined ? { args: hint } : {}),
+    })
+    if (commands.length >= 256) break
+  }
+  return commands
 }
 
 /** 非图片附件按「路径（+行号）」拼到正文之后（正文在前，转义规则只看首字符）。 */

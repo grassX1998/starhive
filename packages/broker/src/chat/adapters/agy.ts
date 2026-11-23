@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 
 import type {
   ChatApprovalDecision,
+  ChatCatalogCommand,
   ChatCatalogModel,
   ChatEngine,
   ChatMode,
@@ -34,18 +35,19 @@ import {
   SIGTERM_GRACE_MS,
   STDERR_TAIL_CHARS,
   SUMMARY_LIMIT,
+  buildAgySendText,
   classifyError,
   classifyWarning,
   contentText,
   currentModelFromOptions,
   diffOf,
   escapeLeadingSlash,
-  formatPrompt,
   isAgyMode,
   isAgyNativeMode,
   isRecord,
   modeOf,
   nonNegativeInt,
+  parseAvailableCommands,
   positiveInt,
   queuePreview,
   readImageBlocks,
@@ -88,6 +90,7 @@ class AgyEngineAdapter implements EngineAdapter {
   /** 引擎会话实际处于的原生模式（`session/set_mode` / `current_mode_update` 维护）。 */
   private engineMode: ChatMode = 'default'
   private models: ChatCatalogModel[] = []
+  private commands: ChatCatalogCommand[] = []
   private currentModel: string | undefined
   private active: ActiveTurn | null = null
   private reasoningCounter = 0
@@ -148,16 +151,16 @@ class AgyEngineAdapter implements EngineAdapter {
   async send(payload: SendPayload): Promise<void> {
     if (this.closed) throw new Error('agy adapter is closed')
     if (this.sessionId === undefined) throw new Error('agy adapter is not started')
-    if (payload.command !== undefined || payload.shell !== undefined) {
-      // catalog 未公布 commands / shell，host 不会转发；兜底拒绝。
-      throw new Error('agy adapter does not accept command or shell input')
+    if (payload.shell !== undefined) {
+      // catalog 未公布 shell，host 不会转发；兜底拒绝。
+      throw new Error('agy adapter does not accept shell input')
     }
     if (payload.delivery === 'steer' || payload.delivery === 'next') {
       throw new Error(`agy adapter does not support delivery ${payload.delivery}`)
     }
 
     const attachments = payload.attachments ?? []
-    const text = escapeLeadingSlash(formatPrompt(payload.text, attachments.filter(item => item.kind !== 'image')))
+    const text = buildAgySendText(payload)
     const hasImages = attachments.some(item => item.kind === 'image' && item.mimeType !== undefined)
     if (text.length === 0 && !hasImages) throw new Error('agy prompt is empty')
 
@@ -165,10 +168,14 @@ class AgyEngineAdapter implements EngineAdapter {
       if (payload.delivery === undefined) {
         throw new Error('agy adapter already has an active turn')
       }
+      const previewSource =
+        payload.command !== undefined
+          ? `/${payload.command.name}${payload.command.args !== undefined && payload.command.args.length > 0 ? ` ${payload.command.args}` : ''}`
+          : payload.text
       const item: AgyQueuedItem = {
         clientMessageId: payload.clientMessageId ?? randomUUID(),
         version: 1,
-        preview: queuePreview(payload.text),
+        preview: queuePreview(previewSource),
         delivery: payload.delivery,
         payload: { ...payload },
         state: 'queued',
@@ -246,7 +253,7 @@ class AgyEngineAdapter implements EngineAdapter {
 
     const attachments = payload.attachments ?? []
     const prompt: unknown[] = []
-    const text = escapeLeadingSlash(formatPrompt(payload.text, attachments.filter(item => item.kind !== 'image')))
+    const text = buildAgySendText(payload)
     if (text.length > 0) prompt.push({ type: 'text', text })
     prompt.push(...(await readImageBlocks(attachments)))
     if (prompt.length === 0) throw new Error('agy prompt is empty')
@@ -476,6 +483,7 @@ class AgyEngineAdapter implements EngineAdapter {
   private catalogSnapshot(): AdapterCatalog {
     return {
       features: [...AGY_FEATURES],
+      ...(this.commands.length > 0 ? { commands: this.commands.map(command => ({ ...command })) } : {}),
       models: this.models.map(model => ({ ...model })),
       ...(this.currentModel !== undefined ? { current: { model: this.currentModel, mode: this.mode } } : {}),
     }
@@ -650,8 +658,15 @@ class AgyEngineAdapter implements EngineAdapter {
         if (model !== undefined) this.updateCurrentModel(model)
         return
       }
+      case 'available_commands_update': {
+        const next = parseAvailableCommands(update.availableCommands)
+        if (JSON.stringify(next) === JSON.stringify(this.commands)) return
+        this.commands = next
+        if (this.ready) this.queue.push({ type: 'catalog', catalog: this.catalogSnapshot() })
+        return
+      }
       default:
-        // available_commands_update（本期不公布 commands）、user_message_chunk（只在 load 回放）等忽略。
+        // user_message_chunk（只在 load 回放）等忽略。
         return
     }
   }

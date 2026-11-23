@@ -6,6 +6,7 @@ import type { ChatApprovalDecision, ChatEngine, ChatMode } from '@starhive/proto
 import { AsyncQueue } from '../async-queue.js'
 import {
   AdapterConfirmError,
+  type AdapterCatalog,
   type AdapterEvent,
   type EngineAdapter,
   type EngineStartOptions,
@@ -18,8 +19,10 @@ import {
   REQUEST_TIMEOUT_MS,
   SECRET_MIN_LENGTH,
   SIGTERM_GRACE_MS,
+  SKILLS_TIMEOUT_MS,
   STDERR_TAIL_CHARS,
   approvalResult,
+  buildCodexCatalog,
   buildCodexApproval,
   buildUserInput,
   classifyError,
@@ -27,7 +30,10 @@ import {
   extractTurnError,
   isRecord,
   modeSettings,
+  parseCodexReviewTarget,
+  parseCodexSkillsList,
   referencesModelCatalog,
+  type CodexSkillEntry,
 } from './codex/helpers.js'
 import { mapCodexItem } from './codex/items.js'
 import { ensureCodexModelCatalog } from './codexCatalog.js'
@@ -71,9 +77,14 @@ class CodexEngineAdapter implements EngineAdapter {
   private secretValues: string[] = []
   private nextRequestId = 0
   private threadId: string | undefined
+  private cwd = ''
   private mode: ChatMode = 'full-access'
   private model: string | undefined
   private activeTurnId: string | undefined
+  private skillsList: CodexSkillEntry[] = []
+  private readonly skillMap = new Map<string, CodexSkillEntry>()
+  private skillsLoaded = false
+  private skillsRefreshPromise: Promise<void> | null = null
   /**
    * 已收到 turn/completed 的轮次。turn/start 的响应可能晚于该轮的通知（含 turn/completed）到达，
    * 用它防止 send() 或迟到通知把已结束的轮次重新标记为进行中。
@@ -143,20 +154,59 @@ class CodexEngineAdapter implements EngineAdapter {
   }
 
   async send(payload: SendPayload): Promise<void> {
-    // 第二批只接线接口签名；Codex 不在 v3 第二批放行范围，保持既有行为。
-    const text = payload.text
-    const attachments = payload.attachments ?? []
     if (this.closed) throw new Error('codex adapter is closed')
     if (this.threadId === undefined) throw new Error('codex adapter is not started')
+    if (payload.shell !== undefined) {
+      throw new Error('codex adapter does not support shell input')
+    }
     if (this.activeTurnId !== undefined) throw new Error('codex adapter already has an active turn')
 
+    const attachments = payload.attachments ?? []
     this.finalAssistantText = ''
     this.deltaText = ''
     this.lastError = undefined
+
+    if (payload.command !== undefined) {
+      const cmdName = payload.command.name.trim().replace(/^\/+/, '')
+      const cmdArgs = payload.command.args?.trim() ?? ''
+      if (cmdName === 'compact') {
+        await this.compact()
+        return
+      }
+      if (cmdName === 'review') {
+        const result = await this.request('review/start', {
+          threadId: this.threadId,
+          target: parseCodexReviewTarget(cmdArgs),
+          delivery: 'inline',
+        })
+        const turn = isRecord(result) && isRecord(result.turn) ? result.turn : null
+        if (turn !== null && typeof turn.id === 'string' && turn.id.length > 0) {
+          if (!this.finishedTurnIds.has(turn.id)) this.activeTurnId = turn.id
+          this.markTurnStarted(turn.id)
+        }
+        return
+      }
+      const skill = this.skillMap.get(cmdName)
+      const input =
+        skill !== undefined
+          ? buildUserInput(cmdArgs, attachments, this.skillMap, skill)
+          : buildUserInput(
+              `/${cmdName}${cmdArgs.length > 0 ? ` ${cmdArgs}` : ''}`,
+              attachments,
+              this.skillMap,
+            )
+      await this.startTurnWithInput(input)
+      return
+    }
+
+    await this.startTurnWithInput(buildUserInput(payload.text, attachments, this.skillMap))
+  }
+
+  private async startTurnWithInput(input: unknown[]): Promise<void> {
     const settings = modeSettings(this.mode)
     const result = await this.request('turn/start', {
       threadId: this.threadId,
-      input: buildUserInput(text, attachments),
+      input,
       approvalPolicy: settings.approvalPolicy,
       sandboxPolicy: settings.sandboxPolicy,
     })
@@ -167,6 +217,19 @@ class CodexEngineAdapter implements EngineAdapter {
     // 本轮的 turn/completed 可能早于 turn/start 响应到达；已结束就不再标记为进行中。
     if (!this.finishedTurnIds.has(turn.id)) this.activeTurnId = turn.id
     this.markTurnStarted(turn.id)
+  }
+
+  async catalog(): Promise<AdapterCatalog> {
+    if (!this.skillsLoaded && this.skillsRefreshPromise !== null) {
+      await this.skillsRefreshPromise.catch(() => undefined)
+    }
+    return buildCodexCatalog(this.skillsList, this.model, this.mode)
+  }
+
+  async compact(): Promise<void> {
+    if (this.closed) throw new Error('codex adapter is closed')
+    if (this.threadId === undefined) throw new Error('codex adapter is not started')
+    await this.request('thread/compact/start', { threadId: this.threadId })
   }
 
   /** 每个轮次只发一次 turn_started，且保证早于该轮的任何其他事件。 */
@@ -246,8 +309,14 @@ class CodexEngineAdapter implements EngineAdapter {
       if (thread === null || typeof thread.id !== 'string' || thread.id.length === 0) {
         throw new Error('codex thread response missing id')
       }
+      this.cwd = options.cwd
       this.threadId = thread.id
       this.queue.push({ type: 'engine_session', resumeId: thread.id })
+      this.queue.push({
+        type: 'catalog',
+        catalog: buildCodexCatalog(this.skillsList, this.model, this.mode),
+      })
+      void this.refreshSkills()
     } catch (error) {
       // 启动失败时回收子进程，避免 host 放弃 adapter 后遗留孤儿。
       await this.close().catch(() => undefined)
@@ -322,7 +391,39 @@ class CodexEngineAdapter implements EngineAdapter {
     pending.resolve(message.result)
   }
 
-  private request(method: string, params: unknown): Promise<unknown> {
+  private refreshSkills(): Promise<void> {
+    if (this.skillsRefreshPromise !== null) return this.skillsRefreshPromise
+    const promise = this.request(
+      'skills/list',
+      this.cwd.length > 0 ? { cwds: [this.cwd] } : {},
+      SKILLS_TIMEOUT_MS,
+    )
+      .then(result => {
+        if (this.closed || this.exitEmitted) return
+        const next = parseCodexSkillsList(result)
+        this.skillsLoaded = true
+        const prevJson = JSON.stringify(this.skillsList)
+        this.skillsList = next
+        this.skillMap.clear()
+        for (const skill of next) this.skillMap.set(skill.name, skill)
+        if (JSON.stringify(next) !== prevJson) {
+          this.queue.push({
+            type: 'catalog',
+            catalog: buildCodexCatalog(this.skillsList, this.model, this.mode),
+          })
+        }
+      })
+      .catch(() => {
+        this.skillsLoaded = true
+      })
+      .finally(() => {
+        if (this.skillsRefreshPromise === promise) this.skillsRefreshPromise = null
+      })
+    this.skillsRefreshPromise = promise
+    return promise
+  }
+
+  private request(method: string, params: unknown, timeoutMs = REQUEST_TIMEOUT_MS): Promise<unknown> {
     if (this.child === null || this.closed || this.exitEmitted) {
       return Promise.reject(new Error(`codex engine is not running (${method})`))
     }
@@ -332,7 +433,7 @@ class CodexEngineAdapter implements EngineAdapter {
       const timer = setTimeout(() => {
         this.pendingRequests.delete(key)
         reject(new Error(this.redact(`codex ${method} 超时`)))
-      }, REQUEST_TIMEOUT_MS)
+      }, timeoutMs)
       this.pendingRequests.set(key, { resolve, reject, timer })
       if (!this.writeLine({ id, method, params })) {
         clearTimeout(timer)
