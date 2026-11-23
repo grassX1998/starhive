@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { describe, expect, it, vi } from 'vitest'
 
 import { ConnectionError, type ConnectionEvent } from '../../conn/UiConnection'
-import { CHAT_UI, SHELL_UI } from '../../copy'
+import { CHAT_UI } from '../../copy'
 import { makeDevice, makeSession, iso } from '../../test/fixtures'
 import { DEFAULT_WORKSPACE_LAYOUT } from '../../state/workspaceState'
 import { ChatColumn, type ChatColumnProps } from './ChatColumn'
@@ -137,34 +137,32 @@ describe('ChatColumn：对话列', () => {
     const connection = makeConnection([mine, other])
     const props = makeProps({
       connection: connection as unknown as ChatColumnProps['connection'],
-      activeChatId: mine.chatId,
+      activeChatId: null,
     })
     render(<ChatColumn {...props} />)
 
     await waitFor(() => expect(connection.listChats).toHaveBeenCalled())
-    expect(await screen.findByText('修复登录页')).toBeInTheDocument()
-    expect(screen.queryByText('别的项目')).not.toBeInTheDocument()
+    await waitFor(() => expect(props.onPatch).toHaveBeenCalledWith({ activeChatId: mine.chatId }))
     expect(props.onPatch).not.toHaveBeenCalledWith({ activeChatId: other.chatId })
   })
 
-  it('切换菜单里可结束当前对话：确认后调用 chat.close 并清空当前对话', async () => {
+  it('侧栏可见时不渲染多余顶栏；侧栏隐藏时保留恢复侧栏顶栏', async () => {
     const mine = makeSummary()
     const connection = makeConnection([mine])
     const props = makeProps({
       connection: connection as unknown as ChatColumnProps['connection'],
       activeChatId: mine.chatId,
+      sidebarVisible: true,
     })
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
-    render(<ChatColumn {...props} />)
+    const { container, rerender } = render(<ChatColumn {...props} />)
     await waitFor(() => expect(connection.listChats).toHaveBeenCalled())
+    expect(container.querySelector('.chead')).toBeNull()
 
-    fireEvent.click(screen.getByTitle('切换或新建对话'))
-    fireEvent.click(await screen.findByRole('menuitem', { name: CHAT_UI.closeChat }))
-
-    expect(confirm).toHaveBeenCalledWith(CHAT_UI.closeChatConfirm)
-    await waitFor(() => expect(connection.closeChat).toHaveBeenCalledWith('d-1', mine.chatId))
-    await waitFor(() => expect(props.onPatch).toHaveBeenCalledWith({ activeChatId: null }))
-    confirm.mockRestore()
+    rerender(<ChatColumn {...props} sidebarVisible={false} />)
+    expect(container.querySelector('.chead')).not.toBeNull()
+    expect(screen.getByText('修复登录页')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '显示侧栏' }))
+    expect(props.onShowSidebar).toHaveBeenCalled()
   })
 
   it('引擎未就绪时禁用对应引擎并给出准备中提示', async () => {
@@ -435,10 +433,6 @@ describe('ChatColumn：对话列', () => {
     render(<ChatColumn {...makeProps({ device })} />)
     await screen.findByRole('button', { name: /Claude/ })
     expect(screen.queryByRole('button', { name: /Antigravity/ })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.newChat }))
-    const menu = screen.getByRole('menu', { name: CHAT_UI.newChat })
-    expect(within(menu).queryByRole('menuitem', { name: /Antigravity/ })).toBeNull()
-    expect(within(menu).getAllByRole('menuitem')).toHaveLength(3)
   })
 
   it('agy 就绪时可新建 Antigravity 对话，并记住上次引擎', async () => {
@@ -454,7 +448,7 @@ describe('ChatColumn：对话列', () => {
       },
     })
     const props = makeProps({ device, connection: connection as unknown as ChatColumnProps['connection'] })
-    const view = render(<ChatColumn {...props} />)
+    render(<ChatColumn {...props} />)
 
     const card = await screen.findByRole('button', { name: /Antigravity/ })
     expect(card).toBeEnabled()
@@ -464,14 +458,6 @@ describe('ChatColumn：对话列', () => {
       expect(connection.createChat).toHaveBeenCalledWith('d-1', 'agy', '/home/alpha/projects/starhive'),
     )
     await waitFor(() => expect(window.localStorage.getItem('starhive.chat.lastEngine')).toBe('agy'))
-    view.unmount()
-
-    // 持久化接受 agy：新建按钮的标题沿用上次的 Antigravity。
-    render(<ChatColumn {...makeProps({ device })} />)
-    expect(await screen.findByRole('button', { name: CHAT_UI.newChat })).toHaveAttribute(
-      'title',
-      CHAT_UI.newChatTitle('Antigravity'),
-    )
   })
 
   it('agy 缺失时禁用并提示去设备上安装登录，不给安装入口', async () => {
@@ -495,12 +481,6 @@ describe('ChatColumn：对话列', () => {
     expect(within(card).getByText('在设备上安装 agy 并登录后可用')).toBeInTheDocument()
     // 托管引擎都就绪：不出现「引擎版本」入口（那里装不了 agy）。
     expect(screen.queryByRole('button', { name: CHAT_UI.openEngineSettings })).toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.newChat }))
-    const item = within(screen.getByRole('menu', { name: CHAT_UI.newChat })).getByRole('menuitem', {
-      name: /Antigravity/,
-    })
-    expect(item).toBeDisabled()
     expect(connection.createChat).not.toHaveBeenCalled()
   })
 
@@ -537,60 +517,7 @@ describe('ChatColumn：对话列', () => {
     expect(props.onPatch).toHaveBeenCalledWith({ layout: { chatCollapsed: false } })
   })
 
-  it('归档未结束的对话时提示未结束并二次确认，确认后依次结束会话并归档', async () => {
-    const mine = makeSummary({ closedAt: undefined })
-    const connection = makeConnection([mine])
-    const props = makeProps({
-      connection: connection as unknown as ChatColumnProps['connection'],
-      activeChatId: mine.chatId,
-    })
-    render(<ChatColumn {...props} />)
-    await waitFor(() => expect(connection.listChats).toHaveBeenCalled())
-
-    fireEvent.click(screen.getByTitle('切换或新建对话'))
-    fireEvent.click(await screen.findByRole('button', { name: `${CHAT_UI.historyArchive} 修复登录页` }))
-
-    const dialog = await screen.findByRole('dialog', { name: CHAT_UI.historyArchiveConfirmTitle })
-    expect(within(dialog).getByText(CHAT_UI.historyArchiveConfirmBody('修复登录页'))).toBeInTheDocument()
-    expect(connection.closeChat).not.toHaveBeenCalled()
-    expect(connection.chatArchive).not.toHaveBeenCalled()
-
-    // 取消不触发关闭或归档。
-    fireEvent.click(within(dialog).getByRole('button', { name: CHAT_UI.historyArchiveConfirmCancel }))
-    expect(screen.queryByRole('dialog', { name: CHAT_UI.historyArchiveConfirmTitle })).toBeNull()
-    expect(connection.closeChat).not.toHaveBeenCalled()
-
-    // 再次点击归档并确认。
-    fireEvent.click(screen.getByTitle('切换或新建对话'))
-    fireEvent.click(await screen.findByRole('button', { name: `${CHAT_UI.historyArchive} 修复登录页` }))
-    const dialog2 = await screen.findByRole('dialog', { name: CHAT_UI.historyArchiveConfirmTitle })
-    fireEvent.click(within(dialog2).getByRole('button', { name: CHAT_UI.historyArchiveConfirmAction }))
-
-    await waitFor(() => expect(connection.closeChat).toHaveBeenCalledWith('d-1', mine.chatId))
-    await waitFor(() => expect(connection.chatArchive).toHaveBeenCalledWith('d-1', mine.chatId, true))
-    await waitFor(() => expect(props.onPatch).toHaveBeenCalledWith({ activeChatId: null }))
-    expect(screen.queryByRole('dialog', { name: CHAT_UI.historyArchiveConfirmTitle })).toBeNull()
-  })
-
-  it('归档已结束的对话时直接归档，不弹二次确认', async () => {
-    const closed = makeSummary({ closedAt: iso(-30_000) })
-    const connection = makeConnection([closed])
-    const props = makeProps({
-      connection: connection as unknown as ChatColumnProps['connection'],
-      activeChatId: closed.chatId,
-    })
-    render(<ChatColumn {...props} />)
-    await waitFor(() => expect(connection.listChats).toHaveBeenCalled())
-
-    fireEvent.click(screen.getByTitle('切换或新建对话'))
-    fireEvent.click(await screen.findByRole('button', { name: `${CHAT_UI.historyArchive} 修复登录页` }))
-
-    expect(screen.queryByRole('dialog', { name: CHAT_UI.historyArchiveConfirmTitle })).toBeNull()
-    expect(connection.closeChat).not.toHaveBeenCalled()
-    await waitFor(() => expect(connection.chatArchive).toHaveBeenCalledWith('d-1', closed.chatId, true))
-  })
-
-  it('对话列支持创建和展示终端模式会话（Claude / Antigravity 等）', async () => {
+  it('对话列支持展示终端模式会话并可切回图形对话', async () => {
     const onCreateTerminal = vi.fn()
     const termSession = makeSession({
       name: 'claude-term-1',
@@ -620,11 +547,8 @@ describe('ChatColumn：对话列', () => {
 
     expect(screen.getByText(CHAT_UI.terminalModeBadge)).toBeInTheDocument()
     expect(screen.getByRole('application', { name: /终端：claude-term-1/ })).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.newChat }))
-    const menu = screen.getByRole('menu', { name: CHAT_UI.newChat })
-    fireEvent.click(within(menu).getByRole('menuitem', { name: new RegExp(SHELL_UI.create('Antigravity')) }))
-    expect(onCreateTerminal).toHaveBeenCalledWith('agy')
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.exitTerminalView }))
+    expect(props.onPatch).toHaveBeenCalledWith({ activeChatTerminal: null })
   })
 
   it('回放期间（chat-subscribed 到 chat-live）的事件批量合并后再一次性提交', async () => {

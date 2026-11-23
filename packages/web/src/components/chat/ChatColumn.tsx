@@ -29,20 +29,15 @@ import { terminalKey } from '../../state/terminalKey'
 import { keyForProject, type WorkspacePatch } from '../../state/workspaceState'
 import type { CatalogSheetKind } from './CatalogSheet'
 import {
-  ChatArchiveConfirmModal,
   ChatCollapsedRail,
   ChatEmptyPicker,
   ChatOldDeviceEmpty,
-  EnginePickerButton,
-  TerminalMenuSection,
 } from './ChatColumnViews'
-import { ChatHistoryMenu } from './ChatHistoryMenu'
 import { ChatSession } from './ChatSession'
 import { SessionStatusIcon } from './SessionStatusIcon'
 import {
   engineState,
   modesForEngine,
-  pickerEngines,
   readLastEngine,
   sameShellIdentity,
   writeChatSeenSeq,
@@ -115,23 +110,14 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     const [loaded, setLoaded] = useState(false)
     const [titles, setTitles] = useState<Record<string, string>>({})
     const [attachments, setAttachments] = useState<ChatAttachment[]>([])
-    const [menuOpen, setMenuOpen] = useState(false)
-    const [newMenuOpen, setNewMenuOpen] = useState(false)
     const [creating, setCreating] = useState<ChatEngine | null>(null)
-    const [historySearch, setHistorySearch] = useState('')
-    const [historyTab, setHistoryTab] = useState<'active' | 'archived'>('active')
-    const [archiveConfirm, setArchiveConfirm] = useState<{ chat: ChatSummary; label: string } | null>(null)
-    const [archiving, setArchiving] = useState(false)
-    const [renamingId, setRenamingId] = useState<string | null>(null)
-    const [renameDraft, setRenameDraft] = useState('')
     const [sheet, setSheet] = useState<CatalogSheetKind | null>(null)
     const [prefill, setPrefill] = useState<{ seq: number; text: string } | null>(null)
     const [terminalDismissed, setTerminalDismissed] = useState(false)
     const prefillSeq = useRef(0)
-    const menuRef = useRef<HTMLDivElement>(null)
-    const newMenuRef = useRef<HTMLDivElement>(null)
     const listGen = useRef(0)
     const pendingActive = useRef<string | null>(null)
+    const syncedActiveRef = useRef<string | null>(null)
 
     const chatCapable = deviceCapAvailable(props.device, 'chat')
     const online = props.device?.status === 'online'
@@ -208,7 +194,6 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
 
     const active = chats.find(chat => chat.chatId === props.activeChatId)
     const activeChats = chats.filter(chat => chat.archived !== true)
-    const archivedChats = chats.filter(chat => chat.archived === true)
     const terminalSessions = props.terminalSessions ?? []
     const explicitTerminal =
       props.activeChatTerminal == null
@@ -234,37 +219,22 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       if (!loaded) return
       if (props.activeChatId !== null && !chats.some(chat => chat.chatId === props.activeChatId)) {
         if (pendingActive.current === props.activeChatId) return
+        if (syncedActiveRef.current !== props.activeChatId) {
+          syncedActiveRef.current = props.activeChatId
+          void refreshList()
+          return
+        }
         props.onPatch({ activeChatId: activeChats[0]?.chatId ?? null })
         return
       }
-      if (props.activeChatId !== null) pendingActive.current = null
+      if (props.activeChatId !== null) {
+        pendingActive.current = null
+        syncedActiveRef.current = null
+      }
       if (props.activeChatId === null && props.activeChatTerminal == null && activeChats.length > 0) {
         props.onPatch({ activeChatId: activeChats[0]?.chatId ?? null })
       }
-    }, [loaded, chats, activeChats, props.activeChatId, props.activeChatTerminal, props.onPatch])
-
-    useEffect(() => {
-      if (!menuOpen && !newMenuOpen) return
-      const close = (event: MouseEvent): void => {
-        const target = event.target as Node
-        if (menuRef.current?.contains(target) === true) return
-        if (newMenuRef.current?.contains(target) === true) return
-        setMenuOpen(false)
-        setNewMenuOpen(false)
-      }
-      const escape = (event: KeyboardEvent): void => {
-        if (event.key === 'Escape') {
-          setMenuOpen(false)
-          setNewMenuOpen(false)
-        }
-      }
-      document.addEventListener('mousedown', close)
-      document.addEventListener('keydown', escape)
-      return () => {
-        document.removeEventListener('mousedown', close)
-        document.removeEventListener('keydown', escape)
-      }
-    }, [menuOpen, newMenuOpen])
+    }, [loaded, chats, activeChats, props.activeChatId, props.activeChatTerminal, props.onPatch, refreshList])
 
     const addAttachment = useCallback(
       (attachment: ChatAttachment) => {
@@ -294,11 +264,6 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       addAttachment(attachment)
     }, [addAttachment, props.requestAttachment, props.onNotice])
 
-    const closeMenus = useCallback(() => {
-      setMenuOpen(false)
-      setNewMenuOpen(false)
-    }, [])
-
     const createChat = useCallback(
       (engine: ChatEngine): void => {
         const connection = props.connection
@@ -308,7 +273,6 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           return
         }
         setCreating(engine)
-        closeMenus()
         void connection
           .createChat(props.deviceId, engine, props.projectPath)
           .then(result => {
@@ -326,7 +290,6 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           .finally(() => setCreating(null))
       },
       [
-        closeMenus,
         props.activeChatTerminal,
         props.connection,
         props.device,
@@ -495,74 +458,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       current === undefined
         ? CHAT_COLUMN_UI.title
         : titles[current.chatId] ?? current.title ?? KIND_LABEL[current.engine]
-    const tabList = historyTab === 'archived' ? archivedChats : activeChats
-    const query = historySearch.trim().toLowerCase()
-    const visibleChats = tabList.filter(chat => {
-      if (query === '') return true
-      const label = (titles[chat.chatId] ?? chat.title ?? KIND_LABEL[chat.engine]).toLowerCase()
-      return label.includes(query) || KIND_LABEL[chat.engine].toLowerCase().includes(query)
-    })
-
-    const submitRename = (chatId: string): void => {
-      const connection = props.connection
-      const nextTitle = renameDraft.trim()
-      setRenamingId(null)
-      if (connection === null || nextTitle === '') return
-      void connection
-        .chatRename(props.deviceId, chatId, nextTitle)
-        .then(() => {
-          setTitles(prev => ({ ...prev, [chatId]: nextTitle }))
-          void refreshList()
-        })
-        .catch(() => props.onNotice(CHAT_UI.historyRenameFailed))
-    }
-
-    const toggleArchive = (chat: ChatSummary, chatLabel: string): void => {
-      const connection = props.connection
-      if (connection === null) return
-      const targetArchived = chat.archived !== true
-      if (targetArchived && chat.closedAt === undefined) {
-        setMenuOpen(false)
-        setArchiveConfirm({ chat, label: chatLabel })
-        return
-      }
-      void connection
-        .chatArchive(props.deviceId, chat.chatId, targetArchived)
-        .then(() => {
-          if (targetArchived && props.activeChatId === chat.chatId) {
-            props.onPatch({ activeChatId: null })
-          }
-          void refreshList()
-        })
-        .catch(() => props.onNotice(CHAT_UI.historyArchiveFailed))
-    }
-
-    const confirmCloseAndArchive = async (): Promise<void> => {
-      const connection = props.connection
-      const target = archiveConfirm
-      if (connection === null || target === null || archiving) return
-      setArchiving(true)
-      try {
-        try {
-          await connection.closeChat(props.deviceId, target.chat.chatId)
-        } catch {
-          props.onNotice(CHAT_UI.closeChatFailed)
-          return
-        }
-        if (props.activeChatId === target.chat.chatId) {
-          props.onPatch({ activeChatId: null })
-        }
-        try {
-          await connection.chatArchive(props.deviceId, target.chat.chatId, true)
-        } catch {
-          props.onNotice(CHAT_UI.historyArchiveFailed)
-        }
-        setArchiveConfirm(null)
-        void refreshList()
-      } finally {
-        setArchiving(false)
-      }
-    }
+    const showHeader = !props.sidebarVisible || activeTerminal !== undefined
 
     return (
       <aside
@@ -571,28 +467,22 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         aria-label={CHAT_COLUMN_UI.label}
         data-focus-region="chat"
       >
-        <div className="chead">
-          {props.sidebarVisible ? null : (
-            <button
-              type="button"
-              className="ib"
-              title="显示侧栏"
-              aria-label="显示侧栏"
-              onClick={props.onShowSidebar}
-            >
-              <Icon name="side" />
-            </button>
-          )}
-          <div className="csw-wrap" ref={menuRef}>
-            <button
-              type="button"
+        {showHeader ? (
+          <div className="chead">
+            {props.sidebarVisible ? null : (
+              <button
+                type="button"
+                className="ib"
+                title="显示侧栏"
+                aria-label="显示侧栏"
+                onClick={props.onShowSidebar}
+              >
+                <Icon name="side" />
+              </button>
+            )}
+            <div
               className="csw"
               data-chat-focus
-              title={CHAT_COLUMN_UI.switchTitle}
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              disabled={!chatCapable && terminalSessions.length === 0 && props.onCreateTerminal === undefined}
-              onClick={() => setMenuOpen(open => !open)}
               onContextMenu={event => {
                 if (activeTerminal !== undefined) props.onTerminalMenu?.(event, activeTerminal)
               }}
@@ -612,142 +502,41 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                   <SessionStatusIcon chat={current} />
                 </>
               )}
-              <Icon name="chev" className={menuOpen ? 'chev open' : 'chev'} />
-            </button>
-            {menuOpen ? (
-              <ChatHistoryMenu
-                deviceId={props.deviceId}
-                ready={ready}
-                canRenameOrArchive={typeof props.connection?.chatRename === 'function'}
-                chats={chats}
-                activeChats={activeChats}
-                archivedChats={archivedChats}
-                visibleChats={visibleChats}
-                terminalSessions={terminalSessions}
-                activeChatId={props.activeChatId}
-                activeTerminal={activeTerminal}
-                current={current}
-                lastEngine={lastEngine}
-                titles={titles}
-                labels={props.labels}
-                historySearch={historySearch}
-                historyTab={historyTab}
-                renamingId={renamingId}
-                renameDraft={renameDraft}
-                onSearchChange={setHistorySearch}
-                onTabChange={setHistoryTab}
-                onSelectTerminal={session => {
-                  setMenuOpen(false)
-                  setTerminalDismissed(false)
-                  props.onPatch({
-                    activeChatTerminal: { name: session.name, createdAt: session.createdAt },
-                  })
-                }}
-                onSelectChat={chat => {
-                  setMenuOpen(false)
-                  setTerminalDismissed(true)
-                  writeChatSeenSeq(chat.chatId, chat.lastSeq)
-                  props.onPatch(
-                    props.activeChatTerminal != null
-                      ? { activeChatId: chat.chatId, activeChatTerminal: null }
-                      : { activeChatId: chat.chatId },
-                  )
-                }}
-                onStartRename={(chatId, label) => {
-                  setRenamingId(chatId)
-                  setRenameDraft(label)
-                }}
-                onRenameDraftChange={setRenameDraft}
-                onSubmitRename={submitRename}
-                onCancelRename={() => setRenamingId(null)}
-                onToggleArchive={toggleArchive}
-                onExitTerminalView={() => {
-                  setMenuOpen(false)
+            </div>
+            {activeTerminal !== undefined ? (
+              <button
+                type="button"
+                className="btn sm ghost"
+                onClick={() => {
                   setTerminalDismissed(true)
                   if (props.activeChatTerminal != null) props.onPatch({ activeChatTerminal: null })
                 }}
-                onCloseActiveChat={() => {
-                  setMenuOpen(false)
-                  const connection = props.connection
-                  const chatId = props.activeChatId
-                  if (connection === null || chatId === null) return
-                  if (!window.confirm(CHAT_UI.closeChatConfirm)) return
-                  void connection
-                    .closeChat(props.deviceId, chatId)
-                    .then(() => {
-                      props.onPatch({ activeChatId: null })
-                      void refreshList()
-                    })
-                    .catch(() => props.onNotice(CHAT_UI.closeChatFailed))
-                }}
-                onTerminalMenu={props.onTerminalMenu}
-                onCloseMenus={closeMenus}
-              />
+              >
+                {CHAT_UI.exitTerminalView}
+              </button>
             ) : null}
-          </div>
-          <div className="cnew-wrap" ref={newMenuRef}>
             <button
               type="button"
               className="ib"
-              title={CHAT_UI.newChatTitle(KIND_LABEL[lastEngine])}
-              aria-label={CHAT_UI.newChat}
-              aria-haspopup="menu"
-              aria-expanded={newMenuOpen}
-              disabled={(!chatCapable || !ready) && (!canWriteTerminal || props.onCreateTerminal === undefined)}
-              onClick={() => setNewMenuOpen(open => !open)}
+              title={CHAT_UI.collapse}
+              aria-label={CHAT_UI.collapse}
+              onClick={() => props.onPatch({ layout: { chatCollapsed: true } })}
             >
-              <Icon name="plus" />
+              <Icon name="collapse" />
             </button>
-            {newMenuOpen ? (
-              <div className="menu cmenu" role="menu" aria-label={CHAT_UI.newChat}>
-                <div className="mg">{CHAT_UI.newChatInProject(props.projectName)}</div>
-                {chatCapable ? (
-                  pickerEngines(props.device).map(engine => (
-                    <EnginePickerButton
-                      key={engine}
-                      engine={engine}
-                      device={props.device}
-                      ready={ready}
-                      creating={creating}
-                      inMenu
-                      disabledByCap={false}
-                      onCreate={createChat}
-                    />
-                  ))
-                ) : (
-                  <div className="mg muted">{CHAT_UI.oldDeviceTitle}</div>
-                )}
-                <TerminalMenuSection
-                  projectName={props.projectName}
-                  device={props.device}
-                  canWriteTerminal={canWriteTerminal}
-                  onCreateTerminal={props.onCreateTerminal}
-                  onCloseMenus={closeMenus}
-                />
-              </div>
-            ) : null}
           </div>
+        ) : (
           <button
             type="button"
-            className="ib"
+            className="ib chat-float-collapse"
             title={CHAT_UI.collapse}
             aria-label={CHAT_UI.collapse}
             onClick={() => props.onPatch({ layout: { chatCollapsed: true } })}
           >
             <Icon name="collapse" />
           </button>
-        </div>
-        {body}
-        {archiveConfirm === null ? null : (
-          <ChatArchiveConfirmModal
-            label={archiveConfirm.label}
-            archiving={archiving}
-            onCancel={() => setArchiveConfirm(null)}
-            onConfirm={() => {
-              void confirmCloseAndArchive()
-            }}
-          />
         )}
+        {body}
       </aside>
     )
   },

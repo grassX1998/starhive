@@ -3,7 +3,7 @@
 --------------------------------------------------------------------------- */
 
 .row.prj {
-  padding-left: 24px;
+  padding-left: 16px;
 }
 .row.prj.dis {
   color: var(--faint);
@@ -173,6 +173,22 @@
   border-right: 1px solid var(--line);
   min-width: 0;
   position: relative;
+}
+.chat-float-collapse {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  z-index: 5;
+  opacity: 0;
+  transition: opacity 0.15s;
+  background: color-mix(in srgb, var(--chat-bg) 85%, transparent);
+}
+.chat-col:hover .chat-float-collapse,
+.chat-col:focus-within .chat-float-collapse {
+  opacity: 0.72;
+}
+.chat-float-collapse:hover {
+  opacity: 1 !important;
 }
 .chat-col.rail {
   width: 36px !important;

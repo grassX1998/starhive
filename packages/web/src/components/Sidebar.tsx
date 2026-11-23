@@ -1,6 +1,13 @@
-import type { ChatSummary, DeviceSummary, SessionInfo, UpdateRecord } from '@starhive/protocol'
+import type {
+  ChatEngine,
+  ChatSummary,
+  DeviceSummary,
+  SessionInfo,
+  SessionKind,
+  UpdateRecord,
+} from '@starhive/protocol'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import {
   AGENT_UI,
@@ -11,6 +18,7 @@ import {
   PROJECT_UI,
   SIDEBAR_UI,
   basename,
+  deviceCapAvailable,
   deviceStatusText,
   folderEntryUnavailableText,
   relativeTime,
@@ -24,13 +32,47 @@ import type { ActiveSelection, DeviceGroups, WorkspaceState } from '../state/wor
 import { parseProjectKey } from '../state/projects'
 import { projectHintKey } from '../state/persistence'
 import { terminalKey } from '../state/terminalKey'
-import { sameShellIdentity } from './chat/chatCache'
+import { EnginePickerButton, TerminalMenuSection } from './chat/ChatColumnViews'
+import { pickerEngines, sameShellIdentity } from './chat/chatCache'
 import { SessionStatusIcon } from './chat/SessionStatusIcon'
 import { ProjectStatusDot, projectMarksTitle, type ProjectMark } from './ProjectStatusDot'
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
 const ALT = isMac() ? '⌥' : 'Alt+'
 const AGENT_SIDEBAR_LABEL = AGENT_UI.viewLabel
+const PROJECT_OPEN_KEY = 'starhive.v2.projectOpen'
+
+function readProjectOpen(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(PROJECT_OPEN_KEY)
+    if (raw === null) return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null) return {}
+    const result: Record<string, boolean> = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === 'boolean') result[key] = value
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
+
+function writeProjectOpen(value: Record<string, boolean>): void {
+  try {
+    localStorage.setItem(PROJECT_OPEN_KEY, JSON.stringify(value))
+  } catch {
+    // 隐私模式或存储受限时静默忽略
+  }
+}
+
+interface ProjectCreateMenu {
+  key: string
+  projectName: string
+  device: DeviceSummary
+  top: number
+  left: number
+}
 
 /** 文件夹名（路径最后一段）；根目录显示为 `/`。 */
 function folderName(path: string): string {
@@ -162,6 +204,9 @@ export interface SidebarProps {
   onActivateProject: (key: string) => void
   onActivateProjectChat?: (key: string, chatId: string) => void
   onActivateProjectTerminal?: (key: string, session: SessionInfo) => void
+  onCreateProjectChat?: (key: string, engine: ChatEngine) => void
+  onCreateProjectTerminal?: (key: string, kind: SessionKind) => void
+  onArchiveProjectChat?: (key: string, chat: ChatSummary) => void
   onActivateLoose: (deviceId: string, session: SessionInfo) => void
   onOpenFolder: (deviceId: string) => void
   onAddProject: (deviceId: string, path: string) => void
@@ -180,7 +225,52 @@ export interface SidebarProps {
 
 export function Sidebar(props: SidebarProps): ReactNode {
   const [looseOpen, setLooseOpen] = useState<Record<string, boolean>>({})
-  const [projectOpen, setProjectOpen] = useState<Record<string, boolean>>({})
+  const [projectOpen, setProjectOpen] = useState<Record<string, boolean>>(() => {
+    const saved = readProjectOpen()
+    if (props.active?.type === 'project' && saved[props.active.key] === undefined) {
+      saved[props.active.key] = true
+    }
+    return saved
+  })
+  const [createMenu, setCreateMenu] = useState<ProjectCreateMenu | null>(null)
+  const createMenuRef = useRef<HTMLDivElement>(null)
+
+  const setProjectExpanded = (key: string, open: boolean): void => {
+    setProjectOpen(current => {
+      if (current[key] === open) return current
+      const next = { ...current, [key]: open }
+      writeProjectOpen(next)
+      return next
+    })
+  }
+
+  useEffect(() => {
+    if (props.active?.type !== 'project') return
+    const activeKey = props.active.key
+    setProjectOpen(current => {
+      if (current[activeKey] !== undefined) return current
+      const next = { ...current, [activeKey]: true }
+      writeProjectOpen(next)
+      return next
+    })
+  }, [props.active])
+
+  useEffect(() => {
+    if (createMenu === null) return
+    const onDown = (event: MouseEvent): void => {
+      if (createMenuRef.current?.contains(event.target as Node) === true) return
+      setCreateMenu(null)
+    }
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setCreateMenu(null)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [createMenu])
 
   const byDevice = new Map(props.groups.map(group => [group.device.deviceId, group]))
 
@@ -327,17 +417,19 @@ export function Sidebar(props: SidebarProps): ReactNode {
                       const termChats = item.sessions.filter(session => session.kind !== 'shell')
                       const totalSessions = chats.length + termChats.length
                       const hasSessions = totalSessions > 0
-                      const expandedProject =
-                        hasSessions && (projectOpen[item.key] ?? selected)
+                      const expandedProject = hasSessions && projectOpen[item.key] === true
                       const ws = props.workspaces?.[item.key]
                       const activeChatId = ws?.activeChatId ?? null
                       const activeChatTerminal = ws?.activeChatTerminal ?? null
+                      const canCreateSession =
+                        !offline &&
+                        props.canWrite &&
+                        props.connection === 'open' &&
+                        (props.onCreateProjectChat !== undefined ||
+                          props.onCreateProjectTerminal !== undefined)
                       const toggleProjectExpand = (): void => {
                         if (!hasSessions) return
-                        setProjectOpen(current => ({
-                          ...current,
-                          [item.key]: !expandedProject,
-                        }))
+                        setProjectExpanded(item.key, !expandedProject)
                       }
                       return (
                         <div key={item.key}>
@@ -349,10 +441,14 @@ export function Sidebar(props: SidebarProps): ReactNode {
                             tabIndex={0}
                             title={`${item.path}${marks.length > 0 ? ` · ${projectMarksTitle(marks)}` : ''}`}
                             onClick={() => {
-                              if (!offline) props.onActivateProject(item.key)
+                              if (offline) return
+                              if (hasSessions) setProjectExpanded(item.key, true)
+                              props.onActivateProject(item.key)
                             }}
                             onKeyDown={event => {
-                              if (event.key === 'Enter' && !offline) props.onActivateProject(item.key)
+                              if (event.key !== 'Enter' || offline) return
+                              if (hasSessions) setProjectExpanded(item.key, true)
+                              props.onActivateProject(item.key)
                             }}
                             onContextMenu={event => props.onProjectMenu(event, item.key)}
                           >
@@ -381,6 +477,44 @@ export function Sidebar(props: SidebarProps): ReactNode {
                             ) : (
                               <ProjectStatusDot marks={marks} />
                             )}
+                            {props.onCreateProjectChat !== undefined ||
+                            props.onCreateProjectTerminal !== undefined ? (
+                              <button
+                                type="button"
+                                className="ib prj-add"
+                                title={CHAT_UI.newChat}
+                                aria-label={`在 ${name} 中${CHAT_UI.newChat}`}
+                                aria-haspopup="menu"
+                                aria-expanded={createMenu?.key === item.key}
+                                disabled={!canCreateSession}
+                                onClick={event => {
+                                  event.stopPropagation()
+                                  if (!canCreateSession) return
+                                  if (createMenu?.key === item.key) {
+                                    setCreateMenu(null)
+                                    return
+                                  }
+                                  const rect = event.currentTarget.getBoundingClientRect()
+                                  const top = Math.max(
+                                    8,
+                                    Math.min(rect.bottom + 4, window.innerHeight - 280),
+                                  )
+                                  const left = Math.max(
+                                    8,
+                                    Math.min(rect.left, window.innerWidth - 236),
+                                  )
+                                  setCreateMenu({
+                                    key: item.key,
+                                    projectName: name,
+                                    device,
+                                    top,
+                                    left,
+                                  })
+                                }}
+                              >
+                                <Icon name="plus" />
+                              </button>
+                            ) : null}
                             {index >= 0 && index < 9 ? (
                               <kbd className="alt-num">
                                 {ALT}
@@ -423,6 +557,20 @@ export function Sidebar(props: SidebarProps): ReactNode {
                                   >
                                     <Icon name={chat.engine} className="eng" />
                                     <span className="lbl">{chatLabel}</span>
+                                    {!offline && props.onArchiveProjectChat !== undefined ? (
+                                      <button
+                                        type="button"
+                                        className="ib ses-arch"
+                                        title={CHAT_UI.historyArchive}
+                                        aria-label={`${CHAT_UI.historyArchive} ${chatLabel}`}
+                                        onClick={event => {
+                                          event.stopPropagation()
+                                          props.onArchiveProjectChat?.(item.key, chat)
+                                        }}
+                                      >
+                                        <Icon name="archive" />
+                                      </button>
+                                    ) : null}
                                     <SessionStatusIcon chat={chat} />
                                   </div>
                                 )
@@ -622,6 +770,61 @@ export function Sidebar(props: SidebarProps): ReactNode {
           <Icon name="gear" />
         </button>
       </div>
+      {createMenu === null ? null : (
+        <div
+          ref={createMenuRef}
+          className="menu cmenu prj-new-menu"
+          role="menu"
+          aria-label={CHAT_UI.newChat}
+          style={{ top: createMenu.top, left: createMenu.left }}
+        >
+          <div className="mg">{CHAT_UI.newChatInProject(createMenu.projectName)}</div>
+          {deviceCapAvailable(createMenu.device, 'chat') ? (
+            pickerEngines(createMenu.device).map(engine => (
+              <EnginePickerButton
+                key={engine}
+                engine={engine}
+                device={createMenu.device}
+                ready={
+                  props.canWrite &&
+                  props.connection === 'open' &&
+                  createMenu.device.status === 'online'
+                }
+                creating={null}
+                inMenu
+                disabledByCap={false}
+                onCreate={selectedEngine => {
+                  const targetKey = createMenu.key
+                  setCreateMenu(null)
+                  setProjectExpanded(targetKey, true)
+                  props.onCreateProjectChat?.(targetKey, selectedEngine)
+                }}
+              />
+            ))
+          ) : (
+            <div className="mg muted">{CHAT_UI.oldDeviceTitle}</div>
+          )}
+          <TerminalMenuSection
+            projectName={createMenu.projectName}
+            device={createMenu.device}
+            canWriteTerminal={
+              props.canWrite &&
+              props.connection === 'open' &&
+              createMenu.device.status === 'online'
+            }
+            {...(props.onCreateProjectTerminal === undefined
+              ? {}
+              : {
+                  onCreateTerminal: kind => {
+                    const targetKey = createMenu.key
+                    setProjectExpanded(targetKey, true)
+                    props.onCreateProjectTerminal?.(targetKey, kind)
+                  },
+                })}
+            onCloseMenus={() => setCreateMenu(null)}
+          />
+        </div>
+      )}
     </aside>
   )
 }
