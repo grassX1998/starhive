@@ -4,7 +4,6 @@ import type {
   DeviceSummary,
   ExecExitReason,
   ExecStream,
-  SessionInfo,
   SessionKind,
   UpdateRecord,
 } from '@starhive/protocol'
@@ -101,14 +100,9 @@ export interface Toast {
 export interface AppState {
   auth: AuthState
   loginExpired: boolean
-  devices: DeviceSummary[]
   knownDeviceIds: string[]
   newDeviceIds: string[]
-  sessions: Record<string, SessionInfo[]>
-  sessionsLoaded: Record<string, boolean>
   expanded: Record<string, boolean>
-  tabs: Tab[]
-  activeTab: string | null
   sidebar: boolean
   panel: boolean
   execDevice: string | null
@@ -130,14 +124,9 @@ export interface AppState {
 export const initialAppState: AppState = {
   auth: 'checking',
   loginExpired: false,
-  devices: [],
   knownDeviceIds: [],
   newDeviceIds: [],
-  sessions: {},
-  sessionsLoaded: {},
   expanded: {},
-  tabs: [],
-  activeTab: null,
   sidebar: true,
   panel: false,
   execDevice: null,
@@ -161,15 +150,7 @@ export type Action =
   | { type: 'devices'; devices: DeviceSummary[] }
   | { type: 'device'; device: DeviceSummary }
   | { type: 'remove-device'; deviceId: string }
-  | { type: 'sessions'; deviceId: string; sessions: SessionInfo[] }
-  | { type: 'add-session'; deviceId: string; session: SessionInfo }
-  | { type: 'remove-session'; deviceId: string; name: string }
   | { type: 'toggle-device'; deviceId: string }
-  | { type: 'tabs'; tabs: Tab[] }
-  | { type: 'open-tab'; tab: Tab }
-  | { type: 'activate-tab'; key: string }
-  | { type: 'update-tab'; key: string; patch: Partial<TerminalTab> }
-  | { type: 'close-tab'; key: string }
   | { type: 'sidebar'; visible: boolean }
   | { type: 'panel'; open: boolean }
   | { type: 'exec-device'; deviceId: string | null }
@@ -264,7 +245,6 @@ export function reducer(state: AppState, action: Action): AppState {
       }
       return {
         ...state,
-        devices: action.devices,
         expanded,
         knownDeviceIds: action.devices.map(device => device.deviceId),
         newDeviceIds: state.newDeviceIds.filter(id =>
@@ -277,16 +257,9 @@ export function reducer(state: AppState, action: Action): AppState {
       }
     }
     case 'device': {
-      const exists = state.devices.some(device => device.deviceId === action.device.deviceId)
-      const devices = exists
-        ? state.devices.map(device =>
-            device.deviceId === action.device.deviceId ? action.device : device,
-          )
-        : [...state.devices, action.device]
       const isNew = !state.knownDeviceIds.includes(action.device.deviceId)
       return {
         ...state,
-        devices,
         knownDeviceIds: isNew
           ? [...state.knownDeviceIds, action.device.deviceId]
           : state.knownDeviceIds,
@@ -298,61 +271,14 @@ export function reducer(state: AppState, action: Action): AppState {
       }
     }
     case 'remove-device': {
-      const firstRemoved = state.tabs.findIndex(tab => tab.deviceId === action.deviceId)
-      const tabs = state.tabs.filter(tab => tab.deviceId !== action.deviceId)
-      const sessions = { ...state.sessions }
-      delete sessions[action.deviceId]
-      const sessionsLoaded = { ...state.sessionsLoaded }
-      delete sessionsLoaded[action.deviceId]
       const expanded = { ...state.expanded }
       delete expanded[action.deviceId]
-      let activeTab = state.activeTab
-      if (!tabs.some(tab => tab.key === activeTab)) {
-        const after =
-          firstRemoved < 0
-            ? undefined
-            : state.tabs.slice(firstRemoved).find(tab => tab.deviceId !== action.deviceId)
-        const before =
-          firstRemoved < 0
-            ? undefined
-            : state.tabs
-                .slice(0, firstRemoved)
-                .reverse()
-                .find(tab => tab.deviceId !== action.deviceId)
-        activeTab = after?.key ?? before?.key ?? tabs[0]?.key ?? null
-      }
       return {
         ...state,
-        devices: state.devices.filter(device => device.deviceId !== action.deviceId),
         knownDeviceIds: state.knownDeviceIds.filter(id => id !== action.deviceId),
         newDeviceIds: state.newDeviceIds.filter(id => id !== action.deviceId),
         expanded,
-        sessions,
-        sessionsLoaded,
-        tabs,
-        activeTab,
         execDevice: state.execDevice === action.deviceId ? null : state.execDevice,
-      }
-    }
-    case 'sessions':
-      return {
-        ...state,
-        sessions: { ...state.sessions, [action.deviceId]: action.sessions },
-        sessionsLoaded: { ...state.sessionsLoaded, [action.deviceId]: true },
-      }
-    case 'add-session': {
-      const list = state.sessions[action.deviceId] ?? []
-      const next = [...list.filter(item => item.name !== action.session.name), action.session]
-      return { ...state, sessions: { ...state.sessions, [action.deviceId]: next } }
-    }
-    case 'remove-session': {
-      const list = state.sessions[action.deviceId] ?? []
-      return {
-        ...state,
-        sessions: {
-          ...state.sessions,
-          [action.deviceId]: list.filter(item => item.name !== action.name),
-        },
       }
     }
     case 'toggle-device':
@@ -363,42 +289,6 @@ export function reducer(state: AppState, action: Action): AppState {
           [action.deviceId]: !(state.expanded[action.deviceId] ?? false),
         },
       }
-    case 'tabs':
-      return {
-        ...state,
-        tabs: action.tabs,
-        activeTab: action.tabs.some(tab => tab.key === state.activeTab)
-          ? state.activeTab
-          : (action.tabs[0]?.key ?? null),
-      }
-    case 'open-tab': {
-      const exists = state.tabs.find(tab => tab.key === action.tab.key)
-      if (exists !== undefined) return { ...state, activeTab: exists.key }
-      return { ...state, tabs: [...state.tabs, action.tab], activeTab: action.tab.key }
-    }
-    case 'activate-tab':
-      return state.tabs.some(tab => tab.key === action.key)
-        ? { ...state, activeTab: action.key }
-        : state
-    case 'update-tab':
-      return {
-        ...state,
-        tabs: state.tabs.map(tab =>
-          tab.key === action.key && tab.type === 'terminal'
-            ? { ...tab, ...action.patch }
-            : tab,
-        ),
-      }
-    case 'close-tab': {
-      const index = state.tabs.findIndex(tab => tab.key === action.key)
-      if (index < 0) return state
-      const tabs = state.tabs.filter(tab => tab.key !== action.key)
-      const activeTab =
-        state.activeTab === action.key
-          ? (tabs[index]?.key ?? tabs[index - 1]?.key ?? null)
-          : state.activeTab
-      return { ...state, tabs, activeTab }
-    }
     case 'sidebar':
       return { ...state, sidebar: action.visible }
     case 'panel':
@@ -566,7 +456,6 @@ export function reducer(state: AppState, action: Action): AppState {
       return {
         ...state,
         updates: next,
-        devices: state.devices.map(device => patchDeviceForUpdate(device, action.update)),
       }
     }
     case 'artifacts':
@@ -616,12 +505,6 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'reset':
       return { ...initialAppState, auth: 'login' }
   }
-}
-
-/** 仪表盘/设置里「已同步 N/M 台」的计数。 */
-export function syncedDeviceCount(state: AppState): number {
-  if (state.config === undefined) return 0
-  return state.devices.filter(device => device.configRev === state.config?.rev).length
 }
 
 export function updateForTarget(state: AppState, target: string): UpdateRecord | undefined {

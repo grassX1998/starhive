@@ -19,19 +19,8 @@ import {
 } from 'react'
 
 import type { ConnectionEvent, UiConnection } from '../../conn/UiConnection'
-import {
-  CHAT_COLUMN_UI,
-  CHAT_ENGINE_DESCRIPTION,
-  CHAT_UI,
-  KIND_LABEL,
-  SHELL_UI,
-  deviceCapAvailable,
-  relativeTime,
-  sessionDisplayName,
-  sessionKindAvailable,
-} from '../../copy'
+import { CHAT_COLUMN_UI, CHAT_UI, KIND_LABEL, deviceCapAvailable, sessionDisplayName } from '../../copy'
 import { Icon } from '../../icons'
-import { Modal } from '../Modal'
 import { TerminalHost } from '../project/TerminalHost'
 import { TerminalStatusStrip } from '../project/TerminalStatusStrip'
 import { terminalTabFor, type TerminalRuntime } from '../project/terminalTab'
@@ -39,12 +28,18 @@ import { projectForCwd, type ShellIdentity } from '../../state/projects'
 import { terminalKey } from '../../state/terminalKey'
 import { keyForProject, type WorkspacePatch } from '../../state/workspaceState'
 import type { CatalogSheetKind } from './CatalogSheet'
+import {
+  ChatArchiveConfirmModal,
+  ChatCollapsedRail,
+  ChatEmptyPicker,
+  ChatOldDeviceEmpty,
+  EnginePickerButton,
+  TerminalMenuSection,
+} from './ChatColumnViews'
+import { ChatHistoryMenu } from './ChatHistoryMenu'
 import { ChatSession } from './ChatSession'
 import {
-  CHAT_TERMINAL_KINDS,
-  MANAGED_CHAT_ENGINES,
   engineState,
-  engineStateHint,
   modesForEngine,
   pickerEngines,
   readChatSeenSeq,
@@ -234,11 +229,9 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       }
     }, [active, activeTerminal])
 
-    // 列表到位后修复持久化的 activeChatId：不存在就清空，空项目有对话则选最近一条非归档对话。
     useEffect(() => {
       if (!loaded) return
       if (props.activeChatId !== null && !chats.some(chat => chat.chatId === props.activeChatId)) {
-        // 刚创建的对话可能还没出现在列表里：不要在这段窗口把它清掉。
         if (pendingActive.current === props.activeChatId) return
         props.onPatch({ activeChatId: activeChats[0]?.chatId ?? null })
         return
@@ -289,13 +282,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       [props.onPatch],
     )
 
-    useImperativeHandle(
-      ref,
-      () => ({
-        attach: addAttachment,
-      }),
-      [addAttachment],
-    )
+    useImperativeHandle(ref, () => ({ attach: addAttachment }), [addAttachment])
 
     const attachFromEditor = useCallback(() => {
       const attachment = props.requestAttachment()
@@ -306,6 +293,11 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       addAttachment(attachment)
     }, [addAttachment, props.requestAttachment, props.onNotice])
 
+    const closeMenus = useCallback(() => {
+      setMenuOpen(false)
+      setNewMenuOpen(false)
+    }, [])
+
     const createChat = useCallback(
       (engine: ChatEngine): void => {
         const connection = props.connection
@@ -315,8 +307,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           return
         }
         setCreating(engine)
-        setMenuOpen(false)
-        setNewMenuOpen(false)
+        closeMenus()
         void connection
           .createChat(props.deviceId, engine, props.projectPath)
           .then(result => {
@@ -334,6 +325,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           .finally(() => setCreating(null))
       },
       [
+        closeMenus,
         props.activeChatTerminal,
         props.connection,
         props.device,
@@ -346,124 +338,18 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       ],
     )
 
-    const engineItem = (
-      engine: ChatEngine,
-      options: { inMenu: boolean; disabledByCap: boolean },
-    ): ReactNode => {
-      const state = engineState(props.device, engine)
-      const disabled = options.disabledByCap || !ready || state !== 'ready' || creating !== null
-      const hint = options.disabledByCap
-        ? CHAT_UI.oldDeviceTitle
-        : state === 'ready'
-          ? ready
-            ? CHAT_ENGINE_DESCRIPTION[engine]
-            : CHAT_UI.offlineBar
-          : engineStateHint(state, engine)
-      if (options.inMenu) {
-        return (
-          <button
-            key={engine}
-            type="button"
-            role="menuitem"
-            className="mi"
-            disabled={disabled}
-            title={hint}
-            onClick={() => createChat(engine)}
-          >
-            <Icon name={engine} />
-            {KIND_LABEL[engine]}
-            {state === 'ready' ? null : <small>{engineStateHint(state, engine)}</small>}
-          </button>
-        )
-      }
-      return (
-        <button
-          key={engine}
-          type="button"
-          className="ecard"
-          disabled={disabled}
-          title={hint}
-          onClick={() => createChat(engine)}
-        >
-          <Icon name={engine} />
-          {KIND_LABEL[engine]}
-          {state === 'ready' ? null : <small>{engineStateHint(state, engine)}</small>}
-        </button>
-      )
-    }
-
     const pending = chats.some(chat => chat.pendingApprovals > 0)
     const lastEngine = readLastEngine()
 
-    const terminalMenuSection = (): ReactNode => {
-      if (props.onCreateTerminal === undefined) return null
-      return (
-        <>
-          <div className="msep" />
-          <div className="mg">{CHAT_UI.newTerminalChatInProject(props.projectName)}</div>
-          {CHAT_TERMINAL_KINDS.map(kind => {
-            const installed = sessionKindAvailable(props.device, kind)
-            return (
-              <button
-                key={`term-${kind}`}
-                type="button"
-                role="menuitem"
-                className="mi"
-                disabled={!canWriteTerminal || !installed}
-                onClick={() => {
-                  setMenuOpen(false)
-                  setNewMenuOpen(false)
-                  props.onCreateTerminal?.(kind)
-                }}
-              >
-                <Icon name={kind} />
-                {SHELL_UI.create(KIND_LABEL[kind])}
-                {installed ? <span className="ckind">{CHAT_UI.terminalModeBadge}</span> : <small>未安装</small>}
-              </button>
-            )
-          })}
-        </>
-      )
-    }
-
-    const newMenu = (): ReactNode => (
-      <div className="menu cmenu" role="menu" aria-label={CHAT_UI.newChat}>
-        <div className="mg">{CHAT_UI.newChatInProject(props.projectName)}</div>
-        {chatCapable ? (
-          pickerEngines(props.device).map(engine => engineItem(engine, { inMenu: true, disabledByCap: false }))
-        ) : (
-          <div className="mg muted">{CHAT_UI.oldDeviceTitle}</div>
-        )}
-        {terminalMenuSection()}
-      </div>
-    )
-
     if (props.collapsed) {
-      const engine = activeTerminal?.kind ?? active?.engine ?? lastEngine
       return (
-        <aside className="chat-col rail" style={{ width: 36 }} aria-label={CHAT_COLUMN_UI.label}>
-          {props.sidebarVisible ? null : (
-            <button
-              type="button"
-              className="ib"
-              title={CHAT_COLUMN_UI.label}
-              aria-label="显示侧栏"
-              onClick={props.onShowSidebar}
-            >
-              <Icon name="side" />
-            </button>
-          )}
-          <button
-            type="button"
-            className="ib rail-expand"
-            title={CHAT_COLUMN_UI.expand}
-            aria-label={CHAT_COLUMN_UI.expand}
-            onClick={() => props.onPatch({ layout: { chatCollapsed: false } })}
-          >
-            <Icon name={engine} />
-            {pending ? <span className="dot warn pulse rail-dot" aria-hidden="true" /> : null}
-          </button>
-        </aside>
+        <ChatCollapsedRail
+          engine={activeTerminal?.kind ?? active?.engine ?? lastEngine}
+          sidebarVisible={props.sidebarVisible}
+          pending={pending}
+          onShowSidebar={props.onShowSidebar}
+          onExpand={() => props.onPatch({ layout: { chatCollapsed: false } })}
+        />
       )
     }
 
@@ -509,25 +395,13 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         </div>
       )
     } else if (!chatCapable) {
-      const update = props.device?.updateAvailable
       body = (
-        <div className="cempty">
-          <div className="oldcard">
-            <Icon name="claude" />
-            <b>{CHAT_UI.oldDeviceTitle}</b>
-            <p>{CHAT_UI.oldDeviceBody}</p>
-            <button
-              type="button"
-              className="btn sm pri"
-              onClick={() => {
-                if (update === undefined) props.onOpenUpdates()
-                else props.onDeviceUpdate(props.deviceId, update.version)
-              }}
-            >
-              {update === undefined ? CHAT_UI.viewUpdates : CHAT_UI.updateTo(update.version)}
-            </button>
-          </div>
-        </div>
+        <ChatOldDeviceEmpty
+          deviceId={props.deviceId}
+          device={props.device}
+          onOpenUpdates={props.onOpenUpdates}
+          onDeviceUpdate={props.onDeviceUpdate}
+        />
       )
     } else if (active !== undefined) {
       const activeState = engineState(props.device, active.engine)
@@ -539,11 +413,9 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               <span className="grow">
                 {active.engine === 'agy'
                   ? CHAT_UI.systemEngineMissing
-                  : activeState === 'failed'
-                    ? CHAT_UI.engineFailedHint
-                    : activeState === 'installing'
-                      ? CHAT_UI.engineInstallingHint
-                      : CHAT_UI.engineFailedHint}
+                  : activeState === 'installing'
+                    ? CHAT_UI.engineInstallingHint
+                    : CHAT_UI.engineFailedHint}
               </span>
               {active.engine === 'agy' ? null : (
                 <button type="button" className="btn sm" onClick={props.onOpenEngineSettings}>
@@ -601,45 +473,18 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         </div>
       )
     } else {
-      // 「引擎版本」只能处理托管引擎；系统引擎缺失时不给这个入口。
-      const notReady = MANAGED_CHAT_ENGINES.filter(engine => engineState(props.device, engine) !== 'ready')
       body = (
-        <div className="cempty">
-          <Icon name="claude" />
-          <b>{CHAT_COLUMN_UI.emptyTitle}</b>
-          <div className="ecards">
-            {pickerEngines(props.device).map(engine => engineItem(engine, { inMenu: false, disabledByCap: false }))}
-          </div>
-          <p>{CHAT_COLUMN_UI.emptyHint(props.projectPath)}</p>
-          {props.onCreateTerminal === undefined ? null : (
-            <div className="cempty-term">
-              <span className="cempty-term-title">{CHAT_UI.terminalModeEmptyHint}</span>
-              <div className="cempty-term-row">
-                {CHAT_TERMINAL_KINDS.map(kind => {
-                  const installed = sessionKindAvailable(props.device, kind)
-                  return (
-                    <button
-                      key={`empty-term-${kind}`}
-                      type="button"
-                      className="btn sm"
-                      disabled={!canWriteTerminal || !installed}
-                      onClick={() => props.onCreateTerminal?.(kind)}
-                    >
-                      <Icon name={kind} />
-                      {KIND_LABEL[kind]}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          )}
-          {notReady.length === 0 ? null : (
-            <button type="button" className="btn sm" onClick={props.onOpenEngineSettings}>
-              {CHAT_UI.openEngineSettings}
-            </button>
-          )}
-          {loaded ? null : <p>{CHAT_UI.engineInstallingHint}</p>}
-        </div>
+        <ChatEmptyPicker
+          device={props.device}
+          projectPath={props.projectPath}
+          ready={ready}
+          loaded={loaded}
+          creating={creating}
+          canWriteTerminal={canWriteTerminal}
+          onCreateChat={createChat}
+          onCreateTerminal={props.onCreateTerminal}
+          onOpenEngineSettings={props.onOpenEngineSettings}
+        />
       )
     }
 
@@ -778,285 +623,81 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               <Icon name="chev" className={menuOpen ? 'chev open' : 'chev'} />
             </button>
             {menuOpen ? (
-              <div className="menu cmenu chist" role="menu" aria-label={CHAT_COLUMN_UI.switchTitle}>
-                {terminalSessions.length > 0 ? (
-                  <>
-                    <div className="mg">{CHAT_UI.terminalChats}</div>
-                    {terminalSessions.map(session => {
-                      const label =
-                        props.labels?.get(terminalKey(props.deviceId, session.name)) ??
-                        props.labels?.get(session.name) ??
-                        sessionDisplayName(session)
-                      const selected =
-                        activeTerminal !== undefined &&
-                        sameShellIdentity(session, {
-                          name: activeTerminal.name,
-                          createdAt: activeTerminal.createdAt,
-                        })
-                      return (
-                        <div
-                          key={`${session.name}\u0000${session.createdAt}`}
-                          className={`chi${selected ? ' on' : ''}`}
-                          onContextMenu={event => props.onTerminalMenu?.(event, session)}
-                        >
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className={`mi${selected ? ' on' : ''}`}
-                            style={{ flex: 1, minWidth: 0 }}
-                              onClick={() => {
-                                setMenuOpen(false)
-                                setTerminalDismissed(false)
-                                props.onPatch({
-                                  activeChatTerminal: {
-                                    name: session.name,
-                                    createdAt: session.createdAt,
-                                  },
-                                })
-                              }}
-                          >
-                            <Icon name={session.kind} />
-                            <span className="grow">{label}</span>
-                            <span className="ckind">{CHAT_UI.terminalModeBadge}</span>
-                          </button>
-                          {props.onTerminalMenu === undefined ? null : (
-                            <span className="acts">
-                              <button
-                                type="button"
-                                className="ib"
-                                title={CHAT_UI.endTerminalSession}
-                                aria-label={`${CHAT_UI.endTerminalSession} ${label}`}
-                                onClick={event => {
-                                  event.stopPropagation()
-                                  setMenuOpen(false)
-                                  props.onTerminalMenu?.(event, session)
-                                }}
-                              >
-                                <Icon name="more" />
-                              </button>
-                            </span>
-                          )}
-                        </div>
-                      )
-                    })}
-                    <div className="msep" />
-                  </>
-                ) : null}
-                {chats.length > 0 ? (
-                  <>
-                    <div className="search">
-                      <Icon name="search" />
-                      <input
-                        type="search"
-                        value={historySearch}
-                        placeholder={CHAT_UI.historySearchPlaceholder}
-                        aria-label={CHAT_UI.historySearchPlaceholder}
-                        onChange={event => setHistorySearch(event.target.value)}
-                      />
-                    </div>
-                    <div className="ccard-acts" style={{ padding: '2px 4px 6px' }}>
-                      <span className="cseg">
-                        <button
-                          type="button"
-                          className={historyTab === 'active' ? 'on' : ''}
-                          onClick={() => setHistoryTab('active')}
-                        >
-                          {CHAT_UI.historyActiveTab} ({activeChats.length})
-                        </button>
-                        <button
-                          type="button"
-                          className={historyTab === 'archived' ? 'on' : ''}
-                          onClick={() => setHistoryTab('archived')}
-                        >
-                          {CHAT_UI.historyArchivedTab} ({archivedChats.length})
-                        </button>
-                      </span>
-                    </div>
-                    <div className="mg">{CHAT_UI.projectChats}</div>
-                    {visibleChats.length === 0 ? (
-                      <div className="mg muted">{CHAT_UI.historyNoMatch}</div>
-                    ) : (
-                      visibleChats.map(chat => {
-                        const chatLabel =
-                          titles[chat.chatId] ?? chat.title ?? KIND_LABEL[chat.engine]
-                        const unread =
-                          chat.chatId !== props.activeChatId &&
-                          chat.lastSeq > readChatSeenSeq(chat.chatId)
-                        if (renamingId === chat.chatId) {
-                          return (
-                            <div className="chi" key={chat.chatId}>
-                              <Icon name={chat.engine} />
-                              <input
-                                type="text"
-                                value={renameDraft}
-                                aria-label={CHAT_UI.historyRename}
-                                onChange={event => setRenameDraft(event.target.value)}
-                                onKeyDown={event => {
-                                  if (event.key === 'Enter') {
-                                    event.preventDefault()
-                                    submitRename(chat.chatId)
-                                  } else if (event.key === 'Escape') {
-                                    event.preventDefault()
-                                    setRenamingId(null)
-                                  }
-                                }}
-                              />
-                              <button
-                                type="button"
-                                className="btn sm pri"
-                                onClick={() => submitRename(chat.chatId)}
-                              >
-                                {CHAT_UI.historyRenameSave}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn sm ghost"
-                                onClick={() => setRenamingId(null)}
-                              >
-                                {CHAT_UI.historyRenameCancel}
-                              </button>
-                            </div>
-                          )
-                        }
-                        return (
-                          <div
-                            key={chat.chatId}
-                            className={`chi${chat.chatId === props.activeChatId ? ' on' : ''}`}
-                          >
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className={`mi${chat.chatId === props.activeChatId ? ' on' : ''}`}
-                              style={{ flex: 1, minWidth: 0 }}
-                              onClick={() => {
-                                setMenuOpen(false)
-                                setTerminalDismissed(true)
-                                writeChatSeenSeq(chat.chatId, chat.lastSeq)
-                                props.onPatch(
-                                  props.activeChatTerminal != null
-                                    ? { activeChatId: chat.chatId, activeChatTerminal: null }
-                                    : { activeChatId: chat.chatId },
-                                )
-                              }}
-                            >
-                              <Icon name={chat.engine} />
-                              <span className="grow">{chatLabel}</span>
-                              {unread ? (
-                                <span
-                                  className="dot unread"
-                                  title={CHAT_UI.historyUnread}
-                                  aria-label={CHAT_UI.historyUnread}
-                                />
-                              ) : null}
-                              <small>{relativeTime(chat.updatedAt)}</small>
-                              {chat.pendingApprovals > 0 ? <span className="dot warn pulse" /> : null}
-                            </button>
-                            {typeof props.connection?.chatRename === 'function' ? (
-                              <span className="acts">
-                                <button
-                                  type="button"
-                                  className="ib"
-                                  title={CHAT_UI.historyRename}
-                                  aria-label={`${CHAT_UI.historyRename} ${chatLabel}`}
-                                  onClick={event => {
-                                    event.stopPropagation()
-                                    setRenamingId(chat.chatId)
-                                    setRenameDraft(chatLabel)
-                                  }}
-                                >
-                                  <Icon name="pencil" />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="ib"
-                                  title={
-                                    chat.archived === true
-                                      ? CHAT_UI.historyUnarchive
-                                      : CHAT_UI.historyArchive
-                                  }
-                                  aria-label={`${chat.archived === true ? CHAT_UI.historyUnarchive : CHAT_UI.historyArchive} ${chatLabel}`}
-                                  onClick={event => {
-                                    event.stopPropagation()
-                                    toggleArchive(chat, chatLabel)
-                                  }}
-                                >
-                                  <Icon name="archive" />
-                                </button>
-                              </span>
-                            ) : null}
-                          </div>
-                        )
-                      })
-                    )}
-                    <div className="msep" />
-                  </>
-                ) : null}
-                {activeTerminal !== undefined ? (
-                  <>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="mi"
-                      onClick={() => {
-                        setMenuOpen(false)
-                        setTerminalDismissed(true)
-                        if (props.activeChatTerminal != null) props.onPatch({ activeChatTerminal: null })
-                      }}
-                    >
-                      <Icon name={current?.engine ?? lastEngine} />
-                      <span className="grow">{CHAT_UI.exitTerminalView}</span>
-                    </button>
-                    {props.onTerminalMenu !== undefined ? (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="mi"
-                        onClick={event => {
-                          setMenuOpen(false)
-                          props.onTerminalMenu?.(event, activeTerminal)
-                        }}
-                      >
-                        <Icon name="more" />
-                        <span className="grow">{CHAT_UI.endTerminalSession}</span>
-                      </button>
-                    ) : null}
-                    <div className="msep" />
-                  </>
-                ) : props.activeChatId !== null && ready ? (
-                  <>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="mi"
-                      onClick={() => {
-                        setMenuOpen(false)
-                        const connection = props.connection
-                        const chatId = props.activeChatId
-                        if (connection === null || chatId === null) return
-                        if (!window.confirm(CHAT_UI.closeChatConfirm)) return
-                        void connection
-                          .closeChat(props.deviceId, chatId)
-                          .then(() => {
-                            props.onPatch({ activeChatId: null })
-                            void refreshList()
-                          })
-                          .catch(() => props.onNotice(CHAT_UI.closeChatFailed))
-                      }}
-                    >
-                      <Icon name="x" />
-                      <span className="grow">{CHAT_UI.closeChat}</span>
-                    </button>
-                    <div className="msep" />
-                  </>
-                ) : null}
-                <div className="mg">{CHAT_UI.newChatInProject(props.projectName)}</div>
-                {chatCapable ? (
-                  pickerEngines(props.device).map(engine => engineItem(engine, { inMenu: true, disabledByCap: false }))
-                ) : (
-                  <div className="mg muted">{CHAT_UI.oldDeviceTitle}</div>
-                )}
-                {terminalMenuSection()}
-              </div>
+              <ChatHistoryMenu
+                deviceId={props.deviceId}
+                projectName={props.projectName}
+                device={props.device}
+                chatCapable={chatCapable}
+                ready={ready}
+                creating={creating}
+                canWriteTerminal={canWriteTerminal}
+                canRenameOrArchive={typeof props.connection?.chatRename === 'function'}
+                chats={chats}
+                activeChats={activeChats}
+                archivedChats={archivedChats}
+                visibleChats={visibleChats}
+                terminalSessions={terminalSessions}
+                activeChatId={props.activeChatId}
+                activeTerminal={activeTerminal}
+                current={current}
+                lastEngine={lastEngine}
+                titles={titles}
+                labels={props.labels}
+                historySearch={historySearch}
+                historyTab={historyTab}
+                renamingId={renamingId}
+                renameDraft={renameDraft}
+                onSearchChange={setHistorySearch}
+                onTabChange={setHistoryTab}
+                onSelectTerminal={session => {
+                  setMenuOpen(false)
+                  setTerminalDismissed(false)
+                  props.onPatch({
+                    activeChatTerminal: { name: session.name, createdAt: session.createdAt },
+                  })
+                }}
+                onSelectChat={chat => {
+                  setMenuOpen(false)
+                  setTerminalDismissed(true)
+                  writeChatSeenSeq(chat.chatId, chat.lastSeq)
+                  props.onPatch(
+                    props.activeChatTerminal != null
+                      ? { activeChatId: chat.chatId, activeChatTerminal: null }
+                      : { activeChatId: chat.chatId },
+                  )
+                }}
+                onStartRename={(chatId, label) => {
+                  setRenamingId(chatId)
+                  setRenameDraft(label)
+                }}
+                onRenameDraftChange={setRenameDraft}
+                onSubmitRename={submitRename}
+                onCancelRename={() => setRenamingId(null)}
+                onToggleArchive={toggleArchive}
+                onExitTerminalView={() => {
+                  setMenuOpen(false)
+                  setTerminalDismissed(true)
+                  if (props.activeChatTerminal != null) props.onPatch({ activeChatTerminal: null })
+                }}
+                onCloseActiveChat={() => {
+                  setMenuOpen(false)
+                  const connection = props.connection
+                  const chatId = props.activeChatId
+                  if (connection === null || chatId === null) return
+                  if (!window.confirm(CHAT_UI.closeChatConfirm)) return
+                  void connection
+                    .closeChat(props.deviceId, chatId)
+                    .then(() => {
+                      props.onPatch({ activeChatId: null })
+                      void refreshList()
+                    })
+                    .catch(() => props.onNotice(CHAT_UI.closeChatFailed))
+                }}
+                onCreateChat={createChat}
+                onCreateTerminal={props.onCreateTerminal}
+                onTerminalMenu={props.onTerminalMenu}
+                onCloseMenus={closeMenus}
+              />
             ) : null}
           </div>
           {activeTerminal === undefined && current !== undefined && ready ? (
@@ -1084,7 +725,34 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             >
               <Icon name="plus" />
             </button>
-            {newMenuOpen ? newMenu() : null}
+            {newMenuOpen ? (
+              <div className="menu cmenu" role="menu" aria-label={CHAT_UI.newChat}>
+                <div className="mg">{CHAT_UI.newChatInProject(props.projectName)}</div>
+                {chatCapable ? (
+                  pickerEngines(props.device).map(engine => (
+                    <EnginePickerButton
+                      key={engine}
+                      engine={engine}
+                      device={props.device}
+                      ready={ready}
+                      creating={creating}
+                      inMenu
+                      disabledByCap={false}
+                      onCreate={createChat}
+                    />
+                  ))
+                ) : (
+                  <div className="mg muted">{CHAT_UI.oldDeviceTitle}</div>
+                )}
+                <TerminalMenuSection
+                  projectName={props.projectName}
+                  device={props.device}
+                  canWriteTerminal={canWriteTerminal}
+                  onCreateTerminal={props.onCreateTerminal}
+                  onCloseMenus={closeMenus}
+                />
+              </div>
+            ) : null}
           </div>
           <button
             type="button"
@@ -1098,49 +766,14 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         </div>
         {body}
         {archiveConfirm === null ? null : (
-          <Modal
-            label={CHAT_UI.historyArchiveConfirmTitle}
-            onClose={() => {
-              if (!archiving) setArchiveConfirm(null)
+          <ChatArchiveConfirmModal
+            label={archiveConfirm.label}
+            archiving={archiving}
+            onCancel={() => setArchiveConfirm(null)}
+            onConfirm={() => {
+              void confirmCloseAndArchive()
             }}
-          >
-            <div className="dh">
-              <h2>{CHAT_UI.historyArchiveConfirmTitle}</h2>
-              <button
-                type="button"
-                className="ib"
-                disabled={archiving}
-                aria-label="关闭"
-                onClick={() => setArchiveConfirm(null)}
-              >
-                <Icon name="x" />
-              </button>
-            </div>
-            <div className="db">
-              <p style={{ margin: 0 }}>{CHAT_UI.historyArchiveConfirmBody(archiveConfirm.label)}</p>
-            </div>
-            <div className="df">
-              <button
-                type="button"
-                className="btn"
-                disabled={archiving}
-                onClick={() => setArchiveConfirm(null)}
-              >
-                {CHAT_UI.historyArchiveConfirmCancel}
-              </button>
-              <button
-                type="button"
-                className="btn danger"
-                disabled={archiving}
-                onClick={() => {
-                  void confirmCloseAndArchive()
-                }}
-              >
-                {archiving ? <span className="spin" /> : null}
-                {CHAT_UI.historyArchiveConfirmAction}
-              </button>
-            </div>
-          </Modal>
+          />
         )}
       </aside>
     )

@@ -65,7 +65,7 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
 
   const removeDevice = useCallback(
     (deviceId: string): void => {
-      const hostname = stateRef.current.devices.find(device => device.deviceId === deviceId)?.hostname
+      const hostname = wsRef.current.devices.find(device => device.deviceId === deviceId)?.hostname
       void api
         .removeDevice(deviceId)
         .then(() => {
@@ -74,7 +74,7 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
         })
         .catch((error: unknown) => showToast(humanError(error)))
     },
-    [api, applyDeviceRemoved, showToast, stateRef],
+    [api, applyDeviceRemoved, showToast, wsRef],
   )
 
   const createProjectShell = useCallback(
@@ -100,7 +100,6 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
       try {
         const result = await api.createSession(deviceId, { kind, cwd: path })
         writeCwd(deviceId, result.session.cwd)
-        dispatch({ type: 'add-session', deviceId, session: result.session })
         const list = [
           ...(wsRef.current.sessions[deviceId]?.sessions ?? []).filter(
             session => session.name !== result.session.name,
@@ -148,7 +147,6 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
       try {
         const result = await api.createSession(deviceId, { kind, cwd })
         writeCwd(deviceId, result.session.cwd)
-        dispatch({ type: 'add-session', deviceId, session: result.session })
         const list = [
           ...(wsRef.current.sessions[deviceId]?.sessions ?? []).filter(
             session => session.name !== result.session.name,
@@ -217,7 +215,6 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
           ...(name === undefined ? {} : { name }),
         })
         writeCwd(deviceId, result.session.cwd)
-        dispatch({ type: 'add-session', deviceId, session: result.session })
         const list = [
           ...(wsRef.current.sessions[deviceId]?.sessions ?? []).filter(
             session => session.name !== result.session.name,
@@ -265,7 +262,6 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
       void api
         .killSession(deviceId, session)
         .then(() => {
-          dispatch({ type: 'remove-session', deviceId, name: session })
           const list = (wsRef.current.sessions[deviceId]?.sessions ?? []).filter(
             item => item.name !== session,
           )
@@ -341,8 +337,8 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
     (cmd: string): void => {
       const deviceId =
         stateRef.current.execDevice ??
-        stateRef.current.devices.find(device => device.status === 'online')?.deviceId
-      const device = stateRef.current.devices.find(item => item.deviceId === deviceId)
+        wsRef.current.devices.find(device => device.status === 'online')?.deviceId
+      const device = wsRef.current.devices.find(item => item.deviceId === deviceId)
       if (device === undefined || device.status !== 'online' || !canWrite) {
         showToast('设备离线，恢复后再试。')
         return
