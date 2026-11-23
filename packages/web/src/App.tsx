@@ -629,6 +629,15 @@ export function App(props: AppProps): ReactNode {
           onCreateProjectChat={handleCreateProjectChat}
           onCreateProjectTerminal={handleCreateProjectTerminal}
           onArchiveProjectChat={handleArchiveProjectChat}
+          onCloseProjectTerminal={(key, session) => {
+            const ref = parseProjectKey(key)
+            if (ref === undefined) return
+            dispatch({
+              type: 'modal',
+              modal: { type: 'end-session', deviceId: ref.deviceId, session: session.name },
+            })
+          }}
+          onProjectTerminalMenu={(event, key, session) => shellMenu(event, session, key)}
           onActivateLoose={activateLoose}
           onOpenFolder={deviceId => openFolderDialog(deviceId)}
           onAddProject={(deviceId, path) => ops.addProject(deviceId, path)}
