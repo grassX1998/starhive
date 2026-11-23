@@ -182,55 +182,51 @@ export function SectionNav(props: {
   onSection: (section: string) => void
 }): ReactNode {
   const iconFor: Record<string, IconName> = {
-    model: 'server',
+    providers: 'server',
+    engines: 'up',
     instructions: 'book',
     skills: 'flask',
     mcp: 'plug',
     agents: 'agent',
-    engines: 'up',
+    usage: 'layers',
   }
-  const entries: Array<[string, string, string]> = [
-    ['model', AGENT_UI.sections.model, 'model'],
+  const runtimeEntries: Array<[string, string, string]> = [
+    ['providers', AGENT_UI.sections.providers, 'providers'],
+    ['engines', AGENT_UI.sections.engines, 'engines'],
+  ]
+  const sharedEntries: Array<[string, string, string]> = [
     ['instructions', AGENT_UI.sections.instructions, 'instructions'],
     ['skills', AGENT_UI.sections.skills, 'skill'],
     ['mcp', AGENT_UI.sections.mcp, 'mcp'],
     ['agents', AGENT_UI.sections.agents, 'agent'],
   ]
+  const renderRow = ([id, label, countKey]: [string, string, string]): ReactNode => (
+    <button
+      key={id}
+      type="button"
+      className={`row${props.section === id ? ' sel' : ''}`}
+      aria-current={props.section === id}
+      onClick={() => props.onSection(id)}
+    >
+      <Icon name={iconFor[id] ?? 'gear'} />
+      <span className="lbl">{label}</span>
+      {props.counts.warnings[id] === true ? <span className="wdot" title="有需要处理的项" /> : null}
+      {(props.counts.overrides[id] ?? 0) > 0 ? (
+        <span className="ovtag c">{props.counts.overrides[id]} 单独</span>
+      ) : null}
+      {(props.counts.counts[countKey] ?? 0) > 0 ? (
+        <span className="cnt">{props.counts.counts[countKey]}</span>
+      ) : null}
+    </button>
+  )
   return (
     <nav className="acnav" aria-label={AGENT_UI.title}>
+      <div className="grpl">{AGENT_UI.sectionGroups.runtime}</div>
+      {runtimeEntries.map(renderRow)}
       <div className="grpl">{AGENT_UI.sectionGroups.shared}</div>
-      {entries.map(([id, label, countKey]) => (
-        <button
-          key={id}
-          type="button"
-          className={`row${props.section === id ? ' sel' : ''}`}
-          aria-current={props.section === id}
-          onClick={() => props.onSection(id)}
-        >
-          <Icon name={iconFor[id] ?? 'gear'} />
-          <span className="lbl">{label}</span>
-          {props.counts.warnings[id] === true ? <span className="wdot" title="有需要处理的项" /> : null}
-          {(props.counts.overrides[id] ?? 0) > 0 ? (
-            <span className="ovtag c">{props.counts.overrides[id]} 单独</span>
-          ) : null}
-          {(props.counts.counts[countKey] ?? 0) > 0 ? (
-            <span className="cnt">{props.counts.counts[countKey]}</span>
-          ) : null}
-        </button>
-      ))}
-      <div className="grpl">{AGENT_UI.sectionGroups.device}</div>
-      <button
-        type="button"
-        className={`row${props.section === 'engines' ? ' sel' : ''}`}
-        aria-current={props.section === 'engines'}
-        onClick={() => props.onSection('engines')}
-      >
-        <Icon name="up" />
-        <span className="lbl">{AGENT_UI.sections.engines}</span>
-        {props.counts.warnings.engines === true ? (
-          <span className="wdot" title="有需要处理的项" />
-        ) : null}
-      </button>
+      {sharedEntries.map(renderRow)}
+      <div className="grpl">{AGENT_UI.sectionGroups.usage}</div>
+      {renderRow(['usage', AGENT_UI.sections.usage, 'usage'])}
     </nav>
   )
 }

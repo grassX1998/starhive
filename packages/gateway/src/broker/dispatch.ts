@@ -112,6 +112,22 @@ export function handleBrokerTextFrame(
         )
         return
       }
+      case 'usage.report': {
+        const handler = ctx.deps.onUsageReport
+        if (handler === undefined) {
+          ctx.sendResponse(conn, frame.id, {
+            ok: false,
+            error: protocolError('INTERNAL', 'usage.report is not available'),
+          })
+          return
+        }
+        void Promise.resolve(handler(conn.deviceId, frame.body)).then(
+          body => ctx.sendResponse(conn, frame.id, { ok: true, body }),
+          error =>
+            ctx.sendResponse(conn, frame.id, { ok: false, error: asProtocolError(error) }),
+        )
+        return
+      }
       default:
         ctx.sendResponse(conn, frame.id, {
           ok: false,

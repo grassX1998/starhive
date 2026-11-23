@@ -1,4 +1,4 @@
-import type { DeviceSummary } from '@starhive/protocol'
+import type { ChatEngine, DeviceSummary } from '@starhive/protocol'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
@@ -25,6 +25,8 @@ import {
   isEmptyConfig,
   itemKey,
   overrideFor,
+  providersOf,
+  requiredProviderSecretIds,
   visibleItems,
   type AgentSection,
   type Scope,
@@ -41,6 +43,7 @@ export interface AgentConfigViewProps {
   onShowSidebar?: () => void
   onToast: (message: string, actionLabel?: string, action?: () => void) => void
   onDirtyChange?: (dirty: boolean) => void
+  onOpenLoginTerminal?: (deviceId: string, engine: ChatEngine, cmd: string) => Promise<void>
 }
 
 function deviceOverrideCount(
@@ -88,15 +91,16 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
 
   const sectionOverrides = useMemo(() => {
     if (config === undefined || scope === 'global') {
-      return { model: 0, instructions: 0, skills: 0, mcp: 0, agents: 0 }
+      return { engines: 0, instructions: 0, skills: 0, mcp: 0, agents: 0 }
     }
     const overrides = config.deviceOverrides[scope] ?? {}
     const count = (predicate: (key: string) => boolean): number =>
       Object.entries(overrides).filter(
         ([key, value]) => value.mode !== 'inherit' && predicate(key),
       ).length
+    const systemOverride = config.systemEngines?.agy?.devices?.[scope] !== undefined ? 1 : 0
     return {
-      model: count(key => key === 'model'),
+      engines: count(key => key.startsWith('engineAuth:')) + systemOverride,
       instructions: count(key => key === 'instructions'),
       skills: count(key => key.startsWith('skill:')),
       mcp: count(key => key.startsWith('mcp:')),
@@ -107,15 +111,16 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
   const counts: SectionNavCounts = useMemo(() => {
     if (config === undefined) {
       return {
-        counts: { model: 0, instructions: 0, skill: 0, mcp: 0, agent: 0 },
-        warnings: { model: false, mcp: false, agents: false, engines: false },
-        overrides: { model: 0, instructions: 0, skills: 0, mcp: 0, agents: 0 },
+        counts: { providers: 0, engines: 0, instructions: 0, skill: 0, mcp: 0, agent: 0, usage: 0 },
+        warnings: { providers: false, mcp: false, agents: false, engines: false },
+        overrides: { providers: 0, engines: 0, instructions: 0, skills: 0, mcp: 0, agents: 0, usage: 0 },
       }
     }
     const visible = (kind: 'skill' | 'mcp' | 'agent'): number =>
       visibleItems(config, kind, scope).length
-    const missingModelSecret =
-      controller.secrets[config.model.keySecret.secretId]?.set !== true
+    const missingModelSecret = requiredProviderSecretIds(config, scope).some(
+      id => controller.secrets[id]?.set !== true,
+    )
     const mcpWarn = visibleItems(config, 'mcp', scope).some(item => {
       const override = overrideFor(config, scope, itemKey('mcp', item.id))
       const compat = compatFor('mcp', item, override)
@@ -134,24 +139,28 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
     )
     return {
       counts: {
-        model: 0,
+        providers: providersOf(config).length,
+        engines: 0,
         instructions: 0,
         skill: visible('skill'),
         mcp: visible('mcp'),
         agent: visible('agent'),
+        usage: 0,
       },
       warnings: {
-        model: missingModelSecret,
+        providers: missingModelSecret,
         mcp: mcpWarn,
         agents: agentWarn,
         engines: enginesWarn,
       },
       overrides: {
-        model: sectionOverrides.model,
+        providers: 0,
+        engines: sectionOverrides.engines,
         instructions: sectionOverrides.instructions,
         skills: sectionOverrides.skills,
         mcp: sectionOverrides.mcp,
         agents: sectionOverrides.agents,
+        usage: 0,
       },
     }
   }, [config, scope, controller.secrets, controller.liveEngines, props.devices, sectionOverrides])
@@ -230,10 +239,17 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
           onToast: message => props.onToast(message),
           onOpenWizard: () => setShowWizard(true),
           onRetryLoad: () => void controller.reload({ replaceDraft: true }),
+          onReloadConfig: () => controller.reload({ replaceDraft: true }),
+          onGoProviders: () => selectSection('providers'),
+          ...(props.onOpenLoginTerminal === undefined
+            ? {}
+            : { onOpenLoginTerminal: props.onOpenLoginTerminal }),
         }
 
   const empty = config !== undefined && isEmptyConfig(config) && !forceEditor
-  const listSection = section === 'skills' || section === 'mcp' || section === 'agents'
+  const splitSection =
+    section === 'providers' || section === 'skills' || section === 'mcp' || section === 'agents'
+  const wideSection = section === 'engines' || section === 'usage'
 
   const body = ((): ReactNode => {
     if (controller.status === 'loading' && config === undefined) {
@@ -298,11 +314,11 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
       <div className="acv-b">
         <SectionNav section={section} counts={counts} onSection={selectSection} />
         <div className="pane">
-          {listSection ? (
+          {splitSection ? (
             <Panel {...panelCtx} />
           ) : (
             <div className="ed-body">
-              <div className="ed-in">
+              <div className={`ed-in${wideSection ? ' wide' : ''}`}>
                 <Panel {...panelCtx} />
               </div>
             </div>
@@ -329,7 +345,7 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
           </button>
         ) : null}
         <h1>{AGENT_UI.title}</h1>
-        {showChrome ? (
+        {showChrome && section !== 'providers' && section !== 'usage' ? (
           <ScopePicker
             scope={scope}
             options={scopeOptions}
@@ -372,13 +388,15 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
       ) : null}
       {scope === 'global' &&
       config !== undefined &&
-      controller.secrets[config.model.keySecret.secretId]?.set !== true ? (
+      requiredProviderSecretIds(config, scope).some(
+        id => controller.secrets[id]?.set !== true,
+      ) ? (
         <Banner
           action={
             <button
               type="button"
               className="btn sm"
-              onClick={() => selectSection('model')}
+              onClick={() => selectSection('providers')}
             >
               {AGENT_UI.banner.goFill}
             </button>
@@ -391,7 +409,7 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
 
       {body}
 
-      {showChrome && panelCtx !== undefined ? (
+      {showChrome && panelCtx !== undefined && (section !== 'usage' || controller.dirty) ? (
         <SaveBar
           dirty={controller.dirty}
           count={controller.changes.length}
@@ -422,7 +440,7 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
           canWrite={props.canWrite}
           onClose={() => setShowWizard(false)}
           onImported={() => {
-            selectSection('model')
+            selectSection('providers')
             void controller.reload({ replaceDraft: true })
           }}
           onToast={message => props.onToast(message)}

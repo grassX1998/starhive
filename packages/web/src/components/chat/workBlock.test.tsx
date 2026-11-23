@@ -106,7 +106,7 @@ describe('工作段聚合（思考上栏 + 工具下栏）', () => {
     expect(container.querySelector('[data-tool-id="cmd-run"]')).not.toBeNull()
   })
 
-  it('传入 focusTarget 时自动展开包含目标工具的折叠分组', () => {
+  it('传入 focusTarget 时自动展开包含目标工具的折叠分组，且手动收起后不再因列表刷新强制弹开', () => {
     const items: ChatItem[] = [
       tool({ id: 't1', toolId: 'tool-a', name: 'Read', toolKind: 'read', input: '{"file_path":"a.ts"}' }),
       tool({ id: 't2', toolId: 'tool-b', name: 'Read', toolKind: 'read', input: '{"file_path":"b.ts"}' }),
@@ -115,6 +115,23 @@ describe('工作段聚合（思考上栏 + 工具下栏）', () => {
     expect(container.querySelector('[data-tool-id="tool-b"]')).toBeNull()
 
     rerender(<MessageList items={items} v3 focusTarget={{ toolId: 'tool-b', seq: 1 }} />)
+    expect(container.querySelector('[data-tool-id="tool-b"]')).not.toBeNull()
+
+    const head = container.querySelector('.ctool-group > .ctool-head')
+    expect(head).not.toBeNull()
+    fireEvent.click(head!)
+    expect(container.querySelector('[data-tool-id="tool-b"]')).toBeNull()
+
+    // 后续产生新的数组引用或新增条目，同一次 seq=1 的 focusTarget 不再把组强行打开。
+    const updatedItems = [
+      ...items,
+      tool({ id: 't3', toolId: 'tool-c', name: 'Read', toolKind: 'read', input: '{"file_path":"c.ts"}' }),
+    ]
+    rerender(<MessageList items={updatedItems} v3 focusTarget={{ toolId: 'tool-b', seq: 1 }} />)
+    expect(container.querySelector('[data-tool-id="tool-b"]')).toBeNull()
+
+    // 再次点击定位产生新的 seq=2 时重新展开。
+    rerender(<MessageList items={updatedItems} v3 focusTarget={{ toolId: 'tool-b', seq: 2 }} />)
     expect(container.querySelector('[data-tool-id="tool-b"]')).not.toBeNull()
   })
 })

@@ -7,11 +7,14 @@ import {
   agentTextSchema,
   agentTextSize,
   effectiveSystemEnginesSchema,
+  engineAuthConfigSchema,
+  engineAuthMapSchema,
   engineCompat,
   engineUseMapSchema,
   instructionsObjectSchema,
   mcpServerSchema,
   modelServiceSchema,
+  providerConfigSchema,
   skillSchema,
   subagentSchema,
   utf8ByteLength,
@@ -20,11 +23,15 @@ import {
   type AgentText,
   type DeviceOverride,
   type EffectiveSystemEngines,
+  type EngineAuthConfig,
+  type EngineAuthMap,
   type EngineUse,
   type EngineUseMap,
   type Instructions,
   type McpServer,
+  type ModelCatalog,
   type ModelService,
+  type ProviderConfig,
   type SecretRef,
   type Skill,
   type Subagent,
@@ -56,6 +63,9 @@ const effectiveAgentConfigObjectSchema = z
     agents: z.array(subagentSchema),
     /** engines.v2：系统引擎开关（已按设备解析）；未协商的 broker 投影掉，缺省 = 启用。 */
     systemEngines: effectiveSystemEnginesSchema.optional(),
+    /** agentConfig.v3：可用 Provider 清单与本设备解析后的按引擎接入方式。 */
+    providers: z.array(providerConfigSchema).max(32).optional(),
+    engineAuth: engineAuthMapSchema.optional(),
   })
   .strict()
 
@@ -277,6 +287,7 @@ export function resolveAgentConfig(config: AgentConfig, deviceId: string): Effec
   const mcp = resolveItemList('mcp', config.mcp, deviceId, overrides)
   const agents = resolveItemList('agent', config.agents, deviceId, overrides)
   const systemEngines = resolveEffectiveSystemEngines(config, deviceId)
+  const { engines: resolvedEngines, engineAuth } = resolveEngineAuthForDevice(config, overrides)
 
   return {
     rev: config.rev,
@@ -284,11 +295,67 @@ export function resolveAgentConfig(config: AgentConfig, deviceId: string): Effec
     deviceId,
     model,
     instructions,
-    engines: config.engines,
-    skills: resolveEffectiveItems('skill', skills, config.engines),
-    mcp: resolveEffectiveItems('mcp', mcp, config.engines),
-    agents: resolveEffectiveItems('agent', agents, config.engines),
+    engines: resolvedEngines,
+    skills: resolveEffectiveItems('skill', skills, resolvedEngines),
+    mcp: resolveEffectiveItems('mcp', mcp, resolvedEngines),
+    agents: resolveEffectiveItems('agent', agents, resolvedEngines),
     ...(systemEngines === undefined ? {} : { systemEngines }),
+    ...(config.providers === undefined ? {} : { providers: config.providers }),
+    ...(engineAuth === undefined ? {} : { engineAuth }),
+  }
+}
+
+function resolveEngineAuthForDevice(
+  config: AgentConfig,
+  overrides: Record<string, DeviceOverride>,
+): { engines: EngineUseMap; engineAuth?: EngineAuthMap } {
+  const engines = { ...config.engines } as Record<ManagedEngine, EngineUse>
+  const hasAnyOverride = MANAGED_ENGINES.some(
+    engine => overrides[`engineAuth:${engine}`] !== undefined,
+  )
+  const hasAuthConfig = config.engineAuth !== undefined || hasAnyOverride
+  const engineAuth: Partial<Record<ManagedEngine, EngineAuthConfig>> = {}
+
+  for (const engine of MANAGED_ENGINES) {
+    const override = overrides[`engineAuth:${engine}`]
+    if (override?.mode === 'off') {
+      engines[engine] = { ...engines[engine], enabled: false }
+    } else if (
+      override?.mode === 'custom' &&
+      override.fields !== undefined &&
+      typeof override.fields.enabled === 'boolean'
+    ) {
+      engines[engine] = { ...engines[engine], enabled: override.fields.enabled }
+    }
+
+    if (!hasAuthConfig) continue
+    const base = config.engineAuth?.[engine]
+    const fields = override?.mode === 'custom' ? override.fields : undefined
+    const merged: EngineAuthConfig | undefined =
+      base === undefined && fields === undefined
+        ? undefined
+        : {
+            mode:
+              (fields?.mode as EngineAuthConfig['mode'] | undefined) ??
+              base?.mode ??
+              'provider',
+            ...((fields?.providerId ?? base?.providerId) !== undefined
+              ? { providerId: (fields?.providerId ?? base?.providerId) as string }
+              : {}),
+            ...((fields?.defaultModel ?? base?.defaultModel) !== undefined
+              ? { defaultModel: (fields?.defaultModel ?? base?.defaultModel) as string }
+              : {}),
+          }
+    if (merged !== undefined) {
+      // 保留 schema 校验（剔除无效字段）。
+      const parsed = engineAuthConfigSchema.safeParse(merged)
+      if (parsed.success) engineAuth[engine] = parsed.data
+    }
+  }
+
+  return {
+    engines: engines as EngineUseMap,
+    ...(Object.keys(engineAuth).length > 0 ? { engineAuth } : {}),
   }
 }
 
@@ -407,10 +474,7 @@ export function pruneSystemEngineDevices(
   return result
 }
 
-/**
- * 未协商 engines.v2 的 Web PUT（A3）：旧页面不认识 systemEngines，gateway 从磁盘配置保留，
- * 并删掉已不存在的设备键。磁盘上没有时保持缺省（不写入）。返回新对象，不修改输入。
- */
+/** 未协商 engines.v2 的 Web PUT（A3）：保留磁盘上的 systemEngines 并清理已不存在设备键。 */
 export function preserveSystemEnginesOnLegacyPut(
   incoming: AgentConfig,
   stored: Pick<AgentConfig, 'systemEngines'>,
@@ -419,6 +483,99 @@ export function preserveSystemEnginesOnLegacyPut(
   const { systemEngines: _dropped, ...rest } = incoming
   if (stored.systemEngines === undefined) return rest
   return { ...rest, systemEngines: pruneSystemEngineDevices(stored.systemEngines, knownDeviceIds) }
+}
+
+function projectModelCatalogWithoutPricing(
+  catalog: ModelCatalog | undefined,
+): ModelCatalog | undefined {
+  if (catalog === undefined) return undefined
+  let changed = false
+  const next: ModelCatalog = {}
+  for (const engine of MANAGED_ENGINES) {
+    const list = catalog[engine]
+    if (list === undefined) continue
+    next[engine] = list.map(entry => {
+      if (entry.pricing === undefined) return entry
+      changed = true
+      const { pricing: _pricing, ...rest } = entry
+      return rest
+    })
+  }
+  return changed ? next : catalog
+}
+
+function projectModelServiceWithoutPricing(model: ModelService): ModelService {
+  const models = projectModelCatalogWithoutPricing(model.models)
+  if (models === model.models) return model
+  return models === undefined ? model : { ...model, models }
+}
+
+/** 未协商 agentConfig.v3 的 Web GET：剥离 providers / engineAuth / engineVersions 与模型 pricing。 */
+export function projectAgentConfigWithoutV3(config: AgentConfig): AgentConfig {
+  const model = projectModelServiceWithoutPricing(config.model)
+  const hasV3Top =
+    config.providers !== undefined ||
+    config.engineAuth !== undefined ||
+    config.engineVersions !== undefined
+  const hasEngineAuthOverride = Object.values(config.deviceOverrides).some(map =>
+    Object.keys(map).some(key => key.startsWith('engineAuth:')),
+  )
+  if (!hasV3Top && !hasEngineAuthOverride && model === config.model) return config
+  const {
+    providers: _providers,
+    engineAuth: _engineAuth,
+    engineVersions: _engineVersions,
+    ...rest
+  } = config
+  const deviceOverrides: AgentConfig['deviceOverrides'] = {}
+  for (const [deviceId, overrides] of Object.entries(rest.deviceOverrides)) {
+    const filtered = Object.fromEntries(
+      Object.entries(overrides).filter(([key]) => !key.startsWith('engineAuth:')),
+    )
+    if (Object.keys(filtered).length > 0) deviceOverrides[deviceId] = filtered
+  }
+  return { ...rest, model, deviceOverrides }
+}
+
+/** 未协商 agentConfig.v3 的 broker：剥离 providers / engineAuth 与模型 pricing。 */
+export function projectEffectiveAgentConfigWithoutV3(
+  config: EffectiveAgentConfig,
+): EffectiveAgentConfig {
+  const model = config.model === null ? null : projectModelServiceWithoutPricing(config.model)
+  const hasV3Top = config.providers !== undefined || config.engineAuth !== undefined
+  if (!hasV3Top && model === config.model) return config
+  const { providers: _providers, engineAuth: _engineAuth, ...rest } = config
+  return { ...rest, model }
+}
+
+/** 未协商 agentConfig.v3 的 Web PUT：从磁盘保留 providers / engineAuth / engineVersions 及 pricing。 */
+export function preserveAgentConfigV3OnLegacyPut(
+  incoming: AgentConfig,
+  stored: AgentConfig,
+): AgentConfig {
+  let next: AgentConfig = { ...incoming }
+  if (stored.providers !== undefined) next = { ...next, providers: stored.providers }
+  if (stored.engineAuth !== undefined) next = { ...next, engineAuth: stored.engineAuth }
+  if (stored.engineVersions !== undefined) next = { ...next, engineVersions: stored.engineVersions }
+  // 保留磁盘模型目录上的 pricing。
+  if (next.model.models !== undefined && stored.model.models !== undefined) {
+    const updatedCatalog: ModelCatalog = { ...next.model.models }
+    for (const engine of MANAGED_ENGINES) {
+      const list = updatedCatalog[engine]
+      const storedList = stored.model.models[engine]
+      if (list === undefined || storedList === undefined) continue
+      const priceById = new Map(
+        storedList.filter(item => item.pricing !== undefined).map(item => [item.id, item.pricing]),
+      )
+      updatedCatalog[engine] = list.map(entry => {
+        if (entry.pricing !== undefined) return entry
+        const pricing = priceById.get(entry.id)
+        return pricing === undefined ? entry : { ...entry, pricing }
+      })
+    }
+    next = { ...next, model: { ...next.model, models: updatedCatalog } }
+  }
+  return next
 }
 
 

@@ -102,6 +102,12 @@ function normalizeMeta(value: unknown): ChatMeta | null {
   if (typeof record.archived === 'boolean') meta.archived = record.archived
   if (typeof record.resumeId === 'string') meta.resumeId = record.resumeId
   if (typeof record.engineVersion === 'string') meta.engineVersion = record.engineVersion
+  if (record.authMode === 'provider' || record.authMode === 'subscription') {
+    meta.authMode = record.authMode
+  }
+  if (typeof record.providerId === 'string' && record.providerId.length > 0) {
+    meta.providerId = record.providerId
+  }
   if (typeof record.familyRoot === 'string' && record.familyRoot.length > 0) {
     meta.familyRoot = record.familyRoot
   }

@@ -4,6 +4,7 @@ import {
   projectChatFrameToV2,
   projectEffectiveAgentConfigWithoutModels,
   projectEffectiveAgentConfigWithoutSystemEngines,
+  projectEnginesForNegotiated,
   projectSessionsWithoutSystemEngines,
   protocolError,
   type BrokerEvtBody,
@@ -17,7 +18,7 @@ import {
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { ChatManager } from '../chat/manager.js'
-import type { EngineManager } from '../engines/index.js'
+import { probeAllLocalEngineAuth, type EngineManager } from '../engines/index.js'
 import type { ExecManager } from '../exec.js'
 import type { FsManager } from '../fs.js'
 import type { GitManager } from '../git/runner.js'
@@ -67,6 +68,7 @@ export type BrokerConfigParams = BrokerResBody<'hello'>['config']['params']
 
 export interface BrokerDispatchContext {
   home: string
+  toolsEnv?: NodeJS.ProcessEnv
   logger: Logger
   negotiated: readonly BrokerFeature[]
   chatCapable: boolean
@@ -229,8 +231,17 @@ export async function dispatchBrokerRequest(
       return {}
     case 'engines.ensure': {
       ctx.requireFeature('engines.v1')
-      await ctx.requireEngines().ensure(frame.body.engine, frame.body.version)
+      await ctx.requireEngines().ensure(frame.body.engine, frame.body.version, frame.body.lockEntry)
       return {}
+    }
+    case 'engines.probeAuth': {
+      ctx.requireFeature('engines.v1')
+      const engines = ctx.requireEngines()
+      const auth = await probeAllLocalEngineAuth(ctx.home, ctx.toolsEnv)
+      engines.setAuthStatuses(auth)
+      return {
+        engines: projectEnginesForNegotiated(ctx.negotiated, engines.status()),
+      }
     }
     case 'agentConfig.apply': {
       ctx.requireFeature('agentConfig.v1')
@@ -270,7 +281,7 @@ export async function dispatchBrokerRequest(
     }
     case 'agentConfig.modelTest': {
       ctx.requireFeature('agentConfig.v1')
-      return ctx.requireAgentConfig().modelTest()
+      return ctx.requireAgentConfig().modelTest(frame.body.providerId)
     }
     default:
       // chat.* 只在协商 chat.v2 后生效；旧 gateway 不会转发这些 op。

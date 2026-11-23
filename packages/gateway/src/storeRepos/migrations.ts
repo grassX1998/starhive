@@ -122,6 +122,33 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE devices ADD COLUMN engine_policy TEXT;
     `,
   },
+  {
+    // Agent 配置中心 v2：设备 × 对话 Token 用量账本。
+    version: 10,
+    sql: `
+      CREATE TABLE usage_ledger (
+        device_id TEXT NOT NULL,
+        chat_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        ts INTEGER NOT NULL,
+        cwd TEXT NOT NULL,
+        engine TEXT NOT NULL,
+        auth_mode TEXT NOT NULL,
+        provider_id TEXT,
+        model TEXT,
+        input_tokens INTEGER NOT NULL,
+        output_tokens INTEGER NOT NULL,
+        reasoning_tokens INTEGER NOT NULL,
+        cache_read_tokens INTEGER NOT NULL,
+        cache_write_tokens INTEGER NOT NULL,
+        total_tokens INTEGER NOT NULL,
+        native_cost_usd REAL,
+        PRIMARY KEY (device_id, chat_id, seq)
+      );
+      CREATE INDEX idx_usage_ledger_ts ON usage_ledger (ts);
+      CREATE INDEX idx_usage_ledger_device_ts ON usage_ledger (device_id, ts);
+    `,
+  },
 ] as const
 
 export function runStoreMigrations(db: DatabaseSync): void {

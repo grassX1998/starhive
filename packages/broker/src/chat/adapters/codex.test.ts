@@ -182,6 +182,50 @@ rl.on('line', function (line) {
       complete(turnId)
       return
     }
+    if (text.indexOf('usage-turn1') >= 0) {
+      send({
+        method: 'thread/tokenUsage/updated',
+        params: {
+          threadId,
+          turnId,
+          tokenUsage: {
+            last: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 30, reasoningOutputTokens: 5, totalTokens: 155 },
+            total: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 30, reasoningOutputTokens: 5, totalTokens: 155 },
+            modelContextWindow: 200000,
+          },
+        },
+      })
+      send({
+        method: 'thread/tokenUsage/updated',
+        params: {
+          threadId,
+          turnId,
+          tokenUsage: {
+            last: { inputTokens: 200, outputTokens: 40, cachedInputTokens: 50, reasoningOutputTokens: 10, totalTokens: 300 },
+            total: { inputTokens: 300, outputTokens: 60, cachedInputTokens: 80, reasoningOutputTokens: 15, totalTokens: 455 },
+            modelContextWindow: 200000,
+          },
+        },
+      })
+      complete(turnId)
+      return
+    }
+    if (text.indexOf('usage-turn2') >= 0) {
+      send({
+        method: 'thread/tokenUsage/updated',
+        params: {
+          threadId,
+          turnId,
+          tokenUsage: {
+            last: { inputTokens: 400, outputTokens: 50, cachedInputTokens: 20, reasoningOutputTokens: 5, totalTokens: 475 },
+            total: { inputTokens: 700, outputTokens: 110, cachedInputTokens: 100, reasoningOutputTokens: 20, totalTokens: 930 },
+            modelContextWindow: 200000,
+          },
+        },
+      })
+      complete(turnId)
+      return
+    }
     if (text.indexOf('hold') >= 0) {
       waitingTurn = turnId
       return
@@ -601,7 +645,7 @@ describe('codex 引擎适配器', () => {
     const adapter = await startAdapter(context, 'full-access')
     const cursor = eventCursor(adapter)
     const catalog = await adapter.catalog!()
-    expect(catalog.features).toEqual(['commands', 'skills', 'compact', 'question', 'todo'])
+    expect(catalog.features).toEqual(['commands', 'skills', 'compact', 'question', 'todo', 'usage'])
     expect(catalog.skills).toEqual([
       { name: 'refactor', description: '结构化重构代码', source: 'device' },
     ])
@@ -703,6 +747,69 @@ describe('codex 引擎适配器', () => {
         { text: '更新适配器', status: 'in_progress' },
         { text: '跑全量测试', status: 'pending' },
       ],
+    })
+  })
+
+  it('thread/tokenUsage/updated 实时更新上下文并在回合结束按累计增量发一条 turn 用量', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access')
+    const cursor = eventCursor(adapter)
+
+    await adapter.send({ text: 'usage-turn1', attachments: [] })
+    const t1 = await cursor.until('turn_finished')
+    const t1Usages = t1.filter(
+      (ev): ev is Extract<AdapterEvent, { type: 'usage' }> => ev.type === 'usage',
+    )
+    expect(t1Usages).toHaveLength(3)
+    expect(t1Usages[0]?.turn).toBeUndefined()
+    expect(t1Usages[1]).toMatchObject({
+      context: { usedTokens: 300, limitTokens: 200000 },
+    })
+    expect(t1Usages[1]?.turn).toBeUndefined()
+    expect(t1Usages[2]).toEqual({
+      type: 'usage',
+      turn: {
+        inputTokens: 300,
+        outputTokens: 60,
+        thinkingTokens: 15,
+        cacheReadTokens: 80,
+        cacheWriteTokens: 0,
+        totalTokens: 455,
+      },
+      context: { usedTokens: 300, limitTokens: 200000 },
+      model: 'group/main',
+    })
+
+    await adapter.send({ text: 'usage-turn2', attachments: [] })
+    const t2 = await cursor.until('turn_finished')
+    const t2Final = t2
+      .filter((ev): ev is Extract<AdapterEvent, { type: 'usage' }> => ev.type === 'usage' && ev.turn !== undefined)
+    expect(t2Final).toHaveLength(1)
+    expect(t2Final[0]?.turn).toEqual({
+      inputTokens: 400,
+      outputTokens: 50,
+      thinkingTokens: 5,
+      cacheReadTokens: 20,
+      cacheWriteTokens: 0,
+      totalTokens: 475,
+    })
+
+    // 恢复旧线程首轮改用 last，绝不重复计入恢复前历史 total
+    const resumed = await startAdapter(context, 'full-access', 'thr-existing')
+    const rCursor = eventCursor(resumed)
+    await resumed.send({ text: 'usage-turn2', attachments: [] })
+    const rt = await rCursor.until('turn_finished')
+    const rtFinal = rt.filter(
+      (ev): ev is Extract<AdapterEvent, { type: 'usage' }> => ev.type === 'usage' && ev.turn !== undefined,
+    )
+    expect(rtFinal).toHaveLength(1)
+    expect(rtFinal[0]?.turn).toEqual({
+      inputTokens: 400,
+      outputTokens: 50,
+      thinkingTokens: 5,
+      cacheReadTokens: 20,
+      cacheWriteTokens: 0,
+      totalTokens: 475,
     })
   })
 })

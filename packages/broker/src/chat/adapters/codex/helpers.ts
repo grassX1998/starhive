@@ -24,7 +24,7 @@ export const SECRET_MIN_LENGTH = 8
 export const STDERR_TAIL_CHARS = 4_096
 export const SUMMARY_LIMIT = 200
 
-export const CODEX_FEATURES = ['commands', 'skills', 'compact', 'question', 'todo'] as const
+export const CODEX_FEATURES = ['commands', 'skills', 'compact', 'question', 'todo', 'usage'] as const
 export const USER_INPUT_REQUEST = 'item/tool/requestUserInput'
 
 export interface CodexPendingQuestion {
@@ -518,5 +518,98 @@ export function safeJson(value: unknown): string {
     return text === undefined ? '' : text
   } catch {
     return ''
+  }
+}
+
+export interface CodexTokenBucket {
+  inputTokens: number
+  outputTokens: number
+  thinkingTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  totalTokens: number
+}
+
+export interface CodexTokenUsageParsed {
+  last?: CodexTokenBucket
+  total?: CodexTokenBucket
+  limitTokens?: number
+}
+
+function nonNegIntField(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0
+}
+
+function parseTokenBucket(src: Record<string, unknown>): CodexTokenBucket {
+  const inputTokens = nonNegIntField(src.inputTokens)
+  const outputTokens = nonNegIntField(src.outputTokens)
+  const thinkingTokens = nonNegIntField(src.reasoningOutputTokens)
+  const cacheReadTokens = nonNegIntField(src.cachedInputTokens)
+  const rawTotal = nonNegIntField(src.totalTokens)
+  const totalTokens = rawTotal > 0 ? rawTotal : inputTokens + outputTokens + thinkingTokens + cacheReadTokens
+  return {
+    inputTokens,
+    outputTokens,
+    thinkingTokens,
+    cacheReadTokens,
+    cacheWriteTokens: 0,
+    totalTokens,
+  }
+}
+
+/** 计算两个累计桶之间的本轮增量（按字段截断为 >= 0，防止异常倒退出现负数）。 */
+export function diffCodexTokenBucket(
+  current: CodexTokenBucket,
+  previous: CodexTokenBucket,
+): CodexTokenBucket {
+  const inputTokens = Math.max(0, current.inputTokens - previous.inputTokens)
+  const outputTokens = Math.max(0, current.outputTokens - previous.outputTokens)
+  const thinkingTokens = Math.max(0, current.thinkingTokens - previous.thinkingTokens)
+  const cacheReadTokens = Math.max(0, current.cacheReadTokens - previous.cacheReadTokens)
+  const cacheWriteTokens = Math.max(0, current.cacheWriteTokens - previous.cacheWriteTokens)
+  const rawTotal = Math.max(0, current.totalTokens - previous.totalTokens)
+  const totalTokens = rawTotal > 0 ? rawTotal : inputTokens + outputTokens + thinkingTokens + cacheReadTokens
+  return {
+    inputTokens,
+    outputTokens,
+    thinkingTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    totalTokens,
+  }
+}
+
+/**
+ * 解析 Codex app-server `thread/tokenUsage/updated` 通知。
+ * - `last` 对应最近一次请求；`total` 为线程累计。
+ * - `cachedInputTokens` 按 prompt cache 命中映射为 `cacheReadTokens`；Codex 不提供 cacheWrite。
+ */
+export function parseCodexTokenUsage(params: unknown): CodexTokenUsageParsed | null {
+  if (typeof params !== 'object' || params === null || Array.isArray(params)) return null
+  const record = params as Record<string, unknown>
+  const tokenUsage =
+    typeof record.tokenUsage === 'object' && record.tokenUsage !== null && !Array.isArray(record.tokenUsage)
+      ? (record.tokenUsage as Record<string, unknown>)
+      : record
+  const last =
+    typeof tokenUsage.last === 'object' && tokenUsage.last !== null && !Array.isArray(tokenUsage.last)
+      ? parseTokenBucket(tokenUsage.last as Record<string, unknown>)
+      : undefined
+  const total =
+    typeof tokenUsage.total === 'object' && tokenUsage.total !== null && !Array.isArray(tokenUsage.total)
+      ? parseTokenBucket(tokenUsage.total as Record<string, unknown>)
+      : undefined
+  if (last === undefined && total === undefined) return null
+
+  const limitRaw = tokenUsage.modelContextWindow
+  const limitTokens =
+    typeof limitRaw === 'number' && Number.isFinite(limitRaw) && limitRaw > 0
+      ? Math.floor(limitRaw)
+      : undefined
+
+  return {
+    ...(last !== undefined ? { last } : {}),
+    ...(total !== undefined ? { total } : {}),
+    ...(limitTokens !== undefined ? { limitTokens } : {}),
   }
 }

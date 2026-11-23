@@ -208,8 +208,12 @@ export const agentConfigScanBlobGetResponseSchema = chunkedDataResponseSchema
 // broker op：modelTest / scan / apply / applied
 // ---------------------------------------------------------------------------
 
-/** broker op body：由 broker 使用当前配置的模型服务做一次连通测试。 */
-export const agentConfigModelTestBodySchema = z.object({}).strict()
+/** broker op body：由 broker 使用当前配置的模型服务（或指定 providerId）做一次连通测试。 */
+export const agentConfigModelTestBodySchema = z
+  .object({
+    providerId: nonEmptyStringSchema.max(64).optional(),
+  })
+  .strict()
 
 /** 脱敏的连通测试结果；不借用通用 exec 通道。 */
 export const agentConfigModelTestResponseSchema = z
@@ -226,12 +230,15 @@ export type AgentConfigModelTestResponse = z.infer<typeof agentConfigModelTestRe
 export const agentConfigScanBodySchema = z.object({}).strict()
 
 /**
- * 有效配置引用的全部 secretId（model.keySecret 与 MCP env/header 的 secret 值）。
+ * 有效配置引用的全部 secretId（model.keySecret、providers[*].keySecret 与 MCP env/header 的 secret 值）。
  * apply 的 secrets 必须是它的子集；缺失引用允许（由 host 报 auth）。
  */
 export function collectSecretRefs(config: EffectiveAgentConfig): string[] {
   const refs = new Set<string>()
   if (config.model !== null) refs.add(config.model.keySecret.secretId)
+  for (const provider of config.providers ?? []) {
+    refs.add(provider.keySecret.secretId)
+  }
   for (const server of config.mcp) {
     const values =
       server.transport.type === 'stdio' ? server.transport.env : server.transport.headers

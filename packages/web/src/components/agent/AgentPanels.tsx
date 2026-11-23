@@ -4,10 +4,11 @@ import type { AgentSection } from './agentModel'
 import { EnginesPanel } from './panels/EnginesPanel'
 import { InstructionsPanel } from './panels/InstructionsPanel'
 import { McpPanel } from './panels/McpPanel'
-import { ModelPanel } from './panels/ModelPanel'
+import { ProvidersPanel } from './panels/ProvidersPanel'
 import { compatFor, itemMode, type AgentPanelContext } from './panels/shared'
 import { SkillsPanel } from './panels/SkillsPanel'
 import { SubagentsPanel } from './panels/SubagentsPanel'
+import { UsagePanel } from './panels/UsagePanel'
 
 export {
   compatFor,
@@ -15,20 +16,22 @@ export {
   InstructionsPanel,
   itemMode,
   McpPanel,
-  ModelPanel,
+  ProvidersPanel,
   SkillsPanel,
   SubagentsPanel,
   type AgentPanelContext,
+  UsagePanel,
 }
 
 export const PANEL_BY_SECTION: Record<
   AgentSection,
   (ctx: AgentPanelContext) => ReactNode
 > = {
-  model: ModelPanel,
+  providers: ProvidersPanel,
+  engines: EnginesPanel,
   instructions: InstructionsPanel,
   skills: SkillsPanel,
   mcp: McpPanel,
   agents: SubagentsPanel,
-  engines: EnginesPanel,
+  usage: UsagePanel,
 }

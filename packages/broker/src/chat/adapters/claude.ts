@@ -197,6 +197,11 @@ class ClaudeEngineAdapter implements EngineAdapter {
     env.CLAUDE_CONFIG_DIR = options.runtime.configDir
     env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING = '1'
     Object.assign(env, options.runtime.env)
+    if (options.runtime.authMode === 'subscription') {
+      delete env.ANTHROPIC_BASE_URL
+      delete env.ANTHROPIC_AUTH_TOKEN
+      delete env.ANTHROPIC_API_KEY
+    }
 
     this.spawnContext = { options, env, mcpServers }
     this.receivedInit = false

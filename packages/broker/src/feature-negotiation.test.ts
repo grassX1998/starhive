@@ -44,6 +44,7 @@ function stubEngines(): StubEngines {
       setSystemStatus: (engine, status) => {
         map[engine] = status
       },
+      setAuthStatuses: () => undefined,
       ensure: async (engine, version) => {
         ensureCalls.push([engine, version])
         return 'accepted'

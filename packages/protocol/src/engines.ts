@@ -61,6 +61,17 @@ export type EnginePlatform = DevicePlatform
 
 export const ENGINE_STATUSES = ['ready', 'installing', 'missing', 'failed'] as const
 
+/** 设备本机官方订阅登录态（脱敏，绝不包含 token/key 原文）。 */
+export const engineAuthStatusSchema = z
+  .object({
+    loggedIn: z.boolean(),
+    account: z.string().min(1).max(200).optional(),
+    source: z.string().min(1).max(64).optional(),
+  })
+  .strict()
+
+export type EngineAuthStatus = z.infer<typeof engineAuthStatusSchema>
+
 export const engineStatusSchema = z
   .object({
     status: z.enum(ENGINE_STATUSES),
@@ -72,6 +83,8 @@ export const engineStatusSchema = z
     progress: z.number().min(0).max(1).optional(),
     /** 面向人的失败原因（脱敏，不替代 res 帧错误码）。 */
     error: z.string().min(1).max(4000).optional(),
+    /** agentConfig.v3：本机官方订阅登录态探测结果。 */
+    auth: engineAuthStatusSchema.optional(),
   })
   .strict()
 
@@ -99,6 +112,23 @@ export function projectEngineStatusMapWithoutSystemEngines(map: EngineStatusMap)
   const copy: Record<string, unknown> = { ...map }
   for (const engine of SYSTEM_ENGINES) delete copy[engine]
   return copy as EngineStatusMap
+}
+
+/** 未协商 `agentConfig.v3` 的对端：去掉引擎状态的 `auth` 字段（返回新对象，不修改输入）。 */
+export function projectEngineStatusMapWithoutAuth(map: EngineStatusMap): EngineStatusMap {
+  let changed = false
+  const copy: Record<string, EngineStatus> = {}
+  for (const [engine, status] of Object.entries(map)) {
+    if (status === undefined) continue
+    if ('auth' in status && status.auth !== undefined) {
+      changed = true
+      const { auth: _auth, ...rest } = status
+      copy[engine] = rest
+    } else {
+      copy[engine] = status
+    }
+  }
+  return changed ? (copy as EngineStatusMap) : map
 }
 
 /** 系统引擎的状态；缺失按 missing 处理（A4）。 */
@@ -267,6 +297,8 @@ export const enginesEnsureBodySchema = z
   .object({
     engine: managedEngineNameSchema,
     version: z.string().min(1).max(64),
+    /** agentConfig.v3：Hub 在线解析的三平台校验条目，供动态版本升级使用。 */
+    lockEntry: engineLockEntrySchema.optional(),
   })
   .strict()
 

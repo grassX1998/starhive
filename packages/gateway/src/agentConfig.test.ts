@@ -620,3 +620,182 @@ describe('agentConfig.v2 模型目录投影', () => {
     }
   })
 })
+
+describe('agentConfig.v3 多 Provider / 订阅鉴权 / probeAuth 兼容与隔离', () => {
+  it('按 agentConfig.v3 投影 Web GET/PUT 并只向 v3 broker 下发多 Provider 与对应密钥', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      await api(test.gateway, '/api/agent-config/secrets/magpie-key', {
+        method: 'PUT',
+        cookie,
+        body: { value: 'SECRET-MAGPIE' },
+      })
+      await api(test.gateway, '/api/agent-config/secrets/alt-key', {
+        method: 'PUT',
+        cookie,
+        body: { value: 'SECRET-ALT' },
+      })
+
+      const legacyCreds = await enrollDevice(test.gateway, cookie)
+      const v3Creds = await enrollDevice(test.gateway, cookie)
+      const legacyBroker = await connectBroker(test.gateway, legacyCreds, [
+        'agentConfig.v1',
+        'agentConfig.v2',
+        'engines.v1',
+        'engines.v2',
+      ])
+      const v3Broker = await connectBroker(test.gateway, v3Creds, [
+        'agentConfig.v1',
+        'agentConfig.v2',
+        'agentConfig.v3',
+        'engines.v1',
+        'engines.v2',
+      ])
+
+      try {
+        await brokerHello(legacyBroker)
+        await brokerHello(v3Broker)
+        await waitDeviceStatus(test.gateway, cookie, legacyCreds.deviceId, 'online')
+        await waitDeviceStatus(test.gateway, cookie, v3Creds.deviceId, 'online')
+
+        const v3Config = configBody({
+          providers: [
+            {
+              id: 'magpie',
+              name: 'magpie',
+              baseUrl: 'https://magpie.example',
+              keySecret: { secretId: 'magpie-key' },
+            },
+            {
+              id: 'alt',
+              name: 'Alt Provider',
+              baseUrl: 'https://alt.example',
+              keySecret: { secretId: 'alt-key' },
+            },
+          ],
+          engineAuth: {
+            claude: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/claude' },
+            codex: { mode: 'subscription' },
+            opencode: { mode: 'provider', providerId: 'alt', defaultModel: 'group/opencode' },
+          },
+        })
+        const putRes = await api(test.gateway, '/api/agent-config', {
+          method: 'PUT',
+          cookie,
+          headers: { [FEATURE_HEADER]: 'agentConfig.v2,engines.v1,engines.v2,agentConfig.v3' },
+          body: { rev: 0, config: v3Config },
+        })
+        expect(putRes.status).toBe(200)
+
+        // 旧版 Web 看不到 providers/engineAuth，保存也不破坏它们
+        const oldGet = await api(test.gateway, '/api/agent-config', {
+          cookie,
+          headers: { [FEATURE_HEADER]: 'agentConfig.v2,engines.v1,engines.v2' },
+        })
+        const oldJson = (await oldGet.json()) as any
+        expect(oldJson.config.providers).toBeUndefined()
+        expect(oldJson.config.engineAuth).toBeUndefined()
+
+        const oldSave = await api(test.gateway, '/api/agent-config', {
+          method: 'PUT',
+          cookie,
+          headers: { [FEATURE_HEADER]: 'agentConfig.v2,engines.v1,engines.v2' },
+          body: {
+            rev: oldJson.config.rev,
+            config: { ...oldJson.config, instructions: { text: 'edited-by-v2' } },
+          },
+        })
+        expect(oldSave.status).toBe(200)
+
+        const v3Get = await api(test.gateway, '/api/agent-config', {
+          cookie,
+          headers: { [FEATURE_HEADER]: 'agentConfig.v2,engines.v1,engines.v2,agentConfig.v3' },
+        })
+        const v3Json = (await v3Get.json()) as any
+        expect(v3Json.config.providers).toHaveLength(2)
+        expect(v3Json.config.engineAuth.claude.mode).toBe('provider')
+        expect(v3Json.config.engineAuth.codex.mode).toBe('subscription')
+
+        // v2 broker 收到时不带 providers / engineAuth 且不带未被引用的 SECRET-ALT
+        const legacyApply = await receiveApply(legacyBroker)
+        expect(legacyApply.config.providers).toBeUndefined()
+        expect(legacyApply.secrets['alt-key']).toBeUndefined()
+
+        // v3 broker 收到完整 providers / engineAuth 与 alt-key
+        const v3Apply = await receiveApply(v3Broker)
+        expect(v3Apply.config.providers).toHaveLength(2)
+        expect(v3Apply.secrets['alt-key']).toBe('SECRET-ALT')
+      } finally {
+        legacyBroker.close()
+        v3Broker.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
+
+  it('POST /api/devices/:id/engines/probe-auth 触发探测并在非 v3 请求头下裁剪 auth', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const creds = await enrollDevice(test.gateway, cookie)
+      const broker = await connectBroker(test.gateway, creds, [
+        'engines.v1',
+        'engines.v2',
+        'agentConfig.v3',
+      ])
+      try {
+        await brokerHello(broker)
+        await waitDeviceStatus(test.gateway, cookie, creds.deviceId, 'online')
+
+        // 回应 broker 收到 engines.probeAuth 请求
+        const probeTask = api(test.gateway, `/api/devices/${creds.deviceId}/engines/probe-auth`, {
+          method: 'POST',
+          cookie,
+          headers: { [FEATURE_HEADER]: 'engines.v1,engines.v2,agentConfig.v3' },
+          body: {},
+        })
+        const req = await broker.nextRequest('engines.probeAuth')
+        broker.sendResponse(req.id, {
+          engines: {
+            claude: { status: 'ready', activeVersion: '2.1.330', auth: { loggedIn: true, account: 'alice@example.com', source: 'host-credentials' } },
+            codex: { status: 'ready', activeVersion: '0.162.1', auth: { loggedIn: false } },
+            opencode: { status: 'ready', activeVersion: '1.10.2', auth: { loggedIn: false } },
+            agy: { status: 'ready', activeVersion: '1.5.14', auth: { loggedIn: true, account: 'g@example.com', source: 'host-oauth' } },
+          },
+        })
+
+        const probeRes = await probeTask
+        expect(probeRes.status).toBe(200)
+        const probeJson = (await probeRes.json()) as any
+        expect(probeJson.engines.claude.auth?.account).toBe('alice@example.com')
+
+        // 非 v3 请求头看不到 auth，v3 可见
+        const v2Devices = await (
+          await api(test.gateway, '/api/devices', {
+            cookie,
+            headers: { [FEATURE_HEADER]: 'engines.v1,engines.v2' },
+          })
+        ).json() as any
+        expect(v2Devices.devices[0].engines.claude.auth).toBeUndefined()
+
+        const v3Devices = await (
+          await api(test.gateway, '/api/devices', {
+            cookie,
+            headers: { [FEATURE_HEADER]: 'engines.v1,engines.v2,agentConfig.v3' },
+          })
+        ).json() as any
+        expect(v3Devices.devices[0].engines.claude.auth).toEqual({
+          loggedIn: true,
+          account: 'alice@example.com',
+          source: 'host-credentials',
+        })
+      } finally {
+        broker.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
+})

@@ -37,9 +37,13 @@ import {
   parseCodexPlanUpdate,
   parseCodexReviewTarget,
   parseCodexSkillsList,
+  parseCodexTokenUsage,
+  diffCodexTokenBucket,
   referencesModelCatalog,
   type CodexPendingQuestion,
   type CodexSkillEntry,
+  type CodexTokenBucket,
+  type CodexTokenUsageParsed,
 } from './codex/helpers.js'
 import { mapCodexItem } from './codex/items.js'
 import { ensureCodexModelCatalog } from './codexCatalog.js'
@@ -102,6 +106,8 @@ class CodexEngineAdapter implements EngineAdapter {
   private finalAssistantText = ''
   private deltaText = ''
   private lastError: string | undefined
+  private committedTotalUsage: CodexTokenBucket | null = null
+  private pendingTurnUsage: CodexTokenUsageParsed | null = null
   private closing = false
   private closed = false
   private exitEmitted = false
@@ -114,6 +120,18 @@ class CodexEngineAdapter implements EngineAdapter {
 
     this.mode = options.mode
     this.model = options.runtime.model
+    this.committedTotalUsage =
+      options.resumeId === undefined
+        ? {
+            inputTokens: 0,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            totalTokens: 0,
+          }
+        : null
+    this.pendingTurnUsage = null
     this.secretValues = collectSecretValues(options.runtime.env, [], {
       minLength: SECRET_MIN_LENGTH,
       skipProxyEnv: false,
@@ -132,13 +150,20 @@ class CodexEngineAdapter implements EngineAdapter {
       if (!catalog.ok) throw new Error(this.redact(catalog.message))
     }
 
+    const childEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      CODEX_HOME: options.runtime.configDir,
+      ...options.runtime.env,
+    }
+    if (options.runtime.authMode === 'subscription') {
+      delete childEnv.MAGPIE_API_KEY
+      delete childEnv.OPENAI_API_KEY
+      delete childEnv.CODEX_API_KEY
+    }
+
     const child = spawn(options.runtime.binPath, CODEX_APP_SERVER_ARGS, {
       cwd: options.cwd,
-      env: {
-        ...process.env,
-        CODEX_HOME: options.runtime.configDir,
-        ...options.runtime.env,
-      },
+      env: childEnv,
       stdio: 'pipe',
     })
     this.child = child
@@ -569,6 +594,23 @@ class CodexEngineAdapter implements EngineAdapter {
         if (items !== null) this.queue.push({ type: 'todo', items })
         return
       }
+      case 'thread/tokenUsage/updated': {
+        const parsed = parseCodexTokenUsage(record)
+        if (parsed === null) return
+        this.pendingTurnUsage = parsed
+        const usedTokens = (parsed.last ?? parsed.total)?.totalTokens
+        if (usedTokens !== undefined || parsed.limitTokens !== undefined) {
+          this.queue.push({
+            type: 'usage',
+            context: {
+              usedTokens: usedTokens ?? 0,
+              ...(parsed.limitTokens !== undefined ? { limitTokens: parsed.limitTokens } : {}),
+            },
+            ...(this.model !== undefined ? { model: this.model } : {}),
+          })
+        }
+        return
+      }
       case 'serverRequest/resolved':
         this.onServerRequestResolved(record)
         return
@@ -595,6 +637,34 @@ class CodexEngineAdapter implements EngineAdapter {
         kind: classifyError(message),
         message: this.redact(message),
       })
+    }
+
+    if (this.pendingTurnUsage !== null) {
+      const parsed = this.pendingTurnUsage
+      const turn =
+        this.committedTotalUsage !== null &&
+        parsed.total !== undefined &&
+        parsed.total.totalTokens >= this.committedTotalUsage.totalTokens
+          ? diffCodexTokenBucket(parsed.total, this.committedTotalUsage)
+          : (parsed.last ?? parsed.total)
+      const usedTokens = (parsed.last ?? parsed.total)?.totalTokens
+      const context =
+        usedTokens !== undefined || parsed.limitTokens !== undefined
+          ? {
+              usedTokens: usedTokens ?? 0,
+              ...(parsed.limitTokens !== undefined ? { limitTokens: parsed.limitTokens } : {}),
+            }
+          : undefined
+      if (turn !== undefined && turn.totalTokens > 0) {
+        this.queue.push({
+          type: 'usage',
+          turn,
+          ...(context !== undefined ? { context } : {}),
+          ...(this.model !== undefined ? { model: this.model } : {}),
+        })
+      }
+      if (parsed.total !== undefined) this.committedTotalUsage = parsed.total
+      this.pendingTurnUsage = null
     }
 
     const finalText = this.finalAssistantText.length > 0 ? this.finalAssistantText : this.deltaText

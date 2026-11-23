@@ -501,7 +501,7 @@ function UpdatesPane(props: SettingsWindowProps): ReactNode {
         </div>
       )}
       <p className="muted small" style={{ marginTop: 14 }}>
-        引擎版本在「Agent 配置 › 引擎版本」里统一管理；这里只管 starhive 服务与设备端。
+        引擎版本在「Agent 配置 › 引擎与版本」里统一管理；这里只管 starhive 服务与设备端。
       </p>
     </>
   )

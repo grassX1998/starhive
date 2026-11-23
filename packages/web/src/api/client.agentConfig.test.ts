@@ -64,8 +64,10 @@ describe('Agent 配置 REST 客户端', () => {
     const headers = fake.calls[0]?.init?.headers as Record<string, string>
     expect(headers[FEATURE_HEADER]).toContain('agentConfig.v1')
     expect(headers[FEATURE_HEADER]).toContain('agentConfig.v2')
+    expect(headers[FEATURE_HEADER]).toContain('agentConfig.v3')
     expect(headers[FEATURE_HEADER]).toContain('engines.v1')
     expect(headers[FEATURE_HEADER]).toContain('engines.v2')
+    expect(headers[FEATURE_HEADER]).toContain('usage.v1')
     expect(fake.calls[0]?.init?.credentials).toBe('include')
   })
 
@@ -147,6 +149,83 @@ describe('Agent 配置 REST 客户端', () => {
 
     expect(fake.calls.some(call => call.url === '/api/devices/d-1/engines')).toBe(true)
     expect(fake.calls.some(call => call.url === '/api/devices/d-1/engines/policy')).toBe(true)
+  })
+
+  it('v2 引擎版本检查 / 目标锁定 / 登录探测与用量查询', async () => {
+    const fake = fakeFetch((url, init) => {
+      if (url === '/api/agent-config/engines/check-updates') {
+        return {
+          status: 200,
+          body: {
+            checkedAt: '2026-11-23T12:00:00.000Z',
+            engines: [
+              { engine: 'claude', lockedVersion: '2.1.330', configuredVersion: '2.1.330', latestVersion: '2.1.400' },
+              { engine: 'codex', lockedVersion: '0.162.1', configuredVersion: '0.162.1', latestVersion: '0.162.1' },
+              { engine: 'opencode', lockedVersion: '1.2.15', configuredVersion: '1.2.15', error: 'upstream 503' },
+            ],
+          },
+        }
+      }
+      if (url === '/api/agent-config/engines/versions' && init?.method === 'PUT') {
+        return {
+          status: 200,
+          body: {
+            rev: 6,
+            updatedAt: '2026-11-23T12:01:00.000Z',
+            dispatched: [{ deviceId: 'd-1', engine: 'claude', version: '2.1.400' }],
+            engineVersions: {},
+          },
+        }
+      }
+      if (url === '/api/devices/d-1/engines/probe-auth' && init?.method === 'POST') {
+        return {
+          status: 200,
+          body: {
+            engines: {
+              claude: { status: 'ready', activeVersion: '2.1.330', auth: { loggedIn: true, account: 'user@example.com' } },
+              codex: { status: 'ready', activeVersion: '0.162.1', auth: { loggedIn: false } },
+              opencode: { status: 'ready', activeVersion: '1.2.15' },
+            },
+          },
+        }
+      }
+      if (url.startsWith('/api/usage')) {
+        return {
+          status: 200,
+          body: {
+            generatedAt: '2026-11-23T12:00:00.000Z',
+            range: '7d',
+            totals: {
+              inputTokens: 1000,
+              outputTokens: 500,
+              reasoningTokens: 0,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              totalTokens: 1500,
+              providerCostUsd: 1.25,
+              subscriptionValueUsd: 0.5,
+              chats: 2,
+              turns: 4,
+            },
+            devices: [],
+            byEngine: [],
+            byModel: [],
+          },
+        }
+      }
+      return { status: 404, body: { error: { code: 'NOT_FOUND', message: 'missing' } } }
+    })
+    const client = new ApiClient({ fetchImpl: fake.fetchImpl })
+
+    const checked = await client.checkEngineUpdates()
+    expect(checked.engines[0]?.latestVersion).toBe('2.1.400')
+    const putVer = await client.updateEngineVersions({ targets: { claude: '2.1.400' }, applyOnline: true })
+    expect(putVer.rev).toBe(6)
+    const probed = await client.probeDeviceEngineAuth('d-1')
+    expect(probed.engines.claude.auth?.loggedIn).toBe(true)
+    const usage = await client.getUsage({ range: '7d', deviceId: 'd-1', engine: 'claude', authMode: 'provider' })
+    expect(usage.totals.providerCostUsd).toBe(1.25)
+    expect(fake.calls.some(call => call.url === '/api/usage?range=7d&deviceId=d-1&engine=claude&authMode=provider')).toBe(true)
   })
 
   it('非 JSON 错误体也能给出状态码', async () => {

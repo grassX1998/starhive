@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { type ChatEngine } from '../chat.js'
 import { filePathSchema, nonEmptyStringSchema, safeRelativePathSchema, sha256HexSchema, timestampSchema } from '../common.js'
 import { MAX_AGENT_INLINE_CONTENT_BYTES, MAX_AGENT_SKILL_FILE_BYTES, MAX_CHAT_TEXT_CHARS } from '../constants.js'
-import { engineModelMapSchema } from '../engines.js'
+import { engineLockEntrySchema, engineModelMapSchema, MANAGED_ENGINES, type ManagedEngine } from '../engines.js'
 
 /**
  * Agent 配置中心协议（Phase C W1.1）。
@@ -99,9 +99,20 @@ export const engineUseMapPatchSchema = z
 export type EngineUseMapPatch = z.infer<typeof engineUseMapPatchSchema>
 
 /**
- * chat.v3 / agentConfig.v2：单个可选的模型目录条目（V7）。
- * 只描述展示与可选参数；默认模型仍只由 `defaultModels` 决定。
+ * chat.v3 / agentConfig.v2：单个可选的模型目录条目（V7）；
+ * agentConfig.v3：增加可选百万 Token 单价（USD），用于用量与费用估算。
  */
+export const modelPricingSchema = z
+  .object({
+    inputPer1M: z.number().finite().nonnegative(),
+    outputPer1M: z.number().finite().nonnegative(),
+    cacheReadPer1M: z.number().finite().nonnegative().optional(),
+    cacheWritePer1M: z.number().finite().nonnegative().optional(),
+  })
+  .strict()
+
+export type ModelPricing = z.infer<typeof modelPricingSchema>
+
 export const modelEntrySchema = z
   .object({
     id: nonEmptyStringSchema.max(200),
@@ -110,6 +121,7 @@ export const modelEntrySchema = z
     efforts: z.array(nonEmptyStringSchema.max(64)).max(16).optional(),
     thinking: z.boolean().optional(),
     contextWindow: z.number().int().positive().optional(),
+    pricing: modelPricingSchema.optional(),
   })
   .strict()
 
@@ -125,6 +137,74 @@ export const modelCatalogSchema = z
   .strict()
 
 export type ModelCatalog = z.infer<typeof modelCatalogSchema>
+
+/** agentConfig.v3：统一 Provider 定义；每个 Provider 共用 1 个 Key。 */
+export const providerConfigSchema = z
+  .object({
+    id: nonEmptyStringSchema.max(64).regex(/^[a-z0-9][a-z0-9_-]*$/i, 'invalid provider id'),
+    name: nonEmptyStringSchema.max(128),
+    baseUrl: z.string().url(),
+    anthropicBaseUrl: z.string().url().optional(),
+    openaiBaseUrl: z.string().url().optional(),
+    keySecret: secretRefSchema,
+    models: modelCatalogSchema.optional(),
+  })
+  .strict()
+
+export type ProviderConfig = z.infer<typeof providerConfigSchema>
+
+/** agentConfig.v3：按引擎选择的接入方式（走 Provider vs 官方订阅登录）。 */
+export const ENGINE_AUTH_MODES = ['provider', 'subscription'] as const
+
+export const engineAuthModeSchema = z.enum(ENGINE_AUTH_MODES)
+
+export type EngineAuthMode = z.infer<typeof engineAuthModeSchema>
+
+export const engineAuthConfigSchema = z
+  .object({
+    mode: engineAuthModeSchema,
+    providerId: nonEmptyStringSchema.max(64).optional(),
+    defaultModel: z.string().min(1).max(200).optional(),
+  })
+  .strict()
+
+export type EngineAuthConfig = z.infer<typeof engineAuthConfigSchema>
+
+export const engineAuthMapSchema = z
+  .object({
+    claude: engineAuthConfigSchema.optional(),
+    codex: engineAuthConfigSchema.optional(),
+    opencode: engineAuthConfigSchema.optional(),
+  })
+  .strict()
+
+export type EngineAuthMap = z.infer<typeof engineAuthMapSchema>
+
+/** agentConfig.v3：动态引擎版本锁定清单（按三平台存储 npm 校验条目）。 */
+export const engineVersionTargetSchema = z
+  .object({
+    version: z.string().min(1).max(64),
+    entries: z
+      .object({
+        'linux-x64': engineLockEntrySchema.optional(),
+        'darwin-arm64': engineLockEntrySchema.optional(),
+        'darwin-x64': engineLockEntrySchema.optional(),
+      })
+      .strict(),
+  })
+  .strict()
+
+export type EngineVersionTarget = z.infer<typeof engineVersionTargetSchema>
+
+export const engineVersionTargetMapSchema = z
+  .object({
+    claude: engineVersionTargetSchema.optional(),
+    codex: engineVersionTargetSchema.optional(),
+    opencode: engineVersionTargetSchema.optional(),
+  })
+  .strict()
+
+export type EngineVersionTargetMap = z.infer<typeof engineVersionTargetMapSchema>
 
 const modelServiceObjectSchema = z
   .object({
@@ -289,10 +369,15 @@ export const deviceOverrideSchema = z
 
 export type DeviceOverride = z.infer<typeof deviceOverrideSchema>
 
-/** itemKey：model、instructions 或 `<skill|mcp|agent>:<id>`。 */
+/** itemKey：model、instructions 或 `<skill|mcp|agent|engineAuth>:<id>`。 */
 export const agentConfigItemKeySchema = z
   .string()
-  .regex(/^(model|instructions|(?:skill|mcp|agent):[^:\s]+)$/, 'invalid agent config item key')
+  .regex(/^(model|instructions|(?:skill|mcp|agent|engineAuth):[^:\s]+)$/, 'invalid agent config item key')
+
+const engineAuthOverrideFieldsSchema = engineAuthConfigSchema
+  .partial()
+  .extend({ enabled: z.boolean().optional() })
+  .strict()
 
 /** 设备覆盖只能改默认模型（V7）：models 目录不允许按设备覆盖。 */
 const modelOverrideFieldsSchema = modelServiceObjectSchema.omit({ models: true }).partial().strict()
@@ -334,6 +419,9 @@ export function overrideFieldsSchemaFor(
   if (kind === 'skill') return skillOverrideFieldsSchema as z.ZodType<Record<string, unknown>>
   if (kind === 'mcp') return mcpOverrideFieldsSchema as z.ZodType<Record<string, unknown>>
   if (kind === 'agent') return agentOverrideFieldsSchema as z.ZodType<Record<string, unknown>>
+  if (kind === 'engineAuth') {
+    return engineAuthOverrideFieldsSchema as z.ZodType<Record<string, unknown>>
+  }
   return undefined
 }
 
@@ -390,6 +478,10 @@ const agentConfigObjectSchema = z
     deviceOverrides: deviceOverridesSchema,
     /** engines.v2：系统引擎开关；未协商的 Web GET 时投影掉、PUT 时从磁盘保留（A3）。 */
     systemEngines: systemEnginesConfigSchema.optional(),
+    /** agentConfig.v3：多 Provider 列表、按引擎接入方式与动态版本目标。 */
+    providers: z.array(providerConfigSchema).max(32).optional(),
+    engineAuth: engineAuthMapSchema.optional(),
+    engineVersions: engineVersionTargetMapSchema.optional(),
   })
   .strict()
 
@@ -421,6 +513,109 @@ function validateOverrideFields(
 export const agentConfigSchema = agentConfigObjectSchema.superRefine(validateOverrideFields)
 
 export type AgentConfig = z.infer<typeof agentConfigSchema>
+
+function deriveProviderId(name: string): string {
+  const normalized = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')
+  return normalized.length > 0 ? normalized.slice(0, 64) : 'magpie'
+}
+
+/**
+ * 读取生效的 Provider 列表（向后兼容旧 `config.model`）：
+ * 优先返回 `config.providers`（非空时）；否则若 `model` 已配置（非占位 `'未配置'`），
+ * 自动把 `model` 派生为第 1 个 Provider；空配置返回 `[]`。
+ */
+export function effectiveProvidersOf(
+  config: Pick<AgentConfig, 'model' | 'providers'>,
+): ProviderConfig[] {
+  if (config.providers !== undefined && config.providers.length > 0) {
+    return config.providers
+  }
+  if (config.model.name === '未配置' && Object.keys(config.model.defaultModels).length === 0) {
+    return []
+  }
+  return [
+    {
+      id: deriveProviderId(config.model.name),
+      name: config.model.name,
+      baseUrl: config.model.baseUrl,
+      keySecret: config.model.keySecret,
+      ...(config.model.models !== undefined ? { models: config.model.models } : {}),
+    },
+  ]
+}
+
+/**
+ * 解析每个托管引擎的接入模式（`provider` | `subscription`）：
+ * 优先使用 `config.engineAuth?.[engine]`；缺失时回退为走第 1 个 Provider + `model.defaultModels[engine]`。
+ */
+export function effectiveEngineAuthOf(
+  config: Pick<AgentConfig, 'model' | 'providers' | 'engineAuth'>,
+): Record<ManagedEngine, EngineAuthConfig> {
+  const providers = effectiveProvidersOf(config)
+  const primaryId = providers[0]?.id
+  const result = {} as Record<ManagedEngine, EngineAuthConfig>
+  for (const engine of MANAGED_ENGINES) {
+    const explicit = config.engineAuth?.[engine]
+    if (explicit !== undefined) {
+      result[engine] = {
+        mode: explicit.mode,
+        ...(explicit.mode === 'provider' && (explicit.providerId ?? primaryId) !== undefined
+          ? { providerId: explicit.providerId ?? primaryId }
+          : {}),
+        ...(explicit.defaultModel !== undefined
+          ? { defaultModel: explicit.defaultModel }
+          : explicit.mode === 'provider' && config.model.defaultModels[engine] !== undefined
+            ? { defaultModel: config.model.defaultModels[engine] }
+            : {}),
+      }
+      continue
+    }
+    const defaultModel = config.model.defaultModels[engine]
+    result[engine] = {
+      mode: 'provider',
+      ...(primaryId !== undefined ? { providerId: primaryId } : {}),
+      ...(defaultModel !== undefined ? { defaultModel } : {}),
+    }
+  }
+  return result
+}
+
+/**
+ * 同步回写兼容字段 `config.model`：保持未升级的旧 Broker / 旧 Web 与主 Provider 一致。
+ * `providers` 缺失或为空时原样返回。
+ */
+export function syncLegacyModelFromProviders(config: AgentConfig): AgentConfig {
+  const providers = config.providers
+  if (providers === undefined || providers.length === 0) return config
+  const auth = effectiveEngineAuthOf(config)
+  const preferredProviderId = MANAGED_ENGINES.map(engine => auth[engine]).find(
+    item => item.mode === 'provider' && item.providerId !== undefined,
+  )?.providerId
+  const primary = providers.find(item => item.id === preferredProviderId) ?? providers[0]!
+  const defaultModels: AgentConfig['model']['defaultModels'] = {}
+  for (const engine of MANAGED_ENGINES) {
+    const entry = auth[engine]
+    if (entry.mode === 'provider' && entry.providerId === primary.id && entry.defaultModel !== undefined) {
+      defaultModels[engine] = entry.defaultModel
+    } else if (config.model.defaultModels[engine] !== undefined) {
+      defaultModels[engine] = config.model.defaultModels[engine]
+    }
+  }
+  return {
+    ...config,
+    model: {
+      name: primary.name,
+      baseUrl: primary.baseUrl,
+      keySecret: primary.keySecret,
+      defaultModels,
+      ...(primary.models !== undefined ? { models: primary.models } : {}),
+    },
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 兼容规则（web 提示与 broker 转换共用同一套纯函数）

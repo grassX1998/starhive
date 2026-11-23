@@ -904,4 +904,376 @@
   border-radius: 10px;
   font-size: 12.5px;
 }
+.acv .ed-in.wide {
+  max-width: 1080px;
+}
+
+/* Providers 目录与单价 */
+.acv .prov-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+.acv .prov-model-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.acv .prov-model-row {
+  border: 1px solid var(--line);
+  background: var(--card);
+  border-radius: 9px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.acv .prov-model-row .inp {
+  height: 30px;
+  flex: 0 0 auto;
+}
+.acv .prov-model-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 10px;
+  align-items: end;
+}
+.acv .prov-model-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.acv .prov-model-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+.acv .pricing-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+  gap: 8px 10px;
+  align-items: end;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.acv .pricing-rm {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/* 引擎与版本 v2 */
+.acv .version-card {
+  margin-top: 14px;
+}
+.acv .version-hd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.acv .version-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.acv .ver-engine {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 112px;
+  font-weight: 600;
+  font-size: 13px;
+}
+.acv .ver-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 180px;
+  flex-wrap: wrap;
+}
+.acv .ver-apply {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.acv .ver-inp {
+  width: 120px;
+  height: 26px;
+  font-size: 12px;
+}
+.acv .auth-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+.acv .auth-card {
+  margin-top: 0;
+}
+.acv .auth-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.acv .auth-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.acv .auth-fields-gi {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  background: var(--sub);
+}
+.acv .auth-subrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.acv .auth-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+.acv .auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.acv .auth-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.acv .probe-btn {
+  margin-top: 6px;
+}
+
+/* 用量与费用 */
+.acv .usage-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.acv .usage-hd {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.acv .usage-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.acv .usage-filters .sel {
+  width: auto;
+  min-width: 132px;
+}
+.acv .usage-state {
+  padding: 28px 0;
+  text-align: center;
+  font-size: 12.5px;
+}
+.acv .kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.acv .kpi-card {
+  border: 1px solid var(--line);
+  background: var(--card);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.acv .kpi-card.provider {
+  border-color: var(--annobd);
+}
+.acv .kpi-card.sub {
+  border-color: var(--okbd);
+}
+.acv .kpi-label {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.acv .kpi-val {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.acv .kpi-card.provider .kpi-val {
+  color: var(--anno);
+}
+.acv .kpi-card.sub .kpi-val {
+  color: var(--ok);
+}
+.acv .kpi-sub {
+  font-size: 11px;
+  color: var(--faint);
+  line-height: 1.35;
+}
+.acv .usage-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+}
+.acv .usage-tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.acv .usage-tbl th,
+.acv .usage-tbl td {
+  padding: 9px 12px;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  vertical-align: middle;
+}
+.acv .usage-tbl thead th {
+  border-top: 0;
+  background: var(--sub);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.acv .usage-tbl .num-col {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.acv .usage-tbl .cost-provider {
+  color: var(--anno);
+}
+.acv .usage-tbl .cost-sub {
+  color: var(--ok);
+}
+.acv .usage-tbl .dev-row td {
+  background: var(--sub);
+}
+.acv .usage-tbl .tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12.5px;
+}
+.acv .usage-tbl .caret {
+  color: var(--muted);
+  font-size: 11px;
+  width: 12px;
+}
+.acv .usage-tbl .proj-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-left: 18px;
+}
+.acv .usage-tbl .proj-cell .sub {
+  font-size: 11px;
+  color: var(--faint);
+  font-family: var(--mono);
+}
+.acv .usage-dist {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.acv .dist-card {
+  border: 1px solid var(--line);
+  background: var(--card);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.acv .dist-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.acv .dist-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.acv .dist-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.acv .dist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.acv .dist-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.acv .dist-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--sub);
+  overflow: hidden;
+}
+.acv .dist-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--run);
+}
+.acv .dist-meta {
+  font-size: 11.5px;
+}
+
+@media (max-width: 960px) {
+  .acv .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .acv .usage-dist,
+  .acv .auth-fields,
+  .acv .prov-model-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .acv .pricing-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 

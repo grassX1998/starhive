@@ -419,6 +419,7 @@ describe('system engine runtime (agy, A5)', () => {
       configDir: '',
       configRev: 0,
       env: { https_proxy: 'http://proxy:1' },
+      authMode: 'subscription',
       mcpServers: [],
     })
     expect(system.probes).toBe(1)
@@ -795,5 +796,75 @@ describe('agent config model test', () => {
     expect(result.ok).toBe(false)
     expect(result.kind).toBe('auth')
     expect(JSON.stringify(result)).not.toContain('SENTINEL-KEY')
+  })
+
+  it('支持多 Provider 指定 providerId 测速与官方订阅软链本机凭据', async () => {
+    const seenAuths: string[] = []
+    const base = await serveModel((_path, _body, headers) => {
+      seenAuths.push(String(headers['x-api-key'] ?? ''))
+      return { status: 200, body: '{"id":"msg_alt"}' }
+    })
+    const root = await tempDir()
+    const home = await tempDir()
+    await mkdir(join(home, '.claude'), { recursive: true })
+    await writeFile(join(home, '.claude', '.credentials.json'), '{"claudeAiOauth":{"ok":true}}')
+    await mkdir(join(home, '.codex'), { recursive: true })
+    await writeFile(join(home, '.codex', 'auth.json'), '{"tokens":{"access_token":"tok"}}')
+
+    const config = makeConfig(2, {
+      providers: [
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: 'https://unused.example',
+          keySecret: { secretId: 'magpie-key' },
+        },
+        {
+          id: 'alt',
+          name: 'alt',
+          baseUrl: base,
+          keySecret: { secretId: 'alt-key' },
+          models: { claude: [{ id: 'alt-sonnet' }] },
+        },
+      ],
+      engineAuth: {
+        claude: { mode: 'subscription', defaultModel: 'claude-sonnet-4-6' },
+        codex: { mode: 'subscription' },
+        opencode: { mode: 'provider', providerId: 'alt', defaultModel: 'alt-sonnet' },
+      },
+    })
+    const manager = createAgentConfigManager({
+      root,
+      home,
+      engines: readyEngines(),
+      requestBlob: blobGetterFrom(new Map()).getter,
+      logger: silentLogger,
+    })
+    await manager.apply({
+      deliveryId: 'd-multi',
+      config,
+      secrets: { 'magpie-key': 'KEY-1', 'alt-key': 'KEY-ALT' },
+    })
+
+    const altTest = await manager.modelTest('alt')
+    expect(altTest.ok).toBe(true)
+    expect(seenAuths).toEqual(['KEY-ALT'])
+
+    // Claude / Codex 订阅模式：无需 provider 密钥也可 resolve，并软链本机凭据
+    const claudeRuntime = await manager.resolve('claude')
+    expect('unavailable' in claudeRuntime).toBe(false)
+    if (!('unavailable' in claudeRuntime)) {
+      expect(claudeRuntime.authMode).toBe('subscription')
+      const credsContent = await readFile(join(claudeRuntime.configDir, '.credentials.json'), 'utf8')
+      expect(credsContent).toContain('claudeAiOauth')
+    }
+
+    const codexRuntime = await manager.resolve('codex')
+    expect('unavailable' in codexRuntime).toBe(false)
+    if (!('unavailable' in codexRuntime)) {
+      expect(codexRuntime.authMode).toBe('subscription')
+      const authContent = await readFile(join(codexRuntime.configDir, 'auth.json'), 'utf8')
+      expect(authContent).toContain('access_token')
+    }
   })
 })

@@ -1,10 +1,12 @@
 import type { RawData, WebSocket } from 'ws'
 
 import {
+  hasAgentConfigV3,
   hasEnginesV2,
   isChatApproveV3Body,
   isChatSendV3Body,
   isChatV3OnlyOp,
+  projectEngineStatusMapWithoutAuth,
   projectEngineStatusMapWithoutSystemEngines,
   type BrokerEvtBody,
   type BrokerFeature,
@@ -52,6 +54,11 @@ export interface BrokerHubDeps {
     body: BrokerEvtBody<'agentConfig.applied'>,
     gen: number,
   ) => void
+  /** broker 上报 Token 用量明细（usage.report）。 */
+  onUsageReport?: (
+    deviceId: string,
+    body: BrokerReqBody<'usage.report'>,
+  ) => Promise<BrokerResBody<'usage.report'>> | BrokerResBody<'usage.report'>
   /** broker 拉取配置引用的 blob（agentConfig.blobGet）。 */
   onAgentConfigBlobGet?: (
     deviceId: string,
@@ -124,19 +131,25 @@ export function featureForBrokerOp(op: string, body?: unknown): BrokerFeature | 
   if (op === 'chat.approve' && body !== undefined && isChatApproveV3Body(body)) return 'chat.v3'
   if (op.startsWith('agentConfig.')) return 'agentConfig.v1'
   if (op.startsWith('engines.')) return 'engines.v1'
+  if (op === 'usage.report') return 'usage.v1'
   return undefined
 }
 
 /**
- * 只有协商了 engines.v2 的 broker 才可能上报系统引擎 agy；未协商时即便收到也剥掉
- * （gateway 只按请求头协商结果使用新形状，B1/A4）。
+ * 只有协商了 engines.v2 的 broker 才可能上报系统引擎 agy；未协商 agentConfig.v3 时剥掉 auth 字段。
  */
 export function enginesForConnection<T extends EngineStatusMap | undefined>(
   conn: { features: ReadonlySet<string> },
   engines: T,
 ): T {
-  if (engines === undefined || hasEnginesV2(conn.features)) return engines
-  return projectEngineStatusMapWithoutSystemEngines(engines) as T
+  if (engines === undefined) return engines
+  let projected: EngineStatusMap = hasEnginesV2(conn.features)
+    ? engines
+    : projectEngineStatusMapWithoutSystemEngines(engines)
+  if (!hasAgentConfigV3(conn.features)) {
+    projected = projectEngineStatusMapWithoutAuth(projected)
+  }
+  return projected as T
 }
 
 export function rawDataToBytes(data: RawData): Uint8Array {

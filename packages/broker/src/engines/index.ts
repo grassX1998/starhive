@@ -4,6 +4,10 @@ export {
   isExecutable,
 } from './installer.js'
 export {
+  probeAllLocalEngineAuth,
+  probeLocalEngineAuth,
+} from './auth.js'
+export {
   createSystemEngineProbe,
   parseProxyEnv,
   parseVersion,

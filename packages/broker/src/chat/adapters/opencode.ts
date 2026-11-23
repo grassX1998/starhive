@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -29,6 +29,7 @@ import type {
 import { collectSecretValues } from './shared/redactor.js'
 import { OpencodeEventRouter } from './opencode/events.js'
 import {
+  buildOpencodeModelRef,
   dataArrayOf,
   delay,
   findFreePort,
@@ -38,6 +39,7 @@ import {
   numberField,
   previewOf,
   stringField,
+  syncOpencodeSubscriptionAuth,
   type OpencodeModelRef,
 } from './opencode/helpers.js'
 import { OpencodeHttpClient, type OpencodeHttpResponse } from './opencode/httpClient.js'
@@ -512,17 +514,12 @@ class OpencodeEngineAdapter implements EngineAdapter {
     if (this.closing) throw new Error('opencode adapter is closed')
     const sessionId = this.sessionId
     if (sessionId === null) throw new Error('opencode session is not started')
-    // 当前所有模型都经 magpie 目录下发；id 即模型别名（可能含 `/`）。
-    const model: OpencodeModelRef = {
-      id: req.model,
-      providerID: 'magpie',
-      ...(req.variant !== undefined ? { variant: req.variant } : {}),
-    }
+    const model = buildOpencodeModelRef(req.model, req.variant, this.runtime)
     const response = await this.http
       .request('POST', `/api/session/${encodeURIComponent(sessionId)}/model`, {
         model: {
           id: model.id,
-          providerID: model.providerID,
+          ...(model.providerID !== undefined ? { providerID: model.providerID } : {}),
           ...(model.variant !== undefined ? { variant: model.variant } : {}),
         },
       })
@@ -639,15 +636,34 @@ class OpencodeEngineAdapter implements EngineAdapter {
     const runtime = options.runtime
     const tempDir = this.tempDir as string
     const storageDir = this.familyDir ?? tempDir
+    const hostHome = process.env.HOME ?? homedir()
+    const hostDataHome = process.env.XDG_DATA_HOME ?? join(hostHome, '.local', 'share')
+    const dataDir = join(storageDir, 'data')
+    await syncOpencodeSubscriptionAuth(dataDir, hostDataHome, runtime.authMode === 'subscription')
+    const proxyEnv: Record<string, string> = {}
+    if (runtime.authMode === 'subscription') {
+      for (const name of [
+        'HTTP_PROXY',
+        'HTTPS_PROXY',
+        'ALL_PROXY',
+        'http_proxy',
+        'https_proxy',
+        'all_proxy',
+      ]) {
+        const value = process.env[name]
+        if (value !== undefined && value.length > 0) proxyEnv[name] = value
+      }
+    }
     const env: NodeJS.ProcessEnv = {
       PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
       ...(process.env.LANG !== undefined ? { LANG: process.env.LANG } : {}),
       ...(process.env.SHELL !== undefined ? { SHELL: process.env.SHELL } : {}),
+      ...proxyEnv,
       ...runtime.env,
       HOME: join(tempDir, 'home'),
       TMPDIR: join(tempDir, 'tmp'),
       XDG_CONFIG_HOME: join(storageDir, 'config'),
-      XDG_DATA_HOME: join(storageDir, 'data'),
+      XDG_DATA_HOME: dataDir,
       XDG_STATE_HOME: join(storageDir, 'state'),
       XDG_CACHE_HOME: join(storageDir, 'cache'),
       OPENCODE_CONFIG_DIR: runtime.configDir,
@@ -661,8 +677,8 @@ class OpencodeEngineAdapter implements EngineAdapter {
       OPENCODE_DISABLE_MODELS_FETCH: '1',
       OPENCODE_DISABLE_AUTOUPDATE: '1',
       OPENCODE_DISABLE_FILEWATCHER: '1',
-      NO_PROXY: '*',
-      no_proxy: '*',
+      NO_PROXY: runtime.authMode === 'subscription' ? '127.0.0.1,localhost' : '*',
+      no_proxy: runtime.authMode === 'subscription' ? '127.0.0.1,localhost' : '*',
     }
 
     const child = spawn(
@@ -747,12 +763,19 @@ class OpencodeEngineAdapter implements EngineAdapter {
 
   private async createSession(): Promise<string> {
     const runtime = this.runtime as EngineRuntime
+    const initialModel =
+      runtime.model !== undefined ? buildOpencodeModelRef(runtime.model, undefined, runtime) : null
     const response = await this.http.request('POST', '/api/session', {
       title: 'starhive',
       location: { directory: this.cwd },
       agent: this.mode,
-      ...(runtime.model !== undefined
-        ? { model: { id: runtime.model, providerID: 'magpie' } }
+      ...(initialModel !== null
+        ? {
+            model: {
+              id: initialModel.id,
+              ...(initialModel.providerID !== undefined ? { providerID: initialModel.providerID } : {}),
+            },
+          }
         : {}),
     })
     if (response.status === 401 || response.status === 403) {

@@ -58,6 +58,7 @@ import {
 import { handleAgentConfigRoutes } from './http/routes/agentConfig.js'
 import { handleDeviceRoutes } from './http/routes/devices.js'
 import { handleReleasesAndConfigRoutes } from './http/routes/releases.js'
+import { handleUsageRoutes } from './http/routes/usage.js'
 import { serveStatic } from './http/static.js'
 import {
   buildInstallScript,
@@ -77,6 +78,7 @@ import type { NetService } from './net.js'
 import type { Store } from './store.js'
 import type { TlsInfo, TlsMaterial } from './tls.js'
 import type { UiHub } from './uiHub.js'
+import type { UsageService } from './usageService.js'
 import { asProtocolError, type Clock, type Logger } from './types.js'
 
 export interface HttpServerDeps {
@@ -89,6 +91,7 @@ export interface HttpServerDeps {
   releases: ReleasesHub
   agentConfig: AgentConfigService
   engines: EngineService
+  usage?: UsageService
   isMaintenance: () => boolean
   /** 当前运行版本（launcher current 版本 / 构建注入 / 包版本）。 */
   getGatewayVersion: () => string
@@ -480,6 +483,7 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
 
     if (await handleDeviceRoutes(req, res, url, method, deps)) return
     if (await handleAgentConfigRoutes(req, res, pathname, method, deps)) return
+    if (deps.usage !== undefined && handleUsageRoutes(req, res, url, method, { auth: deps.auth, usage: deps.usage })) return
     if (await handleReleasesAndConfigRoutes(req, res, url, method, deps)) return
 
     throw new HttpError(404, 'NOT_FOUND', `unknown API route: ${method} ${pathname}`)

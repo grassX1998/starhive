@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, readdir, readlink, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { dirname, join, resolve as resolvePath } from 'node:path'
@@ -9,6 +9,8 @@ import {
   MAX_AGENT_BLOB_CHUNK_BYTES,
   buildImportScanResponse,
   collectSecretRefs,
+  effectiveEngineAuthOf,
+  effectiveProvidersOf,
   isSystemEngine,
   isSystemEngineEnabled,
   resolveAgyMcpServers,
@@ -39,6 +41,7 @@ import {
   buildEngineEnv,
   renderEngine,
   renderSystemInstructions,
+  resolveEngineProvider,
   type RenderedEngine,
 } from './render.js'
 import { scanLocalConfigs } from './scan.js'
@@ -86,7 +89,7 @@ export interface AgentConfigManager extends AgentRuntimeProvider {
   apply(body: AgentConfigApplyBody): Promise<AgentConfigAppliedBody>
   scan(): Promise<ImportScan>
   scanBlobGet(body: AgentConfigScanBlobGetBody): Promise<BlobChunk>
-  modelTest(): Promise<AgentConfigModelTestResponse>
+  modelTest(providerId?: string): Promise<AgentConfigModelTestResponse>
   currentRev(): number | null
   /** 当前 rev 下某引擎的隔离配置目录（尚未下发配置时按 rev 构造）。 */
   configDirFor(rev: number, engine: ManagedEngine): string
@@ -296,7 +299,10 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
           { config, blobs, secrets: secretValue, configDir: engineDir(rev, engine) },
           engine,
         )
-        await writeRenderedFiles(join(tmpDir, engine), result)
+        const targetDir = join(tmpDir, engine)
+        await writeRenderedFiles(targetDir, result)
+        const resolved = resolveEngineProvider(config, engine)
+        await syncSubscriptionSymlinks(engine, resolved.mode, targetDir, home)
       }
       const systemInstructions = renderSystemInstructions(config, blobs)
       if (systemInstructions.length > 0) {
@@ -439,6 +445,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       configDir: '',
       configRev: rev,
       env: { ...proxy, ...env },
+      authMode: 'subscription',
       mcpServers,
       ...(instructions.length > 0 ? { instructions } : {}),
     }
@@ -479,24 +486,95 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     if (!config.engines[engine].enabled) {
       return { unavailable: { reason: 'no-config', message: `${label} 已被 Agent 配置停用` } }
     }
-    if (config.model === null) {
-      return { unavailable: { reason: 'no-config', message: '未配置模型服务' } }
+    const resolvedProvider = resolveEngineProvider(config, engine)
+    if (resolvedProvider.mode === 'provider') {
+      if (resolvedProvider.provider === undefined) {
+        return { unavailable: { reason: 'no-config', message: '未配置模型服务' } }
+      }
+      const key = secrets.get(resolvedProvider.provider.keySecret.secretId)
+      if (key === undefined) {
+        return { unavailable: { reason: 'missing-secret', message: '缺少模型服务密钥' } }
+      }
     }
-    const key = secrets.get(config.model.keySecret.secretId)
-    if (key === undefined) {
-      return { unavailable: { reason: 'missing-secret', message: '缺少模型服务密钥' } }
-    }
+    const targetDir = engineDir(currentRev, engine)
+    await syncSubscriptionSymlinks(engine, resolvedProvider.mode, targetDir, home)
     const base = buildEngineEnv(config, engine, secretValue)
-    const models = config.model.models?.[engine]
+    const models =
+      resolvedProvider.mode === 'provider'
+        ? (resolvedProvider.provider?.models?.[engine] ?? config.model?.models?.[engine])
+        : undefined
     return {
       engine,
       version: installed.version,
       binPath: installed.binPath,
-      configDir: engineDir(currentRev, engine),
+      configDir: targetDir,
       configRev: currentRev,
       env: base.env,
+      authMode: resolvedProvider.mode,
+      ...(resolvedProvider.mode === 'provider' && resolvedProvider.providerId !== undefined
+        ? { providerId: resolvedProvider.providerId }
+        : {}),
       ...(base.model !== undefined ? { model: base.model } : {}),
       ...(models !== undefined ? { models } : {}),
+    }
+  }
+
+  async function ensureHostSymlink(hostFile: string, linkPath: string): Promise<void> {
+    const isFile = await stat(hostFile).then(
+      stats => stats.isFile(),
+      () => false,
+    )
+    if (!isFile) return
+    try {
+      const existing = await lstat(linkPath)
+      if (existing.isSymbolicLink()) {
+        const currentTarget = await readlink(linkPath)
+        if (currentTarget === hostFile) return
+        await unlink(linkPath)
+      } else {
+        return
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    await mkdir(dirname(linkPath), { recursive: true, mode: 0o700 })
+    await symlink(hostFile, linkPath)
+  }
+
+  async function removeSymlinkIfPresent(linkPath: string): Promise<void> {
+    try {
+      const existing = await lstat(linkPath)
+      if (existing.isSymbolicLink()) await unlink(linkPath)
+    } catch {
+      // ignore missing path
+    }
+  }
+
+  async function syncSubscriptionSymlinks(
+    engine: ManagedEngine,
+    mode: 'provider' | 'subscription',
+    targetDir: string,
+    userHome: string | undefined,
+  ): Promise<void> {
+    if (engine === 'claude') {
+      const credsLink = join(targetDir, '.credentials.json')
+      const stateLink = join(targetDir, '.claude.json')
+      if (mode === 'subscription' && userHome !== undefined) {
+        await ensureHostSymlink(join(userHome, '.claude', '.credentials.json'), credsLink)
+        await ensureHostSymlink(join(userHome, '.claude.json'), stateLink)
+      } else {
+        await removeSymlinkIfPresent(credsLink)
+        await removeSymlinkIfPresent(stateLink)
+      }
+      return
+    }
+    if (engine === 'codex') {
+      const authLink = join(targetDir, 'auth.json')
+      if (mode === 'subscription' && userHome !== undefined) {
+        await ensureHostSymlink(join(userHome, '.codex', 'auth.json'), authLink)
+      } else {
+        await removeSymlinkIfPresent(authLink)
+      }
     }
   }
 
@@ -545,24 +623,59 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     }
   }
 
-  async function modelTest(): Promise<AgentConfigModelTestResponse> {
+  async function modelTest(providerId?: string): Promise<AgentConfigModelTestResponse> {
     await load()
     const config = currentConfig
-    if (config === null || config.model === null) {
+    if (config === null) {
       return { ok: false, kind: 'internal', message: '未配置模型服务' }
     }
-    const key = secrets.get(config.model.keySecret.secretId)
+    const resolveInput = {
+      model: config.model ?? {
+        name: '未配置',
+        baseUrl: 'https://unused.invalid',
+        keySecret: { secretId: 'unused' },
+        defaultModels: {},
+      },
+      ...(config.providers !== undefined ? { providers: config.providers } : {}),
+      ...(config.engineAuth !== undefined ? { engineAuth: config.engineAuth } : {}),
+    }
+    const providers = effectiveProvidersOf(resolveInput)
+    const targetProvider =
+      providerId !== undefined
+        ? providers.find(item => item.id === providerId)
+        : providers[0]
+    if (targetProvider === undefined) {
+      return {
+        ok: false,
+        kind: 'internal',
+        message: providerId !== undefined ? `Provider ${providerId} 未配置` : '未配置模型服务',
+      }
+    }
+    const key = secrets.get(targetProvider.keySecret.secretId)
     if (key === undefined) {
       return { ok: false, kind: 'auth', message: '缺少模型服务密钥' }
     }
+    const authMap = effectiveEngineAuthOf(resolveInput)
+    const authDefault = MANAGED_ENGINES.map(engine => authMap[engine]).find(
+      item =>
+        item.mode === 'provider' &&
+        item.providerId === targetProvider.id &&
+        item.defaultModel !== undefined,
+    )?.defaultModel
+    const catalogDefault =
+      targetProvider.models?.claude?.[0]?.id ??
+      targetProvider.models?.codex?.[0]?.id ??
+      targetProvider.models?.opencode?.[0]?.id
     const model =
-      config.model.defaultModels.claude ??
-      config.model.defaultModels.codex ??
-      config.model.defaultModels.opencode
+      authDefault ??
+      catalogDefault ??
+      config.model?.defaultModels.claude ??
+      config.model?.defaultModels.codex ??
+      config.model?.defaultModels.opencode
     if (model === undefined) {
       return { ok: false, kind: 'internal', message: '未配置默认模型' }
     }
-    const url = `${config.model.baseUrl.replace(/\/+$/, '')}/v1/messages`
+    const url = `${targetProvider.baseUrl.replace(/\/+$/, '')}/v1/messages`
     const body = JSON.stringify({
       model,
       max_tokens: 1,
