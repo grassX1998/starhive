@@ -76,6 +76,8 @@ export interface AgentConfigManagerOptions {
   requestBlob: BlobGetter
   /** 系统引擎（agy）探测：路径/版本与代理变量（A1/A2）；缺省时系统引擎一律 not-installed。 */
   system?: Pick<SystemEngineProbe, 'probe' | 'proxyEnv'>
+  /** 返回仍被未关闭对话引用的 configRev 集合；GC 不会删除这些 rev（跨 broker 重启生效）。 */
+  pinnedRevs?: () => Promise<Iterable<number>> | Iterable<number>
   logger?: Logger
   /** 扫描结果与 scan blob 的有效期，默认 10 分钟。 */
   scanTtlMs?: number
@@ -249,6 +251,17 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
       throw error
     }
+    const pinned = new Set<number>()
+    if (options.pinnedRevs !== undefined) {
+      try {
+        for (const rev of await options.pinnedRevs()) {
+          if (Number.isSafeInteger(rev) && rev > 0) pinned.add(rev)
+        }
+      } catch (error) {
+        logger.warn(`agent config gc skipped: cannot read pinned revs: ${describeError(error)}`)
+        return
+      }
+    }
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
       if (!REV_PATTERN.test(entry.name)) {
@@ -258,7 +271,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
         continue
       }
       const rev = Number.parseInt(entry.name, 10)
-      if (rev === currentRev || (retained.get(rev) ?? 0) > 0) continue
+      if (rev === currentRev || (retained.get(rev) ?? 0) > 0 || pinned.has(rev)) continue
       await rm(join(stateDir, entry.name), { recursive: true, force: true })
     }
   }
@@ -389,7 +402,8 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
   /**
    * 系统引擎运行时（A5）：系统探测（非 ready → not-installed）→ 配置可选（无配置 configRev=0，
    * MCP 与指令为空）→ `systemEngines.agy.enabled`（false → no-config「已被 Agent 配置停用」）
-   * → 不检查模型服务与密钥。MCP 与指令取对话绑定的 rev（`pin.configRev`），不取最新配置。
+   * → 不检查模型服务与密钥。MCP 与指令优先取对话绑定的 rev（`pin.configRev`）；若旧 rev 目录已丢失，
+   * 告警并平滑回落到当前配置（无当前配置则回落为空配置），避免旧会话无法恢复。
    */
   async function resolveSystemRuntime(
     engine: SystemEngine,
@@ -415,12 +429,19 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     const pinned = pin?.configRev
     if (pinned !== undefined && pinned > 0 && pinned !== currentRev) {
       config = await readRevConfig(pinned)
-      if (config === null) {
-        return {
-          unavailable: { reason: 'no-config', message: `对话绑定的 Agent 配置 rev ${pinned} 已不可恢复` },
-        }
+      if (config !== null) {
+        rev = pinned
+      } else if (currentRev !== null && currentConfig !== null) {
+        logger.warn(
+          `pinned agent config rev ${pinned} missing for ${engine}; falling back to current rev ${currentRev}`,
+        )
+        rev = currentRev
+        config = currentConfig
+      } else {
+        logger.warn(
+          `pinned agent config rev ${pinned} missing for ${engine}; falling back to empty config`,
+        )
       }
-      rev = pinned
     } else if (currentRev !== null && currentConfig !== null) {
       rev = currentRev
       config = currentConfig

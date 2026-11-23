@@ -274,20 +274,27 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     }
   }
 
-  /** 首次解析到可用运行时后，把配置 rev/引擎版本与鉴权来源绑定到该对话。 */
+  /** 首次解析到可用运行时后，把配置 rev/引擎版本与鉴权来源绑定到该对话；系统引擎旧 rev 丢失回落时同步更新 configRev。 */
   async function bindRuntimeMeta(
     meta: ChatMeta,
     result: ChatRuntime['runtime'],
   ): Promise<void> {
     if (result === null || 'unavailable' in result) return
-    const needsRev = meta.configRev === 0
+    const needsInitialBind = meta.configRev === 0
+    const needsFallbackRebind =
+      isSystemEngine(meta.engine) &&
+      meta.configRev > 0 &&
+      result.configRev > 0 &&
+      meta.configRev !== result.configRev
     const needsAuth =
       meta.authMode === undefined &&
       result.authMode !== undefined
-    if (!needsRev && !needsAuth) return
-    if (needsRev) {
+    if (!needsInitialBind && !needsFallbackRebind && !needsAuth) return
+    if (needsInitialBind) {
       meta.configRev = result.configRev
       meta.engineVersion = result.version
+    } else if (needsFallbackRebind) {
+      meta.configRev = result.configRev
     }
     if (result.authMode !== undefined) {
       meta.authMode = result.authMode

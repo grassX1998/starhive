@@ -13,6 +13,7 @@ import {
 
 import { createAgentConfigManager, type AgentConfigManager } from '../agentConfig/index.js'
 import { createTmuxAgentHostLauncher } from '../chat/launcher.js'
+import { listChatMetas } from '../chat/log.js'
 import { createChatManager, type ChatManager } from '../chat/manager.js'
 import {
   createEngineManager,
@@ -190,6 +191,16 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           home,
           engines,
           ...(systemEngines !== null ? { system: systemEngines } : {}),
+          pinnedRevs: async () => {
+            const metas = await listChatMetas(root)
+            const revs = new Set<number>()
+            for (const meta of metas) {
+              if (meta.closedAt === undefined && meta.configRev > 0) {
+                revs.add(meta.configRev)
+              }
+            }
+            return revs
+          },
           requestBlob: (sha256, offset, length) =>
             params.request('agentConfig.blobGet', { sha256, offset, length }),
           logger,
