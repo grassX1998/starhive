@@ -1,0 +1,170 @@
+import {
+  CHAT_ENGINE_MODES,
+  type ChatEngine,
+  type ChatMode,
+  type DeviceSummary,
+  type SessionInfo,
+} from '@starhive/protocol'
+
+import type { UiConnection } from '../../conn/UiConnection'
+import { CHAT_UI, sessionKindAvailable } from '../../copy'
+import type { ChatItem, ChatState } from '../../state/chatStore'
+import type { ShellIdentity } from '../../state/projects'
+
+/** 新建对话的托管引擎（由 starhive 安装，缺失时去「引擎版本」处理）。 */
+export const MANAGED_CHAT_ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
+/** 对话列内支持的终端模式引擎顺序。 */
+export const CHAT_TERMINAL_KINDS: readonly ChatEngine[] = ['claude', 'opencode', 'agy', 'codex']
+/** 最近访问的对话状态内存缓存上限（同连接切换对话秒开，仅增量订阅）。 */
+const MAX_CACHED_CHAT_STATES = 12
+const LAST_ENGINE_KEY = 'starhive.chat.lastEngine'
+const READ_SEQ_KEY_PREFIX = 'starhive.chat.readSeq.'
+/** 子会话下钻：父工具卡仍在运行时重新拉取子会话历史的间隔。 */
+export const CHILD_LIVE_REFRESH_MS = 3_000
+/** 子会话历史最多跟随的页数（每页由引擎决定，Claude/OpenCode 为 50 条）。 */
+const CHILD_HISTORY_MAX_PAGES = 20
+
+interface CachedChatEntry {
+  connection: UiConnection
+  state: ChatState
+}
+
+const chatStateCache = new Map<string, CachedChatEntry>()
+
+function chatCacheKey(deviceId: string, chatId: string): string {
+  return `${deviceId}\u0000${chatId}`
+}
+
+export function readCachedChatState(
+  connection: UiConnection | null,
+  deviceId: string,
+  chatId: string,
+  engine: ChatEngine,
+): ChatState | undefined {
+  if (connection === null) return undefined
+  const key = chatCacheKey(deviceId, chatId)
+  const entry = chatStateCache.get(key)
+  if (entry === undefined || entry.connection !== connection || entry.state.engine !== engine) {
+    return undefined
+  }
+  chatStateCache.delete(key)
+  chatStateCache.set(key, entry)
+  return entry.state
+}
+
+export function writeCachedChatState(connection: UiConnection | null, state: ChatState): void {
+  if (connection === null || state.lastSeq <= 0) return
+  const key = chatCacheKey(state.deviceId, state.chatId)
+  chatStateCache.delete(key)
+  chatStateCache.set(key, { connection, state })
+  if (chatStateCache.size > MAX_CACHED_CHAT_STATES) {
+    const oldest = chatStateCache.keys().next().value
+    if (oldest !== undefined) chatStateCache.delete(oldest)
+  }
+}
+
+export function sameShellIdentity(session: SessionInfo, identity: ShellIdentity): boolean {
+  return session.name === identity.name && session.createdAt === identity.createdAt
+}
+
+/**
+ * 新建对话可列出的引擎：系统引擎 agy 只在设备上报了 `engines.agy` 时出现（A4）。
+ */
+export function pickerEngines(device: DeviceSummary | undefined): readonly ChatEngine[] {
+  return device?.engines?.agy === undefined
+    ? MANAGED_CHAT_ENGINES
+    : [...MANAGED_CHAT_ENGINES, 'agy']
+}
+
+/** 拉取子会话历史（跟随 nextCursor 分页）并映射为只读消息项。 */
+export async function loadChildItems(
+  connection: UiConnection,
+  deviceId: string,
+  chatId: string,
+  childRef: string,
+): Promise<ChatItem[]> {
+  const items: ChatItem[] = []
+  let cursor: string | undefined
+  for (let page = 0; page < CHILD_HISTORY_MAX_PAGES; page += 1) {
+    const result = await connection.chatChildHistory(deviceId, chatId, {
+      childRef,
+      ...(cursor === undefined ? {} : { cursor }),
+    })
+    for (const msg of result.messages) {
+      const idx = items.length
+      items.push(
+        msg.role === 'user'
+          ? { kind: 'user', id: msg.id || `cuser-${idx}`, text: msg.text, at: msg.at }
+          : { kind: 'assistant', id: msg.id || `casst-${idx}`, text: msg.text, draft: false },
+      )
+    }
+    cursor = result.nextCursor
+    if (cursor === undefined) break
+  }
+  return items
+}
+
+export function readChatSeenSeq(chatId: string): number {
+  try {
+    const raw = window.localStorage.getItem(`${READ_SEQ_KEY_PREFIX}${chatId}`)
+    if (raw === null) return 0
+    const parsed = Number.parseInt(raw, 10)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+  } catch {
+    return 0
+  }
+}
+
+export function writeChatSeenSeq(chatId: string, seq: number): void {
+  if (seq <= 0) return
+  try {
+    const prev = readChatSeenSeq(chatId)
+    if (seq > prev) {
+      window.localStorage.setItem(`${READ_SEQ_KEY_PREFIX}${chatId}`, String(seq))
+    }
+  } catch {
+    // 忽略。
+  }
+}
+
+export type EngineState = 'ready' | 'installing' | 'failed' | 'missing'
+
+export function engineState(device: DeviceSummary | undefined, engine: ChatEngine): EngineState {
+  const status = device?.engines?.[engine]
+  if (status !== undefined) return status.status
+  if (engine === 'agy') return 'missing'
+  return sessionKindAvailable(device, engine) ? 'ready' : 'missing'
+}
+
+export function engineStateHint(state: EngineState, engine: ChatEngine): string | undefined {
+  if (state === 'ready') return undefined
+  if (engine === 'agy') return CHAT_UI.systemEngineMissing
+  if (state === 'installing') return CHAT_UI.engineInstalling
+  if (state === 'failed') return CHAT_UI.engineFailed
+  return CHAT_UI.engineMissing
+}
+
+export function readLastEngine(): ChatEngine {
+  try {
+    const value = window.localStorage.getItem(LAST_ENGINE_KEY)
+    if (value === 'claude' || value === 'codex' || value === 'opencode' || value === 'agy') {
+      return value
+    }
+  } catch {
+    // 隐私模式下 localStorage 可能不可用。
+  }
+  return 'claude'
+}
+
+export function writeLastEngine(engine: ChatEngine): void {
+  try {
+    window.localStorage.setItem(LAST_ENGINE_KEY, engine)
+  } catch {
+    // 忽略。
+  }
+}
+
+/** 供外部（编辑器引用）使用的会话模式集合；与 protocol 的引擎模式保持同一来源。 */
+export function modesForEngine(engine: ChatEngine): readonly ChatMode[] {
+  return CHAT_ENGINE_MODES[engine].modes
+}

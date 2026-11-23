@@ -1,212 +1,30 @@
 import { hasImageAttachment } from '@starhive/protocol'
 import type {
   ChatApprovalDecision,
-  ChatAttachment,
-  ChatBlobRef,
-  ChatEngine,
-  ChatErrorKind,
-  ChatMessageAction,
-  ChatMode,
-  ChatModelState,
-  ChatQueueItem,
   ChatQuestionRequestEvent,
-  ChatQuestionStatus,
-  ChatRevertState,
   ChatSnapshotEventV3,
   ChatStreamEvent,
-  ChatSummary,
-  ChatTodoState,
-  ChatToolDetail,
-  ChatToolStatus,
-  ChatTurnReason,
-  ChatTurnState,
-  ChatUsageState,
 } from '@starhive/protocol'
 
 import { CHAT_UI } from '../copy'
+import { coalesceStreamEvents } from './chat/coalesce'
+import type {
+  ChatAction,
+  ChatAnsweredItem,
+  ChatApprovalRequest,
+  ChatApprovalState,
+  ChatCompactionItem,
+  ChatInit,
+  ChatItem,
+  ChatNoticeItem,
+  ChatQuestionState,
+  ChatState,
+  ChatToolItem,
+  ChatUserItem,
+} from './chat/types'
 
-type ChatApprovalRequest = Extract<ChatStreamEvent, { type: 'approval_req' }>
-
-/**
- * 单个对话的折叠状态（Phase C W2）。
- *
- * `chat.event` 由 UiConnection 按订阅屏障排序后送入；这里仍然按 seq 去重，
- * 因此重复/旧帧不会改变已渲染的内容。状态是纯数据，组件与测试共用。
- */
-
-export type ChatApprovalState = {
-  request: ChatApprovalRequest
-  status: 'pending' | 'decided' | 'expired'
-  decision?: ChatApprovalDecision
-  by?: 'user' | 'host'
-  /** chat.v3：结果说明（如提案底稿变化时 host 写的「文件已变化」）。 */
-  note?: string
-}
-
-/** chat.v3 问题请求：已回答/取消后仍保留摘要，便于消息流展示记录。 */
-export type ChatQuestionState = {
-  request: ChatQuestionRequestEvent
-  status: 'pending' | ChatQuestionStatus
-  summary?: string
-}
-
-export type ChatUserItem = {
-  kind: 'user'
-  id: string
-  text: string
-  at?: string
-  attachments?: ChatAttachment[]
-  /** chat.v3：本地发送时生成的 UUID；host 回显同一条消息时原样带回。 */
-  clientMessageId?: string
-  /** chat.v3 第三批：该条用户消息当前允许执行的锚点动作。 */
-  actions?: ChatMessageAction[]
-  /** 本地先渲染的用户消息；收到同文事件后转为最终态。 */
-  optimistic?: boolean
-}
-
-export type ChatAssistantItem = {
-  kind: 'assistant'
-  id: string
-  text: string
-  /** 仍在流式累积（text_delta）时为 true；最终 message 事件后为 false。 */
-  draft: boolean
-}
-
-export type ChatReasoningItem = {
-  kind: 'reasoning'
-  id: string
-  text: string
-  draft: boolean
-  /** chat.v3：同一思考块内的增量共用一个 blockId。 */
-  blockId?: string
-  /** chat.v3 reasoning_end.durationMs；没有事件时由前端估算。 */
-  durationMs?: number
-}
-
-export type ChatToolItem = {
-  kind: 'tool'
-  id: string
-  /** 引擎侧工具调用 id（同一次调用的 started/succeeded 等更新合并到同一张卡片）。 */
-  toolId: string
-  name: string
-  status: ChatToolStatus
-  summary: string
-  input?: string
-  output?: string
-  /** chat.v3：工具类别（shell/edit/read/search/web/task 等）。 */
-  toolKind?: string
-  /** chat.v3：子代理 / 嵌套工具调用的父工具 id。 */
-  parentId?: string
-  childRef?: string
-  /** chat.v3：按 kind 的有界结构。 */
-  detail?: ChatToolDetail
-  durationMs?: number
-  /** chat.v3：完整输出 blob；点开后再分块拉取。 */
-  outputRef?: ChatBlobRef
-  /** tool_output 已应用到该字节位置；用于去重。 */
-  outputCursor?: number
-  /** chat.v3 tool_output 追加的实时输出；catalog 无 toolOutput 能力时不显示。 */
-  streamOutput?: string
-}
-
-export type ChatDiffItem = {
-  kind: 'diff'
-  id: string
-  path: string
-  added: number
-  removed: number
-  patch?: string
-}
-
-export type ChatNoticeItem = {
-  kind: 'notice'
-  id: string
-  tone: 'warn' | 'info' | 'error'
-  text: string
-}
-
-/** chat.v3：消息流里的上下文压缩分隔线。 */
-export type ChatCompactionItem = {
-  kind: 'compaction'
-  id: string
-  phase: 'started' | 'completed' | 'failed'
-  trigger: 'auto' | 'manual'
-  preTokens?: number
-}
-
-/** chat.v3：问题处理后的可展开记录（“你回答了 N 个问题”）。 */
-export type ChatAnsweredItem = {
-  kind: 'answered'
-  id: string
-  requestId: string
-  status: ChatQuestionStatus
-  summary?: string
-  questions: { header?: string; question: string }[]
-}
-
-export type ChatItem =
-  | ChatUserItem
-  | ChatAssistantItem
-  | ChatReasoningItem
-  | ChatToolItem
-  | ChatDiffItem
-  | ChatNoticeItem
-  | ChatCompactionItem
-  | ChatAnsweredItem
-
-export interface ChatState {
-  deviceId: string
-  chatId: string
-  engine: ChatEngine
-  mode: ChatMode | null
-  turnState: ChatTurnState
-  turnReason?: ChatTurnReason
-  items: ChatItem[]
-  approvals: ChatApprovalState[]
-  /** 已连续应用的最后一条事件 seq。 */
-  lastSeq: number
-  truncated: boolean
-  error?: { kind: ChatErrorKind; message: string }
-  summary?: ChatSummary
-  gap: boolean
-  nextItemId: number
-  /** chat.v3 状态载荷（事件或快照全量替换）。 */
-  todo?: ChatTodoState
-  usage?: ChatUsageState
-  model?: ChatModelState
-  /** chat.v3：待回答的问题请求；回答后保留结果摘要。 */
-  questions?: ChatQuestionState[]
-  /** chat.v3：待发送队列；每次 queue 事件全量替换。 */
-  queue?: ChatQueueItem[]
-  /** chat.v3 第三批：OpenCode 暂存回退状态。 */
-  revert?: ChatRevertState
-  /** 服务端仍有更早事件可按 seq 向前分页加载（`chat.history` 的 `beforeSeq` 游标）。 */
-  historyBeforeSeq?: number
-}
-
-export interface ChatInit {
-  deviceId: string
-  chatId: string
-  engine: ChatEngine
-  mode?: ChatMode | null
-  turnState?: ChatTurnState
-  summary?: ChatSummary
-}
-
-export type ChatAction =
-  | { type: 'reset'; init: ChatInit }
-  | { type: 'summary'; summary: ChatSummary }
-  | { type: 'event'; seq: number; event: ChatStreamEvent }
-  | { type: 'batch-events'; events: ReadonlyArray<{ seq: number; event: ChatStreamEvent }> }
-  | {
-      type: 'prepend-history'
-      events: ReadonlyArray<{ seq: number; event: ChatStreamEvent }>
-      hasMore: boolean
-      nextBeforeSeq?: number
-    }
-  | { type: 'send'; text: string; attachments?: ChatAttachment[]; at?: string; clientMessageId?: string }
-  | { type: 'local-notice'; tone: 'warn' | 'info' | 'error'; text: string }
-  | { type: 'clear-error' }
+export * from './chat/types'
+export * from './chat/selectors'
 
 const textEncoder = new TextEncoder()
 
@@ -914,49 +732,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     }
     case 'batch-events': {
       let current = state
-      const events = action.events
-      for (let i = 0; i < events.length; i += 1) {
-        const entry = events[i]
-        if (entry === undefined) continue
-        // 批量回放时先合并连续的 text_delta / 同 blockId reasoning_delta，避免大量逐字数组拷贝。
-        if (entry.event.type === 'text_delta' && entry.seq > current.lastSeq) {
-          let text = entry.event.text
-          let endSeq = entry.seq
-          while (i + 1 < events.length) {
-            const next = events[i + 1]
-            if (next === undefined || next.event.type !== 'text_delta' || next.seq <= endSeq) break
-            text += next.event.text
-            endSeq = next.seq
-            i += 1
-          }
-          current = applySingleSequencedEvent(current, endSeq, { type: 'text_delta', text })
-          continue
-        }
-        if (entry.event.type === 'reasoning_delta' && entry.seq > current.lastSeq) {
-          let text = entry.event.text
-          let endSeq = entry.seq
-          const blockId = entry.event.blockId
-          while (i + 1 < events.length) {
-            const next = events[i + 1]
-            if (
-              next === undefined ||
-              next.event.type !== 'reasoning_delta' ||
-              next.event.blockId !== blockId ||
-              next.seq <= endSeq
-            ) {
-              break
-            }
-            text += next.event.text
-            endSeq = next.seq
-            i += 1
-          }
-          current = applySingleSequencedEvent(current, endSeq, {
-            type: 'reasoning_delta',
-            text,
-            ...(blockId === undefined ? {} : { blockId }),
-          })
-          continue
-        }
+      for (const entry of coalesceStreamEvents(action.events, current.lastSeq)) {
         current = applySingleSequencedEvent(current, entry.seq, entry.event)
       }
       return current
@@ -972,37 +748,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         engine: state.engine,
         mode: state.mode,
       })
-      for (let i = 0; i < action.events.length; i += 1) {
-        const entry = action.events[i]
-        if (entry === undefined) continue
-        if (entry.event.type === 'text_delta') {
-          let text = entry.event.text
-          while (i + 1 < action.events.length && action.events[i + 1]?.event.type === 'text_delta') {
-            text += (action.events[i + 1]!.event as Extract<ChatStreamEvent, { type: 'text_delta' }>).text
-            i += 1
-          }
-          pageState = applyEventBody(pageState, { type: 'text_delta', text })
-          continue
-        }
-        if (entry.event.type === 'reasoning_delta') {
-          let text = entry.event.text
-          const blockId = entry.event.blockId
-          while (
-            i + 1 < action.events.length &&
-            action.events[i + 1]?.event.type === 'reasoning_delta' &&
-            (action.events[i + 1]!.event as Extract<ChatStreamEvent, { type: 'reasoning_delta' }>).blockId ===
-              blockId
-          ) {
-            text += (action.events[i + 1]!.event as Extract<ChatStreamEvent, { type: 'reasoning_delta' }>).text
-            i += 1
-          }
-          pageState = applyEventBody(pageState, {
-            type: 'reasoning_delta',
-            text,
-            ...(blockId === undefined ? {} : { blockId }),
-          })
-          continue
-        }
+      for (const entry of coalesceStreamEvents(action.events)) {
         pageState = applyEventBody(pageState, entry.event)
       }
       pageState = finalizeDrafts(pageState)
@@ -1010,7 +756,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const existingIds = new Set(state.items.map(item => item.id))
       const olderItems = pageState.items.map((item, idx) => {
         const candidate = `${prefix}${item.id}`
-        return existingIds.has(candidate) ? { ...item, id: `${prefix}${idx}-${item.id}` } : { ...item, id: candidate }
+        return existingIds.has(candidate)
+          ? { ...item, id: `${prefix}${idx}-${item.id}` }
+          : { ...item, id: candidate }
       })
       return {
         ...state,
@@ -1040,56 +788,4 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case 'clear-error':
       return state.error === undefined ? state : { ...state, error: undefined }
   }
-}
-
-/** 待确认请求（按收到顺序）；审批条只展示这些。 */
-export function pendingApprovals(state: ChatState): ChatApprovalState[] {
-  return state.approvals.filter(entry => entry.status === 'pending')
-}
-
-/** 最近一条审批的失效提示（只在它仍是最后一条时显示，避免旧提示常驻）。 */
-export function recentlyExpiredApproval(state: ChatState): ChatApprovalState | undefined {
-  const entry = state.approvals[state.approvals.length - 1]
-  return entry !== undefined && entry.status === 'expired' ? entry : undefined
-}
-
-/** 待回答的问题请求（按收到顺序）。 */
-export function pendingQuestions(state: ChatState): ChatQuestionState[] {
-  return (state.questions ?? []).filter(entry => entry.status === 'pending')
-}
-
-/** 待审阅的单次提案（approval_req.kind === 'edit'）。 */
-export function pendingProposals(state: ChatState): ChatApprovalState[] {
-  return pendingApprovals(state).filter(entry => entry.request.kind === 'edit')
-}
-
-/** 最近一条已失效的提案：底稿变化时提示「文件已变化」。 */
-export function recentlyExpiredProposal(state: ChatState): ChatApprovalState | undefined {
-  const entry = recentlyExpiredApproval(state)
-  return entry !== undefined && entry.request.kind === 'edit' ? entry : undefined
-}
-
-/** 待审阅的计划请求（approval_req.kind === 'plan'）。 */
-export function pendingPlans(state: ChatState): ChatApprovalState[] {
-  return pendingApprovals(state).filter(entry => entry.request.kind === 'plan')
-}
-
-/** 最近一条已失效的计划审阅。 */
-export function recentlyExpiredPlan(state: ChatState): ChatApprovalState | undefined {
-  const entry = recentlyExpiredApproval(state)
-  return entry !== undefined && entry.request.kind === 'plan' ? entry : undefined
-}
-
-/** 对话标题：优先摘要标题，其次首条用户消息，最后回退到「新对话」。 */
-export function chatTitle(
-  state: Pick<ChatState, 'items' | 'summary'>,
-): string {
-  const titled = state.summary?.title
-  if (titled !== undefined && titled !== '') return titled
-  const firstUser = state.items.find(item => item.kind === 'user')
-  if (firstUser !== undefined && firstUser.kind === 'user') {
-    const line = firstUser.text.split('\n')[0]?.trim() ?? ''
-    if (line !== '') return line.length > 32 ? `${line.slice(0, 32)}…` : line
-  }
-  return CHAT_UI.untitled
 }
