@@ -48,4 +48,30 @@ export default [
     files: ['packages/web/src/**/*.{ts,tsx}'],
     rules: ban(['@starhive/gateway', '@starhive/broker', '@starhive/launcher'], 'web must use HTTP/WS, not server packages.'),
   },
+  // Intra-package layering guardrails (prevent upward/reverse dependencies)
+  {
+    files: ['packages/protocol/src/ui.ts', 'packages/protocol/src/rest.ts'],
+    rules: ban(['./broker', './broker.js'], 'protocol UI/REST schemas must import shared domain schemas from ./common.js, ./fs.js, or ./git.js, not ./broker.js.'),
+  },
+  {
+    files: ['packages/web/src/conn/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}'],
+    rules: ban(['../state/appState', '../state/appState.*', '../state/workspaceState', '../state/workspaceState.*'], 'web/conn transport layer must not depend on React state stores; share types via conn/types.ts.'),
+  },
+  {
+    files: ['packages/web/src/components/editor/use*.ts'],
+    rules: ban(['./EditorArea', './EditorArea.*', './FileTree', './FileTree.*'], 'editor hooks must import shared types from ./editorTypes instead of UI components.'),
+  },
+  {
+    files: ['packages/broker/src/agentConfig/scan.ts'],
+    rules: ban(['./render', './render.*'], 'agentConfig scanner must not depend on renderer; share helpers via ./naming.js or ./parsers/.'),
+  },
+  {
+    files: ['packages/broker/src/chat/storage/**/*.ts'],
+    rules: ban(['../adapters/*', '../agent-host', '../agent-host.*', '../manager', '../manager.*'], 'chat/storage is a persistence layer and must not import adapters or runtime hosts.'),
+  },
+  {
+    files: ['packages/broker/src/chat/adapters/shared/**/*.ts'],
+    rules: ban(['../claude', '../claude.*', '../codex', '../codex.*', '../opencode', '../opencode.*', '../agy', '../agy.*', '../../agent-host', '../../agent-host.*', '../../manager', '../../manager.*'], 'chat/adapters/shared primitives must stay adapter-agnostic.'),
+  },
 ]
