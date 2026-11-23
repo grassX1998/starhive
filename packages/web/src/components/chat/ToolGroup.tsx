@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
@@ -40,7 +40,9 @@ function labelOf(item: ChatToolItem, kind: ToolCardKind): string {
   if (kind === 'shell') return CHAT_UI.toolShell
   if (kind === 'read') return CHAT_UI.toolRead
   if (kind === 'write') return isWriteCreation(item) ? CHAT_UI.toolWrite : CHAT_UI.toolEdit
-  return CHAT_UI.toolSearch
+  if (kind === 'search') return CHAT_UI.toolSearch
+  if (kind === 'web') return CHAT_UI.toolWeb
+  return CHAT_UI.toolOther
 }
 
 function targetOf(item: ChatToolItem, kind: ToolCardKind, v3: boolean): string {
@@ -49,15 +51,17 @@ function targetOf(item: ChatToolItem, kind: ToolCardKind, v3: boolean): string {
     return detail?.[0]?.text ?? toolCommand(item) ?? item.summary
   }
   const detail = v3 ? toolDetailLines(item.toolKind, item.detail) : undefined
+  if (kind === 'other') return detail?.[0]?.text ?? item.summary
   return detail?.[0]?.text ?? toolTarget(item)
 }
 
-/** 连续运行命令 / 读文件 / 搜索 / 写入与修改文件调用的分组卡；单条调用仍走普通工具卡。 */
+/** 连续或同一工作段内的命令 / 读写改 / 搜索 / 网页 / 工具调用分组卡；单条调用仍走普通工具卡。 */
 export function ToolGroup({
   items,
   diffsByToolId,
   v3 = false,
   showToolOutput = false,
+  focusTarget,
   loadBlob,
   onOpenDiff,
 }: {
@@ -66,34 +70,67 @@ export function ToolGroup({
   diffsByToolId?: ReadonlyMap<string, readonly ChatDiffItem[]>
   v3?: boolean
   showToolOutput?: boolean
+  /** 后台任务「定位」目标；命中组内工具时自动展开。 */
+  focusTarget?: { toolId: string; seq: number }
   loadBlob?: BlobLoader
   onOpenDiff?: (path: string) => void
 }): ReactNode {
   const [open, setOpen] = useState(false)
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
+
+  useEffect(() => {
+    if (focusTarget === undefined) return
+    if (items.some(item => item.toolId === focusTarget.toolId)) {
+      setOpen(true)
+    }
+  }, [focusTarget, items])
+
   let readCount = 0
   let searchCount = 0
   let shellCount = 0
   let writeCount = 0
   let editCount = 0
+  let webCount = 0
+  let otherCount = 0
+  let failedCount = 0
   for (const item of items) {
+    if (item.status === 'failed') failedCount += 1
     const kind = kindOf(item, v3)
     if (kind === 'read') readCount += 1
     else if (kind === 'shell') shellCount += 1
     else if (kind === 'write') {
       if (isWriteCreation(item)) writeCount += 1
       else editCount += 1
-    } else searchCount += 1
+    } else if (kind === 'search') searchCount += 1
+    else if (kind === 'web') webCount += 1
+    else otherCount += 1
   }
   const status = groupStatus(items)
   const tone = toolStatusTone(status)
   const durationMs = items.reduce((sum, item) => sum + (item.durationMs ?? 0), 0)
+  const baseStatus =
+    status === 'failed' && failedCount > 0
+      ? CHAT_UI.toolGroupFailed(failedCount)
+      : TOOL_STATUS_TEXT[status]
   const statusLabel =
     durationMs > 0
-      ? `${TOOL_STATUS_TEXT[status]} · ${CHAT_UI.toolSeconds(Math.max(1, Math.round(durationMs / 1000)))}`
-      : TOOL_STATUS_TEXT[status]
-  const onlyShell = shellCount > 0 && readCount === 0 && searchCount === 0 && writeCount === 0 && editCount === 0
-  const onlyWriteEdit = (writeCount > 0 || editCount > 0) && readCount === 0 && searchCount === 0 && shellCount === 0
+      ? `${baseStatus} · ${CHAT_UI.toolSeconds(Math.max(1, Math.round(durationMs / 1000)))}`
+      : baseStatus
+  const onlyShell =
+    shellCount > 0 &&
+    readCount === 0 &&
+    searchCount === 0 &&
+    writeCount === 0 &&
+    editCount === 0 &&
+    webCount === 0 &&
+    otherCount === 0
+  const onlyWriteEdit =
+    (writeCount > 0 || editCount > 0) &&
+    readCount === 0 &&
+    searchCount === 0 &&
+    shellCount === 0 &&
+    webCount === 0 &&
+    otherCount === 0
   const groupIcon = onlyShell ? 'shell' : onlyWriteEdit ? 'diff' : 'search'
 
   const toggleItem = (id: string): void => {
@@ -113,9 +150,17 @@ export function ToolGroup({
         </span>
         <Icon name={groupIcon} className="ctool-kind" />
         <span className="ctool-title">
-          {CHAT_UI.toolGroupSummary(readCount, searchCount, shellCount, writeCount, editCount)}
+          {CHAT_UI.toolGroupSummary(
+            readCount,
+            searchCount,
+            shellCount,
+            writeCount,
+            editCount,
+            webCount,
+            otherCount,
+          )}
         </span>
-        <span className="ctool-status">{statusLabel}</span>
+        <span className={`ctool-status${status === 'failed' ? ' err' : ''}`}>{statusLabel}</span>
         <Icon name="chev" className={open ? 'chev open' : 'chev'} />
       </button>
       {open ? (
@@ -133,7 +178,8 @@ export function ToolGroup({
                 pairedDiffs.length > 0 ||
                 output !== undefined ||
                 (v3 && item.outputRef !== undefined) ||
-                (kind === 'shell' && target !== '')
+                (kind === 'shell' && target !== '') ||
+                ((kind === 'other' || kind === 'web') && item.input !== undefined)
               const itemOpen = expandedIds[item.id] === true
               const itemTone = toolStatusTone(item.status)
               const exitCode = kind === 'shell' ? parseExitCode(output, item.summary) : undefined
@@ -176,11 +222,24 @@ export function ToolGroup({
                           <span className="cmd">$</span> <span className="cterm-cmd">{target}</span>
                           {output === undefined || output === '' ? '' : `\n${output}`}
                         </pre>
-                      ) : output !== undefined ? (
-                        <div className="ctool-sec">
-                          <pre>{output}</pre>
-                        </div>
-                      ) : null}
+                      ) : (
+                        <>
+                          {(kind === 'other' || kind === 'web') && item.input !== undefined ? (
+                            <div className="ctool-sec">
+                              <div className="ctool-label">{CHAT_UI.toolParams}</div>
+                              <pre>{item.input}</pre>
+                            </div>
+                          ) : null}
+                          {output !== undefined ? (
+                            <div className="ctool-sec">
+                              {kind === 'other' || kind === 'web' ? (
+                                <div className="ctool-label">{CHAT_UI.toolOutput}</div>
+                              ) : null}
+                              <pre>{output}</pre>
+                            </div>
+                          ) : null}
+                        </>
+                      )}
                       {v3 && item.outputRef !== undefined ? (
                         <ToolBlobOutput
                           blobRef={item.outputRef}

@@ -10,20 +10,19 @@ import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type {
   ChatAnsweredItem,
-  ChatDiffItem,
   ChatItem,
   ChatToolItem,
   ChatUserItem,
 } from '../../state/chatStore'
-import { isExplicitBackgroundTool } from './BackgroundTasksBar'
 import { DiffPreviewCard } from './DiffPreviewCard'
 import { formatTokenCount } from './formatTokens'
 import { MarkdownView } from './MarkdownView'
-import { ReasoningBlock } from './ReasoningBlock'
+import { ReasoningBlock, ReasoningGroup } from './ReasoningBlock'
 import type { BlobLoader } from './ToolBlobOutput'
 import { ToolCard } from './ToolCard'
 import { ToolGroup } from './ToolGroup'
-import { inferToolKind, protocolToolKind, toolDetailLines, type ToolCardKind } from './toolKind'
+import { protocolToolKind, toolDetailLines } from './toolKind'
+import { scanWorkBlockRun } from './workBlock'
 
 function attachmentName(path: string): string {
   return path.split('/').pop() ?? path
@@ -352,82 +351,9 @@ function useReasoningDurations(items: readonly ChatItem[]): Record<string, numbe
   return durations
 }
 
-function toolKindOf(item: ChatToolItem, v3: boolean): ToolCardKind {
-  return (v3 ? protocolToolKind(item.toolKind) : undefined) ?? inferToolKind(item.name, item.summary)
-}
-
-function isGroupableTool(
-  item: ChatItem | undefined,
-  v3: boolean,
-  subagents: boolean,
-  showToolOutput: boolean,
-): item is ChatToolItem {
-  if (item === undefined || item.kind !== 'tool') return false
-  // 正在运行中的命令/后台任务或带子会话下钻的卡片单独展示；其余连续命令/读/搜/写改归入分组卡。
-  if (item.childRef !== undefined) return false
-  if (isExplicitBackgroundTool(item)) return false
-  const running = item.status === 'running' || item.status === 'started'
-  if (running && showToolOutput && item.streamOutput !== undefined && item.streamOutput !== '') {
-    return false
-  }
-  if (subagents && item.parentId !== undefined) return false
-  const kind = toolKindOf(item, v3)
-  if (running && kind === 'shell') return false
-  return kind === 'read' || kind === 'search' || kind === 'shell' || kind === 'write'
-}
-
 /**
- * 扫描从 `start` 开始的一段连续可聚合工具（包含紧跟在写入/修改工具后的配对 file_diff）。
- * 只有包含 ≥2 条可聚合工具时才形成分组；单条写文件 + diff 保持原样单独展示。
- */
-function scanToolGroupRun(
-  items: readonly ChatItem[],
-  start: number,
-  v3: boolean,
-  subagents: boolean,
-  showToolOutput: boolean,
-  childIds: ReadonlySet<string>,
-  parentHasChild: ReadonlySet<string>,
-): {
-  tools: ChatToolItem[]
-  diffsByToolId: Map<string, ChatDiffItem[]>
-  end: number
-} | null {
-  const first = items[start]
-  if (!isGroupableTool(first, v3, subagents, showToolOutput)) return null
-  if (parentHasChild.has(first.toolId)) return null
-  const tools: ChatToolItem[] = [first]
-  const diffsByToolId = new Map<string, ChatDiffItem[]>()
-  let lastWriteToolId: string | null = toolKindOf(first, v3) === 'write' ? first.toolId : null
-  let end = start
-  let pendingDiffEnd = start
-  for (let next = start + 1; next < items.length; next += 1) {
-    const candidate = items[next]
-    if (candidate === undefined) break
-    if (subagents && candidate.kind === 'tool' && childIds.has(candidate.toolId)) continue
-    if (candidate.kind === 'diff' && lastWriteToolId !== null) {
-      const list = diffsByToolId.get(lastWriteToolId)
-      if (list === undefined) diffsByToolId.set(lastWriteToolId, [candidate])
-      else list.push(candidate)
-      pendingDiffEnd = next
-      continue
-    }
-    if (!isGroupableTool(candidate, v3, subagents, showToolOutput)) break
-    if (parentHasChild.has(candidate.toolId)) break
-    tools.push(candidate)
-    lastWriteToolId = toolKindOf(candidate, v3) === 'write' ? candidate.toolId : null
-    end = next
-    pendingDiffEnd = next
-  }
-  if (tools.length < 2) return null
-  // 把紧跟在最后一条写/改工具之后的配对 diff 也收进同一个分组末尾。
-  end = Math.max(end, pendingDiffEnd)
-  return { tools, diffsByToolId, end }
-}
-
-/**
- * 计算消息流中每个视觉块的起始索引（连续可聚合工具调用合并为 1 块，子代理嵌套项跟随父卡片）。
- * 供 ChatView 做按视觉块的尾部窗口化与向上渐进加载，避免把同一个工具分组拆成两半。
+ * 计算消息流中每个视觉块的起始索引（同一段工作过程的多轮思考与工具调用合并为 1 块，子代理嵌套项跟随父卡片）。
+ * 供 ChatView 做按视觉块的尾部窗口化与向上渐进加载，避免把同一个聚合工作块拆成两半。
  */
 export function computeVisualBlockStarts(
   items: readonly ChatItem[],
@@ -452,7 +378,7 @@ export function computeVisualBlockStarts(
     if (item === undefined) continue
     if (subagents && item.kind === 'tool' && childIds.has(item.toolId)) continue
     starts.push(index)
-    const run = scanToolGroupRun(
+    const run = scanWorkBlockRun(
       items,
       index,
       v3,
@@ -539,6 +465,7 @@ export function MessageList({
   onOpenChildSession,
   loadImage,
   loadBlob,
+  focusTarget,
   v3 = false,
   features,
 }: {
@@ -553,6 +480,8 @@ export function MessageList({
   onOpenChildSession?: (childRef: string, summary: string) => void
   loadImage?: (path: string, mimeType: string) => Promise<string>
   loadBlob?: BlobLoader
+  /** 后台任务「定位」目标；命中折叠组内工具时自动展开。 */
+  focusTarget?: { toolId: string; seq: number }
   v3?: boolean
   /** catalog.features；v3 状态事件按能力逐项显示。 */
   features?: ReadonlySet<ChatCatalogFeature>
@@ -665,7 +594,7 @@ export function MessageList({
       dimmed = true
     }
     if (subagents && item.kind === 'tool' && childIds.has(item.toolId)) continue
-    const run = scanToolGroupRun(
+    const run = scanWorkBlockRun(
       items,
       index,
       v3,
@@ -675,24 +604,71 @@ export function MessageList({
       parentHasChild,
     )
     if (run !== null) {
-      const groupNode = (
-        <ToolGroup
-          key={`group-${item.id}`}
-          items={run.tools}
-          diffsByToolId={run.diffsByToolId}
-          v3={v3}
-          showToolOutput={showToolOutput}
-          {...(loadBlob === undefined ? {} : { loadBlob })}
-          {...(onOpenDiff === undefined ? {} : { onOpenDiff })}
-        />
+      const reasoningNode =
+        run.reasonings.length === 0 ? null : (
+          <ReasoningGroup
+            entries={run.reasonings.map(entry => {
+              const duration =
+                (features?.has('reasoningEnd') === true ? entry.durationMs : undefined) ??
+                durations[entry.id]
+              return {
+                id: entry.id,
+                text: entry.text,
+                draft: entry.draft,
+                ...(duration === undefined ? {} : { durationMs: duration }),
+              }
+            })}
+          />
+        )
+      const singleTool = run.tools.length === 1 ? run.tools[0] : undefined
+      const singleToolDiffs =
+        singleTool === undefined ? [] : (run.diffsByToolId.get(singleTool.toolId) ?? [])
+      const toolsNode =
+        run.tools.length === 0 ? null : singleTool !== undefined ? (
+          <>
+            {renderToolTree(singleTool)}
+            {singleToolDiffs.map(diff => (
+              <DiffPreviewCard key={diff.id} item={diff} onOpen={onOpenDiff} />
+            ))}
+          </>
+        ) : (
+          <ToolGroup
+            items={run.tools}
+            diffsByToolId={run.diffsByToolId}
+            v3={v3}
+            showToolOutput={showToolOutput}
+            {...(focusTarget === undefined ? {} : { focusTarget })}
+            {...(loadBlob === undefined ? {} : { loadBlob })}
+            {...(onOpenDiff === undefined ? {} : { onOpenDiff })}
+          />
+        )
+      const stacked =
+        reasoningNode !== null && toolsNode !== null ? (
+          <div className="cwork">
+            {reasoningNode}
+            {toolsNode}
+          </div>
+        ) : (
+          <>
+            {reasoningNode}
+            {toolsNode}
+          </>
+        )
+      const workNode = (
+        <Fragment key={`work-${item.id}`}>
+          {stacked}
+          {run.standaloneTools.map(standalone => (
+            <Fragment key={standalone.id}>{renderToolTree(standalone)}</Fragment>
+          ))}
+        </Fragment>
       )
       rendered.push(
         dimmed ? (
-          <div key={`dim-group-${item.id}`} className="cmsg dim">
-            {groupNode}
+          <div key={`dim-work-${item.id}`} className="cmsg dim">
+            {workNode}
           </div>
         ) : (
-          groupNode
+          workNode
         ),
       )
       index = run.end

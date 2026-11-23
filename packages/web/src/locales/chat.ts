@@ -1,3 +1,10 @@
+export function formatDurationSeconds(seconds: number): string {
+  if (seconds < 60) return `${seconds} 秒`
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds % 60
+  return rest === 0 ? `${minutes} 分钟` : `${minutes} 分 ${rest} 秒`
+}
+
 export const CHAT_UI = {
   upcomingHint: '对话界面正在准备中。上线后可以在这里阅读分析、审查改动，并把建议一键应用到编辑器。',
   outdatedHint: '更新这台设备后，就能使用图形化对话。',
@@ -40,7 +47,27 @@ export const CHAT_UI = {
   reasoning: '思考过程',
   thinking: '正在思考…',
   /** 思考耗时（协议还没有 reasoning_end 时由前端按增量到达时间估算）。 */
-  reasoned: (seconds: number): string => `思考了 ${seconds} 秒`,
+  reasoned: (seconds: number): string => `思考了 ${formatDurationSeconds(seconds)}`,
+  reasoningSummary: (rounds: number, seconds?: number, thinking = false): string => {
+    if (thinking) {
+      if (rounds <= 1) return '正在思考…'
+      return seconds === undefined
+        ? `正在思考（第 ${rounds} 轮）`
+        : `正在思考（第 ${rounds} 轮 · 已用 ${formatDurationSeconds(seconds)}）`
+    }
+    if (rounds <= 1) {
+      return seconds === undefined ? '思考过程' : `思考了 ${formatDurationSeconds(seconds)}`
+    }
+    return seconds === undefined
+      ? `思考 ${rounds} 轮`
+      : `思考 ${rounds} 轮 · 共 ${formatDurationSeconds(seconds)}`
+  },
+  reasoningRoundLabel: (round: number, seconds?: number, draft = false): string => {
+    if (draft) return `第 ${round} 轮 · 思考中…`
+    return seconds === undefined
+      ? `第 ${round} 轮`
+      : `第 ${round} 轮 · ${formatDurationSeconds(seconds)}`
+  },
   codeCopy: '复制',
   codeCopied: '已复制',
   codeCopyFailed: '复制失败',
@@ -52,19 +79,24 @@ export const CHAT_UI = {
   toolFailed: '失败',
   toolDone: '完成',
   toolExitCode: (code: number): string => `退出码 ${code}`,
-  toolSeconds: (seconds: number): string => `${seconds} 秒`,
+  toolSeconds: (seconds: number): string => formatDurationSeconds(seconds),
   toolRead: '读取',
   toolSearch: '搜索',
   toolShell: '命令',
   toolWrite: '写入',
   toolEdit: '修改',
+  toolWeb: '网页',
+  toolOther: '工具',
   toolUnknown: '未识别工具',
+  toolGroupFailed: (count: number): string => `${count} 项失败`,
   toolGroupSummary: (
     files: number,
     searches: number,
     commands = 0,
     writes = 0,
     edits = 0,
+    webs = 0,
+    others = 0,
   ): string => {
     const parts: string[] = []
     if (commands > 0) parts.push(`运行 ${commands} 条命令`)
@@ -72,6 +104,8 @@ export const CHAT_UI = {
     if (searches > 0) parts.push(`搜索 ${searches} 次`)
     if (writes > 0) parts.push(`写入 ${writes} 个文件`)
     if (edits > 0) parts.push(`修改 ${edits} 处文件`)
+    if (webs > 0) parts.push(`访问 ${webs} 个网页`)
+    if (others > 0) parts.push(`调用 ${others} 个工具`)
     return parts.length > 0 ? parts.join('，') : '读取 0 个文件'
   },
   toolParams: '参数',

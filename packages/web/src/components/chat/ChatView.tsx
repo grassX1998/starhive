@@ -339,8 +339,11 @@ export function ChatView(props: ChatViewProps): ReactNode {
     if (node !== null) node.scrollTop = node.scrollHeight
   }, [])
 
+  const [focusTarget, setFocusTarget] = useState<{ toolId: string; seq: number } | undefined>(undefined)
+
   const focusTool = useCallback(
     (toolId: string): void => {
+      setFocusTarget(previous => ({ toolId, seq: (previous?.seq ?? 0) + 1 }))
       const targetIndex = displayItems.findIndex(
         item => item.kind === 'tool' && item.toolId === toolId,
       )
@@ -568,6 +571,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
                   : {})}
                 loadImage={props.loadImage}
                 {...(v3 && props.loadBlob !== undefined ? { loadBlob: props.loadBlob } : {})}
+                {...(focusTarget === undefined ? {} : { focusTarget })}
                 v3={v3}
                 features={features}
               />
