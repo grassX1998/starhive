@@ -51,6 +51,7 @@ import type {
 } from './contracts.js'
 import { ChatOpError } from './errors.js'
 import { agentHostSessionName, type AgentHostLauncher } from './launcher.js'
+import { KeyedLock } from './shared/keyed-lock.js'
 import {
   HISTORY_PAGE_DEFAULT_BYTES,
   HISTORY_PAGE_DEFAULT_TURNS,
@@ -172,22 +173,11 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   const brokerVersion = options.brokerVersion
   const runtimes = new Map<string, ChatRuntime>()
   /** V9：同 cwd 的兄弟对话做文件类破坏性操作（rewindFiles / fork+files / revert）时按 cwd 互斥。 */
-  const cwdLocks = new Map<string, Promise<unknown>>()
+  const cwdLock = new KeyedLock()
   let stopping = false
 
   async function withCwdLock<T>(cwd: string, action: () => Promise<T>): Promise<T> {
-    const previous = cwdLocks.get(cwd) ?? Promise.resolve()
-    const run = previous.then(action, action)
-    const settled = run.then(
-      () => undefined,
-      () => undefined,
-    )
-    cwdLocks.set(cwd, settled)
-    try {
-      return await run
-    } finally {
-      if (cwdLocks.get(cwd) === settled) cwdLocks.delete(cwd)
-    }
+    return cwdLock.run(cwd, action)
   }
 
   /**

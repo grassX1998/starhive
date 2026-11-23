@@ -20,6 +20,8 @@ import {
   type SendPayload,
 } from '../contracts.js'
 import { ensureCodexModelCatalog } from './codexCatalog.js'
+import { terminateChildProcess } from './shared/process.js'
+import { collectSecretValues, redactSecrets } from './shared/redactor.js'
 
 async function referencesModelCatalog(configDir: string): Promise<boolean> {
   try {
@@ -131,9 +133,10 @@ class CodexEngineAdapter implements EngineAdapter {
 
     this.mode = options.mode
     this.model = options.runtime.model
-    this.secretValues = Object.values(options.runtime.env)
-      .filter(value => typeof value === 'string' && value.length >= SECRET_MIN_LENGTH)
-      .sort((left, right) => right.length - left.length)
+    this.secretValues = collectSecretValues(options.runtime.env, [], {
+      minLength: SECRET_MIN_LENGTH,
+      skipProxyEnv: false,
+    })
 
     // config.toml 引用了 model_catalog_json 时，用锁定版本自己的内置目录生成匹配条目。
     if (options.runtime.model !== undefined && (await referencesModelCatalog(options.runtime.configDir))) {
@@ -239,18 +242,11 @@ class CodexEngineAdapter implements EngineAdapter {
     this.abortCleanup = null
     const child = this.child
     if (child !== null && !this.exitEmitted) {
-      try {
-        child.stdin.end()
-      } catch {
-        // stdin 已损坏时直接进入终止流程。
-      }
-      if (!(await this.waitForClose(CLOSE_GRACE_MS))) {
-        child.kill('SIGTERM')
-        if (!(await this.waitForClose(SIGTERM_GRACE_MS))) {
-          child.kill('SIGKILL')
-          await this.waitForClose(SIGTERM_GRACE_MS)
-        }
-      }
+      await terminateChildProcess(child, {
+        waitForExit: ms => this.waitForClose(ms),
+        graceMs: CLOSE_GRACE_MS,
+        sigtermMs: SIGTERM_GRACE_MS,
+      })
     }
     this.emitExit(child?.exitCode ?? null)
   }
@@ -754,11 +750,7 @@ class CodexEngineAdapter implements EngineAdapter {
   }
 
   private redact(text: string): string {
-    let value = text
-    for (const secret of this.secretValues) {
-      value = value.split(secret).join('[REDACTED]')
-    }
-    return value
+    return redactSecrets(text, this.secretValues)
   }
 }
 

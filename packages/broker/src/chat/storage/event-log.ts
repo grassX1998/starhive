@@ -1,0 +1,336 @@
+import { open, readFile, stat, writeFile } from 'node:fs/promises'
+
+import { chatStreamEventSchema, type ChatStreamEvent } from '@starhive/protocol'
+
+import { chatPaths, ensureChatDir, type LoggedChatEvent } from './paths.js'
+
+export interface ChatLogReadResult {
+  events: LoggedChatEvent[]
+  lastSeq: number
+  truncated: boolean
+  /** 未来格式事件（schema 校验失败）的 seq；保留在文件里，但不应用到状态。 */
+  unknownSeqs: number[]
+  unknownCount: number
+}
+
+type ParsedLogLine =
+  | { kind: 'event'; entry: LoggedChatEvent }
+  | { kind: 'unknown'; seq: number }
+  | { kind: 'bad' }
+
+function parseLoggedLine(line: string): ParsedLogLine {
+  let raw: unknown
+  try {
+    raw = JSON.parse(line) as unknown
+  } catch {
+    return { kind: 'bad' }
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { kind: 'bad' }
+  const record = raw as Record<string, unknown>
+  const seq = record.seq
+  if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq <= 0) return { kind: 'bad' }
+  const event = record.event
+  if (typeof event !== 'object' || event === null || Array.isArray(event)) return { kind: 'bad' }
+  if (typeof (event as Record<string, unknown>).type !== 'string') return { kind: 'bad' }
+  const parsed = chatStreamEventSchema.safeParse(event)
+  // 未来版本写的未知 type / 未知字段：保留原行、计入 seq，但不应用。
+  if (!parsed.success) return { kind: 'unknown', seq }
+  return { kind: 'event', entry: { seq, event: parsed.data } }
+}
+
+/** 历史分页与回放时单个 file_diff.patch 预览上限（完整 diff 由 Monaco 经 git.diffBase 打开）。 */
+const REPLAY_DIFF_PATCH_LIMIT = 8 * 1024
+/** 逆向分页读盘块大小（2 MiB）：保证大日志只需读尾部少量字节即可返回最近若干轮。 */
+const HISTORY_READ_CHUNK_BYTES = 2 * 1024 * 1024
+export const HISTORY_PAGE_DEFAULT_TURNS = 8
+export const HISTORY_PAGE_DEFAULT_BYTES = 512 * 1024
+const HISTORY_PAGE_HARD_MAX_BYTES = 2 * 1024 * 1024
+
+export interface ChatLogPageResult {
+  events: LoggedChatEvent[]
+  unknownSeqs: number[]
+  hasMore: boolean
+  oldestSeq?: number
+}
+
+/** 回放/历史分页时裁剪超长内联 patch，避免单条 file_diff 撑爆单页预算。 */
+export function compactEventForReplay(event: ChatStreamEvent): ChatStreamEvent {
+  if (
+    event.type === 'file_diff' &&
+    event.patch !== undefined &&
+    event.patch.length > REPLAY_DIFF_PATCH_LIMIT
+  ) {
+    const slice = event.patch.slice(0, REPLAY_DIFF_PATCH_LIMIT)
+    const cut = slice.lastIndexOf('\n')
+    return { ...event, patch: cut > 256 ? slice.slice(0, cut + 1) : slice }
+  }
+  return event
+}
+
+function extractQuickSeq(line: string): number | undefined {
+  const match = /^\{\s*"seq"\s*:\s*(\d+)/.exec(line)
+  if (match?.[1] === undefined) return undefined
+  const value = Number(match[1])
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
+/**
+ * 从 events.jsonl 尾部逆向按轮次/字节分页读取事件（不加载整文件到内存、不截断 UTF-8 多字节字符）。
+ *
+ * - 只返回 `seq < beforeSeq` 且 `seq >= minSeq` 的事件，最终按 seq 升序输出。
+ * - 默认最多取 `maxTurns` 个用户轮次或 `maxBytes`（尽量对齐到用户消息边界，避免把单轮拆半）。
+ * - `hasMore` 精确指示在 `oldestSeq` 之前是否仍有满足 `seq >= minSeq` 的有效历史行。
+ */
+export async function readChatLogPage(
+  root: string,
+  chatId: string,
+  options: {
+    beforeSeq?: number
+    minSeq?: number
+    maxTurns?: number
+    maxBytes?: number
+  } = {},
+): Promise<ChatLogPageResult> {
+  const beforeSeq = options.beforeSeq
+  const minSeq = options.minSeq ?? 1
+  const maxTurns = options.maxTurns ?? HISTORY_PAGE_DEFAULT_TURNS
+  const maxBytes = options.maxBytes ?? HISTORY_PAGE_DEFAULT_BYTES
+  const hardMaxBytes = Math.max(maxBytes * 2, HISTORY_PAGE_HARD_MAX_BYTES)
+  const paths = chatPaths(root, chatId)
+
+  let handle
+  try {
+    handle = await open(paths.eventsPath, 'r')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { events: [], unknownSeqs: [], hasMore: false }
+    }
+    throw error
+  }
+
+  const revEvents: LoggedChatEvent[] = []
+  const revUnknownSeqs: number[] = []
+  let oldestSeq: number | undefined
+  let hasMore = false
+  let bytes = 0
+  let userTurns = 0
+  let reachedLimit = false
+  let stopReading = false
+
+  try {
+    const fileSize = (await handle.stat()).size
+    if (fileSize === 0) return { events: [], unknownSeqs: [], hasMore: false }
+
+    let pos = fileSize
+    let trailing: Buffer = Buffer.alloc(0)
+
+    while (pos > 0 && !stopReading) {
+      const readLen = Math.min(HISTORY_READ_CHUNK_BYTES, pos)
+      const chunkStart = pos - readLen
+      const chunk = Buffer.allocUnsafe(readLen)
+      let filled = 0
+      while (filled < readLen) {
+        const { bytesRead } = await handle.read(chunk, filled, readLen - filled, chunkStart + filled)
+        if (bytesRead <= 0) break
+        filled += bytesRead
+      }
+      pos = chunkStart
+      const slice = filled === readLen ? chunk : chunk.subarray(0, filled)
+      const combined = trailing.length > 0 ? Buffer.concat([slice, trailing]) : slice
+
+      let complete: Buffer
+      if (chunkStart > 0) {
+        const firstNl = combined.indexOf(0x0a)
+        if (firstNl < 0) {
+          trailing = combined
+          continue
+        }
+        trailing = combined.subarray(0, firstNl)
+        complete = combined.subarray(firstNl + 1)
+      } else {
+        trailing = Buffer.alloc(0)
+        complete = combined
+      }
+
+      const lines = complete.toString('utf8').split('\n')
+      for (let index = lines.length - 1; index >= 0; index -= 1) {
+        const line = lines[index]
+        if (line === undefined || line.trim().length === 0) continue
+        const quickSeq = extractQuickSeq(line)
+        if (quickSeq !== undefined) {
+          if (beforeSeq !== undefined && quickSeq >= beforeSeq) continue
+          if (quickSeq < minSeq) {
+            stopReading = true
+            break
+          }
+          if (oldestSeq !== undefined && quickSeq >= oldestSeq) continue
+        }
+        if (reachedLimit) {
+          const probe = parseLoggedLine(line)
+          if (probe.kind === 'bad') continue
+          const probeSeq = probe.kind === 'event' ? probe.entry.seq : probe.seq
+          if (beforeSeq !== undefined && probeSeq >= beforeSeq) continue
+          if (probeSeq < minSeq) {
+            stopReading = true
+            break
+          }
+          hasMore = true
+          stopReading = true
+          break
+        }
+
+        const parsed = parseLoggedLine(line)
+        if (parsed.kind === 'bad') continue
+        const seq = parsed.kind === 'event' ? parsed.entry.seq : parsed.seq
+        if (beforeSeq !== undefined && seq >= beforeSeq) continue
+        if (seq < minSeq) {
+          stopReading = true
+          break
+        }
+        if (oldestSeq !== undefined && seq >= oldestSeq) continue
+
+        oldestSeq = seq
+        if (parsed.kind === 'event') {
+          const compactEvent = compactEventForReplay(parsed.entry.event)
+          const entry: LoggedChatEvent = { seq, event: compactEvent }
+          revEvents.push(entry)
+          bytes += Buffer.byteLength(JSON.stringify(entry), 'utf8')
+          const isUserMsg =
+            compactEvent.type === 'message' && compactEvent.message.role === 'user'
+          if (isUserMsg) userTurns += 1
+          if (
+            userTurns >= maxTurns ||
+            (bytes >= maxBytes && isUserMsg) ||
+            bytes >= hardMaxBytes
+          ) {
+            reachedLimit = true
+          }
+        } else {
+          revUnknownSeqs.push(seq)
+          bytes += 64
+          if (bytes >= hardMaxBytes) reachedLimit = true
+        }
+      }
+    }
+  } finally {
+    await handle.close()
+  }
+
+  revEvents.reverse()
+  revUnknownSeqs.reverse()
+  return {
+    events: revEvents,
+    unknownSeqs: revUnknownSeqs,
+    hasMore,
+    ...(oldestSeq !== undefined ? { oldestSeq } : {}),
+  }
+}
+
+function corruptBackupPath(eventsPath: string): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  return `${eventsPath}.corrupt-${stamp}`
+}
+
+/**
+ * 读取 jsonl，容忍未来格式并修复真正的坏尾巴。
+ *
+ * 除尾部坏行截断（截断前备份为 `events.jsonl.corrupt-<时间戳>`）外，任何读取路径都不重写 events.jsonl。
+ */
+export async function readChatLog(
+  root: string,
+  chatId: string,
+): Promise<ChatLogReadResult> {
+  const paths = await ensureChatDir(root, chatId)
+  let buffer: Buffer
+  try {
+    buffer = await readFile(paths.eventsPath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { events: [], lastSeq: 0, truncated: false, unknownSeqs: [], unknownCount: 0 }
+    }
+    throw error
+  }
+  const events: LoggedChatEvent[] = []
+  const unknownSeqs: number[] = []
+  const keptLines: string[] = []
+  const lines = buffer.toString('utf8').split('\n')
+  let previousSeq = 0
+  let lastAccepted = -1
+  let lastBad = -1
+  for (const [index, line] of lines.entries()) {
+    if (line === undefined || line.trim().length === 0) continue
+    const parsed = parseLoggedLine(line)
+    const seq = parsed.kind === 'bad' ? null : parsed.kind === 'event' ? parsed.entry.seq : parsed.seq
+    if (seq === null || seq <= previousSeq) {
+      lastBad = index
+      continue
+    }
+    if (parsed.kind === 'event') {
+      previousSeq = seq
+      events.push(parsed.entry)
+    } else {
+      previousSeq = seq
+      unknownSeqs.push(seq)
+    }
+    keptLines.push(line)
+    lastAccepted = index
+  }
+  const truncated = lastBad > lastAccepted
+  if (truncated) {
+    // 先备份原始字节（含中间坏行），再只保留合法前缀。
+    await writeFile(corruptBackupPath(paths.eventsPath), buffer, { mode: 0o600 })
+    await writeFile(paths.eventsPath, keptLines.length > 0 ? `${keptLines.join('\n')}\n` : '', {
+      mode: 0o600,
+    })
+  }
+  return {
+    events,
+    lastSeq: previousSeq,
+    truncated,
+    unknownSeqs,
+    unknownCount: unknownSeqs.length,
+  }
+}
+
+/** 先写日志（fsync）再发布；调用方保证 seq 单调。 */
+export async function appendChatEvent(
+  root: string,
+  chatId: string,
+  seq: number,
+  event: ChatStreamEvent,
+): Promise<void> {
+  const paths = await ensureChatDir(root, chatId)
+  const handle = await open(paths.eventsPath, 'a', 0o600)
+  try {
+    await handle.write(`${JSON.stringify({ seq, event })}\n`)
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+}
+
+export async function appendChatEvents(
+  root: string,
+  chatId: string,
+  entries: readonly LoggedChatEvent[],
+): Promise<void> {
+  if (entries.length === 0) return
+  const paths = await ensureChatDir(root, chatId)
+  const handle = await open(paths.eventsPath, 'a', 0o600)
+  try {
+    for (const entry of entries) {
+      await handle.write(`${JSON.stringify(entry)}\n`)
+    }
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+}
+
+export async function chatLogSize(root: string, chatId: string): Promise<number> {
+  try {
+    return (await stat(chatPaths(root, chatId).eventsPath)).size
+  } catch {
+    return 0
+  }
+}

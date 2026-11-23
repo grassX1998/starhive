@@ -29,7 +29,9 @@ import {
   type SendPayload,
   type SetModelRequest,
 } from '../contracts.js'
-import { PROXY_ENV_NAMES } from '../../engines/system.js'
+import { buildUnifiedDiff } from './shared/diff.js'
+import { terminateChildProcess } from './shared/process.js'
+import { collectSecretValues, redactSecrets } from './shared/redactor.js'
 
 /**
  * Antigravity（agy）系统引擎适配器：`agy acp` 的 ACP（stdio JSON-RPC 2.0，按行分帧）→ 归一化事件（A5/A6）。
@@ -55,7 +57,6 @@ const PROTOCOL_VERSION = 1
 const REQUEST_TIMEOUT_MS = 30_000
 const CLOSE_GRACE_MS = 2_000
 const SIGTERM_GRACE_MS = 1_000
-const SECRET_MIN_LENGTH = 8
 const STDERR_TAIL_CHARS = 4_096
 const SUMMARY_LIMIT = 200
 const OUTPUT_LIMIT = 256 * 1024
@@ -156,11 +157,7 @@ class AgyEngineAdapter implements EngineAdapter {
     if (options.signal.aborted) throw new Error('agy adapter aborted before start')
 
     this.mode = options.mode
-    const proxyNames = new Set(PROXY_ENV_NAMES)
-    this.secretValues = Object.entries(options.runtime.env)
-      .filter(([name, value]) => !proxyNames.has(name) && value.length >= SECRET_MIN_LENGTH)
-      .map(([, value]) => value)
-      .sort((left, right) => right.length - left.length)
+    this.secretValues = collectSecretValues(options.runtime.env)
 
     const child = spawn(options.runtime.binPath, AGY_ARGS, {
       cwd: options.cwd,
@@ -411,18 +408,11 @@ class AgyEngineAdapter implements EngineAdapter {
     this.abortCleanup = null
     const child = this.child
     if (child !== null && !this.exitEmitted) {
-      try {
-        child.stdin.end()
-      } catch {
-        // stdin 已损坏时直接进入终止流程。
-      }
-      if (!(await this.waitForClose(CLOSE_GRACE_MS))) {
-        child.kill('SIGTERM')
-        if (!(await this.waitForClose(SIGTERM_GRACE_MS))) {
-          child.kill('SIGKILL')
-          await this.waitForClose(SIGTERM_GRACE_MS)
-        }
-      }
+      await terminateChildProcess(child, {
+        waitForExit: ms => this.waitForClose(ms),
+        graceMs: CLOSE_GRACE_MS,
+        sigtermMs: SIGTERM_GRACE_MS,
+      })
     }
     this.emitExit(child?.exitCode ?? null)
   }
@@ -1053,11 +1043,7 @@ class AgyEngineAdapter implements EngineAdapter {
   }
 
   private redact(text: string): string {
-    let value = text
-    for (const secret of this.secretValues) {
-      value = value.split(secret).join('[REDACTED]')
-    }
-    return value
+    return redactSecrets(text, this.secretValues)
   }
 }
 
@@ -1171,115 +1157,11 @@ function diffOf(item: Record<string, unknown>): DiffSummary {
   const path = item.path as string
   const oldText = typeof item.oldText === 'string' ? item.oldText : null
   const newText = typeof item.newText === 'string' ? item.newText : ''
-  const oldLines = oldText === null ? [] : splitLines(oldText)
-  const newLines = splitLines(newText)
-  const ops = lineDiff(oldLines, newLines)
-  const added = ops.filter(op => op.startsWith('+')).length
-  const removed = ops.filter(op => op.startsWith('-')).length
-  const header = `--- ${oldText === null ? '/dev/null' : `a${path}`}\n+++ b${path}\n`
-  const hunks = formatUnifiedHunks(ops, DIFF_CONTEXT_LINES)
-  let patch = `${header}${hunks}`
-  if (patch.length > MAX_DIFF_PATCH_CHARS) {
-    const slice = patch.slice(0, MAX_DIFF_PATCH_CHARS)
-    const cut = slice.lastIndexOf('\n')
-    patch = cut > header.length ? slice.slice(0, cut + 1) : slice
-  }
-  return { path, added, removed, patch }
-}
-
-/** 将行级 diff 压缩为带前后 context 行的标准 unified hunk，避免把整个未改动文件写入事件日志。 */
-function formatUnifiedHunks(ops: readonly string[], context: number): string {
-  const changed: number[] = []
-  for (let i = 0; i < ops.length; i += 1) {
-    const line = ops[i]!
-    if (!line.startsWith(' ')) changed.push(i)
-  }
-  if (changed.length === 0) return ''
-  const ranges: Array<[number, number]> = []
-  for (const idx of changed) {
-    const start = Math.max(0, idx - context)
-    const end = Math.min(ops.length - 1, idx + context)
-    const prev = ranges[ranges.length - 1]
-    if (prev !== undefined && start <= prev[1] + 1) {
-      prev[1] = Math.max(prev[1], end)
-    } else {
-      ranges.push([start, end])
-    }
-  }
-  const chunks: string[] = []
-  let oldLine = 1
-  let newLine = 1
-  let cursor = 0
-  for (const [start, end] of ranges) {
-    while (cursor < start) {
-      const op = ops[cursor++]!
-      if (!op.startsWith('+')) oldLine += 1
-      if (!op.startsWith('-')) newLine += 1
-    }
-    const hunkOldStart = oldLine
-    const hunkNewStart = newLine
-    let hunkOldCount = 0
-    let hunkNewCount = 0
-    const body: string[] = []
-    while (cursor <= end) {
-      const op = ops[cursor++]!
-      body.push(op)
-      if (!op.startsWith('+')) {
-        hunkOldCount += 1
-        oldLine += 1
-      }
-      if (!op.startsWith('-')) {
-        hunkNewCount += 1
-        newLine += 1
-      }
-    }
-    const oldHeader = `${hunkOldCount === 0 ? 0 : hunkOldStart},${hunkOldCount}`
-    const newHeader = `${hunkNewCount === 0 ? 0 : hunkNewStart},${hunkNewCount}`
-    chunks.push(`@@ -${oldHeader} +${newHeader} @@\n${body.join('\n')}\n`)
-  }
-  return chunks.join('')
-}
-
-function splitLines(text: string): string[] {
-  if (text.length === 0) return []
-  const lines = text.split('\n')
-  if (lines[lines.length - 1] === '') lines.pop()
-  return lines
-}
-
-/** 行级 LCS（超出上限时退化为整体替换）。 */
-function lineDiff(oldLines: string[], newLines: string[]): string[] {
-  if (oldLines.length > DIFF_LINE_LIMIT || newLines.length > DIFF_LINE_LIMIT) {
-    return [...oldLines.map(line => `-${line}`), ...newLines.map(line => `+${line}`)]
-  }
-  const rows = oldLines.length
-  const cols = newLines.length
-  const table = Array.from({ length: rows + 1 }, () => new Uint32Array(cols + 1))
-  for (let i = rows - 1; i >= 0; i -= 1) {
-    for (let j = cols - 1; j >= 0; j -= 1) {
-      table[i]![j] =
-        oldLines[i] === newLines[j] ? table[i + 1]![j + 1]! + 1 : Math.max(table[i + 1]![j]!, table[i]![j + 1]!)
-    }
-  }
-  const ops: string[] = []
-  let i = 0
-  let j = 0
-  while (i < rows && j < cols) {
-    if (oldLines[i] === newLines[j]) {
-      ops.push(` ${oldLines[i]}`)
-      i += 1
-      j += 1
-    } else if (table[i + 1]![j]! >= table[i]![j + 1]!) {
-      ops.push(`-${oldLines[i]}`)
-      i += 1
-    } else {
-      ops.push(`+${newLines[j]}`)
-      j += 1
-    }
-  }
-  while (i < rows) ops.push(`-${oldLines[i++]}`)
-  while (j < cols) ops.push(`+${newLines[j++]}`)
-  return ops
+  return buildUnifiedDiff(path, oldText, newText, {
+    contextLines: DIFF_CONTEXT_LINES,
+    lineLimit: DIFF_LINE_LIMIT,
+    maxPatchChars: MAX_DIFF_PATCH_CHARS,
+  })
 }
 
 interface ToolPresentation {
