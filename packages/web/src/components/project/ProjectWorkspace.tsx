@@ -26,6 +26,7 @@ import {
   type WorkspaceState,
 } from '../../state/workspaceState'
 import { ChatColumn, type ChatColumnHandle } from '../chat/ChatColumn'
+import type { AgentRuntimeSnapshot } from '../editor/AgentInspectorPanel'
 import { EditorWorkspace, type EditorGuard, type EditorWorkspaceHandle } from '../editor/EditorWorkspace'
 import { ShellPanel } from './ShellPanel'
 import { Splitter } from './Splitter'
@@ -68,6 +69,12 @@ export interface ProjectWorkspaceProps {
   onDeviceUpdate: (deviceId: string, version: string) => void
   onOpenUpdates: () => void
   onOpenEngineSettings: () => void
+  onReportChatTasks?: (
+    deviceId: string,
+    chatId: string,
+    runningSubagents: number,
+    runningBgTasks: number,
+  ) => void
 }
 
 /**
@@ -92,6 +99,7 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
       typeof window === 'undefined' ? 1440 : window.innerWidth,
     )
     const [mobile, setMobile] = useState<'chat' | 'files' | 'term'>('chat')
+    const [agentRuntime, setAgentRuntime] = useState<AgentRuntimeSnapshot | null>(null)
 
     useEffect(() => {
       const root = rootRef.current
@@ -260,6 +268,17 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
             onTerminalMenu={props.onShellMenu}
             requestAttachment={() => areaRef.current?.getAttachment() ?? null}
             listMentionFiles={() => areaRef.current?.listFiles() ?? []}
+            onAgentRuntime={snapshot => {
+              setAgentRuntime(snapshot)
+              if (snapshot !== null) {
+                props.onReportChatTasks?.(
+                  snapshot.deviceId,
+                  snapshot.chatId,
+                  snapshot.runningSubagents,
+                  snapshot.runningBgTasks,
+                )
+              }
+            }}
           />
           {chatCollapsed || narrow ? null : (
             <Splitter
@@ -297,6 +316,16 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                 treeWidth={treeWidth}
                 onTreeWidth={width => setLayout({ treeWidth: width })}
                 onShowTree={() => setLayout({ treeCollapsed: false })}
+                onToggleTree={() => setLayout({ treeCollapsed: !treeCollapsed })}
+                agentRuntime={agentRuntime}
+                onOpenChildSession={(childRef, title) => {
+                  chatRef.current?.openChildSession(childRef, title)
+                  if (narrow) setMobile('chat')
+                }}
+                onFocusTool={toolId => {
+                  chatRef.current?.focusTool(toolId)
+                  if (narrow) setMobile('chat')
+                }}
                 initialScene={
                   workspace.openFiles.length === 0 &&
                   workspace.activeFile === null &&
@@ -304,7 +333,12 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                     ? null
                     : {
                         version: 1,
-                        view: workspace.treeView === 'changes' ? 'scm' : 'files',
+                        view:
+                          workspace.treeView === 'changes'
+                            ? 'scm'
+                            : workspace.treeView === 'agent'
+                              ? 'agent'
+                              : 'files',
                         activePath: workspace.activeFile,
                         openFiles: workspace.openFiles.map(file => file.path),
                       }
@@ -313,7 +347,12 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                   props.onPatch({
                     openFiles: scene.openFiles.map(path => ({ path })),
                     activeFile: scene.activePath,
-                    treeView: scene.view === 'scm' ? 'changes' : 'files',
+                    treeView:
+                      scene.view === 'scm'
+                        ? 'changes'
+                        : scene.view === 'agent'
+                          ? 'agent'
+                          : 'files',
                   })
                 }
                 onDirtyChange={props.onDirtyChange}

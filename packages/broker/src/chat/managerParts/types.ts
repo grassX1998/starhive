@@ -93,6 +93,8 @@ export interface CachedListSummary {
   turnState: ChatTurnState
   mode: ChatMode
   pendingApprovals: number
+  runningSubagents: number
+  runningBgTasks: number
   lastSeq: number
 }
 

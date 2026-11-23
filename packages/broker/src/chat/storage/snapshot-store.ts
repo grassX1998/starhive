@@ -33,7 +33,7 @@ import {
   type ChatQuestionRequestEvent,
   type ChatSnapshotEvent,
 } from './paths.js'
-import { reconstructChat, type ReconstructedChat } from './state-reducer.js'
+import { countRunningTasks, reconstructChat, type ReconstructedChat } from './state-reducer.js'
 
 export interface ChatSnapshotRead {
   snapshot: ChatSnapshotEvent | null
@@ -286,6 +286,11 @@ export function buildChatSummary(
   if (meta.engineVersion !== undefined) summary.engineVersion = meta.engineVersion
   if (meta.closedAt !== undefined) summary.closedAt = meta.closedAt
   if (meta.archived !== undefined) summary.archived = meta.archived
+  if (options.hostAlive && meta.closedAt === undefined) {
+    const { runningSubagents, runningBgTasks } = countRunningTasks(state.runningTools, turnState)
+    if (runningSubagents > 0) summary.runningSubagents = runningSubagents
+    if (runningBgTasks > 0) summary.runningBgTasks = runningBgTasks
+  }
   return summary
 }
 

@@ -14,7 +14,7 @@ import type { TerminalRuntime } from './components/project/terminalTab'
 import { seedWorkspaceState } from './components/shell/appHelpers'
 import { AppMainContent } from './components/shell/AppMainContent'
 import { AppModals } from './components/shell/AppModals'
-import { Sidebar } from './components/Sidebar'
+import { readProjectOpen, Sidebar } from './components/Sidebar'
 import { StatusBar } from './components/StatusBar'
 import { ToastList } from './components/Toasts'
 import { ConnectionError, type SocketFactory, type UiConnection } from './conn/UiConnection'
@@ -398,7 +398,7 @@ export function App(props: AppProps): ReactNode {
     [],
   )
 
-  const { projectChatsByKey, refreshDeviceChats, removeChat } = useDeviceChats({
+  const { projectChatsByKey, refreshDeviceChats, removeChat, reportChatTasks } = useDeviceChats({
     connection,
     connectionOpen: state.connection === 'open',
     devices: ws.devices,
@@ -507,6 +507,7 @@ export function App(props: AppProps): ReactNode {
     }
   }, [archiveConfirm, archivingChat, performArchiveChat])
 
+  const [projectOpen, setProjectOpen] = useState<Record<string, boolean>>(() => readProjectOpen())
   const {
     showAgentConfig,
     activePath,
@@ -517,6 +518,7 @@ export function App(props: AppProps): ReactNode {
     sessionsMap,
     projectMarksByKey,
     projectOrder,
+    sessionOrder,
     mountedKeys,
     deviceMenu,
     projectMenu,
@@ -526,6 +528,7 @@ export function App(props: AppProps): ReactNode {
     ws,
     groupsCache,
     projectChatsByKey,
+    projectOpen,
     terminalRuntime,
     menu,
     setMenu,
@@ -536,6 +539,21 @@ export function App(props: AppProps): ReactNode {
     availableVersionFor,
     getActiveHandle,
     activateProject,
+    onActivateProjectChat: (key, chatId) => {
+      activateProject(key)
+      patchProject(key, {
+        activeChatId: chatId,
+        activeChatTerminal: null,
+        layout: { chatCollapsed: false },
+      })
+    },
+    onActivateProjectTerminal: (key, session) => {
+      activateProject(key)
+      patchProject(key, {
+        activeChatTerminal: { name: session.name, createdAt: session.createdAt },
+        layout: { chatCollapsed: false },
+      })
+    },
     closeLayers,
     openPalette,
     openSettings,
@@ -604,6 +622,9 @@ export function App(props: AppProps): ReactNode {
           workspaces={ws.workspaces}
           sessionLabels={sessionLabels}
           projectOrder={projectOrder}
+          sessionOrder={sessionOrder}
+          projectOpen={projectOpen}
+          onProjectOpenChange={setProjectOpen}
           hints={hints}
           orphans={selectOrphanWorkspaces(ws).map(orphan => ({
             key: orphan.key,
@@ -693,6 +714,7 @@ export function App(props: AppProps): ReactNode {
           onDeviceUpdate={(deviceId, version) => ops.deviceUpdate(deviceId, version)}
           onOpenUpdates={() => openSettings('updates')}
           onOpenEngineSettings={openAgentConfig}
+          onReportChatTasks={reportChatTasks}
           onCloseExecPanel={() => dispatch({ type: 'panel', open: false })}
           onSelectExec={id => dispatch({ type: 'exec-select', id })}
           onExecDeviceChange={deviceId => dispatch({ type: 'exec-device', deviceId })}

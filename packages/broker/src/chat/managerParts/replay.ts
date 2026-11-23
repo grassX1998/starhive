@@ -62,6 +62,10 @@ export function buildSummaryFromCached(
   if (meta.engineVersion !== undefined) summary.engineVersion = meta.engineVersion
   if (meta.closedAt !== undefined) summary.closedAt = meta.closedAt
   if (meta.archived !== undefined) summary.archived = meta.archived
+  if (hostAlive && meta.closedAt === undefined) {
+    if (cached.runningSubagents > 0) summary.runningSubagents = cached.runningSubagents
+    if (cached.runningBgTasks > 0) summary.runningBgTasks = cached.runningBgTasks
+  }
   return summary
 }
 

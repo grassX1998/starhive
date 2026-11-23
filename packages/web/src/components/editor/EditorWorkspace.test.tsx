@@ -246,4 +246,86 @@ describe('EditorWorkspace 编辑闭环', () => {
     fireEvent.keyDown(editor, { key: 's', code: 'KeyS', ctrlKey: true })
     await waitFor(() => expect(fake.raw.writeFile).toHaveBeenCalled())
   })
+
+  it('左侧 VS Code 风格活动栏支持切换文件/更改/Agent 状态并再次点击折叠侧栏', async () => {
+    const fake = makeConnection()
+    const onOpenChildSession = vi.fn()
+    const onFocusTool = vi.fn()
+    const { container } = render(
+      <EditorWorkspace
+        {...makeProps()}
+        connection={fake.connection}
+        agentRuntime={{
+          deviceId: 'd-1',
+          chatId: 'chat-1',
+          title: '重构编辑器',
+          engine: 'agy',
+          modelLabel: 'Gemini 4 Neon',
+          effortLabel: 'High',
+          mode: 'auto',
+          turnState: 'idle',
+          pendingApprovals: [],
+          pendingQuestionsCount: 0,
+          todo: {
+            items: [
+              { id: 't1', text: '移除顶部 tab', status: 'completed' },
+              { id: 't2', text: '新增 Agent 状态栏', status: 'in_progress' },
+            ],
+          },
+          subagents: [
+            {
+              kind: 'tool',
+              id: 't-sub-1',
+              toolId: 'sub-1',
+              name: 'Codebase Researcher',
+              toolKind: 'other',
+              summary: '调研现有组件',
+              status: 'running',
+              durationMs: 42_000,
+              childRef: 'child-1',
+            },
+          ],
+          bgTasks: [
+            {
+              kind: 'tool',
+              id: 't-bg-1',
+              toolId: 'bg-1',
+              name: 'pnpm test',
+              toolKind: 'exec',
+              summary: '全量单元测试',
+              status: 'running',
+              durationMs: 12_000,
+            },
+          ],
+          runningSubagents: 1,
+          runningBgTasks: 1,
+        }}
+        onOpenChildSession={onOpenChildSession}
+        onFocusTool={onFocusTool}
+      />,
+    )
+
+    const filesTab = screen.getByRole('tab', { name: '文件' })
+    const agentTab = screen.getByRole('tab', { name: 'Agent 运行状态' })
+    expect(filesTab).toHaveAttribute('aria-selected', 'true')
+
+    // 切换到 Agent 运行状态，显示子 Agent 运行中、计划清单、子 Agent 与后台任务。
+    fireEvent.click(agentTab)
+    expect(agentTab).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByText('1 个子 Agent · 1 个后台任务运行中')).toBeInTheDocument()
+    expect(screen.getByText('移除顶部 tab')).toBeInTheDocument()
+    expect(screen.getByText('调研现有组件')).toBeInTheDocument()
+    expect(screen.getByText('全量单元测试')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '查看' }))
+    expect(onOpenChildSession).toHaveBeenCalledWith('child-1', '调研现有组件')
+    fireEvent.click(screen.getByRole('button', { name: '定位' }))
+    expect(onFocusTool).toHaveBeenCalledWith('bg-1')
+
+    // 再次点击当前激活的图标收起侧栏，再点一次重新展开。
+    fireEvent.click(agentTab)
+    expect(container.querySelector('.ed-side')).toBeNull()
+    fireEvent.click(agentTab)
+    expect(container.querySelector('.ed-side')).not.toBeNull()
+  })
 })

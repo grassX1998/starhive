@@ -156,10 +156,15 @@ describe('快捷键与浮层', () => {
     expect(await screen.findByLabelText('命令')).toBeInTheDocument()
   })
 
-  it('Alt+B 隐藏侧边栏，Alt+2 切换到第二个项目', async () => {
+  it('Alt+B 隐藏侧边栏，Alt+2 切换到第二个会话', async () => {
+    const secondSession = makeSession({
+      name: 'codex-2',
+      kind: 'codex',
+      cwd: '/home/alpha/projects/starhive',
+    })
     const api = createFakeApi({
       devices: [DEVICE],
-      sessions: { 'd-1': [SESSION, SHELL] },
+      sessions: { 'd-1': [SESSION, secondSession] },
     })
     const { sockets } = renderApp(api)
     await waitForMain()
@@ -172,7 +177,7 @@ describe('快捷键与浮层', () => {
       socket.respond('term.open', { channel: 2 })
     })
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    const second = within(sidebar).getByText('workspace', { selector: '.lbl' }).closest('.row')
+    const second = within(sidebar).getByText('codex-2').closest('.row')
     expect(second).toHaveClass('sel')
 
     press(document.body, 'b', 'KeyB', { altKey: true })

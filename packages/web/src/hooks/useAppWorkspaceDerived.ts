@@ -29,6 +29,7 @@ export interface UseAppWorkspaceDerivedParams {
   ws: WorkspaceV2State
   groupsCache: DeviceGroups[]
   projectChatsByKey?: Record<string, ChatSummary[]>
+  projectOpen?: Record<string, boolean>
   terminalRuntime: Record<string, TerminalRuntime>
   menu: MenuState | null
   setMenu: (menu: MenuState | null) => void
@@ -39,6 +40,8 @@ export interface UseAppWorkspaceDerivedParams {
   availableVersionFor: (device: DeviceSummary) => string | undefined
   getActiveHandle: () => ProjectWorkspaceHandle | undefined
   activateProject: (key: string) => void
+  onActivateProjectChat?: (key: string, chatId: string) => void
+  onActivateProjectTerminal?: (key: string, session: SessionInfo) => void
   closeLayers: () => void
   openPalette: () => void
   openSettings: (pane?: PrefsPane) => void
@@ -60,6 +63,7 @@ export function useAppWorkspaceDerived({
   ws,
   groupsCache,
   projectChatsByKey,
+  projectOpen,
   terminalRuntime,
   menu,
   setMenu,
@@ -70,6 +74,8 @@ export function useAppWorkspaceDerived({
   availableVersionFor,
   getActiveHandle,
   activateProject,
+  onActivateProjectChat,
+  onActivateProjectTerminal,
   closeLayers,
   openPalette,
   openSettings,
@@ -130,7 +136,12 @@ export function useAppWorkspaceDerived({
         const chats = projectChatsByKey?.[group.key] ?? []
         const pending = chats.some(chat => chat.pendingApprovals > 0)
         const running = chats.some(chat => chat.turnState === 'running')
-        result[group.key] = projectMarks({ pending, disconnected, dirty, running })
+        const subrunning = chats.some(
+          chat =>
+            chat.turnState !== 'running' &&
+            ((chat.runningSubagents ?? 0) > 0 || (chat.runningBgTasks ?? 0) > 0),
+        )
+        result[group.key] = projectMarks({ pending, disconnected, dirty, running, subrunning })
       }
     }
     for (const orphan of selectOrphanWorkspaces(ws)) {
@@ -144,6 +155,42 @@ export function useAppWorkspaceDerived({
     const chosen = groups.length > 0 ? groups : groupsCache
     return chosen.flatMap(group => group.groups.map(item => item.key))
   }, [groupsCache, state.expanded])
+
+  const sessionEntries = useMemo(() => {
+    const groups = groupsCache.filter(
+      group => group.device.status === 'online' && state.expanded[group.device.deviceId] === true,
+    )
+    const entries: Array<
+      | { hotkeyId: string; projectKey: string; kind: 'chat'; chatId: string }
+      | { hotkeyId: string; projectKey: string; kind: 'terminal'; session: SessionInfo }
+    > = []
+    for (const group of groups) {
+      for (const item of group.groups) {
+        if (projectOpen !== undefined && projectOpen[item.key] !== true) continue
+        const chats = projectChatsByKey?.[item.key] ?? []
+        for (const chat of chats) {
+          entries.push({
+            hotkeyId: `chat:${item.key}\u0000${chat.chatId}`,
+            projectKey: item.key,
+            kind: 'chat',
+            chatId: chat.chatId,
+          })
+        }
+        for (const session of item.sessions) {
+          if (session.kind === 'shell') continue
+          entries.push({
+            hotkeyId: `term:${item.key}\u0000${session.name}\u0000${session.createdAt}`,
+            projectKey: item.key,
+            kind: 'terminal',
+            session,
+          })
+        }
+      }
+    }
+    return entries
+  }, [groupsCache, projectChatsByKey, projectOpen, state.expanded])
+
+  const sessionOrder = useMemo(() => sessionEntries.map(entry => entry.hotkeyId), [sessionEntries])
 
   const mountedKeys = useMemo(() => {
     const keys = new Set<string>()
@@ -162,8 +209,22 @@ export function useAppWorkspaceDerived({
     onPalette: openPalette,
     onSettings: () => openSettings('general'),
     onSelectProject: index => {
-      const key = projectOrder[index]
-      if (key !== undefined) activateProject(key)
+      const target = sessionEntries[index]
+      if (target !== undefined) {
+        if (target.kind === 'chat') {
+          if (onActivateProjectChat !== undefined) onActivateProjectChat(target.projectKey, target.chatId)
+          else activateProject(target.projectKey)
+        } else if (onActivateProjectTerminal !== undefined) {
+          onActivateProjectTerminal(target.projectKey, target.session)
+        } else {
+          activateProject(target.projectKey)
+        }
+        return
+      }
+      if (sessionEntries.length === 0) {
+        const key = projectOrder[index]
+        if (key !== undefined) activateProject(key)
+      }
     },
     onToggleSidebar: () => dispatch({ type: 'sidebar', visible: !stateRef.current.sidebar }),
     onToggleChat: () => getActiveHandle()?.toggleChat(),
@@ -290,6 +351,7 @@ export function useAppWorkspaceDerived({
     sessionsMap,
     projectMarksByKey,
     projectOrder,
+    sessionOrder,
     mountedKeys,
     deviceMenu,
     projectMenu,

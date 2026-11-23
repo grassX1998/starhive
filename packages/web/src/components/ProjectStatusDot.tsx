@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 
 import { PROJECT_UI } from '../copy'
 
-export type ProjectMarkTone = 'pending' | 'disconnected' | 'dirty' | 'running'
+export type ProjectMarkTone = 'pending' | 'disconnected' | 'dirty' | 'running' | 'subrunning'
 
 export interface ProjectMarksInput {
   /** 有对话等待确认（Phase C 接通后使用）。 */
@@ -11,8 +11,10 @@ export interface ProjectMarksInput {
   disconnected?: boolean
   /** 编辑器有未保存内容。 */
   dirty?: boolean
-  /** 对话进行中（Phase C 接通后使用）。 */
+  /** 主 Agent 对话进行中。 */
   running?: boolean
+  /** 子 Agent 或后台任务运行中。 */
+  subrunning?: boolean
 }
 
 export interface ProjectMark {
@@ -20,13 +22,14 @@ export interface ProjectMark {
   title: string
 }
 
-const TONE_ORDER: readonly ProjectMarkTone[] = ['pending', 'disconnected', 'dirty', 'running']
+const TONE_ORDER: readonly ProjectMarkTone[] = ['pending', 'disconnected', 'dirty', 'running', 'subrunning']
 
 const TONE_TITLE: Record<ProjectMarkTone, string> = {
   pending: PROJECT_UI.statusPending,
   disconnected: PROJECT_UI.statusDisconnected,
   dirty: PROJECT_UI.statusDirty,
   running: PROJECT_UI.statusRunning,
+  subrunning: '有子 Agent 或后台任务运行中',
 }
 
 /** 按 §8.3 的优先级返回全部命中的状态；显示只用第一个，title 合并其余。 */
@@ -47,6 +50,8 @@ function markDot(mark: ProjectMark): ReactNode {
       return <span className="dot dirty" title={mark.title} aria-label={mark.title} />
     case 'running':
       return <span className="spin muted" title={mark.title} aria-label={mark.title} />
+    case 'subrunning':
+      return <span className="spin subrun" title={mark.title} aria-label={mark.title} />
   }
 }
 

@@ -42,7 +42,7 @@ const ALT = isMac() ? '⌥' : 'Alt+'
 const AGENT_SIDEBAR_LABEL = AGENT_UI.viewLabel
 const PROJECT_OPEN_KEY = 'starhive.v2.projectOpen'
 
-function readProjectOpen(): Record<string, boolean> {
+export function readProjectOpen(): Record<string, boolean> {
   try {
     const raw = localStorage.getItem(PROJECT_OPEN_KEY)
     if (raw === null) return {}
@@ -58,7 +58,7 @@ function readProjectOpen(): Record<string, boolean> {
   }
 }
 
-function writeProjectOpen(value: Record<string, boolean>): void {
+export function writeProjectOpen(value: Record<string, boolean>): void {
   try {
     localStorage.setItem(PROJECT_OPEN_KEY, JSON.stringify(value))
   } catch {
@@ -195,8 +195,13 @@ export interface SidebarProps {
   workspaces?: Record<string, WorkspaceState>
   /** 终端会话展示名（key 为 `deviceId\0name`）。 */
   sessionLabels?: Map<string, string>
-  /** ⌥1–9 对应的项目键；顺序与项目行一致。 */
+  /** ⌥1–9 对应的项目键（已由 sessionOrder 取代，保留以兼容旧测试）。 */
   projectOrder: string[]
+  /** ⌥1–9 对应的 Session 键（`chat:<projectKey>\0<chatId>` 或 `term:<projectKey>\0<name>\0<createdAt>`）。 */
+  sessionOrder?: readonly string[]
+  /** 可选受控的项目展开状态（供 App 与快捷键序号同步可见 Session）。 */
+  projectOpen?: Record<string, boolean>
+  onProjectOpenChange?: (next: Record<string, boolean>) => void
   /** 已忽略的建议键（`deviceId\0path`）。 */
   hints: string[]
   orphans: OrphanWorkspace[]
@@ -227,35 +232,42 @@ export interface SidebarProps {
 
 export function Sidebar(props: SidebarProps): ReactNode {
   const [looseOpen, setLooseOpen] = useState<Record<string, boolean>>({})
-  const [projectOpen, setProjectOpen] = useState<Record<string, boolean>>(() => {
+  const [localProjectOpen, setLocalProjectOpen] = useState<Record<string, boolean>>(() => {
     const saved = readProjectOpen()
     if (props.active?.type === 'project' && saved[props.active.key] === undefined) {
       saved[props.active.key] = true
     }
     return saved
   })
+  const projectOpen = props.projectOpen ?? localProjectOpen
   const [createMenu, setCreateMenu] = useState<ProjectCreateMenu | null>(null)
   const createMenuRef = useRef<HTMLDivElement>(null)
 
   const setProjectExpanded = (key: string, open: boolean): void => {
-    setProjectOpen(current => {
-      if (current[key] === open) return current
-      const next = { ...current, [key]: open }
-      writeProjectOpen(next)
-      return next
-    })
+    if (projectOpen[key] === open) return
+    const next = { ...projectOpen, [key]: open }
+    writeProjectOpen(next)
+    if (props.onProjectOpenChange !== undefined) props.onProjectOpenChange(next)
+    else setLocalProjectOpen(next)
   }
 
   useEffect(() => {
     if (props.active?.type !== 'project') return
     const activeKey = props.active.key
-    setProjectOpen(current => {
+    if (props.projectOpen !== undefined) {
+      if (props.projectOpen[activeKey] !== undefined) return
+      const next = { ...props.projectOpen, [activeKey]: true }
+      writeProjectOpen(next)
+      props.onProjectOpenChange?.(next)
+      return
+    }
+    setLocalProjectOpen(current => {
       if (current[activeKey] !== undefined) return current
       const next = { ...current, [activeKey]: true }
       writeProjectOpen(next)
       return next
     })
-  }, [props.active])
+  }, [props.active, props.projectOpen, props.onProjectOpenChange])
 
   useEffect(() => {
     if (createMenu === null) return
@@ -444,7 +456,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
                       const marks = props.projectMarks[item.key] ?? []
                       const selected =
                         props.active?.type === 'project' && props.active.key === item.key
-                      const index = props.projectOrder.indexOf(item.key)
                       const name = basename(item.path)
                       const duplicate = (basenames.get(name) ?? 0) > 1
                       const parent = basename(item.path.slice(0, item.path.lastIndexOf('/')))
@@ -550,12 +561,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
                                 <Icon name="plus" />
                               </button>
                             ) : null}
-                            {index >= 0 && index < 9 ? (
-                              <kbd className="alt-num">
-                                {ALT}
-                                {index + 1}
-                              </kbd>
-                            ) : null}
                           </div>
                           {expandedProject ? (
                             <div className="prj-sessions" role="group" aria-label={`${name} 会话`}>
@@ -565,6 +570,8 @@ export function Sidebar(props: SidebarProps): ReactNode {
                                   selected &&
                                   activeChatTerminal == null &&
                                   activeChatId === chat.chatId
+                                const sesIndex =
+                                  props.sessionOrder?.indexOf(`chat:${item.key}\u0000${chat.chatId}`) ?? -1
                                 return (
                                   <div
                                     key={chat.chatId}
@@ -607,6 +614,12 @@ export function Sidebar(props: SidebarProps): ReactNode {
                                       </button>
                                     ) : null}
                                     <SessionStatusIcon chat={chat} />
+                                    {sesIndex >= 0 && sesIndex < 9 ? (
+                                      <kbd className="alt-num">
+                                        {ALT}
+                                        {sesIndex + 1}
+                                      </kbd>
+                                    ) : null}
                                   </div>
                                 )
                               })}
@@ -618,6 +631,10 @@ export function Sidebar(props: SidebarProps): ReactNode {
                                   selected &&
                                   activeChatTerminal != null &&
                                   sameShellIdentity(session, activeChatTerminal)
+                                const sesIndex =
+                                  props.sessionOrder?.indexOf(
+                                    `term:${item.key}\u0000${session.name}\u0000${session.createdAt}`,
+                                  ) ?? -1
                                 return (
                                   <div
                                     key={`${session.name}\u0000${session.createdAt}`}
@@ -665,6 +682,12 @@ export function Sidebar(props: SidebarProps): ReactNode {
                                       </button>
                                     ) : null}
                                     <span className="tag-term">{CHAT_UI.terminalModeBadge}</span>
+                                    {sesIndex >= 0 && sesIndex < 9 ? (
+                                      <kbd className="alt-num">
+                                        {ALT}
+                                        {sesIndex + 1}
+                                      </kbd>
+                                    ) : null}
                                   </div>
                                 )
                               })}

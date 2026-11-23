@@ -628,10 +628,21 @@ function projectMessageToV2(message: ChatMessage): ChatMessage {
   return rest
 }
 
-/** 把 ChatSummary 投影成 v2 形状（剥离 archived 等 v3 新增可选字段）。 */
+/** 把 ChatSummary 投影成 v2 形状（剥离 archived / runningSubagents / runningBgTasks 等 v3 新增可选字段）。 */
 export function projectChatSummaryToV2(summary: ChatSummary): ChatSummary {
-  if (summary.archived === undefined) return summary
-  const { archived: _archived, ...rest } = summary
+  if (
+    summary.archived === undefined &&
+    summary.runningSubagents === undefined &&
+    summary.runningBgTasks === undefined
+  ) {
+    return summary
+  }
+  const {
+    archived: _archived,
+    runningSubagents: _runningSubagents,
+    runningBgTasks: _runningBgTasks,
+    ...rest
+  } = summary
   return rest
 }
 

@@ -475,7 +475,11 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       event.type === 'approval_req' ||
       event.type === 'approval_res' ||
       event.type === 'question_req' ||
-      event.type === 'question_res'
+      event.type === 'question_res' ||
+      (event.type === 'tool_call' &&
+        (event.status === 'started' ||
+          event.status === 'succeeded' ||
+          event.status === 'failed'))
     ) {
       listSummaryCache.delete(runtime.chatId)
       options.sink.onChatsChanged?.()

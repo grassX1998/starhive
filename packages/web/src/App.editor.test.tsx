@@ -78,10 +78,10 @@ describe('App：打开文件夹与编辑器', () => {
     const editor = await screen.findByLabelText('编辑器内容')
     fireEvent.change(editor, { target: { value: 'const a=2' } })
 
-    fireEvent.click(screen.getByRole('button', { name: '关闭 a.ts' }))
+    fireEvent.keyDown(document.body, { key: 'w', code: 'KeyW', altKey: true })
     const confirm = await screen.findByRole('dialog', { name: '未保存的更改' })
     expect(within(confirm).getByText('「a.ts」有未保存的更改')).toBeInTheDocument()
     fireEvent.click(within(confirm).getByRole('button', { name: '不保存' }))
-    await waitFor(() => expect(screen.queryByRole('tab', { name: /a\.ts/ })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('未打开文件')).toBeInTheDocument())
   })
 })

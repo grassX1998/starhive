@@ -35,6 +35,12 @@ export function useDeviceChats(options: {
   projectChatsByKey: Record<string, ChatSummary[]>
   refreshDeviceChats: (deviceId: string) => void
   removeChat: (deviceId: string, chatId: string) => void
+  reportChatTasks: (
+    deviceId: string,
+    chatId: string,
+    runningSubagents: number,
+    runningBgTasks: number,
+  ) => void
 } {
   const { connection, connectionOpen, devices, projects } = options
   const [chatsByDevice, setChatsByDevice] = useState<Record<string, ChatSummary[]>>({})
@@ -204,5 +210,30 @@ export function useDeviceChats(options: {
     })
   }, [])
 
-  return { chatsByDevice, projectChatsByKey, refreshDeviceChats, removeChat }
+  const reportChatTasks = useCallback(
+    (deviceId: string, chatId: string, runningSubagents: number, runningBgTasks: number): void => {
+      setChatsByDevice(current => {
+        const list = current[deviceId]
+        if (list === undefined) return current
+        let changed = false
+        const next = list.map(chat => {
+          if (chat.chatId !== chatId) return chat
+          const nextSub = runningSubagents > 0 ? runningSubagents : undefined
+          const nextBg = runningBgTasks > 0 ? runningBgTasks : undefined
+          if (chat.runningSubagents === nextSub && chat.runningBgTasks === nextBg) return chat
+          changed = true
+          const updated: ChatSummary = { ...chat }
+          if (nextSub === undefined) delete updated.runningSubagents
+          else updated.runningSubagents = nextSub
+          if (nextBg === undefined) delete updated.runningBgTasks
+          else updated.runningBgTasks = nextBg
+          return updated
+        })
+        return changed ? { ...current, [deviceId]: next } : current
+      })
+    },
+    [],
+  )
+
+  return { chatsByDevice, projectChatsByKey, refreshDeviceChats, removeChat, reportChatTasks }
 }

@@ -12,11 +12,14 @@ import {
 
 import { APP_UI, DEVICE_NEEDS_UPDATE_TEXT, EDITOR_PANE_UI } from '../../copy'
 import type { UiConnection } from '../../conn/UiConnection'
+import { Icon } from '../../icons'
 import { isMac } from '../../hooks/useHotkeys'
 import type { EditorTab } from '../../state/appState'
 import { deviceHasCap, type ChatAttachment, type DeviceSummary } from '@starhive/protocol'
 import { loadChatImagePreview } from '../chat/chatImages'
+import { sessionStatusOf } from '../chat/SessionStatusIcon'
 import { Splitter } from '../project/Splitter'
+import { AgentInspectorPanel, type AgentRuntimeSnapshot } from './AgentInspectorPanel'
 import { EditorArea, isFileDirty, type EditorAreaHandle } from './EditorArea'
 import { MAX_PREVIEW_IMAGE_BYTES } from './filePreviewUtils'
 import { FileTree } from './FileTree'
@@ -55,6 +58,11 @@ export interface EditorWorkspaceProps {
   treeWidth?: number
   onTreeWidth?: (width: number) => void
   onShowTree?: () => void
+  onToggleTree?: () => void
+  /** 当前活跃对话的实时 Agent 运行态（驱动 Activity Bar 角标与 Agent 状态面板）。 */
+  agentRuntime?: AgentRuntimeSnapshot | null
+  onOpenChildSession?: (childRef: string, title: string) => void
+  onFocusTool?: (toolId: string) => void
   /** 首次挂载时恢复的打开文件现场。 */
   initialScene?: ProjectFilesScene | null
   /** 打开的文件/当前文件/左栏视图变化时回调，用于持久化现场。 */
@@ -184,7 +192,39 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
       [files.activeDoc, files.saveDoc, props.active],
     )
 
-    const treeCollapsed = props.treeCollapsed === true
+    const [localCollapsed, setLocalCollapsed] = useState(false)
+    const treeCollapsed = props.treeCollapsed ?? localCollapsed
+    const agentStatus =
+      props.agentRuntime == null
+        ? 'done'
+        : sessionStatusOf({
+            turnState: props.agentRuntime.turnState,
+            pendingApprovals:
+              props.agentRuntime.pendingApprovals.length +
+              props.agentRuntime.pendingQuestionsCount,
+            runningSubagents: props.agentRuntime.runningSubagents,
+            runningBgTasks: props.agentRuntime.runningBgTasks,
+          })
+
+    const clickActivity = (target: 'files' | 'scm' | 'agent'): void => {
+      if (files.view === target && !treeCollapsed) {
+        if (props.onToggleTree !== undefined) props.onToggleTree()
+        else setLocalCollapsed(true)
+        return
+      }
+      files.setView(target)
+      if (treeCollapsed) {
+        if (props.onShowTree !== undefined) props.onShowTree()
+        else setLocalCollapsed(false)
+      }
+    }
+
+    const sideTitle =
+      files.view === 'files'
+        ? EDITOR_PANE_UI.files
+        : files.view === 'scm'
+          ? EDITOR_PANE_UI.changes(files.gitCount)
+          : 'AGENT 状态'
 
     return (
       <div
@@ -193,6 +233,50 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
         onKeyDownCapture={onKeyDownCapture}
       >
         <div className="editor-body">
+          <nav className="ed-actbar" role="tablist" aria-label={EDITOR_PANE_UI.viewLabel}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!treeCollapsed && files.view === 'files'}
+              className={`ed-actbtn${!treeCollapsed && files.view === 'files' ? ' on' : ''}`}
+              title={EDITOR_PANE_UI.files}
+              aria-label={EDITOR_PANE_UI.files}
+              onClick={() => clickActivity('files')}
+            >
+              <Icon name="file" />
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!treeCollapsed && files.view === 'scm'}
+              className={`ed-actbtn${!treeCollapsed && files.view === 'scm' ? ' on' : ''}`}
+              disabled={!files.hasGit}
+              title={files.hasGit ? EDITOR_PANE_UI.changes(files.gitCount) : DEVICE_NEEDS_UPDATE_TEXT}
+              aria-label={EDITOR_PANE_UI.changes(files.gitCount)}
+              onClick={() => clickActivity('scm')}
+            >
+              <Icon name="git" />
+              {files.gitCount > 0 ? (
+                <span className="ed-act-badge">
+                  {files.gitCount > 99 ? '99+' : files.gitCount}
+                </span>
+              ) : null}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!treeCollapsed && files.view === 'agent'}
+              className={`ed-actbtn${!treeCollapsed && files.view === 'agent' ? ' on' : ''}`}
+              title="Agent 运行状态"
+              aria-label="Agent 运行状态"
+              onClick={() => clickActivity('agent')}
+            >
+              <Icon name="agent" />
+              {agentStatus !== 'done' ? (
+                <span className={`ed-act-dot ${agentStatus}`} aria-hidden="true" />
+              ) : null}
+            </button>
+          </nav>
           {treeCollapsed ? null : (
             <>
               <aside
@@ -200,27 +284,8 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                 style={{ width: props.treeWidth ?? 236 }}
                 aria-label={EDITOR_PANE_UI.sideLabel}
               >
-                <div className="ed-switch" role="tablist" aria-label={EDITOR_PANE_UI.viewLabel}>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={files.view === 'files'}
-                    className={`ed-switch-btn${files.view === 'files' ? ' on' : ''}`}
-                    onClick={() => files.setView('files')}
-                  >
-                    {EDITOR_PANE_UI.files}
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={files.view === 'scm'}
-                    className={`ed-switch-btn${files.view === 'scm' ? ' on' : ''}`}
-                    disabled={!files.hasGit}
-                    title={files.hasGit ? undefined : DEVICE_NEEDS_UPDATE_TEXT}
-                    onClick={() => files.setView('scm')}
-                  >
-                    {EDITOR_PANE_UI.changes(files.gitCount)}
-                  </button>
+                <div className="ed-side-head">
+                  <span>{sideTitle}</span>
                 </div>
                 <div className={`ed-side-pane${files.view === 'files' ? '' : ' hidden'}`}>
                   {files.hasFs ? (
@@ -258,6 +323,15 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                   ) : (
                     <p className="muted small">{DEVICE_NEEDS_UPDATE_TEXT}</p>
                   )}
+                </div>
+                <div className={`ed-side-pane${files.view === 'agent' ? '' : ' hidden'}`}>
+                  <AgentInspectorPanel
+                    snapshot={props.agentRuntime ?? null}
+                    {...(props.onOpenChildSession === undefined
+                      ? {}
+                      : { onOpenChildSession: props.onOpenChildSession })}
+                    {...(props.onFocusTool === undefined ? {} : { onFocusTool: props.onFocusTool })}
+                  />
                 </div>
               </aside>
               {props.onTreeWidth === undefined ? null : (

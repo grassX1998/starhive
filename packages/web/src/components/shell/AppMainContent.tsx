@@ -56,6 +56,12 @@ export interface AppMainContentProps {
   onDeviceUpdate: (deviceId: string, version: string) => void
   onOpenUpdates: () => void
   onOpenEngineSettings: (section?: AgentSection) => void
+  onReportChatTasks?: (
+    deviceId: string,
+    chatId: string,
+    runningSubagents: number,
+    runningBgTasks: number,
+  ) => void
   onCloseExecPanel: () => void
   onSelectExec: (id: string | null) => void
   onExecDeviceChange: (deviceId: string | null) => void
@@ -109,6 +115,9 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
         onDeviceUpdate={props.onDeviceUpdate}
         onOpenUpdates={props.onOpenUpdates}
         onOpenEngineSettings={() => props.onOpenEngineSettings('engines')}
+        {...(props.onReportChatTasks === undefined
+          ? {}
+          : { onReportChatTasks: props.onReportChatTasks })}
       />
     )
   }

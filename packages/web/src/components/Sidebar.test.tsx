@@ -94,7 +94,7 @@ describe('Sidebar：设备 → 项目', () => {
     expect(disabledPlus).toHaveAttribute('title', '设备离线，恢复后再试')
   })
 
-  it('项目行显示文件夹名、完整路径、单一状态点与 ⌥序号；点击切换项目', () => {
+  it('项目行显示文件夹名、完整路径与单一状态点（快捷键归属 session 行）；点击切换项目', () => {
     const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['fs', 'git'] })
     const first = makeProject('d-1', '/home/alpha/work/starhive')
     const second = makeProject('d-1', '/home/alpha/work/web')
@@ -121,10 +121,10 @@ describe('Sidebar：设备 → 项目', () => {
     const row = screen.getByTitle(new RegExp(first.path))
     expect(row).toHaveTextContent('starhive')
     expect(row.querySelector('.dot.dirty')).not.toBeNull()
-    expect(row.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)1$/)
+    expect(row.querySelector('kbd.alt-num')).toBeNull()
     const secondRow = screen.getByTitle(new RegExp(second.path))
     expect(secondRow).toHaveClass('sel')
-    expect(secondRow.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)2$/)
+    expect(secondRow.querySelector('kbd.alt-num')).toBeNull()
 
     fireEvent.click(row)
     expect(props.onActivateProject).toHaveBeenCalledWith(keyFirst)
@@ -201,7 +201,7 @@ describe('Sidebar：设备 → 项目', () => {
     expect(props.onActivateProject).toHaveBeenCalledWith(key)
   })
 
-  it('项目下展示第三层 Session（三态图标与终端会话），支持按项目折叠与直接切换', () => {
+  it('项目下展示第三层 Session（四态图标、快捷键与终端会话），支持按项目折叠与直接切换', () => {
     const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['fs', 'git', 'chat'] })
     const key = projectKey('d-1', '/home/alpha/work/starhive')
     const termSession = makeSession({
@@ -229,6 +229,13 @@ describe('Sidebar：设备 → 项目', () => {
       projectMarks: {
         [key]: projectMarks({ pending: true, running: true }),
       },
+      sessionOrder: [
+        `chat:${key}\u0000c-run`,
+        `chat:${key}\u0000c-sub`,
+        `chat:${key}\u0000c-wait`,
+        `chat:${key}\u0000c-done`,
+        `term:${key}\u0000${termSession.name}\u0000${termSession.createdAt}`,
+      ],
       projectChats: {
         [key]: [
           {
@@ -242,6 +249,20 @@ describe('Sidebar：设备 → 项目', () => {
             createdAt: '2026-11-23T06:00:00Z',
             updatedAt: '2026-11-23T06:10:00Z',
             lastSeq: 5,
+          },
+          {
+            chatId: 'c-sub',
+            engine: 'agy',
+            cwd: '/home/alpha/work/starhive',
+            mode: 'default',
+            title: '子代理运行中会话',
+            turnState: 'idle',
+            pendingApprovals: 0,
+            runningSubagents: 2,
+            runningBgTasks: 1,
+            createdAt: '2026-11-23T06:00:00Z',
+            updatedAt: '2026-11-23T06:09:00Z',
+            lastSeq: 4,
           },
           {
             chatId: 'c-wait',
@@ -279,12 +300,22 @@ describe('Sidebar：设备 → 项目', () => {
 
     render(<Sidebar {...props} />)
     expect(screen.getByText('正在工作的会话')).toBeInTheDocument()
+    expect(screen.getByText('子代理运行中会话')).toBeInTheDocument()
     expect(screen.getByText('待人工确认会话')).toBeInTheDocument()
     expect(screen.getByText('已完成会话')).toBeInTheDocument()
-    expect(screen.getByLabelText('正在工作')).toBeInTheDocument()
+    expect(screen.getByLabelText('主 Agent 正在工作')).toBeInTheDocument()
+    expect(screen.getByLabelText('2 个子 Agent · 1 个后台任务运行中')).toBeInTheDocument()
     expect(screen.getByLabelText('等待确认或回答问题')).toBeInTheDocument()
     expect(screen.getByLabelText('已完成')).toBeInTheDocument()
     expect(screen.getByText('终端')).toBeInTheDocument()
+
+    // 快捷键标在 Session 行上，按顺序 1..5。
+    const runRow = screen.getByText('正在工作的会话').closest('.row') as HTMLElement
+    const subRow = screen.getByText('子代理运行中会话').closest('.row') as HTMLElement
+    const termRow = screen.getByText('终端').closest('.row') as HTMLElement
+    expect(runRow.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)1$/)
+    expect(subRow.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)2$/)
+    expect(termRow.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)5$/)
 
     // 点击某个图形会话直接切到对应项目+会话。
     fireEvent.click(screen.getByText('待人工确认会话'))
