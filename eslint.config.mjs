@@ -147,4 +147,33 @@ export default [
     files: ['packages/web/src/components/chat/useChatSessionActions.ts'],
     rules: ban(['./ChatSession', './ChatSession.*'], 'useChatSessionActions must not import back into ./ChatSession.'),
   },
+  // Phase 4 intra-package layering & file-size guardrails
+  {
+    files: ['packages/broker/src/shared/**/*.ts'],
+    rules: ban(['../client', '../client.*', '../rpc/*', '../chat/*'], 'broker/shared primitives must stay dependency-free of transport and chat layers.'),
+  },
+  {
+    files: [
+      'packages/web/src/state/chatStore.ts',
+      'packages/web/src/state/chat/snapshot.ts',
+      'packages/web/src/state/chat/types.ts',
+      'packages/web/src/state/chat/coalesce.ts',
+    ],
+    rules: ban(['../copy', '../copy.*', '../../copy', '../../copy.*', '../components/*', '../../components/*'], 'chat state reducer must stay decoupled from UI copy tables and React components.'),
+  },
+  {
+    files: ['packages/web/src/hooks/useAppWorkspaceDerived.ts'],
+    rules: ban(['../App', '../App.*'], 'app hooks must not import back into ../App.'),
+  },
+  {
+    files: ['scripts/lib/**/*.mjs'],
+    rules: ban(['../build-release*', '../dev-local*', '../install-hub*', '../install-net*'], 'scripts/lib shared helpers must not import back into CLI entry scripts.'),
+  },
+  {
+    files: ['packages/*/src/**/*.{ts,tsx}', 'scripts/**/*.{js,mjs}'],
+    ignores: ['**/*.test.*', '**/*.spec.*', '**/__fixtures__/**', '**/test/**', '**/contract/**'],
+    rules: {
+      'max-lines': ['error', { max: 1000, skipBlankLines: false, skipComments: false }],
+    },
+  },
 ]
