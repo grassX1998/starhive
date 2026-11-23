@@ -8,6 +8,14 @@ import { EFFORT_LABEL, type ComposerPop } from './composerUtils'
 type CatalogCommand = NonNullable<ChatCatalogResponse['commands']>[number]
 type CatalogModel = NonNullable<ChatCatalogResponse['models']>[number]
 
+const COMMAND_SOURCE_LABEL: Record<string, string> = {
+  builtin: '内置',
+  project: '项目',
+  skill: '技能',
+  server: '服务端',
+  client: '客户端',
+}
+
 export interface ComposerPopMenuProps {
   pop: ComposerPop
   popIndex: number
@@ -78,7 +86,7 @@ export function ComposerPopMenu({
         </div>,
       )
     }
-    commandMatches.slice(0, 12).forEach((command, index) => {
+    commandMatches.forEach((command, index) => {
       items.push(
         <button
           key={command.name}
@@ -89,7 +97,9 @@ export function ComposerPopMenu({
           <span className="nm">/{command.name}</span>
           {command.args === undefined ? null : <span className="faint mono small">{command.args}</span>}
           <span className="ds">{command.description ?? ''}</span>
-          {command.source === undefined ? null : <span className="src">{command.source}</span>}
+          {command.source === undefined ? null : (
+            <span className="src">{COMMAND_SOURCE_LABEL[command.source] ?? command.source}</span>
+          )}
         </button>,
       )
     })

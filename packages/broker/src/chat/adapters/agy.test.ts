@@ -73,6 +73,16 @@ rl.on('line', function (line) {
   if (message.method === 'session/new') {
     sessionId = 'ses-1'
     send({ id: message.id, result: { sessionId, models, modes } })
+    if (process.env.FAKE_AGY_COMMANDS) {
+      update({
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [
+          { name: 'plan', description: '先制定计划再执行' },
+          { name: 'goal', description: '持续执行直到目标完成', input: { hint: '<目标>' } },
+          { name: 'compact', description: '压缩上下文' },
+        ],
+      })
+    }
     return
   }
   if (message.method === 'session/resume') {
@@ -301,7 +311,7 @@ describe('agy 引擎适配器', () => {
     expect(events[0]).toEqual({ type: 'engine_session', resumeId: 'ses-1' })
     const catalog = findEvent(events, 'catalog')?.catalog
     expect(catalog).toEqual({
-      features: ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel'],
+      features: ['usage', 'toolOutput', 'reasoningEnd', 'interrupt', 'setModel', 'queue', 'queueCancel', 'commands'],
       models: [
         { id: 'm-high', label: 'M (High)' },
         { id: 'm-low', label: 'M (Low)' },
@@ -734,6 +744,30 @@ describe('agy 引擎适配器', () => {
     await cursor.until('turn_finished')
     const prompt = paramsOf(await readMessages(context), 'session/prompt')[0]?.prompt
     expect(prompt).toEqual([{ type: 'text', text: ' ​/plan reply ok' }])
+  })
+
+  it('available_commands_update 写入 catalog.commands，且显式 command 不转义前导 /', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, {
+      runtime: { env: { FAKE_AGY_LOG: context.logPath, FAKE_AGY_COMMANDS: '1' } },
+    })
+    const cursor = eventCursor(adapter)
+    const initial = await cursor.until('catalog')
+    const catalog =
+      findEvent(initial, 'catalog')?.catalog.commands !== undefined
+        ? findEvent(initial, 'catalog')?.catalog
+        : findEvent(await cursor.until('catalog'), 'catalog')?.catalog
+    expect(catalog?.features).toContain('commands')
+    expect(catalog?.commands).toEqual([
+      { name: 'plan', description: '先制定计划再执行' },
+      { name: 'goal', description: '持续执行直到目标完成', args: '<目标>' },
+      { name: 'compact', description: '压缩上下文' },
+    ])
+
+    await adapter.send({ text: '', command: { name: 'goal', args: 'fix all tests' } })
+    await cursor.until('turn_finished')
+    const prompt = paramsOf(await readMessages(context), 'session/prompt')[0]?.prompt
+    expect(prompt).toEqual([{ type: 'text', text: '/goal fix all tests' }])
   })
 
   it('⚠ 文本分类：配额优先于登录', () => {

@@ -30,6 +30,7 @@ import {
   CHAT_TERMINAL_ONLY_COMMANDS,
   CHAT_TOOL_OUTPUT_INLINE_BYTES,
   CHAT_TOOL_OUTPUT_PREVIEW_CHARS,
+  CHAT_TYPED_OP_COMMANDS,
 } from './types.js'
 
 export interface HostAdapterEventContext {
@@ -483,7 +484,8 @@ export class HostAdapterEventHandler {
       .filter(
         command =>
           !isChatCommandDenied(command.name) &&
-          !CHAT_TERMINAL_ONLY_COMMANDS.has(command.name.toLowerCase()),
+          !CHAT_TERMINAL_ONLY_COMMANDS.has(command.name.toLowerCase()) &&
+          !CHAT_TYPED_OP_COMMANDS.has(command.name.toLowerCase()),
       )
       .slice(0, 256)
     const current: ChatCatalogCurrent = {

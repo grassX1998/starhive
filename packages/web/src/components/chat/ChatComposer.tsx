@@ -192,7 +192,9 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
 
   const commandMatches =
     pop === 'slash'
-      ? commands.filter(command => fuzzy(command.name, popQuery) || fuzzy(command.description ?? '', popQuery))
+      ? commands
+          .filter(command => fuzzy(command.name, popQuery) || fuzzy(command.description ?? '', popQuery))
+          .slice(0, 16)
       : []
   const mentionMatches =
     pop === 'mention'

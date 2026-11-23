@@ -4,20 +4,37 @@ import { join } from 'node:path'
 import type {
   ChatApprovalDecision,
   ChatAttachment,
+  ChatCatalogCommand,
+  ChatCatalogSkill,
   ChatMode,
   ChatToolStatus,
 } from '@starhive/protocol'
 
-import type { AdapterEvent } from '../../contracts.js'
+import type { AdapterCatalog, AdapterEvent } from '../../contracts.js'
 
 export const CODEX_APP_SERVER_ARGS = ['app-server', '--listen', 'stdio://']
 export const CLIENT_INFO = { name: 'starhive', version: '0.1.0' } as const
 export const REQUEST_TIMEOUT_MS = 15_000
+export const SKILLS_TIMEOUT_MS = 3_000
 export const CLOSE_GRACE_MS = 2_000
 export const SIGTERM_GRACE_MS = 1_000
 export const SECRET_MIN_LENGTH = 8
 export const STDERR_TAIL_CHARS = 4_096
 export const SUMMARY_LIMIT = 200
+
+export const CODEX_FEATURES = ['commands', 'skills', 'compact'] as const
+
+export const CODEX_BUILTIN_COMMANDS: readonly ChatCatalogCommand[] = [
+  { name: 'compact', description: '压缩当前对话上下文', source: 'builtin' },
+  { name: 'review', description: '审查当前工作区改动或指定目标', source: 'builtin', args: '[说明或目标]' },
+]
+
+export interface CodexSkillEntry {
+  name: string
+  path: string
+  description?: string
+  source?: ChatCatalogSkill['source']
+}
 
 export const COMMAND_APPROVAL = 'item/commandExecution/requestApproval'
 export const FILE_APPROVAL = 'item/fileChange/requestApproval'
@@ -69,16 +86,139 @@ export function modeSettings(mode: ChatMode): ModeSettings {
   throw new Error(`mode ${mode} is not supported by codex`)
 }
 
+/** 解析 Codex `skills/list` 响应，提取已启用技能（含绝对路径供 turn/start 的 SkillUserInput 使用）。 */
+export function parseCodexSkillsList(result: unknown): CodexSkillEntry[] {
+  if (!isRecord(result) || !Array.isArray(result.data)) return []
+  const skills: CodexSkillEntry[] = []
+  const seen = new Set<string>()
+  for (const bucket of result.data) {
+    if (!isRecord(bucket) || !Array.isArray(bucket.skills)) continue
+    for (const raw of bucket.skills) {
+      if (!isRecord(raw)) continue
+      if (raw.enabled === false) continue
+      const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 128) : ''
+      const path = typeof raw.path === 'string' ? raw.path.trim() : ''
+      if (name.length === 0 || path.length === 0 || seen.has(name)) continue
+      seen.add(name)
+      const iface = isRecord(raw.interface) ? raw.interface : undefined
+      const rawDesc =
+        (typeof iface?.shortDescription === 'string' && iface.shortDescription.trim().length > 0
+          ? iface.shortDescription
+          : typeof raw.shortDescription === 'string' && raw.shortDescription.trim().length > 0
+            ? raw.shortDescription
+            : typeof raw.description === 'string'
+              ? raw.description
+              : ''
+        ).trim()
+      const scope = typeof raw.scope === 'string' ? raw.scope : ''
+      const source: ChatCatalogSkill['source'] | undefined =
+        scope === 'system' || scope === 'admin'
+          ? 'global'
+          : scope === 'user' || scope === 'repo'
+            ? 'device'
+            : undefined
+      skills.push({
+        name,
+        path,
+        ...(rawDesc.length > 0 ? { description: rawDesc.slice(0, 2000) } : {}),
+        ...(source !== undefined ? { source } : {}),
+      })
+      if (skills.length >= 256) return skills
+    }
+  }
+  return skills
+}
+
+/** 合成 Codex chat.v3 catalog：内置命令 + 已启用技能（统一走 `/` 命令列表，同时公布 `skills`）。 */
+export function buildCodexCatalog(
+  skills: readonly CodexSkillEntry[],
+  model?: string,
+  mode?: ChatMode,
+): AdapterCatalog {
+  const catalogSkills: ChatCatalogSkill[] = skills.map(skill => ({
+    name: skill.name,
+    ...(skill.description !== undefined ? { description: skill.description } : {}),
+    ...(skill.source !== undefined ? { source: skill.source } : {}),
+  }))
+  const commands: ChatCatalogCommand[] = []
+  const seen = new Set<string>()
+  for (const builtin of CODEX_BUILTIN_COMMANDS) {
+    seen.add(builtin.name)
+    commands.push({ ...builtin })
+  }
+  for (const skill of skills) {
+    if (seen.has(skill.name)) continue
+    seen.add(skill.name)
+    commands.push({
+      name: skill.name,
+      ...(skill.description !== undefined ? { description: skill.description } : {}),
+      source: 'skill',
+    })
+    if (commands.length >= 256) break
+  }
+  return {
+    features: [...CODEX_FEATURES],
+    commands,
+    skills: catalogSkills.slice(0, 256),
+    ...(model !== undefined || mode !== undefined
+      ? {
+          current: {
+            model: (model ?? 'default').slice(0, 200),
+            ...(mode !== undefined ? { mode } : {}),
+          },
+        }
+      : {}),
+  }
+}
+
+/** `/review [args]` → Codex `review/start` 的 ReviewTarget。 */
+export function parseCodexReviewTarget(args?: string): Record<string, unknown> {
+  const trimmed = args?.trim() ?? ''
+  if (trimmed.length === 0) return { type: 'uncommittedChanges' }
+  return { type: 'custom', instructions: trimmed }
+}
+
 /**
- * app-server v2 UserInput：图片走 `localImage{path}`（host 与引擎同机，由 codex 自行读取），
- * 文本与其余附件拼成一个 text 项；纯图片消息不发空 text。
+ * app-server v2 UserInput：
+ * - 图片走 `localImage{path}`（host 与引擎同机，由 codex 自行读取）；
+ * - 显式 `/<skill>` 命令或正文中手写的 `$skill` 转为原生 `skill{name, path}` 项；
+ * - 文本与其余附件拼成一个 text 项；纯图片/技能消息按需省略空 text。
  */
-export function buildUserInput(text: string, attachments: readonly ChatAttachment[]): unknown[] {
+export function buildUserInput(
+  text: string,
+  attachments: readonly ChatAttachment[],
+  skillsMap?: ReadonlyMap<string, CodexSkillEntry>,
+  explicitSkill?: CodexSkillEntry,
+): unknown[] {
   const input: unknown[] = attachments
     .filter(attachment => attachment.kind === 'image')
     .map(attachment => ({ type: 'localImage', path: attachment.path }))
+
+  const matchedSkills: CodexSkillEntry[] = []
+  const seenSkills = new Set<string>()
+  if (explicitSkill !== undefined) {
+    seenSkills.add(explicitSkill.name)
+    matchedSkills.push(explicitSkill)
+  }
+  if (skillsMap !== undefined && skillsMap.size > 0 && text.includes('$')) {
+    const pattern = /(?:^|\s)\$([A-Za-z0-9_.:-]+)/g
+    for (const match of text.matchAll(pattern)) {
+      const name = match[1]
+      if (name === undefined || seenSkills.has(name)) continue
+      const entry = skillsMap.get(name)
+      if (entry === undefined) continue
+      seenSkills.add(name)
+      matchedSkills.push(entry)
+    }
+  }
+  for (const skill of matchedSkills) {
+    input.push({ type: 'skill', name: skill.name, path: skill.path })
+  }
+
+  const baseText =
+    explicitSkill !== undefined && text.trim().length === 0 ? `$${explicitSkill.name}` : text
   const composed = formatUserInput(
-    text,
+    baseText,
     attachments.filter(attachment => attachment.kind !== 'image'),
   )
   if (composed.length > 0 || input.length === 0) input.push({ type: 'text', text: composed })
