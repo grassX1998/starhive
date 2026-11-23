@@ -81,6 +81,7 @@ export interface EngineRuntime {
   sharedCacheDir?: string
   providerBaseUrl?: string
   hasPlugins?: boolean
+  omoSlimEnabled?: boolean
 }
 
 /** ACP `session/new.mcpServers` 条目（stdio / http；SSE 不下发）。 */

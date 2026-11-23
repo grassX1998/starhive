@@ -524,9 +524,10 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       resolvedProvider.mode === 'provider'
         ? (resolvedProvider.provider?.models?.[engine] ?? config.model?.models?.[engine])
         : undefined
+    const omoSlimEnabled = engine === 'opencode' && config.opencode?.omoSlim?.enabled === true
     const hasPlugins =
       engine === 'opencode' &&
-      Boolean(config.opencode?.omoSlim?.enabled || config.opencode?.dcp?.enabled)
+      Boolean(omoSlimEnabled || config.opencode?.dcp?.enabled)
     return {
       engine,
       version: installed.version,
@@ -545,6 +546,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
               ? { providerBaseUrl: resolvedProvider.provider.baseUrl }
               : {}),
             ...(hasPlugins ? { hasPlugins: true } : {}),
+            ...(omoSlimEnabled ? { omoSlimEnabled: true } : {}),
           }
         : {}),
       ...(base.model !== undefined ? { model: base.model } : {}),
