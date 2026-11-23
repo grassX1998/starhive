@@ -7,6 +7,7 @@ import type { ChatItem, ChatToolItem } from '../../state/chatStore'
 import { inferToolKind, protocolToolKind } from './toolKind'
 
 const EXPLICIT_BG_TOOL_NAMES = new Set(['schedule', 'monitor', 'croncreate'])
+const INTERACTIVE_QUESTION_TOOL_NAMES = new Set(['ask_question', 'askuserquestion', 'request_user_input'])
 
 /** 判断工具输入是否显式声明后台运行（Claude run_in_background / Agy IsDaemon 等）。 */
 export function isExplicitBackgroundTool(item: ChatToolItem): boolean {
@@ -56,6 +57,7 @@ export function activeBackgroundTasks(
     if (item.kind !== 'tool') continue
     if (item.parentId !== undefined) continue
     if (item.status !== 'running' && item.status !== 'started') continue
+    if (INTERACTIVE_QUESTION_TOOL_NAMES.has(item.name.toLowerCase())) continue
     if (turnState !== 'running' || isSubagentTool(item, v3) || isExplicitBackgroundTool(item)) {
       result.push(item)
     }

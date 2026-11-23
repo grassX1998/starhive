@@ -44,7 +44,9 @@ interface TranscriptEntry {
   at: string
 }
 
-export type BuiltQuestions = { questions: ChatQuestion[]; questionTexts: string[] } | { error: string }
+export type BuiltQuestions =
+  | { questions: ChatQuestion[]; questionEntries: Array<{ key: string; text: string }> }
+  | { error: string }
 
 export function controlResponseFrame(
   requestId: string,
@@ -263,9 +265,11 @@ export function buildClaudeQuestions(value: unknown): BuiltQuestions {
   if (!Array.isArray(value) || value.length === 0) return { error: '缺少 questions' }
   if (value.length > 4) return { error: '问题数量超过 4 个' }
   const questions: ChatQuestion[] = []
-  const questionTexts: string[] = []
+  const questionEntries: Array<{ key: string; text: string }> = []
   const seen = new Set<string>()
-  for (const raw of value) {
+  const usedKeys = new Set<string>()
+  for (let index = 0; index < value.length; index += 1) {
+    const raw = value[index]
     if (!isObject(raw)) return { error: '问题不是对象' }
     const text = raw['question']
     if (typeof text !== 'string' || text.length === 0) return { error: '问题文本为空' }
@@ -295,8 +299,12 @@ export function buildClaudeQuestions(value: unknown): BuiltQuestions {
     }
     const header = raw['header']
     if (builtOptions.length === 0) return { error: '问题缺少选项' }
+    // chatQuestionSchema 要求 key ≤ 128 字符：短问题沿用文本，长问题降级为稳定短 key，回传时映射回原始文本。
+    let key = text.length <= 128 && !usedKeys.has(text) ? text : `q${index + 1}`
+    while (usedKeys.has(key)) key = `${key}_`
+    usedKeys.add(key)
     questions.push({
-      key: text,
+      key,
       ...(typeof header === 'string' && header.length > 0 ? { header: header.slice(0, 200) } : {}),
       question: text,
       multiSelect: raw['multiSelect'] === true,
@@ -304,9 +312,9 @@ export function buildClaudeQuestions(value: unknown): BuiltQuestions {
       required: true,
       options: builtOptions,
     })
-    questionTexts.push(text)
+    questionEntries.push({ key, text })
   }
-  return { questions, questionTexts }
+  return { questions, questionEntries }
 }
 
 export function buildArgs(options: EngineStartOptions, runtime: EngineRuntime): string[] {

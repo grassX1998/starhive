@@ -8,6 +8,7 @@ import {
   AdapterConfirmError,
   type AdapterCatalog,
   type AdapterEvent,
+  type AdapterQuestionAnswer,
   type EngineAdapter,
   type EngineStartOptions,
   type SendPayload,
@@ -21,18 +22,22 @@ import {
   SIGTERM_GRACE_MS,
   SKILLS_TIMEOUT_MS,
   STDERR_TAIL_CHARS,
+  USER_INPUT_REQUEST,
   approvalResult,
-  buildCodexCatalog,
   buildCodexApproval,
+  buildCodexCatalog,
+  buildCodexQuestions,
   buildUserInput,
   classifyError,
   extractErrorMessage,
   extractTurnError,
+  formatCodexQuestionResponse,
   isRecord,
   modeSettings,
   parseCodexReviewTarget,
   parseCodexSkillsList,
   referencesModelCatalog,
+  type CodexPendingQuestion,
   type CodexSkillEntry,
 } from './codex/helpers.js'
 import { mapCodexItem } from './codex/items.js'
@@ -70,6 +75,7 @@ class CodexEngineAdapter implements EngineAdapter {
   private readonly queue = new AsyncQueue<AdapterEvent>()
   private readonly pendingRequests = new Map<string, PendingRequest>()
   private readonly pendingApprovals = new Map<string, PendingApproval>()
+  private readonly pendingQuestions = new Map<string, CodexPendingQuestion>()
   private readonly stdoutDecoder = new StringDecoder('utf8')
   private child: ChildProcessWithoutNullStreams | null = null
   private stdoutBuffer = ''
@@ -260,6 +266,18 @@ class CodexEngineAdapter implements EngineAdapter {
     this.pendingApprovals.delete(nativeRef)
     if (!this.writeLine({ id: entry.id, result: approvalResult(entry.method, decision) })) {
       throw new AdapterConfirmError('not-sent', 'failed to answer codex approval')
+    }
+  }
+
+  async answerQuestion(nativeRef: string, response: AdapterQuestionAnswer): Promise<void> {
+    const entry = this.pendingQuestions.get(nativeRef)
+    if (entry === undefined) {
+      throw new AdapterConfirmError('not-sent', `codex adapter has no pending question ${nativeRef}`)
+    }
+    this.pendingQuestions.delete(nativeRef)
+    if (!this.writeLine({ id: entry.id, result: formatCodexQuestionResponse(entry, response) })) {
+      if (!this.closed && !this.exitEmitted) this.pendingQuestions.set(nativeRef, entry)
+      throw new AdapterConfirmError('not-sent', 'failed to answer codex question')
     }
   }
 
@@ -481,6 +499,7 @@ class CodexEngineAdapter implements EngineAdapter {
     this.exitEmitted = true
     this.rejectAllRequests(new Error('codex engine exited'))
     this.pendingApprovals.clear()
+    this.pendingQuestions.clear()
     if (!this.closing && (code === null || code !== 0)) {
       const detail = this.spawnError !== null ? this.spawnError.message : this.stderrTail.trim()
       const suffix = detail.length > 0 ? `：${detail.slice(-2000)}` : ''
@@ -594,16 +613,36 @@ class CodexEngineAdapter implements EngineAdapter {
     const requestId = params.requestId
     if (typeof requestId !== 'string' && typeof requestId !== 'number') return
     const key = String(requestId)
-    if (!this.pendingApprovals.delete(key)) return
-    this.queue.push({ type: 'approval_cancelled', nativeRef: key })
+    if (this.pendingApprovals.delete(key)) {
+      this.queue.push({ type: 'approval_cancelled', nativeRef: key })
+      return
+    }
+    if (this.pendingQuestions.delete(key)) {
+      this.queue.push({ type: 'question_cancelled', nativeRef: key })
+    }
   }
 
   private handleServerRequest(id: string | number, method: string, params: unknown): void {
     const record = isRecord(params) ? params : {}
     const key = String(id)
+    if (method === USER_INPUT_REQUEST) {
+      const built = buildCodexQuestions(record)
+      if (built === null) {
+        this.writeLine({ id, result: { answers: {} } })
+        return
+      }
+      this.pendingQuestions.set(key, { id, ...built })
+      this.queue.push({
+        type: 'question',
+        nativeRef: key,
+        ownerRef: this.threadId ?? 'codex-thread',
+        questions: built.questions,
+      })
+      return
+    }
     const approval = buildCodexApproval(key, method, record)
     if (approval === null) {
-      // 非审批类服务端请求（用户输入、MCP elicitation 等）当前不支持：显式回错误，避免引擎悬挂。
+      // 非审批/非提问类服务端请求（如 MCP elicitation）当前不支持：显式回错误，避免引擎悬挂。
       this.writeLine({
         id,
         error: { code: -32601, message: `unsupported server request: ${method}` },
