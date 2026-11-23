@@ -649,28 +649,7 @@ export class Store {
         this.db.exec('ROLLBACK')
         return false
       }
-      this.db
-        .prepare(
-          `INSERT INTO devices
-            (id, hostname, secret_hash, created_at, last_seen_at, version, os, arch, config_rev_applied, home, tools, caps)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          args.device.id,
-          args.device.hostname,
-          args.device.secretHash,
-          args.device.createdAt,
-          args.device.lastSeenAt,
-          args.device.version,
-          args.device.os,
-          args.device.arch,
-          args.device.configRevApplied,
-          args.device.home ?? null,
-          args.device.tools === undefined || args.device.tools === null
-            ? null
-            : JSON.stringify(args.device.tools),
-          serializeCaps(args.device.caps),
-        )
+      this.insertDevice(args.device)
       this.db.exec('COMMIT')
       return true
     } catch (error) {

@@ -7,7 +7,7 @@
  * `lib/launcher.mjs` with no external dependencies, meant to be copied to
  * `<root>/launcher.mjs`.
  */
-import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import {
   appendFileSync,
   existsSync,
@@ -18,6 +18,16 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { parseArgs, USAGE, type LauncherOptions } from './cli'
+import {
+  captureChildIdentity,
+  isDarwinProcessModel,
+  isOurChild,
+  isPidAlive,
+  killGroup,
+  readChildIdentity,
+  sleep,
+} from './processControl'
 import {
   atomicSymlink,
   atomicWriteFile,
@@ -35,11 +45,8 @@ import {
   type UpdateTxn,
 } from './txn'
 
-const DEFAULT_CONFIRM_MS = 30_000
-const DEFAULT_TERM_GRACE_MS = 5_000
-const DEFAULT_BACKOFF_MS = 1_000
-const DEFAULT_BACKOFF_MAX_MS = 30_000
-const DEFAULT_HOOK_TIMEOUT_MS = 30_000
+export { parseArgs, USAGE, type LauncherOptions }
+
 /** launcher 进入 halted 时的专用退出码（systemd RestartPreventExitStatus=78）。 */
 const EXIT_HALTED = 78
 /** launchd 的 KeepAlive=SuccessfulExit:false 不重启成功退出的进程，halted 时退 0。 */
@@ -47,39 +54,6 @@ const EXIT_HALTED_LAUNCHD = 0
 
 const CHILD_PID_FILE = 'launcher-child.json'
 const GEN_FILE = 'launch-gen.json'
-
-const USAGE = `starhive launcher
-
-Usage:
-  node launcher.mjs --root <root> [options] [-- <child args...>]
-
-Options:
-  --root <path>             starhive root directory (required)
-  --confirm-ms <ms>         confirmation window after a switch (default ${DEFAULT_CONFIRM_MS})
-  --term-grace-ms <ms>      SIGTERM grace before SIGKILL (default ${DEFAULT_TERM_GRACE_MS})
-  --backoff-ms <ms>         initial restart backoff after a committed crash (default ${DEFAULT_BACKOFF_MS})
-  --backoff-max-ms <ms>     restart backoff ceiling (default ${DEFAULT_BACKOFF_MAX_MS})
-  --hook-timeout-ms <ms>    rollback hook timeout (default ${DEFAULT_HOOK_TIMEOUT_MS})
-  --help, -h                show this help
-
-Arguments after \`--\` are passed verbatim to every \`current/main.mjs\` child
-(initial launch, exit-75 relaunch, committed restarts and post-rollback old version).
-
-Environment injected into the child:
-  STARHIVE_ROOT             resolved root
-  STARHIVE_LAUNCH_GEN       monotonically increasing launch generation
-`
-
-export interface LauncherOptions {
-  root: string
-  confirmMs: number
-  termGraceMs: number
-  backoffMs: number
-  backoffMaxMs: number
-  hookTimeoutMs: number
-  /** Arguments after `--`, forwarded to every child launch. */
-  childArgs: string[]
-}
 
 type RunMode = 'normal' | 'confirming' | 'post_rollback' | 'rolling_back' | 'halted'
 
@@ -94,205 +68,7 @@ interface ChildState {
   signal: NodeJS.Signals | null
 }
 
-class CliError extends Error {
-  override readonly name = 'CliError'
-}
-
-function parseNonNegativeInt(name: string, raw: string): number {
-  if (!/^\d+$/.test(raw)) throw new CliError(`${name} must be a non-negative integer`)
-  const value = Number.parseInt(raw, 10)
-  if (!Number.isSafeInteger(value)) throw new CliError(`${name} is out of range`)
-  return value
-}
-
-function parseArgs(argv: string[]): LauncherOptions & { help: boolean } {
-  const options: LauncherOptions = {
-    root: '',
-    confirmMs: DEFAULT_CONFIRM_MS,
-    termGraceMs: DEFAULT_TERM_GRACE_MS,
-    backoffMs: DEFAULT_BACKOFF_MS,
-    backoffMaxMs: DEFAULT_BACKOFF_MAX_MS,
-    hookTimeoutMs: DEFAULT_HOOK_TIMEOUT_MS,
-    childArgs: [],
-  }
-  let help = false
-  type NumericKey = 'confirmMs' | 'termGraceMs' | 'backoffMs' | 'backoffMaxMs' | 'hookTimeoutMs'
-  const numberFlags: Record<string, NumericKey> = {
-    '--confirm-ms': 'confirmMs',
-    '--term-grace-ms': 'termGraceMs',
-    '--backoff-ms': 'backoffMs',
-    '--backoff-max-ms': 'backoffMaxMs',
-    '--hook-timeout-ms': 'hookTimeoutMs',
-  }
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i] ?? ''
-    if (arg === '--') {
-      options.childArgs = argv.slice(i + 1)
-      break
-    }
-    if (arg === '--help' || arg === '-h') {
-      help = true
-      continue
-    }
-    const eq = arg.indexOf('=')
-    const flag = eq === -1 ? arg : arg.slice(0, eq)
-    const inlineValue = eq === -1 ? undefined : arg.slice(eq + 1)
-    const takeValue = (): string => {
-      if (inlineValue !== undefined) return inlineValue
-      const next = argv[i + 1]
-      if (next === undefined || next.startsWith('--')) {
-        throw new CliError(`missing value for ${flag}`)
-      }
-      i += 1
-      return next
-    }
-    if (flag === '--root') {
-      options.root = takeValue()
-      continue
-    }
-    const numberKey = numberFlags[flag]
-    if (numberKey !== undefined) {
-      options[numberKey] = parseNonNegativeInt(flag, takeValue())
-      continue
-    }
-    throw new CliError(`unknown option: ${arg}`)
-  }
-  if (!help && options.root === '') throw new CliError('--root is required')
-  if (options.root !== '') options.root = path.resolve(options.root)
-  return { ...options, help }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms)
-  })
-}
-
-function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM'
-  }
-}
-
-interface ChildIdentity {
-  /** 系统启动标识：Linux boot_id；darwin `sysctl kern.boottime` 的 sec。 */
-  bootId: string
-  /** 进程出生时刻标识：Linux /proc stat starttime；darwin `ps -o lstart=`。 */
-  pidStart: string
-}
-
-/**
- * 测试钩子：在 Linux CI 上模拟 darwin 的身份读取路径。
- * 生产环境不设置，直接使用 process.platform。
- */
-function procPlatform(): NodeJS.Platform {
-  const override = process.env.STARHIVE_LAUNCHER_PROC_PLATFORM
-  if (override === 'darwin' || override === 'linux') return override
-  return process.platform
-}
-
-function isDarwinProcessModel(): boolean {
-  return procPlatform() === 'darwin'
-}
-
-function readBootId(): string | null {
-  if (isDarwinProcessModel()) {
-    try {
-      const out = execFileSync('sysctl', ['-n', 'kern.boottime'], {
-        encoding: 'utf8',
-        timeout: 2_000,
-      })
-      const match = /sec\s*=\s*(\d+)/.exec(out)
-      if (match !== null) return match[1] ?? null
-      const trimmed = out.trim()
-      return trimmed === '' ? null : trimmed
-    } catch {
-      return null
-    }
-  }
-  try {
-    const value = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()
-    return value === '' ? null : value
-  } catch {
-    return null
-  }
-}
-
-function readPidStart(pid: number): string | null {
-  if (isDarwinProcessModel()) {
-    try {
-      const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-        encoding: 'utf8',
-        timeout: 2_000,
-      })
-      const value = out.trim()
-      return value === '' ? null : value
-    } catch {
-      return null
-    }
-  }
-  try {
-    const raw = readFileSync(`/proc/${pid}/stat`, 'utf8')
-    // comm 可能包含空格与括号，必须从最后一个 `)` 之后切分。
-    const close = raw.lastIndexOf(')')
-    if (close < 0) return null
-    // 从 state（字段 3）开始，starttime 是第 22 个字段 = 下标 19。
-    const fields = raw.slice(close + 2).split(' ')
-    const start = fields[19]
-    return start !== undefined && /^\d+$/.test(start) ? start : null
-  } catch {
-    return null
-  }
-}
-
-function readChildIdentity(pid: number): ChildIdentity | null {
-  if (!Number.isInteger(pid) || pid <= 0) return null
-  const bootId = readBootId()
-  const pidStart = readPidStart(pid)
-  if (bootId === null || pidStart === null) return null
-  return { bootId, pidStart }
-}
-
-/** 同一进程内同步等待少量毫秒（spawn 后 ps/proc 可能尚未就绪）。 */
-function syncSleep(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
-}
-
-/** Signal the whole process group (children are spawned detached). */
-function killGroup(pid: number, signal: NodeJS.Signals): void {
-  if (!Number.isInteger(pid) || pid <= 0) return
-  try {
-    process.kill(-pid, signal)
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === 'ESRCH') return
-    try {
-      process.kill(pid, signal)
-    } catch {
-      // already gone
-    }
-  }
-}
-
-/** Best effort: check the stale pid really belongs to this root's main.mjs. */
-function isOurChild(pid: number, root: string): boolean {
-  try {
-    const raw = readFileSync(`/proc/${pid}/cmdline`, 'utf8')
-    const rootPrefix = `${path.resolve(root)}${path.sep}`
-    return raw
-      .split('\0')
-      .filter((part) => part !== '')
-      .some((part) => part.endsWith('main.mjs') && path.resolve(part).startsWith(rootPrefix))
-  } catch {
-    return false
-  }
-}
-
-class Launcher {
+export class Launcher {
   private readonly root: string
   private readonly options: LauncherOptions
   private child: ChildState | null = null
@@ -368,7 +144,7 @@ class Launcher {
   }
 
   private writeChildPid(state: ChildState): void {
-    const identity = this.captureIdentity(state.pid)
+    const identity = captureChildIdentity(state.pid)
     const record: Record<string, unknown> = {
       pid: state.pid,
       gen: state.gen,
@@ -381,16 +157,6 @@ class Launcher {
       record.pidStart = identity.pidStart
     }
     atomicWriteFile(this.childPidFile(), `${JSON.stringify(record)}\n`, { mode: 0o600 })
-  }
-
-  /** spawn 后立即取身份；darwin 的 ps 可能晚一拍，最多等 ~100ms。 */
-  private captureIdentity(pid: number): ChildIdentity | null {
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const identity = readChildIdentity(pid)
-      if (identity !== null) return identity
-      syncSleep(20)
-    }
-    return null
   }
 
   private clearChildPid(pid: number): void {
@@ -1060,32 +826,40 @@ class Launcher {
   }
 }
 
-const parsed = (() => {
-  try {
-    return parseArgs(process.argv.slice(2))
-  } catch (error) {
-    process.stderr.write(`[starhive-launcher] ${(error as Error).message}\n\n${USAGE}`)
-    process.exit(2)
-  }
-})()
-
-if (parsed.help) {
-  process.stdout.write(USAGE)
-  process.exit(0)
+function isMainModule(): boolean {
+  const entry = process.argv[1]
+  if (entry === undefined || entry === '') return false
+  return pathToFileURL(path.resolve(entry)).href === import.meta.url
 }
 
-const launcher = new Launcher(parsed)
-process.on('SIGTERM', () => {
-  void launcher.shutdown('SIGTERM')
-})
-process.on('SIGINT', () => {
-  void launcher.shutdown('SIGINT')
-})
-process.on('SIGHUP', () => {
-  launcher.forwardSignal('SIGHUP')
-})
+if (isMainModule()) {
+  const parsed = (() => {
+    try {
+      return parseArgs(process.argv.slice(2))
+    } catch (error) {
+      process.stderr.write(`[starhive-launcher] ${(error as Error).message}\n\n${USAGE}`)
+      process.exit(2)
+    }
+  })()
 
-launcher.start().catch((error: unknown) => {
-  launcher.fatal(error)
-  process.exit(1)
-})
+  if (parsed.help) {
+    process.stdout.write(USAGE)
+    process.exit(0)
+  }
+
+  const launcher = new Launcher(parsed)
+  process.on('SIGTERM', () => {
+    void launcher.shutdown('SIGTERM')
+  })
+  process.on('SIGINT', () => {
+    void launcher.shutdown('SIGINT')
+  })
+  process.on('SIGHUP', () => {
+    launcher.forwardSignal('SIGHUP')
+  })
+
+  launcher.start().catch((error: unknown) => {
+    launcher.fatal(error)
+    process.exit(1)
+  })
+}
