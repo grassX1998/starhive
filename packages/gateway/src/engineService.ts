@@ -1,9 +1,12 @@
 import {
   ENGINE_LOCK,
+  engineStatusOf,
   MANAGED_ENGINES,
   normalizePlatform,
   projectEngineStatusMapWithoutSystemEngines,
   protocolError,
+  type AgentConfigSystemEngineUpdateItem,
+  type AgentConfigSystemEngineUpdateResponse,
   type DeviceEnginesProbeAuthResponse,
   type DeviceEnginesResponse,
   type EngineEnsureResponse,
@@ -11,8 +14,10 @@ import {
   type EngineLockEntry,
   type EnginePlatform,
   type EngineStatusMap,
+  type EngineSystemUpdateResponse,
   type EngineVersionTargetMap,
   type ManagedEngine,
+  type SystemEngine,
 } from '@starhive/protocol'
 
 import type { BrokerHub } from './brokerHub.js'
@@ -47,6 +52,7 @@ function missingEngines(): EngineStatusMap {
 export class EngineService {
   private readonly deps: EngineServiceDeps
   private readonly pending = new Map<string, Promise<EngineEnsureResponse>>()
+  private readonly pendingSystem = new Map<string, Promise<EngineSystemUpdateResponse>>()
 
   constructor(deps: EngineServiceDeps) {
     this.deps = deps
@@ -145,6 +151,106 @@ export class EngineService {
       }
     }
     return dispatched
+  }
+
+  /** 向单个在线设备触发系统引擎自更新（如 agy update）；在途请求合并。 */
+  updateSystem(deviceId: string, engine: SystemEngine): Promise<EngineSystemUpdateResponse> {
+    if (this.deps.store.getDevice(deviceId) === undefined) {
+      return Promise.reject(protocolError('NOT_FOUND', `unknown device ${deviceId}`))
+    }
+    if (!this.deps.brokerHub.isOnline(deviceId)) {
+      return Promise.reject(protocolError('BROKER_DISCONNECTED', `device ${deviceId} is offline`))
+    }
+    if (!this.deps.brokerHub.hasEnginesV2(deviceId)) {
+      return Promise.reject(
+        protocolError(
+          'UNSUPPORTED_BY_DEVICE',
+          `device ${deviceId} did not negotiate engines.v2`,
+        ),
+      )
+    }
+    const key = `${deviceId}\u0000${engine}`
+    const existing = this.pendingSystem.get(key)
+    if (existing !== undefined) return existing
+
+    const request = this.deps.brokerHub
+      .request(deviceId, 'engines.updateSystem', { engine })
+      .then(() => ({ engine, accepted: true as const }))
+      .finally(() => {
+        this.pendingSystem.delete(key)
+      })
+    this.pendingSystem.set(key, request)
+    return request
+  }
+
+  /** 向全部在线且已安装系统引擎的设备派发自更新。 */
+  async updateSystemAllOnline(
+    engine: SystemEngine,
+  ): Promise<AgentConfigSystemEngineUpdateResponse> {
+    const dispatched: string[] = []
+    const tasks: Array<Promise<AgentConfigSystemEngineUpdateItem>> = []
+
+    for (const row of this.deps.store.listDevices()) {
+      if (!this.deps.brokerHub.isOnline(row.id)) {
+        tasks.push(
+          Promise.resolve({
+            deviceId: row.id,
+            hostname: row.hostname,
+            status: 'skipped',
+            reason: '设备离线',
+          }),
+        )
+        continue
+      }
+      if (!this.deps.brokerHub.hasEnginesV2(row.id)) {
+        tasks.push(
+          Promise.resolve({
+            deviceId: row.id,
+            hostname: row.hostname,
+            status: 'skipped',
+            reason: '设备端版本较旧，不支持远程更新',
+          }),
+        )
+        continue
+      }
+      const status = engineStatusOf(row.engines ?? missingEngines(), engine)
+      if (status === undefined || status.status === 'missing') {
+        tasks.push(
+          Promise.resolve({
+            deviceId: row.id,
+            hostname: row.hostname,
+            status: 'skipped',
+            reason: `未安装 ${engine}`,
+          }),
+        )
+        continue
+      }
+      tasks.push(
+        this.updateSystem(row.id, engine)
+          .then((): AgentConfigSystemEngineUpdateItem => {
+            dispatched.push(row.id)
+            return {
+              deviceId: row.id,
+              hostname: row.hostname,
+              status: 'accepted',
+            }
+          })
+          .catch((error: unknown): AgentConfigSystemEngineUpdateItem => {
+            const msg = asProtocolError(error).message
+            const reason = msg.length > 500 ? `${msg.slice(0, 499)}…` : msg
+            this.deps.logger.warn(`engines.updateSystem(${engine}) for ${row.id} failed: ${reason}`)
+            return {
+              deviceId: row.id,
+              hostname: row.hostname,
+              status: 'failed',
+              reason,
+            }
+          }),
+      )
+    }
+
+    const results = await Promise.all(tasks)
+    return { engine, dispatched, results }
   }
 
   /** 立即触发设备官方订阅登录态探测，并持久化与广播结果。 */

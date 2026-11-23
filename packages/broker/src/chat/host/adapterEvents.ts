@@ -531,14 +531,31 @@ export class HostAdapterEventHandler {
     const defaultModel = runtime?.model
     const result: ChatCatalogModel[] = []
     const seen = new Set<string>()
+    const toCatalogModel = (
+      entry: NonNullable<EngineRuntime['models']>[number],
+      isDefault: boolean,
+    ): ChatCatalogModel => ({
+      id: entry.id,
+      ...(entry.label !== undefined ? { label: entry.label } : {}),
+      ...(entry.thinking !== undefined ? { thinking: entry.thinking } : {}),
+      ...(entry.efforts !== undefined ? { efforts: entry.efforts } : {}),
+      ...(entry.variants !== undefined ? { variants: entry.variants } : {}),
+      ...(entry.contextWindow !== undefined ? { contextWindow: entry.contextWindow } : {}),
+      ...(isDefault ? { default: true } : {}),
+    })
     if (defaultModel !== undefined) {
-      result.push({ id: defaultModel, default: true })
+      const matchedDefault = runtime?.models?.find(entry => entry.id === defaultModel)
+      result.push(
+        matchedDefault !== undefined
+          ? toCatalogModel(matchedDefault, true)
+          : { id: defaultModel, default: true },
+      )
       seen.add(defaultModel)
     }
     for (const entry of runtime?.models ?? []) {
       if (seen.has(entry.id)) continue
       seen.add(entry.id)
-      result.push({ ...entry })
+      result.push(toCatalogModel(entry, false))
     }
     // A6：系统引擎（agy）的模型目录取引擎原生 availableModels（走设备订阅，不经 magpie 目录）。
     if (meta !== null && isSystemEngine(meta.engine)) {

@@ -51,6 +51,7 @@ export interface AgentPanelContext {
   devices: DeviceSummary[]
   canWrite: boolean
   readOnly: boolean
+  dirty: boolean
   secrets: Record<string, AgentConfigSecretStatus>
   deviceStatus: Record<string, { appliedRev?: number; pendingRev?: number; error?: unknown }>
   liveEngines: Record<string, EngineStatusMap>

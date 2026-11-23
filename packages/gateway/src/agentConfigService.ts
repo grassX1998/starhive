@@ -32,6 +32,8 @@ import {
   type AgentConfigSecretStatus,
   type AgentConfigSkillFileUploadRequest,
   type AgentConfigSkillFileUploadResponse,
+  type AgentConfigSyncProviderModelsRequest,
+  type AgentConfigSyncProviderModelsResponse,
   type AgentConfigValue,
   type ChatErrorKind,
   type EffectiveAgentConfig,
@@ -57,6 +59,12 @@ import type { BrokerHub } from './brokerHub.js'
 import type { AgentConfigStore, ImportScanRecord } from './agentConfigStore.js'
 import { createEngineRegistry, type EngineRegistryService } from './engineRegistry.js'
 import type { Store } from './store.js'
+import {
+  applySyncedModelsToConfig,
+  providerCatalogEmpty,
+  syncTargetsFromConfig,
+  type ProviderModelsFetcher,
+} from './providerModels.js'
 import type { UiHub } from './uiHub.js'
 import { asProtocolError, type Clock, type Logger } from './types.js'
 
@@ -74,6 +82,8 @@ export interface AgentConfigServiceDeps {
   requestTimeoutMs: number
   modelTestTimeoutMs?: number
   engineRegistry?: EngineRegistryService
+  fetchProviderModels?: ProviderModelsFetcher
+  autoSyncProviderModels?: boolean
   onEngineVersionsUpdated?: (
     engines: readonly ManagedEngine[],
   ) => Array<{ deviceId: string; engine: ManagedEngine; version: string }>
@@ -115,6 +125,7 @@ export class AgentConfigService {
   private readonly deliveries = new Map<string, DeliveryRecord>()
   private readonly status = new Map<string, DeviceConfigStatus>()
   private readonly engineRegistry: EngineRegistryService
+  private autoSyncInFlight = false
 
   constructor(deps: AgentConfigServiceDeps) {
     this.deps = deps
@@ -174,8 +185,85 @@ export class AgentConfigService {
     this.deps.store.saveConfig(config)
     this.deps.uiHub()?.agentConfigChanged(rev)
     this.scheduleDeliverAll()
+    this.scheduleAutoSyncMissingModels()
     const response: AgentConfigPutResponse = { rev, updatedAt }
     return { ok: true, ...response }
+  }
+
+  async syncProviderModels(
+    request: AgentConfigSyncProviderModelsRequest = {},
+  ): Promise<AgentConfigSyncProviderModelsResponse> {
+    const persist = request.persist !== false
+    const config = this.deps.store.getConfig()
+    const syncOutcome = await syncTargetsFromConfig({
+      config,
+      request,
+      getSecret: secretId => this.deps.store.getSecret(secretId)?.value,
+      timeoutMs: this.modelTestTimeout(),
+      ...(this.deps.fetchProviderModels !== undefined
+        ? { fetchImpl: this.deps.fetchProviderModels }
+        : {}),
+    })
+    if (syncOutcome.missingProviderError !== undefined) {
+      return {
+        ...(persist ? { rev: config.rev, updatedAt: config.updatedAt } : {}),
+        changed: false,
+        results: [syncOutcome.missingProviderError],
+      }
+    }
+    if (!persist) {
+      return { changed: false, results: syncOutcome.results }
+    }
+
+    const latest = this.deps.store.getConfig()
+    const { changed, nextConfig } = applySyncedModelsToConfig(latest, syncOutcome.fetchedById)
+    if (!changed) {
+      return { rev: latest.rev, updatedAt: latest.updatedAt, changed: false, results: syncOutcome.results }
+    }
+    const validation = validateAgentConfig(nextConfig)
+    if (!validation.ok) {
+      throw protocolError('BAD_REQUEST', `invalid agent config: ${formatValidation(validation.errors)}`)
+    }
+    const rev = latest.rev + 1
+    const updatedAt = new Date(this.deps.clock()).toISOString()
+    this.deps.store.saveConfig({ ...nextConfig, rev, updatedAt })
+    this.deps.uiHub()?.agentConfigChanged(rev)
+    this.scheduleDeliverAll()
+    return { rev, updatedAt, changed: true, results: syncOutcome.results }
+  }
+
+  private scheduleAutoSyncMissingModels(secretIdFilter?: string): void {
+    if (
+      this.deps.autoSyncProviderModels !== true ||
+      this.autoSyncInFlight ||
+      !this.deps.store.hasConfig()
+    ) {
+      return
+    }
+    const candidates = effectiveProvidersOf(this.deps.store.getConfig()).filter(provider => {
+      if (secretIdFilter !== undefined && provider.keySecret.secretId !== secretIdFilter) {
+        return false
+      }
+      if (!/^https?:\/\//i.test(provider.baseUrl)) return false
+      if (!providerCatalogEmpty(provider.models)) return false
+      return this.deps.store.getSecret(provider.keySecret.secretId) !== undefined
+    })
+    if (candidates.length === 0) return
+
+    this.autoSyncInFlight = true
+    void (async () => {
+      for (const provider of candidates) {
+        try {
+          await this.syncProviderModels({ providerId: provider.id, persist: true })
+        } catch (error) {
+          this.deps.logger.warn(
+            `auto sync models for ${provider.id} failed: ${asProtocolError(error).message}`,
+          )
+        }
+      }
+    })().finally(() => {
+      this.autoSyncInFlight = false
+    })
   }
 
   checkEngineUpdates(): Promise<EngineVersionsCheckResponse> {
@@ -235,6 +323,7 @@ export class AgentConfigService {
     const updatedAt = new Date(this.deps.clock()).toISOString()
     this.deps.store.setSecret(secretId, value, updatedAt)
     this.scheduleDeliverAll()
+    this.scheduleAutoSyncMissingModels(secretId)
     return { set: true, updatedAt }
   }
 

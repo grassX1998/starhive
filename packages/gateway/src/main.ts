@@ -487,6 +487,7 @@ async function main(): Promise<void> {
     hosts: cli.hosts,
     port: cli.port,
     logger,
+    autoSyncProviderModels: true,
   }
   if (cli.webDir !== undefined) options.webDir = cli.webDir
   if (cli.publicUrl !== undefined) options.publicUrl = cli.publicUrl
@@ -498,6 +499,25 @@ async function main(): Promise<void> {
   const gen = Number(process.env.STARHIVE_LAUNCH_GEN)
   gateway.markReady()
   notifyReady(gen)
+
+  void gateway
+    .syncProviderModels()
+    .then(res => {
+      if (res.changed) {
+        const okCount = res.results.filter(item => item.ok).length
+        logger.info(`synced provider models on startup: ${okCount} provider(s), rev ${res.rev}`)
+      }
+      for (const item of res.results) {
+        if (!item.ok) {
+          logger.warn(`startup provider models sync failed for ${item.providerId}: ${item.error ?? 'unknown error'}`)
+        }
+      }
+    })
+    .catch(error => {
+      logger.warn(
+        `startup provider models sync failed: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    })
 
   let stopping = false
   const shutdown = async (signal: string): Promise<void> => {

@@ -12,15 +12,21 @@ import type {
   AgentConfigSecretPutResponse,
   AgentConfigSkillFileUploadRequest,
   AgentConfigSkillFileUploadResponse,
+  AgentConfigSyncProviderModelsRequest,
+  AgentConfigSyncProviderModelsResponse,
+  AgentConfigSystemEngineUpdateRequest,
+  AgentConfigSystemEngineUpdateResponse,
   DeviceEnginesProbeAuthResponse,
   DeviceEnginesResponse,
   EngineEnsureResponse,
   EngineInstallPolicy,
   EngineName,
   EnginePolicyUpdateResponse,
+  EngineSystemUpdateResponse,
   EngineVersionsCheckResponse,
   EngineVersionsPutRequest,
   EngineVersionsPutResponse,
+  SystemEngine,
   UsageAuthMode,
   UsageQueryResponse,
   UsageRange,
@@ -47,6 +53,9 @@ export interface AgentConfigApi {
     body: AgentConfigSkillFileUploadRequest,
   ): Promise<AgentConfigSkillFileUploadResponse>
   testAgentConfigModel(body?: AgentConfigModelTestRequest): Promise<AgentConfigModelTestResponse>
+  syncAgentConfigProviderModels(
+    body?: AgentConfigSyncProviderModelsRequest,
+  ): Promise<AgentConfigSyncProviderModelsResponse>
   scanAgentConfigImport(body: AgentConfigImportScanRequest): Promise<AgentConfigImportScanResponse>
   applyAgentConfigImport(body: AgentConfigImportApplyRequest): Promise<AgentConfigImportApplyResponse>
   getDeviceEngines(deviceId: string): Promise<DeviceEnginesResponse>
@@ -55,6 +64,13 @@ export interface AgentConfigApi {
     policy: EngineInstallPolicy,
   ): Promise<EnginePolicyUpdateResponse>
   ensureDeviceEngine(deviceId: string, engine: EngineName): Promise<EngineEnsureResponse>
+  updateDeviceSystemEngine(
+    deviceId: string,
+    engine: SystemEngine,
+  ): Promise<EngineSystemUpdateResponse>
+  updateSystemEngineAll(
+    body: AgentConfigSystemEngineUpdateRequest,
+  ): Promise<AgentConfigSystemEngineUpdateResponse>
   checkEngineUpdates(): Promise<EngineVersionsCheckResponse>
   updateEngineVersions(body: EngineVersionsPutRequest): Promise<EngineVersionsPutResponse>
   probeDeviceEngineAuth(deviceId: string): Promise<DeviceEnginesProbeAuthResponse>

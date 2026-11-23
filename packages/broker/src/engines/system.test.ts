@@ -193,4 +193,109 @@ describe('系统引擎探测（A1）', () => {
     await new Promise(resolve => setTimeout(resolve, 60))
     expect(calls.filter(call => call.args[0] === '-lc').length).toBe(count)
   })
+
+  it('update：带代理执行 agy update、去重并阻止在途探测覆盖，成功后刷新版本与登录态', async () => {
+    let version = '1.5.14'
+    let updateCount = 0
+    let updatedCount = 0
+    let updateEntered!: () => void
+    const enteredUpdate = new Promise<void>(resolve => {
+      updateEntered = resolve
+    })
+    let releaseUpdate!: () => void
+    const gate = new Promise<void>(resolve => {
+      releaseUpdate = resolve
+    })
+    const seenEnvs: NodeJS.ProcessEnv[] = []
+    const changes: EngineStatus[] = []
+    const block = ['https_proxy=http://127.0.0.1:7890', ''].join('\0')
+    const exec: SystemExec = async (file, args, options) => {
+      if (args[0] === '--version') return { code: 0, stdout: `agy ${version}\n` }
+      if (args[0] === '-lic') return { code: 0, stdout: `${BEGIN}${block}${END}` }
+      if (args[0] === '-lc') return { code: 0, stdout: `${BEGIN}/opt/agy/bin/agy${END}` }
+      if (args[0] === 'update') {
+        updateCount += 1
+        seenEnvs.push(options.env)
+        expect(file).toBe('/opt/agy/bin/agy')
+        expect(options.captureStderr).toBe(true)
+        updateEntered()
+        await gate
+        version = '1.6.0'
+        return { code: 0, stdout: 'Updated to 1.6.0\n' }
+      }
+      return { code: 1, stdout: '' }
+    }
+    const probe = createSystemEngineProbe({
+      env: { SHELL: '/bin/bash', PATH: '/usr/bin' },
+      exec,
+      onStatus: (_engine, status) => changes.push(status),
+      onUpdated: () => {
+        updatedCount += 1
+      },
+    })
+    await probe.probe('agy')
+    expect(await probe.update('agy')).toBe('accepted')
+    await enteredUpdate
+    // 并发重入不重复触发，期间 probe 不覆盖 installing
+    expect(await probe.update('agy')).toBe('accepted')
+    expect(probe.current('agy').status).toEqual({
+      status: 'installing',
+      activeVersion: '1.5.14',
+      progress: 0,
+    })
+    expect((await probe.probe('agy')).status).toEqual({
+      status: 'installing',
+      activeVersion: '1.5.14',
+      progress: 0,
+    })
+
+    releaseUpdate()
+    await probe.waitForUpdate()
+
+    expect(updateCount).toBe(1)
+    expect(updatedCount).toBe(1)
+    expect(seenEnvs[0]?.https_proxy).toBe('http://127.0.0.1:7890')
+    expect(probe.current('agy')).toEqual({
+      status: { status: 'ready', activeVersion: '1.6.0' },
+      binPath: '/opt/agy/bin/agy',
+    })
+    expect(changes).toEqual([
+      { status: 'ready', activeVersion: '1.5.14' },
+      { status: 'installing', activeVersion: '1.5.14', progress: 0 },
+      { status: 'ready', activeVersion: '1.6.0' },
+    ])
+  })
+
+  it('update：失败保留旧版本并脱敏错误；未安装时拒绝', async () => {
+    const missingProbe = createSystemEngineProbe({
+      env: {},
+      exec: fakeExec({ locate: () => ({ code: 0, stdout: `${BEGIN}${END}` }) }).exec,
+    })
+    await expect(missingProbe.update('agy')).rejects.toThrow(/未在设备上检测到 agy/)
+
+    const exec: SystemExec = async (_file, args) => {
+      if (args[0] === '--version') return { code: 0, stdout: 'agy 1.5.14\n' }
+      if (args[0] === '-lic') return { code: 0, stdout: `${BEGIN}${END}` }
+      if (args[0] === '-lc') return { code: 0, stdout: `${BEGIN}/opt/agy/bin/agy${END}` }
+      if (args[0] === 'update') {
+        return {
+          code: 1,
+          stdout: '',
+          stderr: '\u001b[31mnetwork failed\u001b[0m\nBearer secret_tok_12345',
+        }
+      }
+      return { code: 1, stdout: '' }
+    }
+    const probe = createSystemEngineProbe({ env: {}, exec })
+    await probe.probe('agy')
+    expect(await probe.update('agy')).toBe('accepted')
+    await probe.waitForUpdate()
+
+    const status = probe.current('agy').status
+    expect(status.status).toBe('failed')
+    expect(status.activeVersion).toBe('1.5.14')
+    expect(status.error).toContain('network failed')
+    expect(status.error).not.toContain('secret_tok_12345')
+    expect(status.error).toContain('Bearer ***')
+  })
 })

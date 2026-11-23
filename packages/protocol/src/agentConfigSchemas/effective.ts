@@ -331,21 +331,25 @@ function resolveEngineAuthForDevice(
     if (!hasAuthConfig) continue
     const base = config.engineAuth?.[engine]
     const fields = override?.mode === 'custom' ? override.fields : undefined
-    const merged: EngineAuthConfig | undefined =
-      base === undefined && fields === undefined
-        ? undefined
-        : {
-            mode:
-              (fields?.mode as EngineAuthConfig['mode'] | undefined) ??
-              base?.mode ??
-              'provider',
-            ...((fields?.providerId ?? base?.providerId) !== undefined
-              ? { providerId: (fields?.providerId ?? base?.providerId) as string }
-              : {}),
-            ...((fields?.defaultModel ?? base?.defaultModel) !== undefined
-              ? { defaultModel: (fields?.defaultModel ?? base?.defaultModel) as string }
-              : {}),
-          }
+    let merged: EngineAuthConfig | undefined
+    if (base !== undefined || fields !== undefined) {
+      const resolvedMode =
+        (fields?.mode as EngineAuthConfig['mode'] | undefined) ?? base?.mode ?? 'provider'
+      const sameModeAsBase = base !== undefined && resolvedMode === base.mode
+      const resolvedProviderId =
+        resolvedMode === 'provider'
+          ? ((fields?.providerId as string | undefined) ??
+            (sameModeAsBase ? base?.providerId : undefined))
+          : undefined
+      const resolvedDefaultModel =
+        (fields?.defaultModel as string | undefined) ??
+        (sameModeAsBase ? base?.defaultModel : undefined)
+      merged = {
+        mode: resolvedMode,
+        ...(resolvedProviderId !== undefined ? { providerId: resolvedProviderId } : {}),
+        ...(resolvedDefaultModel !== undefined ? { defaultModel: resolvedDefaultModel } : {}),
+      }
+    }
     if (merged !== undefined) {
       // 保留 schema 校验（剔除无效字段）。
       const parsed = engineAuthConfigSchema.safeParse(merged)
@@ -495,9 +499,9 @@ function projectModelCatalogWithoutPricing(
     const list = catalog[engine]
     if (list === undefined) continue
     next[engine] = list.map(entry => {
-      if (entry.pricing === undefined) return entry
+      if (entry.pricing === undefined && entry.protocols === undefined) return entry
       changed = true
-      const { pricing: _pricing, ...rest } = entry
+      const { pricing: _pricing, protocols: _protocols, ...rest } = entry
       return rest
     })
   }
@@ -564,13 +568,21 @@ export function preserveAgentConfigV3OnLegacyPut(
       const list = updatedCatalog[engine]
       const storedList = stored.model.models[engine]
       if (list === undefined || storedList === undefined) continue
-      const priceById = new Map(
-        storedList.filter(item => item.pricing !== undefined).map(item => [item.id, item.pricing]),
+      const metaById = new Map(
+        storedList
+          .filter(item => item.pricing !== undefined || item.protocols !== undefined)
+          .map(item => [item.id, item]),
       )
       updatedCatalog[engine] = list.map(entry => {
-        if (entry.pricing !== undefined) return entry
-        const pricing = priceById.get(entry.id)
-        return pricing === undefined ? entry : { ...entry, pricing }
+        const prev = metaById.get(entry.id)
+        if (prev === undefined) return entry
+        const pricing = entry.pricing ?? prev.pricing
+        const protocols = entry.protocols ?? prev.protocols
+        return {
+          ...entry,
+          ...(pricing === undefined ? {} : { pricing }),
+          ...(protocols === undefined ? {} : { protocols }),
+        }
       })
     }
     next = { ...next, model: { ...next.model, models: updatedCatalog } }

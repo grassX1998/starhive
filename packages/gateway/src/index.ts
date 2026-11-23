@@ -62,6 +62,8 @@ export interface CreateGatewayOptions {
   tlsRenewWithinDays?: number
   /** 多地址监听 EADDRNOTAVAIL 后台重试的基数（测试注入短值）。 */
   listenRetryBaseMs?: number
+  /** 保存配置/密钥时若 Provider 目录为空，后台自动从 `/v1/models` 补齐（测试默认关）。 */
+  autoSyncProviderModels?: boolean
   /** tailnet 后台任务时限（测试注入短值）。 */
   netTiming?: {
     bindIntervalMs?: number
@@ -86,6 +88,8 @@ export interface GatewayInstance {
   /** 当前打开的终端 channel 数（诊断用）。 */
   terminalChannelCount(): number
   hasTerminalChannel(channel: number): boolean
+  /** 从各 Provider `/v1/models` 同步模型目录到配置并下发在线设备。 */
+  syncProviderModels(): Promise<{ changed: boolean; rev?: number; results: readonly { providerId: string; ok: boolean; count: number; error?: string }[] }>
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', '0:0:0:0:0:0:0:1', 'localhost'])
@@ -253,6 +257,9 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       clock,
       logger,
       requestTimeoutMs: timeouts.requestTimeoutMs,
+      ...(options.autoSyncProviderModels !== undefined
+        ? { autoSyncProviderModels: options.autoSyncProviderModels }
+        : {}),
       onEngineVersionsUpdated: engines => ensureAllOnline(engines),
     })
     brokerEvents.on('brokerDisconnected', (deviceId, gen) =>
@@ -415,6 +422,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       markReady: () => releasesHub?.markReady(),
       terminalChannelCount: () => uiHub?.channelCount() ?? 0,
       hasTerminalChannel: (channel: number) => uiHub?.hasChannel(channel) ?? false,
+      syncProviderModels: () => agentConfigService.syncProviderModels({ persist: true }),
     }
   } catch (error) {
     store.close()

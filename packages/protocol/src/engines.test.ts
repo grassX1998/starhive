@@ -19,6 +19,7 @@ import {
   engineStatusSchema,
   enginesEnsureBodySchema,
   enginesStatusBodySchema,
+  enginesUpdateSystemBodySchema,
   type EnginePlatform,
 } from './index.js'
 
@@ -178,6 +179,14 @@ describe('引擎安装状态与策略', () => {
     }
     expect(enginesStatusBodySchema.safeParse(status).success).toBe(true)
     expect(enginesStatusBodySchema.safeParse({ engines: {} }).success).toBe(false)
+  })
+
+  it('engines.updateSystem 只接受系统引擎', () => {
+    expect(enginesUpdateSystemBodySchema.safeParse({ engine: 'agy' }).success).toBe(true)
+    expect(enginesUpdateSystemBodySchema.safeParse({ engine: 'claude' }).success).toBe(false)
+    expect(enginesUpdateSystemBodySchema.safeParse({ engine: 'agy', extra: true }).success).toBe(
+      false,
+    )
   })
 
   it('安装策略 auto / manual / off，默认 auto', () => {

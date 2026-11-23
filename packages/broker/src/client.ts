@@ -484,6 +484,7 @@ export class BrokerClient {
       git: this.git,
       updater: this.updater,
       chat: this.chat,
+      systemEngines: this.systemEngines,
       hasFeature: feature => this.hasFeature(feature),
       requireFeature: feature => this.requireFeature(feature),
       requireEngines: () => this.requireEngines(),

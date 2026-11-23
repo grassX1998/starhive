@@ -14,6 +14,8 @@ import {
   engineEnsureResponseSchema,
   enginePolicyUpdateRequestSchema,
   enginePolicyUpdateResponseSchema,
+  engineSystemUpdateRequestSchema,
+  engineSystemUpdateResponseSchema,
   execRequestSchema,
   execResponseSchema,
   FEATURE_HEADER,
@@ -21,6 +23,7 @@ import {
   hasAgentConfigV3,
   hasEnginesV2,
   isManagedEngine,
+  isSystemEngine,
   killExecResponseSchema,
   killSessionResponseSchema,
   listSessionsResponseSchema,
@@ -248,6 +251,25 @@ export async function handleDeviceRoutes(
     parsePayload(engineEnsureRequestSchema, (await readJsonBody(req)) ?? {})
     const payload = await deps.engines.ensure(deviceId, engine)
     assertDto(engineEnsureResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  const engineSystemUpdateMatch = /^\/api\/devices\/([^/]+)\/engines\/([^/]+)\/update$/.exec(pathname)
+  if (engineSystemUpdateMatch !== null) {
+    ensureMethod(method, ['POST'])
+    requireAdmin(req, deps.auth)
+    const deviceId = decodeParam(engineSystemUpdateMatch[1] as string)
+    const engine = decodeParam(engineSystemUpdateMatch[2] as string)
+    if (deps.store.getDevice(deviceId) === undefined) {
+      throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+    }
+    if (!isSystemEngine(engine)) {
+      throw new HttpError(404, 'NOT_FOUND', `unknown system engine ${engine}`)
+    }
+    parsePayload(engineSystemUpdateRequestSchema, (await readJsonBody(req)) ?? {})
+    const payload = await deps.engines.updateSystem(deviceId, engine)
+    assertDto(engineSystemUpdateResponseSchema, payload)
     sendJson(res, 200, payload)
     return true
   }

@@ -228,6 +228,7 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
           devices: props.devices,
           canWrite: props.canWrite,
           readOnly: !props.canWrite,
+          dirty: controller.dirty,
           secrets: controller.secrets,
           deviceStatus: controller.deviceStatus,
           liveEngines: controller.liveEngines,

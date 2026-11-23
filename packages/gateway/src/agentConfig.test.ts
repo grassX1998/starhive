@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -795,6 +796,136 @@ describe('agentConfig.v3 多 Provider / 订阅鉴权 / probeAuth 兼容与隔离
         broker.close()
       }
     } finally {
+      await test.cleanup()
+    }
+  })
+
+  it('POST /api/agent-config/providers/sync-models 同步 /v1/models 落盘、幂等、草稿与脱敏', async () => {
+    let failUpstream = false
+    const upstream = createServer((req, res) => {
+      if (req.url === '/v1/models') {
+        if (failUpstream) {
+          res.writeHead(401, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ error: `bad key ${SENTINEL}` }))
+          return
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            data: [
+              {
+                id: 'group/main',
+                display_name: 'main',
+                context_window: 1000000,
+                reasoning: true,
+                reasoning_levels: ['high'],
+                pricing: { prompt: '0.000004', completion: '0.00002' },
+              },
+              {
+                id: 'group/oracle',
+                display_name: 'oracle',
+              },
+            ],
+          }),
+        )
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', () => resolve()))
+    const port = (upstream.address() as { port: number }).port
+    const baseUrl = `http://127.0.0.1:${port}`
+
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      await api(test.gateway, '/api/agent-config/secrets/magpie-key', {
+        method: 'PUT',
+        cookie,
+        body: { value: SENTINEL },
+      })
+      const putRes = await api(test.gateway, '/api/agent-config', {
+        method: 'PUT',
+        cookie,
+        body: {
+          rev: 0,
+          config: configBody({
+            model: {
+              name: 'magpie',
+              baseUrl,
+              keySecret: { secretId: 'magpie-key' },
+              defaultModels: { claude: 'group/main', codex: 'group/main', opencode: 'group/main' },
+            },
+          }),
+        },
+      })
+      expect(putRes.status).toBe(200)
+
+      // 1. 首次落盘同步：自动物化 providers 与三引擎目录并升 rev
+      const sync1 = await api(test.gateway, '/api/agent-config/providers/sync-models', {
+        method: 'POST',
+        cookie,
+        body: {},
+      })
+      expect(sync1.status).toBe(200)
+      const body1 = (await sync1.json()) as any
+      expect(body1.changed).toBe(true)
+      expect(body1.rev).toBe(2)
+      expect(body1.results).toHaveLength(1)
+      expect(body1.results[0]).toMatchObject({ providerId: 'magpie', ok: true, count: 2 })
+
+      const cfgAfterRes = await api(test.gateway, '/api/agent-config', {
+        cookie,
+        headers: { [FEATURE_HEADER]: 'agentConfig.v2,agentConfig.v3' },
+      })
+      expect(cfgAfterRes.status).toBe(200)
+      const cfgAfter = (await cfgAfterRes.json()) as any
+      expect(cfgAfter.config.providers).toHaveLength(1)
+      expect(cfgAfter.config.providers[0].models.claude).toHaveLength(2)
+      expect(cfgAfter.config.providers[0].models.codex[0].pricing).toEqual({
+        inputPer1M: 4,
+        outputPer1M: 20,
+      })
+
+      // 2. 二次同步幂等：不再升 rev
+      const sync2 = await api(test.gateway, '/api/agent-config/providers/sync-models', {
+        method: 'POST',
+        cookie,
+        body: { providerId: 'magpie' },
+      })
+      expect(sync2.status).toBe(200)
+      const body2 = (await sync2.json()) as any
+      expect(body2.changed).toBe(false)
+      expect(body2.rev).toBe(2)
+
+      // 3. 草稿模式 persist: false 不改配置、返回 models
+      const syncDraft = await api(test.gateway, '/api/agent-config/providers/sync-models', {
+        method: 'POST',
+        cookie,
+        body: { providerId: 'custom-p', baseUrl, secretId: 'magpie-key', persist: false },
+      })
+      expect(syncDraft.status).toBe(200)
+      const bodyDraft = (await syncDraft.json()) as any
+      expect(bodyDraft.changed).toBe(false)
+      expect(bodyDraft.results[0].models).toHaveLength(2)
+
+      // 4. 上游错误响应中的密钥必须脱敏
+      failUpstream = true
+      const syncErr = await api(test.gateway, '/api/agent-config/providers/sync-models', {
+        method: 'POST',
+        cookie,
+        body: { providerId: 'magpie', persist: false },
+      })
+      expect(syncErr.status).toBe(200)
+      const errText = await syncErr.text()
+      expect(errText).not.toContain(SENTINEL)
+      expect(JSON.parse(errText).results[0]).toMatchObject({
+        ok: false,
+        error: expect.stringContaining('[redacted]'),
+      })
+    } finally {
+      await new Promise<void>(resolve => upstream.close(() => resolve()))
       await test.cleanup()
     }
   })

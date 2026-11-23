@@ -313,3 +313,94 @@ describe('engines.v2：Agent 配置 systemEngines（A3）', () => {
     }
   })
 })
+
+describe('engines.v2：一键系统引擎更新（agy update）', () => {
+  it('单设备 POST /api/devices/:id/engines/agy/update 下发 engines.updateSystem；非系统引擎 404；未协商回 501', async () => {
+    const legacy = await setup(V1)
+    try {
+      const res = await api(legacy.test.gateway, `/api/devices/${legacy.deviceId}/engines/agy/update`, {
+        method: 'POST',
+        cookie: legacy.cookie,
+        body: {},
+      })
+      expect(res.status).toBe(501)
+    } finally {
+      legacy.broker.close()
+      await legacy.test.cleanup()
+    }
+
+    const { test, cookie, deviceId, broker } = await setup(V2)
+    try {
+      const badEngine = await api(test.gateway, `/api/devices/${deviceId}/engines/claude/update`, {
+        method: 'POST',
+        cookie,
+        body: {},
+      })
+      expect(badEngine.status).toBe(404)
+
+      const task = api(test.gateway, `/api/devices/${deviceId}/engines/agy/update`, {
+        method: 'POST',
+        cookie,
+        body: {},
+      })
+      const req = await broker.nextRequest('engines.updateSystem')
+      expect(req.body).toEqual({ engine: 'agy' })
+      broker.sendResponse(req.id, {})
+
+      const res = await task
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ engine: 'agy', accepted: true })
+    } finally {
+      broker.close()
+      await test.cleanup()
+    }
+  })
+
+  it('批量 POST /api/agent-config/engines/system-update 只给在线且已安装 agy 的设备派发，未安装设备跳过', async () => {
+    const test = await startGateway()
+    const cookie = await loginCookie(test.gateway)
+    const readyCreds = await enrollDevice(test.gateway, cookie)
+    const missingCreds = await enrollDevice(test.gateway, cookie)
+    const readyBroker = await connectBroker(test.gateway, readyCreds, V2)
+    const missingBroker = await connectBroker(test.gateway, missingCreds, V2)
+    try {
+      await brokerHello(readyBroker, { protocol: 2, caps: ['fs', 'chat'], engines: WITH_AGY })
+      await brokerHello(missingBroker, { protocol: 2, caps: ['fs', 'chat'], engines: MANAGED })
+      await waitDeviceStatus(test.gateway, cookie, readyCreds.deviceId, 'online')
+      await waitDeviceStatus(test.gateway, cookie, missingCreds.deviceId, 'online')
+
+      const task = api(test.gateway, '/api/agent-config/engines/system-update', {
+        method: 'POST',
+        cookie,
+        body: { engine: 'agy' },
+      })
+      const req = await readyBroker.nextRequest('engines.updateSystem')
+      expect(req.body).toEqual({ engine: 'agy' })
+      readyBroker.sendResponse(req.id, {})
+
+      const res = await task
+      expect(res.status).toBe(200)
+      const json = (await res.json()) as {
+        engine: string
+        dispatched: string[]
+        results: Array<{ deviceId: string; status: string; reason?: string }>
+      }
+      expect(json.engine).toBe('agy')
+      expect(json.dispatched).toEqual([readyCreds.deviceId])
+      expect(json.results.find(item => item.deviceId === readyCreds.deviceId)?.status).toBe(
+        'accepted',
+      )
+      expect(json.results.find(item => item.deviceId === missingCreds.deviceId)).toMatchObject({
+        status: 'skipped',
+        reason: '未安装 agy',
+      })
+      await expect(missingBroker.nextRequest('engines.updateSystem', 150)).rejects.toThrow(
+        /timed out/,
+      )
+    } finally {
+      readyBroker.close()
+      missingBroker.close()
+      await test.cleanup()
+    }
+  })
+})
