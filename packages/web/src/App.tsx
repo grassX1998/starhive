@@ -62,7 +62,6 @@ import {
 } from './copy'
 import {
   ConnectionError,
-  UI_FEATURES,
   UiConnection,
   defaultSocketFactory,
   type ConnectionEvent,
@@ -575,6 +574,7 @@ export function App(props: AppProps): ReactNode {
         }
         case 'update': {
           dispatch({ type: 'update', update: event.update })
+          wsDispatch({ type: 'device-update', update: event.update })
           applyUpdateSideEffects(event.update)
           break
         }
@@ -637,7 +637,7 @@ export function App(props: AppProps): ReactNode {
     if (state.auth !== 'authed') return
     const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
     const conn = new UiConnection({
-      url: `${scheme}://${window.location.host}/ws/ui?features=${UI_FEATURES}`,
+      url: `${scheme}://${window.location.host}/ws/ui`,
       createSocket: props.createSocket ?? defaultSocketFactory,
       ...(props.fetch === undefined ? {} : { fetchImpl: props.fetch }),
       reconnectBaseMs: props.reconnectBaseMs ?? 500,

@@ -64,11 +64,16 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
       connection.writeTerminal(tab.key, data)
     })
 
-    const connectionSubscription = connection.subscribe(event => {
-      if (event.type === 'terminal-data' && event.key === tab.key) {
-        terminal.write(event.data)
-      }
-    })
+    const connectionSubscription =
+      typeof connection.subscribeTerminalData === 'function'
+        ? connection.subscribeTerminalData(tab.key, data => {
+            terminal.write(data)
+          })
+        : connection.subscribe(event => {
+            if (event.type === 'terminal-data' && event.key === tab.key) {
+              terminal.write(event.data)
+            }
+          })
 
     // 订阅就绪后再让连接层 attach，避免 term.open 的响应早于 xterm 订阅。
     connection.attachTerminal(tab.key)

@@ -24,6 +24,7 @@ import {
 import { protocolErrorSchema } from './errors.js'
 import { brokerConfigParamsSchema, brokerConfigSchema } from './broker.js'
 import {
+  agentConfigAppliedErrorSchema,
   agentConfigImportScopeSchema,
   agentConfigImportSelectionSchema,
   agentConfigSchema,
@@ -407,13 +408,7 @@ export const agentConfigDeviceStatusSchema = z
   .object({
     appliedRev: z.number().int().nonnegative().optional(),
     pendingRev: z.number().int().nonnegative().optional(),
-    error: z
-      .object({
-        kind: z.string().min(1).max(128),
-        message: z.string().min(1).max(MAX_CHAT_TEXT_CHARS),
-      })
-      .strict()
-      .optional(),
+    error: agentConfigAppliedErrorSchema.optional(),
   })
   .strict()
 

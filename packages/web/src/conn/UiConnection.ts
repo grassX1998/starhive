@@ -13,6 +13,7 @@ import {
   parseUiFrame,
   parseUiResponse,
   projectListResponseSchema,
+  type AgentConfigAppliedError,
   type ChatAttachment,
   type ChatBlobRef,
   type ChatEngine,
@@ -47,7 +48,7 @@ import { terminalKey } from '../state/terminalKey'
  *
  * 浏览器 WebSocket 不能自定义头，用查询参数 opt-in；未带时 gateway 投影成旧形状。
  */
-export const UI_FEATURES = 'chat.v2,chat.v3,agentConfig.v1,engines.v1,engines.v2,chat.images.v1'
+export const UI_FEATURES = formatFeatureHeader(BROKER_FEATURES)
 
 export type FsEntry = UiResBody<'fs.list'>['entries'][number]
 export type FsStat = UiResBody<'fs.stat'>
@@ -252,7 +253,7 @@ export type ConnectionEvent =
       deviceId: string
       appliedRev?: number
       pendingRev?: number
-      error?: { kind: string; message: string }
+      error?: AgentConfigAppliedError
     }
   /** 设备引擎安装状态更新（与 DeviceSummary.engines 同源）。 */
   | { type: 'engines-status'; deviceId: string; engines: EngineStatusMap }
@@ -356,7 +357,11 @@ function isResumable(status: TabStatus): boolean {
 function withUiFeatures(url: string): string {
   const token = encodeURIComponent(formatFeatureHeader(BROKER_FEATURES))
   if (token === '') return url
-  const separator = url.includes('?') ? '&' : '?'
+  const queryStart = url.indexOf('?')
+  if (queryStart !== -1 && new URLSearchParams(url.slice(queryStart + 1)).has(FEATURE_QUERY)) {
+    return url
+  }
+  const separator = queryStart !== -1 ? '&' : '?'
   return `${url}${separator}${FEATURE_QUERY}=${token}`
 }
 
@@ -375,7 +380,9 @@ export class UiConnection {
   private readonly reconnectMaxMs: number
   private readonly fetchImpl: FetchLike
   private readonly listeners = new Set<(event: ConnectionEvent) => void>()
+  private readonly terminalDataListeners = new Map<string, Set<(data: Uint8Array) => void>>()
   private readonly terminals = new Map<string, TerminalEntry>()
+  private readonly terminalsByChannel = new Map<number, TerminalEntry>()
   private readonly watches = new Map<string, WatchEntry>()
   private readonly chatSubs = new Map<string, ChatSubscriptionEntry>()
   private readonly pending = new Map<FrameId, PendingRequest>()
@@ -453,6 +460,32 @@ export class UiConnection {
     }
     this.setState('idle')
     this.listeners.clear()
+    this.terminalDataListeners.clear()
+    this.terminalsByChannel.clear()
+  }
+
+  /** 按终端 key 定向订阅高频二进制输出，避免每帧唤醒所有全局事件监听器。 */
+  subscribeTerminalData(key: string, listener: (data: Uint8Array) => void): () => void {
+    let bucket = this.terminalDataListeners.get(key)
+    if (bucket === undefined) {
+      bucket = new Set()
+      this.terminalDataListeners.set(key, bucket)
+    }
+    bucket.add(listener)
+    return () => {
+      const current = this.terminalDataListeners.get(key)
+      if (current === undefined) return
+      current.delete(listener)
+      if (current.size === 0) this.terminalDataListeners.delete(key)
+    }
+  }
+
+  private setTerminalChannel(entry: TerminalEntry, channel: number | null): void {
+    if (entry.channel !== null && this.terminalsByChannel.get(entry.channel) === entry) {
+      this.terminalsByChannel.delete(entry.channel)
+    }
+    entry.channel = channel
+    if (channel !== null) this.terminalsByChannel.set(channel, entry)
   }
 
   addTerminal(registration: TerminalRegistration): void {
@@ -506,7 +539,7 @@ export class UiConnection {
     entry.attachGen = ++this.nextAttachGen
     entry.opening = false
     const channel = entry.channel
-    entry.channel = null
+    this.setTerminalChannel(entry, null)
     if (channel !== null && this.isOpen) {
       void this.request('term.close', { channel }).catch(() => undefined)
     }
@@ -516,9 +549,10 @@ export class UiConnection {
   removeTerminal(key: string, sendClose: boolean): void {
     const entry = this.terminals.get(key)
     if (entry === undefined) return
+    const channel = entry.channel
+    this.setTerminalChannel(entry, null)
     this.terminals.delete(key)
-    if (sendClose && entry.channel !== null && this.isOpen) {
-      const channel = entry.channel
+    if (sendClose && channel !== null && this.isOpen) {
       void this.request('term.close', { channel }).catch(() => undefined)
     }
   }
@@ -553,7 +587,7 @@ export class UiConnection {
   reopenTerminal(key: string): void {
     const entry = this.terminals.get(key)
     if (entry === undefined) return
-    entry.channel = null
+    this.setTerminalChannel(entry, null)
     entry.status = this.isOpen ? 'connecting' : 'reconnecting'
     this.emit({ type: 'terminal', key, status: entry.status })
     if (this.isOpen) void this.openTerminal(key)
@@ -1525,7 +1559,7 @@ export class UiConnection {
     const targets: TerminalEntry[] = []
     for (const entry of this.terminals.values()) {
       if (!isResumable(entry.status) || !entry.viewAttached) continue
-      entry.channel = null
+      this.setTerminalChannel(entry, null)
       entry.opening = false
       entry.status = 'reconnecting'
       entry.attachGen = ++this.nextAttachGen
@@ -1619,7 +1653,7 @@ export class UiConnection {
         continue
       }
       handled.add(key)
-      entry.channel = terminal.channel
+      this.setTerminalChannel(entry, terminal.channel)
       entry.status = 'ok'
       entry.opening = false
       this.emit({ type: 'terminal', key, status: 'ok', channel: terminal.channel })
@@ -1631,7 +1665,7 @@ export class UiConnection {
       // 迟到失败不得把新实例标为断线。
       if (entry === undefined) continue
       handled.add(key)
-      entry.channel = null
+      this.setTerminalChannel(entry, null)
       entry.status = statusForFailedTerminal(terminal.error)
       entry.opening = false
       this.emit({ type: 'terminal', key, status: entry.status, error: terminal.error })
@@ -1641,7 +1675,7 @@ export class UiConnection {
       const entry = this.terminals.get(key)
       if (entry === undefined || entry.attachGen !== attachGen || entry.connGen !== connGen) continue
       if (handled.has(key)) continue
-      entry.channel = null
+      this.setTerminalChannel(entry, null)
       entry.status = this.deviceOnline.get(entry.deviceId) === false ? 'offline' : 'reconnecting'
       entry.opening = false
       this.emit({ type: 'terminal', key, status: entry.status })
@@ -1763,7 +1797,7 @@ export class UiConnection {
         this.closeStaleChannel(body.channel, connGen)
         return
       }
-      current.channel = body.channel
+      this.setTerminalChannel(current, body.channel)
       current.status = 'ok'
       current.opening = false
       this.emit({ type: 'terminal', key, status: 'ok', channel: body.channel })
@@ -1786,7 +1820,7 @@ export class UiConnection {
       // 迟到失败不得把新实例标为断线。
       if (stale) return
       current.opening = false
-      current.channel = null
+      this.setTerminalChannel(current, null)
       current.status = statusForOpenError(failure.code)
       this.emit({ type: 'terminal', key, status: current.status, error: failure })
     }
@@ -1857,9 +1891,9 @@ export class UiConnection {
       }
       case 'term.closed': {
         const closed = body as { channel: number; reason: TermClosedReason }
-        const entry = [...this.terminals.values()].find(item => item.channel === closed.channel)
+        const entry = this.terminalsByChannel.get(closed.channel)
         if (entry === undefined) return
-        entry.channel = null
+        this.setTerminalChannel(entry, null)
         entry.opening = false
         const status: TabStatus =
           closed.reason === 'slow_consumer'
@@ -1907,12 +1941,7 @@ export class UiConnection {
         break
       }
       case 'agentConfig.deviceStatus': {
-        const status = body as {
-          deviceId: string
-          appliedRev?: number
-          pendingRev?: number
-          error?: { kind: string; message: string }
-        }
+        const status = body as UiEvtBody<'agentConfig.deviceStatus'>
         this.emit({
           type: 'agent-config-device-status',
           deviceId: status.deviceId,
@@ -1952,8 +1981,13 @@ export class UiConnection {
   private handleBinary(bytes: Uint8Array): void {
     const decoded = decodeTerminalFrame(bytes)
     if (!decoded.ok) return
-    const entry = [...this.terminals.values()].find(item => item.channel === decoded.channelId)
+    const entry = this.terminalsByChannel.get(decoded.channelId)
     if (entry === undefined) return
+    const direct = this.terminalDataListeners.get(entry.key)
+    if (direct !== undefined && direct.size > 0) {
+      for (const listener of [...direct]) listener(decoded.payload)
+      return
+    }
     this.emit({ type: 'terminal-data', key: entry.key, data: decoded.payload })
   }
 
@@ -1964,7 +1998,7 @@ export class UiConnection {
     if (this.disposed) return
     for (const entry of this.terminals.values()) {
       if (!isResumable(entry.status)) continue
-      entry.channel = null
+      this.setTerminalChannel(entry, null)
       entry.opening = false
       entry.status = 'reconnecting'
       this.emit({ type: 'terminal', key: entry.key, status: 'reconnecting' })

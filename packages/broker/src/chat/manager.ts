@@ -38,6 +38,7 @@ import {
   type ChatRewindFilesResponse,
   type ChatStreamEvent,
   type ChatSummary,
+  type ChatTurnState,
   type ErrorCode,
 } from '@starhive/protocol'
 
@@ -187,6 +188,60 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     } finally {
       if (cwdLocks.get(cwd) === settled) cwdLocks.delete(cwd)
     }
+  }
+
+  /**
+   * chat.list 摘要缓存：以 events.jsonl / snapshot.json 的 stat 指纹与 meta 关键字段为键，
+   * 避免每次列出对话时对未变化的会话重复全量读盘（O(N × 日志大小)）。
+   */
+  interface CachedListSummary {
+    sig: string
+    turnState: ChatTurnState
+    mode: ChatMode
+    pendingApprovals: number
+    lastSeq: number
+  }
+  const listSummaryCache = new Map<string, CachedListSummary>()
+
+  async function listSummarySignature(meta: ChatMeta): Promise<string> {
+    const paths = chatPaths(root, meta.chatId)
+    const [eventsInfo, snapshotInfo] = await Promise.all([
+      stat(paths.eventsPath).catch(() => null),
+      stat(paths.snapshotPath).catch(() => null),
+    ])
+    const ev = eventsInfo === null ? '-' : `${eventsInfo.size}:${Math.trunc(eventsInfo.mtimeMs)}`
+    const sn =
+      snapshotInfo === null ? '-' : `${snapshotInfo.size}:${Math.trunc(snapshotInfo.mtimeMs)}`
+    return `${meta.updatedAt}|${meta.baseSeq}|${meta.mode}|${meta.closedAt ?? ''}|${ev}|${sn}`
+  }
+
+  function buildSummaryFromCached(
+    meta: ChatMeta,
+    cached: CachedListSummary,
+    hostAlive: boolean,
+  ): ChatSummary {
+    const turnState = !hostAlive && meta.closedAt === undefined ? 'unknown' : cached.turnState
+    const mode = isChatModeFor(meta.engine, cached.mode)
+      ? cached.mode
+      : isChatModeFor(meta.engine, meta.mode)
+        ? meta.mode
+        : defaultChatModeFor(meta.engine)
+    const summary: ChatSummary = {
+      chatId: meta.chatId,
+      engine: meta.engine,
+      cwd: meta.cwd,
+      mode,
+      turnState,
+      pendingApprovals: cached.pendingApprovals,
+      createdAt: meta.createdAt,
+      updatedAt: meta.updatedAt,
+      lastSeq: cached.lastSeq,
+    }
+    if (meta.title !== undefined) summary.title = meta.title
+    if (meta.engineVersion !== undefined) summary.engineVersion = meta.engineVersion
+    if (meta.closedAt !== undefined) summary.closedAt = meta.closedAt
+    if (meta.archived !== undefined) summary.archived = meta.archived
+    return summary
   }
 
   function runtimeFor(chatId: string): ChatRuntime {
@@ -1014,9 +1069,21 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       } else if (!includeClosed && meta.closedAt !== undefined) {
         continue
       }
-      const { state } = await loadChatState(root, meta)
+      const sig = await listSummarySignature(meta)
+      let cached = listSummaryCache.get(meta.chatId)
+      if (cached === undefined || cached.sig !== sig) {
+        const { state } = await loadChatState(root, meta)
+        cached = {
+          sig,
+          turnState: state.turnState,
+          mode: state.mode,
+          pendingApprovals: state.pending.size,
+          lastSeq: state.lastSeq,
+        }
+        listSummaryCache.set(meta.chatId, cached)
+      }
       const hostAlive = runtimes.get(meta.chatId)?.connected ?? false
-      entries.push(buildChatSummary(meta, state, { hostAlive }))
+      entries.push(buildSummaryFromCached(meta, cached, hostAlive))
     }
     entries.sort((left, right) => {
       if (left.updatedAt === right.updatedAt) return left.chatId.localeCompare(right.chatId)

@@ -12,11 +12,12 @@ import type {
 } from '@starhive/protocol'
 
 import { AsyncQueue } from '../async-queue.js'
-import type {
-  AdapterEvent,
-  EngineAdapter,
-  EngineStartOptions,
-  SendPayload,
+import {
+  AdapterConfirmError,
+  type AdapterEvent,
+  type EngineAdapter,
+  type EngineStartOptions,
+  type SendPayload,
 } from '../contracts.js'
 import { ensureCodexModelCatalog } from './codexCatalog.js'
 
@@ -226,7 +227,7 @@ class CodexEngineAdapter implements EngineAdapter {
     }
     this.pendingApprovals.delete(nativeRef)
     if (!this.writeLine({ id: entry.id, result: approvalResult(entry.method, decision) })) {
-      throw new Error('failed to answer codex approval')
+      throw new AdapterConfirmError('not-sent', 'failed to answer codex approval')
     }
   }
 

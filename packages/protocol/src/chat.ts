@@ -2126,11 +2126,40 @@ export function chatInteractionEventFitsBytes(event: ChatStreamEvent): boolean {
 }
 
 /**
+ * 仅在协商 `chat.v3` 后才可发送/转发的 chat.* 操作集合（全仓单一事实源）。
+ * gateway（uiHub / brokerHub）与 broker（client）统一引用此处，避免手写副本漂移。
+ */
+export const CHAT_V3_ONLY_OPS = [
+  'chat.catalog',
+  'chat.blobGet',
+  'chat.answer',
+  'chat.setModel',
+  'chat.queueEdit',
+  'chat.fork',
+  'chat.rewindFiles',
+  'chat.revert',
+  'chat.compact',
+  'chat.rename',
+  'chat.archive',
+  'chat.mcp',
+  'chat.export',
+  'chat.diff',
+  'chat.childHistory',
+  'chat.history',
+] as const
+
+const CHAT_V3_ONLY_OP_SET: ReadonlySet<string> = new Set(CHAT_V3_ONLY_OPS)
+
+export function isChatV3OnlyOp(op: string): boolean {
+  return CHAT_V3_ONLY_OP_SET.has(op)
+}
+
+/**
  * 构建一个完整的 broker→gateway chat.event 帧（V3）。
  * 完整信封加 CHAT_ENVELOPE_RESERVE 超过 1 MiB 时返回错误，绝不产出超限帧。
  */
 export function buildChatEventFrame(input: ChatEventBuildInput): ChatFrameBuildResult<ChatEventBody> {
-  const parsed = chatEventSchema.safeParse(input.event)
+  const parsed = chatStreamEventSchema.safeParse(input.event)
   if (!parsed.success) {
     return {
       ok: false,

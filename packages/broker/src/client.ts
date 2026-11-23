@@ -14,6 +14,7 @@ import {
   formatFeatureHeader,
   frameIdSchema,
   hasEnginesV2,
+  isChatV3OnlyOp,
   normalizePlatform,
   parseBrokerFrame,
   parseBrokerResponse,
@@ -1320,25 +1321,7 @@ export class BrokerClient {
             )
           }
           // v3 专属 op 只在本次连接协商 chat.v3 后可用（gateway 正常不会转发）。
-          if (
-            (frame.op === 'chat.catalog' ||
-              frame.op === 'chat.blobGet' ||
-              frame.op === 'chat.answer' ||
-              frame.op === 'chat.setModel' ||
-              frame.op === 'chat.queueEdit' ||
-              frame.op === 'chat.fork' ||
-              frame.op === 'chat.rewindFiles' ||
-              frame.op === 'chat.revert' ||
-              frame.op === 'chat.compact' ||
-              frame.op === 'chat.rename' ||
-              frame.op === 'chat.archive' ||
-              frame.op === 'chat.mcp' ||
-              frame.op === 'chat.export' ||
-              frame.op === 'chat.diff' ||
-              frame.op === 'chat.childHistory' ||
-              frame.op === 'chat.history') &&
-            !this.hasFeature('chat.v3')
-          ) {
+          if (isChatV3OnlyOp(frame.op) && !this.hasFeature('chat.v3')) {
             throw new BrokerRequestError(
               'UNSUPPORTED_BY_DEVICE',
               `${frame.op} requires chat.v3 negotiation`,

@@ -386,8 +386,8 @@ architecture.md 未逐字段写死的地方，本包按下列语义补全（实�
 - `chat.unsubscribe` 只停止推送，不影响 host。
 - `chat.close`：运行中轮次视为中断（`reason:'user_close'`），所有 pending 置 expired，
   停止 host；日志保留，`ChatSummary.closedAt` 记录时间；重复调用幂等；关闭后发 `chats.changed`。
-- `session.create` / `term.open` 新建路径只用 `creatableSessionKindSchema`（当前 `['shell']`）；
-  读取/列出/关闭存量会话仍接受完整类型枚举。
+- `session.create` / `term.open` 新建路径使用 `creatableSessionKindSchema`（当前覆盖全部已知会话类型，含 `shell` 与各引擎终端会话）；
+  读取/列出/关闭存量会话接受完整类型枚举。
 
 ### N1 兼容测试与确定性
 
@@ -661,7 +661,7 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
   （`BROKER_FEATURES`）与 Web（`UI_FEATURES`；REST 经 `x-starhive-features` 自动带上）各自协商。
   这是一条**独立于** `chat.v2`/`engines.v1` 旧形状投影的新投影轴：当前线上的 Web（chat.v3 + engines.v1）
   就是「未协商 `engines.v2`」的旧端。
-- `engineStatusMapSchema.agy` 可选；缺失 = `missing`。agy 不进入 `deviceToolsSchema`、`SESSION_KINDS`。
+- `engineStatusMapSchema.agy` 可选；缺失 = `missing`。`agy` 在 `engines.v2` 协商端可进入 `deviceToolsSchema` 与 `SESSION_KINDS`；未协商端通过 A4 投影剔除。
 - **broker → 未协商 gateway**：hello/heartbeat/`engines.status` 不带 `agy` 键；`chat.list` 过滤 agy 对话；
   agy 对话的 `chat.subscribe` 在登记订阅前回 `PROTOCOL_UNSUPPORTED`；agy `chat.create` 回 `PROTOCOL_UNSUPPORTED`。
 - **gateway → 未协商 broker**：A3 的 apply 投影；agy `chat.create` 回 `UNSUPPORTED_BY_DEVICE`（同图片附件门控）。

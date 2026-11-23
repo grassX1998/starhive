@@ -37,6 +37,13 @@ export function TerminalHost({
       rows: 24,
     })
     setRegisteredKey(tab.key)
+    return () => {
+      // React 先执行父级 cleanup 再执行子级 TerminalView 的 detachTerminal；
+      // 传 sendClose=true 确保归还 channel 后再注销，避免泄漏或漏发 term.close。
+      if (typeof connection.removeTerminal === 'function') {
+        connection.removeTerminal(tab.key, true)
+      }
+    }
   }, [connection, tab.key, tab.deviceId, tab.session])
 
   if (!visible || registeredKey !== tab.key) return null
