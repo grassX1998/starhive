@@ -6,6 +6,7 @@ import { ConfigManager, DEFAULT_CONFIG_PARAMS } from './config.js'
 import { AgentConfigStore } from './agentConfigStore.js'
 import { AgentConfigService } from './agentConfigService.js'
 import { Auth } from './auth.js'
+import { BrokerEventBus } from './broker/events.js'
 import { BrokerHub } from './brokerHub.js'
 import { EngineService } from './engineService.js'
 import { normalizePublicUrl } from './install-script.js'
@@ -206,11 +207,8 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
     const getPublicUrl = (): string | undefined =>
       cliPublicUrl ?? normalizePublicUrl(configManager.getPublicUrl())
 
-    // brokerHub 与 uiHub 通过闭包互连：broker 事件推给 ui，ui 请求走 broker。
-    let uiHub: UiHub | undefined
-    let releasesHub: ReleasesHub | undefined
-    let agentConfigService: AgentConfigService | undefined
-    let engineService: EngineService | undefined
+    // 通过类型化事件总线解耦 brokerHub 与下游服务，避免可变闭包互绑。
+    const brokerEvents = new BrokerEventBus()
     const brokerHub = new BrokerHub({
       store,
       getConfig: () => configManager.get(),
@@ -218,56 +216,31 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       logger,
       requestTimeoutMs: timeouts.requestTimeoutMs,
       heartbeatCheckIntervalMs: timeouts.heartbeatCheckIntervalMs,
-      onDeviceChanged: device => uiHub?.deviceStatus(device),
-      onExecOutput: (deviceId, body) => uiHub?.execOutput(deviceId, body),
-      onExecExit: (deviceId, body) => uiHub?.execExit(deviceId, body),
-      onFsChanged: (deviceId, body) => uiHub?.fsChanged(deviceId, body),
-      onChatEvent: (deviceId, body) => uiHub?.chatEvent(deviceId, body),
-      onTerminalData: (deviceId, channel, payload, gen) =>
-        uiHub?.terminalData(deviceId, channel, payload, gen),
-      onTermClosed: (deviceId, channel, reason, gen) =>
-        uiHub?.termClosed(deviceId, channel, reason, gen),
-      onBrokerDisconnected: (deviceId, gen) => {
-        uiHub?.brokerDisconnected(deviceId, gen)
-        agentConfigService?.onBrokerDisconnected(deviceId, gen)
-        releasesHub?.onBrokerDisconnected(deviceId)
-      },
-      onBrokerHello: (deviceId, update) => {
-        releasesHub?.onBrokerConnected(deviceId)
-        releasesHub?.reconcileBrokerReceipt(deviceId, update)
-        // 配置下发与自动安装都只在 broker 协商了对应 feature 时生效（服务内部判定）。
-        agentConfigService?.onBrokerHello(deviceId)
-        engineService?.onHello(deviceId)
-      },
-      onEnginesUpdated: (deviceId, gen) => engineService?.onEnginesUpdated(deviceId, gen),
-      onAgentConfigApplied: (deviceId, body, gen) =>
-        agentConfigService?.onApplied(deviceId, body, gen),
-      onAgentConfigBlobGet: async (deviceId, gen, body) => {
-        if (agentConfigService === undefined) {
-          throw new Error('agent config service is not ready')
-        }
-        return agentConfigService.blobGet(deviceId, gen, body)
-      },
-      onUpdateProgress: (deviceId, body) => releasesHub?.onUpdateProgress(deviceId, body),
-      onUpdateFailed: (deviceId, body) => releasesHub?.onUpdateFailed(deviceId, body),
-      getUpdateAvailable: (version, platform) =>
-        releasesHub?.getUpdateAvailable('broker', version, platform),
-      isMaintenance: () => releasesHub?.isMaintenance() ?? false,
+      ...brokerEvents.toBrokerHubCallbacks(),
     })
-    uiHub = new UiHub({
+
+    let listUpdates: (ids?: readonly string[]) => ReturnType<ReleasesHub['listUpdates']> = () => []
+    const uiHub = new UiHub({
       brokerHub,
       getConfig: () => configManager.get(),
-      listUpdates: ids => {
-        if (ids === undefined || ids.length === 0) return releasesHub?.listUpdates({ limit: 50 }) ?? []
-        const updates = ids
-          .map(id => releasesHub?.getUpdate(id))
-          .filter((update): update is NonNullable<typeof update> => update !== undefined)
-        return updates
-      },
+      listUpdates: ids => listUpdates(ids),
       logger,
     })
+    brokerEvents.on('deviceChanged', device => uiHub.deviceStatus(device))
+    brokerEvents.on('execOutput', (deviceId, body) => uiHub.execOutput(deviceId, body))
+    brokerEvents.on('execExit', (deviceId, body) => uiHub.execExit(deviceId, body))
+    brokerEvents.on('fsChanged', (deviceId, body) => uiHub.fsChanged(deviceId, body))
+    brokerEvents.on('chatEvent', (deviceId, body) => uiHub.chatEvent(deviceId, body))
+    brokerEvents.on('terminalData', (deviceId, channel, payload, gen) =>
+      uiHub.terminalData(deviceId, channel, payload, gen),
+    )
+    brokerEvents.on('termClosed', (deviceId, channel, reason, gen) =>
+      uiHub.termClosed(deviceId, channel, reason, gen),
+    )
+    brokerEvents.on('brokerDisconnected', (deviceId, gen) => uiHub.brokerDisconnected(deviceId, gen))
+
     const agentConfigStore = new AgentConfigStore(root, logger)
-    agentConfigService = new AgentConfigService({
+    const agentConfigService = new AgentConfigService({
       store: agentConfigStore,
       deviceStore: store,
       brokerHub,
@@ -276,13 +249,28 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       logger,
       requestTimeoutMs: timeouts.requestTimeoutMs,
     })
-    engineService = new EngineService({
+    brokerEvents.on('brokerDisconnected', (deviceId, gen) =>
+      agentConfigService.onBrokerDisconnected(deviceId, gen),
+    )
+    // 配置下发与自动安装都只在 broker 协商了对应 feature 时生效（服务内部判定）。
+    brokerEvents.on('brokerHello', deviceId => agentConfigService.onBrokerHello(deviceId))
+    brokerEvents.on('agentConfigApplied', (deviceId, body, gen) =>
+      agentConfigService.onApplied(deviceId, body, gen),
+    )
+    brokerEvents.setBlobGetHandler(async (deviceId, gen, body) =>
+      agentConfigService.blobGet(deviceId, gen, body),
+    )
+
+    const engineService = new EngineService({
       store,
       brokerHub,
       uiHub: () => uiHub,
       logger,
     })
-    releasesHub = new ReleasesHub({
+    brokerEvents.on('brokerHello', deviceId => engineService.onHello(deviceId))
+    brokerEvents.on('enginesUpdated', (deviceId, gen) => engineService.onEnginesUpdated(deviceId, gen))
+
+    const releasesHub = new ReleasesHub({
       root,
       store,
       brokerHub,
@@ -290,7 +278,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       logger,
       getGatewayVersion,
       onUpdateStatus: update => {
-        uiHub?.updateStatus(update)
+        uiHub.updateStatus(update)
         // 升级完成（含回滚/失败）后设备版本可能变化，重算 updateAvailable 并推送。
         if (
           update.status === 'succeeded' ||
@@ -303,6 +291,23 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       },
       ...(options.updateTimeouts !== undefined ? { timeouts: options.updateTimeouts } : {}),
     })
+    listUpdates = ids => {
+      if (ids === undefined || ids.length === 0) return releasesHub.listUpdates({ limit: 50 })
+      return ids
+        .map(id => releasesHub.getUpdate(id))
+        .filter((update): update is NonNullable<typeof update> => update !== undefined)
+    }
+    brokerEvents.on('brokerDisconnected', deviceId => releasesHub.onBrokerDisconnected(deviceId))
+    brokerEvents.on('brokerHello', (deviceId, update) => {
+      releasesHub.onBrokerConnected(deviceId)
+      releasesHub.reconcileBrokerReceipt(deviceId, update)
+    })
+    brokerEvents.on('updateProgress', (deviceId, body) => releasesHub.onUpdateProgress(deviceId, body))
+    brokerEvents.on('updateFailed', (deviceId, body) => releasesHub.onUpdateFailed(deviceId, body))
+    brokerEvents.setUpdateAvailableProvider((version, platform) =>
+      releasesHub.getUpdateAvailable('broker', version, platform),
+    )
+    brokerEvents.setMaintenanceProvider(() => releasesHub.isMaintenance())
     releasesHub.reconcileStartup()
 
     const httpServer = createHttpServer({
