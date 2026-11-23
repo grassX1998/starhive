@@ -16,8 +16,8 @@ import {
 } from '../../copy'
 import { Icon } from '../../icons'
 import {
+  hideShellPatch,
   visibleShells,
-  type ShellIdentity,
   type ShellVisibilityPrefs,
 } from '../../state/projects'
 import {
@@ -30,10 +30,6 @@ import { EditorWorkspace, type EditorGuard, type EditorWorkspaceHandle } from '.
 import { ShellPanel } from './ShellPanel'
 import { Splitter } from './Splitter'
 import type { TerminalRuntime } from './terminalTab'
-
-function sameShell(session: SessionInfo, identity: ShellIdentity): boolean {
-  return session.name === identity.name && session.createdAt === identity.createdAt
-}
 
 export interface ProjectWorkspaceHandle {
   toggleChat: () => void
@@ -160,18 +156,9 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
           const current = latest.current
           const { active } = visibleShells(current.shellSessions, current.shellPrefs)
           if (active === undefined) return
-          const hidden = [...current.shellPrefs.hiddenShells ?? [], {
-            name: active.name,
-            createdAt: active.createdAt,
-          }]
-          const remaining = current.shellSessions.filter(
-            session => !hidden.some(identity => sameShell(session, identity)),
+          current.props.onPatch(
+            hideShellPatch(current.shellSessions, current.shellPrefs, active, active),
           )
-          const nextActive =
-            remaining.length === 0
-              ? null
-              : { name: remaining[0]?.name ?? '', createdAt: remaining[0]?.createdAt ?? '' }
-          current.props.onPatch({ hiddenShells: hidden, activeShell: nextActive })
         },
         requestCloseActive: () => areaRef.current?.requestCloseActive(),
       }),

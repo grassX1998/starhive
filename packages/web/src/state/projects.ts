@@ -280,8 +280,45 @@ export interface VisibleShells {
   active: SessionInfo | undefined
 }
 
-function sameShell(session: SessionInfo, identity: ShellIdentity): boolean {
+export function sameShell(
+  session: Pick<SessionInfo, 'name' | 'createdAt'>,
+  identity: ShellIdentity,
+): boolean {
   return session.name === identity.name && session.createdAt === identity.createdAt
+}
+
+export function shellIdentityOf(session: Pick<SessionInfo, 'name' | 'createdAt'>): ShellIdentity {
+  return { name: session.name, createdAt: session.createdAt }
+}
+
+/** 隐藏指定 shell 标签并计算下一个激活项；调用方可直接传给 workspace-patch。 */
+export function hideShellPatch(
+  sessions: readonly SessionInfo[],
+  prefs: ShellVisibilityPrefs,
+  target: SessionInfo,
+  active?: SessionInfo,
+): { hiddenShells: ShellIdentity[]; activeShell: ShellIdentity | null } {
+  const nextHidden = [...(prefs.hiddenShells ?? []), shellIdentityOf(target)]
+  const remaining = sessions.filter(
+    item => !nextHidden.some(identity => sameShell(item, identity)),
+  )
+  const activeIdentity = active === undefined ? null : shellIdentityOf(active)
+  const nextActive =
+    activeIdentity === null || sameShell(target, activeIdentity)
+      ? remaining[0] === undefined
+        ? null
+        : shellIdentityOf(remaining[0])
+      : activeIdentity
+  return { hiddenShells: nextHidden, activeShell: nextActive }
+}
+
+/** 从 hiddenShells 中恢复指定 shell 并将其设为激活项。 */
+export function restoreShellPatch(
+  prefs: ShellVisibilityPrefs,
+  target: SessionInfo,
+): { hiddenShells: ShellIdentity[]; activeShell: ShellIdentity } {
+  const nextHidden = (prefs.hiddenShells ?? []).filter(identity => !sameShell(target, identity))
+  return { hiddenShells: nextHidden, activeShell: shellIdentityOf(target) }
 }
 
 /**

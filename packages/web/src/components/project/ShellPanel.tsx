@@ -1,31 +1,27 @@
 import type { DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import {
   SHELL_UI,
   sessionDisplayName,
 } from '../../copy'
+import { useDismissable } from '../../hooks/useDismissable'
 import { Icon } from '../../icons'
 import type { TabStatus } from '../../state/appState'
 import { terminalKey } from '../../state/terminalKey'
 import {
+  hideShellPatch,
+  restoreShellPatch,
+  sameShell,
+  shellIdentityOf,
   visibleShells,
-  type ShellIdentity,
   type ShellVisibilityPrefs,
 } from '../../state/projects'
 import type { WorkspaceLayout, WorkspacePatch } from '../../state/workspaceState'
 import { TerminalHost } from './TerminalHost'
 import { TerminalStatusStrip } from './TerminalStatusStrip'
 import { terminalTabFor, type TerminalRuntime } from './terminalTab'
-
-function sameShell(session: SessionInfo, identity: ShellIdentity): boolean {
-  return session.name === identity.name && session.createdAt === identity.createdAt
-}
-
-function identityOf(session: SessionInfo): ShellIdentity {
-  return { name: session.name, createdAt: session.createdAt }
-}
 
 function shellMark(status: TabStatus | undefined, connectionOpen: boolean): ReactNode {
   const effective = connectionOpen ? status : 'reconnecting'
@@ -80,50 +76,28 @@ export function ShellPanel(props: ShellPanelProps): ReactNode {
 
   const { visible, active } = visibleShells(sessions, shellPrefs)
   const hidden = sessions.filter(
-    session => !visible.some(item => sameShell(item, identityOf(session)))
+    session => !visible.some(item => sameShell(item, shellIdentityOf(session)))
   )
   const collapsed = props.layout.shellCollapsed
   const deviceOnline = props.device?.status === 'online'
 
-  useEffect(() => {
-    if (!moreOpen) return
-    const close = (event: MouseEvent): void => {
-      const target = event.target as Node
-      if (moreRef.current?.contains(target) === true) return
-      setMoreOpen(false)
-    }
-    document.addEventListener('mousedown', close)
-    return () => document.removeEventListener('mousedown', close)
-  }, [moreOpen])
+  useDismissable(moreOpen, moreRef, () => setMoreOpen(false))
 
   const activate = (session: SessionInfo): void => {
     props.onPatch({
-      activeShell: identityOf(session),
+      activeShell: shellIdentityOf(session),
       layout: { shellCollapsed: false },
     })
   }
 
   const hide = (session: SessionInfo): void => {
-    const nextHidden = [...shellPrefs.hiddenShells ?? [], identityOf(session)]
-    const remaining = sessions.filter(
-      item => !nextHidden.some(identity => sameShell(item, identity)),
-    )
-    const activeIdentity = active === undefined ? null : identityOf(active)
-    const nextActive =
-      activeIdentity !== null && sameShell(session, activeIdentity)
-        ? (remaining[0] === undefined ? null : identityOf(remaining[0]))
-        : activeIdentity
-    props.onPatch({ hiddenShells: nextHidden, activeShell: nextActive })
+    props.onPatch(hideShellPatch(sessions, shellPrefs, session, active))
     props.onCloseShell(session)
   }
 
   const restore = (session: SessionInfo): void => {
-    const nextHidden = (shellPrefs.hiddenShells ?? []).filter(
-      identity => !sameShell(session, identity),
-    )
     props.onPatch({
-      hiddenShells: nextHidden,
-      activeShell: identityOf(session),
+      ...restoreShellPatch(shellPrefs, session),
       layout: { shellCollapsed: false },
     })
   }
@@ -156,7 +130,7 @@ export function ShellPanel(props: ShellPanelProps): ReactNode {
       {visible.map(session => {
         const label = labelOf(session)
         const status = runtime[terminalKey(props.deviceId, session.name)]?.status
-        const selected = active !== undefined && sameShell(session, identityOf(active))
+        const selected = active !== undefined && sameShell(session, shellIdentityOf(active))
         return (
           <div
             key={`${session.name}\u0000${session.createdAt}`}
