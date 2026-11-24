@@ -22,7 +22,7 @@ import { ToolCard } from './ToolCard'
 import { ToolGroup } from './ToolGroup'
 import { protocolToolKind, toolDetailLines } from './toolKind'
 import { UserMessage } from './UserMessage'
-import { scanWorkBlockRun } from './workBlock'
+import { isGroupableTool, scanWorkBlockRun } from './workBlock'
 
 type ReasoningTiming = { start: number; last: number; trusted: boolean; length: number; ended: boolean }
 
@@ -96,9 +96,9 @@ export function computeVisualBlockStarts(
   const childIds = new Set<string>()
   if (subagents) {
     for (const item of toolItems) {
-      if (item.parentId === undefined || !toolIds.has(item.parentId)) continue
+      if (item.parentId === undefined) continue
       childIds.add(item.toolId)
-      parentHasChild.add(item.parentId)
+      if (toolIds.has(item.parentId)) parentHasChild.add(item.parentId)
     }
   }
   const starts: number[] = []
@@ -227,8 +227,9 @@ export function MessageList({
   const childIds = new Set<string>()
   if (subagents) {
     for (const item of toolItems) {
-      if (item.parentId === undefined || !toolIds.has(item.parentId)) continue
+      if (item.parentId === undefined) continue
       childIds.add(item.toolId)
+      if (!toolIds.has(item.parentId)) continue
       const list = childrenByParent.get(item.parentId)
       if (list === undefined) childrenByParent.set(item.parentId, [item])
       else list.push(item)
@@ -240,17 +241,47 @@ export function MessageList({
     return { ...item, output: `${item.output ?? ''}${item.streamOutput}` }
   }
 
+  function renderNestedTools(children: readonly ChatToolItem[]): ReactNode {
+    const canGroup = (candidate: ChatToolItem): boolean =>
+      isGroupableTool(candidate, v3, false, showToolOutput) &&
+      !childrenByParent.has(candidate.toolId)
+    const nodes: ReactNode[] = []
+    let index = 0
+    while (index < children.length) {
+      const child = children[index]!
+      if (canGroup(child)) {
+        const group: ChatToolItem[] = [child]
+        let cursor = index + 1
+        while (cursor < children.length && canGroup(children[cursor]!)) {
+          group.push(children[cursor]!)
+          cursor += 1
+        }
+        if (group.length >= 2) {
+          nodes.push(
+            <ToolGroup
+              key={`nested-group-${child.id}`}
+              items={group}
+              v3={v3}
+              showToolOutput={showToolOutput}
+              {...(focusTarget === undefined ? {} : { focusTarget })}
+              {...(loadBlob === undefined ? {} : { loadBlob })}
+              {...(onOpenDiff === undefined ? {} : { onOpenDiff })}
+            />,
+          )
+          index = cursor
+          continue
+        }
+      }
+      nodes.push(<Fragment key={child.id}>{renderToolTree(child)}</Fragment>)
+      index += 1
+    }
+    return <>{nodes}</>
+  }
+
   function renderToolTree(source: ChatToolItem): ReactNode {
     const item = displayTool(source)
     const children = childrenByParent.get(item.toolId) ?? []
-    const nested =
-      children.length === 0 ? undefined : (
-        <>
-          {children.map(child => (
-            <Fragment key={child.id}>{renderToolTree(child)}</Fragment>
-          ))}
-        </>
-      )
+    const nested = children.length === 0 ? undefined : renderNestedTools(children)
     return (
       <ToolCard
         item={item}

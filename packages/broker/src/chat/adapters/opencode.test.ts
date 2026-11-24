@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { AdapterConfirmError, type AdapterEvent, type EngineRuntime } from '../contracts.js'
 import { createOpenCodeAdapter, OpencodeStartError } from './opencode.js'
+import { summariseTool } from './opencode/helpers.js'
 
 /**
  * 用可执行的假 `opencode serve` 验证适配器：v2 HTTP/SSE、Basic Auth、
@@ -2776,5 +2777,20 @@ describe('createOpenCodeAdapter', () => {
     await harness.adapter.send({ text: 'drop-sse-title', attachments: [] })
     const titleEvent = await waitFor(harness.items, 'title', () => true, 8_000, start)
     expect(titleEvent).toEqual({ type: 'title', title: '断线重连补齐的标题' })
+  })
+
+  it('summariseTool 正确区分 grep/glob/read/list/write/edit，不把带 path 的搜索误标为修改文件', () => {
+    expect(
+      summariseTool('grep', { path: '/repo/src', pattern: 'ScopeSelector' }),
+    ).toBe('搜索 ScopeSelector')
+    expect(
+      summariseTool('glob', { path: '/repo/src', pattern: '**/*.razor' }),
+    ).toBe('搜索 **/*.razor')
+    expect(summariseTool('grep', { path: '/repo/src' })).toBe('搜索 /repo/src')
+    expect(summariseTool('read', { path: '/repo/a.ts' })).toBe('读取文件 /repo/a.ts')
+    expect(summariseTool('list', { path: '/repo/src' })).toBe('列出目录 /repo/src')
+    expect(summariseTool('write', { filePath: '/repo/new.ts' })).toBe('写入文件 /repo/new.ts')
+    expect(summariseTool('edit', { filePath: '/repo/a.ts' })).toBe('修改文件 /repo/a.ts')
+    expect(summariseTool('lsp', { path: '/repo/a.ts' })).toBe('调用工具 lsp /repo/a.ts')
   })
 })
