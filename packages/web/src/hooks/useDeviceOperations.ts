@@ -108,22 +108,15 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
         ]
         wsDispatch({ type: 'sessions', deviceId, sessions: list })
         const identity = { name: result.session.name, createdAt: result.session.createdAt }
-        if (result.session.kind === 'shell') {
-          const hidden = (wsRef.current.workspaces[key]?.hiddenShells ?? []).filter(
-            shell =>
-              !(shell.name === result.session.name && shell.createdAt === result.session.createdAt),
-          )
-          patchProject(key, {
-            activeShell: identity,
-            hiddenShells: hidden,
-            layout: { shellCollapsed: false },
-          })
-        } else {
-          patchProject(key, {
-            activeChatTerminal: identity,
-            layout: { chatCollapsed: false },
-          })
-        }
+        const hidden = (wsRef.current.workspaces[key]?.hiddenShells ?? []).filter(
+          shell =>
+            !(shell.name === result.session.name && shell.createdAt === result.session.createdAt),
+        )
+        patchProject(key, {
+          activeShell: identity,
+          hiddenShells: hidden,
+          layout: { shellCollapsed: false },
+        })
         return result.session
       } catch (error) {
         showToast(humanError(error))
@@ -528,20 +521,13 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
       const key = keyForProject(project)
       activateProject(key)
       const identity = { name: session.name, createdAt: session.createdAt }
-      if (session.kind === 'shell') {
-        patchProject(key, {
-          activeShell: identity,
-          hiddenShells: (wsRef.current.workspaces[key]?.hiddenShells ?? []).filter(
-            shell => !(shell.name === session.name && shell.createdAt === session.createdAt),
-          ),
-          layout: { shellCollapsed: false },
-        })
-      } else {
-        patchProject(key, {
-          activeChatTerminal: identity,
-          layout: { chatCollapsed: false },
-        })
-      }
+      patchProject(key, {
+        activeShell: identity,
+        hiddenShells: (wsRef.current.workspaces[key]?.hiddenShells ?? []).filter(
+          shell => !(shell.name === session.name && shell.createdAt === session.createdAt),
+        ),
+        layout: { shellCollapsed: false },
+      })
     },
     [activateLoose, activateProject, patchProject, showToast, wsRef],
   )

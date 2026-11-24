@@ -8,14 +8,9 @@ import {
 import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI, sessionKindAvailable } from '../../copy'
 import type { ChatItem, ChatState } from '../../state/chatStore'
-import { sameShell } from '../../state/projects'
-
-export { sameShell as sameShellIdentity }
 
 /** 新建对话的托管引擎（由 starhive 安装，缺失时去「引擎版本」处理）。 */
 export const MANAGED_CHAT_ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
-/** 对话列内支持的终端模式引擎顺序。 */
-export const CHAT_TERMINAL_KINDS: readonly ChatEngine[] = ['claude', 'opencode', 'agy', 'codex']
 /** 最近访问的对话状态内存缓存上限（同连接切换对话秒开，仅增量订阅）。 */
 const MAX_CACHED_CHAT_STATES = 12
 const LAST_ENGINE_KEY = 'starhive.chat.lastEngine'

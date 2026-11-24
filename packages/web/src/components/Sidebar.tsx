@@ -3,7 +3,6 @@ import type {
   ChatSummary,
   DeviceSummary,
   SessionInfo,
-  SessionKind,
   UpdateRecord,
 } from '@starhive/protocol'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
@@ -31,9 +30,8 @@ import { isMac } from '../hooks/useHotkeys'
 import type { ActiveSelection, DeviceGroups, WorkspaceState } from '../state/workspaceState'
 import { parseProjectKey } from '../state/projects'
 import { projectHintKey } from '../state/persistence'
-import { terminalKey } from '../state/terminalKey'
-import { EnginePickerButton, TerminalMenuSection } from './chat/ChatColumnViews'
-import { pickerEngines, sameShellIdentity } from './chat/chatCache'
+import { EnginePickerButton } from './chat/ChatColumnViews'
+import { pickerEngines } from './chat/chatCache'
 import { SessionStatusIcon } from './chat/SessionStatusIcon'
 import { ProjectStatusDot, projectMarksTitle, type ProjectMark } from './ProjectStatusDot'
 
@@ -191,13 +189,11 @@ export interface SidebarProps {
   projectMarks: Record<string, ProjectMark[]>
   /** 各项目下未归档的图形对话列表（按项目键索引）。 */
   projectChats?: Record<string, ChatSummary[]>
-  /** 各项目工作区状态，用于高亮当前激活的对话/终端会话。 */
+  /** 各项目工作区状态，用于高亮当前激活的对话。 */
   workspaces?: Record<string, WorkspaceState>
-  /** 终端会话展示名（key 为 `deviceId\0name`）。 */
-  sessionLabels?: Map<string, string>
   /** ⌥1–9 对应的项目键（已由 sessionOrder 取代，保留以兼容旧测试）。 */
   projectOrder: string[]
-  /** ⌥1–9 对应的 Session 键（`chat:<projectKey>\0<chatId>` 或 `term:<projectKey>\0<name>\0<createdAt>`）。 */
+  /** ⌥1–9 对应的 Session 键（`chat:<projectKey>\0<chatId>`）。 */
   sessionOrder?: readonly string[]
   /** 可选受控的项目展开状态（供 App 与快捷键序号同步可见 Session）。 */
   projectOpen?: Record<string, boolean>
@@ -208,12 +204,8 @@ export interface SidebarProps {
   onToggleDevice: (deviceId: string) => void
   onActivateProject: (key: string) => void
   onActivateProjectChat?: (key: string, chatId: string) => void
-  onActivateProjectTerminal?: (key: string, session: SessionInfo) => void
   onCreateProjectChat?: (key: string, engine: ChatEngine) => void
-  onCreateProjectTerminal?: (key: string, kind: SessionKind) => void
   onArchiveProjectChat?: (key: string, chat: ChatSummary) => void
-  onCloseProjectTerminal?: (key: string, session: SessionInfo) => void
-  onProjectTerminalMenu?: (event: ReactMouseEvent, key: string, session: SessionInfo) => void
   onActivateLoose: (deviceId: string, session: SessionInfo) => void
   onOpenFolder: (deviceId: string) => void
   onAddProject: (deviceId: string, path: string) => void
@@ -460,19 +452,16 @@ export function Sidebar(props: SidebarProps): ReactNode {
                       const duplicate = (basenames.get(name) ?? 0) > 1
                       const parent = basename(item.path.slice(0, item.path.lastIndexOf('/')))
                       const chats = props.projectChats?.[item.key] ?? []
-                      const termChats = item.sessions.filter(session => session.kind !== 'shell')
-                      const totalSessions = chats.length + termChats.length
+                      const totalSessions = chats.length
                       const hasSessions = totalSessions > 0
                       const expandedProject = hasSessions && projectOpen[item.key] === true
                       const ws = props.workspaces?.[item.key]
                       const activeChatId = ws?.activeChatId ?? null
-                      const activeChatTerminal = ws?.activeChatTerminal ?? null
                       const canCreateSession =
                         !offline &&
                         props.canWrite &&
                         props.connection === 'open' &&
-                        (props.onCreateProjectChat !== undefined ||
-                          props.onCreateProjectTerminal !== undefined)
+                        props.onCreateProjectChat !== undefined
                       const toggleProjectExpand = (): void => {
                         if (!hasSessions) return
                         setProjectExpanded(item.key, !expandedProject)
@@ -523,8 +512,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
                             ) : (
                               <ProjectStatusDot marks={marks} />
                             )}
-                            {props.onCreateProjectChat !== undefined ||
-                            props.onCreateProjectTerminal !== undefined ? (
+                            {props.onCreateProjectChat !== undefined ? (
                               <button
                                 type="button"
                                 className="ib prj-add"
@@ -566,10 +554,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
                             <div className="prj-sessions" role="group" aria-label={`${name} 会话`}>
                               {chats.map(chat => {
                                 const chatLabel = chat.title ?? KIND_LABEL[chat.engine]
-                                const chatSelected =
-                                  selected &&
-                                  activeChatTerminal == null &&
-                                  activeChatId === chat.chatId
+                                const chatSelected = selected && activeChatId === chat.chatId
                                 const sesIndex =
                                   props.sessionOrder?.indexOf(`chat:${item.key}\u0000${chat.chatId}`) ?? -1
                                 return (
@@ -614,74 +599,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
                                       </button>
                                     ) : null}
                                     <SessionStatusIcon chat={chat} />
-                                    {sesIndex >= 0 && sesIndex < 9 ? (
-                                      <kbd className="alt-num">
-                                        {ALT}
-                                        {sesIndex + 1}
-                                      </kbd>
-                                    ) : null}
-                                  </div>
-                                )
-                              })}
-                              {termChats.map(session => {
-                                const label =
-                                  props.sessionLabels?.get(terminalKey(device.deviceId, session.name)) ??
-                                  sessionDisplayName(session)
-                                const termSelected =
-                                  selected &&
-                                  activeChatTerminal != null &&
-                                  sameShellIdentity(session, activeChatTerminal)
-                                const sesIndex =
-                                  props.sessionOrder?.indexOf(
-                                    `term:${item.key}\u0000${session.name}\u0000${session.createdAt}`,
-                                  ) ?? -1
-                                return (
-                                  <div
-                                    key={`${session.name}\u0000${session.createdAt}`}
-                                    className={`row prj-ses${offline ? ' dis' : ''}${termSelected ? ' sel' : ''}`}
-                                    role="treeitem"
-                                    aria-selected={termSelected}
-                                    tabIndex={0}
-                                    title={label}
-                                    onClick={() => {
-                                      if (offline) return
-                                      if (props.onActivateProjectTerminal !== undefined) {
-                                        props.onActivateProjectTerminal(item.key, session)
-                                      } else {
-                                        props.onActivateProject(item.key)
-                                      }
-                                    }}
-                                    onKeyDown={event => {
-                                      if (event.key !== 'Enter' || offline) return
-                                      if (props.onActivateProjectTerminal !== undefined) {
-                                        props.onActivateProjectTerminal(item.key, session)
-                                      } else {
-                                        props.onActivateProject(item.key)
-                                      }
-                                    }}
-                                    onContextMenu={event => {
-                                      if (props.onProjectTerminalMenu !== undefined) {
-                                        props.onProjectTerminalMenu(event, item.key, session)
-                                      }
-                                    }}
-                                  >
-                                    <Icon name={session.kind} className="eng" />
-                                    <span className="lbl">{label}</span>
-                                    {!offline && props.onCloseProjectTerminal !== undefined ? (
-                                      <button
-                                        type="button"
-                                        className="ib ses-arch"
-                                        title={CHAT_UI.endTerminalSession}
-                                        aria-label={`${CHAT_UI.endTerminalSession} ${label}`}
-                                        onClick={event => {
-                                          event.stopPropagation()
-                                          props.onCloseProjectTerminal?.(item.key, session)
-                                        }}
-                                      >
-                                        <Icon name="x" />
-                                      </button>
-                                    ) : null}
-                                    <span className="tag-term">{CHAT_UI.terminalModeBadge}</span>
                                     {sesIndex >= 0 && sesIndex < 9 ? (
                                       <kbd className="alt-num">
                                         {ALT}
@@ -881,25 +798,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
           ) : (
             <div className="mg muted">{CHAT_UI.oldDeviceTitle}</div>
           )}
-          <TerminalMenuSection
-            projectName={createMenu.projectName}
-            device={createMenu.device}
-            canWriteTerminal={
-              props.canWrite &&
-              props.connection === 'open' &&
-              createMenu.device.status === 'online'
-            }
-            {...(props.onCreateProjectTerminal === undefined
-              ? {}
-              : {
-                  onCreateTerminal: kind => {
-                    const targetKey = createMenu.key
-                    setProjectExpanded(targetKey, true)
-                    props.onCreateProjectTerminal?.(targetKey, kind)
-                  },
-                })}
-            onCloseMenus={() => setCreateMenu(null)}
-          />
         </div>
       )}
     </aside>

@@ -292,6 +292,129 @@ function runScenario(text) {
     send('session.execution.succeeded', {})
     return
   }
+  if (text === 'v3-bg-subagent') {
+    const bgChildId = 'ses_bg_1'
+    send('session.tool.input.started', { id: 'tool-bg-sub', name: 'subagent' })
+    send('session.tool.called', {
+      id: 'tool-bg-sub',
+      input: { description: '调研 SpService', prompt: 'scan code', agent: 'explorer' },
+    })
+    send('session.tool.progress', {
+      id: 'tool-bg-sub',
+      metadata: { sessionID: bgChildId, status: 'running' },
+    })
+    send('session.tool.success', {
+      id: 'tool-bg-sub',
+      content: [
+        {
+          type: 'text',
+          text:
+            'The subagent is working in the background (sessionID: ' +
+            bgChildId +
+            '). You will receive a <background-result kind="subagent"> message when it goes idle.',
+        },
+      ],
+      metadata: { sessionID: bgChildId, status: 'running' },
+    })
+    send('session.text.delta', { delta: '已派出子代理' })
+    send('session.text.ended', { text: '已派出子代理' })
+    send('session.execution.succeeded', {})
+    // 主轮次已经结束后，后台子代理继续运行并调用工具，最终完成。
+    setTimeout(function () {
+      sendSession(bgChildId, 'session.execution.started', {})
+      sendSession(bgChildId, 'session.tool.input.started', { id: 'tool-bg-child-1', name: 'grep' })
+      sendSession(bgChildId, 'session.tool.called', {
+        id: 'tool-bg-child-1',
+        input: { pattern: 'ScheduleExec' },
+      })
+      sendSession(bgChildId, 'session.tool.success', {
+        id: 'tool-bg-child-1',
+        content: [{ type: 'text', text: 'found 2 matches' }],
+      })
+      sendSession(bgChildId, 'session.text.ended', { text: '调研完成：共 2 处定义' })
+      sendSession(bgChildId, 'session.execution.succeeded', {})
+      sendSession(bgChildId, 'session.idle', {})
+    }, 80)
+    return
+  }
+  if (text === 'v3-bg-subagent-fail') {
+    const bgFailId = 'ses_bg_fail'
+    send('session.tool.input.started', { id: 'tool-bg-fail', name: 'subagent' })
+    send('session.tool.called', {
+      id: 'tool-bg-fail',
+      input: { description: '失败子代理', prompt: 'boom', agent: 'explorer' },
+    })
+    send('session.tool.success', {
+      id: 'tool-bg-fail',
+      content: [
+        {
+          type: 'text',
+          text: 'The subagent is working in the background (sessionID: ' + bgFailId + ').',
+        },
+      ],
+      metadata: { sessionID: bgFailId, status: 'running' },
+    })
+    send('session.execution.succeeded', {})
+    setTimeout(function () {
+      sendSession(bgFailId, 'session.execution.failed', { error: { message: 'rate limit exceeded' } })
+      sendSession(bgFailId, 'session.status', { status: { type: 'idle' } })
+      sendSession(bgFailId, 'session.idle', {})
+    }, 60)
+    return
+  }
+  if (text === 'v3-bg-subagent-race-and-wake') {
+    // 场景 A：子会话在父工具 success 返回之前就已快速失败（竞态不卡死在 running）。
+    const fastFailId = 'ses_bg_fast_fail'
+    send('session.tool.input.started', { id: 'tool-bg-race', name: 'subagent' })
+    send('session.tool.called', {
+      id: 'tool-bg-race',
+      input: { description: '极速失败', prompt: 'bad', agent: 'explorer' },
+    })
+    send('session.tool.progress', {
+      id: 'tool-bg-race',
+      metadata: { sessionID: fastFailId, status: 'running' },
+    })
+    sendSession(fastFailId, 'session.execution.failed', { error: { message: 'model unavailable' } })
+    send('session.tool.success', {
+      id: 'tool-bg-race',
+      content: [
+        {
+          type: 'text',
+          text: 'The subagent is working in the background (sessionID: ' + fastFailId + ').',
+        },
+      ],
+      metadata: { sessionID: fastFailId, status: 'running' },
+    })
+    // 场景 B：后台子代理第一轮完成后被再次唤醒执行第二轮，最终被中断。
+    const wakeId = 'ses_bg_wake'
+    send('session.tool.input.started', { id: 'tool-bg-wake', name: 'subagent' })
+    send('session.tool.called', {
+      id: 'tool-bg-wake',
+      input: { description: '二轮唤醒', prompt: 'work', agent: 'explorer' },
+    })
+    send('session.tool.success', {
+      id: 'tool-bg-wake',
+      content: [
+        {
+          type: 'text',
+          text: 'The subagent is working in the background (sessionID: ' + wakeId + ').',
+        },
+      ],
+      metadata: { sessionID: wakeId, status: 'running' },
+    })
+    send('session.execution.succeeded', {})
+    setTimeout(function () {
+      sendSession(wakeId, 'session.text.ended', { text: 'round 1' })
+      sendSession(wakeId, 'session.execution.succeeded', {})
+      setTimeout(function () {
+        sendSession(wakeId, 'session.execution.started', {})
+        setTimeout(function () {
+          sendSession(wakeId, 'session.execution.interrupted', {})
+        }, 40)
+      }, 40)
+    }, 40)
+    return
+  }
   if (text === 'v3-shell') {
     send('session.tool.input.started', { id: 'tool-shell', name: 'shell' })
     send('session.tool.called', { id: 'tool-shell', input: { command: 'echo hello' } })
@@ -488,6 +611,53 @@ function runScenario(text) {
   if (text === 'fail') {
     send('session.error', { error: { message: 'boom ' + runtimeSecret } })
     setTimeout(function () { send('session.execution.failed', {}) }, 20)
+    return
+  }
+  if (text === 'child-perm-allow' || text === 'child-perm-reject') {
+    const childPermSession = 'ses_child_perm'
+    const reqId = text === 'child-perm-reject' ? 'per-child-reject' : 'per-child-ext'
+    replyHandler = function (decision) {
+      sendSession(childPermSession, 'permission.replied', {
+        sessionID: childPermSession,
+        requestID: reqId,
+        decision,
+      })
+      send('session.text.delta', { delta: decision === 'reject' ? 'child denied' : 'child allowed' })
+      send('session.text.ended', { text: decision === 'reject' ? 'child denied' : 'child allowed' })
+      send('session.execution.succeeded', {})
+    }
+    sendSession(childPermSession, 'permission.asked', {
+      id: reqId,
+      sessionID: childPermSession,
+      action: 'external_directory',
+      resources: ['/home/grass/workspace/projects/tankservice'],
+      source: { type: 'tool', messageID: 'msg_child_1', id: 'tool-child-read' },
+    })
+    return
+  }
+  if (text === 'drop-sse-with-child-perm') {
+    activePermissions = []
+    activeForms = []
+    send('permission.asked', {
+      id: 'per-root-vanish',
+      sessionID: sessionId,
+      action: 'shell',
+      resources: ['echo root'],
+      source: { type: 'tool', messageID: 'msg_x', id: 'tool-root-vanish' },
+    })
+    sendSession('ses_child_keep', 'permission.asked', {
+      id: 'per-child-keep',
+      sessionID: 'ses_child_keep',
+      action: 'external_directory',
+      resources: ['/tmp/outside'],
+      source: { type: 'tool', messageID: 'msg_c', id: 'tool-child-keep' },
+    })
+    setTimeout(function () {
+      for (const s of [...streams]) {
+        try { s.end() } catch {}
+        streams.delete(s)
+      }
+    }, 80)
     return
   }
   if (text === 'drop-sse') {
@@ -888,7 +1058,7 @@ const server = http.createServer(async function (req, res) {
     if (req.method === 'POST' && replyMatch) {
       const body = await readBody(req)
       const rid = decodeURIComponent(replyMatch[1])
-      log({ kind: 'reply', requestID: rid, decision: body.decision })
+      log({ kind: 'reply', sessionID: sid, requestID: rid, decision: body.decision })
       if (rid === 'per-drop') {
         req.socket.destroy()
         return
@@ -2303,5 +2473,222 @@ describe('createOpenCodeAdapter', () => {
       start,
     )
     expect(survived.command).toBe('echo survive')
+  })
+
+  it('后台子代理（OpenCode 2.4+）：启动工具返回 running 时保持运行态，跨主轮次跟踪子工具，直到子会话执行结束才收尾', async () => {
+    const harness = await setup()
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'v3-bg-subagent', attachments: [] })
+
+    // 主轮次先结束；此时后台子代理仍在运行，绝不可已被标成 succeeded。
+    const turnDone = await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
+    expect(turnDone.state).toBe('completed')
+    const turnDoneIndex = harness.items.indexOf(turnDone, start)
+    const beforeTurnDone = harness.items
+      .slice(start, turnDoneIndex)
+      .filter(
+        (event): event is Extract<AdapterEvent, { type: 'tool_call' }> =>
+          event.type === 'tool_call' && event.id === 'tool-bg-sub',
+      )
+    expect(beforeTurnDone.length).toBeGreaterThan(0)
+    expect(beforeTurnDone.every(event => event.status === 'started' || event.status === 'running')).toBe(true)
+    expect(beforeTurnDone.some(event => event.childRef === 'ses_bg_1')).toBe(true)
+
+    // 主轮次 idle 期间，子代理内部的工具调用照常挂在 parentId 下，最终子会话结束后父卡收尾为 succeeded。
+    const bgDone = await waitFor(
+      harness.items,
+      'tool_call',
+      event => event.id === 'tool-bg-sub' && event.status === 'succeeded',
+      8_000,
+      turnDoneIndex,
+    )
+    expect(bgDone.childRef).toBe('ses_bg_1')
+    expect(bgDone.kind).toBe('task')
+    expect(bgDone.detail).toEqual({ description: '调研 SpService', subagentType: 'explorer' })
+    expect(bgDone.output).toBe('调研完成：共 2 处定义')
+    expect(bgDone.durationMs).toBeGreaterThanOrEqual(50)
+
+    const childTools = harness.items
+      .slice(turnDoneIndex)
+      .filter(
+        (event): event is Extract<AdapterEvent, { type: 'tool_call' }> =>
+          event.type === 'tool_call' && event.id === 'tool-bg-child-1',
+      )
+    expect(childTools.length).toBeGreaterThan(0)
+    expect(childTools.every(event => event.parentId === 'tool-bg-sub')).toBe(true)
+    expect(childTools[childTools.length - 1]?.status).toBe('succeeded')
+
+    // 紧随其后的 session.idle 不得重复发第二次 succeeded。
+    await new Promise(resolve => setTimeout(resolve, 60))
+    const allSucceeded = harness.items
+      .slice(start)
+      .filter(
+        event =>
+          event.type === 'tool_call' && event.id === 'tool-bg-sub' && event.status === 'succeeded',
+      )
+    expect(allSucceeded).toHaveLength(1)
+  })
+
+  it('后台子代理失败后紧跟 session.idle/status(idle) 保持 failed 不被覆盖', async () => {
+    const harness = await setup()
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'v3-bg-subagent-fail', attachments: [] })
+
+    const failed = await waitFor(
+      harness.items,
+      'tool_call',
+      event => event.id === 'tool-bg-fail' && event.status === 'failed',
+      8_000,
+      start,
+    )
+    expect(failed.childRef).toBe('ses_bg_fail')
+    expect(failed.output).toContain('rate limit exceeded')
+
+    await new Promise(resolve => setTimeout(resolve, 80))
+    const terminalEvents = harness.items
+      .slice(start)
+      .filter(
+        (event): event is Extract<AdapterEvent, { type: 'tool_call' }> =>
+          event.type === 'tool_call' &&
+          event.id === 'tool-bg-fail' &&
+          (event.status === 'succeeded' || event.status === 'failed'),
+      )
+    expect(terminalEvents).toHaveLength(1)
+    expect(terminalEvents[0]?.status).toBe('failed')
+  })
+
+  it('后台子代理竞态极速失败不卡 running；同子会话二轮唤醒回 running 并在中断时收尾为 failed', async () => {
+    const harness = await setup()
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'v3-bg-subagent-race-and-wake', attachments: [] })
+
+    const raceFailed = await waitFor(
+      harness.items,
+      'tool_call',
+      event => event.id === 'tool-bg-race' && event.status === 'failed',
+      8_000,
+      start,
+    )
+    expect(raceFailed.childRef).toBe('ses_bg_fast_fail')
+    expect(raceFailed.output).toContain('model unavailable')
+
+    const wakeInterrupted = await waitFor(
+      harness.items,
+      'tool_call',
+      event => event.id === 'tool-bg-wake' && event.status === 'failed',
+      8_000,
+      start,
+    )
+    expect(wakeInterrupted.childRef).toBe('ses_bg_wake')
+    expect(wakeInterrupted.output).toBe('子代理已停止')
+
+    const wakeStates = harness.items
+      .slice(start)
+      .filter(
+        (event): event is Extract<AdapterEvent, { type: 'tool_call' }> =>
+          event.type === 'tool_call' && event.id === 'tool-bg-wake',
+      )
+      .map(event => event.status)
+    expect(wakeStates).toContain('succeeded')
+    expect(wakeStates[wakeStates.length - 1]).toBe('failed')
+    expect(wakeStates.lastIndexOf('running')).toBeGreaterThan(wakeStates.indexOf('succeeded'))
+  })
+
+  it('子会话 permission.asked 透传给用户并按子会话 ID 回传；拒绝子会话审批不误标根轮次为 rejected', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+
+    // 1. 允许子会话的 external_directory 权限请求
+    let start = harness.items.length
+    await harness.adapter.send({ text: 'child-perm-allow', attachments: [] })
+    const asked = await waitFor(
+      harness.items,
+      'approval',
+      event => event.nativeRef === 'per-child-ext',
+      8_000,
+      start,
+    )
+    expect(asked.tool).toBe('external_directory')
+    expect(asked.target).toBe('/home/grass/workspace/projects/tankservice')
+    await harness.adapter.answer('per-child-ext', 'once')
+    const finished = await waitFor(
+      harness.items,
+      'turn_finished',
+      event => event.state === 'completed',
+      8_000,
+      start,
+    )
+    expect(finished.state).toBe('completed')
+
+    const allowReply = await waitForLog(
+      harness,
+      entry => entry.kind === 'reply' && entry.requestID === 'per-child-ext',
+    )
+    expect(allowReply.sessionID).toBe('ses_child_perm')
+    expect(allowReply.decision).toBe('once')
+    expect(
+      harness.items
+        .slice(start)
+        .some(event => event.type === 'approval_cancelled' && event.nativeRef === 'per-child-ext'),
+    ).toBe(false)
+
+    // 2. 拒绝子会话的权限请求：按子会话 ID 回传 reject，且根轮次仍可正常完成（reason 不应为 rejected）
+    start = harness.items.length
+    await harness.adapter.send({ text: 'child-perm-reject', attachments: [] })
+    await waitFor(
+      harness.items,
+      'approval',
+      event => event.nativeRef === 'per-child-reject',
+      8_000,
+      start,
+    )
+    await harness.adapter.answer('per-child-reject', 'reject')
+    const afterReject = await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
+    expect(afterReject.state).toBe('completed')
+    expect(afterReject.reason).toBeUndefined()
+
+    const rejectReply = await waitForLog(
+      harness,
+      entry => entry.kind === 'reply' && entry.requestID === 'per-child-reject',
+    )
+    expect(rejectReply.sessionID).toBe('ses_child_perm')
+    expect(rejectReply.decision).toBe('reject')
+  })
+
+  it('SSE 重连对账根会话权限快照时，不误撤销子会话的未决审批', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'drop-sse-with-child-perm', attachments: [] })
+
+    await waitFor(
+      harness.items,
+      'approval',
+      event => event.nativeRef === 'per-root-vanish',
+      8_000,
+      start,
+    )
+    await waitFor(
+      harness.items,
+      'approval',
+      event => event.nativeRef === 'per-child-keep',
+      8_000,
+      start,
+    )
+
+    // 根会话快照为空：根审批被撤销，但子会话审批保持未决、不被误撤销。
+    await waitFor(
+      harness.items,
+      'approval_cancelled',
+      event => event.nativeRef === 'per-root-vanish',
+      8_000,
+      start,
+    )
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(
+      harness.items
+        .slice(start)
+        .some(event => event.type === 'approval_cancelled' && event.nativeRef === 'per-child-keep'),
+    ).toBe(false)
   })
 })

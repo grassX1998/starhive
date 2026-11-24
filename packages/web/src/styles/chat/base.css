@@ -70,29 +70,6 @@
   background: var(--card);
   box-shadow: var(--sh);
 }
-.chat-term-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--term);
-}
-.cempty-term {
-  margin-top: 12px;
-  display: grid;
-  justify-items: center;
-  gap: 8px;
-}
-.cempty-term-title {
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.cempty-term-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-}
 .cmessages {
   display: flex;
   flex-direction: column;

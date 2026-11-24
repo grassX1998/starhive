@@ -101,6 +101,13 @@ export class HostSendAndControlOps {
         }
         return
       }
+      const pendingQueued = this.ctx.events.getPendingQueuedMessage(clientMessageId)
+      if (pendingQueued !== undefined) {
+        if (pendingQueued.text !== displayText) {
+          throw new ChatOpError('CONFLICT', `clientMessageId ${clientMessageId} 已用于不同内容`)
+        }
+        return
+      }
     }
 
     const adapter = this.ctx.getAdapter()
@@ -133,57 +140,77 @@ export class HostSendAndControlOps {
     }
 
     await this.ctx.events.ensureAdapterCatalog()
-    const preAnchor =
-      payload.delivery === undefined ? adapter.prepareUserAnchor?.(outgoing) : undefined
-    let recordedAnchor: ChatAnchorEntry | undefined
-    await this.ctx.record(seq => {
-      const messageId = `m${seq}`
-      const baseMessage: ChatMessage = {
-        role: 'user',
+    const cleanAttachments =
+      attachments !== undefined && attachments.length > 0
+        ? attachments.map(item => withoutEmpty(item))
+        : undefined
+    // 运行中排队/插话/立即发送的消息不在提交瞬间插入对话流，待引擎真正生效（user_message_delivered）时再嵌入，
+    // 保证气泡位置与对应轮次对齐，且编辑/取消排队项不会在对话里残留旧内容。
+    const deferUserMessage =
+      payload.delivery !== undefined &&
+      clientMessageId !== undefined &&
+      state !== null &&
+      state.turnState === 'running'
+    if (deferUserMessage) {
+      this.ctx.events.registerPendingQueuedMessage({
+        clientMessageId,
         text: displayText,
-        at: nowIso(),
-        id: messageId,
-        ...(clientMessageId !== undefined ? { clientMessageId } : {}),
-        ...(attachments !== undefined && attachments.length > 0
-          ? { attachments: attachments.map(item => withoutEmpty(item)) }
-          : {}),
-      }
-      if (preAnchor !== undefined) {
-        const currentMeta = this.ctx.getMeta()
-        if (currentMeta !== null) {
-          const nativeSession =
-            preAnchor.nativeSession.length > 0
-              ? preAnchor.nativeSession
-              : (currentMeta.resumeId ?? '')
-          const generation = this.ctx.events.getGeneration()
-          recordedAnchor = {
-            id: messageId,
-            nativeSession,
-            generation,
-            ...(preAnchor.claude !== undefined ? { claude: preAnchor.claude } : {}),
-            ...(preAnchor.opencode !== undefined ? { opencode: preAnchor.opencode } : {}),
-          }
-          this.ctx.events.setAnchor(messageId, recordedAnchor)
-          const actions = computeMessageActions(baseMessage, recordedAnchor, {
-            engine: currentMeta.engine,
-            nativeSession: nativeSession.length > 0 ? nativeSession : undefined,
-            generation,
-            features: this.ctx.events.currentFeatures(),
-          })
-          if (actions !== undefined) baseMessage.actions = actions
+        ...(cleanAttachments !== undefined ? { attachments: cleanAttachments } : {}),
+      })
+    } else {
+      const preAnchor =
+        payload.delivery === undefined ? adapter.prepareUserAnchor?.(outgoing) : undefined
+      let recordedAnchor: ChatAnchorEntry | undefined
+      await this.ctx.record(seq => {
+        const messageId = `m${seq}`
+        const baseMessage: ChatMessage = {
+          role: 'user',
+          text: displayText,
+          at: nowIso(),
+          id: messageId,
+          ...(clientMessageId !== undefined ? { clientMessageId } : {}),
+          ...(cleanAttachments !== undefined ? { attachments: cleanAttachments } : {}),
         }
+        if (preAnchor !== undefined) {
+          const currentMeta = this.ctx.getMeta()
+          if (currentMeta !== null) {
+            const nativeSession =
+              preAnchor.nativeSession.length > 0
+                ? preAnchor.nativeSession
+                : (currentMeta.resumeId ?? '')
+            const generation = this.ctx.events.getGeneration()
+            recordedAnchor = {
+              id: messageId,
+              nativeSession,
+              generation,
+              ...(preAnchor.claude !== undefined ? { claude: preAnchor.claude } : {}),
+              ...(preAnchor.opencode !== undefined ? { opencode: preAnchor.opencode } : {}),
+            }
+            this.ctx.events.setAnchor(messageId, recordedAnchor)
+            const actions = computeMessageActions(baseMessage, recordedAnchor, {
+              engine: currentMeta.engine,
+              nativeSession: nativeSession.length > 0 ? nativeSession : undefined,
+              generation,
+              features: this.ctx.events.currentFeatures(),
+            })
+            if (actions !== undefined) baseMessage.actions = actions
+          }
+        }
+        return {
+          type: 'message',
+          message: baseMessage,
+        }
+      })
+      if (recordedAnchor !== undefined) {
+        await appendChatAnchor(this.ctx.root, this.ctx.chatId, recordedAnchor)
       }
-      return {
-        type: 'message',
-        message: baseMessage,
-      }
-    })
-    if (recordedAnchor !== undefined) {
-      await appendChatAnchor(this.ctx.root, this.ctx.chatId, recordedAnchor)
     }
     try {
       await adapter.send(outgoing)
     } catch (error) {
+      if (deferUserMessage && clientMessageId !== undefined) {
+        this.ctx.events.deletePendingQueuedMessage(clientMessageId)
+      }
       await this.ctx.record({
         type: 'error',
         kind: 'engine',
@@ -414,5 +441,10 @@ export class HostSendAndControlOps {
       ...(parsed.data.text !== undefined ? { text: parsed.data.text } : {}),
     }
     await adapter.queueEdit(request)
+    if (request.op === 'replace' && request.text !== undefined) {
+      this.ctx.events.updatePendingQueuedMessageText(request.clientMessageId, request.text)
+    } else if (request.op === 'cancel') {
+      this.ctx.events.deletePendingQueuedMessage(request.clientMessageId)
+    }
   }
 }

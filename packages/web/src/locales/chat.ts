@@ -339,12 +339,6 @@ export const CHAT_UI = {
   historyLoadFailed: '加载更早历史失败，请重试',
   loadOlderCount: (count: number): string => `加载更早的记录（还有 ${count} 条）`,
   jumpToBottom: '回到底部',
-  terminalModeBadge: '终端',
-  terminalChats: '终端模式对话',
-  newTerminalChatInProject: (name: string): string => `终端模式（在 ${name} 中）`,
-  terminalModeEmptyHint: '或使用终端模式',
-  exitTerminalView: '切回图形对话',
-  endTerminalSession: '结束当前终端会话',
   /** chat.v3 第三批：计划审阅卡。 */
   planTitle: '计划待审阅',
   planTag: '只做计划',

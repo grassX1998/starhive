@@ -516,10 +516,18 @@ export const opencodeDcpConfigSchema = z
 
 export type OpencodeDcpConfig = z.infer<typeof opencodeDcpConfigSchema>
 
-/** OpenCode 引擎扩展配置（small_model、oh-my-opencode-slim、opencode-dcp）。 */
+/** OpenCode 权限策略：auto 默认给所有 agent 写入 `"*": "allow"`（显式 deny 保持不变）；ask 保留默认询问。 */
+export const OPENCODE_PERMISSION_MODES = ['auto', 'ask'] as const
+
+export const opencodePermissionModeSchema = z.enum(OPENCODE_PERMISSION_MODES)
+
+export type OpencodePermissionMode = z.infer<typeof opencodePermissionModeSchema>
+
+/** OpenCode 引擎扩展配置（small_model、权限模式、oh-my-opencode-slim、opencode-dcp）。 */
 export const opencodePluginConfigSchema = z
   .object({
     smallModel: nonEmptyStringSchema.max(128).optional(),
+    permissionMode: opencodePermissionModeSchema.optional(),
     omoSlim: opencodeOmoSlimConfigSchema.optional(),
     dcp: opencodeDcpConfigSchema.optional(),
   })

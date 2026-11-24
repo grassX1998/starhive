@@ -59,8 +59,6 @@ export interface SerializableWorkspace {
   hiddenShells: ShellIdentity[]
   activeShell: ShellIdentity | null
   activeChatId: string | null
-  /** 对话列中当前查看的终端模式会话（claude / opencode / agy / codex）。 */
-  activeChatTerminal: ShellIdentity | null
 }
 
 export interface WorkspaceState extends SerializableWorkspace {
@@ -79,7 +77,6 @@ export interface WorkspacePatch {
   hiddenShells?: ShellIdentity[]
   activeShell?: ShellIdentity | null
   activeChatId?: string | null
-  activeChatTerminal?: ShellIdentity | null
 }
 
 export const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayout = {
@@ -178,12 +175,6 @@ export function applyWorkspacePatch(base: WorkspaceState, patch: WorkspacePatch)
         : (sanitizeShells([patch.activeShell])[0] ?? base.activeShell)
   }
   if (patch.activeChatId !== undefined) next.activeChatId = patch.activeChatId
-  if (patch.activeChatTerminal !== undefined) {
-    next.activeChatTerminal =
-      patch.activeChatTerminal === null
-        ? null
-        : (sanitizeShells([patch.activeChatTerminal])[0] ?? base.activeChatTerminal)
-  }
   return next
 }
 
@@ -198,7 +189,6 @@ export function createWorkspaceState(patch: WorkspacePatch = {}): WorkspaceState
       hiddenShells: [],
       activeShell: null,
       activeChatId: null,
-      activeChatTerminal: null,
       dirty: false,
     },
     patch,
@@ -221,13 +211,6 @@ export function toSerializableWorkspace(workspace: WorkspaceState): Serializable
         ? null
         : { name: workspace.activeShell.name, createdAt: workspace.activeShell.createdAt },
     activeChatId: workspace.activeChatId,
-    activeChatTerminal:
-      workspace.activeChatTerminal === null
-        ? null
-        : {
-            name: workspace.activeChatTerminal.name,
-            createdAt: workspace.activeChatTerminal.createdAt,
-          },
   }
 }
 

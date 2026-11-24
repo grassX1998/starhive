@@ -323,6 +323,9 @@ class ClaudeEngineAdapter implements EngineAdapter {
       throw error
     }
     if (!queued) {
+      if (payload.delivery !== undefined && payload.clientMessageId !== undefined) {
+        this.emit({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
+      }
       if (!wasPrepared) {
         const prevUuid = this.lastMessageUuid
         this.lastMessageUuid = uuid
@@ -776,13 +779,14 @@ class ClaudeEngineAdapter implements EngineAdapter {
       return
     }
     if (state === 'started') {
-      if (record.state !== 'delivered') {
-        record.state = 'delivered'
-        this.emitQueue()
-      }
       if (record.turnId === undefined) {
         if (this.activeTurn !== null) {
           this.finishTurn(this.activeTurn, 'interrupted', 'user_interrupt')
+        }
+        this.emit({ type: 'user_message_delivered', clientMessageId: record.clientMessageId })
+        if (record.state !== 'delivered') {
+          record.state = 'delivered'
+          this.emitQueue()
         }
         const prevUuid = this.lastMessageUuid
         this.lastMessageUuid = uuid
@@ -802,6 +806,9 @@ class ClaudeEngineAdapter implements EngineAdapter {
         this.turnWrittenPlanPath = undefined
         this.interruptRequested = false
         this.emit({ type: 'turn_started', turnId })
+      } else if (record.state !== 'delivered') {
+        record.state = 'delivered'
+        this.emitQueue()
       }
       return
     }

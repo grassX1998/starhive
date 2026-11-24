@@ -129,7 +129,9 @@ export class StubEngineAdapter implements EngineAdapter {
 
   async send(payload: SendPayload): Promise<void> {
     if (this.closed) throw new Error('stub adapter is closed')
-    if (this.turn !== null) throw new Error('stub adapter already has an active turn')
+    if (this.turn !== null && payload.delivery === undefined) {
+      throw new Error('stub adapter already has an active turn')
+    }
     this.received.send.push(payload)
 
     const text = payload.text
@@ -155,17 +157,16 @@ export class StubEngineAdapter implements EngineAdapter {
     if (payload.delivery !== undefined) {
       // 排队/插话：发一条排队项，供 host 维护 snapshot.queue 与 queueEdit 测试。
       const clientMessageId = payload.clientMessageId ?? `q-${++this.turnCounter}`
-      this.queueItems = [
-        {
-          clientMessageId,
-          preview: text.slice(0, 500),
-          delivery: payload.delivery,
-          state: 'queued',
-          version: 1,
-          actions:
-            this.engine === 'opencode' ? ['cancel', 'steer', 'replace'] : ['cancel', 'steer'],
-        },
-      ]
+      const item: ChatQueueItem = {
+        clientMessageId,
+        preview: text.slice(0, 500),
+        delivery: payload.delivery,
+        state: 'queued',
+        version: 1,
+        actions:
+          this.engine === 'opencode' ? ['cancel', 'steer', 'replace'] : ['cancel', 'steer'],
+      }
+      this.queueItems = this.turn !== null ? [...this.queueItems, item] : [item]
       this.queue.push({ type: 'queue', items: this.queueItems })
       return
     }
@@ -396,6 +397,25 @@ export class StubEngineAdapter implements EngineAdapter {
       state: rejected ? 'failed' : 'completed',
       ...(rejected ? { reason: 'rejected' as const } : {}),
     })
+    if (!rejected) {
+      const pending = this.queueItems.filter(item => item.state === 'queued')
+      for (const next of pending) {
+        this.queue.push({
+          type: 'user_message_delivered',
+          clientMessageId: next.clientMessageId,
+        })
+        this.queueItems = this.queueItems.map(item =>
+          item.clientMessageId === next.clientMessageId
+            ? { ...item, state: 'delivered', version: item.version + 1, actions: [] }
+            : item,
+        )
+        this.queue.push({ type: 'queue', items: this.queueItems })
+        const nextTurnId = `turn-${++this.turnCounter}`
+        this.queue.push({ type: 'turn_started', turnId: nextTurnId })
+        this.queue.push({ type: 'assistant_message', text: `已完成排队：${next.preview}` })
+        this.queue.push({ type: 'turn_finished', turnId: nextTurnId, state: 'completed' })
+      }
+    }
   }
 
   async answerQuestion(nativeRef: string, response: AdapterQuestionAnswer): Promise<void> {

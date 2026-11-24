@@ -1020,10 +1020,11 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
     })
   })
 
-  it('OpenCode 插件配置（smallModel / omoSlim / dcp）校验、解析与 v3 降级投影保留', () => {
+  it('OpenCode 插件配置（smallModel / permissionMode / omoSlim / dcp）校验、解析与 v3 降级投影保留', () => {
     const cfg = makeConfig({
       opencode: {
         smallModel: 'group/flash',
+        permissionMode: 'auto',
         omoSlim: {
           enabled: true,
           version: '3.0.7',
@@ -1045,6 +1046,14 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
       },
     })
     expect(agentConfigSchema.safeParse(cfg).success).toBe(true)
+    expect(
+      agentConfigSchema.safeParse(makeConfig({ opencode: { permissionMode: 'ask' } })).success,
+    ).toBe(true)
+    expect(
+      agentConfigSchema.safeParse(
+        makeConfig({ opencode: { permissionMode: 'invalid' as 'auto' } }),
+      ).success,
+    ).toBe(false)
 
     const effective = resolveAgentConfig(cfg, 'dev-1')
     expect(effective.opencode).toEqual(cfg.opencode)

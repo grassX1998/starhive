@@ -332,15 +332,6 @@ button.row {
   color: var(--text);
   opacity: 1;
 }
-.tag-term {
-  font-size: 10px;
-  padding: 0 4px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  color: var(--faint);
-  white-space: nowrap;
-  flex: none;
-}
 /* 会话三态状态图标：正在工作 / 待人工介入 / 已完成。 */
 .sst {
   display: inline-flex;

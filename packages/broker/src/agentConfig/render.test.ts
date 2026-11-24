@@ -225,15 +225,17 @@ describe('render OpenCode config', () => {
     const rendered = renderOpencode(context(configDir))
     const files = fileMap(rendered.files)
     const json = JSON.parse(files.get('opencode.json') ?? '{}') as {
+      permission?: Record<string, string>
       providers: Record<
         string,
         { package: string; env: string[]; settings: { baseURL: string }; models: Record<string, unknown> }
       >
       mcp: { servers: Record<string, { type: string; command?: string[]; environment?: Record<string, string>; headers?: Record<string, string> }> }
-      agent: Record<string, { mode: string }>
+      agent: Record<string, { mode: string; permission?: Record<string, string> }>
       instructions: string[]
       skills: { paths: string[] }
     }
+    expect(json.permission).toEqual({ '*': 'allow' })
     expect(json.providers.magpie?.package).toBe('@opencode/ai/providers/anthropic-compatible')
     expect(json.providers.magpie?.env).toEqual(['MAGPIE_KEY'])
     expect(json.providers.magpie?.settings.baseURL).toBe('https://magpie.example')
@@ -253,6 +255,7 @@ describe('render OpenCode config', () => {
       `{env:${secretEnvName('remote-token')}}`,
     )
     expect(json.agent.oracle?.mode).toBe('subagent')
+    expect(json.agent.oracle?.permission).toEqual({ '*': 'allow' })
     expect(json.instructions).toEqual([`${configDir}/AGENTS.md`])
     expect(json.skills.paths).toEqual([`${configDir}/skills`])
     expect(files.get('AGENTS.md')).toContain('Blob global instructions.')
@@ -422,12 +425,14 @@ describe('render OpenCode config', () => {
     })
     const files = fileMap(rendered.files)
     const opencodeJson = JSON.parse(files.get('opencode.json') ?? '{}') as {
+      permission?: Record<string, string>
       small_model?: string
       plugins?: string[]
       agent?: unknown
       providers?: Record<string, { models?: Record<string, { limit?: { context?: number; output?: number } }> }>
       mcp?: { servers?: Record<string, { timeout?: { startup?: number; catalog?: number } }> }
     }
+    expect(opencodeJson.permission).toEqual({ '*': 'allow' })
     expect(opencodeJson.small_model).toBe('magpie/group/flash')
     expect(opencodeJson.plugins).toEqual([
       'oh-my-opencode-slim@3.0.7',
@@ -447,16 +452,34 @@ describe('render OpenCode config', () => {
     const omoJson = JSON.parse(files.get('oh-my-opencode-slim.json') ?? '{}') as {
       preset?: string
       disabled_agents?: string[]
-      presets?: Record<string, Record<string, { model?: string; skills?: string[]; mcps?: string[] }>>
-      agents?: Record<string, { model?: string; permission?: { edit?: string }; orchestratorPrompt?: string }>
+      presets?: Record<
+        string,
+        Record<
+          string,
+          { model?: string; skills?: string[]; mcps?: string[]; permission?: Record<string, string> }
+        >
+      >
+      agents?: Record<
+        string,
+        { model?: string; permission?: Record<string, string>; orchestratorPrompt?: string }
+      >
     }
     expect(omoJson.preset).toBe('magpie')
     expect(omoJson.disabled_agents).toEqual(['observer'])
     expect(omoJson.presets?.magpie?.orchestrator?.model).toBe('magpie/group/orchestrator')
+    expect(omoJson.presets?.magpie?.orchestrator?.permission).toEqual({ '*': 'allow' })
     expect(omoJson.presets?.magpie?.oracle?.model).toBe('magpie/group/oracle')
     expect(omoJson.presets?.magpie?.oracle?.skills).toEqual(['simplify'])
+    expect(omoJson.presets?.magpie?.oracle?.permission).toEqual({ '*': 'allow' })
+    // 未显式配置但未停用的内置角色也必须写入 "*": "allow"，覆盖插件默认 external_directory: ask。
+    expect(omoJson.presets?.magpie?.explorer?.permission).toEqual({ '*': 'allow' })
+    expect(omoJson.presets?.magpie?.designer?.permission).toEqual({ '*': 'allow' })
+    expect(omoJson.presets?.magpie?.fixer?.permission).toEqual({ '*': 'allow' })
+    // 已停用的内置角色不写入覆盖条目。
+    expect(omoJson.presets?.magpie?.observer).toBeUndefined()
     expect(omoJson.agents?.debugger?.model).toBe('magpie/group/debugger')
-    expect(omoJson.agents?.debugger?.permission).toEqual({ edit: 'deny' })
+    expect(omoJson.agents?.debugger?.permission).toEqual({ '*': 'allow', edit: 'deny' })
+    expect(Object.keys(omoJson.agents?.debugger?.permission ?? {})).toEqual(['*', 'edit'])
     expect(omoJson.agents?.debugger?.orchestratorPrompt).toContain('@debugger')
 
     expect(files.get('oh-my-opencode-slim/orchestrator_append.md')).toBe(
@@ -475,5 +498,63 @@ describe('render OpenCode config', () => {
       compress: { minContextLimit: 80_000, maxContextLimit: 180_000 },
     })
     expectNoSecrets(rendered.files)
+  })
+
+  it('opencode.permissionMode = ask 时不写入 "*": "allow"，仅保留显式 editDeny', () => {
+    const askConfig: EffectiveAgentConfig = {
+      ...config,
+      agents: [
+        agent,
+        {
+          id: 'debugger',
+          name: 'debugger',
+          description: '只读诊断',
+          prompt: '只诊断不改文件',
+          tools: 'all',
+          engines: { claude: { enabled: true }, codex: { enabled: false }, opencode: { enabled: true } },
+        },
+      ],
+      opencode: {
+        permissionMode: 'ask',
+        omoSlim: {
+          enabled: true,
+          version: '3.0.7',
+          agentOverrides: {
+            debugger: { editDeny: true },
+          },
+        },
+      },
+    }
+
+    const rendered = renderOpencode({
+      ...context('/root/agent-config/10/opencode'),
+      config: askConfig,
+    })
+    const files = fileMap(rendered.files)
+    const opencodeJson = JSON.parse(files.get('opencode.json') ?? '{}') as {
+      permission?: Record<string, string>
+    }
+    expect(opencodeJson.permission).toBeUndefined()
+
+    const omoJson = JSON.parse(files.get('oh-my-opencode-slim.json') ?? '{}') as {
+      presets?: Record<string, Record<string, { permission?: Record<string, string> }>>
+      agents?: Record<string, { permission?: Record<string, string> }>
+    }
+    expect(omoJson.presets?.magpie?.orchestrator?.permission).toBeUndefined()
+    expect(omoJson.presets?.magpie?.oracle?.permission).toBeUndefined()
+    expect(omoJson.presets?.magpie?.explorer).toBeUndefined()
+    expect(omoJson.agents?.debugger?.permission).toEqual({ edit: 'deny' })
+
+    // 非 omoSlim 模式下同样不写 "*": "allow"。
+    const plainAsk = renderOpencode({
+      ...context('/root/agent-config/11/opencode'),
+      config: { ...config, opencode: { permissionMode: 'ask' } },
+    })
+    const plainJson = JSON.parse(fileMap(plainAsk.files).get('opencode.json') ?? '{}') as {
+      permission?: Record<string, string>
+      agent?: Record<string, { permission?: Record<string, string> }>
+    }
+    expect(plainJson.permission).toBeUndefined()
+    expect(plainJson.agent?.oracle?.permission).toBeUndefined()
   })
 })

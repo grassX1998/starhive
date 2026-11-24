@@ -394,6 +394,11 @@ export type AdapterEvent =
   | ({ type: 'revert_state' } & ChatRevertState)
   /** 待发送队列（后批次接线）；host 预留状态位。 */
   | ({ type: 'queue' } & ChatQueueState)
+  /**
+   * 排队/插话/立即发送的用户消息已在引擎侧真正生效（开始执行或并入当前轮）。
+   * host 收到后才把对应的用户消息写入事件流，使气泡位置与实际交互轮次对齐。
+   */
+  | { type: 'user_message_delivered'; clientMessageId: string }
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; code: string; message: string }
   /** 引擎生成的会话标题（agy `session_info_update.title`）；host 只在用户未命名时采用。 */
   | { type: 'title'; title: string }

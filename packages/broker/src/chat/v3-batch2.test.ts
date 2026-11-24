@@ -158,9 +158,13 @@ function makeManager(
   return manager
 }
 
-async function createChat(manager: ChatManager, root: string): Promise<string> {
+async function createChat(
+  manager: ChatManager,
+  root: string,
+  engine: 'claude' | 'opencode' = 'claude',
+): Promise<string> {
   const { chatId } = (await manager.dispatch('chat.create', {
-    engine: 'claude',
+    engine,
     cwd: root,
   })) as { chatId: string }
   return chatId
@@ -955,6 +959,163 @@ describe('chat.v3 第二批：发送与队列', () => {
       'cancelled queue item',
     )
     expect(cancelled.items[0]?.version).toBe(2)
+  })
+
+  it('运行中排队的消息不提前嵌入对话流：编辑/取消同步生效，生效时才插在对应轮次之前', async () => {
+    const root = await newRoot()
+    const frames: Frame[] = []
+    const manager = makeManager(root, new RealLauncher(createStubAdapter), frames)
+    await manager.start()
+    const chatId = await createChat(manager, root, 'opencode')
+
+    // 第一轮触发审批，保持 turnState === 'running'。
+    await manager.dispatch('chat.send', {
+      chatId,
+      clientMessageId: 'turn-1-msg',
+      input: { kind: 'prompt', text: '第一轮请执行' },
+      clientProto: 3,
+    })
+    const approval = await waitFor(
+      () =>
+        frames.find(
+          frame => frame.chatId === chatId && frame.event.type === 'approval_req',
+        )?.event as Extract<ChatStreamEvent, { type: 'approval_req' }> | undefined,
+      5_000,
+      'turn 1 approval',
+    )
+
+    // 第一轮运行中排队两条消息：一条将编辑，一条将取消。
+    await manager.dispatch('chat.send', {
+      chatId,
+      clientMessageId: 'q-edit',
+      input: { kind: 'prompt', text: '旧排队内容' },
+      delivery: 'queue',
+      clientProto: 3,
+    })
+    await manager.dispatch('chat.send', {
+      chatId,
+      clientMessageId: 'q-cancel',
+      input: { kind: 'prompt', text: '将被取消的内容' },
+      delivery: 'queue',
+      clientProto: 3,
+    })
+    await waitFor(
+      () =>
+        frames
+          .filter(frame => frame.chatId === chatId && frame.event.type === 'queue')
+          .map(frame => frame.event as Extract<ChatStreamEvent, { type: 'queue' }>)
+          .find(event => event.items.length === 2),
+      5_000,
+      'two queued items',
+    )
+
+    // 幂等校验：排队中同 clientMessageId 同文本不报错，不同文本返回 CONFLICT。
+    await manager.dispatch('chat.send', {
+      chatId,
+      clientMessageId: 'q-edit',
+      input: { kind: 'prompt', text: '旧排队内容' },
+      delivery: 'queue',
+      clientProto: 3,
+    })
+    await expect(
+      manager.dispatch('chat.send', {
+        chatId,
+        clientMessageId: 'q-edit',
+        input: { kind: 'prompt', text: '冲突内容' },
+        delivery: 'queue',
+        clientProto: 3,
+      }),
+    ).rejects.toThrow(/不同内容/)
+
+    // 此时对话流里绝不能出现这两条排队消息的用户气泡。
+    const messagesWhileRunning = frames
+      .filter(frame => frame.chatId === chatId && frame.event.type === 'message')
+      .map(frame => (frame.event as Extract<ChatStreamEvent, { type: 'message' }>).message)
+    expect(messagesWhileRunning.some(msg => msg.clientMessageId === 'q-edit')).toBe(false)
+    expect(messagesWhileRunning.some(msg => msg.clientMessageId === 'q-cancel')).toBe(false)
+
+    // 编辑 q-edit、取消 q-cancel。
+    await manager.dispatch('chat.queueEdit', {
+      chatId,
+      clientMessageId: 'q-edit',
+      version: 1,
+      op: 'replace',
+      text: '新排队内容',
+      clientProto: 3,
+    })
+    await manager.dispatch('chat.queueEdit', {
+      chatId,
+      clientMessageId: 'q-cancel',
+      version: 1,
+      op: 'cancel',
+      clientProto: 3,
+    })
+
+    // 批准第一轮，第一轮完成后 q-edit 生效并开启第二轮。
+    await manager.dispatch('chat.approve', {
+      chatId,
+      requestId: approval.requestId,
+      decision: 'once',
+    })
+    await waitFor(
+      () =>
+        frames.find(
+          frame =>
+            frame.chatId === chatId &&
+            frame.event.type === 'message' &&
+            frame.event.message.role === 'assistant' &&
+            frame.event.message.text === '已完成排队：新排队内容',
+        ),
+      5_000,
+      'second turn assistant reply',
+    )
+
+    const chatFrames = frames.filter(frame => frame.chatId === chatId)
+    const turn1AssistantIdx = chatFrames.findIndex(
+      frame =>
+        frame.event.type === 'message' &&
+        frame.event.message.role === 'assistant' &&
+        frame.event.message.text.includes('第一轮请执行'),
+    )
+    const turn1IdleIdx = chatFrames.findIndex(
+      (frame, idx) =>
+        idx > turn1AssistantIdx &&
+        frame.event.type === 'turn_state' &&
+        frame.event.state === 'idle',
+    )
+    const queuedUserIdx = chatFrames.findIndex(
+      frame => frame.event.type === 'message' && frame.event.message.clientMessageId === 'q-edit',
+    )
+    const turn2RunningIdx = chatFrames.findIndex(
+      (frame, idx) =>
+        idx > turn1IdleIdx &&
+        frame.event.type === 'turn_state' &&
+        frame.event.state === 'running',
+    )
+    const turn2AssistantIdx = chatFrames.findIndex(
+      frame =>
+        frame.event.type === 'message' &&
+        frame.event.message.role === 'assistant' &&
+        frame.event.message.text === '已完成排队：新排队内容',
+    )
+
+    // q-edit 必须在第一轮结束之后、第二轮开始之前嵌入，且文本为替换后的「新排队内容」。
+    expect(turn1AssistantIdx).toBeGreaterThan(-1)
+    expect(turn1IdleIdx).toBeGreaterThan(turn1AssistantIdx)
+    expect(queuedUserIdx).toBeGreaterThan(turn1IdleIdx)
+    expect(turn2RunningIdx).toBeGreaterThan(queuedUserIdx)
+    expect(turn2AssistantIdx).toBeGreaterThan(turn2RunningIdx)
+    const queuedMsg = (
+      chatFrames[queuedUserIdx]?.event as Extract<ChatStreamEvent, { type: 'message' }>
+    ).message
+    expect(queuedMsg.text).toBe('新排队内容')
+
+    // 被取消的 q-cancel 从未进入对话消息流。
+    expect(
+      chatFrames.some(
+        frame => frame.event.type === 'message' && frame.event.message.clientMessageId === 'q-cancel',
+      ),
+    ).toBe(false)
   })
 })
 

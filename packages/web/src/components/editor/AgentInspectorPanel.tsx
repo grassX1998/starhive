@@ -305,7 +305,7 @@ export function AgentInspectorPanel({
                     </div>
                     <div className="ai-item-meta">
                       {active ? '运行中' : sub.status === 'failed' ? '失败' : '已完成'}
-                      {dur === '' ? '' : ` · ${dur}`}
+                      {active || dur === '' ? '' : ` · ${dur}`}
                     </div>
                   </div>
                   {sub.childRef !== undefined && onOpenChildSession !== undefined ? (

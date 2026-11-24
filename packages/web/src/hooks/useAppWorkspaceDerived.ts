@@ -41,7 +41,6 @@ export interface UseAppWorkspaceDerivedParams {
   getActiveHandle: () => ProjectWorkspaceHandle | undefined
   activateProject: (key: string) => void
   onActivateProjectChat?: (key: string, chatId: string) => void
-  onActivateProjectTerminal?: (key: string, session: SessionInfo) => void
   closeLayers: () => void
   openPalette: () => void
   openSettings: (pane?: PrefsPane) => void
@@ -75,7 +74,6 @@ export function useAppWorkspaceDerived({
   getActiveHandle,
   activateProject,
   onActivateProjectChat,
-  onActivateProjectTerminal,
   closeLayers,
   openPalette,
   openSettings,
@@ -160,10 +158,7 @@ export function useAppWorkspaceDerived({
     const groups = groupsCache.filter(
       group => group.device.status === 'online' && state.expanded[group.device.deviceId] === true,
     )
-    const entries: Array<
-      | { hotkeyId: string; projectKey: string; kind: 'chat'; chatId: string }
-      | { hotkeyId: string; projectKey: string; kind: 'terminal'; session: SessionInfo }
-    > = []
+    const entries: Array<{ hotkeyId: string; projectKey: string; chatId: string }> = []
     for (const group of groups) {
       for (const item of group.groups) {
         if (projectOpen !== undefined && projectOpen[item.key] !== true) continue
@@ -172,17 +167,7 @@ export function useAppWorkspaceDerived({
           entries.push({
             hotkeyId: `chat:${item.key}\u0000${chat.chatId}`,
             projectKey: item.key,
-            kind: 'chat',
             chatId: chat.chatId,
-          })
-        }
-        for (const session of item.sessions) {
-          if (session.kind === 'shell') continue
-          entries.push({
-            hotkeyId: `term:${item.key}\u0000${session.name}\u0000${session.createdAt}`,
-            projectKey: item.key,
-            kind: 'terminal',
-            session,
           })
         }
       }
@@ -211,14 +196,8 @@ export function useAppWorkspaceDerived({
     onSelectProject: index => {
       const target = sessionEntries[index]
       if (target !== undefined) {
-        if (target.kind === 'chat') {
-          if (onActivateProjectChat !== undefined) onActivateProjectChat(target.projectKey, target.chatId)
-          else activateProject(target.projectKey)
-        } else if (onActivateProjectTerminal !== undefined) {
-          onActivateProjectTerminal(target.projectKey, target.session)
-        } else {
-          activateProject(target.projectKey)
-        }
+        if (onActivateProjectChat !== undefined) onActivateProjectChat(target.projectKey, target.chatId)
+        else activateProject(target.projectKey)
         return
       }
       if (sessionEntries.length === 0) {

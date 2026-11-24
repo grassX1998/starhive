@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { ConnectionError, type ConnectionEvent } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
-import { makeDevice, makeSession, iso } from '../../test/fixtures'
+import { makeDevice, iso } from '../../test/fixtures'
 import { DEFAULT_WORKSPACE_LAYOUT } from '../../state/workspaceState'
 import { ChatColumn, type ChatColumnProps } from './ChatColumn'
 
@@ -50,7 +50,6 @@ function makeProps(overrides: Partial<ChatColumnProps> = {}): ChatColumnProps {
   return {
     deviceId: 'd-1',
     projectPath: '/home/alpha/projects/starhive',
-    projectName: 'starhive',
     device: makeDevice({
       caps: ['chat'],
       tools: { claude: true, codex: true, opencode: true },
@@ -517,38 +516,26 @@ describe('ChatColumn：对话列', () => {
     expect(props.onPatch).toHaveBeenCalledWith({ layout: { chatCollapsed: false } })
   })
 
-  it('对话列支持展示终端模式会话并可切回图形对话', async () => {
-    const onCreateTerminal = vi.fn()
-    const termSession = makeSession({
-      name: 'claude-term-1',
-      kind: 'claude',
-      cwd: '/home/alpha/projects/starhive',
-    })
-    const connection = {
-      ...makeConnection([]),
-      writeTerminal: vi.fn(),
-      resizeTerminal: vi.fn(),
-      addTerminal: vi.fn(),
-      attachTerminal: vi.fn(),
-      detachTerminal: vi.fn(),
-    }
+  it('对话空态只展示图形对话引擎，不展示终端模式入口', async () => {
+    const connection = makeConnection([])
     const device = makeDevice({
       caps: ['chat'],
-      tools: { claude: true, opencode: true, agy: true, codex: false },
+      tools: { claude: true, opencode: true, agy: true, codex: true },
+      engines: {
+        claude: { status: 'ready' },
+        codex: { status: 'ready' },
+        opencode: { status: 'ready' },
+        agy: { status: 'ready', activeVersion: '1.5.14' },
+      },
     })
     const props = makeProps({
       device,
       connection: connection as unknown as ChatColumnProps['connection'],
-      terminalSessions: [termSession],
-      activeChatTerminal: { name: termSession.name, createdAt: termSession.createdAt },
-      onCreateTerminal,
     })
     render(<ChatColumn {...props} />)
 
-    expect(screen.getByText(CHAT_UI.terminalModeBadge)).toBeInTheDocument()
-    expect(screen.getByRole('application', { name: /终端：claude-term-1/ })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.exitTerminalView }))
-    expect(props.onPatch).toHaveBeenCalledWith({ activeChatTerminal: null })
+    await screen.findByRole('button', { name: /Claude/ })
+    expect(screen.queryByText(/终端模式/)).toBeNull()
   })
 
   it('回放期间（chat-subscribed 到 chat-live）的事件批量合并后再一次性提交', async () => {
