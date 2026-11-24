@@ -29,17 +29,15 @@ import {
   type ChatState,
   type ChatUserItem,
 } from '../../state/chatStore'
-import { ApprovalBar } from './ApprovalBar'
-import { BackgroundTasksBar, activeBackgroundTasks } from './BackgroundTasksBar'
+import { activeBackgroundTasks } from './BackgroundTasksBar'
 import { CatalogSheet, type CatalogSheetKind, type ChangesDiffData } from './CatalogSheet'
 import { ChatComposer, type ComposerSendOptions } from './ChatComposer'
+import { ChatInteractionDock } from './ChatInteractionDock'
 import type { PendingChatImage } from './chatImages'
 import { MessageList, computeVisualBlockStarts } from './MessageList'
-import { PlanCard, type PlanDecision } from './PlanCard'
-import { ProposalCard, type ProposalDecision } from './ProposalCard'
-import { QuestionCard } from './QuestionCard'
+import type { PlanDecision } from './PlanCard'
+import type { ProposalDecision } from './ProposalCard'
 import type { BlobLoader } from './ToolBlobOutput'
-import { TodoBar } from './TodoBar'
 
 const KNOWN_CATALOG_FEATURES = new Set<string>(CHAT_CATALOG_FEATURES)
 
@@ -664,85 +662,47 @@ export function ChatView(props: ChatViewProps): ReactNode {
           </button>
         ) : null}
       </div>
-      {!inChildView && bgTasks.length > 0 ? (
-        <BackgroundTasksBar
-          tasks={bgTasks}
-          v3={v3}
-          {...(props.onOpenChildSession === undefined
-            ? {}
-            : { onOpenChildSession: props.onOpenChildSession })}
-          onFocusTool={focusTool}
-        />
-      ) : null}
-      {!inChildView && features.has('todo') && state.todo !== undefined ? (
-        <TodoBar todo={state.todo} />
-      ) : null}
-      {!inChildView && question !== undefined ? (
-        <div className="cdock">
-          <QuestionCard
-            key={question.request.requestId}
-            request={question.request}
-            engineLabel={KIND_LABEL[state.engine]}
-            disabled={offline || !props.synced}
-            submitting={props.submittingQuestion === question.request.requestId}
-            onAnswer={answers => props.onAnswer?.(question.request.requestId, answers)}
-            onCancel={() => props.onCancelQuestion?.(question.request.requestId)}
-          />
-        </div>
-      ) : null}
-      {!inChildView && proposal !== undefined ? (
-        <div className="cdock">
-          <ProposalCard
-            request={proposal.request}
-            engineLabel={KIND_LABEL[state.engine]}
-            features={features}
-            disabled={offline || !props.synced}
-            submitting={props.submittingProposal === proposal.request.requestId}
-            {...(props.loadBlob === undefined ? {} : { loadBlob: props.loadBlob })}
-            onDecide={decision => props.onDecideProposal?.(proposal.request.requestId, decision)}
-            onOpenDiff={props.onOpenDiff}
-          />
-        </div>
-      ) : null}
-      {!inChildView && expiredProposal !== undefined && proposal === undefined ? (
-        <div className="cdock">
-          <div className="capprove expired" role="status" aria-live="polite">
-            <Icon name="warn" />
-            <span className="grow">{CHAT_UI.proposalExpiredHint}</span>
-            <span className="badge">{CHAT_UI.approvalExpired}</span>
-          </div>
-        </div>
-      ) : null}
-      {!inChildView && plan !== undefined ? (
-        <div className="cdock">
-          <PlanCard
-            request={plan.request}
-            disabled={offline || !props.synced}
-            submitting={props.submittingPlan === plan.request.requestId}
-            {...(props.loadBlob === undefined ? {} : { loadBlob: props.loadBlob })}
-            onDecide={decision => props.onDecidePlan?.(plan.request.requestId, decision)}
-          />
-        </div>
-      ) : null}
-      {!inChildView && expiredPlan !== undefined && plan === undefined ? (
-        <div className="cdock">
-          <div className="capprove expired" role="status" aria-live="polite">
-            <Icon name="warn" />
-            <span className="grow">{CHAT_UI.planExpiredHint}</span>
-            <span className="badge">{CHAT_UI.approvalExpired}</span>
-          </div>
-        </div>
-      ) : null}
-      {inChildView ? null : (
-        <ApprovalBar
-          approvals={pending}
-          expired={expired}
-          disabled={offline || !props.synced}
-          reconnected={props.reconnected === true && props.synced}
-          submittingRequestId={props.submittingApproval}
-          onDecide={props.onDecide}
-        />
-      )}
+      <ChatInteractionDock
+        visible={!inChildView}
+        engine={state.engine}
+        v3={v3}
+        offline={offline}
+        synced={props.synced}
+        reconnected={props.reconnected === true}
+        features={features}
+        bgTasks={bgTasks}
+        {...(state.todo === undefined ? {} : { todo: state.todo })}
+        {...(question === undefined ? {} : { question })}
+        {...(proposal === undefined ? {} : { proposal })}
+        {...(expiredProposal === undefined ? {} : { expiredProposal })}
+        {...(plan === undefined ? {} : { plan })}
+        {...(expiredPlan === undefined ? {} : { expiredPlan })}
+        pendingApprovals={pending}
+        {...(expired === undefined ? {} : { expiredApproval: expired })}
+        submittingApproval={props.submittingApproval}
+        {...(props.submittingQuestion === undefined
+          ? {}
+          : { submittingQuestion: props.submittingQuestion })}
+        {...(props.submittingProposal === undefined
+          ? {}
+          : { submittingProposal: props.submittingProposal })}
+        {...(props.submittingPlan === undefined ? {} : { submittingPlan: props.submittingPlan })}
+        {...(props.loadBlob === undefined ? {} : { loadBlob: props.loadBlob })}
+        {...(props.onOpenChildSession === undefined
+          ? {}
+          : { onOpenChildSession: props.onOpenChildSession })}
+        onFocusTool={focusTool}
+        {...(props.onAnswer === undefined ? {} : { onAnswer: props.onAnswer })}
+        {...(props.onCancelQuestion === undefined
+          ? {}
+          : { onCancelQuestion: props.onCancelQuestion })}
+        {...(props.onDecideProposal === undefined
+          ? {}
+          : { onDecideProposal: props.onDecideProposal })}
+        {...(props.onDecidePlan === undefined ? {} : { onDecidePlan: props.onDecidePlan })}
+        onDecide={props.onDecide}
+        onOpenDiff={props.onOpenDiff}
+      />
       <ChatComposer
         engine={state.engine}
         mode={state.mode}

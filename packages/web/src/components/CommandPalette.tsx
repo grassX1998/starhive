@@ -15,6 +15,7 @@ import {
 } from '../copy'
 import { Icon, type IconName } from '../icons'
 import { isMac } from '../hooks/useHotkeys'
+import { OverlayPortal } from '../layout'
 import type { PrefsPane } from '../state/appState'
 import { keyForProject } from '../state/workspaceState'
 
@@ -186,7 +187,7 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
 
   let lastGroup: string | undefined
   return (
-    <>
+    <OverlayPortal>
       <div
         className="scrim pal-scrim"
         onMouseDown={event => {
@@ -250,6 +251,6 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
           )}
         </div>
       </div>
-    </>
+    </OverlayPortal>
   )
 }

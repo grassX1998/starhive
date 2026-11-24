@@ -13,6 +13,8 @@ import {
 import { Icon } from '../../icons'
 import type { UiConnection } from '../../conn/UiConnection'
 import { isMac } from '../../hooks/useHotkeys'
+import { CanvasHost } from '../../layout'
+import { Button, EmptyState, Notice, SegmentedControl, Spinner } from '../../ui'
 import { MarkdownView } from '../chat/MarkdownView'
 import { Modal } from '../Modal'
 import type { AgentRuntimeSnapshot } from './AgentInspectorPanel'
@@ -179,7 +181,7 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
             </span>
             {childRunning ? (
               <span className="ed-child-live">
-                <span className="spin" aria-hidden="true" />
+                <Spinner size="sm" />
                 {EDITOR_UI.childSessionRunning}
               </span>
             ) : (
@@ -209,88 +211,69 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
         {doc?.kind === 'diff' ? (
           <>
             <span className="diff-badge">{EDITOR_UI.diffBadge}</span>
-            <span className="diff-toggle" role="group" aria-label={EDITOR_UI.diffMode}>
-              <button
-                type="button"
-                className={`btn sm${doc.mode === 'inline' ? ' on' : ''}`}
-                aria-pressed={doc.mode === 'inline'}
-                onClick={() => props.onToggleDiffMode(doc.id)}
-              >
-                {EDITOR_UI.inlineDiff}
-              </button>
-              <button
-                type="button"
-                className={`btn sm${doc.mode === 'side' ? ' on' : ''}`}
-                aria-pressed={doc.mode === 'side'}
-                onClick={() => props.onToggleDiffMode(doc.id)}
-              >
-                {EDITOR_UI.sideDiff}
-              </button>
-            </span>
+            <SegmentedControl
+              variant="segmented"
+              size="sm"
+              label={EDITOR_UI.diffMode}
+              value={doc.mode}
+              options={[
+                { value: 'inline', label: EDITOR_UI.inlineDiff },
+                { value: 'side', label: EDITOR_UI.sideDiff },
+              ]}
+              onChange={() => props.onToggleDiffMode(doc.id)}
+            />
           </>
         ) : isMarkdownDoc && props.onToggleViewMode !== undefined ? (
-          <span className="diff-toggle" role="group" aria-label={EDITOR_UI.viewMode}>
-            <button
-              type="button"
-              className={`btn sm${doc.viewMode === 'preview' ? ' on' : ''}`}
-              aria-pressed={doc.viewMode === 'preview'}
-              onClick={() => {
-                if (doc.viewMode !== 'preview') props.onToggleViewMode?.(doc.id)
-              }}
-            >
-              {EDITOR_UI.preview}
-            </button>
-            <button
-              type="button"
-              className={`btn sm${doc.viewMode !== 'preview' ? ' on' : ''}`}
-              aria-pressed={doc.viewMode !== 'preview'}
-              onClick={() => {
-                if (doc.viewMode === 'preview') props.onToggleViewMode?.(doc.id)
-              }}
-            >
-              {EDITOR_UI.source}
-            </button>
-          </span>
+          <SegmentedControl
+            variant="segmented"
+            size="sm"
+            label={EDITOR_UI.viewMode}
+            value={doc.viewMode === 'preview' ? 'preview' : 'source'}
+            options={[
+              { value: 'preview', label: EDITOR_UI.preview },
+              { value: 'source', label: EDITOR_UI.source },
+            ]}
+            onChange={next => {
+              if ((doc.viewMode === 'preview' ? 'preview' : 'source') !== next) {
+                props.onToggleViewMode?.(doc.id)
+              }
+            }}
+          />
         ) : isImageDoc ? (
           <>
             {doc.imageSize === undefined ? null : (
               <span className="ed-img-meta">{formatMegabytes(doc.imageSize)}</span>
             )}
-            <button
-              type="button"
-              className={`btn sm${imageActualSize ? ' on' : ''}`}
+            <Button
+              size="sm"
+              active={imageActualSize}
               aria-pressed={imageActualSize}
               onClick={() => setImageActualSize(value => !value)}
             >
               {imageActualSize ? EDITOR_UI.imageFit : EDITOR_UI.imageActual}
-            </button>
+            </Button>
           </>
         ) : null}
         <span className="grow" />
         {isChildSessionDoc ? (
           <>
-            <button
-              type="button"
-              className="btn sm"
+            <Button
+              size="sm"
               disabled={!props.connectionOpen}
               onClick={() => setChildRefreshSeq(seq => seq + 1)}
             >
               <Icon name="refresh" />
               {EDITOR_UI.refresh}
-            </button>
-            <button
-              type="button"
-              className="btn sm"
-              onClick={() => props.onCloseDoc(doc.id)}
-            >
+            </Button>
+            <Button size="sm" onClick={() => props.onCloseDoc(doc.id)}>
               {EDITOR_UI.close}
-            </button>
+            </Button>
           </>
         ) : doc?.kind === 'file' && !doc.readOnly ? (
           <>
-            <button
-              type="button"
-              className={`btn sm${isFileDirty(doc) ? ' pri' : ''}`}
+            <Button
+              size="sm"
+              variant={isFileDirty(doc) ? 'primary' : 'default'}
               disabled={!isFileDirty(doc) || !props.connectionOpen || !props.canWrite || saving}
               title={
                 props.connectionOpen
@@ -301,75 +284,98 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
             >
               <Icon name={saving ? 'refresh' : 'save'} />
               {EDITOR_UI.save}
-            </button>
-            <button
-              type="button"
-              className="btn sm"
+            </Button>
+            <Button
+              size="sm"
               title={EDITOR_UI.referenceHint}
               onClick={() => props.onReferenceFile(doc)}
             >
               <Icon name="copy" />
               {EDITOR_UI.reference}
-            </button>
+            </Button>
           </>
         ) : null}
       </div>
 
       {doc?.kind === 'file' && doc.conflict !== undefined ? (
-        <div className="ed-notice err" role="alert">
-          <Icon name="alert" />
-          <span className="grow">{EDITOR_SAVE_CONFLICT_TEXT}</span>
-          <button type="button" className="btn sm" onClick={() => props.onExternalViewDiff(doc.id)}>
-            {EDITOR_UI.conflictView}
-          </button>
-          <button
-            type="button"
-            className="btn sm pri"
-            onClick={() => void props.onResolveConflictMine(doc.id)}
-          >
-            {EDITOR_UI.conflictMine}
-          </button>
-          <button type="button" className="btn sm" onClick={() => props.onResolveConflictTheirs(doc.id)}>
-            {EDITOR_UI.conflictTheirs}
-          </button>
-        </div>
+        <Notice
+          variant="banner"
+          tone="err"
+          icon="alert"
+          role="alert"
+          className="ed-notice"
+          actions={
+            <>
+              <Button size="sm" onClick={() => props.onExternalViewDiff(doc.id)}>
+                {EDITOR_UI.conflictView}
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => void props.onResolveConflictMine(doc.id)}
+              >
+                {EDITOR_UI.conflictMine}
+              </Button>
+              <Button size="sm" onClick={() => props.onResolveConflictTheirs(doc.id)}>
+                {EDITOR_UI.conflictTheirs}
+              </Button>
+            </>
+          }
+        >
+          {EDITOR_SAVE_CONFLICT_TEXT}
+        </Notice>
       ) : doc?.kind === 'file' && doc.externalChanged ? (
-        <div className="ed-notice warn" role="status">
-          <Icon name="warn" />
-          <span className="grow">{EDITOR_EXTERNAL_CHANGED_TEXT}</span>
-          <button type="button" className="btn sm" onClick={() => props.onExternalViewDiff(doc.id)}>
-            {EDITOR_UI.conflictView}
-          </button>
-          <button type="button" className="btn sm" onClick={() => props.onExternalReload(doc.id)}>
-            {EDITOR_UI.externalReload}
-          </button>
-          <button type="button" className="btn sm" onClick={() => props.onExternalKeep(doc.id)}>
-            {EDITOR_UI.externalKeep}
-          </button>
-        </div>
+        <Notice
+          variant="banner"
+          tone="warn"
+          icon="warn"
+          role="status"
+          className="ed-notice"
+          actions={
+            <>
+              <Button size="sm" onClick={() => props.onExternalViewDiff(doc.id)}>
+                {EDITOR_UI.conflictView}
+              </Button>
+              <Button size="sm" onClick={() => props.onExternalReload(doc.id)}>
+                {EDITOR_UI.externalReload}
+              </Button>
+              <Button size="sm" onClick={() => props.onExternalKeep(doc.id)}>
+                {EDITOR_UI.externalKeep}
+              </Button>
+            </>
+          }
+        >
+          {EDITOR_EXTERNAL_CHANGED_TEXT}
+        </Notice>
       ) : doc?.kind === 'file' && isFileDirty(doc) ? (
-        <div className="ed-notice neutral" role="status">
-          <span className="grow">{EDITOR_UI.unsaved}</span>
-          <button
-            type="button"
-            className="btn sm pri"
-            disabled={!props.connectionOpen || !props.canWrite}
-            onClick={() => void save()}
-          >
-            {EDITOR_UI.save}
-          </button>
-          <button type="button" className="btn sm" onClick={() => props.onRevertDoc(doc.id)}>
-            {EDITOR_UI.revert}
-          </button>
-        </div>
+        <Notice
+          variant="banner"
+          tone="neutral"
+          role="status"
+          className="ed-notice"
+          actions={
+            <>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!props.connectionOpen || !props.canWrite}
+                onClick={() => void save()}
+              >
+                {EDITOR_UI.save}
+              </Button>
+              <Button size="sm" onClick={() => props.onRevertDoc(doc.id)}>
+                {EDITOR_UI.revert}
+              </Button>
+            </>
+          }
+        >
+          {EDITOR_UI.unsaved}
+        </Notice>
       ) : null}
 
-      <div className="ed-canvas">
+      <CanvasHost className="ed-canvas">
         {doc === undefined ? (
-          <div className="ed-placeholder">
-            <Icon name="file" />
-            <p>{EDITOR_UI.pickFile}</p>
-          </div>
+          <EmptyState icon="file" description={EDITOR_UI.pickFile} />
         ) : doc.kind === 'child-session' ? (
           <ChildSessionViewer
             connection={props.connection ?? null}
@@ -394,11 +400,12 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
             />
           </div>
         ) : doc.kind === 'file' && doc.readOnly ? (
-          <div className="ed-readonly" role="note">
-            <Icon name="file" />
-            <b>{doc.name}</b>
-            <p>{doc.readOnlyReason ?? EDITOR_FILE_TOO_LARGE_TEXT}</p>
-          </div>
+          <EmptyState
+            role="note"
+            icon="file"
+            title={doc.name}
+            description={doc.readOnlyReason ?? EDITOR_FILE_TOO_LARGE_TEXT}
+          />
         ) : isMarkdownDoc && doc.viewMode === 'preview' ? (
           <div className="ed-md-preview">
             <MarkdownView
@@ -411,9 +418,8 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
         ) : (
           <Suspense
             fallback={
-              <div className="ed-loading" role="status">
-                <span className="spin" aria-hidden="true" />
-                {EDITOR_UI.loading}
+              <div className="ed-loading">
+                <Spinner size="sm" label={EDITOR_UI.loading} />
               </div>
             }
           >
@@ -449,7 +455,7 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
             )}
           </Suspense>
         )}
-      </div>
+      </CanvasHost>
 
       {confirmClose === null ? null : (
         <Modal label={EDITOR_UI.closeDirtyLabel} onClose={() => setConfirmClose(null)}>
@@ -460,23 +466,22 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
             <p style={{ margin: 0 }}>{EDITOR_UI.closeDirtyBody}</p>
           </div>
           <div className="df">
-            <button type="button" className="btn" onClick={() => setConfirmClose(null)}>
-              {EDITOR_UI.cancel}
-            </button>
-            <button
-              type="button"
-              className="btn"
+            <Button onClick={() => setConfirmClose(null)}>{EDITOR_UI.cancel}</Button>
+            <Button
               onClick={() => {
                 props.onCloseDoc(confirmClose.id)
                 setConfirmClose(null)
               }}
             >
               {EDITOR_UI.noSave}
-            </button>
-            <button type="button" className="btn pri" disabled={saving} onClick={() => void saveAndClose()}>
-              {saving ? <span className="spin" /> : null}
+            </Button>
+            <Button
+              variant="primary"
+              loading={saving}
+              onClick={() => void saveAndClose()}
+            >
               {EDITOR_UI.saveAndClose}
-            </button>
+            </Button>
           </div>
         </Modal>
       )}

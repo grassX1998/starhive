@@ -1,4 +1,6 @@
-/* 主题样式入口：按功能域分层导入，保持原级联顺序。 */
+/* 主题样式入口：先声明 @layer 顺序，再按域分层导入。 */
+@import './styles/layers.css';
+@import '@xterm/xterm/css/xterm.css' layer(vendor);
 @import './styles/tokens.css';
 @import './styles/shell.css';
 @import './styles/overlays.css';

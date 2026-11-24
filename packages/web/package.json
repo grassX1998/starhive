@@ -9,7 +9,8 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --root ../.. --project web"
+    "test": "vitest run --root ../.. --project web",
+    "verify:ui": "node scripts/verify-ui-layers.mjs"
   },
   "dependencies": {
     "@starhive/protocol": "workspace:*",

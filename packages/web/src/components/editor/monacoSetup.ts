@@ -18,6 +18,11 @@ import 'monaco-editor/esm/vs/languages/definitions/yaml/register'
 import 'monaco-editor/esm/vs/languages/definitions/cpp/register'
 import 'monaco-editor/esm/vs/languages/definitions/csharp/register'
 
+import {
+  monacoThemeIdFor,
+  toMonacoTheme,
+  type StarhiveTheme,
+} from '../../theme'
 import { STARHIVE_DARK_THEME, STARHIVE_LIGHT_THEME } from './monacoThemes'
 
 interface MonacoEnvironmentLike {
@@ -69,8 +74,32 @@ monaco.languages.setLanguageConfiguration('json', {
 monaco.editor.defineTheme('starhive-light', STARHIVE_LIGHT_THEME)
 monaco.editor.defineTheme('starhive-dark', STARHIVE_DARK_THEME)
 
+const definedThemeSignatures = new Map<string, string>([
+  ['starhive-light', JSON.stringify(STARHIVE_LIGHT_THEME)],
+  ['starhive-dark', JSON.stringify(STARHIVE_DARK_THEME)],
+])
+
 export function monacoThemeFor(scheme: 'light' | 'dark'): 'starhive-light' | 'starhive-dark' {
   return scheme === 'dark' ? 'starhive-dark' : 'starhive-light'
+}
+
+export function ensureMonacoTheme(theme: StarhiveTheme): string {
+  const id = monacoThemeIdFor(theme)
+  const monacoTheme = toMonacoTheme(theme)
+  const signature = JSON.stringify(monacoTheme)
+  if (definedThemeSignatures.get(id) !== signature) {
+    if (typeof monaco.editor.defineTheme === 'function') {
+      monaco.editor.defineTheme(id, monacoTheme)
+    }
+    definedThemeSignatures.set(id, signature)
+  }
+  return id
+}
+
+export function applyMonacoTheme(theme: StarhiveTheme): string {
+  const id = ensureMonacoTheme(theme)
+  monaco.editor.setTheme(id)
+  return id
 }
 
 const EXTENSIONS: Record<string, string> = {

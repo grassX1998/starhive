@@ -1,7 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 
-import { useResolvedScheme } from '../../hooks/useScheme'
-import { languageForPath, monaco, monacoThemeFor } from './monacoSetup'
+import { useActiveTheme } from '../../hooks/useScheme'
+import { applyMonacoTheme, ensureMonacoTheme, languageForPath, monaco, monacoThemeFor } from './monacoSetup'
 
 export interface MonacoSelection {
   startLine: number
@@ -72,26 +72,33 @@ export default function MonacoPane(props: MonacoPaneProps): ReactNode {
   changeRef.current = props.onChange
   const selectionRef = useRef(props.onSelectionChange)
   selectionRef.current = props.onSelectionChange
-  const scheme = useResolvedScheme()
-  const theme = monacoThemeFor(scheme)
-  const themeRef = useRef(theme)
-  themeRef.current = theme
+  const activeTheme = useActiveTheme()
+  const activeThemeRef = useRef(activeTheme)
+  activeThemeRef.current = activeTheme
 
   const path = props.path
   const language = languageForPath(path)
 
   useEffect(() => {
-    monaco.editor.setTheme(theme)
-  }, [theme])
+    if (typeof applyMonacoTheme === 'function') {
+      applyMonacoTheme(activeTheme)
+    } else {
+      monaco.editor.setTheme(monacoThemeFor(activeTheme.meta.appearance))
+    }
+  }, [activeTheme])
 
   useEffect(() => {
     const host = hostRef.current
     if (host === null) return
+    const initialThemeId =
+      typeof ensureMonacoTheme === 'function'
+        ? ensureMonacoTheme(activeThemeRef.current)
+        : monacoThemeFor(activeThemeRef.current.meta.appearance)
     if (props.mode === 'diff') {
       let disposed = false
       const diff = monaco.editor.createDiffEditor(host, {
         ...EDITOR_OPTIONS,
-        theme: themeRef.current,
+        theme: initialThemeId,
         readOnly: true,
         renderSideBySide: props.renderSideBySide ?? true,
         originalEditable: false,
@@ -128,7 +135,7 @@ export default function MonacoPane(props: MonacoPaneProps): ReactNode {
     }
     const editor = monaco.editor.create(host, {
       ...EDITOR_OPTIONS,
-      theme: themeRef.current,
+      theme: initialThemeId,
       value: props.value ?? '',
       language,
       readOnly: props.readOnly ?? false,

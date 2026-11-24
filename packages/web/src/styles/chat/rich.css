@@ -1,3 +1,4 @@
+@layer features {
 /* —— 对话展示增强（chat-parity 纯前端批次）：代码块 / 数学 / 思考 / 工具卡 —— */
 
 /* 承载文字的小字统一用 --muted（DESIGN §6 / S10）；--faint 只留给装饰元素。 */
@@ -5,33 +6,13 @@
   color: var(--muted);
 }
 
-/* 代码块：语言标签 + 复制按钮 + highlight.js 主题（跟随浅色 / 深色变量）。 */
+/* 代码块：语言标签 + 复制按钮 + highlight.js 主题（--hl-* 已收敛至 tokens.css 随主题切换）。 */
 .ccode {
-  --hl-keyword: #8a3ab9;
-  --hl-string: #1f7a47;
-  --hl-comment: #8c8c98;
-  --hl-func: #2f4f9a;
-  --hl-number: #9a6412;
-  --hl-type: #8a5a12;
-  --hl-attr: #2f4f9a;
-  --hl-meta: #6c6c74;
-  --hl-tag: #b3362c;
   border: 1px solid var(--line);
   border-radius: 8px;
   overflow: hidden;
   margin: 0 0 8px;
   background: var(--term);
-}
-html[data-scheme='dark'] .ccode {
-  --hl-keyword: #c9a1f0;
-  --hl-string: #7ee2a8;
-  --hl-comment: #8c8c98;
-  --hl-func: #9fb4ea;
-  --hl-number: #e3ad5c;
-  --hl-type: #e3ad5c;
-  --hl-attr: #9fb4ea;
-  --hl-meta: #9a9aa4;
-  --hl-tag: #f28a80;
 }
 .ccode-h {
   display: flex;
@@ -334,5 +315,6 @@ button.creason-h:hover {
   white-space: nowrap;
   font-family: var(--mono);
   font-size: 11.5px;
+}
 }
 

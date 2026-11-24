@@ -1,0 +1,12 @@
+@layer layout {
+  .floatingMenu {
+    position: fixed;
+    z-index: var(--z-popover);
+    min-width: 180px;
+    padding: 5px;
+    background: var(--menu-bg);
+    border: 1px solid var(--line-strong);
+    border-radius: 9px;
+    box-shadow: var(--sh);
+  }
+}

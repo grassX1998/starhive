@@ -1,3 +1,4 @@
+@layer features {
 /* ------------------------------------------------------------------------- */
 /* chat.v3 第一批：待办条、上下文环、压缩线、MCP / Skills 抽屉、子代理缩进 */
 /* ------------------------------------------------------------------------- */
@@ -211,7 +212,12 @@
   max-height: 360px;
   overflow: auto;
   padding: 6px;
-  z-index: 50;
+  z-index: var(--z-popover);
+}
+.cctx-pop {
+  max-height: 360px;
+  overflow: auto;
+  padding: 6px;
 }
 .cctx-pop .mg {
   padding: 4px 6px;
@@ -284,7 +290,7 @@
 .csheet {
   position: absolute;
   inset: 0;
-  z-index: 30;
+  z-index: var(--z-sheet);
   display: flex;
   flex-direction: column;
   background: var(--chat-bg);
@@ -376,5 +382,6 @@
 }
 .ctool-blob-ready .cterm {
   width: 100%;
+}
 }
 

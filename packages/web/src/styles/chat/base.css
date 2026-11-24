@@ -1,3 +1,4 @@
+@layer features {
 /* 图形对话（Phase C W2）；与 theme.css 同用 :root 变量。 */
 .cnew-wrap {
   position: relative;
@@ -66,7 +67,7 @@
   position: absolute;
   right: 16px;
   bottom: 12px;
-  z-index: 15;
+  z-index: var(--z-sticky);
   background: var(--card);
   box-shadow: var(--sh);
 }
@@ -470,6 +471,9 @@
   .cbar .btn {
     padding-inline: 7px;
   }
+  .cbar .split .btn:last-child {
+    padding-inline: 4px;
+  }
 }
 .cchips {
   display: flex;
@@ -580,16 +584,26 @@
 .cbar {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 5px;
   min-width: 0;
 }
-/* 窄列时先收缩模式与模型（省略号），按钮始终完整可见。 */
+.cbar-acts {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+/* 选项胶囊按内容自适应并在超长时省略；不设过宽 min-width，避免短标签留白和挤出操作按钮。 */
 .cbar > .cpill:not(.cctx) {
   flex: 0 1 auto;
-  min-width: 64px;
+  min-width: 0;
+  max-width: 140px;
 }
-.cbar > .cpill.cmode-btn {
-  min-width: 56px;
+.cbar > .cpill.ceffort-btn {
+  flex: none;
+  max-width: 96px;
 }
 .cbar > .cpill:not(.cctx) > span {
   overflow: hidden;
@@ -597,6 +611,8 @@
   white-space: nowrap;
 }
 .cbar > .cpill:not(.cctx) > .chev {
+  width: 12px;
+  height: 12px;
   flex: none;
 }
 .cempty-chat {
@@ -628,5 +644,6 @@
 }
 .chat-col .cempty .btn {
   margin-top: 4px;
+}
 }
 

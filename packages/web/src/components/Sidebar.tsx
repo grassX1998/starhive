@@ -6,34 +6,34 @@ import type {
   UpdateRecord,
 } from '@starhive/protocol'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import {
   AGENT_UI,
   APP_UI,
   CHAT_UI,
   DEVICE_NEEDS_UPDATE_TEXT,
-  KIND_LABEL,
   PROJECT_UI,
   SIDEBAR_UI,
   basename,
   deviceCapAvailable,
   deviceStatusText,
   folderEntryUnavailableText,
-  relativeTime,
   sessionDisplayName,
   sessionDisplayNames,
   type ConnectionPhase,
 } from '../copy'
 import { Icon } from '../icons'
 import { isMac } from '../hooks/useHotkeys'
+import { FloatingMenu, type FloatingRectAnchor } from '../layout'
 import type { ActiveSelection, DeviceGroups, WorkspaceState } from '../state/workspaceState'
 import { parseProjectKey } from '../state/projects'
 import { projectHintKey } from '../state/persistence'
+import { Button, IconButton } from '../ui'
 import { EnginePickerButton } from './chat/ChatColumnViews'
 import { pickerEngines } from './chat/chatCache'
-import { SessionStatusIcon } from './chat/SessionStatusIcon'
-import { ProjectStatusDot, projectMarksTitle, type ProjectMark } from './ProjectStatusDot'
+import { SidebarDeviceMarker, latestUpdateFor } from './sidebar/SidebarDeviceMarker'
+import { SidebarProjectItem } from './sidebar/SidebarProjectItem'
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
 const ALT = isMac() ? '⌥' : 'Alt+'
@@ -68,8 +68,8 @@ interface ProjectCreateMenu {
   key: string
   projectName: string
   device: DeviceSummary
-  top: number
-  left: number
+  anchor: FloatingRectAnchor
+  anchorEl: HTMLButtonElement
 }
 
 /** 文件夹名（路径最后一段）；根目录显示为 `/`。 */
@@ -82,91 +82,6 @@ function homeRelative(path: string, home: string | undefined): string {
   if (home === undefined || home === '/' || home === '') return path
   if (path === home) return '~'
   return path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path
-}
-
-function latestUpdateFor(updates: UpdateRecord[], deviceId: string): UpdateRecord | undefined {
-  return updates.find(update => update.target === deviceId)
-}
-
-function DeviceMarker({
-  device,
-  connection,
-  update,
-  acked,
-  newTag,
-  availableVersion,
-  now,
-  onUpdate,
-}: {
-  device: DeviceSummary
-  connection: ConnectionPhase
-  update: UpdateRecord | undefined
-  acked: boolean
-  newTag: boolean
-  availableVersion: string | undefined
-  now: number
-  onUpdate: (version: string) => void
-}): ReactNode {
-  if (connection !== 'open') return null
-  if (update !== undefined && (update.status === 'pending' || update.status === 'running')) {
-    return (
-      <span className="meta">
-        <span className="spin" aria-hidden="true" />
-        正在更新
-      </span>
-    )
-  }
-  if (update !== undefined && !acked) {
-    if (update.status === 'halted') {
-      return (
-        <span className="meta mark-err hide" title="更新没有完成，需要处理">
-          <Icon name="alert" />
-          需要处理
-        </span>
-      )
-    }
-    if (update.status === 'rolled_back' || update.status === 'failed') {
-      return (
-        <span className="meta mark-warn hide" title={`更新失败，已自动恢复到 ${update.from}`}>
-          <Icon name="warn" />
-        </span>
-      )
-    }
-    if (update.status === 'unknown') {
-      return (
-        <span className="meta hide" title="更新结果暂时无法确认">
-          <Icon name="q" />
-        </span>
-      )
-    }
-  }
-  if (device.status === 'offline') {
-    return <span className="meta hide">离线 · {relativeTime(device.lastSeenAt, now)}</span>
-  }
-  if (availableVersion !== undefined) {
-    return (
-      <button
-        type="button"
-        className="ib"
-        title={`有可用更新 ${availableVersion}`}
-        aria-label={`更新到 ${availableVersion}`}
-        onClick={event => {
-          event.stopPropagation()
-          onUpdate(availableVersion)
-        }}
-      >
-        <Icon name="up" />
-      </button>
-    )
-  }
-  if (newTag) {
-    return (
-      <span className="meta hide">
-        <span className="newtag">新</span>
-      </span>
-    )
-  }
-  return null
 }
 
 export interface OrphanWorkspace {
@@ -222,6 +137,8 @@ export interface SidebarProps {
   onUnsupported: (message: string) => void
 }
 
+import type { ProjectMark } from './ProjectStatusDot'
+
 export function Sidebar(props: SidebarProps): ReactNode {
   const [looseOpen, setLooseOpen] = useState<Record<string, boolean>>({})
   const [localProjectOpen, setLocalProjectOpen] = useState<Record<string, boolean>>(() => {
@@ -233,7 +150,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
   })
   const projectOpen = props.projectOpen ?? localProjectOpen
   const [createMenu, setCreateMenu] = useState<ProjectCreateMenu | null>(null)
-  const createMenuRef = useRef<HTMLDivElement>(null)
 
   const setProjectExpanded = (key: string, open: boolean): void => {
     if (projectOpen[key] === open) return
@@ -260,23 +176,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
       return next
     })
   }, [props.active, props.projectOpen, props.onProjectOpenChange])
-
-  useEffect(() => {
-    if (createMenu === null) return
-    const onDown = (event: MouseEvent): void => {
-      if (createMenuRef.current?.contains(event.target as Node) === true) return
-      setCreateMenu(null)
-    }
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setCreateMenu(null)
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [createMenu])
 
   const byDevice = new Map(props.groups.map(group => [group.device.deviceId, group]))
   const availableFor = (device: DeviceSummary): string | undefined => {
@@ -383,7 +282,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
                 <Icon name="chev" className={`chev${isOpen ? ' open' : ''}`} />
                 <span className={`dot ${dotClass}`} aria-hidden="true" />
                 <span className="lbl">{device.hostname}</span>
-                <DeviceMarker
+                <SidebarDeviceMarker
                   device={device}
                   connection={props.connection}
                   update={update}
@@ -394,11 +293,9 @@ export function Sidebar(props: SidebarProps): ReactNode {
                   onUpdate={version => props.onDeviceUpdate(device.deviceId, version)}
                 />
                 <span className="acts">
-                  <button
-                    type="button"
-                    className="ib"
+                  <IconButton
+                    label={`在 ${device.hostname} 上${PROJECT_UI.openFolder}`}
                     title={folderReason ?? PROJECT_UI.folderTooltip}
-                    aria-label={`在 ${device.hostname} 上${PROJECT_UI.openFolder}`}
                     disabled={offline}
                     onClick={event => {
                       event.stopPropagation()
@@ -414,19 +311,17 @@ export function Sidebar(props: SidebarProps): ReactNode {
                     }}
                   >
                     <Icon name="plus" />
-                  </button>
-                  <button
-                    type="button"
-                    className="ib"
+                  </IconButton>
+                  <IconButton
+                    label={`${device.hostname} 的设备信息`}
                     title="设备信息"
-                    aria-label={`${device.hostname} 的设备信息`}
                     onClick={event => {
                       event.stopPropagation()
                       props.onDeviceInfo(device.deviceId)
                     }}
                   >
                     <Icon name="info" />
-                  </button>
+                  </IconButton>
                 </span>
               </div>
               {isOpen ? (
@@ -445,172 +340,63 @@ export function Sidebar(props: SidebarProps): ReactNode {
                     </div>
                   ) : (
                     projects.map(item => {
-                      const marks = props.projectMarks[item.key] ?? []
+                      const name = basename(item.path)
                       const selected =
                         props.active?.type === 'project' && props.active.key === item.key
-                      const name = basename(item.path)
-                      const duplicate = (basenames.get(name) ?? 0) > 1
-                      const parent = basename(item.path.slice(0, item.path.lastIndexOf('/')))
-                      const chats = props.projectChats?.[item.key] ?? []
-                      const totalSessions = chats.length
-                      const hasSessions = totalSessions > 0
-                      const expandedProject = hasSessions && projectOpen[item.key] === true
-                      const ws = props.workspaces?.[item.key]
-                      const activeChatId = ws?.activeChatId ?? null
                       const canCreateSession =
                         !offline &&
                         props.canWrite &&
                         props.connection === 'open' &&
                         props.onCreateProjectChat !== undefined
-                      const toggleProjectExpand = (): void => {
-                        if (!hasSessions) return
-                        setProjectExpanded(item.key, !expandedProject)
-                      }
                       return (
-                        <div key={item.key}>
-                          <div
-                            className={`row prj${offline ? ' dis' : ''}${selected ? ' sel' : ''}`}
-                            role="treeitem"
-                            aria-expanded={hasSessions ? expandedProject : undefined}
-                            aria-selected={selected}
-                            tabIndex={0}
-                            title={`${item.path}${marks.length > 0 ? ` · ${projectMarksTitle(marks)}` : ''}`}
-                            onClick={() => {
-                              if (offline) return
-                              if (hasSessions) setProjectExpanded(item.key, true)
-                              props.onActivateProject(item.key)
-                            }}
-                            onKeyDown={event => {
-                              if (event.key !== 'Enter' || offline) return
-                              if (hasSessions) setProjectExpanded(item.key, true)
-                              props.onActivateProject(item.key)
-                            }}
-                            onContextMenu={event => props.onProjectMenu(event, item.key)}
-                          >
-                            {hasSessions ? (
-                              <button
-                                type="button"
-                                className="prj-chev"
-                                aria-label={expandedProject ? `折叠 ${name} 会话` : `展开 ${name} 会话`}
-                                onClick={event => {
-                                  event.stopPropagation()
-                                  toggleProjectExpand()
-                                }}
-                              >
-                                <Icon name="chev" className={`chev${expandedProject ? ' open' : ''}`} />
-                              </button>
-                            ) : (
-                              <span className="prj-chev-gap" aria-hidden="true" />
-                            )}
-                            <Icon name="project" />
-                            <span className="lbl">
-                              {name}
-                              {duplicate ? <small>{parent}</small> : null}
-                            </span>
-                            {expandedProject ? (
-                              <span className="prj-cnt">{totalSessions}</span>
-                            ) : (
-                              <ProjectStatusDot marks={marks} />
-                            )}
-                            {props.onCreateProjectChat !== undefined ? (
-                              <button
-                                type="button"
-                                className="ib prj-add"
-                                title={CHAT_UI.newChat}
-                                aria-label={`在 ${name} 中${CHAT_UI.newChat}`}
-                                aria-haspopup="menu"
-                                aria-expanded={createMenu?.key === item.key}
-                                disabled={!canCreateSession}
-                                onClick={event => {
-                                  event.stopPropagation()
-                                  if (!canCreateSession) return
+                        <SidebarProjectItem
+                          key={item.key}
+                          item={item}
+                          device={device}
+                          offline={offline}
+                          selected={selected}
+                          duplicate={(basenames.get(name) ?? 0) > 1}
+                          marks={props.projectMarks[item.key] ?? []}
+                          chats={props.projectChats?.[item.key] ?? []}
+                          expanded={projectOpen[item.key] === true}
+                          activeChatId={props.workspaces?.[item.key]?.activeChatId ?? null}
+                          canCreateSession={canCreateSession}
+                          createMenuOpen={createMenu?.key === item.key}
+                          altPrefix={ALT}
+                          sessionOrder={props.sessionOrder}
+                          onSetExpanded={open => setProjectExpanded(item.key, open)}
+                          onActivateProject={() => props.onActivateProject(item.key)}
+                          {...(props.onActivateProjectChat === undefined
+                            ? {}
+                            : {
+                                onActivateProjectChat: (chatId: string) =>
+                                  props.onActivateProjectChat?.(item.key, chatId),
+                              })}
+                          {...(props.onArchiveProjectChat === undefined
+                            ? {}
+                            : {
+                                onArchiveProjectChat: (chat: ChatSummary) =>
+                                  props.onArchiveProjectChat?.(item.key, chat),
+                              })}
+                          onProjectMenu={event => props.onProjectMenu(event, item.key)}
+                          {...(props.onCreateProjectChat === undefined
+                            ? {}
+                            : {
+                                onOpenCreateMenu: (projectName, anchor, anchorEl) => {
                                   if (createMenu?.key === item.key) {
                                     setCreateMenu(null)
                                     return
                                   }
-                                  const rect = event.currentTarget.getBoundingClientRect()
-                                  const top = Math.max(
-                                    8,
-                                    Math.min(rect.bottom + 4, window.innerHeight - 280),
-                                  )
-                                  const left = Math.max(
-                                    8,
-                                    Math.min(rect.left, window.innerWidth - 236),
-                                  )
                                   setCreateMenu({
                                     key: item.key,
-                                    projectName: name,
+                                    projectName,
                                     device,
-                                    top,
-                                    left,
+                                    anchor,
+                                    anchorEl,
                                   })
-                                }}
-                              >
-                                <Icon name="plus" />
-                              </button>
-                            ) : null}
-                          </div>
-                          {expandedProject ? (
-                            <div className="prj-sessions" role="group" aria-label={`${name} 会话`}>
-                              {chats.map(chat => {
-                                const chatLabel = chat.title ?? KIND_LABEL[chat.engine]
-                                const chatSelected = selected && activeChatId === chat.chatId
-                                const sesIndex =
-                                  props.sessionOrder?.indexOf(`chat:${item.key}\u0000${chat.chatId}`) ?? -1
-                                return (
-                                  <div
-                                    key={chat.chatId}
-                                    className={`row prj-ses${offline ? ' dis' : ''}${chatSelected ? ' sel' : ''}`}
-                                    role="treeitem"
-                                    aria-selected={chatSelected}
-                                    tabIndex={0}
-                                    title={`${KIND_LABEL[chat.engine]} · ${chatLabel}`}
-                                    onClick={() => {
-                                      if (offline) return
-                                      if (props.onActivateProjectChat !== undefined) {
-                                        props.onActivateProjectChat(item.key, chat.chatId)
-                                      } else {
-                                        props.onActivateProject(item.key)
-                                      }
-                                    }}
-                                    onKeyDown={event => {
-                                      if (event.key !== 'Enter' || offline) return
-                                      if (props.onActivateProjectChat !== undefined) {
-                                        props.onActivateProjectChat(item.key, chat.chatId)
-                                      } else {
-                                        props.onActivateProject(item.key)
-                                      }
-                                    }}
-                                  >
-                                    <Icon name={chat.engine} className="eng" />
-                                    <span className="lbl">{chatLabel}</span>
-                                    {!offline && props.onArchiveProjectChat !== undefined ? (
-                                      <button
-                                        type="button"
-                                        className="ib ses-arch"
-                                        title={CHAT_UI.historyArchive}
-                                        aria-label={`${CHAT_UI.historyArchive} ${chatLabel}`}
-                                        onClick={event => {
-                                          event.stopPropagation()
-                                          props.onArchiveProjectChat?.(item.key, chat)
-                                        }}
-                                      >
-                                        <Icon name="archive" />
-                                      </button>
-                                    ) : null}
-                                    <SessionStatusIcon chat={chat} />
-                                    {sesIndex >= 0 && sesIndex < 9 ? (
-                                      <kbd className="alt-num">
-                                        {ALT}
-                                        {sesIndex + 1}
-                                      </kbd>
-                                    ) : null}
-                                  </div>
-                                )
+                                },
                               })}
-                            </div>
-                          ) : null}
-                        </div>
+                        />
                       )
                     })
                   )}
@@ -621,22 +407,19 @@ export function Sidebar(props: SidebarProps): ReactNode {
                         {PROJECT_UI.discover(suggestion.sessionCount, folderName(suggestion.path))}
                         <span className="hint-path">{homeRelative(suggestion.path, device.home)}</span>
                       </span>
-                      <button
-                        type="button"
-                        className="btn sm"
+                      <Button
+                        size="sm"
                         onClick={() => props.onAddProject(device.deviceId, suggestion.path)}
                       >
                         {PROJECT_UI.addAsProject}
-                      </button>
-                      <button
-                        type="button"
-                        className="ib hint-x"
-                        title={PROJECT_UI.dismissSuggestion}
-                        aria-label={PROJECT_UI.dismissSuggestion}
+                      </Button>
+                      <IconButton
+                        label={PROJECT_UI.dismissSuggestion}
+                        className="hint-x"
                         onClick={() => props.onDismissSuggestion(device.deviceId, suggestion.path)}
                       >
                         <Icon name="x" />
-                      </button>
+                      </IconButton>
                     </div>
                   ))}
                   {loose.length > 0 ? (
@@ -738,68 +521,70 @@ export function Sidebar(props: SidebarProps): ReactNode {
         ) : null}
       </div>
       <div className="sfoot">
-        <button type="button" className="btn" onClick={props.onAddDevice} disabled={!props.canWrite}>
+        <Button onClick={props.onAddDevice} disabled={!props.canWrite}>
           <Icon name="plus" />
           添加设备
-        </button>
-        <button
-          type="button"
-          className={`ib${props.active?.type === 'agent-config' ? ' on' : ''}`}
+        </Button>
+        <IconButton
+          label={AGENT_SIDEBAR_LABEL}
+          active={props.active?.type === 'agent-config'}
           style={{ width: 30, height: 30 }}
-          title={AGENT_SIDEBAR_LABEL}
-          aria-label={AGENT_SIDEBAR_LABEL}
           aria-current={props.active?.type === 'agent-config' ? 'page' : undefined}
           onClick={props.onAgentConfig}
         >
           <Icon name="agent" />
-        </button>
-        <button
-          type="button"
-          className="ib"
-          style={{ width: 30, height: 30 }}
+        </IconButton>
+        <IconButton
+          label="设置"
           title={`设置（${MOD},）`}
-          aria-label="设置"
+          style={{ width: 30, height: 30 }}
           onClick={props.onSettings}
         >
           <Icon name="gear" />
-        </button>
+        </IconButton>
       </div>
-      {createMenu === null ? null : (
-        <div
-          ref={createMenuRef}
-          className="menu cmenu prj-new-menu"
-          role="menu"
-          aria-label={CHAT_UI.newChat}
-          style={{ top: createMenu.top, left: createMenu.left }}
-        >
-          <div className="mg">{CHAT_UI.newChatInProject(createMenu.projectName)}</div>
-          {deviceCapAvailable(createMenu.device, 'chat') ? (
-            pickerEngines(createMenu.device).map(engine => (
-              <EnginePickerButton
-                key={engine}
-                engine={engine}
-                device={createMenu.device}
-                ready={
-                  props.canWrite &&
-                  props.connection === 'open' &&
-                  createMenu.device.status === 'online'
-                }
-                creating={null}
-                inMenu
-                disabledByCap={false}
-                onCreate={selectedEngine => {
-                  const targetKey = createMenu.key
-                  setCreateMenu(null)
-                  setProjectExpanded(targetKey, true)
-                  props.onCreateProjectChat?.(targetKey, selectedEngine)
-                }}
-              />
-            ))
-          ) : (
-            <div className="mg muted">{CHAT_UI.oldDeviceTitle}</div>
-          )}
-        </div>
-      )}
+      <FloatingMenu
+        open={createMenu !== null}
+        anchor={createMenu?.anchor ?? null}
+        anchorEl={createMenu?.anchorEl ?? null}
+        placement="bottom-start"
+        width={224}
+        estimatedHeight={220}
+        label={CHAT_UI.newChat}
+        className="cmenu prj-new-menu"
+        onClose={() => setCreateMenu(null)}
+      >
+        {createMenu === null ? null : (
+          <>
+            <div className="mg">{CHAT_UI.newChatInProject(createMenu.projectName)}</div>
+            {deviceCapAvailable(createMenu.device, 'chat') ? (
+              pickerEngines(createMenu.device).map(engine => (
+                <EnginePickerButton
+                  key={engine}
+                  engine={engine}
+                  device={createMenu.device}
+                  ready={
+                    props.canWrite &&
+                    props.connection === 'open' &&
+                    createMenu.device.status === 'online'
+                  }
+                  creating={null}
+                  inMenu
+                  disabledByCap={false}
+                  onCreate={selectedEngine => {
+                    const targetKey = createMenu.key
+                    setCreateMenu(null)
+                    setProjectExpanded(targetKey, true)
+                    props.onCreateProjectChat?.(targetKey, selectedEngine)
+                  }}
+                />
+              ))
+            ) : (
+              <div className="mg muted">{CHAT_UI.oldDeviceTitle}</div>
+            )}
+          </>
+        )}
+      </FloatingMenu>
     </aside>
   )
 }

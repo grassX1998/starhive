@@ -1,0 +1,2 @@
+/* 显式声明全局 CSS 级联层顺序：第三方样式优先级最低，页面语义层严格递增。 */
+@layer vendor, reset, tokens, primitives, layout, features, overrides;

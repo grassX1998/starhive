@@ -4,9 +4,9 @@ import { Terminal } from '@xterm/xterm'
 import { useEffect, useRef, type ReactNode } from 'react'
 
 import type { UiConnection } from '../conn/UiConnection'
-import { useResolvedScheme } from '../hooks/useScheme'
+import { useActiveTheme } from '../hooks/useScheme'
 import type { TerminalTab } from '../state/appState'
-import { terminalThemeFor } from './terminalTheme'
+import { xtermThemeFor } from './terminalTheme'
 
 export interface TerminalViewProps {
   tab: TerminalTab
@@ -28,9 +28,9 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
   statusRef.current = tab.status
   const activeRef = useRef(active)
   activeRef.current = active
-  const scheme = useResolvedScheme()
-  const schemeRef = useRef(scheme)
-  schemeRef.current = scheme
+  const activeTheme = useActiveTheme()
+  const activeThemeRef = useRef(activeTheme)
+  activeThemeRef.current = activeTheme
 
   useEffect(() => {
     const host = hostRef.current
@@ -41,7 +41,7 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
       lineHeight: 1.2,
       cursorBlink: true,
       scrollback: 5000,
-      theme: terminalThemeFor(schemeRef.current),
+      theme: xtermThemeFor(activeThemeRef.current),
       // 浅色档下 TUI 常输出浅灰/浅黄，尽量把 16 色拉到可读对比度。
       minimumContrastRatio: 4.5,
       allowProposedApi: true,
@@ -135,9 +135,9 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
     const terminal = terminalRef.current
     // 测试替身可能没有 options；真实 xterm 上始终存在。
     if (terminal !== null && terminal.options !== undefined) {
-      terminal.options.theme = terminalThemeFor(scheme)
+      terminal.options.theme = xtermThemeFor(activeTheme)
     }
-  }, [scheme])
+  }, [activeTheme])
 
   // 可见时才按容器尺寸 fit；不在这里抢焦点。
   useEffect(() => {

@@ -1,0 +1,78 @@
+export type FloatingPlacement = 'bottom-start' | 'bottom-end' | 'top-start' | 'top-end'
+
+export interface FloatingRectAnchor {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+export interface FloatingPointAnchor {
+  x: number
+  y: number
+}
+
+export type FloatingAnchor = FloatingRectAnchor | FloatingPointAnchor
+
+export interface ComputeFloatingPositionInput {
+  anchor: FloatingAnchor
+  menuSize: { width: number; height: number }
+  viewport: { width: number; height: number }
+  placement?: FloatingPlacement
+  gap?: number
+  margin?: number
+}
+
+export interface FloatingPositionResult {
+  left: number
+  top: number
+  placement: FloatingPlacement
+}
+
+function normalizeAnchor(anchor: FloatingAnchor): FloatingRectAnchor {
+  if ('x' in anchor) {
+    return {
+      left: anchor.x,
+      top: anchor.y,
+      right: anchor.x,
+      bottom: anchor.y,
+    }
+  }
+  return anchor
+}
+
+/**
+ * 纯视口边界钳制与自动上下翻转定位：
+ * - 当首选方向空间不足且对侧可用空间更大时自动翻转（`bottom-* ↔ top-*`）；
+ * - 最后按 `[margin, viewport - size - margin]` 安全钳制，防止被窗口边缘裁切。
+ */
+export function computeFloatingPosition(
+  input: ComputeFloatingPositionInput,
+): FloatingPositionResult {
+  const { anchor, menuSize, viewport, placement = 'bottom-start', gap = 4, margin = 8 } = input
+  const rect = normalizeAnchor(anchor)
+
+  const [vertical, horizontal] = placement.split('-') as ['bottom' | 'top', 'start' | 'end']
+  const spaceBelow = viewport.height - margin - (rect.bottom + gap)
+  const spaceAbove = rect.top - gap - margin
+
+  let resolvedVertical = vertical
+  if (vertical === 'bottom' && spaceBelow < menuSize.height && spaceAbove > spaceBelow) {
+    resolvedVertical = 'top'
+  } else if (vertical === 'top' && spaceAbove < menuSize.height && spaceBelow > spaceAbove) {
+    resolvedVertical = 'bottom'
+  }
+
+  const rawTop =
+    resolvedVertical === 'bottom' ? rect.bottom + gap : rect.top - gap - menuSize.height
+  const rawLeft = horizontal === 'end' ? rect.right - menuSize.width : rect.left
+
+  const maxLeft = Math.max(margin, viewport.width - margin - menuSize.width)
+  const maxTop = Math.max(margin, viewport.height - margin - menuSize.height)
+
+  return {
+    left: Math.round(Math.max(margin, Math.min(rawLeft, maxLeft))),
+    top: Math.round(Math.max(margin, Math.min(rawTop, maxTop))),
+    placement: `${resolvedVertical}-${horizontal}`,
+  }
+}

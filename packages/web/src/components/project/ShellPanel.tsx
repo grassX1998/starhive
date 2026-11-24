@@ -6,8 +6,8 @@ import {
   SHELL_UI,
   sessionDisplayName,
 } from '../../copy'
-import { useDismissable } from '../../hooks/useDismissable'
 import { Icon } from '../../icons'
+import { FloatingMenu, type FloatingRectAnchor } from '../../layout'
 import type { TabStatus } from '../../state/appState'
 import { terminalKey } from '../../state/terminalKey'
 import {
@@ -71,8 +71,8 @@ export interface ShellPanelProps {
  */
 export function ShellPanel(props: ShellPanelProps): ReactNode {
   const { sessions, shellPrefs, runtime, connection } = props
-  const [moreOpen, setMoreOpen] = useState(false)
-  const moreRef = useRef<HTMLDivElement>(null)
+  const [moreAnchor, setMoreAnchor] = useState<FloatingRectAnchor | null>(null)
+  const moreBtnRef = useRef<HTMLButtonElement>(null)
 
   const { visible, active } = visibleShells(sessions, shellPrefs)
   const hidden = sessions.filter(
@@ -80,8 +80,7 @@ export function ShellPanel(props: ShellPanelProps): ReactNode {
   )
   const collapsed = props.layout.shellCollapsed
   const deviceOnline = props.device?.status === 'online'
-
-  useDismissable(moreOpen, moreRef, () => setMoreOpen(false))
+  const moreOpen = moreAnchor !== null && hidden.length > 0
 
   const activate = (session: SessionInfo): void => {
     props.onPatch({
@@ -179,38 +178,59 @@ export function ShellPanel(props: ShellPanelProps): ReactNode {
         </button>
       </div>
       {hidden.length > 0 ? (
-        <div className="shell-more" ref={moreRef}>
+        <div className="shell-more">
           <button
+            ref={moreBtnRef}
             type="button"
             className="btn sm more"
             aria-expanded={moreOpen}
             title={SHELL_UI.moreTitle}
-            onClick={() => setMoreOpen(open => !open)}
+            onClick={event => {
+              if (moreOpen) {
+                setMoreAnchor(null)
+                return
+              }
+              const rect = event.currentTarget.getBoundingClientRect()
+              setMoreAnchor({
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+              })
+            }}
           >
             {SHELL_UI.more(hidden.length)}
           </button>
-          {moreOpen ? (
-            <div className="shell-menu" role="menu" aria-label={SHELL_UI.moreTitle}>
-              {hidden.map(session => {
-                const label = labelOf(session)
-                return (
-                  <button
-                    key={`${session.name}\u0000${session.createdAt}`}
-                    type="button"
-                    role="menuitem"
-                    className="mi"
-                    onClick={() => {
-                      setMoreOpen(false)
-                      restore(session)
-                    }}
-                  >
-                    <Icon name={session.kind} />
-                    {SHELL_UI.reopen(label)}
-                  </button>
-                )
-              })}
-            </div>
-          ) : null}
+          <FloatingMenu
+            open={moreOpen}
+            anchor={moreAnchor}
+            anchorEl={moreBtnRef.current}
+            placement="top-start"
+            label={SHELL_UI.moreTitle}
+            className="shell-menu"
+            estimatedWidth={180}
+            estimatedHeight={Math.min(320, hidden.length * 26 + 12)}
+            onClose={() => setMoreAnchor(null)}
+          >
+            {hidden.map(session => {
+              const label = labelOf(session)
+              return (
+                <button
+                  key={`${session.name}\u0000${session.createdAt}`}
+                  type="button"
+                  role="menuitem"
+                  className="mi"
+                  onClick={() => {
+                    setMoreAnchor(null)
+                    restore(session)
+                  }}
+                >
+                  <Icon name={session.kind} />
+                  {SHELL_UI.reopen(label)}
+                </button>
+              )
+            })}
+          </FloatingMenu>
         </div>
       ) : null}
       <span className="grow" />

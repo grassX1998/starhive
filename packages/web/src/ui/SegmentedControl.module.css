@@ -1,0 +1,52 @@
+@layer primitives {
+  .chipsGroup {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .segmentedGroup {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex: none;
+  }
+
+  .segButton {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: 7px;
+    background: transparent;
+    color: var(--muted);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .segButtonSm {
+    height: 22px;
+    padding: 0 7px;
+    font-size: 11px;
+    border-radius: 6px;
+  }
+
+  .segButton:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .segButton:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .segSelected {
+    background: var(--sel);
+    color: var(--text);
+    border-color: var(--line-strong);
+  }
+}

@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import type { ChatEngine } from '@starhive/protocol'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
+import { ScrollPane } from '../../layout'
 import type { ChatItem } from '../../state/chatStore'
+import { EmptyState, Notice, Spinner } from '../../ui'
 import { CHILD_LIVE_REFRESH_MS, loadChildItems } from '../chat/chatCache'
 import { MessageList } from '../chat/MessageList'
 
@@ -25,8 +27,6 @@ export interface ChildSessionViewerProps {
   loadImage?: (path: string, mimeType: string) => Promise<string>
 }
 
-const STICKY_BOTTOM_THRESHOLD_PX = 48
-
 /** 右侧展示区的只读子会话查看器：不占用主对话列，宽屏完整阅读子代理输入与结论。 */
 export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
   const { connection, connectionOpen, deviceId, chatId, childRef, engine, running, refreshSeq } =
@@ -34,9 +34,6 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
   const [items, setItems] = useState<readonly ChatItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
-  const [showJumpBottom, setShowJumpBottom] = useState(false)
-  const scrollRef = useRef<HTMLDivElement>(null)
-  const pinnedRef = useRef(false)
   const wasRunningRef = useRef(false)
   const sessionKey = `${deviceId}:${chatId}:${childRef}`
   const prevKeyRef = useRef(sessionKey)
@@ -78,9 +75,7 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
     const keyChanged = prevKeyRef.current !== sessionKey
     if (keyChanged) {
       prevKeyRef.current = sessionKey
-      pinnedRef.current = running
       setItems([])
-      setShowJumpBottom(false)
     }
     if (connection === null || !connectionOpen) {
       setLoading(false)
@@ -107,7 +102,7 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
     return () => {
       active = false
     }
-  }, [chatId, childRef, connection, connectionOpen, deviceId, refreshSeq, running, sessionKey])
+  }, [chatId, childRef, connection, connectionOpen, deviceId, refreshSeq, sessionKey])
 
   // 子代理运行中每 3 秒增量刷新；刚结束时再补拉一次最终结论。
   useEffect(() => {
@@ -138,77 +133,44 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
     }
   }, [connection, connectionOpen, fetchHistory, running])
 
-  const lastText = items[items.length - 1]
-  const signature = `${sessionKey}:${items.length}:${lastText !== undefined && 'text' in lastText ? lastText.text.length : 0}`
-
-  useLayoutEffect(() => {
-    const node = scrollRef.current
-    if (node === null) return
-    if (pinnedRef.current) {
-      node.scrollTop = node.scrollHeight
-    } else {
-      const distance = node.scrollHeight - node.scrollTop - node.clientHeight
-      setShowJumpBottom(distance > STICKY_BOTTOM_THRESHOLD_PX && node.scrollHeight > node.clientHeight + 120)
-    }
-  }, [signature])
-
-  const handleScroll = useCallback((): void => {
-    const node = scrollRef.current
-    if (node === null) return
-    const distance = node.scrollHeight - node.scrollTop - node.clientHeight
-    const nearBottom = distance <= STICKY_BOTTOM_THRESHOLD_PX
-    pinnedRef.current = nearBottom
-    setShowJumpBottom(!nearBottom && node.scrollHeight > node.clientHeight + 120)
-  }, [])
-
-  const jumpToBottom = useCallback((): void => {
-    const node = scrollRef.current
-    pinnedRef.current = true
-    setShowJumpBottom(false)
-    if (node !== null) node.scrollTop = node.scrollHeight
-  }, [])
+  const lastItem = items[items.length - 1]
+  const signature = `${sessionKey}:${items.length}:${lastItem !== undefined && 'text' in lastItem ? lastItem.text.length : 0}`
 
   return (
-    <div className="ed-child-view">
-      <div className="ed-child-scroll" ref={scrollRef} onScroll={handleScroll}>
-        <div className="ed-child-body">
-          {loading ? (
-            <div className="cthinking" role="status">
-              <span className="spin" aria-hidden="true" />
-              {CHAT_UI.childLoading}
-            </div>
-          ) : error ? (
-            <div className="cnotice error" role="status">
-              {CHAT_UI.childFailed}
-            </div>
-          ) : items.length === 0 ? (
-            <div className="ed-placeholder">
-              <Icon name="agent" />
-              <p>{CHAT_UI.childEmpty}</p>
-            </div>
-          ) : (
-            <MessageList
-              items={items}
-              engine={engine}
-              onOpenDiff={props.onOpenDiff}
-              {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
-              loadImage={props.loadImage}
-              v3
-            />
-          )}
+    <ScrollPane
+      focusable
+      ariaLabel="子会话记录"
+      className="ed-child-view"
+      scrollerClassName="ed-child-scroll"
+      contentClassName="ed-child-body"
+      stickyBottom={{
+        key: sessionKey,
+        initialPinned: running,
+        signature,
+        jumpLabel: CHAT_UI.jumpToBottom,
+        jumpIcon: <Icon name="chev" className="chev dn" />,
+      }}
+    >
+      {loading ? (
+        <div className="cthinking">
+          <Spinner size="sm" label={CHAT_UI.childLoading} />
         </div>
-      </div>
-      {showJumpBottom ? (
-        <button
-          type="button"
-          className="btn sm cscroll-bottom"
-          aria-label={CHAT_UI.jumpToBottom}
-          onClick={jumpToBottom}
-        >
-          <Icon name="chev" className="chev dn" />
-          {CHAT_UI.jumpToBottom}
-        </button>
-      ) : null}
-    </div>
+      ) : error ? (
+        <Notice tone="err" role="status">
+          {CHAT_UI.childFailed}
+        </Notice>
+      ) : items.length === 0 ? (
+        <EmptyState icon="agent" description={CHAT_UI.childEmpty} />
+      ) : (
+        <MessageList
+          items={items}
+          engine={engine}
+          onOpenDiff={props.onOpenDiff}
+          {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
+          loadImage={props.loadImage}
+          v3
+        />
+      )}
+    </ScrollPane>
   )
 }
