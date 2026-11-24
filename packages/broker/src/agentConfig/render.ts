@@ -654,6 +654,21 @@ function renderOpencodeMcp(
 
 const OMO_SLIM_BUILTIN_ROLES = new Set(['oracle', 'explorer', 'designer', 'fixer', 'observer'])
 
+/**
+ * 合成单个 OpenCode / oh-my-opencode-slim agent 的 permission 映射。
+ * 规则按对象键顺序求值、后者优先：auto 模式下先写 `"*": "allow"` 压住默认 ask（如 external_directory），
+ * 再写显式拒绝项（如 `edit: "deny"`），确保明确禁止的权限不受影响。
+ */
+function buildOpencodePermission(
+  autoPermission: boolean,
+  editDeny?: boolean,
+): Record<string, 'allow' | 'deny'> | undefined {
+  const permission: Record<string, 'allow' | 'deny'> = {}
+  if (autoPermission) permission['*'] = 'allow'
+  if (editDeny === true) permission.edit = 'deny'
+  return Object.keys(permission).length > 0 ? permission : undefined
+}
+
 function qualifyOpencodeModel(model: string, providerId: string | undefined): string {
   if (providerId === undefined || model.startsWith(`${providerId}/`)) return model
   return `${providerId}/${model}`
@@ -683,6 +698,10 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
   const dcp = opencodeCfg?.dcp
   const omoSlimEnabled = omoSlim?.enabled === true
   const dcpEnabled = dcp?.enabled === true
+  const autoPermission = (opencodeCfg?.permissionMode ?? 'auto') === 'auto'
+  if (autoPermission) {
+    json.permission = { '*': 'allow' }
+  }
 
   const enabledAgents = config.agents.filter(agent => agent.engines.opencode.enabled)
   const agentNames = uniqueSafeNames(enabledAgents.map(agent => agent.name))
@@ -799,6 +818,7 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
     // 启用 oh-my-opencode-slim 时，由单一事实源 agents[] 自动合成 oh-my-opencode-slim.json，
     // 不再重复写原生 agents/*.md 与 opencode.json#agent，避免重复注册冲突。
     const presetName = providerId ?? 'default'
+    const orchestratorPermission = buildOpencodePermission(autoPermission)
     const presetAgents: Record<string, unknown> = {
       orchestrator: {
         ...(opencodeModel !== undefined
@@ -806,6 +826,7 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
           : {}),
         skills: ['*'],
         mcps: omoSlim.orchestratorMcps ?? ['*', '!context7'],
+        ...(orchestratorPermission !== undefined ? { permission: orchestratorPermission } : {}),
       },
     }
     const customAgents: Record<string, unknown> = {}
@@ -815,6 +836,7 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
       const qualifiedModel =
         rawModel !== undefined ? qualifyOpencodeModel(rawModel, providerId) : undefined
       const override = omoSlim.agentOverrides?.[name] ?? omoSlim.agentOverrides?.[agent.id]
+      const permission = buildOpencodePermission(autoPermission, override?.editDeny)
       const prompt = textOf(agent.prompt, blobs)
       if (OMO_SLIM_BUILTIN_ROLES.has(name)) {
         presetAgents[name] = {
@@ -823,7 +845,7 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
           prompt,
           skills: override?.skills ?? [],
           mcps: override?.mcps ?? [],
-          ...(override?.editDeny === true ? { permission: { edit: 'deny' } } : {}),
+          ...(permission !== undefined ? { permission } : {}),
         }
       } else {
         customAgents[name] = {
@@ -833,10 +855,29 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
           orchestratorPrompt: override?.orchestratorPrompt ?? `@${name}\n${agent.description}`,
           skills: override?.skills ?? [],
           mcps: override?.mcps ?? [],
-          ...(override?.editDeny === true ? { permission: { edit: 'deny' } } : {}),
+          ...(permission !== undefined ? { permission } : {}),
         }
       }
     })
+    // 未在 agents[] 中显式定制、但未停用的内置角色，也需写入 permission 覆盖插件默认的 external_directory: ask。
+    const disabledAgents = new Set(omoSlim.disabledAgents ?? [])
+    for (const role of OMO_SLIM_BUILTIN_ROLES) {
+      if (disabledAgents.has(role) || role in presetAgents) continue
+      const override = omoSlim.agentOverrides?.[role]
+      const permission = buildOpencodePermission(autoPermission, override?.editDeny)
+      if (
+        permission === undefined &&
+        override?.skills === undefined &&
+        override?.mcps === undefined
+      ) {
+        continue
+      }
+      presetAgents[role] = {
+        ...(override?.skills !== undefined ? { skills: override.skills } : {}),
+        ...(override?.mcps !== undefined ? { mcps: override.mcps } : {}),
+        ...(permission !== undefined ? { permission } : {}),
+      }
+    }
     const omoJson: Record<string, unknown> = {
       preset: presetName,
       autoUpdate: false,
@@ -865,7 +906,11 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
     const agents: Record<string, unknown> = {}
     enabledAgents.forEach((agent, index) => {
       const name = agentNames[index] ?? safeName(agent.name)
-      agents[name] = { description: agent.description, mode: 'subagent' }
+      agents[name] = {
+        description: agent.description,
+        mode: 'subagent',
+        ...(autoPermission ? { permission: { '*': 'allow' } } : {}),
+      }
       files.push({
         path: `agents/${name}.md`,
         data: Buffer.from(

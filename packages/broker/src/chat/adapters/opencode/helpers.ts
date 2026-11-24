@@ -488,6 +488,51 @@ export function isSubagentTool(name: string): boolean {
   return lower === 'subagent' || lower === 'task'
 }
 
+const BACKGROUND_SUBAGENT_LAUNCH_RE =
+  /^\s*The subagent is working in the background \(sessionID:\s*([^\s)]+)\)/i
+const SUBAGENT_TAG_SESSION_RE = /<subagent\b[^>]*\bsessionID=["']([^"']+)["']/i
+const TASK_TAG_ID_RE = /<task\b[^>]*\bid=["']([^"']+)["']/i
+const SUBAGENT_FAILURE_SESSION_RE = /^\s*Subagent (?:failed|cancelled) \(sessionID:\s*([^\s)]+)\)/i
+const RUNNING_SUBAGENT_TAG_RE = /<(?:subagent|task)\b[^>]*\bstate=["']running["']/i
+
+/** 从 subagent/task 工具输出中兜底提取子会话 ID（metadata 缺失 sessionID 时使用）。 */
+export function extractSubagentSessionFromOutput(output: string | undefined): string | undefined {
+  if (output === undefined || output.length === 0) return undefined
+  return (
+    BACKGROUND_SUBAGENT_LAUNCH_RE.exec(output)?.[1] ??
+    SUBAGENT_TAG_SESSION_RE.exec(output)?.[1] ??
+    TASK_TAG_ID_RE.exec(output)?.[1] ??
+    SUBAGENT_FAILURE_SESSION_RE.exec(output)?.[1]
+  )
+}
+
+/**
+ * 判断 subagent/task 的 `session.tool.success` 是否属于「后台异步启动（尚未完成）」：
+ * OpenCode 2.4+ 中 subagent 默认后台执行，启动工具会立即返回 `metadata.status === 'running'`
+ * 及「The subagent is working in the background (sessionID: ...)」，真正的完成要跟踪子会话生命周期。
+ */
+export function isBackgroundSubagentLaunch(metadata: unknown, output: string | undefined): boolean {
+  if (isRecord(metadata)) {
+    const status = stringField(metadata.status)?.toLowerCase()
+    if (status === 'running') return true
+    if (
+      status === 'completed' ||
+      status === 'succeeded' ||
+      status === 'error' ||
+      status === 'failed' ||
+      status === 'cancelled'
+    ) {
+      return false
+    }
+    if (metadata.background === true) return true
+  }
+  if (output !== undefined && output.length > 0) {
+    if (BACKGROUND_SUBAGENT_LAUNCH_RE.test(output)) return true
+    if (RUNNING_SUBAGENT_TAG_RE.test(output)) return true
+  }
+  return false
+}
+
 export function mapFormQuestions(form: Record<string, unknown>): FormMapping {
   const fields = Array.isArray(form.fields) ? form.fields : []
   if (fields.length === 0) return { unsupported: '表单没有可回答的问题' }

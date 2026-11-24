@@ -302,6 +302,9 @@ class AgyEngineAdapter implements EngineAdapter {
       if (this.active === turn) this.active = null
       throw error
     }
+    if (payload.delivery !== undefined && payload.clientMessageId !== undefined) {
+      this.queue.push({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
+    }
     this.queue.push({ type: 'turn_started', turnId })
     finished.then(
       result => this.finishTurn(turn, result, undefined),

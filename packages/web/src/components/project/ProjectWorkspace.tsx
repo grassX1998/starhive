@@ -125,9 +125,6 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
     const treeCollapsed = narrow ? false : layout.treeCollapsed || autoTree
     const chatCollapsed = narrow ? false : layout.chatCollapsed || autoChat
 
-    const shellSessions = sessions.filter(session => session.kind === 'shell')
-    const chatTerminalSessions = sessions.filter(session => session.kind !== 'shell')
-
     const shellPrefs: ShellVisibilityPrefs = {
       hiddenShells: workspace.hiddenShells,
       activeShell: workspace.activeShell,
@@ -135,8 +132,8 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
 
     const areaRef = useRef<EditorWorkspaceHandle>(null)
     const chatRef = useRef<ChatColumnHandle>(null)
-    const latest = useRef({ props, layout, shellSessions, shellPrefs })
-    latest.current = { props, layout, shellSessions, shellPrefs }
+    const latest = useRef({ props, layout, sessions, shellPrefs })
+    latest.current = { props, layout, sessions, shellPrefs }
 
     useImperativeHandle(
       ref,
@@ -162,10 +159,10 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
         },
         hideActiveShell: () => {
           const current = latest.current
-          const { active } = visibleShells(current.shellSessions, current.shellPrefs)
+          const { active } = visibleShells(current.sessions, current.shellPrefs)
           if (active === undefined) return
           current.props.onPatch(
-            hideShellPatch(current.shellSessions, current.shellPrefs, active, active),
+            hideShellPatch(current.sessions, current.shellPrefs, active, active),
           )
         },
         requestCloseActive: () => areaRef.current?.requestCloseActive(),
@@ -231,7 +228,6 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
             ref={chatRef}
             deviceId={props.deviceId}
             projectPath={props.path}
-            projectName={props.name}
             device={device}
             projects={props.projects}
             width={chatWidth}
@@ -239,13 +235,7 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
             sidebarVisible={props.sidebarVisible}
             connection={props.connection}
             connectionOpen={props.connectionOpen}
-            canWrite={props.canWrite}
             activeChatId={workspace.activeChatId}
-            activeChatTerminal={workspace.activeChatTerminal}
-            terminalSessions={chatTerminalSessions}
-            labels={props.labels}
-            runtime={runtime}
-            chatVisible={props.active && !chatCollapsed && (!narrow || mobile === 'chat')}
             onPatch={props.onPatch}
             onShowSidebar={props.onShowSidebar}
             onNotice={props.onToast}
@@ -263,9 +253,6 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
             onOpenEngineSettings={props.onOpenEngineSettings}
             onOpenUpdates={props.onOpenUpdates}
             onDeviceUpdate={props.onDeviceUpdate}
-            onCreateTerminal={kind => props.onCreateShell(kind)}
-            onReconnectTerminal={props.onReconnect}
-            onTerminalMenu={props.onShellMenu}
             requestAttachment={() => areaRef.current?.getAttachment() ?? null}
             listMentionFiles={() => areaRef.current?.listFiles() ?? []}
             onAgentRuntime={snapshot => {
@@ -385,7 +372,7 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
               connection={props.connection}
               connectionOpen={props.connectionOpen}
               canWrite={props.canWrite}
-              sessions={shellSessions}
+              sessions={sessions}
               labels={props.labels}
               layout={layout}
               shellPrefs={shellPrefs}

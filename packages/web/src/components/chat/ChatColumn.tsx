@@ -4,8 +4,6 @@ import type {
   ChatSummary,
   DeviceSummary,
   Project,
-  SessionInfo,
-  SessionKind,
 } from '@starhive/protocol'
 import {
   forwardRef,
@@ -14,18 +12,13 @@ import {
   useImperativeHandle,
   useRef,
   useState,
-  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react'
 
 import type { ConnectionEvent, UiConnection } from '../../conn/UiConnection'
-import { CHAT_COLUMN_UI, CHAT_UI, KIND_LABEL, deviceCapAvailable, sessionDisplayName } from '../../copy'
+import { CHAT_COLUMN_UI, CHAT_UI, KIND_LABEL, deviceCapAvailable } from '../../copy'
 import { Icon } from '../../icons'
-import { TerminalHost } from '../project/TerminalHost'
-import { TerminalStatusStrip } from '../project/TerminalStatusStrip'
-import { terminalTabFor, type TerminalRuntime } from '../project/terminalTab'
-import { projectForCwd, type ShellIdentity } from '../../state/projects'
-import { terminalKey } from '../../state/terminalKey'
+import { projectForCwd } from '../../state/projects'
 import { keyForProject, type WorkspacePatch } from '../../state/workspaceState'
 import type { CatalogSheetKind } from './CatalogSheet'
 import {
@@ -40,7 +33,6 @@ import {
   engineState,
   modesForEngine,
   readLastEngine,
-  sameShellIdentity,
   writeChatSeenSeq,
   writeLastEngine,
 } from './chatCache'
@@ -67,7 +59,6 @@ export interface ChatColumnHandle {
 export interface ChatColumnProps {
   deviceId: string
   projectPath: string
-  projectName: string
   device: DeviceSummary | undefined
   /** 全部项目列表，用于按 cwd 的最长前缀归属过滤对话。 */
   projects: readonly Project[]
@@ -76,16 +67,7 @@ export interface ChatColumnProps {
   sidebarVisible: boolean
   connection: UiConnection | null
   connectionOpen: boolean
-  canWrite?: boolean
   activeChatId: string | null
-  /** 对话列中当前激活的终端模式会话。 */
-  activeChatTerminal?: ShellIdentity | null
-  /** 归属本项目的终端模式会话（claude / opencode / agy / codex）。 */
-  terminalSessions?: readonly SessionInfo[]
-  labels?: Map<string, string>
-  runtime?: Record<string, TerminalRuntime>
-  /** 对话列当前是否真实可见（非活跃项目/收起/窄屏其他页签为 false）。 */
-  chatVisible?: boolean
   onPatch: (patch: WorkspacePatch) => void
   onShowSidebar: () => void
   onNotice: (message: string) => void
@@ -94,9 +76,6 @@ export interface ChatColumnProps {
   onOpenEngineSettings: () => void
   onOpenUpdates: () => void
   onDeviceUpdate: (deviceId: string, version: string) => void
-  onCreateTerminal?: (kind: SessionKind) => void
-  onReconnectTerminal?: (key: string) => void
-  onTerminalMenu?: (event: ReactMouseEvent, session: SessionInfo) => void
   /** 读取编辑器当前文件/选区（含未保存内容）；没有可引用内容时返回 null。 */
   requestAttachment: () => ChatAttachment | null
   /** 已加载的项目文件路径，用于输入区的 @ 提及补全。 */
@@ -120,7 +99,6 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     const [creating, setCreating] = useState<ChatEngine | null>(null)
     const [sheet, setSheet] = useState<CatalogSheetKind | null>(null)
     const [prefill, setPrefill] = useState<{ seq: number; text: string } | null>(null)
-    const [terminalDismissed, setTerminalDismissed] = useState(false)
     const prefillSeq = useRef(0)
     const listGen = useRef(0)
     const pendingActive = useRef<string | null>(null)
@@ -192,36 +170,14 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       })
     }, [props.connection, props.deviceId, refreshList])
 
-    useEffect(() => {
-      if (props.activeChatTerminal != null) setTerminalDismissed(false)
-    }, [props.activeChatTerminal])
-
-    useEffect(() => {
-      setTerminalDismissed(false)
-    }, [props.deviceId, props.projectPath])
-
     const activeChats = chats.filter(chat => chat.archived !== true)
     const active = activeChats.find(chat => chat.chatId === props.activeChatId)
-    const terminalSessions = props.terminalSessions ?? []
-    const explicitTerminal =
-      props.activeChatTerminal == null
-        ? undefined
-        : terminalSessions.find(session => sameShellIdentity(session, props.activeChatTerminal!))
-    const autoTerminal =
-      explicitTerminal === undefined &&
-      !terminalDismissed &&
-      terminalSessions.length > 0 &&
-      (!chatCapable || (loaded && active === undefined && activeChats.length === 0))
-        ? terminalSessions[0]
-        : undefined
-    const activeTerminal = explicitTerminal ?? autoTerminal
-    const canWriteTerminal = (props.canWrite ?? true) && props.connectionOpen && online
 
     useEffect(() => {
-      if (active !== undefined && activeTerminal === undefined) {
+      if (active !== undefined) {
         writeChatSeenSeq(active.chatId, active.lastSeq)
       }
-    }, [active, activeTerminal])
+    }, [active])
 
     useEffect(() => {
       if (!loaded) return
@@ -242,10 +198,10 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         pendingActive.current = null
         syncedActiveRef.current = null
       }
-      if (props.activeChatId === null && props.activeChatTerminal == null && activeChats.length > 0) {
+      if (props.activeChatId === null && activeChats.length > 0) {
         props.onPatch({ activeChatId: activeChats[0]?.chatId ?? null })
       }
-    }, [loaded, chats, activeChats, props.activeChatId, props.activeChatTerminal, props.onPatch, refreshList])
+    }, [loaded, chats, activeChats, props.activeChatId, props.onPatch, refreshList])
 
     const addAttachment = useCallback(
       (attachment: ChatAttachment) => {
@@ -303,19 +259,13 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           .then(result => {
             writeLastEngine(engine)
             pendingActive.current = result.chatId
-            setTerminalDismissed(true)
-            props.onPatch(
-              props.activeChatTerminal != null
-                ? { activeChatId: result.chatId, activeChatTerminal: null }
-                : { activeChatId: result.chatId },
-            )
+            props.onPatch({ activeChatId: result.chatId })
             void refreshList()
           })
           .catch(() => props.onNotice(CHAT_UI.createFailed))
           .finally(() => setCreating(null))
       },
       [
-        props.activeChatTerminal,
         props.connection,
         props.device,
         props.deviceId,
@@ -333,7 +283,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     if (props.collapsed) {
       return (
         <ChatCollapsedRail
-          engine={activeTerminal?.kind ?? active?.engine ?? lastEngine}
+          engine={active?.engine ?? lastEngine}
           sidebarVisible={props.sidebarVisible}
           pending={pending}
           onShowSidebar={props.onShowSidebar}
@@ -342,48 +292,8 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       )
     }
 
-    const activeTerminalLabel =
-      activeTerminal === undefined
-        ? undefined
-        : props.labels?.get(terminalKey(props.deviceId, activeTerminal.name)) ??
-          props.labels?.get(activeTerminal.name) ??
-          sessionDisplayName(activeTerminal)
-    const activeTerminalTab =
-      activeTerminal === undefined
-        ? undefined
-        : terminalTabFor(
-            props.deviceId,
-            activeTerminal,
-            activeTerminalLabel ?? sessionDisplayName(activeTerminal),
-            props.runtime?.[terminalKey(props.deviceId, activeTerminal.name)],
-            online,
-            props.connectionOpen,
-          )
-
     let body: ReactNode
-    if (activeTerminal !== undefined && activeTerminalTab !== undefined) {
-      body = (
-        <div className="chat-term-body">
-          <TerminalStatusStrip
-            tab={activeTerminalTab}
-            connectionOpen={props.connectionOpen}
-            device={props.device}
-            onReconnect={() => props.onReconnectTerminal?.(activeTerminalTab.key)}
-            onClose={() => {
-              setTerminalDismissed(true)
-              if (props.activeChatTerminal != null) props.onPatch({ activeChatTerminal: null })
-            }}
-          />
-          {props.connection === null ? null : (
-            <TerminalHost
-              tab={activeTerminalTab}
-              connection={props.connection}
-              visible={props.chatVisible ?? true}
-            />
-          )}
-        </div>
-      )
-    } else if (!chatCapable) {
+    if (!chatCapable) {
       body = (
         <ChatOldDeviceEmpty
           deviceId={props.deviceId}
@@ -472,9 +382,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           ready={ready}
           loaded={loaded}
           creating={creating}
-          canWriteTerminal={canWriteTerminal}
           onCreateChat={createChat}
-          onCreateTerminal={props.onCreateTerminal}
           onOpenEngineSettings={props.onOpenEngineSettings}
         />
       )
@@ -485,7 +393,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       current === undefined
         ? CHAT_COLUMN_UI.title
         : titles[current.chatId] ?? current.title ?? KIND_LABEL[current.engine]
-    const showHeader = !props.sidebarVisible || activeTerminal !== undefined
+    const showHeader = !props.sidebarVisible
 
     return (
       <aside
@@ -507,21 +415,9 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                 <Icon name="side" />
               </button>
             )}
-            <div
-              className="csw"
-              data-chat-focus
-              onContextMenu={event => {
-                if (activeTerminal !== undefined) props.onTerminalMenu?.(event, activeTerminal)
-              }}
-            >
-              <Icon name={activeTerminal?.kind ?? current?.engine ?? lastEngine} />
-              {activeTerminal !== undefined ? (
-                <>
-                  <b>{KIND_LABEL[activeTerminal.kind]}</b>
-                  <span className="t">{activeTerminalLabel}</span>
-                  <span className="ckind">{CHAT_UI.terminalModeBadge}</span>
-                </>
-              ) : current === undefined ? (
+            <div className="csw" data-chat-focus>
+              <Icon name={current?.engine ?? lastEngine} />
+              {current === undefined ? (
                 <b>{CHAT_COLUMN_UI.title}</b>
               ) : (
                 <>
@@ -530,18 +426,6 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                 </>
               )}
             </div>
-            {activeTerminal !== undefined ? (
-              <button
-                type="button"
-                className="btn sm ghost"
-                onClick={() => {
-                  setTerminalDismissed(true)
-                  if (props.activeChatTerminal != null) props.onPatch({ activeChatTerminal: null })
-                }}
-              >
-                {CHAT_UI.exitTerminalView}
-              </button>
-            ) : null}
             <button
               type="button"
               className="ib"

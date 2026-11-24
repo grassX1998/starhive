@@ -201,7 +201,7 @@ describe('Sidebar：设备 → 项目', () => {
     expect(props.onActivateProject).toHaveBeenCalledWith(key)
   })
 
-  it('项目下展示第三层 Session（四态图标、快捷键与终端会话），支持按项目折叠与直接切换', () => {
+  it('项目下展示第三层 Session（四态图标与快捷键），不展示终端模式会话，支持按项目折叠与直接切换', () => {
     const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['fs', 'git', 'chat'] })
     const key = projectKey('d-1', '/home/alpha/work/starhive')
     const termSession = makeSession({
@@ -210,8 +210,6 @@ describe('Sidebar：设备 → 项目', () => {
       cwd: '/home/alpha/work/starhive',
     })
     const onActivateProjectChat = vi.fn()
-    const onActivateProjectTerminal = vi.fn()
-    const onCloseProjectTerminal = vi.fn()
     const props = makeProps(device, {
       active: { type: 'project', key },
       groups: [
@@ -234,7 +232,6 @@ describe('Sidebar：设备 → 项目', () => {
         `chat:${key}\u0000c-sub`,
         `chat:${key}\u0000c-wait`,
         `chat:${key}\u0000c-done`,
-        `term:${key}\u0000${termSession.name}\u0000${termSession.createdAt}`,
       ],
       projectChats: {
         [key]: [
@@ -294,8 +291,6 @@ describe('Sidebar：设备 → 项目', () => {
         [key]: createWorkspaceState({ activeChatId: 'c-run' }),
       },
       onActivateProjectChat,
-      onActivateProjectTerminal,
-      onCloseProjectTerminal,
     })
 
     render(<Sidebar {...props} />)
@@ -307,15 +302,13 @@ describe('Sidebar：设备 → 项目', () => {
     expect(screen.getByLabelText('2 个子 Agent · 1 个后台任务运行中')).toBeInTheDocument()
     expect(screen.getByLabelText('等待确认或回答问题')).toBeInTheDocument()
     expect(screen.getByLabelText('已完成')).toBeInTheDocument()
-    expect(screen.getByText('终端')).toBeInTheDocument()
+    expect(screen.queryByText('claude-term-1')).toBeNull()
 
-    // 快捷键标在 Session 行上，按顺序 1..5。
+    // 快捷键标在 Session 行上，按顺序 1..4。
     const runRow = screen.getByText('正在工作的会话').closest('.row') as HTMLElement
     const subRow = screen.getByText('子代理运行中会话').closest('.row') as HTMLElement
-    const termRow = screen.getByText('终端').closest('.row') as HTMLElement
     expect(runRow.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)1$/)
     expect(subRow.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)2$/)
-    expect(termRow.querySelector('kbd.alt-num')).toHaveTextContent(/^(⌥|Alt\+)5$/)
 
     // 点击某个图形会话直接切到对应项目+会话。
     fireEvent.click(screen.getByText('待人工确认会话'))
@@ -325,14 +318,6 @@ describe('Sidebar：设备 → 项目', () => {
     fireEvent.click(screen.getByRole('button', { name: '折叠 starhive 会话' }))
     expect(screen.queryByText('正在工作的会话')).toBeNull()
     expect(screen.getByLabelText('有对话等待你的确认')).toBeInTheDocument()
-
-    // 再次展开并点击终端会话，以及关闭终端会话按钮。
-    fireEvent.click(screen.getByRole('button', { name: '展开 starhive 会话' }))
-    fireEvent.click(screen.getByText('终端').closest('.row') as HTMLElement)
-    expect(onActivateProjectTerminal).toHaveBeenCalledWith(key, termSession)
-
-    fireEvent.click(screen.getByRole('button', { name: /结束当前终端会话/ }))
-    expect(onCloseProjectTerminal).toHaveBeenCalledWith(key, termSession)
   })
 
   it('打开其他项目不自动折叠已展开项目，且支持项目加号新建与会话行归档', () => {
@@ -401,8 +386,9 @@ describe('Sidebar：设备 → 项目', () => {
     expect(screen.getByText('会话一')).toBeInTheDocument()
     expect(screen.getByText('会话二')).toBeInTheDocument()
 
-    // 项目行加号打开引擎菜单并创建会话。
+    // 项目行加号打开引擎菜单并创建会话（不包含终端模式菜单项）。
     fireEvent.click(screen.getByRole('button', { name: '在 starhive 中新建对话' }))
+    expect(screen.queryByText(/终端模式/)).toBeNull()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Antigravity' }))
     expect(onCreateProjectChat).toHaveBeenCalledWith(k1, 'agy')
 

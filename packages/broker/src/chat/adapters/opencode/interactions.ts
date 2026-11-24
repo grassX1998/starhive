@@ -45,9 +45,14 @@ export interface OpencodeInteractionContext {
   emit: (event: AdapterEvent) => void
 }
 
+interface PendingApproval {
+  sessionID: string
+  choice: PermissionChoice
+}
+
 /** 权限审批、问题卡（form）与排队项（inbox）的统一状态管理器。 */
 export class OpencodeInteractionManager {
-  private readonly pendingApprovals = new Map<string, PermissionChoice>()
+  private readonly pendingApprovals = new Map<string, PendingApproval>()
   private readonly answeredRefs = new Set<string>()
   /** 「本对话都允许」的规则只存在 adapter 内存里；绝不回原生 `always`（会写进项目）。 */
   private readonly sessionRules = new Set<string>()
@@ -64,6 +69,8 @@ export class OpencodeInteractionManager {
   constructor(private readonly ctx: OpencodeInteractionContext) {}
 
   clear(): void {
+    this.pendingApprovals.clear()
+    this.answeredRefs.clear()
     this.pendingForms.clear()
     this.answeredForms.clear()
     this.queueItems.clear()
@@ -77,44 +84,55 @@ export class OpencodeInteractionManager {
   // -------------------------------------------------------------------------
 
   async answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void> {
-    const sessionId = this.ctx.getSessionId()
-    if (sessionId === null) throw new Error('opencode session is not started')
+    const rootSessionId = this.ctx.getSessionId()
+    if (rootSessionId === null) throw new Error('opencode session is not started')
     // 原生的 `always` 会持久写进项目（影响其他对话），本对话允许只回 `once` 并记在内存里。
     const reply = decision === 'session' ? 'once' : decision
     const pending = this.pendingApprovals.get(nativeRef)
+    const targetSessionId = pending?.sessionID ?? rootSessionId
+    const isRootApproval = targetSessionId === rootSessionId
     this.answeredRefs.add(nativeRef)
     const activeTurn = this.ctx.getActiveTurn()
-    if (decision === 'reject' && activeTurn !== null) activeTurn.rejected = true
+    if (decision === 'reject' && isRootApproval && activeTurn !== null) activeTurn.rejected = true
     let response: OpencodeHttpResponse
     try {
       response = await this.ctx.http.request(
         'POST',
-        `/api/session/${encodeURIComponent(sessionId)}/permission/${encodeURIComponent(nativeRef)}/reply`,
+        `/api/session/${encodeURIComponent(targetSessionId)}/permission/${encodeURIComponent(nativeRef)}/reply`,
         { decision: reply },
       )
     } catch (error) {
       this.answeredRefs.delete(nativeRef)
       const currentTurn = this.ctx.getActiveTurn()
-      if (decision === 'reject' && currentTurn !== null) currentTurn.rejected = false
+      if (decision === 'reject' && isRootApproval && currentTurn !== null) {
+        currentTurn.rejected = false
+      }
       throw this.ctx.http.confirmError(error)
     }
     if (response.status < 200 || response.status >= 300) {
       this.answeredRefs.delete(nativeRef)
       const currentTurn = this.ctx.getActiveTurn()
-      if (decision === 'reject' && currentTurn !== null) currentTurn.rejected = false
+      if (decision === 'reject' && isRootApproval && currentTurn !== null) {
+        currentTurn.rejected = false
+      }
       // 服务端明确拒绝：确定未生效，允许用户重试。
       throw new AdapterConfirmError(
         'not-sent',
         `opencode permission reply failed with HTTP ${response.status}`,
       )
     }
-    if (decision === 'session' && pending !== undefined) this.sessionRules.add(pending.ruleKey)
+    if (decision === 'session' && pending !== undefined) {
+      this.sessionRules.add(pending.choice.ruleKey)
+    }
     this.pendingApprovals.delete(nativeRef)
   }
 
   handlePermissionAsked(data: Record<string, unknown>): void {
     const id = stringField(data.id)
     if (id === undefined) return
+    if (this.pendingApprovals.has(id)) return
+    const sessionID = stringField(data.sessionID) ?? this.ctx.getSessionId()
+    if (sessionID === null) return
     const action = stringField(data.action) ?? 'tool'
     const resources = Array.isArray(data.resources)
       ? data.resources.filter((item): item is string => typeof item === 'string')
@@ -124,10 +142,10 @@ export class OpencodeInteractionManager {
     const choice = mapPermission(action, resources, files)
     if (this.sessionRules.has(choice.ruleKey)) {
       // 本对话已允许过同一规则：直接回 once；不打扰用户，也不回原生 always。
-      void this.autoAnswerPermission(id, choice)
+      void this.autoAnswerPermission(id, sessionID, choice)
       return
     }
-    this.pendingApprovals.set(id, choice)
+    this.pendingApprovals.set(id, { sessionID, choice })
     this.emitApproval(id, choice)
   }
 
@@ -144,14 +162,16 @@ export class OpencodeInteractionManager {
     })
   }
 
-  private async autoAnswerPermission(id: string, choice: PermissionChoice): Promise<void> {
-    const sessionId = this.ctx.getSessionId()
-    if (sessionId === null) return
+  private async autoAnswerPermission(
+    id: string,
+    sessionID: string,
+    choice: PermissionChoice,
+  ): Promise<void> {
     this.answeredRefs.add(id)
     try {
       const response = await this.ctx.http.request(
         'POST',
-        `/api/session/${encodeURIComponent(sessionId)}/permission/${encodeURIComponent(id)}/reply`,
+        `/api/session/${encodeURIComponent(sessionID)}/permission/${encodeURIComponent(id)}/reply`,
         { decision: 'once' },
       )
       if (response.status < 200 || response.status >= 300) {
@@ -160,7 +180,7 @@ export class OpencodeInteractionManager {
     } catch {
       // 自动回传失败：退回人工确认，避免引擎侧请求一直挂着。
       this.answeredRefs.delete(id)
-      this.pendingApprovals.set(id, choice)
+      this.pendingApprovals.set(id, { sessionID, choice })
       this.emitApproval(id, choice)
     }
   }
@@ -173,7 +193,8 @@ export class OpencodeInteractionManager {
     this.ctx.emit({ type: 'approval_cancelled', nativeRef: requestID })
   }
 
-  reconcilePermissions(rawBody: string): void {
+  reconcilePermissions(rawBody: string, sessionId?: string): void {
+    const scopeSessionId = sessionId ?? this.ctx.getSessionId()
     const list = dataArrayOf(this.ctx.http.parseJson(rawBody))
     const activeIds = new Set<string>()
     for (const item of list) {
@@ -182,10 +203,15 @@ export class OpencodeInteractionManager {
       if (id === undefined) continue
       activeIds.add(id)
       if (!this.pendingApprovals.has(id) && !this.answeredRefs.has(id)) {
-        this.handlePermissionAsked(item)
+        this.handlePermissionAsked(
+          scopeSessionId !== null && stringField(item.sessionID) === undefined
+            ? { ...item, sessionID: scopeSessionId }
+            : item,
+        )
       }
     }
-    for (const existingId of [...this.pendingApprovals.keys()]) {
+    for (const [existingId, pending] of [...this.pendingApprovals.entries()]) {
+      if (scopeSessionId !== null && pending.sessionID !== scopeSessionId) continue
       if (!activeIds.has(existingId)) {
         this.pendingApprovals.delete(existingId)
         this.ctx.emit({ type: 'approval_cancelled', nativeRef: existingId })
@@ -494,6 +520,7 @@ export class OpencodeInteractionManager {
     const entry = this.queueItems.get(inboxID)
     if (entry === undefined) return
     if (type === 'session.inbox.delivered') {
+      this.ctx.emit({ type: 'user_message_delivered', clientMessageId: entry.clientMessageId })
       if (entry.state !== 'delivered') {
         entry.state = 'delivered'
         entry.version += 1
@@ -558,6 +585,9 @@ export class OpencodeInteractionManager {
         this.clientQueueIds.set(clientMessageId, inboxID)
         changed = true
       } else if (existing.state !== state || existing.delivery !== delivery) {
+        if (state === 'delivered' && existing.state !== 'delivered') {
+          this.ctx.emit({ type: 'user_message_delivered', clientMessageId: existing.clientMessageId })
+        }
         existing.state = state
         existing.delivery = delivery
         existing.version += 1
@@ -566,6 +596,7 @@ export class OpencodeInteractionManager {
     }
     for (const [inboxID, entry] of this.queueItems) {
       if (!activeInboxIds.has(inboxID) && entry.state === 'queued') {
+        this.ctx.emit({ type: 'user_message_delivered', clientMessageId: entry.clientMessageId })
         entry.state = 'delivered'
         entry.version += 1
         changed = true

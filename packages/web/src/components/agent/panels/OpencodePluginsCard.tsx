@@ -42,11 +42,13 @@ export function OpencodePluginsCard({ ctx, providers }: OpencodePluginsCardProps
         ...(next.smallModel !== undefined && next.smallModel.trim() !== ''
           ? { smallModel: next.smallModel.trim() }
           : {}),
+        ...(next.permissionMode !== undefined ? { permissionMode: next.permissionMode } : {}),
         ...(next.omoSlim !== undefined ? { omoSlim: next.omoSlim } : {}),
         ...(next.dcp !== undefined ? { dcp: next.dcp } : {}),
       }
       const hasAny =
         cleaned.smallModel !== undefined ||
+        cleaned.permissionMode !== undefined ||
         cleaned.omoSlim !== undefined ||
         cleaned.dcp !== undefined
       if (!hasAny) {
@@ -94,6 +96,28 @@ export function OpencodePluginsCard({ ctx, providers }: OpencodePluginsCardProps
               </select>
             </label>
           </div>
+        </div>
+
+        <div className="gi">
+          <div className="l">
+            {AGENT_UI.engines.opencodePermissionMode}
+            <small>{AGENT_UI.engines.opencodePermissionModeHint}</small>
+          </div>
+          <SegControl
+            value={oc.permissionMode ?? 'auto'}
+            options={[
+              ['auto', AGENT_UI.engines.opencodePermissionAuto],
+              ['ask', AGENT_UI.engines.opencodePermissionAsk],
+            ]}
+            disabled={!ctx.canWrite}
+            label={AGENT_UI.engines.opencodePermissionMode}
+            onChange={choice =>
+              patchOpencode(cur => ({
+                ...cur,
+                permissionMode: choice,
+              }))
+            }
+          />
         </div>
 
         <div className="gi">

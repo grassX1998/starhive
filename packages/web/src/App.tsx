@@ -440,7 +440,6 @@ export function App(props: AppProps): ReactNode {
           activateProject(key)
           patchProject(key, {
             activeChatId: result.chatId,
-            activeChatTerminal: null,
             layout: { chatCollapsed: false },
           })
           refreshDeviceChats(ref.deviceId)
@@ -448,16 +447,6 @@ export function App(props: AppProps): ReactNode {
         .catch(() => showToast(CHAT_UI.createFailed))
     },
     [activateProject, connectionRef, patchProject, refreshDeviceChats, showToast, wsRef],
-  )
-
-  const handleCreateProjectTerminal = useCallback(
-    (key: string, kind: SessionKind): void => {
-      const ref = parseProjectKey(key)
-      if (ref === undefined) return
-      activateProject(key)
-      void ops.createProjectShell(ref.deviceId, ref.path, kind, key)
-    },
-    [activateProject, ops],
   )
 
   const performArchiveChat = useCallback(
@@ -553,14 +542,6 @@ export function App(props: AppProps): ReactNode {
       activateProject(key)
       patchProject(key, {
         activeChatId: chatId,
-        activeChatTerminal: null,
-        layout: { chatCollapsed: false },
-      })
-    },
-    onActivateProjectTerminal: (key, session) => {
-      activateProject(key)
-      patchProject(key, {
-        activeChatTerminal: { name: session.name, createdAt: session.createdAt },
         layout: { chatCollapsed: false },
       })
     },
@@ -630,7 +611,6 @@ export function App(props: AppProps): ReactNode {
           projectMarks={projectMarksByKey}
           projectChats={projectChatsByKey}
           workspaces={ws.workspaces}
-          sessionLabels={sessionLabels}
           projectOrder={projectOrder}
           sessionOrder={sessionOrder}
           projectOpen={projectOpen}
@@ -646,29 +626,11 @@ export function App(props: AppProps): ReactNode {
             activateProject(key)
             patchProject(key, {
               activeChatId: chatId,
-              activeChatTerminal: null,
-              layout: { chatCollapsed: false },
-            })
-          }}
-          onActivateProjectTerminal={(key, session) => {
-            activateProject(key)
-            patchProject(key, {
-              activeChatTerminal: { name: session.name, createdAt: session.createdAt },
               layout: { chatCollapsed: false },
             })
           }}
           onCreateProjectChat={handleCreateProjectChat}
-          onCreateProjectTerminal={handleCreateProjectTerminal}
           onArchiveProjectChat={handleArchiveProjectChat}
-          onCloseProjectTerminal={(key, session) => {
-            const ref = parseProjectKey(key)
-            if (ref === undefined) return
-            dispatch({
-              type: 'modal',
-              modal: { type: 'end-session', deviceId: ref.deviceId, session: session.name },
-            })
-          }}
-          onProjectTerminalMenu={(event, key, session) => shellMenu(event, session, key)}
           onActivateLoose={activateLoose}
           onOpenFolder={deviceId => openFolderDialog(deviceId)}
           onAddProject={(deviceId, path) => ops.addProject(deviceId, path)}

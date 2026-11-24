@@ -18,6 +18,12 @@ export interface OpencodeSseContext {
   finishTurn: (state: 'completed' | 'interrupted' | 'failed') => void
   failNetwork: (message: string) => void
   onEvent: (raw: unknown) => void
+  getActiveBackgroundChildIds: () => string[]
+  reconcileBackgroundChild: (
+    childSessionId: string,
+    state: 'idle' | 'error' | 'missing',
+    lastText?: string,
+  ) => void
   emit: (event: AdapterEvent) => void
 }
 
@@ -164,9 +170,9 @@ export class OpencodeSseController {
 
     if (this.ctx.isClosing() || this.ctx.isChildExited()) return
 
-    // 1. Permission 对账：已消失的未决审批置 cancelled（host 转 expired），新增的按 id 去重。
+    // 1. Permission 对账：按 sessionId 作用域对账，避免根会话重连时误撤销子会话的未决审批。
     if (permissionsRes !== null && permissionsRes.status >= 200 && permissionsRes.status < 300) {
-      this.ctx.interactions.reconcilePermissions(permissionsRes.body)
+      this.ctx.interactions.reconcilePermissions(permissionsRes.body, sessionId)
     }
 
     // 2. Form（问题卡）对账：已消失的未决问题置 cancelled（host 转 expired），新增的按 id 去重。
@@ -215,6 +221,64 @@ export class OpencodeSseController {
           this.ctx.finishTurn('completed')
         }
       }
+    }
+
+    // 6. 后台子代理状态对账：若断线期间子会话已结束（idle / 404），按快照收尾。
+    const childIds = this.ctx.getActiveBackgroundChildIds()
+    if (childIds.length > 0) {
+      await Promise.all(
+        childIds.map(async childId => {
+          const encodedChild = encodeURIComponent(childId)
+          const childRes = await this.ctx.http
+            .request('GET', `/api/session/${encodedChild}`)
+            .catch(() => null)
+          if (this.ctx.isClosing() || this.ctx.isChildExited() || childRes === null) return
+          if (childRes.status === 404) {
+            this.ctx.interactions.reconcilePermissions('{"data":[]}', childId)
+            this.ctx.reconcileBackgroundChild(childId, 'missing')
+            return
+          }
+          if (childRes.status < 200 || childRes.status >= 300) return
+          const parsedChild = this.ctx.http.parseJson(childRes.body)
+          const childInfo =
+            isRecord(parsedChild) && isRecord(parsedChild.data) ? parsedChild.data : null
+          if (childInfo === null) return
+          const statusObj = isRecord(childInfo.status) ? childInfo.status : null
+          const childStatus =
+            stringField(childInfo.status) ??
+            (statusObj !== null ? stringField(statusObj.type) : undefined)
+          if (childStatus === 'idle') {
+            this.ctx.interactions.reconcilePermissions('{"data":[]}', childId)
+            let childLastText: string | undefined
+            const childMsgsRes = await this.ctx.http
+              .request('GET', `/api/session/${encodedChild}/message`)
+              .catch(() => null)
+            if (childMsgsRes !== null && childMsgsRes.status >= 200 && childMsgsRes.status < 300) {
+              for (const msg of extractSessionMessages(this.ctx.http.parseJson(childMsgsRes.body))) {
+                if (msg.role === 'assistant' && msg.text.length > 0) childLastText = msg.text
+              }
+            }
+            this.ctx.reconcileBackgroundChild(childId, 'idle', childLastText)
+          } else if (childStatus === 'error' || childStatus === 'failed') {
+            this.ctx.interactions.reconcilePermissions('{"data":[]}', childId)
+            this.ctx.reconcileBackgroundChild(childId, 'error')
+          } else {
+            // 子会话仍在运行：顺带对账子会话的未决权限请求，避免断线丢审批导致子代理挂起。
+            const childPermRes = await this.ctx.http
+              .request('GET', `/api/session/${encodedChild}/permission`)
+              .catch(() => null)
+            if (
+              !this.ctx.isClosing() &&
+              !this.ctx.isChildExited() &&
+              childPermRes !== null &&
+              childPermRes.status >= 200 &&
+              childPermRes.status < 300
+            ) {
+              this.ctx.interactions.reconcilePermissions(childPermRes.body, childId)
+            }
+          }
+        }),
+      )
     }
   }
 

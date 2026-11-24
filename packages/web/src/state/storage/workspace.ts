@@ -68,7 +68,6 @@ function parseWorkspace(value: unknown): SerializableWorkspace | undefined {
     hiddenShells: parseShells(value.hiddenShells),
     activeShell: parseShell(value.activeShell),
     activeChatId: typeof value.activeChatId === 'string' ? value.activeChatId : null,
-    activeChatTerminal: parseShell(value.activeChatTerminal),
   }
 }
 

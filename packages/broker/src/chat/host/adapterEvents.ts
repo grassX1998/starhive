@@ -3,6 +3,7 @@ import {
   MAX_CHAT_TEXT_CHARS,
   isChatCommandDenied,
   isSystemEngine,
+  type ChatAttachment,
   type ChatBlobRef,
   type ChatCatalogCurrent,
   type ChatCatalogMcp,
@@ -58,6 +59,14 @@ export interface HostAdapterEventContext {
   handleEngineExit: (code: number | null) => Promise<void>
 }
 
+export interface PendingQueuedMessage {
+  clientMessageId: string
+  text: string
+  attachments?: ChatAttachment[]
+  /** 是否已在 adapter 推送的 `queue` 事件中出现过（用于识别取消/失败后从队列移除）。 */
+  seenInQueue: boolean
+}
+
 /** 处理 adapter 输出事件、原生消息锚点、目录聚合与动作刷新。 */
 export class HostAdapterEventHandler {
   /** adapter 最近一次声明的 catalog 片段；变化时写 catalog_changed。 */
@@ -65,8 +74,48 @@ export class HostAdapterEventHandler {
   /** V2：本对话已登记的原生锚点（`<chatDir>/anchors.jsonl`）与当前代际。 */
   private anchors = new Map<string, ChatAnchorEntry>()
   private anchorGeneration = 0
+  /** 运行中排队/插话/立即发送、尚未在引擎侧生效的用户消息（生效时才写入事件流）。 */
+  private readonly pendingQueuedMessages = new Map<string, PendingQueuedMessage>()
 
   constructor(private readonly ctx: HostAdapterEventContext) {}
+
+  registerPendingQueuedMessage(entry: Omit<PendingQueuedMessage, 'seenInQueue'>): void {
+    this.pendingQueuedMessages.set(entry.clientMessageId, { ...entry, seenInQueue: false })
+  }
+
+  getPendingQueuedMessage(clientMessageId: string): PendingQueuedMessage | undefined {
+    return this.pendingQueuedMessages.get(clientMessageId)
+  }
+
+  updatePendingQueuedMessageText(clientMessageId: string, text: string): void {
+    const existing = this.pendingQueuedMessages.get(clientMessageId)
+    if (existing !== undefined) existing.text = text
+  }
+
+  deletePendingQueuedMessage(clientMessageId: string): void {
+    this.pendingQueuedMessages.delete(clientMessageId)
+  }
+
+  async flushPendingQueuedMessage(clientMessageId: string): Promise<void> {
+    const pending = this.pendingQueuedMessages.get(clientMessageId)
+    if (pending === undefined) return
+    this.pendingQueuedMessages.delete(clientMessageId)
+    const state = this.ctx.getState()
+    if (state?.messages.some(item => item.clientMessageId === clientMessageId) === true) return
+    await this.ctx.record(seq => ({
+      type: 'message',
+      message: {
+        role: 'user',
+        text: pending.text,
+        at: nowIso(),
+        id: `m${seq}`,
+        clientMessageId: pending.clientMessageId,
+        ...(pending.attachments !== undefined && pending.attachments.length > 0
+          ? { attachments: pending.attachments }
+          : {}),
+      },
+    }))
+  }
 
   initAnchors(anchors: Map<string, ChatAnchorEntry>, generation: number): void {
     this.anchors = anchors
@@ -233,9 +282,30 @@ export class HostAdapterEventHandler {
           ...(event.files !== undefined ? { files: event.files } : {}),
         })
         return
-      case 'queue':
+      case 'user_message_delivered':
+        await this.flushPendingQueuedMessage(event.clientMessageId)
+        return
+      case 'queue': {
+        const presentIds = new Set<string>()
+        for (const item of event.items) {
+          presentIds.add(item.clientMessageId)
+          const pending = this.pendingQueuedMessages.get(item.clientMessageId)
+          if (pending === undefined) continue
+          pending.seenInQueue = true
+          if (item.state === 'delivered') {
+            await this.flushPendingQueuedMessage(item.clientMessageId)
+          } else if (item.state === 'cancelled' || item.state === 'failed') {
+            this.pendingQueuedMessages.delete(item.clientMessageId)
+          }
+        }
+        for (const [id, pending] of [...this.pendingQueuedMessages]) {
+          if (pending.seenInQueue && !presentIds.has(id)) {
+            this.pendingQueuedMessages.delete(id)
+          }
+        }
         await this.ctx.record({ type: 'queue', items: event.items })
         return
+      }
       case 'notice':
         await this.ctx.record({
           type: 'notice',
@@ -290,6 +360,7 @@ export class HostAdapterEventHandler {
         await this.ctx.record({ type: 'error', kind: event.kind, message: event.message })
         return
       case 'exited':
+        this.pendingQueuedMessages.clear()
         await this.ctx.handleEngineExit(event.code)
         return
       default:
@@ -362,6 +433,13 @@ export class HostAdapterEventHandler {
   private async handleMessageAnchor(
     event: Extract<AdapterEvent, { type: 'message_anchor' }>,
   ): Promise<void> {
+    if (
+      event.role === 'user' &&
+      event.clientMessageId !== undefined &&
+      this.pendingQueuedMessages.has(event.clientMessageId)
+    ) {
+      await this.flushPendingQueuedMessage(event.clientMessageId)
+    }
     const state = this.ctx.getState()
     const meta = this.ctx.getMeta()
     if (state === null || meta === null) return

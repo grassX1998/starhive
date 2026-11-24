@@ -157,28 +157,57 @@ describe('快捷键与浮层', () => {
   })
 
   it('Alt+B 隐藏侧边栏，Alt+2 切换到第二个会话', async () => {
-    const secondSession = makeSession({
-      name: 'codex-2',
-      kind: 'codex',
-      cwd: '/home/alpha/projects/starhive',
-    })
+    const chatDevice = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['chat'] })
     const api = createFakeApi({
-      devices: [DEVICE],
-      sessions: { 'd-1': [SESSION, secondSession] },
+      devices: [chatDevice],
+      sessions: { 'd-1': [SESSION] },
     })
     const { sockets } = renderApp(api)
     await waitForMain()
-    const socket = await subscribe(sockets, [DEVICE])
+    const socket = await subscribe(sockets, [chatDevice])
     await openFirstSession(sockets, /Claude · starhive/, 1)
 
-    press(document.body, '2', 'Digit2', { altKey: true })
-    await waitFor(() => expect(socket.pending('term.open')).toBeDefined())
+    const chats = [
+      {
+        chatId: 'chatfirst001',
+        engine: 'claude',
+        cwd: '/home/alpha/projects/starhive',
+        mode: 'default',
+        title: '第一个对话',
+        turnState: 'idle',
+        pendingApprovals: 0,
+        createdAt: '2026-11-23T06:00:00Z',
+        updatedAt: '2026-11-23T06:10:00Z',
+        lastSeq: 2,
+      },
+      {
+        chatId: 'chatsecond02',
+        engine: 'codex',
+        cwd: '/home/alpha/projects/starhive',
+        mode: 'auto',
+        title: '第二个对话',
+        turnState: 'idle',
+        pendingApprovals: 0,
+        createdAt: '2026-11-23T06:00:00Z',
+        updatedAt: '2026-11-23T06:05:00Z',
+        lastSeq: 1,
+      },
+    ]
+    await waitFor(() => expect(socket.pending('chat.list')).toBeDefined())
     await act(async () => {
-      socket.respond('term.open', { channel: 2 })
+      while (socket.pending('chat.list') !== undefined) {
+        socket.respond('chat.list', { chats })
+      }
     })
+
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    const second = within(sidebar).getByText('codex-2').closest('.row')
-    expect(second).toHaveClass('sel')
+    await within(sidebar).findByText('第二个对话')
+
+    press(document.body, '2', 'Digit2', { altKey: true })
+    await waitFor(() => {
+      const second = within(sidebar).getByText('第二个对话').closest('.row')
+      expect(second).toHaveClass('sel')
+    })
 
     press(document.body, 'b', 'KeyB', { altKey: true })
     expect(document.querySelector('.app')).toHaveClass('noside')

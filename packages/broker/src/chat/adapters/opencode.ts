@@ -191,6 +191,9 @@ class OpencodeEngineAdapter implements EngineAdapter {
       finishTurn: state => this.finishTurn(state),
       failNetwork: message => this.failNetwork(message),
       onEvent: raw => this.eventRouter.handleEvent(raw),
+      getActiveBackgroundChildIds: () => this.eventRouter.activeBackgroundSubagentChildIds(),
+      reconcileBackgroundChild: (childSessionId, state, lastText) =>
+        this.eventRouter.reconcileBackgroundChild(childSessionId, state, lastText),
       emit,
     })
   }
@@ -303,6 +306,9 @@ class OpencodeEngineAdapter implements EngineAdapter {
     }
 
     await this.flushPendingAgent()
+    if (delivery !== undefined && payload.clientMessageId !== undefined) {
+      this.queue.push({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
+    }
     const turn = this.beginTurn()
     try {
       const response = await this.postPrompt(sessionId, payload)
@@ -340,6 +346,9 @@ class OpencodeEngineAdapter implements EngineAdapter {
       name: command.name,
       text: command.args ?? '',
       ...(queued && delivery !== undefined ? { delivery } : {}),
+    }
+    if (!queued && delivery !== undefined && payload.clientMessageId !== undefined) {
+      this.queue.push({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
     }
     const turn = queued ? null : this.beginTurn()
     const pendingSend =
@@ -591,6 +600,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
     this.resolveIdleWaiters()
     this.interactions.clear()
     this.eventRouter.finishReasoning()
+    this.eventRouter.clear()
     this.shellPoller.clear()
     this.clearCatalogTimer()
     this.sse.destroyEventStream()

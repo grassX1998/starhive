@@ -529,6 +529,11 @@ export const AGENT_UI = {
     opencodePluginsLead: '统一管理 OpenCode 的 small_model、oh-my-opencode-slim 编排插件与 opencode-dcp 上下文压缩插件。',
     opencodeSmallModel: '轻量模型（small_model）',
     opencodeSmallModelNone: '不单独指定',
+    opencodePermissionMode: '权限确认模式',
+    opencodePermissionModeHint:
+      '自动允许会为所有 agent 写入 "*": "allow"（保留显式禁编辑等 deny 规则），避免访问工作区外目录时频繁询问',
+    opencodePermissionAuto: '自动允许',
+    opencodePermissionAsk: '按默认询问',
     opencodeOmoTitle: 'oh-my-opencode-slim',
     opencodeOmoHint: '接管主会话为 orchestrator，由上方 5 角色 Subagents 自动合成插件配置',
     opencodeOmoVersion: '插件版本',
