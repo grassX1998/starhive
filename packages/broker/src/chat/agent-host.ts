@@ -141,6 +141,7 @@ class AgentHostRuntime {
       expireQuestionByNativeRef: (nativeRef, note) =>
         this.interactions.expireQuestionByNativeRef(nativeRef, note),
       handleEngineExit: code => this.handleEngineExit(code),
+      notifyMetaChanged: () => this.publish({ t: 'meta_changed' }),
       schedulePlanScan: () => this.planWatcher?.scheduleScan(),
     })
 
@@ -474,9 +475,11 @@ class AgentHostRuntime {
     if (value.t === 'runtime') {
       const runtime = value.runtime as EngineRuntime
       this.runtime = runtime
-      this.adapterReady = this.startAdapter(runtime).catch(error => {
-        this.logger.warn(`failed to start adapter: ${(error as Error).message}`)
-      })
+      if (this.adapter === null && !this.adapterStarted) {
+        this.adapterReady = this.startAdapter(runtime).catch(error => {
+          this.logger.warn(`failed to start adapter: ${(error as Error).message}`)
+        })
+      }
       return
     }
     if (value.t === 'runtime_unavailable') {
@@ -507,6 +510,8 @@ class AgentHostRuntime {
   // -------------------------------------------------------------------------
 
   private async reportRuntimeUnavailable(unavailable: EngineRuntimeUnavailable): Promise<void> {
+    // 适配器已启动或正在运行（如 broker 重启重连存活的 host）：不写入虚假不可用错误。
+    if (this.adapter !== null || this.adapterStarted) return
     if (this.runtimeUnavailableReported) return
     this.runtimeUnavailableReported = true
     const kind =
@@ -559,6 +564,7 @@ class AgentHostRuntime {
       })
       return
     }
+    this.runtimeUnavailableReported = false
     void this.consume(adapter)
   }
 

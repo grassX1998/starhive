@@ -76,5 +76,57 @@ describe('AgentInspectorPanel', () => {
     expect(onOpenFile).toHaveBeenCalledWith(
       '/home/u/.gemini/antigravity-cli/brain/conv-1/implementation_plan.md',
     )
+    expect(screen.getByText('当前第 2/2 步 · 接入前端面板')).toBeInTheDocument()
+  })
+
+  it('无 task.md 时基于 latestPlan.stepItems 展示自动追踪进度、当前步骤高亮与镜像计划打开按钮', () => {
+    const onOpenFile = vi.fn()
+    const onFocusTool = vi.fn()
+    render(
+      <AgentInspectorPanel
+        onOpenFile={onOpenFile}
+        onFocusTool={onFocusTool}
+        snapshot={makeSnapshot({
+          engine: 'agy',
+          turnState: 'running',
+          planState: {
+            planDir: '/state/chats/chat-1/plan',
+            docs: [
+              {
+                path: '/state/chats/chat-1/plan/plan.md',
+                name: 'plan.md',
+                title: 'Phase 1 + Phase 2 实施计划',
+                source: 'shared',
+                updatedAt: '2026-11-24T13:21:00.000Z',
+                steps: ['Step 1：主题引擎', 'Step 2：接入外观', 'Step 3：单测'],
+              },
+            ],
+          },
+          latestPlan: {
+            toolId: 'call_plan_1',
+            title: 'Phase 1 + Phase 2 实施计划',
+            steps: ['Step 1：主题引擎', 'Step 2：接入外观', 'Step 3：单测'],
+            stepItems: [
+              { text: 'Step 1：主题引擎', status: 'completed' },
+              { text: 'Step 2：接入外观', status: 'in_progress' },
+              { text: 'Step 3：单测', status: 'pending' },
+            ],
+            status: 'succeeded',
+          },
+        })}
+      />,
+    )
+
+    expect(screen.getByText('1 / 3')).toBeInTheDocument()
+    expect(screen.getByText('计划进度 · 自动追踪')).toBeInTheDocument()
+    expect(screen.getByText('当前第 2/3 步 · Step 2：接入外观')).toBeInTheDocument()
+
+    const openButtons = screen.getAllByRole('button', { name: '打开' })
+    expect(openButtons).toHaveLength(2)
+    fireEvent.click(openButtons[0]!)
+    expect(onOpenFile).toHaveBeenCalledWith('/state/chats/chat-1/plan/plan.md')
+
+    fireEvent.click(screen.getByRole('button', { name: '定位' }))
+    expect(onFocusTool).toHaveBeenCalledWith('call_plan_1')
   })
 })

@@ -55,10 +55,10 @@ OpenCode、Codex，以及未处于原生 Plan 模式的对话，在需要定方�
   instructionBrief:
     '## Starhive Plan 规范（内置 skill：`starhive-plan`）\n' +
     '需要制定方案、设计文档或拆解多步骤执行计划时，按内置 skill `starhive-plan` 执行：' +
-    '如当前模式有原生计划目录则沿用原生位置，否则写入当前会话专属目录 `$STARHIVE_PLAN_DIR`（方案写 `$STARHIVE_PLAN_FILE`，执行进度 checklist 写 `$STARHIVE_TASKS_FILE`，使用 `- [ ]` / `- [/]` / `- [x]` 并实时更新），勿在业务仓库遗留临时计划文件。',
+    '如当前模式有原生计划目录则沿用原生位置，否则写入当前会话专属目录 `$STARHIVE_PLAN_DIR`（方案写 `$STARHIVE_PLAN_FILE`，执行进度 checklist 写 `$STARHIVE_TASKS_FILE`，使用 `- [ ]` / `- [/]` / `- [x]` 并随每一步推进实时更新），勿在业务仓库遗留临时计划文件。',
   agyInstructionBrief:
     '## Starhive Plan 规范（内置 `starhive-plan`）\n' +
-    '需要制定方案或拆解多步骤执行计划时：优先将方案文档（如 `implementation_plan.md`）与任务清单（`task.md`，使用 `- [ ]` / `- [/]` / `- [x]`）写入当前会话的原生 artifact 目录（`brain/<conversation-id>/`），Starhive 会实时读取并在「PLAN / 计划进度」面板展示；若需写入共享目录可使用 `$STARHIVE_PLAN_DIR`。',
+    '需要制定方案或拆解多步骤执行计划时：优先将方案文档（如 `implementation_plan.md`）与任务清单（`task.md`，使用 `- [ ]` / `- [/]` / `- [x]`）写入当前会话的原生 artifact 目录（`brain/<conversation-id>/`），或在执行每一步前后持续调用 `update_steps` 更新状态，Starhive 会实时读取并在「PLAN / 计划进度」面板展示计划文档与当前执行步骤；若需写入共享目录可使用 `$STARHIVE_PLAN_DIR`。',
 }
 
 export const SYSTEM_SKILLS: readonly SystemSkillDefinition[] = [STARHIVE_PLAN_SKILL]

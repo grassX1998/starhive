@@ -163,4 +163,85 @@ describe('extractAgentPlan', () => {
       },
     ])
   })
+
+  it('当 H2 仅为容器标题且 H3 包含具体 Step 时提取 H3 步骤，并根据后续工具活动自动推断执行进度', () => {
+    const planMd = [
+      '# Phase 1 + Phase 2 实施计划',
+      '',
+      '## 执行顺序与精确改动清单',
+      '',
+      '### Step 1：创建主题引擎（`packages/web/src/theme/`）',
+      '- `packages/web/src/theme/types.ts`',
+      '- `packages/web/src/theme/registry.ts`',
+      '',
+      '### Step 2：接入外观状态',
+      '- `packages/web/src/state/appearance.ts`',
+      '- `packages/web/src/hooks/useScheme.ts`',
+      '',
+      '### Step 3：ESLint 与单元测试',
+      '- `eslint.config.mjs`',
+      '',
+      '## 注意事项与已知坑点',
+      '- 避免破坏向后兼容',
+      '## Re-plan if:',
+      '- 测试大面积失败',
+    ].join('\n')
+
+    const items: ChatItem[] = [
+      { kind: 'user', id: 'u1', text: '开始重构' },
+      {
+        kind: 'tool',
+        id: 't-plan',
+        toolId: 'call_exit_plan',
+        name: 'exit_plan_mode',
+        status: 'succeeded',
+        summary: '提交执行计划',
+        input: JSON.stringify({ plan: planMd }),
+      },
+      {
+        kind: 'tool',
+        id: 't-w1',
+        toolId: 'call_w1',
+        name: 'write_file',
+        status: 'succeeded',
+        summary: '写入 types.ts',
+        detail: { path: '/repo/packages/web/src/theme/types.ts' },
+      },
+      {
+        kind: 'tool',
+        id: 't-w2',
+        toolId: 'call_w2',
+        name: 'write_file',
+        status: 'succeeded',
+        summary: '写入 registry.ts',
+        detail: { path: '/repo/packages/web/src/theme/registry.ts' },
+      },
+      {
+        kind: 'tool',
+        id: 't-e1',
+        toolId: 'call_e1',
+        name: 'edit_file',
+        status: 'succeeded',
+        summary: '修改 appearance.ts',
+        detail: { path: '/repo/packages/web/src/state/appearance.ts' },
+      },
+    ]
+
+    const extracted = extractAgentPlan(items, { turnState: 'running' })
+    expect(extracted.latestPlan).toEqual({
+      toolId: 'call_exit_plan',
+      title: 'Phase 1 + Phase 2 实施计划',
+      steps: [
+        'Step 1：创建主题引擎（packages/web/src/theme/）',
+        'Step 2：接入外观状态',
+        'Step 3：ESLint 与单元测试',
+      ],
+      stepItems: [
+        { text: 'Step 1：创建主题引擎（packages/web/src/theme/）', status: 'completed' },
+        { text: 'Step 2：接入外观状态', status: 'in_progress' },
+        { text: 'Step 3：ESLint 与单元测试', status: 'pending' },
+      ],
+      status: 'succeeded',
+    })
+  })
 })

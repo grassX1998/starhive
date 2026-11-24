@@ -285,7 +285,10 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     props.onNotice,
   ])
 
-  const title = chatTitle(state)
+  const title =
+    props.summary.title !== undefined && props.summary.title !== ''
+      ? props.summary.title
+      : chatTitle(state)
   useEffect(() => {
     if (titleRef.current === title) return
     titleRef.current = title
@@ -573,7 +576,9 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     const effectiveRunningBgTasks = synced
       ? runningBgTasks
       : Math.max(runningBgTasks, props.summary.runningBgTasks ?? 0)
-    const { latestPlan, artifacts: planArtifacts } = extractAgentPlan(state.items)
+    const { latestPlan, artifacts: planArtifacts } = extractAgentPlan(state.items, {
+      turnState: state.turnState,
+    })
     return {
       deviceId: props.deviceId,
       chatId: props.chatId,

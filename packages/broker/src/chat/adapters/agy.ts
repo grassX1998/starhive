@@ -41,6 +41,7 @@ import {
   buildAgySendText,
   classifyError,
   classifyWarning,
+  composeAgyInstructions,
   contentText,
   currentModelFromOptions,
   diffOf,
@@ -103,6 +104,7 @@ class AgyEngineAdapter implements EngineAdapter {
   private active: ActiveTurn | null = null
   private reasoningCounter = 0
   private activeReasoning: { blockId: string; startedAt: number } | null = null
+  private lastTodoSig = ''
   /** 适配层待发送队列（ACP session/prompt 一次仅一轮；轮末按序出队，支持 cancel/replace/interrupt）。 */
   private readonly pendingQueue: AgyQueuedItem[] = []
   /** 正在为「立即发送」取消当前轮：当前轮以 cancelled 结束后立刻派发队首 interrupt 项。 */
@@ -430,17 +432,7 @@ class AgyEngineAdapter implements EngineAdapter {
       clientInfo: CLIENT_INFO,
     })
     const mcpServers = options.runtime.mcpServers ?? []
-    const baseInstructions = options.runtime.instructions ?? ''
-    const planDirNote =
-      options.planDir !== undefined && options.planDir.length > 0
-        ? `当前 Starhive 会话共享计划目录（STARHIVE_PLAN_DIR）：${options.planDir}`
-        : ''
-    const instructions =
-      baseInstructions.length > 0 && planDirNote.length > 0
-        ? `${baseInstructions}\n\n${planDirNote}`
-        : baseInstructions.length > 0
-          ? baseInstructions
-          : planDirNote
+    const instructions = composeAgyInstructions(options.runtime.instructions, options.planDir)
     const appendSupported = supportsSystemPromptAppend(init)
 
     let result: unknown
@@ -719,7 +711,7 @@ class AgyEngineAdapter implements EngineAdapter {
       }
       case 'plan': {
         if (!Array.isArray(update.entries)) return
-        this.queue.push({ type: 'todo', items: parseAgyPlanEntries(update.entries) })
+        this.emitTodo(parseAgyPlanEntries(update.entries))
         return
       }
       default:
@@ -760,6 +752,13 @@ class AgyEngineAdapter implements EngineAdapter {
       reported: previous?.reported,
     }
     this.tools.set(id, state)
+
+    // Antigravity 的 update_steps 可能以工具调用形式出现（不一定同步发 ACP sessionUpdate: 'plan'）：
+    // 直接映射为标准 todo 列表，确保右侧 PLAN 面板实时展示当前执行步骤。
+    if (state.name.toLowerCase() === 'update_steps' && Array.isArray(rawInput.steps)) {
+      const items = parseAgyPlanEntries(rawInput.steps)
+      if (items.length > 0) this.emitTodo(items)
+    }
 
     // Antigravity 的 ask_question 以 tool_call(in_progress/pending) 推送并在 turn 结束后等待用户回复：
     // 直接转为标准问题卡，并避免把 ask_question 留在 running 状态被后台任务条误判。
@@ -976,6 +975,13 @@ class AgyEngineAdapter implements EngineAdapter {
       this.writeLine({ jsonrpc: '2.0', id: pending.id, result: { outcome: { outcome: 'cancelled' } } })
       this.queue.push({ type: 'approval_cancelled', nativeRef: key })
     }
+  }
+
+  private emitTodo(items: ReturnType<typeof parseAgyPlanEntries>): void {
+    const sig = JSON.stringify(items)
+    if (sig === this.lastTodoSig) return
+    this.lastTodoSig = sig
+    this.queue.push({ type: 'todo', items })
   }
 
   private redactDetail(detail: ChatToolDetail): ChatToolDetail {

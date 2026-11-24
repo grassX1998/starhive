@@ -475,7 +475,7 @@ export function parseAgyPlanEntries(raw: unknown): ChatTodoItem[] {
     const text = truncate(trimmed, 2000)
     const rawStatus = typeof entry.status === 'string' ? entry.status : ''
     const status: ChatTodoItem['status'] =
-      rawStatus === 'completed'
+      rawStatus === 'completed' || rawStatus === 'done'
         ? 'completed'
         : rawStatus === 'in_progress' || rawStatus === 'inProgress'
           ? 'in_progress'
@@ -516,6 +516,16 @@ export function truncate(value: string, limit: number): string {
 export function queuePreview(text: string): string {
   const singleLine = text.replace(/\s+/g, ' ').trim()
   return truncate(singleLine, QUEUE_PREVIEW_LIMIT)
+}
+
+export function composeAgyInstructions(base: string | undefined, planDir: string | undefined): string {
+  const trimmedBase = base ?? ''
+  const planNote =
+    planDir !== undefined && planDir.length > 0
+      ? `当前 Starhive 会话共享计划目录（STARHIVE_PLAN_DIR）：${planDir}`
+      : ''
+  if (trimmedBase.length > 0 && planNote.length > 0) return `${trimmedBase}\n\n${planNote}`
+  return trimmedBase.length > 0 ? trimmedBase : planNote
 }
 
 export function safeJson(value: unknown): string {

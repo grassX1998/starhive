@@ -53,6 +53,8 @@ export interface ChatManager {
   start(): Promise<void>
   stop(): Promise<void>
   dispatch(op: string, body: unknown): Promise<unknown>
+  /** agentConfig.apply 同步密钥后通知：补发延迟的 runtime 并触发待回收的旧版 host。 */
+  onAgentConfigApplied(): void
 }
 
 export interface PendingHostOp {
@@ -76,6 +78,7 @@ export interface ChatRuntime {
   unoperable: boolean
   stopping: boolean
   runtime: EngineRuntime | { unavailable: EngineRuntimeUnavailable } | null
+  runtimeSending: Promise<void> | null
   starting: Promise<void> | null
   pendingOps: Map<string, PendingHostOp>
   opCounter: number

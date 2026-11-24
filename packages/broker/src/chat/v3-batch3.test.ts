@@ -27,6 +27,7 @@ import {
   opencodeFamilyDir,
   putChatBlob,
   readChatAnchors,
+  readChatLog,
   readChatMeta,
   removeChatFiles,
   writeChatMeta,
@@ -131,12 +132,14 @@ function makeManager(
   launcher: AgentHostLauncher,
   frames: Frame[],
   provider: AgentRuntimeProvider = runtimeProvider(),
+  extraSink: Partial<ChatManagerSink> = {},
 ): ChatManager {
   const sink: ChatManagerSink = {
     sendEvent(body) {
       frames.push(body as unknown as Frame)
       return true
     },
+    ...extraSink,
   }
   const manager = createChatManager({
     root,
@@ -816,5 +819,158 @@ describe('chat.v3 第三批：队列替换、重命名、归档、MCP、导出�
     await expect(
       legacyManager.dispatch('chat.compact', { chatId: CHAT_ID, clientProto: 3 }),
     ).rejects.toThrow(/版本过旧/)
+  })
+
+  it('broker 重启尚未同步密钥时不向对话写入 missing-secret 错误，同步后自动补发 runtime', async () => {
+    const root = await newRoot()
+    const frames: Frame[] = []
+    let pendingSync = true
+    const provider: AgentRuntimeProvider = {
+      isPendingInitialSync: () => pendingSync,
+      async resolve(engine) {
+        if (pendingSync) {
+          return { unavailable: { reason: 'missing-secret', message: '缺少模型服务密钥' } }
+        }
+        return {
+          engine,
+          version: 'test-1',
+          binPath: '/bin/true',
+          configDir: '/tmp',
+          configRev: 7,
+          env: {},
+          model: 'group/main',
+        }
+      },
+    }
+    const launcher = new RealLauncher(createStubAdapter)
+    const manager = createChatManager({
+      root,
+      home: root,
+      runtimeProvider: provider,
+      launcher,
+      sink: {
+        sendEvent: body => {
+          frames.push({
+            chatId: body.chatId,
+            seq: body.seq,
+            event: body.event,
+            ...(body.subscriptionId === undefined ? {} : { subscriptionId: body.subscriptionId }),
+          })
+          return true
+        },
+      },
+      logger: silentLogger,
+    })
+    managers.push(manager)
+    await manager.start()
+
+    const chatId = await createChat(manager, root, 'opencode')
+    // 启动竞态期间（isPendingInitialSync = true）不应写入任何 auth 错误事件。
+    await new Promise(resolve => setTimeout(resolve, 60))
+    const logBeforeSync = await readChatLog(root, chatId)
+    expect(logBeforeSync.events.some(e => e.event.type === 'error')).toBe(false)
+
+    // 模拟 gateway 推来 agentConfig.apply，同步密钥后通知 ChatManager。
+    pendingSync = false
+    manager.onAgentConfigApplied()
+
+    await manager.dispatch('chat.send', {
+      chatId,
+      clientMessageId: 'after-sync-1',
+      input: { kind: 'prompt', text: 'hello after sync' },
+      clientProto: 3,
+    })
+    await finishStubTurn(manager, frames, chatId, 0)
+    const logAfterSync = await readChatLog(root, chatId)
+    expect(logAfterSync.events.some(e => e.event.type === 'error')).toBe(false)
+    expect(
+      logAfterSync.events.some(
+        e => e.event.type === 'message' && e.event.message.role === 'assistant',
+      ),
+    ).toBe(true)
+  })
+
+  it('OpenCode host 重启恢复时 engine_session 先于 adapter_catalog 到达不会重复落盘用户消息', async () => {
+    const root = await newRoot()
+    const frames: Frame[] = []
+    const launcher = new RealLauncher(createStubAdapter)
+    const manager = makeManager(root, launcher, frames)
+    await manager.start()
+    const chatId = await createChat(manager, root, 'opencode')
+
+    await manager.dispatch('chat.send', {
+      chatId,
+      clientMessageId: 'oc-restart-1',
+      input: { kind: 'prompt', text: 'first turn' },
+      clientProto: 3,
+    })
+    await finishStubTurn(manager, frames, chatId, 0)
+
+    const logBeforeRestart = await readChatLog(root, chatId)
+    const userCountBefore = logBeforeRestart.events.filter(
+      e => e.event.type === 'message' && e.event.message.role === 'user',
+    ).length
+
+    // 停掉旧 host 并用新 manager 重启同一个对话，验证不会把历史 user 消息重复追加进 events.jsonl。
+    await launcher.stop(chatId)
+    await manager.stop()
+
+    const frames2: Frame[] = []
+    const launcher2 = new RealLauncher(createStubAdapter)
+    const manager2 = makeManager(root, launcher2, frames2)
+    await manager2.start()
+    await manager2.dispatch('chat.catalog', { chatId, clientProto: 3 })
+    await new Promise(resolve => setTimeout(resolve, 60))
+
+    const logAfterRestart = await readChatLog(root, chatId)
+    const userCountAfter = logAfterRestart.events.filter(
+      e => e.event.type === 'message' && e.event.message.role === 'user',
+    ).length
+    expect(userCountAfter).toBe(userCountBefore)
+  })
+
+  it('引擎异步生成 title 时 host 持久化并通过 meta_changed 触发 onChatsChanged 刷新列表缓存', async () => {
+    const root = await newRoot()
+    const frames: Frame[] = []
+    const adapters: StubEngineAdapter[] = []
+    let chatsChangedCount = 0
+    const launcher = new RealLauncher(engine => {
+      const adapter = new StubEngineAdapter(engine)
+      adapters.push(adapter)
+      return adapter
+    })
+    const manager = makeManager(root, launcher, frames, runtimeProvider(), {
+      onChatsChanged: () => {
+        chatsChangedCount += 1
+      },
+    })
+    await manager.start()
+    const chatId = await createChat(manager, root, 'opencode')
+    await manager.dispatch('chat.catalog', { chatId, clientProto: 3 })
+
+    // 预热 listSummaryCache，此时标题为空
+    const before = (await manager.dispatch('chat.list', { clientProto: 3 })) as {
+      chats: ChatSummary[]
+    }
+    expect(before.chats.find(item => item.chatId === chatId)?.title).toBeUndefined()
+    const changedBefore = chatsChangedCount
+
+    // 模拟轮次空闲后 OpenCode 异步推送 session.renamed -> adapter title
+    adapters[0]!.emit({ type: 'title', title: '修复 OpenCode 标题同步' })
+    await waitFor(
+      () => (chatsChangedCount > changedBefore ? true : undefined),
+      5_000,
+      'onChatsChanged after title',
+    )
+
+    const after = (await manager.dispatch('chat.list', { clientProto: 3 })) as {
+      chats: ChatSummary[]
+    }
+    expect(after.chats.find(item => item.chatId === chatId)?.title).toBe('修复 OpenCode 标题同步')
+
+    // 已有标题时后续引擎 title 事件不覆盖
+    adapters[0]!.emit({ type: 'title', title: '不应覆盖的新标题' })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    expect((await readChatMeta(root, chatId))?.title).toBe('修复 OpenCode 标题同步')
   })
 })

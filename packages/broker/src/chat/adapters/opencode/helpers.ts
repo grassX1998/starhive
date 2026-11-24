@@ -74,6 +74,22 @@ export function stringField(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
+const OPENCODE_DEFAULT_TITLE_RE =
+  /^(?:New|Child) session - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+
+/** 旧版适配器创建会话时误传的固定标题；它会抑制 OpenCode 自动生成会话标题。 */
+export const OPENCODE_LEGACY_PLACEHOLDER_TITLE = 'starhive'
+
+/** 归一化 OpenCode 会话标题：忽略空白、旧版占位符 `'starhive'` 与默认时间戳标题。 */
+export function normalizeOpencodeSessionTitle(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim().slice(0, 200)
+  if (trimmed.length === 0) return undefined
+  if (trimmed === OPENCODE_LEGACY_PLACEHOLDER_TITLE) return undefined
+  if (OPENCODE_DEFAULT_TITLE_RE.test(trimmed)) return undefined
+  return trimmed
+}
+
 export function numberField(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
@@ -778,6 +794,57 @@ export function buildOpencodeModelRef(
     providerID: runtime?.providerId ?? 'magpie',
     ...(variant !== undefined ? { variant } : {}),
   }
+}
+
+export function buildOpencodeCreateSessionBody(
+  cwd: string,
+  agent: string,
+  runtime: EngineRuntime,
+): Record<string, unknown> {
+  const initialModel =
+    runtime.model !== undefined ? buildOpencodeModelRef(runtime.model, undefined, runtime) : null
+  return {
+    location: { directory: cwd },
+    agent,
+    ...(initialModel !== null
+      ? {
+          model: {
+            id: initialModel.id,
+            ...(initialModel.providerID !== undefined
+              ? { providerID: initialModel.providerID }
+              : {}),
+          },
+        }
+      : {}),
+  }
+}
+
+export function parseOpencodeModelLimits(raw: unknown): Map<string, number> {
+  const limits = new Map<string, number>()
+  for (const item of dataArrayOf(raw)) {
+    if (!isRecord(item)) continue
+    const id = stringField(item.id)
+    if (id === undefined) continue
+    const providerID = stringField(item.providerID)
+    const limit = isRecord(item.limit) ? numberField(item.limit.context) : undefined
+    if (limit === undefined || limit <= 0) continue
+    const context = Math.trunc(limit)
+    limits.set(id, context)
+    if (providerID !== undefined) limits.set(`${providerID}/${id}`, context)
+  }
+  return limits
+}
+
+export function lookupOpencodeModelLimit(
+  limits: ReadonlyMap<string, number>,
+  model: OpencodeModelRef | null,
+): number | undefined {
+  if (model === null) return undefined
+  if (model.providerID !== undefined) {
+    const byProvider = limits.get(`${model.providerID}/${model.id}`)
+    if (byProvider !== undefined) return byProvider
+  }
+  return limits.get(model.id)
 }
 
 export async function syncOpencodeSubscriptionAuth(

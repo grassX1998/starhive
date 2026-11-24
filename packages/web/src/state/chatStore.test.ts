@@ -709,4 +709,12 @@ describe('chatStore：事件折叠', () => {
     expect(usersAfterCompact).toHaveLength(1)
     expect((usersAfterCompact[0] as { actions?: unknown }).actions).toBeUndefined()
   })
+
+  it('新轮次开始（turn_state=running）时清除历史遗留的 error 状态', () => {
+    let state = initial()
+    state = apply(state, 1, { type: 'error', kind: 'auth', message: '缺少模型服务密钥' })
+    expect(state.error).toEqual({ kind: 'auth', message: '缺少模型服务密钥' })
+    state = apply(state, 2, { type: 'turn_state', state: 'running', turnId: 't-1' })
+    expect(state.error).toBeUndefined()
+  })
 })

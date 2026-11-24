@@ -1,6 +1,10 @@
 import { open, readFile, stat, writeFile } from 'node:fs/promises'
 
-import { chatStreamEventSchema, type ChatStreamEvent } from '@starhive/protocol'
+import {
+  MAX_TEXT_FRAME_BYTES,
+  chatStreamEventSchema,
+  type ChatStreamEvent,
+} from '@starhive/protocol'
 
 import { chatPaths, ensureChatDir, type LoggedChatEvent } from './paths.js'
 
@@ -44,7 +48,9 @@ const REPLAY_DIFF_PATCH_LIMIT = 8 * 1024
 const HISTORY_READ_CHUNK_BYTES = 2 * 1024 * 1024
 export const HISTORY_PAGE_DEFAULT_TURNS = 8
 export const HISTORY_PAGE_DEFAULT_BYTES = 512 * 1024
-const HISTORY_PAGE_HARD_MAX_BYTES = 2 * 1024 * 1024
+/** 单页硬上限严格低于单帧 WS 上限（1 MiB），给 JSON 数组与 RPC 响应信封留足余量。 */
+export const HISTORY_PAGE_HARD_MAX_BYTES = 768 * 1024
+const HISTORY_PAGE_FRAME_SAFETY_CAP = MAX_TEXT_FRAME_BYTES - 128 * 1024
 
 export interface ChatLogPageResult {
   events: LoggedChatEvent[]
@@ -89,13 +95,16 @@ export async function readChatLogPage(
     minSeq?: number
     maxTurns?: number
     maxBytes?: number
+    hardMaxBytes?: number
   } = {},
 ): Promise<ChatLogPageResult> {
   const beforeSeq = options.beforeSeq
   const minSeq = options.minSeq ?? 1
   const maxTurns = options.maxTurns ?? HISTORY_PAGE_DEFAULT_TURNS
   const maxBytes = options.maxBytes ?? HISTORY_PAGE_DEFAULT_BYTES
-  const hardMaxBytes = Math.max(maxBytes * 2, HISTORY_PAGE_HARD_MAX_BYTES)
+  const requestedHardMax =
+    options.hardMaxBytes ?? Math.max(maxBytes, HISTORY_PAGE_HARD_MAX_BYTES)
+  const hardMaxBytes = Math.min(requestedHardMax, HISTORY_PAGE_FRAME_SAFETY_CAP)
   const paths = chatPaths(root, chatId)
 
   let handle
@@ -110,6 +119,7 @@ export async function readChatLogPage(
 
   const revEvents: LoggedChatEvent[] = []
   const revUnknownSeqs: number[] = []
+  const seenUserMessageKeys = new Set<string>()
   let oldestSeq: number | undefined
   let hasMore = false
   let bytes = 0
@@ -189,25 +199,54 @@ export async function readChatLogPage(
         }
         if (oldestSeq !== undefined && seq >= oldestSeq) continue
 
-        oldestSeq = seq
         if (parsed.kind === 'event') {
           const compactEvent = compactEventForReplay(parsed.entry.event)
           const entry: LoggedChatEvent = { seq, event: compactEvent }
+          const entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8') + 1
+          if (
+            (revEvents.length > 0 || revUnknownSeqs.length > 0) &&
+            bytes + entryBytes > hardMaxBytes
+          ) {
+            hasMore = true
+            stopReading = true
+            break
+          }
+          oldestSeq = seq
           revEvents.push(entry)
-          bytes += Buffer.byteLength(JSON.stringify(entry), 'utf8')
+          bytes += entryBytes
           const isUserMsg =
             compactEvent.type === 'message' && compactEvent.message.role === 'user'
-          if (isUserMsg) userTurns += 1
+          const userKey = isUserMsg
+            ? compactEvent.message.id !== undefined && compactEvent.message.id.length > 0
+              ? `id:${compactEvent.message.id}`
+              : compactEvent.message.clientMessageId !== undefined
+                ? `cid:${compactEvent.message.clientMessageId}`
+                : undefined
+            : undefined
+          const isNewUserTurn =
+            isUserMsg && (userKey === undefined || !seenUserMessageKeys.has(userKey))
+          if (userKey !== undefined) seenUserMessageKeys.add(userKey)
+          if (isNewUserTurn) userTurns += 1
           if (
             userTurns >= maxTurns ||
-            (bytes >= maxBytes && isUserMsg) ||
+            (bytes >= maxBytes && isNewUserTurn) ||
             bytes >= hardMaxBytes
           ) {
             reachedLimit = true
           }
         } else {
+          const entryBytes = 64
+          if (
+            (revEvents.length > 0 || revUnknownSeqs.length > 0) &&
+            bytes + entryBytes > hardMaxBytes
+          ) {
+            hasMore = true
+            stopReading = true
+            break
+          }
+          oldestSeq = seq
           revUnknownSeqs.push(seq)
-          bytes += 64
+          bytes += entryBytes
           if (bytes >= hardMaxBytes) reachedLimit = true
         }
       }

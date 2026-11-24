@@ -107,6 +107,8 @@ export type HostToBrokerMessage =
   /** caps 为 host 声明的能力（catalog/blob/v3events）；hostVersion 为 host 运行版本；旧 host 省略。 */
   | ({ t: 'hello' } & HostHello & { caps?: string[]; hostVersion?: string })
   | { t: 'event'; seq: number; event: ChatStreamEvent }
+  /** host 在事件流之外修改了 meta（如引擎异步生成会话标题）时通知 broker 失效列表缓存并广播 chats-changed。 */
+  | { t: 'meta_changed' }
   | { t: 'res'; id: string; ok: true; body: unknown }
   | { t: 'res'; id: string; ok: false; error: { code: ErrorCode; message: string } }
 

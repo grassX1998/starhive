@@ -3,7 +3,13 @@ import { request as httpRequest, type ClientRequest, type IncomingMessage } from
 import { MAX_CHAT_TEXT_CHARS } from '@starhive/protocol'
 
 import type { AdapterEvent } from '../../contracts.js'
-import { delay, extractSessionMessages, isRecord, stringField } from './helpers.js'
+import {
+  delay,
+  extractSessionMessages,
+  isRecord,
+  normalizeOpencodeSessionTitle,
+  stringField,
+} from './helpers.js'
 import type { OpencodeHttpClient } from './httpClient.js'
 import type { OpencodeInteractionManager } from './interactions.js'
 import { API_PREFIX, type ActiveTurn } from './types.js'
@@ -18,6 +24,7 @@ export interface OpencodeSseContext {
   finishTurn: (state: 'completed' | 'interrupted' | 'failed') => void
   failNetwork: (message: string) => void
   onEvent: (raw: unknown) => void
+  noteSessionTitle: (title: string) => void
   getActiveBackgroundChildIds: () => string[]
   reconcileBackgroundChild: (
     childSessionId: string,
@@ -210,6 +217,8 @@ export class OpencodeSseController {
       const parsed = this.ctx.http.parseJson(sessionRes.body)
       const info = isRecord(parsed) && isRecord(parsed.data) ? parsed.data : null
       if (info !== null) {
+        const title = normalizeOpencodeSessionTitle(info.title)
+        if (title !== undefined) this.ctx.noteSessionTitle(title)
         const statusObj = isRecord(info.status) ? info.status : null
         const status =
           stringField(info.status) ?? (statusObj !== null ? stringField(statusObj.type) : undefined)

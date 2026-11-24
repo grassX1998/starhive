@@ -1,11 +1,17 @@
-import { mkdtemp, mkdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { ChatPlanState } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { buildPlanEnv, parsePlanMarkdown, SessionPlanWatcher } from './planWatcher.js'
+import {
+  buildPlanEnv,
+  extractInlinePlanToolPayload,
+  materializeInlinePlanDoc,
+  parsePlanMarkdown,
+  SessionPlanWatcher,
+} from './planWatcher.js'
 
 const tempDirs: string[] = []
 const prevBrainRoot = process.env.STARHIVE_AGY_BRAIN_ROOT
@@ -53,6 +59,61 @@ describe('parsePlanMarkdown', () => {
       { text: '补充单测', status: 'pending' },
       { text: '确认回滚路径', status: 'completed' },
     ])
+  })
+
+  it('当 H2 仅为容器标题且 H3 包含多个 Step 时优先提取 H3 步骤并忽略尾注标题', () => {
+    const md = [
+      '# Phase 1 + Phase 2 实施计划',
+      '',
+      '## 执行顺序与精确改动清单',
+      '### Step 1：创建主题引擎',
+      '### Step 2：接入外观状态',
+      '### Step 3：ESLint 与单测',
+      '## 注意事项与已知坑点',
+      '## Re-plan if:',
+    ].join('\n')
+
+    const parsed = parsePlanMarkdown(md)
+    expect(parsed.title).toBe('Phase 1 + Phase 2 实施计划')
+    expect(parsed.steps).toEqual([
+      'Step 1：创建主题引擎',
+      'Step 2：接入外观状态',
+      'Step 3：ESLint 与单测',
+    ])
+  })
+})
+
+describe('extractInlinePlanToolPayload & materializeInlinePlanDoc', () => {
+  it('识别 exit_plan_mode / update_plan 内联计划与文件路径', () => {
+    expect(
+      extractInlinePlanToolPayload(
+        'exit_plan_mode',
+        JSON.stringify({ plan: '# 实施计划\n\n## Step 1\n' }),
+      ),
+    ).toEqual({ plan: '# 实施计划\n\n## Step 1\n' })
+
+    expect(
+      extractInlinePlanToolPayload(
+        'ExitPlanMode',
+        JSON.stringify({ plan: '# Plan', filePath: '/tmp/claude-plan.md' }),
+      ),
+    ).toEqual({ plan: '# Plan', filePath: '/tmp/claude-plan.md' })
+
+    expect(extractInlinePlanToolPayload('read_file', JSON.stringify({ plan: '# Ignored' }))).toBeNull()
+  })
+
+  it('将内联计划原子落盘到 plan/plan.md 且内容未变时不重复写盘', async () => {
+    const root = await makeTempDir()
+    const planDir = join(root, 'plan')
+    const markdown = '# Phase 1 方案\n\n### Step 1：创建主题\n### Step 2：接入面板'
+
+    const written = await materializeInlinePlanDoc(planDir, markdown)
+    expect(written).toBe(join(planDir, 'plan.md'))
+    expect(await readFile(written!, 'utf8')).toBe(`${markdown}\n`)
+
+    // 内容一致时幂等返回
+    const again = await materializeInlinePlanDoc(planDir, markdown)
+    expect(again).toBe(written)
   })
 })
 

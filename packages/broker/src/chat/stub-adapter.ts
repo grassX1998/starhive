@@ -103,6 +103,11 @@ export class StubEngineAdapter implements EngineAdapter {
     return this.queue.iterator()
   }
 
+  /** 测试辅助：向事件流注入一条 adapter 事件。 */
+  emit(event: AdapterEvent): void {
+    this.queue.push(event)
+  }
+
   prepareUserAnchor(payload: SendPayload) {
     const nativeSession = this.resumeId ?? ''
     if (this.engine === 'claude') {

@@ -184,6 +184,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
   let currentConfig: EffectiveAgentConfig | null = null
   let currentFingerprint: string | null = null
   let secrets = new Map<string, string>()
+  let secretsSynced = false
   let loaded = false
   let applyQueue: Promise<void> = Promise.resolve()
 
@@ -301,6 +302,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       if (currentRev === rev && currentConfig !== null && currentFingerprint === fingerprint) {
         // 只轮换密钥：渲染内容不变，直接换内存密钥。
         secrets = incoming
+        secretsSynced = true
         currentConfig = config
         return { deliveryId: body.deliveryId, rev, ok: true }
       }
@@ -336,6 +338,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       currentConfig = config
       currentFingerprint = fingerprint
       secrets = incoming
+      secretsSynced = true
       await gcRevs().catch(error => {
         logger.warn(`agent config gc failed: ${describeError(error)}`)
       })
@@ -790,6 +793,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
   return {
     apply,
     resolve: resolveRuntime,
+    isPendingInitialSync: () => !secretsSynced,
     scan,
     scanBlobGet,
     modelTest,

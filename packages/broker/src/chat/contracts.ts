@@ -115,6 +115,11 @@ export interface AgentRuntimeProvider {
     engine: ChatEngine,
     pin?: EngineRuntimePin,
   ): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable }>
+  /**
+   * 进程刚启动、尚未收到首次 `agentConfig.apply` 同步内存密钥时返回 true。
+   * 用于避免重启竞态下把瞬时 `missing-secret` 永久落盘为 auth 错误或提前回收存活 host。
+   */
+  isPendingInitialSync?(): boolean
 }
 
 // ---------------------------------------------------------------------------
@@ -402,7 +407,7 @@ export type AdapterEvent =
    */
   | { type: 'user_message_delivered'; clientMessageId: string }
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; code: string; message: string }
-  /** 引擎生成的会话标题（agy `session_info_update.title`）；host 只在用户未命名时采用。 */
+  /** 引擎生成的会话标题（agy `session_info_update.title`、opencode `session.renamed`）；host 只在用户未命名时采用。 */
   | { type: 'title'; title: string }
   /** 引擎原生计划文件写入提示（如 Claude Plan 模式写入 `$CLAUDE_CONFIG_DIR/plans/<slug>.md`）。 */
   | { type: 'plan_file_hint'; path: string }
