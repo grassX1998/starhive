@@ -303,6 +303,7 @@ export const CHAT_UI = {
   errorUnsupported: '当前引擎暂不支持这个操作',
   errorInternal: '对话没有完成，请稍后再试',
   sendFailed: '消息没有发出去，请稍后再试',
+  sendBusy: '对话正在生成中，已刷新状态，请排队或等本轮结束后再发送',
   interruptFailed: '停止没有完成，请稍后再试',
   approveFailed: '确认没有完成，请稍后再试',
   modeFailed: '模式没有切换成功，请稍后再试',

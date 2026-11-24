@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { EDITOR_UI } from '../../copy'
 import { MarkdownView } from '../chat/MarkdownView'
+import { UserMessage } from '../chat/UserMessage'
 import { EditorArea } from './EditorArea'
 import { editableDoc, imageDoc } from './projectFilesHelpers'
 import {
@@ -171,5 +172,33 @@ describe('EditorArea 工作区外 Markdown 与图片预览', () => {
     const zoomBtn = screen.getByRole('button', { name: EDITOR_UI.imageActual })
     fireEvent.click(zoomBtn)
     expect(screen.getByRole('button', { name: EDITOR_UI.imageFit })).toBeInTheDocument()
+  })
+
+  it('用户消息里的图片点击直接交给 onOpenFile 在右侧展示区打开，而不是新起标签页', async () => {
+    const loadImage = vi.fn(async () => 'blob:user-shot')
+    const onOpenFile = vi.fn()
+    const { container } = render(
+      <UserMessage
+        item={{
+          kind: 'user',
+          id: 'u-1',
+          text: '看这张图',
+          attachments: [
+            { kind: 'image', path: '/home/u/.cache/starhive/chat-images/c1/shot.png', mimeType: 'image/png' },
+          ],
+        }}
+        v3
+        loadImage={loadImage}
+        onOpenFile={onOpenFile}
+      />,
+    )
+
+    const img = await waitFor(() => screen.getByRole('img', { name: 'shot.png' }))
+    expect(img).toHaveAttribute('src', 'blob:user-shot')
+    expect(container.querySelector('a.cimage')).toBeNull()
+    const btn = img.closest('button')
+    expect(btn).not.toBeNull()
+    fireEvent.click(btn!)
+    expect(onOpenFile).toHaveBeenCalledWith('/home/u/.cache/starhive/chat-images/c1/shot.png')
   })
 })

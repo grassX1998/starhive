@@ -707,4 +707,62 @@ describe('ChatColumn：对话列', () => {
     })
     await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ activeChatId: existing.chatId }))
   })
+
+  it('sendChatV3 遇到 CHAT_BUSY 时撤回乐观用户气泡、提示忙态并重新订阅同步状态', async () => {
+    const mine = makeSummary({ chatId: 'busy00000001', turnState: 'idle' })
+    let handler: ((event: ConnectionEvent) => void) | null = null
+    const connection = {
+      ...makeConnection([mine]),
+      subscribe: vi.fn((fn: (event: ConnectionEvent) => void) => {
+        handler = fn
+        return () => undefined
+      }),
+      catalogChat: vi.fn(async () => ({
+        engine: 'claude' as const,
+        features: ['queue', 'commands'] as const,
+        models: [],
+        commands: [],
+        current: { model: 'sonnet' },
+      })),
+      sendChatV3: vi.fn(async () => {
+        throw new ConnectionError('CHAT_BUSY', '对话正在生成中')
+      }),
+    }
+    const onNotice = vi.fn()
+    render(
+      <ChatColumn
+        {...makeProps({
+          connection: connection as unknown as ChatColumnProps['connection'],
+          activeChatId: mine.chatId,
+          onNotice,
+        })}
+      />,
+    )
+
+    await waitFor(() => expect(connection.subscribeChat).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(connection.catalogChat).toHaveBeenCalledTimes(1))
+    act(() => {
+      handler?.({
+        type: 'chat-subscribed',
+        deviceId: 'd-1',
+        chatId: mine.chatId,
+        subscriptionId: 'sub-1',
+        summary: mine,
+        replayTo: 0,
+      })
+      handler?.({ type: 'chat-live', deviceId: 'd-1', chatId: mine.chatId })
+    })
+
+    const textarea = screen.getByRole('textbox')
+    fireEvent.change(textarea, { target: { value: '重试一下这条消息' } })
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.send }))
+
+    await waitFor(() => expect(connection.sendChatV3).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith(CHAT_UI.sendBusy))
+    // 乐观用户气泡已被撤回，不会在消息流里残留幽灵气泡；草稿仍留在输入框里。
+    expect(screen.queryByText('重试一下这条消息', { selector: '.cbubble' })).toBeNull()
+    expect(textarea).toHaveValue('重试一下这条消息')
+    // 遇到 CHAT_BUSY 后主动重新订阅同步真实 turnState。
+    expect(connection.subscribeChat).toHaveBeenCalledTimes(2)
+  })
 })

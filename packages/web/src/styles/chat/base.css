@@ -509,11 +509,19 @@
   place-items: center;
   width: 64px;
   height: 64px;
+  padding: 0;
   border: 1px solid var(--line);
   border-radius: 7px;
   background: var(--side);
   color: var(--muted);
+  font: inherit;
   overflow: hidden;
+}
+.cimage.clickable {
+  cursor: pointer;
+}
+.cimage.clickable:hover {
+  border-color: var(--muted);
 }
 .cmsg.user .cimage {
   width: auto;

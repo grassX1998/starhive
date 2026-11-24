@@ -717,4 +717,22 @@ describe('chatStore：事件折叠', () => {
     state = apply(state, 2, { type: 'turn_state', state: 'running', turnId: 't-1' })
     expect(state.error).toBeUndefined()
   })
+
+  it('rollback-send 只撤回对应的乐观用户消息，不影响已确认消息', () => {
+    let state = initial()
+    state = apply(state, 1, {
+      type: 'message',
+      message: { role: 'user', id: 'm1', clientMessageId: 'ok-1', text: '已发送', at: '2026-11-24T00:00:01.000Z' },
+    })
+    state = chatReducer(state, { type: 'send', text: '失败消息', clientMessageId: 'fail-1' })
+    expect(state.items).toHaveLength(2)
+
+    state = chatReducer(state, { type: 'rollback-send', clientMessageId: 'fail-1' })
+    expect(state.items).toHaveLength(1)
+    expect(state.items[0]).toMatchObject({ kind: 'user', id: 'm1', text: '已发送' })
+
+    // 对已确认消息调用 rollback-send 不应删除。
+    state = chatReducer(state, { type: 'rollback-send', clientMessageId: 'ok-1' })
+    expect(state.items).toHaveLength(1)
+  })
 })

@@ -560,7 +560,7 @@ export function createChatOpDispatcher(
         : randomUUID()
     const runtime = ctx.runtimeFor(body.chatId)
     const result = await collectSnapshot(
-      { root, logger, requestHost: ctx.requestHost },
+      { root, logger, requestHost: ctx.requestHost, waitForAttach: ctx.waitForAttach },
       runtime,
       meta,
       fromSeq,
