@@ -128,3 +128,71 @@ describe('TerminalView 字符宽度', () => {
     loadAddon.mockRestore()
   })
 })
+
+describe('TerminalView 挂载顺序与重连重置', () => {
+  it('容器有真实布局尺寸时先 fit 上报尺寸再 attachTerminal（避免 80x24 挤压 tmux）', async () => {
+    const offsetParent = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetParent')
+    const rect = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({ width: 800, height: 400 } as DOMRect)
+    Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
+      configurable: true,
+      get: () => document.body,
+    })
+    const order: string[] = []
+    const fit = vi.spyOn(FitAddon.prototype, 'fit').mockImplementation(() => {
+      order.push('fit')
+    })
+    const connection = makeConnection()
+    vi.mocked(connection.resizeTerminal).mockImplementation(() => {
+      order.push('resize')
+    })
+    vi.mocked(connection.attachTerminal).mockImplementation(() => {
+      order.push('attach')
+    })
+    try {
+      render(<TerminalView tab={makeTab('ok')} active connection={connection} />)
+      await flush()
+      expect(order.slice(0, 3)).toEqual(['fit', 'resize', 'attach'])
+    } finally {
+      fit.mockRestore()
+      rect.mockRestore()
+      if (offsetParent === undefined) delete (HTMLElement.prototype as { offsetParent?: unknown }).offsetParent
+      else Object.defineProperty(HTMLElement.prototype, 'offsetParent', offsetParent)
+    }
+  })
+
+  it('断线重连重新绑定通道时先 reset xterm，首次 attach 不 reset', async () => {
+    const listeners = new Set<(event: unknown) => void>()
+    const connection = {
+      ...makeConnection(),
+      subscribe: (listener: (event: unknown) => void) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    } as unknown as UiConnection
+    const reset = vi.spyOn(Terminal.prototype, 'reset')
+    const key = makeTab('connecting').key
+    try {
+      render(<TerminalView tab={makeTab('connecting')} active connection={connection} />)
+      await flush()
+
+      // 首次 attach 成功：全新终端无需 reset。
+      for (const listener of listeners) {
+        listener({ type: 'terminal', key, status: 'ok', channel: 1 })
+      }
+      expect(reset).not.toHaveBeenCalled()
+
+      // 断线后重连再次 ok（哪怕通道号复用为 1）：必须先 reset 清掉旧屏幕与滚动区。
+      for (const listener of listeners) {
+        listener({ type: 'terminal', key, status: 'reconnecting' })
+      }
+      for (const listener of listeners) {
+        listener({ type: 'terminal', key, status: 'ok', channel: 1 })
+      }
+      expect(reset).toHaveBeenCalledTimes(1)
+    } finally {
+      reset.mockRestore()
+    }
+  })
+})

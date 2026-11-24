@@ -124,24 +124,6 @@ async function handleResume(
   frame: Extract<UiRequestFrame, { op: 'resume' }>,
 ): Promise<UiResBody<'resume'>> {
   ctx.updateSubscription(conn, frame.body.deviceIds)
-  const terminals: { deviceId: string; session: string; channel: number }[] = []
-  const failedTerminals: { deviceId: string; session: string; error: ProtocolError }[] = []
-  for (const terminal of frame.body.terminals ?? []) {
-    try {
-      const channel = await ctx.terminals.openTerminal(
-        conn,
-        terminal.deviceId,
-        terminal.session,
-        terminal.cols,
-        terminal.rows,
-      )
-      terminals.push({ deviceId: terminal.deviceId, session: terminal.session, channel })
-    } catch (error) {
-      const err = asProtocolError(error)
-      failedTerminals.push({ deviceId: terminal.deviceId, session: terminal.session, error: err })
-      ctx.logger.warn(`resume term.open failed for ${terminal.deviceId}/${terminal.session}: ${err.message}`)
-    }
-  }
 
   const wantsWatches = frame.body.watches !== undefined
   const wantsChats = frame.body.chats !== undefined
@@ -196,6 +178,27 @@ async function handleResume(
       const err = asProtocolError(error)
       failedChats.push({ deviceId: chat.deviceId, chatId: chat.chatId, error: err })
       ctx.logger.warn(`resume chat.subscribe failed for ${chat.deviceId}/${chat.chatId}: ${err.message}`)
+    }
+  }
+
+  // 终端最后打开：tmux attach 会立即输出首屏初始化帧，放在 watches/chats 之后可把
+  // 二进制帧早于 resume 响应到达前端的窗口压缩到最短。
+  const terminals: { deviceId: string; session: string; channel: number }[] = []
+  const failedTerminals: { deviceId: string; session: string; error: ProtocolError }[] = []
+  for (const terminal of frame.body.terminals ?? []) {
+    try {
+      const channel = await ctx.terminals.openTerminal(
+        conn,
+        terminal.deviceId,
+        terminal.session,
+        terminal.cols,
+        terminal.rows,
+      )
+      terminals.push({ deviceId: terminal.deviceId, session: terminal.session, channel })
+    } catch (error) {
+      const err = asProtocolError(error)
+      failedTerminals.push({ deviceId: terminal.deviceId, session: terminal.session, error: err })
+      ctx.logger.warn(`resume term.open failed for ${terminal.deviceId}/${terminal.session}: ${err.message}`)
     }
   }
 

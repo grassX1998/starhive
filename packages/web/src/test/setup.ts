@@ -14,6 +14,7 @@ vi.mock('@xterm/xterm', () => ({
     loadAddon(): void {}
     open(): void {}
     focus(): void {}
+    reset(): void {}
     write(): void {}
     dispose(): void {}
     onData(): { dispose: () => void } {
