@@ -1,4 +1,4 @@
-import { FS_CHUNK_BYTES, uiOps } from '@starhive/protocol'
+import { FS_CHUNK_BYTES, encodeTerminalFrame, uiOps } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
 import { terminalKey } from '../state/terminalKey'
@@ -6,6 +6,7 @@ import {
   UiConnection,
   base64ToBytes,
   bytesToBase64,
+  defaultSocketFactory,
   type ConnectionEvent,
   type SocketLike,
 } from './UiConnection'
@@ -47,6 +48,10 @@ class TestSocket implements SocketLike {
 
   receive(frame: unknown): void {
     this.onmessage?.({ data: JSON.stringify(frame) } as MessageEvent)
+  }
+
+  receiveRaw(data: unknown): void {
+    this.onmessage?.({ data } as MessageEvent)
   }
 
   requests(op?: string): Array<{ t: 'req'; id: number; op: string; body: Record<string, unknown> }> {
@@ -659,6 +664,144 @@ describe('UiConnection 项目接口', () => {
     socket.event('projects', { projects: [] })
     await tick()
     expect(received).toEqual([[PROJECT]])
+    connection.dispose()
+  })
+})
+
+describe('终端帧保序、首帧缓冲与 resize 去重', () => {
+  it('defaultSocketFactory 将 WebSocket.binaryType 设为 arraybuffer', () => {
+    const OriginalWebSocket = globalThis.WebSocket
+    let createdBinaryType: string | undefined
+    class FakeWebSocket {
+      binaryType = 'blob'
+      constructor(public readonly url: string) {
+        createdBinaryType = this.binaryType
+      }
+      set binaryTypeValue(v: string) {
+        this.binaryType = v
+      }
+    }
+    ;(globalThis as { WebSocket: unknown }).WebSocket = FakeWebSocket
+    try {
+      const ws = defaultSocketFactory('ws://test/ws/ui') as unknown as FakeWebSocket
+      expect(createdBinaryType).toBe('blob')
+      expect(ws.binaryType).toBe('arraybuffer')
+    } finally {
+      ;(globalThis as { WebSocket: unknown }).WebSocket = OriginalWebSocket
+    }
+  })
+
+  it('兜底收到异步 Blob 时按接收顺序串行交付，不被快 resolve 的后帧超车', async () => {
+    const { connection, socket } = await connect()
+    const key = registerTerminal(connection)
+    await waitForRequest(socket, 'term.open')
+    socket.respond('term.open', { channel: 1 })
+    await tick()
+
+    const received: string[] = []
+    const decoder = new TextDecoder()
+    connection.subscribeTerminalData(key, data => received.push(decoder.decode(data)))
+
+    const frame1 = encodeTerminalFrame(1, new TextEncoder().encode('FIRST'))
+    const frame2 = encodeTerminalFrame(1, new TextEncoder().encode('SECOND'))
+    const toBuffer = (bytes: Uint8Array): ArrayBuffer => {
+      const copy = new Uint8Array(bytes.byteLength)
+      copy.set(bytes)
+      return copy.buffer
+    }
+    const buf1 = toBuffer(frame1)
+    const buf2 = toBuffer(frame2)
+
+    let resolveFirst!: (buf: ArrayBuffer) => void
+    const slowBlob = new Blob([buf1])
+    slowBlob.arrayBuffer = () =>
+      new Promise<ArrayBuffer>(resolve => {
+        resolveFirst = resolve
+      })
+    const fastBlob = new Blob([buf2])
+    fastBlob.arrayBuffer = () => Promise.resolve(buf2)
+
+    socket.receiveRaw(slowBlob)
+    socket.receiveRaw(fastBlob)
+    await tick()
+    // 第一帧尚未解包完时，后到的第二帧不得抢先交付。
+    expect(received).toEqual([])
+
+    resolveFirst(buf1)
+    await tick()
+    expect(received).toEqual(['FIRST', 'SECOND'])
+    connection.dispose()
+  })
+
+  it('term.open 响应到达前收到的首屏二进制帧会被暂存并在绑定后按序回放', async () => {
+    const { connection, socket } = await connect()
+    const key = registerTerminal(connection)
+    const received: string[] = []
+    const decoder = new TextDecoder()
+    connection.subscribeTerminalData(key, data => received.push(decoder.decode(data)))
+
+    await waitForRequest(socket, 'term.open')
+    // 模拟 tmux attach 在 term.open 响应回到前端之前就推来 alt-screen 与首屏帧。
+    socket.receiveRaw(encodeTerminalFrame(7, new TextEncoder().encode('\u001b[?1049h')))
+    socket.receiveRaw(encodeTerminalFrame(7, new TextEncoder().encode('SCREEN')))
+    expect(received).toEqual([])
+
+    socket.respond('term.open', { channel: 7 })
+    await tick()
+    expect(received).toEqual(['\u001b[?1049h', 'SCREEN'])
+    connection.dispose()
+  })
+
+  it('resume 响应到达前收到的首屏二进制帧会在 applyResume 后按序回放', async () => {
+    const { connection, socket } = await connect()
+    const key = registerTerminal(connection)
+    const received: string[] = []
+    const decoder = new TextDecoder()
+    connection.subscribeTerminalData(key, data => received.push(decoder.decode(data)))
+
+    await waitForRequest(socket, 'term.open')
+    socket.respond('term.open', { channel: 1 })
+    await tick()
+
+    const second = await reopen(socket)
+    // resume 响应尚未返回，但新通道 9 的首屏帧已提前到达。
+    second.receiveRaw(encodeTerminalFrame(9, new TextEncoder().encode('\u001b[?1049hRESUMED')))
+    expect(received).toEqual([])
+
+    second.respond('resume', {
+      devices: [DEVICE],
+      updates: [],
+      terminals: [{ deviceId: 'd-1', session: SESSION, channel: 9 }],
+    })
+    await tick()
+    expect(received).toEqual(['\u001b[?1049hRESUMED'])
+    connection.dispose()
+  })
+
+  it('resizeTerminal 过滤未变化的尺寸，仅变化或 force:true 时发送 term.resize', async () => {
+    const { connection, socket } = await connect()
+    const key = registerTerminal(connection)
+    await waitForRequest(socket, 'term.open')
+    socket.respond('term.open', { channel: 3 })
+    await tick()
+
+    // 与 open 时的 80x24 相同，不应发送冗余 resize。
+    connection.resizeTerminal(key, 80, 24)
+    await tick()
+    expect(socket.requests('term.resize')).toHaveLength(0)
+
+    // 尺寸变化时发送一次；重复同尺寸再次跳过。
+    connection.resizeTerminal(key, 120, 30)
+    connection.resizeTerminal(key, 120, 30)
+    await tick()
+    expect(socket.requests('term.resize').map(frame => frame.body)).toEqual([
+      { channel: 3, cols: 120, rows: 30 },
+    ])
+
+    // focus 夺回控制权传 force:true 时即便尺寸相同也要上报。
+    connection.resizeTerminal(key, 120, 30, { force: true })
+    await tick()
+    expect(socket.requests('term.resize')).toHaveLength(2)
     connection.dispose()
   })
 })

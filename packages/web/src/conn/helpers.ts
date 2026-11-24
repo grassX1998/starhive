@@ -120,5 +120,8 @@ export function newOpId(): string {
 }
 
 export function defaultSocketFactory(url: string): SocketLike {
-  return new WebSocket(url) as unknown as SocketLike
+  const socket = new WebSocket(url)
+  // 终端输出为高频二进制 ANSI 帧：使用 ArrayBuffer 同步交付，避免 Blob.arrayBuffer() 异步乱序。
+  socket.binaryType = 'arraybuffer'
+  return socket as unknown as SocketLike
 }

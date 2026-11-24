@@ -24,18 +24,38 @@ interface TerminalEntry extends TerminalRegistration {
   attachGen: number
   /** 当前 attach 所属的连接代次。 */
   connGen: number
+  /** 最近一次已成功下发给当前 channel 的尺寸，用于过滤未变化的冗余 term.resize。 */
+  sentCols: number | null
+  sentRows: number | null
+  /** 最近一次在途 open / resume 请求携带的尺寸，响应返回后用于检测期间是否发生 resize。 */
+  requestedCols: number | null
+  requestedRows: number | null
 }
+
+interface EarlyFrameBucket {
+  frames: Uint8Array[]
+  bytes: number
+  createdAt: number
+}
+
+/** 早到二进制帧缓冲上限：覆盖 term.open / resume 响应到达前 tmux 立即吐出的首屏初始化序列。 */
+const MAX_EARLY_CHANNELS = 64
+const MAX_EARLY_BYTES_PER_CHANNEL = 256 * 1024
+const EARLY_FRAME_TTL_MS = 5_000
 
 export interface TerminalManagerHost extends ConnChannelHost {
   isDeviceOnline: (deviceId: string) => boolean | undefined
   sendBinary: (bytes: Uint8Array) => void
 }
 
-/** 终端通道注册表：O(1) 二进制帧定向分发、attach 代次校验与重连 resume。 */
+/** 终端通道注册表：O(1) 二进制帧定向分发、早到首帧缓冲、attach 代次校验与重连 resume。 */
 export class TerminalChannelManager {
   private readonly terminalDataListeners = new Map<string, Set<(data: Uint8Array) => void>>()
   private readonly terminals = new Map<string, TerminalEntry>()
   private readonly terminalsByChannel = new Map<number, TerminalEntry>()
+  private readonly earlyFrames = new Map<number, EarlyFrameBucket>()
+  private pendingOpens = 0
+  private resuming = false
   private nextAttachGen = 0
 
   constructor(private readonly host: TerminalManagerHost) {}
@@ -43,6 +63,9 @@ export class TerminalChannelManager {
   dispose(): void {
     this.terminalDataListeners.clear()
     this.terminalsByChannel.clear()
+    this.earlyFrames.clear()
+    this.pendingOpens = 0
+    this.resuming = false
   }
 
   /** 按终端 key 定向订阅高频二进制输出，避免每帧唤醒所有全局事件监听器。 */
@@ -82,6 +105,10 @@ export class TerminalChannelManager {
       viewAttached: false,
       attachGen: ++this.nextAttachGen,
       connGen: this.host.connGen(),
+      sentCols: null,
+      sentRows: null,
+      requestedCols: null,
+      requestedRows: null,
     }
     this.terminals.set(entry.key, entry)
     this.host.emit({ type: 'terminal', key: entry.key, status: entry.status })
@@ -121,21 +148,19 @@ export class TerminalChannelManager {
     }
   }
 
-  resizeTerminal(key: string, cols: number, rows: number): void {
+  resizeTerminal(
+    key: string,
+    cols: number,
+    rows: number,
+    options?: { force?: boolean },
+  ): void {
     const entry = this.terminals.get(key)
     if (entry === undefined) return
     entry.cols = Math.max(1, Math.floor(cols))
     entry.rows = Math.max(1, Math.floor(rows))
-    if (entry.channel !== null && this.host.isOpen()) {
-      const channel = entry.channel
-      void this.host
-        .request('term.resize', {
-          channel,
-          cols: entry.cols,
-          rows: entry.rows,
-        })
-        .catch(() => undefined)
-    }
+    if (entry.channel === null || !this.host.isOpen()) return
+    if (!options?.force && entry.sentCols === entry.cols && entry.sentRows === entry.rows) return
+    this.sendResize(entry)
   }
 
   writeTerminal(key: string, data: string | Uint8Array): void {
@@ -178,6 +203,7 @@ export class TerminalChannelManager {
   }
 
   handleTermClosed(closed: { channel: number; reason: TermClosedReason }): void {
+    this.earlyFrames.delete(closed.channel)
     const entry = this.terminalsByChannel.get(closed.channel)
     if (entry === undefined) return
     this.setTerminalChannel(entry, null)
@@ -200,13 +226,13 @@ export class TerminalChannelManager {
     const decoded = decodeTerminalFrame(bytes)
     if (!decoded.ok) return
     const entry = this.terminalsByChannel.get(decoded.channelId)
-    if (entry === undefined) return
-    const direct = this.terminalDataListeners.get(entry.key)
-    if (direct !== undefined && direct.size > 0) {
-      for (const listener of [...direct]) listener(decoded.payload)
+    if (entry === undefined) {
+      if (this.pendingOpens > 0 || this.resuming) {
+        this.bufferEarlyFrame(decoded.channelId, decoded.payload)
+      }
       return
     }
-    this.host.emit({ type: 'terminal-data', key: entry.key, data: decoded.payload })
+    this.deliverData(entry.key, decoded.payload)
   }
 
   collectForResume(connGen: number): {
@@ -222,9 +248,12 @@ export class TerminalChannelManager {
       entry.status = 'reconnecting'
       entry.attachGen = ++this.nextAttachGen
       entry.connGen = connGen
+      entry.requestedCols = entry.cols
+      entry.requestedRows = entry.rows
       targets.push(entry)
       this.host.emit({ type: 'terminal', key: entry.key, status: entry.status })
     }
+    if (targets.length > 0) this.resuming = true
     const terminals = targets.map(entry => ({
       deviceId: entry.deviceId,
       session: entry.session,
@@ -240,6 +269,7 @@ export class TerminalChannelManager {
     generations: Map<string, number>,
     connGen: number,
   ): void {
+    this.resuming = false
     const handled = new Set<string>()
     for (const terminal of body.terminals) {
       const key = terminalKey(terminal.deviceId, terminal.session)
@@ -249,10 +279,12 @@ export class TerminalChannelManager {
         continue
       }
       handled.add(key)
-      this.setTerminalChannel(entry, terminal.channel)
-      entry.status = 'ok'
-      entry.opening = false
-      this.host.emit({ type: 'terminal', key, status: 'ok', channel: terminal.channel })
+      this.bindChannelAndFlush(
+        entry,
+        terminal.channel,
+        entry.requestedCols ?? entry.cols,
+        entry.requestedRows ?? entry.rows,
+      )
     }
 
     for (const terminal of body.failedTerminals ?? []) {
@@ -282,9 +314,12 @@ export class TerminalChannelManager {
         void this.openTerminal(key)
       }
     }
+
+    if (this.pendingOpens === 0) this.earlyFrames.clear()
   }
 
   failResume(targets: readonly TerminalEntry[], generations: Map<string, number>): void {
+    this.resuming = false
     for (const entry of targets) {
       const current = this.terminals.get(entry.key)
       if (current !== entry || entry.attachGen !== generations.get(entry.key)) continue
@@ -292,9 +327,13 @@ export class TerminalChannelManager {
       entry.status = 'reconnecting'
       this.host.emit({ type: 'terminal', key: entry.key, status: 'reconnecting' })
     }
+    if (this.pendingOpens === 0) this.earlyFrames.clear()
   }
 
   resetOnClose(): void {
+    this.earlyFrames.clear()
+    this.pendingOpens = 0
+    this.resuming = false
     for (const entry of this.terminals.values()) {
       if (!isResumable(entry.status)) continue
       this.setTerminalChannel(entry, null)
@@ -309,7 +348,84 @@ export class TerminalChannelManager {
       this.terminalsByChannel.delete(entry.channel)
     }
     entry.channel = channel
-    if (channel !== null) this.terminalsByChannel.set(channel, entry)
+    if (channel === null) {
+      entry.sentCols = null
+      entry.sentRows = null
+    } else {
+      this.terminalsByChannel.set(channel, entry)
+    }
+  }
+
+  private deliverData(key: string, payload: Uint8Array): void {
+    const direct = this.terminalDataListeners.get(key)
+    if (direct !== undefined && direct.size > 0) {
+      for (const listener of [...direct]) listener(payload)
+      return
+    }
+    this.host.emit({ type: 'terminal-data', key, data: payload })
+  }
+
+  private bufferEarlyFrame(channelId: number, payload: Uint8Array): void {
+    const now = Date.now()
+    for (const [id, bucket] of this.earlyFrames) {
+      if (now - bucket.createdAt > EARLY_FRAME_TTL_MS) this.earlyFrames.delete(id)
+    }
+    let bucket = this.earlyFrames.get(channelId)
+    if (bucket === undefined) {
+      if (this.earlyFrames.size >= MAX_EARLY_CHANNELS) {
+        const oldest = this.earlyFrames.keys().next().value
+        if (oldest !== undefined) this.earlyFrames.delete(oldest)
+      }
+      bucket = { frames: [], bytes: 0, createdAt: now }
+      this.earlyFrames.set(channelId, bucket)
+    }
+    if (bucket.bytes + payload.byteLength > MAX_EARLY_BYTES_PER_CHANNEL) return
+    bucket.frames.push(payload)
+    bucket.bytes += payload.byteLength
+  }
+
+  private flushEarlyFrames(key: string, channel: number): void {
+    const bucket = this.earlyFrames.get(channel)
+    if (bucket === undefined) return
+    this.earlyFrames.delete(channel)
+    for (const payload of bucket.frames) {
+      this.deliverData(key, payload)
+    }
+  }
+
+  private bindChannelAndFlush(
+    entry: TerminalEntry,
+    channel: number,
+    openedCols: number,
+    openedRows: number,
+  ): void {
+    this.setTerminalChannel(entry, channel)
+    entry.status = 'ok'
+    entry.opening = false
+    entry.sentCols = openedCols
+    entry.sentRows = openedRows
+    entry.requestedCols = null
+    entry.requestedRows = null
+    // 先通知视图绑定新通道（重连时视图会先 reset xterm），再按序回放早到的首屏初始化帧。
+    this.host.emit({ type: 'terminal', key: entry.key, status: 'ok', channel })
+    this.flushEarlyFrames(entry.key, channel)
+    if (entry.cols !== openedCols || entry.rows !== openedRows) {
+      this.sendResize(entry)
+    }
+  }
+
+  private sendResize(entry: TerminalEntry): void {
+    if (entry.channel === null || !this.host.isOpen()) return
+    const channel = entry.channel
+    entry.sentCols = entry.cols
+    entry.sentRows = entry.rows
+    void this.host
+      .request('term.resize', {
+        channel,
+        cols: entry.cols,
+        rows: entry.rows,
+      })
+      .catch(() => undefined)
   }
 
   private currentAttach(
@@ -325,6 +441,7 @@ export class TerminalChannelManager {
   }
 
   private closeStaleChannel(channel: number, connGen: number): void {
+    this.earlyFrames.delete(channel)
     if (!this.host.isOpen() || this.host.connGen() !== connGen) return
     void this.host.request('term.close', { channel }).catch(() => undefined)
   }
@@ -338,15 +455,18 @@ export class TerminalChannelManager {
     entry.connGen = connGen
     entry.opening = true
     entry.status = 'connecting'
-    this.host.emit({ type: 'terminal', key, status: 'connecting' })
     const openCols = entry.cols
     const openRows = entry.rows
+    entry.requestedCols = openCols
+    entry.requestedRows = openRows
+    this.host.emit({ type: 'terminal', key, status: 'connecting' })
+    this.pendingOpens += 1
     try {
       const body = (await this.host.request('term.open', {
         deviceId: entry.deviceId,
         session: entry.session,
-        cols: entry.cols,
-        rows: entry.rows,
+        cols: openCols,
+        rows: openRows,
       })) as UiResBody<'term.open'>
       const current = this.terminals.get(key)
       const stale =
@@ -358,19 +478,7 @@ export class TerminalChannelManager {
         this.closeStaleChannel(body.channel, connGen)
         return
       }
-      this.setTerminalChannel(current, body.channel)
-      current.status = 'ok'
-      current.opening = false
-      this.host.emit({ type: 'terminal', key, status: 'ok', channel: body.channel })
-      if (current.cols !== openCols || current.rows !== openRows) {
-        void this.host
-          .request('term.resize', {
-            channel: body.channel,
-            cols: current.cols,
-            rows: current.rows,
-          })
-          .catch(() => undefined)
-      }
+      this.bindChannelAndFlush(current, body.channel, openCols, openRows)
     } catch (error) {
       const failure = asError(error)
       const current = this.terminals.get(key)
@@ -381,9 +489,16 @@ export class TerminalChannelManager {
         current.connGen !== connGen
       if (stale) return
       current.opening = false
+      current.requestedCols = null
+      current.requestedRows = null
       this.setTerminalChannel(current, null)
       current.status = statusForOpenError(failure.code)
       this.host.emit({ type: 'terminal', key, status: current.status, error: failure })
+    } finally {
+      this.pendingOpens = Math.max(0, this.pendingOpens - 1)
+      if (!this.resuming && this.pendingOpens === 0) {
+        this.earlyFrames.clear()
+      }
     }
   }
 }

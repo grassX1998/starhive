@@ -166,6 +166,15 @@ const COPY_MODE_OPTIONS: ReadonlyArray<readonly [string, string]> = [
   ['copy-mode-position-style', 'default'],
 ]
 
+/**
+ * server 级终端特性：为 xterm-256color 启用 24-bit RGB 与 Synchronized Output（DECSET 2026），
+ * 对齐 xterm.js 6 的同步重绘支持并减少 TUI 刷屏撕裂。
+ * 使用固定槽位 [10] 保持幂等（不覆盖内置 [0..2]，重复 configure 不会无限追加）。
+ */
+const SERVER_TERMINAL_FEATURES: ReadonlyArray<readonly [string, string]> = [
+  ['terminal-features[10]', 'xterm-256color:RGB:sync'],
+]
+
 /** 简单命令切分：支持单/双引号，不解释转义。 */
 export function splitCommand(command: string): string[] {
   const parts = command.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? []
@@ -378,6 +387,9 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     try {
       await run(['set-option', '-g', 'status', 'off'])
       for (const [option, value] of COPY_MODE_OPTIONS) await run(['set-option', '-gq', option, value])
+      for (const [option, value] of SERVER_TERMINAL_FEATURES) {
+        await run(['set-option', '-sq', option, value])
+      }
     } catch (error) {
       if (isNoServerError(error)) {
         if (managed) notifyUnavailable()

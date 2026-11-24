@@ -3,7 +3,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { Terminal } from '@xterm/xterm'
 import { useEffect, useRef, type ReactNode } from 'react'
 
-import type { UiConnection } from '../conn/UiConnection'
+import type { ConnectionEvent, UiConnection } from '../conn/UiConnection'
 import { useActiveTheme } from '../hooks/useScheme'
 import type { TerminalTab } from '../state/appState'
 import { xtermThemeFor } from './terminalTheme'
@@ -64,35 +64,67 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
       connection.writeTerminal(tab.key, data)
     })
 
-    const connectionSubscription =
-      typeof connection.subscribeTerminalData === 'function'
-        ? connection.subscribeTerminalData(tab.key, data => {
-            terminal.write(data)
-          })
-        : connection.subscribe(event => {
-            if (event.type === 'terminal-data' && event.key === tab.key) {
-              terminal.write(event.data)
-            }
-          })
+    let hasAttachedOnce = false
+    let needsResetOnNextOk = false
+    let boundChannel: number | null = null
+    const handleTerminalEvent = (event: ConnectionEvent): void => {
+      if (event.type !== 'terminal' || event.key !== tab.key) return
+      // 同步更新状态，避免 React 重渲染前把 tmux 首屏能力查询应答（DA/OSC）误拦截。
+      statusRef.current = event.status
+      if (event.status === 'ok') {
+        const nextChannel = event.channel ?? null
+        const channelChanged =
+          boundChannel !== null && nextChannel !== null && boundChannel !== nextChannel
+        if (needsResetOnNextOk || channelChanged) {
+          // 重连或重新 attach 拿到新通道前清空旧屏幕与滚动区（DECSTBM），防止新旧画面叠影。
+          if (typeof terminal.reset === 'function') terminal.reset()
+        }
+        hasAttachedOnce = true
+        needsResetOnNextOk = false
+        boundChannel = nextChannel
+      } else if (hasAttachedOnce) {
+        needsResetOnNextOk = true
+      }
+    }
 
-    // 订阅就绪后再让连接层 attach，避免 term.open 的响应早于 xterm 订阅。
-    connection.attachTerminal(tab.key)
+    const hasDirectData = typeof connection.subscribeTerminalData === 'function'
+    const dataStreamUnsubscribe = hasDirectData
+      ? connection.subscribeTerminalData(tab.key, data => {
+          terminal.write(data)
+        })
+      : undefined
+    const eventUnsubscribe = connection.subscribe(event => {
+      handleTerminalEvent(event)
+      if (!hasDirectData && event.type === 'terminal-data' && event.key === tab.key) {
+        terminal.write(event.data)
+      }
+    })
 
-    const fitNow = (): void => {
-      const host = hostRef.current
-      if (!activeRef.current || host === null) return
+    const fitNow = (forceResize = false): boolean => {
+      const currentHost = hostRef.current
+      if (!activeRef.current || currentHost === null) return false
       // 被 display:none 隐藏（offsetParent 为 null）或尺寸为 0 时不要 fit：
       // 否则 xterm 会把一个极小的尺寸发给 tmux 共享窗口，影响其他可见客户端。
-      if (host.offsetParent === null) return
-      const rect = host.getBoundingClientRect()
-      if (rect.width <= 0 || rect.height <= 0) return
+      if (currentHost.offsetParent === null) return false
+      const rect = currentHost.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return false
       try {
         fit.fit()
       } catch {
-        return
+        return false
       }
-      connection.resizeTerminal(tab.key, terminal.cols, terminal.rows)
+      if (forceResize) {
+        connection.resizeTerminal(tab.key, terminal.cols, terminal.rows, { force: true })
+      } else {
+        connection.resizeTerminal(tab.key, terminal.cols, terminal.rows)
+      }
+      return true
     }
+
+    // 订阅就绪后先同步测量真实容器尺寸，再发起 attach：
+    // 避免 term.open 先以硬编码 80x24 挤压 tmux 共享窗口，随后又立刻 resize 导致 TUI 重绘叠影。
+    const fittedInitially = fitNow()
+    connection.attachTerminal(tab.key)
 
     let resizeTimer: ReturnType<typeof setTimeout> | undefined
     const scheduleFit = (): void => {
@@ -111,19 +143,22 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
     window.addEventListener('resize', scheduleFit)
     // tmux window-size=latest：终端被用户点中时重新按当前容器 fit 并上报尺寸，
     // 让正在使用的窗口夺回尺寸控制权。
-    const handleFocus = (): void => fitNow()
+    const handleFocus = (): void => {
+      fitNow(true)
+    }
     host.addEventListener('focusin', handleFocus)
-    const initial = setTimeout(fitNow, 0)
+    const initial = fittedInitially ? undefined : setTimeout(() => fitNow(), 0)
 
     return () => {
-      clearTimeout(initial)
+      if (initial !== undefined) clearTimeout(initial)
       if (resizeTimer !== undefined) clearTimeout(resizeTimer)
       observer?.disconnect()
       window.removeEventListener('resize', scheduleFit)
       host.removeEventListener('focusin', handleFocus)
       // 解绑只归还 channel，不结束设备上的 tmux 会话。
       connection.detachTerminal(tab.key)
-      connectionSubscription()
+      dataStreamUnsubscribe?.()
+      eventUnsubscribe()
       dataSubscription.dispose()
       terminal.dispose()
       terminalRef.current = null
@@ -139,9 +174,12 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
     }
   }, [activeTheme])
 
-  // 可见时才按容器尺寸 fit；不在这里抢焦点。
+  // 从隐藏切回可见时重新按容器尺寸 fit；首次挂载已由主 effect 完成。
+  const prevActiveRef = useRef(active)
   useEffect(() => {
-    if (!active) return
+    const wasActive = prevActiveRef.current
+    prevActiveRef.current = active
+    if (!active || wasActive) return
     const timer = setTimeout(() => {
       const terminal = terminalRef.current
       const fit = fitRef.current

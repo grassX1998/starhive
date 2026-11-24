@@ -108,6 +108,8 @@ export class UiConnection {
   private currentState: ConnectionState = 'idle'
   /** 连接代次：每次 socket 打开或关闭都递增，用于丢弃跨连接的迟到响应。 */
   private connGen = 0
+  /** 兜底 Blob 二进制帧的串行 FIFO 队列，确保异步解包不打乱帧顺序。 */
+  private binaryQueue: Promise<void> = Promise.resolve()
 
   constructor(options: UiConnectionOptions) {
     this.url = withUiFeatures(options.url)
@@ -181,6 +183,7 @@ export class UiConnection {
       // 已关闭的 socket 忽略。
     }
     this.setState('idle')
+    this.binaryQueue = Promise.resolve()
     this.listeners.clear()
     this.terminalMgr.dispose()
   }
@@ -209,8 +212,13 @@ export class UiConnection {
     this.terminalMgr.removeTerminal(key, sendClose)
   }
 
-  resizeTerminal(key: string, cols: number, rows: number): void {
-    this.terminalMgr.resizeTerminal(key, cols, rows)
+  resizeTerminal(
+    key: string,
+    cols: number,
+    rows: number,
+    options?: { force?: boolean },
+  ): void {
+    this.terminalMgr.resizeTerminal(key, cols, rows, options)
   }
 
   writeTerminal(key: string, data: string | Uint8Array): void {
@@ -650,7 +658,17 @@ export class UiConnection {
       return
     }
     if (typeof Blob !== 'undefined' && raw instanceof Blob) {
-      void raw.arrayBuffer().then(buffer => this.terminalMgr.handleBinary(new Uint8Array(buffer)))
+      const gen = this.connGen
+      const read = raw.arrayBuffer()
+      this.binaryQueue = this.binaryQueue
+        .then(() => read)
+        .then(buffer => {
+          if (this.disposed || this.connGen !== gen) return
+          this.terminalMgr.handleBinary(new Uint8Array(buffer))
+        })
+        .catch(() => {
+          // 忽略单个损坏 Blob 读取失败，避免中断后续帧链。
+        })
     }
   }
 
@@ -775,6 +793,7 @@ export class UiConnection {
   private handleClose(): void {
     this.socket = undefined
     this.connGen += 1
+    this.binaryQueue = Promise.resolve()
     this.rejectPending()
     if (this.disposed) return
     this.terminalMgr.resetOnClose()

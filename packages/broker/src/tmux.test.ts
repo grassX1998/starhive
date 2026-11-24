@@ -148,6 +148,13 @@ describe('TmuxManager', () => {
     await manager.configure()
     expect(await tmuxValue(socket, ['show-options', '-gv', 'mouse'])).toBe('on')
     expect(await tmuxValue(socket, ['show-options', '-gv', 'mode-style'])).toBe('bg=#3b4252,fg=#d9d9de')
+    expect(await tmuxValue(socket, ['show-options', '-sv', 'terminal-features[10]'])).toBe(
+      'xterm-256color:RGB:sync',
+    )
+    // 再次 configure 保持幂等，不重复追加槽位。
+    await manager.configure()
+    const features = await tmuxValue(socket, ['show-options', '-s', 'terminal-features'])
+    expect(features.split('\n').filter(line => line.includes('xterm-256color:RGB:sync'))).toHaveLength(1)
     expect(await manager.has(session.name)).toBe(true)
 
     await manager.kill(session.name)
