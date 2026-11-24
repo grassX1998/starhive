@@ -207,16 +207,30 @@ export function summariseTool(name: string, input: unknown): string {
   const command = stringField(record.command)
   if (command !== undefined) return truncate(`运行命令 ${command}`, MAX_SUMMARY_CHARS)
   const path = stringField(record.path) ?? stringField(record.filePath) ?? stringField(record.file)
-  if (path !== undefined) {
-    if (name === 'read') return truncate(`读取文件 ${path}`, MAX_SUMMARY_CHARS)
-    return truncate(`修改文件 ${path}`, MAX_SUMMARY_CHARS)
-  }
   const pattern = stringField(record.pattern)
+  if (lower === 'grep' || lower === 'glob') {
+    if (pattern !== undefined) return truncate(`搜索 ${pattern}`, MAX_SUMMARY_CHARS)
+    if (path !== undefined) return truncate(`搜索 ${path}`, MAX_SUMMARY_CHARS)
+    return '搜索文件'
+  }
+  if (lower === 'read') {
+    return path !== undefined ? truncate(`读取文件 ${path}`, MAX_SUMMARY_CHARS) : '读取文件'
+  }
+  if (lower === 'list') {
+    return path !== undefined ? truncate(`列出目录 ${path}`, MAX_SUMMARY_CHARS) : '列出目录'
+  }
+  if (lower === 'write') {
+    return path !== undefined ? truncate(`写入文件 ${path}`, MAX_SUMMARY_CHARS) : '写入文件'
+  }
+  if (lower === 'edit' || lower === 'patch') {
+    return path !== undefined ? truncate(`修改文件 ${path}`, MAX_SUMMARY_CHARS) : '修改文件'
+  }
   if (pattern !== undefined) return truncate(`搜索 ${pattern}`, MAX_SUMMARY_CHARS)
   const query = stringField(record.query)
   if (query !== undefined) return truncate(`搜索网页 ${query}`, MAX_SUMMARY_CHARS)
   const url = stringField(record.url)
   if (url !== undefined) return truncate(`访问 ${url}`, MAX_SUMMARY_CHARS)
+  if (path !== undefined) return truncate(`调用工具 ${name} ${path}`, MAX_SUMMARY_CHARS)
   return truncate(`调用工具 ${name}`, MAX_SUMMARY_CHARS)
 }
 

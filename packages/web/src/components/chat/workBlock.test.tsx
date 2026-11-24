@@ -134,4 +134,105 @@ describe('工作段聚合（思考上栏 + 工具下栏）', () => {
     rerender(<MessageList items={updatedItems} v3 focusTarget={{ toolId: 'tool-b', seq: 2 }} />)
     expect(container.querySelector('[data-tool-id="tool-b"]')).not.toBeNull()
   })
+
+  it('子代理父卡被窗口化或历史分页裁剪掉时，其子工具调用不泄漏到主消息流，也不打断主代理工具聚合', () => {
+    const items: ChatItem[] = [
+      tool({ id: 'm1', toolId: 'm1', name: 'Read', toolKind: 'read', summary: '读取 main-1.ts' }),
+      tool({
+        id: 'c1',
+        toolId: 'c1',
+        parentId: 'missing-parent',
+        name: 'Read',
+        toolKind: 'read',
+        summary: '读取 sub-1.ts',
+      }),
+      tool({
+        id: 'c2',
+        toolId: 'c2',
+        parentId: 'missing-parent',
+        name: 'Read',
+        toolKind: 'read',
+        summary: '读取 sub-2.ts',
+      }),
+      tool({ id: 'm2', toolId: 'm2', name: 'Read', toolKind: 'read', summary: '读取 main-2.ts' }),
+      { kind: 'assistant', id: 'a1', text: '接下来等子代理完成', draft: false },
+      tool({
+        id: 'c3',
+        toolId: 'c3',
+        parentId: 'missing-parent',
+        name: 'Read',
+        toolKind: 'read',
+        summary: '读取 sub-3.ts',
+      }),
+      tool({
+        id: 'c4',
+        toolId: 'c4',
+        parentId: 'missing-parent',
+        name: 'Read',
+        toolKind: 'read',
+        summary: '读取 sub-4.ts',
+      }),
+    ]
+
+    expect(computeVisualBlockStarts(items, true, true, true)).toEqual([0, 4])
+
+    const { container } = render(<MessageList items={items} v3 features={FEATURES_V3} />)
+    // 两条主代理读取跨过交错的子代理调用被聚合为 1 个 ToolGroup
+    expect(container.querySelectorAll('.ctool-group')).toHaveLength(1)
+    expect(screen.getByText(CHAT_UI.toolGroupSummary(2, 0, 0, 0, 0, 0, 0))).toBeInTheDocument()
+    // 父卡缺失的子代理调用绝不作为独立卡片泄漏在主消息流里
+    expect(screen.queryByText('读取 sub-1.ts')).not.toBeInTheDocument()
+    expect(screen.queryByText('读取 sub-3.ts')).not.toBeInTheDocument()
+    expect(container.querySelector('[data-tool-id="c3"]')).toBeNull()
+    expect(container.querySelector('[data-tool-id="c4"]')).toBeNull()
+  })
+
+  it('父子代理卡片展开后，内部连续的普通子工具调用也会聚合成 ToolGroup', () => {
+    const items: ChatItem[] = [
+      tool({
+        id: 'p1',
+        toolId: 'p1',
+        name: 'subagent',
+        toolKind: 'task',
+        summary: 'designer：Mars 授权弹窗交互说明',
+        detail: { description: 'Mars 授权弹窗交互说明', subagentType: 'designer' },
+      }),
+      tool({
+        id: 'c1',
+        toolId: 'c1',
+        parentId: 'p1',
+        name: 'read',
+        toolKind: 'read',
+        summary: '读取文件 a.ts',
+        detail: { path: 'a.ts' },
+      }),
+      tool({
+        id: 'c2',
+        toolId: 'c2',
+        parentId: 'p1',
+        name: 'read',
+        toolKind: 'read',
+        summary: '读取文件 b.ts',
+        detail: { path: 'b.ts' },
+      }),
+      tool({
+        id: 'c3',
+        toolId: 'c3',
+        parentId: 'p1',
+        name: 'grep',
+        toolKind: 'search',
+        summary: '搜索 Scope',
+        detail: { pattern: 'Scope' },
+      }),
+    ]
+
+    const { container } = render(<MessageList items={items} v3 features={FEATURES_V3} />)
+    expect(container.querySelector('.ctool-children')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /designer：Mars 授权弹窗交互说明/ }))
+    const childrenBox = container.querySelector('.ctool-children')
+    expect(childrenBox).not.toBeNull()
+    expect(childrenBox?.querySelectorAll('.ctool-group')).toHaveLength(1)
+    expect(screen.getByText(CHAT_UI.toolGroupSummary(2, 1, 0, 0, 0, 0, 0))).toBeInTheDocument()
+  })
 })
