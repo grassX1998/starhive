@@ -1,5 +1,5 @@
 import { Terminal } from '@xterm/xterm'
-import { act, render } from '@testing-library/react'
+import { act, render, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { UiConnection } from '../../conn/UiConnection'
@@ -55,8 +55,8 @@ describe('TerminalHost 挂载策略', () => {
     const { rerender } = render(
       <TerminalHost tab={makeTab()} connection={connection} visible />,
     )
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(1))
     await flush()
-    expect(open).toHaveBeenCalledTimes(1)
     expect(connection.addTerminal).toHaveBeenCalledWith({
       key: 'terminal\u0000d-1\u0000s-1',
       deviceId: 'd-1',
@@ -78,12 +78,13 @@ describe('TerminalHost 挂载策略', () => {
     const { rerender } = render(
       <TerminalHost tab={makeTab()} connection={connection} visible />,
     )
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(1))
     await flush()
     rerender(<TerminalHost tab={makeTab()} connection={connection} visible={false} />)
     await flush()
     rerender(<TerminalHost tab={makeTab()} connection={connection} visible />)
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(2))
     await flush()
-    expect(open).toHaveBeenCalledTimes(2)
     expect(connection.attachTerminal).toHaveBeenCalledTimes(2)
     open.mockRestore()
   })
@@ -94,12 +95,12 @@ describe('TerminalHost 挂载策略', () => {
     const { rerender } = render(
       <TerminalHost tab={makeTab()} connection={connection} visible focusRequest={0} />,
     )
+    await waitFor(() => expect(focus).toHaveBeenCalledTimes(1))
     await flush()
-    expect(focus).toHaveBeenCalledTimes(1)
 
     rerender(<TerminalHost tab={makeTab()} connection={connection} visible focusRequest={1} />)
+    await waitFor(() => expect(focus).toHaveBeenCalledTimes(2))
     await flush()
-    expect(focus).toHaveBeenCalledTimes(2)
     focus.mockRestore()
   })
 })

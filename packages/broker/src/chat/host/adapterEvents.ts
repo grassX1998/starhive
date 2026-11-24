@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import {
   CHAT_CATALOG_FEATURES,
   MAX_CHAT_TEXT_CHARS,
@@ -23,6 +25,7 @@ import {
   appendChatAnchors,
   chatPaths,
   computeMessageActions,
+  shouldInlineToolInput,
   type ChatAnchorEntry,
   type ChatMeta,
   type ReconstructedChat,
@@ -30,9 +33,9 @@ import {
 import { nowIso } from './helpers.js'
 import { extractInlinePlanToolPayload, materializeInlinePlanDoc } from './planWatcher.js'
 import {
+  CHAT_REASONING_BUFFER_MAX_BYTES,
   CHAT_TERMINAL_ONLY_COMMANDS,
   CHAT_TOOL_OUTPUT_INLINE_BYTES,
-  CHAT_TOOL_OUTPUT_PREVIEW_CHARS,
   CHAT_TYPED_OP_COMMANDS,
 } from './types.js'
 
@@ -71,7 +74,22 @@ export interface PendingQueuedMessage {
   seenInQueue: boolean
 }
 
-/** 处理 adapter 输出事件、原生消息锚点、目录聚合与动作刷新。 */
+interface BufferedReasoningBlock {
+  text: string
+  bytes: number
+  startedAt: number
+}
+
+interface CachedToolInput {
+  hash: string
+  inputRef?: ChatBlobRef
+}
+
+function sha256Text(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex')
+}
+
+/** 处理 adapter 输出事件、原生消息锚点、目录聚合、思考缓冲与载荷 blob 懒加载。 */
 export class HostAdapterEventHandler {
   /** adapter 最近一次声明的 catalog 片段；变化时写 catalog_changed。 */
   private adapterCatalog: AdapterCatalog | null = null
@@ -80,6 +98,12 @@ export class HostAdapterEventHandler {
   private anchorGeneration = 0
   /** 运行中排队/插话/立即发送、尚未在引擎侧生效的用户消息（生效时才写入事件流）。 */
   private readonly pendingQueuedMessages = new Map<string, PendingQueuedMessage>()
+  /** 进行中的思考块内存缓冲：仅开始写 1 条 reasoning_start，结束时整体存 blob。 */
+  private readonly activeReasoning = new Map<string, BufferedReasoningBlock>()
+  private activeUnnamedBlockId: string | null = null
+  private unnamedBlockCounter = 0
+  /** 同一次 tool_call 的输入去重与 inputRef 复用缓存（本轮结束清理）。 */
+  private readonly toolInputCache = new Map<string, CachedToolInput>()
 
   constructor(private readonly ctx: HostAdapterEventContext) {}
 
@@ -191,26 +215,52 @@ export class HostAdapterEventHandler {
         await this.ctx.record({ type: 'turn_state', state: 'running', turnId: event.turnId })
         return
       case 'text_delta':
+        await this.flushAllActiveReasoning()
         await this.ctx.record({
           type: 'text_delta',
           text: event.text.slice(0, MAX_CHAT_TEXT_CHARS),
         })
         return
-      case 'reasoning_delta':
-        await this.ctx.record({
-          type: 'reasoning_delta',
-          text: event.text.slice(0, MAX_CHAT_TEXT_CHARS),
-          ...(event.blockId !== undefined ? { blockId: event.blockId } : {}),
-        })
+      case 'reasoning_delta': {
+        let blockId = event.blockId
+        if (blockId === undefined) {
+          if (this.activeUnnamedBlockId === null) {
+            this.unnamedBlockCounter += 1
+            this.activeUnnamedBlockId = `r-${this.unnamedBlockCounter}`
+          }
+          blockId = this.activeUnnamedBlockId
+        }
+        let buffered = this.activeReasoning.get(blockId)
+        const isFirstChunk = buffered === undefined
+        if (buffered === undefined) {
+          buffered = { text: '', bytes: 0, startedAt: Date.now() }
+          this.activeReasoning.set(blockId, buffered)
+        }
+        if (buffered.bytes < CHAT_REASONING_BUFFER_MAX_BYTES && event.text.length > 0) {
+          const remaining = CHAT_REASONING_BUFFER_MAX_BYTES - buffered.bytes
+          const deltaBytes = Buffer.byteLength(event.text, 'utf8')
+          if (deltaBytes <= remaining) {
+            buffered.text += event.text
+            buffered.bytes += deltaBytes
+          } else {
+            const clipped = Buffer.from(event.text, 'utf8')
+              .subarray(0, remaining)
+              .toString('utf8')
+              .replace(/\uFFFD$/, '')
+            buffered.text += clipped
+            buffered.bytes = CHAT_REASONING_BUFFER_MAX_BYTES
+          }
+        }
+        if (isFirstChunk) {
+          await this.ctx.record({ type: 'reasoning_start', blockId })
+        }
         return
+      }
       case 'reasoning_end':
-        await this.ctx.record({
-          type: 'reasoning_end',
-          blockId: event.blockId,
-          durationMs: event.durationMs,
-        })
+        await this.flushReasoningBlock(event.blockId, event.durationMs)
         return
       case 'tool_call':
+        await this.flushAllActiveReasoning()
         await this.ctx.record(await this.buildToolCallEvent(event))
         if (event.status === 'running' || event.status === 'succeeded') {
           await this.maybeMirrorInlinePlanTool(event)
@@ -226,15 +276,7 @@ export class HostAdapterEventHandler {
         })
         return
       case 'file_diff':
-        await this.ctx.record({
-          type: 'file_diff',
-          path: event.path,
-          added: event.added,
-          removed: event.removed,
-          ...(event.patch !== undefined
-            ? { patch: event.patch.slice(0, MAX_CHAT_TEXT_CHARS) }
-            : {}),
-        })
+        await this.ctx.record(await this.buildFileDiffEvent(event))
         return
       case 'approval':
         await this.ctx.handleAdapterApproval(event)
@@ -249,6 +291,7 @@ export class HostAdapterEventHandler {
         await this.ctx.expireQuestionByNativeRef(event.nativeRef, '引擎取消')
         return
       case 'assistant_message':
+        await this.flushAllActiveReasoning()
         await this.ctx.record(seq => ({
           type: 'message',
           message: {
@@ -354,6 +397,8 @@ export class HostAdapterEventHandler {
         await this.handlePlanFileHint(event.path)
         return
       case 'turn_finished':
+        await this.flushAllActiveReasoning()
+        this.toolInputCache.clear()
         await this.ctx.record({
           type: 'turn_state',
           state:
@@ -373,6 +418,8 @@ export class HostAdapterEventHandler {
         await this.ctx.record({ type: 'error', kind: event.kind, message: event.message })
         return
       case 'exited':
+        await this.flushAllActiveReasoning()
+        this.toolInputCache.clear()
         this.pendingQueuedMessages.clear()
         await this.ctx.handleEngineExit(event.code)
         return
@@ -381,13 +428,117 @@ export class HostAdapterEventHandler {
     }
   }
 
+  private async flushAllActiveReasoning(): Promise<void> {
+    if (this.activeReasoning.size === 0) return
+    const blockIds = [...this.activeReasoning.keys()]
+    this.activeUnnamedBlockId = null
+    for (const blockId of blockIds) {
+      await this.flushReasoningBlock(blockId)
+    }
+  }
+
+  private async flushReasoningBlock(blockId: string, durationMs?: number): Promise<void> {
+    const entry = this.activeReasoning.get(blockId)
+    this.activeReasoning.delete(blockId)
+    if (this.activeUnnamedBlockId === blockId) {
+      this.activeUnnamedBlockId = null
+    }
+    const text = entry?.text ?? ''
+    const elapsed =
+      durationMs !== undefined
+        ? Math.max(0, Math.round(durationMs))
+        : entry !== undefined
+          ? Math.max(0, Date.now() - entry.startedAt)
+          : 0
+    if (text.length === 0) {
+      if (durationMs !== undefined || entry !== undefined) {
+        await this.ctx.record({ type: 'reasoning_end', blockId, durationMs: elapsed })
+      }
+      return
+    }
+    let textRef: ChatBlobRef | undefined
+    try {
+      textRef = await this.ctx.putBlobToChat(
+        Buffer.from(text, 'utf8'),
+        'text/plain; charset=utf-8',
+      )
+    } catch (error) {
+      this.ctx.logger.warn(`failed to store reasoning as blob: ${(error as Error).message}`)
+    }
+    await this.ctx.record({
+      type: 'reasoning_end',
+      blockId,
+      durationMs: elapsed,
+      ...(textRef !== undefined ? { textRef } : {}),
+    })
+  }
+
+  private async buildFileDiffEvent(
+    event: Extract<AdapterEvent, { type: 'file_diff' }>,
+  ): Promise<ChatStreamEvent> {
+    if (event.patch !== undefined && event.patch.length > 0) {
+      try {
+        const patchRef = await this.ctx.putBlobToChat(
+          Buffer.from(event.patch, 'utf8'),
+          'text/x-diff; charset=utf-8',
+        )
+        return {
+          type: 'file_diff',
+          path: event.path,
+          added: event.added,
+          removed: event.removed,
+          patchRef,
+        }
+      } catch (error) {
+        this.ctx.logger.warn(`failed to store file_diff patch as blob: ${(error as Error).message}`)
+      }
+    }
+    return {
+      type: 'file_diff',
+      path: event.path,
+      added: event.added,
+      removed: event.removed,
+      ...(event.patch !== undefined ? { patch: event.patch.slice(0, MAX_CHAT_TEXT_CHARS) } : {}),
+    }
+  }
+
   /**
-   * 归一化 tool_call：超长 output 改存本对话 blob，事件里只带 outputRef 与有界预览；
-   * 其余 v3 关联字段原样透传（detail 由 protocol schema 校验）。
+   * 归一化 tool_call：
+   * - edit/大体积入参存为 inputRef，同一 tool_call 后续状态复用哈希/引用；
+   * - >2 KiB 输出存为 outputRef 并省略内联输出；
+   * - 其余 v3 关联字段原样透传（detail 由 protocol schema 校验）。
    */
   private async buildToolCallEvent(
     event: Extract<AdapterEvent, { type: 'tool_call' }>,
   ): Promise<ChatStreamEvent> {
+    let input: string | undefined
+    let inputRef: ChatBlobRef | undefined
+    if (event.input !== undefined) {
+      const hash = sha256Text(event.input)
+      const cached = this.toolInputCache.get(event.id)
+      if (cached !== undefined && cached.hash === hash) {
+        if (cached.inputRef !== undefined) {
+          inputRef = cached.inputRef
+        }
+        // 已下发相同内联 input 时后续 status 更新省略重复传输，前端保留原 input。
+      } else if (shouldInlineToolInput(event.name, event.kind, event.input)) {
+        input = event.input.slice(0, MAX_CHAT_TEXT_CHARS)
+        this.toolInputCache.set(event.id, { hash })
+      } else {
+        try {
+          inputRef = await this.ctx.putBlobToChat(
+            Buffer.from(event.input, 'utf8'),
+            'application/json; charset=utf-8',
+          )
+          this.toolInputCache.set(event.id, { hash, inputRef })
+        } catch (error) {
+          this.ctx.logger.warn(`failed to store tool input as blob: ${(error as Error).message}`)
+          input = event.input.slice(0, MAX_CHAT_TEXT_CHARS)
+          this.toolInputCache.set(event.id, { hash })
+        }
+      }
+    }
+
     let output = event.output
     let outputRef: ChatBlobRef | undefined
     if (output !== undefined && Buffer.byteLength(output, 'utf8') > CHAT_TOOL_OUTPUT_INLINE_BYTES) {
@@ -396,7 +547,7 @@ export class HostAdapterEventHandler {
           Buffer.from(output, 'utf8'),
           'text/plain; charset=utf-8',
         )
-        output = output.slice(0, CHAT_TOOL_OUTPUT_PREVIEW_CHARS)
+        output = undefined
       } catch (error) {
         this.ctx.logger.warn(`failed to store tool output as blob: ${(error as Error).message}`)
       }
@@ -404,13 +555,15 @@ export class HostAdapterEventHandler {
     if (output !== undefined && output.length > MAX_CHAT_TEXT_CHARS) {
       output = output.slice(0, MAX_CHAT_TEXT_CHARS)
     }
+
     return {
       type: 'tool_call',
       id: event.id,
       name: event.name.slice(0, 128),
       status: event.status,
       summary: event.summary.slice(0, MAX_CHAT_TEXT_CHARS),
-      ...(event.input !== undefined ? { input: event.input.slice(0, MAX_CHAT_TEXT_CHARS) } : {}),
+      ...(input !== undefined ? { input } : {}),
+      ...(inputRef !== undefined ? { inputRef } : {}),
       ...(output !== undefined ? { output } : {}),
       ...(event.kind !== undefined ? { kind: event.kind } : {}),
       ...(event.parentId !== undefined ? { parentId: event.parentId } : {}),

@@ -32,6 +32,7 @@ export interface GatewayTimeouts {
   joinTokenTtlMs: number
   requestTimeoutMs: number
   heartbeatCheckIntervalMs: number
+  uiPingIntervalMs?: number
 }
 
 export interface CreateGatewayOptions {
@@ -229,6 +230,9 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       brokerHub,
       getConfig: () => configManager.get(),
       listUpdates: ids => listUpdates(ids),
+      ...(options.timeouts?.uiPingIntervalMs !== undefined
+        ? { pingIntervalMs: options.timeouts.uiPingIntervalMs }
+        : {}),
       logger,
     })
     brokerEvents.on('deviceChanged', device => uiHub.deviceStatus(device))

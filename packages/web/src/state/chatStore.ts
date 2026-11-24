@@ -13,6 +13,7 @@ import type {
   ChatApprovalRequest,
   ChatApprovalState,
   ChatCompactionItem,
+  ChatDiffItem,
   ChatInit,
   ChatItem,
   ChatNoticeCode,
@@ -151,6 +152,35 @@ function appendReasoningDelta(
   )
 }
 
+function startReasoning(
+  state: ChatState,
+  event: Extract<ChatStreamEvent, { type: 'reasoning_start' }>,
+): ChatState {
+  if (event.blockId !== undefined) {
+    for (let cursor = state.items.length - 1; cursor >= 0; cursor -= 1) {
+      const item = state.items[cursor]
+      if (item === undefined || item.kind !== 'reasoning') continue
+      if (item.blockId === event.blockId && item.draft) return state
+      if (item.draft) break
+    }
+  } else {
+    const last = state.items[state.items.length - 1]
+    if (last !== undefined && last.kind === 'reasoning' && last.draft) return state
+  }
+  const { id, next } = itemId(state, 'reasoning')
+  return pushItem(
+    state,
+    {
+      kind: 'reasoning',
+      id,
+      text: '',
+      draft: true,
+      ...(event.blockId === undefined ? {} : { blockId: event.blockId }),
+    },
+    next,
+  )
+}
+
 function finalizeReasoning(
   state: ChatState,
   event: Extract<ChatStreamEvent, { type: 'reasoning_end' }>,
@@ -160,10 +190,29 @@ function finalizeReasoning(
     if (item === undefined || item.kind !== 'reasoning') continue
     if (item.blockId !== event.blockId) continue
     const items = [...state.items]
-    items[cursor] = { ...item, draft: false, durationMs: event.durationMs }
+    items[cursor] = {
+      ...item,
+      draft: false,
+      durationMs: event.durationMs,
+      ...(event.textRef === undefined ? {} : { textRef: event.textRef }),
+    }
     return { ...state, items }
   }
-  return state
+  if (event.textRef === undefined) return state
+  const { id, next } = itemId(state, 'reasoning')
+  return pushItem(
+    state,
+    {
+      kind: 'reasoning',
+      id,
+      text: '',
+      draft: false,
+      ...(event.blockId === undefined ? {} : { blockId: event.blockId }),
+      durationMs: event.durationMs,
+      textRef: event.textRef,
+    },
+    next,
+  )
 }
 
 function upsertTool(state: ChatState, event: Extract<ChatStreamEvent, { type: 'tool_call' }>): ChatState {
@@ -178,6 +227,7 @@ function upsertTool(state: ChatState, event: Extract<ChatStreamEvent, { type: 't
         status: event.status,
         summary: event.summary,
         ...(event.input === undefined ? {} : { input: event.input }),
+        ...(event.inputRef === undefined ? {} : { inputRef: event.inputRef }),
         ...(event.output === undefined ? {} : { output: event.output, outputCursor: undefined }),
         ...(event.kind === undefined ? {} : { toolKind: event.kind }),
         ...(event.parentId === undefined ? {} : { parentId: event.parentId }),
@@ -200,6 +250,7 @@ function upsertTool(state: ChatState, event: Extract<ChatStreamEvent, { type: 't
     status: event.status,
     summary: event.summary,
     ...(event.input === undefined ? {} : { input: event.input }),
+    ...(event.inputRef === undefined ? {} : { inputRef: event.inputRef }),
     ...(event.output === undefined ? {} : { output: event.output }),
     ...(event.kind === undefined ? {} : { toolKind: event.kind }),
     ...(event.parentId === undefined ? {} : { parentId: event.parentId }),
@@ -248,19 +299,34 @@ function upsertDiff(state: ChatState, event: Extract<ChatStreamEvent, { type: 'f
     const items = [...state.items]
     const previous = items[index]
     if (previous !== undefined && previous.kind === 'diff') {
-      items[index] = {
+      const updated: ChatDiffItem = {
         ...previous,
         added: event.added,
         removed: event.removed,
         ...(event.patch === undefined ? {} : { patch: event.patch }),
+        ...(event.patchRef === undefined ? {} : { patchRef: event.patchRef }),
       }
+      if (event.patchRef !== undefined && event.patch === undefined) {
+        delete updated.patch
+      } else if (event.patch !== undefined && event.patchRef === undefined) {
+        delete updated.patchRef
+      }
+      items[index] = updated
     }
     return { ...state, items }
   }
   const { id, next } = itemId(state, 'diff')
   return pushItem(
     state,
-    { kind: 'diff', id, path: event.path, added: event.added, removed: event.removed, ...(event.patch === undefined ? {} : { patch: event.patch }) },
+    {
+      kind: 'diff',
+      id,
+      path: event.path,
+      added: event.added,
+      removed: event.removed,
+      ...(event.patch === undefined ? {} : { patch: event.patch }),
+      ...(event.patchRef === undefined ? {} : { patchRef: event.patchRef }),
+    },
     next,
   )
 }
@@ -462,6 +528,8 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
   switch (event.type) {
     case 'text_delta':
       return appendTextDelta(state, event.text)
+    case 'reasoning_start':
+      return startReasoning(state, event)
     case 'reasoning_delta':
       return appendReasoningDelta(state, event.text, event.blockId)
     case 'reasoning_end':

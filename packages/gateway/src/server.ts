@@ -151,11 +151,34 @@ function formatAddress(host: string, port: number): string {
   return host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`
 }
 
+/**
+ * WebSocket 帧级压缩选项：
+ * - >= 1 KiB 才压缩（小帧如按键回显/心跳直接原样发，零延迟）；
+ * - 关闭滑窗上下文接管 + 12-bit 窗口：内存占用低且单帧 JSON 仍可达 70–90% 压缩率。
+ */
+const WS_PER_MESSAGE_DEFLATE = {
+  zlibDeflateOptions: { chunkSize: 1024, memLevel: 7, level: 3 },
+  zlibInflateOptions: { chunkSize: 10 * 1024 },
+  clientNoContextTakeover: true,
+  serverNoContextTakeover: true,
+  serverMaxWindowBits: 12,
+  concurrencyLimit: 10,
+  threshold: 1024,
+} as const
+
 /** gateway 的 HTTP + WebSocket 入口。静态资源与 SPA fallback 同进程。 */
 export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
   const webDir = resolve(deps.webDir)
-  const wssUi = new WebSocketServer({ noServer: true, maxPayload: MAX_TEXT_FRAME_BYTES })
-  const wssBroker = new WebSocketServer({ noServer: true, maxPayload: MAX_TEXT_FRAME_BYTES })
+  const wssUi = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_TEXT_FRAME_BYTES,
+    perMessageDeflate: WS_PER_MESSAGE_DEFLATE,
+  })
+  const wssBroker = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_TEXT_FRAME_BYTES,
+    perMessageDeflate: WS_PER_MESSAGE_DEFLATE,
+  })
 
   // B1：broker 在升级请求里带 x-starhive-features，101 响应头回双方交集。
   // 旧 broker 忽略未知响应头；旧 gateway 不回该头，新 broker 退化为旧行为。
@@ -223,11 +246,21 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
   }
 
   const createServerInstance = (): { server: HttpServer; https: HttpsServer | undefined } => {
-    const https = deps.tls === undefined ? undefined : createHttpsServer(
-      { key: deps.tls.keyPem, cert: deps.tls.certPem },
-      requestListener,
-    )
+    const https =
+      deps.tls === undefined
+        ? undefined
+        : createHttpsServer(
+            {
+              key: deps.tls.keyPem,
+              cert: deps.tls.certPem,
+              minVersion: 'TLSv1.2',
+              honorCipherOrder: true,
+            },
+            requestListener,
+          )
     const server: HttpServer = https ?? createNodeHttpServer(requestListener)
+    server.keepAliveTimeout = 65_000
+    server.headersTimeout = 66_000
     server.on('upgrade', upgradeListener)
     return { server, https }
   }
@@ -241,7 +274,11 @@ export function createHttpServer(deps: HttpServerDeps): GatewayHttpServer {
 
   const reloadTls = (material: TlsMaterial): void => {
     for (const server of servers.values()) {
-      ;(server as HttpsServer).setSecureContext?.({ key: material.keyPem, cert: material.certPem })
+      ;(server as HttpsServer).setSecureContext?.({
+        key: material.keyPem,
+        cert: material.certPem,
+        minVersion: 'TLSv1.2',
+      })
     }
   }
 

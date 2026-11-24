@@ -1,7 +1,9 @@
 import {
   downgradeChatEventImages,
+  hasChatLazyV1,
   hasEnginesV2,
   normalizePlatform,
+  projectChatEventWithoutLazy,
   projectEnginesForNegotiated,
   type BrokerEvtBody,
   type BrokerEvtOp,
@@ -275,9 +277,15 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             }),
           sink: {
             sendEvent: body => {
-              const projected = params.hasFeature('chat.v3')
+              let projected = params.hasFeature('chat.v3')
                 ? body
                 : projectChatEventBodyToV2(body)
+              if (params.hasFeature('chat.v3') && !hasChatLazyV1(params.getNegotiated())) {
+                projected = {
+                  ...projected,
+                  event: projectChatEventWithoutLazy(projected.seq, projected.event),
+                }
+              }
               return params.sendEvent(
                 'chat.event',
                 params.hasFeature('chat.images.v1')
@@ -288,6 +296,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             ...(params.onChatsChanged !== undefined ? { onChatsChanged: params.onChatsChanged } : {}),
           },
           systemEnginesAllowed: () => hasEnginesV2(params.getNegotiated()),
+          lazyEventsAllowed: () => hasChatLazyV1(params.getNegotiated()),
           ...(options.chat?.launcher === undefined && options.chat?.agentHostEntry === undefined
             ? { brokerVersion: version }
             : {}),

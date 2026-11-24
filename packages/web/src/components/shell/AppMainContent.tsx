@@ -1,14 +1,27 @@
 import type { ChatEngine, ChatSummary, DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
-import type { MouseEvent as ReactMouseEvent, MutableRefObject, ReactNode } from 'react'
+import {
+  lazy,
+  Suspense,
+  type MouseEvent as ReactMouseEvent,
+  type MutableRefObject,
+  type ReactNode,
+} from 'react'
 
 import type { ApiClient } from '../../api/client'
-import { AgentConfigView } from '../agent/AgentConfigView'
 import type { AgentSection } from '../agent/agentModel'
 import type { EditorGuard } from '../editor/EditorWorkspace'
 import { EmptyState } from '../EmptyState'
-import { ExecPanel } from '../ExecPanel'
-import { LooseSessionView } from '../project/LooseSessionView'
 import { ProjectWorkspace, type ProjectWorkspaceHandle } from '../project/ProjectWorkspace'
+
+const AgentConfigView = lazy(() =>
+  import('../agent/AgentConfigView').then(module => ({ default: module.AgentConfigView })),
+)
+const ExecPanel = lazy(() =>
+  import('../ExecPanel').then(module => ({ default: module.ExecPanel })),
+)
+const LooseSessionView = lazy(() =>
+  import('../project/LooseSessionView').then(module => ({ default: module.LooseSessionView })),
+)
 import type { TerminalRuntime } from '../project/terminalTab'
 import type { UiConnection } from '../../conn/UiConnection'
 import { basename, sessionDisplayName, type ConnectionPhase } from '../../copy'
@@ -131,40 +144,44 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
     <main className="main">
       <div className="work">
         {ws.active?.type === 'loose' && props.looseSession !== undefined ? (
-          <LooseSessionView
-            deviceId={ws.active.deviceId}
-            session={props.looseSession}
-            device={props.looseDevice}
-            label={
-              props.sessionLabels.get(terminalKey(ws.active.deviceId, props.looseSession.name)) ??
-              sessionDisplayName(props.looseSession)
-            }
-            connection={props.connection}
-            connectionOpen={state.connection === 'open'}
-            runtime={props.terminalRuntime[terminalKey(ws.active.deviceId, props.looseSession.name)]}
-            sidebarVisible={state.sidebar}
-            onShowSidebar={props.onShowSidebar}
-            onOpenAsProject={props.onAddProject}
-            onReconnect={props.onReconnectTerminal}
-          />
+          <Suspense fallback={null}>
+            <LooseSessionView
+              deviceId={ws.active.deviceId}
+              session={props.looseSession}
+              device={props.looseDevice}
+              label={
+                props.sessionLabels.get(terminalKey(ws.active.deviceId, props.looseSession.name)) ??
+                sessionDisplayName(props.looseSession)
+              }
+              connection={props.connection}
+              connectionOpen={state.connection === 'open'}
+              runtime={props.terminalRuntime[terminalKey(ws.active.deviceId, props.looseSession.name)]}
+              sidebarVisible={state.sidebar}
+              onShowSidebar={props.onShowSidebar}
+              onOpenAsProject={props.onAddProject}
+              onReconnect={props.onReconnectTerminal}
+            />
+          </Suspense>
         ) : null}
         {props.showAgentConfig ? (
-          <AgentConfigView
-            api={props.api}
-            devices={ws.devices}
-            connection={props.connection}
-            connectionPhase={props.connectionPhase}
-            canWrite={props.canWrite}
-            sidebarVisible={state.sidebar}
-            onShowSidebar={props.onShowSidebar}
-            onToast={props.onToast}
-            onDirtyChange={dirty => {
-              props.agentConfigDirtyRef.current = dirty
-            }}
-            {...(props.onOpenLoginTerminal === undefined
-              ? {}
-              : { onOpenLoginTerminal: props.onOpenLoginTerminal })}
-          />
+          <Suspense fallback={null}>
+            <AgentConfigView
+              api={props.api}
+              devices={ws.devices}
+              connection={props.connection}
+              connectionPhase={props.connectionPhase}
+              canWrite={props.canWrite}
+              sidebarVisible={state.sidebar}
+              onShowSidebar={props.onShowSidebar}
+              onToast={props.onToast}
+              onDirtyChange={dirty => {
+                props.agentConfigDirtyRef.current = dirty
+              }}
+              {...(props.onOpenLoginTerminal === undefined
+                ? {}
+                : { onOpenLoginTerminal: props.onOpenLoginTerminal })}
+            />
+          </Suspense>
         ) : null}
         {ws.active?.type === 'project' ||
         props.showAgentConfig ||
@@ -201,19 +218,21 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
         ) : null}
       </div>
       {state.panel ? (
-        <ExecPanel
-          execs={state.execs}
-          selectedId={state.execSelected}
-          execDevice={state.execDevice}
-          devices={ws.devices}
-          connection={props.connectionPhase}
-          canWrite={props.canWrite}
-          onClose={props.onCloseExecPanel}
-          onSelect={props.onSelectExec}
-          onDeviceChange={props.onExecDeviceChange}
-          onRun={props.onRunExec}
-          onKill={props.onKillExec}
-        />
+        <Suspense fallback={null}>
+          <ExecPanel
+            execs={state.execs}
+            selectedId={state.execSelected}
+            execDevice={state.execDevice}
+            devices={ws.devices}
+            connection={props.connectionPhase}
+            canWrite={props.canWrite}
+            onClose={props.onCloseExecPanel}
+            onSelect={props.onSelectExec}
+            onDeviceChange={props.onExecDeviceChange}
+            onRun={props.onRunExec}
+            onKill={props.onKillExec}
+          />
+        </Suspense>
       ) : null}
     </main>
   )

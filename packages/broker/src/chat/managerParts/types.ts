@@ -43,6 +43,10 @@ export interface ChatManagerOptions {
    * 缺省 false（按未协商处理）。
    */
   systemEnginesAllowed?: () => boolean
+  /**
+   * 当前对端是否支持 chat.lazy.v1（回放/历史分页启用按需 blob 压缩）；默认 true。
+   */
+  lazyEventsAllowed?: () => boolean
   /** 当前运行的 broker 版本；提供后会在空闲时自动重启旧版 agent-host 以启用新版适配器。 */
   brokerVersion?: string
   /** 每轮带 token 明细的 usage 事件回调（供 UsageReporter 异步落盘与批量上报）。 */
@@ -112,6 +116,8 @@ export interface ChatManagerOpsContext {
   sink: ChatManagerSink
   launcher: AgentHostLauncher
   systemEnginesAllowed: () => boolean
+  lazyEventsAllowed: () => boolean
+  notifyChatsChanged: () => void
   runtimes: Map<string, ChatRuntime>
   listSummaryCache: Map<string, CachedListSummary>
   withCwdLock: <T>(cwd: string, action: () => Promise<T>) => Promise<T>

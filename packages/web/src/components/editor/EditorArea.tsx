@@ -18,7 +18,6 @@ import { Button, EmptyState, Notice, SegmentedControl, Spinner } from '../../ui'
 import { MarkdownView } from '../chat/MarkdownView'
 import { Modal } from '../Modal'
 import type { AgentRuntimeSnapshot } from './AgentInspectorPanel'
-import { ChildSessionViewer } from './ChildSessionViewer'
 import {
   isFileDirty,
   remoteDirname,
@@ -31,6 +30,10 @@ import {
 import { isMarkdownPath } from './filePreviewUtils'
 import { isUnder } from './projectFilesHelpers'
 import type { MonacoSelection } from './MonacoPane'
+
+const ChildSessionViewer = lazy(() =>
+  import('./ChildSessionViewer').then(module => ({ default: module.ChildSessionViewer })),
+)
 
 export { isFileDirty, type ChildSessionDoc, type DiffDoc, type FileConflict, type FileDoc, type OpenDoc }
 
@@ -377,19 +380,27 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
         {doc === undefined ? (
           <EmptyState icon="file" description={EDITOR_UI.pickFile} />
         ) : doc.kind === 'child-session' ? (
-          <ChildSessionViewer
-            connection={props.connection ?? null}
-            connectionOpen={props.connectionOpen}
-            deviceId={props.deviceId ?? ''}
-            chatId={doc.chatId}
-            childRef={doc.childRef}
-            engine={doc.engine}
-            running={childRunning}
-            refreshSeq={childRefreshSeq}
-            onOpenDiff={path => props.onOpenDiff?.(path)}
-            {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
-            {...(props.loadImage === undefined ? {} : { loadImage: props.loadImage })}
-          />
+          <Suspense
+            fallback={
+              <div className="ed-loading">
+                <Spinner size="sm" label={EDITOR_UI.loading} />
+              </div>
+            }
+          >
+            <ChildSessionViewer
+              connection={props.connection ?? null}
+              connectionOpen={props.connectionOpen}
+              deviceId={props.deviceId ?? ''}
+              chatId={doc.chatId}
+              childRef={doc.childRef}
+              engine={doc.engine}
+              running={childRunning}
+              refreshSeq={childRefreshSeq}
+              onOpenDiff={path => props.onOpenDiff?.(path)}
+              {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
+              {...(props.loadImage === undefined ? {} : { loadImage: props.loadImage })}
+            />
+          </Suspense>
         ) : isImageDoc ? (
           <div className={`ed-img-view${imageActualSize ? ' actual' : ''}`}>
             <img

@@ -19,6 +19,7 @@ import {
   parseDeviceAuthorization,
   type Auth,
 } from '../auth.js'
+import { COMPRESS_MIN_BYTES, compressBufferSync, selectEncoding } from './compression.js'
 
 export const MAX_BODY_BYTES = 1024 * 1024
 /** 制品上传：base64 后约 4/3，二进制制品上限 64 MiB。 */
@@ -59,13 +60,42 @@ export function statusForCode(code: ErrorCode): number {
   }
 }
 
-export function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  const text = JSON.stringify(body)
+const BREACH_SENSITIVE_PATHS = new Set(['/api/login', '/api/enroll', '/api/join-tokens'])
+
+export function sendJson(
+  res: ServerResponse,
+  status: number,
+  body: unknown,
+  options?: { compress?: boolean },
+): void {
+  const raw = Buffer.from(JSON.stringify(body), 'utf8')
+  const req = (res as ServerResponse & { req?: IncomingMessage }).req
+  const reqPath = req?.url?.split('?')[0] ?? ''
+  const allowCompress =
+    options?.compress !== false &&
+    req !== undefined &&
+    raw.byteLength >= COMPRESS_MIN_BYTES &&
+    !BREACH_SENSITIVE_PATHS.has(reqPath)
+
   res.statusCode = status
   res.setHeader('content-type', 'application/json; charset=utf-8')
-  res.setHeader('content-length', Buffer.byteLength(text))
   res.setHeader('cache-control', 'no-store')
-  res.end(text)
+  res.setHeader('x-content-type-options', 'nosniff')
+
+  const encoding = allowCompress ? selectEncoding(req.headers['accept-encoding']) : null
+  if (encoding !== null) {
+    res.setHeader('vary', 'Accept-Encoding')
+    const compressed = compressBufferSync(raw, encoding)
+    if (compressed.byteLength < raw.byteLength) {
+      res.setHeader('content-encoding', encoding)
+      res.setHeader('content-length', compressed.byteLength)
+      res.end(req.method === 'HEAD' ? undefined : compressed)
+      return
+    }
+  }
+
+  res.setHeader('content-length', raw.byteLength)
+  res.end(req?.method === 'HEAD' ? undefined : raw)
 }
 
 export function sendError(

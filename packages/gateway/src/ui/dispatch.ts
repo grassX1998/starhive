@@ -1,4 +1,5 @@
 import {
+  hasChatLazyV1,
   hasEnginesV2,
   hasImageAttachment,
   isChatV3OnlyOp,
@@ -20,7 +21,7 @@ import type { BrokerHub } from '../brokerHub.js'
 import { asProtocolError, type Logger } from '../types.js'
 import type { UiSubscriptionManager } from './subscriptions.js'
 import type { UiTerminalManager } from './terminals.js'
-import { capabilityForOp, watchKey, type UiConnection, type UiHubDeps } from './types.js'
+import { capabilityForOp, chatEventFor, watchKey, type UiConnection, type UiHubDeps } from './types.js'
 
 export interface UiDispatchContext {
   deps: UiHubDeps
@@ -275,6 +276,19 @@ async function handleForwardedOp(
       listResult = { ...listResult, chats: listResult.chats.map(projectChatSummaryToV2) }
     }
     return listResult as UiResBody<typeof frame.op>
+  }
+  if (frame.op === 'chat.history') {
+    const historyResult = result as BrokerResBody<'chat.history'>
+    if (!hasChatLazyV1(conn.features) || !conn.features.has('chat.images.v1')) {
+      return {
+        ...historyResult,
+        events: historyResult.events.map(entry => ({
+          seq: entry.seq,
+          event: chatEventFor(conn, entry),
+        })),
+      } as UiResBody<typeof frame.op>
+    }
+    return historyResult as UiResBody<typeof frame.op>
   }
   return result as UiResBody<typeof frame.op>
 }

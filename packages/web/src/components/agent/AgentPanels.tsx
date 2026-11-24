@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { lazy, Suspense, type ReactNode } from 'react'
 
 import type { AgentSection } from './agentModel'
 import { EnginesPanel } from './panels/EnginesPanel'
@@ -8,7 +8,18 @@ import { ProvidersPanel } from './panels/ProvidersPanel'
 import { compatFor, itemMode, type AgentPanelContext } from './panels/shared'
 import { SkillsPanel } from './panels/SkillsPanel'
 import { SubagentsPanel } from './panels/SubagentsPanel'
-import { UsagePanel } from './panels/UsagePanel'
+
+const LazyUsagePanel = lazy(() =>
+  import('./panels/UsagePanel').then(module => ({ default: module.UsagePanel })),
+)
+
+export function UsagePanel(ctx: AgentPanelContext): ReactNode {
+  return (
+    <Suspense fallback={null}>
+      <LazyUsagePanel {...ctx} />
+    </Suspense>
+  )
+}
 
 export {
   compatFor,
@@ -20,7 +31,6 @@ export {
   SkillsPanel,
   SubagentsPanel,
   type AgentPanelContext,
-  UsagePanel,
 }
 
 export const PANEL_BY_SECTION: Record<

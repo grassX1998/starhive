@@ -329,15 +329,23 @@ export function MessageList({
         return (
           <ReasoningBlock
             text={item.text}
+            {...(item.textRef === undefined ? {} : { textRef: item.textRef })}
             draft={item.draft}
             {...(duration === undefined ? {} : { durationMs: duration })}
+            {...(loadBlob === undefined ? {} : { loadBlob })}
           />
         )
       }
       case 'tool':
         return renderToolTree(item)
       case 'diff':
-        return <DiffPreviewCard item={item} onOpen={onOpenDiff} />
+        return (
+          <DiffPreviewCard
+            item={item}
+            onOpen={onOpenDiff}
+            {...(loadBlob === undefined ? {} : { loadBlob })}
+          />
+        )
       case 'notice':
         return (
           <div className={`cnotice ${item.tone}`} role="status">
@@ -381,10 +389,12 @@ export function MessageList({
               return {
                 id: entry.id,
                 text: entry.text,
+                ...(entry.textRef === undefined ? {} : { textRef: entry.textRef }),
                 draft: entry.draft,
                 ...(duration === undefined ? {} : { durationMs: duration }),
               }
             })}
+            {...(loadBlob === undefined ? {} : { loadBlob })}
           />
         )
       const singleTool = run.tools.length === 1 ? run.tools[0] : undefined
@@ -395,7 +405,12 @@ export function MessageList({
           <>
             {renderToolTree(singleTool)}
             {singleToolDiffs.map(diff => (
-              <DiffPreviewCard key={diff.id} item={diff} onOpen={onOpenDiff} />
+              <DiffPreviewCard
+                key={diff.id}
+                item={diff}
+                onOpen={onOpenDiff}
+                {...(loadBlob === undefined ? {} : { loadBlob })}
+              />
             ))}
           </>
         ) : (

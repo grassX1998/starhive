@@ -1,6 +1,9 @@
 import {
+  downgradeChatEventImages,
+  hasChatLazyV1,
   hasEnginesV2,
   isChatV3OnlyOp,
+  projectChatEventWithoutLazy,
   projectChatFrameToV2,
   projectEffectiveAgentConfigWithoutModels,
   projectEffectiveAgentConfigWithoutSystemEngines,
@@ -12,6 +15,7 @@ import {
   type BrokerFeature,
   type BrokerRequestFrame,
   type BrokerResBody,
+  type ChatHistoryResponse,
   type ErrorCode,
   type ProtocolError,
 } from '@starhive/protocol'
@@ -319,7 +323,24 @@ export async function dispatchBrokerRequest(
             `${frame.op} requires chat.v3 negotiation`,
           )
         }
-        return ctx.chat.dispatch(frame.op, frame.body)
+        const result = await ctx.chat.dispatch(frame.op, frame.body)
+        if (
+          frame.op === 'chat.history' &&
+          (!hasChatLazyV1(ctx.negotiated) || !ctx.hasFeature('chat.images.v1'))
+        ) {
+          const history = result as ChatHistoryResponse
+          const allowLazy = hasChatLazyV1(ctx.negotiated)
+          const allowImages = ctx.hasFeature('chat.images.v1')
+          return {
+            ...history,
+            events: history.events.map(entry => {
+              let ev = allowLazy ? entry.event : projectChatEventWithoutLazy(entry.seq, entry.event)
+              if (!allowImages) ev = downgradeChatEventImages(ev)
+              return ev === entry.event ? entry : { seq: entry.seq, event: ev }
+            }),
+          }
+        }
+        return result
       }
       throw new BrokerRequestError('BAD_REQUEST', `unsupported broker op: ${frame.op}`)
   }

@@ -71,6 +71,8 @@ export type ChatReasoningItem = {
   blockId?: string
   /** chat.v3 reasoning_end.durationMs；没有事件时由前端估算。 */
   durationMs?: number
+  /** chat.lazy.v1：展开后再按需拉取的完整思考正文 blob 引用。 */
+  textRef?: ChatBlobRef
 }
 
 export type ChatToolItem = {
@@ -82,6 +84,8 @@ export type ChatToolItem = {
   status: ChatToolStatus
   summary: string
   input?: string
+  /** chat.lazy.v1：大/编辑类工具参数按需拉取的 blob 引用。 */
+  inputRef?: ChatBlobRef
   output?: string
   /** chat.v3：工具类别（shell/edit/read/search/web/task 等）。 */
   toolKind?: string
@@ -106,6 +110,8 @@ export type ChatDiffItem = {
   added: number
   removed: number
   patch?: string
+  /** chat.lazy.v1：展开差异后按需拉取的 patch blob 引用。 */
+  patchRef?: ChatBlobRef
 }
 
 export type ChatNoticeCode =

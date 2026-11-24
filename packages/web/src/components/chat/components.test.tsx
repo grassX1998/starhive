@@ -1,5 +1,5 @@
 import type { ChatApprovalDecision, ChatEvent } from '@starhive/protocol'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { CHAT_UI } from '../../copy'
@@ -482,14 +482,14 @@ describe('ChatView / MessageList', () => {
     })
   })
 
-  it('CodeBlock 支持 C#（csharp / c# / cs）与 C++（cpp / c++ / hpp）代码高亮', () => {
+  it('CodeBlock 支持 C#（csharp / c# / cs）与 C++（cpp / c++ / hpp）代码高亮', async () => {
     const cs = render(<CodeBlock language="c#" code={'public class App { int x = 1; }\n'} />)
     expect(cs.container.querySelector('.ccode-lang')).toHaveTextContent('csharp')
-    expect(cs.container.querySelector('code.hljs .hljs-keyword')).toBeTruthy()
+    await waitFor(() => expect(cs.container.querySelector('code.hljs .hljs-keyword')).toBeTruthy())
     cs.unmount()
 
     const cpp = render(<CodeBlock language="c++" code={'#include <vector>\nint main() { return 0; }\n'} />)
     expect(cpp.container.querySelector('.ccode-lang')).toHaveTextContent('cpp')
-    expect(cpp.container.querySelector('code.hljs .hljs-keyword')).toBeTruthy()
+    await waitFor(() => expect(cpp.container.querySelector('code.hljs .hljs-keyword')).toBeTruthy())
   })
 })

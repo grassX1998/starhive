@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { CHAT_UI } from '../../copy'
 import type { ChatItem, ChatToolItem } from '../../state/chatStore'
-import { MarkdownView } from './MarkdownView'
+import { hasMathSyntax, MarkdownView } from './MarkdownView'
 import { MessageList } from './MessageList'
 import { ReasoningBlock } from './ReasoningBlock'
 import { ToolCard } from './ToolCard'
@@ -26,11 +26,13 @@ afterEach(() => {
 })
 
 describe('代码块', () => {
-  it('显示语言标签并渲染语法高亮', () => {
+  it('显示语言标签并渲染语法高亮', async () => {
     const { container } = render(<MarkdownView text={'```ts\nconst answer = 42\n```'} />)
     expect(container.querySelector('.ccode-lang')?.textContent).toBe('ts')
-    expect(container.querySelector('.hljs-keyword')?.textContent).toBe('const')
-    expect(container.querySelector('.hljs-number')?.textContent).toBe('42')
+    await waitFor(() => {
+      expect(container.querySelector('.hljs-keyword')?.textContent).toBe('const')
+      expect(container.querySelector('.hljs-number')?.textContent).toBe('42')
+    })
   })
 
   it('一键复制调用剪贴板并给出成功提示，再恢复原文案', async () => {
@@ -51,6 +53,16 @@ describe('代码块', () => {
 })
 
 describe('数学公式', () => {
+  it('hasMathSyntax 忽略环境变量、价格与代码片段，仅识别真实公式', () => {
+    expect(hasMathSyntax('$PATH')).toBe(false)
+    expect(hasMathSyntax('售价 $10 到 $20 元')).toBe(false)
+    expect(hasMathSyntax('行内代码 `$x$` 不加载 KaTeX')).toBe(false)
+    expect(hasMathSyntax('```sh\necho $x$\n```')).toBe(false)
+    expect(hasMathSyntax('质能方程 $E = mc^2$')).toBe(true)
+    expect(hasMathSyntax('$x$')).toBe(true)
+    expect(hasMathSyntax('$$\n\\int_0^1 x^2\\,dx\n$$')).toBe(true)
+  })
+
   it('按需加载后渲染行内与块级 KaTeX', async () => {
     const { container } = render(
       <MarkdownView text={'质能方程 $E = mc^2$\n\n$$\n\\int_0^1 x^2\\,dx\n$$'} />,

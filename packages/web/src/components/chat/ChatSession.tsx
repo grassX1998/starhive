@@ -41,6 +41,7 @@ import {
   writeChatSeenSeq,
 } from './chatCache'
 import { loadChatImagePreview, useChatImages } from './chatImages'
+import { createSessionBlobLoader } from './chatBlobCache'
 import type { BlobLoader } from './ToolBlobOutput'
 import { useChatSessionActions } from './useChatSessionActions'
 
@@ -490,15 +491,8 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     props.onNotice,
   ])
 
-  const loadBlob: BlobLoader = useCallback(
-    (blobRef, onProgress, signal) => {
-      const connection = props.connection
-      if (connection === null) return Promise.reject(new Error('not connected'))
-      return connection.fetchChatBlobText(props.deviceId, props.chatId, blobRef, {
-        onProgress,
-        signal,
-      })
-    },
+  const loadBlob: BlobLoader = useMemo(
+    () => createSessionBlobLoader(props.connection, props.deviceId, props.chatId),
     [props.connection, props.deviceId, props.chatId],
   )
 

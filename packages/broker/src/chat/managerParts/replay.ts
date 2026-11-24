@@ -199,6 +199,8 @@ export function flushLiveBuffer(
   }
 }
 
+const REPLAY_BATCH_SIZE = 32
+
 export function scheduleReplay(
   runtime: ChatRuntime,
   subscriptionId: string,
@@ -207,15 +209,78 @@ export function scheduleReplay(
   emit: (chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string) => void,
 ): void {
   runtime.replayDepth += 1
-  setTimeout(() => {
+  let index = 0
+  const finish = (): void => {
+    runtime.replayDepth = Math.max(0, runtime.replayDepth - 1)
+    if (runtime.replayDepth === 0) flushLiveBuffer(runtime, emit)
+  }
+  const sendBatch = (): void => {
     try {
-      for (const frame of frames) {
+      const end = Math.min(index + REPLAY_BATCH_SIZE, frames.length)
+      for (; index < end; index += 1) {
+        const frame = frames[index]!
         emit(runtime.chatId, frame.seq, frame.event, subscriptionId)
       }
+      if (index < frames.length && !runtime.stopping) {
+        setImmediate(sendBatch)
+        return
+      }
       runtime.maxReplayTo = Math.max(runtime.maxReplayTo, replayTo)
-    } finally {
-      runtime.replayDepth = Math.max(0, runtime.replayDepth - 1)
-      if (runtime.replayDepth === 0) flushLiveBuffer(runtime, emit)
+      finish()
+    } catch (error) {
+      finish()
+      throw error
     }
-  }, 0)
+  }
+  setTimeout(sendBatch, 0)
+}
+
+export function createChatRuntime(chatId: string): ChatRuntime {
+  return {
+    chatId,
+    server: null,
+    serverPromise: null,
+    socket: null,
+    connected: false,
+    unoperable: false,
+    stopping: false,
+    runtime: null,
+    runtimeSending: null,
+    starting: null,
+    attaching: null,
+    pendingOps: new Map(),
+    opCounter: 0,
+    connectWaiters: [],
+    liveBuffer: [],
+    replayDepth: 0,
+    maxReplayTo: 0,
+    hostCaps: [],
+    hostVersion: undefined,
+    recycling: null,
+    recycleAttempted: false,
+  }
+}
+
+export function createChatsChangedNotifier(
+  onChanged: (() => void) | undefined,
+  isStopping: () => boolean,
+  delayMs = 80,
+): { notify: () => void; clear: () => void } {
+  let timer: NodeJS.Timeout | null = null
+  return {
+    notify(): void {
+      if (onChanged === undefined || isStopping() || timer !== null) return
+      timer = setTimeout(() => {
+        timer = null
+        if (!isStopping()) onChanged()
+      }, delayMs)
+      timer.unref?.()
+    },
+    clear(): void {
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+    },
+  }
 }

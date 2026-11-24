@@ -6,14 +6,10 @@ import { PROJECT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import { TerminalHost } from './TerminalHost'
 import { TerminalStatusStrip } from './TerminalStatusStrip'
+import { shortRemotePath } from './shortRemotePath'
 import { terminalTabFor, type TerminalRuntime } from './terminalTab'
 
-export function shortRemotePath(path: string, home: string | undefined): string {
-  if (home !== undefined && (path === home || path.startsWith(`${home}/`))) {
-    return path === home ? '~' : `~${path.slice(home.length)}`
-  }
-  return path
-}
+export { shortRemotePath }
 
 export interface LooseSessionViewProps {
   deviceId: string

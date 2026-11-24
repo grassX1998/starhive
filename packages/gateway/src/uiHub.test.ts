@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto'
+
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -263,7 +265,8 @@ describe('backpressure', () => {
         const channel = await openTerminal(ui, broker, credentials.deviceId)
         ui.pause()
 
-        const chunk = new Uint8Array(64 * 1024).fill(0x61)
+        // perMessageDeflate 开启时重复单字节会被极高倍率压缩，用随机不可压缩载荷制造真实的链路背压。
+        const chunk = new Uint8Array(randomBytes(64 * 1024))
         for (let index = 0; index < 300; index++) broker.sendTerminal(channel, chunk)
 
         const closeRequest = await broker.nextRequest('term.close', 3000)
@@ -298,7 +301,7 @@ describe('backpressure', () => {
         expect((await execPromise).status).toBe(200)
 
         ui.pause()
-        const big = 'x'.repeat(64 * 1024)
+        const big = randomBytes(48 * 1024).toString('base64')
         for (let index = 0; index < 300; index++) {
           broker.sendEvent('exec.output', { execId, stream: 'stdout', data: big })
         }

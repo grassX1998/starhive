@@ -3,7 +3,7 @@ import { useState, type ReactNode } from 'react'
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ChatToolItem } from '../../state/chatStore'
-import { ToolBlobOutput, type BlobLoader } from './ToolBlobOutput'
+import { ToolBlobOutput, ToolBlobSection, type BlobLoader } from './ToolBlobOutput'
 import {
   inferToolKind,
   parseExitCode,
@@ -101,13 +101,16 @@ export function ToolCard({
   const details = detail === undefined ? inferredDetails(item, resolvedKind) : detail
   const command = resolvedKind === 'shell' ? toolCommand(item) : undefined
 
+  const hasInputRef = v3 && item.inputRef !== undefined
+  const hasOutputRef = v3 && item.outputRef !== undefined
   const hasDetail =
     children !== undefined ||
+    hasOutputRef ||
     (resolvedKind === 'shell'
-      ? command !== undefined || item.output !== undefined
+      ? command !== undefined || item.output !== undefined || hasInputRef
       : resolvedKind === 'read' || resolvedKind === 'search'
-        ? details.length > 0 || item.output !== undefined
-        : item.input !== undefined || item.output !== undefined)
+        ? details.length > 0 || item.output !== undefined || hasInputRef
+        : item.input !== undefined || hasInputRef || item.output !== undefined)
 
   return (
     <div
@@ -131,9 +134,6 @@ export function ToolCard({
         <span className="ctool-status">{statusText(item, resolvedKind, duration)}</span>
         {hasDetail ? <Icon name="chev" className={open ? 'chev open' : 'chev'} /> : null}
       </button>
-      {!v3 || item.outputRef === undefined ? null : (
-        <ToolBlobOutput blobRef={item.outputRef} {...(loadBlob === undefined ? {} : { load: loadBlob })} />
-      )}
       {v3 && item.childRef !== undefined && onOpenChildSession !== undefined ? (
         <div className="cchild">
           <Icon name="agent" />
@@ -151,15 +151,28 @@ export function ToolCard({
       {open && hasDetail ? (
         <div className="ctool-body">
           {resolvedKind === 'shell' ? (
-            <pre className="cterm">
-              {command === undefined ? null : (
-                <>
-                  <span className="cmd">$</span> <span className="cterm-cmd">{command}</span>
-                  {'\n'}
-                </>
+            <>
+              {command === undefined && item.output === undefined ? null : (
+                <pre className="cterm">
+                  {command === undefined ? null : (
+                    <>
+                      <span className="cmd">$</span> <span className="cterm-cmd">{command}</span>
+                      {'\n'}
+                    </>
+                  )}
+                  {item.output ?? ''}
+                </pre>
               )}
-              {item.output ?? ''}
-            </pre>
+              {command === undefined && item.input === undefined && hasInputRef && item.inputRef !== undefined ? (
+                <ToolBlobSection
+                  label={CHAT_UI.toolParams}
+                  blobRef={item.inputRef}
+                  {...(loadBlob === undefined ? {} : { load: loadBlob })}
+                  loadLabel={CHAT_UI.toolInputLoad}
+                  failedLabel={CHAT_UI.toolInputFailed}
+                />
+              ) : null}
+            </>
           ) : resolvedKind === 'read' || resolvedKind === 'search' ? (
             <>
               {details.length === 0 ? null : (
@@ -174,6 +187,15 @@ export function ToolCard({
                   ))}
                 </div>
               )}
+              {details.length === 0 && item.input === undefined && hasInputRef && item.inputRef !== undefined ? (
+                <ToolBlobSection
+                  label={CHAT_UI.toolParams}
+                  blobRef={item.inputRef}
+                  {...(loadBlob === undefined ? {} : { load: loadBlob })}
+                  loadLabel={CHAT_UI.toolInputLoad}
+                  failedLabel={CHAT_UI.toolInputFailed}
+                />
+              ) : null}
               {item.output === undefined ? null : (
                 <div className="ctool-sec">
                   <div className="ctool-label">{CHAT_UI.toolOutput}</div>
@@ -183,12 +205,20 @@ export function ToolCard({
             </>
           ) : (
             <>
-              {item.input === undefined ? null : (
+              {item.input !== undefined ? (
                 <div className="ctool-sec">
                   <div className="ctool-label">{CHAT_UI.toolParams}</div>
                   <pre>{item.input}</pre>
                 </div>
-              )}
+              ) : hasInputRef && item.inputRef !== undefined ? (
+                <ToolBlobSection
+                  label={CHAT_UI.toolParams}
+                  blobRef={item.inputRef}
+                  {...(loadBlob === undefined ? {} : { load: loadBlob })}
+                  loadLabel={CHAT_UI.toolInputLoad}
+                  failedLabel={CHAT_UI.toolInputFailed}
+                />
+              ) : null}
               {item.output === undefined ? null : (
                 <div className="ctool-sec">
                   <div className="ctool-label">{CHAT_UI.toolOutput}</div>
@@ -197,6 +227,13 @@ export function ToolCard({
               )}
             </>
           )}
+          {hasOutputRef && item.outputRef !== undefined ? (
+            <ToolBlobOutput
+              blobRef={item.outputRef}
+              autoLoad
+              {...(loadBlob === undefined ? {} : { load: loadBlob })}
+            />
+          ) : null}
           {children === undefined ? null : <div className="ctool-children">{children}</div>}
         </div>
       ) : null}

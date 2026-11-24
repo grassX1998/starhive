@@ -39,6 +39,7 @@ import {
   HISTORY_PAGE_DEFAULT_BYTES,
   HISTORY_PAGE_DEFAULT_TURNS,
   appendChatEvents,
+  compactLoggedEventsForLazy,
   ensureChatDir,
   ensureOpencodeFamilyDir,
   listChatMetas,
@@ -70,7 +71,17 @@ import type { ChatManagerOpsContext, ChatRuntime } from './types.js'
 export function createChatOpDispatcher(
   ctx: ChatManagerOpsContext,
 ): (op: string, body: unknown) => Promise<unknown> {
-  const { root, logger, now, sink, launcher, systemEnginesAllowed, runtimes, listSummaryCache } = ctx
+  const {
+    root,
+    logger,
+    now,
+    launcher,
+    systemEnginesAllowed,
+    lazyEventsAllowed,
+    notifyChatsChanged,
+    runtimes,
+    listSummaryCache,
+  } = ctx
 
   function requireV3Client(body: Record<string, unknown>): void {
     if (body.clientProto !== 3) {
@@ -136,7 +147,7 @@ export function createChatOpDispatcher(
     }
     await writeChatMeta(root, meta)
     await ctx.ensureHost(chatId)
-    sink.onChatsChanged?.()
+    notifyChatsChanged()
     return { chatId }
   }
 
@@ -217,7 +228,7 @@ export function createChatOpDispatcher(
       if (key in body) forward[key] = body[key]
     }
     await ctx.requestHost(runtime, 'send', forward)
-    sink.onChatsChanged?.()
+    notifyChatsChanged()
     return {}
   }
 
@@ -289,7 +300,7 @@ export function createChatOpDispatcher(
       if (key in body) forward[key] = body[key]
     }
     await ctx.requestHost(runtime, 'setModel', forward)
-    sink.onChatsChanged?.()
+    notifyChatsChanged()
     return {}
   }
 
@@ -324,7 +335,7 @@ export function createChatOpDispatcher(
       ...input,
       ...(body.clientProto === 3 ? { clientProto: 3 } : {}),
     })
-    sink.onChatsChanged?.()
+    notifyChatsChanged()
     return {}
   }
 
@@ -352,7 +363,7 @@ export function createChatOpDispatcher(
           childChatId,
           clientProto: 3,
         })) as ChatForkResponse
-        sink.onChatsChanged?.()
+        notifyChatsChanged()
         return response
       })
 
@@ -426,7 +437,7 @@ export function createChatOpDispatcher(
     if (runtime?.connected === true && runtime.hostCaps.includes(HOST_CAP_SESSION_OPS3)) {
       await ctx.requestHost(runtime, 'rename', { ...parsed.data, clientProto: 3 }).catch(() => undefined)
     }
-    sink.onChatsChanged?.()
+    notifyChatsChanged()
     return {}
   }
 
@@ -444,7 +455,7 @@ export function createChatOpDispatcher(
     meta.archived = parsed.data.archived
     meta.updatedAt = now().toISOString()
     await writeChatMeta(root, meta)
-    sink.onChatsChanged?.()
+    notifyChatsChanged()
     return {}
   }
 
@@ -528,6 +539,7 @@ export function createChatOpDispatcher(
       minSeq: meta.baseSeq + 1,
       maxTurns: parsed.data.limitTurns ?? HISTORY_PAGE_DEFAULT_TURNS,
       maxBytes: HISTORY_PAGE_DEFAULT_BYTES,
+      lazyMode: lazyEventsAllowed(),
     })
     const events: ChatHistoryResponse['events'] = [
       ...page.events,
@@ -565,7 +577,12 @@ export function createChatOpDispatcher(
       meta,
       fromSeq,
     )
-    scheduleReplay(runtime, subscriptionId, replayFrames(fromSeq, result), result.replayTo, ctx.emit)
+    const rawFrames = replayFrames(fromSeq, result)
+    const frames =
+      lazyEventsAllowed() && rawFrames.length > 0
+        ? await compactLoggedEventsForLazy(root, meta.chatId, rawFrames)
+        : rawFrames
+    scheduleReplay(runtime, subscriptionId, frames, result.replayTo, ctx.emit)
     return {
       subscriptionId,
       summary: result.summary,
@@ -648,7 +665,7 @@ export function createChatOpDispatcher(
       latest.pendingNativeConfirms = []
       await writeChatMeta(root, latest)
     }
-    sink.onChatsChanged?.()
+    notifyChatsChanged()
     return {}
   }
 

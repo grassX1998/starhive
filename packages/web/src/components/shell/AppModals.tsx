@@ -5,7 +5,7 @@ import type {
   SessionKind,
   UpdateRecord,
 } from '@starhive/protocol'
-import { useState, type Dispatch, type MutableRefObject, type ReactNode } from 'react'
+import { lazy, Suspense, useState, type Dispatch, type MutableRefObject, type ReactNode } from 'react'
 
 import type { ApiClient } from '../../api/client'
 import type { BrokerConfigParams, GatewayInfoResponse } from '../../api/types'
@@ -15,13 +15,24 @@ import type { Action, ModalState } from '../../state/appState'
 import { parseProjectKey } from '../../state/projects'
 import { terminalKey } from '../../state/terminalKey'
 import type { WorkspaceV2Action, WorkspaceV2State } from '../../state/workspaceState'
-import { AddDeviceDialog } from '../AddDeviceDialog'
-import { DeviceInfoDialog } from '../DeviceInfoDialog'
 import type { EditorGuard } from '../editor/EditorWorkspace'
 import { Modal } from '../Modal'
-import { NewSessionDialog } from '../NewSessionDialog'
-import { OpenFolderDialog } from '../OpenFolderDialog'
-import { SettingsWindow } from '../SettingsWindow'
+
+const AddDeviceDialog = lazy(() =>
+  import('../AddDeviceDialog').then(module => ({ default: module.AddDeviceDialog })),
+)
+const DeviceInfoDialog = lazy(() =>
+  import('../DeviceInfoDialog').then(module => ({ default: module.DeviceInfoDialog })),
+)
+const NewSessionDialog = lazy(() =>
+  import('../NewSessionDialog').then(module => ({ default: module.NewSessionDialog })),
+)
+const OpenFolderDialog = lazy(() =>
+  import('../OpenFolderDialog').then(module => ({ default: module.OpenFolderDialog })),
+)
+const SettingsWindow = lazy(() =>
+  import('../SettingsWindow').then(module => ({ default: module.SettingsWindow })),
+)
 
 export interface AppModalsProps {
   modal: ModalState
@@ -75,39 +86,43 @@ export function AppModals(props: AppModalsProps): ReactNode {
   switch (modal.type) {
     case 'new-session':
       return (
-        <NewSessionDialog
-          devices={ws.devices}
-          initialDeviceId={modal.deviceId}
-          cwdForDevice={props.cwdForDevice}
-          homeForDevice={props.homeForDevice}
-          busyKind={modal.busyKind ?? null}
-          error={modal.error}
-          onClose={close}
-          onCreate={(deviceId, kind, cwd, name) => {
-            dispatch({
-              type: 'modal',
-              modal: { type: 'new-session', deviceId, busyKind: kind },
-            })
-            void props.onCreateSession(deviceId, kind, cwd, name, true)
-          }}
-        />
+        <Suspense fallback={null}>
+          <NewSessionDialog
+            devices={ws.devices}
+            initialDeviceId={modal.deviceId}
+            cwdForDevice={props.cwdForDevice}
+            homeForDevice={props.homeForDevice}
+            busyKind={modal.busyKind ?? null}
+            error={modal.error}
+            onClose={close}
+            onCreate={(deviceId, kind, cwd, name) => {
+              dispatch({
+                type: 'modal',
+                modal: { type: 'new-session', deviceId, busyKind: kind },
+              })
+              void props.onCreateSession(deviceId, kind, cwd, name, true)
+            }}
+          />
+        </Suspense>
       )
 
     case 'open-folder':
       return (
-        <OpenFolderDialog
-          devices={ws.devices}
-          initialDeviceId={modal.deviceId}
-          cwdForDevice={props.cwdForDevice}
-          homeForDevice={props.homeForDevice}
-          listDirectory={props.listDirectory}
-          error={modal.error}
-          onClose={close}
-          onOpen={(deviceId, path) => {
-            close()
-            props.onAddProject(deviceId, path)
-          }}
-        />
+        <Suspense fallback={null}>
+          <OpenFolderDialog
+            devices={ws.devices}
+            initialDeviceId={modal.deviceId}
+            cwdForDevice={props.cwdForDevice}
+            homeForDevice={props.homeForDevice}
+            listDirectory={props.listDirectory}
+            error={modal.error}
+            onClose={close}
+            onOpen={(deviceId, path) => {
+              close()
+              props.onAddProject(deviceId, path)
+            }}
+          />
+        </Suspense>
       )
 
     case 'remove-project': {
@@ -179,36 +194,38 @@ export function AppModals(props: AppModalsProps): ReactNode {
       const device = ws.devices.find(item => item.deviceId === modal.deviceId)
       if (device === undefined) return null
       return (
-        <DeviceInfoDialog
-          device={device}
-          connection={props.connectionPhase}
-          config={props.config}
-          updates={props.updates}
-          ackedUpdates={props.ackedUpdates}
-          availableVersion={props.availableVersionFor(device)}
-          gatewayUpdating={props.gatewayUpdating}
-          now={props.clock}
-          onClose={close}
-          onUpdate={version => props.onDeviceUpdate(device.deviceId, version)}
-          onAck={updateId => dispatch({ type: 'ack-update', updateId })}
-          onNewSession={() => {
-            dispatch({
-              type: 'modal',
-              modal: { type: 'new-session', deviceId: device.deviceId },
-            })
-          }}
-          onRunCommand={() => {
-            close()
-            dispatch({ type: 'exec-device', deviceId: device.deviceId })
-            dispatch({ type: 'panel', open: true })
-          }}
-          onRemove={() =>
-            dispatch({
-              type: 'modal',
-              modal: { type: 'remove-device', deviceId: device.deviceId },
-            })
-          }
-        />
+        <Suspense fallback={null}>
+          <DeviceInfoDialog
+            device={device}
+            connection={props.connectionPhase}
+            config={props.config}
+            updates={props.updates}
+            ackedUpdates={props.ackedUpdates}
+            availableVersion={props.availableVersionFor(device)}
+            gatewayUpdating={props.gatewayUpdating}
+            now={props.clock}
+            onClose={close}
+            onUpdate={version => props.onDeviceUpdate(device.deviceId, version)}
+            onAck={updateId => dispatch({ type: 'ack-update', updateId })}
+            onNewSession={() => {
+              dispatch({
+                type: 'modal',
+                modal: { type: 'new-session', deviceId: device.deviceId },
+              })
+            }}
+            onRunCommand={() => {
+              close()
+              dispatch({ type: 'exec-device', deviceId: device.deviceId })
+              dispatch({ type: 'panel', open: true })
+            }}
+            onRemove={() =>
+              dispatch({
+                type: 'modal',
+                modal: { type: 'remove-device', deviceId: device.deviceId },
+              })
+            }
+          />
+        </Suspense>
       )
     }
 
@@ -242,45 +259,49 @@ export function AppModals(props: AppModalsProps): ReactNode {
 
     case 'add-device':
       return (
-        <AddDeviceDialog
-          devices={ws.devices}
-          tailnetEntries={props.gatewayInfo?.tailnet?.entries}
-          createToken={options => props.api.createJoinToken(options)}
-          onClose={close}
-          onStartSession={deviceId => {
-            dispatch({ type: 'clear-new', deviceId })
-            dispatch({ type: 'modal', modal: { type: 'new-session', deviceId } })
-          }}
-        />
+        <Suspense fallback={null}>
+          <AddDeviceDialog
+            devices={ws.devices}
+            tailnetEntries={props.gatewayInfo?.tailnet?.entries}
+            createToken={options => props.api.createJoinToken(options)}
+            onClose={close}
+            onStartSession={deviceId => {
+              dispatch({ type: 'clear-new', deviceId })
+              dispatch({ type: 'modal', modal: { type: 'new-session', deviceId } })
+            }}
+          />
+        </Suspense>
       )
 
     case 'prefs':
       return (
-        <SettingsWindow
-          pane={modal.pane}
-          devices={ws.devices}
-          config={props.config}
-          gatewayInfo={props.gatewayInfo}
-          gatewayUpdating={props.gatewayUpdating}
-          updates={props.updates}
-          artifacts={props.artifacts}
-          connection={props.connectionPhase}
-          canWrite={props.canWrite}
-          now={props.clock}
-          availableVersionFor={props.availableVersionFor}
-          onClose={close}
-          onPane={pane => dispatch({ type: 'modal', modal: { type: 'prefs', pane } })}
-          onApplyConfig={props.onApplyConfig}
-          onReloadConfig={props.onReloadConfig}
-          onGatewayUpdate={props.onGatewayUpdate}
-          onDeviceUpdate={props.onDeviceUpdate}
-          onUpload={props.onUploadArtifact}
-          onLogout={props.onLogout}
-          onOpenAgentConfig={() => {
-            close()
-            props.onOpenAgentConfig()
-          }}
-        />
+        <Suspense fallback={null}>
+          <SettingsWindow
+            pane={modal.pane}
+            devices={ws.devices}
+            config={props.config}
+            gatewayInfo={props.gatewayInfo}
+            gatewayUpdating={props.gatewayUpdating}
+            updates={props.updates}
+            artifacts={props.artifacts}
+            connection={props.connectionPhase}
+            canWrite={props.canWrite}
+            now={props.clock}
+            availableVersionFor={props.availableVersionFor}
+            onClose={close}
+            onPane={pane => dispatch({ type: 'modal', modal: { type: 'prefs', pane } })}
+            onApplyConfig={props.onApplyConfig}
+            onReloadConfig={props.onReloadConfig}
+            onGatewayUpdate={props.onGatewayUpdate}
+            onDeviceUpdate={props.onDeviceUpdate}
+            onUpload={props.onUploadArtifact}
+            onLogout={props.onLogout}
+            onOpenAgentConfig={() => {
+              close()
+              props.onOpenAgentConfig()
+            }}
+          />
+        </Suspense>
       )
 
     case 'end-session': {

@@ -9,6 +9,7 @@ import {
   isSystemEngine,
   type ChatStreamEvent,
   type ChatSummary,
+  type ChatTurnState,
   type ErrorCode,
 } from '@starhive/protocol'
 
@@ -28,6 +29,7 @@ import {
   type ChatMeta,
 } from './log.js'
 import { createChatOpDispatcher } from './managerParts/ops.js'
+import { createChatRuntime, createChatsChangedNotifier } from './managerParts/replay.js'
 import type {
   CachedListSummary,
   ChatManager,
@@ -37,6 +39,7 @@ import type {
   ConnectWaiter,
   PendingHostOp,
 } from './managerParts/types.js'
+import { countRunningTasks, isExplicitBgToolEvent, isSubagentToolEvent } from './storage/state-reducer.js'
 import { KeyedLock } from './shared/keyed-lock.js'
 import { chatSocketPath, ensureSocketDir, removeSocketFile } from './socket-path.js'
 import {
@@ -58,12 +61,26 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   const connectTimeoutMs = options.hostConnectTimeoutMs ?? 10_000
   const opTimeoutMs = options.hostOpTimeoutMs ?? 15_000
   const systemEnginesAllowed = options.systemEnginesAllowed ?? (() => false)
+  const lazyEventsAllowed = options.lazyEventsAllowed ?? (() => true)
   const brokerVersion = options.brokerVersion
   const runtimes = new Map<string, ChatRuntime>()
   /** V9：同 cwd 的兄弟对话做文件类破坏性操作（rewindFiles / fork+files / revert）时按 cwd 互斥。 */
   const cwdLock = new KeyedLock()
   let stopping = false
   let startScanPromise: Promise<void> | null = null
+  const knownTurnStates = new Map<string, ChatTurnState>()
+  const activeTaskToolIds = new Map<string, Set<string>>()
+  const chatsChanged = createChatsChangedNotifier(options.sink.onChatsChanged, () => stopping)
+  const notifyChatsChanged = chatsChanged.notify
+
+  function taskToolsFor(chatId: string): Set<string> {
+    let set = activeTaskToolIds.get(chatId)
+    if (set === undefined) {
+      set = new Set<string>()
+      activeTaskToolIds.set(chatId, set)
+    }
+    return set
+  }
 
   async function withCwdLock<T>(cwd: string, action: () => Promise<T>): Promise<T> {
     return cwdLock.run(cwd, action)
@@ -74,29 +91,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   function runtimeFor(chatId: string): ChatRuntime {
     let runtime = runtimes.get(chatId)
     if (runtime === undefined) {
-      runtime = {
-        chatId,
-        server: null,
-        serverPromise: null,
-        socket: null,
-        connected: false,
-        unoperable: false,
-        stopping: false,
-        runtime: null,
-        runtimeSending: null,
-        starting: null,
-        attaching: null,
-        pendingOps: new Map(),
-        opCounter: 0,
-        connectWaiters: [],
-        liveBuffer: [],
-        replayDepth: 0,
-        maxReplayTo: 0,
-        hostCaps: [],
-        hostVersion: undefined,
-        recycling: null,
-        recycleAttempted: false,
-      }
+      runtime = createChatRuntime(chatId)
       runtimes.set(chatId, runtime)
     }
     return runtime
@@ -466,7 +461,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     })
     resolveConnectWaiters(runtime)
     listSummaryCache.delete(runtime.chatId)
-    options.sink.onChatsChanged?.()
+    notifyChatsChanged()
     if (
       brokerVersion !== undefined &&
       runtime.hostVersion !== brokerVersion &&
@@ -501,7 +496,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     }
     if (value.t === 'meta_changed') {
       listSummaryCache.delete(runtime.chatId)
-      options.sink.onChatsChanged?.()
+      notifyChatsChanged()
       return
     }
     if (value.t === 'res') {
@@ -578,19 +573,46 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         logger.warn(`failed to report usage for ${runtime.chatId}: ${(error as Error).message}`)
       })
     }
-    if (
-      event.type === 'turn_state' ||
+    if (event.type === 'turn_state') {
+      knownTurnStates.set(runtime.chatId, event.state)
+      if (event.state !== 'running') activeTaskToolIds.delete(runtime.chatId)
+      listSummaryCache.delete(runtime.chatId)
+      notifyChatsChanged()
+    } else if (
       event.type === 'approval_req' ||
       event.type === 'approval_res' ||
       event.type === 'question_req' ||
-      event.type === 'question_res' ||
-      (event.type === 'tool_call' &&
-        (event.status === 'started' ||
-          event.status === 'succeeded' ||
-          event.status === 'failed'))
+      event.type === 'question_res'
     ) {
       listSummaryCache.delete(runtime.chatId)
-      options.sink.onChatsChanged?.()
+      notifyChatsChanged()
+    } else if (event.type === 'tool_call') {
+      // 普通前台工具（Read/Edit/Bash 等）不影响 ChatSummary，避免每步触发全客户端 chat.list 风暴；
+      // 仅子代理、显式后台任务或非 running 轮次任务状态跃迁时通知。
+      const lowerName = event.name.toLowerCase()
+      const isQuestionTool =
+        lowerName === 'ask_question' ||
+        lowerName === 'askuserquestion' ||
+        lowerName === 'request_user_input'
+      if (event.parentId === undefined && !isQuestionTool) {
+        const taskSet = taskToolsFor(runtime.chatId)
+        const active = event.status === 'started' || event.status === 'running'
+        if (active) {
+          const turnState = knownTurnStates.get(runtime.chatId)
+          const countsAsTask =
+            isSubagentToolEvent(event) ||
+            isExplicitBgToolEvent(event) ||
+            (turnState !== undefined && turnState !== 'running')
+          if (countsAsTask && !taskSet.has(event.id)) {
+            taskSet.add(event.id)
+            listSummaryCache.delete(runtime.chatId)
+            notifyChatsChanged()
+          }
+        } else if (taskSet.delete(event.id)) {
+          listSummaryCache.delete(runtime.chatId)
+          notifyChatsChanged()
+        }
+      }
     }
     if (
       event.type === 'turn_state' &&
@@ -765,7 +787,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         runtime.hostVersion = undefined
         runtime.stopping = false
         await ensureHost(runtime.chatId)
-        options.sink.onChatsChanged?.()
+        notifyChatsChanged()
       } catch (error) {
         runtime.stopping = false
         logger.warn(
@@ -812,6 +834,8 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     sink: options.sink,
     launcher: options.launcher,
     systemEnginesAllowed,
+    lazyEventsAllowed,
+    notifyChatsChanged,
     runtimes,
     listSummaryCache,
     withCwdLock,
@@ -905,6 +929,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
 
   async function stop(): Promise<void> {
     stopping = true
+    chatsChanged.clear()
     for (const runtime of runtimes.values()) {
       runtime.stopping = true
       rejectConnectWaiters(runtime, new ChatOpError('SERVICE_UNAVAILABLE', 'broker 正在停止'))

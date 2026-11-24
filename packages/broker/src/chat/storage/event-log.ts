@@ -7,6 +7,7 @@ import {
 } from '@starhive/protocol'
 
 import { chatPaths, ensureChatDir, type LoggedChatEvent } from './paths.js'
+import { compactLoggedEventsForLazy } from './lazy-compact.js'
 
 export interface ChatLogReadResult {
   events: LoggedChatEvent[]
@@ -96,15 +97,19 @@ export async function readChatLogPage(
     maxTurns?: number
     maxBytes?: number
     hardMaxBytes?: number
+    lazyMode?: boolean
   } = {},
 ): Promise<ChatLogPageResult> {
   const beforeSeq = options.beforeSeq
   const minSeq = options.minSeq ?? 1
   const maxTurns = options.maxTurns ?? HISTORY_PAGE_DEFAULT_TURNS
+  const lazyMode = options.lazyMode === true
   const maxBytes = options.maxBytes ?? HISTORY_PAGE_DEFAULT_BYTES
   const requestedHardMax =
     options.hardMaxBytes ?? Math.max(maxBytes, HISTORY_PAGE_HARD_MAX_BYTES)
   const hardMaxBytes = Math.min(requestedHardMax, HISTORY_PAGE_FRAME_SAFETY_CAP)
+  const rawScanMaxBytes = lazyMode ? Math.max(maxBytes, 4 * 1024 * 1024) : maxBytes
+  const rawScanHardMaxBytes = lazyMode ? Math.max(hardMaxBytes, 8 * 1024 * 1024) : hardMaxBytes
   const paths = chatPaths(root, chatId)
 
   let handle
@@ -200,12 +205,12 @@ export async function readChatLogPage(
         if (oldestSeq !== undefined && seq >= oldestSeq) continue
 
         if (parsed.kind === 'event') {
-          const compactEvent = compactEventForReplay(parsed.entry.event)
+          const compactEvent = lazyMode ? parsed.entry.event : compactEventForReplay(parsed.entry.event)
           const entry: LoggedChatEvent = { seq, event: compactEvent }
           const entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8') + 1
           if (
             (revEvents.length > 0 || revUnknownSeqs.length > 0) &&
-            bytes + entryBytes > hardMaxBytes
+            bytes + entryBytes > rawScanHardMaxBytes
           ) {
             hasMore = true
             stopReading = true
@@ -229,8 +234,8 @@ export async function readChatLogPage(
           if (isNewUserTurn) userTurns += 1
           if (
             userTurns >= maxTurns ||
-            (bytes >= maxBytes && isNewUserTurn) ||
-            bytes >= hardMaxBytes
+            (bytes >= rawScanMaxBytes && isNewUserTurn) ||
+            bytes >= rawScanHardMaxBytes
           ) {
             reachedLimit = true
           }
@@ -238,7 +243,7 @@ export async function readChatLogPage(
           const entryBytes = 64
           if (
             (revEvents.length > 0 || revUnknownSeqs.length > 0) &&
-            bytes + entryBytes > hardMaxBytes
+            bytes + entryBytes > rawScanHardMaxBytes
           ) {
             hasMore = true
             stopReading = true
@@ -247,7 +252,7 @@ export async function readChatLogPage(
           oldestSeq = seq
           revUnknownSeqs.push(seq)
           bytes += entryBytes
-          if (bytes >= hardMaxBytes) reachedLimit = true
+          if (bytes >= rawScanHardMaxBytes) reachedLimit = true
         }
       }
     }
@@ -257,11 +262,57 @@ export async function readChatLogPage(
 
   revEvents.reverse()
   revUnknownSeqs.reverse()
+
+  if (!lazyMode) {
+    return {
+      events: revEvents,
+      unknownSeqs: revUnknownSeqs,
+      hasMore,
+      ...(oldestSeq !== undefined ? { oldestSeq } : {}),
+    }
+  }
+
+  const compactedEvents = await compactLoggedEventsForLazy(root, chatId, revEvents)
+  // 压缩完成后按实际传输硬上限从新到旧裁剪，确保严格低于 1 MiB 帧预算。
+  type TaggedEntry =
+    | { kind: 'event'; seq: number; item: LoggedChatEvent; bytes: number }
+    | { kind: 'unknown'; seq: number; bytes: number }
+  const combined: TaggedEntry[] = [
+    ...compactedEvents.map(item => ({
+      kind: 'event' as const,
+      seq: item.seq,
+      item,
+      bytes: Buffer.byteLength(JSON.stringify(item), 'utf8') + 1,
+    })),
+    ...revUnknownSeqs.map(seq => ({ kind: 'unknown' as const, seq, bytes: 64 })),
+  ]
+  combined.sort((a, b) => a.seq - b.seq)
+
+  let usedBytes = 0
+  let cutIndex = 0
+  for (let i = combined.length - 1; i >= 0; i -= 1) {
+    const entry = combined[i]!
+    if (usedBytes + entry.bytes > hardMaxBytes && i < combined.length - 1) {
+      cutIndex = i + 1
+      hasMore = true
+      break
+    }
+    usedBytes += entry.bytes
+  }
+  const kept = cutIndex > 0 ? combined.slice(cutIndex) : combined
+  const finalEvents = kept
+    .filter((entry): entry is Extract<TaggedEntry, { kind: 'event' }> => entry.kind === 'event')
+    .map(entry => entry.item)
+  const finalUnknowns = kept
+    .filter((entry): entry is Extract<TaggedEntry, { kind: 'unknown' }> => entry.kind === 'unknown')
+    .map(entry => entry.seq)
+  const finalOldest = kept[0]?.seq ?? oldestSeq
+
   return {
-    events: revEvents,
-    unknownSeqs: revUnknownSeqs,
+    events: finalEvents,
+    unknownSeqs: finalUnknowns,
     hasMore,
-    ...(oldestSeq !== undefined ? { oldestSeq } : {}),
+    ...(finalOldest !== undefined ? { oldestSeq: finalOldest } : {}),
   }
 }
 
