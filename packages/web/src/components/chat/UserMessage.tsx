@@ -11,13 +11,15 @@ function attachmentName(path: string): string {
   return path.split('/').pop() ?? path
 }
 
-/** 用户消息里的图片缩略图：按设备路径懒加载；点击在新窗口查看原图。 */
+/** 用户消息里的图片缩略图：按设备路径懒加载；优先交给右侧展示区预览，无展示区时退回新窗口查看。 */
 function MessageImage({
   attachment,
   loadImage,
+  onOpenFile,
 }: {
   attachment: ChatAttachment
   loadImage?: (path: string, mimeType: string) => Promise<string>
+  onOpenFile?: (path: string, line?: number) => void
 }): ReactNode {
   const [url, setUrl] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
@@ -48,6 +50,18 @@ function MessageImage({
       >
         <Icon name="image" />
       </span>
+    )
+  }
+  if (onOpenFile !== undefined) {
+    return (
+      <button
+        type="button"
+        className="cimage clickable"
+        title={attachment.path}
+        onClick={() => onOpenFile(attachment.path)}
+      >
+        <img src={url} alt={name} />
+      </button>
     )
   }
   return (
@@ -83,6 +97,7 @@ export interface UserMessageProps {
   v3: boolean
   features?: ReadonlySet<ChatCatalogFeature>
   loadImage?: (path: string, mimeType: string) => Promise<string>
+  onOpenFile?: (path: string, line?: number) => void
   onUserAction?: (item: ChatUserItem, action: ChatMessageAction) => void
 }
 
@@ -92,6 +107,7 @@ export function UserMessage({
   v3,
   features,
   loadImage,
+  onOpenFile,
   onUserAction,
 }: UserMessageProps): ReactNode {
   const [menuAnchor, setMenuAnchor] = useState<FloatingRectAnchor | null>(null)
@@ -252,7 +268,12 @@ export function UserMessage({
       {images.length === 0 ? null : (
         <div className="cimages">
           {images.map((attachment, index) => (
-            <MessageImage key={`${attachment.path}-${index}`} attachment={attachment} loadImage={loadImage} />
+            <MessageImage
+              key={`${attachment.path}-${index}`}
+              attachment={attachment}
+              loadImage={loadImage}
+              {...(onOpenFile === undefined ? {} : { onOpenFile })}
+            />
           ))}
         </div>
       )}

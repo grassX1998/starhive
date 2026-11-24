@@ -310,6 +310,7 @@ export function MessageList({
             v3={v3}
             {...(features === undefined ? {} : { features })}
             loadImage={loadImage}
+            {...(onOpenFile === undefined ? {} : { onOpenFile })}
             {...(onUserAction === undefined ? {} : { onUserAction })}
           />
         )

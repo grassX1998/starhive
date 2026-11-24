@@ -215,5 +215,10 @@ export type ChatAction =
       at?: string
       clientMessageId?: string
     }
+  | {
+      type: 'rollback-send'
+      clientMessageId?: string
+      text?: string
+    }
   | { type: 'local-notice'; tone: 'warn' | 'info' | 'error'; text: string }
   | { type: 'clear-error' }

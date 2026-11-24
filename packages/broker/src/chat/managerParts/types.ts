@@ -80,6 +80,7 @@ export interface ChatRuntime {
   runtime: EngineRuntime | { unavailable: EngineRuntimeUnavailable } | null
   runtimeSending: Promise<void> | null
   starting: Promise<void> | null
+  attaching: Promise<void> | null
   pendingOps: Map<string, PendingHostOp>
   opCounter: number
   connectWaiters: ConnectWaiter[]
@@ -121,6 +122,7 @@ export interface ChatManagerOpsContext {
   closeServer: (runtime: ChatRuntime, removeFile: boolean) => Promise<void>
   ensureServer: (runtime: ChatRuntime) => Promise<void>
   waitForConnection: (runtime: ChatRuntime) => Promise<void>
+  waitForAttach: (runtime: ChatRuntime, meta: ChatMeta) => Promise<void>
   recoverAfterHostDeath: (runtime: ChatRuntime) => Promise<void>
   ensureHost: (chatId: string) => Promise<ChatMeta>
   recycleIfStale: (runtime: ChatRuntime) => Promise<void>

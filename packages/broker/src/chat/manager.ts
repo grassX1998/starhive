@@ -63,6 +63,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   /** V9：同 cwd 的兄弟对话做文件类破坏性操作（rewindFiles / fork+files / revert）时按 cwd 互斥。 */
   const cwdLock = new KeyedLock()
   let stopping = false
+  let startScanPromise: Promise<void> | null = null
 
   async function withCwdLock<T>(cwd: string, action: () => Promise<T>): Promise<T> {
     return cwdLock.run(cwd, action)
@@ -84,6 +85,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         runtime: null,
         runtimeSending: null,
         starting: null,
+        attaching: null,
         pendingOps: new Map(),
         opCounter: 0,
         connectWaiters: [],
@@ -463,6 +465,8 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       logger.warn(`failed to send runtime: ${(error as Error).message}`)
     })
     resolveConnectWaiters(runtime)
+    listSummaryCache.delete(runtime.chatId)
+    options.sink.onChatsChanged?.()
     if (
       brokerVersion !== undefined &&
       runtime.hostVersion !== brokerVersion &&
@@ -818,6 +822,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     closeServer,
     ensureServer,
     waitForConnection,
+    waitForAttach,
     recoverAfterHostDeath,
     ensureHost,
     recycleIfStale,
@@ -845,13 +850,56 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     }
   }
 
+  function startAttachExisting(runtime: ChatRuntime): Promise<void> {
+    if (runtime.attaching !== null) return runtime.attaching
+    const run = attachExisting(runtime.chatId).finally(() => {
+      if (runtime.attaching === run) runtime.attaching = null
+    })
+    runtime.attaching = run
+    return run
+  }
+
+  /**
+   * 订阅到达若撞上 broker 刚重启后的 agent-host 重连窗口，短等正在进行的 attach/start，
+   * 避免误判 hostAlive=false 而向前端下发 turnState='unknown'。
+   */
+  async function waitForAttach(runtime: ChatRuntime, meta: ChatMeta): Promise<void> {
+    if (stopping || runtime.stopping || runtime.connected || meta.closedAt !== undefined) return
+    if (startScanPromise !== null) {
+      await startScanPromise.catch(() => undefined)
+    }
+    if (runtime.connected) return
+    const pending = runtime.attaching ?? runtime.starting
+    if (pending === null) return
+    const timeoutMs = Math.min(connectTimeoutMs, 3_000)
+    let timer: NodeJS.Timeout | undefined
+    try {
+      await Promise.race([
+        pending.catch(() => undefined),
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, timeoutMs)
+        }),
+      ])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
   async function start(): Promise<void> {
     stopping = false
-    const metas = await listChatMetas(root)
-    for (const meta of metas) {
-      if (meta.closedAt !== undefined) continue
-      runtimeFor(meta.chatId)
-      void attachExisting(meta.chatId)
+    const scan = (async () => {
+      const metas = await listChatMetas(root)
+      for (const meta of metas) {
+        if (meta.closedAt !== undefined) continue
+        const runtime = runtimeFor(meta.chatId)
+        void startAttachExisting(runtime)
+      }
+    })()
+    startScanPromise = scan
+    try {
+      await scan
+    } finally {
+      if (startScanPromise === scan) startScanPromise = null
     }
   }
 

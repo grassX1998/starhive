@@ -525,6 +525,7 @@ describe('chat 全链路（stub 引擎）', () => {
       fromSeq: 0,
       subscriptionId: 'resume-1',
     })
+    expect(subscription.summary.turnState).toBe('running')
     expect(subscription.summary.pendingApprovals).toBe(1)
     expect(subscription.replayTo).toBeGreaterThanOrEqual(beforeSeq)
 

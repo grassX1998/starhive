@@ -109,11 +109,15 @@ export async function collectSnapshot(
     root: string
     logger: Logger
     requestHost: (runtime: ChatRuntime, op: ChatHostOp, body: unknown) => Promise<unknown>
+    waitForAttach?: (runtime: ChatRuntime, meta: ChatMeta) => Promise<void>
   },
   runtime: ChatRuntime,
   meta: ChatMeta,
   fromSeq: number,
 ): Promise<ChatSnapshotResult> {
+  if (!runtime.connected && meta.closedAt === undefined) {
+    await deps.waitForAttach?.(runtime, meta)
+  }
   if (runtime.connected) {
     try {
       const input: ChatSnapshotInput = { fromSeq }

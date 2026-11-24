@@ -74,15 +74,24 @@ export function useChatSessionActions(opts: UseChatSessionActionsOptions) {
     const imageAttachments = images.attachments
     const attachments = [...propAttachments, ...imageAttachments]
     if (text === '' && imageAttachments.length === 0) return
+    const localMessageId = newClientMessageId()
     dispatch({
       type: 'send',
       text,
       at: new Date().toISOString(),
+      clientMessageId: localMessageId,
       ...(attachments.length > 0 ? { attachments } : {}),
     })
     onClearAttachments()
     images.clear()
     void connection.sendChat(deviceId, chatId, text, attachments).catch((error: unknown) => {
+      dispatch({ type: 'rollback-send', clientMessageId: localMessageId })
+      if (error instanceof ConnectionError && error.code === 'CHAT_BUSY') {
+        dispatch({ type: 'local-notice', tone: 'warn', text: CHAT_UI.sendBusy })
+        onNotice(CHAT_UI.sendBusy)
+        void connection.subscribeChat(deviceId, chatId, lastSeq.current).catch(() => undefined)
+        return
+      }
       const message =
         imageAttachments.length > 0 &&
         error instanceof ConnectionError &&
@@ -116,7 +125,8 @@ export function useChatSessionActions(opts: UseChatSessionActionsOptions) {
     const clientMessageId = newClientMessageId()
     const promptInput: ChatSendV3Input =
       input.kind === 'prompt' && attachments.length > 0 ? { ...input, attachments } : input
-    if (options.delivery === undefined && promptInput.kind === 'prompt') {
+    const optimisticDispatched = options.delivery === undefined && promptInput.kind === 'prompt'
+    if (optimisticDispatched) {
       dispatch({
         type: 'send',
         text: promptInput.text,
@@ -139,6 +149,15 @@ export function useChatSessionActions(opts: UseChatSessionActionsOptions) {
       if (options.delivery === 'interrupt') onNotice(CHAT_UI.sendNowStarted)
       return true
     } catch (error: unknown) {
+      if (optimisticDispatched) {
+        dispatch({ type: 'rollback-send', clientMessageId })
+      }
+      if (error instanceof ConnectionError && error.code === 'CHAT_BUSY') {
+        dispatch({ type: 'local-notice', tone: 'warn', text: CHAT_UI.sendBusy })
+        onNotice(CHAT_UI.sendBusy)
+        void connection.subscribeChat(deviceId, chatId, lastSeq.current).catch(() => undefined)
+        return false
+      }
       if (error instanceof ConnectionError && error.code === 'REVERT_STAGED') {
         dispatch({ type: 'local-notice', tone: 'warn', text: CHAT_UI.revertStagedError })
         onNotice(CHAT_UI.revertStagedError)

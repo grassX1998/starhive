@@ -665,6 +665,26 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         next,
       )
     }
+    case 'rollback-send': {
+      let index = -1
+      for (let cursor = state.items.length - 1; cursor >= 0; cursor -= 1) {
+        const item = state.items[cursor]
+        if (item === undefined || item.kind !== 'user' || item.optimistic !== true) continue
+        if (action.clientMessageId !== undefined) {
+          if (item.clientMessageId === action.clientMessageId) {
+            index = cursor
+            break
+          }
+        } else if (action.text === undefined || item.text === action.text) {
+          index = cursor
+          break
+        }
+      }
+      if (index < 0) return state
+      const items = [...state.items]
+      items.splice(index, 1)
+      return { ...state, items }
+    }
     case 'local-notice':
       return appendNotice(state, action.tone, action.text)
     case 'clear-error':
