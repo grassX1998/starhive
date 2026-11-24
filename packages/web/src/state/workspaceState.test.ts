@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest'
 
 import { projectKey } from './projects'
 import {
+  applyWorkspacePatch,
+  createWorkspaceState,
   initialWorkspaceV2State,
+  resolveWorkspaceLayout,
   selectAllGroups,
   selectDeviceGroups,
   selectOrphanWorkspaces,
@@ -363,6 +366,30 @@ describe('工作区 patch', () => {
       treeView: 'changes',
       dirty: true,
       layout: { chatWidth: 420, treeWidth: 300 },
+    })
+  })
+
+  it('未自定义的工作区按容器尺寸套用默认比例，手动修改过的维度保持锁定', () => {
+    const fresh = createWorkspaceState()
+    // 2560 大屏工作区（2270×1349）：对话 ~25%（568）、中间栏 ~16%（360）、终端 ~16.5%（223）
+    expect(resolveWorkspaceLayout(fresh.layout, 2270, 1349)).toMatchObject({
+      chatWidth: 568,
+      treeWidth: 360,
+      shellHeight: 223,
+    })
+    // 1440 笔记本工作区（1180×874）：按同样比例自适应，编辑器仍有充足空间
+    expect(resolveWorkspaceLayout(fresh.layout, 1180, 874)).toMatchObject({
+      chatWidth: 300,
+      treeWidth: 189,
+      shellHeight: 144,
+    })
+
+    // 仅自定义 chatWidth 后，chatWidth 固定，treeWidth / shellHeight 仍随视口按默认比例
+    const customChat = applyWorkspacePatch(fresh, { layout: { chatWidth: 480 } })
+    expect(resolveWorkspaceLayout(customChat.layout, 2270, 1349)).toMatchObject({
+      chatWidth: 480,
+      treeWidth: 360,
+      shellHeight: 223,
     })
   })
 })

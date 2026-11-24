@@ -5,6 +5,7 @@ import {
   type ChatMessage,
   type ChatMode,
   type ChatModelState,
+  type ChatPlanState,
   type ChatQueueState,
   type ChatRevertState,
   type ChatStreamEvent,
@@ -39,12 +40,13 @@ export interface ReconstructedChat {
   /** 日志里出现过的 host 实例前缀（requestId 的前 8 字符）。 */
   approvalPrefixes: Set<string>
   resumeId?: string
-  /** chat.v3 状态：todo / usage / model / revert / queue 各保留最新值。 */
+  /** chat.v3 状态：todo / usage / model / revert / queue / plan 各保留最新值。 */
   todo?: ChatTodoState
   usage?: ChatUsageState
   model?: ChatModelState
   revert?: ChatRevertState
   queue?: ChatQueueState
+  plan?: ChatPlanState
   /** 读到未来格式（未知事件行或宽松解析的快照）；此时禁止压缩。 */
   unknownFormat: boolean
 }
@@ -246,6 +248,11 @@ export function applyChatStateEvent(state: ReconstructedChat, event: ChatStreamE
       state.revert = revert
       break
     }
+    case 'plan_state': {
+      const { type: _type, ...plan } = event
+      state.plan = plan
+      break
+    }
     case 'snapshot':
       // snapshot 事件不写入日志。
       break
@@ -311,6 +318,10 @@ export function reconstructChat(
     if (snapshot.revert !== undefined) {
       const { truncated: _t, ...revert } = snapshot.revert
       state.revert = revert
+    }
+    if (snapshot.plan !== undefined) {
+      const { truncated: _t, ...plan } = snapshot.plan
+      state.plan = plan
     }
   }
 

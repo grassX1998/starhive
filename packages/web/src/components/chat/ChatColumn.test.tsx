@@ -619,4 +619,92 @@ describe('ChatColumn：对话列', () => {
     expect(connection.subscribeChat).not.toHaveBeenCalled()
     expect(await screen.findByRole('button', { name: /Claude/ })).toBeInTheDocument()
   })
+
+  it('侧栏新建会话切换 activeChatId 后，刷新返回前的重渲染不会踢回旧会话，且借助 knownChats 立刻订阅新会话', async () => {
+    const existing = makeSummary({ chatId: 'oldchat00001', title: '旧会话' })
+    const created = makeSummary({ chatId: 'newchat00002', title: '新会话', updatedAt: iso(0) })
+    let resolveSecondList: ((value: { chats: ChatSummary[] }) => void) | null = null
+    let listCalls = 0
+    const connection = makeConnection([existing])
+    connection.listChats = vi.fn(() => {
+      listCalls += 1
+      if (listCalls === 1) return Promise.resolve({ chats: [existing] })
+      return new Promise<{ chats: ChatSummary[] }>(resolve => {
+        resolveSecondList = resolve
+      })
+    })
+    const onPatch = vi.fn()
+    const baseProps = makeProps({
+      connection: connection as unknown as ChatColumnProps['connection'],
+      activeChatId: existing.chatId,
+      onPatch,
+    })
+
+    const { rerender } = render(<ChatColumn {...baseProps} />)
+    await waitFor(() => expect(connection.subscribeChat).toHaveBeenCalledWith('d-1', existing.chatId, 0))
+    onPatch.mockClear()
+
+    // 模拟侧栏点击 + 创建新会话后，父组件立即传入新的 activeChatId 与 knownChats，并在 chat.list 返回前多次重渲染。
+    rerender(
+      <ChatColumn
+        {...baseProps}
+        activeChatId={created.chatId}
+        knownChats={[created, existing]}
+        onPatch={patch => onPatch(patch)}
+      />,
+    )
+    rerender(
+      <ChatColumn
+        {...baseProps}
+        activeChatId={created.chatId}
+        knownChats={[created, existing]}
+        onPatch={patch => onPatch(patch)}
+      />,
+    )
+
+    // 绝不能被提前踢回旧会话，且已经立即订阅新会话。
+    expect(onPatch).not.toHaveBeenCalled()
+    await waitFor(() => expect(connection.subscribeChat).toHaveBeenCalledWith('d-1', created.chatId, 0))
+
+    // chat.list 返回后依然稳定停留在新会话。
+    await act(async () => {
+      resolveSecondList?.({ chats: [created, existing] })
+      await Promise.resolve()
+    })
+    expect(onPatch).not.toHaveBeenCalled()
+  })
+
+  it('刷新完成后目标 activeChatId 仍不存在于服务端列表时才回退到已有会话', async () => {
+    const existing = makeSummary({ chatId: 'oldchat00001', title: '旧会话' })
+    let resolveSecondList: ((value: { chats: ChatSummary[] }) => void) | null = null
+    let listCalls = 0
+    const connection = makeConnection([existing])
+    connection.listChats = vi.fn(() => {
+      listCalls += 1
+      if (listCalls === 1) return Promise.resolve({ chats: [existing] })
+      return new Promise<{ chats: ChatSummary[] }>(resolve => {
+        resolveSecondList = resolve
+      })
+    })
+    const onPatch = vi.fn()
+    const baseProps = makeProps({
+      connection: connection as unknown as ChatColumnProps['connection'],
+      activeChatId: existing.chatId,
+      onPatch,
+    })
+
+    const { rerender } = render(<ChatColumn {...baseProps} />)
+    await waitFor(() => expect(connection.listChats).toHaveBeenCalledTimes(1))
+    onPatch.mockClear()
+
+    rerender(<ChatColumn {...baseProps} activeChatId="missingchat99" onPatch={patch => onPatch(patch)} />)
+    rerender(<ChatColumn {...baseProps} activeChatId="missingchat99" onPatch={patch => onPatch(patch)} />)
+    expect(onPatch).not.toHaveBeenCalled()
+
+    await act(async () => {
+      resolveSecondList?.({ chats: [existing] })
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ activeChatId: existing.chatId }))
+  })
 })

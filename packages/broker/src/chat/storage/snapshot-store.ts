@@ -8,6 +8,7 @@ import {
   chatMessageSchema,
   chatModeSchema,
   chatModelSnapshotSchema,
+  chatPlanSnapshotSchema,
   chatQuestionRequestEventSchema,
   chatQueueSnapshotSchema,
   chatRevertSnapshotSchema,
@@ -135,6 +136,8 @@ function parseSnapshotLoose(value: unknown): ChatSnapshotEvent | null {
   if (model.success) snapshot.model = model.data
   const revert = chatRevertSnapshotSchema.safeParse(record.revert)
   if (revert.success) snapshot.revert = revert.data
+  const plan = chatPlanSnapshotSchema.safeParse(record.plan)
+  if (plan.success) snapshot.plan = plan.data
   return snapshot
 }
 
@@ -251,6 +254,7 @@ export function buildChatSnapshot(
     ...(state.queue !== undefined ? { queue: state.queue } : {}),
     ...(state.model !== undefined ? { model: state.model } : {}),
     ...(state.revert !== undefined ? { revert: state.revert } : {}),
+    ...(state.plan !== undefined ? { plan: state.plan } : {}),
     ...(state.questions.size > 0 ? { questions: [...state.questions.values()] } : {}),
   })
   if (!result.ok) throw new Error(`build chat snapshot failed: ${result.error.message}`)

@@ -19,10 +19,26 @@ export interface MonacoPaneProps {
   renderSideBySide?: boolean
   /** 跳转到指定行号（如 `file://...#L42`）。 */
   revealLine?: { line: number; seq: number }
+  /** Diff 模式下递增触发自动滚动到第一处改动。 */
+  revealFirstDiffSeq?: number
   active: boolean
   onChange?: (value: string) => void
   /** 代码选区变化；没有选区（或 diff 画布）时传 null。 */
   onSelectionChange?: (selection: MonacoSelection | null) => void
+}
+
+/** 将 Diff 视图滚动并定位到第一处改动行（纯删除在文件开头时安全钳制到第 1 行）。 */
+export function revealFirstDiffChange(
+  diff: monaco.editor.IStandaloneDiffEditor,
+  change: monaco.editor.ILineChange,
+): void {
+  const modified = diff.getModifiedEditor()
+  const model = modified.getModel()
+  if (model === null) return
+  const maxLine = Math.max(1, model.getLineCount())
+  const line = Math.min(maxLine, Math.max(1, change.modifiedStartLineNumber))
+  modified.setPosition({ lineNumber: line, column: 1 })
+  modified.revealLineInCenter(line)
 }
 
 const EDITOR_OPTIONS = {
@@ -50,6 +66,8 @@ export default function MonacoPane(props: MonacoPaneProps): ReactNode {
   const diffRef = useRef<monaco.editor.IStandaloneDiffEditor | null>(null)
   const originalRef = useRef<monaco.editor.ITextModel | null>(null)
   const modifiedRef = useRef<monaco.editor.ITextModel | null>(null)
+  const pendingRevealDiffRef = useRef(false)
+  const lastRevealDiffSeqRef = useRef<number | undefined>(undefined)
   const changeRef = useRef(props.onChange)
   changeRef.current = props.onChange
   const selectionRef = useRef(props.onSelectionChange)
@@ -70,6 +88,7 @@ export default function MonacoPane(props: MonacoPaneProps): ReactNode {
     const host = hostRef.current
     if (host === null) return
     if (props.mode === 'diff') {
+      let disposed = false
       const diff = monaco.editor.createDiffEditor(host, {
         ...EDITOR_OPTIONS,
         theme: themeRef.current,
@@ -79,11 +98,26 @@ export default function MonacoPane(props: MonacoPaneProps): ReactNode {
       })
       const original = monaco.editor.createModel(props.original ?? '', language)
       const modified = monaco.editor.createModel(props.modified ?? '', language)
+      pendingRevealDiffRef.current = true
+      lastRevealDiffSeqRef.current = props.revealFirstDiffSeq
+      const tryRevealFirst = (): void => {
+        if (disposed || !pendingRevealDiffRef.current) return
+        const lineChanges = diff.getLineChanges()
+        if (lineChanges === null) return
+        pendingRevealDiffRef.current = false
+        const first = lineChanges[0]
+        if (first !== undefined) revealFirstDiffChange(diff, first)
+      }
+      const diffSubscription = diff.onDidUpdateDiff(tryRevealFirst)
       diff.setModel({ original, modified })
+      tryRevealFirst()
       diffRef.current = diff
       originalRef.current = original
       modifiedRef.current = modified
       return () => {
+        disposed = true
+        pendingRevealDiffRef.current = false
+        diffSubscription.dispose()
         diff.dispose()
         original.dispose()
         modified.dispose()
@@ -143,15 +177,38 @@ export default function MonacoPane(props: MonacoPaneProps): ReactNode {
   }, [props.readOnly])
 
   useEffect(() => {
+    const diff = diffRef.current
     const original = originalRef.current
     const modified = modifiedRef.current
+    if (diff === null) return
+    const revealRequested =
+      props.revealFirstDiffSeq !== undefined &&
+      props.revealFirstDiffSeq !== lastRevealDiffSeqRef.current
+    if (revealRequested) {
+      lastRevealDiffSeqRef.current = props.revealFirstDiffSeq
+    }
+    let contentChanged = false
     if (original !== null && original.getValue() !== (props.original ?? '')) {
+      contentChanged = true
+      if (revealRequested) pendingRevealDiffRef.current = true
       original.setValue(props.original ?? '')
     }
     if (modified !== null && modified.getValue() !== (props.modified ?? '')) {
+      contentChanged = true
+      if (revealRequested) pendingRevealDiffRef.current = true
       modified.setValue(props.modified ?? '')
     }
-  }, [props.original, props.modified])
+    if (revealRequested && !contentChanged) {
+      const lineChanges = diff.getLineChanges()
+      if (lineChanges === null) {
+        pendingRevealDiffRef.current = true
+      } else {
+        pendingRevealDiffRef.current = false
+        const first = lineChanges[0]
+        if (first !== undefined) revealFirstDiffChange(diff, first)
+      }
+    }
+  }, [props.original, props.modified, props.revealFirstDiffSeq])
 
   useEffect(() => {
     diffRef.current?.updateOptions({ renderSideBySide: props.renderSideBySide ?? true })

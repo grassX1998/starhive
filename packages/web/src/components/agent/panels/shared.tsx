@@ -360,6 +360,8 @@ export function ListPanel(props: {
   render: (item: AgentItem, key: string) => ReactNode
   icon: 'flask' | 'plug' | 'agent'
   description: (item: AgentItem) => string
+  prependRows?: readonly ItemListRow[]
+  renderSpecial?: (selectedId: string) => ReactNode
 }): ReactNode {
   const { ctx, kind } = props
   const items = listFor(ctx.config, kind)
@@ -369,26 +371,38 @@ export function ListPanel(props: {
       isGlobalScope(ctx.scope) ||
       item.onlyDevice === ctx.scope,
   )
+  const prependRows = props.prependRows ?? []
+  const rawSelection = ctx.selection[kind]
+  const specialSelected =
+    rawSelection !== undefined && prependRows.some(row => row.id === rawSelection)
+      ? rawSelection
+      : undefined
   const selectedId =
-    visible.find(item => item.id === ctx.selection[kind])?.id ?? visible[0]?.id
+    specialSelected ??
+    visible.find(item => item.id === rawSelection)?.id ??
+    visible[0]?.id ??
+    prependRows[0]?.id
   const selected =
     selectedId === undefined ? undefined : visible.find(item => item.id === selectedId)
-  const rows: ItemListRow[] = visible.map(item => ({
-    id: item.id,
-    name: item.name,
-    description: props.description(item),
-    tags: (
-      <>
-        {itemTags(ctx, kind, item)}
-        {missingSecret(ctx, kind, item) ? (
-          <span className="em ask" key="missing">
-            缺少密钥
-          </span>
-        ) : null}
-      </>
-    ),
-    off: itemMode(ctx, item, `${kind}:${item.id}`) === 'off',
-  }))
+  const rows: ItemListRow[] = [
+    ...prependRows,
+    ...visible.map(item => ({
+      id: item.id,
+      name: item.name,
+      description: props.description(item),
+      tags: (
+        <>
+          {itemTags(ctx, kind, item)}
+          {missingSecret(ctx, kind, item) ? (
+            <span className="em ask" key="missing">
+              缺少密钥
+            </span>
+          ) : null}
+        </>
+      ),
+      off: itemMode(ctx, item, `${kind}:${item.id}`) === 'off',
+    })),
+  ]
   const list = (
     <ItemList
       title={props.title}
@@ -410,6 +424,14 @@ export function ListPanel(props: {
     />
   )
   if (selected === undefined) {
+    if (selectedId !== undefined && props.renderSpecial !== undefined) {
+      return (
+        <>
+          {list}
+          <div className="ed-body">{props.renderSpecial(selectedId)}</div>
+        </>
+      )
+    }
     return (
       <>
         {list}

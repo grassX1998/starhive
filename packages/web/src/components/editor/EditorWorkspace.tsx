@@ -15,6 +15,7 @@ import type { UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
 import { isMac } from '../../hooks/useHotkeys'
 import type { EditorTab } from '../../state/appState'
+import { DEFAULT_WORKSPACE_LAYOUT, WORKSPACE_LIMITS } from '../../state/workspaceState'
 import { deviceHasCap, type ChatAttachment, type DeviceSummary } from '@starhive/protocol'
 import { loadChatImagePreview } from '../chat/chatImages'
 import { sessionStatusOf } from '../chat/SessionStatusIcon'
@@ -23,7 +24,7 @@ import { AgentInspectorPanel, type AgentRuntimeSnapshot } from './AgentInspector
 import { EditorArea, isFileDirty, type EditorAreaHandle } from './EditorArea'
 import { MAX_PREVIEW_IMAGE_BYTES } from './filePreviewUtils'
 import { FileTree } from './FileTree'
-import type { OpenFileOptions } from './projectFilesHelpers'
+import type { OpenChildSessionOptions, OpenFileOptions } from './projectFilesHelpers'
 import { ScmView } from './ScmView'
 import { useProjectFiles, type ProjectFilesScene } from './useProjectFiles'
 
@@ -40,6 +41,8 @@ export interface EditorWorkspaceHandle {
   openFile: (path: string, options?: OpenFileOptions) => void
   /** 打开某文件的 Diff 子标签（对话 Diff 卡「在编辑器打开」）。 */
   openDiff: (path: string, ref: 'HEAD' | 'INDEX') => void
+  /** 在右侧展示区打开只读子会话查看视图（不复用左侧主对话列）。 */
+  openChildSession: (options: OpenChildSessionOptions) => void
   /** 当前文件/选区的引用，含未保存内容。 */
   getAttachment: () => ChatAttachment | null
   /** 已加载目录里的文件路径，供对话输入区 @ 提及。 */
@@ -99,6 +102,9 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
         },
         openDiff: (path, diffRef) => {
           void files.openDiff(path, diffRef)
+        },
+        openChildSession: options => {
+          files.openChildSession(options)
         },
         getAttachment: () => areaRef.current?.getAttachment() ?? null,
         listFiles: () => files.knownFilePaths(),
@@ -219,6 +225,17 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
       }
     }
 
+    const activeScmDiff = useMemo<{ path: string; ref: 'HEAD' | 'INDEX' } | null>(() => {
+      const doc = files.activeDoc
+      if (doc === undefined || doc.kind !== 'diff') return null
+      const prefix = tab.rootPath.endsWith('/') ? tab.rootPath : `${tab.rootPath}/`
+      if (!doc.path.startsWith(prefix)) return null
+      const relative = doc.path.slice(prefix.length)
+      if (doc.id.startsWith('diff:HEAD:')) return { path: relative, ref: 'HEAD' }
+      if (doc.id.startsWith('diff:INDEX:')) return { path: relative, ref: 'INDEX' }
+      return null
+    }, [files.activeDoc, tab.rootPath])
+
     const sideTitle =
       files.view === 'files'
         ? EDITOR_PANE_UI.files
@@ -281,7 +298,7 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
             <>
               <aside
                 className="ed-side"
-                style={{ width: props.treeWidth ?? 236 }}
+                style={{ width: props.treeWidth ?? DEFAULT_WORKSPACE_LAYOUT.treeWidth }}
                 aria-label={EDITOR_PANE_UI.sideLabel}
               >
                 <div className="ed-side-head">
@@ -316,6 +333,7 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                       rootPath={tab.rootPath}
                       canWrite={canWrite}
                       refreshToken={files.gitToken}
+                      activeDiff={activeScmDiff}
                       onOpenDiff={(path, ref) => void files.openDiff(path, ref)}
                       onChangeCount={files.setGitCount}
                       onStatus={files.onGitStatus}
@@ -338,9 +356,9 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
               {props.onTreeWidth === undefined ? null : (
                 <Splitter
                   orientation="vertical"
-                  value={props.treeWidth ?? 236}
-                  min={180}
-                  max={360}
+                  value={props.treeWidth ?? DEFAULT_WORKSPACE_LAYOUT.treeWidth}
+                  min={WORKSPACE_LIMITS.treeWidth.min}
+                  max={WORKSPACE_LIMITS.treeWidth.max}
                   onChange={props.onTreeWidth}
                   label="调整文件树宽度"
                 />
@@ -353,6 +371,9 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
             rootPath={tab.rootPath}
             docs={files.docs}
             activeDocId={files.effectiveActiveDocId}
+            connection={connection}
+            deviceId={tab.deviceId}
+            agentRuntime={props.agentRuntime ?? null}
             connectionOpen={connectionOpen}
             canWrite={canWrite}
             treeHidden={treeCollapsed}
@@ -365,6 +386,7 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
             onToggleDiffMode={files.toggleDiffMode}
             onToggleViewMode={files.toggleFileViewMode}
             onOpenFile={openLinkedFile}
+            onOpenDiff={path => void files.openDiff(path, 'HEAD')}
             loadImage={loadImage}
             onExternalViewDiff={files.externalViewDiff}
             onExternalReload={files.externalReload}

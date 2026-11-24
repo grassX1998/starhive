@@ -3,15 +3,27 @@ import {
   effectiveProvidersOf,
   isManagedEngine,
   resolveAgyMcpServers,
-  type AgentText,
   type ChatEngine,
   type EffectiveAgentConfig,
   type ManagedEngine,
   type McpServer,
   type ProviderConfig,
-  type Skill,
   type Subagent,
 } from '@starhive/protocol'
+
+import { safeName, sha256Hex, uniqueSafeNames } from './naming.js'
+import {
+  appendSystemSkills,
+  engineInstructionsFromBlobs,
+  skillFiles,
+  skillMarkdown,
+  textOf,
+  withSystemSkillInstructions,
+  type RenderedFile,
+} from './renderSkills.js'
+
+export { safeName, uniqueSafeNames } from './naming.js'
+export type { RenderedFile } from './renderSkills.js'
 
 /**
  * Agent 配置：把有效配置渲染成三引擎原生隔离配置目录。
@@ -30,14 +42,6 @@ import {
  */
 
 export type SecretValueLookup = (secretId: string) => string | undefined
-
-export interface RenderedFile {
-  /** 相对配置目录的 POSIX 路径。 */
-  path: string
-  data: Buffer
-  /** 是否保留可执行位。 */
-  executable: boolean
-}
 
 export interface RenderedEngine {
   engine: ManagedEngine
@@ -108,61 +112,10 @@ export interface RenderContext {
   configDir: string
 }
 
-import { safeName, sha256Hex, uniqueSafeNames } from './naming.js'
-export { safeName, uniqueSafeNames } from './naming.js'
-
 /** secretId → 稳定的环境变量名（只暴露名字，不暴露值）。 */
 export function secretEnvName(secretId: string): string {
   const digest = sha256Hex(secretId).slice(0, 16).toUpperCase()
   return `STARHIVE_SECRET_${digest}`
-}
-
-function textOf(value: AgentText | undefined, blobs: ReadonlyMap<string, Buffer>): string {
-  if (value === undefined) return ''
-  if (typeof value === 'string') return value
-  const content = blobs.get(value.blob)
-  if (content === undefined) {
-    throw new Error(`missing blob ${value.blob} while rendering engine config`)
-  }
-  if (content.byteLength !== value.size) {
-    throw new Error(`blob ${value.blob} size mismatch while rendering engine config`)
-  }
-  return content.toString('utf8')
-}
-
-function joinInstructions(parts: readonly string[]): string {
-  return parts.filter(part => part.length > 0).join('\n\n')
-}
-
-function engineInstructionsFromBlobs(
-  config: EffectiveAgentConfig,
-  engine: ChatEngine,
-  blobs: ReadonlyMap<string, Buffer>,
-): string {
-  const parts: string[] = [textOf(config.instructions.text, blobs)]
-  if (config.instructions.deviceAppend !== undefined) {
-    parts.push(textOf(config.instructions.deviceAppend, blobs))
-  }
-  // agy 只用全局正文（A3），不读 instructions.byEngine。
-  const append = isManagedEngine(engine) ? config.instructions.byEngine?.[engine]?.append : undefined
-  if (append !== undefined) parts.push(textOf(append, blobs))
-  return joinInstructions(parts)
-}
-
-function skillFiles(skill: Skill, blobs: ReadonlyMap<string, Buffer>): RenderedFile[] {
-  const files: RenderedFile[] = []
-  for (const file of skill.files) {
-    const content = blobs.get(file.sha256)
-    if (content === undefined) {
-      throw new Error(`missing skill file blob ${file.sha256}`)
-    }
-    files.push({ path: file.path, data: content, executable: file.executable })
-  }
-  return files
-}
-
-function skillMarkdown(skill: Skill, body: string): string {
-  return `---\nname: ${skill.name}\ndescription: ${skill.description}\n---\n\n${body}\n`
 }
 
 function claudeAgentMarkdown(
@@ -309,7 +262,7 @@ export function renderSystemInstructions(
   config: EffectiveAgentConfig,
   blobs: ReadonlyMap<string, Buffer>,
 ): string {
-  return engineInstructionsFromBlobs(config, 'agy', blobs)
+  return withSystemSkillInstructions(engineInstructionsFromBlobs(config, 'agy', blobs), 'agy')
 }
 
 /** ACP `mcpServers` 条目（与 chat/contracts 的 `AcpMcpServer` 同形）。 */
@@ -355,7 +308,10 @@ export function renderClaude(context: RenderContext): RenderedEngine {
   const env: Record<string, string> = { ...base.env }
   const files: RenderedFile[] = []
 
-  const instructions = engineInstructionsFromBlobs(config, 'claude', blobs)
+  const instructions = withSystemSkillInstructions(
+    engineInstructionsFromBlobs(config, 'claude', blobs),
+    'claude',
+  )
   if (instructions.length > 0) {
     files.push({ path: 'CLAUDE.md', data: Buffer.from(`${instructions}\n`, 'utf8'), executable: false })
   }
@@ -379,6 +335,7 @@ export function renderClaude(context: RenderContext): RenderedEngine {
       })
     }
   })
+  appendSystemSkills(files, skillNames)
 
   const enabledAgents = config.agents.filter(agent => agent.engines.claude.enabled)
   const agentNames = uniqueSafeNames(enabledAgents.map(agent => agent.name))
@@ -495,7 +452,10 @@ export function renderCodex(context: RenderContext): RenderedEngine {
     lines.push('approvals_reviewer = "user"')
   }
 
-  const instructions = engineInstructionsFromBlobs(config, 'codex', blobs)
+  const instructions = withSystemSkillInstructions(
+    engineInstructionsFromBlobs(config, 'codex', blobs),
+    'codex',
+  )
   if (instructions.length > 0) {
     files.push({ path: 'instructions.md', data: Buffer.from(`${instructions}\n`, 'utf8'), executable: false })
     lines.push(`model_instructions_file = ${tomlString(`${configDir}/instructions.md`)}`)
@@ -557,6 +517,7 @@ export function renderCodex(context: RenderContext): RenderedEngine {
       })
     }
   })
+  appendSystemSkills(files, skillNames)
 
   const enabledAgents = config.agents.filter(agent => agent.engines.codex.enabled)
   const agentNames = uniqueSafeNames(enabledAgents.map(agent => agent.name))
@@ -776,7 +737,10 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
     json.plugins = plugins
   }
 
-  const instructions = engineInstructionsFromBlobs(config, 'opencode', blobs)
+  const instructions = withSystemSkillInstructions(
+    engineInstructionsFromBlobs(config, 'opencode', blobs),
+    'opencode',
+  )
   if (instructions.length > 0) {
     files.push({ path: 'AGENTS.md', data: Buffer.from(`${instructions}\n`, 'utf8'), executable: false })
     json.instructions = [`${configDir}/AGENTS.md`]
@@ -794,9 +758,6 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
 
   const enabledSkills = config.skills.filter(skill => skill.engines.opencode.enabled)
   const skillNames = uniqueSafeNames(enabledSkills.map(skill => skill.name))
-  if (enabledSkills.length > 0) {
-    json.skills = { paths: [`${configDir}/skills`] }
-  }
   enabledSkills.forEach((skill, index) => {
     const name = skillNames[index] ?? safeName(skill.name)
     files.push({
@@ -812,6 +773,10 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
       })
     }
   })
+  const systemSkillCount = appendSystemSkills(files, skillNames)
+  if (enabledSkills.length > 0 || systemSkillCount > 0) {
+    json.skills = { paths: [`${configDir}/skills`] }
+  }
 
   const opencodeModel = resolved.defaultModel
   if (omoSlimEnabled) {

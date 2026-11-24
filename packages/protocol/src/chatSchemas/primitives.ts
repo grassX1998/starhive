@@ -413,6 +413,45 @@ export const chatTodoSnapshotSchema = chatTodoStateSchema
 
 export type ChatTodoSnapshot = z.infer<typeof chatTodoSnapshotSchema>
 
+/** 会话级计划/执行进度存储（内置 starhive-plan skill 驱动：引擎原生目录优先，公共目录兜底）。 */
+export const CHAT_PLAN_SOURCES = ['native', 'shared'] as const
+
+export const chatPlanSourceSchema = z.enum(CHAT_PLAN_SOURCES)
+
+export type ChatPlanSource = z.infer<typeof chatPlanSourceSchema>
+
+export const chatPlanDocSchema = z
+  .object({
+    path: filePathSchema,
+    name: nonEmptyStringSchema.max(256),
+    title: nonEmptyStringSchema.max(256).optional(),
+    source: chatPlanSourceSchema,
+    updatedAt: timestampSchema,
+    steps: z.array(z.string().min(1).max(200)).max(20).optional(),
+  })
+  .strict()
+
+export type ChatPlanDoc = z.infer<typeof chatPlanDocSchema>
+
+export const chatPlanStateSchema = z
+  .object({
+    planDir: filePathSchema,
+    nativeDir: filePathSchema.optional(),
+    docs: z.array(chatPlanDocSchema).max(20),
+    tasks: z.array(chatTodoItemSchema).max(200).optional(),
+    tasksFilePath: filePathSchema.optional(),
+    tasksUpdatedAt: timestampSchema.optional(),
+  })
+  .strict()
+
+export type ChatPlanState = z.infer<typeof chatPlanStateSchema>
+
+export const chatPlanSnapshotSchema = chatPlanStateSchema
+  .extend({ truncated: z.boolean().optional() })
+  .strict()
+
+export type ChatPlanSnapshot = z.infer<typeof chatPlanSnapshotSchema>
+
 export const chatUsageTurnSchema = z
   .object({
     inputTokens: z.number().int().nonnegative().optional(),

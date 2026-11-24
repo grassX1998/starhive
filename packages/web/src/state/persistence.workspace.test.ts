@@ -84,11 +84,72 @@ describe('v2 现场：按项目分键', () => {
       activeShell: null,
       activeChatId: 'chat-1',
     })
-    expect(readWorkspace(KEY_A)?.layout.chatWidth).toBe(520)
+    expect(readWorkspace(KEY_A)?.layout.chatWidth).toBe(565)
     expect(readWorkspace(KEY_A)?.layout.treeWidth).toBe(360)
 
     window.localStorage.setItem(workspaceStorageKey(KEY_A), '{not json')
     expect(readWorkspace(KEY_A)).toBeUndefined()
+  })
+
+  it('旧版未标 customized 的默认布局自动升级到新默认比例，手动调过的保留自定义', () => {
+    window.localStorage.setItem(
+      workspaceStorageKey(KEY_A),
+      JSON.stringify({
+        openFiles: [],
+        activeFile: null,
+        treeView: 'files',
+        layout: {
+          chatWidth: 520,
+          chatCollapsed: false,
+          treeWidth: 236,
+          treeCollapsed: false,
+          shellHeight: 220,
+          shellCollapsed: false,
+        },
+        hiddenShells: [],
+        activeShell: null,
+        activeChatId: null,
+      }),
+    )
+    const migrated = readWorkspace(KEY_A)
+    expect(migrated?.layout).toEqual({
+      chatWidth: 565,
+      chatCollapsed: false,
+      treeWidth: 360,
+      treeCollapsed: false,
+      shellHeight: 220,
+      shellCollapsed: false,
+    })
+
+    window.localStorage.setItem(
+      workspaceStorageKey(KEY_B),
+      JSON.stringify({
+        openFiles: [],
+        activeFile: null,
+        treeView: 'files',
+        layout: {
+          chatWidth: 430,
+          chatCollapsed: false,
+          treeWidth: 310,
+          treeCollapsed: false,
+          shellHeight: 220,
+          shellCollapsed: false,
+        },
+        hiddenShells: [],
+        activeShell: null,
+        activeChatId: null,
+      }),
+    )
+    const custom = readWorkspace(KEY_B)
+    expect(custom?.layout).toEqual({
+      chatWidth: 430,
+      chatCollapsed: false,
+      treeWidth: 310,
+      treeCollapsed: false,
+      shellHeight: 220,
+      shellCollapsed: false,
+      customized: { chatWidth: true, treeWidth: true },
+    })
   })
 
   it('存储配额/禁用错误向上报告，而不是静默吞掉', () => {

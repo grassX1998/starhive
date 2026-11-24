@@ -195,6 +195,13 @@
   align-items: center;
   gap: 8px;
 }
+.acv .ovtag.sys {
+  background: color-mix(in srgb, var(--pri) 14%, transparent);
+  color: var(--pri);
+}
+.acv .sys-skill-note {
+  margin-top: 10px;
+}
 .acv .ed-body .lead {
   color: var(--muted);
   font-size: 12.5px;

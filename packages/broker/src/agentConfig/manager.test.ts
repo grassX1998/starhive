@@ -459,11 +459,12 @@ describe('system engine runtime (agy, A5)', () => {
         headers: [{ name: 'Authorization', value: 'REMOTE-SECRET' }],
       },
     ])
-    expect(runtime.instructions).toBe('global instructions')
+    expect(runtime.instructions).toContain('global instructions')
+    expect(runtime.instructions).toContain('starhive-plan')
     expect(runtime.env.https_proxy).toBe('http://proxy:1')
     expect(Object.values(runtime.env)).toEqual(expect.arrayContaining(['WOLAI-SECRET', 'REMOTE-SECRET']))
     // 指令正文写在 rev 目录根，不含密钥。
-    expect(await readState(root, 2, 'agy-instructions.md')).toBe('global instructions')
+    expect(await readState(root, 2, 'agy-instructions.md')).toContain('global instructions')
   })
 
   it('systemEngines.agy.enabled=false → no-config（已被 Agent 配置停用）', async () => {
@@ -492,13 +493,13 @@ describe('system engine runtime (agy, A5)', () => {
     const pinned = await manager.resolve('agy', { configRev: 1 })
     if ('unavailable' in pinned) throw new Error(pinned.unavailable.message)
     expect(pinned.configRev).toBe(1)
-    expect(pinned.instructions).toBe('global instructions')
+    expect(pinned.instructions).toContain('global instructions')
     expect(pinned.mcpServers?.map(server => server.name)).toEqual(['wolai', 'remote'])
 
     const latest = await manager.resolve('agy')
     if ('unavailable' in latest) throw new Error(latest.unavailable.message)
     expect(latest.configRev).toBe(2)
-    expect(latest.instructions).toBe('new instructions')
+    expect(latest.instructions).toContain('new instructions')
     expect(latest.mcpServers).toEqual([])
 
     // 第三次 apply 后 rev 1 仍被保留（GC 不删除），缺失的 rev 回落到当前配置（不拒启）。
@@ -507,11 +508,11 @@ describe('system engine runtime (agy, A5)', () => {
       config: agyConfig(3, { instructions: { text: 'latest v3' }, mcp: [] }),
       secrets: {},
     })
-    expect(await readState(root, 1, 'agy-instructions.md')).toBe('global instructions')
+    expect(await readState(root, 1, 'agy-instructions.md')).toContain('global instructions')
     const fallback = await manager.resolve('agy', { configRev: 9 })
     if ('unavailable' in fallback) throw new Error(fallback.unavailable.message)
     expect(fallback.configRev).toBe(3)
-    expect(fallback.instructions).toBe('latest v3')
+    expect(fallback.instructions).toContain('latest v3')
     expect(fallback.mcpServers).toEqual([])
   })
 
@@ -560,11 +561,11 @@ describe('system engine runtime (agy, A5)', () => {
       config: agyConfig(6, { instructions: { text: 'rev6 instructions' }, mcp: [] }),
       secrets: {},
     })
-    expect(await readState(root, 2, 'agy-instructions.md')).toBe('rev2 instructions')
+    expect(await readState(root, 2, 'agy-instructions.md')).toContain('rev2 instructions')
     const pinned = await afterRestart.resolve('agy', { configRev: 2 })
     if ('unavailable' in pinned) throw new Error(pinned.unavailable.message)
     expect(pinned.configRev).toBe(2)
-    expect(pinned.instructions).toBe('rev2 instructions')
+    expect(pinned.instructions).toContain('rev2 instructions')
 
     // pinnedRevs 抛错时跳过本次 GC，不误删已有目录（如 rev 6）。
     shouldThrow = true
@@ -573,7 +574,7 @@ describe('system engine runtime (agy, A5)', () => {
       config: agyConfig(7, { instructions: { text: 'rev7 instructions' }, mcp: [] }),
       secrets: {},
     })
-    expect(await readState(root, 6, 'agy-instructions.md')).toBe('rev6 instructions')
+    expect(await readState(root, 6, 'agy-instructions.md')).toContain('rev6 instructions')
 
     // 当未关闭会话不再引用 rev 6，且不再引用 rev 2（新实例），GC 清理无引用的旧目录。
     shouldThrow = false

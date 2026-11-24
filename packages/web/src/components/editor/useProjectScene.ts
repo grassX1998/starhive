@@ -58,11 +58,16 @@ export function useProjectScene(options: UseProjectSceneOptions): {
 
   const captureScene = useCallback((): ProjectFilesScene => {
     const current = docsRef.current
+    const openFileDocs = current.filter((doc): doc is FileDoc => doc.kind === 'file')
+    const active = current.find(doc => doc.id === effectiveActiveDocId)
     return {
       version: 1,
       view,
-      activePath: current.find(doc => doc.id === effectiveActiveDocId)?.path ?? null,
-      openFiles: current.filter((doc): doc is FileDoc => doc.kind === 'file').map(doc => doc.path),
+      activePath:
+        active?.kind === 'file'
+          ? active.path
+          : (openFileDocs.at(-1)?.path ?? null),
+      openFiles: openFileDocs.map(doc => doc.path),
     }
   }, [docsRef, effectiveActiveDocId, view])
 

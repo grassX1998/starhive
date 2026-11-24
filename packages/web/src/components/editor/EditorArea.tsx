@@ -11,12 +11,16 @@ import {
   formatMegabytes,
 } from '../../copy'
 import { Icon } from '../../icons'
+import type { UiConnection } from '../../conn/UiConnection'
 import { isMac } from '../../hooks/useHotkeys'
 import { MarkdownView } from '../chat/MarkdownView'
 import { Modal } from '../Modal'
+import type { AgentRuntimeSnapshot } from './AgentInspectorPanel'
+import { ChildSessionViewer } from './ChildSessionViewer'
 import {
   isFileDirty,
   remoteDirname,
+  type ChildSessionDoc,
   type DiffDoc,
   type FileConflict,
   type FileDoc,
@@ -26,7 +30,7 @@ import { isMarkdownPath } from './filePreviewUtils'
 import { isUnder } from './projectFilesHelpers'
 import type { MonacoSelection } from './MonacoPane'
 
-export { isFileDirty, type DiffDoc, type FileConflict, type FileDoc, type OpenDoc }
+export { isFileDirty, type ChildSessionDoc, type DiffDoc, type FileConflict, type FileDoc, type OpenDoc }
 
 const MAX_ATTACHMENT_TEXT = 192 * 1024
 const MAX_ATTACHMENT_TOTAL = 192 * 1024
@@ -39,6 +43,9 @@ export interface EditorAreaProps {
   rootPath: string
   docs: OpenDoc[]
   activeDocId: string | null
+  connection?: UiConnection | null
+  deviceId?: string
+  agentRuntime?: AgentRuntimeSnapshot | null
   connectionOpen: boolean
   canWrite: boolean
   /** 文件树列折叠时在子标签栏左端显示呼出按钮。 */
@@ -53,6 +60,7 @@ export interface EditorAreaProps {
   onToggleDiffMode: (id: string) => void
   onToggleViewMode?: (id: string) => void
   onOpenFile?: (path: string, line?: number) => void
+  onOpenDiff?: (path: string) => void
   loadImage?: (path: string, mimeType: string) => Promise<string>
   onExternalViewDiff: (id: string) => void
   onExternalReload: (id: string) => void
@@ -86,12 +94,22 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
   const [confirmClose, setConfirmClose] = useState<FileDoc | null>(null)
   const [saving, setSaving] = useState(false)
   const [imageActualSize, setImageActualSize] = useState(false)
+  const [childRefreshSeq, setChildRefreshSeq] = useState(0)
   const selectionRef = useRef<{ docId: string; selection: MonacoSelection } | null>(null)
   const doc = props.docs.find(item => item.id === props.activeDocId)
   const dirty = props.docs.some(isFileDirty)
-  const isExternal = doc !== undefined && !isUnder(doc.path, props.rootPath)
+  const isChildSessionDoc = doc?.kind === 'child-session'
+  const isExternal = doc !== undefined && !isChildSessionDoc && !isUnder(doc.path, props.rootPath)
   const isMarkdownDoc = doc?.kind === 'file' && !doc.readOnly && isMarkdownPath(doc.path)
   const isImageDoc = doc?.kind === 'file' && doc.imageUrl !== undefined
+  const childRunning =
+    isChildSessionDoc &&
+    props.agentRuntime?.chatId === doc.chatId &&
+    props.agentRuntime.subagents.some(
+      item =>
+        item.childRef === doc.childRef &&
+        (item.status === 'running' || item.status === 'started'),
+    )
 
   const requestClose = (item: OpenDoc): void => {
     if (item.kind === 'file' && isFileDirty(item)) {
@@ -153,16 +171,33 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
   return (
     <section className="editor-area" aria-label={EDITOR_UI.areaLabel}>
       <div className="ed-pathbar">
-        <span className="crumbs" title={doc?.path}>
-          {doc === undefined
-            ? EDITOR_UI.noFile
-            : breadcrumb(doc.path, props.rootPath).map((part, index, list) => (
-                <span key={`${part}-${index}`}>
-                  {index === list.length - 1 ? <b>{part}</b> : part}
-                  {index === list.length - 1 ? null : <span className="sep">/</span>}
-                </span>
-              ))}
-        </span>
+        {isChildSessionDoc ? (
+          <>
+            <span className="crumbs ed-child-crumb" title={doc.name}>
+              <Icon name="agent" />
+              <b>{doc.name}</b>
+            </span>
+            {childRunning ? (
+              <span className="ed-child-live">
+                <span className="spin" aria-hidden="true" />
+                {EDITOR_UI.childSessionRunning}
+              </span>
+            ) : (
+              <span className="diff-badge">{EDITOR_UI.childSessionBadge}</span>
+            )}
+          </>
+        ) : (
+          <span className="crumbs" title={doc?.path}>
+            {doc === undefined
+              ? EDITOR_UI.noFile
+              : breadcrumb(doc.path, props.rootPath).map((part, index, list) => (
+                  <span key={`${part}-${index}`}>
+                    {index === list.length - 1 ? <b>{part}</b> : part}
+                    {index === list.length - 1 ? null : <span className="sep">/</span>}
+                  </span>
+                ))}
+          </span>
+        )}
         {doc?.kind === 'file' && isFileDirty(doc) ? (
           <span
             className="dirty-dot"
@@ -232,7 +267,26 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
           </>
         ) : null}
         <span className="grow" />
-        {doc?.kind === 'file' && !doc.readOnly ? (
+        {isChildSessionDoc ? (
+          <>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={!props.connectionOpen}
+              onClick={() => setChildRefreshSeq(seq => seq + 1)}
+            >
+              <Icon name="refresh" />
+              {EDITOR_UI.refresh}
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => props.onCloseDoc(doc.id)}
+            >
+              {EDITOR_UI.close}
+            </button>
+          </>
+        ) : doc?.kind === 'file' && !doc.readOnly ? (
           <>
             <button
               type="button"
@@ -316,6 +370,20 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
             <Icon name="file" />
             <p>{EDITOR_UI.pickFile}</p>
           </div>
+        ) : doc.kind === 'child-session' ? (
+          <ChildSessionViewer
+            connection={props.connection ?? null}
+            connectionOpen={props.connectionOpen}
+            deviceId={props.deviceId ?? ''}
+            chatId={doc.chatId}
+            childRef={doc.childRef}
+            engine={doc.engine}
+            running={childRunning}
+            refreshSeq={childRefreshSeq}
+            onOpenDiff={path => props.onOpenDiff?.(path)}
+            {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
+            {...(props.loadImage === undefined ? {} : { loadImage: props.loadImage })}
+          />
         ) : isImageDoc ? (
           <div className={`ed-img-view${imageActualSize ? ' actual' : ''}`}>
             <img
@@ -357,6 +425,7 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
                 original={doc.baseContent}
                 modified={doc.modifiedContent}
                 renderSideBySide={doc.mode === 'side'}
+                {...(doc.revealSeq === undefined ? {} : { revealFirstDiffSeq: doc.revealSeq })}
                 active
               />
             ) : (

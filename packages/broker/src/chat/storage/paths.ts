@@ -65,6 +65,8 @@ export interface ChatMeta {
   forkFrom?: { resumeId: string; prevUuid?: string; messageId?: string }
   /** chat.v3（V9）：破坏性操作 opId 幂等记录。 */
   opRecords?: Record<string, unknown>
+  /** 本会话关联的引擎原生计划文件路径（例如 Claude Plan 模式写入的文件）。 */
+  planFiles?: string[]
 }
 
 export interface LoggedChatEvent {
@@ -88,6 +90,7 @@ export interface ChatPathSet {
   anchorsPath: string
   blobsDir: string
   blobsIndexPath: string
+  planDir: string
 }
 
 export function chatPaths(root: string, chatId: string): ChatPathSet {
@@ -101,6 +104,7 @@ export function chatPaths(root: string, chatId: string): ChatPathSet {
     anchorsPath: join(dir, 'anchors.jsonl'),
     blobsDir,
     blobsIndexPath: join(blobsDir, 'index.jsonl'),
+    planDir: join(dir, 'plan'),
   }
 }
 

@@ -13,7 +13,7 @@ import type { AdapterCatalog, AdapterEvent } from '../../contracts.js'
 import {
   dataArrayOf,
   diffFiles,
-  extractSessionMessages,
+  fetchSessionMessagesAsc,
   isGitWorktree,
   isRecord,
   mcpStateOf,
@@ -67,10 +67,10 @@ export class OpencodeSessionOps {
     if (messageId === undefined || messageId.length === 0) {
       throw new Error('缺少 OpenCode 分叉消息锚点')
     }
-    const parentMessagesRaw = await this.ctx.http.getJson(
-      `/api/session/${encodeURIComponent(req.nativeSession)}/message`,
+    const parentRes = await fetchSessionMessagesAsc(this.ctx.http, req.nativeSession).catch(
+      () => ({ ok: false as const, status: 0 }),
     )
-    const parentMessages = extractSessionMessages(parentMessagesRaw)
+    const parentMessages = parentRes.ok ? parentRes.messages : []
     const targetMessage = parentMessages.find(item => item.id === messageId)
     const restoredInput =
       targetMessage !== undefined && targetMessage.text.length > 0 ? targetMessage.text : undefined
@@ -92,10 +92,11 @@ export class OpencodeSessionOps {
       throw new Error('分叉 OpenCode 会话失败：响应缺少会话 ID')
     }
 
-    const childMessagesRaw = await this.ctx.http.getJson(
-      `/api/session/${encodeURIComponent(forkedId)}/message`,
-    )
-    const childMessages = extractSessionMessages(childMessagesRaw)
+    const childRes = await fetchSessionMessagesAsc(this.ctx.http, forkedId).catch(() => ({
+      ok: false as const,
+      status: 0,
+    }))
+    const childMessages = childRes.ok ? childRes.messages : []
     const initialMessages = childMessages.map(item => ({
       role: item.role,
       text: item.text,
@@ -239,13 +240,16 @@ export class OpencodeSessionOps {
     if (this.ctx.isClosing()) throw new Error('opencode adapter is closed')
     const sessionId = this.ctx.getSessionId()
     if (sessionId === null) throw new Error('opencode session is not started')
-    const [sessionRaw, messagesRaw] = await Promise.all([
+    const [sessionRaw, messagesRes] = await Promise.all([
       this.ctx.http.getJson(`/api/session/${encodeURIComponent(sessionId)}`),
-      this.ctx.http.getJson(`/api/session/${encodeURIComponent(sessionId)}/message`),
+      fetchSessionMessagesAsc(this.ctx.http, sessionId).catch(() => ({
+        ok: false as const,
+        status: 0,
+      })),
     ])
     const sessionData =
       isRecord(sessionRaw) && isRecord(sessionRaw.data) ? sessionRaw.data : sessionRaw
-    const messages = extractSessionMessages(messagesRaw)
+    const messages = messagesRes.ok ? messagesRes.messages : []
     if (req.format === 'json') {
       return {
         content: JSON.stringify(
@@ -324,15 +328,13 @@ export class OpencodeSessionOps {
     cursor?: string
   }): Promise<{ messages: ChatMessage[]; nextCursor?: string }> {
     if (this.ctx.isClosing()) throw new Error('opencode adapter is closed')
-    const response = await this.ctx.http
-      .request('GET', `/api/session/${encodeURIComponent(req.childRef)}/message`)
-      .catch(error => {
-        throw this.ctx.http.redactError(error)
-      })
-    if (response.status < 200 || response.status >= 300) {
-      throw new Error(`读取子会话历史失败（HTTP ${response.status}）`)
+    const fetched = await fetchSessionMessagesAsc(this.ctx.http, req.childRef).catch(error => {
+      throw this.ctx.http.redactError(error)
+    })
+    if (!fetched.ok) {
+      throw new Error(`读取子会话历史失败（HTTP ${fetched.status}）`)
     }
-    const all = extractSessionMessages(this.ctx.http.parseJson(response.body))
+    const all = fetched.messages
     const offset =
       req.cursor !== undefined && /^\d+$/.test(req.cursor) ? Number.parseInt(req.cursor, 10) : 0
     const pageSize = 50

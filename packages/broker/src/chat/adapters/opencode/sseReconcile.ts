@@ -162,7 +162,7 @@ export class OpencodeSseController {
     const encoded = encodeURIComponent(sessionId)
     const [sessionRes, messagesRes, permissionsRes, formsRes, inboxRes] = await Promise.all([
       this.ctx.http.request('GET', `/api/session/${encoded}`).catch(() => null),
-      this.ctx.http.request('GET', `/api/session/${encoded}/message`).catch(() => null),
+      this.ctx.http.request('GET', `/api/session/${encoded}/message?order=asc&limit=200`).catch(() => null),
       this.ctx.http.request('GET', `/api/session/${encoded}/permission`).catch(() => null),
       this.ctx.http.request('GET', `/api/session/${encoded}/form`).catch(() => null),
       this.ctx.http.request('GET', `/api/session/${encoded}/inbox`).catch(() => null),
@@ -251,7 +251,7 @@ export class OpencodeSseController {
             this.ctx.interactions.reconcilePermissions('{"data":[]}', childId)
             let childLastText: string | undefined
             const childMsgsRes = await this.ctx.http
-              .request('GET', `/api/session/${encodedChild}/message`)
+              .request('GET', `/api/session/${encodedChild}/message?order=asc&limit=200`)
               .catch(() => null)
             if (childMsgsRes !== null && childMsgsRes.status >= 200 && childMsgsRes.status < 300) {
               for (const msg of extractSessionMessages(this.ctx.http.parseJson(childMsgsRes.body))) {
@@ -283,7 +283,9 @@ export class OpencodeSseController {
   }
 
   async preloadAnchoredMessages(sessionId: string): Promise<void> {
-    const raw = await this.ctx.http.getJson(`/api/session/${encodeURIComponent(sessionId)}/message`)
+    const raw = await this.ctx.http.getJson(
+      `/api/session/${encodeURIComponent(sessionId)}/message?order=asc&limit=200`,
+    )
     for (const msg of extractSessionMessages(raw)) {
       if (msg.role === 'user') this.anchoredUserMessageIds.add(msg.id)
     }
@@ -295,7 +297,9 @@ export class OpencodeSseController {
     responseBody?: string,
   ): Promise<void> {
     let messageId: string | undefined
-    const raw = await this.ctx.http.getJson(`/api/session/${encodeURIComponent(sessionId)}/message`)
+    const raw = await this.ctx.http.getJson(
+      `/api/session/${encodeURIComponent(sessionId)}/message?order=asc&limit=200`,
+    )
     const messages = extractSessionMessages(raw)
     for (const msg of messages) {
       if (msg.role === 'user' && !this.anchoredUserMessageIds.has(msg.id)) {

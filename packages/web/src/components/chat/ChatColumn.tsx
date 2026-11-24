@@ -10,6 +10,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -68,11 +69,20 @@ export interface ChatColumnProps {
   connection: UiConnection | null
   connectionOpen: boolean
   activeChatId: string | null
+  /** 设备级对话缓存传入的当前项目摘要，用于侧栏新建后在 chat.list 返回前即刻展示。 */
+  knownChats?: readonly ChatSummary[]
   onPatch: (patch: WorkspacePatch) => void
   onShowSidebar: () => void
   onNotice: (message: string) => void
   onOpenDiff: (path: string) => void
   onOpenFile?: (path: string, line?: number) => void
+  /** 外部接管子会话查看（在右侧展示区打开，不占用左侧主对话列）。 */
+  onOpenChildSession?: (info: {
+    chatId: string
+    childRef: string
+    title: string
+    engine: ChatEngine
+  }) => void
   onOpenEngineSettings: () => void
   onOpenUpdates: () => void
   onDeviceUpdate: (deviceId: string, version: string) => void
@@ -94,6 +104,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
   function ChatColumn(props, ref): ReactNode {
     const [chats, setChats] = useState<ChatSummary[]>([])
     const [loaded, setLoaded] = useState(false)
+    const [listVersion, setListVersion] = useState(0)
     const [titles, setTitles] = useState<Record<string, string>>({})
     const [attachments, setAttachments] = useState<ChatAttachment[]>([])
     const [creating, setCreating] = useState<ChatEngine | null>(null)
@@ -102,7 +113,9 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     const prefillSeq = useRef(0)
     const listGen = useRef(0)
     const pendingActive = useRef<string | null>(null)
-    const syncedActiveRef = useRef<string | null>(null)
+    const syncActiveRef = useRef<{ chatId: string; startedAtVersion: number } | null>(null)
+    const onPatchRef = useRef(props.onPatch)
+    onPatchRef.current = props.onPatch
     const sessionRef = useRef<ChatSessionHandle>(null)
 
     const chatCapable = deviceCapAvailable(props.device, 'chat')
@@ -137,6 +150,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         }
         if (listGen.current !== gen) return
         setChats(all.filter(belongsToProject).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)))
+        setListVersion(version => version + 1)
         setLoaded(true)
       } catch {
         if (listGen.current !== gen) return
@@ -170,8 +184,19 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       })
     }, [props.connection, props.deviceId, refreshList])
 
-    const activeChats = chats.filter(chat => chat.archived !== true)
-    const active = activeChats.find(chat => chat.chatId === props.activeChatId)
+    const activeChats = useMemo(() => chats.filter(chat => chat.archived !== true), [chats])
+    const active = useMemo(() => {
+      if (props.activeChatId === null) return undefined
+      const local = activeChats.find(chat => chat.chatId === props.activeChatId)
+      if (local !== undefined) return local
+      const archivedLocally = chats.some(
+        chat => chat.chatId === props.activeChatId && chat.archived === true,
+      )
+      if (archivedLocally) return undefined
+      return props.knownChats?.find(
+        chat => chat.chatId === props.activeChatId && chat.archived !== true,
+      )
+    }, [activeChats, chats, props.activeChatId, props.knownChats])
 
     useEffect(() => {
       if (active !== undefined) {
@@ -186,22 +211,26 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         const isArchivedInList = chats.some(
           chat => chat.chatId === props.activeChatId && chat.archived === true,
         )
-        if (!isArchivedInList && syncedActiveRef.current !== props.activeChatId) {
-          syncedActiveRef.current = props.activeChatId
-          void refreshList()
-          return
+        if (!isArchivedInList) {
+          if (syncActiveRef.current?.chatId !== props.activeChatId) {
+            syncActiveRef.current = { chatId: props.activeChatId, startedAtVersion: listVersion }
+            void refreshList()
+            return
+          }
+          // 针对当前 activeChatId 发起的刷新尚未落地前，不能因父组件重渲染提前踢回旧会话。
+          if (listVersion <= syncActiveRef.current.startedAtVersion) return
         }
-        props.onPatch({ activeChatId: activeChats[0]?.chatId ?? null })
+        onPatchRef.current({ activeChatId: activeChats[0]?.chatId ?? null })
         return
       }
       if (props.activeChatId !== null) {
         pendingActive.current = null
-        syncedActiveRef.current = null
+        syncActiveRef.current = null
       }
       if (props.activeChatId === null && activeChats.length > 0) {
-        props.onPatch({ activeChatId: activeChats[0]?.chatId ?? null })
+        onPatchRef.current({ activeChatId: activeChats[0]?.chatId ?? null })
       }
-    }, [loaded, chats, activeChats, props.activeChatId, props.onPatch, refreshList])
+    }, [loaded, chats, activeChats, listVersion, props.activeChatId, refreshList])
 
     const addAttachment = useCallback(
       (attachment: ChatAttachment) => {
@@ -343,6 +372,9 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             onTitle={title => setTitles(current => ({ ...current, [active.chatId]: title }))}
             onOpenDiff={props.onOpenDiff}
             {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
+            {...(props.onOpenChildSession === undefined
+              ? {}
+              : { onOpenChildSession: props.onOpenChildSession })}
             {...(props.onAgentRuntime === undefined ? {} : { onAgentRuntime: props.onAgentRuntime })}
             onOpenEngineSettings={props.onOpenEngineSettings}
             onNotice={props.onNotice}

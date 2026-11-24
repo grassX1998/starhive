@@ -350,6 +350,12 @@ export const AGENT_UI = {
     script: '脚本 · 可执行',
     reference: '参考资料',
     remove: '移除',
+    builtinTag: '系统内置',
+    builtinBannerTitle: 'Starhive 全局内置 Skill（只读）',
+    builtinBannerBody:
+      '系统自动注入到所有已启用引擎（Claude、Codex、OpenCode、Antigravity），无需手动配置，也不可编辑或删除。',
+    builtinEnginesLabel: '生效引擎',
+    builtinEnginesValue: 'Claude · Codex · OpenCode · Antigravity（自动注入）',
   },
 
   mcp: {

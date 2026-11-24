@@ -1,4 +1,4 @@
-import type { ChatEngine, DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
+import type { ChatEngine, ChatSummary, DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
 import type { MouseEvent as ReactMouseEvent, MutableRefObject, ReactNode } from 'react'
 
 import type { ApiClient } from '../../api/client'
@@ -35,6 +35,7 @@ export interface AppMainContentProps {
   looseDevice: DeviceSummary | undefined
   sessionLabels: Map<string, string>
   sessionsMap: Record<string, SessionInfo[]>
+  projectChatsByKey?: Record<string, ChatSummary[]>
   terminalRuntime: Record<string, TerminalRuntime>
   mountedKeys: readonly string[]
   agentConfigDirtyRef: MutableRefObject<boolean>
@@ -97,6 +98,9 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
         device={device}
         scene={scene}
         sessions={sessions}
+        {...(props.projectChatsByKey?.[key] === undefined
+          ? {}
+          : { projectChats: props.projectChatsByKey[key] })}
         projects={ws.projects}
         labels={props.sessionLabels}
         runtime={props.terminalRuntime}

@@ -4,7 +4,7 @@ import { useState, type ReactNode } from 'react'
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ChatItem, ChatToolItem } from '../../state/chatStore'
-import { inferToolKind, protocolToolKind } from './toolKind'
+import { inferToolKind, protocolToolKind, subagentDisplayTitle, subagentTypeOf } from './toolKind'
 
 const EXPLICIT_BG_TOOL_NAMES = new Set(['schedule', 'monitor', 'croncreate'])
 const INTERACTIVE_QUESTION_TOOL_NAMES = new Set(['ask_question', 'askuserquestion', 'request_user_input'])
@@ -87,7 +87,7 @@ export function activeBackgroundTasks(
 }
 
 function taskBadge(item: ChatToolItem, v3: boolean): string {
-  if (isSubagentTool(item, v3)) return CHAT_UI.bgTaskAgent
+  if (isSubagentTool(item, v3)) return subagentTypeOf(item) ?? CHAT_UI.bgTaskAgent
   const kind = (v3 ? protocolToolKind(item.toolKind) : undefined) ?? inferToolKind(item.name, item.summary)
   if (kind === 'shell') return CHAT_UI.bgTaskShell
   return CHAT_UI.bgTaskOther
@@ -124,38 +124,49 @@ export function BackgroundTasksBar({
           {open ? (
             <span className="grow" />
           ) : (
-            <span className="grow muted ctodo-now">{tasks[0]!.summary}</span>
+            <span className="grow muted ctodo-now">
+              {isSubagentTool(tasks[0]!, v3) ? subagentDisplayTitle(tasks[0]!).fullTitle : tasks[0]!.summary}
+            </span>
           )}
           <Icon name="chev" className={open ? 'chev open' : 'chev'} />
         </button>
         {open ? (
           <ul>
-            {tasks.map(task => (
-              <li key={task.id} className="now cbgtask-row">
-                <span className="spin" aria-hidden="true" />
-                <span className="ckind">{taskBadge(task, v3)}</span>
-                <span className="cbgtask-title" title={task.summary}>
-                  {task.summary}
-                </span>
-                {v3 && task.childRef !== undefined && onOpenChildSession !== undefined ? (
-                  <button
-                    type="button"
-                    className="btn sm cbgtask-act"
-                    onClick={() => onOpenChildSession(task.childRef!, task.summary)}
-                  >
-                    {CHAT_UI.bgTaskView}
-                  </button>
-                ) : onFocusTool !== undefined ? (
-                  <button
-                    type="button"
-                    className="btn sm cbgtask-act"
-                    onClick={() => onFocusTool(task.toolId)}
-                  >
-                    {CHAT_UI.bgTaskLocate}
-                  </button>
-                ) : null}
-              </li>
-            ))}
+            {tasks.map(task => {
+              const subagent = isSubagentTool(task, v3)
+              const display = subagent ? subagentDisplayTitle(task) : undefined
+              const rowTitle =
+                display !== undefined && display.subagentType !== undefined
+                  ? display.description
+                  : task.summary
+              const openTitle = display?.fullTitle ?? task.summary
+              return (
+                <li key={task.id} className="now cbgtask-row">
+                  <span className="spin" aria-hidden="true" />
+                  <span className="ckind">{taskBadge(task, v3)}</span>
+                  <span className="cbgtask-title" title={openTitle}>
+                    {rowTitle}
+                  </span>
+                  {v3 && task.childRef !== undefined && onOpenChildSession !== undefined ? (
+                    <button
+                      type="button"
+                      className="btn sm cbgtask-act"
+                      onClick={() => onOpenChildSession(task.childRef!, openTitle)}
+                    >
+                      {CHAT_UI.bgTaskView}
+                    </button>
+                  ) : onFocusTool !== undefined ? (
+                    <button
+                      type="button"
+                      className="btn sm cbgtask-act"
+                      onClick={() => onFocusTool(task.toolId)}
+                    >
+                      {CHAT_UI.bgTaskLocate}
+                    </button>
+                  ) : null}
+                </li>
+              )
+            })}
           </ul>
         ) : null}
       </div>

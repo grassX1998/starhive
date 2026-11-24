@@ -1,4 +1,11 @@
-import type { ChatAttachment, DeviceSummary, Project, SessionInfo, SessionKind } from '@starhive/protocol'
+import type {
+  ChatAttachment,
+  ChatSummary,
+  DeviceSummary,
+  Project,
+  SessionInfo,
+  SessionKind,
+} from '@starhive/protocol'
 import {
   forwardRef,
   useEffect,
@@ -22,6 +29,7 @@ import {
 } from '../../state/projects'
 import {
   WORKSPACE_LIMITS,
+  resolveWorkspaceLayout,
   type WorkspacePatch,
   type WorkspaceState,
 } from '../../state/workspaceState'
@@ -50,6 +58,8 @@ export interface ProjectWorkspaceProps {
   device: DeviceSummary | undefined
   scene: WorkspaceState
   sessions: readonly SessionInfo[]
+  /** 侧栏共享的该项目未归档对话摘要，用于新建后零延迟切换。 */
+  projectChats?: readonly ChatSummary[]
   projects: readonly Project[]
   labels: Map<string, string>
   runtime: Record<string, TerminalRuntime>
@@ -94,7 +104,8 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
     const workspace = props.scene
     const layout = workspace.layout
     const rootRef = useRef<HTMLElement>(null)
-    const [mainWidth, setMainWidth] = useState(0)
+    const [mainSize, setMainSize] = useState({ width: 0, height: 0 })
+    const mainWidth = mainSize.width
     const [viewportWidth, setViewportWidth] = useState(() =>
       typeof window === 'undefined' ? 1440 : window.innerWidth,
     )
@@ -104,12 +115,17 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
     useEffect(() => {
       const root = rootRef.current
       if (root === null || typeof ResizeObserver === 'undefined') return
+      const update = (width: number, height: number): void => {
+        setMainSize(prev =>
+          prev.width === width && prev.height === height ? prev : { width, height },
+        )
+      }
       const observer = new ResizeObserver(entries => {
-        const width = entries[0]?.contentRect.width
-        if (width !== undefined) setMainWidth(width)
+        const rect = entries[0]?.contentRect
+        if (rect !== undefined) update(rect.width, rect.height)
       })
       observer.observe(root)
-      setMainWidth(root.clientWidth)
+      update(root.clientWidth, root.clientHeight)
       return () => observer.disconnect()
     }, [])
 
@@ -184,16 +200,17 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
             : undefined
     const bannerTone = workspace.localReason === 'device-deleted' ? 'err' : 'warn'
 
-    const maxChatWidth =
-      mainWidth > 0
-        ? Math.max(
-            WORKSPACE_LIMITS.chatWidth.min,
-            Math.min(WORKSPACE_LIMITS.chatWidth.max, mainWidth - 260),
-          )
-        : WORKSPACE_LIMITS.chatWidth.max
-    const chatWidth = Math.min(layout.chatWidth, maxChatWidth)
-    const treeWidth = layout.treeWidth
-    const shellHeight = layout.shellHeight
+    const { chatWidth, treeWidth, shellHeight, maxChatWidth } = resolveWorkspaceLayout(
+      layout,
+      mainSize.width,
+      mainSize.height,
+    )
+    const effectiveLayout = {
+      ...layout,
+      chatWidth,
+      treeWidth,
+      shellHeight,
+    }
 
     return (
       <section
@@ -236,6 +253,7 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
             connection={props.connection}
             connectionOpen={props.connectionOpen}
             activeChatId={workspace.activeChatId}
+            {...(props.projectChats === undefined ? {} : { knownChats: props.projectChats })}
             onPatch={props.onPatch}
             onShowSidebar={props.onShowSidebar}
             onNotice={props.onToast}
@@ -248,6 +266,10 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                 ...(line === undefined ? {} : { line }),
                 preview: true,
               })
+              if (narrow) setMobile('files')
+            }}
+            onOpenChildSession={info => {
+              areaRef.current?.openChildSession(info)
               if (narrow) setMobile('files')
             }}
             onOpenEngineSettings={props.onOpenEngineSettings}
@@ -306,6 +328,16 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                 onToggleTree={() => setLayout({ treeCollapsed: !treeCollapsed })}
                 agentRuntime={agentRuntime}
                 onOpenChildSession={(childRef, title) => {
+                  if (agentRuntime !== null) {
+                    areaRef.current?.openChildSession({
+                      chatId: agentRuntime.chatId,
+                      childRef,
+                      title,
+                      engine: agentRuntime.engine,
+                    })
+                    if (narrow) setMobile('files')
+                    return
+                  }
                   chatRef.current?.openChildSession(childRef, title)
                   if (narrow) setMobile('chat')
                 }}
@@ -374,7 +406,7 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
               canWrite={props.canWrite}
               sessions={sessions}
               labels={props.labels}
-              layout={layout}
+              layout={effectiveLayout}
               shellPrefs={shellPrefs}
               runtime={runtime}
               // 只有本项目当前活跃、且终端真的在屏幕上（桌面布局，或窄屏的终端页）时才实例化 xterm；

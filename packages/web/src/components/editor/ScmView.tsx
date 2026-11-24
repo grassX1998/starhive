@@ -19,6 +19,8 @@ export interface ScmViewProps {
   canWrite: boolean
   /** 保存文件、切换分支等动作后递增，触发状态刷新。 */
   refreshToken: number
+  /** 当前正在编辑器中查看的差异文件（用于左侧列表高亮当前项）。 */
+  activeDiff?: { path: string; ref: 'HEAD' | 'INDEX' } | null
   onOpenDiff: (path: string, ref: 'HEAD' | 'INDEX') => void
   onChangeCount?: (count: number) => void
   onStatus?: (changes: GitChange[]) => void
@@ -32,6 +34,33 @@ function isStaged(change: GitChange): boolean {
 
 function isUnstaged(change: GitChange): boolean {
   return change.workingTree !== 'unmodified' && change.workingTree !== 'ignored'
+}
+
+function compareSegment(left: string, right: string): number {
+  const base = left.localeCompare(right, undefined, { numeric: true, sensitivity: 'base' })
+  return base !== 0 ? base : left.localeCompare(right, undefined, { numeric: true })
+}
+
+/** 按文件所在路径排序（先逐段比较父目录，同目录内再按文件名），不按变更类型分组打散。 */
+export function compareGitChangePath(
+  left: Pick<GitChange, 'path'>,
+  right: Pick<GitChange, 'path'>,
+): number {
+  const leftSlash = left.path.lastIndexOf('/')
+  const rightSlash = right.path.lastIndexOf('/')
+  const leftDir = leftSlash >= 0 ? left.path.slice(0, leftSlash).split('/') : []
+  const rightDir = rightSlash >= 0 ? right.path.slice(0, rightSlash).split('/') : []
+  const minLen = Math.min(leftDir.length, rightDir.length)
+  for (let index = 0; index < minLen; index += 1) {
+    const cmp = compareSegment(leftDir[index]!, rightDir[index]!)
+    if (cmp !== 0) return cmp
+  }
+  if (leftDir.length !== rightDir.length) return leftDir.length - rightDir.length
+  const leftName = leftSlash >= 0 ? left.path.slice(leftSlash + 1) : left.path
+  const rightName = rightSlash >= 0 ? right.path.slice(rightSlash + 1) : right.path
+  const nameCmp = compareSegment(leftName, rightName)
+  if (nameCmp !== 0) return nameCmp
+  return left.path.localeCompare(right.path)
 }
 
 function errorText(error: unknown): string {
@@ -97,8 +126,8 @@ export function ScmView(props: ScmViewProps): ReactNode {
   }, [branchOpen, props.connection, props.connectionOpen, props.deviceId, props.rootPath])
 
   const changes = status?.changes ?? []
-  const staged = changes.filter(isStaged)
-  const unstaged = changes.filter(isUnstaged)
+  const staged = changes.filter(isStaged).sort(compareGitChangePath)
+  const unstaged = changes.filter(isUnstaged).sort(compareGitChangePath)
   const stagedCount = staged.length
   const mayWrite = props.canWrite && props.connectionOpen && !busy
 
@@ -171,12 +200,21 @@ export function ScmView(props: ScmViewProps): ReactNode {
 
   const renderRow = (change: GitChange, group: 'staged' | 'unstaged'): ReactNode => {
     const mark = gitChangeMark(change.kind)
+    const slash = change.path.lastIndexOf('/')
+    const fileName = slash >= 0 ? change.path.slice(slash + 1) : change.path
+    const parentDir = slash >= 0 ? change.path.slice(0, slash) : ''
+    const diffRef = group === 'staged' ? 'HEAD' : 'INDEX'
+    const isSelected =
+      props.activeDiff !== undefined &&
+      props.activeDiff !== null &&
+      props.activeDiff.path === change.path &&
+      props.activeDiff.ref === diffRef
     return (
       <div key={`${group}-${change.path}`} className="scm-row-wrap">
         {discarding === change.path ? (
           <div className="scm-confirm" role="alert">
             <span className="grow">
-              {SCM_UI.discardConfirm(change.path.split('/').pop() ?? change.path)}
+              {SCM_UI.discardConfirm(fileName)}
             </span>
             <button
               type="button"
@@ -196,14 +234,16 @@ export function ScmView(props: ScmViewProps): ReactNode {
         ) : (
           <button
             type="button"
-            className={`scm-row${mark === undefined ? '' : ` git-${mark.tone}`}${change.kind === 'deleted' ? ' git-del' : ''}`}
+            className={`scm-row${isSelected ? ' sel' : ''}${mark === undefined ? '' : ` git-${mark.tone}`}${change.kind === 'deleted' ? ' git-del' : ''}`}
+            aria-current={isSelected ? 'true' : undefined}
             title={change.path}
-            onClick={() => props.onOpenDiff(change.path, group === 'staged' ? 'HEAD' : 'INDEX')}
+            onClick={() => props.onOpenDiff(change.path, diffRef)}
           >
-            <Icon name="file" />
-            <span className="name">{change.path.split('/').pop()}</span>
-            <span className="parent">{change.path.includes('/') ? change.path.slice(0, change.path.lastIndexOf('/')) : ''}</span>
-            {mark === undefined ? null : <StatusLetter kind={change.kind} />}
+            <Icon name="file" className="scm-icon" />
+            <span className="scm-label">
+              <span className="name">{fileName}</span>
+              {parentDir === '' ? null : <span className="parent">{parentDir}</span>}
+            </span>
             <span className="acts">
               {group === 'unstaged' ? (
                 <>
@@ -262,6 +302,7 @@ export function ScmView(props: ScmViewProps): ReactNode {
                 </span>
               )}
             </span>
+            {mark === undefined ? null : <StatusLetter kind={change.kind} />}
           </button>
         )}
       </div>

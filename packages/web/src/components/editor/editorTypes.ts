@@ -1,3 +1,5 @@
+import type { ChatEngine } from '@starhive/protocol'
+
 export interface FileConflict {
   remoteContent: string
   remoteSha256: string | null
@@ -36,11 +38,24 @@ export interface DiffDoc {
   baseContent: string
   modifiedContent: string
   mode: 'inline' | 'side'
+  /** 每次打开或再次点击该差异文件时递增，用于自动滚动到第一处改动。 */
+  revealSeq?: number
   /** 冲突对比会额外给出解决按钮。 */
   conflict?: boolean
 }
 
-export type OpenDoc = FileDoc | DiffDoc
+export interface ChildSessionDoc {
+  kind: 'child-session'
+  id: string
+  /** 仅用于内部标识，不写入文件现场持久化。 */
+  path: string
+  name: string
+  chatId: string
+  childRef: string
+  engine: ChatEngine
+}
+
+export type OpenDoc = FileDoc | DiffDoc | ChildSessionDoc
 
 export function isFileDirty(doc: OpenDoc): boolean {
   return doc.kind === 'file' && !doc.readOnly && doc.content !== doc.savedContent

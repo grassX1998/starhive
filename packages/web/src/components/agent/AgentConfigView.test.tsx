@@ -967,4 +967,19 @@ describe('AgentConfigView', () => {
     }) as HTMLSelectElement
     expect(ocSelect.value).toBe('custom/special-model')
   })
+
+  it('Skills 面板置顶展示只读系统内置 starhive-plan，不显示删除且支持预览正文', async () => {
+    const api = makeFakeApi(makeConfig())
+    renderView(api)
+    await waitForView()
+
+    fireEvent.click(screen.getByRole('button', { name: /^Skills/ }))
+    const builtinBtn = await screen.findByRole('button', { name: /starhive-plan/ })
+    expect(within(builtinBtn).getByText('系统内置')).toBeInTheDocument()
+
+    fireEvent.click(builtinBtn)
+    expect(await screen.findByText('Starhive 全局内置 Skill（只读）')).toBeInTheDocument()
+    expect(screen.getByLabelText('名称')).toBeDisabled()
+    expect(screen.queryByRole('button', { name: /删除/ })).not.toBeInTheDocument()
+  })
 })

@@ -16,6 +16,8 @@ import {
   isMarkdownPath,
 } from './filePreviewUtils'
 import {
+  childSessionDoc,
+  childSessionDocId,
   editableDoc,
   fileId,
   imageDoc,
@@ -23,6 +25,7 @@ import {
   operationError,
   readOnlyDoc,
   type LeftPaneView,
+  type OpenChildSessionOptions,
   type OpenFileOptions,
   type ProjectFilesApi,
   type UseProjectFilesOptions,
@@ -142,6 +145,18 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
     },
     [connection, deviceId, hasFs],
   )
+
+  const openChildSession = useCallback((opts: OpenChildSessionOptions): void => {
+    const id = childSessionDocId(opts.chatId, opts.childRef)
+    const nextDoc = childSessionDoc(opts)
+    setDocs(current => {
+      const exists = current.some(item => item.id === id)
+      return exists
+        ? current.map(item => (item.id === id ? nextDoc : item))
+        : [...current, nextDoc]
+    })
+    setActiveDocId(id)
+  }, [])
 
   const openFile = useCallback(
     async (path: string, options?: OpenFileOptions): Promise<void> => {
@@ -430,6 +445,7 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
       saving: savingCount > 0,
       setActiveDocId,
       openFile,
+      openChildSession,
       closeDoc,
       updateDocContent,
       revertDoc,
@@ -481,6 +497,7 @@ export function useProjectFiles(options: UseProjectFilesOptions): ProjectFilesAp
       knownFilePaths,
       loadDir,
       onGitStatus,
+      openChildSession,
       openFile,
       restoreScene,
       revertDoc,

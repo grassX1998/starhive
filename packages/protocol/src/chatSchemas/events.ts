@@ -18,6 +18,8 @@ import {
   chatModeSchema,
   chatModelSnapshotSchema,
   chatModelStateSchema,
+  chatPlanSnapshotSchema,
+  chatPlanStateSchema,
   chatQueueSnapshotSchema,
   chatQueueStateSchema,
   chatRevertSnapshotSchema,
@@ -376,6 +378,12 @@ export const chatTodoEventSchema = z
   .extend(chatTodoStateSchema.shape)
   .strict()
 
+/** chat.v3：会话计划文档与任务清单快照（内置 starhive-plan skill 聚合原生目录与会话公共目录）。 */
+export const chatPlanStateEventSchema = z
+  .object({ type: z.literal('plan_state') })
+  .extend(chatPlanStateSchema.shape)
+  .strict()
+
 /** chat.v3：用量（单轮/累计/上下文）与费用。 */
 export const chatUsageEventSchema = z
   .object({ type: z.literal('usage') })
@@ -486,6 +494,7 @@ export const chatSnapshotEventV3Schema = chatSnapshotEventSchema
   .extend({
     pending: z.array(chatApprovalRequestEventAnySchema).max(MAX_PENDING_APPROVALS),
     todo: chatTodoSnapshotSchema.optional(),
+    plan: chatPlanSnapshotSchema.optional(),
     usage: chatUsageSnapshotSchema.optional(),
     queue: chatQueueSnapshotSchema.optional(),
     model: chatModelSnapshotSchema.optional(),
@@ -569,6 +578,7 @@ export const chatEventSchemaV3 = z
     chatQuestionResponseEventSchema,
     chatQueueEventSchema,
     chatTodoEventSchema,
+    chatPlanStateEventSchema,
     chatUsageEventSchema,
     chatCompactionEventSchema,
     chatCatalogChangedEventSchema,
@@ -662,6 +672,7 @@ function projectApprovalRequestToV2(
 function projectSnapshotToV2(event: ChatSnapshotEventV3): ChatStreamEvent {
   const {
     todo: _todo,
+    plan: _plan,
     usage: _usage,
     queue: _queue,
     model: _model,
@@ -748,6 +759,7 @@ function projectChatEventToV2(seq: number, event: ChatStreamEvent): ChatStreamEv
     case 'question_res':
     case 'queue':
     case 'todo':
+    case 'plan_state':
     case 'usage':
     case 'compaction':
     case 'catalog_changed':

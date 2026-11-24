@@ -968,7 +968,12 @@ const server = http.createServer(async function (req, res) {
       return
     }
     if (req.method === 'GET' && rest === 'message') {
-      json(res, 200, { data: sessionMessages[sid] || [] })
+      // 模拟 OpenCode 2.4 真实行为：缺省 order 为 desc（最新在前），显式传 order=asc 才返回正序。
+      const query = new URLSearchParams((req.url || '').split('?')[1] || '')
+      const order = query.get('order') || 'desc'
+      const rawList = sessionMessages[sid] || []
+      const ordered = order === 'asc' ? rawList : [...rawList].reverse()
+      json(res, 200, { data: ordered })
       return
     }
     if (req.method === 'GET' && rest === 'permission') {

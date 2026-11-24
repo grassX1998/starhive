@@ -1,3 +1,4 @@
+import { mkdir } from 'node:fs/promises'
 import { connect, type Socket } from 'node:net'
 
 import {
@@ -27,6 +28,7 @@ import { ChatOpError } from './errors.js'
 import { HostAdapterEventHandler } from './host/adapterEvents.js'
 import { HostInteractionController } from './host/approvalsAndQuestions.js'
 import { nowIso, startErrorKind } from './host/helpers.js'
+import { SessionPlanWatcher } from './host/planWatcher.js'
 import { HostSendAndControlOps } from './host/sendAndControl.js'
 import { HostSessionOps } from './host/sessionOps.js'
 import {
@@ -47,6 +49,7 @@ import {
   appendChatEvents,
   applyChatStateEvent,
   buildChatSummary,
+  chatPaths,
   ensureOpencodeFamilyDir,
   loadChatState,
   putChatBlob,
@@ -95,6 +98,7 @@ class AgentHostRuntime {
   private runtimeUnavailableReported = false
   /** broker 下发的运行时（catalog 合成时取默认模型）。 */
   private runtime: EngineRuntime | null = null
+  private planWatcher: SessionPlanWatcher | null = null
   private socket: Socket | null = null
   private writeChain: Promise<void> = Promise.resolve()
   private opChain: Promise<void> = Promise.resolve()
@@ -137,6 +141,7 @@ class AgentHostRuntime {
       expireQuestionByNativeRef: (nativeRef, note) =>
         this.interactions.expireQuestionByNativeRef(nativeRef, note),
       handleEngineExit: code => this.handleEngineExit(code),
+      schedulePlanScan: () => this.planWatcher?.scheduleScan(),
     })
 
     this.sendAndControl = new HostSendAndControlOps({
@@ -172,6 +177,8 @@ class AgentHostRuntime {
   hardStop(): void {
     this.hardStopped = true
     this.closed = true
+    this.planWatcher?.close()
+    this.planWatcher = null
     this.abort.abort()
     void this.adapter?.close().catch(() => undefined)
     this.adapter = null
@@ -250,6 +257,20 @@ class AgentHostRuntime {
     meta.hostInstances.push({ instance: this.instance, startedAt: new Date().toISOString() })
     meta.updatedAt = new Date().toISOString()
     await writeChatMeta(this.options.root, meta)
+
+    const planDir = chatPaths(this.options.root, this.options.chatId).planDir
+    this.planWatcher = new SessionPlanWatcher({
+      planDir,
+      getEngine: () => this.meta?.engine ?? null,
+      getResumeId: () => this.meta?.resumeId,
+      getPlanFiles: () => this.meta?.planFiles ?? [],
+      ...(this.state.plan !== undefined ? { initialState: this.state.plan } : {}),
+      onState: async planState => {
+        if (this.closed || this.hardStopped) return
+        await this.record({ type: 'plan_state', ...planState })
+      },
+    })
+    await this.planWatcher.start()
 
     while (!this.closed && !this.hardStopped) {
       await this.connectOnce()
@@ -512,11 +533,14 @@ class AgentHostRuntime {
         }
         familyDir = await ensureOpencodeFamilyDir(this.options.root, familyRoot)
       }
+      const planDir = chatPaths(this.options.root, this.meta.chatId).planDir
+      await mkdir(planDir, { recursive: true, mode: 0o700 })
       await adapter.start({
         chatId: this.meta.chatId,
         cwd: this.meta.cwd,
         mode: this.meta.mode,
         runtime,
+        planDir,
         ...(this.meta.resumeId !== undefined ? { resumeId: this.meta.resumeId } : {}),
         ...(familyDir !== undefined ? { familyDir } : {}),
         ...(this.meta.forkFrom !== undefined ? { forkFrom: this.meta.forkFrom } : {}),
@@ -687,6 +711,8 @@ class AgentHostRuntime {
     }
     // 先停事件消费，再由 host 自己写「中断 + pending expired」，保证在关闭 socket 前发布。
     this.closed = true
+    this.planWatcher?.close()
+    this.planWatcher = null
     const turnWasRunning = this.state?.turnState === 'running'
     const turnId = this.state?.turnId
     const { approvalIds, questionIds } = this.interactions.takePendingIdsForClose()
@@ -737,6 +763,8 @@ class AgentHostRuntime {
   }
 
   private async finishGracefully(): Promise<void> {
+    this.planWatcher?.close()
+    this.planWatcher = null
     if (this.meta !== null) {
       this.meta.hostInstances = this.meta.hostInstances.map(item =>
         item.instance === this.instance && item.endedAt === undefined

@@ -166,13 +166,23 @@ export function buildOpencodePromptBody(
   }
 }
 
+function opencodeSubagentTypeOf(record: Record<string, unknown>): string | undefined {
+  return (
+    stringField(record.agent) ??
+    stringField(record.subagent_type) ??
+    stringField(record.subagentType)
+  )
+}
+
 export function summariseTool(name: string, input: unknown): string {
   const record = isRecord(input) ? input : {}
   const lower = name.toLowerCase()
   if (lower === 'subagent' || lower === 'task') {
+    const subagentType = opencodeSubagentTypeOf(record)
+    const label = subagentType ?? '子代理'
     const description = stringField(record.description) ?? stringField(record.prompt)
     return truncate(
-      `子代理${description !== undefined ? `：${description}` : ''}`,
+      `${label}${description !== undefined ? `：${description}` : ''}`,
       MAX_SUMMARY_CHARS,
     )
   }
@@ -468,7 +478,7 @@ export function toolPresentation(name: string, input: unknown, metadata?: unknow
   if (lower === 'websearch') return { kind: 'web' }
   if (lower === 'subagent' || lower === 'task') {
     const description = stringField(record.description) ?? '子代理任务'
-    const subagentType = stringField(record.agent)
+    const subagentType = opencodeSubagentTypeOf(record)
     return {
       kind: 'task',
       detail: {
@@ -673,10 +683,15 @@ export function extractSessionMessages(raw: unknown): ExtractedSessionMessage[] 
       (info !== null ? (stringField(info.role) ?? stringField(info.type)) : undefined)
     if (rawRole !== 'user' && rawRole !== 'assistant') continue
     const text = extractMessageText(item)
+    const time = isRecord(item.time) ? item.time : info !== null && isRecord(info.time) ? info.time : null
+    const createdMs =
+      numberField(item.time_created) ??
+      (time !== null ? numberField(time.created) : undefined)
     const createdAt =
       stringField(item.createdAt) ??
       stringField(item.at) ??
-      (info !== null ? stringField(info.createdAt) : undefined)
+      (info !== null ? stringField(info.createdAt) : undefined) ??
+      (createdMs !== undefined && createdMs > 0 ? new Date(createdMs).toISOString() : undefined)
     result.push({
       id,
       role: rawRole,
@@ -685,6 +700,56 @@ export function extractSessionMessages(raw: unknown): ExtractedSessionMessage[] 
     })
   }
   return result
+}
+
+const OPENCODE_MESSAGES_PAGE_LIMIT = 200
+const OPENCODE_MESSAGES_MAX_PAGES = 10
+
+/**
+ * 按时间正序（`order=asc`）拉取 OpenCode 会话全部消息（自动跟随 `cursor.next` 翻页）。
+ * OpenCode `/api/session/:id/message` 缺省为 `order=desc`（最新在前），且带 `cursor` 时禁止同时带 `order`。
+ */
+export async function fetchSessionMessagesAsc(
+  http: {
+    request: (
+      method: 'GET',
+      path: string,
+      body?: unknown,
+    ) => Promise<{ status: number; body: string }>
+    parseJson: (text: string) => unknown
+  },
+  sessionId: string,
+  maxPages = OPENCODE_MESSAGES_MAX_PAGES,
+): Promise<{ ok: true; messages: ExtractedSessionMessage[] } | { ok: false; status: number }> {
+  const encoded = encodeURIComponent(sessionId)
+  const messages: ExtractedSessionMessage[] = []
+  const seenCursors = new Set<string>()
+  let cursor: string | undefined
+  for (let page = 0; page < maxPages; page += 1) {
+    const query =
+      cursor === undefined
+        ? `order=asc&limit=${OPENCODE_MESSAGES_PAGE_LIMIT}`
+        : `cursor=${encodeURIComponent(cursor)}&limit=${OPENCODE_MESSAGES_PAGE_LIMIT}`
+    const response = await http.request('GET', `/api/session/${encoded}/message?${query}`)
+    if (response.status < 200 || response.status >= 300) {
+      return { ok: false, status: response.status }
+    }
+    const parsed = http.parseJson(response.body)
+    const rawList = Array.isArray(parsed) ? parsed : dataArrayOf(parsed)
+    messages.push(...extractSessionMessages(parsed))
+    const nextCursor =
+      isRecord(parsed) && isRecord(parsed.cursor) ? stringField(parsed.cursor.next) : undefined
+    if (
+      rawList.length < OPENCODE_MESSAGES_PAGE_LIMIT ||
+      nextCursor === undefined ||
+      seenCursors.has(nextCursor)
+    ) {
+      break
+    }
+    seenCursors.add(nextCursor)
+    cursor = nextCursor
+  }
+  return { ok: true, messages }
 }
 
 export function buildOpencodeModelRef(
@@ -768,8 +833,9 @@ export function buildOpencodeSpawnEnv(params: {
   dataDir: string
   cacheDir: string
   serverPassword: string
+  planEnv?: Partial<Record<string, string>>
 }): NodeJS.ProcessEnv {
-  const { runtime, tempDir, storageDir, dataDir, cacheDir, serverPassword } = params
+  const { runtime, tempDir, storageDir, dataDir, cacheDir, serverPassword, planEnv } = params
   const proxyEnv: Record<string, string> = {}
   const needsProxy = runtime.authMode === 'subscription' || runtime.hasPlugins === true
   if (needsProxy) {
@@ -796,6 +862,7 @@ export function buildOpencodeSpawnEnv(params: {
     ...(process.env.SHELL !== undefined ? { SHELL: process.env.SHELL } : {}),
     ...proxyEnv,
     ...runtime.env,
+    ...planEnv,
     HOME: join(tempDir, 'home'),
     TMPDIR: join(tempDir, 'tmp'),
     XDG_CONFIG_HOME: join(storageDir, 'config'),

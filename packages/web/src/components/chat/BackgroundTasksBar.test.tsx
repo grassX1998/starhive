@@ -168,4 +168,30 @@ describe('BackgroundTasksBar 与运行中后台任务提取', () => {
     expect(container.querySelector('.ctool-group')).toBeNull()
     expect(container.querySelector('[data-tool-id="c1"]')).not.toBeNull()
   })
+
+  it('子代理带有 subagentType 时在后台任务条直接显示类型名而非通用「子代理」', () => {
+    const onOpenChild = vi.fn()
+    render(
+      <BackgroundTasksBar
+        tasks={[
+          tool({
+            id: 't-fixer',
+            toolId: 'toolu_fixer',
+            name: 'subagent',
+            toolKind: 'task',
+            childRef: 'ses_fixer',
+            summary: '子代理：修复构建脚本',
+            detail: { description: '修复构建脚本', subagentType: 'fixer' },
+          }),
+        ]}
+        v3
+        onOpenChildSession={onOpenChild}
+      />,
+    )
+
+    expect(screen.getByText('fixer')).toBeInTheDocument()
+    expect(screen.getByText('修复构建脚本')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.bgTaskView }))
+    expect(onOpenChild).toHaveBeenCalledWith('ses_fixer', 'fixer：修复构建脚本')
+  })
 })

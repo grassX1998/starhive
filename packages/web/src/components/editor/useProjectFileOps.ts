@@ -209,14 +209,18 @@ export function useProjectFileOps(options: UseProjectFileOpsOptions) {
       if (doc === undefined || doc.kind !== 'file' || !hasFs) return
       void readRemote(doc.path)
         .then(remote => {
+          const diffId = `diff:DEVICE:${doc.path}`
+          const existing = docsRef.current.find(item => item.id === diffId)
+          const revealSeq = (existing?.kind === 'diff' ? (existing.revealSeq ?? 0) : 0) + 1
           const diff: DiffDoc = {
             kind: 'diff',
-            id: `diff:DEVICE:${doc.path}`,
+            id: diffId,
             path: doc.path,
             name: EDITOR_PANE_UI.deviceCompare(doc.name),
             baseContent: remote.content,
             modifiedContent: doc.content,
             mode: 'side',
+            revealSeq,
           }
           setDocs(current => {
             const others = current.filter(item => item.id !== diff.id)
@@ -235,16 +239,28 @@ export function useProjectFileOps(options: UseProjectFileOpsOptions) {
       const path = joinRemotePath(rootPath, relativePath)
       const id = `diff:${ref}:${path}`
       try {
-        const base = await connection.gitDiffBase(deviceId, rootPath, relativePath, ref)
+        let base = ''
+        let baseMissing = false
+        try {
+          base = await connection.gitDiffBase(deviceId, rootPath, relativePath, ref)
+        } catch (error) {
+          if (!(error instanceof ConnectionError && error.code === 'NOT_FOUND')) throw error
+          // 新增/未跟踪文件在 HEAD 或 INDEX 中尚无基准内容（兼容旧版 broker 返回 NOT_FOUND）：按空基线对比。
+          base = ''
+          baseMissing = true
+        }
         const open = docsRef.current.find(item => item.kind === 'file' && item.path === path)
         let modified = open?.kind === 'file' ? open.content : ''
         if (open === undefined) {
           try {
             modified = (await connection.readFile(deviceId, path)).content
-          } catch {
+          } catch (error) {
+            if (baseMissing) throw error
             modified = ''
           }
         }
+        const existing = docsRef.current.find(item => item.id === id)
+        const revealSeq = (existing?.kind === 'diff' ? (existing.revealSeq ?? 0) : 0) + 1
         const diff: DiffDoc = {
           kind: 'diff',
           id,
@@ -253,6 +269,7 @@ export function useProjectFileOps(options: UseProjectFileOpsOptions) {
           baseContent: base,
           modifiedContent: modified,
           mode: 'inline',
+          revealSeq,
         }
         setDocs(current => [...current.filter(item => item.id !== id), diff])
         setActiveDocId(id)

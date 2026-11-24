@@ -184,6 +184,29 @@ describe('git.diffBase', () => {
       manager.diffBase({ root: repo, path: 'large.bin', ref: 'INDEX' }),
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
   })
+
+  it('子目录未跟踪文件与空仓库（无 HEAD）新增文件均返回空基线而不报 NOT_FOUND', async () => {
+    const repo = await newDir()
+    await git(repo, ['init', '-q', '-b', 'main'])
+    await git(repo, ['config', 'user.email', 'broker-test@example.com'])
+    await git(repo, ['config', 'user.name', 'Broker Test'])
+    const nestedDir = join(repo, 'src', 'TankGateway')
+    await import('node:fs/promises').then(fs => fs.mkdir(nestedDir, { recursive: true }))
+    await writeFile(join(nestedDir, 'NewFile.cs'), 'class NewFile {}\n')
+    const manager = createManager(repo)
+
+    await expect(
+      manager.diffBase({ root: repo, path: 'src/TankGateway/NewFile.cs', ref: 'INDEX' }),
+    ).resolves.toEqual({ data: '', eof: true, totalSize: 0 })
+    await expect(
+      manager.diffBase({ root: repo, path: 'src/TankGateway/NewFile.cs', ref: 'HEAD' }),
+    ).resolves.toEqual({ data: '', eof: true, totalSize: 0 })
+
+    await manager.stage({ root: repo, paths: ['src/TankGateway/NewFile.cs'] })
+    await expect(
+      manager.diffBase({ root: repo, path: 'src/TankGateway/NewFile.cs', ref: 'HEAD' }),
+    ).resolves.toEqual({ data: '', eof: true, totalSize: 0 })
+  })
 })
 
 describe('git.branches / checkout', () => {

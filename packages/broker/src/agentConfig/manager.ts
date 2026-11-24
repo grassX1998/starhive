@@ -7,6 +7,7 @@ import { dirname, join, resolve as resolvePath } from 'node:path'
 import {
   MANAGED_ENGINES,
   MAX_AGENT_BLOB_CHUNK_BYTES,
+  SYSTEM_SKILLS,
   buildImportScanResponse,
   collectSecretRefs,
   effectiveEngineAuthOf,
@@ -229,7 +230,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
   }
 
   function fingerprintOf(config: EffectiveAgentConfig): string {
-    return sha256Hex(Buffer.from(JSON.stringify(config), 'utf8'))
+    return sha256Hex(Buffer.from(JSON.stringify({ config, systemSkills: SYSTEM_SKILLS }), 'utf8'))
   }
 
   function secretValue(secretId: string): string | undefined {

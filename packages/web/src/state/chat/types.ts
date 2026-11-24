@@ -7,6 +7,7 @@ import type {
   ChatMessageAction,
   ChatMode,
   ChatModelState,
+  ChatPlanState,
   ChatQueueItem,
   ChatQuestionRequestEvent,
   ChatQuestionStatus,
@@ -181,6 +182,8 @@ export interface ChatState {
   queue?: ChatQueueItem[]
   /** chat.v3 第三批：OpenCode 暂存回退状态。 */
   revert?: ChatRevertState
+  /** 会话级计划/执行进度存储（原生目录或共享 STARHIVE_PLAN_DIR）。 */
+  plan?: ChatPlanState
   /** 服务端仍有更早事件可按 seq 向前分页加载（`chat.history` 的 `beforeSeq` 游标）。 */
   historyBeforeSeq?: number
 }

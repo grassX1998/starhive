@@ -541,6 +541,10 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
           ...(event.files === undefined ? {} : { files: event.files }),
         },
       }
+    case 'plan_state': {
+      const { type: _type, ...plan } = event
+      return { ...state, plan }
+    }
     case 'turn_state': {
       const next = finalizeDrafts({
         ...state,

@@ -56,6 +56,7 @@ import {
   type CommandRecord,
   type SpawnLike,
 } from './claude/types.js'
+import { buildPlanEnv } from '../host/planWatcher.js'
 import { collectSecretValues, redactSecrets } from './shared/redactor.js'
 
 export type { ClaudeAdapterOptions }
@@ -155,6 +156,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
       },
       onPlanWritten: filePath => {
         this.turnWrittenPlanPath = filePath
+        this.emit({ type: 'plan_file_hint', path: filePath })
       },
       emit: event => this.emit(event),
     })
@@ -196,7 +198,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
     }
     env.CLAUDE_CONFIG_DIR = options.runtime.configDir
     env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING = '1'
-    Object.assign(env, options.runtime.env)
+    Object.assign(env, options.runtime.env, buildPlanEnv(options.chatId, options.planDir))
     if (options.runtime.authMode === 'subscription') {
       delete env.ANTHROPIC_BASE_URL
       delete env.ANTHROPIC_AUTH_TOKEN

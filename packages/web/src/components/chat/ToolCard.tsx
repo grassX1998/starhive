@@ -7,6 +7,7 @@ import { ToolBlobOutput, type BlobLoader } from './ToolBlobOutput'
 import {
   inferToolKind,
   parseExitCode,
+  subagentDisplayTitle,
   toolCommand,
   toolTarget,
   type ToolCardKind,
@@ -91,6 +92,10 @@ export function ToolCard({
 }: ToolCardProps): ReactNode {
   const [open, setOpen] = useState(false)
   const resolvedKind = kind ?? inferToolKind(item.name, item.summary)
+  const displayTitle =
+    resolvedKind === 'agent' || item.childRef !== undefined
+      ? subagentDisplayTitle(item).fullTitle
+      : item.summary
   const tone = toolStatusTone(item.status)
   const duration = durationText(durationMs)
   const details = detail === undefined ? inferredDetails(item, resolvedKind) : detail
@@ -119,8 +124,8 @@ export function ToolCard({
         <span className={`ctool-st spin-${tone}`} aria-hidden="true">
           <Icon name={TOOL_STATUS_ICON[item.status]} />
         </span>
-        <span className="ctool-title" title={item.summary}>
-          {item.summary}
+        <span className="ctool-title" title={displayTitle}>
+          {displayTitle}
         </span>
         {resolvedKind === 'other' ? <span className="ckind">{CHAT_UI.toolUnknown}</span> : null}
         <span className="ctool-status">{statusText(item, resolvedKind, duration)}</span>
@@ -132,11 +137,11 @@ export function ToolCard({
       {v3 && item.childRef !== undefined && onOpenChildSession !== undefined ? (
         <div className="cchild">
           <Icon name="agent" />
-          <span className="grow">{item.summary}</span>
+          <span className="grow">{displayTitle}</span>
           <button
             type="button"
             className="btn sm"
-            onClick={() => onOpenChildSession(item.childRef!, item.summary)}
+            onClick={() => onOpenChildSession(item.childRef!, displayTitle)}
           >
             {CHAT_UI.childEnter}
             <Icon name="chev" />

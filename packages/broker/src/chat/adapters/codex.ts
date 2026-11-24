@@ -46,6 +46,7 @@ import {
   type CodexTokenUsageParsed,
 } from './codex/helpers.js'
 import { mapCodexItem } from './codex/items.js'
+import { buildPlanEnv } from '../host/planWatcher.js'
 import { ensureCodexModelCatalog } from './codexCatalog.js'
 import { terminateChildProcess } from './shared/process.js'
 import { collectSecretValues, redactSecrets } from './shared/redactor.js'
@@ -154,6 +155,7 @@ class CodexEngineAdapter implements EngineAdapter {
       ...process.env,
       CODEX_HOME: options.runtime.configDir,
       ...options.runtime.env,
+      ...buildPlanEnv(options.chatId, options.planDir),
     }
     if (options.runtime.authMode === 'subscription') {
       delete childEnv.MAGPIE_API_KEY
