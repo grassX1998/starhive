@@ -21,12 +21,14 @@ import {
   ANCHOR_GENERATION_MARKER_ID,
   appendChatAnchor,
   appendChatAnchors,
+  chatPaths,
   computeMessageActions,
   type ChatAnchorEntry,
   type ChatMeta,
   type ReconstructedChat,
 } from '../log.js'
 import { nowIso } from './helpers.js'
+import { extractInlinePlanToolPayload, materializeInlinePlanDoc } from './planWatcher.js'
 import {
   CHAT_TERMINAL_ONLY_COMMANDS,
   CHAT_TOOL_OUTPUT_INLINE_BYTES,
@@ -57,6 +59,7 @@ export interface HostAdapterEventContext {
   handleAdapterQuestion: (event: Extract<AdapterEvent, { type: 'question' }>) => Promise<void>
   expireQuestionByNativeRef: (nativeRef: string, note: string) => Promise<void>
   handleEngineExit: (code: number | null) => Promise<void>
+  notifyMetaChanged?: () => void
   schedulePlanScan?: () => void
 }
 
@@ -209,6 +212,9 @@ export class HostAdapterEventHandler {
         return
       case 'tool_call':
         await this.ctx.record(await this.buildToolCallEvent(event))
+        if (event.status === 'running' || event.status === 'succeeded') {
+          await this.maybeMirrorInlinePlanTool(event)
+        }
         if (event.status === 'succeeded') this.ctx.schedulePlanScan?.()
         return
       case 'tool_output':
@@ -415,7 +421,7 @@ export class HostAdapterEventHandler {
     }
   }
 
-  /** 引擎生成的标题（agy session_info_update，A5）：只在用户/首条消息未命名时采用并落盘。 */
+  /** 引擎生成的标题（agy session_info_update / opencode session.renamed）：只在用户未命名时采用并落盘。 */
   private async handleAdapterTitle(title: string): Promise<void> {
     const meta = this.ctx.getMeta()
     if (meta === null || meta.title !== undefined) return
@@ -424,6 +430,7 @@ export class HostAdapterEventHandler {
     meta.title = trimmed
     this.ctx.touchMeta()
     await this.ctx.persistMetaInBarrier()
+    this.ctx.notifyMetaChanged?.()
   }
 
   /** 引擎原生计划文件写入提示（Claude Plan 模式等）：持久化到 meta.planFiles 并触发扫描。 */
@@ -438,6 +445,29 @@ export class HostAdapterEventHandler {
       await this.ctx.persistMetaInBarrier()
     }
     this.ctx.schedulePlanScan?.()
+  }
+
+  /**
+   * 引擎通过工具入参内联提交计划（如 Antigravity exit_plan_mode / Claude ExitPlanMode）时，
+   * 若带文件路径则纳入原生跟踪，否则原子镜像落盘到会话 `plan/plan.md`，确保侧栏可直接预览与追踪。
+   */
+  private async maybeMirrorInlinePlanTool(
+    event: Extract<AdapterEvent, { type: 'tool_call' }>,
+  ): Promise<void> {
+    const payload = extractInlinePlanToolPayload(event.name, event.input)
+    if (payload === null) return
+    if (payload.filePath !== undefined) {
+      await this.handlePlanFileHint(payload.filePath)
+      return
+    }
+    if (payload.plan === undefined) return
+    try {
+      const planDir = chatPaths(this.ctx.root, this.ctx.chatId).planDir
+      const written = await materializeInlinePlanDoc(planDir, payload.plan)
+      if (written !== null) this.ctx.schedulePlanScan?.()
+    } catch (error) {
+      this.ctx.logger.warn(`failed to materialize inline plan doc: ${(error as Error).message}`)
+    }
   }
 
   /** adapter 推来 catalog：缓存；首次之后变化时写 catalog_changed 提示 Web 重新拉取。 */
@@ -487,6 +517,7 @@ export class HostAdapterEventHandler {
     }
     this.anchors.set(target.id, entry)
     await appendChatAnchor(this.ctx.root, this.ctx.chatId, entry)
+    await this.ensureAdapterCatalog()
     await this.refreshAndPublishMessageActions()
   }
 
@@ -498,6 +529,7 @@ export class HostAdapterEventHandler {
       nativeSession: this.ctx.getMeta()?.resumeId ?? '',
       generation: this.anchorGeneration,
     })
+    await this.ensureAdapterCatalog()
     await this.refreshAndPublishMessageActions()
   }
 
@@ -509,6 +541,8 @@ export class HostAdapterEventHandler {
   refreshMessageAction(message: ChatMessage): ChatMessage {
     const meta = this.ctx.getMeta()
     if (meta === null || message.id === undefined) return message
+    // adapterCatalog 尚未到达时无法确定引擎能力，保留消息现有 actions，避免重启时先清空再恢复导致重复落盘。
+    if (this.adapterCatalog === null) return message
     const anchor = this.anchors.get(message.id)
     const nativeSession =
       meta.resumeId ??
@@ -537,6 +571,7 @@ export class HostAdapterEventHandler {
 
   /** 重算内存消息的破坏性动作，并对 actions 发生变化的消息向在线订阅者发布更新。 */
   async refreshAndPublishMessageActions(): Promise<void> {
+    if (this.adapterCatalog === null) return
     const state = this.ctx.getState()
     if (state === null) return
     const changed: ChatMessage[] = []

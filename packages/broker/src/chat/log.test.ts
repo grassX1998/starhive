@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
 
-import type { ChatEvent } from '@starhive/protocol'
+import { MAX_TEXT_FRAME_BYTES, type ChatEvent } from '@starhive/protocol'
 
 import {
   appendChatEvent,
@@ -520,6 +520,93 @@ describe('并发写盘', () => {
       expect(page3.hasMore).toBe(false)
       expect(page3.oldestSeq).toBe(1)
       expect(page3.events.map(e => e.seq)).toEqual([1, 2, 3, 4])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('readChatLogPage：重复的同 id 用户消息不重复计入轮次上限，避免挤掉真实助手回复', async () => {
+    const root = await newRoot()
+    try {
+      let seq = 0
+      await appendChatEvent(root, CHAT_ID, ++seq, {
+        type: 'message',
+        message: { id: 'm1', role: 'user', text: '第一轮问题', at: '2026-11-24T00:00:00.000Z' },
+      })
+      await appendChatEvent(root, CHAT_ID, ++seq, {
+        type: 'message',
+        message: { id: 'a1', role: 'assistant', text: '第一轮回答', at: '2026-11-24T00:00:01.000Z' },
+      })
+      await appendChatEvent(root, CHAT_ID, ++seq, {
+        type: 'message',
+        message: { id: 'm2', role: 'user', text: '第二轮问题', at: '2026-11-24T00:00:02.000Z' },
+      })
+      await appendChatEvent(root, CHAT_ID, ++seq, {
+        type: 'message',
+        message: { id: 'a2', role: 'assistant', text: '第二轮回答', at: '2026-11-24T00:00:03.000Z' },
+      })
+      // 模拟旧版本重启时在日志尾部重复追加同一批历史用户消息（8 条重复事件）。
+      for (let round = 0; round < 4; round += 1) {
+        await appendChatEvent(root, CHAT_ID, ++seq, {
+          type: 'message',
+          message: { id: 'm1', role: 'user', text: '第一轮问题', at: '2026-11-24T00:00:00.000Z', actions: ['fork', 'revert'] },
+        })
+        await appendChatEvent(root, CHAT_ID, ++seq, {
+          type: 'message',
+          message: { id: 'm2', role: 'user', text: '第二轮问题', at: '2026-11-24T00:00:02.000Z', actions: ['fork', 'revert'] },
+        })
+      }
+
+      const page = await readChatLogPage(root, CHAT_ID, {
+        beforeSeq: seq + 1,
+        maxTurns: 4,
+      })
+      expect(page.hasMore).toBe(false)
+      expect(page.oldestSeq).toBe(1)
+      expect(page.events.some(e => e.seq === 4 && e.event.type === 'message' && e.event.message.role === 'assistant')).toBe(true)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('readChatLogPage：单轮超大日志严格受单帧上限约束，按事件边界无损分多页返回', async () => {
+    const root = await newRoot()
+    try {
+      let seq = 0
+      await appendChatEvent(root, CHAT_ID, ++seq, {
+        type: 'message',
+        message: { id: 'u-big', role: 'user', text: '超大单轮', at: '2026-11-24T00:00:00.000Z' },
+      })
+      // 30 条各 ~50 KiB 的工具输出，单轮总计 ~1.5 MiB（超过 MAX_TEXT_FRAME_BYTES = 1 MiB）。
+      const bigOutput = 'x'.repeat(50 * 1024)
+      for (let i = 1; i <= 30; i += 1) {
+        await appendChatEvent(root, CHAT_ID, ++seq, {
+          type: 'tool_call',
+          id: `t-${i}`,
+          name: 'shell',
+          status: 'succeeded',
+          summary: `cmd ${i}`,
+          output: bigOutput,
+        })
+      }
+
+      const collected: number[] = []
+      let beforeSeq: number | undefined = seq + 1
+      let pages = 0
+      while (beforeSeq !== undefined) {
+        const page = await readChatLogPage(root, CHAT_ID, {
+          beforeSeq,
+          maxTurns: 8,
+        })
+        pages += 1
+        const serializedBytes = Buffer.byteLength(JSON.stringify(page.events), 'utf8')
+        expect(serializedBytes).toBeLessThan(MAX_TEXT_FRAME_BYTES)
+        expect(page.events.length).toBeGreaterThan(0)
+        collected.unshift(...page.events.map(e => e.seq))
+        beforeSeq = page.hasMore ? page.oldestSeq : undefined
+      }
+      expect(pages).toBeGreaterThanOrEqual(2)
+      expect(collected).toEqual(Array.from({ length: seq }, (_, idx) => idx + 1))
     } finally {
       await rm(root, { recursive: true, force: true })
     }

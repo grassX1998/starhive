@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import { watch, type FSWatcher } from 'node:fs'
-import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve as resolvePath } from 'node:path'
 
@@ -13,11 +14,16 @@ import type {
 
 const MAX_PLAN_FILE_BYTES = 256 * 1024
 const MAX_PLAN_DOCS = 20
-const MAX_PLAN_STEPS = 8
+const MAX_PLAN_STEPS = 12
 const MAX_PLAN_TASKS = 200
 const SCAN_DEBOUNCE_MS = 250
 
 const TASK_FILE_NAMES = new Set(['task.md', 'tasks.md'])
+const INLINE_PLAN_TOOL_NAMES = new Set(['exit_plan_mode', 'exitplanmode', 'update_plan'])
+const META_HEADING_RE =
+  /^(?:re-?plan\s+if|回退|pitfalls?\s+to\s+watch|scope\s+guard|注意事项|已知坑点|风险|约束与注意事项|前提与约束)/i
+const STEP_HEADING_RE =
+  /^(?:step|phase|stage|task|milestone|步骤|阶段|第[一二三四五六七八九十\d]+[步阶段章]|(?:\d+|[一二三四五六七八九十])[.、:：)\s])/i
 
 export interface PlanEnvVars {
   STARHIVE_CHAT_ID: string
@@ -57,15 +63,26 @@ export interface ParsedPlanMarkdown {
   tasks: ChatTodoItem[]
 }
 
+function cleanHeadingText(raw: string): string {
+  return raw
+    .trim()
+    .replace(/#+\s*$/, '')
+    .replace(/^\*\*([^*]+)\*\*/, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 /**
  * 解析方案 / 任务 Markdown：
  * - 首个 `# H1` 作为文档标题；
- * - 二级标题 `## ...` 提取为阶段/步骤摘要（最多 8 条）；
+ * - 优先提取具体步骤标题：若 H3 包含多个 `Step / 步骤 / 阶段 / 1.` 且 H2 只是宽泛容器，则采用 H3，否则采用过滤掉尾注后的 H2；
  * - 标准 checklist（`- [ ]` / `- [/]` / `- [-]` / `- [~]` / `- [x]`）提取为任务项。
  */
 export function parsePlanMarkdown(content: string): ParsedPlanMarkdown {
   let title: string | undefined
-  const steps: string[] = []
+  const h2Steps: string[] = []
+  const h3Steps: string[] = []
   const tasks: ChatTodoItem[] = []
   let inFence = false
 
@@ -80,19 +97,24 @@ export function parsePlanMarkdown(content: string): ParsedPlanMarkdown {
     if (title === undefined) {
       const h1 = /^#\s+(.+?)\s*#*\s*$/.exec(trimmed)
       if (h1?.[1] !== undefined) {
-        const cleaned = h1[1].trim().slice(0, 256)
+        const cleaned = cleanHeadingText(h1[1]).slice(0, 256)
         if (cleaned.length > 0) title = cleaned
         continue
       }
     }
 
-    if (steps.length < MAX_PLAN_STEPS) {
-      const h2 = /^##\s+(.+?)\s*#*\s*$/.exec(trimmed)
-      if (h2?.[1] !== undefined) {
-        const cleaned = h2[1].trim().slice(0, 200)
-        if (cleaned.length > 0) steps.push(cleaned)
-        continue
-      }
+    const h2 = /^##\s+(.+?)\s*#*\s*$/.exec(trimmed)
+    if (h2?.[1] !== undefined) {
+      const cleaned = cleanHeadingText(h2[1]).slice(0, 200)
+      if (cleaned.length > 0) h2Steps.push(cleaned)
+      continue
+    }
+
+    const h3 = /^###\s+(.+?)\s*#*\s*$/.exec(trimmed)
+    if (h3?.[1] !== undefined) {
+      const cleaned = cleanHeadingText(h3[1]).slice(0, 200)
+      if (cleaned.length > 0) h3Steps.push(cleaned)
+      continue
     }
 
     if (tasks.length < MAX_PLAN_TASKS) {
@@ -113,11 +135,87 @@ export function parsePlanMarkdown(content: string): ParsedPlanMarkdown {
     }
   }
 
+  const primaryH2 = h2Steps.filter(step => !META_HEADING_RE.test(step))
+  const stepLikeH2 = primaryH2.filter(step => STEP_HEADING_RE.test(step))
+  const stepLikeH3 = h3Steps.filter(step => !META_HEADING_RE.test(step) && STEP_HEADING_RE.test(step))
+  const chosenSteps =
+    stepLikeH3.length >= 2 && stepLikeH2.length < 2
+      ? stepLikeH3
+      : primaryH2.length > 0
+        ? primaryH2
+        : h2Steps.length > 0
+          ? h2Steps
+          : h3Steps
+  const steps = chosenSteps.slice(0, MAX_PLAN_STEPS)
+
   return {
     ...(title !== undefined ? { title } : {}),
     steps,
     tasks,
   }
+}
+
+export interface InlinePlanToolPayload {
+  plan?: string
+  filePath?: string
+}
+
+/** 从 exit_plan_mode / ExitPlanMode / update_plan 工具入参提取内联计划正文或文件路径。 */
+export function extractInlinePlanToolPayload(
+  toolName: string,
+  rawInputJson: string | undefined,
+): InlinePlanToolPayload | null {
+  const normalized = toolName.toLowerCase().replace(/[^a-z0-9_]/g, '')
+  if (!INLINE_PLAN_TOOL_NAMES.has(normalized)) return null
+  if (rawInputJson === undefined || rawInputJson.length === 0) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawInputJson)
+  } catch {
+    return null
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+  const record = parsed as Record<string, unknown>
+  const pickString = (keys: readonly string[]): string | undefined => {
+    for (const key of keys) {
+      const value = record[key]
+      if (typeof value === 'string' && value.trim().length > 0) return value
+    }
+    return undefined
+  }
+  const plan = pickString(['plan', 'Plan', 'content'])
+  const filePath = pickString(['filePath', 'file_path', 'path', 'Path'])?.trim()
+  if (plan === undefined && filePath === undefined) return null
+  return {
+    ...(plan !== undefined ? { plan } : {}),
+    ...(filePath !== undefined && filePath.length > 0 ? { filePath } : {}),
+  }
+}
+
+/**
+ * 将引擎内联提交的计划正文（如 Antigravity exit_plan_mode 的 input.plan）原子落盘到会话共享计划目录
+ * `<planDir>/plan.md`，确保侧栏展示可一键打开预览的计划文档。内容未变化时不重复落盘。
+ */
+export async function materializeInlinePlanDoc(
+  planDir: string,
+  planMarkdown: string,
+): Promise<string | null> {
+  const trimmed = planMarkdown.trim()
+  if (trimmed.length === 0) return null
+  const normalized = `${planMarkdown.replace(/\r\n/g, '\n').trimEnd()}\n`
+  if (Buffer.byteLength(normalized, 'utf8') > MAX_PLAN_FILE_BYTES) return null
+  await mkdir(planDir, { recursive: true, mode: 0o700 })
+  const targetPath = join(planDir, 'plan.md')
+  try {
+    const existing = await readFile(targetPath, 'utf8')
+    if (existing === normalized) return targetPath
+  } catch {
+    // 文件尚不存在，正常写入
+  }
+  const tempPath = join(planDir, `.plan.md.tmp-${process.pid}-${randomUUID()}`)
+  await writeFile(tempPath, normalized, { encoding: 'utf8', mode: 0o600 })
+  await rename(tempPath, targetPath)
+  return targetPath
 }
 
 interface ScannedDoc {

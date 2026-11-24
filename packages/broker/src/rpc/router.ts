@@ -278,6 +278,9 @@ export async function dispatchBrokerRequest(
         void agentConfig
           .apply(appliedBody)
           .then(applied => {
+            if (applied.ok) {
+              ctx.chat?.onAgentConfigApplied()
+            }
             if (ctx.hasFeature('agentConfig.v1')) {
               ctx.sendEvent('agentConfig.applied', applied)
             }

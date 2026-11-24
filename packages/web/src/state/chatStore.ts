@@ -549,6 +549,7 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
       const next = finalizeDrafts({
         ...state,
         turnState: event.state,
+        ...(event.state === 'running' ? { error: undefined } : {}),
         ...(event.reason === undefined ? { turnReason: undefined } : { turnReason: event.reason }),
       })
       if (event.reason === 'rejected') {

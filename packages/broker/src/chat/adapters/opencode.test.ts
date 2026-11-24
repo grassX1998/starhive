@@ -60,6 +60,7 @@ let sessionId = ''
 let sessionSeq = 0
 let currentAgent = 'build'
 let currentModel = { id: 'group/main', providerID: 'magpie', variant: 'default' }
+let currentTitle = undefined
 let inboxSeq = 0
 let msgSeq = 0
 const sessionMessages = {}
@@ -635,6 +636,26 @@ function runScenario(text) {
     })
     return
   }
+  if (text === 'rename-events') {
+    sendSession('ses_other_child', 'session.renamed', { title: '子会话标题应忽略' })
+    send('session.renamed', { title: 'starhive' })
+    send('session.renamed', { title: 'New session - 2026-11-24T00:00:00.000Z' })
+    send('session.renamed', { title: '修复 OpenCode 会话标题' })
+    send('session.renamed', { title: '修复 OpenCode 会话标题' })
+    send('session.text.ended', { text: 'done' })
+    send('session.execution.succeeded', {})
+    return
+  }
+  if (text === 'drop-sse-title') {
+    currentTitle = '断线重连补齐的标题'
+    for (const res of Array.from(streams)) {
+      try { res.end() } catch {}
+    }
+    setTimeout(function () {
+      send('session.execution.succeeded', {})
+    }, 300)
+    return
+  }
   if (text === 'drop-sse-with-child-perm') {
     activePermissions = []
     activeForms = []
@@ -809,13 +830,35 @@ const server = http.createServer(async function (req, res) {
       if (sid.indexOf('gone-') === 0) { json(res, 404, { error: 'not found' }); return }
       if (sid.indexOf('auth-') === 0) { json(res, 401, { error: 'unauthorized' }); return }
       if (sid.indexOf('boom-') === 0) { json(res, 500, { error: 'boom' }); return }
+      const title =
+        currentTitle !== undefined
+          ? currentTitle
+          : sid.indexOf('titled-') === 0
+            ? '恢复的已有标题'
+            : sid.indexOf('legacy-') === 0
+              ? 'starhive'
+              : undefined
       json(res, 200, {
         data: {
           id: sid,
           agent: currentAgent,
           model: currentModel,
+          ...(title !== undefined ? { title } : {}),
         },
       }); return
+    }
+    if (req.method === 'PATCH' && rest === '') {
+      const body = await readBody(req)
+      log({ kind: 'session.update', sid, body })
+      res.writeHead(204)
+      res.end()
+      if (body && body.title === '' && sid.indexOf('legacy-') === 0) {
+        currentTitle = '自动补生成的历史标题'
+        setTimeout(function () {
+          send('session.renamed', { title: currentTitle })
+        }, 20)
+      }
+      return
     }
     if (req.method === 'POST' && rest === 'model') {
       const body = await readBody(req)
@@ -1259,6 +1302,7 @@ describe('createOpenCodeAdapter', () => {
 
     const create = log.find(entry => entry.kind === 'session.create')
     const body = create?.body as Record<string, unknown>
+    expect('title' in body).toBe(false)
     expect((body.location as Record<string, unknown>).directory).toBe(harness.cwd)
     expect(body.agent).toBe('build')
     expect(body.model).toEqual({ id: 'group/main', providerID: 'magpie' })
@@ -2695,5 +2739,42 @@ describe('createOpenCodeAdapter', () => {
         .slice(start)
         .some(event => event.type === 'approval_cancelled' && event.nativeRef === 'per-child-keep'),
     ).toBe(false)
+  })
+
+  it('监听根会话 session.renamed 推送标题，并过滤子会话、占位标题与重复标题', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'rename-events', attachments: [] })
+    await waitFor(harness.items, 'turn_finished', event => event.state === 'completed', 8_000, start)
+
+    const titles = harness.items
+      .slice(start)
+      .filter((event): event is Extract<AdapterEvent, { type: 'title' }> => event.type === 'title')
+    expect(titles).toEqual([{ type: 'title', title: '修复 OpenCode 会话标题' }])
+  })
+
+  it('恢复已有标题的会话时立即发出 title 事件；恢复历史 starhive 占位标题会话时主动触发标题生成', async () => {
+    const titled = await setup({ resumeId: 'titled-1' })
+    const resumedTitle = await waitFor(titled.items, 'title')
+    expect(resumedTitle).toEqual({ type: 'title', title: '恢复的已有标题' })
+
+    const legacy = await setup({ resumeId: 'legacy-1' })
+    const generated = await waitFor(legacy.items, 'title')
+    expect(generated).toEqual({ type: 'title', title: '自动补生成的历史标题' })
+    const updateLog = await waitForLog(
+      legacy,
+      entry => entry.kind === 'session.update' && entry.sid === 'legacy-1',
+    )
+    expect(updateLog.body).toEqual({ title: '' })
+  })
+
+  it('SSE 重连对账时从会话快照补齐断线期间生成的标题', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'drop-sse-title', attachments: [] })
+    const titleEvent = await waitFor(harness.items, 'title', () => true, 8_000, start)
+    expect(titleEvent).toEqual({ type: 'title', title: '断线重连补齐的标题' })
   })
 })

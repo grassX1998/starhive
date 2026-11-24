@@ -18,6 +18,7 @@ import {
   isRecord,
   mcpStateOf,
   modelRefOf,
+  normalizeOpencodeSessionTitle,
   stringField,
   type OpencodeModelRef,
 } from './helpers.js'
@@ -264,7 +265,8 @@ export class OpencodeSessionOps {
       }
     }
     const title =
-      (isRecord(sessionData) ? stringField(sessionData.title) : undefined) ?? `对话 ${sessionId}`
+      (isRecord(sessionData) ? normalizeOpencodeSessionTitle(sessionData.title) : undefined) ??
+      `对话 ${sessionId}`
     const lines: string[] = [`# ${title}`, '']
     for (const msg of messages) {
       lines.push(`## ${msg.role === 'user' ? '用户' : '助手'}`)

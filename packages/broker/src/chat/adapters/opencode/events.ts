@@ -14,6 +14,7 @@ import {
   isRecord,
   isSubagentTool,
   modelRefOf,
+  normalizeOpencodeSessionTitle,
   numberField,
   stringField,
   summariseTool,
@@ -47,6 +48,7 @@ export interface OpencodeEventRouterContext {
   getPendingAgent: () => string | null
   setCurrentAgent: (agent: string) => void
   noteCurrentModel: (model: OpencodeModelRef, emit: boolean) => void
+  noteSessionTitle: (title: string) => void
   modelLimitFor: (model: OpencodeModelRef | null) => number | undefined
   scheduleCatalogRefresh: () => void
   loadModelLimits: () => Promise<void>
@@ -272,6 +274,12 @@ export class OpencodeEventRouter {
       }
     }
 
+    if (type === 'session.renamed') {
+      if (!fromRoot) return
+      const title = normalizeOpencodeSessionTitle(data.title)
+      if (title !== undefined) this.ctx.noteSessionTitle(title)
+      return
+    }
     if (type === 'session.model.selected') {
       if (!fromRoot) return
       const model = modelRefOf(data.model)

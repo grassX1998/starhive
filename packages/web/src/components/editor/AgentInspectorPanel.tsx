@@ -99,10 +99,28 @@ export function AgentInspectorPanel({
 
   const planTasks = snapshot.planState?.tasks ?? []
   const liveTodoItems = snapshot.todo?.items ?? []
-  const todoItems = planTasks.length > 0 ? planTasks : liveTodoItems
-  const tasksFilePath = planTasks.length > 0 ? snapshot.planState?.tasksFilePath : undefined
+  const inferredStepItems = snapshot.latestPlan?.stepItems ?? []
+  const progressSource: 'tasksFile' | 'liveTodo' | 'inferred' | 'none' =
+    planTasks.length > 0
+      ? 'tasksFile'
+      : liveTodoItems.length > 0
+        ? 'liveTodo'
+        : inferredStepItems.length > 0
+          ? 'inferred'
+          : 'none'
+  const todoItems =
+    progressSource === 'tasksFile'
+      ? planTasks
+      : progressSource === 'liveTodo'
+        ? liveTodoItems
+        : progressSource === 'inferred'
+          ? inferredStepItems
+          : []
+  const tasksFilePath = progressSource === 'tasksFile' ? snapshot.planState?.tasksFilePath : undefined
   const todoDone = todoItems.filter(item => item.status === 'completed').length
   const todoPercent = todoItems.length > 0 ? Math.round((todoDone / todoItems.length) * 100) : 0
+  const activeStepIndex = todoItems.findIndex(item => item.status === 'in_progress')
+  const activeStep = activeStepIndex >= 0 ? todoItems[activeStepIndex] : undefined
   const pendingPlan = snapshot.pendingApprovals.find(item => item.request.kind === 'plan')
 
   interface MergedPlanDoc {
@@ -154,7 +172,10 @@ export function AgentInspectorPanel({
       doc.steps !== undefined &&
       doc.steps.length > 0,
   )
-  const latestPlan =
+  const materializedPlanDoc = (snapshot.planState?.docs ?? []).find(
+    doc => doc.name.toLowerCase() !== 'task.md' && doc.name.toLowerCase() !== 'tasks.md',
+  )
+  const latestPlanBase =
     snapshot.latestPlan ??
     (primaryDocWithSteps !== undefined
       ? {
@@ -165,6 +186,25 @@ export function AgentInspectorPanel({
           filePath: primaryDocWithSteps.path,
         }
       : undefined)
+  const latestPlan =
+    latestPlanBase === undefined
+      ? undefined
+      : {
+          ...latestPlanBase,
+          ...(latestPlanBase.filePath === undefined && materializedPlanDoc !== undefined
+            ? { filePath: materializedPlanDoc.path }
+            : {}),
+        }
+  const progressFilePath =
+    tasksFilePath ?? (progressSource === 'inferred' ? latestPlan?.filePath : materializedPlanDoc?.path)
+  const progressHeading =
+    progressSource === 'tasksFile' && tasksFilePath !== undefined
+      ? `执行清单 · ${tasksFilePath.split('/').pop()}`
+      : progressSource === 'liveTodo'
+        ? '实时执行步骤'
+        : progressSource === 'inferred'
+          ? '计划进度 · 自动追踪'
+          : undefined
 
   const planBadge =
     todoItems.length > 0
@@ -245,18 +285,39 @@ export function AgentInspectorPanel({
         )}
         {todoItems.length > 0 ? (
           <>
-            {tasksFilePath !== undefined && onOpenFile !== undefined ? (
+            {progressHeading !== undefined ? (
               <div className="ai-tasks-head">
-                <span className="ai-subh" title={tasksFilePath}>
-                  执行清单 · {tasksFilePath.split('/').pop()}
+                <span className="ai-subh" title={progressFilePath ?? latestPlan?.title}>
+                  {progressHeading}
                 </span>
-                <button
-                  type="button"
-                  className="ai-act"
-                  onClick={() => onOpenFile(tasksFilePath)}
-                >
-                  打开
-                </button>
+                {progressFilePath !== undefined && onOpenFile !== undefined ? (
+                  <button
+                    type="button"
+                    className="ai-act"
+                    onClick={() => onOpenFile(progressFilePath)}
+                  >
+                    打开
+                  </button>
+                ) : null}
+                {progressSource === 'inferred' &&
+                latestPlan !== undefined &&
+                latestPlan.toolId.length > 0 &&
+                onFocusTool !== undefined ? (
+                  <button
+                    type="button"
+                    className="ai-act"
+                    onClick={() => onFocusTool(latestPlan.toolId)}
+                  >
+                    定位
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            {activeStep !== undefined ? (
+              <div className="ai-banner running" title={activeStep.text}>
+                <span className="lbl">
+                  当前第 {activeStepIndex + 1}/{todoItems.length} 步 · {activeStep.text}
+                </span>
               </div>
             ) : null}
             <div className="ai-pbar" aria-hidden="true">

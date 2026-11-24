@@ -29,6 +29,8 @@ import { buildPlanEnv } from '../host/planWatcher.js'
 import { collectSecretValues } from './shared/redactor.js'
 import { OpencodeEventRouter } from './opencode/events.js'
 import {
+  OPENCODE_LEGACY_PLACEHOLDER_TITLE,
+  buildOpencodeCreateSessionBody,
   buildOpencodeModelRef,
   buildOpencodePromptBody,
   buildOpencodeSpawnEnv,
@@ -36,8 +38,10 @@ import {
   delay,
   findFreePort,
   isRecord,
+  lookupOpencodeModelLimit,
   modelRefOf,
-  numberField,
+  normalizeOpencodeSessionTitle,
+  parseOpencodeModelLimits,
   previewOf,
   stringField,
   syncOpencodeSubscriptionAuth,
@@ -117,6 +121,9 @@ class OpencodeEngineAdapter implements EngineAdapter {
   /** 运行中切换的模式：下一条消息发出前再应用。 */
   private pendingAgent: string | null = null
   private lastModelSignature: string | null = null
+  private lastEmittedTitle: string | null = null
+  /** 历史会话曾硬编码传入 title: 'starhive'，会抑制 OpenCode 自动命名。 */
+  private legacyPlaceholderTitle = false
   private catalogTimer: NodeJS.Timeout | null = null
   private catalogBusy = false
   private catalogDirty = false
@@ -177,7 +184,8 @@ class OpencodeEngineAdapter implements EngineAdapter {
         this.currentAgent = agent
       },
       noteCurrentModel: (model, shouldEmit) => this.noteCurrentModel(model, shouldEmit),
-      modelLimitFor: model => this.modelLimitFor(model),
+      noteSessionTitle: title => this.noteSessionTitle(title),
+      modelLimitFor: model => lookupOpencodeModelLimit(this.modelLimits, model),
       scheduleCatalogRefresh: () => this.scheduleCatalogRefresh(),
       loadModelLimits: () => this.loadModelLimits(),
       emit,
@@ -192,6 +200,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
       finishTurn: state => this.finishTurn(state),
       failNetwork: message => this.failNetwork(message),
       onEvent: raw => this.eventRouter.handleEvent(raw),
+      noteSessionTitle: title => this.noteSessionTitle(title),
       getActiveBackgroundChildIds: () => this.eventRouter.activeBackgroundSubagentChildIds(),
       reconcileBackgroundChild: (childSessionId, state, lastText) =>
         this.eventRouter.reconcileBackgroundChild(childSessionId, state, lastText),
@@ -764,22 +773,12 @@ class OpencodeEngineAdapter implements EngineAdapter {
   }
 
   private async createSession(): Promise<string> {
-    const runtime = this.runtime as EngineRuntime
-    const initialModel =
-      runtime.model !== undefined ? buildOpencodeModelRef(runtime.model, undefined, runtime) : null
-    const response = await this.http.request('POST', '/api/session', {
-      title: 'starhive',
-      location: { directory: this.cwd },
-      agent: this.resolveAgentForMode(this.mode),
-      ...(initialModel !== null
-        ? {
-            model: {
-              id: initialModel.id,
-              ...(initialModel.providerID !== undefined ? { providerID: initialModel.providerID } : {}),
-            },
-          }
-        : {}),
-    })
+    const body = buildOpencodeCreateSessionBody(
+      this.cwd,
+      this.resolveAgentForMode(this.mode),
+      this.runtime as EngineRuntime,
+    )
+    const response = await this.http.request('POST', '/api/session', body)
     if (response.status === 401 || response.status === 403) {
       throw new OpencodeStartError('auth', `OpenCode 鉴权失败（HTTP ${response.status}）`)
     }
@@ -807,30 +806,10 @@ class OpencodeEngineAdapter implements EngineAdapter {
   }
 
   private async loadModelLimits(): Promise<void> {
-    const raw = await this.http.getJson('/api/model')
-    const list = dataArrayOf(raw)
-    if (list.length === 0) return
+    const parsed = parseOpencodeModelLimits(await this.http.getJson('/api/model'))
+    if (parsed.size === 0) return
     this.modelLimits.clear()
-    for (const item of list) {
-      if (!isRecord(item)) continue
-      const id = stringField(item.id)
-      if (id === undefined) continue
-      const providerID = stringField(item.providerID)
-      const limit = isRecord(item.limit) ? numberField(item.limit.context) : undefined
-      if (limit === undefined || limit <= 0) continue
-      const context = Math.trunc(limit)
-      this.modelLimits.set(id, context)
-      if (providerID !== undefined) this.modelLimits.set(`${providerID}/${id}`, context)
-    }
-  }
-
-  private modelLimitFor(model: OpencodeModelRef | null): number | undefined {
-    if (model === null) return undefined
-    if (model.providerID !== undefined) {
-      const byProvider = this.modelLimits.get(`${model.providerID}/${model.id}`)
-      if (byProvider !== undefined) return byProvider
-    }
-    return this.modelLimits.get(model.id)
+    for (const [key, value] of parsed) this.modelLimits.set(key, value)
   }
 
   /** 记录当前模型；签名变化时发 model_changed（未确定模型时什么也不发）。 */
@@ -846,6 +825,23 @@ class OpencodeEngineAdapter implements EngineAdapter {
     })
   }
 
+  /** 记录并去重推送引擎生成的会话标题。 */
+  private noteSessionTitle(title: string): void {
+    this.legacyPlaceholderTitle = false
+    if (title === this.lastEmittedTitle) return
+    this.lastEmittedTitle = title
+    this.queue.push({ type: 'title', title })
+  }
+
+  /** 主动请求 OpenCode 补生成会话标题（用于历史遗留 `'starhive'` 占位标题会话）。 */
+  private triggerTitleGeneration(): void {
+    const sessionId = this.sessionId
+    if (sessionId === null || this.closing || this.childExited) return
+    void this.http
+      .request('PATCH', `/api/session/${encodeURIComponent(sessionId)}`, { title: '' })
+      .catch(() => undefined)
+  }
+
   private async refreshSessionState(): Promise<void> {
     if (this.sessionId === null) return
     const raw = await this.http.getJson(`/api/session/${encodeURIComponent(this.sessionId)}`)
@@ -858,6 +854,14 @@ class OpencodeEngineAdapter implements EngineAdapter {
     }
     const agent = info !== null ? stringField(info.agent) : undefined
     if (agent !== undefined) this.currentAgent = agent
+    const rawTitle = info !== null ? stringField(info.title) : undefined
+    const title = normalizeOpencodeSessionTitle(rawTitle)
+    if (title !== undefined) {
+      this.noteSessionTitle(title)
+    } else if (rawTitle === OPENCODE_LEGACY_PLACEHOLDER_TITLE) {
+      this.legacyPlaceholderTitle = true
+      this.triggerTitleGeneration()
+    }
   }
 
   private scheduleCatalogRefresh(): void {
@@ -922,6 +926,10 @@ class OpencodeEngineAdapter implements EngineAdapter {
       ...(reason !== undefined ? { reason } : {}),
     })
     this.eventRouter.resetTurnToolState()
+    if (state === 'completed' && this.legacyPlaceholderTitle) {
+      this.legacyPlaceholderTitle = false
+      this.triggerTitleGeneration()
+    }
   }
 
   private failActiveTurn(

@@ -82,6 +82,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         unoperable: false,
         stopping: false,
         runtime: null,
+        runtimeSending: null,
         starting: null,
         pendingOps: new Map(),
         opCounter: 0,
@@ -319,21 +320,47 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     }
   }
 
+  function isDeferredMissingSecret(result: ChatRuntime['runtime']): boolean {
+    return (
+      result !== null &&
+      'unavailable' in result &&
+      result.unavailable.reason === 'missing-secret' &&
+      options.runtimeProvider.isPendingInitialSync?.() === true
+    )
+  }
+
   async function sendRuntime(runtime: ChatRuntime): Promise<void> {
-    if (runtime.runtime === null) {
-      const meta = await readChatMeta(root, runtime.chatId)
-      if (meta === null) return
-      runtime.runtime = await resolveRuntimeFor(meta)
-      await bindRuntimeMeta(meta, runtime.runtime).catch(error => {
-        logger.warn(`failed to bind runtime meta: ${(error as Error).message}`)
-      })
+    if (runtime.runtimeSending !== null) {
+      await runtime.runtimeSending
+      return
     }
-    const result = runtime.runtime
-    if (result === null) return
-    if ('unavailable' in result) {
-      sendHostMessage(runtime, { t: 'runtime_unavailable', unavailable: result.unavailable })
-    } else {
-      sendHostMessage(runtime, { t: 'runtime', runtime: result })
+    const run = (async () => {
+      if (runtime.runtime === null || 'unavailable' in runtime.runtime) {
+        const meta = await readChatMeta(root, runtime.chatId)
+        if (meta === null) return
+        const resolved = await resolveRuntimeFor(meta)
+        if (isDeferredMissingSecret(resolved)) {
+          runtime.runtime = null
+          return
+        }
+        await bindRuntimeMeta(meta, resolved).catch(error => {
+          logger.warn(`failed to bind runtime meta: ${(error as Error).message}`)
+        })
+        runtime.runtime = resolved
+      }
+      const result = runtime.runtime
+      if (result === null) return
+      if ('unavailable' in result) {
+        sendHostMessage(runtime, { t: 'runtime_unavailable', unavailable: result.unavailable })
+      } else {
+        sendHostMessage(runtime, { t: 'runtime', runtime: result })
+      }
+    })()
+    runtime.runtimeSending = run
+    try {
+      await run
+    } finally {
+      if (runtime.runtimeSending === run) runtime.runtimeSending = null
     }
   }
 
@@ -466,6 +493,11 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         return
       }
       onHostEvent(runtime, seq, parsed.data)
+      return
+    }
+    if (value.t === 'meta_changed') {
+      listSummaryCache.delete(runtime.chatId)
+      options.sink.onChatsChanged?.()
       return
     }
     if (value.t === 'res') {
@@ -644,7 +676,14 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     const meta = await requireMeta(chatId)
     if (meta.closedAt !== undefined) throw new ChatOpError('BAD_REQUEST', '对话已关闭')
     const runtime = runtimeFor(chatId)
-    if (runtime.connected) return meta
+    if (runtime.connected) {
+      if (runtime.runtimeSending !== null) {
+        await runtime.runtimeSending
+      } else if (runtime.runtime === null || 'unavailable' in runtime.runtime) {
+        await sendRuntime(runtime)
+      }
+      return meta
+    }
     if (runtime.starting !== null) {
       await runtime.starting
       return meta
@@ -654,7 +693,10 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       if (runtime.unoperable) {
         throw new ChatOpError('SERVICE_UNAVAILABLE', '对话服务不可操作')
       }
-      if (runtime.runtime === null) runtime.runtime = await resolveRuntimeFor(meta)
+      if (runtime.runtime === null || 'unavailable' in runtime.runtime) {
+        const resolved = await resolveRuntimeFor(meta)
+        runtime.runtime = isDeferredMissingSecret(resolved) ? null : resolved
+      }
       await bindRuntimeMeta(meta, runtime.runtime).catch(error => {
         logger.warn(`failed to bind runtime meta: ${(error as Error).message}`)
       })
@@ -680,7 +722,8 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       runtime.stopping ||
       !runtime.connected ||
       runtime.hostVersion === brokerVersion ||
-      runtime.recycleAttempted
+      runtime.recycleAttempted ||
+      options.runtimeProvider.isPendingInitialSync?.() === true
     ) {
       return
     }
@@ -826,7 +869,27 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     }
   }
 
-  return { start, stop, dispatch }
+  function onAgentConfigApplied(): void {
+    if (stopping) return
+    for (const runtime of runtimes.values()) {
+      if (!runtime.connected || runtime.stopping) continue
+      if (runtime.runtime === null || 'unavailable' in runtime.runtime) {
+        runtime.runtime = null
+        void sendRuntime(runtime).catch(error => {
+          logger.warn(`failed to refresh runtime after config apply: ${(error as Error).message}`)
+        })
+      }
+      if (
+        brokerVersion !== undefined &&
+        runtime.hostVersion !== brokerVersion &&
+        !runtime.recycleAttempted
+      ) {
+        void recycleIfStale(runtime)
+      }
+    }
+  }
+
+  return { start, stop, dispatch, onAgentConfigApplied }
 }
 
 export { agentHostSessionName }
