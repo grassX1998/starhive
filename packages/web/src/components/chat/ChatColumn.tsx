@@ -116,11 +116,18 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     const syncActiveRef = useRef<{ chatId: string; startedAtVersion: number } | null>(null)
     const onPatchRef = useRef(props.onPatch)
     onPatchRef.current = props.onPatch
+    const onNoticeRef = useRef(props.onNotice)
+    onNoticeRef.current = props.onNotice
     const sessionRef = useRef<ChatSessionHandle>(null)
 
     const chatCapable = deviceCapAvailable(props.device, 'chat')
     const online = props.device?.status === 'online'
     const ready = props.connectionOpen && online && chatCapable
+    const prevDeviceStatusRef = useRef<DeviceSummary['status'] | undefined>(props.device?.status)
+
+    useEffect(() => {
+      prevDeviceStatusRef.current = props.device?.status
+    }, [props.device?.status])
 
     const belongsToProject = useCallback(
       (chat: ChatSummary): boolean => {
@@ -155,9 +162,9 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       } catch {
         if (listGen.current !== gen) return
         setLoaded(true)
-        props.onNotice(CHAT_UI.listFailed)
+        onNoticeRef.current(CHAT_UI.listFailed)
       }
-    }, [belongsToProject, props.connection, props.deviceId, props.onNotice, ready])
+    }, [belongsToProject, props.connection, props.deviceId, ready])
 
     useEffect(() => {
       if (!ready) {
@@ -174,12 +181,15 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         if (event.type === 'chats-changed' && event.deviceId === props.deviceId) {
           void refreshList()
         }
-        if (
-          event.type === 'device' &&
-          event.device.deviceId === props.deviceId &&
-          event.device.status === 'online'
-        ) {
-          void refreshList()
+        if (event.type === 'device' && event.device.deviceId === props.deviceId) {
+          const prev = prevDeviceStatusRef.current
+          prevDeviceStatusRef.current = event.device.status
+          if (prev !== 'online' && event.device.status === 'online') {
+            void refreshList()
+          }
+        }
+        if (event.type === 'device-removed' && event.deviceId === props.deviceId) {
+          prevDeviceStatusRef.current = undefined
         }
       })
     }, [props.connection, props.deviceId, refreshList])

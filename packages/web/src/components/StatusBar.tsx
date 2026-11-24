@@ -1,7 +1,7 @@
 import type { DeviceSummary } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
-import { shortRemotePath } from './project/LooseSessionView'
+import { shortRemotePath } from './project/shortRemotePath'
 import type { ConnectionPhase } from '../copy'
 import { Icon } from '../icons'
 

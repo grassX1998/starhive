@@ -134,7 +134,11 @@ export class BrokerWsTransport {
           Authorization: `Bearer ${this.options.credentials.deviceId}.${this.options.credentials.deviceSecret}`,
           ...(requested.length > 0 ? { [FEATURE_HEADER]: formatFeatureHeader(requested) } : {}),
         },
-        perMessageDeflate: false,
+        perMessageDeflate: {
+          threshold: 1024,
+          clientNoContextTakeover: true,
+          serverNoContextTakeover: true,
+        },
         maxPayload: MAX_TEXT_FRAME_BYTES,
         ...(url.startsWith('wss:')
           ? {

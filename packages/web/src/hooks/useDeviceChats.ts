@@ -49,6 +49,19 @@ export function useDeviceChats(options: {
   const timersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
   const devicesRef = useRef(devices)
   devicesRef.current = devices
+  const prevDeviceStatusRef = useRef<Map<string, DeviceSummary['status']>>(new Map())
+
+  useEffect(() => {
+    const map = prevDeviceStatusRef.current
+    const activeIds = new Set<string>()
+    for (const device of devices) {
+      activeIds.add(device.deviceId)
+      map.set(device.deviceId, device.status)
+    }
+    for (const id of map.keys()) {
+      if (!activeIds.has(id)) map.delete(id)
+    }
+  }, [devices])
 
   const fetchDeviceChats = useCallback(
     async (deviceId: string): Promise<void> => {
@@ -116,8 +129,18 @@ export function useDeviceChats(options: {
         scheduleFetch(event.deviceId)
         return
       }
-      if (event.type === 'device' && event.device.status === 'online') {
-        scheduleFetch(event.device.deviceId)
+      if (event.type === 'device') {
+        const prev =
+          prevDeviceStatusRef.current.get(event.device.deviceId) ??
+          devicesRef.current.find(device => device.deviceId === event.device.deviceId)?.status
+        prevDeviceStatusRef.current.set(event.device.deviceId, event.device.status)
+        if (prev !== 'online' && event.device.status === 'online') {
+          scheduleFetch(event.device.deviceId)
+        }
+        return
+      }
+      if (event.type === 'device-removed') {
+        prevDeviceStatusRef.current.delete(event.deviceId)
         return
       }
       if (event.type === 'chat-subscribed') {

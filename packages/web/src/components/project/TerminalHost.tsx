@@ -1,8 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import type { TerminalTab } from '../../state/appState'
-import { TerminalView } from '../TerminalView'
+
+const TerminalView = lazy(() =>
+  import('../TerminalView').then(module => ({ default: module.TerminalView })),
+)
 
 /**
  * 终端宿主：把「是否显示」与「请求聚焦」拆成两个输入，并负责在视图挂载前登记终端。
@@ -47,5 +50,9 @@ export function TerminalHost({
   }, [connection, tab.key, tab.deviceId, tab.session])
 
   if (!visible || registeredKey !== tab.key) return null
-  return <TerminalView tab={tab} active connection={connection} focusRequest={focusRequest} />
+  return (
+    <Suspense fallback={null}>
+      <TerminalView tab={tab} active connection={connection} focusRequest={focusRequest} />
+    </Suspense>
+  )
 }

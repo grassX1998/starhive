@@ -139,6 +139,20 @@ function RemoteMarkdownImage({
   )
 }
 
+const BLOCK_MATH_RE = /\$\$[\s\S]+?\$\$/
+const INLINE_MATH_RE = /(?:^|[^\\$])\$(?!\s)(?:[^$\n\\]|\\.)+?(?<!\s)\$(?![\d$])/
+
+/** 检查是否存在真实的 LaTeX 数学语法；跳过围栏代码块、行内代码与 `$PATH`/`$10` 类文本。 */
+export function hasMathSyntax(text: string): boolean {
+  if (!text.includes('$')) return false
+  const stripped = text
+    .replace(/```[\s\S]*?```/g, '')
+    .replace(/~~~[\s\S]*?~~~/g, '')
+    .replace(/`[^`\n]+`/g, '')
+  if (!stripped.includes('$')) return false
+  return BLOCK_MATH_RE.test(stripped) || INLINE_MATH_RE.test(stripped)
+}
+
 /**
  * 对话与编辑器 Markdown 渲染：启用 GFM 表格/任务列表与行内/块级数学，**不渲染原始 HTML**。
  * - `file://` 本地文件链接（以及提供了 `baseDir` 时的相对文件链接）交给 `onOpenFile` 在右侧编辑器打开；
@@ -156,7 +170,7 @@ export const MarkdownView = memo(function MarkdownView({
   loadImage?: (path: string, mimeType: string) => Promise<string>
 }): ReactNode {
   const [math, setMath] = useState<MathModules | null>(null)
-  const needsMath = text.includes('$')
+  const needsMath = hasMathSyntax(text)
   const onOpenFileRef = useRef(onOpenFile)
   onOpenFileRef.current = onOpenFile
   const loadImageRef = useRef(loadImage)

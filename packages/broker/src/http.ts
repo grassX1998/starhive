@@ -1,6 +1,7 @@
+import { writeFile } from 'node:fs/promises'
 import { request as httpRequest, type IncomingHttpHeaders, type OutgoingHttpHeaders } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { writeFile } from 'node:fs/promises'
+import { createBrotliDecompress, createGunzip, createInflate, type BrotliDecompress, type Gunzip, type Inflate } from 'node:zlib'
 
 export interface GatewayHttpOptions {
   method?: string
@@ -9,7 +10,7 @@ export interface GatewayHttpOptions {
   /** 钉扎的 gateway CA PEM；https 请求始终 rejectUnauthorized: true。 */
   ca?: string
   timeoutMs?: number
-  /** 响应体上限，超过即以错误结束请求。 */
+  /** 响应体上限（解压后），超过即以错误结束请求。 */
   maxBytes?: number
 }
 
@@ -21,8 +22,23 @@ export interface GatewayHttpResponse {
 
 const DEFAULT_TIMEOUT_MS = 15_000
 
+function hasHeaderCaseInsensitive(headers: OutgoingHttpHeaders | undefined, name: string): boolean {
+  if (headers === undefined) return false
+  const lower = name.toLowerCase()
+  return Object.keys(headers).some(key => key.toLowerCase() === lower)
+}
+
+function createDecoder(encoding: string | undefined): BrotliDecompress | Gunzip | Inflate | null {
+  if (encoding === undefined) return null
+  const primary = encoding.split(',')[0]?.trim().toLowerCase()
+  if (primary === 'br') return createBrotliDecompress()
+  if (primary === 'gzip' || primary === 'x-gzip') return createGunzip()
+  if (primary === 'deflate') return createInflate()
+  return null
+}
+
 /**
- * 极简 HTTP(S) 请求：只做 broker 需要的 GET/POST，支持按请求传入 CA。
+ * 极简 HTTP(S) 请求：只做 broker 需要的 GET/POST，支持按请求传入 CA 与 br/gzip 响应解压。
  *
  * Node 内建 fetch 不能逐请求指定 CA（需要 undici Agent），因此这里直接用
  * node:http / node:https，保证所有 gateway 请求都能走 `state/gateway-ca.pem`
@@ -46,6 +62,10 @@ export function gatewayRequest(
   const requestFn = secure ? httpsRequest : httpRequest
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const maxBytes = options.maxBytes
+  const headers: OutgoingHttpHeaders = { ...(options.headers ?? {}) }
+  if (!hasHeaderCaseInsensitive(headers, 'accept-encoding')) {
+    headers['accept-encoding'] = 'br, gzip'
+  }
 
   return new Promise<GatewayHttpResponse>((resolve, reject) => {
     let settled = false
@@ -59,7 +79,7 @@ export function gatewayRequest(
       parsed,
       {
         method: options.method ?? 'GET',
-        ...(options.headers !== undefined ? { headers: options.headers } : {}),
+        headers,
         ...(secure
           ? {
               rejectUnauthorized: true,
@@ -77,18 +97,64 @@ export function gatewayRequest(
           return
         }
 
+        const decoder = createDecoder(
+          typeof response.headers['content-encoding'] === 'string'
+            ? response.headers['content-encoding']
+            : undefined,
+        )
         const chunks: Buffer[] = []
         let total = 0
+
+        if (decoder === null) {
+          response.on('data', (chunk: Buffer) => {
+            if (settled) return
+            total += chunk.byteLength
+            if (maxBytes !== undefined && total > maxBytes) {
+              response.destroy(new Error(`response too large: > ${maxBytes} bytes`))
+              return
+            }
+            chunks.push(chunk)
+          })
+          response.on('end', () => {
+            if (settled) return
+            settled = true
+            resolve({
+              status: response.statusCode ?? 0,
+              headers: response.headers,
+              body: Buffer.concat(chunks),
+            })
+          })
+          response.on('error', (error: Error) => fail(error))
+          return
+        }
+
+        // 流式解压并同时限制压缩输入与解压后输出，防止解压炸弹。
+        let compressedTotal = 0
+        const compressedLimit = maxBytes !== undefined ? maxBytes * 2 + 65_536 : undefined
         response.on('data', (chunk: Buffer) => {
+          compressedTotal += chunk.byteLength
+          if (compressedLimit !== undefined && compressedTotal > compressedLimit) {
+            const err = new Error(`compressed response too large: > ${compressedLimit} bytes`)
+            response.destroy(err)
+            decoder.destroy(err)
+          }
+        })
+        response.on('error', (error: Error) => {
+          decoder.destroy()
+          fail(error)
+        })
+        decoder.on('data', (chunk: Buffer) => {
           if (settled) return
           total += chunk.byteLength
           if (maxBytes !== undefined && total > maxBytes) {
-            response.destroy(new Error(`response too large: > ${maxBytes} bytes`))
+            const err = new Error(`response too large: > ${maxBytes} bytes`)
+            decoder.destroy(err)
+            response.destroy(err)
             return
           }
           chunks.push(chunk)
         })
-        response.on('end', () => {
+        decoder.on('end', () => {
           if (settled) return
           settled = true
           resolve({
@@ -97,7 +163,11 @@ export function gatewayRequest(
             body: Buffer.concat(chunks),
           })
         })
-        response.on('error', (error: Error) => fail(error))
+        decoder.on('error', (error: Error) => {
+          response.destroy()
+          fail(error)
+        })
+        response.pipe(decoder)
       },
     )
 
@@ -128,7 +198,11 @@ export async function downloadToFile(
   dest: string,
   options: DownloadOptions = {},
 ): Promise<void> {
-  const response = await gatewayRequest(url, options)
+  const headers: OutgoingHttpHeaders = { ...(options.headers ?? {}) }
+  if (!hasHeaderCaseInsensitive(headers, 'accept-encoding')) {
+    headers['accept-encoding'] = 'identity'
+  }
+  const response = await gatewayRequest(url, { ...options, headers })
   if (response.status < 200 || response.status > 299) {
     throw new Error(`GET ${url} returned HTTP ${response.status}`)
   }

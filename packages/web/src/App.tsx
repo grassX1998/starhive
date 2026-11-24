@@ -1,12 +1,15 @@
 import type { ChatEngine, ChatSummary, DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 
 import { ApiClient } from './api/client'
 import type { AgentSection } from './components/agent/agentModel'
 import { ChatArchiveConfirmModal } from './components/chat/ChatColumnViews'
 import { engineState, modesForEngine, writeLastEngine } from './components/chat/chatCache'
-import { CommandPalette } from './components/CommandPalette'
 import { ContextMenu, type MenuState } from './components/ContextMenu'
+
+const CommandPalette = lazy(() =>
+  import('./components/CommandPalette').then(module => ({ default: module.CommandPalette })),
+)
 import type { EditorGuard } from './components/editor/EditorWorkspace'
 import { Login } from './components/Login'
 import type { ProjectWorkspaceHandle } from './components/project/ProjectWorkspace'
@@ -728,27 +731,29 @@ export function App(props: AppProps): ReactNode {
       <ContextMenu menu={menu} onClose={clearMenu} />
 
       {state.paletteOpen ? (
-        <CommandPalette
-          devices={ws.devices}
-          sessions={sessionsMap}
-          projects={ws.projects}
-          connection={connectionPhase}
-          activeDeviceId={activeDeviceId}
-          onClose={() => dispatch({ type: 'palette', open: false })}
-          onActivateProject={activateProject}
-          onOpenSession={ops.openSessionAnywhere}
-          onQuickCreate={ops.quickCreate}
-          onOpenFolder={deviceId => openFolderDialog(deviceId)}
-          onRunPanel={togglePanel}
-          onAddDevice={openAddDevice}
-          onSettings={openSettings}
-          onAgentConfig={openAgentConfig}
-          onToggleSidebar={() => dispatch({ type: 'sidebar', visible: !state.sidebar })}
-          onLogout={logout}
-          onDeviceInfo={deviceId =>
-            dispatch({ type: 'modal', modal: { type: 'device-info', deviceId } })
-          }
-        />
+        <Suspense fallback={null}>
+          <CommandPalette
+            devices={ws.devices}
+            sessions={sessionsMap}
+            projects={ws.projects}
+            connection={connectionPhase}
+            activeDeviceId={activeDeviceId}
+            onClose={() => dispatch({ type: 'palette', open: false })}
+            onActivateProject={activateProject}
+            onOpenSession={ops.openSessionAnywhere}
+            onQuickCreate={ops.quickCreate}
+            onOpenFolder={deviceId => openFolderDialog(deviceId)}
+            onRunPanel={togglePanel}
+            onAddDevice={openAddDevice}
+            onSettings={openSettings}
+            onAgentConfig={openAgentConfig}
+            onToggleSidebar={() => dispatch({ type: 'sidebar', visible: !state.sidebar })}
+            onLogout={logout}
+            onDeviceInfo={deviceId =>
+              dispatch({ type: 'modal', modal: { type: 'device-info', deviceId } })
+            }
+          />
+        </Suspense>
       ) : null}
 
       <AppModals

@@ -43,6 +43,8 @@ import {
 
 export type { UiHubDeps } from './ui/types.js'
 
+const DEFAULT_UI_PING_INTERVAL_MS = 25_000
+
 /**
  * 浏览器实时通道。
  *
@@ -54,6 +56,7 @@ export class UiHub {
   private readonly connections = new Set<UiConnection>()
   private readonly terminals: UiTerminalManager
   private readonly subscriptions: UiSubscriptionManager
+  private pingTimer: NodeJS.Timeout | null = null
   private closing = false
 
   constructor(deps: UiHubDeps) {
@@ -71,12 +74,18 @@ export class UiHub {
       withClientProto: (conn, deviceId, op, body) => this.withClientProto(conn, deviceId, op, body),
       sendEvent: (conn, op, body) => this.sendEvent(conn, op, body),
     })
+    const pingIntervalMs = deps.pingIntervalMs ?? DEFAULT_UI_PING_INTERVAL_MS
+    if (pingIntervalMs > 0) {
+      this.pingTimer = setInterval(() => this.heartbeatConnections(), pingIntervalMs)
+      this.pingTimer.unref()
+    }
   }
 
   attach(ws: WebSocket, features: readonly string[] = []): void {
     const conn: UiConnection = {
       ws,
       closed: false,
+      alive: true,
       subscribedAll: true,
       features: new Set(features),
       devices: new Set(),
@@ -88,8 +97,12 @@ export class UiHub {
     }
     this.connections.add(conn)
 
+    ws.on('pong', () => {
+      conn.alive = true
+    })
     ws.on('message', (data, isBinary) => {
       if (conn.closed) return
+      conn.alive = true
       if (isBinary) this.terminals.handleBinary(conn, rawDataToBytes(data))
       else this.handleText(conn, data.toString())
     })
@@ -97,6 +110,29 @@ export class UiHub {
     ws.on('error', error => {
       this.deps.logger.warn(`ui ws error: ${String(error)}`)
     })
+  }
+
+  private heartbeatConnections(): void {
+    if (this.closing) return
+    for (const conn of [...this.connections]) {
+      if (conn.closed || conn.ws.readyState !== WS_OPEN) continue
+      if (!conn.alive) {
+        this.deps.logger.warn('terminating unresponsive ui ws connection')
+        try {
+          conn.ws.terminate()
+        } catch {
+          // 连接可能正在关闭
+        }
+        this.dropConnection(conn)
+        continue
+      }
+      conn.alive = false
+      try {
+        conn.ws.ping()
+      } catch {
+        // 发送 ping 失败由下一周期或 close 事件处理
+      }
+    }
   }
 
   deviceStatus(device: DeviceSummary): void {
@@ -249,6 +285,10 @@ export class UiHub {
 
   close(): void {
     this.closing = true
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer)
+      this.pingTimer = null
+    }
     for (const conn of this.connections) {
       conn.closed = true
       try {

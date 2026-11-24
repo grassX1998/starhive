@@ -61,12 +61,22 @@ export const chatReasoningDeltaEventSchema = z
   })
   .strict()
 
-/** chat.v3：一个思考块结束；durationMs 用于展示耗时。 */
+/** chat.lazy.v1：思考块开始占位信号；正文在结束时存为 blob，展开时按需拉取。 */
+export const chatReasoningStartEventSchema = z
+  .object({
+    type: z.literal('reasoning_start'),
+    blockId: opaqueIdSchema,
+  })
+  .strict()
+
+/** chat.v3：一个思考块结束；durationMs 用于展示耗时；textRef 供展开时按需拉取完整思考正文。 */
 export const chatReasoningEndEventSchema = z
   .object({
     type: z.literal('reasoning_end'),
     blockId: opaqueIdSchema,
     durationMs: z.number().int().nonnegative(),
+    /** chat.lazy.v1：思考正文 blob 引用；省略 inline delta 逐字上行/回放开销。 */
+    textRef: chatBlobRefSchema.optional(),
   })
   .strict()
 
@@ -90,6 +100,8 @@ export const chatToolCallEventSchema = z
     /** chat.v3：按 kind 的有界结构（V8）。 */
     detail: chatToolDetailSchema.optional(),
     durationMs: z.number().int().nonnegative().optional(),
+    /** chat.lazy.v1：完整入参以 blob 引用，避免 edit/长入参随事件流全量下发。 */
+    inputRef: chatBlobRefSchema.optional(),
     /** chat.v3：完整输出以 blob 引用，避免撑爆帧。 */
     outputRef: chatBlobRefSchema.optional(),
   })
@@ -111,8 +123,10 @@ export const chatFileDiffEventSchema = z
     path: filePathSchema,
     added: z.number().int().nonnegative(),
     removed: z.number().int().nonnegative(),
-    /** 精简 patch；过大时省略，Web/Monaco 按 path 走 git.diffBase 取全文。 */
+    /** 精简 patch；过大时省略，Web/Monaco 按 path 走 git.diffBase 或 patchRef 取全文。 */
     patch: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+    /** chat.lazy.v1：完整 patch 存为 blob；前端展开折叠时经 chat.blobGet 按需加载。 */
+    patchRef: chatBlobRefSchema.optional(),
   })
   .strict()
 
@@ -571,6 +585,7 @@ export const chatEventSchemaV2 = z
 /** chat.v3 独有事件（判别值与 v2 不重叠，可单独判别）。 */
 export const chatEventSchemaV3 = z
   .discriminatedUnion('type', [
+    chatReasoningStartEventSchema,
     chatReasoningEndEventSchema,
     chatToolOutputEventSchema,
     chatApprovalRequestEventV3ObjectSchema,
@@ -724,6 +739,7 @@ function projectChatEventToV2(seq: number, event: ChatStreamEvent): ChatStreamEv
         childRef: _childRef,
         detail: _detail,
         durationMs: _durationMs,
+        inputRef: _inputRef,
         outputRef: _outputRef,
         ...rest
       } = event
@@ -731,6 +747,11 @@ function projectChatEventToV2(seq: number, event: ChatStreamEvent): ChatStreamEv
     }
     case 'reasoning_delta': {
       const { blockId: _blockId, ...rest } = event
+      return rest
+    }
+    case 'file_diff': {
+      if (event.patchRef === undefined) return event
+      const { patchRef: _patchRef, ...rest } = event
       return rest
     }
     case 'approval_req':
@@ -746,13 +767,13 @@ function projectChatEventToV2(seq: number, event: ChatStreamEvent): ChatStreamEv
     case 'snapshot':
       return projectSnapshotToV2(event)
     case 'text_delta':
-    case 'file_diff':
     case 'turn_state':
     case 'mode_changed':
     case 'gap':
     case 'error':
       return event
-    // chat.v3 新增事件：v2 端不认识，逐个投影为 gap。
+    // chat.v3 / chat.lazy.v1 新增事件：v2 端不认识，逐个投影为 gap。
+    case 'reasoning_start':
     case 'reasoning_end':
     case 'tool_output':
     case 'question_req':
@@ -767,6 +788,46 @@ function projectChatEventToV2(seq: number, event: ChatStreamEvent): ChatStreamEv
     case 'notice':
     case 'model_changed':
       return unsupportedEventGap(seq)
+  }
+}
+
+/**
+ * 未协商 `chat.lazy.v1`（但已协商 `chat.v3`）的对端投影：
+ * 去掉 `reasoning_end.textRef`、`file_diff.patchRef`、`tool_call.inputRef`，
+ * `reasoning_start` 转为同 seq 的 `gap{reason:'unsupported_event'}`。
+ */
+export function projectChatEventWithoutLazy(seq: number, event: ChatStreamEvent): ChatStreamEvent {
+  switch (event.type) {
+    case 'reasoning_start':
+      return unsupportedEventGap(seq)
+    case 'reasoning_end': {
+      if (event.textRef === undefined) return event
+      const { textRef: _textRef, ...rest } = event
+      return rest
+    }
+    case 'file_diff': {
+      if (event.patchRef === undefined) return event
+      const { patchRef: _patchRef, ...rest } = event
+      return rest
+    }
+    case 'tool_call': {
+      if (event.inputRef === undefined) return event
+      const { inputRef: _inputRef, ...rest } = event
+      return rest
+    }
+    default:
+      return event
+  }
+}
+
+/** 未协商 `chat.lazy.v1` 的帧级投影，保留 `seq` 与可选 `subscriptionId`。 */
+export function projectChatFrameWithoutLazy(frame: ChatFramePayload): ChatFramePayload {
+  const projected = projectChatEventWithoutLazy(frame.seq, frame.event)
+  if (projected === frame.event) return frame
+  return {
+    seq: frame.seq,
+    event: projected,
+    ...(frame.subscriptionId === undefined ? {} : { subscriptionId: frame.subscriptionId }),
   }
 }
 

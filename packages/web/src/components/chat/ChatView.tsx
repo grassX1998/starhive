@@ -12,7 +12,7 @@ import {
   type ChatModelState,
   type ChatSendV3Input,
 } from '@starhive/protocol'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CHAT_UI, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
@@ -30,7 +30,11 @@ import {
   type ChatUserItem,
 } from '../../state/chatStore'
 import { activeBackgroundTasks } from './BackgroundTasksBar'
-import { CatalogSheet, type CatalogSheetKind, type ChangesDiffData } from './CatalogSheet'
+import type { CatalogSheetKind, ChangesDiffData } from './CatalogSheet'
+
+const CatalogSheet = lazy(() =>
+  import('./CatalogSheet').then(module => ({ default: module.CatalogSheet })),
+)
 import { ChatComposer, type ComposerSendOptions } from './ChatComposer'
 import { ChatInteractionDock } from './ChatInteractionDock'
 import type { PendingChatImage } from './chatImages'
@@ -743,18 +747,20 @@ export function ChatView(props: ChatViewProps): ReactNode {
             }
           : {})}
       />
-      {props.catalog !== null && props.catalog !== undefined ? (
-        <CatalogSheet
-          kind={activeSheet}
-          catalog={props.catalog}
-          features={features}
-          {...(props.onMcpAction === undefined ? {} : { onMcpAction: props.onMcpAction })}
-          {...(props.changesScope === undefined ? {} : { changesScope: props.changesScope })}
-          {...(props.changesDiff === undefined ? {} : { changesDiff: props.changesDiff })}
-          {...(props.onChangesScope === undefined ? {} : { onChangesScope: props.onChangesScope })}
-          {...(props.onExport === undefined ? {} : { onExport: props.onExport })}
-          onClose={() => setSheet(null)}
-        />
+      {props.catalog !== null && props.catalog !== undefined && activeSheet !== null ? (
+        <Suspense fallback={null}>
+          <CatalogSheet
+            kind={activeSheet}
+            catalog={props.catalog}
+            features={features}
+            {...(props.onMcpAction === undefined ? {} : { onMcpAction: props.onMcpAction })}
+            {...(props.changesScope === undefined ? {} : { changesScope: props.changesScope })}
+            {...(props.changesDiff === undefined ? {} : { changesDiff: props.changesDiff })}
+            {...(props.onChangesScope === undefined ? {} : { onChangesScope: props.onChangesScope })}
+            {...(props.onExport === undefined ? {} : { onExport: props.onExport })}
+            onClose={() => setSheet(null)}
+          />
+        </Suspense>
       ) : null}
     </div>
   )

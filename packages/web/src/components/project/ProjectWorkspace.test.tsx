@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createRef } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -179,8 +179,8 @@ describe('ProjectWorkspace：布局与折叠', () => {
     expect(connection.resizeTerminal).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('tab', { name: '终端' }))
+    await waitFor(() => expect(connection.attachTerminal).toHaveBeenCalledWith(key))
     await flush()
-    expect(connection.attachTerminal).toHaveBeenCalledWith(key)
 
     fireEvent.click(screen.getByRole('tab', { name: '文件' }))
     await flush()
@@ -200,8 +200,8 @@ describe('ProjectWorkspace：布局与折叠', () => {
       }),
     })
     const { rerender } = render(<ProjectWorkspace {...props} active />)
+    await waitFor(() => expect(connection.attachTerminal).toHaveBeenCalledWith(key))
     await flush()
-    expect(connection.attachTerminal).toHaveBeenCalledWith(key)
 
     rerender(<ProjectWorkspace {...props} active={false} />)
     await flush()

@@ -788,4 +788,123 @@ describe('chat.v3 第三批上行转发与摘要投影', () => {
       await test.cleanup()
     }
   })
+
+  it('projects chat.lazy.v1 events and chat.history for non-lazy v3 UI connections', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const credentials = await enrollDevice(test.gateway, cookie)
+      const broker = await connectBroker(test.gateway, credentials, [
+        'chat.v2',
+        'chat.v3',
+        'chat.lazy.v1',
+      ])
+      const lazyUi = await connectUi(test.gateway, cookie, test.gateway.url, [
+        'chat.v2',
+        'chat.v3',
+        'chat.lazy.v1',
+      ])
+      const oldV3Ui = await connectUi(test.gateway, cookie, test.gateway.url, ['chat.v2', 'chat.v3'])
+      const blobRef = {
+        blobId: 'b-lazy-1',
+        bytes: 42,
+        sha256: 'b'.repeat(64),
+        mime: 'text/plain; charset=utf-8',
+      }
+      try {
+        await brokerHello(broker, { protocol: 2, caps: ['chat'] })
+        await subscribe(lazyUi, broker, 'lazy-sub', credentials.deviceId, 0)
+        await subscribe(oldV3Ui, broker, 'oldv3-sub', credentials.deviceId, 0)
+
+        broker.sendEvent('chat.event', {
+          chatId: CHAT_ID,
+          seq: 10,
+          event: { type: 'reasoning_start', blockId: 'rb-1' },
+        })
+        expect((await lazyUi.nextEvent('chat.event')).body.event).toEqual({
+          type: 'reasoning_start',
+          blockId: 'rb-1',
+        })
+        expect((await oldV3Ui.nextEvent('chat.event')).body.event).toEqual({
+          type: 'gap',
+          fromSeq: 10,
+          toSeq: 10,
+          reason: 'unsupported_event',
+        })
+
+        broker.sendEvent('chat.event', {
+          chatId: CHAT_ID,
+          seq: 11,
+          event: { type: 'reasoning_end', blockId: 'rb-1', durationMs: 900, textRef: blobRef },
+        })
+        expect((await lazyUi.nextEvent('chat.event')).body.event).toHaveProperty('textRef', blobRef)
+        const oldEnd = await oldV3Ui.nextEvent('chat.event')
+        expect(oldEnd.body.event).toEqual({ type: 'reasoning_end', blockId: 'rb-1', durationMs: 900 })
+        expect(oldEnd.body.event).not.toHaveProperty('textRef')
+
+        broker.sendEvent('chat.event', {
+          chatId: CHAT_ID,
+          seq: 12,
+          event: { type: 'file_diff', path: '/repo/a.ts', added: 1, removed: 0, patchRef: blobRef },
+        })
+        expect((await lazyUi.nextEvent('chat.event')).body.event).toHaveProperty('patchRef', blobRef)
+        const oldDiff = await oldV3Ui.nextEvent('chat.event')
+        expect(oldDiff.body.event).toEqual({
+          type: 'file_diff',
+          path: '/repo/a.ts',
+          added: 1,
+          removed: 0,
+        })
+        expect(oldDiff.body.event).not.toHaveProperty('patchRef')
+
+        // chat.history 响应同样按连接是否协商 chat.lazy.v1 做逐条目投影。
+        oldV3Ui.sendRequest('hist-old', 'chat.history', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          beforeSeq: 20,
+        })
+        const histReq = await broker.nextRequest('chat.history')
+        broker.sendResponse(histReq.id, {
+          events: [
+            { seq: 10, event: { type: 'reasoning_start', blockId: 'rb-1' } },
+            {
+              seq: 11,
+              event: {
+                type: 'tool_call',
+                id: 't1',
+                name: 'Edit',
+                status: 'succeeded',
+                summary: '编辑',
+                kind: 'edit',
+                inputRef: blobRef,
+              },
+            },
+          ],
+          hasMore: false,
+        })
+        const histRes = await oldV3Ui.nextResponse('hist-old')
+        expect(histRes.ok).toBe(true)
+        expect(histRes.body.events).toEqual([
+          { seq: 10, event: { type: 'gap', fromSeq: 10, toSeq: 10, reason: 'unsupported_event' } },
+          {
+            seq: 11,
+            event: {
+              type: 'tool_call',
+              id: 't1',
+              name: 'Edit',
+              status: 'succeeded',
+              summary: '编辑',
+              kind: 'edit',
+            },
+          },
+        ])
+      } finally {
+        broker.close()
+        lazyUi.close()
+        oldV3Ui.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
 })

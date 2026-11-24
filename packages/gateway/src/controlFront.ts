@@ -268,23 +268,33 @@ export function createControlFront(options: ControlFrontOptions): ControlFront {
     socket.on('error', closeBoth)
   }
 
-  const server = createHttpsServer({ key: options.keyPem, cert: options.certPem }, (req, res) => {
-    const pathname = new URL(req.url ?? '/', 'http://localhost').pathname
-    const method = req.method ?? 'GET'
-    if (pathname.startsWith('/bootstrap/')) {
-      if (method !== 'GET') {
+  const server = createHttpsServer(
+    {
+      key: options.keyPem,
+      cert: options.certPem,
+      minVersion: 'TLSv1.2',
+      honorCipherOrder: true,
+    },
+    (req, res) => {
+      const pathname = new URL(req.url ?? '/', 'http://localhost').pathname
+      const method = req.method ?? 'GET'
+      if (pathname.startsWith('/bootstrap/')) {
+        if (method !== 'GET') {
+          sendText(res, 404, 'not found')
+          return
+        }
+        serveBootstrap(req, res, pathname)
+        return
+      }
+      if (!isAllowedRequest(method, pathname)) {
         sendText(res, 404, 'not found')
         return
       }
-      serveBootstrap(req, res, pathname)
-      return
-    }
-    if (!isAllowedRequest(method, pathname)) {
-      sendText(res, 404, 'not found')
-      return
-    }
-    proxyRequest(req, res)
-  })
+      proxyRequest(req, res)
+    },
+  )
+  server.keepAliveTimeout = 65_000
+  server.headersTimeout = 66_000
 
   server.on('upgrade', (req, socket, head) => {
     handleUpgrade(req, socket, head)

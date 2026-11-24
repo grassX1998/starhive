@@ -1,5 +1,8 @@
+import '../../styles/agent.css'
+import '../../styles/agent-wizard.css'
+
 import type { ChatEngine, DeviceSummary } from '@starhive/protocol'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { AGENT_UI, type ConnectionPhase } from '../../copy'
@@ -19,7 +22,10 @@ import {
   SectionNav,
   type SectionNavCounts,
 } from './AgentConfigFields'
-import { ImportWizard } from './ImportWizard'
+
+const ImportWizard = lazy(() =>
+  import('./ImportWizard').then(module => ({ default: module.ImportWizard })),
+)
 import {
   ENGINES,
   isEmptyConfig,
@@ -433,19 +439,21 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
       ) : null}
 
       {showWizard && config !== undefined && saved !== undefined ? (
-        <ImportWizard
-          api={props.api}
-          devices={props.devices}
-          config={config}
-          expectedRev={saved.rev}
-          canWrite={props.canWrite}
-          onClose={() => setShowWizard(false)}
-          onImported={() => {
-            selectSection('providers')
-            void controller.reload({ replaceDraft: true })
-          }}
-          onToast={message => props.onToast(message)}
-        />
+        <Suspense fallback={null}>
+          <ImportWizard
+            api={props.api}
+            devices={props.devices}
+            config={config}
+            expectedRev={saved.rev}
+            canWrite={props.canWrite}
+            onClose={() => setShowWizard(false)}
+            onImported={() => {
+              selectSection('providers')
+              void controller.reload({ replaceDraft: true })
+            }}
+            onToast={message => props.onToast(message)}
+          />
+        </Suspense>
       ) : null}
     </div>
   )

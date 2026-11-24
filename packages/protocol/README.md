@@ -725,6 +725,13 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
   中断/过期回 `{outcome:{outcome:'cancelled'}}`。请求 id 可能是字符串，原样回传。M1 其余语义不变。
 - catalog features（本期）：`usage`、`toolOutput`、`interrupt`、`setModel`；其余不公布。
 
+### chat.lazy.v1（全链路按需加载扩展）
+- feature `chat.lazy.v1`（需同时协商 `chat.v3`，可用 `hasChatLazyV1` 判断）：
+  - 新增 `reasoning_start{blockId}`：思考块开始占位信号；正文在结束时落盘为 blob，由 `reasoning_end.textRef?: ChatBlobRef` 引用，前端展开折叠时经 `chat.blobGet` 按需拉取。
+  - `file_diff` 新增可选 `patchRef?: ChatBlobRef`：patch 正文存为 blob，展开文件修改卡时按需拉取，避免内联截断与回放放大。
+  - `tool_call` 新增可选 `inputRef?: ChatBlobRef`（与既有 `outputRef` 配对）：edit/写文件类及大体积入参存为 blob，展开工具卡片时按需拉取。
+  - 未协商 `chat.lazy.v1` 的对端由 `projectChatEventWithoutLazy` / `projectChatFrameWithoutLazy` 投影：剥离 `textRef` / `patchRef` / `inputRef`，将 `reasoning_start` 转为同 seq `gap{reason:'unsupported_event'}`；v2 投影 `projectChatFrameToV2` 同步剥离并保留 1:1 seq。
+
 ## 脚本
 
 ```bash

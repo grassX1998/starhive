@@ -4,7 +4,7 @@ import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ChatDiffItem, ChatToolItem } from '../../state/chatStore'
 import { DiffPreviewCard } from './DiffPreviewCard'
-import { ToolBlobOutput, type BlobLoader } from './ToolBlobOutput'
+import { ToolBlobOutput, ToolBlobSection, type BlobLoader } from './ToolBlobOutput'
 import { TOOL_STATUS_ICON, TOOL_STATUS_TEXT, toolStatusTone } from './ToolCard'
 import {
   inferToolKind,
@@ -177,12 +177,14 @@ export function ToolGroup({
                 showToolOutput && item.streamOutput !== undefined
                   ? `${item.output ?? ''}${item.streamOutput}`
                   : item.output
+              const hasInputRef = v3 && item.inputRef !== undefined
               const hasDetail =
                 pairedDiffs.length > 0 ||
                 output !== undefined ||
                 (v3 && item.outputRef !== undefined) ||
-                (kind === 'shell' && target !== '') ||
-                ((kind === 'other' || kind === 'web') && item.input !== undefined)
+                (kind === 'shell' && (target !== '' || hasInputRef)) ||
+                ((kind === 'other' || kind === 'web' || kind === 'write') &&
+                  (item.input !== undefined || hasInputRef))
               const itemOpen = expandedIds[item.id] === true
               const itemTone = toolStatusTone(item.status)
               const exitCode = kind === 'shell' ? parseExitCode(output, item.summary) : undefined
@@ -218,20 +220,50 @@ export function ToolGroup({
                   {itemOpen && hasDetail ? (
                     <div className="ctool-li-detail">
                       {pairedDiffs.map(diff => (
-                        <DiffPreviewCard key={diff.id} item={diff} onOpen={onOpenDiff} />
+                        <DiffPreviewCard
+                          key={diff.id}
+                          item={diff}
+                          onOpen={onOpenDiff}
+                          autoLoad
+                          {...(loadBlob === undefined ? {} : { loadBlob })}
+                        />
                       ))}
                       {kind === 'shell' ? (
-                        <pre className="cterm">
-                          <span className="cmd">$</span> <span className="cterm-cmd">{target}</span>
-                          {output === undefined || output === '' ? '' : `\n${output}`}
-                        </pre>
+                        <>
+                          {target === '' && output === undefined ? null : (
+                            <pre className="cterm">
+                              <span className="cmd">$</span> <span className="cterm-cmd">{target}</span>
+                              {output === undefined || output === '' ? '' : `\n${output}`}
+                            </pre>
+                          )}
+                          {target === '' && item.input === undefined && hasInputRef && item.inputRef !== undefined ? (
+                            <ToolBlobSection
+                              label={CHAT_UI.toolParams}
+                              blobRef={item.inputRef}
+                              {...(loadBlob === undefined ? {} : { load: loadBlob })}
+                              loadLabel={CHAT_UI.toolInputLoad}
+                              failedLabel={CHAT_UI.toolInputFailed}
+                            />
+                          ) : null}
+                        </>
                       ) : (
                         <>
-                          {(kind === 'other' || kind === 'web') && item.input !== undefined ? (
+                          {(kind === 'other' || kind === 'web' || kind === 'write') &&
+                          item.input !== undefined ? (
                             <div className="ctool-sec">
                               <div className="ctool-label">{CHAT_UI.toolParams}</div>
                               <pre>{item.input}</pre>
                             </div>
+                          ) : (kind === 'other' || kind === 'web' || kind === 'write') &&
+                            hasInputRef &&
+                            item.inputRef !== undefined ? (
+                            <ToolBlobSection
+                              label={CHAT_UI.toolParams}
+                              blobRef={item.inputRef}
+                              {...(loadBlob === undefined ? {} : { load: loadBlob })}
+                              loadLabel={CHAT_UI.toolInputLoad}
+                              failedLabel={CHAT_UI.toolInputFailed}
+                            />
                           ) : null}
                           {output !== undefined ? (
                             <div className="ctool-sec">
@@ -246,6 +278,7 @@ export function ToolGroup({
                       {v3 && item.outputRef !== undefined ? (
                         <ToolBlobOutput
                           blobRef={item.outputRef}
+                          autoLoad
                           {...(loadBlob === undefined ? {} : { load: loadBlob })}
                         />
                       ) : null}

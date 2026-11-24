@@ -25,10 +25,13 @@ export const FEATURE_QUERY = 'features'
  * - engines.v2：引擎集合可能含系统引擎 agy（A4）；只在同时协商了 engines.v1 时生效
  *   （用 `hasEnginesV2` 判断）。未协商的对端按 A4 投影：引擎状态去掉 agy、过滤 agy 对话、
  *   Agent 配置去掉 systemEngines。
+ * - chat.lazy.v1：对话思考/diff/工具长载荷按需加载（reasoning_start、reasoning_end.textRef、
+ *   file_diff.patchRef、tool_call.inputRef）。未协商的连接由发送端投影剥离引用并转成同 seq gap。
  */
 export const BROKER_FEATURES = [
   'chat.v2',
   'chat.v3',
+  'chat.lazy.v1',
   'agentConfig.v1',
   'agentConfig.v2',
   'agentConfig.v3',
@@ -44,6 +47,12 @@ export type BrokerFeature = (typeof BROKER_FEATURES)[number]
 export function hasEnginesV2(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('engines.v1') && set.has('engines.v2')
+}
+
+/** `chat.lazy.v1` 只在同时协商 `chat.v3` 时生效（依赖 v3 events 与 chat.blobGet）。 */
+export function hasChatLazyV1(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return set.has('chat.v3') && set.has('chat.lazy.v1')
 }
 
 /** 是否协商 agentConfig.v3（多 Provider、接入模式区分、动态版本、订阅登录态）。 */

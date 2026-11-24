@@ -2,6 +2,8 @@ import type { RawData, WebSocket } from 'ws'
 
 import {
   downgradeChatEventImages,
+  hasChatLazyV1,
+  projectChatEventWithoutLazy,
   projectChatFrameToV2,
   type ChatStreamEvent,
   type DeviceCap,
@@ -21,6 +23,8 @@ export interface UiHubDeps {
   getConfig: () => BrokerConfig
   /** resume 时回填升级记录；ids 省略表示最近的记录。 */
   listUpdates: (ids?: string[]) => UpdateRecord[]
+  /** UI WS 心跳保活探测周期（ms），默认 25000；<= 0 时关闭。 */
+  pingIntervalMs?: number
   logger: Logger
 }
 
@@ -33,6 +37,7 @@ export interface WatchedFile {
 export interface UiConnection {
   ws: WebSocket
   closed: boolean
+  alive: boolean
   subscribedAll: boolean
   /** WS 升级查询参数协商出的 feature 集合；未协商为空。 */
   features: ReadonlySet<string>
@@ -62,22 +67,26 @@ export interface TerminalChannel {
 }
 
 /**
- * 按每个 Web 连接投影 chat.event（V1）：
- * - 未协商 chat.v3：projectChatFrameToV2 去掉 v3 字段，不支持的事件投影成同 seq 的 gap；
- * - 已协商：原样。
+ * 按每个 Web 连接投影 chat.event（V1 / chat.lazy.v1）：
+ * - 未协商 chat.v3：projectChatFrameToV2 去掉 v3/lazy 字段，不支持的事件投影成同 seq 的 gap；
+ * - 已协商 chat.v3 但未协商 chat.lazy.v1：projectChatEventWithoutLazy 剥离 blob 引用并投影 reasoning_start；
+ * - 两者皆协商：原样保留。
  * 之后再按 chat.images.v1 降级图片附件。投影产出新对象，不改 broker 广播对象。
  */
 export function chatEventFor(
   conn: { features: ReadonlySet<string> },
   frame: { seq: number; event: ChatStreamEvent; subscriptionId?: string },
 ): ChatStreamEvent {
-  const event = conn.features.has('chat.v3')
+  let event = conn.features.has('chat.v3')
     ? frame.event
     : projectChatFrameToV2({
         seq: frame.seq,
         event: frame.event,
         ...(frame.subscriptionId === undefined ? {} : { subscriptionId: frame.subscriptionId }),
       }).event
+  if (conn.features.has('chat.v3') && !hasChatLazyV1(conn.features)) {
+    event = projectChatEventWithoutLazy(frame.seq, event)
+  }
   return conn.features.has('chat.images.v1') ? event : downgradeChatEventImages(event)
 }
 
