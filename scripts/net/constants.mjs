@@ -23,6 +23,8 @@ export const DEFAULT_TUNNEL_USER = 'starhive-tunnel'
 export const DEFAULT_TUNNEL_KEY = join(homedir(), '.ssh', 'id_ed25519_starhive_tunnel')
 export const DEFAULT_TAILSCALE_PACKAGE = 'tailscale.tgz'
 export const DEFAULT_TAILNET_USER = 'starhive'
+/** 中继上的出口代理（gomami `starhive-egress.service`，mihomo mixed-port），hub 机器经 tailnet 使用。 */
+export const EGRESS_PROXY_PORT = 10808
 
 export const TAGS = {
   hub: 'tag:starhive-hub',

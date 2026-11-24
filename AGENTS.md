@@ -13,6 +13,7 @@
 | 反向隧道 | glu-server → 各中继公网 `:8444`（用户 `starhive-tunnel`） | 用户级 `starhive-net-tunnel@<中继>.service` | `~/.local/share/starhive-net/tunnels` |
 | 中继 magpie（腾讯云上海，`ssh magpie`） | DERP `10443/tcp` + STUN `3478/udp`，入口 `8444/tcp`；tailnet `100.64.0.1` | 系统级 `starhive-derper.service`、`tailscaled.service` | `/etc/starhive-derper` |
 | 中继 gomami（新加坡，`ssh gomami`） | DERP `443/tcp` + STUN `3478/udp`，入口 `8444/tcp`；tailnet `100.64.0.2` | 同上 | 同上 |
+| 出口代理（gomami） | tailnet `100.64.0.2:10808`（mihomo mixed-port，新加坡直连出网，只放行 glu-server `100.64.0.3`；headscale ACL 放行 hub → relay:10808）。glu-server `~/.bashrc` 的 `*_proxy` 指向它 | 系统级 `starhive-egress.service` | `/etc/starhive-egress` |
 | 设备 broker | glu-server（tailnet `100.64.0.3`）、glu-research（`100.64.0.4`，已经 tailnet 连 hub） | `starhive-tmux.service` + `starhive-broker.service`；系统级 `tailscaled.service` | `~/.local/share/starhive-broker2` |
 | 开发环境 | 本机 `pnpm dev` → `http://127.0.0.1:18080`，tmux socket `starhive2-dev` | 无（前台） | `.tmp/dev` |
 

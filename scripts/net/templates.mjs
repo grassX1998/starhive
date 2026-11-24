@@ -7,6 +7,7 @@ import {
   DEFAULT_TAILNET_USER,
   DEFAULT_TUNNEL_USER,
   DNS_NAME_PATTERN,
+  EGRESS_PROXY_PORT,
   HEADSCALE_VERSION,
   PIN_PATTERN,
   TAGS,
@@ -104,6 +105,11 @@ export function renderAcl(options = {}) {
         action: 'accept',
         src: [TAGS.hub],
         dst: [`${TAGS.device}:*`],
+      },
+      {
+        action: 'accept',
+        src: [TAGS.hub],
+        dst: [`${relayTag}:${EGRESS_PROXY_PORT}`],
       },
     ],
   }
