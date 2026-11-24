@@ -105,8 +105,9 @@ export function MarkdownField(props: {
   disabled: boolean
   placeholder: string
   label: string
+  defaultPreview?: boolean
 }): ReactNode {
-  const [preview, setPreview] = useState(false)
+  const [preview, setPreview] = useState(props.defaultPreview === true)
   const previewable = props.value.trim() !== ''
   return (
     <div className="mdbox">

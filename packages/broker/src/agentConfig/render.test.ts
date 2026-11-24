@@ -8,6 +8,7 @@ import {
   renderClaude,
   renderCodex,
   renderOpencode,
+  renderSystemInstructions,
   secretEnvName,
   type RenderContext,
 } from './render.js'
@@ -556,5 +557,39 @@ describe('render OpenCode config', () => {
     }
     expect(plainJson.permission).toBeUndefined()
     expect(plainJson.agent?.oracle?.permission).toBeUndefined()
+  })
+
+  it('内置系统 skill starhive-plan 自动注入四引擎配置，且用户未配 skill 时 OpenCode 仍挂载 skills.paths', () => {
+    const emptySkillsConfig: EffectiveAgentConfig = {
+      ...config,
+      skills: [],
+      instructions: { text: '' },
+    }
+    const baseCtx = { ...context('/root/agent-config/12/claude'), config: emptySkillsConfig }
+
+    const claudeFiles = fileMap(renderClaude(baseCtx).files)
+    expect(claudeFiles.get('skills/starhive-plan/SKILL.md')).toContain('name: starhive-plan')
+    expect(claudeFiles.get('CLAUDE.md')).toContain('STARHIVE_PLAN_DIR')
+
+    const codexFiles = fileMap(
+      renderCodex({ ...baseCtx, configDir: '/root/agent-config/12/codex' }).files,
+    )
+    expect(codexFiles.get('skills/starhive-plan/SKILL.md')).toContain('name: starhive-plan')
+    expect(codexFiles.get('instructions.md')).toContain('STARHIVE_PLAN_DIR')
+
+    const opencodeDir = '/root/agent-config/12/opencode'
+    const opencodeFiles = fileMap(
+      renderOpencode({ ...baseCtx, configDir: opencodeDir }).files,
+    )
+    expect(opencodeFiles.get('skills/starhive-plan/SKILL.md')).toContain('name: starhive-plan')
+    expect(opencodeFiles.get('AGENTS.md')).toContain('STARHIVE_PLAN_DIR')
+    const opencodeJson = JSON.parse(opencodeFiles.get('opencode.json') ?? '{}') as {
+      skills?: { paths: string[] }
+    }
+    expect(opencodeJson.skills?.paths).toEqual([`${opencodeDir}/skills`])
+
+    const agyInstructions = renderSystemInstructions(emptySkillsConfig, new Map())
+    expect(agyInstructions).toContain('starhive-plan')
+    expect(agyInstructions).toContain('brain/<conversation-id>/')
   })
 })

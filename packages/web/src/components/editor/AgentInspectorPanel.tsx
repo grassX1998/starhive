@@ -1,5 +1,7 @@
 import type {
   ChatEngine,
+  ChatPlanSource,
+  ChatPlanState,
   ChatTodoState,
   ChatTurnState,
   ChatUsageState,
@@ -10,6 +12,7 @@ import { CHAT_MODE_LABELS, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
 import type { ChatApprovalState, ChatToolItem } from '../../state/chatStore'
 import { SessionStatusIcon, sessionStatusDetail, sessionStatusOf } from '../chat/SessionStatusIcon'
+import { subagentDisplayTitle } from '../chat/toolKind'
 import type { AgentPlanArtifact, AgentPlanSummary } from './agentPlan'
 
 export interface AgentRuntimeSnapshot {
@@ -26,6 +29,7 @@ export interface AgentRuntimeSnapshot {
   pendingApprovals: readonly ChatApprovalState[]
   pendingQuestionsCount: number
   todo?: ChatTodoState
+  planState?: ChatPlanState
   latestPlan?: AgentPlanSummary
   planArtifacts?: readonly AgentPlanArtifact[]
   subagents: readonly ChatToolItem[]
@@ -93,17 +97,80 @@ export function AgentInspectorPanel({
         ? `${formatTokens(usedTokens)} / ${formatTokens(limitTokens)} (${Math.min(100, Math.round((usedTokens / limitTokens) * 100))}%)`
         : `${formatTokens(usedTokens)} tokens`
 
-  const todoItems = snapshot.todo?.items ?? []
+  const planTasks = snapshot.planState?.tasks ?? []
+  const liveTodoItems = snapshot.todo?.items ?? []
+  const todoItems = planTasks.length > 0 ? planTasks : liveTodoItems
+  const tasksFilePath = planTasks.length > 0 ? snapshot.planState?.tasksFilePath : undefined
   const todoDone = todoItems.filter(item => item.status === 'completed').length
   const todoPercent = todoItems.length > 0 ? Math.round((todoDone / todoItems.length) * 100) : 0
   const pendingPlan = snapshot.pendingApprovals.find(item => item.request.kind === 'plan')
-  const latestPlan = snapshot.latestPlan
-  const planArtifacts = snapshot.planArtifacts ?? []
+
+  interface MergedPlanDoc {
+    path: string
+    name: string
+    title?: string
+    summary?: string
+    source?: ChatPlanSource
+    awaitingFeedback: boolean
+    toolId?: string
+    steps?: readonly string[]
+  }
+  const artifactByPath = new Map<string, AgentPlanArtifact>()
+  for (const artifact of snapshot.planArtifacts ?? []) {
+    artifactByPath.set(artifact.path, artifact)
+  }
+  const mergedDocs: MergedPlanDoc[] = []
+  const seenDocPaths = new Set<string>()
+  for (const doc of snapshot.planState?.docs ?? []) {
+    seenDocPaths.add(doc.path)
+    const matched = artifactByPath.get(doc.path)
+    mergedDocs.push({
+      path: doc.path,
+      name: doc.name,
+      ...(doc.title !== undefined ? { title: doc.title } : {}),
+      ...(matched?.summary !== undefined ? { summary: matched.summary } : {}),
+      source: doc.source,
+      awaitingFeedback: matched?.awaitingFeedback === true,
+      ...(matched?.toolId !== undefined ? { toolId: matched.toolId } : {}),
+      ...(doc.steps !== undefined && doc.steps.length > 0 ? { steps: doc.steps } : {}),
+    })
+  }
+  for (const artifact of snapshot.planArtifacts ?? []) {
+    if (seenDocPaths.has(artifact.path)) continue
+    seenDocPaths.add(artifact.path)
+    mergedDocs.push({
+      path: artifact.path,
+      name: artifact.name,
+      ...(artifact.summary !== undefined ? { summary: artifact.summary } : {}),
+      awaitingFeedback: artifact.awaitingFeedback,
+      toolId: artifact.toolId,
+    })
+  }
+
+  const primaryDocWithSteps = mergedDocs.find(
+    doc =>
+      doc.name.toLowerCase() !== 'task.md' &&
+      doc.name.toLowerCase() !== 'tasks.md' &&
+      doc.steps !== undefined &&
+      doc.steps.length > 0,
+  )
+  const latestPlan =
+    snapshot.latestPlan ??
+    (primaryDocWithSteps !== undefined
+      ? {
+          toolId: primaryDocWithSteps.toolId ?? '',
+          title: primaryDocWithSteps.title ?? primaryDocWithSteps.name,
+          steps: [...(primaryDocWithSteps.steps ?? [])],
+          status: 'succeeded' as const,
+          filePath: primaryDocWithSteps.path,
+        }
+      : undefined)
+
   const planBadge =
     todoItems.length > 0
       ? `${todoDone} / ${todoItems.length}`
-      : planArtifacts.length > 0
-        ? `${planArtifacts.length} 份文档`
+      : mergedDocs.length > 0
+        ? `${mergedDocs.length} 份文档`
         : latestPlan !== undefined && latestPlan.steps.length > 0
           ? `${latestPlan.steps.length} 步`
           : undefined
@@ -111,7 +178,7 @@ export function AgentInspectorPanel({
     todoItems.length > 0 ||
     pendingPlan !== undefined ||
     latestPlan !== undefined ||
-    planArtifacts.length > 0
+    mergedDocs.length > 0
 
   const runningSub = snapshot.subagents.filter(
     item => item.status === 'running' || item.status === 'started',
@@ -178,6 +245,20 @@ export function AgentInspectorPanel({
         )}
         {todoItems.length > 0 ? (
           <>
+            {tasksFilePath !== undefined && onOpenFile !== undefined ? (
+              <div className="ai-tasks-head">
+                <span className="ai-subh" title={tasksFilePath}>
+                  执行清单 · {tasksFilePath.split('/').pop()}
+                </span>
+                <button
+                  type="button"
+                  className="ai-act"
+                  onClick={() => onOpenFile(tasksFilePath)}
+                >
+                  打开
+                </button>
+              </div>
+            ) : null}
             <div className="ai-pbar" aria-hidden="true">
               <i style={{ width: `${todoPercent}%` }} />
             </div>
@@ -207,7 +288,7 @@ export function AgentInspectorPanel({
                   打开
                 </button>
               ) : null}
-              {onFocusTool !== undefined ? (
+              {latestPlan.toolId.length > 0 && onFocusTool !== undefined ? (
                 <button
                   type="button"
                   className="ai-act"
@@ -226,47 +307,57 @@ export function AgentInspectorPanel({
             ) : null}
           </div>
         ) : null}
-        {planArtifacts.length > 0 ? (
+        {mergedDocs.length > 0 ? (
           <>
             {todoItems.length > 0 || latestPlan !== undefined ? (
               <div className="ai-subh">计划 / 设计文档</div>
             ) : null}
             <div className="ai-list">
-              {planArtifacts.map(artifact => (
-                <div key={artifact.path} className="ai-item">
-                  <Icon name="file" />
-                  <div className="ai-item-body">
-                    <div className="ai-item-title" title={artifact.path}>
-                      {artifact.name}
-                      {artifact.awaitingFeedback ? (
-                        <span className="ai-badge warn">待确认</span>
-                      ) : null}
-                    </div>
-                    {artifact.summary === undefined ? null : (
-                      <div className="ai-item-meta" title={artifact.summary}>
-                        {artifact.summary}
+              {mergedDocs.map(doc => {
+                const displayTitle = doc.title ?? doc.name
+                const subline =
+                  doc.summary ?? (doc.title !== undefined && doc.title !== doc.name ? doc.name : undefined)
+                return (
+                  <div key={doc.path} className="ai-item">
+                    <Icon name="file" />
+                    <div className="ai-item-body">
+                      <div className="ai-item-title" title={doc.path}>
+                        {displayTitle}
+                        {doc.source === 'native' ? (
+                          <span className="ai-badge native">原生</span>
+                        ) : doc.source === 'shared' ? (
+                          <span className="ai-badge shared">会话</span>
+                        ) : null}
+                        {doc.awaitingFeedback ? (
+                          <span className="ai-badge warn">待确认</span>
+                        ) : null}
                       </div>
-                    )}
+                      {subline === undefined ? null : (
+                        <div className="ai-item-meta" title={subline}>
+                          {subline}
+                        </div>
+                      )}
+                    </div>
+                    {onOpenFile !== undefined ? (
+                      <button
+                        type="button"
+                        className="ai-act"
+                        onClick={() => onOpenFile(doc.path)}
+                      >
+                        打开
+                      </button>
+                    ) : doc.toolId !== undefined && onFocusTool !== undefined ? (
+                      <button
+                        type="button"
+                        className="ai-act"
+                        onClick={() => onFocusTool(doc.toolId!)}
+                      >
+                        定位
+                      </button>
+                    ) : null}
                   </div>
-                  {onOpenFile !== undefined ? (
-                    <button
-                      type="button"
-                      className="ai-act"
-                      onClick={() => onOpenFile(artifact.path)}
-                    >
-                      打开
-                    </button>
-                  ) : onFocusTool !== undefined ? (
-                    <button
-                      type="button"
-                      className="ai-act"
-                      onClick={() => onFocusTool(artifact.toolId)}
-                    >
-                      定位
-                    </button>
-                  ) : null}
-                </div>
-              ))}
+                )
+              })}
             </div>
           </>
         ) : null}
@@ -287,6 +378,7 @@ export function AgentInspectorPanel({
             {orderedSubagents.map(sub => {
               const active = sub.status === 'running' || sub.status === 'started'
               const dur = formatDurationMs(sub.durationMs)
+              const display = subagentDisplayTitle(sub)
               return (
                 <div key={sub.id} className={`ai-item${active ? ' active' : ''}`}>
                   {active ? (
@@ -300,8 +392,8 @@ export function AgentInspectorPanel({
                     <Icon name="check" className="ok" />
                   )}
                   <div className="ai-item-body">
-                    <div className="ai-item-title" title={sub.summary}>
-                      {sub.summary}
+                    <div className="ai-item-title" title={display.fullTitle}>
+                      {display.fullTitle}
                     </div>
                     <div className="ai-item-meta">
                       {active ? '运行中' : sub.status === 'failed' ? '失败' : '已完成'}
@@ -312,7 +404,7 @@ export function AgentInspectorPanel({
                     <button
                       type="button"
                       className="ai-act sub"
-                      onClick={() => onOpenChildSession(sub.childRef!, sub.summary)}
+                      onClick={() => onOpenChildSession(sub.childRef!, display.fullTitle)}
                     >
                       查看
                     </button>

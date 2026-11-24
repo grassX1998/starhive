@@ -204,6 +204,59 @@ describe('useProjectFiles 编辑状态', () => {
     expect(result.current.effectiveActiveDocId).toBe('file:/r/a.ts')
     expect(fake.raw.statFile).not.toHaveBeenCalled()
   })
+
+  it('打开与重复点击差异文件时递增 revealSeq，便于 diff 自动跳回第一处改动', async () => {
+    const fake = makeConnection({ '/r/a.ts': 'line1\nline2\nchanged' })
+    fake.raw.gitDiffBase.mockResolvedValue('line1\nline2\nold')
+    const { result } = renderFiles(fake.connection)
+
+    await act(async () => {
+      await result.current.openDiff('a.ts', 'INDEX')
+    })
+    const first = result.current.activeDoc
+    expect(first?.kind).toBe('diff')
+    expect(first?.kind === 'diff' ? first.revealSeq : undefined).toBe(1)
+
+    await act(async () => {
+      await result.current.openDiff('a.ts', 'INDEX')
+    })
+    const second = result.current.activeDoc
+    expect(second?.kind).toBe('diff')
+    expect(second?.kind === 'diff' ? second.revealSeq : undefined).toBe(2)
+  })
+
+  it('新增/未跟踪文件 gitDiffBase 返回 NOT_FOUND 时按空基线打开 diff，工作区也不存在时才提示错误', async () => {
+    const fake = makeConnection({ '/r/src/NewFile.cs': 'public class NewFile {}' })
+    fake.raw.gitDiffBase.mockRejectedValue(new ConnectionError('NOT_FOUND', 'git 中找不到该引用'))
+    const onToast = vi.fn()
+    const device = makeDevice({ deviceId: 'd-1', caps: ['fs', 'git'] })
+    const { result } = renderHook(() =>
+      useProjectFiles({
+        project: PROBE,
+        connection: fake.connection,
+        connectionOpen: true,
+        device,
+        onToast,
+      }),
+    )
+
+    await act(async () => {
+      await result.current.openDiff('src/NewFile.cs', 'INDEX')
+    })
+    expect(onToast).not.toHaveBeenCalled()
+    expect(result.current.activeDoc).toMatchObject({
+      kind: 'diff',
+      path: '/r/src/NewFile.cs',
+      baseContent: '',
+      modifiedContent: 'public class NewFile {}',
+    })
+
+    // 基准与工作区均不存在时，仍应给出错误提示。
+    await act(async () => {
+      await result.current.openDiff('src/Gone.cs', 'INDEX')
+    })
+    expect(onToast).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('useProjectFiles 能力门禁', () => {

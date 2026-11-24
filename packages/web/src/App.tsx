@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type Rea
 import { ApiClient } from './api/client'
 import type { AgentSection } from './components/agent/agentModel'
 import { ChatArchiveConfirmModal } from './components/chat/ChatColumnViews'
-import { engineState, writeLastEngine } from './components/chat/chatCache'
+import { engineState, modesForEngine, writeLastEngine } from './components/chat/chatCache'
 import { CommandPalette } from './components/CommandPalette'
 import { ContextMenu, type MenuState } from './components/ContextMenu'
 import type { EditorGuard } from './components/editor/EditorWorkspace'
@@ -408,12 +408,13 @@ export function App(props: AppProps): ReactNode {
     [],
   )
 
-  const { projectChatsByKey, refreshDeviceChats, removeChat, reportChatTasks } = useDeviceChats({
-    connection,
-    connectionOpen: state.connection === 'open',
-    devices: ws.devices,
-    projects: ws.projects,
-  })
+  const { projectChatsByKey, refreshDeviceChats, upsertChat, removeChat, reportChatTasks } =
+    useDeviceChats({
+      connection,
+      connectionOpen: state.connection === 'open',
+      devices: ws.devices,
+      projects: ws.projects,
+    })
   const [archiveConfirm, setArchiveConfirm] = useState<{
     key: string
     deviceId: string
@@ -437,16 +438,31 @@ export function App(props: AppProps): ReactNode {
         .createChat(ref.deviceId, engine, ref.path)
         .then(result => {
           writeLastEngine(engine)
+          const nowIso = new Date(now()).toISOString()
+          upsertChat(ref.deviceId, {
+            chatId: result.chatId,
+            engine,
+            cwd: ref.path,
+            mode: modesForEngine(engine)[0] ?? 'default',
+            turnState: 'idle',
+            pendingApprovals: 0,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            lastSeq: 0,
+          })
           activateProject(key)
           patchProject(key, {
             activeChatId: result.chatId,
             layout: { chatCollapsed: false },
           })
           refreshDeviceChats(ref.deviceId)
+          window.setTimeout(() => {
+            workspaceHandles.current.get(key)?.focusChat()
+          }, 0)
         })
         .catch(() => showToast(CHAT_UI.createFailed))
     },
-    [activateProject, connectionRef, patchProject, refreshDeviceChats, showToast, wsRef],
+    [activateProject, connectionRef, now, patchProject, refreshDeviceChats, showToast, upsertChat, wsRef],
   )
 
   const performArchiveChat = useCallback(
@@ -661,6 +677,7 @@ export function App(props: AppProps): ReactNode {
           looseDevice={looseDevice}
           sessionLabels={sessionLabels}
           sessionsMap={sessionsMap}
+          projectChatsByKey={projectChatsByKey}
           terminalRuntime={terminalRuntime}
           mountedKeys={mountedKeys}
           agentConfigDirtyRef={agentConfigDirtyRef}

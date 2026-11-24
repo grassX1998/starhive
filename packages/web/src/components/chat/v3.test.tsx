@@ -107,7 +107,7 @@ describe('chat.v3 展示组件', () => {
       />,
     )
     expect(screen.queryByText('读取 Router.tsx')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /子代理 explorer/ }))
+    fireEvent.click(screen.getByRole('button', { name: /explorer：定位白屏/ }))
     expect(screen.getByText('读取 Router.tsx')).toBeInTheDocument()
     expect(container.querySelector('.ctool-children')).not.toBeNull()
   })

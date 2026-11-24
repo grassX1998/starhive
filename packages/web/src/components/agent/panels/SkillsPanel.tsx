@@ -1,9 +1,10 @@
-import type { Skill } from '@starhive/protocol'
+import { SYSTEM_SKILLS, type Skill } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
 import { fileToBase64 } from '../../../api/client'
 import { AGENT_UI } from '../../../copy'
-import { AttachmentList, FieldRow, MarkdownField } from '../AgentConfigFields'
+import { Icon } from '../../../icons'
+import { AttachmentList, FieldRow, MarkdownField, type ItemListRow } from '../AgentConfigFields'
 import {
   fieldValue,
   findItem,
@@ -24,7 +25,17 @@ import {
   type AgentPanelContext,
 } from './shared'
 
+const SYSTEM_SKILL_PREFIX = 'system:'
+
 export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
+  const builtinRows: ItemListRow[] = SYSTEM_SKILLS.map(skill => ({
+    id: `${SYSTEM_SKILL_PREFIX}${skill.id}`,
+    name: skill.name,
+    description: skill.description,
+    tags: <span className="ovtag sys">{AGENT_UI.skills.builtinTag}</span>,
+    off: false,
+  }))
+
   return (
     <ListPanel
       ctx={ctx}
@@ -37,6 +48,69 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
       emptyTitle={AGENT_UI.skills.emptyTitle}
       emptyBody={AGENT_UI.skills.emptyBody}
       description={item => (item as Skill).description}
+      prependRows={builtinRows}
+      renderSpecial={selectedId => {
+        const skillId = selectedId.startsWith(SYSTEM_SKILL_PREFIX)
+          ? selectedId.slice(SYSTEM_SKILL_PREFIX.length)
+          : selectedId
+        const skill = SYSTEM_SKILLS.find(item => item.id === skillId)
+        if (skill === undefined) return null
+        return (
+          <>
+            <h2>
+              <Icon name="flask" />
+              {skill.name}
+              <span className="ovtag sys">{AGENT_UI.skills.builtinTag}</span>
+            </h2>
+            <div className="ovbar sys-skill-note" role="note">
+              <div className="l">
+                {AGENT_UI.skills.builtinBannerTitle}
+                <small>{AGENT_UI.skills.builtinBannerBody}</small>
+              </div>
+            </div>
+            <div className="sect">
+              基本信息
+              <span className="grow" />
+            </div>
+            <FieldRow label={AGENT_UI.skills.name}>
+              <input
+                className="inp mono"
+                aria-label={AGENT_UI.skills.name}
+                value={skill.name}
+                disabled
+              />
+            </FieldRow>
+            <FieldRow label={AGENT_UI.skills.builtinEnginesLabel}>
+              <input
+                className="inp"
+                aria-label={AGENT_UI.skills.builtinEnginesLabel}
+                value={AGENT_UI.skills.builtinEnginesValue}
+                disabled
+              />
+            </FieldRow>
+            <FieldRow label={AGENT_UI.skills.description}>
+              <input
+                className="inp"
+                aria-label={AGENT_UI.skills.description}
+                value={skill.description}
+                disabled
+              />
+            </FieldRow>
+            <div className="sect">
+              {AGENT_UI.skills.body}
+              <span className="grow" />
+            </div>
+            <MarkdownField
+              label={AGENT_UI.skills.body}
+              value={skill.body}
+              disabled
+              placeholder=""
+              defaultPreview
+              onChange={() => undefined}
+            />
+          </>
+        )
+      }}
       render={(raw, key) => {
         const item = raw as Skill
         const override = overrideOf(ctx, key)

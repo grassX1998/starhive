@@ -1,8 +1,8 @@
-import type { DeviceSummary } from '@starhive/protocol'
+import type { ChatEngine, DeviceSummary } from '@starhive/protocol'
 
 import { ConnectionError, type FsEntry, type GitChange, type UiConnection } from '../../conn/UiConnection'
 import { APP_UI, DEVICE_NEEDS_UPDATE_TEXT, apiErrorText } from '../../copy'
-import { remoteBasename, type FileDoc, type OpenDoc } from './editorTypes'
+import { remoteBasename, type ChildSessionDoc, type FileDoc, type OpenDoc } from './editorTypes'
 
 /** 工作区指向：v1 用编辑器标签 key，v2 用 projectKey；只依赖设备与根目录。 */
 export interface ProjectFilesTarget {
@@ -50,6 +50,13 @@ export interface OpenFileOptions {
   preview?: boolean
 }
 
+export interface OpenChildSessionOptions {
+  chatId: string
+  childRef: string
+  title: string
+  engine: ChatEngine
+}
+
 export interface ProjectFilesApi {
   /** 设备是否声明 fs / git；缺能力时只封锁对应 RPC 与入口。 */
   hasFs: boolean
@@ -79,6 +86,7 @@ export interface ProjectFilesApi {
 
   setActiveDocId: (id: string | null) => void
   openFile: (path: string, options?: OpenFileOptions) => Promise<void>
+  openChildSession: (options: OpenChildSessionOptions) => void
   closeDoc: (id: string) => void
   updateDocContent: (id: string, content: string) => void
   revertDoc: (id: string) => void
@@ -105,6 +113,23 @@ export interface ProjectFilesApi {
 
 export function fileId(path: string): string {
   return `file:${path}`
+}
+
+export function childSessionDocId(chatId: string, childRef: string): string {
+  return `child:${chatId}:${childRef}`
+}
+
+export function childSessionDoc(options: OpenChildSessionOptions): ChildSessionDoc {
+  const id = childSessionDocId(options.chatId, options.childRef)
+  return {
+    kind: 'child-session',
+    id,
+    path: id,
+    name: options.title,
+    chatId: options.chatId,
+    childRef: options.childRef,
+    engine: options.engine,
+  }
 }
 
 export function operationError(error: unknown): string {

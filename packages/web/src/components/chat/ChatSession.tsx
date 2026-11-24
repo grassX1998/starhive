@@ -66,6 +66,13 @@ export interface ChatSessionProps {
   onTitle: (title: string) => void
   onOpenDiff: (path: string) => void
   onOpenFile?: (path: string, line?: number) => void
+  /** 外部接管子会话查看（例如在右侧展示区打开），避免覆盖左侧主对话列。 */
+  onOpenChildSession?: (info: {
+    chatId: string
+    childRef: string
+    title: string
+    engine: ChatEngine
+  }) => void
   onOpenEngineSettings: () => void
   onNotice: (message: string) => void
   mentionFiles?: readonly string[]
@@ -344,6 +351,15 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
   }, [props.sheet, changesScope, loadChangesDiff])
 
   const handleOpenChildSession = (childRef: string, summaryText: string): void => {
+    if (props.onOpenChildSession !== undefined) {
+      props.onOpenChildSession({
+        chatId: props.chatId,
+        childRef,
+        title: summaryText,
+        engine: props.engine,
+      })
+      return
+    }
     const connection = props.connection
     if (connection === null) return
     setChildView({
@@ -572,6 +588,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       pendingApprovals,
       pendingQuestionsCount,
       ...(state.todo === undefined ? {} : { todo: state.todo }),
+      ...(state.plan === undefined ? {} : { planState: state.plan }),
       ...(latestPlan === undefined ? {} : { latestPlan }),
       ...(planArtifacts.length === 0 ? {} : { planArtifacts }),
       subagents,

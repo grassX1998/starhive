@@ -138,4 +138,72 @@ describe('ScmView 本地 Git', () => {
     fireEvent.click(screen.getByText('notes.md'))
     expect(props.onOpenDiff).toHaveBeenCalledWith('notes.md', 'INDEX')
   })
+
+  it('状态字母固定位于行尾（操作按钮之后），根目录文件不渲染空路径，并支持当前选中高亮', async () => {
+    const connection = makeConnection()
+    const props = {
+      ...makeProps(connection),
+      activeDiff: { path: 'src/b.ts', ref: 'INDEX' as const },
+    }
+    render(<ScmView {...props} />)
+    await screen.findByText('已暂存的更改 (1)')
+
+    const modifiedRow = screen.getByTitle('src/b.ts')
+    expect(modifiedRow).toHaveClass('sel')
+    expect(modifiedRow).toHaveAttribute('aria-current', 'true')
+    const acts = modifiedRow.querySelector('.acts')
+    const mark = modifiedRow.querySelector('.git-mark')
+    expect(acts).not.toBeNull()
+    expect(mark).not.toBeNull()
+    expect(acts!.compareDocumentPosition(mark!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(modifiedRow.querySelector('.scm-label .parent')).toHaveTextContent('src')
+
+    const rootRow = screen.getByTitle('notes.md')
+    expect(rootRow).not.toHaveClass('sel')
+    expect(rootRow.querySelector('.parent')).toBeNull()
+  })
+
+  it('按改动文件路径位置排序（而非把未跟踪文件统一排到末尾）', async () => {
+    const connection = makeConnection({
+      gitStatus: vi.fn(async () => ({
+        branch: 'main',
+        ahead: 0,
+        behind: 0,
+        changes: [
+          change({
+            path: 'src/TankGateway.Action/GatewayServiceDefinitions.cs',
+            workingTree: 'modified',
+            kind: 'modified',
+          }),
+          change({
+            path: 'tests/TankGateway.Tests/GatewayOptionsValidatorTests.cs',
+            workingTree: 'modified',
+            kind: 'modified',
+          }),
+          change({
+            path: 'src/TankGateway.Action/ScheduleExecServiceDefinition.cs',
+            index: 'untracked',
+            workingTree: 'untracked',
+            kind: 'untracked',
+          }),
+          change({
+            path: 'README.md',
+            index: 'untracked',
+            workingTree: 'untracked',
+            kind: 'untracked',
+          }),
+        ],
+      })),
+    })
+    const { container } = render(<ScmView {...makeProps(connection)} />)
+    await screen.findByText('更改 (4)')
+
+    const paths = [...container.querySelectorAll<HTMLButtonElement>('.scm-row')].map(row => row.title)
+    expect(paths).toEqual([
+      'README.md',
+      'src/TankGateway.Action/GatewayServiceDefinitions.cs',
+      'src/TankGateway.Action/ScheduleExecServiceDefinition.cs',
+      'tests/TankGateway.Tests/GatewayOptionsValidatorTests.cs',
+    ])
+  })
 })

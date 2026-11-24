@@ -165,6 +165,8 @@ export interface EngineStartOptions {
   model?: string
   /** host 提供给 adapter 的主动能力（如把完整工具输出存 blob）。 */
   host?: AdapterHostApi
+  /** 本会话专属的共享计划存储目录（`<root>/state/chats/<chatId>/plan`）。 */
+  planDir?: string
 }
 
 /**
@@ -402,6 +404,8 @@ export type AdapterEvent =
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; code: string; message: string }
   /** 引擎生成的会话标题（agy `session_info_update.title`）；host 只在用户未命名时采用。 */
   | { type: 'title'; title: string }
+  /** 引擎原生计划文件写入提示（如 Claude Plan 模式写入 `$CLAUDE_CONFIG_DIR/plans/<slug>.md`）。 */
+  | { type: 'plan_file_hint'; path: string }
   | { type: 'mode_changed'; mode: ChatMode }
   | ({ type: 'model_changed' } & ChatModelState)
   /**

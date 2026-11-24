@@ -189,8 +189,6 @@ export function FileTree(props: FileTreeProps): ReactNode {
             )}
             <Icon name={isDir ? 'folder' : 'file'} className="ft-icon" />
             <span className="ft-name">{entry.name}</span>
-            {isDir && hasGitUnder(path) ? <span className="git-dot" title={FILE_TREE_UI.containsChanges} /> : null}
-            {!isDir ? <GitMark kind={props.gitKinds[path]} /> : null}
             <span className="ft-acts">
               <button
                 type="button"
@@ -217,6 +215,8 @@ export function FileTree(props: FileTreeProps): ReactNode {
                 <Icon name="trash" />
               </button>
             </span>
+            {isDir && hasGitUnder(path) ? <span className="git-dot" title={FILE_TREE_UI.containsChanges} /> : null}
+            {!isDir ? <GitMark kind={props.gitKinds[path]} /> : null}
           </div>
           {isDir && open ? renderEntries(path, depth + 1) : null}
         </div>

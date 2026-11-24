@@ -132,6 +132,18 @@ function normalizeMeta(value: unknown): ChatMeta | null {
   ) {
     meta.opRecords = { ...(record.opRecords as Record<string, unknown>) }
   }
+  if (Array.isArray(record.planFiles)) {
+    const planFiles: string[] = []
+    const seen = new Set<string>()
+    for (const item of record.planFiles) {
+      if (typeof item === 'string' && item.length > 0 && !seen.has(item)) {
+        seen.add(item)
+        planFiles.push(item)
+        if (planFiles.length >= 32) break
+      }
+    }
+    if (planFiles.length > 0) meta.planFiles = planFiles
+  }
   return meta
 }
 
@@ -189,6 +201,7 @@ export async function removeChatFiles(root: string, chatId: string): Promise<voi
       }
     }
     await rm(paths.blobsDir, { recursive: true, force: true })
+    await rm(paths.planDir, { recursive: true, force: true })
 
     // OpenCode fork 家族数据：只有当家族内已无任何成员（meta.json）时才清理 <familyRoot>/opencode/。
     const remaining = await listChatMetas(root)

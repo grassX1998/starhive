@@ -198,6 +198,55 @@ export function toolTarget(item: Pick<ChatToolItem, 'summary' | 'input'>): strin
   return item.summary
 }
 
+/** 提取子代理的类型名（如 fixer、debugger、explorer）：优先取协议 detail.subagentType，其次从 JSON input 兜底。 */
+export function subagentTypeOf(item: Pick<ChatToolItem, 'detail' | 'input'>): string | undefined {
+  if (item.detail !== undefined && 'subagentType' in item.detail) {
+    const fromDetail = item.detail.subagentType?.trim()
+    if (fromDetail !== undefined && fromDetail.length > 0) return fromDetail
+  }
+  return readInputField(item.input, ['subagent_type', 'subagentType', 'agent', 'TypeName'])
+}
+
+export interface SubagentDisplayTitle {
+  subagentType?: string
+  description: string
+  fullTitle: string
+}
+
+/**
+ * 子代理展示标题：有 subagentType 时用 `<subagentType>：<任务描述>` 替代泛化的「子代理：」/「委派子任务」前缀；
+ * 没有 subagentType 时保持原有 summary 不变。
+ */
+export function subagentDisplayTitle(
+  item: Pick<ChatToolItem, 'summary' | 'detail' | 'input'>,
+): SubagentDisplayTitle {
+  const subagentType = subagentTypeOf(item)
+  if (subagentType === undefined) {
+    return { description: item.summary, fullTitle: item.summary }
+  }
+  const detailDesc =
+    item.detail !== undefined && 'description' in item.detail ? item.detail.description.trim() : ''
+  const rawSummary = item.summary.trim()
+  const strippedSummary = rawSummary.replace(/^(?:子代理\s*[:：]\s*|委派子任务\s+)/, '').trim()
+  let description =
+    detailDesc.length > 0 && detailDesc !== '子代理任务'
+      ? detailDesc
+      : strippedSummary.length > 0 && strippedSummary !== '子代理' && strippedSummary !== '委派子任务'
+        ? strippedSummary
+        : ''
+  const lowerType = subagentType.toLowerCase()
+  if (description.toLowerCase().startsWith(lowerType)) {
+    const rest = description.slice(subagentType.length)
+    if (/^\s*[:：·-]\s*/.test(rest)) {
+      description = rest.replace(/^\s*[:：·-]\s*/, '').trim()
+    } else if (rest.trim() === '') {
+      description = ''
+    }
+  }
+  const fullTitle = description.length > 0 ? `${subagentType}：${description}` : subagentType
+  return { subagentType, description: description.length > 0 ? description : subagentType, fullTitle }
+}
+
 /** 从工具输出或摘要里解析退出码；没有时返回 undefined（界面不显示耗时/退出码）。 */
 export function parseExitCode(...texts: readonly (string | undefined)[]): number | undefined {
   for (const text of texts) {

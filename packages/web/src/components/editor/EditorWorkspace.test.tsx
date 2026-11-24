@@ -387,4 +387,65 @@ describe('EditorWorkspace 编辑闭环', () => {
       ),
     )
   })
+
+  it('Agent 状态面板子代理优先显示 subagent 类型（fixer / debugger 等）而非通用「子代理：」前缀', () => {
+    const fake = makeConnection()
+    const onOpenChildSession = vi.fn()
+    render(
+      <EditorWorkspace
+        {...makeProps()}
+        connection={fake.connection}
+        agentRuntime={{
+          deviceId: 'd-1',
+          chatId: 'chat-1',
+          title: '排查网关',
+          engine: 'opencode',
+          mode: 'Orchestrator',
+          turnState: 'idle',
+          pendingApprovals: [],
+          pendingQuestionsCount: 0,
+          subagents: [
+            {
+              kind: 'tool',
+              id: 't-sub-fixer',
+              toolId: 'sub-fixer',
+              name: 'subagent',
+              toolKind: 'task',
+              summary: '子代理：实现 ScheduleExecService 网关定义',
+              detail: {
+                description: '实现 ScheduleExecService 网关定义',
+                subagentType: 'fixer',
+              },
+              status: 'running',
+              childRef: 'ses_fixer',
+            },
+            {
+              kind: 'tool',
+              id: 't-sub-debugger',
+              toolId: 'sub-debugger',
+              name: 'task',
+              toolKind: 'task',
+              summary: '子代理：排查连接超时',
+              input: JSON.stringify({ subagent_type: 'debugger', description: '排查连接超时' }),
+              status: 'succeeded',
+              durationMs: 90_000,
+              childRef: 'ses_debugger',
+            },
+          ],
+          bgTasks: [],
+          runningSubagents: 1,
+          runningBgTasks: 0,
+        }}
+        onOpenChildSession={onOpenChildSession}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Agent 运行状态' }))
+    expect(screen.getByText('fixer：实现 ScheduleExecService 网关定义')).toBeInTheDocument()
+    expect(screen.getByText('debugger：排查连接超时')).toBeInTheDocument()
+    expect(screen.queryByText(/^子代理：/)).toBeNull()
+
+    fireEvent.click(screen.getAllByRole('button', { name: '查看' })[0]!)
+    expect(onOpenChildSession).toHaveBeenCalledWith('ses_fixer', 'fixer：实现 ScheduleExecService 网关定义')
+  })
 })

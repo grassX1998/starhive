@@ -126,7 +126,7 @@ describe('ProjectWorkspace：布局与折叠', () => {
 
     const editor = screen.getByTestId('editor-ws')
     expect(editor).toHaveAttribute('data-tree-collapsed', 'true')
-    expect(editor).toHaveAttribute('data-tree-width', '236')
+    expect(editor).toHaveAttribute('data-tree-width', '360')
   })
 
   it('拖动对话列分隔条写回新宽度，并遵守上下限', () => {
@@ -137,7 +137,7 @@ describe('ProjectWorkspace：布局与折叠', () => {
     fireEvent.pointerDown(splitter, { clientX: 400 })
     fireEvent.pointerMove(window, { clientX: 460 })
     fireEvent.pointerUp(window)
-    expect(props.onPatch).toHaveBeenCalledWith({ layout: { chatWidth: 580 } })
+    expect(props.onPatch).toHaveBeenCalledWith({ layout: { chatWidth: 625 } })
 
     fireEvent.pointerDown(splitter, { clientX: 400 })
     fireEvent.pointerMove(window, { clientX: 900 })

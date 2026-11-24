@@ -57,6 +57,7 @@ export interface HostAdapterEventContext {
   handleAdapterQuestion: (event: Extract<AdapterEvent, { type: 'question' }>) => Promise<void>
   expireQuestionByNativeRef: (nativeRef: string, note: string) => Promise<void>
   handleEngineExit: (code: number | null) => Promise<void>
+  schedulePlanScan?: () => void
 }
 
 export interface PendingQueuedMessage {
@@ -172,6 +173,7 @@ export class HostAdapterEventHandler {
           await appendChatAnchors(this.ctx.root, this.ctx.chatId, updates)
         }
         await this.refreshAndPublishMessageActions()
+        this.ctx.schedulePlanScan?.()
         return
       }
       case 'message_anchor': {
@@ -207,6 +209,7 @@ export class HostAdapterEventHandler {
         return
       case 'tool_call':
         await this.ctx.record(await this.buildToolCallEvent(event))
+        if (event.status === 'succeeded') this.ctx.schedulePlanScan?.()
         return
       case 'tool_output':
         await this.ctx.record({
@@ -341,6 +344,9 @@ export class HostAdapterEventHandler {
       case 'title':
         await this.handleAdapterTitle(event.title)
         return
+      case 'plan_file_hint':
+        await this.handlePlanFileHint(event.path)
+        return
       case 'turn_finished':
         await this.ctx.record({
           type: 'turn_state',
@@ -353,6 +359,7 @@ export class HostAdapterEventHandler {
           ...(event.reason !== undefined ? { reason: event.reason } : {}),
           turnId: event.turnId,
         })
+        this.ctx.schedulePlanScan?.()
         // 压缩与回放读取同在写屏障里排队，避免回放读到「快照已写、日志未截断」的中间态。
         await this.ctx.runInWriteBarrier(() => this.ctx.maybeCompact())
         return
@@ -417,6 +424,20 @@ export class HostAdapterEventHandler {
     meta.title = trimmed
     this.ctx.touchMeta()
     await this.ctx.persistMetaInBarrier()
+  }
+
+  /** 引擎原生计划文件写入提示（Claude Plan 模式等）：持久化到 meta.planFiles 并触发扫描。 */
+  private async handlePlanFileHint(filePath: string): Promise<void> {
+    const meta = this.ctx.getMeta()
+    const trimmed = filePath.trim()
+    if (meta === null || trimmed.length === 0) return
+    const existing = meta.planFiles ?? []
+    if (!existing.includes(trimmed)) {
+      meta.planFiles = [...existing, trimmed].slice(-32)
+      this.ctx.touchMeta()
+      await this.ctx.persistMetaInBarrier()
+    }
+    this.ctx.schedulePlanScan?.()
   }
 
   /** adapter 推来 catalog：缓存；首次之后变化时写 catalog_changed 提示 Web 重新拉取。 */

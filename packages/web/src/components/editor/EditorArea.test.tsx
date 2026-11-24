@@ -161,4 +161,48 @@ describe('EditorArea 三种编辑状态', () => {
     expect(props.onToggleDiffMode).toHaveBeenCalledWith('diff:HEAD:/r/a.ts')
     expect(screen.getByTestId('monaco')).toHaveAttribute('data-mode', 'diff')
   })
+
+  it('只读子会话在右侧展示区渲染，支持刷新与关闭，且按输入在前、结论在后展示', async () => {
+    const chatChildHistory = vi.fn(async () => ({
+      messages: [
+        { id: 'u1', role: 'user' as const, text: '子代理任务输入', at: '2026-11-24T00:00:00.000Z' },
+        { id: 'a1', role: 'assistant' as const, text: '子代理调研结论', at: '2026-11-24T00:00:10.000Z' },
+      ],
+    }))
+    const connection = { chatChildHistory } as unknown as EditorAreaProps['connection']
+    const childDoc = {
+      kind: 'child-session' as const,
+      id: 'child:chat-1:ses_child_1',
+      path: 'child:chat-1:ses_child_1',
+      name: '子代理：调研接口',
+      chatId: 'chat-1',
+      childRef: 'ses_child_1',
+      engine: 'opencode' as const,
+    }
+    const props = makeProps({
+      docs: [makeDoc(), childDoc],
+      activeDocId: childDoc.id,
+      connection,
+      deviceId: 'dev-1',
+    })
+    render(<EditorArea {...props} />)
+
+    expect(screen.getByText('子代理：调研接口')).toBeInTheDocument()
+    expect(screen.getByText('只读子会话')).toBeInTheDocument()
+    const promptNode = await screen.findByText('子代理任务输入')
+    const replyNode = await screen.findByText('子代理调研结论')
+    expect(
+      promptNode.compareDocumentPosition(replyNode) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(chatChildHistory).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: /刷新/ }))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(chatChildHistory).toHaveBeenCalledTimes(2)
+
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+    expect(props.onCloseDoc).toHaveBeenCalledWith(childDoc.id)
+  })
 })

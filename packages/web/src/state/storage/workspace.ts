@@ -50,6 +50,46 @@ function parseShell(value: unknown): ShellIdentity | null {
   return { name: value.name, createdAt: value.createdAt }
 }
 
+const LEGACY_DEFAULT_LAYOUT_SIZES = {
+  chatWidth: 520,
+  treeWidth: 236,
+  shellHeight: 220,
+} as const
+
+function parseStoredLayout(value: unknown): WorkspaceLayout {
+  if (!isRecord(value)) return clampLayout({})
+  const raw = value as Partial<WorkspaceLayout>
+  if (raw.customized !== undefined) return clampLayout(raw)
+  // 兼容旧版未写 customized 标记的存储：仅把偏离旧默认值的尺寸视为用户手动自定义，
+  // 原先未改过的旧默认值自动迁移到新的默认比例。
+  const inferred: NonNullable<WorkspaceLayout['customized']> = {}
+  const next: Partial<WorkspaceLayout> = {
+    ...(typeof raw.chatCollapsed === 'boolean' ? { chatCollapsed: raw.chatCollapsed } : {}),
+    ...(typeof raw.treeCollapsed === 'boolean' ? { treeCollapsed: raw.treeCollapsed } : {}),
+    ...(typeof raw.shellCollapsed === 'boolean' ? { shellCollapsed: raw.shellCollapsed } : {}),
+  }
+  if (typeof raw.chatWidth === 'number' && Number.isFinite(raw.chatWidth)) {
+    if (Math.round(raw.chatWidth) !== LEGACY_DEFAULT_LAYOUT_SIZES.chatWidth) {
+      next.chatWidth = raw.chatWidth
+      inferred.chatWidth = true
+    }
+  }
+  if (typeof raw.treeWidth === 'number' && Number.isFinite(raw.treeWidth)) {
+    if (Math.round(raw.treeWidth) !== LEGACY_DEFAULT_LAYOUT_SIZES.treeWidth) {
+      next.treeWidth = raw.treeWidth
+      inferred.treeWidth = true
+    }
+  }
+  if (typeof raw.shellHeight === 'number' && Number.isFinite(raw.shellHeight)) {
+    if (Math.round(raw.shellHeight) !== LEGACY_DEFAULT_LAYOUT_SIZES.shellHeight) {
+      next.shellHeight = raw.shellHeight
+      inferred.shellHeight = true
+    }
+  }
+  if (Object.keys(inferred).length > 0) next.customized = inferred
+  return clampLayout(next)
+}
+
 /** 字段级校验：坏字段回落默认值，其它合法字段照常保留。 */
 function parseWorkspace(value: unknown): SerializableWorkspace | undefined {
   if (!isRecord(value)) return undefined
@@ -62,9 +102,7 @@ function parseWorkspace(value: unknown): SerializableWorkspace | undefined {
         : value.treeView === 'agent'
           ? 'agent'
           : 'files',
-    layout: clampLayout(
-      isRecord(value.layout) ? (value.layout as Partial<WorkspaceLayout>) : {},
-    ),
+    layout: parseStoredLayout(value.layout),
     hiddenShells: parseShells(value.hiddenShells),
     activeShell: parseShell(value.activeShell),
     activeChatId: typeof value.activeChatId === 'string' ? value.activeChatId : null,

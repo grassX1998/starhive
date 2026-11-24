@@ -134,9 +134,11 @@ export function applySnapshotEvent(
     nextItemId += 1
   }
 
-  // v3 快照携带 todo/usage/model/queue/questions/revert；v2 快照没有这些字段，按全量状态清空。
+  // v3 快照携带 todo/usage/model/queue/questions/revert/plan；v2 快照没有这些字段，按全量状态清空。
   const v3 = event as typeof event &
-    Partial<Pick<ChatSnapshotEventV3, 'todo' | 'usage' | 'model' | 'questions' | 'queue' | 'revert'>>
+    Partial<
+      Pick<ChatSnapshotEventV3, 'todo' | 'usage' | 'model' | 'questions' | 'queue' | 'revert' | 'plan'>
+    >
   // 已回答记录是本地摘要，快照不携带；重连时保留在消息流里。
   for (const item of state.items) {
     if (item.kind !== 'answered') continue
@@ -165,6 +167,7 @@ export function applySnapshotEvent(
     queue: v3.queue?.items,
     questions: v3.questions?.map(request => ({ request, status: 'pending' })),
     revert: v3.revert,
+    plan: v3.plan,
     historyBeforeSeq,
   }
   if (event.truncated) next = helpers.appendCodedNotice(next, 'info', 'historyTruncated')

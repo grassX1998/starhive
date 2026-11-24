@@ -23,6 +23,7 @@ import {
   type SendPayload,
   type SetModelRequest,
 } from '../contracts.js'
+import { buildPlanEnv } from '../host/planWatcher.js'
 import { terminateChildProcess } from './shared/process.js'
 import { collectSecretValues, redactSecrets } from './shared/redactor.js'
 import {
@@ -125,7 +126,11 @@ class AgyEngineAdapter implements EngineAdapter {
 
     const child = spawn(options.runtime.binPath, AGY_ARGS, {
       cwd: options.cwd,
-      env: { ...process.env, ...options.runtime.env },
+      env: {
+        ...process.env,
+        ...options.runtime.env,
+        ...buildPlanEnv(options.chatId, options.planDir),
+      },
       stdio: 'pipe',
     })
     this.child = child
@@ -425,7 +430,17 @@ class AgyEngineAdapter implements EngineAdapter {
       clientInfo: CLIENT_INFO,
     })
     const mcpServers = options.runtime.mcpServers ?? []
-    const instructions = options.runtime.instructions ?? ''
+    const baseInstructions = options.runtime.instructions ?? ''
+    const planDirNote =
+      options.planDir !== undefined && options.planDir.length > 0
+        ? `当前 Starhive 会话共享计划目录（STARHIVE_PLAN_DIR）：${options.planDir}`
+        : ''
+    const instructions =
+      baseInstructions.length > 0 && planDirNote.length > 0
+        ? `${baseInstructions}\n\n${planDirNote}`
+        : baseInstructions.length > 0
+          ? baseInstructions
+          : planDirNote
     const appendSupported = supportsSystemPromptAppend(init)
 
     let result: unknown

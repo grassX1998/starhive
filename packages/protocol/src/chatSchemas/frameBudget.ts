@@ -9,6 +9,7 @@ import {
   type ChatMessage,
   type ChatMode,
   type ChatModelSnapshot,
+  type ChatPlanSnapshot,
   type ChatQueueSnapshot,
   type ChatRevertSnapshot,
   type ChatTodoSnapshot,
@@ -166,6 +167,7 @@ export interface ChatSnapshotBuildInput {
   mode: ChatMode
   draft?: { turnId: string; text: string; truncated: boolean }
   todo?: ChatTodoSnapshot
+  plan?: ChatPlanSnapshot
   usage?: ChatUsageSnapshot
   queue?: ChatQueueSnapshot
   model?: ChatModelSnapshot
@@ -251,6 +253,35 @@ export function buildChatSnapshotEvent(
     else {
       snapshot.todo = { ...input.todo, ...fitted }
       if (fitted.truncated) frameTruncated = true
+    }
+  }
+  if (input.plan !== undefined) {
+    if (partFits(input.plan)) {
+      snapshot.plan = input.plan
+      if (input.plan.truncated === true) frameTruncated = true
+    } else {
+      let tasks = input.plan.tasks ? [...input.plan.tasks] : undefined
+      let docs = [...input.plan.docs]
+      let truncated = true
+      const buildCandidate = (): ChatPlanSnapshot => ({
+        ...input.plan!,
+        docs,
+        ...(tasks === undefined ? {} : { tasks }),
+        truncated,
+      })
+      while (tasks !== undefined && tasks.length > 0 && !partFits(buildCandidate())) {
+        tasks = tasks.slice(0, -1)
+      }
+      while (docs.length > 0 && !partFits(buildCandidate())) {
+        docs = docs.slice(0, -1)
+      }
+      const candidate = buildCandidate()
+      if (partFits(candidate)) {
+        snapshot.plan = candidate
+        frameTruncated = true
+      } else {
+        frameTruncated = true
+      }
     }
   }
   if (input.queue !== undefined) {

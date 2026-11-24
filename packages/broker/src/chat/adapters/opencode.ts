@@ -25,6 +25,7 @@ import type {
   SendPayload,
   SetModelRequest,
 } from '../contracts.js'
+import { buildPlanEnv } from '../host/planWatcher.js'
 import { collectSecretValues } from './shared/redactor.js'
 import { OpencodeEventRouter } from './opencode/events.js'
 import {
@@ -640,6 +641,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
       dataDir,
       cacheDir,
       serverPassword: this.serverPassword,
+      planEnv: buildPlanEnv(options.chatId, options.planDir),
     })
 
     const child = spawn(

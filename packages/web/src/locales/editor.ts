@@ -48,6 +48,9 @@ export const EDITOR_UI = {
   imageActual: '原始尺寸',
   imageLoading: '正在加载图片…',
   imageFailed: '图片加载失败',
+  childSessionBadge: '只读子会话',
+  childSessionRunning: '运行中',
+  refresh: '刷新',
 } as const
 
 export const FILE_TREE_UI = {

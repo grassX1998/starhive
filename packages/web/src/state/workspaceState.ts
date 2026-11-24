@@ -41,6 +41,12 @@ export interface WorkspaceFile {
   path: string
 }
 
+export interface WorkspaceLayoutCustomFlags {
+  chatWidth?: boolean
+  treeWidth?: boolean
+  shellHeight?: boolean
+}
+
 export interface WorkspaceLayout {
   chatWidth: number
   chatCollapsed: boolean
@@ -48,6 +54,8 @@ export interface WorkspaceLayout {
   treeCollapsed: boolean
   shellHeight: number
   shellCollapsed: boolean
+  /** 记录哪些尺寸被用户手动拖动过；未自定义的维度随工作区尺寸按默认比例自适应。 */
+  customized?: WorkspaceLayoutCustomFlags
 }
 
 /** 可持久化的现场字段；不存正文、冲突、channel 或临时响应式折叠。 */
@@ -79,10 +87,17 @@ export interface WorkspacePatch {
   activeChatId?: string | null
 }
 
+/** 工作区默认面板占比（相对主工作区宽/高）：对话 25%、中间栏 16%、编辑器自适应 ~57%、底部终端 16.5%。 */
+export const WORKSPACE_DEFAULT_RATIOS = {
+  chatWidth: 0.25,
+  treeWidth: 0.16,
+  shellHeight: 0.165,
+} as const
+
 export const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayout = {
-  chatWidth: 520,
+  chatWidth: 565,
   chatCollapsed: false,
-  treeWidth: 236,
+  treeWidth: 360,
   treeCollapsed: false,
   shellHeight: 220,
   shellCollapsed: false,
@@ -99,8 +114,82 @@ function clampNumber(value: unknown, min: number, max: number, fallback: number)
   return Math.min(max, Math.max(min, Math.round(value)))
 }
 
+function sanitizeCustomFlags(
+  flags: WorkspaceLayoutCustomFlags | undefined,
+): WorkspaceLayoutCustomFlags | undefined {
+  if (flags === undefined || typeof flags !== 'object' || flags === null) return undefined
+  const clean: WorkspaceLayoutCustomFlags = {}
+  if (flags.chatWidth === true) clean.chatWidth = true
+  if (flags.treeWidth === true) clean.treeWidth = true
+  if (flags.shellHeight === true) clean.shellHeight = true
+  return Object.keys(clean).length > 0 ? clean : undefined
+}
+
+/** 按工作区容器尺寸换算默认面板宽高；容器未测量（≤0）时回退基准默认值。 */
+export function defaultLayoutForSize(
+  mainWidth: number,
+  mainHeight: number,
+): Pick<WorkspaceLayout, 'chatWidth' | 'treeWidth' | 'shellHeight'> {
+  return {
+    chatWidth:
+      mainWidth > 0
+        ? clampNumber(
+            mainWidth * WORKSPACE_DEFAULT_RATIOS.chatWidth,
+            WORKSPACE_LIMITS.chatWidth.min,
+            WORKSPACE_LIMITS.chatWidth.max,
+            DEFAULT_WORKSPACE_LAYOUT.chatWidth,
+          )
+        : DEFAULT_WORKSPACE_LAYOUT.chatWidth,
+    treeWidth:
+      mainWidth > 0
+        ? clampNumber(
+            mainWidth * WORKSPACE_DEFAULT_RATIOS.treeWidth,
+            WORKSPACE_LIMITS.treeWidth.min,
+            WORKSPACE_LIMITS.treeWidth.max,
+            DEFAULT_WORKSPACE_LAYOUT.treeWidth,
+          )
+        : DEFAULT_WORKSPACE_LAYOUT.treeWidth,
+    shellHeight:
+      mainHeight > 0
+        ? clampNumber(
+            mainHeight * WORKSPACE_DEFAULT_RATIOS.shellHeight,
+            WORKSPACE_LIMITS.shellHeight.min,
+            WORKSPACE_LIMITS.shellHeight.max,
+            DEFAULT_WORKSPACE_LAYOUT.shellHeight,
+          )
+        : DEFAULT_WORKSPACE_LAYOUT.shellHeight,
+  }
+}
+
+/** 解析当前应渲染的面板宽高：用户手动拖动过的维度保持固定值，其余按默认比例自适应。 */
+export function resolveWorkspaceLayout(
+  layout: WorkspaceLayout,
+  mainWidth: number,
+  mainHeight: number,
+): { chatWidth: number; treeWidth: number; shellHeight: number; maxChatWidth: number } {
+  const defaults = defaultLayoutForSize(mainWidth, mainHeight)
+  const maxChatWidth =
+    mainWidth > 0
+      ? Math.max(
+          WORKSPACE_LIMITS.chatWidth.min,
+          Math.min(WORKSPACE_LIMITS.chatWidth.max, mainWidth - 260),
+        )
+      : WORKSPACE_LIMITS.chatWidth.max
+  const rawChatWidth = layout.customized?.chatWidth === true ? layout.chatWidth : defaults.chatWidth
+  const treeWidth = layout.customized?.treeWidth === true ? layout.treeWidth : defaults.treeWidth
+  const shellHeight =
+    layout.customized?.shellHeight === true ? layout.shellHeight : defaults.shellHeight
+  return {
+    chatWidth: Math.min(rawChatWidth, maxChatWidth),
+    treeWidth,
+    shellHeight,
+    maxChatWidth,
+  }
+}
+
 /** 把布局值收敛到可用范围；坏值逐项回落到默认值。 */
 export function clampLayout(layout: Partial<WorkspaceLayout>): WorkspaceLayout {
+  const customized = sanitizeCustomFlags(layout.customized)
   return {
     chatWidth: clampNumber(
       layout.chatWidth,
@@ -132,6 +221,7 @@ export function clampLayout(layout: Partial<WorkspaceLayout>): WorkspaceLayout {
       typeof layout.shellCollapsed === 'boolean'
         ? layout.shellCollapsed
         : DEFAULT_WORKSPACE_LAYOUT.shellCollapsed,
+    ...(customized === undefined ? {} : { customized }),
   }
 }
 
@@ -166,7 +256,26 @@ export function applyWorkspacePatch(base: WorkspaceState, patch: WorkspacePatch)
   if (patch.treeView === 'files' || patch.treeView === 'changes' || patch.treeView === 'agent') {
     next.treeView = patch.treeView
   }
-  if (patch.layout !== undefined) next.layout = clampLayout({ ...base.layout, ...patch.layout })
+  if (patch.layout !== undefined) {
+    const mergedCustomized: WorkspaceLayoutCustomFlags = {
+      ...(base.layout.customized ?? {}),
+      ...(patch.layout.customized ?? {}),
+    }
+    if (typeof patch.layout.chatWidth === 'number' && Number.isFinite(patch.layout.chatWidth)) {
+      mergedCustomized.chatWidth = true
+    }
+    if (typeof patch.layout.treeWidth === 'number' && Number.isFinite(patch.layout.treeWidth)) {
+      mergedCustomized.treeWidth = true
+    }
+    if (typeof patch.layout.shellHeight === 'number' && Number.isFinite(patch.layout.shellHeight)) {
+      mergedCustomized.shellHeight = true
+    }
+    next.layout = clampLayout({
+      ...base.layout,
+      ...patch.layout,
+      customized: mergedCustomized,
+    })
+  }
   if (patch.hiddenShells !== undefined) next.hiddenShells = sanitizeShells(patch.hiddenShells)
   if (patch.activeShell !== undefined) {
     next.activeShell =

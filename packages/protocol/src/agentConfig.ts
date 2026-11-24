@@ -93,3 +93,4 @@ export {
 } from './agentConfigSchemas/model.js'
 export * from './agentConfigSchemas/effective.js'
 export * from './agentConfigSchemas/rpc.js'
+export * from './systemSkills.js'
