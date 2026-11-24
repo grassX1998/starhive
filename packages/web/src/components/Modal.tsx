@@ -1,5 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 
+import { OverlayPortal } from '../layout'
+
 interface ModalProps {
   label: string
   className?: string
@@ -58,21 +60,23 @@ export function Modal({ label, className, onClose, children }: ModalProps): Reac
   }, [])
 
   return (
-    <div
-      className="scrim"
-      onMouseDown={event => {
-        if (event.target === event.currentTarget) onClose()
-      }}
-    >
+    <OverlayPortal>
       <div
-        ref={dialogRef}
-        className={`dlg${className === undefined ? '' : ` ${className}`}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label={label}
+        className="scrim"
+        onMouseDown={event => {
+          if (event.target === event.currentTarget) onClose()
+        }}
       >
-        {children}
+        <div
+          ref={dialogRef}
+          className={`dlg${className === undefined ? '' : ` ${className}`}`}
+          role="dialog"
+          aria-modal="true"
+          aria-label={label}
+        >
+          {children}
+        </div>
       </div>
-    </div>
+    </OverlayPortal>
   )
 }

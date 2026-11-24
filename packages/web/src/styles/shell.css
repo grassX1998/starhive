@@ -1,5 +1,6 @@
-/* 登录 */
-.login {
+@layer layout {
+  /* 登录 */
+  .login {
   min-height: 100vh;
   min-height: 100dvh;
   display: grid;
@@ -291,7 +292,7 @@ button.row {
 }
 .prj-new-menu {
   position: fixed;
-  z-index: 60;
+  z-index: var(--z-popover);
   width: 224px;
 }
 .row.prj-ses {
@@ -772,5 +773,6 @@ button.row {
 }
 .status .grow {
   flex: 1;
+}
 }
 

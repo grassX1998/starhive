@@ -162,6 +162,47 @@ export default [
     rules: ban(['../copy', '../copy.*', '../../copy', '../../copy.*', '../components/*', '../../components/*'], 'chat state reducer must stay decoupled from UI copy tables and React components.'),
   },
   {
+    files: ['packages/web/src/theme/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}'],
+    rules: ban(
+      [
+        '../ui/*',
+        '../components/*',
+        '../layout/*',
+        '../hooks/*',
+        '../state/*',
+        '../conn/*',
+        '../App',
+        '../App.*',
+      ],
+      'web/theme L0 foundation must not depend on ui, components, layout, hooks, state, transport, or App.',
+    ),
+  },
+  {
+    files: ['packages/web/src/ui/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}'],
+    rules: ban(
+      [
+        '../layout/*',
+        '../components/*',
+        '../hooks/*',
+        '../state/*',
+        '../conn/*',
+        '../App',
+        '../App.*',
+      ],
+      'web/ui L1 atomic primitives must stay decoupled from layout, components, hooks, stores, transport, and App.',
+    ),
+  },
+  {
+    files: ['packages/web/src/layout/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}'],
+    rules: ban(
+      ['../components/*', '../state/*', '../conn/*', '../App', '../App.*'],
+      'web/layout L2 container primitives must stay decoupled from feature components, stores, transport, and App.',
+    ),
+  },
+  {
     files: ['packages/web/src/hooks/useAppWorkspaceDerived.ts'],
     rules: ban(['../App', '../App.*'], 'app hooks must not import back into ../App.'),
   },

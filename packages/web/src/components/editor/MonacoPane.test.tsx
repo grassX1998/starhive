@@ -90,9 +90,12 @@ const mockState = vi.hoisted(() => {
 vi.mock('./monacoSetup', () => ({
   languageForPath: () => 'typescript',
   monacoThemeFor: () => 'starhive-dark',
+  ensureMonacoTheme: () => 'starhive-dark',
+  applyMonacoTheme: () => 'starhive-dark',
   monaco: {
     editor: {
       setTheme: vi.fn(),
+      defineTheme: vi.fn(),
       createDiffEditor: mockState.createDiffEditor,
       createModel: mockState.createModel,
       create: vi.fn(),

@@ -1,0 +1,66 @@
+@layer primitives {
+  .notice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    background: var(--bar);
+    color: var(--text);
+  }
+
+  .banner {
+    min-height: 32px;
+    padding: 4px 12px;
+    border-radius: 0;
+    border-bottom: 1px solid var(--ed-line);
+    font-size: 12px;
+    flex: none;
+  }
+
+  .compact {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  .neutral {
+    background: var(--ed-subbar);
+    color: var(--text);
+  }
+
+  .info {
+    background: var(--bar);
+    color: var(--text);
+  }
+
+  .warn {
+    background: var(--warnbg);
+    color: var(--warn-tx);
+    border-color: var(--warnbd);
+  }
+
+  .err {
+    background: var(--errbg);
+    color: var(--err);
+    border-color: var(--errbd);
+  }
+
+  .ok {
+    background: var(--okbg);
+    color: var(--ok);
+    border-color: var(--okbd);
+  }
+
+  .body {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+}

@@ -1,47 +1,7 @@
+@layer features {
 /* ---------------------------------------------------------------------------
    Phase B：编辑器 / Git / 对话停靠（DESIGN.md §2、§6）
 --------------------------------------------------------------------------- */
-:root {
-  --ed-bg: var(--term);
-  --ed-bar: #ececef;
-  --ed-subbar: #fafafb;
-  --ed-line: #e2e2e6;
-  --ed-muted: #5e5e66;
-  --tree-bg: #f6f6f8;
-  --diff-add-bg: rgba(45, 164, 78, 0.13);
-  --diff-add-tx: #1a6330;
-  --diff-del-bg: rgba(207, 34, 46, 0.11);
-  --diff-del-tx: #a41d24;
-  --git-modified: #895503;
-  --git-added: #587c0c;
-  --git-untracked: #007100;
-  --git-deleted: #ad0707;
-  --git-conflict: #ad0707;
-  --git-ignored: #8e8e90;
-  --chat-bg: #fafafb;
-  --chat-user: #efeff1;
-}
-
-html[data-scheme='dark'] {
-  --ed-bg: var(--term);
-  --ed-bar: #232328;
-  --ed-subbar: #1f1f24;
-  --ed-line: #303038;
-  --ed-muted: #9a9aa4;
-  --tree-bg: #1f1f24;
-  --diff-add-bg: rgba(46, 160, 67, 0.15);
-  --diff-add-tx: #8dd9a0;
-  --diff-del-bg: rgba(248, 81, 73, 0.15);
-  --diff-del-tx: #f49892;
-  --git-modified: #e2c08d;
-  --git-added: #81b88b;
-  --git-untracked: #73c991;
-  --git-deleted: #c74e39;
-  --git-conflict: #e4676b;
-  --git-ignored: #8c8c8c;
-  --chat-bg: #1b1b1f;
-  --chat-user: #2a2a31;
-}
 
 .workspace-stack {
   flex: 1;
@@ -377,7 +337,8 @@ svg.i.ft-icon {
   background: var(--warn);
   flex: none;
 }
-.ed-pathbar .btn.sm {
+.ed-pathbar .btn.sm,
+.ed-pathbar button {
   height: 22px;
   padding: 0 7px;
   font-size: 11px;
@@ -445,14 +406,8 @@ svg.i.ft-icon {
   background: var(--ed-subbar);
   color: var(--text);
 }
-.ed-notice .btn {
+.ed-notice button {
   height: 22px;
-  background: transparent;
-  color: inherit;
-  border-color: var(--line-strong);
-}
-.ed-notice .btn:hover:not(:disabled) {
-  background: var(--hover);
 }
 .ed-canvas {
   flex: 1;
@@ -863,7 +818,7 @@ svg.i.ft-icon {
   padding: 0 3px;
   border-radius: 99px;
   background: var(--run);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 9.5px;
   font-weight: 700;
   line-height: 14px;
@@ -1227,18 +1182,12 @@ svg.i.ft-icon {
   flex: none;
 }
 .ed-child-view {
-  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
   background: var(--chat-bg);
 }
 .ed-child-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
   padding: 20px 28px 36px;
 }
 .ed-child-body {
@@ -1247,6 +1196,7 @@ svg.i.ft-icon {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
 }
 
 

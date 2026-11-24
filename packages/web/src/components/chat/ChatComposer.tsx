@@ -13,7 +13,6 @@ import type {
 } from '@starhive/protocol'
 import {
   useEffect,
-  useMemo,
   useRef,
   useState,
   type ClipboardEvent,
@@ -31,21 +30,17 @@ import { ComposerPopMenu } from './ComposerPopMenu'
 import { ComposerQueueBar } from './ComposerQueueBar'
 import {
   buildInput,
-  EFFORT_LABEL,
   fuzzy,
-  GROUPED_EFFORT_LABEL,
-  groupModelCatalog,
   IMMEDIATE_MODE_ENGINES,
   MOD,
   modeOptions,
   newClientMessageId,
-  resolveGroupedModelId,
   type ComposerModeOption,
   type ComposerPop,
   type ComposerSendOptions,
-  type GroupedModelOption,
 } from './composerUtils'
 import { ContextRing } from './ContextRing'
+import { useComposerModel } from './useComposerModel'
 
 export { buildInput, newClientMessageId, type ComposerModeOption, type ComposerSendOptions }
 
@@ -120,10 +115,6 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
   const [popQuery, setPopQuery] = useState('')
   const [popIndex, setPopIndex] = useState(0)
   const [mentions, setMentions] = useState<ChatMention[]>([])
-  const [modelChoice, setModelChoice] = useState<string | null>(null)
-  const [variant, setVariant] = useState<string | undefined>(undefined)
-  const [effort, setEffort] = useState<string | undefined>(undefined)
-  const [thinking, setThinking] = useState<boolean | undefined>(undefined)
   const composerRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const options = modeOptions(props.engine, props.modes)
@@ -137,7 +128,6 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
   const readyImages = images.filter(image => image.status === 'ready').length
   const features = props.features ?? new Set<ChatCatalogFeature>()
   const commands = features.has('commands') ? (props.catalog?.commands ?? []) : []
-  const modelCatalog = features.has('setModel') ? (props.catalog?.models ?? []) : []
   const queue = features.has('queue')
     ? (props.queue ?? []).filter(item => item.state === 'queued' || item.state === 'sending')
     : []
@@ -146,49 +136,28 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
   const canInterrupt = features.has('interrupt')
   const canSendWhileBusy = canQueue || canSteer || canInterrupt
   const shellEnabled = features.has('shell')
-  const currentModelId = modelChoice ?? props.model?.model ?? props.catalog?.current.model
-  const currentModel = modelCatalog.find(model => model.id === currentModelId) ?? modelCatalog[0]
-  const activeModelId = currentModel?.id
-  const { groups: modelGroups, byModelId } = useMemo(
-    () => groupModelCatalog(modelCatalog),
-    [modelCatalog],
-  )
-  const activeModelEntry = activeModelId === undefined ? undefined : byModelId.get(activeModelId)
-  const activeGroup = activeModelEntry?.group
-  const modelTitle = activeGroup?.label ?? currentModel?.label ?? currentModel?.id ?? props.modelLabel
-  const allowedVariants = currentModel?.variants ?? []
-  const allowedEfforts = currentModel?.efforts ?? []
-  const modelSupportsThinking = currentModel?.thinking === true
-  const activeVariant =
-    variant ?? (allowedVariants.includes(props.model?.variant ?? '') ? props.model?.variant : undefined)
-  const activeEffort =
-    effort ?? (allowedEfforts.includes(props.model?.effort ?? '') ? props.model?.effort : undefined)
-  const activeThinking = thinking ?? props.model?.thinking
-  const groupedEfforts = activeGroup?.groupedEfforts ?? []
-  const groupedEffort = activeModelEntry?.effort
-  const hasGroupedEfforts = groupedEfforts.length > 0
-  const effortIsVariant = !hasGroupedEfforts && allowedEfforts.length === 0 && allowedVariants.length > 0
-  const effortOptions = useMemo(() => {
-    if (hasGroupedEfforts) {
-      return groupedEfforts.map(value => ({ value, label: GROUPED_EFFORT_LABEL[value] ?? value }))
-    }
-    if (allowedEfforts.length > 0) {
-      return allowedEfforts.map(value => ({ value, label: EFFORT_LABEL[value] ?? value }))
-    }
-    if (allowedVariants.length > 0) {
-      return allowedVariants.map(value => ({ value, label: value }))
-    }
-    return []
-  }, [hasGroupedEfforts, groupedEfforts, allowedEfforts, allowedVariants])
-  const activeEffortValue = hasGroupedEfforts
-    ? groupedEffort
-    : allowedEfforts.length > 0
-      ? activeEffort
-      : activeVariant
-  const activeEffortLabel =
-    effortOptions.find(option => option.value === activeEffortValue)?.label ??
-    effortOptions[0]?.label
-  const modelRunningHint = props.busy ? CHAT_UI.modelRunningHint : CHAT_UI.modelIdleHint
+  const {
+    modelGroups,
+    activeGroupKey,
+    modelTitle,
+    modelSupportsThinking,
+    activeThinking,
+    effortOptions,
+    activeEffortValue,
+    activeEffortLabel,
+    effortIsVariant,
+    modelRunningHint,
+    pickModelGroup,
+    toggleThinking,
+    pickEffortOption,
+  } = useComposerModel({
+    features,
+    catalog: props.catalog,
+    model: props.model,
+    modelLabel: props.modelLabel,
+    busy: props.busy,
+    onSetModel: props.onSetModel,
+  })
   const modeHint = props.busy
     ? props.allowRuntimeMode === true
       ? IMMEDIATE_MODE_ENGINES.has(props.engine)
@@ -208,14 +177,6 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
     }
     if (props.draftKey) writeChatDraft(props.draftKey, text)
   }, [props.draftKey, text])
-
-  // 队列 / 模型选择变化时同步本地草稿，避免切换对话后仍显示旧值。
-  useEffect(() => {
-    setModelChoice(null)
-    setVariant(undefined)
-    setEffort(undefined)
-    setThinking(undefined)
-  }, [props.catalog?.current.model, props.model?.model])
 
   useEffect(() => {
     if (props.prefill === undefined || props.prefill === null) return
@@ -435,105 +396,6 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
     }
   }
 
-  const switchModel = (patch: {
-    model: string
-    variant?: string
-    effort?: string
-    thinking?: boolean
-  }): void => {
-    if (props.onSetModel === undefined) return
-    const previous = {
-      model: activeModelId,
-      variant: activeVariant,
-      effort: activeEffort,
-      thinking: activeThinking,
-    }
-    setModelChoice(patch.model)
-    setVariant(patch.variant)
-    setEffort(patch.effort)
-    setThinking(patch.thinking)
-    void props.onSetModel(patch).then(ok => {
-      if (ok) return
-      setModelChoice(null)
-      setVariant(previous.variant)
-      setEffort(previous.effort)
-      setThinking(previous.thinking)
-    })
-  }
-
-  const pickModel = (id: string): void => {
-    const next = modelCatalog.find(model => model.id === id)
-    if (next === undefined) return
-    const nextVariant =
-      next.variants !== undefined && next.variants.length > 0
-        ? next.variants.includes(activeVariant ?? '')
-          ? activeVariant
-          : next.variants[0]
-        : undefined
-    const nextEffort =
-      next.efforts !== undefined && next.efforts.length > 0
-        ? next.efforts.includes(activeEffort ?? '')
-          ? activeEffort
-          : next.efforts[next.efforts.length - 2] ?? next.efforts[0]
-        : undefined
-    switchModel({
-      model: id,
-      ...(nextVariant === undefined ? {} : { variant: nextVariant }),
-      ...(nextEffort === undefined ? {} : { effort: nextEffort }),
-      ...(next.thinking === true ? { thinking: activeThinking ?? false } : {}),
-    })
-  }
-
-  const toggleThinking = (): void => {
-    if (activeModelId === undefined) return
-    switchModel({
-      model: activeModelId,
-      ...(activeVariant === undefined ? {} : { variant: activeVariant }),
-      ...(activeEffort === undefined ? {} : { effort: activeEffort }),
-      thinking: activeThinking !== true,
-    })
-  }
-
-  const pickEffort = (value: string): void => {
-    if (activeModelId === undefined) return
-    switchModel({
-      model: activeModelId,
-      ...(activeVariant === undefined ? {} : { variant: activeVariant }),
-      ...(activeThinking === undefined ? {} : { thinking: activeThinking }),
-      effort: value,
-    })
-  }
-
-  const pickVariant = (value: string): void => {
-    if (activeModelId === undefined) return
-    switchModel({
-      model: activeModelId,
-      ...(activeEffort === undefined ? {} : { effort: activeEffort }),
-      ...(activeThinking === undefined ? {} : { thinking: activeThinking }),
-      variant: value,
-    })
-  }
-
-  const pickModelGroup = (group: GroupedModelOption): void => {
-    const targetId = resolveGroupedModelId(group, groupedEffort)
-    pickModel(targetId)
-  }
-
-  const pickEffortOption = (value: string): void => {
-    if (hasGroupedEfforts) {
-      const targetId = activeGroup?.effortModelIds?.[value]
-      if (targetId !== undefined) pickModel(targetId)
-      return
-    }
-    if (allowedEfforts.length > 0) {
-      pickEffort(value)
-      return
-    }
-    if (allowedVariants.length > 0) {
-      pickVariant(value)
-    }
-  }
-
   const placeholder =
     props.readonly === true
       ? CHAT_UI.childReadonlyPlaceholder
@@ -569,7 +431,7 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         activeMode={activeMode}
         modeHint={modeHint}
         modelGroups={modelGroups}
-        activeGroupKey={activeGroup?.key}
+        activeGroupKey={activeGroupKey}
         modelSupportsThinking={modelSupportsThinking}
         activeThinking={activeThinking}
         effortOptions={effortOptions}
@@ -678,7 +540,7 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
             {effortOptions.length > 0 && activeEffortLabel !== undefined ? (
               <button
                 type="button"
-                className="cpill"
+                className="cpill ceffort-btn"
                 title={effortIsVariant ? '切换 Variant' : '切换思考力度（Effort）'}
                 aria-label={effortIsVariant ? 'Variant' : '思考力度'}
                 disabled={offline}
@@ -697,81 +559,82 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
             {props.modelLabel}
           </span>
         )}
-        <span className="grow" />
-        <ContextRing
-          usage={props.usage}
-          contextLimit={props.contextLimit}
-          canCompact={features.has('compact')}
-          {...(props.compacting === undefined ? {} : { compacting: props.compacting })}
-          {...(props.onCompact === undefined ? {} : { onCompact: props.onCompact })}
-        />
-        {props.busy ? (
-          <>
-            <button
-              type="button"
-              className="btn sm danger"
-              title={CHAT_UI.stopTitle}
-              aria-label={CHAT_UI.stop}
-              disabled={offline}
-              onClick={props.onInterrupt}
-            >
-              <Icon name="stop" />
-              <span className="lbl">{CHAT_UI.stop}</span>
-            </button>
-            {canQueue ? (
-              <span className="split">
-                <button
-                  type="button"
-                  className="btn sm pri"
-                  title={CHAT_UI.sendQueueDesc}
-                  aria-label={CHAT_UI.sendQueue}
-                  disabled={!canSend}
-                  onClick={() => deliver('queue')}
-                >
-                  <Icon name="clock" />
-                  <span className="lbl">{CHAT_UI.sendQueue}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn sm pri"
-                  title={CHAT_UI.sendMenuTitle}
-                  aria-label={CHAT_UI.sendMenuTitle}
-                  disabled={offline}
-                  onClick={() => {
-                    setPop(pop === 'send' ? null : 'send')
-                    setPopIndex(0)
-                  }}
-                >
-                  <Icon name="chev" className="chev dn" />
-                </button>
-              </span>
-            ) : canSteer || canInterrupt ? (
+        <div className="cbar-acts">
+          <ContextRing
+            usage={props.usage}
+            contextLimit={props.contextLimit}
+            canCompact={features.has('compact')}
+            {...(props.compacting === undefined ? {} : { compacting: props.compacting })}
+            {...(props.onCompact === undefined ? {} : { onCompact: props.onCompact })}
+          />
+          {props.busy ? (
+            <>
               <button
                 type="button"
-                className="btn sm pri"
-                title={canSteer ? CHAT_UI.sendSteerDesc : CHAT_UI.sendNowDesc}
-                aria-label={canSteer ? CHAT_UI.sendSteer : CHAT_UI.sendNow}
-                disabled={!canSend}
-                onClick={() => deliver(canSteer ? 'steer' : 'interrupt')}
+                className="btn sm danger"
+                title={CHAT_UI.stopTitle}
+                aria-label={CHAT_UI.stop}
+                disabled={offline}
+                onClick={props.onInterrupt}
               >
-                <Icon name="send" />
-                <span className="lbl">{canSteer ? CHAT_UI.sendSteer : CHAT_UI.sendNow}</span>
+                <Icon name="stop" />
+                <span className="lbl">{CHAT_UI.stop}</span>
               </button>
-            ) : null}
-          </>
-        ) : (
-          <button
-            type="button"
-            className="btn sm pri"
-            title={uploading ? CHAT_UI.imageWaitUpload : undefined}
-            aria-label={shell ? '运行' : CHAT_UI.send}
-            disabled={!canSend}
-            onClick={() => deliver()}
-          >
-            <Icon name={shell ? 'run' : 'send'} />
-            <span className="lbl">{shell ? '运行' : CHAT_UI.send}</span>
-          </button>
-        )}
+              {canQueue ? (
+                <span className="split">
+                  <button
+                    type="button"
+                    className="btn sm pri"
+                    title={CHAT_UI.sendQueueDesc}
+                    aria-label={CHAT_UI.sendQueue}
+                    disabled={!canSend}
+                    onClick={() => deliver('queue')}
+                  >
+                    <Icon name="clock" />
+                    <span className="lbl">{CHAT_UI.sendQueue}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm pri"
+                    title={CHAT_UI.sendMenuTitle}
+                    aria-label={CHAT_UI.sendMenuTitle}
+                    disabled={offline}
+                    onClick={() => {
+                      setPop(pop === 'send' ? null : 'send')
+                      setPopIndex(0)
+                    }}
+                  >
+                    <Icon name="chev" className="chev dn" />
+                  </button>
+                </span>
+              ) : canSteer || canInterrupt ? (
+                <button
+                  type="button"
+                  className="btn sm pri"
+                  title={canSteer ? CHAT_UI.sendSteerDesc : CHAT_UI.sendNowDesc}
+                  aria-label={canSteer ? CHAT_UI.sendSteer : CHAT_UI.sendNow}
+                  disabled={!canSend}
+                  onClick={() => deliver(canSteer ? 'steer' : 'interrupt')}
+                >
+                  <Icon name="send" />
+                  <span className="lbl">{canSteer ? CHAT_UI.sendSteer : CHAT_UI.sendNow}</span>
+                </button>
+              ) : null}
+            </>
+          ) : (
+            <button
+              type="button"
+              className="btn sm pri"
+              title={uploading ? CHAT_UI.imageWaitUpload : undefined}
+              aria-label={shell ? '运行' : CHAT_UI.send}
+              disabled={!canSend}
+              onClick={() => deliver()}
+            >
+              <Icon name={shell ? 'run' : 'send'} />
+              <span className="lbl">{shell ? '运行' : CHAT_UI.send}</span>
+            </button>
+          )}
+        </div>
       </div>
     </div>
   )

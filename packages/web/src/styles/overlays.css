@@ -1,13 +1,14 @@
-/* 浮层 */
-.scrim {
-  position: fixed;
-  inset: 0;
-  background: rgba(24, 24, 30, 0.28);
-  display: grid;
-  place-items: center;
-  z-index: 20;
-  animation: f 0.12s;
-}
+@layer layout {
+  /* 浮层 */
+  .scrim {
+    position: fixed;
+    inset: 0;
+    background: var(--scrim);
+    display: grid;
+    place-items: center;
+    z-index: var(--z-modal);
+    animation: f 0.12s;
+  }
 @keyframes f {
   from {
     opacity: 0;
@@ -361,13 +362,13 @@ dd {
   border-radius: 12px;
   box-shadow: var(--sh);
   border: 1px solid var(--line);
-  z-index: 30;
+  z-index: calc(var(--z-modal) + 1);
   overflow: hidden;
 }
 .pal-scrim {
   place-items: start;
-  background: rgba(24, 24, 30, 0.12);
-  z-index: 29;
+  background: var(--scrim-soft);
+  z-index: var(--z-modal);
 }
 .pal input {
   width: 100%;
@@ -412,7 +413,7 @@ dd {
 }
 .menu {
   position: fixed;
-  z-index: 40;
+  z-index: var(--z-popover);
   min-width: 200px;
   padding: 5px;
   background: var(--menu-bg);
@@ -467,7 +468,7 @@ dd {
   position: fixed;
   right: 16px;
   bottom: 38px;
-  z-index: 50;
+  z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -491,8 +492,8 @@ dd {
 }
 .toast .btn {
   background: transparent;
-  color: #fff;
-  border-color: rgba(255, 255, 255, 0.3);
+  color: var(--toast-tx);
+  border-color: var(--toast-btn-bd);
 }
 
 .sr-only {
@@ -531,5 +532,6 @@ dd {
   .hist {
     display: none;
   }
+}
 }
 

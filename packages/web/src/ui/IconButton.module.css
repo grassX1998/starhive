@@ -1,0 +1,34 @@
+@layer primitives {
+  .iconButton {
+    display: inline-grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    flex-shrink: 0;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: var(--muted);
+    padding: 0;
+  }
+
+  .sm {
+    width: 22px;
+    height: 22px;
+  }
+
+  .iconButton:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .iconButton:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .active {
+    background: var(--sel);
+    color: var(--text);
+  }
+}

@@ -5,6 +5,25 @@ export const APPEARANCE_UI = {
   light: '浅色',
   dark: '深色',
   system: '跟随系统',
+  lightTheme: '浅色主题',
+  lightThemeHint: '浅色模式下使用的界面与编辑区配色主题',
+  darkTheme: '深色主题',
+  darkThemeHint: '深色模式下使用的界面与编辑区配色主题',
+  pluginTitle: '主题插件与 JSON 配置',
+  pluginHint: '支持使用内置扩展主题，或导入/导出 JSON 配置同步界面、代码编辑区与终端配色。',
+  customBadge: '自定义',
+  builtinBadge: '内置',
+  deleteTheme: (name: string): string => `删除主题 ${name}`,
+  exportJson: '导出当前主题 JSON',
+  exportedHint: (name: string): string => `已导出「${name}」的主题配置 JSON`,
+  importJson: '导入主题 JSON…',
+  importCancel: '收起',
+  importApply: '导入并应用',
+  importFile: '选择 JSON 文件',
+  importLabel: '主题 JSON 配置',
+  importPlaceholder:
+    '粘贴主题 JSON（例如 { "schemaVersion": 1, "meta": { "id": "my-theme", "name": "我的主题", "appearance": "dark" }, "palette": { ... } }）',
+  importedHint: (name: string): string => `已导入并应用主题「${name}」`,
 } as const
 
 export const TABS_UI = {

@@ -1,0 +1,275 @@
+import { useRef, useState, type ChangeEvent, type ReactNode } from 'react'
+
+import { APPEARANCE_UI } from '../copy'
+import { useActiveTheme, useSchemePref, useThemeList, useThemeSelection } from '../hooks/useScheme'
+import { Icon } from '../icons'
+import {
+  exportCurrentThemeJson,
+  importThemeJson,
+  removeCustomTheme,
+  setSchemePref,
+  setThemeForScheme,
+} from '../state/appearance'
+import type { SchemePref } from '../state/persistence'
+import type { StarhiveTheme, ThemeAppearance } from '../theme'
+import { Button, Chip, IconButton, SegmentedControl } from '../ui'
+import styles from './SettingsThemeSection.module.css'
+
+const SCHEME_OPTIONS: Array<{ value: SchemePref; label: string }> = [
+  { value: 'light', label: APPEARANCE_UI.light },
+  { value: 'dark', label: APPEARANCE_UI.dark },
+  { value: 'system', label: APPEARANCE_UI.system },
+]
+
+function ThemeGroupSelector({
+  appearance,
+  selectedId,
+  themes,
+  onSelect,
+  onDelete,
+}: {
+  appearance: ThemeAppearance
+  selectedId: string
+  themes: readonly StarhiveTheme[]
+  onSelect: (id: string) => void
+  onDelete: (id: string) => void
+}): ReactNode {
+  const groupLabel =
+    appearance === 'dark' ? APPEARANCE_UI.darkTheme : APPEARANCE_UI.lightTheme
+  const list = themes.filter(theme => theme.meta.appearance === appearance)
+
+  return (
+    <div className="chips" role="group" aria-label={groupLabel}>
+      {list.map(theme => {
+        const active = selectedId === theme.meta.id
+        const isCustom = theme.meta.builtin !== true
+        return (
+          <span key={theme.meta.id} className={styles.themeItemWrap}>
+            <Chip
+              selected={active}
+              title={theme.meta.description ?? theme.meta.name}
+              onClick={() => onSelect(theme.meta.id)}
+            >
+              <span className={styles.themeSwatch} aria-hidden="true">
+                <span
+                  className={styles.swatchDot}
+                  style={{ background: theme.palette.surface.bg }}
+                />
+                <span
+                  className={styles.swatchDot}
+                  style={{ background: theme.palette.surface.card }}
+                />
+                <span
+                  className={styles.swatchDot}
+                  style={{ background: theme.palette.interaction.pri }}
+                />
+              </span>
+              <span>{theme.meta.name}</span>
+              {isCustom ? <span className={styles.themeTag}>{APPEARANCE_UI.customBadge}</span> : null}
+            </Chip>
+            {isCustom ? (
+              <IconButton
+                size="sm"
+                label={APPEARANCE_UI.deleteTheme(theme.meta.name)}
+                className={styles.themeDel}
+                onClick={() => onDelete(theme.meta.id)}
+              >
+                <Icon name="x" />
+              </IconButton>
+            ) : null}
+          </span>
+        )
+      })}
+    </div>
+  )
+}
+
+function downloadJsonFile(filename: string, content: string): void {
+  if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') return
+  const blob = new Blob([content], { type: 'application/json;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  try {
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    link.style.display = 'none'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+/** 设置「通用 → 外观与主题插件」分区：明暗档位、浅/深主题选择与 JSON 导入导出。 */
+export function SettingsThemeSection(): ReactNode {
+  const schemePref = useSchemePref()
+  const activeTheme = useActiveTheme()
+  const selection = useThemeSelection()
+  const themes = useThemeList()
+
+  const [importOpen, setImportOpen] = useState(false)
+  const [jsonText, setJsonText] = useState('')
+  const [errors, setErrors] = useState<string[]>([])
+  const [statusMessage, setStatusMessage] = useState('')
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const handleExport = (): void => {
+    const content = exportCurrentThemeJson()
+    downloadJsonFile(`${activeTheme.meta.id}.starhive-theme.json`, content)
+    if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
+      void navigator.clipboard.writeText(content).catch(() => undefined)
+    }
+    setErrors([])
+    setStatusMessage(APPEARANCE_UI.exportedHint(activeTheme.meta.name))
+  }
+
+  const handleImportSubmit = (): void => {
+    const result = importThemeJson(jsonText)
+    if (!result.ok) {
+      setErrors(result.errors)
+      setStatusMessage('')
+      return
+    }
+    setErrors([])
+    setJsonText('')
+    setImportOpen(false)
+    setStatusMessage(APPEARANCE_UI.importedHint(result.theme.meta.name))
+  }
+
+  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (file === undefined) return
+    const text =
+      typeof file.text === 'function' ? await file.text() : await new Response(file).text()
+    setJsonText(text)
+    setErrors([])
+    setStatusMessage('')
+  }
+
+  return (
+    <div className="grp">
+      <div className="gi">
+        <div className="l">
+          {APPEARANCE_UI.label}
+          <small>{APPEARANCE_UI.hint}</small>
+        </div>
+        <SegmentedControl
+          variant="chips"
+          label={APPEARANCE_UI.optionsLabel}
+          options={SCHEME_OPTIONS}
+          value={schemePref}
+          onChange={setSchemePref}
+        />
+      </div>
+
+      <div className="gi">
+        <div className="l">
+          {APPEARANCE_UI.lightTheme}
+          <small>{APPEARANCE_UI.lightThemeHint}</small>
+        </div>
+        <ThemeGroupSelector
+          appearance="light"
+          selectedId={selection.lightThemeId}
+          themes={themes}
+          onSelect={id => {
+            setStatusMessage('')
+            setThemeForScheme('light', id)
+          }}
+          onDelete={id => removeCustomTheme(id)}
+        />
+      </div>
+
+      <div className="gi">
+        <div className="l">
+          {APPEARANCE_UI.darkTheme}
+          <small>{APPEARANCE_UI.darkThemeHint}</small>
+        </div>
+        <ThemeGroupSelector
+          appearance="dark"
+          selectedId={selection.darkThemeId}
+          themes={themes}
+          onSelect={id => {
+            setStatusMessage('')
+            setThemeForScheme('dark', id)
+          }}
+          onDelete={id => removeCustomTheme(id)}
+        />
+      </div>
+
+      <div className={`gi ${styles.pluginRow}`}>
+        <div className="l">
+          {APPEARANCE_UI.pluginTitle}
+          <small>{APPEARANCE_UI.pluginHint}</small>
+        </div>
+        <div className={styles.pluginActions}>
+          <Button size="sm" onClick={handleExport}>
+            <Icon name="copy" />
+            {APPEARANCE_UI.exportJson}
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => {
+              setImportOpen(open => !open)
+              setErrors([])
+            }}
+          >
+            <Icon name="upload" />
+            {importOpen ? APPEARANCE_UI.importCancel : APPEARANCE_UI.importJson}
+          </Button>
+          {statusMessage === '' ? null : (
+            <span className={styles.statusMsg} role="status">
+              {statusMessage}
+            </span>
+          )}
+        </div>
+
+        {importOpen ? (
+          <div className={styles.importBox}>
+            <textarea
+              className={styles.importArea}
+              value={jsonText}
+              aria-label={APPEARANCE_UI.importLabel}
+              placeholder={APPEARANCE_UI.importPlaceholder}
+              onChange={event => setJsonText(event.target.value)}
+            />
+            {errors.length > 0 ? (
+              <ul className={styles.errorList} role="alert">
+                {errors.map(error => (
+                  <li key={error}>{error}</li>
+                ))}
+              </ul>
+            ) : null}
+            <div className={styles.importBar}>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                className={styles.fileInput}
+                aria-label={APPEARANCE_UI.importFile}
+                onChange={event => void handleFileChange(event)}
+              />
+              <Button size="sm" onClick={() => fileInputRef.current?.click()}>
+                {APPEARANCE_UI.importFile}
+              </Button>
+              <span className="grow" />
+              <Button
+                size="sm"
+                onClick={() => {
+                  setImportOpen(false)
+                  setErrors([])
+                }}
+              >
+                {APPEARANCE_UI.importCancel}
+              </Button>
+              <Button size="sm" variant="primary" onClick={handleImportSubmit}>
+                {APPEARANCE_UI.importApply}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
+}

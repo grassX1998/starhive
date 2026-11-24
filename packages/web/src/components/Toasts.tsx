@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from 'react'
 
+import { OverlayPortal } from '../layout'
 import type { Toast } from '../state/appState'
 
 function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: () => void }): ReactNode {
@@ -37,10 +38,12 @@ export function ToastList({
   onDismiss: (id: number) => void
 }): ReactNode {
   return (
-    <div className="toasts" aria-live="polite">
-      {toasts.map(toast => (
-        <ToastItem key={toast.id} toast={toast} onDismiss={() => onDismiss(toast.id)} />
-      ))}
-    </div>
+    <OverlayPortal>
+      <div className="toasts" aria-live="polite">
+        {toasts.map(toast => (
+          <ToastItem key={toast.id} toast={toast} onDismiss={() => onDismiss(toast.id)} />
+        ))}
+      </div>
+    </OverlayPortal>
   )
 }

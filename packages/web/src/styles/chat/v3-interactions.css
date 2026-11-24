@@ -1,3 +1,4 @@
+@layer features {
 /* chat.v3 第二批：交互卡 / 排队 / 命令与模型选择器（对照 docs/design/chat-parity） */
 .cdock .ccard {
   margin: 2px 0 8px;
@@ -428,7 +429,8 @@
   white-space: nowrap;
   flex: none;
 }
-.cpill .chev {
+.cpill .chev,
+.chev.dn {
   transform: rotate(90deg);
 }
 .cseg {
@@ -470,7 +472,7 @@
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--on-accent);
   transition: left 0.15s;
 }
 .ctog.on {
@@ -500,10 +502,6 @@
   opacity: 0.38;
 }
 .cmenu-msg {
-  position: absolute;
-  left: 0;
-  right: auto;
-  top: 26px;
   width: 268px;
 }
 .cmenu-msg .mi {
@@ -649,12 +647,18 @@
 
 .split {
   display: inline-flex;
+  flex: none;
 }
 .split .btn:first-child {
   border-radius: 6px 0 0 6px;
 }
 .split .btn:last-child {
   border-radius: 0 6px 6px 0;
-  border-left: 1px solid rgba(255, 255, 255, 0.25);
-  padding: 0 5px;
+  border-left: 1px solid color-mix(in srgb, var(--on-pri) 22%, transparent);
+  padding: 0 4px;
+}
+.split .btn:last-child svg.i {
+  width: 12px;
+  height: 12px;
+}
 }
