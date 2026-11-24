@@ -202,6 +202,10 @@ describe('ACL', () => {
     ])
   })
 
+  it('lets the hub machine reach the relay egress proxy port only', () => {
+    expect(acl.acls).toContainEqual({ action: 'accept', src: ['tag:starhive-hub'], dst: ['tag:starhive-relay:10808'] })
+  })
+
   it('rejects a missing tag owner, a non-accept rule and HuJSON comments', () => {
     const broken = JSON.parse(renderAcl())
     delete broken.tagOwners['tag:starhive-relay']
