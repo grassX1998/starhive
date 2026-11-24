@@ -357,6 +357,16 @@
   text-overflow: ellipsis;
   text-align: left;
 }
+.ccomposer > .cpop.mode-pop {
+  width: min(320px, calc(100% - 24px));
+}
+.ccomposer > .cpop.mode-pop .mi .nm {
+  font-family: inherit;
+  flex: 0 0 auto;
+}
+.ccomposer > .cpop.mode-pop .mi .ds {
+  text-align: right;
+}
 .ccomposer > .cpop.model-pop .mi .nm,
 .ccomposer > .cpop.effort-pop .mi .nm {
   flex: 1;

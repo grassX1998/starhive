@@ -1057,4 +1057,42 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
     const preserved = preserveAgentConfigV3OnLegacyPut(projectedWeb, cfg)
     expect(preserved.opencode).toEqual(cfg.opencode)
   })
+
+  it('buildAgentConfigApplyFrame 超出单帧预算时可将 omoSlim.orchestratorAppend 降级为 blob', () => {
+    const hugeAppend = 'O'.repeat(64 * 1024)
+    const fillerSkills = Array.from({ length: 18 }, (_, idx) => ({
+      id: `s-${idx}`,
+      name: `skill-${idx}`,
+      description: 'filler',
+      body: 'S'.repeat(60 * 1024),
+      files: [],
+      engines: {
+        claude: { enabled: true },
+        codex: { enabled: true },
+        opencode: { enabled: true },
+      },
+    }))
+    const cfg = makeConfig({
+      skills: fillerSkills,
+      opencode: {
+        omoSlim: {
+          enabled: true,
+          orchestratorAppend: hugeAppend,
+        },
+      },
+    })
+    const effective = resolveAgentConfig(cfg, 'dev-1')
+    const built = buildAgentConfigApplyFrame({
+      id: 99,
+      body: { deliveryId: 'del-omo-blob', config: effective, secrets: { 'model-key': 'k' } },
+      blobify: text => ({
+        blob: 'a'.repeat(64),
+        size: Buffer.byteLength(text, 'utf8'),
+      }),
+    })
+    expect(built.ok).toBe(true)
+    if (built.ok) {
+      expect(typeof built.frame.body.config.opencode?.omoSlim?.orchestratorAppend).toBe('object')
+    }
+  })
 })

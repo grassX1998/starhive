@@ -1,9 +1,13 @@
-import type { ChatCatalogResponse, ChatEngine, ChatSendDelivery } from '@starhive/protocol'
+import type { ChatCatalogResponse, ChatEngine, ChatMode, ChatSendDelivery } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
-import { type ComposerPop, type GroupedModelOption } from './composerUtils'
+import {
+  type ComposerModeOption,
+  type ComposerPop,
+  type GroupedModelOption,
+} from './composerUtils'
 
 type CatalogCommand = NonNullable<ChatCatalogResponse['commands']>[number]
 
@@ -26,6 +30,9 @@ export interface ComposerPopMenuProps {
   engine: ChatEngine
   commandMatches: readonly CatalogCommand[]
   mentionMatches: readonly string[]
+  modeOptions: readonly ComposerModeOption[]
+  activeMode: ChatMode | undefined
+  modeHint: string
   modelGroups: readonly GroupedModelOption[]
   activeGroupKey: string | undefined
   modelSupportsThinking: boolean
@@ -39,6 +46,7 @@ export interface ComposerPopMenuProps {
   canInterrupt: boolean
   onApplyPop: (index: number) => void
   onClosePop: () => void
+  onPickMode: (mode: ChatMode) => void
   onPickModelGroup: (group: GroupedModelOption) => void
   onToggleThinking: () => void
   onPickEffortOption: (value: string) => void
@@ -51,6 +59,9 @@ export function ComposerPopMenu({
   engine,
   commandMatches,
   mentionMatches,
+  modeOptions,
+  activeMode,
+  modeHint,
   modelGroups,
   activeGroupKey,
   modelSupportsThinking,
@@ -64,6 +75,7 @@ export function ComposerPopMenu({
   canInterrupt,
   onApplyPop,
   onClosePop,
+  onPickMode,
   onPickModelGroup,
   onToggleThinking,
   onPickEffortOption,
@@ -139,6 +151,41 @@ export function ComposerPopMenu({
     items.push(
       <div className="foot" key="foot">
         {CHAT_UI.mentionHint}
+      </div>,
+    )
+  } else if (pop === 'mode') {
+    items.push(
+      <div className="mg" key="mg">
+        {CHAT_UI.modeLabel}
+      </div>,
+    )
+    modeOptions.forEach(option => {
+      const selected = option.value === activeMode
+      items.push(
+        <button
+          key={option.value}
+          type="button"
+          role="menuitemradio"
+          aria-checked={selected}
+          className={`mi${selected ? ' on' : ''}`}
+          onClick={() => {
+            onPickMode(option.value)
+            onClosePop()
+          }}
+        >
+          <span className="mchk" aria-hidden="true">
+            {selected ? <Icon name="check" /> : null}
+          </span>
+          <span className="nm">{option.label}</span>
+          {option.description === undefined ? null : (
+            <span className="ds">{option.description}</span>
+          )}
+        </button>,
+      )
+    })
+    items.push(
+      <div className="foot" key="foot">
+        <span>{modeHint === CHAT_UI.modeLabel ? CHAT_UI.composerHintModeCycle : modeHint}</span>
       </div>,
     )
   } else if (pop === 'model') {
@@ -322,13 +369,15 @@ export function ComposerPopMenu({
   if (items.length === 0) return null
 
   const popClass =
-    pop === 'model'
-      ? ' narrow model-pop'
-      : pop === 'effort'
-        ? ' narrow effort-pop'
-        : pop === 'send'
-          ? ' narrow'
-          : ''
+    pop === 'mode'
+      ? ' narrow mode-pop'
+      : pop === 'model'
+        ? ' narrow model-pop'
+        : pop === 'effort'
+          ? ' narrow effort-pop'
+          : pop === 'send'
+            ? ' narrow'
+            : ''
 
   return (
     <div className={`menu cpop${popClass}`} role="menu">

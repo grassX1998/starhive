@@ -712,11 +712,9 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
     if (opencodeCfg?.smallModel !== undefined) {
       registerModel(opencodeCfg.smallModel)
     }
-    if (omoSlimEnabled) {
-      for (const agent of enabledAgents) {
-        const agentModel = agent.modelByEngine?.opencode ?? agent.model
-        if (agentModel !== undefined) registerModel(agentModel)
-      }
+    for (const agent of enabledAgents) {
+      const agentModel = agent.modelByEngine?.opencode ?? agent.model
+      if (agentModel !== undefined) registerModel(agentModel)
     }
     if (config.providers === undefined && config.model !== null) {
       for (const alias of Object.values(config.model.defaultModels)) {

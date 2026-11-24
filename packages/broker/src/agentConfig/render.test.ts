@@ -240,6 +240,7 @@ describe('render OpenCode config', () => {
     expect(Object.keys(json.providers.magpie?.models ?? {}).sort()).toEqual([
       'group/claude',
       'group/codex',
+      'group/fallback',
       'group/opencode',
     ])
     expect(json.mcp.servers.wolai?.type).toBe('local')

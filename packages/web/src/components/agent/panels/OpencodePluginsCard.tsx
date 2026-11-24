@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 
 import { AGENT_UI } from '../../../copy'
 import { SegControl } from '../AgentConfigFields'
-import { defaultModelOptionsFor, engineAuthInScope } from '../agentModel'
+import { defaultModelOptionsFor, engineAuthInScope, isBlob } from '../agentModel'
 import type { AgentPanelContext } from './shared'
 
 export interface OpencodePluginsCardProps {
@@ -30,6 +30,7 @@ export function OpencodePluginsCard({ ctx, providers }: OpencodePluginsCardProps
     provider: ocProvider,
     currentModel: oc.smallModel,
   })
+  const appendIsBlob = omo.orchestratorAppend !== undefined && isBlob(omo.orchestratorAppend)
   const appendText = typeof omo.orchestratorAppend === 'string' ? omo.orchestratorAppend : ''
 
   const patchOpencode = (
@@ -186,23 +187,27 @@ export function OpencodePluginsCard({ ctx, providers }: OpencodePluginsCardProps
             </div>
             <label className="auth-field" style={{ marginTop: 8 }}>
               <span className="muted small">{AGENT_UI.engines.opencodeOmoAppend}</span>
-              <textarea
-                className="inp mono"
-                rows={4}
-                aria-label={AGENT_UI.engines.opencodeOmoAppend}
-                placeholder={AGENT_UI.engines.opencodeOmoAppendPlaceholder}
-                value={appendText}
-                disabled={!ctx.canWrite}
-                onChange={event => {
-                  const val = event.target.value
-                  patchOpencode(cur => {
-                    const base = { ...(cur.omoSlim ?? { enabled: true }), enabled: true }
-                    if (val.trim() === '') delete base.orchestratorAppend
-                    else base.orchestratorAppend = val
-                    return { ...cur, omoSlim: base }
-                  })
-                }}
-              />
+              {appendIsBlob ? (
+                <div className="hint">当前内容以大文件（blob）保存，暂不支持在页面直接编辑。</div>
+              ) : (
+                <textarea
+                  className="inp mono"
+                  rows={4}
+                  aria-label={AGENT_UI.engines.opencodeOmoAppend}
+                  placeholder={AGENT_UI.engines.opencodeOmoAppendPlaceholder}
+                  value={appendText}
+                  disabled={!ctx.canWrite}
+                  onChange={event => {
+                    const val = event.target.value
+                    patchOpencode(cur => {
+                      const base = { ...(cur.omoSlim ?? { enabled: true }), enabled: true }
+                      if (val.trim() === '') delete base.orchestratorAppend
+                      else base.orchestratorAppend = val
+                      return { ...cur, omoSlim: base }
+                    })
+                  }}
+                />
+              )}
             </label>
           </div>
         ) : null}

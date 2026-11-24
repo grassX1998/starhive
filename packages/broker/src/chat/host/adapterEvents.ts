@@ -244,6 +244,18 @@ export class HostAdapterEventHandler {
           message: event.message.slice(0, MAX_CHAT_TEXT_CHARS),
         })
         return
+      case 'mode_changed': {
+        const state = this.ctx.getState()
+        if (meta !== null && meta.mode !== event.mode) {
+          meta.mode = event.mode
+          meta.updatedAt = nowIso()
+          await this.ctx.persistMetaInBarrier()
+        }
+        if (state === null || state.mode !== event.mode) {
+          await this.ctx.record({ type: 'mode_changed', mode: event.mode })
+        }
+        return
+      }
       case 'model_changed':
         await this.ctx.record({
           type: 'model_changed',

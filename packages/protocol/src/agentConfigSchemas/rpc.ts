@@ -390,6 +390,15 @@ function effectiveTextSlots(config: EffectiveAgentConfig): InlineTextSlot[] {
       },
     })
   }
+  const omoSlim = config.opencode?.omoSlim
+  if (omoSlim !== undefined && typeof omoSlim.orchestratorAppend === 'string') {
+    slots.push({
+      read: () => omoSlim.orchestratorAppend as string,
+      write: blob => {
+        omoSlim.orchestratorAppend = blob
+      },
+    })
+  }
   return slots
 }
 

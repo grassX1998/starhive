@@ -954,4 +954,43 @@ describe('agent config model test', () => {
       expect(authContent).toContain('access_token')
     }
   })
+
+  it('托管引擎 resolve 尊重 pin.configRev，并在旧 rev 缺失时平滑回落到当前 rev', async () => {
+    const root = await tempDir()
+    const { manager } = makeManager({ root })
+    const rev1 = makeConfig(1, {
+      model: {
+        name: 'magpie',
+        baseUrl: 'https://magpie.example',
+        keySecret: { secretId: 'magpie-key' },
+        defaultModels: { opencode: 'group/rev1' },
+      },
+    })
+    const rev2 = makeConfig(2, {
+      model: {
+        name: 'magpie',
+        baseUrl: 'https://magpie.example',
+        keySecret: { secretId: 'magpie-key' },
+        defaultModels: { opencode: 'group/rev2' },
+      },
+    })
+    await manager.apply({ deliveryId: 'd1', config: rev1, secrets: { 'magpie-key': 'KEY' } })
+    manager.retainRev(1)
+    await manager.apply({ deliveryId: 'd2', config: rev2, secrets: { 'magpie-key': 'KEY' } })
+
+    const pinned = await manager.resolve('opencode', { configRev: 1 })
+    expect('unavailable' in pinned).toBe(false)
+    if (!('unavailable' in pinned)) {
+      expect(pinned.configRev).toBe(1)
+      expect(pinned.model).toBe('group/rev1')
+      expect(pinned.configDir).toBe(manager.configDirFor(1, 'opencode'))
+    }
+
+    const fallback = await manager.resolve('opencode', { configRev: 999 })
+    expect('unavailable' in fallback).toBe(false)
+    if (!('unavailable' in fallback)) {
+      expect(fallback.configRev).toBe(2)
+      expect(fallback.model).toBe('group/rev2')
+    }
+  })
 })

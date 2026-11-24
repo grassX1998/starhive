@@ -388,12 +388,8 @@ export class OpencodeSessionOps {
       agents.push({
         name: name.slice(0, 128),
         ...(description !== undefined ? { description: description.slice(0, 2000) } : {}),
-        // 自定义 primary agent 不带 mode；可切换的引擎模式（以及 omo-slim 的 orchestrator → build）公布 mode。
-        ...(OPENCODE_CHAT_MODES.has(id)
-          ? { mode: id }
-          : id === 'orchestrator'
-            ? { mode: 'build' }
-            : {}),
+        // 自定义 primary agent 不带 mode；协议已公布的可切换主代理（orchestrator / build / plan）公布同名 mode。
+        ...(OPENCODE_CHAT_MODES.has(id) ? { mode: id } : {}),
       })
       if (agents.length >= 256) break
     }

@@ -144,29 +144,50 @@ describe('ChatComposer', () => {
 
   it('Antigravity 的三个原生模式显示人话文案', () => {
     const props = renderComposer({ engine: 'agy', mode: 'default', modes: ['default', 'accept-edits', 'plan'] })
-    const select = screen.getByRole('combobox', { name: CHAT_UI.modeLabel })
-    expect(select).toHaveValue('default')
-    expect(screen.getByRole('option', { name: '默认（逐项确认）' })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: '自动接受编辑' })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: '规划' })).toBeInTheDocument()
-    fireEvent.change(select, { target: { value: 'plan' } })
+    const btn = screen.getByRole('button', { name: CHAT_UI.modeLabel })
+    expect(btn).toHaveTextContent('默认（逐项确认）')
+    fireEvent.click(btn)
+    expect(screen.getByRole('menuitemradio', { name: /默认（逐项确认）/ })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('menuitemradio', { name: /自动接受编辑/ })).toBeInTheDocument()
+    const planItem = screen.getByRole('menuitemradio', { name: /规划/ })
+    expect(planItem).toBeInTheDocument()
+    fireEvent.click(planItem)
     expect(props.onSetMode).toHaveBeenCalledWith('plan')
   })
 
-  it('模式选择按引擎列出原生模式', () => {
+  it('模式选择按引擎列出原生模式（含 OpenCode Orchestrator）', () => {
     const props = renderComposer({ engine: 'codex', mode: 'full-access', modes: ['read-only', 'auto', 'full-access'] })
-    const select = screen.getByRole('combobox', { name: CHAT_UI.modeLabel })
-    expect(select).toHaveValue('full-access')
-    expect(screen.getByRole('option', { name: '只读' })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: '自动' })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: '完全访问' })).toBeInTheDocument()
-    fireEvent.change(select, { target: { value: 'auto' } })
+    const btn = screen.getByRole('button', { name: CHAT_UI.modeLabel })
+    expect(btn).toHaveTextContent('完全访问')
+    fireEvent.click(btn)
+    expect(screen.getByRole('menuitemradio', { name: /只读/ })).toBeInTheDocument()
+    const autoItem = screen.getByRole('menuitemradio', { name: /自动/ })
+    expect(autoItem).toBeInTheDocument()
+    expect(screen.getByRole('menuitemradio', { name: /完全访问/ })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(autoItem)
     expect(props.onSetMode).toHaveBeenCalledWith('auto')
+  })
+
+  it('OpenCode 模式弹出菜单支持 Orchestrator / 构建 / 规划', () => {
+    const props = renderComposer({
+      engine: 'opencode',
+      mode: 'orchestrator',
+      modes: ['orchestrator', 'build', 'plan'],
+    })
+    const btn = screen.getByRole('button', { name: CHAT_UI.modeLabel })
+    expect(btn).toHaveTextContent('Orchestrator')
+    fireEvent.click(btn)
+    expect(screen.getByRole('menuitemradio', { name: /Orchestrator/ })).toHaveAttribute('aria-checked', 'true')
+    const buildItem = screen.getByRole('menuitemradio', { name: /构建/ })
+    expect(buildItem).toBeInTheDocument()
+    expect(screen.getByRole('menuitemradio', { name: /规划/ })).toBeInTheDocument()
+    fireEvent.click(buildItem)
+    expect(props.onSetMode).toHaveBeenCalledWith('build')
   })
 
   it('生成中显示停止按钮，模式选择禁用', () => {
     const props = renderComposer({ busy: true })
-    expect(screen.getByRole('combobox', { name: CHAT_UI.modeLabel })).toBeDisabled()
+    expect(screen.getByRole('button', { name: CHAT_UI.modeLabel })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: CHAT_UI.stop }))
     expect(props.onInterrupt).toHaveBeenCalled()
   })
