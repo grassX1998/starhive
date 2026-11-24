@@ -68,21 +68,31 @@ export function AliasSelect(props: {
   allowEmpty?: boolean
   emptyLabel?: string
   label: string
+  options?: ReadonlyArray<{ value: string; label: string }>
 }): ReactNode {
+  const options =
+    props.options !== undefined && props.options.length > 0
+      ? props.options
+      : MODEL_ALIASES.map(alias => ({ value: alias, label: alias }))
+  const current = props.value ?? ''
+  const currentOutsideList = current !== '' && !options.some(opt => opt.value === current)
   return (
     <select
-      className="sel"
+      className="sel mono"
       aria-label={props.label}
-      value={props.value ?? ''}
+      value={current}
       disabled={props.disabled}
       onChange={event => props.onChange(event.target.value === '' ? undefined : event.target.value)}
     >
       {props.allowEmpty === true ? (
         <option value="">{props.emptyLabel ?? ''}</option>
       ) : null}
-      {MODEL_ALIASES.map(alias => (
-        <option key={alias} value={alias}>
-          {alias}
+      {currentOutsideList ? (
+        <option value={current}>{current}</option>
+      ) : null}
+      {options.map(option => (
+        <option key={option.value} value={option.value}>
+          {option.label}
         </option>
       ))}
     </select>

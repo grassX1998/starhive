@@ -2,8 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { join } from 'node:path'
 
 import type {
   ChatApprovalDecision,
@@ -30,11 +29,11 @@ import { collectSecretValues } from './shared/redactor.js'
 import { OpencodeEventRouter } from './opencode/events.js'
 import {
   buildOpencodeModelRef,
+  buildOpencodePromptBody,
   buildOpencodeSpawnEnv,
   dataArrayOf,
   delay,
   findFreePort,
-  formatPrompt,
   isRecord,
   modelRefOf,
   numberField,
@@ -112,8 +111,8 @@ class OpencodeEngineAdapter implements EngineAdapter {
 
   private currentModel: OpencodeModelRef | null = null
   private currentAgent: string | null = null
-  /** 启用 oh-my-opencode-slim 时，默认 build 模式映射到的原生 primary agent（orchestrator 或 build）。 */
-  private buildAgentName = 'build'
+  /** oh-my-opencode-slim 是否已在原生 OpenCode 中注册可见 primary agent `orchestrator`。 */
+  private hasOrchestrator = false
   /** 运行中切换的模式：下一条消息发出前再应用。 */
   private pendingAgent: string | null = null
   private lastModelSignature: string | null = null
@@ -228,12 +227,28 @@ class OpencodeEngineAdapter implements EngineAdapter {
       this.http.configure({ port })
       await this.spawnServer(options)
       await this.waitReady()
-      await this.detectBuildAgent()
+      await this.detectPrimaryAgents()
+      let syncedMode: ChatMode | null = null
+      if (
+        options.resumeId === undefined &&
+        this.runtime.omoSlimEnabled === true &&
+        this.hasOrchestrator &&
+        this.mode === 'build'
+      ) {
+        this.mode = 'orchestrator'
+        syncedMode = 'orchestrator'
+      } else if (this.mode === 'orchestrator' && !this.hasOrchestrator) {
+        this.mode = 'build'
+        syncedMode = 'build'
+      }
       await this.sse.openEventStream()
       this.sessionId = await this.resolveSession(options.resumeId)
       if (options.resumeId !== undefined) {
         await this.applyMode(this.mode)
         await this.sse.preloadAnchoredMessages(this.sessionId)
+      }
+      if (syncedMode !== null) {
+        this.queue.push({ type: 'mode_changed', mode: syncedMode })
       }
       this.queue.push({ type: 'engine_session', resumeId: this.sessionId })
       await this.loadModelLimits()
@@ -382,51 +397,6 @@ class OpencodeEngineAdapter implements EngineAdapter {
     return turn
   }
 
-  private buildPromptBody(
-    payload: SendPayload,
-    delivery?: QueueDelivery,
-  ): Record<string, unknown> {
-    const text = payload.text
-    const attachments = payload.attachments ?? []
-    // 图片走 PromptInput.files（file:// URI，由 opencode 自行读取并按 MIME 识别为图片）。
-    const files: Array<Record<string, unknown>> = []
-    for (const attachment of attachments) {
-      if (attachment.kind !== 'image') continue
-      files.push({ uri: pathToFileURL(attachment.path).href, name: basename(attachment.path) })
-    }
-    for (const mention of payload.mentions ?? []) {
-      const range =
-        mention.startLine !== undefined
-          ? `#L${mention.startLine}${mention.endLine !== undefined ? `-${mention.endLine}` : ''}`
-          : ''
-      const token = `@${mention.path}${range}`
-      const index = text.indexOf(token)
-      files.push({
-        uri: pathToFileURL(mention.path).href,
-        name: basename(mention.path),
-        ...(mention.startLine !== undefined
-          ? {
-              description: `第 ${mention.startLine}-${mention.endLine ?? mention.startLine} 行`,
-            }
-          : {}),
-        ...(index >= 0
-          ? { mention: { start: index, end: index + token.length, text: token } }
-          : {}),
-      })
-    }
-    return {
-      text: formatPrompt(
-        text,
-        attachments.filter(attachment => attachment.kind !== 'image'),
-      ),
-      ...(files.length > 0 ? { files } : {}),
-      ...(delivery !== undefined ? { delivery } : {}),
-      ...(payload.clientMessageId !== undefined
-        ? { metadata: { clientMessageId: payload.clientMessageId } }
-        : {}),
-    }
-  }
-
   private postPrompt(
     sessionId: string,
     payload: SendPayload,
@@ -435,7 +405,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
     return this.http.request(
       'POST',
       `/api/session/${encodeURIComponent(sessionId)}/prompt`,
-      this.buildPromptBody(payload, delivery),
+      buildOpencodePromptBody(payload, delivery),
     )
   }
 
@@ -495,6 +465,9 @@ class OpencodeEngineAdapter implements EngineAdapter {
   }
 
   async setMode(mode: ChatMode): Promise<void> {
+    if (mode === 'orchestrator' && !this.hasOrchestrator) {
+      throw new Error('当前会话未加载 orchestrator（请确认 oh-my-opencode-slim 插件已启用并就绪）')
+    }
     const resolvedAgent = this.resolveAgentForMode(mode)
     if (this.sessionId === null) {
       this.mode = mode
@@ -742,19 +715,24 @@ class OpencodeEngineAdapter implements EngineAdapter {
   }
 
   private resolveAgentForMode(mode: ChatMode): string {
-    return mode === 'build' ? this.buildAgentName : mode
+    return mode
   }
 
-  /** 启用插件时等待插件加载完成并探测原生 primary agent：若 omo-slim 注册了 orchestrator，将 build 映射到它。 */
-  private async detectBuildAgent(): Promise<void> {
+  /** 启用插件时等待插件加载完成并探测原生 primary agent（检测 omo-slim 是否注册了 orchestrator）。 */
+  private async detectPrimaryAgents(): Promise<void> {
+    this.hasOrchestrator = false
     if (this.runtime?.hasPlugins !== true) return
     const expectOrchestrator = this.runtime.omoSlimEnabled === true
     const deadline = Date.now() + 60_000
     while (Date.now() < deadline && !this.childExited && !this.closing) {
       try {
         const list = dataArrayOf(await this.http.getJson('/api/agent')).filter(isRecord)
-        if (list.some(a => a.hidden !== true && a.mode !== 'subagent' && stringField(a.id) === 'orchestrator')) {
-          this.buildAgentName = 'orchestrator'
+        if (
+          list.some(
+            a => a.hidden !== true && a.mode !== 'subagent' && stringField(a.id) === 'orchestrator',
+          )
+        ) {
+          this.hasOrchestrator = true
           return
         }
         if (!expectOrchestrator && list.length > 0) return
@@ -763,7 +741,14 @@ class OpencodeEngineAdapter implements EngineAdapter {
       }
       await delay(300)
     }
-    this.buildAgentName = 'build'
+    if (expectOrchestrator && !this.childExited && !this.closing) {
+      this.queue.push({
+        type: 'notice',
+        level: 'warn',
+        code: 'opencode_plugin_fallback',
+        message: 'oh-my-opencode-slim 插件加载超时，已回落至默认构建模式（请检查设备网络/代理）',
+      })
+    }
   }
 
   private async createSession(): Promise<string> {

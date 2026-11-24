@@ -464,6 +464,7 @@ export const CHAT_MODE_LABELS: Record<string, Record<string, string>> = {
     'full-access': '完全访问',
   },
   opencode: {
+    orchestrator: 'Orchestrator',
     build: '构建',
     plan: '规划',
   },
@@ -472,5 +473,31 @@ export const CHAT_MODE_LABELS: Record<string, Record<string, string>> = {
     'accept-edits': '自动接受编辑',
     plan: '规划',
     bypassPermissions: '全部放行',
+  },
+}
+
+/** 每个引擎模式的简短说明（用于模式弹出菜单副文案）。 */
+export const CHAT_MODE_DESCRIPTIONS: Record<string, Record<string, string>> = {
+  claude: {
+    default: '读写文件与命令前逐项询问',
+    acceptEdits: '自动应用编辑，命令仍需确认',
+    plan: '仅分析与制定方案，不修改文件',
+    bypassPermissions: '自动批准工具与命令调用',
+  },
+  codex: {
+    'read-only': '只读检索与分析，禁止写入',
+    auto: '工作区内可写，按需审批命令',
+    'full-access': '完全访问，无需审批',
+  },
+  opencode: {
+    orchestrator: '主控编排，自动委派子代理',
+    build: '直接读写代码并执行命令',
+    plan: '只规划与分析，不修改代码',
+  },
+  agy: {
+    default: '敏感操作逐项确认',
+    'accept-edits': '自动接受编辑，命令仍需确认',
+    plan: '仅规划方案，不修改代码',
+    bypassPermissions: '自动批准全部工具权限请求',
   },
 }

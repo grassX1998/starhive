@@ -916,4 +916,55 @@ describe('AgentConfigView', () => {
     await waitFor(() => expect(api.calls.put).toBe(1))
     expect(api.lastPut?.engineAuth?.codex?.defaultModel).toBe('zhipu/glm-5.4')
   })
+
+  it('Subagents 面板的模型下拉框从 Provider 目录加载，并保留列表外的当前模型值', async () => {
+    const api = makeFakeApi(
+      makeConfig({
+        providers: [
+          {
+            id: 'magpie',
+            name: 'magpie',
+            baseUrl: 'https://magpie.example',
+            keySecret: { secretId: 'magpie-key' },
+            models: {
+              opencode: [
+                { id: 'group/explorer', label: 'explorer' },
+                { id: 'group/fixer', label: 'fixer' },
+              ],
+            },
+          },
+        ],
+        agents: [
+          {
+            id: 'explorer',
+            name: 'explorer',
+            description: '探索代理',
+            prompt: 'read only',
+            model: 'group/explorer',
+            modelByEngine: { opencode: 'custom/special-model' },
+            tools: 'all',
+            engines: {
+              claude: { enabled: true },
+              codex: { enabled: true },
+              opencode: { enabled: true },
+            },
+          },
+        ],
+      }),
+    )
+    renderView(api)
+    await waitForView()
+
+    fireEvent.click(screen.getByRole('button', { name: /^Subagents/ }))
+    const sharedSelect = (await screen.findByRole('combobox', {
+      name: '模型',
+    })) as HTMLSelectElement
+    expect(sharedSelect.value).toBe('group/explorer')
+    expect(Array.from(sharedSelect.options).map(o => o.value)).toContain('group/fixer')
+
+    const ocSelect = screen.getByRole('combobox', {
+      name: 'OpenCode 模型',
+    }) as HTMLSelectElement
+    expect(ocSelect.value).toBe('custom/special-model')
+  })
 })

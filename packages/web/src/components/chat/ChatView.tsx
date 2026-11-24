@@ -423,7 +423,25 @@ export function ChatView(props: ChatViewProps): ReactNode {
   const unsupportedPlan = !features.has('planReview') && allPlans.length > 0
   const expiredPlan = features.has('planReview') ? recentlyExpiredPlan(state) : undefined
   const busy = state.turnState === 'running'
-  const modes = CHAT_ENGINE_MODES[state.engine as ChatEngine]?.modes ?? []
+  const baseModes = CHAT_ENGINE_MODES[state.engine as ChatEngine]?.modes ?? []
+  const modes: readonly ChatMode[] =
+    state.engine === 'opencode'
+      ? (() => {
+          const catalogModes = new Set(
+            (props.catalog?.agents ?? [])
+              .map(agent => agent.mode)
+              .filter((mode): mode is ChatMode => mode !== undefined),
+          )
+          if (catalogModes.size > 0) {
+            const filtered = baseModes.filter(
+              mode => catalogModes.has(mode) || mode === state.mode,
+            )
+            if (filtered.length > 0) return filtered
+          }
+          if (state.mode === 'orchestrator') return baseModes
+          return baseModes.filter(mode => mode !== 'orchestrator')
+        })()
+      : baseModes
   const empty = displayItems.length === 0
   const reconcile = props.connectionOpen && props.deviceOnline && !props.synced
   const catalogModel = props.catalog?.models.find(model => model.id === (state.model?.model ?? props.catalog?.current.model))

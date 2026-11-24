@@ -473,11 +473,11 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
     const { rerender } = render(
       <ChatComposer {...composerProps({ busy: true, features: features('queue'), allowRuntimeMode: true })} />,
     )
-    expect(screen.getByRole('combobox', { name: CHAT_UI.modeLabel })).toBeEnabled()
+    expect(screen.getByRole('button', { name: CHAT_UI.modeLabel })).toBeEnabled()
     rerender(
       <ChatComposer {...composerProps({ busy: true, features: features('queue'), allowRuntimeMode: false })} />,
     )
-    expect(screen.getByRole('combobox', { name: CHAT_UI.modeLabel })).toBeDisabled()
+    expect(screen.getByRole('button', { name: CHAT_UI.modeLabel })).toBeDisabled()
   })
 
   it('未协商 v3 能力时整套输入增强隐藏，保持 v2 文本发送', () => {

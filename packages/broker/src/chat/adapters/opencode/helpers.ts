@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process'
 import { lstat, mkdir, readlink, stat, symlink, unlink } from 'node:fs/promises'
 import { createServer as createNetServer } from 'node:net'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import {
   MAX_CHAT_TEXT_CHARS,
@@ -14,7 +15,8 @@ import {
   type ChatUsageState,
 } from '@starhive/protocol'
 
-import type { EngineRuntime } from '../../contracts.js'
+import type { EngineRuntime, SendPayload } from '../../contracts.js'
+import type { QueueDelivery } from './types.js'
 
 export const MAX_SUMMARY_CHARS = 500
 
@@ -121,6 +123,47 @@ export function formatPrompt(text: string, attachments: readonly ChatAttachment[
     parts.push(`\n\n--- 附件：${attachment.path}${range} ---\n${body}`)
   }
   return parts.join('')
+}
+
+export function buildOpencodePromptBody(
+  payload: SendPayload,
+  delivery?: QueueDelivery,
+): Record<string, unknown> {
+  const text = payload.text
+  const attachments = payload.attachments ?? []
+  // 图片走 PromptInput.files（file:// URI，由 opencode 自行读取并按 MIME 识别为图片）。
+  const files: Array<Record<string, unknown>> = []
+  for (const attachment of attachments) {
+    if (attachment.kind !== 'image') continue
+    files.push({ uri: pathToFileURL(attachment.path).href, name: basename(attachment.path) })
+  }
+  for (const mention of payload.mentions ?? []) {
+    const range =
+      mention.startLine !== undefined
+        ? `#L${mention.startLine}${mention.endLine !== undefined ? `-${mention.endLine}` : ''}`
+        : ''
+    const token = `@${mention.path}${range}`
+    const index = text.indexOf(token)
+    files.push({
+      uri: pathToFileURL(mention.path).href,
+      name: basename(mention.path),
+      ...(mention.startLine !== undefined
+        ? { description: `第 ${mention.startLine}-${mention.endLine ?? mention.startLine} 行` }
+        : {}),
+      ...(index >= 0 ? { mention: { start: index, end: index + token.length, text: token } } : {}),
+    })
+  }
+  return {
+    text: formatPrompt(
+      text,
+      attachments.filter(attachment => attachment.kind !== 'image'),
+    ),
+    ...(files.length > 0 ? { files } : {}),
+    ...(delivery !== undefined ? { delivery } : {}),
+    ...(payload.clientMessageId !== undefined
+      ? { metadata: { clientMessageId: payload.clientMessageId } }
+      : {}),
+  }
 }
 
 export function summariseTool(name: string, input: unknown): string {

@@ -58,7 +58,7 @@ export const CHAT_ENGINE_MODES = {
     default: 'full-access',
   },
   opencode: {
-    modes: ['build', 'plan'],
+    modes: ['orchestrator', 'build', 'plan'],
     default: 'build',
   },
   agy: {

@@ -197,7 +197,7 @@ describe('chatId 与枚举', () => {
       'bypassPermissions',
     ])
     expect(CHAT_ENGINE_MODES.codex.modes).toEqual(['read-only', 'auto', 'full-access'])
-    expect(CHAT_ENGINE_MODES.opencode.modes).toEqual(['build', 'plan'])
+    expect(CHAT_ENGINE_MODES.opencode.modes).toEqual(['orchestrator', 'build', 'plan'])
     // 用户 11-21 指定：默认模式放宽限制。
     expect(defaultChatModeFor('claude')).toBe('bypassPermissions')
     expect(defaultChatModeFor('codex')).toBe('full-access')
@@ -209,6 +209,7 @@ describe('chatId 与枚举', () => {
     expect(isChatModeFor('claude', 'full-access')).toBe(false)
     expect(isChatModeFor('codex', 'full-access')).toBe(true)
     expect(isChatModeFor('codex', 'build')).toBe(false)
+    expect(isChatModeFor('opencode', 'orchestrator')).toBe(true)
     expect(isChatModeFor('opencode', 'build')).toBe(true)
     expect(isChatModeFor('opencode', 'acceptEdits')).toBe(false)
 

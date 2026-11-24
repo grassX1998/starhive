@@ -120,17 +120,19 @@ export function useAgentConfig(options: UseAgentConfigOptions): AgentConfigContr
         return
       }
       if (event.type === 'agent-config-device-status') {
-        setDeviceStatus(current => ({
-          ...current,
-          [event.deviceId]: {
-            ...(current[event.deviceId] ?? {}),
-            ...(event.appliedRev === undefined ? {} : { appliedRev: event.appliedRev }),
-            ...(event.pendingRev === undefined ? {} : { pendingRev: event.pendingRev }),
-            ...(event.error === undefined
-              ? {}
-              : { error: { kind: event.error.kind, message: event.error.message } }),
-          },
-        }))
+        setDeviceStatus(current => {
+          const appliedRev = event.appliedRev ?? current[event.deviceId]?.appliedRev
+          return {
+            ...current,
+            [event.deviceId]: {
+              ...(appliedRev === undefined ? {} : { appliedRev }),
+              ...(event.pendingRev === undefined ? {} : { pendingRev: event.pendingRev }),
+              ...(event.error === undefined
+                ? {}
+                : { error: { kind: event.error.kind, message: event.error.message } }),
+            },
+          }
+        })
         return
       }
       if (event.type === 'engines-status') {

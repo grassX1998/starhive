@@ -124,9 +124,14 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
   const [variant, setVariant] = useState<string | undefined>(undefined)
   const [effort, setEffort] = useState<string | undefined>(undefined)
   const [thinking, setThinking] = useState<boolean | undefined>(undefined)
+  const composerRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const options = modeOptions(props.engine, props.modes)
+  const activeMode = props.mode ?? options[0]?.value
+  const activeModeLabel =
+    options.find(option => option.value === activeMode)?.label ?? activeMode ?? CHAT_UI.modeLabel
   const offline = !props.connectionOpen || !props.deviceOnline || props.readonly === true
+  const modeDisabled = offline || (props.busy && props.allowRuntimeMode !== true)
   const images = props.images ?? []
   const uploading = images.some(image => image.status === 'uploading')
   const readyImages = images.filter(image => image.status === 'ready').length
@@ -224,6 +229,25 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
     node.style.height = 'auto'
     node.style.height = `${Math.min(node.scrollHeight, 132)}px`
   }, [text])
+
+  useEffect(() => {
+    if (pop === null) return undefined
+    const handlePointerDown = (event: PointerEvent): void => {
+      const root = composerRef.current
+      if (root !== null && event.target instanceof Node && !root.contains(event.target)) {
+        setPop(null)
+      }
+    }
+    const handleKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') setPop(null)
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [pop])
 
   const commandMatches =
     pop === 'slash'
@@ -522,7 +546,7 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
             : CHAT_UI.placeholder(KIND_LABEL[props.engine])
 
   return (
-    <div className="ccomposer">
+    <div className="ccomposer" ref={composerRef}>
       <ComposerQueueBar
         queue={queue}
         busy={props.busy}
@@ -541,6 +565,9 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         engine={props.engine}
         commandMatches={commandMatches}
         mentionMatches={mentionMatches}
+        modeOptions={options}
+        activeMode={activeMode}
+        modeHint={modeHint}
         modelGroups={modelGroups}
         activeGroupKey={activeGroup?.key}
         modelSupportsThinking={modelSupportsThinking}
@@ -554,6 +581,7 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         canInterrupt={canInterrupt}
         onApplyPop={applyPop}
         onClosePop={closePop}
+        onPickMode={props.onSetMode}
         onPickModelGroup={pickModelGroup}
         onToggleThinking={toggleThinking}
         onPickEffortOption={pickEffortOption}
@@ -610,23 +638,22 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         >
           <Icon name="copy" />
         </button>
-        <label className="cmode" title={modeHint}>
-          <span className="sr-only">{CHAT_UI.modeLabel}</span>
-          <select
-            value={props.mode ?? options[0]?.value ?? ''}
-            aria-label={CHAT_UI.modeLabel}
-            title={modeHint}
-            disabled={offline || (props.busy && props.allowRuntimeMode !== true)}
-            onChange={event => props.onSetMode(event.target.value)}
-          >
-            {options.map(option => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
+        <button
+          type="button"
+          className={`cpill cmode-btn${pop === 'mode' ? ' on' : ''}`}
+          title={modeHint}
+          aria-label={CHAT_UI.modeLabel}
+          aria-haspopup="menu"
+          aria-expanded={pop === 'mode'}
+          disabled={modeDisabled}
+          onClick={() => {
+            setPop(pop === 'mode' ? null : 'mode')
+            setPopIndex(0)
+          }}
+        >
+          <span>{activeModeLabel}</span>
           <Icon name="chev" className="chev" />
-        </label>
+        </button>
         {features.has('setModel') && modelTitle !== undefined ? (
           <>
             <button

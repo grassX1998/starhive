@@ -8,7 +8,7 @@ import type {
   ChatSendV3Input,
 } from '@starhive/protocol'
 
-import { CHAT_MODE_LABELS, CHAT_UI } from '../../copy'
+import { CHAT_MODE_DESCRIPTIONS, CHAT_MODE_LABELS, CHAT_UI } from '../../copy'
 import { isMac } from '../../hooks/useHotkeys'
 
 export type CatalogModelItem = NonNullable<ChatCatalogResponse['models']>[number]
@@ -152,6 +152,7 @@ export function resolveGroupedModelId(
 export interface ComposerModeOption {
   value: ChatMode
   label: string
+  description?: string
 }
 
 export interface ComposerSendOptions {
@@ -161,7 +162,7 @@ export interface ComposerSendOptions {
   mentions?: readonly ChatMention[]
 }
 
-export type ComposerPop = 'slash' | 'mention' | 'model' | 'effort' | 'send' | null
+export type ComposerPop = 'slash' | 'mention' | 'mode' | 'model' | 'effort' | 'send' | null
 
 export const EFFORT_LABEL: Record<string, string> = {
   minimal: '极低',
@@ -187,7 +188,15 @@ export function attachmentLabel(attachment: ChatAttachment): string {
 
 export function modeOptions(engine: ChatEngine, modes: readonly ChatMode[]): ComposerModeOption[] {
   const labels = CHAT_MODE_LABELS[engine] ?? {}
-  return modes.map(value => ({ value, label: labels[value] ?? value }))
+  const descriptions = CHAT_MODE_DESCRIPTIONS[engine] ?? {}
+  return modes.map(value => {
+    const description = descriptions[value]
+    return {
+      value,
+      label: labels[value] ?? value,
+      ...(description === undefined ? {} : { description }),
+    }
+  })
 }
 
 export function fuzzy(text: string, query: string): boolean {

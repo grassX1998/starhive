@@ -282,7 +282,6 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     if (result === null || 'unavailable' in result) return
     const needsInitialBind = meta.configRev === 0
     const needsFallbackRebind =
-      isSystemEngine(meta.engine) &&
       meta.configRev > 0 &&
       result.configRev > 0 &&
       meta.configRev !== result.configRev

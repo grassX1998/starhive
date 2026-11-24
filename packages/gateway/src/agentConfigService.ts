@@ -153,7 +153,15 @@ export class AgentConfigService {
   getDeviceStatuses(): Record<string, AgentConfigDeviceStatus> {
     const result: Record<string, AgentConfigDeviceStatus> = {}
     for (const row of this.deps.deviceStore.listDevices()) {
-      result[row.id] = { ...(this.status.get(row.id) ?? {}) }
+      const live = this.status.get(row.id)
+      const persistedRev =
+        row.configRevApplied !== null && row.configRevApplied > 0
+          ? row.configRevApplied
+          : undefined
+      result[row.id] = {
+        ...(persistedRev !== undefined ? { appliedRev: persistedRev } : {}),
+        ...(live ?? {}),
+      }
     }
     return result
   }
@@ -483,6 +491,7 @@ export class AgentConfigService {
     if (delivery.gen !== gen) return
     this.deliveries.delete(deviceId)
     if (body.ok) {
+      this.deps.deviceStore.setConfigRevApplied(deviceId, body.rev)
       this.setStatus(deviceId, { appliedRev: body.rev, pendingRev: undefined, error: undefined })
     } else {
       this.setStatus(deviceId, {

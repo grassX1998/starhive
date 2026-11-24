@@ -11,15 +11,19 @@ import {
   ToolPicker,
 } from '../AgentConfigFields'
 import {
+  defaultModelOptionsFor,
   ENGINE_LABEL,
+  engineAuthInScope,
   ENGINES,
   fieldValue,
   isFieldOverridden,
   isGlobalScope,
   listFor,
   nameError,
+  providersOf,
   textValue,
   withoutOverrideField,
+  type DefaultModelOption,
 } from '../agentModel'
 import {
   deleteButton,
@@ -32,6 +36,30 @@ import {
 } from './shared'
 
 export function SubagentsPanel(ctx: AgentPanelContext): ReactNode {
+  const providers = providersOf(ctx.config)
+  const optionsByEngine = Object.fromEntries(
+    ENGINES.map(engine => {
+      const auth = engineAuthInScope(ctx.config, ctx.scope, engine)
+      const provider = providers.find(item => item.id === auth.providerId) ?? providers[0]
+      return [
+        engine,
+        defaultModelOptionsFor({
+          mode: auth.mode,
+          engine,
+          provider,
+        }).options,
+      ]
+    }),
+  ) as Record<(typeof ENGINES)[number], DefaultModelOption[]>
+  const sharedModelOptions: DefaultModelOption[] = []
+  const seenShared = new Set<string>()
+  for (const engine of ENGINES) {
+    for (const option of optionsByEngine[engine]) {
+      if (seenShared.has(option.value)) continue
+      seenShared.add(option.value)
+      sharedModelOptions.push(option)
+    }
+  }
   return (
     <ListPanel
       ctx={ctx}
@@ -123,6 +151,7 @@ export function SubagentsPanel(ctx: AgentPanelContext): ReactNode {
                         <AliasSelect
                           label={`${ENGINE_LABEL[engine]} ${AGENT_UI.agents.model}`}
                           value={modelByEngine?.[engine]}
+                          options={optionsByEngine[engine]}
                           disabled={!editable}
                           allowEmpty
                           emptyLabel={AGENT_UI.agents.modelByEngineSame}
@@ -143,6 +172,7 @@ export function SubagentsPanel(ctx: AgentPanelContext): ReactNode {
               <AliasSelect
                 label={AGENT_UI.agents.model}
                 value={model}
+                options={sharedModelOptions}
                 disabled={!editable}
                 allowEmpty
                 emptyLabel={AGENT_UI.agents.modelFollow}

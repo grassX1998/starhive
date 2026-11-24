@@ -397,6 +397,7 @@ export type AdapterEvent =
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; code: string; message: string }
   /** 引擎生成的会话标题（agy `session_info_update.title`）；host 只在用户未命名时采用。 */
   | { type: 'title'; title: string }
+  | { type: 'mode_changed'; mode: ChatMode }
   | ({ type: 'model_changed' } & ChatModelState)
   /**
    * catalog 变化通知：host 更新缓存并（首次之后）写 `catalog_changed` 事件。

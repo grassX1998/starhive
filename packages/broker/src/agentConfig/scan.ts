@@ -474,6 +474,9 @@ async function scanOpencode(home: string): Promise<{
         })
       }
     }
+    if (Array.isArray(config.plugins)) {
+      for (const name of config.plugins) if (typeof name === 'string') plugins.push(name)
+    }
     if (Array.isArray(config.plugin)) {
       for (const name of config.plugin) if (typeof name === 'string') plugins.push(name)
     }

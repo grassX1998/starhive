@@ -187,8 +187,8 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
   let applyQueue: Promise<void> = Promise.resolve()
 
   const retained = new Map<number, number>()
-  /** 系统引擎对话解析过的 rev：broker 存活期间各保留一次，GC 不删除（A5/V6）。 */
-  const systemPinned = new Set<number>()
+  /** 对话解析过的绑定 rev：broker 存活期间各保留一次，GC 不删除（A5/V6）。 */
+  const pinnedInProcess = new Set<number>()
   const scans = new Map<string, ScanSession>()
 
   function revDir(rev: number): string {
@@ -451,8 +451,8 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     }
 
     // 本次解析的 rev 会被对话绑定（bindRuntimeMeta），之后的解析都钉在它上面：保留其目录。
-    if (rev > 0 && !systemPinned.has(rev)) {
-      systemPinned.add(rev)
+    if (rev > 0 && !pinnedInProcess.has(rev)) {
+      pinnedInProcess.add(rev)
       retainRev(rev)
     }
     const proxy = await system.proxyEnv()
@@ -500,10 +500,29 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
         },
       }
     }
-    if (currentRev === null || currentConfig === null) {
+    let resolvedRev: number | null = currentRev
+    let config: EffectiveAgentConfig | null = currentConfig
+    const pinned = pin?.configRev
+    if (pinned !== undefined && pinned > 0 && pinned !== currentRev) {
+      const pinnedConfig = await readRevConfig(pinned)
+      const pinnedDirExists =
+        pinnedConfig !== null &&
+        (await stat(engineDir(pinned, engine)).then(
+          stats => stats.isDirectory(),
+          () => false,
+        ))
+      if (pinnedConfig !== null && pinnedDirExists) {
+        resolvedRev = pinned
+        config = pinnedConfig
+      } else if (currentRev !== null && currentConfig !== null) {
+        logger.warn(
+          `pinned agent config rev ${pinned} missing for ${engine}; falling back to current rev ${currentRev}`,
+        )
+      }
+    }
+    if (resolvedRev === null || config === null) {
       return { unavailable: { reason: 'no-config', message: '尚未下发 Agent 配置' } }
     }
-    const config = currentConfig
     if (!config.engines[engine].enabled) {
       return { unavailable: { reason: 'no-config', message: `${label} 已被 Agent 配置停用` } }
     }
@@ -517,7 +536,11 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
         return { unavailable: { reason: 'missing-secret', message: '缺少模型服务密钥' } }
       }
     }
-    const targetDir = engineDir(currentRev, engine)
+    if (resolvedRev > 0 && !pinnedInProcess.has(resolvedRev)) {
+      pinnedInProcess.add(resolvedRev)
+      retainRev(resolvedRev)
+    }
+    const targetDir = engineDir(resolvedRev, engine)
     await syncSubscriptionSymlinks(engine, resolvedProvider.mode, targetDir, home)
     const base = buildEngineEnv(config, engine, secretValue)
     const models =
@@ -533,7 +556,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       version: installed.version,
       binPath: installed.binPath,
       configDir: targetDir,
-      configRev: currentRev,
+      configRev: resolvedRev,
       env: base.env,
       authMode: resolvedProvider.mode,
       ...(resolvedProvider.mode === 'provider' && resolvedProvider.providerId !== undefined
