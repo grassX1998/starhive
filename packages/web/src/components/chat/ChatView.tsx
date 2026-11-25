@@ -117,6 +117,12 @@ export interface ChatViewProps {
   onUserAction?: (item: ChatUserItem, action: ChatMessageAction) => void
   /** chat.v3 第三批：撤销 OpenCode 暂存回退。 */
   onRevertClear?: () => void
+  /** subtasks.v1：当前对话为严格只读跨项目 Subtask，隐藏输入框仅展示只读托管提示。 */
+  subtaskReadOnly?: {
+    parentProjectName: string
+    goal: string
+    onOpenParent?: () => void
+  }
   /** chat.v3 第三批：回退文件部分失败的文件路径列表（可在编辑器查看）。 */
   rewindFailedFiles?: readonly string[]
   onDismissRewindFiles?: () => void
@@ -720,46 +726,67 @@ export function ChatView(props: ChatViewProps): ReactNode {
         onDecide={props.onDecide}
         onOpenDiff={props.onOpenDiff}
       />
-      <ChatComposer
-        engine={state.engine}
-        mode={state.mode}
-        modes={modes}
-        busy={busy}
-        connectionOpen={props.connectionOpen}
-        deviceOnline={props.deviceOnline}
-        readonly={inChildView}
-        {...(inChildView ? {} : { draftKey: `${state.deviceId}:${state.chatId}` })}
-        {...(props.prefill === undefined ? {} : { prefill: props.prefill })}
-        {...(props.compacting === undefined ? {} : { compacting: props.compacting })}
-        {...(props.onCompact === undefined ? {} : { onCompact: props.onCompact })}
-        attachments={props.attachments}
-        onAttach={props.onAttach}
-        onRemoveAttachment={props.onRemoveAttachment}
-        images={props.images}
-        onPasteImages={props.onPasteImages}
-        onRemoveImage={props.onRemoveImage}
-        onSend={handleSend}
-        {...(props.onSendV3 === undefined ? {} : { onSendV3: handleSendV3 })}
-        onInterrupt={props.onInterrupt}
-        onSetMode={props.onSetMode}
-        features={features}
-        {...(props.catalog === undefined ? {} : { catalog: props.catalog })}
-        {...(modelState === undefined ? {} : { model: modelState })}
-        {...(props.mentionFiles === undefined ? {} : { mentionFiles: props.mentionFiles })}
-        allowRuntimeMode={v3}
-        {...(state.queue === undefined ? {} : { queue: state.queue })}
-        {...(props.onQueueEdit === undefined ? {} : { onQueueEdit: props.onQueueEdit })}
-        {...(props.onSetModel === undefined ? {} : { onSetModel: props.onSetModel })}
-        {...(modelLabel === undefined ? {} : { modelLabel })}
-        {...(features.has('usage') && state.usage !== undefined ? { usage: state.usage } : {})}
-        {...(contextLimit === undefined ? {} : { contextLimit })}
-        {...(sheetKinds.length > 0
-          ? {
-              onOpenSheet: (kind: CatalogSheetKind) => setSheet(kind),
-              sheetKinds,
-            }
-          : {})}
-      />
+      {props.subtaskReadOnly !== undefined ? (
+        <div className="subtask-ro-bar" role="status" aria-label="严格只读跨项目 Subtask">
+          <Icon name="worktree" />
+          <div className="subtask-ro-copy">
+            <strong>严格只读 Subtask（由 {props.subtaskReadOnly.parentProjectName} 托管）</strong>
+            <span className="muted small">
+              仅用于追踪进展与审阅变更；如需调整，请回到父 Task 对话下达指令。
+            </span>
+          </div>
+          {props.subtaskReadOnly.onOpenParent !== undefined ? (
+            <button
+              type="button"
+              className="btn sm"
+              onClick={props.subtaskReadOnly.onOpenParent}
+            >
+              返回父 Task
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <ChatComposer
+          engine={state.engine}
+          mode={state.mode}
+          modes={modes}
+          busy={busy}
+          connectionOpen={props.connectionOpen}
+          deviceOnline={props.deviceOnline}
+          readonly={inChildView}
+          {...(inChildView ? {} : { draftKey: `${state.deviceId}:${state.chatId}` })}
+          {...(props.prefill === undefined ? {} : { prefill: props.prefill })}
+          {...(props.compacting === undefined ? {} : { compacting: props.compacting })}
+          {...(props.onCompact === undefined ? {} : { onCompact: props.onCompact })}
+          attachments={props.attachments}
+          onAttach={props.onAttach}
+          onRemoveAttachment={props.onRemoveAttachment}
+          images={props.images}
+          onPasteImages={props.onPasteImages}
+          onRemoveImage={props.onRemoveImage}
+          onSend={handleSend}
+          {...(props.onSendV3 === undefined ? {} : { onSendV3: handleSendV3 })}
+          onInterrupt={props.onInterrupt}
+          onSetMode={props.onSetMode}
+          features={features}
+          {...(props.catalog === undefined ? {} : { catalog: props.catalog })}
+          {...(modelState === undefined ? {} : { model: modelState })}
+          {...(props.mentionFiles === undefined ? {} : { mentionFiles: props.mentionFiles })}
+          allowRuntimeMode={v3}
+          {...(state.queue === undefined ? {} : { queue: state.queue })}
+          {...(props.onQueueEdit === undefined ? {} : { onQueueEdit: props.onQueueEdit })}
+          {...(props.onSetModel === undefined ? {} : { onSetModel: props.onSetModel })}
+          {...(modelLabel === undefined ? {} : { modelLabel })}
+          {...(features.has('usage') && state.usage !== undefined ? { usage: state.usage } : {})}
+          {...(contextLimit === undefined ? {} : { contextLimit })}
+          {...(sheetKinds.length > 0
+            ? {
+                onOpenSheet: (kind: CatalogSheetKind) => setSheet(kind),
+                sheetKinds,
+              }
+            : {})}
+        />
+      )}
       {props.catalog !== null && props.catalog !== undefined && activeSheet !== null ? (
         <Suspense fallback={null}>
           <CatalogSheet

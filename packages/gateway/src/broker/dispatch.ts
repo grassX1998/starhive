@@ -128,6 +128,38 @@ export function handleBrokerTextFrame(
         )
         return
       }
+      case 'cluster.projects': {
+        const handler = ctx.deps.onClusterProjects
+        if (handler === undefined) {
+          ctx.sendResponse(conn, frame.id, {
+            ok: false,
+            error: protocolError('INTERNAL', 'cluster.projects is not available'),
+          })
+          return
+        }
+        void Promise.resolve(handler(conn.deviceId)).then(
+          body => ctx.sendResponse(conn, frame.id, { ok: true, body }),
+          error =>
+            ctx.sendResponse(conn, frame.id, { ok: false, error: asProtocolError(error) }),
+        )
+        return
+      }
+      case 'cluster.nodeCall': {
+        const handler = ctx.deps.onClusterNodeCall
+        if (handler === undefined) {
+          ctx.sendResponse(conn, frame.id, {
+            ok: false,
+            error: protocolError('INTERNAL', 'cluster.nodeCall is not available'),
+          })
+          return
+        }
+        void Promise.resolve(handler(conn.deviceId, frame.body)).then(
+          body => ctx.sendResponse(conn, frame.id, { ok: true, body }),
+          error =>
+            ctx.sendResponse(conn, frame.id, { ok: false, error: asProtocolError(error) }),
+        )
+        return
+      }
       default:
         ctx.sendResponse(conn, frame.id, {
           ok: false,

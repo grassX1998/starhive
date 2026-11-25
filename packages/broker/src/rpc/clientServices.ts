@@ -5,6 +5,7 @@ import {
   hasChatLazyV1,
   hasEnginesV2,
   hasScmV1,
+  hasSubtasksV1,
   hasTasksV1,
   normalizePlatform,
   projectChatEventWithoutLazy,
@@ -21,6 +22,11 @@ import { createAgentConfigManager, type AgentConfigManager } from '../agentConfi
 import { createTmuxAgentHostLauncher } from '../chat/launcher.js'
 import { listChatMetas } from '../chat/log.js'
 import { createChatManager, type ChatManager } from '../chat/manager.js'
+import {
+  createSubtaskIpcServer,
+  type ClusterTransport,
+  type SubtaskIpcServer,
+} from '../chat/subtaskIpc.js'
 import {
   createEngineManager,
   probeAllLocalEngineAuth,
@@ -64,6 +70,7 @@ export interface BrokerServices {
   usage: UsageReporter | null
   agentConfig: AgentConfigManager | null
   chat: ChatManager | null
+  subtaskIpc: SubtaskIpcServer | null
   scm: ScmManager | null
   taskMonitor: TaskMonitor | null
 }
@@ -311,12 +318,42 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           isConnected: () => params.getNegotiated().length > 0,
           logger,
         })
+  let subtaskIpcRef: SubtaskIpcServer | null = null
+  const mcpNodePath = options.chat?.nodePath ?? process.execPath
+  const mcpEntryPath =
+    options.chat?.agentHostEntry ?? (root !== null ? join(root, 'current', 'main.mjs') : '')
+
   const chat =
     root === null
       ? null
       : createChatManager({
           root,
           home,
+          selfNodeId: credentials.deviceId,
+          subtaskRuntimeFor: (chatId, meta) => {
+            if (subtaskIpcRef === null) return null
+            const token = subtaskIpcRef.issueToken(chatId)
+            const env: Record<string, string> = {
+              STARHIVE_TASK_IPC: subtaskIpcRef.socketPath,
+              STARHIVE_TASK_TOKEN: token,
+            }
+            if (meta.parentTask !== undefined) {
+              env.STARHIVE_SUBTASK_PARENT = `${meta.parentTask.parent.projectPath}:${meta.parentTask.parent.chatId}`
+            }
+            return {
+              env,
+              ...(mcpEntryPath.length > 0
+                ? {
+                    acpMcpServer: {
+                      name: 'starhive-tasks',
+                      command: mcpNodePath,
+                      args: [mcpEntryPath, 'task-mcp'],
+                      env: Object.entries(env).map(([name, value]) => ({ name, value })),
+                    },
+                  }
+                : {}),
+            }
+          },
           runtimeProvider: options.chat?.runtimeProvider ?? agentConfig ?? unavailableRuntimeProvider,
           launcher:
             options.chat?.launcher ??
@@ -373,6 +410,41 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
         })
   chatRef = chat
 
+  const clusterTransport: ClusterTransport = {
+    selfNodeId: credentials.deviceId,
+    async listClusterProjects() {
+      if (!hasSubtasksV1(params.getNegotiated())) return []
+      const res = await params.request('cluster.projects', {})
+      return res.projects
+    },
+    async callNode(targetNodeId, op, body) {
+      if (!hasSubtasksV1(params.getNegotiated())) {
+        throw new Error('当前连接未协商 subtasks.v1，无法跨节点编排 Subtask')
+      }
+      const res = await params.request('cluster.nodeCall', { targetNodeId, op, body })
+      return res.result
+    },
+  }
+
+  const subtaskIpc: SubtaskIpcServer | null =
+    root === null || chat === null
+      ? null
+      : createSubtaskIpcServer({
+          root,
+          local: {
+            dispatch: (op, body) => chat.dispatch(op, body),
+            attachSubtaskLink: (parentChatId, link) => {
+              if (chat.attachSubtaskLink === undefined) {
+                throw new Error('chat manager does not support attachSubtaskLink')
+              }
+              return chat.attachSubtaskLink(parentChatId, link)
+            },
+          },
+          transport: clusterTransport,
+          logger,
+        })
+  subtaskIpcRef = subtaskIpc
+
   return {
     tmux,
     exec,
@@ -386,6 +458,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     usage,
     agentConfig,
     chat,
+    subtaskIpc,
     scm,
     taskMonitor,
   }

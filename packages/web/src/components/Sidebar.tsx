@@ -5,8 +5,12 @@ import type {
   SessionInfo,
   UpdateRecord,
 } from '@starhive/protocol'
-import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
-import { useEffect, useState } from 'react'
+import type {
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+  ReactNode,
+} from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   AGENT_UI,
@@ -35,6 +39,17 @@ import { EnginePickerButton } from './chat/ChatColumnViews'
 import { pickerEngines } from './chat/chatCache'
 import { SidebarDeviceMarker, latestUpdateFor } from './sidebar/SidebarDeviceMarker'
 import { SidebarProjectItem } from './sidebar/SidebarProjectItem'
+import { SidebarTaskQueue } from './sidebar/SidebarTaskQueue'
+import {
+  readSidebarTaskHeight,
+  readSidebarTaskOpen,
+  readSidebarTaskScope,
+  selectSidebarTaskQueue,
+  writeSidebarTaskHeight,
+  writeSidebarTaskOpen,
+  writeSidebarTaskScope,
+  type TaskQueueScope,
+} from './sidebar/taskQueue'
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
 const ALT = isMac() ? '⌥' : 'Alt+'
@@ -114,6 +129,11 @@ export interface SidebarProps {
   /** 可选受控的项目展开状态（供 App 与快捷键序号同步可见 Session）。 */
   projectOpen?: Record<string, boolean>
   onProjectOpenChange?: (next: Record<string, boolean>) => void
+  /** 可选受控的上半区任务队列展开状态与范围（供 App 与 ⌥1–9 快捷键同步）。 */
+  taskQueueOpen?: boolean
+  onTaskQueueOpenChange?: (open: boolean) => void
+  taskQueueScope?: TaskQueueScope
+  onTaskQueueScopeChange?: (scope: TaskQueueScope) => void
   /** 已忽略的建议键（`deviceId\0path`）。 */
   hints: string[]
   orphans: OrphanWorkspace[]
@@ -151,7 +171,60 @@ export function Sidebar(props: SidebarProps): ReactNode {
     return saved
   })
   const projectOpen = props.projectOpen ?? localProjectOpen
+  const [localTaskOpen, setLocalTaskOpen] = useState<boolean>(() => readSidebarTaskOpen())
+  const [localTaskScope, setLocalTaskScope] = useState<TaskQueueScope>(() => readSidebarTaskScope())
+  const [taskHeight, setTaskHeight] = useState<number | null>(() => readSidebarTaskHeight())
+  const taskOpen = props.taskQueueOpen ?? localTaskOpen
+  const taskScope = props.taskQueueScope ?? localTaskScope
+  const sideBodyRef = useRef<HTMLDivElement | null>(null)
   const [createMenu, setCreateMenu] = useState<ProjectCreateMenu | null>(null)
+
+  const setTaskOpen = (next: boolean): void => {
+    writeSidebarTaskOpen(next)
+    if (props.onTaskQueueOpenChange !== undefined) props.onTaskQueueOpenChange(next)
+    else setLocalTaskOpen(next)
+  }
+
+  const setTaskScope = (next: TaskQueueScope): void => {
+    writeSidebarTaskScope(next)
+    if (props.onTaskQueueScopeChange !== undefined) props.onTaskQueueScopeChange(next)
+    else setLocalTaskScope(next)
+  }
+
+  const taskQueue = useMemo(
+    () =>
+      selectSidebarTaskQueue({
+        groups: props.groups,
+        ...(props.projectChats === undefined ? {} : { projectChats: props.projectChats }),
+        scope: taskScope,
+      }),
+    [props.groups, props.projectChats, taskScope],
+  )
+  const showTaskQueue = taskQueue.totalCount > 0 || taskQueue.hasAnyTask
+  const upperHotkeysActive = showTaskQueue && taskOpen && taskQueue.items.some(item => !item.offline)
+
+  const onTaskSplitterPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    event.preventDefault()
+    const bodyEl = sideBodyRef.current
+    const paneEl = bodyEl?.querySelector<HTMLElement>('.tq-pane') ?? null
+    if (bodyEl === null || paneEl === null) return
+    const startY = event.clientY
+    const startHeight = taskHeight ?? paneEl.getBoundingClientRect().height
+    const maxHeight = Math.max(120, Math.floor(bodyEl.clientHeight * 0.72))
+    let latestHeight = Math.min(maxHeight, Math.max(88, Math.round(startHeight)))
+    const onMove = (move: PointerEvent): void => {
+      const next = Math.min(maxHeight, Math.max(88, Math.round(startHeight + (move.clientY - startY))))
+      latestHeight = next
+      setTaskHeight(next)
+    }
+    const onUp = (): void => {
+      writeSidebarTaskHeight(latestHeight)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
 
   const setProjectExpanded = (key: string, open: boolean): void => {
     if (projectOpen[key] === open) return
@@ -215,29 +288,70 @@ export function Sidebar(props: SidebarProps): ReactNode {
         <span>搜索或运行命令…</span>
         <kbd>{MOD}K</kbd>
       </button>
-      <div className="slabel" id="device-tree-label">
-        <span>{PROJECT_UI.deviceTreeLabel}</span>
-        {updatableDevices.length > 0 ? (
-          <button
-            type="button"
-            className="slabel-up"
-            disabled={!props.canWrite}
-            title={`一键更新全部 ${updatableDevices.length} 台待更新设备`}
-            aria-label={`一键更新 ${updatableDevices.length} 台设备`}
-            onClick={() => {
-              for (const item of updatableDevices) {
-                props.onDeviceUpdate(item.deviceId, item.version)
-              }
-            }}
-          >
-            <Icon name="up" />
-            <span>
-              一键更新{updatableDevices.length > 1 ? ` (${updatableDevices.length})` : ''}
-            </span>
-          </button>
+      <div className="side-body" ref={sideBodyRef}>
+        {showTaskQueue ? (
+          <>
+            <SidebarTaskQueue
+              queue={taskQueue}
+              open={taskOpen}
+              scope={taskScope}
+              height={taskHeight}
+              active={props.active}
+              {...(props.workspaces === undefined ? {} : { workspaces: props.workspaces })}
+              altPrefix={ALT}
+              {...(upperHotkeysActive && props.sessionOrder !== undefined
+                ? { sessionOrder: props.sessionOrder }
+                : {})}
+              onToggleOpen={() => setTaskOpen(!taskOpen)}
+              onScopeChange={setTaskScope}
+              onActivateProject={props.onActivateProject}
+              {...(props.onActivateProjectChat === undefined
+                ? {}
+                : { onActivateProjectChat: props.onActivateProjectChat })}
+              {...(props.onArchiveProjectChat === undefined
+                ? {}
+                : { onArchiveProjectChat: props.onArchiveProjectChat })}
+            />
+            {taskOpen ? (
+              <div
+                className="tq-split"
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="调整任务区与设备区高度比例"
+                title="拖拽调整高度，双击恢复自适应"
+                onPointerDown={onTaskSplitterPointerDown}
+                onDoubleClick={() => {
+                  setTaskHeight(null)
+                  writeSidebarTaskHeight(null)
+                }}
+              />
+            ) : null}
+          </>
         ) : null}
-      </div>
-      <div className="tree" role="tree" aria-labelledby="device-tree-label">
+        <div className="dev-pane">
+          <div className="slabel" id="device-tree-label">
+            <span>{PROJECT_UI.deviceTreeLabel}</span>
+            {updatableDevices.length > 0 ? (
+              <button
+                type="button"
+                className="slabel-up"
+                disabled={!props.canWrite}
+                title={`一键更新全部 ${updatableDevices.length} 台待更新设备`}
+                aria-label={`一键更新 ${updatableDevices.length} 台设备`}
+                onClick={() => {
+                  for (const item of updatableDevices) {
+                    props.onDeviceUpdate(item.deviceId, item.version)
+                  }
+                }}
+              >
+                <Icon name="up" />
+                <span>
+                  一键更新{updatableDevices.length > 1 ? ` (${updatableDevices.length})` : ''}
+                </span>
+              </button>
+            ) : null}
+          </div>
+          <div className="tree" role="tree" aria-labelledby="device-tree-label">
         {props.devices.map(device => {
           const offline = device.status === 'offline'
           const dotClass = props.connection !== 'open' ? 'idle' : offline ? 'off' : ''
@@ -365,7 +479,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
                           canCreateSession={canCreateSession}
                           createMenuOpen={createMenu?.key === item.key}
                           altPrefix={ALT}
-                          sessionOrder={props.sessionOrder}
+                          sessionOrder={upperHotkeysActive ? undefined : props.sessionOrder}
                           onSetExpanded={open => setProjectExpanded(item.key, open)}
                           onActivateProject={() => props.onActivateProject(item.key)}
                           {...(props.onActivateProjectChat === undefined
@@ -522,6 +636,8 @@ export function Sidebar(props: SidebarProps): ReactNode {
             })}
           </>
         ) : null}
+          </div>
+        </div>
       </div>
       <div className="sfoot">
         <Button onClick={props.onAddDevice} disabled={!props.canWrite}>

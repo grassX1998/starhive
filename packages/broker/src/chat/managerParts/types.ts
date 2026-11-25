@@ -5,6 +5,7 @@ import type {
   ChatMode,
   ChatStreamEvent,
   ChatTurnState,
+  LinkedSubtaskRef,
   TaskRemoteStatus,
   UsageLedgerRecord,
 } from '@starhive/protocol'
@@ -77,6 +78,21 @@ export interface ChatManagerOptions {
   brokerVersion?: string
   /** 每轮带 token 明细的 usage 事件回调（供 UsageReporter 异步落盘与批量上报）。 */
   onUsage?: (record: UsageLedgerRecord) => void
+  /** subtasks.v1：当前节点的稳定标识（兼容 deviceId / 分布式 nodeId）。 */
+  selfNodeId?: string
+  /** subtasks.v1：为指定对话签发受限本机 IPC 环境变量与内置 MCP 入口。 */
+  subtaskRuntimeFor?: (
+    chatId: string,
+    meta: ChatMeta,
+  ) => {
+    env: Record<string, string>
+    acpMcpServer?: {
+      name: string
+      command: string
+      args: string[]
+      env: Array<{ name: string; value: string }>
+    }
+  } | null
 }
 
 export interface ChatManager {
@@ -91,6 +107,8 @@ export interface ChatManager {
   syncWorktreeBranch(worktreePath: string, branch: string | null): Promise<void>
   /** scm.v1 / Phase 3：远端 PR/CI 状态更新后刷新摘要缓存并通知列表变更。 */
   invalidateChatSummary?(chatId: string): void
+  /** subtasks.v1：把跨项目 Subtask 出边安全写入父 Task 的 meta.json。 */
+  attachSubtaskLink?(parentChatId: string, link: LinkedSubtaskRef): Promise<ChatMeta>
 }
 
 export interface PendingHostOp {
@@ -156,6 +174,7 @@ export interface ChatManagerOpsContext {
   systemEnginesAllowed: () => boolean
   lazyEventsAllowed: () => boolean
   tasksAllowed: () => boolean
+  selfNodeId?: string
   checkRemoteMerged?: (meta: ChatMeta) => Promise<RemoteMergeStatus | null>
   getProjectTaskDefaults?: (
     projectPath: string,

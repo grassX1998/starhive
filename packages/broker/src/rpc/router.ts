@@ -3,6 +3,7 @@ import {
   hasChatLazyV1,
   hasEnginesV2,
   hasScmV1,
+  hasSubtasksV1,
   hasTasksV1,
   isChatV3OnlyOp,
   isTasksV1DiffBaseBody,
@@ -10,6 +11,7 @@ import {
   projectChatFrameToV2,
   projectChatSummaryToV2,
   projectChatSummaryWithoutScm,
+  projectChatSummaryWithoutSubtasks,
   projectChatSummaryWithoutTasks,
   projectEffectiveAgentConfigWithoutModels,
   projectEffectiveAgentConfigWithoutSystemEngines,
@@ -452,6 +454,9 @@ export async function dispatchBrokerRequest(
           if (!hasScmV1(ctx.negotiated)) {
             list = { ...list, chats: list.chats.map(projectChatSummaryWithoutScm) }
           }
+          if (!hasSubtasksV1(ctx.negotiated)) {
+            list = { ...list, chats: list.chats.map(projectChatSummaryWithoutSubtasks) }
+          }
           return list
         }
         if (frame.op === 'chat.subscribe') {
@@ -464,6 +469,9 @@ export async function dispatchBrokerRequest(
           }
           if (!hasScmV1(ctx.negotiated)) {
             sub = { ...sub, summary: projectChatSummaryWithoutScm(sub.summary) }
+          }
+          if (!hasSubtasksV1(ctx.negotiated)) {
+            sub = { ...sub, summary: projectChatSummaryWithoutSubtasks(sub.summary) }
           }
           return sub
         }
@@ -490,6 +498,15 @@ export async function dispatchBrokerRequest(
           throw new BrokerRequestError(
             'UNSUPPORTED_BY_DEVICE',
             `${frame.op} requires tasks.v1 negotiation`,
+          )
+        }
+        return ctx.chat.dispatch(frame.op, frame.body)
+      }
+      if (frame.op.startsWith('subtask.')) {
+        if (!ctx.chatCapable || ctx.chat === null || !hasSubtasksV1(ctx.negotiated)) {
+          throw new BrokerRequestError(
+            'UNSUPPORTED_BY_DEVICE',
+            `${frame.op} requires subtasks.v1 negotiation`,
           )
         }
         return ctx.chat.dispatch(frame.op, frame.body)

@@ -71,6 +71,10 @@ export interface ProjectWorkspaceProps {
   deviceSessions?: readonly SessionInfo[]
   /** 侧栏共享的该项目未归档对话摘要，用于新建后零延迟切换。 */
   projectChats?: readonly ChatSummary[]
+  /** 全部设备与跨项目对话缓存，供右侧「Task 状态」面板去中心化本地 Join。 */
+  allDevices?: readonly DeviceSummary[]
+  allProjectChats?: Record<string, ChatSummary[]>
+  onOpenProjectChat?: (key: string, chatId: string) => void
   projects: readonly Project[]
   labels: Map<string, string>
   runtime: Record<string, TerminalRuntime>
@@ -385,6 +389,15 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
             connectionOpen={props.connectionOpen}
             activeChatId={workspace.activeChatId}
             {...(props.projectChats === undefined ? {} : { knownChats: props.projectChats })}
+            {...(props.allDevices === undefined ? {} : { allDevices: props.allDevices })}
+            {...(props.allProjectChats === undefined ? {} : { allProjectChats: props.allProjectChats })}
+            {...(props.onOpenProjectChat === undefined
+              ? {}
+              : { onOpenProjectChat: props.onOpenProjectChat })}
+            onOpenTaskPanel={() => {
+              editorRefs.current.get(effectiveRoot)?.openTaskPanel()
+              if (narrow) setMobile('files')
+            }}
             onPatch={props.onPatch}
             onShowSidebar={props.onShowSidebar}
             onNotice={props.onToast}
@@ -503,6 +516,21 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                     onShowTree={() => setLayout({ treeCollapsed: false })}
                     onToggleTree={() => setLayout({ treeCollapsed: !treeCollapsed })}
                     agentRuntime={isRootActive ? agentRuntime : null}
+                    activeChat={isRootActive ? (activeChat ?? null) : null}
+                    {...(props.allDevices === undefined ? {} : { allDevices: props.allDevices })}
+                    {...(props.allProjectChats === undefined
+                      ? {}
+                      : { allProjectChats: props.allProjectChats })}
+                    {...(props.onOpenProjectChat === undefined
+                      ? {}
+                      : { onOpenProjectChat: props.onOpenProjectChat })}
+                    onSyncSubtaskSummary={text => {
+                      chatRef.current?.prefillInput(text)
+                      if (narrow) setMobile('chat')
+                    }}
+                    {...(props.onArchiveChat === undefined
+                      ? {}
+                      : { onRequestArchiveChat: props.onArchiveChat })}
                     {...(rootBaseBranch === undefined ? {} : { baseBranch: rootBaseBranch })}
                     {...(isRootActive && activeChat !== undefined
                       ? {

@@ -110,6 +110,23 @@ export interface RenderContext {
   secrets: SecretValueLookup
   /** 配置目录绝对路径（Codex 的 model_catalog_json / model_instructions_file 需要绝对路径）。 */
   configDir: string
+  /** 可选系统内置 MCP（如 starhive-tasks）；若用户未定义同名 MCP 则自动合并注入。 */
+  builtinMcpServers?: readonly McpServer[]
+}
+
+function mergeBuiltinMcpServers(
+  userServers: readonly McpServer[],
+  builtins: readonly McpServer[] | undefined,
+): McpServer[] {
+  if (builtins === undefined || builtins.length === 0) return [...userServers]
+  const taken = new Set(userServers.map(server => server.name.toLowerCase()))
+  const merged = [...userServers]
+  for (const server of builtins) {
+    if (taken.has(server.name.toLowerCase())) continue
+    taken.add(server.name.toLowerCase())
+    merged.push(server)
+  }
+  return merged
 }
 
 /** secretId → 稳定的环境变量名（只暴露名字，不暴露值）。 */
@@ -351,7 +368,10 @@ export function renderClaude(context: RenderContext): RenderedEngine {
     })
   })
 
-  const enabledMcp = config.mcp.filter(server => server.engines.claude.enabled)
+  const enabledMcp = mergeBuiltinMcpServers(
+    config.mcp.filter(server => server.engines.claude.enabled),
+    context.builtinMcpServers,
+  )
   const mcpNames = uniqueSafeNames(enabledMcp.map(server => server.name))
   const mcpJson = renderClaudeMcp(enabledMcp, mcpNames, secrets, env)
   if (mcpJson !== undefined) {
@@ -490,7 +510,10 @@ export function renderCodex(context: RenderContext): RenderedEngine {
   lines.push('inherit = "core"')
   lines.push('ignore_default_excludes = false')
 
-  const enabledMcp = config.mcp.filter(server => server.engines.codex.enabled)
+  const enabledMcp = mergeBuiltinMcpServers(
+    config.mcp.filter(server => server.engines.codex.enabled),
+    context.builtinMcpServers,
+  )
   const mcpNames = uniqueSafeNames(enabledMcp.map(server => server.name))
   for (const entry of renderCodexMcp(enabledMcp, mcpNames, env, secrets)) {
     lines.push('')
@@ -746,7 +769,10 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
     json.instructions = [`${configDir}/AGENTS.md`]
   }
 
-  const enabledMcp = config.mcp.filter(server => server.engines.opencode.enabled)
+  const enabledMcp = mergeBuiltinMcpServers(
+    config.mcp.filter(server => server.engines.opencode.enabled),
+    context.builtinMcpServers,
+  )
   const mcpNames = uniqueSafeNames(enabledMcp.map(server => server.name))
   if (enabledMcp.length > 0) {
     const servers: Record<string, unknown> = {}

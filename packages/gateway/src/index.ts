@@ -292,6 +292,35 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
     brokerEvents.setUsageReportHandler((deviceId, body) => ({
       accepted: store.insertUsageBatch(deviceId, body.records),
     }))
+    brokerEvents.setClusterProjectsHandler(() => {
+      const devicesById = new Map(brokerHub.listSummaries().map(device => [device.deviceId, device]))
+      const projects = store.listProjects().flatMap(row => {
+        const device = devicesById.get(row.deviceId)
+        if (device === undefined) return []
+        const name = row.path === '/' ? '/' : (row.path.split('/').pop() ?? row.path)
+        return [
+          {
+            nodeId: row.deviceId,
+            hostname: device.hostname,
+            online: device.status === 'online',
+            path: row.path,
+            name,
+          },
+        ]
+      })
+      return { projects }
+    })
+    brokerEvents.setClusterNodeCallHandler(async (_fromDeviceId, body) => {
+      const result = await brokerHub.request(
+        body.targetNodeId,
+        body.op,
+        body.body as never,
+      )
+      if (body.op === 'subtask.create' || body.op === 'subtask.dispatch') {
+        uiHub.chatsChanged(body.targetNodeId)
+      }
+      return { result }
+    })
 
     const engineService = new EngineService({
       store,

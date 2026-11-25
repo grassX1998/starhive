@@ -30,6 +30,7 @@ import {
 } from './log.js'
 import { createChatOpDispatcher } from './managerParts/ops.js'
 import { createChatRuntime, createChatsChangedNotifier } from './managerParts/replay.js'
+import { createSubtaskOpHandlers, enrichRuntimeWithSubtaskIpc } from './managerParts/subtasks.js'
 import { checkRunningChatInCheckout, syncWorktreeBranchMeta } from './managerParts/tasks.js'
 import type {
   CachedListSummary,
@@ -268,11 +269,10 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         meta.engine,
         meta.configRev > 0 ? { configRev: meta.configRev } : undefined,
       )
-      return 'unavailable' in result ? { unavailable: result.unavailable } : result
+      if ('unavailable' in result) return { unavailable: result.unavailable }
+      return enrichRuntimeWithSubtaskIpc(result, meta, options.subtaskRuntimeFor)
     } catch (error) {
-      return {
-        unavailable: { reason: 'install-failed', message: (error as Error).message },
-      }
+      return { unavailable: { reason: 'install-failed', message: (error as Error).message } }
     }
   }
 
@@ -832,7 +832,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     })
   }
 
-  const dispatch = createChatOpDispatcher({
+  const opsCtx = {
     root,
     logger,
     now,
@@ -845,6 +845,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     systemEnginesAllowed,
     lazyEventsAllowed,
     tasksAllowed,
+    ...(options.selfNodeId !== undefined ? { selfNodeId: options.selfNodeId } : {}),
     ...(options.checkRemoteMerged !== undefined ? { checkRemoteMerged: options.checkRemoteMerged } : {}),
     ...(options.getProjectTaskDefaults !== undefined ? { getProjectTaskDefaults: options.getProjectTaskDefaults } : {}),
     notifyChatsChanged,
@@ -864,7 +865,9 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     recycleIfStale,
     requestHost,
     emit,
-  })
+  }
+  const subtaskHandlers = createSubtaskOpHandlers(opsCtx)
+  const dispatch = createChatOpDispatcher(opsCtx, subtaskHandlers)
 
   // -------------------------------------------------------------------------
   // 启停
@@ -985,7 +988,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     notifyChatsChanged()
   }
 
-  return { start, stop, dispatch, onAgentConfigApplied, hasRunningChatInCheckout, syncWorktreeBranch, invalidateChatSummary }
+  return { start, stop, dispatch, onAgentConfigApplied, hasRunningChatInCheckout, syncWorktreeBranch, invalidateChatSummary, attachSubtaskLink: subtaskHandlers.attachSubtaskLink }
 }
 
 export { agentHostSessionName }

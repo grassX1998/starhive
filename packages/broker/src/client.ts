@@ -15,6 +15,7 @@ import type { WebSocket } from 'ws'
 import type { AgentConfigManager } from './agentConfig/index.js'
 import type { AgentRuntimeProvider } from './chat/contracts.js'
 import type { ChatManager } from './chat/manager.js'
+import type { SubtaskIpcServer } from './chat/subtaskIpc.js'
 import type { EngineManager } from './engines/index.js'
 import type { SystemEngineProbe } from './engines/system.js'
 import type { Credentials } from './enroll.js'
@@ -105,6 +106,7 @@ export class BrokerClient {
   private readonly authProbe: EngineAuthProbeController | null
   private readonly usage: UsageReporter | null
   private readonly chat: ChatManager | null
+  private readonly subtaskIpc: SubtaskIpcServer | null
   private readonly scm: ScmManager | null
   private readonly taskMonitor: TaskMonitor | null
   private readonly chatSupported: boolean
@@ -207,6 +209,7 @@ export class BrokerClient {
     this.usage = services.usage
     this.agentConfig = services.agentConfig
     this.chat = services.chat
+    this.subtaskIpc = services.subtaskIpc
     this.scm = services.scm
     this.taskMonitor = services.taskMonitor
 
@@ -319,6 +322,9 @@ export class BrokerClient {
     this.systemEngines?.start()
     this.authProbe?.start()
     this.taskMonitor?.start()
+    void this.subtaskIpc?.start().catch(error => {
+      this.logger.warn(`subtask IPC start failed: ${(error as Error).message}`)
+    })
     void this.chat?.start().catch(error => {
       this.logger.warn(`chat manager start failed: ${(error as Error).message}`)
     })
@@ -344,6 +350,9 @@ export class BrokerClient {
     this.terminal.closeAll('broker_offline')
     this.transport.rejectPending('BROKER_DISCONNECTED', 'broker stopped')
     // 只断开 broker↔host 的 socket/回放；tmux 里的 agent-host 不随 broker 重启退出。
+    await this.subtaskIpc?.stop().catch(error => {
+      this.logger.warn(`subtask IPC stop failed: ${(error as Error).message}`)
+    })
     await this.chat?.stop().catch(error => {
       this.logger.warn(`chat manager stop failed: ${(error as Error).message}`)
     })

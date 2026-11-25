@@ -1088,5 +1088,66 @@
 .prj-task-pill.passed {
   color: var(--ok);
 }
+.task-link-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--text);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.task-link-pill:hover {
+  background: var(--hover);
+}
+.task-link-pill.warn {
+  background: var(--warnbg);
+  border-color: var(--warnbd);
+  color: var(--warn);
+}
+.subtask-ro-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--sub);
+}
+.subtask-ro-bar svg.i {
+  width: 16px;
+  height: 16px;
+  color: var(--warn);
+  flex: none;
+}
+.subtask-ro-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+.ti-acts {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.ti-sub {
+  align-items: flex-start;
+}
+.ti-sub.warn {
+  border-color: var(--warnbd);
+  background: color-mix(in srgb, var(--warnbg) 40%, var(--card));
+}
+.ti-sub-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
 }
 
