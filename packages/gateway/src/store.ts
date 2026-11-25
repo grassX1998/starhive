@@ -12,12 +12,14 @@ import { AuthAndNetRepo } from './storeRepos/authAndNetRepo.js'
 import { DevicesAndProjectsRepo } from './storeRepos/devicesRepo.js'
 import { runStoreMigrations } from './storeRepos/migrations.js'
 import type {
+  DeviceCertUpdate,
   DeviceHelloUpdate,
   DeviceInsert,
   DeviceRow,
   JoinTokenRow,
   NetIssuanceRow,
   ProjectRow,
+  RevokedDeviceRow,
   UpdateInsert,
   UpdatePatch,
   UpdateQuery,
@@ -27,12 +29,14 @@ import { UpdatesRepo } from './storeRepos/updatesRepo.js'
 import { UsageRepo, type UsageLedgerFilter, type UsageLedgerRow } from './storeRepos/usageRepo.js'
 
 export type {
+  DeviceCertUpdate,
   DeviceHelloUpdate,
   DeviceInsert,
   DeviceRow,
   JoinTokenRow,
   NetIssuanceRow,
   ProjectRow,
+  RevokedDeviceRow,
   UpdateInsert,
   UpdatePatch,
   UpdateQuery,
@@ -78,6 +82,22 @@ export class Store {
 
   updateDeviceHello(id: string, hello: DeviceHelloUpdate): void {
     this.devicesRepo.updateDeviceHello(id, hello)
+  }
+
+  updateDeviceCert(id: string, cert: DeviceCertUpdate): void {
+    this.devicesRepo.updateDeviceCert(id, cert)
+  }
+
+  revokeDevice(id: string, revokedAt: string, reason?: string): void {
+    this.devicesRepo.revokeDevice(id, revokedAt, reason)
+  }
+
+  isDeviceRevoked(id: string): boolean {
+    return this.devicesRepo.isDeviceRevoked(id)
+  }
+
+  listRevokedDevices(): RevokedDeviceRow[] {
+    return this.devicesRepo.listRevokedDevices()
   }
 
   setDeviceEngines(id: string, engines: EngineStatusMap | null): void {

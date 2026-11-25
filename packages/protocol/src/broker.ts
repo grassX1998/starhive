@@ -123,6 +123,17 @@ import {
   enginesUpdateSystemBodySchema,
 } from './engines.js'
 import { emptyObjectSchema } from './common.js'
+import {
+  directorySyncBodySchema,
+  nodeWebConfigResponseSchema,
+  nodeWebConfigSetBodySchema,
+  peerUsageQueryBodySchema,
+  peerUsageQueryResponseSchema,
+  projectAddResponseSchema,
+  projectPathBodySchema,
+  projectsChangedBodySchema,
+  projectsListResponseSchema,
+} from './mesh.js'
 import { usageReportBodySchema, usageReportResponseSchema } from './usage.js'
 import {
   chatAnswerBodySchema,
@@ -780,6 +791,52 @@ export const brokerOps = {
     direction: 'broker->gateway',
     body: usageReportBodySchema,
     response: usageReportResponseSchema,
+  },
+  'projects.list': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: emptyObjectSchema,
+    response: projectsListResponseSchema,
+  },
+  'projects.add': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: projectPathBodySchema,
+    response: projectAddResponseSchema,
+  },
+  'projects.remove': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: projectPathBodySchema,
+    response: ackBodySchema,
+  },
+  'projects.changed': {
+    kind: 'evt',
+    direction: 'broker->gateway',
+    body: projectsChangedBodySchema,
+  },
+  'node.webConfig.get': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: emptyObjectSchema,
+    response: nodeWebConfigResponseSchema,
+  },
+  'node.webConfig.set': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: nodeWebConfigSetBodySchema,
+    response: nodeWebConfigResponseSchema,
+  },
+  'usage.query': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: peerUsageQueryBodySchema,
+    response: peerUsageQueryResponseSchema,
+  },
+  'directory.sync': {
+    kind: 'evt',
+    direction: 'gateway->broker',
+    body: directorySyncBodySchema,
   },
 } as const satisfies Record<string, BrokerOpDef>
 

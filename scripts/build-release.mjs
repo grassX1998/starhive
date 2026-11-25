@@ -367,6 +367,8 @@ async function buildBroker({
   const payload = join(stagingRoot, `broker-${platform}`)
   await mkdir(payload, { recursive: true })
   await cp(bundle, join(payload, 'main.mjs'))
+  // mesh.v1：节点制品内嵌 Web 静态资源，任意设备开启本地 Web 后开箱即用。
+  await writeWeb(payload)
   let nodePty
   if (platform === GATEWAY_PLATFORM) {
     nodePty = await copyNodePtyLinux(payload)

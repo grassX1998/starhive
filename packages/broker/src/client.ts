@@ -1,11 +1,17 @@
+import { join } from 'node:path'
 import { arch as osArch, homedir as osHomedir, hostname as osHostname, platform as osPlatform } from 'node:os'
 
 import {
+  DEFAULT_PEER_PORT,
+  PROTOCOL_VERSION,
+  hasMeshV1,
   projectEnginesForNegotiated,
   protocolError,
   type BrokerFeature,
   type BrokerRequestFrame,
   type BrokerResBody,
+  type DeviceCap,
+  type DeviceSummary,
   type DeviceTools,
   type ProtocolError,
   type TailnetInfo,
@@ -22,6 +28,13 @@ import type { ExecManager } from './exec.js'
 import type { FsManager } from './fs.js'
 import type { GitManager } from './git/runner.js'
 import { silentLogger, type Logger } from './log.js'
+import { MeshCertManager } from './mesh/certManager.js'
+import { LocalControlServer } from './mesh/controlSocket.js'
+import { LocalProjectsStore } from './mesh/localProjects.js'
+import { LocalUsageStore } from './mesh/localUsage.js'
+import { LocalWebService } from './mesh/localWeb.js'
+import { DeviceRuntime, type WebConfigController } from './mesh/peerSession.js'
+import { PeerServer } from './mesh/peerServer.js'
 import { createBrokerServices, type EngineAuthProbeController } from './rpc/clientServices.js'
 import type { UsageReporter } from './usage/reporter.js'
 import {
@@ -111,6 +124,17 @@ export class BrokerClient {
   private readonly tmuxProbe: TmuxProbe
   private readonly heartbeat: HeartbeatController
   private readonly transport: BrokerWsTransport
+  private readonly meshOptions: BrokerClientOptions['mesh']
+  private readonly localProjects: LocalProjectsStore | null
+  private readonly localUsage: LocalUsageStore | null
+  private readonly runtime: DeviceRuntime
+  private readonly certManager: MeshCertManager | null
+  private localWebService: LocalWebService | null = null
+  private peerServer: PeerServer | null = null
+  private controlServer: LocalControlServer | null = null
+  private webController: WebConfigController | null = null
+  private peerStartPromise: Promise<void> | null = null
+  private lastTailnet: TailnetInfo | null = null
   private pendingUpdateReceipt: PendingUpdateReceipt | null
 
   private started = false
@@ -145,6 +169,10 @@ export class BrokerClient {
     this.pendingUpdateReceipt = options.pendingUpdateReceipt ?? null
     this.random = options.random ?? Math.random
     this.chatSupported = options.chatSupported ?? DEFAULT_CHAT_SUPPORTED
+    this.meshOptions = options.mesh
+    this.localProjects = this.root !== null ? new LocalProjectsStore(this.root) : null
+    this.localUsage = this.root !== null ? new LocalUsageStore(this.root) : null
+    let runtimeRef: DeviceRuntime | null = null
 
     this.transport = new BrokerWsTransport({
       credentials: this.credentials,
@@ -162,6 +190,11 @@ export class BrokerClient {
       onClose: () => this.onConnectionClosed(),
       onRequest: frame => {
         void this.handleRequest(frame)
+      },
+      onEvent: frame => {
+        if (frame.op === 'directory.sync') {
+          this.certManager?.applySignedDirectory(frame.body.directory)
+        }
       },
       onBinaryTerminal: (channelId, payload) => {
         if (!this.terminal.write(channelId, payload)) {
@@ -194,6 +227,14 @@ export class BrokerClient {
       sendBinary: frame => this.transport.sendBinary(frame),
       sendEvent: (op, body) => this.transport.sendEvent(op, body),
       request: (op, body) => this.transport.request(op, body),
+      onFanoutChatEvent: body => runtimeRef?.fanoutChatEvent(body) ?? false,
+      onFanoutTaskSetupProgress: body => runtimeRef?.fanoutTaskSetupProgress(body) ?? false,
+      onFanoutTaskRemoteStatus: body => runtimeRef?.fanoutTaskRemoteStatus(body) ?? false,
+      onFanoutEnginesStatus: map => runtimeRef?.fanoutEnginesStatus(map),
+      onLocalUsageRecord: record => this.localUsage?.record(record),
+      totalActiveExecs: () => runtimeRef?.totalActiveExecs() ?? 0,
+      killAllSessionExecs: reason => runtimeRef?.killAllSessionExecs(reason),
+      closeAllSessionTerminals: (reason, opts) => runtimeRef?.closeAllSessionTerminals(reason, opts),
     })
     this.tmux = services.tmux
     this.exec = services.exec
@@ -209,6 +250,91 @@ export class BrokerClient {
     this.chat = services.chat
     this.scm = services.scm
     this.taskMonitor = services.taskMonitor
+
+    this.runtime = new DeviceRuntime({
+      deviceId: this.deviceId,
+      home: this.home,
+      toolsEnv: this.toolsEnv,
+      timeouts: this.timeouts,
+      logger: this.logger,
+      chatSupported: this.chatSupported,
+      tmux: this.tmux,
+      git: this.git,
+      chat: this.chat,
+      scm: this.scm,
+      taskMonitor: this.taskMonitor,
+      engines: this.engines,
+      systemEngines: this.systemEngines,
+      agentConfig: this.agentConfig,
+      updater: this.updater,
+      projects: this.localProjects,
+      localUsage: this.localUsage,
+      webController: this.webController,
+    })
+    runtimeRef = this.runtime
+    this.localProjects?.onChange(projects => {
+      this.runtime.fanoutProjectsChanged(projects)
+      if (this.hasFeature('mesh.v1')) {
+        this.transport.sendEvent('projects.changed', { projects })
+      }
+    })
+
+    this.certManager =
+      this.root === null
+        ? null
+        : new MeshCertManager({
+            root: this.root,
+            credentials: this.credentials,
+            gatewayUrl: this.gatewayUrl,
+            ca: this.ca,
+            logger: this.logger,
+            ...(this.meshOptions?.directoryPollMs !== undefined
+              ? { directoryPollMs: this.meshOptions.directoryPollMs }
+              : {}),
+            ...(this.meshOptions?.certCheckMs !== undefined
+              ? { certCheckMs: this.meshOptions.certCheckMs }
+              : {}),
+            ...(this.meshOptions?.fetchImpl !== undefined
+              ? { fetchImpl: this.meshOptions.fetchImpl }
+              : {}),
+            onCertReloaded: material => {
+              this.peerServer?.reloadTls(material)
+              this.localWebService?.reloadTls(material)
+            },
+            onDirectoryUpdated: doc => {
+              for (const revoked of doc.revoked) {
+                this.peerServer?.kickDevice(revoked.deviceId)
+              }
+              this.localWebService?.onDirectoryUpdated(doc)
+            },
+          })
+
+    if (this.root !== null && this.certManager !== null && this.meshOptions?.webSupported === true) {
+      const initialWebConfig = {
+        ...(this.meshOptions.webEnabled !== undefined ? { enabled: this.meshOptions.webEnabled } : {}),
+        ...(this.meshOptions.webBind !== undefined ? { bind: this.meshOptions.webBind } : {}),
+        ...(this.meshOptions.webPort !== undefined ? { port: this.meshOptions.webPort } : {}),
+      }
+      this.localWebService = new LocalWebService({
+        root: this.root,
+        selfDeviceId: this.deviceId,
+        version: this.version,
+        webDir: this.meshOptions.webDir ?? join(this.root, 'current', 'web'),
+        authorityUrl: this.gatewayUrl,
+        gatewayCa: this.ca,
+        runtime: this.runtime,
+        certManager: this.certManager,
+        getSelfSummary: () => this.buildLocalSummary(),
+        getTailnetIp: () => this.lastTailnet?.ip,
+        ...(this.meshOptions.resolvePeerEndpoint !== undefined
+          ? { resolvePeerEndpoint: this.meshOptions.resolvePeerEndpoint }
+          : {}),
+        ...(Object.keys(initialWebConfig).length > 0 ? { initialConfig: initialWebConfig } : {}),
+        logger: this.logger,
+      })
+      this.webController = this.localWebService
+      this.runtime.setWebController(this.localWebService)
+    }
 
     this.tmuxProbe = new TmuxProbe({
       tmux: this.tmux,
@@ -270,6 +396,61 @@ export class BrokerClient {
     return this.chat
   }
 
+  /** mesh.v1：设备级单例运行时（供本地 Web BFF 零拷贝直连及测试使用）。 */
+  get deviceRuntime(): DeviceRuntime {
+    return this.runtime
+  }
+
+  /** mesh.v1：证书与签名目录管理器。 */
+  get meshCertManager(): MeshCertManager | null {
+    return this.certManager
+  }
+
+  /** mesh.v1：当前 PeerServer 实际监听端口（未开启为 0）。 */
+  get peerPort(): number {
+    return this.peerServer?.port ?? 0
+  }
+
+  /** mesh.v1：本地可开关 Web 服务管理器（未启用 webSupported 时为 null）。 */
+  get localWeb(): LocalWebService | null {
+    return this.localWebService
+  }
+
+  /** mesh.v1：绑定本地 Web 控制器（由 Phase 2 LocalWebService 注入）。 */
+  setWebController(controller: WebConfigController | null): void {
+    this.webController = controller
+    this.runtime.setWebController(controller)
+  }
+
+  /** mesh.v1：构造本机实时 DeviceSummary（供 PeerServer / LocalWeb 使用）。 */
+  buildLocalSummary(): DeviceSummary {
+    const caps: DeviceCap[] = ['fs', 'git']
+    if (this.chatSupported && this.chat !== null) caps.push('chat')
+    const web = this.webController?.getConfig().config
+    return {
+      deviceId: this.deviceId,
+      hostname: this.hostname,
+      os: this.os,
+      arch: this.arch,
+      version: this.version,
+      protocol: PROTOCOL_VERSION,
+      status: 'online',
+      lastSeenAt: new Date().toISOString(),
+      home: this.home,
+      caps,
+      ...(this.lastTailnet !== null ? { tailnet: this.lastTailnet } : {}),
+      ...(this.engines !== null ? { engines: this.engines.status() } : {}),
+      ...(this.peerPort > 0 ? { peerPort: this.peerPort } : {}),
+      ...(web !== undefined
+        ? {
+            webEnabled: web.enabled,
+            webBind: web.bind,
+            ...(web.port > 0 ? { webPort: web.port } : {}),
+          }
+        : {}),
+    }
+  }
+
   private hasFeature(feature: BrokerFeature): boolean {
     return this.transport.hasFeature(feature)
   }
@@ -293,6 +474,7 @@ export class BrokerClient {
     }
     if (this.scm !== null) features.push('scm.v1')
     if (this.usage !== null) features.push('usage.v1')
+    if (this.root !== null) features.push('mesh.v1')
     return features
   }
 
@@ -323,7 +505,112 @@ export class BrokerClient {
       this.logger.warn(`chat manager start failed: ${(error as Error).message}`)
     })
     if (this.tmuxManaged) void this.tmuxProbe.probe()
+    if (this.root !== null && this.meshOptions?.controlSocket === true) {
+      this.controlServer = new LocalControlServer({
+        root: this.root,
+        logger: this.logger,
+        handler: (action, params) => this.handleControlAction(action, params),
+      })
+      void this.controlServer.listen().catch(error => {
+        this.logger.warn(`control socket listen failed: ${(error as Error).message}`)
+      })
+    }
+    if (this.meshOptions?.peerEnabled === true) {
+      void this.startPeerServer().catch(error => {
+        this.logger.warn(`peer server startup failed: ${(error as Error).message}`)
+      })
+    }
     this.transport.connect()
+  }
+
+  /** 启动/确保 mTLS Peer Server 监听（支持外部 await 就绪）。 */
+  async startPeerServer(): Promise<number> {
+    if (this.peerServer !== null) return this.peerServer.port
+    if (this.peerStartPromise !== null) {
+      await this.peerStartPromise
+      return this.peerPort
+    }
+    if (this.certManager === null) return 0
+    this.peerStartPromise = (async () => {
+      const requestedPort = this.meshOptions?.peerPort ?? DEFAULT_PEER_PORT
+      const web = this.webController?.getConfig().config
+      const material = await this.certManager!.ensureCert({
+        ...(this.lastTailnet !== null
+          ? { tailnetIp: this.lastTailnet.ip, tailnetName: this.lastTailnet.name }
+          : {}),
+        peerPort: requestedPort,
+        ...(web !== undefined
+          ? {
+              webEnabled: web.enabled,
+              webBind: web.bind,
+              ...(web.port > 0 ? { webPort: web.port } : {}),
+            }
+          : {}),
+      })
+      if (material === null || this.stopping) return
+      const hosts = this.meshOptions?.peerHosts
+        ? [...this.meshOptions.peerHosts]
+        : ['127.0.0.1', ...(this.lastTailnet !== null ? [this.lastTailnet.ip] : [])]
+      const server = new PeerServer({
+        runtime: this.runtime,
+        tls: material,
+        isRevoked: id => this.certManager?.isRevoked(id) ?? false,
+        getSummary: () => this.buildLocalSummary(),
+        supportedFeatures: () => this.requestedFeatures(),
+        logger: this.logger,
+      })
+      const listenRes = await server.listen(hosts, requestedPort)
+      this.peerServer = server
+      this.certManager!.startBackgroundTasks()
+      if (this.localWebService !== null) {
+        await this.localWebService.startIfEnabled().catch(error => {
+          this.logger.warn(`local web autostart failed: ${(error as Error).message}`)
+        })
+      }
+      this.logger.info(
+        `peer server listening on ${listenRes.bound.join(', ')}:${listenRes.port} (mTLS)`,
+      )
+    })().finally(() => {
+      this.peerStartPromise = null
+    })
+    await this.peerStartPromise
+    return this.peerPort
+  }
+
+  private async handleControlAction(
+    action: 'peer.status' | 'web.status' | 'web.enable' | 'web.disable' | 'web.open',
+    params: Record<string, unknown>,
+  ): Promise<unknown> {
+    if (action === 'peer.status') {
+      return {
+        deviceId: this.deviceId,
+        peerPort: this.peerPort,
+        activePeers: this.peerServer?.activeConnectionCount ?? 0,
+        directoryEpoch: this.certManager?.currentDirectory?.epoch ?? 0,
+        hasCert: this.certManager?.tlsMaterial !== null,
+      }
+    }
+    if (this.webController === null) {
+      return { enabled: false, supported: false }
+    }
+    if (action === 'web.status') return this.webController.getConfig()
+    if (action === 'web.enable') {
+      return this.webController.setConfig({
+        enabled: true,
+        ...(params.bind === 'loopback' || params.bind === 'tailnet' ? { bind: params.bind } : {}),
+        ...(typeof params.port === 'number' ? { port: params.port } : {}),
+      })
+    }
+    if (action === 'web.disable') {
+      return this.webController.setConfig({ enabled: false })
+    }
+    if (action === 'web.open') {
+      if (this.localWebService === null) {
+        throw new Error('local web service is not enabled on this node')
+      }
+      return this.localWebService.issueOpenUrl()
+    }
+    throw new Error(`unsupported control action: ${action}`)
   }
 
   async stop(): Promise<void> {
@@ -343,6 +630,14 @@ export class BrokerClient {
     this.exec.killAll('broker_offline')
     this.terminal.closeAll('broker_offline')
     this.transport.rejectPending('BROKER_DISCONNECTED', 'broker stopped')
+    this.certManager?.close()
+    await this.localWebService?.close().catch(() => undefined)
+    await this.peerServer?.close().catch(() => undefined)
+    this.peerServer = null
+    await this.controlServer?.close().catch(() => undefined)
+    this.controlServer = null
+    await this.runtime.closeAllSessions().catch(() => undefined)
+    await this.localUsage?.flush().catch(() => undefined)
     // 只断开 broker↔host 的 socket/回放；tmux 里的 agent-host 不随 broker 重启退出。
     await this.chat?.stop().catch(error => {
       this.logger.warn(`chat manager stop failed: ${(error as Error).message}`)
@@ -377,9 +672,20 @@ export class BrokerClient {
       ...(this.tailnetDetector !== undefined ? { tailnetDetector: this.tailnetDetector } : {}),
       engines: this.engines,
       pendingUpdateReceipt: this.pendingUpdateReceipt,
+      ...(this.peerPort > 0 ? { peerPort: this.peerPort } : {}),
+      ...(this.webController !== null
+        ? {
+            webEnabled: this.webController.getConfig().config.enabled,
+            webBind: this.webController.getConfig().config.bind,
+            webPort: this.webController.getConfig().config.port,
+          }
+        : {}),
       logger: this.logger,
     })
       .then(body => {
+        if (body.tailnet !== undefined && body.tailnet !== null) {
+          this.lastTailnet = body.tailnet
+        }
         if (!this.transport.isCurrentSocket(ws) || !this.transport.connected) return
         void this.transport
           .request('hello', body)
@@ -480,6 +786,53 @@ export class BrokerClient {
   }
 
   private async dispatch(frame: BrokerRequestFrame): Promise<unknown> {
+    if (
+      frame.op === 'projects.list' ||
+      frame.op === 'projects.add' ||
+      frame.op === 'projects.remove' ||
+      frame.op === 'usage.query' ||
+      frame.op === 'node.webConfig.get' ||
+      frame.op === 'node.webConfig.set'
+    ) {
+      if (!hasMeshV1(this.transport.negotiatedFeatures)) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires mesh.v1`)
+      }
+      switch (frame.op) {
+        case 'projects.list':
+          return { projects: this.localProjects?.list() ?? [] }
+        case 'projects.add': {
+          if (this.localProjects === null) {
+            throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local projects store unavailable')
+          }
+          return { project: this.localProjects.add(frame.body.path).project }
+        }
+        case 'projects.remove': {
+          if (this.localProjects === null) {
+            throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local projects store unavailable')
+          }
+          this.localProjects.remove(frame.body.path)
+          return {}
+        }
+        case 'usage.query':
+          return {
+            records:
+              this.localUsage === null ? [] : await this.localUsage.query(frame.body.sinceMs),
+          }
+        case 'node.webConfig.get': {
+          if (this.webController === null) {
+            throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local web controller unavailable')
+          }
+          return this.webController.getConfig()
+        }
+        case 'node.webConfig.set': {
+          if (this.webController === null) {
+            throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local web controller unavailable')
+          }
+          return this.webController.setConfig(frame.body)
+        }
+      }
+    }
+
     return dispatchBrokerRequest(frame, {
       home: this.home,
       toolsEnv: this.toolsEnv,

@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -156,6 +156,16 @@ export class Auth {
 
   verifyAdminToken(candidate: string): boolean {
     return safeEqualDigest(candidate, sha256Hex(this.adminToken))
+  }
+
+  /** 管理员令牌的单向摘要，仅用于检测 admin-token 文件是否变更，不用于对外认证。 */
+  adminTokenFingerprint(): string {
+    return sha256Hex(this.adminToken)
+  }
+
+  /** 为分布式节点派生 scrypt-v1 单向校验哈希（绝不暴露明文令牌）。 */
+  deriveAdminScryptHash(salt: Buffer): Buffer {
+    return scryptSync(this.adminToken, salt, 32, { N: 16384, r: 8, p: 1 })
   }
 
   login(candidate: string): LoginSession | undefined {

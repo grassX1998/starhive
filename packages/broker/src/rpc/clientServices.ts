@@ -92,6 +92,19 @@ export interface CreateBrokerServicesParams {
   sendBinary: (frame: Uint8Array) => void
   sendEvent: <T extends BrokerEvtOp>(op: T, body: BrokerEvtBody<T>) => boolean
   request: <T extends BrokerReqOp>(op: T, body: BrokerReqBody<T>) => Promise<BrokerResBody<T>>
+  /** mesh.v1：将设备级事件扇出到所有活跃 PeerSession（不影响旧 Hub 通道）。 */
+  onFanoutChatEvent?: (body: BrokerEvtBody<'chat.event'>) => boolean
+  onFanoutTaskSetupProgress?: (body: BrokerEvtBody<'task.setupProgress'>) => boolean
+  onFanoutTaskRemoteStatus?: (body: BrokerEvtBody<'task.remoteStatus'>) => boolean
+  onFanoutEnginesStatus?: (engines: import('@starhive/protocol').EngineStatusMap) => void
+  onLocalUsageRecord?: (record: import('@starhive/protocol').UsageLedgerRecord) => void
+  /** mesh.v1：多会话聚合 exec/terminal 视图，供 Updater drain 协同使用。 */
+  totalActiveExecs?: () => number
+  killAllSessionExecs?: (reason: import('@starhive/protocol').ExecExitReason) => void
+  closeAllSessionTerminals?: (
+    reason: import('@starhive/protocol').TermClosedReason,
+    options?: { notify?: boolean },
+  ) => void
 }
 
 export function createBrokerServices(params: CreateBrokerServicesParams): BrokerServices {
@@ -184,8 +197,19 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             progress: body => params.sendEvent('update.progress', body),
             failed: body => params.sendEvent('update.failed', body),
           },
-          exec,
-          terminal,
+          exec: {
+            activeCount: () => exec.activeCount() + (params.totalActiveExecs?.() ?? 0),
+            killAll: reason => {
+              exec.killAll(reason)
+              params.killAllSessionExecs?.(reason)
+            },
+          },
+          terminal: {
+            closeAll: (reason, opts) => {
+              terminal.closeAll(reason, opts)
+              params.closeAllSessionTerminals?.(reason, opts)
+            },
+          },
           ...(options.updaterTimeouts !== undefined ? { timeouts: options.updaterTimeouts } : {}),
           ...(options.updaterExit !== undefined ? { exit: options.updaterExit } : {}),
           logger,
@@ -234,6 +258,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
         engines: projectEnginesForNegotiated(params.getNegotiated(), map),
       })
     }
+    params.onFanoutEnginesStatus?.(map)
   })
 
   let authProbeTimer: ReturnType<typeof setInterval> | null = null
@@ -301,10 +326,13 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           brokerRoot: root,
           scm,
           getGit: () => git,
-          sendTaskRemoteStatus: body =>
-            hasScmV1(params.getNegotiated())
+          sendTaskRemoteStatus: body => {
+            const hubSent = hasScmV1(params.getNegotiated())
               ? params.sendEvent('task.remoteStatus', body)
-              : false,
+              : false
+            const peerSent = params.onFanoutTaskRemoteStatus?.(body) ?? false
+            return hubSent || peerSent
+          },
           onRemoteStatusChanged: chatId => {
             chatRef?.invalidateChatSummary?.(chatId)
           },
@@ -342,17 +370,22 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
                   event: projectChatEventWithoutLazy(projected.seq, projected.event),
                 }
               }
-              return params.sendEvent(
+              const hubSent = params.sendEvent(
                 'chat.event',
                 params.hasFeature('chat.images.v1')
                   ? projected
                   : { ...projected, event: downgradeChatEventImages(projected.event) },
               )
+              const peerSent = params.onFanoutChatEvent?.(body) ?? false
+              return hubSent || peerSent
             },
-            sendTaskSetupProgress: body =>
-              hasTasksV1(params.getNegotiated())
+            sendTaskSetupProgress: body => {
+              const hubSent = hasTasksV1(params.getNegotiated())
                 ? params.sendEvent('task.setupProgress', body)
-                : false,
+                : false
+              const peerSent = params.onFanoutTaskSetupProgress?.(body) ?? false
+              return hubSent || peerSent
+            },
             ...(params.onChatsChanged !== undefined ? { onChatsChanged: params.onChatsChanged } : {}),
           },
           systemEnginesAllowed: () => hasEnginesV2(params.getNegotiated()),
@@ -367,7 +400,14 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           ...(options.chat?.launcher === undefined && options.chat?.agentHostEntry === undefined
             ? { brokerVersion: version }
             : {}),
-          ...(usage !== null ? { onUsage: record => usage.record(record) } : {}),
+          ...(usage !== null || params.onLocalUsageRecord !== undefined
+            ? {
+                onUsage: record => {
+                  usage?.record(record)
+                  params.onLocalUsageRecord?.(record)
+                },
+              }
+            : {}),
           logger,
           random,
         })

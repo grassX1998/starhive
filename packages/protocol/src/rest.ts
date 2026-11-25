@@ -16,7 +16,9 @@ import {
   updateAvailableSchema,
   updateRecordSchema,
   updateStatusSchema,
+  webBindModeSchema,
 } from './common.js'
+import { signedPeerDirectorySchema } from './mesh.js'
 import {
   MAX_AGENT_SKILL_FILE_BASE64_CHARS,
   MAX_AGENT_SKILL_FILE_BYTES,
@@ -133,7 +135,7 @@ export const createJoinTokenResponseSchema = z
 
 export type CreateJoinTokenResponse = z.infer<typeof createJoinTokenResponseSchema>
 
-/** POST /api/enroll（设备携带 join token 换取长期凭据）。 */
+/** POST /api/enroll（设备携带 join token 换取长期凭据，mesh.v1 可选同步提交 CSR 一步领证）。 */
 export const enrollRequestSchema = z
   .object({
     token: nonEmptyStringSchema,
@@ -142,6 +144,13 @@ export const enrollRequestSchema = z
     arch: nonEmptyStringSchema,
     version: nonEmptyStringSchema,
     protocol: z.number().int().positive(),
+    csrPem: nonEmptyStringSchema.optional(),
+    tailnetIp: nonEmptyStringSchema.optional(),
+    tailnetName: nonEmptyStringSchema.optional(),
+    peerPort: z.number().int().min(0).max(65535).optional(),
+    webEnabled: z.boolean().optional(),
+    webBind: webBindModeSchema.optional(),
+    webPort: z.number().int().min(1).max(65535).optional(),
   })
   .strict()
 
@@ -151,6 +160,12 @@ export const enrollResponseSchema = z
   .object({
     deviceId: nonEmptyStringSchema,
     deviceSecret: nonEmptyStringSchema,
+    certPem: nonEmptyStringSchema.optional(),
+    caPem: nonEmptyStringSchema.optional(),
+    certSerial: nonEmptyStringSchema.optional(),
+    certExpiresAt: timestampSchema.optional(),
+    authorityPublicKeyPem: nonEmptyStringSchema.optional(),
+    directory: signedPeerDirectorySchema.optional(),
   })
   .strict()
 

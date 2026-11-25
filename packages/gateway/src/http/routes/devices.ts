@@ -22,15 +22,19 @@ import {
   formatIssues,
   hasAgentConfigV3,
   hasEnginesV2,
+  hasMeshV1,
   isManagedEngine,
   isSystemEngine,
   killExecResponseSchema,
   killSessionResponseSchema,
   listSessionsResponseSchema,
+  nodeWebConfigResponseSchema,
+  nodeWebConfigSetBodySchema,
   parseFeatureHeader,
   projectDeviceEnginesResponseWithoutAuth,
   projectDeviceEnginesResponseWithoutSystemEngines,
   projectDeviceSummaryWithoutEngineAuth,
+  projectDeviceSummaryWithoutMesh,
   projectDeviceSummaryWithoutSystemEngines,
   projectEngineStatusMapWithoutAuth,
   projectEngineStatusMapWithoutSystemEngines,
@@ -43,6 +47,7 @@ import {
 } from '@starhive/protocol'
 
 import type { Auth } from '../../auth.js'
+import type { AuthorityService } from '../../authority.js'
 import type { BrokerHub } from '../../brokerHub.js'
 import type { EngineService } from '../../engineService.js'
 import type { NetService } from '../../net.js'
@@ -71,6 +76,7 @@ export interface DeviceRouteDeps {
   uiHub: UiHub
   engines: EngineService
   net?: NetService
+  authority?: AuthorityService
   logger: Logger
   clock: Clock
 }
@@ -116,6 +122,9 @@ export async function handleDeviceRoutes(
       }
       if (!hasAgentConfigV3(restFeatures)) {
         devices = devices.map(projectDeviceSummaryWithoutEngineAuth)
+      }
+      if (!hasMeshV1(restFeatures)) {
+        devices = devices.map(projectDeviceSummaryWithoutMesh)
       }
     }
     const payload = { devices }
@@ -164,6 +173,7 @@ export async function handleDeviceRoutes(
     if (!deps.store.deleteDevice(deviceId)) {
       throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
     }
+    deps.authority?.onDeviceRevoked(deviceId, 'removed_by_admin')
     deps.brokerHub.removeDevice(deviceId)
     deps.uiHub.deviceRemoved(deviceId)
     deps.uiHub.projectsChanged(projectDtos(deps.store.listProjects()))
@@ -353,6 +363,51 @@ export async function handleDeviceRoutes(
     const payload = { session: result.session }
     assertDto(createSessionResponseSchema, payload)
     sendJson(res, 200, payload)
+    return true
+  }
+
+  const webConfigMatch = /^\/api\/devices\/([^/]+)\/web-config$/.exec(pathname)
+  if (webConfigMatch !== null) {
+    ensureMethod(method, ['GET', 'PUT'])
+    requireAdmin(req, deps.auth)
+    const deviceId = decodeParam(webConfigMatch[1] as string)
+    if (deps.store.getDevice(deviceId) === undefined) {
+      throw new HttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+    }
+    if (!deps.brokerHub.isOnline(deviceId)) {
+      throw new HttpError(409, 'BROKER_DISCONNECTED', `device ${deviceId} is offline`)
+    }
+    if (!deps.brokerHub.hasFeature(deviceId, 'mesh.v1')) {
+      throw new HttpError(
+        501,
+        'UNSUPPORTED_BY_DEVICE',
+        'device does not support mesh.v1 local web configuration',
+      )
+    }
+    if (method === 'GET') {
+      const result = await deps.brokerHub.request(deviceId, 'node.webConfig.get', {})
+      assertDto(nodeWebConfigResponseSchema, result)
+      sendJson(res, 200, result)
+      return true
+    }
+    const body = parsePayload(nodeWebConfigSetBodySchema, await readJsonBody(req))
+    const result = await deps.brokerHub.request(deviceId, 'node.webConfig.set', body)
+    assertDto(nodeWebConfigResponseSchema, result)
+    const row = deps.store.getDevice(deviceId)
+    if (row !== undefined) {
+      deps.store.updateDeviceHello(deviceId, {
+        hostname: row.hostname,
+        version: row.version,
+        os: row.os,
+        arch: row.arch,
+        lastSeenAt: new Date(deps.clock()).toISOString(),
+        webEnabled: result.config.enabled,
+        webBind: result.config.bind,
+        webPort: result.config.port,
+      })
+    }
+    deps.authority?.notifyDirectoryChanged()
+    sendJson(res, 200, result)
     return true
   }
 

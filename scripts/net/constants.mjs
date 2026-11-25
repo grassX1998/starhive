@@ -25,6 +25,8 @@ export const DEFAULT_TAILSCALE_PACKAGE = 'tailscale.tgz'
 export const DEFAULT_TAILNET_USER = 'starhive'
 /** 中继上的出口代理（relay-sg `starhive-egress.service`，mihomo mixed-port），hub 机器经 tailnet 使用。 */
 export const EGRESS_PROXY_PORT = 10808
+/** 设备间 mTLS P2P 直连默认端口（mesh.v1）。 */
+export const DEFAULT_PEER_PORT = 8445
 
 export const TAGS = {
   hub: 'tag:starhive-hub',

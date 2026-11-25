@@ -63,6 +63,8 @@ export interface CreateBrokerOptions {
   chatSupported?: boolean
   /** 测试/嵌入式：注入引擎安装器。 */
   engines?: EngineManager
+  /** mesh.v1 分布式节点选项。 */
+  mesh?: BrokerClientOptions['mesh']
   random?: () => number
 }
 
@@ -174,6 +176,7 @@ export function createBroker(options: CreateBrokerOptions): Broker {
         ...(options.chat !== undefined ? { chat: options.chat } : {}),
         ...(options.chatSupported !== undefined ? { chatSupported: options.chatSupported } : {}),
         ...(options.engines !== undefined ? { engines: options.engines } : {}),
+        ...(options.mesh !== undefined ? { mesh: options.mesh } : {}),
         ...(options.random !== undefined ? { random: options.random } : {}),
       }
       client = new BrokerClient(clientOptions)
@@ -281,6 +284,52 @@ export type {
 export { brokerArtifactUrls, brokerUrl, enrollUrl, normalizeGatewayUrl } from './url.js'
 export type { BrokerArtifactUrls } from './url.js'
 export { getBrokerVersion } from './version.js'
+export {
+  LocalProjectsStore,
+  normalizeLocalProjectPath,
+} from './mesh/localProjects.js'
+export { LocalUsageStore } from './mesh/localUsage.js'
+export {
+  MeshCertManager,
+  createCertProofHeader,
+  extractDeviceIdFromCert,
+  generateLocalKeyAndCsr,
+  verifyAdminPassword,
+  verifySignedDirectory,
+} from './mesh/certManager.js'
+export type {
+  DeviceTlsMaterial,
+  EnsureCertContext,
+  MeshCertManagerOptions,
+} from './mesh/certManager.js'
+export { DeviceRuntime, PeerSession } from './mesh/peerSession.js'
+export type {
+  DeviceRuntimeDeps,
+  PeerSessionOptions,
+  PeerSessionSink,
+  WebConfigController,
+} from './mesh/peerSession.js'
+export { PeerServer } from './mesh/peerServer.js'
+export type { PeerListenResult, PeerServerOptions } from './mesh/peerServer.js'
+export { MtlsPeerPool } from './mesh/peerPool.js'
+export type { MtlsPeerPoolOptions, PeerPoolCallbacks } from './mesh/peerPool.js'
+export { MeshPeerRouter } from './mesh/peerRouter.js'
+export type { MeshPeerRouterOptions } from './mesh/peerRouter.js'
+export { MtlsAuthorityBridge } from './mesh/authorityBridge.js'
+export type { AuthorityBridgeOptions } from './mesh/authorityBridge.js'
+export { LocalWebService } from './mesh/localWeb.js'
+export type { LocalWebServiceOptions } from './mesh/localWeb.js'
+export {
+  LocalControlServer,
+  controlSocketPath,
+  sendControlCommand,
+} from './mesh/controlSocket.js'
+export type {
+  ControlAction,
+  ControlHandler,
+  ControlRequest,
+  ControlResponse,
+} from './mesh/controlSocket.js'
 export {
   EngineError,
   createEngineManager,
