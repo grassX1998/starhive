@@ -206,6 +206,7 @@ export function patchDeviceForUpdate(device: DeviceSummary, update: UpdateRecord
 }
 
 const MAX_EXEC_OUTPUT = 400
+const MAX_TOASTS = 4
 
 function appendOutput(run: ExecRun, line: ExecOutputLine): ExecRun {
   const output = [...run.output, line]
@@ -496,7 +497,15 @@ export function reducer(state: AppState, action: Action): AppState {
         actionLabel: action.actionLabel,
         action: action.action,
       }
-      return { ...state, toasts: [...state.toasts, toast], toastSeq: toast.id }
+      const deduped = state.toasts.filter(
+        item => !(item.message === toast.message && item.actionLabel === toast.actionLabel),
+      )
+      const next = [...deduped, toast]
+      return {
+        ...state,
+        toasts: next.length > MAX_TOASTS ? next.slice(next.length - MAX_TOASTS) : next,
+        toastSeq: toast.id,
+      }
     }
     case 'dismiss-toast':
       return { ...state, toasts: state.toasts.filter(toast => toast.id !== action.id) }

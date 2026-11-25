@@ -13,7 +13,6 @@ export interface StatusBarProps {
   deviceId: string | undefined
   projectPath: string | undefined
   devices: DeviceSummary[]
-  onTogglePanel: () => void
   onOpenUpdates: () => void
 }
 
@@ -56,10 +55,6 @@ export function StatusBar(props: StatusBarProps): ReactNode {
         </span>
       )}
       <span className="grow" />
-      <button type="button" className="sb" onClick={props.onTogglePanel} title="运行命令">
-        <Icon name="run" />
-        运行命令
-      </button>
       <button
         type="button"
         className="sb"

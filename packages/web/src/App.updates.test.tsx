@@ -1,8 +1,9 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
+import { initialAppState, reducer } from './state/appState'
 import { makeArtifact, makeDevice, makeUpdate } from './test/fixtures'
-import { createFakeApi, renderApp, subscribe, waitForMain } from './test/harness'
+import { createFakeApi, renderApp, resume, subscribe, waitForMain } from './test/harness'
 
 const UPDATE_DEVICE = makeDevice({
   deviceId: 'd-1',
@@ -268,5 +269,74 @@ describe('设备更新', () => {
       within(dialog).getByText(`设备端 ${version} · 3 个文件已就绪`),
     ).toBeInTheDocument()
     expect(within(dialog).getByText('三个文件齐全，可以上传')).toBeInTheDocument()
+  })
+
+  it('断线重连 resume 回填历史更新记录时，不重复弹出历史 toast，只提示新完成的更新', async () => {
+    const oldDeviceUpdate = makeUpdate({
+      updateId: 'u-old-1',
+      target: 'd-1',
+      from: '0.1.0',
+      to: '0.1.1',
+      status: 'succeeded',
+    })
+    const oldGatewayUpdate = makeUpdate({
+      updateId: 'u-old-2',
+      target: 'gateway',
+      from: '0.1.0',
+      to: '0.1.1',
+      status: 'succeeded',
+    })
+    const newGatewayUpdate = makeUpdate({
+      updateId: 'u-new-3',
+      target: 'gateway',
+      from: '0.1.1',
+      to: '0.1.2',
+      status: 'succeeded',
+    })
+    const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha' })
+    const api = createFakeApi({
+      devices: [device],
+      updates: [oldGatewayUpdate, oldDeviceUpdate],
+    })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    const first = await subscribe(sockets, [device])
+    await waitFor(() => expect(api.listUpdates).toHaveBeenCalledTimes(1))
+
+    // 断线后服务更新完成，resume 回填包含新旧三条记录。
+    api.getGatewayInfo.mockResolvedValueOnce({
+      version: '0.1.2',
+      protocol: 1,
+      startedAt: '2026-11-15T01:00:00.000Z',
+    })
+    act(() => first.close())
+    await resume(
+      sockets,
+      {
+        devices: [device],
+        updates: [newGatewayUpdate, oldGatewayUpdate, oldDeviceUpdate],
+        terminals: [],
+      },
+      2,
+    )
+
+    expect(await screen.findByText('starhive 已更新到 0.1.2')).toBeInTheDocument()
+    expect(screen.queryByText('starhive 已更新到 0.1.1')).not.toBeInTheDocument()
+    expect(screen.queryByText('alpha 已更新到 0.1.1')).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole('contentinfo', { name: '状态栏' })).getByRole('button', {
+          name: 'starhive 0.1.2 · 版本与更新',
+        }),
+      ).toBeInTheDocument(),
+    )
+  })
+
+  it('toast 队列去重且最多同时保留 4 条，避免右侧堆满提示', () => {
+    let next = initialAppState
+    for (const msg of ['提示 1', '提示 2', '提示 2', '提示 3', '提示 4', '提示 5']) {
+      next = reducer(next, { type: 'toast', message: msg })
+    }
+    expect(next.toasts.map(item => item.message)).toEqual(['提示 2', '提示 3', '提示 4', '提示 5'])
   })
 })

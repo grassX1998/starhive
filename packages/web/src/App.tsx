@@ -723,7 +723,6 @@ export function App(props: AppProps): ReactNode {
           deviceId={activeDeviceId}
           projectPath={ws.active?.type === 'project' ? activePath : looseSession?.cwd}
           devices={ws.devices}
-          onTogglePanel={togglePanel}
           onOpenUpdates={() => openSettings('updates')}
         />
       </div>
