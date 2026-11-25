@@ -16,6 +16,8 @@ export interface BrokerEventMap {
   execExit: [deviceId: string, body: BrokerEvtBody<'exec.exit'>]
   fsChanged: [deviceId: string, body: BrokerEvtBody<'fs.changed'>]
   chatEvent: [deviceId: string, body: BrokerEvtBody<'chat.event'>]
+  taskSetupProgress: [deviceId: string, body: BrokerEvtBody<'task.setupProgress'>]
+  taskRemoteStatus: [deviceId: string, body: BrokerEvtBody<'task.remoteStatus'>]
   terminalData: [deviceId: string, channel: number, payload: Uint8Array, gen: number]
   termClosed: [deviceId: string, channel: number, reason: TermClosedReason, gen: number]
   brokerDisconnected: [deviceId: string, gen: number]
@@ -36,6 +38,8 @@ type BrokerHubCallbackFields = Pick<
   | 'onExecExit'
   | 'onFsChanged'
   | 'onChatEvent'
+  | 'onTaskSetupProgress'
+  | 'onTaskRemoteStatus'
   | 'onTerminalData'
   | 'onTermClosed'
   | 'onBrokerDisconnected'
@@ -105,6 +109,8 @@ export class BrokerEventBus {
       onExecExit: (deviceId, body) => this.emit('execExit', deviceId, body),
       onFsChanged: (deviceId, body) => this.emit('fsChanged', deviceId, body),
       onChatEvent: (deviceId, body) => this.emit('chatEvent', deviceId, body),
+      onTaskSetupProgress: (deviceId, body) => this.emit('taskSetupProgress', deviceId, body),
+      onTaskRemoteStatus: (deviceId, body) => this.emit('taskRemoteStatus', deviceId, body),
       onTerminalData: (deviceId, channel, payload, gen) =>
         this.emit('terminalData', deviceId, channel, payload, gen),
       onTermClosed: (deviceId, channel, reason, gen) =>

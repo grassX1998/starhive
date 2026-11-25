@@ -70,6 +70,7 @@ export interface ProjectMenuParams {
   canWrite: boolean
   onOpenTerminal: () => void
   onCopyPath: () => void
+  onProjectSettings?: () => void
   onRemoveProject: () => void
 }
 
@@ -90,6 +91,16 @@ export function buildProjectMenu(params: ProjectMenuParams): MenuState {
         icon: 'copy',
         onSelect: params.onCopyPath,
       },
+      ...(params.onProjectSettings === undefined
+        ? []
+        : [
+            {
+              label: '项目设置',
+              icon: 'gear' as const,
+              disabled: !params.online,
+              onSelect: params.onProjectSettings,
+            },
+          ]),
       { separator: true },
       {
         label: PROJECT_UI.removeProject,

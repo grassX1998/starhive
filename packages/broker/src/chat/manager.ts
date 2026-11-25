@@ -30,6 +30,7 @@ import {
 } from './log.js'
 import { createChatOpDispatcher } from './managerParts/ops.js'
 import { createChatRuntime, createChatsChangedNotifier } from './managerParts/replay.js'
+import { checkRunningChatInCheckout, syncWorktreeBranchMeta } from './managerParts/tasks.js'
 import type {
   CachedListSummary,
   ChatManager,
@@ -62,6 +63,9 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   const opTimeoutMs = options.hostOpTimeoutMs ?? 15_000
   const systemEnginesAllowed = options.systemEnginesAllowed ?? (() => false)
   const lazyEventsAllowed = options.lazyEventsAllowed ?? (() => true)
+  const tasksAllowed = options.tasksAllowed ?? (() => true)
+  const setupScriptTimeoutMs = options.setupScriptTimeoutMs ?? 120_000
+  const env = options.env ?? process.env
   const brokerVersion = options.brokerVersion
   const runtimes = new Map<string, ChatRuntime>()
   /** V9：同 cwd 的兄弟对话做文件类破坏性操作（rewindFiles / fork+files / revert）时按 cwd 互斥。 */
@@ -833,8 +837,15 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     now,
     sink: options.sink,
     launcher: options.launcher,
+    ...(options.git !== undefined ? { git: options.git } : {}),
+    ...(options.tmux !== undefined ? { tmux: options.tmux } : {}),
+    env,
+    setupScriptTimeoutMs,
     systemEnginesAllowed,
     lazyEventsAllowed,
+    tasksAllowed,
+    ...(options.checkRemoteMerged !== undefined ? { checkRemoteMerged: options.checkRemoteMerged } : {}),
+    ...(options.getProjectTaskDefaults !== undefined ? { getProjectTaskDefaults: options.getProjectTaskDefaults } : {}),
     notifyChatsChanged,
     runtimes,
     listSummaryCache,
@@ -962,7 +973,18 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     }
   }
 
-  return { start, stop, dispatch, onAgentConfigApplied }
+  const hasRunningChatInCheckout = (checkoutRoot: string): Promise<boolean> =>
+    checkRunningChatInCheckout({ root, checkoutRoot, knownTurnStates })
+
+  const syncWorktreeBranch = (worktreePath: string, branch: string | null): Promise<void> =>
+    syncWorktreeBranchMeta({ root, worktreePath, branch, now, listSummaryCache, notifyChatsChanged: () => notifyChatsChanged() })
+
+  function invalidateChatSummary(chatId: string): void {
+    listSummaryCache.delete(chatId)
+    notifyChatsChanged()
+  }
+
+  return { start, stop, dispatch, onAgentConfigApplied, hasRunningChatInCheckout, syncWorktreeBranch, invalidateChatSummary }
 }
 
 export { agentHostSessionName }

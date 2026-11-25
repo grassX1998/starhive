@@ -4,12 +4,23 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import {
   GIT_COMMIT_EMPTY_TEXT,
   GIT_COMMIT_NO_STAGED_TEXT,
+  SCM_REMOTE_BAR_UI,
   SCM_UI,
+  TASK_UI,
   gitChangeMark,
   gitErrorText,
 } from '../../copy'
 import { Icon } from '../../icons'
-import type { GitBranch, GitChange, GitStatusResult, UiConnection } from '../../conn/UiConnection'
+import type {
+  GitBranch,
+  GitChange,
+  GitDiffBranchResult,
+  GitStatusResult,
+  TaskPrInfo,
+  TaskRemoteStatus,
+  UiConnection,
+} from '../../conn/UiConnection'
+import { CreatePrDialog } from './CreatePrDialog'
 
 export interface ScmViewProps {
   connection: UiConnection | null
@@ -19,9 +30,17 @@ export interface ScmViewProps {
   canWrite: boolean
   /** 保存文件、切换分支等动作后递增，触发状态刷新。 */
   refreshToken: number
+  /** Task Worktree 基线分支；传入后解锁「工作区改动 | 分支总改动 vs base」。 */
+  baseBranch?: string
+  /** 当前活跃对话（用于关联 PR/MR）。 */
+  chatId?: string
+  chatTitle?: string
+  remoteStatus?: TaskRemoteStatus
+  onOpenProjectSettings?: () => void
+  onToast?: (message: string) => void
   /** 当前正在编辑器中查看的差异文件（用于左侧列表高亮当前项）。 */
-  activeDiff?: { path: string; ref: 'HEAD' | 'INDEX' } | null
-  onOpenDiff: (path: string, ref: 'HEAD' | 'INDEX') => void
+  activeDiff?: { path: string; ref: 'HEAD' | 'INDEX' | 'MERGE_BASE'; baseRef?: string } | null
+  onOpenDiff: (path: string, ref: 'HEAD' | 'INDEX' | 'MERGE_BASE', baseRef?: string) => void
   onChangeCount?: (count: number) => void
   onStatus?: (changes: GitChange[]) => void
 }
@@ -73,6 +92,14 @@ function errorText(error: unknown): string {
   return SCM_UI.failed
 }
 
+function remoteErrorText(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    const msg = String((error as { message: unknown }).message).trim()
+    if (msg.length > 0) return msg
+  }
+  return errorText(error)
+}
+
 function StatusLetter({ kind }: { kind: GitChange['kind'] }): ReactNode {
   const mark = gitChangeMark(kind)
   if (mark === undefined) return null
@@ -89,6 +116,48 @@ export function ScmView(props: ScmViewProps): ReactNode {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [discarding, setDiscarding] = useState<string | null>(null)
+  const [scopeMode, setScopeMode] = useState<'workspace' | 'branch'>('workspace')
+  const [branchDiff, setBranchDiff] = useState<GitDiffBranchResult | null>(null)
+  const [branchDiffLoading, setBranchDiffLoading] = useState(false)
+  const [remoteBusy, setRemoteBusy] = useState<'fetch' | 'push' | null>(null)
+  const [prDialogOpen, setPrDialogOpen] = useState(false)
+  const [createdPr, setCreatedPr] = useState<TaskPrInfo | undefined>(undefined)
+
+  useEffect(() => {
+    setCreatedPr(undefined)
+    setPrDialogOpen(false)
+  }, [props.chatId, props.rootPath])
+
+  useEffect(() => {
+    if (props.baseBranch === undefined) {
+      setScopeMode('workspace')
+      setBranchDiff(null)
+    }
+  }, [props.baseBranch])
+
+  const loadBranchDiff = useCallback(async (): Promise<void> => {
+    if (
+      props.connection === null ||
+      !props.connectionOpen ||
+      props.baseBranch === undefined
+    ) {
+      return
+    }
+    setBranchDiffLoading(true)
+    try {
+      const next = await props.connection.gitDiffBranch(
+        props.deviceId,
+        props.rootPath,
+        props.baseBranch,
+      )
+      setBranchDiff(next)
+      setError(null)
+    } catch (failure) {
+      setError(errorText(failure))
+    } finally {
+      setBranchDiffLoading(false)
+    }
+  }, [props.baseBranch, props.connection, props.connectionOpen, props.deviceId, props.rootPath])
 
   const load = useCallback(async (): Promise<void> => {
     if (props.connection === null || !props.connectionOpen) return
@@ -101,13 +170,19 @@ export function ScmView(props: ScmViewProps): ReactNode {
     } catch (failure) {
       setError(errorText(failure))
     }
+    if (scopeMode === 'branch' && props.baseBranch !== undefined) {
+      await loadBranchDiff()
+    }
   }, [
+    loadBranchDiff,
+    props.baseBranch,
     props.connection,
     props.connectionOpen,
     props.deviceId,
     props.rootPath,
     props.onChangeCount,
     props.onStatus,
+    scopeMode,
   ])
 
   useEffect(() => {
@@ -197,6 +272,44 @@ export function ScmView(props: ScmViewProps): ReactNode {
   const filtered = branches.filter(branch =>
     branch.name.toLowerCase().includes(branchQuery.trim().toLowerCase()),
   )
+  const effectivePr = createdPr ?? props.remoteStatus?.pr
+  const hasScmClient = props.connection?.scm !== undefined
+  const showRemoteBar =
+    hasScmClient || props.chatId !== undefined || props.onOpenProjectSettings !== undefined
+
+  const handleFetch = async (): Promise<void> => {
+    const scm = props.connection?.scm
+    if (scm === undefined || !props.connectionOpen) return
+    setRemoteBusy('fetch')
+    setError(null)
+    setNotice(null)
+    try {
+      await scm.gitFetch(props.deviceId, props.rootPath)
+      setNotice(SCM_REMOTE_BAR_UI.fetchedNotice)
+      await load()
+    } catch (failure) {
+      setError(remoteErrorText(failure))
+    } finally {
+      setRemoteBusy(null)
+    }
+  }
+
+  const handlePush = async (): Promise<void> => {
+    const scm = props.connection?.scm
+    if (scm === undefined || !props.connectionOpen) return
+    setRemoteBusy('push')
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await scm.gitPush(props.deviceId, props.rootPath, { setUpstream: true })
+      setNotice(SCM_REMOTE_BAR_UI.pushedNotice(res.remote, res.branch))
+      await load()
+    } catch (failure) {
+      setError(remoteErrorText(failure))
+    } finally {
+      setRemoteBusy(null)
+    }
+  }
 
   const renderRow = (change: GitChange, group: 'staged' | 'unstaged'): ReactNode => {
     const mark = gitChangeMark(change.kind)
@@ -311,6 +424,28 @@ export function ScmView(props: ScmViewProps): ReactNode {
 
   return (
     <div className="scm" aria-label={SCM_UI.label}>
+      {props.baseBranch === undefined ? null : (
+        <div className="scm-seg" role="tablist" aria-label="改动对比范围">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={scopeMode === 'workspace'}
+            className={scopeMode === 'workspace' ? 'on' : ''}
+            onClick={() => setScopeMode('workspace')}
+          >
+            {TASK_UI.scmScopeWorkspace}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={scopeMode === 'branch'}
+            className={scopeMode === 'branch' ? 'on' : ''}
+            onClick={() => setScopeMode('branch')}
+          >
+            {TASK_UI.scmScopeBranch(props.baseBranch)}
+          </button>
+        </div>
+      )}
       <div className="scm-branch">
         <div className="scm-head">
           <button
@@ -369,66 +504,210 @@ export function ScmView(props: ScmViewProps): ReactNode {
           </div>
         ) : null}
       </div>
+      {showRemoteBar ? (
+        <div className="scm-remote-bar" aria-label="远端仓库操作">
+          {hasScmClient ? (
+            <>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={!mayWrite || remoteBusy !== null}
+                onClick={() => void handleFetch()}
+              >
+                <Icon name="refresh" />
+                <span>
+                  {remoteBusy === 'fetch' ? SCM_REMOTE_BAR_UI.fetchingBtn : SCM_REMOTE_BAR_UI.fetchBtn}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={!mayWrite || remoteBusy !== null}
+                onClick={() => void handlePush()}
+              >
+                <Icon name="upload" />
+                <span>
+                  {remoteBusy === 'push' ? SCM_REMOTE_BAR_UI.pushingBtn : SCM_REMOTE_BAR_UI.pushBtn}
+                </span>
+              </button>
+            </>
+          ) : null}
+          {effectivePr !== undefined ? (
+            <a
+              className="btn sm scm-pr-pill"
+              href={effectivePr.url}
+              target="_blank"
+              rel="noreferrer"
+              title={effectivePr.title}
+            >
+              <Icon name="pr" />
+              <span>{SCM_REMOTE_BAR_UI.openPrLabel(effectivePr.number)}</span>
+              <Icon name="external" />
+            </a>
+          ) : props.chatId !== undefined && hasScmClient ? (
+            <button
+              type="button"
+              className="btn sm"
+              disabled={!mayWrite || remoteBusy !== null}
+              onClick={() => setPrDialogOpen(true)}
+            >
+              <Icon name="pr" />
+              <span>{SCM_REMOTE_BAR_UI.createPrBtn}</span>
+            </button>
+          ) : null}
+          {props.onOpenProjectSettings === undefined ? null : (
+            <button
+              type="button"
+              className="ib"
+              title={SCM_REMOTE_BAR_UI.projectSettingsTitle}
+              aria-label={SCM_REMOTE_BAR_UI.projectSettingsTitle}
+              onClick={props.onOpenProjectSettings}
+            >
+              <Icon name="gear" />
+            </button>
+          )}
+        </div>
+      ) : null}
 
-      <div className="scm-commit">
-        <textarea
-          className="input"
-          aria-label={SCM_UI.commitMessage}
-          placeholder={SCM_UI.commitPlaceholder}
-          rows={3}
-          value={message}
-          onChange={event => setMessage(event.target.value)}
+      {scopeMode === 'branch' && props.baseBranch !== undefined ? (
+        <div className="scm-branch-view">
+          {error === null ? null : (
+            <div className="note err" role="alert">
+              <Icon name="alert" />
+              <div>{error}</div>
+            </div>
+          )}
+          <div className="scm-branch-sum">
+            <span className="grow">
+              {branchDiffLoading
+                ? '正在计算分支总差异…'
+                : branchDiff === null
+                  ? TASK_UI.scmBranchClean
+                  : branchDiff.aheadCommits.length > 0
+                    ? TASK_UI.scmBranchAheadCommits(branchDiff.aheadCommits.length)
+                    : TASK_UI.scmBranchClean}
+            </span>
+          </div>
+          <div className="scm-group">
+            {branchDiff === null || branchDiff.files.length === 0 ? (
+              branchDiffLoading ? null : (
+                <p className="muted small scm-empty">{TASK_UI.scmBranchClean}</p>
+              )
+            ) : (
+              branchDiff.files.map(file => {
+                const fileActive =
+                  props.activeDiff?.ref === 'MERGE_BASE' &&
+                  props.activeDiff.path === file.path &&
+                  (props.activeDiff.baseRef === undefined ||
+                    props.activeDiff.baseRef === props.baseBranch)
+                const letter =
+                  file.status === 'added'
+                    ? 'A'
+                    : file.status === 'deleted'
+                      ? 'D'
+                      : file.status === 'renamed'
+                        ? 'R'
+                        : 'M'
+                return (
+                  <div key={file.path} className={`scm-row${fileActive ? ' on' : ''}`}>
+                    <button
+                      type="button"
+                      className="scm-open"
+                      title={file.path}
+                      onClick={() => props.onOpenDiff(file.path, 'MERGE_BASE', props.baseBranch)}
+                    >
+                      <span className="scm-file grow">{file.path}</span>
+                      <span className="scm-branch-stats">
+                        {file.additions > 0 ? (
+                          <span className="scm-stat-add">+{file.additions}</span>
+                        ) : null}
+                        {file.deletions > 0 ? (
+                          <span className="scm-stat-del">-{file.deletions}</span>
+                        ) : null}
+                      </span>
+                      <span className={`git-mark ${file.status}`}>{letter}</span>
+                    </button>
+                  </div>
+                )
+              })
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="scm-commit">
+            <textarea
+              className="input"
+              aria-label={SCM_UI.commitMessage}
+              placeholder={SCM_UI.commitPlaceholder}
+              rows={3}
+              value={message}
+              onChange={event => setMessage(event.target.value)}
+            />
+            <button
+              type="button"
+              className="btn pri"
+              disabled={!mayWrite}
+              onClick={() => void commit()}
+            >
+              <Icon name="save" />
+              {SCM_UI.commit(stagedCount)}
+            </button>
+            {stagedCount === 0 && unstaged.length > 0 ? (
+              <button
+                type="button"
+                className="btn sm"
+                disabled={!mayWrite}
+                onClick={() => void stage(unstaged.map(change => change.path))}
+              >
+                {SCM_UI.stageAll}
+              </button>
+            ) : null}
+          </div>
+
+          {error === null ? null : (
+            <div className="note err" role="alert">
+              <Icon name="alert" />
+              <div>{error}</div>
+            </div>
+          )}
+          {notice === null ? null : (
+            <div className="note info" role="status">
+              <Icon name="check" />
+              <div>{notice}</div>
+            </div>
+          )}
+
+          <div className="scm-group">
+            <div className="scm-group-title">{SCM_UI.stagedTitle(stagedCount)}</div>
+            {staged.length === 0 ? (
+              <p className="muted small scm-empty">{SCM_UI.noStaged}</p>
+            ) : (
+              staged.map(change => renderRow(change, 'staged'))
+            )}
+          </div>
+          <div className="scm-group">
+            <div className="scm-group-title">{SCM_UI.changesTitle(unstaged.length)}</div>
+            {unstaged.length === 0 ? (
+              <p className="muted small scm-empty">{SCM_UI.noChanges}</p>
+            ) : (
+              unstaged.map(change => renderRow(change, 'unstaged'))
+            )}
+          </div>
+        </>
+      )}
+      {prDialogOpen && props.chatId !== undefined ? (
+        <CreatePrDialog
+          uiConnection={props.connection}
+          deviceId={props.deviceId}
+          chatId={props.chatId}
+          defaultTitle={props.chatTitle ?? status?.branch ?? ''}
+          {...(props.baseBranch !== undefined ? { defaultBaseBranch: props.baseBranch } : {})}
+          onClose={() => setPrDialogOpen(false)}
+          onCreated={res => setCreatedPr(res.pr)}
+          {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
         />
-        <button
-          type="button"
-          className="btn pri"
-          disabled={!mayWrite}
-          onClick={() => void commit()}
-        >
-          <Icon name="save" />
-          {SCM_UI.commit(stagedCount)}
-        </button>
-        {stagedCount === 0 && unstaged.length > 0 ? (
-          <button
-            type="button"
-            className="btn sm"
-            disabled={!mayWrite}
-            onClick={() => void stage(unstaged.map(change => change.path))}
-          >
-            {SCM_UI.stageAll}
-          </button>
-        ) : null}
-      </div>
-
-      {error === null ? null : (
-        <div className="note err" role="alert">
-          <Icon name="alert" />
-          <div>{error}</div>
-        </div>
-      )}
-      {notice === null ? null : (
-        <div className="note info" role="status">
-          <Icon name="check" />
-          <div>{notice}</div>
-        </div>
-      )}
-
-      <div className="scm-group">
-        <div className="scm-group-title">{SCM_UI.stagedTitle(stagedCount)}</div>
-        {staged.length === 0 ? (
-          <p className="muted small scm-empty">{SCM_UI.noStaged}</p>
-        ) : (
-          staged.map(change => renderRow(change, 'staged'))
-        )}
-      </div>
-      <div className="scm-group">
-        <div className="scm-group-title">{SCM_UI.changesTitle(unstaged.length)}</div>
-        {unstaged.length === 0 ? (
-          <p className="muted small scm-empty">{SCM_UI.noChanges}</p>
-        ) : (
-          unstaged.map(change => renderRow(change, 'unstaged'))
-        )}
-      </div>
+      ) : null}
     </div>
   )
 }

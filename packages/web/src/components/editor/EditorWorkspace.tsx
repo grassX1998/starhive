@@ -11,7 +11,7 @@ import {
 } from 'react'
 
 import { APP_UI, DEVICE_NEEDS_UPDATE_TEXT, EDITOR_PANE_UI } from '../../copy'
-import type { UiConnection } from '../../conn/UiConnection'
+import type { TaskRemoteStatus, UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
 import { isMac } from '../../hooks/useHotkeys'
 import type { EditorTab } from '../../state/appState'
@@ -40,7 +40,7 @@ export interface EditorWorkspaceHandle {
   /** 打开任意设备文件（含工作区外的 Markdown 预览 / 图片预览）。 */
   openFile: (path: string, options?: OpenFileOptions) => void
   /** 打开某文件的 Diff 子标签（对话 Diff 卡「在编辑器打开」）。 */
-  openDiff: (path: string, ref: 'HEAD' | 'INDEX') => void
+  openDiff: (path: string, ref: 'HEAD' | 'INDEX' | 'MERGE_BASE', baseRef?: string) => void
   /** 在右侧展示区打开只读子会话查看视图（不复用左侧主对话列）。 */
   openChildSession: (options: OpenChildSessionOptions) => void
   /** 当前文件/选区的引用，含未保存内容。 */
@@ -64,6 +64,12 @@ export interface EditorWorkspaceProps {
   onToggleTree?: () => void
   /** 当前活跃对话的实时 Agent 运行态（驱动 Activity Bar 角标与 Agent 状态面板）。 */
   agentRuntime?: AgentRuntimeSnapshot | null
+  /** Task Worktree 基线分支；传入后 SCM 面板解锁「分支总改动 vs base」。 */
+  baseBranch?: string
+  chatId?: string
+  chatTitle?: string
+  remoteStatus?: TaskRemoteStatus
+  onOpenProjectSettings?: () => void
   onOpenChildSession?: (childRef: string, title: string) => void
   onFocusTool?: (toolId: string) => void
   /** 首次挂载时恢复的打开文件现场。 */
@@ -100,8 +106,8 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
         openFile: (path, options) => {
           void files.openFile(path, options)
         },
-        openDiff: (path, diffRef) => {
-          void files.openDiff(path, diffRef)
+        openDiff: (path, diffRef, baseRef) => {
+          void files.openDiff(path, diffRef, baseRef)
         },
         openChildSession: options => {
           files.openChildSession(options)
@@ -225,7 +231,9 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
       }
     }
 
-    const activeScmDiff = useMemo<{ path: string; ref: 'HEAD' | 'INDEX' } | null>(() => {
+    const activeScmDiff = useMemo<
+      { path: string; ref: 'HEAD' | 'INDEX' | 'MERGE_BASE'; baseRef?: string } | null
+    >(() => {
       const doc = files.activeDoc
       if (doc === undefined || doc.kind !== 'diff') return null
       const prefix = tab.rootPath.endsWith('/') ? tab.rootPath : `${tab.rootPath}/`
@@ -233,6 +241,14 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
       const relative = doc.path.slice(prefix.length)
       if (doc.id.startsWith('diff:HEAD:')) return { path: relative, ref: 'HEAD' }
       if (doc.id.startsWith('diff:INDEX:')) return { path: relative, ref: 'INDEX' }
+      if (doc.id.startsWith('diff:MERGE_BASE:')) {
+        const rest = doc.id.slice('diff:MERGE_BASE:'.length)
+        const suffix = `:${doc.path}`
+        const baseRef = rest.endsWith(suffix) ? rest.slice(0, rest.length - suffix.length) : ''
+        return baseRef.length > 0
+          ? { path: relative, ref: 'MERGE_BASE', baseRef }
+          : { path: relative, ref: 'MERGE_BASE' }
+      }
       return null
     }, [files.activeDoc, tab.rootPath])
 
@@ -333,8 +349,16 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                       rootPath={tab.rootPath}
                       canWrite={canWrite}
                       refreshToken={files.gitToken}
+                      {...(props.baseBranch === undefined ? {} : { baseBranch: props.baseBranch })}
+                      {...(props.chatId === undefined ? {} : { chatId: props.chatId })}
+                      {...(props.chatTitle === undefined ? {} : { chatTitle: props.chatTitle })}
+                      {...(props.remoteStatus === undefined ? {} : { remoteStatus: props.remoteStatus })}
+                      {...(props.onOpenProjectSettings === undefined
+                        ? {}
+                        : { onOpenProjectSettings: props.onOpenProjectSettings })}
+                      onToast={onToast}
                       activeDiff={activeScmDiff}
-                      onOpenDiff={(path, ref) => void files.openDiff(path, ref)}
+                      onOpenDiff={(path, ref, baseRef) => void files.openDiff(path, ref, baseRef)}
                       onChangeCount={files.setGitCount}
                       onStatus={files.onGitStatus}
                     />

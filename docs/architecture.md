@@ -276,6 +276,16 @@ broker（每台设备）──WS──▶ gateway
   - OpenCode（对齐 v2.2.1 官方 Web）：`/` 命令、`@` 提及、`!` 显式 shell（按字节 cursor 流式输出）、模型 variant、运行中切 primary agent（下一轮生效）、inbox 排队 / 插话（steer）与排队项行内替换（先 DELETE 再补发防双送达）、原生 form 问题卡（按 `ownerRef` 路由）、用户消息分叉（共享 `<chatDir(familyRoot)>/opencode/` 家族存储并回填原输入）、暂存回退（`revert/stage`、横幅恢复 `clear`、下次发送带 `revertVersion` 定稿，非 git 目录提示仅回退对话）、子代理卡片只读下钻查看子会话历史、会话导出（Markdown / JSON）与轮次/整会话改动对比、SSE 断线重连权威快照对账。
 - **历史面板与可选模型目录**：对话切换菜单支持搜索、进行中/已归档分组、未读圆点、行内重命名与归档（须先结束对话）；可选模型目录只在全局维护（`agentConfig.v2`），设备范围只覆盖默认模型。
 
+### 6.3 并行 Task、Worktree 隔离与远端 SCM/CI（2026-11-25 批准，`tasks.v1` + `scm.v1` 定稿）
+
+审批记录：2026-11-25 用户批准并行 Task 与 Git Worktree 方案及交互原型（`docs/design/task-worktree/`）；全部三期实现与 Playwright 真机截图验收完成后，原型与设计目录已按 page-design-flow 删除，定稿协议细节见 `packages/protocol/README.md` §`tasks.v1 与 scm.v1`。
+
+- **Session 与 Task 分层建模**：同一项目下区分 `session`（共享主项目根目录）与 `task`（`kind: 'task'`，独占一个关联 Git worktree 与独立分支，工作目录、`fs.*`、SCM/`git.*`、底部 `ShellPanel` 均严格以 `effectiveRoot` 隔离；侧栏分 `TASKS · WORKTREE` 与 `SESSIONS · 主目录` 展示，Task 行附带 PR `#N`、CI 状态与「可回收」徽标）。
+- **Draft 延迟创建与 5 阶段流水线**：新建 Task 先进入纯本地 Draft 表单（选择工作目录同步/新 Worktree、基线分支、分支名、引擎、模型与模式），用户确认并发送首条消息时才执行 `task.create`（按基线分支切换并 `worktree.add` → 复制 `.worktreeinclude` 与项目 `worktreeInclude` 并过滤符号链接与敏感路径 → 可选执行 `setupCommand` 并将进度与尾部日志实时经 `task.setupProgress` 推送给前端 `WorktreeSetupCard` → 启动 `chat` 与首轮发送）；支持 `task.cancelSetup` 中断并回滚清理。
+- **合并门禁与安全回收**：归档 Task（`task.archive`）同时校验本地 `git merge-base --is-ancestor` 与远端 `remoteStatus.mergedIntoBase` / `pr.state === 'merged'`（兼容 GitHub/GitLab Squash Merge 与 Rebase Merge）；未合并且未干净时拒绝回收并返回 `TASK_NOT_MERGED`，前端经 `TaskArchiveDialog` 展示未合并/未提交清单，需二次输入目标分支名强制废弃（`force: true`，`archiveReason: 'abandoned'`）；同时检测共享同一工作区的 fork/分支避免误删他人现场。
+- **Broker 侧远端凭据与 SCM 能力**：GitHub 与自托管 GitLab Personal Access Token 仅保存在各设备 Broker 的 `<root>/state/scm-secrets.json`（文件权限 `0600`），Gateway 与 Web 绝不落盘或回显明文令牌，并全链路脱敏（`redactSecrets`）及在 `/ws/ui` 透传层统一遮蔽；`git.fetch` / `git.push` 通过临时一次性 `GIT_ASKPASS` 脚本注入认证并遵循账号代理策略（`auto` / `direct` / `proxy`），显式拒绝向 `main`/`master` 等保护分支强推；支持 `scm.account.*`（含多在线设备同步配置）、`scm.project.*` 与 `scm.prCreate`。
+- **分支 CI 自动监控与修复闭环**：Broker 侧 `TaskMonitor` 对开启 `ciMonitorEnabled` 的活跃 Task 实施自适应轮询（存在进行中 Check 或刚刚触发 Push/CreatePR 时 `20s`，有打开 PR/MR 时 `60s`，其余无 PR 场景 `5min`，并发上限 `3`，支持 HTTP ETag `If-None-Match` 304 缓存复用与 403/429 `rateLimitedUntil` 限流退避），状态变化经 `task.remoteStatus` 推送至前端，并在 `TaskContextBar`、`TaskChecksPopover` 与 `ScmView` 实时联动；点击「让 Agent 修复 CI」可通过 `task.failedCheckLog` 拉取脱敏并截取尾部的失败日志上下文，一键回填到当前 Task 对话输入区。
+
 ## 7. 部署：TLS、ZeroTier 开放、设备安装与 systemd（第二期）
 
 用户裁定（2026-11-15）：加 TLS 并对 ZeroTier 内网开放；在 gpu-node 上安装新 broker 接入；gateway 与 broker 用 systemd user unit 托管；旧资产已全部删除。

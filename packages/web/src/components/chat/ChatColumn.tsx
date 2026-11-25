@@ -17,9 +17,9 @@ import {
 } from 'react'
 
 import type { ConnectionEvent, UiConnection } from '../../conn/UiConnection'
-import { CHAT_COLUMN_UI, CHAT_UI, KIND_LABEL, deviceCapAvailable } from '../../copy'
+import { CHAT_COLUMN_UI, CHAT_UI, KIND_LABEL, TASK_UI, deviceCapAvailable } from '../../copy'
 import { Icon } from '../../icons'
-import { projectForCwd } from '../../state/projects'
+import { chatOwnerProject } from '../../state/projects'
 import { keyForProject, type WorkspacePatch } from '../../state/workspaceState'
 import type { CatalogSheetKind } from './CatalogSheet'
 import {
@@ -30,6 +30,8 @@ import {
 import type { AgentRuntimeSnapshot } from '../editor/AgentInspectorPanel'
 import { ChatSession, type ChatSessionHandle } from './ChatSession'
 import { SessionStatusIcon } from './SessionStatusIcon'
+import { TaskContextBar } from './TaskContextBar'
+import { TaskDraftView } from './TaskDraftView'
 import {
   engineState,
   modesForEngine,
@@ -92,6 +94,12 @@ export interface ChatColumnProps {
   listMentionFiles?: () => readonly string[]
   /** 上报当前活跃对话的 Agent 运行态，驱动右侧 Agent 状态面板与侧栏子任务态。 */
   onAgentRuntime?: (snapshot: AgentRuntimeSnapshot | null) => void
+  /** 外部请求进入 Draft 新建态（例如侧栏「+ 新建 Task」）。 */
+  draftRequest?: { seq: number } | null
+  onDraftDismiss?: () => void
+  onArchiveChat?: (chat: ChatSummary) => void
+  onActiveChatChange?: (chat: ChatSummary | undefined) => void
+  onChatListChanged?: (deviceId: string) => void
 }
 
 /**
@@ -110,6 +118,9 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     const [creating, setCreating] = useState<ChatEngine | null>(null)
     const [sheet, setSheet] = useState<CatalogSheetKind | null>(null)
     const [prefill, setPrefill] = useState<{ seq: number; text: string } | null>(null)
+    const [draftOpen, setDraftOpen] = useState(false)
+    const lastDraftSeq = useRef(0)
+    const prevActiveChatId = useRef<string | null>(props.activeChatId)
     const prefillSeq = useRef(0)
     const listGen = useRef(0)
     const pendingActive = useRef<string | null>(null)
@@ -131,7 +142,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
 
     const belongsToProject = useCallback(
       (chat: ChatSummary): boolean => {
-        const owner = projectForCwd(props.projects, props.deviceId, chat.cwd, props.device?.home)
+        const owner = chatOwnerProject(props.projects, props.deviceId, chat, props.device?.home)
         if (owner === undefined) return false
         return keyForProject(owner) === keyForProject({ deviceId: props.deviceId, path: props.projectPath })
       },
@@ -181,6 +192,13 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         if (event.type === 'chats-changed' && event.deviceId === props.deviceId) {
           void refreshList()
         }
+        if (event.type === 'task-remote-status' && event.deviceId === props.deviceId) {
+          setChats(current =>
+            current.map(item =>
+              item.chatId === event.chatId ? { ...item, remoteStatus: event.status } : item,
+            ),
+          )
+        }
         if (event.type === 'device' && event.device.deviceId === props.deviceId) {
           const prev = prevDeviceStatusRef.current
           prevDeviceStatusRef.current = event.device.status
@@ -209,10 +227,29 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     }, [activeChats, chats, props.activeChatId, props.knownChats])
 
     useEffect(() => {
+      const seq = props.draftRequest?.seq ?? 0
+      if (seq > 0 && seq !== lastDraftSeq.current) {
+        lastDraftSeq.current = seq
+        setDraftOpen(true)
+      } else if (props.draftRequest === null && lastDraftSeq.current !== 0) {
+        lastDraftSeq.current = 0
+        setDraftOpen(false)
+      }
+    }, [props.draftRequest])
+
+    useEffect(() => {
+      if (prevActiveChatId.current !== props.activeChatId) {
+        prevActiveChatId.current = props.activeChatId
+        setDraftOpen(false)
+      }
+    }, [props.activeChatId])
+
+    useEffect(() => {
       if (active !== undefined) {
         writeChatSeenSeq(active.chatId, active.lastSeq)
       }
-    }, [active])
+      props.onActiveChatChange?.(active)
+    }, [active, props.onActiveChatChange])
 
     useEffect(() => {
       if (!loaded) return
@@ -237,10 +274,10 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         pendingActive.current = null
         syncActiveRef.current = null
       }
-      if (props.activeChatId === null && activeChats.length > 0) {
+      if (!draftOpen && props.activeChatId === null && activeChats.length > 0) {
         onPatchRef.current({ activeChatId: activeChats[0]?.chatId ?? null })
       }
-    }, [loaded, chats, activeChats, listVersion, props.activeChatId, refreshList])
+    }, [loaded, chats, activeChats, listVersion, props.activeChatId, refreshList, draftOpen])
 
     const addAttachment = useCallback(
       (attachment: ChatAttachment) => {
@@ -341,10 +378,55 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           onDeviceUpdate={props.onDeviceUpdate}
         />
       )
+    } else if (draftOpen && ready) {
+      body = (
+        <TaskDraftView
+          connection={props.connection}
+          connectionOpen={props.connectionOpen}
+          deviceId={props.deviceId}
+          projectPath={props.projectPath}
+          device={props.device}
+          onDismiss={() => {
+            setDraftOpen(false)
+            props.onDraftDismiss?.()
+          }}
+          onCreated={chatId => {
+            setDraftOpen(false)
+            props.onDraftDismiss?.()
+            pendingActive.current = chatId
+            props.onPatch({ activeChatId: chatId })
+            void refreshList()
+            props.onChatListChanged?.(props.deviceId)
+          }}
+          onNotice={props.onNotice}
+        />
+      )
     } else if (active !== undefined) {
       const activeState = engineState(props.device, active.engine)
       body = (
         <>
+          {active.kind === 'task' && active.worktree !== undefined ? (
+            <TaskContextBar
+              connection={props.connection}
+              connectionOpen={props.connectionOpen}
+              deviceOnline={online}
+              deviceId={props.deviceId}
+              chat={active}
+              onRequestArchive={chat => props.onArchiveChat?.(chat)}
+              onFixCi={prompt => {
+                prefillSeq.current += 1
+                setPrefill({ seq: prefillSeq.current, text: prompt })
+              }}
+              onRemoteUpdated={status =>
+                setChats(current =>
+                  current.map(item =>
+                    item.chatId === active.chatId ? { ...item, remoteStatus: status } : item,
+                  ),
+                )
+              }
+              onNotice={props.onNotice}
+            />
+          ) : null}
           {activeState === 'ready' ? null : (
             <div className="cbreak warn" role="status">
               <Icon name="warn" />
@@ -425,16 +507,21 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           loaded={loaded}
           creating={creating}
           onCreateChat={createChat}
+          {...(deviceCapAvailable(props.device, 'git')
+            ? { onStartTaskDraft: () => setDraftOpen(true) }
+            : {})}
           onOpenEngineSettings={props.onOpenEngineSettings}
         />
       )
     }
 
-    const current = active
+    const current = draftOpen && ready ? undefined : active
     const currentTitle =
-      current === undefined
-        ? CHAT_COLUMN_UI.title
-        : titles[current.chatId] ?? current.title ?? KIND_LABEL[current.engine]
+      draftOpen && ready
+        ? TASK_UI.draftBadge
+        : current === undefined
+          ? CHAT_COLUMN_UI.title
+          : titles[current.chatId] ?? current.title ?? KIND_LABEL[current.engine]
     const showHeader = !props.sidebarVisible
 
     return (

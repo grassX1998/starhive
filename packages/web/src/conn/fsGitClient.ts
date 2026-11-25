@@ -1,4 +1,4 @@
-import { FS_CHUNK_BYTES, MAX_EDITABLE_FILE_BYTES, type UiResBody } from '@starhive/protocol'
+import { FS_CHUNK_BYTES, MAX_EDITABLE_FILE_BYTES, type UiReqBody, type UiResBody } from '@starhive/protocol'
 
 import { base64ToBytes, bytesToBase64, concatBytes } from './helpers'
 import {
@@ -6,7 +6,10 @@ import {
   type ConnChannelHost,
   type FsEntry,
   type FsStat,
+  type GitDiffBranchResult,
+  type GitMergeCheckResult,
   type GitStatusResult,
+  type GitWorktreeCreateResult,
 } from './types'
 
 interface WatchEntry {
@@ -306,12 +309,13 @@ export class FsGitClient {
     await this.host.request('git.commit', { deviceId, root, message })
   }
 
-  /** git.diffBase 与 fs.read 一样分块拉取；ref 为 HEAD（对工作区）或 INDEX（对暂存区）。 */
+  /** git.diffBase 与 fs.read 一样分块拉取；ref 为 HEAD / INDEX / MERGE_BASE。 */
   async gitDiffBase(
     deviceId: string,
     root: string,
     path: string,
-    ref: 'HEAD' | 'INDEX',
+    ref: 'HEAD' | 'INDEX' | 'MERGE_BASE',
+    baseRef?: string,
   ): Promise<string> {
     const parts: Uint8Array[] = []
     let offset = 0
@@ -321,6 +325,7 @@ export class FsGitClient {
         root,
         path,
         ref,
+        ...(baseRef === undefined ? {} : { baseRef }),
         offset,
       })
       const bytes = base64ToBytes(chunk.data)
@@ -330,5 +335,70 @@ export class FsGitClient {
       if (bytes.byteLength === 0) break
     }
     return new TextDecoder().decode(concatBytes(parts))
+  }
+
+  async gitWorktreeList(deviceId: string, root: string): Promise<UiResBody<'git.worktreeList'>> {
+    return this.host.request('git.worktreeList', { deviceId, root })
+  }
+
+  async gitWorktreeCreate(
+    deviceId: string,
+    body: Omit<UiReqBody<'git.worktreeCreate'>, 'deviceId'>,
+  ): Promise<GitWorktreeCreateResult> {
+    return this.host.request('git.worktreeCreate', { deviceId, ...body })
+  }
+
+  async gitWorktreeRemove(
+    deviceId: string,
+    root: string,
+    path: string,
+    force?: boolean,
+  ): Promise<void> {
+    await this.host.request('git.worktreeRemove', {
+      deviceId,
+      root,
+      path,
+      ...(force === undefined ? {} : { force }),
+    })
+  }
+
+  async gitBranchRename(
+    deviceId: string,
+    root: string,
+    oldName: string,
+    newName: string,
+  ): Promise<void> {
+    await this.host.request('git.branchRename', { deviceId, root, oldName, newName })
+  }
+
+  async gitBranchDelete(
+    deviceId: string,
+    root: string,
+    branch: string,
+    force?: boolean,
+  ): Promise<void> {
+    await this.host.request('git.branchDelete', {
+      deviceId,
+      root,
+      branch,
+      ...(force === undefined ? {} : { force }),
+    })
+  }
+
+  async gitDiffBranch(
+    deviceId: string,
+    root: string,
+    baseRef: string,
+  ): Promise<GitDiffBranchResult> {
+    return this.host.request('git.diffBranch', { deviceId, root, baseRef })
+  }
+
+  async gitMergeCheck(
+    deviceId: string,
+    root: string,
+    branch: string,
+    baseRef: string,
+  ): Promise<GitMergeCheckResult> {
+    return this.host.request('git.mergeCheck', { deviceId, root, branch, baseRef })
   }
 }

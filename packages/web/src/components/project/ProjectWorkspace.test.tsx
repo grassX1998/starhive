@@ -11,12 +11,28 @@ import { ProjectWorkspace, type ProjectWorkspaceHandle, type ProjectWorkspacePro
 vi.mock('../editor/EditorWorkspace', async () => {
   const React = await import('react')
   const Mock = React.forwardRef(function MockEditor(
-    props: { treeCollapsed?: boolean; treeWidth?: number; active?: boolean; onToast: (message: string) => void },
+    props: {
+      tab: { rootPath: string }
+      baseBranch?: string
+      treeCollapsed?: boolean
+      treeWidth?: number
+      active?: boolean
+      onToast: (message: string) => void
+    },
     ref: import('react').ForwardedRef<unknown>,
   ) {
-    React.useImperativeHandle(ref, () => ({ requestCloseActive: () => props.onToast('close-active') }))
+    React.useImperativeHandle(ref, () => ({
+      requestCloseActive: () => props.onToast('close-active'),
+      listFiles: () => [],
+      getAttachment: () => null,
+      openFile: () => undefined,
+      openDiff: () => undefined,
+      openChildSession: () => undefined,
+    }))
     return React.createElement('div', {
       'data-testid': 'editor-ws',
+      'data-root': props.tab.rootPath,
+      'data-base-branch': props.baseBranch ?? '',
       'data-tree-collapsed': String(props.treeCollapsed),
       'data-tree-width': String(props.treeWidth),
       'data-active': String(props.active),
@@ -231,5 +247,151 @@ describe('ProjectWorkspace：布局与折叠', () => {
 
     const chatCol = screen.getByRole('complementary', { name: '对话' })
     expect(chatCol.textContent).not.toContain('或使用终端模式')
+  })
+
+  it('切换 Task A / Task B / 主目录 Session 时严格隔离 EditorWorkspace、作用域条与底部 ShellPanel', async () => {
+    const primary = '/home/alpha/projects/starhive'
+    const wtA = '/wt/a'
+    const wtB = '/wt/b'
+    const shellMain = makeSession({ name: 'shell-main', cwd: primary, createdAt: iso(-3000) })
+    const shellA = makeSession({ name: 'shell-a', cwd: wtA, createdAt: iso(-2000) })
+    const shellB = makeSession({ name: 'shell-b', cwd: wtB, createdAt: iso(-1000) })
+    const chats = [
+      {
+        chatId: 't-a',
+        engine: 'claude' as const,
+        cwd: wtA,
+        mode: 'default' as const,
+        title: 'Task A',
+        kind: 'task' as const,
+        projectPath: primary,
+        worktree: { path: wtA, branch: 'feat/a', baseBranch: 'main', managed: true },
+        turnState: 'idle' as const,
+        pendingApprovals: 0,
+        createdAt: iso(-3000),
+        updatedAt: iso(-1000),
+        lastSeq: 1,
+      },
+      {
+        chatId: 't-b',
+        engine: 'claude' as const,
+        cwd: wtB,
+        mode: 'default' as const,
+        title: 'Task B',
+        kind: 'task' as const,
+        projectPath: primary,
+        worktree: { path: wtB, branch: 'feat/b', baseBranch: 'dev', managed: true },
+        turnState: 'idle' as const,
+        pendingApprovals: 0,
+        createdAt: iso(-2000),
+        updatedAt: iso(-1000),
+        lastSeq: 1,
+      },
+      {
+        chatId: 's-1',
+        engine: 'claude' as const,
+        cwd: primary,
+        mode: 'default' as const,
+        title: 'Main Session',
+        kind: 'session' as const,
+        turnState: 'idle' as const,
+        pendingApprovals: 0,
+        createdAt: iso(-1000),
+        updatedAt: iso(-500),
+        lastSeq: 1,
+      },
+    ]
+    const connection = {
+      ...makeConnection(),
+      listChats: vi.fn(async () => ({ chats })),
+      subscribeChat: vi.fn(async (_deviceId: string, chatId: string) => ({
+        subscriptionId: `sub-${chatId}`,
+        summary: chats.find(c => c.chatId === chatId) ?? chats[0]!,
+        replayTo: 0,
+      })),
+      unsubscribeChat: vi.fn(async () => undefined),
+      catalogChat: vi.fn(async () => ({
+        engine: 'claude',
+        features: [],
+        models: [],
+        modes: ['default'],
+        current: { mode: 'default', model: 'sonnet' },
+        mcps: [],
+      })),
+      gitMergeCheck: vi.fn(async () => ({
+        merged: false,
+        isAncestor: false,
+        dirtyFiles: 0,
+        unpushedCommits: 0,
+      })),
+    } as unknown as UiConnection
+    const onCreateShell = vi.fn()
+    const wsRef = createRef<ProjectWorkspaceHandle>()
+    const baseProps = makeProps({
+      connection,
+      deviceSessions: [shellMain, shellA, shellB],
+      sessions: [shellMain],
+      projectChats: chats,
+      onCreateShell,
+    })
+
+    const { rerender } = render(
+      <ProjectWorkspace
+        {...baseProps}
+        ref={wsRef}
+        scene={createWorkspaceState({ activeChatId: 't-a' })}
+      />,
+    )
+    await flush()
+
+    const editor = screen.getByTestId('editor-ws')
+    expect(editor).toHaveAttribute('data-root', wtA)
+    expect(editor).toHaveAttribute('data-base-branch', 'main')
+    const scopeBar = screen.getByRole('status', { name: '当前工作区作用域' })
+    expect(scopeBar.textContent).toContain('Task Worktree')
+    expect(scopeBar.textContent).toContain('feat/a')
+
+    let shellTabs = screen.getByRole('tablist', { name: '项目终端' })
+    expect(shellTabs.textContent).toContain('shell-a')
+    expect(shellTabs.textContent).not.toContain('shell-main')
+    expect(shellTabs.textContent).not.toContain('shell-b')
+
+    act(() => {
+      wsRef.current?.createShell()
+    })
+    expect(onCreateShell).toHaveBeenCalledWith('shell', wtA)
+
+    rerender(
+      <ProjectWorkspace
+        {...baseProps}
+        ref={wsRef}
+        scene={createWorkspaceState({ activeChatId: 't-b' })}
+      />,
+    )
+    await flush()
+
+    expect(screen.getByTestId('editor-ws')).toHaveAttribute('data-root', wtB)
+    expect(screen.getByTestId('editor-ws')).toHaveAttribute('data-base-branch', 'dev')
+    shellTabs = screen.getByRole('tablist', { name: '项目终端' })
+    expect(shellTabs.textContent).toContain('shell-b')
+    expect(shellTabs.textContent).not.toContain('shell-a')
+    expect(shellTabs.textContent).not.toContain('shell-main')
+
+    rerender(
+      <ProjectWorkspace
+        {...baseProps}
+        ref={wsRef}
+        scene={createWorkspaceState({ activeChatId: 's-1' })}
+      />,
+    )
+    await flush()
+
+    expect(screen.getByTestId('editor-ws')).toHaveAttribute('data-root', primary)
+    expect(screen.getByTestId('editor-ws')).toHaveAttribute('data-base-branch', '')
+    expect(screen.getByRole('status', { name: '当前工作区作用域' }).textContent).toContain('项目主目录')
+    shellTabs = screen.getByRole('tablist', { name: '项目终端' })
+    expect(shellTabs.textContent).toContain('shell-main')
+    expect(shellTabs.textContent).not.toContain('shell-a')
+    expect(shellTabs.textContent).not.toContain('shell-b')
   })
 })

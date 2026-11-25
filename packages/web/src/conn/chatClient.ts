@@ -14,7 +14,12 @@ import {
 } from '@starhive/protocol'
 
 import { abortError, asError, base64ToBytes, concatBytes, isAborted, newOpId } from './helpers'
-import { ConnectionError, type ConnChannelHost } from './types'
+import {
+  ConnectionError,
+  type ConnChannelHost,
+  type TaskArchiveResult,
+  type TaskCreateResult,
+} from './types'
 
 function chatKey(deviceId: string, chatId: string): string {
   return `${deviceId}\u0000${chatId}`
@@ -345,6 +350,29 @@ export class ChatRpcClient {
     archived: boolean,
   ): Promise<UiResBody<'chat.archive'>> {
     return this.host.request('chat.archive', { deviceId, chatId, archived })
+  }
+
+  async createTask(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.create'>, 'deviceId'>,
+  ): Promise<TaskCreateResult> {
+    return this.host.request('task.create', { deviceId, ...body })
+  }
+
+  async cancelTaskSetup(deviceId: string, opId: string): Promise<{ cancelled: boolean }> {
+    return this.host.request('task.cancelSetup', { deviceId, opId })
+  }
+
+  async archiveTask(
+    deviceId: string,
+    chatId: string,
+    force?: boolean,
+  ): Promise<TaskArchiveResult> {
+    return this.host.request('task.archive', {
+      deviceId,
+      chatId,
+      ...(force === undefined ? {} : { force }),
+    })
   }
 
   async chatMcp(

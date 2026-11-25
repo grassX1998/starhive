@@ -1,0 +1,458 @@
+import type { ChatEngine, DeviceSummary } from '@starhive/protocol'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+
+import {
+  ConnectionError,
+  type ConnectionEvent,
+  type GitBranch,
+  type TaskSetupProgress,
+  type UiConnection,
+} from '../../conn/UiConnection'
+import { KIND_LABEL, TASK_UI, apiErrorText, deviceCapAvailable } from '../../copy'
+import { Icon } from '../../icons'
+import { engineState, engineStateHint, pickerEngines, readLastEngine, writeLastEngine } from './chatCache'
+import { WorktreeSetupCard } from './WorktreeSetupCard'
+
+export interface TaskDraftViewProps {
+  connection: UiConnection | null
+  connectionOpen: boolean
+  deviceId: string
+  projectPath: string
+  device: DeviceSummary | undefined
+  onDismiss: () => void
+  onCreated: (chatId: string, engine: ChatEngine) => void
+  onNotice: (message: string) => void
+}
+
+function makeUniqueId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `op_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+}
+
+export function TaskDraftView({
+  connection,
+  connectionOpen,
+  deviceId,
+  projectPath,
+  device,
+  onDismiss,
+  onCreated,
+  onNotice,
+}: TaskDraftViewProps): ReactNode {
+  const engines = useMemo(() => pickerEngines(device), [device])
+  const defaultEngine = useMemo<ChatEngine>(() => {
+    const saved = readLastEngine()
+    if (engines.includes(saved) && engineState(device, saved) === 'ready') return saved
+    return engines.find(item => engineState(device, item) === 'ready') ?? engines[0] ?? 'claude'
+  }, [device, engines])
+
+  const gitCapable = deviceCapAvailable(device, 'git')
+  const [mode, setMode] = useState<'task' | 'session'>(gitCapable ? 'task' : 'session')
+  const [engine, setEngine] = useState<ChatEngine>(defaultEngine)
+  const [branches, setBranches] = useState<GitBranch[]>([])
+  const [branchesLoading, setBranchesLoading] = useState(false)
+  const [gitRepoOk, setGitRepoOk] = useState(gitCapable)
+  const [gitHint, setGitHint] = useState<string | null>(gitCapable ? null : TASK_UI.nonGitHint)
+  const [baseRef, setBaseRef] = useState('main')
+  const [fetchRemote, setFetchRemote] = useState(false)
+  const [branchName, setBranchName] = useState('')
+  const [setupCommand, setSetupCommand] = useState('')
+  const [prompt, setPrompt] = useState('')
+
+  const [activeOpId, setActiveOpId] = useState<string | null>(null)
+  const [progress, setProgress] = useState<TaskSetupProgress | null>(null)
+  const [cancelling, setCancelling] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const activeOpRef = useRef<string | null>(null)
+  activeOpRef.current = activeOpId
+
+  useEffect(() => {
+    if (!engines.includes(engine)) setEngine(defaultEngine)
+  }, [defaultEngine, engine, engines])
+
+  useEffect(() => {
+    if (!gitCapable || connection === null || !connectionOpen || device?.status !== 'online') {
+      if (!gitCapable) {
+        setGitRepoOk(false)
+        setMode('session')
+        setGitHint(TASK_UI.nonGitHint)
+      }
+      return
+    }
+    let cancelled = false
+    setBranchesLoading(true)
+    void connection
+      .gitBranches(deviceId, projectPath)
+      .then(result => {
+        if (cancelled) return
+        const local = result.branches.filter(item => item.remote !== true)
+        const list = local.length > 0 ? local : result.branches
+        setBranches(list)
+        setGitRepoOk(true)
+        setGitHint(null)
+        const preferred =
+          (result.current !== '' ? result.current : undefined) ??
+          list.find(item => item.name === 'main' || item.name === 'master')?.name ??
+          list[0]?.name
+        if (preferred !== undefined) setBaseRef(preferred)
+      })
+      .catch(() => {
+        if (cancelled) return
+        setBranches([])
+        setGitRepoOk(false)
+        setMode('session')
+        setGitHint(TASK_UI.nonGitHint)
+      })
+      .finally(() => {
+        if (!cancelled) setBranchesLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [connection, connectionOpen, device?.status, deviceId, gitCapable, projectPath])
+
+  useEffect(() => {
+    if (connection === null) return
+    return connection.subscribe((event: ConnectionEvent) => {
+      if (event.type !== 'task-setup-progress') return
+      if (event.deviceId !== deviceId || event.opId !== activeOpRef.current) return
+      setProgress(event)
+    })
+  }, [connection, deviceId])
+
+  const selectedEngineState = engineState(device, engine)
+  const ready =
+    connection !== null &&
+    connectionOpen &&
+    device?.status === 'online' &&
+    selectedEngineState === 'ready'
+  const trimmedPrompt = prompt.trim()
+  const runningSetup = activeOpId !== null && (progress === null || progress.phase === 'running')
+
+  const launchSession = async (): Promise<void> => {
+    if (connection === null || !ready || trimmedPrompt === '' || busy) return
+    setBusy(true)
+    setErrorMsg(null)
+    try {
+      const created = await connection.createChat(deviceId, engine, projectPath)
+      writeLastEngine(engine)
+      try {
+        await connection.sendChatV3(deviceId, created.chatId, {
+          clientMessageId: makeUniqueId(),
+          input: { kind: 'prompt', text: trimmedPrompt },
+        })
+      } catch (err) {
+        if (err instanceof ConnectionError && err.code === 'PROTOCOL_UNSUPPORTED') {
+          await connection.sendChat(deviceId, created.chatId, trimmedPrompt)
+        } else {
+          onNotice(apiErrorText(0, err instanceof ConnectionError ? err.code : undefined))
+        }
+      }
+      onCreated(created.chatId, engine)
+    } catch (error) {
+      const msg =
+        error instanceof ConnectionError ? apiErrorText(0, error.code) : TASK_UI.setupFailedTitle
+      setErrorMsg(msg)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const launchTask = async (): Promise<void> => {
+    if (connection === null || !ready || trimmedPrompt === '' || busy) return
+    const opId = makeUniqueId()
+    const clientMessageId = makeUniqueId()
+    activeOpRef.current = opId
+    setActiveOpId(opId)
+    setProgress(null)
+    setCancelling(false)
+    setErrorMsg(null)
+    setBusy(true)
+    try {
+      const customBranch = branchName.trim()
+      const customSetup = setupCommand.trim()
+      const created = await connection.createTask(deviceId, {
+        opId,
+        projectPath,
+        engine,
+        baseRef: baseRef.trim() || 'HEAD',
+        ...(customBranch !== '' ? { branch: customBranch } : {}),
+        ...(fetchRemote ? { fetchRemote: true } : {}),
+        ...(customSetup !== '' ? { setupCommand: customSetup } : {}),
+        initialInput: {
+          clientMessageId,
+          text: trimmedPrompt,
+        },
+      })
+      writeLastEngine(engine)
+      onCreated(created.chatId, engine)
+    } catch (error) {
+      if (
+        error instanceof ConnectionError &&
+        (error.code === 'UNSUPPORTED_BY_DEVICE' || error.code === 'PROTOCOL_UNSUPPORTED')
+      ) {
+        setGitRepoOk(false)
+        setMode('session')
+        setGitHint(TASK_UI.unsupportedHint)
+        setActiveOpId(null)
+        setProgress(null)
+        setErrorMsg(TASK_UI.unsupportedHint)
+      } else {
+        const message = error instanceof Error ? error.message : TASK_UI.setupFailedTitle
+        setErrorMsg(message)
+        setProgress(current =>
+          current !== null
+            ? current
+            : {
+                opId,
+                phase: cancelling ? 'cancelled' : 'failed',
+                stages: [
+                  { id: 'fetch', status: 'skipped' },
+                  { id: 'checkout', status: 'failed', detail: message },
+                  { id: 'files', status: 'pending' },
+                  { id: 'setup-script', status: 'skipped' },
+                  { id: 'agent', status: 'pending' },
+                ],
+                error: message,
+              },
+        )
+      }
+    } finally {
+      setBusy(false)
+      setCancelling(false)
+    }
+  }
+
+  const handleSubmit = (): void => {
+    if (trimmedPrompt === '') return
+    if (mode === 'session') void launchSession()
+    else void launchTask()
+  }
+
+  const handleCancelSetup = (): void => {
+    if (connection === null || activeOpId === null || cancelling) return
+    setCancelling(true)
+    void connection.cancelTaskSetup(deviceId, activeOpId).catch(() => setCancelling(false))
+  }
+
+  return (
+    <div className="task-draft" aria-label={TASK_UI.draftTitle}>
+      <div className="task-draft-scroll">
+        <div className="task-draft-head">
+          <span className="task-draft-pill">
+            <Icon name={mode === 'task' ? 'worktree' : engine} />
+            {TASK_UI.draftBadge}
+          </span>
+          <b>{TASK_UI.draftTitle}</b>
+          <button
+            type="button"
+            className="ib"
+            aria-label={TASK_UI.draftCancel}
+            disabled={runningSetup}
+            onClick={onDismiss}
+          >
+            <Icon name="x" />
+          </button>
+        </div>
+        <p className="task-draft-desc">{TASK_UI.draftHint}</p>
+
+        <div className="task-draft-modes" role="radiogroup" aria-label="创建模式">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={mode === 'task'}
+            className={`task-mode-btn${mode === 'task' ? ' on' : ''}`}
+            disabled={!gitRepoOk || activeOpId !== null}
+            onClick={() => setMode('task')}
+          >
+            <Icon name="worktree" />
+            <span>
+              <strong>{TASK_UI.modeTask}</strong>
+              <small>{TASK_UI.modeTaskDesc}</small>
+            </span>
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={mode === 'session'}
+            className={`task-mode-btn${mode === 'session' ? ' on' : ''}`}
+            disabled={activeOpId !== null}
+            onClick={() => setMode('session')}
+          >
+            <Icon name={engine} />
+            <span>
+              <strong>{TASK_UI.modeSession}</strong>
+              <small>{TASK_UI.modeSessionDesc}</small>
+            </span>
+          </button>
+        </div>
+
+        {gitHint !== null ? (
+          <div className="cnotice warn" role="status">
+            <Icon name="warn" />
+            <span>{gitHint}</span>
+          </div>
+        ) : null}
+
+        <div className="task-draft-fields">
+          <div className="task-draft-field">
+            <label htmlFor="draft-engine">Agent 引擎</label>
+            <div id="draft-engine" className="task-engine-chips">
+              {engines.map(item => {
+                const st = engineState(device, item)
+                const disabled = st !== 'ready' || activeOpId !== null
+                return (
+                  <button
+                    key={item}
+                    type="button"
+                    className={`chip${engine === item ? ' on' : ''}`}
+                    disabled={disabled}
+                    title={st === 'ready' ? KIND_LABEL[item] : engineStateHint(st, item)}
+                    onClick={() => setEngine(item)}
+                  >
+                    <Icon name={item} />
+                    {KIND_LABEL[item]}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {mode === 'task' ? (
+            <>
+              <div className="task-draft-row">
+                <label className="task-draft-field grow">
+                  <span>{TASK_UI.baseBranchLabel}</span>
+                  {branches.length > 0 ? (
+                    <select
+                      className="input"
+                      value={baseRef}
+                      disabled={activeOpId !== null}
+                      onChange={event => setBaseRef(event.target.value)}
+                    >
+                      {branches.map(item => (
+                        <option key={item.name} value={item.name}>
+                          {item.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      className="input"
+                      value={baseRef}
+                      disabled={activeOpId !== null || branchesLoading}
+                      placeholder={branchesLoading ? TASK_UI.loadingBranches : 'main'}
+                      onChange={event => setBaseRef(event.target.value)}
+                    />
+                  )}
+                </label>
+                <label className="task-draft-check">
+                  <input
+                    type="checkbox"
+                    checked={fetchRemote}
+                    disabled={activeOpId !== null}
+                    onChange={event => setFetchRemote(event.target.checked)}
+                  />
+                  <span>{TASK_UI.fetchRemoteLabel}</span>
+                </label>
+              </div>
+
+              <div className="task-draft-row">
+                <label className="task-draft-field grow">
+                  <span>{TASK_UI.branchNameLabel}</span>
+                  <input
+                    className="input"
+                    value={branchName}
+                    disabled={activeOpId !== null}
+                    placeholder={TASK_UI.branchNamePlaceholder}
+                    onChange={event => setBranchName(event.target.value)}
+                  />
+                </label>
+              </div>
+
+              <div className="task-draft-row">
+                <label className="task-draft-field grow">
+                  <span>{TASK_UI.setupCommandLabel}</span>
+                  <input
+                    className="input mono"
+                    value={setupCommand}
+                    disabled={activeOpId !== null}
+                    placeholder={TASK_UI.setupCommandPlaceholder}
+                    onChange={event => setSetupCommand(event.target.value)}
+                  />
+                </label>
+              </div>
+            </>
+          ) : null}
+        </div>
+
+        {activeOpId !== null ? (
+          <WorktreeSetupCard
+            progress={progress}
+            {...(branchName.trim() !== '' ? { branchHint: branchName.trim() } : {})}
+            cancelling={cancelling}
+            onCancel={handleCancelSetup}
+            onRetry={() => {
+              setActiveOpId(null)
+              setProgress(null)
+              void launchTask()
+            }}
+            onFallbackSession={() => {
+              setActiveOpId(null)
+              setProgress(null)
+              setMode('session')
+              void launchSession()
+            }}
+          />
+        ) : null}
+
+        {errorMsg !== null && activeOpId === null ? (
+          <div className="note err" role="alert">
+            <Icon name="alert" />
+            <span>{errorMsg}</span>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="task-draft-composer">
+        <textarea
+          className="input task-draft-input"
+          data-chat-focus
+          rows={3}
+          disabled={!ready || activeOpId !== null || busy}
+          placeholder={TASK_UI.draftPromptPlaceholder}
+          value={prompt}
+          onChange={event => setPrompt(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              handleSubmit()
+            }
+          }}
+        />
+        <div className="task-draft-actions">
+          <button
+            type="button"
+            className="btn sm"
+            disabled={runningSetup}
+            onClick={onDismiss}
+          >
+            {TASK_UI.draftCancel}
+          </button>
+          <button
+            type="button"
+            className="btn sm pri"
+            disabled={!ready || trimmedPrompt === '' || activeOpId !== null || busy}
+            onClick={handleSubmit}
+          >
+            {busy ? <span className="spin" aria-hidden="true" /> : null}
+            {mode === 'task' ? TASK_UI.draftSend : TASK_UI.draftSendSession}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

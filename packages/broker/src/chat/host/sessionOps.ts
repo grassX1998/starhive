@@ -300,6 +300,9 @@ export class HostSessionOps {
         engine: meta.engine,
         cwd: meta.cwd,
         mode: meta.mode,
+        ...(meta.kind !== undefined ? { kind: meta.kind } : {}),
+        ...(meta.projectPath !== undefined ? { projectPath: meta.projectPath } : {}),
+        ...(meta.worktree !== undefined ? { worktree: { ...meta.worktree } } : {}),
         ...(baseTitle !== undefined && baseTitle.length > 0
           ? { title: `${baseTitle} (分支)`.slice(0, 200) }
           : {}),

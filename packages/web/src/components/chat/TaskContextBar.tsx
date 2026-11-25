@@ -1,0 +1,214 @@
+import type { ChatSummary, TaskRemoteStatus } from '@starhive/protocol'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+
+import type { GitMergeCheckResult, UiConnection } from '../../conn/UiConnection'
+import { TASK_CI_UI, TASK_UI } from '../../copy'
+import { Icon } from '../../icons'
+import { TaskChecksPopover } from './TaskChecksPopover'
+
+export interface TaskContextBarProps {
+  connection: UiConnection | null
+  connectionOpen: boolean
+  deviceOnline: boolean
+  deviceId: string
+  chat: ChatSummary
+  onRequestArchive: (chat: ChatSummary) => void
+  onFixCi?: (prompt: string) => void
+  onRemoteUpdated?: (status: TaskRemoteStatus) => void
+  onNotice?: (message: string) => void
+}
+
+function prPillText(pr: NonNullable<TaskRemoteStatus['pr']>): string {
+  if (pr.state === 'merged') return TASK_CI_UI.prMerged(pr.number)
+  if (pr.state === 'closed') return TASK_CI_UI.prClosed(pr.number)
+  return pr.draft ? TASK_CI_UI.prDraft(pr.number) : TASK_CI_UI.prOpen(pr.number)
+}
+
+function ciPillText(ci: TaskRemoteStatus['ci']): string {
+  switch (ci.state) {
+    case 'running':
+      return TASK_CI_UI.ciRunning(ci.passed + ci.failed, ci.total)
+    case 'pending':
+      return TASK_CI_UI.ciPending
+    case 'passed':
+      return TASK_CI_UI.ciPassed(ci.passed, ci.total)
+    case 'failed':
+      return TASK_CI_UI.ciFailed(ci.failed, ci.total)
+    case 'cancelled':
+      return TASK_CI_UI.ciCancelled
+    default:
+      return TASK_CI_UI.ciNone
+  }
+}
+
+export function TaskContextBar({
+  connection,
+  connectionOpen,
+  deviceOnline,
+  deviceId,
+  chat,
+  onRequestArchive,
+  onFixCi,
+  onRemoteUpdated,
+  onNotice,
+}: TaskContextBarProps): ReactNode {
+  const worktree = chat.worktree
+  const [mergeCheck, setMergeCheck] = useState<GitMergeCheckResult | null>(null)
+  const [remoteOverride, setRemoteOverride] = useState<TaskRemoteStatus | undefined>(undefined)
+  const [checking, setChecking] = useState(false)
+  const [checksOpen, setChecksOpen] = useState(false)
+
+  useEffect(() => {
+    setRemoteOverride(undefined)
+    setChecksOpen(false)
+  }, [chat.chatId])
+
+  const remoteStatus =
+    chat.remoteStatus !== undefined && remoteOverride !== undefined
+      ? remoteOverride.syncedAt >= chat.remoteStatus.syncedAt
+        ? remoteOverride
+        : chat.remoteStatus
+      : (chat.remoteStatus ?? remoteOverride)
+
+  const check = useCallback(
+    async (withRemoteRefresh: boolean): Promise<void> => {
+      if (
+        connection === null ||
+        !connectionOpen ||
+        !deviceOnline ||
+        worktree === undefined ||
+        worktree.cleanedAt !== undefined
+      ) {
+        return
+      }
+      setChecking(true)
+      try {
+        const tasks: Array<Promise<unknown>> = [
+          connection
+            .gitMergeCheck(deviceId, worktree.path, worktree.branch, worktree.baseBranch)
+            .then(next => setMergeCheck(next)),
+        ]
+        if (withRemoteRefresh && connection.scm !== undefined) {
+          tasks.push(
+            connection.scm.taskRefreshRemote(deviceId, chat.chatId).then(res => {
+              setRemoteOverride(res.remoteStatus)
+              onRemoteUpdated?.(res.remoteStatus)
+            }),
+          )
+        }
+        await Promise.allSettled(tasks)
+      } finally {
+        setChecking(false)
+      }
+    },
+    [chat.chatId, connection, connectionOpen, deviceId, deviceOnline, onRemoteUpdated, worktree],
+  )
+
+  useEffect(() => {
+    setMergeCheck(null)
+    void check(false)
+  }, [check, chat.lastSeq, chat.chatId])
+
+  if (worktree === undefined) return null
+
+  const cleaned = worktree.cleanedAt !== undefined
+  const remoteMerged =
+    remoteStatus?.mergedIntoBase === true || remoteStatus?.pr?.state === 'merged'
+  const merged =
+    !cleaned &&
+    (remoteMerged ||
+      (mergeCheck !== null && mergeCheck.isAncestor && mergeCheck.dirtyFiles === 0))
+
+  const pr = remoteStatus?.pr
+  const ci = remoteStatus?.ci
+  const showCiPill = ci !== undefined && (ci.state !== 'none' || ci.total > 0)
+
+  return (
+    <div className="task-ctx-wrap">
+      <div className="task-ctx-bar" role="region" aria-label="Task Worktree 上下文">
+        <div className="task-ctx-meta">
+          <span className="task-ctx-branch" title={`${worktree.branch} → ${worktree.baseBranch}`}>
+            <Icon name="branch" />
+            <code>{worktree.branch}</code>
+            <span className="task-ctx-arrow">→ {worktree.baseBranch}</span>
+          </span>
+          {cleaned ? (
+            <span className="task-ctx-badge">{TASK_UI.archivedCleaned}</span>
+          ) : mergeCheck !== null && mergeCheck.dirtyFiles > 0 ? (
+            <span className="task-ctx-badge warn">
+              {TASK_UI.dirtyFilesCount(mergeCheck.dirtyFiles)}
+            </span>
+          ) : null}
+          {pr === undefined ? null : (
+            <a
+              className={`task-pr-pill ${pr.state}`}
+              href={pr.url}
+              target="_blank"
+              rel="noreferrer"
+              title={pr.title}
+            >
+              <Icon name="pr" />
+              <span>{prPillText(pr)}</span>
+            </a>
+          )}
+          {!showCiPill || ci === undefined ? null : (
+            <button
+              type="button"
+              className={`task-ci-pill ${ci.state}`}
+              aria-expanded={checksOpen}
+              onClick={() => setChecksOpen(open => !open)}
+            >
+              <span>{ciPillText(ci)}</span>
+            </button>
+          )}
+          {remoteStatus?.rateLimitedUntil !== undefined ? (
+            <span className="task-ctx-badge warn" title={remoteStatus.error ?? TASK_CI_UI.rateLimited}>
+              {TASK_CI_UI.rateLimited}
+            </span>
+          ) : null}
+        </div>
+
+        <div className="task-ctx-acts">
+          {!cleaned ? (
+            <button
+              type="button"
+              className="ib"
+              title={TASK_UI.refreshMergeStatus}
+              aria-label={TASK_UI.refreshMergeStatus}
+              disabled={!connectionOpen || !deviceOnline || checking}
+              onClick={() => void check(true)}
+            >
+              <Icon name="refresh" />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={`btn sm${merged ? ' ok' : ''}`}
+            disabled={!connectionOpen || !deviceOnline}
+            onClick={() => onRequestArchive(chat)}
+          >
+            <Icon name={merged ? 'check' : 'archive'} />
+            {merged ? TASK_UI.mergedAction : TASK_UI.archiveAction}
+          </button>
+        </div>
+      </div>
+
+      {checksOpen && ci !== undefined ? (
+        <TaskChecksPopover
+          connection={connection}
+          connectionOpen={connectionOpen}
+          deviceOnline={deviceOnline}
+          deviceId={deviceId}
+          chatId={chat.chatId}
+          branch={worktree.branch}
+          {...(pr !== undefined ? { pr } : {})}
+          checks={ci.checks}
+          {...(ci.url !== undefined ? { summaryUrl: ci.url } : {})}
+          onClose={() => setChecksOpen(false)}
+          {...(onFixCi !== undefined ? { onFixCi } : {})}
+          {...(onNotice !== undefined ? { onNotice } : {})}
+        />
+      ) : null}
+    </div>
+  )
+}

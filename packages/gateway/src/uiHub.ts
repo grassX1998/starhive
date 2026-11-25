@@ -2,6 +2,8 @@ import type { WebSocket } from 'ws'
 
 import {
   hasEnginesV2,
+  hasScmV1,
+  hasTasksV1,
   isUiOpFrom,
   MAX_WS_BUFFERED_BYTES,
   parseUiFrame,
@@ -267,6 +269,22 @@ export class UiHub {
     this.subscriptions.chatEvent(deviceId, body)
   }
 
+  taskSetupProgress(deviceId: string, body: BrokerEvtBody<'task.setupProgress'>): void {
+    for (const conn of this.connections) {
+      if (!hasTasksV1(conn.features)) continue
+      if (!this.subscribes(conn, deviceId)) continue
+      this.sendEvent(conn, 'task.setupProgress', { deviceId, ...body })
+    }
+  }
+
+  taskRemoteStatus(deviceId: string, body: BrokerEvtBody<'task.remoteStatus'>): void {
+    for (const conn of this.connections) {
+      if (!hasScmV1(conn.features)) continue
+      if (!this.subscribes(conn, deviceId)) continue
+      this.sendEvent(conn, 'task.remoteStatus', { deviceId, ...body })
+    }
+  }
+
   termClosed(deviceId: string, channel: number, reason: TermClosedReason, gen: number): void {
     this.terminals.termClosed(deviceId, channel, reason, gen)
   }
@@ -382,7 +400,7 @@ export class UiHub {
     body: Record<string, unknown>,
   ): Record<string, unknown> {
     const { clientProto: _clientProto, ...rest } = body
-    if (!op.startsWith('chat.')) return rest
+    if (!op.startsWith('chat.') && op !== 'task.create' && op !== 'task.archive') return rest
     if (!this.deps.brokerHub.hasFeature(deviceId, 'chat.v3')) return rest
     return { ...rest, clientProto: conn.features.has('chat.v3') ? 3 : 2 }
   }

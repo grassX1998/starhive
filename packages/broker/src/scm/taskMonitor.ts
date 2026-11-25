@@ -1,0 +1,379 @@
+import { resolve } from 'node:path'
+
+import type {
+  BrokerEvtBody,
+  TaskFailedCheckLogResponse,
+  TaskRefreshRemoteResponse,
+  TaskRemoteStatus,
+} from '@starhive/protocol'
+
+import { listChatMetas, readChatMeta, type ChatMeta } from '../chat/log.js'
+import type { RemoteMergeStatus } from '../chat/managerParts/types.js'
+import type { GitManager } from '../git/runner.js'
+import { silentLogger, type Logger } from '../log.js'
+import { ScmError } from './errors.js'
+import type { ResolvedTaskRemoteContext, ScmManager } from './manager.js'
+import { readTaskRemoteStatus, writeTaskRemoteStatus } from './remoteStatusStore.js'
+
+export interface TaskMonitorDeps {
+  brokerRoot: string
+  scm: ScmManager
+  getGit: () => GitManager | undefined
+  sendTaskRemoteStatus: (body: BrokerEvtBody<'task.remoteStatus'>) => boolean
+  onRemoteStatusChanged?: (chatId: string) => void | Promise<void>
+  isConnected?: () => boolean
+  now?: () => Date
+  tickIntervalMs?: number
+  runningIntervalMs?: number
+  openIntervalMs?: number
+  idleIntervalMs?: number
+  maxConcurrentPolls?: number
+  mergeCheckCacheMs?: number
+  logger?: Logger
+}
+
+export interface TaskMonitor {
+  start(): void
+  stop(): void
+  pollOnce(): Promise<void>
+  refreshTask(chatId: string, opts?: { force?: boolean }): Promise<TaskRefreshRemoteResponse>
+  failedCheckLog(chatId: string, checkId: string): Promise<TaskFailedCheckLogResponse>
+  checkRemoteMerged(meta: ChatMeta): Promise<RemoteMergeStatus | null>
+  triggerForRepo(repoRoot: string): void
+  triggerForChat(chatId: string): void
+}
+
+interface PollEntry {
+  lastPolledAt: number
+  nextDueAt: number
+  etag?: string
+  status?: TaskRemoteStatus
+  fingerprint?: string
+}
+
+export function statusFingerprint(status: TaskRemoteStatus): string {
+  const { syncedAt: _syncedAt, ...rest } = status
+  return JSON.stringify(rest)
+}
+
+export function computeAdaptiveIntervalMs(
+  status: TaskRemoteStatus | undefined,
+  connected: boolean,
+  intervals: { runningMs: number; openMs: number; idleMs: number },
+  nowMs: number,
+): number {
+  if (!connected) return intervals.idleMs
+  let nextMs = intervals.openMs
+  if (status !== undefined) {
+    if (status.ci.state === 'running' || status.ci.state === 'pending') {
+      nextMs = intervals.runningMs
+    } else if (
+      status.mergedIntoBase ||
+      status.pr?.state === 'merged' ||
+      status.pr?.state === 'closed'
+    ) {
+      nextMs = intervals.idleMs
+    } else if (status.pr?.state === 'open') {
+      nextMs = intervals.openMs
+    } else {
+      nextMs = intervals.openMs
+    }
+    if (status.rateLimitedUntil !== undefined) {
+      const limitMs = Date.parse(status.rateLimitedUntil)
+      if (Number.isFinite(limitMs) && limitMs > nowMs) {
+        nextMs = Math.max(nextMs, limitMs - nowMs)
+      }
+    }
+  }
+  return nextMs
+}
+
+export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
+  const now = deps.now ?? (() => new Date())
+  const logger = deps.logger ?? silentLogger
+  const tickIntervalMs = Math.max(20, Math.trunc(deps.tickIntervalMs ?? 5_000))
+  const intervals = {
+    runningMs: Math.max(20, Math.trunc(deps.runningIntervalMs ?? 20_000)),
+    openMs: Math.max(50, Math.trunc(deps.openIntervalMs ?? 60_000)),
+    idleMs: Math.max(100, Math.trunc(deps.idleIntervalMs ?? 300_000)),
+  }
+  const maxConcurrentPolls = Math.max(1, Math.trunc(deps.maxConcurrentPolls ?? 3))
+  const mergeCheckCacheMs = Math.max(0, Math.trunc(deps.mergeCheckCacheMs ?? 15_000))
+
+  const entries = new Map<string, PollEntry>()
+  const inFlight = new Map<string, Promise<TaskRefreshRemoteResponse>>()
+  let timer: ReturnType<typeof setInterval> | null = null
+  let polling = false
+
+  async function resolveLocalHeadSha(
+    ctx: ResolvedTaskRemoteContext,
+    workRoot: string,
+  ): Promise<string | undefined> {
+    const git = deps.getGit()
+    if (git === undefined) return undefined
+    const check = await git
+      .mergeCheck({
+        root: workRoot,
+        branch: ctx.branch,
+        baseRef: ctx.baseBranch,
+      })
+      .catch(() => null)
+    return check?.headSha ?? undefined
+  }
+
+  async function pollMeta(
+    meta: ChatMeta,
+    opts: { force?: boolean; respectConfigDisabled?: boolean },
+  ): Promise<TaskRefreshRemoteResponse | null> {
+    const ctx = await deps.scm.resolveTaskRemote(meta)
+    if (ctx === null) {
+      if (opts.force === true) {
+        throw new ScmError(
+          'BAD_REQUEST',
+          '当前 Task 未绑定有效远端或访问令牌，请先在「设置 → 远端仓库」或「项目设置」配置',
+        )
+      }
+      const nowMs = now().getTime()
+      entries.set(meta.chatId, {
+        lastPolledAt: nowMs,
+        nextDueAt: nowMs + intervals.idleMs,
+      })
+      return null
+    }
+    if (opts.respectConfigDisabled === true && ctx.config?.ciMonitorEnabled === false) {
+      const nowMs = now().getTime()
+      entries.set(meta.chatId, {
+        ...(entries.get(meta.chatId) ?? {}),
+        lastPolledAt: nowMs,
+        nextDueAt: nowMs + intervals.idleMs,
+      })
+      return null
+    }
+
+    const workRoot = meta.worktree?.path ?? meta.cwd
+    const headSha = await resolveLocalHeadSha(ctx, workRoot)
+    let entry = entries.get(meta.chatId)
+    let previous = entry?.status
+    if (previous === undefined) {
+      previous = (await readTaskRemoteStatus(deps.brokerRoot, meta.chatId)) ?? undefined
+    }
+    const prevFingerprint =
+      entry?.fingerprint ?? (previous !== undefined ? statusFingerprint(previous) : undefined)
+
+    const result = await deps.scm.pollTaskRemote(ctx, {
+      ...(headSha !== undefined ? { headSha } : {}),
+      ...(opts.force !== true && entry?.etag !== undefined ? { etag: entry.etag } : {}),
+      ...(previous !== undefined ? { previous } : {}),
+    })
+
+    const nowMs = now().getTime()
+    const connected = deps.isConnected?.() ?? true
+    const nextInterval = computeAdaptiveIntervalMs(result.status, connected, intervals, nowMs)
+    const fp = statusFingerprint(result.status)
+    const changed = result.notModified !== true && fp !== prevFingerprint
+
+    entry = {
+      lastPolledAt: nowMs,
+      nextDueAt: nowMs + nextInterval,
+      ...(result.etag !== undefined ? { etag: result.etag } : {}),
+      status: result.status,
+      fingerprint: fp,
+    }
+    entries.set(meta.chatId, entry)
+
+    if (changed || opts.force === true || previous === undefined) {
+      await writeTaskRemoteStatus(deps.brokerRoot, meta.chatId, result.status)
+      deps.sendTaskRemoteStatus({ chatId: meta.chatId, status: result.status })
+      await deps.onRemoteStatusChanged?.(meta.chatId)
+    }
+
+    return { remoteStatus: result.status }
+  }
+
+  async function refreshTask(
+    chatId: string,
+    opts: { force?: boolean } = {},
+  ): Promise<TaskRefreshRemoteResponse> {
+    const existing = inFlight.get(chatId)
+    if (existing !== undefined) return existing
+
+    const run = (async (): Promise<TaskRefreshRemoteResponse> => {
+      const meta = await readChatMeta(deps.brokerRoot, chatId)
+      if (meta === null) {
+        throw new ScmError('NOT_FOUND', `对话不存在：${chatId}`)
+      }
+      if (meta.kind !== 'task') {
+        throw new ScmError('BAD_REQUEST', '仅 Task 会话支持远端 PR/CI 状态查询')
+      }
+      const res = await pollMeta(meta, { force: true, respectConfigDisabled: false })
+      if (res === null) {
+        throw new ScmError('BAD_REQUEST', '当前 Task 未绑定远端账号或无可查询分支')
+      }
+      return res
+    })().finally(() => {
+      if (inFlight.get(chatId) === run) inFlight.delete(chatId)
+    })
+    inFlight.set(chatId, run)
+    return run
+  }
+
+  async function pollOnce(): Promise<void> {
+    if (polling) return
+    polling = true
+    try {
+      const metas = await listChatMetas(deps.brokerRoot).catch(() => [] as ChatMeta[])
+      const activeTasks = metas.filter(
+        meta =>
+          meta.kind === 'task' &&
+          meta.archived !== true &&
+          meta.closedAt === undefined &&
+          meta.worktree !== undefined &&
+          meta.worktree.cleanedAt === undefined,
+      )
+      const activeIds = new Set(activeTasks.map(item => item.chatId))
+      for (const id of entries.keys()) {
+        if (!activeIds.has(id)) entries.delete(id)
+      }
+
+      const nowMs = now().getTime()
+      const due = activeTasks.filter(meta => {
+        if (inFlight.has(meta.chatId)) return false
+        const entry = entries.get(meta.chatId)
+        if (entry === undefined) return true
+        if (entry.status?.rateLimitedUntil !== undefined) {
+          const untilMs = Date.parse(entry.status.rateLimitedUntil)
+          if (Number.isFinite(untilMs) && nowMs < untilMs) return false
+        }
+        return nowMs >= entry.nextDueAt
+      })
+      if (due.length === 0) return
+
+      let cursor = 0
+      const workers = Array.from(
+        { length: Math.min(maxConcurrentPolls, due.length) },
+        async () => {
+          while (cursor < due.length) {
+            const target = due[cursor++]!
+            try {
+              await pollMeta(target, { force: false, respectConfigDisabled: true })
+            } catch (error) {
+              logger.warn(
+                `task monitor poll failed for ${target.chatId}: ${(error as Error).message}`,
+              )
+              const t = now().getTime()
+              entries.set(target.chatId, {
+                ...(entries.get(target.chatId) ?? {}),
+                lastPolledAt: t,
+                nextDueAt: t + intervals.idleMs,
+              })
+            }
+          }
+        },
+      )
+      await Promise.all(workers)
+    } finally {
+      polling = false
+    }
+  }
+
+  async function failedCheckLog(
+    chatId: string,
+    checkId: string,
+  ): Promise<TaskFailedCheckLogResponse> {
+    const meta = await readChatMeta(deps.brokerRoot, chatId)
+    if (meta === null) {
+      throw new ScmError('NOT_FOUND', `对话不存在：${chatId}`)
+    }
+    const ctx = await deps.scm.resolveTaskRemote(meta)
+    if (ctx === null) {
+      throw new ScmError('UNAUTHORIZED', '未找到关联的远端账号或访问令牌')
+    }
+    return deps.scm.fetchFailedCheckLog(ctx, checkId)
+  }
+
+  async function checkRemoteMerged(meta: ChatMeta): Promise<RemoteMergeStatus | null> {
+    const cachedEntry = entries.get(meta.chatId)
+    const diskCached =
+      cachedEntry?.status ?? (await readTaskRemoteStatus(deps.brokerRoot, meta.chatId).catch(() => null))
+
+    const toMergeStatus = (status: TaskRemoteStatus): RemoteMergeStatus => ({
+      merged: status.mergedIntoBase || status.pr?.state === 'merged',
+      ...(status.pr !== undefined ? { prState: status.pr.state, prUrl: status.pr.url } : {}),
+      ciState: status.ci.state,
+    })
+
+    if (diskCached !== null) {
+      const quick = toMergeStatus(diskCached)
+      if (quick.merged) return quick
+      const nowMs = now().getTime()
+      const syncedMs = Date.parse(diskCached.syncedAt)
+      if (
+        cachedEntry !== undefined &&
+        nowMs - cachedEntry.lastPolledAt < mergeCheckCacheMs
+      ) {
+        return quick
+      }
+      if (Number.isFinite(syncedMs) && nowMs - syncedMs < mergeCheckCacheMs) {
+        return quick
+      }
+    }
+
+    try {
+      const fresh = await pollMeta(meta, { force: false, respectConfigDisabled: false })
+      if (fresh !== null) return toMergeStatus(fresh.remoteStatus)
+    } catch {
+      // 静默降级为最近缓存，避免网络异常阻塞归档检查
+    }
+    return diskCached !== null ? toMergeStatus(diskCached) : null
+  }
+
+  function triggerForChat(chatId: string): void {
+    void refreshTask(chatId, { force: true }).catch(() => undefined)
+  }
+
+  function triggerForRepo(repoRoot: string): void {
+    void (async () => {
+      const resolvedRoot = resolve(repoRoot)
+      const mainRoot =
+        (await deps.getGit()?.resolveMainRepoRoot?.(resolvedRoot).catch(() => null)) ?? resolvedRoot
+      const metas = await listChatMetas(deps.brokerRoot).catch(() => [] as ChatMeta[])
+      for (const meta of metas) {
+        if (meta.kind !== 'task' || meta.archived === true || meta.closedAt !== undefined) continue
+        const matchesWorktree =
+          meta.worktree !== undefined && resolve(meta.worktree.path) === resolvedRoot
+        const matchesProject =
+          meta.projectPath !== undefined && resolve(meta.projectPath) === resolve(mainRoot)
+        if (matchesWorktree || matchesProject) {
+          triggerForChat(meta.chatId)
+        }
+      }
+    })()
+  }
+
+  function start(): void {
+    if (timer !== null) return
+    void pollOnce()
+    timer = setInterval(() => {
+      void pollOnce()
+    }, tickIntervalMs)
+    timer.unref?.()
+  }
+
+  function stop(): void {
+    if (timer !== null) {
+      clearInterval(timer)
+      timer = null
+    }
+  }
+
+  return {
+    start,
+    stop,
+    pollOnce,
+    refreshTask,
+    failedCheckLog,
+    checkRemoteMerged,
+    triggerForRepo,
+    triggerForChat,
+  }
+}

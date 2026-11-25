@@ -6,6 +6,9 @@ import {
   isChatApproveV3Body,
   isChatSendV3Body,
   isChatV3OnlyOp,
+  isScmV1OnlyOp,
+  isTasksV1DiffBaseBody,
+  isTasksV1OnlyOp,
   projectEngineStatusMapWithoutAuth,
   projectEngineStatusMapWithoutSystemEngines,
   type BrokerEvtBody,
@@ -40,6 +43,8 @@ export interface BrokerHubDeps {
   onExecExit: (deviceId: string, body: BrokerEvtBody<'exec.exit'>) => void
   onFsChanged: (deviceId: string, body: BrokerEvtBody<'fs.changed'>) => void
   onChatEvent: (deviceId: string, body: BrokerEvtBody<'chat.event'>) => void
+  onTaskSetupProgress?: (deviceId: string, body: BrokerEvtBody<'task.setupProgress'>) => void
+  onTaskRemoteStatus?: (deviceId: string, body: BrokerEvtBody<'task.remoteStatus'>) => void
   onTerminalData: (deviceId: string, channel: number, payload: Uint8Array, gen: number) => void
   onTermClosed: (deviceId: string, channel: number, reason: TermClosedReason, gen: number) => void
   onBrokerDisconnected: (deviceId: string, gen: number) => void
@@ -123,6 +128,9 @@ export function execKey(deviceId: string, execId: string): string {
  * chat.v3 专属 op 与 v3 形状的 chat.send / chat.approve 必须协商 chat.v3。
  */
 export function featureForBrokerOp(op: string, body?: unknown): BrokerFeature | undefined {
+  if (isScmV1OnlyOp(op)) return 'scm.v1'
+  if (isTasksV1OnlyOp(op)) return 'tasks.v1'
+  if (op === 'git.diffBase' && body !== undefined && isTasksV1DiffBaseBody(body)) return 'tasks.v1'
   if (isChatV3OnlyOp(op)) return 'chat.v3'
   if (op === 'chat.list' && typeof body === 'object' && body !== null && 'includeArchived' in body) {
     return 'chat.v3'

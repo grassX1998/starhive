@@ -290,6 +290,10 @@ export function buildChatSummary(
   if (meta.engineVersion !== undefined) summary.engineVersion = meta.engineVersion
   if (meta.closedAt !== undefined) summary.closedAt = meta.closedAt
   if (meta.archived !== undefined) summary.archived = meta.archived
+  if (meta.kind !== undefined) summary.kind = meta.kind
+  if (meta.projectPath !== undefined) summary.projectPath = meta.projectPath
+  if (meta.worktree !== undefined) summary.worktree = meta.worktree
+  if (meta.archiveReason !== undefined) summary.archiveReason = meta.archiveReason
   if (options.hostAlive && meta.closedAt === undefined) {
     const { runningSubagents, runningBgTasks } = countRunningTasks(state.runningTools, turnState)
     if (runningSubagents > 0) summary.runningSubagents = runningSubagents

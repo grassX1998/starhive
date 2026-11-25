@@ -8,6 +8,9 @@ import type { BrokerResBody, GitStatus } from '@starhive/protocol'
 
 export type GitChange = BrokerResBody<'git.status'>['changes'][number]
 export type GitBranch = BrokerResBody<'git.branches'>['branches'][number]
+export type GitWorktreeInfo = BrokerResBody<'git.worktreeList'>['worktrees'][number]
+export type GitDiffBranchCommit = BrokerResBody<'git.diffBranch'>['aheadCommits'][number]
+export type GitDiffBranchFile = BrokerResBody<'git.diffBranch'>['files'][number]
 
 export interface ParsedStatus {
   /** detached HEAD 时为 null。 */
@@ -232,3 +235,161 @@ export function parseBranches(output: string): ParsedBranches {
 
 /** 供 runner 复用：for-each-ref 的输出格式。 */
 export const BRANCH_REF_FORMAT = '%(HEAD)%00%(refname:short)%00%(refname)'
+
+/**
+ * 解析 `git worktree list --porcelain -z` 输出。
+ * 每个 worktree 块由若干 NUL 行组成，并以空 token（`\0\0`）结束。
+ */
+export function parseWorktrees(output: string): GitWorktreeInfo[] {
+  const worktrees: GitWorktreeInfo[] = []
+  let current: GitWorktreeInfo | null = null
+
+  const flush = (): void => {
+    if (current !== null && current.path.length > 0) {
+      worktrees.push(current)
+    }
+    current = null
+  }
+
+  for (const token of output.split('\0')) {
+    if (token.length === 0) {
+      flush()
+      continue
+    }
+    if (token.startsWith('worktree ')) {
+      flush()
+      current = {
+        path: token.slice('worktree '.length),
+        branch: null,
+        isMain: worktrees.length === 0,
+        locked: false,
+        prunable: false,
+      }
+      continue
+    }
+    if (current === null) continue
+    if (token.startsWith('HEAD ')) {
+      const sha = token.slice('HEAD '.length).trim()
+      if (sha.length > 0) current.headSha = sha
+      continue
+    }
+    if (token.startsWith('branch ')) {
+      const ref = token.slice('branch '.length).trim()
+      current.branch = ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref
+      continue
+    }
+    if (token === 'detached') {
+      current.branch = null
+      continue
+    }
+    if (token === 'locked' || token.startsWith('locked ')) {
+      current.locked = true
+      continue
+    }
+    if (token === 'prunable' || token.startsWith('prunable ')) {
+      current.prunable = true
+    }
+  }
+  flush()
+  return worktrees
+}
+
+/** 解析 `git log --format=%H%x00%s%x00%aI%x1e` 输出并统一时间格式为 UTC ISO 8601。 */
+export function parseDiffBranchCommits(output: string): GitDiffBranchCommit[] {
+  const commits: GitDiffBranchCommit[] = []
+  for (const rawRecord of output.split('\x1e')) {
+    const record = rawRecord.replace(/^[\r\n]+|[\r\n]+$/g, '')
+    if (record.length === 0) continue
+    const [sha, subject = '', rawAt = ''] = record.split('\0')
+    if (sha === undefined || sha.length === 0) continue
+    const parsedTime = Date.parse(rawAt)
+    const at = Number.isFinite(parsedTime)
+      ? new Date(parsedTime).toISOString()
+      : new Date(0).toISOString()
+    commits.push({ sha, subject, at })
+  }
+  return commits
+}
+
+function mapBranchFileStatus(code: string): GitDiffBranchFile['status'] {
+  switch (code[0]) {
+    case 'A':
+      return 'added'
+    case 'D':
+      return 'deleted'
+    case 'R':
+      return 'renamed'
+    case 'C':
+      return 'copied'
+    case 'T':
+      return 'typeChanged'
+    default:
+      return 'modified'
+  }
+}
+
+function parseNumstatInt(raw: string | undefined): number {
+  if (raw === undefined || raw === '-' || raw.length === 0) return 0
+  const parsed = Number.parseInt(raw, 10)
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0
+}
+
+/**
+ * 合并解析 `git diff --name-status -z` 与 `git diff --numstat -z`。
+ * `-z` 下 numstat 对 rename/copy 产出 `<add>\t<del>\t\0<origPath>\0<path>\0`。
+ */
+export function parseDiffBranchFiles(
+  nameStatusOutput: string,
+  numstatOutput: string,
+): GitDiffBranchFile[] {
+  const statsByPath = new Map<string, { additions: number; deletions: number }>()
+  const statTokens = numstatOutput.split('\0')
+  for (let index = 0; index < statTokens.length; index += 1) {
+    const token = statTokens[index]
+    if (token === undefined || token.length === 0) continue
+    const firstTab = token.indexOf('\t')
+    const secondTab = firstTab >= 0 ? token.indexOf('\t', firstTab + 1) : -1
+    if (firstTab < 0 || secondTab < 0) continue
+    const additions = parseNumstatInt(token.slice(0, firstTab))
+    const deletions = parseNumstatInt(token.slice(firstTab + 1, secondTab))
+    const restPath = token.slice(secondTab + 1)
+    if (restPath.length > 0) {
+      statsByPath.set(restPath, { additions, deletions })
+      continue
+    }
+    const origPath = statTokens[index + 1]
+    const nextPath = statTokens[index + 2]
+    if (origPath !== undefined && nextPath !== undefined && nextPath.length > 0) {
+      statsByPath.set(nextPath, { additions, deletions })
+      index += 2
+    }
+  }
+
+  const files: GitDiffBranchFile[] = []
+  const statusTokens = nameStatusOutput.split('\0')
+  for (let index = 0; index < statusTokens.length; index += 1) {
+    const code = statusTokens[index]
+    if (code === undefined || code.length === 0) continue
+    const status = mapBranchFileStatus(code)
+    let origPath: string | undefined
+    let filePath: string | undefined
+    if (status === 'renamed' || status === 'copied') {
+      origPath = statusTokens[index + 1]
+      filePath = statusTokens[index + 2]
+      index += 2
+    } else {
+      filePath = statusTokens[index + 1]
+      index += 1
+    }
+    if (filePath === undefined || filePath.length === 0) continue
+    const stats = statsByPath.get(filePath)
+    files.push({
+      path: filePath,
+      ...(origPath !== undefined && origPath.length > 0 ? { origPath } : {}),
+      status,
+      additions: stats?.additions ?? 0,
+      deletions: stats?.deletions ?? 0,
+    })
+  }
+  return files
+}

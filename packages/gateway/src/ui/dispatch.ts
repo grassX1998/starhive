@@ -2,10 +2,14 @@ import {
   hasChatLazyV1,
   hasEnginesV2,
   hasImageAttachment,
+  hasScmV1,
+  hasTasksV1,
   isChatV3OnlyOp,
+  isScmV1OnlyOp,
   isSystemEngine,
+  isTasksV1DiffBaseBody,
+  isTasksV1OnlyOp,
   projectChatListResponseWithoutSystemEngines,
-  projectChatSummaryToV2,
   protocolError,
   type BrokerReqOp,
   type BrokerResBody,
@@ -21,7 +25,14 @@ import type { BrokerHub } from '../brokerHub.js'
 import { asProtocolError, type Logger } from '../types.js'
 import type { UiSubscriptionManager } from './subscriptions.js'
 import type { UiTerminalManager } from './terminals.js'
-import { capabilityForOp, chatEventFor, watchKey, type UiConnection, type UiHubDeps } from './types.js'
+import {
+  capabilityForOp,
+  chatEventFor,
+  projectChatSummaryForConn,
+  watchKey,
+  type UiConnection,
+  type UiHubDeps,
+} from './types.js'
 
 export interface UiDispatchContext {
   deps: UiHubDeps
@@ -103,10 +114,10 @@ export async function dispatchUiRequest(
         body.chatId,
         body.fromSeq,
       )
-      const projected = conn.features.has('chat.v3')
-        ? subscribed
-        : { ...subscribed, summary: projectChatSummaryToV2(subscribed.summary) }
-      return projected as UiResBody<'chat.subscribe'>
+      return {
+        ...subscribed,
+        summary: projectChatSummaryForConn(conn, subscribed.summary),
+      } as UiResBody<'chat.subscribe'>
     }
     case 'chat.unsubscribe': {
       const body = frame.body as unknown as { deviceId: string; chatId: string }
@@ -170,9 +181,7 @@ async function handleResume(
         deviceId: chat.deviceId,
         chatId: chat.chatId,
         subscriptionId: response.subscriptionId,
-        summary: conn.features.has('chat.v3')
-          ? response.summary
-          : projectChatSummaryToV2(response.summary),
+        summary: projectChatSummaryForConn(conn, response.summary),
         replayTo: response.replayTo,
       })
     } catch (error) {
@@ -234,7 +243,41 @@ async function handleForwardedOp(
   ) {
     throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate chat.v3 for ${frame.op}`)
   }
-  if (frame.op === 'chat.create' && isSystemEngine((body as { engine?: string }).engine ?? '')) {
+  if (
+    isTasksV1OnlyOp(frame.op) ||
+    (frame.op === 'git.diffBase' && isTasksV1DiffBaseBody(body))
+  ) {
+    if (!hasTasksV1(conn.features)) {
+      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate tasks.v1 for ${frame.op}`)
+    }
+    if (
+      ctx.brokerHub.isOnline(deviceId) &&
+      (!ctx.brokerHub.hasFeature(deviceId, 'tasks.v1') ||
+        !ctx.brokerHub.hasFeature(deviceId, 'chat.v3'))
+    ) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} does not support tasks.v1 (broker too old)`,
+      )
+    }
+  }
+  if (
+    isScmV1OnlyOp(frame.op)
+  ) {
+    if (!hasScmV1(conn.features)) {
+      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate scm.v1 for ${frame.op}`)
+    }
+    if (ctx.brokerHub.isOnline(deviceId) && !ctx.brokerHub.hasFeature(deviceId, 'scm.v1')) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} does not support scm.v1 (broker too old)`,
+      )
+    }
+  }
+  if (
+    (frame.op === 'chat.create' || frame.op === 'task.create') &&
+    isSystemEngine((body as { engine?: string }).engine ?? '')
+  ) {
     if (!hasEnginesV2(conn.features)) {
       throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate engines.v2')
     }
@@ -256,6 +299,19 @@ async function handleForwardedOp(
       `device ${deviceId} does not support image attachments (broker too old)`,
     )
   }
+  if (
+    frame.op === 'task.create' &&
+    hasImageAttachment(
+      (body as { initialInput?: { attachments?: ChatAttachment[] } }).initialInput?.attachments,
+    ) &&
+    ctx.brokerHub.isOnline(deviceId) &&
+    !ctx.brokerHub.hasFeature(deviceId, 'chat.images.v1')
+  ) {
+    throw protocolError(
+      'UNSUPPORTED_BY_DEVICE',
+      `device ${deviceId} does not support image attachments (broker too old)`,
+    )
+  }
   const result = await ctx.forwardOp(conn, deviceId, frame.op as BrokerReqOp, body)
   if (
     frame.op === 'chat.create' ||
@@ -263,7 +319,10 @@ async function handleForwardedOp(
     frame.op === 'chat.setMode' ||
     frame.op === 'chat.rename' ||
     frame.op === 'chat.archive' ||
-    frame.op === 'chat.fork'
+    frame.op === 'chat.fork' ||
+    frame.op === 'task.create' ||
+    frame.op === 'scm.prCreate' ||
+    (frame.op === 'task.archive' && (result as { archived?: boolean }).archived === true)
   ) {
     ctx.chatsChanged(deviceId)
   }
@@ -272,8 +331,9 @@ async function handleForwardedOp(
     if (!hasEnginesV2(conn.features)) {
       listResult = projectChatListResponseWithoutSystemEngines(listResult)
     }
-    if (!conn.features.has('chat.v3')) {
-      listResult = { ...listResult, chats: listResult.chats.map(projectChatSummaryToV2) }
+    listResult = {
+      ...listResult,
+      chats: listResult.chats.map(summary => projectChatSummaryForConn(conn, summary)),
     }
     return listResult as UiResBody<typeof frame.op>
   }

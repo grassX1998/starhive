@@ -6,6 +6,8 @@ import {
   CHAT_ENGINE_DESCRIPTION,
   CHAT_UI,
   KIND_LABEL,
+  TASK_UI,
+  deviceCapAvailable,
 } from '../../copy'
 import { Icon } from '../../icons'
 import { Modal } from '../Modal'
@@ -136,13 +138,26 @@ export function ChatEmptyPicker(props: {
   loaded: boolean
   creating: ChatEngine | null
   onCreateChat: (engine: ChatEngine) => void
+  onStartTaskDraft?: () => void
   onOpenEngineSettings: () => void
 }): ReactNode {
   const notReady = MANAGED_CHAT_ENGINES.filter(engine => engineState(props.device, engine) !== 'ready')
+  const gitCapable = deviceCapAvailable(props.device, 'git')
   return (
     <div className="cempty">
       <Icon name="claude" />
       <b>{CHAT_COLUMN_UI.emptyTitle}</b>
+      {props.onStartTaskDraft !== undefined && gitCapable ? (
+        <button
+          type="button"
+          className="btn sm pri"
+          disabled={!props.ready || props.creating !== null}
+          onClick={props.onStartTaskDraft}
+        >
+          <Icon name="worktree" />
+          {TASK_UI.newTaskEmptyBtn}
+        </button>
+      ) : null}
       <div className="ecards">
         {pickerEngines(props.device).map(engine => (
           <EnginePickerButton

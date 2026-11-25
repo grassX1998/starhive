@@ -9,7 +9,7 @@ import { lazy, Suspense, useState, type Dispatch, type MutableRefObject, type Re
 
 import type { ApiClient } from '../../api/client'
 import type { BrokerConfigParams, GatewayInfoResponse } from '../../api/types'
-import type { FsEntry } from '../../conn/UiConnection'
+import type { FsEntry, UiConnection } from '../../conn/UiConnection'
 import { APP_UI, PROJECT_UI, basename, sessionDisplayName, type ConnectionPhase } from '../../copy'
 import type { Action, ModalState } from '../../state/appState'
 import { parseProjectKey } from '../../state/projects'
@@ -30,6 +30,9 @@ const NewSessionDialog = lazy(() =>
 const OpenFolderDialog = lazy(() =>
   import('../OpenFolderDialog').then(module => ({ default: module.OpenFolderDialog })),
 )
+const ProjectScmDrawer = lazy(() =>
+  import('../project/ProjectScmDrawer').then(module => ({ default: module.ProjectScmDrawer })),
+)
 const SettingsWindow = lazy(() =>
   import('../SettingsWindow').then(module => ({ default: module.SettingsWindow })),
 )
@@ -45,6 +48,7 @@ export interface AppModalsProps {
   artifacts: ArtifactInfo[]
   ackedUpdates: string[]
   connectionPhase: ConnectionPhase
+  uiConnection?: UiConnection | null
   canWrite: boolean
   clock: number
   sessionLabels: Map<string, string>
@@ -73,6 +77,7 @@ export interface AppModalsProps {
   onLogout: () => void
   onOpenAgentConfig: () => void
   onEndSession: (deviceId: string, session: string) => void
+  onToast?: (message: string) => void
 }
 
 /** App 级模态弹窗集合：会话/文件夹/移除项目/设备信息/移除设备/添加设备/设置/结束会话。 */
@@ -285,6 +290,7 @@ export function AppModals(props: AppModalsProps): ReactNode {
             updates={props.updates}
             artifacts={props.artifacts}
             connection={props.connectionPhase}
+            {...(props.uiConnection !== undefined ? { uiConnection: props.uiConnection } : {})}
             canWrite={props.canWrite}
             now={props.clock}
             availableVersionFor={props.availableVersionFor}
@@ -300,9 +306,35 @@ export function AppModals(props: AppModalsProps): ReactNode {
               close()
               props.onOpenAgentConfig()
             }}
+            {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
           />
         </Suspense>
       )
+
+    case 'project-scm': {
+      const ref = parseProjectKey(modal.key)
+      if (ref === undefined) return null
+      const project = ws.projects.find(
+        item => item.deviceId === ref.deviceId && item.path === ref.path,
+      )
+      const path = project?.path ?? ref.path
+      const device = ws.devices.find(item => item.deviceId === ref.deviceId)
+      return (
+        <Suspense fallback={null}>
+          <ProjectScmDrawer
+            deviceId={ref.deviceId}
+            projectPath={path}
+            projectName={basename(path)}
+            online={device?.status === 'online'}
+            canWrite={props.canWrite}
+            uiConnection={props.uiConnection ?? null}
+            onClose={close}
+            onOpenScmSettings={() => dispatch({ type: 'modal', modal: { type: 'prefs', pane: 'scm' } })}
+            {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
+          />
+        </Suspense>
+      )
+    }
 
     case 'end-session': {
       const session = ws.sessions[modal.deviceId]?.sessions.find(

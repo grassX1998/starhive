@@ -9,8 +9,22 @@ import {
   type ErrorCode,
   type ExecExitReason,
   type ExecStream,
+  type GitRemoteEntry,
+  type GitRemoteInfoResponse,
+  type GitPushResponse,
   type Project,
+  type ProjectScmConfig,
   type ProtocolError,
+  type ScmAccountPutBody,
+  type ScmAccountSummary,
+  type ScmAccountTestResponse,
+  type ScmPrCreateBody,
+  type ScmPrCreateResponse,
+  type ScmProjectGetResponse,
+  type ScmProvider,
+  type ScmProxyMode,
+  type TaskPrInfo,
+  type TaskRemoteStatus,
   type TermClosedReason,
   type UiEvtBody,
   type UiReqBody,
@@ -34,7 +48,30 @@ export type FsStat = UiResBody<'fs.stat'>
 export type GitChange = UiResBody<'git.status'>['changes'][number]
 export type GitStatusResult = UiResBody<'git.status'>
 export type GitBranch = UiResBody<'git.branches'>['branches'][number]
+export type GitWorktreeInfo = UiResBody<'git.worktreeList'>['worktrees'][number]
+export type GitWorktreeCreateResult = UiResBody<'git.worktreeCreate'>
+export type GitDiffBranchResult = UiResBody<'git.diffBranch'>
+export type GitMergeCheckResult = UiResBody<'git.mergeCheck'>
+export type TaskCreateResult = UiResBody<'task.create'>
+export type TaskArchiveResult = UiResBody<'task.archive'>
+export type TaskSetupProgress = UiEvtBody<'task.setupProgress'>
 export type FileChangeKind = UiEvtBody<'fs.changed'>['kind']
+export type {
+  GitPushResponse,
+  GitRemoteEntry,
+  GitRemoteInfoResponse,
+  ProjectScmConfig,
+  ScmAccountPutBody,
+  ScmAccountSummary,
+  ScmAccountTestResponse,
+  ScmPrCreateBody,
+  ScmPrCreateResponse,
+  ScmProjectGetResponse,
+  ScmProvider,
+  ScmProxyMode,
+  TaskPrInfo,
+  TaskRemoteStatus,
+}
 
 export interface SocketLike {
   readyState: number
@@ -141,6 +178,10 @@ export type ConnectionEvent =
     }
   /** 设备引擎安装状态更新（与 DeviceSummary.engines 同源）。 */
   | { type: 'engines-status'; deviceId: string; engines: EngineStatusMap }
+  /** 任务型会话 Worktree 创建阶段推送（tasks.v1）。 */
+  | ({ type: 'task-setup-progress' } & UiEvtBody<'task.setupProgress'>)
+  /** 任务型会话远端 PR/MR 与 CI 状态推送（scm.v1）。 */
+  | ({ type: 'task-remote-status' } & UiEvtBody<'task.remoteStatus'>)
 
 export class ConnectionError extends Error {
   readonly code: ErrorCode

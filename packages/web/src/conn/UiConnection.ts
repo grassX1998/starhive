@@ -32,6 +32,7 @@ import {
   withUiFeatures,
 } from './helpers'
 import { ProjectsRestClient } from './projectsRest'
+import { ScmRpcClient } from './scmClient'
 import { TerminalChannelManager } from './terminalManager'
 import {
   ConnectionError,
@@ -44,10 +45,31 @@ import {
   type FsStat,
   type GitBranch,
   type GitChange,
+  type GitDiffBranchResult,
+  type GitMergeCheckResult,
+  type GitPushResponse,
+  type GitRemoteEntry,
+  type GitRemoteInfoResponse,
   type GitStatusResult,
+  type GitWorktreeCreateResult,
+  type GitWorktreeInfo,
   type ProjectListResult,
+  type ProjectScmConfig,
+  type ScmAccountPutBody,
+  type ScmAccountSummary,
+  type ScmAccountTestResponse,
+  type ScmPrCreateBody,
+  type ScmPrCreateResponse,
+  type ScmProjectGetResponse,
+  type ScmProvider,
+  type ScmProxyMode,
   type SocketFactory,
   type SocketLike,
+  type TaskArchiveResult,
+  type TaskCreateResult,
+  type TaskPrInfo,
+  type TaskRemoteStatus,
+  type TaskSetupProgress,
   type TerminalRegistration,
   type UiConnectionOptions,
 } from './types'
@@ -65,10 +87,31 @@ export {
   type FsStat,
   type GitBranch,
   type GitChange,
+  type GitDiffBranchResult,
+  type GitMergeCheckResult,
+  type GitPushResponse,
+  type GitRemoteEntry,
+  type GitRemoteInfoResponse,
   type GitStatusResult,
+  type GitWorktreeCreateResult,
+  type GitWorktreeInfo,
   type ProjectListResult,
+  type ProjectScmConfig,
+  type ScmAccountPutBody,
+  type ScmAccountSummary,
+  type ScmAccountTestResponse,
+  type ScmPrCreateBody,
+  type ScmPrCreateResponse,
+  type ScmProjectGetResponse,
+  type ScmProvider,
+  type ScmProxyMode,
   type SocketFactory,
   type SocketLike,
+  type TaskArchiveResult,
+  type TaskCreateResult,
+  type TaskPrInfo,
+  type TaskRemoteStatus,
+  type TaskSetupProgress,
   type TerminalRegistration,
   type UiConnectionOptions,
 }
@@ -99,6 +142,7 @@ export class UiConnection {
   private readonly fsGit: FsGitClient
   private readonly chatClient: ChatRpcClient
   private readonly projectsRest: ProjectsRestClient
+  readonly scm: ScmRpcClient
   private socket: SocketLike | undefined
   private timer: ReturnType<typeof setTimeout> | undefined
   private attempt = 0
@@ -134,6 +178,7 @@ export class UiConnection {
     }
     this.fsGit = new FsGitClient(host)
     this.chatClient = new ChatRpcClient(host)
+    this.scm = new ScmRpcClient(host)
     this.terminalMgr = new TerminalChannelManager({
       ...host,
       isDeviceOnline: deviceId => this.deviceOnline.get(deviceId),
@@ -319,9 +364,61 @@ export class UiConnection {
     deviceId: string,
     root: string,
     path: string,
-    ref: 'HEAD' | 'INDEX',
+    ref: 'HEAD' | 'INDEX' | 'MERGE_BASE',
+    baseRef?: string,
   ): Promise<string> {
-    return this.fsGit.gitDiffBase(deviceId, root, path, ref)
+    return this.fsGit.gitDiffBase(deviceId, root, path, ref, baseRef)
+  }
+
+  gitWorktreeList(deviceId: string, root: string): Promise<UiResBody<'git.worktreeList'>> {
+    return this.fsGit.gitWorktreeList(deviceId, root)
+  }
+
+  gitWorktreeCreate(
+    deviceId: string,
+    body: Omit<UiReqBody<'git.worktreeCreate'>, 'deviceId'>,
+  ): Promise<GitWorktreeCreateResult> {
+    return this.fsGit.gitWorktreeCreate(deviceId, body)
+  }
+
+  gitWorktreeRemove(
+    deviceId: string,
+    root: string,
+    path: string,
+    force?: boolean,
+  ): Promise<void> {
+    return this.fsGit.gitWorktreeRemove(deviceId, root, path, force)
+  }
+
+  gitBranchRename(
+    deviceId: string,
+    root: string,
+    oldName: string,
+    newName: string,
+  ): Promise<void> {
+    return this.fsGit.gitBranchRename(deviceId, root, oldName, newName)
+  }
+
+  gitBranchDelete(
+    deviceId: string,
+    root: string,
+    branch: string,
+    force?: boolean,
+  ): Promise<void> {
+    return this.fsGit.gitBranchDelete(deviceId, root, branch, force)
+  }
+
+  gitDiffBranch(deviceId: string, root: string, baseRef: string): Promise<GitDiffBranchResult> {
+    return this.fsGit.gitDiffBranch(deviceId, root, baseRef)
+  }
+
+  gitMergeCheck(
+    deviceId: string,
+    root: string,
+    branch: string,
+    baseRef: string,
+  ): Promise<GitMergeCheckResult> {
+    return this.fsGit.gitMergeCheck(deviceId, root, branch, baseRef)
   }
 
   // -------------------------------------------------------------------------
@@ -465,6 +562,21 @@ export class UiConnection {
     archived: boolean,
   ): Promise<UiResBody<'chat.archive'>> {
     return this.chatClient.chatArchive(deviceId, chatId, archived)
+  }
+
+  createTask(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.create'>, 'deviceId'>,
+  ): Promise<TaskCreateResult> {
+    return this.chatClient.createTask(deviceId, body)
+  }
+
+  cancelTaskSetup(deviceId: string, opId: string): Promise<{ cancelled: boolean }> {
+    return this.chatClient.cancelTaskSetup(deviceId, opId)
+  }
+
+  archiveTask(deviceId: string, chatId: string, force?: boolean): Promise<TaskArchiveResult> {
+    return this.chatClient.archiveTask(deviceId, chatId, force)
   }
 
   chatMcp(
@@ -782,6 +894,22 @@ export class UiConnection {
           type: 'engines-status',
           deviceId: status.deviceId,
           engines: status.engines,
+        })
+        break
+      }
+      case 'task.setupProgress': {
+        const progress = body as UiEvtBody<'task.setupProgress'>
+        this.emit({
+          type: 'task-setup-progress',
+          ...progress,
+        })
+        break
+      }
+      case 'task.remoteStatus': {
+        const remote = body as UiEvtBody<'task.remoteStatus'>
+        this.emit({
+          type: 'task-remote-status',
+          ...remote,
         })
         break
       }

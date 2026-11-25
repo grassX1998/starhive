@@ -234,18 +234,23 @@ export function useProjectFileOps(options: UseProjectFileOpsOptions) {
   )
 
   const openDiff = useCallback(
-    async (relativePath: string, ref: 'HEAD' | 'INDEX'): Promise<void> => {
+    async (
+      relativePath: string,
+      ref: 'HEAD' | 'INDEX' | 'MERGE_BASE',
+      baseRef?: string,
+    ): Promise<void> => {
       if (connection === null || !connectionOpen || !hasFs || !hasGit) return
       const path = joinRemotePath(rootPath, relativePath)
-      const id = `diff:${ref}:${path}`
+      const id =
+        ref === 'MERGE_BASE' ? `diff:MERGE_BASE:${baseRef ?? ''}:${path}` : `diff:${ref}:${path}`
       try {
         let base = ''
         let baseMissing = false
         try {
-          base = await connection.gitDiffBase(deviceId, rootPath, relativePath, ref)
+          base = await connection.gitDiffBase(deviceId, rootPath, relativePath, ref, baseRef)
         } catch (error) {
           if (!(error instanceof ConnectionError && error.code === 'NOT_FOUND')) throw error
-          // 新增/未跟踪文件在 HEAD 或 INDEX 中尚无基准内容（兼容旧版 broker 返回 NOT_FOUND）：按空基线对比。
+          // 新增/未跟踪文件在 HEAD / INDEX / MERGE_BASE 中尚无基准内容：按空基线对比。
           base = ''
           baseMissing = true
         }
@@ -261,11 +266,13 @@ export function useProjectFileOps(options: UseProjectFileOpsOptions) {
         }
         const existing = docsRef.current.find(item => item.id === id)
         const revealSeq = (existing?.kind === 'diff' ? (existing.revealSeq ?? 0) : 0) + 1
+        const baseName = remoteBasename(path)
         const diff: DiffDoc = {
           kind: 'diff',
           id,
           path,
-          name: remoteBasename(path),
+          name:
+            ref === 'MERGE_BASE' && baseRef !== undefined ? `${baseName} (vs ${baseRef})` : baseName,
           baseContent: base,
           modifiedContent: modified,
           mode: 'inline',

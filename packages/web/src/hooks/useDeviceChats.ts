@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { ConnectionEvent, UiConnection } from '../conn/UiConnection'
 import { deviceCapAvailable } from '../copy'
-import { projectForCwd, type ProjectRef } from '../state/projects'
+import { chatOwnerProject, type ProjectRef } from '../state/projects'
 import { keyForProject } from '../state/workspaceState'
 
 function sortChats(chats: readonly ChatSummary[]): ChatSummary[] {
@@ -150,6 +150,20 @@ export function useDeviceChats(options: {
         }))
         return
       }
+      if (event.type === 'task-remote-status') {
+        setChatsByDevice(current => {
+          const list = current[event.deviceId]
+          if (list === undefined) return current
+          let changed = false
+          const next = list.map(chat => {
+            if (chat.chatId !== event.chatId) return chat
+            changed = true
+            return { ...chat, remoteStatus: event.status }
+          })
+          return changed ? { ...current, [event.deviceId]: next } : current
+        })
+        return
+      }
       if (event.type === 'chat-event') {
         const inner = event.event
         if (
@@ -207,7 +221,7 @@ export function useDeviceChats(options: {
       const home = deviceHome.get(deviceId)
       for (const chat of chats) {
         if (chat.archived === true) continue
-        const owner = projectForCwd(projects, deviceId, chat.cwd, home)
+        const owner = chatOwnerProject(projects, deviceId, chat, home)
         if (owner === undefined) continue
         const key = keyForProject(owner)
         const bucket = result[key]

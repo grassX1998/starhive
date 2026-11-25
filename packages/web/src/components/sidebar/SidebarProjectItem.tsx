@@ -1,7 +1,7 @@
 import type { ChatSummary, DeviceSummary } from '@starhive/protocol'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 
-import { CHAT_UI, KIND_LABEL, basename } from '../../copy'
+import { CHAT_UI, KIND_LABEL, TASK_CI_UI, TASK_UI, basename } from '../../copy'
 import { Icon } from '../../icons'
 import type { FloatingRectAnchor } from '../../layout'
 import type { ProjectSessionGroup } from '../../state/projects'
@@ -135,55 +135,117 @@ export function SidebarProjectItem({
       </div>
       {expandedProject ? (
         <div className="prj-sessions" role="group" aria-label={`${name} 会话`}>
-          {chats.map(chat => {
-            const chatLabel = chat.title ?? KIND_LABEL[chat.engine]
-            const chatSelected = selected && activeChatId === chat.chatId
-            const sesIndex = sessionOrder?.indexOf(`chat:${item.key}\u0000${chat.chatId}`) ?? -1
+          {(() => {
+            const taskChats = chats.filter(chat => chat.kind === 'task')
+            const sessionChats = chats.filter(chat => chat.kind !== 'task')
+            const renderChatRow = (chat: ChatSummary): ReactNode => {
+              const chatLabel = chat.title ?? KIND_LABEL[chat.engine]
+              const chatSelected = selected && activeChatId === chat.chatId
+              const sesIndex = sessionOrder?.indexOf(`chat:${item.key}\u0000${chat.chatId}`) ?? -1
+              const isTask = chat.kind === 'task'
+              return (
+                <div
+                  key={chat.chatId}
+                  className={`row prj-ses${isTask ? ' is-task' : ''}${offline ? ' dis' : ''}${chatSelected ? ' sel' : ''}`}
+                  role="treeitem"
+                  aria-selected={chatSelected}
+                  tabIndex={0}
+                  title={
+                    isTask && chat.worktree !== undefined
+                      ? `${KIND_LABEL[chat.engine]} · ${chatLabel} (${chat.worktree.branch})`
+                      : `${KIND_LABEL[chat.engine]} · ${chatLabel}`
+                  }
+                  onClick={() => {
+                    if (offline) return
+                    if (onActivateProjectChat !== undefined) onActivateProjectChat(chat.chatId)
+                    else onActivateProject()
+                  }}
+                  onKeyDown={event => {
+                    if (event.key !== 'Enter' || offline) return
+                    if (onActivateProjectChat !== undefined) onActivateProjectChat(chat.chatId)
+                    else onActivateProject()
+                  }}
+                >
+                  <Icon name={chat.engine} className="eng" />
+                  {isTask && chat.worktree !== undefined ? (
+                    <span className="prj-chat-body">
+                      <span className="lbl">{chatLabel}</span>
+                      <span className="prj-task-meta">
+                        <Icon name="branch" />
+                        <code>{chat.worktree.branch}</code>
+                        {chat.remoteStatus?.mergedIntoBase === true ||
+                        chat.remoteStatus?.pr?.state === 'merged' ? (
+                          <span className="prj-task-pill merged">
+                            {TASK_CI_UI.sidebarRecyclable}
+                          </span>
+                        ) : chat.remoteStatus !== undefined ? (
+                          <>
+                            {chat.remoteStatus.pr !== undefined ? (
+                              <span className="prj-task-pill">
+                                #{chat.remoteStatus.pr.number}
+                              </span>
+                            ) : null}
+                            {chat.remoteStatus.ci.state === 'failed' ||
+                            chat.remoteStatus.ci.state === 'running' ||
+                            chat.remoteStatus.ci.state === 'passed' ? (
+                              <span className={`prj-task-pill ${chat.remoteStatus.ci.state}`}>
+                                {chat.remoteStatus.ci.state === 'failed'
+                                  ? 'CI✕'
+                                  : chat.remoteStatus.ci.state === 'running'
+                                    ? 'CI…'
+                                    : 'CI✓'}
+                              </span>
+                            ) : null}
+                          </>
+                        ) : null}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="lbl">{chatLabel}</span>
+                  )}
+                  {!offline && onArchiveProjectChat !== undefined ? (
+                    <button
+                      type="button"
+                      className="ib ses-arch"
+                      title={CHAT_UI.historyArchive}
+                      aria-label={`${CHAT_UI.historyArchive} ${chatLabel}`}
+                      onClick={event => {
+                        event.stopPropagation()
+                        onArchiveProjectChat(chat)
+                      }}
+                    >
+                      <Icon name="archive" />
+                    </button>
+                  ) : null}
+                  <SessionStatusIcon chat={chat} />
+                  {sesIndex >= 0 && sesIndex < 9 ? (
+                    <kbd className="alt-num">
+                      {altPrefix}
+                      {sesIndex + 1}
+                    </kbd>
+                  ) : null}
+                </div>
+              )
+            }
+            if (taskChats.length === 0) {
+              return chats.map(renderChatRow)
+            }
             return (
-              <div
-                key={chat.chatId}
-                className={`row prj-ses${offline ? ' dis' : ''}${chatSelected ? ' sel' : ''}`}
-                role="treeitem"
-                aria-selected={chatSelected}
-                tabIndex={0}
-                title={`${KIND_LABEL[chat.engine]} · ${chatLabel}`}
-                onClick={() => {
-                  if (offline) return
-                  if (onActivateProjectChat !== undefined) onActivateProjectChat(chat.chatId)
-                  else onActivateProject()
-                }}
-                onKeyDown={event => {
-                  if (event.key !== 'Enter' || offline) return
-                  if (onActivateProjectChat !== undefined) onActivateProjectChat(chat.chatId)
-                  else onActivateProject()
-                }}
-              >
-                <Icon name={chat.engine} className="eng" />
-                <span className="lbl">{chatLabel}</span>
-                {!offline && onArchiveProjectChat !== undefined ? (
-                  <button
-                    type="button"
-                    className="ib ses-arch"
-                    title={CHAT_UI.historyArchive}
-                    aria-label={`${CHAT_UI.historyArchive} ${chatLabel}`}
-                    onClick={event => {
-                      event.stopPropagation()
-                      onArchiveProjectChat(chat)
-                    }}
-                  >
-                    <Icon name="archive" />
-                  </button>
+              <>
+                <div className="prj-subhead">
+                  <Icon name="worktree" />
+                  <span>{TASK_UI.tasksSection}</span>
+                </div>
+                {taskChats.map(renderChatRow)}
+                {sessionChats.length > 0 ? (
+                  <>
+                    <div className="prj-subhead">{TASK_UI.sessionsSection}</div>
+                    {sessionChats.map(renderChatRow)}
+                  </>
                 ) : null}
-                <SessionStatusIcon chat={chat} />
-                {sesIndex >= 0 && sesIndex < 9 ? (
-                  <kbd className="alt-num">
-                    {altPrefix}
-                    {sesIndex + 1}
-                  </kbd>
-                ) : null}
-              </div>
+              </>
             )
-          })}
+          })()}
         </div>
       ) : null}
     </div>

@@ -76,7 +76,7 @@ export interface ExecRun {
   signal?: string | null
 }
 
-export type PrefsPane = 'general' | 'updates' | 'keys' | 'account'
+export type PrefsPane = 'general' | 'updates' | 'scm' | 'keys' | 'account'
 
 export type ModalState =
   | { type: 'new-session'; deviceId?: string; error?: string; busyKind?: SessionKind }
@@ -85,6 +85,7 @@ export type ModalState =
   | { type: 'device-info'; deviceId: string }
   | { type: 'add-device' }
   | { type: 'prefs'; pane: PrefsPane }
+  | { type: 'project-scm'; key: string }
   | { type: 'end-session'; deviceId: string; session: string }
   | { type: 'remove-device'; deviceId: string }
   | { type: 'remove-project'; key: string; dirty: boolean }

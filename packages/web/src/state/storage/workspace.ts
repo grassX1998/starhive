@@ -5,6 +5,7 @@ import {
   createWorkspaceState,
   toSerializableWorkspace,
   type ActiveSelection,
+  type ScopeScene,
   type SerializableWorkspace,
   type WorkspaceFile,
   type WorkspaceLayout,
@@ -90,9 +91,31 @@ function parseStoredLayout(value: unknown): WorkspaceLayout {
   return clampLayout(next)
 }
 
+function parseScopeScenes(value: unknown): Record<string, ScopeScene> | undefined {
+  if (!isRecord(value)) return undefined
+  const scenes: Record<string, ScopeScene> = {}
+  for (const [rootPath, rawScene] of Object.entries(value)) {
+    if (rootPath === '' || !isRecord(rawScene)) continue
+    scenes[rootPath] = {
+      openFiles: parseFiles(rawScene.openFiles),
+      activeFile: typeof rawScene.activeFile === 'string' ? rawScene.activeFile : null,
+      treeView:
+        rawScene.treeView === 'changes'
+          ? 'changes'
+          : rawScene.treeView === 'agent'
+            ? 'agent'
+            : 'files',
+      hiddenShells: parseShells(rawScene.hiddenShells),
+      activeShell: parseShell(rawScene.activeShell),
+    }
+  }
+  return Object.keys(scenes).length > 0 ? scenes : undefined
+}
+
 /** 字段级校验：坏字段回落默认值，其它合法字段照常保留。 */
 function parseWorkspace(value: unknown): SerializableWorkspace | undefined {
   if (!isRecord(value)) return undefined
+  const scopeScenes = parseScopeScenes(value.scopeScenes)
   return {
     openFiles: parseFiles(value.openFiles),
     activeFile: typeof value.activeFile === 'string' ? value.activeFile : null,
@@ -106,6 +129,7 @@ function parseWorkspace(value: unknown): SerializableWorkspace | undefined {
     hiddenShells: parseShells(value.hiddenShells),
     activeShell: parseShell(value.activeShell),
     activeChatId: typeof value.activeChatId === 'string' ? value.activeChatId : null,
+    ...(scopeScenes === undefined ? {} : { scopeScenes }),
   }
 }
 

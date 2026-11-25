@@ -732,6 +732,111 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
   - `tool_call` 新增可选 `inputRef?: ChatBlobRef`（与既有 `outputRef` 配对）：edit/写文件类及大体积入参存为 blob，展开工具卡片时按需拉取。
   - 未协商 `chat.lazy.v1` 的对端由 `projectChatEventWithoutLazy` / `projectChatFrameWithoutLazy` 投影：剥离 `textRef` / `patchRef` / `inputRef`，将 `reasoning_start` 转为同 seq `gap{reason:'unsupported_event'}`；v2 投影 `projectChatFrameToV2` 同步剥离并保留 1:1 seq。
 
+## tasks.v1 与 scm.v1（Task Worktree 隔离、Broker 侧远端凭据与分支 CI 监控）
+
+本节定义 Session 与 Task 的协议区分、Git Worktree 严格隔离原语、Broker 侧 GitHub/GitLab 凭据与分支 CI 监控、以及 Task 合并门禁与自动回收契约。产品源码（`packages/protocol/src` 等）按阶段实现，但契约以此为准。
+
+### T1 特性协商与混版投影
+
+- 新增两个特性标志（进入 `BROKER_FEATURES` 与 Web `UI_FEATURES`）：
+  - `tasks.v1`（依赖 `chat.v3`，提供纯函数 `hasTasksV1(features)` 判断）：表示支持 Task 建模、Draft 延迟创建、`git.worktree*` / `git.diffBranch` / `git.mergeCheck`、`task.*` op 与 `task.setupProgress` 事件。
+  - `scm.v1`（独立协商，提供 `hasScmV1(features)` 判断）：表示支持 Broker 侧远端凭据配置（`scm.*`）、`git.remoteInfo` / `git.fetch` / `git.push` 与分支 CI 监控（`task.remoteStatus`、`task.refreshRemote`、`task.failedCheckLog`）。
+- **下行混版投影**：
+  - 未协商 `tasks.v1` 的 broker / Web：gateway 按连接投影，从 `ChatSummary` 剥离 `kind`、`projectPath`、`worktree`、`archiveReason`、`remoteStatus`；屏蔽 `task.setupProgress` 与 `task.remoteStatus` 事件；拒绝 `task.*` 与新增 `git.worktree*`/`git.branch*`/`git.diffBranch`/`git.mergeCheck` op（`PROTOCOL_UNSUPPORTED`）。
+  - 仅协商 `tasks.v1`、未协商 `scm.v1` 的对端：从 `ChatSummary` 剥离 `remoteStatus`；屏蔽 `task.remoteStatus`；拒绝 `scm.*`、`git.remoteInfo`、`git.fetch`、`git.push`、`task.refreshRemote`、`task.failedCheckLog`。
+- **Broker 回滚兼容**：
+  - `ChatMeta` 新增的 `kind`、`projectPath`、`worktree`、`archiveReason` 均为可选字段；旧 broker 忽略未知字段且仍以 `meta.cwd` 启动引擎，不会崩溃。
+  - `task.remoteStatus` 快照另存 `<chatDir>/remote-status.json`，不污染 `events.jsonl` 与 `snapshot.json`。
+
+### T2 Session vs Task 元数据（`ChatMeta` 与 `ChatSummary`）
+
+- `ChatMeta` / `ChatSummary` 新增可选字段（`strict` schema，未协商 `tasks.v1` 时剥离）：
+  - `kind?: 'session' | 'task'`：缺省视为 `'session'`，兼容存量对话。
+  - `projectPath?: string`：主项目根绝对路径。Web 侧项目归属逻辑优先匹配 `projectPath`，缺省时再回落 `projectForCwd(chat.cwd)`，避免工作目录位于独立 worktree 的 Task 从原项目丢失。
+  - `worktree?: { path: string, branch: string, baseBranch: string, managed: boolean, cleanedAt?: string }`：仅 `kind === 'task'` 存在；创建成功后 `meta.cwd === worktree.path`（若 `worktree.cleanedAt` 存在，表示已回收，前端不可再将其当作活工作目录写文件）。
+  - `archiveReason?: 'merged' | 'abandoned'`：归档原因（正常合并归档 vs 强制废弃销毁）。
+  - `remoteStatus?: TaskRemoteStatus`（仅 `scm.v1`）：最近一次同步的 PR/MR 与分支 CI 快照摘要。
+- **Fork 与共享 Worktree**：
+  - 在 Task 内执行 `chat.fork` 时，子对话默认继承父对话的 `projectPath` 与 `worktree`（仍记录 `kind: 'task'`）。
+  - 物理回收 worktree 前必须扫描 `listChatMetas()` 中所有未归档对话：只要仍有其他未归档对话指向同一个 `worktree.path`，本次只归档当前对话而不销毁 worktree 与分支；最后一个引用者归档时才执行物理清理。
+
+### T3 新增错误码与 `task.archive` 门禁契约
+
+- `ERROR_CODES` 新增 `TASK_NOT_MERGED`（归档门禁未通过时的协议语义标识）。
+- **保持旧 `chat.archive` 严格向后兼容**：
+  - `chat.archive` 仍只用于普通 `Session`（响应保持 `{}`），若对 `kind === 'task'` 调用 `chat.archive`，broker 返回 `BAD_REQUEST`（提示改用 `task.archive`）。
+- **新增 `task.archive`**（`tasks.v1`）：
+  - 请求：`{ chatId, force?: boolean, clientProto?: 2|3 }`。
+  - 门禁校验顺序（未传 `force: true` 时执行）：
+    1. 远端判定（若已配置/识别远端）：最新关联 PR/MR 为 `merged`（覆盖 Squash Merge / Rebase Merge）；或
+    2. 本地判定：`git merge-base --is-ancestor <worktree.branch> <worktree.baseBranch>` 为真 **且** worktree 工作区无未提交/未跟踪改动。
+  - 若门禁不通过且 `force !== true`：不修改任何状态，返回：
+    `{ archived: false, blocked: { reason: 'not_merged', branch, baseBranch, dirtyFiles, unpushedCommits, prState?, prUrl?, ciState? } }`
+    （Web 据此弹出二次确认弹窗，明确列出未提交文件数、未推送提交数、PR 状态与 CI 状态，用户二次确认后带 `force: true` 重发）。
+  - 若门禁通过（`archiveReason: 'merged'`）或 `force === true`（`archiveReason: 'abandoned'`），执行幂等自动回收流水线并返回：
+    `{ archived: true, reason: 'merged' | 'abandoned', cleanup: { worktreeRemoved: boolean, branchDeleted: boolean, terminalsKilled: number, sharedByOthers: boolean } }`。
+  - 回收动作顺序：检查共享引用计数 → 若无其他活跃引用：停止 `agent-host` → 结束所有 `cwd` 位于 `worktree.path`（含子目录）的 tmux 终端会话 → `git -C <projectPath> -c status.showUntrackedFiles=normal worktree remove [--force] -- <worktree.path>` + `git worktree prune` → 删除本地任务分支（普通合并用 `-d`；远端 Squash/Rebase 合并或 `force: true` 用 `-D`）→ 写入 `archived: true`、`closedAt`、`archiveReason`、`worktree.cleanedAt`（保留 `events.jsonl`、PR 链接与最终 `remoteStatus` 供只读回看）。
+
+### T4 新增 `git.*` op（broker ⇄ gateway，UI 侧追加 `deviceId`）
+
+| op | kind | 方向 | body | 响应 | 说明 |
+|---|---|---|---|---|---|
+| `git.remoteInfo` | req | gateway→broker | `{root}` | `{remotes:[{name,url,transport:'ssh'\|'https'\|'other',host?,ownerRepo?,provider?:'github'\|'gitlab'}],defaultBranch?}` | 探测仓库 remote 与默认分支（`scm.v1`） |
+| `git.worktreeList` | req | gateway→broker | `{root}` | `{worktrees:[{path,branch:string\|null,headSha?,isMain,locked,prunable}]}` | 解析 `git worktree list --porcelain -z`（`tasks.v1`） |
+| `git.worktreeCreate` | req | gateway→broker | `{root,baseRef,branch?,fetchRemote?,copyPatterns?}` | `{path,branch,baseBranch,copiedFiles:string[]}` | 在托管目录新建 worktree（`tasks.v1`） |
+| `git.worktreeRemove` | req | gateway→broker | `{root,path,force?}` | `{}` | 安全移除 worktree 并 prune（`tasks.v1`） |
+| `git.branchRename` | req | gateway→broker | `{root,oldBranch,newBranch}` | `{branch}` | 重命名本地分支（`tasks.v1`） |
+| `git.branchDelete` | req | gateway→broker | `{root,branch,force?}` | `{}` | 删除本地分支（`tasks.v1`） |
+| `git.fetch` | req | gateway→broker | `{root,remote?,ref?}` | `{}` | 拉取远端引用（含认证与代理注入，`scm.v1`） |
+| `git.push` | req | gateway→broker | `{root,remote?,branch?,setUpstream?,forceWithLease?}` | `{remote,branch,headSha}` | 推送分支，禁止强推默认主分支（`scm.v1`） |
+| `git.diffBranch` | req | gateway→broker | `{root,baseRef}` | `{baseRef,aheadCommits:[{sha,subject,at}],files:[{path,origPath?,status,additions,deletions}]}` | 对比 `merge-base(HEAD, baseRef)..HEAD` 整分支改动（`tasks.v1`） |
+| `git.mergeCheck` | req | gateway→broker | `{root,branch,baseRef}` | `{isAncestor:boolean,dirtyFiles:number,unpushedCommits:number,headSha:string\|null}` | 本地合并与脏状态校验（`tasks.v1`） |
+
+- `git.diffBase.ref` 在 `tasks.v1` 下扩展为 `'HEAD' | 'INDEX' | 'MERGE_BASE'`（当 `ref === 'MERGE_BASE'` 时可传可选 `baseRef`），用于查看分支总改动单文件对比。
+- **共享 Checkout 切分支保护**：`git.checkout` 执行前由 broker 查询 `ChatManager`，若目标 checkout（同一 `root` 或主目录）下存在 `turnState === 'running'` 的对话，拒绝切换并返回 `CONFLICT`。
+- **外部切分支对账**：worktree 内因用户或 Agent 执行 `git checkout -b` 导致当前分支变化时，broker 在 `git.status` / 对账时同步更新 `ChatMeta.worktree.branch` 并广播 `chats.changed`。
+
+### T5 新增 `task.*` op 与事件（`tasks.v1` / `scm.v1`）
+
+| op / evt | kind | 方向 | body | 响应 | 说明 |
+|---|---|---|---|---|---|
+| `task.create` | req | gateway→broker | `{opId,projectPath,engine,mode?,baseRef,branch?,fetchRemote?,initialInput?:{clientMessageId,text,attachments?,mentions?},clientProto?}` | `{chatId,worktree:{path,branch,baseBranch}}` | Draft 延迟创建流水线，按 `opId` 幂等（`tasks.v1`） |
+| `task.cancelSetup` | req | gateway→broker | `{opId}` | `{cancelled:boolean}` | 取消准备中的 Task，关闭 setup 终端并回滚 worktree 与临时分支（`tasks.v1`） |
+| `task.archive` | req | gateway→broker | `{chatId,force?,clientProto?}` | `{archived:true,reason,cleanup} \| {archived:false,blocked}` | 带合并门禁校验与自动回收（`tasks.v1`） |
+| `task.refreshRemote` | req | gateway→broker | `{chatId}` | `{remoteStatus:TaskRemoteStatus}` | 立即刷新 PR/MR 与 CI 状态（`scm.v1`） |
+| `task.failedCheckLog` | req | gateway→broker | `{chatId,checkId}` | `{name,excerpt,truncated,url?}` | 获取失败 CI Job 尾部日志（≤8 KiB，供「让 Agent 修复 CI」，`scm.v1`） |
+| `task.setupProgress` | evt | broker→gateway | `{opId,chatId?,phase:'running'\|'done'\|'failed'\|'cancelled',stages:[{id:'fetch'\|'checkout'\|'files'\|'setup-script'\|'agent',status:'pending'\|'running'\|'done'\|'skipped'\|'warning'\|'failed',detail?,tail?:string[]}],branch?,worktreePath?,error?}` | — | 创建流水线实时进度（`tasks.v1`） |
+| `task.remoteStatus` | evt | broker→gateway | `{chatId,status:TaskRemoteStatus}` | — | PR/MR 与分支 CI 状态变化推送（`scm.v1`） |
+
+- `task.create` 5 阶段流水线顺序：`fetch`（勾选从远端拉起时 fetch 并从远端 commit SHA 创建分支，避免误设 upstream）→ `checkout`（托管路径 `<brokerRoot>/worktrees/<repo>/<slug>-<sha256[:12]>`，加 `--lock --reason starhive-create-<opId>` 防中断残留，完成后解锁）→ `files`（读取主项目 `.worktreeinclude` 与项目设置复制 `.env*` 等未跟踪文件，拒绝路径穿越与符号链接逃逸）→ `setup-script`（可选项目初始化命令，流式回传最后 4 行日志）→ `agent`（写入 `ChatMeta`、拉起 `agent-host` 并投递 `initialInput`）。
+- `TaskRemoteStatus` 结构：
+  - `provider: 'github' | 'gitlab'`、`host`、`ownerRepo`、`branch`、`baseBranch`、`headSha?: string`
+  - `pr?: { number, title, url, state: 'open'|'merged'|'closed', draft: boolean, mergeable?: boolean, mergedAt?: string, updatedAt?: string }`
+  - `ci: { state: 'none'|'pending'|'running'|'passed'|'failed'|'cancelled', total: number, passed: number, failed: number, pending: number, url?: string, checks: [{ id, name, status: 'queued'|'in_progress'|'completed', conclusion?: 'success'|'failure'|'cancelled'|'skipped'|'neutral'|'timed_out', url?, durationSec?: number }] }`
+  - `mergedIntoBase: boolean`、`syncedAt`、`error?`、`rateLimitedUntil?`
+
+### T6 Broker 侧远端凭据、认证注入与 CI 监控（`scm.v1`）
+
+- **存储位置与密钥隔离**：
+  - 账号元数据：`<brokerRoot>/state/scm-accounts.json`（含 `accountId`、`provider`、`name`、`host`、`apiBaseUrl`、`username?`、`proxyMode: 'auto'|'direct'|'proxy'`、`updatedAt`）。
+  - 凭据明文：`<brokerRoot>/state/scm-secrets.json`（`0600`，`accountId -> { token, updatedAt }`），**仅本机 Broker 读写，绝不下发/上传 Gateway，绝不写入 `.git/config`，API 响应只带 `tokenSet: boolean` 与脱敏尾号/无明文，gateway 日志强制过滤 `token` 字段**。
+  - 项目绑定与初始化规则：`<brokerRoot>/state/scm-projects.json`（按规范化 `projectPath` 索引：`{ remoteName, accountId?, preferHttpsWithToken?, defaultBranch?, worktreeInclude?, setupCommand?, ciMonitorEnabled }`）。
+- **新增 `scm.*` op**（broker ⇄ gateway，UI 追加 `deviceId`）：
+  - `scm.accountList{}` → `{ accounts: ScmAccountSummary[] }`
+  - `scm.accountPut{ accountId?, provider: 'github'|'gitlab', name, host, apiBaseUrl?, token?, proxyMode? }` → `{ account: ScmAccountSummary }`（新建必传 `token`，编辑不传 `token` 时保留原密钥）
+  - `scm.accountDelete{ accountId }` → `{}`
+  - `scm.accountTest{ accountId }` → `{ ok: boolean, username?, scopes?: string[], latencyMs?: number, error?: string }`
+  - `scm.projectGet{ projectPath }` → `{ detected: RemoteInfo, config: ProjectScmConfig }`
+  - `scm.projectPut{ projectPath, config: ProjectScmConfig }` → `{ config: ProjectScmConfig }`
+  - `scm.prCreate{ chatId, title, body?, baseBranch?, draft? }` → `{ pr, remoteStatus }`
+- **`git fetch` / `git push` 认证与代理**：
+  - SSH remote 默认直接复用设备本机 SSH（附 `GIT_SSH_COMMAND='ssh -o BatchMode=yes'`）；若用户配置了该 host 的 PAT 且在项目设置开启 `preferHttpsWithToken`，执行命令时通过 `-c url."https://<host>/".insteadOf="git@<host>:"` 临时切换。
+  - HTTPS remote 且本机 Broker 配有该 host PAT 时，由 Broker 通过内置只读 `git-askpass` 辅助程序经环境一次性提供用户名密码（GitHub：`x-access-token` / `<token>`；GitLab：`oauth2` / `<token>`），同时追加 `-c credential.helper=` 屏蔽旧缓存；子进程 stderr 与错误消息在离开 Broker 前必须替换清理任何 token 子串。
+  - 代理：HTTP API 与 `git fetch/push` 复用 `systemEngines.proxyEnv()` 并遵循 `account.proxyMode`（`auto` / `direct` / `proxy`）。
+- **自适应分支 CI 监控（`TaskMonitor`）**：
+  - 轮询间隔：存在运行中 CI checks 时 `20s`；CI 已终态且 PR/MR 仍 `open` 时 `60s`；无活跃 UI 或断线时退避至 `5min`；`git.push` / `scm.prCreate` / `task.refreshRemote` 触发立即刷新。
+  - GitHub `check-runs` 请求带 `If-None-Match` ETag（304 不扣配额）；遇 403/429 rate-limit 自动解析 `Retry-After` / `X-RateLimit-Reset` 暂停轮询并设置 `rateLimitedUntil`。
+
 ## 脚本
 
 ```bash

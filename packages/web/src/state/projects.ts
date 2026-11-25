@@ -116,7 +116,7 @@ function normalizeProjects<P extends ProjectRef>(projects: readonly P[]): Normal
 }
 
 /** 完整目录段归属：`/a/bc` 不属于 `/a/b`；根 `/` 匹配所有。 */
-function isWithinProject(cwd: string, path: string): boolean {
+export function isWithinProject(cwd: string, path: string): boolean {
   return path === '/' || cwd === path || cwd.startsWith(`${path}/`)
 }
 
@@ -142,6 +142,29 @@ export function projectForCwd<P extends ProjectRef>(
   const cwdPath = normalizeProjectPath(cwd, home)
   if (cwdPath.status !== 'ok') return undefined
   const candidates = normalizeProjects(projects.filter(project => project.deviceId === deviceId))
+  return longestMatch(candidates, cwdPath.path)?.project
+}
+
+/** Task 优先按 `projectPath` 匹配所属项目；普通 Session 或缺省时按 `cwd` 最长匹配。 */
+export function chatOwnerProject<P extends ProjectRef>(
+  projects: readonly P[],
+  deviceId: string,
+  chat: { cwd: string; projectPath?: string },
+  home?: string | null,
+): P | undefined {
+  const candidates = normalizeProjects(projects.filter(project => project.deviceId === deviceId))
+  if (candidates.length === 0) return undefined
+  if (chat.projectPath !== undefined) {
+    const projectPath = normalizeProjectPath(chat.projectPath, home)
+    if (projectPath.status === 'ok') {
+      const exact = candidates.find(candidate => candidate.path === projectPath.path)
+      if (exact !== undefined) return exact.project
+      const parent = longestMatch(candidates, projectPath.path)
+      if (parent !== undefined) return parent.project
+    }
+  }
+  const cwdPath = normalizeProjectPath(chat.cwd, home)
+  if (cwdPath.status !== 'ok') return undefined
   return longestMatch(candidates, cwdPath.path)?.project
 }
 
@@ -337,4 +360,85 @@ export function visibleShells(
       ? undefined
       : visible.find(session => sameShell(session, activeIdentity))) ?? visible[0]
   return { visible, active }
+}
+
+/** 提取已知 Task 的全部 worktree 路径（去重）。 */
+export function collectWorktreePaths(
+  chats: readonly { worktree?: { path: string } | undefined }[],
+): string[] {
+  const paths = new Set<string>()
+  for (const chat of chats) {
+    if (chat.worktree !== undefined && chat.worktree.path !== '') {
+      paths.add(chat.worktree.path)
+    }
+  }
+  return [...paths]
+}
+
+/**
+ * 严格按 `effectiveRoot` 过滤终端会话：
+ * - 只保留 cwd 落在 `effectiveRoot` 内的会话；
+ * - 排除其他 worktree 路径（除非 `effectiveRoot` 本身位于该 worktree 内），确保主目录与各 Task 完全隔离。
+ */
+export function filterSessionsForRoot(
+  deviceSessions: readonly SessionInfo[],
+  effectiveRoot: string,
+  home?: string | null,
+  excludedWorktreePaths: readonly string[] = [],
+): SessionInfo[] {
+  const rootNorm = normalizeProjectPath(effectiveRoot, home)
+  if (rootNorm.status !== 'ok') return []
+  const excluded: string[] = []
+  for (const rawPath of excludedWorktreePaths) {
+    const norm = normalizeProjectPath(rawPath, home)
+    if (norm.status !== 'ok') continue
+    if (isWithinProject(rootNorm.path, norm.path)) continue
+    excluded.push(norm.path)
+  }
+  const matched: SessionInfo[] = []
+  for (const session of deviceSessions) {
+    const cwdNorm = normalizeProjectPath(session.cwd, home)
+    if (cwdNorm.status !== 'ok') continue
+    if (!isWithinProject(cwdNorm.path, rootNorm.path)) continue
+    if (excluded.some(wtPath => isWithinProject(cwdNorm.path, wtPath))) continue
+    matched.push(session)
+  }
+  return matched.sort(byCreatedAt)
+}
+
+/**
+ * 从侧栏分组的 `loose` 与 `suggestions` 中剥离落在已知 Task worktree 内的终端/目录，
+ * 避免独立 worktree 目录暴露成「其他会话」或「发现新项目」建议。
+ */
+export function stripWorktreeSessionsFromGroups<
+  G extends {
+    device: { deviceId: string; home?: string }
+    loose: SessionInfo[]
+    suggestions: ProjectSuggestion[]
+  },
+>(groups: readonly G[], worktreePathsByDevice: Readonly<Record<string, readonly string[]>>): G[] {
+  return groups.map(group => {
+    const rawPaths = worktreePathsByDevice[group.device.deviceId]
+    if (rawPaths === undefined || rawPaths.length === 0) return group
+    const worktrees: string[] = []
+    for (const rawPath of rawPaths) {
+      const res = normalizeProjectPath(rawPath, group.device.home)
+      if (res.status === 'ok') worktrees.push(res.path)
+    }
+    if (worktrees.length === 0) return group
+    const loose = group.loose.filter(session => {
+      const cwd = normalizeProjectPath(session.cwd, group.device.home)
+      if (cwd.status !== 'ok') return true
+      return !worktrees.some(wt => isWithinProject(cwd.path, wt))
+    })
+    const suggestions = group.suggestions.filter(suggestion => {
+      const suggestionPath = normalizeProjectPath(suggestion.path, group.device.home)
+      if (suggestionPath.status !== 'ok') return true
+      return !worktrees.some(wt => isWithinProject(suggestionPath.path, wt))
+    })
+    if (loose.length === group.loose.length && suggestions.length === group.suggestions.length) {
+      return group
+    }
+    return { ...group, loose, suggestions }
+  })
 }

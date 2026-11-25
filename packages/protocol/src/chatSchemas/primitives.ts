@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { filePathSchema, nonEmptyStringSchema, opaqueIdSchema, sha256HexSchema, timestampSchema } from '../common.js'
 import { MAX_CHAT_QUEUE_ITEMS, MAX_CHAT_TEXT_CHARS } from '../constants.js'
 import { ENGINE_NAMES, engineNameSchema, type EngineName } from '../engines.js'
+import { taskRemoteStatusSchema } from '../scmStatus.js'
 
 /**
  * broker ⇄ agent-host 私有的 socket 握手版本。
@@ -580,6 +581,30 @@ export const chatMessageSchema = z
 
 export type ChatMessage = z.infer<typeof chatMessageSchema>
 
+export const CHAT_KINDS = ['session', 'task'] as const
+
+export const chatKindSchema = z.enum(CHAT_KINDS)
+
+export type ChatKind = z.infer<typeof chatKindSchema>
+
+export const CHAT_ARCHIVE_REASONS = ['merged', 'abandoned'] as const
+
+export const chatArchiveReasonSchema = z.enum(CHAT_ARCHIVE_REASONS)
+
+export type ChatArchiveReason = z.infer<typeof chatArchiveReasonSchema>
+
+export const chatWorktreeSchema = z
+  .object({
+    path: filePathSchema,
+    branch: nonEmptyStringSchema,
+    baseBranch: nonEmptyStringSchema,
+    managed: z.boolean(),
+    cleanedAt: timestampSchema.optional(),
+  })
+  .strict()
+
+export type ChatWorktree = z.infer<typeof chatWorktreeSchema>
+
 const chatSummaryObjectSchema = z
   .object({
     chatId: chatIdSchema,
@@ -600,6 +625,16 @@ const chatSummaryObjectSchema = z
     closedAt: timestampSchema.optional(),
     /** chat.v3：chat.archive 设置；仅当协商了 chat.v3 的连接在摘要中看到（旧连接由 gateway 投影剥离）。 */
     archived: z.boolean().optional(),
+    /** tasks.v1：区分普通主目录会话与隔离 Worktree Task；缺省视为 session。 */
+    kind: chatKindSchema.optional(),
+    /** tasks.v1：主项目根目录绝对路径（用于按项目归类）。 */
+    projectPath: filePathSchema.optional(),
+    /** tasks.v1：Task 关联的隔离 worktree 元数据。 */
+    worktree: chatWorktreeSchema.optional(),
+    /** tasks.v1：Task 归档原因（正常合并回收 vs 强制废弃）。 */
+    archiveReason: chatArchiveReasonSchema.optional(),
+    /** scm.v1：最近一次同步的 PR/MR 与分支 CI 状态摘要。 */
+    remoteStatus: taskRemoteStatusSchema.optional(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
     /** 已写入 jsonl 的最后一条事件 seq；新对话为 0 表示尚无事件。 */

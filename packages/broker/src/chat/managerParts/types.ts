@@ -5,10 +5,13 @@ import type {
   ChatMode,
   ChatStreamEvent,
   ChatTurnState,
+  TaskRemoteStatus,
   UsageLedgerRecord,
 } from '@starhive/protocol'
 
+import type { GitManager } from '../../git/runner.js'
 import type { Logger } from '../../log.js'
+import type { TmuxManager } from '../../tmux.js'
 import type {
   AgentRuntimeProvider,
   EngineRuntime,
@@ -18,10 +21,19 @@ import type { AgentHostLauncher } from '../launcher.js'
 import type { ChatMeta, LoggedChatEvent } from '../log.js'
 import type { ChatHostOp } from '../wire.js'
 
+export interface RemoteMergeStatus {
+  merged: boolean
+  prState?: 'open' | 'merged' | 'closed'
+  prUrl?: string
+  ciState?: 'none' | 'pending' | 'running' | 'passed' | 'failed' | 'cancelled'
+}
+
 export interface ChatManagerSink {
   sendEvent(body: BrokerEvtBody<'chat.event'>): boolean
   /** 对话列表发生变化（新建/关闭/模式或标题变化）；由 gateway 车道发送 chats.changed。 */
   onChatsChanged?(): void
+  /** tasks.v1：Task 延迟创建 5 阶段流水线实时进度事件。 */
+  sendTaskSetupProgress?(body: BrokerEvtBody<'task.setupProgress'>): boolean
 }
 
 export interface ChatManagerOptions {
@@ -30,12 +42,18 @@ export interface ChatManagerOptions {
   runtimeProvider: AgentRuntimeProvider
   launcher: AgentHostLauncher
   sink: ChatManagerSink
+  git?: GitManager
+  tmux?: TmuxManager
   logger?: Logger
   random?: () => number
   /** host 启动/重连等待上限；默认 10s。 */
   hostConnectTimeoutMs?: number
   /** 单个 host op 超时；默认 15s。 */
   hostOpTimeoutMs?: number
+  /** Task setup-script 命令超时；默认 120s。 */
+  setupScriptTimeoutMs?: number
+  /** 环境变量（供 setup-script 登录 shell 使用）。 */
+  env?: NodeJS.ProcessEnv
   now?: () => Date
   /**
    * 当前 gateway 连接是否协商了 engines.v2（A4）。为 false 时：chat.list 过滤系统引擎（agy）
@@ -47,6 +65,14 @@ export interface ChatManagerOptions {
    * 当前对端是否支持 chat.lazy.v1（回放/历史分页启用按需 blob 压缩）；默认 true。
    */
   lazyEventsAllowed?: () => boolean
+  /** 当前对端是否协商 tasks.v1。 */
+  tasksAllowed?: () => boolean
+  /** 可选远端合并校验回调（Phase 3 接入）；若未配置则仅检查本地合并状态。 */
+  checkRemoteMerged?: (meta: ChatMeta) => Promise<RemoteMergeStatus | null>
+  /** scm.v1：读取项目级默认 worktreeCopy / setupCommand。 */
+  getProjectTaskDefaults?: (
+    projectPath: string,
+  ) => Promise<{ copyPatterns?: string[]; setupCommand?: string } | null>
   /** 当前运行的 broker 版本；提供后会在空闲时自动重启旧版 agent-host 以启用新版适配器。 */
   brokerVersion?: string
   /** 每轮带 token 明细的 usage 事件回调（供 UsageReporter 异步落盘与批量上报）。 */
@@ -59,6 +85,12 @@ export interface ChatManager {
   dispatch(op: string, body: unknown): Promise<unknown>
   /** agentConfig.apply 同步密钥后通知：补发延迟的 runtime 并触发待回收的旧版 host。 */
   onAgentConfigApplied(): void
+  /** 检查指定工作区目录是否存在运行中的对话（共享 Checkout 切分支保护）。 */
+  hasRunningChatInCheckout(checkoutRoot: string): Promise<boolean>
+  /** 外部 git 切分支后对账更新对应 Task 的 worktree.branch。 */
+  syncWorktreeBranch(worktreePath: string, branch: string | null): Promise<void>
+  /** scm.v1 / Phase 3：远端 PR/CI 状态更新后刷新摘要缓存并通知列表变更。 */
+  invalidateChatSummary?(chatId: string): void
 }
 
 export interface PendingHostOp {
@@ -107,6 +139,7 @@ export interface CachedListSummary {
   runningSubagents: number
   runningBgTasks: number
   lastSeq: number
+  remoteStatus?: TaskRemoteStatus
 }
 
 export interface ChatManagerOpsContext {
@@ -115,8 +148,17 @@ export interface ChatManagerOpsContext {
   now: () => Date
   sink: ChatManagerSink
   launcher: AgentHostLauncher
+  git?: GitManager
+  tmux?: TmuxManager
+  env: NodeJS.ProcessEnv
+  setupScriptTimeoutMs: number
   systemEnginesAllowed: () => boolean
   lazyEventsAllowed: () => boolean
+  tasksAllowed: () => boolean
+  checkRemoteMerged?: (meta: ChatMeta) => Promise<RemoteMergeStatus | null>
+  getProjectTaskDefaults?: (
+    projectPath: string,
+  ) => Promise<{ copyPatterns?: string[]; setupCommand?: string } | null>
   notifyChatsChanged: () => void
   runtimes: Map<string, ChatRuntime>
   listSummaryCache: Map<string, CachedListSummary>
