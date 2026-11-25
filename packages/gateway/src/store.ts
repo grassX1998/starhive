@@ -112,6 +112,22 @@ export class Store {
     this.devicesRepo.setEnginePolicy(id, policy)
   }
 
+  getDeviceAutoUpdate(id: string): boolean {
+    return this.devicesRepo.getDeviceAutoUpdate(id)
+  }
+
+  setDeviceAutoUpdate(id: string, enabled: boolean): boolean {
+    return this.devicesRepo.setDeviceAutoUpdate(id, enabled)
+  }
+
+  getGatewaySetting(key: string): string | undefined {
+    return this.devicesRepo.getGatewaySetting(key)
+  }
+
+  setGatewaySetting(key: string, value: string): void {
+    this.devicesRepo.setGatewaySetting(key, value)
+  }
+
   deleteDevice(id: string): boolean {
     return this.devicesRepo.deleteDevice(id)
   }
@@ -224,6 +240,10 @@ export class Store {
 
   findActiveGatewayUpdate(): UpdateRow | undefined {
     return this.updatesRepo.findActiveGatewayUpdate()
+  }
+
+  findLatestUpdateForVersion(target: string, toVersion: string): UpdateRow | undefined {
+    return this.updatesRepo.findLatestUpdateForVersion(target, toVersion)
   }
 
   updateUpdate(updateId: string, patch: UpdatePatch): void {

@@ -2,7 +2,51 @@ import type { DatabaseSync } from 'node:sqlite'
 
 interface Migration {
   version: number
-  sql: string
+  sql?: string
+  apply?: (db: DatabaseSync) => void
+}
+
+function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: unknown }>
+  return rows.some(row => row.name === column)
+}
+
+function ensureAutoUpdateSchema(db: DatabaseSync): void {
+  if (!hasColumn(db, 'devices', 'auto_update')) {
+    db.exec('ALTER TABLE devices ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 0;')
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS gateway_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+  `)
+}
+
+function ensureMeshSchema(db: DatabaseSync): void {
+  const columns: ReadonlyArray<[string, string]> = [
+    ['tailnet_ip', 'TEXT'],
+    ['tailnet_name', 'TEXT'],
+    ['peer_port', 'INTEGER'],
+    ['web_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+    ['web_bind', 'TEXT'],
+    ['web_port', 'INTEGER'],
+    ['cert_serial', 'TEXT'],
+    ['cert_expires_at', 'TEXT'],
+  ]
+  for (const [col, def] of columns) {
+    if (!hasColumn(db, 'devices', col)) {
+      db.exec(`ALTER TABLE devices ADD COLUMN ${col} ${def};`)
+    }
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS revoked_devices (
+      device_id TEXT PRIMARY KEY,
+      revoked_at TEXT NOT NULL,
+      reason TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_revoked_devices_at ON revoked_devices (revoked_at);
+  `)
 }
 
 /**
@@ -150,25 +194,19 @@ export const MIGRATIONS: readonly Migration[] = [
     `,
   },
   {
-    // mesh.v1：设备直连端点、本地 Web 配置、mTLS 证书记录与吊销列表。
+    // GitHub Release 同步与每设备/Hub 独立自动更新开关（默认关闭）。
     version: 11,
-    sql: `
-      ALTER TABLE devices ADD COLUMN tailnet_ip TEXT;
-      ALTER TABLE devices ADD COLUMN tailnet_name TEXT;
-      ALTER TABLE devices ADD COLUMN peer_port INTEGER;
-      ALTER TABLE devices ADD COLUMN web_enabled INTEGER NOT NULL DEFAULT 0;
-      ALTER TABLE devices ADD COLUMN web_bind TEXT;
-      ALTER TABLE devices ADD COLUMN web_port INTEGER;
-      ALTER TABLE devices ADD COLUMN cert_serial TEXT;
-      ALTER TABLE devices ADD COLUMN cert_expires_at TEXT;
-
-      CREATE TABLE revoked_devices (
-        device_id TEXT PRIMARY KEY,
-        revoked_at TEXT NOT NULL,
-        reason TEXT
-      );
-      CREATE INDEX idx_revoked_devices_at ON revoked_devices (revoked_at);
-    `,
+    apply: ensureAutoUpdateSchema,
+  },
+  {
+    // 兼容历史上已占用过 schema_version=11 的生产库，幂等补齐 auto_update 与 gateway_settings。
+    version: 12,
+    apply: ensureAutoUpdateSchema,
+  },
+  {
+    // mesh.v1：幂等补齐设备直连端点、本地 Web 配置、mTLS 证书记录与吊销列表。
+    version: 13,
+    apply: ensureMeshSchema,
   },
 ] as const
 
@@ -195,7 +233,8 @@ export function runStoreMigrations(db: DatabaseSync): void {
     if (migration.version <= current) continue
     db.exec('BEGIN IMMEDIATE')
     try {
-      db.exec(migration.sql)
+      if (migration.sql !== undefined) db.exec(migration.sql)
+      migration.apply?.(db)
       db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(migration.version)
       db.exec('COMMIT')
     } catch (error) {

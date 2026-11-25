@@ -1,0 +1,235 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import type { AdapterEvent } from '../../contracts.js'
+import { OpencodeEventRouter } from './events.js'
+import { extractSessionMessages } from './helpers.js'
+import type { OpencodeHttpClient } from './httpClient.js'
+import { OpencodeInteractionManager } from './interactions.js'
+import { OpencodeSessionOps } from './sessionOps.js'
+import type { OpencodeShellPoller } from './shellPoller.js'
+import type { ActiveTurn } from './types.js'
+
+describe('OpenCode subagent status, inbox filtering & childHistory', () => {
+  it('extractSessionMessages(includeToolSummary, skipEmpty) summarizes OpenCode tool parts and drops empty steps', () => {
+    const raw = {
+      data: [
+        {
+          id: 'msg_u1',
+          type: 'user',
+          text: '调研 TankStore 存储层',
+          time: { created: 1_795_343_238_147 },
+        },
+        {
+          id: 'msg_a1_reasoning_only',
+          type: 'assistant',
+          content: [{ type: 'reasoning', text: 'internal thinking' }],
+          time: { created: 1_795_343_239_000 },
+        },
+        {
+          id: 'msg_a2_tool_only',
+          type: 'assistant',
+          content: [
+            {
+              type: 'tool',
+              name: 'grep',
+              state: { input: { pattern: 'TankStore', path: '/repo/src' } },
+            },
+          ],
+          time: { created: 1_795_343_240_000 },
+        },
+        {
+          id: 'msg_a3_final',
+          type: 'assistant',
+          content: [{ type: 'text', text: '调研完成：共 3 个核心模块。' }],
+          time: { created: 1_795_343_241_000 },
+        },
+      ],
+    }
+
+    const childMsgs = extractSessionMessages(raw, { includeToolSummary: true, skipEmpty: true })
+    expect(childMsgs.map(m => m.id)).toEqual(['msg_u1', 'msg_a2_tool_only', 'msg_a3_final'])
+    expect(childMsgs[1]?.text).toBe('[grep] 搜索 TankStore')
+    expect(childMsgs[2]?.text).toBe('调研完成：共 3 个核心模块。')
+  })
+
+  it('OpencodeSessionOps.childHistory reuses short-lived cache across paginated cursor calls', async () => {
+    let httpCalls = 0
+    const http = {
+      request: vi.fn(async () => {
+        httpCalls += 1
+        const data = Array.from({ length: 6 }, (_, i) => ({
+          id: `m_${i}`,
+          type: i % 2 === 0 ? 'user' : 'assistant',
+          text: 'x'.repeat(160_000),
+          time: { created: 1_795_343_238_000 + i * 1000 },
+        }))
+        return { status: 200, body: JSON.stringify({ data, cursor: { next: null } }) }
+      }),
+      parseJson: (body: string) => JSON.parse(body) as unknown,
+      redactError: (err: unknown) => (err instanceof Error ? err : new Error(String(err))),
+    } as unknown as OpencodeHttpClient
+
+    const ops = new OpencodeSessionOps({
+      http,
+      isClosing: () => false,
+      getSessionId: () => 'ses_root',
+      getCwd: () => '/repo',
+      getMode: () => 'build',
+      getCurrentModel: () => null,
+      getCurrentAgent: () => null,
+      getPendingAgent: () => null,
+      getRuntimeModel: () => undefined,
+      noteCurrentModel: () => undefined,
+      setCurrentAgent: () => undefined,
+      scheduleCatalogRefresh: () => undefined,
+      emit: () => undefined,
+    })
+
+    const page1 = await ops.childHistory({ childRef: 'ses_child_1' })
+    expect(page1.messages.length).toBeGreaterThan(0)
+    expect(page1.nextCursor).toBeDefined()
+    expect(httpCalls).toBe(1)
+
+    const page2 = await ops.childHistory({ childRef: 'ses_child_1', cursor: page1.nextCursor })
+    expect(page2.messages.length).toBeGreaterThan(0)
+    // 跟随游标翻页命中短缓存，不重复全量拉取。
+    expect(httpCalls).toBe(1)
+  })
+
+  it('ignores synthetic inbox items (<background-result>), wakes root turn on status/step, separates multi-step text, and wakes child on step.started', () => {
+    const events: AdapterEvent[] = []
+    let activeTurn: ActiveTurn | null = null
+    let turnSeq = 0
+    const beginTurn = (): ActiveTurn => {
+      turnSeq += 1
+      const turn: ActiveTurn = {
+        id: `turn-${turnSeq}`,
+        text: '',
+        partStart: 0,
+        partText: '',
+        rejected: false,
+        errorEmitted: false,
+      }
+      activeTurn = turn
+      return turn
+    }
+    const finishTurn = (): void => {
+      activeTurn = null
+    }
+
+    const interactions = new OpencodeInteractionManager({
+      http: {
+        parseJson: (s: string) => JSON.parse(s) as unknown,
+      } as unknown as OpencodeHttpClient,
+      isClosing: () => false,
+      getSessionId: () => 'ses_root',
+      getActiveTurn: () => activeTurn,
+      beginTurn,
+      postPrompt: vi.fn(),
+      syncLatestUserAnchor: vi.fn(async () => undefined),
+      emitDiffs: () => undefined,
+      emit: event => events.push(event),
+    })
+
+    // 1. synthetic inbox item 不进入 queue，也不发 user_message_delivered。
+    interactions.handleInboxEvent('session.inbox.enqueued', {
+      inboxID: 'inb_syn_1',
+      item: {
+        type: 'synthetic',
+        delivery: 'queue',
+        payload: { text: '<background-result kind="subagent">done</background-result>' },
+      },
+    })
+    interactions.handleInboxEvent('session.inbox.delivered', { inboxID: 'inb_syn_1' })
+    expect(events).toEqual([])
+
+    const router = new OpencodeEventRouter({
+      http: {} as unknown as OpencodeHttpClient,
+      shellPoller: {
+        startShellPoll: () => undefined,
+        stopShellPoll: () => undefined,
+        handleExplicitShellStarted: () => undefined,
+        handleShellEnded: () => undefined,
+      } as unknown as OpencodeShellPoller,
+      interactions,
+      getSessionId: () => 'ses_root',
+      getActiveTurn: () => activeTurn,
+      beginTurn,
+      finishTurn,
+      getCurrentModel: () => null,
+      getCurrentAgent: () => null,
+      getPendingAgent: () => null,
+      setCurrentAgent: () => undefined,
+      noteCurrentModel: () => undefined,
+      noteSessionTitle: () => undefined,
+      modelLimitFor: () => undefined,
+      scheduleCatalogRefresh: () => undefined,
+      loadModelLimits: async () => undefined,
+      emit: event => events.push(event),
+    })
+
+    // 2. 根会话在 activeTurn === null 时收到 session.status(busy) 自动开轮，多段文本自动分段。
+    router.handleEvent({
+      type: 'session.status',
+      data: { sessionID: 'ses_root', status: { type: 'busy' } },
+    })
+    expect(activeTurn).not.toBeNull()
+    router.handleEvent({ type: 'session.text.started', data: { sessionID: 'ses_root' } })
+    router.handleEvent({
+      type: 'session.text.delta',
+      data: { sessionID: 'ses_root', delta: '请你选一下。' },
+    })
+    router.handleEvent({
+      type: 'session.text.ended',
+      data: { sessionID: 'ses_root', text: '请你选一下。' },
+    })
+    router.handleEvent({ type: 'session.step.started', data: { sessionID: 'ses_root' } })
+    router.handleEvent({
+      type: 'session.text.delta',
+      data: { sessionID: 'ses_root', delta: '调研结论我都记下了：' },
+    })
+    router.handleEvent({
+      type: 'session.text.ended',
+      data: { sessionID: 'ses_root', text: '调研结论我都记下了：' },
+    })
+    expect(activeTurn!.text).toBe('请你选一下。\n\n调研结论我都记下了：')
+
+    // 3. 后台子代理完成后，后续若由 session.step.started 唤醒新一轮，状态重新回到 running。
+    router.handleEvent({
+      type: 'session.tool.input.started',
+      data: { sessionID: 'ses_root', id: 'tool_sub_1', name: 'subagent' },
+    })
+    router.handleEvent({
+      type: 'session.tool.called',
+      data: {
+        sessionID: 'ses_root',
+        id: 'tool_sub_1',
+        input: { agent: 'explorer', description: '调研存储' },
+      },
+    })
+    router.handleEvent({
+      type: 'session.tool.success',
+      data: {
+        sessionID: 'ses_root',
+        id: 'tool_sub_1',
+        metadata: { sessionID: 'ses_child_wake', status: 'running' },
+        output: 'The subagent is working in the background (sessionID: ses_child_wake)',
+      },
+    })
+    router.handleEvent({
+      type: 'session.idle',
+      data: { sessionID: 'ses_child_wake' },
+    })
+    router.handleEvent({
+      type: 'session.step.started',
+      data: { sessionID: 'ses_child_wake' },
+    })
+
+    const subToolEvents = events.filter(
+      (e): e is Extract<AdapterEvent, { type: 'tool_call' }> =>
+        e.type === 'tool_call' && e.id === 'tool_sub_1',
+    )
+    expect(subToolEvents.at(-2)?.status).toBe('succeeded')
+    expect(subToolEvents.at(-1)?.status).toBe('running')
+  })
+})

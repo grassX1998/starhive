@@ -790,7 +790,7 @@ Google Antigravity CLI（`agy`，实测 1.5.14）作为第四个图形对话引�
 | `git.fetch` | req | gateway→broker | `{root,remote?,ref?}` | `{}` | 拉取远端引用（含认证与代理注入，`scm.v1`） |
 | `git.push` | req | gateway→broker | `{root,remote?,branch?,setUpstream?,forceWithLease?}` | `{remote,branch,headSha}` | 推送分支，禁止强推默认主分支（`scm.v1`） |
 | `git.diffBranch` | req | gateway→broker | `{root,baseRef}` | `{baseRef,aheadCommits:[{sha,subject,at}],files:[{path,origPath?,status,additions,deletions}]}` | 对比 `merge-base(HEAD, baseRef)..HEAD` 整分支改动（`tasks.v1`） |
-| `git.mergeCheck` | req | gateway→broker | `{root,branch,baseRef}` | `{isAncestor:boolean,dirtyFiles:number,unpushedCommits:number,headSha:string\|null}` | 本地合并与脏状态校验（`tasks.v1`） |
+| `git.mergeCheck` | req | gateway→broker | `{root,branch,baseRef}` | `{isAncestor:boolean,hasCommits?:boolean,dirtyFiles:number,unpushedCommits:number,headSha:string\|null}` | 本地合并与脏状态校验（`tasks.v1`） |
 
 - `git.diffBase.ref` 在 `tasks.v1` 下扩展为 `'HEAD' | 'INDEX' | 'MERGE_BASE'`（当 `ref === 'MERGE_BASE'` 时可传可选 `baseRef`），用于查看分支总改动单文件对比。
 - **共享 Checkout 切分支保护**：`git.checkout` 执行前由 broker 查询 `ChatManager`，若目标 checkout（同一 `root` 或主目录）下存在 `turnState === 'running'` 的对话，拒绝切换并返回 `CONFLICT`。

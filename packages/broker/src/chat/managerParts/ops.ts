@@ -60,6 +60,7 @@ import {
   type ChatSetModeInput,
 } from '../wire.js'
 import { countRunningTasks } from '../storage/state-reducer.js'
+import { deriveFallbackTitle } from '../storage/snapshot-store.js'
 import {
   buildSummaryFromCached,
   collectSnapshot,
@@ -181,6 +182,7 @@ export function createChatOpDispatcher(
           state.runningTools,
           state.turnState,
         )
+        const fallbackTitle = deriveFallbackTitle(state.messages)
         cached = {
           sig,
           turnState: state.turnState,
@@ -192,6 +194,7 @@ export function createChatOpDispatcher(
           runningSubagents,
           runningBgTasks,
           lastSeq: state.lastSeq,
+          ...(fallbackTitle !== undefined ? { fallbackTitle } : {}),
           ...(remoteStatus !== null ? { remoteStatus } : {}),
         }
         listSummaryCache.set(meta.chatId, cached)
@@ -247,6 +250,7 @@ export function createChatOpDispatcher(
     if (runtime?.connected === true) {
       await ctx.requestHost(runtime, 'interrupt', { chatId: body.chatId })
     }
+    await ctx.onChatInterrupt?.(body.chatId)
     return {}
   }
 
@@ -672,6 +676,7 @@ export function createChatOpDispatcher(
       await writeChatMeta(root, latest)
     }
     listSummaryCache.delete(chatId)
+    ctx.onChatClosed?.(chatId)
     notifyChatsChanged()
   }
 

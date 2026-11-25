@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import type {
@@ -545,15 +545,47 @@ function parseTokenBucket(src: Record<string, unknown>): CodexTokenBucket {
   const outputTokens = nonNegIntField(src.outputTokens)
   const thinkingTokens = nonNegIntField(src.reasoningOutputTokens)
   const cacheReadTokens = nonNegIntField(src.cachedInputTokens)
+  const cacheWriteTokens = nonNegIntField(src.cacheWriteInputTokens)
   const rawTotal = nonNegIntField(src.totalTokens)
-  const totalTokens = rawTotal > 0 ? rawTotal : inputTokens + outputTokens + thinkingTokens + cacheReadTokens
+  const totalTokens =
+    rawTotal > 0 ? rawTotal : inputTokens + outputTokens + thinkingTokens + cacheReadTokens + cacheWriteTokens
   return {
     inputTokens,
     outputTokens,
     thinkingTokens,
     cacheReadTokens,
-    cacheWriteTokens: 0,
+    cacheWriteTokens,
     totalTokens,
+  }
+}
+
+function parseRolloutTokenBucket(src: Record<string, unknown>): CodexTokenBucket {
+  const inputTokens = nonNegIntField(src.input_tokens)
+  const outputTokens = nonNegIntField(src.output_tokens)
+  const thinkingTokens = nonNegIntField(src.reasoning_output_tokens)
+  const cacheReadTokens = nonNegIntField(src.cached_input_tokens)
+  const cacheWriteTokens = nonNegIntField(src.cache_write_input_tokens)
+  const rawTotal = nonNegIntField(src.total_tokens)
+  const totalTokens =
+    rawTotal > 0 ? rawTotal : inputTokens + outputTokens + thinkingTokens + cacheReadTokens + cacheWriteTokens
+  return {
+    inputTokens,
+    outputTokens,
+    thinkingTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    totalTokens,
+  }
+}
+
+export function zeroCodexTokenBucket(): CodexTokenBucket {
+  return {
+    inputTokens: 0,
+    outputTokens: 0,
+    thinkingTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    totalTokens: 0,
   }
 }
 
@@ -568,7 +600,8 @@ export function diffCodexTokenBucket(
   const cacheReadTokens = Math.max(0, current.cacheReadTokens - previous.cacheReadTokens)
   const cacheWriteTokens = Math.max(0, current.cacheWriteTokens - previous.cacheWriteTokens)
   const rawTotal = Math.max(0, current.totalTokens - previous.totalTokens)
-  const totalTokens = rawTotal > 0 ? rawTotal : inputTokens + outputTokens + thinkingTokens + cacheReadTokens
+  const totalTokens =
+    rawTotal > 0 ? rawTotal : inputTokens + outputTokens + thinkingTokens + cacheReadTokens + cacheWriteTokens
   return {
     inputTokens,
     outputTokens,
@@ -576,6 +609,47 @@ export function diffCodexTokenBucket(
     cacheReadTokens,
     cacheWriteTokens,
     totalTokens,
+  }
+}
+
+const MAX_CODEX_ROLLOUT_BYTES = 64 * 1024 * 1024
+
+/**
+ * 读取 Codex 子线程 rollout JSONL 中最新一条 `event_msg(token_count).info.total_token_usage`。
+ * 当 app-server 未向客户端转发子线程 `thread/tokenUsage/updated` 通知时，用作兜底对账来源。
+ */
+export async function readCodexRolloutTokenUsage(
+  rolloutPath: string,
+): Promise<CodexTokenBucket | null> {
+  if (rolloutPath.length === 0) return null
+  try {
+    const info = await stat(rolloutPath)
+    if (!info.isFile() || info.size === 0 || info.size > MAX_CODEX_ROLLOUT_BYTES) return null
+    const content = await readFile(rolloutPath, 'utf8')
+    const lines = content.split('\n')
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const line = lines[index]
+      if (line === undefined || !line.includes('"token_count"')) continue
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(line)
+      } catch {
+        continue
+      }
+      if (!isRecord(parsed) || parsed.type !== 'event_msg') continue
+      const payload = isRecord(parsed.payload) ? parsed.payload : null
+      if (payload === null || payload.type !== 'token_count') continue
+      const tokenInfo = isRecord(payload.info) ? payload.info : null
+      const total = tokenInfo !== null && isRecord(tokenInfo.total_token_usage)
+        ? tokenInfo.total_token_usage
+        : null
+      if (total === null) continue
+      const bucket = parseRolloutTokenBucket(total)
+      if (bucket.totalTokens > 0) return bucket
+    }
+    return null
+  } catch {
+    return null
   }
 }
 

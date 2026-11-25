@@ -577,7 +577,12 @@ export class HostAdapterEventHandler {
   /** 引擎生成的标题（agy session_info_update / opencode session.renamed）：只在用户未命名时采用并落盘。 */
   private async handleAdapterTitle(title: string): Promise<void> {
     const meta = this.ctx.getMeta()
-    if (meta === null || meta.title !== undefined) return
+    if (meta === null) return
+    const isLegacyBranchTitle =
+      meta.kind === 'task' &&
+      meta.worktree !== undefined &&
+      meta.title === meta.worktree.branch
+    if (meta.title !== undefined && !isLegacyBranchTitle) return
     const trimmed = title.trim().slice(0, 200)
     if (trimmed.length === 0) return
     meta.title = trimmed

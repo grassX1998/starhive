@@ -22,8 +22,15 @@ import {
   stringField,
   type OpencodeModelRef,
 } from './helpers.js'
+import {
+  paginateChildHistoryMessages,
+  sanitizeChildHistoryMessage,
+} from '../shared/childHistory.js'
 import type { OpencodeHttpClient } from './httpClient.js'
 import { OPENCODE_CATALOG_FEATURES, OPENCODE_CHAT_MODES } from './types.js'
+
+const CHILD_HISTORY_CACHE_TTL_MS = 10_000
+const CHILD_HISTORY_CACHE_MAX = 8
 
 export interface OpencodeSessionOpsContext {
   http: OpencodeHttpClient
@@ -44,6 +51,10 @@ export interface OpencodeSessionOpsContext {
 /** 会话级操作：fork / revert / compact / mcp / export / diff / childHistory / catalog。 */
 export class OpencodeSessionOps {
   private revertVersion = 0
+  private readonly childHistoryCache = new Map<
+    string,
+    { messages: ChatMessage[]; fetchedAt: number }
+  >()
 
   constructor(private readonly ctx: OpencodeSessionOpsContext) {}
 
@@ -330,29 +341,43 @@ export class OpencodeSessionOps {
     cursor?: string
   }): Promise<{ messages: ChatMessage[]; nextCursor?: string }> {
     if (this.ctx.isClosing()) throw new Error('opencode adapter is closed')
-    const fetched = await fetchSessionMessagesAsc(this.ctx.http, req.childRef).catch(error => {
-      throw this.ctx.http.redactError(error)
-    })
-    if (!fetched.ok) {
-      throw new Error(`读取子会话历史失败（HTTP ${fetched.status}）`)
+    const nowMs = Date.now()
+    const cached =
+      req.cursor !== undefined ? this.childHistoryCache.get(req.childRef) : undefined
+    let all: ChatMessage[]
+    if (cached !== undefined && nowMs - cached.fetchedAt <= CHILD_HISTORY_CACHE_TTL_MS) {
+      all = cached.messages
+    } else {
+      const fetched = await fetchSessionMessagesAsc(this.ctx.http, req.childRef, undefined, {
+        includeToolSummary: true,
+        skipEmpty: true,
+      }).catch(error => {
+        throw this.ctx.http.redactError(error)
+      })
+      if (!fetched.ok) {
+        throw new Error(`读取子会话历史失败（HTTP ${fetched.status}）`)
+      }
+      const fallbackIso = new Date(nowMs).toISOString()
+      all = fetched.messages.map((item, index) =>
+        sanitizeChildHistoryMessage(
+          {
+            id: item.id,
+            role: item.role,
+            text: item.text,
+            ...(item.createdAt !== undefined ? { at: item.createdAt } : {}),
+          },
+          index,
+          fallbackIso,
+        ),
+      )
+      this.childHistoryCache.delete(req.childRef)
+      this.childHistoryCache.set(req.childRef, { messages: all, fetchedAt: nowMs })
+      if (this.childHistoryCache.size > CHILD_HISTORY_CACHE_MAX) {
+        const oldest = this.childHistoryCache.keys().next().value
+        if (oldest !== undefined) this.childHistoryCache.delete(oldest)
+      }
     }
-    const all = fetched.messages
-    const offset =
-      req.cursor !== undefined && /^\d+$/.test(req.cursor) ? Number.parseInt(req.cursor, 10) : 0
-    const pageSize = 50
-    const slice = all.slice(offset, offset + pageSize)
-    const now = new Date().toISOString()
-    const messages: ChatMessage[] = slice.map(item => ({
-      id: item.id,
-      role: item.role,
-      text: item.text,
-      at: item.createdAt ?? now,
-    }))
-    const nextOffset = offset + slice.length
-    return {
-      messages,
-      ...(nextOffset < all.length ? { nextCursor: String(nextOffset) } : {}),
-    }
+    return paginateChildHistoryMessages(all, req.cursor)
   }
 
   async catalog(): Promise<AdapterCatalog> {

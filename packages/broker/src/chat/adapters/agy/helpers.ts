@@ -518,14 +518,25 @@ export function queuePreview(text: string): string {
   return truncate(singleLine, QUEUE_PREVIEW_LIMIT)
 }
 
-export function composeAgyInstructions(base: string | undefined, planDir: string | undefined): string {
-  const trimmedBase = base ?? ''
-  const planNote =
-    planDir !== undefined && planDir.length > 0
-      ? `当前 Starhive 会话共享计划目录（STARHIVE_PLAN_DIR）：${planDir}`
-      : ''
-  if (trimmedBase.length > 0 && planNote.length > 0) return `${trimmedBase}\n\n${planNote}`
-  return trimmedBase.length > 0 ? trimmedBase : planNote
+export function composeAgyInstructions(
+  base: string | undefined,
+  planDir: string | undefined,
+  taskEnv?: Readonly<Record<string, string>>,
+): string {
+  const parts: string[] = []
+  if (base !== undefined && base.length > 0) parts.push(base)
+  if (planDir !== undefined && planDir.length > 0) {
+    parts.push(`当前 Starhive 会话共享计划目录（STARHIVE_PLAN_DIR）：${planDir}`)
+  }
+  if (taskEnv?.STARHIVE_TASK_MODE === '1') {
+    const branch = taskEnv.STARHIVE_TASK_BRANCH ?? ''
+    const baseBranch = taskEnv.STARHIVE_TASK_BASE_BRANCH ?? ''
+    const promptFlag = taskEnv.STARHIVE_TASK_DELIVERY_PROMPT === '1' ? '开启' : '关闭'
+    parts.push(
+      `当前为 Starhive Task Worktree 会话（STARHIVE_TASK_MODE=1，分支：${branch} → ${baseBranch}，收尾交付确认：${promptFlag}；可使用 \`starhive-task\` 执行安全推送/建 PR/查 CI 日志）。`,
+    )
+  }
+  return parts.join('\n\n')
 }
 
 export function safeJson(value: unknown): string {

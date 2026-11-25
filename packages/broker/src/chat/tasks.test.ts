@@ -407,4 +407,124 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     expect(await tmux.has(mainTerm.name)).toBe(true)
     void (0 as unknown as ChatForkResponse)
   })
+
+  it('task.create forwards initialInput image attachments (including image-only prompt) after validation', async () => {
+    const repo = await createRepo()
+    const brokerRoot = await newDir('starhive-broker-img-')
+    const wtRoot = join(brokerRoot, 'worktrees')
+    const gitMgr = createGitManager({ home: brokerRoot, worktreesDir: wtRoot, logger: silentLogger })
+    const createdAdapters: StubEngineAdapter[] = []
+    const imgPath = join(brokerRoot, 'pasted.png')
+    await writeFile(
+      imgPath,
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]),
+    )
+
+    const manager = createChatManager({
+      root: brokerRoot,
+      home: brokerRoot,
+      git: gitMgr,
+      runtimeProvider: runtimeProvider(),
+      launcher: new InProcessLauncher(engine => {
+        const adapter = new StubEngineAdapter(engine)
+        createdAdapters.push(adapter)
+        return adapter
+      }),
+      tasksAllowed: () => true,
+      sink: { sendEvent: () => true },
+      logger: silentLogger,
+    })
+    managers.push(manager)
+    await manager.start()
+
+    const created = (await manager.dispatch('task.create', {
+      opId: 'create-img-1',
+      projectPath: repo,
+      engine: 'claude',
+      baseRef: 'main',
+      branch: 'feat/task-img',
+      initialInput: {
+        clientMessageId: 'init-img-1',
+        text: '',
+        attachments: [{ kind: 'image', path: imgPath, mimeType: 'image/png' }],
+      },
+      clientProto: 3,
+    })) as TaskCreateResponse
+
+    expect(created.worktree.branch).toBe('feat/task-img')
+    expect(createdAdapters[0]?.received.send).toHaveLength(1)
+    expect(createdAdapters[0]?.received.send[0]).toMatchObject({
+      text: '',
+      attachments: [{ kind: 'image', path: imgPath, mimeType: 'image/png' }],
+    })
+  })
+
+  it('task.create adopts engine auto-generated title instead of locking title to branch name', async () => {
+    const repo = await createRepo()
+    const brokerRoot = await newDir('starhive-broker-title-')
+    const wtRoot = join(brokerRoot, 'worktrees')
+    const gitMgr = createGitManager({ home: brokerRoot, worktreesDir: wtRoot, logger: silentLogger })
+    const createdAdapters: StubEngineAdapter[] = []
+    let chatsChangedCount = 0
+
+    const manager = createChatManager({
+      root: brokerRoot,
+      home: brokerRoot,
+      git: gitMgr,
+      runtimeProvider: runtimeProvider(),
+      launcher: new InProcessLauncher(engine => {
+        const adapter = new StubEngineAdapter(engine)
+        createdAdapters.push(adapter)
+        return adapter
+      }),
+      tasksAllowed: () => true,
+      sink: {
+        sendEvent: () => true,
+        onChatsChanged: () => {
+          chatsChangedCount += 1
+        },
+      },
+      logger: silentLogger,
+    })
+    managers.push(manager)
+    await manager.start()
+
+    const created = (await manager.dispatch('task.create', {
+      opId: 'create-title-1',
+      projectPath: repo,
+      engine: 'opencode',
+      baseRef: 'main',
+      branch: 'task/65c9950e',
+      initialInput: {
+        clientMessageId: 'init-title-1',
+        text: 'task 草稿需要支持粘贴图片',
+      },
+      clientProto: 3,
+    })) as TaskCreateResponse
+
+    // meta.title 不再预填为分支名
+    expect((await readChatMeta(brokerRoot, created.chatId))?.title).toBeUndefined()
+
+    // 引擎推标题前，列表先用首条用户消息作为可读标题，而不是分支名
+    const beforeList = (await manager.dispatch('chat.list', { clientProto: 3 })) as ChatListResponse
+    expect(beforeList.chats.find(c => c.chatId === created.chatId)?.title).toBe(
+      'task 草稿需要支持粘贴图片',
+    )
+
+    // 引擎推送自生成 task name 后持久化并刷新列表
+    const changedBefore = chatsChangedCount
+    createdAdapters[0]!.emit({ type: 'title', title: 'Task 草稿支持粘贴图片' })
+    await vi.waitFor(() => expect(chatsChangedCount).toBeGreaterThan(changedBefore))
+
+    expect((await readChatMeta(brokerRoot, created.chatId))?.title).toBe('Task 草稿支持粘贴图片')
+    const afterList = (await manager.dispatch('chat.list', { clientProto: 3 })) as ChatListResponse
+    expect(afterList.chats.find(c => c.chatId === created.chatId)?.title).toBe(
+      'Task 草稿支持粘贴图片',
+    )
+
+    // 已有正式标题后不再被后续引擎 title 事件覆盖
+    createdAdapters[0]!.emit({ type: 'title', title: '不应覆盖的新标题' })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    expect((await readChatMeta(brokerRoot, created.chatId))?.title).toBe('Task 草稿支持粘贴图片')
+  })
 })

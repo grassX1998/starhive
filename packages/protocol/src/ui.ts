@@ -123,6 +123,8 @@ import {
   uiTaskCancelSetupResponseSchema,
   uiTaskCreateBodySchema,
   uiTaskCreateResponseSchema,
+  uiTaskDeliveryUpdateBodySchema,
+  uiTaskDeliveryUpdateResponseSchema,
   uiTaskFailedCheckLogBodySchema,
   uiTaskFailedCheckLogResponseSchema,
   uiTaskRefreshRemoteBodySchema,
@@ -480,6 +482,12 @@ export const uiOps = {
     direction: 'browser->gateway',
     body: uiTaskFailedCheckLogBodySchema,
     response: uiTaskFailedCheckLogResponseSchema,
+  },
+  'task.deliveryUpdate': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskDeliveryUpdateBodySchema,
+    response: uiTaskDeliveryUpdateResponseSchema,
   },
   'task.remoteStatus': {
     kind: 'evt',

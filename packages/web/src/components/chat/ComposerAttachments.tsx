@@ -9,6 +9,7 @@ import { attachmentLabel } from './composerUtils'
 export interface ComposerAttachmentsProps {
   images: readonly PendingChatImage[]
   attachments: readonly ChatAttachment[]
+  disabled?: boolean
   onRemoveImage?: (id: string) => void
   onRemoveAttachment: (index: number) => void
 }
@@ -16,6 +17,7 @@ export interface ComposerAttachmentsProps {
 export function ComposerAttachments({
   images,
   attachments,
+  disabled = false,
   onRemoveImage,
   onRemoveAttachment,
 }: ComposerAttachmentsProps): ReactNode {
@@ -48,6 +50,7 @@ export function ComposerAttachments({
                 type="button"
                 className="ib x"
                 aria-label={CHAT_UI.removeImage}
+                disabled={disabled}
                 onClick={() => onRemoveImage?.(image.id)}
               >
                 <Icon name="x" />
@@ -66,6 +69,7 @@ export function ComposerAttachments({
                 type="button"
                 className="ib x"
                 aria-label={CHAT_UI.removeAttachment}
+                disabled={disabled}
                 onClick={() => onRemoveAttachment(index)}
               >
                 <Icon name="x" />

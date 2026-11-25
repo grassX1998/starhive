@@ -99,6 +99,8 @@ import {
   scmProjectGetResponseSchema,
   scmProjectPutBodySchema,
   scmProjectPutResponseSchema,
+  taskDeliveryUpdateBodySchema,
+  taskDeliveryUpdateResponseSchema,
   taskFailedCheckLogBodySchema,
   taskFailedCheckLogResponseSchema,
   taskRefreshRemoteBodySchema,
@@ -567,6 +569,12 @@ export const brokerOps = {
     direction: 'gateway->broker',
     body: taskFailedCheckLogBodySchema,
     response: taskFailedCheckLogResponseSchema,
+  },
+  'task.deliveryUpdate': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskDeliveryUpdateBodySchema,
+    response: taskDeliveryUpdateResponseSchema,
   },
   'task.remoteStatus': {
     kind: 'evt',

@@ -141,7 +141,7 @@ export interface ChatViewProps {
     title: string
     items: readonly ChatItem[]
     loading: boolean
-    error?: boolean
+    error?: boolean | string
   } | null
   onOpenChildSession?: (childRef: string, summary: string) => void
   onCloseChildSession?: () => void
@@ -558,9 +558,13 @@ export function ChatView(props: ChatViewProps): ReactNode {
               <span className="spin" aria-hidden="true" />
               {CHAT_UI.childLoading}
             </div>
-          ) : inChildView && props.childView!.error === true ? (
+          ) : inChildView &&
+            props.childView!.error !== undefined &&
+            props.childView!.error !== false ? (
             <div className="cnotice error" role="status">
-              {CHAT_UI.childFailed}
+              {typeof props.childView!.error === 'string'
+                ? props.childView!.error
+                : CHAT_UI.childFailed}
             </div>
           ) : !inChildView && empty && reconcile ? (
             <div className="cthinking">
