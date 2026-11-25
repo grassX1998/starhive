@@ -158,21 +158,22 @@ function isNoSessionsError(error: unknown): boolean {
   return /no sessions|no current session/i.test(text)
 }
 
-/** copy-mode 相关的 server 级选项；配色对应 Web 终端主题（背景 #1b1b1f、前景 #d9d9de）。 */
+/** copy-mode 与剪贴板相关的 server 级选项；配色对应 Web 终端主题（背景 #1b1b1f、前景 #d9d9de）。 */
 const COPY_MODE_OPTIONS: ReadonlyArray<readonly [string, string]> = [
   ['mouse', 'on'],
+  ['set-clipboard', 'on'],
   ['mode-style', 'bg=#3b4252,fg=#d9d9de'],
   ['copy-mode-position-format', ''],
   ['copy-mode-position-style', 'default'],
 ]
 
 /**
- * server 级终端特性：为 xterm-256color 启用 24-bit RGB 与 Synchronized Output（DECSET 2026），
- * 对齐 xterm.js 6 的同步重绘支持并减少 TUI 刷屏撕裂。
+ * server 级终端特性：为 xterm-256color 启用 24-bit RGB、Synchronized Output（DECSET 2026）
+ * 与 OSC 52 剪贴板写入（clipboard），对齐 xterm.js 6 的同步重绘与剪贴板能力。
  * 使用固定槽位 [10] 保持幂等（不覆盖内置 [0..2]，重复 configure 不会无限追加）。
  */
 const SERVER_TERMINAL_FEATURES: ReadonlyArray<readonly [string, string]> = [
-  ['terminal-features[10]', 'xterm-256color:RGB:sync'],
+  ['terminal-features[10]', 'xterm-256color:RGB:sync:clipboard'],
 ]
 
 /** 简单命令切分：支持单/双引号，不解释转义。 */
