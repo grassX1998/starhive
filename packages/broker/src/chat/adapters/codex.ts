@@ -39,7 +39,9 @@ import {
   parseCodexSkillsList,
   parseCodexTokenUsage,
   diffCodexTokenBucket,
+  readCodexRolloutTokenUsage,
   referencesModelCatalog,
+  zeroCodexTokenBucket,
   type CodexPendingQuestion,
   type CodexSkillEntry,
   type CodexTokenBucket,
@@ -109,6 +111,16 @@ class CodexEngineAdapter implements EngineAdapter {
   private lastError: string | undefined
   private committedTotalUsage: CodexTokenBucket | null = null
   private pendingTurnUsage: CodexTokenUsageParsed | null = null
+  /** 已发现的子代理线程（collabAgentToolCall.receiverThreadIds / thread/started）。 */
+  private readonly knownChildThreads = new Set<string>()
+  /** 子代理线程使用的模型名。 */
+  private readonly childModels = new Map<string, string>()
+  /** 子代理线程已上报的累计 token 桶（实时通知与 rollout 对账共用，杜绝重复统计）。 */
+  private readonly childCommittedUsage = new Map<string, CodexTokenBucket>()
+  /** 子代理线程未带 total 的单次 last 桶（兜底在子线程 turn/completed 时上报）。 */
+  private readonly childPendingLastUsage = new Map<string, CodexTokenBucket>()
+  /** 正在执行 thread/read 对账的子线程，防重入并发。 */
+  private readonly childUsageReconciling = new Set<string>()
   private closing = false
   private closed = false
   private exitEmitted = false
@@ -121,18 +133,13 @@ class CodexEngineAdapter implements EngineAdapter {
 
     this.mode = options.mode
     this.model = options.runtime.model
-    this.committedTotalUsage =
-      options.resumeId === undefined
-        ? {
-            inputTokens: 0,
-            outputTokens: 0,
-            thinkingTokens: 0,
-            cacheReadTokens: 0,
-            cacheWriteTokens: 0,
-            totalTokens: 0,
-          }
-        : null
+    this.committedTotalUsage = options.resumeId === undefined ? zeroCodexTokenBucket() : null
     this.pendingTurnUsage = null
+    this.knownChildThreads.clear()
+    this.childModels.clear()
+    this.childCommittedUsage.clear()
+    this.childPendingLastUsage.clear()
+    this.childUsageReconciling.clear()
     this.secretValues = collectSecretValues(options.runtime.env, [], {
       minLength: SECRET_MIN_LENGTH,
       skipProxyEnv: false,
@@ -556,6 +563,23 @@ class CodexEngineAdapter implements EngineAdapter {
 
   private handleNotification(method: string, params: unknown): void {
     const record = isRecord(params) ? params : {}
+    const notifThreadId =
+      typeof record.threadId === 'string' && record.threadId.length > 0
+        ? record.threadId
+        : method === 'thread/started' &&
+            isRecord(record.thread) &&
+            typeof record.thread.id === 'string' &&
+            record.thread.id.length > 0
+          ? record.thread.id
+          : undefined
+    const isChildThread =
+      notifThreadId !== undefined && this.threadId !== undefined && notifThreadId !== this.threadId
+
+    if (isChildThread) {
+      this.handleChildThreadNotification(notifThreadId, method, record)
+      return
+    }
+
     const notifiedTurnId =
       typeof record.turnId === 'string' && record.turnId.length > 0
         ? record.turnId
@@ -581,7 +605,9 @@ class CodexEngineAdapter implements EngineAdapter {
         return
       case 'item/started':
       case 'item/completed': {
-        const mapped = mapCodexItem(record, method === 'item/completed')
+        const completed = method === 'item/completed'
+        this.trackCollabSubagentItem(record, completed)
+        const mapped = mapCodexItem(record, completed)
         if (mapped.finalAssistantText !== undefined) {
           this.finalAssistantText = mapped.finalAssistantText
         }
@@ -621,6 +647,157 @@ class CodexEngineAdapter implements EngineAdapter {
         return
       default:
         return
+    }
+  }
+
+  private noteChildThread(childThreadId: string, model?: string): void {
+    if (childThreadId.length === 0 || childThreadId === this.threadId) return
+    if (!this.knownChildThreads.has(childThreadId) && this.knownChildThreads.size < 256) {
+      this.knownChildThreads.add(childThreadId)
+    }
+    if (model !== undefined && model.trim().length > 0) {
+      this.childModels.set(childThreadId, model.trim().slice(0, 200))
+    }
+  }
+
+  private handleChildThreadNotification(
+    childThreadId: string,
+    method: string,
+    record: Record<string, unknown>,
+  ): void {
+    if (method === 'thread/started') {
+      const thread = isRecord(record.thread) ? record.thread : null
+      const model =
+        thread !== null && typeof thread.model === 'string' && thread.model.length > 0
+          ? thread.model
+          : undefined
+      this.noteChildThread(childThreadId, model)
+      return
+    }
+    if (method === 'thread/tokenUsage/updated') {
+      this.noteChildThread(childThreadId)
+      const parsed = parseCodexTokenUsage(record)
+      if (parsed === null) return
+      if (parsed.total !== undefined) {
+        this.childPendingLastUsage.delete(childThreadId)
+        this.commitChildTotalUsage(childThreadId, parsed.total)
+      } else if (parsed.last !== undefined && parsed.last.totalTokens > 0) {
+        this.childPendingLastUsage.set(childThreadId, parsed.last)
+      }
+      return
+    }
+    if (method === 'turn/completed') {
+      this.noteChildThread(childThreadId)
+      const pendingLast = this.childPendingLastUsage.get(childThreadId)
+      if (pendingLast !== undefined) {
+        this.childPendingLastUsage.delete(childThreadId)
+        this.emitChildUsageDelta(childThreadId, pendingLast)
+        return
+      }
+      if (!this.childCommittedUsage.has(childThreadId)) {
+        void this.reconcileChildThreadUsage(childThreadId)
+      }
+    }
+  }
+
+  private trackCollabSubagentItem(params: Record<string, unknown>, completed: boolean): void {
+    const item = isRecord(params.item) ? params.item : null
+    if (item === null || item.type !== 'collabAgentToolCall') return
+    const itemModel =
+      typeof item.model === 'string' && item.model.trim().length > 0 ? item.model.trim() : undefined
+    const receivers = Array.isArray(item.receiverThreadIds)
+      ? item.receiverThreadIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+      : []
+    const states = isRecord(item.agentsStates) ? item.agentsStates : {}
+    for (const childId of receivers) {
+      this.noteChildThread(childId, itemModel)
+    }
+    for (const childId of Object.keys(states)) {
+      if (childId.length > 0) this.noteChildThread(childId)
+    }
+    if (!completed) return
+    const tool = typeof item.tool === 'string' ? item.tool : ''
+    const toReconcile = new Set<string>()
+    for (const [childId, rawState] of Object.entries(states)) {
+      const status = isRecord(rawState) && typeof rawState.status === 'string' ? rawState.status : ''
+      if (
+        status === 'completed' ||
+        status === 'errored' ||
+        status === 'interrupted' ||
+        status === 'shutdown'
+      ) {
+        toReconcile.add(childId)
+      }
+    }
+    if (tool === 'wait' || tool === 'closeAgent') {
+      for (const childId of receivers) toReconcile.add(childId)
+    }
+    for (const childId of toReconcile) {
+      void this.reconcileChildThreadUsage(childId)
+    }
+  }
+
+  private commitChildTotalUsage(childThreadId: string, total: CodexTokenBucket): void {
+    const previous = this.childCommittedUsage.get(childThreadId)
+    const delta =
+      previous === undefined
+        ? total
+        : total.totalTokens >= previous.totalTokens
+          ? diffCodexTokenBucket(total, previous)
+          : total
+    this.childCommittedUsage.set(childThreadId, total)
+    this.emitChildUsageDelta(childThreadId, delta)
+  }
+
+  private emitChildUsageDelta(childThreadId: string, delta: CodexTokenBucket): void {
+    if (delta.totalTokens <= 0) return
+    const model = this.childModels.get(childThreadId) ?? this.model
+    // 子代理用量不带 context，避免覆盖主线程上下文环。
+    this.queue.push({
+      type: 'usage',
+      turn: delta,
+      ...(model !== undefined ? { model } : {}),
+    })
+  }
+
+  private async reconcileChildThreadUsage(childThreadId: string): Promise<void> {
+    if (
+      this.closed ||
+      this.exitEmitted ||
+      childThreadId.length === 0 ||
+      childThreadId === this.threadId ||
+      this.childUsageReconciling.has(childThreadId)
+    ) {
+      return
+    }
+    this.childUsageReconciling.add(childThreadId)
+    try {
+      const result = await this.request(
+        'thread/read',
+        { threadId: childThreadId, includeTurns: false },
+        5_000,
+      )
+      if (this.closed || this.exitEmitted) return
+      const thread = isRecord(result) && isRecord(result.thread) ? result.thread : null
+      if (thread === null) return
+      if (typeof thread.model === 'string' && thread.model.trim().length > 0) {
+        this.childModels.set(childThreadId, thread.model.trim().slice(0, 200))
+      }
+      const rolloutPath = typeof thread.path === 'string' ? thread.path : ''
+      if (rolloutPath.length === 0) return
+      const total = await readCodexRolloutTokenUsage(rolloutPath)
+      if (total === null || this.closed || this.exitEmitted) return
+      this.commitChildTotalUsage(childThreadId, total)
+    } catch {
+      // 子线程可能无持久化 rollout 或不支持 thread/read：静默降级，不中断主流程。
+    } finally {
+      this.childUsageReconciling.delete(childThreadId)
+    }
+  }
+
+  private reconcileAllChildThreadsUsage(): void {
+    for (const childId of this.knownChildThreads) {
+      void this.reconcileChildThreadUsage(childId)
     }
   }
 
@@ -667,6 +844,10 @@ class CodexEngineAdapter implements EngineAdapter {
       }
       if (parsed.total !== undefined) this.committedTotalUsage = parsed.total
       this.pendingTurnUsage = null
+    }
+
+    if (this.knownChildThreads.size > 0) {
+      this.reconcileAllChildThreadsUsage()
     }
 
     const finalText = this.finalAssistantText.length > 0 ? this.finalAssistantText : this.deltaText

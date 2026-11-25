@@ -16,6 +16,7 @@ import {
   modelRefOf,
   normalizeOpencodeSessionTitle,
   numberField,
+  setBounded,
   stringField,
   summariseTool,
   todoItemsOf,
@@ -91,6 +92,10 @@ export class OpencodeEventRouter {
   private readonly lastBackgroundByChild = new Map<string, BackgroundSubagentRecord>()
   /** 非根子会话最近观测到的执行状态（防止子会话在父工具 success 之前就已结束的竞态）。 */
   private readonly childSessionStates = new Map<string, ChildSessionRunState>()
+  /** 子会话当前步骤模型（session.step.started 记录，供 session.step.ended 归因用量）。 */
+  private readonly childStepModels = new Map<string, OpencodeModelRef>()
+  /** 子会话最近选中的模型（session.model.selected / session.step.started 记录，作兜底）。 */
+  private readonly childSessionModels = new Map<string, OpencodeModelRef>()
   private stepModel: OpencodeModelRef | null = null
   private lastUsageTokens: number | null = null
   private reasoningBlock: ReasoningBlock | null = null
@@ -129,6 +134,8 @@ export class OpencodeEventRouter {
     this.bgSubagentByChild.clear()
     this.lastBackgroundByChild.clear()
     this.childSessionStates.clear()
+    this.childStepModels.clear()
+    this.childSessionModels.clear()
     this.emittedDiffs.clear()
   }
 
@@ -234,6 +241,28 @@ export class OpencodeEventRouter {
     this.ctx.emit({ type: 'usage', ...usage })
   }
 
+  private handleChildStepStarted(sessionID: string, data: Record<string, unknown>): void {
+    const model = modelRefOf(data.model)
+    if (model === undefined) return
+    setBounded(this.childStepModels, sessionID, model)
+    setBounded(this.childSessionModels, sessionID, model)
+  }
+
+  private handleChildStepFinished(sessionID: string, data: Record<string, unknown>): void {
+    const tokens = tokenUsageOf(data.tokens)
+    if (tokens === undefined || tokens.total === 0) return
+    const model =
+      modelRefOf(data.model) ??
+      this.childStepModels.get(sessionID) ??
+      this.childSessionModels.get(sessionID) ??
+      this.ctx.getCurrentModel()
+    this.ctx.emit({
+      type: 'usage',
+      turn: usageTurnOf(tokens),
+      ...(model !== null ? { model: model.id.slice(0, 200) } : {}),
+    })
+  }
+
   private handleCompaction(
     phase: 'started' | 'completed' | 'failed',
     data: Record<string, unknown>,
@@ -281,8 +310,13 @@ export class OpencodeEventRouter {
       return
     }
     if (type === 'session.model.selected') {
-      if (!fromRoot) return
       const model = modelRefOf(data.model)
+      if (!fromRoot) {
+        if (sessionID !== undefined && model !== undefined) {
+          setBounded(this.childSessionModels, sessionID, model)
+        }
+        return
+      }
       if (model !== undefined) this.ctx.noteCurrentModel(model, true)
       this.ctx.scheduleCatalogRefresh()
       return
@@ -386,6 +420,13 @@ export class OpencodeEventRouter {
     if (!fromRoot) {
       if (sessionID !== undefined) {
         switch (type) {
+          case 'session.step.started':
+            this.handleChildStepStarted(sessionID, data)
+            return
+          case 'session.step.ended':
+          case 'session.step.failed':
+            this.handleChildStepFinished(sessionID, data)
+            return
           case 'session.execution.started':
             this.handleChildRunning(sessionID)
             return
@@ -407,7 +448,7 @@ export class OpencodeEventRouter {
             break
         }
       }
-      // 子会话：只做工具调用的父子关联，不混入父对话的文本/用量/待办。
+      // 子会话：工具调用做父子关联，步骤用量已在上方独立上报（不带 context），不混入父对话的文本/待办。
       if (childParent === undefined) return
       switch (type) {
         case 'session.tool.input.started':
@@ -806,6 +847,7 @@ export class OpencodeEventRouter {
     error?: string,
   ): void {
     const prev = this.childSessionStates.get(childSessionId)
+    this.childStepModels.delete(childSessionId)
     this.childSessionStates.set(childSessionId, {
       state: outcome,
       ...(error !== undefined ? { error } : {}),

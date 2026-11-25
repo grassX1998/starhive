@@ -20,7 +20,7 @@ const readline = require('node:readline')
 
 const logPath = process.env.FAKE_CODEX_LOG
 const secret = process.env.MAGPIE_API_KEY || 'missing-secret'
-const threadId = 'thr-1'
+let threadId = 'thr-1'
 let turnCounter = 0
 let waitingTurn = null
 
@@ -100,7 +100,41 @@ rl.on('line', function (line) {
   }
   if (message.method === 'thread/start' || message.method === 'thread/resume') {
     const id = message.method === 'thread/resume' ? message.params.threadId : threadId
+    threadId = id
     send({ id: message.id, result: { thread: { id }, approvalPolicy: message.params.approvalPolicy, approvalsReviewer: 'user', cwd: message.params.cwd, model: message.params.model || 'group/main', modelProvider: 'magpie', sandbox: message.params.sandbox } })
+    return
+  }
+  if (message.method === 'thread/read') {
+    const reqThreadId = message.params && message.params.threadId
+    if (reqThreadId === 'thr-child-rollout') {
+      const path = require('node:path')
+      const rolloutPath = path.join(process.cwd(), 'child-rollout.jsonl')
+      fs.writeFileSync(
+        rolloutPath,
+        [
+          JSON.stringify({ type: 'session_meta', payload: { id: reqThreadId } }),
+          JSON.stringify({
+            type: 'event_msg',
+            payload: {
+              type: 'token_count',
+              info: {
+                total_token_usage: {
+                  input_tokens: 600,
+                  cached_input_tokens: 200,
+                  cache_write_input_tokens: 25,
+                  output_tokens: 80,
+                  reasoning_output_tokens: 15,
+                  total_tokens: 680,
+                },
+              },
+            },
+          }),
+        ].join('\n') + '\n',
+      )
+      send({ id: message.id, result: { thread: { id: reqThreadId, model: 'gpt-5-mini', path: rolloutPath } } })
+      return
+    }
+    send({ id: message.id, result: { thread: { id: reqThreadId || threadId } } })
     return
   }
   if (message.method === 'turn/start') {
@@ -224,6 +258,96 @@ rl.on('line', function (line) {
         },
       })
       complete(turnId)
+      return
+    }
+    if (text.indexOf('usage-subagent-live') >= 0) {
+      // 主线程上下文更新
+      send({
+        method: 'thread/tokenUsage/updated',
+        params: {
+          threadId,
+          turnId,
+          tokenUsage: {
+            last: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 10, reasoningOutputTokens: 0, totalTokens: 120 },
+            total: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 10, reasoningOutputTokens: 0, totalTokens: 120 },
+            modelContextWindow: 200000,
+          },
+        },
+      })
+      // 子线程通知：独立模型 + 两次累计 tokenUsage + 子线程 turn/completed（不得提前结束主轮或覆盖主上下文）
+      send({
+        method: 'thread/started',
+        params: { thread: { id: 'thr-child-live', model: 'gpt-5-mini' } },
+      })
+      send({
+        method: 'thread/tokenUsage/updated',
+        params: {
+          threadId: 'thr-child-live',
+          turnId: 'child-turn-1',
+          tokenUsage: {
+            last: { inputTokens: 500, outputTokens: 40, cachedInputTokens: 100, reasoningOutputTokens: 10, totalTokens: 540 },
+            total: { inputTokens: 500, outputTokens: 40, cachedInputTokens: 100, reasoningOutputTokens: 10, totalTokens: 540 },
+            modelContextWindow: 128000,
+          },
+        },
+      })
+      send({
+        method: 'thread/tokenUsage/updated',
+        params: {
+          threadId: 'thr-child-live',
+          turnId: 'child-turn-1',
+          tokenUsage: {
+            last: { inputTokens: 200, outputTokens: 30, cachedInputTokens: 50, reasoningOutputTokens: 5, totalTokens: 230 },
+            total: { inputTokens: 700, outputTokens: 70, cachedInputTokens: 150, reasoningOutputTokens: 15, totalTokens: 770 },
+            modelContextWindow: 128000,
+          },
+        },
+      })
+      send({
+        method: 'turn/completed',
+        params: { threadId: 'thr-child-live', turn: { id: 'child-turn-1', status: 'completed', items: [] } },
+      })
+      // 主线程随后继续完成
+      send({
+        method: 'item/completed',
+        params: { threadId, turnId, item: { id: 'msg-main', type: 'agentMessage', text: '主轮完成' } },
+      })
+      complete(turnId)
+      return
+    }
+    if (text.indexOf('usage-subagent-rollout') >= 0) {
+      send({
+        method: 'item/completed',
+        params: {
+          threadId,
+          turnId,
+          item: {
+            id: 'collab-1',
+            type: 'collabAgentToolCall',
+            tool: 'wait',
+            status: 'completed',
+            senderThreadId: threadId,
+            receiverThreadIds: ['thr-child-rollout'],
+            model: 'gpt-5-mini',
+            agentsStates: { 'thr-child-rollout': { status: 'completed', message: 'ok' } },
+          },
+        },
+      })
+      send({
+        method: 'thread/tokenUsage/updated',
+        params: {
+          threadId,
+          turnId,
+          tokenUsage: {
+            last: { inputTokens: 120, outputTokens: 30, cachedInputTokens: 20, reasoningOutputTokens: 0, totalTokens: 150 },
+            total: { inputTokens: 120, outputTokens: 30, cachedInputTokens: 20, reasoningOutputTokens: 0, totalTokens: 150 },
+            modelContextWindow: 200000,
+          },
+        },
+      })
+      setTimeout(function () {
+        complete(turnId)
+      }, 60)
       return
     }
     if (text.indexOf('hold') >= 0) {
@@ -811,5 +935,100 @@ describe('codex 引擎适配器', () => {
       cacheWriteTokens: 0,
       totalTokens: 475,
     })
+  })
+
+  it('子代理线程通知按增量独立上报用量且不覆盖主线程上下文或提前结束主轮', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access')
+    const cursor = eventCursor(adapter)
+
+    await adapter.send({ text: 'usage-subagent-live', attachments: [] })
+    const events = await cursor.until('turn_finished')
+
+    expect(events.some(ev => ev.type === 'assistant_message' && ev.text === '主轮完成')).toBe(true)
+    const turnUsages = events.filter(
+      (ev): ev is Extract<AdapterEvent, { type: 'usage' }> => ev.type === 'usage' && ev.turn !== undefined,
+    )
+    expect(turnUsages).toHaveLength(3)
+    expect(turnUsages[0]).toEqual({
+      type: 'usage',
+      model: 'gpt-5-mini',
+      turn: {
+        inputTokens: 500,
+        outputTokens: 40,
+        thinkingTokens: 10,
+        cacheReadTokens: 100,
+        cacheWriteTokens: 0,
+        totalTokens: 540,
+      },
+    })
+    expect(turnUsages[1]).toEqual({
+      type: 'usage',
+      model: 'gpt-5-mini',
+      turn: {
+        inputTokens: 200,
+        outputTokens: 30,
+        thinkingTokens: 5,
+        cacheReadTokens: 50,
+        cacheWriteTokens: 0,
+        totalTokens: 230,
+      },
+    })
+    expect(turnUsages[2]).toEqual({
+      type: 'usage',
+      model: 'group/main',
+      context: { usedTokens: 120, limitTokens: 200000 },
+      turn: {
+        inputTokens: 100,
+        outputTokens: 20,
+        thinkingTokens: 0,
+        cacheReadTokens: 10,
+        cacheWriteTokens: 0,
+        totalTokens: 120,
+      },
+    })
+  })
+
+  it('collabAgentToolCall 完成后通过 thread/read + rollout 兜底采集子代理用量且不重复统计', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access')
+    const cursor = eventCursor(adapter)
+
+    await adapter.send({ text: 'usage-subagent-rollout', attachments: [] })
+    const events = await cursor.until('turn_finished')
+
+    const turnUsages = events.filter(
+      (ev): ev is Extract<AdapterEvent, { type: 'usage' }> => ev.type === 'usage' && ev.turn !== undefined,
+    )
+    const childUsage = turnUsages.find(ev => ev.model === 'gpt-5-mini')
+    const mainUsage = turnUsages.find(ev => ev.model === 'group/main')
+    expect(childUsage).toEqual({
+      type: 'usage',
+      model: 'gpt-5-mini',
+      turn: {
+        inputTokens: 600,
+        outputTokens: 80,
+        thinkingTokens: 15,
+        cacheReadTokens: 200,
+        cacheWriteTokens: 25,
+        totalTokens: 680,
+      },
+    })
+    expect(mainUsage?.turn).toEqual({
+      inputTokens: 120,
+      outputTokens: 30,
+      thinkingTokens: 0,
+      cacheReadTokens: 20,
+      cacheWriteTokens: 0,
+      totalTokens: 150,
+    })
+    // 再次发送不带子代理变化的新轮次，已提交过的子代理 rollout 不得重复上报
+    await adapter.send({ text: 'usage-turn2', attachments: [] })
+    const t2 = await cursor.until('turn_finished')
+    const t2Child = t2.filter(
+      (ev): ev is Extract<AdapterEvent, { type: 'usage' }> =>
+        ev.type === 'usage' && ev.model === 'gpt-5-mini',
+    )
+    expect(t2Child).toHaveLength(0)
   })
 })

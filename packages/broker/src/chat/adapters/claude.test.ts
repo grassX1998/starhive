@@ -364,20 +364,113 @@ function modelFlow() {
   result('模型已切换', false)
 }
 
+let legacyUsageTurn = 0
 function usageFlow() {
+  legacyUsageTurn += 1
   send({
     type: 'result',
     subtype: 'success',
     is_error: false,
     result: '用量完成',
     session_id: session,
-    total_cost_usd: 0.0123,
+    total_cost_usd: Number((0.0123 * legacyUsageTurn).toFixed(4)),
     usage: {
       input_tokens: 10,
       output_tokens: 5,
       output_tokens_details: { thinking_tokens: 2 },
       cache_read_input_tokens: 3,
       cache_creation_input_tokens: 4,
+    },
+  })
+}
+
+function usageSubagentSinceLastFlow() {
+  send({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    result: '含子代理用量完成',
+    session_id: session,
+    total_cost_usd: 0.45,
+    // 模拟 Claude 主循环 usage 仅包含主代理，遗漏子代理
+    usage: {
+      input_tokens: 100,
+      output_tokens: 20,
+      cache_read_input_tokens: 50,
+      cache_creation_input_tokens: 10,
+    },
+    model_usage_since_last_result: {
+      'group/main': {
+        inputTokens: 100,
+        outputTokens: 20,
+        thinkingTokens: 5,
+        cacheReadInputTokens: 50,
+        cacheCreationInputTokens: 10,
+        costUSD: 0.3,
+      },
+      'claude-haiku-4-5': {
+        inputTokens: 400,
+        outputTokens: 80,
+        cacheReadInputTokens: 200,
+        cacheCreationInputTokens: 40,
+        costUSD: 0.15,
+      },
+    },
+  })
+}
+
+function usageModelCumulativeFlow(step) {
+  if (step === 1) {
+    send({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: '累计首轮',
+      session_id: session,
+      total_cost_usd: 0.5,
+      usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      modelUsage: {
+        'group/main': {
+          inputTokens: 100,
+          outputTokens: 20,
+          cacheReadInputTokens: 0,
+          cacheCreationInputTokens: 0,
+          costUSD: 0.3,
+        },
+        'claude-haiku-4-5': {
+          inputTokens: 300,
+          outputTokens: 50,
+          cacheReadInputTokens: 100,
+          cacheCreationInputTokens: 0,
+          costUSD: 0.2,
+        },
+      },
+    })
+    return
+  }
+  send({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    result: '累计次轮',
+    session_id: session,
+    total_cost_usd: 0.85,
+    usage: { input_tokens: 50, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    modelUsage: {
+      'group/main': {
+        inputTokens: 150,
+        outputTokens: 30,
+        cacheReadInputTokens: 20,
+        cacheCreationInputTokens: 0,
+        costUSD: 0.5,
+      },
+      'claude-haiku-4-5': {
+        inputTokens: 500,
+        outputTokens: 90,
+        cacheReadInputTokens: 100,
+        cacheCreationInputTokens: 0,
+        costUSD: 0.35,
+      },
     },
   })
 }
@@ -729,8 +822,11 @@ function handle(frame) {
     else if (text.includes('THINKING')) thinkingFlow()
     else if (text.includes('TOOLS')) toolsFlow()
     else if (text.includes('COMPACT') || text.trim().toLowerCase().startsWith('/compact')) compactFlow()
-    else if (text.includes('MODEL')) modelFlow()
+    else if (text.includes('USAGE_SUBAGENT_SINCE_LAST')) usageSubagentSinceLastFlow()
+    else if (text.includes('USAGE_MODEL_CUMULATIVE_1')) usageModelCumulativeFlow(1)
+    else if (text.includes('USAGE_MODEL_CUMULATIVE_2')) usageModelCumulativeFlow(2)
     else if (text.includes('USAGE')) usageFlow()
+    else if (text.includes('MODEL')) modelFlow()
     else if (text.includes('INTERRUPT')) interruptFlow()
     else if (text.includes('EXIT')) exitFlow()
     else basicFlow()
@@ -1539,6 +1635,116 @@ describe('claude adapter', () => {
     const usage = byType(events, 'usage')[0]
     expect(usage?.turn).toMatchObject({ inputTokens: 10, outputTokens: 5 })
     expect(usage?.context).toBeUndefined()
+  })
+
+  it('usage（model_usage_since_last_result）：按模型拆分上报含子代理用量，子模型不覆盖主会话 context', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+    await harness.adapter.send({ text: 'USAGE_SUBAGENT_SINCE_LAST', attachments: [] })
+    const events = await collectUntil(iterator, event => event.type === 'turn_finished')
+
+    const usages = byType(events, 'usage')
+    expect(usages).toHaveLength(2)
+    // 子代理模型排在前面且不带 context
+    expect(usages[0]).toEqual({
+      type: 'usage',
+      model: 'claude-haiku-4-5',
+      costUsd: 0.15,
+      turn: {
+        inputTokens: 400,
+        outputTokens: 80,
+        cacheReadTokens: 200,
+        cacheWriteTokens: 40,
+        totalTokens: 720,
+      },
+    })
+    // 主模型排在最后并携带主会话 context（thinkingTokens 已计入 outputTokens，totalTokens 不重复叠加）
+    expect(usages[1]).toEqual({
+      type: 'usage',
+      model: 'group/main',
+      costUsd: 0.3,
+      context: { usedTokens: 1234, limitTokens: 200000 },
+      turn: {
+        inputTokens: 100,
+        outputTokens: 20,
+        thinkingTokens: 5,
+        cacheReadTokens: 50,
+        cacheWriteTokens: 10,
+        totalTokens: 180,
+      },
+    })
+    for (const u of usages) expect(chatUsageEventSchema.safeParse(u).success).toBe(true)
+  })
+
+  it('usage（modelUsage 累计回退与 resume 防重复）：跨轮按差值上报子代理，恢复首轮不重复计入历史', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+
+    await harness.adapter.send({ text: 'USAGE_MODEL_CUMULATIVE_1', attachments: [] })
+    const t1 = await collectUntil(iterator, event => event.type === 'turn_finished')
+    const u1 = byType(t1, 'usage')
+    expect(u1).toHaveLength(2)
+    expect(u1[0]).toMatchObject({ model: 'claude-haiku-4-5', costUsd: 0.2, turn: { totalTokens: 450 } })
+    expect(u1[0]?.context).toBeUndefined()
+    expect(u1[1]).toMatchObject({ model: 'group/main', costUsd: 0.3, turn: { totalTokens: 120 } })
+    expect(u1[1]?.context).toEqual({ usedTokens: 1234, limitTokens: 200000 })
+
+    await harness.adapter.send({ text: 'USAGE_MODEL_CUMULATIVE_2', attachments: [] })
+    const t2 = await collectUntil(iterator, event => event.type === 'turn_finished')
+    const u2 = byType(t2, 'usage')
+    expect(u2).toHaveLength(2)
+    expect(u2[0]?.model).toBe('claude-haiku-4-5')
+    expect(u2[0]?.turn).toEqual({
+      inputTokens: 200,
+      outputTokens: 40,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      totalTokens: 240,
+    })
+    expect(u2[0]?.costUsd).toBeCloseTo(0.15, 6)
+    expect(u2[1]?.model).toBe('group/main')
+    expect(u2[1]?.turn).toEqual({
+      inputTokens: 50,
+      outputTokens: 10,
+      cacheReadTokens: 20,
+      cacheWriteTokens: 0,
+      totalTokens: 80,
+    })
+    expect(u2[1]?.costUsd).toBeCloseTo(0.2, 6)
+
+    // 恢复会话首轮：modelUsage 含历史总量，仅建基线并退回 frame.usage，第二轮再开始按差值计入子代理
+    const resumed = await createHarness()
+    await startAdapter(resumed, 'default', 'sess-prev')
+    const rIter = resumed.adapter.events()[Symbol.asyncIterator]()
+    await resumed.adapter.send({ text: 'USAGE_MODEL_CUMULATIVE_1', attachments: [] })
+    const rt1 = await collectUntil(rIter, event => event.type === 'turn_finished')
+    const ru1 = byType(rt1, 'usage')
+    expect(ru1).toHaveLength(1)
+    expect(ru1[0]?.turn).toMatchObject({ inputTokens: 100, outputTokens: 20, totalTokens: 120 })
+    expect(ru1[0]?.costUsd).toBeUndefined()
+
+    await resumed.adapter.send({ text: 'USAGE_MODEL_CUMULATIVE_2', attachments: [] })
+    const rt2 = await collectUntil(rIter, event => event.type === 'turn_finished')
+    const ru2 = byType(rt2, 'usage')
+    expect(ru2).toHaveLength(2)
+    expect(ru2[0]).toMatchObject({ model: 'claude-haiku-4-5', turn: { totalTokens: 240 } })
+    expect(ru2[1]).toMatchObject({ model: 'group/main', turn: { totalTokens: 80 } })
+  })
+
+  it('usage（老格式 total_cost_usd）：多轮按累计差值上报，不重复累加历史费用', async () => {
+    const harness = await createHarness()
+    await startAdapter(harness)
+    const iterator = harness.adapter.events()[Symbol.asyncIterator]()
+
+    await harness.adapter.send({ text: 'USAGE', attachments: [] })
+    const t1 = await collectUntil(iterator, event => event.type === 'turn_finished')
+    await harness.adapter.send({ text: 'USAGE', attachments: [] })
+    const t2 = await collectUntil(iterator, event => event.type === 'turn_finished')
+
+    expect(byType(t1, 'usage')[0]?.costUsd).toBeCloseTo(0.0123, 6)
+    expect(byType(t2, 'usage')[0]?.costUsd).toBeCloseTo(0.0123, 6)
   })
 
   it('压缩：sdk_status/compact_progress 开始，compact_boundary 完成并带 trigger/preTokens', async () => {
