@@ -349,6 +349,94 @@ dd {
   text-align: right;
   background: var(--card);
 }
+.auto-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.auto-toggle input[type='checkbox'] {
+  accent-color: var(--pri);
+  margin: 0;
+}
+.rel-form {
+  padding: 12px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--ed-subbar);
+  display: grid;
+  gap: 10px;
+}
+.rel-form-row {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.rel-form-row input[type='text'],
+.rel-form-row input[type='password'],
+.rel-form-row input[type='number'] {
+  height: 28px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 0 8px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 12px;
+  min-width: 0;
+}
+.rel-changelog {
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+}
+.rel-changelog:first-child {
+  border-top: 0;
+}
+.rel-changelog-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rel-changelog-body {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--bar);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.rel-changelog-body h4 {
+  margin: 8px 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.rel-changelog-body h4:first-child {
+  margin-top: 0;
+}
+.rel-changelog-body ul {
+  margin: 2px 0 6px;
+  padding-left: 18px;
+}
+.rel-changelog-body p {
+  margin: 4px 0;
+}
+.rel-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--bar);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
 
 /* 命令面板 / 菜单 / 弹出 */
 .pal {

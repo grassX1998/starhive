@@ -290,7 +290,10 @@ async function handleForwardedOp(
   }
   if (
     frame.op === 'chat.send' &&
-    hasImageAttachment((body as { attachments?: ChatAttachment[] }).attachments) &&
+    (hasImageAttachment((body as { attachments?: ChatAttachment[] }).attachments) ||
+      hasImageAttachment(
+        (body as { input?: { attachments?: ChatAttachment[] } }).input?.attachments,
+      )) &&
     ctx.brokerHub.isOnline(deviceId) &&
     !ctx.brokerHub.hasFeature(deviceId, 'chat.images.v1')
   ) {
@@ -322,6 +325,7 @@ async function handleForwardedOp(
     frame.op === 'chat.fork' ||
     frame.op === 'task.create' ||
     frame.op === 'scm.prCreate' ||
+    frame.op === 'task.deliveryUpdate' ||
     (frame.op === 'task.archive' && (result as { archived?: boolean }).archived === true)
   ) {
     ctx.chatsChanged(deviceId)

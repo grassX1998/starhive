@@ -29,6 +29,8 @@ export function CreatePrDialog(props: CreatePrDialogProps): ReactNode {
   const [body, setBody] = useState('')
   const [baseBranch, setBaseBranch] = useState(props.defaultBaseBranch ?? 'main')
   const [draft, setDraft] = useState(false)
+  const [autoMerge, setAutoMerge] = useState(false)
+  const [autoFixCi, setAutoFixCi] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -51,6 +53,8 @@ export function CreatePrDialog(props: CreatePrDialogProps): ReactNode {
         ...(trimmedBody.length > 0 ? { body: trimmedBody } : {}),
         ...(trimmedBase.length > 0 ? { baseBranch: trimmedBase } : {}),
         draft,
+        ...(!draft && autoMerge ? { autoMerge: true } : {}),
+        ...(!draft && autoFixCi ? { autoFixCi: true, autoResolveConflict: true } : {}),
       })
       props.onToast?.(PR_DIALOG_UI.createdToast(res.pr.number))
       props.onCreated(res)
@@ -111,6 +115,26 @@ export function CreatePrDialog(props: CreatePrDialogProps): ReactNode {
             />
             <span className="small">{PR_DIALOG_UI.draftLabel}</span>
           </label>
+          {draft ? null : (
+            <>
+              <label className="scm-check">
+                <input
+                  type="checkbox"
+                  checked={autoMerge}
+                  onChange={event => setAutoMerge(event.target.checked)}
+                />
+                <span className="small">{PR_DIALOG_UI.autoMergeLabel}</span>
+              </label>
+              <label className="scm-check">
+                <input
+                  type="checkbox"
+                  checked={autoFixCi}
+                  onChange={event => setAutoFixCi(event.target.checked)}
+                />
+                <span className="small">{PR_DIALOG_UI.autoFixCiLabel}</span>
+              </label>
+            </>
+          )}
         </div>
         <div className="df">
           <Button onClick={props.onClose}>{PR_DIALOG_UI.cancelBtn}</Button>

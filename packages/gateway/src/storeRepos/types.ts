@@ -48,6 +48,8 @@ export interface DeviceRow {
   certSerial: string | null
   /** mesh.v1：当前设备 mTLS 证书到期时间（ISO）。 */
   certExpiresAt: string | null
+  /** 是否开启该设备服务的自动更新（默认 false）。 */
+  autoUpdate: boolean
 }
 
 export interface DeviceInsert {
@@ -252,6 +254,7 @@ export function toDeviceRow(row: Record<string, unknown>): DeviceRow {
     webPort: asNullableNumber(row.web_port),
     certSerial: asNullableString(row.cert_serial),
     certExpiresAt: asNullableString(row.cert_expires_at),
+    autoUpdate: Number(row.auto_update ?? 0) === 1,
   }
 }
 

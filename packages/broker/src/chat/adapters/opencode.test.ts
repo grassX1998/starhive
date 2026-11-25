@@ -459,6 +459,58 @@ function runScenario(text) {
     send('session.execution.succeeded', {})
     return
   }
+  if (text === 'v3-subagent-usage') {
+    send('session.step.started', {
+      assistantMessageID: 'msg_root_1',
+      agent: 'orchestrator',
+      model: { id: 'group/main', providerID: 'magpie' },
+    })
+    send('session.tool.input.started', { id: 'tool-sub', name: 'subagent' })
+    send('session.tool.called', {
+      id: 'tool-sub',
+      input: { agent: 'oracle', description: 'inspect architecture' },
+    })
+    send('session.tool.progress', { id: 'tool-sub', metadata: { sessionID: 'ses_child_u1' } })
+    // 子会话步骤用量（独立模型）
+    send('session.step.started', {
+      sessionID: 'ses_child_u1',
+      assistantMessageID: 'msg_child_1',
+      agent: 'oracle',
+      model: { id: 'claude-haiku-4-5', providerID: 'magpie' },
+    })
+    send('session.step.ended', {
+      sessionID: 'ses_child_u1',
+      assistantMessageID: 'msg_child_1',
+      finish: 'stop',
+      tokens: { input: 200, output: 40, reasoning: 10, cache: { read: 50, write: 5 } },
+      cost: 0,
+    })
+    // 孙子会话（未绑定 childParents）即使失败步骤也应上报已消耗 token
+    send('session.step.started', {
+      sessionID: 'ses_grandchild_u2',
+      assistantMessageID: 'msg_grand_1',
+      agent: 'explorer',
+      model: { id: 'gpt-5-mini', providerID: 'magpie' },
+    })
+    send('session.step.failed', {
+      sessionID: 'ses_grandchild_u2',
+      assistantMessageID: 'msg_grand_1',
+      tokens: { input: 80, output: 15, reasoning: 0, cache: { read: 20, write: 0 } },
+    })
+    send('session.tool.success', {
+      id: 'tool-sub',
+      content: [{ type: 'text', text: 'child done' }],
+      metadata: { sessionID: 'ses_child_u1', status: 'completed' },
+    })
+    send('session.step.ended', {
+      assistantMessageID: 'msg_root_1',
+      finish: 'stop',
+      tokens: { input: 30, output: 10, reasoning: 0, cache: { read: 10, write: 0 } },
+      cost: 0,
+    })
+    send('session.execution.succeeded', {})
+    return
+  }
   if (text === 'v3-compaction') {
     send('session.step.started', {
       assistantMessageID: 'msg_c1',
@@ -1421,9 +1473,9 @@ describe('createOpenCodeAdapter', () => {
     const deltas = harness.items
       .slice(start)
       .filter((event): event is Extract<AdapterEvent, { type: 'text_delta' }> => event.type === 'text_delta')
-    expect(deltas.map(event => event.text).join('')).toBe('AlphaBeta')
+    expect(deltas.map(event => event.text).join('')).toBe('Alpha\n\nBeta')
     const message = await waitFor(harness.items, 'assistant_message', () => true, 8_000, start)
-    expect(message.text).toBe('AlphaBeta')
+    expect(message.text).toBe('Alpha\n\nBeta')
   })
 
   it('审批请求映射 once/session/reject 并回传原生决定', async () => {
@@ -1787,6 +1839,58 @@ describe('createOpenCodeAdapter', () => {
       .map(event => event.model)
     expect(models).toContain('group/main')
     expect(models).toContain('no-limit')
+  })
+
+  it('子会话与多级嵌套子代理的 step 用量独立上报且不污染主会话上下文或当前模型', async () => {
+    const harness = await setup()
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'v3-subagent-usage', attachments: [] })
+    await waitFor(harness.items, 'turn_finished', () => true, 8_000, start)
+
+    const slice = harness.items.slice(start)
+    const usage = slice.filter(
+      (event): event is Extract<AdapterEvent, { type: 'usage' }> => event.type === 'usage',
+    )
+    expect(usage).toHaveLength(3)
+    expect(usage[0]).toEqual({
+      type: 'usage',
+      model: 'claude-haiku-4-5',
+      turn: {
+        inputTokens: 200,
+        outputTokens: 40,
+        thinkingTokens: 10,
+        cacheReadTokens: 50,
+        cacheWriteTokens: 5,
+        totalTokens: 305,
+      },
+    })
+    expect(usage[1]).toEqual({
+      type: 'usage',
+      model: 'gpt-5-mini',
+      turn: {
+        inputTokens: 80,
+        outputTokens: 15,
+        thinkingTokens: 0,
+        cacheReadTokens: 20,
+        cacheWriteTokens: 0,
+        totalTokens: 115,
+      },
+    })
+    expect(usage[2]).toMatchObject({
+      model: 'group/main',
+      turn: { inputTokens: 30, outputTokens: 10, cacheReadTokens: 10, totalTokens: 50 },
+      context: { usedTokens: 50, limitTokens: 1000 },
+    })
+
+    // 子会话模型切换不得污染主会话 model_changed
+    const models = slice
+      .filter(
+        (event): event is Extract<AdapterEvent, { type: 'model_changed' }> =>
+          event.type === 'model_changed',
+      )
+      .map(event => event.model)
+    expect(models).not.toContain('claude-haiku-4-5')
+    expect(models).not.toContain('gpt-5-mini')
   })
 
   it('compaction：started/completed/failed 与 trigger、preTokens', async () => {

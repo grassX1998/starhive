@@ -10,6 +10,7 @@ const AUTHORITY_PREFIXES = [
   '/api/join-tokens',
   '/api/artifacts',
   '/api/updates',
+  '/api/releases',
   '/api/config',
 ]
 

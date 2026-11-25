@@ -16,6 +16,7 @@ import {
 } from '@starhive/protocol'
 
 import type { EngineRuntime, SendPayload } from '../../contracts.js'
+import { prependPathDirs } from '../shared/redactor.js'
 import type { QueueDelivery } from './types.js'
 
 export const MAX_SUMMARY_CHARS = 500
@@ -72,6 +73,14 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function stringField(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+export function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit = 256): void {
+  if (!map.has(key) && map.size >= limit) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(key, value)
 }
 
 const OPENCODE_DEFAULT_TITLE_RE =
@@ -674,113 +683,7 @@ export function isGitWorktree(cwd: string): Promise<boolean> {
   })
 }
 
-function extractMessageText(record: Record<string, unknown>): string {
-  const direct = stringField(record.text)
-  if (direct !== undefined) return direct
-  const parts = Array.isArray(record.parts)
-    ? record.parts
-    : Array.isArray(record.content)
-      ? record.content
-      : []
-  const chunks: string[] = []
-  for (const part of parts) {
-    if (!isRecord(part)) continue
-    const partType = stringField(part.type)
-    if (partType !== undefined && partType !== 'text') continue
-    const text = stringField(part.text)
-    if (text !== undefined) chunks.push(text)
-  }
-  if (chunks.length > 0) return chunks.join('\n')
-  const payload = isRecord(record.payload) ? record.payload : null
-  if (payload !== null) {
-    const payloadText = stringField(payload.text)
-    if (payloadText !== undefined) return payloadText
-  }
-  return ''
-}
-
-export function extractSessionMessages(raw: unknown): ExtractedSessionMessage[] {
-  const list = Array.isArray(raw) ? raw : dataArrayOf(raw)
-  const result: ExtractedSessionMessage[] = []
-  for (const item of list) {
-    if (!isRecord(item)) continue
-    const info = isRecord(item.info) ? item.info : null
-    const id = stringField(item.id) ?? (info !== null ? stringField(info.id) : undefined)
-    if (id === undefined) continue
-    const rawRole =
-      stringField(item.role) ??
-      stringField(item.type) ??
-      (info !== null ? (stringField(info.role) ?? stringField(info.type)) : undefined)
-    if (rawRole !== 'user' && rawRole !== 'assistant') continue
-    const text = extractMessageText(item)
-    const time = isRecord(item.time) ? item.time : info !== null && isRecord(info.time) ? info.time : null
-    const createdMs =
-      numberField(item.time_created) ??
-      (time !== null ? numberField(time.created) : undefined)
-    const createdAt =
-      stringField(item.createdAt) ??
-      stringField(item.at) ??
-      (info !== null ? stringField(info.createdAt) : undefined) ??
-      (createdMs !== undefined && createdMs > 0 ? new Date(createdMs).toISOString() : undefined)
-    result.push({
-      id,
-      role: rawRole,
-      text,
-      ...(createdAt !== undefined ? { createdAt } : {}),
-    })
-  }
-  return result
-}
-
-const OPENCODE_MESSAGES_PAGE_LIMIT = 200
-const OPENCODE_MESSAGES_MAX_PAGES = 10
-
-/**
- * 按时间正序（`order=asc`）拉取 OpenCode 会话全部消息（自动跟随 `cursor.next` 翻页）。
- * OpenCode `/api/session/:id/message` 缺省为 `order=desc`（最新在前），且带 `cursor` 时禁止同时带 `order`。
- */
-export async function fetchSessionMessagesAsc(
-  http: {
-    request: (
-      method: 'GET',
-      path: string,
-      body?: unknown,
-    ) => Promise<{ status: number; body: string }>
-    parseJson: (text: string) => unknown
-  },
-  sessionId: string,
-  maxPages = OPENCODE_MESSAGES_MAX_PAGES,
-): Promise<{ ok: true; messages: ExtractedSessionMessage[] } | { ok: false; status: number }> {
-  const encoded = encodeURIComponent(sessionId)
-  const messages: ExtractedSessionMessage[] = []
-  const seenCursors = new Set<string>()
-  let cursor: string | undefined
-  for (let page = 0; page < maxPages; page += 1) {
-    const query =
-      cursor === undefined
-        ? `order=asc&limit=${OPENCODE_MESSAGES_PAGE_LIMIT}`
-        : `cursor=${encodeURIComponent(cursor)}&limit=${OPENCODE_MESSAGES_PAGE_LIMIT}`
-    const response = await http.request('GET', `/api/session/${encoded}/message?${query}`)
-    if (response.status < 200 || response.status >= 300) {
-      return { ok: false, status: response.status }
-    }
-    const parsed = http.parseJson(response.body)
-    const rawList = Array.isArray(parsed) ? parsed : dataArrayOf(parsed)
-    messages.push(...extractSessionMessages(parsed))
-    const nextCursor =
-      isRecord(parsed) && isRecord(parsed.cursor) ? stringField(parsed.cursor.next) : undefined
-    if (
-      rawList.length < OPENCODE_MESSAGES_PAGE_LIMIT ||
-      nextCursor === undefined ||
-      seenCursors.has(nextCursor)
-    ) {
-      break
-    }
-    seenCursors.add(nextCursor)
-    cursor = nextCursor
-  }
-  return { ok: true, messages }
-}
+export { extractSessionMessages, fetchSessionMessagesAsc } from './messages.js'
 
 export function buildOpencodeModelRef(
   rawModel: string,
@@ -937,8 +840,10 @@ export function buildOpencodeSpawnEnv(params: {
     }
   }
   const noProxyValue = needsProxy ? noProxyEntries.join(',') : '*'
+  const basePath = process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin'
+  const mergedPath = prependPathDirs(basePath, runtime.extraPathDirs) ?? basePath
   return {
-    PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+    PATH: mergedPath,
     ...(process.env.LANG !== undefined ? { LANG: process.env.LANG } : {}),
     ...(process.env.SHELL !== undefined ? { SHELL: process.env.SHELL } : {}),
     ...proxyEnv,

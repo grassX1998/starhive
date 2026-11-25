@@ -142,6 +142,8 @@ import {
   scmProjectGetResponseSchema,
   scmProjectPutBodySchema,
   scmProjectPutResponseSchema,
+  taskDeliveryUpdateBodySchema,
+  taskDeliveryUpdateResponseSchema,
   taskFailedCheckLogBodySchema,
   taskFailedCheckLogResponseSchema,
   taskRefreshRemoteBodySchema,
@@ -455,6 +457,11 @@ export const uiTaskFailedCheckLogBodySchema = taskFailedCheckLogBodySchema.exten
   deviceId: nonEmptyStringSchema,
 })
 export const uiTaskFailedCheckLogResponseSchema = taskFailedCheckLogResponseSchema
+
+export const uiTaskDeliveryUpdateBodySchema = taskDeliveryUpdateBodySchema.extend({
+  deviceId: nonEmptyStringSchema,
+})
+export const uiTaskDeliveryUpdateResponseSchema = taskDeliveryUpdateResponseSchema
 
 export const uiTaskRemoteStatusBodySchema = taskRemoteStatusEventSchema.extend({
   deviceId: nonEmptyStringSchema,

@@ -30,7 +30,11 @@ import {
 } from './log.js'
 import { createChatOpDispatcher } from './managerParts/ops.js'
 import { createChatRuntime, createChatsChangedNotifier } from './managerParts/replay.js'
-import { checkRunningChatInCheckout, syncWorktreeBranchMeta } from './managerParts/tasks.js'
+import {
+  applyTaskRuntimePatch,
+  checkRunningChatInCheckout,
+  syncWorktreeBranchMeta,
+} from './managerParts/tasks.js'
 import type {
   CachedListSummary,
   ChatManager,
@@ -347,7 +351,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         await bindRuntimeMeta(meta, resolved).catch(error => {
           logger.warn(`failed to bind runtime meta: ${(error as Error).message}`)
         })
-        runtime.runtime = resolved
+        runtime.runtime = await applyTaskRuntimePatch(meta, resolved, options.resolveTaskRuntimePatch, logger)
       }
       const result = runtime.runtime
       if (result === null) return
@@ -579,7 +583,6 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     }
     if (event.type === 'turn_state') {
       knownTurnStates.set(runtime.chatId, event.state)
-      if (event.state !== 'running') activeTaskToolIds.delete(runtime.chatId)
       listSummaryCache.delete(runtime.chatId)
       notifyChatsChanged()
     } else if (
@@ -601,18 +604,16 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       if (event.parentId === undefined && !isQuestionTool) {
         const taskSet = taskToolsFor(runtime.chatId)
         const active = event.status === 'started' || event.status === 'running'
+        const isTrackedKind = isSubagentToolEvent(event) || isExplicitBgToolEvent(event)
         if (active) {
           const turnState = knownTurnStates.get(runtime.chatId)
-          const countsAsTask =
-            isSubagentToolEvent(event) ||
-            isExplicitBgToolEvent(event) ||
-            (turnState !== undefined && turnState !== 'running')
+          const countsAsTask = isTrackedKind || (turnState !== undefined && turnState !== 'running')
           if (countsAsTask && !taskSet.has(event.id)) {
             taskSet.add(event.id)
             listSummaryCache.delete(runtime.chatId)
             notifyChatsChanged()
           }
-        } else if (taskSet.delete(event.id)) {
+        } else if (taskSet.delete(event.id) || isTrackedKind) {
           listSummaryCache.delete(runtime.chatId)
           notifyChatsChanged()
         }
@@ -644,6 +645,9 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     if (runtime.socket !== socket) return
     runtime.socket = null
     runtime.connected = false
+    activeTaskToolIds.delete(runtime.chatId)
+    knownTurnStates.delete(runtime.chatId)
+    listSummaryCache.delete(runtime.chatId)
     for (const [id, pending] of runtime.pendingOps) {
       runtime.pendingOps.delete(id)
       clearTimeout(pending.timer)
@@ -651,6 +655,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     }
     rejectConnectWaiters(runtime, new ChatOpError('SERVICE_UNAVAILABLE', '对话服务连接中断'))
     if (stopping || runtime.stopping) return
+    notifyChatsChanged()
     void recoverAfterHostDeath(runtime).catch(error => {
       logger.warn(`chat recovery failed (${runtime.chatId}): ${(error as Error).message}`)
     })
@@ -846,6 +851,8 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     tasksAllowed,
     ...(options.checkRemoteMerged !== undefined ? { checkRemoteMerged: options.checkRemoteMerged } : {}),
     ...(options.getProjectTaskDefaults !== undefined ? { getProjectTaskDefaults: options.getProjectTaskDefaults } : {}),
+    ...(options.onChatInterrupt !== undefined ? { onChatInterrupt: options.onChatInterrupt } : {}),
+    ...(options.onChatClosed !== undefined ? { onChatClosed: options.onChatClosed } : {}),
     notifyChatsChanged,
     runtimes,
     listSummaryCache,

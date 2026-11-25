@@ -139,6 +139,17 @@ describe('GitManager worktree lifecycle & guards', () => {
       locked: false,
     })
 
+    // Freshly created worktree branch with no commits yet is an ancestor of main,
+    // but must report hasCommits=false so UI does not mislabel it as "merged".
+    const freshCheck = await gitMgr.mergeCheck({
+      root: created.path,
+      branch: 'feat/wt-one',
+      baseRef: 'main',
+    })
+    expect(freshCheck.isAncestor).toBe(true)
+    expect(freshCheck.hasCommits).toBe(false)
+    expect(freshCheck.dirtyFiles).toBe(0)
+
     // Rename & merge check & diffBranch & MERGE_BASE diffBase
     await writeFile(join(created.path, 'README.md'), 'from wt\n')
     await gitMgr.stage({ root: created.path, paths: ['README.md'] })
@@ -165,6 +176,7 @@ describe('GitManager worktree lifecycle & guards', () => {
       baseRef: 'main',
     })
     expect(beforeMerge.isAncestor).toBe(false)
+    expect(beforeMerge.hasCommits).toBe(true)
     expect(beforeMerge.dirtyFiles).toBe(0)
 
     const renamed = await gitMgr.branchRename({
@@ -181,6 +193,7 @@ describe('GitManager worktree lifecycle & guards', () => {
       baseRef: 'main',
     })
     expect(afterMerge.isAncestor).toBe(true)
+    expect(afterMerge.hasCommits).toBe(true)
 
     await gitMgr.worktreeRemove({ root: repo, path: created.path, force: true })
     await gitMgr.branchDelete({ root: repo, branch: 'feat/wt-renamed' })
@@ -233,5 +246,57 @@ describe('GitManager worktree lifecycle & guards', () => {
     await expect(gitMgr.checkout({ root: repo, branch: 'other' })).rejects.toMatchObject({
       code: 'CONFLICT',
     })
+  })
+
+  it('distinguishes untouched worktree branches from merged branches even after base advances or without starhiveBaseSha config', async () => {
+    const repo = await createRepo()
+    const wtRoot = await newDir('starhive-wt-has-commits-')
+    const gitMgr = createGitManager({ home: repo, worktreesDir: wtRoot, logger: silentLogger })
+
+    const created = await gitMgr.worktreeCreate({
+      root: repo,
+      baseRef: 'main',
+      branch: 'task/untouched',
+    })
+    // Simulate a legacy worktree branch created before starhiveBaseSha config existed
+    await git(repo, ['config', '--local', '--unset', 'branch.task/untouched.starhiveBaseSha'])
+
+    // Advance main while task/untouched stays untouched
+    await writeFile(join(repo, 'other.txt'), 'main moved forward\n')
+    await git(repo, ['add', '--', 'other.txt'])
+    await git(repo, ['commit', '-q', '-m', 'main advance'])
+
+    const untouchedCheck = await gitMgr.mergeCheck({
+      root: created.path,
+      branch: 'task/untouched',
+      baseRef: 'main',
+    })
+    expect(untouchedCheck.isAncestor).toBe(true)
+    expect(untouchedCheck.hasCommits).toBe(false)
+    expect(untouchedCheck.dirtyFiles).toBe(0)
+
+    // Make a commit on the legacy branch and 3-way merge it into main
+    await writeFile(join(created.path, 'feature.txt'), 'new work\n')
+    await gitMgr.stage({ root: created.path, paths: ['feature.txt'] })
+    await gitMgr.commit({ root: created.path, message: 'feat: work on legacy branch' })
+    await git(repo, ['merge', '--no-ff', '-m', 'merge task/untouched', 'task/untouched'])
+
+    const mergedCheck = await gitMgr.mergeCheck({
+      root: created.path,
+      branch: 'task/untouched',
+      baseRef: 'main',
+    })
+    expect(mergedCheck.isAncestor).toBe(true)
+    expect(mergedCheck.hasCommits).toBe(true)
+
+    // Resetting branch back to its base commit restores hasCommits=false
+    await git(created.path, ['reset', '--hard', 'HEAD~1'])
+    const resetCheck = await gitMgr.mergeCheck({
+      root: created.path,
+      branch: 'task/untouched',
+      baseRef: 'main',
+    })
+    expect(resetCheck.isAncestor).toBe(true)
+    expect(resetCheck.hasCommits).toBe(false)
   })
 })

@@ -91,6 +91,7 @@ describe('scm.v1 protocol schemas & negotiation', () => {
     expect(isScmV1OnlyOp('scm.prCreate')).toBe(true)
     expect(isScmV1OnlyOp('task.refreshRemote')).toBe(true)
     expect(isScmV1OnlyOp('task.failedCheckLog')).toBe(true)
+    expect(isScmV1OnlyOp('task.deliveryUpdate')).toBe(true)
     expect(isScmV1OnlyOp('task.remoteStatus')).toBe(true)
     expect(isScmV1OnlyOp('git.status')).toBe(false)
     expect(isScmV1OnlyOp('task.create')).toBe(false)
@@ -160,9 +161,30 @@ describe('scm.v1 protocol schemas & negotiation', () => {
           },
         },
       ],
-      ['scm.prCreate', { chatId: 'abcdefgh1234', title: 'Add PR', draft: true }],
+      [
+        'scm.prCreate',
+        {
+          chatId: 'abcdefgh1234',
+          title: 'Add PR',
+          draft: false,
+          autoMerge: true,
+          mergeMethod: 'squash',
+          autoFixCi: true,
+          autoResolveConflict: true,
+        },
+      ],
       ['task.refreshRemote', { chatId: 'abcdefgh1234' }],
       ['task.failedCheckLog', { chatId: 'abcdefgh1234', checkId: 'chk_101' }],
+      [
+        'task.deliveryUpdate',
+        {
+          chatId: 'abcdefgh1234',
+          action: 'configure',
+          autoMerge: true,
+          autoFixCi: true,
+          autoResolveConflict: true,
+        },
+      ],
     ]
 
     for (const [op, body] of cases) {

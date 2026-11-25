@@ -61,4 +61,60 @@ OpenCode、Codex，以及未处于原生 Plan 模式的对话，在需要定方�
     '需要制定方案或拆解多步骤执行计划时：优先将方案文档（如 `implementation_plan.md`）与任务清单（`task.md`，使用 `- [ ]` / `- [/]` / `- [x]`）写入当前会话的原生 artifact 目录（`brain/<conversation-id>/`），或在执行每一步前后持续调用 `update_steps` 更新状态，Starhive 会实时读取并在「PLAN / 计划进度」面板展示计划文档与当前执行步骤；若需写入共享目录可使用 `$STARHIVE_PLAN_DIR`。',
 }
 
-export const SYSTEM_SKILLS: readonly SystemSkillDefinition[] = [STARHIVE_PLAN_SKILL]
+export const STARHIVE_TASK_DELIVERY_SKILL_ID = 'starhive-task-delivery'
+
+export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
+  id: STARHIVE_TASK_DELIVERY_SKILL_ID,
+  name: STARHIVE_TASK_DELIVERY_SKILL_ID,
+  description:
+    '在 Starhive 并行 Task（独立 Worktree 分支）接近收尾时使用；规范收尾确认提问、提交与创建 PR/MR、开启自动合并，以及 CI 失败与代码冲突的自动闭环修复。',
+  body: `# starhive-task-delivery — Task 交付与 CI/冲突闭环规范
+
+本规范**仅在环境变量 \`STARHIVE_TASK_MODE=1\`（即当前对话为独立 Worktree Task）时生效**。普通主目录 Session 绝不执行本规范。
+
+## 1. 任务接近结束时的自动确认（精准触发，避免打扰）
+
+**必须同时满足以下全部条件**，才在准备结束本轮前调用原生问题卡向用户确认交付方式：
+1. \`STARHIVE_TASK_MODE=1\` 且 \`STARHIVE_TASK_DELIVERY_PROMPT=1\`；
+2. 当前任务的核心开发与必要的本地校验（如 typecheck / test / lint）已完成；
+3. 当前工作区存在未提交改动或领先基线分支的未推送提交；
+4. 可先执行 \`starhive-task status\` 确认当前分支**尚未存在**已打开或已合并的 PR/MR；
+5. 用户在本会话内未明确拒绝过提交/建 PR。
+
+**以下场景禁止弹窗确认**：纯讨论/调研无代码改动、多阶段任务的中间阶段、PR 已存在后的 CI 修复或冲突处理轮次。
+
+发起原生问题卡时，精简为 **2 个问题**：
+1. **是否提交当前改动并创建 PR/MR？**
+   - 选项：\`提交并创建 PR\`（推荐） / \`提交并创建 Draft PR\` / \`仅本地提交（不推送、不建 PR）\` / \`暂不提交，继续修改\`
+2. **PR 自动合并与 CI/冲突托管策略（创建 PR 时生效）**
+   - 选项：\`自动合并 + 自动修复 CI 与冲突\`（推荐） / \`不自动合并，仅自动修复 CI 与冲突\` / \`仅开启自动合并（失败时通知我）\` / \`仅创建 PR，后续手动处理\`
+
+## 2. 安全交付步骤（禁止索要令牌，禁止轮询等待 CI）
+
+用户确认后按顺序执行：
+1. 本地检查 \`git status\` / \`git diff\`，使用清晰的提交信息执行 \`git add\` 与 \`git commit\`；
+2. 使用 Starhive 受限桥接命令推送当前分支（自动复用 Broker 托管的凭据与代理，切勿索要 PAT，禁止强推保护分支）：
+   - \`starhive-task push\`
+3. 如用户选择创建 PR，使用桥接命令创建 PR 并写入托管策略：
+   - \`starhive-task pr create --title "<简洁清晰的标题>" --body "<改动摘要与验证结果>" [--draft] [--auto-merge] [--auto-fix-ci] [--auto-resolve-conflict]\`
+4. 成功后直接向用户汇报 PR 链接、自动合并与托管状态，**立即结束本轮进入空闲**。绝不要在 shell 中用 \`sleep\` 循环等待 CI——后续 CI 监控、自动合并及失败唤醒由 Broker 后台自动完成。
+
+## 3. 自动修复 CI 与解决代码冲突规范
+
+当收到以 \`[Starhive 自动托管\` 开头的系统唤醒消息时：
+- **CI 失败修复**：先阅读附带的失败日志（必要时可用 \`starhive-task ci-logs --failed\` 补充查看），定位根因做最小必要修改，在本地复现并跑通验证，commit 后执行 \`starhive-task push\` 即可结束本轮（不再弹收尾确认问题）。
+- **代码冲突解决**：先执行 \`starhive-task fetch\`（如 Broker 已预拉取则可直接检查），按指示执行 \`git merge origin/$STARHIVE_TASK_BASE_BRANCH\`（或指定 \`rebase\`），保留当前 Task 意图并跑通本地验证，然后执行 \`starhive-task push\`（\`rebase\` 时可带 \`--force-with-lease\`）。
+- **高风险冲突或无法自决时**：不要盲目覆盖业务代码，应先执行 \`starhive-task pause --reason "<原因>"\` 暂停自动托管，并通过原生问题卡向用户说明冲突点请求裁决。
+`,
+  instructionBrief:
+    '## Starhive Task 交付与 CI 规范（内置 skill：`starhive-task-delivery`）\n' +
+    '仅当环境变量 `STARHIVE_TASK_MODE=1`（独立 Worktree Task）时生效：当任务完成本地验证、存在未交付改动且尚无 PR（`STARHIVE_TASK_DELIVERY_PROMPT=1`）时，在收尾前调用原生问题卡用 2 题精简确认是否提交创建 PR 以及是否开启自动合并/CI 与冲突自动修复；确认后本地 commit 并通过 `starhive-task push` 与 `starhive-task pr create` 交付（勿在 shell 轮询等 CI）。收到 `[Starhive 自动托管` 触发的 CI 修复或解冲突指令时，完成修复并验证后 `starhive-task push` 即可；遇高风险模糊冲突先 `starhive-task pause` 再提问。',
+  agyInstructionBrief:
+    '## Starhive Task 交付与 CI 规范（内置 `starhive-task-delivery`）\n' +
+    '仅当 `STARHIVE_TASK_MODE=1` 时生效：Task 改动与本地验证收尾且尚无 PR（`STARHIVE_TASK_DELIVERY_PROMPT=1`）时，主动调用 `ask_question` 用 2 题确认是否提交创建 PR、是否开启自动合并及 CI/冲突自动处理；确认后本地 commit 并调用 `starhive-task push` / `starhive-task pr create` 完成交付，汇报 PR 链接后立即结束本轮（勿 `sleep` 等 CI）。收到 `[Starhive 自动托管` 自动修复 CI 或解冲突任务时，最小修改并验证后 `starhive-task push`；遇高风险业务冲突先 `starhive-task pause` 再调用 `ask_question` 确认。',
+}
+
+export const SYSTEM_SKILLS: readonly SystemSkillDefinition[] = [
+  STARHIVE_PLAN_SKILL,
+  STARHIVE_TASK_DELIVERY_SKILL,
+]

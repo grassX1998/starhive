@@ -158,4 +158,60 @@ describe('gateway tasks.v1 forwarding, gating, and projections', () => {
       await test.cleanup()
     }
   })
+
+  it('rejects image attachments on task.create and v3 chat.send when broker lacks chat.images.v1', async () => {
+    const test = await startGateway()
+    try {
+      const cookie = await loginCookie(test.gateway)
+      const credentials = await enrollDevice(test.gateway, cookie)
+      const broker = await connectBroker(test.gateway, credentials, [
+        'chat.v2',
+        'chat.v3',
+        'tasks.v1',
+      ])
+      const ui = await connectUi(test.gateway, cookie, test.gateway.url, [
+        'chat.v2',
+        'chat.v3',
+        'chat.images.v1',
+        'tasks.v1',
+      ])
+      try {
+        await brokerHello(broker, { protocol: 2, caps: ['fs', 'git', 'chat'] })
+        ui.sendRequest('t-img', 'task.create', {
+          deviceId: credentials.deviceId,
+          opId: 'op-img',
+          projectPath: '/repo',
+          engine: 'claude',
+          baseRef: 'main',
+          initialInput: {
+            clientMessageId: 'm-img-1',
+            text: '',
+            attachments: [{ kind: 'image', path: '/home/a/pic.png', mimeType: 'image/png' }],
+          },
+        })
+        const taskRes = await ui.nextResponse('t-img')
+        expect(taskRes.ok).toBe(false)
+        if (!taskRes.ok) expect(taskRes.error.code).toBe('UNSUPPORTED_BY_DEVICE')
+
+        ui.sendRequest('c-img', 'chat.send', {
+          deviceId: credentials.deviceId,
+          chatId: CHAT_ID,
+          clientMessageId: 'm-img-2',
+          input: {
+            kind: 'prompt',
+            text: '',
+            attachments: [{ kind: 'image', path: '/home/a/pic.png', mimeType: 'image/png' }],
+          },
+        })
+        const chatRes = await ui.nextResponse('c-img')
+        expect(chatRes.ok).toBe(false)
+        if (!chatRes.ok) expect(chatRes.error.code).toBe('UNSUPPORTED_BY_DEVICE')
+      } finally {
+        await broker.close()
+        await ui.close()
+      }
+    } finally {
+      await test.cleanup()
+    }
+  })
 })

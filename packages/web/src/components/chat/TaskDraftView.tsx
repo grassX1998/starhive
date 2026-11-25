@@ -1,5 +1,5 @@
 import type { ChatEngine, DeviceSummary } from '@starhive/protocol'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react'
 
 import {
   ConnectionError,
@@ -8,9 +8,11 @@ import {
   type TaskSetupProgress,
   type UiConnection,
 } from '../../conn/UiConnection'
-import { KIND_LABEL, TASK_UI, apiErrorText, deviceCapAvailable } from '../../copy'
+import { CHAT_UI, KIND_LABEL, TASK_UI, apiErrorText, deviceCapAvailable } from '../../copy'
 import { Icon } from '../../icons'
 import { engineState, engineStateHint, pickerEngines, readLastEngine, writeLastEngine } from './chatCache'
+import { imagesFromClipboard, useChatImages } from './chatImages'
+import { ComposerAttachments } from './ComposerAttachments'
 import { WorktreeSetupCard } from './WorktreeSetupCard'
 
 export interface TaskDraftViewProps {
@@ -60,6 +62,7 @@ export function TaskDraftView({
   const [branchName, setBranchName] = useState('')
   const [setupCommand, setSetupCommand] = useState('')
   const [prompt, setPrompt] = useState('')
+  const [draftImageScope] = useState(() => `draft-${makeUniqueId()}`)
 
   const [activeOpId, setActiveOpId] = useState<string | null>(null)
   const [progress, setProgress] = useState<TaskSetupProgress | null>(null)
@@ -68,6 +71,21 @@ export function TaskDraftView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const activeOpRef = useRef<string | null>(null)
   activeOpRef.current = activeOpId
+
+  const images = useChatImages({
+    connection,
+    deviceId,
+    chatId: draftImageScope,
+    home: device?.home,
+    onNotice,
+  })
+  const prevDeviceIdRef = useRef(deviceId)
+  useEffect(() => {
+    if (prevDeviceIdRef.current !== deviceId) {
+      prevDeviceIdRef.current = deviceId
+      images.clear()
+    }
+  }, [deviceId, images.clear])
 
   useEffect(() => {
     if (!engines.includes(engine)) setEngine(defaultEngine)
@@ -130,10 +148,14 @@ export function TaskDraftView({
     device?.status === 'online' &&
     selectedEngineState === 'ready'
   const trimmedPrompt = prompt.trim()
+  const imageAttachments = images.attachments
+  const hasInput = trimmedPrompt !== '' || imageAttachments.length > 0
+  const canSubmit = ready && hasInput && !images.uploading && activeOpId === null && !busy
   const runningSetup = activeOpId !== null && (progress === null || progress.phase === 'running')
 
   const launchSession = async (): Promise<void> => {
-    if (connection === null || !ready || trimmedPrompt === '' || busy) return
+    if (connection === null || !ready || !hasInput || images.uploading || busy) return
+    const attachments = images.attachments
     setBusy(true)
     setErrorMsg(null)
     try {
@@ -142,13 +164,38 @@ export function TaskDraftView({
       try {
         await connection.sendChatV3(deviceId, created.chatId, {
           clientMessageId: makeUniqueId(),
-          input: { kind: 'prompt', text: trimmedPrompt },
+          input: {
+            kind: 'prompt',
+            text: trimmedPrompt,
+            ...(attachments.length > 0 ? { attachments } : {}),
+          },
         })
       } catch (err) {
         if (err instanceof ConnectionError && err.code === 'PROTOCOL_UNSUPPORTED') {
-          await connection.sendChat(deviceId, created.chatId, trimmedPrompt)
+          try {
+            await connection.sendChat(
+              deviceId,
+              created.chatId,
+              trimmedPrompt,
+              attachments.length > 0 ? attachments : undefined,
+            )
+          } catch (v2Err) {
+            const msg =
+              attachments.length > 0 &&
+              v2Err instanceof ConnectionError &&
+              v2Err.code === 'UNSUPPORTED_BY_DEVICE'
+                ? CHAT_UI.imageUnsupportedDevice
+                : apiErrorText(0, v2Err instanceof ConnectionError ? v2Err.code : undefined)
+            onNotice(msg)
+          }
         } else {
-          onNotice(apiErrorText(0, err instanceof ConnectionError ? err.code : undefined))
+          const msg =
+            attachments.length > 0 &&
+            err instanceof ConnectionError &&
+            err.code === 'UNSUPPORTED_BY_DEVICE'
+              ? CHAT_UI.imageUnsupportedDevice
+              : apiErrorText(0, err instanceof ConnectionError ? err.code : undefined)
+          onNotice(msg)
         }
       }
       onCreated(created.chatId, engine)
@@ -162,7 +209,8 @@ export function TaskDraftView({
   }
 
   const launchTask = async (): Promise<void> => {
-    if (connection === null || !ready || trimmedPrompt === '' || busy) return
+    if (connection === null || !ready || !hasInput || images.uploading || busy) return
+    const attachments = images.attachments
     const opId = makeUniqueId()
     const clientMessageId = makeUniqueId()
     activeOpRef.current = opId
@@ -185,12 +233,23 @@ export function TaskDraftView({
         initialInput: {
           clientMessageId,
           text: trimmedPrompt,
+          ...(attachments.length > 0 ? { attachments } : {}),
         },
       })
       writeLastEngine(engine)
       onCreated(created.chatId, engine)
     } catch (error) {
       if (
+        attachments.length > 0 &&
+        error instanceof ConnectionError &&
+        error.code === 'UNSUPPORTED_BY_DEVICE' &&
+        /image/i.test(error.message)
+      ) {
+        setActiveOpId(null)
+        setProgress(null)
+        setErrorMsg(CHAT_UI.imageUnsupportedDevice)
+        onNotice(CHAT_UI.imageUnsupportedDevice)
+      } else if (
         error instanceof ConnectionError &&
         (error.code === 'UNSUPPORTED_BY_DEVICE' || error.code === 'PROTOCOL_UNSUPPORTED')
       ) {
@@ -227,9 +286,21 @@ export function TaskDraftView({
   }
 
   const handleSubmit = (): void => {
-    if (trimmedPrompt === '') return
+    if (images.uploading) {
+      onNotice(CHAT_UI.imageWaitUpload)
+      return
+    }
+    if (!hasInput) return
     if (mode === 'session') void launchSession()
     else void launchTask()
+  }
+
+  const handlePaste = (event: ClipboardEvent<HTMLElement>): void => {
+    if (!ready || activeOpId !== null || busy) return
+    const files = imagesFromClipboard(event.clipboardData)
+    if (files.length === 0) return
+    event.preventDefault()
+    images.add(files)
   }
 
   const handleCancelSetup = (): void => {
@@ -239,7 +310,7 @@ export function TaskDraftView({
   }
 
   return (
-    <div className="task-draft" aria-label={TASK_UI.draftTitle}>
+    <div className="task-draft" aria-label={TASK_UI.draftTitle} onPaste={handlePaste}>
       <div className="task-draft-scroll">
         <div className="task-draft-head">
           <span className="task-draft-pill">
@@ -418,6 +489,13 @@ export function TaskDraftView({
       </div>
 
       <div className="task-draft-composer">
+        <ComposerAttachments
+          images={images.images}
+          attachments={[]}
+          disabled={activeOpId !== null || busy}
+          onRemoveImage={images.remove}
+          onRemoveAttachment={() => undefined}
+        />
         <textarea
           className="input task-draft-input"
           data-chat-focus
@@ -445,7 +523,8 @@ export function TaskDraftView({
           <button
             type="button"
             className="btn sm pri"
-            disabled={!ready || trimmedPrompt === '' || activeOpId !== null || busy}
+            title={images.uploading ? CHAT_UI.imageWaitUpload : undefined}
+            disabled={!canSubmit}
             onClick={handleSubmit}
           >
             {busy ? <span className="spin" aria-hidden="true" /> : null}

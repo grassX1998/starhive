@@ -152,6 +152,32 @@ export class DevicesAndProjectsRepo {
     this.db.prepare('UPDATE devices SET engine_policy = ? WHERE id = ?').run(policy, id)
   }
 
+  getDeviceAutoUpdate(id: string): boolean {
+    const row = this.db.prepare('SELECT auto_update FROM devices WHERE id = ?').get(id)
+    return Number(row?.auto_update ?? 0) === 1
+  }
+
+  setDeviceAutoUpdate(id: string, enabled: boolean): boolean {
+    const result = this.db
+      .prepare('UPDATE devices SET auto_update = ? WHERE id = ?')
+      .run(enabled ? 1 : 0, id)
+    return Number(result.changes) > 0
+  }
+
+  getGatewaySetting(key: string): string | undefined {
+    const row = this.db.prepare('SELECT value FROM gateway_settings WHERE key = ?').get(key)
+    return typeof row?.value === 'string' ? row.value : undefined
+  }
+
+  setGatewaySetting(key: string, value: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO gateway_settings (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(key, value)
+  }
+
   deleteDevice(id: string): boolean {
     this.db.exec('BEGIN IMMEDIATE')
     try {

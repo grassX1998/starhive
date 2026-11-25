@@ -292,7 +292,19 @@ export function UserMessage({
           ))}
         </div>
       )}
-      {item.text === '' ? null : <div className="cbubble">{item.text}</div>}
+      {item.text === '' ? null : item.text.startsWith('[Starhive 自动托管') ? (
+        <div className="cbubble autopilot">
+          <div className="cmsg-autopilot-tag">
+            <Icon name="refresh" />
+            <span>{item.text.split('\n', 1)[0]?.replace(/^\[|\]$/g, '') ?? 'Starhive 自动托管'}</span>
+          </div>
+          <div className="cmsg-autopilot-body">
+            {item.text.slice(item.text.indexOf('\n') + 1).trim()}
+          </div>
+        </div>
+      ) : (
+        <div className="cbubble">{item.text}</div>
+      )}
     </div>
   )
 }

@@ -6,6 +6,7 @@ import type {
 } from '@starhive/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
 
+import type { ApiClient } from '../api/client'
 import type { BrokerConfigParams, GatewayInfoResponse } from '../api/types'
 import type { UiConnection } from '../conn/UiConnection'
 import { formatMegabytes, formatSeconds, type ConnectionPhase } from '../copy'
@@ -31,6 +32,7 @@ export interface SettingsWindowProps {
   updates: UpdateRecord[]
   artifacts: ArtifactInfo[]
   connection: ConnectionPhase
+  api?: ApiClient
   uiConnection?: UiConnection | null
   canWrite: boolean
   now: number
@@ -42,6 +44,7 @@ export interface SettingsWindowProps {
   onGatewayUpdate: (version: string) => void
   onDeviceUpdate: (deviceId: string, version: string) => void
   onUpload: (files: UploadFiles) => Promise<void>
+  onArtifactsSynced?: () => void
   onLogout: () => void
   onOpenAgentConfig: () => void
   onToast?: (message: string) => void

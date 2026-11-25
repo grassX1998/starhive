@@ -55,7 +55,9 @@ import {
 } from './rpc/router.js'
 import { TmuxProbe } from './rpc/tmuxProbe.js'
 import { BrokerWsTransport } from './rpc/wsTransport.js'
+import type { DeliveryAutopilot } from './scm/deliveryAutopilot.js'
 import type { ScmManager } from './scm/manager.js'
+import type { TaskBridgeServer } from './scm/taskBridge.js'
 import type { TaskMonitor } from './scm/taskMonitor.js'
 import type { TerminalManager } from './terminal.js'
 import type { TmuxManager } from './tmux.js'
@@ -120,6 +122,8 @@ export class BrokerClient {
   private readonly chat: ChatManager | null
   private readonly scm: ScmManager | null
   private readonly taskMonitor: TaskMonitor | null
+  private readonly deliveryAutopilot: DeliveryAutopilot | null
+  private readonly taskBridge: TaskBridgeServer | null
   private readonly chatSupported: boolean
   private readonly tmuxProbe: TmuxProbe
   private readonly heartbeat: HeartbeatController
@@ -250,6 +254,8 @@ export class BrokerClient {
     this.chat = services.chat
     this.scm = services.scm
     this.taskMonitor = services.taskMonitor
+    this.deliveryAutopilot = services.deliveryAutopilot
+    this.taskBridge = services.taskBridge
 
     this.runtime = new DeviceRuntime({
       deviceId: this.deviceId,
@@ -624,6 +630,9 @@ export class BrokerClient {
     this.systemEngines?.stop()
     this.authProbe?.stop()
     this.taskMonitor?.stop()
+    await this.taskBridge?.stop().catch(error => {
+      this.logger.warn(`task bridge stop failed: ${(error as Error).message}`)
+    })
     this.transport.clearReconnectTimer()
     this.heartbeat.clear()
     this.tmuxProbe.clear()
@@ -848,6 +857,7 @@ export class BrokerClient {
       chat: this.chat,
       scm: this.scm,
       taskMonitor: this.taskMonitor,
+      deliveryAutopilot: this.deliveryAutopilot,
       systemEngines: this.systemEngines,
       hasFeature: feature => this.hasFeature(feature),
       requireFeature: feature => this.requireFeature(feature),
