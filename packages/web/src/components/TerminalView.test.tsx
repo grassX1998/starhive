@@ -119,13 +119,45 @@ describe('TerminalView：尺寸上报', () => {
   })
 })
 
-describe('TerminalView 字符宽度', () => {
+describe('TerminalView 字符宽度与设备查询拦截', () => {
   it('加载 Unicode 11 宽度表，与设备 tmux 的字符宽度一致', async () => {
     const loadAddon = vi.spyOn(Terminal.prototype, 'loadAddon')
     render(<TerminalView tab={makeTab('ok')} active connection={makeConnection()} />)
     await flush()
     expect(loadAddon.mock.calls.some(([addon]) => addon instanceof Unicode11Addon)).toBe(true)
     loadAddon.mockRestore()
+  })
+
+  it('拦截 DA1/DA2 设备属性查询，避免迟到或重复应答（如 0;276;0c）漏进 shell', async () => {
+    const registered: Array<{ id: { prefix?: string; final: string }; handler: () => boolean }> = []
+    const disposed: Array<{ prefix?: string; final: string }> = []
+    const openSpy = vi.spyOn(Terminal.prototype, 'open').mockImplementation(function (this: Terminal) {
+      vi.spyOn(this.parser, 'registerCsiHandler').mockImplementation((id, handler) => {
+        const key = id as { prefix?: string; final: string }
+        registered.push({ id: key, handler: () => Boolean(handler([])) })
+        return {
+          dispose: () => {
+            disposed.push(key)
+          },
+        }
+      })
+    })
+    try {
+      const { unmount } = render(
+        <TerminalView tab={makeTab('ok')} active connection={makeConnection()} />,
+      )
+      await flush()
+      expect(registered.map(item => item.id)).toEqual([
+        { final: 'c' },
+        { prefix: '>', final: 'c' },
+      ])
+      expect(registered.every(item => item.handler() === true)).toBe(true)
+
+      unmount()
+      expect(disposed).toEqual([{ final: 'c' }, { prefix: '>', final: 'c' }])
+    } finally {
+      openSpy.mockRestore()
+    }
   })
 })
 

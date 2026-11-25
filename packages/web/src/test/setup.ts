@@ -11,6 +11,11 @@ vi.mock('@xterm/xterm', () => ({
     cols = 80
     rows = 24
     unicode = { activeVersion: '6' }
+    parser = {
+      registerCsiHandler(): { dispose: () => void } {
+        return { dispose: () => undefined }
+      },
+    }
     loadAddon(): void {}
     open(): void {}
     focus(): void {}
