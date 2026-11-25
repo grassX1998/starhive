@@ -5,7 +5,7 @@ import {
   type DeviceSummary,
 } from '@starhive/protocol'
 
-import type { UiConnection } from '../../conn/UiConnection'
+import { ConnectionError, type UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI, sessionKindAvailable } from '../../copy'
 import type { ChatItem, ChatState } from '../../state/chatStore'
 
@@ -17,8 +17,8 @@ const LAST_ENGINE_KEY = 'starhive.chat.lastEngine'
 const READ_SEQ_KEY_PREFIX = 'starhive.chat.readSeq.'
 /** 子会话下钻：父工具卡仍在运行时重新拉取子会话历史的间隔。 */
 export const CHILD_LIVE_REFRESH_MS = 3_000
-/** 子会话历史最多跟随的页数（每页由引擎决定，Claude/OpenCode 为 50 条）。 */
-const CHILD_HISTORY_MAX_PAGES = 20
+/** 子会话历史最多跟随的页数（单页同时受条数与帧字节预算约束）。 */
+const CHILD_HISTORY_MAX_PAGES = 40
 
 interface CachedChatEntry {
   connection: UiConnection
@@ -94,6 +94,25 @@ export async function loadChildItems(
     if (cursor === undefined) break
   }
   return items
+}
+
+/** 将子会话历史拉取失败映射为面向用户的明确提示，避免吞掉具体原因。 */
+export function describeChildHistoryError(error: unknown): string {
+  if (error instanceof ConnectionError) {
+    if (error.code === 'UNSUPPORTED_BY_DEVICE' || error.code === 'PROTOCOL_UNSUPPORTED') {
+      return '当前设备或引擎版本不支持查看子会话，请更新设备 broker 后重试'
+    }
+    if (error.code === 'BROKER_DISCONNECTED') return '设备已离线，暂无法读取子会话'
+    if (error.code === 'BROKER_UPDATING') return '设备正在更新，请稍后重试'
+    if (error.code === 'TIMEOUT') return '读取子会话超时，请点击重试'
+    if (error.code === 'NOT_FOUND') return '未找到对应的子会话记录'
+    if (error.message.trim().length > 0) return `${CHAT_UI.childFailed}（${error.message.trim()}）`
+    return CHAT_UI.childFailed
+  }
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return `${CHAT_UI.childFailed}（${error.message.trim()}）`
+  }
+  return CHAT_UI.childFailed
 }
 
 export function readChatSeenSeq(chatId: string): number {

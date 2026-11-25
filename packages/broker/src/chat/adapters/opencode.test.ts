@@ -1473,9 +1473,9 @@ describe('createOpenCodeAdapter', () => {
     const deltas = harness.items
       .slice(start)
       .filter((event): event is Extract<AdapterEvent, { type: 'text_delta' }> => event.type === 'text_delta')
-    expect(deltas.map(event => event.text).join('')).toBe('AlphaBeta')
+    expect(deltas.map(event => event.text).join('')).toBe('Alpha\n\nBeta')
     const message = await waitFor(harness.items, 'assistant_message', () => true, 8_000, start)
-    expect(message.text).toBe('AlphaBeta')
+    expect(message.text).toBe('Alpha\n\nBeta')
   })
 
   it('审批请求映射 once/session/reject 并回传原生决定', async () => {

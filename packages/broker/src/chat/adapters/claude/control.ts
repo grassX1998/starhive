@@ -23,6 +23,7 @@ import {
   stringifyTruncated,
   substituteEnv,
 } from './helpers.js'
+import { paginateChildHistoryMessages } from '../shared/childHistory.js'
 import {
   CHILD_HISTORY_PAGE_SIZE,
   CLAUDE_CHILD_REF_RE,
@@ -300,14 +301,7 @@ export class ClaudeControlChannel {
     const file = await locateSubagentTranscript(configDir, sessionId, agentId)
     if (file === undefined) throw new Error('子会话记录不存在')
     const all = await readSubagentTranscript(file)
-    const offset =
-      req.cursor !== undefined && /^\d+$/.test(req.cursor) ? Number.parseInt(req.cursor, 10) : 0
-    const slice = all.slice(offset, offset + CHILD_HISTORY_PAGE_SIZE)
-    const nextOffset = offset + slice.length
-    return {
-      messages: slice,
-      ...(nextOffset < all.length ? { nextCursor: String(nextOffset) } : {}),
-    }
+    return paginateChildHistoryMessages(all, req.cursor, { pageSize: CHILD_HISTORY_PAGE_SIZE })
   }
 }
 

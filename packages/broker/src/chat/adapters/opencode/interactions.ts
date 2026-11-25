@@ -472,6 +472,9 @@ export class OpencodeInteractionManager {
     if (inboxID === undefined) return
     if (type === 'session.inbox.enqueued') {
       const item = isRecord(data.item) ? data.item : {}
+      const itemType = stringField(item.type)
+      // OpenCode 2.4+ 后台子代理回调会通过 synthetic 项入队（<background-result>），不属于用户排队消息。
+      if (itemType !== undefined && itemType !== 'user') return
       const payload = isRecord(item.payload) ? item.payload : {}
       const metadata = isRecord(payload.metadata) ? payload.metadata : {}
       const text = stringField(payload.text) ?? ''
@@ -556,6 +559,8 @@ export class OpencodeInteractionManager {
     let changed = false
     for (const item of list) {
       if (!isRecord(item)) continue
+      const itemType = stringField(item.type)
+      if (itemType !== undefined && itemType !== 'user') continue
       const inboxID = stringField(item.id) ?? stringField(item.inboxID)
       if (inboxID === undefined) continue
       activeInboxIds.add(inboxID)
