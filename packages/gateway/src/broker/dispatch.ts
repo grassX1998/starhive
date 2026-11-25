@@ -172,6 +172,12 @@ export function handleBrokerTextFrame(
     case 'chat.event':
       ctx.deps.onChatEvent(conn.deviceId, frame.body)
       return
+    case 'task.setupProgress':
+      ctx.deps.onTaskSetupProgress?.(conn.deviceId, frame.body)
+      return
+    case 'task.remoteStatus':
+      ctx.deps.onTaskRemoteStatus?.(conn.deviceId, frame.body)
+      return
     case 'engines.status':
       conn.engines = enginesForConnection(conn, frame.body.engines)
       if (!ctx.inMaintenance()) {

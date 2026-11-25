@@ -90,18 +90,64 @@ import {
   fsWriteCommitResponseSchema,
 } from './fs.js'
 import {
+  gitBranchDeleteBodySchema,
+  gitBranchRenameBodySchema,
+  gitBranchRenameResponseSchema,
   gitBranchesBodySchema,
   gitBranchesResponseSchema,
   gitCheckoutBodySchema,
   gitCommitBodySchema,
   gitDiffBaseBodySchema,
   gitDiffBaseResponseSchema,
+  gitDiffBranchBodySchema,
+  gitDiffBranchResponseSchema,
   gitDiscardBodySchema,
+  gitMergeCheckBodySchema,
+  gitMergeCheckResponseSchema,
   gitStageBodySchema,
   gitStatusBodySchema,
   gitStatusResponseSchema,
   gitUnstageBodySchema,
+  gitWorktreeCreateBodySchema,
+  gitWorktreeCreateResponseSchema,
+  gitWorktreeListBodySchema,
+  gitWorktreeListResponseSchema,
+  gitWorktreeRemoveBodySchema,
 } from './git.js'
+import {
+  taskArchiveBodySchema,
+  taskArchiveResponseSchema,
+  taskCancelSetupBodySchema,
+  taskCancelSetupResponseSchema,
+  taskCreateBodyObjectSchema,
+  taskCreateResponseSchema,
+  taskSetupProgressBodySchema,
+} from './task.js'
+import {
+  gitFetchBodySchema,
+  gitPushBodySchema,
+  gitPushResponseSchema,
+  gitRemoteInfoBodySchema,
+  gitRemoteInfoResponseSchema,
+  scmAccountDeleteBodySchema,
+  scmAccountListBodySchema,
+  scmAccountListResponseSchema,
+  scmAccountPutBodySchema,
+  scmAccountPutResponseSchema,
+  scmAccountTestBodySchema,
+  scmAccountTestResponseSchema,
+  scmPrCreateBodySchema,
+  scmPrCreateResponseSchema,
+  scmProjectGetBodySchema,
+  scmProjectGetResponseSchema,
+  scmProjectPutBodySchema,
+  scmProjectPutResponseSchema,
+  taskFailedCheckLogBodySchema,
+  taskFailedCheckLogResponseSchema,
+  taskRefreshRemoteBodySchema,
+  taskRefreshRemoteResponseSchema,
+  taskRemoteStatusEventSchema,
+} from './scm.js'
 
 /** 订阅设备状态：deviceIds 省略或为空表示订阅全部设备（整体替换订阅集）。 */
 export const devicesSubscribeBodySchema = z
@@ -338,6 +384,81 @@ export const uiGitBranchesBodySchema = withDeviceId(gitBranchesBodySchema)
 export const uiGitBranchesResponseSchema = gitBranchesResponseSchema
 
 export const uiGitCheckoutBodySchema = withDeviceId(gitCheckoutBodySchema)
+
+export const uiGitWorktreeListBodySchema = withDeviceId(gitWorktreeListBodySchema)
+export const uiGitWorktreeListResponseSchema = gitWorktreeListResponseSchema
+
+export const uiGitWorktreeCreateBodySchema = withDeviceId(gitWorktreeCreateBodySchema)
+export const uiGitWorktreeCreateResponseSchema = gitWorktreeCreateResponseSchema
+
+export const uiGitWorktreeRemoveBodySchema = withDeviceId(gitWorktreeRemoveBodySchema)
+
+export const uiGitBranchRenameBodySchema = withDeviceId(gitBranchRenameBodySchema)
+export const uiGitBranchRenameResponseSchema = gitBranchRenameResponseSchema
+
+export const uiGitBranchDeleteBodySchema = withDeviceId(gitBranchDeleteBodySchema)
+
+export const uiGitDiffBranchBodySchema = withDeviceId(gitDiffBranchBodySchema)
+export const uiGitDiffBranchResponseSchema = gitDiffBranchResponseSchema
+
+export const uiGitMergeCheckBodySchema = withDeviceId(gitMergeCheckBodySchema)
+export const uiGitMergeCheckResponseSchema = gitMergeCheckResponseSchema
+
+export const uiGitRemoteInfoBodySchema = withDeviceId(gitRemoteInfoBodySchema)
+export const uiGitRemoteInfoResponseSchema = gitRemoteInfoResponseSchema
+
+export const uiGitFetchBodySchema = withDeviceId(gitFetchBodySchema)
+
+export const uiGitPushBodySchema = withDeviceId(gitPushBodySchema)
+export const uiGitPushResponseSchema = gitPushResponseSchema
+
+export const uiScmAccountListBodySchema = withDeviceId(scmAccountListBodySchema)
+export const uiScmAccountListResponseSchema = scmAccountListResponseSchema
+
+export const uiScmAccountPutBodySchema = withDeviceId(scmAccountPutBodySchema)
+export const uiScmAccountPutResponseSchema = scmAccountPutResponseSchema
+
+export const uiScmAccountDeleteBodySchema = withDeviceId(scmAccountDeleteBodySchema)
+
+export const uiScmAccountTestBodySchema = withDeviceId(scmAccountTestBodySchema)
+export const uiScmAccountTestResponseSchema = scmAccountTestResponseSchema
+
+export const uiScmProjectGetBodySchema = withDeviceId(scmProjectGetBodySchema)
+export const uiScmProjectGetResponseSchema = scmProjectGetResponseSchema
+
+export const uiScmProjectPutBodySchema = withDeviceId(scmProjectPutBodySchema)
+export const uiScmProjectPutResponseSchema = scmProjectPutResponseSchema
+
+export const uiScmPrCreateBodySchema = withDeviceIdChat(scmPrCreateBodySchema)
+export const uiScmPrCreateResponseSchema = scmPrCreateResponseSchema
+
+export const uiTaskCreateBodySchema = taskCreateBodyObjectSchema
+  .extend({ deviceId: nonEmptyStringSchema })
+  .omit({ clientProto: true })
+  .superRefine(validateChatEngineMode)
+export const uiTaskCreateResponseSchema = taskCreateResponseSchema
+
+export const uiTaskCancelSetupBodySchema = withDeviceId(taskCancelSetupBodySchema)
+export const uiTaskCancelSetupResponseSchema = taskCancelSetupResponseSchema
+
+export const uiTaskArchiveBodySchema = withDeviceIdChat(taskArchiveBodySchema)
+export const uiTaskArchiveResponseSchema = taskArchiveResponseSchema
+
+export const uiTaskSetupProgressBodySchema = withDeviceId(taskSetupProgressBodySchema)
+
+export const uiTaskRefreshRemoteBodySchema = taskRefreshRemoteBodySchema.extend({
+  deviceId: nonEmptyStringSchema,
+})
+export const uiTaskRefreshRemoteResponseSchema = taskRefreshRemoteResponseSchema
+
+export const uiTaskFailedCheckLogBodySchema = taskFailedCheckLogBodySchema.extend({
+  deviceId: nonEmptyStringSchema,
+})
+export const uiTaskFailedCheckLogResponseSchema = taskFailedCheckLogResponseSchema
+
+export const uiTaskRemoteStatusBodySchema = taskRemoteStatusEventSchema.extend({
+  deviceId: nonEmptyStringSchema,
+})
 
 export const uiChatCreateBodySchema = chatCreateBodyForUiObjectSchema
   .extend({ deviceId: nonEmptyStringSchema })

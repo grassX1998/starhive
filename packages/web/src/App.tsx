@@ -4,6 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, us
 import { ApiClient } from './api/client'
 import type { AgentSection } from './components/agent/agentModel'
 import { ChatArchiveConfirmModal } from './components/chat/ChatColumnViews'
+import { TaskArchiveDialog } from './components/chat/TaskArchiveDialog'
 import { engineState, modesForEngine, writeLastEngine } from './components/chat/chatCache'
 import { ContextMenu, type MenuState } from './components/ContextMenu'
 
@@ -21,7 +22,7 @@ import { readProjectOpen, Sidebar } from './components/Sidebar'
 import { StatusBar } from './components/StatusBar'
 import { ToastList } from './components/Toasts'
 import { ConnectionError, type SocketFactory, type UiConnection } from './conn/UiConnection'
-import { AGENT_UI, APP_UI, CHAT_UI, KIND_LABEL, type ConnectionPhase } from './copy'
+import { AGENT_UI, APP_UI, CHAT_UI, KIND_LABEL, TASK_UI, type ConnectionPhase } from './copy'
 import { useAppConnection } from './hooks/useAppConnection'
 import { useAppWorkspaceDerived } from './hooks/useAppWorkspaceDerived'
 import { useDeviceChats } from './hooks/useDeviceChats'
@@ -40,7 +41,12 @@ import {
   writeAgentConfigSection,
   writeProjectHints,
 } from './state/persistence'
-import { parseProjectKey } from './state/projects'
+import {
+  collectWorktreePaths,
+  filterSessionsForRoot,
+  parseProjectKey,
+  stripWorktreeSessionsFromGroups,
+} from './state/projects'
 import {
   initialWorkspaceV2State,
   keyForProject,
@@ -95,7 +101,7 @@ export function App(props: AppProps): ReactNode {
   const workspaceHandles = useRef(new Map<string, ProjectWorkspaceHandle>())
   const connGenRef = useRef(0)
   const agentConfigDirtyRef = useRef(false)
-  const groupsCache = useMemo(() => selectAllGroups(ws), [ws])
+  const rawGroupsCache = useMemo(() => selectAllGroups(ws), [ws])
 
   const showToast = useCallback(
     (message: string, actionLabel?: string, action?: () => void) => {
@@ -411,13 +417,25 @@ export function App(props: AppProps): ReactNode {
     [],
   )
 
-  const { projectChatsByKey, refreshDeviceChats, upsertChat, removeChat, reportChatTasks } =
+  const { chatsByDevice, projectChatsByKey, refreshDeviceChats, upsertChat, removeChat, reportChatTasks } =
     useDeviceChats({
       connection,
       connectionOpen: state.connection === 'open',
       devices: ws.devices,
       projects: ws.projects,
     })
+  const worktreePathsByDevice = useMemo(() => {
+    const map: Record<string, string[]> = {}
+    for (const [deviceId, chats] of Object.entries(chatsByDevice)) {
+      const paths = collectWorktreePaths(chats)
+      if (paths.length > 0) map[deviceId] = paths
+    }
+    return map
+  }, [chatsByDevice])
+  const groupsCache = useMemo(
+    () => stripWorktreeSessionsFromGroups(rawGroupsCache, worktreePathsByDevice),
+    [rawGroupsCache, worktreePathsByDevice],
+  )
   const [archiveConfirm, setArchiveConfirm] = useState<{
     key: string
     deviceId: string
@@ -425,6 +443,36 @@ export function App(props: AppProps): ReactNode {
     label: string
   } | null>(null)
   const [archivingChat, setArchivingChat] = useState(false)
+  const [taskArchiveTarget, setTaskArchiveTarget] = useState<{
+    key: string
+    deviceId: string
+    chat: ChatSummary
+  } | null>(null)
+  const [taskDraftRequests, setTaskDraftRequests] = useState<Record<string, { seq: number }>>({})
+  const draftSeqRef = useRef(0)
+
+  const handleStartTaskDraft = useCallback(
+    (key: string): void => {
+      draftSeqRef.current += 1
+      const seq = draftSeqRef.current
+      activateProject(key)
+      patchProject(key, { layout: { chatCollapsed: false } })
+      setTaskDraftRequests(current => ({ ...current, [key]: { seq } }))
+      window.setTimeout(() => {
+        workspaceHandles.current.get(key)?.focusChat()
+      }, 0)
+    },
+    [activateProject, patchProject],
+  )
+
+  const dismissTaskDraft = useCallback((key: string): void => {
+    setTaskDraftRequests(current => {
+      if (current[key] === undefined) return current
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
+  }, [])
 
   const handleCreateProjectChat = useCallback(
     (key: string, engine: ChatEngine): void => {
@@ -503,6 +551,10 @@ export function App(props: AppProps): ReactNode {
     (key: string, chat: ChatSummary): void => {
       const ref = parseProjectKey(key)
       if (ref === undefined) return
+      if (chat.kind === 'task' && chat.worktree !== undefined) {
+        setTaskArchiveTarget({ key, deviceId: ref.deviceId, chat })
+        return
+      }
       const label = chat.title ?? KIND_LABEL[chat.engine]
       if (chat.closedAt === undefined && (chat.turnState === 'running' || chat.pendingApprovals > 0)) {
         setArchiveConfirm({ key, deviceId: ref.deviceId, chat, label })
@@ -558,6 +610,7 @@ export function App(props: AppProps): ReactNode {
     getActiveHandle,
     activateProject,
     onActivateProjectChat: (key, chatId) => {
+      dismissTaskDraft(key)
       activateProject(key)
       patchProject(key, {
         activeChatId: chatId,
@@ -642,6 +695,7 @@ export function App(props: AppProps): ReactNode {
           onToggleDevice={toggleDevice}
           onActivateProject={activateProject}
           onActivateProjectChat={(key, chatId) => {
+            dismissTaskDraft(key)
             activateProject(key)
             patchProject(key, {
               activeChatId: chatId,
@@ -649,6 +703,7 @@ export function App(props: AppProps): ReactNode {
             })
           }}
           onCreateProjectChat={handleCreateProjectChat}
+          onStartTaskDraft={handleStartTaskDraft}
           onArchiveProjectChat={handleArchiveProjectChat}
           onActivateLoose={activateLoose}
           onOpenFolder={deviceId => openFolderDialog(deviceId)}
@@ -706,7 +761,12 @@ export function App(props: AppProps): ReactNode {
           onDeviceUpdate={(deviceId, version) => ops.deviceUpdate(deviceId, version)}
           onOpenUpdates={() => openSettings('updates')}
           onOpenEngineSettings={openAgentConfig}
+          onOpenProjectSettings={key => dispatch({ type: 'modal', modal: { type: 'project-scm', key } })}
           onOpenLoginTerminal={handleOpenLoginTerminal}
+          draftRequests={taskDraftRequests}
+          onDraftDismiss={dismissTaskDraft}
+          onArchiveChat={handleArchiveProjectChat}
+          onChatListChanged={refreshDeviceChats}
           onReportChatTasks={reportChatTasks}
           onCloseExecPanel={() => dispatch({ type: 'panel', open: false })}
           onSelectExec={id => dispatch({ type: 'exec-select', id })}
@@ -766,6 +826,7 @@ export function App(props: AppProps): ReactNode {
         artifacts={state.artifacts}
         ackedUpdates={state.ackedUpdates}
         connectionPhase={connectionPhase}
+        uiConnection={connection}
         canWrite={canWrite}
         clock={clock}
         sessionLabels={sessionLabels}
@@ -788,6 +849,7 @@ export function App(props: AppProps): ReactNode {
         onLogout={logout}
         onOpenAgentConfig={openAgentConfig}
         onEndSession={ops.endSession}
+        onToast={showToast}
       />
 
       {archiveConfirm === null ? null : (
@@ -797,6 +859,55 @@ export function App(props: AppProps): ReactNode {
           onCancel={() => setArchiveConfirm(null)}
           onConfirm={() => {
             void confirmArchiveChat()
+          }}
+        />
+      )}
+
+      {taskArchiveTarget === null ? null : (
+        <TaskArchiveDialog
+          connection={connection}
+          deviceId={taskArchiveTarget.deviceId}
+          chat={taskArchiveTarget.chat}
+          terminalCount={
+            taskArchiveTarget.chat.worktree === undefined
+              ? 0
+              : filterSessionsForRoot(
+                  sessionsMap[taskArchiveTarget.deviceId] ?? [],
+                  taskArchiveTarget.chat.worktree.path,
+                  homeForDevice(taskArchiveTarget.deviceId),
+                ).length
+          }
+          sharedForkCount={
+            (chatsByDevice[taskArchiveTarget.deviceId] ?? []).filter(
+              other =>
+                other.chatId !== taskArchiveTarget.chat.chatId &&
+                other.archived !== true &&
+                other.worktree !== undefined &&
+                other.worktree.cleanedAt === undefined &&
+                other.worktree.path === taskArchiveTarget.chat.worktree?.path,
+            ).length
+          }
+          onCancel={() => setTaskArchiveTarget(null)}
+          onArchived={result => {
+            const { key, deviceId, chat } = taskArchiveTarget
+            showToast(
+              TASK_UI.archiveSuccessToast(
+                chat.worktree?.branch ?? chat.title ?? KIND_LABEL[chat.engine],
+                result.cleanup.sharedByOthers,
+              ),
+            )
+            removeChat(deviceId, chat.chatId)
+            const currentActive = wsRef.current.workspaces[key]?.activeChatId
+            if (currentActive === chat.chatId) {
+              const remaining = (projectChatsByKey[key] ?? []).filter(
+                item => item.chatId !== chat.chatId && item.archived !== true,
+              )
+              patchProject(key, { activeChatId: remaining[0]?.chatId ?? null })
+            }
+            refreshDeviceChats(deviceId)
+            const device = wsRef.current.devices.find(item => item.deviceId === deviceId)
+            if (device !== undefined) void refreshSessions(device, true)
+            setTaskArchiveTarget(null)
           }}
         />
       )}

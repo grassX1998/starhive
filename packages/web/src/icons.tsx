@@ -242,6 +242,29 @@ const PATHS = {
   clip: (
     <path d="M11.5 7.5l-4.2 4.2a2.5 2.5 0 01-3.5-3.5l4.6-4.6a1.7 1.7 0 012.4 2.4L6.4 10.4a.8.8 0 01-1.2-1.2l3.9-3.9" />
   ),
+  worktree: (
+    <>
+      <circle cx="4" cy="3.8" r="1.4" />
+      <circle cx="4" cy="12.2" r="1.4" />
+      <circle cx="11.8" cy="4.8" r="1.4" />
+      <circle cx="11.8" cy="11.2" r="1.4" />
+      <path d="M4 5.2v5.6M5.4 8h2.2c1.2 0 1.8-.8 1.8-1.8v-.2c0-.7.4-1.2 1-1.2M7.6 8c1.2 0 1.8.8 1.8 1.8v.2c0 .7.4 1.2 1 1.2" />
+    </>
+  ),
+  pr: (
+    <>
+      <circle cx="4.5" cy="3.8" r="1.5" />
+      <circle cx="4.5" cy="12.2" r="1.5" />
+      <circle cx="11.5" cy="11.8" r="1.5" />
+      <path d="M4.5 5.3v5.4M8 3.8h2c.8 0 1.5.7 1.5 1.5v5M8 3.8l1.6-1.5M8 3.8l1.6 1.5" />
+    </>
+  ),
+  shield: (
+    <path d="M8 2.2l4.8 1.8v3.9c0 3-2 5.2-4.8 6.1C5.2 13.1 3.2 10.9 3.2 7.9V4z" />
+  ),
+  external: (
+    <path d="M9.5 3h3.5v3.5M7.2 8.8L13 3M12 9v3.5c0 .5-.4.9-.9.9H3.9a.9.9 0 01-.9-.9V5.3c0-.5.4-.9.9-.9H7.4" />
+  ),
 } satisfies Record<string, ReactElement>
 
 export type IconName = keyof typeof PATHS

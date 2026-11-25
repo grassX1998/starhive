@@ -17,7 +17,10 @@ import { readWorkspace, writeActive, writeCwd } from '../state/persistence'
 import { normalizeProjectPath, parseProjectKey, projectForCwd } from '../state/projects'
 import { terminalKey } from '../state/terminalKey'
 import {
+  buildWorkspaceScopePatch,
+  createWorkspaceState,
   keyForProject,
+  readWorkspaceScope,
   type WorkspacePatch,
   type WorkspaceV2Action,
   type WorkspaceV2State,
@@ -108,13 +111,18 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
         ]
         wsDispatch({ type: 'sessions', deviceId, sessions: list })
         const identity = { name: result.session.name, createdAt: result.session.createdAt }
-        const hidden = (wsRef.current.workspaces[key]?.hiddenShells ?? []).filter(
+        const primaryPath = parseProjectKey(key)?.path ?? path
+        const workspace = wsRef.current.workspaces[key] ?? createWorkspaceState()
+        const scope = readWorkspaceScope(workspace, path, primaryPath)
+        const hidden = scope.hiddenShells.filter(
           shell =>
             !(shell.name === result.session.name && shell.createdAt === result.session.createdAt),
         )
         patchProject(key, {
-          activeShell: identity,
-          hiddenShells: hidden,
+          ...buildWorkspaceScopePatch(workspace, path, primaryPath, {
+            activeShell: identity,
+            hiddenShells: hidden,
+          }),
           layout: { shellCollapsed: false },
         })
         return result.session

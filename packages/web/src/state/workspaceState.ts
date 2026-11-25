@@ -58,6 +58,23 @@ export interface WorkspaceLayout {
   customized?: WorkspaceLayoutCustomFlags
 }
 
+/** 单个工作区根路径（项目主目录或某个 Task Worktree）下的文件/SCM/终端现场。 */
+export interface ScopeScene {
+  openFiles: WorkspaceFile[]
+  activeFile: string | null
+  treeView: TreeView
+  hiddenShells: ShellIdentity[]
+  activeShell: ShellIdentity | null
+}
+
+export const EMPTY_SCOPE_SCENE: ScopeScene = {
+  openFiles: [],
+  activeFile: null,
+  treeView: 'files',
+  hiddenShells: [],
+  activeShell: null,
+}
+
 /** 可持久化的现场字段；不存正文、冲突、channel 或临时响应式折叠。 */
 export interface SerializableWorkspace {
   openFiles: WorkspaceFile[]
@@ -67,6 +84,8 @@ export interface SerializableWorkspace {
   hiddenShells: ShellIdentity[]
   activeShell: ShellIdentity | null
   activeChatId: string | null
+  /** 按 worktree 根路径隔离的右侧编辑器 + SCM + 终端现场。 */
+  scopeScenes?: Record<string, ScopeScene>
 }
 
 export interface WorkspaceState extends SerializableWorkspace {
@@ -85,6 +104,7 @@ export interface WorkspacePatch {
   hiddenShells?: ShellIdentity[]
   activeShell?: ShellIdentity | null
   activeChatId?: string | null
+  scopeScenes?: Record<string, ScopeScene>
 }
 
 /** 工作区默认面板占比（相对主工作区宽/高）：对话 25%、中间栏 16%、编辑器自适应 ~57%、底部终端 16.5%。 */
@@ -244,6 +264,73 @@ function sanitizeShells(shells: readonly ShellIdentity[]): ShellIdentity[] {
   return result
 }
 
+function sanitizeScopeScene(scene: Partial<ScopeScene>): ScopeScene {
+  const activeShell =
+    scene.activeShell == null ? null : (sanitizeShells([scene.activeShell])[0] ?? null)
+  return {
+    openFiles: sanitizeFiles(Array.isArray(scene.openFiles) ? scene.openFiles : []),
+    activeFile: typeof scene.activeFile === 'string' ? scene.activeFile : null,
+    treeView:
+      scene.treeView === 'changes' || scene.treeView === 'agent' ? scene.treeView : 'files',
+    hiddenShells: sanitizeShells(Array.isArray(scene.hiddenShells) ? scene.hiddenShells : []),
+    activeShell,
+  }
+}
+
+function sanitizeScopeScenes(
+  scenes: Record<string, ScopeScene> | undefined,
+): Record<string, ScopeScene> | undefined {
+  if (scenes === undefined) return undefined
+  const next: Record<string, ScopeScene> = {}
+  for (const [rootPath, scene] of Object.entries(scenes)) {
+    if (rootPath === '' || typeof scene !== 'object' || scene === null) continue
+    next[rootPath] = sanitizeScopeScene(scene)
+  }
+  return Object.keys(next).length > 0 ? next : undefined
+}
+
+export function readWorkspaceScope(
+  workspace: Pick<
+    WorkspaceState,
+    'openFiles' | 'activeFile' | 'treeView' | 'hiddenShells' | 'activeShell' | 'scopeScenes'
+  >,
+  effectiveRoot: string,
+  primaryPath: string,
+): ScopeScene {
+  if (effectiveRoot === primaryPath) {
+    return {
+      openFiles: workspace.openFiles,
+      activeFile: workspace.activeFile,
+      treeView: workspace.treeView,
+      hiddenShells: workspace.hiddenShells,
+      activeShell: workspace.activeShell,
+    }
+  }
+  return workspace.scopeScenes?.[effectiveRoot] ?? EMPTY_SCOPE_SCENE
+}
+
+export function buildWorkspaceScopePatch(
+  workspace: Pick<
+    WorkspaceState,
+    'openFiles' | 'activeFile' | 'treeView' | 'hiddenShells' | 'activeShell' | 'scopeScenes'
+  >,
+  effectiveRoot: string,
+  primaryPath: string,
+  partial: Partial<ScopeScene>,
+): WorkspacePatch {
+  if (effectiveRoot === primaryPath) {
+    return { ...partial }
+  }
+  const current = readWorkspaceScope(workspace, effectiveRoot, primaryPath)
+  const merged = sanitizeScopeScene({ ...current, ...partial })
+  return {
+    scopeScenes: {
+      ...(workspace.scopeScenes ?? {}),
+      [effectiveRoot]: merged,
+    },
+  }
+}
+
 export function applyWorkspacePatch(base: WorkspaceState, patch: WorkspacePatch): WorkspaceState {
   const next: WorkspaceState = {
     ...base,
@@ -284,6 +371,14 @@ export function applyWorkspacePatch(base: WorkspaceState, patch: WorkspacePatch)
         : (sanitizeShells([patch.activeShell])[0] ?? base.activeShell)
   }
   if (patch.activeChatId !== undefined) next.activeChatId = patch.activeChatId
+  if (patch.scopeScenes !== undefined) {
+    const sanitized = sanitizeScopeScenes({
+      ...(base.scopeScenes ?? {}),
+      ...patch.scopeScenes,
+    })
+    if (sanitized === undefined) delete next.scopeScenes
+    else next.scopeScenes = sanitized
+  }
   return next
 }
 
@@ -306,6 +401,7 @@ export function createWorkspaceState(patch: WorkspacePatch = {}): WorkspaceState
 
 /** 去掉运行期字段，得到可写入 localStorage 的形状。 */
 export function toSerializableWorkspace(workspace: WorkspaceState): SerializableWorkspace {
+  const scopeScenes = sanitizeScopeScenes(workspace.scopeScenes)
   return {
     openFiles: workspace.openFiles.map(file => ({ path: file.path })),
     activeFile: workspace.activeFile,
@@ -320,6 +416,7 @@ export function toSerializableWorkspace(workspace: WorkspaceState): Serializable
         ? null
         : { name: workspace.activeShell.name, createdAt: workspace.activeShell.createdAt },
     activeChatId: workspace.activeChatId,
+    ...(scopeScenes === undefined ? {} : { scopeScenes }),
   }
 }
 

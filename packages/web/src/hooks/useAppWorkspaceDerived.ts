@@ -215,6 +215,11 @@ export function useAppWorkspaceDerived({
       else togglePanel()
     },
     onNewTerminal: () => {
+      const handle = getActiveHandle()
+      if (handle?.createShell !== undefined) {
+        handle.createShell()
+        return
+      }
       const active = wsRef.current.active
       if (active?.type === 'project') {
         const ref = parseProjectKey(active.key)
@@ -279,6 +284,7 @@ export function useAppWorkspaceDerived({
           void onCreateProjectShell(ref.deviceId, path, 'shell', key)
         },
         onCopyPath: () => copyText(path, PROJECT_UI.copiedPath(path)),
+        onProjectSettings: () => dispatch({ type: 'modal', modal: { type: 'project-scm', key } }),
         onRemoveProject: () => requestRemoveProject(key),
       }),
     )

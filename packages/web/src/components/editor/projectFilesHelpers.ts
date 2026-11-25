@@ -100,7 +100,11 @@ export interface ProjectFilesApi {
   externalKeep: (id: string) => void
   resolveMine: (id: string) => Promise<boolean>
   resolveTheirs: (id: string) => void
-  openDiff: (relativePath: string, ref: 'HEAD' | 'INDEX') => Promise<void>
+  openDiff: (
+    relativePath: string,
+    ref: 'HEAD' | 'INDEX' | 'MERGE_BASE',
+    baseRef?: string,
+  ) => Promise<void>
 
   createFile: (path: string) => Promise<void>
   createDir: (path: string) => Promise<void>

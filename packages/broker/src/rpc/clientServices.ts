@@ -1,7 +1,11 @@
+import { join } from 'node:path'
+
 import {
   downgradeChatEventImages,
   hasChatLazyV1,
   hasEnginesV2,
+  hasScmV1,
+  hasTasksV1,
   normalizePlatform,
   projectChatEventWithoutLazy,
   projectEnginesForNegotiated,
@@ -26,8 +30,10 @@ import { createSystemEngineProbe, type SystemEngineProbe } from '../engines/syst
 import type { Credentials } from '../enroll.js'
 import { createExecManager, type ExecManager } from '../exec.js'
 import { createFsManager, type FsManager } from '../fs.js'
-import { createGitManager, type GitManager } from '../git/runner.js'
+import { GitError, createGitManager, type GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
+import { createScmManager, type ScmManager } from '../scm/manager.js'
+import { createTaskMonitor, type TaskMonitor } from '../scm/taskMonitor.js'
 import { createTerminalManager, type TerminalManager } from '../terminal.js'
 import { createTmuxManager, type TmuxManager } from '../tmux.js'
 import { createUpdater, type Updater } from '../updater.js'
@@ -58,6 +64,8 @@ export interface BrokerServices {
   usage: UsageReporter | null
   agentConfig: AgentConfigManager | null
   chat: ChatManager | null
+  scm: ScmManager | null
+  taskMonitor: TaskMonitor | null
 }
 
 export interface CreateBrokerServicesParams {
@@ -144,9 +152,22 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     },
     logger,
   })
+  let chatRef: ChatManager | null = null
+  let scmRef: ScmManager | null = null
   const git = createGitManager({
     env: toolsEnv,
     home,
+    ...(root !== null ? { worktreesDir: join(root, 'worktrees') } : {}),
+    beforeCheckout: async checkoutRoot => {
+      if (chatRef !== null && (await chatRef.hasRunningChatInCheckout(checkoutRoot))) {
+        throw new GitError('CONFLICT', '当前工作区存在运行中的对话，请先暂停或新建独立 Task')
+      }
+    },
+    onBranchChanged: async (wtRoot, branch) => {
+      await chatRef?.syncWorktreeBranch(wtRoot, branch).catch(() => undefined)
+    },
+    resolveGitAuth: async (repoRoot, remoteName) =>
+      scmRef !== null ? scmRef.resolveGitAuth(repoRoot, remoteName) : null,
     logger,
   })
   const platform = normalizePlatform(os, arch)
@@ -258,6 +279,38 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           canReport: () => params.hasFeature('usage.v1'),
           sendBatch: records => params.request('usage.report', { records }),
         })
+  const scm: ScmManager | null =
+    root === null
+      ? null
+      : createScmManager({
+          brokerRoot: root,
+          getGit: () => git,
+          getProxyEnv: async () => {
+            const probed = await systemEngines?.proxyEnv().catch(() => ({}))
+            return { ...toolsEnv, ...probed }
+          },
+          onRemoteStatusUpdated: chatId => {
+            chatRef?.invalidateChatSummary?.(chatId)
+          },
+        })
+  scmRef = scm
+  const taskMonitor: TaskMonitor | null =
+    root === null || scm === null
+      ? null
+      : createTaskMonitor({
+          brokerRoot: root,
+          scm,
+          getGit: () => git,
+          sendTaskRemoteStatus: body =>
+            hasScmV1(params.getNegotiated())
+              ? params.sendEvent('task.remoteStatus', body)
+              : false,
+          onRemoteStatusChanged: chatId => {
+            chatRef?.invalidateChatSummary?.(chatId)
+          },
+          isConnected: () => params.getNegotiated().length > 0,
+          logger,
+        })
   const chat =
     root === null
       ? null
@@ -275,6 +328,9 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
               ...(options.chat?.nodePath !== undefined ? { nodePath: options.chat.nodePath } : {}),
               logger,
             }),
+          git,
+          tmux,
+          env: toolsEnv,
           sink: {
             sendEvent: body => {
               let projected = params.hasFeature('chat.v3')
@@ -293,10 +349,21 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
                   : { ...projected, event: downgradeChatEventImages(projected.event) },
               )
             },
+            sendTaskSetupProgress: body =>
+              hasTasksV1(params.getNegotiated())
+                ? params.sendEvent('task.setupProgress', body)
+                : false,
             ...(params.onChatsChanged !== undefined ? { onChatsChanged: params.onChatsChanged } : {}),
           },
           systemEnginesAllowed: () => hasEnginesV2(params.getNegotiated()),
           lazyEventsAllowed: () => hasChatLazyV1(params.getNegotiated()),
+          tasksAllowed: () => hasTasksV1(params.getNegotiated()),
+          ...(taskMonitor !== null
+            ? { checkRemoteMerged: meta => taskMonitor.checkRemoteMerged(meta) }
+            : {}),
+          ...(scm !== null
+            ? { getProjectTaskDefaults: projectPath => scm.getProjectTaskDefaults(projectPath) }
+            : {}),
           ...(options.chat?.launcher === undefined && options.chat?.agentHostEntry === undefined
             ? { brokerVersion: version }
             : {}),
@@ -304,6 +371,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           logger,
           random,
         })
+  chatRef = chat
 
   return {
     tmux,
@@ -318,5 +386,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     usage,
     agentConfig,
     chat,
+    scm,
+    taskMonitor,
   }
 }

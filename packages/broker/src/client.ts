@@ -42,6 +42,8 @@ import {
 } from './rpc/router.js'
 import { TmuxProbe } from './rpc/tmuxProbe.js'
 import { BrokerWsTransport } from './rpc/wsTransport.js'
+import type { ScmManager } from './scm/manager.js'
+import type { TaskMonitor } from './scm/taskMonitor.js'
 import type { TerminalManager } from './terminal.js'
 import type { TmuxManager } from './tmux.js'
 import type { PendingUpdateReceipt } from './update-receipt.js'
@@ -103,6 +105,8 @@ export class BrokerClient {
   private readonly authProbe: EngineAuthProbeController | null
   private readonly usage: UsageReporter | null
   private readonly chat: ChatManager | null
+  private readonly scm: ScmManager | null
+  private readonly taskMonitor: TaskMonitor | null
   private readonly chatSupported: boolean
   private readonly tmuxProbe: TmuxProbe
   private readonly heartbeat: HeartbeatController
@@ -203,6 +207,8 @@ export class BrokerClient {
     this.usage = services.usage
     this.agentConfig = services.agentConfig
     this.chat = services.chat
+    this.scm = services.scm
+    this.taskMonitor = services.taskMonitor
 
     this.tmuxProbe = new TmuxProbe({
       tmux: this.tmux,
@@ -283,8 +289,9 @@ export class BrokerClient {
     if (this.agentConfig !== null) features.push('agentConfig.v1', 'agentConfig.v2', 'agentConfig.v3')
     if (this.engines !== null) features.push('engines.v1', 'engines.v2')
     if (this.chatSupported && this.chat !== null) {
-      features.push('chat.v2', 'chat.v3', 'chat.images.v1')
+      features.push('chat.v2', 'chat.v3', 'chat.images.v1', 'tasks.v1')
     }
+    if (this.scm !== null) features.push('scm.v1')
     if (this.usage !== null) features.push('usage.v1')
     return features
   }
@@ -311,6 +318,7 @@ export class BrokerClient {
     // A1：启动时探测系统引擎，之后每 10 分钟重探（变化经 engines.status 上报）。
     this.systemEngines?.start()
     this.authProbe?.start()
+    this.taskMonitor?.start()
     void this.chat?.start().catch(error => {
       this.logger.warn(`chat manager start failed: ${(error as Error).message}`)
     })
@@ -328,6 +336,7 @@ export class BrokerClient {
     this.stopping = true
     this.systemEngines?.stop()
     this.authProbe?.stop()
+    this.taskMonitor?.stop()
     this.transport.clearReconnectTimer()
     this.heartbeat.clear()
     this.tmuxProbe.clear()
@@ -484,6 +493,8 @@ export class BrokerClient {
       git: this.git,
       updater: this.updater,
       chat: this.chat,
+      scm: this.scm,
+      taskMonitor: this.taskMonitor,
       systemEngines: this.systemEngines,
       hasFeature: feature => this.hasFeature(feature),
       requireFeature: feature => this.requireFeature(feature),

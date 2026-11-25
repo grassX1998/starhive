@@ -7,6 +7,7 @@ import type {
 import { useEffect, useState, type ReactNode } from 'react'
 
 import type { BrokerConfigParams, GatewayInfoResponse } from '../api/types'
+import type { UiConnection } from '../conn/UiConnection'
 import { formatMegabytes, formatSeconds, type ConnectionPhase } from '../copy'
 import { Icon, type IconName } from '../icons'
 import { isMac } from '../hooks/useHotkeys'
@@ -14,6 +15,7 @@ import type { PrefsPane } from '../state/appState'
 import { Button, IconButton } from '../ui'
 import { Modal } from './Modal'
 import { SettingsAccountPane } from './settings/SettingsAccountPane'
+import { SettingsScmPane } from './settings/SettingsScmPane'
 import { SettingsUpdatesPane, type UploadFiles } from './settings/SettingsUpdatesPane'
 import { SettingsThemeSection } from './SettingsThemeSection'
 
@@ -29,6 +31,7 @@ export interface SettingsWindowProps {
   updates: UpdateRecord[]
   artifacts: ArtifactInfo[]
   connection: ConnectionPhase
+  uiConnection?: UiConnection | null
   canWrite: boolean
   now: number
   availableVersionFor: (device: DeviceSummary) => string | undefined
@@ -41,11 +44,13 @@ export interface SettingsWindowProps {
   onUpload: (files: UploadFiles) => Promise<void>
   onLogout: () => void
   onOpenAgentConfig: () => void
+  onToast?: (message: string) => void
 }
 
 const NAV: Array<{ pane: PrefsPane; label: string; icon: IconName }> = [
   { pane: 'general', label: '通用', icon: 'gear' },
   { pane: 'updates', label: '版本与更新', icon: 'up' },
+  { pane: 'scm', label: '远端仓库', icon: 'shield' },
   { pane: 'keys', label: '快捷键', icon: 'kbd' },
   { pane: 'account', label: '账户', icon: 'key' },
 ]
@@ -230,7 +235,16 @@ export function SettingsWindow(props: SettingsWindowProps): ReactNode {
   let body: ReactNode
   if (props.pane === 'general') body = <GeneralPane {...props} />
   else if (props.pane === 'updates') body = <SettingsUpdatesPane {...props} />
-  else if (props.pane === 'keys') body = <KeysPane />
+  else if (props.pane === 'scm') {
+    body = (
+      <SettingsScmPane
+        devices={props.devices}
+        canWrite={props.canWrite}
+        {...(props.uiConnection !== undefined ? { uiConnection: props.uiConnection } : {})}
+        {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
+      />
+    )
+  } else if (props.pane === 'keys') body = <KeysPane />
   else body = <SettingsAccountPane gatewayInfo={props.gatewayInfo} onLogout={props.onLogout} />
 
   return (

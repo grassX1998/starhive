@@ -1,0 +1,486 @@
+import { execFile } from 'node:child_process'
+import { lstat, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import http, { type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+
+import type { BrokerEvtBody, TaskArchiveResponse } from '@starhive/protocol'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { readChatMeta, writeChatMeta } from '../chat/log.js'
+import { createChatManager } from '../chat/manager.js'
+import { createGitManager } from '../git/runner.js'
+import { silentLogger } from '../log.js'
+import { createGitHubAdapter } from './github.js'
+import { createGitLabAdapter } from './gitlab.js'
+import { createScmManager } from './manager.js'
+import { computeAdaptiveIntervalMs, createTaskMonitor } from './taskMonitor.js'
+
+const execFileAsync = promisify(execFile)
+
+async function gitCmd(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync('git', args, { cwd })
+  return stdout.trim()
+}
+
+async function startServer(
+  handler: (req: IncomingMessage, res: ServerResponse) => void,
+): Promise<{ url: string; close: () => Promise<void> }> {
+  const server = http.createServer(handler)
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+  const addr = server.address() as AddressInfo
+  return {
+    url: `http://127.0.0.1:${addr.port}`,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close(err => (err ? reject(err) : resolve()))
+      }),
+  }
+}
+
+describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合并门禁', () => {
+  const dirs: string[] = []
+  const closers: Array<() => Promise<void>> = []
+
+  afterEach(async () => {
+    for (const close of closers.splice(0)) {
+      await close().catch(() => undefined)
+    }
+    for (const dir of dirs.splice(0)) {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+    }
+  })
+
+  it('computeAdaptiveIntervalMs 按 CI/PR/连接状态与 rateLimitedUntil 选择轮询频率', () => {
+    const intervals = { runningMs: 20_000, openMs: 60_000, idleMs: 300_000 }
+    const nowMs = Date.parse('2026-11-25T12:00:00.000Z')
+    const baseStatus = {
+      provider: 'github' as const,
+      host: 'github.com',
+      ownerRepo: 'org/repo',
+      branch: 'feat/1',
+      baseBranch: 'main',
+      ci: { state: 'passed' as const, total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+      mergedIntoBase: false,
+      syncedAt: '2026-11-25T12:00:00.000Z',
+    }
+
+    expect(
+      computeAdaptiveIntervalMs(
+        { ...baseStatus, ci: { ...baseStatus.ci, state: 'running' } },
+        true,
+        intervals,
+        nowMs,
+      ),
+    ).toBe(20_000)
+
+    expect(
+      computeAdaptiveIntervalMs(
+        {
+          ...baseStatus,
+          pr: {
+            number: 1,
+            title: 'PR',
+            url: 'https://github.com/org/repo/pull/1',
+            state: 'open',
+            draft: false,
+          },
+        },
+        true,
+        intervals,
+        nowMs,
+      ),
+    ).toBe(60_000)
+
+    expect(
+      computeAdaptiveIntervalMs({ ...baseStatus, mergedIntoBase: true }, true, intervals, nowMs),
+    ).toBe(300_000)
+    expect(computeAdaptiveIntervalMs(baseStatus, false, intervals, nowMs)).toBe(300_000)
+    expect(
+      computeAdaptiveIntervalMs(
+        { ...baseStatus, rateLimitedUntil: '2026-11-25T12:02:00.000Z' },
+        true,
+        intervals,
+        nowMs,
+      ),
+    ).toBe(120_000)
+  })
+
+  it('GitHub ETag 304 复用检查结果并处理 403 限流退避；GitHub/GitLab 失败日志去 ANSI、截断 8KiB 且脱敏', async () => {
+    const ghToken = 'ghp_secret_log_1234'
+    let checkCallCount = 0
+    let rateLimited = false
+
+    const ghServer = await startServer((req, res) => {
+      if (req.url?.includes('/pulls?')) {
+        if (rateLimited) {
+          res.writeHead(403, {
+            'Content-Type': 'application/json',
+            'x-ratelimit-remaining': '0',
+            'retry-after': '90',
+          })
+          res.end(JSON.stringify({ message: `rate limit with ${ghToken}` }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify([
+            {
+              number: 10,
+              title: 'CI Check',
+              html_url: 'https://github.com/org/repo/pull/10',
+              state: 'open',
+              draft: false,
+              mergeable: true,
+              head: { sha: 'sha111' },
+            },
+          ]),
+        )
+        return
+      }
+      if (req.url === '/repos/org/repo/commits/sha111/check-runs?per_page=100') {
+        checkCallCount += 1
+        if (req.headers['if-none-match'] === '"etag-v1"') {
+          res.writeHead(304, { ETag: '"etag-v1"' })
+          res.end()
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json', ETag: '"etag-v1"' })
+        res.end(
+          JSON.stringify({
+            check_runs: [
+              {
+                id: 101,
+                name: 'unit-tests',
+                status: 'in_progress',
+                html_url: 'https://github.com/org/repo/runs/101',
+              },
+            ],
+          }),
+        )
+        return
+      }
+      if (req.url === '/repos/org/repo/check-runs/101') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ name: 'unit-tests', html_url: 'https://github.com/org/repo/runs/101' }))
+        return
+      }
+      if (req.url === '/repos/org/repo/actions/jobs/101/logs') {
+        const longPrefix = 'A'.repeat(9000)
+        res.writeHead(200, { 'Content-Type': 'text/plain' })
+        res.end(`${longPrefix}\n\x1b[31mFAIL line token=${ghToken}\x1b[0m`)
+        return
+      }
+      res.writeHead(404).end()
+    })
+    closers.push(ghServer.close)
+
+    const github = createGitHubAdapter()
+    const ghAccount = {
+      accountId: 'scm_gh',
+      provider: 'github' as const,
+      name: 'GH',
+      host: 'github.com',
+      apiBaseUrl: ghServer.url,
+      tokenSet: true,
+      proxyMode: 'direct' as const,
+      updatedAt: '2026-11-25T00:00:00.000Z',
+    }
+
+    const now = new Date('2026-11-25T12:00:00.000Z')
+    const first = await github.pollBranchRemoteStatus({
+      account: ghAccount,
+      token: ghToken,
+      ownerRepo: 'org/repo',
+      branch: 'feat/ci',
+      baseBranch: 'main',
+      headSha: 'sha111',
+      now,
+    })
+    expect(first.etag).toBe('"etag-v1"')
+    expect(first.status.ci.state).toBe('running')
+    expect(first.notModified).toBeUndefined()
+
+    const second = await github.pollBranchRemoteStatus({
+      account: ghAccount,
+      token: ghToken,
+      ownerRepo: 'org/repo',
+      branch: 'feat/ci',
+      baseBranch: 'main',
+      headSha: 'sha111',
+      etag: first.etag,
+      previousChecks: first.status.ci.checks,
+      previousPr: first.status.pr,
+      now,
+    })
+    expect(second.notModified).toBe(true)
+    expect(second.status.ci.checks).toHaveLength(1)
+    expect(checkCallCount).toBe(2)
+
+    rateLimited = true
+    const limited = await github.pollBranchRemoteStatus({
+      account: ghAccount,
+      token: ghToken,
+      ownerRepo: 'org/repo',
+      branch: 'feat/ci',
+      baseBranch: 'main',
+      headSha: 'sha111',
+      previousChecks: second.status.ci.checks,
+      previousPr: second.status.pr,
+      now,
+    })
+    expect(limited.rateLimitedUntil).toBe('2026-11-25T12:01:30.000Z')
+    expect(limited.status.error).not.toContain(ghToken)
+
+    const ghLog = await github.fetchFailedCheckLog({
+      account: ghAccount,
+      token: ghToken,
+      ownerRepo: 'org/repo',
+      checkId: '101',
+    })
+    expect(ghLog.name).toBe('unit-tests')
+    expect(ghLog.truncated).toBe(true)
+    expect(ghLog.excerpt.length).toBeLessThanOrEqual(8192)
+    expect(ghLog.excerpt).toContain('FAIL line token=***')
+    expect(ghLog.excerpt).not.toContain(ghToken)
+    expect(ghLog.excerpt).not.toContain('\x1b[')
+
+    // GitLab 失败 Job 日志抓取与脱敏
+    const glToken = 'glpat_trace_5678'
+    const glServer = await startServer((req, res) => {
+      if (req.url === '/projects/team%2Fapp/jobs/202') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ name: 'lint', web_url: 'https://gitlab.example.com/-/jobs/202' }))
+        return
+      }
+      if (req.url === '/projects/team%2Fapp/jobs/202/trace') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' })
+        res.end(`\x1b[33mError using ${glToken}\x1b[0m`)
+        return
+      }
+      res.writeHead(404).end()
+    })
+    closers.push(glServer.close)
+
+    const gitlab = createGitLabAdapter()
+    const glLog = await gitlab.fetchFailedCheckLog({
+      account: {
+        accountId: 'scm_gl',
+        provider: 'gitlab',
+        name: 'GL',
+        host: 'gitlab.example.com',
+        apiBaseUrl: glServer.url,
+        tokenSet: true,
+        proxyMode: 'direct',
+        updatedAt: '2026-11-25T00:00:00.000Z',
+      },
+      token: glToken,
+      ownerRepo: 'team/app',
+      checkId: '202',
+    })
+    expect(glLog.name).toBe('lint')
+    expect(glLog.truncated).toBe(false)
+    expect(glLog.excerpt).toBe('Error using ***')
+  })
+
+  it('TaskMonitor 推送 task.remoteStatus，并在远端 PR Squash Merge 后解锁 task.archive 与 -D 分支清理', async () => {
+    const brokerRoot = await mkdtemp(join(tmpdir(), 'starhive-task-monitor-'))
+    const repoDir = join(brokerRoot, 'repo')
+    const worktreesDir = join(brokerRoot, 'worktrees')
+    dirs.push(brokerRoot)
+
+    await mkdir(repoDir, { recursive: true })
+    await gitCmd(repoDir, ['init', '--initial-branch=main'])
+    await gitCmd(repoDir, ['config', 'user.name', 'Test'])
+    await gitCmd(repoDir, ['config', 'user.email', 'test@example.com'])
+    await gitCmd(repoDir, ['remote', 'add', 'origin', 'git@github.com:org/squash-repo.git'])
+    await writeFile(join(repoDir, 'base.txt'), 'base\n')
+    await gitCmd(repoDir, ['add', '.'])
+    await gitCmd(repoDir, ['commit', '-m', 'init'])
+
+    let prMerged = false
+    let pollHits = 0
+    const ghServer = await startServer((req, res) => {
+      if (req.url?.includes('/pulls?')) {
+        pollHits += 1
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify([
+            {
+              number: 55,
+              title: 'Squash Task',
+              html_url: 'https://github.com/org/squash-repo/pull/55',
+              state: prMerged ? 'closed' : 'open',
+              draft: false,
+              mergeable: true,
+              ...(prMerged ? { merged_at: '2026-11-25T11:30:00.000Z' } : {}),
+              head: { sha: 'head555' },
+            },
+          ]),
+        )
+        return
+      }
+      if (req.url?.includes('/check-runs?')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            check_runs: [
+              {
+                id: 501,
+                name: 'ci-build',
+                status: 'completed',
+                conclusion: prMerged ? 'success' : 'failure',
+                html_url: 'https://github.com/org/squash-repo/runs/501',
+              },
+            ],
+          }),
+        )
+        return
+      }
+      if (req.url === '/repos/org/squash-repo/check-runs/501') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            name: 'ci-build',
+            html_url: 'https://github.com/org/squash-repo/runs/501',
+            output: { summary: 'Typecheck failed on line 10' },
+          }),
+        )
+        return
+      }
+      res.writeHead(404).end()
+    })
+    closers.push(ghServer.close)
+
+    const git = createGitManager({ home: brokerRoot, worktreesDir, logger: silentLogger })
+    const wt = await git.worktreeCreate({
+      root: repoDir,
+      baseRef: 'main',
+      branch: 'feat/squash-me',
+    })
+    // 在 worktree 中制造一个未直接合入本地 main 的提交（模拟远端 Squash Merge）
+    await writeFile(join(wt.path, 'feat.txt'), 'feature\n')
+    await git.stage({ root: wt.path, paths: ['feat.txt'] })
+    await git.commit({ root: wt.path, message: 'feat commit' })
+
+    const chatId = 'tasksq551234'
+    await writeChatMeta(brokerRoot, {
+      chatId,
+      engine: 'claude',
+      cwd: wt.path,
+      mode: 'bypassPermissions',
+      kind: 'task',
+      projectPath: repoDir,
+      worktree: {
+        path: wt.path,
+        branch: wt.branch,
+        baseBranch: wt.baseBranch,
+        managed: true,
+      },
+      createdAt: '2026-11-25T10:00:00.000Z',
+      updatedAt: '2026-11-25T10:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+
+    const scm = createScmManager({ brokerRoot, getGit: () => git })
+    const acc = await scm.accountPut({
+      provider: 'github',
+      name: 'GH',
+      host: 'github.com',
+      apiBaseUrl: ghServer.url,
+      token: 'ghp_monitor_test_1',
+      proxyMode: 'direct',
+    })
+    await scm.projectPut(repoDir, {
+      remoteName: 'origin',
+      accountId: acc.accountId,
+      defaultBranch: 'main',
+      ciMonitorEnabled: true,
+    })
+
+    let nowMs = Date.parse('2026-11-25T12:00:00.000Z')
+    const remoteEvents: BrokerEvtBody<'task.remoteStatus'>[] = []
+    const monitor = createTaskMonitor({
+      brokerRoot,
+      scm,
+      getGit: () => git,
+      sendTaskRemoteStatus: body => {
+        remoteEvents.push(body)
+        return true
+      },
+      now: () => new Date(nowMs),
+      mergeCheckCacheMs: 0,
+    })
+
+    const chatManager = createChatManager({
+      root: brokerRoot,
+      home: brokerRoot,
+      git,
+      tasksAllowed: () => true,
+      checkRemoteMerged: meta => monitor.checkRemoteMerged(meta),
+      runtimeProvider: {
+        resolve: async () => ({ unavailable: { reason: 'not-installed', message: 'mock' } }),
+      },
+      launcher: {
+        ensure: async () => undefined,
+        stop: async () => undefined,
+        isAlive: async () => false,
+      },
+      sink: { sendEvent: () => true, sendTaskSetupProgress: () => true },
+      logger: silentLogger,
+    })
+
+    // 1) 未合并 + CI failed：归档拦截返回 PR 与 CI 状态，并可拉取失败日志
+    const blocked = (await chatManager.dispatch('task.archive', {
+      chatId,
+      force: false,
+      clientProto: 3,
+    })) as TaskArchiveResponse
+    expect(blocked).toMatchObject({
+      archived: false,
+      blocked: {
+        reason: 'not_merged',
+        branch: 'feat/squash-me',
+        baseBranch: 'main',
+        prState: 'open',
+        prUrl: 'https://github.com/org/squash-repo/pull/55',
+        ciState: 'failed',
+      },
+    })
+    const logRes = await monitor.failedCheckLog(chatId, '501')
+    expect(logRes.name).toBe('ci-build')
+    expect(logRes.excerpt).toContain('Typecheck failed on line 10')
+
+    // 2) 推进时钟触发轮询并模拟 PR Squash Merged（本地 main 仍未含 feat/squash-me 提交）
+    prMerged = true
+    nowMs += 70_000
+    await monitor.pollOnce()
+    expect(pollHits).toBeGreaterThanOrEqual(2)
+    expect(remoteEvents.some(e => e.chatId === chatId && e.status.mergedIntoBase)).toBe(true)
+
+    const archived = (await chatManager.dispatch('task.archive', {
+      chatId,
+      force: false,
+      clientProto: 3,
+    })) as TaskArchiveResponse
+    expect(archived).toEqual({
+      archived: true,
+      reason: 'merged',
+      cleanup: {
+        worktreeRemoved: true,
+        branchDeleted: true,
+        terminalsKilled: 0,
+        sharedByOthers: false,
+      },
+    })
+    await expect(lstat(wt.path)).rejects.toMatchObject({ code: 'ENOENT' })
+    const branches = await gitCmd(repoDir, ['branch', '--list'])
+    expect(branches).not.toContain('feat/squash-me')
+    expect((await readChatMeta(brokerRoot, chatId))?.archiveReason).toBe('merged')
+  })
+})

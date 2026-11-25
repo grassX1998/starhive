@@ -3,9 +3,15 @@ import type { RawData, WebSocket } from 'ws'
 import {
   downgradeChatEventImages,
   hasChatLazyV1,
+  hasScmV1,
+  hasTasksV1,
   projectChatEventWithoutLazy,
   projectChatFrameToV2,
+  projectChatSummaryToV2,
+  projectChatSummaryWithoutScm,
+  projectChatSummaryWithoutTasks,
   type ChatStreamEvent,
+  type ChatSummary,
   type DeviceCap,
   type UpdateRecord,
 } from '@starhive/protocol'
@@ -108,10 +114,21 @@ export function chatKey(deviceId: string, chatId: string): string {
   return `${deviceId}\u0000${chatId}`
 }
 
-/** fs.* / git.* / chat.* 的转发前置能力。 */
+/** fs.* / git.* / scm.* / chat.* / task.* 的转发前置能力。 */
 export function capabilityForOp(op: string): DeviceCap | undefined {
   if (op.startsWith('fs.')) return 'fs'
-  if (op.startsWith('git.')) return 'git'
-  if (op.startsWith('chat.')) return 'chat'
+  if (op.startsWith('git.') || op.startsWith('scm.')) return 'git'
+  if (op.startsWith('chat.') || op.startsWith('task.')) return 'chat'
   return undefined
+}
+
+/** 按连接协商特性投影 ChatSummary（剥离未协商的 v3 / tasks.v1 / scm.v1 字段）。 */
+export function projectChatSummaryForConn(
+  conn: { features: ReadonlySet<string> },
+  summary: ChatSummary,
+): ChatSummary {
+  if (!conn.features.has('chat.v3')) return projectChatSummaryToV2(summary)
+  let next = hasTasksV1(conn.features) ? summary : projectChatSummaryWithoutTasks(summary)
+  if (!hasScmV1(conn.features)) next = projectChatSummaryWithoutScm(next)
+  return next
 }

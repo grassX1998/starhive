@@ -1,0 +1,230 @@
+import type { ChatSummary, Project, TaskRemoteStatus } from '@starhive/protocol'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+
+import type { UiConnection } from '../../conn/UiConnection'
+import { makeDevice } from '../../test/fixtures'
+import { SidebarProjectItem } from '../sidebar/SidebarProjectItem'
+import { TaskArchiveDialog } from './TaskArchiveDialog'
+import { TaskContextBar } from './TaskContextBar'
+
+function makeRemoteStatus(overrides: Partial<TaskRemoteStatus> = {}): TaskRemoteStatus {
+  return {
+    provider: 'github',
+    host: 'github.com',
+    ownerRepo: 'org/starhive',
+    branch: 'feat/ci-ui',
+    baseBranch: 'main',
+    pr: {
+      number: 42,
+      title: 'Add CI UI',
+      url: 'https://github.com/org/starhive/pull/42',
+      state: 'open',
+      draft: false,
+    },
+    ci: {
+      state: 'failed',
+      total: 2,
+      passed: 1,
+      failed: 1,
+      pending: 0,
+      url: 'https://github.com/org/starhive/pull/42/checks',
+      checks: [
+        {
+          id: 'chk-1',
+          name: 'typecheck',
+          status: 'completed',
+          conclusion: 'success',
+          durationSec: 12,
+        },
+        {
+          id: 'chk-2',
+          name: 'unit-tests',
+          status: 'completed',
+          conclusion: 'failure',
+          url: 'https://github.com/org/starhive/runs/2',
+          durationSec: 45,
+        },
+      ],
+    },
+    mergedIntoBase: false,
+    syncedAt: '2026-11-25T12:00:00.000Z',
+    ...overrides,
+  }
+}
+
+function makeTask(remoteStatus?: TaskRemoteStatus): ChatSummary {
+  return {
+    chatId: 't-ci-1',
+    engine: 'claude',
+    cwd: '/wt/starhive/ci-ui',
+    mode: 'default',
+    title: 'CI 状态栏开发',
+    kind: 'task',
+    projectPath: '/repo/starhive',
+    worktree: {
+      path: '/wt/starhive/ci-ui',
+      branch: 'feat/ci-ui',
+      baseBranch: 'main',
+      managed: true,
+    },
+    ...(remoteStatus !== undefined ? { remoteStatus } : {}),
+    turnState: 'idle',
+    pendingApprovals: 0,
+    createdAt: '2026-11-25T00:00:00.000Z',
+    updatedAt: '2026-11-25T00:01:00.000Z',
+    lastSeq: 2,
+  }
+}
+
+describe('Phase 3 Web: TaskContextBar、Checks 面板、合并门禁与侧栏徽标', () => {
+  it('TaskContextBar 展示 PR/CI 胶囊与 Checks 明细，点击「让 Agent 修复 CI」拉取失败日志并回填', async () => {
+    const onFixCi = vi.fn()
+    const onNotice = vi.fn()
+    const scm = {
+      taskRefreshRemote: vi.fn(async () => ({ remoteStatus: makeRemoteStatus() })),
+      taskFailedCheckLog: vi.fn(async () => ({
+        name: 'unit-tests',
+        excerpt: 'AssertionError: expected 1 to be 2',
+        truncated: false,
+        url: 'https://github.com/org/starhive/runs/2',
+      })),
+    }
+    const connection = {
+      scm,
+      gitMergeCheck: vi.fn(async () => ({
+        isAncestor: false,
+        dirtyFiles: 0,
+        unpushedCommits: 0,
+        headSha: 'abc',
+      })),
+    } as unknown as UiConnection
+
+    render(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="d-1"
+        chat={makeTask(makeRemoteStatus())}
+        onRequestArchive={vi.fn()}
+        onFixCi={onFixCi}
+        onNotice={onNotice}
+      />,
+    )
+
+    const prLink = await screen.findByRole('link', { name: /PR #42/ })
+    expect(prLink).toHaveAttribute('href', 'https://github.com/org/starhive/pull/42')
+
+    const ciBtn = screen.getByRole('button', { name: 'CI 失败 1/2' })
+    fireEvent.click(ciBtn)
+    expect(await screen.findByRole('dialog', { name: 'CI 检查明细' })).toBeInTheDocument()
+    expect(screen.getByText('typecheck')).toBeInTheDocument()
+    expect(screen.getByText('unit-tests')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '让 Agent 修复 CI' }))
+    await waitFor(() =>
+      expect(scm.taskFailedCheckLog).toHaveBeenCalledWith('d-1', 't-ci-1', 'chk-2'),
+    )
+    expect(onFixCi).toHaveBeenCalledWith(
+      expect.stringContaining('AssertionError: expected 1 to be 2'),
+    )
+    expect(onNotice).toHaveBeenCalled()
+
+    // 手动刷新触发 taskRefreshRemote
+    fireEvent.click(screen.getByRole('button', { name: '重新检查合并状态' }))
+    await waitFor(() => expect(scm.taskRefreshRemote).toHaveBeenCalledWith('d-1', 't-ci-1'))
+  })
+
+  it('TaskArchiveDialog 在 PR Squash Merge 已合并时无需强制确认，可直接安全回收', async () => {
+    const mergedStatus = makeRemoteStatus({
+      pr: {
+        number: 42,
+        title: 'Add CI UI',
+        url: 'https://github.com/org/starhive/pull/42',
+        state: 'merged',
+        draft: false,
+      },
+      mergedIntoBase: true,
+    })
+    const onArchived = vi.fn()
+    const connection = {
+      gitMergeCheck: vi.fn(),
+      archiveTask: vi.fn(async () => ({
+        archived: true as const,
+        reason: 'merged' as const,
+        cleanup: {
+          worktreeRemoved: true,
+          branchDeleted: true,
+          terminalsKilled: 0,
+          sharedByOthers: false,
+        },
+      })),
+    } as unknown as UiConnection
+
+    render(
+      <TaskArchiveDialog
+        connection={connection}
+        deviceId="d-1"
+        chat={makeTask(mergedStatus)}
+        terminalCount={0}
+        sharedForkCount={0}
+        onCancel={vi.fn()}
+        onArchived={onArchived}
+      />,
+    )
+
+    expect(await screen.findByText(/远端 PR\/MR #42 已合并/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '归档并回收工作区' }))
+    await waitFor(() => expect(connection.archiveTask).toHaveBeenCalledWith('d-1', 't-ci-1', false))
+    expect(onArchived).toHaveBeenCalled()
+  })
+
+  it('SidebarProjectItem 为已合并与失败 CI 的 Task 展示「可回收」与 CI 徽标', () => {
+    const project: Project = {
+      deviceId: 'd-1',
+      path: '/repo/starhive',
+      addedAt: '2026-11-25T00:00:00.000Z',
+    }
+    const device = makeDevice({ deviceId: 'd-1', status: 'online' })
+    const failedChat = makeTask(makeRemoteStatus())
+    const mergedChat = makeTask(
+      makeRemoteStatus({
+        mergedIntoBase: true,
+        pr: {
+          number: 99,
+          title: 'Merged',
+          url: 'https://github.com/org/starhive/pull/99',
+          state: 'merged',
+          draft: false,
+        },
+      }),
+    )
+    mergedChat.chatId = 't-ci-2'
+
+    render(
+      <SidebarProjectItem
+        item={{ key: 'd-1:/repo/starhive', path: '/repo/starhive', project, sessions: [] }}
+        device={device}
+        offline={false}
+        selected={true}
+        duplicate={false}
+        marks={[]}
+        chats={[failedChat, mergedChat]}
+        expanded={true}
+        activeChatId={null}
+        canCreateSession={true}
+        createMenuOpen={false}
+        altPrefix="Alt+"
+        sessionOrder={undefined}
+        onSetExpanded={vi.fn()}
+        onActivateProject={vi.fn()}
+        onProjectMenu={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText('#42')).toBeInTheDocument()
+    expect(screen.getByText('CI✕')).toBeInTheDocument()
+    expect(screen.getByText('可回收')).toBeInTheDocument()
+  })
+})

@@ -774,5 +774,59 @@ button.row {
 .status .grow {
   flex: 1;
 }
+
+/* Task Worktree 侧栏分组与分支副标签 */
+.prj-subhead {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px 2px 36px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--faint);
+  text-transform: uppercase;
+}
+.prj-subhead svg.i {
+  width: 11px;
+  height: 11px;
+}
+.row.prj-ses.is-task {
+  height: auto;
+  min-height: 36px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  align-items: flex-start;
+}
+.row.prj-ses.is-task .eng {
+  margin-top: 2px;
+}
+.prj-chat-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.prj-task-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--faint);
+  min-width: 0;
+}
+.prj-task-meta svg.i {
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
+.prj-task-meta code {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 }
 

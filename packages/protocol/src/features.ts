@@ -27,6 +27,10 @@ export const FEATURE_QUERY = 'features'
  *   Agent 配置去掉 systemEngines。
  * - chat.lazy.v1：对话思考/diff/工具长载荷按需加载（reasoning_start、reasoning_end.textRef、
  *   file_diff.patchRef、tool_call.inputRef）。未协商的连接由发送端投影剥离引用并转成同 seq gap。
+ * - tasks.v1：Task vs Session 建模、Git Worktree 严格隔离原语、Draft 延迟创建与归档门禁
+ *   （依赖 chat.v3，用 `hasTasksV1` 判断）。
+ * - scm.v1：Broker 侧 GitHub/GitLab 凭据配置、git fetch/push、PR/MR 与分支 CI 监控
+ *   （用 `hasScmV1` 判断）。
  */
 export const BROKER_FEATURES = [
   'chat.v2',
@@ -39,6 +43,8 @@ export const BROKER_FEATURES = [
   'engines.v2',
   'chat.images.v1',
   'usage.v1',
+  'tasks.v1',
+  'scm.v1',
 ] as const
 
 export type BrokerFeature = (typeof BROKER_FEATURES)[number]
@@ -53,6 +59,18 @@ export function hasEnginesV2(features: Iterable<string>): boolean {
 export function hasChatLazyV1(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('chat.v3') && set.has('chat.lazy.v1')
+}
+
+/** 是否协商 tasks.v1（Task 建模、Git Worktree 隔离与归档门禁，依赖 chat.v3）。 */
+export function hasTasksV1(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return set.has('chat.v3') && set.has('tasks.v1')
+}
+
+/** 是否协商 scm.v1（Broker 侧远端凭据、Push/Fetch 与 PR/CI 监控）。 */
+export function hasScmV1(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return set.has('scm.v1')
 }
 
 /** 是否协商 agentConfig.v3（多 Provider、接入模式区分、动态版本、订阅登录态）。 */

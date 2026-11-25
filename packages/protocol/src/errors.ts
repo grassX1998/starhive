@@ -22,6 +22,8 @@ export const ERROR_CODES = [
   'AGENT_CONFIG_TOO_LARGE',
   /** OpenCode 存在暂存回退时，未带匹配 revertVersion 的发送（或 v2 发送）被拒绝（V1/V9）。 */
   'REVERT_STAGED',
+  /** Task 归档时分支尚未合并进基准分支或存在未提交改动，且未传 force（tasks.v1）。 */
+  'TASK_NOT_MERGED',
 ] as const
 
 export type ErrorCode = (typeof ERROR_CODES)[number]

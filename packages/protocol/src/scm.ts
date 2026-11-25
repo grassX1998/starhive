@@ -1,0 +1,349 @@
+import { z } from 'zod'
+import {
+  emptyObjectSchema,
+  filePathSchema,
+  nonEmptyStringSchema,
+  opaqueIdSchema,
+  timestampSchema,
+} from './common.js'
+import { chatIdSchema, type ChatSummary } from './chatSchemas/primitives.js'
+import {
+  GIT_REMOTE_TRANSPORTS,
+  SCM_PROVIDERS,
+  SCM_PROXY_MODES,
+  TASK_CI_STATES,
+  TASK_PR_STATES,
+  gitRemoteTransportSchema,
+  scmProviderSchema,
+  scmProxyModeSchema,
+  taskCiCheckSchema,
+  taskCiStateSchema,
+  taskCiSummarySchema,
+  taskPrInfoSchema,
+  taskPrStateSchema,
+  taskRemoteStatusSchema,
+  type GitRemoteTransport,
+  type ScmProvider,
+  type ScmProxyMode,
+  type TaskCiCheck,
+  type TaskCiState,
+  type TaskCiSummary,
+  type TaskPrInfo,
+  type TaskPrState,
+  type TaskRemoteStatus,
+} from './scmStatus.js'
+
+export {
+  GIT_REMOTE_TRANSPORTS,
+  SCM_PROVIDERS,
+  SCM_PROXY_MODES,
+  TASK_CI_STATES,
+  TASK_PR_STATES,
+  gitRemoteTransportSchema,
+  scmProviderSchema,
+  scmProxyModeSchema,
+  taskCiCheckSchema,
+  taskCiStateSchema,
+  taskCiSummarySchema,
+  taskPrInfoSchema,
+  taskPrStateSchema,
+  taskRemoteStatusSchema,
+  type GitRemoteTransport,
+  type ScmProvider,
+  type ScmProxyMode,
+  type TaskCiCheck,
+  type TaskCiState,
+  type TaskCiSummary,
+  type TaskPrInfo,
+  type TaskPrState,
+  type TaskRemoteStatus,
+}
+
+// ---------------------------------------------------------------------------
+// git.remoteInfo / git.fetch / git.push（scm.v1）
+// ---------------------------------------------------------------------------
+
+export const gitRemoteEntrySchema = z
+  .object({
+    name: nonEmptyStringSchema.max(128),
+    url: nonEmptyStringSchema.max(1024),
+    transport: gitRemoteTransportSchema,
+    host: nonEmptyStringSchema.max(255).optional(),
+    ownerRepo: nonEmptyStringSchema.max(255).optional(),
+    provider: scmProviderSchema.optional(),
+  })
+  .strict()
+
+export type GitRemoteEntry = z.infer<typeof gitRemoteEntrySchema>
+
+export const gitRemoteInfoBodySchema = z
+  .object({
+    root: filePathSchema,
+  })
+  .strict()
+
+export type GitRemoteInfoBody = z.infer<typeof gitRemoteInfoBodySchema>
+
+export const gitRemoteInfoResponseSchema = z
+  .object({
+    remotes: z.array(gitRemoteEntrySchema).max(64),
+    defaultBranch: nonEmptyStringSchema.max(255).optional(),
+  })
+  .strict()
+
+export type GitRemoteInfoResponse = z.infer<typeof gitRemoteInfoResponseSchema>
+
+export const gitFetchBodySchema = z
+  .object({
+    root: filePathSchema,
+    remote: nonEmptyStringSchema.max(128).optional(),
+    ref: nonEmptyStringSchema.max(256).optional(),
+  })
+  .strict()
+
+export type GitFetchBody = z.infer<typeof gitFetchBodySchema>
+
+export const gitPushBodySchema = z
+  .object({
+    root: filePathSchema,
+    remote: nonEmptyStringSchema.max(128).optional(),
+    branch: nonEmptyStringSchema.max(256).optional(),
+    setUpstream: z.boolean().optional(),
+    forceWithLease: z.boolean().optional(),
+  })
+  .strict()
+
+export type GitPushBody = z.infer<typeof gitPushBodySchema>
+
+export const gitPushResponseSchema = z
+  .object({
+    remote: nonEmptyStringSchema.max(128),
+    branch: nonEmptyStringSchema.max(256),
+    headSha: nonEmptyStringSchema.max(64),
+  })
+  .strict()
+
+export type GitPushResponse = z.infer<typeof gitPushResponseSchema>
+
+// ---------------------------------------------------------------------------
+// scm.* Broker 侧凭据、项目绑定与 PR/MR（scm.v1）
+// ---------------------------------------------------------------------------
+
+/** 返回给前端的账号摘要（strict：严禁携带明文 token）。 */
+export const scmAccountSummarySchema = z
+  .object({
+    accountId: opaqueIdSchema,
+    provider: scmProviderSchema,
+    name: nonEmptyStringSchema.max(128),
+    host: nonEmptyStringSchema.max(255),
+    apiBaseUrl: z.string().url().max(512),
+    username: nonEmptyStringSchema.max(128).optional(),
+    tokenSet: z.boolean(),
+    tokenHint: z.string().max(32).optional(),
+    proxyMode: scmProxyModeSchema,
+    updatedAt: timestampSchema,
+  })
+  .strict()
+
+export type ScmAccountSummary = z.infer<typeof scmAccountSummarySchema>
+
+export const scmAccountListBodySchema = emptyObjectSchema
+
+export const scmAccountListResponseSchema = z
+  .object({
+    accounts: z.array(scmAccountSummarySchema).max(64),
+  })
+  .strict()
+
+export type ScmAccountListResponse = z.infer<typeof scmAccountListResponseSchema>
+
+export const scmAccountPutBodySchema = z
+  .object({
+    accountId: opaqueIdSchema.optional(),
+    provider: scmProviderSchema,
+    name: nonEmptyStringSchema.max(128),
+    host: nonEmptyStringSchema.max(255),
+    apiBaseUrl: z.string().url().max(512).optional(),
+    /** 新建必传；编辑留空/省略表示保留 Broker 上原有密钥。 */
+    token: z.string().max(512).optional(),
+    proxyMode: scmProxyModeSchema.optional(),
+  })
+  .strict()
+
+export type ScmAccountPutBody = z.infer<typeof scmAccountPutBodySchema>
+
+export const scmAccountPutResponseSchema = z
+  .object({
+    account: scmAccountSummarySchema,
+  })
+  .strict()
+
+export type ScmAccountPutResponse = z.infer<typeof scmAccountPutResponseSchema>
+
+export const scmAccountDeleteBodySchema = z
+  .object({
+    accountId: opaqueIdSchema,
+  })
+  .strict()
+
+export const scmAccountTestBodySchema = z
+  .object({
+    accountId: opaqueIdSchema,
+  })
+  .strict()
+
+export const scmAccountTestResponseSchema = z
+  .object({
+    ok: z.boolean(),
+    username: nonEmptyStringSchema.max(128).optional(),
+    scopes: z.array(nonEmptyStringSchema.max(64)).max(64).optional(),
+    latencyMs: z.number().int().nonnegative().optional(),
+    error: z.string().max(512).optional(),
+  })
+  .strict()
+
+export type ScmAccountTestResponse = z.infer<typeof scmAccountTestResponseSchema>
+
+export const projectScmConfigSchema = z
+  .object({
+    remoteName: nonEmptyStringSchema.max(128),
+    accountId: opaqueIdSchema.optional(),
+    preferHttpsWithToken: z.boolean().optional(),
+    defaultBranch: nonEmptyStringSchema.max(255).optional(),
+    worktreeInclude: z.array(nonEmptyStringSchema.max(256)).max(64).optional(),
+    setupCommand: z.string().max(1024).optional(),
+    ciMonitorEnabled: z.boolean(),
+  })
+  .strict()
+
+export type ProjectScmConfig = z.infer<typeof projectScmConfigSchema>
+
+export const scmProjectGetBodySchema = z
+  .object({
+    projectPath: filePathSchema,
+  })
+  .strict()
+
+export const scmProjectGetResponseSchema = z
+  .object({
+    detected: gitRemoteInfoResponseSchema,
+    config: projectScmConfigSchema,
+  })
+  .strict()
+
+export type ScmProjectGetResponse = z.infer<typeof scmProjectGetResponseSchema>
+
+export const scmProjectPutBodySchema = z
+  .object({
+    projectPath: filePathSchema,
+    config: projectScmConfigSchema,
+  })
+  .strict()
+
+export const scmProjectPutResponseSchema = z
+  .object({
+    config: projectScmConfigSchema,
+  })
+  .strict()
+
+export type ScmProjectPutResponse = z.infer<typeof scmProjectPutResponseSchema>
+
+export const scmPrCreateBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    title: nonEmptyStringSchema.max(256),
+    body: z.string().max(16384).optional(),
+    baseBranch: nonEmptyStringSchema.max(255).optional(),
+    draft: z.boolean().optional(),
+  })
+  .strict()
+
+export type ScmPrCreateBody = z.infer<typeof scmPrCreateBodySchema>
+
+export const scmPrCreateResponseSchema = z
+  .object({
+    pr: taskPrInfoSchema,
+    remoteStatus: taskRemoteStatusSchema,
+  })
+  .strict()
+
+export type ScmPrCreateResponse = z.infer<typeof scmPrCreateResponseSchema>
+
+// ---------------------------------------------------------------------------
+// task.refreshRemote / task.failedCheckLog / task.remoteStatus（scm.v1）
+// ---------------------------------------------------------------------------
+
+export const taskRefreshRemoteBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+  })
+  .strict()
+
+export type TaskRefreshRemoteBody = z.infer<typeof taskRefreshRemoteBodySchema>
+
+export const taskRefreshRemoteResponseSchema = z
+  .object({
+    remoteStatus: taskRemoteStatusSchema,
+  })
+  .strict()
+
+export type TaskRefreshRemoteResponse = z.infer<typeof taskRefreshRemoteResponseSchema>
+
+export const taskFailedCheckLogBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    checkId: opaqueIdSchema,
+  })
+  .strict()
+
+export type TaskFailedCheckLogBody = z.infer<typeof taskFailedCheckLogBodySchema>
+
+export const taskFailedCheckLogResponseSchema = z
+  .object({
+    name: nonEmptyStringSchema.max(256),
+    excerpt: z.string().max(16384),
+    truncated: z.boolean(),
+    url: z.string().url().max(2048).optional(),
+  })
+  .strict()
+
+export type TaskFailedCheckLogResponse = z.infer<typeof taskFailedCheckLogResponseSchema>
+
+export const taskRemoteStatusEventSchema = z
+  .object({
+    chatId: chatIdSchema,
+    status: taskRemoteStatusSchema,
+  })
+  .strict()
+
+export type TaskRemoteStatusEvent = z.infer<typeof taskRemoteStatusEventSchema>
+
+/** 仅在协商 scm.v1 后才可收发的 op/evt 集合。 */
+export const SCM_V1_ONLY_OPS = [
+  'git.remoteInfo',
+  'git.fetch',
+  'git.push',
+  'scm.accountList',
+  'scm.accountPut',
+  'scm.accountDelete',
+  'scm.accountTest',
+  'scm.projectGet',
+  'scm.projectPut',
+  'scm.prCreate',
+  'task.refreshRemote',
+  'task.failedCheckLog',
+  'task.remoteStatus',
+] as const
+
+const SCM_V1_ONLY_OP_SET: ReadonlySet<string> = new Set(SCM_V1_ONLY_OPS)
+
+export function isScmV1OnlyOp(op: string): boolean {
+  return SCM_V1_ONLY_OP_SET.has(op)
+}
+
+/** 未协商 scm.v1 的对端剥离 ChatSummary.remoteStatus。 */
+export function projectChatSummaryWithoutScm(summary: ChatSummary): ChatSummary {
+  if (summary.remoteStatus === undefined) return summary
+  const { remoteStatus: _remoteStatus, ...rest } = summary
+  return rest
+}

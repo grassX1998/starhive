@@ -8,6 +8,7 @@ import {
 } from '@starhive/protocol'
 
 import type { Logger } from '../../log.js'
+import { readTaskRemoteStatus } from '../../scm/remoteStatusStore.js'
 import {
   HISTORY_PAGE_DEFAULT_BYTES,
   HISTORY_PAGE_DEFAULT_TURNS,
@@ -26,14 +27,16 @@ import type { CachedListSummary, ChatRuntime } from './types.js'
 
 export async function listSummarySignature(root: string, meta: ChatMeta): Promise<string> {
   const paths = chatPaths(root, meta.chatId)
-  const [eventsInfo, snapshotInfo] = await Promise.all([
+  const [eventsInfo, snapshotInfo, remoteInfo] = await Promise.all([
     stat(paths.eventsPath).catch(() => null),
     stat(paths.snapshotPath).catch(() => null),
+    meta.kind === 'task' ? stat(paths.remoteStatusPath).catch(() => null) : Promise.resolve(null),
   ])
   const ev = eventsInfo === null ? '-' : `${eventsInfo.size}:${Math.trunc(eventsInfo.mtimeMs)}`
   const sn =
     snapshotInfo === null ? '-' : `${snapshotInfo.size}:${Math.trunc(snapshotInfo.mtimeMs)}`
-  return `${meta.updatedAt}|${meta.baseSeq}|${meta.mode}|${meta.closedAt ?? ''}|${ev}|${sn}`
+  const rm = remoteInfo === null ? '-' : `${remoteInfo.size}:${Math.trunc(remoteInfo.mtimeMs)}`
+  return `${meta.updatedAt}|${meta.baseSeq}|${meta.mode}|${meta.closedAt ?? ''}|${meta.archived === true ? 1 : 0}|${meta.worktree?.branch ?? ''}|${meta.worktree?.cleanedAt ?? ''}|${ev}|${sn}|${rm}`
 }
 
 export function buildSummaryFromCached(
@@ -62,6 +65,11 @@ export function buildSummaryFromCached(
   if (meta.engineVersion !== undefined) summary.engineVersion = meta.engineVersion
   if (meta.closedAt !== undefined) summary.closedAt = meta.closedAt
   if (meta.archived !== undefined) summary.archived = meta.archived
+  if (meta.kind !== undefined) summary.kind = meta.kind
+  if (meta.projectPath !== undefined) summary.projectPath = meta.projectPath
+  if (meta.worktree !== undefined) summary.worktree = meta.worktree
+  if (meta.archiveReason !== undefined) summary.archiveReason = meta.archiveReason
+  if (cached.remoteStatus !== undefined) summary.remoteStatus = cached.remoteStatus
   if (hostAlive && meta.closedAt === undefined) {
     if (cached.runningSubagents > 0) summary.runningSubagents = cached.runningSubagents
     if (cached.runningBgTasks > 0) summary.runningBgTasks = cached.runningBgTasks
@@ -122,7 +130,14 @@ export async function collectSnapshot(
     try {
       const input: ChatSnapshotInput = { fromSeq }
       const result = (await deps.requestHost(runtime, 'snapshot', input)) as ChatSnapshotResult
-      return await normalizeLegacyHostSnapshot(deps.root, meta, fromSeq, result)
+      const normalized = await normalizeLegacyHostSnapshot(deps.root, meta, fromSeq, result)
+      if (meta.kind === 'task') {
+        const remoteStatus = await readTaskRemoteStatus(deps.root, meta.chatId)
+        if (remoteStatus !== null) {
+          normalized.summary = { ...normalized.summary, remoteStatus }
+        }
+      }
+      return normalized
     } catch (error) {
       deps.logger.warn(`host snapshot failed, falling back to log: ${(error as Error).message}`)
     }
@@ -130,6 +145,10 @@ export async function collectSnapshot(
   const loaded = await loadChatState(deps.root, meta)
   const state = loaded.state
   const summary = buildChatSummary(meta, state, { hostAlive: false })
+  if (meta.kind === 'task') {
+    const remoteStatus = await readTaskRemoteStatus(deps.root, meta.chatId)
+    if (remoteStatus !== null) summary.remoteStatus = remoteStatus
+  }
   const replayTo = state.lastSeq
   if (fromSeq < loaded.baseSeq) {
     const stored =

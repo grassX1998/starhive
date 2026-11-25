@@ -34,6 +34,7 @@ import {
 } from '@starhive/protocol'
 
 import { planRecoveryExpirations } from '../approvals.js'
+import { readTaskRemoteStatus } from '../../scm/remoteStatusStore.js'
 import { ChatOpError } from '../errors.js'
 import {
   HISTORY_PAGE_DEFAULT_BYTES,
@@ -66,6 +67,7 @@ import {
   replayFrames,
   scheduleReplay,
 } from './replay.js'
+import { createTaskOpHandlers } from './tasks.js'
 import type { ChatManagerOpsContext, ChatRuntime } from './types.js'
 
 export function createChatOpDispatcher(
@@ -171,7 +173,10 @@ export function createChatOpDispatcher(
       const sig = await listSummarySignature(root, meta)
       let cached = listSummaryCache.get(meta.chatId)
       if (cached === undefined || cached.sig !== sig) {
-        const { state } = await loadChatState(root, meta)
+        const [{ state }, remoteStatus] = await Promise.all([
+          loadChatState(root, meta),
+          meta.kind === 'task' ? readTaskRemoteStatus(root, meta.chatId) : Promise.resolve(null),
+        ])
         const { runningSubagents, runningBgTasks } = countRunningTasks(
           state.runningTools,
           state.turnState,
@@ -187,6 +192,7 @@ export function createChatOpDispatcher(
           runningSubagents,
           runningBgTasks,
           lastSeq: state.lastSeq,
+          ...(remoteStatus !== null ? { remoteStatus } : {}),
         }
         listSummaryCache.set(meta.chatId, cached)
       }
@@ -449,12 +455,16 @@ export function createChatOpDispatcher(
     const parsed = chatArchiveBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.archive body')
     const meta = await ctx.requireMeta(parsed.data.chatId)
+    if (meta.kind === 'task') {
+      throw new ChatOpError('BAD_REQUEST', 'Task 对话请使用 task.archive 归档并回收工作区')
+    }
     if (meta.closedAt === undefined) {
       throw new ChatOpError('BAD_REQUEST', '须先结束对话才能归档')
     }
     meta.archived = parsed.data.archived
     meta.updatedAt = now().toISOString()
     await writeChatMeta(root, meta)
+    listSummaryCache.delete(meta.chatId)
     notifyChatsChanged()
     return {}
   }
@@ -622,15 +632,11 @@ export function createChatOpDispatcher(
     return { data: chunk.data.toString('base64'), eof: chunk.eof }
   }
 
-  async function handleClose(body: unknown): Promise<Record<string, never>> {
-    if (!isRecord(body) || typeof body.chatId !== 'string') {
-      throw new ChatOpError('BAD_REQUEST', 'invalid chat.close body')
-    }
-    const chatId = body.chatId
+  async function closeChatInternal(chatId: string): Promise<void> {
     const meta = await ctx.requireMeta(chatId)
     if (meta.closedAt !== undefined) {
       await ctx.closeServer(ctx.runtimeFor(chatId), true)
-      return {}
+      return
     }
     const runtime = ctx.runtimeFor(chatId)
     runtime.stopping = true
@@ -665,9 +671,19 @@ export function createChatOpDispatcher(
       latest.pendingNativeConfirms = []
       await writeChatMeta(root, latest)
     }
+    listSummaryCache.delete(chatId)
     notifyChatsChanged()
+  }
+
+  async function handleClose(body: unknown): Promise<Record<string, never>> {
+    if (!isRecord(body) || typeof body.chatId !== 'string') {
+      throw new ChatOpError('BAD_REQUEST', 'invalid chat.close body')
+    }
+    await closeChatInternal(body.chatId)
     return {}
   }
+
+  const taskHandlers = createTaskOpHandlers(ctx, closeChatInternal)
 
   return async function dispatch(op: string, body: unknown): Promise<unknown> {
     switch (op) {
@@ -721,6 +737,12 @@ export function createChatOpDispatcher(
         return handleHistory(body)
       case 'chat.close':
         return handleClose(body)
+      case 'task.create':
+        return taskHandlers.handleTaskCreate(body)
+      case 'task.cancelSetup':
+        return taskHandlers.handleTaskCancelSetup(body)
+      case 'task.archive':
+        return taskHandlers.handleTaskArchive(body)
       default:
         throw new ChatOpError('BAD_REQUEST', `unsupported chat op: ${op}`)
     }

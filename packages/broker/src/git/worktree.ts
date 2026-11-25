@@ -1,0 +1,207 @@
+import { constants } from 'node:fs'
+import { copyFile, lstat, mkdir, readFile, readdir, realpath } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+
+const MAX_COPY_FILES = 500
+const MAX_COPY_FILE_BYTES = 16 * 1024 * 1024
+
+export function isSignalAborted(signal?: AbortSignal): boolean {
+  return signal?.aborted === true
+}
+
+/** 将分支名/仓库名压缩为安全的目录段。 */
+export function sanitizeWorktreeSlug(input: string): string {
+  const replaced = input.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
+  return replaced.length > 0 ? replaced.slice(0, 48) : 'task'
+}
+
+/** 校验 branch/ref 名，阻止命令行参数注入及 Git 非法引用名。 */
+export function isValidGitRefName(name: string): boolean {
+  if (name.length === 0 || name.length > 255) return false
+  if (name.startsWith('-') || name.startsWith('/') || name.endsWith('/') || name.endsWith('.')) {
+    return false
+  }
+  if (name.endsWith('.lock') || name.includes('..') || name.includes('//') || name.includes('@{')) {
+    return false
+  }
+  for (let index = 0; index < name.length; index += 1) {
+    const code = name.charCodeAt(index)
+    if (code <= 0x20 || code === 0x7f) return false
+    const ch = name[index]
+    if (ch === '~' || ch === '^' || ch === ':' || ch === '?' || ch === '*' || ch === '[' || ch === '\\') {
+      return false
+    }
+  }
+  return true
+}
+
+/** 规范化绝对路径并判断 target 是否位于 parent 目录之下（含相等）。 */
+export function isPathWithin(target: string, parent: string): boolean {
+  const normTarget = resolve(target)
+  const normParent = resolve(parent)
+  if (normTarget === normParent) return true
+  const prefix = normParent.endsWith(sep) ? normParent : `${normParent}${sep}`
+  return normTarget.startsWith(prefix)
+}
+
+function escapeRegExp(ch: string): string {
+  return ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** 将 .worktreeinclude 单行模式编译为 POSIX 相对路径匹配函数。 */
+function compileIncludeMatcher(rawPattern: string): ((relPath: string) => boolean) | null {
+  const trimmed = rawPattern.trim()
+  if (trimmed.length === 0 || trimmed.startsWith('#')) return null
+  if (trimmed.includes('\0') || trimmed.includes('\\') || trimmed.startsWith('/')) {
+    throw new Error(`非法的 worktree include 模式：${rawPattern}`)
+  }
+  const clean = trimmed.replace(/^\.\//, '')
+  const segments = clean.split('/')
+  if (segments.some(seg => seg === '..')) {
+    throw new Error(`worktree include 模式不允许包含 ..：${rawPattern}`)
+  }
+
+  // 目录前缀模式（例如 `.vscode/` 或 `secrets/`）匹配其下所有文件。
+  if (clean.endsWith('/')) {
+    const prefix = clean.slice(0, -1)
+    if (prefix.length === 0) return null
+    if (!prefix.includes('*') && !prefix.includes('?')) {
+      return rel => rel === prefix || rel.startsWith(`${prefix}/`)
+    }
+  }
+
+  // 构建 glob 正则；不含 `/` 的模式同时匹配根文件名与任意深度的 basename。
+  const globToRegexBody = (glob: string): string => {
+    let regex = ''
+    for (let i = 0; i < glob.length; i += 1) {
+      const ch = glob[i]!
+      if (ch === '*') {
+        if (glob[i + 1] === '*') {
+          if (glob[i + 2] === '/') {
+            regex += '(?:.*/)?'
+            i += 2
+          } else {
+            regex += '.*'
+            i += 1
+          }
+        } else {
+          regex += '[^/]*'
+        }
+      } else if (ch === '?') {
+        regex += '[^/]'
+      } else {
+        regex += escapeRegExp(ch)
+      }
+    }
+    return regex
+  }
+
+  if (!clean.includes('/')) {
+    const matcher = new RegExp(`^(?:.*/)?${globToRegexBody(clean)}$`)
+    return rel => matcher.test(rel)
+  }
+
+  const normalized = clean.endsWith('/') ? `${clean}**` : clean
+  const matcher = new RegExp(`^${globToRegexBody(normalized)}$`)
+  return rel => matcher.test(rel)
+}
+
+async function readWorktreeIncludeFile(root: string): Promise<string[]> {
+  try {
+    const content = await readFile(join(root, '.worktreeinclude'), 'utf8')
+    return content.split(/\r?\n/)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+}
+
+/**
+ * 复制主项目下的 `.worktreeinclude` 及显式 `copyPatterns` 匹配文件到新 worktree。
+ * 严格拒绝符号链接、路径穿越和目标已存在文件，防止逃逸与覆盖。
+ */
+export async function copyWorktreeIncludes(
+  root: string,
+  targetPath: string,
+  extraPatterns: readonly string[],
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const filePatterns = await readWorktreeIncludeFile(root)
+  const rawPatterns = [...filePatterns, ...extraPatterns]
+  const matchers: Array<(relPath: string) => boolean> = []
+  let allowsNodeModules = false
+  for (const raw of rawPatterns) {
+    const compiled = compileIncludeMatcher(raw)
+    if (compiled !== null) {
+      matchers.push(compiled)
+      if (raw.includes('node_modules')) allowsNodeModules = true
+    }
+  }
+  if (matchers.length === 0) return []
+
+  const rootReal = await realpath(root)
+  const copied: string[] = []
+
+  const walk = async (dirRel: string): Promise<void> => {
+    if (isSignalAborted(signal)) throw new Error('worktree include copy aborted')
+    if (copied.length >= MAX_COPY_FILES) return
+    const absDir = dirRel.length === 0 ? root : join(root, dirRel)
+    let entries
+    try {
+      entries = await readdir(absDir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (isSignalAborted(signal)) throw new Error('worktree include copy aborted')
+      if (copied.length >= MAX_COPY_FILES) return
+      if (entry.name === '.git') continue
+      if (entry.name === 'node_modules' && !allowsNodeModules) continue
+      const rel = dirRel.length === 0 ? entry.name : `${dirRel}/${entry.name}`
+      const abs = join(root, rel)
+      const relCheck = relative(root, abs)
+      if (relCheck.startsWith(`..${sep}`) || relCheck === '..' || isAbsolute(relCheck)) continue
+
+      let info
+      try {
+        info = await lstat(abs)
+      } catch {
+        continue
+      }
+      if (info.isSymbolicLink()) continue
+      if (info.isDirectory()) {
+        await walk(rel)
+        continue
+      }
+      if (!info.isFile()) continue
+      if (!matchers.some(match => match(rel))) continue
+      if (info.size > MAX_COPY_FILE_BYTES) continue
+
+      let realSrc: string
+      try {
+        realSrc = await realpath(abs)
+      } catch {
+        continue
+      }
+      if (!isPathWithin(realSrc, rootReal) || realSrc === rootReal) continue
+
+      const dest = join(targetPath, rel)
+      const destExists = await lstat(dest)
+        .then(() => true)
+        .catch(() => false)
+      if (destExists) continue
+
+      await mkdir(dirname(dest), { recursive: true })
+      try {
+        await copyFile(abs, dest, constants.COPYFILE_EXCL)
+        copied.push(rel)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      }
+    }
+  }
+
+  await walk('')
+  copied.sort()
+  return copied
+}

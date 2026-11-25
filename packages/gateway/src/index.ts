@@ -240,6 +240,12 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
     brokerEvents.on('execExit', (deviceId, body) => uiHub.execExit(deviceId, body))
     brokerEvents.on('fsChanged', (deviceId, body) => uiHub.fsChanged(deviceId, body))
     brokerEvents.on('chatEvent', (deviceId, body) => uiHub.chatEvent(deviceId, body))
+    brokerEvents.on('taskSetupProgress', (deviceId, body) =>
+      uiHub.taskSetupProgress(deviceId, body),
+    )
+    brokerEvents.on('taskRemoteStatus', (deviceId, body) =>
+      uiHub.taskRemoteStatus(deviceId, body),
+    )
     brokerEvents.on('terminalData', (deviceId, channel, payload, gen) =>
       uiHub.terminalData(deviceId, channel, payload, gen),
     )

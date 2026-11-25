@@ -70,7 +70,12 @@ export interface AppMainContentProps {
   onDeviceUpdate: (deviceId: string, version: string) => void
   onOpenUpdates: () => void
   onOpenEngineSettings: (section?: AgentSection) => void
+  onOpenProjectSettings?: (key: string) => void
   onOpenLoginTerminal?: (deviceId: string, engine: ChatEngine, cmd: string) => Promise<void>
+  draftRequests?: Record<string, { seq: number } | undefined>
+  onDraftDismiss?: (key: string) => void
+  onArchiveChat?: (key: string, chat: ChatSummary) => void
+  onChatListChanged?: (deviceId: string) => void
   onReportChatTasks?: (
     deviceId: string,
     chatId: string,
@@ -111,9 +116,22 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
         device={device}
         scene={scene}
         sessions={sessions}
+        deviceSessions={props.sessionsMap[ref.deviceId] ?? []}
         {...(props.projectChatsByKey?.[key] === undefined
           ? {}
           : { projectChats: props.projectChatsByKey[key] })}
+        {...(props.draftRequests?.[key] === undefined
+          ? {}
+          : { draftRequest: props.draftRequests[key] })}
+        {...(props.onDraftDismiss === undefined
+          ? {}
+          : { onDraftDismiss: () => props.onDraftDismiss?.(key) })}
+        {...(props.onArchiveChat === undefined
+          ? {}
+          : { onArchiveChat: (chat: ChatSummary) => props.onArchiveChat?.(key, chat) })}
+        {...(props.onChatListChanged === undefined
+          ? {}
+          : { onChatListChanged: props.onChatListChanged })}
         projects={ws.projects}
         labels={props.sessionLabels}
         runtime={props.terminalRuntime}
@@ -126,13 +144,16 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
         onDirtyChange={props.onDirtyChange}
         registerGuard={props.onRegisterEditorGuard}
         onToast={props.onToast}
-        onCreateShell={kind => props.onCreateProjectShell(ref.deviceId, path, kind, key)}
+        onCreateShell={(kind, cwd) => props.onCreateProjectShell(ref.deviceId, cwd ?? path, kind, key)}
         onReconnect={props.onReconnectTerminal}
         onShellMenu={props.onShellMenu}
         onShowSidebar={props.onShowSidebar}
         onDeviceUpdate={props.onDeviceUpdate}
         onOpenUpdates={props.onOpenUpdates}
         onOpenEngineSettings={() => props.onOpenEngineSettings('engines')}
+        {...(props.onOpenProjectSettings !== undefined
+          ? { onOpenProjectSettings: () => props.onOpenProjectSettings?.(key) }
+          : {})}
         {...(props.onReportChatTasks === undefined
           ? {}
           : { onReportChatTasks: props.onReportChatTasks })}

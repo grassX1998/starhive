@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rm, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { CHAT_ENGINES, isSystemEngine, type ChatEngine } from '@starhive/protocol'
+import { CHAT_ENGINES, chatWorktreeSchema, isSystemEngine, type ChatEngine } from '@starhive/protocol'
 
 import { KeyedLock } from '../shared/keyed-lock.js'
 import {
@@ -100,6 +100,17 @@ function normalizeMeta(value: unknown): ChatMeta | null {
   if (typeof record.title === 'string') meta.title = record.title
   if (typeof record.closedAt === 'string') meta.closedAt = record.closedAt
   if (typeof record.archived === 'boolean') meta.archived = record.archived
+  if (record.kind === 'session' || record.kind === 'task') meta.kind = record.kind
+  if (typeof record.projectPath === 'string' && record.projectPath.length > 0) {
+    meta.projectPath = record.projectPath
+  }
+  if (record.worktree !== undefined) {
+    const parsedWorktree = chatWorktreeSchema.safeParse(record.worktree)
+    if (parsedWorktree.success) meta.worktree = parsedWorktree.data
+  }
+  if (record.archiveReason === 'merged' || record.archiveReason === 'abandoned') {
+    meta.archiveReason = record.archiveReason
+  }
   if (typeof record.resumeId === 'string') meta.resumeId = record.resumeId
   if (typeof record.engineVersion === 'string') meta.engineVersion = record.engineVersion
   if (record.authMode === 'provider' || record.authMode === 'subscription') {

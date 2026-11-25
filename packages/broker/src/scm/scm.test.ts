@@ -1,0 +1,678 @@
+import { execFile } from 'node:child_process'
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import http, { type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+
+import { BROKER_FEATURES, scmAccountSummarySchema } from '@starhive/protocol'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { writeChatMeta } from '../chat/log.js'
+import { createChatManager } from '../chat/manager.js'
+import type { ChatManagerSink } from '../chat/managerParts/types.js'
+import { createGitManager } from '../git/runner.js'
+import { silentLogger } from '../log.js'
+import { dispatchBrokerRequest, BrokerRequestError, type BrokerDispatchContext } from '../rpc/router.js'
+import { createGitHubAdapter } from './github.js'
+import { createGitLabAdapter } from './gitlab.js'
+import { withGitAuth } from './gitAuth.js'
+import { scmHttpRequest } from './httpClient.js'
+import { createScmManager } from './manager.js'
+import { redactSecrets } from './redact.js'
+import { readTaskRemoteStatus } from './remoteStatusStore.js'
+import { parseGitRemoteUrl } from './remoteUrl.js'
+import { createScmStore } from './store.js'
+
+const execFileAsync = promisify(execFile)
+
+async function gitCmd(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync('git', args, { cwd })
+  return stdout.trim()
+}
+
+async function startServer(
+  handler: (req: IncomingMessage, res: ServerResponse) => void,
+): Promise<{ url: string; host: string; close: () => Promise<void> }> {
+  const server = http.createServer(handler)
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+  const addr = server.address() as AddressInfo
+  const host = `127.0.0.1:${addr.port}`
+  return {
+    url: `http://${host}`,
+    host,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close(err => (err ? reject(err) : resolve()))
+      }),
+  }
+}
+
+describe('broker scm.v1 模块', () => {
+  const cleanupDirs: string[] = []
+  const cleanupClosers: Array<() => Promise<void>> = []
+
+  afterEach(async () => {
+    for (const close of cleanupClosers.splice(0)) {
+      await close().catch(() => undefined)
+    }
+    for (const dir of cleanupDirs.splice(0)) {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+    }
+  })
+
+  it('parseGitRemoteUrl 解析 https、ssh://、scp 与 GitLab 多级组，redactSecrets 双向脱敏', () => {
+    expect(parseGitRemoteUrl('https://github.com/octocat/hello-world.git')).toEqual({
+      transport: 'https',
+      host: 'github.com',
+      ownerRepo: 'octocat/hello-world',
+      provider: 'github',
+    })
+    expect(parseGitRemoteUrl('git@github.com:octocat/hello-world.git')).toEqual({
+      transport: 'ssh',
+      host: 'github.com',
+      ownerRepo: 'octocat/hello-world',
+      provider: 'github',
+    })
+    expect(parseGitRemoteUrl('ssh://git@gitlab.corp.local:2222/team/sub/repo.git')).toEqual({
+      transport: 'ssh',
+      host: 'gitlab.corp.local',
+      ownerRepo: 'team/sub/repo',
+      provider: 'gitlab',
+    })
+    const secret = 'glpat-abc+123/xyz'
+    const encoded = encodeURIComponent(secret)
+    const clean = redactSecrets(`failed with ${secret} and ${encoded}`, [secret])
+    expect(clean).not.toContain(secret)
+    expect(clean).not.toContain(encoded)
+    expect(clean).toBe('failed with *** and ***')
+  })
+
+  it('createScmStore 原子写入 0600 scm-secrets.json，编辑留空保留原密钥且列表永不回传明文 token', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-scm-store-'))
+    cleanupDirs.push(root)
+
+    const store = createScmStore(root, () => new Date('2026-11-25T10:00:00.000Z'))
+    const created = await store.putAccount({
+      provider: 'github',
+      name: 'Work GitHub',
+      host: 'https://github.com/',
+      token: 'ghp_super_secret_token_9876',
+      proxyMode: 'auto',
+    })
+
+    expect(created.tokenSet).toBe(true)
+    expect(created.tokenHint).toBe('••••9876')
+    expect((created as Record<string, unknown>).token).toBeUndefined()
+    expect(scmAccountSummarySchema.safeParse(created).success).toBe(true)
+
+    const secretStat = await stat(join(root, 'state', 'scm-secrets.json'))
+    expect(secretStat.mode & 0o777).toBe(0o600)
+
+    // 编辑账号名称与代理模式且不传 token，应保留原有密钥
+    const edited = await store.putAccount({
+      accountId: created.accountId,
+      provider: 'github',
+      name: 'Personal GitHub',
+      host: 'github.com',
+      proxyMode: 'direct',
+    })
+    expect(edited.name).toBe('Personal GitHub')
+    expect(edited.proxyMode).toBe('direct')
+    expect(edited.tokenHint).toBe('••••9876')
+    expect((await store.getAccountWithSecret(created.accountId))?.token).toBe(
+      'ghp_super_secret_token_9876',
+    )
+
+    const listed = await store.listAccounts()
+    expect(listed).toHaveLength(1)
+    expect(scmAccountSummarySchema.safeParse(listed[0]).success).toBe(true)
+
+    await store.putProjectConfig('/tmp/my-repo', {
+      remoteName: 'origin',
+      accountId: created.accountId,
+      defaultBranch: 'main',
+      worktreeInclude: ['.env.local'],
+      setupCommand: 'pnpm install',
+      ciMonitorEnabled: true,
+    })
+    expect(await store.getProjectConfig('/tmp/my-repo')).toMatchObject({
+      remoteName: 'origin',
+      accountId: created.accountId,
+      setupCommand: 'pnpm install',
+    })
+
+    await store.deleteAccount(created.accountId)
+    expect(await store.listAccounts()).toEqual([])
+    expect(await store.getAccountWithSecret(created.accountId)).toBeNull()
+  })
+
+  it('scmHttpRequest 支持直连、HTTP 代理与鉴权、no_proxy 跳过及跨 host 重定向剥离敏感头', async () => {
+    const receivedAuthHeaders: Array<string | undefined> = []
+    const secondary = await startServer((req, res) => {
+      receivedAuthHeaders.push(req.headers.authorization)
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, target: 'secondary' }))
+    })
+    cleanupClosers.push(secondary.close)
+
+    const target = await startServer((req, res) => {
+      if (req.url === '/redirect') {
+        res.writeHead(302, { Location: `${secondary.url}/final` })
+        res.end()
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ via: 'direct', path: req.url }))
+    })
+    cleanupClosers.push(target.close)
+
+    const proxyAuths: Array<string | undefined> = []
+    const proxy = await startServer((req, res) => {
+      proxyAuths.push(req.headers['proxy-authorization'] as string | undefined)
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ via: 'proxy', url: req.url }))
+    })
+    cleanupClosers.push(proxy.close)
+
+    const directRes = await scmHttpRequest({
+      method: 'GET',
+      url: `${target.url}/hello`,
+      proxyMode: 'auto',
+      proxyEnv: { http_proxy: `http://u:p@${proxy.host}`, no_proxy: '127.0.0.1,localhost' },
+    })
+    expect(directRes.status).toBe(200)
+    expect(directRes.json).toEqual({ via: 'direct', path: '/hello' })
+    expect(proxyAuths).toHaveLength(0)
+
+    const proxiedRes = await scmHttpRequest({
+      method: 'GET',
+      url: `${target.url}/via-proxy`,
+      proxyMode: 'proxy',
+      proxyEnv: { http_proxy: `http://user:pass@${proxy.host}` },
+    })
+    expect(proxiedRes.status).toBe(200)
+    expect(proxiedRes.json).toMatchObject({ via: 'proxy' })
+    expect(proxyAuths[0]).toBe(`Basic ${Buffer.from('user:pass').toString('base64')}`)
+
+    const redirRes = await scmHttpRequest({
+      method: 'GET',
+      url: `${target.url}/redirect`,
+      headers: { Authorization: 'Bearer secret-tok' },
+      proxyMode: 'direct',
+    })
+    expect(redirRes.status).toBe(200)
+    expect(receivedAuthHeaders[0]).toBeUndefined()
+  })
+
+  it('GitHubAdapter 与 GitLabAdapter 完成账号测试、PR/MR 创建与状态查询', async () => {
+    const ghSecret = 'ghp_secret_abc'
+    const ghServer = await startServer((req, res) => {
+      const auth = req.headers.authorization
+      if (req.url === '/leak-self/user' || auth !== `Bearer ${ghSecret}`) {
+        res.writeHead(401, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ message: `bad token ${auth ?? 'none'}` }))
+        return
+      }
+      if (req.url === '/user') {
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'x-oauth-scopes': 'repo, read:org',
+        })
+        res.end(JSON.stringify({ login: 'octocat' }))
+        return
+      }
+      if (req.method === 'POST' && req.url === '/repos/org/app/pulls') {
+        res.writeHead(201, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            number: 42,
+            title: 'Feat X',
+            html_url: 'https://github.com/org/app/pull/42',
+            state: 'open',
+            draft: false,
+            mergeable: true,
+            head: { sha: 'deadbeef' },
+          }),
+        )
+        return
+      }
+      if (req.url?.startsWith('/repos/org/app/pulls?')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify([
+            {
+              number: 42,
+              title: 'Feat X',
+              html_url: 'https://github.com/org/app/pull/42',
+              state: 'closed',
+              draft: false,
+              merged_at: '2026-11-25T09:00:00Z',
+              head: { sha: 'deadbeef' },
+            },
+          ]),
+        )
+        return
+      }
+      if (req.url?.startsWith('/repos/org/app/commits/deadbeef/check-runs')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            check_runs: [
+              {
+                id: 101,
+                name: 'ci / test',
+                status: 'completed',
+                conclusion: 'success',
+                html_url: 'https://github.com/org/app/runs/101',
+              },
+            ],
+          }),
+        )
+        return
+      }
+      res.writeHead(404).end()
+    })
+    cleanupClosers.push(ghServer.close)
+
+    const github = createGitHubAdapter()
+    const ghAccount = {
+      accountId: 'scm_gh1',
+      provider: 'github' as const,
+      name: 'GH',
+      host: 'github.com',
+      apiBaseUrl: ghServer.url,
+      tokenSet: true,
+      proxyMode: 'direct' as const,
+      updatedAt: '2026-11-25T00:00:00.000Z',
+    }
+    const testOk = await github.testAccount({ account: ghAccount, token: ghSecret })
+    expect(testOk.ok).toBe(true)
+    expect(testOk.username).toBe('octocat')
+    expect(testOk.scopes).toEqual(['repo', 'read:org'])
+
+    const testFail = await github.testAccount({ account: ghAccount, token: 'wrong-gh-tok' })
+    expect(testFail.ok).toBe(false)
+    expect(testFail.error).not.toContain('wrong-gh-tok')
+
+    const serverLeakTest = await github.testAccount({
+      account: { ...ghAccount, apiBaseUrl: `${ghServer.url}/leak-self` },
+      token: ghSecret,
+    })
+    expect(serverLeakTest.ok).toBe(false)
+    expect(serverLeakTest.error).not.toContain(ghSecret)
+
+    const createdPr = await github.createPr({
+      account: ghAccount,
+      token: ghSecret,
+      ownerRepo: 'org/app',
+      head: 'feat/x',
+      base: 'main',
+      title: 'Feat X',
+    })
+    expect(createdPr.pr.number).toBe(42)
+
+    const ghStatus = await github.fetchBranchRemoteStatus({
+      account: ghAccount,
+      token: ghSecret,
+      ownerRepo: 'org/app',
+      branch: 'feat/x',
+      baseBranch: 'main',
+    })
+    expect(ghStatus.mergedIntoBase).toBe(true)
+    expect(ghStatus.ci.state).toBe('passed')
+
+    const glSecret = 'glpat_secret_123'
+    const glServer = await startServer((req, res) => {
+      if (req.headers['private-token'] !== glSecret) {
+        res.writeHead(401, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ message: '401 Unauthorized' }))
+        return
+      }
+      if (req.url === '/user') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ username: 'gl-user' }))
+        return
+      }
+      if (req.url === '/personal_access_tokens/self') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ scopes: ['api'] }))
+        return
+      }
+      if (req.method === 'POST' && req.url === '/projects/team%2Fsub%2Fapp/merge_requests') {
+        res.writeHead(201, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            iid: 7,
+            title: 'Draft: Fix Y',
+            web_url: 'https://gitlab.example.com/team/sub/app/-/merge_requests/7',
+            state: 'opened',
+            draft: true,
+            detailed_merge_status: 'mergeable',
+            sha: 'cafebabe',
+          }),
+        )
+        return
+      }
+      if (req.url?.startsWith('/projects/team%2Fsub%2Fapp/merge_requests?')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify([
+            {
+              iid: 7,
+              title: 'Draft: Fix Y',
+              web_url: 'https://gitlab.example.com/team/sub/app/-/merge_requests/7',
+              state: 'opened',
+              draft: true,
+              sha: 'cafebabe',
+            },
+          ]),
+        )
+        return
+      }
+      if (req.url?.startsWith('/projects/team%2Fsub%2Fapp/pipelines?')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify([{ id: 55, web_url: 'https://gitlab.example.com/-/pipelines/55' }]))
+        return
+      }
+      if (req.url?.startsWith('/projects/team%2Fsub%2Fapp/pipelines/55/jobs')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify([
+            { id: 9, name: 'lint', status: 'failed', duration: 12.4, web_url: 'https://gitlab.example.com/-/jobs/9' },
+          ]),
+        )
+        return
+      }
+      res.writeHead(404).end()
+    })
+    cleanupClosers.push(glServer.close)
+
+    const gitlab = createGitLabAdapter()
+    const glAccount = {
+      accountId: 'scm_gl1',
+      provider: 'gitlab' as const,
+      name: 'GL',
+      host: 'gitlab.example.com',
+      apiBaseUrl: glServer.url,
+      tokenSet: true,
+      proxyMode: 'direct' as const,
+      updatedAt: '2026-11-25T00:00:00.000Z',
+    }
+    const glTest = await gitlab.testAccount({ account: glAccount, token: glSecret })
+    expect(glTest.ok).toBe(true)
+    expect(glTest.username).toBe('gl-user')
+    expect(glTest.scopes).toEqual(['api'])
+
+    const glMr = await gitlab.createPr({
+      account: glAccount,
+      token: glSecret,
+      ownerRepo: 'team/sub/app',
+      head: 'fix/y',
+      base: 'main',
+      title: 'Fix Y',
+      draft: true,
+    })
+    expect(glMr.pr.number).toBe(7)
+    expect(glMr.pr.draft).toBe(true)
+
+    const glStatus = await gitlab.fetchBranchRemoteStatus({
+      account: glAccount,
+      token: glSecret,
+      ownerRepo: 'team/sub/app',
+      branch: 'fix/y',
+      baseBranch: 'main',
+    })
+    expect(glStatus.ci.state).toBe('failed')
+    expect(glStatus.ci.failed).toBe(1)
+  })
+
+  it('GitManager remoteInfo/fetch/push/受保护分支强推拦截与 withGitAuth 清理脱敏', async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), 'starhive-git-remote-'))
+    cleanupDirs.push(baseDir)
+    const bareDir = join(baseDir, 'remote.git')
+    const mainDir = join(baseDir, 'main')
+    const worktreesDir = join(baseDir, 'worktrees')
+    await mkdir(bareDir, { recursive: true })
+    await gitCmd(bareDir, ['init', '--bare', '--initial-branch=main'])
+
+    await execFileAsync('git', ['clone', bareDir, mainDir])
+    await gitCmd(mainDir, ['config', 'user.name', 'Test'])
+    await gitCmd(mainDir, ['config', 'user.email', 'test@example.com'])
+    await writeFile(join(mainDir, 'README.md'), 'init\n')
+    await gitCmd(mainDir, ['add', '.'])
+    await gitCmd(mainDir, ['commit', '-m', 'init'])
+    await gitCmd(mainDir, ['push', '-u', 'origin', 'main'])
+
+    const git = createGitManager({ home: baseDir, worktreesDir })
+    const info = await git.remoteInfo({ root: mainDir })
+    expect(info.remotes).toHaveLength(1)
+    expect(info.remotes[0]?.name).toBe('origin')
+    expect(info.defaultBranch).toBe('main')
+
+    const wt = await git.worktreeCreate({
+      root: mainDir,
+      baseRef: 'main',
+      branch: 'feat/remote-test',
+    })
+    expect(await git.resolveMainRepoRoot?.(wt.path)).toBe(mainDir)
+
+    await writeFile(join(wt.path, 'feature.txt'), 'hello\n')
+    await git.stage({ root: wt.path, paths: ['feature.txt'] })
+    await git.commit({ root: wt.path, message: 'add feature' })
+
+    const pushed = await git.push({ root: wt.path, setUpstream: true })
+    expect(pushed.remote).toBe('origin')
+    expect(pushed.branch).toBe('feat/remote-test')
+    const bareBranches = await gitCmd(bareDir, ['branch', '--list'])
+    expect(bareBranches).toContain('feat/remote-test')
+
+    // 远端新增提交后 fetch 可以同步
+    await git.fetch({ root: wt.path })
+
+    // 受保护分支 main 禁止 forceWithLease
+    await expect(
+      git.push({ root: mainDir, branch: 'main', forceWithLease: true }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+
+    // withGitAuth 清理临时 askpass 脚本并脱敏抛错中的敏感 token
+    let createdAskpassPath = ''
+    await expect(
+      withGitAuth(
+        {
+          provider: 'github',
+          host: 'github.com',
+          transport: 'https',
+          token: 'ghp_secret_askpass_xyz',
+          proxyMode: 'direct',
+        },
+        process.env,
+        async ctx => {
+          createdAskpassPath = ctx.envOverrides.GIT_ASKPASS ?? ''
+          expect(createdAskpassPath).not.toBe('')
+          await stat(createdAskpassPath)
+          const body = await readFile(createdAskpassPath, 'utf8')
+          expect(body).toContain('STARHIVE_GIT_PASS')
+          expect(body).not.toContain('ghp_secret_askpass_xyz')
+          throw new Error('push failed with ghp_secret_askpass_xyz')
+        },
+      ),
+    ).rejects.toThrow('push failed with ***')
+    await expect(stat(createdAskpassPath)).rejects.toThrow()
+  })
+
+  it('ScmManager prCreate 写入 remote-status.json 并回调刷新；router 门控 scm.v1 与剥离', async () => {
+    const brokerRoot = await mkdtemp(join(tmpdir(), 'starhive-scm-mgr-'))
+    const repoDir = join(brokerRoot, 'repo')
+    cleanupDirs.push(brokerRoot)
+    await mkdir(repoDir, { recursive: true })
+    await gitCmd(repoDir, ['init', '--initial-branch=main'])
+    await gitCmd(repoDir, ['config', 'user.name', 'Test'])
+    await gitCmd(repoDir, ['config', 'user.email', 'test@example.com'])
+    await gitCmd(repoDir, ['remote', 'add', 'origin', 'git@github.com:org/starhive-test.git'])
+    await writeFile(join(repoDir, 'a.txt'), 'a\n')
+    await gitCmd(repoDir, ['add', '.'])
+    await gitCmd(repoDir, ['commit', '-m', 'init'])
+    await gitCmd(repoDir, ['checkout', '-b', 'feat/pr-ui'])
+
+    const ghServer = await startServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/repos/org/starhive-test/pulls') {
+        res.writeHead(201, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            number: 88,
+            title: 'Implement PR',
+            html_url: 'https://github.com/org/starhive-test/pull/88',
+            state: 'open',
+            draft: false,
+            head: { sha: 'abc123' },
+          }),
+        )
+        return
+      }
+      if (req.url?.includes('/check-runs')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ check_runs: [] }))
+        return
+      }
+      if (req.url?.includes('/pulls?')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify([]))
+        return
+      }
+      res.writeHead(404).end()
+    })
+    cleanupClosers.push(ghServer.close)
+
+    const git = createGitManager({ home: brokerRoot })
+    const updatedChatIds: string[] = []
+    const scm = createScmManager({
+      brokerRoot,
+      getGit: () => git,
+      onRemoteStatusUpdated: chatId => {
+        updatedChatIds.push(chatId)
+      },
+    })
+
+    const acc = await scm.accountPut({
+      provider: 'github',
+      name: 'Mock GH',
+      host: 'github.com',
+      apiBaseUrl: ghServer.url,
+      token: 'ghp_test_mgr_1234',
+      proxyMode: 'direct',
+    })
+    await scm.projectPut(repoDir, {
+      remoteName: 'origin',
+      accountId: acc.accountId,
+      defaultBranch: 'main',
+      worktreeInclude: ['.env.local'],
+      setupCommand: 'echo setup',
+      ciMonitorEnabled: true,
+    })
+    expect(await scm.getProjectTaskDefaults(repoDir)).toEqual({
+      copyPatterns: ['.env.local'],
+      setupCommand: 'echo setup',
+    })
+
+    await writeChatMeta(brokerRoot, {
+      chatId: 'taskchat1234',
+      engine: 'codex',
+      cwd: repoDir,
+      mode: 'agent',
+      kind: 'task',
+      projectPath: repoDir,
+      worktree: {
+        path: repoDir,
+        branch: 'feat/pr-ui',
+        baseBranch: 'main',
+        managed: true,
+      },
+      createdAt: '2026-11-25T00:00:00.000Z',
+      updatedAt: '2026-11-25T00:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+
+    const res = await scm.prCreate({
+      chatId: 'taskchat1234',
+      title: 'Implement PR',
+    })
+    expect(res.pr.number).toBe(88)
+    expect(res.remoteStatus.pr?.number).toBe(88)
+    expect(updatedChatIds).toEqual(['taskchat1234'])
+    expect((await readTaskRemoteStatus(brokerRoot, 'taskchat1234'))?.pr?.number).toBe(88)
+
+    // 验证 router 在未协商 scm.v1 时拒绝 scm.* 并剥离 ChatSummary.remoteStatus
+    const chatSink: ChatManagerSink = {
+      sendEvent: () => true,
+      sendTaskSetupProgress: () => true,
+    }
+    const chatManager = createChatManager({
+      root: brokerRoot,
+      home: brokerRoot,
+      runtimeProvider: {
+        resolve: async () => ({
+          unavailable: { reason: 'not-installed', message: 'mock' },
+        }),
+      },
+      launcher: {
+        ensure: async () => undefined,
+        stop: async () => undefined,
+        isAlive: async () => false,
+      },
+      sink: chatSink,
+    })
+
+    const baseCtx: BrokerDispatchContext = {
+      home: brokerRoot,
+      logger: silentLogger,
+      negotiated: ['chat.v2', 'chat.v3', 'tasks.v1'],
+      chatCapable: true,
+      exec: {} as BrokerDispatchContext['exec'],
+      tmux: {} as BrokerDispatchContext['tmux'],
+      terminal: {} as BrokerDispatchContext['terminal'],
+      fs: {} as BrokerDispatchContext['fs'],
+      git,
+      updater: null,
+      chat: chatManager,
+      scm,
+      systemEngines: null,
+      hasFeature: f => baseCtx.negotiated.includes(f),
+      requireFeature: () => undefined,
+      requireEngines: () => {
+        throw new Error('unused')
+      },
+      requireAgentConfig: () => {
+        throw new Error('unused')
+      },
+      resolveCwd: p => p,
+      applyConfigUpdate: () => undefined,
+      sendEvent: () => undefined,
+    }
+
+    await expect(
+      dispatchBrokerRequest({ t: 'req', id: 'r1', op: 'scm.accountList', body: {} }, baseCtx),
+    ).rejects.toBeInstanceOf(BrokerRequestError)
+
+    const oldList = (await dispatchBrokerRequest(
+      { t: 'req', id: 'r2', op: 'chat.list', body: { clientProto: 3 } },
+      baseCtx,
+    )) as { chats: Array<{ chatId: string; remoteStatus?: unknown }> }
+    expect(oldList.chats[0]?.remoteStatus).toBeUndefined()
+
+    const newCtx: BrokerDispatchContext = {
+      ...baseCtx,
+      negotiated: [...BROKER_FEATURES],
+      hasFeature: f => newCtx.negotiated.includes(f),
+    }
+    const newList = (await dispatchBrokerRequest(
+      { t: 'req', id: 'r3', op: 'chat.list', body: { clientProto: 3 } },
+      newCtx,
+    )) as { chats: Array<{ chatId: string; remoteStatus?: { pr?: { number: number } } }> }
+    expect(newList.chats[0]?.remoteStatus?.pr?.number).toBe(88)
+  })
+})

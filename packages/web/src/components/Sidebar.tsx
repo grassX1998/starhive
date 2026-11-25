@@ -15,6 +15,7 @@ import {
   DEVICE_NEEDS_UPDATE_TEXT,
   PROJECT_UI,
   SIDEBAR_UI,
+  TASK_UI,
   basename,
   deviceCapAvailable,
   deviceStatusText,
@@ -120,6 +121,7 @@ export interface SidebarProps {
   onActivateProject: (key: string) => void
   onActivateProjectChat?: (key: string, chatId: string) => void
   onCreateProjectChat?: (key: string, engine: ChatEngine) => void
+  onStartTaskDraft?: (key: string) => void
   onArchiveProjectChat?: (key: string, chat: ChatSummary) => void
   onActivateLoose: (deviceId: string, session: SessionInfo) => void
   onOpenFolder: (deviceId: string) => void
@@ -347,7 +349,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
                         !offline &&
                         props.canWrite &&
                         props.connection === 'open' &&
-                        props.onCreateProjectChat !== undefined
+                        (props.onCreateProjectChat !== undefined || props.onStartTaskDraft !== undefined)
                       return (
                         <SidebarProjectItem
                           key={item.key}
@@ -379,7 +381,8 @@ export function Sidebar(props: SidebarProps): ReactNode {
                                   props.onArchiveProjectChat?.(item.key, chat),
                               })}
                           onProjectMenu={event => props.onProjectMenu(event, item.key)}
-                          {...(props.onCreateProjectChat === undefined
+                          {...(props.onCreateProjectChat === undefined &&
+                          props.onStartTaskDraft === undefined
                             ? {}
                             : {
                                 onOpenCreateMenu: (projectName, anchor, anchorEl) => {
@@ -557,6 +560,31 @@ export function Sidebar(props: SidebarProps): ReactNode {
         {createMenu === null ? null : (
           <>
             <div className="mg">{CHAT_UI.newChatInProject(createMenu.projectName)}</div>
+            {props.onStartTaskDraft !== undefined &&
+            deviceCapAvailable(createMenu.device, 'chat') &&
+            deviceCapAvailable(createMenu.device, 'git') ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="mi"
+                disabled={
+                  !(
+                    props.canWrite &&
+                    props.connection === 'open' &&
+                    createMenu.device.status === 'online'
+                  )
+                }
+                onClick={() => {
+                  const targetKey = createMenu.key
+                  setCreateMenu(null)
+                  setProjectExpanded(targetKey, true)
+                  props.onStartTaskDraft?.(targetKey)
+                }}
+              >
+                <Icon name="worktree" />
+                {TASK_UI.newTaskMenu}
+              </button>
+            ) : null}
             {deviceCapAvailable(createMenu.device, 'chat') ? (
               pickerEngines(createMenu.device).map(engine => (
                 <EnginePickerButton

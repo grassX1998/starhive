@@ -3,10 +3,13 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import type {
+  ChatArchiveReason,
   ChatEngine,
+  ChatKind,
   ChatMode,
   ChatSnapshotEventV3,
   ChatStreamEvent,
+  ChatWorktree,
 } from '@starhive/protocol'
 
 import { chatStateDir } from '../socket-path.js'
@@ -51,6 +54,14 @@ export interface ChatMeta {
   closedAt?: string
   /** chat.v3：归档标记（必须已关闭才能归档）。 */
   archived?: boolean
+  /** tasks.v1：区分普通主目录会话与隔离 Worktree Task；缺省视为 session。 */
+  kind?: ChatKind
+  /** tasks.v1：所属主项目根目录绝对路径。 */
+  projectPath?: string
+  /** tasks.v1：隔离 worktree 元数据。 */
+  worktree?: ChatWorktree
+  /** tasks.v1：Task 归档原因。 */
+  archiveReason?: ChatArchiveReason
   resumeId?: string
   configRev: number
   engineVersion?: string
@@ -91,6 +102,7 @@ export interface ChatPathSet {
   blobsDir: string
   blobsIndexPath: string
   planDir: string
+  remoteStatusPath: string
 }
 
 export function chatPaths(root: string, chatId: string): ChatPathSet {
@@ -105,6 +117,7 @@ export function chatPaths(root: string, chatId: string): ChatPathSet {
     blobsDir,
     blobsIndexPath: join(blobsDir, 'index.jsonl'),
     planDir: join(dir, 'plan'),
+    remoteStatusPath: join(dir, 'remote-status.json'),
   }
 }
 

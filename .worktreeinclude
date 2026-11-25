@@ -1,0 +1,4 @@
+# 新建 Task Worktree 时自动从主项目根目录复制的本地环境文件（符号链接会被 Broker 忽略）
+.env
+.env.local
+.env.*.local

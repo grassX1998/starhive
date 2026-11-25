@@ -653,12 +653,17 @@ function projectMessageToV2(message: ChatMessage): ChatMessage {
   return rest
 }
 
-/** 把 ChatSummary 投影成 v2 形状（剥离 archived / runningSubagents / runningBgTasks 等 v3 新增可选字段）。 */
+/** 把 ChatSummary 投影成 v2 形状（剥离 v3、tasks.v1 与 scm.v1 新增可选字段）。 */
 export function projectChatSummaryToV2(summary: ChatSummary): ChatSummary {
   if (
     summary.archived === undefined &&
     summary.runningSubagents === undefined &&
-    summary.runningBgTasks === undefined
+    summary.runningBgTasks === undefined &&
+    summary.kind === undefined &&
+    summary.projectPath === undefined &&
+    summary.worktree === undefined &&
+    summary.archiveReason === undefined &&
+    summary.remoteStatus === undefined
   ) {
     return summary
   }
@@ -666,6 +671,11 @@ export function projectChatSummaryToV2(summary: ChatSummary): ChatSummary {
     archived: _archived,
     runningSubagents: _runningSubagents,
     runningBgTasks: _runningBgTasks,
+    kind: _kind,
+    projectPath: _projectPath,
+    worktree: _worktree,
+    archiveReason: _archiveReason,
+    remoteStatus: _remoteStatus,
     ...rest
   } = summary
   return rest

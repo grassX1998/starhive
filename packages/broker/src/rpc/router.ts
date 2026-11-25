@@ -2,9 +2,15 @@ import {
   downgradeChatEventImages,
   hasChatLazyV1,
   hasEnginesV2,
+  hasScmV1,
+  hasTasksV1,
   isChatV3OnlyOp,
+  isTasksV1DiffBaseBody,
   projectChatEventWithoutLazy,
   projectChatFrameToV2,
+  projectChatSummaryToV2,
+  projectChatSummaryWithoutScm,
+  projectChatSummaryWithoutTasks,
   projectEffectiveAgentConfigWithoutModels,
   projectEffectiveAgentConfigWithoutSystemEngines,
   projectEnginesForNegotiated,
@@ -16,6 +22,8 @@ import {
   type BrokerRequestFrame,
   type BrokerResBody,
   type ChatHistoryResponse,
+  type ChatListResponse,
+  type ChatSubscribeResponse,
   type ErrorCode,
   type ProtocolError,
 } from '@starhive/protocol'
@@ -31,6 +39,8 @@ import type { ExecManager } from '../exec.js'
 import type { FsManager } from '../fs.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
+import type { ScmManager } from '../scm/manager.js'
+import type { TaskMonitor } from '../scm/taskMonitor.js'
 import { isBrokerDomainError } from '../shared/errors.js'
 import type { TerminalManager } from '../terminal.js'
 import { isInternalSessionName, type TmuxManager } from '../tmux.js'
@@ -87,6 +97,8 @@ export interface BrokerDispatchContext {
   git: GitManager
   updater: Updater | null
   chat: ChatManager | null
+  scm?: ScmManager | null
+  taskMonitor?: TaskMonitor | null
   systemEngines: SystemEngineProbe | null
   hasFeature(feature: BrokerFeature): boolean
   requireFeature(feature: BrokerFeature): void
@@ -95,6 +107,13 @@ export interface BrokerDispatchContext {
   resolveCwd(cwd: string): string
   applyConfigUpdate(rev: number, params: BrokerConfigParams): void
   sendEvent<Op extends BrokerEvtOp>(op: Op, body: BrokerEvtBody<Op>): void
+}
+
+function requireScm(ctx: BrokerDispatchContext, op: string): ScmManager {
+  if (!hasScmV1(ctx.negotiated) || ctx.scm === null || ctx.scm === undefined) {
+    throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${op} requires scm.v1 negotiation`)
+  }
+  return ctx.scm
 }
 
 /**
@@ -220,6 +239,12 @@ export async function dispatchBrokerRequest(
     case 'git.status':
       return ctx.git.status(frame.body)
     case 'git.diffBase':
+      if (isTasksV1DiffBaseBody(frame.body) && !hasTasksV1(ctx.negotiated)) {
+        throw new BrokerRequestError(
+          'UNSUPPORTED_BY_DEVICE',
+          `${frame.op} (MERGE_BASE) requires tasks.v1 negotiation`,
+        )
+      }
       return ctx.git.diffBase(frame.body)
     case 'git.stage':
       await ctx.git.stage(frame.body)
@@ -238,6 +263,98 @@ export async function dispatchBrokerRequest(
     case 'git.checkout':
       await ctx.git.checkout(frame.body)
       return {}
+    case 'git.worktreeList':
+      if (!hasTasksV1(ctx.negotiated)) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires tasks.v1 negotiation`)
+      }
+      return ctx.git.worktreeList(frame.body)
+    case 'git.worktreeCreate':
+      if (!hasTasksV1(ctx.negotiated)) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires tasks.v1 negotiation`)
+      }
+      return ctx.git.worktreeCreate(frame.body)
+    case 'git.worktreeRemove':
+      if (!hasTasksV1(ctx.negotiated)) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires tasks.v1 negotiation`)
+      }
+      await ctx.git.worktreeRemove(frame.body)
+      return {}
+    case 'git.branchRename':
+      if (!hasTasksV1(ctx.negotiated)) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires tasks.v1 negotiation`)
+      }
+      return ctx.git.branchRename(frame.body)
+    case 'git.branchDelete':
+      if (!hasTasksV1(ctx.negotiated)) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires tasks.v1 negotiation`)
+      }
+      await ctx.git.branchDelete(frame.body)
+      return {}
+    case 'git.diffBranch':
+      if (!hasTasksV1(ctx.negotiated)) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires tasks.v1 negotiation`)
+      }
+      return ctx.git.diffBranch(frame.body)
+    case 'git.mergeCheck':
+      if (!hasTasksV1(ctx.negotiated)) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires tasks.v1 negotiation`)
+      }
+      return ctx.git.mergeCheck(frame.body)
+    case 'git.remoteInfo':
+      if (!hasScmV1(ctx.negotiated)) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires scm.v1 negotiation`)
+      }
+      return ctx.git.remoteInfo(frame.body)
+    case 'git.fetch':
+      if (!hasScmV1(ctx.negotiated)) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires scm.v1 negotiation`)
+      }
+      await ctx.git.fetch(frame.body)
+      return {}
+    case 'git.push': {
+      if (!hasScmV1(ctx.negotiated)) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires scm.v1 negotiation`)
+      }
+      const pushed = await ctx.git.push(frame.body)
+      ctx.taskMonitor?.triggerForRepo(frame.body.root)
+      return pushed
+    }
+    case 'scm.accountList':
+      return { accounts: await requireScm(ctx, frame.op).accountList() }
+    case 'scm.accountPut':
+      return { account: await requireScm(ctx, frame.op).accountPut(frame.body) }
+    case 'scm.accountDelete':
+      await requireScm(ctx, frame.op).accountDelete(frame.body.accountId)
+      return {}
+    case 'scm.accountTest':
+      return requireScm(ctx, frame.op).accountTest(frame.body.accountId)
+    case 'scm.projectGet':
+      return requireScm(ctx, frame.op).projectGet(frame.body.projectPath)
+    case 'scm.projectPut':
+      return requireScm(ctx, frame.op).projectPut(frame.body.projectPath, frame.body.config)
+    case 'scm.prCreate': {
+      const created = await requireScm(ctx, frame.op).prCreate(frame.body)
+      ctx.taskMonitor?.triggerForChat(frame.body.chatId)
+      return created
+    }
+    case 'task.refreshRemote': {
+      if (!hasScmV1(ctx.negotiated) || ctx.taskMonitor === null || ctx.taskMonitor === undefined) {
+        throw new BrokerRequestError(
+          'UNSUPPORTED_BY_DEVICE',
+          `${frame.op} requires scm.v1 negotiation`,
+        )
+      }
+      return ctx.taskMonitor.refreshTask(frame.body.chatId, { force: true })
+    }
+    case 'task.failedCheckLog': {
+      if (!hasScmV1(ctx.negotiated) || ctx.taskMonitor === null || ctx.taskMonitor === undefined) {
+        throw new BrokerRequestError(
+          'UNSUPPORTED_BY_DEVICE',
+          `${frame.op} requires scm.v1 negotiation`,
+        )
+      }
+      return ctx.taskMonitor.failedCheckLog(frame.body.chatId, frame.body.checkId)
+    }
     case 'engines.ensure': {
       ctx.requireFeature('engines.v1')
       await ctx.requireEngines().ensure(frame.body.engine, frame.body.version, frame.body.lockEntry)
@@ -324,6 +441,32 @@ export async function dispatchBrokerRequest(
           )
         }
         const result = await ctx.chat.dispatch(frame.op, frame.body)
+        if (frame.op === 'chat.list') {
+          let list = result as ChatListResponse
+          if (!ctx.hasFeature('chat.v3')) {
+            return { ...list, chats: list.chats.map(projectChatSummaryToV2) }
+          }
+          if (!hasTasksV1(ctx.negotiated)) {
+            list = { ...list, chats: list.chats.map(projectChatSummaryWithoutTasks) }
+          }
+          if (!hasScmV1(ctx.negotiated)) {
+            list = { ...list, chats: list.chats.map(projectChatSummaryWithoutScm) }
+          }
+          return list
+        }
+        if (frame.op === 'chat.subscribe') {
+          let sub = result as ChatSubscribeResponse
+          if (!ctx.hasFeature('chat.v3')) {
+            return { ...sub, summary: projectChatSummaryToV2(sub.summary) }
+          }
+          if (!hasTasksV1(ctx.negotiated)) {
+            sub = { ...sub, summary: projectChatSummaryWithoutTasks(sub.summary) }
+          }
+          if (!hasScmV1(ctx.negotiated)) {
+            sub = { ...sub, summary: projectChatSummaryWithoutScm(sub.summary) }
+          }
+          return sub
+        }
         if (
           frame.op === 'chat.history' &&
           (!hasChatLazyV1(ctx.negotiated) || !ctx.hasFeature('chat.images.v1'))
@@ -341,6 +484,15 @@ export async function dispatchBrokerRequest(
           }
         }
         return result
+      }
+      if (frame.op.startsWith('task.')) {
+        if (!ctx.chatCapable || ctx.chat === null || !hasTasksV1(ctx.negotiated)) {
+          throw new BrokerRequestError(
+            'UNSUPPORTED_BY_DEVICE',
+            `${frame.op} requires tasks.v1 negotiation`,
+          )
+        }
+        return ctx.chat.dispatch(frame.op, frame.body)
       }
       throw new BrokerRequestError('BAD_REQUEST', `unsupported broker op: ${frame.op}`)
   }

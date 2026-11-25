@@ -1,0 +1,237 @@
+import { execFile } from 'node:child_process'
+import { lstat, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { silentLogger } from '../log.js'
+import { parseDiffBranchCommits, parseDiffBranchFiles, parseWorktrees } from './parser.js'
+import { createGitManager, type GitManager } from './runner.js'
+
+const dirs: string[] = []
+
+async function newDir(prefix = 'starhive-wt-test-'): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  dirs.push(dir)
+  return dir
+}
+
+function git(cwd: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile('git', args, { cwd, encoding: 'utf8' }, (error, stdout, stderr) => {
+      if (error !== null) reject(new Error(`${error.message}\n${stderr}`))
+      else resolve(stdout)
+    })
+  })
+}
+
+async function createRepo(): Promise<string> {
+  const dir = await newDir()
+  await git(dir, ['init', '-q', '-b', 'main'])
+  await git(dir, ['config', 'user.email', 'test@example.com'])
+  await git(dir, ['config', 'user.name', 'Test User'])
+  await writeFile(join(dir, 'README.md'), 'root\n')
+  await git(dir, ['add', '--', 'README.md'])
+  await git(dir, ['commit', '-q', '-m', 'init main'])
+  return dir
+}
+
+afterEach(async () => {
+  for (const dir of dirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+describe('git worktree parser helpers', () => {
+  it('parses worktree porcelain -z list', () => {
+    const output = [
+      'worktree /repo',
+      'HEAD 11111111',
+      'branch refs/heads/main',
+      '',
+      'worktree /wt/feat-a',
+      'HEAD 22222222',
+      'branch refs/heads/feat/a',
+      'locked reason',
+      '',
+      'worktree /wt/detached',
+      'HEAD 33333333',
+      'detached',
+      'prunable gitdir file points to non-existent location',
+      '',
+      '',
+    ].join('\0')
+    expect(parseWorktrees(output)).toEqual([
+      { path: '/repo', headSha: '11111111', branch: 'main', isMain: true, locked: false, prunable: false },
+      { path: '/wt/feat-a', headSha: '22222222', branch: 'feat/a', isMain: false, locked: true, prunable: false },
+      { path: '/wt/detached', headSha: '33333333', branch: null, isMain: false, locked: false, prunable: true },
+    ])
+  })
+
+  it('parses diffBranch commits and files including renames', () => {
+    const commits = parseDiffBranchCommits(
+      'aaaa\x00feat: add\x002026-11-25T10:00:00+08:00\x1e',
+    )
+    expect(commits).toEqual([
+      { sha: 'aaaa', subject: 'feat: add', at: '2026-11-25T02:00:00.000Z' },
+    ])
+    const nameStatus = ['A', 'added.ts', 'R100', 'old.ts', 'new.ts', ''].join('\0')
+    const numstat = ['12\t0\tadded.ts', '3\t1\t', 'old.ts', 'new.ts', ''].join('\0')
+    expect(parseDiffBranchFiles(nameStatus, numstat)).toEqual([
+      { path: 'added.ts', status: 'added', additions: 12, deletions: 0 },
+      { path: 'new.ts', origPath: 'old.ts', status: 'renamed', additions: 3, deletions: 1 },
+    ])
+  })
+})
+
+describe('GitManager worktree lifecycle & guards', () => {
+  it('creates isolated worktree, copies safe .worktreeinclude files, skips symlinks, and cleans up', async () => {
+    const repo = await createRepo()
+    const wtRoot = await newDir('starhive-wt-store-')
+    const outsideDir = await newDir('starhive-outside-')
+    await writeFile(join(outsideDir, 'secret.txt'), 'secret\n')
+
+    await writeFile(join(repo, '.gitignore'), '.env*\nconfig/*.json\n')
+    await writeFile(join(repo, '.worktreeinclude'), '# comment\n.env.local\nconfig/*.json\n')
+    await git(repo, ['add', '--', '.gitignore', '.worktreeinclude'])
+    await git(repo, ['commit', '-q', '-m', 'add gitignore'])
+    await writeFile(join(repo, '.env.local'), 'PORT=3000\n')
+    await mkdir(join(repo, 'config'), { recursive: true })
+    await writeFile(join(repo, 'config', 'dev.json'), '{"ok":true}\n')
+    await symlink(join(outsideDir, 'secret.txt'), join(repo, '.env.escape'))
+    await symlink(join(outsideDir, 'secret.txt'), join(repo, 'config', 'escape.json'))
+
+    const stages: Array<{ id: string; status: string }> = []
+    const gitMgr: GitManager = createGitManager({
+      home: repo,
+      worktreesDir: wtRoot,
+      logger: silentLogger,
+    })
+
+    const created = await gitMgr.worktreeCreate(
+      { root: repo, baseRef: 'main', branch: 'feat/wt-one', copyPatterns: ['.env.escape'] },
+      {
+        onStage(id, status) {
+          stages.push({ id, status })
+        },
+      },
+    )
+
+    expect(created.branch).toBe('feat/wt-one')
+    expect(created.baseBranch).toBe('main')
+    expect(created.path.startsWith(wtRoot)).toBe(true)
+    expect(created.copiedFiles).toEqual(['.env.local', 'config/dev.json'])
+    expect(await readFile(join(created.path, '.env.local'), 'utf8')).toBe('PORT=3000\n')
+    expect(await readFile(join(created.path, 'config', 'dev.json'), 'utf8')).toBe('{"ok":true}\n')
+    await expect(lstat(join(created.path, '.env.escape'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(lstat(join(created.path, 'config', 'escape.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+    expect(stages.some(s => s.id === 'fetch' && s.status === 'skipped')).toBe(true)
+    expect(stages.some(s => s.id === 'checkout' && s.status === 'done')).toBe(true)
+    expect(stages.some(s => s.id === 'files' && s.status === 'done')).toBe(true)
+
+    const listed = await gitMgr.worktreeList({ root: repo })
+    expect(listed.worktrees).toHaveLength(2)
+    expect(listed.worktrees.find(wt => wt.branch === 'feat/wt-one')).toMatchObject({
+      isMain: false,
+      locked: false,
+    })
+
+    // Rename & merge check & diffBranch & MERGE_BASE diffBase
+    await writeFile(join(created.path, 'README.md'), 'from wt\n')
+    await gitMgr.stage({ root: created.path, paths: ['README.md'] })
+    await gitMgr.commit({ root: created.path, message: 'feat: wt commit' })
+
+    const diffBranch = await gitMgr.diffBranch({ root: created.path, baseRef: 'main' })
+    expect(diffBranch.aheadCommits).toHaveLength(1)
+    expect(diffBranch.aheadCommits[0]?.subject).toBe('feat: wt commit')
+    expect(diffBranch.files).toEqual([
+      { path: 'README.md', status: 'modified', additions: 1, deletions: 1 },
+    ])
+
+    const mergeBaseChunk = await gitMgr.diffBase({
+      root: created.path,
+      path: 'README.md',
+      ref: 'MERGE_BASE',
+      baseRef: 'main',
+    })
+    expect(Buffer.from(mergeBaseChunk.data, 'base64').toString('utf8')).toBe('root\n')
+
+    const beforeMerge = await gitMgr.mergeCheck({
+      root: created.path,
+      branch: 'feat/wt-one',
+      baseRef: 'main',
+    })
+    expect(beforeMerge.isAncestor).toBe(false)
+    expect(beforeMerge.dirtyFiles).toBe(0)
+
+    const renamed = await gitMgr.branchRename({
+      root: created.path,
+      oldBranch: 'feat/wt-one',
+      newBranch: 'feat/wt-renamed',
+    })
+    expect(renamed.branch).toBe('feat/wt-renamed')
+
+    await git(repo, ['merge', '--ff-only', 'feat/wt-renamed'])
+    const afterMerge = await gitMgr.mergeCheck({
+      root: created.path,
+      branch: 'feat/wt-renamed',
+      baseRef: 'main',
+    })
+    expect(afterMerge.isAncestor).toBe(true)
+
+    await gitMgr.worktreeRemove({ root: repo, path: created.path, force: true })
+    await gitMgr.branchDelete({ root: repo, branch: 'feat/wt-renamed' })
+    expect((await gitMgr.worktreeList({ root: repo })).worktrees).toHaveLength(1)
+  })
+
+  it('fetches from local bare remote and branches off remote SHA without tracking origin/main', async () => {
+    const remoteRepo = await newDir('starhive-remote-')
+    await git(remoteRepo, ['init', '--bare', '-q', '-b', 'main'])
+    const localRepo = await createRepo()
+    await git(localRepo, ['remote', 'add', 'origin', remoteRepo])
+    await git(localRepo, ['push', '-u', 'origin', 'main'])
+
+    // Push a newer commit from a second clone
+    const otherClone = await newDir('starhive-other-')
+    await git(otherClone, ['clone', '-q', remoteRepo, '.'])
+    await git(otherClone, ['config', 'user.email', 'other@example.com'])
+    await git(otherClone, ['config', 'user.name', 'Other'])
+    await writeFile(join(otherClone, 'upstream.txt'), 'new remote\n')
+    await git(otherClone, ['add', '--', 'upstream.txt'])
+    await git(otherClone, ['commit', '-q', '-m', 'upstream commit'])
+    await git(otherClone, ['push', 'origin', 'main'])
+
+    const wtRoot = await newDir('starhive-wt-fetch-')
+    const gitMgr = createGitManager({ home: localRepo, worktreesDir: wtRoot, logger: silentLogger })
+    const created = await gitMgr.worktreeCreate({
+      root: localRepo,
+      baseRef: 'main',
+      branch: 'feat/from-remote',
+      fetchRemote: true,
+    })
+
+    expect(await readFile(join(created.path, 'upstream.txt'), 'utf8')).toBe('new remote\n')
+    const upstreamCheck = await git(created.path, ['branch', '--list', '--format=%(upstream:short)', 'feat/from-remote'])
+    expect(upstreamCheck.trim()).toBe('')
+  })
+
+  it('blocks git.checkout when beforeCheckout guard throws CONFLICT', async () => {
+    const repo = await createRepo()
+    await git(repo, ['branch', 'other'])
+    const gitMgr = createGitManager({
+      home: repo,
+      logger: silentLogger,
+      beforeCheckout: () => {
+        const err = new Error('busy') as Error & { code: string }
+        err.code = 'CONFLICT'
+        throw err
+      },
+    })
+    await expect(gitMgr.checkout({ root: repo, branch: 'other' })).rejects.toMatchObject({
+      code: 'CONFLICT',
+    })
+  })
+})
