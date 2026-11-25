@@ -29,7 +29,8 @@
 - 新设备接入：Web「添加设备」复制入网命令到目标机运行，提示时粘贴接入码（需要 sudo、curl、tmux；一次性、1 小时有效）。只给浏览器机器入网就勾选「只加入网络」。
 - macOS 接入（Apple Silicon / Intel）：支持「只加入网络」与完整设备接入（需 `brew install tmux`，版本 ≥ 3.2）。设备服务由系统级 LaunchDaemon 托管（`/Library/LaunchDaemons/com.starhive.{tmux,broker}.plist`，`UserName` 为安装用户，日志在 `~/Library/Logs/starhive/`，修复安装只重载 broker 不动 tmux）。macOS 没有官方 tailscaled 静态包，`node scripts/install-net.mjs macos` 用固定版本 Go（装在 `~/.local/share/starhive-net/toolchain`）交叉编译放进 bootstrap 目录并重写 join.sh；升级 `TAILSCALE_VERSION` 后要重跑。Mac 上不能同时装 Tailscale App / Homebrew 版；CA 进系统钥匙串会弹窗，必须在 Mac 本机终端运行。
 - 改了 net-front 代码（`controlFront.ts`）后，除升级 hub 外还要 `systemctl --user restart starhive-net-front`（它不随 hub 重启）。
-- 日常升级：`node scripts/build-release.mjs --out <dir> --only broker`（默认产出 linux-x64 / darwin-arm64 / darwin-x64 三平台，可用 `--platform` 限定；构建 darwin 包需能访问 npm 与 nodejs.org，缓存于 `~/.cache/starhive-release/`）→ Web 设置「版本与更新」上传 → 点「↑」一键更新。会话不断，坏版本会自动回滚。
+- 日常升级：`node scripts/build-release.mjs --out <dir> --only broker`（默认产出 linux-x64 / darwin-arm64 / darwin-x64 三平台，并内嵌 `web/` 静态产物；可用 `--platform` 限定；构建 darwin 包需能访问 npm 与 nodejs.org，缓存于 `~/.cache/starhive-release/`）→ Web 设置「版本与更新」上传 → 点「↑」一键更新。会话不断，坏版本会自动回滚。
+- 分布式 Mesh 与节点本地 Web（`mesh.v1`）：每个节点默认开启 `:8445` mTLS PeerServer 直连（首次升级需重跑 `install-net.mjs` 更新 Headscale ACL 放行 `:8445`）。在设备本机（如 `ivo-wsl`）可通过 `node ~/.local/share/starhive-broker2/current/main.mjs web enable [--bind loopback|tailnet] [--port 8443]` / `web disable` / `web status` / `web open`（签发 60s 一次性免密链接）热启停本地 Web，或在 Web 设备信息弹窗一键开关，不中断任何 tmux 会话。
 - 重启 broker unit 不影响会话（会话属于 `starhive-tmux.service`）；停止 `starhive-tmux.service` 会结束该设备的全部会话。
 - 健康检查：`systemctl --user is-active starhive-hub starhive-headscale starhive-net-front 'starhive-net-tunnel@*'`；`ss -ltn | grep -E '8443|18443|18080'`；`tailscale status`、`tailscale netcheck`。
 - 回退设备到 ZT：备份并改写设备 `state/credentials.json` 的 `gatewayUrl` 为 `https://10.156.217.13:8443`（新版 broker 用 `current/main.mjs set-gateway <url>`），然后只重启 `starhive-broker.service`。
@@ -44,7 +45,7 @@
 
 ## 仓库约定
 
-- 包：`protocol`（纯 schema）/ `launcher`（常驻启动器）/ `release`（制品打包与签名）/ `gateway` / `broker` / `web`。包边界由 eslint 强制。
+- 包：`protocol`（纯 schema）/ `launcher`（常驻启动器）/ `release`（制品打包与签名）/ `web-server`（可复用本地 Mesh Web BFF）/ `gateway` / `broker` / `web`。包边界由 eslint 强制。
 - 长期状态只放 `<root>/state/`，永远不放进 `releases/<ver>/` 版本目录。
 - 布局级 UI 改动走 page-design-flow（designer 出 demo → 用户批准 → 实现 → Playwright 真机截图验收）。
 - 提交前验证：`pnpm typecheck && pnpm test && pnpm lint`。

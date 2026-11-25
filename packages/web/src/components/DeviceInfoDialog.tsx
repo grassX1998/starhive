@@ -1,5 +1,5 @@
 import type { ConfigResponse, DeviceSummary, UpdateRecord } from '@starhive/protocol'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
 import {
   deviceStatusText,
@@ -27,6 +27,7 @@ export interface DeviceInfoDialogProps {
   onNewSession: () => void
   onRunCommand: () => void
   onRemove: () => void
+  onToggleWeb?: (enabled: boolean) => Promise<void>
 }
 
 function percent(used: number, total: number): number {
@@ -60,6 +61,7 @@ function Meter({
 
 export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
   const { device, connection, config, updates, ackedUpdates, now } = props
+  const [togglingWeb, setTogglingWeb] = useState(false)
   const online = device.status === 'online' && connection === 'open'
   const update = updates.find(item => item.target === device.deviceId)
   const acked = update !== undefined && ackedUpdates.includes(update.updateId)
@@ -214,6 +216,51 @@ export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
                   {device.tailnet.name !== undefined && device.tailnet.name !== ''
                     ? ` (${device.tailnet.name})`
                     : ''}
+                </dd>
+              </>
+            ) : null}
+            {device.linkMode !== undefined ? (
+              <>
+                <dt>连接方式</dt>
+                <dd>
+                  {device.linkMode === 'local'
+                    ? '本机零拷贝直连'
+                    : device.linkMode === 'direct'
+                      ? 'P2P mTLS 直连'
+                      : '中继转发'}
+                </dd>
+              </>
+            ) : null}
+            {device.webEnabled !== undefined ? (
+              <>
+                <dt>本地 Web</dt>
+                <dd style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span>
+                    {device.webEnabled
+                      ? `已开启（${device.webBind === 'tailnet' ? '内网' : '仅本机'} :${device.webPort ?? 8443}）`
+                      : '未开启'}
+                  </span>
+                  {props.onToggleWeb !== undefined ? (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={!online || togglingWeb}
+                      onClick={() => {
+                        const next = !device.webEnabled
+                        if (
+                          !next &&
+                          device.linkMode === 'local' &&
+                          !window.confirm('关闭当前正在访问的本机 Web 服务后，本页面将断开连接，确定继续吗？')
+                        ) {
+                          return
+                        }
+                        setTogglingWeb(true)
+                        void props.onToggleWeb?.(next).finally(() => setTogglingWeb(false))
+                      }}
+                    >
+                      {togglingWeb ? '切换中…' : device.webEnabled ? '关闭' : '开启'}
+                    </button>
+                  ) : null}
                 </dd>
               </>
             ) : null}

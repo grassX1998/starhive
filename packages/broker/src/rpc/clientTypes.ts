@@ -132,6 +132,32 @@ export interface BrokerClientOptions {
   chatSupported?: boolean
   /** 测试/嵌入式：注入引擎安装器（默认按 root 创建）。 */
   engines?: EngineManager
+  /** mesh.v1 分布式节点选项（Peer Server、证书管理器、本地 Web 服务、本地控制套接字）。 */
+  mesh?: {
+    /** 是否启用 mTLS Peer 直连服务端（生产 run 默认 true，嵌入式测试按需开启）。 */
+    peerEnabled?: boolean
+    /** Peer 监听端口（默认 8445，测试可传 0 自动分配）。 */
+    peerPort?: number
+    /** Peer 监听地址（默认 ['127.0.0.1']，探测到 tailnetIp 时自动追加）。 */
+    peerHosts?: readonly string[]
+    /** 是否启用本地可开关 Web 服务管理器（生产 run 默认 true）。 */
+    webSupported?: boolean
+    /** 本地 Web 初始配置覆盖（未传则读取 state/node-config.json，默认关闭）。 */
+    webEnabled?: boolean
+    webBind?: import('@starhive/protocol').WebBindMode
+    webPort?: number
+    /** 本地 Web 静态资源目录（默认 `<root>/current/web`）。 */
+    webDir?: string
+    /** 测试用：覆盖目标 Peer 的连接地址解析。 */
+    resolvePeerEndpoint?: (
+      entry: import('@starhive/protocol').PeerDirectoryEntry,
+    ) => { host: string; port: number } | null
+    /** 是否监听 `<root>/state/control.sock` 本地 CLI 控制套接字。 */
+    controlSocket?: boolean
+    directoryPollMs?: number
+    certCheckMs?: number
+    fetchImpl?: typeof fetch
+  }
   random?: () => number
 }
 

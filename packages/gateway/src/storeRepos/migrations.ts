@@ -149,6 +149,27 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_usage_ledger_device_ts ON usage_ledger (device_id, ts);
     `,
   },
+  {
+    // mesh.v1：设备直连端点、本地 Web 配置、mTLS 证书记录与吊销列表。
+    version: 11,
+    sql: `
+      ALTER TABLE devices ADD COLUMN tailnet_ip TEXT;
+      ALTER TABLE devices ADD COLUMN tailnet_name TEXT;
+      ALTER TABLE devices ADD COLUMN peer_port INTEGER;
+      ALTER TABLE devices ADD COLUMN web_enabled INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE devices ADD COLUMN web_bind TEXT;
+      ALTER TABLE devices ADD COLUMN web_port INTEGER;
+      ALTER TABLE devices ADD COLUMN cert_serial TEXT;
+      ALTER TABLE devices ADD COLUMN cert_expires_at TEXT;
+
+      CREATE TABLE revoked_devices (
+        device_id TEXT PRIMARY KEY,
+        revoked_at TEXT NOT NULL,
+        reason TEXT
+      );
+      CREATE INDEX idx_revoked_devices_at ON revoked_devices (revoked_at);
+    `,
+  },
 ] as const
 
 export function runStoreMigrations(db: DatabaseSync): void {

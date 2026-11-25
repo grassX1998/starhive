@@ -307,6 +307,16 @@ export const tailnetInfoSchema = z
 
 export type TailnetInfo = z.infer<typeof tailnetInfoSchema>
 
+/** 设备本地 Web 监听范围：仅本机 loopback 或同时监听 Tailnet IP（mesh.v1）。 */
+export const WEB_BIND_MODES = ['loopback', 'tailnet'] as const
+export const webBindModeSchema = z.enum(WEB_BIND_MODES)
+export type WebBindMode = z.infer<typeof webBindModeSchema>
+
+/** Web BFF 视角下与目标设备的连接方式（mesh.v1）。 */
+export const PEER_LINK_MODES = ['local', 'direct', 'relay'] as const
+export const peerLinkModeSchema = z.enum(PEER_LINK_MODES)
+export type PeerLinkMode = z.infer<typeof peerLinkModeSchema>
+
 /** 设备列表项（GET /api/devices 与 /ws/ui 推送共用）。 */
 export const deviceSummarySchema = z
   .object({
@@ -330,6 +340,16 @@ export const deviceSummarySchema = z
     tailnet: tailnetInfoSchema.optional(),
     /** broker 上报的三引擎安装状态；旧 broker 省略。 */
     engines: engineStatusMapSchema.optional(),
+    /** mesh.v1：Peer 直连端口（0 或省略表示未启用）。 */
+    peerPort: z.number().int().min(0).max(65535).optional(),
+    /** mesh.v1：本地 Web 服务是否开启。 */
+    webEnabled: z.boolean().optional(),
+    /** mesh.v1：本地 Web 监听模式。 */
+    webBind: webBindModeSchema.optional(),
+    /** mesh.v1：本地 Web 端口。 */
+    webPort: z.number().int().min(1).max(65535).optional(),
+    /** mesh.v1：当前入口节点到达该设备的连接方式。 */
+    linkMode: peerLinkModeSchema.optional(),
   })
   .strict()
 

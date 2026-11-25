@@ -45,6 +45,7 @@ export const BROKER_FEATURES = [
   'usage.v1',
   'tasks.v1',
   'scm.v1',
+  'mesh.v1',
 ] as const
 
 export type BrokerFeature = (typeof BROKER_FEATURES)[number]
@@ -83,6 +84,12 @@ export function hasAgentConfigV3(features: Iterable<string>): boolean {
 export function hasUsageV1(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return set.has('usage.v1')
+}
+
+/** 是否协商 mesh.v1（分布式 P2P 直连、本地项目与可开关本地 Web）。 */
+export function hasMeshV1(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return set.has('mesh.v1')
 }
 
 /** 已知 feature 名。 */

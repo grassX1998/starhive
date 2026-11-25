@@ -287,6 +287,13 @@ function handleBrokerHello(
       // 旧 broker 不带 caps：显式清空，避免展示过期的能力声明。
       caps: body.caps ?? null,
       engines: conn.engines ?? null,
+      ...(body.tailnet !== undefined && body.tailnet !== null
+        ? { tailnetIp: body.tailnet.ip, tailnetName: body.tailnet.name }
+        : {}),
+      ...(body.peerPort !== undefined ? { peerPort: body.peerPort } : {}),
+      ...(body.webEnabled !== undefined ? { webEnabled: body.webEnabled } : {}),
+      ...(body.webBind !== undefined ? { webBind: body.webBind } : {}),
+      ...(body.webPort !== undefined ? { webPort: body.webPort } : {}),
     })
   }
 
