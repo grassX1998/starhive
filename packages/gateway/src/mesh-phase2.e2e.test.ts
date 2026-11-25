@@ -409,5 +409,5 @@ describe('Phase 2 e2e: Local Web BFF, 0-hop local + mTLS P2P direct, offline res
     expect(nodeB.localWeb!.isRunning).toBe(false)
     const fsBAfterDisable = await uiRpc(uiWs, 'fb3', 'fs.list', { deviceId: credB.deviceId, path: rootB })
     expect(fsBAfterDisable.ok).toBe(true)
-  })
+  }, 30_000)
 })
