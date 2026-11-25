@@ -136,6 +136,84 @@ describe('Phase 3 Web: TaskContextBar、Checks 面板、合并门禁与侧栏徽
     await waitFor(() => expect(scm.taskRefreshRemote).toHaveBeenCalledWith('d-1', 't-ci-1'))
   })
 
+  it('TaskContextBar 在父组件重渲染或 lastSeq 更新期间不重置合并状态、不重复闪烁', async () => {
+    let resolveSecondCheck:
+      | ((res: { isAncestor: boolean; dirtyFiles: number; unpushedCommits: number; headSha: string }) => void)
+      | undefined
+    const gitMergeCheck = vi
+      .fn()
+      .mockResolvedValueOnce({
+        isAncestor: true,
+        dirtyFiles: 0,
+        unpushedCommits: 0,
+        headSha: 'abc',
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveSecondCheck = resolve
+          }),
+      )
+    const connection = { gitMergeCheck } as unknown as UiConnection
+
+    const { rerender } = render(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="d-1"
+        chat={makeTask()}
+        onRequestArchive={vi.fn()}
+        onRemoteUpdated={() => undefined}
+      />,
+    )
+
+    expect(await screen.findByRole('button', { name: '已合并 · 归档并回收' })).toBeInTheDocument()
+    expect(gitMergeCheck).toHaveBeenCalledTimes(1)
+
+    // 父组件重渲染传入新的回调引用和新的 worktree 对象引用，不应重复触发 gitMergeCheck
+    rerender(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="d-1"
+        chat={makeTask()}
+        onRequestArchive={vi.fn()}
+        onRemoteUpdated={() => undefined}
+      />,
+    )
+    expect(gitMergeCheck).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: '已合并 · 归档并回收' })).toBeInTheDocument()
+
+    // 同一 Task 的 lastSeq 推进：后台重查期间保留旧的已合并按钮状态，不闪回「归档 Task」也不禁用刷新按钮
+    const nextChat = { ...makeTask(), lastSeq: 3 }
+    rerender(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="d-1"
+        chat={nextChat}
+        onRequestArchive={vi.fn()}
+        onRemoteUpdated={() => undefined}
+      />,
+    )
+    await waitFor(() => expect(gitMergeCheck).toHaveBeenCalledTimes(2))
+    expect(screen.getByRole('button', { name: '已合并 · 归档并回收' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重新检查合并状态' })).toBeEnabled()
+
+    // 新结果返回工作区变脏后平滑切换为「归档 Task」
+    resolveSecondCheck?.({
+      isAncestor: false,
+      dirtyFiles: 2,
+      unpushedCommits: 0,
+      headSha: 'abc',
+    })
+    expect(await screen.findByRole('button', { name: '归档 Task' })).toBeInTheDocument()
+    expect(screen.getByText('2 个未提交改动')).toBeInTheDocument()
+  })
+
   it('TaskArchiveDialog 在 PR Squash Merge 已合并时无需强制确认，可直接安全回收', async () => {
     const mergedStatus = makeRemoteStatus({
       pr: {

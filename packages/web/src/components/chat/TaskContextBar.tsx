@@ -1,5 +1,5 @@
 import type { ChatSummary, TaskRemoteStatus } from '@starhive/protocol'
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import type { GitMergeCheckResult, UiConnection } from '../../conn/UiConnection'
 import { TASK_CI_UI, TASK_UI } from '../../copy'
@@ -53,15 +53,30 @@ export function TaskContextBar({
   onNotice,
 }: TaskContextBarProps): ReactNode {
   const worktree = chat.worktree
+  const worktreePath = worktree?.path
+  const worktreeBranch = worktree?.branch
+  const worktreeBaseBranch = worktree?.baseBranch
+  const worktreeCleanedAt = worktree?.cleanedAt
+
   const [mergeCheck, setMergeCheck] = useState<GitMergeCheckResult | null>(null)
   const [remoteOverride, setRemoteOverride] = useState<TaskRemoteStatus | undefined>(undefined)
   const [checking, setChecking] = useState(false)
   const [checksOpen, setChecksOpen] = useState(false)
 
+  const onRemoteUpdatedRef = useRef(onRemoteUpdated)
+  onRemoteUpdatedRef.current = onRemoteUpdated
+  const checkSeqRef = useRef(0)
+
   useEffect(() => {
     setRemoteOverride(undefined)
     setChecksOpen(false)
+    setChecking(false)
   }, [chat.chatId])
+
+  useEffect(() => {
+    checkSeqRef.current += 1
+    setMergeCheck(null)
+  }, [chat.chatId, worktreePath, worktreeBranch, worktreeBaseBranch, worktreeCleanedAt])
 
   const remoteStatus =
     chat.remoteStatus !== undefined && remoteOverride !== undefined
@@ -76,38 +91,62 @@ export function TaskContextBar({
         connection === null ||
         !connectionOpen ||
         !deviceOnline ||
-        worktree === undefined ||
-        worktree.cleanedAt !== undefined
+        worktreePath === undefined ||
+        worktreeBranch === undefined ||
+        worktreeBaseBranch === undefined ||
+        worktreeCleanedAt !== undefined
       ) {
         return
       }
-      setChecking(true)
+      const seq = ++checkSeqRef.current
+      if (withRemoteRefresh) setChecking(true)
       try {
         const tasks: Array<Promise<unknown>> = [
           connection
-            .gitMergeCheck(deviceId, worktree.path, worktree.branch, worktree.baseBranch)
-            .then(next => setMergeCheck(next)),
+            .gitMergeCheck(deviceId, worktreePath, worktreeBranch, worktreeBaseBranch)
+            .then(next => {
+              if (checkSeqRef.current !== seq) return
+              setMergeCheck(prev =>
+                prev !== null &&
+                prev.isAncestor === next.isAncestor &&
+                prev.dirtyFiles === next.dirtyFiles &&
+                prev.unpushedCommits === next.unpushedCommits &&
+                prev.headSha === next.headSha
+                  ? prev
+                  : next,
+              )
+            }),
         ]
         if (withRemoteRefresh && connection.scm !== undefined) {
           tasks.push(
             connection.scm.taskRefreshRemote(deviceId, chat.chatId).then(res => {
+              if (checkSeqRef.current !== seq) return
               setRemoteOverride(res.remoteStatus)
-              onRemoteUpdated?.(res.remoteStatus)
+              onRemoteUpdatedRef.current?.(res.remoteStatus)
             }),
           )
         }
         await Promise.allSettled(tasks)
       } finally {
-        setChecking(false)
+        if (withRemoteRefresh && checkSeqRef.current === seq) setChecking(false)
       }
     },
-    [chat.chatId, connection, connectionOpen, deviceId, deviceOnline, onRemoteUpdated, worktree],
+    [
+      chat.chatId,
+      connection,
+      connectionOpen,
+      deviceId,
+      deviceOnline,
+      worktreeBaseBranch,
+      worktreeBranch,
+      worktreeCleanedAt,
+      worktreePath,
+    ],
   )
 
   useEffect(() => {
-    setMergeCheck(null)
     void check(false)
-  }, [check, chat.lastSeq, chat.chatId])
+  }, [check, chat.lastSeq])
 
   if (worktree === undefined) return null
 

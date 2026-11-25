@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ConnectionError, type ConnectionEvent, type UiConnection } from '../../conn/UiConnection'
+import { CHAT_UI } from '../../copy'
 import { projectKey } from '../../state/projects'
 import { makeDevice } from '../../test/fixtures'
 import { Sidebar } from '../Sidebar'
@@ -164,6 +165,204 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
       expect.objectContaining({ input: { kind: 'prompt', text: '整理目录结构' } }),
     )
     expect(onCreated).toHaveBeenCalledWith('c-plain', 'claude')
+  })
+
+  function makeClipboard(files: File[], text = ''): Partial<DataTransfer> {
+    return {
+      getData: (type: string) => (type === 'text/plain' ? text : ''),
+      items: files.map(file => ({
+        kind: 'file',
+        type: file.type,
+        getAsFile: () => file,
+      })) as unknown as DataTransferItemList,
+      files: files as unknown as FileList,
+    }
+  }
+
+  it('Task 草稿支持粘贴图片上传、上传中禁用发送、纯图片发送与移除图片', async () => {
+    let resolveWrite: (() => void) | undefined
+    const connection = {
+      subscribe: () => () => undefined,
+      gitBranches: vi.fn(async () => ({
+        current: 'main',
+        branches: [{ name: 'main', current: true }],
+      })),
+      makeDirectory: vi.fn(async () => undefined),
+      writeFileBytes: vi.fn(
+        () =>
+          new Promise<void>(resolve => {
+            resolveWrite = resolve
+          }),
+      ),
+      createTask: vi.fn(async () => ({
+        chatId: 't-img',
+        worktree: { path: '/wt/feat', branch: 'feat/img', baseBranch: 'main' },
+      })),
+    } as unknown as UiConnection
+
+    const onCreated = vi.fn()
+    render(
+      <TaskDraftView
+        connection={connection}
+        connectionOpen
+        deviceId="d-1"
+        projectPath="/home/alpha/starhive"
+        device={makeDevice({
+          deviceId: 'd-1',
+          home: '/home/alpha',
+          caps: ['fs', 'git', 'chat'],
+          tools: { claude: true, codex: false },
+        })}
+        onDismiss={vi.fn()}
+        onCreated={onCreated}
+        onNotice={vi.fn()}
+      />,
+    )
+
+    await screen.findByRole('combobox')
+    const textarea = screen.getByPlaceholderText(/描述这项任务的目标/)
+    const sendBtn = screen.getByRole('button', { name: '发送并创建 Task' })
+    expect(sendBtn).toBeDisabled()
+
+    const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])], 'ui.png', {
+      type: 'image/png',
+    })
+
+    // 剪贴板包含纯文本时不拦截默认粘贴
+    const textPaste = fireEvent.paste(textarea, { clipboardData: makeClipboard([png], '纯文本') })
+    expect(textPaste).toBe(true)
+    expect(connection.makeDirectory).not.toHaveBeenCalled()
+
+    // 粘贴纯图片：拦截默认事件并上传
+    const imagePaste = fireEvent.paste(textarea, { clipboardData: makeClipboard([png]) })
+    expect(imagePaste).toBe(false)
+    expect(screen.getByRole('status', { name: CHAT_UI.imageUploading })).toBeInTheDocument()
+    expect(sendBtn).toBeDisabled()
+
+    await waitFor(() => expect(connection.writeFileBytes).toHaveBeenCalledTimes(1))
+    const uploadedPath = (connection.writeFileBytes as ReturnType<typeof vi.fn>).mock
+      .calls[0]![1] as string
+    expect(uploadedPath).toMatch(/^\/home\/alpha\/\.cache\/starhive\/chat-images\/draft-.*\.png$/)
+
+    // 上传完成后，即使没有输入文字也允许发送
+    act(() => {
+      resolveWrite?.()
+    })
+    await waitFor(() => expect(sendBtn).toBeEnabled())
+
+    // 先再贴一张并移除它，验证移除逻辑
+    const png2 = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'drop.png', {
+      type: 'image/png',
+    })
+    let resolveWrite2: (() => void) | undefined
+    ;(connection.writeFileBytes as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveWrite2 = resolve
+        }),
+    )
+    fireEvent.paste(textarea, { clipboardData: makeClipboard([png2]) })
+    const removeButtons = screen.getAllByRole('button', { name: CHAT_UI.removeImage })
+    expect(removeButtons).toHaveLength(2)
+    fireEvent.click(removeButtons[1]!)
+    act(() => {
+      resolveWrite2?.()
+    })
+    await waitFor(() =>
+      expect(screen.getAllByRole('button', { name: CHAT_UI.removeImage })).toHaveLength(1),
+    )
+
+    fireEvent.click(sendBtn)
+    await waitFor(() => expect(connection.createTask).toHaveBeenCalledTimes(1))
+    expect(connection.createTask).toHaveBeenCalledWith(
+      'd-1',
+      expect.objectContaining({
+        initialInput: expect.objectContaining({
+          text: '',
+          attachments: [{ kind: 'image', path: uploadedPath, mimeType: 'image/png' }],
+        }),
+      }),
+    )
+    expect(onCreated).toHaveBeenCalledWith('t-img', 'claude')
+  })
+
+  it('Session 模式粘贴图片携带 attachments 发送，且设备不支持图片时不误退回 Session 模式', async () => {
+    const connection = {
+      subscribe: () => () => undefined,
+      gitBranches: vi.fn(async () => ({
+        current: 'main',
+        branches: [{ name: 'main', current: true }],
+      })),
+      makeDirectory: vi.fn(async () => undefined),
+      writeFileBytes: vi.fn(async () => undefined),
+      createTask: vi.fn(async () => {
+        throw new ConnectionError(
+          'UNSUPPORTED_BY_DEVICE',
+          'device d-1 does not support image attachments (broker too old)',
+        )
+      }),
+      createChat: vi.fn(async () => ({ chatId: 'c-img' })),
+      sendChatV3: vi.fn(async () => undefined),
+    } as unknown as UiConnection
+
+    const onCreated = vi.fn()
+    const onNotice = vi.fn()
+    render(
+      <TaskDraftView
+        connection={connection}
+        connectionOpen
+        deviceId="d-1"
+        projectPath="/home/alpha/starhive"
+        device={makeDevice({
+          deviceId: 'd-1',
+          home: '/home/alpha',
+          caps: ['fs', 'git', 'chat'],
+          tools: { claude: true, codex: false },
+        })}
+        onDismiss={vi.fn()}
+        onCreated={onCreated}
+        onNotice={onNotice}
+      />,
+    )
+
+    await screen.findByRole('combobox')
+    const textarea = screen.getByPlaceholderText(/描述这项任务的目标/)
+    const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'bug.png', {
+      type: 'image/png',
+    })
+    fireEvent.paste(textarea, { clipboardData: makeClipboard([png]) })
+    await waitFor(() => expect(connection.writeFileBytes).toHaveBeenCalledTimes(1))
+    const uploadedPath = (connection.writeFileBytes as ReturnType<typeof vi.fn>).mock
+      .calls[0]![1] as string
+    const sendTaskBtn = screen.getByRole('button', { name: '发送并创建 Task' })
+    await waitFor(() => expect(sendTaskBtn).toBeEnabled())
+
+    // Task 模式遇到图片不支持错误：提示图片不支持，保持 Task 模式可用
+    fireEvent.change(textarea, { target: { value: '看截图修复' } })
+    fireEvent.click(sendTaskBtn)
+    expect(await screen.findByText(CHAT_UI.imageUnsupportedDevice)).toBeInTheDocument()
+    expect(onNotice).toHaveBeenCalledWith(CHAT_UI.imageUnsupportedDevice)
+    expect(screen.getByRole('radio', { name: /Task · 新 Worktree/ })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
+
+    // 切换到 Session 模式发送，携带已粘贴的图片附件
+    fireEvent.click(screen.getByRole('radio', { name: /Session · 主目录/ }))
+    fireEvent.click(screen.getByRole('button', { name: '发送并开始对话' }))
+    await waitFor(() => expect(connection.sendChatV3).toHaveBeenCalledTimes(1))
+    expect(connection.sendChatV3).toHaveBeenCalledWith(
+      'd-1',
+      'c-img',
+      expect.objectContaining({
+        input: {
+          kind: 'prompt',
+          text: '看截图修复',
+          attachments: [{ kind: 'image', path: uploadedPath, mimeType: 'image/png' }],
+        },
+      }),
+    )
+    expect(onCreated).toHaveBeenCalledWith('c-img', 'claude')
   })
 })
 
