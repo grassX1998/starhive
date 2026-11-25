@@ -128,7 +128,13 @@ const taskReqCases: ReqCase[] = [
   {
     op: 'git.mergeCheck',
     body: { root: '/tmp/wt/1', branch: 'feat/task', baseRef: 'main' },
-    response: { isAncestor: false, dirtyFiles: 1, unpushedCommits: 2, headSha: 'deadbeef' },
+    response: {
+      isAncestor: false,
+      hasCommits: true,
+      dirtyFiles: 1,
+      unpushedCommits: 2,
+      headSha: 'deadbeef',
+    },
     invalid: { root: '/tmp/wt/1', branch: '', baseRef: 'main' },
   },
   {
@@ -360,5 +366,20 @@ describe('tasks.v1 legacy projections and fixture compatibility', () => {
     expect(v1ParseBrokerFrame(JSON.stringify(evtFrame(eventOp, { opId: 'op-1' }))).ok).toBe(false)
     const uiEventOp: UiEvtOp = 'task.setupProgress'
     expect(v1ParseUiFrame(JSON.stringify(evtFrame(uiEventOp, { deviceId: 'dev-1' }))).ok).toBe(false)
+  })
+
+  it('accepts git.mergeCheck response without optional hasCommits field', () => {
+    const legacyMergeCheck = {
+      isAncestor: true,
+      dirtyFiles: 0,
+      unpushedCommits: 0,
+      headSha: 'deadbeef',
+    }
+    expect(
+      parseBrokerResponse('git.mergeCheck', JSON.stringify(resFrame(1, legacyMergeCheck))).ok,
+    ).toBe(true)
+    expect(
+      parseUiResponse('git.mergeCheck', JSON.stringify(resFrame(1, legacyMergeCheck))).ok,
+    ).toBe(true)
   })
 })

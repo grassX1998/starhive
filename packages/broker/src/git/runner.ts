@@ -681,6 +681,11 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
         )
         createdWorktree = true
         createdBranch = true
+        await execGit(
+          repoRoot,
+          ['config', '--local', `branch.${branch}.starhiveBaseSha`, startSha],
+          { write: true },
+        ).catch(() => undefined)
         await execGit(repoRoot, ['worktree', 'unlock', '--', targetPath], { write: true }).catch(
           () => undefined,
         )
@@ -867,6 +872,48 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
       }
     }
 
+    let hasCommits = false
+    if (headSha !== null) {
+      let originBaseSha: string | null = null
+      const baseCfgCheck = await execGitWithStatus(root, [
+        'config',
+        '--get',
+        `branch.${input.branch}.starhiveBaseSha`,
+      ])
+      if (baseCfgCheck.exitCode === 0) {
+        const raw = baseCfgCheck.stdout.toString('utf8').trim()
+        if (raw.length > 0) originBaseSha = raw
+      }
+      if (originBaseSha === null) {
+        const reflogCheck = await execGitWithStatus(root, [
+          'reflog',
+          'show',
+          '--format=%H',
+          `refs/heads/${input.branch}`,
+        ])
+        if (reflogCheck.exitCode === 0) {
+          const lines = reflogCheck.stdout
+            .toString('utf8')
+            .split('\n')
+            .map(line => line.trim())
+            .filter(line => line.length > 0)
+          const earliest = lines.at(-1)
+          if (earliest !== undefined) originBaseSha = earliest
+        }
+      }
+      if (originBaseSha !== null && originBaseSha !== headSha) {
+        const commitCountCheck = await execGitWithStatus(root, [
+          'rev-list',
+          '--count',
+          `${originBaseSha}..refs/heads/${input.branch}`,
+        ])
+        if (commitCountCheck.exitCode === 0) {
+          const parsedCount = Number.parseInt(commitCountCheck.stdout.toString('utf8').trim(), 10)
+          hasCommits = Number.isSafeInteger(parsedCount) && parsedCount > 0
+        }
+      }
+    }
+
     const workdirExists = await lstat(root)
       .then(() => true)
       .catch(() => false)
@@ -896,7 +943,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
       }
     }
 
-    return { isAncestor, dirtyFiles, unpushedCommits, headSha }
+    return { isAncestor, hasCommits, dirtyFiles, unpushedCommits, headSha }
   }
 
   const remoteOps = createGitRemoteOps({

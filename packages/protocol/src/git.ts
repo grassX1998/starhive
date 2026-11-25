@@ -262,6 +262,8 @@ export const gitMergeCheckBodySchema = z
 export const gitMergeCheckResponseSchema = z
   .object({
     isAncestor: z.boolean(),
+    /** 是否相对分支创建基点产生过新增提交；缺省表示旧端未上报。 */
+    hasCommits: z.boolean().optional(),
     dirtyFiles: z.number().int().nonnegative(),
     unpushedCommits: z.number().int().nonnegative(),
     headSha: nonEmptyStringSchema.nullable(),

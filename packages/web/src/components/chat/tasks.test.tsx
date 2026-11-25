@@ -370,10 +370,11 @@ describe('TaskArchiveDialog', () => {
   it('已合并 Task 展示回收清单并执行一键归档', async () => {
     const connection = {
       gitMergeCheck: vi.fn(async () => ({
-        merged: true,
         isAncestor: true,
+        hasCommits: true,
         dirtyFiles: 0,
         unpushedCommits: 0,
+        headSha: 'abc1234',
       })),
       archiveTask: vi.fn(async () => ({
         archived: true as const,
@@ -400,7 +401,49 @@ describe('TaskArchiveDialog', () => {
       />,
     )
 
-    expect(await screen.findByText(/关闭该 Worktree 下的 2 个专属终端/)).toBeInTheDocument()
+    expect(await screen.findByText(/该分支已并入基线且工作区干净/)).toBeInTheDocument()
+    expect(screen.getByText(/关闭该 Worktree 下的 2 个专属终端/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '归档并回收工作区' }))
+    await waitFor(() => expect(connection.archiveTask).toHaveBeenCalledWith('d-1', 't-1', false))
+    expect(onArchived).toHaveBeenCalled()
+  })
+
+  it('未产生改动的干净 Task 允许直接安全回收且不误报已合并', async () => {
+    const connection = {
+      gitMergeCheck: vi.fn(async () => ({
+        isAncestor: true,
+        hasCommits: false,
+        dirtyFiles: 0,
+        unpushedCommits: 0,
+        headSha: 'abc1234',
+      })),
+      archiveTask: vi.fn(async () => ({
+        archived: true as const,
+        reason: 'merged' as const,
+        cleanup: {
+          worktreeRemoved: true,
+          branchDeleted: true,
+          terminalsKilled: 0,
+          sharedByOthers: false,
+        },
+      })),
+    } as unknown as UiConnection
+    const onArchived = vi.fn()
+
+    render(
+      <TaskArchiveDialog
+        connection={connection}
+        deviceId="d-1"
+        chat={makeTaskChat()}
+        terminalCount={0}
+        sharedForkCount={0}
+        onCancel={vi.fn()}
+        onArchived={onArchived}
+      />,
+    )
+
+    expect(await screen.findByText(/该分支暂无新增改动且工作区干净/)).toBeInTheDocument()
+    expect(screen.queryByText(/该分支已并入基线/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '归档并回收工作区' }))
     await waitFor(() => expect(connection.archiveTask).toHaveBeenCalledWith('d-1', 't-1', false))
     expect(onArchived).toHaveBeenCalled()
