@@ -556,6 +556,7 @@ export const TASK_UI = {
   archiveModalTitleCleaned: '归档历史 Task 记录',
   archiveChecking: '正在检查分支合并与工作区状态…',
   archiveMergedSummary: '该分支已并入基线且工作区干净，可以安全回收物理工作区：',
+  archiveNoChangesSummary: '该分支暂无新增改动且工作区干净，可以直接安全回收物理工作区：',
   archiveCheckStopHost: '停止当前 Task 的 Agent Host 运行时',
   archiveCheckKillTerminals: (count: number): string =>
     count > 0 ? `关闭该 Worktree 下的 ${count} 个专属终端（tmux）` : '该 Worktree 下无活动专属终端',

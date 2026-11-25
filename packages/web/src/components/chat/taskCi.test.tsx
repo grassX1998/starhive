@@ -138,12 +138,19 @@ describe('Phase 3 Web: TaskContextBar、Checks 面板、合并门禁与侧栏徽
 
   it('TaskContextBar 在父组件重渲染或 lastSeq 更新期间不重置合并状态、不重复闪烁', async () => {
     let resolveSecondCheck:
-      | ((res: { isAncestor: boolean; dirtyFiles: number; unpushedCommits: number; headSha: string }) => void)
+      | ((res: {
+          isAncestor: boolean
+          hasCommits: boolean
+          dirtyFiles: number
+          unpushedCommits: number
+          headSha: string
+        }) => void)
       | undefined
     const gitMergeCheck = vi
       .fn()
       .mockResolvedValueOnce({
         isAncestor: true,
+        hasCommits: true,
         dirtyFiles: 0,
         unpushedCommits: 0,
         headSha: 'abc',
@@ -206,12 +213,65 @@ describe('Phase 3 Web: TaskContextBar、Checks 面板、合并门禁与侧栏徽
     // 新结果返回工作区变脏后平滑切换为「归档 Task」
     resolveSecondCheck?.({
       isAncestor: false,
+      hasCommits: true,
       dirtyFiles: 2,
       unpushedCommits: 0,
       headSha: 'abc',
     })
     expect(await screen.findByRole('button', { name: '归档 Task' })).toBeInTheDocument()
     expect(screen.getByText('2 个未提交改动')).toBeInTheDocument()
+  })
+
+  it('TaskContextBar 在分支尚未产生提交时（isAncestor=true, hasCommits=false）不显示已合并状态', async () => {
+    const connection = {
+      gitMergeCheck: vi.fn(async () => ({
+        isAncestor: true,
+        hasCommits: false,
+        dirtyFiles: 0,
+        unpushedCommits: 0,
+        headSha: 'base123',
+      })),
+    } as unknown as UiConnection
+
+    render(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="d-1"
+        chat={makeTask()}
+        onRequestArchive={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(connection.gitMergeCheck).toHaveBeenCalledTimes(1))
+    expect(screen.getByRole('button', { name: '归档 Task' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '已合并 · 归档并回收' })).not.toBeInTheDocument()
+  })
+
+  it('TaskContextBar 在本地提交已并入基线且工作区干净时显示已合并状态', async () => {
+    const connection = {
+      gitMergeCheck: vi.fn(async () => ({
+        isAncestor: true,
+        hasCommits: true,
+        dirtyFiles: 0,
+        unpushedCommits: 0,
+        headSha: 'merged456',
+      })),
+    } as unknown as UiConnection
+
+    render(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="d-1"
+        chat={makeTask()}
+        onRequestArchive={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByRole('button', { name: '已合并 · 归档并回收' })).toBeInTheDocument()
   })
 
   it('TaskArchiveDialog 在 PR Squash Merge 已合并时无需强制确认，可直接安全回收', async () => {

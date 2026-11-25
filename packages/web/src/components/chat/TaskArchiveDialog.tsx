@@ -190,7 +190,9 @@ export function TaskArchiveDialog({
                 {remoteMerged
                   ? TASK_CI_UI.archiveRemoteMergedHint(chat.remoteStatus?.pr?.number)
                   : mergeCheck !== null
-                    ? TASK_UI.archiveMergedSummary
+                    ? mergeCheck.hasCommits === true
+                      ? TASK_UI.archiveMergedSummary
+                      : TASK_UI.archiveNoChangesSummary
                     : TASK_UI.archiveModalTitleMerged}
               </div>
             </div>

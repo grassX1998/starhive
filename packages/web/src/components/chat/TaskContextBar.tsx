@@ -109,6 +109,7 @@ export function TaskContextBar({
               setMergeCheck(prev =>
                 prev !== null &&
                 prev.isAncestor === next.isAncestor &&
+                prev.hasCommits === next.hasCommits &&
                 prev.dirtyFiles === next.dirtyFiles &&
                 prev.unpushedCommits === next.unpushedCommits &&
                 prev.headSha === next.headSha
@@ -153,10 +154,12 @@ export function TaskContextBar({
   const cleaned = worktree.cleanedAt !== undefined
   const remoteMerged =
     remoteStatus?.mergedIntoBase === true || remoteStatus?.pr?.state === 'merged'
-  const merged =
-    !cleaned &&
-    (remoteMerged ||
-      (mergeCheck !== null && mergeCheck.isAncestor && mergeCheck.dirtyFiles === 0))
+  const localMerged =
+    mergeCheck !== null &&
+    mergeCheck.isAncestor &&
+    mergeCheck.hasCommits === true &&
+    mergeCheck.dirtyFiles === 0
+  const merged = !cleaned && (remoteMerged || localMerged)
 
   const pr = remoteStatus?.pr
   const ci = remoteStatus?.ci
