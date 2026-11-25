@@ -517,18 +517,30 @@ export function createTaskOpHandlers(
         .catch(() => false)
       const checkRoot = wtExists ? wt.path : projectRoot
 
+      // 若 worktree 内外部切换过分支，先触发一次 status 同步最新 worktree.branch，避免沿用旧分支检查远端与合并状态
+      let activeLatest = latest
+      let activeWt = wt
+      if (wtExists) {
+        await git.status({ root: wt.path }).catch(() => null)
+        const refreshed = await readChatMeta(root, latest.chatId)
+        if (refreshed?.worktree !== undefined) {
+          activeLatest = refreshed
+          activeWt = refreshed.worktree
+        }
+      }
+
       let remoteMerged = false
       let remoteInfo: Awaited<ReturnType<NonNullable<typeof ctx.checkRemoteMerged>>> = null
       if (ctx.checkRemoteMerged !== undefined) {
-        remoteInfo = await ctx.checkRemoteMerged(latest).catch(() => null)
+        remoteInfo = await ctx.checkRemoteMerged(activeLatest).catch(() => null)
         remoteMerged = remoteInfo?.merged === true
       }
 
       if (parsed.data.force !== true) {
         const localCheck = await git.mergeCheck({
           root: checkRoot,
-          branch: wt.branch,
-          baseRef: wt.baseBranch,
+          branch: activeWt.branch,
+          baseRef: activeWt.baseBranch,
         })
         const merged = remoteMerged || (localCheck.isAncestor && localCheck.dirtyFiles === 0)
         if (!merged) {
@@ -536,8 +548,8 @@ export function createTaskOpHandlers(
             archived: false,
             blocked: {
               reason: 'not_merged',
-              branch: wt.branch,
-              baseBranch: wt.baseBranch,
+              branch: activeWt.branch,
+              baseBranch: activeWt.baseBranch,
               dirtyFiles: localCheck.dirtyFiles,
               unpushedCommits: localCheck.unpushedCommits,
               ...(remoteInfo?.prState !== undefined ? { prState: remoteInfo.prState } : {}),
@@ -549,23 +561,23 @@ export function createTaskOpHandlers(
       }
 
       const allMetas = await listChatMetas(root)
-      const normalizedWtPath = resolve(wt.path)
+      const normalizedWtPath = resolve(activeWt.path)
       const sharedByOthers = allMetas.some(
         other =>
-          other.chatId !== latest.chatId &&
+          other.chatId !== activeLatest.chatId &&
           other.archived !== true &&
           other.worktree !== undefined &&
           other.worktree.cleanedAt === undefined &&
           resolve(other.worktree.path) === normalizedWtPath,
       )
 
-      await closeChatInternal(latest.chatId)
+      await closeChatInternal(activeLatest.chatId)
 
       let terminalsKilled = 0
       let worktreeRemoved = false
       let branchDeleted = false
 
-      if (!sharedByOthers && wt.managed && wt.cleanedAt === undefined) {
+      if (!sharedByOthers && activeWt.managed && activeWt.cleanedAt === undefined) {
         if (ctx.tmux !== undefined) {
           const sessions = await ctx.tmux.list().catch(() => [])
           for (const session of sessions) {
@@ -584,23 +596,28 @@ export function createTaskOpHandlers(
         const forceCleanup = parsed.data.force === true || remoteMerged
         await git.worktreeRemove({
           root: projectRoot,
-          path: wt.path,
+          path: activeWt.path,
           force: forceCleanup,
         })
         worktreeRemoved = true
 
-        try {
-          await git.branchDelete({
-            root: projectRoot,
-            branch: wt.branch,
-            force: forceCleanup,
-          })
-          branchDeleted = true
-        } catch (error) {
-          if (error instanceof ChatOpError || (typeof error === 'object' && error !== null && (error as { code?: string }).code === 'NOT_FOUND')) {
-            branchDeleted = false
-          } else {
-            throw error
+        if (activeWt.branch !== activeWt.baseBranch) {
+          try {
+            await git.branchDelete({
+              root: projectRoot,
+              branch: activeWt.branch,
+              force: forceCleanup,
+            })
+            branchDeleted = true
+          } catch (error) {
+            if (
+              error instanceof ChatOpError ||
+              (typeof error === 'object' && error !== null && (error as { code?: string }).code === 'NOT_FOUND')
+            ) {
+              branchDeleted = false
+            } else {
+              throw error
+            }
           }
         }
       }

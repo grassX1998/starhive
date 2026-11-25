@@ -527,4 +527,73 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     await new Promise(resolve => setTimeout(resolve, 60))
     expect((await readChatMeta(brokerRoot, created.chatId))?.title).toBe('Task 草稿支持粘贴图片')
   })
+
+  it('task.archive syncs externally switched worktree branch before checking merge status and deleting branch', async () => {
+    const brokerRoot = await newDir('starhive-task-sync-archive-')
+    const repo = await createRepo()
+    const wtRoot = join(brokerRoot, 'worktrees')
+    let managerRef: ReturnType<typeof createChatManager> | null = null
+    const gitMgr = createGitManager({
+      home: brokerRoot,
+      worktreesDir: wtRoot,
+      logger: silentLogger,
+      onBranchChanged: async (rootPath, branch) => {
+        await managerRef?.syncWorktreeBranch(rootPath, branch)
+      },
+    })
+    const checkedRemoteBranches: string[] = []
+    const manager = createChatManager({
+      root: brokerRoot,
+      home: brokerRoot,
+      git: gitMgr,
+      runtimeProvider: runtimeProvider(),
+      launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
+      tasksAllowed: () => true,
+      checkRemoteMerged: async meta => {
+        if (meta.worktree !== undefined) checkedRemoteBranches.push(meta.worktree.branch)
+        return null
+      },
+      sink: { sendEvent: () => true },
+      logger: silentLogger,
+    })
+    managerRef = manager
+    managers.push(manager)
+    await manager.start()
+
+    const created = (await manager.dispatch('task.create', {
+      opId: 'sync-arch-1',
+      projectPath: repo,
+      engine: 'claude',
+      baseRef: 'main',
+      branch: 'task/orig-1',
+      clientProto: 3,
+    })) as TaskCreateResponse
+
+    // Agent switches to a new branch and merges it into main WITHOUT any prior git.status call
+    await git(created.worktree.path, ['checkout', '-q', '-b', 'feat/delivered-mr'])
+    await writeFile(join(created.worktree.path, 'delivered.txt'), 'done\n')
+    await git(created.worktree.path, ['add', '--', 'delivered.txt'])
+    await git(created.worktree.path, ['commit', '-q', '-m', 'feat: delivered'])
+    await git(repo, ['merge', '--no-ff', '-m', 'merge delivered', 'feat/delivered-mr'])
+
+    const archived = (await manager.dispatch('task.archive', {
+      chatId: created.chatId,
+      force: false,
+      clientProto: 3,
+    })) as TaskArchiveResponse
+
+    expect(checkedRemoteBranches).toEqual(['feat/delivered-mr'])
+    expect(archived).toEqual({
+      archived: true,
+      reason: 'merged',
+      cleanup: {
+        worktreeRemoved: true,
+        branchDeleted: true,
+        terminalsKilled: 0,
+        sharedByOthers: false,
+      },
+    })
+    const remainingBranches = (await gitMgr.branches({ root: repo })).branches.map(b => b.name)
+    expect(remainingBranches).not.toContain('feat/delivered-mr')
+  })
 })
