@@ -33,6 +33,79 @@ export interface ClaudeStreamTrackerDeps {
   emit: (event: AdapterEvent) => void
 }
 
+interface ClaudeModelUsageBucket {
+  inputTokens: number
+  outputTokens: number
+  thinkingTokens?: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  costUsd?: number
+}
+
+function parseModelUsageMap(raw: unknown): Map<string, ClaudeModelUsageBucket> | undefined {
+  if (!isObject(raw)) return undefined
+  const result = new Map<string, ClaudeModelUsageBucket>()
+  for (const [rawModel, value] of Object.entries(raw)) {
+    const model = rawModel.trim().slice(0, 200)
+    if (model.length === 0 || !isObject(value)) continue
+    const inputTokens = nonNegativeInt(value['inputTokens']) ?? 0
+    const outputTokens = nonNegativeInt(value['outputTokens']) ?? 0
+    const thinking = nonNegativeInt(value['thinkingTokens'])
+    const cacheReadTokens = nonNegativeInt(value['cacheReadInputTokens']) ?? 0
+    const cacheWriteTokens = nonNegativeInt(value['cacheCreationInputTokens']) ?? 0
+    const costUsd = nonNegativeNumber(value['costUSD'])
+    result.set(model, {
+      inputTokens,
+      outputTokens,
+      ...(thinking !== undefined ? { thinkingTokens: thinking } : {}),
+      cacheReadTokens,
+      cacheWriteTokens,
+      ...(costUsd !== undefined ? { costUsd } : {}),
+    })
+  }
+  return result.size > 0 ? result : undefined
+}
+
+function diffModelUsageBucket(
+  current: ClaudeModelUsageBucket,
+  previous: ClaudeModelUsageBucket | undefined,
+): ClaudeModelUsageBucket {
+  if (previous === undefined) return current
+  const reset =
+    current.inputTokens < previous.inputTokens ||
+    current.outputTokens < previous.outputTokens ||
+    current.cacheReadTokens < previous.cacheReadTokens ||
+    current.cacheWriteTokens < previous.cacheWriteTokens
+  if (reset) return current
+  const thinkingTokens =
+    current.thinkingTokens !== undefined
+      ? Math.max(0, current.thinkingTokens - (previous.thinkingTokens ?? 0))
+      : undefined
+  const costUsd =
+    current.costUsd !== undefined
+      ? current.costUsd >= (previous.costUsd ?? 0)
+        ? current.costUsd - (previous.costUsd ?? 0)
+        : current.costUsd
+      : undefined
+  return {
+    inputTokens: Math.max(0, current.inputTokens - previous.inputTokens),
+    outputTokens: Math.max(0, current.outputTokens - previous.outputTokens),
+    ...(thinkingTokens !== undefined ? { thinkingTokens } : {}),
+    cacheReadTokens: Math.max(0, current.cacheReadTokens - previous.cacheReadTokens),
+    cacheWriteTokens: Math.max(0, current.cacheWriteTokens - previous.cacheWriteTokens),
+    ...(costUsd !== undefined ? { costUsd } : {}),
+  }
+}
+
+function bucketTotalTokens(bucket: ClaudeModelUsageBucket): number {
+  return (
+    bucket.inputTokens +
+    bucket.outputTokens +
+    bucket.cacheReadTokens +
+    bucket.cacheWriteTokens
+  )
+}
+
 /** 处理 Claude stream_event（文本/思考增量）、assistant 工具调用、tool_result、Todo 与用量归集。 */
 export class ClaudeStreamTracker {
   private readonly toolNames = new Map<string, string>()
@@ -41,8 +114,17 @@ export class ClaudeStreamTracker {
   private readonly toolStartedAt = new Map<string, number>()
   private readonly thinkingBlocks = new Map<number, ThinkingBlock>()
   private thinkingCounter = 0
+  /** 已提交的会话累计 modelUsage 基线；恢复会话首轮为 null，待首次 result 建立基线。 */
+  private committedModelUsage: Map<string, ClaudeModelUsageBucket> | null = new Map()
+  /** 已提交的会话累计 total_cost_usd 基线；恢复会话首轮为 null，避免重复累加历史费用。 */
+  private committedTotalCostUsd: number | null = 0
 
   constructor(private readonly deps: ClaudeStreamTrackerDeps) {}
+
+  resetUsageBaseline(resumed: boolean): void {
+    this.committedModelUsage = resumed ? null : new Map()
+    this.committedTotalCostUsd = resumed ? null : 0
+  }
 
   getToolMeta(toolUseId: string): {
     name: string | undefined
@@ -211,9 +293,106 @@ export class ClaudeStreamTracker {
     }
   }
 
-  buildUsageState(
+  /**
+   * 归集本轮结果用量（含主循环、Task/Agent 子代理、后台子代理与内部调用）：
+   * 1. 优先用 `model_usage_since_last_result`（精确按模型增量，涵盖全部子代理，且跨 resume 不重复）；
+   * 2. 次选 `modelUsage` 按模型与已提交累计基线做增量差值（恢复会话首轮仅建基线并退回 `frame.usage`）；
+   * 3. 兜底读取 `frame.usage` 并对累计 `total_cost_usd` 做增量差值，避免重复累加费用。
+   */
+  buildUsageEvents(
     frame: Record<string, unknown>,
     context: ChatUsageState['context'] | undefined,
+  ): ChatUsageState[] {
+    const sinceLast = parseModelUsageMap(frame['model_usage_since_last_result'])
+    const cumulativeModels = parseModelUsageMap(frame['modelUsage'])
+    const rawTotalCost = nonNegativeNumber(frame['total_cost_usd'])
+
+    if (sinceLast !== undefined) {
+      if (cumulativeModels !== undefined) this.committedModelUsage = cumulativeModels
+      if (rawTotalCost !== undefined) this.committedTotalCostUsd = rawTotalCost
+      const entries = [...sinceLast.entries()]
+        .map(([model, bucket]) => ({ model, bucket }))
+        .filter(({ bucket }) => bucketTotalTokens(bucket) > 0 || (bucket.costUsd ?? 0) > 0)
+      return this.formatModelUsageEvents(entries, context)
+    }
+
+    if (cumulativeModels !== undefined) {
+      if (this.committedModelUsage !== null) {
+        const entries: Array<{ model: string; bucket: ClaudeModelUsageBucket }> = []
+        for (const [model, current] of cumulativeModels) {
+          const delta = diffModelUsageBucket(current, this.committedModelUsage.get(model))
+          if (bucketTotalTokens(delta) > 0 || (delta.costUsd ?? 0) > 0) {
+            entries.push({ model, bucket: delta })
+          }
+        }
+        this.committedModelUsage = cumulativeModels
+        if (rawTotalCost !== undefined) this.committedTotalCostUsd = rawTotalCost
+        return this.formatModelUsageEvents(entries, context)
+      }
+      // 恢复会话首轮：先记录历史累计基线，本轮退回 frame.usage，避免重复计入恢复前历史总量。
+      this.committedModelUsage = cumulativeModels
+      if (rawTotalCost !== undefined) this.committedTotalCostUsd = rawTotalCost
+      const fallback = this.buildLegacyUsageState(frame, context, undefined)
+      return fallback !== undefined ? [fallback] : []
+    }
+
+    let costUsd: number | undefined
+    if (rawTotalCost !== undefined) {
+      if (this.committedTotalCostUsd === null) {
+        this.committedTotalCostUsd = rawTotalCost
+      } else {
+        costUsd =
+          rawTotalCost >= this.committedTotalCostUsd
+            ? rawTotalCost - this.committedTotalCostUsd
+            : rawTotalCost
+        this.committedTotalCostUsd = rawTotalCost
+      }
+    }
+    const legacy = this.buildLegacyUsageState(frame, context, costUsd)
+    return legacy !== undefined ? [legacy] : []
+  }
+
+  private formatModelUsageEvents(
+    entries: Array<{ model: string; bucket: ClaudeModelUsageBucket }>,
+    context: ChatUsageState['context'] | undefined,
+  ): ChatUsageState[] {
+    const currentModel = this.deps.getCurrentModel()
+    if (entries.length === 0) {
+      if (context === undefined) return []
+      return [{ context, ...(currentModel !== undefined ? { model: currentModel } : {}) }]
+    }
+    const ordered = [...entries]
+    if (currentModel !== undefined) {
+      const primaryIndex = ordered.findIndex(item => item.model === currentModel)
+      if (primaryIndex >= 0 && primaryIndex !== ordered.length - 1) {
+        const [primary] = ordered.splice(primaryIndex, 1)
+        if (primary !== undefined) ordered.push(primary)
+      }
+    }
+    return ordered.map(({ model, bucket }, index) => {
+      const isLast = index === ordered.length - 1
+      const totalTokens = bucketTotalTokens(bucket)
+      const turn: NonNullable<ChatUsageState['turn']> = {
+        inputTokens: bucket.inputTokens,
+        outputTokens: bucket.outputTokens,
+        ...(bucket.thinkingTokens !== undefined ? { thinkingTokens: bucket.thinkingTokens } : {}),
+        cacheReadTokens: bucket.cacheReadTokens,
+        cacheWriteTokens: bucket.cacheWriteTokens,
+        totalTokens,
+      }
+      return {
+        turn,
+        ...(isLast && context !== undefined ? { context } : {}),
+        ...(bucket.costUsd !== undefined ? { costUsd: bucket.costUsd } : {}),
+        model,
+      }
+    })
+  }
+
+  private buildLegacyUsageState(
+    frame: Record<string, unknown>,
+    context: ChatUsageState['context'] | undefined,
+    costUsd: number | undefined,
   ): ChatUsageState | undefined {
     const rawUsage = isObject(frame['usage']) ? frame['usage'] : undefined
     let turn: ChatUsageState['turn'] | undefined
@@ -241,7 +420,6 @@ export class ClaudeStreamTracker {
             turn.cacheReadTokens,
             turn.cacheWriteTokens,
           ])
-    const costUsd = nonNegativeNumber(frame['total_cost_usd'])
     const currentModel = this.deps.getCurrentModel()
     const state: ChatUsageState = {
       ...(turn !== undefined

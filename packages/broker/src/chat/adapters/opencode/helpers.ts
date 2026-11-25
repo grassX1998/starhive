@@ -74,6 +74,14 @@ export function stringField(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
+export function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit = 256): void {
+  if (!map.has(key) && map.size >= limit) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(key, value)
+}
+
 const OPENCODE_DEFAULT_TITLE_RE =
   /^(?:New|Child) session - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 
