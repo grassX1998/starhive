@@ -180,6 +180,7 @@ export interface FakeApiOptions {
   gatewayUpdate?: string | null
   gatewayTls?: { caFingerprint: string; serverPin: string; caUrl: string }
   installCommand?: string
+  githubReleases?: import('@starhive/protocol').GitHubReleasesResponse
 }
 
 export function createFakeApi(options: FakeApiOptions = {}) {
@@ -194,6 +195,23 @@ export function createFakeApi(options: FakeApiOptions = {}) {
   let config = options.config ?? makeConfig()
   const gatewayVersion = options.gatewayVersion ?? '0.1.1'
   const gatewayUpdate = options.gatewayUpdate === undefined ? '0.1.2' : options.gatewayUpdate
+
+  let githubState: import('@starhive/protocol').GitHubReleasesResponse = options.githubReleases ?? {
+    source: {
+      enabled: true,
+      repo: 'grassX1998/starhive',
+      apiBaseUrl: 'https://api.github.com',
+      pollIntervalMs: 900_000,
+      includePrerelease: false,
+      hasToken: false,
+    },
+    syncing: false,
+    releases: [],
+    autoUpdate: {
+      gateway: false,
+      devices: Object.fromEntries(devices.map(d => [d.deviceId, false])),
+    },
+  }
 
   const api = {
     getDevices: vi.fn(async () => ({ devices })),
@@ -232,6 +250,46 @@ export function createFakeApi(options: FakeApiOptions = {}) {
       update: makeUpdate({ target, from: '0.1.1', to: version, status: 'pending' }),
     })),
     uploadArtifact: vi.fn(async () => ({ artifact: makeArtifact() })),
+    getGitHubReleases: vi.fn(async () => githubState),
+    updateReleaseSource: vi.fn(
+      async (patch: import('@starhive/protocol').ReleaseSourceUpdateRequest) => {
+        const nextSource = {
+          ...githubState.source,
+          ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+          ...(patch.repo !== undefined ? { repo: patch.repo } : {}),
+          ...(patch.apiBaseUrl !== undefined ? { apiBaseUrl: patch.apiBaseUrl } : {}),
+          ...(patch.pollIntervalMs !== undefined ? { pollIntervalMs: patch.pollIntervalMs } : {}),
+          ...(patch.includePrerelease !== undefined
+            ? { includePrerelease: patch.includePrerelease }
+            : {}),
+          ...(patch.token !== undefined ? { hasToken: patch.token !== '' } : {}),
+        }
+        if (patch.proxyUrl === '') {
+          delete nextSource.proxyUrl
+        } else if (patch.proxyUrl !== undefined) {
+          nextSource.proxyUrl = patch.proxyUrl
+        }
+        githubState = { ...githubState, source: nextSource }
+        return { source: nextSource }
+      },
+    ),
+    syncGitHubReleases: vi.fn(async () => {
+      githubState = { ...githubState, lastSyncedAt: iso(0) }
+      return { importedCount: 0, notModified: false, state: githubState }
+    }),
+    setAutoUpdate: vi.fn(async (target: string, enabled: boolean) => {
+      githubState = {
+        ...githubState,
+        autoUpdate:
+          target === 'gateway'
+            ? { ...githubState.autoUpdate, gateway: enabled }
+            : {
+                ...githubState.autoUpdate,
+                devices: { ...githubState.autoUpdate.devices, [target]: enabled },
+              },
+      }
+      return { autoUpdate: githubState.autoUpdate }
+    }),
     createJoinToken: vi.fn(async () => ({
       token: 'sj_test_token',
       expiresAt: iso(3600_000),

@@ -4,10 +4,17 @@ import {
   artifactListResponseSchema,
   artifactUploadRequestSchema,
   artifactUploadResponseSchema,
+  autoUpdateSetRequestSchema,
+  autoUpdateSetResponseSchema,
   configResponseSchema,
   configUpdateRequestSchema,
   createUpdateRequestSchema,
   formatIssues,
+  githubReleasesResponseSchema,
+  githubSyncRequestSchema,
+  githubSyncResponseSchema,
+  releaseSourceUpdateRequestSchema,
+  releaseSourceUpdateResponseSchema,
   updateListResponseSchema,
   updateResponseSchema,
   updatesQuerySchema,
@@ -18,6 +25,8 @@ import type { BrokerHub } from '../../brokerHub.js'
 import type { ConfigManager } from '../../config.js'
 import type { InstallArtifactKind } from '../../install-script.js'
 import { artifactInfo, type HubArtifactKind, type ReleasesHub } from '../../releases.js'
+import type { AutoUpdateOrchestrator } from '../../releases/autoUpdater.js'
+import type { GitHubReleaseSyncService } from '../../releases/githubSync.js'
 import {
   HttpError,
   MAX_ARTIFACT_BODY_BYTES,
@@ -40,6 +49,8 @@ export interface ReleasesRouteDeps {
   config: ConfigManager
   brokerHub: BrokerHub
   releases: ReleasesHub
+  githubSync?: GitHubReleaseSyncService
+  autoUpdater?: AutoUpdateOrchestrator
 }
 
 /**
@@ -124,10 +135,52 @@ export async function handleReleasesAndConfigRoutes(
       manifestBytes: decodeBase64Field(body.manifestBase64, 'manifestBase64'),
       signature: body.signature,
     })
-    // 新制品可能改变每台设备的 updateAvailable；立即重算并推送。
+    // 新制品可能改变每台设备的 updateAvailable；立即重算并推送，同时评估自动更新。
     deps.brokerHub.refreshSummaries()
+    deps.autoUpdater?.scheduleEvaluate('artifact_uploaded')
     const payload = { artifact: artifactInfo(artifact) }
     assertDto(artifactUploadResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  if (pathname === '/api/releases/github' && deps.githubSync !== undefined) {
+    ensureMethod(method, ['GET'])
+    requireAdmin(req, deps.auth)
+    const payload = deps.githubSync.getState()
+    assertDto(githubReleasesResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  if (pathname === '/api/releases/source' && deps.githubSync !== undefined) {
+    ensureMethod(method, ['PUT'])
+    requireAdmin(req, deps.auth)
+    const body = parsePayload(releaseSourceUpdateRequestSchema, await readJsonBody(req))
+    const source = deps.githubSync.updateSource(body)
+    const payload = { source }
+    assertDto(releaseSourceUpdateResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  if (pathname === '/api/releases/sync' && deps.githubSync !== undefined) {
+    ensureMethod(method, ['POST'])
+    requireAdmin(req, deps.auth)
+    const body = parsePayload(githubSyncRequestSchema, (await readJsonBody(req)) ?? {})
+    const payload = await deps.githubSync.sync(body)
+    assertDto(githubSyncResponseSchema, payload)
+    sendJson(res, 200, payload)
+    return true
+  }
+
+  if (pathname === '/api/releases/auto-update' && deps.autoUpdater !== undefined) {
+    ensureMethod(method, ['PUT'])
+    requireAdmin(req, deps.auth)
+    const body = parsePayload(autoUpdateSetRequestSchema, await readJsonBody(req))
+    const autoUpdate = deps.autoUpdater.setTargetAutoUpdate(body.target, body.enabled)
+    const payload = { autoUpdate }
+    assertDto(autoUpdateSetResponseSchema, payload)
     sendJson(res, 200, payload)
     return true
   }

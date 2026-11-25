@@ -1,6 +1,12 @@
-import type { ConfigResponse, DeviceSummary, UpdateRecord } from '@starhive/protocol'
-import type { ReactNode } from 'react'
+import type {
+  ConfigResponse,
+  DeviceSummary,
+  GitHubReleasesResponse,
+  UpdateRecord,
+} from '@starhive/protocol'
+import { useEffect, useState, type ReactNode } from 'react'
 
+import type { ApiClient } from '../api/client'
 import {
   deviceStatusText,
   formatDateTime,
@@ -11,6 +17,8 @@ import {
 } from '../copy'
 import { Icon } from '../icons'
 import { Modal } from './Modal'
+import { ReleaseChangelogBody } from './settings/ReleaseChangelogBody'
+import { humanError } from './shell/appHelpers'
 
 export interface DeviceInfoDialogProps {
   device: DeviceSummary
@@ -21,6 +29,9 @@ export interface DeviceInfoDialogProps {
   availableVersion: string | undefined
   gatewayUpdating: boolean
   now: number
+  api?: ApiClient
+  canWrite?: boolean
+  onToast?: (message: string) => void
   onClose: () => void
   onUpdate: (version: string) => void
   onAck: (updateId: string) => void
@@ -60,10 +71,56 @@ function Meter({
 
 export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
   const { device, connection, config, updates, ackedUpdates, now } = props
+  const [githubState, setGithubState] = useState<GitHubReleasesResponse | undefined>(undefined)
+  const [autoBusy, setAutoBusy] = useState(false)
+
+  useEffect(() => {
+    const api = props.api
+    if (api === undefined) return
+    let cancelled = false
+    void api
+      .getGitHubReleases()
+      .then(result => {
+        if (!cancelled) setGithubState(result)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [props.api, device.deviceId])
+
   const online = device.status === 'online' && connection === 'open'
   const update = updates.find(item => item.target === device.deviceId)
   const acked = update !== undefined && ackedUpdates.includes(update.updateId)
   const metrics = online ? device.metrics : undefined
+  const autoEnabled = githubState?.autoUpdate.devices[device.deviceId] ?? false
+  const matchingRelease =
+    props.availableVersion === undefined
+      ? undefined
+      : githubState?.releases.find(
+          item =>
+            item.version === props.availableVersion ||
+            item.tagName === `v${props.availableVersion}` ||
+            item.assets.some(asset => asset.kind === 'broker' && asset.version === props.availableVersion),
+        )
+
+  const toggleAutoUpdate = (enabled: boolean): void => {
+    const api = props.api
+    if (api === undefined) return
+    setAutoBusy(true)
+    void api
+      .setAutoUpdate(device.deviceId, enabled)
+      .then(res => {
+        setGithubState(prev => (prev === undefined ? prev : { ...prev, autoUpdate: res.autoUpdate }))
+        props.onToast?.(
+          enabled ? `已开启「${device.hostname}」自动更新` : `已关闭「${device.hostname}」自动更新`,
+        )
+      })
+      .catch((error: unknown) => {
+        props.onToast?.(humanError(error))
+      })
+      .finally(() => setAutoBusy(false))
+  }
 
   let updateSection: ReactNode
   if (update !== undefined && (update.status === 'pending' || update.status === 'running')) {
@@ -196,6 +253,32 @@ export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
           </>
         )}
         {updateSection}
+        {matchingRelease !== undefined ? (
+          <details>
+            <summary>查看 {matchingRelease.tagName} 更新日志</summary>
+            <ReleaseChangelogBody body={matchingRelease.body} />
+          </details>
+        ) : null}
+        {githubState !== undefined ? (
+          <div className="grp" style={{ marginTop: 12 }}>
+            <div className="gi">
+              <div className="l">
+                自动更新服务
+                <small>同步到新版本时自动平滑更新此设备端，会话不会丢失</small>
+              </div>
+              <label className="auto-toggle">
+                <input
+                  type="checkbox"
+                  aria-label={`${device.hostname} 自动更新`}
+                  checked={autoEnabled}
+                  disabled={props.canWrite === false || autoBusy}
+                  onChange={e => toggleAutoUpdate(e.target.checked)}
+                />
+                {autoEnabled ? '已开启' : '已关闭'}
+              </label>
+            </div>
+          </div>
+        ) : null}
 
         <details>
           <summary>详情</summary>
