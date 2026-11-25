@@ -15,12 +15,26 @@ vi.mock('@xterm/xterm', () => ({
       registerCsiHandler(): { dispose: () => void } {
         return { dispose: () => undefined }
       },
+      registerOscHandler(): { dispose: () => void } {
+        return { dispose: () => undefined }
+      },
     }
     loadAddon(): void {}
     open(): void {}
     focus(): void {}
     reset(): void {}
     write(): void {}
+    paste(): void {}
+    hasSelection(): boolean {
+      return false
+    }
+    getSelection(): string {
+      return ''
+    }
+    clearSelection(): void {}
+    selectAll(): void {}
+    attachCustomKeyEventHandler(): void {}
+    attachCustomWheelEventHandler(): void {}
     dispose(): void {}
     onData(): { dispose: () => void } {
       return { dispose: () => undefined }
