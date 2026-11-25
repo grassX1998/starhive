@@ -7,10 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-25
+
 ### 新特性
-- 服务发布支持 GitHub Release 与 Changelog 同步展示。
-- Hub（Gateway）与每台设备（Broker）支持独立开启自动更新，遵循先 Hub 后 Broker 顺序与失败版本防循环保护。
-- 新增 `.github/workflows/release.yml` 自动构建签名多平台制品并发布 GitHub Release。
+- 服务发布支持 GitHub Release 与 Changelog 同步展示，提供 `.github/workflows/release.yml` 自动构建签名多平台制品并发布。
+- Hub（Gateway）与每台设备（Broker）支持独立开启自动更新，遵循先 Hub 后 Broker 顺序与失败/回滚版本防循环保护。
+- 内置 Task 交付与 CI/冲突自动闭环及手动回收入口。
+- 支持分布式 Mesh 架构（mTLS PeerServer、签名目录、动态 Tailnet IP 探测绑定与本地 Web BFF）。
 
 ## [0.1.0] - 2026-11-25
 
