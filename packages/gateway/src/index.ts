@@ -12,6 +12,9 @@ import { EngineService } from './engineService.js'
 import { normalizePublicUrl } from './install-script.js'
 import { NetService } from './net.js'
 import { ReleasesHub, readCurrentVersion, readTrustedKeys, type UpdateTimeouts } from './releases.js'
+import { AutoUpdateOrchestrator } from './releases/autoUpdater.js'
+import { GitHubReleaseSyncService } from './releases/githubSync.js'
+import type { ReleaseHttpFetcher } from './releases/httpClient.js'
 import { createHttpServer } from './server.js'
 import { Store } from './store.js'
 import { TlsManager, type RenewalResult, type TlsMaterial } from './tls.js'
@@ -65,6 +68,12 @@ export interface CreateGatewayOptions {
   listenRetryBaseMs?: number
   /** 保存配置/密钥时若 Provider 目录为空，后台自动从 `/v1/models` 补齐（测试默认关）。 */
   autoSyncProviderModels?: boolean
+  /** 启动后自动按周期同步 GitHub Releases（生产开启，测试默认关）。 */
+  autoStartReleaseSync?: boolean
+  /** GitHub Releases 同步使用的 HTTP 请求器（测试注入本地 mock）。 */
+  releaseSyncFetcher?: ReleaseHttpFetcher
+  /** 启动后首次自动同步 GitHub Releases 的延迟（毫秒）。 */
+  releaseSyncInitialDelayMs?: number
   /** tailnet 后台任务时限（测试注入短值）。 */
   netTiming?: {
     bindIntervalMs?: number
@@ -304,6 +313,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
     brokerEvents.on('brokerHello', deviceId => engineService.onHello(deviceId))
     brokerEvents.on('enginesUpdated', (deviceId, gen) => engineService.onEnginesUpdated(deviceId, gen))
 
+    let autoUpdater: AutoUpdateOrchestrator | undefined
     const releasesHub = new ReleasesHub({
       root,
       store,
@@ -313,7 +323,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       getGatewayVersion,
       onUpdateStatus: update => {
         uiHub.updateStatus(update)
-        // 升级完成（含回滚/失败）后设备版本可能变化，重算 updateAvailable 并推送。
+        // 升级完成（含回滚/失败）后设备版本可能变化，重算 updateAvailable 并推送；同时评估自动更新。
         if (
           update.status === 'succeeded' ||
           update.status === 'failed' ||
@@ -321,9 +331,34 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
           update.status === 'halted'
         ) {
           brokerHub.refreshSummaries()
+          autoUpdater?.scheduleEvaluate('update_finished')
         }
       },
       ...(options.updateTimeouts !== undefined ? { timeouts: options.updateTimeouts } : {}),
+    })
+    autoUpdater = new AutoUpdateOrchestrator({
+      store,
+      brokerHub,
+      releases: releasesHub,
+      getGatewayVersion,
+      logger,
+    })
+    const githubSync = new GitHubReleaseSyncService({
+      root,
+      store,
+      releases: releasesHub,
+      clock,
+      logger,
+      getAutoUpdateState: () => autoUpdater.getPolicyState(),
+      onArtifactsImported: () => {
+        brokerHub.refreshSummaries()
+        autoUpdater.scheduleEvaluate('github_sync')
+      },
+      ...(options.releaseSyncFetcher !== undefined ? { fetcher: options.releaseSyncFetcher } : {}),
+      ...(options.autoStartReleaseSync !== undefined ? { autoStart: options.autoStartReleaseSync } : {}),
+      ...(options.releaseSyncInitialDelayMs !== undefined
+        ? { initialDelayMs: options.releaseSyncInitialDelayMs }
+        : {}),
     })
     listUpdates = ids => {
       if (ids === undefined || ids.length === 0) return releasesHub.listUpdates({ limit: 50 })
@@ -335,6 +370,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
     brokerEvents.on('brokerHello', (deviceId, update) => {
       releasesHub.onBrokerConnected(deviceId)
       releasesHub.reconcileBrokerReceipt(deviceId, update)
+      autoUpdater.scheduleEvaluate('broker_hello')
     })
     brokerEvents.on('updateProgress', (deviceId, body) => releasesHub.onUpdateProgress(deviceId, body))
     brokerEvents.on('updateFailed', (deviceId, body) => releasesHub.onUpdateFailed(deviceId, body))
@@ -352,6 +388,8 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       brokerHub,
       uiHub,
       releases: releasesHub,
+      githubSync,
+      autoUpdater,
       agentConfig: agentConfigService,
       engines: engineService,
       usage: usageService,
@@ -402,6 +440,8 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       closePromise ??= (async () => {
         tlsManager?.close()
         net?.close()
+        githubSync.close()
+        autoUpdater?.close()
         releasesHub?.close()
         uiHub?.close()
         brokerHub.close()
@@ -429,7 +469,10 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
         if (tlsManager === undefined) return Promise.resolve('disabled')
         return now === undefined ? tlsManager.checkRenewal() : tlsManager.checkRenewal(now)
       },
-      markReady: () => releasesHub?.markReady(),
+      markReady: () => {
+        releasesHub?.markReady()
+        autoUpdater?.scheduleEvaluate('gateway_ready')
+      },
       terminalChannelCount: () => uiHub?.channelCount() ?? 0,
       hasTerminalChannel: (channel: number) => uiHub?.hasChannel(channel) ?? false,
       syncProviderModels: () => agentConfigService.syncProviderModels({ persist: true }),

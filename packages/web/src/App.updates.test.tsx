@@ -339,4 +339,128 @@ describe('设备更新', () => {
     }
     expect(next.toasts.map(item => item.message)).toEqual(['提示 2', '提示 3', '提示 4', '提示 5'])
   })
+
+  it('设置「版本与更新」展示 GitHub Release Changelog，支持手动同步与 Hub/设备独立自动更新开关', async () => {
+    const devA = makeDevice({ deviceId: 'd-1', hostname: 'alpha', version: '0.1.1' })
+    const devB = makeDevice({ deviceId: 'd-2', hostname: 'beta', version: '0.1.1' })
+    const api = createFakeApi({
+      devices: [devA, devB],
+      githubReleases: {
+        source: {
+          enabled: true,
+          repo: 'grassX1998/starhive',
+          apiBaseUrl: 'https://api.github.com',
+          pollIntervalMs: 900_000,
+          includePrerelease: false,
+          hasToken: false,
+        },
+        syncing: false,
+        lastSyncedAt: '2026-11-25T07:00:00.000Z',
+        releases: [
+          {
+            tagName: 'v0.1.2',
+            version: '0.1.2',
+            name: 'v0.1.2',
+            body: '### 新特性\n- 支持 GitHub Release 自动同步\n- 每台设备可单独开启自动更新',
+            htmlUrl: 'https://github.com/grassX1998/starhive/releases/tag/v0.1.2',
+            publishedAt: '2026-11-25T06:50:00.000Z',
+            prerelease: false,
+            assets: [
+              {
+                kind: 'broker',
+                platform: 'linux-x64',
+                version: '0.1.2',
+                sizeBytes: 2048,
+                downloaded: true,
+              },
+            ],
+          },
+        ],
+        autoUpdate: {
+          gateway: false,
+          devices: { 'd-1': false, 'd-2': true },
+        },
+      },
+    })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [devA, devB])
+
+    const dialog = await openUpdatesPane()
+    expect(await within(dialog).findByText(/GitHub 发布源 · grassX1998\/starhive/)).toBeInTheDocument()
+    expect(within(dialog).getByText('支持 GitHub Release 自动同步')).toBeInTheDocument()
+
+    // 独立切换 Hub 与 alpha 自动更新开关
+    const hubToggle = within(dialog).getByRole('checkbox', { name: 'starhive 服务自动更新' })
+    const alphaToggle = within(dialog).getByRole('checkbox', { name: 'alpha 自动更新' })
+    const betaToggle = within(dialog).getByRole('checkbox', { name: 'beta 自动更新' })
+    expect(hubToggle).not.toBeChecked()
+    expect(alphaToggle).not.toBeChecked()
+    expect(betaToggle).toBeChecked()
+
+    fireEvent.click(hubToggle)
+    await waitFor(() => expect(api.setAutoUpdate).toHaveBeenCalledWith('gateway', true))
+
+    fireEvent.click(alphaToggle)
+    await waitFor(() => expect(api.setAutoUpdate).toHaveBeenCalledWith('d-1', true))
+
+    // 点击「检查更新」触发 GitHub 同步
+    fireEvent.click(within(dialog).getByRole('button', { name: '检查更新' }))
+    await waitFor(() => expect(api.syncGitHubReleases).toHaveBeenCalledWith({ force: true }))
+
+    // 展开并保存发布源配置
+    fireEvent.click(within(dialog).getByRole('button', { name: '配置' }))
+    const proxyInput = within(dialog).getByRole('textbox', { name: 'HTTP 代理' })
+    fireEvent.change(proxyInput, { target: { value: 'http://100.64.0.2:10808' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存配置' }))
+    await waitFor(() =>
+      expect(api.updateReleaseSource).toHaveBeenCalledWith(
+        expect.objectContaining({ proxyUrl: 'http://100.64.0.2:10808' }),
+      ),
+    )
+  })
+
+  it('设备信息弹窗支持单独开关该设备自动更新并查看对应版本更新日志', async () => {
+    const api = createFakeApi({
+      devices: [UPDATE_DEVICE],
+      githubReleases: {
+        source: {
+          enabled: true,
+          repo: 'grassX1998/starhive',
+          apiBaseUrl: 'https://api.github.com',
+          pollIntervalMs: 900_000,
+          includePrerelease: false,
+          hasToken: false,
+        },
+        syncing: false,
+        releases: [
+          {
+            tagName: 'v0.1.2',
+            version: '0.1.2',
+            name: 'v0.1.2',
+            body: '### 问题修复\n- 修复设备热更新状态刷新',
+            htmlUrl: 'https://github.com/grassX1998/starhive/releases/tag/v0.1.2',
+            publishedAt: '2026-11-25T06:50:00.000Z',
+            prerelease: false,
+            assets: [],
+          },
+        ],
+        autoUpdate: { gateway: false, devices: { 'd-1': false } },
+      },
+    })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [UPDATE_DEVICE])
+
+    fireEvent.doubleClick(
+      within(screen.getByRole('complementary', { name: '设备与会话' })).getByText('alpha'),
+    )
+    const dialog = await screen.findByRole('dialog', { name: 'alpha 的设备信息' })
+    const toggle = await within(dialog).findByRole('checkbox', { name: 'alpha 自动更新' })
+    expect(toggle).not.toBeChecked()
+    expect(within(dialog).getByText('查看 v0.1.2 更新日志')).toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    await waitFor(() => expect(api.setAutoUpdate).toHaveBeenCalledWith('d-1', true))
+  })
 })
