@@ -74,6 +74,8 @@ import {
   type HubArtifactKind,
   type ReleasesHub,
 } from './releases.js'
+import type { AutoUpdateOrchestrator } from './releases/autoUpdater.js'
+import type { GitHubReleaseSyncService } from './releases/githubSync.js'
 import type { NetService } from './net.js'
 import type { Store } from './store.js'
 import type { TlsInfo, TlsMaterial } from './tls.js'
@@ -89,6 +91,8 @@ export interface HttpServerDeps {
   brokerHub: BrokerHub
   uiHub: UiHub
   releases: ReleasesHub
+  githubSync?: GitHubReleaseSyncService
+  autoUpdater?: AutoUpdateOrchestrator
   agentConfig: AgentConfigService
   engines: EngineService
   usage?: UsageService

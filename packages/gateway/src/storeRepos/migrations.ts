@@ -149,6 +149,17 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_usage_ledger_device_ts ON usage_ledger (device_id, ts);
     `,
   },
+  {
+    // GitHub Release 同步与每设备/Hub 独立自动更新开关（默认关闭）。
+    version: 11,
+    sql: `
+      ALTER TABLE devices ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE gateway_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `,
+  },
 ] as const
 
 export function runStoreMigrations(db: DatabaseSync): void {

@@ -22,6 +22,7 @@ export interface StartGatewayOptions {
   config?: CreateGatewayOptions['config']
   timeouts?: CreateGatewayOptions['timeouts']
   updateTimeouts?: CreateGatewayOptions['updateTimeouts']
+  releaseSyncFetcher?: CreateGatewayOptions['releaseSyncFetcher']
   port?: number
   host?: string
   logger?: Logger
@@ -55,6 +56,9 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<T
       ...options.config,
     },
     ...(options.updateTimeouts !== undefined ? { updateTimeouts: options.updateTimeouts } : {}),
+    ...(options.releaseSyncFetcher !== undefined
+      ? { releaseSyncFetcher: options.releaseSyncFetcher }
+      : {}),
   })
   return {
     root,

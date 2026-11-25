@@ -30,6 +30,8 @@ export interface DeviceRow {
   engines: EngineStatusMap | null
   /** 引擎安装策略（auto/manual/off）；未设置为 null（视为 auto）。 */
   enginePolicy: EngineInstallPolicy | null
+  /** 是否开启该设备服务的自动更新（默认 false）。 */
+  autoUpdate: boolean
 }
 
 export interface DeviceInsert {
@@ -196,6 +198,7 @@ export function toDeviceRow(row: Record<string, unknown>): DeviceRow {
     caps: asCaps(row.caps),
     engines: asEngines(row.engines),
     enginePolicy: asEnginePolicy(row.engine_policy),
+    autoUpdate: Number(row.auto_update ?? 0) === 1,
   }
 }
 
