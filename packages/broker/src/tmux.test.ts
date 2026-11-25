@@ -144,17 +144,21 @@ describe('TmuxManager', () => {
     const session = await manager.create({ kind: 'codex', cwd })
     // 模拟 tmux 3.8 的默认值（mouse on、黄底指示器）或被改动过的旧 server。
     await tmuxValue(socket, ['set-option', '-g', 'mouse', 'off'])
+    await tmuxValue(socket, ['set-option', '-g', 'set-clipboard', 'off'])
     await tmuxValue(socket, ['set-option', '-g', 'mode-style', 'bg=yellow,fg=black'])
     await manager.configure()
     expect(await tmuxValue(socket, ['show-options', '-gv', 'mouse'])).toBe('on')
+    expect(await tmuxValue(socket, ['show-options', '-gv', 'set-clipboard'])).toBe('on')
     expect(await tmuxValue(socket, ['show-options', '-gv', 'mode-style'])).toBe('bg=#3b4252,fg=#d9d9de')
     expect(await tmuxValue(socket, ['show-options', '-sv', 'terminal-features[10]'])).toBe(
-      'xterm-256color:RGB:sync',
+      'xterm-256color:RGB:sync:clipboard',
     )
     // 再次 configure 保持幂等，不重复追加槽位。
     await manager.configure()
     const features = await tmuxValue(socket, ['show-options', '-s', 'terminal-features'])
-    expect(features.split('\n').filter(line => line.includes('xterm-256color:RGB:sync'))).toHaveLength(1)
+    expect(
+      features.split('\n').filter(line => line.includes('xterm-256color:RGB:sync:clipboard')),
+    ).toHaveLength(1)
     expect(await manager.has(session.name)).toBe(true)
 
     await manager.kill(session.name)
