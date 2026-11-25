@@ -148,6 +148,22 @@ export class PeerServer {
     return { port: actualPort, bound }
   }
 
+  /** 运行中动态补充监听新发现的地址（例如 tailscaled 稍晚就绪时的 Tailnet IP）。 */
+  async ensureHost(host: string): Promise<boolean> {
+    const trimmed = host.trim()
+    if (trimmed.length === 0 || this.boundPort === 0 || this.servers.has(trimmed)) return false
+    try {
+      await this.listenOne(trimmed, this.boundPort)
+      this.logger.info(`peer server bound additional host ${trimmed}:${this.boundPort} (mTLS)`)
+      return true
+    } catch (error) {
+      this.logger.warn(
+        `peer server failed to bind additional host ${trimmed}:${this.boundPort}: ${String(error)}`,
+      )
+      return false
+    }
+  }
+
   /** 证书续签后热重载（不断现有 Peer 连接）。 */
   reloadTls(material: DeviceTlsMaterial): void {
     this.tls = material

@@ -150,6 +150,9 @@ export async function handleDeviceRoutes(
       }
       // 幂等：已存在时 addProject 返回原记录（addedAt 不变）。
       const project = projectDto(deps.store.addProject(body.deviceId, path, deps.clock()))
+      if (deps.brokerHub.isOnline(body.deviceId) && deps.brokerHub.hasFeature(body.deviceId, 'mesh.v1')) {
+        void deps.brokerHub.request(body.deviceId, 'projects.add', { path }).catch(() => undefined)
+      }
       deps.uiHub.projectsChanged(projectDtos(deps.store.listProjects()))
       const payload = { project }
       assertDto(createProjectResponseSchema, payload)
@@ -158,6 +161,9 @@ export async function handleDeviceRoutes(
     }
     // 只解除项目归属，不碰会话/对话；不存在也返回 ok。
     deps.store.deleteProject(body.deviceId, path)
+    if (deps.brokerHub.isOnline(body.deviceId) && deps.brokerHub.hasFeature(body.deviceId, 'mesh.v1')) {
+      void deps.brokerHub.request(body.deviceId, 'projects.remove', { path }).catch(() => undefined)
+    }
     deps.uiHub.projectsChanged(projectDtos(deps.store.listProjects()))
     const payload = { ok: true as const }
     assertDto(deleteProjectResponseSchema, payload)

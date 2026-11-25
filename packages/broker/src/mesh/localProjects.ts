@@ -34,9 +34,11 @@ export class LocalProjectsStore {
   private readonly filePath: string
   private readonly items = new Map<string, PeerProjectItem>()
   private readonly listeners = new Set<(projects: PeerProjectItem[]) => void>()
+  readonly existedOnDisk: boolean
 
   constructor(root: string) {
     this.filePath = join(root, 'state', 'projects.json')
+    this.existedOnDisk = existsSync(this.filePath)
     this.load()
   }
 
@@ -85,6 +87,13 @@ export class LocalProjectsStore {
       this.emit()
     }
     return changed
+  }
+
+  /** 确保落盘（即使当前列表为空），标记一次性迁移已完成。 */
+  markMigrated(): void {
+    if (!existsSync(this.filePath)) {
+      this.persist()
+    }
   }
 
   private emit(): void {

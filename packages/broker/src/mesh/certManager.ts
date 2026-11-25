@@ -24,10 +24,12 @@ import { dirname, join } from 'node:path'
 import {
   certIssueResponseSchema,
   peerDirectoryDocumentSchema,
+  projectsListResponseSchema,
   signedPeerDirectorySchema,
   type AdminAuthVerifier,
   type CertIssueResponse,
   type PeerDirectoryDocument,
+  type PeerProjectItem,
   type SignedPeerDirectory,
   type WebBindMode,
 } from '@starhive/protocol'
@@ -194,6 +196,11 @@ function certDaysRemaining(certPem: string, now = Date.now()): number {
   return (validTo - now) / 86_400_000
 }
 
+function certHasSanIp(certPem: string, ip: string): boolean {
+  const san = new X509Certificate(certPem).subjectAltName ?? ''
+  return san.split(',').some(part => part.trim() === `IP Address:${ip}`)
+}
+
 /**
  * 设备侧 mTLS 证书与签名 Peer 目录管理器：
  * - 存量设备自动通过 `POST /api/certs/bootstrap` 领证，私钥只在本地生成；
@@ -297,7 +304,9 @@ export class MeshCertManager {
     if (this.material !== null) {
       try {
         const remaining = certDaysRemaining(this.material.certPem)
-        if (remaining >= this.renewWithinDays) {
+        const sanMatches =
+          ctx.tailnetIp === undefined || certHasSanIp(this.material.certPem, ctx.tailnetIp)
+        if (remaining >= this.renewWithinDays && sanMatches) {
           return this.material
         }
       } catch {
@@ -398,6 +407,28 @@ export class MeshCertManager {
     const parsed = signedPeerDirectorySchema.safeParse(JSON.parse(response.body))
     if (!parsed.success) throw new Error('invalid directory envelope')
     return this.applySignedDirectory(parsed.data)
+  }
+
+  /** 首次升级一次性拉取 Hub 上归属本设备的项目列表，用于迁移到本地 state/projects.json。 */
+  async fetchHubProjects(): Promise<PeerProjectItem[]> {
+    const pathname = '/api/projects/self'
+    const authHeader =
+      this.material !== null
+        ? createCertProofHeader({
+            certPem: this.material.certPem,
+            keyPem: this.material.keyPem,
+            method: 'GET',
+            pathname,
+          })
+        : `Bearer ${this.credentials.deviceId}.${this.credentials.deviceSecret}`
+    const response = await this.httpRequest('GET', pathname, authHeader)
+    if (response.status === 404) return []
+    if (response.status < 200 || response.status > 299) {
+      throw new Error(`GET ${pathname} failed: HTTP ${response.status}`)
+    }
+    const parsed = projectsListResponseSchema.safeParse(JSON.parse(response.body))
+    if (!parsed.success) return []
+    return parsed.data.projects
   }
 
   private persistIssuedCert(keyPem: string, issued: CertIssueResponse): void {

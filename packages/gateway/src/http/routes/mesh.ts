@@ -4,6 +4,7 @@ import {
   certBootstrapRequestSchema,
   certIssueResponseSchema,
   certRenewRequestSchema,
+  projectsListResponseSchema,
   signedPeerDirectorySchema,
 } from '@starhive/protocol'
 
@@ -14,6 +15,7 @@ import {
   type Auth,
 } from '../../auth.js'
 import type { AuthorityService } from '../../authority.js'
+import type { Store } from '../../store.js'
 import {
   HttpError,
   assertDto,
@@ -26,6 +28,7 @@ import {
 
 export interface MeshRouteDeps {
   auth: Auth
+  store: Store
   authority?: AuthorityService
 }
 
@@ -172,6 +175,25 @@ export async function handleMeshRoutes(
     const directory = authority.getSignedDirectory()
     assertDto(signedPeerDirectorySchema, directory)
     sendJson(res, 200, directory)
+    return true
+  }
+
+  if (pathname === '/api/projects/self') {
+    ensureMethod(method, ['GET'])
+    if (authority === undefined) {
+      throw new HttpError(404, 'NOT_FOUND', 'authority is not enabled')
+    }
+    const deviceId = authenticateDeviceForRenew(req, pathname, deps.auth, authority)
+    if (deviceId === undefined) {
+      throw new HttpError(401, 'UNAUTHORIZED', 'invalid device authentication')
+    }
+    const projects = deps.store
+      .listProjects()
+      .filter(row => row.deviceId === deviceId)
+      .map(row => ({ path: row.path, addedAt: new Date(row.addedAt).toISOString() }))
+    const payload = { projects }
+    assertDto(projectsListResponseSchema, payload)
+    sendJson(res, 200, payload)
     return true
   }
 

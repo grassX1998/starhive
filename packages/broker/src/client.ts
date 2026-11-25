@@ -36,6 +36,7 @@ import { LocalWebService } from './mesh/localWeb.js'
 import { DeviceRuntime, type WebConfigController } from './mesh/peerSession.js'
 import { PeerServer } from './mesh/peerServer.js'
 import { createBrokerServices, type EngineAuthProbeController } from './rpc/clientServices.js'
+import { detectTailnet } from './tailnet.js'
 import type { UsageReporter } from './usage/reporter.js'
 import {
   DEFAULT_CHAT_SUPPORTED,
@@ -538,6 +539,20 @@ export class BrokerClient {
     }
     if (this.certManager === null) return 0
     this.peerStartPromise = (async () => {
+      // 启动 PeerServer 前先探测本机 Tailnet IP，避免只绑定 127.0.0.1 导致远端 Peer 无法直连。
+      if (this.lastTailnet === null) {
+        try {
+          this.lastTailnet =
+            this.tailnetDetector !== undefined
+              ? await this.tailnetDetector()
+              : await detectTailnet({
+                  env: this.toolsEnv,
+                  timeoutMs: this.timeouts.tailnetTimeoutMs,
+                })
+        } catch (error) {
+          this.logger.warn(`mesh tailnet detection failed: ${(error as Error).message}`)
+        }
+      }
       const requestedPort = this.meshOptions?.peerPort ?? DEFAULT_PEER_PORT
       const web = this.webController?.getConfig().config
       const material = await this.certManager!.ensureCert({
@@ -554,9 +569,13 @@ export class BrokerClient {
           : {}),
       })
       if (material === null || this.stopping) return
+      const directoryTailnetIp = this.certManager!.currentDirectory?.devices.find(
+        d => d.deviceId === this.deviceId,
+      )?.tailnetIp
+      const tailnetBindIp = this.lastTailnet?.ip ?? directoryTailnetIp
       const hosts = this.meshOptions?.peerHosts
         ? [...this.meshOptions.peerHosts]
-        : ['127.0.0.1', ...(this.lastTailnet !== null ? [this.lastTailnet.ip] : [])]
+        : ['127.0.0.1', ...(tailnetBindIp !== undefined && tailnetBindIp !== '127.0.0.1' ? [tailnetBindIp] : [])]
       const server = new PeerServer({
         runtime: this.runtime,
         tls: material,
@@ -568,6 +587,21 @@ export class BrokerClient {
       const listenRes = await server.listen(hosts, requestedPort)
       this.peerServer = server
       this.certManager!.startBackgroundTasks()
+      // 立即同步一次最新签名目录，避免重启后长时间使用磁盘旧缓存。
+      void this.certManager!.syncDirectory().catch(error => {
+        this.logger.debug(`initial directory sync skipped: ${String(error)}`)
+      })
+      // 首次升级迁移：若本机尚未有 state/projects.json，一次性从 Hub 同步归属本设备的项目。
+      if (this.localProjects !== null && !this.localProjects.existedOnDisk) {
+        void this.certManager!.fetchHubProjects()
+          .then(items => {
+            if (items.length > 0) this.localProjects?.mergeFromRemote(items)
+            this.localProjects?.markMigrated()
+          })
+          .catch(error => {
+            this.logger.debug(`initial project migration skipped: ${String(error)}`)
+          })
+      }
       if (this.localWebService !== null) {
         await this.localWebService.startIfEnabled().catch(error => {
           this.logger.warn(`local web autostart failed: ${(error as Error).message}`)
@@ -694,6 +728,9 @@ export class BrokerClient {
       .then(body => {
         if (body.tailnet !== undefined && body.tailnet !== null) {
           this.lastTailnet = body.tailnet
+          if (this.peerServer !== null && this.meshOptions?.peerHosts === undefined) {
+            void this.peerServer.ensureHost(body.tailnet.ip)
+          }
         }
         if (!this.transport.isCurrentSocket(ws) || !this.transport.connected) return
         void this.transport
