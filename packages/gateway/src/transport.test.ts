@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -126,6 +126,40 @@ describe('gateway transport security, compression & keepalive', () => {
       expect(spa.status).toBe(200)
       expect(spa.headers['content-type']).toBe('text/html; charset=utf-8')
       expect(spa.headers['content-encoding']).toBe('br')
+    } finally {
+      await test.cleanup()
+      rmSync(webDir, { recursive: true, force: true })
+    }
+  })
+
+  it('produces distinct content-based ETags for same-size epoch-mtime index.html across releases', async () => {
+    const webDir = mkdtempSync(join(tmpdir(), 'starhive-etag-'))
+    const indexPath = join(webDir, 'index.html')
+    const v1 = '<!doctype html><script type="module" src="/assets/index-AAAAAAAA.js"></script>'
+    const v2 = '<!doctype html><script type="module" src="/assets/index-BBBBBBBB.js"></script>'
+    expect(Buffer.byteLength(v1)).toBe(Buffer.byteLength(v2))
+    writeFileSync(indexPath, v1)
+    utimesSync(indexPath, 0, 0)
+
+    const test = await startGateway({ webDir })
+    try {
+      const first = await rawGet(`${test.gateway.url}/`)
+      expect(first.status).toBe(200)
+      const etag1 = String(first.headers['etag'] ?? '')
+      expect(etag1.length).toBeGreaterThan(2)
+
+      // 相同内容返回 304
+      const notModified = await rawGet(`${test.gateway.url}/`, { 'if-none-match': etag1 })
+      expect(notModified.status).toBe(304)
+
+      // 模拟发布包替换：内容变化但字节长度相同、mtime 仍归零为 epoch 0
+      writeFileSync(indexPath, v2)
+      utimesSync(indexPath, 0, 0)
+
+      const second = await rawGet(`${test.gateway.url}/`, { 'if-none-match': etag1 })
+      expect(second.status).toBe(200)
+      expect(second.headers['etag']).not.toBe(etag1)
+      expect(second.body.toString('utf8')).toBe(v2)
     } finally {
       await test.cleanup()
       rmSync(webDir, { recursive: true, force: true })

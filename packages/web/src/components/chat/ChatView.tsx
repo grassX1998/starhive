@@ -12,7 +12,7 @@ import {
   type ChatModelState,
   type ChatSendV3Input,
 } from '@starhive/protocol'
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CHAT_UI, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
@@ -29,10 +29,11 @@ import {
   type ChatState,
   type ChatUserItem,
 } from '../../state/chatStore'
+import { lazyWithRecovery } from '../../lazy'
 import { activeBackgroundTasks } from './BackgroundTasksBar'
 import type { CatalogSheetKind, ChangesDiffData } from './CatalogSheet'
 
-const CatalogSheet = lazy(() =>
+const CatalogSheet = lazyWithRecovery(() =>
   import('./CatalogSheet').then(module => ({ default: module.CatalogSheet })),
 )
 import { ChatComposer, type ComposerSendOptions } from './ChatComposer'

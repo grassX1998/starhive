@@ -1,9 +1,10 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
+import { Suspense, useEffect, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
+import { lazyWithRecovery } from '../../lazy'
 import type { TerminalTab } from '../../state/appState'
 
-const TerminalView = lazy(() =>
+const TerminalView = lazyWithRecovery(() =>
   import('../TerminalView').then(module => ({ default: module.TerminalView })),
 )
 

@@ -248,4 +248,15 @@ describe('快捷键与浮层', () => {
     expect(within(prefs).getByText('通用')).toBeInTheDocument()
     expectNoInternalWords()
   })
+
+  it('点击侧栏 Agent 配置按钮保留上次分区，不会把点击事件写入本地存储', async () => {
+    window.localStorage.setItem('starhive.agentConfigSection', 'skills')
+    const api = createFakeApi({ devices: [DEVICE] })
+    renderApp(api)
+    await waitForMain()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Agent 配置' }))
+    expect(await screen.findByRole('heading', { name: 'Agent 配置' })).toBeInTheDocument()
+    expect(window.localStorage.getItem('starhive.agentConfigSection')).toBe('skills')
+  })
 })

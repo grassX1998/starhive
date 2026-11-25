@@ -1,5 +1,6 @@
-import { lazy, Suspense, type ReactNode } from 'react'
+import { Suspense, type ReactNode } from 'react'
 
+import { lazyWithRecovery } from '../../lazy'
 import type { AgentSection } from './agentModel'
 import { EnginesPanel } from './panels/EnginesPanel'
 import { InstructionsPanel } from './panels/InstructionsPanel'
@@ -9,7 +10,7 @@ import { compatFor, itemMode, type AgentPanelContext } from './panels/shared'
 import { SkillsPanel } from './panels/SkillsPanel'
 import { SubagentsPanel } from './panels/SubagentsPanel'
 
-const LazyUsagePanel = lazy(() =>
+const LazyUsagePanel = lazyWithRecovery(() =>
   import('./panels/UsagePanel').then(module => ({ default: module.UsagePanel })),
 )
 
