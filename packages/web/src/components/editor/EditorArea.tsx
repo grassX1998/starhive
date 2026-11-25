@@ -1,4 +1,4 @@
-import { forwardRef, lazy, Suspense, useImperativeHandle, useRef, useState, type ReactNode } from 'react'
+import { forwardRef, Suspense, useImperativeHandle, useRef, useState, type ReactNode } from 'react'
 
 import type { ChatAttachment } from '@starhive/protocol'
 
@@ -29,9 +29,10 @@ import {
 } from './editorTypes'
 import { isMarkdownPath } from './filePreviewUtils'
 import { isUnder } from './projectFilesHelpers'
+import { lazyWithRecovery } from '../../lazy'
 import type { MonacoSelection } from './MonacoPane'
 
-const ChildSessionViewer = lazy(() =>
+const ChildSessionViewer = lazyWithRecovery(() =>
   import('./ChildSessionViewer').then(module => ({ default: module.ChildSessionViewer })),
 )
 
@@ -40,7 +41,7 @@ export { isFileDirty, type ChildSessionDoc, type DiffDoc, type FileConflict, typ
 const MAX_ATTACHMENT_TEXT = 192 * 1024
 const MAX_ATTACHMENT_TOTAL = 192 * 1024
 
-const MonacoPane = lazy(() => import('./MonacoPane'))
+const MonacoPane = lazyWithRecovery(() => import('./MonacoPane'))
 
 const SAVE_KEY = isMac() ? '⌘S' : 'Ctrl+S'
 

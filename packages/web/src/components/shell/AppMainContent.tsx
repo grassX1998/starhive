@@ -1,6 +1,5 @@
 import type { ChatEngine, ChatSummary, DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
 import {
-  lazy,
   Suspense,
   type MouseEvent as ReactMouseEvent,
   type MutableRefObject,
@@ -8,18 +7,20 @@ import {
 } from 'react'
 
 import type { ApiClient } from '../../api/client'
+import { lazyWithRecovery } from '../../lazy'
 import type { AgentSection } from '../agent/agentModel'
 import type { EditorGuard } from '../editor/EditorWorkspace'
 import { EmptyState } from '../EmptyState'
+import { ErrorBoundary } from '../ErrorBoundary'
 import { ProjectWorkspace, type ProjectWorkspaceHandle } from '../project/ProjectWorkspace'
 
-const AgentConfigView = lazy(() =>
+const AgentConfigView = lazyWithRecovery(() =>
   import('../agent/AgentConfigView').then(module => ({ default: module.AgentConfigView })),
 )
-const ExecPanel = lazy(() =>
+const ExecPanel = lazyWithRecovery(() =>
   import('../ExecPanel').then(module => ({ default: module.ExecPanel })),
 )
-const LooseSessionView = lazy(() =>
+const LooseSessionView = lazyWithRecovery(() =>
   import('../project/LooseSessionView').then(module => ({ default: module.LooseSessionView })),
 )
 import type { TerminalRuntime } from '../project/terminalTab'
@@ -165,44 +166,48 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
     <main className="main">
       <div className="work">
         {ws.active?.type === 'loose' && props.looseSession !== undefined ? (
-          <Suspense fallback={null}>
-            <LooseSessionView
-              deviceId={ws.active.deviceId}
-              session={props.looseSession}
-              device={props.looseDevice}
-              label={
-                props.sessionLabels.get(terminalKey(ws.active.deviceId, props.looseSession.name)) ??
-                sessionDisplayName(props.looseSession)
-              }
-              connection={props.connection}
-              connectionOpen={state.connection === 'open'}
-              runtime={props.terminalRuntime[terminalKey(ws.active.deviceId, props.looseSession.name)]}
-              sidebarVisible={state.sidebar}
-              onShowSidebar={props.onShowSidebar}
-              onOpenAsProject={props.onAddProject}
-              onReconnect={props.onReconnectTerminal}
-            />
-          </Suspense>
+          <ErrorBoundary variant="panel" resetKey={`loose:${ws.active.deviceId}:${ws.active.session}`}>
+            <Suspense fallback={null}>
+              <LooseSessionView
+                deviceId={ws.active.deviceId}
+                session={props.looseSession}
+                device={props.looseDevice}
+                label={
+                  props.sessionLabels.get(terminalKey(ws.active.deviceId, props.looseSession.name)) ??
+                  sessionDisplayName(props.looseSession)
+                }
+                connection={props.connection}
+                connectionOpen={state.connection === 'open'}
+                runtime={props.terminalRuntime[terminalKey(ws.active.deviceId, props.looseSession.name)]}
+                sidebarVisible={state.sidebar}
+                onShowSidebar={props.onShowSidebar}
+                onOpenAsProject={props.onAddProject}
+                onReconnect={props.onReconnectTerminal}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : null}
         {props.showAgentConfig ? (
-          <Suspense fallback={null}>
-            <AgentConfigView
-              api={props.api}
-              devices={ws.devices}
-              connection={props.connection}
-              connectionPhase={props.connectionPhase}
-              canWrite={props.canWrite}
-              sidebarVisible={state.sidebar}
-              onShowSidebar={props.onShowSidebar}
-              onToast={props.onToast}
-              onDirtyChange={dirty => {
-                props.agentConfigDirtyRef.current = dirty
-              }}
-              {...(props.onOpenLoginTerminal === undefined
-                ? {}
-                : { onOpenLoginTerminal: props.onOpenLoginTerminal })}
-            />
-          </Suspense>
+          <ErrorBoundary variant="panel" resetKey="agent-config">
+            <Suspense fallback={null}>
+              <AgentConfigView
+                api={props.api}
+                devices={ws.devices}
+                connection={props.connection}
+                connectionPhase={props.connectionPhase}
+                canWrite={props.canWrite}
+                sidebarVisible={state.sidebar}
+                onShowSidebar={props.onShowSidebar}
+                onToast={props.onToast}
+                onDirtyChange={dirty => {
+                  props.agentConfigDirtyRef.current = dirty
+                }}
+                {...(props.onOpenLoginTerminal === undefined
+                  ? {}
+                  : { onOpenLoginTerminal: props.onOpenLoginTerminal })}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : null}
         {ws.active?.type === 'project' ||
         props.showAgentConfig ||
@@ -239,21 +244,23 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
         ) : null}
       </div>
       {state.panel ? (
-        <Suspense fallback={null}>
-          <ExecPanel
-            execs={state.execs}
-            selectedId={state.execSelected}
-            execDevice={state.execDevice}
-            devices={ws.devices}
-            connection={props.connectionPhase}
-            canWrite={props.canWrite}
-            onClose={props.onCloseExecPanel}
-            onSelect={props.onSelectExec}
-            onDeviceChange={props.onExecDeviceChange}
-            onRun={props.onRunExec}
-            onKill={props.onKillExec}
-          />
-        </Suspense>
+        <ErrorBoundary variant="panel" resetKey="exec-panel">
+          <Suspense fallback={null}>
+            <ExecPanel
+              execs={state.execs}
+              selectedId={state.execSelected}
+              execDevice={state.execDevice}
+              devices={ws.devices}
+              connection={props.connectionPhase}
+              canWrite={props.canWrite}
+              onClose={props.onCloseExecPanel}
+              onSelect={props.onSelectExec}
+              onDeviceChange={props.onExecDeviceChange}
+              onRun={props.onRunExec}
+              onKill={props.onKillExec}
+            />
+          </Suspense>
+        </ErrorBoundary>
       ) : null}
     </main>
   )

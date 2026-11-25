@@ -2,11 +2,12 @@ import '../../styles/agent.css'
 import '../../styles/agent-wizard.css'
 
 import type { ChatEngine, DeviceSummary } from '@starhive/protocol'
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { AGENT_UI, type ConnectionPhase } from '../../copy'
 import { Icon } from '../../icons'
+import { lazyWithRecovery } from '../../lazy'
 import {
   readAgentConfigSection,
   writeAgentConfigSection,
@@ -23,7 +24,7 @@ import {
   type SectionNavCounts,
 } from './AgentConfigFields'
 
-const ImportWizard = lazy(() =>
+const ImportWizard = lazyWithRecovery(() =>
   import('./ImportWizard').then(module => ({ default: module.ImportWizard })),
 )
 import {

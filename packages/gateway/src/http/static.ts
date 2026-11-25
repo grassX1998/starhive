@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { Stats } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -43,7 +44,9 @@ interface CachedCompressedAsset {
 
 const MAX_CACHE_ENTRIES = 64
 const MAX_CACHE_BYTES = 16 * 1024 * 1024
+const MAX_ETAG_CACHE_ENTRIES = 256
 const compressionCache = new Map<string, CachedCompressedAsset>()
+const immutableEtagCache = new Map<string, string>()
 let compressionCacheBytes = 0
 
 function getCachedCompressed(key: string, etag: string): Buffer | undefined {
@@ -127,8 +130,32 @@ async function readIfExists(path: string): Promise<Buffer | undefined> {
   }
 }
 
-function buildEtag(info: Stats): string {
-  return `"${info.size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}"`
+function hashEtag(content: Buffer): string {
+  // 发布包会归零文件 mtime（可复现构建），且 Vite 产出的 index.html 长度常恒定（固定 8 字符 hash），
+  // 仅用 size-mtime 会导致跨版本 ETag 碰撞、刷新一直命中 304 进而加载已失效的旧懒加载 chunk。
+  return `"${createHash('sha256').update(content).digest('hex').slice(0, 32)}"`
+}
+
+function immutableEtagKey(resolvedPath: string, info: Stats): string {
+  return `${resolvedPath}\0${info.dev}\0${info.ino}\0${info.size}\0${Math.trunc(info.mtimeMs)}\0${Math.trunc(info.ctimeMs)}`
+}
+
+function getCachedImmutableEtag(key: string): string | undefined {
+  const etag = immutableEtagCache.get(key)
+  if (etag === undefined) return undefined
+  immutableEtagCache.delete(key)
+  immutableEtagCache.set(key, etag)
+  return etag
+}
+
+function putCachedImmutableEtag(key: string, etag: string): void {
+  if (immutableEtagCache.has(key)) immutableEtagCache.delete(key)
+  while (immutableEtagCache.size >= MAX_ETAG_CACHE_ENTRIES) {
+    const oldest = immutableEtagCache.keys().next().value
+    if (oldest === undefined) break
+    immutableEtagCache.delete(oldest)
+  }
+  immutableEtagCache.set(key, etag)
 }
 
 function etagMatches(header: string | string[] | undefined, etag: string): boolean {
@@ -202,7 +229,22 @@ export async function serveStatic(
   const ext = extname(resolvedPath).toLowerCase()
   const isImmutableAsset = decoded.startsWith('/assets/') && resolvedPath === target
   const cacheControl = isImmutableAsset ? 'public, max-age=31536000, immutable' : 'no-cache'
-  const etag = buildEtag(info)
+  let rawBuffer: Buffer | undefined
+  let etag: string
+  if (isImmutableAsset) {
+    const cacheKey = immutableEtagKey(resolvedPath, info)
+    const cached = getCachedImmutableEtag(cacheKey)
+    if (cached !== undefined) {
+      etag = cached
+    } else {
+      rawBuffer = await readFile(resolvedPath)
+      etag = hashEtag(rawBuffer)
+      putCachedImmutableEtag(cacheKey, etag)
+    }
+  } else {
+    rawBuffer = await readFile(resolvedPath)
+    etag = hashEtag(rawBuffer)
+  }
   const compressible = isCompressibleExtension(ext) && info.size >= COMPRESS_MIN_BYTES
 
   res.setHeader('etag', etag)
@@ -238,7 +280,7 @@ export async function serveStatic(
         payload = cached
         appliedEncoding = encoding
       } else {
-        const raw = await readFile(resolvedPath)
+        const raw = rawBuffer ?? (await readFile(resolvedPath))
         const compressed = await compressBuffer(raw, encoding)
         if (compressed.byteLength < raw.byteLength) {
           putCachedCompressed(cacheKey, etag, encoding, compressed)
@@ -250,7 +292,7 @@ export async function serveStatic(
       }
     }
   } else {
-    payload = await readFile(resolvedPath)
+    payload = rawBuffer ?? (await readFile(resolvedPath))
   }
 
   res.statusCode = 200

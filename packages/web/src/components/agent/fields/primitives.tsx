@@ -1,11 +1,12 @@
 import type { AgentConfigSecretStatus } from '@starhive/protocol'
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { AGENT_UI, relativeTime } from '../../../copy'
 import { Icon } from '../../../icons'
+import { lazyWithRecovery } from '../../../lazy'
 import { MODEL_ALIASES } from '../agentModel'
 
-const MonacoPane = lazy(() => import('../../editor/MonacoPane'))
+const MonacoPane = lazyWithRecovery(() => import('../../editor/MonacoPane'))
 
 export function FieldRow(props: {
   label: ReactNode

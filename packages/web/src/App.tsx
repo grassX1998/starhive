@@ -1,5 +1,5 @@
 import type { ChatEngine, ChatSummary, DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 
 import { ApiClient } from './api/client'
 import type { AgentSection } from './components/agent/agentModel'
@@ -7,8 +7,10 @@ import { ChatArchiveConfirmModal } from './components/chat/ChatColumnViews'
 import { TaskArchiveDialog } from './components/chat/TaskArchiveDialog'
 import { engineState, modesForEngine, writeLastEngine } from './components/chat/chatCache'
 import { ContextMenu, type MenuState } from './components/ContextMenu'
+import { ErrorBoundary } from './components/ErrorBoundary'
+import { lazyWithRecovery } from './lazy'
 
-const CommandPalette = lazy(() =>
+const CommandPalette = lazyWithRecovery(() =>
   import('./components/CommandPalette').then(module => ({ default: module.CommandPalette })),
 )
 import type { EditorGuard } from './components/editor/EditorWorkspace'
@@ -164,7 +166,7 @@ export function App(props: AppProps): ReactNode {
   }, [])
 
   const openAgentConfig = useCallback((section?: AgentSection): void => {
-    if (section !== undefined) writeAgentConfigSection(section)
+    if (typeof section === 'string') writeAgentConfigSection(section)
     wsDispatch({ type: 'activate-agent-config' })
     writeActive({ type: 'agent-config' })
   }, [])
@@ -718,7 +720,7 @@ export function App(props: AppProps): ReactNode {
           onClearNew={deviceId => dispatch({ type: 'clear-new', deviceId })}
           onAddDevice={openAddDevice}
           onSettings={() => openSettings('general')}
-          onAgentConfig={openAgentConfig}
+          onAgentConfig={() => openAgentConfig()}
           onPalette={openPalette}
           onUnsupported={message => showToast(message)}
         />
@@ -790,29 +792,35 @@ export function App(props: AppProps): ReactNode {
       <ContextMenu menu={menu} onClose={clearMenu} />
 
       {state.paletteOpen ? (
-        <Suspense fallback={null}>
-          <CommandPalette
-            devices={ws.devices}
-            sessions={sessionsMap}
-            projects={ws.projects}
-            connection={connectionPhase}
-            activeDeviceId={activeDeviceId}
-            onClose={() => dispatch({ type: 'palette', open: false })}
-            onActivateProject={activateProject}
-            onOpenSession={ops.openSessionAnywhere}
-            onQuickCreate={ops.quickCreate}
-            onOpenFolder={deviceId => openFolderDialog(deviceId)}
-            onRunPanel={togglePanel}
-            onAddDevice={openAddDevice}
-            onSettings={openSettings}
-            onAgentConfig={openAgentConfig}
-            onToggleSidebar={() => dispatch({ type: 'sidebar', visible: !state.sidebar })}
-            onLogout={logout}
-            onDeviceInfo={deviceId =>
-              dispatch({ type: 'modal', modal: { type: 'device-info', deviceId } })
-            }
-          />
-        </Suspense>
+        <ErrorBoundary
+          variant="modal"
+          resetKey="command-palette"
+          onClose={() => dispatch({ type: 'palette', open: false })}
+        >
+          <Suspense fallback={null}>
+            <CommandPalette
+              devices={ws.devices}
+              sessions={sessionsMap}
+              projects={ws.projects}
+              connection={connectionPhase}
+              activeDeviceId={activeDeviceId}
+              onClose={() => dispatch({ type: 'palette', open: false })}
+              onActivateProject={activateProject}
+              onOpenSession={ops.openSessionAnywhere}
+              onQuickCreate={ops.quickCreate}
+              onOpenFolder={deviceId => openFolderDialog(deviceId)}
+              onRunPanel={togglePanel}
+              onAddDevice={openAddDevice}
+              onSettings={openSettings}
+              onAgentConfig={() => openAgentConfig()}
+              onToggleSidebar={() => dispatch({ type: 'sidebar', visible: !state.sidebar })}
+              onLogout={logout}
+              onDeviceInfo={deviceId =>
+                dispatch({ type: 'modal', modal: { type: 'device-info', deviceId } })
+              }
+            />
+          </Suspense>
+        </ErrorBoundary>
       ) : null}
 
       <AppModals
@@ -847,7 +855,7 @@ export function App(props: AppProps): ReactNode {
         onReloadConfig={ops.reloadConfig}
         onUploadArtifact={ops.uploadArtifact}
         onLogout={logout}
-        onOpenAgentConfig={openAgentConfig}
+        onOpenAgentConfig={() => openAgentConfig()}
         onEndSession={ops.endSession}
         onToast={showToast}
       />
