@@ -483,4 +483,142 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
     expect(branches).not.toContain('feat/squash-me')
     expect((await readChatMeta(brokerRoot, chatId))?.archiveReason).toBe('merged')
   })
+
+  it('GitHub /check-runs 返回 403 且无限流时自动降级查询 Actions Runs/Jobs 与 Job 元数据日志', async () => {
+    const ghToken = 'github_pat_actions_fallback'
+    const ghServer = await startServer((req, res) => {
+      if (req.url?.includes('/pulls?')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify([]))
+        return
+      }
+      if (req.url === '/repos/org/repo/commits/sha222/check-runs?per_page=100') {
+        res.writeHead(403, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ message: 'Resource not accessible by personal access token' }))
+        return
+      }
+      if (req.url === '/repos/org/repo/actions/runs?head_sha=sha222&per_page=10') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            workflow_runs: [
+              {
+                id: 901,
+                workflow_id: 1,
+                name: 'CI',
+                html_url: 'https://github.com/org/repo/actions/runs/901',
+                status: 'completed',
+                conclusion: 'failure',
+              },
+              {
+                id: 900,
+                workflow_id: 1,
+                name: 'CI',
+                html_url: 'https://github.com/org/repo/actions/runs/900',
+                status: 'completed',
+                conclusion: 'failure',
+              },
+            ],
+          }),
+        )
+        return
+      }
+      if (req.url === '/repos/org/repo/actions/runs/901/jobs?per_page=100') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            jobs: [
+              {
+                id: 7001,
+                name: 'Build & Typecheck',
+                status: 'completed',
+                conclusion: 'success',
+                html_url: 'https://github.com/org/repo/actions/runs/901/job/7001',
+                started_at: '2026-11-25T12:00:00Z',
+                completed_at: '2026-11-25T12:00:25Z',
+              },
+              {
+                id: 7002,
+                name: 'Unit & Integration Tests',
+                status: 'completed',
+                conclusion: 'failure',
+                html_url: 'https://github.com/org/repo/actions/runs/901/job/7002',
+                started_at: '2026-11-25T12:00:00Z',
+                completed_at: '2026-11-25T12:01:00Z',
+              },
+            ],
+          }),
+        )
+        return
+      }
+      if (req.url === '/repos/org/repo/check-runs/7002') {
+        res.writeHead(403, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ message: 'Resource not accessible by personal access token' }))
+        return
+      }
+      if (req.url === '/repos/org/repo/actions/jobs/7002') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            id: 7002,
+            name: 'Unit & Integration Tests',
+            html_url: 'https://github.com/org/repo/actions/runs/901/job/7002',
+          }),
+        )
+        return
+      }
+      if (req.url === '/repos/org/repo/actions/jobs/7002/logs') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' })
+        res.end(`FAIL exec.test.ts token=${ghToken}`)
+        return
+      }
+      res.writeHead(404).end()
+    })
+    closers.push(ghServer.close)
+
+    const github = createGitHubAdapter()
+    const ghAccount = {
+      accountId: 'scm_gh',
+      provider: 'github' as const,
+      name: 'GH',
+      host: 'github.com',
+      apiBaseUrl: ghServer.url,
+      tokenSet: true,
+      proxyMode: 'direct' as const,
+      updatedAt: '2026-11-25T00:00:00.000Z',
+    }
+
+    const res = await github.pollBranchRemoteStatus({
+      account: ghAccount,
+      token: ghToken,
+      ownerRepo: 'org/repo',
+      branch: 'master',
+      baseBranch: 'master',
+      headSha: 'sha222',
+      now: new Date('2026-11-25T12:05:00.000Z'),
+    })
+    expect(res.etag).toBeUndefined()
+    expect(res.status.ci.state).toBe('failed')
+    expect(res.status.ci.total).toBe(2)
+    expect(res.status.ci.passed).toBe(1)
+    expect(res.status.ci.failed).toBe(1)
+    expect(res.status.ci.url).toBe('https://github.com/org/repo/actions/runs/901')
+    expect(res.status.ci.checks[1]).toMatchObject({
+      id: '7002',
+      name: 'Unit & Integration Tests',
+      status: 'completed',
+      conclusion: 'failure',
+      durationSec: 60,
+    })
+
+    const logRes = await github.fetchFailedCheckLog({
+      account: ghAccount,
+      token: ghToken,
+      ownerRepo: 'org/repo',
+      checkId: '7002',
+    })
+    expect(logRes.name).toBe('Unit & Integration Tests')
+    expect(logRes.url).toBe('https://github.com/org/repo/actions/runs/901/job/7002')
+    expect(logRes.excerpt).toBe('FAIL exec.test.ts token=***')
+  })
 })

@@ -75,22 +75,27 @@ describe('ExecManager', () => {
     harness.manager.start({
       execId: 'timeout',
       cmd: `echo $$ > ${shellQuote(pgidFile)}; exec sleep 30`,
-      timeoutMs: 100,
+      timeoutMs: 500,
     })
+
+    const pgid = await waitFor(
+      async () => {
+        try {
+          const parsed = Number.parseInt((await readFile(pgidFile, 'utf8')).trim(), 10)
+          return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
+        } catch {
+          return undefined
+        }
+      },
+      2_000,
+      'exec pgid',
+    )
 
     const exit = await harness.waitExit()
     expect(exit.reason).toBe('timeout')
     expect(exit.code).toBeNull()
     expect(exit.signal).not.toBeNull()
 
-    const pgid = await waitFor(
-      async () => {
-        const parsed = Number.parseInt((await readFile(pgidFile, 'utf8')).trim(), 10)
-        return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
-      },
-      2_000,
-      'exec pgid',
-    )
     await waitFor(() => !isProcessGroupAlive(pgid), 2_000, 'process group exit')
   })
 
