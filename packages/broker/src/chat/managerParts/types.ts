@@ -139,6 +139,7 @@ export interface CachedListSummary {
   runningSubagents: number
   runningBgTasks: number
   lastSeq: number
+  fallbackTitle?: string
   remoteStatus?: TaskRemoteStatus
 }
 

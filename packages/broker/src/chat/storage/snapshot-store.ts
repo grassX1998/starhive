@@ -262,6 +262,29 @@ export function buildChatSnapshot(
   return preTrimmed && !event.truncated ? { ...event, truncated: true } : event
 }
 
+/** 当尚未由用户或引擎命名时，从首条非空用户消息提取展示标题（不写死 meta.title，保留引擎自动命名能力）。 */
+export function deriveFallbackTitle(messages: readonly ChatMessage[]): string | undefined {
+  for (const message of messages) {
+    if (message.role !== 'user') continue
+    const line = message.text.split('\n')[0]?.trim() ?? ''
+    if (line.length === 0) continue
+    return line.length > 32 ? `${line.slice(0, 32)}…` : line
+  }
+  return undefined
+}
+
+export function resolveSummaryTitle(
+  meta: Pick<ChatMeta, 'title' | 'kind' | 'worktree'>,
+  fallbackTitle: string | undefined,
+): string | undefined {
+  const isLegacyBranchTitle =
+    meta.kind === 'task' &&
+    meta.worktree !== undefined &&
+    meta.title === meta.worktree.branch
+  if (meta.title !== undefined && !isLegacyBranchTitle) return meta.title
+  return fallbackTitle ?? meta.title
+}
+
 export function buildChatSummary(
   meta: ChatMeta,
   state: ReconstructedChat,
@@ -286,7 +309,8 @@ export function buildChatSummary(
     updatedAt: meta.updatedAt,
     lastSeq: state.lastSeq,
   }
-  if (meta.title !== undefined) summary.title = meta.title
+  const resolvedTitle = resolveSummaryTitle(meta, deriveFallbackTitle(state.messages))
+  if (resolvedTitle !== undefined) summary.title = resolvedTitle
   if (meta.engineVersion !== undefined) summary.engineVersion = meta.engineVersion
   if (meta.closedAt !== undefined) summary.closedAt = meta.closedAt
   if (meta.archived !== undefined) summary.archived = meta.archived

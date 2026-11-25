@@ -351,7 +351,6 @@ export function createTaskOpHandlers(
           engine: input.engine,
           cwd: wt.path,
           mode,
-          title: wt.branch,
           kind: 'task',
           projectPath,
           worktree: {

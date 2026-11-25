@@ -22,6 +22,7 @@ import {
   type ChatLogReadResult,
   type ChatMeta,
 } from '../log.js'
+import { resolveSummaryTitle } from '../storage/snapshot-store.js'
 import type { ChatHostOp, ChatReplayEvent, ChatSnapshotInput, ChatSnapshotResult } from '../wire.js'
 import type { CachedListSummary, ChatRuntime } from './types.js'
 
@@ -36,7 +37,7 @@ export async function listSummarySignature(root: string, meta: ChatMeta): Promis
   const sn =
     snapshotInfo === null ? '-' : `${snapshotInfo.size}:${Math.trunc(snapshotInfo.mtimeMs)}`
   const rm = remoteInfo === null ? '-' : `${remoteInfo.size}:${Math.trunc(remoteInfo.mtimeMs)}`
-  return `${meta.updatedAt}|${meta.baseSeq}|${meta.mode}|${meta.closedAt ?? ''}|${meta.archived === true ? 1 : 0}|${meta.worktree?.branch ?? ''}|${meta.worktree?.cleanedAt ?? ''}|${ev}|${sn}|${rm}`
+  return `${meta.updatedAt}|${meta.title ?? ''}|${meta.baseSeq}|${meta.mode}|${meta.closedAt ?? ''}|${meta.archived === true ? 1 : 0}|${meta.worktree?.branch ?? ''}|${meta.worktree?.cleanedAt ?? ''}|${ev}|${sn}|${rm}`
 }
 
 export function buildSummaryFromCached(
@@ -61,7 +62,8 @@ export function buildSummaryFromCached(
     updatedAt: meta.updatedAt,
     lastSeq: cached.lastSeq,
   }
-  if (meta.title !== undefined) summary.title = meta.title
+  const resolvedTitle = resolveSummaryTitle(meta, cached.fallbackTitle)
+  if (resolvedTitle !== undefined) summary.title = resolvedTitle
   if (meta.engineVersion !== undefined) summary.engineVersion = meta.engineVersion
   if (meta.closedAt !== undefined) summary.closedAt = meta.closedAt
   if (meta.archived !== undefined) summary.archived = meta.archived
