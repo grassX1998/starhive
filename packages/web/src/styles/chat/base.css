@@ -269,6 +269,21 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ctool-title.p-path {
+  display: inline-flex;
+  align-items: baseline;
+  text-overflow: clip;
+}
+.ctool-title.p-path .p-prefix {
+  flex: none;
+  margin-right: 4px;
+}
+.ctool-title.p-path .p-dir,
+.ctool-title.p-path .p-sep,
+.ctool-title.p-path .p-name {
+  font-family: var(--mono);
+  font-size: 12px;
+}
 .ctool-status {
   color: var(--muted);
   font-size: 11.5px;

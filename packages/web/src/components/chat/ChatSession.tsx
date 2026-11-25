@@ -626,6 +626,8 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
   return (
     <ChatView
       state={state}
+      cwd={state.summary?.cwd ?? props.summary.cwd}
+      {...(props.deviceHome === undefined ? {} : { deviceHome: props.deviceHome })}
       connectionOpen={props.connectionOpen}
       deviceOnline={props.deviceOnline}
       synced={synced}
