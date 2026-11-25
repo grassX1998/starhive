@@ -143,6 +143,12 @@ export function SidebarProjectItem({
               const chatSelected = selected && activeChatId === chat.chatId
               const sesIndex = sessionOrder?.indexOf(`chat:${item.key}\u0000${chat.chatId}`) ?? -1
               const isTask = chat.kind === 'task'
+              const isRecyclableTask =
+                isTask &&
+                chat.worktree !== undefined &&
+                chat.worktree.cleanedAt === undefined &&
+                (chat.remoteStatus?.mergedIntoBase === true ||
+                  chat.remoteStatus?.pr?.state === 'merged')
               return (
                 <div
                   key={chat.chatId}
@@ -206,15 +212,19 @@ export function SidebarProjectItem({
                   {!offline && onArchiveProjectChat !== undefined ? (
                     <button
                       type="button"
-                      className="ib ses-arch"
-                      title={CHAT_UI.historyArchive}
-                      aria-label={`${CHAT_UI.historyArchive} ${chatLabel}`}
+                      className={`ib ses-arch${isRecyclableTask ? ' recyclable' : ''}`}
+                      title={isRecyclableTask ? TASK_CI_UI.sidebarRecycleTitle : CHAT_UI.historyArchive}
+                      aria-label={
+                        isRecyclableTask
+                          ? `${TASK_CI_UI.sidebarRecycleTitle} ${chatLabel}`
+                          : `${CHAT_UI.historyArchive} ${chatLabel}`
+                      }
                       onClick={event => {
                         event.stopPropagation()
                         onArchiveProjectChat(chat)
                       }}
                     >
-                      <Icon name="archive" />
+                      <Icon name={isRecyclableTask ? 'recycle' : 'archive'} />
                     </button>
                   ) : null}
                   <SessionStatusIcon chat={chat} />

@@ -51,7 +51,7 @@ import { mapCodexItem } from './codex/items.js'
 import { buildPlanEnv } from '../host/planWatcher.js'
 import { ensureCodexModelCatalog } from './codexCatalog.js'
 import { terminateChildProcess } from './shared/process.js'
-import { collectSecretValues, redactSecrets } from './shared/redactor.js'
+import { applyExtraPathDirs, collectSecretValues, redactSecrets } from './shared/redactor.js'
 
 /**
  * Codex 引擎适配器：把 `codex app-server` 的 v2 JSON-RPC 协议映射成归一化 AdapterEvent。
@@ -164,6 +164,7 @@ class CodexEngineAdapter implements EngineAdapter {
       ...options.runtime.env,
       ...buildPlanEnv(options.chatId, options.planDir),
     }
+    applyExtraPathDirs(childEnv, options.runtime.extraPathDirs)
     if (options.runtime.authMode === 'subscription') {
       delete childEnv.MAGPIE_API_KEY
       delete childEnv.OPENAI_API_KEY

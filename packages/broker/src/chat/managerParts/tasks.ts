@@ -33,7 +33,9 @@ import {
   type ChatMeta,
 } from '../log.js'
 import { isRecord } from '../wire.js'
-import type { ChatManagerOpsContext } from './types.js'
+import type { EngineRuntime, EngineRuntimeUnavailable } from '../contracts.js'
+import type { Logger } from '../../log.js'
+import type { ChatManagerOpsContext, ChatManagerOptions } from './types.js'
 import { loadChatState } from '../log.js'
 
 const MAX_COMPLETED_OPS = 200
@@ -684,4 +686,26 @@ export async function syncWorktreeBranchMeta(options: {
     updated = true
   }
   if (updated) options.notifyChatsChanged()
+}
+
+export async function applyTaskRuntimePatch(
+  meta: ChatMeta,
+  resolved: EngineRuntime | { unavailable: EngineRuntimeUnavailable } | null,
+  resolver: ChatManagerOptions['resolveTaskRuntimePatch'],
+  logger: Logger,
+): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable } | null> {
+  if (resolved === null || 'unavailable' in resolved || meta.kind !== 'task' || resolver === undefined) {
+    return resolved
+  }
+  const patch = await resolver(meta).catch(error => {
+    logger.warn(`failed to resolve task runtime patch: ${(error as Error).message}`)
+    return null
+  })
+  if (patch === null) return resolved
+  const mergedDirs = [...(resolved.extraPathDirs ?? []), ...(patch.extraPathDirs ?? [])]
+  return {
+    ...resolved,
+    env: { ...resolved.env, ...patch.env },
+    ...(mergedDirs.length > 0 ? { extraPathDirs: mergedDirs } : {}),
+  }
 }

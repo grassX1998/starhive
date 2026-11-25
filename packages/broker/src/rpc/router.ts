@@ -39,6 +39,7 @@ import type { ExecManager } from '../exec.js'
 import type { FsManager } from '../fs.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
+import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
 import { isBrokerDomainError } from '../shared/errors.js'
@@ -99,6 +100,7 @@ export interface BrokerDispatchContext {
   chat: ChatManager | null
   scm?: ScmManager | null
   taskMonitor?: TaskMonitor | null
+  deliveryAutopilot?: DeliveryAutopilot | null
   systemEngines: SystemEngineProbe | null
   hasFeature(feature: BrokerFeature): boolean
   requireFeature(feature: BrokerFeature): void
@@ -334,6 +336,27 @@ export async function dispatchBrokerRequest(
       return requireScm(ctx, frame.op).projectPut(frame.body.projectPath, frame.body.config)
     case 'scm.prCreate': {
       const created = await requireScm(ctx, frame.op).prCreate(frame.body)
+      if (
+        ctx.deliveryAutopilot !== null &&
+        ctx.deliveryAutopilot !== undefined &&
+        (frame.body.autoMerge === true ||
+          frame.body.autoFixCi === true ||
+          frame.body.autoResolveConflict === true)
+      ) {
+        const delivery = await ctx.deliveryAutopilot.configureAfterPr(frame.body.chatId, {
+          ...(frame.body.autoMerge !== undefined ? { autoMerge: frame.body.autoMerge } : {}),
+          ...(frame.body.mergeMethod !== undefined ? { mergeMethod: frame.body.mergeMethod } : {}),
+          ...(frame.body.autoFixCi !== undefined ? { autoFixCi: frame.body.autoFixCi } : {}),
+          ...(frame.body.autoResolveConflict !== undefined
+            ? { autoResolveConflict: frame.body.autoResolveConflict }
+            : {}),
+          prNumber: created.pr.number,
+          ...(created.remoteStatus.headSha !== undefined
+            ? { headSha: created.remoteStatus.headSha }
+            : {}),
+        })
+        created.remoteStatus = { ...created.remoteStatus, delivery }
+      }
       ctx.taskMonitor?.triggerForChat(frame.body.chatId)
       return created
     }
@@ -354,6 +377,23 @@ export async function dispatchBrokerRequest(
         )
       }
       return ctx.taskMonitor.failedCheckLog(frame.body.chatId, frame.body.checkId)
+    }
+    case 'task.deliveryUpdate': {
+      if (
+        !hasScmV1(ctx.negotiated) ||
+        ctx.deliveryAutopilot === null ||
+        ctx.deliveryAutopilot === undefined
+      ) {
+        throw new BrokerRequestError(
+          'UNSUPPORTED_BY_DEVICE',
+          `${frame.op} requires scm.v1 negotiation`,
+        )
+      }
+      const res = await ctx.deliveryAutopilot.handleUpdate(frame.body)
+      if (frame.body.action === 'configure' || frame.body.action === 'resume') {
+        ctx.taskMonitor?.triggerForChat(frame.body.chatId)
+      }
+      return res
     }
     case 'engines.ensure': {
       ctx.requireFeature('engines.v1')
