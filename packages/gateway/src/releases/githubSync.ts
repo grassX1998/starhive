@@ -698,14 +698,18 @@ export class GitHubReleaseSyncService {
       this.initialTimer = setTimeout(() => {
         this.initialTimer = undefined
         if (!this.closing && this.source.enabled) {
-          void this.sync()
+          void this.sync().catch(error => {
+            this.deps.logger.warn(`scheduled GitHub release sync failed: ${String(error)}`)
+          })
         }
       }, Math.max(0, this.initialDelayMs))
       this.initialTimer.unref()
     }
     this.pollTimer = setInterval(() => {
       if (!this.closing && this.source.enabled) {
-        void this.sync()
+        void this.sync().catch(error => {
+          this.deps.logger.warn(`scheduled GitHub release sync failed: ${String(error)}`)
+        })
       }
     }, this.source.pollIntervalMs)
     this.pollTimer.unref()

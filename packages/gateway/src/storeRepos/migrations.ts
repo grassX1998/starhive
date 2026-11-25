@@ -2,7 +2,25 @@ import type { DatabaseSync } from 'node:sqlite'
 
 interface Migration {
   version: number
-  sql: string
+  sql?: string
+  apply?: (db: DatabaseSync) => void
+}
+
+function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: unknown }>
+  return rows.some(row => row.name === column)
+}
+
+function ensureAutoUpdateSchema(db: DatabaseSync): void {
+  if (!hasColumn(db, 'devices', 'auto_update')) {
+    db.exec('ALTER TABLE devices ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 0;')
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS gateway_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+  `)
 }
 
 /**
@@ -152,13 +170,12 @@ export const MIGRATIONS: readonly Migration[] = [
   {
     // GitHub Release 同步与每设备/Hub 独立自动更新开关（默认关闭）。
     version: 11,
-    sql: `
-      ALTER TABLE devices ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 0;
-      CREATE TABLE gateway_settings (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      );
-    `,
+    apply: ensureAutoUpdateSchema,
+  },
+  {
+    // 兼容历史上已占用过 schema_version=11 的生产库，幂等补齐 auto_update 与 gateway_settings。
+    version: 12,
+    apply: ensureAutoUpdateSchema,
   },
 ] as const
 
@@ -185,7 +202,8 @@ export function runStoreMigrations(db: DatabaseSync): void {
     if (migration.version <= current) continue
     db.exec('BEGIN IMMEDIATE')
     try {
-      db.exec(migration.sql)
+      if (migration.sql !== undefined) db.exec(migration.sql)
+      migration.apply?.(db)
       db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(migration.version)
       db.exec('COMMIT')
     } catch (error) {
