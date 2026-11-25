@@ -60,6 +60,17 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
     terminalRef.current = terminal
     fitRef.current = fit
 
+    // tmux attach 会下发 DA1 (\x1b[c) / DA2 (\x1b[>c) 查询并设 5 秒超时（TTY_REQUEST_TIMEOUT）；
+    // 浏览器后台标签页节流 setTimeout、弱网重连或重复应答会让 xterm 回发的 \x1b[?1;2c / \x1b[>0;276;0c
+    // 迟到或重复，被 tmux 原样透传进 shell 命令行（出现 0;276;0c）。
+    // broker 已通过 TERM=xterm-256color 与 tmux terminal-features 显式声明能力，无需跨网回发 DA1/DA2；
+    // OSC 10/11 配色查询由 tmux 始终吞掉，保留不受影响。
+    const da1Subscription = terminal.parser?.registerCsiHandler({ final: 'c' }, () => true)
+    const da2Subscription = terminal.parser?.registerCsiHandler(
+      { prefix: '>', final: 'c' },
+      () => true,
+    )
+
     const dataSubscription = terminal.onData(data => {
       if (statusRef.current !== 'ok') return
       connection.writeTerminal(tab.key, data)
@@ -70,7 +81,7 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
     let boundChannel: number | null = null
     const handleTerminalEvent = (event: ConnectionEvent): void => {
       if (event.type !== 'terminal' || event.key !== tab.key) return
-      // 同步更新状态，避免 React 重渲染前把 tmux 首屏能力查询应答（DA/OSC）误拦截。
+      // 同步更新状态，避免 React 重渲染前把 tmux 首屏能力查询应答（如 OSC 配色查询）误拦截。
       statusRef.current = event.status
       if (event.status === 'ok') {
         const nextChannel = event.channel ?? null
@@ -161,6 +172,8 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
       dataStreamUnsubscribe?.()
       eventUnsubscribe()
       dataSubscription.dispose()
+      da1Subscription?.dispose()
+      da2Subscription?.dispose()
       terminal.dispose()
       terminalRef.current = null
       fitRef.current = null
