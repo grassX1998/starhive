@@ -35,6 +35,7 @@ import { ChatView, type ChatCatalogStatus } from './ChatView'
 import { EFFORT_LABEL, GROUPED_EFFORT_LABEL, groupModelCatalog } from './composerUtils'
 import {
   CHILD_LIVE_REFRESH_MS,
+  describeChildHistoryError,
   loadChildItems,
   readCachedChatState,
   writeCachedChatState,
@@ -115,7 +116,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     title: string
     items: readonly ChatItem[]
     loading: boolean
-    error?: boolean
+    error?: string
   } | null>(null)
   const [synced, setSynced] = useState(false)
   const [catalog, setCatalog] = useState<ChatCatalogResponse | null>(null)
@@ -381,13 +382,13 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
           loading: false,
         })
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         setChildView({
           childRef,
           title: summaryText,
           items: [],
           loading: false,
-          error: true,
+          error: describeChildHistoryError(error),
         })
       })
   }
@@ -564,12 +565,15 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     const pendingApprovals = state.approvals.filter(a => a.status === 'pending')
     const pendingQuestionsCount = (state.questions ?? []).filter(q => q.status === 'pending').length
     const contextLimit = modelMeta?.contextWindow
-    const effectiveRunningSubagents = synced
-      ? runningSubagents
-      : Math.max(runningSubagents, props.summary.runningSubagents ?? 0)
-    const effectiveRunningBgTasks = synced
-      ? runningBgTasks
-      : Math.max(runningBgTasks, props.summary.runningBgTasks ?? 0)
+    const tailOnly = state.historyBeforeSeq !== undefined
+    const effectiveRunningSubagents =
+      synced && !tailOnly
+        ? runningSubagents
+        : Math.max(runningSubagents, props.summary.runningSubagents ?? 0)
+    const effectiveRunningBgTasks =
+      synced && !tailOnly
+        ? runningBgTasks
+        : Math.max(runningBgTasks, props.summary.runningBgTasks ?? 0)
     const { latestPlan, artifacts: planArtifacts } = extractAgentPlan(state.items, {
       turnState: state.turnState,
     })

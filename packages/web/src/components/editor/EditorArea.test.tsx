@@ -205,4 +205,42 @@ describe('EditorArea 三种编辑状态', () => {
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
     expect(props.onCloseDoc).toHaveBeenCalledWith(childDoc.id)
   })
+
+  it('只读子会话加载失败时展示明确原因并提供重试按钮，点击重试后恢复展示', async () => {
+    const chatChildHistory = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('读取子会话历史失败（HTTP 404）'))
+      .mockResolvedValueOnce({
+        messages: [
+          {
+            id: 'a1',
+            role: 'assistant' as const,
+            text: '重试后成功读取子会话',
+            at: '2026-11-24T00:00:10.000Z',
+          },
+        ],
+      })
+    const connection = { chatChildHistory } as unknown as EditorAreaProps['connection']
+    const childDoc = {
+      kind: 'child-session' as const,
+      id: 'child:chat-1:ses_child_err',
+      path: 'child:chat-1:ses_child_err',
+      name: '子代理：失败重试',
+      chatId: 'chat-1',
+      childRef: 'ses_child_err',
+      engine: 'opencode' as const,
+    }
+    const props = makeProps({
+      docs: [makeDoc(), childDoc],
+      activeDocId: childDoc.id,
+      connection,
+      deviceId: 'dev-1',
+    })
+    render(<EditorArea {...props} />)
+
+    expect(await screen.findByText(/HTTP 404/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('重试后成功读取子会话')).toBeInTheDocument()
+    expect(chatChildHistory).toHaveBeenCalledTimes(2)
+  })
 })

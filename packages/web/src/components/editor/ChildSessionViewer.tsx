@@ -7,8 +7,12 @@ import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import { ScrollPane } from '../../layout'
 import type { ChatItem } from '../../state/chatStore'
-import { EmptyState, Notice, Spinner } from '../../ui'
-import { CHILD_LIVE_REFRESH_MS, loadChildItems } from '../chat/chatCache'
+import { EmptyState, Notice, Spinner, Button } from '../../ui'
+import {
+  CHILD_LIVE_REFRESH_MS,
+  describeChildHistoryError,
+  loadChildItems,
+} from '../chat/chatCache'
 import { MessageList } from '../chat/MessageList'
 
 export interface ChildSessionViewerProps {
@@ -36,7 +40,9 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
     props
   const [items, setItems] = useState<readonly ChatItem[]>([])
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const itemsCountRef = useRef(0)
+  itemsCountRef.current = items.length
   const wasRunningRef = useRef(false)
   const sessionKey = `${deviceId}:${chatId}:${childRef}`
   const prevKeyRef = useRef(sessionKey)
@@ -46,25 +52,25 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
       if (connection === null || !connectionOpen) {
         if (!silent) {
           setLoading(false)
-          setError(true)
+          setError('连接已断开，重连后可刷新查看子会话')
         }
         return false
       }
       if (!silent) {
         setLoading(true)
-        setError(false)
+        setError(null)
       }
       try {
         const next = await loadChildItems(connection, deviceId, chatId, childRef)
         setItems(next)
         setLoading(false)
-        setError(false)
+        setError(null)
         return true
-      } catch {
+      } catch (err: unknown) {
         if (!silent) {
           setItems([])
           setLoading(false)
-          setError(true)
+          setError(describeChildHistoryError(err))
         }
         return false
       }
@@ -82,25 +88,25 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
     }
     if (connection === null || !connectionOpen) {
       setLoading(false)
-      setError(true)
+      setError('连接已断开，重连后可刷新查看子会话')
       return () => {
         active = false
       }
     }
-    setLoading(keyChanged || refreshSeq === 0)
-    setError(false)
+    setLoading(keyChanged || refreshSeq === 0 || itemsCountRef.current === 0)
+    setError(null)
     void loadChildItems(connection, deviceId, chatId, childRef)
       .then(next => {
         if (!active) return
         setItems(next)
         setLoading(false)
-        setError(false)
+        setError(null)
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (!active) return
         if (keyChanged) setItems([])
         setLoading(false)
-        setError(true)
+        setError(describeChildHistoryError(err))
       })
     return () => {
       active = false
@@ -158,9 +164,17 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
         <div className="cthinking">
           <Spinner size="sm" label={CHAT_UI.childLoading} />
         </div>
-      ) : error ? (
-        <Notice tone="err" role="status">
-          {CHAT_UI.childFailed}
+      ) : error !== null ? (
+        <Notice
+          tone="err"
+          role="status"
+          actions={
+            <Button size="sm" disabled={!connectionOpen} onClick={() => void fetchHistory(false)}>
+              重试
+            </Button>
+          }
+        >
+          {error}
         </Notice>
       ) : items.length === 0 ? (
         <EmptyState icon="agent" description={CHAT_UI.childEmpty} />
