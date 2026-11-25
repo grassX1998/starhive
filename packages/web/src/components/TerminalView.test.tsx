@@ -128,13 +128,16 @@ describe('TerminalView 字符宽度与设备查询拦截', () => {
     loadAddon.mockRestore()
   })
 
-  it('拦截 DA1/DA2 设备属性查询，避免迟到或重复应答（如 0;276;0c）漏进 shell', async () => {
-    const registered: Array<{ id: { prefix?: string; final: string }; handler: () => boolean }> = []
+  it('拦截 DA1/DA2 设备属性查询与远端鼠标追踪模式，但放行非鼠标私有模式', async () => {
+    const registered: Array<{
+      id: { prefix?: string; final: string }
+      handler: (params: number[]) => boolean
+    }> = []
     const disposed: Array<{ prefix?: string; final: string }> = []
     const openSpy = vi.spyOn(Terminal.prototype, 'open').mockImplementation(function (this: Terminal) {
       vi.spyOn(this.parser, 'registerCsiHandler').mockImplementation((id, handler) => {
         const key = id as { prefix?: string; final: string }
-        registered.push({ id: key, handler: () => Boolean(handler([])) })
+        registered.push({ id: key, handler: params => Boolean(handler(params)) })
         return {
           dispose: () => {
             disposed.push(key)
@@ -150,13 +153,184 @@ describe('TerminalView 字符宽度与设备查询拦截', () => {
       expect(registered.map(item => item.id)).toEqual([
         { final: 'c' },
         { prefix: '>', final: 'c' },
+        { prefix: '?', final: 'h' },
+        { prefix: '?', final: 'l' },
       ])
-      expect(registered.every(item => item.handler() === true)).toBe(true)
+      // DA1 / DA2 始终吞掉
+      expect(registered[0]?.handler([])).toBe(true)
+      expect(registered[1]?.handler([])).toBe(true)
+      // tmux mouse on（?1000h/?1002h/?1006h）被拦截，保留 xterm 原生选区；?1049h 等非鼠标模式放行。
+      expect(registered[2]?.handler([1000])).toBe(true)
+      expect(registered[2]?.handler([1049])).toBe(false)
+      expect(registered[3]?.handler([1000])).toBe(true)
+      expect(registered[3]?.handler([2004])).toBe(false)
 
       unmount()
-      expect(disposed).toEqual([{ final: 'c' }, { prefix: '>', final: 'c' }])
+      expect(disposed).toEqual([
+        { final: 'c' },
+        { prefix: '>', final: 'c' },
+        { prefix: '?', final: 'h' },
+        { prefix: '?', final: 'l' },
+      ])
     } finally {
       openSpy.mockRestore()
+    }
+  })
+})
+
+describe('TerminalView 复制、OSC 52、滚轮桥接与右键菜单', () => {
+  it('拦截 tmux 鼠标模式后把滚轮按 SGR 转发给终端', async () => {
+    let mouseSetHandler: ((params: number[]) => boolean) | undefined
+    let wheelHandler: ((event: WheelEvent) => boolean) | undefined
+    const openSpy = vi.spyOn(Terminal.prototype, 'open').mockImplementation(function (this: Terminal) {
+      vi.spyOn(this.parser, 'registerCsiHandler').mockImplementation((id, handler) => {
+        const key = id as { prefix?: string; final: string }
+        if (key.prefix === '?' && key.final === 'h') {
+          mouseSetHandler = params => Boolean(handler(params))
+        }
+        return { dispose: () => undefined }
+      })
+      vi.spyOn(this, 'attachCustomWheelEventHandler').mockImplementation(handler => {
+        wheelHandler = handler
+      })
+    })
+    const connection = makeConnection()
+    try {
+      render(<TerminalView tab={makeTab('ok')} active connection={connection} />)
+      await flush()
+      expect(mouseSetHandler).toBeDefined()
+      expect(wheelHandler).toBeDefined()
+
+      // 模拟 tmux 发送 ?1006h 与 ?1000h
+      expect(mouseSetHandler?.([1006])).toBe(true)
+      expect(mouseSetHandler?.([1000])).toBe(true)
+
+      const preventDefault = vi.fn()
+      const handled = wheelHandler?.({
+        deltaY: -3,
+        deltaMode: 1,
+        clientX: 0,
+        clientY: 0,
+        shiftKey: false,
+        altKey: false,
+        ctrlKey: false,
+        preventDefault,
+      } as unknown as WheelEvent)
+      expect(handled).toBe(false)
+      expect(preventDefault).toHaveBeenCalledTimes(1)
+      expect(connection.writeTerminal).toHaveBeenCalledWith(makeTab('ok').key, '\x1b[<64;1;1M')
+    } finally {
+      openSpy.mockRestore()
+    }
+  })
+
+  it('接收 OSC 52 UTF-8 文本写入剪贴板；异步失败时可由 ⌘C 同步补写', async () => {
+    let osc52Handler: ((data: string) => boolean | Promise<boolean>) | undefined
+    let keyHandler: ((event: KeyboardEvent) => boolean) | undefined
+    const openSpy = vi.spyOn(Terminal.prototype, 'open').mockImplementation(function (this: Terminal) {
+      vi.spyOn(this.parser, 'registerOscHandler').mockImplementation((ident, handler) => {
+        if (ident === 52) osc52Handler = handler
+        return { dispose: () => undefined }
+      })
+      vi.spyOn(this, 'attachCustomKeyEventHandler').mockImplementation(handler => {
+        keyHandler = handler
+      })
+    })
+    const originalPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform')
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const writeText = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('NotAllowedError'))
+      .mockResolvedValueOnce(undefined)
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      render(<TerminalView tab={makeTab('ok')} active connection={makeConnection()} />)
+      await flush()
+      expect(osc52Handler).toBeDefined()
+      expect(keyHandler).toBeDefined()
+
+      const payload = Buffer.from('你好 starhive', 'utf8').toString('base64')
+      expect(osc52Handler?.(`c;${payload}`)).toBe(true)
+      await flush()
+      expect(writeText).toHaveBeenNthCalledWith(1, '你好 starhive')
+
+      // 首次异步写入被拒后，用户按 ⌘C 在同步手势内完成补写。
+      const preventDefault = vi.fn()
+      const passThrough = keyHandler?.({
+        type: 'keydown',
+        code: 'KeyC',
+        metaKey: true,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        preventDefault,
+      } as unknown as KeyboardEvent)
+      expect(passThrough).toBe(false)
+      expect(preventDefault).toHaveBeenCalledTimes(1)
+      await flush()
+      expect(writeText).toHaveBeenNthCalledWith(2, '你好 starhive')
+    } finally {
+      openSpy.mockRestore()
+      if (originalPlatform === undefined) Reflect.deleteProperty(navigator, 'platform')
+      else Object.defineProperty(navigator, 'platform', originalPlatform)
+      if (originalClipboard === undefined) Reflect.deleteProperty(navigator, 'clipboard')
+      else Object.defineProperty(navigator, 'clipboard', originalClipboard)
+    }
+  })
+
+  it('右键菜单支持复制选区、粘贴剪贴板与全选，无选区时禁用复制', async () => {
+    const hasSelection = vi.spyOn(Terminal.prototype, 'hasSelection').mockReturnValue(false)
+    const getSelection = vi.spyOn(Terminal.prototype, 'getSelection').mockReturnValue('')
+    const paste = vi.spyOn(Terminal.prototype, 'paste')
+    const selectAll = vi.spyOn(Terminal.prototype, 'selectAll')
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const readText = vi.fn().mockResolvedValue('ls -la')
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText, readText },
+    })
+    try {
+      const { container, getByRole } = render(
+        <TerminalView tab={makeTab('ok')} active connection={makeConnection()} />,
+      )
+      await flush()
+      const pane = container.querySelector('.terminal-pane')
+      if (pane === null) throw new Error('terminal pane missing')
+
+      // 无选区右键：「复制」禁用，「粘贴」可用。
+      fireEvent.contextMenu(pane, { clientX: 120, clientY: 80 })
+      const copyItemDisabled = getByRole('menuitem', { name: /复制/ })
+      expect(copyItemDisabled).toBeDisabled()
+      const pasteItem = getByRole('menuitem', { name: /粘贴/ })
+      expect(pasteItem).not.toBeDisabled()
+      fireEvent.click(pasteItem)
+      await flush()
+      expect(readText).toHaveBeenCalledTimes(1)
+      expect(paste).toHaveBeenCalledWith('ls -la')
+
+      // 有选区右键：「复制」可用并写入选区文本。
+      hasSelection.mockReturnValue(true)
+      getSelection.mockReturnValue('selected output')
+      fireEvent.contextMenu(pane, { clientX: 160, clientY: 90 })
+      const copyItem = getByRole('menuitem', { name: /复制/ })
+      expect(copyItem).not.toBeDisabled()
+      fireEvent.click(copyItem)
+      await flush()
+      expect(writeText).toHaveBeenCalledWith('selected output')
+
+      // 「全选」调用 terminal.selectAll()
+      fireEvent.contextMenu(pane, { clientX: 160, clientY: 90 })
+      fireEvent.click(getByRole('menuitem', { name: /全选/ }))
+      expect(selectAll).toHaveBeenCalledTimes(1)
+    } finally {
+      hasSelection.mockRestore()
+      getSelection.mockRestore()
+      paste.mockRestore()
+      selectAll.mockRestore()
+      if (originalClipboard === undefined) Reflect.deleteProperty(navigator, 'clipboard')
+      else Object.defineProperty(navigator, 'clipboard', originalClipboard)
     }
   })
 })
