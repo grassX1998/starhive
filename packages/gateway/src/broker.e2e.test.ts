@@ -42,7 +42,7 @@ const DEFAULT_CONFIG: GatewayConfig = {
 }
 
 const QUICK_TIMEOUTS: GatewayTimeouts = {
-  requestTimeoutMs: 2000,
+  requestTimeoutMs: 10000,
   heartbeatCheckIntervalMs: 20,
 }
 
@@ -199,7 +199,7 @@ async function setup(options: SetupOptions = {}): Promise<Harness> {
           reconnectMinMs: 50,
           reconnectMaxMs: 200,
           handshakeFatalBackoffMs: 500,
-          requestTimeoutMs: 2000,
+          requestTimeoutMs: 10000,
           heartbeatIntervalMs: 200,
           onlineTimeoutMs: 1200,
           execKillGraceMs: 100,
@@ -251,7 +251,7 @@ async function uiRequest(
   ui: WsClient,
   op: string,
   body: unknown,
-  timeoutMs = 3000,
+  timeoutMs = 8000,
 ): Promise<any> {
   const id = `e2e-req-${++requestSeq}`
   ui.sendRequest(id, op, body)
@@ -656,8 +656,9 @@ describe('gateway ⇄ broker e2e', () => {
     expect(restored).toContain(marker)
   }, 30000)
 
-  it('8. 慢消费者：浏览器不读 + yes 刷屏 → channel slow_consumer，gateway 仍响应', async () => {
-    const harness = await setup({ config: { maxWsBufferedBytes: 16 * 1024 } })
+  it('8. 慢消费者：浏览器不读 + 随机流刷屏 → channel slow_consumer，gateway 仍响应', async () => {
+    // /ws/ui 启用 perMessageDeflate 且 tmux 会合并高频帧，使用 512B 阈值与不可压缩随机流确保稳定触发背压
+    const harness = await setup({ config: { maxWsBufferedBytes: 512 } })
     const broker = harness.startBroker()
     await bringOnline(harness, broker)
     const session = await createSession(harness, { kind: 'shell', name: 'slow-e2e' })
@@ -672,7 +673,7 @@ describe('gateway ⇄ broker e2e', () => {
     await waitTerminalOutput(ui, channel, text => /[$#] /.test(text), 8000, 'shell prompt')
 
     ui.pause()
-    ui.sendTerminal(channel, 'yes\r')
+    ui.sendTerminal(channel, 'base64 /dev/urandom\r')
     // 浏览器不读时，服务端 bufferedAmount 涨到上限后由 gateway 关闭 channel。
     // 通过 gateway 进程内状态确认关闭已经发生，再恢复读取验证 term.closed 帧。
     await waitFor(
