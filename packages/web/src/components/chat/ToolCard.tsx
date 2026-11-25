@@ -3,10 +3,12 @@ import { useState, type ReactNode } from 'react'
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ChatToolItem } from '../../state/chatStore'
+import { FilePathText } from './FilePathText'
 import { ToolBlobOutput, ToolBlobSection, type BlobLoader } from './ToolBlobOutput'
 import {
   inferToolKind,
   parseExitCode,
+  splitToolSummaryPath,
   subagentDisplayTitle,
   toolCommand,
   toolTarget,
@@ -34,10 +36,20 @@ export function toolStatusTone(status: ChatToolItem['status']): 'ok' | 'err' | '
   return 'idle'
 }
 
-export type ToolDetail = { label?: string; text: string }
+export type ToolDetail = {
+  label?: string
+  text: string
+  isPath?: boolean
+  added?: number
+  removed?: number
+}
 
 export interface ToolCardProps {
   item: ChatToolItem
+  /** 当前会话/项目工作目录（用于缩短绝对路径）。 */
+  cwd?: string
+  /** 当前设备 home 目录（项目外路径缩短为 `~/`）。 */
+  deviceHome?: string
   /** 协议提供 `tool_call.kind` 后直接使用，不再按工具名推断。 */
   kind?: ToolCardKind
   /** 协议提供结构化详情后使用；省略时按 input/summary 推断。 */
@@ -76,12 +88,20 @@ function statusText(item: ChatToolItem, kind: ToolCardKind, duration: string | u
 
 function inferredDetails(item: ChatToolItem, kind: ToolCardKind): ToolDetail[] {
   if (kind !== 'read' && kind !== 'search') return []
-  return [{ label: kind === 'read' ? CHAT_UI.toolRead : CHAT_UI.toolSearch, text: toolTarget(item) }]
+  return [
+    {
+      label: kind === 'read' ? CHAT_UI.toolRead : CHAT_UI.toolSearch,
+      text: toolTarget(item),
+      ...(kind === 'read' ? { isPath: true } : {}),
+    },
+  ]
 }
 
 /** 工具调用卡片：按类型给出外观，默认折叠为一行摘要，点击展开命令/详情/输出。 */
 export function ToolCard({
   item,
+  cwd,
+  deviceHome,
   kind,
   detail,
   durationMs,
@@ -96,6 +116,10 @@ export function ToolCard({
     resolvedKind === 'agent' || item.childRef !== undefined
       ? subagentDisplayTitle(item).fullTitle
       : item.summary
+  const titleFileParts =
+    resolvedKind === 'read' || resolvedKind === 'write'
+      ? splitToolSummaryPath(displayTitle)
+      : null
   const tone = toolStatusTone(item.status)
   const duration = durationText(durationMs)
   const details = detail === undefined ? inferredDetails(item, resolvedKind) : detail
@@ -127,9 +151,20 @@ export function ToolCard({
         <span className={`ctool-st spin-${tone}`} aria-hidden="true">
           <Icon name={TOOL_STATUS_ICON[item.status]} />
         </span>
-        <span className="ctool-title" title={displayTitle}>
-          {displayTitle}
-        </span>
+        {titleFileParts !== null ? (
+          <FilePathText
+            className="ctool-title"
+            prefix={titleFileParts.prefix}
+            path={titleFileParts.path}
+            title={displayTitle}
+            {...(cwd === undefined ? {} : { cwd })}
+            {...(deviceHome === undefined ? {} : { deviceHome })}
+          />
+        ) : (
+          <span className="ctool-title" title={displayTitle}>
+            {displayTitle}
+          </span>
+        )}
         {resolvedKind === 'other' ? <span className="ckind">{CHAT_UI.toolUnknown}</span> : null}
         <span className="ctool-status">{statusText(item, resolvedKind, duration)}</span>
         {hasDetail ? <Icon name="chev" className={open ? 'chev open' : 'chev'} /> : null}
@@ -180,9 +215,23 @@ export function ToolCard({
                   {details.map((entry, index) => (
                     <div className="ctool-li" key={`${entry.text}-${index}`}>
                       {entry.label === undefined ? null : <span className="ckind">{entry.label}</span>}
-                      <span className="p" title={entry.text}>
-                        {entry.text}
-                      </span>
+                      {entry.isPath === true ? (
+                        <FilePathText
+                          path={entry.text}
+                          {...(cwd === undefined ? {} : { cwd })}
+                          {...(deviceHome === undefined ? {} : { deviceHome })}
+                        />
+                      ) : (
+                        <span className="p" title={entry.text}>
+                          {entry.text}
+                        </span>
+                      )}
+                      {entry.added !== undefined && entry.removed !== undefined ? (
+                        <span className="cdiff-stat">
+                          <span className="add">+{entry.added}</span>
+                          <span className="del">-{entry.removed}</span>
+                        </span>
+                      ) : null}
                     </div>
                   ))}
                 </div>

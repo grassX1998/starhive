@@ -76,7 +76,14 @@ export function protocolToolKind(kind: string | undefined): ToolCardKind | undef
   }
 }
 
-export type ToolDetailLine = { label?: string; text: string }
+export type ToolDetailLine = {
+  label?: string
+  text: string
+  /** 该行内容是否为文件路径（展示层按 cwd/home 缩短并优先保留文件名）。 */
+  isPath?: boolean
+  added?: number
+  removed?: number
+}
 
 /** chat.v3 tool_call.detail → 工具卡里的结构化详情行。 */
 export function toolDetailLines(
@@ -111,14 +118,14 @@ export function toolDetailLines(
     ]
   }
   if ('path' in detail) {
-    const stat =
+    const hasStat =
       'added' in detail && 'removed' in detail && detail.added !== undefined && detail.removed !== undefined
-        ? ` +${detail.added} -${detail.removed}`
-        : ''
     return [
       {
         label: kind === 'read' ? CHAT_UI.toolRead : CHAT_UI.toolDetailFile,
-        text: `${detail.path}${stat}`,
+        text: detail.path,
+        isPath: true,
+        ...(hasStat ? { added: detail.added, removed: detail.removed } : {}),
       },
     ]
   }
@@ -255,4 +262,116 @@ export function parseExitCode(...texts: readonly (string | undefined)[]): number
     if (match?.[1] !== undefined) return Number(match[1])
   }
   return undefined
+}
+
+const FILE_SUMMARY_RE = /^(读取文件|写入文件|修改文件|读取|写入|修改|编辑)\s+(.+)$/
+
+function trimTrailingSlashes(path: string): string {
+  if (path === '/') return '/'
+  return path.replace(/\/+$/, '')
+}
+
+function expandLeadingTilde(path: string, home: string | undefined): string {
+  if (home === undefined || home === '') return path
+  const normalizedHome = trimTrailingSlashes(home)
+  if (path === '~') return normalizedHome
+  if (path.startsWith('~/')) return `${normalizedHome}/${path.slice(2)}`
+  return path
+}
+
+/** 拆解「读取文件 /path/to/file.ts」这类摘要中的动作前缀与路径。 */
+export function splitToolSummaryPath(summary: string): { prefix: string; path: string } | null {
+  const match = FILE_SUMMARY_RE.exec(summary.trim())
+  if (match?.[1] === undefined || match[2] === undefined) return null
+  const path = match[2].trim()
+  if (path === '') return null
+  return { prefix: match[1], path }
+}
+
+/** 提取读/写/改文件类工具的纯文件路径（不拼接 diff 统计）；非文件工具返回 undefined。 */
+export function toolFilePath(
+  item: Pick<ChatToolItem, 'summary' | 'input' | 'detail'>,
+  kind: ToolCardKind,
+  v3: boolean,
+): string | undefined {
+  if (kind !== 'read' && kind !== 'write') return undefined
+  if (v3 && item.detail !== undefined && 'path' in item.detail) {
+    const detailPath = item.detail.path.trim()
+    if (detailPath !== '') return detailPath
+  }
+  const fromField = readInputField(item.input, [
+    'file_path',
+    'path',
+    'Path',
+    'TargetFile',
+    'AbsolutePath',
+    'DirectoryPath',
+  ])
+  if (fromField !== undefined) return fromField
+  const fromSummary = splitToolSummaryPath(item.summary)
+  if (fromSummary !== null) return fromSummary.path
+  return undefined
+}
+
+/**
+ * 把绝对文件路径缩短为更易读的展示路径：
+ * 1) 位于当前项目/会话 cwd 下时去掉项目前缀，只保留相对路径；
+ * 2) 否则若位于设备 home 下则替换为 `~/`；
+ * 3) 其他路径原样返回。
+ */
+export function shortenDisplayPath(rawPath: string, basePath?: string, homePath?: string): string {
+  const trimmed = rawPath.trim()
+  if (trimmed === '') return rawPath
+  const normalizedHome =
+    homePath !== undefined && homePath.trim() !== '' ? trimTrailingSlashes(homePath.trim()) : undefined
+  const normalizedBase =
+    basePath !== undefined && basePath.trim() !== ''
+      ? trimTrailingSlashes(expandLeadingTilde(basePath.trim(), normalizedHome))
+      : undefined
+
+  if (normalizedBase !== undefined && normalizedBase !== '/') {
+    if (trimmed === normalizedBase) return '.'
+    if (trimmed.startsWith(`${normalizedBase}/`)) {
+      return trimmed.slice(normalizedBase.length + 1)
+    }
+  }
+  if (normalizedHome !== undefined && normalizedHome !== '/') {
+    if (trimmed === normalizedHome) return '~'
+    if (trimmed.startsWith(`${normalizedHome}/`)) {
+      return `~/${trimmed.slice(normalizedHome.length + 1)}`
+    }
+  }
+  return trimmed
+}
+
+/**
+ * 把展示路径拆成 `dir`（可优先省略）与 `name`（尽量完整保留）；
+ * 没有上级目录（例如 `App.tsx`、`/etc`、`.`、`~`）或为 URL 时返回 null。
+ */
+export function splitDisplayPath(displayPath: string): { dir: string; name: string } | null {
+  if (displayPath === '' || /^[a-z][a-z0-9+.-]*:\/\//i.test(displayPath)) return null
+  const withoutTrailing = displayPath.replace(/\/+$/, '')
+  if (withoutTrailing === '') return null
+  const lastSlash = withoutTrailing.lastIndexOf('/')
+  if (lastSlash <= 0) return null
+  const dir = withoutTrailing.slice(0, lastSlash)
+  const name = displayPath.slice(lastSlash + 1)
+  if (dir === '' || name === '') return null
+  return { dir, name }
+}
+
+/** 把工具里的相对路径或 `~/` 路径解析为设备上的完整路径，供编辑器打开文件。 */
+export function resolveToolFilePath(rawPath: string, basePath?: string, homePath?: string): string {
+  const trimmed = rawPath.trim()
+  if (trimmed === '') return trimmed
+  if (trimmed.startsWith('/')) return trimmed
+  if (trimmed === '~' || trimmed.startsWith('~/')) {
+    return expandLeadingTilde(trimmed, homePath?.trim())
+  }
+  if (basePath !== undefined && basePath.trim() !== '') {
+    const normalizedBase = trimTrailingSlashes(expandLeadingTilde(basePath.trim(), homePath?.trim()))
+    const relative = trimmed.replace(/^\.\//, '')
+    return normalizedBase === '/' ? `/${relative}` : `${normalizedBase}/${relative}`
+  }
+  return trimmed
 }

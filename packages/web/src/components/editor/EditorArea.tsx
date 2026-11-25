@@ -396,6 +396,7 @@ export const EditorArea = forwardRef<EditorAreaHandle, EditorAreaProps>(function
               engine={doc.engine}
               running={childRunning}
               refreshSeq={childRefreshSeq}
+              cwd={props.rootPath}
               onOpenDiff={path => props.onOpenDiff?.(path)}
               {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
               {...(props.loadImage === undefined ? {} : { loadImage: props.loadImage })}

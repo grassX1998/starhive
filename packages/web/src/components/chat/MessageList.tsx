@@ -187,6 +187,8 @@ function AnsweredRecord({ item }: { item: ChatAnsweredItem }): ReactNode {
 export function MessageList({
   items,
   engine,
+  cwd,
+  deviceHome,
   revertedMessageId,
   initialDimmed = false,
   onOpenDiff,
@@ -201,6 +203,10 @@ export function MessageList({
 }: {
   items: readonly ChatItem[]
   engine?: ChatEngine
+  /** 当前会话/项目工作目录（用于缩短工具卡中的绝对路径）。 */
+  cwd?: string
+  /** 当前设备 home 目录（项目外路径缩短为 `~/`）。 */
+  deviceHome?: string
   /** chat.v3 第三批：OpenCode 已暂存回退的目标消息 ID；该条及之后的消息变暗。 */
   revertedMessageId?: string
   /** 窗口化截取时，若回退目标位于未展开的更早记录中，本窗口从开头即处于变暗态。 */
@@ -261,11 +267,14 @@ export function MessageList({
             <ToolGroup
               key={`nested-group-${child.id}`}
               items={group}
+              {...(cwd === undefined ? {} : { cwd })}
+              {...(deviceHome === undefined ? {} : { deviceHome })}
               v3={v3}
               showToolOutput={showToolOutput}
               {...(focusTarget === undefined ? {} : { focusTarget })}
               {...(loadBlob === undefined ? {} : { loadBlob })}
               {...(onOpenDiff === undefined ? {} : { onOpenDiff })}
+              {...(onOpenFile === undefined ? {} : { onOpenFile })}
             />,
           )
           index = cursor
@@ -285,6 +294,8 @@ export function MessageList({
     return (
       <ToolCard
         item={item}
+        {...(cwd === undefined ? {} : { cwd })}
+        {...(deviceHome === undefined ? {} : { deviceHome })}
         kind={v3 ? protocolToolKind(item.toolKind) : undefined}
         {...(v3 && item.detail !== undefined
           ? { detail: toolDetailLines(item.toolKind, item.detail) }
@@ -417,11 +428,14 @@ export function MessageList({
           <ToolGroup
             items={run.tools}
             diffsByToolId={run.diffsByToolId}
+            {...(cwd === undefined ? {} : { cwd })}
+            {...(deviceHome === undefined ? {} : { deviceHome })}
             v3={v3}
             showToolOutput={showToolOutput}
             {...(focusTarget === undefined ? {} : { focusTarget })}
             {...(loadBlob === undefined ? {} : { loadBlob })}
             {...(onOpenDiff === undefined ? {} : { onOpenDiff })}
+            {...(onOpenFile === undefined ? {} : { onOpenFile })}
           />
         )
       const stacked =

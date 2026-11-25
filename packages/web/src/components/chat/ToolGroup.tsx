@@ -4,14 +4,17 @@ import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ChatDiffItem, ChatToolItem } from '../../state/chatStore'
 import { DiffPreviewCard } from './DiffPreviewCard'
+import { FilePathText } from './FilePathText'
 import { ToolBlobOutput, ToolBlobSection, type BlobLoader } from './ToolBlobOutput'
 import { TOOL_STATUS_ICON, TOOL_STATUS_TEXT, toolStatusTone } from './ToolCard'
 import {
   inferToolKind,
   parseExitCode,
   protocolToolKind,
+  resolveToolFilePath,
   toolCommand,
   toolDetailLines,
+  toolFilePath,
   toolTarget,
   type ToolCardKind,
 } from './toolKind'
@@ -59,21 +62,29 @@ function targetOf(item: ChatToolItem, kind: ToolCardKind, v3: boolean): string {
 export function ToolGroup({
   items,
   diffsByToolId,
+  cwd,
+  deviceHome,
   v3 = false,
   showToolOutput = false,
   focusTarget,
   loadBlob,
   onOpenDiff,
+  onOpenFile,
 }: {
   items: readonly ChatToolItem[]
   /** 紧跟在写入/修改工具后的配对文件改动卡（按 toolId 索引）。 */
   diffsByToolId?: ReadonlyMap<string, readonly ChatDiffItem[]>
+  /** 当前会话/项目工作目录（用于缩短绝对路径）。 */
+  cwd?: string
+  /** 当前设备 home 目录（项目外路径缩短为 `~/`）。 */
+  deviceHome?: string
   v3?: boolean
   showToolOutput?: boolean
   /** 后台任务「定位」目标；命中组内工具时自动展开。 */
   focusTarget?: { toolId: string; seq: number }
   loadBlob?: BlobLoader
   onOpenDiff?: (path: string) => void
+  onOpenFile?: (path: string, line?: number) => void
 }): ReactNode {
   const [open, setOpen] = useState(false)
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
@@ -171,7 +182,8 @@ export function ToolGroup({
           <div className="ctool-list">
             {items.map(item => {
               const kind = kindOf(item, v3)
-              const target = targetOf(item, kind, v3)
+              const filePath = toolFilePath(item, kind, v3)
+              const target = filePath ?? targetOf(item, kind, v3)
               const pairedDiffs = diffsByToolId?.get(item.toolId) ?? []
               const output =
                 showToolOutput && item.streamOutput !== undefined
@@ -185,37 +197,73 @@ export function ToolGroup({
                 (kind === 'shell' && (target !== '' || hasInputRef)) ||
                 ((kind === 'other' || kind === 'web' || kind === 'write') &&
                   (item.input !== undefined || hasInputRef))
+              const openablePath =
+                !hasDetail && filePath !== undefined && onOpenFile !== undefined
+                  ? resolveToolFilePath(filePath, cwd, deviceHome)
+                  : undefined
               const itemOpen = expandedIds[item.id] === true
               const itemTone = toolStatusTone(item.status)
               const exitCode = kind === 'shell' ? parseExitCode(output, item.summary) : undefined
-              const totalAdded = pairedDiffs.reduce((sum, diff) => sum + diff.added, 0)
-              const totalRemoved = pairedDiffs.reduce((sum, diff) => sum + diff.removed, 0)
+              const detailStat =
+                v3 &&
+                item.detail !== undefined &&
+                'added' in item.detail &&
+                'removed' in item.detail &&
+                item.detail.added !== undefined &&
+                item.detail.removed !== undefined
+                  ? { added: item.detail.added, removed: item.detail.removed }
+                  : undefined
+              const diffStat =
+                pairedDiffs.length > 0
+                  ? {
+                      added: pairedDiffs.reduce((sum, diff) => sum + diff.added, 0),
+                      removed: pairedDiffs.reduce((sum, diff) => sum + diff.removed, 0),
+                    }
+                  : detailStat
               return (
                 <div className="ctool-li-wrap" key={item.id} data-tool-id={item.toolId}>
                   <button
                     type="button"
                     className={`ctool-li ctool-li-btn${itemOpen ? ' open' : ''}`}
-                    disabled={!hasDetail}
+                    disabled={!hasDetail && openablePath === undefined}
                     aria-expanded={hasDetail ? itemOpen : undefined}
-                    onClick={() => toggleItem(item.id)}
+                    onClick={() => {
+                      if (hasDetail) {
+                        toggleItem(item.id)
+                      } else if (openablePath !== undefined) {
+                        onOpenFile?.(openablePath)
+                      }
+                    }}
                   >
                     <span className={`ctool-st spin-${itemTone}`} aria-hidden="true">
                       <Icon name={TOOL_STATUS_ICON[item.status]} />
                     </span>
                     <span className="ckind">{labelOf(item, kind)}</span>
-                    <span className="p" title={target}>
-                      {target}
-                    </span>
-                    {pairedDiffs.length > 0 ? (
+                    {filePath !== undefined ? (
+                      <FilePathText
+                        path={filePath}
+                        {...(cwd === undefined ? {} : { cwd })}
+                        {...(deviceHome === undefined ? {} : { deviceHome })}
+                      />
+                    ) : (
+                      <span className="p" title={target}>
+                        {target}
+                      </span>
+                    )}
+                    {diffStat !== undefined ? (
                       <span className="cdiff-stat">
-                        <span className="add">+{totalAdded}</span>
-                        <span className="del">-{totalRemoved}</span>
+                        <span className="add">+{diffStat.added}</span>
+                        <span className="del">-{diffStat.removed}</span>
                       </span>
                     ) : null}
                     {exitCode !== undefined && (item.status === 'succeeded' || item.status === 'failed') ? (
                       <span className="ctool-status">{CHAT_UI.toolExitCode(exitCode)}</span>
                     ) : null}
-                    {hasDetail ? <Icon name="chev" className={itemOpen ? 'chev open' : 'chev'} /> : null}
+                    {hasDetail ? (
+                      <Icon name="chev" className={itemOpen ? 'chev open' : 'chev'} />
+                    ) : openablePath !== undefined ? (
+                      <Icon name="out" className="ctool-open-ico" />
+                    ) : null}
                   </button>
                   {itemOpen && hasDetail ? (
                     <div className="ctool-li-detail">

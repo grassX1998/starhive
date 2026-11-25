@@ -22,6 +22,9 @@ export interface ChildSessionViewerProps {
   running: boolean
   /** 外部点击「刷新」递增的序号。 */
   refreshSeq: number
+  /** 当前项目根路径（用于缩短工具卡中的绝对路径）。 */
+  cwd?: string
+  deviceHome?: string
   onOpenDiff: (path: string) => void
   onOpenFile?: (path: string, line?: number) => void
   loadImage?: (path: string, mimeType: string) => Promise<string>
@@ -165,6 +168,8 @@ export function ChildSessionViewer(props: ChildSessionViewerProps): ReactNode {
         <MessageList
           items={items}
           engine={engine}
+          {...(props.cwd === undefined ? {} : { cwd: props.cwd })}
+          {...(props.deviceHome === undefined ? {} : { deviceHome: props.deviceHome })}
           onOpenDiff={props.onOpenDiff}
           {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
           loadImage={props.loadImage}

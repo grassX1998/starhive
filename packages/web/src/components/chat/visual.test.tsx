@@ -7,7 +7,15 @@ import { hasMathSyntax, MarkdownView } from './MarkdownView'
 import { MessageList } from './MessageList'
 import { ReasoningBlock } from './ReasoningBlock'
 import { ToolCard } from './ToolCard'
-import { inferToolKind, parseExitCode, toolCommand, toolTarget } from './toolKind'
+import {
+  inferToolKind,
+  parseExitCode,
+  resolveToolFilePath,
+  shortenDisplayPath,
+  splitDisplayPath,
+  toolCommand,
+  toolTarget,
+} from './toolKind'
 
 function tool(overrides: Partial<ChatToolItem> = {}): ChatToolItem {
   return {
@@ -248,6 +256,117 @@ describe('工具卡类型', () => {
     expect(screen.getByText('+new')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: CHAT_UI.diffOpen }))
     expect(onOpenDiff).toHaveBeenCalledWith('src/b.ts')
+  })
+
+  it('读写文件路径按 cwd/home 缩短并拆出文件名优先显示，无详情的读取行可直接点击打开文件', () => {
+    expect(
+      shortenDisplayPath(
+        '/home/u/projects/starhive/packages/web/src/App.tsx',
+        '/home/u/projects/starhive',
+        '/home/u',
+      ),
+    ).toBe('packages/web/src/App.tsx')
+    expect(
+      shortenDisplayPath('/home/u/.config/starhive/config.json', '/home/u/projects/starhive', '/home/u'),
+    ).toBe('~/.config/starhive/config.json')
+    expect(shortenDisplayPath('/etc/hosts', '/home/u/projects/starhive', '/home/u')).toBe('/etc/hosts')
+    expect(splitDisplayPath('packages/web/src/App.tsx')).toEqual({
+      dir: 'packages/web/src',
+      name: 'App.tsx',
+    })
+    expect(splitDisplayPath('App.tsx')).toBeNull()
+    expect(resolveToolFilePath('src/App.tsx', '/home/u/projects/starhive', '/home/u')).toBe(
+      '/home/u/projects/starhive/src/App.tsx',
+    )
+
+    const onOpenFile = vi.fn()
+    const items: ChatItem[] = [
+      tool({
+        id: 'r-1',
+        toolId: 'r-1',
+        name: 'read_file',
+        toolKind: 'read',
+        summary: '读取文件 /home/u/projects/starhive/packages/web/src/components/chat/ToolGroup.tsx',
+        detail: { path: '/home/u/projects/starhive/packages/web/src/components/chat/ToolGroup.tsx' },
+      }),
+      tool({
+        id: 'r-2',
+        toolId: 'r-2',
+        name: 'read_file',
+        toolKind: 'read',
+        summary: '读取文件 /home/u/.local/share/starhive/state.json',
+        detail: { path: '/home/u/.local/share/starhive/state.json' },
+      }),
+      tool({
+        id: 'e-1',
+        toolId: 'e-1',
+        name: 'edit_file',
+        toolKind: 'edit',
+        summary: '修改文件 /home/u/projects/starhive/packages/web/src/App.tsx',
+        detail: {
+          path: '/home/u/projects/starhive/packages/web/src/App.tsx',
+          added: 4,
+          removed: 1,
+        },
+      }),
+    ]
+    const { container } = render(
+      <MessageList
+        items={items}
+        v3
+        cwd="/home/u/projects/starhive"
+        deviceHome="/home/u"
+        onOpenFile={onOpenFile}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /读取 2 个文件，修改 1 处文件/ }))
+
+    const rows = container.querySelectorAll('.ctool-li .p-path')
+    expect(rows).toHaveLength(3)
+    expect(rows[0]?.getAttribute('title')).toBe(
+      '/home/u/projects/starhive/packages/web/src/components/chat/ToolGroup.tsx',
+    )
+    expect(rows[0]?.querySelector('.p-dir')?.textContent).toBe('packages/web/src/components/chat')
+    expect(rows[0]?.querySelector('.p-name')?.textContent).toBe('ToolGroup.tsx')
+    expect(rows[1]?.querySelector('.p-dir')?.textContent).toBe('~/.local/share/starhive')
+    expect(rows[1]?.querySelector('.p-name')?.textContent).toBe('state.json')
+    // 编辑行路径不再拼接纯文本 "+4 -1"，改为独立的 cdiff-stat 徽标
+    expect(rows[2]?.querySelector('.p-name')?.textContent).toBe('App.tsx')
+    expect(screen.getByText('+4')).toBeInTheDocument()
+    expect(screen.getByText('-1')).toBeInTheDocument()
+
+    // 点击没有展开详情的读取行直接打开文件
+    fireEvent.click(screen.getByRole('button', { name: /packages\/web\/src\/components\/chat\/ToolGroup\.tsx/ }))
+    expect(onOpenFile).toHaveBeenCalledWith(
+      '/home/u/projects/starhive/packages/web/src/components/chat/ToolGroup.tsx',
+    )
+  })
+
+  it('单条 ToolCard 的读写标题与详情路径同样按 cwd 缩短并保留文件名', () => {
+    const { container } = render(
+      <MessageList
+        items={[
+          tool({
+            id: 'single-read',
+            toolId: 'single-read',
+            name: 'read_file',
+            toolKind: 'read',
+            summary: '读取文件 /home/u/projects/starhive/packages/web/src/components/chat/ToolCard.tsx',
+            detail: { path: '/home/u/projects/starhive/packages/web/src/components/chat/ToolCard.tsx' },
+          }),
+        ]}
+        v3
+        cwd="/home/u/projects/starhive"
+        deviceHome="/home/u"
+      />,
+    )
+    const title = container.querySelector('.ctool-title.p-path')
+    expect(title?.querySelector('.p-prefix')?.textContent).toBe('读取文件')
+    expect(title?.querySelector('.p-dir')?.textContent).toBe('packages/web/src/components/chat')
+    expect(title?.querySelector('.p-name')?.textContent).toBe('ToolCard.tsx')
+    expect(title?.getAttribute('title')).toBe(
+      '读取文件 /home/u/projects/starhive/packages/web/src/components/chat/ToolCard.tsx',
+    )
   })
 })
 

@@ -69,6 +69,10 @@ export type ChatCatalogStatus =
 
 export interface ChatViewProps {
   state: ChatState
+  /** 当前会话/项目工作目录（缺省时取 `state.summary?.cwd`）。 */
+  cwd?: string
+  /** 当前设备 home 目录（用于把项目外路径缩短为 `~/`）。 */
+  deviceHome?: string
   connectionOpen: boolean
   deviceOnline: boolean
   /** 订阅回放与 pending 对账完成；未完成时审批按钮保持禁用。 */
@@ -594,6 +598,10 @@ export function ChatView(props: ChatViewProps): ReactNode {
               <MessageList
                 items={visibleItems}
                 engine={state.engine}
+                {...((props.cwd ?? state.summary?.cwd) === undefined
+                  ? {}
+                  : { cwd: props.cwd ?? state.summary?.cwd })}
+                {...(props.deviceHome === undefined ? {} : { deviceHome: props.deviceHome })}
                 {...(revertedMessageId === undefined ? {} : { revertedMessageId })}
                 initialDimmed={initialDimmed}
                 onOpenDiff={props.onOpenDiff}
