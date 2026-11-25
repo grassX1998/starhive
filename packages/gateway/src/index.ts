@@ -6,6 +6,7 @@ import { ConfigManager, DEFAULT_CONFIG_PARAMS } from './config.js'
 import { AgentConfigStore } from './agentConfigStore.js'
 import { AgentConfigService } from './agentConfigService.js'
 import { Auth } from './auth.js'
+import { AuthorityService } from './authority.js'
 import { BrokerEventBus } from './broker/events.js'
 import { BrokerHub } from './brokerHub.js'
 import { EngineService } from './engineService.js'
@@ -17,7 +18,7 @@ import { GitHubReleaseSyncService } from './releases/githubSync.js'
 import type { ReleaseHttpFetcher } from './releases/httpClient.js'
 import { createHttpServer } from './server.js'
 import { Store } from './store.js'
-import { TlsManager, type RenewalResult, type TlsMaterial } from './tls.js'
+import { DEFAULT_CA_DIR, TlsManager, type RenewalResult, type TlsMaterial } from './tls.js'
 import { consoleLogger, nowIso, type Clock, type Logger } from './types.js'
 import { UiHub } from './uiHub.js'
 import { UsageService } from './usageService.js'
@@ -380,6 +381,25 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
     brokerEvents.setMaintenanceProvider(() => releasesHub.isMaintenance())
     releasesHub.reconcileStartup()
 
+    const resolvedCaDir =
+      options.caDir ??
+      process.env.STARHIVE_HUB_CA_DIR ??
+      (tlsEnabled ? DEFAULT_CA_DIR : join(root, 'state', 'ca'))
+
+    const authority = new AuthorityService({
+      root,
+      caDir: resolvedCaDir,
+      store,
+      auth,
+      brokerHub,
+      getPublicUrl,
+      clock,
+      logger,
+    })
+    brokerEvents.on('brokerHello', () => {
+      authority.onMeshStateChanged()
+    })
+
     const httpServer = createHttpServer({
       webDir: resolve(options.webDir ?? join(root, 'current', 'web')),
       store,
@@ -393,6 +413,7 @@ export async function createGateway(options: CreateGatewayOptions): Promise<Gate
       agentConfig: agentConfigService,
       engines: engineService,
       usage: usageService,
+      authority,
       isMaintenance: () => releasesHub?.isMaintenance() ?? false,
       getGatewayVersion,
       startedAt,

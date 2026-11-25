@@ -31,7 +31,8 @@
 - 改了 net-front 代码（`controlFront.ts`）后，除升级 hub 外还要 `systemctl --user restart starhive-net-front`（它不随 hub 重启）。
 - 日常升级：
   - **GitHub Release 自动推送（推荐）**：维护 `CHANGELOG.md` 后打 tag `git tag v<ver> && git push origin v<ver>`，触发 `.github/workflows/release.yml`（需在仓库 Secrets 配 `STARHIVE_RELEASE_SIGNING_KEY`）构建签名全平台制品并发布 GitHub Release；Hub 通过定时检查或设置「版本与更新 → 检查更新」同步并验签入库（可在发布源配置中填写出口代理如 `http://100.64.0.2:10808` 与可选 GitHub Token），Hub 与每台设备可各自独立打开「自动更新」（默认关闭，开启后遵循先 Hub 后 Broker 平滑热更，失败/回滚版本自动跳过防循环）。
-  - **本地手工兜底**：`node scripts/build-release.mjs --out <dir> --only broker`（默认产出 linux-x64 / darwin-arm64 / darwin-x64 三平台，可用 `--platform` 限定；构建 darwin 包需能访问 npm 与 nodejs.org，缓存于 `~/.cache/starhive-release/`）→ Web 设置「版本与更新」上传 → 点「↑」一键更新。会话不断，坏版本会自动回滚。
+  - **本地手工兜底**：`node scripts/build-release.mjs --out <dir> --only broker`（默认产出 linux-x64 / darwin-arm64 / darwin-x64 三平台，并内嵌 `web/` 静态产物；可用 `--platform` 限定；构建 darwin 包需能访问 npm 与 nodejs.org，缓存于 `~/.cache/starhive-release/`）→ Web 设置「版本与更新」上传 → 点「↑」一键更新。会话不断，坏版本会自动回滚。
+- 分布式 Mesh 与节点本地 Web（`mesh.v1`）：每个节点默认开启 `:8445` mTLS PeerServer 直连（首次升级需更新 Headscale ACL 放行 `:8445`）。在设备本机（如 `ivo-wsl`）可通过 `node ~/.local/share/starhive-broker2/current/main.mjs web enable [--bind loopback|tailnet] [--port 8443]` / `web disable` / `web status` / `web open`（签发 60s 一次性免密链接）热启停本地 Web，或在 Web 设备信息弹窗一键开关，不中断任何 tmux 会话。
 - 重启 broker unit 不影响会话（会话属于 `starhive-tmux.service`）；停止 `starhive-tmux.service` 会结束该设备的全部会话。
 - 健康检查：`systemctl --user is-active starhive-hub starhive-headscale starhive-net-front 'starhive-net-tunnel@*'`；`ss -ltn | grep -E '8443|18443|18080'`；`tailscale status`、`tailscale netcheck`。
 - 回退设备到 ZT：备份并改写设备 `state/credentials.json` 的 `gatewayUrl` 为 `https://10.156.217.13:8443`（新版 broker 用 `current/main.mjs set-gateway <url>`），然后只重启 `starhive-broker.service`。
@@ -46,7 +47,7 @@
 
 ## 仓库约定
 
-- 包：`protocol`（纯 schema）/ `launcher`（常驻启动器）/ `release`（制品打包与签名）/ `gateway` / `broker` / `web`。包边界由 eslint 强制。
+- 包：`protocol`（纯 schema）/ `launcher`（常驻启动器）/ `release`（制品打包与签名）/ `web-server`（可复用本地 Mesh Web BFF）/ `gateway` / `broker` / `web`。包边界由 eslint 强制。
 - 长期状态只放 `<root>/state/`，永远不放进 `releases/<ver>/` 版本目录。
 - 布局级 UI 改动走 page-design-flow（designer 出 demo → 用户批准 → 实现 → Playwright 真机截图验收）。
 - 提交前验证：`pnpm typecheck && pnpm test && pnpm lint`。

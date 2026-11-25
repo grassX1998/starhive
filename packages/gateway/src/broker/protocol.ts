@@ -140,6 +140,18 @@ export function featureForBrokerOp(op: string, body?: unknown): BrokerFeature | 
   if (op.startsWith('agentConfig.')) return 'agentConfig.v1'
   if (op.startsWith('engines.')) return 'engines.v1'
   if (op === 'usage.report') return 'usage.v1'
+  if (
+    op === 'projects.list' ||
+    op === 'projects.add' ||
+    op === 'projects.remove' ||
+    op === 'projects.changed' ||
+    op === 'node.webConfig.get' ||
+    op === 'node.webConfig.set' ||
+    op === 'usage.query' ||
+    op === 'directory.sync'
+  ) {
+    return 'mesh.v1'
+  }
   return undefined
 }
 

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { buildJoinScript } from '../../packages/gateway/src/join-script.ts'
 import {
   DEFAULT_HUB_TUNNEL_PORT,
+  DEFAULT_PEER_PORT,
   DEFAULT_TAILNET_USER,
   DEFAULT_TUNNEL_USER,
   DNS_NAME_PATTERN,
@@ -89,6 +90,12 @@ export function renderAcl(options = {}) {
         action: 'accept',
         src: [TAGS.device],
         dst: [`${TAGS.hub}:8443`],
+      },
+      // mesh.v1：允许域内设备直连彼此的 mTLS Peer 端口（默认 8445）。
+      {
+        action: 'accept',
+        src: [TAGS.device],
+        dst: [`${TAGS.device}:${DEFAULT_PEER_PORT}`, `${TAGS.hub}:${DEFAULT_PEER_PORT}`],
       },
       {
         action: 'accept',

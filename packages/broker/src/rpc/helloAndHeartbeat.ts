@@ -6,6 +6,7 @@ import {
   type BrokerReqBody,
   type DeviceTools,
   type TailnetInfo,
+  type WebBindMode,
 } from '@starhive/protocol'
 
 import type { EngineManager } from '../engines/index.js'
@@ -29,6 +30,10 @@ export interface HelloPayloadOptions {
   tailnetDetector?: () => Promise<TailnetInfo | null>
   engines: EngineManager | null
   pendingUpdateReceipt: PendingUpdateReceipt | null
+  peerPort?: number
+  webEnabled?: boolean
+  webBind?: WebBindMode
+  webPort?: number
   logger: Logger
 }
 
@@ -79,6 +84,10 @@ export async function collectBrokerHelloBody(
     tailnet,
     ...(opts.pendingUpdateReceipt !== null ? { update: opts.pendingUpdateReceipt.receipt } : {}),
     ...(opts.engines !== null ? { engines: opts.engines.status() } : {}),
+    ...(opts.peerPort !== undefined ? { peerPort: opts.peerPort } : {}),
+    ...(opts.webEnabled !== undefined ? { webEnabled: opts.webEnabled } : {}),
+    ...(opts.webBind !== undefined ? { webBind: opts.webBind } : {}),
+    ...(opts.webPort !== undefined ? { webPort: opts.webPort } : {}),
   })
 }
 

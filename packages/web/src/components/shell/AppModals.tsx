@@ -234,6 +234,27 @@ export function AppModals(props: AppModalsProps): ReactNode {
               modal: { type: 'remove-device', deviceId: device.deviceId },
             })
           }
+          onToggleWeb={async enabled => {
+            try {
+              const res = await props.api.setNodeWebConfig(device.deviceId, { enabled })
+              wsDispatch({
+                type: 'device-upsert',
+                device: {
+                  ...device,
+                  webEnabled: res.config.enabled,
+                  webBind: res.config.bind,
+                  webPort: res.config.port,
+                },
+              })
+              props.onToast?.(
+                res.config.enabled
+                  ? `已开启 ${device.hostname} 本地 Web（:${res.config.port}）`
+                  : `已关闭 ${device.hostname} 本地 Web`,
+              )
+            } catch (error) {
+              props.onToast?.(error instanceof Error ? error.message : '切换本地 Web 失败')
+            }
+          }}
         />,
       )
     }

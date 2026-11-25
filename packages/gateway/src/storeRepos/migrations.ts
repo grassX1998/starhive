@@ -23,6 +23,32 @@ function ensureAutoUpdateSchema(db: DatabaseSync): void {
   `)
 }
 
+function ensureMeshSchema(db: DatabaseSync): void {
+  const columns: ReadonlyArray<[string, string]> = [
+    ['tailnet_ip', 'TEXT'],
+    ['tailnet_name', 'TEXT'],
+    ['peer_port', 'INTEGER'],
+    ['web_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+    ['web_bind', 'TEXT'],
+    ['web_port', 'INTEGER'],
+    ['cert_serial', 'TEXT'],
+    ['cert_expires_at', 'TEXT'],
+  ]
+  for (const [col, def] of columns) {
+    if (!hasColumn(db, 'devices', col)) {
+      db.exec(`ALTER TABLE devices ADD COLUMN ${col} ${def};`)
+    }
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS revoked_devices (
+      device_id TEXT PRIMARY KEY,
+      revoked_at TEXT NOT NULL,
+      reason TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_revoked_devices_at ON revoked_devices (revoked_at);
+  `)
+}
+
 /**
  * 只进不退的迁移。新增变更时追加新版本，禁止修改已发布版本的 SQL。
  * schema_version 记录当前已应用的最高版本。
@@ -176,6 +202,11 @@ export const MIGRATIONS: readonly Migration[] = [
     // 兼容历史上已占用过 schema_version=11 的生产库，幂等补齐 auto_update 与 gateway_settings。
     version: 12,
     apply: ensureAutoUpdateSchema,
+  },
+  {
+    // mesh.v1：幂等补齐设备直连端点、本地 Web 配置、mTLS 证书记录与吊销列表。
+    version: 13,
+    apply: ensureMeshSchema,
   },
 ] as const
 

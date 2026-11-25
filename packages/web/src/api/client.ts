@@ -37,6 +37,7 @@ import {
   listSessionsResponseSchema,
   loginResponseSchema,
   logoutResponseSchema,
+  nodeWebConfigResponseSchema,
   releaseSourceUpdateResponseSchema,
   removeDeviceResponseSchema,
   updateListResponseSchema,
@@ -83,6 +84,8 @@ import {
   type EngineVersionsPutResponse,
   type ExecRequest,
   type LoginResponse,
+  type NodeWebConfigResponse,
+  type NodeWebConfigSetBody,
   type SessionInfo,
   type SessionKind,
   type SystemEngine,
@@ -199,6 +202,31 @@ export class ApiClient {
 
   login(token: string): Promise<LoginResponse> {
     return this.request('POST', '/api/login', loginResponseSchema, { token })
+  }
+
+  /** 本机 `starhive web open` 一次性登录票据核销（mesh.v1）。 */
+  loginWithTicket(ticket: string): Promise<LoginResponse> {
+    return this.request('POST', '/api/login/ticket', loginResponseSchema, { ticket })
+  }
+
+  getNodeWebConfig(deviceId: string): Promise<NodeWebConfigResponse> {
+    return this.request(
+      'GET',
+      `/api/devices/${encodeURIComponent(deviceId)}/web-config`,
+      nodeWebConfigResponseSchema,
+    )
+  }
+
+  setNodeWebConfig(
+    deviceId: string,
+    patch: NodeWebConfigSetBody,
+  ): Promise<NodeWebConfigResponse> {
+    return this.request(
+      'PUT',
+      `/api/devices/${encodeURIComponent(deviceId)}/web-config`,
+      nodeWebConfigResponseSchema,
+      patch,
+    )
   }
 
   logout(): Promise<{ ok: true }> {

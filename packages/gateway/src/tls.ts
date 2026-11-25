@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { createHash, X509Certificate } from 'node:crypto'
+import { createHash, createPublicKey, X509Certificate } from 'node:crypto'
 import {
   chmodSync,
   existsSync,
@@ -27,8 +27,11 @@ import type { Logger } from './types.js'
 
 export const DEFAULT_CA_DIR = join(homedir(), '.config', 'starhive-hub', 'ca')
 export const SERVER_CERT_DAYS = 397
+export const DEVICE_CERT_DAYS = 30
+export const DEVICE_CERT_RENEW_DAYS = 10
 export const CA_CERT_DAYS = 3650
 export const RENEW_WITHIN_DAYS = 30
+export const DEVICE_SPIFFE_PREFIX = 'spiffe://starhive/device/'
 
 export interface TlsMaterial {
   keyPem: string
@@ -146,14 +149,15 @@ function assertSafeName(name: string): string {
   return name
 }
 
-function runOpenssl(args: string[], cwd?: string): void {
+function runOpenssl(args: string[], cwd?: string): string {
   try {
-    execFileSync('openssl', args, {
+    return execFileSync('openssl', args, {
       ...(cwd !== undefined ? { cwd } : {}),
       stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
     })
   } catch (error) {
-    const stderr = (error as { stderr?: Buffer }).stderr?.toString().trim()
+    const stderr = (error as { stderr?: Buffer | string }).stderr?.toString().trim()
     throw new Error(
       `openssl ${args[0] ?? ''} failed${stderr === undefined || stderr === '' ? '' : `: ${stderr}`}`,
     )
@@ -386,6 +390,204 @@ export function issueServiceCert(options: IssueServiceCertOptions): IssuedServic
     atomicWrite(keyPath, readFileSync(key), 0o600)
     atomicWrite(certPath, readFileSync(cert), 0o644)
     return { certPath, keyPath, sans }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
+const MAX_CSR_PEM_BYTES = 16 * 1024
+const SAFE_DEVICE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+const ALLOWED_EC_CURVES = new Set(['prime256v1', 'secp384r1'])
+
+export function deviceSpiffeUri(deviceId: string): string {
+  if (!SAFE_DEVICE_ID_PATTERN.test(deviceId)) {
+    throw new Error(`invalid deviceId for certificate: ${deviceId}`)
+  }
+  return `${DEVICE_SPIFFE_PREFIX}${deviceId}`
+}
+
+/** 从已签发的设备 X.509 证书中提取唯一 SPIFFE deviceId；缺失或多值返回 undefined。 */
+export function extractDeviceIdFromCert(certInput: string | X509Certificate): string | undefined {
+  let cert: X509Certificate
+  try {
+    cert = typeof certInput === 'string' ? new X509Certificate(certInput) : certInput
+  } catch {
+    return undefined
+  }
+  const raw = cert.subjectAltName ?? ''
+  const matched: string[] = []
+  for (const entry of raw.split(/,\s*/)) {
+    if (!entry.startsWith('URI:')) continue
+    const uri = entry.slice(4)
+    if (!uri.startsWith(DEVICE_SPIFFE_PREFIX)) continue
+    const id = uri.slice(DEVICE_SPIFFE_PREFIX.length)
+    if (SAFE_DEVICE_ID_PATTERN.test(id)) matched.push(id)
+  }
+  return matched.length === 1 ? matched[0] : undefined
+}
+
+export interface SignDeviceCsrOptions {
+  deviceId: string
+  csrPem: string
+  caDir?: string
+  tailnetIp?: string
+  tailnetName?: string
+  /** 默认 30 天（DEVICE_CERT_DAYS）。 */
+  days?: number
+}
+
+export interface SignedDeviceCert {
+  certPem: string
+  caPem: string
+  serial: string
+  expiresAt: string
+  sans: string[]
+}
+
+function buildDeviceCertExtConfig(input: {
+  deviceId: string
+  isRsa: boolean
+  tailnetIp?: string
+  tailnetName?: string
+}): { config: string; sans: string[] } {
+  const uri = deviceSpiffeUri(input.deviceId)
+  const ips = new Set<string>(['127.0.0.1', '::1'])
+  if (input.tailnetIp !== undefined) {
+    const trimmed = input.tailnetIp.trim()
+    if (trimmed !== '') {
+      if (isIP(trimmed) === 0) throw new Error(`invalid tailnetIp for certificate SAN: ${trimmed}`)
+      ips.add(trimmed)
+    }
+  }
+  const dnsNames = new Set<string>(['localhost'])
+  if (input.tailnetName !== undefined) {
+    const cleaned = input.tailnetName.trim().replace(/\.$/, '')
+    if (cleaned !== '') {
+      const safe = assertSafeSan(cleaned)
+      if (isIP(safe) === 0) {
+        dnsNames.add(safe)
+        if (!safe.includes('.')) dnsNames.add(`${safe}.hive.internal`)
+      }
+    }
+  }
+  const alt: string[] = [`URI.1 = ${uri}`]
+  let ipIdx = 0
+  for (const ip of ips) {
+    ipIdx += 1
+    alt.push(`IP.${ipIdx} = ${ip}`)
+  }
+  let dnsIdx = 0
+  for (const dns of dnsNames) {
+    dnsIdx += 1
+    alt.push(`DNS.${dnsIdx} = ${dns}`)
+  }
+  const keyUsage = input.isRsa
+    ? 'critical,digitalSignature,keyEncipherment'
+    : 'critical,digitalSignature'
+  const config = [
+    '[v3_device]',
+    'basicConstraints = critical,CA:FALSE',
+    `keyUsage = ${keyUsage}`,
+    'extendedKeyUsage = serverAuth,clientAuth',
+    'subjectKeyIdentifier = hash',
+    'authorityKeyIdentifier = keyid,issuer',
+    'subjectAltName = @alt_names',
+    '[alt_names]',
+    ...alt,
+    '',
+  ].join('\n')
+  return { config, sans: [uri, ...ips, ...dnsNames] }
+}
+
+/**
+ * 校验设备提交的 CSR（私钥永不离开设备），并由 Authority 使用私有 CA 签发 30 天 mTLS 设备证书。
+ * 严格忽略 CSR 自带扩展与 Subject，完全由 Authority 构造 SPIFFE URI + SAN + serverAuth/clientAuth。
+ */
+export function signDeviceCsr(options: SignDeviceCsrOptions): SignedDeviceCert {
+  const deviceId = options.deviceId
+  deviceSpiffeUri(deviceId)
+  const csrPem = options.csrPem.trim()
+  if (
+    csrPem.length === 0 ||
+    Buffer.byteLength(csrPem, 'utf8') > MAX_CSR_PEM_BYTES ||
+    (!csrPem.includes('-----BEGIN CERTIFICATE REQUEST-----') &&
+      !csrPem.includes('-----BEGIN NEW CERTIFICATE REQUEST-----'))
+  ) {
+    throw new Error('invalid CSR PEM')
+  }
+  const days = options.days ?? DEVICE_CERT_DAYS
+  if (!Number.isInteger(days) || days < 1 || days > 397) {
+    throw new Error(`invalid device certificate validity days: ${days}`)
+  }
+
+  const caDir = options.caDir ?? DEFAULT_CA_DIR
+  const ca = ensureCa(caDir)
+  const tmp = mkdtempSync(join(caDir, '.csr-'))
+  try {
+    const csrPath = join(tmp, 'device.csr')
+    writeFileSync(csrPath, `${csrPem}\n`, { mode: 0o600 })
+    // 验签 CSR 自签名并提取公钥，确保持有对应私钥且算法满足安全基线。
+    const pubkeyPem = runOpenssl(['req', '-in', csrPath, '-noout', '-verify', '-pubkey'])
+    const publicKey = createPublicKey(pubkeyPem)
+    const keyType = publicKey.asymmetricKeyType
+    const details = publicKey.asymmetricKeyDetails
+    if (keyType === 'ec') {
+      if (details?.namedCurve === undefined || !ALLOWED_EC_CURVES.has(details.namedCurve)) {
+        throw new Error(`unsupported EC curve in CSR: ${details?.namedCurve ?? 'unknown'}`)
+      }
+    } else if (keyType === 'rsa') {
+      if ((details?.modulusLength ?? 0) < 2048) {
+        throw new Error(`RSA key in CSR must be >= 2048 bits`)
+      }
+    } else if (keyType !== 'ed25519') {
+      throw new Error(`unsupported CSR public key type: ${keyType ?? 'unknown'}`)
+    }
+
+    const { config, sans } = buildDeviceCertExtConfig({
+      deviceId,
+      isRsa: keyType === 'rsa',
+      ...(options.tailnetIp !== undefined ? { tailnetIp: options.tailnetIp } : {}),
+      ...(options.tailnetName !== undefined ? { tailnetName: options.tailnetName } : {}),
+    })
+    const extPath = join(tmp, 'device-ext.cnf')
+    const certPath = join(tmp, 'device.crt')
+    writeFileSync(extPath, config, { mode: 0o600 })
+
+    runOpenssl([
+      'x509',
+      '-req',
+      '-in',
+      csrPath,
+      '-CA',
+      ca.cert,
+      '-CAkey',
+      ca.key,
+      '-CAserial',
+      ca.serial,
+      '-CAcreateserial',
+      '-out',
+      certPath,
+      '-days',
+      String(days),
+      '-sha256',
+      '-extfile',
+      extPath,
+      '-extensions',
+      'v3_device',
+      '-subj',
+      `/CN=${deviceId}`,
+    ])
+
+    const certPem = readFileSync(certPath, 'utf8')
+    const caPem = readFileSync(ca.cert, 'utf8')
+    const parsed = new X509Certificate(certPem)
+    return {
+      certPem,
+      caPem,
+      serial: parsed.serialNumber,
+      expiresAt: new Date(parsed.validTo).toISOString(),
+      sans,
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }

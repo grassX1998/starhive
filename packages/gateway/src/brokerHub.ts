@@ -251,6 +251,15 @@ export class BrokerHub {
     })
   }
 
+  /** 向所有已协商 mesh.v1 的在线 broker 推送目录等控制面事件。 */
+  broadcastMeshEvent(op: 'directory.sync', body: unknown): void {
+    for (const conn of this.connections.values()) {
+      if (!conn.helloDone || conn.closed) continue
+      if (!conn.features.has('mesh.v1')) continue
+      this.sendJson(conn, { t: 'evt', op, body })
+    }
+  }
+
   /** 向当前在线 broker 推送最新 config；每台设备都等待 config.applied 回执。 */
   broadcastConfig(): void {
     const config = this.deps.getConfig()
@@ -347,6 +356,12 @@ export class BrokerHub {
     if (row.tools !== null) summary.tools = row.tools
     // 引擎状态只在协商了 engines.v1 时持久化；旧 broker 的 hello 会清空。
     if (row.engines !== null) summary.engines = row.engines
+    if (row.peerPort !== null) summary.peerPort = row.peerPort
+    if (row.webEnabled || row.webPort !== null || row.webBind !== null) {
+      summary.webEnabled = row.webEnabled
+    }
+    if (row.webBind !== null) summary.webBind = row.webBind
+    if (row.webPort !== null) summary.webPort = row.webPort
     const updateAvailable = this.deps.getUpdateAvailable(
       row.version,
       normalizePlatform(row.os, row.arch),

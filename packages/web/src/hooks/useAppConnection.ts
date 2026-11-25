@@ -185,25 +185,36 @@ export function useAppConnection(params: UseAppConnectionParams) {
 
   useEffect(() => {
     let disposed = false
-    void api
-      .getDevices()
-      .then(result => {
-        if (disposed) return
-        dispatch({ type: 'auth', auth: 'authed' })
-        dispatch({ type: 'devices', devices: result.devices })
-        wsDispatch({ type: 'devices', devices: result.devices })
-        refreshMeta()
-        refreshOnline(result.devices, true)
-      })
-      .catch((error: unknown) => {
-        if (disposed) return
-        if (isApiError(error) && error.status === 401) {
-          dispatch({ type: 'auth', auth: 'login', expired: true })
-          return
+    const bootstrap = async (): Promise<void> => {
+      // mesh.v1：`starhive web open` 携带 #login_ticket=<ticket> 时自动核销并立刻清除 URL hash。
+      if (typeof window !== 'undefined' && window.location.hash.startsWith('#login_ticket=')) {
+        const ticket = decodeURIComponent(window.location.hash.slice('#login_ticket='.length))
+        try {
+          window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
+        } catch {
+          // ignore
         }
-        dispatch({ type: 'auth', auth: 'login' })
-        setLoginError(networkErrorText())
-      })
+        if (ticket.length > 0) {
+          await api.loginWithTicket(ticket).catch(() => undefined)
+        }
+      }
+      const result = await api.getDevices()
+      if (disposed) return
+      dispatch({ type: 'auth', auth: 'authed' })
+      dispatch({ type: 'devices', devices: result.devices })
+      wsDispatch({ type: 'devices', devices: result.devices })
+      refreshMeta()
+      refreshOnline(result.devices, true)
+    }
+    void bootstrap().catch((error: unknown) => {
+      if (disposed) return
+      if (isApiError(error) && error.status === 401) {
+        dispatch({ type: 'auth', auth: 'login', expired: true })
+        return
+      }
+      dispatch({ type: 'auth', auth: 'login' })
+      setLoginError(networkErrorText())
+    })
     return () => {
       disposed = true
     }
