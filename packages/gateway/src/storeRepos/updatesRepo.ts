@@ -79,6 +79,18 @@ export class UpdatesRepo {
     return this.findActiveUpdate('gateway')
   }
 
+  /** 查询某目标针对某版本的最近一次更新记录（用于自动更新防失败循环）。 */
+  findLatestUpdateForVersion(target: string, toVersion: string): UpdateRow | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM updates
+          WHERE target = ? AND to_version = ?
+          ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get(target, toVersion)
+    return row === undefined ? undefined : toUpdateRow(row)
+  }
+
   updateUpdate(updateId: string, patch: UpdatePatch): void {
     const assignments: string[] = []
     const params: (string | null)[] = []
