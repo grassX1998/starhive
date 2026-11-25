@@ -57,7 +57,7 @@ import {
   type SpawnLike,
 } from './claude/types.js'
 import { buildPlanEnv } from '../host/planWatcher.js'
-import { collectSecretValues, redactSecrets } from './shared/redactor.js'
+import { applyExtraPathDirs, collectSecretValues, redactSecrets } from './shared/redactor.js'
 
 export type { ClaudeAdapterOptions }
 
@@ -192,13 +192,12 @@ class ClaudeEngineAdapter implements EngineAdapter {
     const mcpServers = await loadClaudeMcpServers(options.runtime)
     const env: NodeJS.ProcessEnv = { ...this.baseEnv }
     for (const key of Object.keys(env)) {
-      if (key === 'CLAUDECODE' || key.startsWith('CLAUDE_CODE_') || key.startsWith('CLAUDE_AGENT_SDK')) {
-        delete env[key]
-      }
+      if (key === 'CLAUDECODE' || key.startsWith('CLAUDE_CODE_') || key.startsWith('CLAUDE_AGENT_SDK')) delete env[key]
     }
     env.CLAUDE_CONFIG_DIR = options.runtime.configDir
     env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING = '1'
     Object.assign(env, options.runtime.env, buildPlanEnv(options.chatId, options.planDir))
+    applyExtraPathDirs(env, options.runtime.extraPathDirs)
     if (options.runtime.authMode === 'subscription') {
       delete env.ANTHROPIC_BASE_URL
       delete env.ANTHROPIC_AUTH_TOKEN

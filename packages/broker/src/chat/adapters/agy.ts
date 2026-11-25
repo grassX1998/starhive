@@ -25,7 +25,7 @@ import {
 } from '../contracts.js'
 import { buildPlanEnv } from '../host/planWatcher.js'
 import { terminateChildProcess } from './shared/process.js'
-import { collectSecretValues, redactSecrets } from './shared/redactor.js'
+import { applyExtraPathDirs, collectSecretValues, redactSecrets } from './shared/redactor.js'
 import {
   AGY_ARGS,
   AGY_FEATURES,
@@ -126,15 +126,9 @@ class AgyEngineAdapter implements EngineAdapter {
     this.mode = options.mode
     this.secretValues = collectSecretValues(options.runtime.env)
 
-    const child = spawn(options.runtime.binPath, AGY_ARGS, {
-      cwd: options.cwd,
-      env: {
-        ...process.env,
-        ...options.runtime.env,
-        ...buildPlanEnv(options.chatId, options.planDir),
-      },
-      stdio: 'pipe',
-    })
+    const agyEnv: NodeJS.ProcessEnv = { ...process.env, ...options.runtime.env, ...buildPlanEnv(options.chatId, options.planDir) }
+    applyExtraPathDirs(agyEnv, options.runtime.extraPathDirs)
+    const child = spawn(options.runtime.binPath, AGY_ARGS, { cwd: options.cwd, env: agyEnv, stdio: 'pipe' })
     this.child = child
     this.rpc.attach(child)
     child.stdout.on('data', (chunk: Buffer) => this.rpc.onStdout(chunk))
@@ -432,7 +426,7 @@ class AgyEngineAdapter implements EngineAdapter {
       clientInfo: CLIENT_INFO,
     })
     const mcpServers = options.runtime.mcpServers ?? []
-    const instructions = composeAgyInstructions(options.runtime.instructions, options.planDir)
+    const instructions = composeAgyInstructions(options.runtime.instructions, options.planDir, options.runtime.env)
     const appendSupported = supportsSystemPromptAppend(init)
 
     let result: unknown

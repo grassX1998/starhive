@@ -77,6 +77,14 @@ export interface ChatManagerOptions {
   brokerVersion?: string
   /** 每轮带 token 明细的 usage 事件回调（供 UsageReporter 异步落盘与批量上报）。 */
   onUsage?: (record: UsageLedgerRecord) => void
+  /** 为 Task 会话注入专属交付环境变量与受限桥接 CLI PATH（不污染普通 Session）。 */
+  resolveTaskRuntimePatch?: (
+    meta: ChatMeta,
+  ) => Promise<{ env: Record<string, string>; extraPathDirs?: string[] } | null>
+  /** 用户手动中断对话回调（用于 DeliveryAutopilot 人工接管立即暂停）。 */
+  onChatInterrupt?: (chatId: string) => void | Promise<void>
+  /** 对话关闭回调（用于吊销该会话的 Task Bridge 令牌）。 */
+  onChatClosed?: (chatId: string) => void
 }
 
 export interface ChatManager {
@@ -160,6 +168,8 @@ export interface ChatManagerOpsContext {
   getProjectTaskDefaults?: (
     projectPath: string,
   ) => Promise<{ copyPatterns?: string[]; setupCommand?: string } | null>
+  onChatInterrupt?: (chatId: string) => void | Promise<void>
+  onChatClosed?: (chatId: string) => void
   notifyChatsChanged: () => void
   runtimes: Map<string, ChatRuntime>
   listSummaryCache: Map<string, CachedListSummary>

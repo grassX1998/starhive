@@ -28,6 +28,41 @@ export const TASK_CI_STATES = [
 export const taskCiStateSchema = z.enum(TASK_CI_STATES)
 export type TaskCiState = z.infer<typeof taskCiStateSchema>
 
+export const TASK_MERGE_METHODS = ['squash', 'merge', 'rebase'] as const
+export const taskMergeMethodSchema = z.enum(TASK_MERGE_METHODS)
+export type TaskMergeMethod = z.infer<typeof taskMergeMethodSchema>
+
+export const TASK_CONFLICT_STRATEGIES = ['merge', 'rebase'] as const
+export const taskConflictStrategySchema = z.enum(TASK_CONFLICT_STRATEGIES)
+export type TaskConflictStrategy = z.infer<typeof taskConflictStrategySchema>
+
+export const TASK_PR_MERGE_STATES = [
+  'clean',
+  'dirty',
+  'blocked',
+  'behind',
+  'unstable',
+  'unknown',
+] as const
+export const taskPrMergeStateSchema = z.enum(TASK_PR_MERGE_STATES)
+export type TaskPrMergeState = z.infer<typeof taskPrMergeStateSchema>
+
+export const TASK_DELIVERY_PHASES = [
+  'off',
+  'watching',
+  'fixing_ci',
+  'resolving_conflict',
+  'merging',
+  'merged',
+  'paused',
+] as const
+export const taskDeliveryPhaseSchema = z.enum(TASK_DELIVERY_PHASES)
+export type TaskDeliveryPhase = z.infer<typeof taskDeliveryPhaseSchema>
+
+export const TASK_AUTO_MERGE_MODES = ['native', 'broker_fallback'] as const
+export const taskAutoMergeModeSchema = z.enum(TASK_AUTO_MERGE_MODES)
+export type TaskAutoMergeMode = z.infer<typeof taskAutoMergeModeSchema>
+
 export const taskPrInfoSchema = z
   .object({
     number: z.number().int().positive(),
@@ -36,12 +71,48 @@ export const taskPrInfoSchema = z
     state: taskPrStateSchema,
     draft: z.boolean(),
     mergeable: z.boolean().optional(),
+    hasConflicts: z.boolean().optional(),
+    mergeState: taskPrMergeStateSchema.optional(),
+    autoMergeEnabled: z.boolean().optional(),
+    autoMergeMethod: taskMergeMethodSchema.optional(),
     mergedAt: timestampSchema.optional(),
     updatedAt: timestampSchema.optional(),
   })
   .strict()
 
 export type TaskPrInfo = z.infer<typeof taskPrInfoSchema>
+
+export const taskDeliveryPolicySchema = z
+  .object({
+    autoMerge: z.boolean(),
+    autoMergeMode: taskAutoMergeModeSchema.optional(),
+    mergeMethod: taskMergeMethodSchema,
+    autoFixCi: z.boolean(),
+    autoResolveConflict: z.boolean(),
+    conflictStrategy: taskConflictStrategySchema,
+    maxCiFixRounds: z.number().int().min(0).max(10),
+    maxConflictRounds: z.number().int().min(0).max(10),
+  })
+  .strict()
+
+export type TaskDeliveryPolicy = z.infer<typeof taskDeliveryPolicySchema>
+
+export const taskDeliveryStateSchema = z
+  .object({
+    phase: taskDeliveryPhaseSchema,
+    policy: taskDeliveryPolicySchema,
+    ciFixRounds: z.number().int().nonnegative(),
+    conflictRounds: z.number().int().nonnegative(),
+    lastHandledCiSha: nonEmptyStringSchema.max(64).optional(),
+    lastHandledConflictKey: nonEmptyStringSchema.max(140).optional(),
+    lastFailureFingerprint: nonEmptyStringSchema.max(128).optional(),
+    pausedReason: z.string().max(512).optional(),
+    startedAt: timestampSchema.optional(),
+    updatedAt: timestampSchema,
+  })
+  .strict()
+
+export type TaskDeliveryState = z.infer<typeof taskDeliveryStateSchema>
 
 export const taskCiCheckSchema = z
   .object({
@@ -83,6 +154,7 @@ export const taskRemoteStatusSchema = z
     pr: taskPrInfoSchema.optional(),
     ci: taskCiSummarySchema,
     mergedIntoBase: z.boolean(),
+    delivery: taskDeliveryStateSchema.optional(),
     syncedAt: timestampSchema,
     error: z.string().max(512).optional(),
     rateLimitedUntil: timestampSchema.optional(),

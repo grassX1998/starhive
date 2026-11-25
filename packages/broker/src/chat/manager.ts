@@ -30,7 +30,11 @@ import {
 } from './log.js'
 import { createChatOpDispatcher } from './managerParts/ops.js'
 import { createChatRuntime, createChatsChangedNotifier } from './managerParts/replay.js'
-import { checkRunningChatInCheckout, syncWorktreeBranchMeta } from './managerParts/tasks.js'
+import {
+  applyTaskRuntimePatch,
+  checkRunningChatInCheckout,
+  syncWorktreeBranchMeta,
+} from './managerParts/tasks.js'
 import type {
   CachedListSummary,
   ChatManager,
@@ -347,7 +351,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
         await bindRuntimeMeta(meta, resolved).catch(error => {
           logger.warn(`failed to bind runtime meta: ${(error as Error).message}`)
         })
-        runtime.runtime = resolved
+        runtime.runtime = await applyTaskRuntimePatch(meta, resolved, options.resolveTaskRuntimePatch, logger)
       }
       const result = runtime.runtime
       if (result === null) return
@@ -847,6 +851,8 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     tasksAllowed,
     ...(options.checkRemoteMerged !== undefined ? { checkRemoteMerged: options.checkRemoteMerged } : {}),
     ...(options.getProjectTaskDefaults !== undefined ? { getProjectTaskDefaults: options.getProjectTaskDefaults } : {}),
+    ...(options.onChatInterrupt !== undefined ? { onChatInterrupt: options.onChatInterrupt } : {}),
+    ...(options.onChatClosed !== undefined ? { onChatClosed: options.onChatClosed } : {}),
     notifyChatsChanged,
     runtimes,
     listSummaryCache,

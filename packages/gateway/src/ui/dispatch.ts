@@ -325,6 +325,7 @@ async function handleForwardedOp(
     frame.op === 'chat.fork' ||
     frame.op === 'task.create' ||
     frame.op === 'scm.prCreate' ||
+    frame.op === 'task.deliveryUpdate' ||
     (frame.op === 'task.archive' && (result as { archived?: boolean }).archived === true)
   ) {
     ctx.chatsChanged(deviceId)

@@ -4,9 +4,12 @@ import type {
   TaskCiCheck,
   TaskCiState,
   TaskCiSummary,
+  TaskMergeMethod,
   TaskPrInfo,
+  TaskPrMergeState,
   TaskRemoteStatus,
 } from '@starhive/protocol'
+import type { AutoMergeAttemptResult, MergePrResult } from './github.js'
 
 import { ScmError } from './errors.js'
 import { scmHttpRequest, type ScmHttpClient, type ScmHttpResponse } from './httpClient.js'
@@ -57,6 +60,31 @@ export interface GitLabAdapter {
   createPr(input: GitLabCreateMrInput): Promise<{ pr: TaskPrInfo; headSha?: string }>
   fetchBranchRemoteStatus(input: GitLabFetchStatusInput): Promise<TaskRemoteStatus>
   pollBranchRemoteStatus(input: GitLabPollStatusInput): Promise<ScmPollResult>
+  enableAutoMerge(input: {
+    account: ScmAccountSummary
+    token: string
+    ownerRepo: string
+    prNumber: number
+    headSha?: string
+    mergeMethod: TaskMergeMethod
+    proxyEnv?: Readonly<Record<string, string | undefined>>
+  }): Promise<AutoMergeAttemptResult>
+  disableAutoMerge(input: {
+    account: ScmAccountSummary
+    token: string
+    ownerRepo: string
+    prNumber: number
+    proxyEnv?: Readonly<Record<string, string | undefined>>
+  }): Promise<{ ok: boolean; reason?: string }>
+  mergePr(input: {
+    account: ScmAccountSummary
+    token: string
+    ownerRepo: string
+    prNumber: number
+    headSha?: string
+    mergeMethod: TaskMergeMethod
+    proxyEnv?: Readonly<Record<string, string | undefined>>
+  }): Promise<MergePrResult>
   fetchFailedCheckLog(input: {
     account: ScmAccountSummary
     token: string
@@ -111,6 +139,40 @@ function mapGitLabError(res: ScmHttpResponse, token: string, fallback: string): 
   return new ScmError('BAD_REQUEST', `${fallback}：${detail}`)
 }
 
+function mapGitLabMergeState(raw: Record<string, unknown>): {
+  mergeable?: boolean
+  hasConflicts?: boolean
+  mergeState?: TaskPrMergeState
+} {
+  let mergeable: boolean | undefined
+  let mergeState: TaskPrMergeState | undefined
+  const detailed = typeof raw.detailed_merge_status === 'string' ? raw.detailed_merge_status : undefined
+  const simple = typeof raw.merge_status === 'string' ? raw.merge_status : undefined
+  if (detailed !== undefined) {
+    mergeable = detailed === 'mergeable'
+    if (detailed === 'mergeable') mergeState = 'clean'
+    else if (detailed === 'conflict') mergeState = 'dirty'
+    else if (detailed === 'ci_still_running' || detailed === 'ci_must_pass') mergeState = 'unstable'
+    else if (detailed === 'need_rebase') mergeState = 'behind'
+    else if (detailed === 'checking' || detailed === 'unchecked') mergeState = 'unknown'
+    else mergeState = 'blocked'
+  } else if (simple !== undefined && simple !== 'unchecked') {
+    mergeable = simple === 'can_be_merged'
+    mergeState = simple === 'can_be_merged' ? 'clean' : 'unknown'
+  }
+  const hasConflicts =
+    raw.has_conflicts === true || detailed === 'conflict'
+      ? true
+      : raw.has_conflicts === false || mergeState === 'clean'
+        ? false
+        : undefined
+  return {
+    ...(mergeable !== undefined ? { mergeable } : {}),
+    ...(hasConflicts !== undefined ? { hasConflicts } : {}),
+    ...(mergeState !== undefined ? { mergeState } : {}),
+  }
+}
+
 function mapGitLabMr(raw: Record<string, unknown>, fallbackHost: string): { pr: TaskPrInfo; headSha?: string } {
   const number = typeof raw.iid === 'number' && Number.isInteger(raw.iid) ? raw.iid : 1
   const url = safeUrl(raw.web_url) ?? `https://${fallbackHost}`
@@ -118,19 +180,21 @@ function mapGitLabMr(raw: Record<string, unknown>, fallbackHost: string): { pr: 
   const mergedAt = typeof raw.merged_at === 'string' && raw.merged_at.length > 0 ? raw.merged_at : undefined
   const updatedAt = typeof raw.updated_at === 'string' && raw.updated_at.length > 0 ? raw.updated_at : undefined
   const headSha = typeof raw.sha === 'string' && raw.sha.length > 0 ? raw.sha : undefined
-  let mergeable: boolean | undefined
-  if (typeof raw.detailed_merge_status === 'string') {
-    mergeable = raw.detailed_merge_status === 'mergeable'
-  } else if (typeof raw.merge_status === 'string' && raw.merge_status !== 'unchecked') {
-    mergeable = raw.merge_status === 'can_be_merged'
-  }
+  const mergeInfo = mapGitLabMergeState(raw)
+  const autoMergeEnabled =
+    raw.auto_merge === true || raw.merge_when_pipeline_succeeds === true
+      ? true
+      : raw.auto_merge === false || raw.merge_when_pipeline_succeeds === false
+        ? false
+        : undefined
   const pr: TaskPrInfo = {
     number,
     title: typeof raw.title === 'string' ? raw.title.slice(0, 512) : '',
     url,
     state,
     draft: raw.draft === true || raw.work_in_progress === true,
-    ...(mergeable !== undefined ? { mergeable } : {}),
+    ...mergeInfo,
+    ...(autoMergeEnabled !== undefined ? { autoMergeEnabled } : {}),
     ...(mergedAt !== undefined ? { mergedAt } : {}),
     ...(updatedAt !== undefined ? { updatedAt } : {}),
   }
@@ -228,7 +292,7 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
   async function request(
     account: ScmAccountSummary,
     token: string,
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PUT',
     path: string,
     proxyEnv?: Readonly<Record<string, string | undefined>>,
     body?: unknown,
@@ -338,6 +402,92 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
       throw mapGitLabError(res, input.token, '创建 GitLab Merge Request 失败')
     }
     return mapGitLabMr(res.json as Record<string, unknown>, input.account.host)
+  }
+
+  async function enableAutoMerge(input: {
+    account: ScmAccountSummary
+    token: string
+    ownerRepo: string
+    prNumber: number
+    headSha?: string
+    mergeMethod: TaskMergeMethod
+    proxyEnv?: Readonly<Record<string, string | undefined>>
+  }): Promise<AutoMergeAttemptResult> {
+    const projectId = encodeURIComponent(input.ownerRepo)
+    const res = await request(
+      input.account,
+      input.token,
+      'PUT',
+      `/projects/${projectId}/merge_requests/${input.prNumber}/merge`,
+      input.proxyEnv,
+      {
+        auto_merge: true,
+        merge_when_pipeline_succeeds: true,
+        squash: input.mergeMethod === 'squash',
+        should_remove_source_branch: true,
+        ...(input.headSha !== undefined && input.headSha.length > 0 ? { sha: input.headSha } : {}),
+      },
+    )
+    if (res.status >= 200 && res.status < 300) {
+      return { ok: true, mode: 'native' }
+    }
+    const detail = extractGitLabError(res, input.token)
+    return {
+      ok: false,
+      fallbackAllowed: res.status === 405 || res.status === 406 || res.status === 422,
+      reason: detail,
+    }
+  }
+
+  async function disableAutoMerge(input: {
+    account: ScmAccountSummary
+    token: string
+    ownerRepo: string
+    prNumber: number
+    proxyEnv?: Readonly<Record<string, string | undefined>>
+  }): Promise<{ ok: boolean; reason?: string }> {
+    const projectId = encodeURIComponent(input.ownerRepo)
+    const res = await request(
+      input.account,
+      input.token,
+      'POST',
+      `/projects/${projectId}/merge_requests/${input.prNumber}/cancel_merge_when_pipeline_succeeds`,
+      input.proxyEnv,
+    )
+    if (res.status >= 200 && res.status < 300) return { ok: true }
+    return { ok: false, reason: extractGitLabError(res, input.token) }
+  }
+
+  async function mergePr(input: {
+    account: ScmAccountSummary
+    token: string
+    ownerRepo: string
+    prNumber: number
+    headSha?: string
+    mergeMethod: TaskMergeMethod
+    proxyEnv?: Readonly<Record<string, string | undefined>>
+  }): Promise<MergePrResult> {
+    const projectId = encodeURIComponent(input.ownerRepo)
+    const res = await request(
+      input.account,
+      input.token,
+      'PUT',
+      `/projects/${projectId}/merge_requests/${input.prNumber}/merge`,
+      input.proxyEnv,
+      {
+        squash: input.mergeMethod === 'squash',
+        should_remove_source_branch: true,
+        ...(input.headSha !== undefined && input.headSha.length > 0 ? { sha: input.headSha } : {}),
+      },
+    )
+    if (res.status >= 200 && res.status < 300 && typeof res.json === 'object' && res.json !== null) {
+      const json = res.json as Record<string, unknown>
+      return {
+        merged: json.state === 'merged' || res.status === 200,
+        ...(typeof json.merge_commit_sha === 'string' ? { sha: json.merge_commit_sha } : {}),
+      }
+    }
+    throw mapGitLabError(res, input.token, '合并 GitLab Merge Request 失败')
   }
 
   async function pollBranchRemoteStatus(input: GitLabPollStatusInput): Promise<ScmPollResult> {
@@ -544,6 +694,9 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     createPr,
     fetchBranchRemoteStatus,
     pollBranchRemoteStatus,
+    enableAutoMerge,
+    disableAutoMerge,
+    mergePr,
     fetchFailedCheckLog,
   }
 }

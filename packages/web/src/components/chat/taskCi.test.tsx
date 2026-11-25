@@ -340,6 +340,7 @@ describe('Phase 3 Web: TaskContextBar、Checks 面板、合并门禁与侧栏徽
     )
     mergedChat.chatId = 't-ci-2'
 
+    const onArchiveProjectChat = vi.fn()
     render(
       <SidebarProjectItem
         item={{ key: 'd-1:/repo/starhive', path: '/repo/starhive', project, sessions: [] }}
@@ -357,6 +358,7 @@ describe('Phase 3 Web: TaskContextBar、Checks 面板、合并门禁与侧栏徽
         sessionOrder={undefined}
         onSetExpanded={vi.fn()}
         onActivateProject={vi.fn()}
+        onArchiveProjectChat={onArchiveProjectChat}
         onProjectMenu={vi.fn()}
       />,
     )
@@ -364,5 +366,107 @@ describe('Phase 3 Web: TaskContextBar、Checks 面板、合并门禁与侧栏徽
     expect(screen.getByText('#42')).toBeInTheDocument()
     expect(screen.getByText('CI✕')).toBeInTheDocument()
     expect(screen.getByText('可回收')).toBeInTheDocument()
+    const recycleBtn = screen.getByRole('button', { name: /已合并 · 点击手动回收 Worktree/ })
+    expect(recycleBtn).toHaveClass('recyclable')
+    fireEvent.click(recycleBtn)
+    expect(onArchiveProjectChat).toHaveBeenCalledWith(mergedChat)
+  })
+
+  it('TaskContextBar 展示冲突徽标与交付托管浮层，并可调用 taskDeliveryUpdate 暂停/配置托管', async () => {
+    const taskDeliveryUpdate = vi.fn(async () => ({
+      delivery: {
+        phase: 'paused' as const,
+        policy: {
+          autoMerge: true,
+          mergeMethod: 'squash' as const,
+          autoFixCi: true,
+          autoResolveConflict: true,
+          conflictStrategy: 'merge' as const,
+          maxCiFixRounds: 3,
+          maxConflictRounds: 2,
+        },
+        ciFixRounds: 1,
+        conflictRounds: 0,
+        pausedReason: '已手动暂停自动托管',
+        updatedAt: '2026-11-25T10:10:00.000Z',
+      },
+      remoteStatus: makeRemoteStatus({
+        delivery: {
+          phase: 'paused',
+          policy: {
+            autoMerge: true,
+            mergeMethod: 'squash',
+            autoFixCi: true,
+            autoResolveConflict: true,
+            conflictStrategy: 'merge',
+            maxCiFixRounds: 3,
+            maxConflictRounds: 2,
+          },
+          ciFixRounds: 1,
+          conflictRounds: 0,
+          pausedReason: '已手动暂停自动托管',
+          updatedAt: '2026-11-25T10:10:00.000Z',
+        },
+      }),
+    }))
+    const connection = {
+      gitMergeCheck: vi.fn(async () => ({
+        isAncestor: false,
+        dirtyFiles: 0,
+        unpushedCommits: 0,
+        headSha: 'abc',
+      })),
+      scm: {
+        taskDeliveryUpdate,
+      },
+    } as unknown as UiConnection
+
+    const status = makeRemoteStatus({
+      pr: {
+        ...makeRemoteStatus().pr!,
+        hasConflicts: true,
+        mergeState: 'dirty',
+      },
+      delivery: {
+        phase: 'watching',
+        policy: {
+          autoMerge: true,
+          autoMergeMode: 'native',
+          mergeMethod: 'squash',
+          autoFixCi: true,
+          autoResolveConflict: true,
+          conflictStrategy: 'merge',
+          maxCiFixRounds: 3,
+          maxConflictRounds: 2,
+        },
+        ciFixRounds: 0,
+        conflictRounds: 0,
+        updatedAt: '2026-11-25T10:00:00.000Z',
+      },
+    })
+
+    render(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="d-1"
+        chat={makeTask(status)}
+        onRequestArchive={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText('存在冲突')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '托管 · 自动合并' }))
+    expect(screen.getByText('PR 自动合并与 CI 托管')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '暂停托管' }))
+    await waitFor(() =>
+      expect(taskDeliveryUpdate).toHaveBeenCalledWith('d-1', {
+        chatId: 't-ci-1',
+        action: 'pause',
+      }),
+    )
+    expect(await screen.findByText('已手动暂停自动托管')).toBeInTheDocument()
   })
 })

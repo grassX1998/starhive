@@ -33,6 +33,13 @@ import { createFsManager, type FsManager } from '../fs.js'
 import { GitError, createGitManager, type GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import { createScmManager, type ScmManager } from '../scm/manager.js'
+import {
+  createAutopilotClientMessageId,
+  createDeliveryAutopilot,
+  isChatDiskStateIdle,
+  type DeliveryAutopilot,
+} from '../scm/deliveryAutopilot.js'
+import { createTaskBridgeServer, type TaskBridgeServer } from '../scm/taskBridge.js'
 import { createTaskMonitor, type TaskMonitor } from '../scm/taskMonitor.js'
 import { createTerminalManager, type TerminalManager } from '../terminal.js'
 import { createTmuxManager, type TmuxManager } from '../tmux.js'
@@ -66,6 +73,8 @@ export interface BrokerServices {
   chat: ChatManager | null
   scm: ScmManager | null
   taskMonitor: TaskMonitor | null
+  deliveryAutopilot: DeliveryAutopilot | null
+  taskBridge: TaskBridgeServer | null
 }
 
 export interface CreateBrokerServicesParams {
@@ -294,6 +303,36 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           },
         })
   scmRef = scm
+  const deliveryAutopilot: DeliveryAutopilot | null =
+    root === null || scm === null
+      ? null
+      : createDeliveryAutopilot({
+          brokerRoot: root,
+          scm,
+          getGit: () => git,
+          getChatBridge: () =>
+            chatRef === null
+              ? null
+              : {
+                  isChatIdleAndReady: chatId => isChatDiskStateIdle(root, chatId),
+                  sendAutopilotPrompt: async (chatId, prompt) => {
+                    await chatRef?.dispatch('chat.send', {
+                      chatId,
+                      clientMessageId: createAutopilotClientMessageId(),
+                      input: { kind: 'prompt', text: prompt },
+                      clientProto: 3,
+                    })
+                  },
+                  invalidateChatSummary: chatId => {
+                    chatRef?.invalidateChatSummary?.(chatId)
+                  },
+                },
+          sendTaskRemoteStatus: body =>
+            hasScmV1(params.getNegotiated())
+              ? params.sendEvent('task.remoteStatus', body)
+              : false,
+          logger,
+        })
   const taskMonitor: TaskMonitor | null =
     root === null || scm === null
       ? null
@@ -305,10 +344,26 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             hasScmV1(params.getNegotiated())
               ? params.sendEvent('task.remoteStatus', body)
               : false,
+          onStatusPolled:
+            deliveryAutopilot !== null
+              ? (chatId, status) => deliveryAutopilot.onRemoteStatus(chatId, status)
+              : undefined,
           onRemoteStatusChanged: chatId => {
             chatRef?.invalidateChatSummary?.(chatId)
           },
           isConnected: () => params.getNegotiated().length > 0,
+          logger,
+        })
+  const taskBridge: TaskBridgeServer | null =
+    root === null || scm === null
+      ? null
+      : createTaskBridgeServer({
+          brokerRoot: root,
+          scm,
+          getGit: () => git,
+          getTaskMonitor: () => taskMonitor,
+          getDeliveryAutopilot: () => deliveryAutopilot,
+          ...(options.chat?.nodePath !== undefined ? { nodePath: options.chat.nodePath } : {}),
           logger,
         })
   const chat =
@@ -364,6 +419,39 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           ...(scm !== null
             ? { getProjectTaskDefaults: projectPath => scm.getProjectTaskDefaults(projectPath) }
             : {}),
+          ...(scm !== null && taskBridge !== null
+            ? {
+                resolveTaskRuntimePatch: async meta => {
+                  if (meta.kind !== 'task' || meta.worktree === undefined) return null
+                  const bridgeCtx = await taskBridge.issueForChat(meta.chatId)
+                  const remoteCtx = await scm.resolveTaskRemote(meta).catch(() => null)
+                  const defaults =
+                    meta.projectPath !== undefined
+                      ? (await scm.getProjectTaskDefaults(meta.projectPath).catch(() => null))
+                          ?.deliveryDefaults
+                      : undefined
+                  const promptEnabled =
+                    remoteCtx !== null && defaults?.deliveryPromptEnabled !== false
+                  return {
+                    env: {
+                      STARHIVE_TASK_MODE: '1',
+                      STARHIVE_TASK_BRANCH: meta.worktree.branch,
+                      STARHIVE_TASK_BASE_BRANCH: meta.worktree.baseBranch,
+                      STARHIVE_TASK_DELIVERY_PROMPT: promptEnabled ? '1' : '0',
+                      STARHIVE_TASK_BRIDGE_SOCKET: bridgeCtx.socketPath,
+                      STARHIVE_TASK_BRIDGE_TOKEN: bridgeCtx.token,
+                    },
+                    extraPathDirs: [bridgeCtx.binDir],
+                  }
+                },
+              }
+            : {}),
+          ...(deliveryAutopilot !== null
+            ? { onChatInterrupt: chatId => deliveryAutopilot.onUserInterrupt(chatId) }
+            : {}),
+          ...(taskBridge !== null
+            ? { onChatClosed: chatId => taskBridge.revokeForChat(chatId) }
+            : {}),
           ...(options.chat?.launcher === undefined && options.chat?.agentHostEntry === undefined
             ? { brokerVersion: version }
             : {}),
@@ -388,5 +476,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     chat,
     scm,
     taskMonitor,
+    deliveryAutopilot,
+    taskBridge,
   }
 }
