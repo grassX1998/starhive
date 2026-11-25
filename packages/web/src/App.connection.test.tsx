@@ -184,7 +184,9 @@ describe('连接状态机与终端', () => {
     await openFirstSession(sockets, undefined, 1)
 
     const status = screen.getByRole('contentinfo', { name: '状态栏' })
-    fireEvent.click(within(status).getByRole('button', { name: '运行命令' }))
+    expect(within(status).queryByRole('button', { name: '运行命令' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /搜索或运行命令/ }))
+    fireEvent.click(await screen.findByText('在设备上运行命令…'))
     const input = await screen.findByLabelText('命令')
     fireEvent.change(input, { target: { value: 'df -h' } })
     fireEvent.click(screen.getByRole('button', { name: '运行' }))
@@ -226,8 +228,8 @@ describe('连接状态机与终端', () => {
     const socket = await subscribe(sockets, [DEVICE])
     await openFirstSession(sockets, undefined, 1)
 
-    const status = screen.getByRole('contentinfo', { name: '状态栏' })
-    fireEvent.click(within(status).getByRole('button', { name: '运行命令' }))
+    fireEvent.click(screen.getByRole('button', { name: /搜索或运行命令/ }))
+    fireEvent.click(await screen.findByText('在设备上运行命令…'))
     fireEvent.change(await screen.findByLabelText('命令'), { target: { value: 'echo hi' } })
     fireEvent.click(screen.getByRole('button', { name: '运行' }))
     await waitFor(() => expect(api.exec).toHaveBeenCalled())

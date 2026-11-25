@@ -45,6 +45,28 @@ export interface UseAppConnectionParams {
   clearMenu: () => void
 }
 
+function isTerminalUpdateStatus(status: UpdateRecord['status']): boolean {
+  return (
+    status === 'succeeded' ||
+    status === 'rolled_back' ||
+    status === 'failed' ||
+    status === 'halted' ||
+    status === 'unknown'
+  )
+}
+
+function updateNotifyKey(update: Pick<UpdateRecord, 'updateId' | 'status'>): string {
+  return `${update.updateId}\u0000${update.status}`
+}
+
+function hasActiveGatewayUpdate(updates: readonly UpdateRecord[]): boolean {
+  return updates.some(
+    update =>
+      update.target === 'gateway' &&
+      (update.status === 'pending' || update.status === 'running'),
+  )
+}
+
 export function useAppConnection(params: UseAppConnectionParams) {
   const {
     api,
@@ -68,6 +90,7 @@ export function useAppConnection(params: UseAppConnectionParams) {
   const [loginError, setLoginError] = useState('')
   const [loginBusy, setLoginBusy] = useState(false)
   const notifiedRef = useRef(new Set<string>())
+  const updatesBootstrappedRef = useRef(false)
   const inFlightSessions = useRef(new Set<string>())
 
   const loadProjects = useCallback(
@@ -129,7 +152,20 @@ export function useAppConnection(params: UseAppConnectionParams) {
 
   const refreshMeta = useCallback((): void => {
     void api.getGatewayInfo().then(info => dispatch({ type: 'gateway-info', info })).catch(() => undefined)
-    void api.listUpdates({ limit: 100 }).then(result => dispatch({ type: 'updates', updates: result.updates })).catch(() => undefined)
+    void api
+      .listUpdates({ limit: 100 })
+      .then(result => {
+        // 首次拉取的历史终态记录记入已通知基线，避免重连 resume 时把历史更新全部重新弹成 toast。
+        for (const update of result.updates) {
+          if (isTerminalUpdateStatus(update.status)) {
+            notifiedRef.current.add(updateNotifyKey(update))
+          }
+        }
+        updatesBootstrappedRef.current = true
+        dispatch({ type: 'updates', updates: result.updates })
+        dispatch({ type: 'gateway-updating', value: hasActiveGatewayUpdate(result.updates) })
+      })
+      .catch(() => undefined)
     void api.listArtifacts().then(result => dispatch({ type: 'artifacts', artifacts: result.artifacts })).catch(() => undefined)
     void api.getConfig().then(config => dispatch({ type: 'config', config })).catch(() => undefined)
   }, [api, dispatch])
@@ -210,29 +246,24 @@ export function useAppConnection(params: UseAppConnectionParams) {
     connectionRef.current = null
     setConnection(null)
     notifiedRef.current.clear()
+    updatesBootstrappedRef.current = false
     clearMenu()
     dispatch({ type: 'reset' })
     setLoginError('')
   }, [api, clearMenu, connectionRef, dispatch])
 
   const applyUpdateSideEffects = useCallback(
-    (update: UpdateRecord): void => {
-      if (update.target === 'gateway') {
+    (update: UpdateRecord, options?: { syncGatewayUpdating?: boolean }): void => {
+      if (options?.syncGatewayUpdating !== false && update.target === 'gateway') {
         dispatch({
           type: 'gateway-updating',
           value: update.status === 'pending' || update.status === 'running',
         })
       }
-      if (
-        update.status !== 'succeeded' &&
-        update.status !== 'rolled_back' &&
-        update.status !== 'failed' &&
-        update.status !== 'halted' &&
-        update.status !== 'unknown'
-      ) {
+      if (!isTerminalUpdateStatus(update.status)) {
         return
       }
-      const key = `${update.updateId}\u0000${update.status}`
+      const key = updateNotifyKey(update)
       if (notifiedRef.current.has(key)) return
       notifiedRef.current.add(key)
       if (update.target === 'gateway') {
@@ -320,8 +351,31 @@ export function useAppConnection(params: UseAppConnectionParams) {
           break
         }
         case 'updates': {
+          const inFlightIds = new Set(
+            stateRef.current.updates
+              .filter(item => !isTerminalUpdateStatus(item.status))
+              .map(item => item.updateId),
+          )
+          const bootstrapped = updatesBootstrappedRef.current
+          updatesBootstrappedRef.current = true
           dispatch({ type: 'updates', updates: event.updates })
-          for (const update of event.updates) applyUpdateSideEffects(update)
+          dispatch({ type: 'gateway-updating', value: hasActiveGatewayUpdate(event.updates) })
+          for (const update of event.updates) {
+            if (
+              !bootstrapped &&
+              isTerminalUpdateStatus(update.status) &&
+              !inFlightIds.has(update.updateId)
+            ) {
+              notifiedRef.current.add(updateNotifyKey(update))
+              continue
+            }
+            applyUpdateSideEffects(update, { syncGatewayUpdating: false })
+          }
+          // 重连后刷新服务元信息，让状态栏版本号与可更新标记同步到最新状态。
+          void api
+            .getGatewayInfo()
+            .then(info => dispatch({ type: 'gateway-info', info }))
+            .catch(() => undefined)
           break
         }
         case 'update': {
@@ -381,6 +435,7 @@ export function useAppConnection(params: UseAppConnectionParams) {
       }
     },
     [
+      api,
       applyDeviceRemoved,
       applyUpdateSideEffects,
       connGenRef,
@@ -391,6 +446,7 @@ export function useAppConnection(params: UseAppConnectionParams) {
       refreshSessions,
       setTerminalRuntime,
       showToast,
+      stateRef,
       wsDispatch,
       wsRef,
     ],
