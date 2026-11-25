@@ -23,6 +23,32 @@ export interface TaskArchiveDialogProps {
 
 type BlockedInfo = Extract<TaskArchiveResult, { archived: false }>['blocked']
 
+const TRANSPORT_ERROR_CODES = new Set<string>([
+  'UNAUTHORIZED',
+  'BROKER_DISCONNECTED',
+  'BROKER_UPDATING',
+  'SERVICE_UNAVAILABLE',
+  'PROTOCOL_UNSUPPORTED',
+  'UNSUPPORTED_BY_DEVICE',
+  'TIMEOUT',
+])
+
+function formatArchiveError(err: unknown): string {
+  if (err instanceof ConnectionError) {
+    if (!TRANSPORT_ERROR_CODES.has(err.code)) {
+      const firstLine = err.message
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .find(line => line.length > 0)
+      if (firstLine !== undefined && firstLine !== err.code) {
+        return firstLine.length > 200 ? `${firstLine.slice(0, 197)}...` : firstLine
+      }
+    }
+    return apiErrorText(0, err.code)
+  }
+  return '归档 Task 失败，请稍后再试'
+}
+
 export function TaskArchiveDialog({
   connection,
   deviceId,
@@ -33,10 +59,13 @@ export function TaskArchiveDialog({
   onArchived,
 }: TaskArchiveDialogProps): ReactNode {
   const worktree = chat.worktree
+  const worktreePath = worktree?.path
+  const worktreeBranch = worktree?.branch
+  const worktreeBaseBranch = worktree?.baseBranch
   const cleaned = worktree?.cleanedAt !== undefined
   const remoteMerged =
     chat.remoteStatus?.mergedIntoBase === true || chat.remoteStatus?.pr?.state === 'merged'
-  const label = chat.title ?? worktree?.branch ?? KIND_LABEL[chat.engine]
+  const label = chat.title ?? worktreeBranch ?? KIND_LABEL[chat.engine]
 
   const [checking, setChecking] = useState(!cleaned && worktree !== undefined)
   const [mergeCheck, setMergeCheck] = useState<GitMergeCheckResult | null>(null)
@@ -46,7 +75,19 @@ export function TaskArchiveDialog({
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    if (cleaned || worktree === undefined || connection === null) {
+    setBlocked(null)
+    setConfirmedForce(false)
+    setError(null)
+  }, [worktreePath, worktreeBranch, worktreeBaseBranch])
+
+  useEffect(() => {
+    if (
+      cleaned ||
+      worktreePath === undefined ||
+      worktreeBranch === undefined ||
+      worktreeBaseBranch === undefined ||
+      connection === null
+    ) {
       setChecking(false)
       return
     }
@@ -58,15 +99,15 @@ export function TaskArchiveDialog({
     let cancelled = false
     setChecking(true)
     void connection
-      .gitMergeCheck(deviceId, worktree.path, worktree.branch, worktree.baseBranch)
+      .gitMergeCheck(deviceId, worktreePath, worktreeBranch, worktreeBaseBranch)
       .then(result => {
         if (cancelled) return
         setMergeCheck(result)
         if (!result.isAncestor || result.dirtyFiles > 0) {
           setBlocked({
             reason: 'not_merged',
-            branch: worktree.branch,
-            baseBranch: worktree.baseBranch,
+            branch: worktreeBranch,
+            baseBranch: worktreeBaseBranch,
             dirtyFiles: result.dirtyFiles,
             unpushedCommits: result.unpushedCommits,
             ...(chat.remoteStatus?.pr !== undefined
@@ -74,6 +115,8 @@ export function TaskArchiveDialog({
               : {}),
             ...(chat.remoteStatus !== undefined ? { ciState: chat.remoteStatus.ci.state } : {}),
           })
+        } else {
+          setBlocked(null)
         }
       })
       .catch(() => {
@@ -85,7 +128,16 @@ export function TaskArchiveDialog({
     return () => {
       cancelled = true
     }
-  }, [chat.remoteStatus, cleaned, connection, deviceId, remoteMerged, worktree])
+  }, [
+    chat.remoteStatus,
+    cleaned,
+    connection,
+    deviceId,
+    remoteMerged,
+    worktreeBaseBranch,
+    worktreeBranch,
+    worktreePath,
+  ])
 
   const submitArchive = async (force: boolean): Promise<void> => {
     if (connection === null || submitting) return
@@ -99,9 +151,7 @@ export function TaskArchiveDialog({
       }
       onArchived(result)
     } catch (err) {
-      setError(
-        err instanceof ConnectionError ? apiErrorText(0, err.code) : '归档 Task 失败，请稍后再试',
-      )
+      setError(formatArchiveError(err))
     } finally {
       setSubmitting(false)
     }

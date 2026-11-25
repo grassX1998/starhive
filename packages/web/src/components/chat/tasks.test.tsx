@@ -493,6 +493,69 @@ describe('TaskArchiveDialog', () => {
     await waitFor(() => expect(connection.archiveTask).toHaveBeenCalledWith('d-1', 't-1', true))
     expect(onArchived).toHaveBeenCalled()
   })
+
+  it('归档失败时透出具体后端错误消息，且分支切换合并后自动解除阻塞态', async () => {
+    const gitMergeCheck = vi
+      .fn()
+      .mockResolvedValueOnce({
+        isAncestor: false,
+        hasCommits: true,
+        dirtyFiles: 0,
+        unpushedCommits: 3,
+        headSha: 'aaa1111',
+      })
+      .mockResolvedValueOnce({
+        isAncestor: true,
+        hasCommits: true,
+        dirtyFiles: 0,
+        unpushedCommits: 0,
+        headSha: 'bbb2222',
+      })
+    const archiveTask = vi.fn(async () => {
+      throw new ConnectionError('INTERNAL', 'error: unknown switch `z\'\nusage: git worktree list')
+    })
+    const connection = { gitMergeCheck, archiveTask } as unknown as UiConnection
+
+    const { rerender } = render(
+      <TaskArchiveDialog
+        connection={connection}
+        deviceId="d-1"
+        chat={makeTaskChat()}
+        terminalCount={0}
+        sharedForkCount={0}
+        onCancel={vi.fn()}
+        onArchived={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText('3 个未推送提交')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('checkbox'))
+    fireEvent.click(screen.getByRole('button', { name: '强制废弃并销毁工作区' }))
+    expect(await screen.findByText("error: unknown switch `z'")).toBeInTheDocument()
+
+    // 当 worktree.branch 同步到已合并分支后，重新检查通过应解除 blocked 状态
+    rerender(
+      <TaskArchiveDialog
+        connection={connection}
+        deviceId="d-1"
+        chat={makeTaskChat({
+          worktree: {
+            path: '/wt/starhive/feat-task-1',
+            branch: 'feat/merged-branch',
+            baseBranch: 'main',
+            managed: true,
+          },
+        })}
+        terminalCount={0}
+        sharedForkCount={0}
+        onCancel={vi.fn()}
+        onArchived={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText(/该分支已并入基线且工作区干净/)).toBeInTheDocument()
+    expect(screen.queryByText('3 个未推送提交')).not.toBeInTheDocument()
+  })
 })
 
 describe('ScmView 分支总改动与 Sidebar Tasks 分组', () => {

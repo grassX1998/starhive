@@ -1,0 +1,196 @@
+import type { BrokerResBody } from '@starhive/protocol'
+
+import { classifyFailure } from './env.js'
+
+export type GitExecWithStatus = (
+  root: string,
+  args: string[],
+) => Promise<{ stdout: Buffer; stderr: string; exitCode: number | null }>
+
+export interface BaseRefCandidate {
+  ref: string
+  sha: string
+  remote: boolean
+}
+
+async function resolveRefSha(
+  execGitWithStatus: GitExecWithStatus,
+  root: string,
+  ref: string,
+): Promise<string | null> {
+  const check = await execGitWithStatus(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])
+  if (check.exitCode !== 0) return null
+  const sha = check.stdout.toString('utf8').trim()
+  return sha.length > 0 ? sha : null
+}
+
+/**
+ * 解析基线引用及其对应的远端跟踪引用（如 `main` -> `refs/remotes/origin/main`）。
+ * 当本地基线长期未 pull 而远端基线已前移时，供 mergeCheck / diffBranch 正确识别最新基线。
+ */
+export async function resolveBaseRefCandidates(
+  execGitWithStatus: GitExecWithStatus,
+  root: string,
+  baseRef: string,
+): Promise<BaseRefCandidate[]> {
+  const candidates: BaseRefCandidate[] = []
+  const seenShas = new Set<string>()
+  const addCandidate = (ref: string, sha: string | null, remote: boolean): void => {
+    if (sha === null || seenShas.has(sha)) return
+    seenShas.add(sha)
+    candidates.push({ ref, sha, remote })
+  }
+
+  const explicitSha = await resolveRefSha(execGitWithStatus, root, baseRef)
+  addCandidate(baseRef, explicitSha, baseRef.startsWith('refs/remotes/'))
+
+  if (!baseRef.startsWith('refs/')) {
+    const upstreamCheck = await execGitWithStatus(root, [
+      'rev-parse',
+      '--abbrev-ref',
+      '--symbolic-full-name',
+      `${baseRef}@{upstream}`,
+    ])
+    if (upstreamCheck.exitCode === 0) {
+      const upstreamRef = upstreamCheck.stdout.toString('utf8').trim()
+      if (upstreamRef.length > 0) {
+        addCandidate(upstreamRef, await resolveRefSha(execGitWithStatus, root, upstreamRef), true)
+      }
+    }
+    const originRef = `refs/remotes/origin/${baseRef}`
+    addCandidate(originRef, await resolveRefSha(execGitWithStatus, root, originRef), true)
+  }
+
+  return candidates
+}
+
+/** 当本地基线严格落后于远端跟踪分支时，返回更新的远端引用，避免 diff 包含陈旧提交。 */
+export async function resolveEffectiveBaseRef(
+  execGitWithStatus: GitExecWithStatus,
+  root: string,
+  baseRef: string,
+): Promise<string> {
+  const candidates = await resolveBaseRefCandidates(execGitWithStatus, root, baseRef)
+  const localCandidate = candidates.find(c => !c.remote)
+  const remoteCandidate = candidates.find(c => c.remote)
+  if (localCandidate === undefined) {
+    return remoteCandidate?.ref ?? baseRef
+  }
+  if (remoteCandidate !== undefined) {
+    const behindCheck = await execGitWithStatus(root, [
+      'merge-base',
+      '--is-ancestor',
+      localCandidate.sha,
+      remoteCandidate.sha,
+    ])
+    if (behindCheck.exitCode === 0) {
+      return remoteCandidate.ref
+    }
+  }
+  return baseRef
+}
+
+export async function runBranchMergeCheck(options: {
+  execGitWithStatus: GitExecWithStatus
+  root: string
+  branch: string
+  baseRef: string
+  dirtyFiles: number
+}): Promise<BrokerResBody<'git.mergeCheck'>> {
+  const { execGitWithStatus, root, branch, baseRef, dirtyFiles } = options
+  const headSha = await resolveRefSha(execGitWithStatus, root, `refs/heads/${branch}`)
+  const baseCandidates = await resolveBaseRefCandidates(execGitWithStatus, root, baseRef)
+
+  let isAncestor = false
+  if (headSha !== null) {
+    const targets = baseCandidates.length > 0 ? baseCandidates.map(c => c.ref) : [baseRef]
+    for (const baseTarget of targets) {
+      const ancestorCheck = await execGitWithStatus(root, [
+        'merge-base',
+        '--is-ancestor',
+        `refs/heads/${branch}`,
+        baseTarget,
+      ])
+      if (ancestorCheck.exitCode === 0) {
+        isAncestor = true
+        break
+      }
+      if (ancestorCheck.exitCode !== 1) {
+        throw classifyFailure(ancestorCheck.stderr, ancestorCheck.exitCode)
+      }
+    }
+  }
+
+  let hasCommits = false
+  if (headSha !== null) {
+    let originBaseSha: string | null = null
+    const baseCfgCheck = await execGitWithStatus(root, [
+      'config',
+      '--get',
+      `branch.${branch}.starhiveBaseSha`,
+    ])
+    if (baseCfgCheck.exitCode === 0) {
+      const raw = baseCfgCheck.stdout.toString('utf8').trim()
+      if (raw.length > 0) originBaseSha = raw
+    }
+    if (originBaseSha === null) {
+      const reflogCheck = await execGitWithStatus(root, [
+        'reflog',
+        'show',
+        '--format=%H',
+        `refs/heads/${branch}`,
+      ])
+      if (reflogCheck.exitCode === 0) {
+        const lines = reflogCheck.stdout
+          .toString('utf8')
+          .split('\n')
+          .map(line => line.trim())
+          .filter(line => line.length > 0)
+        const earliest = lines.at(-1)
+        if (earliest !== undefined) originBaseSha = earliest
+      }
+    }
+    if (originBaseSha !== null && originBaseSha !== headSha) {
+      const commitCountCheck = await execGitWithStatus(root, [
+        'rev-list',
+        '--count',
+        `${originBaseSha}..refs/heads/${branch}`,
+      ])
+      if (commitCountCheck.exitCode === 0) {
+        const parsedCount = Number.parseInt(commitCountCheck.stdout.toString('utf8').trim(), 10)
+        hasCommits = Number.isSafeInteger(parsedCount) && parsedCount > 0
+      }
+    }
+  }
+
+  let unpushedCommits = 0
+  if (headSha !== null) {
+    const upstreamCheck = await execGitWithStatus(root, [
+      'rev-parse',
+      '--abbrev-ref',
+      '--symbolic-full-name',
+      `${branch}@{upstream}`,
+    ])
+    const upstreamRef =
+      upstreamCheck.exitCode === 0 ? upstreamCheck.stdout.toString('utf8').trim() : ''
+    const revListArgs =
+      upstreamRef.length > 0
+        ? ['rev-list', '--count', `${upstreamRef}..refs/heads/${branch}`]
+        : [
+            'rev-list',
+            '--count',
+            `refs/heads/${branch}`,
+            '--not',
+            ...(baseCandidates.length > 0 ? baseCandidates.map(c => c.ref) : [baseRef]),
+          ]
+    const countCheck = await execGitWithStatus(root, revListArgs)
+    if (countCheck.exitCode === 0) {
+      const parsedCount = Number.parseInt(countCheck.stdout.toString('utf8').trim(), 10)
+      if (Number.isSafeInteger(parsedCount) && parsedCount >= 0) {
+        unpushedCommits = parsedCount
+      }
+    }
+  }
+
+  return { isAncestor, hasCommits, dirtyFiles, unpushedCommits, headSha }
+}

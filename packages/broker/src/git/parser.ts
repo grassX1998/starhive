@@ -237,8 +237,8 @@ export function parseBranches(output: string): ParsedBranches {
 export const BRANCH_REF_FORMAT = '%(HEAD)%00%(refname:short)%00%(refname)'
 
 /**
- * 解析 `git worktree list --porcelain -z` 输出。
- * 每个 worktree 块由若干 NUL 行组成，并以空 token（`\0\0`）结束。
+ * 解析 `git worktree list --porcelain`（兼容带 `-z` 的 NUL 分隔与 Git < 2.36 的换行分隔输出）。
+ * 每个 worktree 块由若干字段行组成，并以空行 / 空 token 分隔。
  */
 export function parseWorktrees(output: string): GitWorktreeInfo[] {
   const worktrees: GitWorktreeInfo[] = []
@@ -251,7 +251,8 @@ export function parseWorktrees(output: string): GitWorktreeInfo[] {
     current = null
   }
 
-  for (const token of output.split('\0')) {
+  const tokens = output.includes('\0') ? output.split('\0') : output.split(/\r?\n/)
+  for (const token of tokens) {
     if (token.length === 0) {
       flush()
       continue
