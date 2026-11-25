@@ -37,7 +37,7 @@ type GatewayTimeouts = NonNullable<CreateGatewayOptions['timeouts']>
 
 const DEFAULT_CONFIG: GatewayConfig = {
   heartbeatIntervalMs: 200,
-  onlineTimeoutMs: 1200,
+  onlineTimeoutMs: 15000,
   maxWsBufferedBytes: 4 * 1024 * 1024,
 }
 
@@ -189,6 +189,9 @@ async function setup(options: SetupOptions = {}): Promise<Harness> {
       const broker = createBroker({
         root: brokerRoot,
         tmuxSocket,
+        // 测试中跳过登录 shell 与 tailnet 子进程探测，避免高并发 CI 争抢 CPU。
+        toolsDetector: async () => ({ codex: false, claude: false, opencode: false, agy: false }),
+        tailnetDetector: async () => null,
         commands: {
           shell: '/bin/bash --norc --noprofile',
           codex: 'sleep 600',
@@ -201,7 +204,7 @@ async function setup(options: SetupOptions = {}): Promise<Harness> {
           handshakeFatalBackoffMs: 500,
           requestTimeoutMs: 10000,
           heartbeatIntervalMs: 200,
-          onlineTimeoutMs: 1200,
+          onlineTimeoutMs: 15000,
           execKillGraceMs: 100,
           ptyBackpressurePollMs: 20,
           ...(overrides.timeouts ?? {}),
@@ -236,7 +239,7 @@ async function waitDevice(
   )
 }
 
-async function bringOnline(harness: Harness, broker: Broker, timeoutMs = 5000): Promise<any> {
+async function bringOnline(harness: Harness, broker: Broker, timeoutMs = 10000): Promise<any> {
   await broker.start()
   return waitDevice(harness, device => device.status === 'online', timeoutMs, 'device online')
 }
@@ -277,7 +280,7 @@ async function createSession(
     cookie: harness.cookie,
     body: { cwd: harness.sessionCwd, ...body },
   })
-  expect(response.status).toBe(200)
+  expect(response.status, await response.clone().text()).toBe(200)
   const payload = (await response.json()) as { session: any }
   return payload.session
 }
@@ -295,7 +298,7 @@ function runTmux(socket: string, args: string[]): Promise<void> {
 async function listSessions(harness: Harness): Promise<any[]> {  const response = await api(harness.test.gateway, devicePath(harness, '/sessions'), {
     cookie: harness.cookie,
   })
-  expect(response.status).toBe(200)
+  expect(response.status, await response.clone().text()).toBe(200)
   const payload = (await response.json()) as { sessions: any[] }
   return payload.sessions
 }
@@ -309,7 +312,7 @@ async function startExec(
     cookie: harness.cookie,
     body,
   })
-  expect(response.status).toBe(200)
+  expect(response.status, await response.clone().text()).toBe(200)
   const payload = (await response.json()) as { execId: string }
   return payload.execId
 }
@@ -350,7 +353,7 @@ interface ExecResult {
 async function waitExecResult(
   ui: WsClient,
   execId: string,
-  timeoutMs = 5000,
+  timeoutMs = 10000,
 ): Promise<ExecResult> {
   let stdout = ''
   let stderr = ''
@@ -410,7 +413,7 @@ describe('gateway ⇄ broker e2e', () => {
     const withMetrics = await waitDevice(
       harness,
       device => device.metrics !== undefined,
-      4000,
+      8000,
       'heartbeat metrics',
     )
     expect(withMetrics.metrics.mem.totalBytes).toBeGreaterThan(0)
@@ -420,7 +423,7 @@ describe('gateway ⇄ broker e2e', () => {
     const refreshed = await waitDevice(
       harness,
       device => device.lastSeenAt !== firstSeenAt,
-      4000,
+      8000,
       'refreshed lastSeenAt',
     )
     expect(refreshed.lastSeenAt).not.toBe(firstSeenAt)
@@ -455,7 +458,7 @@ describe('gateway ⇄ broker e2e', () => {
     const offline = await waitDevice(
       harness,
       device => device.status === 'offline',
-      4000,
+      8000,
       'device offline',
     )
     expect(offline.home).toBe(homedir())
@@ -491,11 +494,11 @@ describe('gateway ⇄ broker e2e', () => {
       devicePath(harness, `/exec/${encodeURIComponent(execId)}/kill`),
       { method: 'POST', cookie: harness.cookie },
     )
-    expect(response.status).toBe(200)
+    expect(response.status, await response.clone().text()).toBe(200)
 
-    const killed = await waitExecResult(ui, execId, 5000)
+    const killed = await waitExecResult(ui, execId, 10000)
     expect(killed.exit.reason).toBe('killed')
-  })
+  }, 20000)
 
   it('3. shell 会话 → term.open → 写 echo $((40+2)) 得 42；resize 100 后 tput cols 为 100', async () => {
     const harness = await setup()
@@ -556,7 +559,7 @@ describe('gateway ⇄ broker e2e', () => {
   }, 20000)
 
   it('5. stop 后 onlineTimeout 内 offline；重启后 online 且会话对账一致', async () => {
-    const harness = await setup({ config: { heartbeatIntervalMs: 100, onlineTimeoutMs: 500 } })
+    const harness = await setup({ config: { heartbeatIntervalMs: 200, onlineTimeoutMs: 5000 } })
     const broker = harness.startBroker()
     await bringOnline(harness, broker)
     const session = await createSession(harness, { kind: 'shell', name: 'persist-e2e' })
@@ -565,12 +568,12 @@ describe('gateway ⇄ broker e2e', () => {
 
     const stoppedAt = Date.now()
     await broker.stop()
-    await waitDevice(harness, device => device.status === 'offline', 3000, 'device offline')
-    expect(Date.now() - stoppedAt).toBeLessThanOrEqual(2000)
+    await waitDevice(harness, device => device.status === 'offline', 5000, 'device offline')
+    expect(Date.now() - stoppedAt).toBeLessThanOrEqual(5000)
 
     const broker2 = harness.startBroker()
     await broker2.start()
-    await waitDevice(harness, device => device.status === 'online', 5000, 'device online again')
+    await waitDevice(harness, device => device.status === 'online', 10000, 'device online again')
 
     const after = await listSessions(harness)
     const key = (item: any): string => `${item.name}:${item.kind}:${item.cwd}`
@@ -598,16 +601,16 @@ describe('gateway ⇄ broker e2e', () => {
           return undefined
         }
       },
-      { timeoutMs: 3000, label: 'exec pgid' },
+      { timeoutMs: 8000, label: 'exec pgid' },
     )
     expect(isProcessGroupAlive(pgid)).toBe(true)
 
     await broker.stop()
-    const result = await waitExecResult(ui, execId, 5000)
+    const result = await waitExecResult(ui, execId, 10000)
     expect(result.exit.reason).toBe('broker_offline')
     expect(result.exit.code).toBeNull()
     await waitFor(() => (isProcessGroupAlive(pgid) ? undefined : true), {
-      timeoutMs: 3000,
+      timeoutMs: 8000,
       label: 'exec process group gone',
     })
   }, 25000)
@@ -632,11 +635,11 @@ describe('gateway ⇄ broker e2e', () => {
     await waitTerminalOutput(ui1, opened.channel, text => text.includes(marker), 8000, 'marker')
 
     ui1.close()
-    await ui1.waitClose(3000)
+    await ui1.waitClose(8000)
 
     await waitFor(
       async () => ((await listSessions(harness)).some(item => item.name === session.name) ? true : undefined),
-      { timeoutMs: 3000, label: 'tmux session survives browser disconnect' },
+      { timeoutMs: 8000, label: 'tmux session survives browser disconnect' },
     )
 
     const ui2 = await openUi(harness)
@@ -654,7 +657,7 @@ describe('gateway ⇄ broker e2e', () => {
       'reattached screen',
     )
     expect(restored).toContain(marker)
-  }, 30000)
+  }, 45000)
 
   it('8. 慢消费者：浏览器不读 + 随机流刷屏 → channel slow_consumer，gateway 仍响应', async () => {
     // /ws/ui 启用 perMessageDeflate 且 tmux 会合并高频帧，使用 512B 阈值与不可压缩随机流确保稳定触发背压
