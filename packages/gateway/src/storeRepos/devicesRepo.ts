@@ -8,10 +8,13 @@ import {
   serializeEngines,
   toDeviceRow,
   toProjectRow,
+  toRevokedDeviceRow,
+  type DeviceCertUpdate,
   type DeviceHelloUpdate,
   type DeviceInsert,
   type DeviceRow,
   type ProjectRow,
+  type RevokedDeviceRow,
 } from './types.js'
 
 export class DevicesAndProjectsRepo {
@@ -57,7 +60,13 @@ export class DevicesAndProjectsRepo {
                 home = COALESCE(?, home),
                 tools = COALESCE(?, tools),
                 caps = ?,
-                engines = ?
+                engines = ?,
+                tailnet_ip = COALESCE(?, tailnet_ip),
+                tailnet_name = COALESCE(?, tailnet_name),
+                peer_port = COALESCE(?, peer_port),
+                web_enabled = COALESCE(?, web_enabled),
+                web_bind = COALESCE(?, web_bind),
+                web_port = COALESCE(?, web_port)
           WHERE id = ?`,
       )
       .run(
@@ -70,8 +79,62 @@ export class DevicesAndProjectsRepo {
         hello.tools === undefined || hello.tools === null ? null : JSON.stringify(hello.tools),
         serializeCaps(hello.caps),
         serializeEngines(hello.engines),
+        hello.tailnetIp ?? null,
+        hello.tailnetName ?? null,
+        hello.peerPort ?? null,
+        hello.webEnabled === undefined ? null : hello.webEnabled ? 1 : 0,
+        hello.webBind ?? null,
+        hello.webPort ?? null,
         id,
       )
+  }
+
+  updateDeviceCert(id: string, cert: DeviceCertUpdate): void {
+    this.db
+      .prepare(
+        `UPDATE devices
+            SET cert_serial = ?,
+                cert_expires_at = ?,
+                tailnet_ip = COALESCE(?, tailnet_ip),
+                tailnet_name = COALESCE(?, tailnet_name),
+                peer_port = COALESCE(?, peer_port),
+                web_enabled = COALESCE(?, web_enabled),
+                web_bind = COALESCE(?, web_bind),
+                web_port = COALESCE(?, web_port)
+          WHERE id = ?`,
+      )
+      .run(
+        cert.serial,
+        cert.expiresAt,
+        cert.tailnetIp ?? null,
+        cert.tailnetName ?? null,
+        cert.peerPort ?? null,
+        cert.webEnabled === undefined ? null : cert.webEnabled ? 1 : 0,
+        cert.webBind ?? null,
+        cert.webPort ?? null,
+        id,
+      )
+  }
+
+  revokeDevice(id: string, revokedAt: string, reason?: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO revoked_devices (device_id, revoked_at, reason) VALUES (?, ?, ?)
+         ON CONFLICT(device_id) DO UPDATE SET revoked_at = excluded.revoked_at, reason = excluded.reason`,
+      )
+      .run(id, revokedAt, reason ?? null)
+  }
+
+  isDeviceRevoked(id: string): boolean {
+    const row = this.db.prepare('SELECT device_id FROM revoked_devices WHERE device_id = ?').get(id)
+    return row !== undefined
+  }
+
+  listRevokedDevices(): RevokedDeviceRow[] {
+    return this.db
+      .prepare('SELECT device_id, revoked_at, reason FROM revoked_devices ORDER BY revoked_at ASC')
+      .all()
+      .map(toRevokedDeviceRow)
   }
 
   setDeviceEngines(id: string, engines: EngineStatusMap | null): void {

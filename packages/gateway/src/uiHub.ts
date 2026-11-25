@@ -2,12 +2,14 @@ import type { WebSocket } from 'ws'
 
 import {
   hasEnginesV2,
+  hasMeshV1,
   hasScmV1,
   hasTasksV1,
   isUiOpFrom,
   MAX_WS_BUFFERED_BYTES,
   parseUiFrame,
   projectDeviceSummaryWithoutEngineAuth,
+  projectDeviceSummaryWithoutMesh,
   projectDeviceSummaryWithoutSystemEngines,
   projectLegacyDeviceStatusBody,
   projectLegacyDeviceSummary,
@@ -149,6 +151,9 @@ export class UiHub {
         : projectDeviceSummaryWithoutSystemEngines(device)
       if (!conn.features.has('agentConfig.v3')) {
         nextDevice = projectDeviceSummaryWithoutEngineAuth(nextDevice)
+      }
+      if (!hasMeshV1(conn.features)) {
+        nextDevice = projectDeviceSummaryWithoutMesh(nextDevice)
       }
       this.sendEvent(conn, 'device.status', { device: nextDevice })
     }
@@ -428,6 +433,9 @@ export class UiHub {
       : visible.map(projectDeviceSummaryWithoutSystemEngines)
     if (!conn.features.has('agentConfig.v3')) {
       projected = projected.map(projectDeviceSummaryWithoutEngineAuth)
+    }
+    if (!hasMeshV1(conn.features)) {
+      projected = projected.map(projectDeviceSummaryWithoutMesh)
     }
     return projected
   }

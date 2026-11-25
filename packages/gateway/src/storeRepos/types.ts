@@ -3,11 +3,13 @@ import {
   deviceToolsSchema,
   engineInstallPolicySchema,
   engineStatusMapSchema,
+  webBindModeSchema,
   type DeviceCap,
   type DeviceTools,
   type EngineInstallPolicy,
   type EngineStatusMap,
   type UpdateStatus,
+  type WebBindMode,
 } from '@starhive/protocol'
 
 export interface DeviceRow {
@@ -30,6 +32,22 @@ export interface DeviceRow {
   engines: EngineStatusMap | null
   /** 引擎安装策略（auto/manual/off）；未设置为 null（视为 auto）。 */
   enginePolicy: EngineInstallPolicy | null
+  /** mesh.v1：设备 Tailnet IP。 */
+  tailnetIp: string | null
+  /** mesh.v1：设备 Tailnet 名称。 */
+  tailnetName: string | null
+  /** mesh.v1：Peer mTLS 监听端口（null/0 表示未开启）。 */
+  peerPort: number | null
+  /** mesh.v1：是否启用本地 Web 服务。 */
+  webEnabled: boolean
+  /** mesh.v1：本地 Web 监听模式。 */
+  webBind: WebBindMode | null
+  /** mesh.v1：本地 Web 端口。 */
+  webPort: number | null
+  /** mesh.v1：当前设备 mTLS 证书序列号。 */
+  certSerial: string | null
+  /** mesh.v1：当前设备 mTLS 证书到期时间（ISO）。 */
+  certExpiresAt: string | null
   /** 是否开启该设备服务的自动更新（默认 false）。 */
   autoUpdate: boolean
 }
@@ -63,6 +81,30 @@ export interface DeviceHelloUpdate {
   caps?: DeviceCap[] | null
   /** hello/heartbeat 上报的引擎状态；未协商 engines.v1 时传 null 清空旧值。 */
   engines?: EngineStatusMap | null
+  /** mesh.v1：省略时保留已持久化值。 */
+  tailnetIp?: string | null
+  tailnetName?: string | null
+  peerPort?: number | null
+  webEnabled?: boolean
+  webBind?: WebBindMode | null
+  webPort?: number | null
+}
+
+export interface DeviceCertUpdate {
+  serial: string
+  expiresAt: string
+  tailnetIp?: string | null
+  tailnetName?: string | null
+  peerPort?: number | null
+  webEnabled?: boolean
+  webBind?: WebBindMode | null
+  webPort?: number | null
+}
+
+export interface RevokedDeviceRow {
+  deviceId: string
+  revokedAt: string
+  reason: string | null
 }
 
 export interface UpdateRow {
@@ -182,6 +224,12 @@ export function asEnginePolicy(value: unknown): EngineInstallPolicy | null {
   return parsed.success ? parsed.data : null
 }
 
+export function asWebBindMode(value: unknown): WebBindMode | null {
+  if (typeof value !== 'string' || value === '') return null
+  const parsed = webBindModeSchema.safeParse(value)
+  return parsed.success ? parsed.data : null
+}
+
 export function toDeviceRow(row: Record<string, unknown>): DeviceRow {
   return {
     id: asString(row.id),
@@ -198,7 +246,23 @@ export function toDeviceRow(row: Record<string, unknown>): DeviceRow {
     caps: asCaps(row.caps),
     engines: asEngines(row.engines),
     enginePolicy: asEnginePolicy(row.engine_policy),
+    tailnetIp: asNullableString(row.tailnet_ip),
+    tailnetName: asNullableString(row.tailnet_name),
+    peerPort: asNullableNumber(row.peer_port),
+    webEnabled: Number(row.web_enabled ?? 0) !== 0,
+    webBind: asWebBindMode(row.web_bind),
+    webPort: asNullableNumber(row.web_port),
+    certSerial: asNullableString(row.cert_serial),
+    certExpiresAt: asNullableString(row.cert_expires_at),
     autoUpdate: Number(row.auto_update ?? 0) === 1,
+  }
+}
+
+export function toRevokedDeviceRow(row: Record<string, unknown>): RevokedDeviceRow {
+  return {
+    deviceId: asString(row.device_id),
+    revokedAt: asString(row.revoked_at),
+    reason: asNullableString(row.reason),
   }
 }
 

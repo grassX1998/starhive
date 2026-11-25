@@ -379,3 +379,35 @@ broker（每台设备）──WS──▶ gateway
   - CA 失陷或需要换钥时：执行 `tls rotate-ca`，然后在每台设备上重新运行安装命令（用设备鉴权的修复路径）。
 - **broker 的所有 https 请求**（enroll、制品下载、热更新下载）都用 `state/gateway-ca.pem` 严格校验。
 - 只换叶子证书、CA 不变时，已接入的 broker 无需任何操作。IP 地址不适用 HSTS，不加。
+
+---
+
+## 8. 分布式 Mesh 架构（`mesh.v1`）
+
+2026-11-25 起引入 `mesh.v1` 分布式能力：保留轻量级 Domain Authority（运行于 `hub-node` 现有 `gateway` 进程内）负责身份签发与成员目录，数据面由设备间直连承载，每个入域节点均可按需热启停本地 Web 服务。
+
+### 8.1 控制面与数据面职责划分
+
+- **Domain Authority（控制面，低频）**
+  - 私有 CA 签发/续签 30 天设备 mTLS 证书（`POST /api/certs/bootstrap`、`POST /api/certs/renew`，强制绑定 `URI:spiffe://starhive/device/<deviceId>` 与 `serverAuth,clientAuth`，忽略 CSR 扩展防伪造）。
+  - 使用独立 Ed25519 密钥（`<root>/state/authority/authority.key`）签发单调递增 `epoch` 的 `SignedPeerDirectory`（`GET /api/directory` + 控制面事件 `directory.sync`），内含在线节点地址、`revoked` 吊销表与管理员口令单向 `scrypt-v1` 校验器（绝不广播明文令牌）。
+  - 仍是全局 `AgentConfig`/Secrets、一次性入域码、设备吊销与签名制品仓库的唯一写入口。
+- **Device Node（数据面，P2P 直连）**
+  - 每个节点默认监听 mTLS Peer 服务（`:8445`，`requestCert: true, rejectUnauthorized: true`，强制核验对端证书 SPIFFE URI 与吊销表，支持多并发隔离 `PeerSession` 共享单例 `DeviceRuntime`）。
+  - 节点本地持久化自身项目清单（`<root>/state/projects.json`）与用量账本（`<root>/state/usage-ledger.jsonl`）；Tailnet ACL 放行 `tag:starhive-device -> tag:starhive-device:8445, tag:starhive-hub:8445`。
+  - 节点可按需开启本地 Web BFF（`@starhive/web-server`，默认关闭，监听 `127.0.0.1:8443` 或 Tailnet IP）：
+    - 访问本机设备走进程内零拷贝 `LocalPeerSession`（`linkMode: 'local'`）；
+    - 访问域内其他设备走按需建立的 1 跳 mTLS 直连池 `MtlsPeerPool`（`linkMode: 'direct'`，强制校验对端证书 SPIFFE URI 等于目标 `deviceId`）；
+    - Authority 临时离线时，本地 Web 凭缓存的 `directory.json` 与 `scrypt-v1` 校验器仍可正常登录并直连全部在线节点，仅全局管理写操作降级返回 `503 AUTHORITY_OFFLINE`。
+
+### 8.2 本地 Web 热启停与认证
+
+- **认证**：浏览器访问任意节点本地 Web 均使用统一域管理员口令（本地 `scrypt-v1` 校验，在线时同步向 Authority 换取独立管理员 Cookie 隔离权限，防止节点证书提权），或使用本机 CLI 生成 60 秒一次性登录链接。
+- **热启停（不重启守护进程、不断 tmux / PeerServer）**：
+  - CLI（经 `<root>/state/control.sock` `0600`）：
+    - `current/main.mjs web enable [--bind loopback|tailnet] [--port 8443]`
+    - `current/main.mjs web disable`
+    - `current/main.mjs web status`
+    - `current/main.mjs web open`（签发 `https://127.0.0.1:8443/#login_ticket=<60s单次票据>`）
+  - 远程 API / Web UI：`GET / PUT /api/devices/:id/web-config`（经 `node.webConfig.get|set` RPC），设备信息弹窗可直接切换。
+- **制品内嵌**：`scripts/build-release.mjs` 打包 `broker` 时自动内嵌 `packages/web/dist` 至 `web/` 目录，滚动升级 broker 即可具备本地 Web 能力。

@@ -60,7 +60,13 @@ export function statusForCode(code: ErrorCode): number {
   }
 }
 
-const BREACH_SENSITIVE_PATHS = new Set(['/api/login', '/api/enroll', '/api/join-tokens'])
+const BREACH_SENSITIVE_PATHS = new Set([
+  '/api/login',
+  '/api/enroll',
+  '/api/join-tokens',
+  '/api/certs/bootstrap',
+  '/api/certs/renew',
+])
 
 export function sendJson(
   res: ServerResponse,
