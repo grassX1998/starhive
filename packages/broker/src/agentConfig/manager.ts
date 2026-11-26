@@ -437,14 +437,15 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     engine: SystemEngine,
     pin?: EngineRuntimePin,
   ): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable }> {
-    const label = getAgentPlugin(engine).label
+    const plugin = getAgentPlugin(engine)
+    const label = plugin.label
+    const binary = plugin.lifecycle.binary
     const system = options.system
     if (system === undefined) {
       return { unavailable: { reason: 'not-installed', message: `${label} 未安装` } }
     }
     const probe = await system.probe(engine)
     if (probe.status.status !== 'ready' || probe.binPath === undefined) {
-      const binary = getAgentPlugin(engine).lifecycle.binary
       return {
         unavailable: {
           reason: 'not-installed',

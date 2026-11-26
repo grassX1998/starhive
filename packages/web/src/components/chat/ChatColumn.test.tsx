@@ -476,7 +476,7 @@ describe('ChatColumn：对话列', () => {
 
     const card = await screen.findByRole('button', { name: /Antigravity/ })
     expect(card).toBeDisabled()
-    expect(card).toHaveAttribute('title', CHAT_UI.systemEngineMissing('agy'))
+    expect(card).toHaveAttribute('title', CHAT_UI.systemEngineMissing)
     expect(within(card).getByText('在设备上安装 agy 并登录后可用')).toBeInTheDocument()
     // 托管引擎都就绪：不出现「引擎版本」入口（那里装不了 agy）。
     expect(screen.queryByRole('button', { name: CHAT_UI.openEngineSettings })).toBeNull()
@@ -502,7 +502,7 @@ describe('ChatColumn：对话列', () => {
       activeChatId: mine.chatId,
     })
     render(<ChatColumn {...props} />)
-    const banner = await screen.findByText(CHAT_UI.systemEngineMissing('agy'), { selector: '.cbreak span' })
+    const banner = await screen.findByText(CHAT_UI.systemEngineMissing, { selector: '.cbreak span' })
     expect(banner).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: CHAT_UI.openEngineSettings })).toBeNull()
   })

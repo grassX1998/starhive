@@ -480,7 +480,9 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                   ? CHAT_UI.engineInstallingHint
                   : activeState === 'failed'
                     ? CHAT_UI.engineFailedHint
-                    : CHAT_UI.systemEngineMissing(getAgentPlugin(active.engine).lifecycle.binary)}
+                    : CHAT_UI.systemEngineMissingFor(
+                        getAgentPlugin(active.engine).lifecycle.binary,
+                      )}
               </span>
               {activeState === 'failed' ? (
                 <button type="button" className="btn sm" onClick={props.onOpenEngineSettings}>

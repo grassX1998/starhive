@@ -215,7 +215,7 @@ export function engineStateHint(state: EngineState, engine: ChatEngine): string 
   if (state === 'ready') return undefined
   if (state === 'installing') return CHAT_UI.engineInstalling
   if (state === 'failed') return CHAT_UI.engineFailed
-  return CHAT_UI.systemEngineMissing(getAgentPlugin(engine).lifecycle.binary)
+  return CHAT_UI.systemEngineMissingFor(getAgentPlugin(engine).lifecycle.binary)
 }
 
 export function readLastEngine(): ChatEngine {

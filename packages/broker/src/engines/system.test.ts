@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   betweenSentinels,
   createSystemEngineProbe,
+  inferNpmPrefixFromBinPath,
   parseProxyEnv,
   parseVersion,
   type SystemExec,
@@ -162,10 +163,14 @@ describe('系统引擎探测（A1）', () => {
     expect(await broken.proxyEnv()).toEqual({})
   })
 
-  it('解析辅助：版本、哨兵、env -0', () => {
+  it('解析辅助：版本、哨兵、env -0 与 npm 前缀推断', () => {
     expect(parseVersion('1.5.14\n')).toBe('1.5.14')
     expect(parseVersion('opencode v2.2.5\n')).toBe('2.2.5')
+    expect(parseVersion('opencode v2.2.1\n')).toBe('2.2.1')
     expect(parseVersion('V0.162.1')).toBe('0.162.1')
+    expect(parseVersion('V1.2.3')).toBe('1.2.3')
+    expect(parseVersion('codex-cli 0.162.1\n')).toBe('0.162.1')
+    expect(parseVersion('2.1.326 (Claude Code)\n')).toBe('2.1.326')
     expect(parseVersion('agy version 2.0.0-beta.1 (abc)')).toBe('2.0.0-beta.1')
     expect(parseVersion('foo1.2.3')).toBeUndefined()
     expect(parseVersion('no version')).toBeUndefined()
@@ -175,6 +180,13 @@ describe('系统引擎探测（A1）', () => {
       no_proxy: 'a',
       ALL_PROXY: 'socks5://h:1',
     })
+    expect(inferNpmPrefixFromBinPath('/home/u/.local/lib/node_modules/@openai/codex/bin/codex.js')).toBe(
+      '/home/u/.local',
+    )
+    expect(inferNpmPrefixFromBinPath('/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js')).toBe(
+      '/opt/homebrew',
+    )
+    expect(inferNpmPrefixFromBinPath('/opt/agy/bin/agy')).toBeUndefined()
   })
 
   it('真实登录 shell：临时 HOME/PATH 中的假 agy 被找到并取到版本，rc 杂项输出不干扰代理抽取', async () => {
@@ -376,5 +388,80 @@ describe('系统引擎探测（A1）', () => {
     expect(probe.current('codex').status.activeVersion).toBe('0.162.1')
     expect(probe.current('opencode').status.activeVersion).toBe('2.2.1')
     expect(probe.current('agy').status.activeVersion).toBe('1.5.17')
+  })
+
+  it('非交互 -lc 未命中时回退交互登录 shell PATH（如 ~/.zshrc / ~/.bashrc），并正确解析带 v 前缀版本', async () => {
+    const binDir = await newDir('starhive-zshrc-bin-')
+    const agyBin = join(binDir, 'agy')
+    await writeFile(agyBin, '#!/bin/sh\necho agy v1.6.2\n', { mode: 0o755 })
+    const seenVersionEnvs: NodeJS.ProcessEnv[] = []
+    const exec: SystemExec = async (file, args, options) => {
+      if (args[0] === '-lc') return { code: 1, stdout: `${BEGIN}${END}` }
+      if (args[0] === '-lic') {
+        return { code: 0, stdout: `${BEGIN}PATH=${binDir}:/usr/bin\0${END}` }
+      }
+      if (args[0] === '--version') {
+        seenVersionEnvs.push(options.env)
+        expect(file).toBe(agyBin)
+        return { code: 0, stdout: 'opencode v2.2.1\n' }
+      }
+      return { code: 1, stdout: '' }
+    }
+    const probe = createSystemEngineProbe({ env: { SHELL: '/bin/zsh', PATH: '/usr/bin' }, exec })
+    const result = await probe.probe('agy')
+    expect(result).toEqual({ status: { status: 'ready', activeVersion: '2.2.1' }, binPath: agyBin })
+    expect(seenVersionEnvs[0]?.PATH).toContain(binDir)
+  })
+
+  it('用户级 npm 前缀安装（如 ~/.local）自更新时自动注入 npm_config_prefix，EACCES 附带修复建议', async () => {
+    const prefix = await newDir('starhive-npm-prefix-')
+    const binDir = join(prefix, 'bin')
+    const pkgBinDir = join(prefix, 'lib', 'node_modules', '@openai', 'codex', 'bin')
+    await mkdir(binDir, { recursive: true })
+    await mkdir(pkgBinDir, { recursive: true })
+    const realEntry = join(pkgBinDir, 'codex.js')
+    await writeFile(realEntry, '#!/usr/bin/env node\n', { mode: 0o755 })
+    const binPath = join(binDir, 'codex')
+    await symlink('../lib/node_modules/@openai/codex/bin/codex.js', binPath)
+
+    const seenEnvs: NodeJS.ProcessEnv[] = []
+    let failWithEacces = false
+    const exec: SystemExec = async (_file, args, options) => {
+      if (args[0] === '-lc') return { code: 0, stdout: `${BEGIN}${binPath}${END}` }
+      if (args[0] === '-lic') return { code: 0, stdout: `${BEGIN}PATH=${binDir}:/usr/bin\0${END}` }
+      if (args[0] === '--version') return { code: 0, stdout: 'codex-cli 0.162.1\n' }
+      if (args[0] === 'update') {
+        seenEnvs.push(options.env)
+        if (failWithEacces) {
+          return {
+            code: 1,
+            stdout: '',
+            stderr: "npm error Error: EACCES: permission denied, rename '/usr/lib/node_modules/@openai/codex'",
+          }
+        }
+        return { code: 0, stdout: 'updated' }
+      }
+      return { code: 1, stdout: '' }
+    }
+
+    const probe = createSystemEngineProbe({
+      env: { SHELL: '/bin/bash', PATH: '/usr/bin', NPM_CONFIG_PREFIX: '/usr' },
+      exec,
+    })
+    await probe.probe('codex')
+    await probe.update('codex')
+    await probe.waitForUpdate()
+    expect(seenEnvs[0]?.npm_config_prefix).toBe(prefix)
+    expect(seenEnvs[0]?.NPM_CONFIG_PREFIX).toBeUndefined()
+    expect(seenEnvs[0]?.PATH).toContain(binDir)
+
+    failWithEacces = true
+    await probe.update('codex')
+    await probe.waitForUpdate()
+    const failed = probe.current('codex').status
+    expect(failed.status).toBe('failed')
+    expect(failed.error).toContain('权限不足')
+    expect(failed.error).toContain('npm config set prefix ~/.local')
+    expect(failed.error).toContain('EACCES')
   })
 })

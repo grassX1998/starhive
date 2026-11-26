@@ -103,8 +103,8 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
 
   const handleUpdateAllSystem = async (engine: EngineName): Promise<void> => {
     if (updatingAll[engine] === true) return
-    const updateCmd = getAgentPlugin(engine).lifecycle.updateCommandDisplay
     setUpdatingAll(prev => ({ ...prev, [engine]: true }))
+    const cmd = getAgentPlugin(engine).lifecycle.updateCommandDisplay
     try {
       const res = await ctx.api.updateSystemEngineAll({ engine })
       const failed = res.results.filter(item => item.status === 'failed').length
@@ -113,10 +113,10 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
       } else if (failed > 0) {
         ctx.onToast(AGENT_UI.enginesV2.agyUpdateAllPartial(res.dispatched.length, failed))
       } else {
-        ctx.onToast(AGENT_UI.enginesV2.agyUpdateAllDone(res.dispatched.length, updateCmd))
+        ctx.onToast(AGENT_UI.enginesV2.agyUpdateAllDone(res.dispatched.length, cmd))
       }
     } catch {
-      ctx.onToast(AGENT_UI.engines.updateSystemFailed(updateCmd))
+      ctx.onToast(AGENT_UI.engines.updateSystemFailed(cmd))
     } finally {
       setUpdatingAll(prev => ({ ...prev, [engine]: false }))
     }
@@ -128,13 +128,13 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
   ): Promise<void> => {
     const key = `${device.deviceId}:${engine}`
     if (pending[key] === true) return
-    const updateCmd = getAgentPlugin(engine).lifecycle.updateCommandDisplay
     setPending(current => ({ ...current, [key]: true }))
+    const cmd = getAgentPlugin(engine).lifecycle.updateCommandDisplay
     try {
       await ctx.api.updateDeviceSystemEngine(device.deviceId, engine)
-      ctx.onToast(AGENT_UI.engines.updateSystemToast(device.hostname, updateCmd))
+      ctx.onToast(AGENT_UI.engines.updateSystemToast(device.hostname, cmd))
     } catch {
-      ctx.onToast(AGENT_UI.engines.updateSystemFailed(updateCmd))
+      ctx.onToast(AGENT_UI.engines.updateSystemFailed(cmd))
     } finally {
       setPending(current => ({ ...current, [key]: false }))
     }
@@ -348,6 +348,10 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
       )
     }
     if (status.status === 'failed') {
+      const shortError =
+        status.error !== undefined && status.error.length > 120
+          ? `${status.error.slice(0, 119)}…`
+          : status.error
       return (
         <>
           <span className="pill fail">
@@ -357,7 +361,9 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
           {status.activeVersion !== undefined ? (
             <span className="sub mono">{AGENT_UI.engines.statusCurrent(status.activeVersion)}</span>
           ) : null}
-          {status.error !== undefined ? <span className="sub">{status.error}</span> : null}
+          {shortError !== undefined && expanded[key] !== true ? (
+            <span className="sub">{shortError}</span>
+          ) : null}
           {ctx.canWrite && device.status === 'online' ? (
             <div className="chips" style={{ marginTop: 4 }}>
               <button
@@ -387,13 +393,25 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
         </>
       )
     }
+    const binary = getAgentPlugin(engine).lifecycle.binary
     return (
       <>
         <span className="pill na">{AGENT_UI.engines.statusSystemMissing}</span>
-        <span className="sub">
-          {AGENT_UI.engines.statusSystemMissingHint(getAgentPlugin(engine).lifecycle.binary)}
-        </span>
-        {status.error !== undefined ? <span className="sub">{status.error}</span> : null}
+        <span className="sub">{AGENT_UI.engines.statusSystemMissingHint(binary)}</span>
+        {status.error !== undefined ? (
+          <>
+            <div className="chips" style={{ marginTop: 4 }}>
+              <button
+                type="button"
+                className="btn sm ghost"
+                onClick={() => setExpanded(current => ({ ...current, [key]: !current[key] }))}
+              >
+                {expanded[key] === true ? AGENT_UI.common.collapse : AGENT_UI.engines.viewReason}
+              </button>
+            </div>
+            {expanded[key] === true ? <div className="log">{status.error}</div> : null}
+          </>
+        ) : null}
         {renderAuthStatus(device, engine, status)}
         {disabledNote}
       </>
