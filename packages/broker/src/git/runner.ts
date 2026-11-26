@@ -614,12 +614,20 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
             },
           )
         })
-        const remoteRef = `refs/remotes/${remoteName}/${remoteBranch}^{commit}`
-        const check = await execGitWithStatus(repoRoot, ['rev-parse', '--verify', '--quiet', remoteRef])
-        if (check.exitCode === 0 && check.stdout.toString('utf8').trim().length > 0) {
-          startSha = check.stdout.toString('utf8').trim()
+        const fetchHeadCheck = await execGitWithStatus(repoRoot, [
+          'rev-parse',
+          '--verify',
+          '--quiet',
+          'FETCH_HEAD^{commit}',
+        ])
+        if (fetchHeadCheck.exitCode === 0 && fetchHeadCheck.stdout.toString('utf8').trim().length > 0) {
+          startSha = fetchHeadCheck.stdout.toString('utf8').trim()
         } else {
-          startSha = await resolveCommitSha(repoRoot, 'FETCH_HEAD')
+          const remoteRef = `refs/remotes/${remoteName}/${remoteBranch}^{commit}`
+          const check = await execGitWithStatus(repoRoot, ['rev-parse', '--verify', '--quiet', remoteRef])
+          if (check.exitCode === 0 && check.stdout.toString('utf8').trim().length > 0) {
+            startSha = check.stdout.toString('utf8').trim()
+          }
         }
         hooks?.onStage?.('fetch', 'done', `${remoteName}/${remoteBranch}`)
       }
