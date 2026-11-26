@@ -200,7 +200,11 @@
   flex: none;
   margin-top: 2px;
 }
-.note > span {
+.note > .spin {
+  flex: none;
+  margin-top: 4px;
+}
+.note > span:not(.spin) {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;

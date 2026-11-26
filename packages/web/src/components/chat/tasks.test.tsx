@@ -768,6 +768,120 @@ describe('TaskArchiveDialog', () => {
     await waitFor(() => expect(archiveTask).toHaveBeenCalledWith('d-1', 't-1', true))
     expect(onArchived).toHaveBeenCalled()
   })
+
+  it('预检查超时或非 NOT_FOUND 失败时不重复回退主仓、展示重试入口且允许直接交由服务端归档', async () => {
+    const gitMergeCheck = vi
+      .fn()
+      .mockRejectedValueOnce(new ConnectionError('TIMEOUT', 'git.mergeCheck timed out'))
+      .mockResolvedValueOnce({
+        isAncestor: true,
+        hasCommits: false,
+        dirtyFiles: 0,
+        unpushedCommits: 0,
+        headSha: 'abc1234',
+      })
+    const archiveTask = vi.fn(async () => ({
+      archived: true as const,
+      reason: 'merged' as const,
+      cleanup: {
+        worktreeRemoved: true,
+        branchDeleted: true,
+        terminalsKilled: 0,
+        sharedByOthers: false,
+      },
+    }))
+    const connection = { gitMergeCheck, archiveTask } as unknown as UiConnection
+
+    render(
+      <TaskArchiveDialog
+        connection={connection}
+        deviceId="d-1"
+        chat={makeTaskChat()}
+        terminalCount={0}
+        sharedForkCount={0}
+        onCancel={vi.fn()}
+        onArchived={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByText(/检查分支状态超时/)).toBeInTheDocument()
+    // 仅请求一次 worktreePath，不得因 TIMEOUT 盲目二次请求主仓
+    expect(gitMergeCheck).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: '归档并回收工作区' })).toBeEnabled()
+
+    // 点击重试检查成功后恢复正常摘要
+    fireEvent.click(screen.getByRole('button', { name: '重试检查' }))
+    expect(await screen.findByText(/该分支暂无新增改动且工作区干净/)).toBeInTheDocument()
+    expect(gitMergeCheck).toHaveBeenCalledTimes(2)
+  })
+
+  it('预检查永不响应时前端超时自动解除转圈，且 remoteStatus 引用刷新不重置检查', async () => {
+    vi.useFakeTimers()
+    try {
+      const gitMergeCheck = vi.fn(
+        () => new Promise<never>(() => undefined),
+      )
+      const connection = { gitMergeCheck, archiveTask: vi.fn() } as unknown as UiConnection
+      const baseChat = makeTaskChat({
+        remoteStatus: {
+          provider: 'github',
+          host: 'github.com',
+          ownerRepo: 'org/starhive',
+          branch: 'feat/worktree',
+          baseBranch: 'main',
+          ci: { state: 'pending', total: 1, passed: 0, failed: 0, pending: 1, checks: [] },
+          mergedIntoBase: false,
+          syncedAt: '2026-11-26T00:00:00.000Z',
+        },
+      })
+
+      const { rerender } = render(
+        <TaskArchiveDialog
+          connection={connection}
+          deviceId="d-1"
+          chat={baseChat}
+          terminalCount={0}
+          sharedForkCount={0}
+          onCancel={vi.fn()}
+          onArchived={vi.fn()}
+        />,
+      )
+
+      expect(screen.getByText(/正在检查分支合并与工作区状态/)).toBeInTheDocument()
+      expect(gitMergeCheck).toHaveBeenCalledTimes(1)
+
+      // 后台推送新的 remoteStatus 对象引用（仍未合并）不应取消并重启预检查
+      rerender(
+        <TaskArchiveDialog
+          connection={connection}
+          deviceId="d-1"
+          chat={makeTaskChat({
+            remoteStatus: {
+              provider: 'github',
+              host: 'github.com',
+              ownerRepo: 'org/starhive',
+              branch: 'feat/worktree',
+              baseBranch: 'main',
+              ci: { state: 'pending', total: 1, passed: 0, failed: 0, pending: 1, checks: [] },
+              mergedIntoBase: false,
+              syncedAt: '2026-11-26T00:00:05.000Z',
+            },
+          })}
+          terminalCount={0}
+          sharedForkCount={0}
+          onCancel={vi.fn()}
+          onArchived={vi.fn()}
+        />,
+      )
+      expect(gitMergeCheck).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(screen.getByText(/检查分支状态超时/)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '归档并回收工作区' })).toBeEnabled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('ScmView 分支总改动与 Sidebar Tasks 分组', () => {

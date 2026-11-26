@@ -197,12 +197,35 @@ export class BrokerHub {
     }
   }
 
+  /** 根据操作类型放宽慢操作超时（生产默认 >= 5s 时生效，避免 10s 掐断归档/worktree/fetch 等合法耗时操作）。 */
+  private defaultTimeoutForOp(op: BrokerReqOp): number {
+    const base = this.deps.requestTimeoutMs
+    if (base < 5_000) return base
+    switch (op) {
+      case 'task.create':
+        return Math.max(base, 180_000)
+      case 'task.archive':
+      case 'git.worktreeRemove':
+      case 'git.worktreeCreate':
+      case 'git.fetch':
+      case 'git.push':
+        return Math.max(base, 65_000)
+      case 'git.mergeCheck':
+      case 'git.status':
+      case 'git.diffBranch':
+      case 'git.diffBase':
+        return Math.max(base, 20_000)
+      default:
+        return base
+    }
+  }
+
   /** 向 broker 发请求并按 id 关联响应；超时或断线都会失败。 */
   request<T extends BrokerReqOp>(
     deviceId: string,
     op: T,
     body: BrokerReqBody<T>,
-    timeoutMs = this.deps.requestTimeoutMs,
+    timeoutMs = this.defaultTimeoutForOp(op),
   ): Promise<BrokerResBody<T>> {
     const conn = this.connections.get(deviceId)
     if (conn === undefined || !conn.helloDone || conn.closed) {

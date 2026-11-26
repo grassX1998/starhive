@@ -41,25 +41,38 @@ export async function resolveBaseRefCandidates(
     candidates.push({ ref, sha, remote })
   }
 
-  const explicitSha = await resolveRefSha(execGitWithStatus, root, baseRef)
-  addCandidate(baseRef, explicitSha, baseRef.startsWith('refs/remotes/'))
+  const explicitPromise = resolveRefSha(execGitWithStatus, root, baseRef)
 
-  if (!baseRef.startsWith('refs/')) {
-    const upstreamCheck = await execGitWithStatus(root, [
+  if (baseRef.startsWith('refs/')) {
+    addCandidate(baseRef, await explicitPromise, baseRef.startsWith('refs/remotes/'))
+    return candidates
+  }
+
+  const originRef = `refs/remotes/origin/${baseRef}`
+  const [explicitSha, upstreamCheck, originSha] = await Promise.all([
+    explicitPromise,
+    execGitWithStatus(root, [
       'rev-parse',
       '--abbrev-ref',
       '--symbolic-full-name',
       `${baseRef}@{upstream}`,
-    ])
-    if (upstreamCheck.exitCode === 0) {
-      const upstreamRef = upstreamCheck.stdout.toString('utf8').trim()
-      if (upstreamRef.length > 0) {
-        addCandidate(upstreamRef, await resolveRefSha(execGitWithStatus, root, upstreamRef), true)
-      }
+    ]),
+    resolveRefSha(execGitWithStatus, root, originRef),
+  ])
+
+  addCandidate(baseRef, explicitSha, false)
+
+  if (upstreamCheck.exitCode === 0) {
+    const upstreamRef = upstreamCheck.stdout.toString('utf8').trim()
+    if (upstreamRef.length > 0) {
+      const upstreamSha =
+        upstreamRef === originRef
+          ? originSha
+          : await resolveRefSha(execGitWithStatus, root, upstreamRef)
+      addCandidate(upstreamRef, upstreamSha, true)
     }
-    const originRef = `refs/remotes/origin/${baseRef}`
-    addCandidate(originRef, await resolveRefSha(execGitWithStatus, root, originRef), true)
   }
+  addCandidate(originRef, originSha, true)
 
   return candidates
 }
@@ -98,11 +111,16 @@ export async function runBranchMergeCheck(options: {
   dirtyFiles: number
 }): Promise<BrokerResBody<'git.mergeCheck'>> {
   const { execGitWithStatus, root, branch, baseRef, dirtyFiles } = options
-  const headSha = await resolveRefSha(execGitWithStatus, root, `refs/heads/${branch}`)
-  const baseCandidates = await resolveBaseRefCandidates(execGitWithStatus, root, baseRef)
+  const [headSha, baseCandidates] = await Promise.all([
+    resolveRefSha(execGitWithStatus, root, `refs/heads/${branch}`),
+    resolveBaseRefCandidates(execGitWithStatus, root, baseRef),
+  ])
 
-  let isAncestor = false
-  if (headSha !== null) {
+  if (headSha === null) {
+    return { isAncestor: false, hasCommits: false, dirtyFiles, unpushedCommits: 0, headSha }
+  }
+
+  const checkAncestor = async (): Promise<boolean> => {
     const targets = baseCandidates.length > 0 ? baseCandidates.map(c => c.ref) : [baseRef]
     for (const baseTarget of targets) {
       const ancestorCheck = await execGitWithStatus(root, [
@@ -111,18 +129,15 @@ export async function runBranchMergeCheck(options: {
         `refs/heads/${branch}`,
         baseTarget,
       ])
-      if (ancestorCheck.exitCode === 0) {
-        isAncestor = true
-        break
-      }
+      if (ancestorCheck.exitCode === 0) return true
       if (ancestorCheck.exitCode !== 1) {
         throw classifyFailure(ancestorCheck.stderr, ancestorCheck.exitCode)
       }
     }
+    return false
   }
 
-  let hasCommits = false
-  if (headSha !== null) {
+  const checkHasCommits = async (): Promise<boolean> => {
     let originBaseSha: string | null = null
     const baseCfgCheck = await execGitWithStatus(root, [
       'config',
@@ -150,21 +165,18 @@ export async function runBranchMergeCheck(options: {
         if (earliest !== undefined) originBaseSha = earliest
       }
     }
-    if (originBaseSha !== null && originBaseSha !== headSha) {
-      const commitCountCheck = await execGitWithStatus(root, [
-        'rev-list',
-        '--count',
-        `${originBaseSha}..refs/heads/${branch}`,
-      ])
-      if (commitCountCheck.exitCode === 0) {
-        const parsedCount = Number.parseInt(commitCountCheck.stdout.toString('utf8').trim(), 10)
-        hasCommits = Number.isSafeInteger(parsedCount) && parsedCount > 0
-      }
-    }
+    if (originBaseSha === null || originBaseSha === headSha) return false
+    const commitCountCheck = await execGitWithStatus(root, [
+      'rev-list',
+      '--count',
+      `${originBaseSha}..refs/heads/${branch}`,
+    ])
+    if (commitCountCheck.exitCode !== 0) return false
+    const parsedCount = Number.parseInt(commitCountCheck.stdout.toString('utf8').trim(), 10)
+    return Number.isSafeInteger(parsedCount) && parsedCount > 0
   }
 
-  let unpushedCommits = 0
-  if (headSha !== null) {
+  const countUnpushedCommits = async (): Promise<number> => {
     const upstreamCheck = await execGitWithStatus(root, [
       'rev-parse',
       '--abbrev-ref',
@@ -184,13 +196,16 @@ export async function runBranchMergeCheck(options: {
             ...(baseCandidates.length > 0 ? baseCandidates.map(c => c.ref) : [baseRef]),
           ]
     const countCheck = await execGitWithStatus(root, revListArgs)
-    if (countCheck.exitCode === 0) {
-      const parsedCount = Number.parseInt(countCheck.stdout.toString('utf8').trim(), 10)
-      if (Number.isSafeInteger(parsedCount) && parsedCount >= 0) {
-        unpushedCommits = parsedCount
-      }
-    }
+    if (countCheck.exitCode !== 0) return 0
+    const parsedCount = Number.parseInt(countCheck.stdout.toString('utf8').trim(), 10)
+    return Number.isSafeInteger(parsedCount) && parsedCount >= 0 ? parsedCount : 0
   }
+
+  const [isAncestor, hasCommits, unpushedCommits] = await Promise.all([
+    checkAncestor(),
+    checkHasCommits(),
+    countUnpushedCommits(),
+  ])
 
   return { isAncestor, hasCommits, dirtyFiles, unpushedCommits, headSha }
 }
