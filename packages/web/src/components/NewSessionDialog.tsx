@@ -9,6 +9,7 @@ import {
   sessionKindMissingText,
 } from '../copy'
 import { Icon } from '../icons'
+import { DeviceIcon } from './DeviceIcon'
 import { Modal } from './Modal'
 
 export interface NewSessionDialogProps {
@@ -93,7 +94,12 @@ export function NewSessionDialog(props: NewSessionDialogProps): ReactNode {
                 title={available ? undefined : '离线'}
                 onClick={() => selectDevice(item.deviceId)}
               >
-                <span className={`dot${available ? '' : ' off'}`} />
+                <DeviceIcon
+                  device={item}
+                  status={available ? 'online' : 'offline'}
+                  surface="card"
+                  size="sm"
+                />
                 {item.hostname}
               </button>
             )

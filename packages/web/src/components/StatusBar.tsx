@@ -1,6 +1,7 @@
 import type { DeviceSummary } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
+import { resolveDeviceIconKind } from './DeviceIcon'
 import { shortRemotePath } from './project/shortRemotePath'
 import type { ConnectionPhase } from '../copy'
 import { Icon } from '../icons'
@@ -44,7 +45,7 @@ export function StatusBar(props: StatusBarProps): ReactNode {
       )}
       {device === undefined ? null : (
         <span className="sb" title={`${device.hostname} · ${statusText}`}>
-          <Icon name="server" />
+          <Icon name={resolveDeviceIconKind(device)} />
           {device.hostname} · {statusText}
         </span>
       )}
