@@ -22,6 +22,29 @@ import type { PeerRouter } from '@starhive/web-server'
 import type { PeerPoolCallbacks, MtlsPeerPool } from './peerPool.js'
 import type { DeviceRuntime, PeerSession } from './peerSession.js'
 
+const DEFAULT_LOCAL_REQUEST_TIMEOUT_MS = 10_000
+
+function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_REQUEST_TIMEOUT_MS): number {
+  if (base < 5_000) return base
+  switch (op) {
+    case 'task.create':
+      return Math.max(base, 180_000)
+    case 'task.archive':
+    case 'git.worktreeRemove':
+    case 'git.worktreeCreate':
+    case 'git.fetch':
+    case 'git.push':
+      return Math.max(base, 65_000)
+    case 'git.mergeCheck':
+    case 'git.status':
+    case 'git.diffBranch':
+    case 'git.diffBase':
+      return Math.max(base, 20_000)
+    default:
+      return base
+  }
+}
+
 export interface MeshPeerRouterOptions {
   selfDeviceId: string
   runtime: DeviceRuntime
@@ -147,11 +170,25 @@ export class MeshPeerRouter implements PeerRouter {
     body: BrokerReqBody<T>,
     timeoutMs?: number,
   ): Promise<BrokerResBody<T>> {
+    const effectiveTimeoutMs = timeoutMs ?? defaultTimeoutForMeshOp(op)
     if (deviceId === this.selfDeviceId) {
       const frame = { t: 'req', id: 'local', op, body } as unknown as BrokerRequestFrame
-      return (await this.localSession.dispatch(frame)) as BrokerResBody<T>
+      let timer: NodeJS.Timeout | undefined
+      try {
+        return (await Promise.race([
+          this.localSession.dispatch(frame),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              reject(protocolError('TIMEOUT', `${op} timed out after ${effectiveTimeoutMs}ms`))
+            }, effectiveTimeoutMs)
+            timer.unref?.()
+          }),
+        ])) as BrokerResBody<T>
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
     }
-    return this.pool.request(deviceId, op, body, timeoutMs)
+    return this.pool.request(deviceId, op, body, effectiveTimeoutMs)
   }
 
   async startExec(

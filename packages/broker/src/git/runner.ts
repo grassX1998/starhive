@@ -99,6 +99,8 @@ export interface GitManager {
   branchDelete(input: BrokerReqBody<'git.branchDelete'>): Promise<void>
   diffBranch(input: BrokerReqBody<'git.diffBranch'>): Promise<BrokerResBody<'git.diffBranch'>>
   mergeCheck(input: BrokerReqBody<'git.mergeCheck'>): Promise<BrokerResBody<'git.mergeCheck'>>
+  /** 仅读取当前分支并触发 onBranchChanged，避免大仓 status -uall 阻塞归档。 */
+  syncBranch?(root: string): Promise<string | null>
   remoteInfo(input: BrokerReqBody<'git.remoteInfo'>): Promise<BrokerResBody<'git.remoteInfo'>>
   fetch(input: BrokerReqBody<'git.fetch'>): Promise<void>
   push(input: BrokerReqBody<'git.push'>): Promise<BrokerResBody<'git.push'>>
@@ -344,9 +346,12 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     })
   }
 
-  async function status(input: BrokerReqBody<'git.status'>): Promise<BrokerResBody<'git.status'>> {
-    const root = resolveRoot(input.root)
-    const output = await runRead(root, ['status', '--porcelain=v1', '-z', '-b', '-uall'])
+  async function readStatus(
+    root: string,
+    untrackedMode: 'all' | 'normal',
+  ): Promise<BrokerResBody<'git.status'>> {
+    const untrackedArg = untrackedMode === 'normal' ? '--untracked-files=normal' : '-uall'
+    const output = await runRead(root, ['status', '--porcelain=v1', '-z', '-b', untrackedArg])
     const parsed = parseStatus(output)
     try {
       await options.onBranchChanged?.(root, parsed.branch)
@@ -354,6 +359,22 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
       // ignore observer error
     }
     return parsed
+  }
+
+  async function status(input: BrokerReqBody<'git.status'>): Promise<BrokerResBody<'git.status'>> {
+    return readStatus(resolveRoot(input.root), 'all')
+  }
+
+  async function syncBranch(inputRoot: string): Promise<string | null> {
+    const root = resolveRoot(inputRoot)
+    const check = await execGitWithStatus(root, ['symbolic-ref', '--short', '-q', 'HEAD'])
+    const branch = check.exitCode === 0 ? check.stdout.toString('utf8').trim() || null : null
+    try {
+      await options.onBranchChanged?.(root, branch)
+    } catch {
+      // ignore observer error
+    }
+    return branch
   }
 
   async function diffBase(
@@ -819,11 +840,11 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
               'status.showUntrackedFiles=normal',
               'worktree',
               'remove',
-              ...(input.force === true ? ['--force'] : []),
+              ...(input.force === true ? ['--force', '--force'] : []),
               '--',
               targetPath,
             ],
-            { write: true },
+            { write: true, timeoutMs: Math.max(writeTimeoutMs, 60_000) },
           )
         } catch (error) {
           if (error instanceof GitError && /contains modified or untracked/i.test(error.rawStderr ?? error.message)) {
@@ -911,7 +932,8 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     if (!workdirExists) {
       throw new GitError('NOT_FOUND', `工作区目录不存在：${root}`)
     }
-    const dirtyFiles = (await status({ root })).changes.length
+    // mergeCheck 只需统计脏项与同步分支，采用 --untracked-files=normal 避免递归扫描未跟踪大目录拖死超时
+    const dirtyFiles = (await readStatus(root, 'normal')).changes.length
     return runBranchMergeCheck({
       execGitWithStatus,
       root,
@@ -950,6 +972,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     branchDelete,
     diffBranch,
     mergeCheck,
+    syncBranch,
     remoteInfo: remoteOps.remoteInfo,
     fetch: remoteOps.fetchRemote,
     push: remoteOps.pushRemote,

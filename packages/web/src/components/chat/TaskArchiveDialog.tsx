@@ -36,7 +36,22 @@ function subtaskArchiveBadge(item: ResolvedSubtask): { label: string; tone: 'war
 
 type BlockedInfo = Extract<TaskArchiveResult, { archived: false }>['blocked']
 
-const ARCHIVE_SUBMIT_TIMEOUT_MS = 30_000
+const ARCHIVE_CHECK_TIMEOUT_MS = 15_000
+const ARCHIVE_SUBMIT_TIMEOUT_MS = 65_000
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new ConnectionError('TIMEOUT', message))
+      }, timeoutMs)
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
+}
 
 const TRANSPORT_ERROR_CODES = new Set<string>([
   'UNAUTHORIZED',
@@ -93,6 +108,8 @@ export function TaskArchiveDialog({
   )
 
   const [checking, setChecking] = useState(!cleaned && worktree !== undefined)
+  const [checkError, setCheckError] = useState<string | null>(null)
+  const [checkNonce, setCheckNonce] = useState(0)
   const [mergeCheck, setMergeCheck] = useState<GitMergeCheckResult | null>(null)
   const [blocked, setBlocked] = useState<BlockedInfo | null>(null)
   const [confirmedForce, setConfirmedForce] = useState(false)
@@ -100,6 +117,8 @@ export function TaskArchiveDialog({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const mountedRef = useRef(true)
+  const remoteStatusRef = useRef(chat.remoteStatus)
+  remoteStatusRef.current = chat.remoteStatus
 
   useEffect(() => {
     mountedRef.current = true
@@ -110,6 +129,7 @@ export function TaskArchiveDialog({
 
   useEffect(() => {
     setBlocked(null)
+    setCheckError(null)
     setConfirmedForce(false)
     setConfirmedSubtaskRisk(false)
     setError(null)
@@ -124,25 +144,37 @@ export function TaskArchiveDialog({
       connection === null
     ) {
       setChecking(false)
+      setCheckError(null)
       return
     }
     if (remoteMerged) {
       setChecking(false)
+      setCheckError(null)
       setBlocked(null)
       return
     }
     let cancelled = false
     setChecking(true)
+    setCheckError(null)
     const runCheck = async (): Promise<GitMergeCheckResult> => {
       try {
-        return await connection.gitMergeCheck(deviceId, worktreePath, worktreeBranch, worktreeBaseBranch)
+        return await withTimeout(
+          connection.gitMergeCheck(deviceId, worktreePath, worktreeBranch, worktreeBaseBranch),
+          ARCHIVE_CHECK_TIMEOUT_MS,
+          '检查分支合并与工作区状态超时',
+        )
       } catch (err) {
-        if (chat.projectPath !== undefined && chat.projectPath !== worktreePath) {
-          const fallback = await connection.gitMergeCheck(
-            deviceId,
-            chat.projectPath,
-            worktreeBranch,
-            worktreeBaseBranch,
+        const isMissingWorktree = err instanceof ConnectionError && err.code === 'NOT_FOUND'
+        if (isMissingWorktree && chat.projectPath !== undefined && chat.projectPath !== worktreePath) {
+          const fallback = await withTimeout(
+            connection.gitMergeCheck(
+              deviceId,
+              chat.projectPath,
+              worktreeBranch,
+              worktreeBaseBranch,
+            ),
+            ARCHIVE_CHECK_TIMEOUT_MS,
+            '检查分支合并与工作区状态超时',
           )
           // Worktree 目录缺失时不得把主仓脏文件算作该 Worktree 改动
           return { ...fallback, dirtyFiles: 0 }
@@ -154,7 +186,9 @@ export function TaskArchiveDialog({
       .then(result => {
         if (cancelled) return
         setMergeCheck(result)
+        setCheckError(null)
         const branchGone = result.headSha === null
+        const remoteStatus = remoteStatusRef.current
         if (!branchGone && (!result.isAncestor || result.dirtyFiles > 0)) {
           setBlocked({
             reason: 'not_merged',
@@ -162,17 +196,23 @@ export function TaskArchiveDialog({
             baseBranch: worktreeBaseBranch,
             dirtyFiles: result.dirtyFiles,
             unpushedCommits: result.unpushedCommits,
-            ...(chat.remoteStatus?.pr !== undefined
-              ? { prState: chat.remoteStatus.pr.state, prUrl: chat.remoteStatus.pr.url }
+            ...(remoteStatus?.pr !== undefined
+              ? { prState: remoteStatus.pr.state, prUrl: remoteStatus.pr.url }
               : {}),
-            ...(chat.remoteStatus !== undefined ? { ciState: chat.remoteStatus.ci.state } : {}),
+            ...(remoteStatus !== undefined ? { ciState: remoteStatus.ci.state } : {}),
           })
         } else {
           setBlocked(null)
         }
       })
-      .catch(() => {
-        if (!cancelled) setMergeCheck(null)
+      .catch(err => {
+        if (cancelled) return
+        setMergeCheck(null)
+        setCheckError(
+          err instanceof ConnectionError && err.code === 'TIMEOUT'
+            ? '检查分支状态超时，可重试检查，或直接点击归档由服务端复核。'
+            : `${formatArchiveError(err)}，可重试检查，或直接点击归档由服务端复核。`,
+        )
       })
       .finally(() => {
         if (!cancelled) setChecking(false)
@@ -182,7 +222,7 @@ export function TaskArchiveDialog({
     }
   }, [
     chat.projectPath,
-    chat.remoteStatus,
+    checkNonce,
     cleaned,
     connection,
     deviceId,
@@ -196,16 +236,12 @@ export function TaskArchiveDialog({
     if (connection === null || submitting) return
     setSubmitting(true)
     setError(null)
-    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      const result = await Promise.race([
+      const result = await withTimeout(
         connection.archiveTask(deviceId, chat.chatId, force),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            reject(new ConnectionError('TIMEOUT', '归档请求超时'))
-          }, ARCHIVE_SUBMIT_TIMEOUT_MS)
-        }),
-      ])
+        ARCHIVE_SUBMIT_TIMEOUT_MS,
+        '归档请求超时',
+      )
       if (!mountedRef.current) return
       if (!result.archived) {
         setBlocked(result.blocked)
@@ -215,6 +251,7 @@ export function TaskArchiveDialog({
     } catch (err) {
       if (!mountedRef.current) return
       setError(formatArchiveError(err))
+      const remoteStatus = remoteStatusRef.current
       if (
         !force &&
         err instanceof ConnectionError &&
@@ -228,14 +265,13 @@ export function TaskArchiveDialog({
           baseBranch: worktreeBaseBranch,
           dirtyFiles: mergeCheck?.dirtyFiles ?? 0,
           unpushedCommits: mergeCheck?.unpushedCommits ?? 0,
-          ...(chat.remoteStatus?.pr !== undefined
-            ? { prState: chat.remoteStatus.pr.state, prUrl: chat.remoteStatus.pr.url }
+          ...(remoteStatus?.pr !== undefined
+            ? { prState: remoteStatus.pr.state, prUrl: remoteStatus.pr.url }
             : {}),
-          ...(chat.remoteStatus !== undefined ? { ciState: chat.remoteStatus.ci.state } : {}),
+          ...(remoteStatus !== undefined ? { ciState: remoteStatus.ci.state } : {}),
         })
       }
     } finally {
-      if (timer !== undefined) clearTimeout(timer)
       if (mountedRef.current) setSubmitting(false)
     }
   }
@@ -316,19 +352,34 @@ export function TaskArchiveDialog({
           </>
         ) : (
           <>
-            <div className="note info" role="status">
-              <Icon name="check" />
-              <div>
-                <strong>{label}</strong> ·{' '}
-                {remoteMerged
-                  ? TASK_CI_UI.archiveRemoteMergedHint(chat.remoteStatus?.pr?.number)
-                  : mergeCheck !== null
-                    ? mergeCheck.hasCommits === true
-                      ? TASK_UI.archiveMergedSummary
-                      : TASK_UI.archiveNoChangesSummary
-                    : TASK_UI.archiveModalTitleMerged}
+            {checkError !== null ? (
+              <div className="note warn" role="alert">
+                <Icon name="warn" />
+                <div style={{ flex: 1, minWidth: 0 }}>{checkError}</div>
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={submitting}
+                  onClick={() => setCheckNonce(n => n + 1)}
+                >
+                  重试检查
+                </button>
               </div>
-            </div>
+            ) : (
+              <div className="note info" role="status">
+                <Icon name="check" />
+                <div>
+                  <strong>{label}</strong> ·{' '}
+                  {remoteMerged
+                    ? TASK_CI_UI.archiveRemoteMergedHint(chat.remoteStatus?.pr?.number)
+                    : mergeCheck !== null
+                      ? mergeCheck.hasCommits === true
+                        ? TASK_UI.archiveMergedSummary
+                        : TASK_UI.archiveNoChangesSummary
+                      : TASK_UI.archiveModalTitleMerged}
+                </div>
+              </div>
+            )}
             <ul className="task-arch-list">
               <li>{TASK_UI.archiveCheckStopHost}</li>
               {sharedForkCount > 0 ? (

@@ -560,4 +560,51 @@ describe('GitManager worktree lifecycle & guards', () => {
       }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' })
   })
+
+  it('mergeCheck detects untracked directories via normal mode, syncBranch reports switched branch, and force worktreeRemove cleans nested git repo', async () => {
+    const repo = await createRepo()
+    const wtRoot = await newDir('starhive-wt-normal-mode-')
+    const observed: Array<{ root: string; branch: string | null }> = []
+    const gitMgr = createGitManager({
+      home: repo,
+      worktreesDir: wtRoot,
+      logger: silentLogger,
+      onBranchChanged: (rootPath, branch) => {
+        observed.push({ root: rootPath, branch })
+      },
+    })
+
+    const created = await gitMgr.worktreeCreate({
+      root: repo,
+      baseRef: 'main',
+      branch: 'task/nested-dirty',
+      fetchRemote: false,
+    })
+
+    // Create an untracked directory containing a nested git repository
+    const nestedDir = join(created.path, 'nested-repo')
+    await mkdir(nestedDir, { recursive: true })
+    await git(nestedDir, ['init', '-q', '-b', 'main'])
+    await git(nestedDir, ['config', 'user.email', 'test@starhive.local'])
+    await git(nestedDir, ['config', 'user.name', 'Starhive Test'])
+    await writeFile(join(nestedDir, 'file.txt'), 'nested\n')
+    await git(nestedDir, ['add', 'file.txt'])
+    await git(nestedDir, ['commit', '-q', '-m', 'nested init'])
+
+    const dirtyCheck = await gitMgr.mergeCheck({
+      root: created.path,
+      branch: 'task/nested-dirty',
+      baseRef: 'main',
+    })
+    expect(dirtyCheck.dirtyFiles).toBeGreaterThan(0)
+
+    await git(created.path, ['checkout', '-q', '-b', 'feat/switched'])
+    const synced = await gitMgr.syncBranch?.(created.path)
+    expect(synced).toBe('feat/switched')
+    expect(observed.at(-1)).toEqual({ root: created.path, branch: 'feat/switched' })
+
+    // Force worktree removal should succeed even with a nested git repository inside
+    await gitMgr.worktreeRemove({ root: repo, path: created.path, force: true })
+    await expect(lstat(created.path)).rejects.toThrow()
+  })
 })

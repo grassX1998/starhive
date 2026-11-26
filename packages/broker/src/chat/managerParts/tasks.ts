@@ -517,11 +517,15 @@ export function createTaskOpHandlers(
         .catch(() => false)
       const checkRoot = wtExists ? wt.path : projectRoot
 
-      // 若 worktree 内外部切换过分支，先触发一次 status 同步最新 worktree.branch，避免沿用旧分支检查远端与合并状态
+      // 若 worktree 内外部切换过分支，先轻量同步最新 worktree.branch，避免沿用旧分支检查远端与合并状态
       let activeLatest = latest
       let activeWt = wt
       if (wtExists) {
-        await git.status({ root: wt.path }).catch(() => null)
+        if (git.syncBranch !== undefined) {
+          await git.syncBranch(wt.path).catch(() => null)
+        } else {
+          await git.status({ root: wt.path }).catch(() => null)
+        }
         const refreshed = await readChatMeta(root, latest.chatId)
         if (refreshed?.worktree !== undefined) {
           activeLatest = refreshed
