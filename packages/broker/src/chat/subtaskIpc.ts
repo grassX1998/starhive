@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { chmod, unlink } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
 import { join } from 'node:path'
@@ -15,6 +15,7 @@ import {
   type SubtaskNodeOp,
 } from '@starhive/protocol'
 
+import { createPersistedChatTokenStore } from '../ipcTokenStore.js'
 import { silentLogger, type Logger } from '../log.js'
 import { ChatOpError } from './errors.js'
 import { listChatMetas, readChatMeta } from './log.js'
@@ -67,13 +68,6 @@ export function subtaskIpcSocketPath(root: string): string {
   return join(root, 'state', 'subtask-ipc.sock')
 }
 
-function tokenEquals(left: string, right: string): boolean {
-  const a = Buffer.from(left, 'utf8')
-  const b = Buffer.from(right, 'utf8')
-  if (a.byteLength !== b.byteLength) return false
-  return timingSafeEqual(a, b)
-}
-
 function asNonEmptyString(value: unknown, field: string): string {
   if (typeof value !== 'string' || value.trim().length === 0) {
     throw new ChatOpError('BAD_REQUEST', `缺少必填参数 ${field}`)
@@ -96,26 +90,21 @@ export function createSubtaskIpcServer(options: {
 }): SubtaskIpcServer {
   const logger = options.logger ?? silentLogger
   const socketPath = options.socketPath ?? subtaskIpcSocketPath(options.root)
-  const tokenByChat = new Map<string, string>()
+  const tokenStorePath = join(options.root, 'state', 'subtask-ipc-tokens.json')
+  const tokenStore = createPersistedChatTokenStore(tokenStorePath, logger)
   let server: Server | null = null
+  let startPromise: Promise<void> | null = null
 
   function resolveChatIdForToken(token: string): string | null {
-    for (const [chatId, expected] of tokenByChat.entries()) {
-      if (tokenEquals(token, expected)) return chatId
-    }
-    return null
+    return tokenStore.resolve(token)
   }
 
   function issueToken(chatId: string): string {
-    const existing = tokenByChat.get(chatId)
-    if (existing !== undefined) return existing
-    const next = randomBytes(24).toString('hex')
-    tokenByChat.set(chatId, next)
-    return next
+    return tokenStore.issue(chatId)
   }
 
   function revokeToken(chatId: string): void {
-    tokenByChat.delete(chatId)
+    tokenStore.revoke(chatId)
   }
 
   async function callTargetNode<T>(
@@ -369,22 +358,34 @@ export function createSubtaskIpcServer(options: {
 
   async function start(): Promise<void> {
     if (server !== null) return
-    await ensureSocketDir(options.root)
-    await unlink(socketPath).catch(() => undefined)
-    await new Promise<void>((resolve, reject) => {
-      const srv = createServer(handleConnection)
-      srv.on('error', reject)
-      srv.listen(socketPath, () => {
-        server = srv
-        resolve()
+    if (startPromise !== null) return startPromise
+    startPromise = (async () => {
+      tokenStore.reload()
+      ensureSocketDir(socketPath)
+      await unlink(socketPath).catch(() => undefined)
+      await new Promise<void>((resolve, reject) => {
+        const srv = createServer(handleConnection)
+        srv.on('error', reject)
+        srv.listen(socketPath, () => {
+          server = srv
+          resolve()
+        })
       })
-    })
-    await chmod(socketPath, 0o600).catch(() => undefined)
-    logger.info(`subtask IPC listening on ${socketPath}`)
+      await chmod(socketPath, 0o600).catch(() => undefined)
+      logger.info(`subtask IPC listening on ${socketPath}`)
+    })()
+    try {
+      await startPromise
+    } finally {
+      startPromise = null
+    }
   }
 
   async function stop(): Promise<void> {
-    tokenByChat.clear()
+    if (startPromise !== null) {
+      await startPromise.catch(() => undefined)
+    }
+    tokenStore.clearMemory()
     const srv = server
     server = null
     if (srv !== null) {

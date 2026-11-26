@@ -419,6 +419,74 @@ describe('DeliveryAutopilot & TaskBridge', () => {
     }
   })
 
+  it('TaskBridge 令牌持久化到 state 目录：Broker 热更重启后旧 agent-host 令牌持续有效，吊销后不复活', async () => {
+    const { root, chatId } = await createTempBroker()
+    const git = {
+      status: vi.fn(async () => ({ branch: 'feat/delivery', ahead: 0, behind: 0, changes: [] })),
+      mergeCheck: vi.fn(async () => ({
+        isAncestor: false,
+        dirtyFiles: 0,
+        unpushedCommits: 0,
+        headSha: 'sha-restart',
+      })),
+      fetch: vi.fn(async () => undefined),
+      push: vi.fn(),
+    } as unknown as GitManager
+    const scm = makeMockScm()
+
+    const bridge1 = createTaskBridgeServer({
+      brokerRoot: root,
+      scm,
+      getGit: () => git,
+      getTaskMonitor: () => null,
+      getDeliveryAutopilot: () => null,
+    })
+    const ctx = await bridge1.issueForChat(chatId)
+    const cli = join(ctx.binDir, 'starhive-task')
+    const env = {
+      ...process.env,
+      STARHIVE_TASK_BRIDGE_SOCKET: ctx.socketPath,
+      STARHIVE_TASK_BRIDGE_TOKEN: ctx.token,
+    }
+    await bridge1.stop()
+
+    // 模拟 Broker 重启后直接 start()（不再为该保活会话重新 issueForChat）
+    const bridge2 = createTaskBridgeServer({
+      brokerRoot: root,
+      scm,
+      getGit: () => git,
+      getTaskMonitor: () => null,
+      getDeliveryAutopilot: () => null,
+    })
+    try {
+      await bridge2.start()
+      const statusOut = await execFileAsync(cli, ['status'], { env })
+      expect(JSON.parse(statusOut.stdout)).toMatchObject({
+        branch: 'feat/delivery',
+        headSha: 'sha-restart',
+      })
+
+      // 吊销后重启也不应复活
+      bridge2.revokeForChat(chatId)
+    } finally {
+      await bridge2.stop()
+    }
+
+    const bridge3 = createTaskBridgeServer({
+      brokerRoot: root,
+      scm,
+      getGit: () => git,
+      getTaskMonitor: () => null,
+      getDeliveryAutopilot: () => null,
+    })
+    try {
+      await bridge3.start()
+      await expect(execFileAsync(cli, ['status'], { env })).rejects.toThrow(/unauthorized/)
+    } finally {
+      await bridge3.stop()
+    }
+  })
+
   it('默认托管重试轮数提升为 CI 6 轮、冲突 5 轮，且 Base branch was modified 瞬时合并错误自动重试', async () => {
     const defaults = resolveDefaultPolicy()
     expect(defaults.maxCiFixRounds).toBe(6)
