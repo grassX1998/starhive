@@ -9,6 +9,7 @@ import type {
   ChatCatalogMcp,
   ChatCatalogModel,
   ChatCatalogSkill,
+  ChatChildHistoryResponse,
   ChatEngine,
   ChatInteractionRequestKind,
   ChatMention,
@@ -537,7 +538,7 @@ export interface EngineAdapter {
   childHistory?(req: {
     childRef: string
     cursor?: string
-  }): Promise<{ messages: ChatMessage[]; nextCursor?: string }>
+  }): Promise<ChatChildHistoryResponse>
   close(): Promise<void>
 }
 

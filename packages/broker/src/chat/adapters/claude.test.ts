@@ -2608,6 +2608,40 @@ describe('claude adapter：子代理', () => {
       expect(result.messages[3]?.text).toMatch(/^`hello.txt` has 3 lines/)
       expect(result.messages[3]?.text).not.toContain("I'm checking")
       expect(JSON.stringify(result.messages)).not.toContain('blob text should be skipped')
+
+      // 结构化 events 与主对话对齐：保留思考块、工具调用（含状态/输出/耗时/detail）与最终消息。
+      expect(result.events).toBeDefined()
+      expect(result.events?.map(e => e.type)).toEqual([
+        'message',
+        'tool_call',
+        'tool_call',
+        'reasoning_delta',
+        'message',
+      ])
+      expect(result.events?.[1]).toMatchObject({
+        type: 'tool_call',
+        name: 'Bash',
+        status: 'succeeded',
+        kind: 'shell',
+        detail: { command: 'sleep 20 && wc -l hello.txt' },
+        output: '3 hello.txt',
+        durationMs: 20_031,
+      })
+      expect(result.events?.[2]).toMatchObject({
+        type: 'tool_call',
+        name: 'Read',
+        status: 'succeeded',
+        kind: 'read',
+        detail: { path: '/tmp/probe/cwd-bg/hello.txt' },
+      })
+      expect(result.events?.[3]).toMatchObject({
+        type: 'reasoning_delta',
+      })
+      expect((result.events?.[3] as { text?: string }).text).toContain("I'm checking")
+      expect(result.events?.[4]).toMatchObject({
+        type: 'message',
+        message: { role: 'assistant', at: '2026-11-22T11:19:13.825Z' },
+      })
     } finally {
       await stopFakeSession(session)
       await rm(dir, { recursive: true, force: true })

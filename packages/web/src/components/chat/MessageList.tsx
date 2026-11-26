@@ -21,8 +21,32 @@ import type { BlobLoader } from './ToolBlobOutput'
 import { ToolCard } from './ToolCard'
 import { ToolGroup } from './ToolGroup'
 import { protocolToolKind, toolDetailLines } from './toolKind'
-import { UserMessage } from './UserMessage'
+import { MessageTime, UserMessage } from './UserMessage'
 import { isGroupableTool, scanWorkBlockRun } from './workBlock'
+
+/** 自适应刷新时钟：1 分钟内消息每秒刷新，1 小时内每 30 秒，更早每 60 秒；无时间戳消息不启动定时器。 */
+function useRelativeClock(items: readonly ChatItem[]): number {
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    let minAgeMs = Infinity
+    const current = Date.now()
+    for (const item of items) {
+      if (item.kind !== 'user' && item.kind !== 'assistant') continue
+      if (item.at === undefined || item.at === '') continue
+      const parsed = Date.parse(item.at)
+      if (Number.isNaN(parsed)) continue
+      const ageMs = Math.max(0, current - parsed)
+      if (ageMs < minAgeMs) minAgeMs = ageMs
+    }
+    if (!Number.isFinite(minAgeMs)) return
+    const delayMs = minAgeMs < 60_000 ? 1_000 : minAgeMs < 3_600_000 ? 30_000 : 60_000
+    const timer = setTimeout(() => setNow(Date.now()), delayMs)
+    return () => clearTimeout(timer)
+  }, [items, now])
+
+  return now
+}
 
 type ReasoningTiming = { start: number; last: number; trusted: boolean; length: number; ended: boolean }
 
@@ -224,6 +248,7 @@ export function MessageList({
   features?: ReadonlySet<ChatCatalogFeature>
 }): ReactNode {
   const durations = useReasoningDurations(items)
+  const now = useRelativeClock(items)
   const subagents = features?.has('subagents') === true
   const showToolOutput = features?.has('toolOutput') === true
   const showChildHistory = features?.has('childHistory') === true
@@ -320,6 +345,7 @@ export function MessageList({
             {...(engine === undefined ? {} : { engine })}
             v3={v3}
             {...(features === undefined ? {} : { features })}
+            now={now}
             loadImage={loadImage}
             {...(onOpenFile === undefined ? {} : { onOpenFile })}
             {...(onUserAction === undefined ? {} : { onUserAction })}
@@ -333,6 +359,7 @@ export function MessageList({
               {...(onOpenFile === undefined ? {} : { onOpenFile })}
               {...(loadImage === undefined ? {} : { loadImage })}
             />
+            <MessageTime at={item.at} now={now} />
           </div>
         )
       case 'reasoning': {

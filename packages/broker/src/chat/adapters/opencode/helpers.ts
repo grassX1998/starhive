@@ -683,7 +683,12 @@ export function isGitWorktree(cwd: string): Promise<boolean> {
   })
 }
 
-export { extractSessionMessages, fetchSessionMessagesAsc } from './messages.js'
+export {
+  extractChildHistoryEntries,
+  extractSessionMessages,
+  fetchChildHistoryEntriesAsc,
+  fetchSessionMessagesAsc,
+} from './messages.js'
 
 export function buildOpencodeModelRef(
   rawModel: string,

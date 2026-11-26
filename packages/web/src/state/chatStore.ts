@@ -105,16 +105,30 @@ function finalizeReasoningDrafts(state: ChatState): ChatState {
   return changed ? { ...state, items } : state
 }
 
-function appendTextDelta(state: ChatState, text: string): ChatState {
+function appendTextDelta(state: ChatState, text: string, at?: string): ChatState {
   const base = finalizeReasoningDrafts(state)
   const last = base.items[base.items.length - 1]
   if (last !== undefined && last.kind === 'assistant' && last.draft) {
     const items = [...base.items]
-    items[items.length - 1] = { ...last, text: last.text + text }
+    items[items.length - 1] = {
+      ...last,
+      text: last.text + text,
+      ...(at === undefined ? {} : { at }),
+    }
     return { ...base, items }
   }
   const { id, next } = itemId(base, 'assistant')
-  return pushItem(base, { kind: 'assistant', id, text, draft: true }, next)
+  return pushItem(
+    base,
+    {
+      kind: 'assistant',
+      id,
+      text,
+      ...(at === undefined ? {} : { at }),
+      draft: true,
+    },
+    next,
+  )
 }
 
 function appendReasoningDelta(
@@ -524,10 +538,10 @@ function resolveQuestion(
   }
 }
 
-function applyEventBody(state: ChatState, event: ChatStreamEvent): ChatState {
+function applyEventBody(state: ChatState, event: ChatStreamEvent, receivedAt?: string): ChatState {
   switch (event.type) {
     case 'text_delta':
-      return appendTextDelta(state, event.text)
+      return appendTextDelta(state, event.text, receivedAt)
     case 'reasoning_start':
       return startReasoning(state, event)
     case 'reasoning_delta':
@@ -652,6 +666,7 @@ function applySingleSequencedEvent(
   state: ChatState,
   seq: number,
   event: ChatStreamEvent,
+  receivedAt?: string,
 ): ChatState {
   if (event.type === 'snapshot') {
     // 快照压缩了 seq ≤ baseSeq 的历史；不比当前进度新的快照直接丢弃。
@@ -660,8 +675,25 @@ function applySingleSequencedEvent(
     return { ...next, lastSeq: Math.max(state.lastSeq, seq, event.baseSeq) }
   }
   if (seq <= state.lastSeq) return state
-  const next = applyEventBody(state, event)
+  const next = applyEventBody(state, event, receivedAt)
   return { ...next, lastSeq: seq }
+}
+
+/** 将一段按时间正序排列的协议事件流折叠为可渲染的 ChatItem[]（供只读子会话复用主对话渲染逻辑）。 */
+export function foldChatStreamEvents(
+  events: readonly ChatStreamEvent[],
+  engine: ChatInit['engine'] = 'claude',
+): ChatItem[] {
+  let state = createChatState({
+    deviceId: '',
+    chatId: '',
+    engine,
+  })
+  const sequenced = events.map((event, index) => ({ seq: index + 1, event }))
+  for (const entry of coalesceStreamEvents(sequenced)) {
+    state = applyEventBody(state, entry.event)
+  }
+  return finalizeDrafts(state).items
 }
 
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
@@ -678,12 +710,25 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       }
     }
     case 'event': {
-      return applySingleSequencedEvent(state, action.seq, action.event)
+      const receivedAt = action.at ?? new Date().toISOString()
+      return applySingleSequencedEvent(state, action.seq, action.event, receivedAt)
     }
     case 'batch-events': {
       let current = state
       for (const entry of coalesceStreamEvents(action.events, current.lastSeq)) {
         current = applySingleSequencedEvent(current, entry.seq, entry.event)
+      }
+      const last = current.items[current.items.length - 1]
+      if (
+        last !== undefined &&
+        last.kind === 'assistant' &&
+        last.draft &&
+        last.at === undefined &&
+        current.summary?.updatedAt !== undefined
+      ) {
+        const items = [...current.items]
+        items[items.length - 1] = { ...last, at: current.summary.updatedAt }
+        return { ...current, items }
       }
       return current
     }

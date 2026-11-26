@@ -243,4 +243,94 @@ describe('EditorArea 三种编辑状态', () => {
     expect(await screen.findByText('重试后成功读取子会话')).toBeInTheDocument()
     expect(chatChildHistory).toHaveBeenCalledTimes(2)
   })
+
+  it('只读子会话返回结构化 events 时，完整渲染思考块、工具组、改动卡、相对时间与嵌套子代理入口', async () => {
+    const onOpenChildSession = vi.fn()
+    const chatChildHistory = vi.fn(async () => ({
+      messages: [
+        { id: 'u1', role: 'user' as const, text: '排查编译失败', at: '2026-11-24T00:00:00.000Z' },
+      ],
+      events: [
+        {
+          type: 'message' as const,
+          message: { id: 'u1', role: 'user' as const, text: '排查编译失败', at: '2026-11-24T00:00:00.000Z' },
+        },
+        { type: 'reasoning_delta' as const, text: '先检查配置文件并运行构建', blockId: 'r1' },
+        { type: 'reasoning_end' as const, blockId: 'r1', durationMs: 3_000 },
+        {
+          type: 'tool_call' as const,
+          id: 't-read',
+          name: 'Read',
+          status: 'succeeded' as const,
+          summary: '读取文件 /r/src/app.ts',
+          kind: 'read',
+          detail: { path: '/r/src/app.ts' },
+          output: 'const a = 1',
+        },
+        {
+          type: 'tool_call' as const,
+          id: 't-bash',
+          name: 'Bash',
+          status: 'succeeded' as const,
+          summary: '运行命令 pnpm build',
+          kind: 'shell',
+          detail: { command: 'pnpm build' },
+          output: 'built ok',
+          durationMs: 2_000,
+        },
+        {
+          type: 'tool_call' as const,
+          id: 't-nested',
+          name: 'subagent',
+          status: 'succeeded' as const,
+          summary: 'reviewer：复核补丁',
+          kind: 'task',
+          detail: { description: '复核补丁', subagentType: 'reviewer' },
+          childRef: 'ses_grandchild_1',
+        },
+        {
+          type: 'message' as const,
+          message: {
+            id: 'a1',
+            role: 'assistant' as const,
+            text: '构建已恢复正常。',
+            at: '2026-11-24T00:01:00.000Z',
+          },
+        },
+      ],
+    }))
+    const connection = { chatChildHistory } as unknown as EditorAreaProps['connection']
+    const childDoc = {
+      kind: 'child-session' as const,
+      id: 'child:chat-1:ses_child_rich',
+      path: 'child:chat-1:ses_child_rich',
+      name: 'debugger：排查编译失败',
+      chatId: 'chat-1',
+      childRef: 'ses_child_rich',
+      engine: 'claude' as const,
+    }
+    const { container } = render(
+      <EditorArea
+        {...makeProps({
+          docs: [makeDoc(), childDoc],
+          activeDocId: childDoc.id,
+          connection,
+          deviceId: 'dev-1',
+          deviceHome: '/home/u',
+          onOpenChildSession,
+        })}
+      />,
+    )
+
+    expect(await screen.findByText('构建已恢复正常。')).toBeInTheDocument()
+    // 思考块 + 工具组被聚合为与主对话一致的双栏工作块 .cwork。
+    expect(container.querySelector('.cwork')).not.toBeNull()
+    expect(screen.getByText('思考了 3 秒')).toBeInTheDocument()
+    expect(screen.getByText('运行 1 条命令，读取 1 个文件')).toBeInTheDocument()
+    // 嵌套子代理保留「查看子会话」入口。
+    fireEvent.click(screen.getByRole('button', { name: '查看子会话' }))
+    expect(onOpenChildSession).toHaveBeenCalledWith('ses_grandchild_1', 'reviewer：复核补丁')
+    // 消息时间标签正确渲染。
+    expect(container.querySelectorAll('time.cmsg-time').length).toBe(2)
+  })
 })
