@@ -17,6 +17,7 @@ import {
   computeRateLimitUntil,
   fallbackPollChecks,
   formatTailLogExcerpt,
+  normalizeIsoUtcTimestamp,
   type FailedCheckLogResult,
   type ScmPollResult,
 } from './monitorUtils.js'
@@ -174,12 +175,17 @@ function mapGitLabMergeState(raw: Record<string, unknown>): {
 }
 
 function mapGitLabMr(raw: Record<string, unknown>, fallbackHost: string): { pr: TaskPrInfo; headSha?: string } {
-  const number = typeof raw.iid === 'number' && Number.isInteger(raw.iid) ? raw.iid : 1
+  const number = typeof raw.iid === 'number' && Number.isInteger(raw.iid) && raw.iid > 0 ? raw.iid : 1
   const url = safeUrl(raw.web_url) ?? `https://${fallbackHost}`
-  const state = raw.state === 'merged' ? 'merged' : raw.state === 'opened' ? 'open' : 'closed'
-  const mergedAt = typeof raw.merged_at === 'string' && raw.merged_at.length > 0 ? raw.merged_at : undefined
-  const updatedAt = typeof raw.updated_at === 'string' && raw.updated_at.length > 0 ? raw.updated_at : undefined
-  const headSha = typeof raw.sha === 'string' && raw.sha.length > 0 ? raw.sha : undefined
+  const mergedAt = normalizeIsoUtcTimestamp(raw.merged_at)
+  const updatedAt = normalizeIsoUtcTimestamp(raw.updated_at)
+  const state =
+    raw.state === 'merged' || mergedAt !== undefined
+      ? 'merged'
+      : raw.state === 'opened'
+        ? 'open'
+        : 'closed'
+  const headSha = typeof raw.sha === 'string' && raw.sha.length > 0 ? raw.sha.slice(0, 64) : undefined
   const mergeInfo = mapGitLabMergeState(raw)
   const autoMergeEnabled =
     raw.auto_merge === true || raw.merge_when_pipeline_succeeds === true
@@ -503,7 +509,7 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
       input.account,
       input.token,
       'GET',
-      `/projects/${projectId}/merge_requests?source_branch=${encodeURIComponent(input.branch)}&order_by=updated_at&sort=desc&per_page=10`,
+      `/projects/${projectId}/merge_requests?source_branch=${encodeURIComponent(input.branch)}&state=all&order_by=updated_at&sort=desc&per_page=10`,
       input.proxyEnv,
     )
     const mrRateLimit = computeRateLimitUntil(mrRes.headers, mrRes.status, nowMs)
