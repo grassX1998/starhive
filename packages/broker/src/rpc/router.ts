@@ -327,8 +327,11 @@ export async function dispatchBrokerRequest(
     }
     case 'scm.accountList':
       return { accounts: await requireScm(ctx, frame.op).accountList() }
-    case 'scm.accountPut':
-      return { account: await requireScm(ctx, frame.op).accountPut(frame.body) }
+    case 'scm.accountPut': {
+      const account = await requireScm(ctx, frame.op).accountPut(frame.body)
+      ctx.taskMonitor?.triggerAll()
+      return { account }
+    }
     case 'scm.accountDelete':
       await requireScm(ctx, frame.op).accountDelete(frame.body.accountId)
       return {}
@@ -336,8 +339,11 @@ export async function dispatchBrokerRequest(
       return requireScm(ctx, frame.op).accountTest(frame.body.accountId)
     case 'scm.projectGet':
       return requireScm(ctx, frame.op).projectGet(frame.body.projectPath)
-    case 'scm.projectPut':
-      return requireScm(ctx, frame.op).projectPut(frame.body.projectPath, frame.body.config)
+    case 'scm.projectPut': {
+      const saved = await requireScm(ctx, frame.op).projectPut(frame.body.projectPath, frame.body.config)
+      ctx.taskMonitor?.triggerForRepo(frame.body.projectPath)
+      return saved
+    }
     case 'scm.prCreate': {
       const created = await requireScm(ctx, frame.op).prCreate(frame.body)
       if (

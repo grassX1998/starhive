@@ -6,7 +6,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
-import { BROKER_FEATURES, scmAccountSummarySchema } from '@starhive/protocol'
+import {
+  BROKER_FEATURES,
+  parseBrokerFrame,
+  scmAccountSummarySchema,
+  taskRemoteStatusSchema,
+} from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { writeChatMeta } from '../chat/log.js'
@@ -674,5 +679,97 @@ describe('broker scm.v1 模块', () => {
       newCtx,
     )) as { chats: Array<{ chatId: string; remoteStatus?: { pr?: { number: number } } }> }
     expect(newList.chats[0]?.remoteStatus?.pr?.number).toBe(88)
+  })
+
+  it('GitLab 带 +08:00 时区偏移的 updated_at/merged_at 规范化为 UTC Z，能通过协议校验与磁盘恢复并识别已合并', async () => {
+    const glToken = 'glpat_tz_offset_test'
+    let mrQueryUrl = ''
+    const glServer = await startServer((req, res) => {
+      if (req.url?.startsWith('/projects/team%2Fapp/merge_requests?')) {
+        mrQueryUrl = req.url
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify([
+            {
+              iid: 7,
+              title: 'feat(async-checks): IVRider monitor',
+              web_url: 'https://gitlab.example.com/team/app/-/merge_requests/7',
+              state: 'merged',
+              draft: false,
+              sha: '166d290abcdef1234567890',
+              updated_at: '2026-11-26T13:12:05.456+08:00',
+              merged_at: '2026-11-26T13:12:00.123+08:00',
+            },
+          ]),
+        )
+        return
+      }
+      if (req.url?.startsWith('/projects/team%2Fapp/pipelines?')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify([]))
+        return
+      }
+      res.writeHead(404).end()
+    })
+    cleanupClosers.push(glServer.close)
+
+    const gitlab = createGitLabAdapter()
+    const glAccount = {
+      accountId: 'scm_gl_tz',
+      provider: 'gitlab' as const,
+      name: 'Self-hosted GL',
+      host: 'gitlab.example.com',
+      apiBaseUrl: glServer.url,
+      tokenSet: true,
+      proxyMode: 'direct' as const,
+      updatedAt: '2026-11-26T00:00:00.000Z',
+    }
+
+    const status = await gitlab.fetchBranchRemoteStatus({
+      account: glAccount,
+      token: glToken,
+      ownerRepo: 'team/app',
+      branch: 'task/49d0fcd9',
+      baseBranch: 'main',
+    })
+    expect(mrQueryUrl).toContain('state=all')
+    expect(status.mergedIntoBase).toBe(true)
+    expect(status.pr?.state).toBe('merged')
+    expect(status.pr?.updatedAt).toBe('2026-11-26T05:12:05.456Z')
+    expect(status.pr?.mergedAt).toBe('2026-11-26T05:12:00.123Z')
+    expect(taskRemoteStatusSchema.safeParse(status).success).toBe(true)
+    expect(
+      parseBrokerFrame(
+        JSON.stringify({
+          t: 'evt',
+          op: 'task.remoteStatus',
+          body: { chatId: 'taskchat1234', status },
+        }),
+      ).ok,
+    ).toBe(true)
+
+    // 兼容历史已落盘的带 +08:00 时间戳的 remote-status.json
+    const brokerRoot = await mkdtemp(join(tmpdir(), 'starhive-legacy-remote-'))
+    cleanupDirs.push(brokerRoot)
+    const chatDir = join(brokerRoot, 'state', 'chats', 'tasklegacy01')
+    await mkdir(chatDir, { recursive: true })
+    await writeFile(
+      join(chatDir, 'remote-status.json'),
+      JSON.stringify({
+        ...status,
+        pr: {
+          ...status.pr!,
+          updatedAt: '2026-11-26T13:12:05.456+08:00',
+          mergedAt: '2026-11-26T13:12:00.123+08:00',
+        },
+      }),
+      'utf8',
+    )
+    const recovered = await readTaskRemoteStatus(brokerRoot, 'tasklegacy01')
+    expect(recovered).not.toBeNull()
+    expect(recovered?.mergedIntoBase).toBe(true)
+    expect(recovered?.pr?.state).toBe('merged')
+    expect(recovered?.pr?.mergedAt).toBe('2026-11-26T05:12:00.123Z')
+    expect(recovered?.pr?.updatedAt).toBe('2026-11-26T05:12:05.456Z')
   })
 })

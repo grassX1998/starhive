@@ -73,3 +73,16 @@ export function fallbackPollChecks(
 ): TaskCiCheck[] {
   return previousChecks !== undefined ? [...previousChecks] : []
 }
+
+/**
+ * 将 GitLab/GitHub 返回的 ISO-8601 时间戳（可能含 `+08:00` 等时区偏移）统一规范化为
+ * 协议 `timestampSchema` 要求的 UTC `Z` 格式；非法或空值返回 `undefined`。
+ */
+export function normalizeIsoUtcTimestamp(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed.length === 0) return undefined
+  const ms = Date.parse(trimmed)
+  if (!Number.isFinite(ms)) return undefined
+  return new Date(ms).toISOString()
+}

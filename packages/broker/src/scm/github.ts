@@ -16,6 +16,7 @@ import {
   computeRateLimitUntil,
   fallbackPollChecks,
   formatTailLogExcerpt,
+  normalizeIsoUtcTimestamp,
   type FailedCheckLogResult,
   type ScmPollResult,
 } from './monitorUtils.js'
@@ -205,15 +206,16 @@ function mapGitHubMergeMethod(raw: unknown): TaskMergeMethod | undefined {
 function mapGitHubPr(
   raw: Record<string, unknown>,
 ): { pr: TaskPrInfo; headSha?: string; nodeId?: string } {
-  const number = typeof raw.number === 'number' && Number.isInteger(raw.number) ? raw.number : 1
+  const number =
+    typeof raw.number === 'number' && Number.isInteger(raw.number) && raw.number > 0 ? raw.number : 1
   const url = safeUrl(raw.html_url) ?? safeUrl(raw.url) ?? 'https://github.com'
-  const mergedAt = typeof raw.merged_at === 'string' && raw.merged_at.length > 0 ? raw.merged_at : undefined
+  const mergedAt = normalizeIsoUtcTimestamp(raw.merged_at)
   const state = mergedAt !== undefined ? 'merged' : raw.state === 'open' ? 'open' : 'closed'
   const head =
     typeof raw.head === 'object' && raw.head !== null ? (raw.head as Record<string, unknown>) : null
-  const headSha = typeof head?.sha === 'string' && head.sha.length > 0 ? head.sha : undefined
+  const headSha = typeof head?.sha === 'string' && head.sha.length > 0 ? head.sha.slice(0, 64) : undefined
   const nodeId = typeof raw.node_id === 'string' && raw.node_id.length > 0 ? raw.node_id : undefined
-  const updatedAt = typeof raw.updated_at === 'string' && raw.updated_at.length > 0 ? raw.updated_at : undefined
+  const updatedAt = normalizeIsoUtcTimestamp(raw.updated_at)
   const mergeable = typeof raw.mergeable === 'boolean' ? raw.mergeable : undefined
   const mergeState = mapGitHubMergeState(raw.mergeable_state)
   const hasConflicts =

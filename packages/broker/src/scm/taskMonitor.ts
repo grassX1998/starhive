@@ -43,6 +43,7 @@ export interface TaskMonitor {
   checkRemoteMerged(meta: ChatMeta): Promise<RemoteMergeStatus | null>
   triggerForRepo(repoRoot: string): void
   triggerForChat(chatId: string): void
+  triggerAll(): void
 }
 
 interface PollEntry {
@@ -370,6 +371,13 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
     })()
   }
 
+  function triggerAll(): void {
+    for (const [chatId, entry] of entries.entries()) {
+      entries.set(chatId, { ...entry, nextDueAt: 0 })
+    }
+    void pollOnce()
+  }
+
   function start(): void {
     if (timer !== null) return
     void pollOnce()
@@ -395,5 +403,6 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
     checkRemoteMerged,
     triggerForRepo,
     triggerForChat,
+    triggerAll,
   }
 }
