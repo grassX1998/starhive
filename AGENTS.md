@@ -15,6 +15,7 @@
 | 中继 gomami（新加坡，`ssh gomami`） | DERP `443/tcp` + STUN `3478/udp`，入口 `8444/tcp`；tailnet `100.64.0.2` | 同上 | 同上 |
 | 出口代理（gomami） | tailnet `100.64.0.2:10808`（mihomo mixed-port，新加坡直连出网，只放行 glu-server `100.64.0.3`；headscale ACL 放行 hub → relay:10808）。glu-server `~/.bashrc` 的 `*_proxy` 指向它 | 系统级 `starhive-egress.service` | `/etc/starhive-egress` |
 | 设备 broker | glu-server（tailnet `100.64.0.3`）、glu-research（`100.64.0.4`，已经 tailnet 连 hub） | `starhive-tmux.service` + `starhive-broker.service`；系统级 `tailscaled.service` | `~/.local/share/starhive-broker2` |
+| GitHub Actions CI Runner | glu-server（2 并发实例 `glu-server-1` / `glu-server-2`，标签 `starhive,glu-server`，单实例 Vitest `--maxWorkers=8`） | 用户级 `starhive-gh-runner@{1,2}.service` | `~/.local/share/starhive-gh-runner` |
 | 开发环境 | 本机 `pnpm dev` → `http://127.0.0.1:18080`，tmux socket `starhive2-dev` | 无（前台） | `.tmp/dev` |
 
 - 私有 CA 私钥：`~/.config/starhive-hub/ca/`；release 签名私钥：`~/.config/starhive-hub/release-signing.key`。**勿删、勿回显。**
@@ -34,7 +35,7 @@
   - **本地手工兜底**：`node scripts/build-release.mjs --out <dir> --only broker`（默认产出 linux-x64 / darwin-arm64 / darwin-x64 三平台，并内嵌 `web/` 静态产物；可用 `--platform` 限定；构建 darwin 包需能访问 npm 与 nodejs.org，缓存于 `~/.cache/starhive-release/`）→ Web 设置「版本与更新」上传 → 点「↑」一键更新。会话不断，坏版本会自动回滚。
 - 分布式 Mesh 与节点本地 Web（`mesh.v1`）：每个节点默认开启 `:8445` mTLS PeerServer 直连（首次升级需更新 Headscale ACL 放行 `:8445`）。在设备本机（如 `ivo-wsl`）可通过 `node ~/.local/share/starhive-broker2/current/main.mjs web enable [--bind loopback|tailnet] [--port 8443]` / `web disable` / `web status` / `web open`（签发 60s 一次性免密链接）热启停本地 Web，或在 Web 设备信息弹窗一键开关，不中断任何 tmux 会话。
 - 重启 broker unit 不影响会话（会话属于 `starhive-tmux.service`）；停止 `starhive-tmux.service` 会结束该设备的全部会话。
-- 健康检查：`systemctl --user is-active starhive-hub starhive-headscale starhive-net-front 'starhive-net-tunnel@*'`；`ss -ltn | grep -E '8443|18443|18080'`；`tailscale status`、`tailscale netcheck`。
+- 健康检查：`systemctl --user is-active starhive-hub starhive-headscale starhive-net-front 'starhive-net-tunnel@*' 'starhive-gh-runner@*'`；`ss -ltn | grep -E '8443|18443|18080'`；`tailscale status`、`tailscale netcheck`。
 - 回退设备到 ZT：备份并改写设备 `state/credentials.json` 的 `gatewayUrl` 为 `https://10.156.217.13:8443`（新版 broker 用 `current/main.mjs set-gateway <url>`），然后只重启 `starhive-broker.service`。
 
 ## 运维纪律
