@@ -102,14 +102,15 @@ afterEach(async () => {
   for (const cleanup of tmuxCleanup.splice(0)) {
     await cleanup().catch(() => undefined)
   }
+  for (const host of hosts.splice(0)) {
+    host.hardStop()
+    await host.done.catch(() => undefined)
+  }
   for (const manager of managers.splice(0)) {
     await manager.stop().catch(() => undefined)
   }
-  for (const host of hosts.splice(0)) {
-    host.hardStop()
-  }
   for (const dir of dirs.splice(0)) {
-    await rm(dir, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 })
 
